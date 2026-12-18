@@ -80,20 +80,20 @@ rend la valeur effective et sa source. Écrire `upscale.fraction` quand `upscale
 (REG-14, « jamais sans effet en silence »). Écrire `upscale.method = dlss` sur un Mac rend la méthode
 effective et la raison du refus.
 
-**Les valeurs par niveau, en un coup d'œil** (toutes à mesurer ; les noms des niveaux sont ceux que
+**Les valeurs par niveau, en un coup d'œil** (cinq niveaux, DEC-348 ; toutes à mesurer ; les noms des niveaux sont ceux que
 choisira `niveaux-de-rendu`) :
 
-| Réglage | bas | moyen | haut | sans plafond |
-|---------|-----|-------|------|--------------|
-| `upscale.fraction.min` | 0,5 | 0,5 | 0,5 | 0,75 |
-| `upscale.fraction.max` | 1 | 1 | 1 | 2 |
-| `upscale.fraction.render_megapixels` | 1,0 | 2,07 | 3,7 | 8,3 |
-| `upscale.history.format` | R11G11B10 | R11G11B10 | R11G11B10 | RGBA16F |
-| `upscale.history.weight_cap` | 12 | 16 | 16 | 24 |
-| `upscale.history.read` | bilinéaire | bicubique | bicubique | bicubique |
-| `upscale.translucency.mode` | `merged` | `separate` | `separate` | `separate` |
-| `upscale.thin.enabled` | non | oui | oui | oui |
-| `upscale.vendor.memory_budget_mib` | 0 | 0 | 0 | 0 |
+| Réglage | 0 (mini) | 1 (bas) | 2 (moyen) | 3 (haut) | 4 (sans plafond) |
+|---------|----------|---------|-----------|----------|------------------|
+| `upscale.fraction.min` | 0,375 | 0,375 | 0,375 | 0,375 | 0,375 |
+| `upscale.fraction.max` | 1 | 1 | 1 | 1 | 2 |
+| `upscale.fraction.render_megapixels` | 0,5 | 1,0 | 2,07 | 3,7 | 8,3 |
+| `upscale.history.format` | R11G11B10 | R11G11B10 | R11G11B10 | R11G11B10 | RGBA16F |
+| `upscale.history.weight_cap` | 8 | 12 | 16 | 16 | 24 |
+| `upscale.history.read` | bilinéaire | bilinéaire | bicubique | bicubique | bicubique |
+| `upscale.translucency.mode` | `merged` | `merged` | `separate` | `separate` | `separate` |
+| `upscale.thin.enabled` | non | non | oui | oui | oui |
+| `upscale.vendor.memory_budget_mib` | 0 | 0 | 0 | 0 | 0 |
 
 **Ce que chaque commande touche, et l'essai qui la garde.**
 
@@ -177,20 +177,20 @@ ajoute une commande l'y voit échouer s'il manque une surface.
 ### Réglages
 
 Règle : `docs/regles/10-tout-reglable.md`. Portées : moteur (défaut), niveau, projet, plateforme,
-scène, utilisateur, session. Colonne « Niveaux » : bas · moyen · haut · sans plafond ; « — » : une
+scène, utilisateur, session. Colonne « Niveaux » : cinq valeurs, niveaux 0 (mini) · 1 · 2 · 3 · 4 (sans plafond), DEC-348 ; « — » : une
 seule valeur. Provenance des défauts : **mesure** (le banc qui le fixera), **règle** lue sur le
 matériel, **source** citée, **Trillion3D** (point de départ, T3D-9), **à mesurer**.
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Niveaux |
 |---------|------|--------------------------|--------|-------|--------|:---:|---------|
 | `upscale.method` | choix : `auto`, `accumulate`, `learned`, `simple`, `metalfx`, `metalfx_spatial`, `dlss`, `fsr`, `xess`, `off` (règle de `off` : §3.6) | `auto` (§3.6) | — | — | projet, plateforme, scène, utilisateur | rechargement de la contribution (hors image) | — |
-| `upscale.fallback` | liste de méthodes | `[accumulate, simple]` | 0 à 8 | — | projet, plateforme | immédiat | — |
+| `upscale.fallback` | liste de méthodes | `[accumulate, simple]` | 0 à 7 (avec la méthode voulue, au plus 8 refus lisibles, `EffectiveMethod`) | — | projet, plateforme | immédiat | — |
 | `upscale.fraction.mode` | choix : `fixed`, `pixel_budget`, `dynamic` | `dynamic` (DEC-336) ; la sortie de film pose `fixed` ; sans mesure de temps ou sans R-U1, la vue tombe sur `pixel_budget`, dit (§3.37) | — | — | projet, plateforme, utilisateur | immédiat | — |
 | `upscale.fraction` | flottant | 0,5 ; à mesurer | `[fraction.min, fraction.max]` | fraction par axe | projet, scène, utilisateur | rechargement (sans R-U1) ; immédiat (avec) | — |
-| `upscale.fraction.min` | flottant | 0,5 · 0,5 · 0,5 · 0,75 ; à mesurer | 0,25 à 1 | fraction | niveau, projet, plateforme | immédiat | par niveau |
-| `upscale.fraction.max` | flottant | 1 · 1 · 1 · 2 | 0,25 à 2 | fraction | niveau, projet, plateforme | rechargement (capacité) | par niveau |
+| `upscale.fraction.min` | flottant | 0,375 (6/16) à tous les niveaux : le mode `ModeTurbo` (6/16) et le champ « Échelle » à 33 % de l'éditeur doivent pouvoir s'écrire (§3.2 bis, REG-6) ; à mesurer | 0,25 à 1 | fraction | niveau, projet, plateforme | immédiat | par niveau |
+| `upscale.fraction.max` | flottant | 1 · 1 · 1 · 1 · 2 | 0,25 à 2 | fraction | niveau, projet, plateforme | rechargement (capacité) | par niveau |
 | `upscale.fraction.step_denominator` | entier | 16 ; Trillion3D (« par seizièmes ») ; à mesurer B11 | 4 à 64 | — | moteur, projet | rechargement | — |
-| `upscale.fraction.render_megapixels` | flottant | 1,0 · 2,07 · 3,7 · 8,3 ; Trillion3D (0,5 à 4K, 0,73 en 1080p) ; à mesurer | 0,25 à 33 | Mpx | niveau, plateforme, utilisateur | immédiat | par niveau |
+| `upscale.fraction.render_megapixels` | flottant | 0,5 · 1,0 · 2,07 · 3,7 · 8,3 ; Trillion3D (0,5 à 4K, 0,73 en 1080p) ; à mesurer | 0,25 à 33 | Mpx | niveau, plateforme, utilisateur | immédiat | par niveau |
 | `upscale.dynamic.budget_ms` | flottant ou `auto` | `auto` = période de l'écran lue (règle) | 1 à 100 | ms | projet, plateforme, utilisateur | immédiat | — |
 | `upscale.dynamic.headroom` | flottant | 0,10 ; Trillion3D (« marge 10 % ») ; à mesurer B11 | 0 à 0,5 | fraction | projet, plateforme | immédiat | — |
 | `upscale.dynamic.forgetting` | flottant | 0,95 ; à mesurer B11 | 0,5 à 0,999 | — | moteur | immédiat | — |
@@ -210,17 +210,18 @@ matériel, **source** citée, **Trillion3D** (point de départ, T3D-9), **à mes
 | `upscale.jitter.samples_per_pixel` | entier | 8 ; source (Apple S9) | 1 à 32 | échantillons | moteur, projet | immédiat | — |
 | `upscale.mip_bias.offset` | flottant | −1 ; source (Apple S9) ; à mesurer B1 | −2 à 1 | niveaux de détail | projet, plateforme | immédiat | — |
 | `upscale.mip_bias.min` | flottant | −3 | −6 à 0 | niveaux | moteur | immédiat | — |
-| `upscale.history.format` | choix : `r11g11b10`, `rgba16f` | R11G11B10 · R11G11B10 · R11G11B10 · RGBA16F | — | — | niveau, projet | rechargement (coupure annoncée) | par niveau |
-| `upscale.history.weight_cap` | entier | 12 · 16 · 16 · 24 ; à mesurer B1, B4 | 2 à 64 | échantillons | niveau, projet | immédiat | par niveau |
-| `upscale.history.read` | choix : `bilinear`, `bicubic` | bilinéaire · bicubique · bicubique · bicubique | — | — | niveau | rechargement | par niveau |
+| `upscale.history.format` | choix : `r11g11b10`, `rgba16f` | R11G11B10 · R11G11B10 · R11G11B10 · R11G11B10 · RGBA16F | — | — | niveau, projet | rechargement (coupure annoncée) | par niveau |
+| `upscale.history.weight_cap` | entier | 8 · 12 · 16 · 16 · 24 ; à mesurer B1, B4 | 2 à 64 | échantillons | niveau, projet | immédiat | par niveau |
+| `upscale.history.read` | choix : `bilinear`, `bicubic` | bilinéaire · bilinéaire · bicubique · bicubique · bicubique | — | — | niveau | rechargement | par niveau |
 | `upscale.history.dither` | booléen | vrai ; Trillion3D (D-35) | — | — | moteur | immédiat | — |
 | `upscale.kernel.sigma` | flottant | 0,5 ; à mesurer B1 | 0,2 à 2 | pixels de sortie | moteur, projet | immédiat | — |
 | `upscale.kernel.sigma_fill` | flottant | 1,0 ; à mesurer B1, B4 | 0,5 à 4 | pixels de sortie | moteur, projet | immédiat | — |
 | `upscale.reject.strength` | flottant | 1,0 ; à mesurer B4 | 0 à 2 | — | moteur, projet | immédiat | — |
 | `upscale.depth.tolerance` | flottant | 1,0 ; à mesurer B4 | 0,1 à 16 | empreintes de pixel | moteur | immédiat | — |
-| `upscale.translucency.mode` | choix : `separate`, `merged` | `merged` · `separate` · `separate` · `separate` ; DEC-324 Q-2 ; B4 | — | — | niveau, projet | rechargement | par niveau |
+| `upscale.translucency.mode` | choix : `separate`, `merged` | `merged` · `merged` · `separate` · `separate` · `separate` ; DEC-324 Q-2 ; B4 | — | — | niveau, projet | rechargement | par niveau |
 | `upscale.translucency.reactive_cap` | flottant | 0,9 ; source (AMD, FSR 2, « around 0.9 ») | 0 à 1 | — | moteur, projet | immédiat | — |
-| `upscale.thin.enabled` | booléen | non · oui · oui · oui ; DEC-324 Q-1 | — | — | niveau | rechargement | par niveau |
+| `upscale.translucency.motion_cutoff` | flottant | 0,5 ; à mesurer (`ghost-resolve`, R-OCI-12) | 0 à 1 | transmittance | moteur, projet | immédiat | — |
+| `upscale.thin.enabled` | booléen | non · non · oui · oui · oui ; DEC-324 Q-1 | — | — | niveau | rechargement | par niveau |
 | `upscale.thin.max_pixels` | entier | 2 ; à mesurer (`fine-detail-flicker`) | 1 à 4 | pixels sur 9 | moteur | immédiat | — |
 | `upscale.thin.box_expand` | flottant | 1,5 ; à mesurer | 1 à 4 | — | moteur | immédiat | — |
 | `upscale.pixel_animation.reactive` | flottant | 0,5 ; à mesurer (`ghost-resolve`) | 0 à 1 | — | moteur, projet | immédiat | — |
@@ -236,14 +237,13 @@ matériel, **source** citée, **Trillion3D** (point de départ, T3D-9), **à mes
 | `upscale.learned.path` | choix : `auto`, `matrix`, `int8_dot`, `plain` | `auto` (calibration) | — | — | moteur, plateforme | rechargement | — |
 | `upscale.learned.budget_ms` | flottant ou `auto` | `auto` = 10 % de la période de l'écran ; à mesurer | 0,1 à 10 | ms | projet, plateforme | immédiat | — |
 | `upscale.learned.keep_clip` | booléen | vrai ; B4, B13 décident | — | — | moteur | rechargement | — |
-| `upscale.learned.reads_weight` | booléen | les deux variantes sont écrites et mesurées (DEC-336) ; défaut : la meilleure à B13, parmi celles que le conseil en brevets admet ; vrai en attendant | — | — | moteur | rechargement | — |
+| `upscale.learned.reads_weight` | booléen | **faux** (la variante sans lecture, hors de tout doute de brevet) ; les deux variantes sont écrites et mesurées par B13 (DEC-336) ; vrai seulement si B13 la montre meilleure et que le conseil l'admet | — | — | moteur | rechargement | — |
 | `upscale.learned.first_layer_half` | booléen | faux ; B2 décide | — | — | moteur | rechargement | — |
 | `upscale.learned.kernel_min_px`, `upscale.learned.kernel_max_px` | flottants | 0,2 et 3,0 ; à mesurer | 0,05 à 8 | pixels de sortie | moteur | rechargement | — |
 | `upscale.learned.calibrate_runs` | entier | 16 | 1 à 256 | lancements | moteur | immédiat | — |
 | `upscale.vendor.quality` | choix par méthode : `quality`, `balanced`, `performance`, `ultra_performance` | `quality` | — | — | projet, plateforme, utilisateur | rechargement | — |
 | `upscale.vendor.memory_budget_mib` | entier | 0 (aucun budget) ; DEC-331 | 0 à 65 536 | Mio | plateforme, niveau, utilisateur | immédiat | par niveau |
 | `upscale.vendor.licence_accepted` | booléen par méthode | faux | — | — | projet | build | — |
-| `upscale.vendor.in_editor_process` | booléen | faux (D11 : un SDK fermé qui plante emporte le processus ; question Q-U4) | — | — | utilisateur | redémarrage de l'éditeur | — |
 | `upscale.dataset.path` | chemin | vide (refus tant qu'il n'est pas posé) | — | — | utilisateur | immédiat | — |
 | `upscale.dataset.images` | entier | 120 ; à mesurer B12 | 8 à 10 000 | images | session | immédiat | — |
 | `upscale.dataset.reference_samples` | entier | 64 ; à mesurer (FLIP entre N et 2N) | 4 à 4096 | échantillons | session | immédiat | — |

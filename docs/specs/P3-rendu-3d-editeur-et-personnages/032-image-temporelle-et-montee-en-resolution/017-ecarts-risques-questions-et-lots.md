@@ -18,6 +18,9 @@ Index : [Sommaire et validation](007-image-temporelle-sommaire-et-validation.md)
 | **DEC-331** (révise DEC-324 Q-4 et Q-8 ; sources relues le 2026-12-18 : DLSS 310.6.0 §3.14, FSR 4.1.2) | profondeur de champ **après** l'agrandissement par défaut, B7 compare ; mémoire des fabricants mesurée, affichée, libérée par commande, sous un budget qui baisse la qualité ou éteint ; le moteur n'impose pas leur taille | §3.7, §3.3, §3.5 ; §3.45 |
 | DEC-326 Q-11 | flou de mouvement après l'agrandissement, en pleine définition | §3.3, §3.7 |
 | **DEC-332** | brevets : on n'emploie jamais une technique brevetée ; on peut s'en inspirer pour faire mieux par une autre voie ; pas de second poste de mesure M5 | §3.36 (une colonne « autre voie » par brevet) ; §3.30 ; §3.9 et §3.46 (chemins M5 conçus sans être mesurés) ; question Q12 de l'étude tranchée « non » |
+| **DEC-340** | aucun SDK d'agrandisseur d'un fabricant dans le processus de l'éditeur ; seulement dans le processus enfant de « Jouer » | §7 D11 ; §3.45 ; essai `vendor_sdk_is_never_loaded_in_the_editor_process` (lot L6) |
+| **DEC-348** | cinq niveaux de rendu dans toutes les specs (T-RND-40), le niveau sans plafond du film reste | §3.26 ; table des réglages (§9) |
+| **DEC-349** | `014` dessine chaque vue à une taille de rendu et à une taille de sortie (R-U2 accordée) ; une précision s'écrit au texte de `014` | §13.3 R-U2 ; lot L1 |
 | **DEC-336** | résolution dynamique active par défaut en jeu, fixe pour les films ; cible publiée : au plus la moitié du temps de l'agrandisseur d'Unreal, à fraction égale ; réseau en deux variantes, avec et sans lecture du poids accumulé, mesurées, on garde la meilleure qui évite les brevets | §3.37 et §9 (`upscale.fraction.mode = dynamic`) ; §1 et §12 (cible C-10) ; §3.30, §3.36, §9 (`upscale.learned.reads_weight`) |
 
 ### 13.2 Écarts au brief et aux règles
@@ -39,10 +42,10 @@ design visé**, sur la branche du lot qui en a besoin (DEC-322) ; l'agent qui co
 | Demande | Design visé | Contenu | Lot qui en a besoin |
 |---------|-------------|---------|---------------------|
 | **R-U1** | `012` graphe de rendu (§3.9) | une étendue de ressource `Extent::Scaled { cell }` : la cellule (un mot atomique, comme `OutputExtent`) porte la fraction de l'image ; capacité = capacité de sortie × fraction maximale ; `PlanImageTask` en tire l'étendue réelle ; zone de rendu, ciseau et lancements suivent | L4 |
-| **R-U2** | `014` rendu de la scène (§3.9, §3.20, API) | deux étendues dans une vue : **rendu** (avant `Resolve`) et **sortie** (à partir de `Resolve`) ; deux couleurs, `scene_colour` (rendu, écrite par la lumière, l'atmosphère, la transparence) et `view_colour` (sortie, écrite par `Resolve`, lue par `Helpers` et `Export`) ; sans le module `upscale`, les deux étendues et les deux couleurs n'en font qu'une | L1 |
+| **R-U2** | `014` rendu de la scène (§3.9, §3.20, API) | deux étendues dans une vue : **rendu** (avant `Resolve`) et **sortie** (à partir de `Resolve`) ; deux couleurs, `scene_colour` (rendu, écrite par la lumière, l'atmosphère, la transparence) et `view_colour` (sortie, écrite par `Resolve`, lue par `Helpers` et `Export`) ; sans le module `upscale`, les deux étendues et les deux couleurs n'en font qu'une. **Accordée par le mainteneur (DEC-349)** : le lot L1 écrit la précision au texte de `014` (§3.9, §3.20, API), sur sa branche, sans retirer aucune promesse (DEC-264) | L1 |
 | **R-U3** | `014` (§3.15) | écrire dans son texte les conventions logiques du §3.5 : unités, sens, gigue retirée, delta de profondeur, disposition des bits du masque ; le format physique reste à `014` | L2 |
 | **R-U4** | `014` (§3.14, `shaders/surface.slang`) | multiplier les dérivées exactes par `view.mip_bias_scale` | L1 |
-| **R-U5** | `015` éclairage et matières | un fait du processeur `animated_materials_present` (une matière animée par le temps est visible) ; recopier dans la table des matières la réactivité (4 bits) et le drapeau d'animation de pixel que la passe de vitesse lit | L3 (fait), L2 (bits) |
+| **R-U5** | `015` éclairage et matières | un fait du processeur `animated_materials_present` (une matière animée par le temps est visible) ; le bit 5 « mouvement inconnu » écrit par `material_classify`, seul écrivain de l'octet de masques (il écrit déjà les bits 0 à 4, `015-…/018-…` §3.8) | L3 (fait), L2 (lecture des bits) |
 | **R-U6** | `024` ombres, ciel et image | l'état d'exposition de 16 octets dans l'image (§3.5) ; un fait `exposure_settle_images` ; la couche transparente au format du §3.5 ; la profondeur de champ après l'agrandissement (DEC-331) et son ordre de banc « avant » sur l'ancre `before_upscale` pour B7 | L2, L3 |
 | **R-U7** | `015`, `024`, P10 (historiques à la définition de rendu) | lire `upscale.fraction_changed` et `upscale.history_cut` ; ne pas redémarrer un historique sur un changement de fraction (leçon D-37 de Trillion3D) | — (à leurs designs) |
 | **G-U1** | `gpu.md` (table des capacités) | trois lignes : `wave_ops` (opérations de sous-groupe, taille lue), `float16` (arithmétique 16 bits), `int8_dot` (produit scalaire entier 8 bits empaqueté) ; une colonne par API, comme les autres | L2 (`wave_ops`, `float16`), L13 (`int8_dot`) |
@@ -50,6 +53,7 @@ design visé**, sur la branche du lot qui en a besoin (DEC-322) ; l'agent qui co
 | **F-U1** | `tools/frontieres-autorisees.txt` (agent qui conduit, DEC-086) | étendre la ligne de `t3dd_metal_bridge` à MetalFX (`objc2-metal-fx`) ; ajouter `t3dd_dlss_bridge`, `t3dd_fsr_bridge`, `t3dd_xess_bridge`, dossier fait (§10) | L7 à L10 |
 | **N-U1** | `niveaux-de-rendu` | lire `fraction_pinned_low_ms` ; prendre les valeurs par niveau du §9 comme point de départ | — |
 | **P-U1** | `presentation` | publier la période visée (budget) et le temps de carte avec son numéro d'image et son retard, ce que §3.12 de `presentation` promet déjà ; aucune forme neuve | L4 |
+| **réponse à R-OCI-12** | `024` | oui : ce design lit la vitesse de la couche transparente (RG16F, facultative, conventions du §3.5) ; elle sert en mode `merged` et pour les fabricants (§3.24) ; aucune passe neuve | L2 |
 
 ### 13.4 Risques
 
@@ -59,12 +63,13 @@ design visé**, sur la branche du lot qui en a besoin (DEC-322) ; l'agent qui co
 | la couche transparente sans accumulation crénèle | bords des vitres et de la fumée qui scintillent | B4 compare `separate` et `merged` ; le défaut suit la mesure |
 | l'étage 2 sans état caché perd contre un réseau à état | qualité moindre que la recherche publiée | B13 ; DEC-327 demande une autre solution, celle-ci est mesurée ; d'autres pistes (entrées multi-échelles calculées par l'arithmétique) restent ouvertes |
 | `reads_weight` jugé trop proche d'une carte de caractéristiques par le conseil | variante à retirer | les deux variantes sont écrites et mesurées (DEC-336) ; la variante « faux » est gardée si le conseil le demande (DEC-332) |
-| un SDK de fabricant fermé plante | le processus qui l'a chargé tombe | jamais chargé dans l'éditeur (D11, `upscale.vendor.in_editor_process` faux) ; dans un jeu livré, aucune isolation : un processus à part coûterait un partage de textures et une synchronisation par image, et au moins une image de latence ; le fabricant reste une option éteinte par défaut ; question Q-U4 |
+| un SDK de fabricant fermé plante | le processus qui l'a chargé tombe | jamais dans l'éditeur (DEC-340) ; dans un jeu livré, aucune isolation : un processus à part coûterait un partage de textures et une synchronisation par image, et au moins une image de latence ; le fabricant reste une option éteinte par défaut |
 | le gel se pose alors qu'un changement n'est connu que de la carte (une matière animée non déclarée) | image figée fausse | faits de `015` (R-U5) ; essai `frozen_view_wakes_on_each_fact` ; le réglage `upscale.freeze.enabled` coupe le gel par projet |
 | les conventions d'un SDK lues de travers | fantômes sous un fabricant | §3.50 bis : lecture obligatoire ; essai `adapter_conventions_match_the_sdk` avec mutant |
 | R-U1 tarde | pas de résolution dynamique | `pixel_budget` est déjà un gain (§3.37) ; la boucle est écrite et testée sans la carte (fonction pure) |
 | la capture de données dépasse le disque | DEC-131 | `upscale.dataset.path` hors du dépôt ; `upscale.dataset.delete` ; volume mesuré par B12 |
-| brevets non lus (US 12,711,576, US 12,749,148, US 12,749,147) | risque juridique | règles de conception du §3.36 ; conseil avant la sortie commerciale (DEC-163) |
+| brevets d'Arm US 12,711,576 et US 12,749,148 | risque juridique | revendication 1 de chacun lue le 2026-12-18 ; voie hors de chacune écrite au §3.36 (collecte par noyau sans placement ni vecteur gardé ; aucune composante de lumière débruitée avec sa gigue) ; DEC-332 : aucune attente du conseil |
+| brevet de Sony US 12,749,147 | risque juridique | hors de ce design : aucune génération d'images ici (§3.51) ; règle du §3.36 |
 
 ### 13.5 Questions pour le mainteneur
 
@@ -73,12 +78,8 @@ au plus la moitié du temps de TSR à fraction égale) et Q-U3 (deux variantes d
 mesurées) : DEC-336. L'ancienne question du Mac M5 (Q12 de l'étude) : DEC-332, « non » ; MetalFX
 redessiné et les tenseurs de Metal 4 restent conçus sans être mesurés.
 
-**Ouverte.**
-
-- **Q-U4 — Un projet peut-il charger un SDK de fabricant dans le processus de l'éditeur, au risque
-  qu'un plantage du SDK emporte l'éditeur (D11) ?** A (recommandé) : non ; l'éditeur montre un
-  fabricant seulement dans le processus enfant de « Jouer » ; `upscale.vendor.in_editor_process` reste
-  faux et bloqué. B : oui, par ce réglage de portée utilisateur, avec un avertissement à l'allumage.
+L'ancienne question Q-U4 (SDK de fabricant dans l'éditeur) est tranchée par DEC-340 : jamais dans
+l'éditeur. **Aucune question ne reste ouverte.**
 
 ### 13.6 Ce qui n'a pas pu être vérifié
 
@@ -138,28 +139,32 @@ Abréviation : `U/` = `crates/t3dd_upscale/`. Les lots portent le nom court de l
 `image-temporelle`, puis un numéro sans trou et un nom en français ; dans le texte, « L7 » veut dire
 `image-temporelle-L7-metalfx`, et ainsi de suite. Chaque lot vit dans son arbre git, sur sa branche
 (DEC-062). **Chaque fichier a un seul propriétaire.** La seule exception, écrite ligne par ligne
-ci-dessous, est une **ligne de déclaration** (`mod …;` ou l'enregistrement d'un agrandisseur) dans un
-fichier d'un autre lot, nommée et accordée au seul lot qui l'ajoute, comme le font les lots de `014`.
+ci-dessous, est une **ligne de déclaration** (`mod …;`, l'enregistrement d'un agrandisseur, d'une
+commande ou d'un groupe de réglages, une ligne de `tools/crates.tsv` ou de `members`) dans un fichier
+d'un autre lot, nommée et accordée au seul lot qui l'ajoute, comme le font les lots de `014`. Les
+réglages et les commandes de chaque lot vivent dans **ses propres fichiers** (`U/src/settings/<lot>.rs`,
+`U/src/commands/<lot>.rs`) ; `U/src/settings/mod.rs` et `U/src/commands/mod.rs` (lot L1) ne reçoivent
+d'eux qu'une ligne de déclaration.
 
 | Lot | Contenu | Fichiers possédés | Lignes de déclaration ajoutées ailleurs | Dépend de | Critère de fin |
 |-----|---------|-------------------|------------------------------------------|-----------|----------------|
-| `image-temporelle-L1-contrat` | module `upscale`, trait `Upscaler`, registre et règle de choix (§3.6, méthode `off` comprise), `ViewUpscaleFacts`, gigue (§3.11), biais (§3.12), fraction fixe et `pixel_budget` (§3.37), crochet de `Resolve`, agrandisseur `simple` (deux filtres), trait `FractionPolicy` et son enregistrement (§4), réglages et commandes de base, `FrameGenInputs` | `U/Cargo.toml`, `U/src/lib.rs`, `U/src/contract.rs`, `U/src/registry.rs`, `U/src/facts.rs`, `U/src/jitter.rs`, `U/src/mip_bias.rs`, `U/src/fraction.rs`, `U/src/fraction_policy.rs`, `U/src/hook.rs`, `U/src/simple.rs`, `U/src/settings.rs`, `U/src/commands/mod.rs`, `U/src/commands/status.rs`, `U/src/test_support.rs`, `U/shaders/simple.slang`, `U/tests/contract.rs`, `U/licenses/**` | `crates/t3dd_renderer` : lecture de `view_facts`, écriture de la gigue (R-U2, R-U4, accordées par `014`) ; `tools/crates.tsv` | `014` `rendu-L2` ; R-U2, R-U4 | essais du lot (§12) verts ; `scale-render` vert ; manifeste repointé vers ce design |
-| `image-temporelle-L2-accumulateur` | étage 1 : `upscale_prepare`, `upscale_accumulate` (avec la coupure par la carte, l'axe `decider` qui lit `upscale.decisions` au format du §3.31, l'axe `debug` et ses modes), historiques, transparence (deux modes), objets fins, niveaux, ancre `before_upscale`, commande `upscale.debug.view` | `U/src/accumulate/**`, `U/src/debug.rs`, `U/src/commands/debug.rs`, `U/shaders/prepare.slang`, `U/shaders/accumulate.slang`, `U/shaders/debug.slang`, `U/shaders/common.slang`, `U/tests/accumulate.rs`, `U/tests/data/**`, `bench/upscale-qualite/**`, `bench/upscale-cout/**`, `bench/upscale-rejet/**`, `bench/upscale-memoire/**` | `mod accumulate; mod debug;` dans `U/src/lib.rs` ; l'enregistrement de `accumulate` dans `U/src/registry.rs` | L1 ; R-U3 ; G-U1 (sinon chemin 32 bits) ; mires de `014` | B1, B2, B4, B17 publiés ; trois mires vertes |
-| `image-temporelle-L3-coupures-et-gel` | causes de coupure (§3.15) côté processeur, relecture du compteur de rejet, gel et réveil (§3.19), événements | `U/src/cuts.rs`, `U/src/freeze.rs`, `U/src/events.rs`, `U/src/commands/history.rs`, `U/tests/cuts.rs`, `U/tests/freeze.rs`, `bench/upscale-immobile/**` | `mod cuts; mod freeze; mod events;` dans `U/src/lib.rs` | L2 ; R-U5, R-U6 (sans eux le gel est plus prudent, dit) | B5 publié ; `still_view_submits_none_of_its_passes` vert avec `Resolve` |
-| `image-temporelle-L4-resolution-dynamique` | `FractionController` (la politique par défaut du trait `FractionPolicy`), mesures, garde-fou, borne de variation, commandes de la boucle | `U/src/dynamic/**`, `U/src/commands/dynamic.rs`, `U/tests/dynamic.rs`, `bench/upscale-resolution-dynamique/**` | `mod dynamic;` dans `U/src/lib.rs` ; l'enregistrement de la politique dans `U/src/fraction_policy.rs` | L1 ; R-U1 ; P-U1 | B11 publié |
+| `image-temporelle-L1-contrat` | module `upscale`, trait `Upscaler`, registre et règle de choix (§3.6, méthode `off` comprise), `ViewUpscaleFacts`, gigue (§3.11), biais (§3.12), fraction fixe et `pixel_budget` (§3.37), crochet de `Resolve`, agrandisseur `simple` (deux filtres), trait `FractionPolicy` et son enregistrement (§4), réglages et commandes de base, `FrameGenInputs` | `U/Cargo.toml`, `U/src/lib.rs`, `U/src/contract.rs`, `U/src/registry.rs`, `U/src/facts.rs`, `U/src/jitter.rs`, `U/src/mip_bias.rs`, `U/src/fraction.rs`, `U/src/fraction_policy.rs`, `U/src/hook.rs`, `U/src/simple.rs`, `U/src/settings/mod.rs`, `U/src/settings/base.rs`, `U/src/commands/mod.rs`, `U/src/commands/status.rs`, `U/src/test_support.rs`, `U/shaders/simple.slang`, `U/tests/contract.rs`, `U/licenses/**` | `crates/t3dd_renderer` : lecture de `view_facts`, écriture de la gigue (R-U2 accordée par DEC-349, R-U4) ; la précision de R-U2 au texte de `014` ; la ligne de `t3dd_upscale` dans `tools/crates.tsv` (repointée vers ce design) | `014` `rendu-L2` ; R-U2 (DEC-349), R-U4 | essais du lot (§12) verts ; `scale-render` vert ; manifeste repointé vers ce design |
+| `image-temporelle-L2-accumulateur` | étage 1 : `upscale_prepare`, `upscale_accumulate` (avec la coupure par la carte, l'axe `decider` qui lit `upscale.decisions` au format du §3.31, l'axe `debug` et ses modes), historiques, transparence (deux modes), objets fins, niveaux, ancre `before_upscale`, commande `upscale.debug.view` | `U/src/accumulate/**`, `U/src/debug.rs`, `U/src/settings/accumulate.rs`, `U/src/commands/debug.rs`, `U/shaders/prepare.slang`, `U/shaders/accumulate.slang`, `U/shaders/debug.slang`, `U/shaders/common.slang`, `U/tests/accumulate.rs`, `U/tests/data/**`, `bench/upscale-qualite/**`, `bench/upscale-cout/**`, `bench/upscale-rejet/**`, `bench/upscale-memoire/**` | `mod accumulate; mod debug;` dans `U/src/lib.rs` ; l'enregistrement de `accumulate` dans `U/src/registry.rs` ; une ligne dans `U/src/settings/mod.rs` et `U/src/commands/mod.rs` (fichiers `settings/accumulate.rs`, `commands/debug.rs`, possédés) | L1, L14 ; R-U3 ; G-U1 (sinon chemin 32 bits) ; mires de `014` | B1, B2, B4, B17 publiés ; trois mires vertes |
+| `image-temporelle-L3-coupures-et-gel` | causes de coupure (§3.15) côté processeur, relecture du compteur de rejet, gel et réveil (§3.19), événements | `U/src/cuts.rs`, `U/src/freeze.rs`, `U/src/events.rs`, `U/src/settings/cuts.rs`, `U/src/commands/history.rs`, `U/tests/cuts.rs`, `U/tests/freeze.rs`, `bench/upscale-immobile/**`, `examples/p3-agrandissement/**` (l'exemple du §12) | `mod cuts; mod freeze; mod events;` dans `U/src/lib.rs` ; une ligne dans `U/src/settings/mod.rs` et `U/src/commands/mod.rs` ; la ligne de l'exemple dans `members` du `Cargo.toml` du workspace | L2 ; R-U5, R-U6 (sans eux le gel est plus prudent, dit) | B5 publié ; `still_view_submits_none_of_its_passes` vert avec `Resolve` |
+| `image-temporelle-L4-resolution-dynamique` | `FractionController` (la politique par défaut du trait `FractionPolicy`), mesures, garde-fou, borne de variation, commandes de la boucle | `U/src/dynamic/**`, `U/src/settings/dynamic.rs`, `U/src/commands/dynamic.rs`, `U/tests/dynamic.rs`, `bench/upscale-resolution-dynamique/**` | `mod dynamic;` dans `U/src/lib.rs` ; l'enregistrement de la politique dans `U/src/fraction_policy.rs` ; une ligne dans `U/src/settings/mod.rs` et `U/src/commands/mod.rs` | L1, L14 ; R-U1 ; P-U1 | B11 publié |
 | `image-temporelle-L5-editeur` | les lignes de la section « Résolution » (reliées aux six modes et aux champs existants, §9 « Dans l'éditeur »), l'entrée de diagnostic, les lignes de l'étage 2 (bloquées et dites tant que L13 n'est pas fusionné) | `crates/t3dd_editor/src/quality_upscale.rs`, `crates/t3dd_editor/tests/quality_upscale.rs` | l'appel de la section dans `crates/t3dd_editor/src/panels.rs` ; les libellés neufs dans le fichier des libellés de l'éditeur | L1, L3 | parité du panneau ; aucune action sans commande |
-| `image-temporelle-L6-socle-des-fabricants` | ce qui est commun aux adaptateurs : passe qui prête son encodeur (côté `upscale`, G-U2), mesure de mémoire globale, budget et descente, `upscale.vendor.flush`, `upscale.vendor.licence_accepted`, double de fabricant au niveau du trait Rust pour les essais (§12) | `U/src/vendor.rs`, `U/src/vendor_pass.rs`, `U/src/vendor_double.rs`, `U/src/commands/vendor.rs`, `U/tests/vendor.rs` | `mod vendor; mod vendor_pass; mod vendor_double;` dans `U/src/lib.rs` | L2 ; G-U2 | essais du §3.51 ter sur le double |
-| `image-temporelle-L7-metalfx` | module `upscale_metalfx`, frontière MetalFX | `crates/t3dd_upscale_metalfx/**`, `crates/t3dd_metal_bridge/src/metalfx.rs` | `mod metalfx;` dans `crates/t3dd_metal_bridge/src/lib.rs` et sa dépendance dans son `Cargo.toml` ; F-U1 | L6 ; F-U1 | B1, B2, B17 avec MetalFX ; essais de frontière verts |
-| `image-temporelle-L8-dlss` | module `upscale_dlss`, frontière | `crates/t3dd_upscale_dlss/**`, `crates/t3dd_dlss_bridge/**` | — ; F-U1 | L6 ; F-U1 ; licence du SDK lue | essais sur le double ; conçu sans être mesuré |
-| `image-temporelle-L9-fsr` | module `upscale_fsr`, frontière | `crates/t3dd_upscale_fsr/**`, `crates/t3dd_fsr_bridge/**` | — ; F-U1 | L6 ; F-U1 ; licence du SDK lue | idem |
-| `image-temporelle-L10-xess` | module `upscale_xess`, frontière | `crates/t3dd_upscale_xess/**`, `crates/t3dd_xess_bridge/**` | — ; F-U1 | L6 ; F-U1 ; licence du SDK lue | idem |
-| `image-temporelle-L11-capture-de-donnees` | `upscale.capture.inputs`, `upscale.dataset.*` | `U/src/capture.rs`, `U/src/commands/capture.rs`, `U/tests/capture.rs` | `mod capture;` dans `U/src/lib.rs` | L2 ; `render.reference.render` de `014` | essais du lot verts |
-| `image-temporelle-L12-outil-d-entrainement` | `t3dd_upscale_train` (outil), protocole, export des poids | `crates/t3dd_upscale_train/**`, `bench/upscale-entrainement/**` | la dépendance choisie dans `Cargo.toml` du workspace | L11 ; licence de la chaîne contrôlée ; le protocole s'écrit dans le texte du §3.35 de ce design, sur la branche du lot | B12 publié ; un jeu de poids S entraîné |
-| `image-temporelle-L13-reseau` | module `upscale_learned` : décideur (deux variantes de lecture du poids, DEC-336), trois chemins, poids, calibration | `crates/t3dd_upscale_learned/**`, `bench/upscale-multiplication/**`, `bench/upscale-sans-etat/**` | — | L2, L12 ; G-U1 (`int8_dot`) | B1, B2, B3, B13, B15 publiés ; variante gardée et défaut décidés par la règle du §3.36 quater |
-| `image-temporelle-L14-mire-de-traine` | la mire `ghost-resolve` | `crates/t3dd_test_scenes/src/image/ghost_resolve.rs`, `crates/t3dd_test_scenes/tests/ghost_resolve.rs` (la crate des mires de `mires.md` ; si `mires.md` range la famille de l'image dans une autre crate, ces deux mêmes noms de fichiers y vont) | `mod ghost_resolve;` dans le module des mires de l'image | `mires-L3` ; L2 | mire verte, mutant rouge |
+| `image-temporelle-L6-socle-des-fabricants` | ce qui est commun aux adaptateurs : passe qui prête son encodeur (côté `upscale`, G-U2), mesure de mémoire globale, budget et descente, `upscale.vendor.flush`, `upscale.vendor.licence_accepted`, double de fabricant au niveau du trait Rust pour les essais (§12) | `U/src/vendor.rs`, `U/src/vendor_pass.rs`, `U/src/vendor_double.rs`, `U/src/settings/vendor.rs`, `U/src/commands/vendor.rs`, `U/tests/vendor.rs` | `mod vendor; mod vendor_pass; mod vendor_double;` dans `U/src/lib.rs` ; une ligne dans `U/src/settings/mod.rs` et `U/src/commands/mod.rs` | L2 ; G-U2 | essais du §3.51 ter sur le double |
+| `image-temporelle-L7-metalfx` | module `upscale_metalfx`, frontière MetalFX | `crates/t3dd_upscale_metalfx/**`, `crates/t3dd_metal_bridge/src/metalfx.rs` | `mod metalfx;` dans `crates/t3dd_metal_bridge/src/lib.rs` et sa dépendance dans son `Cargo.toml` ; la ligne de `t3dd_upscale_metalfx` dans `tools/crates.tsv` ; F-U1 | L6 ; F-U1 | B1, B2, B17 avec MetalFX ; essais de frontière verts |
+| `image-temporelle-L8-dlss` | module `upscale_dlss`, frontière | `crates/t3dd_upscale_dlss/**`, `crates/t3dd_dlss_bridge/**` | les lignes de `t3dd_upscale_dlss` et `t3dd_dlss_bridge` dans `tools/crates.tsv` ; F-U1 | L6 ; F-U1 ; licence du SDK lue | essais sur le double ; conçu sans être mesuré |
+| `image-temporelle-L9-fsr` | module `upscale_fsr`, frontière | `crates/t3dd_upscale_fsr/**`, `crates/t3dd_fsr_bridge/**` | les lignes de `t3dd_upscale_fsr` et `t3dd_fsr_bridge` dans `tools/crates.tsv` ; F-U1 | L6 ; F-U1 ; licence du SDK lue | idem |
+| `image-temporelle-L10-xess` | module `upscale_xess`, frontière | `crates/t3dd_upscale_xess/**`, `crates/t3dd_xess_bridge/**` | les lignes de `t3dd_upscale_xess` et `t3dd_xess_bridge` dans `tools/crates.tsv` ; F-U1 | L6 ; F-U1 ; licence du SDK lue | idem |
+| `image-temporelle-L11-capture-de-donnees` | `upscale.capture.inputs`, `upscale.dataset.*` | `U/src/capture.rs`, `U/src/settings/capture.rs`, `U/src/commands/capture.rs`, `U/tests/capture.rs` | `mod capture;` dans `U/src/lib.rs` ; une ligne dans `U/src/settings/mod.rs` et `U/src/commands/mod.rs` | L2 ; `render.reference.render` de `014` | essais du lot verts |
+| `image-temporelle-L12-outil-d-entrainement` | `t3dd_upscale_train` (outil), protocole, export des poids | `crates/t3dd_upscale_train/**`, `bench/upscale-entrainement/**` | la dépendance choisie et la ligne de l'outil dans `members` du `Cargo.toml` du workspace ; la ligne de `t3dd_upscale_train` dans `tools/crates.tsv` | L11 ; licence de la chaîne contrôlée ; le protocole s'écrit dans le texte du §3.35 de ce design, sur la branche du lot | B12 publié ; un jeu de poids S entraîné |
+| `image-temporelle-L13-reseau` | module `upscale_learned` : décideur (deux variantes de lecture du poids, DEC-336), trois chemins, poids, calibration | `crates/t3dd_upscale_learned/**`, `bench/upscale-multiplication/**`, `bench/upscale-sans-etat/**` | la ligne de `t3dd_upscale_learned` dans `tools/crates.tsv` | L2, L12 ; G-U1 (`int8_dot`) | B1, B2, B3, B13, B15 publiés ; variante gardée et défaut décidés par la règle du §3.36 quater |
+| `image-temporelle-L14-mire-de-traine` | la mire `ghost-resolve`, dans une crate de famille neuve, `t3dd_test_scenes_upscale` (famille « agrandissement » ; règle de `mires.md` `004-…` : une crate par famille, qui ne dépend que des crates qu'elle juge, ici `t3dd_upscale` et `t3dd_test_scenes`) ; écrite sur le contrat de L1 (l'agrandisseur `simple` la joue d'abord), avant L2 | `crates/t3dd_test_scenes_upscale/**` (manifeste, `src/lib.rs`, `src/ghost_resolve.rs`, `tests/ghost_resolve.rs`, `thresholds/ghost-resolve/**`) | la ligne de `t3dd_test_scenes_upscale` dans `tools/crates.tsv` (couche 5, outil, module marqué `development`, ce design) ; sa ligne dans `members` du `Cargo.toml` du workspace | `mires-L3` ; L1 | mire jouable sur `simple`, mutant rouge ; L2 et L4 la font passer verte |
 | `image-temporelle-L15-banc-de-comparaison` | comparaison avec l'app de référence | `bench/cmp-agrandissement/**` | — | L2, L3 ; scènes `cmp-*` de `014` | fiche, résultats publiés ; côté de l'app de référence lancé par le mainteneur |
 
-**Ordre.** L1 → L2 → (L3, L4, L6, L11 en parallèle) → (L5, L7, L12, L14, L15) → L13. L8 à L10 suivent
+**Ordre.** L1 → L14 → L2 → (L3, L4, L6, L11 en parallèle) → (L5, L7, L12, L15) → L13. L8 à L10 suivent
 L6, sans priorité sur le chemin de la machine de mesure (conçus sans être mesurés). Un lot neuf
 s'inscrit dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md` avant son départ (l'agent qui conduit).
 
@@ -171,7 +176,8 @@ l'art de l'algorithme qu'il écrit avant de l'écrire (DEC-313) et le cite dans 
 
 **`image-temporelle-L1-contrat` contrat et socle.**
 
-1. Repointer `crates/t3dd_upscale/Cargo.toml` (`design`) vers ce fichier ; déclarer le module
+1. Écrire au texte de `014` la précision de R-U2, accordée par DEC-349 (deux tailles par vue), sans
+   retirer de promesse (DEC-264). Repointer `crates/t3dd_upscale/Cargo.toml` (`design`) vers ce fichier ; déclarer le module
    (`[package.metadata.t3dd.module]` : `name = "upscale"`, hôtes jeu et éditeur, `requires` = render,
    render_graph, shader ; actif par défaut).
 2. Écrire le contrat (§3.5, §4) et le registre (§3.6), avec la liste de repli et les refus dits.
@@ -238,8 +244,8 @@ Fin : tout ce que le panneau montre se lit par commande ; rien de plus.
 
 1. Écrire le trait `VendorSdk` (§4), la passe qui prête son encodeur (§3.44 bis, avec G-U2), la mesure
    de mémoire à quatre sources dont `global`, la règle du budget (§3.45), `upscale.vendor.flush` (avec
-   l'indice de libération, et l'arrêt), `upscale.vendor.licence_accepted`, `upscale.vendor.in_editor_process`
-   (D11 : jamais un SDK dans le processus de l'éditeur par défaut).
+   l'indice de libération, et l'arrêt), `upscale.vendor.licence_accepted`, et le refus de charger un SDK dans
+   le processus de l'éditeur (D11, DEC-340 : jamais, aucun réglage ne l'ouvre).
 2. Écrire le double `VendorDouble` en Rust sûr (§12) et les essais du §3.51 ter sur lui.
 
 Fin : un adaptateur neuf n'a plus qu'à réaliser `VendorSdk` dans sa frontière et à convertir ses
@@ -293,8 +299,11 @@ Fin : un jeu de poids S, sa provenance, ses mesures de validation.
 
 Fin : la table de décision publiée ; l'enveloppe convexe sans violation.
 
-**`image-temporelle-L14-mire-de-traine`.** La mire `ghost-resolve` selon `mires.md` : scène, régimes (cadences
-12, 30 et 120 ; résolution qui varie), mesure de la traînée, images déclarées (§3.20 ter), mutant rouge.
+**`image-temporelle-L14-mire-de-traine`.** La crate de famille `t3dd_test_scenes_upscale` et la mire
+`ghost-resolve` selon `mires.md` : scène, régimes (cadences 12, 30 et 120 ; résolution qui varie),
+mesure de la traînée par le module `measure`, images déclarées (§3.20 ter), mutant rouge. Elle part
+après L1 et se joue d'abord sur `simple` ; L2 et L4 la rendent verte. Sa ligne de `tools/crates.tsv`
+(couche 5, outil, ce design) est du lot.
 
 **`image-temporelle-L15-banc-de-comparaison`.** La fiche, les deux scènes reconstruites, la commande du côté du moteur ;
 le mainteneur lance le côté de l'app de référence ; le rapport dit le plancher et la cible de C-10, et

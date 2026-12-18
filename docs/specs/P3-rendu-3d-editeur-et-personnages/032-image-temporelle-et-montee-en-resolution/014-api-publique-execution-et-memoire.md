@@ -15,10 +15,11 @@ quels ; ce design n'en redéfinit aucun.
 pub struct UpscalerId(NameKey);                       // "accumulate", "learned", "simple", "metalfx", "metalfx_spatial", "dlss", "fsr", "xess"; "off" is no upscaler (§3.6)
 pub struct HistoryIdentity { pub name: NameKey, pub format_version: u16, pub layout_bits: u16 }
 pub struct FractionBounds { pub min_steps: u16, pub max_steps: u16 }   // in steps of 1/D; D = upscale.fraction.step_denominator (4 to 64)
-pub enum UpscalerInput { Colour, Translucency, Depth, Motion, Masks, Visibility, Exposure }
+pub enum UpscalerInput { Colour, Translucency, TranslucencyMotion, Depth, Motion, Masks, Visibility, Exposure }
 pub struct InputSet(u8);                              // bit per UpscalerInput; ignored inputs cost nothing
-pub enum Refusal { ModuleNotChosen, CapabilityMissing { capability: NameKey }, LicenceNotAccepted,
-                   ViewKind, OutOfBounds, VendorFailed { code: ErrorCode }, VendorOverBudget }
+pub enum MethodRefusal { ModuleNotChosen, CapabilityMissing { capability: NameKey }, LicenceNotAccepted,
+                   ViewKind, OutOfBounds, VendorFailed { code: ErrorCode }, VendorOverBudget,
+                   EditorProcess }   // DEC-340: never a vendor SDK in the editor process
 
 /// One upscaler behind the one contract. Called off the image only.
 pub trait Upscaler: Send + Sync + 'static {
@@ -26,7 +27,7 @@ pub trait Upscaler: Send + Sync + 'static {
     fn history(&self) -> Option<HistoryIdentity>;                 // None: no history (simple)
     fn bounds(&self, device: &DeviceFacts) -> FractionBounds;      // read on the device when it depends on it
     fn reads(&self) -> InputSet;
-    fn admits(&self, view: &ViewFacts, device: &DeviceFacts) -> Result<(), Refusal>;
+    fn admits(&self, view: &ViewFacts, device: &DeviceFacts) -> Result<(), MethodRefusal>;
     fn admits_freeze(&self) -> bool;                               // false for vendor adapters in P3 (§3.45)
     /// Declares its passes in section Resolve, in the output's own builder (014 SectionHook).
     fn declare(&self, view: &ViewFacts, inputs: &UpscaleInputs, set: &mut PassSetBuilder) -> Result<UpscaleOutputs, RenderError>;
@@ -59,7 +60,7 @@ impl UpscaleModule {
     pub fn unregister(&mut self, id: UpscalerId) -> Result<(), UpscaleError>;
     pub fn effective_method(&self, view: ViewOutputId) -> Option<EffectiveMethod>;           // read by commands, never in the image
 }
-pub struct EffectiveMethod { pub id: UpscalerId, pub refused: [Option<(UpscalerId, Refusal)>; 4] }
+pub struct EffectiveMethod { pub id: UpscalerId, pub refused: [Option<(UpscalerId, MethodRefusal)>; 8] }   // up to 8 refusals: the wanted method and the fallback list (at most 7, §9)
 
 // ---- values handed to other designs (§3.10 bis) ---------------------------------------------
 pub struct ViewUpscaleFacts {                         // computed at the service point, Copy, read by 014 before PlanImageTask
@@ -188,7 +189,7 @@ dedans ; ce qu'elle lit lui est passé. Elle est donc rejouable et testable sans
 | Code | Quand |
 |------|-------|
 | `upscale.unknown_view` | une vue inconnue ou d'une génération périmée |
-| `upscale.method_unavailable` | méthode demandée refusée ; le corps porte la `Refusal` |
+| `upscale.method_unavailable` | méthode demandée refusée ; le corps porte la `MethodRefusal` |
 | `upscale.fraction_out_of_bounds` | fraction forcée hors de `[f_min, f_max]` |
 | `upscale.vendor_contract_broken` | sortie d'une autre étendue ou d'un autre format, appel du SDK en échec |
 | `upscale.weights_invalid` | fichier de poids illisible, version inconnue, forme incohérente |
@@ -198,7 +199,9 @@ dedans ; ce qu'elle lit lui est passé. Elle est donc rejouable et testable sans
 
 **Ce que les autres designs appellent.** `014` : `UpscaleModule::view_facts` (avant `PlanImageTask`,
 pour le bloc de caméra et l'interrupteur de vue) et le `SectionHook` de la section `Resolve`. `024` :
-la poignée `previous_resolved`, le transitoire `dilated_motion`, l'ancre `before_upscale` (B7). Le
+le transitoire `dilated_motion` (flou de mouvement), l'ancre `before_upscale` (B7), et l'entrée de la
+vitesse de la couche transparente (R-OCI-12). `015` (`shading_rate`) et `lumiere-indirecte` (P10,
+reflets d'écran) : la poignée `previous_resolved`. Le
 module de T-RND-11 : `frame_gen_inputs`. `niveaux-de-rendu` : le compteur `fraction_pinned_low_ms`
 par `upscale.status`.
 

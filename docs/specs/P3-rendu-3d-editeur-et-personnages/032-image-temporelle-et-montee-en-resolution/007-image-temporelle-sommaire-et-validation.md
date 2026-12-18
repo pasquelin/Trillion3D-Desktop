@@ -4,9 +4,9 @@
 |---|---|
 | **Chantier** | P3 |
 | **Statut** | BROUILLON |
-| **Date** | 2026-12-18 (décisions DEC-155, DEC-163, DEC-165, DEC-167, DEC-313, DEC-323 à DEC-327 ; appliquées le même jour : DEC-331 (profondeur de champ après l'agrandissement, mémoire des fabricants mesurée et non imposée), DEC-332 (jamais une technique brevetée, une autre voie pour chaque brevet ; pas de poste de mesure M5) et DEC-336 (résolution dynamique active en jeu, fixe pour les films ; cible publiée : au plus la moitié du temps de TSR ; réseau en deux variantes mesurées)) |
+| **Date** | 2026-12-18 (décisions DEC-155, DEC-163, DEC-165, DEC-167, DEC-313, DEC-323 à DEC-327 ; appliquées le même jour : DEC-331 (profondeur de champ après l'agrandissement, mémoire des fabricants mesurée et non imposée), DEC-332 (jamais une technique brevetée, une autre voie pour chaque brevet ; pas de poste de mesure M5), DEC-336 (résolution dynamique active en jeu, fixe pour les films ; cible publiée : au plus la moitié du temps de TSR ; réseau en deux variantes mesurées), DEC-340 (jamais de SDK de fabricant dans l'éditeur), DEC-348 (cinq niveaux de rendu) et DEC-349 (deux tailles de rendu par vue dans `014`, demande R-U2 accordée)) |
 | **Specs d'entrée** | `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/001-etude-reference.md` (lecture de l'app de référence, version 5.8) ; études `002` à `006` du même dossier (état de l'art, mise à jour du 2026-12-18) ; brief `../000-presentation-du-chantier/001-chantier-renderer.md` |
-| **Crates concernées** | `t3dd_upscale` (existante, vide) ; neuves : `t3dd_upscale_learned`, `t3dd_upscale_train` (outil), `t3dd_upscale_metalfx`, `t3dd_upscale_dlss`, `t3dd_upscale_fsr`, `t3dd_upscale_xess`, `t3dd_dlss_bridge`, `t3dd_fsr_bridge`, `t3dd_xess_bridge` ; touchée : `t3dd_metal_bridge` (MetalFX), `t3dd_editor` (panneau) |
+| **Crates concernées** | `t3dd_upscale` (existante, vide) ; neuves : `t3dd_upscale_learned`, `t3dd_upscale_train` (outil), `t3dd_upscale_metalfx`, `t3dd_upscale_dlss`, `t3dd_upscale_fsr`, `t3dd_upscale_xess`, `t3dd_dlss_bridge`, `t3dd_fsr_bridge`, `t3dd_xess_bridge`, `t3dd_test_scenes_upscale` (crate de mires de la famille « agrandissement ») ; touchée : `t3dd_metal_bridge` (MetalFX), `t3dd_editor` (panneau) |
 | **Designs dont celui-ci dépend** | `012-graphe-de-rendu` (validé), `013-shaders-et-pipelines` (validé), `014-rendu-de-la-scene` (validé) ; P2 : `gpu`, `presentation`, `mires` ; voisins sans recouvrement : `015` éclairage et matières, `024` ombres, ciel et image, `niveaux-de-rendu` (§3.3) |
 
 Sources de ce design, lues le 2026-12-18 : la spec et les études du dossier, en entier ; les designs
@@ -93,7 +93,7 @@ gain : B1 et `bench/cmp-agrandissement` se lisent ensemble.
 | EX-10 résolution dynamique sur temps de carte, budget, marge, réaction, amortissement, remplaçable | §3.38 à §3.40 ; l'heuristique est un trait enregistré, `FractionPolicy`, choisi par `upscale.dynamic.policy` ; `FractionController` en est la politique par défaut (`measured`) ; le module garde les bornes et la borne de fréquence, quelle que soit la politique (§4) |
 | EX-11 place dans la chaîne | §3.7 (profondeur de champ après, DEC-331) |
 | EX-12 copies réduites sans pénaliser les fabricants | §3.3 : aucune copie ici ; un seul chemin dans `024` pour tous |
-| EX-13 sortie gardée pour les reflets d'écran | §3.14, `previous_resolved` |
+| EX-13 sortie gardée pour les reflets d'écran | §3.14, `previous_resolved` ; lecteurs : les reflets d'écran de `lumiere-indirecte` (P10) et `shading_rate` de `015` |
 | EX-14 scène immobile et pause presque gratuites | §3.19, §3.20 |
 | EX-15 shaders préparés, permutations contrôlées | §3.26 ; C-3 |
 | EX-16 niveaux documentés, commutables sans coupure non annoncée | §3.26 |
@@ -171,7 +171,7 @@ gain : B1 et `bench/cmp-agrandissement` se lisent ensemble.
 | D8 | oui | toutes les ressources sont du graphe (historiques, transitoires) ; barrières, alias et file asynchrone décidés par le graphe ; la passe d'un SDK déclare ses états (§3.44 bis) | `vendor_pass_leaves_the_graph_states_as_declared` |
 | D9 | non | sans objet : aucun script | — |
 | D10 | oui | changer de méthode, de niveau, de format se fait à chaud, compilation de graphe en fond ; poids rechargeables par commande | `upscale.learned.load` ; essais de changement de niveau |
-| D11 | oui | un SDK fermé qui plante emporte le processus qui l'a chargé. Mesure prise : **aucun SDK de fabricant n'est chargé dans le processus de l'éditeur** ; ses vues emploient nos agrandisseurs ; un fabricant ne tourne que dans le processus enfant de « Jouer » (T-EDI-1), dont la chute n'emporte pas l'éditeur. Isoler le SDK du jeu lui-même dans un autre processus est rejeté : partage de textures et synchronisation à chaque image, au moins une image de latence (§13.4). Une erreur rendue par le SDK fait passer la vue à son repli. Risque restant : un jeu livré qui emploie un fabricant tombe avec lui ; question Q-U4 (§13.5) | `vendor_sdk_is_never_loaded_in_the_editor_process` ; `two_methods_never_crash_and_the_refusal_is_said` |
+| D11 | oui | un SDK fermé qui plante emporte le processus qui l'a chargé. **Jamais dans l'éditeur (DEC-340)** : aucun SDK d'agrandisseur d'un fabricant n'est chargé dans le processus de l'éditeur ; ses vues emploient nos agrandisseurs ; un fabricant ne tourne que dans le processus enfant lancé par « Jouer » (T-EDI-1), dont la chute ne ferme jamais l'éditeur. Isoler le SDK du jeu livré dans un autre processus est rejeté : partage de textures et synchronisation à chaque image, au moins une image de latence (§13.4) ; le fabricant reste une option éteinte par défaut. Une erreur rendue par le SDK fait passer la vue à son repli | `vendor_sdk_is_never_loaded_in_the_editor_process` ; `two_methods_never_crash_and_the_refusal_is_said` |
 | D12 | oui | rendu relatif à la caméra en 64 bits (`014`) : aucun réancrage à suivre (§3.16) ; une mémoire par joueur (§3.17) | `far_from_origin_motion_is_exact` ; `mires-rendu-echelle` |
 | D13 | oui | poids lus sans désérialisation, en fond ; capture écrite en fond ; rien n'est lu ni écrit dans l'image | `weights_file_is_read_without_copy` ; `dataset_capture_runs_off_the_image` |
 | D14 | oui | petites crates ; aucun générique public ; SDK isolés dans leurs crates-frontière et modules | carte des crates ; C-1 |
@@ -283,7 +283,7 @@ composants sont ceux de l'éditeur (DEC-265). Tout est livré par `image-tempore
 | bornes de la fraction ; courbe du temps de carte et de la fraction des dernières secondes | ligne et petit graphe neufs | idem | idem | `upscale.dynamic.status` |
 | historique : âge, mémoire, dernière coupure ; bouton « couper l'historique » | lignes et bouton neufs | idem | idem | `upscale.history.list`, `upscale.history.cut` |
 | état de gel de chaque vue, réveil | indicateur sur la vue 3D, ligne du panneau | idem | idem | `upscale.status`, `upscale.freeze.wake` |
-| mémoire d'un fabricant (mesure globale et source), budget ; bouton « libérer » | lignes | idem | idem | `upscale.history.list`, `upscale.vendor.flush`, `settings.set upscale.vendor.memory_budget_mib` |
+| mémoire d'un fabricant (mesure globale et source) **dans le processus enfant de « Jouer »** (DEC-340 : jamais dans l'éditeur), budget ; bouton « libérer » | lignes | idem | idem | `upscale.history.list`, `upscale.vendor.flush`, `settings.set upscale.vendor.memory_budget_mib` |
 | vues de diagnostic (poids, rejet, découverte, objets fins, réactivité, mouvement, transparence, décisions, gigue) | entrées de la section de diagnostic existante | idem ; les modes eux-mêmes sont dans `t3dd_upscale` (`src/debug.rs`, lot L2) | idem | `upscale.debug.view` |
 | étage 2 : poids, variante, chemin, taille, calibration | lignes ; bloquées et dites tant que `upscale_learned` n'est pas pris | idem | idem | `upscale.learned.info`, `upscale.learned.calibrate` |
 
@@ -320,8 +320,8 @@ Rien n'est accessible uniquement par ce panneau : il n'appelle que des commandes
 [017-ecarts-risques-questions-et-lots.md](017-ecarts-risques-questions-et-lots.md)
 
 Questions tranchées : Q-U1, Q-U2 et Q-U3 par DEC-336 ; l'ancienne question du Mac M5 par DEC-332 (non :
-ces chemins restent conçus sans être mesurés). Question restante : Q-U4 (SDK de fabricant dans l'éditeur,
-D11) : §13.5.
+ces chemins restent conçus sans être mesurés) ; le SDK de fabricant dans l'éditeur par DEC-340 (jamais).
+Aucune question ne reste ouverte (§13.5).
 
 ## 14. Découpage en lots
 [017-ecarts-risques-questions-et-lots.md](017-ecarts-risques-questions-et-lots.md)

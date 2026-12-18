@@ -54,7 +54,7 @@ d'avant ; constantes de vue.
 | désocclusion | profondeur prédite d'avant `z_p = z_proche + Δz` ; les 4 profondeurs de `nearest_depth` d'avant autour de la position d'avant (une lecture `gather`) ; **découvert** si `z_p` est plus loin que les quatre de plus que `upscale.depth.tolerance` × empreinte d'un pixel à cette profondeur | Yang 2020 §4.1 (validation de l'historique par la géométrie) |
 | réactivité | `max(réactivité de la matière /15, min(1 − transmittance, upscale.translucency.reactive_cap))` ; la transmittance vient de la couche transparente (§3.24) | AMD, FSR 2, « Reactive mask » : « applications should write alpha to the reactive mask […] clamping the maximum reactive value to around 0.9 », lu le 2026-12-18, https://gpuopen.com/manuals/fsr_sdk/techniques/super-resolution-temporal |
 | objet fin | §3.25 | ce design |
-| mouvement inconnu, animation de pixel | recopiés des masques | `014` §3.15 |
+| mouvement inconnu, animation de pixel | lus dans l'octet de masques, écrit par `material_classify` de `015` | `015` §3.8 |
 
 **Sorties.**
 
@@ -74,13 +74,14 @@ un échantillon en mémoire vidéo.
 
 **Notations.** `p` : pixel de sortie, centre `c_p`. `s` : échantillon de rendu, position vraie
 `x_s` = centre du pixel de rendu plus la gigue, exprimée en pixels de sortie. `σ` : largeur du noyau en
-pixels de sortie. `L(c)` : luminance. `w_cap = upscale.history.weight_cap`.
+pixels de sortie, tirée de `upscale.kernel.sigma` et `upscale.kernel.sigma_fill`. `L(c)` : luminance. `w_cap = upscale.history.weight_cap`.
 
 ```text
 1. voisinage   S(p) = les 3 × 3 échantillons de rendu autour du plus proche de c_p
 2. noyau       k_s = exp( −|x_s − c_p|² / (2 σ(p)²) )
-               σ(p) = σ_base si l'historique est plein ; s'élargit vers σ_fill quand W_h → 0 :
-               σ(p) = σ_fill + (σ_base − σ_fill) × (W_h / w_cap)
+               σ(p) = upscale.kernel.sigma si l'historique est plein ; s'élargit vers
+               upscale.kernel.sigma_fill quand W_h → 0 :
+               σ(p) = sigma_fill + (sigma − sigma_fill) × (W_h / w_cap)
 3. poids neufs a_s = k_s / (1 + L(c_s))                       (Karis 2014, poids 1/(1+L) ;
                                                                  Yang 2020, équation 4)
 4. historique  uv_p' = uv(c_p) + mouvement dilaté du plus proche de c_p
@@ -119,7 +120,7 @@ scintillement (Karis 2014, « Flickering » : « Clamping is an instantaneous im
 **Où est l'anticrénelage des pixels sans historique.** L'app de référence ajoute une passe
 d'anticrénelage spatial sur les pixels rejetés (spec §4, étape 10.f). Ici, le noyau **s'élargit de
 lui-même** quand le poids est faible (étape 2) : un pixel découvert reçoit un filtre plus large, sans
-passe de plus. Valeurs de `σ_base` et `σ_fill` : à mesurer sur B1 et B4.
+passe de plus. Valeurs de `upscale.kernel.sigma` et `upscale.kernel.sigma_fill` : à mesurer sur B1 et B4.
 
 **La sortie.** `view_colour` (RGBA16F, sortie) est la couleur de vue de `014` (§3.20 de `014`), lue
 par `Helpers`, `Export` et la chaîne de `024`. L'historique `accum_color` porte l'opaque seul ; la
@@ -145,6 +146,15 @@ translucency separate and composite »).
 **Coût.** La couche transparente n'a pas d'accumulation temporelle : ses bords gardent le crénelage de
 la définition de rendu, adouci par la lecture bicubique. **À mesurer** sur `ghost-resolve` (traînée)
 et `fine-detail-flicker` (scintillement des bords transparents).
+
+**La vitesse de la couche transparente** (réponse à la demande R-OCI-12 de `024` : « lire la vitesse
+de la couche transparente, RG16F, facultative »). Elle est **lue** quand elle existe. En mode
+`separate`, elle ne sert pas : la couche n'a pas d'historique, donc rien à reprojeter. En mode
+`merged` et pour un fabricant (couche composée avant l'appel), `upscale_prepare` choisit le mouvement
+de chaque pixel : celui de la couche quand sa transmittance est sous
+`upscale.translucency.motion_cutoff` (défaut 0,5 ; à mesurer sur `ghost-resolve`), celui de l'opaque
+sinon. Absente : le mouvement de l'opaque sert partout, et la réactivité tirée de la transmittance
+protège seule de la traînée.
 
 **Mode `merged` (réglage).** La couche est composée dans la couleur **avant** l'accumulation, dans
 `upscale_prepare` ; sa réactivité tirée de la transmittance (§3.22) protège de la traînée. C'est la
@@ -174,20 +184,22 @@ et sur B2 (temps).
 
 ### 3.26 Les niveaux de qualité (EX-16)
 
-Chaque niveau est un jeu de valeurs de réglages (REG-11) ; `niveaux-de-rendu` en fixe les noms. Ce
-design donne les valeurs de départ ; le coût et la qualité de chacun sont **publiés** par B1 et B2.
+Chaque niveau est un jeu de valeurs de réglages (REG-11). **Cinq niveaux, de 0 (mini) à 4 (sans plafond,
+qui reste celui du film)**, comme toutes les specs (DEC-348, T-RND-40) ; `niveaux-de-rendu` en fixe les
+noms. Ce design donne les valeurs de départ ; le coût et la qualité de chacun sont **publiés** par B1 et B2.
 
-| Réglage | bas | moyen | haut | sans plafond |
-|---------|-----|-------|------|--------------|
-| `upscale.method` (`auto`) | `accumulate` | `accumulate` | `accumulate`, puis `learned` S si B1 à B3 le justifient | `learned` M ou L si mesuré |
-| `upscale.thin.enabled` | non | oui | oui | oui |
-| lecture de l'historique | bilinéaire (4 lectures) | bicubique (5 lectures) | bicubique | bicubique |
-| voisinage | 3 × 3 | 3 × 3 | 3 × 3 | 3 × 3 |
-| `upscale.history.format` | R11G11B10 | R11G11B10 | R11G11B10 | RGBA16F (alpha permis) |
-| `upscale.history.weight_cap` | 12 | 16 | 16 | 24 |
-| `upscale.translucency.mode` | `merged` | `separate` | `separate` | `separate` |
+| Réglage | 0 (mini) | 1 (bas) | 2 (moyen) | 3 (haut) | 4 (sans plafond) |
+|---------|----------|---------|-----------|----------|------------------|
+| `upscale.method` (`auto`) | `accumulate` | `accumulate` | `accumulate` | `accumulate`, puis `learned` S si B1 à B3 le justifient | `learned` M ou L si mesuré |
+| `upscale.thin.enabled` (DEC-324 : éteint aux niveaux bas) | non | non | oui | oui | oui |
+| lecture de l'historique | bilinéaire (4 lectures) | bilinéaire | bicubique (5 lectures) | bicubique | bicubique |
+| voisinage | 3 × 3 | 3 × 3 | 3 × 3 | 3 × 3 | 3 × 3 |
+| `upscale.history.format` | R11G11B10 | R11G11B10 | R11G11B10 | R11G11B10 | RGBA16F (alpha permis) |
+| `upscale.history.weight_cap` | 8 | 12 | 16 | 16 | 24 |
+| `upscale.translucency.mode` | `merged` | `merged` | `separate` | `separate` | `separate` |
 
-Toutes les valeurs sont **à mesurer** ; elles partent des notions de l'étude (§6.2, paliers A à D).
+Toutes les valeurs sont **à mesurer** ; elles partent des notions de l'étude (§6.2, paliers A à D, étendus
+à cinq niveaux par DEC-348).
 
 **Changer de niveau en jeu.** Un niveau qui ne change pas l'identité garde l'historique ; un niveau
 qui change le format coupe, avec la cause `format_changed` annoncée (EX-16). Le renderer refait la
@@ -275,7 +287,7 @@ n'admettent pas d'historique (captures, reflets plans).
 | Filtre (`upscale.simple.filter`) | Ce que c'est | Source |
 |----------------------------------|--------------|--------|
 | `bicubic` | Catmull-Rom, cinq lectures bilinéaires | Yang 2020 §6.1 (« an approximate, optimized version of Catmull-Rom interpolator with as few as five bilinear texture fetches ») |
-| `edge_adaptive` | filtre qui suit les bords : notre écriture d'après l'algorithme publié de FSR 1 (« EASU »), code MIT | AMD, dépôt `GPUOpen-Effects/FidelityFX-FSR` (licence MIT **à relire au lot L1**, avis gardé dans la crate) |
+| `edge_adaptive` | filtre qui suit les bords : notre écriture d'après l'algorithme publié de FSR 1 (« EASU »), code MIT | AMD, dépôt `GPUOpen-Effects/FidelityFX-FSR` : licence MIT lue le 2026-12-18 (fichier `license.txt`, « Copyright (c) 2021 Advanced Micro Devices, Inc. », champ de licence `MIT` de l'API de GitHub) ; l'avis est gardé dans `U/licenses/` |
 
 Défaut : `bicubic` ; B1 dit si `edge_adaptive` gagne. L'app de référence garde l'agrandissement spatial
 **dans** sa chaîne de post-traitement, avec huit méthodes (spec §13) : ici, une méthode derrière le

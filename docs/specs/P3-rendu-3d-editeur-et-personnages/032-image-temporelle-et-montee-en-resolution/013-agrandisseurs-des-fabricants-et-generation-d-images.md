@@ -114,9 +114,7 @@ service :
 La vue qui employait le fabricant prend la méthode suivante de sa liste jusqu'à ce qu'elle le
 redemande ; l'objet est alors recréé hors de l'image (coupure `method_changed`). Événement
 `upscale.vendor_flushed { method, bytes_before, bytes_after, source }`. Essai
-`vendor_flush_gives_the_memory_back` : après `flush`, la mesure baisse au moins de la part de
-l'instance ; après `flush` avec `shutdown`, la mesure globale vaut zéro et l'écart de l'appareil revient
-à sa valeur d'avant l'initialisation, à la tolérance de mesure près.
+`vendor_flush_gives_the_memory_back` : (1) après `flush` sans arrêt, l'indice de libération est posé et la mesure globale baisse au moins de la part de l'instance, à la tolérance de mesure près (un cache que l'indice ne couvre pas peut rester) ; (2) après `flush` avec `shutdown`, la mesure globale vaut zéro et l'écart de l'appareil revient à sa valeur d'avant l'initialisation du SDK, à la tolérance de mesure près.
 
 **Sous un budget.** `upscale.vendor.memory_budget_mib` (défaut `0` : aucun budget ; par plateforme et
 par niveau), comparé à la **mesure globale** du SDK. Chaque adaptateur déclare si la mémoire de son SDK
@@ -153,6 +151,10 @@ moteur.
 | `budget_bytes` | 268 435 456 |
 | `state` | `over_budget_turned_off` |
 | `views` | `[main]` |
+
+**Jamais dans l'éditeur (DEC-340).** Aucun SDK d'agrandisseur d'un fabricant n'est chargé dans le
+processus de l'éditeur ; il ne tourne que dans le processus enfant lancé par « Jouer ». Les vues de
+l'éditeur prennent la méthode suivante de leur liste de repli, refus dit (`editor_process`).
 
 **Le gel.** Les adaptateurs n'admettent pas le gel en P3 : un SDK peut garder un état que le moteur ne
 voit pas, et sauter ses appels pourrait le désynchroniser. Une vue sur un fabricant tourne donc à
@@ -317,7 +319,7 @@ design de T-RND-11. Aucune génération d'images à nous avant les bancs et la l
 |-------|-----------------|-----|
 | `vendor_ignores_unknown_inputs` | un adaptateur qui ne lit pas un masque ne casse rien | L6 (double), L7 |
 | `vendor_output_of_another_extent_is_refused` | refus compté, vue sur son repli à l'image suivante | L6 |
-| `vendor_flush_gives_the_memory_back` | §3.45 : après `flush`, l'objet est détruit avec l'indice de libération posé ; la mesure globale baisse d'au moins la part de cette instance, à la tolérance de la mesure près (jamais « revient à sa valeur d'avant » : un cache partagé peut rester jusqu'à l'arrêt du SDK) | L6 (double), L7 (MetalFX), L8 à L10 conçus |
+| `vendor_flush_gives_the_memory_back` | §3.45 : (1) après `flush` sans arrêt, l'indice de libération est posé et la mesure globale baisse au moins de la part de l'instance, à la tolérance de mesure près (un cache que l'indice ne couvre pas peut rester) ; (2) après `flush` avec `shutdown`, la mesure globale vaut zéro et l'écart de l'appareil revient à sa valeur d'avant l'initialisation du SDK, à la tolérance de mesure près | L6 (double), L7 (MetalFX), L8 à L10 conçus |
 | `vendor_over_budget_turns_off_or_steps_down` | §3.45, budget bas posé par commande | L6 |
 | `vendor_memory_is_shown_with_its_source` | `upscale.history.list` donne la source de la mesure, dont `global` | L6 |
 | `adapter_conventions_match_the_sdk` | §3.50 | L7 à L10 |

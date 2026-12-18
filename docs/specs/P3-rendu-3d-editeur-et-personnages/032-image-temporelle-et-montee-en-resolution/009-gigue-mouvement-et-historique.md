@@ -99,7 +99,7 @@ devient un essai du contrat, joué sur le backend de référence et sur Metal :
 |--------|-------------|-------|
 | 1. des vecteurs qui portent la gigue | le mouvement retire la gigue courante et celle d'avant | `motion_carries_no_jitter` : caméra et scène fixes, gigue active ; mouvement nul à 10⁻⁴ pixel de sortie près sur toute l'image |
 | 2. un seul champ pour deux grilles | le mouvement est un champ continu en UV, lu à la position où on l'emploie : au centre du pixel de sortie pour l'historique, à la position avec gigue de l'échantillon pour le voisinage | `motion_is_read_where_it_is_used` : translation sous-pixel connue ; erreur de reprojection < 10⁻³ pixel de sortie |
-| 3. une profondeur avec gigue lue sans gigue | un point se reconstruit avec l'inverse de la projection **avec** gigue (la profondeur est tramée avec elle) | `depth_is_rebuilt_with_the_jittered_inverse` : position reconstruite d'un plan connu, erreur < 10⁻⁵ de la distance |
+| 3. une profondeur avec gigue (« jittered depth ») | **écart voulu, dit.** Frozen History corrige cette erreur en donnant une profondeur **sans** gigue (README : « Use unjittered depth for the registered geometry convention »). Notre profondeur est tramée par `014` avec la gigue : une profondeur sans gigue demanderait une seconde passe de profondeur. L'erreur visée est d'employer la profondeur comme si elle était sur la grille sans gigue ; ici, elle ne l'est jamais : un point se reconstruit avec l'inverse de la projection **avec** gigue (exact pour cet échantillon), la désocclusion compare des profondeurs aux positions vraies, et le réseau ne lit qu'un écart local de profondeur sur la grille de rendu, jamais reporté sur la grille de sortie. Le banc B14 compare au rejeu d'une profondeur sans gigue (deuxième tramage, banc seulement) ; un écart au-delà du bruit fait demander cette passe à `014` | `depth_is_rebuilt_with_the_jittered_inverse` : position reconstruite d'un plan connu, erreur < 10⁻⁵ de la distance ; B14 |
 | 4. un chemin direct non recalé | l'échantillon courant entre dans le noyau à sa position vraie (centre de pixel de rendu plus gigue), jamais au centre du pixel de sortie | `samples_enter_at_their_true_position` : mire d'un damier fixe ; après convergence, écart au mode de référence sous le seuil de B1 |
 
 **« Pas de vitesse » et « vitesse nulle »** (EX-2, INV-10). Le bit 5 des masques dit « mouvement
@@ -125,7 +125,7 @@ les écrivains sont sautés (demande R-R1 de `014`, reprise par ce design pour l
 | `upscale.nearest_depth` | R32 flottant | rendu (capacité) | 4 | profondeur la plus proche du voisinage 3×3, pour la désocclusion de l'image suivante |
 
 **Lisible par d'autres.** La couche d'avant de `accum_color` est donnée aux autres modules par la
-poignée `previous_resolved` (EX-13 : reflets d'écran de l'image suivante). Elle porte la couleur
+poignée `previous_resolved`, lue à l'image suivante par les reflets d'écran de `lumiere-indirecte` (P10) et la passe facultative `shading_rate` de `015` (`015-…/018-structure-de-l-image-apres-la-geometrie.md`, passe 6) (EX-13). Elle porte la couleur
 **opaque** pré-exposée ; la pré-exposition d'avant est dans l'état d'exposition. Un agrandisseur de
 fabricant écrit sa sortie dans une couleur gardée de même nom (§3.45) : le lecteur ne voit aucune
 différence de forme.

@@ -94,6 +94,11 @@ existantes sur les réglages (aujourd'hui, ce sont des données d'exemple).
 | champ `QualityScale` (« Échelle ») | 33 à 100 % | `upscale.fraction` (le plus petit pas `k/D` au moins égal à la valeur) ; le mode passe à « personnalisé » dans la ligne affichée, sans mode neuf : seule la valeur se lit |
 | champ `QualityDynamic` (« Adaptative ») | — | `upscale.fraction.mode = dynamic` (allumé) ou `fixed` (éteint) |
 
+**Les bornes** (REG-6). Le défaut de `upscale.fraction.min` vaut 6/16 à tous les niveaux : chaque mode
+et toute valeur du champ « Échelle » (33 % donne 6/16) s'écrivent donc sans refus. Un projet qui relève
+`upscale.fraction.min` au-dessus d'un mode voit ce mode **bloqué et dit** dans le panneau (la ligne
+nomme le réglage qui le bloque) ; l'écriture par commande est refusée avec la plage admise.
+
 Les rapports 1, 1,5, 1,7, 2 et 3 sont aussi ceux que publie FSR 4.1.2 pour ses modes (« Scaling modes » :
 NativeAA, Quality, Balanced, Performance, Ultra performance ; manuel lu le 2026-12-18) : la
 correspondance avec `upscale.vendor.quality` en découle. Les
@@ -107,7 +112,7 @@ Aucun recouvrement. Une ligne par chose ; une seule colonne « possède » par l
 | Chose | Possédée par | Ce que ce design en fait |
 |-------|--------------|--------------------------|
 | La passe de vitesse, le format physique de sa cible | `014` (§3.15) | il lit ; il fixe les conventions logiques (§3.5) et demande leur écriture dans le texte de `014` (R-U3) |
-| Le masque d'animation de pixel et la réactivité d'une matière (valeurs par matière) | `015` éclairage et matières : la table GPU unique des matières (DEC-325, Q-7) | il lit les bits que la passe de vitesse de `014` y recopie |
+| Le masque d'animation de pixel et la réactivité d'une matière (valeurs par matière) | `015` éclairage et matières : la table GPU unique des matières (DEC-325, Q-7) | un seul écrivain des bits du masque : la passe `material_classify` de `015` (`015-…/018-structure-de-l-image-apres-la-geometrie.md` §3.8 ; `019-…` « Les masques pour l'agrandisseur ») ; ce design les **lit**, n'écrit rien |
 | La couche transparente (couleur prémultipliée et transmittance), l'ordre de la transparence | `024` ombres, ciel et image (EX-13 de sa spec) | il lit cette couche ; il en tire la réactivité (§3.24) |
 | L'exposition, la pré-exposition dans l'image, sans copie vers le processeur | `024` (EX-15 de sa spec) | il lit le tampon d'état d'exposition ; absent, il lie une constante neutre (§3.18) |
 | La profondeur de champ (**après** l'agrandissement par défaut) | `024` (DEC-331, qui révise DEC-324 Q-4) | elle lit la couleur de vue à la définition de sortie ; ce design n'en sait rien ; l'ordre « avant » reste possible par un réglage de `024`, seulement pour le banc B7, qui compare les deux ordres |
@@ -167,10 +172,11 @@ l'ignore ; le renderer ne casse pas (EX-3). Les entrées sont à la **définitio
 |--------|--------|--------------|--------------------------------|
 | couleur de scène | RGBA16F, linéaire, espace de travail `render.working_color_space` (`014` §3.20) | lumière (`015`, ou `shade_plain` de `014`), atmosphère (`024`) | **pré-exposée** (multipliée par la pré-exposition courante) ; avant profondeur de champ (DEC-331), flou de mouvement, bloom, exposition et tonalité (EX-11, INV-8 de la spec) ; sous l'ordre de banc « avant » de B7 seulement : après la profondeur de champ |
 | couche transparente | RGBA16F : couleur prémultipliée, transmittance dans A | `024` | facultative ; absente : aucune transparence ; pré-exposée comme la couleur |
+| vitesse de la couche transparente (réponse à R-OCI-12 de `024`) | RG16F, définition de rendu | `024` | facultative ; mêmes conventions que le mouvement (UV, vers la position d'avant, sans gigue) ; lue en mode `merged` et pour les fabricants (§3.24) ; absente : le mouvement de l'opaque sert partout |
 | profondeur | D32F inversée, plan lointain infini (`014` §3.8) | `014` | tramée **avec** la gigue ; un point se reconstruit avec l'inverse de la projection **avec** gigue (test 3 de §3.13) |
 | mouvement | deux demi-flottants (`014` §3.15) | `014`, passe `velocity` | en unités de la vue (UV dans [0, 1]), **vers la position d'avant** (uv d'avant − uv courante), **sans gigue** : les deux gigues sont retirées (tests 1 et 2 de §3.13) |
 | delta de profondeur | un demi-flottant (`014` §3.15) | `014` | profondeur inversée de ce point dans l'image d'avant, moins sa profondeur courante |
-| masques | un octet par pixel (`014` §3.15) | recopiés de la table des matières (`015`) par la passe `velocity` | bits 0 à 3 : réactivité de la matière (0 à 15, lue `/15`) ; bit 4 : animation de pixel ; bit 5 : mouvement inconnu (« pas de vitesse », INV-10) ; bits 6 et 7 : réservés, à zéro |
+| masques | un octet par pixel (`014` §3.15) | **un seul écrivain** : la passe `material_classify` de `015`, qui lit la table des matières (`015-…/018-…` §3.8) | bits 0 à 3 : réactivité de la matière (0 à 15, lue `/15`) ; bit 4 : animation de pixel ; bit 5 : mouvement inconnu (« pas de vitesse », INV-10), écrit par la même passe dès la précision R-U5 de `015`, à zéro d'ici là ; bits 6 et 7 : réservés, à zéro ; ce design ne fait que lire |
 | tampon de visibilité | deux plans (`014` §3.14) | `014` | lu seulement pour le masque des objets fins (§3.25), aux niveaux moyens et hauts (DEC-324 Q-1) |
 | état d'exposition | 16 octets : pré-exposition courante, pré-exposition d'avant, exposition, version | `024` | absent : une constante (1, 1, 1, 0) que ce design lie lui-même (§3.18) |
 | constantes de vue | bloc de `view_setup` (`014` §3.8) | `014` | portent la gigue (pixels de rendu), les matrices courantes et d'avant, avec et sans gigue |
@@ -183,7 +189,7 @@ l'ignore ; le renderer ne casse pas (EX-3). Les entrées sont à la **définitio
 | Sortie | Format | Règle |
 |--------|--------|-------|
 | couleur de la vue | RGBA16F, linéaire, pré-exposée, **à l'étendue de la sortie** | écrite dans la couleur de vue que lisent `Helpers` et `Export` (`014` §3.18, §3.20) ; une sortie d'une autre étendue est un **refus** (`upscale.vendor_contract_broken`), jamais une image fausse |
-| historique de couleur (lisible à l'image suivante) | celui de l'agrandisseur | lu par les reflets d'écran de l'image suivante (EX-13) par une poignée `previous_resolved` (§3.14) |
+| historique de couleur (lisible à l'image suivante) | celui de l'agrandisseur | lu à l'image suivante par les reflets d'écran de `lumiere-indirecte` (P10) et la passe facultative `shading_rate` de `015` (`015-…/018-structure-de-l-image-apres-la-geometrie.md`, passe 6) (EX-13) par une poignée `previous_resolved` (§3.14) |
 | compteurs | part de pixels rejetés, part sans historique | lus par le gel et la détection de coupure (§3.15, §3.19) |
 
 **Bornes publiées.** Chaque agrandisseur déclare sa plage de fraction (`f_min`, `f_max`), lue sur
@@ -213,7 +219,8 @@ qui précède l'image, le module résout la méthode **effective** :
 
 Chaque refus est **dit** : l'événement `upscale.method_refused` porte la méthode, la vue et la raison
 (`module_not_chosen`, `capability_missing`, `licence_not_accepted`, `view_kind`, `out_of_bounds`,
-`vendor_failed`). Le résultat se lit par `upscale.status`. **Il n'existe ni assertion ni arrêt**
+`vendor_failed`, `editor_process` : un fabricant n'est jamais chargé dans le processus de l'éditeur,
+DEC-340). Le résultat se lit par `upscale.status`. **Il n'existe ni assertion ni arrêt**
 quand deux agrandisseurs se disputent une vue : il n'y en a jamais deux, la règle en choisit un.
 
 **Une seule méthode par vue et par image.** Changer de méthode est une opération hors de l'image :
@@ -326,7 +333,7 @@ Ce design ne déclare aucune passe hors de `Resolve`. Il donne des **valeurs**, 
 | fraction de rendu, étendues de rendu et de sortie | deux étendues par vue | ce design, au point de service | `014` (étendue des ressources d'avant `Resolve`, demande R-U2), `024` (définition de ses passes) | chaque image |
 | fait `jitter_frozen` | booléen par vue | ce design | interrupteur de vue de `014` §3.17 | avant `PlanImageTask` |
 | événement et compteur de coupure | `upscale.history_cut`, `cut_serial` par vue | ce design | nuages, brouillard, lumière indirecte, flou de mouvement (`024`, P10) | événement ; compteur lu au point de service |
-| couleur résolue d'avant | poignée `previous_resolved` (historique du graphe) | ce design, ou l'adaptateur d'un fabricant | reflets d'écran (`015`) | dans l'image suivante |
+| couleur résolue d'avant | poignée `previous_resolved` (historique du graphe) | ce design, ou l'adaptateur d'un fabricant | les reflets d'écran de `lumiere-indirecte` (P10) et la passe facultative `shading_rate` de `015` (`015-…/018-structure-de-l-image-apres-la-geometrie.md`, passe 6) | dans l'image suivante |
 | vitesse dilatée (mouvement de l'avant-plan, 3×3) | transitoire RG16F, définition de rendu | passe `upscale_prepare` | flou de mouvement (`024`, facultatif) | dans la même image |
 | fait de saturation de la résolution dynamique | `fraction_pinned_low_ms` par vue | ce design | `niveaux-de-rendu` | au point de service |
 | entrées de la génération d'images | `FrameGenInputs` (§3.51) | ce design | module de T-RND-11, `presentation` | dans la même image |
@@ -336,9 +343,9 @@ Ce design ne déclare aucune passe hors de `Resolve`. Il donne des **valeurs**, 
 | Demande | À qui | Pourquoi | Sans elle |
 |---------|-------|----------|-----------|
 | R-U1 : une étendue de ressource mise à l'échelle par une cellule lue à chaque image | `012` | la résolution dynamique sans recompiler | la fraction ne change qu'aux changements de réglage, hors de l'image ; la résolution dynamique est bloquée et dite |
-| R-U2 : deux étendues dans une vue (rendu avant `Resolve`, sortie après) et deux couleurs (`scene_colour`, `view_colour`) | `014` | l'agrandissement lui-même | aucune fraction < 1 |
-| R-U3 : les conventions du mouvement et des masques écrites dans le texte de `014` §3.15 | `014` | un contrat écrit une fois | ce design les tient seul ; risque d'écart |
+| R-U2 : deux étendues dans une vue (rendu avant `Resolve`, sortie après) et deux couleurs (`scene_colour`, `view_colour`) ; **accordée par DEC-349**, précision écrite au texte de `014` par le lot L1 | `014` | l'agrandissement lui-même | aucune fraction < 1 |
+| R-U3 : les conventions du mouvement et la disposition des bits du masque écrites dans le texte de `014` §3.15 (l'écrivain des bits reste `material_classify` de `015`) | `014` | un contrat écrit une fois | ce design les tient seul ; risque d'écart |
 | R-U4 : `mip_bias_scale` lu par la bibliothèque de reconstruction | `014` | biais de détail sans état | textures floues aux fractions < 1 |
-| R-U5 : fait `animated_materials_present` | `015` | le gel ne fige pas une matière animée | le gel est éteint quand le module de lumière est pris (juste, plus coûteux, compté) |
+| R-U5 : fait `animated_materials_present` ; bit 5 « mouvement inconnu » écrit par `material_classify` | `015` | le gel ne fige pas une matière animée ; un seul écrivain du masque | le gel est éteint quand le module de lumière est pris (juste, plus coûteux, compté) ; bit 5 à zéro |
 | R-U6 : fait `exposure_settle_images` et l'état d'exposition dans l'image | `024` | le gel attend la pose de l'exposition | gel après la règle du §3.19 seule ; état d'exposition constant |
 | G-U1 : capacités `wave_ops`, `float16`, `int8_dot` | `gpu.md` | chemins de l'étage 2 et des réductions | calcul ordinaire en 32 bits, dit |

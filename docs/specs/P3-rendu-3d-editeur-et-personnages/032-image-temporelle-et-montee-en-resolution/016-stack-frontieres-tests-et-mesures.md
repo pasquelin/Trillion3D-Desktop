@@ -210,9 +210,9 @@ commandes (§9). S'y ajoutent :
 | `no_mean_or_deviation_of_colour_in_the_rejection` | revue automatique : aucune variance de couleur dans les shaders de rejet (recherche de motifs dans les sources Slang, liste fermée) | L2, L13 |
 | `still_view_submits_none_of_its_passes` (étendu) | `Resolve` comprise | L3 |
 | `everything_is_given_back_when_turned_off` | §6 | L1 |
-| `vendor_sdk_is_never_loaded_in_the_editor_process` | D11 : dans l'éditeur, aucune bibliothèque de fabricant n'est chargée tant que `upscale.vendor.in_editor_process` est faux ; dans le processus enfant de « Jouer », elle l'est | L6 |
+| `vendor_sdk_is_never_loaded_in_the_editor_process` | D11, DEC-340 : dans le processus de l'éditeur, aucune bibliothèque de fabricant n'est jamais chargée, quels que soient les réglages ; dans le processus enfant de « Jouer », elle l'est | L6 |
 
-**Exemple exécutable.** `examples/p3-agrandissement` : la scène dense de `examples/p3-scene` (brief de
+**Exemple exécutable.** `examples/p3-agrandissement` (lot L3, qui possède aussi sa ligne `members`) : la scène dense de `examples/p3-scene` (brief de
 P3), une caméra qui se promène puis s'arrête ; le terminal choisit la méthode, la fraction, la boucle,
 la vue de diagnostic ; il montre le gel (temps de carte nul) et la coupure. Lancé et piloté depuis le
 terminal (règle n°3).
@@ -265,7 +265,7 @@ possible ; aucune image d'un autre jeu).
 | `image-temporelle-L11-capture-de-donnees` | `dataset_capture_runs_off_the_image`, `dataset_targets_are_the_reference_mode` | — | — |
 | `image-temporelle-L12-outil-d-entrainement` | `training_uses_the_same_mix_as_the_engine` | B12 | — |
 | `image-temporelle-L13-reseau` | §3.36 quinquies | B1, B2, B3, B13, B15 | les trois mires de L2 |
-| `image-temporelle-L14-mire-de-traine` | la mire verte et son mutant rouge | — | `ghost-resolve` |
+| `image-temporelle-L14-mire-de-traine` | la mire jouable sur `simple` et son mutant rouge, avant L2 | — | `ghost-resolve` |
 | `image-temporelle-L15-banc-de-comparaison` | — | `bench/cmp-agrandissement` | — |
 
 ### Le double de fabricant, pour essayer les adaptateurs sans le matériel
