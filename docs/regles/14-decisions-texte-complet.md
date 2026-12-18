@@ -1101,3 +1101,14 @@ Le mainteneur a demandé de vérifier que la spec 027 ne refait pas ce que fourn
 | Personnage rapide | celui de la bibliothèque, complété (plusieurs personnages…) ; le Rust garde la vitesse libre et les règles du jeu (révise DEC-176 sur ce point) |
 | Une seule couche au web | oui, partout ; changement de résultats mesuré et accepté |
 | Réflexes des poupées | ceux de la bibliothèque ; l'animation (019) choisit actes et profils (précise DEC-133) |
+
+## DEC-363 — niveaux de rendu : quatre réponses (2026-12-18)
+
+Questionnaire sur `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/001-etude-reference.md`, section 14.
+
+| Question | Réponse |
+|---|---|
+| Q-1 niveau sans plafond | c'est le cinquième niveau ; cinq niveaux en tout (DEC-146, DEC-348) |
+| Q-2 défaut sur machine inconnue | « moyen » |
+| Q-5 choix du niveau de départ | faits lus au démarrage (carte, mémoire, cœurs) et table de politique mesurée avant la livraison ; aucun banc chez le joueur (DEC-148) |
+| Q-9 résolution dynamique | la boucle reste à `032` ; `369` fixe les valeurs par niveau |
