@@ -116,7 +116,7 @@ les reprend ou répond par une question au mainteneur.
 
 | Sujet | 018 (préparation) | 017 (ce design) |
 |-------|-------------------|-----------------|
-| Identité (`AssetId`, `PackageId`), nom lisible | définit (DEC-328) | lit |
+| Identité (`AssetId`, `AssetPackageId`), nom lisible | définit (DEC-328) | lit |
 | Format du paquet, de la table d'un conteneur, de l'en-tête | définit, écrit (`t3dd_asset`) | lit par l'interface de lecture de `t3dd_asset` |
 | Compression : codec par bloc, niveau, taille de trame zstd, dictionnaires | choisit à l'écriture | décode tous les codecs que 018 peut écrire ; mesure (`bench/codecs-blocs`) |
 | Chiffrement : algorithme, clés, identifiants | écrit | déchiffre ; refuse au montage un conteneur dont la clé manque |
@@ -152,7 +152,7 @@ les reprend ou répond par une question au mainteneur.
 | **F-14** | La liste des pipelines qu'un paquet demande (T-IO-11) | D6 |
 | **F-15** | L'écart de la géométrie dense (un bloc par groupe, DEC-320) reste lisible comme des étendues de taille variable | aucun format à part |
 | **F-16** | Une étendue de texture dit sa préparation dans un ensemble fermé { aucune, préparation BCn version n } (format à nous, DEC-331) ; la préparation est **sans perte** à inverser ; une réduction d'entropie avec perte, si 018 la prend, ne demande aucune inversion et n'apparaît pas ici | l'inversion se fait au décodage, droit dans la destination |
-| **F-17** | Le **paquet de démarrage** contient le **jeu d'étendues témoin** de la calibration : pour chaque sorte (BC7, ASTC, géométrie, son) et chaque codec que le projet écrit, de 8 à 32 étendues réelles du jeu, choisies par la cuisson (les plus fréquentes dans les traces) ; **producteur : la cuisson de 018** ; la table les marque `calibration_probe` | la calibration mesure les vrais décodeurs sur les vraies données, sans fichier d'essai écrit |
+| **F-17** | Le **paquet de démarrage** contient le **jeu d'étendues témoin** de la calibration : pour chaque sorte (BC7, ASTC, géométrie, son) et chaque codec que le projet écrit, de 8 à 32 étendues réelles du jeu, choisies par la cuisson (les plus fréquentes dans les traces) ; **producteur : la cuisson de 018** ; la table les marque `calibration_probe` | la calibration mesure les décodeurs que le premier chargement n'a pas exercés sur de vraies données, sans fichier d'essai écrit (partie 009, §3.6.1) |
 
 **Si 018 refuse une exigence**, la question revient au mainteneur (partie 015, §13.4) ; ce design ne
 choisit pas à la place de 018.

@@ -27,8 +27,8 @@ pub enum Destination {
     Owned(BufferLease),                 // a lease from the service's pool, returned with the result
     Upload { bytes: u32 },              // written in the upload ring by gpu.md's `upload_write` callback
                                         // (§3.8, line 110): no slice leaves the ring; the outcome gives the range
-    HeapRange(HeapRangeId),             // a range in a streaming heap of the GPU
-    TextureRegion(TextureRegionId),     // a tile or mip region
+    HeapRange(Placement, u64),          // gpu.md `Placement` (heap, offset) in a streaming heap, and the length
+    TextureRegion(TextureRegion),       // gpu.md `TextureRegion` (texture, mip, layer, corner)
 }
 
 pub struct ReadRequest {
@@ -88,7 +88,8 @@ pub trait ReadPath: Send {                        // implemented by each native 
 // t3dd_streaming
 pub struct AssetLoader { /* owned by the module `streaming` */ }
 pub struct LoadTicket(RawHandle);
-pub enum LoadTarget { Asset(AssetId), Package(PackageId) }   // ids from t3dd_base / t3dd_asset (018)
+pub enum LoadTarget { Asset(AssetId), Package(AssetPackageId) }   // AssetPackageId: the package identity that 018 declares in t3dd_asset;
+                                                              // not t3dd_shader's PackageId (packages of shaders)
 pub enum LoadState { Queued, Reading, Preparing, Installing, Published, Failed(ErrorCode), Cancelled }
 
 impl AssetLoader {
@@ -115,7 +116,7 @@ pub enum PrepareStep { Continue, Done(PreparedAsset), Failed(ErrorCode) }   // o
 pub struct PreparedAsset { /* owned, 'static + Send: CPU objects, GPU descriptions, reserved heap ranges */ }
 pub struct InstallContext<'a> { /* gpu device (create placed, copy, bind), resident table entry, deadline of the node, event writer */ _p: PhantomData<&'a ()> }
 impl InstallContext<'_> { pub fn time_left(&self) -> NanoDuration; }
-pub enum InstallOutcome { Installed { copies_done_at: GpuWaitValue }, Again, Failed(ErrorCode) }  // Again: budget spent, retry next point
+pub enum InstallOutcome { Installed { copies_done_at: TimelinePoint }, Again, Failed(ErrorCode) }   // TimelinePoint: t3dd_gpu, queue/timeline.rs  // Again: budget spent, retry next point
 
 pub trait RuntimeKind: Send + Sync {                          // the runtime half of the per-type contract (DEC-328)
     fn kind(&self) -> NameKey;
@@ -140,6 +141,19 @@ pub struct UnitLevel(pub u8);                                                   
 pub struct LevelWish { pub unit: UnitId, pub wanted: UnitLevel, pub level: UnitLevel, pub priority: f32,
                        pub class: ReadClass, pub deadline: Nanos, pub bytes: [u64; 2] /* cpu, gpu */, pub extents: ExtentSpan }
 pub struct ColdHint { pub recompute_ns: u64, pub bytes: u32 }                    // measured at first production
+pub struct ResidentEntry {                                                        // one row of the resident table
+    pub handle: AssetHandle, pub kind: NameKey, pub version: u32, pub holders: u32,
+    pub state: ResidentState, pub bytes: [u64; 2] /* cpu, gpu */, pub last_use: Nanos,
+    pub payload: ResidentPayload,                                                 // the kind's own data, a handle into its pool
+}
+pub enum ResidentState { Published, Unheld, Leaving { after: TimelinePoint } }
+pub struct ResidentPayload { pub pool: u16, pub slot: RawHandle }                // owned by the kind's module, no pointer
+pub enum SwapOutcome { Swapped { old_free_after: TimelinePoint }, Again, Refused(ErrorCode) }
+pub struct EpochSet { pub views: u64, pub visible: u64, pub units: u64, pub budget: u64, pub settings: u64 }   // counters; a change = a new value
+pub enum EpochKind { Views, Visible, Units, Budget, Settings }
+pub struct ArrivedLevel { pub unit: UnitId, pub level: UnitLevel, pub dest: Destination, pub upload_range: Option<BufferRange> }
+pub struct ExtentSpan { pub source: SourceId, pub first: u32, pub count: u16 }   // extents `first..first+count` of the container table
+pub enum ForceUntil { Released, For(NanoDuration) }
 
 impl ResidencyManager {
     pub fn register_client(&mut self, client: Box<dyn ResidencyClient>) -> ClientId;      // module install, not in a frame
@@ -188,6 +202,7 @@ viennent pas de l'app de référence.
 | `stream.force_resident` | `assets[]`, `level?` (`max`), `until?` (`release` ou `ms`) | unités forcées | `control` | non | — |
 | `stream.pause` / `stream.resume` | — | état | `control` ; plus aucune demande de niveau (le chargement de paquets continue) | non | `stream.paused`, `stream.resumed` |
 | `stream.loading.begin` / `.end` | — | état « chargement » | `control` ; budgets de chargement, carte permise | non | `stream.loading_changed` |
+| `stream.paths.get` | — | chemins de texture disponibles (éparse, recréation placée), bloqués avec leur raison, choisi, forcé | `observe` | non | — |
 | `stream.path.force` | `texture_path` (`auto`, `sparse`, `placed`) | chemin pris | `control` | non | — |
 | `stream.trace.record.start` / `.stop` | `name` | trace écrite (source d'asset) | `control` ; sortie de développement | non | `stream.trace_written` |
 | `stream.trace.mark` | `label` | instant | `control` | non | — |
@@ -215,7 +230,9 @@ banc nommé), `derived(...)`, `fact:`. Portée : moteur, projet, plateforme, uti
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
 | `io.read.threads` | entier ou `auto` | `auto` : profondeur utile mesurée (`io.calibration.depth_target_fraction` du meilleur débit), départ 4 ; `to_measure: bench/io-lecture` | 1 à `io.read.threads_max` | fils | plateforme, utilisateur | `reload(threads)` | — |
 | `io.read.threads_max` | entier | 32 ; `reasoning:` au-delà, aucun SSD publié ne gagne ([S76] : saturation à 4-8) | 1 à 256 | fils | plateforme | `reload(threads)` | — |
-| `io.read.max_in_flight` | entier ou `auto` | `auto` = 4 × fils ou capacité du chemin natif ; plafond 64 | 1 à 1 024 | lectures | plateforme | `next_boundary` | — |
+| `io.read.max_in_flight` | entier ou `auto` | `auto` = le plus grand de 4 × `io.read.threads` et de la capacité du chemin natif, au plus `io.read.max_in_flight_cap` | 1 à 1 024 | lectures | plateforme | `next_boundary` | — |
+| `io.read.max_in_flight_cap` | entier | 64 ; `reasoning:` [S76] : un SSD rapide sature à 4-8 lectures en vol ; 64 laisse la marge des chemins natifs | 1 à 1 024 | lectures | plateforme | `next_boundary` | — |
+| `io.read.buffers` | entier ou `auto` | `auto` = `io.read.pool_bytes` ÷ `io.read.buffer_bytes` | 2 à 65 536 | tampons | plateforme | `reload(pool)` | — |
 | `io.read.max_raw_bytes` | octets | 1 Mio ; `to_measure: bench/io-lecture` | 16 Kio à 16 Mio | octets | plateforme | `reload(pool)` | — |
 | `io.read.buffer_bytes` | octets | = `io.read.max_raw_bytes` | idem | octets | plateforme | `reload(pool)` | — |
 | `io.read.pool_bytes` | octets ou `auto` | `auto` = 2 × `max_in_flight` × `buffer_bytes`, au plus `io.read.pool_memory_fraction` de la mémoire permise | 1 Mio à 1 Gio | octets | plateforme | `reload(pool)` | — |
@@ -235,10 +252,10 @@ banc nommé), `derived(...)`, `fact:`. Portée : moteur, projet, plateforme, uti
 | `io.decode.zstd_decoder` | choix | `auto` (banc, DEC-329, DEC-331 ; la version C livrée si elle gagne, aucune préversion, DEC-336) ; avant banc : `ruzstd` | décodeurs admis | — | moteur | `build` | — |
 | `io.decode.conditioning_on` | choix | `auto` : inversion sur le processeur en jeu, sur la carte en chargement si la calibration le permet | `auto`, `cpu`, `gpu` | — | plateforme | `next_boundary` | — |
 | `io.calibration.depth_target_fraction` | réel | 0,95 ; `reasoning:` au-delà, un fil de plus gagne moins qu'il ne coûte en mémoire de tampons ; `to_measure: bench/io-lecture` | 0,5 à 1 | — | plateforme | à la calibration suivante | — |
+| `io.calibration.min_samples` | entier | 256 | 16 à 100 000 | lectures | moteur | à la calibration suivante | — |
 | `io.calibration.latency_probes`, `.latency_probe_bytes` | entier ; octets | 64 ; 16 Kio (`F_ALIGN`) | 8 à 4 096 ; 4 Kio à 1 Mio | lectures ; octets | moteur | à la calibration suivante | — |
 | `io.read.pool_memory_fraction` | réel | 0,01 ; `reasoning:` la réserve ne doit pas peser sur une petite machine | 0,001 à 0,25 | mémoire permise | plateforme | `reload(pool)` | — |
 | `io.calibration.budget_ms` | entier | 200 | 0 à 10 000 | ms | moteur | au démarrage suivant | — |
-| `io.calibration.probe_bytes` | octets | 64 Mio | 1 Mio à 1 Gio | octets | moteur | au démarrage suivant | — |
 | `io.verify.policy` | choix | `untrusted` ; §3.14 | `untrusted`, `all`, `none` | — | projet | `next_boundary` | — |
 | `io.trust.project_key` | clé publique | celle du projet (018) | — | — | projet | `reload(sources)` | — |
 | `io.dstorage.staging_bytes` | octets | 32 Mio ; [S16] | 8 Mio à 512 Mio | octets | plateforme | `reload(path)` | — |

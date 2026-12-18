@@ -1,6 +1,8 @@
 # etude-effets-visuels — 3. L'état de l'art, technique par technique … 3.18 Effets déterministes pour le séquenceur et le rendu image par image
 Index : [etude-effets-visuels.md](002-etudes-etude-effets-visuels.md)
 
+> Mise à jour du 2026-12-18 : AVBOIT chiffré (010 §22), compactage et tri (009 §16), fumée en grille (009 §18), fluides (009 §19), caches (009 §20), lumière des particules (010 §24), jeux récents (008 §15).
+
 ## 3. L'état de l'art, technique par technique
 
 ### 3.1 Particules : simulation GPU, simulation CPU, émetteurs

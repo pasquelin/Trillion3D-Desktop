@@ -28,6 +28,14 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 |---|---|---|
 | [03-01-3-l-etat-de-l-art-technique-par-techni.md](003-etudes-etude-effets-visuels-l-etat-de-l-art-technique-par-techni.md) | 466 | 3. L'état de l'art, technique par technique … 3.18 Effets déterministes pour le séquenceur et le rendu image par image |
 | [06-01-6-ce-que-les-designs-ecrits-et-a-venir.md](004-etudes-etude-effets-visuels-ce-que-les-designs-ecrits-et-a-venir.md) | 81 | 6. Ce que les designs écrits et à venir doivent prévoir … 6.9 P3, P8, P9, P11 (pour mémoire) |
+| [008-etudes-etude-effets-visuels-mise-a-jour-2026-12-18-methode-brevets-et-jeux.md](008-etudes-etude-effets-visuels-mise-a-jour-2026-12-18-methode-brevets-et-jeux.md) | 140 | 13. Mise à jour du 2026-12-18 : méthode, brevets lus, jeux récents … 15. Ce que font les jeux récents |
+| [009-etudes-etude-effets-visuels-mise-a-jour-2026-12-18-simulation-memoire-et-grilles.md](009-etudes-etude-effets-visuels-mise-a-jour-2026-12-18-simulation-memoire-et-grilles.md) | 336 | 16. Simulation GPU : compactage, tri, mémoire … 21. Bancs ajoutés |
+| [010-etudes-etude-effets-visuels-mise-a-jour-2026-12-18-rendu-lumiere-et-resume.md](010-etudes-etude-effets-visuels-mise-a-jour-2026-12-18-rendu-lumiere-et-resume.md) | 310 | 22. Transparence des particules … 30. Questions pour le mainteneur |
+
+> **Mise à jour du 2026-12-18 (DEC-323).** Les parties 008 à 010 complètent cette étude : revendication 1 de huit
+> textes de brevets lue (008 §14, qui remplace §2.3), chiffres d'AVBOIT (010 §22), trois voies de grille creuse
+> (009 §18), risque de pipelines par effet (009 §17), tri GPU sur Apple (009 §16.2), caches (009 §20), questions
+> neuves (010 §30). En cas de contradiction, la partie la plus récente l'emporte.
 
 ## 1. Ce que le mainteneur a décidé, et la question que l'étude tranche
 
@@ -96,6 +104,8 @@ une base publique y sont notées « hypothèse de la base, pas une conclusion ju
 | US 7,692,647 | Microsoft | rendu de pluie : particules de pluie synthétiques construites à partir d'échantillons d'images de vraie pluie, masque de pluie ombré | accordé 2010-04-06 | fragments de revendications seulement | notre pluie ne part pas d'échantillons d'images de pluie réelle ; faible risque (**inférence**) : non tranché |
 | US 6,989,840 | NVIDIA | transparence sans ordre : mélanger des informations de couleur et d'opacité de couches de profondeur dans un ordre prédéterminé | publication 2006 | texte non lu ; ancien, probablement expiré (**non vérifié**) | à confirmer expiré |
 
+**Mise à jour du 2026-12-18.** La revendication 1 de US 9,940,689, US 10,580,198, US 12,064,688 est lue en entier ; celle de US 12,651,098 en extrait. NVIDIA a obtenu US 12,651,098 le 2026-06-09 et a publié une suite (US 2026/0397691) le 2026-12-10. Voir 008 §14.
+
 ### 2.2 Ce que la recherche n'a pas trouvé, et ce que cela ne prouve pas
 
 Les recherches de brevets actifs sur les sujets suivants n'ont rien ramené (résultat de
@@ -122,6 +132,8 @@ doit relire ce point avant P3** : non tranché. Le brevet sur les décalques ci-
 même titulaire, ce qui rend la question plus pressante (**inférence**).
 
 ### 2.3 Règle que je propose
+
+> **Remplacée le 2026-12-18 par 008 §14.3** (sept règles, après lecture des revendications).
 
 Pour les effets : (1) aucune subdivision hiérarchique de la vue pour les décalques ; (2) aucune
 simulation de fumée dont la mémoire creuse est allouée par **prédiction du processeur** (famille
@@ -326,13 +338,13 @@ trouvée n'en donne qui soit comparable.
 
 ## 10. Ce qui n'est pas vérifié
 
-- **Aucune revendication de brevet lue en entier.** Seules les revendications 1 de deux brevets
+- **(Corrigé le 2026-12-18 : voir 008 §14.)** **Aucune revendication de brevet lue en entier.** Seules les revendications 1 de deux brevets
   NVIDIA ont été résumées par la page d'une base publique ; le brevet Activision n'a été lu que dans
   sa description ; le brevet Microsoft par fragments.
 - **L'absence de brevet** sur les particules GPU, les planches d'images, la collision par champ de
   distance, les graphes d'effets et les décalques sur maillages animés est un résultat de recherche,
   pas une preuve.
-- **AVBOIT** : diapositives non lues (PDF illisible dans mon outil) ; aucun chiffre de performance ;
+- **AVBOIT** (corrigé le 2026-12-18 : diapositives lues, voir 010 §22) : diapositives non lues (PDF illisible dans mon outil) ; aucun chiffre de performance ;
   statut de brevet non cherché.
 - **Frostbite Emitter Graph** : diapositives non lues ; je n'ai que le résumé.
 - **Article de Wickedengine (2017)** : lu seulement par le résumé des résultats de recherche (la

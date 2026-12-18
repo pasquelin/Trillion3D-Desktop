@@ -77,7 +77,7 @@ change cette colonne pour ce fichier de tête).
 | `SourceId`, `SourceKind` | une source montée : `LocalFile`, `Download`, `ColdStore` | le service (table des sources) |
 | `ReadPath` | le chemin natif : `ThreadPool`, `MetalQueue`, `Uring`, `WindowsRing`, `DirectStorage`, `ConsoleKit`, `BrowserFetch` | choisi au démarrage, relu par commande |
 | `BlockCodec` | `None`, `Lz4`, `Zstd { dict: Option<u16> }`, `Gdeflate`, `ReservedNeural` | — |
-| `Destination` | `Owned(BufferLease)`, `Upload { bytes }` (écrit dans l'anneau d'envoi par le rappel `upload_write` de `gpu.md` §3.8 ligne 110 : aucune tranche ne sort de l'anneau ; le résultat rend la plage `BufferRange`), `HeapRange(HeapRangeId)`, `TextureRegion(TextureRegionId)` | l'appelant prête, le service écrit, l'appelant reprend à la fin |
+| `Destination` | `Owned(BufferLease)`, `Upload { bytes }` (écrit dans l'anneau d'envoi par le rappel `upload_write` de `gpu.md` §3.8 ligne 110 : aucune tranche ne sort de l'anneau ; le résultat rend la plage `BufferRange`), `HeapRange(Placement, u64)` (`Placement` de `t3dd_gpu`, `memory/kinds.rs`), `TextureRegion(TextureRegion)` (`TextureRegion` de `t3dd_gpu`, `tape/format.rs`) | l'appelant prête, le service écrit, l'appelant reprend à la fin |
 | `ReadBufferPool` | tampons de lecture alignés, réservés au démarrage | le service |
 | `DecodePlacement` | `Cpu`, `Gpu` : où se décode une étendue | décidé par demande, d'après `io.decode.gpu_when` et la calibration |
 | `IoCalibration` | les mesures du démarrage : latence aléatoire, profondeur utile, débit des décodeurs, débit du décodage sur la carte | le service ; gardées dans le dossier de cache de l'utilisateur, par empreinte de la machine |
@@ -90,7 +90,7 @@ change cette colonne pour ce fichier de tête).
 | `AssetLoader` | les demandes de chargement, les tickets, les clôtures, les étapes | le module `streaming` ; ses tables vivent dans le module, touchées par le lot de service et par les tâches qui ne possèdent que leurs entrées |
 | `LoadTicket` | poignée générationnelle d'une demande de chargement | l'appelant |
 | `LoadState` | `Queued`, `Reading`, `Preparing`, `Installing`, `Published`, `Failed(ErrorCode)`, `Cancelled` | — |
-| `ResidentTable` | `AssetHandle` → état, version, comptes de détenteurs, niveau résident, mémoire par genre | le module ; écrite au lot de service seulement ; lue sans verrou par une copie publiée à chaque point de service (`SequencedRing` de `core.md`) |
+| `ResidentTable` | `AssetHandle` → état, version, comptes de détenteurs, niveau résident, mémoire par genre | le module ; écrite au lot de service seulement ; lue sans verrou par une **copie publiée**, de la façon dont `frame.md` publie ses tables lues par les commandes (`004-point-de-service-et-publication.md`, A38.15 (h) : table refaite hors du chemin d'une image et échangée d'un coup par `arc-swap`, déjà dans l'espace de travail) ; ici, trois copies réservées tournent : le point de service où la table a changé écrit dans la copie que plus aucun lecteur ne tient, puis l'échange ; rien ne change, rien n'est publié ; aucune allocation en régime |
 | `RuntimeKind` | la moitié « runtime » du contrat d'un type d'asset : `prepare`, `install`, `release`, `swap`, `payloads` | chaque module qui déclare un type (rendu, son, physique…) ; enregistré dans la table des types de 018 |
 | `ResidencyManager` | budgets, priorités, époques, demandes de niveaux | le module |
 | `ResidencyClient` | trait objet d'un client (textures, maillages, sons, géométrie dense, texture virtuelle) | chaque module client |
@@ -142,7 +142,7 @@ Tout se lit au démarrage (DEC-148) : nombre et niveaux de cœurs (`t3dd_topolog
 | page | tampons alignés sur 4 Kio | 16 Kio (Apple), 64 Kio (certains ARM) | `page_bytes` lu ; l'alignement d'une étendue est `F_ALIGN` = 16 Kio, multiple de chaque page connue ; une page lue plus grande que 16 Kio (64 Kio) fait lire le bord en plus, compté (`io.read.align_waste_bytes`) |
 | mémoire | budget processeur petit ; étage froid utile si le SSD existe ; réserve de tampons réduite par la règle (`io.read.pool_bytes` dérivé de la mémoire permise) | gros budgets ; nœuds mémoire : les tampons d'un fil de lecture sont pris dans la réserve du nœud de ce fil quand l'ordonnanceur expose les nœuds (`ordonnanceur.md` §3.15) | règles en fraction de la mémoire permise lue |
 | GPU | GPU intégré : décodage sur la carte **perdant** en général ([S83] : 0,66 Go/s contre 6,21 sans compression) : la calibration le refuse | plusieurs GPU : un tas de streaming par appareil, un budget par appareil ; une ressource demandée par deux appareils est lue une fois, envoyée deux fois | `gpu.md` §3.8 (`multi_gpu`) |
-| disque | latence aléatoire élevée (disque à plateau, carte SD) : l'ordre par place s'allume (`io.queue.order = auto`) ; profondeur faible | profondeur jusqu'à `io.read.max_in_flight` (défaut 64), lectures de 1 Mio permises (`io.read.max_raw_bytes`) | calibration au démarrage, relue sur commande |
+| disque | latence aléatoire élevée (disque à plateau, carte SD) : l'ordre par place s'allume (`io.queue.order = auto`) ; profondeur faible | profondeur jusqu'au plafond `io.read.max_in_flight_cap` (défaut 64), lectures de 1 Mio permises (`io.read.max_raw_bytes`) | calibration au démarrage, relue sur commande |
 | cadence | 30 à 60 Hz : la part du streaming suit la période, plus de temps par image | 240 Hz : 4,2 ms par image ; la même part donne moins de temps par image, plus d'images par seconde | toutes les parts sont des fractions de la période (Q-3) |
 
 **Exemple sur la machine de mesure (M2 Max, à mesurer)** : 8 cœurs rapides et 4 lents ; pages de
@@ -177,21 +177,29 @@ Les chemins de PlayStation et de Xbox vivent dans des dépôts à part, sous la 
    d'une file Metal IO, d'une fabrique DirectStorage), système de fichiers du dossier du jeu
    (`O_DIRECT` accepté ?), état BypassIO.
 2. Il lit la calibration gardée pour l'empreinte de la machine (modèle de processeur, carte, pilote,
-   volume du jeu) ; si elle manque ou si l'empreinte a changé, il la refait **à la première phase de chargement qui suit la première image** (`stream.loading` vrai : écran de chargement, pistes en pause ou endormies ; toutes les mesures, carte comprise, au même moment),
-   en tâche de fond, sous `io.calibration.budget_ms` (défaut 200 ms au total, en pas) ; d'ici là, il prend
-   les défauts écrits (profondeur 4, ordre `priority_only`, décodage sur le processeur).
+   volume du jeu) ; si elle manque ou si l'empreinte a changé, **le premier chargement part tout de suite avec les défauts
+   écrits** (profondeur 4, ordre `priority_only`, décodage sur le processeur), et **la mesure se fait pendant
+   ce chargement, sur ses propres lectures et ses propres décodages** (mesure passive : latence et débit de
+   chaque lecture, débit de chaque tâche de décodage) ; les valeurs mesurées prennent effet dès qu'elles
+   sont sûres (`io.calibration.min_samples` lectures, défaut 256), au milieu du chargement si possible.
+   Seul ce que le chargement n'a pas exercé (un décodeur qu'il n'a pas employé, le décodage sur la carte)
+   se mesure sur le jeu d'étendues témoin (F-17), dans la même phase, sous `io.calibration.budget_ms`
+   (défaut 200 ms au total, en pas). **Écart dit** : ce premier chargement, sur une machine neuve, part avec
+   les défauts. **Pourquoi c'est le meilleur pour l'utilisateur** : mesurer avant ce chargement retarderait
+   la première image de jusqu'à 200 ms à chaque changement d'empreinte, pour un gain borné (la profondeur 4
+   atteint déjà la saturation de 4 à 8 lectures mesurée sur SSD rapide, [S76]) ; la mesure passive ne
+   coûte rien et rattrape le reste pendant le chargement même.
 3. Il choisit le chemin le mieux classé par la calibration parmi les chemins disponibles ; un chemin
    forcé par réglage l'emporte, et le statut le dit.
 4. Il publie `io.paths` (chemin, état, raison) et émet `io.calibrated`.
 
 **Ce que la calibration mesure** (chaque mesure est bornée, en pas, annulable ; elle ne lit que des
-fichiers du jeu déjà présents, ou un fichier d'essai de `io.calibration.probe_bytes` écrit dans le
-dossier de cache s'il n'y en a pas) :
+fichiers du jeu, jamais un fichier d'essai écrit, F-17) :
 
 | Mesure | Comment | Sert à |
 |--------|---------|--------|
-| latence aléatoire à profondeur 1 | `io.calibration.latency_probes` lectures (défaut 64) de `io.calibration.latency_probe_bytes` (défaut 16 Kio, `F_ALIGN`) à des places tirées dans les conteneurs | `io.queue.order = auto` |
-| débit à profondeur 1, 2, 4, 8, 16 | lectures de 256 Kio en vol | `io.read.threads` et `io.read.max_in_flight` `auto` |
+| latence aléatoire à profondeur 1 | les lectures du premier chargement ; à défaut, `io.calibration.latency_probes` lectures (défaut 64) de `io.calibration.latency_probe_bytes` (défaut 16 Kio, `F_ALIGN`) à des places tirées dans les conteneurs | `io.queue.order = auto` |
+| débit à profondeur 1, 2, 4, 8, 16 | les lectures du chargement, la profondeur montée par paliers pendant qu'il tourne | `io.read.threads` et `io.read.max_in_flight` `auto` |
 | débit de chaque décodeur | décodage d'un jeu d'étendues témoin (BC7, ASTC, géométrie, son) du paquet de démarrage, produit par la cuisson de 018 (F-17) | choix du chemin de décodage, prévision du budget |
 | débit du décodage sur la carte | même jeu, sur la file de fond, dans la même phase de chargement | `DecodePlacement::Gpu` permis ou non |
 
@@ -200,7 +208,7 @@ machine ; écrit d'un bloc dans un fichier temporaire puis renommé ; relu au d�
 
 | Champ | Taille | Contenu |
 |-------|--------|---------|
-| magique, version | 8 + 2 octets | `T3DDIOCAL`, version du format |
+| magique, bourrage, version | 9 + 1 + 2 octets | `T3DDIOCAL` (9 octets), un octet nul, version du format |
 | empreinte de la machine | 32 octets | `ContentHash` de (processeur, carte, version du pilote, identifiant du volume du jeu) |
 | date | 8 octets | `UtcTime` (audit seulement) |
 | latence aléatoire | 4 octets | µs, médiane |

@@ -804,3 +804,7 @@ Questionnaire sur la mise à jour de l'état de l'art de `019-animation/` (parti
 | OpenRigLogic | importeur facultatif (contre la recommandation « comparateur seulement ») ; licence MIT relue avant import |
 | Cadence des personnages secondaires | 30 ou 60 Hz, interpolés à 120 Hz |
 | Bases CMU et ACCAD | admises en plus de 100STYLE (complète DEC-178), avec mention des auteurs ; fichiers bruts jamais redistribués ; licence relue avant usage |
+
+## DEC-340 — SDK des fabricants hors de l'éditeur (2026-12-18)
+
+Question de la spec `032-image-temporelle-et-montee-en-resolution/` (D11). Un SDK fermé qui plante emporte le processus qui le charge. Réponse du mainteneur (recommandation prise) : aucun SDK d'agrandisseur d'un fabricant n'est chargé dans le processus de l'éditeur ; il tourne seulement dans le processus enfant lancé par « Jouer ». Un plantage du SDK ne ferme jamais l'éditeur.

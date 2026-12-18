@@ -42,7 +42,7 @@ touche jamais l'ordre par place** (§3.9) : les deux réglages sont indépendant
 
 **Garantie de service.** Sous charge saturante, une demande de classe c est servie au plus tard après
 la somme des plafonds de c et des classes au-dessus en promotion successive (borne écrite : `Background`
-5 promotions au plus). `bench/io-file-attente` publie le 99,9e centile de l'attente par classe sous
+4 promotions au plus, de `background` à `blocking`). `bench/io-file-attente` publie le 99,9e centile de l'attente par classe sous
 une charge qui sature le disque, et compare à cette borne.
 
 ### 3.9 La file : tas par classe, ordre par place

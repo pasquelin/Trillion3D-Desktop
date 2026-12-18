@@ -3,7 +3,7 @@ Index : [chargement](007-chargement-sommaire-et-validation.md)
 
 ### 3.16 Ce qu'un chargement est
 
-Une **demande de chargement** vise un asset (`AssetId`) ou un paquet (`PackageId`), avec une classe
+Une **demande de chargement** vise un asset (`AssetId`) ou un paquet (`AssetPackageId`), avec une classe
 (§3.8 de la partie 010), un **demandeur** (`Requester`) et, au besoin, un niveau voulu de ses charges
 diffusées. Elle rend tout de suite un `LoadTicket`. Le chargeur :
 

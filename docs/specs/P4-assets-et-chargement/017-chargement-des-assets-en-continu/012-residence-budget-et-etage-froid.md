@@ -247,7 +247,7 @@ la source. **Quota** : `stream.cold.quota_bytes` (défaut `auto` = le plus petit
 | Fichier | Forme |
 |---------|-------|
 | `blocks-NNNN.bin` | suite de blocs de 64 Kio ; un bloc porte une unité ou un morceau d'unité ; aucun en-tête (l'index dit tout) |
-| `index.bin` | en-tête : magique `T3DDCOLD` (8 octets), version (2), nombre d'entrées (4), `ContentHash` de l'empreinte de la machine et du projet (32) ; puis des entrées fixes de 64 octets : identité d'unité (`AssetId`, 16), client (`NameKey` réduit à un rang de 2 octets), niveau (2), fichier (2), premier bloc (4), nombre de blocs (4), taille utile (4), `ContentHash` du contenu (32), dernier usage en secondes depuis l'ouverture du cache (4), réservé (2) ; lu par `zerocopy` |
+| `index.bin` | en-tête : magique `T3DDCOLD` (8 octets), version (2), nombre d'entrées (4), `ContentHash` de l'empreinte de la machine et du projet (32) ; puis des entrées fixes de 72 octets : identité d'unité (`AssetId`, 16), client (`NameKey` réduit à un rang de 2 octets), niveau (2), fichier (2), premier bloc (4), nombre de blocs (4), taille utile (4), `ContentHash` du contenu (32), dernier usage en secondes depuis l'ouverture du cache (4), réservé (2) ; lu par `zerocopy` |
 | `index.bin.tmp` | l'index neuf, écrit au `stop` du module et toutes les `stream.cold.index_flush_ms` (défaut 30 000) en fond, puis renommé ; un index illisible ou d'une autre empreinte vide l'étage froid, dit |
 
 Une entrée n'existe dans l'index qu'après l'écriture complète de ses blocs ; un arrêt brutal perd au plus
