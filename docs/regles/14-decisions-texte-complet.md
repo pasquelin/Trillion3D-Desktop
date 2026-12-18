@@ -720,3 +720,19 @@ Questionnaire sur `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-a
 | Q-12 rendu hors temps réel | même chaîne que le jeu, déterministe, à pas fixe |
 | Q-5 sons courts compressés | réponse du mainteneur : « sur internet il préconise quoi, c'est quoi le mieux ? il faut le meilleur » ; la recherche tranche, preuves à l'appui |
 | Q-9 surcharge | couper d'abord les voix les moins audibles, puis baisser la qualité des filtres |
+
+## DEC-334 — météo, nuages, textures et physique : huit réponses (2026-12-18)
+
+Questionnaire sur la recherche « ciel et météo de GTA 6 » (moteur RAGE de Rockstar, RDR2 au SIGGRAPH 2019, entretien de Game Informer du 2026-09-29, Digital Foundry du 2026-11-18) et sur l'état de l'art de `027-physique/` (parties 007 et 008).
+
+| Question | Réponse |
+|---|---|
+| Météo locale | un seul champ météo (couverture, type, pluie, vent, humidité du sol) dans le ciel de P3 ; ciel, brouillard, sol mouillé, flaques et particules le lisent ; le sol sèche avec le temps ; le champ change par tuiles, sans coût quand rien ne change |
+| Nuages en P3 | couches 2,5D pour le ciel lointain et nuages en volume pour les nuages proches aux niveaux hauts, tous deux dès P3 (révise DEC-326 Q-7) |
+| Textures | formats ouverts avec RDO : BC7, BC5, BC4 sur PC et consoles, ASTC sur Apple et mobiles ; textures virtuelles pour la mémoire résidente ; aucune compression neuronale |
+| 027 index des requêtes | index à nous à deux niveaux (arbres fixes par cellule, arbre des corps actifs, instantané lu sans verrou) ; l'arbre du moteur physique en repli si le banc le montre aussi bon |
+| 027 événements | tableaux par pas, triés par paire, sans rappel ; ensemble des paires dans la photo ; contact continu éteint par défaut, activable par forme |
+| 027 matériaux | table à identifiants 16 bits ; moyenne pondérée, modes explicites, exceptions par paire ; un seul coefficient de frottement ; zones de surface cuites ; sommeil en secondes et en m/s |
+| 027 perception des foules | une grille à cases triées, module de perception de P6 |
+
+Brevets relevés par la recherche, à éviter par une autre voie (DEC-332) : Take-Two US 12,263,404 (lumière rebondie du sol par carte vue d'en haut), US 11,534,688 (traces hors de la vue), US 10,685,152 (fluides sur surface 2D projetés sur le modèle).
