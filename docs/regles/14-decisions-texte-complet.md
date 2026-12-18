@@ -827,3 +827,19 @@ Questionnaire sur `026-particules/001-etude-reference.md` (section 14) et sur la
 | Q-13 export web | dégradation automatique, plus une commande qui dit ce que l'export perd |
 
 Brevets ajoutés à la lecture : NVIDIA US 12,651,098 (FLIP creux) et sa suite US 2026/0397691, US 9,646,412, la demande de transparence par pointillé US 2010/0188416 ; aucune de ces voies n'est employée.
+
+## DEC-342 — terrain et végétation ; précision sur la poignée d'asset (2026-12-18)
+
+Questionnaire sur `030-terrain-et-vegetation/001-etude-reference.md` (section 14) et sur la recherche du 2026-12-18 (parties 017 à 019).
+
+| Question | Réponse |
+|---|---|
+| Q-1 à Q-4, Q-7 à Q-15 | toutes les recommandations prouvées de la partie 019, section 1 : sol en grille de hauteurs par tuiles de 64 m, maillage déduit sur GPU, falaises et grottes en géométrie posée ; carte d'indices de matière et texture virtuelle ; le terrain est une surface comme une autre, horizon par champ de hauteur pour l'ombre lointaine ; un seul champ de vent (vecteur, bruit, tourbillons) ; représentant lointain choisi par erreur d'écran ; un graphe de placement, lourd cuit, léger sur GPU ; deltas creux par tuile pour le terrain modifié et sa collision ; le fichier garde la source, les tuiles cuites sont un cache ; budget en ms par étage ; splines en données, rastérisées par tuile touchée |
+| Précision de la hauteur | 16 bits avec décalage et échelle par tuile ; copie 32 bits pour la physique |
+| Indice de matière | 16 bits ; second indice et poids en option |
+| Végétation basse lointaine | estampée dans le terrain |
+| Arbre sur sol creusé en jeu | réponse du mainteneur : « réglable par l'utilisateur, 1 ou 2 » : il suit le sol et tombe ou disparaît au-delà d'un seuil, ou il reste en place |
+| Arbres lointains au vent | distance d'arrêt d'animation, réglable |
+| Ombre de l'herbe lointaine | texture d'ombre posée sur le sol au-delà de la portée des brins ; à accorder avec la spec 024 |
+
+Précision de l'agent qui conduit sur DEC-338 : la troisième relecture de la spec 017 a trouvé `AssetHandle` déjà défini dans `t3dd_ecs` (`crates/t3dd_ecs/src/identity/mod.rs`, design validé `004-monde-entites-et-composants`). La question posée au mainteneur ignorait ce type. Pour ne pas faire de doublon, `t3dd_asset` réexporte `t3dd_ecs::AssetHandle` et ne le redéfinit pas ; la table des résidents reste dans `t3dd_streaming`.
