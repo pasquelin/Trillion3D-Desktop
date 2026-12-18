@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p29-1-10-lots-inscrits-le-2026-11-30-apr.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p29-1-10-lots-inscrits-le-2026-11-30-apr.md`
 
 - **Id** : `reflect-variantes-par-nom` (neuf, 2026-12-02, **ligne de l'architecte, validée avec `ecs.md` amendement 33 et `reglages.md` amendement 25 par DEC-233 le 2026-12-02** ; né de l'arrêt partiel de l'auteur de `commandes-L3-second-temps` ; sur le chemin de la première fenêtre par `commandes-L3` ; **en deux temps**, relus et fusionnés l'un après l'autre)
 - **Contenu** : **une liste de choix non vide s'écrit dans un réglage par toutes les voies** : le lecteur de la réflexion lit entier un élément d'énumération donné par un texte, comme un scalaire, et l'ajoute par `push_item` une fois accepté (de même dans une option vide, par son `set_from`) ; le porteur `ChosenVariant` (neuf, concret) ; le `from_reflected` d'une énumération dérivée, de `ColorSpace` et de `PhotometricUnit` fait la variante sans champ de ce rang, sans valeur de départ ; la version publiée d'une liste garde sa forme ; **le coût d'une liste lue** (DEC-080, `ecs.md` amendement 33 point 3) : les `push_item` de `SettingList` et de `KeyedSetting` font croître leur `Vec` par doublement (`reglages.md` amendement 25 point 5, validé), la lecture d'une valeur de réglage refuse une liste à son premier élément au-delà de `setting.max_list_items` ; **second temps** : un petit vecteur et un espace nommé par le projet lus entiers (`ecs.md` amendement 33 point 4)

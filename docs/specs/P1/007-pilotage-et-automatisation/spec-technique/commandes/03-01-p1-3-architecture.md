@@ -71,7 +71,7 @@ au p99, sans verrou ni allocation) n'entre pas dans cette règle : aucune forme 
 renvoyé au point M1, à trancher par la mesure (§13). La première écriture disait « la plus légère — A, puis B, puis C » :
 cet ordre supposait A la plus légère, ce que la mesure dément, et exigeait un réveil qu'aucune
 forme ne tient ; elle est remplacée. La demande, avec le détail des seuils, est versée à
-`docs/specs/P1/00-bancs-preparatoires/commandes.md`. Recommandation avant mesure : A, qui n'ajoutait
+`docs/specs/P1/000-chantier/P1-bancs-preparatoires/commandes.md`. Recommandation avant mesure : A, qui n'ajoutait
 aucune bibliothèque d'exécution au jeu. Le reste du design ne
 dépend pas de la forme : la frame ne voit que deux files sans verrou et une fonction de
 réveil (§5).

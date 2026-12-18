@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p20-1-6-reglages-md-14.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p20-1-6-reglages-md-14.md`
 
 - **Id** : `scene-L3`
 - **Contenu** : compositions ; seconde passe : instances différées

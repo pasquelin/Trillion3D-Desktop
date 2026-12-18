@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
 
 - **Id** : `commandes-pour-le-monde` (créé par le conducteur le 2026-12-09, demandes de l'amendement 44 d'`ecs.md` ; `commandes.md` amendement 65 point 8)
 - **Contenu** : points 1 à 7 de `commandes.md` amendement 65 : `ValueText` (les valeurs d'un type nommé à l'exécution), la conversion des places par la porte, les `args` imbriqués de `command.batch` et `command.call` en places, les mondes prêtés d'un passage (`lends_tracks`), le réglage `command.value_max_bytes` ; page du manuel `docs/help/en/world/world-commands.md` (la forme d'une valeur, le passage d'un monde à l'autre)

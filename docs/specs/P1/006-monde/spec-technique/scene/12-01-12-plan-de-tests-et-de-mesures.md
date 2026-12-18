@@ -132,7 +132,7 @@ B11), avec les scènes de comparaison de P3.
 
 Mesuré **avant la porte** (règle 03, « Mesurer avant la porte »). La demande complète, pour l'agent
 qui écrira le banc (jeu de données, candidates et leurs versions, récepteur de référence, conditions
-de mesure), est `docs/specs/P1/00-bancs-preparatoires/scene.md` ; ce qui fait foi pour le design est la
+de mesure), est `docs/specs/P1/000-chantier/P1-bancs-preparatoires/scene.md` ; ce qui fait foi pour le design est la
 table et les règles ci-dessous. Un écart qui ne dépasse pas deux fois le plus grand écart
 interquartile des deux mesures s'écrit « dans le bruit » et ne tranche rien.
 
@@ -275,7 +275,7 @@ de les confirmer ; §13) :
 
 ### Questions ouvertes des fiches de bancs : réponses (seconde passe)
 
-Les fiches de `docs/specs/P1/00-bancs-preparatoires/scene.md` (commit `5ba746a`) posent trois questions :
+Les fiches de `docs/specs/P1/000-chantier/P1-bancs-preparatoires/scene.md` (commit `5ba746a`) posent trois questions :
 
 | Question de la fiche | Réponse | Pourquoi |
 |----------------------|---------|----------|

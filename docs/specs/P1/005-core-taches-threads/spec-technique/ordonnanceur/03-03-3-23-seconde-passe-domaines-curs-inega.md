@@ -263,7 +263,7 @@ la crate, ou d'un site non couvert, n'est pas reprise (le worker rend sa place e
 (amendement 34 points 21 et 22).
 Essais : ceux de l'amendement 34 point 13 (lot `tasks-fin-sans-blocage`).
 
-**Ce que ce design tranche pour le banc `prep-panne-systeme`** (fiche `docs/specs/P1/00-bancs-preparatoires/
+**Ce que ce design tranche pour le banc `prep-panne-systeme`** (fiche `docs/specs/P1/000-chantier/P1-bancs-preparatoires/
 ordonnanceur.md`, « Troisième passe », questions 1 à 5, tranchées avant la mesure) :
 1. **La taille.** La lecture stricte de DEC-204 reste : **tout écart de taille va au mainteneur**, sans
    seuil ni catégorie (DEC-130 : tout gain au-delà du bruit compte), et toujours présenté de la même

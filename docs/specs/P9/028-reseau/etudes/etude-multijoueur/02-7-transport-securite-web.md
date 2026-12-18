@@ -51,7 +51,7 @@ str0m ; `fixed` et `libm`. Rien de tout cela n'est admis ou refusé avant ce con
 ### 7.2 quinn et la licence refusée
 
 quinn 0.11.12 a pour options par défaut `tracing-log`, `platform-verifier`, `runtime-tokio`,
-`rustls-ring`, `bloom` [source : Cargo.toml de quinn, lien ci-dessus]. `docs/specs/P9/00-chantier-P9-reseau.md` et
+`rustls-ring`, `bloom` [source : Cargo.toml de quinn, lien ci-dessus]. `docs/specs/P9/000-chantier/P9-reseau.md` et
 `docs/regles/04-stack-imposee.md` disent déjà que `platform-verifier` tire une dépendance sous
 CDLA-Permissive-2.0, refusée. Le vérificateur de plateforme demande au système (macOS, Windows,
 Android) si un certificat est de confiance ; `rustls-platform-verifier` est MIT OR Apache-2.0

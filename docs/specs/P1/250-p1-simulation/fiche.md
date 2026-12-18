@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/04-01-4-incoherences-entre-les-14.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/04-01-4-incoherences-entre-les-14.md`
 
 - **11** : 12
 - **« mécanisme de `reglages.md` », « fusionnées »** : C-9 sur `p1-simulation` à `reglages-L4`

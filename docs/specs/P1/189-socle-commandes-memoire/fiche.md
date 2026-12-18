@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p29-1-10-lots-inscrits-le-2026-11-30-apr.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p29-1-10-lots-inscrits-le-2026-11-30-apr.md`
 
 - **Id** : `socle-commandes-memoire` (neuf, 2026-12-05 ; `core.md` amendement 30 point 4 ; P1, avant la porte de P1, hors du chemin de la première fenêtre)
 - **Contenu** : les quatre commandes du socle que `core-L7b` n'écrit pas, chacune telle que le §9 de `core.md` la promet : `memory.arena.list` (les comptes de l'arène de chaque worker publiés dans sa place à la fin d'une étape, `Scheduler::arena_list`) ; `memory.pool.list` (un annuaire des pools de `t3dd_alloc`, aucune écriture de plus par insertion ni par retrait, aucun verrou ; les vivants publiés par le propriétaire à son point de service) ; `memory.trim` (la demande posée, le vidage au nœud S5 du lot qui suit : `World::trim`, puis l'étape `trim` de chaque module en marche ; la réponse quand le vidage est fait, jamais en bloquant un lot ; dans un hôte sans piste, les arènes et `allocator`) ; `memory.pressure.simulate` (un alias : les fonctions de commande `simulate_facts` et `clear_facts` de `t3dd_settings/src/commands/session.rs` rendues publiques, garde `development_only` comprise ; `none` par `clear_facts` ; annulation `undone_by = result`) ; un maillon qui manque dans `t3dd_frame`, `t3dd_module`, `t3dd_ecs` ou `t3dd_engine/src/run/**` hors de son exception s'arrête au départ, il ne s'écrit pas hors des fichiers du lot ; la réponse de `memory.trim` porte ce que rend un vidage de service (magasins, monde, emplacements de l'anneau), que `frame-vidage` n'écrit qu'au journal (`frame.md` amendement 37)

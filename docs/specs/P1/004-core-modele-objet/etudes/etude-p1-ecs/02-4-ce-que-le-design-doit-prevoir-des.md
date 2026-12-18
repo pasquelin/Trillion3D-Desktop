@@ -4,7 +4,7 @@ Index : [etude-p1-ecs.md](../etude-p1-ecs.md)
 ## 4. Ce que le design doit prévoir dès maintenant, lot par lot
 
 Note : le plan n'a pas de lot `ecs-L0` ; la crate naît dans `core-L0` et `ecs-L3` (coquilles) [source :
-`docs/specs/P1/00-tableaux-des-lots.md` §1.4]. Les lots sont donc `ecs-L1` à `ecs-L11`. Pour chaque lot : ce qu'il fait, ce que
+`docs/specs/P1/000-chantier/P1-lots.md` §1.4]. Les lots sont donc `ecs-L1` à `ecs-L11`. Pour chaque lot : ce qu'il fait, ce que
 l'état de l'art ferait mieux, le changement proposé, sa preuve. « Déjà au niveau » quand rien ne manque.
 
 ### ecs-L1 — réflexion (`t3dd_reflect`)

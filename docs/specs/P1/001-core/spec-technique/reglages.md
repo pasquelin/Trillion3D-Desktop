@@ -380,7 +380,7 @@ fichiers de l'auteur** (règle 1 tenue). KDL écarté : il dépasse le budget de
 pèse 161,8 Kio, au-delà de 150), lu par notre lecteur à positions et écrit par notre écrivain
 (§3.11), `ReflectReader` pour le sens ; `toml_edit` reste hors du jeu livré (option
 `author-files`). Règles de décision dans la demande de banc préparatoire
-(`docs/specs/P1/00-bancs-preparatoires/reglages.md`), chiffres au §12. **Ce que changer
+(`docs/specs/P1/000-chantier/P1-bancs-preparatoires/reglages.md`), chiffres au §12. **Ce que changer
 toucherait** : le format ne vit que dans le module `file` de `t3dd_settings` (lecture,
 écriture, édition) ; le reste du registre ne voit que des tables typées
 (`ParsedSettingsFile`) ; changer de format, c'est réécrire ce module et migrer les fichiers

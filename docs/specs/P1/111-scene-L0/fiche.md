@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p20-1-6-reglages-md-14.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p20-1-6-reglages-md-14.md`
 
 - **Id** : `scene-L0`
 - **Contenu** : squelette : manifeste (sans `t3dd_module` ; hôtes du module, `server` compris, DEC-136), `lib.rs`, `state.rs`, `mod.rs` et `module.rs` vides ; seconde passe : option `engine` au manifeste, `lib.rs` déclare `merge`

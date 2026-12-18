@@ -2,7 +2,7 @@
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
 porte »), demandé par l'architecte de `docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md` le 2026-11-17. La demande fait
-foi : `docs/specs/P1/00-bancs-preparatoires/ecs.md`. Le banc ne contient aucune logique du
+foi : `docs/specs/P1/000-chantier/P1-bancs-preparatoires/ecs.md`. Le banc ne contient aucune logique du
 moteur et n'entre dans aucune crate : les témoins T0, T1 et T1-B sont des **boucles de
 référence** écrites dans le banc (prototypes de mesure), en Rust sûr.
 
@@ -241,7 +241,7 @@ chaque passe et la dernière plage sur le thread appelant (à k = 1, aucun threa
 
 ## Second tour (DEC-128, lu avec DEC-130)
 
-Consigne : `docs/specs/P1/00-bancs-preparatoires/ecs.md`, « Second tour (DEC-128) ». Les trois
+Consigne : `docs/specs/P1/000-chantier/P1-bancs-preparatoires/ecs.md`, « Second tour (DEC-128) ». Les trois
 corrections de la maquette T1 au design, **chacune mesurée à côté de la forme du premier
 tour**, qui reste sous son nom ; la règle lit la meilleure forme de T1 (`t1_best` du Q-ECS1,
 `by_load[…][…].form` du Q-ECS2), et chaque forme est publiée (`every_form`,
@@ -963,7 +963,7 @@ aux quatre tailles ; B1 : 22 de plus ; E : 26 de plus, à une troisième taille 
 moins), A7 de 22 à 24 cas par nombre de threads, et le compte des allocations prend 3 cas de
 plus par taille. Soit environ **12 à 16 minutes de mesure, plus 3 à 4 minutes de builds (trois
 variantes en LTO complète) et de pause, 15 à 20 minutes en tout**, l'estimation de la demande
-(`docs/specs/P1/00-bancs-preparatoires/ecs.md`, « Conditions et durée »), plus l'attente d'une machine calme. Mémoire au plus fort : un peu plus qu'au premier tour (A1 à 4 000 000 d'entités, onze
+(`docs/specs/P1/000-chantier/P1-bancs-preparatoires/ecs.md`, « Conditions et durée »), plus l'attente d'une machine calme. Mémoire au plus fort : un peu plus qu'au premier tour (A1 à 4 000 000 d'entités, onze
 mondes à la fois, dont un rangé par segments).
 
 ## Pièges connus

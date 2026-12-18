@@ -221,7 +221,7 @@ commit ; un chiffre d'une plateforme ne vaut pas pour une autre.
   (DEC-240) ; son code attend la validation de chaque design et la porte de P1, sauf celui
   des crates-frontière de `gpu.md`, qui part dès ce design validé (DEC-242). Et les lots du
   chemin de la première fenêtre partent avant la porte de P1 (DEC-258) : leur liste est dans
-  `docs/specs/P2/00-tableaux-des-lots.md`.
+  `docs/specs/P2/000-chantier/P2-lots.md`.
 - Coder quoi que ce soit, même un aperçu provisoire hors de `crates/`, sans la spec, l'étude et le
   design de son sujet dans la consigne (DEC-260) : les specs se respectent ; le compte rendu dit
   section par section ce qui est suivi et ce qui ne l'est pas encore.

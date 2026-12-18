@@ -7,7 +7,7 @@ siens.
 
 Le banc de temps de build de P0 (`temps-de-build/`, outillage `xtask`), et quinze bancs
 préparatoires de P1, chacun avec sa fiche (`README.md`) et la demande qui l'a voulu
-(`docs/specs/P1/00-bancs-preparatoires/`) :
+(`docs/specs/P1/000-chantier/P1-bancs-preparatoires/`) :
 
 | Banc | Design qu'il informe | Résultat |
 |------|----------------------|----------|

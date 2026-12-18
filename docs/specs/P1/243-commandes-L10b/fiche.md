@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p9-lignes-de-tableau-commandes-l4d-comm.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p9-lignes-de-tableau-commandes-l4d-comm.md`
 
 - **Id** : `commandes-L10b` (`commandes.md` amendement 29)
 - **Contenu** : la table de synonymes complétée pour les commandes déclarées depuis `commandes-L10`, mêmes règles, par un agent neuf

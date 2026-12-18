@@ -3,7 +3,7 @@ Index : [ordonnanceur.md](../ordonnanceur.md)
 
 ### 3.25 Ce que les mesures de `prep-ordonnanceur` imposent (commit mesuré `51bdf39`, résultats versés en `6312072`)
 
-Sources : la fiche `docs/specs/P1/00-bancs-preparatoires/ordonnanceur.md`, « Dépouillement de la mesure
+Sources : la fiche `docs/specs/P1/000-chantier/P1-bancs-preparatoires/ordonnanceur.md`, « Dépouillement de la mesure
 (2026-11-18) », son tableau de quinze amendements, et les deux fichiers de résultats
 `bench/resultats/P1/prep-ordonnanceur.json` et `bench/resultats/P1/prep-ordonnanceur-basse-consommation.json` (E2). **Les
 chiffres valent pour la machine de mesure seulement** (MacBook Pro M2 Max, macOS ; DEC-148 : elle n'est

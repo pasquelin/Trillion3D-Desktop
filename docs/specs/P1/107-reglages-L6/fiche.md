@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p20-1-6-reglages-md-14.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p20-1-6-reglages-md-14.md`
 
 - **Id** : `reglages-L6`
 - **Contenu** : intégration sur l'exemple : réglages du projet (dont ceux de `frame-L7`), test de bout en bout, C-9 sur `p1-simulation` ; seconde passe : ligne `#:schema` sur les fichiers de l'exemple

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p21-1-8-bancs-preparatoires-ajoutes-ou-e.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p21-1-8-bancs-preparatoires-ajoutes-ou-e.md`
 
 - **Banc** : `prep-ecs-contention`, `prep-ecs-masse`, `prep-ecs-photo-grain`, `prep-ecs-groupes`, `prep-ecs-xarch` (CI), `prep-ecs-simd`, `prep-ecs-relations`, `prep-ecs-positions`, `prep-ecs-classique`
 - **Neuf ou complément** : neufs

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2/00-tableaux-des-lots/07-l-editeur-l-apercu-de-dec-259-devenu.md`
+Source : `docs/specs/P2/000-chantier/P2-lots/07-l-editeur-l-apercu-de-dec-259-devenu.md`
 
 - **Lot** : `core-piste-du-programme`
 - **Design** : `core.md` amendement 68

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p20-1-6-reglages-md-14.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p20-1-6-reglages-md-14.md`
 
 - **Id** : `reglages-defaut-par-cle` (`reglages.md` amendement 20 point 1, 2026-11-27)
 - **Contenu** : **un réglage à clé peut avoir un défaut par clé** : `declare_keys` reçoit un défaut facultatif avec chaque clé, vérifié au gel contre la plage du réglage ; `setting.describe` et `setting.source.list` disent ce défaut et le module qui l'a donné ; aucune allocation après le gel, rien de plus sur une lecture ; signatures par amendement à son départ ; **signatures fixées** (`reglages.md` amendement 20 point 2, 2026-11-27) ; **conformité courte** (2026-11-27) : « conforme après retouches » ; le message d'un refus au gel donne la plage admise ; `default_origin` d'une clé qui a son défaut rend le chemin de sa constante ; `setting.not_in_choices` éprouvé ; l'exemple du manuel ne nomme pas un réglage qui n'existe pas encore

@@ -277,7 +277,7 @@ Reste hors d'atteinte ou partiel :
 - le comportement des allocateurs de pages de grande taille hors Mac ;
 - le contenu exact des usages d'allocateurs de frame hors rendu : le décompte par module vient d'un comptage de texte (rendu : environ 530 et 95 ; moteur : environ 140 ; physique, interface, réseau : quelques dizaines), pas d'une trace d'exécution ;
 - le nombre de classes de la troisième génération a été recalculé d'après les constantes (77 sur Mac, 52 là où un cache de pages prend les grosses allocations) ; les opérations de tableau qui rendent ou gardent la mémoire ont été relues sur leurs définitions (remise à zéro, vidage, retraits) ;
-- les types mathématiques (grande précision, SIMD) et l'allocateur de test ne sont pas couverts par cette spec, alors que le brief `docs/specs/P1/00-chantier-P1-coeur.md` les confie au design `core.md` : ils se conçoivent sans lecture de l'app de référence ;
+- les types mathématiques (grande précision, SIMD) et l'allocateur de test ne sont pas couverts par cette spec, alors que le brief `docs/specs/P1/000-chantier/P1-coeur.md` les confie au design `core.md` : ils se conçoivent sans lecture de l'app de référence ;
 - toute mesure : les coûts restent des constats de lecture.
 
 ## 16. Actions et états pilotables

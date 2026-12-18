@@ -378,7 +378,7 @@
           "round_robin_faster_beyond_the_noise": true
         },
         "dec_130_rule": "DEC-130: no threshold between two measured options; the round robin meets the condition if its performance share is at least the interactive one and its p10 speed per thread is better beyond the noise, by the common noise rule (DEC-103, bench_runner), the clock's case included (a gap under 1.5 steps, both ranges zero, is below the clock's resolution), whatever the gain; otherwise, and in the noise, the interactive class stays; even then the system's class stays the default (DEC-108)",
-        "decided_by": "the demand as DEC-130 rewrote it (docs/specs/P1/00-bancs-preparatoires/ordonnanceur.md, 2026-11-18): its reading by DEC-130 decides (verdict, dec_130), whatever the gain beyond the noise; the absolute budgets are unchanged",
+        "decided_by": "the demand as DEC-130 rewrote it (docs/specs/P1/000-chantier/P1-bancs-preparatoires/ordonnanceur.md, 2026-11-18): its reading by DEC-130 decides (verdict, dec_130), whatever the gain beyond the noise; the absolute budgets are unchanged",
         "read": "the interactive p10s lower beyond the noise",
         "clock_step": {
           "step_ns": 41.666733426797514,
@@ -460,7 +460,7 @@
         "dec_130": "in the noise: utility, the fallback too",
         "dec_130_with_the_clock_case": "in the noise: utility, the fallback too",
         "dec_130_rule": "DEC-130: no threshold between two measured options; utility if, in the mix, the frame threads do not slow beyond the noise (DEC-103) beside the utility service threads, whatever the gap (in the noise, or faster: utility); slower beyond the noise, background, if background threads progress (at least 1 slice a second, an absolute budget); otherwise the fallback, utility; two readings of the same medians: dec_130, DEC-103 to the letter, the verdict, and dec_130_with_the_clock_case, by the common noise rule with the clock's case of bench_runner (a gap under 1.5 steps, both ranges zero, is below the clock's resolution: the fallback, utility, the economy of the design), published beside, which ordonnanceur.md question 7 decides",
-        "decided_by": "the demand as DEC-130 rewrote it (docs/specs/P1/00-bancs-preparatoires/ordonnanceur.md, 2026-11-18): its reading by DEC-130, to the letter of DEC-103, decides (verdict, dec_130); the reading with the clock's case of the common noise rule (dec_130_with_the_clock_case) is published beside and depends on ordonnanceur.md question 7",
+        "decided_by": "the demand as DEC-130 rewrote it (docs/specs/P1/000-chantier/P1-bancs-preparatoires/ordonnanceur.md, 2026-11-18): its reading by DEC-130, to the letter of DEC-103, decides (verdict, dec_130); the reading with the clock's case of the common noise rule (dec_130_with_the_clock_case) is published beside and depends on ordonnanceur.md question 7",
         "frame_p50_iterations_per_second": {
           "alone": 501968940.9019485,
           "with_utility_service": 501989771.5246366
@@ -673,7 +673,7 @@
         "slice_us": 1000,
         "slice_in_clock_steps": 24000.0,
         "dec_130_rule": "DEC-130 (ordonnanceur.md §3.25 point 1): no threshold between the three series; on each criterion, the frame speed (the median of the frame threads' medians while an image computes) and the progress of the service (the median of the service threads' iterations per second over the whole measure), a series wins if it beats each of the two others beyond the noise (DEC-103), whatever the gap; the series that wins on both is taken, and the series that wins on one if, on the other, there is no winner and no series beats it beyond the noise (otherwise published, not decided); in the noise on both, economy (the fallback), unless another series beats it beyond the noise on one criterion (then published, not decided); each winning on a different criterion: published, not decided; the frame speeds, medians over slices, read to the letter (dec_130, winner_on_the_frame_speed) and by the common noise rule with the clock's case of bench_runner (dec_130_with_the_clock_case, winner_on_the_frame_speed_with_the_clock_case: a gap under 1.5 steps, both ranges zero, is below the clock's resolution); the progress of the service, a mean speed over the measure, read as a mean, without the clock's case; while ordonnanceur.md question 7 is open, the verdict follows the reading to the letter, the other published beside",
-        "decided_by": "the demand as DEC-130 rewrote it (docs/specs/P1/00-bancs-preparatoires/ordonnanceur.md, 2026-11-18): its reading by DEC-130, to the letter of DEC-103, decides (verdict, dec_130); the reading with the clock's case of the common noise rule (dec_130_with_the_clock_case) is published beside and depends on ordonnanceur.md question 7",
+        "decided_by": "the demand as DEC-130 rewrote it (docs/specs/P1/000-chantier/P1-bancs-preparatoires/ordonnanceur.md, 2026-11-18): its reading by DEC-130, to the letter of DEC-103, decides (verdict, dec_130); the reading with the clock's case of the common noise rule (dec_130_with_the_clock_case) is published beside and depends on ordonnanceur.md question 7",
         "rule": "ordonnanceur.md §3.25 point 1: the calm remeasure compares economy, idle and the combination; the derived rule takes the winner beyond the noise, economy in the noise; with the cost of a switch of class and the switches per second at the images' rate, for the combination"
       },
       "Q-S10_bridled_process": {
@@ -2006,7 +2006,7 @@
           }
         ],
         "rule": "the speed probe of ordonnanceur.md §3.25 point 3, played as written: an integer loop calibrated to at least resolution_multiple times the clock's resolution (blocked past a declared most), its reference the best duration seen, a threshold strictly above the ratio of the levels of cores (measured by the saturated method with the probe's own loop, or taken with the reference from the play that measured it, or 1 on one level; never assumed: unmeasured, the probe is blocked, level_ratio_unmeasured), confirmations probes in a row, each on a warm core; its rates are false alarm rates where nothing bridles the process (unloaded, loaded, the low power mode on) and detection rates where a bridle comes after its reference (-c utility, -b, the reference taken unbridled); launched already bridled, it is a limit of the design, never a rate; a budget is not the bench's to set: the rates are published, the architect reads them",
-        "decided_by": "no rule of the demand decides Q-S10 (docs/specs/P1/00-bancs-preparatoires/ordonnanceur.md, 2026-11-18): the probe's rates are published, the architect of ordonnanceur.md reads them; dec_130 is not read here"
+        "decided_by": "no rule of the demand decides Q-S10 (docs/specs/P1/000-chantier/P1-bancs-preparatoires/ordonnanceur.md, 2026-11-18): the probe's rates are published, the architect of ordonnanceur.md reads them; dec_130 is not read here"
       },
       "Q-S3_spin_before_sleep": {
         "primitive": {
@@ -2110,7 +2110,7 @@
         "verdict": "in the noise: fallback, chain",
         "dec_130": "in the noise: fallback, chain",
         "dec_130_rule": "DEC-130: no threshold between two measured options; chain if the time for 7 workers to run is not longer than with a burst beyond the noise (DEC-103), whatever the gap; otherwise the burst, up to the number of tasks pushed; in the noise, the fallback, the chain",
-        "decided_by": "the demand as DEC-130 rewrote it (docs/specs/P1/00-bancs-preparatoires/ordonnanceur.md, 2026-11-18): its reading by DEC-130 decides (verdict, dec_130), whatever the gain beyond the noise; the absolute budgets are unchanged",
+        "decided_by": "the demand as DEC-130 rewrote it (docs/specs/P1/000-chantier/P1-bancs-preparatoires/ordonnanceur.md, 2026-11-18): its reading by DEC-130 decides (verdict, dec_130), whatever the gain beyond the noise; the absolute budgets are unchanged",
         "all_running_p50_ns": {
           "burst": 17708.0,
           "chain": 19584.0
@@ -2342,7 +2342,7 @@
           },
           "dec_130": "in the noise: fallback, back-to-back stays",
           "dec_130_rule": "DEC-130 (ordonnanceur.md §3.25 point 5): no threshold between the two methods; the one nearer B1's median (frame to frame, asleep 50 µs) wins if the two are apart beyond the noise (DEC-103: 2 times the larger interquartile range of their calm values), whatever the lead; in the noise, the back-to-back method stays (the fallback); the 20 ms of a calibration stays an absolute budget: a method that does not last under it in 90 % of the calm starts is out",
-          "decided_by": "the demand as DEC-130 rewrote it (docs/specs/P1/00-bancs-preparatoires/ordonnanceur.md, 2026-11-18): its reading by DEC-130 decides (verdict, dec_130), whatever the gain beyond the noise; the absolute budgets are unchanged",
+          "decided_by": "the demand as DEC-130 rewrote it (docs/specs/P1/000-chantier/P1-bancs-preparatoires/ordonnanceur.md, 2026-11-18): its reading by DEC-130 decides (verdict, dec_130), whatever the gain beyond the noise; the absolute budgets are unchanged",
           "short_sleep_beside": {
             "calm_at_the_other_count": {
               "round_trips": 400,
@@ -2817,7 +2817,7 @@
           }
         ],
         "dec_130_rule": "DEC-130: no threshold between two measured options; the engine's fixed queue is kept if it is not slower than C1 beyond the noise (DEC-103: its median above C1's by no more than 2 times the larger interquartile range of the two series), per item and per steal, each read per full packet of frames less the clock, without a margin; published here: C1's medians less the clock (not a bar with the noise in it: the engine's queue's own spread comes from the announced bench), that of the push plus the pop being the median of the sums per packet, and C1's interquartile ranges, that of the push plus the pop from the same sums",
-        "decided_by": "the rule of the allocations of the demand (docs/specs/P1/00-bancs-preparatoires/ordonnanceur.md, 2026-11-18) decides the verdict: C1 allocating where it must grow and C2 for every producer count, the design keeps its own queues; the reading by DEC-130 (dec_130_rule) decides nothing here, it gives the figures (thresholds_for_bench_ordonnanceur) bench/ordonnanceur compares the engine's fixed queue to; the bounded queue (c3) has its own verdict, decided by an absolute budget, which its decided_by says",
+        "decided_by": "the rule of the allocations of the demand (docs/specs/P1/000-chantier/P1-bancs-preparatoires/ordonnanceur.md, 2026-11-18) decides the verdict: C1 allocating where it must grow and C2 for every producer count, the design keeps its own queues; the reading by DEC-130 (dec_130_rule) decides nothing here, it gives the figures (thresholds_for_bench_ordonnanceur) bench/ordonnanceur compares the engine's fixed queue to; the bounded queue (c3) has its own verdict, decided by an absolute budget, which its decided_by says",
         "clock_step_ns": 41.66690077254941,
         "c2_c3_per_operation": [
           {
@@ -2919,7 +2919,7 @@
             "worst_p999_ns_of_push_and_pop": 108544.0
           },
           "reading": "a push is timed alone; the refusals of a full queue and the wait for room are published apart, read by no rule",
-          "decided_by": "the absolute budget of the demand (docs/specs/P1/00-bancs-preparatoires/ordonnanceur.md, 2026-11-18), unchanged by DEC-130: the worst p99.9 of a push and of a pop at most 20 µs, read on the series that fits the processors, the rule applied only if the series at 12 producers misses it too; no reading by DEC-130 here"
+          "decided_by": "the absolute budget of the demand (docs/specs/P1/000-chantier/P1-bancs-preparatoires/ordonnanceur.md, 2026-11-18), unchanged by DEC-130: the worst p99.9 of a push and of a pop at most 20 µs, read on the series that fits the processors, the rule applied only if the series at 12 producers misses it too; no reading by DEC-130 here"
         },
         "rule": "C1 allocates if at least one allocation falls on the frames kept at 200, 1000 items (the other sizes published without a verdict); the design keeps its own queues if C1 allocates and C2 does for every producer count; the engine's fixed queue must not be slower than C1 beyond the noise (DEC-130), per item and per steal, each read per full packet of frames, less the mean cost of the reads of the clock each carries, measured in the threads that timed, its gaps above the probe's cut (cut_ns) left out as interruptions (C1's figures with that cost published beside)"
       },

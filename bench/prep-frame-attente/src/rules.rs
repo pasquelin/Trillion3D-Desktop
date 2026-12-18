@@ -1,4 +1,4 @@
-//! The figures each question of the demand reads (`docs/specs/P1/00-bancs-preparatoires/frame.md`,
+//! The figures each question of the demand reads (`docs/specs/P1/000-chantier/P1-bancs-preparatoires/frame.md`,
 //! « Questions et règles de décision »), set against its thresholds. The thresholds are the
 //! demand's, not settings: changing one would change the question. The bench gives the figures
 //! and says whether each threshold is met; the architect of `frame.md` decides.

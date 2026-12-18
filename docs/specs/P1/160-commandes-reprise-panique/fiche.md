@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p24-lignes-de-tableau-tasks-travaux-pani.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p24-lignes-de-tableau-tasks-travaux-pani.md`
 
 - **Id** : `commandes-reprise-panique` (neuf, 2026-12-01 ; `commandes.md` amendement 44 point 10, validé par DEC-233 le 2026-12-01 ; sorti de `tasks-travaux-panique` ; l'écart ouvert de `docs/specs/000-etudes/suivi/ETAT.md` du 2026-12-01, DEC-266)
 - **Contenu** : **une reprise de point de reprise (`job.resume`) qui panique rend ce qu'elle avait pris** : la marque du point, la place réservée et le dossier adopté vivent dans l'enveloppe du travail, prêtés au pas (`CallSite::spawned` devient une case prêtée), jamais dans une variable locale ; les arguments du point écrits en JSON (`checkpoint_args`, méthode privée du registre) avant de lâcher la place, dans la seule branche de la place réservée ; une panique du lanceur dans `spawn` reste hors de la règle (un défaut du moteur)

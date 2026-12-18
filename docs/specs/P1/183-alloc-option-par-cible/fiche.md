@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p27-lignes-de-tableau-reflect-motifs-a-l.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p27-lignes-de-tableau-reflect-motifs-a-l.md`
 
 - **Id** : `alloc-option-par-cible` (`core.md` amendement 25 points 33 et 285)
 - **Contenu** : **le socle compile pour iOS** : `t3dd_alloc` ne prend l'option `extended` de `mimalloc` en version 3 que là où elle compile (la condition des lectures, processeur et système, `core.md` amendement 25 point 285) ; en version 2, comme avant, partout hors du web ; ailleurs, la version et les statistiques sont dites non disponibles par le code `memory.allocator_readings_unavailable` ; en version 3 rien ne change sous Windows, Linux et Android sur x86 et x86-64, Linux et Android sur ARM, macOS ; en version 2 rien ne change nulle part

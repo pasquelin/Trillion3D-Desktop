@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
 
 - **Id** : `ecs-pas-de-piste` (`ecs.md` amendement 31 point 16)
 - **Contenu** : **le pas d'un monde est celui de sa piste** : `World::open_step(step, StepTime { tick, anchor })` ; `WakeAt` en pas de piste (`now`, `at`, `after`) et en durée simulée (`after_duration`) ; `RateAnchor`, `tick_start`, `tick_at` et la conversion dans `t3dd_base`, réexportés par `t3dd_frame::clock` ; `World::next_deadline(graph)` ; `World::writers_in` ; aucun nombre en dur ; rien de plus sur un pas ordinaire que deux mots rangés ; **`ecs.md` amendement 31 point 18 (i)** (2026-11-28) : `KeyMap`, `RekeyReport` et `RekeyRefusal` réexportés à la racine de `t3dd_ecs`, plus par `stage` ; **`ecs.md` amendement 31 point 29** (2026-11-29, conformité courte) : un système joué seul lit le pas de sa piste ; un monde sans ancre rappelle au pas suivant ; le compte des pas ouverts retiré ; **en pas variable, une échéance en durée tenue par son instant** ; une seule lecture « ressource écrite » par rang ; le manuel ; **point 32** (2026-11-29, premier tour de relecture) : en pas variable, un pas et une durée demandés ensemble rappellent au premier des deux ; une durée posée en pas variable se convertit au retour du pas fixe ; les fichiers de test `tests/track_step_*.rs` ; **point 35** (2026-11-29, second tour de relecture) : une échéance en durée garde son instant jusqu'à ce qu'elle soit servie, et n'est jamais tardive à travers un changement de mode ou de cadence ; `AtomicRate` dans `t3dd_base`

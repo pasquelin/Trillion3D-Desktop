@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p4-lignes-de-tableau-modules-garde.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p4-lignes-de-tableau-modules-garde.md`
 
 - **Id** : `modules-garde`
 - **Contenu** : **neuf (2026-11-30, `core.md` amendement 25 points 189 et 192 ; sur le chemin de la première fenêtre)** : ce qu'un module confie à l'hôte et retrouve d'une vie à l'autre (la sonnette du lien), et le registre des commandes partagé donné à la préparation (`shared_commands`) ; **point 195** : `PrepareContext::emitter` et `TopicEmitter` (un module en marche émet ses propres sujets), le code `module.topic_not_its_own` ; **points 196 à 198** : la valeur confiée est écrite aussitôt dans une case que l'hôte garde (elle survit à une panique ou à un échec de la préparation), tenue par un pointeur partagé ; les trois signatures `keep_for_host`, `kept_for_host`, `shared_commands` au bloc du point 155 ; ce qu'un émetteur fait à l'arrêt de son module

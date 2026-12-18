@@ -244,7 +244,7 @@ Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
 ### Implémenter une tâche de P0
 
 > Tu es implémenteur sur le projet Trillion3D Desktop. Lis `AGENTS.md`, `docs/specs/000-etudes/suivi/ETAT.md`,
-> `docs/specs/P0/00-chantier-P0-squelette.md` et `docs/regles/agents/implementeur.md`. P0 est dispensé de la porte
+> `docs/specs/P0/000-chantier/P0-squelette.md` et `docs/regles/agents/implementeur.md`. P0 est dispensé de la porte
 > « design validé » (DEC-013) : ton guide est le brief. Tu travailles dans ton arbre de
 > travail git, sur la branche que nomme la table « Ordre et fichiers » du brief (`lot/P0-<nom>`), et tu y committes ; ni sur `develop` ni sur `main`,
 > aucun push. Réalise la tâche <n> : uniquement dans `t3dd_profiling`, dans l'outillage

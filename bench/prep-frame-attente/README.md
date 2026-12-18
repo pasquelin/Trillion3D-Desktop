@@ -2,7 +2,7 @@
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
 porte »), demandé par l'architecte de `docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md` le 2026-11-17
-(`docs/specs/P1/00-bancs-preparatoires/frame.md` : la demande fait foi). Il ne mesure que des
+(`docs/specs/P1/000-chantier/P1-bancs-preparatoires/frame.md` : la demande fait foi). Il ne mesure que des
 appels de la bibliothèque standard et de deux bibliothèques tierces ; il ne contient aucune
 logique du moteur et n'entre dans aucune crate. Aucun design de P1 n'étant validé, les formes
 comparées vivent dans le banc, comme prototypes de mesure.
@@ -17,7 +17,7 @@ comparées vivent dans le banc, comme prototypes de mesure.
 
 **Résultats publiés** : `bench/resultats/P1/prep-frame-attente.json`, versé par le commit
 `838186d` (mesure du commit `51bdf39`), dépouillé dans
-`docs/specs/P1/00-bancs-preparatoires/frame.md`, « Dépouillement de `prep-frame-attente`, parties A
+`docs/specs/P1/000-chantier/P1-bancs-preparatoires/frame.md`, « Dépouillement de `prep-frame-attente`, parties A
 à D ». Ses chiffres valent pour la machine de mesure de ce jour-là seulement : elle n'est pas
 une machine de référence (DEC-148), et aucun chiffre d'une plateforme ne vaut pour une autre.
 
@@ -346,7 +346,7 @@ ramène le temps à 152 octets.
   (appels au système) ; pour D, que le code vectorisé soit le même à `apple-m1` et à `apple-m2`
   n'est **pas vérifié** (aucun build n'a été comparé).
   **La question du niveau, posée à l'auteur de la demande, a reçu sa réponse** (demande
-  corrigée le 2026-11-19, `docs/specs/P1/00-bancs-preparatoires/frame.md`, lignes 6 à 18) : le
+  corrigée le 2026-11-19, `docs/specs/P1/000-chantier/P1-bancs-preparatoires/frame.md`, lignes 6 à 18) : le
   niveau de la machine de mesure, lu sur elle (DEC-148), et non `apple-m1`, le niveau du dépôt.
   La mesure versée (`bench/resultats/P1/prep-frame-attente.json`, mesure du commit `51bdf39`)
   a tourné en `apple-m1`, ce que son `result.build` et son `result.compiled` disent ; les
@@ -731,8 +731,8 @@ prouve.
 
 ## Remesures (troisième passe)
 
-Demandées avant la porte de `frame.md` (`docs/specs/P1/00-tableaux-des-lots.md` §1.8 ; fiche
-`docs/specs/P1/00-bancs-preparatoires/frame.md`, « Ce qui reste à mesurer », points 1 et 2). Chacune
+Demandées avant la porte de `frame.md` (`docs/specs/P1/000-chantier/P1-lots.md` §1.8 ; fiche
+`docs/specs/P1/000-chantier/P1-bancs-preparatoires/frame.md`, « Ce qui reste à mesurer », points 1 et 2). Chacune
 se lance seule sur la machine, depuis un terminal au premier plan, à la racine du dépôt, sur un
 commit, l'arbre propre, sans aucun commit pendant qu'elle tourne (DEC-124), la machine au
 calme : `bench/shared/` attend qu'elle le soit, et le résultat dit si elle l'était. Aucun

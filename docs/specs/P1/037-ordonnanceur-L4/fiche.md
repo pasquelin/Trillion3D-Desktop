@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p10-1-3-ordonnanceur-md-14.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p10-1-3-ordonnanceur-md-14.md`
 
 - **Id** : `ordonnanceur-L4`
 - **Contenu** : voies, minuteurs, `JobRunner` ; seconde passe : tolérance et regroupement des minuteurs, marge de minuterie sous Linux, fond qui cède à l'énergie ; **amendement 21** : `JobRunner` par un `Weak` du registre, places fixes des travaux, jetons hors de la réserve, `SteppedJob` et `JobSpawner`, étagère des pas prise par les deux familles, liste des reprises, `set_energy_state` (seuls les travaux `Background` cèdent), voie reprise à la fermeture de son exécution, `wake_service_at` par la table des minuteurs

@@ -3,7 +3,7 @@ Index : [reglages.md](../reglages.md)
 
 ## 14. Découpage en lots
 
-Les noms de lots des autres designs sont ceux de `docs/specs/P1/00-tableaux-des-lots.md` §1. La ligne de
+Les noms de lots des autres designs sont ceux de `docs/specs/P1/000-chantier/P1-lots.md` §1. La ligne de
 `t3dd_settings_macros` dans `tools/crates.tsv` est écrite par **L2**, qui crée la crate, et
 la carte `docs/regles/crates.md` est régénérée par `tools/gen-carte-crates.sh` (par
 `dev.crate_map.generate` une fois le script retiré par `core-LT4`), dans le même commit que la

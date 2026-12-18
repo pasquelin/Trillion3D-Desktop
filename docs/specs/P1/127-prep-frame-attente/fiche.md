@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p21-1-8-bancs-preparatoires-ajoutes-ou-e.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p21-1-8-bancs-preparatoires-ajoutes-ou-e.md`
 
 - **Banc** : `prep-frame-attente`, partie « Windows et Linux » (B1 de l'étude de l'ordonnanceur)
 - **Neuf ou complément** : complément

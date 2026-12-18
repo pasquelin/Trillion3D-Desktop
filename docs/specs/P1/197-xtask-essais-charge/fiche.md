@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p29-1-10-lots-inscrits-le-2026-11-30-apr.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p29-1-10-lots-inscrits-le-2026-11-30-apr.md`
 
 - **Id** : `xtask-essais-charge` (neuf, 2026-12-02, né du contrôle complet rouge de `metal-pont-boutons`)
 - **Contenu** : les verrous de fichier de l'outillage sont rendus explicitement à leur destruction, et non plus par la seule fermeture du fichier, qu'un programme lancé au même instant par un autre fil partage encore : le verrou du dossier de build de `dev.build_time` (`BuildDirectoryLock`) et le verrou de la machine de `bench-runner` (`MachineLock`) ; les contournements d'essai devenus inutiles sont retirés (`NO_SHELL_BESIDE`, `beside_no_lock`, un verrou de machine par passage) ; aucune promesse de `workspace.md` §15.5 ne change

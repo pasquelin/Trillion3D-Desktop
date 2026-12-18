@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2/00-tableaux-des-lots/09-lignes-de-tableau-lot.md`
+Source : `docs/specs/P2/000-chantier/P2-lots/09-lignes-de-tableau-lot.md`
 
 - **Lot** : `frame-accroche-entrees`
 - **Design** : `frame.md` amendement 13 points 111 (le point d'accroche), 112 (le marqueur) et 114 (où tourne le conducteur), demandés par `presentation.md` §13.6

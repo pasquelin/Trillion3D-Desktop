@@ -2,8 +2,8 @@
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
 porte »), banc 5 de la demande de l'architecte de `docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md`
-(`docs/specs/P1/00-bancs-preparatoires/commandes.md`, « Seconde passe (2026-11-18) : banc 5 »,
-qui fait foi ; `docs/specs/P1/00-tableaux-des-lots.md` §1.8, ses deux lignes). Il ne contient aucune logique du
+(`docs/specs/P1/000-chantier/P1-bancs-preparatoires/commandes.md`, « Seconde passe (2026-11-18) : banc 5 »,
+qui fait foi ; `docs/specs/P1/000-chantier/P1-lots.md` §1.8, ses deux lignes). Il ne contient aucune logique du
 moteur et n'entre dans aucune crate : le classement qu'il mesure est une **boucle de référence**
 écrite d'après la formule publique de BM25, pas le code de `command.search`.
 

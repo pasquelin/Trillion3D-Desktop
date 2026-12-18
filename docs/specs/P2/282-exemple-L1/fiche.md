@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2/00-tableaux-des-lots/05-lignes-de-tableau-6.md`
+Source : `docs/specs/P2/000-chantier/P2-lots/05-lignes-de-tableau-6.md`
 
 - **Ordre** : 10
 - **Lot** : `exemple-L1` (**la fenêtre qui montre la mire**)

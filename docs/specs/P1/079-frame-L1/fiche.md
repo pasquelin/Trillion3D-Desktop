@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p17-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p17-lignes-de-tableau-id.md`
 
 - **Id** : `frame-L1`
 - **Contenu** : temps et pistes ; `TrackRole` dans `TrackSpec`, `TrackGroup` (DEC-136) ; **seconde passe** : `Rate` dans `TrackSpec` et l'ancre, modes `lockstep` et `external` ; **DEC-223** : `tick_at`, le pas qui contient un instant, par l'inverse corrigé `Rate::index_at_ns` de `core-L1` (`frame.md` §3.3)

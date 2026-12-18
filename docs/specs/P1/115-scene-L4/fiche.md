@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p20-1-6-reglages-md-14.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p20-1-6-reglages-md-14.md`
 
 - **Id** : `scene-L4`
 - **Contenu** : projection, chargement, nœud S4 ; lots du nœud S4 d'origine `Service { owner: "scene" }`, chargement selon la liste `ModulesNotHosted` reçue (DEC-136 ; sans `t3dd_module`) ; seconde passe : projection partielle ; **troisième passe (demandes d'`ecs.md`, `scene.md`, `commandes.md`, `reglages.md`)** : `cell_projection_is_pure` ; **`scene.md` amendement 19 points 8 (f) et 10 (d)** : le refus avec la plage, `Document::set_compact_dead_factor` compris ; **s'ajoute** : la place du nœud S4 dans le gabarit de service (`ServiceTemplate::with_node`, `BeforeTrim`, après S3 ; `frame.md` amendement 20 point 184) ; le nœud de la scène posé au rang 1 de `BeforeTrim`, après celui des modules (`core.md` amendement 25 point 125)

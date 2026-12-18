@@ -135,7 +135,7 @@ une règle : ces deux propositions attendent le mainteneur.
 - **Version de Tracy** : le profileur de la machine doit rester à la version du client
   embarqué (0.14.1) ; à recompiler quand `tracy-client` passera à 0.15.0.
 
-**À inscrire au brief de P1** (pour le rapport de chantier). `docs/specs/P1/00-chantier-P1-coeur.md` ne
+**À inscrire au brief de P1** (pour le rapport de chantier). `docs/specs/P1/000-chantier/P1-coeur.md` ne
 prend en entrée ni `modules-et-build.md` ni ce design, et ne confie à `core.md` aucun des
 points suivants :
 
@@ -242,6 +242,6 @@ qui conduit le chantier, ce design ne les écrit pas chez eux) :
 |------|---------|-----------------|-----|
 | 2026-11-17 | première écriture (`1e9717a`) | l'amendement entier | §15, §13, §14 |
 | 2026-11-17 | reprise après la lecture de conformité (« à reprendre ») | commandes `dev.module_presence.check` et `dev.settings_coverage.check` ; cas du vocabulaire fabriqués à l'exécution depuis les motifs exportés ; listes qui disent une règle écrites dans le code, que seul le mainteneur étend ; les quatre générateurs en bash (A1) ; la conformité dans un paquet sans dépendance au moteur, binaire lancé sans Cargo pendant une mesure ; étape `profiling-full` ; demandes D1 à D5 ; réglages `dev.hardcoded.*` alignés sur `reglages.md` §9 ; `dev.bench.cooldown_seconds` ; `&'static mut` joint à A6 ; pile de l'amendement (§15.13) et §9, §10 ; fichiers de LT complétés ; corrections mineures (domaines du socle, fichiers de résultat cités, `cargo metadata --locked`, écart à DEC-100, variantes du vocabulaire, limite `.mesh`/`.task`, Windows, codes et signaux, prise d'effet des réglages, colonnes des passes) | §1, §9, §10, §13, §14, §15 |
-| 2026-11-17 | points restants de `docs/specs/P1/00-tableaux-des-lots.md` §4 (#28, #29, #30, #38) | clés de LT4 déclarées par `core-L0b` ; règle de propriété de `bench/shared` et des tests de listes des bancs (seuls les lots de bancs préparatoires avant LT2, LT seul ensuite) ; devenir de la section « Licences » selon A2 ; LT6 attend `commandes-L6` | §13 (A2), §14 (LT4, LT6), §15.5 |
+| 2026-11-17 | points restants de `docs/specs/P1/000-chantier/P1-lots.md` §4 (#28, #29, #30, #38) | clés de LT4 déclarées par `core-L0b` ; règle de propriété de `bench/shared` et des tests de listes des bancs (seuls les lots de bancs préparatoires avant LT2, LT seul ensuite) ; devenir de la section « Licences » selon A2 ; LT6 attend `commandes-L6` | §13 (A2), §14 (LT4, LT6), §15.5 |
 | 2026-11-17 | lecture de conformité courte (« à reprendre ») | LT2 attend la fusion de tous les lots de bancs préparatoires de P1 (décision de l'agent qui conduit), raison fausse retirée ; A2 et A3 mises à jour après D5 (`core.md` donne tout le script à LT) | §13 (A2, A3), §14 (LT2), §15.5 |
 

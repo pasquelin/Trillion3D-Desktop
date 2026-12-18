@@ -88,7 +88,7 @@ budget de `install` comme part du lot ; fournisseur du fait `cpu.level_ratio`), 
 
 Sources : les études verrouillées de l'audio, des effets visuels et du code de jeu (DEC-185, DEC-202,
 DEC-204), et l'étude de l'éditeur (DEC-207) ; T-AUD-3, T-EFX-1, T-EFX-29, T-JEU-8, T-JEU-17, T-BUILD-1 amendé ;
-pour les mesures, la fiche `docs/specs/P1/00-bancs-preparatoires/ordonnanceur.md` (« Dépouillement de la
+pour les mesures, la fiche `docs/specs/P1/000-chantier/P1-bancs-preparatoires/ordonnanceur.md` (« Dépouillement de la
 mesure ») et les fichiers `bench/resultats/P1/prep-ordonnanceur.json` et
 `bench/resultats/P1/prep-ordonnanceur-basse-consommation.json` (machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`). Le design reste `SOUMIS`.
 
@@ -141,7 +141,7 @@ T-NON-11 de `docs/regles/03-techniques-de-pointe.md`, DEC-142, DEC-148, DEC-173,
 
 Décision du mainteneur (DEC-136, DEC-137) et sa précision du 2026-11-18 : tout est pensé pour
 le multijoueur dès P1 ; un jeu solo peut retirer les modules du réseau et du serveur et ne
-paie rien pour eux. Sources : `docs/specs/P9/00-chantier-P9-reseau.md`, `docs/specs/P9b/00-chantier-P9b-serveurs.md`, l'étude
+paie rien pour eux. Sources : `docs/specs/P9/000-chantier/P9-reseau.md`, `docs/specs/P9b/000-chantier/P9b-serveurs.md`, l'étude
 `docs/specs/P9/028-reseau/etudes/etude-multijoueur.md`. Le design reste `SOUMIS`.
 
 | Point | Ce qui a changé | Sections touchées |
@@ -153,5 +153,5 @@ paie rien pour eux. Sources : `docs/specs/P9/00-chantier-P9-reseau.md`, `docs/sp
 | preuves | un test (`burst_rearms_and_never_overlaps`) et une partie « canaux » de `bench/ordonnanceur` | §12 |
 | file entre deux pistes | la copie appariée passe par des voies `SpscRing` à un producteur et un consommateur, ordonnées par la marche liée ; la marche liée se règle dans le conducteur, dans les deux sens, sans `run_graph_after` (quatrième relecture) | §3.22 |
 | état de l'art, techniques, export | une ligne d'état de l'art (rafales de correction) ; `T-NET-1` ; l'export | §8 |
-| lots | aucun lot nouveau : un test de plus à `ordonnanceur-L3`, une partie de plus à `ordonnanceur-L6` | §14 ; `docs/specs/P1/00-tableaux-des-lots.md` |
+| lots | aucun lot nouveau : un test de plus à `ordonnanceur-L3`, une partie de plus à `ordonnanceur-L6` | §14 ; `docs/specs/P1/000-chantier/P1-lots.md` |
 

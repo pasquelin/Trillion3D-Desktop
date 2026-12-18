@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/02-01-2-ordre-de-lancement.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/02-01-2-ordre-de-lancement.md`
 
 - **Vague** : V10
 - **Lots (≤ 5)** : `ecs-L4`, `frame-L2`, `scene-L3`, `ordonnanceur-L5`, `core-LT4`

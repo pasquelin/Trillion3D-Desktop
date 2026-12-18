@@ -2,7 +2,7 @@
 //! catalogue of tools and to call one, against the plan B that serves the same answers already
 //! serialized, and a witness that serializes them at each request (README.md of the bench;
 //! demand: bench 3 of
-//! `docs/specs/P1/00-bancs-preparatoires/commandes.md`).
+//! `docs/specs/P1/000-chantier/P1-bancs-preparatoires/commandes.md`).
 //!
 //! From the root of the repository:
 //!

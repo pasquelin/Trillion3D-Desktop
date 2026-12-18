@@ -172,7 +172,7 @@ Lues le 2026-11-18, sauf mention.
 - Durabilité sous macOS : https://developer.apple.com/forums/thread/849633 ; https://github.com/rust-lang/rust/pull/60121
 - Complétions de `clap` : https://docs.rs/clap_complete
 
-**Dans le dépôt** : `docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md`, `reglages.md`, `scene.md` ; `docs/specs/P1/00-tableaux-des-lots.md` ; `docs/specs/P1/00-bancs-preparatoires/` ; `docs/specs/000-etudes/etude-equipe.md`, `etude-debug.md`.
+**Dans le dépôt** : `docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md`, `reglages.md`, `scene.md` ; `docs/specs/P1/000-chantier/P1-lots.md` ; `docs/specs/P1/000-chantier/P1-bancs-preparatoires/` ; `docs/specs/000-etudes/etude-equipe.md`, `etude-debug.md`.
 
 ---
 

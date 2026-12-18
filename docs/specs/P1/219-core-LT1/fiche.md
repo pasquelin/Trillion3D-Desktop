@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p6-suite-passes-de-lt-core-md-14-worksp.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p6-suite-passes-de-lt-core-md-14-worksp.md`
 
 - `core-LT1`
 - contrôles de §3.6 (dont le programme serveur, DEC-136, `server_graph_refuses_client_module`), features propres à une plateforme (DEC-117), `instrumentation-on-demand` ; seconde passe (`workspace.md` §15.17) : puits de la plateforme réservé, compteurs à domaine, `cargo check` du socle pour iOS et Android, contrôle `needs` ; **troisième passe** : crates de mécanique avec manifeste de module, crates d'effets jamais sur un serveur, crates de l'éditeur jamais dans un jeu, étape `web-target` (compilation pour `wasm32-unknown-unknown` et analyse statique par clippy, `disallowed_methods`), contrôle `toolchain-isolation` (`workspace.md` §15.18) ; **amendement 2 de `workspace.md`** : `tools/clippy-web/clippy.toml` dans ses fichiers ; la forme de passage `cargo xtask target-check socle\

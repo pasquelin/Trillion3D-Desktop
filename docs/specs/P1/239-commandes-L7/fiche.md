@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p9-lignes-de-tableau-commandes-l4d-comm.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p9-lignes-de-tableau-commandes-l4d-comm.md`
 
 - **Id** : `commandes-L7`
 - **Contenu** : parité de l'outillage fédéré

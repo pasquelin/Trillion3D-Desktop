@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p10-1-3-ordonnanceur-md-14.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p10-1-3-ordonnanceur-md-14.md`
 
 - `ordonnanceur-L2`
 - noyau d'exécution ; `lib.rs`, fichiers vides de L3 à L5 ; **seconde passe** : vol « domaine d'abord », `PerfHintSink`, fin de nœud, `DedicatedRole::Peripheral`, `AttachedThread::set_timer_slack` ; **troisième passe** : `ThreadProvider` (`NativeThreads`, `NoThreads`), zéro fil de travail, appelant qui ne peut pas attendre, bande de fond `Deferred` pour `JobPriority::Background` ; `zero_worker_threads_run_everything_on_caller`, `caller_that_may_not_block_never_waits`

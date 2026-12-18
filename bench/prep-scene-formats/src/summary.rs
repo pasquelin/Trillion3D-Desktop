@@ -1,5 +1,5 @@
 //! The statistics of the samples, the comparisons with the noise rule, and the numbers each
-//! rule of the demand reads (`docs/specs/P1/00-bancs-preparatoires/scene.md`, « Règles de
+//! rule of the demand reads (`docs/specs/P1/000-chantier/P1-bancs-preparatoires/scene.md`, « Règles de
 //! décision »). The rules are the design's to apply: what is written here is a reading aid,
 //! the numbers next to the budget each rule names.
 

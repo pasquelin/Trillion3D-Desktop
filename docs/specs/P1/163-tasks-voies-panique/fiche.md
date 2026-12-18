@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p25-lignes-de-tableau-tasks-fin-sans-blo.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p25-lignes-de-tableau-tasks-fin-sans-blo.md`
 
 - **Id** : `tasks-voies-panique` (neuf, 2026-12-01 ; `ordonnanceur.md` amendement 34 point 22 (2) ; un amendement de ce design, validé, avant le code)
 - **Contenu** : **un vidage de voie qui panique rend la voie** : aujourd'hui, une panique pendant `lane::run_drain` (l'élément de l'application, ou le code du vidage) laisse le mot de la voie « en vidage » et le drapeau du tirage tenu, et ses dépôts ne sont plus jamais vidés, que le worker parte ou survive ; le vidage rendu par un garde quelle que soit la panique (le drapeau lâché, la place du vidage rendue, l'élément en cours compté perdu, la voie reprise au vidage suivant) ; ce garde ne marque « application » que l'appel de l'élément, comme `Departure` au point 19 : alors le worker est repris (point 21 (a)) ; une panique du code du vidage, le contrôle `debug_assert!` de `EngineLane::hold_head` compris, reste une panique du moteur, jamais reprise (point 21 (c) ; point 14, accord du 2026-12-01) ; rien de plus par élément qui ne panique pas

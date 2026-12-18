@@ -2,7 +2,7 @@
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
 porte »), demandé par l'architecte de `docs/specs/P1/001-core/spec-technique/core.md` le 2026-11-17
-(`docs/specs/P1/00-bancs-preparatoires/core.md`, « Banc 2 »). Il mesure ce que coûtent le Rust
+(`docs/specs/P1/000-chantier/P1-bancs-preparatoires/core.md`, « Banc 2 »). Il mesure ce que coûtent le Rust
 sûr et les bibliothèques éprouvées sous `t3dd_alloc`, `t3dd_base`, `t3dd_collections` et
 `t3dd_journal` ; il ne contient aucune logique du moteur et n'entre dans aucune crate.
 
@@ -452,7 +452,7 @@ threads.
 ## Les deux compléments de la mesure du 2026-11-18 (DEC-129)
 
 Demandés par la section « Suite de la mesure du 2026-11-18 » de
-`docs/specs/P1/00-bancs-preparatoires/core.md`, après les réponses du mainteneur aux questions 10 (a)
+`docs/specs/P1/000-chantier/P1-bancs-preparatoires/core.md`, après les réponses du mainteneur aux questions 10 (a)
 et 11 (a) de `docs/specs/P1/001-core/spec-technique/core.md` (DEC-129), et lus avec DEC-130. Même banc, mêmes contraintes,
 même partie « machine » ; ils ne refont pas la première mesure et n'écrasent pas son résultat.
 

@@ -1,6 +1,6 @@
 //! The command of the preparatory bench `prep-commandes-reveil`: how the frame thread wakes the
 //! thread of the host's entry point, for each form (README.md of the bench; demand: bench 1 of
-//! `docs/specs/P1/00-bancs-preparatoires/commandes.md`).
+//! `docs/specs/P1/000-chantier/P1-bancs-preparatoires/commandes.md`).
 //!
 //! From the root of the repository, **from a terminal in the foreground** (README.md, « Pièges
 //! connus »):

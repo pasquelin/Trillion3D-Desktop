@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2/00-tableaux-des-lots/04-lignes-de-tableau-4.md`
+Source : `docs/specs/P2/000-chantier/P2-lots/04-lignes-de-tableau-4.md`
 
 - **Ordre** : 4
 - **Lot** : `gpu-L2`

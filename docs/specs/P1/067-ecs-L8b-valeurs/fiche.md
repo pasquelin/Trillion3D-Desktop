@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
 
 - **Id** : `ecs-L8b-valeurs` (second temps d'`ecs-L8b`, `ecs.md` amendement 76, validé point 2)
 - **Contenu** : le point 1 de `ecs.md` amendement 52 (les valeurs des commandes du monde en `ValueText` : `entity.create`, `entity.get`, `component.get`, `component.set`, `component.add` qui remplace et le dit, `component.remove`, `world.event.read`, `world.event.add`, `world.resource.get`, `world.resource.set`, la charge d'un lien, la valeur de départ de `component.describe`) et son point 6 (b) et (c) (`entity.move`, le résultat qui dit tous les handles neufs, le sujet `entity.moved`, `LendRefusal::PairRunning` changé en `EcsError::PairRunning`) ; le point 7 reste au premier lot de ce design qui part après `commandes-destruction-annulable` ; toute la part d'`ecs-L8b` de la page du manuel `docs/help/en/world/world-commands.md` (l'état du monde sur une part, les sujets de structure, la règle des liens par type, le regel dans un hôte qui tourne, les valeurs, le passage d'un monde à l'autre) ; repasse la parité C-8 et l'essai `world_commands_are_listed_with_a_conductor_only` de `facade-pour-le-monde`

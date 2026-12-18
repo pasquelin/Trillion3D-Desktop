@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p19-lignes-de-tableau-frame-l6b-frame-md.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p19-lignes-de-tableau-frame-l6b-frame-md.md`
 
 - **Id** : `frame-regel` (créé par le conducteur le 2026-12-09, demandes de l'amendement 44 d'`ecs.md` ; `frame.md` amendement 40 point 5)
 - **Contenu** : point 4 de `frame.md` amendement 40 (`ecs.md` amendement 44 point 1 (b)) : `world.types.reload` dans un hôte qui tourne, le regel hors liaison, fait au service ; et les trois charges que lui reporte `ecs.md` amendement 79 (point 4, point 1) : **lever `ecs.binding_open`** (le refus de `world.types.reload` sur un monde lié et de son essai à blanc ; essai `types_reload_with_a_binding_waits_for_its_service`, qui attend alors le service au lieu du refus), **remettre la mise en file** (`World::ask_rekey`, `WorldCells::types_waiting`, `World::types_reloaded`, `scheduled: true` dans `TypesReloadResult` ; essai `types_reload_in_a_running_host_rekeys_at_the_service`), **rappeler `name_relation_keys` après `apply_rekey`**, par une entrée interne de `t3dd_ecs` ou par l'ouverture qu'il faudra, pour qu'un type de lien ajouté par un regel prenne la règle réglée (essai `a_link_type_added_by_a_reload_takes_its_set_rule`) ; page du manuel `docs/help/en/frame/frame.md`, après `frame-mondes-pretes`

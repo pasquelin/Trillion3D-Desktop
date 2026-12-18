@@ -85,7 +85,7 @@ utilisateur, relance et retrouve la valeur.
 ### Résultats de `prep-reglages-formats`, et les décisions qu'ils donnent
 
 **La mesure.** `bench/resultats/P1/prep-reglages-formats.json` (fiche :
-`bench/prep-reglages-formats/README.md` ; demande : `docs/specs/P1/00-bancs-preparatoires/reglages.md`),
+`bench/prep-reglages-formats/README.md` ; demande : `docs/specs/P1/000-chantier/P1-bancs-preparatoires/reglages.md`),
 le 2026-11-18 (horodatage du résultat : 02 h 23 UTC), commit mesuré `4979a19`, Rust 1.100.0,
 MacBook Pro M2 Max (`Mac14,6`), macOS 27.0, sur secteur, sans alerte thermique. **La machine
 n'était pas au repos** (`machine_at_rest: false`) : charge des autres programmes de 385 % au début
@@ -185,7 +185,7 @@ Windows (non exécutables ici).
 
 ### Question ouverte de la fiche de banc : réponse (seconde passe)
 
-La fiche de `docs/specs/P1/00-bancs-preparatoires/reglages.md` (commit `5ba746a`) demande si les 1, 4 et
+La fiche de `docs/specs/P1/000-chantier/P1-bancs-preparatoires/reglages.md` (commit `5ba746a`) demande si les 1, 4 et
 8 fils lecteurs de `prep-reglages-lecture` se lisent, sur une autre machine, comme « 1, la moitié et
 la totalité du niveau de cœurs le plus rapide ». **Oui** : le nombre de fils se lit au démarrage
 (`cpu.levels`), jamais d'après la machine de mesure (DEC-148) ; sur le M2 Max, dont le niveau rapide a

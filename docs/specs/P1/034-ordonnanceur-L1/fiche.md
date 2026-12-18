@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p10-1-3-ordonnanceur-md-14.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p10-1-3-ordonnanceur-md-14.md`
 
 - **Id** : `ordonnanceur-L1`
 - **Contenu** : topologie, classes de threads ; **seconde passe (§3.23)** : domaines de cache et nœuds mémoire, chaîne de capacité, faits absents gardés (`absent_facts_are_recorded`), `RealtimeAudio` et son refus (`realtime_audio_class_refused_with_reason`), Android sans affinité, 30 topologies ; **mesures de `prep-ordonnanceur`** (commit mesuré `51bdf39`, versé en `6312072`, machine de mesure seulement) : la boucle témoin et son rapport à la meilleure durée vue, le facteur dérivé de `cpu.levels`, le second indice par la classe du thread principal, la résolution de l'horloge ; la longueur dérivée de `clock.resolution_ns`, l'arrêt de la boucle au seuil ; `throttle_probe_detects_injected_slowdown`, `throttled_from_start_seen_by_main_thread_class`, `probe_length_follows_clock_resolution`, `probe_loop_stops_at_threshold`

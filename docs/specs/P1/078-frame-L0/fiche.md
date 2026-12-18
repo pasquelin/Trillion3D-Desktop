@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p17-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p17-lignes-de-tableau-id.md`
 
 - **Id** : `frame-L0`
 - **Contenu** : modules déclarés, fichiers vides (dont ceux de L9), manifeste (DEC-234 : métadonnées et options `paired-tracks` et `rollback`, vides ; chaque lot ajoute ses dépendances, `rustix` avec `frame-L2` ; `frame.md` amendement 2), naguère « manifeste complet » ; coquilles `src/pacing/`, `src/clock_source/` (à `frame-L2`), `src/family/` (à `frame-L3`)

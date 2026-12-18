@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2/00-tableaux-des-lots/02-lignes-de-tableau-ordre.md`
+Source : `docs/specs/P2/000-chantier/P2-lots/02-lignes-de-tableau-ordre.md`
 
 - **Ordre** : 2
 - **Lot** : `metal-pont-surface` (neuf, 2026-12-03 : `gpu.md` amendement 16 ligne 16 (a), (c), (d) et la forme de (b), validé par DEC-233 ; la couche à son nombre d'images (`LayerDesc::images`, que `presentation-L1` pose par `present.layer_images`) et à son mode (`LayerDesc::display_sync`, `Immediate` sous macOS), les réserves de présentation, la sortie de `NativeBatch::present` en `Option` ; court, avant `metal-L1`, sans `unsafe` neuf)

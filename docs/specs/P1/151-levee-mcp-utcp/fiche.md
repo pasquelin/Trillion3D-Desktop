@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p23-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p23-lignes-de-tableau-id.md`
 
 - **Id** : `levee-mcp-utcp`
 - **Contenu** : `t3dd_mcp`, `t3dd_utcp` : `McpSettings` dérivé (dépendance `t3dd_settings`), défauts et bornes dans les attributs, `mcp.exposure`, `mcp.text_mirror`, `mcp.domains` compris (M3, `commandes.md` amendement 32 point 14) ; M2 (point 15) ; `mcp.pipe_bytes`, `mcp.pending_lines` (M9, point 16) ; 30 constantes (point 17). Taille estimée : 400 lignes. Aucun nombre en dur ; `dev.hardcoded.check` sur ses fichiers avant de rendre la main

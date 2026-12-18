@@ -273,4 +273,4 @@ Dates de consultation : 2026-11-18. « Résumé » = page rendue par un outil de
 - **S33** Bruce Dawson, résolution du minuteur sous Windows (2020-10-04) — https://randomascii.wordpress.com/2020/10/04/windows-timer-resolution-the-great-rule-change/ (lu jusqu'à 100 000 signes sur 140 000).
 - **S34** Khronos, `VK_EXT_present_mode_fifo_latest_ready` — https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_present_mode_fifo_latest_ready.html
 - **S35** Tom's Hardware / Igor's Lab, Anti-Lag Vulkan (spécification 1.3.291) — https://www.tomshardware.com/pc-components/gpus/amd-anti-lag-steps-out-of-its-comfort-zone (résumé de recherche).
-- Spec du dépôt (lue en entier) : `docs/specs/P2/011-presentation-et-latence/etude-reference.md` (cité « spec »). Brief : `docs/specs/P2/00-chantier-P2-gpu-et-presentation.md`. Design : `docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md`.
+- Spec du dépôt (lue en entier) : `docs/specs/P2/011-presentation-et-latence/etude-reference.md` (cité « spec »). Brief : `docs/specs/P2/000-chantier/P2-gpu-et-presentation.md`. Design : `docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md`.

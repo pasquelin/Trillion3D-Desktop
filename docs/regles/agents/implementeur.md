@@ -17,7 +17,7 @@ Vérifie, dans cet ordre. Si une condition manque, tu t'arrêtes et tu le dis.
 **Exception : le chantier P0 (DEC-013).** P0 est dispensé de la porte « design validé
 avant code » : son design, `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md`, consigne les choix et se remet
 avec le rapport. Pour P0, la condition 1 ne s'applique pas ; ton guide est le brief
-`docs/specs/P0/00-chantier-P0-squelette.md`, et ton lot est une ligne de sa table « Ordre et fichiers », qui regroupe plusieurs de ses
+`docs/specs/P0/000-chantier/P0-squelette.md`, et ton lot est une ligne de sa table « Ordre et fichiers », qui regroupe plusieurs de ses
 tâches numérotées. La dispense ne
 vaut que pour les crates déclarées `chantier = "P0"` et pour l'outillage hors de
 `crates/` : aucune ligne de code dans une crate d'un autre chantier.

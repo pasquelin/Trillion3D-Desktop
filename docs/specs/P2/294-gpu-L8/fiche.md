@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2/00-tableaux-des-lots/09-lignes-de-tableau-lot.md`
+Source : `docs/specs/P2/000-chantier/P2-lots/09-lignes-de-tableau-lot.md`
 
 - **Lot** : `gpu-L8`
 - **Design** : `gpu.md` §14 (diagnostic : anneau de marqueurs, rapport de panne, blocage, appareil perdu et **réouverture**, captures)

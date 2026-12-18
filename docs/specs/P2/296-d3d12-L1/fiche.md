@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2/00-tableaux-des-lots/09-lignes-de-tableau-lot.md`
+Source : `docs/specs/P2/000-chantier/P2-lots/09-lignes-de-tableau-lot.md`
 
 - **Lot** : `d3d12-L1`
 - **Design** : `gpu.md` §14 (réalisation Direct3D 12, premier jeu)

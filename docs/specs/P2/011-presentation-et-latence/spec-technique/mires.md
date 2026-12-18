@@ -483,7 +483,7 @@ et quand ») ; `mires-L6` et `mires-L7` suivent `mires-L5`, et attendent les mar
 les places et l'ordre restent ceux du plan, où les lots sont à inscrire (§15).
 
 **Les lots de P2 en cours et leurs mires** (DEC-285 (2)). Les lots du chemin de la première fenêtre en
-cours (`gpu-L3` à `exemple-L1`, `docs/specs/P2/00-tableaux-des-lots.md`) passent sans mire, faute de fenêtre (§13.1).
+cours (`gpu-L3` à `exemple-L1`, `docs/specs/P2/000-chantier/P2-lots.md`) passent sans mire, faute de fenêtre (§13.1).
 Ensuite : `idle-host` (`mires-L5`) part dès `exemple-L1` ; ce design demande au plan et à
 `presentation.md` (§15) que `presentation-L2` (le rythme) ne fusionne qu'avec `idle-host` vert, et que
 tout lot qui touche le rythme, la présentation ou la soumission après `presentation-L3` ne fusionne qu'avec

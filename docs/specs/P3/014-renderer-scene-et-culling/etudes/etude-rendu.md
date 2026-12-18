@@ -363,7 +363,7 @@ Ciel
 - Réimplémentation tierce de Hillaire : https://www.github.com/AirGuanZ/AtmosphereRenderer
 
 Dépôt
-- `docs/specs/000-etudes/suivi/decisions.md` (DEC-069, 071, 130, 138, 139, 140, 141), `docs/specs/P3c/00-chantier-P3c-image-complete.md`,
+- `docs/specs/000-etudes/suivi/decisions.md` (DEC-069, 071, 130, 138, 139, 140, 141), `docs/specs/P3c/000-chantier/P3c-image-complete.md`,
   `P10-rendu-avance.md`, `P4-assets.md`, `P6c-terrain-vegetation.md`, `docs/regles/08-machine-de-reference.md`,
   `docs/regles/03-techniques-de-pointe.md`, `docs/regles/05-criteres-chiffres.md`,
   `docs/specs/P3/015-renderer-shading-et-eclairage/etudes/trillion3d-lumiere-et-reflets.md`, `trillion3d-geometrie-et-lod.md`,

@@ -3,7 +3,7 @@ Index : [scene.md](../scene.md)
 
 ## 14. Découpage en lots
 
-Les noms de lots des autres designs sont ceux de `docs/specs/P1/00-tableaux-des-lots.md` §1. **Aucun lot de ce
+Les noms de lots des autres designs sont ceux de `docs/specs/P1/000-chantier/P1-lots.md` §1. **Aucun lot de ce
 design n'écrit `[workspace.dependencies]`, et l'agent qui conduit non plus** : les clés de ce
 design sont écrites une seule fois par la passe `core-L0b` de `core.md`, après les sept
 validations, qui recopie le §10, fixé par la mesure de `prep-scene-formats` (§12) :
@@ -90,7 +90,7 @@ Bancs préparatoires neufs, **après la validation** (DEC-223 : aucun nouveau ba
 en cours, finit) et sans retenir aucun lot : `prep-scene-fusion` (partie `git merge-file` et
 Mergiraf), `prep-pistes`, `prep-grande-maquette` (avec `ecs.md`) ; plus tard, quand une machine
 les exécute : `prep-durable-plateforme` ; en P4 : `prep-cuisson-formats`. Leurs fiches sont dans
-`docs/specs/P1/00-bancs-preparatoires/scene.md` (commit `5ba746a`), et les réponses de ce design à leurs
+`docs/specs/P1/000-chantier/P1-bancs-preparatoires/scene.md` (commit `5ba746a`), et les réponses de ce design à leurs
 questions ouvertes sont au §12.
 
 **Ordre.** L1 après L0. Après L1 : L2. Après L2 : L3 et L8, en parallèle. L4 après L2 et L3. Après

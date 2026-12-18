@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p10-1-3-ordonnanceur-md-14.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p10-1-3-ordonnanceur-md-14.md`
 
 - **Id** : `ordonnanceur-L3`
 - **Contenu** : graphe, liaison, `ModulePresence`, nœuds exclusifs, `BlockOutput` ; test `burst_rearms_and_never_overlaps` (DEC-136) ; seconde passe : `gpu_variant` et `determinism` (DEC-173)

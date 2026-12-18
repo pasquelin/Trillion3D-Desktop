@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/02-01-2-ordre-de-lancement.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/02-01-2-ordre-de-lancement.md`
 
 - **Vague** : V21
 - **Lots (≤ 5)** : d'abord `ecs-L10b` et `ecs-L8c` ensemble ; puis `frame-L9`, `ecs-L10c` et `ecs-L8b-valeurs` ensemble ; `ecs-L9`, `frame-L8`

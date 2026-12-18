@@ -9,7 +9,7 @@
 | **Crates concernées** | `t3dd_scene` |
 | **Designs dont celui-ci dépend** | `ecs.md` (sa base : §3.15 ; `d26ac42`), `frame.md` (`d740c20`), `reglages.md` (`2b6b613`), `ordonnanceur.md` (`d740c20`), `core.md` (`d740c20`) et `commandes.md` (`1773564`) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité, avec les treize points tranchés au tour d'accord final ; ce que ce design attend de chacun et lui fournit est en §13 |
 
-Sources de ce design, lues le 2026-11-17 : les specs et l'étude ci-dessus ; `docs/specs/P1/00-chantier-P1-coeur.md`
+Sources de ce design, lues le 2026-11-17 : les specs et l'étude ci-dessus ; `docs/specs/P1/000-chantier/P1-coeur.md`
 en entier ; les décisions DEC-060, DEC-063, DEC-066, DEC-083, DEC-086, DEC-091 à DEC-105 ; les six
 designs de P1 ; la documentation des bibliothèques candidates à la version citée ; des pages
 publiques citées là où elles servent (§8). Un essai compilé hors du dépôt (toolchain 1.99.1,

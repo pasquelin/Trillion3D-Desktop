@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
 
 - **Id** : `ecs-journal-sorties` (`ecs.md` amendement 31 point 45, 2026-11-30)
 - **Contenu** : la seconde suite du journal (les sorties), la version de la dernière sortie, `removals_since` ; aucun nombre en dur

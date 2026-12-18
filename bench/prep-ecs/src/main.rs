@@ -2,7 +2,7 @@
 //! safe Rust (witnesses T0, T1, T1-B) against `bevy_ecs` and `hecs`, the size of a chunk, the
 //! marking of changes, positions in double precision, the cost of a derivation of reflection to
 //! compile, the parallel traversal, and a sum of floats that does not depend on the chunks
-//! (README.md of the bench; the demand: `docs/specs/P1/00-bancs-preparatoires/ecs.md`).
+//! (README.md of the bench; the demand: `docs/specs/P1/000-chantier/P1-bancs-preparatoires/ecs.md`).
 //!
 //! From the root of the repository:
 //!

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p21-1-8-bancs-preparatoires-ajoutes-ou-e.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p21-1-8-bancs-preparatoires-ajoutes-ou-e.md`
 
 - **Banc** : `prep-commandes-socket`, forme A au calme ; `prep-commandes-reveil`, p99 à 60 Hz et contrôle en `standard` au calme, et série « cœurs saturés » avec le réveillé en `standard` (remesures, troisième passe)
 - **Neuf ou complément** : remesure

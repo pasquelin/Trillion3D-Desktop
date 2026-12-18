@@ -2,7 +2,7 @@
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
 porte »), demandé par l'architecte de `docs/specs/P1/005-core-taches-threads/spec-technique/ordonnanceur.md` le 2026-11-17
-(`docs/specs/P1/00-bancs-preparatoires/ordonnanceur.md`, parties A à F : la demande fait foi).
+(`docs/specs/P1/000-chantier/P1-bancs-preparatoires/ordonnanceur.md`, parties A à F : la demande fait foi).
 Il ne mesure que des bibliothèques tierces et des appels de la plateforme passés par elles :
 aucune logique du moteur (ni graphe de frame, ni file de travail, ni boucle de workers à
 nous), aucun `unsafe` écrit dans le banc. Il n'entre dans aucune crate.
@@ -856,7 +856,7 @@ elle est nommée (`auto` garde les parties demandées). `RUN` prend un seul nom.
 | `low-power-on-mains` | E2 | `bench/resultats/P1/prep-ordonnanceur-basse-consommation-secteur.json` |
 
 **`calm` à une résolution qui rende le bruit lisible** (`ordonnanceur.md` §3.25 point 1,
-question 7 (a) ; `docs/specs/P1/00-tableaux-des-lots.md`). La mesure principale lisait des tranches de 200 µs :
+question 7 (a) ; `docs/specs/P1/000-chantier/P1-lots.md`). La mesure principale lisait des tranches de 200 µs :
 un pas d'horloge (41,67 ns) y pèse 0,02 %, et les médianes des vitesses des threads tombaient
 sur les mêmes valeurs arrondies au pas, d'où des écarts interquartiles nuls. La course `calm` a
 donc son propre défaut de `A_SLICE_US`, **2 000 µs**, dix fois plus : un pas n'y pèse plus

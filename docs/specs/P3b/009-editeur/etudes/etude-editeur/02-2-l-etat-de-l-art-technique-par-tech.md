@@ -27,7 +27,7 @@ processus à part (isolé, plus lent à lancer, il faut un protocole).
   restaure à l'arrêt, dans le même processus, en protégeant les entités de l'éditeur ; Flax fait
   de même en sauvegardant les scènes ouvertes. **source** : [docs.rs](https://docs.rs/crate/gizmo-scene/0.1.4/source/src/snapshot.rs) ;
   [Flax](https://docs.flaxengine.com/api/FlaxEditor.Utilities.DuplicateScenes.html). l'app de référence fait jouer
-  dans le processus de l'éditeur par défaut (lu par `docs/specs/P8/00-chantier-P8-editeur.md`, **source**
+  dans le processus de l'éditeur par défaut (lu par `docs/specs/P8/000-chantier/P8-editeur.md`, **source**
   interne).
 - Fyrox : l'éditeur est un programme Rust à plugins ; la 1.0 est sortie le 2026-03-24, le
   rechargement à chaud de plugins existe depuis la 0.34 et ses auteurs avertissent que des

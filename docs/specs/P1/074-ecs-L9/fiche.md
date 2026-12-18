@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
+Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
 
 - **Id** : `ecs-L9`
 - **Contenu** : six bancs (dont, DEC-136, `bench/ecs-structure` sur des lots du jeu de lignes de 16 octets à plusieurs centaines) ; seconde passe : extraction de 10⁵ entités ; témoin du bit sale ; **troisième passe (demandes d'`ecs.md`, `scene.md`, `commandes.md`, `reglages.md`)** : arbre d'interface de 10 000 éléments (publié) ; **`ecs.md` amendement 29** : `bench/ecs-hierarchie` gagne une troisième charge, « édition » (une racine de 10⁵ enfants, 10³ créations et destructions par pas en lot et une par une, des sous-arbres de 20 nœuds déplacés) : ce que paient le gardien et le pas suivant ; elle donne la mesure d'`ecs.spatial.page_merge_fill` ; **`bench/ecs-hierarchie` après la réécriture d'`ecs-L7`** (2026-11-27) : la charge « édition » (une feuille ajoutée et retirée sous une racine large, un sous-arbre déplacé, une chaîne créée en un lot), en temps et en cases déplacées ; `ecs.spatial.page_merge_fill` et `ecs.spatial.spare_pages` ; les coûts mesurés au démarrage sur la série qui parcourt les pages

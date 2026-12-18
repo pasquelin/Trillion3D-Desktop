@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2/00-tableaux-des-lots/03-lignes-de-tableau-3.md`
+Source : `docs/specs/P2/000-chantier/P2-lots/03-lignes-de-tableau-3.md`
 
 - **Ordre** : 3
 - **Lot** : `frame-demande-image`

@@ -71,7 +71,7 @@ de les confirmer ; §13, questions 6 et 7, confirmées par le mainteneur, DEC-12
 - **Q-ECS10, « à la taille retenue »** : E n'a mesuré que 16 et 256 Kio ; la règle se lit sur B1 à
   64 Kio et sur A7, à la taille par défaut.
 
-**Le second tour de `prep-ecs` (DEC-128).** Consigne détaillée pour l'agent de mesures : `docs/specs/P1/00-bancs-preparatoires/ecs.md`, « Second tour (DEC-128) ». Un agent de mesures optimise le témoin
+**Le second tour de `prep-ecs` (DEC-128).** Consigne détaillée pour l'agent de mesures : `docs/specs/P1/000-chantier/P1-bancs-preparatoires/ecs.md`, « Second tour (DEC-128) ». Un agent de mesures optimise le témoin
 T1 dans `bench/prep-ecs/` (code du banc, aucun `unsafe`), sur les pistes que la mesure désigne, qui
 sont des hypothèses : (1) **lecture par handle** : préparer une fois par exécution, pour la requête,
 la table archétype → blocs de la colonne, comme la vue préparée de `hecs`, pour retirer des accès
@@ -145,7 +145,7 @@ destructions), et les commandes `entity.*`, `component.*`, `world.*`, `system.*`
 
 ### Questions ouvertes des fiches de bancs : réponses (seconde passe)
 
-Les fiches de `docs/specs/P1/00-bancs-preparatoires/ecs.md` (commit `5ba746a`) posent six questions à ce
+Les fiches de `docs/specs/P1/000-chantier/P1-bancs-preparatoires/ecs.md` (commit `5ba746a`) posent six questions à ce
 design. Les réponses, à reporter dans les fiches par l'agent qui conduit le chantier :
 
 | Question de la fiche | Réponse | Pourquoi |
@@ -159,7 +159,7 @@ design. Les réponses, à reporter dans les fiches par l'agent qui conduit le ch
 
 ### Questions ouvertes de la fiche de `prep-monde-cle` : réponses (troisième passe)
 
-La fiche (`docs/specs/P1/00-bancs-preparatoires/ecs.md`, section `bench/prep-monde-cle/`) pose six
+La fiche (`docs/specs/P1/000-chantier/P1-bancs-preparatoires/ecs.md`, section `bench/prep-monde-cle/`) pose six
 questions à ce design :
 
 | Question de la fiche | Réponse | Pourquoi |

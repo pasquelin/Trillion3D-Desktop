@@ -12,7 +12,7 @@
 Ce design est celui de P0. P0 est dispensé de la porte « design validé avant code »
 (DEC-013) : le code existe déjà, livré en quatre lots. Ce document ne conçoit donc rien de
 neuf. Il **consigne** les choix faits, les alternatives rejetées et les réponses aux
-défauts. Il est remis avec le rapport du chantier (`docs/specs/P0/00-chantier-P0-squelette.md`,
+défauts. Il est remis avec le rapport du chantier (`docs/specs/P0/000-chantier/P0-squelette.md`,
 « Déroulé », point 3). Ce qui demande un accord du mainteneur y est écrit comme une
 demande, jamais comme acquis (§13).
 
