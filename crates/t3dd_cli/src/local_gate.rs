@@ -500,12 +500,24 @@ impl McpHost for LocalGate {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use t3dd_base::test_support::Outcome;
     use t3dd_command::test_support::surface_modules::registry;
 
     use super::*;
-    use t3dd_command::{CALL_BY_NAME, COMMAND_LIST};
+    use t3dd_command::{CALL_BY_NAME, COMMAND_LIST, EventSorter, TopicId};
+
+    /// A registry of the core set alone, its sorter of events, and its topic `job.finished`:
+    /// the trials of the local gate and of the entry that wait on a wake of the registry.
+    pub(crate) fn core_registry_and_finished() -> Outcome<(Arc<Registry>, EventSorter, TopicId)> {
+        let registry = Arc::new(t3dd_command::test_support::test_registry(
+            &[&t3dd_command::CORE_SET],
+            Vec::new(),
+        )?);
+        let sorter = registry.event_sorter().ok_or("the sorter")?;
+        let topic = registry.topic("job.finished").ok_or("the topic")?;
+        Ok((registry, sorter, topic))
+    }
 
     /// The status and the code of the error of an envelope written.
     fn read(written: &[u8]) -> (String, String) {
@@ -682,12 +694,7 @@ mod tests {
     fn a_wake_between_the_call_and_the_pause_is_not_lost() -> Outcome {
         use t3dd_base::test_support::TEST_WAIT_LIMIT;
         use t3dd_base::{TickIndex, TrackId};
-        let registry = Arc::new(t3dd_command::test_support::test_registry(
-            &[&t3dd_command::CORE_SET],
-            Vec::new(),
-        )?);
-        let mut sorter = registry.event_sorter().ok_or("the sorter")?;
-        let topic = registry.topic("job.finished").ok_or("the topic")?;
+        let (registry, mut sorter, topic) = core_registry_and_finished()?;
         let gate = LocalGate::open(
             Arc::clone(&registry),
             CallOrigin::Local,
