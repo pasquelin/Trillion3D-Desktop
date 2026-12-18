@@ -138,7 +138,7 @@ l'ordre des tuiles** :
   (`PlatformProfile::sparse_tile`) : pour un format à blocs de 16 octets (BC5, BC6H, BC7, ASTC), 4 096
   blocs, soit 256 × 256 texels en blocs 4×4 ; pour un format à blocs de 8 octets (BC4), 512 × 256
   texels (formes standard de Direct3D 12 et de Vulkan) ; ASTC 6×6 : la forme que le profil lit dans sa
-  table `[à vérifier au lot : forme de la tuile éparse standard de l'ASTC 6×6 sous Vulkan et sous
+  table `[à vérifier par le lot registre-cuisson-textures : forme de la tuile éparse standard de l'ASTC 6×6 sous Vulkan et sous
   Metal ; Metal donne aussi des tuiles de 16 Kio sur Apple ; une étendue en couvre au plus quatre (F-6)]`.
 - **Disposition** : un mip plus grand qu'une tuile est rangé **tuile après tuile** (tuiles par lignes,
   blocs d'une tuile par lignes) et découpé en **plusieurs étendues de 1 à 4 tuiles** chacune : une tuile
@@ -173,7 +173,7 @@ Le cuiseur `mesh` **appelle** `t3dd_geometry`, qui existe déjà (paquets de tri
 - **Sources triangulées gardées** : la charge `MeshData` reste dans le magasin, épinglée pour l'export
   web (brief P4) ; `cook.output.get {asset, step: "extract_payload"}` la rend.
 - Classe `identical` : `t3dd_geometry` calcule en Rust sans transcendantes de la plateforme
-  (`t3dd_math`) `[à vérifier au lot : relire que t3dd_geometry n'appelle aucune fonction transcendante
+  (`t3dd_math`) `[à vérifier par le lot registre-cuisson-maillages : relire que t3dd_geometry n'appelle aucune fonction transcendante
   de std ; sinon demande à son design de passer par libm]`.
 
 ### 3.45 Les scènes (brief P4, `scene.md` §3.12, §3.17, T-DOC-7)
@@ -201,11 +201,15 @@ Le cuiseur `mesh` **appelle** `t3dd_geometry`, qui existe déjà (paquets de tri
   la sorte `sound` écrit du PCM 16 bits.
 - **Morceaux** : premier morceau de la plus petite taille que le décodeur sait lire seul, puis morceaux
   de `cook.sound.chunk_max_bytes` au plus (défaut 256 Kio : la borne de F-6, une étendue zstd ≤ 256 Kio décodés, soit un morceau par étendue ; à affiner par banc),
-  coupés aux frontières de trames du codec ; au-delà de `cook.sound.chunk_warn` morceaux (défaut 32),
+  coupés aux frontières de trames du codec (pour l'Opus, les limites de paquets Opus, demande de `020-audio`) ; au-delà de `cook.sound.chunk_warn` morceaux (défaut 32),
   un avertissement.
 - **Premier morceau dans le paquet par défaut** (DEC-329) : `cook.sound.first_chunk_inline_ms` par profil
   (défaut 500 ms de son, à mesurer) ; aucune lecture du disque au premier déclenchement.
 - Le cache de lecture (au moins 32 voix) est à 017 (`stream.sound.min_voices`).
+- **Fiche cuite d'un son** (demande de `020-audio`) : sa forme de lecture, sa tête décodée et ses
+  descripteurs de sonie vivent dans l'étendue d'en-tête du paquet, en ligne, comme donnée riche de la
+  sorte `sound` ; leurs champs sont écrits par le cuiseur de l'audio (lot `audio-cuisson`), qui reprend
+  le `KindId` `sound` avec une empreinte de code neuve : tous les sons se recuisent alors, une fois.
 
 ### 3.47 Les polices et les images d'interface (EX-37, brief P4)
 

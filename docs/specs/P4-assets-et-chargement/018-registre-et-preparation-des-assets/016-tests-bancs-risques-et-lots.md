@@ -140,7 +140,7 @@ Chaque fiche dit les données, le protocole et ce qui est publié. Les résultat
 | `bench/encodeurs-textures` | 32 textures publiques sous licence admise (photos, normales, masques, interface) | chaque encodeur, chaque niveau, 1 et N fils ; FLIP, PSNR ; taille après zstd avec et sans préparation ; identité ARM contre x86-64 ; délai N0 sur Metal | tables par encodeur et par usage ; choix du BC7 final |
 | `bench/import-isole` | 10² et 10³ fichiers (glTF, FBX, PNG, JPEG) publics | import par `import.files` pendant que l'éditeur tourne une vue animée à sa cadence ; un importeur tué au milieu | images de l'éditeur au-delà de la cible ; temps total ; choix du lecteur PNG |
 | `bench/balayage-demarrage` | arbres synthétiques de 10⁵ et 10⁶ fichiers, plus un dossier de 10⁶ fichiers | balayage à 1, 2, 4, 8, 16 fils, cache du système chaud et vidé | temps, CPU noyau ; règle de `scan.threads` ; verdict sur `getattrlistbulk` |
-| `bench/surveillance-pertes` | extraction d'une archive de 10⁵ fichiers dans une racine surveillée ; partage SMB ; dossier protégé (machine propre) | compter les relectures, comparer l'index final au disque ; mesurer la latence d'un événement | changements manqués (cible 0) ; latence ; réponses aux `[à vérifier]` |
+| `bench/surveillance-pertes` | extraction d'une archive de 10⁵ fichiers dans une racine surveillée ; partage SMB ; dossier protégé (machine propre) | compter les relectures, comparer l'index final au disque ; mesurer la latence d'un événement | changements manqués (cible 0) ; latence ; réponses aux points à vérifier des parties 011 et 014, levées par ce banc du lot registre-cuisson-surveillance |
 | `bench/date-taille-meme-seconde` | un fichier réécrit à la même taille 10⁴ fois, à intervalles de 0 à 2 s | relevés avec et sans la règle ; APFS, ext4, NTFS, exFAT | faux « inchangé » (cible 0 avec la règle) |
 | `bench/index-assets` | index synthétique de 10⁶ entrées | ouverture, requêtes par sorte, par dossier, qualifiées ; ajout de 10⁴ entrées ; instantané + journal contre `redb` | temps, mémoire ; choix de `registry.store` |
 | `bench/cuisson-formats` | scènes résolues de 10³ à 10⁶ objets | écrire et lire chaque format ; validation `rkyv` comprise | octets, temps d'écriture et de lecture ; choix du format cuit |
@@ -179,7 +179,7 @@ designs de P5, P6 et P8). S'y ajoutent, pour l'agent qui conduit :
 
 | Fichier | Demande |
 |---------|---------|
-| `tools/crates.tsv` | colonne design de `t3dd_asset`, `t3dd_cook`, `t3dd_import` vers la tête de ce design ; ligne neuve de `t3dd_texture_encode_bridge` (couche 5) ; description de `t3dd_cook` : « Cook service, content-addressed actions, team cache, packaging, hot reload orchestration » |
+| `tools/crates.tsv` | **rien à l'agent qui conduit** : DEC-226 donne la ligne d'une crate au lot qui la crée ; `registre-cuisson-encodeurs-natifs` écrit celle de `t3dd_texture_encode_bridge` (couche 5) et régénère la carte des crates dans le même commit ; les lots qui écrivent les premiers fichiers de `t3dd_asset`, `t3dd_cook`, `t3dd_import` (`registre-cuisson-format`, `registre-cuisson-service`, `registre-cuisson-import`) mettent à jour la colonne design de leur crate vers la tête de ce design, et `registre-cuisson-service` la description de `t3dd_cook` : « Cook service, content-addressed actions, team cache, packaging, hot reload orchestration » |
 | `tools/frontieres-autorisees.txt` | une ligne neuve (`t3dd_texture_encode_bridge`), dossier fait (§10 de la tête), écrite par l'agent qui conduit seul (DEC-086) |
 | contrôle de conformité | la règle d'hermétisme des cuiseurs (partie 009, §2.8) |
 | CI | une étape `cook-verify` (cuisson vérifiée de l'exemple, chaque nuit, sur ARM et x86-64, `cook.compare`) |
@@ -211,8 +211,9 @@ questions au mainteneur : ils gardent les lots nommés (§14.5).
 Chaque lot vit dans son arbre et sur sa branche (DEC-062) ; un fichier n'a qu'un lot propriétaire ;
 un dossier `**` d'un lot ne contient aucun fichier d'un autre. `A` = `crates/t3dd_asset`,
 `C` = `crates/t3dd_cook`, `I` = `crates/t3dd_import`, `E` = `crates/t3dd_editor`,
-`S` = `crates/t3dd_shader_build`. **`tools/` n'est écrit que par l'agent qui conduit** : un lot y
-**demande** sa ligne dans son rapport.
+`S` = `crates/t3dd_shader_build`. **`tools/` n'est écrit que par l'agent qui conduit**, sauf la ligne
+de `tools/crates.tsv` d'une crate, écrite par le lot qui la crée ou en écrit les premiers fichiers
+(DEC-226) ; un lot **demande** sa ligne de `tools/frontieres-autorisees.txt` dans son rapport.
 
 ### 14.0 Les fichiers à lignes partagées
 
@@ -229,7 +230,7 @@ rebase sur `develop` et garde les deux lignes, et la conformité vérifie qu'auc
 | `C/src/lib.rs` | `registre-cuisson-service` | une ligne `mod` par lot pour son dossier (`identity`, `registry`, `view`, `collections`, `watch`, `scan`, `planner`, `store`, `workers`, `kinds`, `verify`, `team_cache`, `release`, `devtable`, `import`, `link`, `thumbs`) |
 | `C/src/settings/mod.rs`, `C/src/commands/mod.rs` | `registre-cuisson-service` | une ligne `mod` par lot pour son fichier de réglages et de commandes |
 | `C/src/kinds/mod.rs` | `registre-cuisson-actions` (la table des sortes du programme) | une ligne `mod` et une ligne d'enregistrement par lot de sorte (`texture`, `mesh`, `scene`, `sound`, `font`, `text_table`, `request_trace`) |
-| `I/Cargo.toml`, `I/src/lib.rs`, `I/src/translators/mod.rs` | `registre-cuisson-import` | aucune : tous les traducteurs de la première version sont de ce lot |
+| `I/Cargo.toml`, `I/src/lib.rs`, `I/src/translators/mod.rs` | `registre-cuisson-import` | `I/Cargo.toml` (`vdb-rs`) et `I/src/translators/mod.rs` (`mod particles_json;`, `mod vdb;` et leur enregistrement) : lot `particules-caches` de 026 (R-PTC-8, partie 009 §2.13) |
 | `E/Cargo.toml` | (lots de l'éditeur, P3) | `t3dd_cook` sous l'option `view` : une ligne, par `registre-cuisson-vignettes` (le premier lot de ce design qui touche l'éditeur) |
 | `E/src/lib.rs` et `E/src/panels/mod.rs` | (lots de l'éditeur, P3) | `mod thumbnails;` (`registre-cuisson-vignettes`) ; `mod browser_source;` et `mod cooking;` (`registre-cuisson-editeur`) |
 | `E/src/panels.rs` | (lots de l'éditeur, P3) | la ligne qui branche la source `asset` du navigateur (`registre-cuisson-editeur`) |
@@ -250,7 +251,7 @@ rebase sur `develop` et garde les deux lignes, et la conformité vérifie qu'auc
 | `registre-cuisson-livraison` | clôtures, composantes, ordre, compression (`compress_to` de 017), dictionnaires, chiffrement, signature, table de développement, manifeste, paquet de démarrage, étendues témoin, rapport | `C/src/release/**`, `C/src/devtable/**`, `C/src/settings/release.rs`, `C/src/commands/release.rs`, `C/tests/release/**`, `bench/cmp-cuisson/**` | `registre-cuisson-actions` ; lot `io-zstd-c` de 017 (`compress_to`, DEC-344) | essais ; `bench/cmp-cuisson` publié |
 | `registre-cuisson-reproductibilite` | mode vérifié, comparaison des manifestes, contrôle et scellé de la livraison | `C/src/verify/**`, `C/src/commands/verify.rs`, `C/tests/verify/**`, `bench/cuisson-reproductibilite/**` ; demande l'étape `cook-verify` de la CI | `registre-cuisson-livraison` (les manifestes de `cook.release` que `cook.release.seal` compare) | essais ; taux d'identité publié |
 | `registre-cuisson-cache-equipe` | client, serveur `t3dd-cook-cache`, signature, politique, coupure du magasin lent | `C/src/team_cache/**`, `C/src/bin/cook_cache.rs`, `C/src/settings/team_cache.rs`, `C/src/commands/team_cache.rs`, `C/tests/team_cache/**`, `bench/cuisson-cache/**` | `registre-cuisson-reproductibilite` | essais ; banc publié |
-| `registre-cuisson-encodeurs-natifs` | crate-frontière des encodeurs, compilée par `cc` (DEC-344) | `crates/t3dd_texture_encode_bridge/**` ; **demande** ses lignes de `tools/` | avis du conseil sur R-11 | `encoders_identical_across_threads` ; R-2, R-3 tranchés au banc |
+| `registre-cuisson-encodeurs-natifs` | crate-frontière des encodeurs, compilée par `cc` (DEC-344) | `crates/t3dd_texture_encode_bridge/**`, sa ligne de `tools/crates.tsv` (DEC-226) ; **demande** sa ligne de `tools/frontieres-autorisees.txt` | avis du conseil sur R-11 | `encoders_identical_across_threads` ; R-2, R-3 tranchés au banc |
 | `registre-cuisson-textures` | sorte `texture` : trois niveaux, aperçu à mode fixe sur la carte (shader Slang à nous), mips, disposition en tuiles, formats par profil, HDR, préparation choisie par étendue | `C/src/kinds/texture/**`, `C/shaders/texture_preview.slang`, `C/src/settings/texture.rs`, `C/tests/texture/**`, `bench/encodeurs-textures/**` | `registre-cuisson-actions`, `registre-cuisson-encodeurs-natifs` | essais ; banc publié |
 | `registre-cuisson-import` | programme `t3dd-import`, tous les traducteurs (FBX par `fbx-rs`), graphe neutre, recette, étapes, réimport, réserve d'importeurs | `I/**` ; `C/src/import/**`, `C/src/settings/import.rs`, `C/src/commands/import.rs`, `C/tests/import/**`, `bench/import-isole/**` | `registre-cuisson-actions` | essais ; `bench/import-isole` publié |
 | `registre-cuisson-maillages` | sorte `mesh` par `t3dd_geometry` ; sources triangulées gardées | `C/src/kinds/mesh/**`, `C/tests/mesh/**` | `registre-cuisson-import` | essais |

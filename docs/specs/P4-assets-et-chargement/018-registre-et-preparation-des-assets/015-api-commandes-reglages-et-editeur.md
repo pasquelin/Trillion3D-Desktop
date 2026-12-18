@@ -98,7 +98,11 @@ impl ContainerWriter {
     pub fn new(spec: &ContainerSpec) -> Self;
     pub fn add_package(&mut self, package: &PackageBlob) -> Result<(), FormatError>;
     pub fn finish(self, out: &mut dyn std::io::Write, seal: Option<&SealKey>, sign: Option<&SigningKey>) -> Result<ContentHash, FormatError>;
+    pub fn new_patch(spec: &ContainerSpec, bases: &[PatchBaseSpec]) -> Self;       // DEC-360: the only multi-file delivered container
+    pub fn add_reused_extent(&mut self, base: u16, digest: &ContentHash) -> Result<(), FormatError>;
 }
+#[cfg(feature = "write")]
+pub struct ManifestWriter { /* public: the cook writes containers, t3dd_bundle (023) writes app_files */ }
 ```
 
 ### 4.2 Le contrat « cuisson » d'une sorte
@@ -352,6 +356,9 @@ Règle : `docs/regles/10-tout-reglable.md`. Défauts « à mesurer » : le banc 
 | `cook.pack.zstd_frame_blocks` | entier par sorte | 4 (DEC-329 ; le banc de 017 fixe) | 1 à 4 | blocs | projet | build | — |
 | `cook.pack.min_gain_bytes`, `.min_gain_ratio` | entier ; réel | 16 384 (= `F_ALIGN`, 16 Kio : chaque étendue commence sur une frontière de 16 Kio, un gain plus petit qu'un bloc d'alignement ne raccourcit souvent ni le fichier ni la lecture) ; 0 (désactivé : un bloc gagné vaut déjà 6,25 % de la plus grande étendue, 16 384 ÷ 262 144 ; partie 013 §3.34) | 0 à 10⁶ ; 0 à 1 | octets ; fraction | projet | build | — |
 | `cook.pack.dictionaries` | énuméré | `off` | `off`, `per_kind` | — | projet | build | — |
+| `cook.pack.boot_codec` | énuméré | `lz4` (D-7 de 023 ; partie 013 §3.34) | `lz4`, `none` | — | projet | build | — |
+| `cook.pack.boot_class_max_bytes` | entier | 64 Mio (à mesurer, `bench/chargement-niveau` de 017) | 0 à 4 Gio | octets | projet | build | — |
+| `cook.release.priorities` | table conteneur → `i16` | 0 pour tous ; le conteneur de démarrage le plus haut | −32 768 à 32 767 | — | projet | build | — |
 | `cook.pack.max_probe` | entier | 16 | 1 à 256 | comparaisons | moteur | build | — |
 | `cook.texture.preview_gpu` | booléen | vrai | — | — | utilisateur | immédiat | — |
 | `cook.texture.preview_adapter` | entier ou `auto` | `auto` (la carte qui ne présente pas l'éditeur, sinon celle-ci) | — | — | utilisateur | rechargement | — |

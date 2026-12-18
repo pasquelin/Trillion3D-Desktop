@@ -28,7 +28,7 @@ d'abord), alignés sur 8, pour que les structures qui la portent n'exigent pas u
 |---------:|-------:|-------|---------|
 | 0 | 8 | `magic` | `T3DDCTNR` |
 | 8 | 2 | `format_version` | version du format ; inconnue = refus `asset.format_version_unknown` (F-11) |
-| 10 | 2 | `flags` | bit 0 `encrypted`, 1 `signed`, 2 `on_demand` (F-13), 3 `dev_table`, 4 `boot` ; autres bits à zéro |
+| 10 | 2 | `flags` | bit 0 `encrypted`, 1 `signed`, 2 `on_demand` (F-13), 3 `dev_table`, 4 `boot`, 5 `patch` (DEC-360) ; autres bits à zéro |
 | 12 | 4 | `alignment` | `F_ALIGN` = 16 384 (F-10) |
 | 16 | 8 | `table_offset` | 512 |
 | 24 | 8 | `on_demand_total_bytes` | taille totale de la source téléchargée (F-13), 0 sinon |
@@ -66,7 +66,8 @@ d'abord), alignés sur 8, pour que les structures qui la portent n'exigent pas u
 | 7 | `dicts` | `u32` (rang de l'étendue qui porte le dictionnaire) | F-7 |
 | 8 | `strings` | octets UTF-8 | noms de fichiers, adresse de la source, noms de mise au point (jamais lus au chemin chaud) |
 | 9 | `vt_pages` | réservée aux textures virtuelles (P10) ; vide en P4 (`offset` = `bytes` = 0) | partie 014, §3.43.1 |
-| 10 à 15 | réservées | `offset` = `bytes` = 0 | une section neuve d'une version future |
+| 10 | `bases` | `PatchBase` (48 octets : `name_offset` u32 à 0, `name_len` u32 à 4, `content_root` 32 octets à 8, réservé 8 à 40) ; une entrée par fichier 1 à n d'un conteneur de correctif, dans l'ordre de `files` ; vide sinon | §3.36.1 |
+| 11 à 15 | réservées | `offset` = `bytes` = 0 | une section neuve d'une version future |
 
 
 ### 3.31 La recherche d'un paquet en temps constant (F-2)
@@ -113,7 +114,7 @@ identité n'est réservée comme marque de vide). Essais `lookup_probes_at_most_
 | 12 | 4 | `decoded_len` | octets décodés (taille décodée) ; une étendue zstd ≤ 262 144 (F-6) |
 | 16 | 4 | `mem_bytes` | octets en mémoire une fois installée (F-5 : budget avant lecture) |
 | 20 | 4 | `asset` | rang de l'asset propriétaire |
-| 24 | 2 | `file` | rang dans la liste des fichiers (F-3 précisée ; 0 dans un conteneur livré) |
+| 24 | 2 | `file` | rang dans la liste des fichiers (F-3 précisée) ; 0 dans un conteneur livré, **sauf dans un conteneur de correctif** (drapeau `patch`, DEC-360) : là, une étendue `by_identity` porte le rang de sa base (§3.36.1) |
 | 26 | 2 | `level` | niveau de la charge : mip, niveau de détail, rang du morceau de son, page de géométrie dense |
 | 28 | 2 | `dict` | rang du dictionnaire (codec 3) |
 | 30 | 2 | `blocks` | nombre de blocs logiques de 64 Kio (F-3, F-6) ; pour une étendue en tuiles : nombre de tuiles, 1 à 4 |
@@ -122,11 +123,12 @@ identité n'est réservée comme marque de vide). Essais `lookup_probes_at_most_
 | 34 | 1 | `payload_class` | 0 en ligne, 1 diffusée, 2 optionnelle (EX-25) |
 | 35 | 1 | `memory_kind` | 0 processeur, 1 carte, 2 les deux (F-5) |
 | 36 | 1 | `frame_blocks` | trame zstd : 1 à 4 blocs logiques (DEC-329) |
-| 37 | 1 | `flags` | bit 0 `calibration_probe` (F-17), 1 `dense_group` (F-15), 2 `tiled` (§3.43.1 de la partie 014) |
-| 38 | 2 | `first_tile` | pour une étendue `tiled` : rang de sa première tuile dans le mip (tuiles par lignes) ; 0 sinon |
+| 37 | 1 | `flags` | bit 0 `calibration_probe` (F-17), 1 `dense_group` (F-15), 2 `tiled` (§3.43.1 de la partie 014), 3 `by_identity` (conteneur de correctif, §3.36.1), 4 `boot_class` (§3.34) |
+| 38 | 2 | réservé | zéros |
 | 40 | 32 | `digest` | BLAKE3 des octets sur le disque, après chiffrement s'il y en a (F-3, F-9) |
 | 72 | 16 | `seal_tag` | étiquette d'authentification (F-8) ; zéros sans chiffrement |
-| 88 | 8 | réservé | zéros |
+| 88 | 4 | `first_tile` | `u32`, comme 017 : pour une étendue `tiled`, rang de sa première tuile dans le mip (tuiles par lignes) ; 0 sinon |
+| 92 | 4 | réservé | zéros |
 
 
 **Les classes de charges** (EX-25, Q-14) : la sorte décide de la classe de chaque charge par son
@@ -179,6 +181,14 @@ la liste de ses recettes et valeurs d'axes (la forme de l'inventaire de `013-sha
 - **Codeur** : libzstd par `t3dd_zstd_c_bridge` (demande de `compress_to` à 017, partie 009 §2.8),
   version épinglée, `nbWorkers` = 1 : mêmes octets partout pour une même version (`007-…` §3.2) ; la
   version entre dans l'empreinte du cuiseur.
+- **Classe « démarrage »** (demande D-7 de 023, accordée ; DEC-343) : les étendues du paquet de
+  démarrage et des paquets lus avant la première image dans les traces enregistrées prennent le codec
+  `cook.pack.boot_codec` (défaut `lz4`, choix `none` ; `reasoning:` le décodage LZ4 est le plus rapide
+  des codecs admis, au premier écran le temps compte plus que les octets), sous le plafond
+  `cook.pack.boot_class_max_bytes` (défaut 64 Mio, à mesurer par `bench/chargement-niveau` de 017) ;
+  au-delà, les plus tardives dans les traces gardent leur codec ordinaire. L'auteur force la classe d'un
+  asset par sa recette (`pack_class = "boot"`), jamais un niveau de compression. Drapeau `boot_class` de
+  l'étendue (§3.32).
 - **Dictionnaires** (F-7) : éteints par défaut (`cook.pack.dictionaries = off`) ; allumés, une action
   `train_dictionary` par sorte et par profil, sur un échantillon tiré par graine, produit un
   dictionnaire ; il est une entrée tracée des paquets qui l'emploient et une étendue du conteneur.
@@ -214,18 +224,43 @@ environ 200 octets par paquet), jamais des données.
   (`dev.shipped_build.check` existe déjà). La clé publique du projet est écrite dans les réglages du
   projet (`io.trust.project_key`, lu par 017).
 
+#### 3.36.1 Le conteneur de correctif (DEC-360, demande D-8 de 023)
+
+DEC-360 : « correctif à plusieurs fichiers : permis pour les seuls conteneurs de correctif ; 017 et 018
+écrivent l'exception à `file` = 0 ». Le texte de ce design la tient ainsi :
+
+- Un conteneur livré porte `file_count` = 1 **sauf** s'il a le drapeau `patch` (bit 5 de `flags`).
+- Dans un conteneur `patch`, le fichier 0 est lui-même ; les fichiers 1 à n sont des **conteneurs de
+  base**, nommés dans `files` et décrits dans la section `bases` (nom et `content_root` attendus).
+- Une étendue **réutilisée** de la base porte le drapeau `by_identity`, `file` = rang de sa base,
+  `offset` = 0 et le `digest` de l'étendue dans la base ; 017 la trouve par son empreinte dans la table
+  de la base installée (son index trié des préfixes d'empreinte, bâti au montage), après avoir vérifié
+  le `content_root` de la base. Une étendue neuve porte `file` = 0 comme partout.
+- Aucun décalage d'une version ancienne n'est écrit ; aucun fichier n'est recomposé (DEC-344).
+- **L'écrivain** : `ContainerWriter` (option `write` de `t3dd_asset`) est public, et `t3dd_bundle`
+  (023) l'appelle au scellé par `ContainerWriter::new_patch(bases: &[PatchBaseSpec])` et
+  `add_reused_extent(base, digest)` ; aucune seconde écriture de la table.
+- Essai `patch_container_reuses_by_identity` (lot `registre-cuisson-format`).
+
 ### 3.37 Paquet de démarrage, manifeste, registre embarqué, étendues témoin (EX-7, F-17)
 
 **Le manifeste du jeu** (`game.t3dm`, conteneur sans paquet, table propre) : la liste des conteneurs
 (nom, empreinte racine, taille, `on_demand`, ordre d'installation conseillé : le premier niveau, puis
 l'ordre des niveaux du projet), le conteneur et le paquet de démarrage, les cultures cuites, la clé
-publique attendue.
+publique attendue. **Demande D-6 de 023, accordée** : le manifeste porte aussi `release_version` (`u64`,
+croissant d'une livraison à l'autre ; `cook.release` refuse une valeur qui ne croît pas, code
+`cook.release_version_not_increasing`), `expires_unix_s` (`u64`, 0 = jamais), et, par conteneur,
+`priority` (`i16`, explicite, écrit par `cook.release.priorities`) et `role` (`base`, `patch`, `boot`) ;
+une section `app_files` (chemin relatif, taille, empreinte BLAKE3, sorte `executable` ou `resource`,
+correctifs offerts : empreinte de départ → nom du fichier `.zst`) est **écrite par `t3dd_bundle`** au
+scellé, par l'écrivain public du manifeste (`ManifestWriter`, option `write` de `t3dd_asset`) : la
+cuisson la laisse vide, l'assemblage du jeu la remplit, une seule écriture du format.
 
 **Le paquet de démarrage** (drapeau `boot`) porte :
 
 1. **le registre embarqué** (EX-7) : une étendue en ligne, disposition fixe : en-tête (comptes),
    entrées triées par `AssetId` (`AssetId` 16, `AssetPackageId` 16, sorte 4, rang des étiquettes 4,
-   compte 2, bourrage 2), réserve d'étiquettes (clé 8 = `name_head`, valeur 8 ou rang dans une réserve
+   compte 2, **rang du conteneur** 2 : son rang dans la liste du manifeste, demande D-5 de 023, accordée), réserve d'étiquettes (clé 8 = `name_head`, valeur 8 ou rang dans une réserve
    de chaînes). **Filtre** : une liste d'étiquettes permises par sorte (`cook.release.registry_tags`),
    vide par défaut (seuls identité, paquet et sorte) ; aucune dépendance (la clôture est dans la table) ;
    aucune étiquette d'éditeur. Lu en place, sans désérialisation, par `EmbeddedRegistryView` ;

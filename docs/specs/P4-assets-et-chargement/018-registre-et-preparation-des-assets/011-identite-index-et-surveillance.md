@@ -302,7 +302,7 @@ n'est perdu en silence**.
   « perdu côté client », « compteur qui boucle », « racine changée », montage et démontage. Chacun
   devient `ChangeHint::Rescan {path}` ou `ChangeHint::Lost {root}` : un balayage **borné** du chemin
   (ou de la racine), étalé en tâches de fond. `notify` rend « relire » par l'attribut `Flag::Rescan` :
-  **`[à vérifier au lot : que les drapeaux de perte côté noyau et côté client arrivent bien par
+  **`[à vérifier par le lot registre-cuisson-surveillance : que les drapeaux de perte côté noyau et côté client arrivent bien par
   Flag::Rescan dans notify 9.0.0 ; essai sur la machine de mesure en saturant la file]`** ; s'ils ne
   passent pas, le lot `registre-cuisson-surveillance` le dit et ouvre un balayage borné à chaque
   débordement de notre file (déjà prévu) et à chaque erreur rendue par `notify`.
@@ -395,7 +395,7 @@ elle a changé (§3.14). Lot : `registre-cuisson-raccord-shaders` (partie 016, �
   passe en **balayage périodique** et l'état `protected_root` reste affiché dans la barre d'état du
   navigateur, jamais un dossier vide.
 - Que FSEvents livre ou non des événements pour un dossier protégé sans consentement :
-  `[à vérifier : aucune source écrite ; essai sur une machine propre, programme signé, sans accès au
+  `[à vérifier par le lot registre-cuisson-surveillance : aucune source écrite ; essai sur une machine propre, programme signé, sans accès au
   disque entier, par bench/surveillance-pertes]` ; le design ne s'appuie pas sur la réponse.
 
 #### 3.16.3 Volumes réseau
