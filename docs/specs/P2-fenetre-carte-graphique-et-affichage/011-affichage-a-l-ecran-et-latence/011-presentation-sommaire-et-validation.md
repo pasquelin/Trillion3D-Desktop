@@ -52,7 +52,11 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [14-01-p2-suite-regle-de-partage-des-fichiers.md](039-presentation-suite-regle-de-partage-des-fichiers.md) | 42 | suite : Règle de partage des fichiers (la même que gpu.md §14). Deux lots ne possèdent jamais le même |
 | [14-01-p3-suite-lot-contenu-fichiers-possedes.md](040-presentation-suite-lot-contenu-fichiers-possedes.md) | 31 | suite : Lot / Contenu / Fichiers possédés / Dépend de / Critère de fin / |
 | [14-01-p4-suite-le-premier-resultat-visible-un.md](041-presentation-suite-le-premier-resultat-visible-un.md) | 33 | suite : Le premier résultat visible : une fenêtre qui montre une image. Il faut, dans l'ordre, et rien |
-| [amendements/README.md](../../P2/011-presentation-et-latence/presentation/amendements/README.md) | 2725 | amendements 1-13, 14-15, 16, 17, 18-39 : un fichier par amendement, une ligne chacun dans cet index (69 fichiers) |
+| [presentation-precisions-1-a-13.md](042-presentation-precisions-1-a-13.md) | 433 | §15.1 à §15.13 : ce que les lots ont précisé |
+| [presentation-precisions-14-a-15.md](043-presentation-precisions-14-a-15.md) | 548 | §15.14 à §15.15 : ce que les lots ont précisé |
+| [presentation-precisions-16-a-16.md](044-presentation-precisions-16-a-16.md) | 516 | §15.16 à §15.16 : ce que les lots ont précisé |
+| [presentation-precisions-17-a-24.md](045-presentation-precisions-17-a-24.md) | 1132 | §15.17 à §15.24 : ce que les lots ont précisé |
+| [presentation-precisions-25-a-39.md](046-presentation-precisions-25-a-39.md) | 191 | §15.25 à §15.39 : ce que les lots ont précisé |
 
 ## 1. Objectifs et non-objectifs
 [01-01-1-objectifs-et-non-objectifs.md](012-presentation-objectifs-et-non-objectifs.md)
@@ -454,13 +458,17 @@ Lignes de tableau citant une dépendance, copiées ici pour les contrôles (le t
 [13-03-13-6-ce-que-ce-design-demande-aux-autr.md](037-presentation-ce-que-ce-design-demande-aux-autr.md)
 ## 14. Découpage en lots
 [14-01-p1-14-decoupage-en-lots.md](038-presentation-decoupage-en-lots.md)
-## 15. Amendements
+## 15. Précisions apportées par les lots
 
-Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
+Les précisions sont rangées en sections §15.1 à §15.39, une par ancien amendement, dans l'ordre où elles ont été écrites. Là où une section dit autre chose qu'une section plus ancienne ou que les §1 à §14, la plus récente fait foi. L'index dit en une ligne ce que porte chaque fichier :
 
-| Fichier | Amendements | Lignes |
+| Fichier | Sections | Lignes |
 |---|---|---|
-| [amendements/README.md](../../P2/011-presentation-et-latence/presentation/amendements/README.md) | 1-13, 14-15, 16, 17, 18-39 | 2725 |
+| [042-presentation-precisions-1-a-13.md](042-presentation-precisions-1-a-13.md) | §15.1 à §15.13 | 433 |
+| [043-presentation-precisions-14-a-15.md](043-presentation-precisions-14-a-15.md) | §15.14 à §15.15 | 548 |
+| [044-presentation-precisions-16-a-16.md](044-presentation-precisions-16-a-16.md) | §15.16 à §15.16 | 516 |
+| [045-presentation-precisions-17-a-24.md](045-presentation-precisions-17-a-24.md) | §15.17 à §15.24 | 1132 |
+| [046-presentation-precisions-25-a-39.md](046-presentation-precisions-25-a-39.md) | §15.25 à §15.39 | 191 |
 
 ## 16. Validation
 
@@ -469,3 +477,45 @@ Les amendements sont rangés un par fichier (texte intact), un amendement long e
 - Statut : VALIDÉ
 - Date : 2026-11-29
 - Décision et remarques : validé par le mainteneur, questionnaire du 2026-11-29 (DEC-251) ; lignes écrites à sa demande par l'agent qui conduit (DEC-225). Ses réponses aux huit questions du §13.4, toutes par questionnaire le même jour, toutes l'option recommandée : 1 (a) dater une touche à sa réception, l'heure du système là où un chemin natif la donne (à sa question « winit, c'est quoi, et il n'y a pas mieux ? », la comparaison du §10 lui a été dite : il garde winit) ; 2 (a) le module des outils de faible latence des fabricants pris par défaut pour un jeu, l'outil du fabricant quand le pilote l'offre, notre pilote de rythme sinon ; 3 (a) le seuil de C-7 : médiane au plus 1,5 période d'écran et p99 au plus 2,5 périodes ; 4 (a) les bibliothèques livrées avec le jeu (XeLL, GameInput) : pas en P2 ; 5 (a) `libudev` admise comme une bibliothèque du système, dite au rapport ; 6 (a) l'écart sur la caméra relue par la carte accepté pour la porte de P2 ; 7 (a) les quatre crates-frontière de ce design attendent la porte de P1 (DEC-242 n'est pas étendue) ; 8 (a) la liaison d'OpenXR se fait dans les crates-frontière de `gpu.md`. Un amendement porte ces réponses au corps du design. Aucun code de ses crates avant la porte de P1.
+
+Précisions écrites par les lots (§15.1 à §15.39). Une ligne par validation, recopiée de l'en-tête de l'ancien texte ; « ancien amendement » donne la correspondance avec les anciens renvois.
+
+- 2026-11-29 : §15.1 (ancien amendement 1) : validées par DEC-251, toutes par l'option.
+- 2026-11-29 : §15.2 (ancien amendement 2) : aucune validation écrite dans l'en-tête de l'ancien texte.
+- 2026-11-29 : §15.3 (ancien amendement 3) : DEC-258, décision du mainteneur.
+- 2026-11-29 : §15.4 (ancien amendement 4) : aucune validation écrite dans l'en-tête de l'ancien texte.
+- 2026-11-29 : §15.5 (ancien amendement 5) : validé par DEC-233.
+- 2026-11-29 : §15.6 (ancien amendement 6) : validé par DEC-233.
+- 2026-11-29 : §15.7 (ancien amendement 7) : validé par DEC-233.
+- 2026-11-29 : §15.8 (ancien amendement 8) : validé par DEC-233.
+- 2026-11-30 : §15.9 (ancien amendement 9) : validé par DEC-233 et DEC-263 après sa conformité.
+- 2026-11-30 : §15.10 (ancien amendement 10) : validé par DEC-233 après sa conformité.
+- 2026-11-30 : §15.11 (ancien amendement 11) : validé par DEC-233 après sa conformité.
+- 2026-11-30 : §15.12 (ancien amendement 12) : la décision est celle du mainteneur, DEC-268 ; texte validé par DEC-233 après sa conformité, sauf le point 30 et la ligne DEC-101 du §13.1, qui attendent la réponse du mainteneur à la question 11.
+- 2026-11-30 : §15.13 (ancien amendement 13) : points 1 à 3 validés par DEC-233 et DEC-270 après leur conformité ; point 4 validé par DEC-233 après sa conformité.
+- 2026-11-30 : §15.14 (ancien amendement 14) : DEC-275 ; il attend la validation du mainteneur.
+- 2026-12-01 : §15.15 (ancien amendement 15) : validé par le mainteneur, questionnaire du 2026-12-01 (DEC-281) ; brouillon de l'architecte, à valider par le mainteneur.
+- 2026-12-03 : §15.16 (ancien amendement 16) : validé par le mainteneur le 2026-12-03 (questionnaire de 1 h 10 : « Je valide ») : capacité neuve, comme l'amendement 15, DEC-281.
+- 2026-12-03 : §15.17 (ancien amendement 17) : validé par DEC-233 après neuf lectures de sa conformité, ses écarts versés ; question 20 répondue le 2026-12-03, « Laisser le Mac décider » (option 3), l'amendement accordé en place le même jour.
+- 2026-12-04 : §15.18 (ancien amendement 18) : validé par DEC-233 le 2026-12-04 après huit lectures de sa conformité (`presentation-amendement-18-surface-conformite-2026-12-03.md`, puis `-2` à `-8-2026-12-03.md`), le seul mineur de la huitième versé (`0b1a1b83b`) ; DEC-264 : le chemin `compose` change de lot (ligne 7), et la règle « k + 1 posée par `configure` » de `present.layer_images` est gardée, par une demande à `gpu.md` (ligne 9, `gpu.md` amendement 17).
+- 2026-12-04 : §15.19 (ancien amendement 19) : validé par : DEC-233, avec `core.md` amendement 28, le 2026-12-04.
+- 2026-12-05 : §15.20 (ancien amendement 20) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-05, avec `gpu.md` amendement 30, après trois lectures de leur conformité, les corrections de la troisième versées mot pour mot et relues par l'agent qui conduit.
+- 2026-12-08 : §15.21 (ancien amendement 21) : validé par : DEC-233, par l'agent qui conduit, le 2026-12-08, après trois tours de relecture complète (les dernières retouches lues par lui, DEC-243) et la conformité du lot (`.claude/worktrees/comptes-rendus/conformite/e2-reglages-suivis-conformite-2026-12-08.md`, tout versé à `5855f1c0a`).
+- 2026-12-08 : §15.22 (ancien amendement 22) : validé par l'agent qui conduit le 2026-12-08 (DEC-233), après trois tours de relecture complète, la conformité finale, trois tours de relecture de ses ajouts et les dernières retouches lues par le conducteur.
+- 2026-12-09 : §15.23 (ancien amendement 23) : validé par l'agent qui conduit le 2026-12-09 (DEC-233), après deux relectures de conformité et leurs reprises (2bb28ef23) ; jumeau de `frame.md` amendement 39 et de `gpu.md` amendement 47, qui se valident ensemble ; demandé par l'arrêt de l'implémenteur de `presentation-L1`, chemin de la première fenêtre, DEC-258.
+- 2026-12-10 : §15.24 (ancien amendement 24) : validé par l'agent qui conduit le 2026-12-10 (DEC-233), après quatre tours de relecture complète, la conformité finale, la relecture du code ajouté pour elle en deux tours, ses retouches relues ; aucune promesse retirée.
+- 2026-12-10 : §15.25 (ancien amendement 25) : validé par l'agent qui conduit le 2026-12-10 (DEC-233), après trois tours de relecture complète, la conformité finale et ses corrections, et la lecture des mesures de taille, de la liste des symboles et de la capture de la mire.
+- 2026-12-10 : §15.26 (ancien amendement 26) : validé par l'agent qui conduit le 2026-12-10 (DEC-233), après deux tours de relecture complète, leurs retouches relues par lui, la conformité finale et ses retouches.
+- 2026-12-10 : §15.27 (ancien amendement 27) : validé par l'agent qui conduit le 2026-12-10 (DEC-233), après la cause montrée par un échec certain, une relecture (simplify et code-review) et ses corrections lues par lui.
+- 2026-12-11 : §15.28 (ancien amendement 28) : validé par l'agent qui conduit le 2026-12-11 (DEC-233), après trois tours de la relecture complète, la conformité finale (tout versé à `9594f14b5`) et la lecture par lui des dernières retouches (DEC-243).
+- 2026-12-11 : §15.29 (ancien amendement 29) : validé par l'agent qui conduit le 2026-12-11.
+- 2026-12-11 : §15.30 (ancien amendement 30) : décision du mainteneur du 2026-12-11, par questionnaire : « Tout valider ».
+- 2026-12-11 : §15.31 (ancien amendement 31) : décision du mainteneur du 2026-12-11, par questionnaire : « Valider ».
+- 2026-12-11 : §15.32 (ancien amendement 32) : à valider par le mainteneur (questionnaire) ; décision du mainteneur du 2026-12-12, par questionnaire : « Valider ».
+- 2026-12-11 : §15.33 (ancien amendement 33) : décision du mainteneur du 2026-12-11, par questionnaire : « Valider » ; et pour les opérations sans appelant : « Garder l’interface commune ».
+- 2026-12-13 : §15.34 (ancien amendement 34) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après la relecture complète, et le contrôle complet du lot ; correction d'un défaut ; aucune promesse retirée (DEC-264).
+- 2026-12-13 : §15.35 (ancien amendement 35) : Validé par la session des doublons le 2026-12-13, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en trois tours, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-13 : §15.36 (ancien amendement 36) : Validé par la session des doublons le 2026-12-13, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en cinq tours, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-13 : §15.37 (ancien amendement 37) : Validé par la session des doublons le 2026-12-13, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en quatre tours, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-14 : §15.38 (ancien amendement 38) : Validé par la session des doublons le 2026-12-14, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en 3 tours, conformité ; à confirmer par le mainteneur à son retour.
+- 2026-12-14 : §15.39 (ancien amendement 39) : Validé par la session des doublons le 2026-12-14, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en 3 tours, conformité ; à confirmer par le mainteneur à son retour.

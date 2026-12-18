@@ -181,7 +181,7 @@
 ## Ranger les anciens amendements dans les designs (DEC-322) — branche `docs/specs-sans-amendements`, avant les specs restantes
 > Choix du mainteneur, 2026-12-18 : finaliser toutes les specs, d'abord ce rangement, puis les specs restantes. Chaque fichier `NNN-<sujet>-decision-…` entre dans le texte de son design, comme pour la boucle d'image ; les validations du mainteneur restent dans le bloc « Validation » ; aucune promesse retirée. Les renvois « amendment N » des commentaires du code changent après la fusion des lots en cours.
 - [x] `008-modules-et-compilation` (workspace, 63 décisions) — essai de la méthode : chaque décision est devenue une section du design (§15.21 à §15.78), sans fusion fine dans le texte des §15.1 à §15.20 ; les renvois de `docs/` suivent
-- [ ] `011-affichage-a-l-ecran-et-latence` (presentation, 73 décisions)
+- [x] `011-affichage-a-l-ecran-et-latence` (presentation, 73 décisions) — rangé en §15.1 à §15.39, fusion fine à faire
 - [ ] `005-ordonnanceur-de-taches` (93 décisions)
 - [ ] `010-carte-graphique` (gpu, 125 décisions)
 - [ ] `007-commandes-et-pilotage` (143 décisions)
