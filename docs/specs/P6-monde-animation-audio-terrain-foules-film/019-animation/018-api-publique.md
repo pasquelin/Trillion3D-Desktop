@@ -240,7 +240,7 @@ pub fn solve_look_at(cx: &mut OpContext<'_>, args: &LookArgs);
 pub fn solve_full_body(cx: &mut OpContext<'_>, args: &FullBodyArgs);
 pub fn tolerance_m(viewers: &AnimViewers, at: WorldPosition, k_px: f32, floor_m: f32) -> f32;   // §3.20
 pub struct RetargetMap { /* §3.24 */ }
-pub struct ActiveRagdoll { /* §3.25: mode, muscles, reflex state */ }
+pub struct RagdollChoices { /* §3.25: act requested, part profile per state; no reflex state (the library's, DEC-362) */ }
 
 // t3dd_animation_face
 pub struct FaceAsset { /* §3.29.2 */ }
@@ -291,7 +291,7 @@ octet pour octet (DEC-328).
 ```rust
 // Already written by neighbouring drafts, used as they are (no new interface asked):
 //   t3dd_physics (027, part 017): QueryGate::lease_published, QueryGate::run(QueryBatch), QueryKind::Ray { thickness },
-//     RagdollTargets (joint local rotation, body weight), RagdollMode { Animated, Driven, Limp }, RagdollState, CharacterState
+//     RagdollTargets (joint local rotation, body weight), RagdollMode { Animated, Driven, Limp, Asleep }, RagdollState, CharacterState
 //   t3dd_terrain (030, §3.36): GroundQuery, GroundSample, in batches, one step late (its line R-TV-12)
 //   CombatBones (defined there, DEC-360), RagdollBlendedPose (written by physics.collect, read only here),
 //   RagdollTargets.part_profile. All asks of 019 to 027 are granted (027, part 018, "Demandes de l'animation").

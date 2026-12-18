@@ -133,7 +133,7 @@ personnage, et il demande le reste (§13.3).
 | Décision | Ce qu'elle impose | Section |
 |----------|-------------------|---------|
 | DEC-024 | animation complète et avancée | tout le design |
-| DEC-133, DEC-134 | poupée active à nous (modes de `027` : `Animated`, `Driven`, `Limp`), muscles, réflexes ; défauts de Trillion3D au moment du chantier ; banc qui rejoue les mêmes scènes | §3.25 |
+| DEC-133, DEC-134, DEC-362 | poupée active : réflexes **de la bibliothèque `Trillion3D-Physics`** (DEC-362, qui précise DEC-133) ; l'animation choisit seulement les actes (`RAGDOLL_ACT`) et les profils par partie (`RAGDOLL_DRIVE`, par `part_profile`) ; modes de `027` : `Animated`, `Driven`, `Limp`, `Asleep` ; défauts de Trillion3D au moment du chantier ; banc qui rejoue les mêmes scènes | §3.25 |
 | DEC-171 | budget en temps, le pas ne ralentit jamais | §3.17 |
 | DEC-173 | répartiteur CPU et GPU ; jamais de relecture GPU dans l'image | §3.7, §3.33 |
 | DEC-178, DEC-339 | bases 100STYLE, CMU, ACCAD admises avec mention ; jamais redistribuées brutes ; licence relue avant usage | §3.28, §3.29 |
@@ -191,7 +191,7 @@ Rien de cette table n'est réécrit ici. Un manque se demande au design qui poss
 | placement de la racine | `ecs.md` (`Placement`) ; mouvement de personnage (`027`) | lit ; ne l'écrit que si le personnage suit son déplacement de racine sans mouvement physique (§3.22) |
 | entités attachées à un os | `ecs.md` (hiérarchie) | écrit leur `Placement` local, par lot (§3.26) |
 | corps de la poupée, modes, moteurs, poids par corps, contrat de retard, requêtes | `027-physique` (DEC-296, DEC-330) | écrit `RagdollTargets` ; **lit** `RagdollBlendedPose`, la pose mélangée par corps que calcule le module Jolt partagé (DEC-296, écrite par `physics.collect`) ; ne la calcule jamais ; écrit `CombatBones`, composant défini par `t3dd_physics` (DEC-360) |
-| comportement de la poupée active (modes, muscles, réflexes) | **ce design** (DEC-133) | §3.25 |
+| réflexes de la poupée (équilibre, appui, pas, chute, saisie, visée, relevé, réaction aux coups) | bibliothèque `Trillion3D-Physics` (DEC-362), par `027` | **choisit** les actes (`RAGDOLL_ACT`) et les profils par partie (`RAGDOLL_DRIVE`) ; aucun réflexe à elle (§3.25) |
 | scène de la carte, mobiles, culling, vecteurs de vitesse | `014-rendu-de-la-scene` | publie la pose ; écrit les sommets déformés dans les plages réservées |
 | passe de peau, passe de morphs, échantillonnage de foule | **ce design** | contributions au graphe de rendu |
 | document de séquence, transport, éditeur de courbes, rendu de séquence | design du séquenceur (`367`) | enregistre le genre de section « clip de squelette » |

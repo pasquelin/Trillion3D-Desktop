@@ -45,7 +45,7 @@ d'une sortie « production ».
 | `anim.level.force` | entité, niveau ou `auto` | idem | force un niveau (aperçu, essai) | non | `anim.level.changed` |
 | `anim.goal.set` | entité, objectif, cible, alpha | idem | écrit `GoalSet` | non | — |
 | `anim.warp.set` | entité, cible, tick d'arrivée | idem | écrit `WarpTarget` | non | `anim.warp_refused` si refusée |
-| `anim.ragdoll.behaviour.set` | entité, profil de réflexes ou aucun | idem | allume ou coupe les réflexes de la poupée active ; le mode (`animated`, `driven`, `limp`) se change par `physics.ragdoll.set` de `027` | non | `anim.ragdoll.behaviour_changed` |
+| `anim.ragdoll.choices.set` | entité, table de choix (actes et profils par état) ou aucune | idem | allume ou coupe le choix des actes (`RAGDOLL_ACT`) et des profils (`RAGDOLL_DRIVE`) par l'animation ; les réflexes sont ceux de la bibliothèque (DEC-362) ; le mode (`animated`, `driven`, `limp`, `asleep`) se change par `physics.ragdoll.set` de `027` | non | `anim.ragdoll.choices_changed` |
 | `anim.leader.set` | suiveur, meneur ou rien | idem | partage de pose | non | — |
 | `anim.face.set_control` | entité, contrôle, valeur | idem | écrit une case de contrôle | non | — |
 | `anim.decal.add` | entité, os, position et direction dans le repère de l'os, taille, décalque (asset) | identité | ajoute un décalque en espace UV (§3.35.7) | non | `anim.decal.added` |
@@ -77,7 +77,7 @@ d'une sortie « production ».
 **Événements du domaine** (abonnement, PIL-12) : `anim.event` (un `AnimEventRecord`, filtrable par
 entité et par identifiant), `anim.player.started`, `anim.player.stopped`, `anim.clip.finished`,
 `anim.action.started`, `anim.action.finished`, `anim.state.changed`, `anim.level.changed`,
-`anim.ragdoll.behaviour_changed`, `anim.warp_refused`, `anim.request_expired`, `anim.gpu_fallback`,
+`anim.ragdoll.choices_changed`, `anim.warp_refused`, `anim.request_expired`, `anim.gpu_fallback`,
 `anim.sequence_jump`, `anim.program.compiled`, `anim.record.started`, `anim.record.saved`.
 Les contacts de pied (`AnimContactRecord`, §3.14) passent par le même abonnement, sujet
 `anim.contact`, filtrable par entité et par matériau ; le son du pas les lit au pas suivant (`020-audio`). Aucun client
@@ -147,7 +147,7 @@ par `frame.md` ; ce module n'en pose que le défaut (table de §3.17 : `anim_pos
 | `anim.warp.max_speed_ratio` | `f32` | 1,5 ; 0 = sans borne | 0 à 10 | — | projet ; `simulation` | immédiat | — |
 | `anim.warp.max_turn_rate_dps` | `f32` | 360 | 0 à 3 600 | °/s | projet ; `simulation` | immédiat | — |
 | `anim.retarget.confidence_threshold` | `f32` | 0,7 | 0 à 1 | — | utilisateur | immédiat | — |
-| `anim.ragdoll.*` (profils de réflexes : choix d'un profil de pilotage de `027` par partie du corps, durées de fondu, seuils ; le retard avec la physique est `physics.ragdoll.*` de `027`) | profils nommés | **Trillion3D au moment du chantier** (DEC-134) | déclarées par réglage | — | projet | immédiat | — |
+| `anim.ragdoll.choices` (table de choix : acte et profil de pilotage de `027` par partie, selon l'état ; les réglages des réflexes sont `physics.ragdoll.tune.*` de `027`, DEC-362) | table nommée | celle de Trillion3D au moment du chantier (DEC-134) | indices dans les tables de l'asset | — | projet | immédiat | — |
 | `anim.face.zero_threshold` | `f32` | 1/1024 | 0 à 0,1 | — | projet | immédiat | — |
 | `anim.match.neighbourhood_s` | `f32` | 0,333 (Traverse 2026, Holden) | 0 à 2 | s | projet | immédiat | — |
 | `anim.match.continue_bias` | `f32` | 0,01, à mesurer | 0 à 1 | coût | projet | immédiat | — |

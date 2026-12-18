@@ -261,19 +261,26 @@ mélangée par corps, espace du modèle, colonnes à capacité fixe, écrite par
 partie 018). Aucun second solveur dans l'animation (Unreal en a un, spec
 flux G).
 
-**La poupée active** (DEC-133 : à nous, en Rust sûr, au-dessus de Jolt) : l'animation possède le
-**comportement**, la physique possède le **solveur**.
+**La poupée active** (DEC-133, précisée par DEC-362) : les **réflexes** (équilibre, appui, pas de
+rattrapage, chute, protection de la tête, relevé, saisie, visée, réaction aux coups et aux balles) sont
+ceux de la bibliothèque partagée `Trillion3D-Physics`, pilotée par `027` (§3.14.2). **L'animation n'a
+aucun réflexe à elle** ; elle **choisit** :
+
+| Ce que l'animation choisit | Mot de la bibliothèque | Par où |
+|----------------------------|------------------------|--------|
+| le **profil par partie** du corps (force du muscle, tenue, animé ou non) | `RAGDOLL_DRIVE` | colonne `part_profile` de `RagdollTargets`, un indice dans la table des profils nommés de l'asset ; traduite par `physics.ragdoll_drive` |
+| l'**acte** demandé (se relever, s'accrocher, viser, porter…) | `RAGDOLL_ACT` | requête datée de `027` (commandes `physics.ragdoll.*`), posée par le programme d'animation (opération `RagdollAct`) ou par le jeu |
+| la pose cible | `RAGDOLL_POSE` | `RagdollTargets` (§ ci-dessus) |
 
 | Partie | Ce qu'elle fait |
 |--------|-----------------|
-| modes | ceux de `027` : `Animated`, `Driven`, `Limp` ; la poupée active est une poupée `Driven` dont les cibles et le choix de profil viennent des réflexes |
-| muscles | **profils de pilotage nommés de `027`** (§3.14.1 : profils de liaison et de pilotage de l'asset) ; les réflexes choisissent un profil par partie du corps (jambes, tronc, bras, tête), jamais un gain à eux ; le choix par pas s'écrit dans `RagdollTargets.part_profile` (accordé par `027`, partie 018) |
-| réflexes | machine d'état cuite, de classe B : garder l'équilibre (centre de masse au-dessus de l'appui), faire un pas de rattrapage (cible de pied posée par `leg_hinge`), tituber, protéger la tête, amortir la chute, se relever (avec ou sans clip), réagir à un choc ou à une balle (impulsion lue dans les événements de contact de la physique, tableaux triés par paire, DEC-334) |
-| sortie | cibles et poids dans `RagdollTargets`, choix de profil par partie dans la colonne `part_profile` de `RagdollTargets` (accordé par `027`) ; changement de mode par la commande de `027` (`physics.ragdoll.set`) |
-| défauts | les réglages du ragdoll de Trillion3D **au moment du chantier** (DEC-134), chacun déclaré ; banc `prep-poupee-trillion3d` qui rejoue les mêmes scènes (chute, choc, balle, se relever, s'accrocher) dans les deux moteurs et compare les poses |
+| modes | ceux de `027` : `Animated`, `Driven`, `Limp`, `Asleep` (`RAGDOLL_ANIMATED`, `ACTIVE`, `LIMP`, `ASLEEP`) ; changement par `physics.ragdoll.set` |
+| choix des actes et des profils | données du programme (états qui demandent un acte, profil par partie selon l'état) ; lit l'état de la poupée (`RagdollState`, statuts tombé, titube, appuyé…) pour enchaîner, par exemple jouer un clip de relevé quand la bibliothèque rend « relevé » |
+| réglages des réflexes | `physics.ragdoll.tune.*` de `027`, défaut = celui de la bibliothèque ; aucun réglage de réflexe ici |
+| banc | `prep-poupee-trillion3d` rejoue les mêmes scènes (chute, choc, balle, se relever, s'accrocher) dans Trillion3D et chez nous ; même bibliothèque, il vérifie le choix des actes et des profils |
 
 **Sortir d'une pénétration** est à `027` §3.14.4 (table fixe de paires sans collision, limites et
-contacts souples) ; les réflexes ne coupent jamais les collisions d'une branche (voie du brevet
+contacts souples) ; aucun choix de l'animation ne coupe les collisions d'une branche (voie du brevet
 Lucasfilm US 8,228,336 B2, étude 007 §15.1). Le marcheur à oscillateurs couplés de NaturalMotion (EP 1 392 556 B1)
 est expiré : libre, mais non requis. Le contrôle physique appris (politiques, étude 007 §15.4 T7) est un
 **pari de recherche après P8**, jamais sur le chemin critique.
@@ -312,4 +319,4 @@ qui passe au niveau 2 est **cachée** (drapeau de rendu), pas détruite ; elle r
 | `near_character_sees_same_step_physics` | sous `physics.ragdoll.near_distance_m`, la pose physique lue est celle du pas courant |
 | `far_character_sees_previous_step_physics` | au-delà, celle du pas précédent |
 | `attachments_written_in_batches` | les attaches s'écrivent par lot, sans tâche par personnage |
-| `reflexes_never_toggle_collisions` | les réflexes n'écrivent aucun filtre de collision |
+| `ragdoll_choices_never_toggle_collisions` | l'animation n'écrit aucun filtre de collision ; elle n'écrit que `part_profile`, la pose cible et des actes |

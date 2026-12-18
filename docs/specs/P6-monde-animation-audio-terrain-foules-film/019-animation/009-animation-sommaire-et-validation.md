@@ -11,7 +11,7 @@
 
 Sources de ce design, lues le 2026-12-18 : la spec et les sept études du dossier, en entier ; le brief du
 chantier ; les décisions DEC-024, DEC-133, DEC-134, DEC-171, DEC-173, DEC-178 à DEC-182, DEC-296, DEC-313,
-DEC-323 à DEC-350 (texte complet de `docs/regles/14-decisions-texte-complet.md`) ; les règles `02` à `05`
+DEC-323 à DEC-350, DEC-360, DEC-362 (texte complet de `docs/regles/14-decisions-texte-complet.md`) ; les règles `02` à `05`
 et `07` à `11` ; les designs ci-dessus, leurs parties qui touchent l'animation (`ecs.md` §3.12 et §3.20,
 `frame.md` §3.7, §3.9, §3.16, `ordonnanceur.md` §3.23, `scene.md` §3.20, `014-rendu-de-la-scene` §3.5,
 §3.6, §3.21) ; le code des crates `t3dd_math` et `t3dd_collections` (exports publics) ; les pages web
@@ -54,7 +54,8 @@ de pose (DEC-335). Il établit :
 - **les courbes en trois niveaux d'identité** et **les événements en messages triés** (DEC-339) ;
 - **les solveurs sans état par lots**, à la précision d'un pixel, avec le **sol lu avant le calcul**
   (DEC-339) ; le rig procédural en suite d'opérations cuite ; le reciblage mixte (DEC-335) ;
-- **le raccord avec la physique** sans retard près du joueur, et **la poupée active** (DEC-133, DEC-335) ;
+- **le raccord avec la physique** sans retard près du joueur, et **le choix des actes et des profils** de la
+  poupée active, dont les réflexes sont ceux de la bibliothèque `Trillion3D-Physics` (DEC-133, DEC-335, DEC-362) ;
 - **les visages** en module creux séparé, visèmes cuits, importeur OpenRigLogic facultatif (DEC-339) ;
 - **la recherche de mouvement** en module, et **l'interface d'inférence par lots** des contrôleurs appris
   (DEC-180, DEC-339) ;
@@ -216,7 +217,7 @@ Trillion3D (`367-sequenceur-et-navigation/002-…`, §9.5, journal S24) et DEC-1
 | mélangeur 1D et 2D, mouvement de racine, événements de clip | **retenu et dépassé** : champs de mélange, déplacement de racine en classe A, événements sans perte | essais de §3.18.5 |
 | allocations par image dans l'animation (S24, corrigé le 2026-11-12) | **retenu** : zéro allocation prouvé par système | C-2 |
 | séquenceur en secondes flottantes | **dépassé** : ticks entiers partout | `request_expires_in_ticks`, `prep-anim-evenements` |
-| réglages et réflexes de la poupée (DEC-134) | **retenu** : défauts des profils de poupée au moment du chantier | `prep-poupee-trillion3d` |
+| réglages et réflexes de la poupée (DEC-134) | **retenu** par la bibliothèque `Trillion3D-Physics` (DEC-362) ; ici, la table de choix des actes et des profils au moment du chantier | `prep-poupee-trillion3d` |
 
 ### Export web
 
