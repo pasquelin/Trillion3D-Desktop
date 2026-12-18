@@ -20,7 +20,10 @@
 //!   waits.
 //! - **The counters of C-3** and `mark_loading_done`: a pipeline asked after the end of the
 //!   loading counts in `created_after_load`, and the module says it (`gpu.pipeline.created_after_load`).
-//! - **The end of a creation wakes who waits for it** (`watch_pipeline_ends`).
+//! - **The end of a creation wakes who waits for it** (`watch_pipeline_ends`), a module by its
+//!   point of service (`watch_pipeline_ends_for`, amendment 78 line 1): never a polling.
+//! - **A pipeline is given back** by `release_pipeline` (amendment 78 line 2): its native object
+//!   by the queue of the retirements, after the last submission that may bind it.
 //! - **The cache of the driver** is read at the opening, written at the end of the loading and at
 //!   the close, by one work that holds it alone while no creation runs (`cache.rs`).
 
@@ -41,6 +44,7 @@ use t3dd_frame::conductor::WakeHandle;
 use t3dd_journal::journal;
 use t3dd_module::{
     BackgroundContext, BackgroundStep, BackgroundWork, JobPriority, JobTraits, ModuleOpener,
+    ServiceRequester,
 };
 
 use crate::backend::DeviceBackend;
@@ -57,7 +61,8 @@ use crate::pipeline::desc::{
     TARGET_SHAPE_COLORS_U32, TargetShape, VerifiedPackage,
 };
 use crate::pipeline::state::{
-    EndWatchers, PipelineCountsReading, PipelineEnds, PipelineEntry, PipelineState, PipelineTable,
+    EndWake, EndWatchers, PipelineCountsReading, PipelineEnds, PipelineEntry, PipelineState,
+    PipelineTable,
 };
 use crate::retire::widen;
 use crate::settings::pipeline::{GpuPipelineCacheSettings, PipelineOptions};
@@ -421,7 +426,10 @@ pub(crate) struct PipelineShared {
     /// The device closed: no creation runs any more, and every one asked is refused.
     closed: AtomicBool,
     /// The watchers of the ends.
-    ends: EndWatchers,
+    pub(crate) ends: EndWatchers,
+    /// Pipelines were given back since the last service point of the objects, which wakes the
+    /// watchers once for all of them (`serve_objects`).
+    pub(crate) given_back: AtomicBool,
     /// The bytes of the artifacts of the creations waiting, one copy per artifact.
     artifact_bytes: ArtifactBytes,
     /// The ends a watcher holds.
@@ -490,6 +498,7 @@ impl Pipelines {
                 poster: Mutex::new(Poster::Unarmed),
                 refusal_said: AtomicBool::new(false),
                 closed: AtomicBool::new(false),
+                given_back: AtomicBool::new(false),
                 ends: EndWatchers::default(),
                 artifact_bytes: ArtifactBytes::default(),
                 ends_per_watcher,
@@ -514,8 +523,9 @@ impl Pipelines {
     /// GpuDevice`), on the thread it ends on (its watcher's, never a worker of the image): the
     /// creation running ends first (the close takes the lock of the cache it holds), the cache is
     /// written when a creation made a pipeline since its last writing, and every creation still
-    /// asked is refused; no work reaches the realization nor any part of the device after. Once:
-    /// a second call does nothing.
+    /// asked is refused; no work reaches the realization nor any part of the device after. The
+    /// memory of the native objects still held leaves their accounts: the realization gives them
+    /// back as it ends. Once: a second call does nothing.
     pub(crate) fn close(&self) {
         let shared = &self.shared;
         let guard = shared.cache_alone();
@@ -527,6 +537,7 @@ impl Pipelines {
         }
         drop(guard);
         shared.fail_waiting(NoWork::Closed);
+        shared.table.give_back_accounts();
     }
 }
 
@@ -1060,8 +1071,11 @@ impl GpuDevice {
             took: None,
             bytes: None,
             error: None,
+            fallback_users: 0,
         };
         let Some(id) = shared.table.take(entry) else {
+            // Never told in the ring of a watcher: the handle names no creation of its own, shared
+            // by every refusal of a full table; the caller reads its state `Failed` at once.
             shared.table.counts.failed.fetch_add(1, Ordering::Relaxed);
             return PipelineTable::full_table_id();
         };
@@ -1082,7 +1096,9 @@ impl GpuDevice {
             fallbacks: desc.fallbacks,
             account: desc.account,
         });
-        // One place per slot, and a slot is taken once: never full.
+        // The queue holds one place per slot of the table, and a slot holds at most one creation
+        // waiting: a pipeline pending is never given back (`gpu.pipeline_in_use`), so its slot is
+        // taken again only once its creation left the queue. Never full.
         if let Err(refused) = shared.queue.push(creation) {
             drop(refused);
             shared.artifact_bytes.forget_unheld();
@@ -1103,6 +1119,16 @@ impl GpuDevice {
     /// What the pipeline `id` is now: one acquire load, and the entry for a failure.
     pub fn pipeline_state(&self, id: PipelineId) -> PipelineState {
         self.pipelines.shared.table.state(id)
+    }
+
+    /// Whether the host said the loading ended (`mark_loading_done`, C-3): one acquire load, what
+    /// a module reads so that its end of the loading is the layer's (amendment 78 line 3).
+    pub fn loading_done(&self) -> bool {
+        self.pipelines
+            .shared
+            .table
+            .loading_done
+            .load(Ordering::Acquire)
     }
 
     /// The table's word for `id`, for a recording: `gpu.pipeline_not_ready` while it is pending
@@ -1191,24 +1217,41 @@ impl GpuDevice {
     }
 
     /// Says the loading ended (C-3): every pipeline asked from now on counts in
-    /// `created_after_load`. Called by the host once the scene is ready; the cache of the driver
-    /// is written then, by a work of the background. Once: a second call does nothing.
+    /// `created_after_load`. Called by the host once the scene is ready; the watchers of the ends
+    /// are woken, so that a module reads it at once (`loading_done`); the cache of the driver is
+    /// written then, by a work of the background. Once: a second call does nothing.
     pub fn mark_loading_done(&self) {
         let shared = &self.pipelines.shared;
         if shared.table.loading_done.swap(true, Ordering::AcqRel) {
             return;
         }
+        shared.ends.wake_all(false);
         // Written once the creations asked before are made: now if none waits, else at the end
         // of the last work that makes them (`after_work`, node S3).
         shared.cache.after_loading.store(true, Ordering::Release);
         shared.after_work();
     }
 
-    /// The ends of the creations, from now on, for a watcher woken by `wake` at each end: what
-    /// `shader` takes at its installation, so that its gate of loading falls without polling.
+    /// The ends of the creations, from now on, for a watcher with a thread of its own, woken by
+    /// `wake` at each end (a tool); a module, which has none, takes `watch_pipeline_ends_for`.
     pub fn watch_pipeline_ends(&self, wake: WakeHandle) -> PipelineEnds {
         let shared = &self.pipelines.shared;
-        shared.ends.watch(shared.ends_per_watcher, wake)
+        shared
+            .ends
+            .watch(shared.ends_per_watcher, EndWake::Thread(wake))
+    }
+
+    /// The ends of the creations, from now on, for a module, whose point of service `requester`
+    /// asks at each end (amendment 78 line 1): the work that creates puts the pipeline in the
+    /// ring of the watcher (`gpu.pipeline.ends_per_watcher` places), then asks the service, no
+    /// lock and no allocation. The module reads the ring at its point of service
+    /// (`PipelineEnds::take`); a ring full loses ends, said by `take`, and the module then reads
+    /// the state of its creations in flight once.
+    pub fn watch_pipeline_ends_for(&self, requester: ServiceRequester) -> PipelineEnds {
+        let shared = &self.pipelines.shared;
+        shared
+            .ends
+            .watch(shared.ends_per_watcher, EndWake::Service(requester))
     }
 
     /// What the counters of the pipelines say now (C-3).
