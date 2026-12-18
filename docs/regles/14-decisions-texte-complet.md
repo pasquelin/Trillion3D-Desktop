@@ -1014,3 +1014,17 @@ La relecture de conformité de `016-interface-en-jeu/001-…` à `023-…` (écr
 | Portée | la spec 016 couvre toute l'interface en jeu : panneaux dans le monde 3D, liaison avec l'état du jeu, sous-titres, lecteur d'écran des consoles ; la part éditeur reste au design validé `009-editeur` |
 | Raccourcis | une seule table dans le module d'entrées (`t3dd_input`, DEC-352), lue par l'éditeur et l'interface |
 | Forme | réécriture au format de P1 : recherche à jour, puis une tête neuve qui réutilise `t3dd_controls`, l'éditeur et `t3dd_input` ; l'ancien brouillon est retiré quand la nouvelle spec est relue (DEC-131) |
+
+## DEC-357 — séquenceur et navigation : sept réponses (2026-12-18)
+
+Questionnaire sur `367-sequenceur-et-navigation/004-etude-reference.md`, section 14.
+
+| Question | Réponse |
+|---|---|
+| Q-1 portée | la navigation sort du dossier 367 ; elle prend sa propre spec dans le chantier « PNJ, navigation et foules » (P6) ; 367 couvre le séquenceur et le film |
+| Q-2 étage | la séquence écrit avant l'animation et la physique, à un point d'écriture déclaré |
+| Q-3 copie | le mainteneur a d'abord répondu « scène vivante », puis, devant DEC-335, a choisi : séquence et clip jouent sur une copie d'évaluation de la scène ; rien d'animé n'entre dans le document |
+| Q-6 caméra | réponse du mainteneur : « réglable, et par défaut le choix 1 » : une vue locale nommée, réglable ; la première vue par défaut |
+| Q-8 film | évalué sur un monde isolé ; effets à état préchauffés dans un historique propre ; toute image se recalcule seule |
+| Q-9 reprise | à l'image écrite |
+| Q-11 maillage de navigation (pour la spec de navigation) | cuit avec le monde, corrigé par tuile en jeu sous un budget par image |
