@@ -32,7 +32,7 @@ use super::violation::Violation;
 const WORKSPACE_DEPENDENCIES_TABLE: &str = "workspace.dependencies";
 
 /// The directory of the specs, under the workspace root: the designs are the heads of designs in
-/// the folder of each spec, `<family>/<spec>/<NN>-<design>-sommaire-et-validation.md`.
+/// the folder of each spec, `<family>/<spec>/<NNN>-<design>-sommaire-et-validation.md`.
 const SPEC_DIRECTORY: &str = conformity_check::layout::SPECS_FOLDER;
 
 /// What the name of the file of the head of a design ends with.
@@ -435,7 +435,7 @@ mod tests {
             &design("SOUMIS", "P2", "ash"),
         );
         directory.write(
-            "docs/specs/P1/001-core/02-core-notes.txt",
+            "docs/specs/P1/001-core/002-core-notes.txt",
             "| `ignored` |\n",
         );
         directory.write(STACK_RULE, STACK);

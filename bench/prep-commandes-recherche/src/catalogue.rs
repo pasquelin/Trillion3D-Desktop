@@ -348,7 +348,7 @@ pub fn mean_words(documents: &[Document]) -> f64 {
 
 /// The domains of the synthetic commands: first the 18 domains that `docs/design/commandes.md`
 /// §9.3 reserves for modules to come, in its order; then 22 areas of the later chantiers of the
-/// plan (`docs/specs/000-etudes/suivi/plan-action.md`), in plain English words; none a domain of the real
+/// plan (`docs/specs/000-suivi/059-plan-action.md`), in plain English words; none a domain of the real
 /// catalogue. Data of the grammar, fixed before any measure (its domains were changed after the
 /// trials, before any measure, by the conformity review); the result writes the catalogue's
 /// fingerprint.

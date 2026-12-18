@@ -2146,7 +2146,7 @@ text is the template `tools/conformity/templates/crate-map.md`: change the templ
 map. The file is written only when it differs, through a file beside it renamed over it, so it
 is never left half written; the version it replaces stays in the history of git. The command
 answers `unchanged` when the map was already up to date. The work packages are those of the
-briefs of the plan that git follows, `docs/specs/000-etudes/suivi/P<number><letters>-….md`, in the order of their
+briefs of the plan that git follows, `docs/specs/000-suivi/P<number><letters>-….md`, in the order of their
 numbers, then of their letters: a work package added to the plan needs no change of the
 generator. A work package without a brief, or a layer outside the six, is refused. The heading
 of each layer is one constant, which the check of the crate graph reads too. When the map cannot

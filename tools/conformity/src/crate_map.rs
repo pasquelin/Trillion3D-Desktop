@@ -31,7 +31,7 @@ const TEMPLATE: &str = include_str!("../templates/crate-map.md");
 const PLAN: &str = "docs/specs";
 /// The folder of a work package that holds its brief.
 const BRIEF_FOLDER: &str = "000-chantier/";
-/// What the name of the brief of a work package holds, in that folder: `01-chantier-<name>.md`.
+/// What the name of the brief of a work package holds, in that folder: `001-chantier-<name>.md`.
 const BRIEF_NAME: &str = "-chantier-";
 /// What starts the name of a brief, before the number of its work package; a brief is a file of
 /// Markdown.

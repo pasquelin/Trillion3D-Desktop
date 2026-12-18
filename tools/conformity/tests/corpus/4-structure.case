@@ -29,7 +29,7 @@
 # Notes
 
 ### case a-design-with-its-sections-and-rows | tool: -
-=== docs/specs/P1/001-a/01-a-sommaire-et-validation.md
+=== docs/specs/P1/001-a/001-a-sommaire-et-validation.md
 # Design
 ## 7. Défauts évités
 | D1 | a |
@@ -56,7 +56,7 @@
 ## 16. Validation
 
 ### case a-design-without-a-row | tool: 4
-=== docs/specs/P1/001-a/01-a-sommaire-et-validation.md
+=== docs/specs/P1/001-a/001-a-sommaire-et-validation.md
 # Design
 ## 7. Défauts évités
 | D1 | a |
@@ -82,7 +82,7 @@
 ## 16. Validation
 
 ### case a-design-without-a-section | tool: 4
-=== docs/specs/P1/001-a/01-a-sommaire-et-validation.md
+=== docs/specs/P1/001-a/001-a-sommaire-et-validation.md
 # Design
 ## 7. Défauts évités
 | D1 | a |

@@ -13,7 +13,7 @@ use conformity_check::vocabulary_patterns::pattern;
 use conformity_check::{Section, Settings, Severity, check, check_with};
 use corpus::{Action, Case, cases, make};
 
-/// The reports the port answers (`docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md`, §15.7; `docs/specs/000-etudes/suivi/ETAT.md`): each
+/// The reports the port answers (`docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md`, §15.7; `docs/specs/000-suivi/032-etat.md`): each
 /// is covered by at least one case. The lints of the manifests of the benches
 /// (`[lints.cargo] unused_dependencies`) are the check of the benches (`dev.bench.check`), tested
 /// with it.
@@ -223,12 +223,12 @@ fn an_identifier_of_the_studied_form_is_a_warning_in_specs_and_designs() -> Resu
             text.as_str(),
         ),
         (
-            "docs/specs/P1/001-more/01-more-sommaire-et-validation.md",
+            "docs/specs/P1/001-more/001-more-sommaire-et-validation.md",
             text.as_str(),
         ),
         // A study and the file of a lot, among the specs, are warned of nothing.
         ("docs/specs/000-etudes/001-more/etudes/d.md", text.as_str()),
-        ("docs/specs/P1/002-lot/01-lot.md", text.as_str()),
+        ("docs/specs/P1/033-lot/001-lot.md", text.as_str()),
         ("docs/notes/c.md", text.as_str()),
     ];
     let warnings = findings_of(
@@ -247,7 +247,7 @@ fn an_identifier_of_the_studied_form_is_a_warning_in_specs_and_designs() -> Resu
             ),
             (
                 "engine-like-identifier",
-                "docs/specs/P1/001-more/01-more-sommaire-et-validation.md".to_owned(),
+                "docs/specs/P1/001-more/001-more-sommaire-et-validation.md".to_owned(),
                 3
             ),
         ]

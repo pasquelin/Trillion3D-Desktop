@@ -16,7 +16,7 @@ use conformity_check::spec_index::{self, SPEC_HEAD, SPEC_INDEX};
 /// repository of git the first time.
 fn write_brief(folder: &Path, name: &str) -> Result<(), String> {
     let work_package = name.split_once('-').map_or(name, |(head, _)| head);
-    let path = format!("docs/specs/{work_package}/000-chantier/01-chantier-{name}");
+    let path = format!("docs/specs/{work_package}/000-chantier/001-chantier-{name}");
     write(&folder.join(&path), "# Brief\n")?;
     if !folder.join(".git").is_dir() {
         git(folder, &["init", "-q"])?;
@@ -107,14 +107,14 @@ fn the_work_packages_are_those_of_the_plan() -> Result<(), String> {
     // So is one whose brief git does not follow: a draft on one machine names no work package
     // (second review of LT4, F5).
     write(
-        &scratch.join("docs/specs/P12/000-chantier/01-chantier-P12-brouillon.md"),
+        &scratch.join("docs/specs/P12/000-chantier/001-chantier-P12-brouillon.md"),
         "# Draft\n",
     )?;
     write(&scratch.join(CRATE_TABLE), "t3dd_x\tP12\t0\t-\tlib\tX.\n")?;
     assert_refused(crate_map::generate(&scratch), "unknown work package");
     // So is one whose brief git follows but that is gone from the disk, its removal not yet
     // given to git (third review of LT4, D-2).
-    fs::remove_file(scratch.join("docs/specs/P11/000-chantier/01-chantier-P11-jumeaux.md"))
+    fs::remove_file(scratch.join("docs/specs/P11/000-chantier/001-chantier-P11-jumeaux.md"))
         .map_err(|error| error.to_string())?;
     write(&scratch.join(CRATE_TABLE), "t3dd_x\tP11\t0\t-\tlib\tX.\n")?;
     assert_refused(crate_map::generate(&scratch), "unknown work package");
