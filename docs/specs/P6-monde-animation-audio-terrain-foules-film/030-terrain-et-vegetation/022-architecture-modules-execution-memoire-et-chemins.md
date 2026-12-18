@@ -128,6 +128,19 @@ Rien n'est supposé : capacités de la carte (`gpu.md`), largeur d'onde, mémoir
   plantes (`vegetation.shadow.static_ring_cells`) sont lues par la vue d'ombre et par l'ombre de couvert du sol : aucune
   zone ombrée deux fois, aucun trou (règle de `024` §3.9, reprise).
 
+### 3.11 bis Ce que change un module voisin absent
+
+| Module voisin absent | Ce que devient ce système |
+|---|---|
+| `weather` (`024`) | vent nul partout ; herbe et plantes au repos ; aucune neige au sol ; `foliage_animated` faux ; dit par `grass.status` et `vegetation.status` |
+| `sky` (`024`) | aucune date : la saison vient de `vegetation.season.value` ; soleil de la lumière simple de `014` (`render.plain_light.*`) |
+| `shadows` (`024`) | aucune vue `Shadow` : nos sources n'y jouent pas ; l'horizon n'est pas lu ; ombre de couvert seule |
+| `material` (`015`) | la lumière simple de `014` (`shade_plain`) éclaire le sol et les plantes avec leur couleur moyenne (`far_color`) ; la classe `thin_foliage` n'existe pas (dit) |
+| `physics` (`027`) | aucune collision du sol ni des troncs ; les opérations datées changent le rendu et la requête de sol ; l'abattage fait disparaître la plante |
+| `streaming` (`017`) | absent : le module `terrain_render` refuse de s'installer (`terrain.needs_streaming`) ; un terrain sans chargement ne tiendrait pas en mémoire |
+| `virtual_texture` (`031`) | chemin direct de la matière du sol (§3.26) |
+| `render_dense` (`014`) | les maillages d'arbres gardent leurs niveaux classiques |
+
 ### 3.12 Table des chemins (DEC-142, DEC-148)
 
 | Capacité demandée | Windows et Xbox (D3D12) | Linux et Android (Vulkan) | macOS, iOS et iPadOS (Metal) | PlayStation | Autres | Chemin de repli | État |
@@ -149,6 +162,22 @@ Rien n'est supposé : capacités de la carte (`gpu.md`), largeur d'onde, mémoir
 
 « PlayStation : non lu » : le kit n'est pas accessible ; le chemin est écrit sur les mêmes capacités et reste bloqué
 et visible tant qu'aucune lecture ne le confirme (DEC-142).
+
+### 3.12 bis Les dépendances des crates (D14, `docs/regles/16-decoupage-en-crates.md`)
+
+Toutes en couche 4 ; elles ne dépendent que des couches 0 à 4, sans cycle (contrôle `dev.crate_graph.check`).
+
+| Crate | Dépend de | Ne dépend pas de |
+|---|---|---|
+| `t3dd_terrain` | `t3dd_math`, `t3dd_base`, `t3dd_ecs`, `t3dd_scene`, `t3dd_settings`, `t3dd_command`, `t3dd_tasks`, `t3dd_asset`, `t3dd_streaming` ; `t3dd_physics` (lecture du type `PhysicsMaterialId` et appel de `physics.heightfield.set`) | aucune crate de rendu : un serveur dédié la prend seule |
+| `t3dd_terrain_render` | `t3dd_terrain`, `t3dd_renderer`, `t3dd_geometry`, `t3dd_material`, `t3dd_render_graph`, `t3dd_shader`, `t3dd_gpu` ; `t3dd_weather` et `t3dd_shadows` en option (lecture) | `t3dd_vegetation*`, `t3dd_grass` |
+| `t3dd_vegetation` | `t3dd_terrain`, `t3dd_math`, `t3dd_ecs`, `t3dd_scene`, `t3dd_settings`, `t3dd_command`, `t3dd_tasks`, `t3dd_asset`, `t3dd_streaming`, `t3dd_geometry` (lecture des maillages pour l'imposteur) ; `t3dd_physics` | aucune crate de rendu |
+| `t3dd_vegetation_render` | `t3dd_vegetation`, `t3dd_terrain_render` (hauteur du sol dessiné, estampe), `t3dd_renderer`, `t3dd_material`, `t3dd_render_graph`, `t3dd_shader`, `t3dd_gpu` ; `t3dd_weather` en option | `t3dd_grass` |
+| `t3dd_grass` | `t3dd_terrain`, `t3dd_terrain_render`, `t3dd_renderer`, `t3dd_material`, `t3dd_render_graph`, `t3dd_shader`, `t3dd_gpu` ; `t3dd_weather` en option | `t3dd_vegetation*` |
+
+Les API publiques entre ces crates n'ont aucun générique (D14) : types concrets (`HeightTile`, `GroundQuery`,
+`PlantRecord`) et traits objets aux frontières froides (`ResidencyClient`, `RuntimeKind`). Une option de crate n'allume aucune
+dépendance cachée : la lecture du vent est une dépendance déclarée en option (`weather`), essayée allumée et éteinte en CI.
 
 ## 5. Modèle d'exécution
 
@@ -181,6 +210,17 @@ politique mesurée de `012` décide. Le peuplement d'une cellule (règle légèr
 l'étape `prepare` de `017` (§3.39) : la carte ne reçoit que des fiches. Aucune passe ne lit un résultat de la carte sur le processeur dans
 l'image : les compteurs (`terrain.stats.read`, `grass.stats.read`) sont lus en différé par l'anneau de lecture de
 `gpu.md` §3.13.
+
+### 5.3 bis Démarrage, chargement d'une scène, arrêt
+
+| Moment | Ce qui se passe | Où |
+|---|---|---|
+| démarrage du module | déclare réglages, commandes, recettes (demandées à la porte de chargement de `013`), sortes de cuisson et d'exécution ; ne réserve aucune mémoire de carte | `module.start` |
+| chargement d'une scène qui a un `Terrain` | réserve l'atlas (`terrain.atlas.max_tiles` tranches), les listes de la carte (plafonds du niveau de rendu), l'historique des vues ; demande à `017` le sommet de la pyramide | point de service, hors de l'image |
+| première image | le sommet est résident (`load_blocking` permis seulement pour lui, journalisé par `017` si utilisé, DEC-327 Q-9) ; le sol est dessiné et solide au niveau le plus grossier | — |
+| changement de niveau de rendu | les plafonds changent ; les listes sont réservées de nouveau au point de service, jamais dans l'image | `setting.set` |
+| déchargement de la scène | atlas, registre, listes rendus après le compteur des images en vol | point de service |
+| arrêt du module | idem ; tickets de `017` annulés ; aucun fichier écrit | `module.stop` |
 
 ### 5.4 Points de synchronisation
 
@@ -244,6 +284,20 @@ l'installation. Essais `terrain_image_allocates_nothing`, `grass_image_allocates
 | plantes générées | 0 o (règle + graine) | — |
 | imposteurs | ≈ 1 Mo par espèce | formats BC/ASTC de DEC-334 |
 | estampe (où il y a des plantes basses) | 2 o par m² à 1 m | idem |
+
+### 6.4 Sous pression mémoire
+
+La pression mémoire du système (`memory.pressure` de `core.md`) et le budget de la carte se lisent ; rien n'est supposé.
+
+| Pression | Ce que fait ce design |
+|---|---|
+| normale | budgets du niveau de rendu |
+| moyenne | `017` rend d'abord les tuiles fines les plus lointaines, puis les cellules de plantes les plus lointaines ; les nœuds gardent leur niveau grossier, les plantes passent à l'imposteur ou à l'estampe ; compté |
+| forte | le plafond de brins baisse de moitié ; les imposteurs des espèces les moins vues sont rendus (l'estampe les remplace) ; les couches d'édition non visibles de l'éditeur sont écrites sur le disque et rendues |
+| retour à la normale | les budgets remontent au point de service ; aucun saut : les tuiles et cellules reviennent par les vœux de `017` |
+
+Rien ne disparaît en silence : chaque palier émet `terrain.residency_over_budget` ou `vegetation.cap_reached` avec les
+octets voulus et le budget.
 
 **Face à l'app de référence** (calcul de `001` §7, même pas de 1 m) : 4 o de hauteur et normale + 4 o par groupe de
 4 couches ; à 8 couches, 12 o par échantillon contre 4 o ici ; ses copies de collision et d'herbe en plus (TVG-F13).

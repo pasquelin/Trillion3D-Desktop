@@ -66,6 +66,24 @@ aux pinceaux lourds).
 | `paint` | peint l'indice de matière | `paint_strength` |
 | `hole` | perce ou bouche | — |
 
+**L'érosion sur la carte, en détail.** Elle lit la composition de la région (tuiles d'édition `f32`), tourne
+`thermal_passes` ou `water_steps` lancements de calcul, un par image au plus (`terrain.brush.erode_dispatches_per_image`),
+puis écrit son résultat comme **écart** d'une couche (jamais dans la base). La lecture du résultat passe par l'anneau de
+lecture différée de `gpu.md` §3.13 : quelques images plus tard, sans attente. Pendant ce temps, l'aperçu montre l'état de la
+carte ; la collision et la cuisson attendent le résultat lu.
+
+| Étape | Où | Coût (à mesurer, `bench/terrain-edition`) |
+|---|---|---|
+| copie de la région dans un tampon de calcul | carte | une copie |
+| passes thermiques (glissement au-delà de l'angle) | carte | O(échantillons × passes) |
+| gouttes (prise, dépôt, évaporation) | carte | O(gouttes × pas) ; ordre des gouttes fixe, atomiques flottantes évitées par des tuiles disjointes |
+| lecture différée de l'écart | carte → processeur | 4 o par échantillon, sans attente |
+| écriture dans la couche, annulation par blocs | processeur | O(blocs touchés) |
+
+**Le déterminisme de l'érosion** : l'érosion est une **édition d'auteur**, pas une autorité de jeu ; son résultat est écrit
+dans la source et cuit, donc toutes les machines lisent les mêmes octets ensuite. Le calcul lui-même n'a pas à être identique
+d'une carte à l'autre.
+
 **Le trait.** Une commande `terrain.sculpt` porte un **chemin** (points, pression) ; le moteur pose des coups le long du
 chemin tous les `terrain.brush.spacing` × rayon (0,25). La chute est une courbe réglable (`terrain.brush.falloff` :
 `smooth`, `linear`, `sphere`, `tip`). Les défauts des réglages de pinceau sont des **valeurs d'usage à mesurer** sur la

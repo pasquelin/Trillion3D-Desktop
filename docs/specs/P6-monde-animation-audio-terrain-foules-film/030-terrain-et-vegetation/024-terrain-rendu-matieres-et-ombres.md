@@ -48,6 +48,49 @@ démonstrateur de CDLOD fait de même : il avertit en mode de débogage.
 **Coût** : de l'ordre de quelques milliers de nœuds visités par vue ; un lancement par niveau (≤ 16). Far Cry 5 annonce
 ≈ 0,1 ms pour son quadtree sur la carte (GDC 2018, matériel non nommé) : repère, pas une cible. Mesuré par `bench/terrain`.
 
+**La taille de rendu** (DEC-349). `014` dessine chaque vue à une taille de rendu et à une taille de sortie (agrandisseur de
+`032`). L'angle d'un pixel `θ` se prend sur la **taille de rendu** : c'est elle qui fixe la taille des triangles tramés. Une
+résolution dynamique qui baisse la taille de rendu agrandit `θ`, donc les portées raccourcissent : le sol suit la charge sans
+réglage de plus. Pour ne pas faire basculer les nœuds à chaque petite variation de la résolution dynamique, `θ` est
+quantifié en paliers de `terrain.lod.theta_step` (5 %) avec une marge d'un palier (même idée que la marge de `014` §3.12).
+
+**Exemple de ce que la règle donne** (calcul ; mesuré par `bench/terrain`) : pas de 0,5 m, 3 px par maille, 60° sur 1 440
+lignes de rendu.
+
+| Niveau k | Pas des mailles | Portée `R_k` | Côté d'un nœud | Nœuds dans l'anneau (ordre de grandeur) |
+|---|---|---|---|---|
+| 0 | 0,5 m | 229 m | 16 m | ≈ 650 |
+| 1 | 1 m | 458 m | 32 m | ≈ 490 (anneau entre `R_0` et `R_1`) |
+| 2 | 2 m | 916 m | 64 m | ≈ 490 |
+| 4 | 8 m | 3,7 km | 256 m | ≈ 490 |
+| 6 | 32 m | 14,7 km | 1 024 m | ≈ 490 |
+| 7 | 64 m | 29,3 km | 2 048 m | jusqu'à la vue de 20 km |
+
+Le nombre de nœuds par anneau est presque constant (portée et côté doublent ensemble : propriété de CDLOD). Avant le champ de
+vision et l'occlusion, ≈ 4 000 nœuds, soit ≈ 64 000 paquets candidats et 8 × 10⁶ triangles ; un champ de 60° en garde de
+l'ordre du sixième, l'occlusion en retire encore une part (à mesurer). Unreal dessine ses sections entières dans le champ, sans
+occlusion (TVG-F22).
+
+**Les valeurs par niveau de rendu du sol** (points de départ ; fixés par `bench/terrain` sur une machine de la classe) :
+
+| Réglage | `minimal` | `bas` | `moyen` | `haut` | `sans plafond` |
+|---|---|---|---|---|---|
+| `terrain.lod.quad_px` | 4 | 4 | 3 | 3 | 2 |
+| `terrain.lod.view_distance_m` | 4 000 | 8 000 | 20 000 | 40 000 | 100 000 |
+| `terrain.horizon.enabled` | non | non | oui | oui | oui |
+| occlusion (politique de `014`) | selon la carte | selon la carte | deux phases | deux phases | deux phases |
+| texture virtuelle (si `031`) | non | oui | oui | oui | oui |
+
+**Ce qui peut mal tourner, et ce qui le voit**
+
+| Cas | Ce qui se passe | Ce qui le voit |
+|---|---|---|
+| tuile fine pas encore résidente | le nœud garde son niveau ; aucune fissure (la règle ne mélange jamais une tuile absente) | compte `refine_waiting` de `terrain.stats.read` |
+| liste de candidats pleine | les paquets en trop ne sont pas tramés ; le nœud parent est tramé à leur place (réserve grossière, forme de `014` §3.10) | compte `overflow`, événement `render.cull_overflow` |
+| condition de grain fausse | `R_0` relevé | événement `terrain.lod_range_raised` |
+| tuile dont la somme de contrôle est fausse | refusée, la tuile parente reste dessinée | événement `terrain.tile_rejected` avec la clé |
+| caméra qui saute de 10 km | la phase 1 est pauvre, la phase 2 trame tout ce qui est visible ; les tuiles fines arrivent dans les images suivantes | `bench/terrain-streaming` (saut) |
+
 ### 3.22 Le paquet de sol : 8 × 8 mailles (T-RND-2, `014` §3.7)
 
 Un paquet de sol est un carré de 8 × 8 mailles d'un nœud : **128 triangles et 81 sommets**, dans les bornes du format de
@@ -152,6 +195,25 @@ lectures dans le chemin direct, trente-six avec trois plans. C'est le chemin de 
 (§3.26) les remplace par deux à trois lectures. Aucun des deux ne dépend du nombre d'entrées de la palette : **un seul
 programme, une seule recette, quelle que soit la palette** (EX-9, D6). Essai `palette_size_changes_no_recipe`.
 
+**Ce que lit un sommet et ce que lit un pixel de sol** (le coût, ligne par ligne ; chemin direct)
+
+| Étape | Lectures | Remarque |
+|---|---|---|
+| sommet : décodage de la place de la tuile et de son en-tête | 1 lecture de la table des tuiles (32 o) | partagée par les 81 sommets du paquet (cache) |
+| sommet : hauteur au niveau k | 1 lecture R16 | décodage entier exact |
+| sommet : hauteur parente (fondu) | 2 lectures (bilinéaire le long d'un bord, ou échantillon) | seulement si `m > 0` |
+| sommet : écart | 1 lecture R16 signée | seulement si la tuile a une couche d'écart |
+| sommet : trou | 1 bit (tampon de 32 bits partagé par 32 mailles) | — |
+| pixel : reconstruction du triangle (`surface.slang`) | les mêmes, pour trois sommets | voir `014` §3.14 ; mise en commun par le cache |
+| pixel : indices de matière | 4 lectures R16UI (une collecte `gather` là où l'API la porte) | + 4 si second indice |
+| pixel : matières | 3 lectures par indice distinct (couleur, normale, rugosité), 1 à 4 indices | × 3 en projection sur trois plans |
+| pixel : estampe, couvert | 1 lecture de l'estampe ; couvert calculé depuis la palette | seulement à la distance de l'estampe et de l'herbe |
+| pixel : humidité | `wetness_at` de `024` | lu par `015` |
+
+Le cas courant (un seul indice dans le voisinage, pas de projection sur trois plans) coûte trois lectures de matière, comme une
+matière standard de `015` : le mélange ne coûte qu'aux transitions. `prep-terrain-matiere` publie la répartition réelle des
+pixels par nombre d'indices distincts sur la mire `vallee`.
+
 **Une surface comme une autre** (DEC-342 Q-4). Le sol est dans le même tampon de visibilité ; il reçoit ombres, lumière
 indirecte, brouillard, agrandisseur ; il projette ses ombres par les vues `Shadow` de `024` (même source, même fondu) ;
 il entre dans les structures de rayons de `022` par la même fonction de triangles (`R-TV-18`). Aucune « grille fixe »
@@ -159,6 +221,12 @@ de plus pour une capture, une carte d'eau ou un éclairage : TVG-F17 disparaît.
 
 **Brevet US 12,263,404 (Take-Two)** : aucune carte du sol vue du dessus ne garde de la lumière ; la lumière rebondie du sol
 est à `022` (DEC-334, demande de `024` `R-OCI-13`).
+
+**Plusieurs terrains dans une scène.** Chaque terrain a sa palette et ses tuiles ; l'atlas est commun par appareil (la
+place porte le terrain dans son en-tête). Deux terrains voisins se touchent par des cellules différentes : leurs bords ne se
+partagent pas d'échantillon, donc la règle du §3.14 ne s'applique pas entre eux. L'auteur raccorde deux terrains par une
+couche d'édition qui égale les bords (outil `flatten` sur la bande) ; `terrain.debug.view tiles` montre l'écart en couleur.
+Le cas courant est un terrain par monde : un monde de la taille d'un pays tient dans une seule pyramide.
 
 ### 3.26 La texture virtuelle du sol (T-RND-8, DEC-334, DEC-342)
 
@@ -226,4 +294,9 @@ nouveau, puis s'éteint quand l'image a montré le pas du cratère.
 | `terrain_image_allocates_nothing` | C-2, caméra en mouvement |
 | `still_terrain_submits_nothing` | D16 |
 | `horizon_same_bytes_two_machines` | cuisson de l'horizon reproductible |
+| `theta_steps_do_not_flicker` | une résolution dynamique qui oscille de 2 % ne fait basculer aucun nœud |
+| `shadow_view_uses_main_lod` | une vue `Shadow` choisit les mêmes nœuds et le même fondu que la vue principale |
+| `tile_rejected_keeps_parent` | une tuile corrompue est refusée ; la parente reste dessinée ; l'événement part une fois |
+| `two_terrains_share_no_cell` | `terrain.create` refuse un recouvrement (`terrain.overlap`) |
+| `atlas_slot_reused_after_frames_in_flight` | une place rendue n'est réutilisée qu'après le compteur des images en vol |
 | `horizon_matches_ray_reference` | écart de l'horizon à une visibilité par rayons sur le processeur, seuil fixé par le banc |

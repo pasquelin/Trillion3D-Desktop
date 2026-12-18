@@ -68,6 +68,9 @@ Index : [Sommaire et validation](020-terrain-et-vegetation-sommaire-et-validatio
 | DEC-342, arbre sur sol creusé | réglable par l'utilisateur : il suit le sol et tombe ou disparaît au-delà d'un seuil, ou il reste en place | §3.45 |
 | DEC-342, arbres lointains au vent | distance d'arrêt d'animation, réglable | §3.43 |
 | DEC-342, ombre de l'herbe lointaine | texture d'ombre posée sur le sol au-delà de la portée des brins ; à accorder avec `024` | §3.52, demande `R-TV-4` |
+| DEC-345, DEC-346 | un seul historique (celui du monde) ; moteur physique présent sur toutes les plateformes (Jolt partagé, DEC-296) | §3.32 : l'écart est dérivé des opérations, aucun historique de tuile à part ; §3.33 : rien ne suppose une bibliothèque |
+| DEC-348 | cinq niveaux de rendu dans toutes les specs (`minimal`, `bas`, `moyen`, `haut`, `sans plafond`) | §3.54, partie 028 |
+| DEC-349 | `024` possède le soleil (direction, éclairement) et la météo ; `026` lit le champ météo ; `014` dessine chaque vue à une taille de rendu et une taille de sortie | §3.43, §3.50 (soleil et vent lus dans `024`) ; §3.21 (l'angle d'un pixel se prend sur la taille de rendu) |
 
 ### 2.2 Exigences de la spec `001` (EX-1 à EX-65)
 
@@ -271,7 +274,8 @@ Une ligne par chose ; une seule colonne « possède ».
 | registre des plantes, espèces, règles de placement, imposteurs, estampe | **ce design** (`t3dd_vegetation`) | — |
 | herbe | **ce design** (`t3dd_grass`) | — |
 | réponse des plantes au vent (pivots, raideur, distance d'arrêt) | **ce design** | — |
-| le champ de vent (tuiles, rafales, tourbillons) | `024` (`t3dd_weather`) | lu par `wind_at` |
+| le champ de vent (tuiles, rafales, tourbillons) | `024` (`t3dd_weather`, DEC-349) | lu par `wind_at` |
+| le soleil (direction, diamètre, éclairement), la date | `024` (DEC-349) | lu par la transmission (§3.50), l'horizon (§3.27), les saisons (§3.43) |
 | humidité du sol, flaques, neige qui tombe | `024` | `015` évalue la matière mouillée ; nous ne faisons rien de plus |
 | accumulation de neige au sol et traces dans la neige | **ce design** (champ de contact, palette « déformable ») | `024` §3.4 nous la donne |
 | corps de collision du sol et des troncs | `027` (`t3dd_physics_bodies`) | nous donnons les tuiles et les capsules |

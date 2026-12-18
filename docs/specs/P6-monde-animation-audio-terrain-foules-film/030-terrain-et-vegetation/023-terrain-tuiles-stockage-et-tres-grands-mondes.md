@@ -271,6 +271,23 @@ Ces tailles sont brutes. La compression par blocs de `017` et les lignes prédit
 facteur. À titre de repère, Ghost of Tsushima range ≈ 107 Mo par km² toutes cartes comprises (étude `017` §2.7) ; notre
 sol cuit à 0,5 m pèse 21 Mo par km² brut, pyramide comprise.
 
+**Qui lit quoi dans une tuile** (une seule donnée, plusieurs lecteurs : TVG-F13 disparaît)
+
+| Section de la tuile | Rendu du sol | Collision (`027`) | Requête de sol | Herbe | Plantes | Navigation | Texture virtuelle (`031`) |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| hauteurs `q` + en-tête | oui | oui (décodées en `f32`) | oui | oui | oui (sol dessiné) | oui | non |
+| indices de matière | oui | oui (matière de maille) | oui | oui (espèces) | oui (filtres des règles) | oui (`walkable`) | oui |
+| second indice et poids | oui | non | oui | oui | non | non | oui |
+| bits de trou | oui | oui (`MATERIAL_HOLE`) | oui | oui | oui | oui | non |
+| écart (opérations) | oui | oui | oui | oui | oui | oui | oui (pages sales) |
+| horizon | non (lu par `024`) | non | non | non | non | non | non |
+| estampe | oui (matière du sol) | non | non | non | non | non | oui |
+| couches d'herbe | non | non | non | oui | non | non | non |
+
+Aucune copie de la hauteur n'est faite pour un lecteur : la collision décode les cellules actives en `f32` (DEC-330), la
+requête de sol garde la forme compacte. Unreal garde au moins cinq copies (rendu, collision simple et complexe, herbe,
+navigation, géométrie virtualisée : TVG-F13).
+
 **Les essais de ce chapitre**
 
 | Essai | Ce qu'il vérifie |
