@@ -1,6 +1,9 @@
 //! The module `shader` (§3.1): a module a project chooses, which requires `gpu`. Switched on and
-//! idle, it costs nothing per image: its point of service runs only when it asks it (a package
-//! asked, a work of the background ended, a creation in flight, a gate closed too long).
+//! idle, it costs nothing per image: its point of service runs only when it is asked (a package
+//! asked, a work of the background ended, the end of a creation, a gate closed too long). **The
+//! ends of the creations** wake it: the layer puts each in its ring and asks its point of service
+//! (`GpuDevice::watch_pipeline_ends_for`, `gpu.md` amendment 78 line 1), which reads only the
+//! creations that ended, never the others; nothing is read by a period.
 //!
 //! **Its state** lives in the world (`ShaderState`): the system, the table of the variants the
 //! passes read, the settings as last applied. **The packages** are read and checked by a work of
@@ -20,7 +23,7 @@ use std::sync::{Arc, Weak};
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode as _, ModuleName, MonotonicClock, NS_PER_MS, Nanos};
 use t3dd_ecs::{Resource, ResourceSet};
-use t3dd_gpu::GpuDevice;
+use t3dd_gpu::{DeviceId, GpuDevice, PipelineEnds, PipelineId};
 use t3dd_module::{
     BackgroundContext, BackgroundDone, BackgroundEnd, BackgroundStep, BackgroundTicket,
     BackgroundWork, HeldResource, JobPriority, JobTraits, ModuleDeclarations, ModuleDefinition,
@@ -91,6 +94,10 @@ pub struct ShaderState {
     /// The table of the variants the passes read, as last published.
     #[reflect(skip)]
     pub table: VariantTable,
+    /// The table where nothing is prepared, given for a device the module does not serve: built
+    /// once, and again when the settings change.
+    #[reflect(skip)]
+    idle_table: VariantTable,
     /// The settings, as last applied.
     #[reflect(skip)]
     pub(crate) settings: ShaderSettings,
@@ -103,10 +110,11 @@ pub struct ShaderState {
     /// How a command asks the point of service.
     #[reflect(skip)]
     service: ServiceRequester,
-    /// The device of the module `gpu`, as the last point of service found it: what the commands
-    /// read the layer through at their answer, never a copy of its state.
+    /// The device of the module `gpu`, as the installation and the last point of service found it
+    /// (`t3dd_gpu::module_devices`): its number, which a command names, and a weak reference the
+    /// commands read the layer through at their answer, never a copy of its state.
     #[reflect(skip)]
-    device: Option<Weak<GpuDevice>>,
+    device: Option<(DeviceId, Weak<GpuDevice>)>,
     /// The packages unloaded by a command, said by `shader.package_unloaded` at the next point
     /// of service.
     #[reflect(skip)]
@@ -151,7 +159,22 @@ impl ShaderState {
 
     /// The device of the module `gpu`, while it lives.
     pub(crate) fn device(&self) -> Option<Arc<GpuDevice>> {
-        self.device.as_ref()?.upgrade()
+        self.device.as_ref()?.1.upgrade()
+    }
+
+    /// The number of the device of the module `gpu`, read without reaching the device.
+    pub(crate) fn device_id(&self) -> Option<DeviceId> {
+        self.device.as_ref().map(|(id, _)| *id)
+    }
+
+    /// The table of the variants of `device`, as last published, which its passes read: for a
+    /// device the module does not serve, a table where nothing is prepared, every lookup skipped.
+    pub fn variant_table(&self, device: DeviceId) -> VariantTable {
+        if self.system.serves(device) {
+            self.table.clone()
+        } else {
+            self.idle_table.clone()
+        }
     }
 }
 
@@ -227,6 +250,7 @@ impl ModuleDefinition for ShaderModule {
         Ok(Box::new(Prepared {
             state: ShaderState {
                 system,
+                idle_table: table.clone(),
                 table,
                 settings,
                 rules,
@@ -269,15 +293,19 @@ impl PreparedModule for Prepared {
         ctx: &mut ServiceContext<'_>,
         output: &mut StartOutput,
     ) -> Result<Box<dyn RunningModule>, EngineError> {
-        ctx.world.insert_resource(self.state).map_err(|error| {
+        let mut state = self.state;
+        // The device of the module `gpu` (installed first, as `shader` requires it), known from
+        // the installation: a command names it before the first point of service.
+        state.device = t3dd_gpu::module_devices(ctx.world).next();
+        ctx.world.insert_resource(state).map_err(|error| {
             EngineError::new(
                 error.code(),
                 t3dd_base::message!("the module shader could not place its state"),
             )
         })?;
         output.resource(HeldResource::of::<ShaderState>(STATE_RESOURCE));
-        // One first point of service: the packages of the opening posted, or, without any, the
-        // loading said done there.
+        // One first point of service: the packages of the opening posted, the ends of the
+        // creations watched.
         self.opener.request_service();
         Ok(Box::new(Running {
             opener: self.opener,
@@ -287,6 +315,8 @@ impl PreparedModule for Prepared {
             reading: Reading::Path,
             hashing: None,
             said: Said::default(),
+            ends: None,
+            ended: Vec::new(),
         }))
     }
 }
@@ -367,15 +397,6 @@ enum Ended {
     Other,
 }
 
-/// What the end of a point of service says.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-struct ServiceEnd {
-    /// The loading is done now.
-    loading_done: bool,
-    /// The gate stayed closed past `shader.prepare.warn_after_ms`: how long, in milliseconds.
-    late_ms: Option<u64>,
-}
-
 /// The gate as the pace of the module last found it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum GateWatch {
@@ -388,14 +409,16 @@ enum GateWatch {
 }
 
 /// The pace of the module, apart from its host so that it is tested alone: its works in flight,
-/// the loading, the gate closed too long, and when it wants to be served again. `T` is the ticket
-/// of a work.
+/// the gate closed too long, and when it wants to be served again: to say a gate closed too long,
+/// and to try again what was refused with nothing of its own left to ask its service (a building
+/// of the table not posted, pipelines the layer did not take back yet). The ends of the creations
+/// and of the works ask the service themselves: never a period. `T` is the ticket of a work.
 #[derive(Debug)]
 struct Pacing<T> {
-    /// The period of the readings of the creations in flight (`shader.prepare.poll_ms`).
-    period_ns: u64,
     /// How long the gate may stay closed before it is said (`shader.prepare.warn_after_ms`).
     warn_after_ns: u64,
+    /// How long before a refused step is tried again (`shader.prepare.retry_ms`).
+    retry_ns: u64,
     /// The reading in flight: one at a time, so that a reading holds one package.
     reading: Option<T>,
     /// The hashings in flight of the parts of the package read, between its reading and its
@@ -404,10 +427,11 @@ struct Pacing<T> {
     /// The building of the table in flight.
     table: Option<T>,
     /// The table must be built (again): what it is built from changed while one was in flight,
-    /// one was lost, or one could not be posted.
+    /// one was lost, or one could not be posted; posted at the end of the next work of the
+    /// module or at its next point of service.
     table_again: bool,
-    /// The loading is not said done yet.
-    opening: bool,
+    /// The last post of a building was refused because the scheduler stops: no due for it.
+    table_stopped: bool,
     /// The gate as last found: closed since when, or said closed too long.
     gate: GateWatch,
     /// When the module wants to be served again.
@@ -418,13 +442,13 @@ impl<T: Copy + PartialEq> Pacing<T> {
     /// The pace the settings give, nothing in flight, the loading to come.
     fn new(settings: &ShaderSettings) -> Self {
         let mut pacing = Self {
-            period_ns: 0,
             warn_after_ns: 0,
+            retry_ns: 0,
             reading: None,
             hashes: Vec::new(),
             table: None,
             table_again: false,
-            opening: true,
+            table_stopped: false,
             gate: GateWatch::Open,
             due: None,
         };
@@ -434,8 +458,25 @@ impl<T: Copy + PartialEq> Pacing<T> {
 
     /// Takes the settings as last applied.
     fn configure(&mut self, settings: &ShaderSettings) {
-        self.period_ns = u64::from(settings.prepare.poll_ms).saturating_mul(NS_PER_MS);
         self.warn_after_ns = u64::from(settings.prepare.warn_after_ms).saturating_mul(NS_PER_MS);
+        self.retry_ns = u64::from(settings.prepare.retry_ms).saturating_mul(NS_PER_MS);
+    }
+
+    /// Wants a point of service `shader.prepare.retry_ms` after `now` at the latest: a step was
+    /// refused and nothing of the module's own may ask its service again.
+    fn retry_from(&mut self, now: u64) {
+        self.due_by(now.saturating_add(self.retry_ns));
+    }
+
+    /// Wants a point of service at `at` at the latest: the nearest due kept.
+    fn due_by(&mut self, at: u64) {
+        self.due = Some(self.due.map_or(at, |due| due.min(at)));
+    }
+
+    /// Whether a building of the table is owed and none is in flight, whose end would post it, its
+    /// last post not refused because the scheduler stops.
+    fn table_owed(&self) -> bool {
+        self.table_again && self.table.is_none() && !self.table_stopped
     }
 
     /// The work of `ticket` ended, `finished` or not.
@@ -470,38 +511,31 @@ impl<T: Copy + PartialEq> Pacing<T> {
     }
 
     /// The building posted under `ticket`; `None` when it could not be, owed for the next point
-    /// of service.
-    fn table_posted(&mut self, ticket: Option<T>) {
+    /// of service, `stopping` when it was refused because the scheduler stops.
+    fn table_posted(&mut self, ticket: Option<T>, stopping: bool) {
+        self.table_stopped = stopping;
         match ticket {
             Some(ticket) => self.table = Some(ticket),
             None => self.table_again = true,
         }
     }
 
-    /// The end of a point of service at `now`: the loading said done once nothing is asked or read
-    /// and the gate is open; the gate closed past its warning said once per closing; the next due
-    /// set: `now` plus the period while a creation is in flight or a building of the table is
-    /// owed, and the moment of the warning while the gate stays closed. `closed` is the number of
-    /// the closing of the gate (`LoadGate::closings`), `None` when it is open: a gate that opened
-    /// and closed again between two points of service is a new closing.
-    fn end_of_service(
-        &mut self,
-        now: u64,
-        nothing_asked: bool,
-        in_flight: bool,
-        closed: Option<u32>,
-    ) -> ServiceEnd {
-        let mut end = ServiceEnd::default();
-        if self.opening && nothing_asked && !self.busy() && closed.is_none() {
-            self.opening = false;
-            end.loading_done = true;
+    /// The end of a point of service at `now`: the gate closed past its warning said once per
+    /// closing; the next due set at the moment of the warning while the gate stays closed, and
+    /// `shader.prepare.retry_ms` later when a building of the table is owed with none in flight or
+    /// `give_back` (pipelines the layer did not take back), none otherwise (the ends of the
+    /// creations ask the service themselves). `closed` is the number of the closing of the gate
+    /// (`LoadGate::closings`), `None` when it is open: a gate that opened and closed again between
+    /// two points of service is a new closing. How long the gate stayed closed, in milliseconds,
+    /// when it passed `shader.prepare.warn_after_ms` now.
+    fn end_of_service(&mut self, now: u64, closed: Option<u32>, give_back: bool) -> Option<u64> {
+        self.due = None;
+        if give_back || self.table_owed() {
+            self.retry_from(now);
         }
-        let mut due = (in_flight || (self.table_again && self.table.is_none()))
-            .then(|| now.saturating_add(self.period_ns));
         let Some(closing) = closed else {
             self.gate = GateWatch::Open;
-            self.due = due;
-            return end;
+            return None;
         };
         let since = match self.gate {
             GateWatch::Closed {
@@ -511,18 +545,15 @@ impl<T: Copy + PartialEq> Pacing<T> {
             GateWatch::Said { closing: seen } if seen == closing => None,
             _ => Some(now),
         };
-        if let Some(since) = since {
-            let warn_at = since.saturating_add(self.warn_after_ns);
-            if now >= warn_at {
-                self.gate = GateWatch::Said { closing };
-                end.late_ms = Some((now - since) / NS_PER_MS);
-            } else {
-                self.gate = GateWatch::Closed { since, closing };
-                due = Some(due.map_or(warn_at, |due| due.min(warn_at)));
-            }
+        let since = since?;
+        let warn_at = since.saturating_add(self.warn_after_ns);
+        if now >= warn_at {
+            self.gate = GateWatch::Said { closing };
+            return Some((now - since) / NS_PER_MS);
         }
-        self.due = due;
-        end
+        self.gate = GateWatch::Closed { since, closing };
+        self.due_by(warn_at);
+        None
     }
 }
 
@@ -540,6 +571,20 @@ struct Running {
     hashing: Option<Hashing>,
     /// What the events last said.
     said: Said,
+    /// The ends of the creations of the device served, as the layer gives them at each end; made
+    /// again when the device changes.
+    ends: Option<WatchedEnds>,
+    /// The creations that ended since the last point of service: drained in place, its room
+    /// kept.
+    ended: Vec<PipelineId>,
+}
+
+/// The ends of the creations of one device, watched by the point of service of the module.
+struct WatchedEnds {
+    /// The device watched.
+    device: Weak<GpuDevice>,
+    /// Its ends.
+    ends: PipelineEnds,
 }
 
 /// A package read whose parts are hashed apart, each by a work of its own (`HashWork`), before
@@ -627,19 +672,27 @@ impl Running {
         if !self.pacing.table_wanted(changed) {
             return;
         }
-        let (builder, fallback, capture) = state.system.table_builder();
+        let (builder, fallback, capture, build) = state.system.table_builder();
         let work = TableWork {
             builder: Some(builder),
             fallback,
             capture,
             queue: Arc::clone(state.system.unforeseen_queue()),
+            build,
             built: None,
         };
-        let ticket = self
-            .opener
-            .spawn_background(Box::new(work), traits(false))
-            .ok();
-        self.pacing.table_posted(ticket);
+        let posted = self.opener.spawn_background(Box::new(work), traits(false));
+        // Refused because the scheduler stops, or the life of the module ended: never tried again
+        // by a due, the module being stopped next.
+        let stopping = posted.as_ref().is_err_and(|refused| {
+            refused.code == t3dd_tasks::codes::STOPPING
+                || refused.code == t3dd_tasks::codes::OWNER_REVOKED
+        });
+        self.pacing.table_posted(posted.ok(), stopping);
+        if self.pacing.table_owed() {
+            // Refused with no building in flight, whose end would post it again.
+            self.pacing.retry_from(self.clock.now().0);
+        }
     }
 
     /// Posts the next reading asked, if none is in flight: a reading that cannot be posted is a
@@ -844,7 +897,7 @@ impl Running {
     /// per closing (`shader.prepare.done`), and the lookups answered by a fallback or by nothing
     /// since the last saying (`shader.fallback_used`).
     fn say_preparation(&mut self, state: &ShaderState) {
-        let gate = state.system.load_gate();
+        let gate = state.system.gate();
         let progress = gate.progress();
         if progress != self.said.progress {
             self.said.progress = progress;
@@ -884,10 +937,41 @@ impl Running {
             let _ = self.emitters.fallback_used.emit(words);
         }
     }
+
+    /// The creations of `device` that ended since the last point of service, into `self.ended`;
+    /// whether every creation in flight is to be read again: the first watch of a device (its
+    /// creations may have ended before it), or ends lost to a full ring.
+    fn take_ends(&mut self, device: &Arc<GpuDevice>) -> bool {
+        let watched = self
+            .ends
+            .as_ref()
+            .is_some_and(|watched| core::ptr::eq(watched.device.as_ptr(), Arc::as_ptr(device)));
+        let mut reread = false;
+        if !watched {
+            self.ends = Some(WatchedEnds {
+                device: Arc::downgrade(device),
+                ends: device.watch_pipeline_ends_for(self.opener.service_requester()),
+            });
+            reread = true;
+        }
+        if let Some(watched) = &self.ends {
+            reread |= watched.ends.take(&mut self.ended);
+        }
+        reread
+    }
+
+    /// Whether the layer gave pipelines back since the last point of service: what a fallback
+    /// forgotten and held, or a creation that waits for a place, waits for.
+    fn take_given_back(&self) -> bool {
+        self.ends
+            .as_ref()
+            .is_some_and(|watched| watched.ends.take_given_back())
+    }
 }
 
 impl RunningModule for Running {
-    /// The pipelines stay resident (Q-10): the layer destroys none yet, so nothing is given back.
+    /// The pipelines stay resident (Q-10): giving them back under a pressure of the memory would
+    /// create them again after the loading; `shader.trim` gives back those no content asks.
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
 
     fn settings_changed(
@@ -905,6 +989,12 @@ impl RunningModule for Running {
             // The clock of every output is real time until an output off line exists: a policy
             // `wait_offline` is refused and the one before kept, which `shader.status` says.
             let _ = state.system.configure(config, true);
+            let config = state.system.config();
+            state.idle_table = VariantTableBuilder::new().build(
+                config.fallback,
+                config.capture,
+                state.system.unforeseen_queue(),
+            );
             state.ask_service();
         }
     }
@@ -929,6 +1019,11 @@ impl RunningModule for Running {
                     && let Some(table) = built.built
                 {
                     state.table = table;
+                    // Published: the pipelines forgotten before it are named by no table now.
+                    state.system.table_published(built.build);
+                    if state.system.give_back_due() {
+                        state.ask_service();
+                    }
                 }
                 self.build_table(&mut state, false);
             }
@@ -959,7 +1054,8 @@ impl RunningModule for Running {
                 self.post_reading(&mut state);
                 state.ask_service();
             }
-            Ended::Other => {}
+            // A place of the works of the module freed: a building of the table owed is posted.
+            Ended::Other => self.build_table(&mut state, false),
         }
     }
 
@@ -967,12 +1063,12 @@ impl RunningModule for Running {
         let _zone = t3dd_profiling::cpu_zone!("shader.serve");
         let now = self.clock.now().0;
         // One lookup of the device: the module's handle kept for the commands, a strong one here.
-        let weak = t3dd_gpu::module_device(ctx.world);
-        let device = weak.as_ref().and_then(Weak::upgrade);
+        let named = t3dd_gpu::module_devices(ctx.world).next();
+        let device = named.as_ref().and_then(|(_, weak)| weak.upgrade());
         let Ok(mut state) = ctx.world.resource_mut::<ShaderState>() else {
             return;
         };
-        state.device = weak;
+        state.device = named;
         // Drained in place: the list keeps its room for the next unloading.
         for package in state.unloaded.drain(..) {
             let raw = package.raw();
@@ -994,9 +1090,19 @@ impl RunningModule for Running {
         }
         self.post_reading(&mut state);
         let mut changed = false;
+        // A giving back is tried again only for a device served: without one, nothing gives back.
+        let served = device.is_some();
         if let Some(device) = device {
+            // The end of the loading is the layer's (amendment 78 line 3): read, never held apart.
+            state.system.follow_loading(&device);
+            state.system.serve_device(device.id());
+            let reread = self.take_ends(&device);
+            if self.take_given_back() {
+                state.system.note_given_back();
+            }
             let ready_before = state.system.counts().ready;
-            let (served, drained) = state.system.serve(&device);
+            let (served, drained) = state.system.serve(&device, &self.ended, reread);
+            self.ended.clear();
             changed = served;
             let ready = state.system.counts().ready - ready_before;
             if ready > 0 {
@@ -1007,22 +1113,20 @@ impl RunningModule for Running {
             }
         }
         self.build_table(&mut state, changed);
-        let gate = state.system.load_gate();
-        let (waiting, in_flight) = state.system.waiting();
+        let gate = state.system.gate();
+        let (waiting, _) = state.system.waiting();
         let closed = (!gate.is_open()).then(|| gate.closings());
-        let end = self
+        let late = self
             .pacing
-            .end_of_service(now, state.asked.is_empty(), in_flight > 0, closed);
-        if end.loading_done {
-            state.system.mark_loading_done();
-        }
+            .end_of_service(now, closed, served && state.system.give_back_due());
         self.say_preparation(&state);
-        if let Some(late_ms) = end.late_ms {
+        if let Some(late_ms) = late {
+            // Its fourth word names a table of the pipelines of the layer full.
             let _ = self.emitters.late.emit([
                 u64::from(gate.pending()),
                 u64::from(waiting),
                 late_ms,
-                0,
+                u64::from(state.system.awaits_room()),
                 0,
                 0,
             ]);
@@ -1193,6 +1297,8 @@ pub(crate) struct TableWork {
     fallback: UnforeseenFallback,
     capture: bool,
     queue: Arc<UnforeseenQueue>,
+    /// The number of its building (`ShaderSystem::table_builder`), said at its publication.
+    build: u64,
     pub(crate) built: Option<VariantTable>,
 }
 

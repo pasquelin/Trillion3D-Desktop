@@ -224,7 +224,7 @@ fn a_folder_not_listed_is_unreadable() {
     ));
 }
 
-/// The pace of a module of the default settings, its period 10 ms, its warning 10 s.
+/// The pace of a module of the default settings, its warning 10 s.
 fn pacing() -> Pacing<u32> {
     Pacing::new(&ShaderSettings::default())
 }
@@ -232,55 +232,104 @@ fn pacing() -> Pacing<u32> {
 /// Fixed (format): a moment of the clock of the tests, far from its start.
 const NOW: u64 = 7_000_000_000;
 
-/// The due of service is a moment of the clock: now plus the period while a creation is in flight,
-/// none at rest. Fault seen failing: a constant due, 10 ms after the start of the clock, always
-/// past, which served the module at every image.
+/// The due of service is a moment of the clock, set only to say a gate closed too long: never a
+/// period, a creation in flight or not (its end asks the service itself, `gpu.md` amendment 78
+/// line 1). Fault seen failing: a due at every point of service while a creation runs, which
+/// polled the creations.
 #[test]
 fn the_due_follows_the_clock() {
     let mut pacing = pacing();
-    let _ = pacing.end_of_service(NOW, true, true, None);
-    assert_eq!(pacing.due, Some(NOW + 10 * NS_PER_MS));
-    let _ = pacing.end_of_service(NOW, true, false, None);
+    let _ = pacing.end_of_service(NOW, None, false);
+    assert_eq!(pacing.due, None);
+    let _ = pacing.end_of_service(NOW, Some(1), false);
+    assert_eq!(
+        pacing.due,
+        Some(NOW + u64::from(ShaderSettings::default().prepare.warn_after_ms) * NS_PER_MS)
+    );
+    let _ = pacing.end_of_service(NOW, None, false);
     assert_eq!(pacing.due, None);
 }
 
-/// The loading ends without any package asked, once the gate is open; with a reading in flight or
-/// a package asked, not before. Fault seen failing: no `shader.package.dir`, no end of the
-/// loading ever, and the policy `never` creating during the game.
-#[test]
-fn the_loading_ends_without_a_package() {
-    let mut pacing = pacing();
-    assert!(!pacing.end_of_service(NOW, false, false, None).loading_done);
-    pacing.reading = Some(1);
-    assert!(!pacing.end_of_service(NOW, true, false, None).loading_done);
-    let _ = pacing.ended(1, true);
-    assert!(
-        !pacing
-            .end_of_service(NOW, true, false, Some(1))
-            .loading_done
-    );
-    assert!(pacing.end_of_service(NOW, true, false, None).loading_done);
-    assert!(!pacing.end_of_service(NOW, true, false, None).loading_done);
+/// `shader.prepare.retry_ms` after `now`, for the settings of the tests.
+fn retry_at(now: u64) -> u64 {
+    now + u64::from(ShaderSettings::default().prepare.retry_ms) * NS_PER_MS
 }
 
 /// A building of the table that could not be posted, or that was lost, is owed and posted again:
-/// the module wants a point of service for it. Fault seen failing: the change taken at the failed
-/// post and never built.
+/// with no building in flight whose end would post it, the module wants a point of service
+/// `shader.prepare.retry_ms` later, and none once it is posted. Fault seen failing: a building
+/// refused by the scheduler (`task.job_table_full`) with no work of the module in flight, never
+/// built again.
 #[test]
 fn a_lost_table_is_built_again() {
     let mut pacing = pacing();
     assert!(pacing.table_wanted(true));
-    pacing.table_posted(None);
-    let _ = pacing.end_of_service(NOW, true, false, None);
-    assert_eq!(pacing.due, Some(NOW + 10 * NS_PER_MS));
+    pacing.table_posted(None, false);
+    let _ = pacing.end_of_service(NOW, None, false);
+    assert_eq!(pacing.due, Some(retry_at(NOW)));
     assert!(pacing.table_wanted(false));
-    pacing.table_posted(Some(4));
+    pacing.table_posted(Some(4), false);
     assert!(!pacing.table_wanted(true));
     assert_eq!(pacing.ended(4, false), Ended::Table);
     assert!(pacing.table_wanted(false));
-    pacing.table_posted(Some(5));
+    pacing.table_posted(Some(5), false);
     assert_eq!(pacing.ended(5, true), Ended::Table);
     assert!(!pacing.table_wanted(false));
+    let _ = pacing.end_of_service(NOW, None, false);
+    assert_eq!(pacing.due, None);
+}
+
+/// A building refused because the scheduler stops is owed, never tried again by a due: the module
+/// is stopped next. Fault seen failing: a wake every `shader.prepare.retry_ms` while the scheduler
+/// stops.
+#[test]
+fn a_table_refused_by_a_stop_wants_no_due() {
+    let mut pacing = pacing();
+    assert!(pacing.table_wanted(true));
+    pacing.table_posted(None, true);
+    let _ = pacing.end_of_service(NOW, None, false);
+    assert_eq!(pacing.due, None);
+    assert!(pacing.table_wanted(false));
+    pacing.table_posted(None, false);
+    let _ = pacing.end_of_service(NOW, None, false);
+    assert_eq!(pacing.due, Some(retry_at(NOW)));
+}
+
+/// Pipelines the layer had no place to take back (its queue of retirements full) make the module
+/// want a point of service `shader.prepare.retry_ms` later, before the warning of a gate closed
+/// when it comes sooner; none once they are taken back.
+/// Fault seen failing: a pipeline forgotten and never given back once the game is loaded, its
+/// native object and its bytes kept.
+#[test]
+fn a_giving_back_owed_is_tried_again() {
+    let mut pacing = pacing();
+    let _ = pacing.end_of_service(NOW, None, true);
+    assert_eq!(pacing.due, Some(retry_at(NOW)));
+    let _ = pacing.end_of_service(NOW, Some(1), true);
+    assert_eq!(pacing.due, Some(retry_at(NOW)));
+    let _ = pacing.end_of_service(NOW, None, false);
+    assert_eq!(pacing.due, None);
+}
+
+/// `the_loading_ends_without_a_package`, by the layer (`gpu.md` amendment 78 line 3): with no
+/// package, the module stays in its loading until the host says the loading done on the device
+/// (`mark_loading_done`), and follows it at its next point of service, once. Fault seen failing:
+/// a module that holds a loading of its own, or never ends it.
+#[test]
+fn the_loading_ends_without_a_package() {
+    let Ok(device) = open_reference() else {
+        panic!("the reference device");
+    };
+    let mut system = system();
+    system.follow_loading(&device);
+    assert!(!system.loading_done());
+    let _ = system.serve(&device, &[], false);
+    assert!(!system.loading_done());
+    device.mark_loading_done();
+    system.follow_loading(&device);
+    assert!(system.loading_done());
+    system.follow_loading(&device);
+    assert!(system.loading_done());
 }
 
 /// A reading cancelled or interrupted is said lost, for the module to count it refused and say
@@ -300,29 +349,17 @@ fn a_lost_reading_is_said() {
 fn a_gate_closed_too_long_is_said() {
     let mut pacing = pacing();
     let warn = 10_000 * NS_PER_MS;
-    assert_eq!(
-        pacing.end_of_service(NOW, true, false, Some(1)).late_ms,
-        None
-    );
+    assert_eq!(pacing.end_of_service(NOW, Some(1), false), None);
     assert_eq!(pacing.due, Some(NOW + warn));
     assert_eq!(
-        pacing
-            .end_of_service(NOW + warn, true, false, Some(1))
-            .late_ms,
+        pacing.end_of_service(NOW + warn, Some(1), false),
         Some(10_000)
     );
+    assert_eq!(pacing.end_of_service(NOW + 2 * warn, Some(1), false), None);
+    let _ = pacing.end_of_service(NOW + 2 * warn, None, false);
+    let _ = pacing.end_of_service(NOW + 3 * warn, Some(2), false);
     assert_eq!(
-        pacing
-            .end_of_service(NOW + 2 * warn, true, false, Some(1))
-            .late_ms,
-        None
-    );
-    let _ = pacing.end_of_service(NOW + 2 * warn, true, false, None);
-    let _ = pacing.end_of_service(NOW + 3 * warn, true, false, Some(2));
-    assert_eq!(
-        pacing
-            .end_of_service(NOW + 4 * warn, true, false, Some(2))
-            .late_ms,
+        pacing.end_of_service(NOW + 4 * warn, Some(2), false),
         Some(10_000)
     );
 }
@@ -334,24 +371,15 @@ fn a_gate_closed_too_long_is_said() {
 fn a_gate_closed_again_unseen_is_said_again() {
     let mut pacing = pacing();
     let warn = 10_000 * NS_PER_MS;
-    let _ = pacing.end_of_service(NOW, true, false, Some(1));
+    let _ = pacing.end_of_service(NOW, Some(1), false);
     assert_eq!(
-        pacing
-            .end_of_service(NOW + warn, true, false, Some(1))
-            .late_ms,
+        pacing.end_of_service(NOW + warn, Some(1), false),
         Some(10_000)
     );
-    assert_eq!(
-        pacing
-            .end_of_service(NOW + 2 * warn, true, false, Some(2))
-            .late_ms,
-        None
-    );
+    assert_eq!(pacing.end_of_service(NOW + 2 * warn, Some(2), false), None);
     assert_eq!(pacing.due, Some(NOW + 3 * warn));
     assert_eq!(
-        pacing
-            .end_of_service(NOW + 3 * warn, true, false, Some(2))
-            .late_ms,
+        pacing.end_of_service(NOW + 3 * warn, Some(2), false),
         Some(10_000)
     );
 }
@@ -395,6 +423,7 @@ fn variant_table_rebuilt_off_the_service_point() {
         fallback: UnforeseenFallback::Branching,
         capture: true,
         queue: Arc::clone(&queue),
+        build: 1,
         built: None,
     };
     work.run();
@@ -420,13 +449,91 @@ fn idle_shader_module_does_nothing_per_image() {
         panic!("the reference device");
     };
     let mut system = system();
-    let _ = system.serve(&device);
+    let _ = system.serve(&device, &[], false);
     let mut served = (true, crate::known::Drained::default());
     let counted = allocations_of!(|| {
-        served = system.serve(&device);
+        served = system.serve(&device, &[], false);
     });
     assert_eq!(counted, 0);
     assert!(!served.0);
     assert_eq!(served.1, crate::known::Drained::default());
     assert_eq!(system.waiting(), (0, 0));
+}
+
+/// The module `shader` the test hosts beside `gpu`, which it requires.
+static SHADER: t3dd_module::PresentModule = t3dd_module::PresentModule::new(
+    MODULE_NAME,
+    &["gpu"],
+    t3dd_base::HostSet::of(&[t3dd_base::HostKind::Game]),
+    &MODULE,
+);
+
+/// A command names the device of the module `gpu` once `shader` is installed, its state set by the
+/// installation itself, nothing posed by hand: `{"device":0}` is taken whenever `{}` is, another
+/// number refused. (The host serves the module in the lot of its installation, so the state is
+/// read after that lot.) Fault seen failing: the device of the state never set by the module.
+#[test]
+fn a_command_names_the_device_of_a_module_just_installed() {
+    let Ok(topology) =
+        t3dd_topology::CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)
+    else {
+        panic!("the machine of the test");
+    };
+    let Ok(scheduler) = t3dd_tasks::test_support::test_scheduler(&topology) else {
+        panic!("the scheduler of the test");
+    };
+    let mut host = crate::sealed_tests::load::host_of_modules(
+        &scheduler,
+        &[&crate::sealed_tests::load::GPU, &SHADER],
+        Vec::new(),
+    );
+    let Ok(mut world) =
+        t3dd_ecs::test_support::test_world(t3dd_module::test_support::types_of(&host))
+    else {
+        panic!("the world of the test");
+    };
+    let mut ctx = t3dd_module::ServiceContext::main(&mut world);
+    // The installations: `gpu`, then `shader`, whose first point of service is only asked.
+    crate::sealed_tests::load::serve(&mut host, &mut ctx);
+    {
+        let Ok(state) = ctx.world.resource::<ShaderState>() else {
+            panic!("the module shader is installed");
+        };
+        let Some(device) = state.device() else {
+            panic!("the state knows the device of the module gpu from its installation");
+        };
+        let number = device.id().0;
+        drop(device);
+        assert!(crate::commands::on_device(&state, None).is_ok());
+        assert!(crate::commands::on_device(&state, Some(number)).is_ok());
+        assert!(crate::commands::on_device(&state, Some(number + 1)).is_err());
+    }
+    // The table of a device the module does not serve holds nothing; the one served is the table
+    // published (amendment 4 line 2).
+    {
+        let Ok(mut state) = ctx.world.resource_mut::<ShaderState>() else {
+            panic!("the module shader is installed");
+        };
+        let Some(served) = state.device_id() else {
+            panic!("the device of the module gpu");
+        };
+        let recipe = RecipeId::from_raw(handle_at(0));
+        let mut builder = VariantTableBuilder::new();
+        builder.recipe(recipe, None, None);
+        builder.variant(
+            recipe,
+            AxisValues(1),
+            Candidate {
+                pipeline: PipelineId::from_raw(handle_at(1)),
+                ready: true,
+            },
+        );
+        let queue = Arc::clone(state.system.unforeseen_queue());
+        state.table = builder.build(UnforeseenFallback::Branching, false, &queue);
+        assert_eq!(state.variant_table(served).variants(), 1);
+        assert_eq!(state.variant_table(DeviceId(served.0 + 1)).variants(), 0);
+    }
+    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    drop(host);
+    scheduler.stop();
 }

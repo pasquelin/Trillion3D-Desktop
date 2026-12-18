@@ -1,7 +1,8 @@
 //! The pipelines of the reference backend (`docs/design/gpu.md` amendment 67 line 9): made by the
 //! same road as on a card (a work of the background of the module, one indivisible step each),
 //! their artifacts compared with their sealed table first. The reference runs no shader: its
-//! native object of a pipeline is a slot that keeps the key of its description.
+//! native object of a pipeline is a slot of its table of native objects that keeps the bytes of
+//! its artifacts, retired and released after the counters as every other object.
 //!
 //! **Its cache** is the one a driver would produce: the keys of the pipelines it made, which its
 //! "API" gives as the bytes of its cache, written and read back by the form of `pipeline::cache`,
@@ -25,19 +26,13 @@ use crate::pipeline::cache::file::{
 use crate::pipeline::cache::{CacheLoad, CacheRefusal};
 use crate::pipeline::desc::{PipelineDesc, SealedArtifact};
 use crate::pipeline::key::key_of;
+use crate::reference::retire::ReferenceObjects;
 use crate::reference::seal::check_artifact;
 use crate::settings::pipeline::GpuPipelineCacheSettings;
-
-/// Fixed (structure): the generation of every native slot of a pipeline of the reference: a slot
-/// is never given back.
-const GENERATION: u32 = 1;
 
 /// What the pipelines of a device of the reference keep, under one lock.
 #[derive(Debug, Default)]
 struct Kept {
-    /// The bytes of each pipeline made, by the rank of its native slot: the bytes of its
-    /// artifacts, what the reference holds in place of a binary of the driver.
-    made: Vec<u64>,
     /// The keys its cache holds, each once, in order: read at the opening, from archives, and
     /// made since.
     keys: BTreeSet<ContentHash>,
@@ -57,19 +52,16 @@ impl Kept {
 /// The pipelines of a device of the reference.
 #[derive(Debug)]
 pub(crate) struct ReferencePipelines {
-    /// The number of its device, which its native slots carry.
-    device: u32,
-    /// The pipelines made and the keys its cache holds.
+    /// The keys its cache holds.
     kept: Mutex<Kept>,
     /// The folder of its cache, received at the opening; none: no cache.
     folder: Option<PathBuf>,
 }
 
 impl ReferencePipelines {
-    /// The pipelines of the device `device`, its cache under `folder`.
-    pub(super) fn new(device: u32, folder: Option<PathBuf>) -> Self {
+    /// The pipelines of a device, its cache under `folder`.
+    pub(super) fn new(folder: Option<PathBuf>) -> Self {
         Self {
-            device,
             kept: Mutex::new(Kept::default()),
             folder,
         }
@@ -79,11 +71,13 @@ impl ReferencePipelines {
         self.kept.locked()
     }
 
-    /// Makes the pipeline `desc` describes: each artifact compared with its table first.
+    /// Makes the pipeline `desc` describes, a slot of `objects`: each artifact compared with its
+    /// table first.
     pub(super) fn create(
         &self,
         desc: &PipelineDesc<'_>,
         capabilities: &GpuCapabilities,
+        objects: &ReferenceObjects,
     ) -> Result<NativeSlot, GpuError> {
         for stage in desc.kind.stages() {
             check_artifact(&stage.artifact, capabilities)?;
@@ -95,22 +89,9 @@ impl ReferencePipelines {
             .stages()
             .map(|stage| u64::try_from(stage.artifact.bytes.len()).unwrap_or(u64::MAX))
             .fold(0, u64::saturating_add);
-        let mut kept = self.kept();
-        let rank = u32::try_from(kept.made.len()).map_err(|_| GpuError::NativeRefused {
-            object: "a pipeline past the ranks of the reference",
-        })?;
-        kept.made.push(bytes);
-        kept.keys.insert(key.0);
-        Ok(NativeSlot::new(rank, GENERATION, self.device))
-    }
-
-    /// The bytes the pipeline of `native` holds, when it is one of this device.
-    pub(super) fn bytes_of(&self, native: NativeSlot) -> Option<u64> {
-        if native.device() != self.device || native.generation() != GENERATION {
-            return None;
-        }
-        let rank = usize::try_from(native.rank()).ok()?;
-        self.kept().made.get(rank).copied()
+        let made = objects.create_pipeline(bytes)?;
+        self.kept().keys.insert(key.0);
+        Ok(made)
     }
 
     /// Takes the keys an archive sealed as an artifact holds: compared with its table first.

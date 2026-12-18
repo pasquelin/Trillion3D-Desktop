@@ -24,7 +24,9 @@
 //! it leaves at most two service points after its epoch closes. A resource or a heap still
 //! named by a live view or a placed resource waits on its dependants in no queue at all, so
 //! that it costs nothing per service point however long it is kept: the release of its last
-//! dependant puts it back aside, one push.
+//! dependant puts it back aside, one push. A pipeline given back (`release_pipeline`) takes the
+//! same road as a buffer: its native object retired at once, released at the head of the queue
+//! once the card passed every submission that may have bound it, never in an image.
 //!
 //! **Who asks the service point.** On the device of a module, a destruction accepted asks the
 //! service of the module, and so does a service point that moved a request forward (an object
@@ -66,8 +68,9 @@ use crate::memory::suballoc::Range;
 use crate::memory::upload_ring::UploadRing;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
-use crate::model::handles::HeapId;
+use crate::model::handles::{HeapId, PipelineId};
 use crate::module::GPU_CHANNEL;
+use crate::pipeline::state::ReleaseStep;
 use crate::queue::QueueMap;
 use crate::settings::memory::{
     GpuTableSettings, OBJECTS_HIGHEST, ObjectSizes, RESOURCE_SLOTS_HIGHEST, dedicated_min_rule,
@@ -784,6 +787,8 @@ pub(crate) enum RetiredKind {
     Heap,
     View,
     Sampler,
+    /// A pipeline given back: its handle is that of its slot as it reads "released".
+    Pipeline,
 }
 
 /// A request of retirement: the kind of the object and its handle.
@@ -960,6 +965,29 @@ impl DeviceObjects {
         })
     }
 
+    /// Takes a place of `gpu.retire.capacity` for a request, before anything is marked: given
+    /// back once the request left its queue, or at once when it is refused. Acquire and release
+    /// order the steps of the queue between the two threads.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.retire_full` when every place is held.
+    fn take_place(&self) -> Result<(), GpuError> {
+        let capacity = self.sizes.retire_capacity;
+        self.places
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                (held < capacity).then_some(held + 1)
+            })
+            .map(drop)
+            .map_err(|_| GpuError::RetireFull { capacity })
+    }
+
+    /// Gives back the place of a request refused, as its take: acquire and release order the
+    /// place between the threads.
+    fn give_place_back(&self) {
+        self.places.fetch_sub(1, Ordering::AcqRel);
+    }
+
     /// Puts `request` aside, into the place it kept: the queue holds every place, it never
     /// refuses.
     fn put_aside(&self, request: Retired) {
@@ -1000,7 +1028,7 @@ impl DeviceObjects {
             RetiredKind::Buffer => self.buffers.drop_dependant(handle),
             RetiredKind::Texture => self.textures.drop_dependant(handle),
             RetiredKind::Heap => self.heaps.drop_dependant(handle),
-            RetiredKind::View | RetiredKind::Sampler => false,
+            RetiredKind::View | RetiredKind::Sampler | RetiredKind::Pipeline => false,
         };
         if returned {
             if kind != RetiredKind::Heap {
@@ -1235,28 +1263,33 @@ impl GpuDevice {
     /// the device calls itself when it gives a block back.
     pub(crate) fn retire_object(&self, object: DeviceObject) -> Result<(), GpuError> {
         let objects = &self.objects;
-        let (kind, handle) = match object {
-            DeviceObject::Buffer(id) => (RetiredKind::Buffer, id.raw()),
-            DeviceObject::Texture(id) => (RetiredKind::Texture, id.raw()),
-            DeviceObject::Heap(id) => (RetiredKind::Heap, id.raw()),
-            DeviceObject::View(id) => (RetiredKind::View, id.raw()),
-            DeviceObject::Sampler(id) => (RetiredKind::Sampler, id.raw()),
-        };
-        let capacity = objects.sizes.retire_capacity;
-        // The place is taken before anything is marked, and given back once the request left
-        // its queue: acquire and release order the steps of the queue between the two threads.
-        objects
-            .places
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
-                (held < capacity).then_some(held + 1)
-            })
-            .map_err(|_| GpuError::RetireFull { capacity })?;
-        let marked = match kind {
-            RetiredKind::Buffer => objects.buffers.mark(handle, "buffer"),
-            RetiredKind::Texture => objects.textures.mark(handle, "texture"),
-            RetiredKind::Heap => objects.heaps.mark(handle, "heap"),
-            RetiredKind::View => objects.views.mark(handle, "view"),
-            RetiredKind::Sampler => objects.samplers.mark(handle, "sampler"),
+        objects.take_place()?;
+        let (kind, handle, marked) = match object {
+            DeviceObject::Buffer(id) => (
+                RetiredKind::Buffer,
+                id.raw(),
+                objects.buffers.mark(id.raw(), "buffer"),
+            ),
+            DeviceObject::Texture(id) => (
+                RetiredKind::Texture,
+                id.raw(),
+                objects.textures.mark(id.raw(), "texture"),
+            ),
+            DeviceObject::Heap(id) => (
+                RetiredKind::Heap,
+                id.raw(),
+                objects.heaps.mark(id.raw(), "heap"),
+            ),
+            DeviceObject::View(id) => (
+                RetiredKind::View,
+                id.raw(),
+                objects.views.mark(id.raw(), "view"),
+            ),
+            DeviceObject::Sampler(id) => (
+                RetiredKind::Sampler,
+                id.raw(),
+                objects.samplers.mark(id.raw(), "sampler"),
+            ),
         };
         let refused = match marked {
             Ok(native) => match self.backend_ref().retire(native) {
@@ -1266,21 +1299,80 @@ impl GpuDevice {
                     return Ok(());
                 }
                 Err(error) => {
-                    match kind {
-                        RetiredKind::Buffer => objects.buffers.unmark(handle),
-                        RetiredKind::Texture => objects.textures.unmark(handle),
-                        RetiredKind::Heap => objects.heaps.unmark(handle),
-                        RetiredKind::View => objects.views.unmark(handle),
-                        RetiredKind::Sampler => objects.samplers.unmark(handle),
+                    match object {
+                        DeviceObject::Buffer(_) => objects.buffers.unmark(handle),
+                        DeviceObject::Texture(_) => objects.textures.unmark(handle),
+                        DeviceObject::Heap(_) => objects.heaps.unmark(handle),
+                        DeviceObject::View(_) => objects.views.unmark(handle),
+                        DeviceObject::Sampler(_) => objects.samplers.unmark(handle),
                     }
                     error
                 }
             },
             Err(error) => error,
         };
-        // As its take: acquire and release order the place between the threads.
-        objects.places.fetch_sub(1, Ordering::AcqRel);
+        objects.give_place_back();
         Err(refused)
+    }
+
+    /// Gives the pipeline `id` back (`docs/design/gpu.md` §3.14, amendment 78 line 2): its slot
+    /// reads "released" at once, its generation advanced, so that every handle of before is
+    /// `gpu.stale_handle`; its native object is given back by the queue of the retirements, after
+    /// the last submission that may bind it, as a buffer is, never in the middle of an image, and
+    /// its memory leaves its account then. The order is that of `destroy`: a place of
+    /// `gpu.retire.capacity` taken first, then the mark and the retirement by the realization,
+    /// then the request queued. A pipeline whose creation failed holds no native object: freed at
+    /// once. Off the image.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.pipeline_in_use` while its creation runs or while a pipeline held names it as a
+    /// fallback; `gpu.stale_handle` for a handle no slot holds; `gpu.retire_full` when the queue
+    /// of the retirements is full; what the realization refused. Nothing changed then.
+    pub fn release_pipeline(&self, id: PipelineId) -> Result<(), GpuError> {
+        let objects = &self.objects;
+        objects.take_place()?;
+        let released = self
+            .pipelines
+            .shared
+            .table
+            .release(id, |native| self.backend_ref().retire(native));
+        match released {
+            Ok(ReleaseStep::Retiring(handle)) => {
+                // It holds a place: the queue holds every place, it never refuses.
+                let _ = objects.retiring.push(Retired {
+                    kind: RetiredKind::Pipeline,
+                    handle,
+                });
+                // Queued first, then said and the service asked, so that the service point it
+                // runs sees the request.
+                self.say_given_back();
+                Ok(())
+            }
+            Ok(ReleaseStep::Freed) => {
+                // No native object: the place is not used, the slot free already.
+                objects.give_place_back();
+                self.say_given_back();
+                Ok(())
+            }
+            // Refused: the place is not used.
+            Err(refused) => {
+                objects.give_place_back();
+                Err(refused)
+            }
+        }
+    }
+
+    /// A pipeline was given back: its fallbacks lost a user, or its slot is free. The watchers of
+    /// the ends are woken once, at the next service point of the objects, for every pipeline given
+    /// back until then, so that a module retries what waited for that (a fallback to give back, a
+    /// creation refused by a full table), never by a period.
+    fn say_given_back(&self) {
+        self.pipelines
+            .shared
+            .given_back
+            .store(true, Ordering::Release);
+        self.objects.ask_service();
     }
 
     /// The work of the service point on the objects: the proof moved forward, the budget read
@@ -1361,6 +1453,11 @@ impl GpuDevice {
         if report.released.saturating_add(report.nulled) != 0 && report.waiting != 0 {
             objects.ask_service();
         }
+        // Pipelines given back since the last service point: the watchers of the ends woken once.
+        let shared = &self.pipelines.shared;
+        if shared.given_back.swap(false, Ordering::AcqRel) {
+            shared.ends.wake_all(true);
+        }
         report
     }
 
@@ -1375,6 +1472,13 @@ impl GpuDevice {
             RetiredKind::Heap => objects.heaps.retiring(handle),
             RetiredKind::View => objects.views.retiring(handle),
             RetiredKind::Sampler => objects.samplers.retiring(handle),
+            // A pipeline names nothing and nothing names it: no dependant.
+            RetiredKind::Pipeline => self
+                .pipelines
+                .shared
+                .table
+                .releasing(handle)
+                .map(|native| (native, 0)),
         };
         let Some((native, dependants)) = found else {
             return Attempt::Released;
@@ -1391,7 +1495,7 @@ impl GpuDevice {
                 RetiredKind::Buffer => objects.buffers.park(handle),
                 RetiredKind::Texture => objects.textures.park(handle),
                 RetiredKind::Heap => objects.heaps.park(handle),
-                RetiredKind::View | RetiredKind::Sampler => false,
+                RetiredKind::View | RetiredKind::Sampler | RetiredKind::Pipeline => false,
             };
             if parked {
                 return Attempt::Parked;
@@ -1433,6 +1537,15 @@ impl GpuDevice {
             }
             RetiredKind::Sampler => {
                 objects.samplers.release(handle);
+            }
+            RetiredKind::Pipeline => {
+                self.pipelines.shared.table.released(handle);
+                // Its slot free: a creation refused by a full table may be asked again, said once
+                // at the end of this service point.
+                self.pipelines
+                    .shared
+                    .given_back
+                    .store(true, Ordering::Release);
             }
         }
         Attempt::Released

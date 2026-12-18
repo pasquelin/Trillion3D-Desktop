@@ -36,7 +36,7 @@ use crate::commands::status::{GpuState, module_device};
 use crate::encode::tests::{blocks_of, buffer, fill_word, kept_copy_word, words};
 use crate::encode::{ImageTape, NativeEncodeTask};
 use crate::image_gate::{
-    ImageAccess, ImageTapesOutcome, ImageTapesSlot, LendTapesTask, TakeBackTapesTask,
+    DeviceId, ImageAccess, ImageTapesOutcome, ImageTapesSlot, LendTapesTask, TakeBackTapesTask,
 };
 use crate::queue::QueueRole;
 use crate::retire::tests::{DEVICE_ENDED, EndLog, SYSTEM_ENDED, device, ends_noted_in};
@@ -1175,6 +1175,47 @@ fn a_device_opened_outside_the_module_takes_a_group_of_its_own() -> Outcome {
     assert_ne!(first.group(), second.group());
     // The first device of a module is the group 0.
     assert!(first.group() != 0 && second.group() != 0);
+    images.scheduler.stop();
+    Ok(())
+}
+
+/// `device_id_names_the_group_of_its_images` (amendment 78 line 4): the number of a device is the
+/// group of its images, and `module_devices` gives the device of the module under it, the same
+/// device `module_device` gives first. Fault seen failing: the number of the device read before
+/// its watcher started (always 0), or `module_devices` empty.
+#[test]
+fn device_id_names_the_group_of_its_images() -> Outcome {
+    let _one = ends_alone();
+    let mut hosted = Hosted::start(vec![Box::new(held_closing())])?;
+    let images = Images::new(1)?;
+    let access = hosted.access()?;
+    let device = hosted.device()?;
+    let open = device.upgrade().ok_or("the device is open")?;
+    assert_eq!(open.id(), DeviceId(access.group()));
+    drop(open);
+    let mut devices = crate::module_devices(&hosted.world);
+    let (id, first) = devices.next().ok_or("the module has a device")?;
+    assert_eq!(id, DeviceId(access.group()));
+    assert!(Weak::ptr_eq(&first, &device));
+    assert!(devices.next().is_none(), "one device per module today");
+    drop(devices);
+    // A device opened outside a module has its own number, the group of its own images.
+    let (other, other_access) = watched_device(&images)?;
+    assert_eq!(other.id(), DeviceId(other_access.group()));
+    assert_ne!(other.id(), id);
+    // From its opening, before any watcher: its own number, never a number of a module, never
+    // another's (fault seen failing: every device opened outside a module read 0 until watched).
+    let unwatched = crate::retire::tests::device(&DeviceOptions::default());
+    let again = crate::retire::tests::device(&DeviceOptions::default());
+    assert_ne!(unwatched.id(), DeviceId(0));
+    assert_ne!(unwatched.id(), again.id());
+    assert_ne!(unwatched.id(), other.id());
+    drop((unwatched, again));
+    drop((other, other_access));
+    drop((first, device));
+    hosted.stop();
+    assert_eq!(ends_noted_now(2).len(), 2);
+    hosted.scheduler.stop();
     images.scheduler.stop();
     Ok(())
 }

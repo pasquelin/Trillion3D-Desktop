@@ -235,6 +235,10 @@ t3dd_base::error_codes! {
     /// said by the strict verifier, never refused (its content is undefined, not an invalid call).
     /// What to do: declare the cut `Handoff` from the queue it leaves to the one it goes to.
     pub HANDOFF_MISSING = "gpu.handoff_missing";
+    /// A pipeline given back while it is still needed: its creation runs, or a live pipeline
+    /// names it as its fallback. Nothing was given back. What to do: give it back once its
+    /// creation ended (`gpu.pipeline.list`), after the pipelines that fall back on it.
+    pub PIPELINE_IN_USE = "gpu.pipeline_in_use";
 }
 
 // The codes a boundary gives that the layer does not declare (yet): each written once, here, in
@@ -364,6 +368,7 @@ mod tests {
             "gpu.read_before_written",
             "gpu.retired_still_declared",
             "gpu.handoff_missing",
+            "gpu.pipeline_in_use",
         ];
         assert_eq!(texts(ALL), layer);
         let bridge = [

@@ -312,11 +312,12 @@ impl DeviceBackend for ReferenceDevice {
     }
 
     fn create_pipeline(&self, desc: &PipelineDesc<'_>) -> Result<NativeSlot, GpuError> {
-        self.pipelines.create(desc, &self.capabilities)
+        self.pipelines
+            .create(desc, &self.capabilities, &self.objects)
     }
 
     fn pipeline_bytes(&self, native: NativeSlot) -> Option<u64> {
-        self.pipelines.bytes_of(native)
+        self.objects.pipeline_bytes(native)
     }
 
     fn load_sealed_archive(&self, archive: &SealedArtifact<'_>) -> Result<(), GpuError> {
@@ -393,10 +394,7 @@ pub(super) fn open(
     )?
     .checking_declared(options.validate.declared_accesses);
     Ok(Box::new(ReferenceDevice {
-        pipelines: ReferencePipelines::new(
-            objects.device(),
-            options.pipelines.cache_folder.clone(),
-        ),
+        pipelines: ReferencePipelines::new(options.pipelines.cache_folder.clone()),
         objects,
         ring,
         execution,

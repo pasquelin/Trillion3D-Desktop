@@ -380,6 +380,12 @@ pub enum GpuError {
         /// The queue of the pass.
         to: QueueRole,
     },
+    /// `gpu.pipeline_in_use`: a pipeline given back while its creation runs, or while a live
+    /// pipeline names it as its fallback.
+    PipelineInUse {
+        /// Whether its creation still runs; false when a live pipeline falls back on it.
+        pending: bool,
+    },
 }
 
 impl HasErrorCode for GpuError {
@@ -449,6 +455,7 @@ impl HasErrorCode for GpuError {
             Self::ReadBeforeWritten { .. } => codes::READ_BEFORE_WRITTEN,
             Self::RetiredStillDeclared { .. } => codes::RETIRED_STILL_DECLARED,
             Self::HandoffMissing { .. } => codes::HANDOFF_MISSING,
+            Self::PipelineInUse { .. } => codes::PIPELINE_IN_USE,
         }
     }
 }
@@ -815,6 +822,14 @@ impl GpuError {
                 from = from.as_str(),
                 to = to.as_str(),
             ),
+            Self::PipelineInUse { pending: true } => write!(
+                f,
+                "the pipeline is still being made, nothing given back; give it back once its creation ended"
+            ),
+            Self::PipelineInUse { pending: false } => write!(
+                f,
+                "a live pipeline falls back on this one, nothing given back; give that pipeline back first"
+            ),
         }
     }
 }
@@ -1007,6 +1022,7 @@ mod tests {
                 from: crate::QueueRole::Main,
                 to: crate::QueueRole::Copy,
             },
+            GpuError::PipelineInUse { pending: false },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());
         for (refusal, code) in refusals.iter().zip(codes::ALL) {
