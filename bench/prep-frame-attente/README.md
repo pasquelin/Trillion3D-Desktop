@@ -1,7 +1,7 @@
 # Banc — prep-frame-attente
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), demandé par l'architecte de `docs/design/frame.md` le 2026-11-17
+porte »), demandé par l'architecte de `docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md` le 2026-11-17
 (`docs/plan/P1-bancs-preparatoires/frame.md` : la demande fait foi). Il ne mesure que des
 appels de la bibliothèque standard et de deux bibliothèques tierces ; il ne contient aucune
 logique du moteur et n'entre dans aucune crate. Aucun design de P1 n'étant validé, les formes

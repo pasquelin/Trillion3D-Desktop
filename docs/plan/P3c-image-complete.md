@@ -81,7 +81,7 @@ réalisme égal, face à Unreal et au moteur web.
 
 ## La spec à écrire
 
-Première étape du chantier, par un agent lecteur-spec : `docs/specs/P3c/024-ombres-ciel-et-image/etude-unreal.md`,
+Première étape du chantier, par un agent lecteur-spec : `docs/specs/P3c/024-ombres-ciel-et-image/etude-reference.md`,
 selon le gabarit. Elle peut être scindée si le périmètre est trop large pour une lecture.
 Modules à lire : voir `docs/plan/carte-lecture-ue.md`. Lancer Unreal est permis pour
 observer un comportement visible (DEC-068).

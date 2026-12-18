@@ -145,7 +145,7 @@ Un rayon avance dans une grille de distances (par objet, puis une grille globale
 emboîtées autour de la caméra, de plus en plus grossières) ; au point touché, on lit la
 lumière d'un cache de surfaces éclairées.
 
-- Unreal : décrit par `docs/specs/P10/022-illumination-globale/etude-unreal.md`. **source** (fichier). Epic dit
+- Unreal : décrit par `docs/specs/P10/022-illumination-globale/etude-reference.md`. **source** (fichier). Epic dit
   s'être donné 4 ms pour GI et reflets ensemble sur console à 60 images par seconde et avoir
   choisi le lancer logiciel pour ce budget. **source** (blog technique Fortnite, Epic)
 - Godot : SDFGI, GI par SDF en cascades, présentée comme indépendante de la taille du monde ;

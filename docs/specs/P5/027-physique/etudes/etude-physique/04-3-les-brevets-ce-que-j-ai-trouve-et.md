@@ -56,7 +56,7 @@ suit ne suppose un trait de la machine.
 
 **Contre Unreal.** La spec décrit un moteur physique à deux copies avec paquets datés, une
 interpolation avec lissage d'erreur, un filtrage riche, un historique borné par la latence, des
-requêtes en trois contextes **[source : `docs/specs/P5/027-physique/etude-unreal.md`, section 13]**. Ce sont les
+requêtes en trois contextes **[source : `docs/specs/P5/027-physique/etude-reference.md`, section 13]**. Ce sont les
 points à égaler. Les défauts connus de la spec (section 11) sont ce qu'il faut dépasser. Ce que
 j'ajoute ici, et qui n'y est pas : **un budget en millisecondes tenu par des réglages qui dégradent
 doucement**, des **requêtes en lots sur un instantané** sans verrou, un **contrôleur de personnage

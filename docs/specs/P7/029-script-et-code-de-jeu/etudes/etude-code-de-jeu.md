@@ -6,7 +6,7 @@
 | **Date de l'étude** | 2026-11-18 |
 | **Demandée par** | l'agent qui conduit le chantier (DEC-140, DEC-150) |
 | **Chantier principal** | P7 (`docs/plan/P7-code-de-jeu.md`), avec P1, P5, P6b, P6d, P6e, P9 pour ce qu'ils doivent prévoir |
-| **Spec couverte** | `docs/specs/P7/029-script-et-code-de-jeu/etude-unreal.md` |
+| **Spec couverte** | `docs/specs/P7/029-script-et-code-de-jeu/etude-reference.md` |
 | **Recherches** | 40 appels (36 recherches et 4 lectures de page) ; aucun refus pour cause de limite |
 
 Légende des marques, comme dans les autres études : **source** (page, publication ou

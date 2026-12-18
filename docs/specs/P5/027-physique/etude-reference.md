@@ -679,7 +679,7 @@ Constats de lecture, pas mesures.
 ## 16. Actions et états pilotables
 
 Règle : `docs/regles/09-tout-pilotable.md`. Inventaire de ce que UE permet de déclencher ou de lire
-sur la physique. Spec voisine de référence côté UE : `docs/specs/P1/007-pilotage-et-automatisation/etude-unreal.md`.
+sur la physique. Spec voisine de référence côté UE : `docs/specs/P1/007-pilotage-et-automatisation/etude-reference.md`.
 
 | Action ou état | Nature | Canal dans UE | Pilotable sans interface graphique ? | Remarque |
 |----------------|--------|---------------|:---:|----------|

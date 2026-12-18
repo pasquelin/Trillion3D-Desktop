@@ -6,7 +6,7 @@
 | **Statut** | **VALIDÉ** le 2026-12-11 par le mainteneur (DEC-312) |
 | **Validation par le mainteneur** | **Réponse du mainteneur au questionnaire du 2026-12-03** : « Je valide (Recommandé) » ; et pour la demande A (le niveau « Global ») : « Oui, ajoute-le (Recommandé) » (à écrire dans `reglages.md` par un architecte). Le bloc « Validation » du §16 reste à remplir par lui (règle : un agent ne l'écrit jamais). |
 | **Date** | 2026-12-03 ; accordé le même jour avec `editeur.md` après sa conformité (`.claude/worktrees/comptes-rendus/conformite/editeur-reglages-conformite-2026-12-03.md` : 8 majeurs, 6 mineurs, tous versés) |
-| **Specs d'entrée** | `docs/specs/P3b/009-editeur/etude-unreal.md` (§14 : EX-5, EX-6, EX-24, EX-25, Q-12 ; §16 ; §17.2 ; §17.11 ; §18.1) ; `docs/specs/P1/007-pilotage-et-automatisation/etude-unreal.md` (EX-7, EX-21, EX-23, EX-24, INV-11, CL-28, CL-33, AUT-F19, AUT-F28, par `reglages.md` §2) ; `docs/regles/09-tout-pilotable.md` ; `docs/regles/10-tout-reglable.md` (REG-4, REG-7, REG-9, REG-14) |
+| **Specs d'entrée** | `docs/specs/P3b/009-editeur/etude-reference.md` (§14 : EX-5, EX-6, EX-24, EX-25, Q-12 ; §16 ; §17.2 ; §17.11 ; §18.1) ; `docs/specs/P1/007-pilotage-et-automatisation/etude-reference.md` (EX-7, EX-21, EX-23, EX-24, INV-11, CL-28, CL-33, AUT-F19, AUT-F28, par `reglages.md` §2) ; `docs/regles/09-tout-pilotable.md` ; `docs/regles/10-tout-reglable.md` (REG-4, REG-7, REG-9, REG-14) |
 | **Études et références** | `docs/specs/P6b/016-interface-en-jeu/etudes/trillion3d-interface.md` (§4.12, §7.6, §7.6bis) ; les écarts voulus au web (`.claude/worktrees/comptes-rendus/interface/ecarts-voulus-au-web.md`, hors de git) |
 | **Décisions qui l'encadrent** | DEC-063, DEC-072, DEC-080, DEC-101, DEC-131, DEC-145, DEC-236, DEC-264, DEC-265, DEC-266, DEC-275, DEC-277, DEC-285 ; la demande du mainteneur du 2026-12-03 (ci-dessous) ; DEC-315 point 7 (la page « Développement », amendement 6, brouillon) |
 | **Crates concernées** | `t3dd_editor` (la fenêtre Réglages, son lien à l'hôte du moteur) ; aucune crate neuve par ce design ; rien de neuf dans `t3dd_settings` sans les deux demandes d'amendement du §13.5 ; par l'amendement 6 (brouillon), la feature `dev-tools` de `t3dd_editor`, et, chacune par son design, `t3dd_settings` (demande O), `t3dd_command` (demande P), la crate que `core.md` choisira pour `project.*` et `t3dd_project` (demande S), la crate du transport par processus enfant que `core.md` crée (demande T ; l'éditeur la lie, avec l'option `federation` de `t3dd_command`, dès qu'il fédère l'outil `t3dd`, à partir du lot de la fenêtre des modules, `commandes.md` §3.2.2, livré compris ; `dev-tools` ne gouverne que le fournisseur `dev`, la page et la recherche du dépôt) et l'outillage `xtask` (demandes Q et T) |
@@ -87,7 +87,7 @@ effet**, et rien n'est enregistré. Le choix « Projet / Cette scène » de l'en
    ce que le moteur prend, et un agent ou un terminal voit et fait exactement pareil.
 2. **On choisit où ça va, et c'est toujours visible.** En haut de la fenêtre : « Enregistrer : Global ·
    Ce projet · Essai ». Sans rien choisir, un réglage du moteur ou d'un module va **dans ce projet**, une
-   préférence de l'éditeur **en global** (vos choix). Comme l'éditeur étudié (`docs/specs/P3b/009-editeur/etude-unreal.md`
+   préférence de l'éditeur **en global** (vos choix). Comme l'éditeur étudié (`docs/specs/P3b/009-editeur/etude-reference.md`
    §17.11), une valeur changée est prise **aussitôt** ; à la fin du geste (curseur relâché, saisie
    validée), elle est écrite **une fois** dans le fichier choisi, la version d'avant gardée. Pendant qu'un
    curseur bouge, rien n'est écrit sur le disque.
@@ -151,7 +151,7 @@ tranchées (§13.4).
 | Ce que la fenêtre fait mieux | Par rapport à quel constat de spec | Mesure qui le montrera |
 |------------------------------|-------------------------------------|------------------------|
 | **Chaque ligne dit son niveau** (Défaut, Global, Projet ; et plateforme, scène, joueur, essai, niveau choisi quand ils la donnent), ce qui la masque et ce qui reviendrait ; une valeur écrite sous une source plus forte le dit **avant** d'être écrite | AUT-F19, AUT-F28 (priorités à trous, provenance illisible) ; CL-28 (le refus par priorité ne va qu'au journal) | essais `an_all_projects_value_under_a_project_value_says_so_before`, `each_line_names_the_source_that_gives_its_value` (L2, L3) |
-| **Une valeur qui attend un rechargement montre les deux valeurs** (celle qui tourne, celle qui attend) et la cible ; l'éditeur étudié signale seulement « redémarrage nécessaire » (§17.11) et le perd au redémarrage | CL-33 ; `docs/specs/P3b/009-editeur/etude-unreal.md` §17.11 | essai `a_value_waiting_for_a_reload_shows_both_values_and_its_target` (L3) |
+| **Une valeur qui attend un rechargement montre les deux valeurs** (celle qui tourne, celle qui attend) et la cible ; l'éditeur étudié signale seulement « redémarrage nécessaire » (§17.11) et le perd au redémarrage | CL-33 ; `docs/specs/P3b/009-editeur/etude-reference.md` §17.11 | essai `a_value_waiting_for_a_reload_shows_both_values_and_its_target` (L3) |
 | **Un geste écrit le fichier une fois**, hors des images, sa version d'avant gardée ; l'effet se voit pendant le geste | §17.11 (écrit à chaque changement) | essai `a_drag_writes_the_project_file_once_with_one_previous_version` ; banc `bench/editeur-reglages`, scénario « glisser » (§12) |
 | **Toute action de la fenêtre est une commande `setting.*`**, la même au terminal, par MCP, par UTCP ; aucune n'existe que par la fenêtre | EDT-F12 ; §16 de la spec (« pas de commande à chaud » pour la taille de l'historique) | parité des surfaces (C-8, T-PIL-3) ; garde `the_settings_window_calls_only_setting_commands` (L1) |
 | **Aucune ligne d'interface écrite par un module** : ses pages viennent de ses déclarations | REG-9 ; EDT-F28 (valeurs figées sans réglage) | essai du module d'essai `a_module_declares_its_settings_and_the_window_shows_them_without_editor_code` ; garde `no_source_of_the_settings_window_names_a_domain` (L4) |
@@ -183,7 +183,7 @@ côté de son effet (le calibreur, `mires.md` amendement 1) ; elle n'abaisse auc
 | REG-14 jamais sans effet en silence | règle 10 | §3.4 : l'essai à blanc nomme la source qui masquerait, avant l'écriture |
 | « Dans l'éditeur » de `reglages.md` §9 : formulaires du schéma, validation par essai à blanc, source gagnante et accès à la provenance, masqué ou ramené par une limite montré, attente de rechargement dite | `reglages.md` | §3.4, §3.5, §3.6 : chacun de ces points a son lot (L2, L3, L4) |
 
-**Questions de la spec.** Q-12 : ci-dessus. Les autres questions de `docs/specs/P3b/009-editeur/etude-unreal.md` ne touchent
+**Questions de la spec.** Q-12 : ci-dessus. Les autres questions de `docs/specs/P3b/009-editeur/etude-reference.md` ne touchent
 pas la fenêtre Réglages ; `editeur.md` (le design) y répond.
 
 ## 3. Architecture

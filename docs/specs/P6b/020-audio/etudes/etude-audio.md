@@ -4,7 +4,7 @@
 |---|---|
 | **Date** | 2026-11-18 |
 | **Auteur** | agent de recherche (DEC-140) |
-| **Specs couvertes** | `docs/specs/P6b/020-audio/etude-unreal.md` ; liens avec `etude-pnj-navigation.md` (ouïe) et `etude-usages-hors-jeu.md` (code temporel, cinéma) |
+| **Specs couvertes** | `docs/specs/P6b/020-audio/etude-reference.md` ; liens avec `etude-pnj-navigation.md` (ouïe) et `etude-usages-hors-jeu.md` (code temporel, cinéma) |
 | **Chantiers** | P1 (fil temps réel, horloge), P4, P5, P6b (principal), P6d, P6e, P8, P8b, P9, P9b, P9c |
 | **Statut** | proposition ; rien ici n'est une décision |
 

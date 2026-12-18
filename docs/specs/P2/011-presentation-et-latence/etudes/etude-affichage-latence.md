@@ -1,7 +1,7 @@
 # Étude de l'affichage, de la latence et de la régularité des images (état de l'art au 18 novembre 2026)
 
 Étude de recherche et développement (DEC-140, DEC-150, vague 2), écrite avant les designs de
-P2. Elle relit `docs/specs/P2/011-presentation-et-latence/etude-unreal.md`, `docs/plan/P2-gpu-et-presentation.md` et
+P2. Elle relit `docs/specs/P2/011-presentation-et-latence/etude-reference.md`, `docs/plan/P2-gpu-et-presentation.md` et
 `docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md` (§3.9, §3.12, §3.13, §3.14) à la lumière de ce qui se fait de mieux, et
 elle dit ce que `presentation.md` et `gpu.md` doivent prévoir dès maintenant. Elle n'écrit ni
 design, ni spec, ni code.

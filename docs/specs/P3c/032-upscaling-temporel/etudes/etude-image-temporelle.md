@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Sujet** | tout ce qui se calcule sur plusieurs images ou en fin d'image : anti-crénelage temporel, agrandissement (upscaling) à nous et des fabricants, génération d'images, débruitage temporel, flou de mouvement, profondeur de champ, bloom, exposition automatique, tonalité et étalonnage, grain et effets de lentille |
-| **Specs couvertes** | `docs/specs/P3c/032-upscaling-temporel/etude-unreal.md` ; ce qui touche à la fin d'image dans `renderer-shading-et-eclairage.md` |
+| **Specs couvertes** | `docs/specs/P3c/032-upscaling-temporel/etude-reference.md` ; ce qui touche à la fin d'image dans `renderer-shading-et-eclairage.md` |
 | **Chantiers** | P3 (design `upscaling.md`) et P3c (design `image-finale.md`) |
 | **Étude écrite par** | agent de recherche (DEC-140, DEC-150, vague 2) |
 | **Statut** | brouillon pour les architectes et pour le mainteneur ; ni design, ni spec, ni code |

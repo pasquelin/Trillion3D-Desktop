@@ -107,7 +107,7 @@ design reprend ce contrat, pas l'implémentation. Points à traiter explicitemen
   impose. Ces points se lisent dans la documentation de Jolt, pas dans le source
   d'Unreal.
 
-Voir `docs/specs/P5/027-physique/etude-unreal.md` pour le détail.
+Voir `docs/specs/P5/027-physique/etude-reference.md` pour le détail.
 
 ## Déroulé
 

@@ -1,7 +1,7 @@
 # Étude de recherche : les ombres, de la carte virtuelle au rayon
 
 Date de l'étude : 2026-11-18. Agent : recherche (DEC-140, vague 2 de DEC-150).
-Spec couverte : `docs/specs/P10/025-ombres-virtuelles/etude-unreal.md`. Chantiers : P3, P3c, P10.
+Spec couverte : `docs/specs/P10/025-ombres-virtuelles/etude-reference.md`. Chantiers : P3, P3c, P10.
 Lues avant : `docs/specs/P3/014-renderer-scene-et-culling/etudes/etude-rendu.md` (§2.1.14, nuages, brouillard),
 `docs/specs/P10/022-illumination-globale/etudes/etude-brevets-lumiere.md`, les briefs P3, P3c et P10, et la fiche
 `docs/specs/P3/015-renderer-shading-et-eclairage/etudes/trillion3d-lumiere-et-reflets.md` (notions du moteur web).

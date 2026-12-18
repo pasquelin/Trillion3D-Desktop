@@ -64,7 +64,7 @@ moteurs).
 | `shaders-et-pipelines.md` | chaîne et cache | inventaire propre, trois exports, pipelines en morceaux, pipeline souple de Metal 4, politique du pipeline imprévu (réponse à Q-2) |
 | `presentation.md` | présentation hybride | lire quel GPU possède l'écran ; coût de la copie de présentation en marqueur de latence |
 | `docs/plan/P2-gpu-et-presentation.md` | « Machine de référence » | corriger : Metal 4 n'est pas « annoncé », il est la principale voie ; ajouter les bancs B-GPU-* |
-| `docs/specs/P2/010-rhi/etude-unreal.md` | exigences | ajouter une exigence « structures d'accélération » et une exigence « ressources partagées entre devices » (les specs décrivent Unreal : l'ajout se fait côté design) |
+| `docs/specs/P2/010-rhi/etude-reference.md` | exigences | ajouter une exigence « structures d'accélération » et une exigence « ressources partagées entre devices » (les specs décrivent Unreal : l'ajout se fait côté design) |
 
 ---
 
@@ -165,4 +165,4 @@ Tous se lancent un à la fois, sur le M2 Max ; ceux qui demandent un autre maté
 - Tom's Hardware, Neowin, PC Gamer, 3dtested sur DXR 1.2 ; Intel, « Multi-Adapter with Integrated and Discrete GPUs » (GDC 2020) ; Tom's Hardware (Intel HD 530 + RX 480) ; pc.watch.impress.co.jp (CASO) ; planet.kde.org (31 juill. 2026).
 - JCGT 12(2), 2023 (mesh shaders) ; blog johannesugb.github.io ; Jon Peddie Research / UL (3DMark mesh shader) ; Qualcomm « Adreno GPU on Mobile: Best Practices » ; Phoronix « Mesa 26.2 ».
 - Granite (dépôt de H.-K. Arntzen) ; Vulkanised 2026 (diapositives sur un render graph) ; GamingOnLinux (Fossilize, 2020) ; thèse sur les barrières renforcées (uppsatser.se) ; PCPer (Time Spy, 2016, et limites multi-GPU Vulkan, 2017).
-- Dépôt : `docs/specs/P2/010-rhi/etude-unreal.md`, `shaders-et-pipelines.md`, `render-graph.md`, `docs/plan/P2-gpu-et-presentation.md`, `docs/regles/03-techniques-de-pointe.md`, `docs/specs/P3/014-renderer-scene-et-culling/etudes/etude-rendu.md`, `docs/plan/decisions.md` (DEC-140 à DEC-150).
+- Dépôt : `docs/specs/P2/010-rhi/etude-reference.md`, `shaders-et-pipelines.md`, `render-graph.md`, `docs/plan/P2-gpu-et-presentation.md`, `docs/regles/03-techniques-de-pointe.md`, `docs/specs/P3/014-renderer-scene-et-culling/etudes/etude-rendu.md`, `docs/plan/decisions.md` (DEC-140 à DEC-150).

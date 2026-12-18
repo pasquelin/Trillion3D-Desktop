@@ -8,8 +8,8 @@
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-11-16 |
-| **Rôle de ce fichier** | Point d'entrée des specs de P1. Le brief demande `docs/specs/core.md` ; le périmètre étant trop large pour une seule lecture, il est réparti en plusieurs specs, listées ci-dessous. |
-| **Design associé** | `docs/design/core.md` et ses six compagnons (`docs/plan/P1-coeur.md`) |
+| **Rôle de ce fichier** | Point d'entrée des specs de P1. Le brief demande `docs/specs/P1/001-core/etude-reference.md` ; le périmètre étant trop large pour une seule lecture, il est réparti en plusieurs specs, listées ci-dessous. |
+| **Design associé** | `docs/specs/P1/001-core/spec-technique/core.md` et ses six compagnons (`docs/plan/P1-coeur.md`) |
 
 ## Les specs de P1
 

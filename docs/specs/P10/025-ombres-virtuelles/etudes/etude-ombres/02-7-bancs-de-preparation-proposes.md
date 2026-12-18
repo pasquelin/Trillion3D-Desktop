@@ -50,7 +50,7 @@ d'or, DEC-148). Un chiffre d'ici ne vaut pas pour une autre plateforme.
 
 ## 9. Changements proposés, spec par spec et chantier par chantier
 
-- `docs/specs/P10/025-ombres-virtuelles/etude-unreal.md` : EX-13 « défauts par palier lu au démarrage » ; §1 retirer
+- `docs/specs/P10/025-ombres-virtuelles/etude-reference.md` : EX-13 « défauts par palier lu au démarrage » ; §1 retirer
   consoles, mobiles, multi-GPU des exclusions ; Q-11 : « chemin 32 bits » sous réserve de B-om-2.
 - `P10` : le seuil « M2 + macOS 15 » pour les ombres devient « atomique 32 bits sur image » (le
   seuil vient d'Unreal).

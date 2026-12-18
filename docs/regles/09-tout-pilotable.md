@@ -55,12 +55,12 @@ Identifiants stables `PIL-1` à `PIL-13`, à citer dans les designs et les rappo
 - **P3b** (premier éditeur) et **P8** (éditeur complet, mode Play) s'appuient dessus :
   le système d'annulation, puis le protocole éditeur ↔ process de jeu, transportent des
   commandes.
-- La spec de référence côté Unreal est `docs/specs/P1/007-pilotage-et-automatisation/etude-unreal.md` : elle
+- La spec de référence côté Unreal est `docs/specs/P1/007-pilotage-et-automatisation/etude-reference.md` : elle
   décrit ce qu'UE expose à la console, aux scripts et aux API distantes, et ses trous.
 
 ## Ce que fait Unreal, et pourquoi cela ne suffit pas
 
-Constats de `docs/specs/P1/007-pilotage-et-automatisation/etude-unreal.md` et `docs/specs/P3b/009-editeur/etude-unreal.md` :
+Constats de `docs/specs/P1/007-pilotage-et-automatisation/etude-reference.md` et `docs/specs/P3b/009-editeur/etude-reference.md` :
 
 - Unreal 5.8 embarque un serveur MCP, mais c'est un greffon expérimental, réservé à
   l'éditeur, adossé à un registre d'outils qui ne couvre qu'une partie des actions.

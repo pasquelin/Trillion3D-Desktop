@@ -368,4 +368,4 @@ Dépôt
   `docs/regles/03-techniques-de-pointe.md`, `docs/regles/05-criteres-chiffres.md`,
   `docs/specs/P3/015-renderer-shading-et-eclairage/etudes/trillion3d-lumiere-et-reflets.md`, `trillion3d-geometrie-et-lod.md`,
   `trillion3d-niveaux-de-rendu.md`, `trillion3d-particules.md`, `trillion3d-export-web.md`,
-  `docs/specs/P10/022-illumination-globale/etude-unreal.md`, `docs/specs/P10/021-geometrie-virtualisee/etude-unreal.md`.
+  `docs/specs/P10/022-illumination-globale/etude-reference.md`, `docs/specs/P10/021-geometrie-virtualisee/etude-reference.md`.

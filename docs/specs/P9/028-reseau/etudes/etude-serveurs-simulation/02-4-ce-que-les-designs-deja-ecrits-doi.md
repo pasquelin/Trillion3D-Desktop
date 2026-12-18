@@ -134,7 +134,7 @@ Open Match 2 parlent gRPC.
 - C : non, seule la distance filtre. Comme Unreal par défaut ; la triche par la vue du jeu reste
   possible.
 
-Unreal ne cache que par la distance et par la visibilité de niveau déclarée par le client [source : `docs/specs/P9/028-reseau/etude-unreal.md`, flux 9] ; Riot l'a ajouté lui-même, pour moins de 2 % d'un pas ; CS2
+Unreal ne cache que par la distance et par la visibilité de niveau déclarée par le client [source : `docs/specs/P9/028-reseau/etude-reference.md`, flux 9] ; Riot l'a ajouté lui-même, pour moins de 2 % d'un pas ; CS2
 l'aurait fait aussi (sources secondaires).
 
 **Question 5. Comment se remettre d'un serveur qui plante ?**

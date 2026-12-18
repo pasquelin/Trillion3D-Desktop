@@ -173,7 +173,7 @@ revendications. Aucune revendication n'a été lue en entier.
   applications, la recherche d'objets et d'assets, la robustesse de `csgrs`, le coût de
   l'éditeur de Bevy (non sorti), le blockout d'Unity et de Blender.
 - Les brevets d'éditeur de graphes (programmation visuelle) n'ont pas été cherchés.
-- Je n'ai pas lu `trillion3d-interface.md` ni `docs/specs/P3b/009-editeur/etude-unreal.md` en entier (la spec fait plus de
+- Je n'ai pas lu `trillion3d-interface.md` ni `docs/specs/P3b/009-editeur/etude-reference.md` en entier (la spec fait plus de
   47 Ko) ; j'ai lu le brief de P3b, de P8, de P6e, de P8c, les en-têtes des specs et des études, et les
   sections des designs de P1 citées par recherche de texte.
 

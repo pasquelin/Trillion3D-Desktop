@@ -1,7 +1,7 @@
 # Étude R&D : la physique d'un jeu à 120 images par seconde
 
 > **Date : 2026-11-18.** Étude de recherche et développement (DEC-150, vague 3), faite sur
-> internet. Elle nourrit la spec `docs/specs/P5/027-physique/etude-unreal.md` et le chantier P5. Elle ne contient ni
+> internet. Elle nourrit la spec `docs/specs/P5/027-physique/etude-reference.md` et le chantier P5. Elle ne contient ni
 > design, ni spec, ni code. Chaque affirmation porte une marque : **[source]** (page,
 > présentation ou publication nommée, avec sa date quand je l'ai), **[inférence]** (mon
 > raisonnement pour notre moteur) ou **[non vérifié]** (vu dans un résumé, de mémoire, ou page

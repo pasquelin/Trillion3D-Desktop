@@ -49,7 +49,7 @@ provisoire (DEC-015).
 
 ## La spec à écrire
 
-Première étape du chantier, par un agent lecteur-spec : `docs/specs/P6c/030-terrain-et-vegetation/etude-unreal.md`,
+Première étape du chantier, par un agent lecteur-spec : `docs/specs/P6c/030-terrain-et-vegetation/etude-reference.md`,
 selon le gabarit. Modules à lire : voir `docs/plan/carte-lecture-ue.md`. Lancer Unreal est
 permis pour observer un comportement visible (DEC-068). Aucune spec d'Unreal n'existe encore
 pour ces sujets (`docs/specs/000-etudes-generales/trillion3d-terrain-et-vegetation.md`, section 11).

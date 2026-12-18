@@ -227,7 +227,7 @@ autre, doit garder son identité, son inventaire et son corps, sans doublon ni p
 
 **Reprise d'un joueur** (DEC-302 point 4) : la spec d'Unreal ne lit aucune reprise au-delà du
 changement d'adresse ; un client qui coupe puis revient devient un nouveau joueur
-(`docs/specs/P9/028-reseau/etude-unreal.md`, flux 7, point 14) [source]. Les services du marché font de la reprise une
+(`docs/specs/P9/028-reseau/etude-reference.md`, flux 7, point 14) [source]. Les services du marché font de la reprise une
 **réservation avec expiration** [inférence appuyée sur GameLift et Agones]. Notre durée est donc
 un réglage du canal, et la place retenue est un jeton signé du service, vérifié par le serveur.
 

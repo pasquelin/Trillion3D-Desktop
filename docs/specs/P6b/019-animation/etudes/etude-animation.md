@@ -1,7 +1,7 @@
 # Étude R&D : animation (évaluation, mélange, motion matching, cinématique inverse, visages, déformation, foules)
 
 > **Date : 2026-11-18.** Étude de recherche et développement (DEC-150, vague 3), faite sur
-> internet. Elle nourrit la spec `docs/specs/P6b/019-animation/etude-unreal.md` et le futur design `animation.md` de
+> internet. Elle nourrit la spec `docs/specs/P6b/019-animation/etude-reference.md` et le futur design `animation.md` de
 > P6b. Elle ne contient ni design, ni spec, ni code. Chaque affirmation porte une marque :
 > **[source]** (page, présentation ou publication nommée), **[inférence]** (mon raisonnement pour
 > notre moteur) ou **[non vérifié]** (vu dans un résumé, de mémoire, ou page illisible). Aucun

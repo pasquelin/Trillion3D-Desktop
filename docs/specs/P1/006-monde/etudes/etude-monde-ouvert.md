@@ -1,7 +1,7 @@
 # Étude — Mondes ouverts, très grands mondes et planètes
 
 Étude de recherche et développement (DEC-150, vague 4), écrite le 2026-11-18 par l'agent de
-recherche. Elle sert la spec `docs/specs/P1/006-monde/etude-unreal.md`, le chantier P6 (monde), P6c (terrain,
+recherche. Elle sert la spec `docs/specs/P1/006-monde/etude-reference.md`, le chantier P6 (monde), P6c (terrain,
 végétation, eau), et touche P1, P4, P5, P6d, P8, P9, P9b, P11.
 
 Marques : **source** (page, publication ou dépôt nommé), **inférence** (mon raisonnement ou mon

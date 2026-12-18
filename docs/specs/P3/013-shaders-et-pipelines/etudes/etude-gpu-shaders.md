@@ -3,8 +3,8 @@
 Étude de recherche et développement (DEC-140, DEC-150, vague 2). Elle sert d'entrée à P2 (couche GPU,
 render graph, shaders et pipelines, présentation) et à P3 (renderer). Elle complète
 `docs/specs/P3/014-renderer-scene-et-culling/etudes/etude-rendu.md`, qui traite la lumière, la géométrie et le ciel : ici, on
-regarde en dessous, la couche qui parle aux cartes graphiques. Specs couvertes : `docs/specs/P2/010-rhi/etude-unreal.md`,
-`docs/specs/P3/013-shaders-et-pipelines/etude-unreal.md`, `docs/specs/P3/012-render-graph/etude-unreal.md`, plus le cas de plusieurs GPU dans
+regarde en dessous, la couche qui parle aux cartes graphiques. Specs couvertes : `docs/specs/P2/010-rhi/etude-reference.md`,
+`docs/specs/P3/013-shaders-et-pipelines/etude-reference.md`, `docs/specs/P3/012-render-graph/etude-reference.md`, plus le cas de plusieurs GPU dans
 une machine.
 
 ## Parties du document

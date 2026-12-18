@@ -14,7 +14,7 @@ Elle naît du
 lot `ordonnanceur-banc-tir` (`docs/plan/P1-lots.md`), qui avance une partie
 d'`ordonnanceur-L6` par la décision du mainteneur du 2026-12-02, « Mesurer d'abord » — « On
 écrit d'abord une mesure d'un tir de minuteur, et on décide sur le chiffre. » Ce qu'il mesure et
-la règle qui décide sont arrêtés par `docs/design/ordonnanceur.md`, amendement 34, **point 30**
+la règle qui décide sont arrêtés par `docs/specs/P1/005-core-taches-threads/spec-technique/ordonnanceur.md`, amendement 34, **point 30**
 (qui précise le point 19 et reprend le cadre du point 10 (2)) ; la fiche n'y ajoute rien.
 
 | | |

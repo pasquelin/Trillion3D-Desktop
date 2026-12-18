@@ -61,7 +61,7 @@ ne recalcule rien quand rien ne change » (règle de code) ne doit pas faire exc
 
 | Document | Changement (une ligne chacun) |
 |----------|-------------------------------|
-| `docs/specs/P3c/032-upscaling-temporel/etude-unreal.md` | y ajouter, en observation d'Unreal, le seuil de nombre d'échantillons de jitter selon la fraction ; ne rien changer d'autre (lecture) ; les questions Q-1 à Q-12 sont reprises par `upscaling.md` |
+| `docs/specs/P3c/032-upscaling-temporel/etude-reference.md` | y ajouter, en observation d'Unreal, le seuil de nombre d'échantillons de jitter selon la fraction ; ne rien changer d'autre (lecture) ; les questions Q-1 à Q-12 sont reprises par `upscaling.md` |
 | `docs/design/upscaling.md` (P3) | écrire R1 à R5, R9, R10 ; table « capacité, chemin, repli » du §6.1 ; règle R2 ; tailles dynamiques ; un état d'échantillonneur par pas de 16 ; une variante de shader par famille ; adaptateurs de fabricants en modules |
 | `docs/specs/P3/014-renderer-scene-et-culling/spec-technique/renderer.md` (P3) | vitesse universelle, masques, tampon de données de débruitage, indicateur de pré-exposition |
 | `docs/design/eclairage.md` (P3) | réserve de la place de l'agrandisseur après le rendu, avant le bloom ; vitesse et exposition fournies |

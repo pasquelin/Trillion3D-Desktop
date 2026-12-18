@@ -1,7 +1,7 @@
 # Banc — prep-scene-formats
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), demandé par l'architecte de `docs/design/scene.md` le 2026-11-17
+porte »), demandé par l'architecte de `docs/specs/P1/006-monde/spec-technique/scene.md` le 2026-11-17
 (`docs/plan/P1-bancs-preparatoires/scene.md`, qui fait foi). Il compare des formes de fichier
 et des lecteurs tiers pour une **grosse scène**, et mesure ce que coûte un enregistrement sûr ;
 il ne contient aucune logique du moteur et n'entre dans aucune crate.

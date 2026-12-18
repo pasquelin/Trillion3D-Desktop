@@ -1,7 +1,7 @@
 # Banc — prep-reglages-formats
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), demandé par l'architecte de `docs/design/reglages.md` le 2026-11-17
+porte »), demandé par l'architecte de `docs/specs/P1/001-core/spec-technique/reglages.md` le 2026-11-17
 (`docs/plan/P1-bancs-preparatoires/reglages.md`, qui fait foi). Il compare des formats de
 fichier et leurs bibliothèques tierces pour les **fichiers de réglages** ; il ne contient
 aucune logique du moteur et n'entre dans aucune crate.

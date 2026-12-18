@@ -1,7 +1,7 @@
 # Banc — prep-commandes-mcp-liste
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), banc 3 de la demande de l'architecte de `docs/design/commandes.md`
+porte »), banc 3 de la demande de l'architecte de `docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md`
 (`docs/plan/P1-bancs-preparatoires/commandes.md`, qui fait foi). Il ne mesure que des
 bibliothèques tierces ; aucune logique du moteur, aucune crate.
 

@@ -44,7 +44,7 @@ Après recherche dans `docs/design/` et `docs/plan/` : **inférence**
 - une **règle de coût pour ce qui est allumé** (le dépôt n'en a que pour ce qui est éteint) ;
 - des **outils de désynchronisation** côté interface (les empreintes existent, pas l'outil qui les compare dans le temps).
 
-Côté Unreal, `docs/specs/P1/007-pilotage-et-automatisation/etude-unreal.md` cite Trace / Unreal Insights ; aucune spec du dépôt ne couvre le Gameplay Debugger, le Visual Logger ni le Rewind Debugger. Les specs disent que le rewind de la physique d'Unreal a été « greffé après coup » (`physique.md`, PHY-F13) : un défaut à éviter, pas un modèle. **source**
+Côté Unreal, `docs/specs/P1/007-pilotage-et-automatisation/etude-reference.md` cite Trace / Unreal Insights ; aucune spec du dépôt ne couvre le Gameplay Debugger, le Visual Logger ni le Rewind Debugger. Les specs disent que le rewind de la physique d'Unreal a été « greffé après coup » (`physique.md`, PHY-F13) : un défaut à éviter, pas un modèle. **source**
 
 ---
 

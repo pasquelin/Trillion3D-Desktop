@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Sujet** | `docs/specs/P6b/016-interface-en-jeu/etude-unreal.md` ; toute l'interface d'un jeu et de l'éditeur |
+| **Sujet** | `docs/specs/P6b/016-interface-en-jeu/etude-reference.md` ; toute l'interface d'un jeu et de l'éditeur |
 | **Chantiers** | P1 (réserves), P2 (entrées, HDR), P3 (passe d'interface), P3b (socle), P4 (polices, textes), P6b (lots de jeu), P8, P8b |
 | **Décision d'origine** | DEC-150 (tour de recherche, vague 3) |
 | **Date** | 2026-11-18 |
