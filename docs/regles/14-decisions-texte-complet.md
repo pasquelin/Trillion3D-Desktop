@@ -1059,3 +1059,21 @@ Questionnaire sur `367-sequenceur-et-navigation/004-etude-reference.md`, section
 | `dioxus-devtools` | dépendance de développement, jamais dans le jeu livré |
 
 Le mainteneur demande aussi un agent « super validateur global » : une passe complète de toutes les specs, pour la cohérence, l'absence de doublons, la logique, la stabilité, l'écriture et l'aptitude à coder sans question ; il vérifie sur internet toute technique douteuse et rend un rapport précis.
+
+## DEC-360 — interface, validateur global, film, réseau (2026-12-18)
+
+| Question | Réponse |
+|---|---|
+| 016 voix | crate-frontière `t3dd_speech_bridge` (Apple, Android, Xbox), dossier DEC-083 |
+| 016 marque de focus dans l'éditeur | seulement quand le focus vient du clavier ou de la manette (DEC-292) |
+| 016 oracle des glyphes | `libharfbuzz-gpu` en outil externe de test, jamais lié ; nos images de référence en repli |
+| Validateur Q-1 domaine `camera.*` | au module de jeu de 029 ; les effets d'objectif de 024 passent à `camera_effects.*` |
+| Validateur Q-2 `CombatBones` | défini dans `t3dd_physics` (027), écrit par l'animation (019) ; plus de boucle entre crates |
+| Validateur Q-3 correctif à plusieurs fichiers | permis pour les seuls conteneurs de correctif ; 017 et 018 écrivent l'exception à « `file` = 0 » |
+| Validateur Q-4 miroir Slang de Philox | un lot neuf du socle, inscrit avant les lots qui l'emploient (024, 026, 030) ; il porte aussi les fonctions transcendantes déterministes |
+| Validateur Q-5 transparence aux niveaux bas | fusionnée aux deux niveaux les plus bas ; image séparée aux autres (précise DEC-324) |
+| Specs manquantes | inscrites dans `A-FAIRE` : niveaux de rendu (P3), lumière indirecte (P3), monde ouvert (P6), PNJ-navigation-foules (P6), export web (P8) |
+| 367 séquenceur | actif par défaut dans un nouveau projet ; Vulkan Video seul sous Linux ; film permis sur iOS et Android, la perte de protection est dite ; commandes sous `render.job.*`, sous-domaine cédé |
+| 028 chiffrement | `ring` admis dans le seul module réseau |
+| 028 plan de contrôle | gRPC ; paquets de jeu à notre format |
+| 028 orchestration | interface de cycle de vie ; réalisation locale et réalisation Kubernetes |
