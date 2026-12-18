@@ -181,6 +181,12 @@ impl PassRegion {
         self.index
     }
 
+    /// The word an upload expects its region in: open for an image, leased under the number of
+    /// its lease for the background, a state no region is ever in for a pass without one.
+    pub(crate) const fn expected(self) -> u64 {
+        self.expected
+    }
+
     /// For the tests: the index of its region and the word an upload expects it in.
     #[cfg(test)]
     pub(crate) const fn parts(self) -> (u32, u64) {

@@ -290,6 +290,66 @@ pub(crate) fn wanted_region_bytes(
 }
 
 impl UploadRing {
+    /// The region `region` an upload takes from, once its word is `expected`, the word the header
+    /// of its pass says: the same load and the same comparison for every kind of region, and for
+    /// the uploads of the recording and those of the encoding (pushed data). A pass without a
+    /// region names an index outside the ring: the bounds check refuses it, and the refusal says
+    /// so, on the path of the refusal only.
+    fn region_expected(&self, region: u32, expected: u64) -> Result<&Region, GpuError> {
+        let held = self
+            .region(region)
+            .map_err(|error| match (state_of(expected), region) {
+                (NO_REGION, IMAGE_OFF_MAIN) => GpuError::UsageMismatch {
+                    what: "an upload of an image on a queue other than the main one",
+                },
+                (NO_REGION, _) => GpuError::UsageMismatch {
+                    what: "an upload in a pass without a region",
+                },
+                _ => error,
+            })?;
+        // Acquire: a region read open here is open in the realization too (its opening was
+        // stored with release after the realization opened it).
+        if held.state.load(Ordering::Acquire) != expected {
+            return Err(GpuError::UsageMismatch {
+                what: if state_of(expected) == LEASED {
+                    "an upload into a lease spent"
+                } else {
+                    "a chunk of a region not open"
+                },
+            });
+        }
+        Ok(held)
+    }
+
+    /// Counts one slice of `bytes` refused for want of room in `held`: what the service point reads
+    /// to grow the ring.
+    fn count_refusal(&self, held: &Region, bytes: u64) {
+        // Relaxed: counts read at the service point, after the seal of the region.
+        self.refused.fetch_add(1, Ordering::Relaxed);
+        held.refused_bytes.fetch_add(bytes, Ordering::Relaxed);
+        held.refused_slices.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Checks that the region `region` names is in the state its pass expects, as an upload of
+    /// the recording does: what the pushed data of a tape takes its slice from at the encoding.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.usage_mismatch` for a pass without a region, a region not open, or a lease spent;
+    /// `gpu.out_of_bounds`.
+    pub(crate) fn check_region(&self, region: PassRegion) -> Result<(), GpuError> {
+        self.region_expected(region.index(), region.expected())
+            .map(drop)
+    }
+
+    /// Counts one slice of `bytes` refused for want of room in the region `region` names, as an
+    /// upload of the recording counts it; nothing for a region outside the ring.
+    pub(crate) fn count_refused(&self, region: PassRegion, bytes: u64) {
+        if let Ok(held) = self.region(region.index()) {
+            self.count_refusal(held, bytes);
+        }
+    }
+
     /// The ring of a device sized by `sizes`, its buffer made on `backend` with the mark of
     /// the upload ring. At the opening.
     pub(crate) fn new(
@@ -732,35 +792,11 @@ impl GpuDevice {
         write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<UploadChunk, GpuError> {
         let ring = &self.objects.upload;
-        let held = ring
-            .region(region)
-            .map_err(|error| match (state_of(expected), region) {
-                (NO_REGION, IMAGE_OFF_MAIN) => GpuError::UsageMismatch {
-                    what: "an upload of an image on a queue other than the main one",
-                },
-                (NO_REGION, _) => GpuError::UsageMismatch {
-                    what: "an upload in a pass without a region",
-                },
-                _ => error,
-            })?;
-        // Acquire: a region read open here is open in the realization too (its opening was
-        // stored with release after the realization opened it).
-        if held.state.load(Ordering::Acquire) != expected {
-            return Err(GpuError::UsageMismatch {
-                what: if state_of(expected) == LEASED {
-                    "an upload into a lease spent"
-                } else {
-                    "a chunk of a region not open"
-                },
-            });
-        }
+        let held = ring.region_expected(region, expected)?;
         match self.backend_ref().upload_write(region, bytes, write) {
             Ok(offset) => Ok(UploadChunk { offset, bytes }),
             Err(GpuError::UploadFull { left, .. }) => {
-                // Relaxed: counts read at the service point, after the seal of the region.
-                ring.refused.fetch_add(1, Ordering::Relaxed);
-                held.refused_bytes.fetch_add(counted, Ordering::Relaxed);
-                held.refused_slices.fetch_add(1, Ordering::Relaxed);
+                ring.count_refusal(held, counted);
                 Err(GpuError::UploadFull { asked: bytes, left })
             }
             Err(error) => Err(error),

@@ -1020,6 +1020,15 @@ fn refused_early(desc: &PipelineDesc<'_>, device: &GpuDevice) -> Option<GpuError
         });
     }
     let draws = !matches!(desc.kind, PipelineKind::Compute { .. });
+    // A test of depth on a shape of targets without a format of depth: no pass could pose it.
+    if draws
+        && desc.fixed.depth.is_some()
+        && matches!(desc.targets, TargetShape::Fixed { depth: None, .. })
+    {
+        return Some(GpuError::InvalidDescription {
+            reason: "a test of depth on targets without a format of depth",
+        });
+    }
     if draws
         && (desc.fixed.stencil.is_some() || desc.fixed.samples > 1)
         && !device.backend_ref().makes_stencil_and_samples()

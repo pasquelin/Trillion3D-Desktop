@@ -16,6 +16,7 @@ use crate::model::error::GpuError;
 use crate::pipeline::state::PipelineTable;
 use crate::retire::DeviceObjects;
 use crate::tape::format::{HandleKind, HandleWord};
+use crate::tape::recorder::PassRegion;
 
 /// What a handle word resolves to.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -55,6 +56,24 @@ impl core::fmt::Debug for HandleTable<'_> {
 }
 
 impl HandleTable<'_> {
+    /// Checks that the region of the upload ring `region` names is in the state its pass expects:
+    /// what the encoding of pushed data takes its slice from, checked as an upload of the
+    /// recording is (spec `331-carte-graphique-metal-dessin-et-calcul` point 9).
+    ///
+    /// # Errors
+    ///
+    /// `gpu.usage_mismatch` for a pass without a region, a region not open, or a lease spent;
+    /// `gpu.out_of_bounds`.
+    pub fn check_upload_region(&self, region: PassRegion) -> Result<(), GpuError> {
+        self.objects.upload.check_region(region)
+    }
+
+    /// Counts one slice of `bytes` of pushed data refused for want of room in the region `region`
+    /// names, as an upload of the recording counts it: the ring grows at the next service point.
+    pub fn count_refused_upload(&self, region: PassRegion, bytes: u64) {
+        self.objects.upload.count_refused(region, bytes);
+    }
+
     /// What `word` names now.
     #[inline]
     pub fn resolve(&self, word: HandleWord) -> Resolved {

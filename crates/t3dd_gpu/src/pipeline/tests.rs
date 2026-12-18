@@ -1302,6 +1302,47 @@ fn a_shape_with_a_hole_is_refused_without_a_call() {
     assert_eq!(took, Some(None));
 }
 
+/// A pipeline that tests depth on targets whose shape has no format of depth is refused at its
+/// creation, before any call of the driver (spec `331-carte-graphique-metal-dessin-et-calcul`
+/// point 6): no pass could pose it. On a shape left flexible, the format is the pass's: taken.
+/// Fault seen failing: the pipeline made, every pose of it skipped at the encoding.
+#[test]
+fn a_depth_test_without_a_target_of_depth_is_refused() {
+    let sealed = package();
+    let device = device();
+    let tested = |targets| PipelineDesc {
+        fixed: FixedState {
+            depth: Some(DepthState {
+                compare: CompareOp::Less,
+                write: true,
+            }),
+            ..fixed()
+        },
+        targets,
+        ..render_desc(&sealed, 1)
+    };
+    let fixed_shape = render_desc(&sealed, 1).targets;
+    let id = device.create_pipeline_now(&tested(fixed_shape));
+    assert!(
+        matches!(
+            device.pipeline_state(id),
+            PipelineState::Failed {
+                error: GpuError::InvalidDescription { .. }
+            }
+        ),
+        "{:?}",
+        device.pipeline_state(id)
+    );
+    let took = device
+        .pipelines
+        .shared
+        .table
+        .read_entry(id, |entry| entry.took);
+    assert_eq!(took, Some(None));
+    let flexible = device.create_pipeline_now(&tested(TargetShape::Flexible));
+    assert_eq!(device.pipeline_state(flexible), PipelineState::Ready);
+}
+
 /// The key reads a float by its value: `-0.0` as `0.0`, and every NaN as one.
 #[test]
 fn the_key_reads_floats_by_value() {
