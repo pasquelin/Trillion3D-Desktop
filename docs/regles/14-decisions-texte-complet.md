@@ -902,3 +902,15 @@ Questions de la spec brouillon `027-physique/009-…` (§13).
 | Sons décodés | entiers de 16 bits |
 | Q-5 sons courts (tranchée par preuve, DEC-333) | décodés une fois sous un budget mémoire ; trois formes (décodé, compressé avec tête décodée, diffusé) ; seuils fixés par `bench/audio-formes`. Preuves : FMOD 2.04.01 (Vorbis 6,88 % contre PCM 1,59 % pour 64 voix), RFC 7845 §4.6 (80 ms de pré-roulement) |
 | Limiteur et US 7,391,875 | aucune attente : la spec lit la revendication 1 et prend une voie hors de celle-ci (DEC-332) |
+
+## DEC-348 — ombres, ciel, météo et image : quatre réponses (2026-12-18)
+
+Questions de la spec brouillon `024-ombres-ciel-et-image/008-…`.
+
+| Question | Réponse |
+|---|---|
+| Crates | cinq crates neuves, un module par fonction (DEC-101) |
+| Niveaux de rendu | cinq niveaux dans toutes les specs (T-RND-40) ; `032` s'aligne ; le niveau sans plafond du film reste (DEC-146) |
+| Courbe de sortie | `peak_adaptive` si le banc B-oci-10 la valide ; `neutral` d'ici là |
+| Arcs-en-ciel et éclairs | dès P3, aux niveaux hauts |
+| Profondeur d'ombre 16 bits et Warner US 12,315,068 | la spec lit la revendication 1 et prend une voie hors de celle-ci (DEC-332) ; aucune attente du conseil |
