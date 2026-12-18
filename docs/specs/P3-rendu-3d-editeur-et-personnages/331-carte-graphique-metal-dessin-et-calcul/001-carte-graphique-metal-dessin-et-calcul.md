@@ -1,7 +1,7 @@
 # 331 — `metal-dessin`
 
 - **Famille** : P3
-- **État** : EN COURS
+- **État** : FUSIONNÉ le 2026-12-19
 - **Ce que c'est** : les dessins et lancements encodés sous Metal
 
 ## La ligne du plan, telle qu'écrite
@@ -76,4 +76,19 @@ Sources : https://developer.apple.com/documentation/metal/mtl4rendercommandencod
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+Le lot tient les points ci-dessus. Ce qu'il change :
+
+| Crate | Ce qui change |
+|-------|---------------|
+| `t3dd_gpu_metal` | les dessins, dessins indirects et lancements encodés sous Metal ; les états de profondeur partagés ; un dessin sans pipeline refusé ; une coupure dans une passe de rendu sautée |
+| `t3dd_gpu` | l'exécuteur de référence saute et refuse ce que Metal saute et refuse (données poussées, coupure, dessin sans pipeline) ; la place des accès déclarés est commune à la liste (décision 077) ; les messages et constantes partagés dans `backend/submit.rs` |
+| `t3dd_metal_bridge` | la lecture d'une case de relecture libre ; « non joué » quand aucun adaptateur ne prend Metal 4 |
+| `t3dd_shader` | les shaders d'essai scellés du lot, dont celui du cas (f) |
+| `tools/check.sh` | `bridge-alloc` saute l'essai de dessin sans `slangc` |
+
+**Vérification.**
+- Relecture complète : trois tours, le plafond. Les corrections du tour 3 n'ont pas eu de quatrième tour. La conformité les a relues.
+- Conformité : un premier passage « à reprendre » (valeurs en dur, place des accès comptée par passe, écarts entre référence et Metal, points 15, 16 et 18 inexacts, doublons, liens morts, pages d'aide). Tous corrigés. Second passage : conforme.
+- Écarts mineurs laissés, inscrits dans la liste : rang d'état de profondeur lié à l'ordre de `CompareOp` ; tailles écrites en chiffres dans trois essais ; message `gpu.table_full` qui nomme `declared_per_pass` mais donne la place entière.
+- Choix du mainteneur : sur un Mac sans Metal 4 ou sans `slangc`, les essais concernés disent « non joué » au lieu d'échouer.
+- `tools/check.sh` passé en entier le 2026-12-19.
