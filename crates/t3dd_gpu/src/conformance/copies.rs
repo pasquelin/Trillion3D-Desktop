@@ -14,7 +14,7 @@ use crate::model::capability::{step_of_limit, widen_limit};
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, TextureId};
 use crate::queue::QueueRole;
-use crate::readback::ReadSource;
+use crate::readback::{ReadSource, ReadTicket};
 use crate::tape::cut::Layout;
 use crate::tape::format::{
     BufferCopy, BufferRange, BufferRef, BufferTexels, CHANNELS, ColorAttachment, EXTENT_AXES,
@@ -127,12 +127,9 @@ pub(super) fn buffer_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFail
     // A reading of zero bytes: a reading of nothing, written empty (`docs/design/gpu.md`
     // amendment 29 line 3).
     let empty = ReadSource::Buffer(whole(second, 0));
-    let (empty_tape, empty_ticket) = stage.copies_read(QueueRole::Main, empty, |_| Ok(()))?;
-    let value = stage.run(QueueRole::Main, &[&tape, &empty_tape])?;
-    stage.reach(QueueRole::Main, value)?;
-    let read = stage.read(ticket, BUFFER_BYTES)?;
+    let (read, empty_read) = run_with_empty_read(stage, &tape, ticket, empty, BUFFER_BYTES)?;
     holds(
-        stage.read(empty_ticket, 0)?.is_empty(),
+        empty_read.is_empty(),
         "a reading of zero bytes reads nothing",
     )?;
     let (head, middle, tail) = around_middle(&read);
@@ -151,6 +148,22 @@ pub(super) fn buffer_copy(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFail
     Ok(CaseOutcome::Played {
         footprint: footprint(&read),
     })
+}
+
+/// Runs `tape` on the main queue of `stage`, then a reading of `empty`, a source of no byte;
+/// waits for both and gives the bytes of `ticket` and those of the empty reading, rows of `row`
+/// bytes each (all of them for a buffer).
+fn run_with_empty_read(
+    stage: &Stage<'_>,
+    tape: &CommandTape,
+    ticket: ReadTicket,
+    empty: ReadSource,
+    row: u64,
+) -> Result<(Vec<u8>, Vec<u8>), CaseFailure> {
+    let (empty_tape, empty_ticket) = stage.copies_read(QueueRole::Main, empty, |_| Ok(()))?;
+    let value = stage.run(QueueRole::Main, &[tape, &empty_tape])?;
+    stage.reach(QueueRole::Main, value)?;
+    Ok((stage.read(ticket, row)?, stage.read(empty_ticket, row)?))
 }
 
 /// Two textures of the cases of texels, copied from and into, their uploads open (of
@@ -560,17 +573,14 @@ pub(super) fn empty_texel_copies(stage: &mut Stage<'_>) -> Result<CaseOutcome, C
         extent: [width, 0],
         format: COPIED_FORMAT,
     };
-    let (empty_tape, empty_ticket) = stage.copies_read(QueueRole::Main, empty, |_| Ok(()))?;
     // Every command encoded: an empty copy skipped fails the case here.
-    let value = stage.run(QueueRole::Main, &[&tape, &empty_tape])?;
-    stage.reach(QueueRole::Main, value)?;
-    let read = stage.read(ticket, row)?;
+    let (read, empty_read) = run_with_empty_read(stage, &tape, ticket, empty, row)?;
     holds(
         read == texels,
         "the empty copies leave the texels of the first",
     )?;
     holds(
-        stage.read(empty_ticket, row)?.is_empty(),
+        empty_read.is_empty(),
         "a reading of a region with no texel reads nothing",
     )?;
     Ok(CaseOutcome::Played {
