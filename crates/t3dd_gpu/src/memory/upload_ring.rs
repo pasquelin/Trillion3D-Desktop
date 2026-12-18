@@ -35,7 +35,8 @@ use t3dd_journal::journal;
 
 use crate::backend::DeviceBackend;
 use crate::backend::objects::{
-    CreateRequest, NativeQueue, NativeSlot, NativeWait, RegionOutcome, Released, ResourceDesc,
+    CreateRequest, NativeQueue, NativeSlot, NativeWait, ObjectBackend, RegionOutcome, Released,
+    ResourceDesc,
 };
 use crate::device::GpuDevice;
 use crate::memory::kinds::{BufferDesc, BufferUsage, MemoryKind};
@@ -330,24 +331,35 @@ impl UploadRing {
         held.refused_slices.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Checks that the region `region` names is in the state its pass expects, as an upload of
-    /// the recording does: what the pushed data of a tape takes its slice from at the encoding.
+    /// Takes a slice of `bytes` from `region`, found in the state `expected`, by the
+    /// `upload_write` of `backend`, and returns its offset: the one path of every slice, an
+    /// upload of the recording or the pushed data of a tape at the encoding. A refusal for want
+    /// of room counts `counted` bytes refused to the region, so that the ring grows at the next
+    /// service point.
     ///
     /// # Errors
     ///
-    /// `gpu.usage_mismatch` for a pass without a region, a region not open, or a lease spent;
-    /// `gpu.out_of_bounds`.
-    pub(crate) fn check_region(&self, region: PassRegion) -> Result<(), GpuError> {
-        self.region_expected(region.index(), region.expected())
-            .map(drop)
-    }
-
-    /// Counts one slice of `bytes` refused for want of room in the region `region` names, as an
-    /// upload of the recording counts it; nothing for a region outside the ring.
-    pub(crate) fn count_refused(&self, region: PassRegion, bytes: u64) {
-        if let Ok(held) = self.region(region.index()) {
-            self.count_refusal(held, bytes);
-        }
+    /// Those of `ObjectBackend::upload_write`, `gpu.upload_full` with the bytes asked;
+    /// `gpu.usage_mismatch` for a pass without a region, a region not open, or a lease spent.
+    pub(crate) fn take_slice(
+        &self,
+        backend: &dyn ObjectBackend,
+        region: u32,
+        expected: u64,
+        bytes: u64,
+        counted: u64,
+        write: &mut dyn FnMut(&mut UploadBytes<'_>),
+    ) -> Result<u64, GpuError> {
+        let held = self.region_expected(region, expected)?;
+        backend
+            .upload_write(region, bytes, write)
+            .map_err(|error| match error {
+                GpuError::UploadFull { left, .. } => {
+                    self.count_refusal(held, counted);
+                    GpuError::UploadFull { asked: bytes, left }
+                }
+                error => error,
+            })
     }
 
     /// The ring of a device sized by `sizes`, its buffer made on `backend` with the mark of
@@ -791,16 +803,10 @@ impl GpuDevice {
         counted: u64,
         write: &mut dyn FnMut(&mut UploadBytes<'_>),
     ) -> Result<UploadChunk, GpuError> {
-        let ring = &self.objects.upload;
-        let held = ring.region_expected(region, expected)?;
-        match self.backend_ref().upload_write(region, bytes, write) {
-            Ok(offset) => Ok(UploadChunk { offset, bytes }),
-            Err(GpuError::UploadFull { left, .. }) => {
-                ring.count_refusal(held, counted);
-                Err(GpuError::UploadFull { asked: bytes, left })
-            }
-            Err(error) => Err(error),
-        }
+        self.objects
+            .upload
+            .take_slice(self.backend_ref(), region, expected, bytes, counted, write)
+            .map(|offset| UploadChunk { offset, bytes })
     }
 
     /// Adds `bytes` to the bytes the region `region` refused for want of room since its
@@ -1331,9 +1337,14 @@ mod tests {
 
     /// Takes `bytes` from the region `region` names, as a pass with that region does.
     fn upload_by(device: &GpuDevice, region: PassRegion, bytes: u64) -> Result<(), GpuError> {
-        let (index, expected) = region.parts();
         device
-            .take_upload_slice(index, expected, bytes, bytes, &mut write_nothing)
+            .take_upload_slice(
+                region.index(),
+                region.expected(),
+                bytes,
+                bytes,
+                &mut write_nothing,
+            )
             .map(|_| ())
     }
 

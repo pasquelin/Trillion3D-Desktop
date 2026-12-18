@@ -187,12 +187,6 @@ impl PassRegion {
         self.expected
     }
 
-    /// For the tests: the index of its region and the word an upload expects it in.
-    #[cfg(test)]
-    pub(crate) const fn parts(self) -> (u32, u64) {
-        (self.index, self.expected)
-    }
-
     /// The region of an image named by a pass of a native queue other than the main one: it
     /// expects what a pass without a region expects, so its upload is refused, and its tape is
     /// refused at `finish` when a command names the upload ring. Only the list of the image on

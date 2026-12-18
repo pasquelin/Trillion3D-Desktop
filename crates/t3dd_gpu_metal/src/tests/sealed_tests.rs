@@ -17,8 +17,9 @@ use t3dd_gpu::conformance::{
 use t3dd_gpu::{
     AccessMask, BufferCopy, BufferId, BufferUsage, CommandTape, CompareOp, DRAW_ARGS_BYTES,
     DepthState, DeviceOptions, DrawArgs, GpuDevice, GpuError, GpuHandleSettings, MemoryKind,
-    PassRegion, PipelineId, PipelineState, QueueRole, ReadTicket, RegionOutcome, ResourceState,
-    SkipReason, StageMask, SyncCut, TextureDesc, TextureId, TextureUsage, ViewDesc, ViewResource,
+    MetalApi, PassRegion, PipelineId, PipelineState, QueueRole, ReadTicket, RegionOutcome,
+    ResourceState, SkipReason, StageMask, SyncCut, TextureDesc, TextureId, TextureUsage, ViewDesc,
+    ViewResource,
 };
 
 use super::draw::{
@@ -279,6 +280,7 @@ fn pipelines_hold_their_own_bound() {
         let Some(draw) = DrawCard::with(options) else {
             continue;
         };
+        let device = draw.device();
         let tested = draw
             .shaders
             .depth_pair((COLOUR, DEPTH), Some(NEAREST), name(), account());
@@ -286,11 +288,9 @@ fn pipelines_hold_their_own_bound() {
         while made.len() < most as usize {
             made.push(draw.triangle());
         }
-        let past =
-            draw.device()
-                .create_pipeline_now(&draw.shaders.triangle(COLOUR, name(), account()));
+        let past = device.create_pipeline_now(&draw.shaders.triangle(COLOUR, name(), account()));
         assert_eq!(
-            draw.device().pipeline_state(past),
+            device.pipeline_state(past),
             PipelineState::Failed {
                 error: GpuError::TableFull {
                     table: "pipelines",
@@ -301,7 +301,6 @@ fn pipelines_hold_their_own_bound() {
             "{api:?}"
         );
         // A pipeline given back makes room again, once the service point gave its object back.
-        let device = draw.device();
         let given = made.pop().unwrap_or_else(|| panic!("a pipeline made"));
         assert_eq!(device.release_pipeline(given), Ok(()));
         served_until(
@@ -439,15 +438,9 @@ fn drawing_cases_agree_under_both_paths() {
     // The reference does not depend on the path: played once.
     let reference = play(&reference, case, TEST_WAIT_LIMIT);
     for api in BOTH_PATHS {
-        let Some(device) = open(&DeviceOptions {
-            metal_api: api,
-            ..DeviceOptions::default()
-        }) else {
+        let Some(device) = sealed_device(api) else {
             continue;
         };
-        if sealed_shaders(&device).is_none() {
-            continue;
-        }
         // Played again while the pools of the background run short: they come back once the card
         // let them go, and a refusal counted grows the reservoir at the next service point.
         let deadline = Instant::now() + TEST_WAIT_LIMIT;
@@ -474,6 +467,16 @@ fn drawing_cases_agree_under_both_paths() {
             case.name()
         );
     }
+}
+
+/// The device of `api` when it reads the package; `None`, said skipped, without the path or the
+/// package.
+fn sealed_device(api: MetalApi) -> Option<GpuDevice> {
+    let device = open(&DeviceOptions {
+        metal_api: api,
+        ..DeviceOptions::default()
+    })?;
+    sealed_shaders(&device).map(|_| device)
 }
 
 /// Fixed (test): the side of the grid of groups the kernel that marks runs in the case (d) of the
@@ -520,22 +523,25 @@ impl FoldedCompute {
             .with(BufferUsage::INDIRECT)
             .with(BufferUsage::COPY_SOURCE)
             .with(BufferUsage::COPY_DESTINATION);
-        let resident = |bytes| {
-            let buffer = device
+        let [marks, args, source, read] = [
+            Self::MARKS_BYTES,
+            DRAW_ARGS_BYTES,
+            DRAW_ARGS_BYTES,
+            Self::READ_BYTES,
+        ]
+        .map(|bytes| {
+            device
                 .create_buffer(&buffer_desc(bytes, MemoryKind::Device, written), None)
-                .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
-            served_until(
-                || device.serve_objects(),
-                "the buffer becomes resident",
-                || device.buffer_state(buffer) == ResourceState::Ready,
-            );
-            buffer
-        };
-        let (marks, args, source, read) = (
-            resident(Self::MARKS_BYTES),
-            resident(DRAW_ARGS_BYTES),
-            resident(DRAW_ARGS_BYTES),
-            resident(Self::READ_BYTES),
+                .unwrap_or_else(|error| panic!("a buffer: {error:?}"))
+        });
+        served_until(
+            || device.serve_objects(),
+            "the buffers become resident",
+            || {
+                [marks, args, source, read]
+                    .iter()
+                    .all(|buffer| device.buffer_state(*buffer) == ResourceState::Ready)
+            },
         );
         let drawn = device
             .create_texture(
@@ -655,8 +661,14 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
         // Read alone, by the copies of (e) and (f): written once.
         FoldedCompute::write(&device, compute.source, &DISPATCH);
         for round in 0..FOLDED_ROUNDS {
-            // (d) A write by compute read by a copy.
-            FoldedCompute::zero(&device, &[(marks, FoldedCompute::MARKS_BYTES)]);
+            // (d) A write by compute read by a copy; the buffer case (f) reads into zeroed too.
+            FoldedCompute::zero(
+                &device,
+                &[
+                    (marks, FoldedCompute::MARKS_BYTES),
+                    (compute.read.0, FoldedCompute::READ_BYTES),
+                ],
+            );
             FoldedCompute::open_region(&device);
             let marked = compute_tape(&device, QueueRole::Compute, image, |pass| {
                 assert_eq!(pass.set_pipeline(compute.mark_groups), Ok(()));
@@ -706,7 +718,6 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
             // drew.
             let (drawn, drawn_case) = compute.drawn;
             let (read, read_case) = compute.read;
-            FoldedCompute::zero(&device, &[(read, FoldedCompute::READ_BYTES)]);
             run_tapes(
                 &device,
                 &[&folded.clear(QueueRole::Main, drawn, OTHER)],
@@ -781,16 +792,8 @@ fn pipeline_is_made_off_the_workers_of_the_image() {
     for api in BOTH_PATHS {
         // The path and the package, read on a device of the test first, said skipped as every
         // test of the realization says it.
-        {
-            let Some(device) = open(&DeviceOptions {
-                metal_api: api,
-                ..DeviceOptions::default()
-            }) else {
-                continue;
-            };
-            if sealed_shaders(&device).is_none() {
-                continue;
-            }
+        if sealed_device(api).is_none() {
+            continue;
         }
         let scheduler = Scheduler::start(
             &t3dd_tasks::test_support::test_config(),
@@ -814,12 +817,11 @@ fn pipeline_is_made_off_the_workers_of_the_image() {
         let made_here = t3dd_collections::intern("made_off_the_workers_of_the_image")
             .unwrap_or_else(|error| panic!("a name: {error:?}"));
         let id = device.create_pipeline(&shaders.triangle(COLOUR, made_here, account()));
-        let deadline = Instant::now() + TEST_WAIT_LIMIT;
-        while device.pipeline_state(id) == PipelineState::Pending {
-            assert!(Instant::now() < deadline, "{api:?}: the pipeline is made");
-            let _ = hosted::serve(&mut host, &mut world);
-            std::thread::yield_now();
-        }
+        served_until(
+            || hosted::serve(&mut host, &mut world),
+            "the pipeline is made",
+            || device.pipeline_state(id) != PipelineState::Pending,
+        );
         assert_eq!(device.pipeline_state(id), PipelineState::Ready, "{api:?}");
         let here = std::thread::current().name().map(String::from);
         let threads: Vec<Option<String>> = MADE_ON

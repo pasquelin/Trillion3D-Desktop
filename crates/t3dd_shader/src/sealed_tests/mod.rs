@@ -34,8 +34,7 @@ const NO_PACKAGE: &str = "skipped: no sealed test shaders (run cargo xtask call 
 struct TestShaders {
     table: Vec<u8>,
     signature: [u8; SIGNATURE_BYTES],
-    /// Per artifact of the table: its name (`triangle`, `depth_pair`, `write_args`,
-    /// `read_texels`) and its bytes.
+    /// Per artifact of the table: its name and its bytes.
     artifacts: Vec<(String, Vec<u8>)>,
 }
 

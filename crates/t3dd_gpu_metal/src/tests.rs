@@ -43,7 +43,7 @@ mod stop_in_slices;
 // The drawing and the compute through the layer: the aids the sealed tests share, the check of the
 // declared accesses, the test of the allocations of the drawing.
 mod draw;
-use draw::{copies_tape, render_tape};
+use draw::{cleared, copies_tape, render_tape};
 // The tests that need the sealed test shaders, run by the step `sealed-draw`.
 mod sealed_tests;
 
@@ -276,6 +276,16 @@ struct Card {
     ring: ReadbackRing,
     textures: Vec<TextureId>,
     buffers: Vec<BufferId>,
+}
+
+/// Service points of `device` for [`SETTLE`]: the pool of a round given back. The service point of
+/// the module, played outside it: the upload ring made and its background regions opened.
+fn settle_service_points(device: &GpuDevice) {
+    let settled = Instant::now();
+    while settled.elapsed() < SETTLE {
+        let _ = t3dd_gpu::conformance::service_point(device);
+        std::thread::yield_now();
+    }
 }
 
 impl Card {
@@ -2404,16 +2414,11 @@ impl Folded {
 
     /// A tape on `role` that clears `texture` to `color` by a render pass.
     fn clear(&self, role: QueueRole, texture: TextureId, color: [f32; 4]) -> CommandTape {
-        let colors = [ColorAttachment {
-            target: TextureRegion::corner(texture),
-            load: LoadAction::Clear(color),
-            store: StoreAction::Store,
-        }];
         render_tape(
             &self.device,
             role,
             PassRegion::without(),
-            (&colors, None),
+            (&[cleared(texture, color)], None),
             |_| {},
         )
     }
@@ -2432,17 +2437,17 @@ impl Folded {
         }
     }
 
-    /// A pass of copies of the main queue that reads the corner of `texture` back, after `cuts`;
-    /// its ticket.
-    fn read_texels(&self, texture: TextureId, cuts: &[SyncCut]) -> (CommandTape, ReadTicket) {
+    /// A pass of copies of the main queue that reads the corner of the shared texture back,
+    /// after its writes of colour; its ticket.
+    fn read_shared(&self) -> (CommandTape, ReadTicket) {
         let mut ticket = None;
         let tape = self.copies(QueueRole::Main, |pass| {
-            pass.cuts(cuts);
+            pass.cuts(&[AFTER_COLOUR, AFTER_COPY]);
             ticket = pass
                 .read_back(
                     &self.ring,
                     ReadSource::Texture {
-                        from: TextureRegion::corner(texture),
+                        from: TextureRegion::corner(self.shared),
                         extent: EXTENT,
                         format: TextureFormat::Rgba8Unorm,
                     },
@@ -2513,7 +2518,7 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
         for round in 0..FOLDED_ROUNDS {
             // (a) Render then copy.
             folded.prepare(SECOND, OTHER);
-            let (read, ticket) = folded.read_texels(folded.shared, &[AFTER_COLOUR, AFTER_COPY]);
+            let (read, ticket) = folded.read_shared();
             let cleared = folded.clear(QueueRole::Compute, folded.shared, FIRST.0);
             let texels = folded.image(vec![read], vec![cleared], ticket);
             assert!(
@@ -2523,7 +2528,7 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
             // (b) Copy then render.
             folded.prepare(OTHER, SECOND);
             let cleared = folded.clear(QueueRole::Main, folded.shared, FIRST.0);
-            let (read, ticket) = folded.read_texels(folded.shared, &[AFTER_COLOUR, AFTER_COPY]);
+            let (read, ticket) = folded.read_shared();
             let copy = folded.source_copy();
             let copied = folded.copies(QueueRole::Compute, |pass| pass.copy_texture(&copy));
             let texels = folded.image(vec![cleared, read], vec![copied], ticket);
@@ -2542,7 +2547,7 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
                 });
             });
             let cleared = folded.clear(QueueRole::Main, folded.shared, FIRST.0);
-            let (read, ticket) = folded.read_texels(folded.shared, &[AFTER_COLOUR, AFTER_COPY]);
+            let (read, ticket) = folded.read_shared();
             let waited = folded.clear(QueueRole::Compute, folded.shared, SECOND);
             let texels = folded.image(vec![leading, cleared, read], vec![waited], ticket);
             assert!(
@@ -2655,13 +2660,7 @@ fn a_background_round_allocates_nothing() {
         let (copies, ticket) = record(&card);
         card.run(&[&clear, &copies]);
         read(&card, ticket);
-        let settled = Instant::now();
-        while settled.elapsed() < SETTLE {
-            // The service point of the module, played outside it: the upload ring made and its
-            // background regions opened.
-            let _ = t3dd_gpu::conformance::service_point(&card.device);
-            std::thread::yield_now();
-        }
+        settle_service_points(&card.device);
     }
     let (copies, ticket) = record(&card);
     // A wait already reached, inside the count: it reads the values and never sleeps.

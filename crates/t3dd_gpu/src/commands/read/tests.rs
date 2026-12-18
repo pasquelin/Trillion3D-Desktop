@@ -76,7 +76,7 @@ pub(crate) fn texture_of(
 
 /// The bytes the passes under `header` took from the upload ring of `device`, as of each call.
 fn taken_of<'a>(device: &'a GpuDevice, header: &PassHeader) -> impl Fn() -> u64 + use<'a> {
-    let (region, _) = header.region.parts();
+    let region = header.region.index();
     move || {
         device
             .backend_ref()

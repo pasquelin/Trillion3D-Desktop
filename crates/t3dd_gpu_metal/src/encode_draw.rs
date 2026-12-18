@@ -23,9 +23,9 @@ use t3dd_base::RawHandle;
 use t3dd_gpu::{
     ATTACHMENT_WITHOUT_TARGET_USE, BufferId, BufferUsage, CHANNELS, CommandTape, CommandWords,
     DeviceObject, EXTENT_AXES, GROUP_AXES, GpuError, GpuValidateSettings, HandleKind, HandleTable,
-    HandleWord, LoadAction, ObjectBackend, Opcode, PLACE_FIELDS, PassKind, PassRegion,
-    RenderCounts, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, TextureId,
-    TextureUsage, UploadBytes, check_inside, faulty_command, misused_command,
+    HandleWord, LoadAction, Opcode, PLACE_FIELDS, PassKind, PassRegion, RenderCounts,
+    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, TextureId, TextureUsage, UploadBytes,
+    check_inside, faulty_command, misused_command,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -645,10 +645,6 @@ impl MetalDevice {
                 what: "pushed data without an upload ring",
             }));
         };
-        handles
-            .check_upload_region(state.region)
-            .map_err(faulty_command)?;
-        let bytes = u64::from(length);
         // One word of the tape per word of the slice, its last one cut to the bytes asked.
         let mut write = |slice: &mut UploadBytes<'_>| {
             for at in (0..widen(length)).step_by(size_of::<u32>()) {
@@ -658,14 +654,9 @@ impl MetalDevice {
                 let _ = slice.write(at, word.get(..left).unwrap_or(&word));
             }
         };
-        let offset = self
-            .upload_write(state.region.index(), bytes, &mut write)
-            .map_err(|error| {
-                if matches!(error, GpuError::UploadFull { .. }) {
-                    handles.count_refused_upload(state.region, bytes);
-                }
-                faulty_command(error)
-            })?;
+        let offset = handles
+            .take_pushed_slice(self, state.region, u64::from(length), &mut write)
+            .map_err(faulty_command)?;
         let push = Some(bridge::PushData {
             ring: ring.ring.slot(),
             offset,

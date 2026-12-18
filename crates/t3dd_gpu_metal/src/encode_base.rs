@@ -887,16 +887,12 @@ impl MetalDevice {
         if is_drawing(opcode) {
             return self.encode_drawing(handles, opcode, words, batch, state);
         }
-        if matches!(
-            opcode,
-            Opcode::CopyBuffer | Opcode::CopyTexture | Opcode::FillBuffer | Opcode::ReadBack
-        ) {
-            state.copy_ends_compute();
-        }
+        // Each copy ends the compute pass open, in its own arm: one list of the copies.
         match opcode {
             Opcode::ChunkEnd | Opcode::Accesses | Opcode::NextPhase => Ok(()),
             Opcode::Cuts => self.cuts(words, batch, state),
             Opcode::CopyBuffer => {
+                state.copy_ends_compute();
                 let (from, offset, bytes) = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let to = words.handle().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let to_offset = words.wide();
@@ -921,6 +917,7 @@ impl MetalDevice {
                 batch.copy_buffer(self.bridge(), &copy).map_err(skip)
             }
             Opcode::CopyTexture => {
+                state.copy_ends_compute();
                 let open = (batch, &*state);
                 match CopyKind::from_word(words.word()).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)? {
                     CopyKind::BufferToTexture => self.copy_rows_in(handles, words, open),
@@ -928,8 +925,14 @@ impl MetalDevice {
                     CopyKind::TextureToTexture => self.copy_between_textures(handles, words, open),
                 }
             }
-            Opcode::FillBuffer => self.fill(handles, words, (batch, state)),
-            Opcode::ReadBack => self.read_back(handles, words, batch, state),
+            Opcode::FillBuffer => {
+                state.copy_ends_compute();
+                self.fill(handles, words, (batch, state))
+            }
+            Opcode::ReadBack => {
+                state.copy_ends_compute();
+                self.read_back(handles, words, batch, state)
+            }
             // Every command of drawing and of compute went to the encoding of the drawing above.
             _ => Err(later(opcode.as_str())),
         }
