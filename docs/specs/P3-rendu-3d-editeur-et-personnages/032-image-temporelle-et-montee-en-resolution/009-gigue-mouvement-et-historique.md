@@ -33,7 +33,7 @@ premier n'apporte rien de plus pour ce besoin et rallonge la suite.
 **La forme pure, pour le film.** `JitterPlan::offset_for_key(sequence, key, seed)` rend le décalage
 d'une clé d'échantillon (`SampleKey { image, sample }` du séquenceur, `367`) et de la graine du travail,
 sans état ni compteur : même clé, même décalage, sur toute machine. Le mode de référence de `014`
-l'appelle en film (demande de `367`, §13.3 bis). Essai `jitter_for_a_key_is_pure`.
+l'appelle en film (demande de `367`, partie `012`, §13.3 ; réponse de cette spec en partie `017`, §13.3 bis). Essai `jitter_for_a_key_is_pure`.
 
 **L'indice.** `i = (images depuis la dernière coupure) mod L`. Le décalage vaut l'échantillon `i + 1` de
 la suite, recentré dans [−0,5 ; 0,5[, en pixels de rendu. Il s'écrit dans le bloc de caméra (`014`
