@@ -1,8 +1,12 @@
-//! The test of a host that installs the module `shader` (`core.md` amendment 90 point 5,
-//! `gpu.md` amendment 80 line 4): without a package, the gate empty, the first window of loading
+//! The test of a host that installs the module `shader` (core decision 090, row 5; gpu decision
+//! 080, row 4; spec 334, point 1): without a package, the gate empty, the first window of loading
 //! closes, the module `gpu` says the loading ended to its device, the module `shader` follows it,
 //! and no pipeline counts after the loading. Its sealed twins, with packages, are in
 //! `sealed_tests/loading.rs`.
+//!
+//! - core decision 090: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/137-core-decision-090-validation.md`
+//! - gpu decision 080: `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/169-gpu-decision-080-gpu-pipelines-vie-ce-que-le-code-de-lamendeme.md`
+//! - spec 334: `docs/specs/P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement/001-modules-porte-de-chargement.md`
 
 use t3dd_module::LoadingPhase;
 

@@ -212,7 +212,8 @@ impl ModuleDefinition for ShaderModule {
         declared.commands(&crate::commands::SET);
         let _ = declared.memory_account(ACCOUNT)?;
         // The lists of the pipelines of the compiled shapes, handed by the render graph through
-        // the window of loading (`core.md` amendment 90 point 5 (b)).
+        // the window of loading (core decision 090, row 5 (b):
+        // `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/137-core-decision-090-validation.md`).
         declared.loading_depot_takes(t3dd_gpu::SHAPE_PIPELINES_DEPOT);
         Ok(declared)
     }
@@ -976,7 +977,7 @@ impl Running {
     }
 
     /// The packages asked and not read yet, the one being read or hashed included: what the
-    /// window of loading waits for besides the gate (`core.md` amendment 90 point 5 (b) (i)).
+    /// window of loading waits for besides the gate (core decision 090, row 5 (b) (i)).
     fn readings(&self, state: &ShaderState) -> u32 {
         let in_flight = self.pacing.reading.is_some() || self.hashing.is_some();
         t3dd_base::saturated_u32(state.asked.len()).saturating_add(u32::from(in_flight))

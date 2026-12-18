@@ -921,8 +921,8 @@ struct Live {
     objects: ObjectService,
     /// The service of its pipelines.
     pipelines: PipelineService,
-    /// What the module reads of the window of loading of the host (`docs/design/core.md`
-    /// amendment 90 point 2 (e), `gpu.md` amendment 67 line 11).
+    /// What the module reads of the window of loading of the host (core decision 090, row 2 (e);
+    /// gpu decision 067, row 11: see `follow_loading`).
     loading: LoadingWatch,
 }
 
@@ -977,7 +977,9 @@ impl Live {
 /// Says the loading ended to `device` (C-3) once the first window of loading of the host closed,
 /// as `loading` reads it: once, a second call changing nothing; one atomic load and the flag of
 /// the device otherwise. The closing wakes the module, which watches the window: no other service
-/// is needed (`gpu.md` amendment 67 line 11).
+/// is needed. Design: gpu decision 067, row 11
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/156-gpu-decision-067-note-jumelle-a-lamendement-62-ligne-16-b.md`); core decision 090
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/137-core-decision-090-validation.md`).
 fn follow_loading(loading: &LoadingWatch, device: &GpuDevice) {
     if let LoadingPhase::Closed { epoch } = loading.phase()
         && epoch > 0
@@ -1098,6 +1100,6 @@ pub(crate) mod tests;
 // The tests of the gate of the image through the module (`docs/design/gpu.md` amendment 47).
 #[cfg(test)]
 mod tests_gate;
-// The tests of the window of loading through the module (`docs/design/core.md` amendment 90).
+// The tests of the window of loading through the module (core decision 090, row 5 (c)).
 #[cfg(test)]
 mod tests_loading;

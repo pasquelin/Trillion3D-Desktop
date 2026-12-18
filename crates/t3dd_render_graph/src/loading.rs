@@ -1,5 +1,9 @@
-//! The part the module takes in the window of loading of the host (`render-graph.md` amendment 2,
-//! `core.md` amendment 90 point 5 (a)).
+//! The part the module takes in the window of loading of the host (render graph R2; core decision
+//! 090, row 5 (a); spec 334).
+//!
+//! - render graph R2: `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/011-retenue-de-chargement-et-depot-des-formes.md`
+//! - core decision 090: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/137-core-decision-090-validation.md`
+//! - spec 334: `docs/specs/P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement/001-modules-porte-de-chargement.md`
 //!
 //! - **The shapes it hands `shader`** through the depot `render.shape_pipelines`
 //!   (`t3dd_gpu::SHAPE_PIPELINES_DEPOT`), which neither module depends on the other for: each
@@ -26,7 +30,7 @@ use crate::graphs::RenderGraphs;
 
 /// Fixed (structure): the eight bits of head of the owner of a shape this module posts, so that the
 /// owners of `shader` (shapes, assets, outputs) never meet between modules
-/// (`render-graph.md` amendment 2 point 3 (a)).
+/// (render graph R2.3 (a); spec 334, point 5).
 pub(crate) const OWNER_PREFIX_RENDER_GRAPH: u64 = 0x01;
 /// Fixed (format): the bits of the owner under its prefix.
 pub(crate) const OWNER_BITS: u32 = 56;
@@ -130,7 +134,7 @@ impl ShapeLedger {
     }
 
     /// Whether the interrupted compilation of the output at `slot` starts again of itself: during a
-    /// window open, once per output and window (`render-graph.md` amendment 2 point 4), so that
+    /// window open, once per output and window (render graph R2.4; spec 334, point 4), so that
     /// the output never holds the window for ever, nor compiles without end what panics.
     pub(crate) fn restarts(&mut self, slot: usize) -> bool {
         if self.window.is_none() || self.restarted.contains(&slot) {

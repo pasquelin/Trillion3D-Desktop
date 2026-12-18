@@ -1,7 +1,10 @@
 //! The tests of what the module `gpu` does with the window of loading of the host
-//! (`docs/design/core.md` amendment 90 point 5 (c), `gpu.md` amendment 67 line 11): registered to
-//! its wakes, it says the loading ended to its device at the first closing, never before, and no
-//! other service is needed for it.
+//! (core decision 090, row 5 (c); gpu decision 067, row 11): registered to its wakes, it says the
+//! loading ended to its device at the first closing, never before, and no other service is needed
+//! for it.
+//!
+//! - core decision 090: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/137-core-decision-090-validation.md`
+//! - gpu decision 067: `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/156-gpu-decision-067-note-jumelle-a-lamendement-62-ligne-16-b.md`
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
@@ -178,7 +181,7 @@ static P_HOLDS_FIRST: PresentModule = PresentModule::new(
     &HOLDS_FIRST,
 );
 
-/// `first_window_end_marks_loading_done` (`core.md` amendment 90 point 6 (b)): while a module
+/// `first_window_end_marks_loading_done` (core decision 090, row 6 (b)): while a module
 /// holds the first window, the device is never told the loading ended, however many service
 /// points pass; the window closed, it is. Fault seen failing: the loading said ended before the
 /// window closed (at the first service of the module, as at the first shape deposited).
@@ -222,7 +225,7 @@ static P_HOLDS_ALONE: PresentModule = PresentModule::new(
     &HOLDS_ALONE,
 );
 
-/// `gpu_marks_loading_done_without_other_service` (`gpu.md` amendment 67 line 11): once the
+/// `gpu_marks_loading_done_without_other_service` (gpu decision 067, row 11): once the
 /// holder said the window done, nothing asks the service of the module `gpu` but the closing of
 /// the window; the device is told the loading ended all the same, at the service point after it.
 /// Fault seen failing: the module not registered to the wakes of the window, its service never

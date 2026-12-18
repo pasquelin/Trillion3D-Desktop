@@ -111,7 +111,7 @@ impl ModuleDefinition for RenderGraphModule {
         declared.resources(&RENDER_GRAPH_RESOURCES);
         declared.commands(&crate::commands::SET);
         let _ = declared.memory_account(ACCOUNT)?;
-        // The forms compiled, handed to `shader` through the window of loading (amendment 2).
+        // The forms compiled, handed to `shader` through the window of loading (render graph R2.3, `loading.rs`).
         declared.loading_depot_posts(t3dd_gpu::SHAPE_PIPELINES_DEPOT);
         Ok(declared)
     }

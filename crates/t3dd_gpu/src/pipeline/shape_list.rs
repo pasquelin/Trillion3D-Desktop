@@ -1,14 +1,17 @@
 //! What the render graph hands the module `shader` through the depot of the window of loading
-//! (`docs/design/core.md` amendment 90 point 3 (d), `gpu.md` amendment 67 line 11): the list of
-//! the pipelines of each compiled shape, and the shape let go. Neither module depends on the other;
+//! (core decision 090, row 3 (d); gpu decision 067, row 11; spec 334, point 2): the list of the
+//! pipelines of each compiled shape, and the shape let go. Neither module depends on the other;
 //! both require `gpu`, which writes the two values once.
+//!
+//! - core decision 090: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/137-core-decision-090-validation.md`
+//! - gpu decision 067: `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/156-gpu-decision-067-note-jumelle-a-lamendement-62-ligne-16-b.md`
+//! - spec 334: `docs/specs/P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement/001-modules-porte-de-chargement.md`
 
 use crate::image_gate::DeviceId;
 use crate::model::handles::PipelineId;
 
 /// Fixed (format): the name of the depot of the lists of pipelines of the compiled shapes: the
-/// render graph posts in it, `shader` takes from it (`docs/design/core.md` amendment 90 point 3
-/// (d)).
+/// render graph posts in it, `shader` takes from it (core decision 090, row 3 (d)).
 pub const SHAPE_PIPELINES_DEPOT: &str = "render.shape_pipelines";
 
 /// A compiled shape that came into place: the pipelines its passes declare, on its device, under

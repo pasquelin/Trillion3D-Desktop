@@ -740,8 +740,8 @@ pub struct RenderGraphs {
     now_ns: u64,
     /// The participants of the machine, read at the opening: the most units of a long pass.
     max_units: u32,
-    /// What the depot of the window of loading is owed of the forms (`render-graph.md`
-    /// amendment 2).
+    /// What the depot of the window of loading is owed of the forms (render graph R2.3:
+    /// `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/011-retenue-de-chargement-et-depot-des-formes.md`).
     pub(crate) shapes: ShapeLedger,
     /// The shape keys computed since the opening: what proves none is computed where nothing
     /// changed.
@@ -1592,7 +1592,7 @@ impl RenderGraphs {
         let retried = deposited
             && (output.failed.is_some() || output.tried.is_some_and(|tried| tried.interrupted));
         // An interruption during a window of loading starts again of itself, once per window
-        // (`render-graph.md` amendment 2 point 4): the output never holds the window for ever.
+        // (render graph R2.4; spec 334, point 4): the output never holds the window for ever.
         let retried = retried
             || (output
                 .tried

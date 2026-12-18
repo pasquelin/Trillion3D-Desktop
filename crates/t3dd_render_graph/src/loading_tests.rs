@@ -1,5 +1,8 @@
-//! The tests of the part of the module in the window of loading (`render-graph.md` amendment 2,
-//! point 5), on the reference backend, the window and the depot played by the test.
+//! The tests of the part of the module in the window of loading (render graph R2; spec 334), on
+//! the reference backend, the window and the depot played by the test.
+//!
+//! - render graph R2: `docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/011-retenue-de-chargement-et-depot-des-formes.md`
+//! - spec 334: `docs/specs/P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement/001-modules-porte-de-chargement.md`
 
 use core::any::Any;
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -214,7 +217,7 @@ fn pipeline(index: u32) -> PipelineId {
     PipelineId::from_raw(handle_at(index))
 }
 
-/// `compiled_shape_is_posted_with_its_pipelines` (amendment 2 point 3 (a)): a form that comes
+/// `compiled_shape_is_posted_with_its_pipelines` (R2.3 (a)): a form that comes
 /// into place is posted with the list of the pipelines its passes declare, on its device, under an
 /// owner whose eight bits of head are the prefix of the module. Fault seen failing: nothing posted
 /// at the end of the compilation.
@@ -231,7 +234,7 @@ fn compiled_shape_is_posted_with_its_pipelines() {
     assert_eq!(owner >> OWNER_BITS, OWNER_PREFIX_RENDER_GRAPH);
 }
 
-/// `dropped_variant_is_posted_released` (amendment 2 point 3 (b)): a form replaced — no variant is
+/// `dropped_variant_is_posted_released` (R2.3 (b); spec 334, point 5): a form replaced — no variant is
 /// kept yet (`graphe-variantes`), so the form before is dropped — is posted let go after the new
 /// one, under the owner it was posted with; an output closed, and the module stopped, post the
 /// form they let go. Owners are never used again. Fault seen failing: the form replaced never let
@@ -272,7 +275,7 @@ fn dropped_variant_is_posted_released() {
     assert_eq!(bench.played.take(), vec![Seen::Released(*second)]);
 }
 
-/// `full_depot_reposts_in_order` (amendment 2 point 3 (d)): a value the depot gives back, full,
+/// `full_depot_reposts_in_order` (R2.3 (d)): a value the depot gives back, full,
 /// is kept and posted first at the next point of service, the order kept; the window is not said
 /// done while a value waits. Fault seen failing: the value given back lost.
 #[test]
@@ -302,7 +305,7 @@ fn full_depot_reposts_in_order() {
     assert_eq!(bench.done(), 1);
 }
 
-/// `hold_done_once_every_output_has_its_shape` (amendment 2 point 4): during a window, the module
+/// `hold_done_once_every_output_has_its_shape` (R2.4; spec 334, point 3): during a window, the module
 /// says how many outputs still compile, and says the window done once each has its form in place
 /// and posted, once. Fault seen failing: the window said done with a compilation in flight.
 #[test]
@@ -329,7 +332,7 @@ fn hold_done_once_every_output_has_its_shape() {
     assert_eq!(bench.played.dones.load(Ordering::Acquire), 1, "said once");
 }
 
-/// `refused_compilation_does_not_hold_the_window` (amendment 2 point 4): a compilation refused
+/// `refused_compilation_does_not_hold_the_window` (R2.4): a compilation refused
 /// counts as ended; the form before stays, the window is said done. Fault seen failing: a refused
 /// output tried again for ever, the window held.
 #[test]
@@ -343,7 +346,7 @@ fn refused_compilation_does_not_hold_the_window() {
     assert!(bench.played.take().is_empty(), "nothing in place");
 }
 
-/// `interrupted_compilation_is_restarted_during_a_window` (amendment 2 point 4): a compilation cut
+/// `interrupted_compilation_is_restarted_during_a_window` (R2.4; spec 334, point 4): a compilation cut
 /// during a window, no contribution more, is started again of itself, and the window said done
 /// once its form is in place; cut a second time in the same window, it is not started again — a
 /// compilation that panics never runs without end — and the window is said done. Fault seen
@@ -401,7 +404,7 @@ fn interrupted_compilation_is_restarted_during_a_window() {
     assert_eq!(bench.done(), 2);
 }
 
-/// `late_taker_receives_every_live_shape` (amendment 2 point 3 (e)): forms in place before any
+/// `late_taker_receives_every_live_shape` (R2.3 (e)): forms in place before any
 /// taker are posted, all of them, in the order of their outputs, once a taker starts. Fault seen
 /// failing: a taker that starts after the forms receives none.
 #[test]
@@ -424,7 +427,7 @@ fn late_taker_receives_every_live_shape() {
     );
 }
 
-/// `restarted_taker_receives_them_again` (amendment 2 point 3 (e)): a taker started again (its
+/// `restarted_taker_receives_them_again` (R2.3 (e)): a taker started again (its
 /// life changed) receives every form in place again, under the same owners. Fault seen failing: a
 /// taker started again holds none of the forms.
 #[test]
@@ -438,7 +441,7 @@ fn restarted_taker_receives_them_again() {
     assert_eq!(bench.played.take(), first);
 }
 
-/// `no_taker_posts_nothing` (amendment 2 point 2): without a taker, nothing is made nor posted,
+/// `no_taker_posts_nothing` (R2.2): without a taker, nothing is made nor posted,
 /// whatever comes into place or is let go; the window is held as with one. Fault seen failing: the
 /// values made and kept without a taker.
 #[test]

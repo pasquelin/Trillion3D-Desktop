@@ -1,8 +1,11 @@
-//! The tests of the module in the window of loading of the host (`core.md` amendment 90 point 5
-//! (b), lot `porte-chargement-modules`): the modules `gpu` and `shader` hosted as a game hosts
+//! The tests of the module in the window of loading of the host (core decision 090, row 5 (b);
+//! spec 334, lot `porte-chargement-modules`): the modules `gpu` and `shader` hosted as a game hosts
 //! them, the first window armed as the facade arms it; the packages read by the module from its
 //! folder, its gate filled and emptied by the creations of the layer; the shapes of the render
 //! graph played by a module of the tests that posts in the same depot.
+//!
+//! - core decision 090: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/137-core-decision-090-validation.md`
+//! - spec 334: `docs/specs/P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement/001-modules-porte-de-chargement.md`
 
 use core::any::Any;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -235,8 +238,8 @@ fn owners(loading: &Loading) -> Vec<(t3dd_gpu::PipelineId, u32)> {
     })
 }
 
-/// `shape_lists_reach_admit_shape` and `released_shape_reaches_release` (`core.md` amendment 90
-/// point 6 (b)): the list of the pipelines of a shape, posted in the depot, makes the shape an
+/// `shape_lists_reach_admit_shape` and `released_shape_reaches_release` (core decision 090,
+/// row 6 (b)): the list of the pipelines of a shape, posted in the depot, makes the shape an
 /// owner of each in the module `shader`; the shape let go, its pipelines lose that owner. Fault
 /// seen failing: the depot never taken, the shape never an owner.
 #[test]
@@ -341,7 +344,7 @@ fn refused_shape_is_counted() {
 /// Fixed (test): the place of a pipeline no module made.
 const FOREIGN_PIPELINE: u32 = 7;
 
-/// `shader_holds_until_the_gate_is_empty` (`core.md` amendment 90 point 5 (b) (iii)): while a
+/// `shader_holds_until_the_gate_is_empty` (core decision 090, row 5 (b) (iii)): while a
 /// creation of the gate has not ended, the window stays open; it closes once the gate is empty,
 /// every creation asked made before the end of the loading, and none counted after it (C-3).
 /// Fault seen failing: the module saying the window done whatever its gate, the window closed
@@ -387,7 +390,7 @@ fn shader_holds_until_the_gate_is_empty() {
     loading.end();
 }
 
-/// `shader_wakes_on_the_last_creation_end` (`core.md` amendment 90 point 5 (b)): the last
+/// `shader_wakes_on_the_last_creation_end` (core decision 090, row 5 (b)): the last
 /// creation that ends asks the service of the module, which says the window done: nothing else
 /// asks it. Fault seen failing: without the wake of the ends of the creations, the module never
 /// served again, the window open until the wait of the test ran out.
@@ -449,7 +452,7 @@ fn hold_the_service(scheduler: &Scheduler) -> Sender<()> {
     release
 }
 
-/// `shader_holds_while_a_package_is_read_slowly` (`core.md` amendment 90 point 5 (b) (i)): a
+/// `shader_holds_while_a_package_is_read_slowly` (core decision 090, row 5 (b) (i)): a
 /// package whose reading is held by the test — the one worker of service that may read taken by a
 /// blocking job of the test — keeps the window open, whatever the gate, which is empty; let go,
 /// the package is read, its inventory made, and the window closes. Fault seen failing: the point
