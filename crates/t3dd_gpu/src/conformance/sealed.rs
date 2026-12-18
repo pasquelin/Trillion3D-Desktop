@@ -36,6 +36,8 @@ const TRIANGLE_FILE: &str = "triangle.metallib";
 const DEPTH_PAIR_FILE: &str = "depth_pair.metallib";
 /// Fixed (format): the file of the artifact of the kernels.
 const KERNELS_FILE: &str = "write_args.metallib";
+/// Fixed (format): the file of the artifact of the kernel that reads a texture.
+const READ_TEXELS_FILE: &str = "read_texels.metallib";
 /// Fixed (format): the functions of the triangle, of vertices and of fragments.
 const TRIANGLE_ENTRIES: [&str; 2] = ["triangle_vertex", "triangle_fragment"];
 /// Fixed (format): the functions of the pair of triangles.
@@ -58,6 +60,10 @@ pub enum SealedKernel {
     /// Writes the word 1 at the index of each group it runs, rows as wide as its first pushed
     /// word.
     MarkGroups,
+    /// Reads, for each group it runs, the texel at the place of the group in the texture whose
+    /// case its second pushed word names, and writes its first channel, scaled to 0..255, at the
+    /// index of the group, rows as wide as its first pushed word.
+    ReadTexels,
 }
 
 impl SealedKernel {
@@ -66,6 +72,7 @@ impl SealedKernel {
         match self {
             Self::WriteArgs => "write_args",
             Self::MarkGroups => "mark_groups",
+            Self::ReadTexels => "read_texels",
         }
     }
 }
@@ -87,12 +94,13 @@ pub enum SealedRead {
     Read(SealedShaders),
 }
 
-/// The package of the sealed test shaders, verified by a device, and its three artifacts.
+/// The package of the sealed test shaders, verified by a device, and its four artifacts.
 pub struct SealedShaders {
     package: VerifiedPackage,
     triangle: (Vec<u8>, u32),
     depth_pair: (Vec<u8>, u32),
     kernels: (Vec<u8>, u32),
+    read_texels: (Vec<u8>, u32),
     names: Names,
 }
 
@@ -102,6 +110,7 @@ struct Names {
     depth_pair: [NameId; 2],
     write_args: NameId,
     mark_groups: NameId,
+    read_texels: NameId,
 }
 
 impl SealedShaders {
@@ -120,9 +129,10 @@ impl SealedShaders {
                 read(TRIANGLE_FILE)?,
                 read(DEPTH_PAIR_FILE)?,
                 read(KERNELS_FILE)?,
+                read(READ_TEXELS_FILE)?,
             ))
         })();
-        let (table, signature, triangle, depth_pair, kernels) = match files {
+        let (table, signature, triangle, depth_pair, kernels, read_texels) = match files {
             Ok(files) => files,
             Err(what) => return SealedRead::Unreadable { what },
         };
@@ -139,8 +149,8 @@ impl SealedShaders {
         let Ok(package) = device.verify_package(&table, &signature) else {
             return SealedRead::OtherKey;
         };
-        let ranks = ranks_of(&table, [&triangle, &depth_pair, &kernels]);
-        let Some([triangle_rank, depth_pair_rank, kernels_rank]) = ranks else {
+        let ranks = ranks_of(&table, [&triangle, &depth_pair, &kernels, &read_texels]);
+        let Some([triangle_rank, depth_pair_rank, kernels_rank, read_texels_rank]) = ranks else {
             return SealedRead::OtherKey;
         };
         SealedRead::Read(Self {
@@ -148,6 +158,7 @@ impl SealedShaders {
             triangle: (triangle, triangle_rank),
             depth_pair: (depth_pair, depth_pair_rank),
             kernels: (kernels, kernels_rank),
+            read_texels: (read_texels, read_texels_rank),
             names,
         })
     }
@@ -196,14 +207,15 @@ impl SealedShaders {
         name: NameId,
         account: MemoryAccount,
     ) -> PipelineDesc<'_> {
-        let entry = match kernel {
-            SealedKernel::WriteArgs => self.names.write_args,
-            SealedKernel::MarkGroups => self.names.mark_groups,
+        let (artifact, entry) = match kernel {
+            SealedKernel::WriteArgs => (&self.kernels, self.names.write_args),
+            SealedKernel::MarkGroups => (&self.kernels, self.names.mark_groups),
+            SealedKernel::ReadTexels => (&self.read_texels, self.names.read_texels),
         };
         Self::desc(
             PipelineKind::Compute {
                 kernel: StageEntry {
-                    artifact: self.artifact(&self.kernels),
+                    artifact: self.artifact(artifact),
                     entry,
                 },
                 group: KERNEL_GROUP,
@@ -299,6 +311,7 @@ impl Names {
             depth_pair: [name(pair_vertex)?, name(pair_fragment)?],
             write_args: name(SealedKernel::WriteArgs.function())?,
             mark_groups: name(SealedKernel::MarkGroups.function())?,
+            read_texels: name(SealedKernel::ReadTexels.function())?,
         })
     }
 }

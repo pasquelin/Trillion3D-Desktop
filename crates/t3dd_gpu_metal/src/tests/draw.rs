@@ -267,10 +267,17 @@ pub(crate) fn ready_pipeline(device: &GpuDevice, desc: &PipelineDesc<'_>) -> Pip
 
 /// The case of a view a shader writes `buffer` through, made once `buffer` is resident.
 pub(crate) fn view_case(device: &GpuDevice, buffer: BufferId) -> u32 {
-    let view = ViewDesc {
-        resource: ViewResource::Buffer(buffer),
-        writable: true,
-    };
+    case_of(
+        device,
+        ViewDesc {
+            resource: ViewResource::Buffer(buffer),
+            writable: true,
+        },
+    )
+}
+
+/// The case of `view`, made once its resource is resident.
+pub(crate) fn case_of(device: &GpuDevice, view: ViewDesc) -> u32 {
     let deadline = Instant::now() + TEST_WAIT_LIMIT;
     loop {
         match device.create_view(&view) {
