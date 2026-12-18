@@ -5,14 +5,14 @@ Index : [code de jeu](006-code-de-jeu-sommaire-et-validation.md)
 
 | Couche | Ce qui change | Où | Comment | Délai visé (machine de mesure, exemple de la règle) |
 |--------|---------------|----|---------|-----------------------------------------------------|
-| 1. données | valeurs, modèles, cartes d'entrées, graphes de dialogue et de quête, courbes, scènes | **partout**, jeu livré compris pour les correctifs de données signés (025) | rechargement par poignées à la frontière d'image (T-IO-11, P4 ; DEC-328 « poignées qui suivent le rechargement ») | une image après la fin de la cuisson de l'asset (P4) |
+| 1. données | valeurs, modèles, cartes d'entrées, graphes de dialogue et de quête, courbes, scènes | **partout**, jeu livré compris pour les correctifs de données signés (023) | rechargement par poignées à la frontière d'image (T-IO-11, P4 ; DEC-328 « poignées qui suivent le rechargement ») | une image après la fin de la cuisson de l'asset (P4) |
 | 2. code Rust du jeu | corps de fonctions, systèmes ajoutés, types ajoutés | **poste de développement** : Windows, Linux, macOS, x86-64 et ARM64 | correctif binaire `subsecond`, appliqué entre deux pas (§3.15) | médiane ≤ 2 s, 95e centile ≤ 5 s (C-1 en plancher) |
 | 2 bis. disposition changée | un champ ajouté, retiré, retypé dans un composant existant | poste de développement | relance du processus avec l'état gardé dans le monde et migré (§3.17) | médiane ≤ 8 s, état gardé à 100 % des champs `saved` |
 | 2 ter. appareil sans compilation à la volée | systèmes du projet marqués | iPhone, iPad en développement (DEC-353) ; consoles conçues | systèmes compilés en WebAssembly, interprétés, même interface que les mods (§3.19) | médiane ≤ 5 s, poussée comprise |
 | 3. code de tiers | mods | partout où l'hôte des mods est pris | module WebAssembly remplacé entre deux pas (partie 010, §3.36) | un pas après la validation du module |
 
 Le **jeu livré est statique** : le module `code_reload` a la marque `development`, absente des deux
-sorties de 025 (`dev.shipped_build.check` le prouve). Rien de la couche 2 n'existe dans un jeu livré
+sorties de 023 (`dev.shipped_build.check` le prouve). Rien de la couche 2 n'existe dans un jeu livré
 (T-NON-42).
 
 | Unreal fait | Nous faisons | Gain attendu | Banc ou essai |
@@ -76,20 +76,6 @@ suspension ; une seule version du code vit à la fois.
 | la pause dépasse `frame.reload.max_pause_steps` | le pas reprend en retard, `frame.reload_overran` le dit (existant) | repris de `frame.md` |
 | la piste est en pause (le développeur a arrêté le temps) | l'échange se fait quand même au lot de service ; aucun pas n'est joué | `patch_applies_on_a_paused_track` |
 
-### 3.16 bis La forme de l'hôte de développement
-
-| Fichier généré sous `.t3dd/local/hot/<projet>/` | Contenu | Règle |
-|------------------------------------------------|---------|-------|
-| `Cargo.toml` | paquet binaire `<projet>-hot`, profil `dev` du dépôt ; dépendances : celles du projet, recopiées avec leurs versions et options, plus `t3dd_hot_reload` | régénéré quand le manifeste du projet change (empreinte) ; jamais versionné (`.t3dd/local/` est ignoré) |
-| `src/main.rs` | `#[path = "<chemin absolu>/src/lib.rs"] mod game;` puis l'appel de la façade comme le `main` généré du projet, avec le module `code_reload` pris | une seule source du `main` : la fonction de génération de `t3dd_project`, appelée avec l'option « hôte à chaud » (une ligne de couture) |
-| `build.rs` | aucun, sauf celui que le projet déclare, recopié | — |
-
-Les chemins inclus sont absolus, écrits au moment de la génération ; un projet déplacé régénère son hôte.
-Les macros du projet qui nomment leur propre crate par `crate::` restent justes, puisque le module est à
-la racine de la crate de tête ; celles qui la nomment par son nom de paquet (`::mon_jeu::`) ne le sont
-pas : le banc `prep-recharge-code` le vérifie sur l'exemple, et l'outil refuse un projet qui en a, en le
-disant (`code_reload.host_unsupported`, avec la ligne).
-
 ### 3.16 L'hôte de développement monolithique
 
 **La limite écrite.** `subsecond` 0.7.10 ne corrige que la crate « de tête », celle du `main` ; une crate
@@ -109,6 +95,20 @@ trois systèmes, ce détour s'éteint par le réglage `code_reload.host_shape = 
 
 **Le banc qui tranche** : `prep-recharge-code` (DEC-203) mesure les deux formes, sur macOS ici,
 Windows et Linux conçus. Tant qu'il n'a pas rendu, le défaut reste `monolithic`.
+
+### 3.16 bis La forme de l'hôte de développement
+
+| Fichier généré sous `.t3dd/local/hot/<projet>/` | Contenu | Règle |
+|------------------------------------------------|---------|-------|
+| `Cargo.toml` | paquet binaire `<projet>-hot`, profil `dev` du dépôt ; dépendances : celles du projet, recopiées avec leurs versions et options, plus `t3dd_hot_reload` | régénéré quand le manifeste du projet change (empreinte) ; jamais versionné (`.t3dd/local/` est ignoré) |
+| `src/main.rs` | `#[path = "<chemin absolu>/src/lib.rs"] mod game;` puis l'appel de la façade comme le `main` généré du projet, avec le module `code_reload` pris | une seule source du `main` : la fonction de génération de `t3dd_project`, appelée avec l'option « hôte à chaud » (une ligne de couture) |
+| `build.rs` | aucun, sauf celui que le projet déclare, recopié | — |
+
+Les chemins inclus sont absolus, écrits au moment de la génération ; un projet déplacé régénère son hôte.
+Les macros du projet qui nomment leur propre crate par `crate::` restent justes, puisque le module est à
+la racine de la crate de tête ; celles qui la nomment par son nom de paquet (`::mon_jeu::`) ne le sont
+pas : le banc `prep-recharge-code` le vérifie sur l'exemple, et l'outil refuse un projet qui en a, en le
+disant (`code_reload.host_unsupported`, avec la ligne).
 
 ### 3.17 La relance avec l'état gardé (chemin 2 bis, T-JEU-5)
 
@@ -149,11 +149,11 @@ WebAssembly interprété sur l'appareil ; le jeu livré reste natif.
   que l'interface des mods (partie 010, §3.29) : lectures et écritures déclarées, commandes, événements.
 - **Comment** : `code_reload.launch {target: "ios-device"}` compile ces systèmes en composant
   WebAssembly (`wasm32-unknown-unknown` puis composant, partie 010, §3.28) et les pousse par la liaison
-  externe (`t3dd_link`) ; l'hôte des mods du jeu sur l'appareil les exécute par Pulley (aucun droit de
+  externe (`t3dd_link`) ; l'hôte des mods du jeu sur l'appareil les exécute par Wasmi 2 (DEC-361 ; aucun droit de
   mémoire exécutable). Un système marqué existe aussi en natif : il est éteint tant que sa version
   WebAssembly est chargée.
-- **Ce qui n'est pas promis** : la vitesse (Pulley : environ 10 fois plus lent que le natif, doc de
-  Wasmtime « Portable Interpretation ») ; l'accès au reste de l'API. Le banc `prep-recharge-appareil`
+- **Ce qui n'est pas promis** : la vitesse (un interpréteur reste plus lent que le natif ; Wasmi 2
+  va environ 2 à 2,5 fois plus vite que Pulley, DEC-361) ; l'accès au reste de l'API. Le banc `prep-recharge-appareil`
   dit si l'essai sert ; sinon, sur l'appareil, seules les données se rechargent (DEC-203).
 
 | Unity fait (pour comparer ; Unreal n'offre rien sur appareil) | Nous faisons | Gain attendu | Banc |
@@ -180,9 +180,9 @@ de capacités et d'effets, carte d'entrées, comportements de caméra, courbes. 
 Existant et réemployé tel quel : `ordonnanceur.md` §3.24 point 1. Chaque lot de système passe par
 `catch_unwind` ; un système qui panique est suspendu au pas suivant, `task.system_suspended` est émis
 une fois, `task.status` le liste, `task.system.resume` le relance ; profil `game-release` avec
-`panic = "unwind"` (025). Ce design ajoute seulement : le module `game` rattache la panique à son
+`panic = "unwind"` (023). Ce design ajoute seulement : le module `game` rattache la panique à son
 module de jeu et à son fichier source (le message de panique porte le fichier et la ligne ; le symbole
-est lu par 025 en développement), et l'éditeur l'affiche (partie 013, « Dans l'éditeur »).
+est lu par 023 en développement), et l'éditeur l'affiche (partie 013, « Dans l'éditeur »).
 
 **Le surcoût** se mesure par `prep-panne-systeme` (DEC-204) : taille de l'exécutable, vitesse d'un
 graphe de systèmes, durée de récupération ; dans le bruit, la règle tient ; sinon, le choix revient au
@@ -209,11 +209,11 @@ ne se réveille (D16). À chaque réveil, elle lit les cases et mesure la durée
 |-------|-----------------|---------------------------|
 | 1. signale | `game.watch.warn_steps` pas nominaux | sujet `game.watch.overran` (système, module, pas, durée), journal au niveau `warn`, une fois par lot |
 | 2. suspend | `game.watch.suspend_steps` pas nominaux | `Scheduler::suspend_node(rang)` : le système ne reprendra pas au pas suivant **s'il rend la main** ; sujet `game.watch.suspended` ; la sentinelle dit que la suspension n'agit qu'au retour |
-| 3. arrête | `game.watch.stop_ms` millisecondes (temps réel) | rapport puis arrêt : `t3dd_crash::report_hang` (demande D-3 : le veilleur écrit les piles de tous les fils, le système, le pas, les dernières commandes, les empreintes) ; à défaut du module `crash`, un rapport texte par `persist` ; puis arrêt ordonné `game.stopped_on_hang` |
+| 3. arrête | `game.watch.stop_ms` millisecondes (temps réel) | rapport puis arrêt : `t3dd_crash::report_hang` (accordé par 023, D-3 : le veilleur écrit les piles de tous les fils, le système, le pas, les dernières commandes, les empreintes) ; à défaut du module `crash`, un rapport texte par `persist` ; puis arrêt ordonné `game.stopped_on_hang` |
 
 **Exceptions déclarées** : un système déclaré `long_running` (demande D-2) a ses propres seuils
 (`game.watch.long_running_factor`) ; un chargement en cours et une compilation de pipelines bloquent
-leur propre fil, pas un système ; le débogueur attaché (`debugger_attached()` de la crate-frontière de 025, lu par le
+leur propre fil, pas un système ; le débogueur attaché (`debugger_attached()` de la crate-frontière de 023, lu par le
 module `crash` quand il est pris) met la sentinelle en veille (`game.watch.pause_when_debugged`).
 
 **Mods : aucune sentinelle.** Le carburant les arrête déjà, à une instruction rejouable (DEC-353,
@@ -283,10 +283,10 @@ le retour en arrière est la photo de pas de l'ECS.
 |-------------------|-----------------|------------------|----------------------|-------------|----------------------|-----------------|------|
 | correctif binaire du code de jeu | Windows x86-64 et ARM64 : `subsecond` (doc, « Platform support ») ; Xbox : aucun (kit sous accord, non lu) | Linux x86-64 et aarch64 ; Android : listé par la doc, non promis (T-JEU-7) | macOS x86-64 et aarch64 ; iOS : simulateur seulement | aucun (kit sous accord) | web : module WebAssembly remplacé (export, P8) | relance avec état gardé (§3.17) ; sur appareil : données seules | macOS mesuré par `prep-recharge-code` ; Windows, Linux conçus sans être mesurés |
 | relance avec état gardé | oui | oui | oui | oui (kit) | oui | — | conçu partout ; macOS mesuré |
-| systèmes interprétés sur appareil | Xbox : Pulley, conçu | Android : Pulley ou natif, conçu | iOS et iPadOS : Pulley (DEC-353) | Pulley, conçu | — | données seules | conçu sans être mesuré (appareil requis) |
+| systèmes interprétés sur appareil | Xbox : Wasmi 2, conçu | Android : natif ou Wasmi 2, conçu | iOS et iPadOS : Wasmi 2 (DEC-353, DEC-361) | Wasmi 2, conçu | — | données seules | conçu sans être mesuré (appareil requis) |
 | panique attrapée | `panic = "unwind"` | idem | idem | idem (kit) | web : `panic = "abort"` (T-WEB-2), dit | arrêt du processus avec rapport | mesuré ici par `prep-panne-systeme` |
 | sentinelle : lecture des cases | atomiques de la bibliothèque standard, partout | idem | idem | idem | web chemin 2 : sur un Worker ; chemin 1 : sans objet (l'hôte est Trillion3D) | — | mesuré ici |
-| sentinelle : piles des fils au rapport | veilleur de 025 (`MiniDumpWriteDump`, crate-frontière de 025 pour ARM64) | veilleur de 025 (`minidump-writer`) | veilleur de 025 | kit | web : perdu, dit | rapport texte sans piles | conçu ; macOS mesuré par `prep-sentinelle` |
+| sentinelle : piles des fils au rapport | veilleur de 023 (`MiniDumpWriteDump`, crate-frontière de 023 pour ARM64) | veilleur de 023 (`minidump-writer`) | veilleur de 023 | kit | web : perdu, dit | rapport texte sans piles | conçu ; macOS mesuré par `prep-sentinelle` |
 | mods | partie 010, §3.34 | idem | idem | idem | idem | idem | idem |
 
 ### 3.27 Très petite et très grosse machine (DEC-105, DEC-141)

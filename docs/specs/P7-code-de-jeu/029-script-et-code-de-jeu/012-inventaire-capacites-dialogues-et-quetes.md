@@ -28,9 +28,10 @@ sans liste à tenir à la main.
 
 ### 3.55 Les opérations, tout ou rien (DEC-136 point 4)
 
-`inventory.item.move {item, to, slot?}`, `inventory.item.split {item, quantity, to?}`,
-`inventory.item.merge {from, into}`, `inventory.item.add {def, quantity, to}`,
-`inventory.item.remove {item, quantity?}`, `inventory.item.swap {a, b}` : chacune est une **commande de
+`inventory.item.move {item, to, slot?, quantity?, swap?}` (une `quantity` plus petite que la pile la coupe ;
+une pile d'arrivée de même définition reçoit l'apport jusqu'à son maximum ; un emplacement occupé par
+une autre pile s'échange avec elle si `swap` est vrai, sinon refus), `inventory.item.add {def, quantity,
+to}` et `inventory.item.remove {item, quantity?}` — verbes de la liste fermée de `commandes.md` §9.3 : chacune est une **commande de
 jeu** (estampillée, datée, attribuée au joueur, droits du joueur), appliquée par le système
 `inventory.apply` **tout entière ou pas du tout** : un échange entre deux conteneurs ne perd ni ne
 duplique jamais un objet, même rejoué deux fois (le doublon de commande est refusé par la porte :

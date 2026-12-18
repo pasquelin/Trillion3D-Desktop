@@ -13,8 +13,8 @@ DEC-350, DEC-352, DEC-353.
 | `EX-1` logique d'événements sans toucher au moteur | §14 | un système Rust du jeu, déclaré par le module du jeu (`071-modules-module-propre-au-jeu`), lit les événements de l'ECS (`EventInbox`, `ecs.md` §3.10), les contacts de la physique (027 §3.9), les commandes d'entrée (P2 §3.10) et les naissances de lignes (`RowsAdded`) ; aucun point d'insertion à écrire dans le moteur ; partie 008, §3.3 |
 | `EX-2` colle de gameplay, appel proche d'un appel direct | §14 | la colle est du Rust compilé : un appel du moteur est un appel de fonction Rust (aucune souche, aucune réflexion sur le chemin) ; partie 008, §3.4 ; banc `bench/code-de-jeu-appels` |
 | `EX-3` composition sans logique, héritage et surcharge | §14 | les **modèles d'objets** sont les compositions de `scene.md` §3.9 (instance, variante, surcharge champ par champ), lues à la création en jeu par `game.instance.create` ; aucune compilation ; partie 008, §3.7 |
-| `EX-4` calcul à la création, création contrôlée pendant ce calcul | §14 | la **passe de construction** : des systèmes déclarés `construction` lisent `RowsAdded<T>` au même pas ; une création demandée pendant la passe part au point d'application suivant, bornée par `game.construction.max_rounds` ; partie 008, §3.8 |
-| `EX-5` s'arrêter pour reprendre, sans bloquer, annulé à la disparition | §14 | les **reprises** (`ResumeKey<P>`) portées par les minuteries de pas : une fonction Rust enregistrée et une charge `Copy` ; reprises dans l'autorité, rejouées, sauvées ; annulées quand l'entité meurt ; partie 008, §3.6 |
+| `EX-4` calcul à la création, création contrôlée pendant ce calcul | §14 | la **passe de construction** : des systèmes déclarés `construction` lisent `RowsAdded<T>` au même pas ; une création demandée pendant la passe part au point d'application suivant, bornée par la profondeur de chaîne `game.construction.max_depth` ; partie 008, §3.8 |
+| `EX-5` s'arrêter pour reprendre, sans bloquer, annulé à la disparition | §14 | les **reprises** (`ResumeKey`, charge de 16 octets) portées par les minuteries de pas : une fonction Rust enregistrée et une charge `Copy` ; reprises dans l'autorité, rejouées, sauvées ; annulées quand l'entité meurt ; partie 008, §3.6 |
 | `EX-6` minuteries par poignée, par objet, pausables, rattrapage défini, rien en pause | §14 | `GameTimer` : poignée à génération, roue de temps par pas, annulation par entité, pause par entité et par monde, rattrapage écrit (§3.5) ; aucune échéance tant que la piste est en pause (`frame.md`) ; partie 008, §3.5 |
 | `EX-7` chronologies pilotées par courbes | §14 | les courbes à clés vivent dans `t3dd_scene` (DEC-349) ; une chronologie de jeu est une courbe lue par un système à la date du pas, ses dates clés sont des minuteries de pas ; aucune crate neuve ; partie 008, §3.5 |
 | `EX-8` écrans en données, liaisons sans coût par image inchangée | §14 | renvoi : `016-interface-en-jeu` (liaisons typées, T-UI-1) ; ce design n'ajoute rien |
@@ -77,7 +77,7 @@ ici, ou dite non tenue avec sa raison.
 |---------|--------|---------|
 | recharger les types d'un monde en marche : `World::rekey`, puis `ModuleHost::types_changed`, avant le lot qui suit, par la façade ; essai `a_rekeyed_world_gets_a_recipe_with_its_new_types` | brief de P7, reçu de `core.md` (report de `core-L7b`, 2026-12-04) | tenu : étape (d) de l'échange (partie 009, §3.15) ; essai au lot `code-de-jeu-rechargement-correctif` |
 | le rechargeur branché au crochet du lot de service, entre deux pas, avec photo de rechargement | `frame.md` §3.17 point 5 (`ServiceHook::CodeSwap`), D10 | tenu : `CodeReloader` implémente `CodeSwap` (partie 009, §3.15) |
-| « la présentation tardive du jeu émet en P7 » la visée datée | `presentation.md` §3.10 ; `frame.md` §3.17 point 6 | tenu : `camera.aim` (partie 011, §3.47) |
+| « la présentation tardive du jeu émet en P7 » la visée datée | `presentation.md` §3.10 ; `frame.md` §3.17 point 6 | tenu : `camera.aim.set` (partie 011, §3.47) |
 | créer le profil d'un joueur et le lier à lui | brief de P7 (« demandé par le design de la fenêtre ») ; `presentation.md` §13.6 ; DEC-251 | tenu : `game.player.profile.set` (partie 008, §3.11) ; D-9 |
 | les commandes d'un module rechargé retirées puis reposées sous le même nom ; une intention est une commande | `commandes.md` §3.18.4 | rien à faire : déjà tenu par le registre ; ce design n'ajoute aucune commande d'intention hors des commandes d'entrée |
 | le script `t3dd.script.v1` est le seul format de test de jeu | `commandes.md` §3.18.5 | tenu : tous les essais de jeu de ce design sont des scripts ; banc `prep-rejeu-jeu` |
@@ -87,14 +87,14 @@ ici, ou dite non tenue avec sa raison.
 | photo complète sous `full-photo` comme photo de rechargement | `ecs.md` §3.22.6 | tenu : étape (a) de l'échange |
 | le descripteur de module : `reloadable`, plateformes, empreinte de chargement | `core.md` §3.16 point 5 | tenu : le module du jeu est `reloadable` ; une empreinte différente refuse le correctif (`code_reload.refused {fingerprint_mismatch}`) |
 | les extensions isolées de l'éditeur alignées sur les mods | DEC-209, T-EDI-18, `core.md` §3.16 point 6 | tenu : `IsolatedRuntime` partagé (partie 010, §3.38) |
-| un module `ar` par plateforme derrière une interface commune | brief de P7 (T-XR-8, DEC-182) | **hors de ce design** : c'est un usage hors jeu, module au choix de P7 ou de P8b ; ce design ne le bloque pas (un module comme un autre) et le renvoie au design des usages hors jeu |
+| un module `ar` par plateforme derrière une interface commune | brief de P7 (T-XR-8, DEC-182) | **hors de ce design** : c'est un usage hors jeu, module au choix de P7 ou de P8 ; ce design ne le bloque pas (un module comme un autre) et le renvoie au design des usages hors jeu |
 | jouer un son par événement nommé, jamais par fichier | brief de P7 (T-AUD-12) | tenu : les répliques de dialogue et les effets de capacités émettent des événements sonores nommés (partie 012, §3.60, §3.61) |
 | liaisons typées de l'interface au code de jeu, sans script | brief de P7 (T-UI-1) | tenu par `016-interface-en-jeu` ; rien à ajouter |
 | interface de code de jeu pour la physique : événements, requêtes en lots, commandes de corps | brief de P7 (T-PHY-10) | tenu par 027 (§3.8, §3.9, §3.13) ; ce design les lit (caméra, contrôleur, quêtes) |
 | points d'accroche de l'IA : ordres, source de répliques, objets intelligents | brief de P7 (étude PNJ) | les répliques viennent des dialogues (partie 012, §3.61) ; les ordres sont des commandes de jeu ; les objets intelligents s'appuient sur l'inventaire et les capacités (P6, design des PNJ) |
 | la frontière d'API en descripteurs, exposable au web ; la liste des appels du jeu au moteur pour Trillion3D | brief de P7 (DEC-041, DEC-055, T-WEB-21) | tenu : `GameApiCatalog` (partie 008, §3.4) ; le livrable `docs/references/demande-trillion3d-module-de-jeu.md` est écrit par le lot `code-de-jeu-socle-module` à partir de lui |
 | le jeu est un `.wasm` séparé, sans fil nécessaire, `panic = "abort"` sur le web | brief de P7 (T-WEB-1 à T-WEB-4, T-WEB-11) | tenu : aucune API de ce design ne dépend d'une reprise après panique ; aucun fil n'est ouvert par le jeu (gabarit, partie 008, §3.4) ; la sentinelle est absente du chemin 1 |
-| l'hôte des mods : Pulley par défaut sous Apple, iOS et consoles ; `mods.execution` ; cache | 025, demande D-9 | tenu (D-6 ci-dessous) |
+| l'hôte des mods : Pulley par défaut sous Apple, iOS et consoles ; `mods.execution` ; cache | 023, demande D-9 | tenu, avec Wasmi 2 à la place de Pulley par DEC-361, Pulley en repli (D-6 ci-dessous) |
 | une crate par mécanique, chacune un module | `workspace.md` (décision 005), T-JEU-26 | tenu : six crates aux noms imposés (partie 008, §3.2) |
 
 ### Les recommandations des études, et ce que ce design en fait
@@ -103,7 +103,7 @@ ici, ou dite non tenue avec sa raison.
 |----------------|--------|-----------|
 | itérer par trois couches, statique en livraison | `002-…` §10, point 1 | pris (partie 009, §3.14) |
 | état dans le monde, noms stables, migration de `scene.md` | `002-…` §10, point 2 | pris (partie 009, §3.17) |
-| correctif binaire d'abord, bibliothèque dynamique en secours, dossier d'`unsafe` après le banc | `002-…` §10, point 3 | pris ; la bibliothèque dynamique n'est écrite que si `prep-recharge-code` la préfère ; Q-1 au §13 de la partie 014 |
+| correctif binaire d'abord, bibliothèque dynamique en secours, dossier d'`unsafe` après le banc | `002-…` §10, point 3 | pris ; la bibliothèque dynamique n'est écrite que si `prep-recharge-code` la préfère ; la crate-frontière du correctif est accordée par DEC-359 |
 | panne bornée par système, en livraison aussi | `002-…` §10, point 4 | existant (ordonnanceur), réemployé |
 | mesurer la boucle de compilation avant de la promettre | `002-…` §10, point 5 | pris : `prep-liaison-rechargement` avant le lot du correctif |
 | couche d'intentions, commandes datées, remappage, accessibilité | `002-…` §10, point 6 | tenu par P2 ; complété (partie 011, §3.40 à §3.42) |
@@ -146,11 +146,14 @@ Chaque ligne renvoie à la table « Unreal fait ; nous faisons ; gain ; banc » 
 | DEC-204 | panique attrapée par système, suspendue, signalée | partie 009, §3.21 (existant dans l'ordonnanceur, réemployé) |
 | DEC-205 | `entrées`, `caméra`, `sauvegarde` pris par défaut ; `inventaire`, `dialogue`, `quête`, `capacités` éteints | partie 008, §3.2 |
 | DEC-206 | ressort amorti ; XAG 107 ; dialogues sans langage ; format à nous, Yarn facultatif | parties 011, 012 |
-| DEC-300 | sauvegarde jamais détruite, version du jeu dans le fichier ; commandes du joueur par liste | partie 011 ; `project.bundle.player_commands` de 025 réemployé |
+| DEC-300 | sauvegarde jamais détruite, version du jeu dans le fichier ; commandes du joueur par liste | partie 011 ; `project.bundle.player_commands` de 023 réemployé |
 | DEC-343 | mods interprétés sur Mac | partie 010, §3.34 |
 | DEC-350 | mods compilés à la volée : réglage éteint par défaut | partie 010, §3.34 (`mods.execution`) |
 | DEC-352 | trois plafonds ; poignées typées ; modèles en données ; registre lu par l'éditeur ; un module d'entrées ; champs marqués ; sentinelle | parties 008 à 011 |
-| DEC-353 | carburant, époque en filet ; aucun état propre d'un mod ; aucune zone d'écran ; interpréteur par banc, Pulley par défaut ; WIT ; squelette de migration généré ; WebAssembly interprété sur iPhone en développement | parties 009, 010, 011 |
+| DEC-353 | carburant, époque en filet ; aucun état propre d'un mod ; aucune zone d'écran ; interpréteur par banc (tranché par DEC-361 : Wasmi 2, Pulley en repli) ; WIT ; squelette de migration généré ; WebAssembly interprété sur iPhone en développement | parties 009, 010, 011 |
+| DEC-359 | crate-frontière minimale pour le correctif (écart à T-JEU-2 accordé) ; mods actifs dans les mondes qui prédisent ; `dioxus-devtools` en développement seulement | parties 009 (§3.15), 010 (§3.33), 014 (§10) |
+| DEC-360 | le domaine `camera.*` au module de jeu de ce design ; 024 passe à `camera_effects.*` | partie 011 ; plus de conflit (D-4) |
+| DEC-361 | Wasmi 2 sur les cibles sans compilation à la volée ; composant WIT gardé, ABI canonique réduite sur Wasmi ; Pulley en repli ; carburant seul | partie 010, §3.31, §3.34 |
 
 ## Ce qui existe déjà et que ce design réutilise
 
@@ -189,7 +192,7 @@ copié ni enveloppé. Ce design les appelle.
 | événements de contact par pas, triés par paire | 027 §3.9 | déclencheurs de quêtes et de capacités |
 | courbes à clés | `t3dd_scene` (DEC-349) | chronologies de jeu (EX-7) |
 | liaisons typées de l'interface | `016-interface-en-jeu` (T-UI-1) | EX-8 |
-| commande de production, profils `game-release` et `web-release`, dossier des mods, droit d'Apple, veilleur de plantage | 025 (`t3dd_bundle`, `t3dd_crash`) | les mods lus de `<data_folder>/mods/` ; le rapport de la sentinelle écrit par le veilleur |
+| commande de production, profils `game-release` et `web-release`, dossier des mods, droit d'Apple, veilleur de plantage | 023 (`t3dd_bundle`, `t3dd_crash`) | les mods lus de `<data_folder>/mods/` ; le rapport de la sentinelle écrit par le veilleur |
 | liste des modules générée, manifeste d'un module de jeu | `t3dd_project` (`generate.rs`, `game_manifest.rs`) | l'hôte de développement monolithique en est une variante (partie 009, §3.16) |
 | tirage aléatoire à compteur (Philox) | `t3dd_math` (`core.md`) | aléa déterministe des mods et du butin |
 | noms internés | `t3dd_collections` | étiquettes de jeu |
@@ -201,25 +204,28 @@ copié ni enveloppé. Ce design les appelle.
 Recherche de doublons faite le 2026-12-18 : chaque nom neuf de ce design a été cherché dans
 `crates/` et `docs/specs/` (`grep -rlw`, hors du dossier de ce design). Seul `AttributeSet` existait déjà
 (dans `t3dd_geometry`) : ce design nomme donc le sien `GameAttributes`. Le domaine de commandes `camera`
-est pris à tort par 024 (`camera.lens.set`, `camera.flare.*`) alors que son module est `camera_effects` :
-demande D-4. Le nom `TimerHandle` existe dans `t3dd_tasks` (minuteurs de l'hôte) : la poignée de jeu
+appartient au module de jeu de ce design ; DEC-360 l'a tranché, et 024 a pris `camera_effects.*` pour ses
+effets d'objectif : aucun conflit ne reste. Le nom `TimerHandle` existe dans `t3dd_tasks` (minuteurs de l'hôte) : la poignée de jeu
 s'appelle donc `GameTimer`, et le §3.5 de la partie 008 dit pourquoi les deux ne se confondent pas.
 Quatre autres noms d'abord choisis existaient : `Models` (trait de `t3dd_controls`), `OnStop` (type de
 `t3dd_cli`), `LayerKind` (design de l'animation, 019) et `Container` (mot des designs du GPU) ; ce
-design prend donc `ModelSpawner`, `ModStopRule`, `CameraLayerKind` et `ItemContainer`.
+design prend donc `ModelSpawner`, `ModStopRule`, `CameraLayerKind` et `ItemContainer`. Trois autres
+existent aussi : `TimerSpec` (`crates/t3dd_tasks/src/timer.rs`), `PreparedModule`
+(`crates/t3dd_module/src/contract.rs`) et `SaveError` (`crates/t3dd_scene/src/save/error.rs`) ; ce design
+prend `StepTimerSpec`, `PreparedMod` et `SlotError` (qui enveloppe `SaveError` sans le redéfinir).
 
 | Nom neuf | Sorte | Résultat de la recherche |
 |----------|-------|--------------------------|
-| `GameTimer`, `GameTimerTable`, `StepTimers`, `CatchUp` | types de `t3dd_game` | absents |
-| `ResumeKey`, `ResumeDecl`, `ResumeId`, `ResumePayload`, `Resumes`, `Resumed`, `ResumeFired`, `resume_key!` | types et macro de `t3dd_game` | absents |
+| `GameTimer`, `GameTimerTable`, `StepTimers`, `StepTimerSpec`, `CatchUp` | types de `t3dd_game` | absents |
+| `ResumeKey`, `ResumeDecl`, `ResumeId`, `ResumeBytes`, `Resumes`, `Resumed`, `ResumeFired`, `resume_key!` | types et macro de `t3dd_game` | absents |
 | `ModelRef`, `ModelSpawner`, `PendingInstance`, `ConstructionDepth` | types de `t3dd_game` | absents |
 | `GameJobs`, `GameJobDecl`, `GameJobHandle`, `PlayerScoped` | types de `t3dd_game` | absents |
 | `ConditionProgram`, `ConditionSourceDecl`, `PredicateDecl`, `ConditionView` | types de `t3dd_game` | absents |
 | `IntentMemory`, `SystemWatch`, `WatchStage`, `WatchSlot`, `GameApiCatalog`, `GameError` | types de `t3dd_game` et de `t3dd_tasks` (D-2) | absents |
 | `CodeReloader`, `ReloadPath`, `ReloadReport`, `RestartSnapshot` | types de `t3dd_hot_reload` | absents |
-| `IsolatedRuntime`, `ModHost`, `ModManifest`, `ModCaps`, `ModId`, `ModState`, `ModStopReason`, `ModOwned`, `ModStopRule`, `ModExecution`, `ModInterpreter` | types de `t3dd_wasm_host` | absents |
+| `PreparedMod`, `IsolatedRuntime`, `ModHost`, `ModManifest`, `ModCaps`, `ModId`, `ModState`, `ModStopReason`, `ModOwned`, `ModStopRule`, `ModExecution`, `ModInterpreter` | types de `t3dd_wasm_host` | absents |
 | `CameraRig`, `CameraLayer`, `CameraLayerKind`, `DampedSpring` | types de `t3dd_camera` | absents |
-| `SaveSlot`, `SaveHeader`, `SaveStore` | types de `t3dd_save` | absents |
+| `SaveSlot`, `SaveHeader`, `SaveStore`, `SlotError` | types de `t3dd_save` | absents |
 | `ItemDef`, `ItemStack`, `ItemContainer`, `InContainer` | types de `t3dd_inventory` | absents ; `Container` seul paraît dans des designs du GPU, d'où `ItemContainer` |
 | `GameAttributes`, `AttributeDecl`, `StageOp`, `ModifierStack`, `ActiveEffects`, `EffectDef`, `AbilityDef`, `GameTag`, `GameTagSet` | types de `t3dd_ability` | absents |
 | `DialogueGraph`, `DialogueRun`, `QuestGraph`, `QuestProgress` | types de `t3dd_dialogue`, `t3dd_quest` | absents |
@@ -228,7 +234,7 @@ design prend donc `ModelSpawner`, `ModStopRule`, `CameraLayerKind` et `ItemConta
 | modules `game`, `mods` | modules | absents de l'annuaire ; `game` n'est employé que comme préfixe de noms stables d'essai dans `t3dd_ecs/tests` (`game.health`), sans module : aucun conflit de domaine |
 | modules `camera`, `save`, `inventory`, `dialogue`, `quest`, `ability`, `code_reload` | modules | **réservés** à ce design par `core.md` §3.2 |
 | domaines `game.*`, `code_reload.*`, `mods.*`, `save.*`, `inventory.*`, `ability.*`, `dialogue.*`, `quest.*` | commandes, réglages, sujets | aucune commande ni aucun réglage de ces domaines n'existe |
-| domaine `camera.*` | commandes, réglages | **conflit** avec 024 (`camera.lens.set`, `camera.flare.*`, `camera.grain.*`, `camera.vignette.*`, `camera.fringe.*`) : D-4 |
+| domaine `camera.*` | commandes, réglages | au module `camera` de ce design (DEC-360) ; les effets d'objectif de 024 sont sous `camera_effects.*` |
 | `game.instance.create` | commande | absente ; `scene.instance.*` (`scene.md`) vise une instance dans un **document**, pas une création en jeu : les deux ne se recouvrent pas |
 
 ## Qui possède quoi
@@ -244,14 +250,14 @@ design prend donc `ModelSpawner`, `ModStopRule`, `CameraLayerKind` et `ItemConta
 | carte d'entrées, gestes, remappage | `presentation.md` (`t3dd_input`) | l'emploie ; possède le lien profil ↔ joueur que P2 lui renvoie |
 | mouvement du personnage | 027 (`t3dd_physics_character`) | l'emploie |
 | écrans et liaisons | 016 (`t3dd_ui`) | renvoi |
-| jeu livré, dossier des mods, veilleur de plantage | 025 (`t3dd_bundle`, `t3dd_crash`) | l'emploie ; une demande D-3 |
+| jeu livré, dossier des mods, veilleur de plantage | 023 (`t3dd_bundle`, `t3dd_crash`) | l'emploie ; `report_hang` déjà accordé par 023 (D-3) |
 | **API de jeu** : minuteries, reprises, services par joueur, modèles en jeu, passe de construction, travaux, contrats, conditions, sentinelle, lien profil ↔ joueur, mémoire d'intention, catalogue | **ce design** | `t3dd_game`, module `game` |
 | **rechargement du code** | **ce design** | `t3dd_hot_reload`, module `code_reload` |
 | **mods** | **ce design** | `t3dd_wasm_host` (module `mods`), `t3dd_mod_guest` (côté auteur de mod) |
 | **caméra de jeu** | **ce design** | `t3dd_camera`, module `camera` |
 | **sauvegarde** : emplacements, en-tête, stockages, squelette de migration | **ce design** | `t3dd_save`, module `save` |
 | **inventaire, capacités, dialogues, quêtes** | **ce design** | `t3dd_inventory`, `t3dd_ability`, `t3dd_dialogue`, `t3dd_quest` |
-| effets de caméra (objectif, flou, grain) | 024 (`t3dd_camera_effects`) | aucun ; demande D-4 sur le nom de domaine |
+| effets de caméra (objectif, flou, grain) | 024 (`t3dd_camera_effects`) | aucun ; domaines séparés par DEC-360 (`camera.*` ici, `camera_effects.*` à 024) |
 
 ## Demandes aux autres designs
 
@@ -261,11 +267,11 @@ retirer de promesse (DEC-264, DEC-322).
 | # | Design visé | Demande | Pourquoi | Lot qui la porte |
 |---|-------------|---------|----------|------------------|
 | D-1 | `ecs.md` (§3.9, `t3dd_ecs_macros`) | sous l'option `hot` de `t3dd_ecs` (jamais dans un jeu livré : `dev.shipped_build.check`), l'expansion de `#[system]` passe l'appel du corps par `t3dd_ecs::__support::hot_call(|| corps)`, qui appelle `subsecond::call` ; sans l'option, l'appel est direct et le code identique | un correctif binaire ne s'applique qu'aux appels routés par la table de sauts (doc de `subsecond` 0.7.10, « How it works ») | `code-de-jeu-rechargement-correctif` |
-| D-2 | `ordonnanceur.md` (§3.24) | une **case de veille** par worker de frame (`WatchSlot` : rang du nœud, pas, instant de début du lot, 16 octets alignés), écrite par deux écritures atomiques au début et à la fin de chaque lot de système ; lecture `Scheduler::watch_slots()` sans verrou ; `Scheduler::suspend_node(rank)` qui prend le chemin de la suspension d'une panique ; un drapeau de déclaration `SystemDecl::long_running` | la sentinelle nomme le système, pas le fil (DEC-352) ; aucun battement par fil (T-NON-11 vise l'ordonnancement par battement) | `code-de-jeu-sentinelle` |
-| D-3 | 025 (`t3dd_crash`) | `t3dd_crash::report_hang(&HangContext)` : le veilleur écrit le minidump de **tous** les fils du jeu sans l'arrêter, avec le système, le pas et les dernières commandes ; rend quand le fichier est écrit | le rapport de l'étage 3 de la sentinelle, écrit par un autre processus (étude `005-…` §7.3, point 4) | `code-de-jeu-sentinelle` |
-| D-4 | 024 (`t3dd_camera_effects`) | ses commandes et réglages `camera.lens.*`, `camera.flare.*`, `camera.grain.*`, `camera.vignette.*`, `camera.fringe.*` prennent le domaine de leur module : `camera_effects.*` | « le domaine d'un module est son nom » (`commandes.md` §9.3) ; `camera` est le module de ce design (`core.md` §3.2) | lot de 024 qui écrit ces commandes ; à défaut, `code-de-jeu-camera` refuse de démarrer sur le conflit (`command.domain_reserved`) |
+| D-2 | `ordonnanceur.md` (§3.24) | une **case de veille** par worker de frame (`WatchSlot` : rang du nœud, pas, instant de début du lot, 16 octets alignés), écrite par deux écritures atomiques au début et à la fin de chaque lot de système ; lecture `Scheduler::watch_slots()` sans verrou ; `Scheduler::suspend_node(rank)` qui prend le chemin de la suspension d'une panique ; un drapeau de déclaration `SystemDecl::long_running` (dans `crates/t3dd_ecs/src/stage/decl.rs`, donc une précision aussi au texte d'`ecs.md` §3.9) | la sentinelle nomme le système, pas le fil (DEC-352) ; aucun battement par fil (T-NON-11 vise l'ordonnancement par battement) | `code-de-jeu-sentinelle` |
+| D-3 | 023 (`t3dd_crash`) | **renvoi, déjà accordé** : `t3dd_crash::report_hang(&HangContext) -> Result<ReportId, EngineError>` (023, partie 026, table des demandes reçues ; partie 031, §4.2) : minidump de tous les fils sans arrêter le jeu, avec système, pas, dernières commandes | rapport de l'étage 3 de la sentinelle, écrit par un autre processus (étude `005-…` §7.3, point 4) | lot `jeu-livre-plantage` de 023 ; appelé par `code-de-jeu-sentinelle` |
+| D-4 | 024 (`t3dd_camera_effects`) | **tenue, rien à demander** : DEC-360 donne `camera.*` au module de jeu de ce design ; 024 a pris `camera_effects.*` | « le domaine d'un module est son nom » (`commandes.md` §9.3) | — |
 | D-5 | `scene.md` (§3.22.6) | la table d'en-tête réservée `[save]` du format `t3dd.save.v1` : `game_version` (texte), `game_build` (empreinte de construction), `slot` (texte), `step` (u64), `play_time_ms` (u64), `migrations` (liste des versions de schéma traversées) ; gardée par un lecteur qui ne la connaît pas | DEC-300 point 4 ; EX-24 ; le format appartient à `scene.md` | `code-de-jeu-sauvegarde` |
-| D-6 | 025 (`t3dd_wasm_host` cité en D-9 de 025) | **accordée** : D-9 de 025 est tenue ici (Pulley par défaut sous Apple, iOS et consoles ; `mods.execution` ; cache en `<cache>/<data_folder>/mods/`) | réponse | `code-de-jeu-mods-hote` |
+| D-6 | 023 (`t3dd_wasm_host` cité en D-9 de 023) | **accordée, précisée par DEC-361** : D-9 de 023 est tenue ici (interprétation par défaut sous Apple, iOS et consoles, par Wasmi 2, Pulley en repli ; `mods.execution` ; cache en `<cache>/<data_folder>/mods/`) | réponse | `code-de-jeu-mods-hote` |
 | D-7 | P6 (le module `world` et ses écarts de cellule) | la lecture d'un écart de cellule passe par le pas de migration de `scene.md` **à son premier chargement** (migration paresseuse par cellule) | étude `005-…` §8 point 3 (DataFixerUpper : morceau converti à son premier chargement) | lot du module `world` |
 | D-8 | 018 (registre et préparation des assets) | une sorte d'asset cuit `model` : la forme résolue d'une composition (`scene.md` §3.17), aplatie en colonnes par type, avec l'identifiant d'origine de chaque objet, prête pour un lot de création ; recette, empreinte et rechargement par poignée comme les autres sortes | `scene.md` §3.9 laisse « composition cuite » à P4 ; la création en jeu d'un jeu livré n'a pas de document (partie 008, §3.7) | `code-de-jeu-modeles-construction` (chemin livré) ; lot de 018 qui écrit les sortes |
 | D-9 | `presentation.md` (§3.10, `t3dd_input`) | (a) une fonction publique `InputModule::link_profile(player, profile)` que le module `game` appelle, qui remplace la règle provisoire « un seul joueur, un seul profil » ; (b) au chargement, une ligne du joueur qui vise une commande disparue ou d'un autre genre est **gardée** dans le réglage, non appliquée, listée (`input.row.list {orphaned: true}`) et signalée, au lieu d'être refusée avec la carte effective | P2 renvoie le lien au module des joueurs de P7 ; EX-26 (le remappage survit à une mise à jour) | `code-de-jeu-travaux-services` (a) ; `code-de-jeu-entrees` (b) |

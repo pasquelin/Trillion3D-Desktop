@@ -30,7 +30,7 @@ prêtes, chacune un module.
  t3dd_inventory · t3dd_ability · t3dd_dialogue · t3dd_quest (éteints)
                  │
  socle réemployé : t3dd_ecs · t3dd_frame · t3dd_tasks · t3dd_command · t3dd_scene · t3dd_input
-                   t3dd_physics_* (027) · t3dd_ui (016) · t3dd_crash (025)
+                   t3dd_physics_* (027) · t3dd_ui (016) · t3dd_crash (023)
 ```
 
 **Sur un pas**, dans l'ordre de `frame.md` : la frontière applique les commandes datées (entrées,
@@ -64,7 +64,9 @@ Les six crates de mécanique portent les noms que `MECHANIC_CRATES` impose (`wor
 seul module d'entrées, DEC-352) est celui de P2 : ce design ne crée aucune crate d'entrées.
 
 **Dépendances, sans cycle.** `t3dd_game` dépend de `t3dd_ecs`, `t3dd_frame`, `t3dd_tasks`,
-`t3dd_command`, `t3dd_module`, `t3dd_scene`, `t3dd_input`, `t3dd_math`, `t3dd_collections`. Chaque
+`t3dd_command`, `t3dd_module`, `t3dd_scene`, `t3dd_input`, `t3dd_math`, `t3dd_collections`, et
+`t3dd_crash` (023) **sous l'option `crash`** de `t3dd_game`, que prend un projet qui prend le module
+`crash` : l'étage 3 de la sentinelle appelle `report_hang` (partie 009, §3.22). Chaque
 mécanique dépend de `t3dd_game` et du socle, jamais d'une autre mécanique, avec deux exceptions
 écrites : `t3dd_inventory` dépend de `t3dd_ability` **sous l'option `ability`** (les effets d'un objet
 équipé sont des modificateurs, T-JEU-20) ; `t3dd_quest` lit l'état d'un dialogue par l'événement
@@ -85,7 +87,7 @@ identiques avec et sans le module éteint, C-2).
 Un système du jeu est un `#[system]` de `t3dd_ecs`, déclaré par le module du jeu à son `declare`. Il
 reçoit ses paramètres (`Query`, `ResourceRead`, `ResourceWrite`, `EventInbox`, `EventOutbox`,
 `DeferredWriter`, `Random`, `WakeAt`, `RowsAdded`) et, de ce design, quatre paramètres de plus :
-`StepTimers<'_>` (armer, annuler), `Resumes<'_, P>` (lire les reprises d'une sorte), `ModelSpawner<'_>` (créer
+`StepTimers<'_>` (armer, annuler), `Resumes<'_>` (lire les reprises des sortes déclarées), `ModelSpawner<'_>` (créer
 d'après un modèle) et `GameJobs<'_>` (lancer un travail). Ce sont des types qui implémentent
 `SystemNeed` d'`ecs.md` : leurs accès sont écrits à la construction du système, l'ordonnanceur les
 range comme les autres.
@@ -131,7 +133,7 @@ livrable `docs/references/demande-trillion3d-module-de-jeu.md`), et le rechargeu
 
 | Unreal fait | Nous faisons | Gain attendu | Banc ou essai |
 |-------------|--------------|--------------|---------------|
-| frontière par héritage : le jeu étend des classes du moteur, découvertes par parcours (`SCR-F14`) | frontière par données : descripteurs, poignées, commandes ; liste générée à la compilation | démarrage indépendant du nombre de types du jeu ; une seule description pour le natif, les mods et le web | essai `game_api_catalog_lists_every_play_command` ; `bench/demarrage-premier-lancement` de 025 (aucun parcours) |
+| frontière par héritage : le jeu étend des classes du moteur, découvertes par parcours (`SCR-F14`) | frontière par données : descripteurs, poignées, commandes ; liste générée à la compilation | démarrage indépendant du nombre de types du jeu ; une seule description pour le natif, les mods et le web | essai `game_api_catalog_lists_every_play_command` ; `bench/demarrage-premier-lancement` de 023 (aucun parcours) |
 
 ### 3.5 Les minuteries de pas (EX-6, EX-7, EX-21, Q-6, DEC-352)
 
@@ -201,18 +203,22 @@ puis reprend là où elle était, sans bloquer, annulée si l'entité disparaît
 
 **La forme.** Rust stable n'a pas de coroutine sérialisable : la logique en attente ne garde pas sa pile.
 Elle garde son **état dans des composants** (où il est rejoué et sauvé) et une **reprise** : une
-sorte déclarée (`ResumeKey<P>`) et une charge `P` de 16 octets au plus.
+sorte déclarée (`ResumeKey`, rang `ResumeId` au gel) et une charge de 16 octets (`ResumeBytes`). Aucun
+générique ne traverse la frontière des crates (D14, partie 013, §4) : le typage vient de la macro,
+développée dans la crate du jeu.
 
 - `resume_key!(DOOR_CLOSES: DoorCloses = "mygame.door_closes");` déclare une sorte de reprise : un nom
-  stable (fichiers, outils, messages), un type de charge `P: ResumePayload` (`Copy`, réfléchi, au plus
-  16 octets, vérifié à la compilation). Le module la nomme à son `declare` ; le gel lui donne un rang
-  (`ResumeId`). Une sorte inconnue du gel est refusée à l'armement (`game.resume_unknown`).
-- `timers.after(steps, DOOR_CLOSES, entity, DoorCloses { … })` arme ; rend `GameTimer` (poignée à
-  génération) ou `game.timer_table_full`.
-- Le système qui reprend déclare le paramètre `Resumes<'_, DoorCloses>` : il lit les `ResumeFired` de
-  sa sorte, charge décodée. Ce paramètre est une lecture d'événements : il suit l'ordre et le
-  parallélisme de l'ordonnanceur, ses accès sont déclarés, aucune fonction n'est appelée par
-  pointeur.
+  stable (fichiers, outils, messages), un type de charge (`Copy`, réfléchi, au plus 16 octets, vérifié à
+  la compilation), et, dans la crate du jeu, `DOOR_CLOSES.encode(&DoorCloses) -> ResumeBytes` et
+  `DOOR_CLOSES.decode(&ResumeBytes) -> DoorCloses`. Le module la nomme à son `declare` ; le gel lui
+  donne un rang (`ResumeId`). Une sorte inconnue du gel est refusée à l'armement (`game.resume_unknown`).
+- `timers.after(steps, spec)` arme, avec `spec` un `StepTimerSpec { resume, entity, payload:
+  DOOR_CLOSES.encode(&…), period_steps, catch_up }` ; rend `GameTimer` (poignée à génération) ou
+  `game.timer_table_full`.
+- Le système qui reprend déclare le paramètre `Resumes<'_>` et les sortes qu'il lit ; il parcourt
+  `resumes.of(&DOOR_CLOSES)` et décode la charge par `DOOR_CLOSES.decode`. Ce paramètre est une
+  lecture d'événements : il suit l'ordre et le parallélisme de l'ordonnanceur, ses accès sont déclarés,
+  aucune fonction n'est appelée par pointeur.
 - **Liaison typée** : un renommage de la constante casse la compilation. Le nom stable ne sert qu'aux
   fichiers et à l'outillage (DEC-352). Une sauvegarde qui nomme une sorte disparue : l'entrée est
   gardée, non armée, listée (`game.timer.list {orphaned: true}`), signalée (`game.resume_orphaned`) ;
@@ -256,15 +262,15 @@ format de « prefab ». Il ajoute la création **en jeu** d'après un modèle.
 **Le besoin.** Calculer la configuration d'un objet à sa naissance, et dans l'éditeur à sa
 modification, avec un contrôle des créations pendant ce calcul.
 
-- Un système se déclare de phase `construction` (une phase de `SystemDecl`). Il lit `RowsAdded<T>` (les
-  lignes nées au dernier point d'application) et, dans l'éditeur, `Changed<T>` sur les types qu'il
+- Un système se déclare de phase `construction` (une phase nommée par le module, `PhaseName` de `SystemDecl` : aucune ligne d'`ecs` à changer). Il lit `RowsAdded<T>` (les
+  lignes nées au dernier point d'application) et, dans l'éditeur, `RowsChanged<T>` sur les types qu'il
   construit. Il écrit par le `DeferredWriter`.
 - **Une création pendant la passe** est permise et différée : ses entités naissent au point
   d'application suivant et seront construites au pas suivant. Une chaîne de constructions qui crée sans
   fin est bornée : chaque entité née d'une construction porte la profondeur de sa chaîne
   (`ConstructionDepth`, 1 octet) ; au-delà de `game.construction.max_depth`, la création est refusée
   (`game.construction_too_deep`, avec la chaîne des modèles).
-- **Dans l'éditeur**, une modification de champ ne reconstruit que l'entité touchée, par `Changed<T>` ;
+- **Dans l'éditeur**, une modification de champ ne reconstruit que l'entité touchée, par `RowsChanged<T>` ;
   rien n'est détruit puis refait.
 
 | Unreal fait | Nous faisons | Gain attendu | Banc ou essai |
@@ -305,10 +311,10 @@ delà, `game.job_limit`. Un travail est annulé avec son module (`stop` rend tou
 |--------|----------------------|-----------|-------------|--------|
 | moteur (le processus) | l'état du module (`RunningModule`) | `install` du module | `requires` du manifeste | hôtes, plateformes, faits (`needs`) du manifeste (`core.md` §3.2) |
 | monde | une ressource ECS déclarée par le module | à l'installation dans le monde | idem | idem, et la piste (un monde d'aperçu peut l'exclure) |
-| joueur | `PlayerScoped<T>` : une ressource `predicted` qui tient un `T` par place de joueur | à `play.player.add`, détruite à `play.player.remove` | idem | idem |
+| joueur | `PlayerScoped<'_, T>` (seul générique entre crates, justifié au §4 de la partie 013) : une ressource `predicted` qui tient un `T` par place de joueur | à `play.player.add`, détruite à `play.player.remove` | idem | idem |
 
 Aucun parcours de classes : la liste des modules est générée à la compilation, et chaque module dit ce
-qu'il crée. Un service se lit par son type (`ResourceRead<T>`, `PlayerScoped<T>`) : c'est la poignée
+qu'il crée. Un service se lit par son type (`ResourceRead<'_, T>`, `PlayerScoped<'_, T>`) : c'est la poignée
 typée de DEC-352. `game.service.list` liste les services vivants par portée.
 
 **Le lien entre un profil et un joueur** (demande de `presentation.md` §13.6, DEC-251) appartient au
@@ -328,7 +334,7 @@ est un réglage de session, pas une donnée de partie.
 | session | l'hôte et ses pistes (`frame.md`) | rien |
 | règles | systèmes du module du jeu | ses systèmes |
 | état partagé | l'autorité du monde (`ecs.md` §3.17) | ses composants `saved` et `predicted` |
-| joueur | `play.player.*`, liaisons des sources (`commandes.md` §3.16) ; `PlayerScoped<T>` | ses services par joueur |
+| joueur | `play.player.*`, liaisons des sources (`commandes.md` §3.16) ; `PlayerScoped<'_, T>` | ses services par joueur |
 | personnage | une entité, `CharacterState` (027 §3.13) | ses forces et contraintes, son contrôleur (partie 012, §3.66) |
 
 Aucune hiérarchie de classes n'est imposée ; un jeu peut ignorer toute ligne de ce tableau.

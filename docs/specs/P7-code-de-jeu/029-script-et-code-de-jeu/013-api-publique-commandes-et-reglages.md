@@ -3,10 +3,16 @@ Index : [code de jeu](006-code-de-jeu-sommaire-et-validation.md)
 
 ## 4. API publique
 
-Esquisses de signatures. Aucun générique dans une API publique **entre crates**, sauf les paramètres de
-système (`Resumes<'_, P>`, `PlayerScoped<T>`) qui suivent la forme des paramètres de `t3dd_ecs`
-(`ResourceRead<'_, T>`, `EventInbox<'_, E>`), monomorphisés dans la crate du jeu, comme eux. Les erreurs
-sont des valeurs avec leur code (`t3dd_base::error_codes!`).
+Esquisses de signatures. **Aucun générique dans une API publique entre crates** (D14), sauf un : le
+paramètre de système `PlayerScoped<'_, T>`. Sa justification : c'est la forme exacte des paramètres de
+`t3dd_ecs` admis par son design validé (`ResourceRead<'_, T>`, `ResourceWrite<'_, T>`, `EventInbox<'_, E>`,
+`ecs.md` §3.9) ; il est monomorphisé dans la crate du jeu, une seule fois par type de service ; une forme
+sans générique demanderait une lecture par la réflexion à chaque accès, sur le chemin chaud (D4, D5). Les
+minuteries et les reprises, elles, **n'ont aucun générique** : leur charge est un bloc de 16 octets
+(`ResumeBytes`) adressé par un `ResumeId` ; la macro `resume_key!`, développée **dans la crate du jeu**,
+écrit pour chaque sorte une constante et ses fonctions `encode` et `decode` typées : le typage reste à la
+compilation, sans générique entre crates. Les erreurs sont des valeurs avec leur code
+(`t3dd_base::error_codes!`).
 
 ### 4.1 `t3dd_game` (module `game`)
 
@@ -14,25 +20,28 @@ sont des valeurs avec leur code (`t3dd_base::error_codes!`).
 // Minuteries de pas (partie 008, §3.5)
 pub struct GameTimer { slot: u32, generation: u32 }                // stale handles are harmless
 pub enum CatchUp { Each, Once }
-pub struct TimerSpec<P: ResumePayload> { pub resume: ResumeKey<P>, pub entity: Option<EntityHandle>,
-    pub payload: P, pub period_steps: u32, pub catch_up: CatchUp }
+pub struct ResumeBytes(pub [u8; 16]);                              // the payload, written by the kind's encode
+pub struct StepTimerSpec { pub resume: ResumeId, pub entity: Option<EntityHandle>,
+    pub payload: ResumeBytes, pub period_steps: u32, pub catch_up: CatchUp }
 pub struct StepTimers<'w> { /* SystemNeed: writes GameTimerTable through the deferred writer */ }
 impl StepTimers<'_> {
-    pub fn after<P: ResumePayload>(&mut self, steps: u32, spec: TimerSpec<P>) -> Result<GameTimer, GameError>;
-    pub fn after_duration<P: ResumePayload>(&mut self, ns: u64, spec: TimerSpec<P>) -> Result<GameTimer, GameError>;
+    pub fn after(&mut self, steps: u32, spec: StepTimerSpec) -> Result<GameTimer, GameError>;
+    pub fn after_duration(&mut self, ns: u64, spec: StepTimerSpec) -> Result<GameTimer, GameError>;
     pub fn cancel(&mut self, timer: GameTimer) -> bool;
     pub fn cancel_entity(&mut self, entity: EntityHandle) -> u32;
     pub fn pause_entity(&mut self, entity: EntityHandle);
     pub fn resume_entity(&mut self, entity: EntityHandle);
 }
 // Reprises (partie 008, §3.6)
-pub trait ResumePayload: Copy + Reflected + 'static { const BYTES: usize; } // derive; checked ≤ 16
-pub struct ResumeKey<P> { decl: &'static ResumeDecl, _p: PhantomData<P> }
-#[macro_export] macro_rules! resume_key { /* ($NAME:ident : $P:ty = "stable.name") */ }
-pub struct ResumeDecl { pub name: &'static str }
-pub struct Resumed<P> { pub entity: Option<EntityHandle>, pub payload: P, pub count: u32, pub timer: GameTimer }
-pub struct Resumes<'w, P> { /* SystemNeed: EventInbox<'w, ResumeFired> filtered by its ResumeId */ }
-impl<P: ResumePayload> Resumes<'_, P> { pub fn iter(&mut self) -> impl Iterator<Item = Resumed<P>> + '_; }
+pub struct ResumeId(u16);                                           // rank given at the freeze
+pub struct ResumeDecl { pub name: &'static str, pub payload: &'static TypeDesc }  // payload checked ≤ 16 bytes
+pub struct ResumeKey { pub decl: &'static ResumeDecl }              // resolved to its ResumeId at the freeze
+#[macro_export] macro_rules! resume_key { /* ($NAME:ident : $P:ty = "stable.name"): expands in the game crate
+    to a ResumeKey constant and to `encode(&P) -> ResumeBytes`, `decode(&ResumeBytes) -> P`, checked ≤ 16 */ }
+pub struct Resumed { pub resume: ResumeId, pub entity: Option<EntityHandle>, pub payload: ResumeBytes,
+    pub count: u32, pub timer: GameTimer }
+pub struct Resumes<'w> { /* SystemNeed: EventInbox<'w, ResumeFired>; the kinds read are declared at build */ }
+impl Resumes<'_> { pub fn of(&mut self, key: &ResumeKey) -> impl Iterator<Item = Resumed> + '_; }
 // Modèles d'objets (partie 008, §3.7)
 pub struct ModelRef(AssetRef);
 pub struct ModelSpawner<'w> { /* SystemNeed: deferred writer + model table */ }
@@ -49,8 +58,8 @@ pub struct GameJobHandle { slot: u32, generation: u32 }
 pub struct GameJobs<'w> { /* SystemNeed */ }
 impl GameJobs<'_> { pub fn spawn(&mut self, decl: &'static GameJobDecl, input: JobInput) -> Result<GameJobHandle, GameError>; }
 // Services par joueur (partie 008, §3.11)
-pub struct PlayerScoped<T> { /* predicted resource: one T per player place */ }
-impl<T: Reflected + Default> PlayerScoped<T> {
+pub struct PlayerScoped<'w, T> { /* SystemNeed over a predicted resource: one T per player place (generic: see above) */ }
+impl<T: Reflected + Default> PlayerScoped<'_, T> {
     pub fn get(&self, player: PlayerId) -> Option<&T>;
     pub fn get_mut(&mut self, player: PlayerId) -> Option<&mut T>;
 }
@@ -103,11 +112,12 @@ pub static MODULE: ModuleDecl;   // `code_reload`
 ### 4.3 `t3dd_wasm_host` (module `mods`) et `t3dd_mod_guest`
 
 ```rust
-pub struct IsolatedRuntime { /* wasmtime Engine + config (fuel, epoch, NaN, SIMD, CoW, allocator), cache */ }
+pub struct IsolatedRuntime { /* wasmtime Engine (Cranelift or Pulley; components, fuel, epoch, NaN, SIMD, CoW, allocator)
+    and wasmi Engine (fuel only; core module taken out of the component, reduced canonical ABI), cache */ }
 impl IsolatedRuntime {
     pub fn new(settings: &IsolationSettings, facts: &MachineFacts) -> Result<IsolatedRuntime, ModError>;
     pub fn validate(&self, bytes: &[u8], world_name: &str, caps: &ModCaps) -> Result<ValidatedModule, ModError>;
-    pub fn prepare(&self, module: ValidatedModule) -> Result<PreparedModule, ModError>; // compile or interpret; cache
+    pub fn prepare(&self, module: ValidatedModule) -> Result<PreparedMod, ModError>; // compile or interpret; cache
 }
 pub struct ModManifest { pub name: String, pub version: String, pub author: String,
     pub interface: ExtensionApiRange, pub systems: Vec<ModSystemDecl>, pub caps: ModCaps,
@@ -120,12 +130,12 @@ pub enum ModStopReason { OutOfFuel, Memory, Trap, OutputRefused, EntityQuota, Wa
 #[derive(Component)] pub struct ModOwned { pub mod_id: ModId }
 pub struct ModHost { /* per world: mods, their nodes, grants */ }
 impl ModHost {
-    pub fn load(&mut self, prepared: PreparedModule, manifest: ModManifest) -> Result<ModId, ModError>; // enters at next service point
+    pub fn load(&mut self, prepared: PreparedMod, manifest: ModManifest) -> Result<ModId, ModError>; // enters at next service point
     pub fn stop(&mut self, id: ModId, reason: ModStopReason);
     pub fn status(&self, id: ModId) -> Option<ModStatus>;
 }
 pub enum ModExecution { Auto, Native, Interpreter }
-pub enum ModInterpreter { Pulley, Wasmi }
+pub enum ModInterpreter { Wasmi, Pulley }   // Wasmi by default (DEC-361), Pulley as fallback
 pub fn generate_interface(catalog: &GameApiCatalog, wit: &mut String, guest_views: &mut String); // mods.interface.generate
 pub static MODULE: ModuleDecl;   // `mods`
 
@@ -155,7 +165,7 @@ pub struct SaveSlot { pub name: TextKey, pub header: SaveHeader, pub thumbnail: 
 pub struct SaveHeader { pub game_version: String, pub game_build: ContentHash, pub slot: String,
     pub step: u64, pub play_time_ms: u64, pub migrations: Vec<SchemaVersion> }
 pub enum SaveStore { Local, Platform }
-pub fn generate_migration_skeleton(old: &SchemaSnapshot, new: &TypeDesc, out: &mut String) -> Result<(), SaveError>;
+pub fn generate_migration_skeleton(old: &SchemaSnapshot, new: &TypeDesc, out: &mut String) -> Result<(), SlotError>;   // SlotError: the errors of the module save; scene's SaveError is wrapped, never redefined
 
 // t3dd_inventory (module `inventory`)
 pub struct ItemDef { pub name: NameKey, pub max_stack: u32, pub weight_g: u32, pub tags: GameTagSet, pub modifiers: ModifierList }
@@ -224,7 +234,7 @@ DEC-300 point 3).
 | `camera.get`, `camera.list` | `camera?` | couches, pose voulue, pose affichée | aucun | non | — |
 | `camera.set` | `camera` | — | caméra active | non | `camera.active_changed` |
 | `camera.layer.add`, `camera.layer.remove`, `camera.layer.set` | `camera`, `layer`, champs | — | change la pile (présentation) | `remove` : non (retour `add`) | — |
-| `camera.aim` (jeu, émise par la présentation) | `yaw`, `pitch` | — | intention de visée datée | non | — |
+| `camera.aim.set` (jeu, émise par la présentation ; sous-domaine `aim`, verbe `set`) | `yaw`, `pitch` | — | intention de visée datée | non | — |
 | `save.save` | `slot` | octets, durée | photo et écriture (`persist`) | oui si l'emplacement existe : la copie gardée par `persist`, retour `backup.restore` | `save.saved` |
 | `save.load` | `slot` | migrations faites | remplace l'état du monde (au point de service) | oui (`loses_work` : la partie en cours), confirmation sous DEC-270 | `save.loaded` |
 | `save.list`, `save.get` | `slot?` | en-têtes | aucun | non | — |
@@ -234,7 +244,7 @@ DEC-300 point 3).
 | `save.migration.generate` (outil) | `type` | fichier écrit | écrit un squelette | non | — |
 | `save.migration.check` (outil) | — | marques `review` restantes | aucun | non | — |
 | `save.golden.generate` (outil) | `version` | fichier d'or | écrit | non | — |
-| `inventory.item.move`, `.split`, `.merge`, `.add`, `.remove`, `.swap` (jeu) | §3.55 de la partie 012 | état des piles | tout ou rien | `remove` : oui, retour `add` | `inventory.item_moved`, `.item_added`, `.item_removed` |
+| `inventory.item.move`, `.add`, `.remove` (jeu) | §3.55 de la partie 012 (`move` coupe, fusionne ou échange selon ses arguments) | état des piles | tout ou rien | `remove` : oui, retour `add` | `inventory.item_moved`, `.item_added`, `.item_removed` |
 | `inventory.item.list`, `inventory.container.get`, `inventory.def.list` | `container?`, `unknown?` | piles, conteneurs, définitions | aucun | non | — |
 | `ability.run`, `ability.cancel` (jeu) | `entity`, `ability`, `target?` | accepté ou raison | applique tout ou rien | non | `ability.activated`, `ability.refused` |
 | `ability.attribute.get`, `ability.attribute.set` (`set` : jeu, droit `admin` dans un jeu livré) | `entity`, `attribute`, `base?` | base, courante, étages | change la base | non | — |
@@ -248,7 +258,7 @@ DEC-300 point 3).
 
 Rien n'est accessible seulement par l'interface graphique. Une seule action ne peut pas être exposée à
 l'identique : **le point d'arrêt dans le code natif**, qui appartient au débogueur de la plateforme (la
-commande `game.watch.status` et `debugger_attached()` de 025 le rendent visible) ; ce trou est écrit ici et
+commande `game.watch.status` et `debugger_attached()` de 023 le rendent visible) ; ce trou est écrit ici et
 remonté au mainteneur avec la partie 014, §13.
 
 ### Réglages
@@ -278,7 +288,7 @@ la valeur ; d'ici là, la valeur écrite est le défaut et sa raison est donnée
 | `code_reload.patch_tool` | texte | `dx` (le programme de `dioxus-cli`) | chemin | — | utilisateur | immédiat | — |
 | `code_reload.device_wasm` | booléen | faux (essai de DEC-353, allumé par `code_reload.launch {target: ios-device}`) | — | — | utilisateur | rechargement (outil) | — |
 | `mods.execution` | choix `auto`, `native`, `interpreter` | `auto` (DEC-343, DEC-350 ; table du §3.34 de la partie 010) | — | — | projet | rechargement (module) | — |
-| `mods.interpreter` | choix `pulley`, `wasmi` | `pulley` (DEC-353 ; à mesurer : `prep-mods-moteurs`) | — | — | projet | rechargement (module) | — |
+| `mods.interpreter` | choix `wasmi`, `pulley` | `wasmi` (DEC-361 ; Pulley en repli ; confirmé par `prep-mods-moteurs`) | — | — | projet | rechargement (module) | — |
 | `mods.caps.default_fuel_per_step` | entier | 1 000 000 (à mesurer : `prep-mods-moteurs` ; ordre d'une fraction de milliseconde en natif) | 1 000 ‥ `max` | unités de carburant | projet | immédiat | — |
 | `mods.caps.max_fuel_per_step` | entier | 20 000 000 (à mesurer) | 1 000 ‥ 10¹¹ | unités | projet | immédiat | — |
 | `mods.caps.default_entities` | entier | 256 | 0 ‥ `max` | entités | projet | immédiat | — |
@@ -287,9 +297,9 @@ la valeur ; d'ici là, la valeur écrite est le défaut et sa raison est donnée
 | `mods.caps.max_memory_bytes` | entier | 67 108 864 | 65 536 ‥ 4 294 967 296 | octets | projet | rechargement (mod) | — |
 | `mods.fuel.per_host_op` | entier | 1 000 (valeur d'Oxeon, étude `005-…` §5.5 ; à mesurer) | 1 ‥ 10⁹ | unités | projet | immédiat | — |
 | `mods.fuel.per_copied_byte_quarter` | entier | 1 (même source) | 0 ‥ 10⁶ | unités | projet | immédiat | — |
-| `mods.epoch.tick_ms` | entier | 10 | 1 ‥ 1 000 | ms | projet | immédiat | — |
+| `mods.epoch.tick_ms` (Wasmtime seulement ; sans effet sur Wasmi, DEC-361) | entier | 10 | 1 ‥ 1 000 | ms | projet | immédiat | — |
 | `mods.epoch.deadline_ticks` | entier | 10 (100 ms en filet) | 1 ‥ 100 000 | tics | projet | immédiat | — |
-| `mods.nan_canonical` | booléen | vrai (doc « Deterministic Execution ») | — | — | projet | rechargement (module) | — |
+| `mods.nan_canonical` | booléen | vrai (doc « Deterministic Execution », <https://docs.wasmtime.dev/examples-deterministic-wasm-execution.html>) | — | — | projet | rechargement (module) | — |
 | `mods.relaxed_simd` | choix `refused`, `deterministic` | `refused` | — | — | projet | rechargement (module) | — |
 | `mods.memory_init_cow` | booléen | faux (carburant égal entre plateformes, même doc) | — | — | projet | rechargement (module) | — |
 | `mods.instance_allocator` | choix `auto`, `pooling`, `on_demand` | `auto` (règle lue sur la machine, partie 010, §3.35) | — | — | plateforme | rechargement (module) | — |
@@ -329,7 +339,7 @@ Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 
 ### Dans l'éditeur
 
-Le premier éditeur existe depuis P3b (DEC-063) ; ce chantier y livre son panneau « Jeu » (brief de P7).
+Le premier éditeur existe depuis P3 (DEC-063) ; ce chantier y livre son panneau « Jeu » (brief de P7).
 Chaque action est une commande de la table ci-dessus ; l'éditeur lit au registre ce que chaque module
 déclare (composants, commandes, réglages), sans connaître le code (Q-10, DEC-352). Les champs sont les
 composants communs de l'éditeur (DEC-265) : aucun champ dessiné à la main.

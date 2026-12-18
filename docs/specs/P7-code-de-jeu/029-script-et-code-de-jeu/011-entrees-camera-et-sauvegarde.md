@@ -108,7 +108,7 @@ affichée et la vitesse du ressort (état de présentation, hors photo).
 | `shoulder_aim` | au-dessus de l'épaule, champ resserré | décalage latéral, champ, demi-vie |
 | `rail` | sur une courbe de `t3dd_scene`, paramètre par la projection de la cible | courbe, avance |
 | `fixed` | une pose écrite | pose |
-| `shot` | un plan du séquenceur (P6e) | piste du séquenceur |
+| `shot` | un plan du séquenceur (P6) | piste du séquenceur |
 | `free` | vue libre de débogage | vitesse |
 
 Chaque couche est une **donnée** (asset `camera.behavior`, rechargeable, §3.20 de la partie 009) avec
@@ -147,7 +147,7 @@ personnage (voie hors de la revendication 1 de US 9,327,191 B2). L'exemple « vi
 | 4 | idem | ressort critique de la pose affichée vers la pose voulue, sur la durée réelle depuis l'image précédente | dizaines d'opérations |
 | 5 | idem | écrire la transformation affichée de l'entité caméra (`LatePresented`) | une écriture |
 | 6 | juste avant la soumission (P2 §3.11) | relire la visée, refaire 2 à 5 pour la caméra active seulement, réécrire son bloc | une caméra |
-| 7 | si la visée a changé | émettre `camera.aim`, datée du pas montré | une commande |
+| 7 | si la visée a changé | émettre `camera.aim.set`, datée du pas montré | une commande |
 
 **Plusieurs joueurs sur un écran** : une entité caméra par joueur local, chacune sa vue (014) ; la
 caméra d'un joueur lit les commandes d'entrée de ce joueur seulement (liaisons de `play.binding.set`).
@@ -156,7 +156,7 @@ toute commande, sans caméra.
 
 ### 3.47 L'intention de visée, datée
 
-La présentation tardive émet la commande de jeu `camera.aim {yaw, pitch}` (classe `play = input`,
+La présentation tardive émet la commande de jeu `camera.aim.set {yaw, pitch}` (classe `play = input`,
 estampillée par la porte) datée du pas que montre l'image (`tick_at`, `frame.md` §3.17 point 6) : le tir
 touche ce que le joueur visait, et le rejeu la retrouve. Une commande par image au plus, et seulement si
 la visée a changé (D16). Essai repris de `frame.md` : `aim_intent_dated_to_the_shown_step`.
@@ -183,7 +183,7 @@ stockages par plateforme, la vignette.
 
 **Le chemin d'une sauvegarde** : `save.save {slot}` (classe `persist`, portée piste) est accepté à la
 frontière de la piste d'autorité ; la photo est prise par le chemin de `scene.md` ; un travail de fond
-sérialise et écrit dans `<data_folder>/saves/<slot>.save.toml` (dossier de 025, §3.44 de sa partie
+sérialise et écrit dans `<data_folder>/saves/<slot>.save.toml` (dossier de 023, §3.44 de sa partie
 030), par `StorageBackend` ; la réponse vient à la fin de l'écriture ; sujet `save.saved {slot, step,
 bytes, write_ms}`. Une seconde demande sur le même emplacement pendant une écriture attend la fin de la
 première (une file par emplacement, ordre garanti).
@@ -293,7 +293,7 @@ Le format d'octets est **le même partout** ; seul change le « où » (`Storage
 | Android | fichiers de l'application ; sauvegarde du système par le manifeste (non lu) | aucun prévu | conçu |
 | Xbox | conteneurs et blobs (`XGameSave`), limites chiffrées non officielles (étude `002-…` §4.5) | dépôt privé sous accord | conçu sans être mesuré |
 | PlayStation, Switch | stockage du kit | dépôt privé sous accord | conçu sans être mesuré |
-| web | `WebStorage` (OPFS, IndexedDB ; `commandes.md` §3.18.7) | existant | P8b |
+| web | `WebStorage` (OPFS, IndexedDB ; `commandes.md` §3.18.7) | existant | P8 |
 
 Brevet US 2021/0038983 A1 (Sony) : aucune prise d'état à un point non prévu d'une instance hébergée ; une
 sauvegarde est la photo d'une frontière de pas.

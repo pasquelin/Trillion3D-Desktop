@@ -9,12 +9,12 @@ les autres). La chaîne entière se contrôle au lot par `tools/check.sh deny` a
 
 | Besoin du moteur (et le chantier où il arrive) | Candidate A | Candidate B | Si cela manque : ce que coûte de le compléter |
 |-----------------------------------------------|-------------|-------------|-----------------------------------------------|
-| hôte WebAssembly : carburant, époque, limiteur, composants, interpréteur sans mémoire exécutable (P7 ; extensions de P8) | **Wasmtime 51** : offert (carburant à coût par opérateur depuis 43, époque, `ResourceLimiter`, modèle de composants, Pulley) | Wasmi 2.0.6 : carburant stable, appel reprenable ; **composants absents** de sa version de base | Wasmi : une couche de composants ou une interface de modules de base (question Q-2 du §13) |
+| hôte WebAssembly : carburant, époque, limiteur, composants, interpréteur sans mémoire exécutable (P7 ; extensions de P8) | **Wasmtime 51** : offert (carburant à coût par opérateur depuis 43, époque, `ResourceLimiter`, modèle de composants, Pulley) | Wasmi 2.0.6 : carburant stable, appel reprenable, 2 à 2,5 fois Pulley (DEC-361) ; **composants non pris en charge** | **tranché par DEC-361** : Wasmi 2 sur les cibles sans compilation à la volée ; l'hôte extrait le module de base du composant et l'appelle par l'ABI canonique réduite à `step`, `on-stop`, `log`, `draw` ; Pulley en repli |
 | validation d'un module avant chargement (P7) | **wasmparser 0.264** : offert | écrire un lecteur : refusé (format vivant) | — |
 | liaisons côté auteur de mod (P7) | **wit-bindgen 0.64.1** : offert | liaisons écrites à la main : plus de code | — |
 | mise en composant d'un module (outil, P7) | **wit-component 0.264** : offert | l'outil `wasm-tools` en ligne de commande | — |
 | correctif binaire du code Rust (P7, développement seulement) | **subsecond 0.7.10** : offert sur les trois bureaux ; crate de tête seule | bibliothèque dynamique (`libloading` 0.9.1, ISC) : `unsafe` à nous, `TypeId` qui changent | mode des espaces de travail : `subsecond` 0.8 (alpha, ticket 6099 sous Windows MSVC) ; l'hôte monolithique (partie 009, §3.16) d'ici là |
-| protocole de l'outil de correctif (développement) | **dioxus-devtools 0.7.10** (`connect`) : offert ; tire `dioxus-core`, `dioxus-signals`, `tungstenite` 0.28 | notre client du protocole (`tungstenite` et `subsecond-types`) : plus de code à tenir | question Q-4 du §13 |
+| protocole de l'outil de correctif (développement) | **dioxus-devtools 0.7.10** (`connect`) : offert ; tire `dioxus-core`, `dioxus-signals`, `tungstenite` 0.28 | notre client du protocole (`tungstenite` et `subsecond-types`) : plus de code à tenir | **tranché par DEC-359** : `dioxus-devtools` en dépendance de développement, jamais dans le jeu livré |
 | outil qui compile et lie les correctifs (développement, jamais lié) | **dioxus-cli 0.7.12** (`dx`) : seul porteur de « ThinLink » (doc de `subsecond`) | aucun | — |
 | convertisseur de dialogues Yarn (outil, facultatif) | `yarnspinner` 0.10.0 : offert | rien (convertisseur absent) | bloqué tant que la licence du langage Yarn n'est pas lue |
 
@@ -24,9 +24,9 @@ les autres). La chaîne entière se contrôle au lot par `tools/check.sh deny` a
 | `wasmparser` | `0.264.0` | `validate` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | à résoudre au lot | admise |
 | `wit-component` | `0.264.0` | sous l'option `tool` de `t3dd_wasm_host` seulement | idem | à résoudre au lot | admise |
 | `wit-bindgen` | `0.64.1` | dans `t3dd_mod_guest` seulement | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | à résoudre au lot | admise |
-| `wasmi` | `2.0.6` | option `wasmi` de `t3dd_wasm_host`, éteinte, pour le banc | MIT/Apache-2.0 | à résoudre au lot | admise |
+| `wasmi` | `2.0.6` | interpréteur par défaut des cibles sans compilation à la volée (DEC-361) | MIT/Apache-2.0 | à résoudre au lot | admise |
 | `subsecond` | `0.7.10` | option `hot` de `t3dd_ecs` (D-1) et `t3dd_hot_reload` ; marque `development` | MIT OR Apache-2.0 | `subsecond-types` (MIT OR Apache-2.0) ; le reste à résoudre | admise |
-| `dioxus-devtools` | `0.7.10` | `t3dd_hot_reload` seulement | MIT OR Apache-2.0 | `dioxus-core`, `dioxus-signals`, `dioxus-cli-config`, `dioxus-devtools-types` (MIT OR Apache-2.0, crates.io), `tungstenite` 0.28, `serde_json`, `tracing`, `thiserror` ; chaîne complète à résoudre | admise sous réserve de `deny` (Q-4) |
+| `dioxus-devtools` | `0.7.10` | `t3dd_hot_reload` seulement | MIT OR Apache-2.0 | `dioxus-core`, `dioxus-signals`, `dioxus-cli-config`, `dioxus-devtools-types` (MIT OR Apache-2.0, crates.io), `tungstenite` 0.28, `serde_json`, `tracing`, `thiserror` ; chaîne complète à résoudre | admise sous réserve de `deny` (DEC-359) |
 | `yarnspinner` | `0.10.0` | option `yarn_import` de `t3dd_dialogue`, hôte `tool` | MIT OR Apache-2.0 | à résoudre | **en attente** de la lecture de la licence du langage |
 
 Dépendances déjà au dépôt, réemployées : `blake3`, `serde`, `serde_json`, `toml_edit` (lecture du
@@ -51,10 +51,10 @@ crate) ; `wasmparser` (Bytecode Alliance).
 
 | Crate-frontière demandée | Bibliothèque enveloppée | Recherche sur le web d'une solution sans `unsafe` (sources, date) | Pourquoi aucune piste trouvée ne convient | Appels enveloppés |
 |--------------------------|-------------------------|---------------------------------------------------------------------|--------------------------------------------|-------------------|
-| `t3dd_code_patch_bridge` (neuve, marque `development`, hôtes de bureau ; **demandée sous condition** : seulement si le mainteneur prend A à la question Q-1 ; dossier de DEC-086 fait par l'agent qui conduit **après** `prep-recharge-code`, DEC-203 ; sa ligne de `tools/frontieres-autorisees.txt` est écrite par lui seul) | `subsecond` 0.7.10 | 2026-12-18 : doc de `subsecond` (docs.rs, <https://docs.rs/subsecond/0.7.10/subsecond/>) : `apply_patch` et `get_jump_table` sont `unsafe` ; `call`, `HotFn`, `register_handler` sont sûrs ; doc de `dioxus-devtools` 0.7.10 (<https://docs.rs/dioxus-devtools/latest/dioxus_devtools/>) : `connect_subsecond` « implémente le protocole » et applique les correctifs, `connect` rend les messages à un rappel ; étude `003-…` §3.8 (bibliothèque dynamique : aucune voie sûre) | `connect_subsecond` est sûr mais applique la table **à la réception** (à vérifier au banc), au milieu d'un pas : T-JEU-6 (échange entre deux pas) ne tient plus ; garder la table pour l'appliquer au lot de service demande `apply_patch`, marqué `unsafe` par la crate | `apply_kept_table(table) -> Result<(), PatchError>`, `current_table() -> Option<JumpTable>` ; rien d'autre |
+| `t3dd_code_patch_bridge` (neuve, marque `development`, hôtes de bureau ; **accordée par DEC-359** (écart à T-JEU-2 accordé) ; dossier de DEC-083 et DEC-086 fait par l'agent qui conduit **après** `prep-recharge-code`, DEC-203 ; sa ligne de `tools/frontieres-autorisees.txt` est écrite par lui seul) | `subsecond` 0.7.10 | 2026-12-18 : doc de `subsecond` (docs.rs, <https://docs.rs/subsecond/0.7.10/subsecond/>) : `apply_patch` et `get_jump_table` sont `unsafe` ; `call`, `HotFn`, `register_handler` sont sûrs ; doc de `dioxus-devtools` 0.7.10 (<https://docs.rs/dioxus-devtools/latest/dioxus_devtools/>) : `connect_subsecond` « implémente le protocole » et applique les correctifs, `connect` rend les messages à un rappel ; étude `003-…` §3.8 (bibliothèque dynamique : aucune voie sûre) | `connect_subsecond` est sûr mais applique la table **à la réception** (à vérifier au banc), au milieu d'un pas : T-JEU-6 (échange entre deux pas) ne tient plus ; garder la table pour l'appliquer au lot de service demande `apply_patch`, marqué `unsafe` par la crate | `apply_kept_table(table) -> Result<(), PatchError>`, `current_table() -> Option<JumpTable>` ; rien d'autre |
 
-Rien d'autre : la sentinelle n'emploie que des atomiques de la bibliothèque standard et le veilleur de 025
-(D-3) ; l'hôte des mods n'appelle que l'API sûre de Wasmtime.
+Rien d'autre : la sentinelle n'emploie que des atomiques de la bibliothèque standard et le veilleur de 023
+(D-3, accordé par 023) ; l'hôte des mods n'appelle que l'API sûre de Wasmtime et de Wasmi.
 
 ## 12. Plan de tests et de mesures
 
@@ -129,7 +129,7 @@ Rien d'autre : la sentinelle n'emploie que des atomiques de la bibliothèque sta
 | Banc | Commande | Scène ou charge | Ce qu'il publie | Réglages qu'il fixe |
 |------|----------|-----------------|-----------------|---------------------|
 | `bench/iteration-code-de-jeu` | `t3dd bench run iteration-code-de-jeu` | `examples/p7-jeu` ; trois scénarios : corps d'un système, système ajouté, champ ajouté à un composant | médiane, 95e centile, durée de chaque étape (compilation, liaison, attente, photo, application, installation) ; machine, commande, commit | `code_reload.host_shape` ; seuils du §12.1 |
-| `prep-recharge-code` | idem, sans moteur : un programme Rust de banc avec `subsecond` 0.7.10 et 0.8.0-alpha.4, et une bibliothèque dynamique | 1, 4, 16 crates | délai, réussite, état gardé | Q-1 ; forme de l'hôte |
+| `prep-recharge-code` | idem, sans moteur : un programme Rust de banc avec `subsecond` 0.7.10 et 0.8.0-alpha.4, et une bibliothèque dynamique | 1, 4, 16 crates | délai, réussite, état gardé | forme de l'hôte ; dossier de la crate-frontière (DEC-359) |
 | `prep-sentinelle` | `t3dd bench run prep-sentinelle` | 10² et 10³ systèmes vides ; un système qui boucle | surcoût par pas (médiane, 99e centile), retard de détection, piles lues ou non | `game.watch.period_ms`, `warn_steps`, `suspend_steps`, `stop_ms` |
 | `prep-mods-moteurs` | `t3dd bench run prep-mods-moteurs` | un mod type (`examples/p7-mod`) sur 10² et 10³ lignes ; Cranelift, Pulley, Wasmi | temps par pas, taille, instance neuve, carburant contre époque | `mods.interpreter`, `mods.caps.default_fuel_per_step`, `max_fuel_per_step` |
 | `prep-mods-appel` | idem | lots de 1, 16, 256, 4 096 lignes | coût d'entrée et de sortie par appel | `mods.fuel.per_host_op`, `per_copied_byte_quarter` |
@@ -144,7 +144,7 @@ Windows, Linux, iOS, Android et consoles sont « conçus sans être mesurés » 
 
 **Exemple exécutable** : `examples/p7-jeu` (le gabarit de projet de jeu du brief) : un petit jeu en Rust,
 modifié à chaud pendant qu'il tourne, avec les mécaniques prises par défaut et les exemples éteints.
-**Poids dans un jeu livré** : la commande de production de 025 publie la taille avec et sans chaque
+**Poids dans un jeu livré** : la commande de production de 023 publie la taille avec et sans chaque
 module de ce design (`bench/build-application`).
 
 ## 13. Écarts, risques, questions ouvertes
@@ -153,24 +153,49 @@ module de ce design (`bench/build-application`).
 
 | Écart | Coût | Ce qui le lève |
 |-------|------|----------------|
-| tension entre T-JEU-2 (« aucune crate-frontière nouvelle si le correctif gagne ») et T-JEU-6 (« échange entre deux pas ») : l'API sûre de l'outil applique la table à la réception | l'une des deux promesses fléchit | question Q-1 |
+| écart à T-JEU-2 (« aucune crate-frontière nouvelle si le correctif gagne ») pour tenir T-JEU-6 (« échange entre deux pas ») : la crate-frontière `t3dd_code_patch_bridge` | un appel `unsafe` à nous, en développement seulement | **accordé par DEC-359** |
 | le point d'arrêt dans le code natif n'est pas une commande (§9 de la partie 013) | une action de débogage reste au débogueur de la plateforme | aucun : le débogueur natif est l'outil de la plateforme ; remonté ici |
 | iPhone en développement : seulement les systèmes qui tiennent dans l'interface des mods (DEC-353) | le reste se recharge par les données seules | banc `prep-recharge-appareil` |
 | l'inventaire n'a pas d'état de l'art sourcé (études `002-…` §4.4, `005-…` §9.5) | forme tirée de nos designs | dit ici ; DEC-313 relancé au lot `code-de-jeu-inventaire` |
 | le convertisseur Yarn attend la lecture de la licence du langage | aucun pour le jeu | lecture au lot `code-de-jeu-dialogues` |
 | le nuage d'iCloud et de Steam ne sont pas écrits en code | sauvegarde locale seule sur ces plateformes, nuage de Steam par configuration | lots à venir après lecture |
-| l'étage 3 de la sentinelle sans module `crash` écrit un rapport sans piles | rapport moins riche | prendre `crash` (025, par défaut dans un jeu livré) |
-| le module `ar` (T-XR-8, DEC-182) n'est pas conçu ici | aucun pour le jeu ; un usage hors jeu attend | un design des usages hors jeu, ou un lot de P8b ; rien de ce design ne le bloque |
+| l'étage 3 de la sentinelle sans module `crash` écrit un rapport sans piles | rapport moins riche | prendre `crash` (023, par défaut dans un jeu livré) |
+| le module `ar` (T-XR-8, DEC-182) n'est pas conçu ici | aucun pour le jeu ; un usage hors jeu attend | un design des usages hors jeu, ou un lot de P8 ; rien de ce design ne le bloque |
 | l'ordre des systèmes au hasard, en option de test (étude `005-…` §9.3) | une dépendance cachée entre systèmes n'est pas cherchée par ce design | proposé à `ordonnanceur.md` pour son prochain lot d'essais |
+
+### 13.2 Risques
+
+| Risque | Moyen de le lever |
+|--------|-------------------|
+| `subsecond` ne tient pas un jeu en plusieurs crates ; l'hôte monolithique se heurte à des chemins `#[path]` ou des macros de chemin de crate | banc `prep-recharge-code` ; repli : relance avec état gardé pour tout changement (plus lente, toujours juste) |
+| le mode des espaces de travail de `subsecond` 0.8 plante sous Windows MSVC (ticket 6099) | rester sur 0.7.10 et l'hôte monolithique jusqu'au banc vert sur Windows |
+| Pulley trop lent pour un mod type à 120 pas par seconde | Wasmi 2 sur ces cibles (DEC-361), Pulley en repli ; banc `prep-mods-moteurs` ; `predicted = false` pour les mods coûteux |
+| carburant inégal entre Cranelift, Pulley et Wasmi | l'autorité décide de l'arrêt (partie 010, §3.31) : la justesse ne dépend pas de l'égalité |
+| la canonicalisation des NaN double le coût des mods à virgule flottante | `prep-mods-determinisme` ; réglage `mods.nan_canonical` au projet si le jeu n'est pas en réseau |
+| Wasmtime publie une majeure par mois, avec des avis | version fixée, montée par lot nommé après `advisories` |
+| coût d'un mod prédit multiplié par la profondeur du retour en arrière | `predicted = false` par mod ; coût publié par `mods.status` |
+| rapport de la sentinelle : lecture des piles sous macOS arm64 hors plantage non vérifiée (étude `005-…` §15) | `prep-sentinelle` ; repli : rapport sans piles |
+
+### 13.3 Questions pour le mainteneur
+
+Aucune ouverte. Les quatre questions de la première version sont tranchées :
+
+| Question | Réponse | Où le design la tient |
+|----------|---------|-----------------------|
+| correctif du code entre deux pas | DEC-359 : crate-frontière minimale `t3dd_code_patch_bridge`, après le banc, avec son dossier DEC-083 ; écart à T-JEU-2 accordé | partie 009, §3.15 ; §10 ci-dessus |
+| interpréteur des mods | DEC-361 : Wasmi 2 sur les cibles sans compilation à la volée ; composant WIT gardé, ABI canonique réduite sur Wasmi ; Pulley en repli ; carburant seul | partie 010, §3.31, §3.34 |
+| mods dans les mondes qui prédisent | DEC-359 : actifs par défaut (`predicted = true`) | partie 010, §3.33 |
+| `dioxus-devtools` | DEC-359 : dépendance de développement, jamais dans le jeu livré | §10 ci-dessus |
 
 ### 13.4 Ce qui n'a pas pu être vérifié
 
 - **`connect_subsecond` applique-t-il la table à la réception ?** Déduit de sa description (« implémente
-  le protocole ») ; non lu dans le source. Le banc `prep-recharge-code` le dit ; la question Q-1 en
-  dépend.
+  le protocole ») ; non lu dans le source. Sans effet sur le choix : DEC-359 prend la crate-frontière,
+  qui applique la table au lot de service quoi que fasse `connect_subsecond`.
 - **Le carburant de Pulley égale-t-il celui de Cranelift ?** Non lu ; mesuré par
   `prep-mods-determinisme`. La justesse n'en dépend pas (l'autorité décide de l'arrêt).
-- **Wasmi 2 et le modèle de composants** : non lu (étude `005-…` §15).
+- **Wasmi 2 et le modèle de composants** : non pris en charge et non prévu (DEC-361) ; l'ABI canonique
+  réduite est à confirmer par `prep-mods-moteurs` sur le mod type.
 - **Les chiffres tiers** (instance à 0,02 ms, carburant +31 %, Pulley 10 ou 29 fois, coûts d'appel de 27
   à 670 ns) viennent d'autres machines et d'autres charges : aucun n'est une mesure de ce moteur.
 - **Le détecteur de blocage d'Unreal** (éteint par défaut, 5 s au moins) : lu dans un billet de seconde
@@ -184,37 +209,11 @@ module de ce design (`bench/build-application`).
 - **Les règles des consoles et la règle 2.5.2 d'Apple** : non lues dans leur texte officiel (études
   `002-…` §12 et `005-…` §15) ; aucun code chargé sur un appareil iOS dans un jeu livré.
 
-### 13.2 Risques
-
-| Risque | Moyen de le lever |
-|--------|-------------------|
-| `subsecond` ne tient pas un jeu en plusieurs crates ; l'hôte monolithique se heurte à des chemins `#[path]` ou des macros de chemin de crate | banc `prep-recharge-code` ; repli : relance avec état gardé pour tout changement (plus lente, toujours juste) |
-| le mode des espaces de travail de `subsecond` 0.8 plante sous Windows MSVC (ticket 6099) | rester sur 0.7.10 et l'hôte monolithique jusqu'au banc vert sur Windows |
-| Pulley trop lent pour un mod type à 120 pas par seconde | banc `prep-mods-moteurs` ; Wasmi en candidat (Q-2) ; `predicted = false` pour les mods coûteux |
-| carburant inégal entre Cranelift et Pulley | l'autorité décide de l'arrêt (partie 010, §3.31) : la justesse ne dépend pas de l'égalité |
-| la canonicalisation des NaN double le coût des mods à virgule flottante | `prep-mods-determinisme` ; réglage `mods.nan_canonical` au projet si le jeu n'est pas en réseau |
-| Wasmtime publie une majeure par mois, avec des avis | version fixée, montée par lot nommé après `advisories` |
-| coût d'un mod prédit multiplié par la profondeur du retour en arrière | `predicted = false` par mod ; coût publié par `mods.status` |
-| rapport de la sentinelle : lecture des piles sous macOS arm64 hors plantage non vérifiée (étude `005-…` §15) | `prep-sentinelle` ; repli : rapport sans piles |
-
-### 13.3 Questions pour le mainteneur
-
-- **Q-1** — Appliquer le correctif du code entre deux pas demande un appel `unsafe`. A (recommandé) :
-  une crate-frontière minimale, après le banc ; écart à T-JEU-2. B : l'API sûre de l'outil, qui applique
-  à la réception ; écart à T-JEU-6, en développement seulement.
-- **Q-2** — Si Wasmi gagne le banc mais sans composants WebAssembly ? A (recommandé) : garder Pulley et
-  les composants, sauf si Wasmi est au moins deux fois plus rapide. B : une interface de modules de base
-  pour l'interpréteur.
-- **Q-3** — Un mod tourne-t-il par défaut dans les mondes qui prédisent ? A (recommandé) : oui (tout est
-  multijoueur, DEC-136) ; l'auteur peut dire non. B : non ; seul l'autorité le fait tourner.
-- **Q-4** — Le protocole de l'outil de correctif : prendre `dioxus-devtools` (qui tire `dioxus-core`) en
-  dépendance de développement ? A (recommandé) : oui, jamais livré. B : écrire notre client du protocole.
-
 ### 13.5 Ce que le brief demande à la fin de P7, et le lot qui le livre
 
 | « Terminé quand » du brief | Part de ce design | Lot |
 |----------------------------|-------------------|-----|
-| les trois designs `VALIDÉ` | ce design couvre `code-de-jeu.md` et `mecaniques-de-jeu.md` ; `application-native.md` est 025 | — (porte du mainteneur) |
+| les trois designs `VALIDÉ` | ce design couvre `code-de-jeu.md` et `mecaniques-de-jeu.md` ; `application-native.md` est 023 | — (porte du mainteneur) |
 | l'exemple de jeu modifié à chaud sans redémarrage ; délai publié | `bench/iteration-code-de-jeu` | `code-de-jeu-exemple` |
 | un test montre qu'une erreur du code de jeu est contenue | panique suspendue (existant), sentinelle, mod arrêté seul | `code-de-jeu-sentinelle`, `code-de-jeu-mods-hote` |
 | la demande d'ajout à Trillion3D rédigée | `docs/references/demande-trillion3d-module-de-jeu.md` depuis le catalogue | `code-de-jeu-socle-module` |
@@ -222,7 +221,7 @@ module de ce design (`bench/build-application`).
 | C-1, C-2, C-3, C-6, C-8, C-9 mesurés, code de jeu chargé | §12.1 | `code-de-jeu-exemple` |
 
 Les éléments du brief qui ne relèvent pas de ce design (application macOS produite, binaire sans symboles
-ni chemins) sont à 025.
+ni chemins) sont à 023.
 
 ## 14. Découpage en lots
 
@@ -243,7 +242,9 @@ départ.
 | dépendances communes | `Cargo.toml` racine | la ligne de sa dépendance (version fixée) |
 | gabarit de projet de jeu | `crates/t3dd_project/src/generate.rs` (P1) | une ligne d'appel (gabarit `clippy.toml` et `forbid`, `code-de-jeu-socle-module` ; hôte de développement, `code-de-jeu-rechargement-correctif`) |
 | option `hot` de `#[system]` (D-1) | `crates/t3dd_ecs_macros/src/system.rs`, `crates/t3dd_ecs/src/stage/support.rs`, `crates/t3dd_ecs/Cargo.toml` (P1) | l'appel du corps par `hot_call` sous l'option ; la fonction `hot_call` ; l'option et sa dépendance (`code-de-jeu-rechargement-correctif`) |
-| cases de veille (D-2) | `crates/t3dd_tasks/src/graph/run.rs`, `crates/t3dd_tasks/src/participant/scheduler.rs` (P1) | deux écritures par lot ; `watch_slots`, `suspend_node` (`code-de-jeu-sentinelle`) |
+| cases de veille (D-2) | `crates/t3dd_tasks/src/graph/run.rs`, `crates/t3dd_tasks/src/participant/scheduler.rs` (P1) ; `crates/t3dd_ecs/src/stage/decl.rs` (P1) | deux écritures par lot ; `watch_slots`, `suspend_node` ; le drapeau `SystemDecl::long_running` (`code-de-jeu-sentinelle`) |
+| attribut `device_reload` de `#[system]` | `crates/t3dd_ecs_macros/src/system.rs` (P1) | la lecture de l'attribut et l'inscription du système dans la liste des systèmes compilables en WebAssembly (`code-de-jeu-rechargement-appareil`, après `code-de-jeu-rechargement-correctif` qui touche le même fichier) |
+| dépendance de `t3dd_game` vers `t3dd_crash` | `G/Cargo.toml` (`code-de-jeu-socle-module`) | l'option `crash` et sa dépendance (`code-de-jeu-sentinelle`) |
 | lignes orphelines du joueur et lien de profil (D-9) | `crates/t3dd_input/src/module.rs` (P2) | la garde des lignes orphelines ; `link_profile` (`code-de-jeu-entrees`) |
 | manuel | `docs/help/en/game-code/*.md` | sa page, sous son titre |
 
@@ -254,13 +255,13 @@ départ.
 | `code-de-jeu-modeles-construction` | `ModelSpawner`, `PendingInstance`, `ConstructionDepth`, phase `construction`, `game.instance.create`, `game.model.list` ; chemin livré par l'asset `model` après D-8 | `G/src/models/**`, `G/src/construction/**`, `G/src/commands/models.rs`, `bench/code-de-jeu-modeles/**` | idem | `code-de-jeu-socle-module` ; D-8 tenue pour le chemin livré | essais du lot |
 | `code-de-jeu-travaux-services` | `GameJobs`, `PlayerScoped`, `game.service.list`, `game.job.*`, `game.player.profile.*`, audit des contrats | `G/src/jobs/**`, `G/src/services/**`, `G/src/contracts/**`, `G/src/commands/{jobs,services,players}.rs` | idem | `code-de-jeu-socle-module` ; D-9 (lien) tenue | essais du lot |
 | `code-de-jeu-conditions-intentions` | `ConditionProgram`, sources et prédicats, `IntentMemory`, `game.condition.check`, `bench/code-de-jeu-conditions` | `G/src/condition/**`, `G/src/intent/**`, `G/src/commands/conditions.rs`, `bench/code-de-jeu-conditions/**` | idem | `code-de-jeu-socle-module` | essais du lot ; C-2 |
-| `code-de-jeu-sentinelle` | `SystemWatch`, trois étages, `game.watch.status` ; cases de veille (D-2) ; appel de `report_hang` (D-3) ; `prep-sentinelle` | `G/src/watch/**`, `G/src/commands/watch.rs`, `bench/prep-sentinelle/**` | `crates/t3dd_tasks/src/graph/run.rs`, `crates/t3dd_tasks/src/participant/scheduler.rs` (D-2) ; précision écrite au texte d'`ordonnanceur.md` §3.24 | `code-de-jeu-socle-module` ; lot `jeu-livre-plantage` de 025 fusionné (D-3) | essais du lot ; banc publié |
-| `code-de-jeu-rechargement-correctif` | module `code_reload` : `CodeReloader`, réception et garde de la table, contrôle de disposition, retour sur faute, `code_reload.*`, hôte monolithique ; option `hot` (D-1) ; `K/**` si Q-1 = A ; `bench/iteration-code-de-jeu` (scénarios corps et système) | `H/**` sauf `H/src/restart/**`, `H/src/device/**` ; `K/**` | `crates/t3dd_ecs_macros/src/system.rs`, `crates/t3dd_ecs/src/stage/support.rs`, `crates/t3dd_ecs/Cargo.toml` (D-1) ; `crates/t3dd_project/src/generate.rs` (une ligne) ; `Cargo.toml` racine (`subsecond`, `dioxus-devtools`) ; `tools/crates.tsv` ; `tools/frontieres-autorisees.txt` (écrit par l'agent qui conduit, DEC-086) | `code-de-jeu-socle-module` ; `prep-recharge-code` publié ; Q-1 tranchée | `patch_applies_between_two_steps` ; délai publié |
+| `code-de-jeu-sentinelle` | `SystemWatch`, trois étages, `game.watch.status` ; cases de veille (D-2) ; appel de `report_hang` (D-3) ; `prep-sentinelle` | `G/src/watch/**`, `G/src/commands/watch.rs`, `bench/prep-sentinelle/**` | `crates/t3dd_tasks/src/graph/run.rs`, `crates/t3dd_tasks/src/participant/scheduler.rs`, `crates/t3dd_ecs/src/stage/decl.rs` (D-2) ; `G/Cargo.toml` (option `crash`) ; précision écrite au texte d'`ordonnanceur.md` §3.24 | `code-de-jeu-socle-module` ; lot `jeu-livre-plantage` de 023 fusionné (D-3) | essais du lot ; banc publié |
+| `code-de-jeu-rechargement-correctif` | module `code_reload` : `CodeReloader`, réception et garde de la table, contrôle de disposition, retour sur faute, `code_reload.*`, hôte monolithique ; option `hot` (D-1) ; `K/**` (DEC-359) ; `bench/iteration-code-de-jeu` (scénarios corps et système) | `H/**` sauf `H/src/restart/**`, `H/src/device/**` ; `K/**` | `crates/t3dd_ecs_macros/src/system.rs`, `crates/t3dd_ecs/src/stage/support.rs`, `crates/t3dd_ecs/Cargo.toml` (D-1) ; `crates/t3dd_project/src/generate.rs` (une ligne) ; `Cargo.toml` racine (`subsecond`, `dioxus-devtools`) ; `tools/crates.tsv` ; `tools/frontieres-autorisees.txt` (écrit par l'agent qui conduit, DEC-086) | `code-de-jeu-socle-module` ; `prep-recharge-code` publié ; dossier DEC-086 fait | `patch_applies_between_two_steps` ; délai publié |
 | `code-de-jeu-rechargement-relance` | `RestartSnapshot`, chemin 2 bis, `prep-etat-recharge` | `H/src/restart/**`, `bench/prep-etat-recharge/**` | `H/src/lib.rs` (une ligne) | `code-de-jeu-rechargement-correctif` | `restart_keeps_every_saved_field` ; banc publié |
 | `code-de-jeu-mods-hote` | module `mods` : `IsolatedRuntime`, validation, manifeste, `ModHost`, appel par pas, carburant, plafonds, époque, arrêt, droits, cache, `mods.*` ; bancs `prep-mods-*` | `W/**` sauf `W/src/interface/**` ; `bench/prep-mods-moteurs/**`, `bench/prep-mods-appel/**`, `bench/prep-mods-determinisme/**` | `Cargo.toml` racine (`wasmtime =51.0.2`, `wasmparser`, `wasmi`) ; `tools/crates.tsv` | `code-de-jeu-socle-module` | essais du lot ; bancs publiés |
 | `code-de-jeu-mods-invite` | `t3dd_mod_guest`, `mods.interface.generate`, un mod d'exemple | `M/**`, `W/src/interface/**`, `examples/p7-mod/**` | `W/src/lib.rs` (une ligne) ; `Cargo.toml` racine (`wit-bindgen`, `wit-component`) ; `tools/crates.tsv` | `code-de-jeu-mods-hote` | `guest_example_round_trips` |
-| `code-de-jeu-rechargement-appareil` | `#[system(device_reload)]`, compilation et poussée en WebAssembly, `prep-recharge-appareil` | `H/src/device/**`, `bench/prep-recharge-appareil/**` | `H/src/lib.rs` (une ligne) | `code-de-jeu-rechargement-correctif`, `code-de-jeu-mods-invite` | `device_system_runs_through_mod_host` (conçu sans appareil : essai sur le bureau sous Pulley) |
-| `code-de-jeu-camera` | `t3dd_camera` : `CameraRig`, couches, ressort, présentation tardive, sonde en lots, `camera.*`, cinq scénarios, `prep-camera-collision` | `C/**`, `bench/prep-camera-collision/**` | `tools/crates.tsv` | `code-de-jeu-socle-module` ; D-4 tenue ; requêtes en lots de 027 | essais du lot ; banc publié |
+| `code-de-jeu-rechargement-appareil` | `#[system(device_reload)]`, compilation et poussée en WebAssembly, `prep-recharge-appareil` | `H/src/device/**`, `bench/prep-recharge-appareil/**` | `H/src/lib.rs` (une ligne) ; `crates/t3dd_ecs_macros/src/system.rs` (attribut `device_reload`) | `code-de-jeu-rechargement-correctif`, `code-de-jeu-mods-invite` | `device_system_runs_through_mod_host` (conçu sans appareil : essai sur le bureau sous Wasmi 2) |
+| `code-de-jeu-camera` | `t3dd_camera` : `CameraRig`, couches, ressort, présentation tardive, sonde en lots, `camera.*`, cinq scénarios, `prep-camera-collision` | `C/**`, `bench/prep-camera-collision/**` | `tools/crates.tsv` | `code-de-jeu-socle-module` ; requêtes en lots de 027 | essais du lot ; banc publié |
 | `code-de-jeu-sauvegarde` | `t3dd_save` : emplacements, en-tête `[save]` (D-5), lecture qui migre, file par emplacement, vignette, stockage local, `save.*` sauf les commandes d'outil, `prep-sauvegarde-fond` | `S/**` sauf `S/src/migration_tool/**` ; `bench/prep-sauvegarde-fond/**` | `tools/crates.tsv` ; précision écrite au texte de `scene.md` §3.22.6 (D-5) | `code-de-jeu-socle-module` | essais du lot ; banc publié |
 | `code-de-jeu-sauvegarde-migrations` | instantané des schémas, `save.migration.generate`, `save.migration.check`, `save.golden.generate`, `prep-migration-sauvegarde` | `S/src/migration_tool/**`, `bench/prep-migration-sauvegarde/**` | `S/src/lib.rs` (une ligne) | `code-de-jeu-sauvegarde` | essais du lot |
 | `code-de-jeu-entrees` | essais XAG 107, cartes d'exemple, lignes orphelines et lien de profil (D-9) | `examples/p7-jeu/maps/**`, `crates/t3dd_input/tests/xag107.rs` (neuf) | `crates/t3dd_input/src/module.rs` (D-9) ; précision écrite au texte de `presentation.md` §3.10 | `code-de-jeu-travaux-services` | essais du lot |
@@ -277,8 +278,8 @@ départ.
 |-----|---------------------|
 | `code-de-jeu-socle-module` | — |
 | `-minuteries`, `-conditions-intentions`, `-modeles-construction`, `-travaux-services`, `-mods-hote`, `-camera`, `-sauvegarde` | `-socle-module` |
-| `-sentinelle` | `-socle-module` ; `jeu-livre-plantage` (025) |
-| `-rechargement-correctif` | `-socle-module` ; banc `prep-recharge-code` ; Q-1 |
+| `-sentinelle` | `-socle-module` ; `jeu-livre-plantage` (023) |
+| `-rechargement-correctif` | `-socle-module` ; banc `prep-recharge-code` ; dossier DEC-086 de la crate-frontière |
 | `-rechargement-relance` | `-rechargement-correctif` |
 | `-mods-invite` | `-mods-hote` |
 | `-rechargement-appareil` | `-rechargement-correctif`, `-mods-invite` |
@@ -297,6 +298,6 @@ design, à sa place.
 
 **Ordre conseillé** : `code-de-jeu-socle-module` ; puis en parallèle `-minuteries`, `-conditions-intentions`,
 `-modeles-construction`, `-travaux-services`, `-mods-hote`, `-camera`, `-sauvegarde` ; puis `-sentinelle`,
-`-rechargement-correctif` (après son banc et Q-1), les mécaniques éteintes, `-mods-invite` ; enfin
+`-rechargement-correctif` (après son banc et le dossier de sa crate-frontière), les mécaniques éteintes, `-mods-invite` ; enfin
 `-rechargement-relance`, `-rechargement-appareil`, `-sauvegarde-migrations`, `-entrees`, `-exemple`,
 `-editeur`.

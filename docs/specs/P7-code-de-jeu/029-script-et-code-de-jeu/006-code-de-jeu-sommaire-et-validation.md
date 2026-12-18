@@ -3,11 +3,11 @@
 | | |
 |---|---|
 | **Chantier** | P7 |
-| **Statut** | BROUILLON |
-| **Date** | 2026-12-18 (réponses du mainteneur DEC-203 à DEC-206, DEC-300, DEC-343, DEC-350, DEC-352 et DEC-353 appliquées à la lettre) |
+| **Statut** | RELUE |
+| **Date** | 2026-12-18 (réponses du mainteneur DEC-203 à DEC-206, DEC-300, DEC-343, DEC-350, DEC-352, DEC-353, DEC-359, DEC-360 et DEC-361 appliquées à la lettre) |
 | **Specs d'entrée** | `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/001-etude-reference.md` (en entier, §14 à §18 compris) ; études du même dossier : `002-…` à `004-…` (2026-11-18) et `005-…` (mise à jour du 2026-12-18) ; brief `docs/specs/P7-code-de-jeu/000-presentation-du-chantier/001-chantier-code-de-jeu.md`. Ce design est à la fois le `code-de-jeu.md` et le `mecaniques-de-jeu.md` que le brief attend (DEC-205) ; `application-native.md` est le design voisin `023-jeu-livre-au-joueur/025-…` |
-| **Crates concernées** | existantes et vides : `t3dd_game` (module `game`), `t3dd_hot_reload` (module `code_reload`), `t3dd_wasm_host` (module `mods`) ; neuves, aux noms imposés par `MECHANIC_CRATES` : `t3dd_camera`, `t3dd_save`, `t3dd_inventory`, `t3dd_ability`, `t3dd_dialogue`, `t3dd_quest` ; neuves : `t3dd_mod_guest` (bibliothèque de l'auteur de mod), `t3dd_code_patch_bridge` (crate-frontière, sous condition : question Q-1) ; lignes de couture dans `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_tasks`, `t3dd_input`, `t3dd_project`, `t3dd_editor` (partie 014, §14) |
-| **Designs dont celui-ci dépend** | validés : `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (§3.2, §3.16 points 5 à 7) et `…/163-reglages-sommaire-et-validation.md` ; `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (§3.12, §3.17 points 5 et 6) ; `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (§3.6, §3.9, §3.10, §3.17, §3.18, §3.22.6) ; `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` (§3.24) ; `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (§3.5, §3.9, §3.13, §3.22) ; `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (§3.4.1 `persist`, §3.16, §3.18) ; `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` ; `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` (§3.10, §3.11). Brouillons ou relus voisins : `023-jeu-livre-au-joueur/025-…` (jeu livré, dossier des mods, veilleur de plantage) ; `docs/specs/P5-physique/027-physique/009-…` (personnages, requêtes, événements, rejeu) ; `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/009-…` ; `…/016-interface-en-jeu/001-…` ; `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/` (demande D-4) ; `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/` (demande D-8) |
+| **Crates concernées** | existantes et vides : `t3dd_game` (module `game`), `t3dd_hot_reload` (module `code_reload`), `t3dd_wasm_host` (module `mods`) ; neuves, aux noms imposés par `MECHANIC_CRATES` : `t3dd_camera`, `t3dd_save`, `t3dd_inventory`, `t3dd_ability`, `t3dd_dialogue`, `t3dd_quest` ; neuves : `t3dd_mod_guest` (bibliothèque de l'auteur de mod), `t3dd_code_patch_bridge` (crate-frontière minimale, accordée par DEC-359) ; lignes de couture dans `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_tasks`, `t3dd_input`, `t3dd_project`, `t3dd_editor` (partie 014, §14) |
+| **Designs dont celui-ci dépend** | validés : `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (§3.2, §3.16 points 5 à 7) et `…/163-reglages-sommaire-et-validation.md` ; `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (§3.12, §3.17 points 5 et 6) ; `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` (§3.6, §3.9, §3.10, §3.17, §3.18, §3.22.6) ; `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` (§3.24) ; `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (§3.5, §3.9, §3.13, §3.22) ; `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` (§3.4.1 `persist`, §3.16, §3.18) ; `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` ; `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md` (§3.10, §3.11). Brouillons ou relus voisins : `023-jeu-livre-au-joueur/025-…` (jeu livré, dossier des mods, veilleur de plantage) ; `docs/specs/P5-physique/027-physique/009-…` (personnages, requêtes, événements, rejeu) ; `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/009-…` ; `…/016-interface-en-jeu/001-…` ; `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/` (demande D-8) |
 
 Sources de ce design, lues le 2026-12-18 : la spec et les quatre études du dossier, en entier ; le brief
 de P7 ; les décisions DEC-010, DEC-016, DEC-101, DEC-132, DEC-136, DEC-137, DEC-148, DEC-172, DEC-190,
@@ -78,7 +78,7 @@ mécaniques prêtes, pour toutes les plateformes à égalité. Il établit :
 | éditeurs de graphes de dialogue et de quête, éditeur de cartes d'entrées | P8 (`t3dd_editor_tools`, T-JEU-27) |
 | IA des PNJ, navigation, dialogue à modèle de langage | P6 (DEC-170 à DEC-172, DEC-190) |
 | réseau, réplication, serveurs | P9 (DEC-136, DEC-137) ; ce design ne pose que des états `predicted` |
-| export web | P8b ; ce design dit ce qui en est gardé (§8, « Export web ») |
+| export web | P8 ; ce design dit ce qui en est gardé (§8, « Export web ») |
 | module `ar` (T-XR-8) | design des usages hors jeu (partie 014, §13.1) |
 
 **En quoi ce système fait mieux que l'app de référence.** Ce chantier ne change pas l'image (DEC-074) :
@@ -209,11 +209,11 @@ Identifiants de `docs/regles/03-techniques-de-pointe/00-sommaire.md`.
 | Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de mesure |
 |-----------|:---:|:---:|---------|------------------------------------|
 | `T-JEU-1` trois couches, jeu livré statique | MUST | oui | partie 009, §3.14 ; `code_reload` de marque `development` | mesurable |
-| `T-JEU-2` correctif binaire d'abord, dossier d'`unsafe` après le banc | MUST | oui, avec un écart possible (Q-1) | `subsecond` ; `t3dd_code_patch_bridge` seulement si Q-1 = A | mesuré par `prep-recharge-code` |
+| `T-JEU-2` correctif binaire d'abord, dossier d'`unsafe` après le banc | MUST | oui, avec l'écart accordé par DEC-359 | `subsecond` ; crate-frontière `t3dd_code_patch_bridge` | mesuré par `prep-recharge-code` |
 | `T-JEU-3` frontière par descripteurs, empreinte de chargement | MUST | oui | catalogue, `LoadFingerprint` (existant) | mesurable |
 | `T-JEU-4` nom stable, jamais `TypeId` | MUST | oui (existant) | `World::rekey` | mesurable |
 | `T-JEU-5` disposition changée : champs `saved`, migration de `scene.md` | MUST | oui | relance avec état gardé | mesuré par `prep-etat-recharge` |
-| `T-JEU-6` échange entre deux pas, plafonné, après photo | MUST | oui (si Q-1 = A) | `CodeSwap` (existant) | mesurable |
+| `T-JEU-6` échange entre deux pas, plafonné, après photo | MUST | oui | `CodeSwap` (existant) ; table appliquée par la crate-frontière (DEC-359) | mesurable |
 | `T-JEU-7` une réponse par plateforme | MUST | oui | table du §3.26 de la partie 009 | macOS mesuré ; le reste conçu |
 | `T-JEU-8` panique attrapée par système | MUST | oui (existant) | `ordonnanceur.md` §3.24 | `prep-panne-systeme` |
 | `T-JEU-9` boucle de compilation mesurée | SHOULD | oui | `prep-liaison-rechargement` | mesurable |
@@ -245,14 +245,14 @@ Identifiants de `docs/regles/03-techniques-de-pointe/00-sommaire.md`.
 | `T-NON-49` procédés brevetés du code de jeu | — | tenu | voies autres, par brevet (partie 007) | revue |
 | `T-NON-50` clés de prédiction ; effet qui blesse dans un effet visuel | — | tenu | — | revue |
 | `T-NON-51` licence non vérifiée | — | tenu | partie 014, §10 | `tools/check.sh deny` |
-| `T-WEB-1` à `T-WEB-4`, `T-WEB-11`, `T-WEB-21` | MUST, SHOULD | oui (sa part) | gabarit sans fil, horloge ni fichier ; aucune reprise après panique requise ; catalogue pour Trillion3D | P8b |
+| `T-WEB-1` à `T-WEB-4`, `T-WEB-11`, `T-WEB-21` | MUST, SHOULD | oui (sa part) | gabarit sans fil, horloge ni fichier ; aucune reprise après panique requise ; catalogue pour Trillion3D | P8 |
 | `T-IO-11` rechargement par poignées | SHOULD | oui (par P4) | données des mécaniques | P4 |
 | `T-PHY-10` requêtes en lots | MUST | oui (par 027) | sonde de la caméra | 027 |
 | `T-AUD-12` jouer par événement nommé | MUST | oui | voix des dialogues, sons des effets | P6 |
 | `T-UI-1` liaisons typées | MUST | oui (par 016) | EX-8 | 016 |
 | `T-EDI-18` extensions à deux étages, une interface | MUST | oui (sa part) | `IsolatedRuntime` partagé | P8 |
 | `T-XR-8` module `ar` | SHOULD | plus tard (design des usages hors jeu) | — | — |
-| `T-BUILD-1` `panic = "unwind"` pour le jeu livré | MUST | oui (par 025) | — | 025 |
+| `T-BUILD-1` `panic = "unwind"` pour le jeu livré | MUST | oui (par 023) | — | 023 |
 
 ### État de l'art
 
@@ -262,14 +262,14 @@ recoupe et l'a complétée le même jour (points neufs marqués ★).
 | Technique récente | Source et date | Gain attendu ici (images par seconde, qualité d'image) | Retenue ? | Mesure qui le justifie ou banc qui le montrera |
 |-------------------|----------------|----------------------------------------------------------|:---:|---------------------------------------------------|
 | Correctif binaire par table de sauts, « ThinLink » | doc de `subsecond` 0.7.10 (docs.rs, lue le 2026-12-18) ★ ; `dx serve` corrige par défaut depuis 0.7.9 (étude `005-…` §2) | itération du code sans redémarrer ; aucun coût en livraison (actif seulement sous `debug_assertions`, même doc) | oui | `prep-recharge-code` |
-| ★ Protocole de l'outil : `connect` et `connect_subsecond` de `dioxus-devtools` 0.7.10 | docs.rs, lue le 2026-12-18 | moins de code de protocole | oui, sous Q-4 | `prep-recharge-code` |
+| ★ Protocole de l'outil : `connect` et `connect_subsecond` de `dioxus-devtools` 0.7.10 | docs.rs, lue le 2026-12-18 | moins de code de protocole | oui, en développement seulement (DEC-359) | `prep-recharge-code` |
 | Mode des espaces de travail de `subsecond` | 0.8.0-alpha.4 (crates.io, 2026-11-27) ; ticket 6099 (étude `005-…` §4.1) | un jeu en plusieurs crates corrigé | plus tard (après banc vert sur trois systèmes) | `prep-recharge-code` |
 | Carburant à coût par opérateur ; facturation des copies en bloc | notes de version de Wasmtime 43, 46, 49 (étude `005-…` §5.1) | plafond de temps déterministe | oui | `prep-mods-moteurs` |
-| ★ Exécution déterministe : carburant plutôt qu'époque, NaN canoniques, SIMD relâché déterministe, croissance bornée, copie à l'écriture éteinte | docs.wasmtime.dev, « Deterministic Execution », lue le 2026-12-18 | mods rejouables | oui | `prep-mods-determinisme` |
+| ★ Exécution déterministe : carburant plutôt qu'époque, NaN canoniques, SIMD relâché déterministe, croissance bornée, copie à l'écriture éteinte | docs.wasmtime.dev, « Deterministic Execution », <https://docs.wasmtime.dev/examples-deterministic-wasm-execution.html>, lue le 2026-12-18 | mods rejouables | oui | `prep-mods-determinisme` |
 | Mods sans état, écritures appliquées après l'appel, tout ou rien | doc d'Oxeon (étude `005-…` §5.4) ; Factorio, « Data lifecycle » | retour en arrière sans photographier la mémoire du mod | oui | `mod_has_no_state_between_calls` |
 | Facturation du travail de l'hôte en carburant | doc d'Oxeon (étude `005-…` §5.5) | plafond d'objets réel | oui | `prep-mods-appel` |
 | Composants WebAssembly, WASI 0.3 ratifié | Bytecode Alliance (2026-06-11) ; `wit-bindgen` 0.64.1 (crates.io, 2026-12-11) | liaisons générées : moins de code | oui (WIT à nous, **sans** WASI) | `prep-mods-appel` |
-| Wasmi 2 (carburant stable, appel reprenable) | notes de version (2026-12-11) ; CoreMark 2,4 fois Pulley (étude `005-…` §5.2) | mods plus rapides sous Apple | en candidat (Q-2) | `prep-mods-moteurs` |
+| Wasmi 2 (carburant stable, appel reprenable) | notes de version (2026-12-11) ; CoreMark 2,4 fois Pulley (étude `005-…` §5.2) | mods plus rapides sous Apple, iOS et consoles ; démarrage 40 à 1 000 fois plus rapide que Pulley (blog Wasmi 2.0, 2026-09-01, DEC-361) | oui, sur les cibles sans compilation à la volée (DEC-361) ; Pulley en repli | `prep-mods-moteurs` |
 | Sentinelle par battement, rapport hors processus | Sentry (2026-12-03), moteur « mowo » (2026-12-13), étude `005-…` §7.1 | un blocage nommé sans vidage | oui, par système et non par fil | `prep-sentinelle` |
 | ★ Roue de temps hiérarchique | Varghese et Lauck, SOSP 1987 (lu le 2026-12-18) | minuteries en O(1) par armement, O(échéances) par pas | oui | `bench/code-de-jeu-minuteries` |
 | ★ Ressort amorti critique en forme fermée | Holden, « Spring-It-On », 2021 (lu le 2026-12-18) ; Lowe, *Game Programming Gems 4*, 2004 | caméra stable pour tout pas d'image, sans dépassement | oui | `prep-camera-collision` |
@@ -289,7 +289,7 @@ de Trillion3D (lue le 2026-12-18) ; ce design en tire quatre notions, sans plafo
 | un script n'importe qu'un seul module de jeu ; tout autre import est refusé à la compilation | retenu, dépassé : le gabarit refuse fils, horloge, fichiers et `unsafe` ; un mod ne voit que son monde WIT | `game_template_denies_threads_clock_and_files` ; `invalid_module_is_refused_before_load` |
 | un script désarmé après trois échecs, le jeu continue | dépassé : un système natif est suspendu dès sa première panique, un mod dès sa première faute, avec la raison ; la relance est une commande | `mod_out_of_fuel_stops_alone` |
 | une poignée d'acteur rend une cible détruite inerte | retenu : poignées à génération ; une minuterie meurt avec son entité | `timer_dies_with_its_entity` |
-| les scripts tournent sur le fil de la page, sans bac à sable | dépassé en natif (systèmes parallèles, mods isolés) ; à l'export, l'isolation des mods est une décision de P8b | — |
+| les scripts tournent sur le fil de la page, sans bac à sable | dépassé en natif (systèmes parallèles, mods isolés) ; à l'export, l'isolation des mods est une décision de P8 | — |
 
 ### Export web
 
@@ -299,10 +299,10 @@ Le moteur natif n'est jamais bridé : c'est l'export qui réduit.
 |---------------------|:---:|----------------------|
 | systèmes du jeu | gardée | le jeu est compilé en WebAssembly (DEC-041) ; sans fil, le graphe tourne en tranches (T-WEB-3) |
 | minuteries, reprises, conditions, services | gardée | aucune dépendance au fil ni à l'horloge du système |
-| rechargement du code | perdue (dans le jeu exporté) | le rechargement d'un `.wasm` entier reste un outil du développement web (P8b) |
+| rechargement du code | perdue (dans le jeu exporté) | le rechargement d'un `.wasm` entier reste un outil du développement web (P8) |
 | panique attrapée | réduite | `panic = "abort"` (T-WEB-2) : la panique arrête le module de jeu, et c'est dit |
 | sentinelle | réduite | chemin 2 : sur un Worker ; chemin 1 : sans objet (l'hôte est Trillion3D) |
-| mods | réduite | même interface ; le carburant se fait par réécriture du module ou la promesse est réduite (décision de P8b) |
+| mods | réduite | même interface ; le carburant se fait par réécriture du module ou la promesse est réduite (décision de P8) |
 | caméra | gardée | — |
 | sauvegarde | réduite | `WebStorage` ; même format |
 | mécaniques éteintes | gardées | — |

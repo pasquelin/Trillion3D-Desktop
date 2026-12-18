@@ -3,9 +3,9 @@ Index : [code de jeu](006-code-de-jeu-sommaire-et-validation.md)
 
 Décisions qui fixent cette partie : DEC-203 (WebAssembly seulement, interface à nous), DEC-343 (mods
 interprétés sur Mac), DEC-350 (compilation à la volée en réglage éteint), DEC-352 (trois plafonds,
-arrêt du mod seul), DEC-353 (carburant, époque en filet, aucun état propre, instance neuve par appel,
-interpréteur par banc avec Pulley par défaut, composants WIT, un appel par mod et par pas). Le dossier
-des mods et le droit d'Apple sont à 025 (§3.43 de sa partie 030) : ce design ne les redit pas.
+arrêt du mod seul), DEC-353 (carburant, époque en filet sur Wasmtime, aucun état propre, instance neuve par appel,
+interpréteur choisi par la recherche : Wasmi 2, Pulley en repli, DEC-361 ; composants WIT ; un appel par mod et par pas). Le dossier
+des mods et le droit d'Apple sont à 023 (§3.43 de sa partie 030) : ce design ne les redit pas.
 
 ### 3.28 Ce qu'est un mod
 
@@ -122,7 +122,8 @@ le range, le met en parallèle avec ce qui ne le gêne pas, comme un système na
 
 1. **Lecture** : le nœud copie les colonnes déclarées dans un tampon gardé du worker (aucune allocation
    en régime : réserve agrandie seulement au premier pas d'une taille neuve).
-2. **Instance neuve** : depuis l'`InstancePre` du mod (lien fait une fois au chargement), un `Store` neuf
+2. **Instance neuve** : depuis l'`InstancePre` du mod (lien fait une fois au chargement ; Wasmtime et
+   Wasmi en ont chacun un), un `Store` neuf
    avec son limiteur et son carburant ; 0,02 ms mesurés ailleurs pour une instance suivante (Wasmtime
    49, Apple M1 Max, module de 213 Ko : étude `005-…` §5.1) — à mesurer ici.
 3. **Appel** de `step`.
@@ -156,11 +157,12 @@ fuite d'un appel à l'autre ; plafond de mémoire par appel.
 
 **Pourquoi du carburant et pas une durée** : l'arrêt doit tomber à la même instruction sur le serveur et
 sur le client, sinon le retour en arrière désaccorde les mondes ; la doc de Wasmtime dit de prendre le
-carburant, pas l'époque, pour une interruption déterministe (« Deterministic Execution », lue le
+carburant, pas l'époque, pour une interruption déterministe (« Deterministic Execution », <https://docs.wasmtime.dev/examples-deterministic-wasm-execution.html>, lue le
 2026-12-18). Coût mesuré ailleurs : +31 % (Cranelift) et +35 % (Pulley) pour le carburant, +21 % et
 +24 % pour l'époque (Kalem D28, M1 Max, Wasmtime 49 ; étude `005-…` §5.3).
 
-**L'époque, en filet** : un minuteur de l'hôte (`t3dd_tasks`) appelle `Engine::increment_epoch` toutes les
+**L'époque, en filet, sur Wasmtime seulement** (Wasmi n'a pas d'époques : sur Wasmi, le carburant seul
+sert de plafond, DEC-361) : un minuteur de l'hôte (`t3dd_tasks`) appelle `Engine::increment_epoch` toutes les
 `mods.epoch.tick_ms` **pendant les pas** ; chaque appel a une échéance de `mods.epoch.deadline_ticks`.
 Elle attrape ce que le carburant ne voit pas : une copie de mémoire énorme en cours, une machine
 surchargée (doc `Config::epoch_interruption`). **Elle ne décide jamais du monde** : sur l'autorité, une
@@ -197,49 +199,74 @@ entre plateformes.
   `Engine` de Wasmtime est partagé entre fils, chaque appel a son `Store` sur son worker.
 - L'ordre d'application des sorties est celui de la clé des changements différés d'`ecs.md` : identique
   quel que soit le worker.
-- **Prédiction** : un mod `predicted = true` tourne aussi dans un monde qui prédit, et donc à chaque pas
+- **Prédiction** (DEC-359 : actifs par défaut dans les mondes qui prédisent) : un mod `predicted = true` tourne aussi dans un monde qui prédit, et donc à chaque pas
   resimulé après une correction : son coût est multiplié par la profondeur du retour en arrière. Un mod
   coûteux se déclare `predicted = false` : il ne tourne que sur l'autorité, et le client reçoit ses
   effets par la réplication (P9).
 
-### 3.34 Les moteurs d'exécution, par plateforme (DEC-343, DEC-350, DEC-353)
+### 3.34 Les moteurs d'exécution, par plateforme (DEC-343, DEC-350, DEC-353, DEC-361)
 
 | Plateforme | Défaut (`mods.execution = auto`) | Pourquoi | Autre choix |
 |------------|----------------------------------|----------|-------------|
-| macOS | interpréteur | DEC-343 ; aucun droit `allow-jit` par défaut (025 §3.43) | `native` (Cranelift) si l'auteur l'allume (DEC-350) ; 025 assemble alors le droit |
-| iOS, iPadOS | interpréteur | aucune mémoire exécutable pour une application tierce | aucun |
-| consoles | interpréteur (conçu) | pas de compilation à la volée attendue (étude `002-…` §6, déclaration de vendeur) | aucun avant lecture des kits |
+| macOS | interpréteur (Wasmi 2, DEC-361) | DEC-343 ; aucun droit `allow-jit` par défaut (023 §3.43) | `native` (Cranelift) si l'auteur l'allume (DEC-350) ; 023 assemble alors le droit |
+| iOS, iPadOS | interpréteur (Wasmi 2) | aucune mémoire exécutable pour une application tierce | aucun |
+| consoles | interpréteur (Wasmi 2, conçu) | pas de compilation à la volée attendue (étude `002-…` §6, déclaration de vendeur) | aucun avant lecture des kits |
 | Windows, Linux, Android | natif (Cranelift) | Wasmtime niveau 1 sur x86-64 Windows et Linux (étude `002-…` §6) | interpréteur |
-| web | l'export décide (P8b) | — | — |
+| web | l'export décide (P8) | — | — |
 
-**L'interpréteur** : `mods.interpreter = pulley` par défaut (DEC-353), `wasmi` en candidat. Chiffres
-tiers, non additionnés : Pulley « environ 10 fois » le natif (doc de Wasmtime) ou 29 fois sur une analyse
-de 10 Mo ; Wasmi 2 environ 2,4 fois plus rapide que Pulley sur CoreMark (4 286 contre 1 786, M2 Pro, Wasmi
-2.0.0-beta.10 contre Wasmtime 46 ; étude `005-…` §5.2). **Wasmi n'a pas le modèle de composants dans sa
-version de base** (étude `005-…` §5.7, non vérifié pour Wasmi 2) : s'il gagne le banc, il faut soit une
-couche de composants, soit une interface de modules de base ; la question est posée au mainteneur
-(partie 014, §13). Le banc `prep-mods-moteurs` tranche (temps par pas médian et 99e centile pour 10² et
-10³ lignes, taille, instance neuve, carburant contre époque).
+**L'interpréteur (DEC-361)** : `mods.interpreter = wasmi` par défaut sur les cibles sans compilation à
+la volée (Apple, iOS, iPadOS, consoles, Mac par défaut) ; Pulley reste en repli (`mods.interpreter =
+pulley`). Preuves reprises de DEC-361 : Wasmi 2 environ 2 à 2,5 fois Pulley (CoreMark 4 286 contre 1 786
+sur M2 Pro, dépôt `wasmi-labs/wasm-coremark-rs` ; 1 839 contre 1 140 sur EPYC, 3 103 contre 1 337 sur
+Xeon) ; démarrage 40 à 1 000 fois plus rapide, Pulley passant par Cranelift (blog Wasmi 2.0,
+2026-09-01) ; Rust pur, toutes cibles. **Wasmi 2 ne prend pas en charge les composants** et ne le prévoit
+pas ; `wcmp` (MPL-2.0) est refusé (DEC-061). Donc :
 
-**Réglages de déterminisme** (doc « Deterministic Execution ») : `cranelift_nan_canonicalization` allumé
+- le mod reste un **composant WIT** (DEC-353), le même fichier pour tous les moteurs ;
+- sur Wasmi, l'hôte **extrait le module de base** du composant (`wasmparser`, au chargement) et l'appelle
+  par l'**ABI canonique** de la spécification du modèle de composants, **réduite aux quatre fonctions du
+  monde** : `step`, `on-stop`, `log`, `draw` ; les seuls types qui la traversent sont `list<u8>`, `string`,
+  `u8`, `u32`, `u64`, `bool` et `result` : l'hôte écrit leur abaissement et leur relèvement une fois,
+  dans `IsolatedRuntime` ;
+- sur Wasmtime (Cranelift natif, ou Pulley en repli), le composant est lié tel quel ;
+- un essai fait le même appel sur les deux chemins et compare les sorties octet pour octet
+  (`canonical_abi_same_on_wasmi_and_wasmtime`).
+
+Le banc `prep-mods-moteurs` confirme sur le mod type (temps par pas médian et 99e centile pour 10² et
+10³ lignes, taille, instance neuve) ; il ne rouvre pas le choix sauf écart chiffré au mainteneur.
+
+**Réglages de déterminisme** (doc « Deterministic Execution », <https://docs.wasmtime.dev/examples-deterministic-wasm-execution.html>) : `cranelift_nan_canonicalization` allumé
 (`mods.nan_canonical`, défaut vrai ; une crate tierce note environ 2 fois sur une multiplication de
 matrices en `f32` : à mesurer par `prep-mods-determinisme`) ; SIMD relâché refusé ou déterministe ;
 `memory_init_cow` éteint (`mods.memory_init_cow`, défaut faux).
 
 ### 3.35 Mémoire et instances
 
-- **Réserve d'instances** (`PoolingAllocationConfig`) quand l'espace d'adresses le permet : environ 4 Gio
+- **Réserve d'instances** (`PoolingAllocationConfig`, Wasmtime seulement ; Wasmi alloue à la demande) quand l'espace d'adresses le permet : environ 4 Gio
   d'adresses réservées par mémoire, au plus environ 32 000 mémoires sur 47 bits (doc de Wasmtime,
   étude `005-…` §5.1). La règle est **lue au démarrage** (bits d'adresse virtuelle, mémoire du système) :
   `mods.instance_allocator = auto` prend la réserve si `workers × mémoires par mod × 4 Gio` tient dans la
   moitié de l'espace d'adresses, sinon l'allocation à la demande. `Engine::release_idle_pool_memory`
   (Wasmtime 50) est appelé par `mods.trim` et par la pression mémoire du socle.
-- **Cache des modules compilés** : `<cache>/<data_folder>/mods/` (025, D-9) ; clé = empreinte du mod,
+- **Cache des modules compilés** : `<cache>/<data_folder>/mods/` (023, D-9) ; clé = empreinte du mod,
   version de Wasmtime, empreinte de la configuration ; écrit par `persist`, lu en tâche de fond au
   chargement.
 - **Compte** : `MemoryAccount` `mods` (`core.md`), lu par `memory.status`.
 
-### 3.35 bis La vie d'un mod
+### 3.36 Charger, remplacer, activer (couche 3 d'itération)
+
+- **Sources** : le dossier des mods de 023 (`<data>/<data_folder>/mods/<nom>/`) dans un jeu livré ; un
+  chemin du projet en développement ; un envoi par la liaison externe (`t3dd_link`) sur un appareil.
+- **Chargement** en tâche de fond : lecture, validation (§3.28), compilation ou préparation de
+  l'interpréteur, lien (`InstancePre`). Le mod entre dans le graphe au **point de service** suivant
+  (recompilation du graphe du pas hors de l'image, `frame.md`).
+- **Remplacement à chaud** : un mod rechargé (`mods.reload`, ou fichier changé en développement)
+  remplace l'ancien entre deux pas ; aucun état à transporter (§3.30). Si ses lectures ou écritures
+  changent, le graphe est recompilé hors de l'image.
+- **Sauvegarde** : les composants d'un mod qu'il déclare `saved` entrent dans la sauvegarde comme les
+  autres ; une sauvegarde qui nomme un mod absent garde ses blocs, non projetés, listés (`scene.md` §3.7).
+
+#### La vie d'un mod
 
 | État | Entré par | Ce qui tourne | Sortie |
 |------|-----------|---------------|--------|
@@ -250,19 +277,6 @@ matrices en `f32` : à mesurer par `prep-mods-determinisme`) ; SIMD relâché re
 
 Un mod de même nom chargé deux fois est refusé (`mods.duplicate`) ; deux mods qui écrivent le même type
 sont permis, ordonnés par leur place déclarée dans le graphe, puis par leur nom.
-
-### 3.36 Charger, remplacer, activer (couche 3 d'itération)
-
-- **Sources** : le dossier des mods de 025 (`<data>/<data_folder>/mods/<nom>/`) dans un jeu livré ; un
-  chemin du projet en développement ; un envoi par la liaison externe (`t3dd_link`) sur un appareil.
-- **Chargement** en tâche de fond : lecture, validation (§3.28), compilation ou préparation de
-  l'interpréteur, lien (`InstancePre`). Le mod entre dans le graphe au **point de service** suivant
-  (recompilation du graphe du pas hors de l'image, `frame.md`).
-- **Remplacement à chaud** : un mod rechargé (`mods.reload`, ou fichier changé en développement)
-  remplace l'ancien entre deux pas ; aucun état à transporter (§3.30). Si ses lectures ou écritures
-  changent, le graphe est recompilé hors de l'image.
-- **Sauvegarde** : les composants d'un mod qu'il déclare `saved` entrent dans la sauvegarde comme les
-  autres ; une sauvegarde qui nomme un mod absent garde ses blocs, non projetés, listés (`scene.md` §3.7).
 
 ### 3.37 Les droits (EX-19, DEC-209)
 
@@ -294,7 +308,7 @@ neuf n'a aucun droit tant que la personne ne l'a pas accordé, sauf la liste que
   dépôt.
 - **Export web** : la même interface vaut pour les deux chemins (T-JEU-10, DEC-215). Un navigateur n'a pas
   de carburant : l'export doit insérer un compteur dans le module ou réduire la promesse ; c'est une
-  décision de l'export (P8b), écrite dans « Export web » de la tête.
+  décision de l'export (P8), écrite dans « Export web » de la tête.
 - **Ce que l'auteur de mod reçoit** : la page `docs/help/en/game-code/mods.md` (format, manifeste,
   plafonds, droits, encodage), le fichier `.wit` et les vues typées générés par le jeu, et le mod
   d'exemple `examples/p7-mod/`. Aucune partie du moteur n'est livrée à l'auteur de mod (DEC-044) : la
