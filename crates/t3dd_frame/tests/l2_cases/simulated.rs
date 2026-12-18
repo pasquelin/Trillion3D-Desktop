@@ -10,9 +10,7 @@ use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_base::{NanoDuration, Nanos, Rate};
-use t3dd_frame::conductor::{
-    ConductorStatus, FrameSettings, LotKind, MAIN_OUTPUT, OutputId, TrackClockSettings,
-};
+use t3dd_frame::conductor::{ConductorStatus, FrameSettings, LotKind, MAIN_OUTPUT, OutputId};
 use t3dd_frame::ring::FrameRing;
 
 use crate::l2_common::scenarios::{
@@ -158,25 +156,11 @@ fn long_images_in_simulated_time(stages: Stages) {
 /// A stage that must show every step never skips one, in simulated time (`frame.md`
 /// amendment 9, points 28 and 30): its slots are never taken back, and it holds the track by
 /// `max_pending_ticks` (`pending_blocked`) with slots to spare and few steps pending allowed,
-/// never by the want of a slot; with the defaults, by neither.
+/// never by the want of a slot; with the defaults, by neither. The want of a slot is checked by
+/// each try, whatever its settings: in simulated time, the recording's slots never run out.
 #[test]
 fn a_stage_of_every_step_skips_nothing_in_simulated_time() {
-    within(|| {
-        let defaults = FrameSettings::default();
-        let status = every_step_in_simulated_time(&defaults);
-        assert_eq!(status.holds.pending_blocked, 0, "{status:?}");
-        let settings = FrameSettings {
-            track_clock: TrackClockSettings {
-                max_pending_ticks: Some(4),
-                ..defaults.track_clock
-            },
-            pipeline_slots: 16,
-            ..defaults
-        };
-        let status = every_step_in_simulated_time(&settings);
-        assert_eq!(status.holds.slot_blocked, 0, "{status:?}");
-        assert!(status.holds.pending_blocked > 0, "{status:?}");
-    });
+    within(|| super::assert_every_step_kept(every_step_in_simulated_time));
 }
 
 /// A try of `recorded` with `settings`, its recording's images held `LONG_CYCLES` cycles: the
@@ -210,6 +194,10 @@ fn every_step_in_simulated_time(settings: &FrameSettings) -> ConductorStatus {
         "nothing skipped"
     );
     let status = rig.conductor.status();
+    assert_eq!(
+        status.holds.slot_blocked, 0,
+        "held for want of a slot: {status:?}"
+    );
     // Paused, the track publishes nothing more: the recording shows every step played.
     let _ = rig.sim_mut(track).pause(Nanos(now));
     let played = probe.count_of(track) as u64;

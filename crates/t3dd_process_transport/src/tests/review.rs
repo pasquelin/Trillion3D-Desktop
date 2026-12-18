@@ -8,7 +8,6 @@ use core::sync::atomic::Ordering;
 use std::fs;
 use std::time::{Duration, Instant};
 
-use t3dd_command::test_support::Heard;
 use t3dd_command::{Status, codes};
 
 use super::roles::CRLF_LINE_BYTES;
@@ -134,25 +133,14 @@ fn the_calls_after_a_close_take_new_names() -> Outcome {
 #[test]
 fn a_line_at_its_bound_ended_by_cr_lf_is_passed() -> Outcome {
     let mut trial = Trial::of("plain")?;
-    trial
-        .launch()
-        .description
-        .as_mut()
-        .map_err(|reason| reason.clone())?
-        .event_line_bytes = NonZeroU32::new(u32::try_from(CRLF_LINE_BYTES)?).ok_or("nil")?;
-    trial.enabled()?;
-    let mut heard = Heard::of(&trial.registry, &["job.progress"])?;
-    let pending = trial.call("crlf_line", "child")?;
-    let done = trial.answer(&pending)?;
-    assert_eq!(done.status, Status::Done, "{done:?}");
-    trial.serve();
+    let event_line_bytes = NonZeroU32::new(u32::try_from(CRLF_LINE_BYTES)?).ok_or("nil")?;
+    trial.change_description(|description| description.event_line_bytes = event_line_bytes)?;
+    let (mut heard, pending) = trial.heard_call("crlf_line")?;
     // Both lines passed: the first, as long as the bound once its `\r\n` taken off, is not cut.
-    let job = pending.job.ok_or("no job")?.raw().to_word();
-    let stage = heard
-        .since(&trial.registry, 64)
+    let stage = trial
+        .done_stages(&mut heard, &pending)?
         .into_iter()
-        .filter(|(_, words)| words[0] == job)
-        .map(|(_, words)| words[2])
+        .map(|(_, stage)| stage)
         .max();
     assert_eq!(stage, Some(2));
     Ok(())
@@ -161,12 +149,7 @@ fn a_line_at_its_bound_ended_by_cr_lf_is_passed() -> Outcome {
 #[test]
 fn a_transport_fallen_with_a_full_queue_is_born_again() -> Outcome {
     let mut trial = Trial::of("plain")?;
-    trial
-        .launch()
-        .description
-        .as_mut()
-        .map_err(|reason| reason.clone())?
-        .queue_capacity = NonZeroU32::MIN;
+    trial.change_description(|description| description.queue_capacity = NonZeroU32::MIN)?;
     trial.enabled()?;
     let first = trial.call("hang", "first")?;
     trial.dir.ready("grandchild")?;
