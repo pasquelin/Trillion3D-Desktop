@@ -12,58 +12,29 @@ use crate::settings::SceneLoadSettings;
 
 /// The codes of the projection and of the loading.
 pub mod codes {
-    use t3dd_base::ErrorCode;
-
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// A loading whose peak, estimated before any decoding, does not hold in the share of
         /// the memory left that `scene.load.memory_margin_fraction` gives it.
-        pub MEMORY_INSUFFICIENT = "scene.memory_insufficient"
-    );
-    t3dd_base::error_code!(
+        pub MEMORY_INSUFFICIENT = "scene.memory_insufficient";
         /// A loading in play stopped on what it could not read (`scene.load.on_error = fail`):
         /// nothing is applied.
-        pub LOAD_FAILED = "scene.load_failed"
-    );
-    t3dd_base::error_code!(
+        pub LOAD_FAILED = "scene.load_failed";
         /// `at_once` asked for a track that plays: the loading is shown group by group.
-        pub REVEAL_DOWNGRADED = "scene.reveal_downgraded"
-    );
-    t3dd_base::error_code!(
+        pub REVEAL_DOWNGRADED = "scene.reveal_downgraded";
         /// A projection met an identity the world already holds: that entity is not made.
-        pub IDENTITY_COLLISION = "scene.identity_collision"
-    );
-
-    t3dd_base::error_code!(
+        pub IDENTITY_COLLISION = "scene.identity_collision";
         /// A whole projection of a document already projected into this world: refused, the
         /// projection in place stays (unload it first).
-        pub ALREADY_PROJECTED = "scene.already_projected"
-    );
-    t3dd_base::error_code!(
+        pub ALREADY_PROJECTED = "scene.already_projected";
         /// A work on a document that is not edited in the world of this track (a partial
         /// projection, a removal): refused, nothing changed.
-        pub WRONG_TRACK = "scene.wrong_track"
-    );
-    t3dd_base::error_code!(
-        /// A partial projection that names no object: refused, nothing asked of the background.
-        pub NOTHING_ASKED = "scene.nothing_asked"
-    );
-    t3dd_base::error_code!(
+        pub WRONG_TRACK = "scene.wrong_track";
         /// A component the projection leaves out, counted and said: of a type without a
         /// starting value, or of a type of link.
-        pub COMPONENT_NOT_PROJECTED = "scene.component_not_projected"
-    );
-
-    /// Every code of the projection and of the loading.
-    pub static ALL: &[&ErrorCode] = &[
-        &MEMORY_INSUFFICIENT,
-        &LOAD_FAILED,
-        &REVEAL_DOWNGRADED,
-        &IDENTITY_COLLISION,
-        &ALREADY_PROJECTED,
-        &WRONG_TRACK,
-        &COMPONENT_NOT_PROJECTED,
-        &NOTHING_ASKED,
-    ];
+        pub COMPONENT_NOT_PROJECTED = "scene.component_not_projected";
+        /// A partial projection that names no object: refused, nothing asked of the background.
+        pub NOTHING_ASKED = "scene.nothing_asked";
+    }
 }
 
 /// Why a projection or a loading is refused.

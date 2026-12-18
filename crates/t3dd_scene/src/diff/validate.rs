@@ -34,21 +34,14 @@ use crate::format::{ReadReport, RecordReader, Remark, Remarks, SceneError, Sourc
 
 /// The codes of the validation.
 pub mod codes {
-    use t3dd_base::ErrorCode;
-
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// The document keeps conflicts of a merge (`[[merge_conflict]]`): one per conflict,
         /// its kind named; `scene.conflict.list` lists them, `scene.conflict.set` settles one.
-        pub CONFLICTS_PRESENT = "scene.conflicts_present"
-    );
-    t3dd_base::error_code!(
+        pub CONFLICTS_PRESENT = "scene.conflicts_present";
         /// The file is not in the form the engine writes: read then written again, it would
         /// change from the byte named. A save, or `scene.migrate`, rewrites it.
-        pub NOT_CANONICAL = "scene.not_canonical"
-    );
-
-    /// Every code of the validation.
-    pub static ALL: &[&ErrorCode] = &[&CONFLICTS_PRESENT, &NOT_CANONICAL];
+        pub NOT_CANONICAL = "scene.not_canonical";
+    }
 }
 
 /// What a deny rule names that is not a code (docs/design/scene.md §9).
