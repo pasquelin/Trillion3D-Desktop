@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/019-renderer-decision-004-3-mettre-a-jour-son-14-1.md`
+Source : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/012-chemin-de-la-premiere-image.md`
 
 - **Ordre** : 4
 - **Lot** : `noyaux-L1`

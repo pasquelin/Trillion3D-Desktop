@@ -8,8 +8,8 @@
 | **Date** | 2026-12-03 ; accordé le même jour avec `editeur.md` après sa conformité (`.claude/worktrees/comptes-rendus/conformite/editeur-reglages-conformite-2026-12-03.md` : 8 majeurs, 6 mineurs, tous versés) |
 | **Specs d'entrée** | `docs/specs/000-etudes/009-editeur/etude-reference.md` (§14 : EX-5, EX-6, EX-24, EX-25, Q-12 ; §16 ; §17.2 ; §17.11 ; §18.1) ; `docs/specs/000-etudes/007-pilotage-et-automatisation/etude-reference.md` (EX-7, EX-21, EX-23, EX-24, INV-11, CL-28, CL-33, AUT-F19, AUT-F28, par `reglages.md` §2) ; `docs/regles/09-tout-pilotable.md` ; `docs/regles/10-tout-reglable.md` (REG-4, REG-7, REG-9, REG-14) |
 | **Études et références** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/028-etudes-trillion3d-interface.md` (§4.12, §7.6, §7.6bis) ; les écarts voulus au web (`.claude/worktrees/comptes-rendus/interface/ecarts-voulus-au-web.md`, hors de git) |
-| **Décisions qui l'encadrent** | DEC-063, DEC-072, DEC-080, DEC-101, DEC-131, DEC-145, DEC-236, DEC-264, DEC-265, DEC-266, DEC-275, DEC-277, DEC-285 ; la demande du mainteneur du 2026-12-03 (ci-dessous) ; DEC-315 point 7 (la page « Développement », amendement 6, brouillon) |
-| **Crates concernées** | `t3dd_editor` (la fenêtre Réglages, son lien à l'hôte du moteur) ; aucune crate neuve par ce design ; rien de neuf dans `t3dd_settings` sans les deux demandes d'amendement du §13.5 ; par l'amendement 6 (brouillon), la feature `dev-tools` de `t3dd_editor`, et, chacune par son design, `t3dd_settings` (demande O), `t3dd_command` (demande P), la crate que `core.md` choisira pour `project.*` et `t3dd_project` (demande S), la crate du transport par processus enfant que `core.md` crée (demande T ; l'éditeur la lie, avec l'option `federation` de `t3dd_command`, dès qu'il fédère l'outil `t3dd`, à partir du lot de la fenêtre des modules, `commandes.md` §3.2.2, livré compris ; `dev-tools` ne gouverne que le fournisseur `dev`, la page et la recherche du dépôt) et l'outillage `xtask` (demandes Q et T) |
+| **Décisions qui l'encadrent** | DEC-063, DEC-072, DEC-080, DEC-101, DEC-131, DEC-145, DEC-236, DEC-264, DEC-265, DEC-266, DEC-275, DEC-277, DEC-285 ; la demande du mainteneur du 2026-12-03 (ci-dessous) ; DEC-315 point 7 (la page « Développement », décision intégrée 6, brouillon) |
+| **Crates concernées** | `t3dd_editor` (la fenêtre Réglages, son lien à l'hôte du moteur) ; aucune crate neuve par ce design ; rien de neuf dans `t3dd_settings` sans les deux demandes du §13.5 ; par la page « Développement » (décision intégrée 6), la feature `dev-tools` de `t3dd_editor`, et, chacune par son design, `t3dd_settings` (demande O), `t3dd_command` (demande P), la crate que `core.md` choisira pour `project.*` et `t3dd_project` (demande S), la crate du transport par processus enfant que `core.md` crée (demande T ; l'éditeur la lie, avec l'option `federation` de `t3dd_command`, dès qu'il fédère l'outil `t3dd`, à partir du lot de la fenêtre des modules, `commandes.md` §3.2.2, livré compris ; `dev-tools` ne gouverne que le fournisseur `dev`, la page et la recherche du dépôt) et l'outillage `xtask` (demandes Q et T) |
 | **Designs dont celui-ci dépend** | validés : `reglages.md` (amendements jusqu'au 25), `commandes.md`, `core.md`, `scene.md` ; en brouillon : `editeur.md` (l'éditeur tel qu'il est, ses pas du §14.2), `mires.md` amendement 1 (le calibreur, A1.2 E et F) |
 | **Code d'où il part** | `examples/p2-apercu/src/engine_settings.rs`, `config.rs`, `sample_data.rs`, `command.rs`, `session.rs`, branche `apercu/relecture`, tête `e018a112` (lus le 2026-12-03) ; `crates/t3dd_settings`, `crates/t3dd_engine` sur `develop` (`2e51dc7b`) |
 
@@ -46,15 +46,17 @@ quels petits pas.
 
 ## Parties du document
 
-Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; cet index garde le titre, la table, les sections tenues par les contrôles (§7, §8, §16, Statut) et, pour chaque section déplacée, son titre avec le lien vers sa partie.
+Le texte de ce design est rangé en parties ; cet index garde le titre, la table, les sections tenues par les contrôles (§7, §8, §16, Statut) et, pour chaque section déplacée, son titre avec le lien vers sa partie.
 
 | Partie | Lignes | Contenu |
 |---|---|---|
-| [13-ix-13-ecarts-risques-questions-ouve.md](004-editeur-reglages-ecarts-risques-questions-ouve.md) | 79 | 13. Écarts, risques, questions ouvertes |
-| [14-ix-14-decoupage-en-lots.md](005-editeur-reglages-decoupage-en-lots.md) | 51 | 14. Découpage en lots |
-| [03-01-3-architecture.md](002-editeur-reglages-architecture.md) | 361 | 3. Architecture … 3.11 Table des chemins (DEC-142, DEC-148) |
-| [09-01-9-surface-de-commande.md](003-editeur-reglages-surface-de-commande.md) | 92 | 9. Surface de commande … Dans l'éditeur |
-| [amendements/README.md](../../P3b/009-editeur/editeur-reglages/amendements/README.md) | 375 | amendements 1-6 : un fichier par amendement, une ligne chacun dans cet index (8 fichiers) |
+| [002-editeur-reglages-architecture.md](002-editeur-reglages-architecture.md) | 365 | 3. Architecture … 3.11 Table des chemins (DEC-142, DEC-148) |
+| [003-editeur-reglages-surface-de-commande.md](003-editeur-reglages-surface-de-commande.md) | 96 | 9. Surface de commande … Dans l'éditeur |
+| [004-editeur-reglages-ecarts-risques-et-questions.md](004-editeur-reglages-ecarts-risques-et-questions.md) | 80 | 13. Écarts, risques, questions ouvertes |
+| [005-editeur-reglages-decoupage-en-lots.md](005-editeur-reglages-decoupage-en-lots.md) | 52 | 14. Découpage en lots |
+| [006-editeur-reglages-hote-du-moteur.md](006-editeur-reglages-hote-du-moteur.md) | 81 | L'hôte du moteur dans l'éditeur et le lien de la fenêtre (lot L1) |
+| [007-editeur-reglages-lignes-cible-et-provenance.md](007-editeur-reglages-lignes-cible-et-provenance.md) | 107 | Pièces des lignes de réglage, cible d'écriture, titre, marque de niveau et provenance (lots L2b, L2, L3) |
+| [008-editeur-reglages-page-developpement.md](008-editeur-reglages-page-developpement.md) | 120 | La page « Développement » |
 
 ## Résumé pour le mainteneur (une page)
 
@@ -138,7 +140,7 @@ tranchées (§13.4).
 
 | Ce que ce design ne fait pas | Où |
 |------------------------------|-----|
-| Le registre, ses sources, ses fichiers, ses commandes | `reglages.md` (validé) : ce design n'en est qu'un client ; deux demandes d'amendement au §13.5 |
+| Le registre, ses sources, ses fichiers, ses commandes | `reglages.md` (validé) : ce design n'en est qu'un client ; deux demandes au §13.5 |
 | Les réglages propres à l'éditeur (`editor.*`, `controls.look.*`) : leur liste et leurs défauts | `editeur.md` §9, déclarés aux lots E1 et E2 (DEC-236), la disposition au pas 5 (`editeur-disposition`) ; ils apparaissent ici d'eux-mêmes par §3.6 |
 | Appliquer chaque valeur aussitôt, Annuler et OK au pied de la fenêtre | `mires.md` amendement 1, A1.2 F, lot `calibreur` temps 0 (`editeur.md` §14.2, pas 7) : ce design le reprend sans le refaire |
 | Envoyer les valeurs aux mires qui tournent dans leur propre programme | `mires.md` A1.2 E (2) et (3) ; ce design ne change que E (1), A1.4 et la part « fichiers » du temps 1 du calibreur, par demande (§13.5, demande D) |
@@ -187,31 +189,31 @@ côté de son effet (le calibreur, `mires.md` amendement 1) ; elle n'abaisse auc
 pas la fenêtre Réglages ; `editeur.md` (le design) y répond.
 
 ## 3. Architecture
-[03-01-3-architecture.md](002-editeur-reglages-architecture.md)
+[002-editeur-reglages-architecture.md](002-editeur-reglages-architecture.md)
 ### 3.1 Ce qui existe, vérifié dans le code (tête `e018a112` de `apercu/relecture`)
-[03-01-3-architecture.md](002-editeur-reglages-architecture.md)
+[002-editeur-reglages-architecture.md](002-editeur-reglages-architecture.md)
 ### 3.2 La fenêtre, client de l'hôte du moteur
-[03-01-3-architecture.md](002-editeur-reglages-architecture.md)
+[002-editeur-reglages-architecture.md](002-editeur-reglages-architecture.md)
 ### 3.3 La valeur changée : aussitôt, puis gardée une fois
-[03-01-3-architecture.md](002-editeur-reglages-architecture.md)
+[002-editeur-reglages-architecture.md](002-editeur-reglages-architecture.md)
 ### 3.4 Où une valeur est gardée : la hiérarchie et la cible
-[03-01-3-architecture.md](002-editeur-reglages-architecture.md)
+[002-editeur-reglages-architecture.md](002-editeur-reglages-architecture.md)
 ### 3.4bis Global et la couche du joueur : deux choses différentes
-[03-01-3-architecture.md](002-editeur-reglages-architecture.md)
+[002-editeur-reglages-architecture.md](002-editeur-reglages-architecture.md)
 ### 3.5 Chaque ligne est lisible et dit d'où vient sa valeur
-[03-01-3-architecture.md](002-editeur-reglages-architecture.md)
+[002-editeur-reglages-architecture.md](002-editeur-reglages-architecture.md)
 ### 3.6 Les pages : tirées des déclarations, sans code par module
-[03-01-3-architecture.md](002-editeur-reglages-architecture.md)
+[002-editeur-reglages-architecture.md](002-editeur-reglages-architecture.md)
 ### 3.7 Réglage du moteur ou propriété d'un objet : la frontière
-[03-01-3-architecture.md](002-editeur-reglages-architecture.md)
+[002-editeur-reglages-architecture.md](002-editeur-reglages-architecture.md)
 ### 3.8 Les bonnes pratiques retenues
-[03-01-3-architecture.md](002-editeur-reglages-architecture.md)
+[002-editeur-reglages-architecture.md](002-editeur-reglages-architecture.md)
 ### 3.9 Module au choix ou socle (DEC-101)
-[03-01-3-architecture.md](002-editeur-reglages-architecture.md)
+[002-editeur-reglages-architecture.md](002-editeur-reglages-architecture.md)
 ### 3.10 Très petite et très grosse machine (DEC-105, DEC-141, DEC-148)
-[03-01-3-architecture.md](002-editeur-reglages-architecture.md)
+[002-editeur-reglages-architecture.md](002-editeur-reglages-architecture.md)
 ### 3.11 Table des chemins (DEC-142, DEC-148)
-[03-01-3-architecture.md](002-editeur-reglages-architecture.md)
+[002-editeur-reglages-architecture.md](002-editeur-reglages-architecture.md)
 ## 4. API publique
 
 Aucune API publique entre crates : tout est dans `t3dd_editor`, et la fenêtre n'emploie que des
@@ -263,8 +265,8 @@ son monde (`reglages.md` §3.9), jamais dans la fenêtre.
   1b**, chaque envoi alloue (`Registry::call` fait un `Box<Envelope>`, `gate.rs` l. 660 ; la copie JSON
   des arguments, l. 883 à 899 ; la boîte de la réponse, l. 902), au plus une fois par réponse revenue
   (une seule valeur en vol par ligne) : écart déclaré (§13.1), comme celui de la caméra d'`editeur.md`.
-  L1 ne l'attend pas : sinon toute la suite des réglages, et le pas 3 derrière elle, attendraient un
-  amendement d'un design validé. L'essai `a_settings_drag_allocates_nothing_per_value` entre avec celui
+  L1 ne l'attend pas : sinon toute la suite des réglages, et le pas 3 derrière elle, attendraient une
+  précision d'un design validé. L'essai `a_settings_drag_allocates_nothing_per_value` entre avec celui
   des deux lots, L1 ou le pas 1b, qui est fusionné le second.
 - Quand rien ne change : aucun appel, aucune réponse, aucune image.
 
@@ -324,7 +326,7 @@ Recherche faite le 2026-12-03.
 | Technique récente | Source et date | Gain attendu ici (images par seconde, qualité d'image) | Retenue ? | Mesure qui le justifie ou banc qui le montrera |
 |-------------------|----------------|----------------------------------------------------------|:---:|---------------------------------------------------|
 | Deux portées visibles (personne, espace de travail), un filtre « modifiés », une marque sur chaque réglage changé et une marque « modifié ailleurs » | éditeur de code de Microsoft, documentation « User and workspace settings » (https://code.visualstudio.com/docs/configure/settings, lue le 2026-12-03) ; notes de version 1.69 (https://code.visualstudio.com/updates/v1_69) | aucun en images par seconde ; la personne sait où va sa valeur et ce qui la cache | oui, dépassé : la hiérarchie Défaut < Global < Projet, la cible toujours visible, la marque de niveau et la provenance entière (§3.4, §3.5), les filtres `@modifié` et `@masqué` (L5) | essais de L2, L3, L5 |
-| Réglages du projet écrits aussitôt dans le fichier de configuration par défaut du projet, à chaque changement ; certaines pages ne s'écrivent qu'au bouton « définir comme défaut » ; un fichier en lecture seule (gestion de versions) n'est pas écrit | documentation de l'app de référence « Project Settings » (https://dev.epicgames.com/documentation/unreal-engine/project-settings-in-unreal-engine, lue le 2026-12-03) ; « Configuration Files » (https://dev.epicgames.com/documentation/unreal-engine/configuration-files-in-unreal-engine) ; rapport d'incident (https://issues.unrealengine.com/issue/UE-97273) | aucun | oui, dépassé : une seule règle pour toutes les pages (aucune page à bouton), une écriture par geste au lieu d'une par changement, et un fichier qu'on ne peut pas écrire le dit sur la ligne (`command.conflict`, erreur de `persist`) | `a_drag_writes_the_project_file_once_with_one_previous_version` ; `a_project_file_that_cannot_be_written_says_so_on_the_line` (L2) |
+| Réglages du projet écrits aussitôt dans le fichier de configuration par défaut du projet, à chaque changement ; certaines pages ne s'écrivent qu'au bouton « définir comme défaut » ; un fichier en lecture seule (gestion de versions) n'est pas écrit | documentation de l'app de référence « Project Settings » (page en ligne de l'app de référence, lue le 2026-12-03) ; « Configuration Files » (page en ligne de l'app de référence) ; rapport d'incident (page en ligne de l'app de référence, fiche UE-97273) | aucun | oui, dépassé : une seule règle pour toutes les pages (aucune page à bouton), une écriture par geste au lieu d'une par changement, et un fichier qu'on ne peut pas écrire le dit sur la ligne (`command.conflict`, erreur de `persist`) | `a_drag_writes_the_project_file_once_with_one_previous_version` ; `a_project_file_that_cannot_be_written_says_so_on_the_line` (L2) |
 | Réglages avancés cachés derrière un interrupteur ; flèche de retour au défaut par réglage ; valeurs par plateforme et par sorte de build par étiquettes | Godot, « Project Settings » (https://docs.godotengine.org/en/stable/tutorials/editor/project_settings.html) et « Feature tags » (https://docs.godotengine.org/en/stable/tutorials/export/feature_tags.html), lues le 2026-12-03 | aucun | flèche de retour : oui (existe) ; valeurs par plateforme : oui, par les fichiers de plateforme du moteur (L8) ; interrupteur « avancé » : **non** (rien n'est caché : la recherche et les filtres le remplacent, et cacher une valeur qui change l'image contredirait « tous les réglages en temps réel ») | — |
 | Remplacer un fichier sans le perdre : fichier temporaire à côté, synchronisation, renommage, synchronisation du dossier | fil « How to write/replace files atomically? » (https://users.rust-lang.org/t/how-to-write-replace-files-atomically/42821), lu le 2026-12-03 | aucun en images ; aucune perte à une coupure | oui, déjà tenu par `persist` (`persist.sync`, `File::sync_all`, `crates/t3dd_command/src/persist.rs`) | essais de `persist` (existants) |
 
@@ -346,28 +348,28 @@ Recherche faite le 2026-12-03.
 | le fichier Global et le fichier du joueur de l'éditeur | perdus | ils ne quittent pas le poste ; Global n'entre jamais dans un jeu (§3.4bis) |
 
 ## 9. Surface de commande
-[09-01-9-surface-de-commande.md](003-editeur-reglages-surface-de-commande.md)
+[003-editeur-reglages-surface-de-commande.md](003-editeur-reglages-surface-de-commande.md)
 ### Réglages
-[09-01-9-surface-de-commande.md](003-editeur-reglages-surface-de-commande.md)
+[003-editeur-reglages-surface-de-commande.md](003-editeur-reglages-surface-de-commande.md)
 ### Dans l'éditeur
-[09-01-9-surface-de-commande.md](003-editeur-reglages-surface-de-commande.md)
+[003-editeur-reglages-surface-de-commande.md](003-editeur-reglages-surface-de-commande.md)
 ## 10. Stack et dépendances
 
-Une dépendance neuve pour la crate, déjà dans son arbre : `serde_json` (amendement 1, point 3). La fenêtre emploie aussi ce que l'éditeur et le moteur ont déjà : `t3dd_engine` (la
+Une dépendance neuve pour la crate, déjà dans son arbre : `serde_json` (décision intégrée 1, point 3). La fenêtre emploie aussi ce que l'éditeur et le moteur ont déjà : `t3dd_engine` (la
 façade, déjà une dépendance de l'éditeur pour ses ensembles), `t3dd_command`, `t3dd_settings`, `rfd` pour
 les boîtes du système (déjà retenue par `editeur.md` §10).
 
 | Besoin du moteur (et le chantier où il arrive) | Candidate retenue | Autre candidate | Si cela manque : ce que coûte de le compléter |
 |-----------------------------------------------|-------------------|-----------------|-----------------------------------------------|
-| un hôte du moteur dans l'éditeur (P3b) | la façade `t3dd_engine::start_declaring` (amendement 1, point 1 ; `core.md` amendement 63) | refaire le démarrage dans l'éditeur | la façade fait tout (faits, fichiers, déclarations des modules, gel, service) |
-| lire le schéma JSON de `setting.get_schema` (P3b) | `serde_json` (amendement 1, point 3) | une forme typée de l'index, demandée à `reglages.md` | — |
+| un hôte du moteur dans l'éditeur (P3b) | la façade `t3dd_engine::start_declaring` (décision intégrée 1, point 1 ; `core.md` amendement 63) | refaire le démarrage dans l'éditeur | la façade fait tout (faits, fichiers, déclarations des modules, gel, service) |
+| lire le schéma JSON de `setting.get_schema` (P3b) | `serde_json` (décision intégrée 1, point 3) | une forme typée de l'index, demandée à `reglages.md` | — |
 | boîtes « exporter » et « importer » (P3b) | `rfd` (déjà là) | — | — |
 
 | Dépendance | Version | Options activées | Licence | Licences tirées par sa chaîne | Verdict |
 |------------|---------|------------------|---------|-------------------------------|---------|
-| `serde_json` (amendement 1, point 3) | 1.0.154 (`[workspace.dependencies]`) | `preserve_order`, `float_roundtrip` (celles du workspace) | MIT OR Apache-2.0 | `foldhash`, `indexmap`, `itoa`, `memchr`, `serde`, `serde_core`, `zmij` (`Cargo.lock`) : permissives, déjà admises par `cargo deny` dans l'arbre du workspace (liste blanche de `deny.toml`) | retenue ; déjà dans l'arbre de l'éditeur par `t3dd_command` et `t3dd_reflect` |
-| `process-wrap` (amendement 6, point 6 ; la crate du transport, demande T, sous Windows seulement) | `=11.1.0`, épinglé dans `[workspace.dependencies]` | `default-features = false`, `std`, `job-object`, `kill-on-drop` ; dépendance de la seule cible `cfg(windows)` | MIT OR Apache-2.0 | sous Windows : `windows` 0.101 et ses crates (`windows-core`, `windows-link`, `windows-result`, `windows-strings`, et deux macros procédurales, `windows-implement`, `windows-interface`), `indexmap` (déjà dans l'arbre) : MIT OR Apache-2.0 ; `nix`, tiré par `std` sous Unix seulement, n'entre pas (la crate ne prend `process-wrap` que sous Windows) | retenue ; le relecteur de la troisième conformité de l'amendement 6 a fait tourner `cargo deny` dans un projet d'essai jetable, avec le `deny.toml` du dépôt, en tirant `process-wrap` 11.1.0 (`std`, `job-object`, `kill-on-drop`) sous Windows : `bans ok, licenses ok, sources ok`, puis a effacé le projet et le cache ; téléchargement soumis à l'accord du mainteneur (condition de départ de L3c) ; coût de construction (D5) au point 14 |
-| `rustix`, option `process` (amendement 6, point 6 ; la crate du transport, sous Unix seulement) | la clé de l'espace de travail (1.1.6) | l'option `process` ajoutée dans la ligne de la crate (les options s'ajoutent à celles de la clé : `thread`, `std`, `time`) ; dépendance de la cible `cfg(unix)` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | aucune crate de plus : l'option ne tire que du code de `rustix` | retenue ; déjà admise par `cargo deny` dans l'arbre |
+| `serde_json` (décision intégrée 1, point 3) | 1.0.154 (`[workspace.dependencies]`) | `preserve_order`, `float_roundtrip` (celles du workspace) | MIT OR Apache-2.0 | `foldhash`, `indexmap`, `itoa`, `memchr`, `serde`, `serde_core`, `zmij` (`Cargo.lock`) : permissives, déjà admises par `cargo deny` dans l'arbre du workspace (liste blanche de `deny.toml`) | retenue ; déjà dans l'arbre de l'éditeur par `t3dd_command` et `t3dd_reflect` |
+| `process-wrap` (décision intégrée 6, point 6 ; la crate du transport, demande T, sous Windows seulement) | `=11.1.0`, épinglé dans `[workspace.dependencies]` | `default-features = false`, `std`, `job-object`, `kill-on-drop` ; dépendance de la seule cible `cfg(windows)` | MIT OR Apache-2.0 | sous Windows : `windows` 0.101 et ses crates (`windows-core`, `windows-link`, `windows-result`, `windows-strings`, et deux macros procédurales, `windows-implement`, `windows-interface`), `indexmap` (déjà dans l'arbre) : MIT OR Apache-2.0 ; `nix`, tiré par `std` sous Unix seulement, n'entre pas (la crate ne prend `process-wrap` que sous Windows) | retenue ; le relecteur de la troisième conformité de la décision intégrée 6 a fait tourner `cargo deny` dans un projet d'essai jetable, avec le `deny.toml` du dépôt, en tirant `process-wrap` 11.1.0 (`std`, `job-object`, `kill-on-drop`) sous Windows : `bans ok, licenses ok, sources ok`, puis a effacé le projet et le cache ; téléchargement soumis à l'accord du mainteneur (condition de départ de L3c) ; coût de construction (D5) au point 14 |
+| `rustix`, option `process` (décision intégrée 6, point 6 ; la crate du transport, sous Unix seulement) | la clé de l'espace de travail (1.1.6) | l'option `process` ajoutée dans la ligne de la crate (les options s'ajoutent à celles de la clé : `thread`, `std`, `time`) ; dépendance de la cible `cfg(unix)` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | aucune crate de plus : l'option ne tire que du code de `rustix` | retenue ; déjà admise par `cargo deny` dans l'arbre |
 
 ### Frontières non Rust
 
@@ -406,7 +408,7 @@ Aucune. La fenêtre est du Rust sûr ; ce qui touche au système passe par `rfd`
 | délai d'effet | entre la valeur affichée par le curseur et la valeur prise par l'hôte (`setting.changed`) | `bench/editeur-reglages`, scénario « glisser » | p50 et p99 publiés ; p99 sous une période de l'écran proposé, à confirmer par la mesure |
 | une écriture par geste | glisser 2 s, puis relâcher : écritures du fichier et versions d'avant | `a_drag_writes_the_project_file_once_with_one_previous_version` (L2) | 1 écriture, 1 version d'avant |
 | ouverture | temps de la première page affichée et de toutes les pages, pour 1 000 et 10 000 réglages (un module d'essai qui en déclare autant) | `bench/editeur-reglages`, scénario « ouverture » | publié ; aucune image de l'éditeur allongée pendant l'ouverture |
-| l'outillage dans l'éditeur (amendement 6, brouillon ; construction `dev-tools` ; après L3c) | le temps du premier appel d'une commande fédérée après un changement de `xtask` (il le recompile), machine au calme puis chargée ; le p50 et le p99 d'un appel chaud ; la plus longue liste d'attente du transport sous une rafale d'un agent | `bench/editeur-reglages`, scénarios « outillage, premier appel » et « outillage, appel » | publiés dans le résultat du banc et sa fiche ; fixent `editor.dev_tools.call_wait_ms` (p99 du premier appel, avec sa marge) et `editor.dev_tools.queue_capacity` ; disent si le départ de `cargo` à chaque appel domine (amendement 6, point 4) |
+| l'outillage dans l'éditeur (décision intégrée 6, brouillon ; construction `dev-tools` ; après L3c) | le temps du premier appel d'une commande fédérée après un changement de `xtask` (il le recompile), machine au calme puis chargée ; le p50 et le p99 d'un appel chaud ; la plus longue liste d'attente du transport sous une rafale d'un agent | `bench/editeur-reglages`, scénarios « outillage, premier appel » et « outillage, appel » | publiés dans le résultat du banc et sa fiche ; fixent `editor.dev_tools.call_wait_ms` (p99 du premier appel, avec sa marge) et `editor.dev_tools.queue_capacity` ; disent si le départ de `cargo` à chaque appel domine (décision intégrée 6, point 4) |
 | C-8, couverture de commande | chaque geste de la fenêtre est un appel nommé ; aucune commande propre à la fenêtre pour un réglage | garde `the_settings_window_calls_only_setting_commands` (L1) ; parité du pas 3 | 100 % |
 | C-9, couverture des réglages | chaque réglage a un défaut, des bornes et une description (C-9 inchangé) ; un réglage sans titre est compté et publié par `setting.coverage.check` (avertissement, jamais un échec) | `setting.coverage.check` | 100 % pour C-9 ; le nombre sans titre publié, visé à zéro après L4b |
 | module au choix (DEC-101) | module d'essai absent, éteint, allumé | `a_module_declares_its_settings_and_the_window_shows_them_without_editor_code` (L4) | absent : aucune ligne ; éteint : page et bandeau, écriture faite avec `setting.module_off` ; allumé : page |
@@ -417,19 +419,24 @@ L2 ; sa fiche dit la machine, la commande et le commit.
 
 ## 13. Écarts, risques, questions ouvertes
 
-[13-ix-13-ecarts-risques-questions-ouve.md](004-editeur-reglages-ecarts-risques-questions-ouve.md)
+[004-editeur-reglages-ecarts-risques-et-questions.md](004-editeur-reglages-ecarts-risques-et-questions.md)
 
 ## 14. Découpage en lots
 
-[14-ix-14-decoupage-en-lots.md](005-editeur-reglages-decoupage-en-lots.md)
+[005-editeur-reglages-decoupage-en-lots.md](005-editeur-reglages-decoupage-en-lots.md)
 
-## 15. Amendements
+## 15. Décisions intégrées
 
-Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
+Chaque ancien amendement est écrit dans la partie qui porte maintenant sa règle ; il n'existe plus de fichier d'amendement. Le numéro garde le renvoi de l'ancien texte (« décision intégrée N »).
 
-| Fichier | Amendements | Lignes |
+| N° | Sujet | Partie |
 |---|---|---|
-| [amendements/README.md](../../P3b/009-editeur/editeur-reglages/amendements/README.md) | 1-6 | 375 |
+| 1 | hôte du moteur : deux trous de la façade, une dépendance | 006-editeur-reglages-hote-du-moteur.md ; l'ordre de L1 : 005-editeur-reglages-decoupage-en-lots.md |
+| 2 | lien de la fenêtre, lignes d'exemple, réglages de l'hôte (L1) | 006-editeur-reglages-hote-du-moteur.md |
+| 3 | pièces des lignes de réglage (L2b) | 007-editeur-reglages-lignes-cible-et-provenance.md |
+| 4 | cible d'écriture et en-tête à quatre puces (L2) | 007-editeur-reglages-lignes-cible-et-provenance.md |
+| 5 | titre, marque de niveau et provenance d'une ligne (L3) | 007-editeur-reglages-lignes-cible-et-provenance.md |
+| 6 | page « Développement » des outils du dépôt (DEC-315) | 008-editeur-reglages-page-developpement.md |
 
 ## 16. Validation
 

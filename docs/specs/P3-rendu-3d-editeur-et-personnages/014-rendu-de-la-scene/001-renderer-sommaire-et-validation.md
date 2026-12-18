@@ -8,27 +8,30 @@
 | **Specs d'entrée** | `docs/specs/000-etudes/014-renderer-scene-et-culling/etude-reference.md` (relue en entier le 2026-12-11, §17 compris) ; pour ce que le renderer porte du shading : `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/001-etude-reference.md` (§1 à §4.3, §11 à §14, §17.3 et §17.4) ; à connaître : `docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/001-etude-reference.md` (par l'étude du rendu, §2.2) |
 | **Études d'entrée** | `docs/specs/000-etudes/014-renderer-scene-et-culling/etudes/etude-rendu.md` (§2.0, §2.2, §4.3) ; `etude-matieres-eclairage.md` (§2.2, §2.3, §3.3, §4) ; `etude-gpu-shaders.md` (B-GPU-6, T-GPU-8, T-GPU-10 à 12) ; `etude-image-temporelle.md` (R3) ; `etude-ombres.md` (§10, question 8) ; `etude-usages-hors-jeu.md` (T-FILM-9, T-FILM-12, T-XR-3, T-XR-4, T-PV-1) ; `etude-monde-ouvert.md` (T-MON-2) ; `etude-animation.md` (T-ANI-11) ; `etude-interface-jeu.md` (T-UI-5) ; `etude-export-web.md` (T-WEB-14) ; `trillion3d-geometrie-et-lod.md` (§3, §8, §12) ; `trillion3d-lumiere-et-reflets.md` (§12.1, propositions du renderer). **Études verrouillées de DEC-150** (brief de P3, « Études d'entrée obligatoires ») et ce qu'elles imposent ici : `etude-gpu-shaders.md` (T-GPU-8, T-GPU-10 à 12 : §3.13, §8) ; `etude-affichage-latence.md` (T-LAT-12 : linéaire et flottant jusqu'à la passe de sortie, §3.20) ; `etude-matieres-eclairage.md` (T-RND-1, T-RND-3 : §3.10, §3.14) ; `etude-ombres.md` (T-RND-29 : §3.21) ; `etude-image-temporelle.md` (T-RND-43, T-RND-50 : §3.15, §3.17) ; `etude-brevets-rendu.md` (T-NON-2, T-NON-5 : §8) ; `etude-animation.md` (T-ANI-11 : §3.21) ; `etude-usages-hors-jeu.md` (T-FILM-9, T-FILM-12, T-XR-3, T-XR-4, T-PV-1 : §3.8, §3.19) |
 | **Crates concernées** | `t3dd_renderer` (couche 3 ; bibliothèque et module `render`) ; `t3dd_geometry` (couche 3 ; bibliothèque sans module) ; par demande à leurs designs : `t3dd_frame`, `t3dd_gpu`, `t3dd_render_graph`, `t3dd_present` |
-| **Designs dont celui-ci dépend** | `render-graph.md` (VALIDÉ, DEC-314), `gpu.md` (VALIDÉ, §3.2, §3.5, §3.7, §3.8, §3.13, §3.15, §3.16), `presentation.md` (VALIDÉ, §3.11, §3.13, §13.6), `frame.md` (VALIDÉ, §3.6, §3.9, §3.10), `ecs.md` (VALIDÉ, §3.7, §3.12), `scene.md` (VALIDÉ), `editeur.md` (VALIDÉ, §3.10, pas 10), `interface-de-jeu.md` (**BROUILLON**, §13.6 demande 14), `mires.md` (**BROUILLON** ; son amendement 1, le calibreur, validé par DEC-315 ; §15) ; **écrit contre le brouillon** `shaders-et-pipelines.md` (`cdc256433`, à sa porte, non délégué) : ce qui changerait s'il changeait est au §13.7 ; **amendements demandés, non écrits** le 2026-12-13 : G-R1, G-R2 (`gpu.md`), F-R1 à F-R3 (`frame.md`), F-R3, P-R1 à P-R3 (`presentation.md`), R-R1 (`render-graph.md`), E-R1 (`mires.md`, `editeur.md`) (§13.6) |
+| **Designs dont celui-ci dépend** | `render-graph.md` (VALIDÉ, DEC-314), `gpu.md` (VALIDÉ, §3.2, §3.5, §3.7, §3.8, §3.13, §3.15, §3.16), `presentation.md` (VALIDÉ, §3.11, §3.13, §13.6), `frame.md` (VALIDÉ, §3.6, §3.9, §3.10), `ecs.md` (VALIDÉ, §3.7, §3.12), `scene.md` (VALIDÉ), `editeur.md` (VALIDÉ, §3.10, pas 10), `interface-de-jeu.md` (**BROUILLON**, §13.6 demande 14), `mires.md` (**BROUILLON** ; son R1, le calibreur, validé par DEC-315 ; §15) ; **écrit contre le brouillon** `shaders-et-pipelines.md` (`cdc256433`, à sa porte, non délégué) : ce qui changerait s'il changeait est au §13.7 ; **amendements demandés, non écrits** le 2026-12-13 : G-R1, G-R2 (`gpu.md`), F-R1 à F-R3 (`frame.md`), F-R3, P-R1 à P-R3 (`presentation.md`), R-R1 (`render-graph.md`), E-R1 (`mires.md`, `editeur.md`) (§13.6) |
 
 
 ## Parties du document
 
-Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; cet index garde le titre, la table, les sections tenues par les contrôles (§7, §8, §16, Statut) et, pour chaque section déplacée, son titre avec le lien vers sa partie.
+Le texte de ce design est rangé en parties ; cet index garde le titre, la table, les sections tenues par les contrôles (§7, §8, §16, Statut) et, pour chaque section déplacée, son titre avec le lien vers sa partie.
 
 | Partie | Lignes | Contenu |
 |---|---|---|
-| [02-ix-2-exigences-reprises-des-specs.md](002-renderer-exigences-reprises-des-specs.md) | 72 | 2. Exigences reprises des specs |
-| [03-01-p1-3-architecture.md](003-renderer-architecture.md) | 413 | 3. Architecture … 3.7 Les maillages : format de paquet, formes de base, enregistrement (t3dd_geometry, T-RND-2) |
-| [03-01-p2-3-8-les-vues-une-table-commune-des-p.md](004-renderer-les-vues-une-table-commune-des-p.md) | 275 | 3.8 Les vues : une table commune, des projections, des sortes (Q-10, T-PV-1, T-FILM-12, T-XR-3) … 3.12 Niveaux de détail (EX-11, Q-7, SCN-F10) |
-| [03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](005-renderer-les-groupes-de-tramage-et-les-d.md) | 423 | 3.13 Les groupes de tramage et les dessins indirects (D7, EX-7, EX-9, Q-3, Q-8, SCN-F3, T-GPU-11) … 3.21 Réserves pour la suite (DEC-065 : ce que P3 prépare) |
-| [03-02-p2-3-22-table-des-chemins-dec-142-dec-1.md](006-renderer-table-des-chemins-dec-142-dec-1.md) | 38 | 3.22 Table des chemins (DEC-142, DEC-148) |
-| [04-01-4-api-publique.md](007-renderer-api-publique.md) | 123 | 4. API publique |
-| [09-01-9-surface-de-commande.md](008-renderer-surface-de-commande.md) | 185 | 9. Surface de commande … Dans l'éditeur |
-| [12-01-12-plan-de-tests-et-de-mesures.md](009-renderer-plan-de-tests-et-de-mesures.md) | 121 | 12. Plan de tests et de mesures |
-| [13-01-13-ecarts-risques-questions-ouvertes.md](010-renderer-ecarts-risques-questions-ouvertes.md) | 217 | 13. Écarts, risques, questions ouvertes … 13.7 Ce qui changerait si `shaders-et-pipelines.md` changeait |
-| [14-01-p1-14-decoupage-en-lots.md](011-renderer-decoupage-en-lots.md) | 104 | 14. Découpage en lots |
-| [14-01-p2-14-1-le-chemin-de-la-premiere-image.md](012-renderer-le-chemin-de-la-premiere-image.md) | 113 | 14.1 Le chemin de la première image 3D |
-| [amendements/README.md](../../P3/014-renderer-scene-et-culling/renderer/amendements/README.md) | 1453 | amendements 1-2, 3, 4 : un fichier par amendement, une ligne chacun dans cet index (8 fichiers) |
+| [002-exigences-reprises-des-specs.md](002-exigences-reprises-des-specs.md) | 73 | 2. Exigences reprises des specs |
+| [003-architecture.md](003-architecture.md) | 625 | 3. Architecture … 3.7 Les maillages : format de paquet, formes de base, enregistrement (t3dd_geometry, T-RND-2) ; règles de réalisation des premiers lots (R1.n, R2.n) |
+| [004-vues-et-niveaux-de-detail.md](004-vues-et-niveaux-de-detail.md) | 276 | 3.8 Les vues : une table commune, des projections, des sortes … 3.12 Niveaux de détail (EX-11, Q-7, SCN-F10) |
+| [005-groupes-de-tramage-et-dessins-indirects.md](005-groupes-de-tramage-et-dessins-indirects.md) | 424 | 3.13 Les groupes de tramage et les dessins indirects … 3.21 Réserves pour la suite |
+| [006-table-des-chemins.md](006-table-des-chemins.md) | 39 | 3.22 Table des chemins (DEC-142, DEC-148) |
+| [007-api-publique.md](007-api-publique.md) | 127 | 4. API publique |
+| [008-surface-de-commande.md](008-surface-de-commande.md) | 191 | 9. Surface de commande … Dans l'éditeur |
+| [009-plan-de-tests-et-de-mesures.md](009-plan-de-tests-et-de-mesures.md) | 125 | 12. Plan de tests et de mesures |
+| [010-ecarts-risques-et-questions.md](010-ecarts-risques-et-questions.md) | 221 | 13. Écarts, risques, questions ouvertes … 13.7 Ce qui changerait si `shaders-et-pipelines.md` changeait |
+| [011-decoupage-en-lots.md](011-decoupage-en-lots.md) | 107 | 14. Découpage en lots |
+| [012-chemin-de-la-premiere-image.md](012-chemin-de-la-premiere-image.md) | 105 | 14.1 Le chemin de la première image 3D |
+| [013-geometrie-dense-hierarchie-et-format.md](013-geometrie-dense-hierarchie-et-format.md) | 251 | Géométrie dense : points 1 à 4.3 (problème, morceaux, hiérarchie construite, format en mémoire, choix du détail) |
+| [014-geometrie-dense-parcours-residence-et-disque.md](014-geometrie-dense-parcours-residence-et-disque.md) | 476 | Géométrie dense : points 4.4 à 4.9 (parcours, occlusion, dessin logiciel, résidence, disque, première construction) |
+| [015-geometrie-dense-sous-module-reglages-et-lots.md](015-geometrie-dense-sous-module-reglages-et-lots.md) | 245 | Géométrie dense : points 5 à 11 bis (reste à P10, ordre, sous-module `render_dense`, réglages, mémoire, lots, état de l'art) |
+| [016-geometrie-dense-essais-defauts-et-chemins.md](016-geometrie-dense-essais-defauts-et-chemins.md) | 214 | Géométrie dense : points 12 à 19 (essais, défauts, chemins par plateforme, commandes, alternatives, décision T-IO-6) |
 
 ## Résumé pour le mainteneur (une page)
 
@@ -79,9 +82,7 @@ change, deux sortes de faces, élimination plus fine, table mesurée) ; les autr
 au niveau visé (occlusion, niveaux de détail, mouvement lissé, blocs).
 
 **Ce qu'il faut avant le premier lot** (§14.1) : ce design validé (DEC-317 le délègue à l'agent qui
-conduit) ; **deux réponses du mainteneur** : la porte de P1 pour le graphe de rendu et ce qui en
-dépend (question 10), et la porte de `shaders-et-pipelines.md` (non déléguée) ; **treize amendements**
-à écrire (six pour `shaders-et-pipelines.md`, cinq de ce design, deux de `render-graph.md`) ; et
+conduit) ; **plus aucune réponse du mainteneur sur le chemin** (la question 10 est tranchée et `shaders-et-pipelines.md` est validé, DEC-318) ; **les amendements des autres designs** (sept pour `shaders-et-pipelines.md`, cinq de ce design, deux de `render-graph.md`) ; et
 **quatorze lots d'autres designs** : la chaîne des shaders (`gpu-L6`, `shader-L1`, `shader-build-L1`,
 et le banc qui choisit le compilateur), le dessin sous Metal (`metal-pont-dessin`, `gpu-L5`, `gpu-L7`,
 `metal-dessin`), le graphe de rendu (`graphe-L1`, lancé mais non fusionné avant la question 10,
@@ -99,7 +100,7 @@ les plus importants : tester les objets cachés en deux temps dans la même imag
 entrer l'image dans l'éditeur par le calibreur d'abord, dans la vue 3D au pas 10. **Reste au
 mainteneur** : la question 10 (le chemin de la première image avant la porte de P1 ; recommandé : oui,
 comme DEC-258) et, dans le même questionnaire, la question 12 (la tonalité par défaut, P-R3) ; la porte de `shaders-et-pipelines.md` ; et la question 8, tranchée (b) par le
-mainteneur (DEC-319) : la géométrie dense avancée (amendement 3).
+mainteneur (DEC-319) : la géométrie dense avancée (géométrie dense).
 
 ## 1. Objectifs et non-objectifs
 
@@ -147,7 +148,7 @@ mainteneur (DEC-319) : la géométrie dense avancée (amendement 3).
 | L'agrandissement d'image, l'historique temporel, la résolution dynamique | `upscaling.md` (P3) : ce design lui donne la vitesse universelle et les masques (§3.15) |
 | La table des niveaux de rendu | `niveaux-de-rendu.md` (P3) : chaque réglage d'ici y reçoit sa valeur par niveau |
 | Ombres, ciel, transparence, image finale | P3c (DEC-065) : ce design réserve leur place (§3.21) |
-| Le transcodage des pages par la carte comme chemin par défaut, les ressources éparses, les ombres virtuelles, les rayons sur la coupe, les cas difficiles | P10 (`geometrie-virtualisee.md`) : le format de paquet en réserve les champs (§3.7) ; la hiérarchie à l'image, son format, sa résidence, son disque compressé et le tramage logiciel sont avancés (amendement 3, `render_dense`) |
+| Le transcodage des pages par la carte comme chemin par défaut, les ressources éparses, les ombres virtuelles, les rayons sur la coupe, les cas difficiles | P10 (`geometrie-virtualisee.md`) : le format de paquet en réserve les champs (§3.7) ; la hiérarchie à l'image, son format, sa résidence, son disque compressé et le tramage logiciel sont avancés (géométrie dense, `render_dense`) |
 | L'import et la cuisson des maillages | P4 (`assets.md`) : il emploiera `t3dd_geometry` et le même format |
 | Le skinning et la déformation | P6b (`animation.md`) : ce design en réserve l'entrée (§3.21) |
 | Les primitives de la carte (bandes, coupures, lot indirect, noyaux communs) | `gpu.md` (VALIDÉ) |
@@ -182,56 +183,56 @@ le dit**, jamais en silence.
 
 ## 2. Exigences reprises des specs
 
-[02-ix-2-exigences-reprises-des-specs.md](002-renderer-exigences-reprises-des-specs.md)
+[002-exigences-reprises-des-specs.md](002-exigences-reprises-des-specs.md)
 
 ## 3. Architecture
-[03-01-p1-3-architecture.md](003-renderer-architecture.md)
+[003-architecture.md](003-architecture.md)
 ### 3.1 Vue d'ensemble
-[03-01-p1-3-architecture.md](003-renderer-architecture.md)
+[003-architecture.md](003-architecture.md)
 ### 3.2 Module au choix ou socle (DEC-101)
-[03-01-p1-3-architecture.md](003-renderer-architecture.md)
+[003-architecture.md](003-architecture.md)
 ### 3.3 Très petite et très grosse machine (DEC-105, DEC-141, DEC-148)
-[03-01-p1-3-architecture.md](003-renderer-architecture.md)
+[003-architecture.md](003-architecture.md)
 ### 3.4 Ce que le jeu écrit : composants, canaux de publication, et ce que le rendu lit de `frame.md` (EX-2, Q-5)
-[03-01-p1-3-architecture.md](003-renderer-architecture.md)
+[003-architecture.md](003-architecture.md)
 ### 3.5 La scène de la carte : places, tableaux, mises à jour (EX-3, EX-4, EX-5, EX-8, Q-4, Q-11)
-[03-01-p1-3-architecture.md](003-renderer-architecture.md)
+[003-architecture.md](003-architecture.md)
 ### 3.6 Les mobiles : interpolation sur la carte, par vue (`frame.md` §3.9, T-RND-43)
-[03-01-p1-3-architecture.md](003-renderer-architecture.md)
+[003-architecture.md](003-architecture.md)
 ### 3.7 Les maillages : format de paquet, formes de base, enregistrement (`t3dd_geometry`, T-RND-2)
-[03-01-p1-3-architecture.md](003-renderer-architecture.md)
+[003-architecture.md](003-architecture.md)
 ### 3.8 Les vues : une table commune, des projections, des sortes (Q-10, T-PV-1, T-FILM-12, T-XR-3)
-[03-01-p1-3-architecture.md](003-renderer-architecture.md)
+[003-architecture.md](003-architecture.md)
 ### 3.9 L'assemblage d'une sortie : la scène une fois, puis les sections de chaque vue (EX-1 du shading, Q-10)
-[03-01-p1-3-architecture.md](003-renderer-architecture.md)
+[003-architecture.md](003-architecture.md)
 ### 3.10 L'élimination : blocs, instances, paquets, deux phases (T-RND-1, EX-6, EX-10, Q-1, Q-6, SCN-F1, SCN-F4, SCN-F5)
-[03-01-p1-3-architecture.md](003-renderer-architecture.md)
+[003-architecture.md](003-architecture.md)
 ### 3.11 La pyramide de profondeur
-[03-01-p1-3-architecture.md](003-renderer-architecture.md)
+[003-architecture.md](003-architecture.md)
 ### 3.12 Niveaux de détail (EX-11, Q-7, SCN-F10)
-[03-01-p1-3-architecture.md](003-renderer-architecture.md)
+[003-architecture.md](003-architecture.md)
 ### 3.13 Les groupes de tramage et les dessins indirects (D7, EX-7, EX-9, Q-3, Q-8, SCN-F3, T-GPU-11)
-[03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](005-renderer-les-groupes-de-tramage-et-les-d.md)
+[005-groupes-de-tramage-et-dessins-indirects.md](005-groupes-de-tramage-et-dessins-indirects.md)
 ### 3.14 Le tampon de visibilité (T-RND-3, Q-1 du shading)
-[03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](005-renderer-les-groupes-de-tramage-et-les-d.md)
+[005-groupes-de-tramage-et-dessins-indirects.md](005-groupes-de-tramage-et-dessins-indirects.md)
 ### 3.15 La vitesse universelle et les masques (T-RND-43, `etude-image-temporelle.md` R3)
-[03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](005-renderer-les-groupes-de-tramage-et-les-d.md)
+[005-groupes-de-tramage-et-dessins-indirects.md](005-groupes-de-tramage-et-dessins-indirects.md)
 ### 3.16 La lumière simple (`shade_plain`), du premier lot à toujours
-[03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](005-renderer-les-groupes-de-tramage-et-les-d.md)
+[005-groupes-de-tramage-et-dessins-indirects.md](005-groupes-de-tramage-et-dessins-indirects.md)
 ### 3.17 Ce qui ne coûte rien quand rien ne change (D16, EX-1, C-5)
-[03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](005-renderer-les-groupes-de-tramage-et-les-d.md)
+[005-groupes-de-tramage-et-dessins-indirects.md](005-groupes-de-tramage-et-dessins-indirects.md)
 ### 3.18 Les dessins d'aide, hors de la scène, et l'interface (brief de P3)
-[03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](005-renderer-les-groupes-de-tramage-et-les-d.md)
+[005-groupes-de-tramage-et-dessins-indirects.md](005-groupes-de-tramage-et-dessins-indirects.md)
 ### 3.19 Passes d'identifiants, mode de référence, déterminisme (film, configurateurs, production virtuelle)
-[03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](005-renderer-les-groupes-de-tramage-et-les-d.md)
+[005-groupes-de-tramage-et-dessins-indirects.md](005-groupes-de-tramage-et-dessins-indirects.md)
 ### 3.20 La vue exportée : l'éditeur et l'interface (`ViewOutputId`)
-[03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](005-renderer-les-groupes-de-tramage-et-les-d.md)
+[005-groupes-de-tramage-et-dessins-indirects.md](005-groupes-de-tramage-et-dessins-indirects.md)
 ### 3.21 Réserves pour la suite (DEC-065 : ce que P3 prépare)
-[03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](005-renderer-les-groupes-de-tramage-et-les-d.md)
+[005-groupes-de-tramage-et-dessins-indirects.md](005-groupes-de-tramage-et-dessins-indirects.md)
 ### 3.22 Table des chemins (DEC-142, DEC-148)
-[03-02-p1-3-13-les-groupes-de-tramage-et-les-d.md](005-renderer-les-groupes-de-tramage-et-les-d.md)
+[005-groupes-de-tramage-et-dessins-indirects.md](005-groupes-de-tramage-et-dessins-indirects.md)
 ## 4. API publique
-[04-01-4-api-publique.md](007-renderer-api-publique.md)
+[007-api-publique.md](007-api-publique.md)
 ## 5. Modèle d'exécution
 
 | Travail | Où | Quand | Synchronisation |
@@ -281,13 +282,13 @@ la scène à jour (ses passes de scène sont sautées).
 | tampon de visibilité (deux plans), pyramide, vitesse | transitoires de la vue | une image | 8 o par pixel pour la visibilité ; la pyramide un tiers d'un plan de 4 o au niveau 0 |
 | copies processeur des tampons (`RangeBuffer`) | processeur, `DirectBuffer` du socle | celle du tampon | la taille du tampon, une fois ; 72 o par plage pour l'envoi (`gpu.md` §3.8) |
 | tampons d'échange des canaux du rendu et voies de placement prises | processeur, réserve de `FrameBuffer` ; les voies rendues après le compteur des images en vol | réemployés | aucune allocation une fois chauds |
-| géométrie résidente des maillages à hiérarchie (blocs des groupes et racines) (amendement 3) | un tampon de la carte sous-alloué par l'allocateur à deux niveaux de `gpu.md` (16 sous-classes par octave, découpe exacte), **sans copie gardée sur le processeur** (demande (d)) | du bloc installé au bloc retiré | **au plus le budget du point 4.7** (règle par pixel), racines, tableaux et place perdue comprises : environ 528 Mio à 4 112 × 2 658 (tangentes comprises), 108 Mio à 1 920 × 1 080 ; le moteur étudié, au moins 576 Mio quel que soit l'écran |
-| groupes, origines, forêt, table de résidence (amendement 3) | une quatrième plage de la réserve, toujours résidente | celle du maillage | environ 0,05 octet par triangle de la hiérarchie : **environ 10 Mio pour 10⁸ triangles de source** (M-10), dans le budget |
-| conteneur sur disque (amendement 3) | disque, dossier de cache du projet | celle du cache | de 10,5 à 11 octets par triangle de source au format par défaut (de 9,4 à 10,0 sans tangentes) avant la couche générale, estimé sur une part supposée des écarts (point 4.8) : de l'ordre de 1 Gio pour 10⁸ ; le moteur étudié : 11,4, couche comprise |
-| mémoire du processeur pour le flux (amendement 3) | sommaire du conteneur, blocs en vol | celle du maillage | environ 10⁵ groupes × 16 octets : **environ 2 Mio** pour 10⁸ triangles, plus le dictionnaire du maillage, les nœuds de l'allocateur (environ 48 octets, deux par plage : environ 3 Mio employés pour environ 32 000 blocs dans 528 Mio ; le tableau réservé à l'ouverture pour le plus grand nombre de blocs que le budget permet, de l'ordre de 12 Mio au défaut) et les blocs en vol du budget de temps ; **aucune copie de la réserve** (G-1 de la sixième conformité) |
-| bits de chaque vue (amendement 3) | historiques de la vue, sous `render.cull.meshlet_bits_budget_mib` | ceux de la vue | pour 10⁸ triangles et une vue : environ 195 Kio de bits de paquets, environ 49 Kio de bits de groupe |
-| files, listes de rejet, liste de la phase 2, demandes, régions grossières (amendement 3) | transitoires du graphe | une image | 8 octets par entrée ; pour 10⁸ triangles, files de l'ordre de 1 Mio et liste de la phase 2 de 16 Mio (point 4.5) ; demandes : 32 Kio au défaut |
-| plan logiciel (et, au plan B, deux plans de 32 bits) (amendement 3) | transitoire de la vue | une image | 8 octets par pixel : 83 Mio à 4 112 × 2 658 ; carte des tuiles : 21 Kio |
+| géométrie résidente des maillages à hiérarchie (blocs des groupes et racines) (géométrie dense) | un tampon de la carte sous-alloué par l'allocateur à deux niveaux de `gpu.md` (16 sous-classes par octave, découpe exacte), **sans copie gardée sur le processeur** (demande (d)) | du bloc installé au bloc retiré | **au plus le budget du point 4.7** (règle par pixel), racines, tableaux et place perdue comprises : environ 528 Mio à 4 112 × 2 658 (tangentes comprises), 108 Mio à 1 920 × 1 080 ; le moteur étudié, au moins 576 Mio quel que soit l'écran |
+| groupes, origines, forêt, table de résidence (géométrie dense) | une quatrième plage de la réserve, toujours résidente | celle du maillage | environ 0,05 octet par triangle de la hiérarchie : **environ 10 Mio pour 10⁸ triangles de source** (M-10), dans le budget |
+| conteneur sur disque (géométrie dense) | disque, dossier de cache du projet | celle du cache | de 10,5 à 11 octets par triangle de source au format par défaut (de 9,4 à 10,0 sans tangentes) avant la couche générale, estimé sur une part supposée des écarts (point 4.8) : de l'ordre de 1 Gio pour 10⁸ ; le moteur étudié : 11,4, couche comprise |
+| mémoire du processeur pour le flux (géométrie dense) | sommaire du conteneur, blocs en vol | celle du maillage | environ 10⁵ groupes × 16 octets : **environ 2 Mio** pour 10⁸ triangles, plus le dictionnaire du maillage, les nœuds de l'allocateur (environ 48 octets, deux par plage : environ 3 Mio employés pour environ 32 000 blocs dans 528 Mio ; le tableau réservé à l'ouverture pour le plus grand nombre de blocs que le budget permet, de l'ordre de 12 Mio au défaut) et les blocs en vol du budget de temps ; **aucune copie de la réserve** (G-1 de la sixième conformité) |
+| bits de chaque vue (géométrie dense) | historiques de la vue, sous `render.cull.meshlet_bits_budget_mib` | ceux de la vue | pour 10⁸ triangles et une vue : environ 195 Kio de bits de paquets, environ 49 Kio de bits de groupe |
+| files, listes de rejet, liste de la phase 2, demandes, régions grossières (géométrie dense) | transitoires du graphe | une image | 8 octets par entrée ; pour 10⁸ triangles, files de l'ordre de 1 Mio et liste de la phase 2 de 16 Mio (point 4.5) ; demandes : 32 Kio au défaut |
+| plan logiciel (et, au plan B, deux plans de 32 bits) (géométrie dense) | transitoire de la vue | une image | 8 octets par pixel : 83 Mio à 4 112 × 2 658 ; carte des tuiles : 21 Kio |
 
 **Ordre de grandeur, calculé** : 10⁶ instances immobiles de 10⁴ maillages, une vue : 88 Mio de
 tableaux, 2,25 Mio d'historiques de vue (deux couches d'un octet et d'un bit par instance), plus les bits
@@ -353,8 +354,8 @@ Le chemin de chaque plateforme et son état viennent de la table du §3.22.
 |-----------|:---:|:---:|---------|------------------------------------|
 | T-RND-1 pilotage par la carte, deux passes, scène persistante, vue commune, sans lecture en retard | MUST | oui | §3.5, §3.8, §3.10, §3.13 | à mesurer ici (`bench/rendu-1m-instances`, `bench/rendu-occlusion`) |
 | T-RND-2 paquets, shaders de maillage mesurés contre le calcul et l'indirect | MUST | oui | §3.7, §3.13 : trois chemins, table mesurée | `instances`, `indices`, `mesh` direct : à mesurer ici ; `mesh` indirect : bloqué ici (Apple8) |
-| T-RND-6 géométrie virtualisée (hiérarchie de clusters, LOD continu, tramage logiciel des micro-triangles en calcul, atomiques 64 bits) | SHOULD (P10) | oui, avancée pour sa part (DEC-319) | amendement 3 | à mesurer ici (`bench/rendu-dense`, `bench-cmp-massive`) |
-| T-IO-6 conteneur à blocs, un codec par bloc ; T-IO-9 résidence unique à budget en millisecondes | MUST (P4) | appliquées pour la géométrie dense dès P3, avec l'écart d'un bloc par groupe (amendement 3, point 4.8) | amendement 3, point 4.8 | à mesurer ici (`bench/geometrie-compacte`, `bench/rendu-dense`) |
+| T-RND-6 géométrie virtualisée (hiérarchie de clusters, LOD continu, tramage logiciel des micro-triangles en calcul, atomiques 64 bits) | SHOULD (P10) | oui, avancée pour sa part (DEC-319) | géométrie dense | à mesurer ici (`bench/rendu-dense`, `bench-cmp-massive`) |
+| T-IO-6 conteneur à blocs, un codec par bloc ; T-IO-9 résidence unique à budget en millisecondes | MUST (P4) | appliquées pour la géométrie dense dès P3, avec l'écart d'un bloc par groupe (géométrie dense, point 4.8) | géométrie dense, point 4.8 | à mesurer ici (`bench/geometrie-compacte`, `bench/rendu-dense`) |
 | T-RND-3 tampon de visibilité classé par matière, plan B en deux écritures | MUST | oui, avec un écart de forme de stockage (§13.1) | §3.14 : contrat 64 bits, stockage en deux plans en P3, forme empaquetée écrite et mesurée | à mesurer ici (B3) |
 | T-RND-4 éclairage par grappes, grille unique | MUST | non ici | `eclairage.md` ; ce design lui donne les sections et la visibilité | — |
 | T-RND-5 agrandissement temporel | MUST | non ici | `upscaling.md` ; ce design lui donne la vitesse et les masques | — |
@@ -419,7 +420,7 @@ Chaque source ne dit que ce qui est rapporté ; ce qui n'a pu être lu est au §
 | Réduction en pyramide en un seul lancement, une synchronisation entre groupes | AMD, *Single Pass Downsampler*, https://gpuopen.com/manuals/fidelityfx_sdk/techniques/single-pass-downsampler/ (jusqu'à 12 niveaux, source de 4 096 × 4 096 au plus, minimum, maximum ou moyenne) | C-10 : un lancement au lieu d'un par niveau | oui pour la forme, écrite par nous en Slang, sans borne de taille (§3.11) | `bench/rendu-occlusion` (temps de la pyramide) |
 | Profondeur inversée en flottant, plan lointain infini | NVIDIA, *Depth Precision Visualized*, https://developer.nvidia.com/content/depth-precision-visualized | C-11 : pas de scintillement de profondeur au loin | oui (§3.8) | mire `fine-detail-flicker` |
 | Pilote de rendu résident sur la carte d'un moteur commercial | Unity 6, *GPU Resident Drawer*, https://docs.unity.com/en-us/engine/current/manual/analysis/graphics-performance-profiling/in-urp/reduce-draw-calls-urp/reduce-rendering-work-on-cpu/gpu-resident-drawer-performance : « améliore le processeur, augmente un peu la charge de la carte » ; regrouper des objets en un dessin instancié « peut augmenter le recouvrement, surtout sur les cartes sans tuiles » | le coût de la carte se surveille | oui : le tampon de visibilité supprime ce recouvrement de shading (un pixel, une matière) | `bench/cmp-objets-dynamiques` (temps de la carte) |
-| Hiérarchie continue de paquets et tramage logiciel des micro-triangles : le tramage logiciel « 3 fois plus rapide que le matériel en moyenne » ; parcours à fils persistants, 10 à 60 % d'économie ; l'ensemble visible de l'image d'avant non suivi quand le niveau change par paquet | Karis, SIGGRAPH 2021, https://advances.realtimerendering.com/s2021/Karis_Nanite_SIGGRAPH_Advances_2021_final.pdf (matériel non donné) | le plus fort gain connu sur la géométrie massive (CMP-2) | **avancé (amendement 3)** ; d'abord : plus tard (P10), avec trois préparations en P3 : banc `prep-tramage-micro`, constructeur hors ligne (`geometrie-hierarchie`), fiche de CMP-2 en deux scènes (§13.2) ; le piège de la phase 1 écrit au §3.10 | `bench/prep-tramage-micro`, `bench/cmp-geometrie-massive` |
+| Hiérarchie continue de paquets et tramage logiciel des micro-triangles : le tramage logiciel « 3 fois plus rapide que le matériel en moyenne » ; parcours à fils persistants, 10 à 60 % d'économie ; l'ensemble visible de l'image d'avant non suivi quand le niveau change par paquet | Karis, SIGGRAPH 2021, https://advances.realtimerendering.com/s2021/Karis_Nanite_SIGGRAPH_Advances_2021_final.pdf (matériel non donné) | le plus fort gain connu sur la géométrie massive (CMP-2) | **avancé (géométrie dense)** ; d'abord : plus tard (P10), avec trois préparations en P3 : banc `prep-tramage-micro`, constructeur hors ligne (`geometrie-hierarchie`), fiche de CMP-2 en deux scènes (§13.2) ; le piège de la phase 1 écrit au §3.10 | `bench/prep-tramage-micro`, `bench/cmp-geometrie-massive` |
 | Hiérarchie de paquets sur GPU mobile à tuiles, sans shader de maillage ni atomique 64 bits, tampon de visibilité de 32 bits écrit par le shader de sommets ; tramage logiciel écarté exprès | Tencent, NanoMesh, SIGGRAPH 2024, https://advances.realtimerendering.com/s2024/content/Cao-NanoMesh/AdavanceRealtimeRendering_NanoMesh0810.pdf : élimination des instances 0,11 ms, des paquets 0,07 ms, tramage 0,72 ms sur un « téléphone haut de gamme » | la hiérarchie ne dépend pas d'une capacité qu'Apple8 n'a qu'à moitié | appuie le chemin `instances` et les deux plans (§3.14) ; la hiérarchie reste à P10 | — |
 | Ordre des dessins pour l'élimination des surfaces cachées sur tuiles : opaques, puis ceux qui rejettent des pixels, puis translucides | Apple, WWDC20, session 10602, https://developer.apple.com/videos/play/wwdc2020/10602/ ; Qualcomm, https://docs.qualcomm.com/doc/80-78185-2/topic/mobile_best_practices.html | C-10 sur cartes à tuiles (aucun chiffre publié) | oui, dans le tri par comptage (§3.13) | `bench/rendu-chemins` (scène découpée) |
 | Tampon de visibilité recommandé par le fabricant de la machine de mesure (première passe légère : identifiants de primitive) | Apple, présentation technique 111431 (M5), https://developer.apple.com/videos/play/tech-talks/111431/ | C-10 sur Apple | oui, les deux plans (§3.14) | `bench/rendu-chemins` |
@@ -432,25 +433,25 @@ Chaque source ne dit que ce qui est rapporté ; ce qui n'a pu être lu est au §
 | Le dessin indirect de Metal 4 lit ses arguments **à une adresse de la carte** (`drawPrimitives(primitiveType:indirectBuffer:)`, adresse alignée sur 4 octets, tampon marqué résident par un ensemble de résidence), « pour un travail piloté par la carte, où un calcul décide des arguments » ; la même forme existe pour le dessin indexé | Apple, https://developer.apple.com/documentation/metal/mtl4rendercommandencoder/drawprimitives(primitivetype:indirectbuffer:) et https://developer.apple.com/documentation/metal/mtl4rendercommandencoder/drawindexedprimitives(primitivetype:indextype:indexbuffer:indexbufferlength:indirectbuffer:) (lues le 2026-12-13) | le premier lot dessine sans aucun aller-retour : la passe d'élimination écrit le nombre d'instances, le dessin le lit | oui (premier lot : un dessin indirect simple, §14) | essai `render_image_never_waits_on_the_gpu` |
 | Les arguments d'un dessin indirect non indexé ont **la même forme dans les trois API** (quatre entiers de 32 bits : sommets, instances, premier sommet, première instance) : `MTLDrawPrimitivesIndirectArguments`, `VkDrawIndirectCommand`, `D3D12_DRAW_ARGUMENTS` | Apple, https://developer.apple.com/documentation/metal/mtldrawprimitivesindirectarguments ; Khronos, https://registry.khronos.org/vulkan/specs/latest/man/html/VkDrawIndirectCommand.html ; Microsoft, https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_draw_arguments | le premier lot n'attend pas le noyau commun d'encodage (`noyaux-L1`) : la passe d'élimination écrit directement l'enregistrement, juste sous les trois API | oui (premier lot, un seul groupe) ; le tri par groupes et le dessin multiple à compte passent par le noyau commun au lot `rendu-L2` | essai `first_image_matches_the_reference_rasterizer` |
 | Tonalité pour montrer des assets physiquement décrits : la tonalité « neutre » de Khronos (*PBR Neutral*, 2024) rend les couleurs de base à l'identique jusqu'à un seuil puis comprime les hautes lumières en désaturant ; trois constantes publiées (F90 = 0,04 ; Ks = 0,8 − F90 ; Kd = 0,15) ; les tonalités « film » (AgX, ACES) rendent mieux les scènes très contrastées mais déplacent les couleurs ; ACES 2.0 : transformations de sortie publiées (aperçu dans OpenColorIO 2.4, septembre 2024), aucune adoption confirmée dans un moteur temps réel ; un moteur en cours d'intégration signale que les sorties HDR d'ACES 2.0 posent le gris moyen à environ 14,5 cd/m² et demandent un facteur d'accord avec le SDR ; le moteur étudié applique à sa sortie HDR la transformation de visualisation d'ACES | **sources premières de Khronos** : la spécification et le code d'exemple, https://github.com/KhronosGroup/ToneMapping/tree/main/PBR_Neutral (constantes lues le 2026-12-14) ; le communiqué de Khronos, https://www.khronos.org/news/cn/khronos-pbr-3d (adoption « au lancement » par Filament, Babylon.js, `<model-viewer>` et three.js : **seule source lue pour Filament et Babylon.js**) ; **par moteur** : three.js, son forum, https://discourse.threejs.org/t/tone-mapping-overview/75204 ; `<model-viewer>`, https://modelviewer.dev/examples/tone-mapping ; Blender, https://projects.blender.org/blender/blender/pulls/118936 ; **les autres** : OpenColorIO 2.4, https://opencolorio.readthedocs.io/en/latest/releases/ocio_2_4.html ; ACES Central, https://community.acescentral.com/t/aces-2-in-game-engines-variable-reference-max-luminance/5734 ; l'app de référence, https://dev.epicgames.com/documentation/unreal-engine/high-dynamic-range-display-output-in-unreal-engine (lues les 2026-12-13 et 14) | C-11 : les couleurs d'un asset restent celles de l'asset dans l'éditeur et dans la première image ; aucune coupure des hautes lumières | **oui, par défaut** de la passe finale (P-R3, §3.20), base neutre de la table 3D de T-RND-47 ; les tonalités « film » viennent avec `image-finale.md` (P3c), mesurées pour C-11 ; le prolongement en EDR est nôtre, dit comme tel | `bench/hdr-sortie` (B7 de T-LAT-12) pour le coût ; mire de calibration de T-LAT-12 (`image-finale.md`) ; captures côte à côte de P3 |
-| un graphe de morceaux de surface précalculés, stockés hors de la mémoire centrale, choisis à l'exécution | Cignoni et al., *Batched Multi Triangulation*, IEEE Visualization 2005, https://vcg.isti.cnr.it/Publications/2005/CGGMPS05 | voir l'amendement 3, point 11 bis | oui (amendement 3) : l'origine publique du graphe à bords communs et de sa résidence par morceaux | amendement 3, point 12 |
-| bords verrouillés ; dessin logiciel « 3x faster than hardware on average » ; fils persistants « 25% faster on average » ; tangentes non gardées ; 433 × 10⁶ triangles de source, 882 × 10⁶ dans la hiérarchie, 7,67 Go au format de mémoire, 11,4 octets par triangle de source sur disque | Karis, Stubbe, Wihlidal, SIGGRAPH 2021, https://advances.realtimerendering.com/s2021/Karis_Nanite_SIGGRAPH_Advances_2021_final.pdf (relu le 2026-12-14) | voir l'amendement 3, point 11 bis | oui (amendement 3) : les principes publiés ; ses chiffres comme planchers | amendement 3, point 12 |
-| pages de flux de 128 Kio, réservoir de 512 par défaut, pages racines (2 048 de 32 Kio d'abord), 128 installations par image, parcours testé contre la pyramide et seconde passe, simplification qui pondère les attributs, index en bandes | Spec `geometrie-virtualisee.md` du moteur étudié, §3, §4.1, §7, §10 (relue le 2026-12-14) | voir l'amendement 3, point 11 bis | oui (amendement 3) : les chiffres à battre ; ce qui est à égalité (point 11 bis) | amendement 3, point 12 |
-| `partition_size` 16, `simplify_ratio` 0,5, `simplify_threshold` 0,85 ; sommets partagés verrouillés par position ; une forêt, un arbre par niveau | meshoptimizer 1.0 (9 décembre 2025, https://zeux.io/2025/12/09/meshoptimizer-v1/) ; l'en-tête `clusterlod` du dossier `demo` de https://github.com/zeux/meshoptimizer (MIT) | voir l'amendement 3, point 11 bis | oui (amendement 3) : étalon (DEC-146), deux points de départ, la forme « un arbre par niveau » | amendement 3, point 12 |
-| Zorah construite en 2 min 35 s sur un Ryzen 7950X ; l'effacement d'un tableau entier par groupe dominait ; trier par taille ; « too many roots » | zeux.io, *Billions of triangles in minutes*, 30 septembre 2025, https://zeux.io/2025/09/30/billions-of-triangles-in-minutes/ | voir l'amendement 3, point 11 bis | oui (amendement 3) : simplification par région ; tri par taille ; borne des racines | amendement 3, point 12 |
-| codec de paquets de meshoptimizer 1.1 (avril 2026) : environ 6,5 bits par triangle, « up to 10 GB/s of decoding throughput on one CPU core » ; codec de sommets v1, normalisé en `KHR_meshopt_compression` « in early 2026 » : 31,3 Go pour 63,3 Go bruts ; avec zstd par-dessus : 27,4 Go ; « either decoder is noticeably faster than Zstandard » ; décodage pendant le flux « almost invisible in the profiler » ; erreurs d'attributs bornées : géométrie de 996 à 678 Mo | zeux.io, *Billions of triangles redux*, 30 septembre 2026, https://zeux.io/2026/09/30/billions-of-triangles-redux/ (relu le 2026-12-14) | voir l'amendement 3, point 11 bis | oui (amendement 3) : le codage de disque (point 4.8), la couche générale par-dessus, la borne de l'erreur des normales | amendement 3, point 12 |
-| `oct11x2+a10`, 32 bits : normale à 0,027° d'erreur moyenne, tangente à 0,091° ; le SNORM de 10 bits (60 bits) : 0,031° et 0,033° ; « The orientation is always either +1 or -1 » ; décodage « ~50 ALU ops » | zeux.io, *Quantizing tangent frames*, 30 avril 2026, https://zeux.io/2026/04/30/quantizing-tangent-frames/ (relu le 2026-12-14) | voir l'amendement 3, point 11 bis | oui (amendement 3) : le repère tangent compact (point 4.2) | amendement 3, point 12 |
-| listes de rejet ; flux « at the granularity of geometry groups », demandes pendant le parcours, une par image, retraits par âge, groupe le plus grossier toujours chargé ; groupes compressés (positions et coordonnées « bit-packing », index par `meshopt_encodeMeshlet`, « around 3x »), « decoded back on the CPU … fast enough to sit in the streaming path » | NVIDIA, `vk_lod_clusters`, https://github.com/nvpro-samples/vk_lod_clusters, `docs/raster_twopass_culling.md`, `docs/streaming.md` (Apache-2.0, relus le 2026-12-14) | voir l'amendement 3, point 11 bis | oui (amendement 3) : raccourci des racines, listes de rejet, unité « groupe », demande unique, décodage pendant le flux | amendement 3, point 12 |
-| bandes généralisées optimales ; « 16:1 compared to the vertex pipeline » ; 15,5 × 10⁶ triangles décodés et tramés en 0,59 ms (RX 7900 XTX) | Kuth et al., *Towards Practical Meshlet Compression*, arXiv 2404.06359, 2024 | voir l'amendement 3, point 11 bis | oui (amendement 3) : les bandes à accès direct | amendement 3, point 12 |
-| blocs de 128 octets de 64 sommets et 64 triangles | AMD, DGF, https://gpuopen.com/learn/amd-dgf-an-open-geometry-compression-standard/ (2025) | voir l'amendement 3, point 11 bis | oui (amendement 3) : étalon du banc | amendement 3, point 12 |
-| tramage logiciel CUDA de « hundreds of millions of triangles » : « 2-5x (unique) or up to 12x (instanced) faster than Vulkan », **sans niveaux de détail** (laissés en « future work ») | Schütz et al., *CuRast*, arXiv 2604.21749, avril 2026 | voir l'amendement 3, point 11 bis | oui (amendement 3) : le tri des triangles par taille ; aucune comparaison avec le moteur étudié n'en est tirée | amendement 3, point 12 |
-| atomiques de texture 64 bits, environ 0,42 ms de mieux ; tramage logiciel sous 64 pixels ; « culling is the biggest bottleneck » ; Vulkan et Metal seulement | Bevy, *Virtual Geometry in Bevy 0.16* (27 mars 2025) et *0.15* (14 novembre 2024), https://jms55.github.io/ | voir l'amendement 3, point 11 bis | oui (amendement 3) : tampon contre texture au banc | amendement 3, point 12 |
-| Apple8 : minimum et maximum 64 bits « only on macOS » ; tout dès Apple9 ; progression garantie : Apple11 ; éparses à placement : Metal 4, Apple8 | Apple, *Metal Feature Set Tables*, 23 octobre 2026, https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf | voir l'amendement 3, point 11 bis | oui (amendement 3) : portes du point 14 | amendement 3, point 12 |
-| une file qui lit les fichiers et écrit dans les ressources de la carte, avec décompression | Apple, `MTLIOCommandQueue` et `MTLIOCompressionMethod`, https://developer.apple.com/documentation/metal/mtliocompressionmethod (relus le 2026-12-14 : macOS 13, iOS 16 ; méthodes `lz4`, `lzBitmap`, `lzfse`, `lzma`, `zlib`) | voir l'amendement 3, point 11 bis | oui (amendement 3) : le chemin Metal du point 4.8 | amendement 3, point 12 |
-| décompression par la carte, méthode GDeflate 1.0, dont les données sont « streamed in 64 KB blocks » ; l'EXT ratifiée | Khronos, `VK_EXT_memory_decompression`, https://docs.vulkan.org/features/latest/features/proposals/VK_EXT_memory_decompression.html ; `VK_NV_memory_decompression`, https://docs.vulkan.org/refpages/latest/refpages/source/VK_NV_memory_decompression.html (relus le 2026-12-14) | voir l'amendement 3, point 11 bis | oui (amendement 3) : le chemin Vulkan du point 4.8 | amendement 3, point 12 |
-| un flux ouvert et un décodeur de calcul portable | GDeflate : projet de norme à l'IETF (2024), https://www.ietf.org/archive/id/draft-uralsky-gdeflate-00.html ; décodeur de calcul publié, `microsoft/DirectStorage`, dossier `GDeflate/shaders` (`GDeflate.hlsl`, **sous Apache-2.0 d'après son en-tête**, dans un dépôt sous MIT, vérifiés le 2026-12-14), https://github.com/microsoft/DirectStorage/tree/main/GDeflate ; débits sous DirectStorage : 21,67 Go/s (Intel, Arc A770, https://www.intel.com/content/www/us/en/developer/articles/news/directstorage-on-intel-gpus.html), 33,12 Go/s (disque PCIe 5.0, https://www.tomshardware.com/news/nvidia-driver-boosts-gpu-decompression-by-17-percent-on-pcie-50-ssds) | voir l'amendement 3, point 11 bis | oui (amendement 3) : les chemins Windows et Vulkan du point 4.8 ; le noyau porté en Slang | amendement 3, point 12 |
-| 64 bits obligatoires sur tampons bruts ; facultatifs sur ressources typées | Microsoft, *HLSL Shader Model 6.6 : Int64 and Float Atomics*, https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_Int64_and_Float_Atomics.html | voir l'amendement 3, point 11 bis | oui (amendement 3) : ligne Direct3D 12 du point 14 | amendement 3, point 12 |
-| flux de géométrie de rayons sous budget, détail baissé plutôt que perdu ; reconstruction annoncée « jusqu'à dix fois » plus rapide (source de presse et aperçu, non mesurés ici) | NVIDIA, *RTX Mega Geometry 2.0* (presse, 2026), https://www.tomshardware.com/pc-components/gpus/nvidias-rtx-mega-geometry-2-0-streams-ray-tracing-geometry-into-vram-on-demand-nanite-inspired-design-drops-detail-instead-of-dropping-out ; Microsoft, aperçu des géométries en paquets et des structures partitionnées (octobre 2026), https://devblogs.microsoft.com/directx/clas-ptlas-preview/ | voir l'amendement 3, point 11 bis | oui (amendement 3) : pour P3c et P10 (rayons) | amendement 3, point 12 |
-| rien de neuf trouvé sur les triangles ; les codecs neufs sont des bibliothèques et des billets (ci-dessus) | Recherche académique 2024 à 2026 sur les graphes de paquets de triangles | voir l'amendement 3, point 11 bis | oui (amendement 3) : — | amendement 3, point 12 |
+| un graphe de morceaux de surface précalculés, stockés hors de la mémoire centrale, choisis à l'exécution | Cignoni et al., *Batched Multi Triangulation*, IEEE Visualization 2005, https://vcg.isti.cnr.it/Publications/2005/CGGMPS05 | voir la géométrie dense, point 11 bis | oui (géométrie dense) : l'origine publique du graphe à bords communs et de sa résidence par morceaux | géométrie dense, point 12 |
+| bords verrouillés ; dessin logiciel « 3x faster than hardware on average » ; fils persistants « 25% faster on average » ; tangentes non gardées ; 433 × 10⁶ triangles de source, 882 × 10⁶ dans la hiérarchie, 7,67 Go au format de mémoire, 11,4 octets par triangle de source sur disque | Karis, Stubbe, Wihlidal, SIGGRAPH 2021, https://advances.realtimerendering.com/s2021/Karis_Nanite_SIGGRAPH_Advances_2021_final.pdf (relu le 2026-12-14) | voir la géométrie dense, point 11 bis | oui (géométrie dense) : les principes publiés ; ses chiffres comme planchers | géométrie dense, point 12 |
+| pages de flux de 128 Kio, réservoir de 512 par défaut, pages racines (2 048 de 32 Kio d'abord), 128 installations par image, parcours testé contre la pyramide et seconde passe, simplification qui pondère les attributs, index en bandes | Spec `geometrie-virtualisee.md` du moteur étudié, §3, §4.1, §7, §10 (relue le 2026-12-14) | voir la géométrie dense, point 11 bis | oui (géométrie dense) : les chiffres à battre ; ce qui est à égalité (point 11 bis) | géométrie dense, point 12 |
+| `partition_size` 16, `simplify_ratio` 0,5, `simplify_threshold` 0,85 ; sommets partagés verrouillés par position ; une forêt, un arbre par niveau | meshoptimizer 1.0 (9 décembre 2025, https://zeux.io/2025/12/09/meshoptimizer-v1/) ; l'en-tête `clusterlod` du dossier `demo` de https://github.com/zeux/meshoptimizer (MIT) | voir la géométrie dense, point 11 bis | oui (géométrie dense) : étalon (DEC-146), deux points de départ, la forme « un arbre par niveau » | géométrie dense, point 12 |
+| Zorah construite en 2 min 35 s sur un Ryzen 7950X ; l'effacement d'un tableau entier par groupe dominait ; trier par taille ; « too many roots » | zeux.io, *Billions of triangles in minutes*, 30 septembre 2025, https://zeux.io/2025/09/30/billions-of-triangles-in-minutes/ | voir la géométrie dense, point 11 bis | oui (géométrie dense) : simplification par région ; tri par taille ; borne des racines | géométrie dense, point 12 |
+| codec de paquets de meshoptimizer 1.1 (avril 2026) : environ 6,5 bits par triangle, « up to 10 GB/s of decoding throughput on one CPU core » ; codec de sommets v1, normalisé en `KHR_meshopt_compression` « in early 2026 » : 31,3 Go pour 63,3 Go bruts ; avec zstd par-dessus : 27,4 Go ; « either decoder is noticeably faster than Zstandard » ; décodage pendant le flux « almost invisible in the profiler » ; erreurs d'attributs bornées : géométrie de 996 à 678 Mo | zeux.io, *Billions of triangles redux*, 30 septembre 2026, https://zeux.io/2026/09/30/billions-of-triangles-redux/ (relu le 2026-12-14) | voir la géométrie dense, point 11 bis | oui (géométrie dense) : le codage de disque (point 4.8), la couche générale par-dessus, la borne de l'erreur des normales | géométrie dense, point 12 |
+| `oct11x2+a10`, 32 bits : normale à 0,027° d'erreur moyenne, tangente à 0,091° ; le SNORM de 10 bits (60 bits) : 0,031° et 0,033° ; « The orientation is always either +1 or -1 » ; décodage « ~50 ALU ops » | zeux.io, *Quantizing tangent frames*, 30 avril 2026, https://zeux.io/2026/04/30/quantizing-tangent-frames/ (relu le 2026-12-14) | voir la géométrie dense, point 11 bis | oui (géométrie dense) : le repère tangent compact (point 4.2) | géométrie dense, point 12 |
+| listes de rejet ; flux « at the granularity of geometry groups », demandes pendant le parcours, une par image, retraits par âge, groupe le plus grossier toujours chargé ; groupes compressés (positions et coordonnées « bit-packing », index par `meshopt_encodeMeshlet`, « around 3x »), « decoded back on the CPU … fast enough to sit in the streaming path » | NVIDIA, `vk_lod_clusters`, https://github.com/nvpro-samples/vk_lod_clusters, `docs/raster_twopass_culling.md`, `docs/streaming.md` (Apache-2.0, relus le 2026-12-14) | voir la géométrie dense, point 11 bis | oui (géométrie dense) : raccourci des racines, listes de rejet, unité « groupe », demande unique, décodage pendant le flux | géométrie dense, point 12 |
+| bandes généralisées optimales ; « 16:1 compared to the vertex pipeline » ; 15,5 × 10⁶ triangles décodés et tramés en 0,59 ms (RX 7900 XTX) | Kuth et al., *Towards Practical Meshlet Compression*, arXiv 2404.06359, 2024 | voir la géométrie dense, point 11 bis | oui (géométrie dense) : les bandes à accès direct | géométrie dense, point 12 |
+| blocs de 128 octets de 64 sommets et 64 triangles | AMD, DGF, https://gpuopen.com/learn/amd-dgf-an-open-geometry-compression-standard/ (2025) | voir la géométrie dense, point 11 bis | oui (géométrie dense) : étalon du banc | géométrie dense, point 12 |
+| tramage logiciel CUDA de « hundreds of millions of triangles » : « 2-5x (unique) or up to 12x (instanced) faster than Vulkan », **sans niveaux de détail** (laissés en « future work ») | Schütz et al., *CuRast*, arXiv 2604.21749, avril 2026 | voir la géométrie dense, point 11 bis | oui (géométrie dense) : le tri des triangles par taille ; aucune comparaison avec le moteur étudié n'en est tirée | géométrie dense, point 12 |
+| atomiques de texture 64 bits, environ 0,42 ms de mieux ; tramage logiciel sous 64 pixels ; « culling is the biggest bottleneck » ; Vulkan et Metal seulement | Bevy, *Virtual Geometry in Bevy 0.16* (27 mars 2025) et *0.15* (14 novembre 2024), https://jms55.github.io/ | voir la géométrie dense, point 11 bis | oui (géométrie dense) : tampon contre texture au banc | géométrie dense, point 12 |
+| Apple8 : minimum et maximum 64 bits « only on macOS » ; tout dès Apple9 ; progression garantie : Apple11 ; éparses à placement : Metal 4, Apple8 | Apple, *Metal Feature Set Tables*, 23 octobre 2026, https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf | voir la géométrie dense, point 11 bis | oui (géométrie dense) : portes du point 14 | géométrie dense, point 12 |
+| une file qui lit les fichiers et écrit dans les ressources de la carte, avec décompression | Apple, `MTLIOCommandQueue` et `MTLIOCompressionMethod`, https://developer.apple.com/documentation/metal/mtliocompressionmethod (relus le 2026-12-14 : macOS 13, iOS 16 ; méthodes `lz4`, `lzBitmap`, `lzfse`, `lzma`, `zlib`) | voir la géométrie dense, point 11 bis | oui (géométrie dense) : le chemin Metal du point 4.8 | géométrie dense, point 12 |
+| décompression par la carte, méthode GDeflate 1.0, dont les données sont « streamed in 64 KB blocks » ; l'EXT ratifiée | Khronos, `VK_EXT_memory_decompression`, https://docs.vulkan.org/features/latest/features/proposals/VK_EXT_memory_decompression.html ; `VK_NV_memory_decompression`, https://docs.vulkan.org/refpages/latest/refpages/source/VK_NV_memory_decompression.html (relus le 2026-12-14) | voir la géométrie dense, point 11 bis | oui (géométrie dense) : le chemin Vulkan du point 4.8 | géométrie dense, point 12 |
+| un flux ouvert et un décodeur de calcul portable | GDeflate : projet de norme à l'IETF (2024), https://www.ietf.org/archive/id/draft-uralsky-gdeflate-00.html ; décodeur de calcul publié, `microsoft/DirectStorage`, dossier `GDeflate/shaders` (`GDeflate.hlsl`, **sous Apache-2.0 d'après son en-tête**, dans un dépôt sous MIT, vérifiés le 2026-12-14), https://github.com/microsoft/DirectStorage/tree/main/GDeflate ; débits sous DirectStorage : 21,67 Go/s (Intel, Arc A770, https://www.intel.com/content/www/us/en/developer/articles/news/directstorage-on-intel-gpus.html), 33,12 Go/s (disque PCIe 5.0, https://www.tomshardware.com/news/nvidia-driver-boosts-gpu-decompression-by-17-percent-on-pcie-50-ssds) | voir la géométrie dense, point 11 bis | oui (géométrie dense) : les chemins Windows et Vulkan du point 4.8 ; le noyau porté en Slang | géométrie dense, point 12 |
+| 64 bits obligatoires sur tampons bruts ; facultatifs sur ressources typées | Microsoft, *HLSL Shader Model 6.6 : Int64 and Float Atomics*, https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_Int64_and_Float_Atomics.html | voir la géométrie dense, point 11 bis | oui (géométrie dense) : ligne Direct3D 12 du point 14 | géométrie dense, point 12 |
+| flux de géométrie de rayons sous budget, détail baissé plutôt que perdu ; reconstruction annoncée « jusqu'à dix fois » plus rapide (source de presse et aperçu, non mesurés ici) | NVIDIA, *RTX Mega Geometry 2.0* (presse, 2026), https://www.tomshardware.com/pc-components/gpus/nvidias-rtx-mega-geometry-2-0-streams-ray-tracing-geometry-into-vram-on-demand-nanite-inspired-design-drops-detail-instead-of-dropping-out ; Microsoft, aperçu des géométries en paquets et des structures partitionnées (octobre 2026), https://devblogs.microsoft.com/directx/clas-ptlas-preview/ | voir la géométrie dense, point 11 bis | oui (géométrie dense) : pour P3c et P10 (rayons) | géométrie dense, point 12 |
+| rien de neuf trouvé sur les triangles ; les codecs neufs sont des bibliothèques et des billets (ci-dessus) | Recherche académique 2024 à 2026 sur les graphes de paquets de triangles | voir la géométrie dense, point 11 bis | oui (géométrie dense) : — | géométrie dense, point 12 |
 
 ### Notions tirées de Trillion3D
 
@@ -488,14 +489,14 @@ ne se reprend pas ; ses tailles (paquets de 128, seuil d'un pixel) sont des indi
 | chemin 1 (le moteur de Trillion3D) | converti | `RenderedMesh` → composant de maillage de Trillion3D ; paquets et niveaux reconstruits par sa chaîne ; réglages ramenés à ce qu'il porte ; la correspondance des noms se fait à l'export (DEC-060) |
 
 ## 9. Surface de commande
-[09-01-9-surface-de-commande.md](008-renderer-surface-de-commande.md)
+[008-surface-de-commande.md](008-surface-de-commande.md)
 ### Réglages
-[09-01-9-surface-de-commande.md](008-renderer-surface-de-commande.md)
+[008-surface-de-commande.md](008-surface-de-commande.md)
 ### Dans l'éditeur
-[09-01-9-surface-de-commande.md](008-renderer-surface-de-commande.md)
+[008-surface-de-commande.md](008-surface-de-commande.md)
 ## 10. Stack et dépendances
 
-**Moteur** : aucune dépendance nouvelle, sauf `lz4_flex` et `ruzstd` (amendement 3, ci-dessous). `t3dd_renderer` dépend de `t3dd_geometry`, `t3dd_gpu`,
+**Moteur** : aucune dépendance nouvelle, sauf `lz4_flex` et `ruzstd` (géométrie dense, ci-dessous). `t3dd_renderer` dépend de `t3dd_geometry`, `t3dd_gpu`,
 `t3dd_gpu_kernels`, `t3dd_render_graph`, `t3dd_shader`, `t3dd_frame`, `t3dd_ecs`, `t3dd_reflect`,
 `t3dd_settings`, `t3dd_command`, `t3dd_collections`, `t3dd_tasks`, `t3dd_math`, `t3dd_base`, et de
 `bytemuck` (déjà dans l'espace de travail) pour les tableaux `Pod`. `t3dd_geometry` dépend de `t3dd_math`, `t3dd_base`, `t3dd_collections`, `bytemuck`.
@@ -518,8 +519,8 @@ imposée le nomme, `docs/regles/04-stack-imposee.md`).
 |------------|---------|------------------|---------|-------------------------------|---------|
 | `bytemuck` | exigence 1.24.0 de l'espace de travail ; 1.25.2 résolue dans `Cargo.lock` (lu le 2026-12-11) | celles de l'espace de travail : `derive`, `extern_crate_alloc`, `zeroable_atomics` | Zlib OR Apache-2.0 OR MIT | `bytemuck_derive` 1.12.1 (Zlib OR Apache-2.0 OR MIT ; ses macros tirent `proc-macro2`, `quote`, `syn`, MIT OR Apache-2.0, et `unicode-ident`, avec Unicode-3.0) | admise (déjà) |
 | `meshopt` (banc seulement) | 0.7.0 (crates.io, publiée le 2026-10-17, lue le 2026-12-11) | défaut ; `bindgen` (facultative) **non** activée | MIT OR Apache-2.0 | `bitflags` 2 (MIT OR Apache-2.0), `float-cmp` 0.10 (MIT), `thiserror` 2 (MIT OR Apache-2.0, et sa chaîne de macros : `proc-macro2`, `quote`, `syn` MIT OR Apache-2.0, `unicode-ident` MIT OR Apache-2.0 et Unicode-3.0), `cc` 1 à la construction (MIT OR Apache-2.0, et `shlex`, `find-msvc-tools`, MIT OR Apache-2.0) ; le code C++ de meshoptimizer, MIT | toutes dans la liste blanche : admise, à l'outil du banc |
-| `lz4_flex` (amendement 3) | 0.14.2 (lue le 2026-12-14) | `std`, `safe-encode`, `safe-decode`, `checked-decode`, sans les options par défaut | MIT | aucune dépendance tirée | admise ; écart à la stack déclaré (§13.1) |
-| `ruzstd` (amendement 3) | 0.9.1 (lue le 2026-12-14) | `std`, sans les options par défaut | MIT | aucune dépendance tirée | admise ; écart à la stack déclaré (§13.1) |
+| `lz4_flex` (géométrie dense) | 0.14.2 (lue le 2026-12-14) | `std`, `safe-encode`, `safe-decode`, `checked-decode`, sans les options par défaut | MIT | aucune dépendance tirée | admise ; écart à la stack déclaré (§13.1) |
+| `ruzstd` (géométrie dense) | 0.9.1 (lue le 2026-12-14) | `std`, sans les options par défaut | MIT | aucune dépendance tirée | admise ; écart à la stack déclaré (§13.1) |
 
 La chaîne de `cc` et de `thiserror` a été lue sur crates.io pour leurs versions courantes ; le
 `cargo deny` de l'espace de travail la refait au lot qui ajoute le banc.
@@ -556,34 +557,39 @@ tire que des nombres comparés aux nôtres.
 | **Un fondu tramé des niveaux actif par défaut** | moins de saut visible sans agrandisseur | coûte les deux niveaux pendant le fondu ; sous le pixel, le saut se cache ; mesuré par `object-detail`, allumable |
 
 ## 12. Plan de tests et de mesures
-[12-01-12-plan-de-tests-et-de-mesures.md](009-renderer-plan-de-tests-et-de-mesures.md)
+[009-plan-de-tests-et-de-mesures.md](009-plan-de-tests-et-de-mesures.md)
 ## 13. Écarts, risques, questions ouvertes
-[13-01-13-ecarts-risques-questions-ouvertes.md](010-renderer-ecarts-risques-questions-ouvertes.md)
+[010-ecarts-risques-et-questions.md](010-ecarts-risques-et-questions.md)
 ### 13.1 Écarts au brief ou aux règles
-[13-01-13-ecarts-risques-questions-ouvertes.md](010-renderer-ecarts-risques-questions-ouvertes.md)
+[010-ecarts-risques-et-questions.md](010-ecarts-risques-et-questions.md)
 ### 13.2 Risques, et ce qui les lève
-[13-01-13-ecarts-risques-questions-ouvertes.md](010-renderer-ecarts-risques-questions-ouvertes.md)
+[010-ecarts-risques-et-questions.md](010-ecarts-risques-et-questions.md)
 ### 13.3 Ce qui n'a pas pu être vérifié
-[13-01-13-ecarts-risques-questions-ouvertes.md](010-renderer-ecarts-risques-questions-ouvertes.md)
+[010-ecarts-risques-et-questions.md](010-ecarts-risques-et-questions.md)
 ### 13.4 Les choix, tranchés le 2026-12-13 (recommandation en premier)
-[13-01-13-ecarts-risques-questions-ouvertes.md](010-renderer-ecarts-risques-questions-ouvertes.md)
+[010-ecarts-risques-et-questions.md](010-ecarts-risques-et-questions.md)
 ### 13.5 Questions pour le lecteur de specs
-[13-01-13-ecarts-risques-questions-ouvertes.md](010-renderer-ecarts-risques-questions-ouvertes.md)
+[010-ecarts-risques-et-questions.md](010-ecarts-risques-et-questions.md)
 ### 13.6 Ce que ce design demande aux autres designs
-[13-01-13-ecarts-risques-questions-ouvertes.md](010-renderer-ecarts-risques-questions-ouvertes.md)
+[010-ecarts-risques-et-questions.md](010-ecarts-risques-et-questions.md)
 ### 13.7 Ce qui changerait si `shaders-et-pipelines.md` changeait
-[13-01-13-ecarts-risques-questions-ouvertes.md](010-renderer-ecarts-risques-questions-ouvertes.md)
+[010-ecarts-risques-et-questions.md](010-ecarts-risques-et-questions.md)
 ## 14. Découpage en lots
-[14-01-p1-14-decoupage-en-lots.md](011-renderer-decoupage-en-lots.md)
+[011-decoupage-en-lots.md](011-decoupage-en-lots.md)
 ### 14.1 Le chemin de la première image 3D
-[14-01-p1-14-decoupage-en-lots.md](011-renderer-decoupage-en-lots.md)
-## 15. Amendements
+[011-decoupage-en-lots.md](011-decoupage-en-lots.md)
+## 15. Décisions intégrées
 
-Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
+Les règles venues des anciens amendements sont écrites dans le texte des parties. Les règles des amendements 1 et 2 portent un identifiant stable `Rk.n` ; la géométrie dense garde la numérotation de ses points.
 
-| Fichier | Amendements | Lignes |
+| Ancien amendement | Sujet | Partie qui le porte |
 |---|---|---|
-| [amendements/README.md](../../P3/014-renderer-scene-et-culling/renderer/amendements/README.md) | 1-2, 3, 4 | 1453 |
+| 1 | mots de l'en-tête de paquet, test du cône, drapeaux, sommets, couleurs, coordonnées de texture, bornes, `t3dd_math::half` ; réglages `render.meshlet.cone_weight` et `render.mesh.max_shape_triangles` (R1.1 à R1.21) | [003](003-architecture.md), [008](008-surface-de-commande.md), [011](011-decoupage-en-lots.md) |
+| 2 | une valeur par ligne, source du maillage gardée, en-tête du pas, fait « une ligne de rendu a bougé », `scene_version` (R2.1 à R2.10) | [003](003-architecture.md) |
+| 3 | géométrie dense : hiérarchie, format, choix du détail, occlusion, dessin logiciel, résidence, disque, sous-module `render_dense` | [013](013-geometrie-dense-hierarchie-et-format.md) à [016](016-geometrie-dense-essais-defauts-et-chemins.md) |
+| 4 | ordre des lots du chemin de la première image, après la validation des shaders | [012](012-chemin-de-la-premiere-image.md) |
+
+L'agent qui conduit a validé ces règles (DEC-233) ; la géométrie dense répond à DEC-319 et tranche la question 8 du §13.4 ; plusieurs choix ont été faits en son absence (DEC-090), écrits aux points 4.2, 4.4, 4.7, 4.8, 12 et 19 de la géométrie dense. L'amendement 4 repose sur DEC-318.
 
 ## 16. Validation
 

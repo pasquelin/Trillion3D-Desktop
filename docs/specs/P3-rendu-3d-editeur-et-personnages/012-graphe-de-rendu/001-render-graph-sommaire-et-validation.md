@@ -13,19 +13,20 @@
 
 ## Parties du document
 
-Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; cet index garde le titre, la table, les sections tenues par les contrôles (§7, §8, §16, Statut) et, pour chaque section déplacée, son titre avec le lien vers sa partie.
+Le texte de ce design est rangé en parties ; cet index garde le titre, la table, les sections tenues par les contrôles (§7, §8, §16, Statut) et, pour chaque section déplacée, son titre avec le lien vers sa partie.
 
 | Partie | Lignes | Contenu |
 |---|---|---|
-| [14-ix-14-decoupage-en-lots.md](009-render-graph-decoupage-en-lots.md) | 42 | 14. Découpage en lots |
-| [03-01-p1-3-architecture.md](002-render-graph-architecture.md) | 411 | 3. Architecture … 3.9 Étendue, marge, variantes (EX-2, et la marge de reprojection) |
-| [03-01-p2-3-10-la-memoire-des-transitoires-pla.md](003-render-graph-la-memoire-des-transitoires-pla.md) | 279 | 3.10 La mémoire des transitoires : placement compilé, partagé par appareil (EX-4, Q-4, Q-10, RDG-F3, RDG-F4, RDG-F5) … 3.12 Le calcul asynchrone (EX-5, EX-13, Q-8, RDG-F12) |
-| [03-02-3-13-ce-qu-une-image-fait-vraiment-emp.md](004-render-graph-ce-qu-une-image-fait-vraiment-emp.md) | 191 | 3.13 Ce qu'une image fait vraiment : empreintes, versions, bandes gardées, sorties gardées (EX-2, EX-15, Q-2, RDG-F15, D16) … 3.18 Table des chemins (DEC-142, DEC-148) |
-| [04-01-4-api-publique.md](005-render-graph-api-publique.md) | 153 | 4. API publique |
-| [09-01-9-surface-de-commande.md](006-render-graph-surface-de-commande.md) | 115 | 9. Surface de commande … Dans l'éditeur |
-| [12-01-12-plan-de-tests-et-de-mesures.md](007-render-graph-plan-de-tests-et-de-mesures.md) | 90 | 12. Plan de tests et de mesures |
-| [13-01-13-ecarts-risques-questions-ouvertes.md](008-render-graph-ecarts-risques-questions-ouvertes.md) | 119 | 13. Écarts, risques, questions ouvertes … 13.6 Ce que ce design demande aux autres designs |
-| [amendements/README.md](../../P3/012-render-graph/render-graph/amendements/README.md) | 675 | amendements 1-4 : un fichier par amendement, une ligne chacun dans cet index (7 fichiers) |
+| [002-architecture.md](002-architecture.md) | 485 | 3. Architecture … 3.9 Étendue, marge, variantes (EX-2, et la marge de reprojection) |
+| [003-memoire-des-transitoires.md](003-memoire-des-transitoires.md) | 390 | 3.10 La mémoire des transitoires (EX-4, Q-4, Q-10, RDG-F3, RDG-F4, RDG-F5) … 3.12 Le calcul asynchrone (EX-5, EX-13, Q-8, RDG-F12) |
+| [004-empreintes-et-bandes-gardees.md](004-empreintes-et-bandes-gardees.md) | 292 | 3.13 Ce qu'une image fait vraiment : empreintes, versions, bandes gardées, sorties gardées … 3.18 Table des chemins (DEC-142, DEC-148) |
+| [005-api-publique.md](005-api-publique.md) | 196 | 4. API publique |
+| [006-surface-de-commande.md](006-surface-de-commande.md) | 204 | 9. Surface de commande … Dans l'éditeur |
+| [007-plan-de-tests-et-de-mesures.md](007-plan-de-tests-et-de-mesures.md) | 156 | 12. Plan de tests et de mesures |
+| [008-ecarts-risques-et-questions.md](008-ecarts-risques-et-questions.md) | 149 | 13. Écarts, risques, questions ouvertes … 13.6 Ce que ce design demande aux autres designs |
+| [009-decoupage-en-lots.md](009-decoupage-en-lots.md) | 43 | 14. Découpage en lots |
+| [010-compilation-en-fond.md](010-compilation-en-fond.md) | 225 | La compilation en travail de fond (R3.n, R4.n) |
+| [011-retenue-de-chargement-et-depot-des-formes.md](011-retenue-de-chargement-et-depot-des-formes.md) | 22 | La retenue de chargement du module et le dépôt des formes (R2.n) |
 
 ## Résumé pour le mainteneur (une page)
 
@@ -219,53 +220,53 @@ passes ne partent pas (§3.13) ; un redimensionnement du trou reste dans la marg
 (§3.9).
 
 ## 3. Architecture
-[03-01-p1-3-architecture.md](002-render-graph-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.1 Vue d'ensemble
-[03-01-p1-3-architecture.md](002-render-graph-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.2 Module au choix ou socle (DEC-101)
-[03-01-p1-3-architecture.md](002-render-graph-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.3 Fils, données et découplage (Q-3, EX-7)
-[03-01-p1-3-architecture.md](002-render-graph-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.4 Très petite et très grosse machine (DEC-105, DEC-141, DEC-148)
-[03-01-p1-3-architecture.md](002-render-graph-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.5 Le graphe de l'image d'une sortie
-[03-01-p1-3-architecture.md](002-render-graph-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.6 Déclarer : une passe, ses usages, ses jetons (EX-1, EX-11, EX-14, Q-6, Q-7, Q-11, Q-12)
-[03-01-p1-3-architecture.md](002-render-graph-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.7 Compiler hors de l'image, garder, remplacer en place (EX-2, Q-1, RDG-F1)
-[03-01-p1-3-architecture.md](002-render-graph-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.8 Les étapes de la compilation
-[03-01-p1-3-architecture.md](002-render-graph-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.9 Étendue, marge, variantes (EX-2, et la marge de reprojection)
-[03-01-p1-3-architecture.md](002-render-graph-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.10 La mémoire des transitoires : placement compilé, partagé par appareil (EX-4, Q-4, Q-10, RDG-F3, RDG-F4, RDG-F5)
-[03-01-p1-3-architecture.md](002-render-graph-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.11 Coupures, chaînes fusionnées, GPU à tuiles (EX-12, Q-5, RDG-F6, RDG-F14, T-GPU-8, T-GPU-9)
-[03-01-p1-3-architecture.md](002-render-graph-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.12 Le calcul asynchrone (EX-5, EX-13, Q-8, RDG-F12)
-[03-01-p1-3-architecture.md](002-render-graph-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.13 Ce qu'une image fait vraiment : empreintes, versions, bandes gardées, sorties gardées (EX-2, EX-15, Q-2, RDG-F15, D16)
-[03-02-3-13-ce-qu-une-image-fait-vraiment-emp.md](004-render-graph-ce-qu-une-image-fait-vraiment-emp.md)
+[004-empreintes-et-bandes-gardees.md](004-empreintes-et-bandes-gardees.md)
 ### 3.14 Validation (EX-6, EX-10, EX-11, RDG-F7, RDG-F8, RDG-F13, RDG-F18)
-[03-02-3-13-ce-qu-une-image-fait-vraiment-emp.md](004-render-graph-ce-qu-une-image-fait-vraiment-emp.md)
+[004-empreintes-et-bandes-gardees.md](004-empreintes-et-bandes-gardees.md)
 ### 3.15 Mesures, événements, statistiques (EX-8, Q-9)
-[03-02-3-13-ce-qu-une-image-fait-vraiment-emp.md](004-render-graph-ce-qu-une-image-fait-vraiment-emp.md)
+[004-empreintes-et-bandes-gardees.md](004-empreintes-et-bandes-gardees.md)
 ### 3.16 Les blocs de l'image : la caméra par son adresse (`presentation.md` §13.6)
-[03-02-3-13-ce-qu-une-image-fait-vraiment-emp.md](004-render-graph-ce-qu-une-image-fait-vraiment-emp.md)
+[004-empreintes-et-bandes-gardees.md](004-empreintes-et-bandes-gardees.md)
 ### 3.17 La sortie de `present` et la vue 3D de l'éditeur
-[03-02-3-13-ce-qu-une-image-fait-vraiment-emp.md](004-render-graph-ce-qu-une-image-fait-vraiment-emp.md)
+[004-empreintes-et-bandes-gardees.md](004-empreintes-et-bandes-gardees.md)
 ### 3.18 Table des chemins (DEC-142, DEC-148)
-[03-02-3-13-ce-qu-une-image-fait-vraiment-emp.md](004-render-graph-ce-qu-une-image-fait-vraiment-emp.md)
+[004-empreintes-et-bandes-gardees.md](004-empreintes-et-bandes-gardees.md)
 ## 4. API publique
-[04-01-4-api-publique.md](005-render-graph-api-publique.md)
+[005-api-publique.md](005-api-publique.md)
 ## 5. Modèle d'exécution
 
 | Travail | Où | Quand | Synchronisation |
 |---------|----|-------|-----------------|
 | dépôt d'une contribution | le fil de son auteur | hors image | file bornée sans verrou ; mot de résumé |
 | application des contributions, clé de forme, choix de variante | point de service du module (lot de service) | hors image | entrée possédée du lot |
-| compilation | une tâche en boîte, bande `Deferred` | hors image, en fond | aucune : elle reçoit une copie des déclarations et rend une forme |
-| création des objets de la carte de la forme, liaison du graphe | point de service | hors image | `gpu.md` (création hors image) |
+| compilation | un travail de fond du module, aux priorités de R3.5 | hors image, hors du lot de service, en fond | aucune : il reçoit ce que dit R3.3 et rend une forme |
+| création des objets de la carte de la forme, liaison du graphe, graphe de l'ordonnanceur (étape 12) | point de service (`background_done`) | hors image | `gpu.md` (création hors image) |
 | dépôt ou remplacement du graphe | point de service de `present` | hors image | tableau des sorties de `frame.md` |
 | `PlanImageTask`, `GatherTapesTask` | workers de frame, nœuds exclusifs | dans le lot d'image | ordre du graphe |
 | `RecordPassesTask` | workers de frame, nœud parallèle | dans le lot d'image | chaque bloc possède sa bande et sa case du `BlockOutput` |
@@ -451,11 +452,11 @@ ce qui gagne sur une carte n'est jamais présumé sur une autre.
 | Bandes gardées | réduite | réencodées à chaque image |
 
 ## 9. Surface de commande
-[09-01-9-surface-de-commande.md](006-render-graph-surface-de-commande.md)
+[006-surface-de-commande.md](006-surface-de-commande.md)
 ### Réglages
-[09-01-9-surface-de-commande.md](006-render-graph-surface-de-commande.md)
+[006-surface-de-commande.md](006-surface-de-commande.md)
 ### Dans l'éditeur
-[09-01-9-surface-de-commande.md](006-render-graph-surface-de-commande.md)
+[006-surface-de-commande.md](006-surface-de-commande.md)
 ## 10. Stack et dépendances
 
 **Aucune dépendance externe neuve.** Le placeur exact MiniMalloc (Apache-2.0) ne sert qu'au banc
@@ -522,32 +523,37 @@ déjà inscrites. Aucun `unsafe`, aucune demande.
 | La bibliothèque de graphe d'AMD, ou le graphe de Bevy | code existant | §10 : ni Metal, ni bandes gardées, ni modèle de `gpu.md` ; frontière `unsafe` pour l'une |
 
 ## 12. Plan de tests et de mesures
-[12-01-12-plan-de-tests-et-de-mesures.md](007-render-graph-plan-de-tests-et-de-mesures.md)
+[007-plan-de-tests-et-de-mesures.md](007-plan-de-tests-et-de-mesures.md)
 ## 13. Écarts, risques, questions ouvertes
-[13-01-13-ecarts-risques-questions-ouvertes.md](008-render-graph-ecarts-risques-questions-ouvertes.md)
+[008-ecarts-risques-et-questions.md](008-ecarts-risques-et-questions.md)
 ### 13.1 Écarts au brief ou aux règles
-[13-01-13-ecarts-risques-questions-ouvertes.md](008-render-graph-ecarts-risques-questions-ouvertes.md)
+[008-ecarts-risques-et-questions.md](008-ecarts-risques-et-questions.md)
 ### 13.2 Risques, et ce qui les lève
-[13-01-13-ecarts-risques-questions-ouvertes.md](008-render-graph-ecarts-risques-questions-ouvertes.md)
+[008-ecarts-risques-et-questions.md](008-ecarts-risques-et-questions.md)
 ### 13.3 Ce qui n'a pas pu être vérifié
-[13-01-13-ecarts-risques-questions-ouvertes.md](008-render-graph-ecarts-risques-questions-ouvertes.md)
+[008-ecarts-risques-et-questions.md](008-ecarts-risques-et-questions.md)
 ### 13.4 Questions pour le mainteneur (recommandation en premier)
-[13-01-13-ecarts-risques-questions-ouvertes.md](008-render-graph-ecarts-risques-questions-ouvertes.md)
+[008-ecarts-risques-et-questions.md](008-ecarts-risques-et-questions.md)
 ### 13.5 Questions pour le lecteur de specs
-[13-01-13-ecarts-risques-questions-ouvertes.md](008-render-graph-ecarts-risques-questions-ouvertes.md)
+[008-ecarts-risques-et-questions.md](008-ecarts-risques-et-questions.md)
 ### 13.6 Ce que ce design demande aux autres designs
-[13-01-13-ecarts-risques-questions-ouvertes.md](008-render-graph-ecarts-risques-questions-ouvertes.md)
+[008-ecarts-risques-et-questions.md](008-ecarts-risques-et-questions.md)
 ## 14. Découpage en lots
 
-[14-ix-14-decoupage-en-lots.md](009-render-graph-decoupage-en-lots.md)
+[009-decoupage-en-lots.md](009-decoupage-en-lots.md)
 
-## 15. Amendements
+## 15. Décisions intégrées
 
-Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
+Les règles venues des anciens amendements sont écrites dans le texte des parties ; chacune porte un identifiant stable `Rk.n`.
 
-| Fichier | Amendements | Lignes |
+| Ancien amendement | Sujet | Partie qui le porte |
 |---|---|---|
-| [amendements/README.md](../../P3/012-render-graph/render-graph/amendements/README.md) | 1-4 | 675 |
+| 1 | ce que le premier lot a trouvé en codant : API, jetons, mémoire, coupures, bandes, commandes, essais (R1.1 à R1.54) | [002](002-architecture.md) à [009](009-decoupage-en-lots.md), section « Règles de réalisation » de chacune |
+| 2 | retenue de chargement du module et dépôt des formes (R2.1 à R2.9) | [011](011-retenue-de-chargement-et-depot-des-formes.md) |
+| 3 | compilation en travail de fond, état de l'art, alternatives rejetées (R3.2 à R3.14) | [010](010-compilation-en-fond.md) |
+| 4 | déclarations partagées avec la compilation en vol, forme périmée lâchée (R4.1 à R4.10) | [010](010-compilation-en-fond.md) |
+
+L'agent qui conduit a validé ces règles (DEC-233). L'annulation d'un travail qui n'a pas commencé, avec la non-famine d'un travail commencé, a été choisie en son absence (DEC-090) ; elle est écrite dans R3.4.
 
 ## 16. Validation
 
