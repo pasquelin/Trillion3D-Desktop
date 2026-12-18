@@ -289,6 +289,36 @@ impl EntityTable {
         Ok(())
     }
 
+    /// Makes the index `index` a sink held live again, with its own generation, at
+    /// `location`: the entity it held comes back with its handle (docs/design/ecs.md amendment
+    /// 75 point 5, the graveyard of the rollback). `Stale` when it is not held.
+    #[cfg(feature = "rollback")]
+    pub(crate) fn revive_held(
+        &mut self,
+        index: u32,
+        location: Location,
+    ) -> Result<EntityHandle, EcsError> {
+        let entry = self.entry_mut(index).ok_or(EcsError::Stale)?;
+        if entry.archetype != HELD {
+            return Err(EcsError::Stale);
+        }
+        let generation = NonZeroU32::new(entry.generation).ok_or(EcsError::Stale)?;
+        entry.archetype = location.archetype.0;
+        entry.row = location.row.raw();
+        self.live += 1;
+        Ok(EntityHandle::from_raw(RawHandle::new(index, generation)))
+    }
+
+    /// Whether the index of `handle` is held by a sink with the generation of `handle`: its
+    /// entity left the world, its rows given to the sink.
+    #[cfg(feature = "rollback")]
+    pub(crate) fn is_held(&self, handle: EntityHandle) -> bool {
+        let raw = handle.raw();
+        self.entry(raw.index()).is_some_and(|entry| {
+            entry.archetype == HELD && entry.generation == raw.generation().get()
+        })
+    }
+
     /// Sets the generation of the free index `index` to `generation`, for a test of the end
     /// of the counter: the index is then handed out with it.
     #[cfg(test)]

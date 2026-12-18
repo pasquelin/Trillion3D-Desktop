@@ -46,7 +46,7 @@
 - [ ] [`editeur-selection-et-inspecteur`](P3-rendu-3d-editeur-et-personnages/361-editeur-selection-et-inspecteur) — le lot du pas 11 (lien avec le moteur déjà fait ; sélection, manipulateurs, inspecteur ; rien d'écrit)
 
 ## Écrits hors de l'ordre (passent seulement leur contrôle complet, aucune nouvelle place)
-- [ ] [`ecs-L10a`](P1-coeur-du-moteur/340-monde-retour-en-arriere-exact-du-monde) — retour en arrière exact du monde — **en cours**
+- [x] [`ecs-L10a`](P1-coeur-du-moteur/340-monde-retour-en-arriere-exact-du-monde) — retour en arrière exact du monde — fusionné le 2026-12-18
 - [ ] [`facade-pour-le-monde`](P1-coeur-du-moteur/070-socle-facade-pour-le-monde) — points 1, 3 et 5 de core.md amendement 49 : t3dd_ecs::commands::SET s'inscrit dans un hôte — **en cours**
 - [ ] [`frame-joueur-zero`](P1-coeur-du-moteur/342-boucle-d-image-joueur-zero) — joueur 0 de la piste principale — **en cours**
 - [x] [`editeur-grille-propre`](P3-rendu-3d-editeur-et-personnages/364-editeur-grille-propre) — grille de la vue provisoire — **abandonné** le 2026-12-18 : branche supprimée, la vraie grille passe par la carte graphique

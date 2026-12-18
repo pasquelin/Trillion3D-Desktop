@@ -596,11 +596,15 @@ fn every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out() {
         Err(error) => panic!("{}: {error}", manifest.display()),
     };
     let takes_federation = asks_federation_of_the_facade(&manifest);
+    // The same for the option `rollback` of the world (docs/design/ecs.md amendment 82).
+    let takes_rollback = asks_rollback_of_the_world(&manifest);
     for (left, why) in crate::engine_settings::LEFT_OUT {
         let still = declared.iter().any(|(_, set)| set.as_deref() == Some(left));
         let carried = carried.iter().any(|set| set.type_name == left);
         let for_nothing = if why == crate::engine_settings::FEDERATION_LEFT_OUT {
             takes_federation
+        } else if why == crate::engine_settings::ROLLBACK_LEFT_OUT {
+            takes_rollback
         } else {
             carried
         };
@@ -619,6 +623,32 @@ fn asks_federation_of_the_facade(manifest: &str) -> bool {
             line.contains("t3dd_engine/federation")
                 || (line.trim_start().starts_with("t3dd_engine") && line.contains("\"federation\""))
         })
+}
+
+/// Whether the manifest `manifest` of the editor asks the world for its option `rollback`: on
+/// the line of its dependency on `t3dd_ecs`, or by a feature that names `t3dd_ecs/rollback`.
+/// Comments aside.
+fn asks_rollback_of_the_world(manifest: &str) -> bool {
+    manifest
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or_default())
+        .any(|line| {
+            line.contains("t3dd_ecs/rollback")
+                || (line.trim_start().starts_with("t3dd_ecs") && line.contains("\"rollback\""))
+        })
+}
+
+#[test]
+fn the_guard_reads_whether_the_editor_asks_for_the_rollback() {
+    assert!(!asks_rollback_of_the_world(
+        "t3dd_ecs = { path = \"../t3dd_ecs\" }\n# t3dd_ecs/rollback later\n"
+    ));
+    assert!(asks_rollback_of_the_world(
+        "t3dd_ecs = { path = \"../t3dd_ecs\", features = [\"rollback\"] }\n"
+    ));
+    assert!(asks_rollback_of_the_world(
+        "[features]\nrollback = [\"t3dd_ecs/rollback\"]\n"
+    ));
 }
 
 #[test]

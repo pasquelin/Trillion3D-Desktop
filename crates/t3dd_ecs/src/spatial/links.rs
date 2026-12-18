@@ -33,6 +33,12 @@ impl World {
     /// Calls `f` with each child of `parent`, in the order of their attachment: the sources of
     /// its link `spatial.parent`, as `for_each_source` gives those of a type of link, with the
     /// link of each as its payload. No allocation.
+    ///
+    /// The order of attachment is not a simulated state (docs/design/ecs.md amendment 75 point
+    /// 21): a going back gives each child its parent back and the table is built again from
+    /// the records, so the order may change, while the placement of each entity in the world
+    /// does not; neither the fingerprints nor the photo read it. A game that needs an order of
+    /// its own (the weapon held first) keeps it in a component of its own, `predicted`.
     pub fn for_each_child(
         &self,
         parent: EntityHandle,

@@ -473,7 +473,11 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
         .map(|_| quote!(.switched_off_at_birth()));
     let shape_checks = shape_checks(&attrs, ty);
     let replicated = attrs.replicated.then(|| quote!(.replicated()));
-    let predicted = attrs.predicted.map(|_| quote!(.predicted()));
+    // The type itself, `Copy`: the photo of its rows is made for it (docs/design/ecs.md
+    // amendment 75 point 3).
+    let predicted = attrs
+        .predicted
+        .map(|span| quote_spanned!(span=> .predicted::<#ty>()));
     let predicted_checks = attrs.predicted.map(|span| predicted_checks(ty, span));
     let cosmetic = attrs.cosmetic.map(|_| quote!(.cosmetic()));
     let group_key = attrs

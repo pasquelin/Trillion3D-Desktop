@@ -32,7 +32,19 @@ pub(crate) fn derive_resource(input: &DeriveInput) -> syn::Result<TokenStream> {
     }
     let ty = &input.ident;
     let every = every_step.then(|| quote!(.every_step()));
-    let predicted_decl = predicted.map(|_| quote!(.predicted()));
+    // The copy into the reserve of the photo, by a function without capture that asks the probe:
+    // the inherent method of a type `Copy`, the trait's for a type `RollbackCopy`
+    // (docs/design/ecs.md amendment 75 point 13).
+    let predicted_decl = predicted.map(|span| {
+        quote_spanned! {span=>
+            .predicted_with(|src, dst| {
+                use ::t3dd_ecs::__support::RollbackCopied as _;
+                ::t3dd_ecs::__support::PredictedProbe::<#ty>(::core::marker::PhantomData)
+                    .probe()
+                    .copy(src, dst)
+            })
+        }
+    });
     // A resource `predicted` copies into its reserve: `Copy` (the probe's own constant), or
     // `RollbackCopy` (the trait's), said in the words of the world.
     let checks = predicted.map(|span| {
