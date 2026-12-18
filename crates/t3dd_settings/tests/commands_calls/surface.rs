@@ -25,7 +25,7 @@ use t3dd_settings::commands::forms::{
     SearchResult, SelectorRow, SetArgs, SettingRow, SettingState, Written,
 };
 
-use crate::host::{Host, Start, queued, value};
+use crate::host::{Host, Start, queued, schema_path_host, value};
 use crate::plain_hosts::{player_host, project_host};
 
 /// The project file the surface starts from, a count of 7; the calls of a later answer and
@@ -532,12 +532,7 @@ fn a_schema_path_too_long_is_refused() {
 
 #[test]
 fn schema_is_written_at_the_path_of_its_setting() {
-    let mut host = Host::new(Start::default());
-    let set = host.run(
-        SetCommand::NAME,
-        r#"{"name":"setting.schema_path","value":"tools/settings.schema.json"}"#,
-    );
-    assert_eq!(set.status, Status::Done, "{set:?}");
+    let mut host = schema_path_host();
     // A call that names no path writes at the path of the setting, read at its call.
     let generate = host.run(SchemaGenerateCommand::NAME, "{}");
     assert_eq!(generate.status, Status::Done, "{generate:?}");

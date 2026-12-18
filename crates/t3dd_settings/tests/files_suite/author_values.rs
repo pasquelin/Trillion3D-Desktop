@@ -8,7 +8,7 @@ use t3dd_settings::PROJECT_FILE;
 use t3dd_settings::file::{
     AuthorValue, NewAuthorFile, SettingsFileError, author_values_text, schema_directive,
 };
-use t3dd_settings::test_support::{interned, setting_key};
+use t3dd_settings::test_support::{frozen, interned, setting_key};
 use t3dd_settings::{DeclIndex, EntryValue, SettingValue};
 
 /// A file of the project as an author writes it: a comment at its head, a comment above each
@@ -231,10 +231,7 @@ fn the_freeze_counts_the_faults_of_the_reading_as_a_swap_counts_them() {
     let twice = "format = \"t3dd.settings.v1\"\n\n[values]\n\"shadow.cascades\" = 3\n\"shadow.cascade_count\" = 5\n";
     let mut builder = crate::common::builder();
     builder.add_source_file(crate::common::project(twice, &index()));
-    let report = match builder.freeze() {
-        Ok((_, report)) => report,
-        Err(error) => panic!("the registry freezes: {error}"),
-    };
+    let (_, report) = frozen(builder);
     let read = report
         .read_errors
         .iter()

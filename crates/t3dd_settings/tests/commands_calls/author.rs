@@ -8,10 +8,10 @@ use t3dd_command::{Envelope, Status, StoragePath, StorageRoot};
 use t3dd_settings::codes;
 use t3dd_settings::commands::FileSettings;
 use t3dd_settings::commands::forms::{
-    CheckResult, DiffResult, FileWritten, MigrateResult, ProfileRow, SelectorList,
+    CheckResult, DiffResult, FileWritten, MigrateResult, ProfileRow, SelectorList, SelectorRow,
 };
 
-use crate::host::{Host, Start, project_path, queued, value};
+use crate::host::{Host, Start, project_path, queued, reloaded_unchanged, schema_path_host, value};
 use crate::plain_hosts::project_host;
 use crate::surface::{outweighing_warned, plan_changes};
 use t3dd_settings::PROJECT_FILE;
@@ -51,6 +51,18 @@ fn shaped() -> Host {
         engine: Some(ENGINE),
         ..Start::default()
     })
+}
+
+/// A [`shaped`] host with a profile `top` of `calls.tier` that extends `ultra`, its detail at 7.
+#[track_caller]
+fn top_over_ultra() -> Host {
+    let mut host = shaped();
+    let create = host.run(
+        ProfileCreateCommand::NAME,
+        r#"{"selector":"calls.tier","profile":"top","extends":"ultra","values":[{"name":"calls.detail","value":"7"}]}"#,
+    );
+    assert_eq!(create.status, Status::Done, "{create:?}");
+    host
 }
 
 /// A value and its floor, written by the project.
@@ -474,10 +486,7 @@ fn profiles_are_named_and_traced_to_their_file() -> Outcome {
 fn a_file_unchanged_is_neither_swapped_nor_written() -> Outcome {
     let mut host = shaped();
     // Read again as it is: nothing is taken as changed.
-    let reload = host.run(FileReloadCommand::NAME, "{}");
-    assert_eq!(reload.status, Status::Done, "{reload:?}");
-    let reload = reload.result_as::<FileWritten>().ok_or("the files")?;
-    assert_eq!(reload.changed, 0, "{reload:?}");
+    reloaded_unchanged(&mut host)?;
     // Migrated while already current: not written again, no copy kept.
     let before = host.kept_copies();
     let migrate = host.run(
@@ -645,12 +654,7 @@ fn a_write_of_the_same_text_says_the_faults_of_the_file() -> Outcome {
     assert!(dry.result_as::<t3dd_command::Plan>().is_some(), "{dry:?}");
     // The value it holds written again: the text does not change, nothing is written nor
     // swapped, the fault is said as when it does.
-    let set = host.run(
-        PlatformSetCommand::NAME,
-        r#"{"platform":"small","name":"calls.count","value":"3"}"#,
-    );
-    assert_eq!(set.status, Status::Done, "{set:?}");
-    let set = set.result_as::<FileWritten>().ok_or("the files")?;
+    let set = small_count_written(&mut host)?;
     assert!(set.files.is_empty(), "{set:?}");
     assert_eq!(set.changed, 0, "{set:?}");
     assert!(
@@ -673,12 +677,7 @@ fn each_fault_of_a_limit_names_its_setting() -> Outcome {
         )],
         ..Start::default()
     });
-    let set = host.run(
-        PlatformSetCommand::NAME,
-        r#"{"platform":"small","name":"calls.count","value":"3"}"#,
-    );
-    assert_eq!(set.status, Status::Done, "{set:?}");
-    let set = set.result_as::<FileWritten>().ok_or("the files")?;
+    let set = small_count_written(&mut host)?;
     let mut names: Vec<&str> = set
         .refused
         .iter()
@@ -695,12 +694,7 @@ fn each_fault_of_a_limit_names_its_setting() -> Outcome {
 
 #[test]
 fn an_empty_parent_takes_the_parent_away() -> Outcome {
-    let mut host = shaped();
-    let create = host.run(
-        ProfileCreateCommand::NAME,
-        r#"{"selector":"calls.tier","profile":"top","extends":"ultra","values":[{"name":"calls.detail","value":"7"}]}"#,
-    );
-    assert_eq!(create.status, Status::Done, "{create:?}");
+    let mut host = top_over_ultra();
     let set = host.run(
         ProfileSetCommand::NAME,
         r#"{"selector":"calls.tier","profile":"top","extends":""}"#,
@@ -766,13 +760,8 @@ fn selector_deviations_listed() -> Outcome {
             &format!(r#"{{"name":"{setting}","value":"{written}"}}"#),
         );
         assert_eq!(set.status, Status::Done, "{set:?}");
-        let list = host.run(SelectorListCommand::NAME, "{}");
-        let list = list.result_as::<SelectorList>().ok_or("the selectors")?;
-        let row = list
-            .selectors
-            .iter()
-            .find(|row| row.name == "calls.budget")
-            .ok_or("the budget")?;
+        let list = selectors(&mut host)?;
+        let row = row_of(&list, "calls.budget", "the budget")?;
         // A name is written as a text of JSON.
         assert_eq!(row.level_chooses, "\"fine\"", "{row:?}");
         assert_eq!(row.chosen, format!("\"{budget}\""), "{row:?}");
@@ -780,11 +769,7 @@ fn selector_deviations_listed() -> Outcome {
         let expected: &[&str] = if departing { &["calls.budget"] } else { &[] };
         assert_eq!(list.departing_groups, expected, "{list:?}");
         // The level itself belongs to no group: none chooses it.
-        let tier = list
-            .selectors
-            .iter()
-            .find(|row| row.name == "calls.tier")
-            .ok_or("the tier")?;
+        let tier = row_of(&list, "calls.tier", "the tier")?;
         assert_eq!(tier.level_chooses, "", "{tier:?}");
     }
     // A level whose profile leaves the budget chooses nothing for it: nothing departs, the
@@ -803,13 +788,8 @@ fn selector_deviations_listed() -> Outcome {
             &format!(r#"{{"name":"calls.tier","value":"{tier}"}}"#),
         );
         assert_eq!(set.status, Status::Done, "{set:?}");
-        let list = host.run(SelectorListCommand::NAME, "{}");
-        let list = list.result_as::<SelectorList>().ok_or("the selectors")?;
-        let row = list
-            .selectors
-            .iter()
-            .find(|row| row.name == selector)
-            .ok_or("the selector")?;
+        let list = selectors(&mut host)?;
+        let row = row_of(&list, selector, "the selector")?;
         if ruled {
             assert_eq!(row.level_chooses, "false", "{tier}: {row:?}");
             assert_eq!(row.chosen, "true", "{tier}: {row:?}");
@@ -820,6 +800,35 @@ fn selector_deviations_listed() -> Outcome {
         assert!(list.departing_groups.is_empty(), "{tier}: {list:?}");
     }
     Ok(())
+}
+
+/// `calls.count` set to 3 in the file of the platform `small`: done, and what the files say.
+#[track_caller]
+fn small_count_written(host: &mut Host) -> Outcome<FileWritten> {
+    let set = host.run(
+        PlatformSetCommand::NAME,
+        r#"{"platform":"small","name":"calls.count","value":"3"}"#,
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    Ok(set.result_as::<FileWritten>().cloned().ok_or("the files")?)
+}
+
+/// The selectors `setting.selector.list` gives.
+fn selectors(host: &mut Host) -> Outcome<SelectorList> {
+    let list = host.run(SelectorListCommand::NAME, "{}");
+    Ok(list
+        .result_as::<SelectorList>()
+        .cloned()
+        .ok_or("the selectors")?)
+}
+
+/// The row of the selector `name` in `list`; `missing` says its absence.
+fn row_of<'l>(list: &'l SelectorList, name: &str, missing: &str) -> Outcome<&'l SelectorRow> {
+    Ok(list
+        .selectors
+        .iter()
+        .find(|row| row.name == name)
+        .ok_or(missing)?)
 }
 
 /// The file of the project a first project value, `calls.count` at 9, writes new.
@@ -836,12 +845,7 @@ fn new_project_file(host: &mut Host) -> Outcome<String> {
 
 #[test]
 fn a_new_file_names_the_schema_of_its_setting() -> Outcome {
-    let mut host = Host::new(Start::default());
-    let set = host.run(
-        SetCommand::NAME,
-        r#"{"name":"setting.schema_path","value":"tools/settings.schema.json"}"#,
-    );
-    assert_eq!(set.status, Status::Done, "{set:?}");
+    let mut host = schema_path_host();
     let text = new_project_file(&mut host)?;
     // The directive names the path of the setting, relative to the file.
     assert!(
@@ -916,12 +920,7 @@ fn a_schema_path_of_another_form_is_refused() -> Outcome {
 
 #[test]
 fn an_inherited_value_names_the_file_of_its_parent() -> Outcome {
-    let mut host = shaped();
-    let create = host.run(
-        ProfileCreateCommand::NAME,
-        r#"{"selector":"calls.tier","profile":"top","extends":"ultra","values":[{"name":"calls.detail","value":"7"}]}"#,
-    );
-    assert_eq!(create.status, Status::Done, "{create:?}");
+    let mut host = top_over_ultra();
     let inherited = inherited_quality(&mut host)?;
     assert!(
         inherited.starts_with("project:engine/calls.toml"),

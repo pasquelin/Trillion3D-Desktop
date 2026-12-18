@@ -44,6 +44,7 @@ use t3dd_settings::commands::{
 };
 #[cfg(feature = "author-files")]
 use t3dd_settings::file::{AuthorValue, FileLimits, NewAuthorFile, author_values_text};
+use t3dd_settings::test_support::freeze;
 #[cfg(feature = "author-files")]
 use t3dd_settings::{DeclIndex, SettingKey, codes};
 use t3dd_settings::{DeclaredKey, KeyedSetting, Settings, SettingsBuilder, SettingsRegistry};
@@ -959,10 +960,7 @@ fn heap_registry(count: usize) -> SettingsRegistry {
     if let Err(error) = builder.add_set(ModuleName("heap"), HeapSettings::DECL) {
         panic!("the heap is declared: {error}");
     }
-    match builder.freeze() {
-        Ok((registry, _)) => registry,
-        Err(error) => panic!("the heap freezes: {error}"),
-    }
+    freeze(builder)
 }
 
 #[test]

@@ -16,8 +16,7 @@ use t3dd_base::test_support::name_key;
 fn rate_setting_round_trips_exactly() {
     let mut registry = freeze(builder(HostProfile::Development));
     let film = Rate::new_const(24_000, 1_001);
-    let track = TrackId::MAIN;
-    let mut copies = registry.track_born(track, None, None);
+    let mut copies = registry.track_born(TrackId::MAIN, None, None);
     assert!(
         write(
             &mut registry,
@@ -49,12 +48,7 @@ fn rate_setting_round_trips_exactly() {
         SettingValue::Rate(film)
     );
     // A world receives it exactly.
-    let Some(mut version) = version else {
-        panic!("a version");
-    };
-    let Some(mut delta) = version.take_delta(t3dd_settings::PublishTarget::Track(track)) else {
-        panic!("a buffer for the world");
-    };
+    let mut delta = crate::main_delta(version);
     copies.apply_delta(&mut delta);
     let Some(copy) = copies.get(&FRAME_SET) else {
         panic!("a copy of the frame");
