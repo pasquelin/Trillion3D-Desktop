@@ -1048,3 +1048,14 @@ Questionnaire sur `367-sequenceur-et-navigation/004-etude-reference.md`, section
 | 367 effet sans classe d'état | refusé en film ; il se déclare pur, à points de contrôle ou en cache |
 | 367 OpenAPV | module éteint, après lecture des brevets |
 | 367 compression EXR | ZIP sans perte pour le final ; DWAB pour les aperçus |
+
+## DEC-359 — code de jeu : quatre réponses ; validateur global (2026-12-18)
+
+| Question | Réponse |
+|---|---|
+| Correctif du code entre deux pas | une crate-frontière minimale, après le banc, avec son dossier DEC-083 (écart à T-JEU-2 accordé) |
+| Interpréteur si Wasmi gagne sans composants | réponse du mainteneur : « il faut faire une étude, on doit tout cibler, mais être le plus performant et optimisé ; trouver la meilleure solution sans inventer » ; la relecture le tranche par une recherche sourcée |
+| Mods dans les mondes qui prédisent | actifs par défaut |
+| `dioxus-devtools` | dépendance de développement, jamais dans le jeu livré |
+
+Le mainteneur demande aussi un agent « super validateur global » : une passe complète de toutes les specs, pour la cohérence, l'absence de doublons, la logique, la stabilité, l'écriture et l'aptitude à coder sans question ; il vérifie sur internet toute technique douteuse et rend un rapport précis.
