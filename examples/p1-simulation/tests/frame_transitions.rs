@@ -1,4 +1,5 @@
-//! Criterion C-2 through the transitions of the loop (docs/design/frame.md §12): once warmed up,
+//! Criterion C-2 through the transitions of the loop (design
+//! `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/`, §12; spec 092): once warmed up,
 //! the example allocates nothing of the global heap while its main track is paused and plays
 //! boundaries alone, resumes, and catches up after a hitch. The counting allocator of `t3dd_alloc`
 //! is the global allocator of this program. The hand of the test, a thread of its own, plays the
@@ -10,13 +11,13 @@
 //! once to warm up — each transition meets its first use there — then again, measured. The
 //! services of the background are turned off by setting, as the guards of C-2 turn them off.
 //!
-//! Not here yet, each named in frame.md amendment 70 with the lot that adds it back: the change of
-//! the rate of the output (60, 240, then 60 images a second), which waits for the declaration of
-//! `frame.output.rate_hz` and the stage of trial; `frame.step` and the change of the time scale,
-//! which allocate now (the probe of the scheduler names `frame.step.boundary`, 640 bytes for the
-//! end of the steps of the call, and `frame.service.settings_publication`, about 2 000 bytes for
-//! each change of a setting); the module of the game, whose births and ends make
-//! `frame.step.close` and `frame.step.publish` allocate now and then (ecs.md amendment 83 point 4).
+//! Not here yet, each named in spec 343 (points 1, 2 and 5) with the lot that adds it back: the
+//! change of the rate of the output (60, 240, then 60 images a second), which waits for the
+//! declaration of `frame.output.rate_hz` and the stage of trial; `frame.step` and the change of
+//! the time scale, which allocate now (the probe of the scheduler names `frame.step.boundary`, 640
+//! bytes for the end of the steps of the call, and `frame.service.settings_publication`, about
+//! 2 000 bytes for each change of a setting); the module of the game, whose births and ends make
+//! `frame.step.close` and `frame.step.publish` allocate now and then (spec 343, point 5).
 
 mod common;
 
@@ -38,8 +39,17 @@ t3dd_alloc::install_counting_allocator!();
 /// a few dozen steps at the rate of the track, many boundaries alone in a pause.
 const PHASE: Duration = Duration::from_millis(250);
 
+/// Fixed (test): the watch of the memory pressure off, a service of the background turned off
+/// as the guards of C-2 turn it off.
+const MEMORY_PRESSURE_OFF: &str = "--set=memory.pressure.poll_interval_ms=0";
+
+/// Fixed (test): the probe of the throttle off, a service of the background turned off as the
+/// guards of C-2 turn it off.
+const THROTTLE_PROBE_OFF: &str = "--set=task.throttle.probe=off";
+
 /// Fixed (test): how long the hitch holds the lot of service of the main track: more than a few
-/// steps, less than the delay the loop catches up without dropping time (frame.md §3.6).
+/// steps, less than the delay the loop catches up without dropping time (design
+/// `002-boucle-d-image`, §3.6).
 const HITCH: Duration = Duration::from_millis(50);
 
 /// Fixed (test): the windows around a call alone, without the loop that follows it, that measure
@@ -171,10 +181,7 @@ fn frame_transitions_allocate_nothing() {
     let (engine, commands) = started(
         &folder,
         &PRESENT,
-        &[
-            "--set=memory.pressure.poll_interval_ms=0",
-            "--set=task.throttle.probe=off",
-        ],
+        &[MEMORY_PRESSURE_OFF, THROTTLE_PROBE_OFF],
     );
     let hand = {
         let commands = Arc::clone(&commands);

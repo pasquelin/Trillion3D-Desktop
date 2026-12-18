@@ -1,4 +1,5 @@
-//! The exact replay (docs/design/frame.md §3.11, §12): the script of the example
+//! The exact replay (design `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/`, §3.11 and §12;
+//! spec 092): the script of the example
 //! (`scripts/frame-replay.jsonl`) played over 10 000 steps of the module of the game, once in
 //! real time at 120 steps a second, once as fast as possible, on one worker of frame, the sleep
 //! off, gives the same world: the same fingerprint every 100 steps, and every call applied at the
@@ -13,9 +14,9 @@
 //! twice, plays steps one call at a time and resumes it: while the track is paused neither a step
 //! nor a lot of service runs, so the hand of the host, a thread of the test, gives the lines due
 //! at the step the track stands at, the one it plays next, whatever the time the pause lasted. A
-//! pause the script records is replayed at its step, and changes nothing of the world (frame.md
-//! amendment 70). The game action of the example (`demo.move`) joins the script once the main
-//! track of the host holds its table of players (amendment 70 point 13 (b)).
+//! pause the script records is replayed at its step, and changes nothing of the world (spec 092,
+//! point 3). The game action of the example (`demo.move`) joins the script once the main track of
+//! the host holds its table of players (spec 343, point 7).
 //!
 //! When two fingerprints differ, the test does not stop at "somewhere in these 100 steps": it
 //! plays both runs again with a fingerprint at every step between the last fingerprints equal and
@@ -76,6 +77,10 @@ const ONE_WORKER: &str = "--set=task.frame_workers=1";
 
 /// Fixed (test): the sleep off, as the design runs it (§12).
 const SLEEP_OFF: &str = "--set=frame.idle.sleep=false";
+
+/// Fixed (test): the replay stops at the first call that fails, so that a run that goes wrong
+/// ends at its fault instead of playing on.
+const STOP_ON_ERROR: bool = true;
 
 /// Fixed (test): how often the hand of the host looks at the replay while the run lasts.
 const HAND_PERIOD: Duration = Duration::from_millis(1);
@@ -433,7 +438,12 @@ fn replayed(mode: &str, prints: Prints) -> Replayed {
     let steps = lines_calling(&script, STEP);
     *DRIVE.locked() = Some(Drive {
         registry: Arc::clone(&registry),
-        run: ScriptRun::new(script, REPLAY_RUN, Grants::interface().grant_all(), true),
+        run: ScriptRun::new(
+            script,
+            REPLAY_RUN,
+            Grants::interface().grant_all(),
+            STOP_ON_ERROR,
+        ),
         prints,
         taken: Vec::new(),
         seen: 0,
