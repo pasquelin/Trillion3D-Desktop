@@ -1090,3 +1090,14 @@ Le mainteneur a demandé (DEC-359) que l'interpréteur des mods, si Wasmi gagne 
 | Composants | non pris en charge par Wasmi 2, et non prévus ; `wcmp` (MPL-2.0) refusé (DEC-061) |
 
 Décision de l'agent qui conduit, sous la règle de DEC-359 : sur les cibles sans compilation à la volée (Apple, iOS, consoles, Mac par défaut), l'interpréteur est Wasmi 2. Le mod reste un composant WIT (DEC-353) ; sur Wasmi, l'hôte extrait le module de base et l'appelle par l'ABI canonique de la spécification, réduite à `step`, `on-stop`, `log` et `draw`. Pulley reste en repli. Le carburant seul sert de plafond (Wasmi n'a pas d'époques). Le banc `prep-mods-moteurs` confirme sur le mod type.
+
+## DEC-362 — physique alignée sur la bibliothèque partagée (2026-12-18)
+
+Le mainteneur a demandé de vérifier que la spec 027 ne refait pas ce que fournit la bibliothèque locale `../Trillion3D-Physics` (Jolt derrière une interface C à nous, partagée avec le web, DEC-296). L'auteur de 027 a comparé fonction par fonction et retiré les doublons ; quinze demandes au dépôt partagé sont écrites (027, partie 018, §13.3).
+
+| Question | Réponse |
+|---|---|
+| Index des requêtes | celui de la bibliothèque (Jolt) ; aucun index à nous ; la bibliothèque passe à une seule couche de phase large, hors des revendications 16 et 18 d'IBM US 7,940,265 (révise DEC-334) |
+| Personnage rapide | celui de la bibliothèque, complété (plusieurs personnages…) ; le Rust garde la vitesse libre et les règles du jeu (révise DEC-176 sur ce point) |
+| Une seule couche au web | oui, partout ; changement de résultats mesuré et accepté |
+| Réflexes des poupées | ceux de la bibliothèque ; l'animation (019) choisit actes et profils (précise DEC-133) |
