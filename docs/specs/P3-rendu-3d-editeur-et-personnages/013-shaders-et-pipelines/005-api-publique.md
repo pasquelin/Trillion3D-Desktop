@@ -98,9 +98,9 @@ impl ToolRuns {
 ```
 
 `KeyPair` et `Signature` sont ceux de `ed25519-compact` (dans l'outil seulement) ; `ContentHash` de
-`t3dd_collections` ; `ModuleOpener`, `BackgroundTicket` et `BackgroundWork` de `core.md` amendement 86 ;
+`t3dd_collections` ; `ModuleOpener`, `BackgroundTicket` et `BackgroundWork` de `core.md` §15.84 ;
 `NameKey`, `NameId`, `define_handle!`, `BoundedQueue` viennent de `core.md` ; `ServiceWaker` de
-`t3dd_command` (`commandes.md` amendement 87, celui que prend déjà `t3dd_process_transport`) ;
+`t3dd_command` (`commandes.md` §15.81, celui que prend déjà `t3dd_process_transport`) ;
 `PipelineId`, `DeviceId`, `SealedArtifact`, `VerifiedPackage` et les types de la forme d'un pipeline de
 `gpu.md` ; tâches de service d'`ordonnanceur.md`.
 

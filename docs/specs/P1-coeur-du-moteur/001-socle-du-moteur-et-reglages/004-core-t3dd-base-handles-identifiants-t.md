@@ -5,7 +5,7 @@ Index : [core.md](001-core-sommaire-et-validation.md)
 
 `t3dd_base` n'a **aucune dépendance du moteur**, et **une seule dépendance tierce** :
 `quanta`, la source du **chronomètre rapide d'un fil** (`ThreadStopwatch`), retenue par la mesure
-(Q-D1, ci-dessous et §12 ; revue par l'amendement 3, DEC-228 : `quanta` n'est plus la source de
+(Q-D1, ci-dessous et §12 ; revue par le §15.2, DEC-228 : `quanta` n'est plus la source de
 l'horloge monotone, sauf dans le navigateur, §3.16 point 8). La
 demande du banc la plaçait là (« quelle source de temps sous `t3dd_base` ? ») ; jusqu'à la
 mesure, `t3dd_base` n'avait que la bibliothèque standard. Ce que cela coûte : `quanta` 0.13.0
@@ -57,7 +57,7 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   `commandes.md` `1a9ad54` : `t3dd_command` le nomme sans dépendre de `t3dd_frame`) ; son sens
   et son allocation restent à `frame.md`. Aucun temps n'est accumulé en flottant : un rejeu à pas fixe reste exact
   (EX-11 de `core-boucle-de-frame`). **Deux horloges, chacune pour ce qu'elle tient**
-  (amendement 3, DEC-228, Q-D1 revue) :
+  (§15.2, DEC-228, Q-D1 revue) :
   - **`MonotonicClock`, l'horloge des instants**, lit **`std::time::Instant`**. C'est l'horloge
     de **tout instant comparé ou trié entre fils** : l'instant d'un enregistrement du journal
     (§3.5), d'un événement, d'une image, `WallClock::sample` (§3.13), tout `Nanos`. Une lecture
@@ -134,7 +134,7 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   (`errors(...)`), vérifiée au gel du registre. `t3dd_base` fournit le type et le test de
   grammaire. Les fonctions chaudes rendent de petites énumérations
   `Copy` qui donnent leur `ErrorCode` sans allocation (`fn code(&self) -> ErrorCode`).
-  **L'erreur du moteur** (amendement 2, qui remplace la première forme : elle nommait un
+  **L'erreur du moteur** (§15.1, qui remplace la première forme : elle nommait un
   `FieldPath` que `t3dd_base` ne peut pas voir, un `ErrorDetails` défini nulle part, et logeait
   des textes statiques dans des valeurs de 8 octets). `EngineError` porte l'enveloppe de
   `commandes.md` (`{code, message, hint?, field?, hint_command?, retryable, details}`) en
@@ -272,7 +272,7 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
 
   Un enregistrement de `SequencedRing` est de taille fixe et se convertit en mots
   (`[u64; N]`) : c'est ce qui rend la lecture concurrente sûre sans `unsafe`. **Il ne porte
-  donc jamais de référence** (amendement 2) : une référence ne se reconstruit pas depuis des
+  donc jamais de référence** (§15.1) : une référence ne se reconstruit pas depuis des
   mots sans `unsafe`. Un texte s'y copie en octets ; un site du journal, un module, une
   commande s'y écrivent par leur **rang** dans une table en ajout seul ou fixée au démarrage
   (§3.5, §3.6).

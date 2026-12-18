@@ -12,12 +12,12 @@ d'autre :
    l'agent qui conduit ajoute pour cela (`facade-fil-principal`, §13.6) ;
 3. de `gpu.md` : `metal-pont-L1` (déjà lancé, DEC-242), `gpu-L1`, `gpu-L2`, `gpu-L3`, `gpu-L4`,
    `metal-L1` (son §14, « Le premier aperçu »), dont la possession partagée du cœur de l'appareil
-   par ses surfaces (amendement 5, ligne 6, P194, portée par `metal-pont-L1` et `gpu-L4`) ;
+   par ses surfaces (§15.5, ligne 6, P194, portée par `metal-pont-L1` et `gpu-L4`) ;
 4. de ce design : `entrees-L1`, puis `fenetre-L1`, puis `presentation-L1`, puis `exemple-L1` ;
 5. **avant `gpu-L3`, deux amendements écrits par l'agent qui conduit puis codés** (DEC-245 (e),
    DEC-246 (g)) : la tâche d'amorçage par worker d'`ordonnanceur.md` (avec la réserve de
    libération de chaque fil) et la route de la demande d'image du système de `frame.md` (son
-   amendement 13, point 91, écrit ; codé par le lot `frame-demande-image`) ; ce sont des étapes du
+   §15.13, point 91, écrit ; codé par le lot `frame-demande-image`) ; ce sont des étapes du
    chemin, codées par les lots que l'agent qui conduit nomme dans `002-table-des-lots.md`.
 
 Onze lots nommés (quatre de ce design, six de `gpu.md`, un de la façade), plus le code de ces deux
@@ -26,8 +26,8 @@ la mire entre dans la couche par le chemin `copy`. Les lots `vulkan-L1` et `d3d1
 donnent la même fenêtre sous Linux et Windows, vérifiée en CI hors écran, avec `presentation-L1`
 sans changement. Aucune crate-frontière de ce design n'est sur ce chemin.
 
-**Comptes des lots** : 25, inchangé par la troisième conformité (cinq pour les entrées, `entrees-gameinput` par l'amendement 12, deux pour la fenêtre, cinq pour la
+**Comptes des lots** : 25, inchangé par la troisième conformité (cinq pour les entrées, `entrees-gameinput` par le §15.12, deux pour la fenêtre, cinq pour la
 présentation, trois pour l'exemple, trois pour les bancs, un pour les outils des fabricants, deux pour
-le module `xr`, `xr-L2` par l'amendement 2, quatre pour les crates-frontière). `entrees-gameinput`
+le module `xr`, `xr-L2` par le §15.2, quatre pour les crates-frontière). `entrees-gameinput`
 n'est pas sur le chemin de la première fenêtre.
 

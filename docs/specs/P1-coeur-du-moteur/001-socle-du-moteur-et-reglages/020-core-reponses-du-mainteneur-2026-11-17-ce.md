@@ -51,7 +51,7 @@ défaut et une règle (« Préparation de la validation », en tête du §13).*
   (§10).
 - `t3dd_base` prend une dépendance tierce, `quanta`, que la mesure retient (Q-D1, §3.3) ; elle
   était jusqu'ici sans aucune dépendance. Coût : trois petits paquets compilés une fois ; gain :
-  une lecture d'horloge 13,4 fois moins chère. **Depuis l'amendement 3 (DEC-228)**, ce gain ne vaut
+  une lecture d'horloge 13,4 fois moins chère. **Depuis le §15.2 (DEC-228)**, ce gain ne vaut
   que pour une durée mesurée sur un même fil (`ThreadStopwatch`) ; tout instant comparé entre fils
   paie les 17 ns de `std::time::Instant` (`MonotonicClock`), dont chaque écriture retenue du journal.
 - `t3dd_engine` ne « rassemble » pas les crates du moteur : elle n'assemble que le socle et
@@ -169,8 +169,8 @@ que le cook (P4) en attend se dit dans `export-web.md`, pas ici.
   source) : il tombe dans le démarrage, avant tout thread du moteur (§3.7), et `bench/demarrage`
   le publie ; s'il dépassait le budget de démarrage, la façade le lancerait en tâche de fond
   avant le premier usage du chronomètre d'un fil (`ThreadStopwatch`, seul à lire `quanta` hors du
-  navigateur depuis l'amendement 3), par amendement.
-- **Lectures d'horloge prévues par les autres designs** (amendement 3, DEC-228). Ils nomment
+  navigateur depuis le §15.2), par amendement.
+- **Lectures d'horloge prévues par les autres designs** (§15.2, DEC-228). Ils nomment
   `MonotonicClock`, qui reste juste partout puisqu'elle tient l'ordre entre fils ; seul le coût
   change (environ 17 ns au lieu de 1,3 ns). Aucun ne compare entre fils une lecture qu'il voulait
   rapide, hors du journal (§3.5). Deux usages mesurent une durée sur un seul fil et pourraient

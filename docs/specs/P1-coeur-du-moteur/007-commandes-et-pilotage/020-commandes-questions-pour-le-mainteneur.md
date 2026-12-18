@@ -144,7 +144,7 @@ par la mesure » ci-dessus.
 10. **La classe du fil du point d'entrée** (point M4) : recommandation d'alors, (a) garder `economy`
    et mesurer `standard` cœurs saturés. **Défaut** : `economy`.
 11. **Une action qui ne peut pas se défaire par nature : le moteur l'offre-t-il, et comment ?**
-   (amendement 43, points 63 et 66 ; posée le 2026-11-30, reprise le même jour avec ses
+   (§15.42, points 63 et 66 ; posée le 2026-11-30, reprise le même jour avec ses
    exemples). La règle demande que toute commande qui efface ou remplace puisse s'annuler.
    Certaines ne le peuvent pas, quoi qu'on garde. Celles qui sont déjà prévues :
    - **rembobiner une partie de test** (`frame.rollback.restore`, pour une IA qui veut essayer
@@ -183,16 +183,16 @@ par la mesure » ci-dessus.
    (option 1, posée en mots simples : l'action existe et affiche clairement « ne peut pas être
    annulée » ; si elle fait perdre le travail de quelqu'un, elle demande d'abord son accord, et
    une IA ne peut pas le donner à sa place ; quand garder de quoi revenir coûte peu, le moteur
-   le garde quand même). Écrit en règle à l'amendement 43, points 67 à 70 ; §3.3 (`way_back`),
+   le garde quand même). Écrit en règle au §15.42, points 67 à 70 ; §3.3 (`way_back`),
    §3.5.2, §3.9.2 ; l'écart daté du §13 est fermé ; recensement, point 73. Ce que la réponse ne
    tranchait pas a été posé à la question 12, tranchée par DEC-274.
 
 12. **Une commande qui fait perdre le travail d'une personne, lancée par un script ou une IA
-   sans personne devant (une intégration continue, une nuit d'essais)** (amendement 43,
+   sans personne devant (une intégration continue, une nuit d'essais)** (§15.42,
    point 67 (e) ; posée le 2026-11-30). DEC-270 dit qu'une IA ne peut pas donner l'accord ;
    elle ne dit pas si la personne peut le donner **à l'avance**, au lancement. Une commande
    de ce genre existe déjà : `engine.stop {discard_unsaved: true}`, l'arrêt du moteur qui
-   abandonne les changements non enregistrés (amendement 43 point 72 (d)) ; d'autres
+   abandonne les changements non enregistrés (§15.42 point 72 (d)) ; d'autres
    viendront avec la corbeille (P4) et l'effacement en ligne.
    Options posées : (1) oui, par une option que la personne tape elle-même au lancement,
    commande par commande ; (2) non, jamais à l'avance ; (3) oui, par la classe entière.
@@ -203,7 +203,7 @@ par la mesure » ci-dessus.
    et reste libre ; le coût : un script ou une IA sans personne devant l'écran ne peut pas
    jeter des changements non enregistrés). **L'accord se donne toujours sur le moment, par une
    personne** ; aucune option de lancement n'est conçue pour le donner, et aucun réglage, aucun
-   droit, aucune commande ne le donne d'avance (§3.9.2 ; amendement 43, point 77).
+   droit, aucune commande ne le donne d'avance (§3.9.2 ; §15.42, point 77).
 
 ### Ce qui n'a pas pu être vérifié
 

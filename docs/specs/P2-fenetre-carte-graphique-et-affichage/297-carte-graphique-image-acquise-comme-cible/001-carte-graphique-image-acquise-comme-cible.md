@@ -9,7 +9,7 @@
 Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`
 
 - **Lot** : `gpu-L4b`
-- **Design** : `gpu.md` amendement 16 ligne 15 et ligne 14 (h) (l'image acquise comme cible : chemins `compose` et `direct`)
+- **Design** : `gpu.md` §15.16 ligne 15 et ligne 14 (h) (l'image acquise comme cible : chemins `compose` et `direct`)
 - **Fichiers accordés en plus de la ligne du design** : —
 - **État** : **pas lancé** : attend `gpu-L4` ; hors du chemin de la première fenêtre ; avant `metal-L2`, `vulkan-L1`, `d3d12-L1` et `presentation-L4`
 

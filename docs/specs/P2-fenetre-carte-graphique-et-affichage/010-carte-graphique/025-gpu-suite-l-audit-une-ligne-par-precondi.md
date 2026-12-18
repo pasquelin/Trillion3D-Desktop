@@ -2,8 +2,8 @@
 Index : [gpu.md](001-gpu-sommaire-et-validation.md)
 
 **L'audit.** Une ligne par **précondition de l'appel natif** que fait la fonction et, depuis
-l'amendement 1, une ligne par **`unsafe` de structure** (une marque `Send` ou `Sync` posée à la
-main : P171 à P179 ; depuis l'amendement 3, les marqueurs de la déclaration du délégué du lien
+le §15.1, une ligne par **`unsafe` de structure** (une marque `Send` ou `Sync` posée à la
+main : P171 à P179 ; depuis le §15.3, les marqueurs de la déclaration du délégué du lien
 d'affichage : P186 à P189 ; la fonction y est « structure »), sur les trois
 API (« D », « V », « M » : Direct3D 12, Vulkan, Metal), avec sa source ou « non vérifiée » et le
 lot qui la lira. **Statut** dit ce qui la tient, d'un seul mot : `type` (le compilateur),

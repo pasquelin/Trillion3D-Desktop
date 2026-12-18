@@ -2,7 +2,7 @@
 Index : [gpu.md](001-gpu-sommaire-et-validation.md)
 
      **Régler le lien sans prêter la surface** (demande de `presentation.md`, dépendance ferme de
-     son lot `presentation-L2` ; amendement 3, ligne 1). Sans cela, chaque pause, reprise,
+     son lot `presentation-L2` ; §15.3, ligne 1). Sans cela, chaque pause, reprise,
      bascule de latence ou changement de plage en jeu prêterait la surface au fil principal, et
      l'image en cours attendrait son retour : une image perdue par réglage. `display_link` rend
      donc, en plus, un **`DisplayLinkControl`**, qui tient **le lien, pas la surface**, et offre
@@ -50,7 +50,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
        premier appel de la frontière sur le fil principal qui suit (un réglage, `display_link`,
        `create_surface`, `resize_layer`) finit d'abord les entrées dont le drapeau est levé : lien
        invalidé, vue fille retirée, entrée rendue. **Ce balayage ne dépend plus d'un appel qui peut ne
-       jamais venir** (amendement 5, ligne 10) : (1) le délégué qui voit le drapeau levé met
+       jamais venir** (§15.5, ligne 10) : (1) le délégué qui voit le drapeau levé met
        lui-même son lien en pause (`setPaused(true)`, sûr dans `objc2-quartz-core`, sur le fil où
        il est appelé) : plus aucun réveil du fil principal ; (2) `Drop`, hors du fil principal,
        demande le balayage à la file principale par `DispatchQueue::main().exec_async(..)` de
@@ -68,7 +68,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
        couche garde son dernier contenu : non vérifié ; qu'un message
        `setPaused` soit permis pendant l'appel du délégué : non vérifié. Essai
        `surface_dropped_off_main_thread_ends_without_a_later_call`.
-     - **Le puits** (amendement 8, ligne 1, qui remplace le canal borné de la bibliothèque
+     - **Le puits** (§15.8, ligne 1, qui remplace le canal borné de la bibliothèque
        standard) est une `ArrayQueue` d'**une place** de `crossbeam-queue` 0.3.14 (déjà une
        dépendance de la frontière), créée une fois par `display_link`, hors image, partagée par le
        délégué et la surface. **L'image la plus récente gagne** : le délégué y met l'image et ses
@@ -99,17 +99,17 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
      - **Le délégué**, à chaque mise à jour, ne fait que ceci, dans une réserve de libération à
        lui (P181) : lire le drapeau « fini » (s'il est levé, rien d'autre) ; prendre l'image et les
        deux heures de la mise à jour ; les mettre au puits par `force_push`, et, si une image
-       d'avant y attendait, la lâcher et la compter (amendement 8, ligne 1) ; puis **réveiller le
+       d'avant y attendait, la lâcher et la compter (§15.8, ligne 1) ; puis **réveiller le
        fil de présentation** (ci-dessous). Aucune
        allocation, aucun verrou, aucun accès à la table (P189). Essai
        `display_link_delegate_allocates_nothing` (binaire d'essai de la surface, sous `--ignored`).
-     - **Le réveil du fil de présentation** (amendement 4, ligne 1 ; demande de `presentation.md`,
+     - **Le réveil du fil de présentation** (§15.4, ligne 1 ; demande de `presentation.md`,
        dépendance ferme de `presentation-L2`). Le signal de l'écran **est** le réveil du fil de
        présentation : sans lui, ce fil dormirait jusqu'à sa borne. `display_link` reçoit donc de
        l'appelant un **`DisplayLinkSink`**, un type à nous, concret, `Send + Sync`, qui ne porte
        que **le fil à réveiller** (`std::thread::Thread`, la poignée de la bibliothèque standard).
        - **Ce que fait le délégué** : après son dépôt, que l'image ait trouvé la place libre ou
-         remplacé une image d'avant (amendement 8, ligne 1), il appelle `unpark()` sur ce fil, sur le fil où le système
+         remplacé une image d'avant (§15.8, ligne 1), il appelle `unpark()` sur ce fil, sur le fil où le système
          l'appelle (le fil principal, où le lien est posé ; P189). L'appelant n'exécute **aucun
          code à lui** sur le fil principal : le réveil est celui de la bibliothèque standard, qui,
          sous Apple, fait un échange atomique, et un signal du sémaphore de `libdispatch` seulement
@@ -120,7 +120,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
          qui attende » pour du code qu'elle ne connaît pas.
        - **Comment l'image et ses heures arrivent** : par le puits, que lit
          **`GpuSurface::link_update()`** sur le fil de présentation. Elle prend la mise à jour la
-         plus récente par `pop` (la seule que le puits garde, amendement 8, ligne 1), garde son
+         plus récente par `pop` (la seule que le puits garde, §15.8, ligne 1), garde son
          image dans la surface, **tenue**, et rend ses deux
          heures (`LinkUpdate` : l'échéance de rendu, `targetTimestamp`, « quand l'application doit
          avoir fini de rendre », et l'heure d'affichage estimée, `targetPresentationTimestamp`,
@@ -130,8 +130,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
          vérifié, lot `metal-L1`). `acquire` rend ensuite l'image tenue, sans attente. Une image
          tenue que remplace une mise à jour plus récente est lâchée sans présentation et comptée
          (P157, non vérifiée), comme une image remplacée dans le puits (`link_replaced`, un seul
-         compte pour les deux). **Les images présentées se lisent une fois par tour** (amendement
-         8, ligne 2) : un tour commence à `link_update` (avec un lien) ou à `acquire` (sans lien,
+         compte pour les deux). **Les images présentées se lisent une fois par tour** (§15.8, ligne 2) : un tour commence à `link_update` (avec un lien) ou à `acquire` (sans lien,
          ou avec un lien quand `link_update` n'a pas été appelé depuis le dernier `acquire`) ; ce
          premier appel lit les images revenues et l'heure de chaque image gardée (P149) ; les
          autres appels du tour (`acquire` après `link_update`, `present`) ne les relisent pas.
@@ -168,7 +167,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
          `presentation.md`, où son B4 est fondu).
        - **Coût par image** : sur le fil principal, un échange atomique, et un signal du sémaphore
          quand le fil de présentation dort ; sur le fil de présentation, un `pop` du puits par tour
-         de boucle (amendement 8). Aucune allocation. Essais : `display_link_delegate_allocates_nothing` (le réveil
+         de boucle (§15.8). Aucune allocation. Essais : `display_link_delegate_allocates_nothing` (le réveil
          compris) et `display_link_wakes_the_present_thread` : le fil d'essai tourne dans la
          boucle « `link_update`, se garer **sans délai** » et en sort avec la mise à jour ; un
          réveil perdu le laisserait garé, et un garde-fou de l'essai, qui n'est pas la mesure, le
@@ -179,7 +178,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
        « fini » par entrée de la table (une entrée par surface d'une fenêtre). **Rien par image**
        sur les fils de l'image ; sur le fil principal, par mise à jour du lien, le corps du
        délégué ci-dessus. Par surface : une entrée de la table (elle grandit hors image) et, avec
-       un lien, le puits (une place, amendement 8). Gain : aucun prêt de la surface pour régler le lien, aucune
+       un lien, le puits (une place, §15.8). Gain : aucun prêt de la surface pour régler le lien, aucune
        image retenue à une bascule ; non mesuré, `bench/pacing` (le banc de C-6 de `presentation.md`).
      - **Lot** : la seconde partie de `metal-pont-L1`, dans `surface.rs` avec `display_link` (le
        contrôle tient dans la frontière : il ne nomme que la table et le lien) ; le type public
@@ -188,7 +187,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
        (§12) : `display_link_control_refuses_values_out_of_bounds`,
        `display_link_delegate_allocates_nothing` (sous `--ignored`),
        `display_link_wakes_the_present_thread`, `display_link_image_is_never_presented_at_a_time`
-       (amendement 4),
+       (§15.4),
        `display_link_control_ends_with_its_surface`,
        `display_link_control_survives_recreate`, `surface_dropped_off_main_thread_is_swept` ;
        et deux essais de compilation, `display_link_control_is_send_and_sync` et

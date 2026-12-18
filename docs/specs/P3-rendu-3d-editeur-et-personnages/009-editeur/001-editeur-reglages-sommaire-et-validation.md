@@ -361,7 +361,7 @@ les boîtes du système (déjà retenue par `editeur.md` §10).
 
 | Besoin du moteur (et le chantier où il arrive) | Candidate retenue | Autre candidate | Si cela manque : ce que coûte de le compléter |
 |-----------------------------------------------|-------------------|-----------------|-----------------------------------------------|
-| un hôte du moteur dans l'éditeur (P3b) | la façade `t3dd_engine::start_declaring` (décision intégrée 1, point 1 ; `core.md` amendement 63) | refaire le démarrage dans l'éditeur | la façade fait tout (faits, fichiers, déclarations des modules, gel, service) |
+| un hôte du moteur dans l'éditeur (P3b) | la façade `t3dd_engine::start_declaring` (décision intégrée 1, point 1 ; `core.md` §15.61) | refaire le démarrage dans l'éditeur | la façade fait tout (faits, fichiers, déclarations des modules, gel, service) |
 | lire le schéma JSON de `setting.get_schema` (P3b) | `serde_json` (décision intégrée 1, point 3) | une forme typée de l'index, demandée à `reglages.md` | — |
 | boîtes « exporter » et « importer » (P3b) | `rfd` (déjà là) | — | — |
 

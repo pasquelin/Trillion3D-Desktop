@@ -8,9 +8,9 @@
 
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
-- **Id** : `commandes-L10b` (`commandes.md` amendement 29)
+- **Id** : `commandes-L10b` (`commandes.md` §15.28)
 - **Contenu** : la table de synonymes complétée pour les commandes déclarées depuis `commandes-L10`, mêmes règles, par un agent neuf
-- **Fichiers possédés** : `crates/t3dd_command/data/search_synonyms.tsv` (après `commandes-L10`) ; **le point 6 de l'amendement 31 (bornes des arguments en constantes nommées) n'est plus à lui** : il passe à `levee-command`, qui tient ces fichiers (`commandes.md` amendement 32 point 12)
+- **Fichiers possédés** : `crates/t3dd_command/data/search_synonyms.tsv` (après `commandes-L10`) ; **le point 6 de l'amendement 31 (bornes des arguments en constantes nommées) n'est plus à lui** : il passe à `levee-command`, qui tient ces fichiers (`commandes.md` §15.31 point 12)
 - **Dépend de** : `commandes-L10` ; les lots de P1 qui déclarent des commandes, fusionnés (dont `core-L7b`, pour les commandes du socle)
 - **Critère de fin** : la table se lit ; chaque mot de droite est au catalogue
 - **Tests et bancs portés** : le test de `commandes-L1` sur le fichier

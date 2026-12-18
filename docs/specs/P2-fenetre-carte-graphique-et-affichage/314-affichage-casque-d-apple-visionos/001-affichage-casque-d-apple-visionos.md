@@ -11,7 +11,7 @@ Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du
 - **Lot** : `xr-L2`
 - **Design** : `presentation.md` §14 (le casque d'Apple, amendement 2)
 - **Fichiers accordés en plus de la ligne du design** : la bibliothèque standard de Rust pour `aarch64-apple-visionos` (installée, DEC-254)
-- **État** : **reporté (DEC-256)** : le desktop d'abord ; rien avant qu'une interface existe pour essayer ; avant lui, les retouches de la conformité de l'amendement 2 de `presentation.md` et l'étude de DEC-255 (2)
+- **État** : **reporté (DEC-256)** : le desktop d'abord ; rien avant qu'une interface existe pour essayer ; avant lui, les retouches de la conformité du §15.2 de `presentation.md` et l'étude de DEC-255 (2)
 
 ## Rapport
 

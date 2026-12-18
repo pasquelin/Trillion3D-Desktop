@@ -117,7 +117,7 @@ le coût de ce passage se mesure par `prep-editeur-latence-entree` (T-EDI-6), no
 ### 3.17 Le module `xr` (T-XR-1, T-XR-2, T-XR-5 à T-XR-7)
 
 **Éteint par défaut, bloqué et visible sans casque** (DEC-142, DEC-182). Deux chemins, un module
-(amendement 2, accordé à l'amendement 7 de `gpu.md` et à ses retouches) : **OpenXR** (Windows,
+(§15.2, accordé au §15.7 de `gpu.md` et à ses retouches) : **OpenXR** (Windows,
 Linux, Android) et **les services de composition d'Apple** (visionOS ; macOS 26 pour le rendu d'un
 Mac vers un casque). Sur l'un et l'autre, les objets natifs de la carte vivent dans les
 crates-frontière de `gpu.md` (DEC-251 ; par analogie sous Apple, `gpu.md` §3.20 point 7) : ce module
@@ -186,7 +186,7 @@ native, et la session de la crate tient son instance (`SessionInner`, lu par `gp
 tient son chargeur et ne le lâche qu'après l'instance native (X2). Aucun ordre n'est donc à tenir à
 la main entre `t3dd_openxr_bridge` et `gpu.md`.
 
-**La reprise après `gpu.queue_busy`** (retouches de l'amendement 7 de `gpu.md`, §3.20 point 4).
+**La reprise après `gpu.queue_busy`** (retouches du §15.7 de `gpu.md`, §3.20 point 4).
 `XrFrameGate::begin` et `end`, et `acquire` et `present` d'une surface de runtime, prennent le jeton
 de soumission de la file principale comme une soumission ; tenu, l'appel est refusé par
 `gpu.queue_busy` sans rien faire. Le jeton n'est tenu que le temps de l'appel natif d'une
@@ -275,14 +275,14 @@ module `input` sert l'injection et le rejeu, et les manettes **seulement si leur
 (`input.gamepad.path` à `native`, `xinput` ou `gilrs`) : sans fenêtre, `auto` vaut `off`, rien n'est
 chargé (ni GameInput, ni gilrs, ni fil des entrées brutes), ce qui est le cas d'un serveur dédié ;
 un outil sans fenêtre qui veut les manettes nomme leur chemin, et sous Windows le fil
-`t3dd-input-raw` est alors lancé pour elles seules (§3.6 ; amendement 12, point 17) ; le module `present` sert les surfaces hors
+`t3dd-input-raw` est alors lancé pour elles seules (§3.6 ; §15.12, point 17) ; le module `present` sert les surfaces hors
 écran de `gpu.md` à `frame.output.rate_hz`, par le minuteur de son fil de présentation (aucun
 signal d'écran). **Ce minuteur est le signal de cet étage** : il suit le même protocole du repos
 que la fenêtre (§3.12 : `running`, `dated`, `paused`), le fil de présentation réveille le conducteur
 à chaque image due, et `PresentStage::next_due` y vaut `None` comme ailleurs ; **cet étage n'est donc
 pas un étage « à cadence propre qui suit `next_due` »** au sens de `frame.md` amendement 22 point 10
 (a) (3), qui ne vaut que pour un étage sans fil de présentation, comme l'étage d'essai de P1 ; une
-demande datée au repos y est servie par le minuteur en `dated`, à son heure (amendement 12, point 23).
+demande datée au repos y est servie par le minuteur en `dated`, à son heure (§15.12, point 23).
 Les marqueurs s'y écrivent de même (heure d'affichage : celle de la fin GPU,
 dite estimée). C'est ainsi que `examples/p2-fenetre` se lance sans fenêtre (§12).
 

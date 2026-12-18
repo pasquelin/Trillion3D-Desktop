@@ -156,8 +156,8 @@ amendement 39). Au lot `graphe-sortie` (§14), au lieu de construire lui-même s
 4. reçoit la forme liée à son point de service et la dépose (`add_stage`), ou la remplace
    (`replace_graph`, demande F1).
 
-La reprise d'une faute de la liste des bandes reste celle de `gpu.md` amendement 48 et de
-`presentation.md` amendement 23 ligne 5 : le premier nœud de l'image qui touche la case est ici
+La reprise d'une faute de la liste des bandes reste celle de `gpu.md` §15.47 et de
+`presentation.md` §15.23 ligne 5 : le premier nœud de l'image qui touche la case est ici
 `GatherTapesTask`, qui la prend par `take_for_new_image`.
 
 **La vue 3D de l'éditeur** (`editeur.md` §3.10, pas 10). Le renderer contribue, à la sortie de la

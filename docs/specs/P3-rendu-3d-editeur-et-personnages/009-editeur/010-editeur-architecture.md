@@ -380,7 +380,7 @@ L'éditeur n'est **jamais dans un jeu livré** (T-EDI-2) : `t3dd_editor` déclar
 (`core.md` §3.2), et le contrôle du graphe d'un jeu refuse un module de ce seul hôte
 (`dev.crate_graph.check`, « a module of the editor only »).
 
-**L'éditeur ne lie pas `t3dd_project`**, un outil qu'aucun hôte ne lie (`core.md` §3.2). Il lie `t3dd_project_settings` (`core.md` amendement 73, `kind = "tool"`, refusé dans le graphe d'un jeu), qui ne tient que les six ensembles `project.*` ; ses lignes entrent dans la fenêtre Réglages à L3c (jusque-là, les lignes du projet attendent, grisées, et disent pourquoi, comme une ligne que le moteur ne déclare pas encore). **E2 ne lie pas `t3dd_project`.** L'éditeur lie aussi `t3dd_process_transport` (`kind = "tool"`, de même), jamais un jeu.
+**L'éditeur ne lie pas `t3dd_project`**, un outil qu'aucun hôte ne lie (`core.md` §3.2). Il lie `t3dd_project_settings` (`core.md` §15.71, `kind = "tool"`, refusé dans le graphe d'un jeu), qui ne tient que les six ensembles `project.*` ; ses lignes entrent dans la fenêtre Réglages à L3c (jusque-là, les lignes du projet attendent, grisées, et disent pourquoi, comme une ligne que le moteur ne déclare pas encore). **E2 ne lie pas `t3dd_project`.** L'éditeur lie aussi `t3dd_process_transport` (`kind = "tool"`, de même), jamais un jeu.
 
 `t3dd_controls` est un **module au choix** d'un projet (DEC-101, question 5 de `interface-de-jeu.md`),
 éteint par défaut dans un jeu neuf tant que `t3dd_ui` ne le sert pas : non pris, il n'est pas dans le jeu ;

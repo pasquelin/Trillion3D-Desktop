@@ -9,9 +9,9 @@
 Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`
 
 - **Lot** : `metal-pont-xr`
-- **Design** : `gpu.md` amendement 7, ses retouches (la voie du casque d'Apple dans la crate-frontière Metal : F34, par les services d'affichage du casque ; DEC-251 appliquée par analogie)
+- **Design** : `gpu.md` §15.7, ses retouches (la voie du casque d'Apple dans la crate-frontière Metal : F34, par les services d'affichage du casque ; DEC-251 appliquée par analogie)
 - **Fichiers accordés en plus de la ligne du design** : `objc2-compositor-services` 0.3.2 (téléchargement à demander au mainteneur) ; la fonction reste bloquée par son nom tant que sa documentation n'est pas lue
-- **État** : **reporté (DEC-256)** : le desktop d'abord ; rien avant qu'une interface existe pour essayer ; avant lui, les retouches de la conformité de l'amendement 2 de `presentation.md` et l'étude de DEC-255 (2)
+- **État** : **reporté (DEC-256)** : le desktop d'abord ; rien avant qu'une interface existe pour essayer ; avant lui, les retouches de la conformité du §15.2 de `presentation.md` et l'étude de DEC-255 (2)
 
 ## Rapport
 

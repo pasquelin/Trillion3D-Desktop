@@ -10,12 +10,12 @@ annulée) est jeté dans la même image, pour ne jamais retenir la clôture d'un
 Il ne bloque jamais. Sans bande à
 soumettre, il ne fait rien : **ni charge de fin d'image, ni réveil, ni horodatage** (contre
 RHI-F9). Hors d'une image (chargement), une soumission passe par un **jeton de soumission** de
-la file native (une boîte d'une place qui tient aussi le tableau de l'appel natif, amendement 8, ligne 5 ; tenue par la crate-frontière, §10 invariant 6) : si le nœud de l'image le tient, la soumission entre
+la file native (une boîte d'une place qui tient aussi le tableau de l'appel natif, §15.8, ligne 5 ; tenue par la crate-frontière, §10 invariant 6) : si le nœud de l'image le tient, la soumission entre
 dans une file sans verrou que le nœud suivant vide ; aucun verrou, deux soumissions ne se
 croisent jamais sur une même file native (Vulkan l'exige).
 
-**Un appel natif par envoi, pas un par lot** (amendement 8, ligne 5). Sous Metal 4, les lots d'un
-envoi partent ensemble par **un seul** `commit(_:count:options:)` de la file (amendement 10, lignes 56 et 68 ; avant elles, `commit(_:count:)`) ; Apple ne fixe aucun nombre
+**Un appel natif par envoi, pas un par lot** (§15.8, ligne 5). Sous Metal 4, les lots d'un
+envoi partent ensemble par **un seul** `commit(_:count:options:)` de la file (§15.10, lignes 56 et 68 ; avant elles, `commit(_:count:)`) ; Apple ne fixe aucun nombre
 maximal de command buffers par appel (fiche `commit:count:`, lue le 2026-11-29), et l'exige même
 pour une passe de rendu suspendue dans un command buffer et reprise dans le suivant : « Commit all
 command encoders together in an array you provide to `commit:count:` » (fiche
@@ -34,7 +34,7 @@ le rendre, c'est l'y remettre ; deux opérations atomiques, comme l'échange d'a
 tableau tient les **adresses** des command buffers (`usize`, par l'exposition de provenance de la
 bibliothèque standard, sûre), vidé après chaque appel, que les lots tiennent en vie pendant
 l'appel (P72) : il est `Send` et `Sync` par ses champs, sans marque. **Sa capacité est réservée
-une fois, à l'ouverture, et ne change plus** (amendement 8, ligne 36, qui remplace la croissance
+une fois, à l'ouverture, et ne change plus** (§15.8, ligne 36, qui remplace la croissance
 des lignes 5 et 22) : `gpu.pools.max_per_queue` places (§9), le nombre de réserves qu'une file peut
 avoir vivantes en même temps. **Aucune création de réserve ne touche la boîte du jeton.** Chaque
 file tient un compte de ses réserves vivantes : une création (F15, et la croissance d'un
@@ -71,7 +71,7 @@ et Direct3D 12 (`ExecuteCommandLists`) prennent aussi un tableau par appel : **m
 appel par envoi, le tableau dans la boîte du jeton de la file, sa forme à leur lot.
 
 **Les attentes d'un envoi se donnent à la soumission, jamais à l'ouverture d'un lot**
-(amendement 2, ligne 3). Les lots d'une image s'encodent en parallèle, puis `SubmitTask` les
+(§15.2, ligne 3). Les lots d'une image s'encodent en parallèle, puis `SubmitTask` les
 soumet file par file : un lot de la file B peut donc attendre le lot de la file A **de la même
 image**, dont la valeur n'existe qu'à la soumission de A (la valeur signalée est rendue par la
 frontière, P73). Prendre les attentes à l'ouverture l'interdirait, ou sérialiserait l'encodage.
@@ -109,14 +109,14 @@ d'attente coûte moins, et seulement aux envois qui attendent.
 
 Une file n'attend que des valeurs déjà soumises : aucune attente ne peut se boucler.
 
-**L'événement qu'une attente ou un signal nomme vit jusqu'à la fin de l'attente** (amendement 3,
+**L'événement qu'une attente ou un signal nomme vit jusqu'à la fin de l'attente** (§15.3,
 ligne 4 ; P184). Sous Metal 3, les command buffers de la frontière, lots et command buffer
-d'attente, sont **à références retenues** depuis l'amendement 6 (`commandBuffer()`, au lieu de
+d'attente, sont **à références retenues** depuis le §15.6 (`commandBuffer()`, au lieu de
 `commandBufferWithUnretainedReferences`) : l'en-tête du kit dit qu'un tel command buffer « tient
 des références fortes aux objets dont il a besoin pour s'exécuter » (commentaire de
 `retainedReferences`, repris par `objc2-metal` 0.3.2, lu le 2026-11-29), la fiche, aux
 « ressources qu'il emploie » ; que l'événement soit de ces objets est **interprété**, pas écrit.
-Avant l'amendement 6, la fiche de la méthode sans références disait qu'un tel command buffer « ne
+Avant le §15.6, la fiche de la méthode sans références disait qu'un tel command buffer « ne
 retient ni ne relâche aucune des ressources » qu'il emploie, et que c'est à l'application de
 garder une référence forte « jusqu'à ce qu'il ait fini sur la carte » ; elle parle de ressources,
 et la fiche d'`encodeWaitForEvent(_:value:)` ne dit rien de la garde de l'événement (fiches lues
@@ -133,7 +133,7 @@ seulement après l'attente unique de F3 (chaque file a atteint sa dernière vale
 toute attente et tout signal soumis sont finis), sinon gardés jusqu'à la fin du processus (après
 une perte, ou l'attente expirée) ; un lot lâché en vol ne lâche aucun événement. Coût : aucun.
 Essai : `device_dropped_with_work_in_flight_frees_nothing_early`. **Sous Metal 3, la valeur
-atteinte précède la fin du command buffer** (amendement 6) : l'attente de F3 voit la valeur, et
+atteinte précède la fin du command buffer** (§15.6) : l'attente de F3 voit la valeur, et
 Metal tient encore le command buffer pour non fini un peu plus tard. Ce qui couvre l'écart pour
 l'événement et la fence de la file, rendus par F3 : le command buffer à références retenues, qui
 tient les objets dont il a besoin jusqu'à sa fin (en-tête lu, interprété pour l'événement et la
@@ -143,7 +143,7 @@ fence : non vérifié, §13.3) ; ce qui le garde : les essais lancés sous la va
 n'existe hors du signal de la file, qui part « une fois fini tout le travail de la carte d'avant
 ce point » (fiche `signalEvent(_:value:)` de `MTL4CommandQueue`, lue le 2026-11-29).
 
-**Les objets que Metal rend « à libérer plus tard »** (objets *autoreleased* ; amendement 2,
+**Les objets que Metal rend « à libérer plus tard »** (objets *autoreleased* ; §15.2,
 ligne 4 ; P181). Selon la règle de mémoire d'Objective-C, l'appelant ne possède que les objets
 rendus par une méthode dont le nom commence par `alloc`, `new`, `copy` ou `mutableCopy`
 (*Basic Memory Management Rules*, Apple, lu le 2026-11-27) ; les autres peuvent être posés dans
@@ -166,9 +166,9 @@ Les command buffers de Metal 4 n'en ont pas besoin : ils naissent par `newComman
 famille `new`, et la frontière les possède. **Chaque création d'encodeur, celle de copie de
 Metal 3 comprise, reste dans la réserve de l'appel de la frontière qui la fait**, même là où la machine de mesure montre que la
 reprise rapide d'`objc2` a tenu : Apple dit que ces créations rendent des objets à libérer plus
-tard (guide, lu), et la reprise rapide n'est pas un contrat (amendement 2, ligne 22).
+tard (guide, lu), et la reprise rapide n'est pas un contrat (§15.2, ligne 22).
 
-**Où poser la réserve : deux formes étudiées** (amendement 2, ligne 4). Une réserve se vide sur
+**Où poser la réserve : deux formes étudiées** (§15.2, ligne 4). Une réserve se vide sur
 le fil qui l'a ouverte, dans l'ordre : elle ne peut pas couvrir un lot, qui change de fil entre
 deux appels. Restent :
 - **une réserve par appel natif** (une par encodeur ouvert, par command buffer de Metal 3, par
@@ -211,7 +211,7 @@ de plusieurs sémaphores à compteur (« l'un d'eux ») ; Metal, voir ci-dessous
 la lecture des horodatages, et réveille le conducteur de `frame.md` par son `WakeHandle` (sans
 verrou ni allocation) **seulement** si quelqu'un l'a demandé (une place d'image en vol
 libérée, une lecture prête). **Rien d'armé, il dort sans délai** : zéro réveil quand rien
-n'est en vol (D16). *(porté en place le 2026-12-03 depuis l'amendement 10 ligne 228, validée ; le report écrit par l'architecte, validé par DEC-233 après deux lectures de sa conformité, ses écarts versés)* Une attache ou une attente d'outil plus basse que la valeur qu'il attend, ou d'échéance plus proche, le réveille par `wake_wait`, non final ; son échéance de panne ne recule pas (amendement 10 ligne 228). **« Délai passé » veut dire l'échéance atteinte** (retouches de l'amendement 8,
+n'est en vol (D16). *(porté en place le 2026-12-03 depuis le §15.10 ligne 228, validée ; le report écrit par l'architecte, validé par DEC-233 après deux lectures de sa conformité, ses écarts versés)* Une attache ou une attente d'outil plus basse que la valeur qu'il attend, ou d'échéance plus proche, le réveille par `wake_wait`, non final ; son échéance de panne ne recule pas (§15.10 ligne 228). **« Délai passé » veut dire l'échéance atteinte** (retouches du §15.8,
 ligne 23) : l'attente du veilleur (F19 `wait_any`) calcule son échéance une fois, sur l'horloge
 monotone, et ne rend « délai passé » que l'échéance atteinte ; un réveil sans cause (permis par
 toute attente de fil de la bibliothèque standard), ou un jeton de réveil gardé d'un réveil d'avant
@@ -220,7 +220,7 @@ délai. Sans cette règle, une attente rendrait « délai passé » après zéro
 de la carte serait déclarée à tort (§3.21). Coût : au plus une lecture de l'horloge et une des
 drapeaux par réveil sans cause ; rien par image. Essai `watch_wait_times_out_only_at_its_deadline`
 (un réveil posé d'avance : l'attente ne rend « délai passé » qu'à son échéance).
-*(Précisé le 2026-12-02, amendement 10 ligne 221 : l'arrêt du module et la chute de la part de
+*(Précisé le 2026-12-02, §15.10 ligne 221 : l'arrêt du module et la chute de la part de
 veille coupent l'attente en cours, `cut_wait` : le veilleur revient tout de suite,
 `WaitOutcome::Cut`, jamais un « délai passé », si bien que l'arrêt est retenu au plus
 `gpu.device.close_wait_ms`, travail en vol compris, dans les deux modes de Metal (en repli `slices`,
@@ -247,13 +247,12 @@ posée ; l'essai C-2 ne voit que notre allocateur, donc `bench/gpu-soumission` r
 allocations du système par l'outil d'Apple, et si elles existent, une notification n'est posée
 qu'une fois par file et par image en vol. **Repli écrit** (`gpu.watch.metal_mode = slices`) :
 l'attente bornée de l'événement de la file armée la plus ancienne (`wait(untilSignaledValue:
-timeoutMS:)`, macOS 12, iOS 15, A13), par tranches de `gpu.watch.metal_slice_us` dès qu'une file est armée (amendement 10 ligne 221, 2026-12-02 : la coupure de l'arrêt y est lue entre deux tranches)
+timeoutMS:)`, macOS 12, iOS 15, A13), par tranches de `gpu.watch.metal_slice_us` dès qu'une file est armée (§15.10 ligne 221, 2026-12-02 : la coupure de l'arrêt y est lue entre deux tranches)
  ; le retard d'une autre file est alors borné par une tranche, et rien
 d'armé, le fil dort toujours sans délai. Versions minimales : celles de ces deux fiches, toutes
 deux sous le plancher des systèmes d'Apple décidé (macOS 15, iOS 18, DEC-241, §3.6).
 
-**Le bloc et l'écouteur vivent plus longtemps que la dernière notification armée** (amendement
-2, ligne 6 ; P81). La fiche `notify(_:atValue:block:)` d'Apple (lue le 2026-11-27) ne dit ni que
+**Le bloc et l'écouteur vivent plus longtemps que la dernière notification armée** (§15.2, ligne 6 ; P81). La fiche `notify(_:atValue:block:)` d'Apple (lue le 2026-11-27) ne dit ni que
 Metal copie le bloc, ni qu'il retient l'écouteur : la frontière ne s'appuie sur aucune des deux
 conventions. Le veilleur note la plus haute valeur armée par file ; à la destruction de
 l'appareil (F3, §3.10), il n'arme plus rien, et c'est **l'attente unique de F3** qui couvre ses
@@ -262,7 +261,7 @@ et écouteur ; sinon, ou après une perte, bloc et écouteur sont gardés jusqu'
 portent ne tient que des valeurs `Send + Sync + 'static`). Essai
 `watcher_outlives_its_armed_notifications`.
 
-**Qui attend quoi à la destruction, et comment** (amendement 8, ligne 34). Une valeur atteinte ne
+**Qui attend quoi à la destruction, et comment** (§15.8, ligne 34). Une valeur atteinte ne
 dit pas que son bloc a tourné : Metal l'appelle après, par l'écouteur (« la notification est
 appelée après que la valeur du signal égale ou dépasse la valeur donnée », fiche
 `notify(_:atValue:block:)`, relue le 2026-11-29, qui ne dit pas quand). Chaque armement compte
@@ -279,13 +278,13 @@ rendormirait) ; après elle, il toucherait un bloc peut-être lâché. **Ce que 
 rien en vol, le cas ordinaire, une lecture atomique ; des blocs en vol, au plus un pas de plus
 que la fin du dernier, un réveil par pas, aucun cœur qui tourne (avant : une boucle qui cédait le
 cœur sans dormir, jusqu'à l'échéance si un bloc ne venait pas) ; par image, rien de plus que ce
-que le compte en vol coûtait déjà (le code le tenait avant que le design l'écrive, amendement 8,
+que le compte en vol coûtait déjà (le code le tenait avant que le design l'écrive, §15.8,
 ligne 37) : à chaque notification armée, donc à chaque image, une addition et une lecture
 (`SeqCst`) sur le fil de veille quand il arme, et une soustraction dans le bloc, sur le fil de
 l'écouteur de Metal, jamais sur un worker. **Un pas nul** est refusé à l'ouverture
 (`gpu.invalid_description`, comme toute taille nulle des options d'ouverture) : avec lui, « le
 plus court du pas et du temps qui reste » vaudrait zéro, et le fil tournerait ; la frontière ne
-revérifie pas les autres bornes du réglage, que `t3dd_gpu` tient. Sous Metal 4, le même fil attend ensuite, de la même façon, que chaque marque de retour soit rendue jusqu'à sa valeur armée : une valeur atteinte ne dit pas non plus que Metal a rendu le retour de l'envoi (amendement 10, ligne 55). Vulkan et Direct3D 12 n'ont pas de bloc de notification : rien à attendre
+revérifie pas les autres bornes du réglage, que `t3dd_gpu` tient. Sous Metal 4, le même fil attend ensuite, de la même façon, que chaque marque de retour soit rendue jusqu'à sa valeur armée : une valeur atteinte ne dit pas non plus que Metal a rendu le retour de l'envoi (§15.10, ligne 55). Vulkan et Direct3D 12 n'ont pas de bloc de notification : rien à attendre
 après les valeurs. Essai `close_waits_for_notification_blocks_by_steps`.
 
 Pourquoi un fil et pas l'interrogation à chaque réveil du conducteur : le conducteur dort

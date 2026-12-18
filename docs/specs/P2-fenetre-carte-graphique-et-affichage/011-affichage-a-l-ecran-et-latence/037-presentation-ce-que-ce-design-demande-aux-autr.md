@@ -4,21 +4,21 @@ Index : [presentation.md](011-presentation-sommaire-et-validation.md)
 ### 13.6 Ce que ce design demande aux autres designs
 
 **`gpu.md`** (`VALIDÉ`, DEC-241). **Les dix demandes du premier brouillon sont traitées** : les
-neuf premières sont acceptées par son amendement 1 (lignes 10 à 18 : `GpuSurface` est `Send` et
+neuf premières sont acceptées par son §15.1 (lignes 10 à 18 : `GpuSurface` est `Send` et
 les appels de la couche d'Apple prennent `MainThreadToken` ; le lien d'affichage et son puits ;
 DXGI ; Vulkan ; `present` à une heure et son ticket ; F31 étendue, sommeil refusé sur un worker ;
 la réécriture avant la soumission et la boîte aux lettres ; `CommandTape` est `Send` ; les
 `DisplayKey` des adaptateurs) ; la dixième (les poignées natives pour OpenXR), **rendue au
 mainteneur** (ligne 19), est tranchée par la question 8 (a) du §13.4 (DEC-251) : ci-dessous.
-**L'amendement 2** ne demande à ce design que de faire tourner l'essai de la vue fille sur la vue
+**Le §15.2** ne demande à ce design que de faire tourner l'essai de la vue fille sur la vue
 de winit (son §13.2) : c'est `metal_child_view_hosts_the_layer_on_winit_view`, au lot
-`presentation-L1`, fichier `crates/t3dd_present/tests/winit_child_view.rs` (§14). **L'amendement 3** (2026-11-28, DEC-247) **tient la dernière demande de ce design** : régler le
+`presentation-L1`, fichier `crates/t3dd_present/tests/winit_child_view.rs` (§14). **Le §15.3** (2026-11-28, DEC-247) **tient la dernière demande de ce design** : régler le
 lien d'affichage sans prêter la surface (`GpuSurface::display_link` rend un `DisplayLinkControl`,
 avec `set_paused`, `set_latency`, `set_rate_range`, sur le fil principal ; codes
 `gpu.surface.link_ended` et `gpu.surface.link_out_of_bounds` ; constante `APPLE_LINK_LATENCY_FRAMES`),
 écrite au §3.6 et au §3.12. Il demande en retour à ce design de régler le lien par ce contrôle et
 de détruire la surface d'une fenêtre sur le fil principal (§3.6, table « Qui crée, recrée et détruit
-la surface ») : c'est fait. **L'amendement 4** (2026-11-28, DEC-248, commit `5ea76bcc`) tient les
+la surface ») : c'est fait. **Le §15.4** (2026-11-28, DEC-248, commit `5ea76bcc`) tient les
 deux demandes que la troisième conformité de ce design a trouvées : (ligne 1) le lien **réveille le
 fil de présentation** à chaque mise à jour, par un `DisplayLinkSink { wake: std::thread::Thread }`
 donné à `display_link`, et ce fil lit l'image et ses deux heures par `GpuSurface::link_update()`
@@ -30,7 +30,7 @@ et ce que ce design fait d'un refus (§3.13). Leurs lots : la seconde partie de 
 dépendances fermes de `presentation-L2` (§14), qui seul pose le lien (`display_link` et son
 puits ; `presentation-L1` n'en pose aucun). Ce que ce texte suppose du lien, de son réveil, de ses
 heures, de ses réglages, de l'heure visée et de la destruction de la surface est écrit dans `gpu.md`
-sous ces noms. **Tenue autrement par `gpu.md`, amendement 5, ligne 6 (P194)** : l'arrêt de `gpu` n'attend pas les surfaces ; le cœur natif de l'appareil est possédé ensemble par l'appareil et ses surfaces vivantes ; après F3, la fin d'une surface rend directement si l'attente a été atteinte, sinon tout est gardé ; rien ne change après une perte. L'amendement 5 demande en retour à ce design (ligne 13) le cas « garde des images présentées contre sans garde » sous Metal dans `bench/pacing` : il est au §12, lot `bancs-L1`. **La demande née de la réponse 8** (DEC-251, amendement 1) **est servie par l'amendement 7 de
+sous ces noms. **Tenue autrement par `gpu.md`, §15.5, ligne 6 (P194)** : l'arrêt de `gpu` n'attend pas les surfaces ; le cœur natif de l'appareil est possédé ensemble par l'appareil et ses surfaces vivantes ; après F3, la fin d'une surface rend directement si l'attente a été atteinte, sinon tout est gardé ; rien ne change après une perte. Le §15.5 demande en retour à ce design (ligne 13) le cas « garde des images présentées contre sans garde » sous Metal dans `bench/pacing` : il est au §12, lot `bancs-L1`. **La demande née de la réponse 8** (DEC-251, §15.1) **est servie par le §15.7 de
 `gpu.md`** (commit `235df3ed`) et ses retouches (commits `15d7e818`, `e458f819`) : la session d'un
 casque dans ses frontières de Vulkan et de Direct3D 12 (F33, `create_xr_session` et `xr_adapter` de
 la réalisation, sous l'option Cargo `xr` que seule `t3dd_xr` active), `XrSessionParts` (l'enveloppe
@@ -38,10 +38,10 @@ la réalisation, sous l'option Cargo `xr` que seule `t3dd_xr` active), `XrSessio
 l'ordre de destruction, le verrou carte par carte (`xr_audit_gate`, `gpu.path_blocked { capability:
 "xr_session" }`), l'essai `xr_session_refused_until_audited` ; et, par analogie, le casque d'Apple
 dans sa frontière Metal (F34, `CompositorFrameGate`, lot `metal-pont-xr`). Ce design les prend sous
-ces noms (amendement 2 : §3.6, §3.17, §9, §10, §14), et répond à ce que `gpu.md` lui demande en
+ces noms (§15.2 : §3.6, §3.17, §9, §10, §14), et répond à ce que `gpu.md` lui demande en
 retour : la marge de la reprise est `xr.busy_retry_margin_permille`, ses comptes sont dans
 `xr.status` et `LostReason::RuntimeQueueBusy` ; `create_xr_session` est appelée sur `t3dd-xr-frame` ;
-le chemin visionOS est au §3.17. **Trois demandes neuves de l'amendement 2**, textes proposés dans
+le chemin visionOS est au §3.17. **Trois demandes neuves du §15.2**, textes proposés dans
 le compte rendu de l'architecte, à verser par l'agent qui conduit (DEC-233) :
 1. **précision** : FX4 de `t3dd_openxr_bridge` garde l'attente d'image et ne reçoit plus le flot,
    mais **n'appelle pas `XrFrameGate`** : une crate-frontière n'emploie aucune crate du moteur
@@ -77,7 +77,7 @@ le compte rendu de l'architecte, à verser par l'agent qui conduit (DEC-233) :
 4. **Écrire au §3.5 le choix de ce design**, que `frame.md` laissait ouvert : le conducteur passe sur
    un fil dédié dès que le module `window` est présent, et reste sur le fil principal sans lui ; sans
    cette ligne, `frame.md` resterait faux sur un hôte avec fenêtre.
-5. **La route de la demande d'image du système** (§3.12) : **tenue** par l'amendement 13 de
+5. **La route de la demande d'image du système** (§3.12) : **tenue** par le §15.13 de
    `frame.md`, point 91 (`ImageRequests`, `ImageRequestHandle::request(stage: OutputId)` et
    `request_all()`, `FrameConductor::image_requests`, `OutputStage::system_image_requested`, au plus
    une image par étage entre deux images, une lecture atomique par cycle), lot `frame-demande-image`,
@@ -89,7 +89,7 @@ le compte rendu de l'architecte, à verser par l'agent qui conduit (DEC-233) :
    (`present(&self, last, inputs: &InputSinceBoundary, target_display)`), sans rien y ajouter, et
    ses lots qui le lisent (`exemple-L2`, `presentation-L4`) en dépendent (§14).
 7. Rien d'autre : `PresentationClock` sert tel quel ; `OutputStage` sert tel qu'il est codé
-   (amendements 8 et 9), plus `system_image_requested` (point 5). Le texte des points 1 à 4 reste à
+   (§15.8 et §15.9), plus `system_image_requested` (point 5). Le texte des points 1 à 4 reste à
    écrire à `frame.md` par l'agent qui conduit (`002-table-des-lots.md` : « leur texte entre à `frame.md` par
    un amendement à la validation de `presentation.md` »).
 
@@ -153,12 +153,12 @@ s'écrive ; le compte rendu de l'architecte les lui remet, ligne par ligne.
 | `renderer.md` | P2 | lire la caméra par cette adresse, dans toute passe qui la lit | idem, avant le premier lot de `renderer.md` |
 | `shaders-et-pipelines.md` | P2 | compiler au chargement les variantes de la passe finale (une par profil de sortie) et le noyau du verrou par la carte graphique (C-3) | idem |
 | `image-finale.md` | P3c | remplir le contrat de la passe finale (§3.13) | le brief de P3c |
-| le design de l'export et de l'empaquetage Windows (amendement 12) | P8 | **selon la réponse à la question 9 du §13.4 (DEC-273, 2026-11-30 : livrer les deux fichiers)** : poser `GameInputRedist.dll` et `GameInputRawInputProxy.exe` de l'architecture du jeu à côté de son exécutable (jamais ceux d'une autre architecture, GI4), avec **la licence de Microsoft jointe** dans le dossier livré ; **un réglage du projet de l'export qui dit si les deux fichiers sont livrés, défaut « livrés »** (le retirer fait servir le repli sur les machines sans le redistribuable, §13.1, et l'export le redit) ; **prévenir l'auteur du jeu** : à chaque export Windows qui livre les fichiers, le résultat de la commande d'export (terminal, MCP, UTCP) et le panneau d'export de l'éditeur portent un avis nommé, qui dit que deux fichiers de Microsoft sont joints sous la licence de Microsoft, ce qu'elle demande à la licence du jeu (une protection de ces fichiers au moins égale, ni démontage ni diffusion seuls, la garantie due à Microsoft, ni ses marques), que ces fichiers peuvent envoyer des données d'usage à Microsoft, et comment les retirer (le réglage) ; la page du manuel d'export (en anglais, `docs/help/`) dit la même chose et renvoie au texte de la licence ; la page `docs/manual/gamepads.md` d'`entrees-gameinput` le dit déjà pour P2 (ci-dessous) ; le moteur, lui, tient sans rien supposer : il prend ce qu'il trouve sur la machine (§3.9) ; la version du paquet épinglée et son empreinte | ce design (§10, ligne du moteur d'exécution de GameInput) et DEC-273 |
+| le design de l'export et de l'empaquetage Windows (§15.12) | P8 | **selon la réponse à la question 9 du §13.4 (DEC-273, 2026-11-30 : livrer les deux fichiers)** : poser `GameInputRedist.dll` et `GameInputRawInputProxy.exe` de l'architecture du jeu à côté de son exécutable (jamais ceux d'une autre architecture, GI4), avec **la licence de Microsoft jointe** dans le dossier livré ; **un réglage du projet de l'export qui dit si les deux fichiers sont livrés, défaut « livrés »** (le retirer fait servir le repli sur les machines sans le redistribuable, §13.1, et l'export le redit) ; **prévenir l'auteur du jeu** : à chaque export Windows qui livre les fichiers, le résultat de la commande d'export (terminal, MCP, UTCP) et le panneau d'export de l'éditeur portent un avis nommé, qui dit que deux fichiers de Microsoft sont joints sous la licence de Microsoft, ce qu'elle demande à la licence du jeu (une protection de ces fichiers au moins égale, ni démontage ni diffusion seuls, la garantie due à Microsoft, ni ses marques), que ces fichiers peuvent envoyer des données d'usage à Microsoft, et comment les retirer (le réglage) ; la page du manuel d'export (en anglais, `docs/help/`) dit la même chose et renvoie au texte de la licence ; la page `docs/manual/gamepads.md` d'`entrees-gameinput` le dit déjà pour P2 (ci-dessous) ; le moteur, lui, tient sans rien supposer : il prend ce qu'il trouve sur la machine (§3.9) ; la version du paquet épinglée et son empreinte | ce design (§10, ligne du moteur d'exécution de GameInput) et DEC-273 |
 | le plan (`docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`, règles de lancement) et `gpu.md` (lots `d3d12-*`) (amendement 12, point 29) | P2 | **la règle de fusion du code propre à Windows**, que ce design n'écrit que pour ses lots (§13.1, ligne « DEC-142 (3) pour le code de Windows ») : tant que le Mac ne compile pas ce code, il fusionne après sa relecture, sa conformité et les contrôles du Mac, et la CI de Windows le compile à la porte ; le rapport dit que DEC-142 (3) n'est pas tenue pour lui jusque-là ; et, pour les crates qui tirent l'allocateur, ce que demande leur compilation pour Windows sur le Mac (un compilateur C et le kit de Windows, ou une option de l'allocateur par cible, sur le modèle d'`alloc-option-par-cible`) | l'agent qui conduit (le plan) ; l'architecte de `gpu.md` |
 | `mecaniques-de-jeu.md` | P7 | créer le profil d'un joueur et le lier à lui (`setting.user.create` et le lien que `reglages.md` §3.4 confie « au module qui les crée ») ; d'ici là, la règle du joueur seul du §3.10 | le brief de P7 (`docs/specs/P7-code-de-jeu/000-presentation-du-chantier/001-chantier-code-de-jeu.md`) |
 | `interface-de-jeu.md` | P3b | le presse-papiers ; l'allumage de la saisie de texte par champ ; la lecture des faits `platform.a11y.*` et de la zone sûre ; **l'écran de calibration du blanc de papier** (DEC-158, T-LAT-12), qui écrit `present.hdr.paper_white_nits` ; le menu de remappage (sur `input.command.list`, `input.row.*`, `input.shape.set`, `input.element.wait`) ; **trois lots écrits ici et sans lot en P2** : le stylet, la saisie de texte sous iOS et Android, l'accessibilité sous Linux et Android (table des chemins, §13.1) | le brief de P3b |
 
-**`core.md`**, trois demandes de plus (amendement 8 points 87, 89 et 93) : (5) `BoundedQueue` : une lecture qui ne tourne jamais en attente, qui rend la valeur prête en tête, ou rien si la tête est vide ou réservée et pas encore écrite (la frontière des entrées peut sinon attendre, rarement, quand deux écrivains injectent en même temps) ; (6) `PrepareContext::offer_taken(name) -> Result<bool, EngineError>` (donné par `core.md` amendement 25 point 288, qui refuse un nom que le module ne déclare pas offrir ; accordé par l'amendement 8 point 108) : vrai quand un module présent déclare prendre cette offre (l'anneau de la fenêtre ne s'ouvre alors que si un module le prend) ; (7) l'hôte des modules garde entière l'erreur d'une préparation refusée, son code, son message (texte fixe et arguments) et son champ, telle que le module l'a rendue, sans la recopier en argument d'un message à lui (un argument se coupe à 47 octets), et la rend dans `module.start_failed`, le changement enregistré, `module.stopped` et `module.status`, en plus de `module.step_failed`. Lots : ceux de `core.md` qui les donnent ; d'ici là rien ne change dans `t3dd_input`.
+**`core.md`**, trois demandes de plus (amendement 8 points 87, 89 et 93) : (5) `BoundedQueue` : une lecture qui ne tourne jamais en attente, qui rend la valeur prête en tête, ou rien si la tête est vide ou réservée et pas encore écrite (la frontière des entrées peut sinon attendre, rarement, quand deux écrivains injectent en même temps) ; (6) `PrepareContext::offer_taken(name) -> Result<bool, EngineError>` (donné par `core.md` §15.24 point 288, qui refuse un nom que le module ne déclare pas offrir ; accordé par le §15.8 point 108) : vrai quand un module présent déclare prendre cette offre (l'anneau de la fenêtre ne s'ouvre alors que si un module le prend) ; (7) l'hôte des modules garde entière l'erreur d'une préparation refusée, son code, son message (texte fixe et arguments) et son champ, telle que le module l'a rendue, sans la recopier en argument d'un message à lui (un argument se coupe à 47 octets), et la rend dans `module.start_failed`, le changement enregistré, `module.stopped` et `module.status`, en plus de `module.step_failed`. Lots : ceux de `core.md` qui les donnent ; d'ici là rien ne change dans `t3dd_input`.
 
 **`ordonnanceur.md`** : les fils se déclarent (§3.6). Une demande (amendement 8 point 101) : chaque raison statique d'une erreur de `t3dd_tasks` qu'un appelant met en argument de message (`ThreadSpawnFailed::reason`) tient en 47 octets, vérifié par un essai de `t3dd_tasks` (celle du fournisseur sans fil en fait 50) ; et le refus d'un travail des commandes (`job.rs`, `refusal`) écrit sa cause dans son texte fixe, selon la variante, au lieu de mettre le texte de l'erreur en argument, la règle du point 93.
 

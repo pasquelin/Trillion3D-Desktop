@@ -205,10 +205,10 @@ correction de l'inventaire), et l'éditeur montre le cas pour que l'auteur le d�
 | politique d'un pipeline non prêt, inventaire, cache, préchauffage, commandes du domaine `shader`, morceaux | `gpu.md` §13.6 | §3.6, §3.8, §3.9, §3.10, §3.15, §9 |
 | noyaux de `t3dd_gpu_kernels` | `gpu.md` §3.15 | §3.14 |
 | artefacts scellés, table des empreintes et capacités exigées, signature hors du jeu | `gpu.md` §3.14 | §3.4 (d'où viennent les capacités, API par API), §3.10, §3.11 |
-| signer par **la même paire de développement de la machine** que l'outillage, et **poser la clé publique** pour les builds de développement de l'éditeur et des exemples | `gpu.md` amendement 62 ligne 16 (b), `workspace.md` §15.68 point 8 | §3.11 (une seule écriture de la clé, partagée avec l'outillage ; la clé posée par la commande de l'outillage `dev.program.launch`, dans l'environnement de l'enfant seul) |
-| reprendre la forme de la table signée, et en déplacer l'écrivain dans la crate du format des paquets | `gpu.md` amendement 62 ligne 13 (b), `workspace.md` §15.69 point 5 | §3.10 (la forme, telle quelle), §3.11, lot `shader-build-L1` |
+| signer par **la même paire de développement de la machine** que l'outillage, et **poser la clé publique** pour les builds de développement de l'éditeur et des exemples | `gpu.md` §15.61 ligne 16 (b), `workspace.md` §15.68 point 8 | §3.11 (une seule écriture de la clé, partagée avec l'outillage ; la clé posée par la commande de l'outillage `dev.program.launch`, dans l'environnement de l'enfant seul) |
+| reprendre la forme de la table signée, et en déplacer l'écrivain dans la crate du format des paquets | `gpu.md` §15.61 ligne 13 (b), `workspace.md` §15.69 point 5 | §3.10 (la forme, telle quelle), §3.11, lot `shader-build-L1` |
 | reprendre ou remplacer la ligne `// t3dd-needs:` | `workspace.md` §15.69 point 6 | §3.4 (reprise : la seule déclaration à la main, lue par une seule écriture) |
-| la convention de liaison : ressources 0, échantillonneurs 1, données poussées 2 | `gpu.md` amendement 65 ligne 4 (c) | §3.7 (le bloc des données poussées) |
+| la convention de liaison : ressources 0, échantillonneurs 1, données poussées 2 | `gpu.md` §15.64 ligne 4 (c) | §3.7 (le bloc des données poussées) |
 | variantes de la passe finale et noyau du verrou, au chargement | `presentation.md` §13.6, `002-table-des-lots.md` | §3.14 |
 | pipelines de l'interface | `interface-de-jeu.md` §13.6 point 15 | §3.14 |
 | noyau de durée réglée, marque `development` | `mires.md` | §3.14 |
@@ -253,7 +253,7 @@ correction de l'inventaire), et l'éditeur montre le cas pour que l'auteur le d�
 [005-api-publique.md](005-api-publique.md)
 ## 5. Modèle d'exécution
 
-- **Hors image, en travail de fond du module** (`core.md` amendement 86, `spawn_background`) :
+- **Hors image, en travail de fond du module** (`core.md` §15.84, `spawn_background`) :
   (a) la **lecture d'un paquet**, travail bloquant (il lit un fichier : l'étagère bloquante de la bande
   `Deferred`, au plus `task.service.max_blocking` à la fois), indivisible, priorité `Normal` ;
   (b) la **reconstruction d'une table des variantes** (après une fin de création, un rechargement, une
@@ -431,7 +431,7 @@ Recherche faite le 2026-12-11 (DEC-313), après l'étude du 2026-11-18 ; revue l
 |--------------------------------|-------------|-------------|----------------|
 | Compiler Slang (P2) | `slangc` lancé à part : aucun `unsafe` | liaison `shader-slang` 0.1.0 (juillet 2025, MIT OR Apache-2.0, une version, build docs.rs en échec : [lib.rs](https://lib.rs/crates/shader-slang)) : crate-frontière | A ; B par la règle de bascule du §3.11 |
 | Lire un paquet sans désérialisation (P2) | `rkyv` 0.8 (pile) | `serde` | A |
-| Lancer un compilateur, arrêter son arbre, attendre sa fin sans sonder (P2) | `t3dd_process_transport` (`core.md` amendement 74), surface `ToolRuns` demandée (§13.6) | `std::process` seul (pas d'arbre arrêté, sondage par `try_wait`) | A ; B rejetée (§11) |
+| Lancer un compilateur, arrêter son arbre, attendre sa fin sans sonder (P2) | `t3dd_process_transport` (`core.md` §15.72), surface `ToolRuns` demandée (§13.6) | `std::process` seul (pas d'arbre arrêté, sondage par `try_wait`) | A ; B rejetée (§11) |
 | Savoir qu'une source a changé (P2, service seulement) | `notify` 9.0.0 | relève des dates (le premier brouillon) | A ; B en repli seulement (`PollWatcher` de `notify`) |
 | Signer (P2, outil seulement) ; empreintes | `ed25519-compact` 2.6.1, MIT ([crates.io](https://crates.io/crates/ed25519-compact)), déjà dans `Cargo.lock` par `workspace.md` §15.68 point 9 ; les empreintes par `t3dd_collections::ContentHash` (BLAKE3 du socle, la seule écriture) | — | — |
 | Lire la réflexion JSON | `serde_json` (pile) | — | — |
@@ -444,7 +444,7 @@ Recherche faite le 2026-12-11 (DEC-313), après l'étude du 2026-11-18 ; revue l
 | `serde`, `serde_json`, `bytemuck` | pile | — | — | contrôlées | admises |
 | `t3dd_gpu` | du dépôt | dans `t3dd_shader_build` sous son option `compile` seulement (pas sous `signing`) : la table des chemins, pour juger les noms de capacités (§3.4) | — | — | admise ; **pas** dans `t3dd_shader_package` |
 | `notify` | `=9.0.0` (2026-11-21), épinglée | dans `t3dd_shader_build`, sous son option `service` seulement : options par défaut (`macos_fsevent`) ; ni `serde`, ni `tokio`, ni `futures`, ni `macos_kqueue` | CC0-1.0 | résolue le 2026-12-14 pour `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc` et toutes les cibles : `notify-types` 2.3.1 (MIT OR Apache-2.0), `walkdir` 2.5.1 et `same-file` 1.0.6 (Unlicense OR MIT), `xxhash-rust` 0.8.21 (BSL-1.0), `log` 0.4.35, `bitflags` 2.13.2, `libc` 0.2.191 (MIT OR Apache-2.0) ; macOS : `objc2-core-foundation` et `objc2-core-services` 0.3.2 (Zlib OR Apache-2.0 OR MIT) ; Linux : `inotify` 0.11.5 et `inotify-sys` 0.1.8 (ISC), `mio` 1.2.6 (MIT) ; BSD et iOS : `kqueue` 1.2.1, `kqueue-sys` 1.1.2 (MIT) ; Windows : `windows-sys` 0.61.2, `windows-link` 0.2.1 (MIT OR Apache-2.0), `winapi-util` 0.1.11 (Unlicense OR MIT) | admise : `cargo deny check licenses` avec le `deny.toml` du dépôt, **« licenses ok »** sur toutes les cibles (2026-12-14) ; CC0-1.0, BSL-1.0, ISC et Zlib sont dans la liste blanche ; téléchargement permis par DEC-317 (licence de la liste blanche, version épinglée, raison écrite : §3.12) ; aucun `unsafe` chez nous (API sûre) |
-| `t3dd_process_transport` | du dépôt | option `runs` (demandée), sans l'option `provider` ; sous `signing` seule, sans option (`programs_on_path`, demandée, hors de toute option) | — | `rustix` (Unix), `process-wrap` 11.1.0 (Windows), déjà contrôlées par `core.md` amendement 74 point 15 | admise (crate du moteur) |
+| `t3dd_process_transport` | du dépôt | option `runs` (demandée), sans l'option `provider` ; sous `signing` seule, sans option (`programs_on_path`, demandée, hors de toute option) | — | `rustix` (Unix), `process-wrap` 11.1.0 (Windows), déjà contrôlées par `core.md` §15.72 point 15 | admise (crate du moteur) |
 | `t3dd_user_folders` | du dépôt | sous `signing` : le dossier de données de la personne, où vit la graine | — | — | admise (le socle) |
 
 **Outils lancés à part, ni liés ni livrés.** DEC-158 admet déjà « les convertisseurs de shaders d'Apple

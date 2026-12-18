@@ -18,7 +18,7 @@ exécuté.
 La couche offre :
 
 - les formats, espaces de couleur (SDR, scRGB ou EDR, PQ, HLG) et modes que l'API annonce ;
-  **les métadonnées HDR suivent l'espace** (amendement 8, ligne 11) : `configure` qui change
+  **les métadonnées HDR suivent l'espace** (§15.8, ligne 11) : `configure` qui change
   l'espace de couleur ou la plage étendue **retire** les métadonnées posées avant (sous Metal,
   `setEDRMetadata(None)`, sûre ; le défaut d'Apple est nul, « le système n'applique aucune
   adaptation de tonalité », fiche `edrMetadata` de `CAMetalLayer`, lue le 2026-11-29), avant de
@@ -243,7 +243,7 @@ La couche offre :
      « indisponible » rend `gpu.surface.window_unavailable`.
      - Sous macOS, seule la sorte AppKit est acceptée : un pointeur vers un `NSView`, que la crate
        dit accessible « seulement depuis le fil principal » (fiche `AppKitWindowHandle`, lue).
-     - Sous iOS, iPadOS, tvOS et visionOS (ces deux derniers depuis l'amendement 7, DEC-252),
+     - Sous iOS, iPadOS, tvOS et visionOS (ces deux derniers depuis le §15.7, DEC-252),
        seule la sorte UIKit est acceptée : un pointeur vers un `UIView`, même règle (fiche
        `UiKitWindowHandle`, lue), avec la même attache en sous-couche ; les quatre systèmes
        prennent le même code (`cfg` des systèmes d'Apple autres que macOS).
@@ -251,12 +251,12 @@ La couche offre :
        sorte reçue), avant tout message.
      - **L'attache de la couche à la vue** se fait sur le fil principal (P154 ; `NSView` et `UIView`
        sont déclarées `@MainActor`, fiches lues le 2026-11-27), **par les liaisons sûres des deux
-       bibliothèques de vues** : `objc2-app-kit` 0.3.2 sous AppKit (amendement 5, ligne 9) et
-       `objc2-ui-kit` 0.3.2 sous UIKit (amendement 7 : `UIView` y est une classe réservée au fil
+       bibliothèques de vues** : `objc2-app-kit` 0.3.2 sous AppKit (§15.5, ligne 9) et
+       `objc2-ui-kit` 0.3.2 sous UIKit (§15.7 : `UIView` y est une classe réservée au fil
        principal, et `layer` y est une méthode sûre, source généré lu sur docs.rs le 2026-11-29).
        Avant tout autre message, la frontière vérifie la classe de la vue par une conversion typée,
        sûre (`downcast_ref` d'`objc2` vers `NSView` ou `UIView`) ; seule reste `unsafe` la
-       conversion du pointeur de la poignée en référence (P169). Puis, **sans jamais toucher la couche de la vue reçue** (amendement 2,
+       conversion du pointeur de la poignée en référence (P169). Puis, **sans jamais toucher la couche de la vue reçue** (§15.2,
        ligne 17 ; P170) :
        - **sous AppKit**, la frontière crée **sa propre vue fille**, qui héberge la couche de
          Metal. La procédure, sur le fil principal, une fois à la création de la surface :
@@ -315,7 +315,7 @@ La couche offre :
          `layer_resize_closes_its_transaction`) ; elle est retirée de sa
          couche mère à la destruction de la surface.
 
-       **Qui tient la vue fille** (amendement 3, ligne 7). **La table du fil principal** de la
+       **Qui tient la vue fille** (§15.3, ligne 7). **La table du fil principal** de la
        frontière (demande 2, « où vit le lien »), sans marque : l'entrée de la surface y garde la
        vue fille (AppKit) ou la référence de la sous-couche à retirer (UIKit), créée à
        `create_surface`, recadrée par `resize_layer` et retirée à la destruction, tout sur le fil
@@ -332,9 +332,9 @@ La couche offre :
        attente sur le chemin de chaque image, écartés. Avec le lien, l'image vient du délégué, sur
        le fil principal, et passe au fil de présentation par le puits, sous la marque de l'image
        (P177). Lâchée hors du fil principal, la surface lève son drapeau « fini » et demande sa fin
-       à la file principale (`exec_async` de `dispatch2`, sans attente ; amendement 5, ligne 10) :
+       à la file principale (`exec_async` de `dispatch2`, sans attente ; §15.5, ligne 10) :
        sa vue fille, sa dernière image visible et son lien, mis en pause par le délégué, vivent
-       jusqu'au tour suivant de la file principale, sans attendre un autre appel (amendement 7).
+       jusqu'au tour suivant de la file principale, sans attendre un autre appel (§15.7).
 
        `CAMetalLayer` est déclarée `Sendable` et n'est pas `@MainActor`. `nextDrawable` se fait
        dans une réserve de libération (P181), comme la fiche de `CAMetalLayer` le demande.
@@ -348,7 +348,7 @@ La couche offre :
        `child_view_passes_events_to_its_parent`, `child_view_stays_under_existing_subviews` (une
        sous-vue posée avant la surface reste visible et reçoit ses clics) ;
   2. **acceptée : le lien d'affichage de Metal** (macOS 14, iOS 17 ; fiche `CAMetalDisplayLink`
-     d'Apple, relue le 2026-11-28, amendement 3, ligne 1). La couche le crée sur la couche de la
+     d'Apple, relue le 2026-11-28, §15.3, ligne 1). La couche le crée sur la couche de la
      surface (`init(metalLayer:)`), le pose sur la boucle du fil principal dans les modes
      communs (`add(to:forMode:)`), règle sa latence (le nombre d'images en vol : « les seules
      valeurs admises sont 1.0 et 2.0 », fiche `preferredFrameLatency`, lue ; P155) et sa plage de
@@ -361,7 +361,7 @@ La couche offre :
      présentée** suit la table ci-dessus (tenue, reprise à la mise à jour suivante) ; ce que Metal
      en ferait autrement n'est pas vérifié (P157, lot `metal-L1`). Sans lien : la présentation à
      une heure, ou après une durée minimale, que Metal offre au command buffer (non relue, P158).
-     **Jamais une présentation à une heure tant qu'un lien sert la surface** (amendement 4,
+     **Jamais une présentation à une heure tant qu'un lien sert la surface** (§15.4,
      ligne 2) : la fiche de `metalDisplayLink(_:needsUpdate:)`
      (https://developer.apple.com/documentation/quartzcore/cametaldisplaylinkdelegate/metaldisplaylink(_:needsupdate:),
      lue le 2026-11-28) dit, en avertissement : « employer, à la place de `present()`, des méthodes

@@ -69,7 +69,7 @@ aussi un travail du lot de service.
 **L'ordre de démarrage du moteur entier** (accords avec `reglages.md` et `ordonnanceur.md`) :
 
 1. La façade lance l'horloge monotone (`MonotonicClock::start`, §4 : l'origine de `Nanos`, sans
-   étalonnage depuis l'amendement 3) et déclenche l'étalonnage du chronomètre d'un fil
+   étalonnage depuis le §15.2) et déclenche l'étalonnage du chronomètre d'un fil
    (`ThreadStopwatch::calibrate`, §4) : `quanta` s'y étalonne, une seule fois pour tout le
    processus (§3.3), avant tout thread du moteur ; elle passe l'horloge monotone au journal
    (`t3dd_journal::set_clock`, §3.5) ; elle
@@ -107,7 +107,7 @@ aussi un travail du lot de service.
    `ServiceContext` du premier lot de service (`output`) ; puis `prepare` des modules, rang par
    rang, en parallèle dans un rang (`spawn_boxed` et attente coopérative de la façade) ; puis
    `install` dans l'ordre du tri, dans ce premier lot de service. Un hôte sans conducteur ne
-   crée pas de tableau (`output` vaut `None`). Amendement 25 point 268.
+   crée pas de tableau (`output` vaut `None`). §15.24 point 268.
 8. La façade crée le conducteur de `frame.md`, lui donne le tableau des sorties et l'attente de
    l'hôte, et implémente ses `ServiceHooks` ; la première frame part.
 
@@ -117,7 +117,7 @@ aussi un travail du lot de service.
 passe au nœud S3 du point de service qui suit la fin de `prepare`. `module.disable` refuse si un module
 demandé allumé le requiert (la réponse les nomme) ou, avec `cascade`, éteint aussi ceux-là, dans
 l'ordre inverse du tri. Ces refus, et « rien à faire », sont décidés par l'hôte et portés par la
-réponse finale ; après `pending`, `module.get_switch_outcome` les rend (amendement 25 points 265
+réponse finale ; après `pending`, `module.get_switch_outcome` les rend (§15.24 points 265
 et 267). Ce que « sans redémarrer » permet ou non pour un module donné : son
 design le dit (brief, DEC-101) ; `module.enable` rend alors `unavailable` avec la raison.
 
@@ -154,8 +154,8 @@ touche, et le module visé).
 | `settings_changed` | un réglage d'un ensemble du module a changé à une frontière | idem |
 | `stop` à l'arrêt | `engine.stop` | quand tous les mondes sont rentrés, dans l'ordre inverse du tri, rang par rang ; **après** la copie des changements non enregistrés (ci-dessous) |
 
-**Arrêter sans perdre le travail** (amendement 25 point 270 ; `scene.md` amendement 22 points 3
-et 9 ; `commandes.md` amendement 43 point 72 (d) ; DEC-270, DEC-274). Avant d'arrêter quoi que
+**Arrêter sans perdre le travail** (§15.24 point 270 ; `scene.md` amendement 22 points 3
+et 9 ; `commandes.md` §15.42 point 72 (d) ; DEC-270, DEC-274). Avant d'arrêter quoi que
 ce soit, la façade demande à chaque module en marche son gardien de travail non enregistré
 (`RunningModule::keep_unsaved(&self) -> Option<Box<dyn UnsavedKeeper>>`, `None` par défaut et
 quand rien n'est modifié : aucun coût), par l'hôte, au nœud S3 d'un lot de service. Le gardien
@@ -168,7 +168,7 @@ d'écrire (point 274) ; une piste retirée avant d'avoir servi, dont les documen
 copie qui échoue. Elle fait
 avancer chaque gardien dans un travail de fond (`UnsavedKeeper::step(&mut self, ctx: &mut
 JobCtx<'_>) -> Result<JobStep, CommandError>`, jusqu'à `JobStep::Done`), dans la borne
-`engine.stop.user_files_budget_ms` (la même que l'attente des fichiers du joueur, amendement 25
+`engine.stop.user_files_budget_ms` (la même que l'attente des fichiers du joueur, §15.24
 point 21). Une copie qui échoue, ou qui n'a pas fini à la borne, fait **refuser** l'arrêt
 (`engine.unsaved_not_kept`, avec les documents et l'erreur) avant que rien ne soit arrêté : le
 moteur continue, rien n'est perdu ; la personne rappelle `engine.stop`, enregistre, ou choisit
@@ -213,23 +213,23 @@ système]` ; la règle ne suppose aucune durée (DEC-148). Essai : `a_system_sto
 (un arrêt du système simulé ; la copie faite ; puis une copie qui échoue : la ligne `error` nomme
 les documents, l'arrêt continue). Qui reçoit les signaux du système,
 ce qu'ils demandent, ce que fait un signal pendant un arrêt et ce qui reste à la fin de l'hôte :
-amendement 53, points 2 à 8.
+§15.51, points 2 à 8.
 
-**L'ordonnanceur s'arrête depuis le fil de l'hôte** (point 278 (m) ; `ordonnanceur.md` amendement 34
+**L'ordonnanceur s'arrête depuis le fil de l'hôte** (point 278 (m) ; `ordonnanceur.md` §15.34
 point 20). L'hôte arrête son ordonnanceur depuis son propre fil, avant de lâcher sa poignée et avant
 de vider et fermer le fichier du journal, par `Scheduler::stop_here` : un arrêt qui ne dépend pas des
 autres poignées de l'ordonnanceur et attend, comme `stop`, la fin des pas en cours et la sortie des
 workers de frame, là où son fil peut attendre (sous le web, il n'attend pas) ; `Arc::try_unwrap` ne
 décide plus si l'hôte arrête. Essai `engine_stop_waits_while_a_task_command_holds_the_scheduler`. Lot : `tasks-fin-sans-blocage`, par
-exception sur `crates/t3dd_engine/src/stop.rs` (le seul appel de l'arrêt, la documentation de `StopReport::workers_left` et les commentaires qui nomment l'arrêt de l'hôte ; `ordonnanceur.md` amendement 34 point 20, accord du 2026-12-01, écrit par l'architecte, validé par DEC-233 après sa conformité) et sur
-`crates/t3dd_engine/tests/l7a_host.rs` (cet essai). Lot : `tasks-fin-sans-blocage`, par exception sur `crates/t3dd_module/src/opener.rs` (la seule ligne `# Errors` de `ModuleOpener::open_lane`, le code `task.lane_too_large` ; `ordonnanceur.md` amendement 34 point 14, accord des paniques du troisième relais, écrit par l'architecte, validé par DEC-233 après sa conformité ; versé ici le 2026-12-02 par l'agent qui conduit).
+exception sur `crates/t3dd_engine/src/stop.rs` (le seul appel de l'arrêt, la documentation de `StopReport::workers_left` et les commentaires qui nomment l'arrêt de l'hôte ; `ordonnanceur.md` §15.34 point 20, accord du 2026-12-01, écrit par l'architecte, validé par DEC-233 après sa conformité) et sur
+`crates/t3dd_engine/tests/l7a_host.rs` (cet essai). Lot : `tasks-fin-sans-blocage`, par exception sur `crates/t3dd_module/src/opener.rs` (la seule ligne `# Errors` de `ModuleOpener::open_lane`, le code `task.lane_too_large` ; `ordonnanceur.md` §15.34 point 14, accord des paniques du troisième relais, écrit par l'architecte, validé par DEC-233 après sa conformité ; versé ici le 2026-12-02 par l'agent qui conduit).
 
 **Une panique qui arrête le moteur** (point 278 (n) ; `ordonnanceur.md` §3.24 et amendement 34
 point 21 (d) ; point 278 (n)). Une panique d'un nœud du gabarit ou d'un nœud exclusif du lot de
 service, ou, quand `task.panic.on_system` vaut `stop`, d'un nœud de système (l'exécution finit en
 `task.node_panicked`), et, sous le même réglage, le sujet `task.worker_panicked` que la pompe des
 sujets de la façade (`TaskEvents`) lit à son point de service (lu par le conducteur à chaque cycle,
-réveillé par la panique au repos : amendement 52), font arrêter le moteur dans l'ordre
+réveillé par la panique au repos : §15.50), font arrêter le moteur dans l'ordre
 par la façade, qui publie d'abord `engine.stopped_on_panic` (§9), avec la source `template_node`,
 `system` ou `worker`. L'issue d'une exécution qui échoue ne dit pas encore l'origine du nœud :
 demandée à `ordonnanceur.md` (point 278 (n)). Rien de cela n'est codé aujourd'hui : lot `core-L7b`
@@ -239,9 +239,9 @@ essais `engine_stops_in_order_on_a_worker_panic_when_on_system_is_stop`,
 `engine_stops_in_order_on_a_template_node_panic`. D'ici là, en `stop`, le worker finit et le moteur
 continue.
 
-**La pompe d'un fil attaché** (`ordonnanceur.md` amendement 34 point 24 ; point 279).
+**La pompe d'un fil attaché** (`ordonnanceur.md` §15.34 point 24 ; point 279).
 `AttachedThread::pump` rend `Result<PumpReport, TaskError>` et refuse `task.wait_inside_task` quand
-il est appelé depuis une tâche (`ordonnanceur.md` amendement 34 point 24). La façade n'appelle pas
+il est appelé depuis une tâche (`ordonnanceur.md` §15.34 point 24). La façade n'appelle pas
 `pump` (ni ce design ni `crates/t3dd_engine/src`, lus le 2026-11-30) ; si un lot l'y appelle, c'est
 sur le fil de l'hôte, hors de toute tâche, et l'erreur remonte en `EngineError` de même code, jamais
 avalée.
@@ -278,13 +278,13 @@ demande, et `module.get_switch_outcome {invocation}` la rend à qui a reçu `pen
 | Allocateur global, arènas de tâche, tampons de frame, pools, étiquettes mémoire, pression, vidage des caches, allocateur de comptage | `t3dd_alloc` | §6 |
 | Hachage des tables, empreinte de contenu, noms internés, files bornées, anneaux (un producteur ; un écrivain et des lecteurs sans verrou), petits conteneurs, ensembles de bits | `t3dd_collections` | §3.4 — la ligne « à placer par `core.md` » du brief |
 | Alignement sur la ligne de cache (128 octets ici) | `t3dd_alloc` (`CacheAligned<T>`) | §6.3 |
-| Lecture de la machine : page, ligne de cache, mémoire physique et permise, pression ; niveaux de cœurs pour la topologie | `t3dd_alloc` pour la mémoire, la page, la ligne et la pression ; `t3dd_topology` pour les cœurs | par système, une bibliothèque à interface sûre ou un fichier du noyau lu par la bibliothèque standard (§6.3) ; `sysctl` est partagé avec `t3dd_topology` sur les systèmes d'Apple (amendement 2) |
+| Lecture de la machine : page, ligne de cache, mémoire physique et permise, pression ; niveaux de cœurs pour la topologie | `t3dd_alloc` pour la mémoire, la page, la ligne et la pression ; `t3dd_topology` pour les cœurs | par système, une bibliothèque à interface sûre ou un fichier du noyau lu par la bibliothèque standard (§6.3) ; `sysctl` est partagé avec `t3dd_topology` sur les systèmes d'Apple (§15.1) |
 | Descripteurs, état et cycle de vie des modules ; l'annuaire comme donnée (sa forme, `KnownModule`, est dans `t3dd_base`) | `t3dd_module` | §3.6, §3.7 |
 | Zones et compteurs de profilage | `t3dd_profiling` | livré en P0 |
 | Topologie du processeur, placement des threads | `t3dd_topology` | `ordonnanceur.md` |
 | Cadence rationnelle, instant rationnel, code temporel, horloge murale ; étiquettes d'espace colorimétrique et d'unité de lumière (seconde passe, DEC-181) | `t3dd_base` | §3.3, §3.13 ; les conversions de couleur, plus tard, à `t3dd_math` (P3c) |
-| Signal de pression mémoire des systèmes d'Apple : la fonction de rappel tourne sur un fil de la file globale du système, hors de l'ordonnanceur et de toute image ; une mise à jour atomique, rien d'autre (amendement 47, DEC-311) | `t3dd_apple_pressure_signal` (crate-frontière, couche 0) | amendement 47 |
-| Disposition d'un signal sous les systèmes de la famille Unix : savoir, avant d'y poser un gestionnaire, si le lanceur l'ignore ; un seul appel `sigaction` sans action neuve (amendement 53, point 12) | `t3dd_unix_signal_disposition` (crate-frontière, couche 0) | amendement 53 |
+| Signal de pression mémoire des systèmes d'Apple : la fonction de rappel tourne sur un fil de la file globale du système, hors de l'ordonnanceur et de toute image ; une mise à jour atomique, rien d'autre (amendement 47, DEC-311) | `t3dd_apple_pressure_signal` (crate-frontière, couche 0) | §15.45 |
+| Disposition d'un signal sous les systèmes de la famille Unix : savoir, avant d'y poser un gestionnaire, si le lanceur l'ignore ; un seul appel `sigaction` sans action neuve (§15.51, point 12) | `t3dd_unix_signal_disposition` (crate-frontière, couche 0) | §15.51 |
 | Fil « périphérique » : un thread dédié qui attend un appareil (carte de capture, paquet du réseau, horloge extérieure) sans occuper de worker (seconde passe, DEC-181) | `t3dd_tasks` | `ordonnanceur.md` §3.23 ; la règle : §3.13 |
 | Dessin de débogage : formes et textes écrits comme des données dans des tampons par pas, compilés à vide quand le module `debug` est absent (seconde passe, DEC-144) | `t3dd_debug_draw` (couche 1, nom réservé) | §3.15 ; la crate naît avec son premier dessin (P3b), pas en P1 |
 | Fournisseur de versions : git appelé par son programme, derrière une interface qui admettra d'autres outils (seconde passe, DEC-145) | `t3dd_project` (outil) | §3.15 |

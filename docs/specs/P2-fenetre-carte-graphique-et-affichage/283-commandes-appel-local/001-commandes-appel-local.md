@@ -9,7 +9,7 @@
 Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`
 
 - **Lot** : `commandes-appel-local`
-- **Design** : `commandes.md` amendement 82, partie A
+- **Design** : `commandes.md` §15.76, partie A
 - **Débloque** : le pas 1b d'`editeur.md` (`editeur-geste-sans-allocation`)
 - **Fusionnés d'abord** : `lot/commandes-reprise-une-place`, `lot/conducteur-rangeur` (tous deux retenus pour le mainteneur), `lot/doublons-22-drapeaux`, `lot/doublons-23-aides-essai`
 - **Jamais en même temps que** : `commandes-source-locale` (mêmes fichiers)

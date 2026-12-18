@@ -5,12 +5,12 @@ Index : [presentation.md](011-presentation-sommaire-et-validation.md)
 
 Recommandation en premier ; pour chacune, en une phrase simple, ce que le choix change pour vous.
 Huit questions, **toutes tranchées par le mainteneur le 2026-11-29 (DEC-251), toutes par l'option (a)** ;
-chaque réponse est écrite sous sa question, et l'amendement 1 (§15) la porte au corps du design.
-**Deux questions neuves, 9 et 10** (amendement 12, 2026-11-30) : DEC-268 prend GameInput
+chaque réponse est écrite sous sa question, et le §15.1 (§15) la porte au corps du design.
+**Deux questions neuves, 9 et 10** (§15.12, 2026-11-30) : DEC-268 prend GameInput
 dès P2 et veut que la licence et tout téléchargement reviennent au mainteneur avant tout code du lot
 `entrees-gameinput`. **La question 9 est tranchée** (2026-11-30, DEC-273 : livrer les deux
 fichiers) ; **la question 10 reste ouverte** : elle est posée au départ du lot, avec les tailles.
-**Une question neuve, 11, ouverte** (amendement 12, point 30, 2026-11-30) : la bibliothèque de
+**Une question neuve, 11, ouverte** (§15.12, point 30, 2026-11-30) : la bibliothèque de
 GameInput jamais déchargée touche une promesse faite à l'utilisateur (DEC-101 : un module éteint ne
 coûte rien) ; DEC-233 la laisse au mainteneur.
 
@@ -23,7 +23,7 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
    sur chaque système pour avoir l'heure du système partout : plusieurs lots de frontière de plus,
    beaucoup de code non sûr à relire. (c) Attendre une version de winit qui la donne avant de
    publier C-7 : C-7 attend une bibliothèque dont la date n'est pas connue.
-   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), winit gardé (le mainteneur a demandé ce qu'est winit et s'il y a mieux ; la comparaison du §10 lui a été dite), la touche datée à sa réception, l'heure du système là où un chemin natif la donne ; portée au corps par l'amendement 1.
+   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), winit gardé (le mainteneur a demandé ce qu'est winit et s'il y a mieux ; la comparaison du §10 lui a été dite), la touche datée à sa réception, l'heure du système là où un chemin natif la donne ; portée au corps par le §15.1.
 2. **Le module des outils de faible latence des fabricants (Reflex, Anti-Lag 2) est-il pris par
    défaut, et que choisit-il ?** Ce que ça change pour vous : un joueur équipé d'une carte de ces
    fabricants profite tout de suite de leur outil, contre un module de plus dans le jeu livré.
@@ -33,7 +33,7 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
    existe ; il faut alors amender la table de `core.md` (§13.6). (b) Pris par défaut, mais notre
    pilote de rythme toujours, jusqu'à ce que B1 montre l'outil du fabricant meilleur. (c) Non pris :
    l'auteur le prend.
-   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), `vendor_latency` pris par défaut pour l'hôte « jeu » ; l'outil du fabricant quand le pilote l'offre, notre pilote de rythme sinon ; portée au corps par l'amendement 1.
+   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), `vendor_latency` pris par défaut pour l'hôte « jeu » ; l'outil du fabricant quand le pilote l'offre, notre pilote de rythme sinon ; portée au corps par le §15.1.
 3. **Quel seuil pour C-7, la latence de l'entrée à l'écran ?** La règle 05 demande seulement de la
    mesurer et la publier ; `frame.md` proposait « plus faible que le moteur étudié », ce qui ne se
    mesure pas sans capteur (DEC-157). Ce que ça change pour vous : un chiffre qui fait échouer un
@@ -49,7 +49,7 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
    et n'est pas mesuré (le réveil du fil qui reçoit, le compositeur), soit 2,5 T ; B1 et C-7
    remplaceront cette demi-période par une mesure. (b) Publier seulement, sans seuil (la règle 05
    telle qu'elle est). (c) Prendre un capteur pour comparer vraiment : contraire à DEC-157.
-   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), médiane au plus 1,5 T et p99 au plus 2,5 T, la borne calculée du moteur étudié publiée à côté ; portée au corps par l'amendement 1.
+   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), médiane au plus 1,5 T et p99 au plus 2,5 T, la borne calculée du moteur étudié publiée à côté ; portée au corps par le §15.1.
 4. **Les bibliothèques des fabricants livrées avec le jeu, et non avec le pilote (XeLL d'Intel, le
    redistribuable GameInput de Microsoft) : les prend-on ?** DEC-156 ne parle que de celles du
    pilote. Ce que ça change pour vous : sous Windows, l'outil d'Intel, l'heure exacte des entrées de
@@ -58,9 +58,9 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
    contre des fichiers de tiers à livrer et leurs licences à lire. (a) **Recommandé** : pas en P2 ; on
    rouvre la question quand une machine Windows de mesure existe et que leurs licences sont lues.
    (b) Lire leurs licences maintenant et les charger au lancement s'ils sont présents. (c) Jamais.
-   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), XeLL et GameInput pas en P2 ; portée au corps par l'amendement 1.
+   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), XeLL et GameInput pas en P2 ; portée au corps par le §15.1.
    **Pour GameInput, remplacée le 2026-11-30 par DEC-268** : GameInput dès P2, portée au corps par
-   l'amendement 12 ; XeLL reste hors de P2.
+   le §15.12 ; XeLL reste hors de P2.
 5. **Sous Linux, gilrs lie la bibliothèque `libudev` du système, qui est sous LGPL : l'admet-on ?**
    Elle est **liée au lancement** (le programme ne démarre pas sans elle), à la différence du
    chargeur de Vulkan, chargé à la demande ; `deny.toml` ne la voit pas, parce qu'elle n'est pas une
@@ -75,7 +75,7 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
    remplaçant sans démon : aucun code à nous, mais une bibliothèque que l'auteur dit incomplète, que
    le joueur doit avoir sur sa machine, et dont le comportement avec gilrs n'est pas lu. (d) Pas de
    manettes par gilrs sous Linux.
-   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), `libudev` admise comme une bibliothèque du système, dite au rapport de P2 ; portée au corps par l'amendement 1.
+   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), `libudev` admise comme une bibliothèque du système, dite au rapport de P2 ; portée au corps par le §15.1.
 6. **La caméra relue par la carte graphique au moment où elle dessine (part de la technique T-LAT-3,
    obligatoire) n'est pas prise tant que ses règles ne sont pas lues : accepte-t-on cet écart pour la
    porte de P2 ?** Ce que ça change pour vous : la caméra garde la latence de l'intervalle entre
@@ -84,7 +84,7 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
    caméra est relue juste avant l'envoi (ce qui retire déjà le temps de préparation de l'image), et le
    lot `presentation-L4` lit les règles et allume le chemin s'il gagne (B3). (b) Faire de cette
    lecture une condition de la porte de P2.
-   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), l'écart accepté pour la porte de P2 ; portée au corps par l'amendement 1.
+   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), l'écart accepté pour la porte de P2 ; portée au corps par le §15.1.
 7. **Les quatre crates-frontière de ce design partent-elles avant la porte de P1, comme celles de
    `gpu.md` (DEC-242) ?** DEC-242 ne vise que les trois de `gpu.md` ; d'ici votre réponse, **aucun lot
    de ce design ne part avant la porte de P1** (§14). Ce que ça change pour vous : rien sur la
@@ -103,7 +103,7 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
    `t3dd_apple_bridge` seule, sur les deux mêmes places, **après** les six lots des crates de
    `gpu.md`. (c) Étendre aux trois premières, après les crates de `gpu.md` ; jamais à
    `t3dd_openxr_bridge` avant la question 8.
-   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), DEC-242 n'est pas étendue : les quatre crates-frontière attendent la porte de P1 ; portée au corps par l'amendement 1.
+   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), DEC-242 n'est pas étendue : les quatre crates-frontière attendent la porte de P1 ; portée au corps par le §15.1.
 8. **Les poignées natives de la carte graphique pour un casque (OpenXR) : comment les donner ?**
    `gpu.md` vous a rendu cette demande (son amendement 1, ligne 19), parce qu'elle touche sa règle
    « aucun objet natif ne sort de la frontière ». Le module `xr` est éteint par défaut (DEC-182) et
@@ -119,7 +119,7 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
    exception, et deux crates doivent tenir ensemble la vie d'un même appareil. (c) Ne pas trancher
    avant le chantier qui allume `xr` : rien n'est écrit pour lui d'ici là.
    **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), la liaison d'OpenXR dans les crates-frontière de Vulkan et de Direct3D 12 de `gpu.md` ; portée au corps par l'amendement 1.
-9. **(Amendement 12 ; réécrite après la troisième conformité, point 19 ; tranchée le 2026-11-30, DEC-273, ci-dessous.) Livre-t-on avec
+9. **(§15.12 ; réécrite après la troisième conformité, point 19 ; tranchée le 2026-11-30, DEC-273, ci-dessous.) Livre-t-on avec
    chaque jeu Windows les fichiers de Microsoft qui font marcher GameInput ?**
 
    **De quoi il s'agit.** GameInput, que vous avez choisi pour les manettes (DEC-268), est un
@@ -182,12 +182,11 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
    deux fichiers »** (l'option (a)) : « L'export Windows pose les deux fichiers de Microsoft à côté
    du jeu, avec leur licence, et prévient l'auteur du jeu ; un réglage du projet permet de les
    retirer. GameInput sert alors sur toutes les machines. Coût : une licence de Microsoft dans chaque
-   jeu Windows, et des données d'usage possibles vers Microsoft. » **Portée au corps par l'amendement
-   12, point 22** : la licence de Microsoft est admise pour ces deux fichiers seulement (ni crate, ni
+   jeu Windows, et des données d'usage possibles vers Microsoft. » **Portée au corps par le §15.12, point 22** : la licence de Microsoft est admise pour ces deux fichiers seulement (ni crate, ni
    code compilé) ; le réglage du projet de l'export vaut « livrés » par défaut ; l'auteur est prévenu
    à l'export (§13.6) ; **l'écart du repli reste dit tel quel pour tout P2** (§13.1), parce que
    l'export Windows qui pose les fichiers n'arrive qu'en P8.
-10. **(Amendement 12, ouverte, posée au départ du lot `entrees-gameinput` avec les tailles ; réécrite après la troisième conformité, point 19.) Peut-on
+10. **(§15.12, ouverte, posée au départ du lot `entrees-gameinput` avec les tailles ; réécrite après la troisième conformité, point 19.) Peut-on
     télécharger ce qu'il faut pour écrire et vérifier le code de GameInput ?**
 
     **De quoi il s'agit.** Pour parler à GameInput, le moteur doit appeler ses fonctions dans un ordre
@@ -235,7 +234,7 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
     non recommandé.
     Sans changement : `rusty-xinput` 1.3.0, pour le repli, est déjà prévu au téléchargement par
     `entrees-L4` (`002-table-des-lots.md`).
-11. **(Amendement 12, point 30 ; ouverte.) Sous Windows, quand un jeu éteint la lecture des
+11. **(§15.12, point 30 ; ouverte.) Sous Windows, quand un jeu éteint la lecture des
     manettes pendant qu'il tourne, le morceau de Microsoft qui lit les manettes reste en mémoire
     jusqu'à la fermeture du jeu : l'accepte-t-on ?**
 
@@ -265,7 +264,7 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
     Cette question vous est posée avec la question 10, au départ du lot `entrees-gameinput`, avant
     tout code ; le lot ne fusionne pas avant votre réponse.
 
-12. **(Amendement 14, repris après sa conformité, puis à la passe courte du 30 novembre ; ouverte ;
+12. **(§15.14, repris après sa conformité, puis à la passe courte du 30 novembre ; ouverte ;
     Windows et Linux seulement.) Sous Windows et sous Linux, qui dessine les trois boutons d'une
     fenêtre (fermer, réduire, agrandir) dans notre en-tête ?**
 
@@ -321,7 +320,7 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
     pour Linux ; sur Mac, les boutons du système, déjà comme vous l'avez demandé. *Ce que cela change* :
     rien aujourd'hui ; la mesure du choix (a) sera faite d'ici là, et vous déciderez avec le chiffre.
 
-13. **(Amendement 14, repris après sa conformité, puis à la passe courte du 30 novembre ; ouverte ;
+13. **(§15.14, repris après sa conformité, puis à la passe courte du 30 novembre ; ouverte ;
     Windows et Linux seulement ; elle remplace aussi les questions 3 et 10 du design de l'interface.)
     Sous Windows et sous Linux, où va le menu de l'application (Fichier, Édition, Fenêtre…)
     maintenant que l'en-tête est le nôtre ?**
@@ -375,10 +374,10 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
     pour Linux ; sur Mac, la barre de menus du système, déjà comme vous l'avez demandé. *Ce que cela
     change* : rien aujourd'hui.
 
-14. **(Amendement 14 ; retirée à la reprise.)** La question des bulles d'aide est posée **une seule
+14. **(§15.14 ; retirée à la reprise.)** La question des bulles d'aide est posée **une seule
     fois**, par le design de l'interface (sa question 14) ; ce design en sert la réponse (14.16).
 
-15. **(Amendement 14, repris après sa conformité ; ouverte.) Les notifications du système (par
+15. **(§15.14, repris après sa conformité ; ouverte.) Les notifications du système (par
     exemple « l'import est fini » quand vous êtes dans un autre programme) : que faire pendant le
     développement, et quand le système les refuse ?**
 
@@ -414,7 +413,7 @@ coûte rien) ; DEC-233 la laisse au mainteneur.
     messages vont à la ligne d'état. **Ce n'est pas le choix recommandé** : c'est le plus prudent tant
     que vous n'avez pas dit oui à (a).
 
-16. **(Amendement 14, repris après sa conformité, puis à la passe courte du 30 novembre ; ouverte ;
+16. **(§15.14, repris après sa conformité, puis à la passe courte du 30 novembre ; ouverte ;
     Linux seulement.) Sous Linux, avec le système d'affichage récent de Linux (Wayland, celui des
     bureaux GNOME et KDE d'aujourd'hui), comment ouvrir les listes déroulantes et les petites fenêtres
     par-dessus le contenu ?**

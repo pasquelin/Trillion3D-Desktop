@@ -11,7 +11,7 @@ Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du
 - **Lot** : `gpu-L8`
 - **Design** : `gpu.md` §14 (diagnostic : anneau de marqueurs, rapport de panne, blocage, appareil perdu et **réouverture**, captures)
 - **Fichiers accordés en plus de la ligne du design** : —
-- **État** : **pas lancé** ; **reçoit de `presentation-L1`** (`presentation.md` amendement 24, inscrit par le conducteur le 2026-12-10) : l'essai `present_rebuilds_its_stages_on_a_new_device`, qui attend le chemin de réouverture du module `gpu` ; et la réouverture de l'appareil demande le service du module `present` (il ne repasse plus à chaque lot faute d'appareil : sans cette demande, ses sorties attendent ; `presentation.md` amendement 24 ligne 11)
+- **État** : **pas lancé** ; **reçoit de `presentation-L1`** (`presentation.md` §15.24, inscrit par le conducteur le 2026-12-10) : l'essai `present_rebuilds_its_stages_on_a_new_device`, qui attend le chemin de réouverture du module `gpu` ; et la réouverture de l'appareil demande le service du module `present` (il ne repasse plus à chaque lot faute d'appareil : sans cette demande, ses sorties attendent ; `presentation.md` §15.24 ligne 11)
 
 ## Rapport
 

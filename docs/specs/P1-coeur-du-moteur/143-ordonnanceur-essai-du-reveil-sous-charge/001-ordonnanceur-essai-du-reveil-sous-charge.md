@@ -8,7 +8,7 @@
 
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
-- **Id** : `tasks-test-reveil` (`ordonnanceur.md` amendement 26 point 21)
+- **Id** : `tasks-test-reveil` (`ordonnanceur.md` §15.26 point 21)
 - **Contenu** : **un test ne fait plus échouer le contrôle complet sous la charge** : `no_wake_is_lost_when_a_task_is_posted_as_the_worker_sleeps` borne chaque cycle au lieu de la somme de ses cycles, par la correction que `levee-tasks` a écrite pour lui ; aucun code livré ne change ; rien d'autre du lot `levee-tasks` n'entre
 - **Fichiers possédés** : `crates/t3dd_tasks/tests/l2_common/mod.rs`, `crates/t3dd_tasks/tests/l2_core.rs`
 - **Dépend de** : aucune ; avant les fusions qui attendent

@@ -28,7 +28,7 @@ Index : [presentation.md](011-presentation-sommaire-et-validation.md)
     n'est pas connue (sa préversion existe déjà) ; y passer change la bibliothèque pour tout le moteur,
     ce qui vous sera demandé.
 
-17. **(Amendement 14, repris après sa conformité ; ouverte ; elle remplace aussi la question 2 du
+17. **(§15.14, repris après sa conformité ; ouverte ; elle remplace aussi la question 2 du
     design de l'interface.) Peut-on télécharger les bibliothèques dont ces fenêtres et l'interface
     ont besoin ?**
 
@@ -82,7 +82,7 @@ Index : [presentation.md](011-presentation-sommaire-et-validation.md)
     fichiers du Mac, et le texte, déjà sur la machine, sont possibles ; l'interface ne peut ni placer
     ses éléments par le moteur, ni se traduire, ni être lue par un lecteur d'écran.
 
-18. **(Amendement 14, repris après sa conformité ; ouverte.) Ces fenêtres du système passent-elles
+18. **(§15.14, repris après sa conformité ; ouverte.) Ces fenêtres du système passent-elles
     devant le reste, comme la première fenêtre ?**
 
     **Tranchée le 2026-11-30 (DEC-276 (6)) : (b)**, les lots des fenêtres du système dans le moteur
@@ -109,7 +109,7 @@ Index : [presentation.md](011-presentation-sommaire-et-validation.md)
     dans vos décisions ; l'aperçu garde ses manques (listes dessinées, pas de menu du clic droit du
     système) jusque-là.
 
-19. **(Amendement 14, ajoutée à la reprise, reprise à la passe courte du 30 novembre ; ouverte ; Linux
+19. **(§15.14, ajoutée à la reprise, reprise à la passe courte du 30 novembre ; ouverte ; Linux
     seulement.) Sous Linux, emprunte-t-on la bibliothèque d'interface du bureau pour avoir les vrais
     menus, alertes, bulles et boutons de fenêtre du système ?**
 

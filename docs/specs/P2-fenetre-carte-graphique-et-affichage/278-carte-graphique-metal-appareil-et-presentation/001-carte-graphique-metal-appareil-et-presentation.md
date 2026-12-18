@@ -11,7 +11,7 @@ Source : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du
 - **Ordre** : 8
 - **Lot** : `metal-L1` (la mire rendue par la carte)
 - **Chantier** : P2
-- **Ce qu'il attend** : `gpu-L4`, `metal-pont-L1`, `metal-pont-empreinte`, `metal-pont-transaction`, `metal-pont-surface`, `gpu-L4-images` et `metal-pont-images` s'ils existent (`gpu.md` amendement 17 ligne 4) ; pour son second temps, `gpu-metal-accords` et `metal-pont-copies` fusionnés dans `develop`, puis `develop` fusionné dans sa branche (`gpu.md` amendement 20 ligne 12)
+- **Ce qu'il attend** : `gpu-L4`, `metal-pont-L1`, `metal-pont-empreinte`, `metal-pont-transaction`, `metal-pont-surface`, `gpu-L4-images` et `metal-pont-images` s'ils existent (`gpu.md` §15.17 ligne 4) ; pour son second temps, `gpu-metal-accords` et `metal-pont-copies` fusionnés dans `develop`, puis `develop` fusionné dans sa branche (`gpu.md` §15.20 ligne 12)
 - **État** : **fusionné** (`1d0ed47f7`, second temps)
 
 ## Rapport

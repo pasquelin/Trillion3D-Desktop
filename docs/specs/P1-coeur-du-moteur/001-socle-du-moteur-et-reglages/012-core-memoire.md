@@ -81,7 +81,7 @@ demande donc plus rien au tas global, quelle que soit la taille de ses données 
 **Le pool est fait de blocs.** Un `Pool<T>` est une table de blocs de taille fixe
 (`slots_per_block`, une puissance de deux, au moins `memory.pool.min_slots_per_block`, tirée
 de `memory.pool.default_block_bytes` ; l'allocation du bloc s'arrondit à la page,
-amendement 8 point 4). La table des blocs ne contient que des pointeurs : elle est réservée pour
+§15.7 point 4). La table des blocs ne contient que des pointeurs : elle est réservée pour
 `initial_blocks` à la création et double quand elle est pleine — une copie de pointeurs, les
 objets ne bougent jamais. Un handle donne le bloc par décalage et l'emplacement par masque.
 Le nombre maximal de blocs vient du réglage `memory.pool.max_bytes` (à clé par pool), dont le
@@ -174,7 +174,7 @@ ce qui ne peut pas être autrement, et le vérifie.
 **Les voies de lecture, par grandeur et par système** (DEC-083 : rien ici ne demande `unsafe` ;
 recherche du 2026-11-17, bibliothèques et licences en §10). macOS est mesuré sur la machine de
 référence ; **Linux et Windows sont conçus, non mesurés** : la CI compile et exécute ces
-lectures, aucun chiffre n'en sort (DEC-105, point 4). **Amendement 2 (DEC-148)** : la première
+lectures, aucun chiffre n'en sort (DEC-105, point 4). **§15.1 (DEC-148)** : la première
 colonne vaut pour **tous les systèmes d'Apple que `sysctl` porte** (macOS, iOS et iPadOS, tvOS,
 visionOS : README et `src/lib.rs` de `sysctl` 0.7.1, lus le 2026-11-19 ; le noyau est le même), la
 deuxième pour **Linux et Android** (même noyau : `page_size` lit la page par l'interface POSIX

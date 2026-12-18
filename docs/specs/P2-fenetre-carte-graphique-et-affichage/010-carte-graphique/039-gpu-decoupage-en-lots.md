@@ -9,14 +9,14 @@ ce design, crates-frontière comprises : chaque lot ajoute **une ligne** `mod` d
 `src/lib.rs` de sa crate, que le lot L1 de cette crate possède (par exemple `metal-pont-L2`
 dans le `src/lib.rs` de `metal-pont-L1`) ; chaque lot de `t3dd_gpu` ajoute **une ligne**
 d'enregistrement (ses commandes, ses réglages) dans `src/module.rs`, que `gpu-L1` possède.
-Pour une crate-frontière, le lot L2 (et, par l'amendement 7, les lots `vulkan-pont-xr` et
+Pour une crate-frontière, le lot L2 (et, par le §15.7, les lots `vulkan-pont-xr` et
 `d3d12-pont-xr`, qui y ajoutent l'option `xr`, la dépendance `openxr` sous elle, et la ligne `mod`
 de `src/xr.rs` sous elle) ajoute aussi, dans les fichiers du lot L1, **ses
 réexportations** dans la façade de `src/lib.rs` (une ligne par fonction ou type de la surface
 F1 à F34 qu'il écrit) et **les options d'`objc2-metal`** (ou de sa liaison) qu'il emploie, dans le
-`Cargo.toml` de la crate (amendement 2, ligne 19). La seconde partie de `metal-pont-L1` ajoute
+`Cargo.toml` de la crate (§15.2, ligne 19). La seconde partie de `metal-pont-L1` ajoute
 aussi l'étape `bridge-alloc` à `tools/check.sh` et son profil au `Cargo.toml` racine (§12 ;
-amendement 2, ligne 23), une étape et un profil, comme une crate ajoute sa ligne au registre ;
+§15.2, ligne 23), une étape et un profil, comme une crate ajoute sa ligne au registre ;
 elle ne touche `.github/workflows/ci.yml` que si elle fusionne après `levee-tooling`, pour y écrire
 la ligne de l'étape dans le même commit (`workspace.md` §15.37, point 3 ; amendement 3,
 ligne 3). **Chaque lot qui crée une crate-frontière** (`vulkan-pont-L1`, `d3d12-pont-L1`) ajoute

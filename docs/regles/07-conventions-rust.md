@@ -167,7 +167,7 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
 - Les bancs vivent dans `bench/`, chacun avec sa fiche (`docs/regles/gabarits/banc.md`).
 - Un correctif de bug arrive avec le test qui l'aurait attrapé.
 - **Les aides d'essai partagées entre crates** (décision du conducteur du 2026-12-06, versée par
-  `commandes.md` amendement 50, `ordonnanceur.md` amendement 40, `reglages.md` amendement 29 et
+  `commandes.md` §15.49, `ordonnanceur.md` §15.40, `reglages.md` amendement 29 et
   `workspace.md` §15.52). Une aide d'essai qu'emploient les essais d'autres crates (ce qui
   fabrique, règle ou compte pour un essai : un constructeur, une doublure, une machine d'essai, un
   levier, un crochet, un compteur) vit une seule fois, dans la crate qui possède
@@ -185,16 +185,16 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   design et dans un commentaire au-dessus de l'aide : (1) `SchedulerConfig::for_tests`,
   `CpuTopology::given_levels`, `CpuTopology::given_one_level` et
   `t3dd_topology::test_support::one_level_machine`, avec `t3dd_topology::test_support::levels_machine`
-  qu'elle appelle (`ordonnanceur.md` amendement 41, validé, et amendement 45 point 6), sous
+  qu'elle appelle (`ordonnanceur.md` §15.41, validé, et amendement 45 point 6), sous
   `cfg(any(test, feature = "test-support"))`, parce que les essais de `t3dd_gpu_metal` les
   appellent sous le profil `bridge-alloc`, qui éteint les assertions de débogage pour compter les
   allocations ; (2) l'option `table-measure` de `t3dd_metal_bridge`, qui doit tourner dans une
-  mesure sans assertions (`gpu.md` amendement 33 ligne 6 (b)) ; (3) l'option `conformance` de
+  mesure sans assertions (`gpu.md` §15.33 ligne 6 (b)) ; (3) l'option `conformance` de
   `t3dd_gpu` (la suite de conformité et ses aides), que les essais des réalisations jouent aussi
   sous le profil `bridge-alloc`, sans assertions ; (4) `t3dd_gpu::test_images::TestImages`, sous
   `cfg(any(test, feature = "test-support"))`, que les essais de `t3dd_gpu_metal` construisent sous
-  le même profil (`gpu.md` amendement 39, validé), et avec lui `GpuDevice::watcher_looping` et
-  son champ, qu'attend `TestImages::new` (`gpu.md` amendement 51 (f), validé) ; (5) une aide de
+  le même profil (`gpu.md` §15.39, validé), et avec lui `GpuDevice::watcher_looping` et
+  son champ, qu'attend `TestImages::new` (`gpu.md` §15.50 (f), validé) ; (5) une aide de
   `t3dd_base::test_support`, sous `cfg(any(test, feature = "test-support"))` : la borne d'une
   attente des essais (`TEST_WAIT_LIMIT`, une constante), parce que le profil `bridge-alloc`, qui
   éteint les assertions de débogage pour compter les allocations, construit les essais de

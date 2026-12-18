@@ -5,14 +5,14 @@ Index : [Sommaire et validation](001-shaders-et-pipelines-sommaire-et-validation
 
 **Des processus lancés par l'outil commun du moteur, jamais attendus par un worker.** Lancer un
 programme, arrêter tout ce qu'il a lancé, attendre sa fin sans sonder : le moteur l'a déjà écrit une
-fois, dans `t3dd_process_transport` (`core.md` amendement 74, fusionné ; `kind = "tool"`, comme
+fois, dans `t3dd_process_transport` (`core.md` §15.72, fusionné ; `kind = "tool"`, comme
 `t3dd_shader_build`). Ce design **le reprend** (DEC-072) et n'écrit ni lancement, ni attente, ni arrêt :
 
 - **l'arbre entier** : chaque compilateur (`slangc`, `cargo gpu`, `spirv-cross`, `spirv-val`, `metal`,
   `metal-tt`, l'outil SODB) part dans un groupe à lui sous Unix (`process_group(0)`), dans un objet de
   tâche sous Windows (`process-wrap`) ; à sa fin, à son échéance ou à une annulation, **tout l'arbre**
   reçoit le dernier signal (`kill_process_group`, `JobObjectHandle::terminate`) ; sans groupe ni tâche,
-  rien n'est lancé (`core.md` amendement 74, point 7) ;
+  rien n'est lancé (`core.md` §15.72, point 7) ;
 - **la fin attendue sans sondage** : par l'attente sans récolte de la crate (`waitid` avec `EXITED` et
   `NOWAIT` sous Unix, l'attente de la poignée du chef sous Windows ; point 5), sur un fil d'attente
   dédié de la crate, jamais sur un worker de l'ordonnanceur ; la fin est remise au service par un
@@ -102,12 +102,12 @@ et les budgets, et **toute compilation qu'il demande** (`shader_build.run`, `sha
 rechargement) **tourne dans le processus du service**, à part (`gpu.md` §3.14 : « le service de
 compilation, un processus à part qui détient la clé de développement »). Le domaine `shader_build` de
 l'éditeur est servi par ce processus comme un fournisseur de commandes, par le transport commun
-(`t3dd_process_transport`, `ChildTransport`, `core.md` amendement 74) ; si le service ne tourne pas, la
+(`t3dd_process_transport`, `ChildTransport`, `core.md` §15.72) ; si le service ne tourne pas, la
 commande le lance d'abord (`shader_build.service.run`). La clé privée n'entre jamais dans le processus
 de l'éditeur, et un compilateur qui plante n'emporte que le service.
 
 **Quelle clé signe.** Profil de développement : **la clé de la machine**, celle de l'outillage, la même
-paire (`gpu.md` amendement 62 ligne 16 (b)). Profil de livraison : la graine que nomme le réglage
+paire (`gpu.md` §15.61 ligne 16 (b)). Profil de livraison : la graine que nomme le réglage
 `shader_build.key.release_seed` (un fichier de la machine de préparation, jamais dans le dépôt, mêmes
 droits exigés) ; vide, une préparation de livraison est refusée (`shader_build.release_key_missing`),
 jamais signée par la clé de développement. `BuildRequest` ne porte aucun chemin de clé : la clé suit le
@@ -134,7 +134,7 @@ L'enfant tourne au premier plan, ses sorties sur celles de la commande ; un arr�
 l'arrête avec son arbre, par `t3dd_process_transport`. Rien n'entre dans `.cargo/config.toml` (la clé y
 serait donnée aussi au livré) ; comme la clé est celle des étapes de `tools/check.sh`, un lancement
 après le contrôle ne reconstruit pas la frontière (amendement 50 point 8). Sans elle, un `cargo run`
-nu ne crée aucun pipeline et le dit (`gpu.md` amendement 62 ligne 16 (b)). Le service du rechargement
+nu ne crée aucun pipeline et le dit (`gpu.md` §15.61 ligne 16 (b)). Le service du rechargement
 signe par la même clé : l'éditeur ainsi lancé accepte ses paquets. **État de l'art du choix** : c'est
 la pratique des chaînes qui signent en développement. Android Studio, à la première exécution,
 « automatically creates the debug keystore and certificate in `$HOME/.android/debug.keystore` », signe
@@ -221,7 +221,7 @@ moteur (aucun script de build) : précision demandée à `gpu.md` §3.15.
 
 **La passe de copie de `present` n'a pas de shader.** S1 demande de « compiler au chargement les
 variantes de la passe de copie de `present` » ; cette passe est une **commande de copie** de la couche
-GPU (`presentation.md` amendement 18, la copie rangée par la réalisation, `gpu.md` amendement 17) :
+GPU (`presentation.md` §15.18, la copie rangée par la réalisation, `gpu.md` §15.17) :
 aucun pipeline, rien à préparer. Ce que `present` dessine avec un shader, c'est sa passe finale
 composée (première ligne du tableau), préparée à la porte comme tout pipeline.
 
@@ -270,4 +270,4 @@ Chaque règle porte un identifiant stable `Rk.n`, cité par les autres parties.
 
 **R3.14** **Les compteurs** (`ShaderCounts`, `shader.stats.read`) : paquets chargés et refusés, pipelines créés, prêts, échoués, demandes servies par un pipeline fait, demandes imprévues, créations refusées après le chargement, tables construites, dépôts perdus. Le manuel est écrit dans `docs/help/en/rendering/shaders.md` (le `docs/manual/` de la ligne du lot est devenu `docs/help/`, DEC-309) ; sa ligne dans `docs/help/en/README.md` est écrite, accordée (R3.16). Les compteurs du §3.13 au complet sont au R3.28 (c).
 
-**R4.3** **Ce que `shader.trim` rend** (décision de l'agent qui conduit, relecture complète, tour 1) : les seules variantes spécialisées sans propriétaire, leur création finie, qu'aucune entrée de l'inventaire d'un paquet chargé ne nomme ; un pipeline préparé pour une recette chargée est « demandé par un contenu » même sans propriétaire, et les replis d'une recette chargée (sa variante à branchements, sa matière neutre) restent. **Un pipeline oublié** (trim, déchargement d'un paquet) n'est rendu à la couche qu'après la publication d'une table des variantes qui ne le nomme plus (chaque construction porte un numéro ; un oubli note celui de la construction suivante) : aucune table qu'une passe lit ne nomme un pipeline rendu ; un pipeline encore en création l'est à sa fin. `shader.trim` dit donc combien il en **oublie** (`forgotten`), non combien la couche en a repris. Un pipeline oublié encore tenu comme repli attend, sans échéance, que la couche reprenne un pipeline : elle réveille alors les veilleurs des fins (amendement 80 de `gpu.md`), et le point de service suivant le rend.
+**R4.3** **Ce que `shader.trim` rend** (décision de l'agent qui conduit, relecture complète, tour 1) : les seules variantes spécialisées sans propriétaire, leur création finie, qu'aucune entrée de l'inventaire d'un paquet chargé ne nomme ; un pipeline préparé pour une recette chargée est « demandé par un contenu » même sans propriétaire, et les replis d'une recette chargée (sa variante à branchements, sa matière neutre) restent. **Un pipeline oublié** (trim, déchargement d'un paquet) n'est rendu à la couche qu'après la publication d'une table des variantes qui ne le nomme plus (chaque construction porte un numéro ; un oubli note celui de la construction suivante) : aucune table qu'une passe lit ne nomme un pipeline rendu ; un pipeline encore en création l'est à sa fin. `shader.trim` dit donc combien il en **oublie** (`forgotten`), non combien la couche en a repris. Un pipeline oublié encore tenu comme repli attend, sans échéance, que la couche reprenne un pipeline : elle réveille alors les veilleurs des fins (§15.79 de `gpu.md`), et le point de service suivant le rend.

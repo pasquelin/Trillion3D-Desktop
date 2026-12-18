@@ -16,7 +16,7 @@ couche 0  t3dd_base         handles, identifiants, temps, erreurs,       (std ; 
           t3dd_journal          journal du moteur, sans allocation ni dispute  (base, collections)
           t3dd_profiling    livré en P0
           t3dd_topology     ordonnanceur.md
-          t3dd_user_folders dossiers de la personne, lus une fois    (std seule ; amendement 79)
+          t3dd_user_folders dossiers de la personne, lus une fois    (std seule ; §15.77)
 couche 1  t3dd_module       descripteurs, annuaire et cycle de vie des modules (tasks, ecs, frame, command, settings)
           …                 tasks, ecs, reflect, frame, command, settings, scene : leurs designs
 couche 5  t3dd_engine       façade : socle + modules que le jeu lui passe (socle seul ; getrandom)
@@ -36,7 +36,7 @@ chiffrable ; le mainteneur les a acceptées (DEC-108, question 4 du §13) :
 
 Graphe dans la couche 0, sans cycle : `t3dd_base` ← `t3dd_alloc` ← `t3dd_collections` ←
 `t3dd_journal` ; `t3dd_base` ← `t3dd_math`, et rien d'autre du moteur sous les maths
-(amendement 2 : les maths calculent les courbes de transfert dont `t3dd_base` possède le nom,
+(§15.1 : les maths calculent les courbes de transfert dont `t3dd_base` possède le nom,
 §3.13). Aucune de ces crates n'a de
 script de build (DEC-094) ; leurs dépendances tierces en ont (`libmimalloc-sys`, `blake3` :
 §10).
@@ -90,7 +90,7 @@ Cargo d'un module marqué y est **facultative** et rattachée à une option du j
 Deux options : **`t3dd-development`**, active pour tout build de développement ;
 **`t3dd-test`**, que `t3dd-development` implique et que la préparation en
 sortie « test » active seule. La sortie « production » n'active aucune des deux. **Où le build
-de développement l'active** (amendement 25 point 270, demandé par `workspace.md` amendement
+de développement l'active** (§15.24 point 270, demandé par `workspace.md` amendement
 32) : `project.create` écrit `t3dd-development` parmi les options par défaut du manifeste du jeu
 (`[features] default`) : `cargo run` et `cargo build` dans le dossier du jeu construisent la
 sortie de développement, sans outil entre Cargo et le développeur (et `dev-dynamic` s'y pose au
