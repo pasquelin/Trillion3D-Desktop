@@ -5,7 +5,6 @@
 //! program says goes to the standard error.
 
 mod engine_modules;
-mod output_stage;
 mod scene_demo;
 
 use std::process::ExitCode;
@@ -30,6 +29,7 @@ fn main() -> ExitCode {
         engine_modules::DIRECTORY,
         engine_modules::MARK,
     );
-    // What the demonstrations of the example add before the start.
-    output_stage::enter(scene_demo::enter(builder)).run_to_exit()
+    // What the demonstrations of the example add before the start; the output stage of trial is
+    // served by the module of the game, once it runs.
+    scene_demo::enter(builder).run_to_exit()
 }

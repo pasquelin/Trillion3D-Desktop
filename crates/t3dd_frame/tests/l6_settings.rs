@@ -259,16 +259,10 @@ const TYPED: [(&SettingSetDecl, &str); 29] = typed!(
 /// The sets that stay in `SETS_TO_RUN` before code reads them, each with the work that will
 /// read it (`docs/design/frame.md` amendment 69 point 6, option (a) decided by the driving agent
 /// on 2026-12-17: the window of settings of the editor shows them through its host until then).
-const READ_LATER: [(&SettingSetDecl, &str); 2] = [
-    (
-        FrameInterpolationBlendSettings::DECL,
-        "frame-calage-images, which wires the blend of a stage",
-    ),
-    (
-        FramePublishProbeSettings::DECL,
-        "demarrage-etalonnage, which runs the probe of the copies at start",
-    ),
-];
+const READ_LATER: [(&SettingSetDecl, &str); 1] = [(
+    FramePublishProbeSettings::DECL,
+    "demarrage-etalonnage, which runs the probe of the copies at start",
+)];
 
 /// The name of the type of `set`, as its readers write it.
 fn type_word(set: &SettingSetDecl) -> &'static str {

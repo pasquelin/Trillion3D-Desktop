@@ -21,13 +21,16 @@ use t3dd_ecs::{
     ResourceRead, ResourceSet, SystemDecl, World, component_set, system,
 };
 use t3dd_frame::clock::SimClock;
+use t3dd_frame::publish::CpuInterpolated;
 use t3dd_math::{Vec3, WorldPosition};
 use t3dd_module::{
-    HeldResource, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
-    RunningModule, ServiceContext, StartOutput, StopContext,
+    HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
+    PreparedModule, RunningModule, ServiceContext, StartOutput, StopContext,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::Settings;
+
+use crate::output_stage::{TrialOutput, TrialSizes};
 
 /// Fixed (format): the name of the module of the game, the domain of its commands and of its
 /// settings.
@@ -228,13 +231,14 @@ pub fn take_rules(world: &mut World) -> Result<(), EcsError> {
 }
 
 /// The births of the step: `spawn_per_step` movers at the origin of the world, each with a
-/// velocity drawn on each axis and the step it ends at. The draws are those of the world's
+/// velocity drawn on each axis and the step it ends at, in the set the processor interpolates
+/// (`CpuInterpolated`), which the output stage of trial shows. The draws are those of the world's
 /// generator for the step and the rank of the birth: the same in a step played again.
 #[system(
     module = "demo",
     predicted,
     after = "demo.take_rules",
-    touches(Placement, GlobalPlacement, Velocity, Lifespan),
+    touches(Placement, GlobalPlacement, Velocity, Lifespan, CpuInterpolated),
     destroys_with()
 )]
 pub fn spawn(
@@ -253,6 +257,7 @@ pub fn spawn(
             (Placement::DECL, &Placement::default()),
             (Velocity::DECL, &velocity),
             (Lifespan::DECL, &Lifespan { ends_at_tick }),
+            (CpuInterpolated::DECL, &CpuInterpolated),
         ]));
     }
 }
@@ -308,7 +313,7 @@ fn moved(placed: &Placement, velocity: &Velocity, seconds: f64) -> Placement {
     module = "demo",
     predicted,
     touches(),
-    destroys_with(Placement, GlobalPlacement, Velocity, Lifespan)
+    destroys_with(Placement, GlobalPlacement, Velocity, Lifespan, CpuInterpolated)
 )]
 pub fn expire(
     mut movers: Query<'_, &Lifespan>,
@@ -472,6 +477,7 @@ impl ModuleDefinition for DemoModule {
         declared.resources(&DEMO_RESOURCES);
         declared.commands(&commands::SET);
         declared.error_codes(&codes::LIST);
+        let _ = declared.memory_account(crate::output_stage::ACCOUNT)?;
         declared.journal_channel(
             DEMO_CHANNEL,
             t3dd_module::channel_level!(DEMO_CHANNEL_LEVEL),
@@ -487,15 +493,29 @@ impl ModuleDefinition for DemoModule {
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         let settings = context.settings_or_default::<DemoSettings>(DemoSettings::DECL);
+        let account = t3dd_alloc::declare_account(crate::output_stage::ACCOUNT).map_err(|_| {
+            EngineError::new(
+                t3dd_alloc::codes::ACCOUNTS_FULL,
+                t3dd_base::message!("every memory tag is taken: the stage of trial has no account"),
+            )
+        })?;
+        let opener = context.opener();
+        // Served once installed: the service deposits the stage of trial.
+        opener.request_service();
         Ok(Box::new(Prepared {
             rules: DemoRules::of(&settings, None),
+            output: TrialOutput::new(account, opener.service_requester()),
+            opener: opener.clone(),
         }))
     }
 }
 
-/// The module prepared: its rules, placed in the world at its installation.
+/// The module prepared: its rules, placed in the world at its installation, and the stage of
+/// trial its service deposits.
 struct Prepared {
     rules: DemoRules,
+    output: TrialOutput,
+    opener: ModuleOpener,
 }
 
 /// What refuses an installation, the world's refusal named.
@@ -532,15 +552,35 @@ impl PreparedModule for Prepared {
             })
             .map_err(|error| refused("place its look at the settings", &error))?;
         output.resource(HeldResource::of::<RulesLook>(LOOK_RESOURCE));
-        Ok(Box::new(Running))
+        Ok(Box::new(Running {
+            output: self.output,
+            opener: self.opener,
+        }))
     }
 }
 
-/// The module running: its state is in the world.
-struct Running;
+/// The module running: its state is in the world, but the stage of trial and what asks its
+/// service.
+struct Running {
+    output: TrialOutput,
+    opener: ModuleOpener,
+}
 
 impl RunningModule for Running {
     t3dd_module::trims_nothing!();
+
+    /// Deposits the stage of trial once, then gives it the rate of the steps of the main track,
+    /// read in the copies of the world; asks the service again while the board has not answered.
+    /// A host without a conductor has no board: no stage.
+    fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
+        let Some(board) = ctx.output else {
+            return;
+        };
+        let sizes = TrialSizes::of_world(ctx.world);
+        if self.output.serve(board, &sizes) {
+            self.opener.request_service();
+        }
+    }
 
     /// Ends the movers, so that a module switched off leaves no swarm frozen in the world, then
     /// takes its rules out.
@@ -582,7 +622,7 @@ mod tests {
     /// A world of the module's types, and of the clock of a track.
     fn world() -> Outcome<TestWorld> {
         Ok(TestWorld::new(
-            &[&DEMO_COMPONENTS],
+            &[&DEMO_COMPONENTS, &t3dd_frame::publish::DISPLAY_SET_TYPES],
             &[&DEMO_RESOURCES, &STEP_RESOURCES],
             &test_rules(),
         )?)
@@ -735,7 +775,11 @@ mod tests {
     #[test]
     fn the_end_of_the_swarm_skips_a_mover_already_gone() -> Outcome {
         let mut world = TestWorld::new(
-            &[&DEMO_COMPONENTS, &TETHERS],
+            &[
+                &DEMO_COMPONENTS,
+                &TETHERS,
+                &t3dd_frame::publish::DISPLAY_SET_TYPES,
+            ],
             &[&DEMO_RESOURCES, &STEP_RESOURCES],
             &test_rules(),
         )?;
