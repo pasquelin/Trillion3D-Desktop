@@ -869,3 +869,15 @@ Questionnaire sur `023-jeu-livre-au-joueur/001-etude-reference.md` (section 14) 
 | 018 vie du programme de cuisson | actif 30 minutes après la fermeture de l'éditeur, réglable |
 
 L'agent qui conduit accepte la demande de 018 à 017 : `compress_to` dans `t3dd_zstd_c_bridge` (option `encode`, jamais dans le jeu livré) et la table de développement à plusieurs fichiers.
+
+## DEC-345 — physique : quatre réponses (2026-12-18)
+
+Questions de la spec brouillon `027-physique/009-…` (§13).
+
+| Question | Réponse |
+|---|---|
+| Ragdolls | sous-pas par îlot ; aucune correction des liaisons après le calcul |
+| Lecture « au pas k » du monde | avancée de P9 à P5 ; un seul historique, celui du monde ; la physique n'en garde pas |
+| Véhicules | un appel du moteur du véhicule à chaque sous-pas du moteur physique |
+| Contact pendant un rejeu par îlot | compté et surveillé ; la correction suivante le règle |
+| Box3D sans consoles ni mobiles | réponse du mainteneur : « on doit fonctionner sur tous les supports ; comment font les autres apps ? » ; question reformulée |
