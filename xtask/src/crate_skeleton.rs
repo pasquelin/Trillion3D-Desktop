@@ -158,8 +158,8 @@ mod tests {
 
     const TABLE: &str = "# A comment.\n\n\
         t3dd_kept\tP1\t0\tdocs/specs/P1/001-core/spec-technique/core.md\tlib\tKept as it is.\n\
-        t3dd_new\tP2\t3\tdocs/specs/P2/010-rhi/spec-technique/gpu.md\tlib\tA new crate.\n\
-        t3dd_new_macros\tP2\t3\tdocs/specs/P2/010-rhi/spec-technique/gpu.md\tmacro\tIts macros.\n\
+        t3dd_new\tP2\t3\tdocs/specs/P2/010-gpu/spec-technique/gpu.md\tlib\tA new crate.\n\
+        t3dd_new_macros\tP2\t3\tdocs/specs/P2/010-gpu/spec-technique/gpu.md\tmacro\tIts macros.\n\
         t3dd_later\t-\t9\t-\tlib\tLater.\n";
 
     /// The files the generator in bash wrote, byte for byte.
@@ -175,11 +175,11 @@ mod tests {
              # Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse\n\
              # tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».\n\
              [package.metadata.t3dd]\nchantier = \"P2\"\ncouche = 3\n\
-             design = \"docs/specs/P2/010-rhi/spec-technique/gpu.md\"\n\n[lints]\nworkspace = true\n"
+             design = \"docs/specs/P2/010-gpu/spec-technique/gpu.md\"\n\n[lints]\nworkspace = true\n"
         );
         assert_eq!(
             library_text(&lines[1]),
-            "//! A new crate.\n//!\n//! Work package P2. Design: `docs/specs/P2/010-rhi/spec-technique/gpu.md`.\n\
+            "//! A new crate.\n//!\n//! Work package P2. Design: `docs/specs/P2/010-gpu/spec-technique/gpu.md`.\n\
              //! Intentionally empty until that design is validated\n\
              //! (`docs/regles/01-lire-specifier-concevoir.md`).\n"
         );

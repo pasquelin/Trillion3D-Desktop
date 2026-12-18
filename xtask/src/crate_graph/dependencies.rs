@@ -434,7 +434,7 @@ mod tests {
             &design("VALIDÉ", "P1", "serde"),
         );
         directory.write(
-            "docs/specs/P2/010-rhi/spec-technique/gpu.md",
+            "docs/specs/P2/010-gpu/spec-technique/gpu.md",
             &design("SOUMIS", "P2", "ash"),
         );
         directory.write(

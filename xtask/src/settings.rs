@@ -214,7 +214,7 @@ pub struct TestShadersSettings {
     #[reflect(length(1..=16), path)]
     #[setting(default = SettingList::of(&[String::from("crates/t3dd_metal_bridge/tests/shaders")]),
               machine = none,
-              origin = "reasoning: the one writing of the test shaders, those of the boundary of Metal, which its realization reads too (docs/specs/P2/010-rhi/spec-technique/gpu.md, amendment 62, line 8 (c); docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 49, point 2)",
+              origin = "reasoning: the one writing of the test shaders, those of the boundary of Metal, which its realization reads too (docs/specs/P2/010-gpu/spec-technique/gpu.md, amendment 62, line 8 (c); docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 49, point 2)",
               sources = "project, session", writer = author)]
     pub sources: SettingList<String>,
 

@@ -55,7 +55,7 @@ pub const APPLE_MOBILE_TARGETS: &[&str] = &[IOS_TARGET];
 /// (DEC-142: a path that does not run on the machine is compiled at each check). The selection
 /// `socle` compiles the libraries of the foundation only, so a crate of the foundation with such
 /// code is here too. Among them, the Metal layer, whose surface takes a view of UIKit there
-/// (docs/specs/P2/010-rhi/spec-technique/gpu.md §12, the criterion that the UIKit path compiles), the model of the GPU
+/// (docs/specs/P2/010-gpu/spec-technique/gpu.md §12, the criterion that the UIKit path compiles), the model of the GPU
 /// layer, whose column of realizations is Metal on every system of Apple, and the external
 /// entry point of a host, which reads its system's limits through `sysctl` there. A test of the
 /// tool holds the list to exactly the crates of the engine that name one of those systems, and
@@ -744,7 +744,7 @@ mod tests {
                 "gpu",
                 "[features]\nmetal = []\nplain = []\n\
                  [package.metadata.t3dd.platform-features]\n\
-                 metal = { platforms = [\"macos\"], design = \"docs/specs/P2/010-rhi/spec-technique/gpu.md#4\" }\n",
+                 metal = { platforms = [\"macos\"], design = \"docs/specs/P2/010-gpu/spec-technique/gpu.md#4\" }\n",
             ),
         );
         directory.write("gpu/src/lib.rs", "");

@@ -24,7 +24,7 @@
 #     the card of the realization of Metal, under the validation of Metal (`MTL_DEBUG_LAYER=1`,
 #     set by its command), which slows every call; on a machine without an adapter at the floor
 #     each test says "skipped", and off Apple's systems the crate is empty
-#     (docs/specs/P2/010-rhi/spec-technique/gpu.md amendment 21 line 8 (a));
+#     (docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 21 line 8 (a));
 #   - `build-settings` runs only when named, in a job of its own in the CI: it builds the
 #     crates that read a numeric build setting twice more, with what their tests take, in a
 #     build directory of its own;
@@ -317,18 +317,18 @@ command_parity() {
 # The boundary crates and the realizations on them, one test at a time: first without the debug
 # assertions (profile `bridge-alloc`), then the bounds of time of a stop in slices of the
 # realization of Metal, which need them for the brake of the boundary (profile `dev`; the
-# option `hold-on-gpu`, docs/specs/P2/010-rhi/spec-technique/gpu.md amendment 30 line 6): the first build does not hold
+# option `hold-on-gpu`, docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 30 line 6): the first build does not hold
 # their module, so the two commands never play a test twice. The second fails unless its three
 # tests ran and passed, as `run_ignored_test` does for one test: a module renamed would otherwise
 # leave the step passing with nothing run. Those three tests exist only on a host of Apple's
 # systems (the line `host:` of `rustc -vV`, read once, names `apple`): off them the library of
 # the realization of Metal is empty, and the second command must pass saying "0 passed"
-# (docs/specs/P2/010-rhi/spec-technique/gpu.md amendment 31 line 6). Its output is echoed as it comes. The first leaves
+# (docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 31 line 6). Its output is echoed as it comes. The first leaves
 # out every test under a module named `by_hand`: the measures, ignored too, run by their name
 # alone, never by a check; and every test under a module named `sealed_tests`, which the step
 # `sealed-draw` runs, so that no test runs twice. Like `sealed-draw`, the first fails on a line
 # `skipped:`: a test that read no package, or found no adapter, never passes the step without
-# having run (docs/specs/P2/010-rhi/spec-technique/gpu.md amendment 65 line 2).
+# having run (docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 65 line 2).
 bridge_alloc() {
     local host expected_passed=0 output
     host="$(rustc -vV | sed -n 's/^host: //p')"
@@ -544,7 +544,7 @@ step() {
         bridge-alloc)
             # The boundary crates that exist and the realizations on them; each chooses its
             # platform by `cfg`, and says "skipped" on a machine without a GPU at the floor,
-            # which fails the step (docs/specs/P2/010-rhi/spec-technique/gpu.md, amendment 2, line 23; amendment 22,
+            # which fails the step (docs/specs/P2/010-gpu/spec-technique/gpu.md, amendment 2, line 23; amendment 22,
             # line 2; amendment 65 line 2).
             description="the boundary crates and the realizations on them allocate nothing on the path of an image, without debug assertions; and, one test at a time, off the load of the whole suite: their medians and bounds of time, and the memory the card holds for the process; then, with the debug assertions the brake of the boundary needs, the bounds of time of a stop of the watcher of Metal waiting by slices: three tests on a host of Apple's systems (the line host: of rustc -vV names apple), none elsewhere, where the library of the realization of Metal is empty; a line skipped: fails the step"
             shown="cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_gpu_metal -- --ignored --test-threads=1 --skip ::by_hand:: --skip sealed_tests::, which must say no line skipped:; then cargo test -p t3dd_gpu_metal --lib -- --ignored --test-threads=1 tests::stop_in_slices::, which must say \"3 passed\" on a host of Apple's systems and \"0 passed\" elsewhere"

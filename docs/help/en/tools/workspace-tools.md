@@ -1127,7 +1127,7 @@ section of a design that justifies it:
 
 ```toml
 [package.metadata.t3dd.platform-features]
-metal-capture = { platforms = ["macos"], design = "docs/specs/P2/010-rhi/spec-technique/gpu.md#4.2" }
+metal-capture = { platforms = ["macos"], design = "docs/specs/P2/010-gpu/spec-technique/gpu.md#4.2" }
 ```
 
 `platforms` takes `macos`, `linux` and `windows`. Every feature without a mark is built and

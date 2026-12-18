@@ -8,7 +8,7 @@ publish.workspace = true
 
 [package.metadata.t3dd]
 chantier = "P2"
-design = "docs/specs/P2/010-rhi/spec-technique/gpu.md"
+design = "docs/specs/P2/010-gpu/spec-technique/gpu.md"
 
 # The test pattern, written once (DEC-265): the library this example and `p2-fenetre` draw it with
 # (docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.md amendment 25 line 5); the program writes it to a file or shows it.
@@ -16,7 +16,7 @@ design = "docs/specs/P2/010-rhi/spec-technique/gpu.md"
 path = "src/test_pattern.rs"
 
 # A game without a window: the facade starts it with the module `gpu` and the module of the
-# example (docs/specs/P2/010-rhi/spec-technique/gpu.md amendment 59), which draws the test pattern and calls
+# example (docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 59), which draws the test pattern and calls
 # `gpu.texture.export` through the registry. The module `gpu` takes the reference backend under its
 # option; the realization of the platform joins it with its lot.
 [dependencies]

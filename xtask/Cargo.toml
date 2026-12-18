@@ -65,7 +65,7 @@ proc-macro2 = { workspace = true, features = ["span-locations"] }
 # table signed with Ed25519; the BLAKE3 hashes come from `t3dd_collections::ContentHash`.
 ed25519-compact = { workspace = true, features = ["random"] }
 # The form of the signed table and the variable of the key of the build, written once for the
-# writer of the tooling and for the readers of the engine (docs/specs/P2/010-rhi/spec-technique/gpu.md, amendment 72,
+# writer of the tooling and for the readers of the engine (docs/specs/P2/010-gpu/spec-technique/gpu.md, amendment 72,
 # line 1): words without state, nothing of the GPU layer itself.
 t3dd_gpu_words = { path = "../crates/t3dd_gpu_words", features = ["write"] }
 

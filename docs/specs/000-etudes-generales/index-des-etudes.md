@@ -53,7 +53,7 @@ Le 2026-12-05, pour le chantier P7, la spec `jeu-livre` a été écrite (empaque
 | [`core-boucle-de-frame`](../P1/002-core-boucle-de-frame/etude-reference.md) | P1 | `FRM-F#` | 14 | 3 | 14 | 10 | 3 | 9155 |
 | [`core-modele-objet`](../P1/004-core-modele-objet/etude-reference.md) | P1 | `OBJ-F#` | 37 | 14 | 31 | 22 | 21 | 21673 |
 | [`pilotage-et-automatisation`](../P1/007-pilotage-et-automatisation/etude-reference.md) | P1 | `AUT-F#` | 34 | 14 | 28 | 20 | 11 | 19173 |
-| [`rhi`](../P2/010-rhi/etude-reference.md) | P2 | `RHI-F#` | 22 | 4 | 18 | 12 | 24 | 14819 |
+| [`gpu`](../P2/010-gpu/etude-reference.md) | P2 | `RHI-F#` | 22 | 4 | 18 | 12 | 24 | 14819 |
 | [`render-graph`](../P3/012-render-graph/etude-reference.md) | P2 | `RDG-F#` | 18 | 6 | 15 | 13 | 5 | 9887 |
 | [`shaders-et-pipelines`](../P3/013-shaders-et-pipelines/etude-reference.md) | P2 | `SHD-F#` | 21 | 6 | 21 | 12 | 11 | 11523 |
 | [`presentation-et-latence`](../P2/011-presentation-et-latence/etude-reference.md) | P2 | `LAT-F#` | 17 | 3 | 15 | 12 | 1 | 9020 |

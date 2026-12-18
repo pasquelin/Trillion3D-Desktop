@@ -7,7 +7,7 @@ modules-et-build
 *core-boucle-de-frame
 *core-modele-objet
 *pilotage-et-automatisation
-rhi
+gpu
 render-graph
 shaders-et-pipelines
 presentation-et-latence

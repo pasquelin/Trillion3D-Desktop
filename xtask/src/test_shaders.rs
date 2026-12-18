@@ -1,5 +1,5 @@
 //! The seal of the test shaders, `dev.test_shaders.generate` (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md,
-//! amendments 49 and 50; docs/specs/P2/010-rhi/spec-technique/gpu.md §3.14 and amendment 62, lines 7 and 13).
+//! amendments 49 and 50; docs/specs/P2/010-gpu/spec-technique/gpu.md §3.14 and amendment 62, lines 7 and 13).
 //!
 //! The boundary of a graphics API takes only sealed artifacts: a table of the BLAKE3 hashes of
 //! the artifacts of a package, signed with Ed25519 by a private key that never enters the
@@ -24,7 +24,7 @@
 //!   in its place whole: the old one set aside, the new one renamed, the old one removed.
 //!
 //! This file is the one writing of the signed table and the one aid of signing of the repository
-//! (docs/specs/P2/010-rhi/spec-technique/gpu.md, amendment 62, line 13 (b)): its one reader is the boundary of each API
+//! (docs/specs/P2/010-gpu/spec-technique/gpu.md, amendment 62, line 13 (b)): its one reader is the boundary of each API
 //! (`verify_package`).
 
 use std::collections::HashMap;
@@ -53,7 +53,7 @@ const SEED_FILE: &str = "seed";
 
 /// The variable of the build setting `gpu.shader.trust_key`, which the readers of the seal read
 /// at compile time: the public key they trust, in lowercase hexadecimal (written once, in
-/// `t3dd_gpu_words`, docs/specs/P2/010-rhi/spec-technique/gpu.md amendment 72 line 1).
+/// `t3dd_gpu_words`, docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 72 line 1).
 pub use t3dd_gpu_words::TRUST_KEY_VARIABLE;
 
 /// Fixed (format): the variable that gives the tests the folder of the sealed package.
@@ -285,7 +285,7 @@ pub const fn host_has_metal() -> bool {
 }
 
 /// The text of the public key `key`, the one text of a key of the build
-/// (`t3dd_gpu_words::trust_key_text`, docs/specs/P2/010-rhi/spec-technique/gpu.md amendment 72 line 1).
+/// (`t3dd_gpu_words::trust_key_text`, docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 72 line 1).
 fn key_text(key: &PublicKey) -> String {
     t3dd_gpu_words::trust_key_text(**key).to_string()
 }
@@ -689,7 +689,7 @@ fn sources_of(root: &Path, entries: &[String]) -> Result<Vec<Source>> {
         .collect()
 }
 
-/// The signed table of `entries` (docs/specs/P2/010-rhi/spec-technique/gpu.md, amendment 62, line 13 (b)), by the one
+/// The signed table of `entries` (docs/specs/P2/010-gpu/spec-technique/gpu.md, amendment 62, line 13 (b)), by the one
 /// writing of its form, `t3dd_gpu_words::write_seal_table` (amendment 72 line 1).
 fn table_bytes(entries: &[TableEntry]) -> Result<Vec<u8>> {
     let names: Vec<Vec<&str>> = entries
@@ -1575,7 +1575,7 @@ mod tests {
     }
 
     /// The signed table has the form its reader reads (its bytes are held once, by the test
-    /// `signed_table_form_is_unchanged` of `t3dd_gpu_words`, docs/specs/P2/010-rhi/spec-technique/gpu.md amendment 72
+    /// `signed_table_form_is_unchanged` of `t3dd_gpu_words`, docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 72
     /// line 1), and its signature verifies under the key that signed it only, for those bytes
     /// only.
     #[test]

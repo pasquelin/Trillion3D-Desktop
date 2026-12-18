@@ -96,7 +96,7 @@ raw-cpuid = "11.6.0"
 memory-stats = "1.2.0"
 getrandom = "0.4.3"
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
-# The signature of the packages of shaders (docs/specs/P2/010-rhi/spec-technique/gpu.md §3.14, §10; docs/specs/P1/008-modules-et-build/spec-technique/workspace.md,
+# The signature of the packages of shaders (docs/specs/P2/010-gpu/spec-technique/gpu.md §3.14, §10; docs/specs/P1/008-modules-et-build/spec-technique/workspace.md,
 # amendment 49, point 9): Ed25519, MIT. Without its default options: a boundary verifies only; the
 # tooling, which draws the key of development and signs, turns on `random` (`getrandom`).
 ed25519-compact = { version = "2.6.1", default-features = false }
@@ -223,14 +223,14 @@ memchr = "2.8.3"
 # Wayland opened at run time.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 # Tests only: the harness of the test programs without the standard one, which run their tests
-# on the main thread (docs/specs/P2/010-rhi/spec-technique/gpu.md amendment 55, docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.md amendment 32).
+# on the main thread (docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 55, docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.md amendment 32).
 # It has no option of its own; it turns on `clap` with its default options and `derive`. Pinned
 # exactly: the runner of those programs reads before it what it does not take as the standard
 # harness does, by lists that follow this version (`tests/common/main_thread_arguments.rs` of
 # `t3dd_base`); they are read again at each new version.
 libtest-mimic = "=0.8.2"
 # The bindings of Metal and of its presentation layer, for the boundary crate
-# `t3dd_metal_bridge` alone (docs/specs/P2/010-rhi/spec-technique/gpu.md §10): default features off, only the files
+# `t3dd_metal_bridge` alone (docs/specs/P2/010-gpu/spec-technique/gpu.md §10): default features off, only the files
 # of the types the boundary uses, and `block2`, the block of the notifications of the
 # shared events (§3.11). Today: the device, the queues of Metal 4 and Metal 3,
 # the shared events, buffers, textures, heaps, the residency set, command buffers, the
@@ -268,20 +268,20 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
     "MTL4RenderCommandEncoder",
     "MTL4RenderPass",
 ] }
-# The blocks of Objective-C, for `t3dd_metal_bridge` alone (docs/specs/P2/010-rhi/spec-technique/gpu.md §10, amendment
+# The blocks of Objective-C, for `t3dd_metal_bridge` alone (docs/specs/P2/010-gpu/spec-technique/gpu.md §10, amendment
 # 1, point 20): the block of the notifications of the shared events, made once per queue
 # (§3.11). The version `objc2-metal` 0.3.2 pulls in; default features off, `std` restated.
 block2 = { version = "0.6.2", default-features = false, features = ["std"] }
-# The slots of the table of native objects of `t3dd_metal_bridge` (docs/specs/P2/010-rhi/spec-technique/gpu.md §10,
+# The slots of the table of native objects of `t3dd_metal_bridge` (docs/specs/P2/010-gpu/spec-technique/gpu.md §10,
 # invariant 5; amendment 1, line 25): a slot that holds a counted object, replaced without a
 # lock, read without touching the shared count in the common case. No feature.
 arc-swap = "1.9.5"
 # The line of cache each region of the upload ring of `t3dd_metal_bridge` holds alone
-# (`CachePadded`; docs/specs/P2/010-rhi/spec-technique/gpu.md §3.8, amendment 10, lines 162 (b) and 163 (b)): the
+# (`CachePadded`; docs/specs/P2/010-gpu/spec-technique/gpu.md §3.8, amendment 10, lines 162 (b) and 163 (b)): the
 # version `crossbeam-queue` 0.3.14 pulls in already, so no package more. Default features off:
 # `CachePadded` needs none, and `crossbeam-queue` turns `std` on by itself.
 crossbeam-utils = { version = "0.8.23", default-features = false }
-# The presentation layer of Metal only (docs/specs/P2/010-rhi/spec-technique/gpu.md §10): the layer, its device and
+# The presentation layer of Metal only (docs/specs/P2/010-gpu/spec-technique/gpu.md §10): the layer, its device and
 # its drawables (`objc2-metal`), its size in pixels (`objc2-core-foundation`) and its metadata of
 # extended range (`CAEDRMetadata`, F21 `set_hdr_metadata`); its display link and the range of
 # its rates (amendment 3, line 1); the clock of Core Animation (`CABase`, `CACurrentMediaTime`:
@@ -300,18 +300,18 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
     "objc2-metal",
     "objc2-core-foundation",
 ] }
-# The window handle a boundary crate borrows for the length of a call (docs/specs/P2/010-rhi/spec-technique/gpu.md
+# The window handle a boundary crate borrows for the length of a call (docs/specs/P2/010-gpu/spec-technique/gpu.md
 # §3.20, P169; §10, amendment 1, point 20). No dependency; default features.
 raw-window-handle = "0.6.2"
 # The PNG file `gpu.texture.export` writes, and the decoder its test reads it back with
-# (docs/specs/P2/010-rhi/spec-technique/gpu.md §10). Default features.
+# (docs/specs/P2/010-gpu/spec-technique/gpu.md §10). Default features.
 png = "0.18.1"
-# The safe bindings of the boundary crate `t3dd_metal_bridge` alone (docs/specs/P2/010-rhi/spec-technique/gpu.md §10,
+# The safe bindings of the boundary crate `t3dd_metal_bridge` alone (docs/specs/P2/010-gpu/spec-technique/gpu.md §10,
 # amendment 5, lines 9, 10 and 14): the views of AppKit and their color spaces, the color spaces
 # of Core Graphics, the queue of the main thread; the views of UIKit (§3.20, P170). Default
 # features off; each crate takes its features where it uses them. `objc2-core-graphics` also
 # gives the boundary the one safe question of which device of Metal drives a display,
-# `CGDirectDisplayCopyCurrentMetalDevice` (docs/specs/P2/010-rhi/spec-technique/gpu.md amendment 50, accepted by the agent
+# `CGDirectDisplayCopyCurrentMetalDevice` (docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 50, accepted by the agent
 # that leads the work on 2026-12-10); never the list of the displays, whose calls are not safe.
 objc2-app-kit = { version = "0.3.2", default-features = false }
 objc2-ui-kit = { version = "0.3.2", default-features = false }
@@ -410,7 +410,7 @@ strip = false
 inherits = "release"
 panic = "unwind"
 
-# The tests of allocation of the boundary crates (docs/specs/P2/010-rhi/spec-technique/gpu.md, amendment 2, line 23),
+# The tests of allocation of the boundary crates (docs/specs/P2/010-gpu/spec-technique/gpu.md, amendment 2, line 23),
 # run by the step `bridge-alloc` of tools/check.sh: without debug assertions, under which objc2
 # checks the signature of every message and allocates to do it. The ordinary tests keep that
 # check.

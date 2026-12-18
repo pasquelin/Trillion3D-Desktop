@@ -5,7 +5,7 @@
 | **Chantier** | P2 |
 | **Statut** | **VALIDÉ** le 2026-12-11 par le mainteneur (DEC-314) |
 | **Date** | 2026-12-11 |
-| **Specs d'entrée** | `docs/specs/P3/012-render-graph/etude-reference.md` (relue en entier le 2026-12-11) ; pour ce qu'elles demandent à ce système : `docs/specs/P2/010-rhi/etude-reference.md`, `docs/specs/P2/011-presentation-et-latence/etude-reference.md`, `docs/specs/P3/013-shaders-et-pipelines/etude-reference.md` |
+| **Specs d'entrée** | `docs/specs/P3/012-render-graph/etude-reference.md` (relue en entier le 2026-12-11) ; pour ce qu'elles demandent à ce système : `docs/specs/P2/010-gpu/etude-reference.md`, `docs/specs/P2/011-presentation-et-latence/etude-reference.md`, `docs/specs/P3/013-shaders-et-pipelines/etude-reference.md` |
 | **Études d'entrée** | `docs/specs/P3/013-shaders-et-pipelines/etudes/etude-gpu-shaders.md` (R2, R3, R4, §2.2 à §2.4) ; `etude-affichage-latence.md` (verrou de la caméra, reprojection) ; `etude-effets-visuels.md` (horodatages par effet, T-EFX-24) ; `etude-export-web.md` (chemin 2) ; `trillion3d-niveaux-de-rendu.md` (résolution par seizièmes) |
 | **Crates concernées** | `t3dd_render_graph` (couche 2 ; bibliothèque et module `render_graph`) ; par demande à leurs designs : `t3dd_present`, `t3dd_frame`, `t3dd_gpu` |
 | **Designs dont celui-ci dépend** | `gpu.md` (VALIDÉ, avec ses amendements, en particulier 10, 20, 21, 47 et 48), `presentation.md` (VALIDÉ, §3.11, §13.6, amendements 23 à 27), `frame.md` (VALIDÉ, §3.6, §3.16, amendements 36 et 39), `ordonnanceur.md` (VALIDÉ, §3.5, §3.7, §4), `core.md`, `reglages.md`, `commandes.md` |

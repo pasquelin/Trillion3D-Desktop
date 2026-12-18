@@ -7,7 +7,7 @@
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-11-16 (amendée le 2026-11-27 : relecture d'entrée de P2) ; § 17 ajoutée le 2026-12-05 (DEC-290) |
 | **Modules UE parcourus** | RHI, RHICore, MetalRHI (prioritaire), D3D12RHI et VulkanRHI (survol ciblé) |
-| **Design associé** | `docs/specs/P2/010-rhi/spec-technique/gpu.md` |
+| **Design associé** | `docs/specs/P2/010-gpu/spec-technique/gpu.md` |
 
 ## 1. Périmètre
 

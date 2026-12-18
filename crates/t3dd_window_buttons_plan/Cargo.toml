@@ -15,7 +15,7 @@ design = "docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.
 # t3dd_math is public: the frames read and written are its rectangles.
 public-deps = ["t3dd_math"]
 
-# The rectangle of the plane and the dimensions of its parts (docs/specs/P2/010-rhi/spec-technique/gpu.md amendment 53).
+# The rectangle of the plane and the dimensions of its parts (docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 53).
 [dependencies]
 t3dd_math = { path = "../t3dd_math" }
 

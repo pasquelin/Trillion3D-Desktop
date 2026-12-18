@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P2"
 couche = 2
-design = "docs/specs/P2/010-rhi/spec-technique/gpu.md"
+design = "docs/specs/P2/010-gpu/spec-technique/gpu.md"
 
 [lints]
 workspace = true

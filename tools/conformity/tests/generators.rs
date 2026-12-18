@@ -32,7 +32,7 @@ fn the_map_lists_the_crates_by_layer_then_by_work_package() -> Result<(), String
     write(
         &scratch.join(CRATE_TABLE),
         "# name\tchantier\tcouche\tdesign\ttype\tdescription\n\
-         t3dd_late\tP2\t0\tdocs/specs/P2/010-rhi/spec-technique/gpu.md\tlib\tLate.\n\
+         t3dd_late\tP2\t0\tdocs/specs/P2/010-gpu/spec-technique/gpu.md\tlib\tLate.\n\
          t3dd_early\tP1\t0\tdocs/specs/P1/001-core/spec-technique/core.md\tlib\tEarly.\n\
          \n\
          t3dd_top\tP1\t5\t-\tlib\tTop.\n",
