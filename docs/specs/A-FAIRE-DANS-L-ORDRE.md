@@ -180,7 +180,7 @@
 
 ## Ranger les anciens amendements dans les designs (DEC-322) — branche `docs/specs-sans-amendements`, avant les specs restantes
 > Choix du mainteneur, 2026-12-18 : finaliser toutes les specs, d'abord ce rangement, puis les specs restantes. Chaque fichier `NNN-<sujet>-decision-…` entre dans le texte de son design, comme pour la boucle d'image ; les validations du mainteneur restent dans le bloc « Validation » ; aucune promesse retirée. Les renvois « amendment N » des commentaires du code changent après la fusion des lots en cours.
-- [ ] `008-modules-et-compilation` (workspace, 63 décisions) — essai de la méthode — **en cours**
+- [x] `008-modules-et-compilation` (workspace, 63 décisions) — essai de la méthode : chaque décision est devenue une section du design (§15.21 à §15.78), sans fusion fine dans le texte des §15.1 à §15.20 ; les renvois de `docs/` suivent
 - [ ] `011-affichage-a-l-ecran-et-latence` (presentation, 73 décisions)
 - [ ] `005-ordonnanceur-de-taches` (93 décisions)
 - [ ] `010-carte-graphique` (gpu, 125 décisions)
@@ -359,11 +359,11 @@
 - [x] [`levee-scene`](P1-coeur-du-moteur/177-scenes-valeurs-en-dur) — t3dd_scene : la déclaration SceneDocumentSettings (9 réglages lus) ; les bornes du format (P1 cœur)
 - [x] [`levee-project`](P1-coeur-du-moteur/178-socle-valeurs-en-dur-du-projet) — t3dd_project : project. dérivé (dépendance t3dd_settings) ; les trois lignes du §9 ; read_ (P1 cœur)
 - [x] [`levee-tooling`](P1-coeur-du-moteur/179-outillage-valeurs-en-dur-des-outils) — xtask, tools/conformity, bench/shared : les refus des outils et des bancs (non comptés : à (P1 cœur)
-- [x] [`build-aux-bornes`](P1-coeur-du-moteur/180-outillage-build-bornes-des-reglages) — tout réglage de build tient à ses deux bornes (workspace.md amendement 22, corrigé par l'a (P1 cœur)
+- [x] [`build-aux-bornes`](P1-coeur-du-moteur/180-outillage-build-bornes-des-reglages) — tout réglage de build tient à ses deux bornes (workspace.md §15.41, corrigé par l'a (P1 cœur)
 - [x] [`reflect-motifs-a-la-compilation`](P1-coeur-du-moteur/181-monde-motifs-prepares-a-la-compilation) — les motifs de texte préparés à la compilation : chaque motif devient, dans la dérivation o (P1 cœur)
-- [x] [`levee-exemples`](P1-coeur-du-moteur/182-outillage-valeurs-en-dur-des-exemples) — les exemples tiennent la règle n°4 (workspace.md amendement 24 point 2) : les dix refus de (P1 cœur)
+- [x] [`levee-exemples`](P1-coeur-du-moteur/182-outillage-valeurs-en-dur-des-exemples) — les exemples tiennent la règle n°4 (workspace.md §15.43 point 2) : les dix refus de (P1 cœur)
 - [x] [`alloc-option-par-cible`](P1-coeur-du-moteur/183-socle-allocateur-option-par-cible) — le socle compile pour iOS : t3dd_alloc ne prend l'option extended de mimalloc en version 3 (P1 cœur)
-- [x] [`outils-lancer-un-banc`](P1-coeur-du-moteur/184-outillage-lancer-un-banc) — un banc se lance par l'outil, avec ses réglages (workspace.md amendement 23 point 2) : la (P1 cœur)
+- [x] [`outils-lancer-un-banc`](P1-coeur-du-moteur/184-outillage-lancer-un-banc) — un banc se lance par l'outil, avec ses réglages (workspace.md §15.42 point 2) : la (P1 cœur)
 - [x] [`service-sans-boucle-a-vide`](P1-coeur-du-moteur/190-boucle-d-image-service-sans-boucle-a-vide) — les sources du conducteur qui tourne à vide ou ne répond plus, hors de la façade, trouvées (P1 cœur)
 - [x] [`xtask-essais-charge`](P1-coeur-du-moteur/197-outillage-verrous-de-fichier-rendus) — les verrous de fichier de l'outillage sont rendus explicitement à leur destruction, et non (P1 cœur)
 - [x] [`reflect-variantes-par-nom`](P1-coeur-du-moteur/198-monde-variantes-par-nom) — une liste de choix non vide s'écrit dans un réglage par toutes les voies : le lecteur de l (P1 cœur)

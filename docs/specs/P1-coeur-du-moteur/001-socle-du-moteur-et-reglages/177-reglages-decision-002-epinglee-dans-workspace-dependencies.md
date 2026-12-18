@@ -10,5 +10,5 @@ donc **tenue par `Cargo.lock`** : une seule version dans l'arbre, celle que tire
 `toml_edit`. Le contrat commun avec `scene.md` ne change pas de sens : même analyseur de base, mêmes
 versions, montées ensemble (§3.11, point 4 des accords). La clé `syn` du workspace garde le jeu
 d'options d'`ecs.md` ; `visit`, que demande `dev.hardcoded.check` (§10), s'ajoute à la reprise de
-la clé par la crate qui parcourt un arbre de syntaxe (`workspace.md`, amendement 2).
+la clé par la crate qui parcourt un arbre de syntaxe (`workspace.md`, §15.21).
 

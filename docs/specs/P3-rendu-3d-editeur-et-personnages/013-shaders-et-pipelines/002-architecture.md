@@ -135,7 +135,7 @@ ordre, puis écrit chaque nom une fois, triés, dans la table signée :
 | Metal | **rien** : une bibliothèque Metal ne liste pas ce qu'elle emploie ; seule compte la version du langage **demandée** à `slangc` par la chaîne (la capacité `metallib_3_1` ou `metallib_4_0`, §3.3), qui donne son nom de chemin : elle n'est pas lue dans les octets, elle est connue parce que la chaîne l'a demandée | idem, plus la tuile (`PipelineKind::Tile`) | idem : **la seule source** d'une fonction optionnelle que les octets ne disent pas (par exemple les atomiques de 64 bits) |
 | WebGPU (export, P8b) | les directives `enable` du WGSL produit | idem | idem |
 
-**Ce que devient `// t3dd-needs:`** (`workspace.md` amendement 50 point 6 : « `t3dd_shader_package`
+**Ce que devient `// t3dd-needs:`** (`workspace.md` §15.69 point 6 : « `t3dd_shader_package`
 la reprend ou la remplace »). **Elle est reprise**, telle qu'elle est lue aujourd'hui (parmi les
 premières lignes de commentaire, la marque d'ordre des octets et les lignes vides sautées ; chaque nom
 une fois ; un nom qui n'est pas un segment de nom du moteur, ou une ligne `t3dd-needs` mal formée ou
@@ -150,7 +150,7 @@ travail de préparation, et que le format ne voit que des noms déjà écrits.
 chemins de `t3dd_gpu` (`crates/t3dd_gpu/src/model/path.rs`) et **refuse dès la préparation** un nom
 inconnu, une capacité SPIR-V ou un bit de `SFI0` sans traduction (`shader_build.unknown_capability`,
 qui nomme l'artefact et la capacité) : rien n'est ignoré en silence. L'outillage, qui ne prend que
-`signing` et pas la couche GPU, ne juge que la forme d'un nom (`workspace.md` amendement 50 point 14).
+`signing` et pas la couche GPU, ne juge que la forme d'un nom (`workspace.md` §15.69 point 14).
 La frontière juge toujours le nom au chargement (`verify_package`) : le refus de la préparation vient
 plus tôt, il ne remplace pas celui de la frontière.
 
@@ -235,7 +235,7 @@ script de build** (DEC-094). **Deux gardes, rangés selon ce qu'ils exigent** :
   à `GENERATED_HASH` ; une source ou un module importé changés sans régénération, comme un fichier
   généré retouché à la main, le font tomber, sur toutes les machines et dans la CI, sans compilateur
   (le parcours des imports lit les lignes `import` du texte, sans compiler) ;
-- **avec `slangc`, sous le garde existant** (`workspace.md` amendement 49 point 6, amendement 50
+- **avec `slangc`, sous le garde existant** (`workspace.md` §15.68 point 6, amendement 50
   point 16) : `shared_structs_match_their_slang_source` (le nom que `renderer.md` amendement 1 point 12
   réserve) régénère chaque fichier depuis la réflexion de `slangc` et le compare octet pour octet, et
   `bindings_out_of_date_fail_the_check` vérifie que `shader_build.check` échoue sur un fichier en

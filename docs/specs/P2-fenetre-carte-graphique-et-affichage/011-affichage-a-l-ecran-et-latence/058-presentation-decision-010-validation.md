@@ -1,7 +1,7 @@
 # presentation — amendement 10
 Index : [presentation.md](011-presentation-sommaire-et-validation.md) · [amendements](../../P2/011-presentation-et-latence/README.md)
 
-**Amendement 10 (2026-11-30, validé par DEC-233 après sa conformité)** : ce que la conformité de l'amendement 9 (avec `frame.md` 22, `gpu.md` 11, `workspace.md` 31 ; non conforme : 4 bloquants, 9 majeurs, 7 mineurs) fait accorder à ce design ; avec `frame.md` amendement 22, repris le même jour. Le statut et le bloc « Validation » ne changent pas.
+**Amendement 10 (2026-11-30, validé par DEC-233 après sa conformité)** : ce que la conformité de l'amendement 9 (avec `frame.md` 22, `gpu.md` 11, `workspace.md` §15.50 ; non conforme : 4 bloquants, 9 majeurs, 7 mineurs) fait accorder à ce design ; avec `frame.md` amendement 22, repris le même jour. Le statut et le bloc « Validation » ne changent pas.
 
 | # | Ce qui change | Où |
 |:--:|---------------|----|

@@ -274,7 +274,7 @@ vraies zones GPU se mesure ici (DEC-093), dans `bench/gpu-soumission` en build i
 étapes de `tools/check.sh` et l'ajouter à `.github/workflows/ci.yml` ; accepter que la seconde
 partie de `metal-pont-L1` écrive l'étape dans `tools/check.sh` et le profil `bridge-alloc` dans
 le `Cargo.toml` racine. Sur les machines hébergées, ses essais Metal disent « skipped ».
-**Demande tenue** par `workspace.md` amendement 18 (amendement 3, ligne 3) : la ligne de la table
+**Demande tenue** par `workspace.md` §15.37 (amendement 3, ligne 3) : la ligne de la table
 des étapes ; l'étape et le profil écrits par la seconde partie de `metal-pont-L1`, en dernier, dans
 un commit à part ; **la ligne de `.github/workflows/ci.yml` et celle de `--help` écrites par
 `levee-tooling`**, ou par `metal-pont-L1`, dans le même commit que l'étape, s'il fusionne après

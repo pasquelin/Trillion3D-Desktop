@@ -199,7 +199,7 @@ tourné**.
 | inventaire | §3.6, avec ses statistiques |
 | archives | archive de Metal (scellée) ; sous Windows, la référence de la base d'états livrée par le magasin |
 
-**La forme de la table signée, reprise telle quelle** (`workspace.md` amendement 50 point 5 ;
+**La forme de la table signée, reprise telle quelle** (`workspace.md` §15.69 point 5 ;
 `gpu.md` amendement 62 ligne 13 (b)) : **un mot de 32 bits petit-boutiste, la version `1`** ; **le
 nombre d'artefacts** (mot de 32 bits petit-boutiste) ; puis **par artefact**, dans l'ordre des
 artefacts du paquet, **son empreinte BLAKE3** (32 octets, un `t3dd_collections::ContentHash`), **le

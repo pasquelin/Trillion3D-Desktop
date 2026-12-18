@@ -10,7 +10,7 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 - **Id** : `outils-recompilation-dependants`
 - **Contenu** : le cas de mesure « corps privé changé » : le temps de chaque dépendant, publié ; l'écart d'EX-6 chiffré (DEC-271 : l'écart reste écrit et daté, rien n'est réorganisé)
-- **Fichiers possédés** : `workspace.md` amendement 32 point 6 (`xtask/src/build_time/**`, `bench/temps-de-build/README.md`, la page des outils)
+- **Fichiers possédés** : `workspace.md` §15.51 point 6 (`xtask/src/build_time/**`, `bench/temps-de-build/README.md`, la page des outils)
 - **Dépend de** : un seul lot d'outillage à la fois
 - **Critère de fin** : `tools/check.sh` ; la série sur `t3dd_base` et `t3dd_ecs` publiée ; elle se rejoue à chaque montée de la chaîne
 - **Tests et bancs portés** : amendement 32 point 6

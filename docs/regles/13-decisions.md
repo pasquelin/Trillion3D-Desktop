@@ -268,10 +268,10 @@ Une ligne par décision, rangées par époque, dans l'ordre. Pour une décision 
 - **DEC-226** : chaque lot qui crée une crate inscrit sa ligne dans `tools/crates.tsv` et régénère la carte des crates dans le même commit. Détail : archive.
 - **DEC-227** : amendements des premiers lots validés (erreurs et journal du socle sans `unsafe`, `libm` sous `deterministic`, repère main droite y haut, profondeur inversée). Détail : archive.
 - **DEC-228** : l'horloge combine `std::time::Instant` (instants comparés entre fils) et `quanta` (durées sur un même fil). Détail : archive.
-- **DEC-229** : `workspace.md` amendement 3 et `core.md` amendement 4 validés (profilage complet, appels refusés pour le web, sortes `StableId` et `Float32`, `EncodeArg`). Détail : archive.
+- **DEC-229** : `workspace.md` §15.22 et `core.md` amendement 4 validés (profilage complet, appels refusés pour le web, sortes `StableId` et `Float32`, `EncodeArg`). Détail : archive.
 - **DEC-230** : `core.md` amendement 5 validé : `EncodeArg::slots`. Détail : archive.
-- **DEC-231** : `workspace.md` amendement 4 validé : le contrôle des fuites de features couvre les déclarations de dépendances. Détail : archive.
-- **DEC-232** : `workspace.md` amendement 5 validé : le design écrit ce que fait l'outillage fusionné. Détail : archive.
+- **DEC-231** : `workspace.md` §15.23 validé : le contrôle des fuites de features couvre les déclarations de dépendances. Détail : archive.
+- **DEC-232** : `workspace.md` §15.24 validé : le design écrit ce que fait l'outillage fusionné. Détail : archive.
 - **DEC-233** : les amendements qui corrigent un défaut ou accélèrent le moteur ne se demandent plus : l'agent qui conduit les écrit, les marque « validé par DEC-233 », les consigne au rapport et fait coder, après conformité ; restent au mainteneur les portes STOP et ce qui change ce que le moteur promet ; aucune promesse d'un design validé ne se retire ainsi (DEC-264). La liste des amendements ainsi validés est dans l'archive. Détail : archive.
 - **DEC-234** : un manifeste grandit avec le code qui s'en sert : un lot n'écrit que les dépendances que son code emploie. Détail : archive.
 - **DEC-235** : les lots de bancs du code final de P1 passent après les lots du moteur ; seuls `ecs-L9` et `frame-L8` précèdent la porte. Détail : archive.

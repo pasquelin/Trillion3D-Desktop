@@ -141,7 +141,7 @@ la pratique des chaînes qui signent en développement. Android Studio, à la pr
 de lui-même chaque build de débogage avec ce certificat propre à la machine, et ce certificat « is
 insecure by design », refusé des magasins ([Android, *Sign your app*](https://developer.android.com/studio/publish/app-signing),
 lu le 2026-12-14) : une clé par machine, tirée une fois, posée par l'outil qui lance, jamais livrée ;
-Apple fait de même avec un certificat de développement par machine (`workspace.md` amendement 49
+Apple fait de même avec un certificat de développement par machine (`workspace.md` §15.68
 point 11). Notre forme ajoute ce qu'aucune des deux ne dit : la clé n'est jamais dans un fichier de
 configuration du projet ni dans l'environnement du terminal, seulement dans celui du programme lancé.
 **Demandes** (§13.6) : à `workspace.md`, la commande et le remplacement de la phrase de l'amendement 49

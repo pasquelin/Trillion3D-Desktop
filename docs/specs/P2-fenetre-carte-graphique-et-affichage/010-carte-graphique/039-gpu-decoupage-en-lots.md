@@ -18,7 +18,7 @@ F1 à F34 qu'il écrit) et **les options d'`objc2-metal`** (ou de sa liaison) qu
 aussi l'étape `bridge-alloc` à `tools/check.sh` et son profil au `Cargo.toml` racine (§12 ;
 amendement 2, ligne 23), une étape et un profil, comme une crate ajoute sa ligne au registre ;
 elle ne touche `.github/workflows/ci.yml` que si elle fusionne après `levee-tooling`, pour y écrire
-la ligne de l'étape dans le même commit (`workspace.md` amendement 18, point 3 ; amendement 3,
+la ligne de l'étape dans le même commit (`workspace.md` §15.37, point 3 ; amendement 3,
 ligne 3). **Chaque lot qui crée une crate-frontière** (`vulkan-pont-L1`, `d3d12-pont-L1`) ajoute
 son `-p` à la commande de l'étape `bridge-alloc` de `tools/check.sh`, une ligne, dans le commit qui
 crée la crate : l'étape ne nomme que les crates qui existent.

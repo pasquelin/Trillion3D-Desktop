@@ -32,7 +32,7 @@ chiffrable ; le mainteneur les a acceptées (DEC-108, question 4 du §13) :
 | `t3dd_journal` | 0 | le journal du moteur dépend des anneaux de `t3dd_collections` ; le mettre dans `t3dd_base` créerait un cycle. Une crate à part permet aussi un lot à part (§14) |
 | `t3dd_module` | 1 | les modules vivent de la couche 1 (`scene`) à la couche 5 (`link`, à côté de la façade) et aucun ne peut dépendre de la façade ; le contrat qu'ils implémentent doit vivre plus bas, à la plus basse couche où vit un module, là où il peut nommer le monde, l'ordonnanceur, les commandes et les réglages qu'un module reçoit au démarrage |
 | `t3dd_project` | 5 (outil) | les commandes `project.module.*` servent un jeu hors du dépôt du moteur : leur logique (lecture de `cargo metadata`, génération, preuve de présence) ne doit entrer dans aucun hôte ; l'outil `t3dd` la lie (`commandes.md` §3.1) |
-| `t3dd_user_folders` | 0 | la règle des dossiers de la personne est lue par la façade et par l'outillage, qui ne lie pas la façade (`workspace.md` amendement 45) ; ni le registre, ni la base, ni la plateforme ne doivent la porter (amendement 79, point 2) |
+| `t3dd_user_folders` | 0 | la règle des dossiers de la personne est lue par la façade et par l'outillage, qui ne lie pas la façade (`workspace.md` §15.64) ; ni le registre, ni la base, ni la plateforme ne doivent la porter (amendement 79, point 2) |
 
 Graphe dans la couche 0, sans cycle : `t3dd_base` ← `t3dd_alloc` ← `t3dd_collections` ←
 `t3dd_journal` ; `t3dd_base` ← `t3dd_math`, et rien d'autre du moteur sous les maths
@@ -94,12 +94,12 @@ de développement l'active** (amendement 25 point 270, demandé par `workspace.m
 32) : `project.create` écrit `t3dd-development` parmi les options par défaut du manifeste du jeu
 (`[features] default`) : `cargo run` et `cargo build` dans le dossier du jeu construisent la
 sortie de développement, sans outil entre Cargo et le développeur (et `dev-dynamic` s'y pose au
-même endroit, `workspace.md` amendement 32) ; la préparation des sorties « test » et
+même endroit, `workspace.md` §15.51) ; la préparation des sorties « test » et
 « production » construit **sans les options par défaut** (`--no-default-features`, puis
 `--features t3dd-test` pour « test »), et `project.module.check_presence` le prouve sur le
 binaire préparé (la marque de construction porte les options) : un jeu préparé par le moteur
 n'est jamais un build par défaut ; un binaire construit à la main par `cargo build` est une
-sortie de développement, que les filets de `workspace.md` amendement 32 refusent comme sortie
+sortie de développement, que les filets de `workspace.md` §15.51 refusent comme sortie
 livrée (point 271, n2). Un module
 marqué `development` dépend de `t3dd-development`, un module marqué `test` de `t3dd-test`.
 L'auteur choisit la sortie à chaque préparation (P7). DEC-113 veut aussi qu'il puisse
