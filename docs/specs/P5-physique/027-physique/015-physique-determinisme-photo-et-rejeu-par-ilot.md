@@ -17,7 +17,19 @@ active dans les modules réseau (DEC-296 (4)) ; rejeu par groupe d'objets dès P
 | entre architectures | même empreinte sur x86-64 et arm64, et entre compilateurs | `math.deterministic` vrai, ce que demandent les modules qui prédisent ou rejouent (DEC-298) | option de compilation du solveur (Jolt : déterminisme entre plateformes, environ 8 % annoncés, spec flux F point 11) ; `math.deterministic` de `t3dd_math` (`core.md`) ; cuisson identique (§3.19) |
 
 **Aucun réglage à nous** : le niveau suit le réglage de build `math.deterministic` de `core.md`. Quand il
-est vrai, le pont compile le module Jolt avec son option de déterminisme entre plateformes. **Coût annoncé (EX-15)** :
+est vrai, le pont construit la bibliothèque avec l'option de déterminisme entre plateformes de Jolt.
+
+**Ce qui manque à la bibliothèque (demande D-6).** Son fichier de construction laisse
+`CROSS_PLATFORM_DETERMINISTIC` à `OFF` (option de Jolt, éteinte par défaut). DEC-298 l'exige dans les
+modules qui prédisent ou rejouent. Trois choses à écrire dans son dépôt :
+1. une option de construction qui passe `CROSS_PLATFORM_DETERMINISTIC` à `ON`, pour la bibliothèque
+   native, le module web et `joltCook` ;
+2. sur le chemin d'un pas, ses propres calculs sans les fonctions transcendantes de la plateforme
+   (`std::cos`, `std::asin`, `std::sqrt` d'une autre bibliothèque mathématique) : ceux de Jolt, qui sont
+   déterministes sous l'option ; son code des poupées, du personnage et de la vue en emploie aujourd'hui ;
+3. le **gel hors de vue** (corps au-delà de la portée gelés, décoratifs simulés en vue seulement, le
+   module des poses) dépend de la vue d'une machine : un interrupteur par corps l'éteint pour tout
+   corps prédit. **Coût annoncé (EX-15)** :
 celui que `prep-physique-determinisme` mesure, publié dans `physics.status` (« niveau, coût mesuré sur
 cette plateforme »), jamais supposé.
 
@@ -27,13 +39,13 @@ cette plateforme »), jamais supposé.
 
 | Cause | Parade |
 |-------|--------|
-| fusion multiplication-addition selon la machine | aucune dans `t3dd_math` sous `deterministic` ; option du solveur qui l'exclut |
+| fusion multiplication-addition selon la machine | aucune dans `t3dd_math` sous `deterministic` ; l'option de Jolt l'exclut (D-6) |
 | fonctions transcendantes de la plateforme | `t3dd_math::transcendental` (portable) ; refus des maths de la plateforme dans un système prédit (`ecs.md`, attribut `predicted`) |
 | tri, tas, tables de hachage de la bibliothèque standard | tris stables à nous ; aucune table de hachage parcourue dans un système prédit (`core.md`) |
-| ordre des rappels du solveur, ordre des corps actifs | tri canonique au pont (§3.7.6, §3.9.2) |
+| ordre des rappels de Jolt, ordre des corps actifs | relevés rejoués dans l'ordre des paires par la bibliothèque (§3.9) ; poses dans l'ordre des identifiants (D-11) |
 | ordre de création | `BodyKey` donnés dans l'ordre des identités stables (§3.12.2) |
-| requêtes de phase large non déterministes | index à nous, résultats triés (§3.8.7) |
-| état caché d'une structure (arbre, cache de paires) | index dérivé hors photo, résultats indépendants de son état ; état du solveur sauvé par îlot (§3.12.3) |
+| requêtes de phase large non déterministes | résultats triés en Rust (§3.8.7) |
+| état caché d'une structure (arbre, cache de paires) | résultats indépendants de l'arbre ; état de la bibliothèque sauvé par îlot, paires comprises (§3.12.3, D-5) |
 | quota de budget selon la vitesse de la machine | quota relevé par l'autorité ou compte fixe (`frame.md` §3.16 point 9) |
 | réglage qui change le résultat | réglages `simulation` relevés et rejoués (`reglages.md`) |
 
@@ -51,8 +63,9 @@ cette plateforme »), jamais supposé.
   une autre partie. Unreal trie ses contacts par identifiants de particules et le code note que deux
   ensembles identiques créés dans un autre ordre divergent (spec flux K point 5, PHY-F12) ; ici,
   l'ordre dans un pas ne compte plus.
-- **Le solveur reçoit l'index comme identifiant imposé** quand il le permet (Jolt : création avec
-  identifiant imposé, spec flux F point 11) : l'ordre interne du solveur suit alors la clé canonique.
+- **La bibliothèque reçoit l'identifiant moteur** de chaque corps dans le mot `ADD` (emplacement et
+  génération donnés par l'appelant, le module du monde) : l'emplacement est l'index du `BodyKey`, et
+  l'ordre interne suit la clé canonique.
 - **Test** : `same_set_any_creation_order_same_result` (10⁴ corps créés au même pas dans 100 ordres
   tirés : une seule empreinte).
 
@@ -61,24 +74,26 @@ cette plateforme »), jamais supposé.
 | État | Où il vit | Dans la photo de l'ECS ? | Comment il revient |
 |------|-----------|:---:|--------------------|
 | pose, vitesses, éveil des corps | `Placement`, `BodyMotion`, `BodyAwake` | oui (types prédits, par ligne ou par bloc, `ecs.md` §3.17.2) | restauration de P1 |
-| ensemble des paires en contact | `ContactPairs` (ressource prédite) | oui | restauration de P1 |
+| ensemble des paires en contact | `PairIndex` de la bibliothèque, rangé dans `SolverState` (D-5) | oui | restauration filtrée de la bibliothèque |
 | table de matériaux, profils, table des réponses | ressources prédites de `t3dd_physics_rules` | oui | restauration de P1 |
 | régions (origines, cellules) | ressource prédite `Regions` | oui | restauration de P1 |
-| état des personnages, des véhicules, pilotage des poupées | composants prédits | oui | restauration de P1 |
+| état des personnages, des véhicules, pilotage des poupées | composants prédits ; leur état interne dans la bibliothèque, rangé dans `SolverState` (D-5) | oui | restauration de P1, puis de la bibliothèque |
 | file des actions datées futures | P1 (journal des actions) | à P1 | P1 |
 | **état interne du moteur** des îlots actifs (démarrage à chaud, cache de contacts, appartenance aux îlots) | ressource prédite `SolverState` (`RollbackCopy` à capacité fixe), écrite chaque pas par `physics.solver_state`, sous l'option `rollback` | **oui** : la photo du monde la garde (DEC-345 : un seul historique, celui du monde) | lue au pas N par la vue « au pas k », puis restauration filtrée du moteur (§3.12.4) |
 | empreinte du moteur par région | composant prédit `RegionDigest` (`ContentHash`) d'une entité par région | oui | restauration de P1 ; couvert par `world.get_fingerprint` |
-| index des requêtes | `t3dd_physics_query` | non : donnée dérivée | republié après la restauration ; résultats indépendants de son état (§3.8.7) |
-| files d'événements | anneau de P1 | non : dérivées | recalculées par différence |
+| phase large | dans la bibliothèque | non : donnée dérivée | refaite par Jolt après la restauration ; résultats triés indépendants de son état (§3.8.7) |
+| files d'événements | anneau de P1 | non : dérivées | réécrites par le pas rejoué |
 
 **Pourquoi l'état du moteur est une ressource du monde.** DEC-345 veut un seul historique, celui du
 monde : la physique n'en garde pas. Le ranger par **îlot actif** fait suivre son coût aux corps utiles,
 pas au monde entier (EX-32) : Jolt sauve tous les corps de sa phase large sans filtre, fixes compris
-(spec flux J point 7) ; nous lui passons le filtre des corps actifs.
+(spec flux J point 7) ; la bibliothèque sauve aujourd'hui des corps listés et l'état global, sans
+contacts (le module de passation d'état). Demande D-5 : la sauvegarde filtrée de Jolt, contacts et
+liaisons compris, plus les états propres à la bibliothèque (paires, personnages, poupées, corps gelés).
 
 **Preuve qu'aucun état n'est caché** : `physics_resim_identity` restaure au pas N, rejoue jusqu'au
 pas courant sans changer aucune entrée, et compare l'empreinte au premier passage : égalité exigée,
-avec Jolt et avec le moteur d'essai, au banc et en CI.
+sur la bibliothèque, au banc et en CI.
 
 #### 3.12.4 Le rejeu par îlot (DEC-330, EX-16, Q-10, Q-20)
 
@@ -101,8 +116,8 @@ passer par le conducteur, et seulement pour les entités prédites dans la port�
    l'a déjà.
 5. **Premier pas rejoué (N).** La photo de P1 remet l'état ECS des entités marquées au pas N, puis
    écrit l'état du serveur pour les corps de D. `physics.solver_state`, en rafale, lit `SolverState` au pas N et **restaure l'état du
-   moteur des îlots de R** au pas N, par restauration filtrée (Jolt : sauvegarde et restauration par
-   parties avec filtre de corps et de contacts, notes de 5.2.0 ; spec flux J point 7).
+   moteur des îlots de R** au pas N, par la restauration filtrée de la bibliothèque (demande D-5 ; Jolt :
+   sauvegarde et restauration par parties avec filtre de corps et de contacts, notes de 5.2.0).
 6. **Corps suivis.** Les corps de la région qui ne sont pas dans R mais qui touchent la boîte d'un
    îlot de R sont **suivis** : pendant la rafale, ils deviennent cinématiques et prennent, à chaque pas
    rejoué k, leur pose enregistrée au pas k (vue « au pas k »). Ils poussent R, R ne les pousse pas.
@@ -115,7 +130,7 @@ passer par le conducteur, et seulement pour les entités prédites dans la port�
    la liste de surveillance de la correction suivante. La rafale n'est pas recommencée : son coût
    reste borné.
 8. **Fin de rafale.** Les corps suivis reprennent leur état courant (inchangé) et leur sorte ; les
-   commutateurs `Predicted` reviennent ; l'index se republie ; les événements de présentation passent
+   commutateurs `Predicted` reviennent ; les événements de présentation passent
    par le registre de P1.
 
 **Budget.** Une rafale de rejeu par îlot coûte au plus `physics.resim.budget_permille` du pas. Si
@@ -157,7 +172,7 @@ proportionnel aux îlots touchés. **Banc** : `prep-physique-retour` (photo, res
   elle couvre déjà les composants prédits des corps (`Placement`, `BodyMotion`, `BodyAwake`).
 - **Ce que la physique y ajoute** : l'empreinte **interne** du moteur, que seul le moteur connaît
   (démarrage à chaud, cache de contacts). `physics.solver_state` la calcule chaque pas par région
-  (`SolverBackend::hash_state`, sur les corps actifs ; Jolt : son banc sait calculer une empreinte de
+  (`World::digest` du pont, sur les corps actifs, demande D-5 ; Jolt : son banc sait calculer une empreinte de
   l'état final, spec flux F point 11) et la range dans le composant prédit `RegionDigest` (un
   `ContentHash` de `t3dd_collections`) d'une entité par région. `world.get_fingerprint` la couvre
   donc, comme tout composant.
@@ -196,7 +211,8 @@ les remplace par des mesures.
 | `fingerprint_same_on_x86_and_arm` | même `world.get_fingerprint` (avec `RegionDigest`) sur deux architectures, `math.deterministic` vrai |
 | `solver_state_empty_at_rest` | aucun octet rangé dans `SolverState` quand aucun îlot n'est actif |
 | `solver_state_full_marks_and_says` | une ressource pleine marque les îlots non rangés et le dit |
-| `bridge_follows_math_deterministic` | le pont compile Jolt avec l'option entre plateformes si et seulement si `math.deterministic` est vrai |
+| `bridge_follows_math_deterministic` | le pont construit la bibliothèque avec l'option entre plateformes (D-6) si et seulement si `math.deterministic` est vrai |
+| `island_has_one_body_mode` | tous les corps d'un îlot ont le même mode réseau effectif (DEC-355) |
 | `solo_game_has_no_solver_state` | sans option `rollback`, ni `physics.solver_state` dans le graphe ni ressource `SolverState` |
 
 #### 3.12.9 Ce que le réseau (P9) écrit, et ce que la physique lui donne
@@ -208,7 +224,8 @@ les remplace par des mesures.
 | la synchronisation des numéros de pas, sans dilatation visible au-delà d'une borne (EX-31) | rien : la physique suit le pas de la piste |
 | le lissage visuel d'une correction | l'écart, par corps, en sortie de rafale |
 | la pertinence (qui reçoit quoi) | rien |
-| la compensation de latence d'un serveur | la porte sur un instantané passé (§3.8.15) |
+| la compensation de latence d'un serveur | `QueryGate::run_at_step(k)` (§3.8.12) |
+| le **mode réseau de chaque corps** (DEC-355, Q-23) : `none`, `interpolate`, `soft_correct`, `island_replay`, un seul par îlot, le plus fort ; la promotion d'un corps qui entre dans un îlot plus fort | la liste des îlots du pas (D-5), lue par la vue « au pas k » ; `choose_replayed_islands` ne prend que les îlots en `island_replay` ; un corps `interpolate` est cinématique (mot `MOVE_KINEMATIC`) ; un corps `soft_correct` reçoit une téléportation datée de correction (§3.4.4) |
 
 #### 3.12.10 Un serveur, un client, un jeu solo
 
@@ -239,17 +256,18 @@ une caisse que le joueur a poussée.
 Le même cas, en rejeu du monde entier, aurait coûté 6 pas de tout le monde actif. C'est l'écart que
 DEC-330 demande de prendre dès P5.
 
-#### 3.12.12 Ce que le pont du solveur doit offrir pour le rejeu
+#### 3.12.12 Ce que la bibliothèque doit offrir pour le rejeu (demande D-5)
 
-| Opération de `SolverBackend` | Ce qu'elle fait | Module Jolt partagé | Moteur d'essai |
-|------------------------------|-----------------|------|--------|
-| `save_bodies(filter, out)` | sauve l'état de simulation d'un ensemble de corps et de leurs contacts | sauvegarde par parties, filtre par corps et par contact (5.2.0) | copie de ses tableaux |
-| `restore_bodies(filter, in)` | remet cet état sans toucher les autres corps | restauration par parties (5.2.0) | copie de ses tableaux |
-| `follow(bodies, poses)` | rend des corps cinématiques le temps d'une rafale, à une pose donnée | changement de sorte et cible cinématique | changement de sorte |
-| `hash_state(filter)` | empreinte de l'état interne | empreinte de l'état du banc de Jolt (spec flux F point 11), appelée par le pont | `ContentHash` de ses tableaux |
-| `islands(out)` | îlots actifs et leurs corps | îlots de Jolt | ses îlots |
+| Opération | Ce qu'elle fait | La bibliothèque aujourd'hui | Demande |
+|-----------|-----------------|-----------------------------|---------|
+| sauver un ensemble de corps | état de simulation des corps et de leurs contacts | corps listés et état global, **sans contacts** (`jolt_carry_save`) | filtre par corps **et** par contact (`StateRecorderFilter` de Jolt, sauvegarde par parties depuis 5.2.0), liaisons, `PairIndex`, personnages, poupées, corps gelés |
+| restaurer cet ensemble | remet cet état sans toucher les autres corps | `jolt_carry_load`, au pas suivant, après les commandes | restauration immédiate, filtrée, hors du pas |
+| suivre des corps | rendre des corps cinématiques le temps d'une rafale, à une pose donnée | `MOVE_KINEMATIC` sur un corps cinématique ; pas de passage temporaire d'un dynamique | passage temporaire en cinématique, et retour exact |
+| empreinte | empreinte de l'état interne | aucune | empreinte de l'état filtré (celle du banc de Jolt, spec flux F point 11) |
+| îlots | îlots actifs et leurs corps | aucune | liste des îlots du dernier pas (`IslandBuilder` de Jolt) |
 
-Le coût de ces opérations sur Jolt se mesure par `prep-physique-retour`.
+Le coût de ces opérations se mesure par `prep-physique-retour`. Le choix des îlots, les corps suivis et
+la fermeture restent en Rust (§3.12.4) : c'est la couche ECS.
 
 #### 3.12.13 Pourquoi pas la sauvegarde complète du solveur à chaque pas
 

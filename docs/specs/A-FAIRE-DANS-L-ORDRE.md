@@ -188,7 +188,7 @@
 ### P5
 - [ ] [`physique`](P5-physique/027-physique) — spec `009-…` **RELUE** ; alignement sur `../Trillion3D-Physics` en cours
 ### P6
-- [ ] [`interface-en-jeu`](P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu) — spec réécrite `039-…` (DEC-356), corrections de relecture en cours ; l'ancien brouillon `001-…` à `023-…` sera retiré après RELUE
+- [ ] [`interface-en-jeu`](P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu) — spec réécrite `039-…` (DEC-356) **RELUE** ; l'ancien brouillon `001-…` à `023-…` est retiré par le lot qui repointe `tools/crates.tsv`, `16-decoupage-en-crates.md` et `crates/t3dd_ui/Cargo.toml` vers `039-…`
 - [ ] [`animation`](P6-monde-animation-audio-terrain-foules-film/019-animation) — spec `009-…` **RELUE** ; écarts du validateur global corrigés
 - [ ] [`audio`](P6-monde-animation-audio-terrain-foules-film/020-audio) — spec `010-…` **RELUE** ; écarts du validateur global corrigés
 - [ ] [`particules`](P6-monde-animation-audio-terrain-foules-film/026-particules) — spec `011-…` **RELUE** ; écarts du validateur global corrigés

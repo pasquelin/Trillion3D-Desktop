@@ -7,8 +7,8 @@ Index : [physique](009-physique-sommaire-et-validation.md)
 
 | | Source | Cuit |
 |---|---|---|
-| Ce que c'est | la description d'une forme dans notre format : primitives, sommets d'enveloppe, triangles, hauteurs, matériaux, poupée, graphe de soutien | les données prêtes pour le module Jolt et pour l'index |
-| Format | à nous, décrit par la réflexion, versionné, migré par les règles de `scene.md` | binaire du solveur plus nos tables, jamais le format principal |
+| Ce que c'est | la description d'une forme dans notre format : primitives, sommets d'enveloppe, triangles, hauteurs, matériaux, poupée, graphe de soutien | les données prêtes pour la bibliothèque : l'état binaire de Jolt, restauré sans arbre ni enveloppe (l'état binaire cuit, le module des formes restaurées et des lancers) |
+| Format | à nous, décrit par la réflexion, versionné, migré par les règles de `scene.md` | binaire de Jolt écrit par `joltCook` (la cuisson native) plus nos tables, jamais le format principal |
 | Stabilité | stable d'une version du moteur à l'autre | refait quand sa clé change |
 | Qui l'écrit | l'import (P4) et l'éditeur | la sorte `physics` (`CookKind`) de `t3dd_physics_cook`, exécutée par le cuiseur de P4 (un programme à part, DEC-332) |
 
@@ -37,8 +37,14 @@ déterminisme de Jolt et les maths de `t3dd_math` sous `deterministic`, et le te
 `cook_same_bytes_x86_arm` compare les octets cuits des mêmes sources sur les deux architectures
 (DEC-298 (1) : « cuisson identique partout »).
 
-**Les pas de la sorte `physics`** (`CookKind::steps`) : `shape` (une forme), `cell_leaves` (les feuilles fixes
-d'une cellule, triées sur une courbe de Morton, qui lit les sorties `shape` de ses corps), `ragdoll`, `support_graph`.
+**Les pas de la sorte `physics`** (`CookKind::steps`) : `shape` (une forme ; le pas appelle `joltCook`,
+la cuisson native de la bibliothèque, par le pont, sans rien refaire), `ragdoll`, `support_graph`. Le
+pas `cell_leaves` n'existe plus : il n'y a plus d'index à nous (§3.8).
+
+**Ce que `joltCook` fait déjà** (la cuisson native) : maillages, enveloppes convexes, champs de hauteur et
+corps mous, construits par Jolt et écrits dans son état binaire, avec les mêmes réglages que le module
+web. Il construit en `CMAKE_POSITION_INDEPENDENT_CODE`, sans optimisation entre unités. Demande D-6 :
+la même option de déterminisme que la bibliothèque, pour des octets identiques sur x86-64 et arm64.
 
 #### 3.19.3 Ce qui se cuit
 
@@ -52,8 +58,6 @@ d'une cellule, triées sur une courbe de Morton, qui lit les sorties `shape` de 
 | variante miroir | **seulement** si une instance placée a une échelle négative (le cuiseur de scène le voit) | Unreal cuit les deux variantes par défaut pour gérer le miroir (spec flux I) |
 | asset de ragdoll | corps, liaisons, table de paires sans collision, profils, classe | §3.14 |
 | graphe de soutien | morceaux, liens, ancrages | §3.16 |
-| feuilles fixes d'une cellule | la suite des feuilles fixes, triée sur une courbe de Morton, sans nœuds (§3.8.2) | une donnée de la cellule |
-| points de flottaison | quelques points et leur part de volume | §3.18 |
 | épaisseur d'un capteur | la plus petite épaisseur de la forme | sert `physics.sensor_sweep.min_m` à `auto` |
 
 #### 3.19.4 Cuisson parallèle, refus des formes interdites
@@ -76,119 +80,78 @@ d'une cellule, triées sur une courbe de Morton, qui lit les sorties `shape` de 
 
 - Les corps fixes d'une **cellule** (P6) entrent par `BatchOrigin::Cell` de P1, au pas daté : rejouable,
   sans faire monter le plancher du rejeu (`ecs.md` §3.22.2, T-MON-5).
-- Leur arbre d'index arrive cuit ; la région qui contient la cellule le nomme dans son instantané.
+- Leurs formes arrivent cuites ; la bibliothèque les restaure sans construire d'arbre (`RESTORE`, le module des formes restaurées et des lancers) ; la phase large de Jolt les range (demande D-9 : ajout par lots).
 - Les positions `f64` de la cellule deviennent des `f32` relatives à l'origine de la région à l'entrée,
   et redeviennent `f64` à la sortie (§3.5).
-- Une cellule qui sort retire ses corps fixes en un lot, ses feuilles d'index d'un bloc.
-- Banc `prep-physique-statique` : 10⁵, 10⁶, 2·10⁶ fixes, un arbre contre un arbre par cellule.
+- Une cellule qui sort retire ses corps fixes en un lot de mots `REMOVE`.
+- Banc `prep-physique-statique` : 10⁵, 10⁶, 2·10⁶ fixes, une couche de phase large contre deux.
 
 ## 4. API publique
 
-Esquisses de signatures, sans générique dans les API publiques entre crates (D14) : l'interface du
-solveur est un objet de trait ; les lots sont des structures à colonnes.
+Esquisses de signatures, sans générique dans les API publiques entre crates (D14) : le pont expose
+des types concrets ; les lots sont des structures à colonnes. Aucune fonction ci-dessous ne refait ce
+que la bibliothèque fait (§3.1.1).
 
 ```rust
-// ---------------- t3dd_physics_solver ----------------
+// ---------------- t3dd_physics_backend (frontier crate, the only one with unsafe) ----------------
 pub struct BodyKey { /* region: u8, index: u24, generation: u32 */ }
 pub struct RegionId(u8);
-pub enum BodyKind { Static, Kinematic, Dynamic, Sensor { support: SensorSupport } }
-pub enum SensorSupport { Fixed, Moving, MovingSeesStatics }
-pub enum MotionQuality { Discrete, LinearCast }
-pub struct ShapeId(u64);                 // a cooked shape held by the backend
-pub struct FilterWord { pub profile: u16, pub flags: u16 }
-pub struct LocalPose { pub position: t3dd_math::Vec3, pub rotation: t3dd_math::Quat } // f32, region-relative
-
-/// Columns of one region's input for one step, sorted by BodyKey then by entry kind.
-pub struct InputBatch { /* destroys, creates, shapes, kinds, poses, velocities, forces, impulses,
-                           kinematic targets, wakes, sleeps, joints, joint changes; fixed capacity */ }
-/// Columns of one region's output for one step, sorted by BodyKey.
-pub struct OutputBatch { /* active bodies (key, pose, linear, angular), fell asleep, woke,
-                            islands (key lists), pairs added, pairs removed (with contact data),
-                            joint impulses, overflow report */ }
-
-pub struct RegionConfig { pub origin: t3dd_math::WorldPosition, pub capacities: Capacities,
-                          pub gravity: t3dd_math::Vec3, pub determinism: DeterminismLevel }
-pub struct Capacities { pub bodies: u32, pub pairs: u32, pub contacts: u32 }
-pub enum DeterminismLevel { Machine, CrossPlatform }
-
-/// Pure rules the solver may call from its tasks. No world access. Implemented by t3dd_physics_rules.
-pub trait ContactRules: Sync {
-    fn pair_response(&self, a: FilterWord, b: FilterWord) -> PairResponse;   // weakest side, symmetric
-    fn combine(&self, a: MaterialRef, b: MaterialRef) -> CombinedMaterial;    // symmetric, versioned
+pub struct EngineId(u32);                 // the library's id: slot (24 bits, INDEX_MASK) and generation (8 bits)
+pub struct LayoutDigest(u32);             // jolt_layout_digest; the bridge refuses any other
+pub struct WorldConfig { pub max_bodies: u32, pub body_pairs: u32, pub contact_constraints: u32,
+                         pub temp_bytes: u32, pub step_s: f32, pub restitution_threshold: f32 }
+/// One world of the library (one region). Needs D-1 (several worlds) and D-2 (caller's tasks).
+pub struct World { /* handle; owned by PhysicsWorlds */ }
+impl World {
+    pub fn create(config: &WorldConfig, tasks: &dyn LibraryTasks) -> Result<World, BridgeError>;
+    pub fn commands(&mut self) -> CommandWriter<'_>;          // words of la disposition des mots, written in order
+    pub fn step(&mut self, frame_steps: u32) -> Result<StepReport, BridgeError>; // jolt_step
+    pub fn poses(&self) -> PoseReader<'_>;                    // POSE_WORDS records, ASLEEP_BIT
+    pub fn events(&self) -> EventReader<'_>;                  // EVENT_WORDS records, already in pair-key order
+    pub fn cast(&mut self, batch: &CastColumns, out: &mut CastHits);       // jolt_cast, between steps only
+    pub fn overlap(&mut self, batch: &OverlapColumns, out: &mut OverlapHits); // jolt_overlap (D-4: batched)
+    pub fn character(&self, id: u32) -> CharacterRecord;      // jolt_character (D-14: N characters)
+    pub fn ragdolls(&self) -> RagdollReader<'_>;              // jolt_ragdolls, jolt_ragdoll_words
+    pub fn vehicles(&self) -> VehicleReader<'_>;              // jolt_vehicles, jolt_vehicle_words
+    pub fn water_pieces(&mut self, out: &mut WaterPieces);    // jolt_water_query, jolt_water_pieces
+    pub fn save(&self, filter: &[EngineId], out: &mut StateBlob);          // D-5
+    pub fn restore(&mut self, filter: &[EngineId], blob: &StateBlob) -> Result<(), BridgeError>; // D-5
+    pub fn digest(&self, filter: Option<&[EngineId]>) -> t3dd_collections::ContentHash;          // stored in RegionDigest
 }
-/// An engine-owned substep hook (vehicles). Never game code.
-pub trait SubstepHook: Send + Sync {
-    fn bodies(&self) -> &[BodyKey];
-    fn run(&self, substep: u32, dt: f32, states: &BodyStatesView, forces: &mut ForceSink);
-}
-
-/// Task adapter: every task the solver makes becomes a child of the calling node.
-pub trait SolverTasks: Send + Sync {
+/// The caller's task system handed to the library (D-2): every Jolt job becomes a child of the node.
+pub trait LibraryTasks: Send + Sync {
     fn max_concurrency(&self) -> u32;
-    fn spawn_batch(&self, jobs: &[SolverJob]);        // fixed-load tasks of the scheduler
-    fn wait_helping(&self, barrier: &SolverBarrier);  // runs tasks while waiting
+    fn spawn_batch(&self, jobs: &[LibraryJob]);
+    fn wait_helping(&self, barrier: &LibraryBarrier);
 }
-
-pub trait SolverBackend: Send {
-    fn name_and_version(&self) -> (&'static str, &'static str);
-    fn create_region(&mut self, config: &RegionConfig) -> Result<RegionId, SolverError>;
-    fn destroy_region(&mut self, region: RegionId) -> Result<(), SolverError>;
-    fn rebase_region(&mut self, region: RegionId, new_origin: t3dd_math::WorldPosition) -> Result<(), SolverError>;
-    fn grow(&mut self, region: RegionId, capacities: Capacities) -> Result<(), SolverError>; // service lot only
-    fn create_shape(&mut self, cooked: &[u8]) -> Result<ShapeId, SolverError>;
-    fn release_shape(&mut self, shape: ShapeId);
-    fn apply_inputs(&mut self, region: RegionId, input: &InputBatch) -> Result<(), SolverError>;
-    fn step(&mut self, region: RegionId, plan: &StepPlan<'_>, rules: &dyn ContactRules,
-            hooks: &[&dyn SubstepHook], tasks: &dyn SolverTasks, scratch: &t3dd_alloc::TaskScratch<'_>,
-            out: &mut OutputBatch) -> Result<StepReport, SolverError>;
-    // pure shape tests, used by the query gate; no body lock, no world state
-    fn shape_ray(&self, shape: ShapeId, pose: &LocalPose, ray: &LocalRay, opts: &FineOptions, out: &mut FineHits);
-    fn shape_sweep(&self, shape: ShapeId, pose: &LocalPose, cast: &LocalSweep, opts: &FineOptions, out: &mut FineHits);
-    fn shape_overlap(&self, shape: ShapeId, pose: &LocalPose, probe: &LocalProbe, opts: &FineOptions, out: &mut FineHits);
-    fn shape_contains(&self, shape: ShapeId, pose: &LocalPose, point: t3dd_math::Vec3) -> bool;
-    // rollback
-    fn save_bodies(&self, region: RegionId, filter: &[BodyKey], out: &mut SolverStateBlob);
-    fn restore_bodies(&mut self, region: RegionId, filter: &[BodyKey], blob: &SolverStateBlob) -> Result<(), SolverError>;
-    fn follow(&mut self, region: RegionId, bodies: &[BodyKey], poses: &[LocalPose]) -> Result<(), SolverError>;
-    fn unfollow(&mut self, region: RegionId, bodies: &[BodyKey]) -> Result<(), SolverError>;
-    fn hash_state(&self, region: RegionId, filter: Option<&[BodyKey]>) -> t3dd_collections::ContentHash; // stored in RegionDigest
-    // terrain
-    fn set_heights(&mut self, region: RegionId, body: BodyKey, rect: HeightRect, heights: &[f32], materials: &[u16]) -> Result<(), SolverError>;
-    fn diagnostics(&self, region: RegionId) -> SolverDiagnostics;
-}
-pub struct StepPlan<'a> { pub dt: f32, pub substeps: u32, pub extra_substeps: &'a [(IslandRef, u32)] /* borrowed from the step's plan */ }
-pub struct StepReport { pub overflow: OverflowReport, pub islands_solved: u32, pub nanos_by_stage: StageNanos }
-#[cfg(feature = "testing")] pub fn test_solver() -> Box<dyn SolverBackend>;
+pub struct StepReport { pub update_error: u32, pub refused: u32, pub diverged: u32, pub dropped_events: u32, pub owed_leaves: u32 }
+#[cfg(feature = "cook")] pub fn cook_shape(source: &[u8], out: &mut Vec<u8>) -> Result<(), CookError>; // joltCook
 
 // ---------------- t3dd_physics_rules ----------------
-#[derive(Resource)] #[resource(predicted)] pub struct MaterialTable { /* fixed capacity, version */ }
+#[derive(Resource)] #[resource(predicted)] pub struct MaterialTable { /* fixed capacity, version; sent to the library (D-8) */ }
 pub struct Material { pub id: u16, pub friction: f32, pub restitution: f32, pub rolling: f32,
                       pub surface_velocity: t3dd_math::Vec3, pub density: f32,
                       pub friction_weight: f32, pub restitution_weight: f32,
                       pub friction_mode: Combine, pub restitution_mode: Combine,
                       pub sleep_velocity: f32, pub sleep_time: f32, pub surface_tag: u16 }
-pub enum Combine { Weighted, Average, Min, Max, Product, Geometric }
-pub fn combine(a: &Material, b: &Material, pair: Option<&PairException>) -> CombinedMaterial; // pure, symmetric
-pub enum Response { Ignore, Report, Block }     // ordered: Ignore < Report < Block
-pub struct Profile { pub name: NameKey, pub channel: u8, pub responses: [u64; 2] /* 2 bits x 64 */ }
-#[derive(Resource)] #[resource(predicted)] pub struct ResponseTable { /* 2 bits per profile pair */ }
-pub fn pair_response(a: FilterWord, b: FilterWord, table: &ResponseTable) -> PairResponse; // weakest side
+pub enum Combine { Weighted, Average, Min, Max, Product, Geometric } // evaluated by the library, never here
+pub enum Response { Ignore, Report, Block }     // the library's Ignore, Sense, Stop
+pub struct Profile { pub name: NameKey, pub channel: u8, pub stop: u64, pub sense: u64, pub query: bool, pub physics: bool, pub still: bool }
+pub fn filter_words(profile: &Profile, filter_id: u16, out: &mut CommandWriter<'_>); // FILTER
 
 // ---------------- t3dd_physics_query ----------------
-pub struct QueryGate { /* snapshot ring, leases */ }
+pub struct QueryGate { /* per-region batches; windows W1 and W2 */ }
 pub enum QueryKind { Ray { thickness: f32 }, Sweep, Overlap, Point, Bounds }
 pub enum QueryMode { Closest, All { max: u16 }, Any }
-pub struct QueryBatch { /* columns: kind, shape, origin (WorldPosition), direction, distance, filter,
-                           ignore list, flags, mode; fixed capacity, reused */ }
-pub struct HitColumns { /* body, entity, sub_shape, point (WorldPosition), normal, distance, material,
-                           face (Option), flags: Deferred|Truncated|CellPending|Stale|InitialOverlap */ }
-pub struct SnapshotLease<'g> { /* holds one ring slot; released on drop */ }
+pub struct QueryBatch { /* columns: kind, shape, origin (WorldPosition), direction, distance, profile or
+                           sought channels, ignore set, flags, mode; fixed capacity, reused */ }
+pub struct HitColumns { /* body, entity, sub_shape, point (WorldPosition), normal, fraction,
+                           flags: Deferred|Truncated|InitialOverlap */ }
+pub enum Window { W1, W2 }
 impl QueryGate {
-    pub fn lease_published(&self) -> SnapshotLease<'_>;
-    pub fn lease_step(&self, step: TickIndex) -> Result<SnapshotLease<'_>, QueryError>; // predicted readers, past snapshots
-    pub fn run(&self, lease: &SnapshotLease<'_>, batch: &QueryBatch, out: &mut HitColumns,
-               post: Option<fn(&HitRef) -> Keep>, tasks: &TaskScope) -> QueryReport;
-    pub fn run_on_leaves(&self, leaves: &LeafColumns, batch: &QueryBatch, out: &mut HitColumns, tasks: &TaskScope) -> QueryReport; // P9 lag compensation
+    pub fn submit(&self, window: Window, batch: &QueryBatch) -> QueryTicket;
+    pub fn read(&self, ticket: QueryTicket, out: &mut HitColumns, post: Option<fn(&HitRef) -> Keep>) -> QueryReport;
+    pub fn run_at_step(&self, step: TickIndex, view: &StepView<'_>, batch: &QueryBatch, out: &mut HitColumns) -> QueryReport; // P9 lag compensation (D-4)
 }
 
 // ---------------- t3dd_physics_events ----------------
@@ -196,13 +159,12 @@ impl QueryGate {
     pub entity_b: EntityHandle, pub sub_a: u32, pub sub_b: u32, pub point: t3dd_math::WorldPosition,
     pub normal: t3dd_math::Vec3, pub impulse: f32, pub rel_velocity_before: t3dd_math::Vec3,
     pub rel_velocity_after: t3dd_math::Vec3, pub mass_a: f32, pub mass_b: f32, pub penetration: f32,
-    pub material_a: u16, pub material_b: u16, pub flags: ContactFlags /* Report, Swept */ }
+    pub material_a: u16, pub material_b: u16, pub flags: ContactFlags /* Report, Swept */ } // fields beyond the library's 7 words wait for D-7
 #[derive(Event)] pub struct ContactEnded { pub a: BodyKey, pub b: BodyKey, pub sub_a: u32, pub sub_b: u32, pub flags: EndFlags /* Destroyed */ }
 // ContactPersisted, ContactHit (#[event(presentation)] for sound and sparks), SensorEntered, SensorLeft,
-// BodySlept, BodyWoke, JointBroken, RegionRebased, CapacityExceeded: same shape rules.
-#[derive(Resource)] #[resource(predicted)] pub struct ContactPairs { /* sorted PairKey, fixed capacity */ }
-pub fn diff_pairs(previous: &ContactPairs, added: &[PairKey], removed: &[PairKey], next: &mut ContactPairs, events: &mut PairEvents);
-pub fn sweep_sensors(lease: &SnapshotLease<'_>, fast: &FastBodies, out: &mut SensorCrossings, tasks: &TaskScope);
+// BodySlept, BodyWoke, JointBroken, RagdollStruck, RegionRebased, CapacityExceeded: same shape rules.
+pub fn translate_events(reader: &EventReader<'_>, ids: &IdTable, out: &mut EventQueues); // keeps the buffer's order
+pub fn sweep_sensors(fast: &FastBodies, gate: &QueryGate) -> QueryTicket;                // window W2
 
 // ---------------- t3dd_physics_bodies ----------------
 #[derive(Component)] #[component(predicted)] pub struct BodyMotion { pub linear: t3dd_math::Vec3, pub angular: t3dd_math::Vec3 }
@@ -210,11 +172,14 @@ pub fn sweep_sensors(lease: &SnapshotLease<'_>, fast: &FastBodies, out: &mut Sen
 #[derive(Component)] pub struct BodyDesc { pub kind: BodyKind, pub shapes: ShapeListRef, pub material: u16,
     pub profile: u16, pub motion_quality: MotionQuality, pub mass: Option<f32>, pub locked_axes: AxisMask,
     pub gravity_scale: f32, pub events: EventMask, pub floats: bool }
+pub enum BodyKind { Static, Kinematic, Dynamic, Sensor { support: SensorSupport } }
+pub enum SensorSupport { Fixed, Moving, MovingSeesStatics }
+pub enum MotionQuality { Discrete, LinearCast } // the library's CCD flag
 #[derive(Component)] #[component(role = "runtime")] pub struct BodyLink(pub BodyKey);
 #[derive(Component)] pub struct ResimThresholds { pub position: f32, pub rotation: f32, pub velocity: f32, pub angular_velocity: f32 }
 #[derive(Resource)] #[resource(predicted)] pub struct Regions { /* origins, cells, fixed capacity */ }
 #[derive(Resource)] pub struct PhysicsInputs { /* per-step queues filled by dated actions */ }
-pub struct SolverWorlds { /* Box<dyn SolverBackend> and region table; owned by the module */ }
+pub struct PhysicsWorlds { /* one t3dd_physics_backend::World per region; owned by the module */ }
 
 // ---------------- t3dd_physics_replay ----------------
 pub struct ReplaySet { pub replayed: Vec<BodyKey> /* reserved capacity */, pub followed: Vec<BodyKey>, pub from: TickIndex }
@@ -226,8 +191,7 @@ pub fn choose_replayed_islands(states: &ReceivedStates, step: TickIndex, view: &
 // ---------------- t3dd_physics_character ----------------
 #[derive(Component)] #[component(predicted)] pub struct CharacterState { /* §3.13.2 */ }
 pub enum CharacterKind { Fast { light: bool }, Simulated }
-pub struct ContactPlane { pub normal: t3dd_math::Vec3, pub offset: f32 }                          // one-sided: do not enter
-pub struct GroundContact { pub normal: t3dd_math::Vec3, pub body: BodyKey, pub material: u16, pub walkable: bool } // measured by the ground probe
+pub struct GroundContact { pub normal: t3dd_math::Vec3, pub body: BodyKey, pub material: u16, pub walkable: bool } // read from the library's character (D-14)
 pub struct CharacterForce { pub source: u16, pub accel: t3dd_math::Vec3, pub until: TickIndex }           // m/s², dated action
 pub enum HoldConstraint {                                                                            // two-sided, dated action
     Axis { origin: t3dd_math::WorldPosition, dir: t3dd_math::Vec3 },
@@ -236,14 +200,14 @@ pub enum HoldConstraint {                                                       
 }
 pub struct CapsuleLimits { pub height: f32, pub radius: f32, pub max_speed: f32, pub max_accel: f32, pub gravity_scale: f32 } // dated action
 pub struct CharacterSteer { pub direction: t3dd_math::Vec3, pub vertical_impulse: f32 }                   // one dated action per step
-pub fn project_on_constraints(free_move: t3dd_math::Vec3, planes: &[ContactPlane], holds: &[HoldConstraint],
-                              iterations: u32) -> t3dd_math::Vec3; // pure; same result on every machine
-pub fn late_present_character(state: &CharacterState, input: &RawInputView, lease: &SnapshotLease<'_>) -> t3dd_math::WorldAffine; // writes nothing
+pub fn project_on_holds(free_velocity: t3dd_math::Vec3, position: t3dd_math::WorldPosition,
+                        holds: &[HoldConstraint]) -> t3dd_math::Vec3; // pure; contacts are the library's
+pub fn late_present_character(state: &CharacterState, input: &RawInputView, world: &World) -> t3dd_math::WorldAffine; // D-14 preview; writes nothing
 
 // ---------------- t3dd_physics_ragdoll ----------------
 #[derive(Component)] pub struct RagdollTargets { /* columns: joint local rotation, body weight, part_profile (u8 per part); fixed capacity */ }
 #[derive(Component)] pub struct RagdollBlendedPose { /* columns: blended body pose, model space; written by physics.collect only */ }
-pub enum RagdollMode { Animated, Driven, Limp }
+pub enum RagdollMode { Animated, Driven, Limp, Asleep } // the library's RAGDOLL_ANIMATED, ACTIVE, LIMP, ASLEEP
 #[derive(Component)] #[component(predicted)] pub struct RagdollState { pub mode: RagdollMode, pub broken: JointMask }
 
 // ---------------- t3dd_physics ----------------
@@ -285,18 +249,14 @@ possèdent leur état ; `t3dd_physics` les rassemble dans la déclaration du mod
 |--------|-------------|------------|--------------|-----------------------------|
 | `BodyMotion`, `BodyAwake`, `Placement` | colonnes de l'ECS (SoA), blocs | stockage de l'ECS | entité | écrits par lots, sans allocation |
 | `BodyDesc`, `BodyLink` | colonnes de l'ECS | stockage de l'ECS | entité | lus par lots |
-| lots d'entrée et de sortie | colonnes à capacité gardée, une paire par région | tas, réservé au démarrage et au service | région | aucune allocation en régime |
+| tampons de commande, de poses et d'événements | tampons de la bibliothèque (`jolt_buffer`), un jeu par région | tas de la bibliothèque, réservé au démarrage et au service | région | aucune allocation en régime |
 | mémoire temporaire du moteur | prêt `TaskScratch` du `WorkerArena` de chaque fil | `t3dd_alloc` (`arena.rs`) | étape | aucune allocation sur le tas |
-| état du solveur | interne au solveur, capacités fixées à la région | allocateur donné au solveur (tas, hors pas) | région | aucune allocation dans le pas (capacités) |
-| feuilles de l'index | colonnes de 64 octets alignées | tas, réservé à l'entrée de cellule (hors pas) | cellule ou région | refit sans allocation |
-| nœuds et feuilles de l'arbre mixte | pages de taille fixe, copie sur écriture des seules pages touchées | tas, réserve de pages à capacité gardée | région | sans allocation |
+| état de la bibliothèque | interne, capacités fixées à `jolt_init` | tas de la bibliothèque (hors pas ; D-2 pour l'allocateur de l'appelant) | région | aucune allocation dans le pas (capacités) |
 | lots de requêtes | colonnes à capacité gardée, par demandeur | tas, à la création du demandeur | demandeur | sans allocation |
-| `ContactPairs` | suite triée de `PairKey`, capacité fixe | `RollbackCopy` de l'ECS | monde | fusion linéaire en place |
-| tampons d'événements par tâche | colonnes à capacité gardée | tas, au démarrage | session | sans allocation |
 | table de matériaux, profils, réponses | tableaux à capacité fixe | `RollbackCopy` | monde | lus sans copie |
 | `SolverState`, `RegionDigest` | ressource et composant prédits, capacité fixe (`physics.solver_state.max_bytes`) | `RollbackCopy` de l'ECS ; segments de la photo du monde | monde | écriture sans allocation |
 | liste des collisionneurs d'effets | colonnes, double tampon | tas ; copie GPU par P2 | session | sans allocation |
-| formes cuites | données du solveur, comptées dans la crate-frontière | tas du solveur, au chargement | asset | jamais créées dans le pas |
+| formes cuites | données de Jolt, comptées dans la bibliothèque | tas de la bibliothèque, au chargement | asset | jamais créées dans le pas |
 
 **Budget d'allocation par pas** : zéro, pas de service exclu (C-2). Les croissances (capacités, lots,
 anneaux) ont lieu au lot de service, comptées, hors de la fenêtre du test de C-2.
@@ -305,10 +265,10 @@ anneaux) ont lieu au lot de service, comptées, hors de la fenêtre du test de C
 
 **Ce que pèse un corps** (calcul de taille, à mesurer par `bench/physique-memoire`) :
 
-| Corps | Données de jeu (ECS) | Index | Solveur |
-|-------|---------------------:|------:|---------|
-| fixe | `Placement` 56 + `BodyDesc` ≈ 32 + `BodyLink` 8 ≈ 96 o | 64 o de feuille + part des nœuds | le corps du solveur, sans données de mouvement (Jolt : un fixe n'en a pas, spec flux F point 1) |
-| dynamique | ≈ 96 o + `BodyMotion` 24 + 1 bit ≈ 120 o ; un corps actif en écrit 80 par pas (`Placement` 56, `BodyMotion` 24) | 64 o + part des nœuds | le corps et ses données de mouvement |
+| Corps | Données de jeu (ECS) | Bibliothèque |
+|-------|---------------------:|---------|
+| fixe | `Placement` 56 + `BodyDesc` ≈ 32 + `BodyLink` 8 ≈ 96 o | le corps de Jolt, sans données de mouvement (spec flux F point 1), sa feuille de phase large, son emplacement |
+| dynamique | ≈ 96 o + `BodyMotion` 24 + 1 bit ≈ 120 o ; un corps actif en écrit 80 par pas (`Placement` 56, `BodyMotion` 24) | le corps et ses données de mouvement, sa feuille, son emplacement |
 
 Unreal tient deux copies complètes par corps, formes, matériaux et filtres compris (PHY-F6) : la
 comparaison se fait au banc, sur la même scène, octets par corps.
@@ -319,8 +279,7 @@ taille (jamais une valeur supposée de la machine, DEC-105) :
 | Réserve | Règle de taille |
 |---------|-----------------|
 | capacités d'une région | `physics.capacity.*` à `auto`, du contenu chargé |
-| lots d'entrée et de sortie | capacités de la région |
-| tampons d'événements | `physics.events.capacity_per_step` |
-| réserve de pages de l'arbre | l'arbre mixte de la capacité de la région, plus les versions de `physics.query.snapshots_kept` pas |
+| tampons de commande et de poses | capacités de la région |
+| tampon d'événements | `physics.events.capacity_per_step` |
 | `SolverState` | `physics.solver_state.max_bytes`, dans la borne de la photo du monde |
 | arènes des fils | celles de `t3dd_alloc` ; la politique d'arène (`ArenaPolicy`) dit ce qu'un dépassement fait |

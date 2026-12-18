@@ -4,8 +4,10 @@ Index : [039-interface-en-jeu-sommaire-et-validation.md](039-interface-en-jeu-so
 ## 4. API publique
 
 Esquisses de signatures. Aucun générique dans une API publique entre crates (D14) : traits objets,
-tranches, types concrets. Les types existants de `t3dd_controls` (`Event`, `Key`, `Mods`, `Rect`) et de
-`t3dd_reflect` ne sont pas redéfinis.
+tranches, types concrets. `t3dd_ui` ne nomme aucun type de `t3dd_controls` (aucun cycle, partie 040,
+§3.1) : il emploie `InputRecord` de `t3dd_input`, `Rect` de `t3dd_math`, `Icon` et `ShapedLine` de
+`t3dd_ui_text`. `Event`, `Key`, `Mods`, `Intent` et les enums par famille restent dans `t3dd_controls`,
+qui les traduit une fois (`widgets/ui_bridge.rs`).
 
 ```rust
 // t3dd_ui — le monde d'interface
@@ -29,11 +31,16 @@ pub enum WatchSource<'a> {
 }
 pub struct UiWatch { /* source, target element, property, last copy */ }
 
-// the contract a control of t3dd_controls fills after its passage (009-editeur § 3.11)
+// the contract, in neutral types; t3dd_controls fills it through its bridge (009-editeur § 3.11)
+pub struct RoutedInput<'a> { pub record: &'a InputRecord, pub at: Vec2, pub player: PlayerId }
+pub struct ActionSlot(u16);                          // a case of the element's action table, bound to a command
+pub enum ActionValue { None, Number(f64), Index(usize), Pair(usize, usize), Flag(bool), TextInState }
+pub struct IntentOut { pub slot: ActionSlot, pub value: ActionValue }
+impl IntentOut { pub const NONE: IntentOut = /* image of Intent::None */; }
 pub trait UiControl {
     fn measure(&self, ask: &MeasureAsk) -> Size;
     fn paint(&self, painter: &mut Painter);
-    fn event(&mut self, event: &Event<'_>, at: math::Rect) -> Option<Intent>;
+    fn event(&mut self, input: &RoutedInput<'_>, at: math::Rect) -> IntentOut;   // always an answer
     fn semantics(&self, out: &mut SemanticsOut);     // role, name key, state, value, rank, actions
 }
 
@@ -41,7 +48,7 @@ pub struct Painter<'a> { /* instance reserve of the tile being written */ }
 impl Painter<'_> {
     pub fn shape(&mut self, shape: &ShapeInstance);     // Box, Frame, NineSlice, Gradient, Line, Shadow…
     pub fn text(&mut self, line: &ShapedLine, at: Vec2, ink: PaletteSlot);
-    pub fn icon(&mut self, icon: Icon, size_px: f32, at: Vec2, ink: PaletteSlot);   // t3dd_controls::icons::Icon
+    pub fn icon(&mut self, icon: Icon, size_px: f32, at: Vec2, ink: PaletteSlot);   // t3dd_ui_text::icons::Icon (moved)
     pub fn image(&mut self, image: AssetHandle, rect: math::Rect, nine: Option<NineSlice>);
 }
 
@@ -72,7 +79,8 @@ pub trait Speech: Send + Sync {
 ## 9. Surface de commande
 
 Règle : `docs/regles/09-tout-pilotable.md`. Tout se lit et se joue par commande ; un élément se nomme
-par son chemin stable `<écran>/<clé>/…`. Domaine `ui` (T-UI-9). Les commandes d'entrée de la carte
+par son chemin stable `<écran>/<clé>/…`. Domaine `ui` (T-UI-9) ; domaine `ui_access` pour tout ce que
+le module `ui_access` déclare, commandes comme réglages, voix comprise. Les commandes d'entrée de la carte
 (`input.*`) restent à `011-presentation`.
 
 | Commande ou requête | Arguments | Résultat | Effet | Destructrice ? | Événements émis |
@@ -108,12 +116,12 @@ par son chemin stable `<écran>/<clé>/…`. Domaine `ui` (T-UI-9). Les commande
 | `ui.aim.press`, `ui.aim.release`, `ui.aim.scroll`, `ui.aim.key` | `pointer`, `button` ou `delta` ou `key` | intention | `input` | non | `ui.element.activated` |
 | `ui.captions.list` | `player?` | lignes affichées, locuteur, fin | `observe` | non | — |
 | `ui.captions.push` | `text_key`, `speaker_key?`, `duration_ms`, `channel?` | ligne | `control` (essais, film) | non | `ui.caption.shown` |
-| `ui.access.status` | — | clients connectés, adaptateur, voix, plateforme bloquée | `observe` | non | — |
-| `ui.access.tree.get` | `root` | l'arbre accessible tel que le client le voit | `observe` | non | — |
-| `ui.access.check` | `screen?` | problèmes : taille, contraste, composant muet, focus, atteinte, sous-titres | `observe` | non | — |
-| `ui.speech.say` | `text_key` ou `text`, `interrupt?` | — | `control` | non | — |
-| `ui.speech.stop` | — | — | `control` | non | — |
-| `ui.speech.voices` | — | voix de la plateforme | `observe` | non | — |
+| `ui_access.status` | — | clients connectés, adaptateur, voix, plateforme bloquée | `observe` | non | — |
+| `ui_access.tree.get` | `root` | l'arbre accessible tel que le client le voit | `observe` | non | — |
+| `ui_access.check` | `screen?` | problèmes : taille, contraste, composant muet, focus, atteinte, sous-titres | `observe` | non | — |
+| `ui_access.speech.say` | `text_key` ou `text`, `interrupt?` | — | `control` | non | — |
+| `ui_access.speech.stop` | — | — | `control` | non | — |
+| `ui_access.speech.voices` | — | voix de la plateforme | `observe` | non | — |
 
 **Les actions d'assistance** d'un lecteur d'écran deviennent `ui.element.activate`, `ui.focus.set`,
 `ui.element.set` : le test de parité (T-PIL-3) vérifie que chaque action d'AccessKit a sa commande.
@@ -134,6 +142,7 @@ d'ici là, le lot pose la valeur du banc préparatoire et l'écrit au rapport.
 | `ui.scale.snap_steps` | entier | à mesurer (`prep-ui-texte`) ; 0 éteint | 0 à 16 | pas par unité | projet | immédiat | — |
 | `ui.tiles.size_px` | entier | à mesurer (`prep-ui-couche`) | 16 à 1 024 | pixels | plateforme | rechargement | — |
 | `ui.tiles.keep` | choix | à mesurer (`prep-ui-couche`) : `instances` ou `texture` | 2 valeurs | — | plateforme | rechargement | — |
+| `ui.text.shaping` | choix | `full` : formation complète (EX-35, Q-19) ; `fast` n'est offert qu'après le banc `prep-ui-ecritures` et l'essai de parité par écriture | 1 valeur aujourd'hui, 2 ensuite | — | projet, et par texte (`TextBlock`) | immédiat (texte reformé) | — |
 | `ui.text.curves_from_px` | réel | à mesurer (`prep-ui-texte`, DEC-191) | 0 à 512 | pixels | plateforme | immédiat | — |
 | `ui.draw.gradient_stops_max` | entier | à mesurer (taille de l'instance, lot `interface-dessin-carte`) | 2 à 64 | arrêts | moteur | build | — |
 | `ui.draw.reference_tolerance` | entier | à mesurer (`gpu_and_reference_agree`) | 0 à 255 | niveaux par canal | moteur | immédiat | — |
@@ -150,6 +159,8 @@ d'ici là, le lot pose la valeur du banc préparatoire et l'écrit au rapport.
 | `ui.motion.tab_drag_s` | deux réels | 0,05 et 0,1 (spec § 18.3) | 0 à 5 | s | projet | immédiat | — |
 | `ui.motion.frame_s` | réel | 0,25 (spec § 18.3) | 0 à 5 | s | projet | immédiat | — |
 | `ui.pause.hold_world_image` | booléen | faux (Q-25) | — | — | projet | immédiat | — |
+| `ui.leases.enabled` | booléen | vrai : les baux demandent les images (§3.8) ; faux : l'interface redessine à chaque image, pour un essai ou une mesure (EX-38) | — | — | projet, session | immédiat | — |
+| `ui.leases.slow_world_draw` | booléen | éditeur : vrai, un bail de geste ralentit le dessin du monde, jamais son pas (DEC-292 (3)) ; jeu : faux | — | — | projet, utilisateur | immédiat | — |
 | `ui.edit.undo_levels` | entier | 99 (le minimum de la spec, § 17.2) | 1 à 100 000 | pas | projet, utilisateur | champ suivant | — |
 | `ui.edit.undo_bytes` | entier | à mesurer (`edit_keystroke_allocates_nothing`) | 1 Kio à 64 Mio | octets | projet | champ suivant | — |
 | `ui.captions.enabled` | booléen | vrai (DEC-358) | — | — | utilisateur | immédiat | — |
@@ -169,6 +180,9 @@ d'ici là, le lot pose la valeur du banc préparatoire et l'écrit au rapport.
 | `ui_access.player` | joueur | le premier joueur local | — | — | utilisateur | immédiat | — |
 | `ui_access.speech_rate_permille` | entier | 1 000 (débit de la voix du système) | 250 à 4 000 | ‰ | utilisateur | immédiat | — |
 | `ui_access.first_screen` | asset ou rien | rien | — | — | projet | lancement | — |
+| `ui_access.check.min_text_px_desktop` | réel | 18 : XAG 101, texte courant sur PC à 1080p (`038` § 3.8) | 8 à 200 | px à 1080p | projet, plateforme | immédiat (contrôle suivant) | — |
+| `ui_access.check.min_text_px_console` | réel | 26 : XAG 101, texte courant sur console à 1080p (`038` § 3.8) | 8 à 200 | px à 1080p | projet, plateforme | immédiat (contrôle suivant) | — |
+| `ui_access.check.min_text_contrast` | réel | 4,5 : WCAG 2.2, critère 1.4.3 (rapport de contraste du texte) | 1 à 21 | rapport | projet | immédiat (contrôle suivant) | — |
 
 Réglages lus et non redéclarés : `frame.ui.budget_permille` (`002-boucle-d-image`), `window.scroll.pixels_per_line`
 (`011-presentation`), `controls.look.*` (`009-editeur`), les lignes de la carte d'entrées (`input.*`).
@@ -193,7 +207,7 @@ coûterait). Les versions viennent de `038` § 1 et § 3 (registre lu le 2026-12
 | coupure par langue du contenu | `icu_segmenter` 2.4.0 (`content_locale`) — offert | coupure de Parley seule — sans langue de contenu lue | — |
 | accessibilité sur cinq systèmes | AccessKit 0.34 — offert, sous-arbres greffés | rien d'autre en Rust | consoles : lecteur intégré par `Speech` (§3.19) |
 | voix | voix des plateformes derrière `Speech` | `prismer` (C++23, CMake), `tts` (2024) — rejetés (§11) | Apple, Android, Xbox : crate-frontière (ci-dessous) |
-| oracle des courbes de glyphes | `libharfbuzz-gpu` hors du graphe des dépendances | images de référence produites par notre atlas à haute définition | voir question Q4 (§13.4) |
+| oracle des courbes de glyphes | `libharfbuzz-gpu` en outil de test externe, jamais lié (DEC-360) | images de référence produites par notre atlas à haute définition, en repli (DEC-360) | — |
 
 La licence se contrôle sur toute la chaîne, options retenues (DEC-061). Les chaînes complètes passent
 par `cargo deny` **au lot** qui ajoute la dépendance ; une licence hors liste blanche arrête le lot.
@@ -206,8 +220,9 @@ par `cargo deny` **au lot** qui ajoute la dépendance ; une licence hors liste b
 | `icu_segmenter` | =2.4.0 | données compilées | Unicode-3.0 | ICU4X (Unicode-3.0) | admise |
 | `accesskit`, `accesskit_winit` et adaptateurs | 0.34.x | adaptateurs par plateforme | MIT OU Apache-2.0 (`038` § 1) | sous Linux, `zbus` et `atspi` ; à lire par `cargo deny` au lot `interface-accessibilite` | admise si la chaîne passe |
 | `windows` (synthèse vocale WinRT) | celle du dépôt | `Media_SpeechSynthesis`, `Media_Core`, `Storage_Streams` | MIT OU Apache-2.0 | — | admise |
-| `objc2-avf-audio` | celle des autres crates `objc2` du dépôt | `AVSpeechSynthesis` | MIT (famille `objc2`) | `objc2` | admise, dans la crate-frontière seule |
-| `libharfbuzz-gpu` | 15.2.0 | — | « Old MIT » (`038` § 1) | — | **non liée** : hors de la liste blanche tant que son identifiant n'y est pas ; oracle externe seulement |
+| `objc2-avf-audio`, `dispatch2` | celles des crates `objc2` et `dispatch2` du dépôt | `AVSpeechSynthesis` | MIT (famille `objc2`) ; `dispatch2` déjà admise par `t3dd_metal_bridge` | `objc2` | admise, dans la crate-frontière seule |
+| `jni` | à lire au lot `interface-voix` | — | MIT OU Apache-2.0 [à vérifier au lot par `cargo deny`] | à lire | admise si la chaîne passe |
+| `libharfbuzz-gpu` | 15.2.0 | — | « Old MIT » (`038` § 1) | — | **jamais liée** (DEC-360) : outil de test externe, lancé là où il est installé |
 
 ### Frontières non Rust
 
@@ -215,11 +230,11 @@ Aucun `unsafe` dans `t3dd_ui`, `t3dd_ui_text`, `t3dd_ui_draw`, `t3dd_ui_access`.
 
 | Crate-frontière demandée | Bibliothèque enveloppée | Recherche sur le web d'une solution sans `unsafe` (sources, date) | Pourquoi aucune piste trouvée ne convient | Appels enveloppés |
 |---|---|---|---|---|
-| `t3dd_speech_bridge` | `AVSpeechSynthesizer` (macOS, iOS, iPadOS) ; `XSpeechSynthesizer` du GDK (Xbox) ; `TextToSpeech` d'Android (JNI) | 2026-12-18 : docs.rs `objc2-avf-audio` (`AVSpeechSynthesizer::speakUtterance` est `pub unsafe fn`) ; docs.rs `avspeechsynthesizer-rs` (son `speak` sûr appelle une fonction C dans un bloc `unsafe`) ; learn.microsoft.com, GDK `XSpeechSynthesizerCreate` et `XSpeechSynthesizerCreateStreamFromText` (API C, page du 2026-07-07) ; microsoft.github.io/windows-docs-rs (`SpeechSynthesizer` : méthodes sûres, d'où Windows **sans** frontière) ; brailcom/speechd `doc/ssip.texi` (protocole texte, d'où Linux **sans** frontière) | Apple : aucune enveloppe sûre publiée de `AVSpeechSynthesizer` ; la seule crate « sûre » cache le même `unsafe` derrière du C. Xbox : API C du kit, aucune liaison Rust sûre. Android : `TextToSpeech` n'est joignable que par JNI | Apple : créer un énoncé, parler, arrêter, lister les voix ; Xbox : créer, choisir la voix, créer un flux depuis un texte, lire sa taille et ses données, fermer ; Android : `speak`, `stop`, `getVoices` |
+| `t3dd_speech_bridge` | `AVSpeechSynthesizer` (macOS, iOS, iPadOS) ; `XSpeechSynthesizer` du GDK (Xbox) ; `TextToSpeech` d'Android (JNI) | 2026-12-18 : docs.rs `objc2-avf-audio` (`AVSpeechSynthesizer::speakUtterance` est `pub unsafe fn`) ; docs.rs `avspeechsynthesizer-rs` (son `speak` sûr appelle une fonction C dans un bloc `unsafe`) ; learn.microsoft.com, GDK `XSpeechSynthesizerCreate` et `XSpeechSynthesizerCreateStreamFromText` (API C, page du 2026-12-02) ; microsoft.github.io/windows-docs-rs (`SpeechSynthesizer` : méthodes sûres, d'où Windows **sans** frontière) ; brailcom/speechd `doc/ssip.texi` (protocole texte, d'où Linux **sans** frontière) | Apple : aucune enveloppe sûre publiée de `AVSpeechSynthesizer` ; la seule crate « sûre » cache le même `unsafe` derrière du C. Xbox : API C du kit, aucune liaison Rust sûre. Android : `TextToSpeech` n'est joignable que par JNI | Apple : créer un énoncé, parler, arrêter, lister les voix, **tous sur le fil principal** : `AVSpeechSynthesizer` n'est ni `Send` ni `Sync` ; le pont le crée sous `MainThreadMarker` et reçoit les demandes par une file bornée vidée par un bloc posté à la file principale (`dispatch2`) ; l'objet `Speech` rendu à `t3dd_ui_access` ne porte que cette file (partie 041, §3.19) ; Xbox : créer, choisir la voix, créer un flux depuis un texte, lire sa taille et ses données, fermer, sur une tâche de fond (jamais un fil sensible au temps) ; Android : `speak`, `stop`, `getVoices`, sur le fil que JNI attache |
 
-L'agent qui conduit inscrit la crate dans `tools/frontieres-autorisees.txt` une fois ce dossier relu
-(DEC-086) ; sans inscription, le lot `interface-voix` livre Windows et Linux, et les trois autres voix
-sont **bloquées et visibles** (`ui.access.status`).
+DEC-360 accorde cette crate-frontière. L'agent qui conduit l'inscrit dans `tools/frontieres-autorisees.txt`
+une fois ce dossier relu (DEC-086) ; d'ici là, les voix d'Apple, d'Android et de Xbox sont **bloquées et
+visibles** (`ui_access.status`).
 
 Bibliothèques tierces à `unsafe` interne : les adaptateurs d'AccessKit (appels aux API d'accessibilité
 des systèmes), employés par egui et Bevy (`038` § 3.1) ; `windows` (Microsoft) ; `arboard` (déjà retenu
@@ -268,10 +283,11 @@ panneau du monde, sous-titres, navigation à la manette, narration).
 | Écart | Coût | Quand il se ferme |
 |---|---|---|
 | `TipModel`, `MenuModel`, `AlertModel`, `IconId` demandés par la consigne n'existent pas dans le code ; ce design prend `Tip`, `MenuEntry`, `DialogWords`, `Icon` | aucun : ce sont les types réels | sans objet |
-| la note de `t3dd_controls/src/widgets.rs` « pas d'anneau de focus » contredit DEC-292 (1) | une ligne de commentaire ; la charte de l'éditeur gagne la marque de focus au clavier | lot `interface-champ-et-listes` ; question Q3 |
+| la note de `t3dd_controls/src/widgets.rs` « pas d'anneau de focus » contredit DEC-292 (1) | une ligne de commentaire ; l'éditeur montre la marque **seulement** quand le focus vient du clavier ou de la manette (DEC-360) | lot `interface-champ-et-listes` |
 | PlayStation : ni voix ni lecteur d'écran lus | la narration y est bloquée et visible | quand un kit est lu |
 | couche du compositeur VR, Xbox, Android, iOS, Windows, Linux : conçus sans être mesurés | chiffres absents | à l'arrivée d'une machine de mesure (DEC-148) |
-| `crates/t3dd_ui/Cargo.toml` nomme l'ancien design comme porte | la porte lirait l'ancien statut | l'agent qui conduit change la ligne `design` vers la tête `039-…` au retrait de l'ancien brouillon |
+| `crates/t3dd_ui/Cargo.toml` et `tools/crates.tsv` nomment l'ancien design comme porte | la porte lirait l'ancien statut | lot `interface-socle` (table des crates ci-dessous) |
+| la précision de `009-editeur` § 3.11 : seules les primitives de `paint` passent dans `t3dd_ui` ; les pièces de la charte restent | sans elle, un cycle `t3dd_ui` → `t3dd_controls` | écrite au texte de `009-editeur` par le lot `interface-dessin-reference` |
 
 ### 13.2 Risques
 
@@ -279,7 +295,7 @@ panneau du monde, sous-titres, navigation à la manette, narration).
 |---|---|
 | la montée de Parley 0.14 change des largeurs relevées par les essais de l'éditeur | banc avant et après (DEC-358) ; les essais liés à la police de macOS sont déjà marqués (`009-editeur` § 3.2) |
 | les courbes aux petites tailles paraissent plus molles que l'atlas calé (`038` § 3.3) | les deux chemins de DEC-191 ; la frontière vient du banc |
-| la lecture des brevets n'est pas un avis de droit | question Q1 |
+| la lecture des brevets n'est pas un avis de droit | DEC-332 : la spec écarte elle-même chaque revendication (§3.21) ; aucun lot n'attend un juriste |
 | `t3dd_scene::curve_eval` n'est pas encore écrit | le lot `interface-animations` attend `animation-evaluateur-de-courbes` ; les autres lots partent |
 | la carte d'entrées n'a ni masque de modificateurs ni situation datée | demandes à `011-presentation` ; `interface-raccourcis-uniques` attend leur précision |
 | AccessKit avec client : coût réel inconnu en mode retenu (`038` § 5) | `prep-ui-a11y` avant le lot de passage des listes |
@@ -292,58 +308,83 @@ Chaque demande s'écrit dans le texte de la spec visée, sur la branche du lot q
 |---|---|---|
 | `011-presentation` (validée) | (a) un masque de modificateurs par ligne de la carte ; (b) une situation datée, appliquée aux enregistrements postérieurs à sa date ; (c) le rectangle de composition de la méthode de saisie par commande, s'il manque ; (d) délai et distance du double-clic, taille du curseur par densité, lus sous macOS et Linux ; (e) une forme de curseur en image ; (f) la liste des formats du presse-papiers sans lire le contenu ; (g) le blanc de papier sous Linux quand le compositeur le donne ; (h) les faits de plateforme « sous-titres demandés » et « lire pour moi » | `interface-raccourcis-uniques` (a, b) ; `interface-entrees-focus` (b, d, e) ; `interface-champ-et-listes` (c, f) ; `interface-dessin-carte` (g) ; `interface-accessibilite` (h) |
 | `009-editeur` (validé) | (a) la table `KEYS`, `Shortcuts` et `editor.shortcut.set` passent dans la carte d'entrées ; `Hand` pose des situations ; (b) la marque de focus au clavier (DEC-292 (1)) ; (c) le panneau « Interface » et la page « Touches » ; (d) le passage des composants suit le contrat du §3.5, `semantics` compris | `interface-raccourcis-uniques`, `interface-champ-et-listes`, `interface-inspection-editeur`, `interface-passage-*` |
-| `020-audio` | un événement par réplique (début, fin, clé du texte, clé du locuteur, émetteur, canal, durée) ; une clé de légende sur un événement de son ; un bus de narration qui joue un flux WAV de `Speech` (Windows, Xbox) | `interface-sous-titres`, `interface-voix` |
+| `020-audio` | **accordé** (sa partie 011, « Demandes reçues ») : `audio.line_started`, `audio.line_ended`, `audio.caption`, `caption_key` de `SoundEventDef`, bus `narration`, `AudioPlay::open_stream(bus, rate, channels) -> PcmStreamWriter`. **Reste demandé** : le lecteur WAV de l'import (partie 015, étape « Import ») comme fonction de `t3dd_audio` appelable en jeu, pour décoder en PCM le flux de la voix de Windows et de Xbox | `interface-sous-titres`, `interface-voix` |
 | `018-registre-et-preparation-des-assets` | confirmer que la forme des messages de `T3TX` est celle de Fluent (T-UI-10) ; les courbes de glyphes (`GlyphCurves`) comme donnée cuite d'une police, en option | `interface-texte-ecritures`, `interface-courbes-glyphes` |
 | `019-animation` | le lot `animation-evaluateur-de-courbes` avant `interface-animations` | `interface-animations` |
 | `024-ombres-ciel-et-image` | la composition de l'interface dans la passe finale, après la mise à l'échelle, au blanc de papier ; les panneaux `DirectCurves` dessinés après la reconstruction | `interface-dessin-carte`, `interface-panneaux-du-monde` |
 | `032-image-temporelle-et-montee-en-resolution` | un panneau en mode `Texture` donne ses vecteurs de mouvement comme une surface | `interface-panneaux-du-monde` |
 | `023-jeu-livre-au-joueur` | le crédit de Slug dans les mentions livrées ; les réglages `ui.captions.*` et `ui_access.*` dans la liste blanche du joueur | `interface-courbes-glyphes`, `interface-sous-titres` |
+| `009-editeur` § 3.11 (précision) | seules les primitives de `paint` passent dans `t3dd_ui` ; les pièces de la charte, qui lisent `Look`, restent dans `t3dd_controls` ; le pont `widgets/ui_bridge.rs` porte la traduction des intentions (partie 040, §3.1, §3.5) | `interface-dessin-reference`, `interface-passage-*` |
 | `365-outils-de-debogage` | le module `ui_debug` (mode immédiat), hors de ce design | — |
 | `027-physique` | la requête de rayons existante sert le pointeur de visée ; aucune demande neuve | `interface-panneaux-du-monde` |
 
 ### 13.4 Questions pour le mainteneur
 
-- Q1 — Faire relire la table des brevets (§3.21) par un juriste avant les lots de navigation et de nuanceurs ? A (recommandé) : oui ; `interface-entrees-focus` et `interface-dessin-carte` attendent la relecture, les autres lots partent. B : continuer sur la seule lecture de `038`.
-- Q2 — Créer la crate-frontière `t3dd_speech_bridge` pour la voix d'Apple, d'Android et de Xbox ? A (recommandé) : oui, une crate dédiée à la voix, dossier d'`unsafe` du §10. B : voix seulement sous Windows et Linux, les autres bloquées et visibles.
-- Q3 — Montrer la marque de focus au clavier aussi dans l'éditeur, alors que sa charte dit « pas d'anneau » ? A (recommandé) : oui, partout, seulement quand le focus vient du clavier ou de la manette (DEC-292 (1)). B : dans les jeux seulement.
-- Q4 — L'oracle des courbes de glyphes : `libharfbuzz-gpu` installé hors du dépôt, ou nos propres images de référence ? A (recommandé) : outil externe facultatif, lancé en CI là où il est installé, jamais lié ; nos images de référence en repli. B : nos images de référence seules.
+Aucune question ouverte. Les quatre questions du premier rendu sont tranchées :
+
+| Question | Réponse | Où |
+|---|---|---|
+| juriste avant les lots de navigation et de nuanceurs | DEC-332 : la spec écarte elle-même les revendications ; aucun lot n'attend | §3.21 ; table des lots |
+| crate-frontière de la voix | DEC-360 : `t3dd_speech_bridge` (Apple, Android, Xbox), dossier DEC-083 | §10 |
+| marque de focus dans l'éditeur | DEC-360 : seulement quand le focus vient du clavier ou de la manette (DEC-292) | §3.15 |
+| oracle des glyphes | DEC-360 : `libharfbuzz-gpu` en outil de test externe, jamais lié ; nos images de référence en repli | §3.10, §10 |
 
 ### 13.5 Ce qui n'a pas pu être vérifié
 
 Le coût réel de Slug à 12–16 px ; le comportement de `Alignment::Justify` de Parley ; le contenu exact de
 la fonction de mesure de Taffy ; le blanc de papier, le délai du double-clic et la taille du curseur
 sous macOS et Linux ; le curseur personnalisé de winit 0.30 ; l'API de voix de PlayStation ; la chaîne
-complète des licences de Taffy et d'AccessKit (au lot, par `cargo deny`) ; l'avis d'un juriste sur les
-brevets.
+complète des licences de Taffy, d'AccessKit et de `jni` (au lot, par `cargo deny`) ; les événements de
+composition de winit sous Android et iOS.
 
 ## 14. Découpage en lots
 
 Chaque lot vit dans son arbre de travail git, sur sa branche (DEC-062). Deux lots ne possèdent jamais le
-même fichier ; une **ligne partagée** est une ligne précise d'un fichier d'un autre propriétaire, changée
-par le lot et relue par ce propriétaire. Un lot qui crée une crate inscrit sa ligne dans
-`tools/crates.tsv` (DEC-226) et la crée par `cargo xtask call dev.crate_skeleton.create`.
+même fichier ; une **ligne partagée** est une ligne précise d'un fichier qu'un autre lot ou un autre
+design possède, changée par le lot et relue par ce propriétaire. Le lot qui crée une crate possède son
+`Cargo.toml` et son `src/lib.rs` ; les lots suivants y ajoutent leurs lignes `mod` et leurs lignes de
+dépendance comme lignes partagées.
+
+### 14.1 Les crates : `tools/crates.tsv` et `docs/regles/16-decoupage-en-crates.md`
+
+Chaque ligne est écrite par le lot nommé, par `cargo xtask call dev.crate_skeleton.create` pour une crate
+neuve (DEC-226) ; le même lot régénère `docs/regles/16-decoupage-en-crates.md` par
+`cargo xtask call dev.crate_map.generate`, jamais à la main.
+
+| Crate | Chantier | Couche | Design | Description (anglais) | Lot | Raison |
+|---|:---:|:---:|---|---|---|---|
+| `t3dd_ui` (ligne 67, existante) | P3 (gardé) | 4 | `…/016-interface-en-jeu/039-interface-en-jeu-sommaire-et-validation.md` (au lieu de `001-…`) | inchangée | `interface-socle` | l'éditeur (P3) passe sur elle (`009-editeur` § 3.11) ; ses lots de socle partent avant les lots des jeux ; la spec vit dans le dossier de P6, la crate reste livrée en P3 |
+| `t3dd_ui_text` | P3 | 4 | idem | Text, glyphs, icons and the processor image of the interface: shaping, glyph atlas and exact glyph curves, line breaking by language, message forms. | `interface-texte-montee` | le texte de l'éditeur y passe |
+| `t3dd_ui_draw` | P3 | 4 | idem | GPU drawing of the interface: instances, dirty tiles, shape and glyph shaders without derivatives, composition, world panels. | `interface-dessin-carte` | l'éditeur dessine par la carte à travers elle (`009-editeur` § 3.10) |
+| `t3dd_ui_access` | P3 | 4 | idem | Accessibility of the interface: AccessKit tree on demand, assistive actions as commands, speech, accessibility checks. | `interface-accessibilite` | l'éditeur aussi est accessible (EX-25) |
+| `t3dd_speech_bridge` | P6 | 2 | idem | Boundary crate to the speech synthesizers of Apple, Android and Xbox. | `interface-voix` | crate-frontière (DEC-360) ; couche des crates de plateforme, comme `t3dd_metal_bridge` (couche 2) ; seule `t3dd_ui_access` la lit |
+
+La ligne `design` de `crates/t3dd_ui/Cargo.toml` passe à la même tête, dans `interface-socle`.
+
+### 14.2 Les lots
 
 | Lot | Contenu | Fichiers possédés | Lignes partagées | Dépend de | Critère de fin |
 |---|---|---|---|---|---|
-| `interface-texte-montee` | crée `t3dd_ui_text` ; **déplace** `text.rs`, `text/**`, `font.rs` ; monte Parley 0.14 et Skrifa 0.50 ensemble (DEC-358) | `crates/t3dd_ui_text/**` hors de `src/curves/**`, `src/breaks/**`, `src/messages/**` ; retire `crates/t3dd_controls/src/text.rs`, `src/text/**`, `src/font.rs` | `Cargo.toml` (lignes `parley`, `skrifa`, membre) ; `crates/t3dd_controls/src/lib.rs` (deux `pub mod`) ; `crates/t3dd_controls/Cargo.toml` ; lignes `use` des fichiers de `t3dd_controls` et `t3dd_editor` qui lisent le texte ; `tools/crates.tsv` | design validé | tous les essais du texte passent, déplacés ; `prep-ui-ecritures` et `prep-ui-texte` publiés avant et après |
-| `interface-socle` | monde d'interface, racines, éléments, aspects, veilles, baux, écrans, commandes `ui.status`, `ui.stats.get`, `ui.tree.get`, `ui.element.*`, `ui.screen.*`, `ui.root.*`, `ui.leases.list`, `ui.capture` ; réglages `ui.scale.*` | `crates/t3dd_ui/**` hors des dossiers des autres lots | `crates/t3dd_ui/Cargo.toml` (ligne `design`, par l'agent qui conduit) | `interface-texte-montee` | `idle_screen_reads_nothing`, `screen_open_is_one_batch`, `ui_world_never_in_snapshot`, `ui_step_allocates_nothing`, `prep-ui-reactivite` |
+| `interface-texte-montee` | crée `t3dd_ui_text` ; **déplace** `canvas`, `numbers`, `icons`, `text`, `font`, `TextValues` (table de la partie 040, §3.1) ; renomme le traceur des icônes `IconTracer` ; monte Parley 0.14 et Skrifa 0.50 ensemble (DEC-358) | `crates/t3dd_ui_text/**` hors de `src/curves/**`, `src/breaks/**`, `src/messages/**` ; retire `crates/t3dd_controls/src/{canvas,numbers,icons,text,font}.rs`, `src/icons/**`, `src/text/**` | `Cargo.toml` du dépôt (lignes `parley`, `skrifa`, membre) ; `crates/t3dd_controls/src/lib.rs` (cinq `pub mod`) ; `crates/t3dd_controls/Cargo.toml` (dépendances) ; `crates/t3dd_controls/src/settings.rs` (`TextValues` et sa ligne de `SETTING_SETS`) ; `crates/t3dd_controls/src/widgets/test_kit.rs` (`filled_canvas`) ; lignes `use` des fichiers de `t3dd_controls` et `t3dd_editor` qui lisent ces modules ; `tools/crates.tsv` (ligne `t3dd_ui_text`) ; `docs/regles/16-…` (régénéré) | design validé | tous les essais déplacés passent ; `prep-ui-ecritures` et `prep-ui-texte` publiés avant et après |
+| `interface-socle` | monde d'interface, racines, éléments, aspects, veilles, baux, écrans, contrat neutre (`UiControl`, `RoutedInput`, `IntentOut`), commandes `ui.status`, `ui.stats.get`, `ui.tree.get`, `ui.element.*`, `ui.screen.*`, `ui.root.*`, `ui.leases.list`, `ui.capture` ; réglages `ui.scale.*`, `ui.leases.*`, `ui.pause.*` | `crates/t3dd_ui/**` hors des dossiers des autres lots (`src/layout/**`, `src/paint/**`, `src/route/**`, `src/focus/**`, `src/nav/**`, `src/aim/**`, `src/motion/**`, `src/captions/**`, `src/world_panels/**`) ; dont `crates/t3dd_ui/Cargo.toml` et `src/lib.rs` | `tools/crates.tsv` (ligne 67 : design) ; `docs/regles/16-…` (régénéré) | `interface-texte-montee` | `idle_screen_reads_nothing`, `screen_open_is_one_batch`, `ui_world_never_in_snapshot`, `ui_step_allocates_nothing`, `prep-ui-reactivite` ; `dev.crate_graph.check` sans cycle |
 | `interface-bancs-preparatoires` | bancs `prep-ui-*` sans le code des lots, pour fixer les défauts « à mesurer » | `bench/prep-ui-*/**`, `bench/ui-latence/**` | — | `interface-socle` | chaque banc tourne et publie machine, commande, commit |
-| `interface-mise-en-page` | Taffy derrière `LayoutRules`, murs, plié, caché, grille réactive, découpe, miroir début et fin | `crates/t3dd_ui/src/layout/**` | `Cargo.toml` (ligne `taffy`) | `interface-socle` | `stack_split_fits_or_overflows`, `wrap_reads_width_at_split`, `prep-ui-mise-en-page` |
-| `interface-texte-ecritures` | coupure par langue du contenu, justification, lecteur des messages, pseudo-localisation | `crates/t3dd_ui_text/src/breaks/**`, `src/messages/**` | `Cargo.toml` (ligne `icu_segmenter`) | `interface-texte-montee` | `line_break_follows_content_locale`, `every_screen_survives_pseudo_locale` |
-| `interface-dessin-reference` | **déplace** `widgets/paint.rs` dans `t3dd_ui::paint::reference` ; renomme le traceur des icônes `IconTracer` ; enveloppe de l'ancien contrat | `crates/t3dd_ui/src/paint/**`, `crates/t3dd_controls/src/widgets/pixel_contract.rs` ; retire `crates/t3dd_controls/src/widgets/paint.rs` | `crates/t3dd_controls/src/widgets.rs` (ligne `mod paint`, lignes `use`) ; `crates/t3dd_controls/src/icons.rs` (le nom du traceur) | `interface-socle` | essais au pixel des composants inchangés |
-| `interface-dessin-carte` | crée `t3dd_ui_draw` : instances, tuiles, palette, nuanceurs sans dérivée, composition au blanc de papier | `crates/t3dd_ui_draw/**` hors de `src/curves/**`, `shaders/curves/**`, `src/world/**` | `tools/crates.tsv` ; membre du `Cargo.toml` | `interface-dessin-reference` ; lots validés du graphe de rendu et des nuanceurs ; passe finale de `024` ; Q1 | `gpu_and_reference_agree`, `ui_shaders_take_no_shape_derivative`, `prep-ui-couche`, `prep-ui-shader-forme` |
-| `interface-courbes-glyphes` | encodeur Slug en Rust, nuanceur des courbes, repli du glyphe absent, crédit | `crates/t3dd_ui_text/src/curves/**`, `crates/t3dd_ui_draw/src/curves/**`, `crates/t3dd_ui_draw/shaders/curves/**` | mentions livrées du jeu (`023`) | `interface-texte-montee`, `interface-dessin-carte` | `missing_glyph_never_blocks_image`, `prep-ui-texte` |
-| `interface-entrees-focus` | routage, modes, curseur et capture, focus par joueur, portées, navigation par liens et score, fermeture des couches, commandes `ui.nav.*`, `ui.focus.*`, `ui.input.mode.set`, `ui.cursor.get` | `crates/t3dd_ui/src/route/**`, `src/focus/**`, `src/nav/**` | — | `interface-mise-en-page` ; lot `entrees-L2` de `011-presentation` ; demandes (b), (d), (e) ; Q1 | `key_after_menu_close_reaches_previous_owner`, `prep-ui-navigation`, `bench/ui-latence` |
+| `interface-mise-en-page` | Taffy derrière `LayoutRules`, murs, plié, caché, grille réactive, découpe, miroir début et fin | `crates/t3dd_ui/src/layout/**` | `Cargo.toml` du dépôt (ligne `taffy`) ; `crates/t3dd_ui/Cargo.toml` (dépendance) ; `crates/t3dd_ui/src/lib.rs` (`mod layout`) | `interface-socle` | `stack_split_fits_or_overflows`, `wrap_reads_width_at_split`, `prep-ui-mise-en-page` |
+| `interface-texte-ecritures` | coupure par langue du contenu, justification, lecteur des messages, `ui.text.shaping`, pseudo-localisation | `crates/t3dd_ui_text/src/breaks/**`, `src/messages/**` | `Cargo.toml` du dépôt (ligne `icu_segmenter`) ; `crates/t3dd_ui_text/Cargo.toml`, `src/lib.rs` (`mod breaks`, `mod messages`) | `interface-texte-montee` | `line_break_follows_content_locale`, `every_screen_survives_pseudo_locale` |
+| `interface-dessin-reference` | **déplace** les primitives de `widgets/paint.rs` dans `t3dd_ui::paint::reference` ; pont des composants (traduction `RoutedInput` → `Event`) ; enveloppe de l'ancien contrat ; précision au texte de `009-editeur` § 3.11 | `crates/t3dd_ui/src/paint/**`, `crates/t3dd_controls/src/widgets/paint.rs` (réduit aux pièces de la charte), `widgets/pixel_contract.rs`, `widgets/ui_bridge.rs` (neufs) | `crates/t3dd_controls/src/widgets.rs` (lignes `mod`, `use`) ; `crates/t3dd_ui/src/lib.rs` (`mod paint`) ; texte de `009-editeur` § 3.11 | `interface-socle` | essais au pixel des composants inchangés |
+| `interface-dessin-carte` | crée `t3dd_ui_draw` : instances, tuiles, palette, nuanceurs sans dérivée, composition au blanc de papier | `crates/t3dd_ui_draw/**` hors de `src/curves/**`, `shaders/curves/**`, `src/world/**` ; dont son `Cargo.toml` et `src/lib.rs` | `tools/crates.tsv` (ligne `t3dd_ui_draw`) ; `Cargo.toml` du dépôt (membre) ; `docs/regles/16-…` (régénéré) | `interface-dessin-reference` ; lots validés du graphe de rendu et des nuanceurs ; passe finale de `024` | `gpu_and_reference_agree`, `ui_shaders_take_no_shape_derivative`, `prep-ui-couche`, `prep-ui-shader-forme` |
+| `interface-courbes-glyphes` | encodeur Slug en Rust, nuanceur des courbes à échelle prise au sommet, repli du glyphe absent, crédit | `crates/t3dd_ui_text/src/curves/**`, `crates/t3dd_ui_draw/src/curves/**`, `crates/t3dd_ui_draw/shaders/curves/**` | `crates/t3dd_ui_text/src/lib.rs` (`mod curves`) ; `crates/t3dd_ui_draw/src/lib.rs` (`mod curves`) ; mentions livrées du jeu (`023`) | `interface-texte-montee`, `interface-dessin-carte` | `missing_glyph_never_blocks_image`, `ui_shaders_take_no_shape_derivative`, `prep-ui-texte` |
+| `interface-entrees-focus` | routage, modes, curseur et capture, focus par joueur, portées, navigation par liens et score, fermeture des couches, commandes `ui.nav.*`, `ui.focus.*`, `ui.input.mode.set`, `ui.cursor.get` | `crates/t3dd_ui/src/route/**`, `src/focus/**`, `src/nav/**` | `crates/t3dd_ui/src/lib.rs` (trois `mod`) | `interface-mise-en-page` ; lot `entrees-L2` de `011-presentation` ; demandes (b), (d), (e) | `key_after_menu_close_reaches_previous_owner`, `prep-ui-navigation`, `bench/ui-latence` |
 | `interface-raccourcis-uniques` | la table `KEYS` de l'éditeur devient des lignes de la carte ; `Hand` pose des situations ; page « Touches » | `crates/t3dd_editor/src/hand.rs` | `crates/t3dd_editor/src/command.rs` (`KEYS`, `Shortcuts`, `editor.shortcut.set` retirés) ; `crates/t3dd_editor/src/config.rs` (page « Touches ») | `interface-entrees-focus` ; demandes (a), (b) à `011-presentation` | `every_editor_key_is_a_map_row`, `no_second_shortcut_table` |
-| `interface-champ-et-listes` | champ : annulation par opérations, composition, collage dit ; listes : sélection en intervalles, arbre par branche ; tableau : EX-44 ; marque de focus | `crates/t3dd_controls/src/widgets/edit.rs`, `scroll.rs`, `tree.rs`, `table.rs`, `focus_mark.rs` (neuf), et leurs essais | `crates/t3dd_controls/src/widgets.rs` (ligne `mod focus_mark`, note « pas d'anneau ») | `interface-texte-montee` ; demandes (c), (f) ; Q3 | `edit_keystroke_allocates_nothing`, `scroll_cost_is_visible_rows_only`, `paste_into_one_line_says_what_it_removed` |
-| `interface-animations` | pistes par `t3dd_scene::curve_eval`, ressort, réduction des mouvements, `ui.motion.*` | `crates/t3dd_ui/src/motion/**` | — | `interface-socle` ; `animation-evaluateur-de-courbes` (`019`) | essais de pistes à l'horloge ; réduction des mouvements |
-| `interface-accessibilite` | crée `t3dd_ui_access` : arbre à la demande, morceaux, sous-arbres greffés, actions en commandes, contrôles XAG, `ui.access.*` | `crates/t3dd_ui_access/**` hors de `src/speech/**` | `tools/crates.tsv` | `interface-entrees-focus` ; demande (h) | `prep-ui-a11y`, `mute_control_is_refused`, `ui.access.check` en CI |
-| `interface-voix` | trait `Speech` ; Windows et Linux sûrs ; Apple, Android, Xbox par la frontière | `crates/t3dd_ui_access/src/speech/**`, `crates/t3dd_speech_bridge/**` | `tools/frontieres-autorisees.txt` (par l'agent qui conduit) | `interface-accessibilite` ; Q2 ; bus de narration (`020`) | `speech_backend_says_and_stops` |
-| `interface-sous-titres` | file des sous-titres, ligne `CaptionLine`, légendes, `ui.captions.*` | `crates/t3dd_ui/src/captions/**`, `crates/t3dd_controls/src/widgets/caption.rs` | `crates/t3dd_controls/src/widgets.rs` (ligne `mod caption`) | `interface-socle` ; événement de réplique (`020`) | `captions_on_before_first_sound`, `prep-ui-sous-titres` |
-| `interface-panneaux-du-monde` | trois modes, pointeur de visée, utilisateur virtuel, sous-arbre greffé, `ui.panel.*`, `ui.aim.*` | `crates/t3dd_ui/src/world_panels/**`, `src/aim/**`, `crates/t3dd_ui_draw/src/world/**` | — | `interface-dessin-carte`, `interface-entrees-focus`, `interface-accessibilite` | `panel_at_rest_is_composed_not_painted`, `prep-ui-monde` |
-| `interface-passage-<famille>` (un lot par famille de composants) | le passage en place : `measure`, `paint(Painter)`, `event` routé, `semantics` | les fichiers de la famille sous `crates/t3dd_controls/src/widgets/` | — | `interface-mise-en-page`, `interface-dessin-carte`, `interface-accessibilite` | les essais de la famille passent inchangés ; aucun composant muet |
-| `interface-inspection-editeur` | panneau « Interface », vue des tuiles, contrôle d'accessibilité dans le panneau Problèmes | `crates/t3dd_editor/src/ui_inspector.rs` (neuf) | `crates/t3dd_editor/src/panels.rs` (inscription du panneau) | `interface-socle`, `interface-dessin-carte`, `interface-accessibilite` | le panneau n'appelle que des commandes `ui.*` |
-| `interface-exemple` | `examples/p6-interface` | `examples/p6-interface/**` | — | tous les lots ci-dessus | l'exemple tourne ; `tools/check.sh` passe |
+| `interface-champ-et-listes` | champ : annulation par opérations, composition, `Edited::Trimmed` et `Intent::PasteTrimmed` ; listes : sélection en intervalles, arbre par branche ; tableau : EX-44 ; marque de focus ; **et le passage de ces fichiers** au contrat neutre | `crates/t3dd_controls/src/widgets/edit.rs`, `scroll.rs`, `tree.rs`, `table.rs`, `focus_mark.rs` (neuf), et leurs essais | `crates/t3dd_controls/src/widgets.rs` (variante `PasteTrimmed` d'`Intent`, `mod focus_mark`, note « pas d'anneau ») | `interface-texte-montee`, `interface-dessin-reference` ; demandes (c), (f) | `edit_keystroke_allocates_nothing`, `scroll_cost_is_visible_rows_only`, `paste_into_one_line_says_what_it_removed` |
+| `interface-animations` | pistes par `t3dd_scene::curve_eval`, ressort, réduction des mouvements, `ui.motion.*` | `crates/t3dd_ui/src/motion/**` | `crates/t3dd_ui/src/lib.rs` (`mod motion`) | `interface-socle` ; `animation-evaluateur-de-courbes` (`019`) | essais de pistes à l'horloge ; réduction des mouvements |
+| `interface-accessibilite` | crée `t3dd_ui_access` : arbre à la demande, morceaux, sous-arbres greffés, actions en commandes, contrôles XAG à seuils réglables, `ui_access.*` | `crates/t3dd_ui_access/**` hors de `src/speech/**` ; dont son `Cargo.toml` et `src/lib.rs` | `tools/crates.tsv` (ligne `t3dd_ui_access`) ; `Cargo.toml` du dépôt (membre, `accesskit`) ; `docs/regles/16-…` (régénéré) | `interface-entrees-focus` ; demande (h) | `prep-ui-a11y`, `mute_control_is_refused`, `ui_access.check` en CI |
+| `interface-voix` | trait `Speech` ; Windows et Linux sûrs ; Apple, Android, Xbox par la frontière ; flux WAV décodé en PCM vers `PcmStreamWriter` | `crates/t3dd_ui_access/src/speech/**` ; crée `crates/t3dd_speech_bridge/**` | `crates/t3dd_ui_access/Cargo.toml`, `src/lib.rs` (`mod speech`) ; `tools/crates.tsv` (ligne `t3dd_speech_bridge`) ; `Cargo.toml` du dépôt (membre, `jni`, `objc2-avf-audio`) ; `docs/regles/16-…` (régénéré) ; `tools/frontieres-autorisees.txt` (par l'agent qui conduit) | `interface-accessibilite` ; DEC-360 ; bus `narration` et lecteur WAV de `020` | `speech_backend_says_and_stops` |
+| `interface-sous-titres` | file des sous-titres sur `audio.line_started`, `audio.line_ended`, `audio.caption` ; ligne `CaptionLine` écrite d'emblée au contrat neutre ; `ui.captions.*` | `crates/t3dd_ui/src/captions/**`, `crates/t3dd_controls/src/widgets/caption.rs` | `crates/t3dd_controls/src/widgets.rs` (`mod caption`) ; `crates/t3dd_ui/src/lib.rs` (`mod captions`) | `interface-socle`, `interface-dessin-reference` ; événements de `020` | `captions_on_before_first_sound`, `prep-ui-sous-titres` |
+| `interface-panneaux-du-monde` | trois modes, pointeur de visée, utilisateur virtuel, sous-arbre greffé, `ui.panel.*`, `ui.aim.*` | `crates/t3dd_ui/src/world_panels/**`, `src/aim/**`, `crates/t3dd_ui_draw/src/world/**` | `crates/t3dd_ui/src/lib.rs` (deux `mod`) ; `crates/t3dd_ui_draw/src/lib.rs` (`mod world`) | `interface-dessin-carte`, `interface-entrees-focus`, `interface-accessibilite` | `panel_at_rest_is_composed_not_painted`, `prep-ui-monde` |
+| `interface-passage-<famille>` (un lot par famille) | le passage en place : `measure`, `paint(Painter)`, `semantics`, et la traduction de l'enum d'intention de la famille (`impl From<…> for IntentOut`) | les fichiers de la famille sous `crates/t3dd_controls/src/widgets/`, **hors de** `edit.rs`, `scroll.rs`, `tree.rs`, `table.rs`, `focus_mark.rs` (lot `interface-champ-et-listes`), `caption.rs` (lot `interface-sous-titres`), `paint.rs`, `pixel_contract.rs`, `ui_bridge.rs` (lot `interface-dessin-reference`) | — | `interface-mise-en-page`, `interface-dessin-carte`, `interface-accessibilite` | les essais de la famille passent inchangés ; aucun composant muet |
+| `interface-inspection-editeur` | panneau « Interface », vue des tuiles, contrôle d'accessibilité dans le panneau Problèmes | `crates/t3dd_editor/src/ui_inspector.rs` (neuf) | `crates/t3dd_editor/src/panels.rs` (inscription du panneau) | `interface-socle`, `interface-dessin-carte`, `interface-accessibilite` | le panneau n'appelle que des commandes `ui.*` et `ui_access.*` |
+| `interface-exemple` | `examples/p6-interface` | `examples/p6-interface/**` | `Cargo.toml` du dépôt (membre) | tous les lots ci-dessus | l'exemple tourne ; `tools/check.sh` passe |
 
+Aucun lot n'attend un juriste : DEC-332 fait écarter les revendications par la spec elle-même (§3.21).
 L'ordre suit `docs/specs/A-FAIRE-DANS-L-ORDRE.md` ; l'agent qui conduit inscrit ces lots dans la liste
 avant leur départ.

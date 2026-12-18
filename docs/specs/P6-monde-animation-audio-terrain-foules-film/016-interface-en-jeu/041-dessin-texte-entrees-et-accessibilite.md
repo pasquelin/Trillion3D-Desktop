@@ -41,14 +41,14 @@ d'échelle (hors de US 8,922,575, US 10,114,865 et US 9,235,873, §3.20).
 et se recopie. Les deux sont écrites ; la seconde coûte de la mémoire et sert quand le remplissage
 domine (beaucoup de flous). Le défaut, réglage `ui.tiles.keep`, vaut « à mesurer ».
 
-**Le lissage des bords, sans dérivée** (contre US 10,628,995, §3.20). La couverture d'une forme se
+**Le lissage des bords, sans dérivée** (contre US 10,628,995, §3.21). La couverture d'une forme se
 calcule par sa distance signée. La largeur de la transition **n'est jamais** tirée des dérivées de la
 distance entre pixels voisins : `fwidth`, `ddx`, `ddy`, `dpdx`, `dpdy` sont **interdits** sur toute valeur
 issue d'une fonction de forme dans les nuanceurs d'interface. La largeur vient : pour une racine plane,
 de l'échelle connue de la racine (un pixel de sortie) ; pour un panneau du monde ou en VR, du **jacobien
 de la projection calculé au sommet** et passé en attribut, comme la dilatation de Slug (`038` § 4). Essai
-de source `ui_shaders_take_no_shape_derivative` : il lit les nuanceurs de `t3dd_ui_draw` et refuse ces
-appels.
+de source `ui_shaders_take_no_shape_derivative` : il lit **tous** les nuanceurs de `t3dd_ui_draw`, ceux
+des courbes de glyphes compris (`shaders/curves/**`), et refuse ces appels sur toute valeur.
 
 **Taille et rayon dans l'instance** (contre US 10,719,912). Le rayon et le bord sont des champs de
 l'instance fixés par la mise en page. Un panneau du monde se met en page **à sa taille cible** ; aucun
@@ -67,7 +67,8 @@ Skrifa lit les contours. Elle existe dans `t3dd_controls` et **se déplace** dan
 (DEC-358 ; Parley 0.14 dépend de Skrifa 0.50, HarfRust 0.16.1 et ICU4X 2.4, `038` § 2), avec un banc avant
 et après (`prep-ui-ecritures`, `prep-ui-texte`).
 
-**La formation est toujours complète** (EX-35, Q-19, contre GUI-F53). Aucun détecteur de plages écrit à
+**La formation est complète par défaut** (EX-35, Q-19, contre GUI-F53) ; la méthode est le réglage
+`ui.text.shaping`, global et par texte (`TextBlock`). Aucun détecteur de plages écrit à
 la main. Le cache de lignes existant (clé : style et octets) rend la formation rare. Un chemin rapide
 « sans formation » n'entre que si `prep-ui-ecritures` prouve un gain **et** si un essai de parité passe
 pour chaque écriture de la liste du banc.
@@ -91,8 +92,18 @@ Si les courbes seules suffisent partout, un seul chemin reste (T-UI-4).
 **L'encodeur des courbes est écrit en Rust** (DEC-358) d'après l'algorithme publié (brevet US 10,373,352
 versé au domaine public le 2026-03-17). Il lit les contours par Skrifa, les découpe en quadratiques,
 range les bandes. Il tourne au chargement d'une police (ou à la cuisson, `018`), jamais pendant l'image.
-`libharfbuzz-gpu` ne sert que d'**oracle de test** hors du graphe des dépendances (§10). Le crédit que le
+`libharfbuzz-gpu` ne sert que d'**outil de test externe**, jamais lié (DEC-360 ; §10). Le crédit que le
 README de Slug exige entre dans les mentions livrées du jeu (`023`).
+
+**Le nuanceur des courbes ne prend aucune dérivée.** Le nuanceur de référence de Slug mesure l'échelle
+d'un pixel dans l'espace du glyphe par `fwidth` sur les coordonnées de rendu (dépôt Slug, lu par `038`
+§ 3.3). Le nôtre ne le fait pas : le nuanceur de sommets calcule cette échelle (le jacobien de la
+transformation de l'espace du glyphe vers les pixels de sortie, projection comprise) et la passe en
+attribut ; la dilatation d'un demi-pixel s'en sert déjà au sommet. L'essai
+`ui_shaders_take_no_shape_derivative` couvre ce nuanceur. En perspective forte, l'échelle interpolée entre
+sommets est une approximation : `prep-ui-texte` mesure l'écart contre un rendu de référence (cas
+« perspective et VR ») ; au-delà de `ui.draw.reference_tolerance`, le glyphe se découpe en plus de
+quadrilatères, jamais par une dérivée.
 
 **L'atlas plein** (contre GUI-F9, CL-8). Les pages s'évincent une par une, la plus ancienne d'abord ;
 les glyphes d'une page évincée repassent en courbes jusqu'à leur retour. **Aucune invalidation globale**,
@@ -335,9 +346,15 @@ Ce sont des **extensions** de composants existants de `t3dd_controls`, sans comp
 - **composition** (méthode de saisie) sur Windows, macOS et Linux par les événements de méthode de
   saisie que `011-presentation` reçoit de winit ; le champ donne le rectangle du curseur pour placer la
   fenêtre des candidats (demande à `011-presentation` si le rectangle n'est pas encore une commande) ;
-  composition annulée à la perte du focus ; annuler pendant une composition est refusé ;
+  composition annulée à la perte du focus ; annuler pendant une composition est refusé ; **Android et
+  iOS** : le clavier virtuel du système compose lui-même ; le champ reçoit le texte validé et, si winit
+  livre les événements de composition sur ces cibles (non vérifié ce jour), le texte provisoire souligné ;
+  sinon la composition dans le champ y est bloquée et visible (`ui.status`), le texte validé arrivant
+  quand même ; consoles : le clavier du système, même règle ;
 - **coller plusieurs lignes dans un champ d'une ligne** : les retours deviennent des espaces, et
-  l'intention `PasteTrimmed { removed }` le dit, la bulle aussi (contre GUI-F23) ;
+  l'intention `Intent::PasteTrimmed(usize)` le dit, la bulle aussi (contre GUI-F23) ; c'est une variante
+  ajoutée à l'enum existant `Intent`, nourrie par la variante `Edited::Trimmed(usize)` ajoutée à `Edited`
+  (partie 040, §3.5) ;
 - un texte venu d'une veille **n'écrase jamais** une saisie en cours : il attend la validation ;
 - un champ au repos ne tique pas ; le curseur clignote par une piste (§3.8), et seulement focalisé ;
 - le clavier virtuel (consoles, mobiles) est demandé à la plateforme à la prise du focus ; le texte
@@ -391,11 +408,14 @@ commande `ui.*` jouée à l'image suivante (§5 ; contre GUI-F43).
 transparence, lecteur actif, narration demandée) viennent des faits `platform.a11y.*` (`163-reglages`
 § 3.19) et donnent les **défauts** des réglages `ui_access.*` du joueur (`writer = player`, DEC-343).
 
-**Les contrôles automatiques** (`ui.access.check`, lancés sur chaque écran du projet d'exemple en CI) :
-taille de texte au moins celle de XAG 101 (18 px sur PC, 26 px sur console, à 1080p, `038` § 3.8) ;
-contraste d'au moins 4,5 : 1 pour le texte (WCAG 2.2, critère 1.4.3) ; aucun composant muet ; focus
-visible ; tout élément atteignable (§3.15) ; sous-titres au moins 46 px à 1080p, 40 caractères, deux lignes
-(§3.20). Un échec est un problème nommé, listé dans le panneau Problèmes de l'éditeur.
+**Les contrôles automatiques** (`ui_access.check`, lancés sur chaque écran du projet d'exemple en CI) :
+taille de texte au moins `ui_access.check.min_text_px_desktop` sur PC et
+`ui_access.check.min_text_px_console` sur console (défauts 18 et 26 px à 1080p, XAG 101, `038` § 3.8) ;
+contraste au moins `ui_access.check.min_text_contrast` (défaut 4,5 : 1, WCAG 2.2, critère 1.4.3) ; aucun
+composant muet ; focus visible ; tout élément atteignable (§3.15) ; sous-titres conformes à
+`ui.captions.size_px_1080`, `ui.captions.max_chars` et `ui.captions.max_lines` (§3.20). Les seuils sont des
+réglages du projet (partie 042) : un projet peut les monter, jamais les baisser sous les normes sans le
+dire au rapport du contrôle. Un échec est un problème nommé, listé dans le panneau Problèmes de l'éditeur.
 
 **Le premier écran** : le projet peut déclarer un écran d'accessibilité (`ui_access.first_screen`) ;
 il s'ouvre au premier lancement (XAG 112). Le contrôle avertit si le projet n'en a pas.
@@ -407,13 +427,33 @@ non), arrêter, lister les voix, régler débit et volume. Il vit dans `t3dd_ui_
 
 | Plateforme | Voix | Comment | `unsafe` |
 |---|---|---|:---:|
-| Windows | WinRT `Windows.Media.SpeechSynthesis.SpeechSynthesizer` | crate `windows` : méthodes sûres (`SynthesizeTextToStreamAsync`) ; le flux WAV est joué par l'audio (`020`, bus de narration demandé) | non |
-| Xbox | GDK `XSpeechSynthesizer` (Windows, Xbox One, Xbox Series ; `XSpeechSynthesizerCreateStreamFromText`, hors des fils sensibles au temps) | crate-frontière `t3dd_speech_bridge` ; flux WAV joué par l'audio | oui (frontière) |
-| macOS, iOS, iPadOS | `AVSpeechSynthesizer` | `objc2-avf-audio` (méthodes `unsafe`), dans `t3dd_speech_bridge` | oui (frontière) |
-| Linux | speech-dispatcher | protocole texte SSIP sur la socket Unix `$XDG_RUNTIME_DIR/speech-dispatcher/speechd.sock` (dépôt brailcom/speechd, `doc/ssip.texi`) ; écrit en Rust sûr, sans lier `libspeechd` | non |
-| Android | `TextToSpeech` du système | JNI, dans `t3dd_speech_bridge` | oui (frontière) |
+| Windows | WinRT `Windows.Media.SpeechSynthesis.SpeechSynthesizer` | crate `windows` : méthodes sûres (`SynthesizeTextToStreamAsync`, microsoft.github.io/windows-docs-rs, lu le 2026-12-18) ; le flux WAV est décodé en PCM puis joué sur le bus `narration` (ci-dessous) | non |
+| Xbox | GDK `XSpeechSynthesizer` (Windows, Xbox One, Xbox Series ; `XSpeechSynthesizerCreateStreamFromText` rend un flux WAV, hors des fils sensibles au temps ; learn.microsoft.com, page du 2026-12-02) | crate-frontière `t3dd_speech_bridge` ; flux WAV décodé en PCM puis joué sur le bus `narration` | oui (frontière) |
+| macOS, iOS, iPadOS | `AVSpeechSynthesizer` | `objc2-avf-audio` (méthodes `unsafe`), dans `t3dd_speech_bridge`, **sur le fil principal** (ci-dessous) ; le système joue la voix | oui (frontière) |
+| Linux | speech-dispatcher | protocole texte SSIP sur la socket Unix `$XDG_RUNTIME_DIR/speech-dispatcher/speechd.sock` (dépôt brailcom/speechd, `doc/ssip.texi`) ; écrit en Rust sûr, sans lier `libspeechd` ; le démon joue la voix | non |
+| Android | `TextToSpeech` du système | JNI, dans `t3dd_speech_bridge` ; le système joue la voix | oui (frontière) |
 | PlayStation | aucune API publique lue (`038` § 3.7) | **bloquée et visible** : `ui_access.status` le dit | — |
 | export web | Web Speech API | par l'export (P8) | — |
+
+**Le flux de Windows et de Xbox, du WAV au haut-parleur.** `020-audio` a accordé la demande (sa partie
+011, « Demandes reçues ») : `AudioPlay::open_stream(bus, rate, channels)` rend un `PcmStreamWriter` sur le
+bus `narration` du mixage par défaut, qui ne suit pas le temps du jeu et baisse les autres bus. Le flux
+de la voix est un conteneur WAV (`audio/wav`). Une tâche de fond, jamais l'étape de l'image, lit son
+en-tête (format, taux, canaux, taille des échantillons) et ses trames PCM par le **lecteur WAV de
+l'import de `020`** (sa partie 015, étape « Import » : PCM entier ou flottant), puis pousse les trames
+dans le `PcmStreamWriter` au taux lu ; l'audio rééchantillonne au taux du périphérique. Un en-tête
+illisible est une erreur nommée (`ui_access.speech_bad_stream`), jamais un arrêt. Demande à `020` : que ce
+lecteur soit une fonction de `t3dd_audio` appelable en jeu, pas seulement à la cuisson (partie 042,
+§13.3).
+
+**`AVSpeechSynthesizer` n'est ni `Send` ni `Sync`.** Le pont le crée et le garde **sur le fil
+principal**, preuve de fil à l'appui (`MainThreadMarker` d'`objc2`). L'objet `Speech` que
+`t3dd_ui_access` tient est `Send + Sync` : il ne porte qu'une file bornée de demandes (parler, arrêter,
+lister) et un jeton. Chaque demande est postée à la file principale du système (`dispatch2`, déjà
+employé par `t3dd_metal_bridge`) ; le bloc posté lit la file et appelle le synthétiseur. Aucun appel ne
+part d'un autre fil, et aucun fil n'attend la réponse : la liste des voix revient par la même file, lue
+à l'image suivante. Android suit la même règle pour son fil d'interface (`TextToSpeech` appelé depuis le
+fil que JNI lui attache).
 
 **La narration** lit le focus qui change (nom, rôle, état, rang), les invites avec **le nom de la touche
 réellement liée** dans la carte (« Appuie sur A pour démarrer », XAG 106, Forza Horizon 4 cité par `038`
@@ -425,12 +465,16 @@ XAG 106) donne son défaut ; non lu, la narration est active sur Xbox.
 ### 3.20 Les sous-titres et les légendes de sons
 
 **Une file et un composant.** La file des sous-titres (`CaptionQueue`) vit dans `t3dd_ui` ; la ligne
-affichée est **un** composant neuf de `t3dd_controls` (`widgets/caption.rs`, `CaptionLine`), le seul que
-ce design ajoute : aucune forme n'existe pour lui.
+affichée est un composant neuf de `t3dd_controls` (`widgets/caption.rs`, `CaptionLine`) : aucune forme
+n'existe pour lui. Avec la marque de focus (§3.15), ce sont les deux seuls composants que ce design ajoute.
 
-**La source** : un événement de l'audio par réplique, demandé à `020-audio` (partie 042) : début et fin
-d'une réplique, clé du texte, clé du locuteur, émetteur, canal (« radio »), durée. Une légende de son
-vient d'une clé de légende posée sur un événement de son. L'interface ne lit jamais l'audio par sondage.
+**La source**, accordée par `020-audio` (sa partie 011, « Demandes reçues » ; partie 015) : un événement
+sonore dont la définition porte `line { text_key, speaker_key, channel }` émet `audio.line_started` et
+`audio.line_ended`, avec le `SoundHandle`, la clé du texte, la clé du locuteur, l'entité émettrice, le
+canal (« radio »), la durée exacte en trames et l'échantillon de départ. `audio.line_started` part au
+cycle qui date la voix, donc avant le premier échantillon audible. Une légende de son non parlé vient du
+champ `caption_key` de `SoundEventDef`, portée par l'événement `audio.caption`. L'interface s'abonne à ces
+trois événements (§3.4) ; elle ne lit jamais l'audio par sondage.
 
 **Les défauts** (DEC-358, XAG 104, Game Accessibility Guidelines par `038` § 3.8) : **actifs**, avant le
 premier son ; texte d'au moins 46 px à 1080p ; fond semi-opaque ; **nom du locuteur** à chaque
@@ -449,7 +493,7 @@ sans analyse juridique). DEC-332 : on n'emploie jamais la technique brevetée ; 
 | US 10,592,070 B2 | Microsoft ; actif jusqu'au 2038-05-05 | carte de focus précalculée (une cible par direction) et drapeau de défilement précalculé | liens rares déclarés, score calculé à l'entrée, défilement décidé au déplacement (§3.15) |
 | US 10,983,695 B2 | Sony / Kinoma ; actif jusqu'au 2033-03-19 | sans frère dans la direction, focus à la poignée de défilement du parent ; règles héritées par les descendants | jamais de focus sur une poignée ; aucune règle héritée (§3.15) |
 | US 8,281,258 B1 | Amazon ; actif jusqu'au 2031-01-22 | point de bord, test d'alignement orthogonal, distance depuis ce point | score centre à centre, sans point de bord ni alignement (§3.15) |
-| US 12,754,648 B1 | FuboTV ; actif (délivré 2026-10-06) | base de focus interne indépendante du document, synchronisée | le focus est un composant du monde d'interface ; aucune base à part (§3.15) ; à faire relire |
+| US 12,754,648 B1 | FuboTV ; actif (délivré 2026-10-06) | base de focus interne indépendante du document, synchronisée | le focus est un composant du monde d'interface ; aucune base à part (§3.15) |
 | US 10,628,995 B2 | Microsoft ; actif jusqu'au 2037-06-15 | dérivées partielles de la fonction de forme entre pixels voisins pour le bord | aucune dérivée de la forme ; largeur par l'échelle connue ou le jacobien au sommet ; essai de source (§3.9) |
 | US 10,719,912 B2 | Microsoft ; actif jusqu'au 2037-09-22 | primitive 3D mise à l'échelle en gardant l'épaisseur d'un trait | rayon et taille dans l'instance ; panneau mis en page à sa taille (§3.9, §3.12) |
 | US 8,922,575 B2 ; US 10,114,865 B2 | Microsoft ; actifs (2033, 2032) | cache de tuiles dont l'ordre suit l'ordre visuel, réordonné | grille fixe, bit sale, aucun ordre (§3.9) |
@@ -457,5 +501,7 @@ sans analyse juridique). DEC-332 : on n'emploie jamais la technique brevetée ; 
 | US 10,373,352 | Lengyel ; domaine public depuis le 2026-03-17 | courbes de glyphes dans le nuanceur | employé ; crédit livré (§3.10) |
 | US 7,564,459 B2 | Microsoft ; expiré le 2026-03-25 | courbes cubiques par projection (Loop-Blinn) | non employé (Slug : quadratiques) |
 
-Question au mainteneur (partie 042) : faire relire cette table par un juriste avant les lots de code qui
-touchent la navigation et les nuanceurs.
+Ces voies sont tranchées par DEC-332 : la spec écarte elle-même chaque revendication, et aucun lot
+n'attend l'avis d'un juriste. Un essai garde chaque voie : `ui_shaders_take_no_shape_derivative` (aucune
+dérivée), `prep-ui-navigation` (aucune table de cibles gardée entre deux entrées), revue des tuiles
+(aucun ordre, aucun niveau d'échelle).

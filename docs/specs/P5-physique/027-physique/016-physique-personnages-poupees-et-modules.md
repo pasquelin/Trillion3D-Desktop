@@ -7,8 +7,15 @@ Index : [physique](009-physique-sommaire-et-validation.md)
 
 | Sorte | Pour qui | Ce qu'elle est | Ce qu'elle fait mieux |
 |-------|----------|----------------|-----------------------|
-| `Fast` | joueur, PNJ, foule (forme allégée) | une capsule déplacée par des requêtes de la porte, hors du solveur, avec un corps cinématique intérieur pour être vue des capteurs et des requêtes | coût minime, en lots, état minuscule, rejeu presque gratuit |
-| `Simulated` | cas très physiques : pousser et être poussé, monter sur des objets qui bougent sous les pieds | un corps dynamique en capsule, rotation bloquée, mené par une vitesse cible | réagit à tout ce que le solveur résout |
+| `Fast` | joueur, PNJ, foule (forme allégée) | une capsule à requêtes, hors des îlots : le personnage de la bibliothèque (`CharacterVirtual` de Jolt, le module du personnage), avec sa capsule intérieure cinématique pour être vue des capteurs et des requêtes | coût minime, état petit, rejeu presque gratuit |
+| `Simulated` | cas très physiques : pousser et être poussé, monter sur des objets qui bougent sous les pieds | un corps dynamique de la bibliothèque en capsule, rotation bloquée, mené par une vitesse cible | réagit à tout ce que Jolt résout |
+
+**Qui fait quoi.** DEC-296 (3) veut deux systèmes, un rapide à requêtes et un simulé ; DEC-176 veut
+« un contrôleur à nous ». La bibliothèque est à nous et sert déjà le web : le contact avec le monde
+(glisser, marches, pentes, tenue au sol, être porté, pousser avec une force bornée, s'accroupir) est
+**le sien**, complété par la demande D-14 (N personnages, en tâches, état sauvé). Le moteur Rust garde
+ce qu'elle n'a pas : l'état ECS, la **vitesse libre** et les **contraintes du jeu** (§3.13.2). Question
+Q-1 au mainteneur (partie 018).
 
 Les deux ont **le même état par pas, les mêmes contraintes, les mêmes réglages** : un jeu qui passe de
 l'un à l'autre ne change pas de sensation sans changer un réglage (PHY-F32). Unreal a trois systèmes,
@@ -30,7 +37,8 @@ nommé** qui change ses lois. À chaque pas, un seul calcul :
 2. un **ensemble de contraintes**, rassemblé à neuf à chaque pas : contraintes **unilatérales** (« ne
    pas entrer ») venues des contacts, contraintes **bilatérales** (« rester sur ») venues du jeu ;
 3. une **projection** : le déplacement retenu est le plus proche du déplacement libre qui respecte
-   toutes les contraintes du pas (§3.13.3, étape 2).
+   toutes les contraintes du pas : les contraintes du jeu en Rust, les contacts dans la bibliothèque
+   (§3.13.3, étapes 2 et 4).
 
 Chaque comportement du besoin est une **quantité mesurée** ou une **contrainte**, jamais un état :
 
@@ -81,47 +89,38 @@ compilation ; une hausse demande de changer la constante, donc la tête de ce de
 
 À chaque pas, système `physics.characters`, famille `physics_characters` (prédite, quota fixe) :
 
-1. **Vitesse libre.** Accélérations du pas (gravité × `gravity_scale`, fluide × `immersion`, forces
-   du jeu), puis intention : la vitesse tend vers la direction voulue × vitesse maximale, à
+1. **Vitesse libre (Rust).** Accélérations du pas (gravité × `gravity_scale`, fluide × `immersion`,
+   forces du jeu), puis intention : la vitesse tend vers la direction voulue × vitesse maximale, à
    l'accélération maximale × adhérence. Adhérence = la plus grande de trois valeurs : le frottement
-   du matériau du sol s'il est praticable, `immersion` (on nage contre le fluide),
-   `physics.character.free_grip`. Unités : m/s et m/s², sur `dt` fixe.
-2. **Déplacement par plans, en lots.** Les itérations sont **synchrones entre personnages** : à
-   l'itération i, **tous** les personnages qui n'ont pas fini font leur balayage de capsule dans **un
-   seul lot** de la porte, sur l'instantané du pas. Puis chacun, en parallèle, rassemble ses plans de
-   contact (un recouvrement, dans le lot suivant), y joint les contraintes du jeu et la tenue au sol, et
-   calcule le déplacement le plus proche du voulu
-   qui respecte tous les plans, puis retire de la vitesse la part qui entre dans les surfaces. C'est la
-   résolution de plans que Box3D publie pour son contrôleur (`CastMover`, `CollideMover`,
-   `SolvePlanes`, `ClipVector`, documentation de Box3D, étude `004-…` §2.9), écrite par nous en Rust. Au
-   plus `physics.character.max_iterations` itérations, nombre **fixe** : un personnage qui a fini saute
-   les suivantes, le résultat ne dépend pas de la machine.
-3. **Marches.** Bloqué par un obstacle plus bas que `physics.character.step_height_m` : trois
-   balayages (monter, avancer, redescendre) dans les lots suivants.
-4. **Sol.** Une sonde vers le bas (rayon épais) mesure `GroundContact` : normale, corps, matériau,
-   praticable si la pente est sous `physics.character.max_slope_deg`. La tenue au sol et le mur des pentes
-   raides du pas suivant en découlent (§3.13.2) ; aucun état n'est posé.
-5. **Plate-forme.** Les plates-formes cinématiques ont bougé avant (§3.7.3) : le personnage reçoit leur
-   déplacement du pas. Le défaut de Jolt, un personnage qui flotte au-dessus d'un ascenseur qui
-   descend (spec CL-22), n'arrive pas.
-6. **Pousser.** Contre un corps dynamique, une impulsion bornée par
-   `physics.character.push_impulse_max_ns` entre dans le lot d'entrée du solveur, au même pas.
-7. **Sortie de pénétration.** Un départ en pénétration (drapeau de la requête) se résout par les plans,
-   avec un déplacement de sortie borné par une distance réglée.
-8. **Écriture.** `CharacterState` et `Placement` ; le corps cinématique intérieur prend la cible
-   `target_pose` du pas (il pousse ce qu'il touche dans le solveur, et il est vu des capteurs).
+   du matériau du sol s'il est praticable, `immersion`, `physics.character.free_grip`. Unités : m/s
+   et m/s², sur `dt` fixe.
+2. **Contraintes du jeu (Rust).** La vitesse est projetée sur chaque `HoldConstraint` : sur un axe, on
+   garde la composante le long de l'axe, plus un rappel vers l'axe ; sur une courbe, la tangente ; sur
+   une corde, on retire la composante qui éloigne du point au-delà de `max_m`. Fonction pure,
+   `project_on_holds`.
+3. **Mot `CHARACTER_MOVE` (Rust).** La vitesse résultante part dans le tampon de commande de la région.
+4. **Contact avec le monde (bibliothèque, dans `jolt_step`).** `moveCharacter` déplace la capsule :
+   glissement sur les murs, marches jusqu'à `physics.character.step_height_m`, pentes jusqu'à
+   `physics.character.max_slope_deg` (au-delà, la surface est un mur et la gravité fait glisser),
+   tenue au sol en descente jusqu'à `physics.character.ground_hold_m`, plate-forme qui le porte,
+   poussée des corps dynamiques avec une force bornée par `physics.character.push_impulse_max_ns` / s,
+   accroupi là où la place le permet (le module du personnage). Les plates-formes cinématiques ont bougé
+   avant (§3.7.3) : le défaut d'un personnage qui flotte au-dessus d'un ascenseur qui descend (spec
+   CL-22) est un test de contrat du pont.
+5. **Lecture (Rust).** `physics.collect` lit l'état du personnage (`jolt_character` : présent, pieds,
+   état du sol, vitesse du sol, accroupi) et écrit `CharacterState`, `GroundContact` et `Placement`.
+   La normale, le corps et le matériau du sol sont la demande D-14.
 
-**Forme allégée pour la foule** (T-IA-7, étude `004-…` §2.9) : un seul balayage par pas, ni marches ni
-plates-formes. P6 le choisit par personnage.
+**Forme allégée pour la foule** (T-IA-7, étude `004-…` §2.9) : moins d'itérations de collision, ni
+marches ni plates-formes ; réglage par personnage de la bibliothèque (demande D-14). P6 la choisit par
+personnage.
 
 #### 3.13.4 Le personnage simulé
 
-Un corps `Dynamic` en capsule, rotation bloquée (axes bloqués), mené par une **vitesse cible** calculée
-comme au §3.13.3 (étape 1), puis projetée sur les contraintes du jeu : la différence de vitesse devient une impulsion bornée,
-datée, au lot d'entrée. L'appui se lit sur la sortie du solveur (contacts du pas) plus une sonde. Il
-pousse et il est poussé. Jolt propose un personnage de même idée (un corps qui ne fait que de la
-translation et reste droit, spec flux H) ; le nôtre est au-dessus de `SolverBackend`, identique quel que
-soit le solveur.
+Un corps dynamique de la bibliothèque en capsule, rotation bloquée (demande D-14 : axes permis à
+l'ajout), mené par une **vitesse cible** calculée comme au §3.13.3 (étapes 1 et 2) : la différence de
+vitesse devient une impulsion bornée, datée, en mot `IMPULSE`. L'appui se lit sur les contacts du pas
+(événements) plus une sonde de sol en fenêtre W1. Il pousse et il est poussé.
 
 #### 3.13.5 Un pas de retard, et la prédiction pour le joueur (DEC-330, Q-2)
 
@@ -129,8 +128,8 @@ soit le solveur.
   §3.12).
 - **Le personnage du joueur** porte le commutateur `LatePresented` de P1 par défaut. La physique
   fournit sa **fonction de présentation tardive** : à l'heure de l'image, elle lit l'entrée la plus
-  récente (P2) et l'état publié, et refait **un pas partiel** du personnage rapide sur l'instantané
-  publié, sans rien écrire. L'image montre ce résultat ; l'écart avec le pas suivant se résorbe par
+  récente (P2) et l'état publié, et demande à la bibliothèque **un pas partiel** du personnage rapide,
+  sans rien écrire dans le monde (demande D-14 : aperçu d'un déplacement). L'image montre ce résultat ; l'écart avec le pas suivant se résorbe par
   `frame.late.blend_ticks` (`frame.md` §3.12). La simulation seule décide.
 - Unreal affiche ses corps deux pas fixes en retard (PHY-F2). Banc : C-7 (`bench/latence`, P2).
 
@@ -138,20 +137,20 @@ soit le solveur.
 
 | Mesure ou test | Ce qu'il montre | Seuil |
 |----------------|-----------------|-------|
-| `prep-physique-personnages` | capsules par ms : le nôtre, celui de Jolt, celui de Rapier ; 1 à N cœurs ; 10, 10³, 10⁴ personnages | le nôtre retenu s'il n'est pas battu au-delà du bruit ; sinon écart dit |
+| `prep-physique-personnages` | capsules par ms : celui de la bibliothèque, celui de Rapier en repère ; 1 à N cœurs (D-14) ; 10, 10³, 10⁴ personnages | publié |
 | `character_same_at_any_rate` | même trajectoire quelle que soit la cadence d'écran | identique |
-| `character_queries_fixed_count` | nombre de requêtes indépendant de la machine | constant |
+| `character_iterations_fixed` | nombre d'itérations de collision du personnage indépendant de la machine | constant |
 | `character_rides_descending_lift` | aucun écart vertical sur un ascenseur qui descend | ≤ peau de la capsule |
 | `character_cases_compose` | nager sur une pente, tenir un rail dans le vent : aucune règle propre au cas, même résultat que la somme des contraintes et des forces | identique |
 | `character_steep_slope_slides` | sur une pente plus raide que le seuil, l'intention ne fait pas monter ; la gravité fait glisser | — |
 | `character_state_size_capped` | `size_of::<CharacterState>()` ne dépasse pas `CHARACTER_STATE_MAX_BYTES`, vérifié à la compilation | 384 o |
-| `character_pushes_bounded` | l'impulsion de poussée ne dépasse pas son plafond | — |
+| `character_pushes_bounded` | la poussée ne dépasse pas la force de la bibliothèque | — |
 | `character_resim_cheap` | rejouer 6 pas de 10³ personnages tient dans le budget de la rafale | mesuré |
 | `late_presentation_writes_nothing` | la prédiction d'affichage n'écrit pas l'état | — |
 
 **Unreal fait** un balayage de capsule en série sur le fil du jeu, jusqu'à 8 itérations par sous-pas de
-0,05 s, vitesse déduite du déplacement (PHY-F8, PHY-F17). **Nous faisons** des itérations synchrones en
-lots parallèles, au pas fixe. **Gain attendu** : coût par personnage divisé par le nombre de cœurs ;
+0,05 s, vitesse déduite du déplacement (PHY-F8, PHY-F17). **Nous faisons** le personnage de la
+bibliothèque, en tâches parallèles (D-14), au pas fixe, avec la vitesse et les contraintes du jeu en Rust. **Gain attendu** : coût par personnage divisé par le nombre de cœurs ;
 rejeu exact. **Banc** : `prep-physique-personnages`.
 
 ### 3.14 Poupées et raccord avec l'animation
@@ -167,31 +166,34 @@ paires sans collision** ; des **profils nommés** (de liaison, de pilotage) ; et
 donc ni sur un serveur, `ecs.md` §3.20). Les bornes d'affichage d'un personnage sont celles de
 l'animation (bornes cuites par clip, DEC-335) : l'asset n'en porte aucune.
 
-#### 3.14.2 Création, pilotage, mélange
+#### 3.14.2 Création, pilotage, mélange : la bibliothèque
 
-- **Création** : un seul lot d'entrée (corps et liaisons), groupe de filtre propre à la poupée
-  (§3.10.2). Si les capacités manquent : refus dit (`physics.capacity_exceeded`), jamais un « rien ».
-- **Modes** : `Animated` (corps cinématiques qui suivent l'animation), `Driven` (moteurs vers la pose
-  cible), `Limp` (moteurs coupés). Ces trois modes sont ceux que Jolt offre pour mener un ragdoll
-  (corps cinématiques ou moteurs, étude `005-…` §2.14).
-- **Pose cible sans copie par os** (T-PHY-15) : le composant `RagdollTargets`, à capacité fixe, range en
-  colonnes la rotation locale visée de chaque liaison et le poids de chaque corps. L'animation (P6)
-  l'écrit une fois par pas ; `physics.ragdoll_drive` le lit en tranche, sans copie intermédiaire.
-- **Profil de pilotage par partie du corps** (demande de l'animation, §13.3) : l'asset cuit au plus
-  `RAGDOLL_PARTS_MAX` parties (jambes, tronc, bras, tête : chacune une liste de corps). La colonne
-  `part_profile` de `RagdollTargets` porte, par partie, l'indice d'un profil de pilotage nommé de
-  l'asset, écrit par pas. `physics.ragdoll_drive` donne aux moteurs de la partie la raideur et
-  l'amortissement de ce profil. Aucun gain libre ; un indice hors de la table est refusé et compté.
-  Test `ragdoll_part_profile_applies`.
-- **Mélange par corps : la physique en est le seul propriétaire** (DEC-296, DEC-346). Un poids de 0 à 1
-  par corps, ou pour tous les corps sous un os, vient de `RagdollTargets`. Le module Jolt partagé
-  calcule le mélange de la pose animée et de la pose simulée. `physics.collect` range le résultat dans
-  `RagdollBlendedPose` (pose mélangée par corps, espace du modèle, colonnes à capacité fixe).
-  L'animation (019) **lit** ce composant en tranche ; elle ne mélange rien (demande au §13.3).
-- **Rupture et déformation** (DEC-296, DEC-346) : celles des liaisons, dans le dépôt partagé (§3.7.12).
-- **Moteurs à ressort mou** (fréquence et amortissement), sous-pas par îlot pour la poupée (îlot
-  difficile par chaîne), priorités de liaison de la racine vers les feuilles (Jolt :
-  `CalculateConstraintPriorities`, notes de 5.5.0).
+La bibliothèque a des **poupées actives** complètes (le module des poupées, les modules des poupées) : la poupée de
+Jolt sur des emplacements de corps, pilotée par partie, avec des réflexes (équilibre, appui, pas de
+rattrapage, chute, protection de la tête, relevé, saisie, visée, réaction aux coups et aux balles,
+marche, nage, port d'objets) et des **actes** demandés par le jeu (`RAGDOLL_ACT`). Le moteur Rust ne
+refait rien de cela.
+
+| Besoin | Mots de la bibliothèque (la disposition des mots) | Côté Rust |
+|--------|-------------------------------------------|-----------|
+| créer une poupée | `RAGDOLL` puis ses parties (`PART_WORDS`) | l'asset cuit (§3.14.1) traduit en mots, un seul lot |
+| modes | `RAGDOLL_ANIMATED`, `RAGDOLL_ACTIVE`, `RAGDOLL_LIMP`, `RAGDOLL_ASLEEP` | `RagdollState.mode` ; nos `Animated`, `Driven`, `Limp` en sont les trois premiers ; `ASLEEP` sert le niveau de détail |
+| pose cible | `RAGDOLL_POSE` par partie ; `RAGDOLL_JOINT_POSE` | `RagdollTargets` lu en tranche, sans copie (T-PHY-15) |
+| profil par partie (demande de 019) | `RAGDOLL_DRIVE` : force du muscle, tenue (0 à 1), animé ou non, par partie | la table des **profils nommés** de l'asset donne ces valeurs ; la colonne `part_profile` de `RagdollTargets` choisit un profil par partie et par pas ; un indice hors de la table est refusé et compté ; test `ragdoll_part_profile_applies` |
+| mélange animation-physique par corps (DEC-296) | la tenue par partie (`hold`) et le mode animé par partie | **propriétaire : la bibliothèque** ; `physics.collect` lit son état (`jolt_ragdolls`, `jolt_ragdoll_words`) et l'écrit dans `RagdollBlendedPose` ; l'animation (019) lit seulement |
+| regard, visée, saisie | `RAGDOLL_TARGET` (`LOOK`, `AIM`, `GRAB`), `RAGDOLL_WEAPON` | commandes `physics.ragdoll.*` datées |
+| coups et balles | `RAGDOLL_SHOT`, `RAGDOLL_COLLISION` (`STRUCK`), événement `EVENT_STRUCK` | `RagdollStruck` (§3.9.2) |
+| réglages des réflexes | `RAGDOLL_TUNE` (près de 600 réglages, `RagdollTune`), `RAGDOLL_LIMITS` | réglages déclarés `physics.ragdoll.tune.*`, défaut = celui de la bibliothèque |
+| rupture et arrachement des liaisons | le module de cassure des poupées, le module de cassure des poupées | statut `RAGDOLL_STATUS_BROKEN`, `TORN` lu et publié |
+| état | statuts (`RAGDOLL_STATUS_*` : tombé, titube, appuyé, saisit, nage, porté…) | `RagdollState`, prédit |
+
+- **Création** : un seul lot de mots. Si les capacités manquent : refus dit
+  (`physics.capacity_exceeded`), jamais un « rien ».
+- **Moteurs à ressort mou** (fréquence, amortissement : `TUNE_MUSCLE_FREQUENCY`,
+  `TUNE_MUSCLE_DAMPING`), pas de vitesse et de position par muscle, priorités de liaison de la racine
+  vers les feuilles (Jolt : `CalculateConstraintPriorities`, notes de 5.5.0).
+- **Les réflexes de l'animation (019).** Le design de l'animation écrit des réflexes en Rust au-dessus
+  de Jolt (DEC-133). La bibliothèque les a déjà : question Q-3 au mainteneur (partie 018).
 
 #### 3.14.3 Aucune correction des liaisons après le calcul (Q-16)
 
@@ -221,8 +223,9 @@ La distance au joueur se lit sur des positions prédites, et l'ordre des poupée
 
 #### 3.14.6 Niveaux de détail et plafond
 
-- Au loin, un **squelette réduit** (moins de corps, correspondance de squelettes cuite) ; Jolt fait la
-  correspondance de squelettes de détail différent (étude `005-…` §2.14).
+- Au loin, la bibliothèque met la poupée en pause (`RAGDOLL_ASLEEP` : elle attend endormie, ses voisins
+  ne la réveillent pas, `ragdollPaused`). Un **squelette réduit** (moins de corps) demande la
+  correspondance de squelettes de Jolt (étude `005-…` §2.14) : demande D-15.
 - Au-delà de `physics.ragdoll.max_active` poupées pilotées, les plus lointaines passent en `Limp`
   puis dorment. Choix trié, rejouable.
 
@@ -238,7 +241,9 @@ payer. **Banc** : `prep-physique-moteurs` (16 piles de 10 poupées à moteurs, l
 - `physics.intake` crée, à l'arrivée de `CombatBones` sur un personnage, un **corps cinématique** par os
   de combat, dont la forme est cuite dans l'asset de ragdoll (classe `gameplay`).
 - À chaque pas, `physics.kinematic_targets` (système 3, §3.7.1, avant `physics.solve`) donne la pose de
-  l'os comme cible du corps cinématique, sans lire la pose complète.
+  l'os comme cible du corps cinématique (mot `MOVE_KINEMATIC`), sans lire la pose complète.
+- `CombatBones` est **défini dans `t3dd_physics`** et écrit par l'animation (DEC-360) : plus de boucle
+  entre crates.
 - Profil `combat` : réponse `report` contre les profils de corps et de personnage ; le contact est
   signalé, rien n'est poussé. Les coups se lisent dans les événements triés (§3.9).
 - Le système tourne aussi sur un serveur : `CombatBones` est calculé sans GPU.
@@ -247,34 +252,35 @@ payer. **Banc** : `prep-physique-moteurs` (16 piles de 10 poupées à moteurs, l
 
 ### 3.15 Véhicules (module `vehicle`, éteint par défaut, DEC-176)
 
-- **Châssis** : un corps dynamique. **Roue** : un **balayage de forme** (sphère ou cylindre), pas un
-  rayon, pour suivre bosses et bords (étude `004-…` §2.10).
-- **Suspension** : ressort et amortisseur ; **pneu** : courbes de glissement longitudinale et latérale
-  en données, frottement de la paire pneu-sol lu dans la table de matériaux (exception par paire
-  possible : pneu sur glace) ; **transmission** : couple moteur en courbe, embrayage, boîte, différentiel,
-  barres anti-roulis.
-- **Sous-pas par véhicule** (`vehicle.substeps`) : le modèle de roue tourne à une cadence plus fine que
-  le pas. Il s'exécute par un **crochet de sous-pas du moteur** que `SolverBackend` appelle à chaque
-  sous-pas du moteur physique (DEC-345) : une fonction pure **du moteur**, jamais du jeu, déclarée, prédite, qui lit l'état de ses
-  corps et écrit leurs forces. Les balayages des roues lisent l'instantané du début du pas (limite dite :
-  un obstacle mobile est vu à sa pose de début de pas).
-- **Gravats légers** : la caisse s'enfonce sur une pièce légère prise entre deux lourdes (en-tête de Jolt,
-  spec flux F point 13). Parade : le profil « roue » contre le profil « débris » porte une **échelle de
-  masse inverse** de contact (`ContactSettings::mInvMassScale1` et `2` de Jolt, documentation lue le
-  2026-12-18). Test : `vehicle_on_light_debris`.
-- **Sommeil** au repos (`vehicle.sleep_idle_s`) ; **état petit** (corps, régime, rapport, roues) dans la
-  photo ; commandes de conduite datées.
-- **Unreal fait** des véhicules par rappel de simulation sur le fil physique, traces de suspension depuis
-  ce fil (spec flux K point 7). **Nous faisons** des roues en lots de balayages, un modèle à nous,
-  identique avec Jolt et avec le moteur d'essai. **Banc** : `prep-physique-vehicules` (stabilité à haute vitesse, rapports
-  de masse, temps par véhicule).
+- **La bibliothèque les fait** (le module des véhicules, le module des véhicules, le module des véhicules,
+  le module des véhicules, le module des véhicules, le module des véhicules) : la contrainte de
+  véhicule de Jolt sur un corps, à roues, à chenilles ou moto ; moteur, boîte, embrayage,
+  différentiels, suspension, barres anti-roulis ; les roues lisent le frottement du sol, un pneu
+  bloqué glisse. La contrainte est résolue par Jolt **dans chaque pas de collision** : les véhicules
+  sont donc appelés à chaque sous-pas (DEC-345) sans crochet à nous.
+- **Le module `vehicle` en Rust** garde : les composants (`Vehicle`, état lu), les commandes
+  (`vehicle.*` → mots `VEHICLE`, `VEHICLE_TUNE`, `UNVEHICLE`, `DRIVE`), les réglages, la lecture de
+  l'état (`jolt_vehicles`, `jolt_vehicle_words`) dans `physics.collect`. Aucune roue à nous, aucun
+  balayage par la porte.
+- **Gravats légers** : la caisse s'enfonce sur une pièce légère prise entre deux lourdes (en-tête de
+  Jolt, spec flux F point 13). Demande D-15 : échelle de masse inverse de contact entre le profil
+  « roue » et le profil « débris » (`ContactSettings::mInvMassScale1` et `2` de Jolt). Test :
+  `vehicle_on_light_debris`.
+- **État** : celui que la bibliothèque sauve déjà (`saveVehicle`, le module de passation d'état), rangé dans la photo
+  avec `SolverState` ; commandes de conduite datées.
+- **Unreal fait** des véhicules par rappel de simulation sur le fil physique (spec flux K point 7).
+  **Nous faisons** les véhicules de la bibliothèque, les mêmes au web et en natif. **Banc** :
+  `prep-physique-vehicules` (stabilité à haute vitesse, rapports de masse, temps par véhicule).
 
 ### 3.16 Destruction (module `destruction`, éteint par défaut)
 
 - **Préfracturée** : P4 cuit les morceaux (enveloppes convexes) et un **graphe de soutien** (qui tient
   qui, ancrages au sol) (étude `004-…` §2.11, T-PHY-13).
+- **Ce module reste en Rust** : la bibliothèque ne casse que des liaisons (§3.7.12) ; la destruction
+  d'objets est une logique de jeu sur des données cuites, qui crée et retire des corps par mots `ADD`
+  et `REMOVE`. Elle ne double rien.
 - **Dégâts** : une action datée (`destruction.damage.add` : point, impulsion, graine) ou une impulsion de
-  contact au-dessus d'un seuil, lue sur la sortie du moteur. Le dégât va aux **liens du morceau touché**
+  contact au-dessus d'un seuil, lue dans les événements (`EVENT_BEGIN`, impulsion). Le dégât va aux **liens du morceau touché**
   par le point d'impact, sans rayon qui retire ou divise des morceaux. Les liens accumulent les dégâts ;
   au-delà du seuil, ils cassent ; les morceaux qui ne tiennent plus à un ancrage (connexité du graphe,
   sans simulation de contraintes par nœud) deviennent des corps dynamiques, en un lot, au pas suivant.
@@ -308,63 +314,63 @@ payer. **Banc** : `prep-physique-moteurs` (16 piles de 10 poupées à moteurs, l
   processeur ne génère pas ses îlots, ne filtre pas ses paires, ne gère pas ses déclencheurs. Les solveurs
   d'effets de P6 écartent aussi US 10,776,532 et US 11,256,835 (masses coupées par contact).
 - **Aucun corps de jeu sur GPU** (T-NON-15) : un résultat d'effet n'entre jamais dans la simulation.
+- **Corps mous de jeu** : ceux de la bibliothèque (le module des corps mous : tissus, cordes, volumes, solveurs
+  bornés ; commande `SOFT`, état `jolt_soft`). Le moteur Rust en tient les composants et les commandes
+  `physics.soft.*` ; il n'écrit aucun solveur de corps mou. Les effets cosmétiques restent sur GPU.
 
 ### 3.18 Terrain et eau
 
-**Collision du terrain (terrain `EX-11`, `EX-25`, `Q-11`).**
-- Un **champ de hauteur** par tuile de terrain, cuit (hauteurs, matériau par cellule, trous), une feuille
-  de l'arbre mixte de sa région.
+**Collision du terrain (terrain `EX-11`, `EX-25`, `Q-11`) : la bibliothèque.**
+- Un **champ de hauteur** par tuile de terrain (`ADD` d'une forme `heightField`), un matériau par carré,
+  des trous jamais touchés par un contact, un rayon, une roue ni le personnage (le module du terrain,
+  le module du terrain).
 - **Modification en jeu** : `physics.heightfield.set` (cellule, rectangle, hauteurs, matériaux, pas visé)
-  met à jour le champ **en place** par le solveur (Jolt : mise à jour des hauteurs en place ; deux défauts
-  de cette mise à jour corrigés en 5.7.0, notes du 2026-11-14), refait la boîte de la feuille, et
-  **réveille** les corps posés dans le rectangle (Jolt ne réveille pas seul : retirer ou changer ne
-  réveille pas les voisins, spec flux F point 7). Un corps ne traverse pas le sol et ne reste pas suspendu.
-- **Trou** : la collision lit la valeur de trou unique du terrain (`MATERIAL_HOLE`, terrain `EX-63`).
+  écrit le mot `HEIGHT_FIELD_WRITE` : la bibliothèque réécrit la zone en place, relève le personnage et
+  les poupées posés (le module du terrain) et réveille ce qui reposait dessus (`wakeAbout`).
+- **Trou** : `HEIGHT_FIELD_HOLE` (255) dans la bibliothèque ; `MATERIAL_HOLE` du terrain (`EX-63`) est
+  traduit en ce mot par le pont.
 
-**Flottaison (T-PHY-14, T-MON-12).**
-- Un corps marqué `Floats` a quelques **points d'échantillon** cuits depuis sa forme (avec la part de
-  volume de chacun).
-- À chaque pas, pour les seuls corps dont la boîte touche une zone d'eau, un **lot** lit la hauteur et la
-  vitesse de l'eau sous leurs points (eau de P6). Chaque point immergé reçoit la poussée d'Archimède
-  (densité de l'eau × volume immergé × g) et une traînée relative à l'eau ; les forces entrent au lot
-  d'entrée du pas.
+**Flottaison (T-PHY-14, T-MON-12) : la bibliothèque.**
+- `jolt_water_query` liste les morceaux des corps éveillés qui touchent l'eau ; la bibliothèque ajuste
+  à chaque morceau son plan d'eau tiré du modèle de vagues (le module de flottaison, le modèle de vagues) ;
+  une commande `BUOYANCY` pousse chaque corps au centre de poussée de ses morceaux, volume immergé
+  **exact** (le module de flottaison) ; la boue retient ce qui s'y enfonce (le module de flottaison).
+- **Côté Rust** : `physics.buoyancy` lit la liste, écrit le modèle de vagues de l'eau de P6
+  (`jolt_wave_buffer`) et la commande `BUOYANCY`, dans le pas.
+- **Déterminisme** : le modèle de vagues est évalué par la bibliothèque, sur le processeur ; sous
+  l'option de déterminisme (D-6), le même sur toute machine. L'eau de P6 donne ses paramètres, pas ses
+  hauteurs (demande à P6, §2.7 de la partie 010).
 - **Coût** : proportionnel aux corps dans l'eau ; un monde sans eau ne planifie rien.
-- **Déterminisme** : la hauteur lue par un système prédit doit venir d'une évaluation déterministe sur le
-  processeur (demande à l'eau, P6, §2.7 de la partie 010 ; T-MON-12 prévoit un repli de Gerstner sur le
-  processeur).
-- Jolt calcule un volume immergé et une impulsion de flottaison par corps (notes de 5.3.0) ; nous gardons
-  le calcul par points, identique pour tout solveur et lu par lot.
 
 ### 3.18.1 Tests des poupées, des véhicules, de la destruction, du terrain et de l'eau
 
 | Test | Ce qu'il prouve |
 |------|-----------------|
-| `ragdoll_created_in_one_lot` | une poupée de 20 os entre en un seul lot d'entrée |
+| `ragdoll_created_in_one_lot` | une poupée de 20 os entre en un seul lot de mots `RAGDOLL` |
 | `ragdoll_targets_no_copy` | la tranche des poses cibles est lue sans copie intermédiaire (aucune allocation, aucune recopie par os) |
 | `ragdoll_near_has_no_lag` | près du joueur, l'animation lit la pose physique du même pas |
 | `ragdoll_far_lags_one_step` | au loin, un pas de retard, réglable |
 | `ragdoll_cap_is_replayed` | le choix des poupées pilotées au-delà du plafond est le même au rejeu |
 | `ragdoll_exits_penetration_without_toggling` | une poupée née en pénétration en sort sans qu'aucune paire de la table ne change |
-| `vehicle_substep_hook_is_pure` | le crochet de sous-pas ne reçoit aucun accès au monde (contrôle à la compilation) |
 | `vehicle_on_light_debris` | un véhicule de 1 500 kg sur des gravats de 1 kg ne s'enfonce pas |
-| `vehicle_same_on_both_engines` | même trajectoire avec le moteur d'essai et le module Jolt, sur sol plat (tolérance mesurée) |
+| `vehicle_same_web_and_native` | même trajectoire avec le module web et la bibliothèque native, sur sol plat, option de déterminisme (D-6) |
 | `vehicle_sleeps_when_idle` | un véhicule arrêté dort après `vehicle.sleep_idle_s` |
 | `fracture_same_from_seed` | mêmes dégâts et même graine : mêmes morceaux sur deux machines |
 | `fracture_budget_holds` | jamais plus de cassures que le quota de la famille dans un pas ; le reste attend, compté ; même quota au rejeu |
 | `debris_over_cap_become_shards` | au-delà du plafond, les éclats partent en liste pour les effets, sans retour |
-| `heightfield_update_wakes_bodies` | une retouche réveille les corps posés dans le rectangle ; aucun ne traverse |
+| `heightfield_update_wakes_bodies` | une retouche (`HEIGHT_FIELD_WRITE`) réveille les corps posés dans le rectangle ; aucun ne traverse |
 | `hole_test_is_unique` | collision et terrain décident un trou par la même valeur |
 | `buoyancy_costs_nothing_without_water` | aucun système planifié sans corps dans l'eau |
-| `buoyancy_is_replayed` | même flottaison au rejeu, hauteur de l'eau évaluée sur le processeur |
+| `buoyancy_is_replayed` | même flottaison au rejeu, vagues évaluées par la bibliothèque sur le processeur |
 | `effects_never_write_game_physics` | aucun chemin d'écriture d'un effet vers la physique de jeu (contrôle de structure des dépendances) |
 
 ### 3.18.2 Ce que chaque module coûte quand il est pris mais éteint
 
 | Module | Éteint pendant le jeu | Test |
 |--------|-----------------------|------|
-| `vehicle` | aucun système, aucun crochet de sous-pas inscrit | `vehicle_off_costs_nothing` |
+| `vehicle` | aucun système, aucun mot `VEHICLE` | `vehicle_off_costs_nothing` |
 | `destruction` | aucun système ; les graphes cuits restent sur le disque | `destruction_off_costs_nothing` |
 | `cloth`, `fluids` (P6) | aucune lecture de la liste des collisionneurs ; `physics.effects_colliders` non planifié | `effects_colliders_not_planned_without_reader` |
 
 Un module éteint ne laisse aucune trace dans le graphe du pas : ses systèmes sont retirés par le lot de
-service de P1 (`frame.md` §3.8), et son crochet de sous-pas n'est plus inscrit auprès du solveur.
+service de P1 (`frame.md` §3.8).

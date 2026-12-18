@@ -44,10 +44,10 @@ Source : `024-etude-reference.md` (§ 14, § 17, § 18.6, § 19.7). Preuves des 
 | EX-32 animations à l'horloge, facilités, inscription au planificateur, durées en réglages | GUI-F57 | pistes évaluées par `t3dd_scene::curve_eval` ; ressort en forme fermée ; bail nommé | §3.8 |
 | EX-33 deux curseurs, mode relatif, cumul et dates | GUI-F52, F55 | `t3dd_input` date chaque enregistrement (`038` § 2) ; verrou `Locked` de winit | §3.14 |
 | EX-34 molette en valeur continue | GUI-F51 | DEC-291 ; `window.scroll.pixels_per_line` existe déjà (`011-presentation`) | §3.14 |
-| EX-35 formation complète par règle testable | GUI-F53 | formation toujours complète ; un chemin rapide seulement si un banc et un test de parité par écriture le permettent | §3.10 |
+| EX-35 formation complète par règle testable | GUI-F53 | formation complète par défaut ; la méthode est un réglage global et par texte (`ui.text.shaping`) ; la valeur `fast` n'existe qu'après un banc et un test de parité par écriture | §3.10 |
 | EX-36 formes de curseur au moins quinze | — | `CursorIcon` de `t3dd_platform` (quinze noms du web, `011-presentation` décision 022) ; la liste de winit en compte 36 (`038` § 6) | §3.14 |
 | EX-37 grille réactive, gouttières justes | GUI-F56 | grille de Taffy et `gap` ; seuils de largeur par enfant | §3.6 |
-| EX-38 limiteur qui dit qui le tient | GUI-F57 | bail nommé (`WakeLease`) rendu à sa chute ; `ui.leases.list` | §3.8 |
+| EX-38 limiteur qui dit qui le tient | GUI-F57 | bail nommé (`WakeLease`) rendu à sa chute ; `ui.leases.list` ; éteignable (`ui.leases.enabled`, `ui.leases.slow_world_draw`) | §3.8 |
 | EX-39 verrou du curseur lié à l'activité de la fenêtre, sans tâche | GUI-F58 | levé sur l'événement « fenêtre sans focus » | §3.14 |
 | EX-40 retour à la ligne selon la langue du texte ; justification aux deux bords | GUI-F59 | `icu_segmenter` avec la langue du contenu ; `Alignment::Justify` de Parley (DEC-292 (8)) | §3.10 |
 | EX-41 panneau du monde à cadence bornée, vu seulement, pointeur à quatre sources | GUI-F60, F61 | trois modes ; dessiné seulement s'il est vu ; pointeur de visée à quatre sources | §3.12, §3.16 |
@@ -83,7 +83,7 @@ Source : `024-etude-reference.md` (§ 14, § 17, § 18.6, § 19.7). Preuves des 
 | Q-22 cadence des panneaux du monde | tranchée par DEC-292 (2), précisée par DEC-358 : composés à chaque image, repeints si sales | §3.12 |
 | Q-23 justification aux deux bords | tranchée par DEC-292 (8) : offerte | §3.10 |
 | Q-24 retour à la ligne selon la langue | tranchée par DEC-292 (8) : la langue du texte | §3.10 |
-| Q-25 l'interface au repos arrête-t-elle le rendu ? | dans l'éditeur, oui (déjà le cas, `009-editeur` § 3.9) ; dans un jeu, non par défaut ; une pause du jeu avec interface au repos arrête le rendu du monde si `ui.rest.stop_world_render` le dit (`038` § 7) | §3.8 |
+| Q-25 l'interface au repos arrête-t-elle le rendu ? | dans l'éditeur, oui (déjà le cas, `009-editeur` § 3.9) ; dans un jeu, non par défaut ; une pause du jeu avec interface au repos garde l'image du monde si `ui.pause.hold_world_image` le dit (`038` § 7) | §3.8 |
 | Q-26 le limiteur arrête-t-il le monde de l'éditeur ? | tranchée par DEC-292 (3) : le monde continue, seul son dessin ralentit ; le bail dit qui le demande | §3.8 |
 
 ### 2.3 Les décisions, à la lettre
@@ -106,15 +106,15 @@ cherché dans `crates/` (`grep -w`) : aucun n'existe sous une autre forme.
 
 | Ce qui existe | Où | Ce que ce design en fait |
 |---|---|---|
-| Les composants (champ, nombre, liste, arbre, table, menu, onglets, bulle, défilement…) | `crates/t3dd_controls/src/widgets/` (`009-editeur` § 3.5) | les réutilise tous ; les étend par trois lots (`edit.rs`, `table.rs`, `scroll.rs`) ; ajoute un seul composant, la ligne de sous-titre (`caption.rs`), qui n'existe sous aucune forme |
+| Les composants (champ, nombre, liste, arbre, table, menu, onglets, bulle, défilement…) | `crates/t3dd_controls/src/widgets/` (`009-editeur` § 3.5) | les réutilise tous ; les étend par trois lots (`edit.rs`, `table.rs`, `scroll.rs`) ; ajoute deux composants qui n'existent sous aucune forme : la ligne de sous-titre (`caption.rs`) et la marque de focus (`focus_mark.rs`) |
 | Le modèle de menu (`MenuEntry`, `MenuItem`, trait `Lines`) | `crates/t3dd_controls/src/widgets/menu.rs` | sert les menus d'un jeu ; aucun `MenuModel` neuf |
 | La bulle (`Tip`, `Tooltip`) | `crates/t3dd_controls/src/widgets/tooltip.rs` | sert les bulles d'un jeu ; aucun `TipModel` neuf |
 | Les mots d'une alerte (`DialogWords`) | `crates/t3dd_controls/src/widgets/dialog.rs` | portent les dialogues d'un jeu ; aucun `AlertModel` neuf |
 | La marche de Tab entre les champs (`tab_way`) et le pointeur sur une partie de contrôle (`Pointer`) | `crates/t3dd_controls/src/widgets/tab_walk.rs`, `pointer.rs` | la marche de Tab est la règle de l'ordre de focus au clavier (§3.15) ; `Pointer` reste l'état de survol d'une partie |
 | Les événements des composants (`Event`, `Key`, `Mods`, `Rect`) | `crates/t3dd_controls/src/widgets.rs` | l'événement routé de `t3dd_ui` se traduit dans ces types : aucun second type d'événement de composant |
-| Les icônes (`Icon`, `IconCache`) | `crates/t3dd_controls/src/icons.rs` | dessinées comme glyphes ; aucun `IconId` neuf |
+| Les icônes (`Icon`, `IconCache`) | `crates/t3dd_controls/src/icons.rs` | **déplacées** dans `t3dd_ui_text` (lot `interface-texte-montee`), dessinées comme glyphes ; aucun `IconId` neuf |
 | Le texte (Parley, HarfRust, Skrifa ; cache de lignes et de glyphes au quart de pixel ; ligne directe des chiffres) | `crates/t3dd_controls/src/text.rs`, `text/`, `font.rs` | **déplacé** dans `t3dd_ui_text` (lot `interface-texte-montee`), comme `009-editeur` § 3.11 le dit |
-| Le dessin sur le processeur (boîtes arrondies, ombres, découpe) | `crates/t3dd_controls/src/widgets/paint.rs` | **déplacé** dans `t3dd_ui::paint::reference` (lot `interface-dessin-reference`) : dessinateur des essais, des captures et de l'hôte sans carte |
+| Le dessin sur le processeur (boîtes arrondies, ombres, découpe) | `crates/t3dd_controls/src/widgets/paint.rs` | ses **primitives** sont déplacées dans `t3dd_ui::paint::reference` (lot `interface-dessin-reference`) : dessinateur des essais, des captures et de l'hôte sans carte ; les pièces de la charte, qui lisent `Look`, restent (§3.1) |
 | La charte (`Look`, `theme.rs`, réglages `controls.look.*`) | `crates/t3dd_controls/src/` | ses valeurs deviennent les défauts des jetons (§3.7) ; aucun second thème |
 | Le presse-papiers (`SystemClipboard`, `kept_units`) | `crates/t3dd_controls/src/widgets/clipboard.rs` | réutilisé tel quel (EX-21) |
 | Les lignes virtuelles (`Rows`, `Scroller`, `revealed`) | `crates/t3dd_controls/src/widgets/scroll.rs` | réutilisées ; la sélection passe en intervalles (EX-22) |
@@ -161,11 +161,24 @@ promesse.
 
 | Crate | Couche | Module (DEC-101) | Contenu | Dépend de |
 |---|:---:|---|---|---|
-| `t3dd_ui` | 4 | `ui` | monde d'interface, racines, éléments, aspects sales, liaisons, mise en page (Taffy derrière nos types), jetons de style, animations et baux, routage des entrées, focus, navigation, file des sous-titres, logique des panneaux du monde, commandes `ui.*`, réglages `ui.*` ; **`paint::reference`**, le dessinateur sur le processeur déplacé depuis `t3dd_controls` | `t3dd_ecs`, `t3dd_scene`, `t3dd_command`, `t3dd_settings`, `t3dd_reflect`, `t3dd_tasks`, `t3dd_frame`, `t3dd_input`, `t3dd_math`, `t3dd_ui_text`, `taffy` |
-| `t3dd_ui_text` | 4 | `ui_text` | le texte **déplacé** de `t3dd_controls` (`text.rs`, `text/`, `font.rs`) ; l'encodeur des courbes de glyphes (Slug, en Rust) ; les pages d'atlas ; la coupure des lignes par langue ; le lecteur de la forme des messages (`T3TX`) | `parley`, `skrifa`, `icu_segmenter`, `ab_glyph_rasterizer`, `t3dd_settings`, `t3dd_reflect`, `t3dd_math` |
-| `t3dd_ui_draw` | 4 | `ui` | instances sur la carte, tuiles, nuanceurs d'interface, passe de composition, cibles des panneaux du monde, couche du compositeur VR | `t3dd_ui`, `t3dd_gpu`, `t3dd_render_graph`, `t3dd_shader` |
-| `t3dd_ui_access` | 4 | `ui_access` | arbre accessible (AccessKit), adaptateurs, actions d'assistance changées en commandes `ui.*`, voix `Speech`, contrôles XAG, réglages `ui_access.*` | `t3dd_ui`, `accesskit` et ses adaptateurs, `t3dd_speech_bridge` (Apple, Android, Xbox) |
-| `t3dd_controls` | 4 | `controls` | **inchangé dans son rôle** (`009-editeur` § 3.2) : les composants ; il dépend de `t3dd_ui` et `t3dd_ui_text`, jamais l'inverse (`009-editeur` § 3.11) | + `t3dd_ui`, `t3dd_ui_text` |
+| `t3dd_ui` | 4 | `ui` | monde d'interface, racines, éléments, aspects sales, liaisons, mise en page (Taffy derrière nos types), jetons de style, animations et baux, routage des entrées, focus, navigation, file des sous-titres, logique des panneaux du monde, commandes `ui.*`, réglages `ui.*` ; **`paint::reference`**, les primitives du dessin sur le processeur déplacées depuis `t3dd_controls` ; le contrat `UiControl` en types neutres (§3.5) | `t3dd_ecs`, `t3dd_scene`, `t3dd_command`, `t3dd_settings`, `t3dd_reflect`, `t3dd_tasks`, `t3dd_frame`, `t3dd_input`, `t3dd_math`, `t3dd_ui_text`, `taffy` ; **aucune** crate de composants |
+| `t3dd_ui_text` | 4 | `ui_text` | la base du dessin sur le processeur et du texte, **déplacée** de `t3dd_controls` : l'image du processeur (`canvas`), les nombres nommés de la géométrie (`numbers`), les icônes tracées (`icons`, dessinées comme glyphes, T-UI-5), le texte (`text`, `text/`), la police à points (`font`), les réglages du texte (`TextValues`, domaine `controls.text` gardé tel quel : les fichiers de réglages des personnes restent valides) ; l'encodeur des courbes de glyphes (Slug, en Rust) ; les pages d'atlas ; la coupure des lignes par langue ; le lecteur de la forme des messages (`T3TX`) | `parley`, `skrifa`, `icu_segmenter`, `ab_glyph_rasterizer`, `t3dd_base`, `t3dd_settings`, `t3dd_reflect`, `t3dd_math` ; aucune crate d'interface |
+| `t3dd_ui_draw` | 4 | `ui` | instances sur la carte, tuiles, nuanceurs d'interface, passe de composition, cibles des panneaux du monde, couche du compositeur VR | `t3dd_ui`, `t3dd_ui_text`, `t3dd_gpu`, `t3dd_render_graph`, `t3dd_shader` |
+| `t3dd_ui_access` | 4 | `ui_access` | arbre accessible (AccessKit), adaptateurs, actions d'assistance changées en commandes, voix `Speech`, contrôles XAG, commandes et réglages `ui_access.*` | `t3dd_ui`, `accesskit` et ses adaptateurs, `t3dd_audio` (flux de narration), `t3dd_speech_bridge` (Apple, Android, Xbox) |
+| `t3dd_speech_bridge` | 0 | — (crate-frontière) | les appels natifs de la voix d'Apple, d'Android et de Xbox (§10, partie 042) | `objc2-avf-audio`, `dispatch2`, `jni` ; aucune crate du moteur |
+| `t3dd_controls` | 4 | `controls` | **inchangé dans son rôle** (`009-editeur` § 3.2) : les composants, la charte (`Look`, `theme`), les intentions (`Intent` et les enums par famille), les événements (`Event`, `Key`, `Mods`), son `Rect`, la traduction vers le contrat neutre (`widgets/ui_bridge.rs`, neuf) | + `t3dd_ui`, `t3dd_ui_text` |
+
+**Aucun cycle.** Le sens est unique : `t3dd_ui_text` ← `t3dd_ui` ← `t3dd_ui_draw`, `t3dd_ui_access` ←
+`t3dd_controls` ← `t3dd_editor`. `t3dd_ui` ne lit **aucun** type de `t3dd_controls` : ni `Event`, ni
+`Intent`, ni `Look`, ni son `Rect`. Ce qu'il en emploie prend l'une des formes suivantes :
+
+| Ce que `t3dd_ui` emploie | Forme | Où vit l'écriture unique |
+|---|---|---|
+| l'image du processeur, les nombres nommés, les icônes (`Icon`, `IconCache`), le texte, `TextValues` | déplacés **sous** `t3dd_ui` | `t3dd_ui_text` |
+| l'entrée routée | l'enregistrement de `t3dd_input` (`InputRecord`), plus le point dans la racine (`RoutedInput`, une référence et un point, §4) | `t3dd_input` ; la traduction en `Event` est écrite une fois dans `t3dd_controls::widgets::ui_bridge` |
+| l'intention rendue | `IntentOut` : une case d'action de l'élément et une valeur neutre (§3.5) | `t3dd_ui` ; chaque enum d'intention de `t3dd_controls` se traduit dans son propre fichier |
+| le rectangle | `t3dd_math::Rect`, écrit une fois pour toutes les crates | `t3dd_math` ; le `Rect` de `t3dd_controls` y passe au pas 5 de `009-editeur` (§ 3.2) |
+| la charte | des jetons et une palette (§3.7) ; `t3dd_controls` inscrit sa charte comme jeu de styles par défaut | `t3dd_controls` (valeurs) ; `t3dd_ui` (mécanisme) |
 
 `t3dd_ui` ne nomme aucun type de la carte graphique : il écrit des **enregistrements d'instance** dans
 des réserves à lui ; `t3dd_ui_draw` les porte sur la carte et s'inscrit au module `ui` par un trait
@@ -173,14 +186,24 @@ objet (`UiDrawer`, §4). Sans carte (essais, captures, hôte sans fenêtre), `pa
 mêmes enregistrements sur le processeur (EX-15). `dev.crate_graph.check` vérifie l'absence de cycle à
 chaque lot.
 
-**Les fichiers déplacés** (un déplacement, jamais une copie ; DEC-265, `009-editeur` § 3.11) :
+**Les fichiers déplacés**, table complète (un déplacement, jamais une copie ; DEC-265, `009-editeur`
+§ 3.11) :
 
-| Aujourd'hui | Demain | Lot |
-|---|---|---|
-| `crates/t3dd_controls/src/text.rs`, `src/text/**`, `src/font.rs` | `crates/t3dd_ui_text/src/` (mêmes noms de modules) | `interface-texte-montee` |
-| `crates/t3dd_controls/src/widgets/paint.rs` | `crates/t3dd_ui/src/paint/reference.rs` | `interface-dessin-reference` |
-| le traceur privé des icônes (`icons.rs`, `struct Painter`) | renommé `IconTracer` dans `icons.rs`, pour libérer le nom `Painter` que `009-editeur` § 3.11 donne au contrat de `t3dd_ui` | `interface-dessin-reference` |
-| `crates/t3dd_editor/src/command.rs` : `KEYS`, `Shortcuts`, `editor.shortcut.set` | lignes de la carte d'entrées du projet de l'éditeur ; `input.row.*` | `interface-raccourcis-uniques` |
+| Aujourd'hui | Demain | Ce qui reste à l'ancienne place | Lot |
+|---|---|---|---|
+| `crates/t3dd_controls/src/canvas.rs` | `crates/t3dd_ui_text/src/canvas.rs` | rien | `interface-texte-montee` |
+| `crates/t3dd_controls/src/numbers.rs` | `crates/t3dd_ui_text/src/numbers.rs` | rien | `interface-texte-montee` |
+| `crates/t3dd_controls/src/icons.rs`, `src/icons/**` | `crates/t3dd_ui_text/src/icons.rs`, `src/icons/**` ; le traceur privé `struct Painter` renommé `IconTracer`, pour libérer le nom `Painter` du contrat (`009-editeur` § 3.11) | rien | `interface-texte-montee` |
+| `crates/t3dd_controls/src/text.rs`, `src/text/**` | `crates/t3dd_ui_text/src/text.rs`, `src/text/**` | rien | `interface-texte-montee` |
+| `crates/t3dd_controls/src/font.rs` | `crates/t3dd_ui_text/src/font.rs` | rien | `interface-texte-montee` |
+| `TextValues` et son `impl` (`crates/t3dd_controls/src/settings.rs`) | `crates/t3dd_ui_text/src/settings.rs` | `LookValues` reste ; la ligne `TextValues::DECL` de `SETTING_SETS` part dans la liste de `t3dd_ui_text` | `interface-texte-montee` |
+| les essais du texte et des icônes (`text/tests.rs`, essais d'`icons.rs`) | avec leur module ; l'aide d'essai `filled_canvas` de `test_kit.rs` les suit dans `crates/t3dd_ui_text/src/test_kit.rs` | `test_kit.rs` garde les aides des composants et lit la neuve | `interface-texte-montee` |
+| les primitives de `crates/t3dd_controls/src/widgets/paint.rs` : `rounded`, `dashed`, `disc`, `segment`, `Shadow`, `clip`, et leurs essais | `crates/t3dd_ui/src/paint/reference.rs`, sur `t3dd_math::Rect` | `widgets/paint.rs` garde les pièces de la charte qui lisent `Look` (`field_frame`, `surface_frame`, `bubble_frame`, `floating`, `chosen`, `chosen_line`, `grey`) : elles appellent les primitives déplacées | `interface-dessin-reference` |
+| `crates/t3dd_editor/src/command.rs` : `KEYS`, `Shortcuts`, `editor.shortcut.set` | lignes de la carte d'entrées du projet de l'éditeur ; `input.row.*` | rien | `interface-raccourcis-uniques` |
+
+Précision à `009-editeur` § 3.11 : « `paint` déplacé dans `t3dd_ui::paint::reference` » se lit « ses
+primitives » ; les pièces de la charte, qui lisent `Look`, restent dans `t3dd_controls`, sinon `t3dd_ui`
+lirait la charte et le cycle reviendrait.
 
 ### 3.2 Le modèle : monde d'interface, racines, éléments, écrans
 
@@ -296,14 +319,29 @@ Les composants de `t3dd_controls` passent d'un contrat à l'autre **en place**, 
 
 | Aujourd'hui (`t3dd_controls`) | Après le passage | Ce qui reste tel quel |
 |---|---|---|
-| `draw(canvas, rect)` écrit des pixels | `paint(&mut Painter)` écrit des enregistrements d'instance | les formules, déplacées dans `paint::reference` |
+| `draw(canvas, rect)` écrit des pixels | `paint(&mut Painter)` écrit des enregistrements d'instance | les formules, dont les primitives déplacées dans `paint::reference` |
 | le rectangle donné à la main | `measure(&MeasureAsk) -> Size` et des `LayoutRules` | les tailles de la charte, devenues défauts des jetons |
-| `event(event, rect)` rend une intention | le même, sur l'événement routé par `t3dd_ui`, traduit dans `Event`, `Key`, `Mods` | les comportements et **leurs essais** |
+| `event(event, rect, …)` rend **toujours** une intention : `Intent` (`widgets.rs`, avec `Intent::None` pour « rien à faire ») ou l'enum de sa famille (`TableIntent`, `TreeIntent`, `RowIntent`, `TabIntent`, `NavIntent`, `ColorIntent`, `VectorIntent`, `AssetIntent`, `TileIntent`, `ShelfIntent`, `ModelIntent`, `ToolIntent`, `FormIntent`, `CaptureIntent`, `BarIntent`, `LogIntent`, `SplitIntent`, `NameIntent`) | inchangé : la même fonction, sur l'`Event` que le pont traduit de l'entrée routée | les comportements, les enums et **leurs essais** |
 | `Look::chart` | les jetons résolus (§3.7) | les valeurs |
 | rien | `semantics(&mut SemanticsOut)` : rôle, nom, état, valeur, rang | — |
 
+**Comment le contrat neutre couvre les intentions.** `t3dd_ui` déclare le trait objet `UiControl` (§4)
+en types neutres : il reçoit un `RoutedInput` et rend un `IntentOut`, jamais `Option`. `IntentOut` dit
+une **case d'action** de l'élément (`ActionSlot`) et une valeur neutre (`ActionValue` : rien, nombre,
+indice, paire d'indices, booléen, texte lu dans l'état du composant). « Rien à faire » est
+`IntentOut::NONE`, image de `Intent::None`. Le pont de `t3dd_controls` (`widgets/ui_bridge.rs`) réalise
+`UiControl` pour chaque composant : il traduit `RoutedInput` en `Event` (une écriture), appelle la
+fonction `event` existante, puis traduit l'intention rendue. Chaque enum garde **une seule** traduction,
+écrite dans son propre fichier (`impl From<TableIntent> for IntentOut` dans `table.rs`, etc.). Le
+document de l'écran lie chaque case d'action à une commande (`on_pressed = "game.jump"`) ; `t3dd_ui`
+joue cette commande. Aucun enum d'intention n'est copié dans `t3dd_ui`.
+
+**Le collage réduit** étend les enums existants, sans type neuf : `Edited` (`edit.rs`) gagne
+`Trimmed(usize)` (le nombre de retours remplacés), et `Intent` gagne `PasteTrimmed(usize)`, que le champ
+rend à la place d'`Intent::Edited` dans ce seul cas (§3.17).
+
 **Un composant muet ne se construit pas.** Un genre de composant qui ne remplit pas `semantics` est
-refusé à l'inscription (`ui.access.mute_control`), sauf s'il se déclare décoratif (`role = none`) avec
+refusé à l'inscription (`ui_access.mute_control`), sauf s'il se déclare décoratif (`role = none`) avec
 sa raison (contre GUI-F44). L'enveloppe de l'ancien contrat vit dans `t3dd_controls`
 (`widgets/pixel_contract.rs`) : elle prête un rectangle et une image à un composant pas encore passé,
 et part avec le dernier. `t3dd_ui` ne connaît pas l'ancien contrat.
@@ -387,6 +425,8 @@ court ou par rien (XAG 117).
 
 **Le bail** (EX-38, contre GUI-F57). Tout ce qui veut des images (une piste, un défilement inertiel, un
 geste, une vue en temps réel) prend un `WakeLease` nommé ; le bail rend sa demande à sa chute (RAII).
+`ui.leases.enabled` l'éteint (l'interface redessine alors à chaque image, pour un essai ou une mesure) ;
+`ui.leases.slow_world_draw` éteint le ralentissement du dessin du monde pendant un geste.
 `ui.leases.list` dit qui le tient et depuis quand. **Au repos**, aucun bail : aucune image n'est
 demandée par l'interface. Dans l'éditeur, un bail de geste ralentit le dessin du monde, jamais son pas
 (DEC-292 (3), Q-26).

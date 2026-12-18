@@ -6,6 +6,13 @@ Index : [physique](009-physique-sommaire-et-validation.md)
 Décision du mainteneur : tableaux par pas, triés par paire, sans rappel ; ensemble des paires dans la
 photo ; contact continu éteint par défaut, activable par forme (DEC-334, sur l'étude `007-…` §5.2).
 
+**La bibliothèque le fait déjà** (§3.1.1). Ses rappels de contact rangent un relevé par fil, sans
+attente ; après `Update`, elle rejoue tous les relevés **dans l'ordre des clés de paire**, quel que
+soit le nombre de fils, tient l'ensemble des paires en contact (`PairIndex`) et écrit entrées et
+sorties dans son tampon d'événements ; une sortie qu'un tampon plein refuse est écrite au pas suivant,
+jamais perdue (le module des contacts, l'index des paires). Le moteur Rust **ne trie plus et ne différencie
+plus** : il traduit et range. Ce qui manque est demandé (D-7).
+
 #### 3.9.1 Ce qui part
 
 Chaque sorte est un type `Event` de l'ECS (`ecs.md` §3.10), à taille fixe, rangé dans l'anneau de
@@ -30,46 +37,43 @@ vouloir être prévenu) ; faux sinon, et faux pour une forme fixe. Une paire pro
 qu'**une** de ses deux formes les demande : un contact entre une caisse et un sol fixe est signalé par
 la caisse. `persist` et `hit` : faux par défaut (DEC-334).
 
-#### 3.9.2 Comment les événements se produisent
+#### 3.9.2 Comment les événements arrivent dans l'ECS
 
-1. **Pendant le pas du solveur**, aucun code de jeu ne tourne. Le pont recueille, dans des tampons par
-   tâche à capacité gardée, les paires ajoutées et retirées que le solveur signale (Jolt : rappels
-   d'ajout et de retrait de contact, appelés depuis plusieurs fils avec les corps verrouillés, spec
-   flux F point 9 ; Box3D : tableaux de début et de fin après le pas, page « Events », lue le
-   2026-12-18). Ce recueil est du code du pont, en Rust ou dans la crate-frontière, pas du jeu.
-2. **Après le pas**, `physics.events` fusionne ces tampons par région, et **trie** les paires par clé
-   canonique (§3.9.3), par un tri par base sur des clés de 64 bits (Box2D trie ses paires ainsi,
-   étude `007-…` §5.2).
-3. Il **applique** les ajouts et les retraits triés à l'ensemble des paires en contact,
-   `ContactPairs`, une ressource **prédite** de l'ECS (`RollbackCopy` à capacité fixe, `ecs.md`
-   §3.17). Un début est une paire absente au pas d'avant et présente maintenant ; une fin, l'inverse.
-   La fusion de deux suites triées coûte un passage linéaire, et seulement les pas où une paire change.
-4. Il écrit les événements dans les files de l'anneau, dans l'ordre de la clé.
+1. **Pendant `jolt_step`**, aucun code de jeu ne tourne. La bibliothèque recueille les relevés et les
+   rejoue triés (ci-dessus).
+2. **Après le pas**, `physics.events` lit le tampon d'événements (`jolt_event_count`, `EVENT_WORDS`
+   = 7 mots : sorte, corps A, corps B, impulsion, point), traduit les identifiants moteur en `BodyKey`
+   et en entités, et écrit les événements de l'ECS dans les files de l'anneau, **dans l'ordre du
+   tampon**. Aucun tri en Rust : l'ordre du tampon est déjà canonique.
+3. `EVENT_BEGIN` et `EVENT_END` deviennent `ContactBegan` et `ContactEnded` ; `EVENT_OVERLAP` (paire en
+   réponse `report`) devient `SensorEntered`, et sa fin `SensorLeft` ; `EVENT_STRUCK` (coup reçu par une
+   poupée qui le demande) devient `RagdollStruck`.
+4. Les champs que la bibliothèque n'écrit pas encore (sous-formes, normale, vitesses, matériaux,
+   pénétration) restent vides jusqu'à D-7 ; le type ECS les porte déjà, pour ne pas changer d'API.
 
 #### 3.9.3 La clé canonique d'une paire
 
-`PairKey` = (`BodyKey` le plus petit, `BodyKey` le plus grand, sous-forme du premier, sous-forme du
-second), sur 128 bits, triée sur sa moitié haute puis basse. Les `BodyKey` sont donnés dans l'ordre
-des identités stables (§3.12.2) : la clé ne dépend ni de l'ordre de création, ni du fil qui a vu le
-contact, ni du solveur. Box2D range ses résultats par fil puis les fusionne dans un ordre fixe pour
-la même raison (box2d.org, 2024-08-27, étude `007-…` §5.2).
+Celle de la bibliothèque : `pairKey(a, b)`, les deux identifiants moteur de 32 bits, le plus petit en
+haut (le module des contacts). Les identifiants moteur suivent l'ordre des `BodyKey` (§3.4.3) : la clé ne
+dépend ni de l'ordre de création, ni du fil qui a vu le contact. Box2D range ses résultats par fil puis
+les fusionne dans un ordre fixe pour la même raison (box2d.org, 2024-08-27, étude `007-…` §5.2).
 
 #### 3.9.4 Ce qui part une fois, ce qui s'agrège (Q-12)
 
 | Événement | Garantie | Règle |
 |-----------|----------|-------|
-| début, fin d'un contact | **une fois par transition**, au pas qui fait foi | différence de deux ensembles triés |
+| début, fin d'un contact | **une fois par transition**, au pas qui fait foi | `PairIndex` de la bibliothèque |
 | entrée, sortie d'un capteur | une fois par transition | idem, plus le balayage (§3.10.4) |
-| sommeil, réveil | une fois par changement | lu sur la sortie du solveur |
-| rupture | une fois | la rupture, décidée par le module Jolt partagé, sort dans le lot de sortie du pas |
-| contact continu | agrégé : un par paire et par pas, impulsion cumulée sur les sous-pas | éteint par défaut |
-| choc | un par paire et par pas au plus, au-dessus du seuil | éteint par défaut |
+| sommeil, réveil | une fois par changement | lu sur le tampon de poses (`ASLEEP_BIT`) |
+| rupture | une fois | `jolt_broken_count`, `jolt_broken` (le module des liaisons) |
+| contact continu | agrégé : un par paire et par pas, impulsion cumulée sur les sous-pas | éteint par défaut ; D-7 |
+| choc | un par paire et par pas au plus, au-dessus du seuil | éteint par défaut ; D-7 |
 
 **Le sommeil ne finit pas un contact.** Un corps qui s'endort garde ses paires dans l'ensemble ; la
 paire ne finit que quand les corps se séparent. Chez Jolt, un capteur fixe perd son contact quand le
-visiteur s'endort (spec CL-20) : le pont reconnaît ce retrait (le visiteur s'endort au même pas) et
-ne le transmet pas ; si le visiteur se réveille et que le solveur ne rend pas la paire dans ce pas,
-elle finit alors. La règle est écrite, pas subie. Test : `sleep_does_not_end_contact`.
+visiteur s'endort (spec CL-20). La règle « le sommeil ne finit pas un contact » s'écrit dans la
+bibliothèque, dans `PairIndex` (demande D-7) : un seul endroit pour le web et le natif. Test :
+`sleep_does_not_end_contact`, dans les tests de contrat du pont.
 
 **Dans une rafale de rejeu**, les événements prédits sont recalculés comme au premier passage. Ceux
 qui servent la présentation (son, particules, vibration) sont déclarés `#[event(presentation)]` et
@@ -78,8 +82,8 @@ disparu est annulé en fondu (`frame.md` §3.15, `EffectLedger`). La physique n'
 
 #### 3.9.5 Le coût à la demande
 
-- Une paire dont aucune forme n'a demandé d'événement n'entre pas dans l'ensemble : rien n'est trié,
-  rien n'est écrit. Unity Physics, Rapier (`ActiveEvents`) et Box2D 3.1 éteignent aussi tout par
+- Une paire dont aucun corps n'a le drapeau `EVENTS` (la disposition des mots) n'écrit rien (`wantsEvents`,
+  le module des contacts). Unity Physics, Rapier (`ActiveEvents`) et Box2D 3.1 éteignent aussi tout par
   défaut (étude `007-…` §5.2).
 - Le contact continu est éteint par défaut (DEC-334) ; il coûte une ligne par paire et par pas.
 - Le choc filtre par vitesse (idée de Box3D, seuil de vitesse d'approche, page « Events ») et par
@@ -87,7 +91,8 @@ disparu est annulé en fondu (`frame.md` §3.15, `EffectLedger`). La physique n'
 
 #### 3.9.6 Destruction et identifiants (EX-12)
 
-- Détruire un corps émet, **au même pas**, la fin de toutes ses paires, avec le drapeau `destroyed`.
+- Détruire un corps émet, **au même pas**, la fin de toutes ses paires (`leaveAll`, le module des contacts) ;
+  le drapeau `destroyed` est posé par le Rust, qui sait que la commande `REMOVE` vient d'être écrite.
   Unity ne le fait pas (étude `007-…` §5.2) : c'est un défaut à ne pas copier.
 - Un `BodyKey` porte une génération ; un lecteur qui garde une clé et la relit après la destruction
   obtient `physics.body_unknown`. Un événement ne nomme jamais un corps réemployé sans que la
@@ -95,10 +100,11 @@ disparu est annulé en fondu (`frame.md` §3.15, `EffectLedger`). La physique n'
 
 #### 3.9.7 Débordement
 
-- La capacité par pas (`physics.events.capacity_per_step`) est réservée au démarrage et grandit au
-  service. Au-delà, les événements en trop ne sont **pas** jetés en silence : un compteur de pertes
-  par sorte, lisible par `physics.status`, et un `CapacityExceeded` ; l'ensemble des paires, lui,
-  reste exact (il n'a pas de capacité perdue : il grandit au service, et un pas qui déborde le dit).
+- La capacité par pas (`physics.events.capacity_per_step`) est la taille du tampon d'événements
+  (`jolt_buffer(2, …)`), réservée au démarrage et grandie au service. Au-delà, la bibliothèque compte
+  les entrées refusées (`jolt_dropped_events`) et garde les sorties dues (`jolt_owed_leaves`) ; le
+  Rust publie ces compteurs par `physics.status` et un `CapacityExceeded`. L'ensemble des paires
+  reste exact.
 - Côté lecteurs, le compteur de pertes par lecteur de l'anneau de P1 s'applique (`ecs.md` §3.10).
 
 #### 3.9.8 Tests des événements
@@ -112,16 +118,16 @@ disparu est annulé en fondu (`frame.md` §3.15, `EffectLedger`). La physique n'
 | `begin_end_exactly_once` | une paire qui touche puis se sépare donne un début et une fin, jamais deux |
 | `destroy_emits_end_same_step` | détruire un corps finit ses paires au même pas, drapeau `destroyed` |
 | `sleep_does_not_end_contact` | un corps endormi sur un capteur fixe garde sa paire |
-| `resim_restores_pair_set` | après une restauration, la différence redonne les mêmes événements prédits |
+| `resim_restores_pair_set` | après une restauration (D-5 : paires comprises), le pas redonne les mêmes événements prédits |
 | `presentation_event_plays_once` | un son de choc rejoué dans une rafale ne sonne pas deux fois (clé de P1) |
 | `persist_off_by_default` | aucun contact continu sans demande d'une forme |
 | `event_overflow_is_counted` | un dépassement de capacité compte et le dit, l'ensemble des paires reste exact |
 
 #### 3.9.9 Unreal contre nous
 
-**Unreal fait** une collecte dans le solveur, une purge au pas suivant, des tables de paires et des
+**Unreal fait** une collecte dans son solveur, une purge au pas suivant, des tables de paires et des
 tableaux de notifications alloués à chaque image, une course connue sur objet détruit (PHY-F10,
-CL-5). **Nous faisons** des tableaux triés par paire, un ensemble dans la photo, aucune allocation en
+CL-5). **Nous faisons** (par la bibliothèque) des tableaux triés par paire, un ensemble sauvé avec l'état, aucune allocation en
 régime, la fin émise à la destruction. **Gain attendu** : zéro allocation ; même suite d'événements
 de 1 à 64 fils et sur deux architectures ; aucun événement sur un objet mort sans le dire. **Banc** :
 `prep-physique-evenements` (10⁴ débuts par pas ; empreinte de la suite à 1, 2, 8, 64 fils, sur
@@ -130,45 +136,40 @@ x86-64 et arm64 ; rejeu de 6 pas après restauration ; différence triée à 10�
 ### 3.10 Filtrage, capteurs et test de balayage
 
 Décision du mainteneur : trois réponses par canal (bloquer, traverser en le signalant, ignorer) et
-profils nommés, reconstruits sur les couches du solveur (DEC-296 (2)).
+profils nommés, reconstruits sur les couches du solveur (DEC-296 (2)). **La bibliothèque le fait
+déjà** (le module des filtres, le module des filtres) : ce chapitre dit comment le moteur Rust nomme et envoie
+ses profils.
 
 #### 3.10.1 Canaux, profils, réponses
 
-- **64 canaux** (`CHANNELS`), nommés par le projet (`physics.channel.set`).
-- Un **profil** nommé donne : son propre canal, et une **réponse par canal** : `block`, `report`,
-  `ignore` (2 bits chacun, 128 bits). Une forme porte un profil.
+- **64 canaux** (`CHANNELS`, le `channel` de 0 à 63 de la bibliothèque), nommés par le projet
+  (`physics.channel.set`).
+- Un **profil** nommé est un **filtre** de la bibliothèque (commande `FILTER`, identifiant = couche
+  d'objet de Jolt) : son canal, le masque des canaux qu'il arrête (`stop`), celui des canaux qu'il
+  sent (`sense`), et ses interrupteurs `query`, `physics`, `still`. `block` = `Stop`, `report` =
+  `Sense`, `ignore` = ni l'un ni l'autre. Une forme porte un profil.
 - **Réponse d'une paire, pour la simulation** : chaque forme regarde le canal de l'autre ; la réponse
   de la paire est **la plus faible des deux**, dans l'ordre `ignore` < `report` < `block`. Elle est
   donc symétrique (INV-5 de la spec) : `block` et `block` → collision résolue ; au moins un `report` et
   aucun `ignore` → contact signalé sans réponse ; un `ignore` → aucune paire.
 - **Réponse pour une requête** : même règle entre le profil de la requête et celui de la forme (INV-6
   de la spec) : `block` arrête un `Closest`, `report` est rendu sans arrêter, `ignore` n'est pas vu.
-- **Table des réponses** : au gel des profils, la réponse de chaque couple de profils se calcule une
-  fois dans une table de 2 bits par couple, ressource prédite. Avec
-  `physics.filter.profiles_max` profils (256 par défaut ; règle : la table fait alors 16 Kio et tient
-  dans un cache de premier niveau), une décision coûte une lecture.
-- **Changer un profil** est une action datée ; la table se recalcule hors du pas (lot de service si
-  elle grandit), le pas suivant la lit.
+- **Table des réponses** : celle de la bibliothèque, une case par couple de filtres pour les 512
+  premiers (`PAIR_RANKS`), calculée à la définition. `physics.filter.profiles_max` (256 par défaut)
+  borne le nombre de profils sous ce seuil.
+- **Changer un profil.** La bibliothèque refuse de redéfinir un filtre (« a filter never changes »,
+  `defineFilter`). Un profil changé devient donc un **nouvel identifiant de filtre** ; une action datée
+  passe les corps du profil au nouvel identifiant au même pas. L'ancien reste défini, inutilisé.
 
-#### 3.10.2 Sur les couches du solveur (EX-21)
+#### 3.10.2 Sur les couches de Jolt (EX-21)
 
-| Ce que nous voulons | Comment, avec un solveur à couches (Jolt) | Source |
-|---------------------|-------------------------------------------|--------|
-| aucun arbre fixe séparé d'un arbre mobile, dans Jolt non plus | **une seule** couche de phase large par région, pour tous les corps ; la distinction entre fixe, mobile, débris et capteur passe par la couche d'objets (le profil) et le filtre de paires, pas par des arbres séparés. Raison : US 7,940,265 (§8 de la tête). Jolt conseille trois couches (statique, dynamique, débris, spec flux F point 4) : le coût de notre choix se mesure par `prep-physique-moteurs` et `prep-physique-statique` | spec flux F point 4 ; §3.8.8 |
-| décision par paire de profils | couche d'objets = profil (16 bits ; Jolt 5.7 accepte des couches de 64 bits) ; le filtre de paires de couches du solveur lit notre table | notes de 5.7.0 ; spec flux F point 4 |
-| troisième réponse `report` | le contact est créé, puis marqué « capteur » dans les réglages du contact : aucune réponse physique, contact signalé | `ContactSettings::mIsSensor`, documentation de Jolt lue le 2026-12-18 |
-| collisions coupées entre voisins d'une poupée | filtre de groupe du solveur : groupe = poupée, sous-groupe = os, table de paires fixe cuite | spec flux F point 4, flux G |
-| forme simple pour simuler, forme détaillée pour les requêtes | un corps, deux sous-formes ; filtre de sous-formes de la simulation | Jolt 5.3.0 (`SetSimShapeFilter`) |
-
-Le moteur d'essai n'a pas de couches : il lit la même table par `ContactRules`. La règle de réponse
-reste la nôtre, la même dans les deux moteurs.
-
-**Les quatre catégories, dans l'index à nous.** Les catégories fixe, mobile, débris et capteur ne sont
-pas des arbres. Chaque feuille de l'arbre mixte (§3.8.2) porte sa catégorie dans ses drapeaux ; chaque
-nœud porte le **masque** des catégories qu'il couvre (l'union de ceux de ses enfants, tenue à jour au
-refit et à l'insertion, quatre bits). Une requête dit quelles catégories elle veut ; la descente saute
-tout nœud dont le masque ne les contient pas. La catégorie vient du profil de la forme (§3.10.1) et de
-la sorte de son corps.
+| Ce que nous voulons | Comment la bibliothèque le fait | Source |
+|---------------------|---------------------------------|--------|
+| aucun arbre fixe séparé d'un arbre mobile | **une seule** couche de phase large ; « deux corps fixes ne se rencontrent jamais » reste dans la table de paires | demande D-3, §3.8.2 |
+| décision par paire de profils | couche d'objets = identifiant de filtre ; les filtres de paires de Jolt lisent la table | `ObjectPairs`, le module du monde |
+| troisième réponse `report` | le contact devient celui d'un capteur : aucune réponse physique, contact signalé | `passThrough`, le module des contacts |
+| collisions coupées entre voisins d'une poupée | groupe de collision de la poupée de Jolt | le module des poupées |
+| forme simple pour simuler, forme détaillée pour les requêtes | interrupteurs `physics` et `query` du filtre | le module des filtres |
 
 #### 3.10.3 Les capteurs (EX-24)
 
@@ -189,14 +190,13 @@ aux positions de début de pas : un petit corps rapide traverse un capteur mince
 signaler (spec flux F point 6, PHY-F30).
 
 **La règle.**
-1. Après le pas du solveur, `physics.sensor_sweep` prend les corps dont le déplacement du pas dépasse
+1. Après `jolt_step`, `physics.sensor_sweep` prend les corps dont le déplacement du pas dépasse
    `physics.sensor_sweep.min_m` (défaut `auto` : la moitié de la plus petite épaisseur des capteurs
    chargés), plus ceux marqués `bullet`.
-2. Pour chacun, il balaie sa forme de la pose de début à la pose de fin du pas dans l'arbre mixte
-   (§3.8.2), par un lot de requêtes `Sweep` du pas qui ne demandent que la catégorie **capteur** : la
-   descente ne suit que les nœuds dont le masque contient « capteur », donc son coût suit les capteurs
-   sur la trajectoire, pas tous les corps de la région ; à chaque feuille capteur atteinte, le test fin
-   de forme dit si le balayage la traverse et à quelle fraction.
+2. Pour chacun, il balaie sa forme de la pose de début à la pose de fin du pas, dans la fenêtre W2
+   (§3.8.3), par un lot `jolt_cast` dont le filtre **cherche le seul canal des capteurs**
+   (`CAST_STOP_SOUGHT`) : la phase large de Jolt écarte par couche d'objets tout autre corps. Il faut
+   tous les capteurs traversés, pas le premier : demande D-4 (mode « tous » des balayages).
 3. Pour chaque capteur traversé sans paire au début ni à la fin du pas : `SensorEntered` puis
    `SensorLeft`, au même pas, drapeau `swept`, dans l'ordre de la fraction du balayage.
 4. Un capteur où le corps finit son pas : l'entrée ordinaire, sans double.
@@ -263,10 +263,14 @@ chaque propriété (symétrie, bornes, déterminisme) son test.
   « souvent impraticable » (en-tête public du matériau de PhysX, étude `007-…` §5.3).
 - **Un seul coefficient de frottement** : Jolt, Box2D et Rapier n'en ont qu'un (étude
   `007-…` §5.3).
-- **Où elle se calcule** : à la **création d'un contact**, par la fonction pure que le solveur appelle
-  (Jolt : `ContactSettings::mCombinedFriction` et `mCombinedRestitution` à l'ajout du contact). Elle
-  se relit seulement si la **version** de la table change ou si une surcharge existe. Box2D recombine à
-  chaque pas depuis 3.1 ; la version évite ce coût (étude `007-…` §5.3).
+- **Où elle se calcule : dans la bibliothèque.** Aujourd'hui, la bibliothèque combine par la
+  **moyenne** des frottements et des rebonds de deux corps, ou de la couche de terrain touchée
+  (`SetCombineFriction`, `SetCombineRestitution`, le module du monde ; `combinedFriction`, le module du terrain),
+  et la même règle sert la prise d'un pied de poupée. Demande D-8 : la bibliothèque reçoit la table
+  (commande `MATERIAL_TABLE` : identifiants, valeurs, poids, modes, exceptions, version) et un
+  identifiant de matériau par corps, par sous-forme et par couche de terrain ; sa fonction de
+  combinaison la lit. **Le moteur Rust ne combine rien** : il tient la table comme ressource déclarée et
+  réglable, l'envoie à chaque version, et lit l'explication (§3.11.5) dans la bibliothèque.
 
 #### 3.11.3 Où un matériau s'attache, et qui prime
 
@@ -284,13 +288,14 @@ l'ordre de Roblox, de la pièce vers le défaut (étude `007-…` §5.3).
 
 La table, ses exceptions et sa version sont une **ressource prédite** du monde (`RollbackCopy`) :
 dans la photo, rejouée. Jolt n'enregistre pas un changement de frottement dans sa sauvegarde (spec
-flux F point 11) : la table à nous comble ce manque. Aucune copie par image, aucun verrou partagé
+flux F point 11) : au rejeu, le pont renvoie la table de la photo à la bibliothèque si sa version
+diffère. Aucune copie par image, aucun verrou partagé
 entre requêtes et simulation (PHY-F15).
 
 #### 3.11.5 « Pourquoi ce frottement ? »
 
-`physics.material.get_combined` rend, pour deux matériaux, deux formes ou un contact : la valeur
-combinée, la règle appliquée (mode, priorité, exception), et la source de chaque entrée (corps,
+`physics.material.get_combined` rend, pour deux matériaux, deux formes ou un contact, par la
+bibliothèque (demande D-8 : `jolt_material_combined`) : la valeur combinée, la règle appliquée (mode, priorité, exception), et la source de chaque entrée (corps,
 zone, triangle, forme, défaut). C'est ce qu'une IA et l'éditeur utilisent (DEC-330 : « tout sera
 piloté par IA »).
 
