@@ -39,3 +39,4 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 | [01-en-dix-lignes.md](003-etudes-etude-multijoueur-en-dix-lignes.md) | 211 | En dix lignes … 6. Déterminisme |
 | [02-7-transport-securite-web.md](004-etudes-etude-multijoueur-transport-securite-web.md) | 286 | 7. Transport, sécurité, web … 9.5 Trillion3D Server et le protocole commun |
 | [03-10-pair-a-pair-ce-qu-il-permet-ou-no.md](005-etudes-etude-multijoueur-pair-a-pair-ce-qu-il-permet-ou-no.md) | 123 | 10. Pair à pair : ce qu'il permet ou non … 15. Ce qui n'est pas vérifié |
+| [04-16-mise-a-jour-du-2026-12-18.md](009-etudes-etude-reseau-mise-a-jour-du-2026-12-18.md) | 329 | 16. Mise à jour du 2026-12-18 : faits nouveaux, cinq techniques qui battent l'app de référence, brevets (revendication 1), bancs publiés, questions Q-26 à Q-30 |
