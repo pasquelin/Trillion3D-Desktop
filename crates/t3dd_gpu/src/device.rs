@@ -165,11 +165,11 @@ impl GpuDevice {
                 // The room a realization reserves for the declaration of a pass: bounded at the
                 // recording, once for every realization (spec
                 // `331-carte-graphique-metal-dessin-et-calcul` point 10).
-                declared_per_pass: if options.validate.declared_accesses {
-                    Some(options.validate.declared_per_pass()?)
-                } else {
-                    None
-                },
+                declared_per_pass: options
+                    .validate
+                    .declared_accesses
+                    .then(|| options.validate.declared_per_pass())
+                    .transpose()?,
                 ..Tapes::new(&options.tapes, in_flight)?
             },
             image: ImageWork::new(options, natives)?,

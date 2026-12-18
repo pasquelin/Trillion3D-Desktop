@@ -604,8 +604,7 @@ impl MetalDevice {
         batch: &mut bridge::NativeBatch,
         state: &TapeEncoding<'_>,
     ) -> Result<(), SkippedCommand> {
-        let ring = ReadRingId::new(words.word(), words.word());
-        let index = words.word();
+        let (ring, index) = ring_and_slot(&mut words);
         let stale = |error| (SkipReason::StaleHandle, error);
         let read = self.rings.find(ring).map_err(stale)?;
         let ring = held(&read).map_err(stale)?;
@@ -624,8 +623,7 @@ impl MetalDevice {
         if matches!(encoded, Err((_, GpuError::ReadbackInUse))) {
             return;
         }
-        let ring = ReadRingId::new(words.word(), words.word());
-        let index = words.word();
+        let (ring, index) = ring_and_slot(&mut words);
         if let Ok(read) = self.rings.find(ring)
             && let Ok(ring) = held(&read)
         {
@@ -1717,4 +1715,9 @@ impl MetalDevice {
             }
         }
     }
+}
+
+/// The ring and the slot the words of a read back name first.
+fn ring_and_slot(words: &mut t3dd_gpu::CommandWords<'_>) -> (ReadRingId, u32) {
+    (ReadRingId::new(words.word(), words.word()), words.word())
 }

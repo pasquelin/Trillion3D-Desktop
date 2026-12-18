@@ -454,26 +454,8 @@ fn indirect_batch_count_from_gpu() {
     // Room for four records of four words; the batch reads two at most.
     let args = buffer_with(&device, 64, BufferUsage::INDIRECT);
     let count = buffer_with(&device, 16, BufferUsage::INDIRECT);
-    let texture = device
-        .create_texture(
-            &TextureDesc {
-                usage: TextureUsage::RENDER_TARGET,
-                ..texture_desc(4)
-            },
-            None,
-        )
-        .unwrap_or_else(|error| panic!("a target: {error}"));
-    let colors = [ColorAttachment {
-        target: TextureRegion::corner(texture),
-        load: LoadAction::DontCare,
-        store: StoreAction::DontCare,
-    }];
-    let pass = RenderPassDesc {
-        colors: &colors,
-        depth: None,
-        resumes: false,
-        suspends: false,
-    };
+    let colors = discarded_target(&device);
+    let pass = render_pass(&colors);
     let pipeline = render_pipeline(&device);
     let draws = device
         .begin_render(&pass, &HEADER)
@@ -534,26 +516,8 @@ fn one_indirect_draw_reads_its_arguments() {
         BufferUsage::INDIRECT.with(BufferUsage::COPY_DESTINATION),
     );
     let plain = buffer(&device, 32);
-    let texture = device
-        .create_texture(
-            &TextureDesc {
-                usage: TextureUsage::RENDER_TARGET,
-                ..texture_desc(4)
-            },
-            None,
-        )
-        .unwrap_or_else(|error| panic!("a target: {error}"));
-    let colors = [ColorAttachment {
-        target: TextureRegion::corner(texture),
-        load: LoadAction::DontCare,
-        store: StoreAction::DontCare,
-    }];
-    let pass = RenderPassDesc {
-        colors: &colors,
-        depth: None,
-        resumes: false,
-        suspends: false,
-    };
+    let colors = discarded_target(&device);
+    let pass = render_pass(&colors);
     let pipeline = render_pipeline(&device);
     let draws = |ranges: &[BufferRange]| {
         device
@@ -601,26 +565,8 @@ fn a_draw_without_a_pipeline_is_skipped() {
     let device = device(&DeviceOptions::default());
     let args = buffer_with(&device, 32, BufferUsage::INDIRECT);
     let count = buffer_with(&device, 16, BufferUsage::INDIRECT);
-    let texture = device
-        .create_texture(
-            &TextureDesc {
-                usage: TextureUsage::RENDER_TARGET,
-                ..texture_desc(4)
-            },
-            None,
-        )
-        .unwrap_or_else(|error| panic!("a target: {error}"));
-    let colors = [ColorAttachment {
-        target: TextureRegion::corner(texture),
-        load: LoadAction::DontCare,
-        store: StoreAction::DontCare,
-    }];
-    let pass = RenderPassDesc {
-        colors: &colors,
-        depth: None,
-        resumes: false,
-        suspends: false,
-    };
+    let colors = discarded_target(&device);
+    let pass = render_pass(&colors);
     let draw_all = |recorder: &mut crate::tape::recorder::PassRecorder<'_>| {
         recorder.draw(&DrawArgs {
             vertex_count: 3,
@@ -683,26 +629,8 @@ fn a_pipeline_outside_its_pass_is_skipped() {
     let device = device(&DeviceOptions::default());
     let (render, compute) = (render_pipeline(&device), compute_pipeline(&device));
     let args = buffer_with(&device, 16, BufferUsage::INDIRECT);
-    let target = device
-        .create_texture(
-            &TextureDesc {
-                usage: TextureUsage::RENDER_TARGET,
-                ..texture_desc(4)
-            },
-            None,
-        )
-        .unwrap_or_else(|error| panic!("a target: {error}"));
-    let colors = [ColorAttachment {
-        target: TextureRegion::corner(target),
-        load: LoadAction::DontCare,
-        store: StoreAction::DontCare,
-    }];
-    let pass = RenderPassDesc {
-        colors: &colors,
-        depth: None,
-        resumes: false,
-        suspends: false,
-    };
+    let colors = discarded_target(&device);
+    let pass = render_pass(&colors);
     let filled = tape(&device, |pass| {
         pass.fill_buffer(whole(args, 16), 0);
         pass.cuts(&[crate::tape::cut::SyncCut::Stages {
@@ -773,31 +701,13 @@ fn a_copy_inside_a_render_pass_is_skipped() {
     let ring = device
         .create_readback_ring(1, 16)
         .unwrap_or_else(|error| panic!("a ring: {error}"));
-    let texture = device
-        .create_texture(
-            &TextureDesc {
-                usage: TextureUsage::RENDER_TARGET,
-                ..texture_desc(4)
-            },
-            None,
-        )
-        .unwrap_or_else(|error| panic!("a target: {error}"));
     let seed = tape(&device, |pass| {
         pass.fill_buffer(whole(source, 16), 5);
         pass.fill_buffer(whole(target, 16), 3);
     });
     run(&device, &[&seed]);
-    let colors = [ColorAttachment {
-        target: TextureRegion::corner(texture),
-        load: LoadAction::DontCare,
-        store: StoreAction::DontCare,
-    }];
-    let pass = RenderPassDesc {
-        colors: &colors,
-        depth: None,
-        resumes: false,
-        suspends: false,
-    };
+    let colors = discarded_target(&device);
+    let pass = render_pass(&colors);
     let mut ticket = None;
     let render = device
         .begin_render(&pass, &HEADER)
@@ -828,30 +738,8 @@ fn a_copy_inside_a_render_pass_is_skipped() {
         ring.try_take(&device, ticket, &mut |_| ()),
         Ok(ReadOutcome::Unwritten)
     );
-    let mut words = None;
-    let read = tape(&device, |pass| {
-        words = pass
-            .read_back(&ring, ReadSource::Buffer(whole(target, 16)))
-            .ok();
-    });
-    run(&device, &[&read]);
-    let mut bytes = Vec::new();
-    assert_eq!(
-        ring.try_take(
-            &device,
-            words.unwrap_or_else(|| panic!("a ticket")),
-            &mut |read| bytes = read.to_vec()
-        ),
-        Ok(ReadOutcome::Ready)
-    );
-    assert!(
-        bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|word| u32::from_le_bytes(*word) == 3),
-        "nothing written: {bytes:?}"
-    );
+    let bytes = content(&device, target);
+    assert!(every_word_is(&bytes, 3_u32), "nothing written: {bytes:?}");
 }
 
 #[test]
@@ -1226,6 +1114,25 @@ fn texture(device: &GpuDevice, usage: TextureUsage) -> TextureId {
     device
         .create_texture(&desc, None)
         .unwrap_or_else(|error| panic!("a texture: {error}"))
+}
+
+/// One color target of `device`, neither loaded nor stored.
+fn discarded_target(device: &GpuDevice) -> [ColorAttachment; 1] {
+    [ColorAttachment {
+        target: TextureRegion::corner(texture(device, TextureUsage::RENDER_TARGET)),
+        load: LoadAction::DontCare,
+        store: StoreAction::DontCare,
+    }]
+}
+
+/// A render pass on `colors`, without depth, neither resumed nor suspended.
+const fn render_pass(colors: &[ColorAttachment]) -> RenderPassDesc<'_> {
+    RenderPassDesc {
+        colors,
+        depth: None,
+        resumes: false,
+        suspends: false,
+    }
 }
 
 #[test]

@@ -573,6 +573,14 @@ pub const COMPUTE_PIPELINE_OUTSIDE_ITS_PASS: &str =
 /// the same on every realization: a render pass holds draws alone.
 pub const COPY_INSIDE_RENDER_PASS: &str = "a copy inside a render pass";
 
+/// What a pipeline handle that names another object misuses (`gpu.usage_mismatch`), the same on
+/// every realization.
+pub const PIPELINE_ON_ANOTHER_OBJECT: &str = "a pipeline handle on another object";
+
+/// The table a pass declares its accesses in, which `gpu.table_full` names past
+/// `gpu.validate.declared_per_pass`: the same at the recording and on every realization.
+pub const DECLARED_ACCESSES_TABLE: &str = "declared accesses of a pass";
+
 /// The refusal of a command whose words do not hold its format, of a range or a place outside
 /// its resource, or of a handle of another sort than the command names: the same on every
 /// realization.

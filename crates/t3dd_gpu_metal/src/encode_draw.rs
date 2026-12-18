@@ -23,11 +23,12 @@ use core::num::NonZeroU32;
 use t3dd_base::RawHandle;
 use t3dd_gpu::{
     ATTACHMENT_WITHOUT_TARGET_USE, BufferId, BufferUsage, CHANNELS,
-    COMPUTE_PIPELINE_OUTSIDE_ITS_PASS, CommandTape, CommandWords, DeviceObject, EXTENT_AXES,
-    GROUP_AXES, GpuError, GpuValidateSettings, HandleKind, HandleTable, HandleWord, LoadAction,
-    Opcode, PLACE_FIELDS, PassKind, PassRegion, RENDER_PIPELINE_OUTSIDE_ITS_PASS, RenderCounts,
-    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, TextureId, TextureUsage, UploadBytes,
-    check_inside, faulty_command, misused_command,
+    COMPUTE_PIPELINE_OUTSIDE_ITS_PASS, CommandTape, CommandWords, DECLARED_ACCESSES_TABLE,
+    DeviceObject, EXTENT_AXES, GROUP_AXES, GpuError, GpuValidateSettings, HandleKind, HandleTable,
+    HandleWord, LoadAction, Opcode, PIPELINE_ON_ANOTHER_OBJECT, PLACE_FIELDS, PassKind, PassRegion,
+    RENDER_PIPELINE_OUTSIDE_ITS_PASS, RenderCounts, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason,
+    SkippedCommand, TextureId, TextureUsage, UploadBytes, check_inside, faulty_command,
+    misused_command,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -294,7 +295,7 @@ impl MetalDevice {
                     // Past the room only when the room and the bound of the recording part.
                     if room.len() == room.capacity() {
                         refused = Some(faulty_command(GpuError::TableFull {
-                            table: "declared accesses of a pass",
+                            table: DECLARED_ACCESSES_TABLE,
                             capacity: t3dd_base::saturated_u32(room.capacity()),
                             setting: GpuValidateSettings::DECLARED_PER_PASS_NAME,
                         }));
@@ -586,7 +587,7 @@ impl MetalDevice {
     ) -> Result<(), SkippedCommand> {
         let (native, pose) = match self.named_as(handles, word, "pipeline")?.as_deref() {
             Some(Native::Pipeline { slot, pose }) => (*slot, *pose),
-            _ => return Err(misused_command("a pipeline handle on another object")),
+            _ => return Err(misused_command(PIPELINE_ON_ANOTHER_OBJECT)),
         };
         match pose {
             PipelinePose::Render {

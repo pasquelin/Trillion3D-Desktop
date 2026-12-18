@@ -64,10 +64,11 @@ use crate::backend::objects::{
 use crate::backend::submit::{
     ATTACHMENT_WITHOUT_TARGET_USE, BatchKind, BatchList, COMPUTE_PIPELINE_OUTSIDE_ITS_PASS,
     COPY_ACROSS_FORMATS, COPY_INSIDE_RENDER_PASS, EncodeReport, HeadCuts, KeptBatch, KeptStale,
-    NativeBatch, PASS_COMMAND_REFUSED, READ_OF_ANOTHER_FORMAT, RENDER_PIPELINE_OUTSIDE_ITS_PASS,
-    ReadRingId, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SlotRead, SubmitBackend,
-    WaitOutcome, check_apart, check_copy_destination, check_copy_source, check_fill, check_inside,
-    check_rows_hold, check_rows_steps, faulty_command, misused_command,
+    NativeBatch, PASS_COMMAND_REFUSED, PIPELINE_ON_ANOTHER_OBJECT, READ_OF_ANOTHER_FORMAT,
+    RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadRingId, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason,
+    SkippedCommand, SlotRead, SubmitBackend, WaitOutcome, check_apart, check_copy_destination,
+    check_copy_source, check_fill, check_inside, check_rows_hold, check_rows_steps, faulty_command,
+    misused_command,
 };
 use crate::handle_table::{HandleTable, Resolved};
 use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
@@ -997,16 +998,9 @@ impl ReferenceExecution {
 
     /// Notes the shape of `slot`, which `request` made: a buffer or a texture.
     pub(super) fn note_shape(&self, slot: NativeSlot, request: &CreateRequest<'_>) {
-        self.objects_device.store(slot.device(), Ordering::Relaxed);
-        let Some(cell) = self.shapes.get(widen(slot.rank())) else {
+        let Some(cell) = self.claim(slot) else {
             return;
         };
-        // The rank is given back before its release clears the generation of its occupant: the
-        // generation cleared first, so that a reading of the words rewritten below never
-        // serves the occupant released (see `shape`).
-        cell.generation.store(0, Ordering::Relaxed);
-        // Release: the clearing above is seen before any word below.
-        fence(Ordering::Release);
         let (sort, bytes, usage) = match *request {
             CreateRequest::Buffer { desc, .. } => (Sort::Buffer, desc.bytes, desc.usage.bits()),
             CreateRequest::Texture { desc, .. } => {
@@ -1032,19 +1026,29 @@ impl ReferenceExecution {
     /// Notes the sort of the pipeline `slot`: of drawing, or of compute when `compute`; what the
     /// encoding reads to pose it only in a pass of its sort, as a realization does.
     pub(super) fn note_pipeline(&self, slot: NativeSlot, compute: bool) {
-        self.objects_device.store(slot.device(), Ordering::Relaxed);
-        let Some(cell) = self.shapes.get(widen(slot.rank())) else {
+        let Some(cell) = self.claim(slot) else {
             return;
         };
-        // As `note_shape`: the generation cleared before the words are written again.
-        cell.generation.store(0, Ordering::Relaxed);
-        fence(Ordering::Release);
         let sort = if compute {
             Sort::ComputePipeline
         } else {
             Sort::DrawPipeline
         };
         publish(cell, slot, (sort, 0, 0));
+    }
+
+    /// The cell of the rank of `slot`, its generation cleared before its words are written again
+    /// (then `publish`); `None` past the table.
+    fn claim(&self, slot: NativeSlot) -> Option<&ShapeCell> {
+        self.objects_device.store(slot.device(), Ordering::Relaxed);
+        let cell = self.shapes.get(widen(slot.rank()))?;
+        // The rank is given back before its release clears the generation of its occupant: the
+        // generation cleared first, so that a reading of the words rewritten after never serves
+        // the occupant released (see `shape`).
+        cell.generation.store(0, Ordering::Relaxed);
+        // Release: the clearing above is seen before any word written after.
+        fence(Ordering::Release);
+        Some(cell)
     }
 
     /// Forgets the shape of `slot` once released, and gives its bytes back: a command that
@@ -2111,7 +2115,7 @@ impl ReferenceDevice {
             (Some(Sort::ComputePipeline), _) => {
                 Err(misused_command(COMPUTE_PIPELINE_OUTSIDE_ITS_PASS))
             }
-            _ => Err(misused_command("a pipeline handle on another object")),
+            _ => Err(misused_command(PIPELINE_ON_ANOTHER_OBJECT)),
         }
     }
 

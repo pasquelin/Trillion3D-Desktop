@@ -21,6 +21,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
+use crate::backend::DECLARED_ACCESSES_TABLE;
 use crate::device::{GpuDevice, TexelsStaging};
 use crate::memory::kinds::DeviceObject;
 use crate::memory::kinds::TextureFormat;
@@ -438,15 +439,18 @@ impl<'d> PassRecorder<'d> {
                 chunks: self.pool.chunks(),
             });
         }
-        if let Some(bound) = self.device.tapes.declared_per_pass {
-            // Only what a command names directly enters the room of a realization.
+        // Only what a command names directly enters the room of a realization: counted only when
+        // the accesses outnumber the bound.
+        if let Some(bound) = self.device.tapes.declared_per_pass
+            && accesses.len() > widen(bound)
+        {
             let named = accesses
                 .iter()
                 .filter(|access| handle_word_of(access.resource).is_some())
                 .count();
             if named > widen(bound) {
                 return Err(GpuError::TableFull {
-                    table: "declared accesses of a pass",
+                    table: DECLARED_ACCESSES_TABLE,
                     capacity: bound,
                     setting: GpuValidateSettings::DECLARED_PER_PASS_NAME,
                 });
