@@ -144,7 +144,8 @@ C'est la demande centrale du mainteneur. Ce que la littérature publiée dit.
   plupart des opérations du réseau tournent à **540p ou moins** ; filtre de sortie elliptique de forme
   gaussienne ; entraînement ramené de **quatre mois à une semaine au plus** ; pas de module
   « transformer ». Aucun chiffre en millisecondes dans le résumé lu (**non vérifié** pour la
-  présentation elle-même : le PDF des diapositives est illisible).
+  présentation elle-même : le PDF des diapositives est illisible). **Corrigé le 2026-12-18 :**
+  les notes de l'orateur sont lues (partie 4, §2.1).
   **Leçon** : le réseau n'a pas à fabriquer des pixels, il fabrique des **poids** ; c'est plus
   stable, plus petit, plus facile à entraîner, et le gros du travail à haute résolution reste de
   l'arithmétique simple.
@@ -180,7 +181,9 @@ mesure) :
    canaux en plus de la couleur. C'est le **palier sans matrice**, le repli de toutes les tables.
 2. **Étage 2 : un petit réseau qui prédit des poids**, à la manière de PSSR 2 et du « S » de Qualcomm :
    convolutions 3×3, peu de canaux, à la résolution d'entrée, qui sort un masque de mélange, un
-   candidat et des caractéristiques récurrentes. Les **mêmes poids** servent tous les chemins :
+   candidat et des caractéristiques récurrentes. **Corrigé le 2026-12-18 (partie 4, §3 et §6) :**
+   sans caractéristiques récurrentes (brevets Arm US 12,211,183 et Meta US 11,367,165 à faire lire),
+   avec un noyau elliptique de 3 sorties comme PSSR 2. Les **mêmes poids** servent tous les chemins :
    entiers 8 bits quantifiés (entraînement conscient de la quantification) pour le produit
    scalaire empaqueté, et les mêmes entiers sur les unités matricielles. Un seul réseau par palier
    (S, M, L), choisi au démarrage d'après un petit banc de calibration, réglable.

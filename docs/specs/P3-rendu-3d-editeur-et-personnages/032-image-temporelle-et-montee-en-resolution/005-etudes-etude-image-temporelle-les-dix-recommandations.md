@@ -133,6 +133,7 @@ Autre option : écrire la nôtre en P3c.
   éclats d'objectif, bruit de lissage (« Banding in Games » illisible), bloom physique, tonage
   perceptuel pour HDR.
 - **DLSS 5** : des pages d'aperçu à faible fiabilité le mentionnent ; je n'ai rien lu de sûr.
+  **Corrigé le 2026-12-18 :** lu sur la page de NVIDIA (partie 4, §2.4). Ce n'est pas un agrandisseur.
 - **Brevets** : les revendications de US 10,116,916, US 12,039,694 et US 12,657,655 ont été lues ; la
   demande mère 16/565,088, US 12,574,521, la famille de génération d'images, US 11,783,455 et les
   demandes de Sony et d'Intel : **non lues**. Validité, licences et durées : **non vérifiées**. Pas un avis juridique.
