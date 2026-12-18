@@ -9,7 +9,7 @@ ce que le jeu livré fait **avant** et **autour** de cet ordre, et ce qu'il ne f
 | Temps | Ce qui se passe | Qui | Coût visé |
 |-------|-----------------|-----|-----------|
 | 0 | le système charge un exécutable lié statiquement : aucune bibliothèque dynamique du moteur (022 §3.1 [S10] : chaque bibliothèque allonge le lancement) | système | celui du système |
-| 1 | `main` généré : si `T3DD_CPU_LEVEL` est absent et que le niveau v3 est livré et porté, relance (partie 027, §3.9) | `core.md` seul (fonction de relance et `main` généré, demande D-16 ; le comportement est fixé partie 027, §3.9) | un démarrage de processus, x86-64 seulement |
+| 1 | `main` généré : si `T3DD_CPU_LEVEL` est absent et que le niveau v3 est livré et porté, relance (partie 027, §3.9) | `core.md` seul (fonction de relance et `main` généré, précision D-16, lot `jeu-livre-precision-main` ; le comportement est fixé partie 027, §3.9) | un démarrage de processus, x86-64 seulement |
 | 2 | `main` : si l'argument `--t3dd-crash-monitor` est présent, entrée du veilleur et fin (partie 030) | `t3dd_crash::enter_monitor_if_asked`, appelée par le `main` généré de `core.md` (D-1 c) | aucun pour le jeu |
 | 3 | le module `crash` lance le veilleur **en parallèle** de la suite ; le jeu ne l'attend pas | `t3dd_crash` | aucun sur le chemin |
 | 4 | étapes 1 à 8 de `core.md` §3.7 : faits de la machine, dossiers de la personne, déclarations, réglages (table cuite et fichier du joueur, aucun texte TOML : `reglages.md` §3.11), ordonnanceur, préparation des modules | façade | aucun fichier de configuration analysé en texte |
@@ -22,7 +22,7 @@ ce que le jeu livré fait **avant** et **autour** de cet ordre, et ce qu'il ne f
 un initialiseur statique (022 §3.2 [S10]) ; aucune lecture du réseau avant la première image (la mise à jour
 lit en fond, partie 028, §3.21) ; aucun parcours d'un dossier entier (le contenu est nommé par le manifeste).
 
-### 3.38 Les repères publiés (EX-9, demande D-1 a)
+### 3.38 Les repères publiés (EX-9, précision D-1 a)
 
 | Repère | Instant | Lu par |
 |--------|---------|--------|
@@ -262,10 +262,30 @@ livrer.
 | `panic_abort` | une panique hors d'un système (le fil principal, un fil dédié) : le crochet de panique de la bibliothèque standard note le message et l'emplacement, puis le processus s'arrête et le gestionnaire écrit le rapport | toutes |
 | `panic_caught` | une panique attrapée dans un système (DEC-204) : le jeu continue ; le module ajoute une entrée au fichier `crash/caught.json` (système, message, nombre) ; **aucun dump** ; elle part avec le rapport suivant si le joueur l'accepte | toutes |
 | `vanished` | fin du jeu sans plantage signalé (§3.49) | toutes |
+| `hang` | un système ne rend plus la main : la sentinelle de `code-de-jeu.md` (DEC-352, étage 3) appelle `t3dd_crash::report_hang` ; le jeu **n'est pas arrêté** par le rapport (§3.50.1) | toutes |
 | `unattended` | tout ce qui précède dans un jeu lancé sans fenêtre ni personne (serveur, essai automatique) : le rapport est **écrit pareil** ; seule la demande d'accord n'a pas lieu (personne pour répondre) | toutes |
 
 Contre `LVR-F12` : chez l'app de référence, un plantage sans surveillance n'écrit rien dans une version de
 titulaire de licence ; chez nous, toujours un rapport.
+
+#### 3.50.1 Le rapport de blocage (demande D-3 de `code-de-jeu.md`, accordée)
+
+`t3dd_crash::report_hang(&HangContext) -> Result<ReportId, EngineError>` :
+
+- **appelée** par la sentinelle de `code-de-jeu.md` (fil de fond, jamais dans le contexte d'un signal) ;
+- **contexte** : nom stable du système, rang du nœud, pas, durée sans rendre la main, les dernières
+  commandes reçues (au plus `crash.hang.recent_commands`, défaut 32, pari fixé par
+  `bench/plantage-minidump`) ;
+- **le veilleur** écrit le minidump de **tous** les fils du jeu, processus externe, par le même chemin que
+  §3.51 (`minidump-writer`, ou `t3dd_crash_bridge::write_dump` sous Windows ARM64) ; les fils du jeu sont
+  **suspendus pendant l'écriture seulement** (la lecture d'un autre processus l'exige), puis reprennent :
+  le jeu n'est ni tué ni redémarré par le rapport ; la durée de la pause se publie par
+  `bench/plantage-minidump` (scénario `hang`) ;
+- **rend** quand le fichier est écrit (attente bornée par `crash.hang.write_timeout_ms`, défaut 5 000, pari
+  du même banc ; au-delà, `crash.hang_report_timed_out` et le rapport texte seul) ;
+- **suite** : la sentinelle décide de suspendre le système ou d'arrêter le processus (DEC-352) ; si elle
+  arrête, le rapport est déjà écrit ;
+- **accord** : le rapport suit §3.53 comme tout autre ; essai `hang_report_keeps_game_running`.
 
 ### 3.51 Le minidump et le repli
 
@@ -319,6 +339,9 @@ Dossier `<data>/<data_folder>/crash/<AAAAMMJJ-hhmmss>-<4 chiffres>/` :
 - **Dessin** : la fenêtre est une vue de l'interface du jeu (`t3dd_ui`), dessinée par le jeu au lancement ;
   si le jeu n'a pas d'interface prête avant sa première image, elle s'affiche à la première image. Ses
   textes passent par les traductions du projet ; une langue absente prend la langue de repli de la table.
+- **Hôte `server`** (serveur dédié, sans fenêtre ni joueur) : aucune fenêtre ; l'exploitant est l'auteur ; un
+  rapport part seulement si le réglage de projet `crash.send.server_auto` vaut vrai (défaut **faux**) ;
+  sinon il reste dans le dossier des rapports, lu par `crash.report.list` et `project.crash.read`.
 - **Aucune télémétrie** : ni « ping » sans accord, ni compteur envoyé (023 §4.3 : notre moteur n'a aucune
   télémétrie par défaut).
 

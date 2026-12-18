@@ -82,7 +82,13 @@ pub struct CrashModule;                     // implements the module contract of
 
 pub struct CrashReportSummary { pub id: ReportId, pub kind: CrashKind, pub version: SettingText,
     pub created_unix_s: u64, pub bytes: u64, pub state: ReportState }
-pub enum CrashKind { Signal, MachException, Exception, PanicAbort, PanicCaught, Vanished }
+pub enum CrashKind { Signal, MachException, Exception, PanicAbort, PanicCaught, Vanished, Hang }
+
+/// Asked by code-de-jeu.md (its D-3): the monitor dumps every thread of the running game, which is
+/// paused only while the dump is written; returns when the file is written.
+pub struct HangContext { pub system: NameKey, pub node_rank: u32, pub step: u64, pub stalled_ms: u64,
+    pub recent_commands: [CommandName; 32], pub recent_count: u8 }
+pub fn report_hang(context: &HangContext) -> Result<ReportId, EngineError>;
 pub enum ReportState { Pending, Approved, Rejected, Sent, Unsendable }
 ```
 
@@ -149,9 +155,9 @@ Toute commande longue est un travail (`job.status`, `job.cancel` de `commandes.m
 `.identity_missing`, `.version_not_increased`, `.profiling_not_shippable`, `.pipelines_missing`,
 `.notary_credentials_missing`, `.notary_rejected`, `.windows_signing_way_unset`, `.linux_sdk_missing`,
 `.culture_not_in_table`, `.player_command_unknown`, `.build_path_in_binary`, `.symbol_in_binary`,
-`.output_mismatch`, `.content_key_in_binary`, `.symbols_in_bundle` ; `project.patch.release_missing`,
+`.output_mismatch`, `.content_key_in_binary`, `.symbols_in_bundle`, `.server_graph_invalid` ; `project.patch.release_missing`,
 `.base_missing`, `.signature_failed` ; `project.crash.symbols_missing`, `.report_unreadable` ;
-`crash.monitor_unavailable`, `.monitor_token_refused`, `.send_failed` ; `update.manifest_not_newer`,
+`crash.monitor_unavailable`, `.monitor_token_refused`, `.send_failed`, `.hang_report_timed_out` ; `update.manifest_not_newer`,
 `.manifest_expired`, `.manifest_signature_invalid`, `.app_file_digest_mismatch`, `.no_space`.
 
 Rien n'est accessible uniquement par l'interface graphique : la fenêtre d'accord et le panneau de
@@ -195,6 +201,7 @@ Règle n°4. Les réglages de l'outil sont déclarés dans `t3dd_bundle/src/sett
 | `project.bundle.windows.signing.timestamp_url` | texte | `http://timestamp.acs.microsoft.com` pour `artifact_signing` (Microsoft Learn) ; vide pour `certificate` | URL | — | projet | prochain appel | — |
 | `project.bundle.windows.static_crt` | booléen | vrai (aucun installateur de prérequis) | — | — | projet | build | — |
 | `project.bundle.linux.sdk_image`, `.container_tool` | texte, choix | vide ; `podman` | `podman`, `docker` | — | projet | build | — |
+| `project.bundle.server.cpu_levels` | liste | `[base]` (l'exploitant connaît sa machine) | `base`, `v2`, `v3`, `v4` | — | projet | build | — |
 | `project.bundle.linux.icon_sizes` | liste d'entiers | `[64, 128, 256, 512]` (pari, partie 029, §3.29) | 16 à 1 024 | pixels | projet | build | — |
 | `project.bundle.android.keystore`, `.key_alias` | chemin, texte | vides (clé de débogage au niveau `test`) | — | — | utilisateur | prochain appel | — |
 | `project.bundle.ios.provisioning_profile` | chemin | vide | — | — | utilisateur | prochain appel | — |
@@ -219,6 +226,9 @@ Règle n°4. Les réglages de l'outil sont déclarés dans `t3dd_bundle/src/sett
 | `crash.send.headers` | table | vide | — | — | projet | immédiat | — |
 | `crash.send.dump_field` | texte | `upload_file_minidump` (forme de Breakpad) | — | — | projet | immédiat | — |
 | `crash.send.retries` | entier | 3 — même valeur que la reprise de 017 avant échec nommé est 5 (`io.net.max_retries`) ; 3 suffit pour un envoi hors du jeu (pari, `bench/plantage-minidump`, scénario serveur coupé) | 0 à 10 | essais | projet | immédiat | — |
+| `crash.send.server_auto` | booléen | **faux** (l'envoi automatique ne vaut que sur l'hôte `server`, où l'exploitant est l'auteur) | — | — | projet | immédiat | — |
+| `crash.hang.recent_commands` | entier | 32 — pari, fixé par `bench/plantage-minidump` | 0 à 32 | commandes | projet | redémarrage | — |
+| `crash.hang.write_timeout_ms` | entier | 5 000 — pari, fixé par `bench/plantage-minidump` (scénario `hang`) | 500 à 60 000 | ms | projet | immédiat | — |
 | `crash.send.always` | booléen | **faux** ; `writer = player` | — | — | utilisateur | immédiat | — |
 | `update.enabled` | booléen | vrai quand le module est pris | — | — | projet | redémarrage | — |
 | `update.channel` | texte | `stable` ; `writer = player` | un canal publié | — | utilisateur | prochain `update.run` | — |
@@ -347,20 +357,20 @@ La machine de mesure est le M2 Max (macOS, Metal) ; ce qu'elle n'exécute pas es
 | `rights_follow_taken_modules`, `store_profile_adds_network_client_when_net_is_taken`, `shipped_game_has_no_jit_entitlement_by_default` | idem | droits par module |
 | `production_mac_passes_syspolicy_check`, `check_level_refuses_missing_team`, `notary_log_is_always_read` | `jeu-livre-signature-apple` | EX-8 |
 | `windows_signing_command_line_per_way`, `windows_signing_way_unset_is_refused`, `windows_manifest_declares_per_monitor_dpi` | `jeu-livre-windows` | Q-15 |
-| `linux_archive_signature_verifies`, `desktop_file_is_valid` | `jeu-livre-linux` | — |
+| `linux_archive_signature_verifies`, `desktop_file_is_valid`, `server_target_has_no_window_module`, `server_bundle_has_no_desktop_file` | `jeu-livre-linux` | — |
 | `apk_containers_are_stored_and_aligned` | `jeu-livre-mobiles` | alignement sur 16 384 |
 | `shipped_binary_has_no_build_paths`, `shipped_binary_has_no_engine_symbol`, `shipped_binary_holds_no_content_key`, `symbols_never_shipped` | `jeu-livre-symboles` | EX-3, EX-4 |
 | `crash_report_reads_with_kept_symbols` | idem | EX-12 |
 | `relaunch_picks_v3_when_supported` | `jeu-livre-niveaux-cpu` |
-| `relaunch_never_loops` | demandé à `core.md` (D-16) | T-BUILD-2 |
+| `relaunch_never_loops`, `monitor_entered_before_facade` | `jeu-livre-precision-main` | T-BUILD-2 |
 | `crash_report_written_for_every_kind`, `crash_handler_allocates_nothing`, `monitor_refuses_wrong_token`, `report_paths_hide_home` | `jeu-livre-plantage` | DEC-300 point 7 |
-| `nothing_sent_without_consent`, `no_window_without_url`, `always_is_revocable` | `jeu-livre-plantage-envoi` | Q-10 |
+| `nothing_sent_without_consent`, `no_window_without_url`, `always_is_revocable`, `server_sends_only_with_server_auto` | `jeu-livre-plantage-envoi` | Q-10 |
 | `windows_arm64_monitor_writes_dump` | `jeu-livre-plantage-frontiere` | Q-17 |
 | `patch_is_byte_identical_twice`, `patch_refers_by_identity_without_offsets`, `patch_off_writes_whole_packages`, `patch_never_rewrites_a_file` | `jeu-livre-correctifs-outil` | DEC-344 |
 | `older_manifest_is_refused`, `expired_manifest_is_refused`, `interrupted_update_keeps_old_state`, `failed_boots_roll_back` | `jeu-livre-mise-a-jour` | §3.19 à §3.21 |
 | `exe_patch_rebuilds_signed_bytes`, `exe_patch_falls_back_to_full_file` | `jeu-livre-binaire-correctif` | §3.24 |
 | `boot_mounts_only_used_containers` | demandé à 017 (D-3), dans son lot | EX-15 |
-| `boot_phases_are_published_in_production` | demandé à `core.md` (D-1 a), dans son lot | EX-9 |
+| `boot_phases_are_published_in_production`, `production_refuses_fact_and_grant` | `jeu-livre-precision-demarrage` | EX-9, EX-5 |
 | `boot_record_keeps_last_launches` | `jeu-livre-demarrage` | EX-9 |
 | `shipped_game_never_writes_beside_itself`, `data_folder_follows_project_name`, `save_folder_is_under_data_folder` | `jeu-livre-demarrage` (sur `examples/jeu-livre-essai`) | EX-7 |
 | `production_game_refuses_unlisted_command`, `player_file_cannot_raise_author_setting` | idem | EX-5 |
@@ -436,22 +446,24 @@ partagées » de sa ligne, dites à son départ, et rien d'autre.
 
 | Lot | Contenu | Fichiers possédés | Lignes partagées | Dépend de | Critère de fin |
 |-----|---------|-------------------|------------------|-----------|----------------|
-| `jeu-livre-socle-commande` | `t3dd_bundle` : plan, graphe d'étapes, empreintes, travail, événements, étapes `compile` (Cargo, profils, préfixes), `cook` (appel de 018), `stage`, `verify` (règles du livré, marque) ; commandes `project.bundle.run`, `.list`, `.describe`, `.check`, `.clear`, `.classify`, `.target.list` ; réglages communs ; liste des commandes du joueur et code `command.not_open_to_player` ; profil `game-profiling` ; passage de la toolchain à 1.101 et `trim-paths = "object"` au profil `game-release` (DEC-350) | `B/**` sauf les modules des autres lots ; `docs/help/en/tools/shipping.md` | `Cargo.toml` racine (le profil `game-profiling`, trois lignes ; la ligne `trim-paths = "object"` du profil `game-release`) ; `rust-toolchain.toml` (la ligne `channel`, 1.100.0 → 1.101.0, et son commentaire) ; `crates/t3dd_command/src/codes.rs` (une ligne) ; `tools/crates.tsv` (ligne de `t3dd_bundle` mise à jour) | `registre-cuisson-livraison` (018) ; D-10 tenue | essais du lot, §12.3 ; `tools/check.sh` |
+| `jeu-livre-socle-commande` | `t3dd_bundle` : plan, graphe d'étapes, empreintes, travail, événements, étapes `compile` (Cargo, profils, préfixes), `cook` (appel de 018), `stage`, `verify` (règles du livré, marque) ; commandes `project.bundle.run`, `.list`, `.describe`, `.check`, `.clear`, `.classify`, `.target.list` ; réglages communs ; liste des commandes du joueur et code `command.not_open_to_player` ; profil `game-profiling` ; passage de la toolchain à 1.101 et `trim-paths = "object"` au profil `game-release` (DEC-350) | `B/**` sauf les modules des autres lots ; `docs/help/en/tools/shipping.md` | `Cargo.toml` racine (le profil `game-profiling`, trois lignes ; la ligne `trim-paths = "object"` du profil `game-release`) ; `rust-toolchain.toml` (la ligne `channel`, 1.100.0 → 1.101.0, et son commentaire) ; `crates/t3dd_command/src/codes.rs` (une ligne, précision D-15) et le refus à la porte des commandes (précision D-15) ; `crates/t3dd_project/src/shipped_rules.rs` (neuf) et `xtask/src/shipped_build.rs` (l'appel, précision D-10) ; textes des précisions D-10 et D-15 dans `workspace.md` et `commandes.md` ; `tools/crates.tsv` (ligne de `t3dd_bundle` mise à jour) | `registre-cuisson-livraison` (018) | essais du lot, §12.3 ; `tools/check.sh` |
 | `jeu-livre-fiche-apple` | `B/src/apple/{facts,entitlements,rights,app}.rs` : fiche d'identité (reprise de l'éditeur), droits par module, `.app`, `lipo` | `B/src/apple/{facts,entitlements,rights,app}.rs` | `crates/t3dd_editor/src/bundle.rs` et `crates/t3dd_editor/build.rs` (la fonction retirée, l'appel à `t3dd_bundle`, le `#[path]`) ; `crates/t3dd_editor/Cargo.toml` (une ligne) | `jeu-livre-socle-commande` | `editor_takes_facts_from_bundle` ; essais du lot |
 | `jeu-livre-signature-apple` | enveloppes `codesign`, `notarytool`, `stapler`, `syspolicy_check`, `hdiutil`, `ditto` ; étapes `sign`, `notarize`, `staple`, `archive` sous macOS ; commandes `project.notary.*` | `B/src/apple/{sign,notary,staple,dmg,check}.rs` | coutures | `jeu-livre-fiche-apple` | `production_mac_passes_syspolicy_check` sur la machine de mesure |
 | `jeu-livre-windows` | dossier, écrivain de `.res`, `signtool` (deux voies), contrôle | `B/src/windows/**` | coutures | `jeu-livre-socle-commande` | essais du lot (sur la CI Windows) |
-| `jeu-livre-linux` | dossier, `.desktop`, conteneur du SDK, `tar.zst`, signature détachée | `B/src/linux/**` | coutures | `jeu-livre-socle-commande` | essais du lot (CI Linux) |
+| `jeu-livre-linux` | dossier, `.desktop`, conteneur du SDK, `tar.zst`, signature détachée ; cible `server` (demande de `028-reseau`) | `B/src/linux/**` | coutures | `jeu-livre-socle-commande` | essais du lot (CI Linux) |
 | `jeu-livre-mobiles` | APK, AAB, IPA, `apksigner`, profils d'iOS | `B/src/{android,ios}/**` | coutures | `jeu-livre-fiche-apple` | essais du lot ; conçu sans être mesuré |
 | `jeu-livre-consoles` | trait `BundlePlatform` documenté pour les dépôts privés ; aucune plateforme réelle ici | `B/src/console.rs` | coutures | `jeu-livre-socle-commande` | doc et essai d'une plateforme factice |
 | `jeu-livre-symboles` | étape `symbols`, magasin, contrôle des traces, `project.symbol.*`, `project.crash.read` | `B/src/symbols/**`, `B/src/crash_read.rs` | coutures | `jeu-livre-socle-commande` | `bench/binaire-sans-trace` à 0 sur macOS |
-| `jeu-livre-niveaux-cpu` | double compilation x86-64 (étape `compile`), copie des deux exécutables, contrôle de la marque de niveau ; la relance au lancement est écrite par `core.md` (demande D-16) | `B/src/cpu_levels.rs` | coutures | `jeu-livre-socle-commande` ; D-16 tenue pour l'essai de bout en bout | `relaunch_picks_v3_when_supported` (sur le jeu d'essai, CI Linux) |
-| `jeu-livre-plantage` | `t3dd_crash` : module, veilleur, canal, minidump, rapport, repli ; commandes `crash.info`, `crash.report.list`, `.read`, `.clear`, `crash.simulate` | `C/**` sauf `C/src/send/**`, `C/src/consent/**`, `C/src/platform/windows_arm64.rs`, `C/src/boot_record.rs` ; ligne neuve de `tools/crates.tsv` | — | D-1 c tenue | essais du lot ; `bench/plantage-minidump` sur macOS |
+| `jeu-livre-niveaux-cpu` | double compilation x86-64 (étape `compile`), copie des deux exécutables, contrôle de la marque de niveau ; la relance au lancement est portée par `jeu-livre-precision-main` | `B/src/cpu_levels.rs` | coutures | `jeu-livre-socle-commande`, `jeu-livre-precision-main` | `relaunch_picks_v3_when_supported` (sur le jeu d'essai, CI Linux) |
+| `jeu-livre-plantage` | `t3dd_crash` : module, veilleur, canal, minidump, rapport, repli ; commandes `crash.info`, `crash.report.list`, `.read`, `.clear`, `crash.simulate` | `C/**` sauf `C/src/send/**`, `C/src/consent/**`, `C/src/platform/windows_arm64.rs`, `C/src/boot_record.rs` ; ligne neuve de `tools/crates.tsv` | — | `jeu-livre-precision-main` pour l'essai de bout en bout | essais du lot ; `hang_report_keeps_game_running` ; `bench/plantage-minidump` sur macOS |
 | `jeu-livre-plantage-envoi` | accord, fenêtre, envoi en processus à part ; `crash.report.approve`, `.reject` | `C/src/send/**`, `C/src/consent/**` | `C/src/lib.rs` (la ligne `mod`) | `jeu-livre-plantage` ; D-2 tenue | `nothing_sent_without_consent` |
 | `jeu-livre-plantage-frontiere` | crate-frontière ; branche aarch64 de `t3dd_crash` | `W/**` ; `C/src/platform/windows_arm64.rs` | `C/src/platform/mod.rs` (une ligne) ; `tools/frontieres-autorisees.txt` (écrit par l'agent qui conduit, DEC-086) | `jeu-livre-plantage` | `windows_arm64_monitor_writes_dump` (CI Windows ARM, sinon conçu) |
 | `jeu-livre-correctifs-outil` | `project.patch.generate`, `.check`, `.describe` ; fusion ; dossier du canal | `B/src/patch/**` sauf `exe.rs` | coutures | `jeu-livre-socle-commande` ; D-6, D-8 tenues | `bench/delta-livraison` publié |
 | `jeu-livre-binaire-correctif` | correctifs d'exécutable (fabrication et application) | `B/src/patch/exe.rs`, `U/src/exe_patch.rs` | `U/src/lib.rs` (une ligne) | `jeu-livre-correctifs-outil`, `jeu-livre-mise-a-jour` ; D-11 tenue | `exe_patch_rebuilds_signed_bytes` |
 | `jeu-livre-mise-a-jour` | `t3dd_update` : états, manifeste, plan, installation par 017, échange, retour ; commandes `update.*` | `U/**` sauf `U/src/exe_patch.rs` ; ligne neuve de `tools/crates.tsv` | — | `jeu-livre-correctifs-outil` ; `io-telechargement` (017, donc le conseil en brevets) ; D-2 tenues | essais du lot ; `prep-reprise-coupure` |
-| `jeu-livre-demarrage` | écriture de `boot.json` à partir de l'événement `engine.boot.finished` ; essais du dossier des données | `C/src/boot_record.rs`, `C/tests/boot_record.rs` | `C/src/lib.rs` (la ligne `mod`) | `jeu-livre-plantage` ; D-1 a tenue | `boot_record_keeps_last_launches`, `data_folder_follows_project_name` |
+| `jeu-livre-precision-demarrage` | précisions D-1 a et D-1 b au texte de `core.md` §3.7 ; repères de démarrage et `engine.boot.finished` ; refus de `--fact` et `--grant` en production | aucun fichier en propre : tout est ligne partagée | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/006-…` (le texte de la précision, fin de §3.7) ; `crates/t3dd_engine/src/boot/mod.rs`, `crates/t3dd_engine/src/boot/arguments.rs`, `crates/t3dd_engine/src/events.rs` (lignes nommées en partie 026) | `jeu-livre-socle-commande` | `boot_phases_are_published_in_production`, `production_refuses_fact_and_grant` ; conformité du texte |
+| `jeu-livre-precision-main` | précisions D-1 c et D-16 au texte de `core.md` §3.6 ; relance au niveau x86-64-v3 ; appel du veilleur dans le `main` généré | `crates/t3dd_engine/src/boot/cpu_relaunch.rs` (neuf, sous la propriété de `core.md`) | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/005-…` (§3.6, texte de la précision) ; `crates/t3dd_engine/src/boot/mod.rs` (la ligne `mod`) ; `crates/t3dd_project/src/generate.rs` (deux appels) | `jeu-livre-plantage` | `relaunch_never_loops` ; `monitor_entered_before_facade` |
+| `jeu-livre-demarrage` | écriture de `boot.json` à partir de l'événement `engine.boot.finished` ; essais du dossier des données | `C/src/boot_record.rs`, `C/tests/boot_record.rs` | `C/src/lib.rs` (la ligne `mod`) | `jeu-livre-plantage`, `jeu-livre-precision-demarrage` | `boot_record_keeps_last_launches`, `data_folder_follows_project_name` |
 | `jeu-livre-editeur` | panneau « Livraison », onglets « Correctifs » et « Plantages » | `crates/t3dd_editor/src/shipping_panel.rs` et `crates/t3dd_editor/src/shipping_panel/**` (neufs) | `crates/t3dd_editor/src/panels.rs` (une ligne d'enregistrement du panneau) ; `crates/t3dd_editor/src/lib.rs` (la ligne `mod`) | `jeu-livre-socle-commande`, `jeu-livre-symboles` | essai : chaque action du panneau est une commande |
 | `jeu-livre-bancs` | fiches et programmes des bancs du §12.2 ; `examples/jeu-livre-essai` | `bench/build-application/**`, `bench/demarrage-premier-lancement/**`, `bench/delta-livraison/**`, `bench/signature-mac/**`, `bench/plantage-minidump/**`, `bench/binaire-sans-trace/**`, `examples/jeu-livre-essai/**` | `Cargo.toml` racine (liste `members` : une entrée par banc et une pour l'exemple, comme `bench/shared` et `examples/p1-simulation`) | les lots qu'il mesure | bancs publiés avec machine, commande, commit |
 

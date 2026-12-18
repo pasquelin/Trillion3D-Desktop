@@ -321,7 +321,7 @@ Ordre d'application, dans l'état `installing` :
   l'ancien fichier comme **préfixe de référence** (le mécanisme de `zstd --patch-from`), niveau
   `project.patch.exe_level` (défaut 19 ; l'étude mesure 7,57 % de la taille au niveau 21, 022 §6.2 [S15]),
   fenêtre `window_log` = log2 de la taille de l'exécutable arrondie au-dessus ; par `compress_with_prefix`
-  de `t3dd_zstd_c_bridge` sous l'option `encode` (demande D-11).
+  de `t3dd_zstd_c_bridge` sous l'option `encode` (D-11, accordée par 017).
 - **Application** (chez le joueur, `update`) : `decompress_with_prefix` (D-11), en flux, mémoire bornée par
   la fenêtre (§3.12 de la partie 027) ; résultat vérifié par BLAKE3.
 - **Repli** : un correctif absent ou une empreinte fausse → le fichier entier.

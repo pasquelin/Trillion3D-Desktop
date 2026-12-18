@@ -96,7 +96,7 @@ ci-dessous.
 | marque de construction `t3dd.build_mark.v1` (sortie, options, modules, cible) et `project.module.check_presence` | `crates/t3dd_project/src/build_mark.rs`, `core.md` §3.6 | lue par l'étape `verify` pour prouver la sortie et les modules ; jamais doublée |
 | `t3dd_base::ShippedOutput` (`Development`, `Test`, `Production`) | `crates/t3dd_base/src/module.rs` | le type de l'argument `output` ; aucun type neuf |
 | options du jeu `t3dd-development` et `t3dd-test`, marques `only_in` (`all`, `test`, `development`) | `core.md` §3.2, `commandes.md` §3.2.3 | la commande allume l'option de la sortie demandée, rien d'autre |
-| `dev.shipped_build.check` (aucune aide d'essai dans un build livré ; refus de la clé de développement) | `xtask/src/shipped_build.rs`, `workspace.md`, décisions 046 et 049 de son dossier | l'étape `verify` rejoue la même règle sur le binaire du jeu (appel de la même fonction, aucune copie) ; demande D-10 |
+| `dev.shipped_build.check` (aucune aide d'essai dans un build livré ; refus de la clé de développement) | `xtask/src/shipped_build.rs`, `workspace.md`, décisions 046 et 049 de son dossier | l'étape `verify` rejoue la même règle sur le binaire du jeu (appel de la même fonction, aucune copie) ; précision D-10, lot `jeu-livre-socle-commande` |
 | dossiers de la personne (`config`, `data`, `cache`, `runtime`), lus une fois, jamais devinés | `crates/t3dd_user_folders` (660 lignes) | base du dossier des données du joueur, des rapports de plantage et du cache d'installation |
 | droits des réglages (`writer = player` ou `author`), fichier du joueur en JSON, table cuite des sources de l'auteur, `--set` borné aux réglages du joueur dans un jeu livré, option `author-files` éteinte par la préparation d'un jeu livré | `reglages.md` §3.8, §3.11 | la liste blanche de Q-12 ; la commande éteint `author-files` aux deux sorties (comme `reglages.md` §3.11 le demande à ce design) |
 | lecture des arguments de lancement : tout argument inconnu refusé et nommé | `crates/t3dd_engine/src/boot/arguments.rs` | reprise ; deux refus de plus en sortie « production » demandés à `core.md` (D-1) |
@@ -124,10 +124,10 @@ ci-dessous.
 | format des conteneurs, de la table, du manifeste, du registre embarqué | 018 | demandes D-5 à D-8 |
 | cuisson de livraison, compression, signature et chiffrement des tables | 018 | appelé |
 | montage, priorité de lecture, vérification, déchiffrement, téléchargement, cache d'installation | 017 | appelé ; demandes D-2 à D-4 |
-| ordre de démarrage, lecture des arguments, marque de construction | `core.md` | demande D-1 |
+| ordre de démarrage, lecture des arguments, marque de construction | `core.md` | précisions D-1 et D-16, lots `jeu-livre-precision-demarrage` et `jeu-livre-precision-main` |
 | droits des réglages, fichier du joueur | `reglages.md` | appelé |
 | sorties, module `link`, grammaire des commandes, travaux | `commandes.md` | appelé |
-| profils de Cargo du manifeste racine, `dev.shipped_build.check` | `workspace.md` | une ligne partagée (profil `game-profiling`) ; demande D-10 |
+| profils de Cargo du manifeste racine, `dev.shipped_build.check` | `workspace.md` | une ligne partagée (profil `game-profiling`) ; précision D-10, lot `jeu-livre-socle-commande` |
 | gestionnaire de plantage, veilleur, rapport, accord, envoi | ce design (`t3dd_crash`, `t3dd_crash_bridge`) | écrit |
 | client de mise à jour de notre canal | ce design (`t3dd_update`) | écrit |
 | hôte des mods | `code-de-jeu.md` | demande D-9 |
@@ -137,26 +137,76 @@ ci-dessous.
 
 ## Demandes aux autres designs
 
-Chaque demande s'écrit, par son propriétaire, dans le texte de son design (DEC-322). Aucune ne retire une
-promesse.
+Deux sortes : les **demandes aux designs brouillons** (017, 018, `code-de-jeu.md`), écrites et accordées
+par leurs propriétaires ; les **précisions aux designs validés de P1** (`core.md`, `workspace.md`,
+`commandes.md`), écrites par un lot nommé de ce design dans le texte du design visé, sans retirer de
+promesse (DEC-264, DEC-322), et relues par la conformité.
 
-| N° | À qui | Ce qui est demandé | Pourquoi | Lot de ce design qui l'attend |
-|----|-------|--------------------|----------|-------------------------------|
-| D-1 | `core.md` (§3.7, `t3dd_engine`) | (a) des **repères de démarrage** : l'instant `MonotonicClock` de la fin de chacune des huit étapes de §3.7 et de la première présentation (lu chez `presentation.md`), gardés dans un tableau fixe, publiés par l'événement `engine.boot.finished {phases_ns}` et lus par `engine.info` ; présents dans **toute** sortie ; (b) en sortie « production », refuser `--fact` et `--grant` comme arguments inconnus (`link` est absent ; un fait forcé ne sert qu'aux essais) ; (c) le `main` généré appelle `t3dd_crash::enter_monitor_if_asked()` avant la façade quand le module `crash` est pris | EX-9 ; `LVR-F3` ; partie 030 | `jeu-livre-demarrage`, `jeu-livre-plantage` |
-| D-2 | 017 (`t3dd_io`) | rendre public le **connecteur HTTPS** du téléchargement (`rustls` et ses racines, `hyper` client), une fonction `https_client(settings) -> HttpsClient`, pour que l'envoi des rapports et la mise à jour ne recopient pas la configuration du transport | « le commun vit une seule fois » | `jeu-livre-plantage-envoi`, `jeu-livre-mise-a-jour` |
-| D-3 | 017 (§3.15) | **montage paresseux et parallèle** : au démarrage, monter le manifeste et le conteneur de démarrage seulement ; un autre conteneur se monte (lecture de sa table, vérification) au premier paquet demandé qu'il porte, en tâche de fond, en parallèle avec les autres montages ; le rang du conteneur vient du registre embarqué (D-5) | EX-15 ; `LVR-F11` | `jeu-livre-demarrage` |
-| D-4 | 017 (§3.14) | une commande `io.key.add {key_id, key}` (classe `control`, valeur jamais écrite au journal ni dans le relevé des appels) et le **montage en attente** d'un conteneur chiffré dont la clé manque (état `waiting_key` lisible par `io.status`), repris à l'arrivée de la clé | DEC-300 point 2 : « la clé, s'il y en a, arrive à l'activation » | aucun (le jeu appelle `io.key.add`) |
-| D-5 | 018 (§3.37, registre embarqué) | écrire dans les 2 octets de bourrage de chaque entrée du registre embarqué le **rang du conteneur** qui l'emporte (rang dans la liste du manifeste) | index racine de Q-7 sans structure neuve | `jeu-livre-demarrage` |
-| D-6 | 018 (§3.37, manifeste `game.t3dm`) | quatre champs : `release_version` (u64, croissant d'une livraison à l'autre), `expires_unix_s` (u64, 0 = jamais), par conteneur `priority` (i16, explicite) et `role` (`base`, `patch`, `boot`) ; et une section `app_files` (chemin relatif, taille, empreinte BLAKE3, sorte `executable` ou `resource`, correctifs offerts : empreinte de départ → nom du fichier `.zst`), écrite par `t3dd_bundle` au scellé (partie 028, §3.23) | EX-11 ; refus d'un retour en arrière (TUF) | `jeu-livre-correctifs-outil` |
-| D-7 | 018 (§3.34) | une **classe d'étendue « démarrage »** : les étendues du paquet de démarrage et des paquets lus avant la première image dans les traces enregistrées prennent le codec `cook.pack.boot_codec` (défaut `lz4`, choix `none`), sous le plafond `cook.pack.boot_class_max_bytes` ; l'auteur force la classe d'un asset, jamais un niveau | Q-6 (DEC-343) | aucun (018 l'écrit) |
-| D-8 | 018 (§3.30, §3.32) et 017 (§3.15) | **la partie de correctif** : un conteneur livré de drapeau neuf `patch` peut avoir `file_count > 1` ; le fichier 0 est lui-même ; les fichiers 1 à n sont des conteneurs de base nommés par leur nom et leur `content_root` ; une étendue réutilisée porte le drapeau `by_identity`, le rang du conteneur de base, son empreinte, et un décalage nul ; 017 l'accepte pour un conteneur `patch` (et seulement lui), vérifie le `content_root` de chaque base montée, et trouve l'étendue par son empreinte dans la table de la base installée (index trié des préfixes d'empreinte, bâti au montage) ; 018 expose son écrivain de table (`ContainerWriter`) à `t3dd_bundle` | DEC-344 (recouvrement à la lecture, aucun fichier recomposé, aucun décalage d'une version ancienne, partie 028 §3.16.2) | `jeu-livre-correctifs-outil` |
-| D-9 | `code-de-jeu.md` (`t3dd_wasm_host`) | sur Apple, iOS et consoles, l'hôte des mods interprète par défaut (Pulley d'ici le banc Pulley contre Wasmi, DEC-353) ; la compilation à la volée est un réglage de l'auteur `mods.execution = native`, **éteint par défaut** (DEC-350), dont le choix sous macOS demande le droit `allow-jit` que la commande assemble ; mods en composants WebAssembly (WIT), temps compté en carburant, aucun état propre en mémoire WebAssembly (DEC-353) ; le cache des modules compilés en bytecode vit dans `<cache>/<data_folder>/mods/` | DEC-343 (Q-16), DEC-350, DEC-353 | `jeu-livre-signature-apple` (assemblage du droit) |
-| D-10 | `workspace.md` (`xtask/src/shipped_build.rs`) | rendre la fonction de règle de `dev.shipped_build.check` appelable par `t3dd_bundle` (bibliothèque `shipped_rules` d'outillage, ou déplacement dans `t3dd_project`) pour que l'étape `verify` prouve la même règle sur un jeu, sans copie | aucun doublon | `jeu-livre-socle-commande` |
-| D-11 | 017 (`t3dd_zstd_c_bridge`) | une fonction `decompress_with_prefix(dst, src, prefix, window_log_max)` (référence de préfixe de libzstd, le mécanisme de `--patch-from`) et, sous l'option `encode`, `compress_with_prefix(dst, src, prefix, level, window_log)` ; même dossier `unsafe` (aucun chez nous : la crate `zstd` l'offre) | DEC-344 (exécutable) | `jeu-livre-binaire-correctif` |
-| D-13 | `commandes.md` (§9.3) | aucun verbe neuf : toutes les commandes de ce design prennent des verbes de la liste fermée (`run`, `check`, `generate`, `read`, `approve`, `reject`…) ; un domaine de module neuf `crash` et un `update` (modules de même nom) ; rien à réserver | — | — |
-| D-14 | 017 (§3.15) | un emplacement de montage « à un décalage de base dans un fichier » (`MountLocation::PathAt { path, base_offset }`) : les décalages de la table s'ajoutent à `base_offset` | conteneurs rangés sans compression dans un APK (Android), lus sans copie | `jeu-livre-mobiles` |
-| D-15 | `commandes.md` (registre des codes) | un code `command.not_open_to_player` : une commande appelée par du texte dans un jeu livré hors de la liste `project.bundle.player_commands` ; une ligne du registre des codes, écrite par le lot `jeu-livre-socle-commande` comme ligne partagée | DEC-300 point 3 | `jeu-livre-socle-commande` |
-| D-16 | `core.md` (`t3dd_engine`, `main` généré par `t3dd_project`) | la **relance au niveau `x86-64-v3`** (partie 027, §3.9) : une fonction de la façade, appelée la première dans le `main` généré, avant tout réglage ; elle lit les capacités, cherche `<nom>-v3` à côté, relance par `exec` (Linux) ou par un processus enfant attendu (Windows), pose `T3DD_CPU_LEVEL=v3` ; essai `relaunch_never_loops` | T-BUILD-2, DEC-096 ; un seul propriétaire pour le code qui vit dans le jeu | `jeu-livre-niveaux-cpu` (essai de bout en bout) |
+### Demandes accordées par les designs brouillons
+
+| N° | À qui | Ce qui est accordé (texte du propriétaire) | Où | Lot de ce design qui l'emploie |
+|----|-------|---------------------------------------------|----|--------------------------------|
+| D-2 | 017 | `t3dd_io::net::https_client(&NetSettings) -> HttpsClient`, sous l'option `io-https` (dont `io-download` dépend) : même `rustls`, mêmes racines | 017, partie 014 §4.1 ; §13.3.2 de sa partie 015 ; lot `io-telechargement` | `jeu-livre-plantage-envoi`, `jeu-livre-mise-a-jour` |
+| D-3 | 017 | montage paresseux et parallèle ; réglage `io.mount.max_parallel` (défaut 4) ; une demande attend son montage sans bloquer (état `Queued`) | 017, partie 010 §3.15 ; lot `io-socle` | `jeu-livre-demarrage` (essai `boot_mounts_only_used_containers` tenu par 017) |
+| D-4 | 017 | `io.key.add {key_id, key}` (jamais journalisée ni relevée) ; montage en attente `waiting_key` lu par `io.status` | 017, partie 010 §3.15, partie 014 §9 ; lot `io-socle` | aucun (le jeu l'appelle) |
+| D-5 | 018 (écrit), 017 (lu) | les 2 octets de bourrage de l'entrée du registre embarqué deviennent `container` (`u16`, rang dans la liste du manifeste) | 018, partie 013 §3.37 ; lots `registre-cuisson-format`, `registre-cuisson-livraison` | `jeu-livre-demarrage` |
+| D-6 | 018 (écrit), 017 (lit `priority` et `role`) | `release_version`, `expires_unix_s`, `priority`, `role` par conteneur, section `app_files` ; `ManifestWriter` public (option `write`) ; réglage `cook.release.priorities` ; refus d'une version qui ne croît pas ; `release_version` et `expires_unix_s` ne servent qu'ici (refus d'un retour en arrière, partie 028 §3.19) | 018, partie 013 §3.37 ; 017, §13.3.2 | `jeu-livre-correctifs-outil`, `jeu-livre-mise-a-jour` |
+| D-7 | 018 | classe d'étendue « démarrage » : drapeau `boot_class`, `cook.pack.boot_codec` (`lz4` par défaut, `none`), `cook.pack.boot_class_max_bytes`, classe forcée par asset, jamais un niveau ; rien à faire chez 017 | 018, partie 013 §3.34, partie 015 | aucun (018 l'écrit) |
+| D-8 | 018 et 017 (DEC-360) | conteneur `patch` (bit 5 de `flags`) seul à pouvoir avoir `file_count > 1` ; section `bases` (nom et `content_root`) ; étendue réutilisée : drapeau `by_identity`, `file` = rang de sa base, `offset` = 0, `digest` ; 017 vérifie le `content_root` et trouve l'étendue par son empreinte dans la table de la base installée ; écrivain `ContainerWriter::new_patch(bases: &[PatchBaseSpec])` et `add_reused_extent(base, digest)` publics | 018, partie 013 §3.32, §3.36.1 ; 017, partie 010 §3.15 et F-3 ; lots `registre-cuisson-format`, `io-socle` | `jeu-livre-correctifs-outil` |
+| D-9 | `code-de-jeu.md` | tenue (sa demande D-6 en réponse) : Pulley par défaut sous Apple, iOS et consoles ; `mods.execution` ; cache en `<cache>/<data_folder>/mods/` ; composants WIT, carburant, aucun état propre (DEC-353) ; `native` éteint par défaut (DEC-350) | `029-…/007-…`, demandes, D-6 ; lot `code-de-jeu-mods-hote` | `jeu-livre-signature-apple` (assemblage du droit) |
+| D-11 | 017 | `decompress_with_prefix(dst, src, prefix, window_log_max)` et, sous `encode`, `compress_with_prefix(…)` dans `t3dd_zstd_c_bridge`, option `prefix`, **livrée avec le module `update` indépendamment du banc des décodeurs** ; aucun `unsafe` chez nous | 017, §13.3.2 ; lot `io-zstd-c`, essai `prefix_round_trips` | `jeu-livre-binaire-correctif` |
+| D-14 | 017 | `MountLocation::PathAt { path, base_offset }` | 017, partie 014 §4.1, partie 010 §3.15 ; lot `io-socle` | `jeu-livre-mobiles` |
+
+Aucune demande refusée. D-12 est retirée (l'écriture passe par `t3dd_command::persist`, existant). D-13
+n'était pas une demande : toutes les commandes prennent des verbes de la liste fermée de `commandes.md`
+§9.3 ; les domaines `crash` et `update` sont ceux de modules de même nom.
+
+### Demandes reçues
+
+| De | Demande | Réponse | Où |
+|----|---------|---------|----|
+| `code-de-jeu.md` (`029-…/007-…`, D-3) | `t3dd_crash::report_hang(&HangContext)` : minidump de tous les fils sans arrêter le jeu, avec système, pas, dernières commandes ; rend quand le fichier est écrit | **accordée** ; les fils sont suspendus pendant l'écriture seulement (lecture d'un autre processus) ; durée publiée par `bench/plantage-minidump` | partie 030, §3.50.1 ; partie 031, §4.2 ; lot `jeu-livre-plantage` |
+| `code-de-jeu.md` (D-6) | réponse à notre D-9 | tenue | ci-dessus |
+| `028-reseau` (`011-…`, demandes) | une cible de livraison pour l'hôte `Server` (Linux x86-64 et arm64 d'abord), avec le contrôle du graphe des crates serveur de P1, sans commande neuve | **accordée** : cible `server` de `project.bundle.run` ; étape `verify` qui rejoue le contrôle de `core.md` §3.6 ; aucune fenêtre ; envoi des plantages par `crash.send.server_auto` | partie 027, §3.10 ; partie 030, §3.53 ; lot `jeu-livre-linux` |
+
+### Précisions aux designs validés de P1, portées par un lot nommé
+
+Chaque lot écrit le texte ci-dessous **à la place indiquée du design visé**, sur sa branche, puis le code
+dans la crate du design visé, dont le propriétaire reste ce design ; aucune promesse n'est retirée
+(DEC-264) ; la conformité relit le texte avec le code.
+
+| N° | Design visé, place | Lot qui la porte | Fichiers de code touchés (lignes partagées) |
+|----|--------------------|------------------|---------------------------------------------|
+| D-1 a | `core.md`, fin de §3.7 (`001-socle-du-moteur-et-reglages/006-…`) | `jeu-livre-precision-demarrage` | `crates/t3dd_engine/src/boot/mod.rs` (le tableau des repères, une écriture par étape), `crates/t3dd_engine/src/events.rs` (le sujet `engine.boot.finished`), le champ `boot_phases_ns` d'`engine.info` |
+| D-1 b | `core.md`, §3.7, lecture des arguments | `jeu-livre-precision-demarrage` | `crates/t3dd_engine/src/boot/arguments.rs` (deux drapeaux refusés quand la sortie est `production`) |
+| D-1 c, D-16 | `core.md`, §3.6 (le `main` généré) | `jeu-livre-precision-main` | `crates/t3dd_project/src/generate.rs` (deux appels dans le `main` généré) ; fichier neuf `crates/t3dd_engine/src/boot/cpu_relaunch.rs` (la relance), sa ligne `mod` |
+| D-10 | `workspace.md`, partie 002 (règle de `dev.shipped_build.check`, décision 046 de son dossier) | `jeu-livre-socle-commande` | `xtask/src/shipped_build.rs` déplacé en fonction publique d'une crate d'outillage lue par `t3dd_bundle` (`crates/t3dd_project/src/shipped_rules.rs`, neuf), `xtask` l'appelle |
+| D-15 | `commandes.md`, registre des codes (§9) | `jeu-livre-socle-commande` | `crates/t3dd_command/src/codes.rs` (une ligne) et la porte des commandes (refus d'une commande hors liste appelée par du texte dans un jeu livré) |
+
+**Texte des précisions** (à recopier tel quel par le lot) :
+
+> **D-1 a (précision, jeu livré `023-…`).** La façade garde l'instant `MonotonicClock` de la fin de chacune
+> des huit étapes de ce §3.7, celui de la fin du montage du conteneur de démarrage et celui de la première
+> présentation, dans un tableau fixe de nombres, dans toute sortie ; elle les publie par l'événement
+> `engine.boot.finished {phases_ns}` et par le champ `boot_phases_ns` d'`engine.info`. Aucune chaîne,
+> aucune allocation après le démarrage. Essai `boot_phases_are_published_in_production`.
+>
+> **D-1 b (précision).** Dans une sortie « production », `--fact` et `--grant` sont des arguments inconnus,
+> refusés et nommés comme les autres. Les sorties « test » et de développement ne changent pas.
+>
+> **D-1 c et D-16 (précision).** Le `main` généré d'un jeu appelle, dans cet ordre et avant la façade :
+> la relance au niveau de processeur (`t3dd_engine::boot::relaunch_for_cpu_level`, présente seulement si le
+> jeu livre plusieurs niveaux x86-64 ; partie 027 §3.9 de `023-…`) ; puis `t3dd_crash::enter_monitor_if_asked`
+> si le module `crash` est pris. La relance pose `T3DD_CPU_LEVEL` et ne relance jamais deux fois (essai
+> `relaunch_never_loops`).
+>
+> **D-10 (précision).** La règle de `dev.shipped_build.check` vit dans une fonction publique d'outillage,
+> appelée par la commande du dépôt et par l'étape `verify` de la commande de production d'un jeu ; une seule
+> écriture.
+>
+> **D-15 (précision).** Le code `command.not_open_to_player` : dans un jeu livré, une commande appelée par
+> du texte (console, fichier de commandes, mod) et absente de la liste `project.bundle.player_commands` est
+> refusée par la porte unique. Les appels du code du jeu ne changent pas.
 
 ## 2.7 Brevets
 

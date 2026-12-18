@@ -71,7 +71,7 @@ Modules de `t3dd_bundle` (un fichier ou un dossier chacun ; noms des fichiers au
 `project.bundle.run {target, output, level, steps?, dry_run?}` crée un **travail** (`job.*` de
 `commandes.md` §3.4). Il :
 
-1. **résout le plan** : cible (`macos`, `windows`, `linux`, `android`, `ios`, `web`, ou le nom d'une
+1. **résout le plan** : cible (`macos`, `windows`, `linux`, `server`, `android`, `ios`, `web`, ou le nom d'une
    plateforme de console déclarée par son dépôt), sortie (`test` ou `production`, **sans défaut**,
    DEC-113), niveau (`test`, `check`, `production`, défaut `test`), réglages `project.bundle.*` lus une fois ;
 2. **vérifie les outils** que le plan demande (Cargo, cible installée, outils d'Apple, `signtool`, conteneur
@@ -247,7 +247,7 @@ rien dans le manifeste : les informations partent dans un fichier à part (`.dSY
 | Famille | Ce qui est livré | Sélection au lancement | Réglages |
 |---------|------------------|------------------------|----------|
 | Apple (macOS, iOS) | un exécutable par architecture, au plancher `apple-m1` pour aarch64 (existe, `workspace.md`) ; sous macOS, aarch64 seul par défaut (DEC-350 : Apple Silicon seul, Intel sur demande de l'auteur) ; si l'auteur ajoute x86_64, les deux tranches sont réunies par `lipo` | aucune : le système choisit la tranche ; les noyaux chauds choisissent leur chemin à l'exécution (`is_aarch64_feature_detected!`) | `project.bundle.macos.architectures` (défaut `[aarch64]`, DEC-350) |
-| x86-64 (Windows, Linux) | deux exécutables : `<nom>` au niveau de base (`project.bundle.cpu.x86_64_base`, défaut `x86-64`, le défaut de la cible de Rust) et `<nom>-v3` au niveau `x86-64-v3` | `<nom>` lit les capacités (`is_x86_feature_detected!` : `avx2`, `fma`, `bmi1`, `bmi2`, `lzcnt`, `movbe`, `f16c`) ; si toutes sont là et que `<nom>-v3` est à côté, il le **relance** (fonction écrite par `core.md`, demande D-16) avec les mêmes arguments et la variable `T3DD_CPU_LEVEL=v3` (qui empêche une boucle) : sous Linux par `exec` (`std::os::unix::process::CommandExt`, sûr), sous Windows par un processus enfant dont il attend la fin et rend le code de sortie | `project.bundle.cpu.x86_64_levels` (défaut `[base, v3]`), `project.bundle.cpu.select` (`relaunch` par défaut, `off`) |
+| x86-64 (Windows, Linux) | deux exécutables : `<nom>` au niveau de base (`project.bundle.cpu.x86_64_base`, défaut `x86-64`, le défaut de la cible de Rust) et `<nom>-v3` au niveau `x86-64-v3` | `<nom>` lit les capacités (`is_x86_feature_detected!` : `avx2`, `fma`, `bmi1`, `bmi2`, `lzcnt`, `movbe`, `f16c`) ; si toutes sont là et que `<nom>-v3` est à côté, il le **relance** (fonction écrite par `core.md`, précision D-16, lot `jeu-livre-precision-main`) avec les mêmes arguments et la variable `T3DD_CPU_LEVEL=v3` (qui empêche une boucle) : sous Linux par `exec` (`std::os::unix::process::CommandExt`, sûr), sous Windows par un processus enfant dont il attend la fin et rend le code de sortie | `project.bundle.cpu.x86_64_levels` (défaut `[base, v3]`), `project.bundle.cpu.select` (`relaunch` par défaut, `off`) |
 | aarch64 hors Apple (Windows, Linux, Android) | un exécutable au niveau de base de la cible | aucune ; noyaux choisis à l'exécution | — |
 
 La relance coûte un démarrage de processus ; `bench/demarrage-premier-lancement` la mesure sous Linux et
@@ -268,10 +268,27 @@ système (lettres, chiffres, `-`), réglage `project.bundle.identity.file_name` 
 | macOS, profil `store` | `.app` seule, contenu dans `Contents/Resources/content/` (paquet pour le magasin, sans notarisation) | dans l'application (bac à sable) |
 | Windows | dossier `<nom>/` : `<nom>.exe`, `<nom>-v3.exe`, `content/`, `licenses/` ; zip pour le canal direct, dossier de dépôt pour les boutiques | à côté |
 | Linux | dossier `<nom>/` : `<nom>`, `<nom>-v3`, `content/`, `licenses/`, `<nom>.desktop`, icônes ; `tar.zst` et sa signature Ed25519 détachée pour le canal direct | à côté |
-| Android | AAB pour le magasin, APK pour le canal direct ; conteneurs rangés **sans compression** dans l'archive, alignés sur `F_ALIGN` (16 384, 018) | dans l'archive, lus à leur décalage (demande D-14 à 017, partie 028, §3.13) |
+| Android | AAB pour le magasin, APK pour le canal direct ; conteneurs rangés **sans compression** dans l'archive, alignés sur `F_ALIGN` (16 384, 018) | dans l'archive, lus à leur décalage (accordée par 017, D-14, partie 028, §3.13) |
 | iOS, iPadOS | IPA (`Payload/<Nom>.app`), contenu dans l'application | dans l'application |
 | consoles | forme de la plateforme, écrite dans le dépôt privé de la console (trait `BundlePlatform`) | selon la plateforme |
 | web | renvoi à l'export (P8) | — |
+
+**La cible `server`** (demande de `028-reseau`, accordée ; DEC-136, DEC-137) : le programme de l'hôte
+`Server`, extrait du même projet par la même commande, sans commande neuve.
+
+- **Systèmes** : Linux x86-64 et aarch64 d'abord (mesurables : aarch64 natif dans un conteneur sur la machine
+  de mesure) ; Windows et macOS conçus sans être mesurés.
+- **Compilation** : `--features` de l'hôte `server` (`core.md` §3.12) ; l'étape `verify` rejoue le contrôle
+  du graphe du programme serveur de `core.md` (§3.6 : aucun module dont `hosts` ne nomme pas `server` :
+  fenêtre, carte graphique, son, interface) et refuse sinon (`project.bundle.server_graph_invalid`, avec le
+  module).
+- **Forme** : un dossier `<nom>-server/` (exécutable, `content/` filtré aux paquets que l'hôte `server`
+  charge, licences) et son `tar.zst` signé ; aucune fiche, aucune icône, aucun `.desktop` ; aucun niveau
+  x86-64-v3 par défaut (`project.bundle.server.cpu_levels`, défaut `[base]` : un serveur tourne sur une
+  machine que l'exploitant connaît ; l'auteur peut ajouter `v3`).
+- **Signature** : signature détachée Ed25519 du canal ; aucune signature du système.
+- **Plantages** : module `crash` sans fenêtre ; envoi par `crash.send.server_auto` (partie 030, §3.53).
+- **Image de conteneur** : hors de ce design ; l'orchestration de `028-reseau` part de ce dossier.
 
 **Le contenu est cherché** dans l'ordre de `project.bundle.content_locations` (défaut : `beside`, puis
 `resources`, puis `user_data`) ; le premier dossier qui porte un `game.t3dm` à la signature valide gagne.
