@@ -3,7 +3,7 @@
 > Pour l'agent qui conduit le chantier. Rédigé le 2026-11-17 par un architecte, à partir du
 > §14 « Découpage en lots » des sept designs de P1 (tous `SOUMIS`, aucun `VALIDÉ`), du §14 de
 > `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` (passes du lot LT), de `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/001-chantier-coeur.md`, de
-> `docs/regles/12-lancer-les-agents.md` (« Règles de parallélisme ») et de `docs/specs/000-suivi/032-etat.md`.
+> `docs/regles/12-lancer-les-agents.md` (« Règles de parallélisme ») et de `docs/specs/A-FAIRE-DANS-L-ORDRE.md`.
 > **Mis à jour sur les designs du commit `154fa75`.** `e26283b` a fermé les 24 incohérences
 > de la première version (`6d459c3`), `db22750` les 14 de la deuxième (`82d71a7`), `154fa75`
 > les trois de la troisième (§4.3) : plus aucune n'est ouverte. Ce document ne change aucun
@@ -185,7 +185,7 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 | les modules des réglages de `t3dd_ecs`, `t3dd_frame`, `t3dd_scene` (`src/settings/`, DEC-236, `reglages.md` amendement 19 point 13) | le lot de levée crée le module et y déclare ce que le code fusionné lit (`levee-ecs-a`, `levee-frame`, `levee-scene`) ; chaque lot suivant qui déclare (`ecs-L7`, `ecs-L8`, `frame-L6`, `scene-L7`) a **son fichier** dans le module, créé vide par le lot de levée | aucun fichier commun : un fichier par lot |
 | les fichiers d'`ecs-L6a` que lève `levee-ecs-b`, puis qu'`ecs-L6c` reprend (`src/entity/world.rs`, `src/storage/mod.rs`, `src/change/log.rs`, `src/deferred/lanes.rs`…) | `ecs-L6a`, puis `levee-ecs-b`, puis `ecs-L6c` | lots successifs : `levee-ecs-b` attend la fusion d'`ecs-L6a`, `ecs-L6c` celle de `levee-ecs-b` |
 | `xtask/**`, `tools/conformity/**`, `bench/shared/**` après `core-LT5` | `levee-tooling`, puis `core-LT6` | `core-LT6` attend la fusion de `levee-tooling` |
-| `docs/specs/000-suivi/032-etat.md` | l'agent qui conduit seul | jamais dans un arbre de lot |
+| `docs/specs/A-FAIRE-DANS-L-ORDRE.md` | l'agent qui conduit seul | jamais dans un arbre de lot |
 
 Dans une crate, les §14 règlent le partage par coquilles (`ordonnanceur-L2`, `ecs-L3`,
 `frame-L0`, `scene-L0`, `reglages-L1`) et par un seul propriétaire du manifeste, qui déclare

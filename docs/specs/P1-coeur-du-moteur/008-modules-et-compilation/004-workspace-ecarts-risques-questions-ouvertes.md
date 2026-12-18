@@ -37,7 +37,7 @@ Index : [workspace.md](001-workspace-sommaire-et-validation.md)
   Limites : la boucle d'attente n'a pas été comparée sous une charge au-dessus de la
   limite ; les scripts de comparaison ne sont pas versionnés. Prise à la lettre, la règle
   demande une reprise, une commande par série. C'est un choix de l'agent qui conduit le
-  chantier, consigné dans `docs/specs/000-suivi/032-etat.md`, à relire par le mainteneur.
+  chantier, consigné dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`, à relire par le mainteneur.
 - **Les variantes sortent des premières versions du protocole.** Tous les chiffres qui
   portent un choix du lot 3 (`cc` au niveau 0, `lld`, Cranelift, `-Zthreads=8`, release,
   niveaux de CPU) ont été lancés sans attente, puis avec une attente sur le seul processus
@@ -57,7 +57,7 @@ Index : [workspace.md](001-workspace-sommaire-et-validation.md)
   DEC-098, script traduit et en-tête corrigé, fusionné le 2026-11-17 (commit `2c570ad`).
 
 **Choix faits en l'absence du mainteneur (DEC-090)**, repris tels quels de
-`docs/specs/000-suivi/032-etat.md` :
+`docs/specs/A-FAIRE-DANS-L-ORDRE.md` :
 
 | Date | Choix | D'où vient la réponse |
 |------|-------|-----------------------|
@@ -159,7 +159,7 @@ sélection du niveau de CPU et les chemins de sources dans le build livré (P7).
 
 **Questions pour le mainteneur** (aucune posée pendant son absence ; à la porte) :
 
-**Réponses du mainteneur, le 2026-11-17**, par questionnaire (`docs/specs/000-suivi/052-decisions.md`) ;
+**Réponses du mainteneur, le 2026-11-17**, par questionnaire (`docs/regles/13-decisions.md`) ;
 le texte des questions est laissé tel qu'il a été posé :
 
 | Question | Réponse | Décision |

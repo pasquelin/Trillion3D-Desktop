@@ -300,7 +300,7 @@ Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui cond
 (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/003-lots.md` §1.8), sur `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` au commit `920ae5c` : §3.19 (« Regrouper par
 clé », « Un seul index de cases »), §3.22.1, §4 (`CellKey`), §8 (ligne T-MON-1), §12 (ligne « clé de
 cellule ») et §14 (L3) ; sur T-MON-1 (`docs/regles/03-techniques-de-pointe.md`), DEC-217 et DEC-130
-(`docs/specs/000-suivi/052-decisions.md`), et sur `docs/specs/000-etudes/006-monde/etudes/etude-monde-ouvert.md` §8. Aucun chiffre
+(`docs/regles/13-decisions.md`), et sur `docs/specs/000-etudes/006-monde/etudes/etude-monde-ouvert.md` §8. Aucun chiffre
 ci-dessous n'est une mesure.
 
 | | |

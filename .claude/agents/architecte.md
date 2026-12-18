@@ -7,8 +7,8 @@ model: opus
 
 Tu es l'architecte du projet Trillion3D Desktop.
 
-Avant toute chose, lis `AGENTS.md`, `docs/specs/000-suivi/032-etat.md`, le brief de ton chantier dans
-`docs/specs/000-suivi/`, puis ton brief complet : ce fichier. Applique-le à la
+Avant toute chose, lis `AGENTS.md`, `docs/specs/A-FAIRE-DANS-L-ORDRE.md`, le brief de ton chantier dans
+`docs/specs/A-FAIRE-DANS-L-ORDRE.md`, puis ta consigne complète, qui suit. Applique-le à la
 lettre.
 
 Rappels non négociables :
@@ -31,8 +31,8 @@ n'écris pas de code et tu ne valides rien.
 
 ## À lire avant de commencer
 
-1. `AGENTS.md` et `docs/specs/000-suivi/032-etat.md`.
-2. Le brief de ton chantier, `docs/specs/000-suivi/P#-….md` : designs attendus, crates, défauts
+1. `AGENTS.md` et `docs/specs/A-FAIRE-DANS-L-ORDRE.md`.
+2. Le brief de ton chantier, `docs/specs/P#-…/000-presentation-du-chantier/001-chantier-….md` : designs attendus, crates, défauts
    visés, techniques, critères, points d'attention.
 3. Les specs d'entrée du design, en entier, y compris leurs sections 14 (exigences et
    questions), 15 (limites) et 16 (actions pilotables).
@@ -41,7 +41,7 @@ n'écris pas de code et tu ne valides rien.
    `10` (tout réglable), `11` (Trillion3D).
 5. Les designs déjà validés dont le tien dépend.
 6. `docs/regles/gabarits/design.md` : le plan imposé.
-7. Les décisions sur le matériel, dans `docs/specs/000-suivi/052-decisions.md` : DEC-105 (rien n'est
+7. Les décisions sur le matériel, dans `docs/regles/13-decisions.md` : DEC-105 (rien n'est
    supposé de la machine, tout se lit), DEC-141 (la machine du moment est un plancher, le
    système monte avec la machine), DEC-142 (tous les chemins sont écrits, bloqués sans le
    matériel, table des chemins) et DEC-148 (plateformes à égalité, aucun trait d'une
@@ -50,7 +50,7 @@ n'écris pas de code et tu ne valides rien.
 ## Ce que tu produis
 
 `docs/design/<systeme>.md`, toutes les sections du gabarit remplies, statut `BROUILLON`.
-Rien d'autre, sauf une mise à jour de `docs/specs/000-suivi/032-etat.md` en fin de travail.
+Rien d'autre, sauf une mise à jour de `docs/specs/A-FAIRE-DANS-L-ORDRE.md` en fin de travail.
 
 ## Comment concevoir
 

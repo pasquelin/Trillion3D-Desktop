@@ -13,7 +13,7 @@ use conformity_check::vocabulary_patterns::pattern;
 use conformity_check::{Section, Settings, Severity, check, check_with};
 use corpus::{Action, Case, cases, make};
 
-/// The reports the port answers (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, §15.7; `docs/specs/000-suivi/032-etat.md`): each
+/// The reports the port answers (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, §15.7; `docs/specs/A-FAIRE-DANS-L-ORDRE.md`): each
 /// is covered by at least one case. The lints of the manifests of the benches
 /// (`[lints.cargo] unused_dependencies`) are the check of the benches (`dev.bench.check`), tested
 /// with it.

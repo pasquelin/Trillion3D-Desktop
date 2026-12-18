@@ -885,7 +885,7 @@ interquartile ; au p99, la médiane des p99 des exécutions et l'écart interqua
 deux fois le plus grand écart interquartile, au pas de l'horloge divisé par N ; aucun seuil
 relatif (DEC-130) ; un contrôle « A contre A » passé dans la même séance. **Ce que fait le
 chiffre** (point 34 (c)) : **issue 1** (dans le bruit, ou plus rapide, au p50 et au p99) :
-l'écart suivi dans `docs/specs/000-suivi/032-etat.md` depuis la fusion de `tasks-fin-sans-blocage` se ferme, et
+l'écart suivi dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md` depuis la fusion de `tasks-fin-sans-blocage` se ferme, et
 le rapport de P1 donne les deux médianes, les deux p99 et leurs écarts interquartiles
 (`paths[0]`) ; **issue 2** (plus lent au-delà du bruit, au p50 ou au p99) : une perte (DEC-080),
 qui rouvre `run_pooled` avant la porte de P1 : un lot de correction le restructure (une forme qui

@@ -88,7 +88,7 @@ en P1.
    `develop` dans `main` et pousse `main` à la fin du chantier, avant la porte ; il
    regarde le résultat, corrige si elle échoue, et l'écrit dans le rapport (DEC-089).
 5. Rédiger `docs/specs/000-suivi/RAPPORT-P0.md` selon le gabarit.
-6. Mettre à jour `docs/specs/000-suivi/032-etat.md`.
+6. Mettre à jour `docs/specs/A-FAIRE-DANS-L-ORDRE.md`.
 7. **STOP.** Rendre la main au mainteneur.
 
 ## Ordre et fichiers

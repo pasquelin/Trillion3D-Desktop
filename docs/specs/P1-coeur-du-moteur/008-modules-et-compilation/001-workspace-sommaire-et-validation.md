@@ -32,7 +32,7 @@ Sources : le code livré, lu le 2026-11-17 sur `develop` (lot 1, commit `f829e93
 séries publiées de C-1 lancées sur le commit `25c918e`) ; deux recherches sur le web
 faites pour le chantier (client
 Tracy et `unsafe`, le 2026-11-16 ; état de l'art du build Rust sous macOS, le
-2026-11-17) ; `docs/specs/000-suivi/032-etat.md`.
+2026-11-17) ; `docs/specs/A-FAIRE-DANS-L-ORDRE.md`.
 
 
 ## Parties du document
@@ -226,7 +226,7 @@ build publié ni dans un build qui produit un chiffre publié** (§13).
 profileur ou l'outil de capture ensuite, dans ce délai. Sous macOS, `tracy-capture`
 0.14.1 lancé avant le programme abandonne (statut 3) : une observation sur ce système,
 pas le comportement général de l'outil. Avec cette méthode, 19 captures sans fenêtre sur
-19 ont été complètes (`docs/specs/000-suivi/032-etat.md`, contrôles du lot 1 ; les captures ne sont pas
+19 ont été complètes (`docs/specs/A-FAIRE-DANS-L-ORDRE.md`, contrôles du lot 1 ; les captures ne sont pas
 versionnées). Pas à pas : `docs/help/en/tools/profiling.md`.
 
 **L'outil `xtask`** est séquentiel : un build à la fois, lancé comme processus enfant.

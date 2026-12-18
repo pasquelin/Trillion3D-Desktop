@@ -253,7 +253,7 @@ choix change pour vous.
     (b) Le garder écrit au design, sans l'écrire dans le moteur, pour un usage à venir.
     - Ce que vous voyez : la même chose qu'en (a).
     - Ce que cela coûte : une ligne du design sans effet, et un écart qui reste ouvert.
-    **Avant la réponse** : le réglage n'est pas écrit ; l'écart est suivi dans `docs/specs/000-suivi/032-etat.md`.
+    **Avant la réponse** : le réglage n'est pas écrit ; l'écart est suivi dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`.
 
 14. **(Posée le 2026-12-05 par l'amendement 23, ligne 1.) Quand on baisse à la main le nombre de
     réserves de commandes d'une file (`gpu.pools.max_per_queue`), que doit-on perdre d'abord ?**
@@ -271,7 +271,7 @@ choix change pour vous.
       peut être sautée lors d'un pic.
     - Ce que cela coûte : faire savoir au module graphique combien de fils travaillent vraiment
       (un changement de l'ordonnanceur et un lot de plus).
-    **Avant la réponse** : (a) s'applique ; l'écart est suivi dans `docs/specs/000-suivi/032-etat.md`.
+    **Avant la réponse** : (a) s'applique ; l'écart est suivi dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`.
 
 ### 13.5 Questions pour le lecteur de specs
 

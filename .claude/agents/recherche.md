@@ -36,9 +36,9 @@ la portera. Tu n'écris ni design, ni spec, ni code (DEC-140).
    que l'app de référence, dans tous les cas (DEC-069).
 2. `docs/regles/02-defauts-a-eviter.md` (D1–D16), `docs/regles/03-techniques-de-pointe.md`
    (ce qui est déjà retenu) et `docs/regles/05-criteres-chiffres.md` (ce qui se mesure).
-3. `docs/specs/000-suivi/052-decisions.md`, surtout DEC-101 (modules), DEC-105 (rien ne suppose la
+3. `docs/regles/13-decisions.md`, surtout DEC-101 (modules), DEC-105 (rien ne suppose la
    machine), DEC-130 (tout gain lisible compte) et les décisions du sujet.
-4. Le brief du chantier concerné dans `docs/specs/000-suivi/`, les specs et études déjà écrites sur le
+4. Le brief du chantier concerné dans `docs/specs/P#-…/000-presentation-du-chantier/`, les specs et études déjà écrites sur le
    sujet (`docs/specs/`, `docs/references/`), et les designs qui en dépendent.
 5. `docs/regles/08-machine-de-reference.md` : ce que la machine de mesure sait faire.
 

@@ -1,7 +1,7 @@
 # Plan d'action
 
 > Comment on va du dépôt préparé au moteur. Ce plan applique `docs/regles/00-brief.md` et les
-> décisions de `docs/specs/000-suivi/052-decisions.md`. L'état courant est dans `docs/specs/000-suivi/032-etat.md`.
+> décisions de `docs/regles/13-decisions.md`. L'état courant est dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`.
 
 ## Ligne de conduite
 
@@ -170,12 +170,12 @@ La préparation a livré, sans une ligne de logique :
 
 | Livré | Où |
 |-------|-----|
-| Le brief, ses amendements, les décisions et questions ouvertes | `docs/regles/00-brief.md`, `docs/specs/000-suivi/052-decisions.md` |
+| Le brief, ses amendements, les décisions et questions ouvertes | `docs/regles/00-brief.md`, `docs/regles/13-decisions.md` |
 | Les règles : cycle, défauts, techniques, stack, critères, lecture, conventions et code propre, machine, pilotage, réglages, Trillion3D | `docs/regles/` |
 | Les gabarits : spec, design, rapport, banc | `docs/regles/gabarits/` |
 | 27 specs de lecture de l'app de référence, au statut BROUILLON, relues et corrigées par agents | `docs/specs/` |
 | 9 études de Trillion3D, relues et reprises par agents | `docs/references/` |
-| Un brief par chantier | `docs/specs/000-suivi/P#-….md` |
+| Un brief par chantier | `docs/specs/P#-…/000-presentation-du-chantier/001-chantier-….md` |
 | Les rôles d'agents et leurs consignes | `.claude/agents/`, `AGENTS.md`, `CLAUDE.md`, `.claude/` |
 | Le workspace : 62 crates vides, profils, stack, CI, licences | `Cargo.toml`, `crates/`, `.github/`, `deny.toml` |
 | Le contrôle de conformité et les générateurs | `tools/` |
@@ -192,7 +192,7 @@ Il reste, dans l'ordre :
 2. **P1, designs** (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/001-chantier-coeur.md`) : les sept designs sont `SOUMIS`, amendés trois
    fois depuis. Le mainteneur valide chaque design après ses bancs préparatoires (DEC-107) ;
    `scene.md` repasse devant lui (DEC-219). Les bancs préparatoires encore à mesurer ou à
-   remesurer sont listés dans `docs/specs/000-suivi/032-etat.md` et `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/003-lots.md` §1.8.
+   remesurer sont listés dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/003-lots.md` §1.8.
 3. **P1, code** : après les validations, implémentation par lots (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/003-lots.md` :
    67 lots, 20 vagues), mesures, `RAPPORT-P1.md`, STOP.
 4. Pendant P2 : un agent prépare les scènes de comparaison avec l'app de référence, que le

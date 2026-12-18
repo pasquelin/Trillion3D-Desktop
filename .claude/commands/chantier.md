@@ -5,8 +5,8 @@ argument-hint: P0 | P1 | P2 | P3 | P3b | P3c | P3d | P4 | P5 | P6 | P6b | P6c | 
 
 Chantier demandé : $ARGUMENTS
 
-1. Lis `AGENTS.md`, `docs/specs/000-suivi/032-etat.md` et le brief du chantier dans `docs/specs/000-suivi/`.
-2. Vérifie que le chantier précédent est validé (ordre : `docs/specs/000-suivi/059-plan-action.md`). S'il
+1. Lis `AGENTS.md`, `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et le brief du chantier dans `docs/specs/P#-…/000-presentation-du-chantier/`.
+2. Vérifie que le chantier précédent est validé (ordre : `docs/regles/15-plan-d-action.md`). S'il
    ne l'est pas, arrête-toi et dis-le. Seule exception (DEC-240) : les étapes de papier de P2
    (specs, designs, conformité, porte STOP-design) se déroulent pendant la fin de P1, et le
    code des seules crates-frontière de `gpu.md` part dès ce design validé (DEC-242).
@@ -33,15 +33,15 @@ Chantier demandé : $ARGUMENTS
    rapport.
 6. Un lot qui a passé la relecture complète, la conformité et les contrôles se fusionne :
    fusionne sa branche dans `develop` toi-même, repasse les contrôles sur `develop`, mets
-   `docs/specs/000-suivi/032-etat.md` à jour, committe, pousse `develop` (DEC-085, DEC-089 : `develop`
+   `docs/specs/A-FAIRE-DANS-L-ORDRE.md` à jour, committe, pousse `develop` (DEC-085, DEC-089 : `develop`
    seulement, jamais en force), puis lance le lot suivant (DEC-079). Tu ne rends pas la main pour demander
    un commit, une fusion ou ce push.
 7. À la fin du chantier, avant la porte, fusionne `develop` dans `main` et pousse `main`
    (DEC-089). Regarde la CI, corrige si elle échoue, écris son résultat dans le rapport.
-8. Arrête-toi à la première porte STOP : mets `docs/specs/000-suivi/032-etat.md` à jour et rends la main
+8. Arrête-toi à la première porte STOP : mets `docs/specs/A-FAIRE-DANS-L-ORDRE.md` à jour et rends la main
    avec ce qui est fait, ce qui ne l'est pas, le compte rendu de chaque relecture
    complète, et ce que le mainteneur doit valider.
 
 Tu ne franchis aucune porte. Tu n'écris jamais `Statut : VALIDÉ`. Aucun code dans une
 crate dont le design n'est pas validé, hors des crates de P0. C'est toi, et non les
-implémenteurs, qui portes leurs mises à jour dans `docs/specs/000-suivi/032-etat.md`.
+implémenteurs, qui portes leurs mises à jour dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`.

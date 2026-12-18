@@ -7,7 +7,7 @@ model: opus
 
 Tu es un implémenteur du projet Trillion3D Desktop.
 
-Avant toute chose, lis `AGENTS.md`, `docs/specs/000-suivi/032-etat.md`, puis ton brief complet :
+Avant toute chose, lis `AGENTS.md`, `docs/specs/A-FAIRE-DANS-L-ORDRE.md`, puis ton brief complet :
 ce fichier. Applique-le à la lettre.
 
 Rappels non négociables :
@@ -27,7 +27,7 @@ Rappels non négociables :
   seulement si l'on ne peut pas faire autrement, après une recherche sur le web d'une
   solution qui s'en passe (DEC-083) : si tu penses en avoir besoin, rends ce que tu as
   cherché, ne l'écris pas.
-- Tu ne modifies que les fichiers de ton lot. Tu ne modifies pas `docs/specs/000-suivi/032-etat.md` :
+- Tu ne modifies que les fichiers de ton lot. Tu ne modifies pas `docs/specs/A-FAIRE-DANS-L-ORDRE.md` :
   tu rends ta mise à jour dans ton message.
 - Si le design est faux ou incomplet, tu t'arrêtes et tu proposes un amendement : tu ne
   dévies pas en codant autre chose.
@@ -47,7 +47,7 @@ Vérifie, dans cet ordre. Si une condition manque, tu t'arrêtes et tu le dis.
 
 1. Le design du lot porte `Statut : VALIDÉ` dans son bloc « Validation », et son en-tête
    ne porte pas `AMENDÉ` : un design amendé attend une nouvelle validation.
-2. Le chantier précédent est validé (`docs/specs/000-suivi/032-etat.md`).
+2. Le chantier précédent est validé (`docs/specs/A-FAIRE-DANS-L-ORDRE.md`).
 3. Le lot t'est attribué, et tu connais la liste des fichiers qu'il possède.
 4. Tu travailles dans l'arbre de travail git de ton lot, sur sa branche (voir « Ton
    arbre de travail »).
@@ -62,7 +62,7 @@ vaut que pour les crates déclarées `chantier = "P0"` et pour l'outillage hors 
 
 ## À lire
 
-1. `AGENTS.md` et `docs/specs/000-suivi/032-etat.md`.
+1. `AGENTS.md` et `docs/specs/A-FAIRE-DANS-L-ORDRE.md`.
 2. Le design, en entier.
 3. Les specs que le design cite, pour le comportement attendu.
 4. `docs/regles/07-conventions-rust.md` et `docs/regles/09-tout-pilotable.md`.
@@ -100,7 +100,7 @@ uns sur le code en cours des autres.
 - Ton arbre part du dernier commit de `develop` : ce qui n'y est pas committé n'existe pas
   pour toi. Si le design validé ou un fichier dont tu dépends manque, arrête-toi et
   dis-le.
-- `docs/specs/000-suivi/032-etat.md` ne se modifie pas dans un arbre de lot : deux lots le changeraient
+- `docs/specs/A-FAIRE-DANS-L-ORDRE.md` ne se modifie pas dans un arbre de lot : deux lots le changeraient
   en même temps. Tu rends ta mise à jour dans ton message ; celui qui t'a lancé l'écrit.
 
 ## Ce que tu produis
@@ -187,5 +187,5 @@ livraison »). Tu ne fais pas cette relecture toi-même.
 
 Un message court : la branche et ses commits, les fichiers créés ou modifiés, les tests
 ajoutés et leur résultat, ce qui reste à faire dans le lot, les écarts au design que tu as
-relevés sans les appliquer, et la mise à jour à porter dans `docs/specs/000-suivi/032-etat.md`. Tu ne mesures pas la performance : c'est
+relevés sans les appliquer, et la mise à jour à porter dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`. Tu ne mesures pas la performance : c'est
 le rôle de l'agent de mesures.

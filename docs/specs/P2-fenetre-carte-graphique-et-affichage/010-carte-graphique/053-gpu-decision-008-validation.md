@@ -3,7 +3,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md) · [amendements](../../P2/01
 
 **Amendement 8 (2026-11-29)** : ce que le premier tour de la relecture complète de `metal-pont-L1`
 (branche du lot à `d77a10ed` ; cinq zones ; 2 graves, 15 moyens, 30 faibles) demande au design ;
-précisions sans question (**DEC-233**), à consigner dans `docs/specs/000-suivi/052-decisions.md` par l'agent qui
+précisions sans question (**DEC-233**), à consigner dans `docs/regles/13-decisions.md` par l'agent qui
 conduit. Ce qu'il change pour le mainteneur : sous macOS, **une image de latence de moins** chaque
 fois que le fil de présentation prend du retard (l'image la plus récente du lien gagne au lieu de
 la plus ancienne) ; moins de travail du processeur à chaque image (un seul appel à la file par

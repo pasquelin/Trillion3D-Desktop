@@ -1,7 +1,7 @@
 # Archive des décisions
 
 > **Ne se lit qu'au besoin**, comme `docs/specs/000-suivi/001-etat-archive.md`. Le fichier à lire est
-> `docs/specs/000-suivi/052-decisions.md` : une ligne par décision en vigueur, avec son numéro, ce qu'elle
+> `docs/regles/13-decisions.md` : une ligne par décision en vigueur, avec son numéro, ce qu'elle
 > décide et où elle s'applique.
 >
 > Cette archive garde le **texte intégral** de chaque décision (justification, mots du
@@ -9,7 +9,7 @@
 > renversées. Une décision neuve s'y écrit en entier, et en une ligne dans `decisions.md`.
 > Rien n'est supprimé ici : un numéro de décision ne change jamais et n'est pas réutilisé.
 >
-> Le texte qui suit est celui de `docs/specs/000-suivi/052-decisions.md` tel qu'il était avant
+> Le texte qui suit est celui de `docs/regles/13-decisions.md` tel qu'il était avant
 > l'allègement, sans changement.
 
 ---

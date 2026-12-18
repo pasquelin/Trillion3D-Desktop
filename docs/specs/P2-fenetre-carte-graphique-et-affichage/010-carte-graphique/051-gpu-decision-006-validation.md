@@ -3,7 +3,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md) · [amendements](../../P2/01
 
 **Amendement 6 (2026-11-29)** : le défaut sur lequel la seconde moitié de `metal-pont-L1` s'est
 arrêtée, et les écarts que son auteur a dits ; précisions sans question (**DEC-233**), à consigner
-dans `docs/specs/000-suivi/052-decisions.md` par l'agent qui conduit. Ce qu'il change pour le mainteneur : sur les
+dans `docs/regles/13-decisions.md` par l'agent qui conduit. Ce qu'il change pour le mainteneur : sur les
 systèmes d'Apple sans Metal 4, la couche ne rend plus un objet que Metal tient encore pour employé
 (la validation de Metal arrêtait ses essais 11 fois sur 80) ; cela coûte à Metal une retenue par
 objet nommé directement, rien sous Metal 4 ; aucun `unsafe`, aucun réglage, aucune dépendance de

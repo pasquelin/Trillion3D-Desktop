@@ -33,8 +33,8 @@ Sonnet 5.5, `haiku` Haiku 5.5 (DEC-120).
 ## Ce que tout agent lit avant d'agir
 
 1. `AGENTS.md` — les règles en une page.
-2. `docs/specs/000-suivi/032-etat.md` — où en est le projet, quelles portes sont ouvertes.
-3. Le brief de son chantier : `docs/specs/000-suivi/P#-….md`.
+2. `docs/specs/A-FAIRE-DANS-L-ORDRE.md` — où en est le projet, quelles portes sont ouvertes.
+3. Le brief de son chantier : `docs/specs/P#-…/000-presentation-du-chantier/001-chantier-….md`.
 4. Le brief de son rôle : `.claude/agents/<role>.md`.
 
 ## Le déroulé d'un chantier
@@ -57,7 +57,7 @@ Sonnet 5.5, `haiku` Haiku 5.5 (DEC-120).
 | 6. Relire le code | conformité | branche du lot, après la relecture complète | remarques | oui |
 | 6 bis. Fusionner | l'agent qui conduit le chantier, sans attendre de demande (DEC-079) | lots relus : relecture complète, conformité, contrôles | `develop` à jour, contrôles repassés | un lot à la fois |
 | 7. Mesurer | mesures | code fusionné | bancs, résultats JSON | non : une mesure à la fois sur la machine |
-| 8. Rapport | mesures | résultats | `docs/specs/000-suivi/RAPPORT-P#.md` | — |
+| 8. Rapport | mesures | résultats | `rapport.md` dans le dossier du chantier (`docs/specs/P#-…/000-presentation-du-chantier/`) | — |
 | 9. **STOP-chantier** | mainteneur | rapport | accord pour le chantier suivant | — |
 
 ## La relecture complète d'une livraison
@@ -136,7 +136,7 @@ conformité les relit.
   Une neuvième place existe pour les seuls specs et designs de P2 pendant la fin de P1 (DEC-240) : un agent
   à la fois, qui ne compile rien, jamais pour P1. Deux places de plus existent pour le code des seules
   crates-frontière de `gpu.md` (DEC-242) : un auteur, ou une relecture ; jamais pour P1.
-- **`docs/specs/000-suivi/032-etat.md` est modifié par un seul agent à la fois**, à la fin de son étape,
+- **`docs/specs/A-FAIRE-DANS-L-ORDRE.md` est modifié par un seul agent à la fois**, à la fin de son étape,
   et jamais dans un arbre de lot : l'implémenteur rend sa mise à jour dans son message.
 - Un agent qui a besoin d'un changement dans le lot d'un autre le demande ; il ne le fait
   pas.
@@ -185,7 +185,7 @@ Tout agent termine par un message court :
 - les écarts, doutes et questions pour le mainteneur ;
 - pour une livraison de code, le compte rendu de sa relecture complète (DEC-078), rendu
   par l'agent qui l'a lancée ;
-- la mise à jour de `docs/specs/000-suivi/032-etat.md` : faite, pour l'agent qui en a la charge à la fin
+- la mise à jour de `docs/specs/A-FAIRE-DANS-L-ORDRE.md` : faite, pour l'agent qui en a la charge à la fin
   de son étape ; proposée dans le message, pour un implémenteur, qui ne modifie jamais ce
   fichier dans son arbre de lot.
 
@@ -193,7 +193,7 @@ Quand le mainteneur dit qu'il s'absente, l'agent ne pose pas de question et ne s
 pas pour un doute (DEC-090). Il cherche la réponse dans les specs (`docs/specs/`,
 `docs/references/`) ; si elles se taisent, il regarde comment font les autres
 applications 3D, moteurs et outils de création, sans rien copier ni reprendre leurs noms.
-Il choisit, puis consigne son choix dans `docs/specs/000-suivi/032-etat.md` (« Choix faits en l'absence
+Il choisit, puis consigne son choix dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md` (« Choix faits en l'absence
 du mainteneur ») et dans le rapport du chantier. Les portes STOP restent au mainteneur.
 Quand il est là, une question se pose toujours par un questionnaire (DEC-088).
 
@@ -219,8 +219,8 @@ Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
 
 ### Rédiger un design
 
-> Tu es architecte sur le projet Trillion3D Desktop. Lis `AGENTS.md`, `docs/specs/000-suivi/032-etat.md`,
-> `docs/specs/000-suivi/<brief du chantier>.md` et `.claude/agents/architecte.md`. Rédige
+> Tu es architecte sur le projet Trillion3D Desktop. Lis `AGENTS.md`, `docs/specs/A-FAIRE-DANS-L-ORDRE.md`,
+> `docs/specs/P#-…/000-presentation-du-chantier/001-chantier-….md` et `.claude/agents/architecte.md`. Rédige
 > `docs/design/<systeme>.md` selon `docs/regles/gabarits/design.md`, à partir des specs
 > <liste>. Arrête-toi au statut `BROUILLON` et rends la main : tu n'écris pas de code et
 > tu ne valides rien.
@@ -233,7 +233,7 @@ Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
 
 ### Implémenter un lot
 
-> Tu es implémenteur sur le projet Trillion3D Desktop. Lis `AGENTS.md`, `docs/specs/000-suivi/032-etat.md` et
+> Tu es implémenteur sur le projet Trillion3D Desktop. Lis `AGENTS.md`, `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et
 > `.claude/agents/implementeur.md`. Le design `docs/design/<systeme>.md` est `VALIDÉ`.
 > Tu travailles dans ton arbre de travail git, sur la branche `lot/<P#>-<systeme>-<L#>`,
 > et tu y committes ; ni sur `develop` ni sur `main`, aucun push.
@@ -243,7 +243,7 @@ Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
 
 ### Implémenter une tâche de P0
 
-> Tu es implémenteur sur le projet Trillion3D Desktop. Lis `AGENTS.md`, `docs/specs/000-suivi/032-etat.md`,
+> Tu es implémenteur sur le projet Trillion3D Desktop. Lis `AGENTS.md`, `docs/specs/A-FAIRE-DANS-L-ORDRE.md`,
 > `docs/specs/P0-squelette-du-projet/000-presentation-du-chantier/001-chantier-squelette.md` et `.claude/agents/implementeur.md`. P0 est dispensé de la porte
 > « design validé » (DEC-013) : ton guide est le brief. Tu travailles dans ton arbre de
 > travail git, sur la branche que nomme la table « Ordre et fichiers » du brief (`lot/P0-<nom>`), et tu y committes ; ni sur `develop` ni sur `main`,
@@ -262,7 +262,7 @@ Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
 ### Mesurer et rapporter
 
 > Tu es agent de mesures sur le projet Trillion3D Desktop. Lis `AGENTS.md`,
-> `docs/specs/000-suivi/<brief du chantier>.md` et `.claude/agents/mesures.md`. Lance les bancs du
+> `docs/specs/P#-…/000-presentation-du-chantier/001-chantier-….md` et `.claude/agents/mesures.md`. Lance les bancs du
 > chantier <P#> sur la machine de mesure, un à la fois, et rédige
-> `docs/specs/000-suivi/RAPPORT-<P#>.md` selon le gabarit. Un critère non mesuré s'écrit « non
+> `rapport.md` dans le dossier du chantier (`docs/specs/P#-…/000-presentation-du-chantier/`) selon le gabarit. Un critère non mesuré s'écrit « non
 > mesuré ».

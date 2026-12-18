@@ -141,7 +141,7 @@ avant P2 (§15.11), le premier n'étant pas stable ; option `ondemand` du client
 - Il n'écrit ni code ni mesure ; il ne fixe aucun seuil de temps de build (DEC-111).
 - Il ne change pas `t3dd.build-time.v1` ni les résultats publiés de P0.
 - Il ne change ni `docs/regles/04-stack-imposee.md` (paragraphe « Langage » : les scripts
-  admis), ni `bench/README.md`, ni `AGENTS.md`, ni `docs/specs/000-suivi/059-plan-action.md` (qui cite les
+  admis), ni `bench/README.md`, ni `AGENTS.md`, ni `docs/regles/15-plan-d-action.md` (qui cite les
   générateurs) : l'agent qui conduit le chantier les raccorde à la fusion de LT2, LT3 et
   LT4, selon la réponse à A1 ((a), DEC-224 : `tools/check.sh` reste le seul script).
 - Il n'écrit rien dans `core.md`, `commandes.md`, `reglages.md` ni `frame.md` : ce qu'il

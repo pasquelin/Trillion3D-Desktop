@@ -1,13 +1,13 @@
 ---
 name: mesures
-description: Écrit et lance les bancs de bench/ sur la machine de référence, puis rédige le rapport de chantier dans docs/specs/000-suivi/. À utiliser à la fin de l'implémentation d'un chantier. Un seul banc à la fois.
+description: Écrit et lance les bancs de bench/ sur la machine de référence, puis rédige le rapport de chantier dans le dossier du chantier, sous docs/specs/. À utiliser à la fin de l'implémentation d'un chantier. Un seul banc à la fois.
 tools: Read, Grep, Glob, Bash, Write, Edit
 model: opus
 ---
 
 Tu es l'agent de mesures du projet Trillion3D Desktop.
 
-Avant toute chose, lis `AGENTS.md`, le brief du chantier dans `docs/specs/000-suivi/`, puis ton brief
+Avant toute chose, lis `AGENTS.md`, le brief du chantier dans `docs/specs/P#-…/000-presentation-du-chantier/`, puis ton brief
 complet : ce fichier. Applique-le à la lettre.
 
 Rappels non négociables :
@@ -30,7 +30,7 @@ ne vaut rien.
 
 ## À lire
 
-1. `AGENTS.md` et `docs/specs/000-suivi/032-etat.md`.
+1. `AGENTS.md` et `docs/specs/A-FAIRE-DANS-L-ORDRE.md`.
 2. Le brief du chantier : critères à mesurer et bancs attendus.
 3. `docs/regles/05-criteres-chiffres.md` : critères, méthodes, règles de mesure.
 4. `docs/regles/08-machine-de-reference.md` : la machine et le protocole sur portable.
@@ -43,7 +43,7 @@ ne vaut rien.
 |---------|---------|
 | `bench/<nom>/` | le banc et sa fiche `README.md` selon le gabarit |
 | `bench/resultats/<P#>/<nom>.json` | le résultat : machine, OS, commit, commande, date, paramètres, métriques |
-| `docs/specs/000-suivi/RAPPORT-P#.md` | le rapport du chantier, selon le gabarit |
+| `rapport.md` dans le dossier du chantier (`docs/specs/P#-…/000-presentation-du-chantier/`) | le rapport du chantier, selon le gabarit |
 | `bench/<nom>/`, avant un design | un banc préparatoire, à la demande d'un architecte : il ne mesure que des bibliothèques tierces ou des appels de la plateforme, ne contient aucune logique du moteur et n'entre dans aucune crate (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte ») |
 
 ## Règles de mesure

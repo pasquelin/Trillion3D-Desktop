@@ -6,14 +6,14 @@
 >
 > **Ce fichier est court : une ligne par décision, ce qu'elle décide et où elle s'applique.**
 > Le texte intégral (justification, citations, historique, effets détaillés) de chaque décision,
-> et celui des décisions remplacées, est dans `docs/specs/000-suivi/038-decisions-archive.md`, qui ne se lit
+> et celui des décisions remplacées, est dans `docs/regles/14-decisions-texte-complet.md`, qui ne se lit
 > qu'au besoin.
 > « DEC-xxx : remplacée par DEC-yyy » : seule la décision citée vaut. Les numéros ne changent
 > jamais et ne sont pas réutilisés.
 
 ## Décisions du mainteneur
 
-Les décisions numérotées sont rangées par époque dans `docs/specs/000-suivi/decisions/` (texte intact, une ligne par décision) ; pour une décision connue par son numéro : `grep -rn "DEC-123" docs/specs/000-suivi/decisions/`. Une décision neuve s'écrit dans la dernière partie (celle de l'époque en cours) et en entier dans `decisions-archive.md`.
+Les décisions numérotées sont rangées par époque dans `docs/regles/13-decisions-*.md` (texte intact, une ligne par décision) ; pour une décision connue par son numéro : `grep -rn "DEC-123" docs/specs/000-suivi/decisions/`. Une décision neuve s'écrit dans la dernière partie (celle de l'époque en cours) et en entier dans `decisions-archive.md`.
 
 | Partie | Lignes | Numéros | Sections |
 |---|---|---|---|
@@ -43,4 +43,4 @@ La question de l'étude de géométrie de Trillion3D (quelle part de ses crates 
 
 ## Comment ajouter une décision
 
-Une décision neuve s'écrit **courte ici** (une ligne : son numéro, ce qu'elle décide en une ou deux phrases, où elle s'applique, « Détail : archive ») et **en entier dans `docs/specs/000-suivi/038-decisions-archive.md`** (justification, mots du mainteneur, effets, historique). Si elle remplace une décision, la ligne de l'ancienne devient « DEC-xxx : remplacée par DEC-yyy » et son texte intégral reste dans l'archive. Si la décision amende le brief, l'indiquer aussi en tête de `docs/regles/00-brief.md` et corriger les règles concernées. Une question tranchée quitte la liste des questions ouvertes et devient une décision. Les numéros ne sont jamais réutilisés. La ligne neuve se range dans la dernière partie de `docs/specs/000-suivi/decisions/` (celle de l'époque en cours).
+Une décision neuve s'écrit **courte ici** (une ligne : son numéro, ce qu'elle décide en une ou deux phrases, où elle s'applique, « Détail : archive ») et **en entier dans `docs/regles/14-decisions-texte-complet.md`** (justification, mots du mainteneur, effets, historique). Si elle remplace une décision, la ligne de l'ancienne devient « DEC-xxx : remplacée par DEC-yyy » et son texte intégral reste dans l'archive. Si la décision amende le brief, l'indiquer aussi en tête de `docs/regles/00-brief.md` et corriger les règles concernées. Une question tranchée quitte la liste des questions ouvertes et devient une décision. Les numéros ne sont jamais réutilisés. La ligne neuve se range dans la dernière partie de `docs/regles/13-decisions-*.md` (celle de l'époque en cours).

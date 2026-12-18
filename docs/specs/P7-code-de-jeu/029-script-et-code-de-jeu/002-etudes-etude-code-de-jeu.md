@@ -29,7 +29,7 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 
 ## 1. Ce qui est décidé, et la question que l'étude tranche
 
-**Décidé par le mainteneur** (tout est dans `docs/specs/000-suivi/052-decisions.md`) :
+**Décidé par le mainteneur** (tout est dans `docs/regles/13-decisions.md`) :
 
 - DEC-010 : aucun script visuel, aucun C++ ; tout, jeux compris, s'écrit en Rust. Seuls les
   shaders y échappent.

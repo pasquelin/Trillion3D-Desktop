@@ -14,8 +14,8 @@ Tu reprends la **conduite du chantier P1** de Trillion3D Desktop, un moteur de j
 de cette page sont relatifs à la racine du dépôt ; les chemins locaux de la machine (source
 de l'app de référence, Trillion3D) sont dans `.ue-ref/chemins.md`, non versionné. Le mainteneur est Alban.
 
-**Avant toute action, lis dans cet ordre :** `CLAUDE.md`, `AGENTS.md`, `docs/specs/000-suivi/032-etat.md`,
-`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/001-chantier-coeur.md`, `docs/regles/12-lancer-les-agents.md`, `docs/specs/000-suivi/052-decisions.md` (jusqu'à
+**Avant toute action, lis dans cet ordre :** `CLAUDE.md`, `AGENTS.md`, `docs/specs/A-FAIRE-DANS-L-ORDRE.md`,
+`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/001-chantier-coeur.md`, `docs/regles/12-lancer-les-agents.md`, `docs/regles/13-decisions.md` (jusqu'à
 DEC-106). Ces règles l'emportent sur cette page. Les plus importantes, à ne jamais enfreindre :
 
 - **Les portes sont au mainteneur.** Tu n'écris jamais `Statut : VALIDÉ` ni rien dans un
@@ -193,7 +193,7 @@ fois) refusé par l'auteur, mesure à l'appui (~1 s par lancement) : accepté.
 
 ## 3. Les réponses du mainteneur (2026-11-17), à écrire dans le dépôt
 
-Rien de ceci n'est encore dans le dépôt. **Ajoute à `docs/specs/000-suivi/052-decisions.md` une décision
+Rien de ceci n'est encore dans le dépôt. **Ajoute à `docs/regles/13-decisions.md` une décision
 par sujet, à partir de DEC-107**, au format des précédentes (décision en gras, citation du
 mainteneur, portée, fichiers touchés). Puis fais amender les designs concernés par leur
 architecte (`architecte`, opus) — un design `SOUMIS` qui change repasse sous ta relecture et
@@ -390,6 +390,6 @@ manque, dis-le et arrête-toi. Sa forme dans ce dépôt :
 
 À chaque étape notable (lot fusionné et en ligne, banc mesuré, design représenté), une ou
 deux phrases en mots simples : ce qui est fait, ce que ça change pour lui, ce qui vient
-ensuite. Tiens `docs/specs/000-suivi/032-etat.md` à jour (toi seul l'écris), journal compris. Si une
+ensuite. Tiens `docs/specs/A-FAIRE-DANS-L-ORDRE.md` à jour (toi seul l'écris), journal compris. Si une
 décision nouvelle lui revient, un questionnaire à options, recommandation en premier ; le
 travail qui n'en dépend pas continue.

@@ -93,7 +93,7 @@ Après l'ordre « je veux que tu priorise le codage » et la question « je veux
 
 Le mainteneur : « je te laisse la nuit pour gerer tout cela en priorité si tu as des question utilise un questionnaire car tu pourra pas me demander cette nuit ». Questionnaire de l'agent qui conduit, trois questions, la recommandation prise partout :
 
-1. Design du rendu : « Oui, valide-le toi-même » — l'agent qui conduit valide `renderer.md` après trois relectures de conformité, consigne chaque choix dans `docs/specs/000-suivi/032-etat.md`, et le premier lot (la première image 3D) part dans la nuit. Le mainteneur relit le design à son retour et peut changer ce qui ne lui va pas.
+1. Design du rendu : « Oui, valide-le toi-même » — l'agent qui conduit valide `renderer.md` après trois relectures de conformité, consigne chaque choix dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`, et le premier lot (la première image 3D) part dans la nuit. Le mainteneur relit le design à son retour et peut changer ce qui ne lui va pas.
 2. Agents : « 5 pour la nuit » — un pour l'éditeur, les autres pour le moteur et les relectures (remplace pour la nuit les trois de l'ordre du 2026-12-04).
 3. Téléchargements : « Oui, si licence permise » — seulement les licences de la liste blanche de `deny.toml`, version épinglée, la raison écrite dans le design ; la liste est montrée au mainteneur à son retour.
 ## DEC-318 — le matin du 2026-12-14 (2026-12-14)

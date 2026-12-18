@@ -39,7 +39,7 @@ bits ».
 
 **Ce qui reste ouvert** : (1) la demande à `gpu.md` de la ligne 13, portée par `gpu.md` amendement 17 en brouillon :
 la règle de la ligne 9 en dépend ; (2) l'écart suivi de la ligne 10, à joindre par l'agent qui conduit à celui de
-`HISTORY_RATE_UNTIL_CEILING` dans `docs/specs/000-suivi/032-etat.md` ; (3) la demande à `render-graph.md` de la ligne 13 (une sortie par image en vol, la dernière
+`HISTORY_RATE_UNTIL_CEILING` dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md` ; (3) la demande à `render-graph.md` de la ligne 13 (une sortie par image en vol, la dernière
 écriture de `output`, `output_write`, `rendered_for`, la reprise de la même sortie k_max images plus tard, après la
 passe finale), que porte sa ligne du §13.6 ;
 (4) `[à vérifier]` : l'attente courte de l'acquisition en `direct` sous Vulkan, relevée par `vulkan-L1` à la première

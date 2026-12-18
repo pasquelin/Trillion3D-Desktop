@@ -45,7 +45,7 @@ d'essai ») :
 - `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-lots.md` : lignes 37, 41, 43 (« `exemple-L1` (la fenêtre qui montre l'image d'essai) »)
   et 45 ; la ligne 49 d'alors, compte rendu de l'aperçu, a été retirée du plan le 2026-12-03 (décision du
   mainteneur, accord du 2026-12-03 ci-dessous) : rien n'y reste à remplacer ;
-- `docs/specs/000-suivi/032-etat.md` : les entrées neuves suivent le même mot ; les entrées passées et `decisions.md`
+- `docs/specs/A-FAIRE-DANS-L-ORDRE.md` : les entrées neuves suivent le même mot ; les entrées passées et `decisions.md`
   restent telles quelles (ce sont des comptes rendus).
 
 ### Accord du 2026-12-03 — l'aperçu devient l'éditeur (décision du mainteneur, questionnaire du 2026-12-03)

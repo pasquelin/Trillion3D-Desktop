@@ -99,4 +99,4 @@ Index : [trillion3d-export-web.md](015-etudes-trillion3d-export-web.md)
 
 **Trillion3D Desktop (contexte)**
 
-42. `AGENTS.md` de ce dépôt, `docs/specs/000-suivi/032-etat.md`, `decisions.md`, `risques.md`, `P7-code-de-jeu.md`, `docs/regles/04-stack-imposee.md`, `docs/regles/00-brief.md` (extraits sur WASM et wasmtime).
+42. `AGENTS.md` de ce dépôt, `docs/specs/A-FAIRE-DANS-L-ORDRE.md`, `decisions.md`, `risques.md`, `P7-code-de-jeu.md`, `docs/regles/04-stack-imposee.md`, `docs/regles/00-brief.md` (extraits sur WASM et wasmtime).

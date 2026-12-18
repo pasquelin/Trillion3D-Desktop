@@ -58,7 +58,7 @@ Index : [shaders-et-pipelines.md](001-shaders-et-pipelines-sommaire-et-validatio
 
 **Qui tranche (DEC-318).** Le mainteneur a délégué la validation de ce design à l'agent qui conduit.
 **L'agent qui conduit tranche les questions 2, 3, 4, 6 et 8** à la validation, chaque choix consigné
-dans `docs/specs/000-suivi/032-etat.md` et dans le rapport. **Trois restent au mainteneur** : **la 1**, qui retirerait
+dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et dans le rapport. **Trois restent au mainteneur** : **la 1**, qui retirerait
 une promesse écrite (DEC-264) ; **la 7**, une licence hors de la liste blanche (DEC-061) ; **la 5**, qui
 étend DEC-212 (une chaîne de nuit hors de l'export web). Tant qu'elles ne sont pas tranchées, le design
 tient sans elles : C-3 reste tel qu'il est promis (question 1), la part DXIL de `shader-build-L1` et la

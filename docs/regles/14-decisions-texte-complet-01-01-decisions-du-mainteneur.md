@@ -12,7 +12,7 @@ Toutes datées du 2026-11-16.
 | **DEC-001** | La machine de référence est le MacBook Pro M2 Max de développement. | Metal est le chemin prioritaire et mesuré. Voir `docs/regles/08-machine-de-reference.md`. |
 | **DEC-002** | La préparation livre la documentation, l'arborescence, le squelette Cargo et la CI, sans logique Rust. | P0 se réduit à Tracy, à la mesure du temps de build et à la validation du squelette. |
 | **DEC-003** | Les specs de lecture de l'app de référence sont rédigées dès la préparation. | `docs/specs/` est rempli ; chaque chantier commence par relire et compléter ses specs. |
-| **DEC-004** | Les consignes d'agents existent sous deux formes : briefs Markdown (source de vérité) et configuration Claude Code qui y renvoie. | `.claude/agents/`, `docs/specs/000-suivi/`, `AGENTS.md`, `CLAUDE.md`, `.claude/`. |
+| **DEC-004** | Les consignes d'agents existent sous deux formes : briefs Markdown (source de vérité) et configuration Claude Code qui y renvoie. | `.claude/agents/`, `docs/specs/`, `AGENTS.md`, `CLAUDE.md`, `.claude/`. |
 | **DEC-006** | Les agents de lecture tournent sur le modèle Sonnet. | `.claude/agents/lecteur-spec.md`. Reprise par DEC-084. |
 | **DEC-046** | Architecte, implémenteur et conformité tournent sur le modèle le plus capable ; mesures sur Sonnet, comme les lecteurs. | `.claude/agents/`. Ferme O-8. Remplacée par DEC-084. |
 | **DEC-043** | Les vérifications automatiques tournent sur GitHub Actions. | `.github/workflows/ci.yml`. Ferme O-6. |

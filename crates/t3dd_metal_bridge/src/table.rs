@@ -971,7 +971,7 @@ impl<T> Drop for NativeTable<T> {
     /// taken never held an object, and its place, empty, owns nothing; the array then gives its
     /// memory back without visiting it (`ManuallyDrop` has no destructor to run). A visit of
     /// every place would pay, for each, the readers' check of `arc-swap`, even on an empty one:
-    /// the bulk of a closing at the defaults (`docs/specs/000-suivi/052-decisions.md` DEC-288).
+    /// the bulk of a closing at the defaults (`docs/regles/13-decisions.md` DEC-288).
     fn drop(&mut self) {
         #[cfg(feature = "table-measure")]
         let began = std::time::Instant::now();
