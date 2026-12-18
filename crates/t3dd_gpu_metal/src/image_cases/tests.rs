@@ -333,22 +333,28 @@ fn steady_state_never_takes_a_spare() {
     );
 }
 
-/// `image_cases_grow_with_the_workers` (amendment 20 line 3): a device opened for two parts,
-/// asked four by the plan, takes two, and four from the image after the next service point.
-#[test]
-fn image_cases_grow_with_the_workers() {
+/// The options of a device opened for half of `GROWN_PARTS` parts of an image, its queues with
+/// room for `parts` parts grown in each image in flight, beside those the defaults hold.
+fn grown_options(parts: u32) -> DeviceOptions {
     let mut options = DeviceOptions::default();
     let images = options.objects.flight.images_in_flight_capacity;
     let pools = &mut options.tapes.pools;
     pools.image_cases = GROWN_PARTS / 2;
-    // The places of the parts grown, beside those the defaults hold.
-    pools.max_per_queue += GROWN_PARTS * images;
+    pools.max_per_queue += parts * images;
     assert!(
         options
             .image_case_bound()
-            .is_ok_and(|bound| bound.get() >= GROWN_PARTS),
+            .is_ok_and(|bound| bound.get() >= parts),
         "a bound that holds the parts grown"
     );
+    options
+}
+
+/// `image_cases_grow_with_the_workers` (amendment 20 line 3): a device opened for two parts,
+/// asked four by the plan, takes two, and four from the image after the next service point.
+#[test]
+fn image_cases_grow_with_the_workers() {
+    let options = grown_options(GROWN_PARTS);
     let Some(device) = open(&options) else {
         return;
     };
@@ -373,17 +379,7 @@ fn image_cases_grow_with_the_workers() {
 /// tried again.
 #[test]
 fn a_refused_growth_is_said_and_not_retried() {
-    let mut options = DeviceOptions::default();
-    let images = options.objects.flight.images_in_flight_capacity;
-    let pools = &mut options.tapes.pools;
-    pools.image_cases = GROWN_PARTS / 2;
-    pools.max_per_queue += MOST_PARTS * images;
-    assert!(
-        options
-            .image_case_bound()
-            .is_ok_and(|bound| bound.get() >= MOST_PARTS),
-        "a bound that holds the parts grown"
-    );
+    let options = grown_options(MOST_PARTS);
     let Some(device) = open(&options) else {
         return;
     };

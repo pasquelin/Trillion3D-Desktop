@@ -539,11 +539,7 @@ mod tests {
         let most = super::ZONE_TEXT_MAX_BYTES_MOST;
         // The first value refused is the first length the client refuses.
         assert_eq!(most + 1, u64::from(u16::MAX));
-        assert_eq!(declared(setting, Some(&most.to_string())), Ok(most));
-        assert_eq!(
-            declared(setting, Some(&(most + 1).to_string())),
-            Err(t3dd_base::BuildSettingFault::Outside(most + 1))
-        );
+        admits_bound_refuses_past(setting, most, most + 1);
     }
 
     /// The variable of the build may give the lower bound of `profiling.zone_text_max_bytes`;
@@ -553,11 +549,7 @@ mod tests {
     fn the_zone_text_length_admits_its_lower_bound_and_refuses_the_one_under() {
         let setting = super::ZONE_TEXT_MAX_BYTES_SETTING;
         let least = super::ZONE_TEXT_MAX_BYTES_LEAST;
-        assert_eq!(declared(setting, Some(&least.to_string())), Ok(least));
-        assert_eq!(
-            declared(setting, Some(&(least - 1).to_string())),
-            Err(t3dd_base::BuildSettingFault::Outside(least - 1))
-        );
+        admits_bound_refuses_past(setting, least, least - 1);
     }
 
     /// What the declaration of `setting` gives when the variable of the build says `given`,
@@ -579,6 +571,18 @@ mod tests {
         )
         .map(|declared| declared.value())
         .map_err(|refusal| refusal.fault())
+    }
+
+    /// The declaration of `setting` admits its bound `bound` given by the variable of the
+    /// build, and refuses `past`, the value just beyond it, outside the bounds.
+    #[cfg(feature = "instrumentation")]
+    #[track_caller]
+    fn admits_bound_refuses_past(setting: t3dd_base::BuildSetting, bound: u64, past: u64) {
+        assert_eq!(declared(setting, Some(&bound.to_string())), Ok(bound));
+        assert_eq!(
+            declared(setting, Some(&past.to_string())),
+            Err(t3dd_base::BuildSettingFault::Outside(past))
+        );
     }
 
     /// The length of the text of a zone is the build setting `profiling.zone_text_max_bytes`:
@@ -626,11 +630,7 @@ mod tests {
     fn the_zone_call_stack_depth_admits_its_upper_bound_and_refuses_the_next() {
         let setting = super::ZONE_CALL_STACK_DEPTH_SETTING;
         let most = super::ZONE_CALL_STACK_DEPTH_MOST;
-        assert_eq!(declared(setting, Some(&most.to_string())), Ok(most));
-        assert_eq!(
-            declared(setting, Some(&(most + 1).to_string())),
-            Err(t3dd_base::BuildSettingFault::Outside(most + 1))
-        );
+        admits_bound_refuses_past(setting, most, most + 1);
     }
 
     /// The variable of the build may give the lower bound of

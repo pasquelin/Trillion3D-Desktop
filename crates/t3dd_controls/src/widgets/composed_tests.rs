@@ -1016,6 +1016,19 @@ fn browser_bar_rig() -> (Look, Text, (Rect, BarLay), BarView<'static>) {
     (look, text, lay, bar_view(true, 96))
 }
 
+/// The order of a bar chosen by the keys: a click on its button at `at`, two arrows down, then
+/// Enter.
+fn order_by_keys(at: (f32, f32)) -> [Event<'static>; 5] {
+    let [down, up] = click(at);
+    [
+        down,
+        up,
+        Event::Key(Key::Down, NONE),
+        Event::Key(Key::Down, NONE),
+        Event::Key(Key::Enter, NONE),
+    ]
+}
+
 /// Plays `events` on `bar` at `rect` showing `view`; gives the last intent that is not `None`.
 fn play_bar(
     bar: &mut BrowserBar,
@@ -1292,13 +1305,7 @@ fn a_bar_searches_switches_orders_and_sizes_its_tiles_within_their_bounds() {
         600.0 - (2 * side + 2 * gap + switch + gap + order / 2) as f32,
         10.0,
     );
-    let keys = [
-        Event::Down(order_at, NONE),
-        Event::Up(order_at, NONE),
-        Event::Key(Key::Down, NONE),
-        Event::Key(Key::Down, NONE),
-        Event::Key(Key::Enter, NONE),
-    ];
+    let keys = order_by_keys(order_at);
     assert_eq!(
         play_bar(&mut bar, both, lay, &view, &keys),
         BarIntent::Order(1)
@@ -1396,13 +1403,7 @@ fn a_bar_on_its_own_line_grows_its_search_to_its_order_at_the_end_and_folds_noth
     let lay = (rect, BarLay::Inline);
     let mut bar = BrowserBar::new(64);
     let at = BrowserBar::part_rect(both, lay, &view, BarPart::Order).unwrap_or_default();
-    let keys = [
-        Event::Down(Rect::middle(at), NONE),
-        Event::Up(Rect::middle(at), NONE),
-        Event::Key(Key::Down, NONE),
-        Event::Key(Key::Down, NONE),
-        Event::Key(Key::Enter, NONE),
-    ];
+    let keys = order_by_keys(Rect::middle(at));
     assert_eq!(
         play_bar(&mut bar, both, lay, &view, &keys),
         BarIntent::Order(1)

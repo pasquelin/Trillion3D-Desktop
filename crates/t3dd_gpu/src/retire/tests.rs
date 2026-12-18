@@ -1557,15 +1557,21 @@ fn table_update_needs_no_heap_copy() {
     );
 }
 
-#[test]
-fn view_keeps_its_resource_and_heap_its_placed_resources() {
-    let device = device(&DeviceOptions::default());
+/// A heap of a mebibyte on `device`, and a buffer of four kibibytes placed at its start.
+fn placed_in_heap(device: &GpuDevice) -> (HeapId, BufferId) {
     let heap = device
         .create_heap(&heap_desc(1 << 20))
         .unwrap_or_else(|error| panic!("a heap: {error}"));
     let placed = device
         .create_buffer(&buffer_desc(4_096), Some(Placement { heap, offset: 0 }))
         .unwrap_or_else(|error| panic!("a placed buffer: {error}"));
+    (heap, placed)
+}
+
+#[test]
+fn view_keeps_its_resource_and_heap_its_placed_resources() {
+    let device = device(&DeviceOptions::default());
+    let (heap, placed) = placed_in_heap(&device);
     let view = device
         .create_view(&ViewDesc {
             resource: ViewResource::Buffer(placed),
@@ -3664,12 +3670,7 @@ fn a_neutral_case_is_said_by_release() {
 #[test]
 fn a_placed_resource_keeps_its_heap() {
     let device = device(&DeviceOptions::default());
-    let heap = device
-        .create_heap(&heap_desc(1 << 20))
-        .unwrap_or_else(|error| panic!("a heap: {error}"));
-    let placed = device
-        .create_buffer(&buffer_desc(4_096), Some(Placement { heap, offset: 0 }))
-        .unwrap_or_else(|error| panic!("a placed buffer: {error}"));
+    let (heap, placed) = placed_in_heap(&device);
     // The heap destroyed first: it waits on its placed buffer, whatever the counters say.
     device
         .destroy(DeviceObject::Heap(heap))

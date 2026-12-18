@@ -287,8 +287,8 @@ impl ModuleHost {
     }
 
     /// The place of the module that declares `set`: a walk of the sets declared, when a wait is
-    /// told only.
-    fn owner_of_set(&self, set: &'static SettingSetDecl) -> Option<usize> {
+    /// told, or when the owner of a changed set is read the first time.
+    pub(super) fn owner_of_set(&self, set: &'static SettingSetDecl) -> Option<usize> {
         self.modules.iter().position(|module| {
             module
                 .declarations

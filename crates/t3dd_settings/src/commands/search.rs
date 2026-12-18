@@ -524,15 +524,13 @@ mod tests {
     use crate::commands::declare_sets;
     use crate::decl::BoundTexts;
     use crate::registry::SettingsBuilder;
+    use crate::test_support::{freeze, frozen_sets};
 
     /// The coverage of the settings of this crate, frozen on a machine that tells nothing.
     fn own_coverage() -> CoverageResult {
         let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
         assert!(declare_sets(&mut builder).is_ok());
-        let Ok((registry, _)) = builder.freeze() else {
-            panic!("the settings of the registry freeze");
-        };
-        coverage(&registry)
+        coverage(&freeze(builder))
     }
 
     #[test]
@@ -582,9 +580,7 @@ mod tests {
             )
             .collect();
         builder.add_command_line(&arguments);
-        let Ok((registry, _)) = builder.freeze() else {
-            panic!("the settings of the registry freeze");
-        };
+        let registry = freeze(builder);
         let catalog = SettingsCatalog::freeze(&registry);
         let search = SettingsSearch::freeze(&registry, &catalog, &SearchSettings::default());
         search.search(query, 0).hits.len()
@@ -647,9 +643,7 @@ mod tests {
                 .add_set(t3dd_base::ModuleName("keyed"), KeyedTrialSettings::DECL)
                 .is_ok()
         );
-        let Ok((registry, _)) = builder.freeze() else {
-            panic!("the keyed settings freeze");
-        };
+        let registry = freeze(builder);
         // Three settings, one declaration: said once.
         let keyed = (0..registry.len())
             .filter_map(crate::registry::key_at)
@@ -667,15 +661,7 @@ mod tests {
 
     #[test]
     fn coverage_refuses_a_default_out_of_its_bounds() {
-        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        assert!(
-            builder
-                .add_set(t3dd_base::ModuleName("trial"), TrialSettings::DECL)
-                .is_ok()
-        );
-        let Ok((registry, _)) = builder.freeze() else {
-            panic!("the trial settings freeze");
-        };
+        let registry = frozen_sets(HostKind::Game, &[("trial", TrialSettings::DECL)]);
         let result = coverage(&registry);
         assert!(
             result.incomplete.iter().any(

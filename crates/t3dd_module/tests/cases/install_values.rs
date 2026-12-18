@@ -9,8 +9,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Outcome, allocations_of};
 
 use super::common::{
-    Latch, ask, behind, closed, commands, launched, present, scheduler, serve_with,
-    settings_service, write_setting,
+    Bench, Latch, ask, behind, present, serve_with, settings_service, write_setting,
 };
 use super::settings::{TunedSettings, WRITTEN_WIDTH, declares_tuned};
 use t3dd_base::EngineError;
@@ -92,24 +91,22 @@ static P_HELD: PresentModule = present("tuned", &[], &HELD);
 /// the older copy of its world.
 #[test]
 fn a_set_changed_while_its_module_prepares_reaches_it_at_install() -> Outcome {
-    let scheduler = scheduler()?;
-    // Dropped before the scheduler: opened as the test ends, even on a failure.
-    let held_latch = HELD_LATCH.held();
-    let commands = commands()?;
     let mut service =
         settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
-    let (mut host, mut world) = launched(&[&P_HELD], false, &mut service, &scheduler, &commands)?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "tuned", true, 3)?;
-    serve_with(&mut host, &mut ctx, &mut service);
+    let mut bench = Bench::launched(&[&P_HELD], false, &mut service)?;
+    // Dropped before the scheduler: opened as the test ends, even on a failure.
+    let held_latch = HELD_LATCH.held();
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "tuned", true, 3)?;
+    serve_with(&mut bench.host, &mut ctx, &mut service);
     write_setting(
         &mut service,
-        &commands,
+        &bench.commands,
         "tuned.width",
         SettingValue::Unsigned(WRITTEN_WIDTH),
     );
     // The pass of the change: the module still prepares, nothing is installed nor told.
-    let report = serve_with(&mut host, &mut ctx, &mut service);
+    let report = serve_with(&mut bench.host, &mut ctx, &mut service);
     assert_eq!(
         (report.installed, report.settings_told),
         (0, 0),
@@ -117,13 +114,12 @@ fn a_set_changed_while_its_module_prepares_reaches_it_at_install() -> Outcome {
     );
     drop(held_latch);
     // The preparation ran, its outcome given: the next pass installs it, no set changed.
-    assert!(behind(&scheduler)?);
-    let report = serve_with(&mut host, &mut ctx, &mut service);
+    assert!(behind(&bench.scheduler)?);
+    let report = serve_with(&mut bench.host, &mut ctx, &mut service);
     assert_eq!(report.installed, 1, "{report:?}");
     assert_eq!(report.settings_told, 0, "{report:?}");
     assert_eq!(HELD.told(), [WRITTEN_WIDTH]);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -158,41 +154,37 @@ static P_TRACKWISE: PresentModule = present("trackwise", &[], &TRACKWISE);
 /// pass, the common ones — never the value of its world, then the common one over it.
 #[test]
 fn a_set_per_world_is_told_the_same_at_install_and_by_the_pass() -> Outcome {
-    let scheduler = scheduler()?;
-    // Dropped before the scheduler: opened as the test ends, even on a failure.
-    let trackwise_latch = TRACKWISE_LATCH.held();
-    let commands = commands()?;
     let mut service = settings_service(
         &[("trackwise", TrackwiseSettings::DECL)],
         &[],
         FactSet::new(),
         &[],
     )?;
-    let (mut host, mut world) =
-        launched(&[&P_TRACKWISE], false, &mut service, &scheduler, &commands)?;
+    let mut bench = Bench::launched(&[&P_TRACKWISE], false, &mut service)?;
+    // Dropped before the scheduler: opened as the test ends, even on a failure.
+    let trackwise_latch = TRACKWISE_LATCH.held();
     write_setting(
         &mut service,
-        &commands,
+        &bench.commands,
         "trackwise.width@0",
         SettingValue::Unsigned(TRACK_WIDTH),
     );
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "trackwise", true, 4)?;
-    serve_with(&mut host, &mut ctx, &mut service);
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "trackwise", true, 4)?;
+    serve_with(&mut bench.host, &mut ctx, &mut service);
     drop(trackwise_latch);
-    assert!(behind(&scheduler)?);
+    assert!(behind(&bench.scheduler)?);
     write_setting(
         &mut service,
-        &commands,
+        &bench.commands,
         "trackwise.width",
         SettingValue::Unsigned(COMMON_WIDTH),
     );
-    let report = serve_with(&mut host, &mut ctx, &mut service);
+    let report = serve_with(&mut bench.host, &mut ctx, &mut service);
     assert_eq!(report.installed, 1, "{report:?}");
     assert_eq!(report.settings_told, 1, "{report:?}");
     assert_eq!(TRACKWISE.told(), [COMMON_WIDTH, COMMON_WIDTH]);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -244,17 +236,15 @@ static P_QUIET: PresentModule = present("tuned", &[], &QUIET);
 /// Measured on the second installation, once a first has warmed what the pass fills.
 #[test]
 fn installing_a_module_allocates_no_field_bits() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
     let mut service =
         settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
-    let (mut host, mut world) = launched(&[&P_QUIET], false, &mut service, &scheduler, &commands)?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::launched(&[&P_QUIET], false, &mut service)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let mut invocation = 31;
     let mut install = |host: &mut ModuleHost, ctx: &mut ServiceContext<'_>| -> Outcome<u64> {
         ask(host, "tuned", true, invocation)?;
         serve_with(host, ctx, &mut service);
-        assert!(behind(&scheduler)?);
+        assert!(behind(&bench.scheduler)?);
         let mut report = ServeReport::default();
         let counted = allocations_of!(|| {
             report = serve_with(host, ctx, &mut service);
@@ -265,14 +255,13 @@ fn installing_a_module_allocates_no_field_bits() -> Outcome {
         invocation += 2;
         Ok(counted)
     };
-    install(&mut host, &mut ctx)?;
-    assert_eq!(install(&mut host, &mut ctx)?, 0);
+    install(&mut bench.host, &mut ctx)?;
+    assert_eq!(install(&mut bench.host, &mut ctx)?, 0);
     assert_eq!(
         QUIET_TOLD.load(Ordering::Relaxed),
         2,
         "the set is told at each installation"
     );
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }

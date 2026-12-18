@@ -11,7 +11,6 @@ use crate::CONFIRMATION_LIST;
 use crate::decl::Effect;
 use crate::endpoint::Grants;
 use crate::envelope::Status;
-use crate::gate::CallRequest;
 use crate::record::{Script, ScriptRun};
 
 /// A line that writes a script to a path: `persist`, under confirmation for the replay.
@@ -44,10 +43,7 @@ fn asked_by(
     name: &str,
     args: &str,
 ) -> Outcome<Value> {
-    let envelope = registry
-        .call(person, CallRequest::json(name, args))
-        .ready()
-        .ok_or_else(|| format!("{name} answers at once"))?;
+    let envelope = super::called_at_once(registry, person, name, args)?;
     Ok(serde_json::from_str(&envelope.to_json(registry))?)
 }
 

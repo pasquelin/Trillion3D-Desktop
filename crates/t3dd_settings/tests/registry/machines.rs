@@ -9,7 +9,7 @@ use t3dd_settings::{
 };
 
 use crate::sets::base;
-use crate::{registry_with, run, value};
+use crate::{freeze, registry_with, run, value};
 use t3dd_settings::fact_names;
 use t3dd_settings::test_support::memory_facts;
 
@@ -281,10 +281,7 @@ fn a_family_that_holds_a_setting_still_follows_its_facts() {
             .is_ok()
     );
     second.add_facts(FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.5)));
-    let mut registry = match second.freeze() {
-        Ok((registry, _)) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    };
+    let mut registry = freeze(second);
     assert_eq!(
         value(&registry, "platform.follow"),
         SettingValue::Float(1.5)

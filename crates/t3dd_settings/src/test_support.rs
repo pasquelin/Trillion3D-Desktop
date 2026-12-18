@@ -4,11 +4,12 @@
 //! of a setting, an interned name, the key of a declared setting, the edge of the shadow
 //! atlas the test sets derive, the facts of a machine's memory, a write of the session (an entry,
 //! or applied to a service by name), the profile of a person, a file written by hand, the registry
-//! of the sets of a crate, the facts of a synthetic machine, the waits of a reload a lot said, the
-//! rows of `setting.pending.list`, a list of notes long enough to meet a cap of lists, a path
-//! of the project, the settings service of a registry of the tests (reglages.md amendment
-//! 43), a chain of derived defaults under a check, the entry that swaps in a project file, and
-//! the frees a measure of the allocations counted (`frees_counted`, reglages.md amendment 67).
+//! of the sets of a crate, a builder frozen or the test failed, the facts of a synthetic machine,
+//! the waits of a reload a lot said, the rows of `setting.pending.list`, a list of notes long
+//! enough to meet a cap of lists, a path of the project, the settings service of a registry of
+//! the tests (reglages.md amendment 43), a chain of derived defaults under a check, the entry that
+//! swaps in a project file, and the frees a measure of the allocations counted (`frees_counted`,
+//! reglages.md amendment 67).
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_collections::{ContentHash, NameId, intern};
@@ -17,7 +18,7 @@ use t3dd_reflect::Reflect;
 
 use crate::{
     Address, DeclIndex, EntryValue, FactSet, FactValue, FactView, FileLayer, FileOrigin,
-    FilePosition, Lookup, ParsedSettingsFile, SettingKey, SettingRef, SettingSetDecl,
+    FilePosition, FreezeReport, Lookup, ParsedSettingsFile, SettingKey, SettingRef, SettingSetDecl,
     SettingTarget, SettingValue, SettingsBuilder, SettingsEntry, SettingsError, SettingsRegistry,
     Source, UserProfileId, WriteRequest,
 };
@@ -114,6 +115,41 @@ pub fn registry_of_sets(
         builder.add_source_file(parsed);
     }
     builder.freeze().map(|(registry, _)| registry)
+}
+
+/// [`registry_of_sets`] without facts nor file, or fails the test: the registry of a test that
+/// only declares sets.
+#[track_caller]
+pub fn frozen_sets(
+    host: HostKind,
+    sets: &[(&'static str, &'static SettingSetDecl)],
+) -> SettingsRegistry {
+    or_fail(
+        registry_of_sets(host, sets, FactSet::new(), None),
+        "the sets are declared and the registry freezes",
+    )
+}
+
+/// Freezes `builder`, with the report of the freeze, or fails the test.
+#[track_caller]
+pub fn frozen(builder: SettingsBuilder) -> (SettingsRegistry, FreezeReport) {
+    or_fail(builder.freeze(), "the registry freezes")
+}
+
+/// Freezes `builder`, or fails the test.
+#[track_caller]
+pub fn freeze(builder: SettingsBuilder) -> SettingsRegistry {
+    frozen(builder).0
+}
+
+/// What a freeze gave, or the failure of the test that says `said` and names its error: the
+/// one writing of it.
+#[track_caller]
+fn or_fail<T>(frozen: Result<T, SettingsError>, said: &str) -> T {
+    match frozen {
+        Ok(frozen) => frozen,
+        Err(error) => panic!("{said}: {error}"),
+    }
 }
 
 /// Each of `decls` is declared, and marked `admin`; the failure names it.

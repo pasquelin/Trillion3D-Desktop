@@ -1974,6 +1974,19 @@ mod tests {
 
     const START: PhysicalSize<u32> = PhysicalSize::new(2560, 1600);
 
+    /// The self-test of the tests, from the window at `START`, started `now`.
+    fn self_test(now: Instant) -> SelfTest {
+        SelfTest::new(START, 2.0, 5, now)
+    }
+
+    /// The self-test of the tests, its first step applied; and the moment it started.
+    fn applied() -> (SelfTest, Instant) {
+        let now = Instant::now();
+        let mut test = self_test(now);
+        assert!(matches!(test.next(now, true), Next::Apply(_)));
+        (test, now)
+    }
+
     /// Every gesture of the self-test is a command (docs/design/editeur.md, amendment 16, point
     /// 2): at each image the self-test composes, what the editor keeps, or the edits of the world,
     /// changed with no call applied since the image before fails it, naming the step; a change
@@ -2085,7 +2098,7 @@ mod tests {
     /// is written by its own), so a step that names one would fail the window's test.
     #[test]
     fn each_setting_the_steps_apply_is_taken_by_the_session() {
-        let test = SelfTest::new(START, 2.0, 5, Instant::now());
+        let test = self_test(Instant::now());
         let mut turn = crate::test_kit::host_turn();
         let (settings, mut link) = turn.settings();
         let (_host, mut session) = crate::test_kit::opened_on(settings, 0);
@@ -2114,7 +2127,7 @@ mod tests {
 
     #[test]
     fn the_steps_end_by_closing_and_the_sizes_come_first() {
-        let test = SelfTest::new(START, 2.0, 5, Instant::now());
+        let test = self_test(Instant::now());
         assert!(matches!(test.steps[0].expect, Expect::Size(_)));
         assert_eq!(
             test.steps.last().map(|step| step.expect),
@@ -2124,9 +2137,7 @@ mod tests {
 
     #[test]
     fn an_image_of_the_wrong_size_fails() {
-        let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 5, now);
-        assert!(matches!(test.next(now, true), Next::Apply(_)));
+        let (mut test, now) = applied();
         test.composed(&seen_at(PhysicalSize::new(2560, 1598)));
         assert!(matches!(test.next(now, true), Next::Failed(_)));
     }
@@ -2135,9 +2146,7 @@ mod tests {
     /// layer took, so that a layer that never took its size passed.
     #[test]
     fn images_composed_at_a_size_the_surface_never_takes_fail() {
-        let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 5, now);
-        assert!(matches!(test.next(now, true), Next::Apply(_)));
+        let (mut test, now) = applied();
         let behind = Seen {
             surface: PhysicalSize::new(1280, 800),
             ..seen_at(START)
@@ -2155,9 +2164,7 @@ mod tests {
 
     #[test]
     fn updates_without_an_image_in_a_row_fail() {
-        let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 5, now);
-        assert!(matches!(test.next(now, true), Next::Apply(_)));
+        let (mut test, now) = applied();
         test.composed(&Seen {
             no_image_run: MAX_NO_IMAGES_IN_A_ROW,
             ..seen_at(START)
@@ -2172,13 +2179,11 @@ mod tests {
 
     #[test]
     fn a_zone_that_spills_over_fails() {
-        let now = Instant::now();
         let seen = Seen {
             layout: Err("a zone spills over the image"),
             ..seen_at(START)
         };
-        let mut test = SelfTest::new(START, 2.0, 5, now);
-        assert!(matches!(test.next(now, true), Next::Apply(_)));
+        let (mut test, now) = applied();
         test.composed(&seen);
         assert!(matches!(test.next(now, true), Next::Failed(_)));
     }
@@ -2187,7 +2192,7 @@ mod tests {
     fn a_loop_that_spins_hidden_fails_unless_the_mouse_of_the_machine_woke_it() {
         for woken in [false, true] {
             let mut now = Instant::now();
-            let mut test = SelfTest::new(START, 2.0, 5, now);
+            let mut test = self_test(now);
             test.step = test
                 .steps
                 .iter()
@@ -2215,7 +2220,7 @@ mod tests {
     fn the_screen_woken_holds_the_window_of_settings_shown_and_reads_the_busy_queue() {
         for shown in [false, true] {
             let now = Instant::now();
-            let mut test = SelfTest::new(START, 2.0, 5, now);
+            let mut test = self_test(now);
             let woken = test
                 .steps
                 .iter()
@@ -2245,9 +2250,7 @@ mod tests {
 
     #[test]
     fn a_size_never_reached_fails() {
-        let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 5, now);
-        assert!(matches!(test.next(now, true), Next::Apply(_)));
+        let (mut test, now) = applied();
         let later = now + SETTLE_TIMEOUT;
         // Fewer images than it holds for: it waits, however long they took.
         test.composed(&seen_at(START));
@@ -2261,7 +2264,7 @@ mod tests {
     #[test]
     fn a_fact_shown_by_images_slow_to_come_is_waited_for_past_the_time() {
         let now = Instant::now();
-        let mut test = SelfTest::new(START, 2.0, 5, now);
+        let mut test = self_test(now);
         let Next::Apply(Order::Window(WindowOrder::Resize(_))) = test.next(now, true) else {
             panic!("the first step resizes");
         };
@@ -2285,7 +2288,7 @@ mod tests {
 
     #[test]
     fn the_end_must_be_the_starting_size() {
-        let test = SelfTest::new(START, 2.0, 5, Instant::now());
+        let test = self_test(Instant::now());
         assert!(test.check_end(START).is_ok());
         assert!(test.check_end(PhysicalSize::new(1, 1)).is_err());
     }

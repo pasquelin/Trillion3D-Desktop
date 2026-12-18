@@ -591,6 +591,16 @@ impl HostTurn {
     }
 }
 
+/// The text of the file at `path`; a file not read fails the test, with its path: never taken for
+/// an empty one.
+#[track_caller]
+pub(crate) fn text_of(path: &std::path::Path) -> String {
+    match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) => panic!("{}: {error}", path.display()),
+    }
+}
+
 /// The rate of the steps of the world of the tests, a screen at 120 images a second.
 const TEST_RATE_HZ: u32 = 120;
 

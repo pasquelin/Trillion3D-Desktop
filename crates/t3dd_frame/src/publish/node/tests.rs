@@ -9,7 +9,7 @@ use t3dd_base::test_support::Outcome;
 
 use crate::clock::SimInstant;
 use t3dd_base::{TickIndex, TrackId};
-use t3dd_ecs::change::WorldVersion;
+use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::settings::EcsSpatialSettings;
 use t3dd_ecs::spatial::{GlobalPlacement, ParentLink, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
@@ -716,6 +716,36 @@ fn bound_node(world: &World, cases: u32) -> Outcome<(PublishNode, Arc<PublishFee
     Ok((node, publication.feed()))
 }
 
+/// Plays node 9 of `node` alone in the step `tick` of `world`, no propagation with it: the
+/// version it planned at and the parts it planned, or the fault its parts gave.
+fn played(node: &PublishNode, world: &mut World, tick: u64) -> Outcome<(WorldVersion, u32)> {
+    let mut outcome: Outcome<(WorldVersion, u32)> = Err("the step was not played".into());
+    one_step(world, tick, |_, boundary| {
+        let version = WorldVersion(boundary.0 + 1);
+        let parts = node.plan_at(version).blocks;
+        outcome = match node.run_parts(0..parts) {
+            Ok(()) => Ok((version, parts)),
+            Err(fault) => Err(format!("{:?}", fault.code).into()),
+        };
+    })?;
+    outcome
+}
+
+/// Runs node 10 of `feed` in the step of two versions from `start` into a new slot, closed:
+/// the records of the transforms it handed over.
+fn handed_over(feed: &PublishFeed, start: WorldVersion) -> Outcome<Vec<TransformRecord>> {
+    let mut slot = FrameSlot::new(TrackId::MAIN, 4);
+    let step = VersionRange::starting(start, 2);
+    let _ = feed.hand_over(
+        Some(&mut slot),
+        Some(step),
+        &mut crate::publish::PublishReserves::default(),
+    )?;
+    slot.close_tick(crate::clock::SimClock::default())
+        .map_err(|_| "the index of the slot")?;
+    Ok(transforms_in(&slot))
+}
+
 /// Node 9 bound directly on a world whose types took new keys since it was built, without the
 /// preparation of the systems that would refuse before it: refused, no share taken
 /// (docs/design/frame.md amendment 33); built on the types of the world, it binds. The half of
@@ -842,19 +872,12 @@ fn publish_refused_plan_fails_its_one_task_once() -> Outcome {
     // Said once: the task that gave it lowered the flag.
     assert!(!node.refused.load(Ordering::Relaxed));
     // Then all goes well: a sound plan, and its one task gives no fault.
-    let mut sound: Outcome<(u32, Option<t3dd_base::ErrorCode>)> =
-        Err("the step was not played".into());
-    one_step(&mut world, 1, |_, boundary| {
-        let parts = node.plan_at(WorldVersion(boundary.0 + 1)).blocks;
-        sound = Ok((parts, fault(node.run_parts(0..parts))));
-    })?;
-    assert_eq!(sound?, (1, None));
+    assert_eq!(played(&node, &mut world, 1)?.1, 1);
     Ok(())
 }
 
 #[test]
 fn a_failed_step_hands_over_nothing() -> Outcome {
-    use t3dd_ecs::change::VersionRange;
     let mut world = world(SMALL_L1D)?;
     let _ = row_of(&mut world, ENTITIES)?;
     // One row whose global placement is sheared: no propagation runs in these steps.
@@ -877,24 +900,17 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
     // node 10 handed over sheared.
     let publish =
         |world: &mut World, slot: &mut FrameSlot, tick: u64, later: u64| -> Outcome<(u64, u64)> {
-            let mut written: Outcome<u64> = Err("the step was not played".into());
-            one_step(world, tick, |_, boundary| {
-                let version = boundary.0 + 1;
-                let parts = node.plan_at(WorldVersion(version)).blocks;
-                written = match node.run_parts(0..parts) {
-                    Ok(()) if parts > 0 => Ok(version),
-                    Ok(()) => Err("no part planned".into()),
-                    Err(fault) => Err(format!("{:?}", fault.code).into()),
-                };
-            })?;
-            let version = written?;
-            let step = VersionRange::starting(WorldVersion(version + later), 2);
+            let (version, parts) = played(&node, world, tick)?;
+            if parts == 0 {
+                return Err("no part planned".into());
+            }
+            let step = VersionRange::starting(WorldVersion(version.0 + later), 2);
             let sheared = feed.hand_over(
                 Some(slot),
                 Some(step),
                 &mut crate::publish::PublishReserves::default(),
             )?;
-            Ok((version, sheared))
+            Ok((version.0, sheared))
         };
     // A step whose node 9 wrote its round, then failed: the node 10 of a later step, whose node
     // 9 planned nothing, finds that round; it closes it and gives nothing.
@@ -950,7 +966,6 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
 
 #[test]
 fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
-    use t3dd_ecs::change::VersionRange;
     let mut world = world(SMALL_L1D)?;
     let rows = row_of(&mut world, ENTITIES)?;
     let jumper = spawn(&mut world, placed(300.0, [1.0; 3], 0.0), None, false, false)?;
@@ -962,31 +977,13 @@ fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
     // steps: the test writes the global placement itself.
     let publish =
         |world: &mut World, tick: u64, handed: Option<u64>| -> Outcome<Option<TransformRecord>> {
-            let mut planned: Outcome<u64> = Err("the step was not played".into());
-            one_step(world, tick, |_, boundary| {
-                let version = boundary.0 + 1;
-                let parts = node.plan_at(WorldVersion(version)).blocks;
-                planned = match node.run_parts(0..parts) {
-                    Ok(()) => Ok(version),
-                    Err(fault) => Err(format!("{:?}", fault.code).into()),
-                };
-            })?;
-            let version = planned?;
+            let (version, _) = played(&node, world, tick)?;
             let Some(later) = handed else {
                 return Ok(None);
             };
-            let mut slot = FrameSlot::new(TrackId::MAIN, 4);
-            let step = VersionRange::starting(WorldVersion(version + later), 2);
-            let _ = feed.hand_over(
-                Some(&mut slot),
-                Some(step),
-                &mut crate::publish::PublishReserves::default(),
-            )?;
-            slot.close_tick(crate::clock::SimClock::default())
-                .map_err(|_| "the index of the slot")?;
             // The record of the row at its index, never the disappearance of the one before.
             let index = jumper.raw().index();
-            Ok(transforms_in(&slot)
+            Ok(handed_over(&feed, WorldVersion(version.0 + later))?
                 .into_iter()
                 .find(|record| record.instance == index && !record.has(flags::VANISHED)))
         };
@@ -1108,30 +1105,9 @@ fn a_publication_refused_its_room_moves_its_cursor_without_work() -> Outcome {
     let feed = Arc::get_mut(&mut node.feed).ok_or("the feed alone")?;
     feed.output = t3dd_tasks::BlockOutput::with_capacity(1, || super::PartCase::new(account));
     feed.account.block_taken(feed.output.room());
-    let mut handed: Outcome<WorldVersion> = Err("the step was not played".into());
-    one_step(&mut world, 3, |_, boundary| {
-        let version = WorldVersion(boundary.0 + 1);
-        let parts = node.plan_at(version).blocks;
-        handed = match node.run_parts(0..parts) {
-            Ok(()) => Ok(version),
-            Err(fault) => Err(format!("{:?}", fault.code).into()),
-        };
-    })?;
-    let version = handed?;
-    let mut slot = FrameSlot::new(TrackId::MAIN, 4);
-    let step = t3dd_ecs::change::VersionRange {
-        start: version,
-        end: WorldVersion(version.0 + 2),
-    };
-    let _ = node.feed.hand_over(
-        Some(&mut slot),
-        Some(step),
-        &mut crate::publish::PublishReserves::default(),
-    )?;
-    slot.close_tick(crate::clock::SimClock::default())
-        .map_err(|_| "the index of the slot")?;
+    let (version, _) = played(&node, &mut world, 3)?;
     let index = row.raw().index();
-    let published = transforms_in(&slot);
+    let published = handed_over(&node.feed, version)?;
     assert!(
         published.iter().any(|record| record.instance == index),
         "the row born"

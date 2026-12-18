@@ -968,20 +968,17 @@ mod tests {
             .collect()
     }
 
+    /// The list of texts each trial writes under `key`; `None` for a trial that does not say.
+    fn string_lists<'a>(result: &'a Value, key: &str) -> Vec<Option<Vec<&'a str>>> {
+        of_trials(result, key)
+            .into_iter()
+            .map(|list| Some(list?.as_array()?.iter().filter_map(Value::as_str).collect()))
+            .collect()
+    }
+
     /// What each trial rebuilt; `None` for a trial that does not say.
     fn rebuilt(result: &Value) -> Vec<Option<Vec<&str>>> {
-        of_trials(result, "rebuilt_units")
-            .into_iter()
-            .map(|units| {
-                Some(
-                    units?
-                        .as_array()?
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .collect(),
-                )
-            })
-            .collect()
+        string_lists(result, "rebuilt_units")
     }
 
     /// Microseconds of a number of seconds written to the microsecond.
@@ -1624,18 +1621,7 @@ mod tests {
 
     /// The packages each trial compiled, as a result of `fresh-tree` writes them.
     fn compiled_packages(result: &Value) -> Vec<Option<Vec<&str>>> {
-        of_trials(result, "compiled_packages")
-            .into_iter()
-            .map(|packages| {
-                Some(
-                    packages?
-                        .as_array()?
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .collect(),
-                )
-            })
-            .collect()
+        string_lists(result, "compiled_packages")
     }
 
     #[test]

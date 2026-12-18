@@ -1103,6 +1103,16 @@ mod tests {
         (signal, ids.to_vec())
     }
 
+    /// The build 10 and its compiler 42 frozen one after the other, then both ended.
+    #[cfg(unix)]
+    fn frozen_then_stopped() -> [SentSignal; 3] {
+        [
+            sent(FREEZE_SIGNAL, &[10]),
+            sent(FREEZE_SIGNAL, &[42]),
+            sent(STOP_SIGNAL, &[10, 42]),
+        ]
+    }
+
     /// The build 10, and its compiler 42, as one reading lists them.
     #[cfg(unix)]
     const BUILD_AND_COMPILER: &str = "10 1 Sat Dec  5 13:40:01 2026\n\
@@ -1148,14 +1158,7 @@ mod tests {
     #[cfg(unix)]
     fn a_child_of_a_frozen_process_is_frozen_at_the_reading_that_shows_it() {
         let (signals, readings) = stop_of(&[Some(BUILD_AND_COMPILER)]);
-        assert_eq!(
-            signals,
-            [
-                sent(FREEZE_SIGNAL, &[10]),
-                sent(FREEZE_SIGNAL, &[42]),
-                sent(STOP_SIGNAL, &[10, 42]),
-            ]
-        );
+        assert_eq!(signals, frozen_then_stopped());
         assert_eq!(readings, 2);
     }
 
@@ -1184,14 +1187,7 @@ mod tests {
             Some(BUILD_AND_GRANDCHILD),
             Some(GRANDCHILD_NUMBER_GIVEN_AGAIN),
         ]);
-        assert_eq!(
-            signals,
-            [
-                sent(FREEZE_SIGNAL, &[10]),
-                sent(FREEZE_SIGNAL, &[42]),
-                sent(STOP_SIGNAL, &[10, 42]),
-            ]
-        );
+        assert_eq!(signals, frozen_then_stopped());
     }
 
     #[test]
@@ -1212,14 +1208,7 @@ mod tests {
     #[cfg(unix)]
     fn a_reading_that_fails_is_tried_again() {
         let (signals, readings) = stop_of(&[None, None, Some(BUILD_AND_COMPILER)]);
-        assert_eq!(
-            signals,
-            [
-                sent(FREEZE_SIGNAL, &[10]),
-                sent(FREEZE_SIGNAL, &[42]),
-                sent(STOP_SIGNAL, &[10, 42]),
-            ]
-        );
+        assert_eq!(signals, frozen_then_stopped());
         assert_eq!(readings, 4);
     }
 
@@ -1227,14 +1216,7 @@ mod tests {
     #[cfg(unix)]
     fn the_frozen_are_ended_when_no_reading_can_be_made() {
         let (signals, readings) = stop_of(&[Some(BUILD_AND_COMPILER), None]);
-        assert_eq!(
-            signals,
-            [
-                sent(FREEZE_SIGNAL, &[10]),
-                sent(FREEZE_SIGNAL, &[42]),
-                sent(STOP_SIGNAL, &[10, 42]),
-            ]
-        );
+        assert_eq!(signals, frozen_then_stopped());
         assert_eq!(readings, 1 + TRIES.get() as usize);
     }
 
@@ -1310,14 +1292,7 @@ mod tests {
         // Its number is held: a reading that shows it with another start ends the rounds, and
         // the build, frozen, gets its end all the same.
         let (signals, _) = stop_of(&[Some(BUILD_AND_COMPILER), Some(BUILD_GIVEN_AGAIN)]);
-        assert_eq!(
-            signals,
-            [
-                sent(FREEZE_SIGNAL, &[10]),
-                sent(FREEZE_SIGNAL, &[42]),
-                sent(STOP_SIGNAL, &[10, 42]),
-            ]
-        );
+        assert_eq!(signals, frozen_then_stopped());
     }
 
     #[test]

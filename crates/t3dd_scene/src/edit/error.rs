@@ -14,10 +14,10 @@ use crate::format::KeptReason;
 pub mod codes {
     use t3dd_base::ErrorCode;
 
-    t3dd_base::error_code!(
-        /// An edit names an object the document does not hold.
-        pub OBJECT_NOT_FOUND = "scene.object_not_found"
-    );
+    /// An edit names an object the document does not hold: the code of a lookup that finds no
+    /// object, declared once with the lookups.
+    pub use crate::identity::codes::OBJECT_NOT_FOUND;
+
     t3dd_base::error_code!(
         /// An edit names a component the object does not have.
         pub COMPONENT_NOT_FOUND = "scene.component_not_found"
@@ -50,9 +50,8 @@ pub mod codes {
         pub HALF_DONE = "scene.edit_half_done"
     );
 
-    /// Every code of the edits.
+    /// Every code the edits declare; `OBJECT_NOT_FOUND` is in the list of the lookups.
     pub static ALL: &[&ErrorCode] = &[
-        &OBJECT_NOT_FOUND,
         &COMPONENT_NOT_FOUND,
         &COMPONENT_READ_ONLY,
         &VALUE_REFUSED,

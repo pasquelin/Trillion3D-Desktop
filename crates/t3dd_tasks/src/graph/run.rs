@@ -1998,9 +1998,7 @@ mod tests {
     ) {
         let (scheduler, mut me) =
             attached_alone(|config| config.global_queue_slots = Count::Set(FEWEST_GLOBAL));
-        let Ok(slot) = scheduler.reserve_graph_slot() else {
-            panic!("no slot");
-        };
+        let slot = crate::test_support::reserved_slot(&scheduler);
         crate::test_support::installed(&scheduler, slot, GraphSpec::new("test", nodes));
         let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
             panic!("refused");
@@ -2106,16 +2104,8 @@ mod tests {
             t3dd_base::test_support::TEST_MODULE,
             NodeKind::Milestone,
         ));
-        let Ok(compiled) = scheduler.compile_graph(GraphSpec::new("test", nodes)) else {
-            panic!("not compiled");
-        };
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("not bound");
-        };
-        let Ok(slot) = scheduler.reserve_graph_slot() else {
-            panic!("no slot");
-        };
-        assert!(scheduler.install_graph(slot, bound).is_ok());
+        let slot = crate::test_support::reserved_slot(&scheduler);
+        crate::test_support::installed(&scheduler, slot, GraphSpec::new("test", nodes));
         (scheduler, me, slot)
     }
 
@@ -2426,23 +2416,19 @@ mod tests {
     #[test]
     fn an_armed_start_refused_names_its_cause() {
         let (scheduler, mut me, first) = with_milestone();
-        let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
-            "test",
-            vec![NodeSpec::new(
-                "after",
-                t3dd_base::test_support::TEST_MODULE,
-                NodeKind::Parallel(Box::new(IdleBlocks::new(1))),
-            )],
-        )) else {
-            panic!("not compiled");
-        };
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("not bound");
-        };
-        let Ok(second) = scheduler.reserve_graph_slot() else {
-            panic!("no slot");
-        };
-        assert!(scheduler.install_graph(second, bound).is_ok());
+        let second = crate::test_support::reserved_slot(&scheduler);
+        crate::test_support::installed(
+            &scheduler,
+            second,
+            GraphSpec::new(
+                "test",
+                vec![NodeSpec::new(
+                    "after",
+                    t3dd_base::test_support::TEST_MODULE,
+                    NodeKind::Parallel(Box::new(IdleBlocks::new(1))),
+                )],
+            ),
+        );
         let Ok(ticket) = me.run_graph(first, Band::Frame, VersionBase(0)) else {
             panic!("refused");
         };
@@ -2518,20 +2504,17 @@ mod tests {
         let (scheduler, _me, slot) =
             with_config(|config| config.graph.graphs_limit = 2, Vec::new());
         let graph = || {
-            let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
-                "test",
-                vec![NodeSpec::new(
-                    "again",
-                    t3dd_base::test_support::TEST_MODULE,
-                    NodeKind::Parallel(Box::new(IdleBlocks::new(1))),
-                )],
-            )) else {
-                panic!("not compiled");
-            };
-            let Ok(bound) = compiled.bind(&mut ()) else {
-                panic!("not bound");
-            };
-            bound
+            crate::test_support::bound(
+                &scheduler,
+                GraphSpec::new(
+                    "test",
+                    vec![NodeSpec::new(
+                        "again",
+                        t3dd_base::test_support::TEST_MODULE,
+                        NodeKind::Parallel(Box::new(IdleBlocks::new(1))),
+                    )],
+                ),
+            )
         };
         // Two bodies replaced fill the list; the third replacement is refused.
         for _ in 0..2 {
@@ -2613,14 +2596,24 @@ mod tests {
         );
     }
 
-    /// The runs and the skips of node `name` of the graph of `slot`.
-    fn counts(scheduler: &Scheduler, slot: crate::graph::GraphSlot, name: &str) -> (u64, u64) {
+    /// The reading of node `name` of the graph of `slot`.
+    fn node_named(
+        scheduler: &Scheduler,
+        slot: crate::graph::GraphSlot,
+        name: &str,
+    ) -> crate::graph::NodeReading {
         let Ok(nodes) = scheduler.graph_nodes(slot) else {
             panic!("the graph is read");
         };
         let Some(node) = nodes.into_iter().find(|node| node.name == name) else {
             panic!("no node `{name}`");
         };
+        node
+    }
+
+    /// The runs and the skips of node `name` of the graph of `slot`.
+    fn counts(scheduler: &Scheduler, slot: crate::graph::GraphSlot, name: &str) -> (u64, u64) {
+        let node = node_named(scheduler, slot, name);
         (node.activity.runs, node.activity.skips)
     }
 
@@ -2687,12 +2680,7 @@ mod tests {
         );
         assert_eq!(counts(&scheduler, slot, "takes"), (1, 0));
         assert_eq!(counts(&scheduler, slot, "whole"), (0, 1));
-        let Ok(nodes) = scheduler.graph_nodes(slot) else {
-            panic!("the graph is read");
-        };
-        let Some(whole) = nodes.into_iter().find(|node| node.name == "whole") else {
-            panic!("no node `whole`");
-        };
+        let whole = node_named(&scheduler, slot, "whole");
         assert_eq!(
             (whole.activity.last_run_ns, whole.activity.total_ns),
             (Some(0), None),

@@ -14,7 +14,7 @@ use t3dd_project::{
     ProjectSettings, TEST_FEATURE, allocator_for_target, allocator_line, codes,
 };
 
-use crate::support::{DiskWriter, Fixture, TestDirectory};
+use crate::support::{DiskWriter, Fixture, TestDirectory, facade_line};
 
 /// Builds the game at `game` in `output`, with the game's `features` too, offline, and
 /// gives its binary.
@@ -828,13 +828,7 @@ fn a_dependency_for_a_platform_and_renamed_is_told_and_given_its_texts() -> Outc
     let (game, _) = fixture.create_game("edited", Some(&["scene"]))?;
     // Edited by hand: the facade, renamed, depended on for a platform only, without the
     // line that turns its texts on.
-    let manifest = game.join("Cargo.toml");
-    let text = std::fs::read_to_string(&manifest)?;
-    let facade = text
-        .lines()
-        .find(|line| line.starts_with("t3dd_engine = "))
-        .ok_or("the dependency on the facade")?
-        .to_owned();
+    let (manifest, text, facade) = facade_line(&game)?;
     let path = facade
         .strip_prefix("t3dd_engine = { path = ")
         .and_then(|rest| rest.strip_suffix(" }"))

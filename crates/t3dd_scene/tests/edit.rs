@@ -7,8 +7,6 @@
 
 #![cfg(feature = "engine")]
 
-#[path = "common/documents.rs"]
-mod documents;
 #[path = "common/placement.rs"]
 mod placement;
 #[path = "common/prepared.rs"]
@@ -46,8 +44,8 @@ use t3dd_scene::settings::SceneEditSettings;
 
 use t3dd_scene::migrate::MigrationRegistry;
 
-use documents::open_document;
 use placement::Placement;
+use t3dd_scene::test_support::open_document;
 use written::written;
 
 /// A floor and two crates under it, and a lamp whose block is newer than the code.

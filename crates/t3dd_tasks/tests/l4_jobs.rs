@@ -36,7 +36,7 @@ use t3dd_command::{
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Counter, FrameHelpsBackground, JobHandle, JobSpawner,
     JobTraits, Scheduler, SchedulerConfig, SettingNumber, SteppedJob, SteppedJobState, TaskContext,
-    TaskError, TaskSettings, TaskTraits,
+    TaskError, TaskHandle, TaskSettings, TaskTraits,
 };
 use t3dd_topology::ThermalLevel;
 use t3dd_topology::test_support::energy_state;
@@ -178,6 +178,22 @@ fn start(registry: &Registry, source: &mut CallSource, command: &str) -> bool {
         .is_some_and(|envelope| envelope.status == Status::Pending)
 }
 
+/// Holds the worker of service of `scheduler` with a task let go at `release`, and the guard
+/// that lets it go when it falls (`Lift`), even when the hold is refused: the guard, then the
+/// handle of the task held.
+///
+/// # Errors
+///
+/// What the post of the hold refused.
+fn service_held<'a>(
+    scheduler: &Scheduler,
+    release: &'a Arc<AtomicBool>,
+) -> Result<(Lift<'a>, TaskHandle), TaskError> {
+    let released = Lift::releasing(release);
+    let held = hold(scheduler, Band::Service, release)?;
+    Ok((released, held))
+}
+
 #[test]
 fn command_job_never_on_frame_worker() {
     within(|| {
@@ -211,9 +227,8 @@ fn registry_gone_drops_its_jobs() {
     within(|| {
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
         let release = Arc::new(AtomicBool::new(false));
-        let released = Lift::releasing(&release);
         // The worker of service busy: the job of the command waits on its shelf.
-        let busy = hold(&scheduler, Band::Service, &release)?;
+        let (released, busy) = service_held(&scheduler, &release)?;
         let registry = registry(&scheduler)?;
         let mut source = local_person(false);
         assert!(start(&registry, &mut source, IndexCommand::NAME));
@@ -311,8 +326,7 @@ fn stepped_job_taken_by_service_while_a_run_is_open() {
         // Between two runs, the frame workers take steps too: the worker of service held,
         // they alone run this one.
         let release = Arc::new(AtomicBool::new(false));
-        let released = Lift::releasing(&release);
-        let busy = hold(&scheduler, Band::Service, &release)?;
+        let (released, busy) = service_held(&scheduler, &release)?;
         let (job, ran, families) = steps(50);
         spawner.spawn_job(job, traits(JobPriority::Normal))?;
         let ended = until(|| ran.load(Ordering::Acquire) == 50);
@@ -335,10 +349,9 @@ fn a_job_cancelled_before_its_first_step_never_runs_and_one_cancelled_later_ends
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
-        let released = Lift::releasing(&release);
         // Every worker busy: the job waits for its first step. The service first: on one
         // level it helps the frame, and would take the task of frame held.
-        let service = hold(&scheduler, Band::Service, &release)?;
+        let (released, service) = service_held(&scheduler, &release)?;
         let frame = hold(&scheduler, Band::Frame, &release)?;
         let (job, ran, _) = steps(10);
         let handle = spawner.spawn_job(job, traits(JobPriority::Normal))?;
@@ -555,9 +568,8 @@ fn overflowed_token_comes_back() {
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
-        let released = Lift::releasing(&release);
         // The one worker of service busy: the steps wait on the shelf.
-        let busy = hold(&scheduler, Band::Service, &release)?;
+        let (released, busy) = service_held(&scheduler, &release)?;
         let mut counts = Vec::new();
         for _ in 0..shelf + OVERFLOWED {
             let (job, ran, _) = steps(3);
@@ -590,8 +602,7 @@ fn the_reserve_of_the_jobs_refuses_when_full() {
         assert_eq!(scheduler.status().jobs.stepped_places, least);
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
-        let released = Lift::releasing(&release);
-        let busy = hold(&scheduler, Band::Service, &release)?;
+        let (released, busy) = service_held(&scheduler, &release)?;
         for _ in 0..least {
             spawner.spawn_job(steps(1).0, traits(JobPriority::Normal))?;
         }
@@ -899,9 +910,8 @@ fn a_blocking_step_posted_before_the_service_goes_is_never_left_waiting() {
         let topology = one_level(4);
         let scheduler = Scheduler::start(&config, &topology)?;
         let release = Arc::new(AtomicBool::new(false));
-        let released = Lift::releasing(&release);
         // The worker of service busy: the first step of the job waits on its shelf.
-        let busy = hold(&scheduler, Band::Service, &release)?;
+        let (released, busy) = service_held(&scheduler, &release)?;
         let (job, ran, families) = steps(5);
         scheduler.job_spawner().spawn_job(
             job,
@@ -1252,8 +1262,7 @@ fn indivisible_waits_for_the_service(priority: JobPriority) -> Result<(), TaskEr
     let scheduler = Scheduler::start(&SchedulerConfig::for_tests(2, 1), &one_level(4))?;
     let spawner = scheduler.job_spawner();
     let release = Arc::new(AtomicBool::new(false));
-    let released = Lift::releasing(&release);
-    let busy = hold(&scheduler, Band::Service, &release)?;
+    let (released, busy) = service_held(&scheduler, &release)?;
     let (whole, whole_ran, whole_families) = steps(1);
     let whole_handle = spawner.spawn_job(whole, indivisible(priority))?;
     // A job that gives way, posted after it: the frame workers play it between two runs.
@@ -1578,8 +1587,7 @@ fn job_state_says_queued_and_paused() {
         let spawner = scheduler.job_spawner();
         // Queued: the worker of service held and a run open, nobody takes its step.
         let release = Arc::new(AtomicBool::new(false));
-        let released = Lift::releasing(&release);
-        let busy = hold(&scheduler, Band::Service, &release)?;
+        let (released, busy) = service_held(&scheduler, &release)?;
         scheduler.open_frame_run();
         let (inside, gate) = (
             Arc::new(AtomicBool::new(false)),

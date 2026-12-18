@@ -17,8 +17,8 @@ use t3dd_frame::track::TrackState;
 
 use crate::l2_common::source::lockstep;
 use crate::l2_common::{
-    ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph,
-    main_service, service_lots, spec, wait_for, within,
+    MS, Probe, Rig, STEP_120, ServiceScript, idle_service, main_service, service_lots, spec,
+    wait_for, within,
 };
 
 #[test]
@@ -33,9 +33,7 @@ fn settings_mailbox_moves_allocate_nothing() {
         let service = idle_service(&rig.scheduler);
         let other = rig.add_track("l2.other", Rate::whole(120), false, &other_probe, service);
         let start = rig.conductor.time();
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+        let (_, stage) = rig.add_image_stage(MAIN_OUTPUT, 120, start);
         {
             let mut settings = script.settings.locked();
             let _ = settings.track_born(main, "main");
@@ -556,9 +554,7 @@ fn variable_main_track_waiting_for_its_service_plays_nothing() {
         let held = rig.add_track("l2.held", Rate::whole(120), false, &held_probe, service);
         let _ = script.settings.locked().track_born(held, "held");
         let start = rig.conductor.time();
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+        let (images, _) = rig.add_image_stage(MAIN_OUTPUT, 120, start);
         let holding = rig.hold_at_home(held, main);
         // The held track's mailbox fills, a third version waits on the route: the main
         // service is held back by the held track, not by the main one.
@@ -621,9 +617,7 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
         let _ = script.settings.locked().track_born(other, "other");
         let holding = rig.hold_at_home(other, main);
         let start = rig.conductor.time();
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+        let (images, stage) = rig.add_image_stage(MAIN_OUTPUT, 60, start);
         let copies = script.settings.locked().output_born("main");
         if let Some(input) = rig.conductor.image_input(stage) {
             input.copies = copies;
@@ -684,35 +678,18 @@ fn a_main_track_held_for_its_service_never_holds_the_image_back() {
         let service = main_service(&rig.scheduler, &script);
         let main = rig.add_track("l2.main", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+        let (images, stage) = rig.add_image_stage(MAIN_OUTPUT, 60, start);
         let copies = script.settings.locked().output_born("main");
         if let Some(input) = rig.conductor.image_input(stage) {
             input.copies = copies;
         }
-        let recorded = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &recorded);
-        let mut recording = TestStage::new(graph, 120, start);
+        let (_, mut recording) = rig.image_stage(120, start);
         recording.every_step = true;
         recording.stalled.store(true, Ordering::Release);
         let stalled = Arc::clone(&recording.stalled);
         rig.add_stage(name_key("recording"), recording);
         // The turns go on until every slot waits for the recording.
-        let mut now = start.0;
-        while rig
-            .conductor
-            .ring(main)
-            .is_some_and(|ring| ring.free_slots() > 0)
-        {
-            now += STEP_120;
-            rig.settle(Nanos(now));
-            assert!(now < start.0 + 64 * STEP_120, "the ring never filled");
-        }
-        for _ in 0..4 {
-            now += STEP_120;
-            rig.settle(Nanos(now));
-        }
+        let Nanos(mut now) = rig.fill_ring(main, start, 4);
         let (played, shown) = (probe.count_of(main), images.images_count());
         assert_eq!(
             rig.conductor.lockstep_phase(),
@@ -730,7 +707,7 @@ fn a_main_track_held_for_its_service_never_holds_the_image_back() {
         let mut cycles = 0;
         while images.applied_count() < 2 * u32::from(places) {
             now += STEP_120;
-            cycle_then_back(&mut rig, Nanos(now));
+            rig.cycle_then_back(Nanos(now));
             cycles += 1;
             assert!(cycles < 200, "the versions on the route never shown");
         }
@@ -745,7 +722,7 @@ fn a_main_track_held_for_its_service_never_holds_the_image_back() {
         stalled.store(false, Ordering::Release);
         for _ in 0..30 {
             now += STEP_120;
-            cycle_then_back(&mut rig, Nanos(now));
+            rig.cycle_then_back(Nanos(now));
         }
         script.ask_again.store(false, Ordering::Release);
         assert!(probe.count_of(main) >= played + 3, "the steps went on");
@@ -775,13 +752,9 @@ fn a_lot_of_settings_alone_takes_no_slot() {
         let track = rig.add_track("l2.short", Rate::whole(120), false, &probe, service);
         let _ = script.settings.locked().track_born(track, "short");
         let start = rig.conductor.time();
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+        let _ = rig.add_image_stage(MAIN_OUTPUT, 120, start);
         // The second stage draws nothing: the slots the master read wait for it.
-        let wall_images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &wall_images);
-        let wall = TestStage::new(graph, 120, start);
+        let (_, wall) = rig.image_stage(120, start);
         wall.stalled.store(true, Ordering::Release);
         let wall = rig.add_stage(name_key("wall"), wall);
         let ring = |rig: &Rig| {
@@ -793,12 +766,7 @@ fn a_lot_of_settings_alone_takes_no_slot() {
                 )
             })
         };
-        let mut now = start.0;
-        while ring(&rig).is_some_and(|(free, _, _)| free > 0) {
-            now += STEP_120;
-            rig.settle(Nanos(now));
-            assert!(now < start.0 + 64 * STEP_120, "the ring never filled");
-        }
+        let Nanos(mut now) = rig.fill_ring(track, start, 0);
         let _ = rig.sim_mut(track).pause(Nanos(now));
         // The master reads what is left for it: every slot then waits for the second stage.
         now += STEP_120;
@@ -823,14 +791,6 @@ fn a_lot_of_settings_alone_takes_no_slot() {
     });
 }
 
-/// One cycle at `now`, then every lot back before the next: the order of a cycle decides.
-fn cycle_then_back(rig: &mut Rig, now: Nanos) {
-    rig.cycle(now);
-    wait_for("the lots back", || {
-        rig.conductor.lots_back() >= rig.conductor.in_flight()
-    });
-}
-
 /// In lockstep, a service asked at each return never holds the image back (`frame.md`
 /// amendment 9, point 32): the switch to the image is decided in the master's pass, before
 /// any lot, once every track in lockstep has done its turn and is home. The service of the
@@ -849,13 +809,11 @@ fn a_service_due_at_every_cycle_never_holds_lockstep() {
             let service = main_service(&rig.scheduler, &script);
             let main = rig.add_track("l2.main", Rate::whole(120), false, &probe, service);
             let start = rig.conductor.time();
-            let images = Arc::new(ImageProbe::default());
-            let graph = image_graph(&rig.scheduler, &images);
-            rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+            let (images, _) = rig.add_image_stage(MAIN_OUTPUT, 60, start);
             let now = core::cell::Cell::new(start.0);
             let cycle = |rig: &mut Rig| {
                 now.set(now.get() + MS);
-                cycle_then_back(rig, Nanos(now.get()));
+                rig.cycle_then_back(Nanos(now.get()));
             };
             for _ in 0..8 {
                 cycle(&mut rig);
@@ -913,10 +871,7 @@ fn a_service_asked_again_never_starves_the_steps() {
         // for long.
         for step in 1..=30 {
             for _ in 0..3 {
-                cycle_then_back(
-                    &mut rig,
-                    start.saturating_add(NanoDuration(step * STEP_120)),
-                );
+                rig.cycle_then_back(start.saturating_add(NanoDuration(step * STEP_120)));
             }
         }
         script.ask_again.store(false, Ordering::Release);
@@ -951,10 +906,7 @@ fn service_due_lots_counts_each_lot_once() {
         rig.ask_service(main);
         for step in 1..=40 {
             for _ in 0..3 {
-                cycle_then_back(
-                    &mut rig,
-                    start.saturating_add(NanoDuration(step * STEP_120)),
-                );
+                rig.cycle_then_back(start.saturating_add(NanoDuration(step * STEP_120)));
             }
         }
         assert_eq!(

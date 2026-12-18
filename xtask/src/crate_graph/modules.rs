@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use t3dd_command::grammar;
 
-use crate::workspace::{DependencyKind, Workspace};
+use crate::workspace::{DependencyKind, Workspace, reached};
 
 use super::justification::Sections;
 use super::maintainer_rules::MECHANIC_CRATES;
@@ -232,17 +232,7 @@ fn check_socle(workspace: &Workspace, packages: &[Package], violations: &mut Vec
         }
     }
     for start in (0..members.len()).filter(|&index| kind_of(index, KIND_SOCLE)) {
-        let mut reached = vec![false; members.len()];
-        reached[start] = true;
-        let mut pending = vec![start];
-        while let Some(member) = pending.pop() {
-            for &following in &next[member] {
-                if !reached[following] {
-                    reached[following] = true;
-                    pending.push(following);
-                }
-            }
-        }
+        let reached = reached(&next, &[start]);
         for (index, module) in members.iter().enumerate() {
             if reached[index] && kind_of(index, KIND_MODULE) {
                 violations.push(Violation::SocleDependsOnModule {

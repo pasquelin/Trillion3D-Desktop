@@ -224,8 +224,12 @@ pub fn answered_now(
     request: CallRequest<'_>,
 ) -> Result<Box<Envelope>, String> {
     let name = request.name;
-    registry
-        .call(source, request)
+    ready_now(registry.call(source, request), name)
+}
+
+/// The envelope of `ticket`, the ticket of a call of `name`: a call that waits is refused, named.
+pub(crate) fn ready_now(ticket: CallTicket, name: &str) -> Result<Box<Envelope>, String> {
+    ticket
         .ready()
         .ok_or_else(|| format!("{name} waits for a boundary: it should answer at once"))
 }

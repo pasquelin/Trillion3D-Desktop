@@ -16,13 +16,13 @@ use super::tests::{
 };
 use super::*;
 use crate::backend::submit::SubmitBackend;
-use crate::memory::kinds::{TextureDesc, TextureUsage};
+use crate::memory::kinds::TextureUsage;
 use crate::memory::upload_ring::BackgroundRegion;
 use crate::model::handles::BufferId;
 use crate::model::handles::TextureId;
 use crate::readback::{ReadSource, ReadbackRing};
+use crate::retire::tests::every_queue_native;
 use crate::retire::tests::{device, reference};
-use crate::retire::tests::{every_queue_native, texture_desc};
 use crate::submit::BackgroundSubmit;
 use crate::tape::cut::{AccessMask, StageMask, SyncCut};
 use crate::tape::format::BufferRange;
@@ -123,15 +123,13 @@ fn one_tape_a_block(parts: u32) -> (Arc<GpuDevice>, TestImages) {
 /// A texture of 4 × 4 texels of `rgba8_unorm` on `device`, a target of render passes and a
 /// source and a target of copies.
 fn target(device: &GpuDevice) -> TextureId {
-    let desc = TextureDesc {
-        usage: TextureUsage::RENDER_TARGET
+    crate::commands::read::tests::texture_of(
+        device,
+        [4, 4],
+        TextureUsage::RENDER_TARGET
             .with(TextureUsage::COPY_SOURCE)
             .with(TextureUsage::COPY_DESTINATION),
-        ..texture_desc(4)
-    };
-    device
-        .create_texture(&desc, None)
-        .unwrap_or_else(|error| panic!("a texture: {error}"))
+    )
 }
 
 /// A render pass on `role` into `texture`, loaded as `load` says, then what `record` writes.
@@ -168,11 +166,102 @@ fn render_on(
 /// The colour a clear of these tests writes.
 const CLEARED: LoadAction = LoadAction::Clear([1.0, 0.0, 1.0, 1.0]);
 
-/// Sets the hook of the points of stop of the cuts owed of `device`.
+/// Sets the hook of the points of stop of the cuts owed of `device`; the test fails if the hook
+/// is held elsewhere at that time.
 fn set_owed_stop(device: &GpuDevice, hook: Option<OwedStopHook>) {
-    if let Ok(mut held) = device.image.owed_stop.try_borrow_mut() {
-        *held = hook;
+    match device.image.owed_stop.try_borrow_mut() {
+        Ok(mut held) => *held = hook,
+        Err(error) => panic!("the hook of the points of stop is held elsewhere: {error}"),
     }
+}
+
+/// A device of the reference backend, images of one worker that submit as `submits` says, and
+/// two buffers of one word: the source and the target of a copy.
+fn copy_rig(submits: bool) -> (Arc<GpuDevice>, TestImages, BufferId, BufferId) {
+    let device = Arc::new(device(&DeviceOptions::default()));
+    let images = images(&device, 1, submits);
+    let (from, to) = (buffer(&device, 1), buffer(&device, 1));
+    (device, images, from, to)
+}
+
+/// The rig of `copy_rig`, submitting, after an image whose tape of `Main` fills the source, then
+/// cuts towards `after`: it owes the sorts of `after` to its native queue.
+fn owing_a_cut_to(after: StageMask) -> (Arc<GpuDevice>, TestImages, BufferId, BufferId) {
+    let (device, mut images, from, to) = copy_rig(true);
+    image(
+        &device,
+        &mut images,
+        vec![owing(&device, QueueRole::Main, from, after)],
+    );
+    (device, images, from, to)
+}
+
+/// The marks of a head cut the reference receives on `Main` while an image of one copy of `from`
+/// into `to` on `Main` runs, and the sorts they hold back.
+fn marks_of_a_copy(
+    device: &Arc<GpuDevice>,
+    images: &mut TestImages,
+    from: BufferId,
+    to: BufferId,
+) -> (u64, PassKinds) {
+    marks_during(device, QueueRole::Main, || {
+        image(
+            device,
+            images,
+            vec![copy_on(device, QueueRole::Main, from, to)],
+        );
+    })
+}
+
+/// Encodes, through `encoding`, an image whose tape of `Main` fills `from` then cuts towards the
+/// copies, submits it, then encodes an image of one copy of `from` into `to`: the caller submits
+/// the second.
+fn encode_owing_then_copy(
+    device: &Arc<GpuDevice>,
+    encoding: &mut TestImages,
+    from: BufferId,
+    to: BufferId,
+) {
+    encode_only(
+        device,
+        encoding,
+        0,
+        vec![owing(device, QueueRole::Main, from, StageMask::COPY)],
+    );
+    submit_encoded(device);
+    encode_only(
+        device,
+        encoding,
+        0,
+        vec![copy_on(device, QueueRole::Main, from, to)],
+    );
+}
+
+/// The marks of a head cut the reference receives on `Main` while an image of one copy of `from`
+/// into `to`, encoded through `encoding`, is submitted, and the sorts they hold back.
+fn marks_of_an_encoded_copy(
+    device: &Arc<GpuDevice>,
+    encoding: &mut TestImages,
+    from: BufferId,
+    to: BufferId,
+) -> (u64, PassKinds) {
+    marks_during(device, QueueRole::Main, || {
+        encode_only(
+            device,
+            encoding,
+            0,
+            vec![copy_on(device, QueueRole::Main, from, to)],
+        );
+        submit_encoded(device);
+    })
+}
+
+/// Submits the image `encode_only` encoded with `hook` set at the points of stop of the cuts
+/// owed, then takes the hook off.
+fn submit_encoded_stopped(device: &GpuDevice, hook: OwedStopHook) {
+    set_owed_stop(device, Some(hook));
+    submit_encoded(device);
+    set_owed_stop(device, None);
 }
 
 /// A meeting point of two threads of a test: one stops at it and waits to be let go, the other
@@ -232,21 +321,8 @@ impl Meeting {
 /// Fault seen failing: the plan that starts from no cut owed, no mark.
 #[test]
 fn a_trailing_cut_crosses_images() {
-    let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = images(&device, 1, true);
-    let (from, to) = (buffer(&device, 1), buffer(&device, 1));
-    image(
-        &device,
-        &mut images,
-        vec![owing(&device, QueueRole::Main, from, StageMask::COPY)],
-    );
-    let marked = marks_during(&device, QueueRole::Main, || {
-        image(
-            &device,
-            &mut images,
-            vec![copy_on(&device, QueueRole::Main, from, to)],
-        );
-    });
+    let (device, mut images, from, to) = owing_a_cut_to(StageMask::COPY);
+    let marked = marks_of_a_copy(&device, &mut images, from, to);
     assert_eq!(marked, (1, PassKinds::COPY));
     assert_eq!(marks_of(&device), [vec![(0, PassKinds::COPY)]]);
     assert_eq!(words(&device, to), [7]);
@@ -255,10 +331,7 @@ fn a_trailing_cut_crosses_images() {
 /// A tape of a lease of `device` that fills the word of `buffer`, and the lease, which the caller
 /// drops after the image.
 fn leased_fill(device: &GpuDevice, buffer: BufferId) -> (ImageTape, BackgroundRegion<'_>) {
-    crate::submit::tests::service_point(device);
-    let leased = device
-        .begin_background_region()
-        .unwrap_or_else(|error| panic!("a lease: {error}"));
+    let leased = crate::commands::read::tests::lease(device);
     let header = PassHeader::main(40, leased.pass_region());
     let tape = copy_tape(device, &header, |pass| {
         pass.fill_buffer(word_of(buffer), 40);
@@ -386,14 +459,7 @@ fn a_cut_owed_past_commands_of_another_sort_is_carried() {
 /// image erased it, no mark.
 #[test]
 fn a_refused_list_keeps_the_cut_owed() {
-    let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = images(&device, 1, true);
-    let (from, to) = (buffer(&device, 1), buffer(&device, 1));
-    image(
-        &device,
-        &mut images,
-        vec![owing(&device, QueueRole::Main, from, StageMask::COPY)],
-    );
+    let (device, mut images, from, to) = owing_a_cut_to(StageMask::COPY);
     reference(&device).refuse_next_submission(native(&device, QueueRole::Main));
     image(
         &device,
@@ -401,13 +467,7 @@ fn a_refused_list_keeps_the_cut_owed() {
         vec![copy_on(&device, QueueRole::Main, from, to)],
     );
     assert_eq!(refused_images(&device), 1, "the list refused");
-    let marked = marks_during(&device, QueueRole::Main, || {
-        image(
-            &device,
-            &mut images,
-            vec![copy_on(&device, QueueRole::Main, from, to)],
-        );
-    });
+    let marked = marks_of_a_copy(&device, &mut images, from, to);
     assert_eq!(marked, (1, PassKinds::COPY));
 }
 
@@ -431,34 +491,19 @@ fn background_at_publication(device: &GpuDevice, _queue: NativeQueue, stop: Owed
 /// without its mark.
 #[test]
 fn a_background_between_plan_and_send_pays_the_cut_owed() {
-    let device = Arc::new(device(&DeviceOptions::default()));
-    let mut encoding = images(&device, 1, false);
-    let (from, to) = (buffer(&device, 1), buffer(&device, 1));
+    let (device, mut encoding, from, to) = copy_rig(false);
     for stopped in [false, true] {
-        encode_only(
-            &device,
-            &mut encoding,
-            0,
-            vec![owing(&device, QueueRole::Main, from, StageMask::COPY)],
-        );
-        submit_encoded(&device);
-        encode_only(
-            &device,
-            &mut encoding,
-            0,
-            vec![copy_on(&device, QueueRole::Main, from, to)],
-        );
+        encode_owing_then_copy(&device, &mut encoding, from, to);
         let marked = marks_during(&device, QueueRole::Main, || {
             if stopped {
-                set_owed_stop(&device, Some(background_at_publication));
+                submit_encoded_stopped(&device, background_at_publication);
             } else {
                 assert!(matches!(
                     device.submit_background(QueueRole::Main, &[], &[], None),
                     Ok(BackgroundSubmit::Submitted(_))
                 ));
+                submit_encoded(&device);
             }
-            submit_encoded(&device);
-            set_owed_stop(&device, None);
         });
         // The mark of the background batch; N was encoded before.
         assert_eq!(marked, (1, PassKinds::COPY), "stopped: {stopped}");
@@ -477,15 +522,8 @@ pub(crate) fn give_back(device: &GpuDevice, queue: NativeQueue) {
 /// deposit, nothing given back, no mark.
 #[test]
 fn a_deposit_refused_at_drain_keeps_the_cut_owed() {
-    let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = images(&device, 1, true);
+    let (device, mut images, from, to) = owing_a_cut_to(StageMask::COPY);
     let main = native(&device, QueueRole::Main);
-    let (from, to) = (buffer(&device, 1), buffer(&device, 1));
-    image(
-        &device,
-        &mut images,
-        vec![owing(&device, QueueRole::Main, from, StageMask::COPY)],
-    );
     reference(&device).hold_token(main, true);
     image(
         &device,
@@ -499,13 +537,7 @@ fn a_deposit_refused_at_drain_keeps_the_cut_owed() {
     );
     reference(&device).refuse_next_submission(main);
     give_back(&device, main);
-    let marked = marks_during(&device, QueueRole::Main, || {
-        image(
-            &device,
-            &mut images,
-            vec![copy_on(&device, QueueRole::Main, from, to)],
-        );
-    });
+    let marked = marks_of_a_copy(&device, &mut images, from, to);
     assert_eq!(marked, (1, PassKinds::COPY));
 }
 
@@ -553,10 +585,8 @@ fn plan_marks_copy(device: &GpuDevice, region: u32, from: BufferId, to: BufferId
 /// the word read before the cases, the plan stopped between the two reads neither.
 #[test]
 fn a_refusal_at_drain_is_seen_by_the_next_plan() {
-    let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = images(&device, 1, true);
+    let (device, mut images, from, to) = copy_rig(true);
     let main = native(&device, QueueRole::Main);
-    let (from, to) = (buffer(&device, 1), buffer(&device, 1));
     set_owed_stop(&device, Some(stop_at_drain));
     for (rank, stop) in DRAIN_STOPS.iter().enumerate() {
         // The stop named only once the deposit waits for its drain.
@@ -620,34 +650,10 @@ fn owing_background_at_publication(device: &GpuDevice, _queue: NativeQueue, stop
 /// comparing the count of the lifts, the lift erased, no mark.
 #[test]
 fn a_lift_during_the_send_is_never_erased() {
-    let device = Arc::new(device(&DeviceOptions::default()));
-    let mut encoding = images(&device, 1, false);
-    let (from, to) = (buffer(&device, 1), buffer(&device, 1));
-    encode_only(
-        &device,
-        &mut encoding,
-        0,
-        vec![owing(&device, QueueRole::Main, from, StageMask::COPY)],
-    );
-    submit_encoded(&device);
-    encode_only(
-        &device,
-        &mut encoding,
-        0,
-        vec![copy_on(&device, QueueRole::Main, from, to)],
-    );
-    set_owed_stop(&device, Some(owing_background_at_publication));
-    submit_encoded(&device);
-    set_owed_stop(&device, None);
-    let marked = marks_during(&device, QueueRole::Main, || {
-        encode_only(
-            &device,
-            &mut encoding,
-            0,
-            vec![copy_on(&device, QueueRole::Main, from, to)],
-        );
-        submit_encoded(&device);
-    });
+    let (device, mut encoding, from, to) = copy_rig(false);
+    encode_owing_then_copy(&device, &mut encoding, from, to);
+    submit_encoded_stopped(&device, owing_background_at_publication);
+    let marked = marks_of_an_encoded_copy(&device, &mut encoding, from, to);
     assert_eq!(marked, (1, PassKinds::COPY));
 }
 
@@ -670,36 +676,12 @@ fn refuse_deposit_at_publication(device: &GpuDevice, queue: NativeQueue, stop: O
 /// lifts, the publication of N erases it, no mark.
 #[test]
 fn a_refusal_before_the_publication_is_never_erased() {
-    let device = Arc::new(device(&DeviceOptions::default()));
-    let mut encoding = images(&device, 1, false);
+    let (device, mut encoding, from, to) = copy_rig(false);
     let main = native(&device, QueueRole::Main);
-    let (from, to) = (buffer(&device, 1), buffer(&device, 1));
-    encode_only(
-        &device,
-        &mut encoding,
-        0,
-        vec![owing(&device, QueueRole::Main, from, StageMask::COPY)],
-    );
-    submit_encoded(&device);
-    encode_only(
-        &device,
-        &mut encoding,
-        0,
-        vec![copy_on(&device, QueueRole::Main, from, to)],
-    );
+    encode_owing_then_copy(&device, &mut encoding, from, to);
     reference(&device).hold_token(main, true);
-    set_owed_stop(&device, Some(refuse_deposit_at_publication));
-    submit_encoded(&device);
-    set_owed_stop(&device, None);
-    let marked = marks_during(&device, QueueRole::Main, || {
-        encode_only(
-            &device,
-            &mut encoding,
-            0,
-            vec![copy_on(&device, QueueRole::Main, from, to)],
-        );
-        submit_encoded(&device);
-    });
+    submit_encoded_stopped(&device, refuse_deposit_at_publication);
+    let marked = marks_of_an_encoded_copy(&device, &mut encoding, from, to);
     assert_eq!(marked, (1, PassKinds::COPY));
 }
 
@@ -725,14 +707,7 @@ fn take_every_image_case(device: &GpuDevice) -> Vec<NativeBatch> {
 /// refused erase it, no mark.
 #[test]
 fn a_refused_image_keeps_the_cut_owed() {
-    let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = images(&device, 1, true);
-    let (from, to) = (buffer(&device, 1), buffer(&device, 1));
-    image(
-        &device,
-        &mut images,
-        vec![owing(&device, QueueRole::Main, from, StageMask::COPY)],
-    );
+    let (device, mut images, from, to) = owing_a_cut_to(StageMask::COPY);
     run_waiting(
         &device,
         &mut images,
@@ -758,13 +733,7 @@ fn a_refused_image_keeps_the_cut_owed() {
         assert!(list.push(batch).is_ok());
     }
     assert_eq!(reference(&device).discard(&mut list), Ok(()));
-    let marked = marks_during(&device, QueueRole::Main, || {
-        image(
-            &device,
-            &mut images,
-            vec![copy_on(&device, QueueRole::Main, from, to)],
-        );
-    });
+    let marked = marks_of_a_copy(&device, &mut images, from, to);
     assert_eq!(marked, (1, PassKinds::COPY));
 }
 
@@ -774,23 +743,15 @@ fn a_refused_image_keeps_the_cut_owed() {
 /// reads nothing, no mark.
 #[test]
 fn a_deposited_background_lifts_its_cut_owed_at_once() {
-    let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = images(&device, 1, true);
+    let (device, mut images, from, to) = copy_rig(true);
     let main = native(&device, QueueRole::Main);
-    let (from, to) = (buffer(&device, 1), buffer(&device, 1));
     reference(&device).hold_token(main, true);
     let tape = owing_tape(&device, QueueRole::Main, from, StageMask::COPY);
     assert!(matches!(
         device.submit_background(QueueRole::Main, &[&tape], &[], None),
         Ok(BackgroundSubmit::Queued(_))
     ));
-    let marked = marks_during(&device, QueueRole::Main, || {
-        image(
-            &device,
-            &mut images,
-            vec![copy_on(&device, QueueRole::Main, from, to)],
-        );
-    });
+    let marked = marks_of_a_copy(&device, &mut images, from, to);
     assert_eq!(marked, (1, PassKinds::COPY));
     give_back(&device, main);
     assert_eq!(
@@ -803,21 +764,8 @@ fn a_deposited_background_lifts_its_cut_owed_at_once() {
 /// The marks the image of one copy receives on `Main` after an image whose tape of `Main` fills,
 /// then cuts towards `after`.
 fn marks_after_a_cut_to(after: StageMask) -> (u64, PassKinds) {
-    let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = images(&device, 1, true);
-    let (from, to) = (buffer(&device, 1), buffer(&device, 1));
-    image(
-        &device,
-        &mut images,
-        vec![owing(&device, QueueRole::Main, from, after)],
-    );
-    marks_during(&device, QueueRole::Main, || {
-        image(
-            &device,
-            &mut images,
-            vec![copy_on(&device, QueueRole::Main, from, to)],
-        );
-    })
+    let (device, mut images, from, to) = owing_a_cut_to(after);
+    marks_of_a_copy(&device, &mut images, from, to)
 }
 
 /// `a_cut_owed_names_only_its_sorts`: a cut owed towards the render passes alone: the mark the
@@ -853,9 +801,7 @@ fn a_read_back_serves_copies_not_its_tape() {
         (StageMask::COPY, (0, PassKinds::NONE)),
         (StageMask::FRAGMENT, (1, PassKinds::RENDER)),
     ] {
-        let device = Arc::new(device(&DeviceOptions::default()));
-        let mut images = images(&device, 1, true);
-        let (from, to) = (buffer(&device, 1), buffer(&device, 1));
+        let (device, mut images, from, to) = copy_rig(true);
         let texture = target(&device);
         let ring = device
             .create_readback_ring(1, 4)
@@ -878,13 +824,7 @@ fn a_read_back_serves_copies_not_its_tape() {
             },
         );
         image(&device, &mut images, vec![reads]);
-        let marked = marks_during(&device, QueueRole::Main, || {
-            image(
-                &device,
-                &mut images,
-                vec![copy_on(&device, QueueRole::Main, from, to)],
-            );
-        });
+        let marked = marks_of_a_copy(&device, &mut images, from, to);
         assert_eq!(marked, owed, "after a cut towards {after:?}");
     }
 }
@@ -894,9 +834,7 @@ fn a_read_back_serves_copies_not_its_tape() {
 /// counted as a command of every sort, the cut owed served, no mark.
 #[test]
 fn a_timing_serves_nothing() {
-    let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = images(&device, 1, true);
-    let (from, to) = (buffer(&device, 1), buffer(&device, 1));
+    let (device, mut images, from, to) = copy_rig(true);
     let label = TimingLabel(
         t3dd_collections::intern("gpu.test.timing").unwrap_or_else(|error| panic!("{error:?}")),
     );
@@ -908,13 +846,7 @@ fn a_timing_serves_nothing() {
     });
     assert_eq!(timed.kinds().1, PassKinds::COPY);
     image(&device, &mut images, vec![ImageTape::Recorded(timed)]);
-    let marked = marks_during(&device, QueueRole::Main, || {
-        image(
-            &device,
-            &mut images,
-            vec![copy_on(&device, QueueRole::Main, from, to)],
-        );
-    });
+    let marked = marks_of_a_copy(&device, &mut images, from, to);
     assert_eq!(marked, (1, PassKinds::COPY));
 }
 
@@ -936,9 +868,7 @@ fn stop_before_lift(_device: &GpuDevice, _queue: NativeQueue, stop: OwedStop) {
 /// owed, N + 1 has no mark.
 #[test]
 fn a_lift_seen_by_the_plan_places_its_batch_first() {
-    let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = images(&device, 1, true);
-    let (from, to) = (buffer(&device, 1), buffer(&device, 1));
+    let (device, mut images, from, to) = copy_rig(true);
     let tape = owing_tape(&device, QueueRole::Main, from, StageMask::COPY);
     LIFT_MEETING.open();
     set_owed_stop(&device, Some(stop_before_lift));
@@ -955,13 +885,7 @@ fn a_lift_seen_by_the_plan_places_its_batch_first() {
         assert!(matches!(background.join(), Ok(Ok(_))));
     });
     set_owed_stop(&device, None);
-    let marked = marks_during(&device, QueueRole::Main, || {
-        image(
-            &device,
-            &mut images,
-            vec![copy_on(&device, QueueRole::Main, from, to)],
-        );
-    });
+    let marked = marks_of_a_copy(&device, &mut images, from, to);
     assert_eq!(marked, (1, PassKinds::COPY));
 }
 
@@ -1100,14 +1024,7 @@ fn an_empty_command_serves_nothing() {
 /// batch that does not lift the cut it owes.
 #[test]
 fn a_background_batch_pays_the_cut_owed() {
-    let device = Arc::new(device(&DeviceOptions::default()));
-    let mut images = images(&device, 1, true);
-    let (from, to) = (buffer(&device, 1), buffer(&device, 1));
-    image(
-        &device,
-        &mut images,
-        vec![owing(&device, QueueRole::Main, from, StageMask::COPY)],
-    );
+    let (device, mut images, from, to) = owing_a_cut_to(StageMask::COPY);
     let ImageTape::Recorded(copy) = copy_on(&device, QueueRole::Main, from, to) else {
         panic!("a recorded tape");
     };
@@ -1138,13 +1055,7 @@ fn a_background_batch_pays_the_cut_owed() {
             .submit_background(QueueRole::Main, &[&tape], &[], None)
             .is_ok()
     );
-    let marked = marks_during(&device, QueueRole::Main, || {
-        image(
-            &device,
-            &mut images,
-            vec![copy_on(&device, QueueRole::Main, from, to)],
-        );
-    });
+    let marked = marks_of_a_copy(&device, &mut images, from, to);
     assert_eq!(marked, (1, PassKinds::COPY), "the image after it pays");
 }
 

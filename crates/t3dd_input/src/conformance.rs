@@ -252,11 +252,7 @@ fn trial(
     }
     // A press and a release, in their order.
     let codes = button_codes(shared.board.shape());
-    play(harness, &mut played, HarnessStep::Press(codes[0]));
-    written += 1;
-    play(harness, &mut played, HarnessStep::Release(codes[0]));
-    written += 1;
-    settle(harness, shared, setup, played, written)?;
+    press_and_release(harness, shared, setup, &mut played, &mut written, codes[0])?;
     drain_into(rings, &mut seen, report);
     let fronts = fronts_of(&seen);
     if fronts != [(codes[0], Some(true)), (codes[0], Some(false))] {
@@ -324,11 +320,7 @@ fn trial(
     }
     settle(harness, shared, setup, played, written)?;
     focus.set_process_focus(true);
-    play(harness, &mut played, HarnessStep::Press(codes[1]));
-    written += 1;
-    play(harness, &mut played, HarnessStep::Release(codes[1]));
-    written += 1;
-    settle(harness, shared, setup, played, written)?;
+    press_and_release(harness, shared, setup, &mut played, &mut written, codes[1])?;
     drain_into(rings, &mut seen, report);
     let fronts = fronts_of(&seen);
     if fronts != [(codes[1], Some(true)), (codes[1], Some(false))] {
@@ -433,6 +425,23 @@ fn drain_into(rings: &mut InputRings, seen: &mut Vec<InputRecord>, report: &mut 
 fn play(harness: &mut dyn ProducerHarness, played: &mut u64, step: HarnessStep) {
     harness.play(step);
     *played += 1;
+}
+
+/// Plays a press then a release of `code`, each counted in `played` and `written`, then
+/// settles on them.
+fn press_and_release(
+    harness: &mut dyn ProducerHarness,
+    shared: &InputShared,
+    setup: ConformanceSetup,
+    played: &mut u64,
+    written: &mut u64,
+    code: u16,
+) -> Result<(), ConformanceFailure> {
+    play(harness, played, HarnessStep::Press(code));
+    *written += 1;
+    play(harness, played, HarnessStep::Release(code));
+    *written += 1;
+    settle(harness, shared, setup, *played, *written)
 }
 
 /// Waits until the producer has taken the `played` steps in, then checks that it wrote or

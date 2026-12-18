@@ -1,5 +1,5 @@
 //! A document read, resolved and planned for a world, as a loading hands it to its track.
-//! Taken by its path by each test file that projects a document (`documents.rs` beside it).
+//! Taken by its path by each test file that projects a document.
 
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ use t3dd_scene::project::{
     PlanOptions, PreparedProjection, ProjectionOptions, ProjectionPlan, ProjectionSources,
 };
 
-use super::documents::open_document;
+use t3dd_scene::test_support::open_document;
 
 /// `text` read, resolved and planned for `world`, without a job: what a loading gives its
 /// track.

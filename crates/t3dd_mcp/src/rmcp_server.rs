@@ -785,6 +785,17 @@ impl BeforeOpening {
         self.watched.store(true, Ordering::Release);
     }
 
+    /// The request `id` no longer waits; with none left, the relay stops reading the answers.
+    fn forget(&self, id: &Value) {
+        let mut ids = self.ids();
+        if let Some(rank) = ids.iter().position(|waiting| waiting == id) {
+            ids.swap_remove(rank);
+        }
+        if ids.is_empty() {
+            self.watched.store(false, Ordering::Release);
+        }
+    }
+
     /// An answer of `rmcp`, relayed: its request, when one waits, is answered.
     fn relayed(&self, answer: &[u8]) {
         if !self.watched.load(Ordering::Acquire) {
@@ -795,13 +806,7 @@ impl BeforeOpening {
             id: Some(id),
         }) = peek(answer)
         {
-            let mut ids = self.ids();
-            if let Some(rank) = ids.iter().position(|waiting| *waiting == id) {
-                ids.swap_remove(rank);
-            }
-            if ids.is_empty() {
-                self.watched.store(false, Ordering::Release);
-            }
+            self.forget(&id);
         }
     }
 
@@ -817,13 +822,7 @@ impl BeforeOpening {
             })
             .and_then(|id| serde_json::to_value(id).ok());
         if let Some(id) = named {
-            let mut ids = self.ids();
-            if let Some(rank) = ids.iter().position(|waiting| *waiting == id) {
-                ids.swap_remove(rank);
-            }
-            if ids.is_empty() {
-                self.watched.store(false, Ordering::Release);
-            }
+            self.forget(&id);
         }
     }
 

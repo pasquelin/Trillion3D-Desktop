@@ -669,12 +669,23 @@ impl SettingsRegistry {
         }
     }
 
-    /// Whether a setting of `tried`, of `set`, is in force at `posed`: none is, and the set is
-    /// not judged (a value a stronger source masks, or the entry it replaces).
-    fn dry_in_force(&self, set: usize, posed: Position, tried: &[(SettingKey, Resolved)]) -> bool {
-        tried.iter().any(|(key, after)| {
-            same_place(after.position, posed) && self.info(*key).is_some_and(|info| info.set == set)
-        })
+    /// The check a dry run judges `set` by: none when the set has no check, or when no setting
+    /// of `tried`, of `set`, is in force at `posed` (a value a stronger source masks, or the entry
+    /// it replaces), and the set is not judged.
+    fn dry_check(
+        &self,
+        set: usize,
+        posed: Position,
+        tried: &[(SettingKey, Resolved)],
+    ) -> Option<crate::decl::SetCheck> {
+        let check = self.sets.get(set).and_then(|state| state.decl.check)?;
+        tried
+            .iter()
+            .any(|(key, after)| {
+                same_place(after.position, posed)
+                    && self.info(*key).is_some_and(|info| info.set == set)
+            })
+            .then_some(check)
     }
 
     /// The verdict of a dry run on what the check of `set` said: refused, by
@@ -711,12 +722,9 @@ impl SettingsRegistry {
         (set, ctx): (usize, Ctx),
         (posed, tried): (Position, &mut [(SettingKey, Resolved)]),
     ) -> Result<(), Refusal> {
-        let Some(check) = self.sets.get(set).and_then(|state| state.decl.check) else {
+        let Some(check) = self.dry_check(set, posed, tried) else {
             return Ok(());
         };
-        if !self.dry_in_force(set, posed, tried) {
-            return Ok(());
-        }
         let refused = self.check_posed((set, ctx), Some((posed, &mut *tried)), check);
         self.dry_verdict(set, (posed, tried), refused)
     }
@@ -732,12 +740,9 @@ impl SettingsRegistry {
             &mut Vec<SettingValue>,
         ),
     ) -> Result<(), Refusal> {
-        let Some(check) = self.sets.get(set).and_then(|state| state.decl.check) else {
+        let Some(check) = self.dry_check(set, posed, tried) else {
             return Ok(());
         };
-        if !self.dry_in_force(set, posed, tried) {
-            return Ok(());
-        }
         // On copies this call makes and frees: the defaults recomputed in a buffer of its own.
         let mut derived = Vec::new();
         let mut released = Vec::new();
@@ -5704,6 +5709,7 @@ mod tests {
 
     use super::*;
     use crate::source::{ParsedSettingsFile, prepare_source};
+    use crate::test_support::{freeze, frozen_sets};
     use crate::{SettingList, Settings, SettingsBatch, SettingsBuilder, SettingsEntry, VersionOut};
 
     /// A pace per world, imposed by an authority, that every source of a world may give.
@@ -5771,15 +5777,13 @@ mod tests {
         // Room for every set from the freeze: a pass that writes every field of every set,
         // more fields than sets, marks each set once, never grows the list, and the next
         // opening clears it.
-        let mut start = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        for decl in [MarkFirstSettings::DECL, MarkSecondSettings::DECL] {
-            if let Err(error) = start.add_set(ModuleName("mark"), decl) {
-                panic!("the set is declared: {error}");
-            }
-        }
-        let Ok((mut registry, _)) = start.freeze() else {
-            panic!("the registry freezes");
-        };
+        let mut registry = frozen_sets(
+            HostKind::Game,
+            &[
+                ("mark", MarkFirstSettings::DECL),
+                ("mark", MarkSecondSettings::DECL),
+            ],
+        );
         assert!(registry.pass.marked_sets.capacity() >= registry.sets.len());
         let room = registry.pass.marked_sets.capacity();
         let mut out = VersionOut::new();
@@ -5828,21 +5832,14 @@ mod tests {
         // The file of a profile born with it gives a list one item past the cap of every list:
         // refused, its setting is kept, as a swap of the same file keeps it, for the next write
         // of the file to copy the list back.
-        let mut start = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        if let Err(error) = start.add_set(ModuleName("pin"), PinSettings::DECL) {
-            panic!("the set is declared: {error}");
-        }
-        let index = start.decl_index().clone();
-        let Ok((mut registry, _)) = start.freeze() else {
-            panic!("the registry freezes");
-        };
+        let mut registry = frozen_sets(HostKind::Game, &[("pin", PinSettings::DECL)]);
         let id = crate::test_support::user_profile("player");
         let items = (0..=registry.own.max_list_items)
             .map(|_| SettingValue::Unsigned(1))
             .collect();
         // The list, a million items long, is moved into the file, never copied.
         let parsed = crate::test_support::file_with_owned_values(
-            &index,
+            registry.decl_index(),
             crate::test_support::file_origin(
                 FileLayer::UserProfile(id),
                 "user:profiles/player.json",
@@ -5888,9 +5885,7 @@ mod tests {
         }
         let index = start.decl_index().clone();
         start.add_source_file(file(&index, FileLayer::Project, 2));
-        let Ok((mut registry, _)) = start.freeze() else {
-            panic!("the registry freezes");
-        };
+        let mut registry = freeze(start);
         let track = TrackId::MAIN;
         let main = t3dd_base::test_support::name_key("main");
         let scene = prepare_source(
@@ -5949,15 +5944,10 @@ mod tests {
     #[cfg(feature = "author-files")]
     #[test]
     fn an_auto_tried_with_the_value_it_reads_is_computed_on_it() {
-        let mut start = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        if let Err(error) =
-            start.add_set(ModuleName("cx"), crate::test_support::ChainSettings::DECL)
-        {
-            panic!("the chain is declared: {error}");
-        }
-        let Ok((mut registry, _)) = start.freeze() else {
-            panic!("the registry freezes");
-        };
+        let mut registry = frozen_sets(
+            HostKind::Game,
+            &[("cx", crate::test_support::ChainSettings::DECL)],
+        );
         let named = |name: &str| match registry.decl_index().lookup(name) {
             Lookup::Found { key, .. } => key,
             _ => panic!("{name} is declared"),

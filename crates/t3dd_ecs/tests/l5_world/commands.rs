@@ -12,6 +12,7 @@ use t3dd_command::{Registry, command_args};
 use t3dd_ecs::{EcsError, SystemId, World, WriterId};
 use t3dd_tasks::NodeRank;
 
+use crate::apply::one_round;
 use crate::support::{Bundle, Score, world};
 
 /// The digit a system adds to the score.
@@ -223,11 +224,9 @@ fn a_sent_command_that_panics_leaves_the_writers_to_the_world() -> Outcome {
         deferred.send::<game::RunFaultCommand>(DigitArgs { digit: 0 });
         deferred.send::<game::AddDigitCommand>(DigitArgs { digit: 2 });
     })?;
-    world.begin_writes(writers[1], 1)?;
-    world.write_deferred(writers[1], 0, 0, &mut |deferred| {
+    one_round(&mut world, writers[1], &mut |deferred| {
         deferred.send::<game::AddDigitCommand>(DigitArgs { digit: 7 });
     })?;
-    world.write_queued_now()?;
     let caught = catch_unwind(AssertUnwindSafe(|| world.drain_sent_commands(&mut sink)));
     assert!(caught.is_err(), "the panic reaches the caller");
     // What ran before the panic stays; what was sent after it is dropped, and nothing runs
@@ -256,11 +255,9 @@ fn a_sent_command_cannot_change_the_writers_while_they_drain() -> Outcome {
     let registry = registry()?;
     let mut sink = sink(&registry)?;
     let (mut world, writers) = scored()?;
-    world.begin_writes(writers[0], 1)?;
-    world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+    one_round(&mut world, writers[0], &mut |deferred| {
         deferred.send::<game::AddWriterCommand>(DigitArgs { digit: 9 });
     })?;
-    world.write_queued_now()?;
     assert!(world.drain_sent_commands(&mut sink)?);
     // Refused as busy, never written into a table the drain would then replace.
     assert_eq!(world.resource::<Score>()?.points, 1);

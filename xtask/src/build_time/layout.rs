@@ -709,11 +709,21 @@ mod tests {
         Ok(())
     }
 
+    /// The layout of the measure `cold` in the fixture made in a new directory `name`, which
+    /// lives as long as the directory returned with it.
+    fn located(name: &str) -> Result<(TemporaryDirectory, Layout)> {
+        let directory = TemporaryDirectory::create(name);
+        let layout = Layout::locate(
+            &described(&directory)?,
+            directory.path(),
+            &options(Measure::Cold)?,
+        )?;
+        Ok((directory, layout))
+    }
+
     #[test]
     fn takes_over_only_what_a_measure_created() -> Result<()> {
-        let directory = TemporaryDirectory::create("layout-claim");
-        let root = directory.path();
-        let layout = Layout::locate(&described(&directory)?, root, &options(Measure::Cold)?)?;
+        let (_directory, layout) = located("layout-claim")?;
         let measure = layout.path(&layout.measure);
 
         // A directory that does not exist is created, with its marker.
@@ -746,9 +756,7 @@ mod tests {
 
     #[test]
     fn clears_what_an_interrupted_deletion_left() -> Result<()> {
-        let directory = TemporaryDirectory::create("layout-interrupted");
-        let root = directory.path();
-        let layout = Layout::locate(&described(&directory)?, root, &options(Measure::Cold)?)?;
+        let (directory, layout) = located("layout-interrupted")?;
         let measure = layout.path(&layout.measure);
         let deleting = layout.deletion_path();
 
@@ -788,12 +796,7 @@ mod tests {
 
     #[test]
     fn keeps_two_runs_apart() -> Result<()> {
-        let directory = TemporaryDirectory::create("layout-lock");
-        let layout = Layout::locate(
-            &described(&directory)?,
-            directory.path(),
-            &options(Measure::Cold)?,
-        )?;
+        let (_directory, layout) = located("layout-lock")?;
         let held = layout.lock()?;
         match layout.lock() {
             Err(error @ Error::BuildDirectoryInUse { .. }) => {
@@ -821,12 +824,7 @@ mod tests {
     fn a_lock_dropped_is_released_while_another_process_shares_its_file() -> Result<()> {
         use std::process::{Command, Stdio};
 
-        let directory = TemporaryDirectory::create("layout-lock-shared");
-        let layout = Layout::locate(
-            &described(&directory)?,
-            directory.path(),
-            &options(Measure::Cold)?,
-        )?;
+        let (_directory, layout) = located("layout-lock-shared")?;
         let held = layout.lock()?;
         let shared = held
             .file

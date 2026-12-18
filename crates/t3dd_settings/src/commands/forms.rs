@@ -10,6 +10,7 @@
 
 pub(crate) use crate::commands::declared::PAGE_SIZE_MAX;
 use crate::decl::Source;
+use crate::registry::types::Note;
 
 // The bounds of the arguments below are limits of the protocol, written once each: what a call
 // may carry, not settings of behaviour (`docs/design/reglages.md`, amendment 18, point 15).
@@ -1111,6 +1112,19 @@ pub struct Finding {
     /// What, for a person.
     #[reflect(untrusted)]
     pub message: String,
+}
+
+impl Finding {
+    /// A note of the registry, which speaks of no file nor line.
+    pub(crate) fn of_note(note: &Note) -> Self {
+        Self {
+            code: note.code.to_string(),
+            file: String::new(),
+            line: 0,
+            column: 0,
+            message: String::from(&*note.message),
+        }
+    }
 }
 
 /// What a check found.

@@ -2124,10 +2124,7 @@ pub(crate) mod tests {
         host: &dyn McpHost,
         opened: Result<Opened, RpcError>,
     ) -> Result<(), String> {
-        let Opened::Read(mut call) = opened.map_err(|error| error.message)? else {
-            return Err("a first read to make".to_owned());
-        };
-        server.begin(&mut call);
+        let call = begun_first_read(server, opened)?;
         let answered = served(host, &call, ());
         match server.complete(&call, answered) {
             Completion::Answer(Ok(Outcome::Notice(_) | Outcome::Result(_))) => {}
@@ -2137,6 +2134,33 @@ pub(crate) mod tests {
             server.answered(number);
         }
         Ok(())
+    }
+
+    /// The first read `opened` asks of `server`, begun.
+    fn begun_first_read(
+        server: &mut McpServer,
+        opened: Result<Opened, RpcError>,
+    ) -> Result<Box<PreparedCall>, String> {
+        let Opened::Read(mut call) = opened.map_err(|error| error.message)? else {
+            return Err("a first read to make".to_owned());
+        };
+        server.begin(&mut call);
+        Ok(call)
+    }
+
+    /// Subscribes `server` to `subscribe` under the request `id`, begins its first read, then
+    /// unsubscribes while that read is out: the read to end.
+    fn first_read_unsubscribed(
+        server: &mut McpServer,
+        id: u64,
+        subscribe: &Value,
+    ) -> Result<Box<PreparedCall>, String> {
+        let opened = server.prepare_subscribe(&Value::from(id), subscribe);
+        let call = begun_first_read(server, opened)?;
+        server
+            .unsubscribe(subscribe)
+            .map_err(|error| error.message)?;
+        Ok(call)
     }
 
     /// The meta of a request of the revision `2026-07-28`.
@@ -2154,14 +2178,8 @@ pub(crate) mod tests {
         let uris: Vec<String> = topics.iter().map(|topic| uri_of(topic)).collect();
         let params = json!({"notifications": {"resourceSubscriptions": uris},
                             "_meta": latest_meta()});
-        let Opened::Read(mut call) = server
-            .prepare_listen(&Value::from(id), &params)
-            .map_err(|error| error.message)?
-        else {
-            return Err("a first read to make".to_owned());
-        };
-        server.begin(&mut call);
-        Ok(call)
+        let opened = server.prepare_listen(&Value::from(id), &params);
+        begun_first_read(server, opened)
     }
 
     /// Ends `call` on `server` with what the host `answered`; its answer written.
@@ -2273,16 +2291,7 @@ pub(crate) mod tests {
         assert_eq!(server.open_subscriptions(), 0);
         assert!(server.next_watch().is_none());
         // Unsubscribed while its first read is out: answered, and nothing opened.
-        let Opened::Read(mut call) = server
-            .prepare_subscribe(&Value::from(3), &subscribe)
-            .map_err(|error| error.message)?
-        else {
-            return Err("a first read to make".to_owned());
-        };
-        server.begin(&mut call);
-        server
-            .unsubscribe(&subscribe)
-            .map_err(|error| error.message)?;
+        let call = first_read_unsubscribed(&mut server, 3, &subscribe)?;
         let answered = served(&EmptyTopics, &call, ());
         match server.complete(&call, answered) {
             Completion::Answer(Ok(Outcome::Result(result))) => assert_eq!(result, json!({})),
@@ -2290,16 +2299,7 @@ pub(crate) mod tests {
         }
         assert_eq!(server.open_subscriptions(), 0, "a withdrawn subscription");
         // Withdrawn while its first read was refused: the refusal is its answer.
-        let Opened::Read(mut call) = server
-            .prepare_subscribe(&Value::from(4), &subscribe)
-            .map_err(|error| error.message)?
-        else {
-            return Err("a first read to make".to_owned());
-        };
-        server.begin(&mut call);
-        server
-            .unsubscribe(&subscribe)
-            .map_err(|error| error.message)?;
+        let call = first_read_unsubscribed(&mut server, 4, &subscribe)?;
         let refused = json!({"taken": [],
                              "levels": [{"status": "failed",
                                          "error": {"code": codes::NOT_FOUND.as_str()}}]});

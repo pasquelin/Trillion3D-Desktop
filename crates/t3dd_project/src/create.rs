@@ -268,7 +268,7 @@ mod lock_system {
     /// and its file number.
     #[cfg(unix)]
     pub(super) mod on_unix {
-        use std::fs::{File, OpenOptions};
+        use std::fs::File;
         use std::path::Path;
 
         use t3dd_base::EngineError;
@@ -324,22 +324,6 @@ mod lock_system {
             target_os = "solaris"
         )))]
         pub(in crate::create) const NO_LOCK_ERRORS: &[i32] = &[];
-
-        /// The system's errors of an opening of a lock file that a creation which ends is
-        /// removing: none, a removal frees the name at once and an open file never refuses
-        /// it.
-        pub(in crate::create) const REMOVAL_REFUSALS: &[i32] = &[];
-
-        /// The system's errors of an opening of a lock file that a creation which ends may
-        /// be removing, or that the place refuses: none, a removal frees the name at once.
-        pub(in crate::create) const REMOVAL_DENIALS: &[i32] = &[];
-
-        /// Whether a lock file cannot be removed while another creation holds it open: on
-        /// Unix it can.
-        pub(in crate::create) const REMOVAL_WAITS_FOR_HOLDERS: bool = false;
-
-        /// Sets how a lock file is shared when opened: as every file is, on Unix.
-        pub(in crate::create) fn share_lock_file(_options: &mut OpenOptions) {}
 
         /// Whether `lock_path` still names `opened`: the same device and the same file
         /// number. A creation that ends removes its lock file before letting it go, so that
@@ -448,7 +432,7 @@ mod lock_system {
     /// lock fails the same way and the creation with it.
     #[cfg(not(any(unix, windows)))]
     pub(super) mod elsewhere {
-        use std::fs::{File, OpenOptions};
+        use std::fs::File;
         use std::path::Path;
 
         use t3dd_base::EngineError;
@@ -456,21 +440,6 @@ mod lock_system {
         /// The system's errors of a lock that the file system does not keep, beside those
         /// the standard library names unsupported: none known.
         pub(in crate::create) const NO_LOCK_ERRORS: &[i32] = &[];
-
-        /// The system's errors of an opening of a lock file that a creation which ends is
-        /// removing: none known.
-        pub(in crate::create) const REMOVAL_REFUSALS: &[i32] = &[];
-
-        /// The system's errors of an opening of a lock file that a creation which ends may
-        /// be removing: none known.
-        pub(in crate::create) const REMOVAL_DENIALS: &[i32] = &[];
-
-        /// Whether a lock file cannot be removed while another creation holds it open: no
-        /// creation holds one here.
-        pub(in crate::create) const REMOVAL_WAITS_FOR_HOLDERS: bool = false;
-
-        /// Sets how a lock file is shared when opened: as every file is.
-        pub(in crate::create) fn share_lock_file(_options: &mut OpenOptions) {}
 
         /// Whether `lock_path` still names `opened`: always, no creation holds a lock here.
         pub(in crate::create) fn still_named(
@@ -482,11 +451,28 @@ mod lock_system {
     }
 
     /// What Unix and the systems with neither Unix files nor Windows ones share: how a lock file
-    /// is let go, written once for both.
+    /// is opened, refused and let go, written once for both.
     #[cfg(not(windows))]
     pub(super) mod not_on_windows {
-        use std::fs::File;
+        use std::fs::{File, OpenOptions};
         use std::path::Path;
+
+        /// The system's errors of an opening of a lock file that a creation which ends is
+        /// removing: none, a removal frees the name at once and an open file never refuses
+        /// it (on Unix; none known elsewhere).
+        pub(in crate::create) const REMOVAL_REFUSALS: &[i32] = &[];
+
+        /// The system's errors of an opening of a lock file that a creation which ends may
+        /// be removing, or that the place refuses: none, a removal frees the name at once (on
+        /// Unix; none known elsewhere).
+        pub(in crate::create) const REMOVAL_DENIALS: &[i32] = &[];
+
+        /// Whether a lock file cannot be removed while another creation holds it open: on
+        /// Unix it can; elsewhere no creation holds one.
+        pub(in crate::create) const REMOVAL_WAITS_FOR_HOLDERS: bool = false;
+
+        /// Sets how a lock file is shared when opened: as every file is.
+        pub(in crate::create) fn share_lock_file(_options: &mut OpenOptions) {}
 
         /// Lets go of the lock file `lock` at `lock_path`. It is removed first, so that a
         /// creation that opens it next meets a new file, never the lock that a passing copy of

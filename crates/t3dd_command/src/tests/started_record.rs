@@ -331,11 +331,7 @@ impl Session {
 
     /// Calls `request`, a job started at once: its `pending`.
     fn start(&self, source: &mut CallSource, request: CallRequest<'_>) -> Outcome<Box<Envelope>> {
-        let pending = self
-            .registry
-            .call(source, request)
-            .ready()
-            .ok_or("answered later")?;
+        let pending = request_at_once(&self.registry, source, request)?;
         assert_eq!(pending.status, Status::Pending, "{pending:?}");
         assert!(pending.job.is_some(), "{pending:?}");
         Ok(pending)
@@ -349,16 +345,20 @@ impl Session {
             .ok_or("no final answer")?)
     }
 
+    /// The track 1 opened, a `gi.check` started on it by `source`, a step of it, then the track
+    /// closed: the track.
+    fn closed_second_track_with_a_start(&self, source: &mut CallSource) -> Outcome<TrackId> {
+        let second = TrackId::from_raw(1);
+        let mut track = Track::open(&self.registry, second)?;
+        self.start(source, CallRequest::json("gi.check", &value(1)).on(second))?;
+        track.step(&self.registry);
+        assert!(self.registry.close_track(second));
+        Ok(second)
+    }
+
     /// The script `source` exports with `args`, the calls lost and the global calls left aside.
     fn export_with(&self, source: &mut CallSource, args: &str) -> Outcome<(Script, u64, u64)> {
-        let envelope = self
-            .registry
-            .call(source, CallRequest::json("session.export_script", args))
-            .ready()
-            .ok_or("answered later")?;
-        let result = envelope
-            .result_as::<crate::scripts::ExportResult>()
-            .ok_or_else(|| format!("no script: {envelope:?}"))?;
+        let result = exported_with(&self.registry, source, args)?;
         Ok((
             Script::parse(&result.script)?,
             result.lost_calls,
@@ -373,11 +373,7 @@ impl Session {
 
     /// The page `session.list_calls` gives `source` for `args`.
     fn list(&self, source: &mut CallSource, args: &str) -> Outcome<crate::commands::CallList> {
-        let envelope = self
-            .registry
-            .call(source, CallRequest::json("session.list_calls", args))
-            .ready()
-            .ok_or("answered later")?;
+        let envelope = called_at_once(&self.registry, source, "session.list_calls", args)?;
         Ok(envelope
             .result_as::<crate::commands::CallList>()
             .cloned()
@@ -528,21 +524,15 @@ fn a_dry_run_or_a_refused_job_is_not_recorded() -> Outcome {
     let session = Session::new()?;
     let mut source = interface();
     // A dry run writes nothing.
-    let planned = session
-        .registry
-        .call(
-            &mut source,
-            CallRequest::json("gi.check", &value(1)).dry_run(),
-        )
-        .ready()
-        .ok_or("now")?;
+    let planned = request_at_once(
+        &session.registry,
+        &mut source,
+        CallRequest::json("gi.check", &value(1)).dry_run(),
+    )?;
     assert!(planned.job.is_none(), "{planned:?}");
     // No runner of jobs: refused, nothing left.
     let alone = registry_with(&settings(), host(true), |builder| builder.add_set(&GI_JOBS))?;
-    let refused = alone
-        .call(&mut source, CallRequest::json("gi.check", &value(1)))
-        .ready()
-        .ok_or("now")?;
+    let refused = called_at_once(&alone, &mut source, "gi.check", &value(1))?;
     assert_eq!(refused.status, Status::Failed, "{refused:?}");
     // Every place of job taken: `busy`, nothing left.
     let mut values = settings();
@@ -551,11 +541,7 @@ fn a_dry_run_or_a_refused_job_is_not_recorded() -> Outcome {
     let full = Session::with(&values)?;
     let mut caller = interface();
     full.start(&mut caller, CallRequest::json("gi.check", &value(1)))?;
-    let busy = full
-        .registry
-        .call(&mut caller, CallRequest::json("gi.check", &value(2)))
-        .ready()
-        .ok_or("now")?;
+    let busy = called_at_once(&full.registry, &mut caller, "gi.check", &value(2))?;
     assert_eq!(busy.error_code(), Some(codes::BUSY), "{busy:?}");
     for (session, source, kept) in [(&session, &mut source, 0), (&full, &mut caller, 1)] {
         let page = session.list(source, "{\"scope\":\"started\"}")?;
@@ -569,10 +555,7 @@ fn a_job_approved_by_a_person_is_recorded_at_its_approval() -> Outcome {
     let session = Session::new()?;
     let registry = &session.registry;
     let mut source = interface();
-    let asked = registry
-        .call(&mut source, CallRequest::json("gi.destroy", &value(1)))
-        .ready()
-        .ok_or("now")?;
+    let asked = called_at_once(registry, &mut source, "gi.destroy", &value(1))?;
     assert_eq!(
         asked.error_code(),
         Some(codes::NEEDS_CONFIRMATION),
@@ -599,11 +582,7 @@ fn a_job_approved_by_a_person_is_recorded_at_its_approval() -> Outcome {
 fn a_call_made_while_a_person_decides_stays_before_the_approved_job() -> Outcome {
     let mut session = Session::new()?;
     let mut source = interface();
-    let asked = session
-        .registry
-        .call(&mut source, CallRequest::json("gi.destroy", &value(1)))
-        .ready()
-        .ok_or("now")?;
+    let asked = called_at_once(&session.registry, &mut source, "gi.destroy", &value(1))?;
     // Meanwhile, a call of a greater number applies.
     session.queue(&mut source, "demo.set", &value(5))?;
     session.step();
@@ -684,26 +663,13 @@ fn the_record_readers_take_no_lock() -> Outcome {
     };
     let mut source = interface();
     for round in 0..200 {
-        let started = registry
-            .call(&mut source, CallRequest::json("gi.check", &value(round)))
-            .ready()
-            .ok_or("now")?;
+        let started = called_at_once(&registry, &mut source, "gi.check", &value(round))?;
         assert!(started.job.is_some(), "{started:?}");
         for args in ["{\"scope\":\"global\"}", "{\"scope\":\"started\"}"] {
-            let page = registry
-                .call(&mut source, CallRequest::json("session.list_calls", args))
-                .ready()
-                .ok_or("now")?;
+            let page = called_at_once(&registry, &mut source, "session.list_calls", args)?;
             assert_eq!(page.status, Status::Done, "{page:?}");
         }
-        let exported = registry
-            .call(
-                &mut source,
-                CallRequest::json("session.export_script", "{}"),
-            )
-            .ready()
-            .ok_or("now")?;
-        assert_eq!(exported.status, Status::Done, "{exported:?}");
+        exported_with(&registry, &mut source, "{}")?;
     }
     stop.store(true, core::sync::atomic::Ordering::Relaxed);
     let opened = opener.join().map_err(|_| "the opener panicked")?;
@@ -904,15 +870,8 @@ fn a_start_cut_overwritten_or_not_yet_is_placed_by_its_rule() -> Outcome {
 #[test]
 fn a_start_of_a_track_life_gone_is_left_aside_and_counted() -> Outcome {
     let session = Session::new()?;
-    let second = TrackId::from_raw(1);
-    let mut track = Track::open(&session.registry, second)?;
     let mut source = interface();
-    session.start(
-        &mut source,
-        CallRequest::json("gi.check", &value(1)).on(second),
-    )?;
-    track.step(&session.registry);
-    assert!(session.registry.close_track(second));
+    let second = session.closed_second_track_with_a_start(&mut source)?;
     let mut track = Track::open(&session.registry, second)?;
     track.step(&session.registry);
     let (script, lost, _) = session.export_with(&mut source, "{\"track\":1}")?;
@@ -1068,14 +1027,12 @@ fn a_start_whose_arguments_left_the_journal_is_refused() -> Outcome {
     for round in 2..40 {
         session.start(&mut source, CallRequest::json("gi.check", &value(round)))?;
     }
-    let refused = session
-        .registry
-        .call(
-            &mut source,
-            CallRequest::json("session.export_script", "{}"),
-        )
-        .ready()
-        .ok_or("now")?;
+    let refused = called_at_once(
+        &session.registry,
+        &mut source,
+        "session.export_script",
+        "{}",
+    )?;
     assert_eq!(
         refused.error_code(),
         Some(codes::LIMIT_EXCEEDED),
@@ -1306,15 +1263,15 @@ fn take_out(session: &Session) {
 
 /// The state `job.status` says of `job`.
 fn state_of(session: &Session, job: crate::ids::JobId) -> Outcome<String> {
-    let report = session
-        .registry
-        .call(
-            &mut interface(),
-            CallRequest::json("job.status", &format!("{{\"id\":\"{job}\"}}")),
-        )
-        .ready()
-        .and_then(|envelope| envelope.result_as::<crate::commands::JobReport>().cloned())
-        .ok_or("a report")?;
+    let report = called_at_once(
+        &session.registry,
+        &mut interface(),
+        "job.status",
+        &format!("{{\"id\":\"{job}\"}}"),
+    )?
+    .result_as::<crate::commands::JobReport>()
+    .cloned()
+    .ok_or("a report")?;
     Ok(report.state)
 }
 
@@ -1458,15 +1415,8 @@ fn the_global_calls_left_aside_count_no_end() -> Outcome {
 #[test]
 fn the_starts_of_a_closed_track_are_exported() -> Outcome {
     let session = Session::new()?;
-    let second = TrackId::from_raw(1);
-    let mut track = Track::open(&session.registry, second)?;
     let mut source = interface();
-    session.start(
-        &mut source,
-        CallRequest::json("gi.check", &value(1)).on(second),
-    )?;
-    track.step(&session.registry);
-    assert!(session.registry.close_track(second));
+    session.closed_second_track_with_a_start(&mut source)?;
     let (script, lost, _) = session.export_with(&mut source, "{\"track\":1}")?;
     assert_eq!(lines_of(&script), ["gi.check"]);
     assert_eq!(lost, 0);
@@ -1716,25 +1666,9 @@ fn a_job_ended_before_its_gate_came_back_is_exported_after_its_start() -> Outcom
     });
     registry.set_runner(Box::new(SharedRunner(Arc::clone(&runner))));
     let mut source = interface();
-    let started = registry
-        .call(&mut source, CallRequest::json("gi.generate", &value(4)))
-        .ready()
-        .ok_or("now")?;
+    let started = called_at_once(&registry, &mut source, "gi.generate", &value(4))?;
     assert!(started.job.is_some(), "{started:?}");
-    let script = Script::parse(
-        &registry
-            .call(
-                &mut source,
-                CallRequest::json("session.export_script", "{}"),
-            )
-            .ready()
-            .and_then(|envelope| {
-                envelope
-                    .result_as::<crate::scripts::ExportResult>()
-                    .map(|result| result.script.clone())
-            })
-            .ok_or("a script")?,
-    )?;
+    let script = Script::parse(&exported_script(&registry, &mut source)?)?;
     // Its end applied before the gate came back: still after its start, a line of end of it.
     assert_eq!(lines_of(&script), ["gi.generate", "end of 2"]);
     let world = runner.main.locked().as_ref().map(|main| main.world.value);
@@ -1943,11 +1877,7 @@ mod federated {
                 "{HEADER}\n{{\"call\":\"{command}\",\"args\":{{}},\"track\":0,\"provider\":\"dev\"}}"
             );
             let args = serde_json::json!({"script": line}).to_string();
-            Ok(session
-                .registry
-                .call(&mut confirming, CallRequest::json("script.run", &args))
-                .ready()
-                .ok_or("now")?)
+            called_at_once(&session.registry, &mut confirming, "script.run", &args)
         };
         // A line of the class `persist`, under confirmation for this caller: the replay asks a
         // person first, as for a command of the host.
@@ -1973,30 +1903,22 @@ mod federated {
         assert_eq!(detail_of(&error, "line").as_deref(), Some("2"));
         let given = session.jobs.given();
         let args = serde_json::json!({"script": script.to_text()}).to_string();
-        let refused = session
-            .registry
-            .call(&mut interface(), CallRequest::json("script.run", &args))
-            .ready()
-            .ok_or("now")?;
+        let refused = called_at_once(&session.registry, &mut interface(), "script.run", &args)?;
         assert_eq!(
             refused.error_code(),
             Some(codes::UNAVAILABLE),
             "{refused:?}"
         );
         assert_eq!(session.jobs.given(), given);
-        let validated = session
-            .registry
-            .call(
-                &mut interface(),
-                CallRequest::json("script.validate", &args),
-            )
-            .ready()
-            .and_then(|envelope| {
-                envelope
-                    .result_as::<crate::commands::ScriptErrors>()
-                    .cloned()
-            })
-            .ok_or("the errors")?;
+        let validated = called_at_once(
+            &session.registry,
+            &mut interface(),
+            "script.validate",
+            &args,
+        )?
+        .result_as::<crate::commands::ScriptErrors>()
+        .cloned()
+        .ok_or("the errors")?;
         assert_eq!(validated.errors.len(), 1, "{validated:?}");
         assert!(validated.errors[0].contains("dev"), "{validated:?}");
         Ok(())

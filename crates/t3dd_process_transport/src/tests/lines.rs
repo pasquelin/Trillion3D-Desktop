@@ -7,35 +7,21 @@ use core::num::NonZeroU32;
 use std::fs::File;
 use std::time::Instant;
 
-use t3dd_command::test_support::Heard;
-use t3dd_command::{Envelope, Status, codes};
+use t3dd_command::{Status, codes};
 
 use super::probe::Probe;
 use super::{Outcome, TEST_WAIT_LIMIT, Trial, wait_until};
 
-/// The stages of the `job.progress` events heard for `pending` since the last reading.
-fn stages(trial: &Trial, heard: &mut Heard, pending: &Envelope) -> Outcome<Vec<(u64, u64)>> {
-    let job = pending.job.ok_or("no job")?.raw().to_word();
-    Ok(heard
-        .since(&trial.registry, 64)
-        .into_iter()
-        .filter(|(_, words)| words[0] == job)
-        .map(|(_, words)| (words[1], words[2]))
-        .collect())
-}
-
 #[test]
 fn event_lines_reach_the_reply_while_the_call_runs() -> Outcome {
     let mut trial = Trial::of("plain")?;
-    trial.enabled()?;
-    let mut heard = Heard::of(&trial.registry, &["job.progress"])?;
-    let pending = trial.call("lines", "child")?;
+    let (mut heard, pending) = trial.heard_call("lines")?;
     // The child waits for a file the test writes only once its line moved the progress.
     let since = Instant::now();
     loop {
         let seen = trial.wakes();
         trial.serve();
-        let progress = stages(&trial, &mut heard, &pending)?;
+        let progress = trial.stages(&mut heard, &pending)?;
         if !progress.is_empty() {
             assert_eq!(progress, [(500, 1)]);
             break;
@@ -53,14 +39,9 @@ fn event_lines_reach_the_reply_while_the_call_runs() -> Outcome {
 #[test]
 fn only_lines_of_the_provider_s_domains_are_events() -> Outcome {
     let mut trial = Trial::of("plain")?;
-    trial.enabled()?;
-    let mut heard = Heard::of(&trial.registry, &["job.progress"])?;
-    let pending = trial.call("noise", "child")?;
-    let done = trial.answer(&pending)?;
-    assert_eq!(done.status, Status::Done, "{done:?}");
-    trial.serve();
+    let (mut heard, pending) = trial.heard_call("noise")?;
     // Three lines, one of the provider: the stage counts one.
-    let progress = stages(&trial, &mut heard, &pending)?;
+    let progress = trial.done_stages(&mut heard, &pending)?;
     assert_eq!(progress.last(), Some(&(500, 1)), "{progress:?}");
     assert_eq!(Probe::count(&trial.probe.lines), 3);
     Ok(())
@@ -69,9 +50,7 @@ fn only_lines_of_the_provider_s_domains_are_events() -> Outcome {
 #[test]
 fn a_line_that_is_not_text_goes_to_the_tail_only() -> Outcome {
     let mut trial = Trial::of("plain")?;
-    trial.enabled()?;
-    let mut heard = Heard::of(&trial.registry, &["job.progress"])?;
-    let pending = trial.call("not_text", "child")?;
+    let (mut heard, pending) = trial.heard_call("not_text")?;
     let failed = trial.answer(&pending)?;
     assert_eq!(
         failed.error_code(),
@@ -85,27 +64,18 @@ fn a_line_that_is_not_text_goes_to_the_tail_only() -> Outcome {
         "{failed:?}"
     );
     trial.serve();
-    assert!(stages(&trial, &mut heard, &pending)?.is_empty());
+    assert!(trial.stages(&mut heard, &pending)?.is_empty());
     Ok(())
 }
 
 #[test]
 fn a_line_past_its_bound_is_not_passed_and_the_next_one_is() -> Outcome {
     let mut trial = Trial::of("plain")?;
-    trial
-        .launch()
-        .description
-        .as_mut()
-        .map_err(|reason| reason.clone())?
-        .event_line_bytes = NonZeroU32::new(crate::EVENT_LINE_BYTES_LEAST).ok_or("nil")?;
-    trial.enabled()?;
-    let mut heard = Heard::of(&trial.registry, &["job.progress"])?;
-    let pending = trial.call("long_line", "child")?;
-    let done = trial.answer(&pending)?;
-    assert_eq!(done.status, Status::Done, "{done:?}");
-    trial.serve();
+    let event_line_bytes = NonZeroU32::new(crate::EVENT_LINE_BYTES_LEAST).ok_or("nil")?;
+    trial.change_description(|description| description.event_line_bytes = event_line_bytes)?;
+    let (mut heard, pending) = trial.heard_call("long_line")?;
     // The line too long is not passed; the next one is, whole.
-    let progress = stages(&trial, &mut heard, &pending)?;
+    let progress = trial.done_stages(&mut heard, &pending)?;
     assert_eq!(progress.last(), Some(&(500, 1)), "{progress:?}");
     Ok(())
 }

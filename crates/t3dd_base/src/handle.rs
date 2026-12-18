@@ -5,7 +5,9 @@ use core::fmt;
 use core::num::NonZeroU32;
 
 use crate::error::BaseError;
-use crate::text::{LeadingZeros, decimal_digits, read_number, write_ascii, write_unsigned_decimal};
+use crate::text::{
+    LeadingZeros, decimal_digits, display_written, read_number, write_unsigned_decimal,
+};
 
 /// Fixed (format): the longest text of a handle, `4294967295v4294967295`: an index and a
 /// generation of 32 bits, and the `v` between them.
@@ -92,9 +94,7 @@ impl RawHandle {
 
 impl fmt::Display for RawHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut out = [0u8; RAW_HANDLE_TEXT_BYTES];
-        let len = self.write_text(&mut out);
-        write_ascii(&out[..len], f)
+        display_written(f, |out| self.write_text(out))
     }
 }
 

@@ -17,7 +17,7 @@ pub fn participant(scheduler: &Scheduler) -> AttachedThread {
 }
 
 /// A slot of graph of `scheduler`.
-pub use crate::graph_slot::reserved_slot as slot;
+pub use t3dd_tasks::test_support::reserved_slot as slot;
 
 /// Compiles, binds and installs `spec` in `slot`.
 pub use t3dd_tasks::test_support::installed as install;

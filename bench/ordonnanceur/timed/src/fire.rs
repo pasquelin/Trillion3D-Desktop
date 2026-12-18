@@ -319,13 +319,7 @@ mod tests {
 
     #[test]
     fn a_path_is_read_by_its_name() {
-        for &path in Path::ALL {
-            assert_eq!(
-                common::named(Path::ALL, Path::name, path.name()),
-                Some(path)
-            );
-        }
-        assert_eq!(common::named(Path::ALL, Path::name, "periodic"), None);
+        common::assert_each_path_named(Path::ALL, Path::name, "periodic");
         assert_eq!(Path::OneShot.rounds(16), 1);
         assert_eq!(Path::PeriodicDerived.rounds(16), 16);
     }

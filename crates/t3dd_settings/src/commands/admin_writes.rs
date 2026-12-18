@@ -346,6 +346,7 @@ mod tests {
     use super::*;
     use crate::SettingsBuilder;
     use crate::commands::declared::declare_sets;
+    use crate::test_support::freeze;
 
     /// A registry of commands, with the catalogue of the settings `setting.*` published when
     /// `catalogue`.
@@ -353,10 +354,7 @@ mod tests {
         let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
         let built = declare_sets(&mut builder).map_err(|error| error.to_string());
         assert_eq!(built, Ok(()));
-        let registry = match builder.freeze() {
-            Ok((registry, _)) => registry,
-            Err(error) => panic!("the settings freeze: {error}"),
-        };
+        let registry = freeze(builder);
         let published: Vec<Box<dyn core::any::Any + Send + Sync>> = if catalogue {
             vec![Box::new(SettingsCatalog::freeze(&registry))]
         } else {

@@ -1217,10 +1217,7 @@ mod tests {
             reserve_menu_band: false,
             ..FullScreenSettings::DEFAULT
         });
-        let mut bridge = Double {
-            band: full_screen_band(),
-            ..Double::default()
-        };
+        let mut bridge = full_screen_double();
         off.moment_as_style(&mut bridge, 2.0, &mut events);
         assert!(off.held);
         assert_eq!(off.band(), None);
@@ -1354,6 +1351,39 @@ mod tests {
         EventsLog::off()
     }
 
+    /// A double of the bridge in full screen.
+    fn full_screen_double() -> Double {
+        Double {
+            band: full_screen_band(),
+            ..Double::default()
+        }
+    }
+
+    /// A double of the bridge out of full screen, the menu bar seen at 37.
+    fn menu_bar_at_37() -> Double {
+        Double {
+            band: MenuBand {
+                menu_shown_pt: 37.0,
+                ..MenuBand::default()
+            },
+            ..Double::default()
+        }
+    }
+
+    /// A follow on `settings`, its events, and a double in full screen whose menu bar is not
+    /// found, after a moment of the style at 2 pixels a point.
+    fn following_bar_not_found(settings: FullScreenSettings) -> (Follow, EventsLog, Double) {
+        let mut follow = Follow::new(settings);
+        let mut events = events();
+        let mut bridge = Double {
+            band: full_screen_band(),
+            bar: Some(BarState::NotFound),
+            ..Double::default()
+        };
+        follow.moment_as_style(&mut bridge, 2.0, &mut events);
+        (follow, events, bridge)
+    }
+
     impl Follow {
         /// A moment with winit saying what the style of the window says: no transition.
         fn moment_as_style(&mut self, bridge: &mut Double, scale: f64, events: &mut EventsLog) {
@@ -1370,13 +1400,7 @@ mod tests {
     fn the_waits_of_the_loop_hold_the_head_at_the_end_of_the_entry_and_give_it_back_once_out() {
         let mut follow = Follow::new(FullScreenSettings::DEFAULT);
         let mut events = events();
-        let mut bridge = Double {
-            band: MenuBand {
-                menu_shown_pt: 37.0,
-                ..MenuBand::default()
-            },
-            ..Double::default()
-        };
+        let mut bridge = menu_bar_at_37();
         let mut wait = |follow: &mut Follow, bridge: &mut Double, full: (bool, Instant)| {
             follow.settle(bridge, full, (2.0, &mut events))
         };
@@ -1451,13 +1475,7 @@ mod tests {
         let mut follow = Follow::new(FullScreenSettings::DEFAULT);
         let mut events = events();
         // Out of full screen, the menu bar seen at 37: the buttons placed by the system's calls.
-        let mut bridge = Double {
-            band: MenuBand {
-                menu_shown_pt: 37.0,
-                ..MenuBand::default()
-            },
-            ..Double::default()
-        };
+        let mut bridge = menu_bar_at_37();
         follow.moment_as_style(&mut bridge, 2.0, &mut events);
         assert!(bridge.places > 0 && bridge.holds.is_empty());
         assert_eq!(follow.band(), None);
@@ -1489,14 +1507,7 @@ mod tests {
             hold_head: false,
             ..FullScreenSettings::DEFAULT
         };
-        let mut follow = Follow::new(settings);
-        let mut events = events();
-        let mut bridge = Double {
-            band: full_screen_band(),
-            bar: Some(BarState::NotFound),
-            ..Double::default()
-        };
-        follow.moment_as_style(&mut bridge, 2.0, &mut events);
+        let (mut follow, mut events, mut bridge) = following_bar_not_found(settings);
         for y in [5.0, 100.0, 5.0, 100.0] {
             follow.pointer(&mut bridge, Some((20.0, y)), (2.0, &mut events));
         }
@@ -1510,10 +1521,7 @@ mod tests {
     fn the_signs_follow_the_pointer_over_the_group_and_a_move_inside_calls_nothing() {
         let mut follow = Follow::new(FullScreenSettings::DEFAULT);
         let mut events = events();
-        let mut bridge = Double {
-            band: full_screen_band(),
-            ..Double::default()
-        };
+        let mut bridge = full_screen_double();
         follow.moment_as_style(&mut bridge, 2.0, &mut events);
         let inside = (GROUP.left + 5.0, GROUP.top + 5.0);
         for at in [
@@ -1536,10 +1544,7 @@ mod tests {
             hover_signs: false,
             ..FullScreenSettings::DEFAULT
         });
-        let mut bridge = Double {
-            band: full_screen_band(),
-            ..Double::default()
-        };
+        let mut bridge = full_screen_double();
         quiet.moment_as_style(&mut bridge, 2.0, &mut events);
         quiet.pointer(&mut bridge, Some(inside), (2.0, &mut events));
         assert!(bridge.signs.is_empty());
@@ -1547,14 +1552,8 @@ mod tests {
 
     #[test]
     fn the_calls_for_a_bar_not_hidden_are_two_at_most_and_a_refusal_holds_out_until_a_new_row() {
-        let mut follow = Follow::new(FullScreenSettings::DEFAULT);
-        let mut events = events();
-        let mut bridge = Double {
-            band: full_screen_band(),
-            bar: Some(BarState::NotFound),
-            ..Double::default()
-        };
-        follow.moment_as_style(&mut bridge, 2.0, &mut events);
+        let (mut follow, mut events, mut bridge) =
+            following_bar_not_found(FullScreenSettings::DEFAULT);
         // Moves under the top of the header call nothing; up then down, once each; no more.
         for y in [100.0, 120.0, 5.0, 100.0, 5.0, 100.0, 5.0] {
             follow.pointer(&mut bridge, Some((300.0, y)), (2.0, &mut events));
@@ -1581,10 +1580,7 @@ mod tests {
     fn a_head_unheld_for_the_window_buttons_gone_is_given_back_and_told_with_its_reason() {
         let mut follow = Follow::new(FullScreenSettings::DEFAULT);
         let mut events = events();
-        let mut bridge = Double {
-            band: full_screen_band(),
-            ..Double::default()
-        };
+        let mut bridge = full_screen_double();
         follow.moment_as_style(&mut bridge, 2.0, &mut events);
         assert!(follow.held && band_height(follow.band()) > 0.0);
         bridge.unheld = Some(UnheldWhy::SystemButtonsGone);
@@ -1658,10 +1654,7 @@ mod tests {
     /// at `at`; the calls of the double emptied.
     fn held_in_full_screen(at: Instant) -> (Follow, Double) {
         let mut follow = Follow::new(FullScreenSettings::DEFAULT);
-        let mut bridge = Double {
-            band: full_screen_band(),
-            ..Double::default()
-        };
+        let mut bridge = full_screen_double();
         follow.settle(&mut bridge, (true, at), (2.0, &mut events()));
         assert!(follow.held);
         bridge.calls.clear();

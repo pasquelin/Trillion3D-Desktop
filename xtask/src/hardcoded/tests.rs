@@ -81,6 +81,11 @@ fn found_in(report: &Report, file: &str) -> Vec<(usize, String)> {
         .collect()
 }
 
+/// `files` as the report shows them, relative to `root`.
+fn shown_all(root: &Path, files: &[PathBuf]) -> Vec<String> {
+    files.iter().map(|file| super::shown(root, file)).collect()
+}
+
 /// The text of the sample `name`.
 fn sample(name: &str) -> Result<String> {
     let path = samples().join(name);
@@ -587,12 +592,8 @@ fn the_paths_are_read_with_their_wildcards() -> Result<()> {
     directory.write("crates/t3dd_b/tests/out.rs", "fn c() -> u32 { 6 }\n");
     directory.write("crates/t3dd_b/src/notes.txt", "7\n");
     let files = listed_files(directory.path(), &["crates/*/src".to_owned()], &[])?;
-    let shown: Vec<String> = files
-        .iter()
-        .map(|file| super::shown(directory.path(), file))
-        .collect();
     assert_eq!(
-        shown,
+        shown_all(directory.path(), &files),
         [
             "crates/t3dd_a/src/lib.rs",
             "crates/t3dd_b/src/inner/deep.rs"
@@ -631,11 +632,10 @@ fn an_excluded_folder_is_left_out_of_the_paths() -> Result<()> {
     directory.write("bench/new/src/main.rs", "fn c() -> u32 { 7 }\n");
     let paths = ["bench/*/src".to_owned(), "bench/*/*/src".to_owned()];
     let files = listed_files(directory.path(), &paths, &["bench/old".to_owned()])?;
-    let shown: Vec<String> = files
-        .iter()
-        .map(|file| super::shown(directory.path(), file))
-        .collect();
-    assert_eq!(shown, ["bench/new/src/main.rs"]);
+    assert_eq!(
+        shown_all(directory.path(), &files),
+        ["bench/new/src/main.rs"]
+    );
     let report = check(
         directory.path(),
         &Options {
@@ -683,11 +683,10 @@ fn an_excluded_file_is_left_out_of_its_folder() -> Result<()> {
         &["bench/*/src".to_owned()],
         &["bench/new/src/old.rs".to_owned()],
     )?;
-    let shown: Vec<String> = files
-        .iter()
-        .map(|file| super::shown(directory.path(), file))
-        .collect();
-    assert_eq!(shown, ["bench/new/src/main.rs"]);
+    assert_eq!(
+        shown_all(directory.path(), &files),
+        ["bench/new/src/main.rs"]
+    );
     Ok(())
 }
 

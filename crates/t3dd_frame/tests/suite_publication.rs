@@ -82,17 +82,21 @@ fn hop(
     let tick = clock.tick.0;
     rows.for_each_chunk(|view| {
         let (hops, mut placements) = view.split();
-        placements.write_tracked_with(hops, |placement, hop| {
-            if hop.at != tick {
-                return *placement;
-            }
-            let [x, y, z] = placement.position.to_array();
-            Placement {
-                position: WorldPosition::from_array([x + HOP_METRES, y, z]),
-                ..*placement
-            }
-        });
+        placements.write_tracked_with(hops, |placement, hop| hopped(placement, hop, tick));
     })
+}
+
+/// `placement` moved by `HOP_METRES` on the first axis when `hop` is at `tick`, as it is
+/// otherwise.
+fn hopped(placement: &Placement, hop: &Hop, tick: u64) -> Placement {
+    if hop.at != tick {
+        return *placement;
+    }
+    let [x, y, z] = placement.position.to_array();
+    Placement {
+        position: WorldPosition::from_array([x + HOP_METRES, y, z]),
+        ..*placement
+    }
 }
 
 /// A level raised one at a time, its echo following: each jump happens when the echo reaches
@@ -143,16 +147,7 @@ fn echo_and_hop(
     let at = level.value;
     rows.for_each_chunk(|view| {
         let (hops, mut placements) = view.split();
-        placements.write_tracked_with(hops, |placement, hop| {
-            if hop.at != at {
-                return *placement;
-            }
-            let [x, y, z] = placement.position.to_array();
-            Placement {
-                position: WorldPosition::from_array([x + HOP_METRES, y, z]),
-                ..*placement
-            }
-        });
+        placements.write_tracked_with(hops, |placement, hop| hopped(placement, hop, at));
     })
 }
 
@@ -363,6 +358,42 @@ fn rig_of(settings: &FrameSettings, world: World, systems: &[StepSystem]) -> (Ri
     (rig, track, start)
 }
 
+/// The systems of the level and its echo, which keep a track awake no longer than the jumps
+/// last.
+fn echo_systems() -> [StepSystem; 2] {
+    [
+        StepSystem::core(&ECHO_AND_HOP),
+        StepSystem::core(&RAISE_LEVEL),
+    ]
+}
+
+/// The default settings but for `pipeline_slots` slots a track.
+fn with_slots(pipeline_slots: usize) -> FrameSettings {
+    FrameSettings {
+        pipeline_slots,
+        ..FrameSettings::default()
+    }
+}
+
+/// The settings of `with_slots`, a stage counted hidden after `HIDDEN_AFTER_MS`.
+fn hidden_after(pipeline_slots: usize) -> FrameSettings {
+    FrameSettings {
+        hidden_after_ms: HIDDEN_AFTER_MS,
+        ..with_slots(pipeline_slots)
+    }
+}
+
+/// The rig of `rig_of`, and its master: a view at 120 images a second that shows every step.
+fn rig_with_master(
+    settings: &FrameSettings,
+    world: World,
+    systems: &[StepSystem],
+) -> (Rig, TrackId, Nanos, View) {
+    let (mut rig, track, start) = rig_of(settings, world, systems);
+    let master = add_view(&mut rig, "suite_master", 120, true, start);
+    (rig, track, start, master)
+}
+
 /// Plays the steps `from..to` of the rig, each at its instant from `start`.
 fn play(rig: &mut Rig, start: Nanos, from: u64, to: u64) {
     for step in from..to {
@@ -399,12 +430,8 @@ fn a_skipping_stage_gets_what_it_skipped() {
         let (world, truth, _) = scene(hops);
         // Room for every slot an image of the stage that skips leaves waiting: its older ones
         // are skipped by its images, never taken back by a lot.
-        let settings = FrameSettings {
-            pipeline_slots: 16,
-            ..FrameSettings::default()
-        };
-        let (mut rig, _, start) = rig_of(&settings, world, &systems());
-        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let settings = with_slots(16);
+        let (mut rig, _, start, master) = rig_with_master(&settings, world, &systems());
         let skipping = add_view(&mut rig, "suite_skipping", 15, false, start);
         // Played to the step after the last jump, then to the second image of the stage after
         // it: the first may skip the last jump, the next holds it (`frame.md` amendment 38 point
@@ -434,12 +461,8 @@ fn a_taken_back_slot_is_published_again() {
     within(|| {
         let hops = 24;
         let (world, truth, _) = scene(hops);
-        let settings = FrameSettings {
-            pipeline_slots: 2,
-            ..FrameSettings::default()
-        };
-        let (mut rig, _, start) = rig_of(&settings, world, &systems());
-        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let settings = with_slots(2);
+        let (mut rig, _, start, master) = rig_with_master(&settings, world, &systems());
         let wall = add_view(&mut rig, "suite_wall", 120, false, start);
         // The stage that may skip draws the first steps, then nothing while every jump is
         // played: its slots wait, and the lots take them back.
@@ -477,12 +500,7 @@ fn a_new_step_graph_publishes_no_complete_state() {
         play(&mut rig, start, 0, swap_at);
         // A graph of steps of the same world, bound and brought by a lot of service, as node S6
         // does for a module turned on: installed between two lots.
-        let graph = step_graph_of(&mut rig, track, &systems());
-        let Some(lot) = rig.conductor.track_lot(track) else {
-            panic!("the track at home");
-        };
-        lot.service.next_step_graph = Some(graph);
-        rig.ask_service(track);
+        install_step_graph(&mut rig, track, &systems());
         play(&mut rig, start, swap_at, FIRST_HOP + u64::from(hops) + 30);
         assert_eq!(rig.conductor.status().events.step_graphs_refused, 0);
         assert_eq!(
@@ -498,9 +516,11 @@ fn a_new_step_graph_publishes_no_complete_state() {
     });
 }
 
-/// The graph of steps of the world of `track`, at home, from the ordinary template with
-/// `systems`: compiled and bound to it.
-fn step_graph_of(rig: &mut Rig, track: TrackId, systems: &[StepSystem]) -> BoundGraph {
+/// Installs a graph of steps of the world of `track`, at home, from the ordinary template with
+/// `systems`, compiled and bound to it, then brought by a lot of service, as node S6 does for a
+/// module turned on: installed between two lots.
+#[track_caller]
+fn install_step_graph(rig: &mut Rig, track: TrackId, systems: &[StepSystem]) {
     let Some(lot) = rig.conductor.track_lot(track) else {
         panic!("the track at home");
     };
@@ -512,10 +532,12 @@ fn step_graph_of(rig: &mut Rig, track: TrackId, systems: &[StepSystem]) -> Bound
         Ok(compiled) => compiled,
         Err(error) => panic!("the step compiles: {error}"),
     };
-    match compiled.bind(&mut lot.world) {
+    let graph = match compiled.bind(&mut lot.world) {
         Ok(bound) => bound,
         Err(refused) => panic!("the step is bound: {}", refused.error),
-    }
+    };
+    lot.service.next_step_graph = Some(graph);
+    rig.ask_service(track);
 }
 
 /// The worlds whose `suite_test.breaker` fails its next step, once each.
@@ -546,22 +568,11 @@ fn a_resume_lost_to_a_fault_is_sent_again() {
         let world = rig.home_lot(track).world.id();
         BREAK.locked().push(world);
         play(&mut rig, start, 10, 12);
-        let paused = |rig: &Rig| {
-            rig.conductor
-                .tracks()
-                .get(track)
-                .is_some_and(|sim| matches!(sim.state, TrackState::Paused { .. }))
-        };
-        assert!(paused(&rig), "the track paused on its fault");
+        assert!(paused(&rig, track), "the track paused on its fault");
         assert!(late.rows().is_empty());
         // A graph of steps installed before the next step: its publication, born « never »,
         // takes the resume sent again, never the last version published.
-        let graph = step_graph_of(&mut rig, track, &systems);
-        let Some(lot) = rig.conductor.track_lot(track) else {
-            panic!("the track at home");
-        };
-        lot.service.next_step_graph = Some(graph);
-        rig.ask_service(track);
+        install_step_graph(&mut rig, track, &systems);
         play(&mut rig, start, 12, 14);
         assert_eq!(rig.conductor.status().events.step_graphs_refused, 0);
         let now = start.saturating_add(NanoDuration(14 * STEP_120));
@@ -587,6 +598,14 @@ fn an_asleep_track_wakes_for_a_new_stage() {
         assert_eq!(late.completes(), 1);
         assert!(asleep(&rig, track), "the track sleeps again once published");
     });
+}
+
+/// Whether `track` is paused.
+fn paused(rig: &Rig, track: TrackId) -> bool {
+    rig.conductor
+        .tracks()
+        .get(track)
+        .is_some_and(|sim| matches!(sim.state, TrackState::Paused { .. }))
 }
 
 /// Whether `track` sleeps.
@@ -685,13 +704,8 @@ fn a_hidden_stage_makes_nothing_published_again() {
         let (world, truth, _) = scene(hops);
         // Two slots a track, and a short patience: the slots of the hidden stage are taken back
         // at each lot, and it counts as hidden after 50 ms, six steps.
-        let settings = FrameSettings {
-            pipeline_slots: 2,
-            hidden_after_ms: HIDDEN_AFTER_MS,
-            ..FrameSettings::default()
-        };
-        let (mut rig, _, start) = rig_of(&settings, world, &systems());
-        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let settings = hidden_after(2);
+        let (mut rig, _, start, master) = rig_with_master(&settings, world, &systems());
         let hidden = add_view(&mut rig, "suite_hidden", 120, false, start);
         play(&mut rig, start, 0, FIRST_HOP);
         // Hidden while every jump is played: one jump a step.
@@ -767,12 +781,8 @@ fn a_refused_image_moves_no_run() {
     within(|| {
         let hops = 48;
         let (world, truth, _) = scene(hops);
-        let settings = FrameSettings {
-            pipeline_slots: 16,
-            ..FrameSettings::default()
-        };
-        let (mut rig, _, start) = rig_of(&settings, world, &systems());
-        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let settings = with_slots(16);
+        let (mut rig, _, start, _master) = rig_with_master(&settings, world, &systems());
         let wall = add_view(&mut rig, "suite_wall", 40, false, start);
         let refused_from = FIRST_HOP + 8;
         play(&mut rig, start, 0, refused_from);
@@ -809,21 +819,10 @@ fn a_track_that_owes_is_woken_and_paid() {
     within(|| {
         let hops = 40;
         let (world, truth, _) = scene(hops);
-        let settings = FrameSettings {
-            pipeline_slots: 16,
-            ..FrameSettings::default()
-        };
+        let settings = with_slots(16);
         // Its level and echo keep it awake no longer than the jumps last: it falls asleep after
         // the last.
-        let (mut rig, track, start) = rig_of(
-            &settings,
-            world,
-            &[
-                StepSystem::core(&ECHO_AND_HOP),
-                StepSystem::core(&RAISE_LEVEL),
-            ],
-        );
-        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let (mut rig, track, start, master) = rig_with_master(&settings, world, &echo_systems());
         let wall = add_view(&mut rig, "suite_wall", 15, false, start);
         play(&mut rig, start, 0, FIRST_HOP + u64::from(hops) + 120);
         assert!(asleep(&rig, track), "the still track sleeps at the end");
@@ -845,13 +844,8 @@ fn a_slow_view_is_never_hidden() {
         let (world, truth, _) = scene(hops);
         // A short patience, under the period of the view (100 ms, twelve steps): only its own
         // periods judge it. Room for every slot it leaves waiting.
-        let settings = FrameSettings {
-            pipeline_slots: 16,
-            hidden_after_ms: HIDDEN_AFTER_MS,
-            ..FrameSettings::default()
-        };
-        let (mut rig, _, start) = rig_of(&settings, world, &systems());
-        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let settings = hidden_after(16);
+        let (mut rig, _, start, _master) = rig_with_master(&settings, world, &systems());
         let slow = add_view(&mut rig, "suite_slow", 10, false, start);
         play(&mut rig, start, 0, FIRST_HOP + u64::from(hops) + 60);
         assert!(slow.images() > 3, "the view draws");
@@ -899,19 +893,9 @@ fn a_resume_kept_by_a_lot_without_a_step_is_sent_again_after_a_fault() {
         BREAK.locked().push(world);
         rig.sim_mut(track).resume(now(12));
         play(&mut rig, start, 12, 14);
-        let paused = rig
-            .conductor
-            .tracks()
-            .get(track)
-            .is_some_and(|sim| matches!(sim.state, TrackState::Paused { .. }));
-        assert!(paused, "the track paused on its fault");
+        assert!(paused(&rig, track), "the track paused on its fault");
         // A graph installed before the next step: it takes the resume sent again.
-        let graph = step_graph_of(&mut rig, track, &systems);
-        let Some(lot) = rig.conductor.track_lot(track) else {
-            panic!("the track at home");
-        };
-        lot.service.next_step_graph = Some(graph);
-        rig.ask_service(track);
+        install_step_graph(&mut rig, track, &systems);
         play(&mut rig, start, 14, 16);
         rig.sim_mut(track).resume(now(16));
         play(&mut rig, start, 16, 40);
@@ -927,12 +911,8 @@ fn a_lot_in_fault_never_opens_a_view_on_its_resume() {
         let hops = 60;
         let (world, _, _) = scene(hops);
         let systems = [StepSystem::core(&HOP), StepSystem::core(&BREAKER)];
-        let settings = FrameSettings {
-            pipeline_slots: 5,
-            ..FrameSettings::default()
-        };
-        let (mut rig, track, start) = rig_of(&settings, world, &systems);
-        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let settings = with_slots(5);
+        let (mut rig, track, start, master) = rig_with_master(&settings, world, &systems);
         let mut step = FIRST_HOP + 10;
         play(&mut rig, start, 0, step);
         // The master's images held out: the slots wait for it, and a lot continues the last
@@ -956,12 +936,7 @@ fn a_lot_in_fault_never_opens_a_view_on_its_resume() {
         };
         play(&mut rig, start, step, step + 10);
         step += 10;
-        let paused = rig
-            .conductor
-            .tracks()
-            .get(track)
-            .is_some_and(|sim| matches!(sim.state, TrackState::Paused { .. }));
-        assert!(paused, "the track paused on its fault");
+        assert!(paused(&rig, track), "the track paused on its fault");
         assert!(
             rig.conductor.owes_publication(track),
             "the resume the slot gave back is the track's again"
@@ -982,12 +957,8 @@ fn a_lot_in_fault_never_opens_a_view_on_its_resume() {
 fn a_still_track_owes_nothing() {
     within(|| {
         let (world, truth, _) = scene(0);
-        let settings = FrameSettings {
-            pipeline_slots: 16,
-            ..FrameSettings::default()
-        };
-        let (mut rig, track, start) = rig_of(&settings, world, &systems());
-        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let settings = with_slots(16);
+        let (mut rig, track, start, _master) = rig_with_master(&settings, world, &systems());
         let wall = add_view(&mut rig, "suite_wall", 15, false, start);
         // Awake, nothing moving: the wall skips slots that published nothing, and loses nothing.
         let owed = play_owing(&mut rig, track, start, 0, 200);
@@ -1002,12 +973,8 @@ fn a_stage_added_while_the_track_plays_costs_one_complete_publication() {
     within(|| {
         let hops = 60;
         let (world, truth, _) = scene(hops);
-        let settings = FrameSettings {
-            pipeline_slots: 16,
-            ..FrameSettings::default()
-        };
-        let (mut rig, _, start) = rig_of(&settings, world, &systems());
-        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let settings = with_slots(16);
+        let (mut rig, _, start, master) = rig_with_master(&settings, world, &systems());
         play(&mut rig, start, 0, FIRST_HOP + 10);
         // A stage that may skip, added in the middle of the jumps.
         let wall = add_view(&mut rig, "suite_wall", 15, false, start);
@@ -1039,13 +1006,8 @@ fn a_slot_taken_back_before_a_run_opens_owes_nothing() {
         // Two slots a track: the slots of the wall, which never draws, are taken back at once,
         // partial ones past its first publication, complete or not. Hidden past the patience,
         // it waits for no complete publication any more.
-        let settings = FrameSettings {
-            pipeline_slots: 2,
-            hidden_after_ms: HIDDEN_AFTER_MS,
-            ..FrameSettings::default()
-        };
-        let (mut rig, track, start) = rig_of(&settings, world, &systems());
-        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let settings = hidden_after(2);
+        let (mut rig, track, start, _master) = rig_with_master(&settings, world, &systems());
         let wall = add_view(&mut rig, "suite_wall", 120, false, start);
         wall.stalled.store(true, Ordering::Release);
         let hidden = 2 * u64::from(HIDDEN_AFTER_MS) * MS / STEP_120;
@@ -1061,21 +1023,9 @@ fn an_asleep_track_wakes_for_a_stage_back_from_hidden() {
     within(|| {
         let hops = 40;
         let (world, truth, _) = scene(hops);
-        let settings = FrameSettings {
-            pipeline_slots: 16,
-            hidden_after_ms: HIDDEN_AFTER_MS,
-            ..FrameSettings::default()
-        };
+        let settings = hidden_after(16);
         // Its level and echo keep it awake no longer than the jumps last.
-        let (mut rig, track, start) = rig_of(
-            &settings,
-            world,
-            &[
-                StepSystem::core(&ECHO_AND_HOP),
-                StepSystem::core(&RAISE_LEVEL),
-            ],
-        );
-        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let (mut rig, track, start, _master) = rig_with_master(&settings, world, &echo_systems());
         let wall = add_view(&mut rig, "suite_wall", 120, false, start);
         play(&mut rig, start, 0, FIRST_HOP);
         // Hidden while every jump is played and the track falls asleep after them.
@@ -1101,12 +1051,8 @@ fn a_stage_waits_no_more_for_a_complete_publication_another_skipped() {
     within(|| {
         let hops = 80;
         let (world, truth, _) = scene(hops);
-        let settings = FrameSettings {
-            pipeline_slots: 16,
-            ..FrameSettings::default()
-        };
-        let (mut rig, _, start) = rig_of(&settings, world, &systems());
-        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let settings = with_slots(16);
+        let (mut rig, _, start, master) = rig_with_master(&settings, world, &systems());
         let slow = add_view(&mut rig, "suite_slow", 15, false, start);
         play(&mut rig, start, 0, FIRST_HOP + 10);
         // Added after the slow view, it reads its slots after it: the slow view frees the slot
@@ -1135,12 +1081,8 @@ fn partial_slots_taken_back_ask_no_complete_publication() {
         let (world, truth, _) = scene(hops);
         // The default slots, and a view at 30 images a second added in the middle of the
         // jumps: its slots are taken back between its images, most of them partial.
-        let settings = FrameSettings {
-            pipeline_slots: 5,
-            ..FrameSettings::default()
-        };
-        let (mut rig, _, start) = rig_of(&settings, world, &systems());
-        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let settings = with_slots(5);
+        let (mut rig, _, start, master) = rig_with_master(&settings, world, &systems());
         play(&mut rig, start, 0, FIRST_HOP + 10);
         let late = add_view(&mut rig, "suite_late", 30, false, start);
         play(
@@ -1166,13 +1108,8 @@ fn a_view_with_nothing_to_draw_is_not_given_the_whole_scene_again() {
         // meanwhile, and is not taken for hidden on its next image.
         let quiet = 60_u64;
         let (world, truth, _) = scene_from(1, quiet);
-        let settings = FrameSettings {
-            pipeline_slots: 16,
-            hidden_after_ms: HIDDEN_AFTER_MS,
-            ..FrameSettings::default()
-        };
-        let (mut rig, _, start) = rig_of(&settings, world, &systems());
-        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let settings = hidden_after(16);
+        let (mut rig, _, start, master) = rig_with_master(&settings, world, &systems());
         let on_news = add_view_drawn(
             &mut rig,
             "suite_on_news",
@@ -1199,8 +1136,8 @@ fn a_view_added_never_holds_the_slots_of_the_master() {
         let (world, truth, _) = scene(hops);
         // The default slots: a view that may skip, added while the track plays, takes every
         // slot until its run opens, but leaves one to the track.
-        let (mut rig, _, start) = rig_of(&FrameSettings::default(), world, &systems());
-        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let (mut rig, _, start, master) =
+            rig_with_master(&FrameSettings::default(), world, &systems());
         play(&mut rig, start, 0, FIRST_HOP);
         let late = add_view(&mut rig, "suite_late", 120, false, start);
         // It draws nothing at first: its slots wait for it, its run unopened. Then its first
@@ -1257,12 +1194,8 @@ fn a_view_robbed_at_each_lot_is_paid_when_it_reads() {
         for (before, behind, slots) in [(4, 15, 16), (15, 4, 5)] {
             let hops = 120;
             let (world, truth, _) = scene(hops);
-            let settings = FrameSettings {
-                pipeline_slots: slots,
-                ..FrameSettings::default()
-            };
-            let (mut rig, _, start) = rig_of(&settings, world, &systems());
-            let master = add_view(&mut rig, "suite_master", 120, true, start);
+            let settings = with_slots(slots);
+            let (mut rig, _, start, master) = rig_with_master(&settings, world, &systems());
             let b = add_view(&mut rig, "suite_b", before, false, start);
             let c = add_view(&mut rig, "suite_c", behind, false, start);
             let end = FIRST_HOP + u64::from(hops);
@@ -1287,12 +1220,8 @@ fn a_slow_view_behind_a_fast_one_pays_its_own_debt() {
         for (before, behind) in [(15, 4), (30, 10)] {
             let hops = 120;
             let (world, truth, _) = scene(hops);
-            let settings = FrameSettings {
-                pipeline_slots: 16,
-                ..FrameSettings::default()
-            };
-            let (mut rig, _, start) = rig_of(&settings, world, &systems());
-            let _master = add_view(&mut rig, "suite_master", 120, true, start);
+            let settings = with_slots(16);
+            let (mut rig, _, start, _master) = rig_with_master(&settings, world, &systems());
             let _b = add_view(&mut rig, "suite_b", before, false, start);
             let c = add_view(&mut rig, "suite_c", behind, false, start);
             let end = FIRST_HOP + u64::from(hops);
@@ -1310,12 +1239,8 @@ fn a_view_added_behind_another_costs_one_complete_publication() {
         for behind in [4, 15, 120] {
             let hops = 80;
             let (world, truth, _) = scene(hops);
-            let settings = FrameSettings {
-                pipeline_slots: 16,
-                ..FrameSettings::default()
-            };
-            let (mut rig, _, start) = rig_of(&settings, world, &systems());
-            let master = add_view(&mut rig, "suite_master", 120, true, start);
+            let settings = with_slots(16);
+            let (mut rig, _, start, master) = rig_with_master(&settings, world, &systems());
             let b = add_view(&mut rig, "suite_b", 15, false, start);
             play(&mut rig, start, 0, FIRST_HOP + 10);
             let c = add_view(&mut rig, "suite_c", behind, false, start);
@@ -1341,13 +1266,8 @@ fn a_view_hidden_before_its_run_opens_gets_the_scene_back() {
     within(|| {
         let hops = 80;
         let (world, truth, _) = scene(hops);
-        let settings = FrameSettings {
-            pipeline_slots: 2,
-            hidden_after_ms: HIDDEN_AFTER_MS,
-            ..FrameSettings::default()
-        };
-        let (mut rig, _, start) = rig_of(&settings, world, &systems());
-        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let settings = hidden_after(2);
+        let (mut rig, _, start, master) = rig_with_master(&settings, world, &systems());
         let b = add_view(&mut rig, "suite_b", 15, false, start);
         play(&mut rig, start, 0, FIRST_HOP + 10);
         // Added, then hidden at once, before its first image: its run waits.
@@ -1381,13 +1301,8 @@ fn a_view_at_rest_is_not_hidden() {
         let quiet = 60_u64;
         let hops = 40;
         let (world, truth, _) = scene_from(hops, quiet);
-        let settings = FrameSettings {
-            pipeline_slots: 2,
-            hidden_after_ms: HIDDEN_AFTER_MS,
-            ..FrameSettings::default()
-        };
-        let (mut rig, _, start) = rig_of(&settings, world, &systems());
-        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let settings = hidden_after(2);
+        let (mut rig, _, start, master) = rig_with_master(&settings, world, &systems());
         let on_news = add_view_drawn(
             &mut rig,
             "suite_on_news",
@@ -1423,12 +1338,10 @@ fn a_view_a_hair_late_is_not_hidden() {
         let hops = 120;
         let (world, truth, _) = scene(hops);
         let settings = FrameSettings {
-            pipeline_slots: 4,
             hidden_after_ms: 1,
-            ..FrameSettings::default()
+            ..with_slots(4)
         };
-        let (mut rig, _, start) = rig_of(&settings, world, &systems());
-        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let (mut rig, _, start, master) = rig_with_master(&settings, world, &systems());
         let slow = add_view(&mut rig, "suite_slow", 10, false, start);
         let end = FIRST_HOP + u64::from(hops);
         play(&mut rig, start, 0, end);
@@ -1444,13 +1357,8 @@ fn a_hidden_view_does_not_starve_the_view_behind_it() {
     within(|| {
         let hops = 80;
         let (world, truth, _) = scene(hops);
-        let settings = FrameSettings {
-            pipeline_slots: 2,
-            hidden_after_ms: HIDDEN_AFTER_MS,
-            ..FrameSettings::default()
-        };
-        let (mut rig, _, start) = rig_of(&settings, world, &systems());
-        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let settings = hidden_after(2);
+        let (mut rig, _, start, _master) = rig_with_master(&settings, world, &systems());
         let hidden = add_view(&mut rig, "suite_hidden", 120, false, start);
         let behind = add_view(&mut rig, "suite_behind", 120, false, start);
         hidden.stalled.store(true, Ordering::Release);
@@ -1474,11 +1382,7 @@ fn the_runs_are_read_by_command() {
         // runs alone.
         let hops = 80;
         let (world, truth, _) = scene(hops);
-        let settings = FrameSettings {
-            pipeline_slots: 2,
-            hidden_after_ms: HIDDEN_AFTER_MS,
-            ..FrameSettings::default()
-        };
+        let settings = hidden_after(2);
         let (mut rig, track, start) = rig_of(&settings, world, &systems());
         let (board, reader) = StatusBoard::new();
         rig.conductor.set_status_board(Some(Box::new(board)));
@@ -1583,19 +1487,8 @@ fn a_new_loss_keeps_the_debt() {
         // time, while it draws at 15 images a second; its jumps over, the track falls asleep.
         let hops = 40;
         let (world, truth, _) = scene(hops);
-        let settings = FrameSettings {
-            pipeline_slots: 2,
-            ..FrameSettings::default()
-        };
-        let (mut rig, track, start) = rig_of(
-            &settings,
-            world,
-            &[
-                StepSystem::core(&ECHO_AND_HOP),
-                StepSystem::core(&RAISE_LEVEL),
-            ],
-        );
-        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let settings = with_slots(2);
+        let (mut rig, track, start, _master) = rig_with_master(&settings, world, &echo_systems());
         let view = add_view(&mut rig, "suite_view", 15, false, start);
         let end = FIRST_HOP + 2 * u64::from(hops) + 120;
         play(&mut rig, start, 0, end);
@@ -1615,19 +1508,8 @@ fn a_debt_lot_that_publishes_nothing_pays() {
         // the last ones by lots that publish nothing, and the track falls asleep.
         let hops = 40;
         let (world, truth, _) = scene(hops);
-        let settings = FrameSettings {
-            pipeline_slots: 16,
-            ..FrameSettings::default()
-        };
-        let (mut rig, track, start) = rig_of(
-            &settings,
-            world,
-            &[
-                StepSystem::core(&ECHO_AND_HOP),
-                StepSystem::core(&RAISE_LEVEL),
-            ],
-        );
-        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let settings = with_slots(16);
+        let (mut rig, track, start, _master) = rig_with_master(&settings, world, &echo_systems());
         let b = add_view(&mut rig, "suite_b", 30, false, start);
         let c = add_view(&mut rig, "suite_c", 10, false, start);
         let end = FIRST_HOP + 2 * u64::from(hops) + 240;
@@ -1649,12 +1531,8 @@ fn a_view_added_while_its_stages_are_held_gets_the_scene() {
         // fewest slots a track.
         let hops = 4;
         let (world, truth, _) = scene(hops);
-        let settings = FrameSettings {
-            pipeline_slots: usize::from(t3dd_frame::ring::MIN_RING_SLOTS),
-            ..FrameSettings::default()
-        };
-        let (mut rig, _, start) = rig_of(&settings, world, &systems());
-        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let settings = with_slots(usize::from(t3dd_frame::ring::MIN_RING_SLOTS));
+        let (mut rig, _, start, master) = rig_with_master(&settings, world, &systems());
         let b = add_view(&mut rig, "suite_b", 120, false, start);
         let still = FIRST_HOP + u64::from(hops) + 10;
         play(&mut rig, start, 0, still);
@@ -1733,13 +1611,8 @@ fn the_runs_allocate_nothing() {
         // fast view, a slow one, a hidden one, two slots a track. The scene moves all along.
         let hops = 400;
         let (world, _, _) = scene(hops);
-        let settings = FrameSettings {
-            pipeline_slots: 2,
-            hidden_after_ms: HIDDEN_AFTER_MS,
-            ..FrameSettings::default()
-        };
-        let (mut rig, track, start) = rig_of(&settings, world, &systems());
-        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let settings = hidden_after(2);
+        let (mut rig, track, start, _master) = rig_with_master(&settings, world, &systems());
         let fast = add_view(&mut rig, "suite_fast", 30, false, start);
         let slow = add_view(&mut rig, "suite_slow", 4, false, start);
         let hidden = add_view(&mut rig, "suite_hidden", 60, false, start);
@@ -1834,13 +1707,8 @@ fn an_apparent_loss_is_paid_by_a_lot_of_nothing(rule: OutputRedraw) {
     within(move || {
         let hops = 4;
         let (world, truth, _) = scene(hops);
-        let settings = FrameSettings {
-            pipeline_slots: 16,
-            hidden_after_ms: HIDDEN_AFTER_MS,
-            ..FrameSettings::default()
-        };
-        let (mut rig, track, start) = rig_of(&settings, world, &systems());
-        let _master = add_view(&mut rig, "suite_master", 120, true, start);
+        let settings = hidden_after(16);
+        let (mut rig, track, start, _master) = rig_with_master(&settings, world, &systems());
         let wall = add_view(&mut rig, "suite_wall", 120, false, start);
         let c = add_view_drawn(&mut rig, "suite_c", 4, false, rule, start);
         let still = FIRST_HOP + u64::from(hops) + 70;
@@ -1861,8 +1729,8 @@ fn a_slow_view_in_front_costs_no_complete_publication() {
         // view behind, which takes no slot at many images, is never taken for hidden.
         let hops = 600;
         let (world, truth, _) = scene(hops);
-        let (mut rig, _, start) = rig_of(&FrameSettings::default(), world, &systems());
-        let master = add_view(&mut rig, "suite_master", 120, true, start);
+        let (mut rig, _, start, master) =
+            rig_with_master(&FrameSettings::default(), world, &systems());
         let slow = add_view(&mut rig, "suite_slow", 1, false, start);
         let behind = add_view(&mut rig, "suite_behind", 60, false, start);
         let end = FIRST_HOP + u64::from(hops);

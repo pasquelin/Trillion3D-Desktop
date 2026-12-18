@@ -79,7 +79,7 @@ impl Harness {
 
     /// Compiles, binds with no storage, and installs `spec` in a new slot.
     pub fn install(&self, spec: GraphSpec) -> GraphSlot {
-        let slot = crate::graph_slot::reserved_slot(&self.scheduler);
+        let slot = t3dd_tasks::test_support::reserved_slot(&self.scheduler);
         self.reinstall(slot, spec);
         slot
     }

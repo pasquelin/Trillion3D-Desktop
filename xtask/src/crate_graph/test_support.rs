@@ -149,22 +149,6 @@ mod tests {
         )
     }
 
-    /// A declaration of `kind` on `name` that turns on `features`, for every platform.
-    fn declaration(name: &str, kind: DependencyKind, features: &[&str]) -> Dependency {
-        Dependency {
-            name: name.to_owned(),
-            rename: None,
-            kind,
-            optional: false,
-            features: features
-                .iter()
-                .map(|feature| (*feature).to_owned())
-                .collect(),
-            default_features: true,
-            target: None,
-        }
-    }
-
     /// The list of the tests: `test-support` of every crate and `probe` of `owner`, an option of
     /// the tests, which `pattern` may ask outside the tests.
     fn list() -> TestOptionList {
@@ -224,7 +208,7 @@ mod tests {
     fn test_support_turned_on_by_a_normal_dependency_is_refused() {
         let found = refusals(
             &[],
-            vec![declaration(
+            vec![Dependency::of_test(
                 "owner",
                 DependencyKind::Normal,
                 &[TEST_SUPPORT],
@@ -232,12 +216,12 @@ mod tests {
         );
         assert_eq!(found, [outside_tests()]);
         // Declared for every platform and again for one, it is refused once.
-        let mut for_one = declaration("owner", DependencyKind::Normal, &[TEST_SUPPORT]);
+        let mut for_one = Dependency::of_test("owner", DependencyKind::Normal, &[TEST_SUPPORT]);
         for_one.target = Some("cfg(unix)".to_owned());
         let found = refusals(
             &[],
             vec![
-                declaration("owner", DependencyKind::Normal, &[TEST_SUPPORT]),
+                Dependency::of_test("owner", DependencyKind::Normal, &[TEST_SUPPORT]),
                 for_one,
             ],
         );
@@ -255,7 +239,7 @@ mod tests {
     fn an_option_of_the_list_is_held_as_test_support_is() {
         let found = refusals(
             &[],
-            vec![declaration(
+            vec![Dependency::of_test(
                 "owner",
                 DependencyKind::Normal,
                 &["probe", "plain"],
@@ -268,22 +252,28 @@ mod tests {
             "{message}"
         );
         // From the tests, it passes.
-        let tests = declaration("owner", DependencyKind::Development, &["probe"]);
+        let tests = Dependency::of_test("owner", DependencyKind::Development, &["probe"]);
         assert_eq!(refusals(&[], vec![tests]), []);
     }
 
     #[test]
     fn an_exception_of_the_list_is_admitted_for_its_asker_alone() {
-        let asks = || vec![declaration("owner", DependencyKind::Normal, &["probe"])];
+        let asks = || {
+            vec![Dependency::of_test(
+                "owner",
+                DependencyKind::Normal,
+                &["probe"],
+            )]
+        };
         assert_eq!(refusals_of("pattern", &[], asks()), []);
         let by_feature = |user: &str| {
-            let mut optional = declaration("owner", DependencyKind::Normal, &[]);
+            let mut optional = Dependency::of_test("owner", DependencyKind::Normal, &[]);
             optional.optional = true;
             refusals_of(user, &[("shown", &["owner/probe"])], vec![optional])
         };
         assert_eq!(by_feature("pattern"), []);
         // Another option of the same crate, or another asker, is refused.
-        let more = vec![declaration(
+        let more = vec![Dependency::of_test(
             "owner",
             DependencyKind::Normal,
             &["probe", TEST_SUPPORT],
@@ -309,7 +299,11 @@ mod tests {
     fn test_support_turned_on_by_a_build_dependency_is_refused() {
         let found = refusals(
             &[],
-            vec![declaration("owner", DependencyKind::Build, &[TEST_SUPPORT])],
+            vec![Dependency::of_test(
+                "owner",
+                DependencyKind::Build,
+                &[TEST_SUPPORT],
+            )],
         );
         assert_eq!(found, [outside_tests()]);
     }
@@ -317,7 +311,7 @@ mod tests {
     #[test]
     fn test_support_turned_on_by_a_feature_is_refused() {
         let uses = || {
-            let mut optional = declaration("owner", DependencyKind::Normal, &[]);
+            let mut optional = Dependency::of_test("owner", DependencyKind::Normal, &[]);
             optional.optional = true;
             vec![optional]
         };
@@ -372,11 +366,12 @@ mod tests {
 
     #[test]
     fn test_support_from_a_platform_test_dependency_is_accepted() {
-        let mut for_one = declaration("owner", DependencyKind::Development, &[TEST_SUPPORT]);
+        let mut for_one =
+            Dependency::of_test("owner", DependencyKind::Development, &[TEST_SUPPORT]);
         for_one.target = Some("cfg(target_os = \"macos\")".to_owned());
-        let normal = declaration("owner", DependencyKind::Normal, &[]);
+        let normal = Dependency::of_test("owner", DependencyKind::Normal, &[]);
         assert_eq!(refusals(&[], vec![normal.clone(), for_one]), []);
-        let everywhere = declaration("owner", DependencyKind::Development, &[TEST_SUPPORT]);
+        let everywhere = Dependency::of_test("owner", DependencyKind::Development, &[TEST_SUPPORT]);
         assert_eq!(refusals(&[], vec![normal, everywhere]), []);
     }
 
@@ -452,31 +447,32 @@ mod tests {
 
     #[test]
     fn a_self_test_dependency_on_test_support_is_no_cycle() {
-        let tests = declaration("owner", DependencyKind::Development, &[TEST_SUPPORT]);
+        let tests = Dependency::of_test("owner", DependencyKind::Development, &[TEST_SUPPORT]);
         assert_eq!(cycles(vec![tests.clone()]), []);
         // Declared again for one platform, the same.
         let mut for_one = tests.clone();
         for_one.target = Some("cfg(unix)".to_owned());
         assert_eq!(cycles(vec![tests, for_one]), []);
         // On itself for the library, it is a cycle.
-        let normal = declaration("owner", DependencyKind::Normal, &[TEST_SUPPORT]);
+        let normal = Dependency::of_test("owner", DependencyKind::Normal, &[TEST_SUPPORT]);
         assert_eq!(cycles(vec![normal]), [one_node_cycle()]);
     }
 
     #[test]
     fn a_renamed_self_test_dependency_is_a_cycle() {
-        let mut renamed = declaration("owner", DependencyKind::Development, &[TEST_SUPPORT]);
+        let mut renamed =
+            Dependency::of_test("owner", DependencyKind::Development, &[TEST_SUPPORT]);
         renamed.rename = Some("aids".to_owned());
         assert_eq!(cycles(vec![renamed.clone()]), [one_node_cycle()]);
         // Beside the admitted one, it keeps the edge.
-        let tests = declaration("owner", DependencyKind::Development, &[TEST_SUPPORT]);
+        let tests = Dependency::of_test("owner", DependencyKind::Development, &[TEST_SUPPORT]);
         assert_eq!(cycles(vec![tests, renamed]), [one_node_cycle()]);
     }
 
     #[test]
     fn a_self_test_dependency_with_another_feature_is_a_cycle() {
         for features in [&["shown"][..], &[TEST_SUPPORT, "shown"][..], &[][..]] {
-            let tests = declaration("owner", DependencyKind::Development, features);
+            let tests = Dependency::of_test("owner", DependencyKind::Development, features);
             assert_eq!(cycles(vec![tests]), [one_node_cycle()], "{features:?}");
         }
     }

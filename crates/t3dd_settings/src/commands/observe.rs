@@ -1213,17 +1213,7 @@ pub(crate) fn profile_check_work(service: &SettingsService) -> ProfileCheckWork 
 /// copies made at S2.
 pub(crate) fn profile_check(work: &mut ProfileCheckWork) -> CheckResult {
     let shape = work.compiler.compile_held();
-    let findings = shape
-        .notes()
-        .iter()
-        .map(|note| Finding {
-            code: note.code.to_string(),
-            file: String::new(),
-            line: 0,
-            column: 0,
-            message: String::from(&*note.message),
-        })
-        .collect();
+    let findings = shape.notes().iter().map(Finding::of_note).collect();
     CheckResult { findings }
 }
 
