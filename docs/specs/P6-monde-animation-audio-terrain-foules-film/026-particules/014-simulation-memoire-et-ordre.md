@@ -1,4 +1,4 @@
-# Particules — 3.13 à 3.21 Simulation, mémoire et ordre (partie 3/11)
+# Particules — 3.13 à 3.21 Simulation, mémoire et ordre (partie 3/8)
 Index : [Sommaire et validation](011-particules-sommaire-et-validation.md)
 
 ## 3.13 L'état d'une particule : 28 octets, un seul tampon
@@ -67,7 +67,7 @@ estimation et réalloue.
 **La réserve d'un appareil** (`ParticlePool`). Un ou plusieurs tampons de carte, pris **au chargement du
 module**, découpés en **pages de 64 places** (une tranche). Taille : `effects.memory.pool_mib`, défaut
 par règle lue sur le matériel (2 % de la mémoire de carte déclarée, entre 64 et 1 024 Mio ; sur mémoire
-unifiée, 2 % de la part donnée à la carte par le système) ; valeur par niveau de rendu (partie 020).
+unifiée, 2 % de la part donnée à la carte par le système) ; valeur par niveau de rendu (partie 019).
 Rien n'est alloué ensuite : une instance prend des pages, une instance finie les rend.
 
 **L'allocateur de pages.** Un allocateur par blocs de puissances de deux (« compagnons ») sur les pages :

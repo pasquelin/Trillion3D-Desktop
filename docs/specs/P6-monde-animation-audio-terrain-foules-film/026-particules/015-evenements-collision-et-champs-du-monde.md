@@ -1,4 +1,4 @@
-# Particules — 3.22 à 3.27 Événements, retours, collision, champs du monde, éclats, météo proche (partie 4/11)
+# Particules — 3.22 à 3.27 Événements, retours, collision, champs du monde, éclats, météo proche (partie 4/8)
 Index : [Sommaire et validation](011-particules-sommaire-et-validation.md)
 
 ## 3.22 Les événements sur la carte
@@ -41,6 +41,22 @@ simulés à ce pas (leur premier pas est le suivant), comme une naissance au mil
 **Profondeur.** Une chaîne d'événements (un enfant qui fait naître un petit-enfant) est bornée par
 `effects.events.max_depth` (4) ; une chaîne sans borne est refusée à la validation (`effects.event_cycle`).
 
+### 3.22 bis Un exemple : une fusée qui explose
+
+Effet `rocket` à trois émetteurs : `trail` (fumée le long du chemin, `distance_rate`), `body` (une
+particule, durée de vie 2 s, `on_death` → `explode`), `burst` (`on_event_spawn` sur `explode`, 400
+enfants, `light`).
+
+| Pas | Ce qui se passe sur la carte | Lancements |
+|-----|------------------------------|------------|
+| `s` | `body` meurt : son bit de mort et son bit d'événement sont posés pendant `effects_update` ; la compaction écrit l'événement `explode` (position, indice de naissance) dans la liste de `body` | ceux du pas, aucun de plus |
+| `s` | `effects_events` lit la liste : 1 événement × 400 enfants ; une somme préfixe donne les rangs 0 à 399 ; `effects_spawn` fait naître les 400 particules de `burst` au point de l'événement, graine `child_key(graine, indice de body)` | un lancement de gestion, la passe de naissance du pas |
+| `s + 1` | les 400 enfants sont simulés comme toute particule ; leurs lumières passent par le choix et la fusion (§3.35) | ceux du pas |
+
+Le coût de la gestion est proportionnel aux 400 enfants, pas aux vivantes des autres émetteurs. Chez
+Unreal, un gestionnaire « chaque particule » aurait exécuté son script sur toutes les vivantes de
+l'émetteur à chaque événement (CL-9), et seulement sur le processeur (INV-1).
+
 ## 3.23 Les retours vers le jeu et vers le son
 
 EX-13 : capacité réglable, latence bornée, ordre défini, pertes signalées. EX-26 : sons ordonnés par
@@ -67,6 +83,14 @@ l'écoute avec `020`) demandes par image et par effet ; le reste est compté (`s
 dépend jamais des fils. Le choix des voix et leur plafond restent à `020` (DEC-333 Q-9 : couper d'abord
 les voix les moins audibles). Un son « lancé et oublié » qui survit à l'effet est le comportement normal
 du son, pas de l'effet (Unreal, CL-10).
+
+**Ce que le jeu peut faire d'un retour, et ce qu'il ne peut pas.**
+
+| Le jeu peut | Le jeu ne peut pas |
+|-------------|--------------------|
+| lire `effects.event` par une requête de son système, avec le pas de l'événement et son retard | lire une particule vivante, sa place ou l'état d'une instance sur la carte |
+| créer une entité, jouer un son, lancer un autre effet en réponse | attendre un retour dans la même image |
+| compter des impacts pour un succès ou une statistique | décider un dégât : ce qui blesse est un volume de jeu sur le processeur (T-EFX-3, T-NON-36) |
 
 **Le retard du son.** `L` images de lecture plus le bloc du son. La latence est publiée par
 `bench/audio-latence` de `020` sur l'effet d'essai. Un son dont l'événement a plus de
@@ -132,6 +156,28 @@ que par un événement déclaré (§3.23), lu en retard.
 
 **Coût.** Une lecture de texture par source testée, quatre pour la profondeur ; à mesurer par
 `prep-collision-effets` (ms, part de particules `Unknown`, erreur de position contre la source exacte).
+
+### 3.24 bis Chaque source en détail
+
+| Source | Entrées lues (et leur propriétaire) | Calcul pour un segment | Normale | Matière | Coût par particule testée |
+|--------|-------------------------------------|------------------------|---------|---------|---------------------------|
+| formes analytiques | `EffectCollider` des entités proches, rangés dans une liste par vue de 64 formes au plus (ce design), plus les formes déclarées dans l'effet | intersection exacte segment contre plan, boîte, sphère, capsule balayés du rayon | exacte | celle de la forme | une à quatre formes testées, choisies par une grille grossière de 8³ cases autour de la vue |
+| champ de distance | volume de distance signée et son origine (propriétaire à nommer, question 2) | marche par sphères le long du segment, au plus `effects.collision.sdf_steps` (8) pas | gradient par différences centrées | aucune (`material = unknown`) | 8 lectures au plus |
+| carte du dessus | hauteur et matière vues d'en haut, étendue et version (`024` §3.42) | comparaison de la hauteur du point d'arrivée et du point de départ ; point de contact par interpolation linéaire sur le segment | gradient de la carte | matière de la carte | 2 lectures |
+| profondeur de la vue | profondeur de l'image courante de la vue principale, étendue dessinée, matrices (`014` `ViewResources`) | projection du segment, `effects.collision.depth_march_steps` (4) lectures ; plan local tiré de trois voisins | du plan local | aucune | 4 + 3 lectures |
+| rayons | structure de scène de P10, requête en ligne | un rayon le long du segment, longueur du segment plus le rayon | celle de la surface touchée | celle de la surface | une requête |
+
+**Hors de l'étendue d'une source**, elle répond « je ne sais pas » et la source suivante est demandée.
+Hors de toutes, `Unknown`. Une particule peut donc tomber sur un toit vu de la carte du dessus même hors
+de la vue (la pluie, cas de `003` §3.3), et ne rebondit jamais sur une surface qu'aucune source ne voit.
+
+**Les sources permises** se choisissent par effet (`collide.sources`) : une pluie lointaine ne prend que
+la carte du dessus ; une étincelle de tir prend les formes et la profondeur ; un débris prend toutes. Le
+choix ne change jamais la réponse d'une source, seulement l'ordre où elles sont demandées.
+
+**Le coût hors écran.** La profondeur ne coûte rien hors de la vue (rejet par la projection). La carte
+du dessus ne coûte rien hors de son étendue. Une instance invisible au profil `freeze` ne simule pas : elle
+ne teste rien (§3.48).
 
 ## 3.25 Les forces et les champs du monde
 
@@ -218,3 +264,39 @@ naît de particules et de couches de textures.
 
 **Brevets de Take-Two** relevés par DEC-334 (US 11,534,688 : traces hors de la vue) : ce design n'écrit
 aucune trace persistante au sol ; les traces sont au terrain (P6).
+
+### 3.27 bis Les effets fournis par le module
+
+Le module livre quelques effets prêts, comme des assets ordinaires du langage (aucun code à part) ; un
+projet les copie et les change. Ils servent d'essais et de démonstration.
+
+| Effet fourni | Modules | Ce qu'il lit | Banc ou mire |
+|--------------|---------|--------------|--------------|
+| `weather_rain_near` | `steady_rate` lié au champ météo, `in_box` lié à la vue, `gravity`, `wind`, `collide` (carte du dessus), `on_collision`, `sprite` étiré | intensité de pluie, vent, carte du dessus (`024`) | `prep-meteo` |
+| `weather_splash` | `on_event_spawn`, `cone`, `gravity`, `sprite`, `wetness_modulate` | humidité (`024`) | `prep-meteo` |
+| `weather_snow_near` | comme la pluie, chute lente, `curl_noise` | champ météo, vent | `prep-meteo` |
+| `lightning_strike` | `lightning_path`, `ribbon`, `light` | événement `weather.lightning` (`024`) | `lightning_same_shape_from_seed` |
+| `impact_sparks` | `burst`, `cone`, `gravity`, `drag`, `collide`, `sprite`, `light` | formes, profondeur | `bench/particules` (série « impacts ») |
+| `fire_small` | `grid_domain`, `grid_source`, `fire`, `volume` | vent | mire « feu » (C-11) |
+| `smoke_plume` | `grid_domain` à briques, `grid_source` | vent | `prep-fumee-clipmap-briques` |
+| `debris_fracture` | `on_fracture_spawn`, `mesh`, `collide`, `volume_splat` | éclats (`027`) | essai de contrat avec un producteur témoin |
+
+### 3.27 ter Essais de cette partie
+
+| Essai | Ce qu'il prouve |
+|-------|-----------------|
+| `event_handler_cost_is_linear` | temps de la gestion des événements linéaire en nombre d'événements, indépendant du nombre de vivantes (10³ à 10⁶ vivantes, 10³ événements) |
+| `events_keep_birth_order` | deux exécutions donnent la même liste d'événements, dans l'ordre des indices de naissance |
+| `child_seed_is_stable` | ajouter un émetteur ne change pas les tirages des enfants des autres |
+| `feedback_overflow_is_counted` | au-delà de la capacité, le compte `feedback_lost` égale les éléments perdus ; l'événement part une fois par seconde |
+| `feedback_latency_is_published` | le retard publié égale le retard observé, en images |
+| `sounds_sorted_by_birth` | l'ordre des demandes de son ne dépend pas du nombre de workers |
+| `collision_same_result_any_source` | un plan vu par la forme analytique, la carte du dessus et la profondeur donne le même rebond à la tolérance du texel |
+| `offscreen_collision_never_lies` | une particule hors de la vue, sans autre source, rend `Unknown`, jamais un rebond |
+| `fast_particle_does_not_tunnel` | une particule à 200 m/s ne traverse pas un mur de 5 cm, pour chaque source |
+| `depth_collision_reads_drawn_extent` | à une fraction de rendu de 0,5, la collision lit la partie dessinée (D-15) |
+| `vortex_turns_velocity_before_collision` | ordre des familles (D-17) |
+| `drag_reaches_terminal_speed` | lignes `kΔt` de D-2 contre un calcul en `f64` |
+| `wind_read_never_written` | aucune écriture dans les tampons de `024` (vérificateur strict de `010`) |
+| `fracture_spawns_one_mesh_per_shard` | contrat des éclats, producteur témoin |
+| `lightning_same_shape_from_seed` | même graine, même tracé au bit près |

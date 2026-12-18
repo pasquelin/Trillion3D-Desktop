@@ -1,4 +1,4 @@
-# Particules — 3.28 à 3.36 Rendu, transparence et lumière (partie 5/11)
+# Particules — 3.28 à 3.36 Rendu, transparence et lumière (partie 5/8)
 Index : [Sommaire et validation](011-particules-sommaire-et-validation.md)
 
 ## 3.28 Les rendeurs
@@ -46,6 +46,18 @@ Coordonnée de texture : abscisse cumulée, ou âge, au choix de l'effet. Unreal
 une somme préfixe, une réduction de sommets et une tessellation lissée sur l'image d'avant, chaque image
 (CL-21). Ici, l'étape 1 coûte une lecture. Mire de ruban (torsion, coude aigu, étirement) : essai
 d'image de référence `ribbon_reference_image`.
+
+**Le descripteur d'un rendeur** (64 octets dans les tables de l'effet, §3.9) :
+
+| Champ | Taille | Sens |
+|-------|--------|------|
+| genre, orientation, mélange | 2 + 1 + 1 | §3.8 bis |
+| indices de la planche, de sa texture de mouvement, de ses cartes de lumière | 4 × 3 | table de liaison sans emplacement de `010` |
+| indice du maillage (`MeshId` de `014`) ou du groupe de ruban | 4 | — |
+| champs de couleur, d'opacité, de taille (indices dans la table des champs) | 4 × 3 | courbes ou expressions lues à l'âge |
+| douceur (m), étirement (s), taille d'une image de planche, nombre d'images | 4 × 4 | — |
+| drapeaux : éclairé, ombre reçue, polygone ajusté, chemin permis (A, B, C) | 4 | — |
+| réserve | 12 | à zéro |
 
 ## 3.29 La place dans l'image
 
@@ -109,6 +121,19 @@ s'ajoute aux autres.
 | 3. intégration | par colonne de tuile, une somme préfixe le long des tranches donne la transmittance à l'entrée de chaque tranche, écrite en place ; la **profondeur de transmittance nulle** de la tuile est la première tranche sous `transparency.extinction.epsilon` (1/255) | même tampon ; une profondeur `f32` par tuile |
 | 4. dessin | chaque fragment, s'il est devant la profondeur opaque **et** la profondeur de transmittance nulle (test de profondeur : les fragments cachés sont écartés avant l'ombrage), écrit `couleur × α × T_devant`, `T_devant` lue dans la grille (trilinéaire), par **addition** dans la cible d'accumulation | cible RGBA16F de la vue |
 | 5. résolution | la couche transparente au format de `024` et `032` : couleur prémultipliée accumulée, transmittance totale en A, lue dans la grille à la profondeur opaque | couche de `024` |
+
+**La passe 2 en détail.** Un fil par particule translucide visible (liste de `effects_render_prep`) :
+
+1. projeter la particule : rectangle d'écran, profondeurs proche et lointaine (sphère de rayon = taille) ;
+2. pour chaque tuile touchée (au plus `transparency.extinction.max_tiles_per_particle` = 64 ; au-delà, la
+   particule est rendue par le chemin C à définition réduite, §3.32, puis déposée à cette définition) :
+   trouver les tranches entre ses deux profondeurs dans la répartition de la tuile ;
+3. déposer `σ × épaisseur dans la tranche × couverture de la tuile` (couverture = aire de la particule dans
+   la tuile sur l'aire de la tuile, opacité moyenne de la planche cuite à l'import) en virgule fixe
+   (`transparency.extinction.fixed_point_scale`, 2²⁰ par unité d'épaisseur optique).
+
+Les maillages translucides déposent par un tramage à la définition des tuiles ; les volumes, par
+échantillon au centre des voxels.
 
 **Mémoire à 1440p** (calcul) : 320 × 180 tuiles × 32 tranches × 4 octets = 7,4 Mio en extinction
 scalaire ; 7,4 Mio de plus en couleur ; 0,2 Mio de bornes et de profondeurs. Les diapositives d'AVBOIT
@@ -246,8 +271,8 @@ plafond, translucide éteint par défaut (CL-16).
 **Les candidates.** Chaque particule d'un émetteur à rendeur `light` est une lumière candidate : couleur
 et intensité lues à l'âge, rayon lu à l'âge, borné par `effects.lights.max_radius_m` (10 m).
 
-**Le choix, sur la carte, sans tri** (`effects_lights_select`, section `Translucent`, une fois par
-sortie) :
+**Le choix, sur la carte, sans tri** (`effects_lights_select`, section `Scene`, une fois par sortie,
+avant la passe `Lighting` de `015` : partie 018, §5) :
 
 1. culture des candidates contre le tronc élargi des vues ;
 2. importance = intensité × angle solide vu de la caméra ; un **histogramme** des importances sur 256

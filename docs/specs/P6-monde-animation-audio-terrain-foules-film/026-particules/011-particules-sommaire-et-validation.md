@@ -38,11 +38,8 @@ partie.
 | [015-evenements-collision-et-champs-du-monde.md](015-evenements-collision-et-champs-du-monde.md) | 3.22 événements sur la carte ; 3.23 retours vers le jeu et le son ; 3.24 contrat de collision ; 3.25 forces et champs du monde ; 3.26 éclats de la physique ; 3.27 météo proche et éclairs |
 | [016-rendu-transparence-et-lumiere.md](016-rendu-transparence-et-lumiere.md) | 3.28 rendeurs ; 3.29 place dans l'image ; 3.30 transparence par grille d'extinction ; 3.31 tri seulement si demandé ; 3.32 moins de pixels ; 3.33 mouvement ; 3.34 éclairage des particules ; 3.35 lumières de particules ; 3.36 distorsion et décalques d'impact |
 | [017-fumee-feu-fluides-et-caches.md](017-fumee-feu-fluides-et-caches.md) | 3.37 trois paliers de fumée ; 3.38 grilles emboîtées ; 3.39 briques décidées par la carte ; 3.40 combustion ; 3.41 rendu des volumes ; 3.42 version processeur ; 3.43 fluides d'effet ; 3.44 caches de simulation ; 3.45 planches cuites et import de volumes |
-| [018-budgets-niveaux-et-mise-a-l-echelle.md](018-budgets-niveaux-et-mise-a-l-echelle.md) | 3.46 budget en millisecondes ; 3.47 échelle de dégradation ; 3.48 profils de mise à l'échelle ; 3.49 visibilité et coût nul ; 3.50 plafonds dits ; 3.51 pas de réserve de composants |
-| [019-api-publique-execution-et-memoire.md](019-api-publique-execution-et-memoire.md) | 4. API publique ; 5. Modèle d'exécution ; 6. Mémoire |
-| [020-surface-de-commande-et-reglages.md](020-surface-de-commande-et-reglages.md) | 9. Surface de commande (détail, événements) ; Réglages ; Constantes |
-| [021-stack-brevets-tests-et-mesures.md](021-stack-brevets-tests-et-mesures.md) | 10. Stack et dépendances ; frontières non Rust ; brevets et autres voies ; 12. Plan de tests et de mesures |
-| [022-ecarts-demandes-questions-et-lots.md](022-ecarts-demandes-questions-et-lots.md) | 13. Écarts, risques, demandes aux autres designs, questions ; 14. Découpage en lots |
+| [018-budgets-api-execution-et-memoire.md](018-budgets-api-execution-et-memoire.md) | 3.46 budget en millisecondes ; 3.47 échelle de dégradation ; 3.48 profils de mise à l'échelle ; 3.49 coût nul ; 3.50 plafonds dits ; 3.51 pas de réserve de composants ; 4. API publique ; 5. Modèle d'exécution ; 6. Mémoire |
+| [019-commandes-reglages-stack-tests-et-lots.md](019-commandes-reglages-stack-tests-et-lots.md) | 9. Surface de commande (détail, événements) ; Réglages ; Constantes ; 10. Stack, frontières non Rust, brevets et autres voies ; 12. Plan de tests et de mesures ; 13. Écarts, risques, demandes, questions ; 14. Découpage en lots |
 
 ## Résumé pour le mainteneur (une page)
 
@@ -74,7 +71,7 @@ réglages en données ; 32 à 40 octets ; cache à nous sans réseau ; travail p
 bornes et comptes par la carte ; contrat de collision unique ; lumières fusionnées au-delà du plafond ;
 export web par dégradation et rapport (DEC-341). Aucune technique brevetée (DEC-332).
 
-**Ce qui reste à vous** (§13.4, partie 022) : cinq questions courtes.
+**Ce qui reste à vous** (§13.4, partie 019) : cinq questions courtes.
 
 ## 1. Objectifs et non-objectifs
 
@@ -116,7 +113,7 @@ modèle (DEC-323). Chaque choix a sa ligne « Unreal fait, nous faisons, gain, b
 | Ce que le système fait mieux | Constat de la spec | Mesure qui le montrera |
 |------------------------------|--------------------|------------------------|
 | **36 octets par particule** listes comprises (0 sans état), contre 128 à 192 : 3 à 5 fois plus de particules à mémoire égale | PTC-F16, §7 | `prep-particules-memoire` ; `bench/particules` (particules par image à budget fixé) |
-| **Pipelines indépendants du nombre d'effets** : au plus 48 pipelines de simulation pour tout le projet ; zéro compilation en jeu | PTC-F9, PTC-F10 | `prep-effets-pipelines` ; C-3 |
+| **Pipelines indépendants du nombre d'effets** : au plus 48 pipelines d'effets (simulation et rendu) pour tout le projet ; zéro compilation en jeu | PTC-F9, PTC-F10 | `prep-effets-pipelines` ; C-3 |
 | **Même image à chaque exécution**, par défaut, sans atomiques ordonnés ; rubans sans tri | PTC-F3, PTC-F11, CL-14 | `prep-compactage-stable` ; `film_run_twice_same_bits` |
 | **Transparence juste entre tous les effets**, sans tri, active par défaut, sur toutes les plateformes | PTC-F7, CL-4, CL-5 | `prep-oit-particules` (erreur FLIP-image, ms) ; **C-11** |
 | **Budget carte et processeur actif**, dégradation en quatre niveaux, coût nul hors champ | PTC-F6, EX-8, EX-9 | `prep-budget-effets` ; `bench/particules` ; **C-5**, **C-10** |
@@ -141,25 +138,25 @@ gain : chaque banc de vitesse se lit avec son erreur FLIP-image.
 [015-evenements-collision-et-champs-du-monde.md](015-evenements-collision-et-champs-du-monde.md) (3.22 à 3.27),
 [016-rendu-transparence-et-lumiere.md](016-rendu-transparence-et-lumiere.md) (3.28 à 3.36),
 [017-fumee-feu-fluides-et-caches.md](017-fumee-feu-fluides-et-caches.md) (3.37 à 3.45),
-[018-budgets-niveaux-et-mise-a-l-echelle.md](018-budgets-niveaux-et-mise-a-l-echelle.md) (3.46 à 3.51).
+[018-budgets-api-execution-et-memoire.md](018-budgets-api-execution-et-memoire.md) (3.46 à 3.51).
 
 ## 4. API publique
 
-[019-api-publique-execution-et-memoire.md](019-api-publique-execution-et-memoire.md)
+[018-budgets-api-execution-et-memoire.md](018-budgets-api-execution-et-memoire.md)
 
 ## 5. Modèle d'exécution
 
-[019-api-publique-execution-et-memoire.md](019-api-publique-execution-et-memoire.md)
+[018-budgets-api-execution-et-memoire.md](018-budgets-api-execution-et-memoire.md)
 
 ## 6. Mémoire
 
-[019-api-publique-execution-et-memoire.md](019-api-publique-execution-et-memoire.md)
+[018-budgets-api-execution-et-memoire.md](018-budgets-api-execution-et-memoire.md)
 
 ## 7. Défauts évités
 
 | # | S'applique ? | Réponse du design | Vérification |
 |---|:---:|---|---|
-| D1 | oui | Aucune particule dans l'ECS ni dans la photo (T-EFX-2, `ecs` §3.22.5) ; un effet est une entité à composant `effects.instance` ; instances et réserves par poignées générationnelles ; aucun `Rc` ni `Arc` | `save_holds_no_particle` ; revue de l'API (partie 019) |
+| D1 | oui | Aucune particule dans l'ECS ni dans la photo (T-EFX-2, `ecs` §3.22.5) ; un effet est une entité à composant `effects.instance` ; instances et réserves par poignées générationnelles ; aucun `Rc` ni `Arc` | `save_holds_no_particle` ; revue de l'API (partie 018) |
 | D2 | oui | Simulation processeur par tranches de 64 particules sur les workers, vol de tâches, aucun lot fixe d'instances ; finalisation sur les workers ; pas fixe et préchauffage sur les workers (§3.19) | `cpu_slices_scale` (C-4 sur la famille `effects_sim`) ; `warmup_never_runs_on_the_conductor` |
 | D3 | oui | Simulation de l'image N dans la contribution de l'image N, sur la file asynchrone quand la politique mesurée le dit ; le processeur ne prépare que des fiches de naissance ; aucune relecture de la carte dans la même image (DEC-173) | `effects_never_read_gpu_same_image` ; capture du profileur (`bench/particules`) |
 | D4 | oui | Capacité calculée à la déclaration, réserve prise au chargement, aucune croissance en jeu, aucune estimation apprise (§3.14) ; arènes de tâche pour le processeur | `effects_step_allocates_nothing` (allocateur qui compte, `core`) ; `capacity_is_known_before_first_step` |
@@ -318,11 +315,11 @@ DEC-341 : dégradation automatique, plus une commande qui dit ce que l'export pe
 | Budget et quatre niveaux | réduite | parts de débit par niveau de Trillion3D |
 | Retours vers le jeu | perdue | dits |
 
-La commande `effects.export.report` liste, pour chaque effet, ce qui est gardé, réduit ou perdu (partie 020).
+La commande `effects.export.report` liste, pour chaque effet, ce qui est gardé, réduit ou perdu (partie 019).
 
 ## 9. Surface de commande
 
-Détail, arguments, codes et événements : [020-surface-de-commande-et-reglages.md](020-surface-de-commande-et-reglages.md).
+Détail, arguments, codes et événements : [019-commandes-reglages-stack-tests-et-lots.md](019-commandes-reglages-stack-tests-et-lots.md).
 
 | Commande ou requête | Arguments | Résultat | Effet | Destructrice ? | Événements émis |
 |---------------------|-----------|----------|-------|:---:|-----------------|
@@ -351,7 +348,7 @@ Rien n'est accessible seulement par le panneau. Les événements typés d'un eff
 
 ### Réglages
 
-[020-surface-de-commande-et-reglages.md](020-surface-de-commande-et-reglages.md) : environ soixante
+[019-commandes-reglages-stack-tests-et-lots.md](019-commandes-reglages-stack-tests-et-lots.md) : environ soixante
 réglages `effects.*`, `transparency.extinction.*`, défauts et provenance, bornes, portée, prise d'effet
 et valeur par niveau ; constantes gardées en dur et leur raison.
 
@@ -370,7 +367,7 @@ Le panneau ne dessine aucun champ à la main : il prend les composants de `t3dd_
 
 ## 10. Stack et dépendances
 
-[021-stack-brevets-tests-et-mesures.md](021-stack-brevets-tests-et-mesures.md)
+[019-commandes-reglages-stack-tests-et-lots.md](019-commandes-reglages-stack-tests-et-lots.md)
 
 ## 11. Alternatives rejetées
 
@@ -395,15 +392,15 @@ Le panneau ne dessine aucun champ à la main : il prend les composants de `t3dd_
 
 ## 12. Plan de tests et de mesures
 
-[021-stack-brevets-tests-et-mesures.md](021-stack-brevets-tests-et-mesures.md)
+[019-commandes-reglages-stack-tests-et-lots.md](019-commandes-reglages-stack-tests-et-lots.md)
 
 ## 13. Écarts, risques, questions ouvertes
 
-[022-ecarts-demandes-questions-et-lots.md](022-ecarts-demandes-questions-et-lots.md)
+[019-commandes-reglages-stack-tests-et-lots.md](019-commandes-reglages-stack-tests-et-lots.md)
 
 ## 14. Découpage en lots
 
-[022-ecarts-demandes-questions-et-lots.md](022-ecarts-demandes-questions-et-lots.md)
+[019-commandes-reglages-stack-tests-et-lots.md](019-commandes-reglages-stack-tests-et-lots.md)
 
 ## 15. Précisions après validation
 

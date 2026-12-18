@@ -1,4 +1,4 @@
-# Particules — 3.7 à 3.12 Le langage d'effet et sa compilation (partie 2/11)
+# Particules — 3.7 à 3.12 Le langage d'effet et sa compilation (partie 2/8)
 Index : [Sommaire et validation](011-particules-sommaire-et-validation.md)
 
 ## 3.7 Le modèle d'auteur
@@ -61,7 +61,58 @@ par clé : `step`, `linear`, `hermite` (tangentes données). Évaluation : reche
 Trillion3D a d'origine non établie (taille 0,1 m, vie 1 s, vitesse 1 m/s, `007` §9.3) sont des indices,
 revus au lot `particules-langage` contre les effets de la bibliothèque de démonstration (T3D-9).
 Gravité : celle du monde physique (`027`) ; sans module physique, la pesanteur normale 9,80665 m/s²
-(constante physique, admise en dur, §Constantes de la partie 020).
+(constante physique, admise en dur, §Constantes de la partie 019).
+
+### 3.8 bis Les champs des modules, leurs unités et leur part dans les bornes
+
+Unités du moteur : mètre, seconde, radian, couleur RVB linéaire (`006` §2.1 de Trillion3D donne les
+mêmes ; ce sont des unités du SI, pas un choix tiers). Les défauts marqués « à mesurer » sont revus au lot
+`particules-langage` sur les effets de démonstration ; aucun ne vient de l'app de référence.
+
+| Module | Champs (unité) | Défauts | Sans état possible ? | Part dans la boîte (§3.18) |
+|--------|----------------|---------|:---:|-----------------------------|
+| `steady_rate` | débit (1/s) | 20, indice de l'éditeur de Trillion3D (`006` §6.2), à mesurer | oui | — |
+| `rate_curve` | courbe du débit sur la boucle ; durée de boucle (s) | — ; 2 | oui | — |
+| `burst` | instant (s), nombre, répétitions, intervalle (s) | 0 ; 20 (indice de Trillion3D, à mesurer) ; 1 ; 0 | oui | — |
+| `distance_rate` | particules par mètre parcouru | 4, à mesurer | non (dépend du chemin) | — |
+| `on_event_spawn` | événement source, enfants par événement, vitesse héritée (part) | — ; 1 ; 0 | non | portée des enfants ajoutée à celle de la source |
+| `at_point` | décalage (m) | 0 | oui | point |
+| `in_box`, `in_sphere`, `in_cylinder`, `in_ring` | demi-tailles, rayons, hauteur (m) ; volume ou surface | 1 m ; volume | oui | la forme |
+| `on_mesh` | maillage (asset), pondération par l'aire (table d'alias cuite) | — | oui | boîte du maillage |
+| `on_skinned_mesh` | entité animée, os (facultatif) | — | non | boîte de la pose (lue chez `019`) |
+| `along_spline` | courbe (asset), paramètre | — | oui | boîte de la courbe |
+| `along_path` | — (chemin de l'émetteur depuis le pas d'avant) | — | oui | chemin du pas |
+| `initial_speed` | vitesse (m/s), intervalle | 1, indice de Trillion3D à mesurer | oui | `v_max` |
+| `cone` | axe, demi-angle (rad) | +Y ; 0,26 (15°, indice de l'éditeur de Trillion3D, à mesurer) | oui | — |
+| `inherit_velocity` | part de la vitesse de l'émetteur | 0 | oui | `v_max` augmentée de `effects.inherit.max_speed_mps` × part |
+| `initial_size` | demi-largeur (m), rapport hauteur sur largeur | 0,1, indice de Trillion3D à mesurer ; 1 | oui | ajoutée à la boîte |
+| `initial_spin` | angle (rad), vitesse angulaire (rad/s) | 0 ; 0 | oui | — |
+| `lifetime` | durée (s), intervalle | 1, indice de Trillion3D à mesurer | oui | fixe `vie_max` |
+| `variant` | nombre de variantes (image de planche, maillage) | 1 | oui | — |
+| `gravity` | — (lue au monde) | gravité du monde | oui | `|g|·vie_max²/2` |
+| `acceleration` | vecteur (m/s²), repère monde ou effet | 0 | oui | `|a|·vie_max²/2` |
+| `drag` | coefficient (1/s), vitesse de repos (m/s) | 0 ; 0 | oui | borne la portée par la vitesse de repos |
+| `wind` | part du vent du monde suivie, coefficient (1/s) | 1 ; 1 | non (lit `024`) ; oui si vent de l'effet | vent maximal du champ (`024`) × `vie_max` |
+| `curl_noise` | force (m/s²), fréquence (1/m), dérive (m/s), graine | 0 ; 1 ; 0 ; 0 | non | `force·vie_max²/2` |
+| `attract` | cible, force (m/s²), rayon (m), décroissance, rayon de mort (m) | — | non | mesurée si la force est un paramètre |
+| `vortex` | axe, centre, vitesse angulaire (rad/s), attraction (m/s²) | +Y ; 0 ; 1 ; 0 | oui si fixes | rayon de naissance |
+| `vector_field` | texture 3D ou champ de grille, force | — | non | mesurée |
+| `speed_limit` | vitesse maximale (m/s) | aucune | oui | borne `v_max` |
+| `collide` | sources permises, réponse (`bounce`, `stop`, `slide`, `kill`), restitution, frottement, rayon (part de la taille), `behind` | toutes ; `bounce` ; 0,3 ; 0,2 ; 1 ; `unknown` | non (sauf source `plane`) | — |
+| `kill_volume`, `kill_plane` | forme, côté | — | oui | — |
+| `on_death`, `on_age` | événement, âge (part de la vie) | — | oui | — |
+| `on_collision`, `on_threshold` | événement, attribut, seuil | — | non | — |
+| `sprite` | orientation, planche, douceur (m), étirement (s), mélange (`additive`, `premultiplied`, `ordered`), couleur et opacité sur la vie | face à la caméra ; aucune ; taille max ; 0 ; `premultiplied` | — | — |
+| `mesh` | maillage, orientation (`tumble`, `velocity`, `fixed`), opaque ou translucide | — ; `tumble` ; opaque | — | — |
+| `ribbon` | groupe, largeur sur la vie, coordonnée (`length`, `age`), face (`camera`, `normal`) | — ; taille ; `length` ; `camera` | — | — |
+| `light` | couleur et intensité sur la vie, rayon sur la vie, ombre (`off`, `hero`) | — ; — ; `off` | — | — |
+| `decal` | matière de décalcomanie, taille, durée, fondu | — | — | — |
+| `volume_splat` | densité (1/m), rayon (m) | — | — | — |
+| `grid_source` | quantités déposées (combustible, température, fumée, vitesse) | — | — | — |
+| `distortion` | force (pixels), texture de normales | — | — | — |
+
+Un module dont un champ dépend d'un paramètre de l'effet prend, pour sa part dans la boîte, la borne
+haute déclarée du paramètre. Un paramètre sans borne haute rend la boîte « mesurée » (§3.18).
 
 ## 3.9 La compilation : un effet devient des tables
 
@@ -222,7 +273,26 @@ rendeur dont la recette manque (cas d'un chargement raté) laisse l'émetteur no
 d'arène par appareil (`EffectTables`), indexé par l'en-tête d'émetteur ; un effet chargé ou retiré
 change une plage, envoyée au point de service. Rien n'est envoyé quand rien ne change (D16).
 
-**Esquisse des types publics** (détail en partie 019) :
+### 3.12 bis Un exemple : des étincelles d'impact
+
+Le document : un émetteur ; `burst` (40) ; `at_point` ; `cone` (axe = normale de l'impact, 0,6 rad) ;
+`initial_speed` (4 à 9 m/s) ; `lifetime` (0,3 à 0,7 s) ; `gravity` ; `drag` (2/s) ; `collide`
+(formes et profondeur, `bounce`, restitution 0,3) ; `on_collision` (événement `spark_hit`, son nommé
+`spark_tick`) ; `sprite` étiré par la vitesse, couleur sur la vie ; `light` (une lumière par étincelle,
+intensité qui décroît).
+
+Ce que la compilation en fait :
+
+| Décision | Pourquoi |
+|----------|----------|
+| disposition `Minimal` (20 octets) | ni rotation ni mot libre lus ; `collide` demande l'état, donc pas sans état |
+| capacité 64 (40 arrondi à 64) | une rafale, aucun débit |
+| boîte analytique : point, plus `9 m/s × 0,7 s`, plus `9,81 × 0,7² / 2` | chaque module donne sa part ; `drag` la réduit (vitesse de repos nulle) |
+| noyau `effects_update` générique, pile `gravity, drag, collide, integrate, on_collision` | pile courte ; variante chaude seulement si la mesure la place parmi les plus coûteuses |
+| collision par la profondeur : l'émetteur tourne en section `Atmosphere` ; ses lumières suivent avec une image de retard | §5 de la partie 018 : la grille de lumières se bâtit avant `Atmosphere` ; le rapport de compilation le dit (`light_lag_images: 1`) |
+| tables : 12 constantes, 2 courbes, 0 programme | toutes les valeurs sont des constantes, des intervalles ou des courbes |
+
+**Esquisse des types publics** (détail en partie 018) :
 
 ```text
 pub struct EffectDoc { /* reflected: params, emitters, scaling profile, fallbacks */ }

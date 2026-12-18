@@ -1,4 +1,4 @@
-# Particules — 2. Exigences reprises ; 3.1 à 3.6 existant, frontières, modules, machines, chemins, face à Unreal (partie 1/11)
+# Particules — 2. Exigences reprises ; 3.1 à 3.6 existant, frontières, modules, machines, chemins, face à Unreal (partie 1/8)
 Index : [Sommaire et validation](011-particules-sommaire-et-validation.md)
 
 Les marques des sources suivent DEC-323 : **source** (lien daté, ou fichier du dépôt), **inférence**
@@ -29,8 +29,8 @@ d'entrée ; `008` à `010 §x` les études du 2026-12-18 ; `003 §x` l'étude du
 | `EX-16` | forme fermée sans état, même modèle d'auteur | mode sans état du même langage, choisi par le compilateur | §3.11 |
 | `EX-17` | lumières de particules reliées à l'éclairage commun, plafond par défaut | lumières passagères dans la grille de `015`, plafond, fusion | §3.35 |
 | `EX-18` | un seul moteur livré | aucun ancien moteur | §3.3 |
-| `EX-19` | chaque action est une commande | `effects.*` (§9) | partie 020 |
-| `EX-20` | chaque réglage a un défaut et se règle | table des réglages | partie 020 |
+| `EX-19` | chaque action est une commande | `effects.*` (§9) | partie 019 |
+| `EX-20` | chaque réglage a un défaut et se règle | table des réglages | partie 019 |
 | `EX-21` | mémoire par particule mesurée | 28 octets d'état et 8 de listes ; 0 sans état ; banc | §3.13 |
 | `EX-22` | gestionnaire jamais événements × particules | gestionnaire par événement, en lot indexé | §3.22 |
 | `EX-23` | plafonds par plateforme dits et signalés | plafond lu sur l'appareil (taille de liaison, adressage), dit par `effects.status` et `effects.capacity_reached` | §3.14, §3.50 |
@@ -66,17 +66,17 @@ d'entrée ; `008` à `010 §x` les études du 2026-12-18 ; `003 §x` l'étude du
 | Décision | Ce qu'elle impose ici | Où |
 |----------|----------------------|----|
 | DEC-142, DEC-148 | tous les chemins écrits ; aucune machine supposée ; plateformes à égalité | §3.4, §3.5 |
-| DEC-162 | transparence sans ordre en chemin principal, WBOIT en repli ; FLIP-image en Rust pour les bancs | §3.30 ; partie 021 |
+| DEC-162 | transparence sans ordre en chemin principal, WBOIT en repli ; FLIP-image en Rust pour les bancs | §3.30 ; partie 019 |
 | DEC-173 | deux versions, répartiteur, jamais de relecture dans la même image | §3.20 |
 | DEC-174 | physique d'effets sur la carte, sans retour, repli visible | §3.20, §3.24 |
-| DEC-199 | brevets des effets lus par le conseil ; la conception les évite | partie 021 §10.3 |
+| DEC-199 | brevets des effets lus par le conseil ; la conception les évite | partie 019 §10.3 |
 | DEC-200 | fumée et feu en grille creuse, version processeur réduite, bloqué et visible sans matériel | §3.37 à §3.42 |
 | DEC-201 | identique au bit près sur une machine ; tolérance bornée entre cartes ; chemin sans atomiques ordonnés | §3.21 |
 | DEC-202 | éclairage par la grille ; modules plus graphe de valeurs ; MLS-MPM éteint ; quatre niveaux ; « FLIP-image » et « FLIP-fluide » | §3.8, §3.34, §3.43, §3.47 |
 | DEC-297 | un langage compilé deux fois ; budget actif par défaut | §3.9, §3.46 |
-| DEC-313 | état de l'art vérifié à chaque design et à chaque lot qui écrit un algorithme | tête §8 ; chaque lot (partie 022) |
+| DEC-313 | état de l'art vérifié à chaque design et à chaque lot qui écrit un algorithme | tête §8 ; chaque lot (partie 019) |
 | DEC-323 | Unreal à battre ; tout sourcé ; aucun doublon | §3.1, §3.2, §3.6 |
-| DEC-332 | jamais une technique brevetée ; une autre voie, dite par brevet | partie 021 §10.3 |
+| DEC-332 | jamais une technique brevetée ; une autre voie, dite par brevet | partie 019 §10.3 |
 | DEC-334 | météo dans le ciel de P3 ; les particules la lisent | §3.25, §3.27 |
 | DEC-341 | dix réponses sur les particules | §3.10, §3.13, §3.18, §3.19, §3.24, §3.30, §3.35, §3.38, §3.44 ; export |
 
@@ -107,7 +107,7 @@ Elles sont des propositions (T3D-2) ; ce design les pèse.
 | EX-19 tout pilotable | retenu | §9 |
 | EX-20 difficultés devenues essais | retenu : table « Notions » de la tête | tête §8 |
 | EX-21 tampon jamais détruit sous une image ouverte | porté par `010` | — |
-| EX-22 banc de temps GPU | `bench/particules` | partie 021 |
+| EX-22 banc de temps GPU | `bench/particules` | partie 019 |
 | Q-1 émetteurs par pool ; enfants | une instance tient tous ses émetteurs ; enfants par événement | §3.14, §3.22 |
 | Q-2 budget global | oui, en ms | §3.46 |
 | Q-3 éclairage, ombres, lumière émise | oui | §3.34, §3.35 |
@@ -191,7 +191,7 @@ Une ligne par chose ; une seule colonne « possédée par ». Aucun recouvrement
 | Cuisson, index, contrat par type, import | `018` | enregistre trois types (R-PTC-8) |
 | Lecture par blocs, décompression | `017` | utilise |
 | Effets d'écran | image finale de `024` | hors de ce design (R-PTC-2 (f)) |
-| Valeurs par niveau de rendu | `niveaux-de-rendu.md` | une valeur par niveau pour chaque réglage concerné (partie 020) |
+| Valeurs par niveau de rendu | `niveaux-de-rendu.md` | une valeur par niveau pour chaque réglage concerné (partie 019) |
 | Export vers le web | `t3dd_export_web` (P8) | notre lot ajoute la correspondance des effets en fichiers neufs |
 
 ### 3.3 Modules et crates (DEC-101)
@@ -223,6 +223,19 @@ de repli si l'effet en déclare une ; sinon le module est sauté et dit (`effect
 **Pourquoi sept crates.** La couche 3 garde ce qui n'a pas besoin du monde (langage, formats) : l'outil
 de cuisson les lie sans tirer l'ECS. La grille et les fluides sont des sous-modules qu'un projet laisse
 hors du jeu livré. Deux lots ne touchent jamais le même fichier (§14).
+
+### 3.3 bis Les modules par hôte
+
+| Hôte (`core`) | `effects` | `effects_render` | `effects_grid` | `effects_fluid` | `effects_tools` |
+|---------------|:---:|:---:|:---:|:---:|:---:|
+| `game` (jeu livré) | oui | oui | oui | si le projet le prend | jamais |
+| `editor` | oui | oui | oui | si le projet le prend | oui |
+| `server` (serveur dédié) | jamais (T-EFX-27) | jamais | jamais | jamais | jamais |
+| outil de cuisson (`018`) | bibliothèque `t3dd_effects_lang` et `t3dd_effects_cache` seulement | — | — | — | — |
+| rendu hors ligne d'un film | oui | oui | oui | si le projet le prend | non |
+
+Essai de build `server_build_has_no_effects` : le binaire du serveur dédié ne contient aucun symbole des
+crates `t3dd_effects*`.
 
 ### 3.4 Très petite et très grosse machine (DEC-105, DEC-141, DEC-148)
 
@@ -273,7 +286,7 @@ capacités et reste bloqué et visible tant qu'aucune lecture ne le confirme (DE
 
 | Sujet | Unreal fait (spec `001`) | Nous faisons | Gain attendu | Banc |
 |-------|--------------------------|--------------|--------------|------|
-| Langage | un traducteur, deux exécuteurs qui divergent, un programme par émetteur (PTC-F9, PTC-F10) | un jeu d'instructions en données, des noyaux par famille, deux interprètes égaux | pipelines de simulation ≤ 48 pour tout le projet ; zéro compilation en jeu | `prep-effets-pipelines` |
+| Langage | un traducteur, deux exécuteurs qui divergent, un programme par émetteur (PTC-F9, PTC-F10) | un jeu d'instructions en données, des noyaux par famille, deux interprètes égaux | pipelines d'effets (simulation et rendu) ≤ 48 pour tout le projet ; zéro compilation en jeu | `prep-effets-pipelines` |
 | Mémoire | 2 à 3 tampons, champs de 4 octets, mouvement stocké, copie de rendu (PTC-F16) | 28 + 8 octets, un tampon, mouvement déduit, aucune copie | 3,5 à 5,3 fois moins par particule (128 à 192 contre 36 : calcul) | `prep-particules-memoire` |
 | Capacité | estimation apprise, réallocations (PTC-F5) | borne calculée, réserve au chargement | aucun pic au démarrage d'un effet | `capacity_is_known_before_first_step` ; C-6 |
 | Ordre | survivantes au hasard (un ajout atomique par groupe) | compaction stable par somme préfixe | film identique au bit près ; rubans sans tri | `prep-compactage-stable` |
