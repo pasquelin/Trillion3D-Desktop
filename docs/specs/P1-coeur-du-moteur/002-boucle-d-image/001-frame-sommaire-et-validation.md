@@ -177,7 +177,7 @@ chaque pas, que ce qui a changé, jamais à chaque image), et la **latence d'ent
 ### 3.6 Lots, emplacements de frame, et pourquoi aucun étage n'attend
 [002-architecture-conducteur-et-lots.md](002-architecture-conducteur-et-lots.md)
 ### 3.7 Le graphe d'un pas
-[002-architecture-conducteur-et-lots.md](002-architecture-conducteur-et-lots.md)
+[003-graphe-d-un-pas.md](003-graphe-d-un-pas.md)
 ### 3.8 Le point de service : un lot, pas le conducteur
 [004-point-de-service-et-publication.md](004-point-de-service-et-publication.md)
 ### 3.9 Publication par pas et interpolation
