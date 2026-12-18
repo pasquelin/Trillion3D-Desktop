@@ -33,12 +33,17 @@ mod opening;
 mod readback;
 mod residency;
 mod retire;
+mod sealed;
 mod service;
 pub(crate) mod surface;
 mod timelines;
 
 pub use no_adapter::NO_ADAPTER_AT_THE_FLOOR;
 pub use opening::{auto_adapter, open_auto_device};
+pub use sealed::{
+    KERNEL_PUSH_BYTES, NO_TEST_SHADERS, SealedKernel, SealedRead, SealedShaders,
+    TEST_SHADERS_VARIABLE, TRIANGLE_PUSH_BYTES,
+};
 pub use service::service_point;
 
 use core::cell::Cell;
@@ -47,7 +52,7 @@ use std::time::Instant;
 
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::Fnv;
-use t3dd_collections::{ContentHash, NameId, intern};
+use t3dd_collections::{NameId, intern};
 
 use crate::backend::BackendOptions;
 use crate::backend::DeviceOptions;
@@ -419,19 +424,6 @@ const RANGE_BUFFER_RANGES: u32 = 2;
 const ACCOUNT: &str = "gpu.conformance";
 /// Fixed (format): the name of the objects of the suite.
 const OBJECT_NAME: &str = "conformance";
-/// Fixed (format): the variable that names the folder of the sealed test shaders
-/// (`057-workspace-decision-049-validation.md` point 5), which a case that draws reads.
-pub const TEST_SHADERS_VARIABLE: &str = "T3DD_TEST_SHADERS";
-/// Fixed (format): what a case that draws says without them.
-pub const NO_TEST_SHADERS: &str = "no sealed test shaders under the key of this build (run cargo xtask call \
-     dev.test_shaders.generate and export what it says)";
-/// Fixed (format): the files of the package of the sealed test shaders a case draws with: its
-/// signed table, its signature, the artifact of the triangle.
-const TEST_SHADER_FILES: [&str; 3] = ["table", "signature", "triangle.metallib"];
-/// Fixed (format): the functions of the triangle of the sealed test shaders.
-const TRIANGLE_ENTRIES: [&str; 2] = ["triangle_vertex", "triangle_fragment"];
-/// Fixed (format): the bytes of the block of pushed data the triangle reads, one colour.
-const TRIANGLE_PUSH_BYTES: u32 = 16;
 
 /// What a case plays on: its device, its deadline, its ring of reading back and the objects it
 /// made, destroyed when it ends.
@@ -543,93 +535,18 @@ impl<'d> Stage<'d> {
 
     /// A pipeline of render that draws the triangle of the sealed test shaders into one target of
     /// `format`, made now on the calling thread (`GpuDevice::create_pipeline_now`); `None`, the
-    /// case then unplayable, without the folder of the package, a file of it, or under a key of
-    /// the build that is not its own. The case gives it back (`release_pipeline`).
+    /// case then unplayable, without the package, a file of it, or under a key of the build that
+    /// is not its own. The case gives it back (`release_pipeline`).
     fn drawing_pipeline(
         &self,
         format: TextureFormat,
     ) -> Result<Option<crate::model::handles::PipelineId>, CaseFailure> {
-        use crate::pipeline::desc::{
-            FixedState, PipelineDesc, PipelineKind, SIGNATURE_BYTES, SealedArtifact, StageEntry,
-            TARGET_SHAPE_COLORS, TargetBlend, TargetShape,
-        };
-        let Some(folder) = std::env::var_os(TEST_SHADERS_VARIABLE) else {
+        let SealedRead::Read(shaders) = SealedShaders::read(self.device) else {
             return Ok(None);
         };
-        let folder = std::path::PathBuf::from(folder);
-        let [table, signature, triangle] =
-            TEST_SHADER_FILES.map(|name| std::fs::read(folder.join(name)).ok());
-        let (Some(table), Some(signature), Some(triangle)) = (table, signature, triangle) else {
-            return Ok(None);
-        };
-        let Ok(signature) = <[u8; SIGNATURE_BYTES]>::try_from(signature) else {
-            return Ok(None);
-        };
-        let Ok(package) = self.device.verify_package(&table, &signature) else {
-            return Ok(None);
-        };
-        // The rank of the triangle in the table, by its hash.
-        let hash = ContentHash::of(&triangle);
-        let mut rank = None;
-        let mut at = 0_u32;
-        let read = t3dd_gpu_words::SealTable::open(&table).and_then(|head| {
-            head.read(&mut |entry| {
-                if entry.hash == hash {
-                    rank.get_or_insert(at);
-                }
-                at = at.saturating_add(1);
-            })
-        });
-        let (Some(()), Some(index)) = (read, rank) else {
-            return Ok(None);
-        };
-        let artifact = SealedArtifact {
-            bytes: &triangle,
-            package: &package,
-            index,
-        };
-        let entry = |name| {
-            intern(name).map_err(|_| CaseFailure::because("the name of a function is interned"))
-        };
-        let [vertex, fragment] = TRIANGLE_ENTRIES;
-        let mut colors = [None; TARGET_SHAPE_COLORS];
-        colors[0] = Some(format);
-        let desc = PipelineDesc {
-            name: self.name,
-            kind: PipelineKind::Render {
-                vertex: StageEntry {
-                    artifact,
-                    entry: entry(vertex)?,
-                },
-                fragment: Some(StageEntry {
-                    artifact,
-                    entry: entry(fragment)?,
-                }),
-            },
-            constants: &[],
-            fixed: FixedState {
-                raster: crate::pipeline::desc::RasterState::default(),
-                depth: None,
-                stencil: None,
-                blend: [TargetBlend {
-                    blend: None,
-                    write_mask: t3dd_gpu_words::WRITE_ALL,
-                }; TARGET_SHAPE_COLORS],
-                topology: t3dd_gpu_words::PrimitiveKind::Triangles,
-                samples: 1,
-                alpha_to_coverage: false,
-            },
-            targets: TargetShape::Fixed {
-                colors,
-                depth: None,
-            },
-            push_bytes: TRIANGLE_PUSH_BYTES,
-            reads: crate::pipeline::desc::PipelineReads::default(),
-            pieces: crate::pipeline::desc::PieceUse::Whole,
-            fallbacks: crate::pipeline::desc::PipelineFallbacks::default(),
-            account: self.account,
-        };
-        let id = self.device.create_pipeline_now(&desc);
+        let id =
+            self.device
+                .create_pipeline_now(&shaders.triangle(format, self.name, self.account));
         match self.device.pipeline_state(id) {
             crate::pipeline::state::PipelineState::Ready => Ok(Some(id)),
             crate::pipeline::state::PipelineState::Failed { error } => Err(CaseFailure::refused(

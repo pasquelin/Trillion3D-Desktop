@@ -40,6 +40,11 @@ use crate::table::{BufferShape, Found, Native};
 // (`docs/design/gpu.md` amendment 30 line 6).
 #[cfg(debug_assertions)]
 mod stop_in_slices;
+// The drawing and the compute through the layer: the aids the sealed tests share, the check of the
+// declared accesses, the test of the allocations of the drawing.
+mod draw;
+// The tests that need the sealed test shaders, run by the step `sealed-draw`.
+mod sealed_tests;
 
 /// The texels of the textures: a row of 16 bytes in `rgba8_unorm`.
 const EXTENT: [u32; 2] = [4, 4];
@@ -2461,7 +2466,8 @@ impl Folded {
 }
 
 /// `folded_queue_wait_orders_the_tape_that_waits` (`docs/design/gpu.md` amendment 27 line 1 (g),
-/// amendment 28 line 4: render and copy here, the cases of compute at `metal-L2`), on the card,
+/// amendment 28 line 4: render and copy here; its cases of compute, which read the sealed test
+/// shaders, in the test of the same name of `sealed_tests`), on the card,
 /// Metal 4 and Metal 3, the compute queue folded on the main one, `Main` waiting for the
 /// submission of `Compute` of the image, its tapes pushed first: (a) render then copy, the queue
 /// waited for clears the shared texture by a render pass, the tape that waits copies it; (b) copy

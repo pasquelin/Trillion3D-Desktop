@@ -24,6 +24,13 @@ use t3dd_metal_bridge as bridge;
 use crate::device::{MetalDevice, blocked, refusal};
 use crate::table::Native;
 
+/// For the tests: each pipeline asked of the realization, by its name, and the thread its creation
+/// ran on, so that a test sees that it ran on a worker of service, never on one of the image
+/// (`151-gpu-decision-062-a-reprendre.md` line 8 (d), `pipeline_is_made_off_the_workers_of_the_image`).
+#[cfg(test)]
+pub(crate) static MADE_ON: Mutex<Vec<(t3dd_collections::NameId, Option<String>)>> =
+    Mutex::new(Vec::new());
+
 /// How a pipeline is posed in a pass, besides its object: what the encoding reads at its pose.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum PipelinePose {
@@ -234,6 +241,10 @@ impl MetalDevice {
     /// `gpu.path_blocked` for a pipeline of meshes or of tiles, made by `metal-pont-L2`, and for a
     /// fixed state the boundary does not pose yet; `gpu.table_full` past `gpu.objects.max_pipelines`.
     pub(crate) fn make_pipeline(&self, desc: &PipelineDesc<'_>) -> Result<NativeSlot, GpuError> {
+        #[cfg(test)]
+        MADE_ON
+            .locked()
+            .push((desc.name, std::thread::current().name().map(String::from)));
         if let Some(refused) = unposed(desc) {
             return Err(refused);
         }
