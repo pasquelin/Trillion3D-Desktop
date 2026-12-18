@@ -118,8 +118,8 @@ immédiat (I, à la frontière d'image), rechargement (R), build (B).
 | `effects.lighting.rate_quarter_px` | décimal | 8 ; à mesurer | 0 à 4 096 | pixels de côté | P | I | — |
 | `effects.selfshadow.levels` | entier | 3 ; à mesurer | 0 à 6 | niveaux | P, Pl | R | 0, 2, 3, 3, 4 |
 | `effects.selfshadow.dim` | entier | 64 ; à mesurer | 16 à 256 | cellules par côté | P, Pl | R | 32, 48, 64, 64, 128 |
-| `effects.lights.max_individual` | entier | 12 ; règle : sous le seuil du mode exact de `015` (16, DEC-350) avec `max_fused` ; à mesurer (`prep-lumieres-effets`) | 0 à 4 096 | lumières par sortie | P, Pl | I | 4, 8, 12, 12, 64 |
-| `effects.lights.max_fused` | entier | 4 ; même règle ; à mesurer | 0 à 4 096 | lumières par sortie | P, Pl | I | 2, 4, 4, 4, 32 |
+| `effects.lights.max_individual` | entier | 12 (DEC-354) ; compté dans le seuil du mode exact de `015` (16, DEC-350), tenu seulement quand un effet lumineux vit ; à mesurer (`prep-lumieres-effets`) | 0 à 4 096 | lumières par sortie | P, Pl | I | 4, 8, 12, 12, 64 |
+| `effects.lights.max_fused` | entier | 4 (DEC-354) ; même règle ; à mesurer | 0 à 4 096 | lumières par sortie | P, Pl | I | 2, 4, 4, 4, 32 |
 | `effects.lights.importance_bins` | entier | 256 ; règle : un rang sur un octet, assez pour séparer 12 lumières parmi des milliers ; à mesurer | 16 à 4 096 | classes | P | I | — |
 | `effects.lights.max_radius_m` | décimal | 10 ; à mesurer | 0,01 à 1 000 | m | P | I | — |
 | `effects.lights.fuse_cell_px` | décimal | 64 ; à mesurer | 4 à 1 024 | pixels | P | I | — |
@@ -206,9 +206,11 @@ sans rapport avec les volumes ; `openvdb-rs` est sous MIT, pas Apache-2.0.
 | licence de la chaîne | MIT (crate) ; chaîne **à lire** par `cargo deny` | MIT (crate) ; `blosc-src` **à lire** | — |
 | maturité | publiée le 2026-10-24, 578 téléchargements : **jeune** | dernière version 2024-01-04, environ 70 000 téléchargements | — |
 
-Règle de choix (DEC-102) : `openvdb-rs` d'abord (Rust sans C) s'il lit juste les fichiers d'essai ; sinon
-`vdb-rs` ; la plus rapide au banc `prep-cache-volume` (temps d'import) si les deux lisent juste.
-`nanovdb-rs` est refusé (MPL-2.0, DEC-061).
+Choix : **`vdb-rs`**, celui que `018` inscrit dans `I/Cargo.toml` (R-PTC-8, accordée). Le lot
+`particules-caches` le passe à l'essai de fidélité (fichiers d'EmberGen et de Houdini) et lit la licence
+de `blosc-src` par `cargo deny`. `openvdb-rs` est mesuré au même banc `prep-cache-volume` ; s'il lit juste
+et plus vite, le lot demande à `018` de changer la ligne. Si aucun ne lit juste : notre propre lecteur des
+grilles flottantes, en Rust. `nanovdb-rs` est refusé (MPL-2.0, DEC-061).
 
 **Licences contrôlées sur toute la chaîne** (DEC-061) : seules les dépendances déjà admises du dépôt sont
 tirées ; la chaîne du lecteur de VDB sera lue par `cargo deny` au lot qui l'ajoute.
@@ -216,44 +218,17 @@ tirées ; la chaîne du lecteur de VDB sera lue par `cargo deny` au lot qui l'aj
 | Dépendance | Version | Options activées | Licence | Licences tirées par sa chaîne | Verdict |
 |------------|---------|------------------|---------|-------------------------------|---------|
 | aucune neuve dans le moteur | — | — | — | — | — |
-| lecteur de VDB (importeur) | à choisir | lecture seule | MIT ou Apache-2.0 | **à lire** par `cargo deny` au lot `particules-caches` | admise si la chaîne passe ; sinon demande au mainteneur |
+| lecteur de VDB (importeur) | `vdb-rs` 0.6.0 | lecture seule | MIT | **à lire** par `cargo deny` au lot `particules-caches` | admise si la chaîne passe ; sinon demande au mainteneur |
 
 ### 10.2 Frontières non Rust
 
 **Aucune dans le moteur.** Les appels à la carte passent par `t3dd_gpu` et ses crates-frontière
 existantes (`010`). Les shaders sont en Slang (règle de la stack).
 
-**Une seule demande conditionnelle, dans l'importeur** : si aucun lecteur de VDB en Rust ne lit juste
-(§10.1), la bibliothèque OpenVDB (C++, Apache-2.0 depuis la version 12.0, `009` §20) entre par un pont
-natif dans le processus d'import, comme DEC-332 l'admet pour les encodeurs.
-
-| Crate-frontière demandée | Bibliothèque enveloppée | Recherche sur le web d'une solution sans `unsafe` (sources, date) | Pourquoi aucune piste trouvée ne convient | Appels enveloppés |
-|--------------------------|-------------------------|---------------------------------------------------------------------|--------------------------------------------|-------------------|
-| `t3dd_openvdb_bridge` (couche 5, liée par l'importeur seul) — **seulement si** `openvdb-rs` et `vdb-rs` échouent à l'essai de fidélité | OpenVDB 12 (C++, Apache-2.0 depuis 12.0, `009` §20), compilé par `cc` dans la crate-frontière (DEC-344) | voir le dossier ci-dessous | voir le dossier ci-dessous | voir le dossier ci-dessous |
-
-**Le dossier de DEC-083, écrit maintenant** (il ne sert que si la demande se déclenche ; la ligne de
-`tools/frontieres-autorisees.txt` n'est demandée qu'à ce moment, à l'agent qui conduit, DEC-086).
-
-1. **Recherche sur le web d'une solution sans `unsafe`** (2026-12-18) : API de crates.io,
-   `https://crates.io/api/v1/crates/openvdb-rs` (0.1.0, MIT, 2026-10-24, Rust sans C),
-   `https://crates.io/api/v1/crates/vdb-rs` (0.6.0, MIT, 2024-01-04, tire `blosc-src`),
-   `https://crates.io/api/v1/crates/openvdb` (0.1.0, BSD-3-Clause, 2020, « placeholder » : vide),
-   `https://crates.io/api/v1/crates/vdb` (0.4.0, 2019 : une base de données, hors sujet) ; `nanovdb-rs`
-   (MPL-2.0, refusé, `009` §20) ; Mueller, « Smolder », SIGGRAPH 2026 (lien en tête) : OpenVDB à l'import,
-   format propre à l'exécution, NanoVDB écarté pour la pression de registres. Deux pistes sans `unsafe`
-   existent : `openvdb-rs`, et notre propre lecteur des grilles flottantes.
-2. **Pourquoi aucune piste ne conviendrait, dans le seul cas où le pont se déclenche** : `openvdb-rs` est
-   jeune (578 téléchargements) et sa fidélité n'est pas prouvée ; `vdb-rs` porte déjà du C (`blosc-src`) ;
-   notre lecteur coûterait environ 2 000 lignes et ne lirait pas toutes les compressions du format. Le pont
-   n'est demandé que si l'essai de fidélité (fichiers d'EmberGen et de Houdini, valeurs comparées à
-   l'outil de référence) échoue pour `openvdb-rs` et pour `vdb-rs` ; sinon il n'existe pas.
-3. **Ce que l'`unsafe` envelopperait** : quatre appels d'une couche C écrite pour le pont autour
-   d'OpenVDB : ouvrir un fichier depuis des octets (pointeur et longueur d'une tranche Rust vivante pendant
-   l'appel) ; lister les grilles (noms copiés dans un tampon Rust) ; lire les feuilles d'une grille
-   flottante par blocs de 8³ dans un tampon Rust de taille donnée ; fermer. Invariants : chaque pointeur
-   vient d'une tranche Rust de la longueur passée ; aucun pointeur C ne survit à l'appel ; le fichier est
-   fermé par `Drop`. Un bloc `unsafe` par appel, avec son `// SAFETY:` ; essais sous sanitizers.
-   Une panne d'OpenVDB n'emporte que le processus d'import (`018`, D11).
+**Aucune dans l'importeur.** `018` exclut OpenVDB en C++ (`018/009` ligne 123) : aucun pont natif n'est
+demandé. Recherche faite le 2026-12-18 (API de crates.io) : `vdb-rs` 0.6.0 (MIT, tire `blosc-src`),
+`openvdb-rs` 0.1.0 (MIT, Rust sans C, 2026-10-24), `openvdb` 0.1.0 (BSD-3-Clause, vide), `vdb` 0.4.0
+(hors sujet), `nanovdb-rs` (MPL-2.0, refusé). Repli sans `unsafe` : notre lecteur des grilles flottantes.
 
 Les bibliothèques tierces à `unsafe` interne que ce design emploie sont celles du dépôt (`rkyv`,
 `bytemuck`, `blake3`, `wide`), déjà citées par les designs qui les ont admises.
@@ -367,7 +342,6 @@ les modules `effects`, `effects_render`, `effects_grid`, `effects_fluid`.
 | Temps perdu au-delà de `frame.effects.max_steps_per_image` (4 pas) | un effet avec état ralentit après une image de plus de 66 ms à 60 Hz | réglage de `frame`, dit par `frame.status` ; un effet sans état ne perd rien (§3.16) |
 | Champ de distance de la scène attendu de P10 | la source 2 de la collision reste bloquée jusqu'à P10 | DEC-349 : construit par l'éclairage global ; la profondeur le remplace d'ici là |
 | Rayons sur les effets | la source 5 reste bloquée jusqu'à P10 | T-EFX-30 |
-| Lumières et décalques d'effets avec `L` images de retard tant que R-PTC-3 n'est pas accordée | un retard visible sur des étincelles | repli par le processeur, dit (§3.35, §3.36) |
 
 ### 13.2 Risques
 
@@ -381,10 +355,10 @@ les modules `effects`, `effects_render`, `effects_grid`, `effects_fluid`.
 | La table de hachage des briques sature sous un grand panache | taille `2 × pool`, compte des sondes publié ; voie A par défaut |
 | Le régulateur oscille | bande `recover_ratio`, délai `up_delay_ms`, essai `budget_never_oscillates` |
 | Le retard des comptes est long sur une carte séparée | le majorant analytique tient la réserve ; la culture se fait sur la carte sans retard ; `L` publié |
-| Les lumières d'effets font passer une scène au mode arbre de `015`, bruité | plafonds bas par défaut (12 et 4) ; places tenues seulement quand elles servent ; erreur publiée ; question du §13.4 |
+| Les lumières d'effets font passer une scène au mode arbre de `015`, bruité | plafonds bas par défaut (12 et 4) ; places tenues seulement quand elles servent ; erreur publiée ; DEC-354 |
 | La disposition des éclats n'est pas encore écrite par `027` | demande R-PTC-7 ; essai de contrat avec un producteur témoin |
 | Le conseil en brevets juge autrement une voie | chaque voie a son repli (WBOIT, grilles emboîtées seules, grille dense) |
-| Le lecteur de VDB en Rust n'est pas fidèle | essai de fidélité, puis pont natif dans l'importeur seulement (§10.2) |
+| Le lecteur de VDB en Rust n'est pas fidèle | essai de fidélité ; `openvdb-rs` au même banc ; sinon notre lecteur des grilles flottantes (§10.1) |
 
 ### 13.3 Demandes aux autres designs, et réponses déjà écrites
 
@@ -395,22 +369,23 @@ Chaque demande est une précision à écrire dans le texte du design visé, sur 
 |----|--------|---------|--------------------|----------|
 | R-PTC-1 | `014-rendu-de-la-scene` | (a) une **source d'instances extérieures** pour le tramage de la visibilité : un tampon de fiches d'instance et un compte écrits par la carte, éliminés et tramés avec la scène (même forme que les « sources de paquets » que DEC-351 accorde au terrain) ; (b) dire que la section `Scene` accepte les crochets d'autres modules (déclarés une fois par sortie) ; (c) le fait `effects_version` entre dans l'interrupteur de vue comme les faits de `015` et `024` | à écrire au texte de `014` par le lot `particules-rendu` | maillages opaques de particules éclairés et ombrés comme toute surface ; simulation hors des vues ; coût nul à l'arrêt |
 | R-PTC-2 | `024-ombres-ciel-et-image` | (a) place `extinction_grid` ; (b) densité des effets dans le volume ; (c) copie de la couleur de scène ; (d) `WeatherQueries` en Slang et en Rust ; (e) vitesse de la couche transparente ; (f) ancre des effets d'écran ; (g) relecture de `tile_exact` contre US 9,646,412 | **accordées** (`024/019` §13.2 bis : `TR/src/methods.rs`, ancre `fog_effects_input`, §3.56, §4.3, §3.54, ancre `screen_effects`, lecture de la revendication au lot L16) | une seule transparence, un seul volume, une seule copie |
-| R-PTC-3 | `015-eclairage-et-matieres` | (a) sur les places prises par `LightTable::add_transient`, un drapeau « enregistrement écrit par la carte » que `light_upload` saute et que `light_tree_build` lit après `effects_lights_select` ; (b) la même chose pour `DecalTable` ; `sample_lights` est déjà appelable depuis un calcul (`015/020` ligne 344) : rien de plus | à écrire au texte de `015` | sans elle, `L` images de retard entre une particule et sa lumière (DEC-173 interdit la relecture dans l'image) ; repli écrit (§3.35) |
+| R-PTC-3 | `015-eclairage-et-matieres` | (a) places de lumières écrites par la carte ; (b) la même chose pour `DecalTable` | **accordée** (`015/023` ligne 99 : `reserve_gpu_written`, `release_gpu_written`, drapeau du mot 6, `light_tree_build` après `effects_lights_select` ; DEC-354 : comptées dans le seuil, 12 et 4) | aucune relecture, aucun retard entre une particule et sa lumière (DEC-173) |
 | R-PTC-5 | `010-carte-graphique` | (a) dans `t3dd_gpu_kernels`, une somme préfixe **sans attente active** entre groupes (une passe à repli, SPAA 2025, ou « réduire puis sommer »), segmentée ; (b) dire que le tri par base stable se fait sans attente active | à écrire | portabilité sur Apple, Mali, Adreno, web (`009` §16.2) |
 | R-PTC-6 | `core` | réserver les sous-modules `effects_grid` et `effects_fluid` | à écrire | noms de modules du socle |
-| R-PTC-7 | `027-physique` | écrire la liste d'éclats de `destruction.fracture` dans la disposition du §3.26 (32 octets) ; la liste `physics.effects_colliders` est prise telle que `027` §3.17 la décrit | à écrire au texte de `027` (la liste des collisionneurs existe déjà) | un seul format d'éclat |
-| R-PTC-8 | `018-registre-et-preparation-des-assets` | enregistrer les types `effect`, `effect_scaling`, `effect_cache`, `effect_screen` et les métadonnées de planche ; importer `.particles.json` de Trillion3D et VDB dans l'importeur | à écrire | contrat par type |
+| R-PTC-7 | `027-physique` | écrire la liste d'éclats de `destruction.fracture` dans la disposition du §3.26 (32 octets) ; la liste `physics.effects_colliders` est prise telle que `027` §3.17 la décrit | **réponse en cours** chez `027` ; la liste des collisionneurs existe déjà (`027/012` nœud 11) | un seul format d'éclat |
+| R-PTC-8 | `018-registre-et-preparation-des-assets` | enregistrer les sortes `effect`, `effect_scaling`, `effect_cache`, `effect_screen` et les métadonnées de planche ; importer `.particles.json` de Trillion3D et VDB dans l'importeur | **accordée** (`018/009` ligne 123 ; `018/016` ligne 233) : `KindTable::register_cook` ; traducteurs `I/src/translators/particles_json.rs` et `vdb.rs` à notre lot `particules-caches` ; lecteur `vdb-rs` ; OpenVDB en C++ exclu | contrat par sorte |
 | R-PTC-9 | `019-animation` | (a) décalques en espace UV par `DecalRequest`, `anim.decal.add` ; (b) sommets déformés et UV lus sur la carte ; (c) la version Slang de `evaluate_curve`, dans `t3dd_scene`, par le lot qui écrit l'évaluateur | (a), (b) **accordées** (`019/016` §3.35, §3.35.7 ; `019/020` ligne 141) ; (c) à écrire | DEC-349 ; un seul évaluateur de courbes, un seul propriétaire de sa version Slang |
 | R-PTC-10 | `020-audio` | sons nommés par lot, dans l'ordre donné ; mesure d'écoute de `effects.audio.max_per_image` | **accordée** (`AudioPlay::play_batch`, `020/016` ligne 49 ; banc B-AUD-24, `020/017` ligne 37) | EX-26 |
 | R-PTC-11 | `niveaux-de-rendu.md` | reprendre les valeurs par niveau de la partie 019 (cinq niveaux, DEC-348) | à écrire | une table unique des niveaux |
 | R-PTC-12 | `export-web.md` (P8) | accueillir la correspondance des effets écrite par notre lot en fichiers neufs de `t3dd_export_web` | à écrire | T3D-7, T3D-8 |
-| R-PTC-13 | `core` (bibliothèque Slang du socle) | tenir, à côté du miroir de `draw` (R-TV-10 de `030`), le miroir Slang des fonctions `sin`, `cos`, `exp2`, `log2` de `t3dd_math`, mêmes coefficients, produits non fusionnés | à écrire | un seul chemin transcendant (DEC-154) des deux côtés |
+| R-PTC-13 | `core` (bibliothèque Slang du socle) | tenir, à côté du miroir de `draw` (R-TV-10 de `030`), le miroir Slang des fonctions transcendantes de `t3dd_math`, mêmes coefficients, produits non fusionnés | **accordée** par DEC-360 : le lot neuf du socle « miroir Slang de Philox » (DEC-360) porte les deux, inscrit avant nos lots | un seul générateur et un seul chemin transcendant (DEC-154, DEC-351) des deux côtés |
 
 **Ce que ce design accorde aux demandes des voisins.**
 
 | Demande | Venue de | Réponse |
 |---------|----------|---------|
 | `R-TV-10` : le miroir Slang de Philox appartient à la bibliothèque Slang du socle ; `026` le lit ; l'essai `gpu_draw_matches_cpu_draw` vit au socle | `030/029` §13.3 bis | **accordée** : retiré du lot `particules-noyaux-simulation`, qui le lit (§14) |
+| classes d'état du film : la classe de chaque système d'effet ; `FilmCheckpoint` pour l'état sur la carte | `367/012` ligne 113 ; DEC-358 | **accordée** : table de la partie 014 §3.21 bis ; `EffectsFilmCheckpoint`, `EffectsGridFilmCheckpoint`, `EffectsFluidFilmCheckpoint` (partie 018 §4.2) |
 | `R-TV-11` : lire `terrain_height_at` et le champ de contact en Slang si un effet le veut | `030/021` ligne 312 | **accordée** : module `ground_contact` facultatif de la famille `collide` (lecture seulement) |
 | `R-OCI-15` : lire champ météo, vent, carte du dessus ; injecter la fumée dans le volume ; ruban d'éclair sur `weather.lightning` ; passer par `transparency` | `024/019` ligne 37 | **accordée** (§3.25, §3.27, §3.30, §3.34) |
 
@@ -419,14 +394,9 @@ transparente, `032` §3.24).
 
 ### 13.4 Questions pour le mainteneur
 
-DEC-349 a tranché les cinq questions de la première version (ordre stable, champ de distance par P10,
-`t3dd_effects*`, positions 16 et 32 bits, décalques dans `019`). Une question neuve :
-
-1. **Q — Les lumières d'effets peuvent faire passer une scène au mode arbre de `015`, un peu bruité : quel partage ?**
-   A (recommandé) : elles entrent dans la même table et comptent contre le seuil de 16 lumières ; plafonds
-   bas par défaut (12 individuelles et 4 de grappe), places tenues seulement quand un effet lumineux vit.
-   B : demander à `015` un passage exact à part pour les lumières d'effets, hors du seuil (plus de code chez
-   `015`, plus de coût par pixel).
+Aucune. DEC-349 a tranché les cinq questions de la première version ; DEC-354 a tranché le partage des
+lumières d'effets avec le mode exact de `015` (comptées dans le seuil, 12 et 4, tenues seulement quand un
+effet lumineux vit).
 
 ### 13.5 Ce qui n'a pas pu être vérifié
 
@@ -469,22 +439,22 @@ sont au lot `particules-crates` ; les essais d'un lot sont dans `*/tests/<nom co
 |-----|---------|-------------------|--------------------------------------------------------|-----------|----------------|
 | `particules-crates` | les sept coquilles ; manifestes (`[package.metadata.t3dd]` vers ce design) ; modules déclarés vides | `crates/t3dd_effects*/Cargo.toml`, `crates/t3dd_effects*/src/lib.rs` | `tools/crates.tsv` (sept lignes) ; `Cargo.toml` racine (membres) ; `docs/regles/16-decoupage-en-crates.md` régénéré par la commande | design validé ; R-PTC-6 | `tools/check.sh` ; `dev.crate_graph.check` (couches sans cycle) |
 | `particules-langage` | modèle d'auteur, validation, compilation en tables, jeu d'instructions, interprète de référence ; courbes par `t3dd_scene::evaluate_curve` | `L/src/**` sauf `L/src/lib.rs` et `L/src/modules/lightning.rs` ; `L/tests/langage_*.rs` | — | `particules-crates` ; le lot de `019` qui écrit `evaluate_curve` | essais de §12.3 du lot ; `compile_same_bytes_anywhere` |
-| `particules-noyaux-simulation` | formats de la carte ; noyaux `effects_spawn`, `effects_update`, `effects_compact`, `effects_events`, `effects_requantize` ; passes de `Scene` et d'`Atmosphere` ; **lit** le miroir Slang de Philox et des fonctions transcendantes du socle (R-TV-10, R-PTC-13), ne l'écrit pas | `E/shaders/core/**`, `E/shaders/manifest.toml`, `E/src/gpu/**`, `E/tests/noyaux_*.rs` | — | `particules-langage` ; `noyaux-L1` (`010`) ; R-PTC-5 ; le lot du socle qui écrit le miroir Slang (R-TV-10, R-PTC-13) | `hot_and_generic_same_bits`, `cpu_gpu_same_within_ulps` (côté carte), `prep-particules-gpu` lancé ; `gpu_draw_matches_cpu_draw` reste au socle |
+| `particules-noyaux-simulation` | formats de la carte ; noyaux `effects_spawn`, `effects_update`, `effects_compact`, `effects_events`, `effects_requantize` ; passes de `Scene` et d'`Atmosphere` ; **lit** le miroir Slang de Philox et des fonctions transcendantes du socle (R-TV-10, R-PTC-13), ne l'écrit pas | `E/shaders/core/**`, `E/shaders/manifest.toml`, `E/src/gpu/**`, `E/tests/noyaux_*.rs` | — | `particules-langage` ; `noyaux-L1` (`010`) ; R-PTC-5 ; le lot neuf du socle « miroir Slang de Philox » (DEC-360) (R-TV-10, R-PTC-13) | `hot_and_generic_same_bits`, `cpu_gpu_same_within_ulps` (côté carte), `prep-particules-gpu` lancé ; `gpu_draw_matches_cpu_draw` reste au socle |
 | `particules-processeur` | tranches, tâches, version processeur, envoi des tranches écrites | `E/src/cpu/**`, `E/tests/processeur_*.rs` | — | `particules-langage` | `cpu_gpu_same_within_ulps`, `cpu_slices_scale`, `cpu_step_allocates_nothing` |
 | `particules-instances-et-horloge` | module `effects` : instances, réserve et pages, naissances, horloge, comptes et bornes, registre des clés, commandes et réglages de base, événements de module | `E/src/{module,instances,pool,spawn,bounds,ledger,status}.rs`, `E/src/settings/**`, `E/src/commands/**`, `E/tests/instances_*.rs` | — | `particules-noyaux-simulation` | `capacity_is_known_before_first_step`, `count_lag_is_bounded_and_shown`, `film_run_twice_same_bits`, `absent_module_costs_nothing`, C-2 |
 | `particules-collision` | contrat, cinq sources (lecture de `physics.effects_colliders`, formes de l'asset, champ de distance bloqué, carte du dessus, profondeur, rayons bloqués), module `ground_contact` (R-TV-11), forces du monde (`wind`, `wetness_modulate`) | `E/src/collision/**`, `E/shaders/collision/**`, `E/tests/collision_*.rs` | `E/shaders/manifest.toml` (ses entrées) | `particules-instances-et-horloge` ; `027` (nœud `physics.effects_colliders`) | essais du §3.27 ter (collision) ; `prep-collision-effets` |
 | `particules-evenements-et-retours` | listes d'événements, gestionnaires, retours, sons par `play_batch`, éclats de `destruction.fracture` | `E/src/events/**`, `E/src/feedback/**`, `E/shaders/events/**`, `E/tests/evenements_*.rs` | `E/shaders/manifest.toml` (ses entrées) | `particules-instances-et-horloge` ; R-PTC-7 pour l'essai de contrat | essais du §3.27 ter (événements, retours, sons, éclats) |
 | `particules-rendu` | module `effects_render` : rendeurs, rubans, culture, chemins A B C, mouvement, distorsion, décalques sur personnages par `DecalRequest`, vues de diagnostic, fait de vue | `R/src/**` sauf `R/src/lib.rs`, `R/src/lighting/**`, `R/src/screen/**` ; `R/shaders/**` sauf `R/shaders/lighting/**`, `R/shaders/screen/**` ; `R/tests/rendu_*.rs` | précisions R-PTC-1 au texte de `014` | `particules-instances-et-horloge` ; R-PTC-1 | `ribbon_reference_image`, `effect_drawn_twice_reads_its_own_words`, `smoke_same_look_camera_moving_or_still`, `prep-rendu-adaptatif` |
 | `particules-transparence-extinction` | méthode `extinction_grid` et ses réglages | `crates/t3dd_transparency/src/extinction/**`, `crates/t3dd_transparency/shaders/extinction/**` (cédés par `024`, lot L16) | `crates/t3dd_transparency/src/methods.rs` de `024` (une ligne : la variante `ExtinctionGrid`) ; une ligne `mod` dans `crates/t3dd_transparency/src/lib.rs` | lot L0 de `024` (crate `t3dd_transparency`) ; R-PTC-2 (accordée) | `extinction_order_independent`, `extinction_matches_sorted_reference`, `prep-oit-particules` |
-| `particules-lumiere` | éclairage par particule (`sample_lights`), auto-ombrage, lumières et décalcomanies passagères (`add_transient`), choix et fusion | `R/src/lighting/**`, `R/shaders/lighting/**`, `R/tests/lumiere_*.rs` | `R/shaders/manifest.toml` (ses entrées) | `particules-rendu` ; `eclairage-matieres-L3-lumieres-et-arbre` de `015` ; R-PTC-3 pour l'écriture par la carte (sinon repli) | `particle_lights_draw_nothing`, `particle_decals_draw_nothing`, `prep-lumiere-particules-grille`, `prep-lumieres-effets` |
+| `particules-lumiere` | éclairage par particule (`sample_lights`), auto-ombrage, lumières et décalcomanies passagères (`add_transient`), choix et fusion | `R/src/lighting/**`, `R/shaders/lighting/**`, `R/tests/lumiere_*.rs` | `R/shaders/manifest.toml` (ses entrées) | `particules-rendu` ; `eclairage-matieres-L3-lumieres-et-arbre` de `015` ; R-PTC-3 (accordée) ; le lot neuf du socle « miroir Slang de Philox » (DEC-360) | `particle_lights_draw_nothing`, `particle_decals_draw_nothing`, `prep-lumiere-particules-grille`, `prep-lumieres-effets` |
 | `particules-effets-d-ecran` | passes à l'ancre `screen_effects`, commandes `effects.screen.*` | `R/src/screen/**`, `R/shaders/screen/**`, `R/tests/ecran_*.rs` | `R/shaders/manifest.toml` (ses entrées) | `particules-rendu` ; lot L18 de `024` (ancre) | `screen_effect_costs_nothing_when_idle`, coût publié |
 | `particules-budget` | budgets, régulateur, quatre niveaux, profils, visibilité, répartiteur | `E/src/budget/**`, `E/src/scaling/**`, `E/src/offload/**`, `E/tests/budget_*.rs` | — | `particules-rendu` | essais du §3.51 bis, `prep-budget-effets`, `prep-effets-cpu-gpu` |
-| `particules-grille-fumee` | sous-module `effects_grid` : grilles emboîtées, combustion, rendu des volumes, version processeur | `G/src/**` sauf `G/src/lib.rs` et `G/src/bricks/**` ; `G/shaders/**` sauf `G/shaders/bricks/**` ; `G/tests/grille_*.rs` | — | `particules-rendu`, `particules-transparence-extinction` | essais du §3.44 ter (grille), mire « feu » |
+| `particules-grille-fumee` | sous-module `effects_grid` : grilles emboîtées, combustion, rendu des volumes, version processeur | `G/src/**` sauf `G/src/lib.rs` et `G/src/bricks/**` ; `G/shaders/**` sauf `G/shaders/bricks/**` ; `G/tests/grille_*.rs` | — | `particules-rendu`, `particules-transparence-extinction` ; le lot neuf du socle « miroir Slang de Philox » (DEC-360) | essais du §3.44 ter (grille), mire « feu » |
 | `particules-grille-briques` | voie B | `G/src/bricks/**`, `G/shaders/bricks/**`, `G/tests/briques_*.rs` | `G/src/lib.rs` (sa ligne `mod`) ; `G/shaders/manifest.toml` (ses entrées) | `particules-grille-fumee` ; résultat de `prep-fumee-clipmap-briques` | `bricks_decided_by_gpu_only`, `bricks_pool_full_is_said` |
-| `particules-fluides` | sous-module `effects_fluid` | `F/src/**` sauf `F/src/lib.rs` ; `F/shaders/**` ; `F/tests/**` | — | `particules-rendu` | `mpm_fixed_point_same_bits`, `prep-fluide-mpm` |
-| `particules-caches` | formats, décodeur, écrivain d'outil, import de VDB | `C/src/**` sauf `C/src/lib.rs` ; `C/tests/**` ; l'importeur de VDB dans des fichiers neufs de l'importeur de `018`, nommés au départ du lot | une ligne dans la table des importeurs de `018` (fichier nommé à son départ) | `particules-instances-et-horloge` ; R-PTC-8 | essais du §3.44 ter (cache), `prep-cache-volume` |
+| `particules-fluides` | sous-module `effects_fluid` | `F/src/**` sauf `F/src/lib.rs` ; `F/shaders/**` ; `F/tests/**` | — | `particules-rendu` ; le lot neuf du socle « miroir Slang de Philox » (DEC-360) | `mpm_fixed_point_same_bits`, `prep-fluide-mpm` |
+| `particules-caches` | formats, décodeur, écrivain d'outil, import de `.particles.json` et de VDB | `C/src/**` sauf `C/src/lib.rs` ; `C/tests/**` ; `I/src/translators/particles_json.rs`, `I/src/translators/vdb.rs` (dans `t3dd-import` de `018`) | `I/Cargo.toml` (la ligne `vdb-rs`) et `I/src/translators/mod.rs` (`mod particles_json;`, `mod vdb;` et leur enregistrement), lignes partagées nommées par `018/016` ligne 233 | `particules-instances-et-horloge` ; R-PTC-8 (accordée) ; lot `registre-cuisson-import` de `018` | essais du §3.44 ter (cache), `prep-cache-volume` |
 | `particules-outils-et-editeur` | module `effects_tools` (aperçu, cuisson, capture) ; panneau « Effets » de l'éditeur | `T/src/**` sauf `T/src/lib.rs` ; `T/tests/**` ; `crates/t3dd_editor/src/effects/**` | `crates/t3dd_editor/src/session.rs` (une ligne `PanelId`) ; `crates/t3dd_editor/src/shell.rs` (les deux entrées grisées deviennent actives) | `particules-budget`, `particules-caches` | essais du panneau ; `bake_same_bytes_twice` |
-| `particules-meteo-et-eclairs` | effets fournis (§3.27 bis), module `lightning_path` | `E/assets/**`, `L/src/modules/lightning.rs`, `E/tests/meteo_*.rs` | `L/src/modules/mod.rs` (sa ligne) | `particules-collision`, `particules-evenements-et-retours` | `lightning_same_shape_from_seed`, `prep-meteo` |
+| `particules-meteo-et-eclairs` | effets fournis (§3.27 bis), module `lightning_path` | `E/assets/**`, `L/src/modules/lightning.rs`, `E/tests/meteo_*.rs` | `L/src/modules/mod.rs` (sa ligne) | `particules-collision`, `particules-evenements-et-retours` ; le lot neuf du socle « miroir Slang de Philox » (DEC-360) | `lightning_same_shape_from_seed`, `prep-meteo` |
 | `particules-export-web` | correspondance vers Trillion3D, `effects.export.report` | `crates/t3dd_export_web/src/effects/**` | `crates/t3dd_export_web/src/lib.rs` (sa ligne `mod`) | `particules-langage` ; R-PTC-12 | `export_report_lists_every_loss` |
 | `particules-bancs` | bancs de §12.2 qui touchent le code du moteur ; `bench/particules`, `bench/cmp-effets` | `bench/particules/**`, `bench/cmp-effets/**`, `bench/prep-*` de ce design | — | les lots qu'ils mesurent | fiches et résultats publiés (machine, commande, commit) |
 | `particules-exemple` | `examples/p6-effets` | `examples/p6-effets/**` | — | `particules-budget`, `particules-meteo-et-eclairs` | l'exemple se lance et se pilote depuis le terminal |

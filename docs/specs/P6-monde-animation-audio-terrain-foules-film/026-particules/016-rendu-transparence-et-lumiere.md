@@ -299,34 +299,28 @@ avant `light_tree_build` de `015` : partie 018, §5) :
    barycentre du flux, rayon = rayon englobant borné) ; au plus `effects.lights.max_fused` (4) cases, par
    le même seuil d'histogramme ; le reste est compté (`lights_dropped`).
 
-**Pourquoi des plafonds si bas.** Les lumières d'effets entrent dans la **même table** que les autres
-(`015` §3.23) et comptent contre le seuil du mode exact (16 lumières de vue, DEC-350). Seize lumières
-d'effets feraient passer seules une scène au mode arbre, bruité. Les défauts (12 et 4) laissent un effet
-seul sous le seuil ; une scène qui a déjà des lumières passera au mode arbre de toute façon. La question
-du §13.4 (partie 019) demande au mainteneur s'il veut un autre partage.
+**Les plafonds, tranchés par DEC-354.** Les lumières d'effets entrent dans la **même table** que les
+autres (`015` §3.23) et **comptent** dans le seuil du mode exact de `015` (16 lumières de vue, DEC-350 ;
+fait `light_count`). Plafonds par sortie : **12 lumières individuelles** (`effects.lights.max_individual`)
+et **4 lumières de grappe** (`effects.lights.max_fused`). Ces places ne sont **tenues que lorsqu'un effet
+lumineux vit** : sans lui, elles ne comptent pas et le mode exact reste possible. Aucun passage
+d'éclairage à part pour les effets (DEC-354). Un effet seul reste sous le seuil ; une scène qui a déjà des
+lumières peut passer au mode arbre, et `effects.status` le dit (`lights_tree_mode_images`).
 
-**L'écriture dans la table de `015`.** `015` offre `LightTable::add_transient(light, at, images, curve)`
-(`015/020` lignes 104 à 106, `015/021` ligne 179) : une lumière sans entité, son `LightId`, une durée en
-images et une courbe d'intensité. Ce design s'en sert ainsi :
+**L'écriture dans la table de `015`** (R-PTC-3 (a), **accordée** : `015/020` lignes 107 à 113,
+`015/021` lignes 181 à 185) :
 
-- **tant qu'une instance à rendeur `light` vit**, il tient des places prises par `add_transient`, au plus
-  `max_individual + max_fused` par sortie, rendues à la fin de la dernière telle instance ; ainsi le fait
-  `light_count` de `015`, connu du processeur, ne compte les places d'effets que lorsqu'elles servent, et le
-  mode exact reste possible sans effet lumineux ;
-- **à chaque image**, `effects_lights_select` écrit, **sur la carte**, la position, la couleur,
-  l'intensité et le rayon de ces places dans les enregistrements de la table, avant `light_tree_build` ;
-  une place sans lumière ce jour a une intensité nulle.
+- **quand naît la première instance à rendeur `light`**, le module prend une plage par
+  `LightTable::reserve_gpu_written(max_individual + max_fused)` ; il la rend par `release_gpu_written`
+  quand meurt la dernière telle instance ;
+- ces places portent le drapeau « écrit par la carte » : `light_upload` ne les copie jamais ;
+- **à chaque image**, `effects_lights_select` écrit sur la carte la position, la couleur, l'intensité et
+  le rayon de ces places, dans la section `Scene`, avant `light_tree_build` (usage déclaré au graphe) ;
+  une place sans lumière ce jour a une intensité nulle ;
+- le module lève `light_version` à chaque image où il écrit une place : l'arbre se refait.
 
-Cette écriture par la carte n'existe pas dans `015` aujourd'hui : `add_transient` prend ses valeurs du
-processeur. **Demande justifiée** (R-PTC-3 (a)) : un drapeau « enregistrement écrit par la carte » sur les
-places réservées, que `light_upload` saute et que `light_tree_build` lit après notre passe ; tant qu'une de
-ces places sert, le module lève `light_version` à chaque image où une lumière d'effet a été écrite, pour que
-l'arbre se refasse (`015` ne le refait que si `light_version` bouge). Raison : les
-lumières viennent de particules simulées sur la carte ; les passer par le processeur demanderait une
-relecture, interdite dans la même image (DEC-173), donc `L` images de retard entre une étincelle et sa
-lumière. **Repli tant que la demande n'est pas accordée** : le processeur relit le choix par l'anneau de
-lecture et appelle `add_transient` chaque image avec ces valeurs ; les lumières ont `L` images de retard,
-dit par `effects.status` (`light_lag_images`).
+Aucune relecture, donc aucun retard entre une étincelle et sa lumière (DEC-173). `add_transient` reste
+pour une lumière d'effet posée par le processeur (un éclair d'asset sans particule).
 
 Sans ombre par défaut ; une lumière « héroïque » d'un effet (explosion) peut demander une ombre par
 `LightShadow` de `024` (DEC-349), plafonnée par le budget d'ombres de `024`.
@@ -347,8 +341,8 @@ Essai d'image de référence `heat_haze_reference_image` ; coût de la passe pub
 passagère** de la table des décalcomanies de `015` (`DecalTable`, « même forme » que `LightTable`,
 `015/021` ligne 181) : projection orientée par la normale du contact, taille et couleur lues à l'âge,
 durée de vie, fondu ; appliquée par `015` pendant le calcul de la matière, sans dessin (DEC-325 Q-6).
-Même procédé que les lumières : places réservées à l'installation, enregistrements écrits par la carte
-(R-PTC-3 (b)) ; repli par le processeur avec `L` images de retard. Capacité
+Même procédé que les lumières : `DecalTable::reserve_gpu_written` tant qu'un rendeur `decal` vit,
+enregistrements écrits par la carte, `decal_version` levée (R-PTC-3 (b), **accordée**, `015/020` ligne 411). Capacité
 `effects.decals.max_transient` (2 048) ; au-delà, la plus vieille est remplacée, compté. Unreal crée un
 objet de scène par particule, ajouté et retiré chaque image (CL-22). Aucune subdivision hiérarchique de la
 vue (T-NON-33, US 12,064,688) : `015` range ses décalcomanies sur un seul niveau.

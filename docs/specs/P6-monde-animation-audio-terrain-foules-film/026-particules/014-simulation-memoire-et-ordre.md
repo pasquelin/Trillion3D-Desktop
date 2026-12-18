@@ -342,3 +342,36 @@ de build `server_build_has_no_effects`).
 
 **La commande** `effects.determinism.check { instance, steps }` rend l'empreinte BLAKE3 de l'état de
 l'instance à chaque pas : deux exécutions se comparent sans capture d'image.
+
+### 3.21 bis Les classes d'état pour le film (demande de `367`)
+
+`367` (§3.11 de `367/009`) demande la classe de chaque système à état, et `FilmCheckpoint` pour l'état
+gardé sur la carte. DEC-358 : un système à état sans classe est refusé en film. Réponse, système par
+système :
+
+| Système (module) | Classe | Ce que le film en fait |
+|------------------|--------|------------------------|
+| émetteurs sans état, `stateless` (§3.16) (`effects`) | `pure` | évalués à l'instant depuis la graine et l'âge |
+| plan des naissances, horloge `EffectClock`, reste fractionnaire, registre des clés jouées (`effects`) | `checkpointed` | rangés dans le point de contrôle des effets |
+| simulation sur la carte : `effects_spawn`, `effects_update`, `effects_compact`, `effects_events` (`effects`) | `checkpointed` | `EffectsFilmCheckpoint` (ci-dessous) |
+| simulation processeur par tranches (`effects`) | `checkpointed` | même point de contrôle ; le film épingle la version (§3.20) |
+| retours, événements vers le jeu, sons, éclats lus (`effects`) | `checkpointed` | refaits au rejeu ; le registre des clés jouées empêche un double ; le son du film vient de la passe `audio` de `367` |
+| régulateur du budget et répartiteur (`effects`) | `pure` en film | éteints en film : niveau `Full` et version épinglés (§3.21) |
+| collision : rangement des collisionneurs (`effects`) | `pure` | refait depuis `physics.effects_colliders` de l'image |
+| culture, grille d'extinction, dessin, distorsion (`effects_render`) | `pure` | fonction de l'état de l'image |
+| éclairage par particule (`effects_render`) | `pure` en film | `effects.lighting.max_rate_divisor` forcé à 1 en film : aucun tampon gardé d'une image à l'autre |
+| choix des lumières, auto-ombrage (`effects_render`) | `pure` | refaits depuis l'état de l'image |
+| lumières et décalcomanies écrites par la carte (`effects_render`) | `checkpointed` | âge et place des décalcomanies dans le point de contrôle des effets ; lumières refaites à chaque image |
+| effets d'écran (`effects_render`) | `pure` | fonction de l'instant de départ, de la durée et de la courbe |
+| éclairs `lightning_path` (`effects`) | `pure` | forme tirée de la graine (`lightning_same_shape_from_seed`) |
+| grilles de fumée et combustion, voies A et B (`effects_grid`) | `checkpointed` | `EffectsGridFilmCheckpoint` : cellules des domaines vivants, table des briques |
+| fluides MLS-MPM (`effects_fluid`) | `checkpointed` | `EffectsFluidFilmCheckpoint` : particules et grille entière |
+| lecture d'un cache de simulation (`effects_cache`) | `cached` | lu à l'instant (§3.44) |
+| planches cuites (`effects_render`) | `pure` | assets |
+
+**Les points de contrôle.** Chaque module implémente `FilmCheckpoint` de `367` (`367/010` ligne 174)
+une fois. `write` lit la carte **hors temps réel** (la relecture est permise en film seulement) : pages
+vivantes de la réserve, fiches et état d'instance, compteurs ; `read` les remet sur la carte avant le
+rejeu. Octets par point de contrôle : environ l'état vivant (36 Mo pour 10⁶ particules `Standard`, partie
+018 §6). Essai `film_frame_n_alone_equals_frame_n_in_order` de `367` avec un effet de chaque classe.
+

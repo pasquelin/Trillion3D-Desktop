@@ -293,9 +293,7 @@ images, 256 pixels par image, 30 images par seconde ; **à mesurer** par `prep-f
 octets à chaque fois (DEC-328), puisque la simulation l'est (§3.21).
 
 **L'import de volumes VDB** a lieu **dans l'importeur de `018`** seulement (processus à part) ; le moteur
-ne lit jamais un VDB (`009` §20). Lecteur en Rust : `openvdb-rs` 0.1.0 (MIT, Rust sans C) d'abord, `vdb-rs` 0.6.0 (MIT, tire la bibliothèque C
-`blosc-src`) ensuite, choisi au lot `particules-caches` après un essai de fidélité sur des fichiers
-d'EmberGen et de Houdini et la lecture de leurs chaînes de licences (API de crates.io lue le 2026-12-18 ;
-`nanovdb-rs` est refusé : MPL-2.0). Si aucun ne lit juste, la bibliothèque OpenVDB (Apache-2.0 depuis la
-version 12.0) passe par un pont natif dans l'importeur (DEC-332), dossier de DEC-083 écrit en partie 019
-(§10.2). L'importeur produit un cache de volume du §3.44.
+ne lit jamais un VDB (`009` §20). Lecteur en Rust : `vdb-rs` 0.6.0 (MIT), inscrit par `018` (R-PTC-8, accordée), passé à un essai de fidélité
+sur des fichiers d'EmberGen et de Houdini au lot `particules-caches` ; `openvdb-rs` 0.1.0 (MIT, Rust sans
+C) est mesuré au même banc. Si aucun ne lit juste, notre propre lecteur des grilles flottantes, en Rust ;
+OpenVDB en C++ est exclu par `018`. L'importeur produit un cache de volume du §3.44.

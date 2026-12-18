@@ -276,10 +276,10 @@ pub enum ReachKind { Analytic { half_extent_m: [f32; 3] }, Measured }
 
 // the one instruction set and the reference interpreter (§3.9, §3.19); transcendentals and draws come from t3dd_math
 pub mod isa { pub struct Op(u32); pub const EXPR_STACK_DEPTH: usize = 8; /* opcode table */ }
-pub struct StepInput { pub step: u64, pub dt: f32, pub time: f64, pub emitter_prev: PlacementF32, pub emitter_now: PlacementF32 }
+pub struct EffectStepInput { pub step: u64, pub dt: f32, pub time: f64, pub emitter_prev: PlacementF32, pub emitter_now: PlacementF32 }
 pub struct Slice<'a> { /* 64 places, word planes of the layout */ }
-pub fn run_slice(effect: &CompiledEffect, emitter: u16, slice: &mut Slice<'_>, input: &StepInput, out: &mut SliceOut);
-pub fn run_reference(effect: &CompiledEffect, emitter: u16, state: &mut ReferenceState, input: &StepInput);
+pub fn run_slice(effect: &CompiledEffect, emitter: u16, slice: &mut Slice<'_>, input: &EffectStepInput, out: &mut SliceOut);
+pub fn run_reference(effect: &CompiledEffect, emitter: u16, state: &mut ReferenceState, input: &EffectStepInput);
 pub enum EffectLangError { /* one per validation code of §3.12, with its path in the document */ }
 ```
 
@@ -298,7 +298,7 @@ pub enum EffectShape { Plane { normal: [f32; 3], offset_m: f32 }, Box { half_m: 
 
 // identities
 define_handle! { pub struct InstanceId; }          // generational; stale ids refused (effects.unknown_instance)
-pub struct InstanceSlot(u32);                       // place in the GPU instance records; u32::MAX = declared, no pages
+pub struct EffectSlot(u32);                         // place in the GPU instance records; u32::MAX = declared, no pages (not t3dd_renderer::InstanceSlot)
 
 // commands of §9 call these; systems call them by deferred commands
 impl EffectsModule {
@@ -324,6 +324,10 @@ pub enum LodLevel { Full, HalfRate, HalfRes, Flipbook, Asleep }
 
 // the two-version node (§3.20): ordonnanceur gpu_variant; the GPU side records into the image contribution
 pub struct EffectsSimNode;     // family effects_sim; Determinism::Free
+
+// film (§3.21 bis): one FilmCheckpoint of 367 per module with state on the card; read and written outside real time
+pub struct EffectsFilmCheckpoint;      // effects: live pool pages, instance records and state, clocks, played-key ledger, GPU-written decals
+// t3dd_effects_grid: EffectsGridFilmCheckpoint; t3dd_effects_fluid: EffectsFluidFilmCheckpoint
 pub struct ParticlePool { /* per device: buffers, buddy allocator over 64-place pages, fragmentation */ }
 pub enum EffectsError { /* effects.unknown_instance, effects.pool_full, effects.asset_not_effect, effects.param_unknown, … */ }
 ```
@@ -369,10 +373,10 @@ pub fn capture_cache(instance: InstanceId, range: TimeRange, rate_hz: Rational, 
 | Voisin | Ajout demandé | Forme |
 |--------|---------------|-------|
 | `t3dd_transparency` (`024`) | une variante `ExtinctionGrid` de la liste des méthodes (`TR/src/methods.rs`) | accordée (`024/019` §13.2 bis) ; une ligne ; le code est dans nos fichiers |
-| `t3dd_lighting` (`015`) | sur les places prises par `LightTable::add_transient` et par la même forme de `DecalTable`, un drapeau « enregistrement écrit par la carte » (§3.35, §3.36) | un drapeau de plus sur `add_transient` ; `light_upload` saute ces places |
+| `t3dd_lighting` (`015`) | `LightTable::reserve_gpu_written`, `release_gpu_written` et la même forme sur `DecalTable` (§3.35, §3.36) | **accordée** (`015/021` lignes 181 à 185) ; `light_upload` saute ces places |
 | `t3dd_renderer` (`014`) | une source d'instances extérieures pour le tramage de la visibilité | un tampon de fiches d'instance et un compte écrits par la carte |
 | `t3dd_gpu_kernels` (`010`) | une somme préfixe segmentée sans attente active | variante de noyau, même interface |
-| bibliothèque Slang du socle | le miroir de `t3dd_math::draw` (R-TV-10 de `030`) et celui des quatre fonctions transcendantes de `t3dd_math` (R-PTC-13) | fonctions Slang, un seul propriétaire |
+| bibliothèque Slang du socle | le miroir de `t3dd_math::draw` (R-TV-10 de `030`) et celui des fonctions transcendantes déterministes de `t3dd_math` (R-PTC-13) | **accordées** par DEC-360 : un lot neuf du socle les porte |
 | `t3dd_scene` (lot de `019`) | la version Slang de `evaluate_curve` (R-PTC-9 (c)) | une fonction Slang, un seul propriétaire |
 
 ### 4.6 Les formats sur la carte
@@ -445,7 +449,7 @@ retour** : §3.23 (32 octets).
 | simulation sur la carte, sans lecture de vue | contribution de la sortie, section `Scene` | pas dus | graphe de `012` ; file asynchrone si `MeasuredPolicy` le dit |
 | simulation sur la carte, avec lecture de vue | section `Atmosphere` de la vue principale | pas dus | ordre par usages (profondeur, carte du dessus) |
 | culture, éclairage, transparence, dessin | section `Translucent`, par vue | vue non immobile | ordre par usages |
-| choix et fusion des lumières de particules | section `Scene`, une fois par sortie (précision ci-dessous) | rendeurs `light` présents | avant la passe `Lighting` de `015` de la même image |
+| choix et fusion des lumières de particules | section `Scene`, une fois par sortie (précision ci-dessous) | rendeurs `light` présents | avant `light_tree_build` de `015` de la même image |
 | grilles de fumée | section `Scene` | pas dus | `async_candidate` |
 | effets de fond | file `Background` de `010` | après l'image | `GpuJob` ; résultat lu à l'image suivante |
 | compilation d'un effet, cuisson, capture | worker de fond, outil | à la demande | jamais dans une image |

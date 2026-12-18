@@ -305,7 +305,7 @@ pub fn compile(doc: &EffectDoc, target: &CompileTarget) -> Result<(CompiledEffec
 pub fn validate(doc: &EffectDoc, target: &CompileTarget) -> ValidationReport;
 pub struct CompileTarget { /* platform caps read for EX-23, layout policy, hot variants chosen */ }
 pub enum EffectLangError { /* one variant per code above, each with its path in the document */ }
-pub fn run_reference(effect: &CompiledEffect, emitter: u16, state: &mut ReferenceState, step: &StepInput);
+pub fn run_reference(effect: &CompiledEffect, emitter: u16, state: &mut ReferenceState, step: &EffectStepInput);
 ```
 
 `run_reference` est l'interprète de référence, en Rust scalaire : la version processeur (§3.19) et les

@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P6 |
 | **Statut** | RELUE |
-| **Date** | 2026-12-18 (DEC-162, DEC-173, DEC-174, DEC-199 à DEC-202, DEC-297, DEC-313, DEC-323 à DEC-352 appliquées ; reprise après relecture le même jour : DEC-346, DEC-349, DEC-350, DEC-351, têtes voisines à jour) |
+| **Date** | 2026-12-18 (DEC-162, DEC-173, DEC-174, DEC-199 à DEC-202, DEC-297, DEC-313, DEC-323 à DEC-352, DEC-354, DEC-358, DEC-360 appliquées ; reprise après relecture le même jour : DEC-346, DEC-349, DEC-350, DEC-351, têtes voisines à jour ; puis après le validateur global : DEC-354, DEC-360, classes d'état du film de `367`) |
 | **Specs d'entrée** | `001-etude-reference.md` de ce dossier (Unreal 5.8 lu dans son source, §1 à §16) ; études `002-` à `004-` (2026-11-18) et `008-` à `010-` (mise à jour du 2026-12-18) ; études de Trillion3D `005-` à `007-` (lues en entier) ; brief `../000-presentation-du-chantier/002-chantier-animation-audio-interface.md` (ligne `particules.md`) et `001-chantier-monde.md` |
 | **Crates concernées** | neuves, toutes demandées ici : `t3dd_effects_lang` (couche 3), `t3dd_effects` (couche 4, module `effects`), `t3dd_effects_render` (couche 4, module `effects_render`), `t3dd_effects_grid` (couche 4, sous-module `effects_grid`), `t3dd_effects_fluid` (couche 4, sous-module `effects_fluid`), `t3dd_effects_cache` (couche 3), `t3dd_effects_tools` (couche 5, module `effects_tools`) ; touchées par des lots nommés, fichiers neufs seulement : `t3dd_transparency` (méthode `extinction_grid`), `t3dd_editor` (panneau « Effets »), `t3dd_export_web` (correspondance d'export) |
 | **Designs dont celui-ci dépend** | validés : P1 (`core`, `ecs`, `frame`, `ordonnanceur`, `commandes`, `reglages`, `scene`), `010-carte-graphique` (P2), `012-graphe-de-rendu`, `013-shaders-et-pipelines`, `014-rendu-de-la-scene` ; brouillons voisins lus, sans recouvrement : `015-eclairage-et-matieres`, `024-ombres-ciel-et-image`, `032-image-temporelle-et-montee-en-resolution`, `017-chargement-des-assets-en-continu`, `018-registre-et-preparation-des-assets`, `P5-physique/027-physique` (tête `009`), `019-animation` (tête `009`), `020-audio` (tête `010`), `030-terrain-et-vegetation` (tête `020`) |
@@ -74,8 +74,8 @@ champ de distance par P10 ; `t3dd_effects*` ; positions 16 et 32 bits ; décalqu
 `019` ; courbes de `t3dd_scene` (DEC-349). Éclairage par l'arbre de lumières de `015` (DEC-350). Aucune
 technique brevetée (DEC-332).
 
-**Ce que vous avez tranché** (DEC-349) : les cinq questions de la première version. **Ce qui reste à
-vous** (§13.4, partie 019) : une question neuve, née de l'arbre de lumières de `015` (DEC-350).
+**Ce que vous avez tranché** : les cinq questions de la première version (DEC-349) ; le partage des
+lumières d'effets avec le mode exact de `015` (DEC-354). **Ce qui reste à vous** : aucune question.
 
 ## 1. Objectifs et non-objectifs
 
@@ -100,7 +100,7 @@ vous** (§13.4, partie 019) : une question neuve, née de l'arbre de lumières d
 | Sujet | Où |
 |-------|----|
 | Champ météo, vent, humidité, carte du dessus, volume de cases (froxels), méthodes de transparence existantes, couche transparente, copie de la couleur de scène | `024-ombres-ciel-et-image` : ce design lit (§3.2) |
-| Arbre de lumières, `sample_lights` (`shaders/lighting_sample.slang`), table des lumières, table des décalcomanies | `015-eclairage-et-matieres` : ce design y ajoute ses lumières par `LightTable::add_transient` et ses décalcomanies par la même forme de `DecalTable` (R-PTC-3) |
+| Arbre de lumières, `sample_lights` (`shaders/lighting_sample.slang`), table des lumières, table des décalcomanies | `015-eclairage-et-matieres` : ce design y écrit ses lumières et ses décalcomanies par la carte, dans des places prises par `reserve_gpu_written` (R-PTC-3, accordée ; DEC-354) |
 | Tramage de la visibilité, sections de l'image, interrupteur de vue | `014-rendu-de-la-scene` |
 | Agrandisseur, réactivité tirée de la couche transparente | `032-image-temporelle-et-montee-en-resolution` |
 | Noyaux de somme préfixe, de tri, de compaction ; lot indirect ; anneau de lecture ; temps de la carte ; répartiteur | `010-carte-graphique` (`t3dd_gpu_kernels`, `offload`) |

@@ -27,7 +27,7 @@ d'entrée ; `008` à `010 §x` les études du 2026-12-18 ; `003 §x` l'étude du
 | `EX-14` | événements typés, ordonnés, bornés, aussi sur la carte | listes d'événements de 16 octets, compaction stable, capacité déclarée | §3.22 |
 | `EX-15` | cache compressé, interpolation, rebasage, tolérance à la qualité | format à nous : briques, plage par brique, delta temporel, zstd de `017` ; interpolation ; ancre | §3.44 |
 | `EX-16` | forme fermée sans état, même modèle d'auteur | mode sans état du même langage, choisi par le compilateur | §3.11 |
-| `EX-17` | lumières de particules reliées à l'éclairage commun, plafond par défaut | lumières passagères dans la table de `015` (`LightTable::add_transient`), plafond, fusion ; éclairées par l'arbre (DEC-350) | §3.35 |
+| `EX-17` | lumières de particules reliées à l'éclairage commun, plafond par défaut | lumières passagères écrites par la carte dans la table de `015` (`LightTable::reserve_gpu_written`), plafonds de DEC-354 (12 et 4, tenus seulement quand un effet lumineux vit, comptés dans le seuil du mode exact), fusion ; éclairées par l'arbre (DEC-350) | §3.35 |
 | `EX-18` | un seul moteur livré | aucun ancien moteur | §3.3 |
 | `EX-19` | chaque action est une commande | `effects.*` (§9) | partie 019 |
 | `EX-20` | chaque réglage a un défaut et se règle | table des réglages | partie 019 |
@@ -55,7 +55,7 @@ d'entrée ; `008` à `010 §x` les études du 2026-12-18 ; `003 §x` l'étude du
 | `Q-9` calcul dans le graphe ou points fixes ; latence du translucide | dans le graphe, placé par ses usages ; le translucide lit toujours l'image courante, sans retard | §3.29 |
 | `Q-10` déterminisme | tranchée (DEC-201) ; ce design donne mieux : identique au bit près par défaut sur une machine | §3.21 |
 | `Q-11` cache de simulation | format à nous, compressé, sans réseau, au moins 12 fois plus petit que le VDB brut (DEC-341) ; rôle : effets lourds cuits, film, séquenceur | §3.44 |
-| `Q-12` plafond des lumières de particules | 12 lumières individuelles et 4 lumières de grappe par sortie, rayon de 10 m au plus, à mesurer ; petits pour ne pas faire passer seuls une scène hors du mode exact de `015` (16 lumières, DEC-350 ; question du §13.4) | §3.35 |
+| `Q-12` plafond des lumières de particules | 12 lumières individuelles et 4 lumières de grappe par sortie, rayon de 10 m au plus ; comptées dans le seuil du mode exact de `015` (16 lumières, DEC-350) ; places tenues seulement quand un effet lumineux vit (DEC-354) | §3.35 |
 | `Q-13` export web | dégradation automatique et rapport (DEC-341) | tête §8 « Export web » |
 | `Q-14` ce que voit la personne en direct | aperçu, coût par émetteur et par famille, niveau, retard des comptes, vues de diagnostic | tête §9 « Dans l'éditeur » |
 | `Q-15` réserve de composants | non : un effet est une entité et une réserve de mémoire calculée | §3.51 |
@@ -82,6 +82,9 @@ d'entrée ; `008` à `010 §x` les études du 2026-12-18 ; `003 §x` l'étude du
 | DEC-346, DEC-350 | `015` : aucune grille de lumières ; l'arbre de lumières est le seul chemin, mode exact sans tri sous 16 lumières | §3.34, §3.35 |
 | DEC-348 | cinq niveaux de rendu dans toutes les specs ; éclairs dès P3 aux niveaux hauts | partie 019 (réglages) ; §3.27 |
 | DEC-349 | ordre stable par défaut, rapide en jeu seulement s'il gagne au banc, stable pour le film ; champ de distance par P10, profondeur en attendant ; `t3dd_effects*` ; positions 16 bits, 32 bits au-delà de 2 mm ; décalques sur personnages dans `019` ; courbes à clés évaluées dans `t3dd_scene` | §3.8, §3.13, §3.17, §3.24, §3.36 ; §3.3 |
+| DEC-354 | lumières d'effets comptées dans le seuil du mode exact de `015` ; 12 individuelles et 4 de grappe, tenues seulement quand un effet lumineux vit ; aucun passage à part | §3.35 |
+| DEC-358 | un système à état sans classe est refusé en film | §3.21 bis |
+| DEC-360 | le miroir Slang de Philox et les fonctions transcendantes déterministes : un lot neuf du socle, inscrit avant nos lots | §3.15 ; partie 019 (lots) |
 | DEC-351 | un seul générateur, Philox du socle ; son miroir Slang appartient à la bibliothèque Slang du socle (R-TV-10 de `030`) | §3.15 ; partie 019 (lots) |
 
 ### 2.4 Les propositions de l'étude de Trillion3D (`007` §11)
@@ -158,7 +161,7 @@ quelle ; ce design n'en écrit aucune autre version.
 | Les portées de temps de la carte et l'étalonnage | `010` §3.21 | le budget en millisecondes |
 | Le répartiteur `offload`, les travaux de fond `GpuJob`, `offload.variant.set` | `010` §3.22 | la bascule processeur et carte ; les effets de fond |
 | La mémoire de tuile et la capacité `tile_based` | `010` §3.16 | le chemin de mélange en tuile de la transparence |
-| L'arbre de lumières, `sample_lights` de `shaders/lighting_sample.slang` (mode exact sous le seuil, descente au-dessus), la table des lumières versionnée, `LightTable::add_transient`, la table des décalcomanies | `015` §3.23 à §3.30 (`015/020` lignes 104 à 106, 342, 344 ; `015/021` ligne 179) | l'éclairage des particules ; nos lumières et décalcomanies passagères (R-PTC-3) |
+| L'arbre de lumières, `sample_lights` de `shaders/lighting_sample.slang` (mode exact sous le seuil, descente au-dessus), la table des lumières versionnée, `LightTable::reserve_gpu_written`, `release_gpu_written`, `add_transient`, la table des décalcomanies (même forme) | `015` §3.23 à §3.30 (`015/020` lignes 104 à 113, 342, 344, 411 ; `015/021` lignes 179 à 185) | l'éclairage des particules ; nos lumières et décalcomanies passagères (R-PTC-3) |
 | Le champ météo (`WeatherQueries` : `wind_at`, `ground_water_at`, `tile_at`), la carte du dessus, le volume de cases et son ancre `fog_effects_input`, la couche transparente et sa vitesse, les méthodes `transparency` (`TR/src/methods.rs`), la copie de la couleur de scène, l'ancre `screen_effects`, `shadow_visibility`, la lumière du ciel, l'événement `weather.lightning` | `024` §3.39 à §3.57, §3.69 bis, §4.3 (`024/016`) ; réponses `024/019` §13.2 bis | lus ; méthode `extinction_grid` et passes d'écran écrites par nos lots (R-PTC-2, accordée) |
 | La liste des collisionneurs d'effets (`physics.effects_colliders`) et la liste d'éclats (`destruction.fracture`) | `027/016` §3.16, §3.17 ; `027/012` nœud 11 ; `027/010` ligne 227 | sources de collision (§3.24) ; éclats (§3.26) |
 | Les sommets déformés des personnages et leurs UV, la borne cuite de la pose ; `DecalRequest`, `anim.decal.add` | `019/016` §3.35 (ligne 92), §3.35.7 | naissances sur maillage animé ; décalques d'impact sur personnages |
