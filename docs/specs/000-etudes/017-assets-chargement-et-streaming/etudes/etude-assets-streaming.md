@@ -2,7 +2,7 @@
 
 Étude de recherche et développement (DEC-140, DEC-150, vague 3), écrite avant les designs de P4.
 Elle relit `docs/specs/000-etudes/018-assets-registre-et-cook/etude-reference.md`, `docs/specs/000-etudes/017-assets-chargement-et-streaming/etude-reference.md`,
-`docs/specs/000-etudes/031-texturing-virtuel/etude-reference.md` et `docs/specs/P4/000-chantier/01-chantier-assets.md` à la lumière de ce qui se fait de
+`docs/specs/000-etudes/031-texturing-virtuel/etude-reference.md` et `docs/specs/P4/000-chantier/001-chantier-assets.md` à la lumière de ce qui se fait de
 mieux, et dit ce que `assets.md` et `io-et-streaming.md` doivent prévoir dès maintenant. Elle
 n'écrit ni design, ni spec, ni code. Elle ne refait pas `etude-rendu.md` (cuisson et
 simplificateur, DEC-146) ni `etude-equipe.md` (identité des assets, DEC-145) : elle s'y appuie.

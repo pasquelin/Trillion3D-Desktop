@@ -115,7 +115,7 @@ très lointain sur l'axe tend vers 0, `+y` reste en haut, `+x` à droite.
 #### 3.11.3 Rapide : ce que tranche la mesure
 
 Les questions du banc préparatoire `prep-maths` (demande versée à
-`docs/specs/P1/000-chantier/07-bancs-preparatoires-core.md`, §12), avec leurs règles réécrites pour DEC-102 :
+`docs/specs/P1/000-chantier/007-bancs-preparatoires-core.md`, §12), avec leurs règles réécrites pour DEC-102 :
 
 | Question | Règle de décision | Réponse de la mesure (`bench/resultats/P1/prep-maths.json`) |
 |----------|-------------------|------|

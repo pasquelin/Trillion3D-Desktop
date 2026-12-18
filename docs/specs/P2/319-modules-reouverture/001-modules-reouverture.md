@@ -1,0 +1,18 @@
+# 319 — `modules-reouverture`
+
+- **Famille** : P2
+- **État** : FAIT
+- **Ce que c'est** : dans crates/t3dd_engine : la commande, ses événements, ses tests ; fichiers à fixer à son 
+
+## La ligne du plan, telle qu'écrite
+
+Source : `docs/specs/P2/000-chantier/012-lots-lignes-de-tableau-win32-pont-l1.md`
+
+- **Lot** : `modules-reouverture`
+- **Design** : `core.md` amendement 25 point 27 (la commande `module.reopen`) ; la place de réouverture de chaque module, tenue hors de la liste des libres depuis `core-L6` (rang 2·N·k + i), se rend à sa réponse sans y revenir (`core.md` point 265 « La réouverture », accordé par le point 277 (9)) ; la garde de `give_back` est codée par `core-L6` (`core.md` amendement 25 point 278 (j)) : ce lot ne touche pas `switch_queue.rs` pour elle ; la réouverture se compte à part dans `join` et `undo` (aujourd'hui parmi les extinctions)
+- **Fichiers accordés en plus de la ligne du design** : dans `crates/t3dd_engine` : la commande, ses événements, ses tests ; fichiers à fixer à son départ
+- **État** : **pas lancé** : attend la porte de P1 et `core-L7b` ; avant `gpu-L8` et `presentation-L2` (l'essai de perte de la carte)
+
+## Rapport
+
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

@@ -11,8 +11,8 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 1
-design = "docs/specs/P1/006-monde/01-scene-sommaire-et-validation.md"
-# A module, not the foundation (docs/specs/P1/006-monde/01-scene-sommaire-et-validation.md §3.2, DEC-101): a project without the
+design = "docs/specs/P1/006-monde/001-scene-sommaire-et-validation.md"
+# A module, not the foundation (docs/specs/P1/006-monde/001-scene-sommaire-et-validation.md §3.2, DEC-101): a project without the
 # scene document still has a world, a loop and its commands.
 kind = "module"
 # A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
@@ -24,7 +24,7 @@ web-target = true
 # service batch (t3dd_frame).
 public-deps = ["t3dd_base", "t3dd_collections", "t3dd_reflect", "t3dd_ecs", "t3dd_command", "t3dd_settings", "t3dd_tasks", "t3dd_frame"]
 
-# The module "scene" (docs/specs/P1/006-monde/01-scene-sommaire-et-validation.md §3.2). It owns the domain `scene`; the domain
+# The module "scene" (docs/specs/P1/006-monde/001-scene-sommaire-et-validation.md §3.2). It owns the domain `scene`; the domain
 # `history` belongs to the foundation. It lives in the editor, the tools and the game, and
 # on a dedicated server, which loads the same levels as its clients (§3.18, DEC-136). It
 # needs the foundation only. A new project takes it, switched on.
@@ -35,13 +35,13 @@ requires = []
 active-by-default = true
 initial-state = { development = "on", shipped = "on" }
 
-# Each lot of docs/specs/P1/006-monde/01-scene-sommaire-et-validation.md adds the lines of the dependencies its code starts to
+# Each lot of docs/specs/P1/006-monde/001-scene-sommaire-et-validation.md adds the lines of the dependencies its code starts to
 # use (DEC-234), and names in `public-deps` those its interface shows. A dependency that
 # only the engine side uses (the world, the reflection, the commands, the settings, the
 # frame, the scheduler) is written `optional = true` and turned on by the option `engine`.
 [features]
 default = ["engine"]
-# The engine side of the crate (docs/specs/P1/006-monde/01-scene-sommaire-et-validation.md §3.19): the document, the world, the
+# The engine side of the crate (docs/specs/P1/006-monde/001-scene-sommaire-et-validation.md §3.19): the document, the world, the
 # reflection, the projection, the commands. On by default. Without it only `format::syntax`,
 # `merge` and `diff::tree` compile, with their own dependencies: the `t3dd` tool links the
 # crate so, for its merge driver, on a machine where no game is built.
@@ -64,10 +64,10 @@ t3dd_reflect = { path = "../t3dd_reflect", optional = true }
 t3dd_ecs = { path = "../t3dd_ecs", optional = true }
 t3dd_command = { path = "../t3dd_command", optional = true }
 # Lot levee-scene (DEC-234, DEC-236): the settings the merged lots read, declared by the
-# derivation of t3dd_settings (docs/specs/P1/006-monde/01-scene-sommaire-et-validation.md amendment 19 point 1).
+# derivation of t3dd_settings (docs/specs/P1/006-monde/001-scene-sommaire-et-validation.md amendment 19 point 1).
 t3dd_settings = { path = "../t3dd_settings", optional = true }
 # Lot levee-scene (DEC-234): the dimensions of the maths, which the arrays of the values read
-# (docs/specs/P1/006-monde/01-scene-sommaire-et-validation.md amendment 19 point 8 (f)); the tests of the engine side read its
+# (docs/specs/P1/006-monde/001-scene-sommaire-et-validation.md amendment 19 point 8 (f)); the tests of the engine side read its
 # positions of the world, a kind of field they write and read.
 t3dd_math = { path = "../t3dd_math", optional = true }
 # Lot ecs-verdicts-par-type (ecs.md amendment 42 point (d)): a refusal of a walk of the

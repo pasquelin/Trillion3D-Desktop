@@ -27,7 +27,7 @@ unsafe_code = "forbid"
 missing_docs = "warn"
 unused_must_use = "deny"
 # The condition of compilation the analysis for the web sets, and nothing else
-# (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 17): declared here, so that no other compilation
+# (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, amendment 17): declared here, so that no other compilation
 # warns of an unknown condition.
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(t3dd_web_analysis)"] }
 
@@ -96,7 +96,7 @@ raw-cpuid = "11.6.0"
 memory-stats = "1.2.0"
 getrandom = "0.4.3"
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
-# The signature of the packages of shaders (docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md §3.14, §10; docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md,
+# The signature of the packages of shaders (docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md §3.14, §10; docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md,
 # amendment 49, point 9): Ed25519, MIT. Without its default options: a boundary verifies only; the
 # tooling, which draws the key of development and signs, turns on `random` (`getrandom`).
 ed25519-compact = { version = "2.6.1", default-features = false }
@@ -176,7 +176,7 @@ atomic_refcell = "0.1.14"
 # table: Linux for `t3dd_tasks`, Linux and Android for `t3dd_frame`, and Linux and Android
 # for `t3dd_topology`, which adds the `process` feature (docs/specs/P1/005-core-taches-threads/001-ordonnanceur-sommaire-et-validation.md, amendment 3),
 # Unix for `xtask`, which adds it too for the signals of the stop of a timed build
-# (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 43), and `t3dd_process_transport`, which adds it for the
+# (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, amendment 43), and `t3dd_process_transport`, which adds it for the
 # wait without taking back, with `event` and `net` under its `provider` option
 # (docs/specs/P1/001-core/001-core-sommaire-et-validation.md, amendment 74).
 # `time` (no dependency of its own): the monotonic clock of the system, which the futex wait of
@@ -204,9 +204,9 @@ proc-macro2 = "1.0.107"
 # engine's reflection (reglages.md §10, §3.11).
 # Optional in `t3dd_settings`, behind its `author-files` option: never in a shipped game.
 toml_edit = { version = "0.25.19", default-features = false, features = ["parse", "display"] }
-# Writes the floats of the player's file. Also the key of docs/specs/P1/006-monde/01-scene-sommaire-et-validation.md, §10.
+# Writes the floats of the player's file. Also the key of docs/specs/P1/006-monde/001-scene-sommaire-et-validation.md, §10.
 zmij = "1.0.23"
-# Scene (P1): the keys of docs/specs/P1/006-monde/01-scene-sommaire-et-validation.md, §10 and §14, with its versions and options,
+# Scene (P1): the keys of docs/specs/P1/006-monde/001-scene-sommaire-et-validation.md, §10 and §14, with its versions and options,
 # written by the lot L0b of core.md. `zmij` is declared once, above.
 # Pinned exactly, on the versions `toml_edit` above is built on: the scene and the settings
 # share one base parser (docs/specs/P1/001-core/163-reglages-sommaire-et-validation.md, §3.11). Its `unsafe` option is never on.
@@ -330,7 +330,7 @@ wasmtime = "50"
 # Editor (P3b, P8)
 muda = { version = "=0.21.2", default-features = false }
 rfd = { version = "=0.18.0", default-features = false }
-# The text of the controls (docs/specs/P3b/009-editeur/14-editeur-sommaire-et-validation.md §3.2, §10; DEC-192), on every target: the
+# The text of the controls (docs/specs/P3b/009-editeur/014-editeur-sommaire-et-validation.md §3.2, §10; DEC-192), on every target: the
 # fonts of the system and their fallback by script (Fontique: Core Text, DirectWrite,
 # Fontconfig), the layout of a line (Parley), its shaping (HarfRust), the outlines of the glyphs
 # (Skrifa, the version Parley takes), their rasterizing by coverage. Pinned exactly, default
@@ -401,7 +401,7 @@ inherits = "release"
 debug = "line-tables-only"
 strip = false
 
-# game-release: the shipped native game (DEC-204, docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.18). A
+# game-release: the shipped native game (DEC-204, docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md §15.18). A
 # panic in one system of the game is caught at that system's node of the scheduler, which
 # needs unwinding. Cargo sets the panic strategy for the whole executable, not per package,
 # so the whole game, engine included, unwinds; `release` keeps `abort` for the tools and
@@ -435,7 +435,7 @@ codegen-units = 16
 panic = "unwind"
 strip = false
 
-# web-release: the web export (DEC-211, DEC-215, docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.18).
+# web-release: the web export (DEC-211, DEC-215, docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md §15.18).
 # WebAssembly does not unwind by default: a panic stops the page or the game module, and
 # nothing in the engine relies on recovering from it. Kept apart from `game-release`.
 [profile.web-release]

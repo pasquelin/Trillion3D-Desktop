@@ -9,17 +9,17 @@
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-11-16 |
 | **Rôle de ce fichier** | Point d'entrée des specs de P1. Le brief demande `docs/specs/000-etudes/001-core/etude-reference.md` ; le périmètre étant trop large pour une seule lecture, il est réparti en plusieurs specs, listées ci-dessous. |
-| **Design associé** | `docs/specs/P1/001-core/001-core-sommaire-et-validation.md` et ses six compagnons (`docs/specs/P1/000-chantier/01-chantier-coeur.md`) |
+| **Design associé** | `docs/specs/P1/001-core/001-core-sommaire-et-validation.md` et ses six compagnons (`docs/specs/P1/000-chantier/001-chantier-coeur.md`) |
 
 ## Les specs de P1
 
 | Spec | Ce qu'elle couvre | Design qui s'en nourrit |
 |------|-------------------|--------------------------|
-| [`core-memoire-conteneurs`](../003-core-memoire-conteneurs/etude-reference.md) | allocateurs, mémoire plateforme, suivi mémoire, conteneurs | `core.md` |
-| [`core-taches-threads`](../005-core-taches-threads/etude-reference.md) | TaskGraph, système de tâches, threads nommés, affinité, synchronisation | `ordonnanceur.md` |
-| [`core-boucle-de-frame`](../002-core-boucle-de-frame/etude-reference.md) | phases d'une frame, tick, pas de temps, couplage jeu ↔ rendu, cadence | `frame.md` |
-| [`core-modele-objet`](../004-core-modele-objet/etude-reference.md) | objets, ramasse-miettes, réflexion, acteurs et composants, Mass | `ecs.md`, `scene.md` |
-| [`pilotage-et-automatisation`](../007-pilotage-et-automatisation/etude-reference.md) | console, ligne de commande, scripts, API distantes, MCP dans l'app de référence | `commandes.md`, `reglages.md` |
+| `core-memoire-conteneurs` | allocateurs, mémoire plateforme, suivi mémoire, conteneurs | `core.md` |
+| `core-taches-threads` | TaskGraph, système de tâches, threads nommés, affinité, synchronisation | `ordonnanceur.md` |
+| `core-boucle-de-frame` | phases d'une frame, tick, pas de temps, couplage jeu ↔ rendu, cadence | `frame.md` |
+| `core-modele-objet` | objets, ramasse-miettes, réflexion, acteurs et composants, Mass | `ecs.md`, `scene.md` |
+| `pilotage-et-automatisation` | console, ligne de commande, scripts, API distantes, MCP dans l'app de référence | `commandes.md`, `reglages.md` |
 
 Ce fichier ne remplace aucune d'elles : il les rassemble. Tout constat se lit dans la
 spec d'origine, avec son mécanisme et sa conséquence.

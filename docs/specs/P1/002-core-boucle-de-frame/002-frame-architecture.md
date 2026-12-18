@@ -277,13 +277,13 @@ vers un récepteur qui attend prend un verrou (`SyncWaker`, lu dans le même sou
 des pas. Apple conseille d'attendre un signal plutôt que de tourner ou de céder le cœur (une
 cession « peut durer jusqu'à 10 ms », présentation technique 110147, §8). Défaut : l'attente sur
 sémaphore seule ; une marge de boucle active ne s'ajoute que si la mesure la justifie
-(mesurée : ci-dessous, elle ne la justifie pas). Règle de Q-W1 (`docs/specs/P1/000-chantier/13-bancs-preparatoires-frame.md`) :
+(mesurée : ci-dessous, elle ne la justifie pas). Règle de Q-W1 (`docs/specs/P1/000-chantier/013-bancs-preparatoires-frame.md`) :
 l'attente sur sémaphore seule reste le défaut si son retard p99 est ≤ 250 µs (p99,9 ≤ 1 ms) sans
 dérive ; sinon on ajoute la plus petite marge active qui ramène le p99 sous 50 µs, à condition
 qu'elle coûte ≤ 2 % d'un cœur à 120 Hz.
 
 **Ce que la mesure a dit, sur la machine de mesure seulement** (MacBook Pro M2 Max, macOS 27 ; DEC-148 :
-ce n'est pas une référence ; fiche `docs/specs/P1/000-chantier/13-bancs-preparatoires-frame.md`, « Dépouillement de
+ce n'est pas une référence ; fiche `docs/specs/P1/000-chantier/013-bancs-preparatoires-frame.md`, « Dépouillement de
 `prep-frame-attente` ») :
 - **Q-W1 est manquée.** `park_timeout` se réveille en retard d'**environ un quart de l'attente**, jusqu'à
   environ 5 ms : à la grille de 120 Hz, 1,68 ms au p50 et 4,0 ms au p99 ; aux échéances relatives de

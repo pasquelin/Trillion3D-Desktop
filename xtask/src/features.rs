@@ -163,7 +163,7 @@ const CONDITION_OPTION: &str = "--cfg";
 const DENY_OPTION: &str = "--deny";
 
 /// The condition of compilation the analysis for the web sets, and nothing else sets
-/// (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 17). In this analysis a crate of the web
+/// (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, amendment 17). In this analysis a crate of the web
 /// target is compiled for the host too, when a crate of macros depends on it; code the web
 /// target never compiles states under it that it expects what the lists refuse. Declared once,
 /// in the lints of the workspace's manifest.

@@ -13,7 +13,7 @@ chantier = "P1"
 couche = 1
 design = "docs/specs/P1/007-pilotage-et-automatisation/001-commandes-sommaire-et-validation.md"
 kind = "socle"
-# Compiled and analysed for the browser (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.18): its files go
+# Compiled and analysed for the browser (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md §15.18): its files go
 # through `StorageBackend`, its clock through the foundation; `std::fs` only in the native
 # backend, behind `cfg(not(target_family = "wasm"))`.
 web-target = true

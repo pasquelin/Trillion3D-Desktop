@@ -29,7 +29,7 @@ t3dd_math = { path = "../t3dd_math" }
 
 [features]
 # The one writer of the signed table of the shaders (`write_seal_table`, `SealWritten`;
-# docs/specs/P3/013-shaders-et-pipelines/01-shaders-et-pipelines-sommaire-et-validation.md amendment 2, docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md amendment 72 line 1): turned
+# docs/specs/P3/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md amendment 2, docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md amendment 72 line 1): turned
 # on by the tooling (`xtask`) and by the tests of the readers only, never by a normal dependency of
 # the layer or of a boundary, so that a shipped game holds no writer. The tests of this crate
 # compile the writer without it (`cfg(any(test, feature = "write"))`), for their test of the bytes

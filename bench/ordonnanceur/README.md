@@ -11,7 +11,7 @@ jusqu'à « Les parties » est d'abord écrit pour « tir », la première.
 ## Partie « tir »
 
 Elle naît du
-lot `ordonnanceur-banc-tir` (`docs/specs/P1/000-chantier/03-lots.md`), qui avance une partie
+lot `ordonnanceur-banc-tir` (`docs/specs/P1/000-chantier/003-lots.md`), qui avance une partie
 d'`ordonnanceur-L6` par la décision du mainteneur du 2026-12-02, « Mesurer d'abord » — « On
 écrit d'abord une mesure d'un tir de minuteur, et on décide sur le chiffre. » Ce qu'il mesure et
 la règle qui décide sont arrêtés par `docs/specs/P1/005-core-taches-threads/001-ordonnanceur-sommaire-et-validation.md`, amendement 34, **point 30**

@@ -15,7 +15,7 @@ design = "docs/specs/P1/005-core-taches-threads/001-ordonnanceur-sommaire-et-val
 # Part of the foundation (docs/specs/P1/005-core-taches-threads/001-ordonnanceur-sommaire-et-validation.md §3.2): no project runs without
 # running its systems.
 kind = "socle"
-# Compiled for the browser too (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.18): threads come from a
+# Compiled for the browser too (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md §15.18): threads come from a
 # `ThreadProvider`, the clock from t3dd_base, and the code that starts a thread of the system
 # or sets its timer slack is under `cfg(not(target_family = "wasm"))`.
 web-target = true

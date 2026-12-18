@@ -22,7 +22,7 @@ mod games;
 mod justification;
 mod layers;
 /// The lists of the maintainer, written once, in the conformity package
-/// (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, §15.12).
+/// (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, §15.12).
 pub use conformity_check::maintainer_rules;
 pub mod manifest;
 mod modules;
@@ -45,7 +45,7 @@ use self::read::Declarations;
 pub use self::violation::Violation;
 
 /// What the check is given beyond the workspace: the values of its settings, resolved by the
-/// registry of the settings of the tooling (`docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md`, §15.12), or, for a
+/// registry of the settings of the tooling (`docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md`, §15.12), or, for a
 /// test, their defaults.
 #[derive(Debug, Clone)]
 pub struct Settings {

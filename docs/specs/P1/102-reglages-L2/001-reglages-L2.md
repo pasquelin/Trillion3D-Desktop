@@ -1,0 +1,20 @@
+# 102 — `reglages-L2`
+
+- **Famille** : P1
+- **État** : FAIT
+- **Ce que c'est** : t3dd_settings_macros, crate créée entière (simulation exige scope = track, DEC-136) ; sa s
+
+## La ligne du plan, telle qu'écrite
+
+Source : `docs/specs/P1/000-chantier/041-lots-reglages-md-14.md`
+
+- **Id** : `reglages-L2`
+- **Contenu** : `t3dd_settings_macros`, crate créée entière (`simulation` exige `scope = track`, DEC-136) ; sa seule ligne au manifeste de `t3dd_settings` et la réexportation de `lib.rs` ; seconde passe : `only_in`, refus d'un `debug.*` marqué `simulation` ; **troisième passe (demandes d'`ecs.md`, `scene.md`, `commandes.md`, `reglages.md`)** : `editor_settings_refuse_project_source` ; **DEC-226** : sa ligne de `tools/crates.tsv` et la carte régénérée, dans le commit qui crée la crate
+- **Fichiers possédés** : `crates/t3dd_settings_macros/**` ; la ligne `t3dd_settings_macros` de `tools/crates.tsv` ; `docs/regles/crates.md` (régénéré) ; par exception écrite (`reglages.md` §14, ligne L1), la ligne `t3dd_settings_macros` de `crates/t3dd_settings/Cargo.toml` et la ligne de réexportation de `crates/t3dd_settings/src/lib.rs`
+- **Dépend de** : `reglages-L1` (interface publiée) ; `ecs-L2` ; `core-L0` ; `core-L0b`
+- **Critère de fin** : compilation réussie et refusée ; `default_exists_once`
+- **Tests et bancs portés** : tests de la crate
+
+## Rapport
+
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

@@ -1,5 +1,5 @@
 //! `dev.settings_coverage.check`: the coverage of the settings, C-9 (docs/specs/P1/001-core/163-reglages-sommaire-et-validation.md
-//! §3.15; docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.4). The step `settings-coverage` of `tools/check.sh` is
+//! §3.15; docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md §15.4). The step `settings-coverage` of `tools/check.sh` is
 //! its call, writing no report.
 
 use t3dd_command::{command_args, command_result, command_set};

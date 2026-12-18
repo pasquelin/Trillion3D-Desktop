@@ -147,7 +147,7 @@ seules ; ce design applique la recommandation en attendant.
 
    **Réponse du mainteneur (2026-11-18, DEC-128)** : (a), conseil suivi. Une seule tentative : la
    maquette corrige ses trois points, un second tour de `prep-ecs` est mesuré, à un moment calme si
-   possible (consigne : `docs/specs/P1/000-chantier/10-bancs-preparatoires-ecs.md`, « Second tour (DEC-128) ») ; si
+   possible (consigne : `docs/specs/P1/000-chantier/010-bancs-preparatoires-ecs.md`, « Second tour (DEC-128) ») ; si
    l'écart dépasse encore 10 % sur une opération courante, ou 25 % sur les créations, destructions,
    ajouts et retraits, au-delà du bruit, le stockage est pris à `hecs` sans revenir au mainteneur
    (DEC-114) ; sinon le nôtre reste. Les lectures (a), (b) et (c) de Q-ECS1 sont confirmées.

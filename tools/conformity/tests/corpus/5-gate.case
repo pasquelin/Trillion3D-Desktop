@@ -12,6 +12,18 @@
 === crates/t3dd_a/src/lib.rs
 pub fn f() {}
 
+### case a-crate-with-code-and-a-validated-design-in-the-flat-specs | tool: 4
+=== crate t3dd_a P1 docs/specs/P1/001-a/01-a-sommaire-et-validation.md
+=== design docs/specs/P1/001-a/01-a-sommaire-et-validation.md validated
+=== crates/t3dd_a/src/lib.rs
+pub fn f() {}
+
+### case a-crate-with-code-and-a-submitted-design-in-the-flat-specs | tool: 4,5
+=== crate t3dd_a P1 docs/specs/P1/001-a/01-a-sommaire-et-validation.md
+=== design docs/specs/P1/001-a/01-a-sommaire-et-validation.md submitted
+=== crates/t3dd_a/src/lib.rs
+pub fn f() {}
+
 ### case a-crate-with-code-and-a-submitted-design | tool: 5
 === crate t3dd_a P1 plans/a.md
 === design plans/a.md submitted

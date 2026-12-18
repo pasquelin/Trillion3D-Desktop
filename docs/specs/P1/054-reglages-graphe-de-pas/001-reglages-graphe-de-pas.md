@@ -1,0 +1,20 @@
+# 054 — `reglages-graphe-de-pas`
+
+- **Famille** : P1
+- **État** : FAIT
+- **Ce que c'est** : une nouvelle valeur d'un réglage partagé à cible step_graph recompile le graphe de pas : a
+
+## La ligne du plan, telle qu'écrite
+
+Source : `docs/specs/P1/000-chantier/033-lots-lignes-de-tableau-id.md`
+
+- **Id** : `reglages-graphe-de-pas` (créé par le conducteur le 2026-12-10, conformité d'`ecs-L7d` ; `ecs.md` amendement 53 point 3, amendement 27 point 2, `reglages.md`)
+- **Contenu** : **une nouvelle valeur d'un réglage partagé à cible `step_graph` recompile le graphe de pas** : aujourd'hui `ecs.spatial.depth_passes` (et `ecs.authority.*`) changés sur un hôte en marche ne sont vus ni par `take_changed_sets` ni par `pending_reloads` ; le service des réglages expose les valeurs partagées qui attendent un rechargement de cette cible, le nœud S3 les lit, recompile, puis accuse `Reloaded` une fois les graphes en vigueur ; amendements de `reglages.md` et d'`ecs.md` à son départ
+- **Fichiers possédés** : à fixer à son départ par amendement (`t3dd_settings`, `crates/t3dd_module/src/host/serve.rs`, ses essais)
+- **Dépend de** : `ecs-L7d` fusionné (fait)
+- **Critère de fin** : ses tests ; `tools/check.sh`
+- **Tests et bancs portés** : `ecs.spatial.depth_passes` écrit sur un hôte en marche : le graphe suivant compte le nouveau nombre de nœuds ; même essai pour un réglage `ecs.authority.*` ; **fusionné le 2026-12-10** : `reglages.md` 39, `ecs.md` 55 et `core.md` 51 (validés par le conducteur), trois tours de relecture complète, conformité finale et ses retouches, `tools/check.sh` passé en entier ; défaut en plus corrigé : la façade jetait une recette renouvelée ; les mondes non principaux portés par `mondes-graphe-de-pas`
+
+## Rapport
+
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

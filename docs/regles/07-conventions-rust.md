@@ -18,7 +18,7 @@
   qui les expliquent, dans le seul fichier `tools/conformity/src/vocabulary_patterns.rs`
   (confirmé par le mainteneur, DEC-119) ; et ses gabarits (`tools/conformity/templates/`),
   qui sont le texte des documents de développement qu'ils produisent
-  (`docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md`, §15.7 et amendement 15, point 10).
+  (`docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md`, §15.7 et amendement 15, point 10).
 - Les termes génériques du métier sont permis : ils n'appartiennent à personne.
 - **Rien en dur.** Aucun nombre littéral nu sur une valeur de comportement, de qualité, de
   coût ou de limite : c'est un réglage déclaré, avec un défaut (règle n°4). Les rares
@@ -135,7 +135,7 @@ solution est possible sans lui. Trois écrits précèdent donc tout `unsafe` :
 | 3 | Ce que l'`unsafe` enveloppe | Les appels ou le point exact, et l'invariant qui les rend sûrs. |
 
 Ils s'écrivent dans le design, section « Frontières non Rust ». En P0, qui n'a pas de
-design à valider, ils s'écrivent dans `docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md`. Sans eux, pas
+design à valider, ils s'écrivent dans `docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md`. Sans eux, pas
 d'`unsafe` : la relecture de conformité le relève comme un écart.
 
 Une solution sans `unsafe` qui existe mais fait moins bien se dit aussi : ce qu'elle

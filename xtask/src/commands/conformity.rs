@@ -1,6 +1,6 @@
 //! `dev.conformity.check`, `dev.crate_map.generate` and `dev.spec_index.generate`: the check of
 //! the rules of the project and the two generators of development documents, whose logic lives
-//! in the conformity package (`conformity_check`, docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.7), which depends
+//! in the conformity package (`conformity_check`, docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md §15.7), which depends
 //! on nothing of the engine; the step `conformity` of `tools/check.sh` runs its binary.
 
 use std::fs;
@@ -343,9 +343,9 @@ pub mod commands {
         })
     }
 
-    /// Write the index of the specs and the head of the specs of P1 from the specs.
+    /// Write the index of the studies and the head of the specs of P1 from the studies.
     ///
-    /// The files are `docs/specs/README.md` and `docs/specs/core.md`. The index counts, per
+    /// The files are `docs/specs/000-etudes/index-des-etudes.md` and `docs/specs/000-etudes/001-core/etude-reference.md` (the head only when its file exists). The index counts, per
     /// spec, its defects, the serious ones, its requirements, its questions, its assertions to
     /// check and its words, and the defects that cite each default D1 to D16; the head gathers
     /// the serious defects of the specs of P1. Each file is written only when it differs: the
@@ -406,19 +406,18 @@ mod tests {
         // The root of the repository this tool lies in: the generators read its files.
         let root = bench_runner::test_support::repository_root();
         let map = conformity_check::crate_map::generate(root).map_err(|error| failed(&error))?;
-        let [index, head] =
-            conformity_check::spec_index::generate(root).map_err(|error| failed(&error))?;
-        let files = [(conformity_check::crate_map::CRATE_MAP, map), index, head];
+        let mut files = vec![(conformity_check::crate_map::CRATE_MAP, map)];
+        files.extend(conformity_check::spec_index::generate(root).map_err(|error| failed(&error))?);
         let directory = TemporaryDirectory::create("generated");
         for (path, _) in &files {
             directory.write(path, "former\n");
         }
         let first = write_generated(directory.path(), &files)?;
-        assert_eq!(first.written.len(), 3);
+        assert_eq!(first.written.len(), files.len());
         assert!(first.unchanged.is_empty());
         let second = write_generated(directory.path(), &files)?;
         assert!(second.written.is_empty());
-        assert_eq!(second.unchanged.len(), 3);
+        assert_eq!(second.unchanged.len(), files.len());
         for (path, text) in &files {
             assert_eq!(&directory.read(path)?, text);
         }

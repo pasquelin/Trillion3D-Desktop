@@ -13,7 +13,7 @@ chantier = "P1"
 couche = 1
 design = "docs/specs/P1/001-core/163-reglages-sommaire-et-validation.md"
 kind = "socle"
-# Compiled for the browser (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.18): the registry runs in the web
+# Compiled for the browser (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md §15.18): the registry runs in the web
 # export.
 web-target = true
 # t3dd_base is public: the worlds, steps, module names, hosts, rates, color spaces and keys

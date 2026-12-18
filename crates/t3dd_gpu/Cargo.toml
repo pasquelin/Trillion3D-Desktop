@@ -126,7 +126,7 @@ allocation-counter = { workspace = true }
 # The reference backend of the tests of the crate, compiled without its option: the seal it checks.
 ed25519-compact = { workspace = true }
 # The writer of the signed table, for the packages the tests of the reference verify
-# (docs/specs/P3/013-shaders-et-pipelines/01-shaders-et-pipelines-sommaire-et-validation.md amendment 2): never in the shipped crate.
+# (docs/specs/P3/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md amendment 2): never in the shipped crate.
 t3dd_gpu_words = { path = "../t3dd_gpu_words", features = ["write"] }
 t3dd_alloc = { path = "../t3dd_alloc", features = ["counting"] }
 

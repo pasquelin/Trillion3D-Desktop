@@ -1,5 +1,5 @@
 //! `dev.crate_skeleton.create`: the crates of `tools/crates.tsv` that do not exist yet, made
-//! empty, never one that exists (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.7, question A1; the generator in
+//! empty, never one that exists (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md §15.7, question A1; the generator in
 //! bash it replaces wrote the same files, byte for byte).
 //!
 //! Each crate made has a manifest that names its work package, its layer and its design, and a

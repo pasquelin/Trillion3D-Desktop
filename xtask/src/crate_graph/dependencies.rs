@@ -31,12 +31,12 @@ use super::violation::Violation;
 /// The table of the root manifest that declares the dependencies of the workspace.
 const WORKSPACE_DEPENDENCIES_TABLE: &str = "workspace.dependencies";
 
-/// The directory of the specs, under the workspace root: the designs are the files of the folder
-/// `spec-technique` of each spec, `<family>/<spec>/spec-technique/<design>.md`.
+/// The directory of the specs, under the workspace root: the designs are the heads of designs in
+/// the folder of each spec, `<family>/<spec>/<NN>-<design>-sommaire-et-validation.md`.
 const SPEC_DIRECTORY: &str = conformity_check::layout::SPECS_FOLDER;
 
-/// Extension of a design: a file of Markdown.
-const DESIGN_EXTENSION: &str = conformity_check::layout::MARKDOWN_EXTENSION;
+/// What the name of the file of the head of a design ends with.
+const DESIGN_HEAD_SUFFIX: &str = conformity_check::layout::DESIGN_HEAD_SUFFIX;
 
 /// The heading of the section of a design that lists its dependencies.
 const STACK_HEADING: &str = "## 10. Stack et dépendances";
@@ -200,17 +200,14 @@ fn design_citations(root: &Path) -> Result<(BTreeSet<String>, BTreeSet<String>)>
     let mut designs = Vec::new();
     for family in read_directories(&directory)? {
         for spec in read_directories(&family)? {
-            let technical = spec.join(conformity_check::layout::TECHNICAL_SPEC);
-            if !technical.is_dir() {
-                continue;
-            }
-            let entries = fs::read_dir(&technical).map_err(Error::io(action::READ, &technical))?;
+            let entries = fs::read_dir(&spec).map_err(Error::io(action::READ, &spec))?;
             for entry in entries {
-                let path = entry.map_err(Error::io(action::READ, &technical))?.path();
+                let path = entry.map_err(Error::io(action::READ, &spec))?.path();
                 if path.is_file()
                     && path
-                        .extension()
-                        .is_some_and(|extension| extension == DESIGN_EXTENSION)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.ends_with(DESIGN_HEAD_SUFFIX))
                 {
                     designs.push(path);
                 }
@@ -438,7 +435,7 @@ mod tests {
             &design("SOUMIS", "P2", "ash"),
         );
         directory.write(
-            "docs/specs/P1/001-core/spec-technique/notes.txt",
+            "docs/specs/P1/001-core/02-core-notes.txt",
             "| `ignored` |\n",
         );
         directory.write(STACK_RULE, STACK);

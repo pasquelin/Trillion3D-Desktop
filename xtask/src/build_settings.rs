@@ -1,6 +1,6 @@
 //! `dev.build_settings.check`: the tests of each crate that reads a numeric build setting,
 //! played again with every one of its build settings at the least value it admits, then at the
-//! most (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, §15; docs/specs/P1/001-core/163-reglages-sommaire-et-validation.md §3.13). A build setting is
+//! most (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, §15; docs/specs/P1/001-core/163-reglages-sommaire-et-validation.md §3.13). A build setting is
 //! otherwise compiled at its default only, and the effect of another value seen by hand.
 //!
 //! The tool never knows the bounds: they are expressions of each crate. It gives the variable
@@ -12,7 +12,7 @@
 //! The crates and their variables are read from the declarations, never written here: each
 //! call of `build_setting!` that the check of the hard-coded values lists, its crate the member
 //! of the workspace whose folder holds its file, and every member whose code compiles that file
-//! as one of its own, by a `#[path]` on a module or an `include!` (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md,
+//! as one of its own, by a `#[path]` on a module or an `include!` (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md,
 //! amendment 22 point 3): such a member compiles the setting too, read from the same variable,
 //! so its tests are played with the same variables. A crate is tested with its own features
 //! permitted on this system on (`cargo test --package` takes no feature of another member), in a

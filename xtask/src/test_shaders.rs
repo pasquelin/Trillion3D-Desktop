@@ -1,4 +1,4 @@
-//! The seal of the test shaders, `dev.test_shaders.generate` (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md,
+//! The seal of the test shaders, `dev.test_shaders.generate` (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md,
 //! amendments 49 and 50; docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md §3.14 and amendment 62, lines 7 and 13).
 //!
 //! The boundary of a graphics API takes only sealed artifacts: a table of the BLAKE3 hashes of
@@ -44,7 +44,7 @@ use crate::process;
 use crate::settings::TestShadersSettings;
 
 /// Fixed (structure): the folder of the key of development, under the folder of data of the
-/// person (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 49, point 3).
+/// person (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, amendment 49, point 3).
 const KEY_FOLDER: &str =
     t3dd_base::joined_text!(t3dd_user_folders::ENGINE_USER_FOLDER, "/dev-shader-key");
 
@@ -104,7 +104,7 @@ const MADE_SUFFIX: &str = "new";
 const OLD_SUFFIX: &str = "old";
 
 /// Fixed (format): what starts a line of the head of a source that names the capabilities it
-/// needs of the device, separated by commas (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 50, point 6).
+/// needs of the device, separated by commas (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, amendment 50, point 6).
 const NEEDS_MARK: &str =
     t3dd_base::joined_text!(crate::rust_text::LINE_COMMENT, " ", NEEDS_WORD, ":");
 
@@ -481,7 +481,7 @@ fn publish_seed(path: &Path, seed: &Seed) -> Result<()> {
 }
 
 /// The key of development of the machine, drawn once, at the first call, by `getrandom`, and kept
-/// in the folder of data `data` (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 49, point 3).
+/// in the folder of data `data` (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, amendment 49, point 3).
 pub fn machine_key(data: Option<&Path>) -> Result<KeyPair> {
     let path = seed_path(data)?;
     let key = match read_seed(&path, true)? {
@@ -595,7 +595,7 @@ pub fn version_numbers(version: &str) -> [u64; VERSION_NUMBERS] {
 /// kept once. A line that holds [`NEEDS_WORD`] and is not read as one, in the head or past it, is
 /// refused: a need never goes unseen. Whether the engine knows each name is the boundary's to
 /// judge: its list lives in `t3dd_gpu`, which the tooling does not take
-/// (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 50, point 14).
+/// (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, amendment 50, point 14).
 fn needs_of(shown: &str, text: &str) -> Result<Vec<String>> {
     let text = text
         .strip_prefix(bench_runner::BYTE_ORDER_MARK)
@@ -959,7 +959,7 @@ pub fn package_dir(target_directory: &Path, settings: &TestShadersSettings) -> R
     )
 }
 
-/// Seals the test shaders as `request` asks (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 49, points 1 to
+/// Seals the test shaders as `request` asks (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, amendment 49, points 1 to
 /// 4; amendment 50): the key drawn if it is not there, even when the seal does nothing, so that
 /// the builds stay the same from one day to the next. Without Metal, nothing is compiled
 /// (`not_apple`), and a key that cannot be drawn is said in `key_failure`, its `trust_key` empty,
@@ -980,7 +980,7 @@ pub fn seal(request: &SealRequest<'_>) -> std::result::Result<Sealed, SealError>
         artifacts: Vec::new(),
     };
     // Without Metal nothing is signed: a key that cannot be drawn is said, never a failure
-    // (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 50, point 10).
+    // (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, amendment 50, point 10).
     if !request.metal {
         return Ok(match machine_key(request.data_folder) {
             Ok(key) => skipped(Skipped::NotApple, key_text(&key.pk), None),
@@ -1225,7 +1225,7 @@ mod tests {
     /// The seal from end to end, on a system with Metal and the real `slangc` (`T3DD_SLANGC`, or
     /// the first of the `PATH`): a source of a triangle compiled into a `metallib` of Metal, the
     /// table holding its hash, signed by the key of the machine of the test. Elsewhere it says
-    /// `skipped:` and passes (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 49, point 10, the criterion of
+    /// `skipped:` and passes (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, amendment 49, point 10, the criterion of
     /// the end of the lot).
     #[test]
     fn the_real_slangc_seals_a_triangle() -> Outcome {

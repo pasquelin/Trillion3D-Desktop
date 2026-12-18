@@ -13,7 +13,7 @@ DEC-101 (chaque fonctionnalité est un module que le projet choisit), DEC-132 (t
 
 ### 1.2 Ce que le dépôt prévoit déjà
 
-Le format de scène (`docs/specs/P1/006-monde/01-scene-sommaire-et-validation.md`) a été pensé pour git. Bonne base.
+Le format de scène (`docs/specs/P1/006-monde/001-scene-sommaire-et-validation.md`) a été pensé pour git. Bonne base.
 
 | Ce qui existe | Où | Marque |
 |---|---|---|

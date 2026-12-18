@@ -389,7 +389,7 @@ type SendSignal<'a> = &'a mut dyn FnMut(Signal, &[u32]) -> BTreeSet<u32>;
 /// is frozen at once, before anything is read, so that it starts nothing more while the list is
 /// read; each process read is frozen in turn, and the tree read again until it holds no new one
 /// (a frozen process starts no other), then all are stopped at once. No signal goes to a number
-/// the system may have given again to another process (`docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md`, amendment
+/// the system may have given again to another process (`docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md`, amendment
 /// 43). Each reading is tried as `tries` says.
 #[cfg(unix)]
 fn stop(id: u32, tries: Tries, _rounds: NonZeroU32, root_waited: RootWaited<'_>) {

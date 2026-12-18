@@ -11,9 +11,9 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 1
-design = "docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md"
+design = "docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md"
 
-# The analysis of the syntax, and nothing of the engine (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md amendment 33,
+# The analysis of the syntax, and nothing of the engine (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md amendment 33,
 # point 2): only the crates of procedural macros take this crate, so it is built for the machine
 # that compiles and never enters a program. No `web-target`: it compiles on that machine only.
 # `quote` writes the few pieces of an expansion every macro writes alike (a check at compile

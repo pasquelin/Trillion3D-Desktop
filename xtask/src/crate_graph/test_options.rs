@@ -1,6 +1,6 @@
 //! The one list of what stays out of a shipped build, `tools/hors-livre.tsv`: the options of the
 //! tests, the modules of their aids, the programs of the tooling, and the only exceptions wanted
-//! in a shipped build, each with its reason (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 46). Read by the
+//! in a shipped build, each with its reason (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, amendment 46). Read by the
 //! rule of the manifests (`test_support`), by the rule of the sources (`test_modules`) and by
 //! `dev.shipped_build.check`; a line that names nothing of the workspace any more is refused
 //! ([`check`], [`TestOptionList::check_modules`]), so the list keeps nothing dead. `test-support`

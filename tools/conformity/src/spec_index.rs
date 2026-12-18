@@ -1,5 +1,6 @@
-//! The index of the specs, `docs/specs/000-etudes/index-des-etudes.md`, and the head of
-//! the specs of P1, `docs/specs/000-etudes/001-core/etude-reference.md`, written from the specs themselves (`dev.spec_index.generate`): their
+//! The index of the studies, `docs/specs/000-etudes/index-des-etudes.md`, and the head of
+//! the specs of P1, `docs/specs/000-etudes/001-core/etude-reference.md`, written from the studies
+//! themselves (`dev.spec_index.generate`): their
 //! defects, how serious, the defaults D1 to D16 they cite. Their fixed texts are the templates
 //! `templates/spec-index.md` and `templates/spec-head.md`, and the specs they list, in their
 //! order, are those of `templates/spec-order.txt`: change the templates, never the files they
@@ -9,7 +10,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::crate_map::{GenerateError, fill, read};
-use crate::layout::{REFERENCE_STUDY, SPECS_FOLDER};
+use crate::layout::{GENERAL_STUDIES, REFERENCE_STUDY, SPECS_FOLDER};
 use crate::text::numbered_lines;
 
 /// The index, relative to the root of the repository.
@@ -38,9 +39,6 @@ const SHARED_WORK_PACKAGE: &str = " (transverse)";
 pub(crate) const DEFAULTS: usize = 16;
 /// What starts the citation of a default in a cell, before its number.
 const DEFAULT_MARK: u8 = b'D';
-
-/// Fixed (format): the files [`generate`] writes, the index of the specs and their head.
-pub const GENERATED_FILES: usize = 2;
 
 /// Fixed (format): the field of the identifier of a defect in its row, counted from 1 as
 /// [`Row::field`] counts them (the first field is empty, before the first `|`): the first cell
@@ -83,19 +81,16 @@ pub fn ordered_specs() -> Vec<(&'static str, bool)> {
 }
 
 /// The index and the head of the specs of the repository at `root`: each file, relative to the
-/// root, with its text.
-pub fn generate(root: &Path) -> Result<[(&'static str, String); GENERATED_FILES], GenerateError> {
+/// root, with its text. Only the studies that exist are listed, the others of the order are
+/// skipped; the head is left out when its file does not exist.
+pub fn generate(root: &Path) -> Result<Vec<(&'static str, String)>, GenerateError> {
     let order = ordered_specs();
     let mut specs = Vec::with_capacity(order.len());
     for (name, of_p1) in &order {
-        let Some(folder) = spec_folder(root, name) else {
-            return Err(GenerateError {
-                message: format!(
-                    "spec absent: {SPECS_FOLDER}/<family>/<NNN>-{name}/{REFERENCE_STUDY}.md"
-                ),
-            });
+        let Some(folder) = study_folder(root, name) else {
+            continue;
         };
-        let path = format!("{SPECS_FOLDER}/{folder}/{REFERENCE_STUDY}.md");
+        let path = format!("{SPECS_FOLDER}/{GENERAL_STUDIES}/{folder}/{REFERENCE_STUDY}.md");
         specs.push((*name, *of_p1, read(root, &path)?, folder));
     }
     let read_specs: Vec<Spec<'_>> = specs
@@ -110,7 +105,7 @@ pub fn generate(root: &Path) -> Result<[(&'static str, String); GENERATED_FILES]
         let word_count = word_count(text);
         words += word_count;
         rows.push_str(&format!(
-            "| [`{name}`](../{folder}/{REFERENCE_STUDY}.md) | {} | `{}-F#` | {} | {} | {} | {} | {} | {word_count} |\n",
+            "| [`{name}`]({folder}/{REFERENCE_STUDY}.md) | {} | `{}-F#` | {} | {} | {} | {} | {} | {word_count} |\n",
             work_package(text),
             prefix(spec),
             spec.defects.len(),
@@ -162,58 +157,43 @@ pub fn generate(root: &Path) -> Result<[(&'static str, String); GENERATED_FILES]
             ));
         }
     }
-    Ok([
-        (
-            SPEC_INDEX,
-            fill(
-                INDEX_TEMPLATE,
-                &[("spec-rows", rows), ("default-rows", default_rows)],
-            )?,
-        ),
-        (
+    let mut files = vec![(
+        SPEC_INDEX,
+        fill(
+            INDEX_TEMPLATE,
+            &[("spec-rows", rows), ("default-rows", default_rows)],
+        )?,
+    )];
+    if root.join(SPEC_HEAD).is_file() {
+        files.push((
             SPEC_HEAD,
             fill(HEAD_TEMPLATE, &[("serious-defects", serious_defects)])?,
-        ),
-    ])
+        ));
+    }
+    Ok(files)
 }
 
-/// The folder of the spec `name`, from the folder of the specs, as `<family>/<NNN>-<name>`: the
-/// folder of a family that holds a folder of that name, after its number and its dash, with the
-/// study of the reference app in it. The first in the order of the names.
-fn spec_folder(root: &Path, name: &str) -> Option<String> {
-    let mut families: Vec<_> = std::fs::read_dir(root.join(SPECS_FOLDER))
+/// The folder of the study of the spec `name`, `<NNN>-<name>`, in the folder of the studies: the
+/// folder of that name, after its number and its dash, with the study of the reference app in
+/// it. `None` when the study does not exist (the spec is written, its study is deleted).
+fn study_folder(root: &Path, name: &str) -> Option<String> {
+    let mut folders: Vec<_> = std::fs::read_dir(root.join(SPECS_FOLDER).join(GENERAL_STUDIES))
         .ok()?
         .filter_map(Result::ok)
-        .filter(|entry| entry.path().is_dir())
         .collect();
-    families.sort_by_key(std::fs::DirEntry::file_name);
-    for family in families {
-        let Ok(entries) = std::fs::read_dir(family.path()) else {
-            continue;
-        };
-        let mut folders: Vec<_> = entries.filter_map(Result::ok).collect();
-        folders.sort_by_key(std::fs::DirEntry::file_name);
-        for folder in folders {
-            let folder_name = folder.file_name().to_string_lossy().into_owned();
-            let named = folder_name.split_once('-').is_some_and(|(number, rest)| {
-                rest == name
-                    && !number.is_empty()
-                    && number.bytes().all(|byte| byte.is_ascii_digit())
-            });
-            if named
-                && folder
-                    .path()
-                    .join(format!("{REFERENCE_STUDY}.md"))
-                    .is_file()
-            {
-                return Some(format!(
-                    "{}/{folder_name}",
-                    family.file_name().to_string_lossy()
-                ));
-            }
-        }
-    }
-    None
+    folders.sort_by_key(std::fs::DirEntry::file_name);
+    folders.into_iter().find_map(|folder| {
+        let folder_name = folder.file_name().to_string_lossy().into_owned();
+        let named = folder_name.split_once('-').is_some_and(|(number, rest)| {
+            rest == name && !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+        });
+        (named
+            && folder
+                .path()
+                .join(format!("{REFERENCE_STUDY}.md"))
+                .is_file())
+        .then_some(folder_name)
+    })
 }
 
 /// How the defects of the specs cite the defaults of the brief, by the number of the default

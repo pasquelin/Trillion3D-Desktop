@@ -8,7 +8,7 @@ Design et lot : $ARGUMENTS
 1. Ouvre `docs/design/<design>.md`. Si son bloc « Validation » ne porte pas
    `Statut : VALIDÉ`, ou si son en-tête porte `AMENDÉ`, **arrête-toi** : rien ne se code
    avant validation. Seule exception : `workspace` (P0), dispensé par DEC-013 ; le lot est
-   alors une tâche numérotée de `docs/specs/P0/000-chantier/01-chantier-squelette.md`.
+   alors une tâche numérotée de `docs/specs/P0/000-chantier/001-chantier-squelette.md`.
 2. Vérifie que le design et ce dont le lot dépend sont committés sur `develop` : l'arbre de
    travail du lot part de là. Sinon, committe-les toi-même (DEC-079), sans toucher au bloc
    « Validation ».

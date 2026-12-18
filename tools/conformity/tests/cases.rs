@@ -13,7 +13,7 @@ use conformity_check::vocabulary_patterns::pattern;
 use conformity_check::{Section, Settings, Severity, check, check_with};
 use corpus::{Action, Case, cases, make};
 
-/// The reports the port answers (`docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md`, §15.7; `docs/specs/000-etudes/suivi/ETAT.md`): each
+/// The reports the port answers (`docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md`, §15.7; `docs/specs/000-etudes/suivi/ETAT.md`): each
 /// is covered by at least one case. The lints of the manifests of the benches
 /// (`[lints.cargo] unused_dependencies`) are the check of the benches (`dev.bench.check`), tested
 /// with it.
@@ -218,11 +218,17 @@ fn an_identifier_of_the_studied_form_is_a_warning_in_specs_and_designs() -> Resu
     let admitted = pattern("identifier-allowed", 0).ok_or("no identifier admitted")?;
     let text = format!("# Notes\n\nthe type FAbcd, and {admitted}\n");
     let files = [
-        ("docs/specs/P1/001-more/etude-reference.md", text.as_str()),
-        ("docs/specs/P1/001-more/spec-technique/b.md", text.as_str()),
+        (
+            "docs/specs/000-etudes/001-more/etude-reference.md",
+            text.as_str(),
+        ),
+        (
+            "docs/specs/P1/001-more/01-more-sommaire-et-validation.md",
+            text.as_str(),
+        ),
         // A study and the file of a lot, among the specs, are warned of nothing.
-        ("docs/specs/P1/001-more/etudes/d.md", text.as_str()),
-        ("docs/specs/P1/002-lot/", text.as_str()),
+        ("docs/specs/000-etudes/001-more/etudes/d.md", text.as_str()),
+        ("docs/specs/P1/002-lot/01-lot.md", text.as_str()),
         ("docs/notes/c.md", text.as_str()),
     ];
     let warnings = findings_of(
@@ -236,12 +242,12 @@ fn an_identifier_of_the_studied_form_is_a_warning_in_specs_and_designs() -> Resu
         [
             (
                 "engine-like-identifier",
-                "docs/specs/P1/001-more/etude-reference.md".to_owned(),
+                "docs/specs/000-etudes/001-more/etude-reference.md".to_owned(),
                 3
             ),
             (
                 "engine-like-identifier",
-                "docs/specs/P1/001-more/spec-technique/b.md".to_owned(),
+                "docs/specs/P1/001-more/01-more-sommaire-et-validation.md".to_owned(),
                 3
             ),
         ]
@@ -251,7 +257,7 @@ fn an_identifier_of_the_studied_form_is_a_warning_in_specs_and_designs() -> Resu
 }
 
 /// A refusal of the Rust says the line it is on, as the other findings do
-/// (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 15).
+/// (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, amendment 15).
 #[test]
 fn a_refusal_of_rust_says_its_line() -> Result<(), String> {
     let found = errors_of(
@@ -307,7 +313,7 @@ fn a_code_block_of_a_spec_is_refused_once() -> Result<(), String> {
     let found = errors_of(
         "spec-block",
         &[(
-            "docs/specs/P1/001-more/etude-reference.md",
+            "docs/specs/000-etudes/001-more/etude-reference.md",
             "# Notes\n\n```\nx\n```\n",
         )],
         Section::Documentation,
@@ -316,7 +322,7 @@ fn a_code_block_of_a_spec_is_refused_once() -> Result<(), String> {
         found,
         [(
             "spec-code-block",
-            "docs/specs/P1/001-more/etude-reference.md".to_owned(),
+            "docs/specs/000-etudes/001-more/etude-reference.md".to_owned(),
             3
         )]
     );

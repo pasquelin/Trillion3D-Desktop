@@ -77,7 +77,7 @@ Questions de la spec :
 |-------|-----------------|
 | `core-boucle-de-frame.md`, `Q-9` : commandes aux frontières de frame sans coût sans client | §5 : une lecture atomique de file par frontière ; aucun thread, aucune socket tant que le point d'entrée est éteint |
 | `core-boucle-de-frame.md`, `FRM-F14` : pause, ralenti, pas-à-pas dépendants d'un contrôleur ou de l'éditeur | Les commandes `frame.*` (de `frame.md`) passent par ce registre, sans joueur ni objet de jeu ; une frontière « commandes seules » s'applique même en pause (§5) |
-| `docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md` §9 : rattacher l'outillage de P0 | §3.14 |
+| `docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md` §9 : rattacher l'outillage de P0 | §3.14 |
 
 ### Étude `trillion3d-actions-et-mcp.md` : `EX-1` à `EX-20`, `Q-1` à `Q-14`
 

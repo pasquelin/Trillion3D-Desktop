@@ -303,7 +303,7 @@ réponse finale de la commande les lise, et copiés à la réponse dans un secon
 issues (`module.switch_outcomes_kept` enregistrements), écrit par l'hôte seul, que relit
 `module.get_switch_outcome` (amendement 25 points 265, 267 et 269).
 
-Contrôles ajoutés à `crate-graph` (amendement de `docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md`, lot
+Contrôles ajoutés à `crate-graph` (amendement de `docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md`, lot
 d'outillage de P1, §14) :
 
 | Contrôle | Refuse |

@@ -63,13 +63,13 @@ ne recalcule rien quand rien ne change » (règle de code) ne doit pas faire exc
 |----------|-------------------------------|
 | `docs/specs/000-etudes/032-upscaling-temporel/etude-reference.md` | y ajouter, en observation de l'app de référence, le seuil de nombre d'échantillons de jitter selon la fraction ; ne rien changer d'autre (lecture) ; les questions Q-1 à Q-12 sont reprises par `upscaling.md` |
 | `docs/design/upscaling.md` (P3) | écrire R1 à R5, R9, R10 ; table « capacité, chemin, repli » du §6.1 ; règle R2 ; tailles dynamiques ; un état d'échantillonneur par pas de 16 ; une variante de shader par famille ; adaptateurs de fabricants en modules |
-| `docs/specs/P3/014-renderer-scene-et-culling/01-renderer-sommaire-et-validation.md` (P3) | vitesse universelle, masques, tampon de données de débruitage, indicateur de pré-exposition |
+| `docs/specs/P3/014-renderer-scene-et-culling/001-renderer-sommaire-et-validation.md` (P3) | vitesse universelle, masques, tampon de données de débruitage, indicateur de pré-exposition |
 | `docs/design/eclairage.md` (P3) | réserve de la place de l'agrandisseur après le rendu, avant le bloom ; vitesse et exposition fournies |
 | `docs/design/niveaux-de-rendu.md` (P3) | paliers A à D du §6.2 ; une valeur de chaque réglage par palier |
 | `docs/design/image-finale.md` (P3c) | R6 (lot réseau), R8 ; budget de 8,33 ms du §4.12 ; modules profondeur de champ, flou, grain, éclats ; tonage par table 3D |
 | `docs/design/presentation-et-latence.md` (P2) | point d'accroche de génération d'images après le tonage ; compteurs « rendues » et « affichées » |
 | `docs/regles/03-techniques-de-pointe.md` | y inscrire R1 à R10 à la verrouillage de l'étude |
-| `docs/specs/P3/000-chantier/01-chantier-renderer.md`, `P3c-image-complete.md` | inscrire cette étude comme entrée obligatoire ; P3c : ajouter profondeur de champ, flou, grain, lentille, réseau |
+| `docs/specs/P3/000-chantier/001-chantier-renderer.md`, `P3c-image-complete.md` | inscrire cette étude comme entrée obligatoire ; P3c : ajouter profondeur de champ, flou, grain, lentille, réseau |
 | `docs/specs/000-etudes/suivi/risques.md` | ajouter le risque « brevets d'agrandissement et de génération d'images » (§3) |
 | `docs/specs/P1/007-pilotage-et-automatisation/001-commandes-sommaire-et-validation.md`, `reglages.md` | commandes : choisir l'agrandisseur, la qualité, lire l'état de l'historique, forcer une coupure ; réglages : paliers, bornes, vitesses d'adaptation |
 

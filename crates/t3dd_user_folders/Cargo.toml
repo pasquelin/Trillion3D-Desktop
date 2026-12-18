@@ -15,7 +15,7 @@ design = "docs/specs/P1/001-core/001-core-sommaire-et-validation.md"
 # Part of the foundation (docs/specs/P1/001-core/001-core-sommaire-et-validation.md amendment 79): the facade links it, so every game
 # does; the tooling links it without the facade, to read the same rule.
 kind = "socle"
-# Compiled for the browser (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.18): the settings and the commands, which
+# Compiled for the browser (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md §15.18): the settings and the commands, which
 # the web export runs, take the folder of the engine from here.
 web-target = true
 

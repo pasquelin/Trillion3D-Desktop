@@ -1,7 +1,7 @@
 # Partie commune des bancs de `commandes.md`
 
 Ni un banc, ni une mesure : ce que les cinq bancs préparatoires demandés par
-`docs/specs/P1/007-pilotage-et-automatisation/001-commandes-sommaire-et-validation.md` (`docs/specs/P1/000-chantier/06-bancs-preparatoires-commandes.md`) partagent (le
+`docs/specs/P1/007-pilotage-et-automatisation/001-commandes-sommaire-et-validation.md` (`docs/specs/P1/000-chantier/006-bancs-preparatoires-commandes.md`) partagent (le
 cinquième, `bench/prep-commandes-recherche/`, n'y prend que le build de son programme mesuré, ses
 lancements et ses statistiques), en
 plus de la partie « machine » de `bench/shared/` (verrou, refus, attente du calme,

@@ -1,7 +1,7 @@
 //! `dev.check.run`, the steps of `tools/check.sh`, and `dev.ignored_test.run`, one test kept
 //! out of the plain run, run alone and proven run.
 //!
-//! `tools/check.sh` stays the one list of the steps (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.8, question
+//! `tools/check.sh` stays the one list of the steps (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md §15.8, question
 //! A1): `dev.check.run` runs it, reads where each step starts and ends from the lines it writes
 //! (`== <step>`, then `== <step>: passed` or `FAILED`), and answers one entry per step. The
 //! script calls `dev.ignored_test.run` for the tests it runs alone (amendment 5, point 5): a
@@ -37,7 +37,7 @@ const FAILED_MARK: &str = ": FAILED";
 const SCRIPT_USAGE_STATUS: u8 = 2;
 
 /// The value of the setting `dev.check.shell` that asks the tool to find the shell itself: the
-/// first [`SHELL_PROGRAM`] of the `PATH`. Its default (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 14,
+/// first [`SHELL_PROGRAM`] of the `PATH`. Its default (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, amendment 14,
 /// point 10), which the declaration of the setting names (`crate::settings::CheckSettings`).
 pub const SHELL_AUTO: &str = "auto";
 
@@ -1009,7 +1009,7 @@ mod tests {
             "C:{users}/a/AppData/Local/Microsoft/windowsapps/Bash.Exe",
         ] {
             // The home of a user is put together at run time: no file of the repository
-            // writes a local path (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, §15.7).
+            // writes a local path (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, §15.7).
             let launcher = launcher.replace("{users}", &crate::test_support::users_folder());
             assert!(is_subsystem_launcher(Path::new(&launcher)), "{launcher}");
         }

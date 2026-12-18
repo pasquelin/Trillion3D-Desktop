@@ -1,7 +1,7 @@
 //! The options of the tests: `test-support`, which opens the aids the tests of other crates
 //! share (docs/regles/07-conventions-rust.md, « Les aides d'essai partagées entre crates » ;
-//! docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, §3.3), and every other option the list `tools/hors-livre.tsv` names
-//! (`test_options`; docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 46). Only a declaration of
+//! docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, §3.3), and every other option the list `tools/hors-livre.tsv` names
+//! (`test_options`; docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, amendment 46). Only a declaration of
 //! `[dev-dependencies]` turns one on, whatever its platform, or another option of the tests, of
 //! the same crate or of a crate that depends on it; neither a declaration of `[dependencies]` or
 //! of `[build-dependencies]` nor another feature does, `default` among them, but for an exception

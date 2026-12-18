@@ -3,7 +3,7 @@
 //! the conformity review of a lot refuses a change that cites none.
 //!
 //! They are not settings: a setting can be changed by a commit of a project file, and these
-//! lists would then let a lot weaken the rule they state (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, §15.12).
+//! lists would then let a lot weaken the rule they state (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, §15.12).
 //! `xtask` reads the lists of the crate graph from here.
 
 /// Crates no member may depend on, whatever the kind of the dependency: the maths library

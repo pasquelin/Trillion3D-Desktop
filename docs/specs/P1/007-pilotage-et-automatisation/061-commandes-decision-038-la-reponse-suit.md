@@ -1,7 +1,7 @@
 # commandes — amendement 38
 Index : [commandes.md](001-commandes-sommaire-et-validation.md) · [amendements](README.md)
 
-**Amendement 38 (2026-11-29, validé par DEC-233)** : ce que la boucle du jeu demande au registre pour ses commandes (`frame.md` amendement 14) : l'état du propriétaire de la frontière, la réponse gardée, une attente sur des sujets. Lot : `commandes-L14` (sa ligne est dans `docs/specs/P1/000-chantier/03-lots.md`) ; sa conformité se fait avec celle de l'amendement 14 de `frame.md`. **Conformité du 2026-11-29 : non conforme** (avec l'amendement 14 de `frame.md`) : **aucun code de `commandes-L14` ne part** avant l'amendement qui lève ses écarts. **Repris par l'amendement 40.**
+**Amendement 38 (2026-11-29, validé par DEC-233)** : ce que la boucle du jeu demande au registre pour ses commandes (`frame.md` amendement 14) : l'état du propriétaire de la frontière, la réponse gardée, une attente sur des sujets. Lot : `commandes-L14` (sa ligne est dans `docs/specs/P1/000-chantier/003-lots.md`) ; sa conformité se fait avec celle de l'amendement 14 de `frame.md`. **Conformité du 2026-11-29 : non conforme** (avec l'amendement 14 de `frame.md`) : **aucun code de `commandes-L14` ne part** avant l'amendement qui lève ses écarts. **Repris par l'amendement 40.**
 
 | # | Ce qui change | Où |
 |:--:|---------------|----|

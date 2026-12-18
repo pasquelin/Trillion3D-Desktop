@@ -80,7 +80,7 @@ d'écriture de fichier par injection de faute de §3.4.1 (`persist_cut_before_fi
 
 **Choix tranchés par un banc préparatoire.** Chacun avec sa question et sa règle ; la
 demande complète (candidates, conditions, seuils) est versée à
-`docs/specs/P1/000-chantier/06-bancs-preparatoires-commandes.md` :
+`docs/specs/P1/000-chantier/006-bancs-preparatoires-commandes.md` :
 
 | Choix | Question du banc | Règle de décision |
 |-------|------------------|-------------------|
@@ -90,7 +90,7 @@ demande complète (candidates, conditions, seuils) est versée à
 | socket de domaine Unix ou TCP en boucle locale (macOS, Linux) | `prep-commandes-socket` (b) | domaine Unix, sauf si TCP est plus rapide **au-delà du bruit** pour 256 octets et 64 Kio, lu sur les **médianes** (la règle de bruit ne se calcule pas sur un p99, qui est publié à côté ; DEC-130 : le seuil de 20 % est retiré) ; même alors, Unix si la sécurité le demande (§11) — **résultat** : A et C, dans le bruit ; B, TCP plus rapide à 64 Kio (32,0 contre 105,6 µs) ; Unix gardé pour le contrôle du pair, combiné par défaut avec des tampons agrandis (`link.socket_buffer_bytes`, point M3, §13) |
 | relais dans un processus à part (§3.1) | `prep-commandes-socket` (c) | gardé si le saut ajouté coûte ≤ 200 µs au p99 pour 256 octets et ≤ 2 ms pour 64 Kio ; sinon amendement : MCP et HTTP dans l'hôte — **résultat** : gardé avec B (10 et 213 µs) et C ; A manque (560 µs à 256 octets) |
 | liste MCP servie par `rmcp` ou pré-sérialisée (§3.12.2) | `prep-commandes-mcp-liste` | pré-sérialisée si, dans un catalogue de 2 000 outils, `rmcp` dépasse au p99 (temps serveur, l'un des transports) 2 ms pour une page de 100 outils ou 20 ms pour le parcours par curseur, et si le plan B fait mieux au-delà du bruit ; allocations publiées sans seuil — **résultat : pré-sérialisée** (parcours stdio de `rmcp` à 20,01 ms au p99 ; pages pré-sérialisées plus rapides au-delà du bruit dans les quatre cas, §3.12.2) |
-| `persist.sync` (§3.4.1) | `prep-scene-formats`, Q-SC6 (`docs/specs/P1/000-chantier/21-bancs-preparatoires-scene.md`) | **tranché** (`bench/resultats/P1/prep-scene-formats.json`, `6515a8d`, DEC-124) : `full`, 16 fichiers de 1 Mio en 77,2 ms (EIQ 6,6), sous 200 ms ; `rustix` n'entre pas ; synchronisation des dossiers dans le bruit à 16 et 256 fichiers, +4,9 ms pour un fichier |
+| `persist.sync` (§3.4.1) | `prep-scene-formats`, Q-SC6 (`docs/specs/P1/000-chantier/021-bancs-preparatoires-scene.md`) | **tranché** (`bench/resultats/P1/prep-scene-formats.json`, `6515a8d`, DEC-124) : `full`, 16 fichiers de 1 Mio en 77,2 ms (EIQ 6,6), sous 200 ms ; `rustix` n'entre pas ; synchronisation des dossiers dans le bruit à 16 et 256 fichiers, +4,9 ms pour un fichier |
 | raison de l'écart `schemars` (§3.3.1, §10) | `prep-commandes-compilation` (a) | justifié aussi par la compilation si `schemars` ajoute un surcoût de compilation **au-delà du bruit**, à froid ou à l'incrémental d'une crate de 50 types (DEC-130 : plus de seuil de 1,0 s ni de 10 %) ; dans le bruit, par l'unicité de la réflexion seule — **résultat : justifié aussi par la compilation** (+3,33 s à froid, +35 % à l'incrémental, au-delà du bruit, §3.3.1) |
 
 L'exemple `examples/p1-simulation` se lance sans fenêtre, se pilote entièrement par
@@ -117,7 +117,7 @@ de démonstration le rejoue deux fois avec les mêmes identifiants.
 
 ### Questions ouvertes des fiches de bancs : réponses (seconde passe)
 
-Les fiches de `docs/specs/P1/000-chantier/06-bancs-preparatoires-commandes.md` (commit `5ba746a`) posent trois
+Les fiches de `docs/specs/P1/000-chantier/006-bancs-preparatoires-commandes.md` (commit `5ba746a`) posent trois
 questions sur `prep-commandes-recherche` (T-PIL-6) :
 
 | Question de la fiche | Réponse | Pourquoi |

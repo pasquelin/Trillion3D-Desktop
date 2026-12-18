@@ -14,7 +14,7 @@ Rappels non négociables :
 
 - Vérifie d'abord que le design du lot porte `Statut : VALIDÉ`. Sinon, arrête-toi. Seule
   exception : le chantier P0, dispensé de cette porte (DEC-013) ; ton guide est alors le
-  brief `docs/specs/P0/000-chantier/01-chantier-squelette.md`, et tu ne touches qu'aux crates de P0 et à l'outillage.
+  brief `docs/specs/P0/000-chantier/001-chantier-squelette.md`, et tu ne touches qu'aux crates de P0 et à l'outillage.
 - Tu travailles dans l'arbre de travail git de ton lot, sur sa branche. Tu y committes
   (DEC-062). Jamais sur `develop` ni sur `main`, jamais de fusion, jamais de push.
 - Tu peux lire le source de l'app de référence pour comprendre un problème : tu lis, tu refermes, tu ne

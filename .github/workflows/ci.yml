@@ -170,7 +170,7 @@ jobs:
       # The coverage of the settings (C-9): the test settings_coverage of t3dd_settings alone,
       # built as the step test-all-features builds the workspace, which reuses that build,
       # and the join of the constants of settings; it writes no report, its result holding what
-      # the report holds (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.4, amendment 19, point 2).
+      # the report holds (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md §15.4, amendment 19, point 2).
       - name: Coverage of the settings
         run: tools/check.sh settings-coverage
       - name: Tests, all features
@@ -192,11 +192,11 @@ jobs:
       # on the path of an image.
       # The hosted machines have no graphics card, so the tests that need a device say
       # "skipped" and the step passes; the proof is held by the full check, before a merge,
-      # on a machine that has one (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 20, point 5).
+      # on a machine that has one (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, amendment 20, point 5).
       - name: Allocation of the boundary crates and their realizations
         run: tools/check.sh bridge-alloc
       # The sealed tests of drawing, which read the package of the test shaders the tooling seals
-      # (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 49, point 6): macOS only, the one system with Metal.
+      # (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, amendment 49, point 6): macOS only, the one system with Metal.
       # The hosted machines have no slangc nor graphics card: the step says why and passes; the
       # proof is held by the full check on the machine of measure.
       - name: Sealed tests of drawing
@@ -205,7 +205,7 @@ jobs:
       # With every feature on, the profiler records on demand: this step lints and tests
       # its full recording, through the `instrumentation` feature of the example, which
       # turns on the profiler's and runs the example's test of the exchange with a profiler
-      # (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, §15.9).
+      # (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, §15.9).
       - name: Profiler, full recording
         run: tools/check.sh profiling-full
         env:

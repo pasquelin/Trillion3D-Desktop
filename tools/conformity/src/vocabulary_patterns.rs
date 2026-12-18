@@ -1,6 +1,6 @@
 //! The patterns that name the engine studied, Unreal Engine: the only code of the repository
 //! that names it (DEC-119), and the only file the vocabulary check leaves out, by its exact
-//! path (`docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md`, §15.7). Its messages and the comments that explain a
+//! path (`docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md`, §15.7). Its messages and the comments that explain a
 //! pattern stay here.
 //!
 //! Every pattern is exported ([`pattern`]): the tests make their cases from it at run time,

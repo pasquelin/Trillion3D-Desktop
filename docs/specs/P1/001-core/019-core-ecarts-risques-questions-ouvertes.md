@@ -180,7 +180,7 @@ P1 les études des PNJ, de la physique, de l'animation et des assets. Le design 
 
 Décision du mainteneur (DEC-136, DEC-137) et sa précision du 2026-11-18 : tout est pensé pour
 le multijoueur dès P1 ; un jeu solo peut retirer les modules du réseau et du serveur et ne
-paie rien pour eux. Sources : `docs/specs/P9/000-chantier/01-chantier-reseau.md`, `docs/specs/P9b/000-chantier/01-chantier-serveurs.md` (« Un seul
+paie rien pour eux. Sources : `docs/specs/P9/000-chantier/001-chantier-reseau.md`, `docs/specs/P9b/000-chantier/001-chantier-serveurs.md` (« Un seul
 serveur, trois tailles »), l'étude `docs/specs/000-etudes/028-reseau/etudes/etude-multijoueur.md`. Le design reste
 `SOUMIS`.
 
@@ -194,5 +194,5 @@ serveur, trois tailles »), l'étude `docs/specs/000-etudes/028-reseau/etudes/et
 | module réseau par défaut | `net` pris par défaut, `server` non (DEC-147, question 13 close) ; `project.module.suggest` conseille de retirer un `net` qui ne sert pas | §3.2 (table), §3.12, §13 |
 | serveur pilotable | le module `link` nomme l'hôte `server` (PIL-5) | §3.2 (`commandes.md` §3.16) |
 | état de l'art, techniques, export | une ligne d'état de l'art (compositions d'un même code, rôles d'un même programme) ; `T-NET-1` ; les rôles à l'export | §8 |
-| lots | L1, L2, L6, L7, L8, LT1, LT6 complétés ; **une passe nouvelle, LT7** : l'étape de `tools/check.sh` et de la CI qui construit et teste `t3dd_command`, `t3dd_ecs` et `t3dd_frame` avec et sans leurs options, après les lots qui écrivent ces options (elle était à LT1, trop tôt) | §14 ; `docs/specs/P1/000-chantier/03-lots.md` |
+| lots | L1, L2, L6, L7, L8, LT1, LT6 complétés ; **une passe nouvelle, LT7** : l'étape de `tools/check.sh` et de la CI qui construit et teste `t3dd_command`, `t3dd_ecs` et `t3dd_frame` avec et sans leurs options, après les lots qui écrivent ces options (elle était à LT1, trop tôt) | §14 ; `docs/specs/P1/000-chantier/003-lots.md` |
 

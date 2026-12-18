@@ -1,10 +1,10 @@
-# Specs — ce que fait l'app de référence
+# Études de l'app de référence (celles des systèmes sans spec écrite)
 
 <!-- Fichier produit par la commande dev.spec_index.generate : modifier son gabarit, dans tools/conformity/templates/, pas ce fichier. -->
 
 > Une spec décrit, en mots propres, ce que fait un système de l'app de référence, ce qu'il
 > coûte et ce qu'il fait mal. Elle ne contient ni code, ni nom de fichier, ni nom de
-> symbole de l'app de référence. Elle ne conçoit rien : la conception est dans les dossiers `spec-technique/` de `docs/specs/`.
+> symbole de l'app de référence. Elle ne conçoit rien : la conception est dans les designs, les fichiers numérotés des dossiers de `docs/specs/<famille>/`.
 > Règles : `docs/regles/01-lire-specifier-concevoir.md`. Gabarit : `docs/regles/gabarits/spec.md`.
 
 ## D'où viennent ces specs
@@ -47,40 +47,27 @@ Le 2026-12-05, pour le chantier P7, la spec `jeu-livre` a été écrite (empaque
 
 | Spec | Chantier | Préfixe | Défauts | dont graves | Exigences | Questions | `[à vérifier]` | Mots |
 |------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| [`modules-et-build`](../P1/008-modules-et-build/etude-reference.md) | P0 | `BLD-F#` | 11 | 4 | 13 | 9 | 6 | 6105 |
-| [`core-memoire-conteneurs`](../P1/003-core-memoire-conteneurs/etude-reference.md) | P1 | `MEM-F#` | 14 | 2 | 16 | 10 | 2 | 8350 |
-| [`core-taches-threads`](../P1/005-core-taches-threads/etude-reference.md) | P1 | `TSK-F#` | 20 | 6 | 17 | 14 | 2 | 13339 |
-| [`core-boucle-de-frame`](../P1/002-core-boucle-de-frame/etude-reference.md) | P1 | `FRM-F#` | 14 | 3 | 14 | 10 | 3 | 9155 |
-| [`core-modele-objet`](../P1/004-core-modele-objet/etude-reference.md) | P1 | `OBJ-F#` | 37 | 14 | 31 | 22 | 21 | 21673 |
-| [`pilotage-et-automatisation`](../P1/007-pilotage-et-automatisation/etude-reference.md) | P1 | `AUT-F#` | 34 | 14 | 28 | 20 | 11 | 19173 |
-| [`gpu`](../P2/010-gpu/etude-reference.md) | P2 | `RHI-F#` | 22 | 4 | 18 | 12 | 24 | 14819 |
-| [`render-graph`](../P3/012-render-graph/etude-reference.md) | P2 | `RDG-F#` | 18 | 6 | 15 | 13 | 5 | 9887 |
-| [`shaders-et-pipelines`](../P3/013-shaders-et-pipelines/etude-reference.md) | P2 | `SHD-F#` | 21 | 6 | 21 | 12 | 11 | 11523 |
-| [`presentation-et-latence`](../P2/011-presentation-et-latence/etude-reference.md) | P2 | `LAT-F#` | 17 | 3 | 15 | 12 | 1 | 9020 |
-| [`renderer-scene-et-culling`](../P3/014-renderer-scene-et-culling/etude-reference.md) | P3 | `SCN-F#` | 12 | 4 | 13 | 11 | 8 | 7727 |
-| [`renderer-shading-et-eclairage`](../P3/015-renderer-shading-et-eclairage/etude-reference.md) | P3 | `SHG-F#` | 14 | 4 | 14 | 12 | 4 | 10634 |
-| [`upscaling-temporel`](../P3c/032-upscaling-temporel/etude-reference.md) | P3 | `TSR-F#` | 11 | 4 | 18 | 12 | 6 | 8194 |
-| [`interface-en-jeu`](../P6b/016-interface-en-jeu/etude-reference.md) | P3b | `GUI-F#` | 62 | 12 | 44 | 26 | 72 | 32203 |
-| [`editeur`](../P3b/009-editeur/etude-reference.md) | P3b | `EDT-F#` | 92 | 19 | 117 | 75 | 203 | 59005 |
-| [`ombres-ciel-et-image`](../P3c/024-ombres-ciel-et-image/etude-reference.md) | P3c | `IMG-F#` | 18 | 4 | 20 | 14 | 17 | 10591 |
-| [`assets-registre-et-cook`](../P4/018-assets-registre-et-cook/etude-reference.md) | P4 | `AST-F#` | 25 | 6 | 43 | 24 | 36 | 19291 |
-| [`assets-chargement-et-streaming`](../P4/017-assets-chargement-et-streaming/etude-reference.md) | P4 | `STR-F#` | 18 | 7 | 15 | 12 | 7 | 9542 |
-| [`physique`](../P5/027-physique/etude-reference.md) | P5 | `PHY-F#` | 28 | 8 | 32 | 22 | 23 | 18975 |
-| [`monde`](../P1/006-monde/etude-reference.md) | P6 | `WLD-F#` | 20 | 5 | 39 | 25 | 10 | 13882 |
-| [`animation`](../P6b/019-animation/etude-reference.md) | P6b | `ANI-F#` | 29 | 4 | 46 | 28 | 33 | 20822 |
-| [`audio`](../P6b/020-audio/etude-reference.md) | P6b | `AUD-F#` | 22 | 7 | 26 | 19 | 31 | 12398 |
-| [`particules`](../P6b/026-particules/etude-reference.md) | P6b | `PTC-F#` | 13 | 4 | 20 | 15 | 27 | 7886 |
-| [`terrain-et-vegetation`](../P6c/030-terrain-et-vegetation/etude-reference.md) | P6c | `TVG-F#` | 20 | 5 | 62 | 18 | 17 | 16701 |
-| [`script-et-code-de-jeu`](../P7/029-script-et-code-de-jeu/etude-reference.md) | P7 | `SCR-F#` | 17 | 7 | 26 | 14 | 15 | 9816 |
-| [`jeu-livre`](../P7/023-jeu-livre/etude-reference.md) | P7 | `LVR-F#` | 13 | 3 | 12 | 10 | 15 | 6446 |
-| [`reseau`](../P9/028-reseau/etude-reference.md) | P9 | `NET-F#` | 22 | 6 | 42 | 25 | 16 | 16128 |
-| [`geometrie-virtualisee`](../P10/021-geometrie-virtualisee/etude-reference.md) | P10 | `NAN-F#` | 14 | 5 | 19 | 17 | 10 | 9804 |
-| [`ombres-virtuelles`](../P10/025-ombres-virtuelles/etude-reference.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 5 | 8742 |
-| [`illumination-globale`](../P10/022-illumination-globale/etude-reference.md) | P10 | `LUM-F#` | 27 | 8 | 23 | 16 | 7 | 12252 |
-| [`texturing-virtuel`](../P10/031-texturing-virtuel/etude-reference.md) | P10 | `VTX-F#` | 16 | 3 | 14 | 14 | 2 | 9200 |
-| **Total : 31 specs** | | | **713** | **191** | | | | **443283** |
+| [`renderer-shading-et-eclairage`](015-renderer-shading-et-eclairage/etude-reference.md) | P3 | `SHG-F#` | 14 | 4 | 14 | 12 | 4 | 10634 |
+| [`upscaling-temporel`](032-upscaling-temporel/etude-reference.md) | P3 | `TSR-F#` | 11 | 4 | 18 | 12 | 6 | 8194 |
+| [`interface-en-jeu`](016-interface-en-jeu/etude-reference.md) | P3b | `GUI-F#` | 62 | 12 | 44 | 26 | 72 | 32203 |
+| [`ombres-ciel-et-image`](024-ombres-ciel-et-image/etude-reference.md) | P3c | `IMG-F#` | 18 | 4 | 20 | 14 | 17 | 10591 |
+| [`assets-registre-et-cook`](018-assets-registre-et-cook/etude-reference.md) | P4 | `AST-F#` | 25 | 6 | 43 | 24 | 36 | 19291 |
+| [`assets-chargement-et-streaming`](017-assets-chargement-et-streaming/etude-reference.md) | P4 | `STR-F#` | 18 | 7 | 15 | 12 | 7 | 9542 |
+| [`physique`](027-physique/etude-reference.md) | P5 | `PHY-F#` | 28 | 8 | 32 | 22 | 23 | 18975 |
+| [`animation`](019-animation/etude-reference.md) | P6b | `ANI-F#` | 29 | 4 | 46 | 28 | 33 | 20822 |
+| [`audio`](020-audio/etude-reference.md) | P6b | `AUD-F#` | 22 | 7 | 26 | 19 | 31 | 12398 |
+| [`particules`](026-particules/etude-reference.md) | P6b | `PTC-F#` | 13 | 4 | 20 | 15 | 27 | 7886 |
+| [`terrain-et-vegetation`](030-terrain-et-vegetation/etude-reference.md) | P6c | `TVG-F#` | 20 | 5 | 62 | 18 | 17 | 16701 |
+| [`script-et-code-de-jeu`](029-script-et-code-de-jeu/etude-reference.md) | P7 | `SCR-F#` | 17 | 7 | 26 | 14 | 15 | 9816 |
+| [`jeu-livre`](023-jeu-livre/etude-reference.md) | P7 | `LVR-F#` | 13 | 3 | 12 | 10 | 15 | 6446 |
+| [`reseau`](028-reseau/etude-reference.md) | P9 | `NET-F#` | 22 | 6 | 42 | 25 | 16 | 16128 |
+| [`geometrie-virtualisee`](021-geometrie-virtualisee/etude-reference.md) | P10 | `NAN-F#` | 14 | 5 | 19 | 17 | 10 | 9804 |
+| [`ombres-virtuelles`](025-ombres-virtuelles/etude-reference.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 5 | 8742 |
+| [`illumination-globale`](022-illumination-globale/etude-reference.md) | P10 | `LUM-F#` | 27 | 8 | 23 | 16 | 7 | 12252 |
+| [`texturing-virtuel`](031-texturing-virtuel/etude-reference.md) | P10 | `VTX-F#` | 16 | 3 | 14 | 14 | 2 | 9200 |
+| **Total : 18 specs** | | | **381** | **101** | | | | **239625** |
 
-`P1/001-core/etude-reference.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux
+`000-etudes/001-core/etude-reference.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux
 specs du chantier et en rassemble les défauts graves.
 
 ## Défauts constatés, par référence D1–D16
@@ -90,23 +77,23 @@ concernées. Un défaut de spec peut citer plusieurs références.
 
 | Référence | Défauts de spec | Specs concernées |
 |:---:|:---:|:---:|
-| D1 | 35 | 14 |
-| D2 | 58 | 20 |
-| D3 | 13 | 9 |
-| D4 | 60 | 23 |
-| D5 | 13 | 7 |
-| D6 | 30 | 13 |
-| D7 | 26 | 11 |
-| D8 | 15 | 4 |
+| D1 | 12 | 8 |
+| D2 | 29 | 10 |
+| D3 | 9 | 5 |
+| D4 | 29 | 14 |
+| D5 | 5 | 3 |
+| D6 | 12 | 10 |
+| D7 | 20 | 9 |
+| D8 | 2 | 2 |
 | D9 | 8 | 4 |
-| D10 | 39 | 13 |
-| D11 | 9 | 3 |
-| D12 | 23 | 4 |
-| D13 | 32 | 12 |
-| D14 | 9 | 4 |
-| D15 | 48 | 13 |
-| D16 | 101 | 28 |
-| hors liste | 297 | |
+| D10 | 18 | 7 |
+| D11 | 3 | 2 |
+| D12 | 19 | 3 |
+| D13 | 21 | 9 |
+| D14 | 1 | 1 |
+| D15 | 21 | 7 |
+| D16 | 70 | 17 |
+| hors liste | 155 | |
 
 Les défauts « hors liste » sont des constats de lecture qui ne relèvent d'aucun des seize
 points du brief. Ils sont légitimes : le design de leur système doit y répondre aussi.

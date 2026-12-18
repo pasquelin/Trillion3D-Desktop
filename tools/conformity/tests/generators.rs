@@ -136,8 +136,8 @@ fn assert_refused<T>(generated: Result<T, crate_map::GenerateError>, reason: &st
 fn the_generated_files_of_the_repository_are_up_to_date() -> Result<(), String> {
     let root = bench_runner::test_support::repository_root();
     let map = crate_map::generate(root).map_err(|error| error.to_string())?;
-    let [index, head] = spec_index::generate(root).map_err(|error| error.to_string())?;
-    for (path, made) in [(CRATE_MAP, map), index, head] {
+    let files = spec_index::generate(root).map_err(|error| error.to_string())?;
+    for (path, made) in std::iter::once((CRATE_MAP, map)).chain(files) {
         let kept = fs::read_to_string(root.join(path)).map_err(|error| error.to_string())?;
         assert!(
             kept == made,
@@ -155,7 +155,7 @@ fn the_index_counts_the_defects_and_the_head_gathers_the_serious_ones() -> Resul
         let work_package = if *of_p1 { "P1" } else { "P5 (transverse)" };
         write(
             &scratch.join(format!(
-                "docs/specs/P1/{:03}-{name}/etude-reference.md",
+                "docs/specs/000-etudes/{:03}-{name}/etude-reference.md",
                 number + 1
             )),
             &format!(
@@ -166,8 +166,14 @@ fn the_index_counts_the_defects_and_the_head_gathers_the_serious_ones() -> Resul
             ),
         )?;
     }
-    let [(index_path, index), (head_path, head)] =
-        spec_index::generate(&scratch).map_err(|error| error.to_string())?;
+    // Without its file the head is left out; the index is written all the same.
+    let without_head = spec_index::generate(&scratch).map_err(|error| error.to_string())?;
+    assert_eq!(without_head.len(), 1);
+    write(&scratch.join(SPEC_HEAD), "# Head\n")?;
+    let [(index_path, index), (head_path, head)] = spec_index::generate(&scratch)
+        .map_err(|error| error.to_string())?
+        .try_into()
+        .map_err(|_| "the index and the head are not both generated".to_owned())?;
     assert_eq!((index_path, head_path), (SPEC_INDEX, SPEC_HEAD));
     let (first, _) = specs.first().ok_or("no spec in the order")?;
     // 2 defects, 1 serious, 2 requirements, 1 question, 2 to check; 42 words, `vis-à-vis`
@@ -176,7 +182,7 @@ fn the_index_counts_the_defects_and_the_head_gathers_the_serious_ones() -> Resul
     let words = 42;
     assert!(
         index.contains(&format!(
-            "| [`{first}`](../P1/001-{first}/etude-reference.md) | P5 | `ABC-F#` | 2 | 1 | 2 | 1 | 2 | {words} |\n"
+            "| [`{first}`](001-{first}/etude-reference.md) | P5 | `ABC-F#` | 2 | 1 | 2 | 1 | 2 | {words} |\n"
         )),
         "{index}"
     );
@@ -205,13 +211,18 @@ fn the_index_counts_the_defects_and_the_head_gathers_the_serious_ones() -> Resul
     }
     assert_eq!(head.matches("| `ABC-F1` |").count(), of_p1.len());
     assert!(!index.contains("@@") && !head.contains("@@"));
-    // A spec of the order that is absent is refused.
+    // A study that is absent is skipped: it is no more in the index.
     let (absent, _) = specs.last().ok_or("no spec in the order")?;
     fs::remove_file(scratch.join(format!(
-        "docs/specs/P1/{:03}-{absent}/etude-reference.md",
+        "docs/specs/000-etudes/{:03}-{absent}/etude-reference.md",
         specs.len()
     )))
     .map_err(|error| error.to_string())?;
-    assert_refused(spec_index::generate(&scratch), "spec absent");
+    let [(_, index), _] = spec_index::generate(&scratch)
+        .map_err(|error| error.to_string())?
+        .try_into()
+        .map_err(|_| "the index and the head are not both generated".to_owned())?;
+    assert!(index.contains(&format!("| **Total : {} specs**", specs.len() - 1)));
+    assert!(!index.contains(&format!("`{absent}`")));
     Ok(())
 }

@@ -1,5 +1,5 @@
 //! `dev.math_api.check`: no public signature of the maths crate names the library it wraps
-//! (docs/specs/P1/001-core/001-core-sommaire-et-validation.md §3.11.4, docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.8).
+//! (docs/specs/P1/001-core/001-core-sommaire-et-validation.md §3.11.4, docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md §15.8).
 //!
 //! The maths crate keeps its libraries inside: its wrappers hold them in private fields, and
 //! no other crate may name them. This check reads its source and refuses every public item
@@ -69,7 +69,7 @@ pub struct Exposed {
     pub item: String,
     /// The line of the signature, from 1: that of its keyword, past its documentation and its
     /// attributes (`proc-macro2` keeps the positions, its option `span-locations`:
-    /// docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 15).
+    /// docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, amendment 15).
     pub line: u32,
     /// The library named.
     pub library: String,

@@ -18,7 +18,7 @@ const THREE_COLUMNS_FASTER: &str = "three_columns_at_least_1_3_times_faster";
 const BORROWS_COST_SEEN: &str = "cost_of_the_borrows_beyond_the_noise";
 
 // The thresholds of the rules of the first round, each written once, each from the demand
-// (`docs/specs/P1/000-chantier/10-bancs-preparatoires-ecs.md`, « Ce que chaque mesure tranche, et la règle qui
+// (`docs/specs/P1/000-chantier/010-bancs-preparatoires-ecs.md`, « Ce que chaque mesure tranche, et la règle qui
 // décidera »), with its question. DEC-130 removed every relative threshold: they decide
 // nothing any more, their fields are published for comparison with the first round only
 // (`FIRST_ROUND_THRESHOLDS`), and each verdict is read from the noise (`dec_130`, `noise`,

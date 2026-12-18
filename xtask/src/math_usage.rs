@@ -1,5 +1,5 @@
 //! `dev.math_usage.measure`: which public elements of the maths crate each crate of the engine
-//! names, and which no crate names (docs/specs/P1/001-core/001-core-sommaire-et-validation.md §3.11.4 and §9; docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md
+//! names, and which no crate names (docs/specs/P1/001-core/001-core-sommaire-et-validation.md §3.11.4 and §9; docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md
 //! §15.8).
 //!
 //! The interface of the maths crate grows on demand: a method exists only once a crate needs

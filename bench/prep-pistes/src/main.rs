@@ -1,7 +1,7 @@
 //! The command of the preparatory bench `prep-pistes`: what evaluating curves costs per image
 //! when their time is in whole ticks of a rational rate, against float seconds, and whether the
 //! keys come back bit for bit from the text of a document (README.md of the bench; demand:
-//! `docs/specs/P1/000-chantier/21-bancs-preparatoires-scene.md`, « Banc neuf — `bench/prep-pistes/` »).
+//! `docs/specs/P1/000-chantier/021-bancs-preparatoires-scene.md`, « Banc neuf — `bench/prep-pistes/` »).
 //!
 //! From the root of the repository:
 //!

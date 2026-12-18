@@ -1,7 +1,7 @@
 //! The documents the tool reads and writes: the answers of Cargo, the results of the measures.
 //!
 //! The JSON is `serde_json`'s, the one implementation of the workspace
-//! (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, §15.1); what lives here is how the tool builds its values and how
+//! (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, §15.1); what lives here is how the tool builds its values and how
 //! it reads a document whose shape it knows, naming the document in every error.
 
 use std::time::Duration;

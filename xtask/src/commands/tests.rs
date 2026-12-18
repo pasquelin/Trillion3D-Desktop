@@ -181,7 +181,7 @@ fn parity_faults(registry: &Registry, catalog: &Value, help_text: &str) -> Vec<S
 
 /// Every command of the tool reaches every surface of the tool: its catalogue, its help, its
 /// gate; and the check of parity refuses a catalogue that lacks one. Run by the
-/// `command-parity` step (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.8, request D2).
+/// `command-parity` step (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md §15.8, request D2).
 #[test]
 #[ignore = "run by the command-parity step"]
 fn parity_dev_commands_reach_every_surface_of_the_tool() -> Result<()> {
@@ -1241,7 +1241,7 @@ fn load_limit(text: &str) -> MachineWaitArgs {
 
 /// The replay of a series spells out its name, its folder, whether it is a trial, and every
 /// setting of the machine side it read: the load limit as the rule `auto` when it took its
-/// default, derived on the machine that runs it (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.12, §15.19).
+/// default, derived on the machine that runs it (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md §15.12, §15.19).
 #[test]
 fn the_replay_of_a_series_spells_out_its_machine_side() -> Result<()> {
     let args = build_time::SeriesArgs {
