@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
 
 - **Id** : `ecs-premiere-lecture` (`ecs.md` amendement 31 point 44, 2026-11-29)
 - **Contenu** : un passage de requête à `since` = 0 ne filtre pas par changement (la première passe voit les lignes nées à la version 0)
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

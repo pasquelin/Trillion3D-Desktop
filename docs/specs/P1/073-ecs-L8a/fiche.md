@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
 
 - **Id** : `ecs-L8a` (`ecs.md` amendement 26 point 1, 2026-11-27)
 - **Contenu** : **la part du stockage lue par les commandes** : `impl t3dd_command::WorldRead for StorageShare`, à côté de celle de `World` ; `StorageReadView` n'est plus écrite ; aucun type de plus, aucune allocation ; **`ecs.md` amendement 28 points 2 et 3** (2026-11-27, relecture de `frame-L3`) : lire et écrire une ressource par sa clé (`World::resource_at`, `World::resource_mut_at`, `StorageShare::resource_read_at` ; les fonctions par type passent par elles), et `World::settings_changed_at` : rien de plus sur une lecture par type, aucune recherche par hachage sur une lecture par clé ; **précision du second tour de relecture** (2026-11-27) : `StorageShare::resource_write_at`, et les paramètres de ressource d'un système (`ResourceRead<T>`, `ResourceWrite<T>`) lisent et écrivent par la clé trouvée à leur plan
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

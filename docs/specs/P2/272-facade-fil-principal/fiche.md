@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P2-lots/09-lignes-de-tableau-lot.md`
+Source : `docs/specs/P2/00-tableaux-des-lots/09-lignes-de-tableau-lot.md`
 
 - **Lot** : `facade-fil-principal`
 - **Design** : `core.md` amendement 25 point 24 (la remise du fil principal), `frame.md` amendement 13 point 114
@@ -15,4 +15,4 @@ Source : `docs/plan/P2-lots/09-lignes-de-tableau-lot.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

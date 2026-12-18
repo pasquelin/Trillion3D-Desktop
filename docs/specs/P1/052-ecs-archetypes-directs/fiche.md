@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p12-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p12-lignes-de-tableau-id.md`
 
 - **Id** : `ecs-archetypes-directs` (créé par le conducteur le 2026-12-10, relecture d'`ecs-L7d` ; `ecs.md` amendement 53 point 5)
 - **Contenu** : **l'ajout de plusieurs types va droit à l'archétype d'arrivée** : `insert_all_now`, `AddValues`, la création d'une entité à plusieurs types et les lots de création (`deferred/batch.rs`, `deferred/plan.rs`) pas à pas aujourd'hui, un archétype intermédiaire vide par type, compté dans la limite des archétypes ; même méthode que `ArchetypeGraph::step_removing` (une arête gardée par ensemble, sinon `by_keys`) ; un amendement d'`ecs.md` à son départ ; aucune allocation en régime établi
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p12-lignes-de-tableau-id.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

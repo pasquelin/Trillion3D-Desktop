@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p26-lignes-de-tableau-ordonnanceur-banc.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p26-lignes-de-tableau-ordonnanceur-banc.md`
 
 - **Id** : `commandes-reveil` (`commandes.md` amendement 35, 2026-11-27)
 - **Contenu** : **trois trous que le premier hôte réel a montrés** : un appel déposé réveille le service (une piste, la piste principale, la file globale) ; `BackgroundRunner::cancelled(JobId)`, au corps vide par défaut, appelé par `Registry::cancel_job`, et son implémentation dans `t3dd_tasks` qui appelle `Scheduler::command_job_cancelled` ; `PlayLimits::from_values` (les valeurs de `command.play.*` et une cadence rationnelle), que `with_rules` appelle avec les défauts ; **amendement 37 point 16** (2026-11-28, demandé par `frame-L3b`) : `BoundaryReport::reads_deadline` ; le rang d'une commande ne repart de zéro que quand le pas change ; **amendement 37 point 17** (2026-11-28) : `BoundaryReads` connaît sa piste dès sa naissance, le nœud 2 réveille par la marque de sa piste dans tous les cas ; **amendement 37 point 18** (2026-11-28, conformité courte de `frame-L3b`) : un lot sans pas ne joue aucune action de jeu datée ; **amendement 37 point 19** (2026-11-28) : un lot sans pas n'avance pas le pas donné aux actions sans date ; **amendement 37 point 22** (2026-11-28, troisième tour : le réveil perdu du second tour est fermé, preuve refaite ; un défaut moyen, deux faibles) : la frontière redemande le service quand elle tenait des appels avant de lire sa file ; **amendement 37 point 23** (2026-11-28, conformité finale : « conforme après retouches », sept mineurs de texte) : `TrackCommands::inbound_places` retirée
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p26-lignes-de-tableau-ordonnanceur-banc.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p5-lignes-de-tableau-core-l7b-core-md-a.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p5-lignes-de-tableau-core-l7b-core-md-a.md`
 
 - **Id** : `core-LT`
 - **Contenu** : outillage, sept passes (table ci-dessous)

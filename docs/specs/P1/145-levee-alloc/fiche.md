@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p23-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p23-lignes-de-tableau-id.md`
 
 - **Id** : `levee-alloc`
 - **Contenu** : `t3dd_alloc` : 23 réglages en `Setting default` et `Setting bound` (É1) ; les facteurs des règles en réglages (9 neufs, `core.md` amendement 24 point 2) ; `memory.unread_total_bytes` (É7) ; les bornes du plafond de classe (É4) ; plus de `clamp` (É5, É11) ; `memory.pool.layout` dans les valeurs ; 21 constantes ; les copies d'unités retirées. Taille estimée : 450 lignes. Aucun nombre en dur ; `dev.hardcoded.check` sur ses fichiers avant de rendre la main
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p23-lignes-de-tableau-id.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

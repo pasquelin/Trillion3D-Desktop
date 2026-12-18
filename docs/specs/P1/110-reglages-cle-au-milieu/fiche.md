@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p20-1-6-reglages-md-14.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p20-1-6-reglages-md-14.md`
 
 - **Id** : `reglages-cle-au-milieu` (`reglages.md` amendement 20 point 3, 2026-11-27)
 - **Contenu** : **la dérivation `Settings` sait placer la clé d'un réglage à clé au milieu de son nom** (`frame.family.*.budget_permille`, `module.*.initial_state`) : une seule étoile, un segment entier, refus à la compilation sinon ; rien ne change pour un réglage dont la clé est à la fin ; rien ne change à l'exécution. La forme de l'attribut se fixe par amendement à son départ, sur la proposition de son auteur. Aucun nombre en dur ; **forme fixée** (`reglages.md` amendement 20 point 4, 2026-11-27) : `name = "…"` dans l'attribut, sept refus à la compilation
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p20-1-6-reglages-md-14.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

@@ -80,7 +80,7 @@ Index : [renderer.md](../renderer.md)
 
 Le mainteneur, absent la nuit du 2026-12-13 au 14, a délégué la validation de ce design à l'agent qui
 conduit (DEC-317). **L'agent qui conduit a tranché chaque question par la recommandation (a)**
-(DEC-090) ; ces choix sont consignés ici et dans `docs/plan/ETAT.md`, et le mainteneur peut les
+(DEC-090) ; ces choix sont consignés ici et dans `docs/specs/000-etudes/suivi/ETAT.md`, et le mainteneur peut les
 reprendre à son retour. **La question 10 reste posée au mainteneur** : elle porte sur une porte, que
 seul le mainteneur franchit. **La question 12** (la tonalité par défaut, P-R3) lui est posée dans le
 même questionnaire. **Le mainteneur doit aussi revoir**, même tranchée : la question 8 (une perte
@@ -197,7 +197,7 @@ son nombre de dessins par vue, et si sa géométrie virtualisée tourne sur la m
 | `core.md` | les modules `render_ids`, `render_diag`, `render_xr` dans la table des modules connus (§3.2), avec leurs hôtes par défaut (§3.2 de ce design) | amendement, au lot de chaque sous-module |
 | `animation.md` (P6b) | la passe de skinning déclarée au graphe avant `Geometry`, la table creuse des plages de sommets déformés (actuels et précédents) | son design |
 | `ombres.md` (P3c) | lire `SceneChangeLog` et les vues `Shadow` (§3.21) | son design |
-| `docs/architecture/crates.md`, `tools/crates.tsv` | `t3dd_renderer` : « GPU-driven renderer: persistent device scene updated by deltas, two-phase meshlet culling on the GPU, visibility buffer, sections of an output's contribution » ; `t3dd_geometry` : « Meshlet building, quantization, level-of-detail chains and offline cluster hierarchy, ours » ; manifeste `kind = "module"` pour `t3dd_renderer`, `kind = "library"` pour `t3dd_geometry` | `rendu-L1`, `geometrie-L1` |
+| `docs/regles/crates.md`, `tools/crates.tsv` | `t3dd_renderer` : « GPU-driven renderer: persistent device scene updated by deltas, two-phase meshlet culling on the GPU, visibility buffer, sections of an output's contribution » ; `t3dd_geometry` : « Meshlet building, quantization, level-of-detail chains and offline cluster hierarchy, ours » ; manifeste `kind = "module"` pour `t3dd_renderer`, `kind = "library"` pour `t3dd_geometry` | `rendu-L1`, `geometrie-L1` |
 | `gpu.md` | **(a)** la file d'entrées-sorties de Metal dans la frontière : fichiers écrits par son contexte de compression, lectures vers un tampon de la carte, fin lue sans attente (amendement 3, point 14) | amendement de `gpu.md`, avant le chemin Metal de `rendu-flux-geometrie` ; d'ici là, bloqué et dit |
 | `gpu.md` | **(b)** la lecture avec décompression par la carte : DirectStorage sous Direct3D 12 ; `VK_EXT_memory_decompression` et `VK_NV_memory_decompression` sous Vulkan, lues comme capacités (amendement 3, point 14) | amendement de `gpu.md`, avant `flux-gdeflate` pour ses chemins de la carte |
 | `gpu.md` | **(c)**, facultative : la garantie de progression des fils lue par fabricant sous Direct3D 12 et Vulkan ; elle ne lève que la borne d'attente (amendement 3, point 14) | amendement de `gpu.md`, quand le fabricant la documente |

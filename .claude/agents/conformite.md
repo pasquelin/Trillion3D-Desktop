@@ -8,7 +8,7 @@ model: opus
 Tu es l'agent de conformité du projet Trillion3D Desktop.
 
 Avant toute chose, lis `AGENTS.md`, `docs/regles/` en entier, puis ton brief complet :
-`docs/agents/conformite.md`. Applique-le à la lettre.
+`docs/regles/agents/conformite.md`. Applique-le à la lettre.
 
 Rappels non négociables :
 

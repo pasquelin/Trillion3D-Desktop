@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P2-lots/10-lignes-de-tableau-win32-pont-l1.md`
+Source : `docs/specs/P2/00-tableaux-des-lots/10-lignes-de-tableau-win32-pont-l1.md`
 
 - **Lot** : `apple-pont-L1`
 - **Design** : `presentation.md` §14 (frontière d'Apple ; amendement 2 : PA12, chaque message sous la condition des systèmes qui l'ont, liste au rapport)

@@ -46,7 +46,7 @@ des clés et des courbes.
   couche) (**source** : blog AOUSD 26.05, page mise à jour le 2026-05-26).
 - **Ce que le web fait déjà chez le mainteneur** : le séquenceur de Trillion3D a des temps
   entiers en microsecondes « jamais de secondes flottantes, la dérive s'accumule » (**source** :
-  `docs/specs/000-etudes-generales/trillion3d-sequenceur-et-navigation.md` §2.1). C'est une notion à garder.
+  `docs/specs/000-etudes/trillion3d-sequenceur-et-navigation.md` §2.1). C'est une notion à garder.
 - **L'app de référence** (comparaison) : séquenceur à pistes avec clés par propriété ; rendu de film par une
   file à échantillons temporels et spatiaux (2.2) (**source** : documentation d'Epic).
 - **Blender, Houdini, Maya, Omniverse, Twinmotion, Godot, Notch, Disguise, Unity** : aucune page

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
 
 - **Id** : `ecs-L8c` (créé par le conducteur le 2026-12-09, demandes de l'amendement 44 d'`ecs.md` ; `ecs.md` amendement 52 point 11)
 - **Contenu** : la démonstration de l'exemple (`demo.move`, types et systèmes prédits, écrivains structurels qui disent ce qu'ils touchent ; amendement 44 point 9), écrite comme le module du jeu de l'exemple (`core.md` amendement 49 point 4) ; `system.*` part avec `frame-systemes`, l'enregistrement des commandes et les déclarations publiées avec `facade-pour-le-monde`, le regel en marche avec `frame-regel`
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

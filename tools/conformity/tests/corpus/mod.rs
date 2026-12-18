@@ -82,7 +82,7 @@ pub struct Case {
     pub tool: BTreeSet<u8>,
     /// What the port changed that the case shows, when it shows a change.
     pub change: Option<String>,
-    /// The report of `docs/plan/ETAT.md` the case covers.
+    /// The report of `docs/specs/000-etudes/suivi/ETAT.md` the case covers.
     pub report: Option<String>,
     pub actions: Vec<Action>,
 }

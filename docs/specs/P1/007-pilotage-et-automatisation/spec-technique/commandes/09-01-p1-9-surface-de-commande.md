@@ -184,7 +184,7 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
   (`command.domain_reserved`). Un module qui veut un autre domaine le demande par amendement.
   **Les domaines des chantiers à venir qui ne sont pas encore réservés** prennent le nom de leur
   module, en mot anglais courant : la végétation de P6c sera `vegetation` (module et crate
-  `t3dd_vegetation`, `docs/plan/P6c-terrain-vegetation.md`), jamais le mot que Trillion3D tient
+  `t3dd_vegetation`, `docs/specs/P6c/00-chantier-P6c-terrain-vegetation.md`), jamais le mot que Trillion3D tient
   de l'app de référence pour ce module (`trillion3d-actions-et-mcp.md`, « Provenance du vocabulaire », classe 1) ;
   le terrain sera `terrain`. Un domaine réservé s'écrit sous sa forme courte de la liste ci-dessus
   (`anim`, `nav`, `net`, `ui`, `npc`), jamais sous une forme longue. Le banc

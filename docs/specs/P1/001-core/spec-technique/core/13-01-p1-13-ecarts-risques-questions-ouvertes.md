@@ -107,7 +107,7 @@ et **18 (a)**. Leur texte reste ci-dessous pour mémoire ; §3.2 et §11 (altern
 | « machine de référence » dans la raison d'`engine.module_prepare_warn_ms` | §9 | « machine de mesure du moment », comme au §2 (Q-7) |
 | annuaire estimé sur 60 modules | §3.6, §14 (L7) | environ 70 (les tables du §3.2) : de l'ordre de 3,5 Kio ; le test `directory_bytes_reported` de L7 tranche |
 | « machine de référence » pour le seuil de démarrage | §2 (Q-7) | « machine de mesure du moment » (DEC-148, point 3), et ce que devient le seuil sur une autre machine de mesure |
-| la ligne `t3dd_base` de `tools/crates.tsv` dit « errors and the log » ; le journal est dans `t3dd_journal` | §14 (L0) | `core-L0` corrige la description et régénère `docs/architecture/crates.md` (fichier produit par `tools/gen-carte-crates.sh`, qui ne se modifie pas à la main) |
+| la ligne `t3dd_base` de `tools/crates.tsv` dit « errors and the log » ; le journal est dans `t3dd_journal` | §14 (L0) | `core-L0` corrige la description et régénère `docs/regles/crates.md` (fichier produit par `tools/gen-carte-crates.sh`, qui ne se modifie pas à la main) |
 
 ### Troisième passe d'amendement (2026-11-18) : ce qui a changé, et où
 
@@ -180,7 +180,7 @@ P1 les études des PNJ, de la physique, de l'animation et des assets. Le design 
 
 Décision du mainteneur (DEC-136, DEC-137) et sa précision du 2026-11-18 : tout est pensé pour
 le multijoueur dès P1 ; un jeu solo peut retirer les modules du réseau et du serveur et ne
-paie rien pour eux. Sources : `docs/plan/P9-reseau.md`, `docs/plan/P9b-serveurs.md` (« Un seul
+paie rien pour eux. Sources : `docs/specs/P9/00-chantier-P9-reseau.md`, `docs/specs/P9b/00-chantier-P9b-serveurs.md` (« Un seul
 serveur, trois tailles »), l'étude `docs/specs/P9/028-reseau/etudes/etude-multijoueur.md`. Le design reste
 `SOUMIS`.
 
@@ -194,5 +194,5 @@ serveur, trois tailles »), l'étude `docs/specs/P9/028-reseau/etudes/etude-mult
 | module réseau par défaut | `net` pris par défaut, `server` non (DEC-147, question 13 close) ; `project.module.suggest` conseille de retirer un `net` qui ne sert pas | §3.2 (table), §3.12, §13 |
 | serveur pilotable | le module `link` nomme l'hôte `server` (PIL-5) | §3.2 (`commandes.md` §3.16) |
 | état de l'art, techniques, export | une ligne d'état de l'art (compositions d'un même code, rôles d'un même programme) ; `T-NET-1` ; les rôles à l'export | §8 |
-| lots | L1, L2, L6, L7, L8, LT1, LT6 complétés ; **une passe nouvelle, LT7** : l'étape de `tools/check.sh` et de la CI qui construit et teste `t3dd_command`, `t3dd_ecs` et `t3dd_frame` avec et sans leurs options, après les lots qui écrivent ces options (elle était à LT1, trop tôt) | §14 ; `docs/plan/P1-lots.md` |
+| lots | L1, L2, L6, L7, L8, LT1, LT6 complétés ; **une passe nouvelle, LT7** : l'étape de `tools/check.sh` et de la CI qui construit et teste `t3dd_command`, `t3dd_ecs` et `t3dd_frame` avec et sans leurs options, après les lots qui écrivent ces options (elle était à LT1, trop tôt) | §14 ; `docs/specs/P1/00-tableaux-des-lots.md` |
 

@@ -9,7 +9,7 @@ qui concerne l'outil.
 
 ### Sous-agents
 
-Définis dans `.claude/agents/`. Chacun renvoie à son brief dans `docs/agents/`.
+Définis dans `.claude/agents/`. Chacun renvoie à son brief dans `docs/regles/agents/`.
 
 | Sous-agent | Rôle | Modèle |
 |------------|------|--------|
@@ -55,7 +55,7 @@ la machine, dis-le et arrête-toi : une relecture « à la main » ne le remplac
 
 ### Rappels
 
-- Avant toute chose : lire `docs/plan/ETAT.md`.
+- Avant toute chose : lire `docs/specs/000-etudes/suivi/ETAT.md`.
 - Les portes STOP s'appliquent à toi : tu t'arrêtes et tu rends la main.
 - Le source de l'app de référence se lit, il ne se modifie pas ; son chemin est dans `.ue-ref/chemins.md`.
 - Trillion3D se lit, il ne se modifie pas ; son chemin est dans le même fichier.
@@ -68,14 +68,14 @@ la machine, dis-le et arrête-toi : une relecture « à la main » ne le remplac
   places de plus existent pour le code des seules crates-frontière de `gpu.md` (DEC-242) :
   un auteur, ou une relecture ; jamais pour P1.
 - La fenêtre d'abord (DEC-258) : les lots du chemin de la première fenêtre (liste et ordre dans
-  `docs/plan/P2-lots.md`) passent avant tout autre pour les places, les relecteurs et le
+  `docs/specs/P2/00-tableaux-des-lots.md`) passent avant tout autre pour les places, les relecteurs et le
   contrôle complet ; ceux de P2 partent avant la porte de P1 et prennent une des huit places ;
   le reste de P1 continue derrière.
 - On sèche ce qui est commencé (DEC-266, qui remplace le partage des places de DEC-261) : aucun lot
   ni design neuf ne part tant que ce qui est en cours n'est pas fini, dans l'ordre du plan ; un agent
   place toute l'interface (la fenêtre de configuration et tous les onglets, même vides ou avec des
   données d'exemple) ; un ou deux agents corrigent tous les retours (le contrôle des specs, les
-  relectures), chaque écart suivi dans `docs/plan/ETAT.md` jusqu'à sa fermeture ; chaque code, aperçu
+  relectures), chaque écart suivi dans `docs/specs/000-etudes/suivi/ETAT.md` jusqu'à sa fermeture ; chaque code, aperçu
   compris, passe sa relecture complète. L'interface s'écrit en composants, sans doublon (DEC-265).
   Un amendement d'agent ne retire jamais une promesse d'un design validé : un retrait se demande au
   mainteneur (DEC-264).
@@ -99,7 +99,7 @@ la machine, dis-le et arrête-toi : une relecture « à la main » ne le remplac
   et ta recommandation en premier (DEC-088) ; le travail qui n'en dépend pas continue.
   Quand le mainteneur dit qu'il s'absente, tu ne poses plus de question (DEC-090) : tu
   cherches dans les specs, à défaut tu regardes comment font les autres applications 3D,
-  tu choisis et tu consignes dans `docs/plan/ETAT.md` et dans le rapport.
+  tu choisis et tu consignes dans `docs/specs/000-etudes/suivi/ETAT.md` et dans le rapport.
 - Les implémenteurs se lancent avec l'isolation par arbre de travail git (`worktree`) :
   un lot, un arbre, une branche.
 - Chaque livraison de code passe par `/full-review` avant d'être rendue au mainteneur

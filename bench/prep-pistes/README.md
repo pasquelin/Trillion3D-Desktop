@@ -3,7 +3,7 @@
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
 porte »), demandé par `docs/specs/P1/006-monde/spec-technique/scene.md` (§3.20, §12) et par l'étude
 `docs/specs/P7/023-jeu-livre/etudes/etude-usages-hors-jeu.md` (§9.4, §12, banc B4), décidé par DEC-181. La fiche
-fait foi : `docs/plan/P1-bancs-preparatoires/scene.md`, « Banc neuf — `bench/prep-pistes/` ». Il
+fait foi : `docs/specs/P1/00-bancs-preparatoires/scene.md`, « Banc neuf — `bench/prep-pistes/` ». Il
 ne mesure que la bibliothèque standard et trois bibliothèques tierces (`toml_parser`, `ryu`,
 `zmij`) ; l'évaluateur de courbes est écrit dans le banc, sans code du moteur, comme prototype
 de mesure. Aucun design de P1 n'est validé.

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p20-1-6-reglages-md-14.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p20-1-6-reglages-md-14.md`
 
 - **Id** : `scene-L9`
 - **Contenu** : bancs ; seconde passe : fusion de 10⁶ objets ; **troisième passe (demandes d'`ecs.md`, `scene.md`, `commandes.md`, `reglages.md`)** : scénario « sauvegarde » (publié)

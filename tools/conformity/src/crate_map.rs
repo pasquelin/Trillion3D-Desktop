@@ -1,4 +1,4 @@
-//! The map of the crates, `docs/architecture/crates.md`, written from the table
+//! The map of the crates, `docs/regles/crates.md`, written from the table
 //! `tools/crates.tsv` (`dev.crate_map.generate`). Its fixed text is the template
 //! `templates/crate-map.md`, in French like the development documentation: change the
 //! template, never the file it produces.
@@ -17,7 +17,7 @@ pub const NO_DESIGN: &str = "-";
 pub const CRATE_TABLE: &str = "tools/crates.tsv";
 
 /// The map, relative to the root of the repository.
-pub const CRATE_MAP: &str = "docs/architecture/crates.md";
+pub const CRATE_MAP: &str = "docs/regles/crates.md";
 
 /// What starts, in the map, the heading of the section that lists the crates of a layer: the
 /// number of the layer follows. The check of the crate graph reads the map by it; it is written
@@ -27,8 +27,11 @@ pub const MAP_LAYER_HEADING: &str = "### Couche ";
 /// The fixed text of the map, with a line `@@<name>@@` where each generated part goes.
 const TEMPLATE: &str = include_str!("../templates/crate-map.md");
 
-/// The folder of the plan, which holds a brief per work package: `P<number><letters>-….md`.
-const PLAN: &str = "docs/plan";
+/// The folder of the specs, which holds a folder per work package, and in it its brief:
+/// `P<number><letters>/00-chantier-P<number><letters>-….md`.
+const PLAN: &str = "docs/specs";
+/// What starts the name of the brief of a work package in its folder.
+const BRIEF_FILE_PREFIX: &str = "00-chantier-";
 /// What starts the name of a brief, before the number of its work package; a brief is a file of
 /// Markdown.
 const BRIEF_PREFIX: &str = "P";
@@ -51,7 +54,8 @@ const LAYERS: &[&str] = &[
 const TABLE_COMMENT: &str = "#";
 
 /// The work packages of the repository at `root`, in the order of the plan: those its briefs
-/// name, right in `docs/plan/` (`P3d-personnages.md` names `P3d`), by their number, then their
+/// name, each in the folder of its work package under `docs/specs/` (`P3d/00-chantier-P3d-personnages.md`
+/// names `P3d`), by their number, then their
 /// letters. The briefs are the files git follows that lie on the disk: a draft not added names
 /// no work package, nor does a brief removed from the disk whose removal git has not yet been
 /// given. Unlike the check, which also reads the files git would follow, a file git does not
@@ -69,7 +73,9 @@ fn work_packages(root: &Path) -> Result<Vec<String>, GenerateError> {
         let name = path
             .strip_prefix(PLAN)
             .and_then(|rest| rest.strip_prefix('/'))
-            .filter(|name| !name.contains('/'));
+            .and_then(|rest| rest.split_once('/'))
+            .filter(|(_, file)| !file.contains('/'))
+            .and_then(|(_, file)| file.strip_prefix(BRIEF_FILE_PREFIX));
         if let Some((number, work_package)) = name.and_then(brief_work_package) {
             found.push((number, work_package.to_owned()));
         }
@@ -188,7 +194,7 @@ pub fn table_rows(text: &str) -> Vec<TableRow<'_>> {
         .collect()
 }
 
-/// The map of the repository at `root`, as `docs/architecture/crates.md` holds it.
+/// The map of the repository at `root`, as `docs/regles/crates.md` holds it.
 pub fn generate(root: &Path) -> Result<String, GenerateError> {
     let table = read(root, CRATE_TABLE)?;
     let rows = table_rows(&table);

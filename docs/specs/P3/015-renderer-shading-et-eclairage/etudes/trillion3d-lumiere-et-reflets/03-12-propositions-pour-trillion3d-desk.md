@@ -187,4 +187,4 @@ exigence. « À l'export web » désigne une règle qui ne vaut que pour la cibl
 - `git log` et `git show` (lecture seule) : messages et corps de commits, `orchestration/JOURNAL.md` (état du 15 sept.), `docs/LIGHTING_STRATEGY.md` (commit 861769bed4).
 - `Trillion3D-Editor/docs/fr/audit-performances.md`, `audit-materiaux.md`, `ecarts-moteur.md` : audits de l'éditeur, constat d'ombre ouverte.
 - `Trillion3D-Site/site/examples/chase/look.ts` : exemple de scène (soleil à 7° d'élévation, brouillard et ombres du soleil).
-- `AGENTS.md` et `docs/plan/P10-rendu-avance.md` (début) de Trillion3D Desktop : contexte. `docs/plan/P3-renderer.md` n'a pas été lu en détail.
+- `AGENTS.md` et `docs/specs/P10/00-chantier-P10-rendu-avance.md` (début) de Trillion3D Desktop : contexte. `docs/specs/P3/00-chantier-P3-renderer.md` n'a pas été lu en détail.

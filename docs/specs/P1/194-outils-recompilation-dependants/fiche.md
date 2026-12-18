@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p29-1-10-lots-inscrits-le-2026-11-30-apr.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p29-1-10-lots-inscrits-le-2026-11-30-apr.md`
 
 - **Id** : `outils-recompilation-dependants`
 - **Contenu** : le cas de mesure « corps privé changé » : le temps de chaque dépendant, publié ; l'écart d'EX-6 chiffré (DEC-271 : l'écart reste écrit et daté, rien n'est réorganisé)

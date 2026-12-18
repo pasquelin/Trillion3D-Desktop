@@ -7,7 +7,7 @@ siens.
 
 Le banc de temps de build de P0 (`temps-de-build/`, outillage `xtask`), et quinze bancs
 préparatoires de P1, chacun avec sa fiche (`README.md`) et la demande qui l'a voulu
-(`docs/plan/P1-bancs-preparatoires/`) :
+(`docs/specs/P1/00-bancs-preparatoires/`) :
 
 | Banc | Design qu'il informe | Résultat |
 |------|----------------------|----------|
@@ -45,7 +45,7 @@ lancements et ses statistiques).
 Détail : `docs/regles/05-criteres-chiffres.md` et `docs/regles/08-machine-de-reference.md`.
 
 - Un banc = un dossier `bench/<nom>/` avec sa fiche `README.md` selon
-  `docs/gabarits/banc.md`.
+  `docs/regles/gabarits/banc.md`.
 - Un banc se lance **par une commande**, sans interaction, et écrit un résultat **JSON**
   dans `bench/resultats/<P#>/<nom>.json`.
 - Le résultat porte la machine, l'OS, le commit, la commande, la date, les paramètres et

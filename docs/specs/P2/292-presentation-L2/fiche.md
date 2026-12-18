@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P2-lots/09-lignes-de-tableau-lot.md`
+Source : `docs/specs/P2/00-tableaux-des-lots/09-lignes-de-tableau-lot.md`
 
 - **Lot** : `presentation-L2`
 - **Design** : `presentation.md` §14 (rythme, lien d'affichage, sources) ; reçoit de `frame-L4` le redessin à la demande et la cadence de fond par étage, avec `frame.output.redraw`, `frame.output.background_rate_hz` et les essais `on_demand_output_draws_nothing_at_rest`, `background_rate_applies_per_output` (`frame.md` amendement 17 point 165, amendement 21 point 28)

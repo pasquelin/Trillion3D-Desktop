@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p9-lignes-de-tableau-commandes-l4d-comm.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p9-lignes-de-tableau-commandes-l4d-comm.md`
 
 - **Id** : `commandes-cles-de-requete-uniques` (créé par le conducteur le 2026-12-08, relecture de `commandes-L4f` ; `commandes.md` amendement 59)
 - **Contenu** : **les clés de requête à un seul endroit** : la mémoire d'une réponse à clé gardée là où la réponse naît (`t3dd_command`, `CallSource`), non dans chaque hôte ; une seule fabrique du refus d'un rappel (`busy`), de la réponse sans JSON et de l'enveloppe courte, mesurée avec la taille d'en-tête de l'hôte en paramètre (0 pour MCP), que `t3dd_link` (`src/endpoint.rs`) et `t3dd_mcp` (`src/gate_host.rs`) prennent ; un seul code de réponse trop longue (`link.answer_too_large` rejoint celui de `t3dd_command`) ; une seule paire de réglages `request_keys_*` pour MCP et le lien, réglable à chaud ; aucun nombre en dur ; les deux doublons laissés par `commandes-L4f` réunis : la lecture du délai conseillé (`Registry::retry_after_ms` face à celle de `src/gate.rs`) et la borne d'une attente (`Registry::joined_wait` face à `deadline_within` de `src/jobs.rs`) ; le lien et MCP alignés sur le code d'une réponse trop longue, le délai du refus `busy` d'un rappel et l'attente bornée par `wait_ms` du rappel rattaché à un premier appel en cours (amendement 59 point 6)
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p9-lignes-de-tableau-commandes-l4d-comm.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

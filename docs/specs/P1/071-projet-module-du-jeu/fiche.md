@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
 
 - **Id** : `projet-module-du-jeu` (créé par le conducteur le 2026-12-09, demandes de l'amendement 44 d'`ecs.md` ; `core.md` amendement 49 point 6)
 - **Contenu** : point 4 de `core.md` amendement 49 : une crate de jeu déclare son propre module dans son manifeste, avec la même table qu'un module du moteur (`[package.metadata.t3dd.module]`) ; page du manuel `docs/help/en/engine-core/modules.md` ; il ouvre `ecs-L8c`, qui pose le module de l'exemple et régénère sa liste ; aucun fichier partagé entre ces deux lots
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

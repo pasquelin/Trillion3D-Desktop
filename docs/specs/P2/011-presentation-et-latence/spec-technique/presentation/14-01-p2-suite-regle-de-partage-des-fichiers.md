@@ -35,7 +35,7 @@ lot ne possède, et disent leur propre règle (amendement 13 point 4) :
   dans le fichier du lot de `gpu.md` qui possède ce banc.
 Chaque lot qui **crée une crate** ajoute en plus sa ligne dans `tools/crates.tsv` (DEC-226 ;
 `t3dd_platform`, `t3dd_input`, `t3dd_present` y sont déjà), la crate aux membres et aux dépendances
-du workspace dans le `Cargo.toml` racine, et la carte régénérée `docs/architecture/crates.md`
+du workspace dans le `Cargo.toml` racine, et la carte régénérée `docs/regles/crates.md`
 (produite par `dev.crate_map.generate`). Les réglages d'un lot vivent dans un fichier à lui
 (`src/settings/<lot>.rs`). **Les bancs** sont écrits par un agent de mesures (rôle `mesures`), code
 et fiche, dans les lots `bancs-L*`, qui possèdent leurs dossiers.

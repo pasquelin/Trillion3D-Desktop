@@ -46,7 +46,7 @@ pub const SPECS_FOLDER: &str = "docs/specs";
 
 /// The folder, under the specs, of the studies that belong to no one spec, with the indexes of
 /// the specs and of the designs.
-pub const GENERAL_STUDIES: &str = "000-etudes-generales";
+pub const GENERAL_STUDIES: &str = "000-etudes";
 
 /// The study of the reference app of a spec, a file of its folder (and, as a folder of the same
 /// name, its parts).

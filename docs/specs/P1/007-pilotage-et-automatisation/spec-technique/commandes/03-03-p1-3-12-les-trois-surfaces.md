@@ -145,7 +145,7 @@ Les statuts 0, 1 et 2 gardent le sens qu'ils avaient dans l'outillage de P0
 - Consignes du serveur : « commencez par `session.info` puis `command.search` ; vérifiez
   l'effet par une lecture ; une commande `destroy` demande une personne ».
 - **Pages pré-sérialisées, retenues** (banc `prep-commandes-mcp-liste`,
-  `docs/plan/P1-bancs-preparatoires/commandes.md`). Règle : dans un catalogue de 2 000
+  `docs/specs/P1/00-bancs-preparatoires/commandes.md`). Règle : dans un catalogue de 2 000
   outils, les pages pré-sérialisées sont prises si `rmcp` dépasse, en temps serveur au p99 sur
   l'un des transports, 2 ms pour une page de 100 outils ou 20 ms pour le parcours complet par
   curseur, et si elles font mieux au-delà du bruit. L'outil sert tous ses agents sur un seul

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/04-01-4-incoherences-entre-les-14.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/04-01-4-incoherences-entre-les-14.md`
 
 - **#** : 45
 - **Objet** : options de crates : `rollback` (`t3dd_command`, `t3dd_ecs`, `t3dd_frame`), `replication` (`t3dd_ecs`), `paired-tracks` (`t3dd_command`, `t3dd_frame`) ; chacune déclarée par le lot qui possède le manifeste (`commandes-L1`, `ecs-L3`, `frame-L0`), éteinte par défaut ; l'exemple les prend par son option `multiplayer-test` (`core-L7`, seul auteur du manifeste de l'exemple)
@@ -14,4 +14,4 @@ Source : `docs/plan/P1-lots/04-01-4-incoherences-entre-les-14.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

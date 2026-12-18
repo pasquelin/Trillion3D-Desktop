@@ -1,8 +1,8 @@
 # Règle n°1 — Lire, spécifier, puis concevoir (jamais traduire)
 
-> Autorité : `docs/00-brief.md`. Ce fichier précise la règle et la rend vérifiable.
+> Autorité : `docs/regles/00-brief.md`. Ce fichier précise la règle et la rend vérifiable.
 > En cas de contradiction, le brief l'emporte, sauf sur une décision du mainteneur qui
-> l'amende : la décision l'emporte (`docs/plan/decisions.md`, en-tête du brief).
+> l'amende : la décision l'emporte (`docs/specs/000-etudes/suivi/decisions.md`, en-tête du brief).
 
 ## 1. Principe
 
@@ -42,7 +42,7 @@ elle n'est pas une porte.
 | 2 | Spécifier | `docs/specs/<systeme>.md` | lecteur-spec | relecture de conformité |
 | 3 | Concevoir | `docs/design/<systeme>.md` | architecte | relecture de conformité |
 | 4 | **STOP** | bloc « Validation » du design rempli | **mainteneur uniquement** | statut `VALIDÉ` |
-| 5 | Implémenter puis mesurer | code, tests, exemple, bancs, `docs/plan/RAPPORT-Px.md` | implémenteur, mesures | relecture complète du code (DEC-078), relecture de conformité, critères chiffrés |
+| 5 | Implémenter puis mesurer | code, tests, exemple, bancs, `docs/specs/000-etudes/suivi/RAPPORT-Px.md` | implémenteur, mesures | relecture complète du code (DEC-078), relecture de conformité, critères chiffrés |
 
 Règles de passage :
 
@@ -80,8 +80,8 @@ Conséquences pratiques :
 | Endroit | L'app de référence peut-il y être cité ? |
 |---------|------------------------------|
 | `docs/specs/` : l'étude | oui, c'est leur objet |
-| `docs/plan/`, fiches et résultats de `bench/` : la comparaison | oui, comme point de comparaison chiffré |
-| `docs/regles/`, `docs/plan/`, `docs/agents/`, `AGENTS.md`, `README.md` : l'organisation de l'étude | oui |
+| `docs/specs/000-etudes/suivi/`, fiches et résultats de `bench/` : la comparaison | oui, comme point de comparaison chiffré |
+| `docs/regles/`, `docs/specs/000-etudes/suivi/`, `docs/regles/agents/`, `AGENTS.md`, `README.md` : l'organisation de l'étude | oui |
 | `docs/design/` | seulement pour dire ce que le design évite ou dépasse ; jamais comme vocabulaire du système conçu |
 | `docs/references/` : l'étude de Trillion3D | seulement pour signaler ce que Trillion3D tient de l'app de référence, et qui ne se reprend pas (T3D-10) ; ces documents décrivent notre propre moteur web et citent librement ses noms |
 | `crates/`, `examples/`, code des bancs : **le moteur** | **jamais** |
@@ -140,7 +140,7 @@ toujours un design validé**.
 
 ## 5. Contenu obligatoire d'une spec
 
-Gabarit : `docs/gabarits/spec.md`. Une spec décrit, en mots propres :
+Gabarit : `docs/regles/gabarits/spec.md`. Une spec décrit, en mots propres :
 
 - responsabilités du système et périmètre lu ;
 - entrées, sorties, interfaces attendues par les autres systèmes ;
@@ -158,7 +158,7 @@ affirmation non vérifiée dans le source porte la mention `[à vérifier]`.
 
 ## 6. Contenu obligatoire d'un design
 
-Gabarit : `docs/gabarits/design.md`. Un design contient au minimum :
+Gabarit : `docs/regles/gabarits/design.md`. Un design contient au minimum :
 
 - **en quoi le système fait mieux que l'app de référence**, par des affirmations mesurables ;
 - l'architecture Rust cible (crates, types, flux de données, threads), sous des noms à
@@ -178,7 +178,7 @@ Gabarit : `docs/gabarits/design.md`. Un design contient au minimum :
 
 | Porte | Quand | Ce que l'agent fait |
 |-------|-------|---------------------|
-| STOP-P0 | fin du chantier P0 | dépose `RAPPORT-P0.md`, met à jour `docs/plan/ETAT.md`, s'arrête |
+| STOP-P0 | fin du chantier P0 | dépose `RAPPORT-P0.md`, met à jour `docs/specs/000-etudes/suivi/ETAT.md`, s'arrête |
 | STOP-design | chaque doc de design terminé | passe le statut à `SOUMIS`, met à jour `ETAT.md`, s'arrête |
 | STOP-chantier | fin de chaque chantier | dépose `RAPPORT-Px.md`, s'arrête ; le chantier suivant ne démarre qu'après accord |
 

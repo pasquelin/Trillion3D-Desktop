@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
 
 - **Id** : `ecs-entretien` (`ecs.md` amendement 31 point 19, 2026-11-28)
 - **Contenu** : **l'entretien du stockage ne tient pas le monde lié** : `StorageBinding::upkeep_share`, que seuls les nœuds de `trim_nodes` prennent et que `World::set_authority_check` ne compte pas comme un graphe lié ; le plan d'un nœud de vidage lit d'abord le drapeau « vidage demandé » du stockage partagé : sans lui, plan nul, aucun parcours ; aucun nombre en dur ; rien de plus dans un pas ; **`ecs.md` amendement 31 point 26 (a)** : la règle de bascule en une méthode du stockage, que `World::set_enabled_now` et `set_row_switch` appellent ; `src/spatial/propagate.rs` lit `absent_as_none` ; rien de plus par ligne ; **point 27 (c)** : les aides de test `key` et `changed` en une seule source dans `tests/common/` ; **point 28 (c)** : la comparaison des types reste avant la part des nœuds de rangement, dans `bind_share` ; **`ecs.md` amendement 31 point 30** (2026-11-29, arrêts de l'auteur) : `StorageBinding::upkeep_share(&mut self) -> StorageShare`, `World::set_trim_requested(&mut self, requested: bool)`, l'ordre de `bind_share` ; **point 31** (2026-11-29, premier tour de relecture) : « marquer une fois » en une méthode du stockage ; les aides de test en une source pour toute la crate
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

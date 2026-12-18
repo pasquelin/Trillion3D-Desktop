@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P2-lots/04-lignes-de-tableau-4.md`
+Source : `docs/specs/P2/00-tableaux-des-lots/04-lignes-de-tableau-4.md`
 
 - **Ordre** : 4
 - **Lot** : `platform-avis-fenetres-ecrans` (neuf, 2026-12-11 : `presentation.md` amendement 29, validé par DEC-233)
@@ -16,4 +16,4 @@ Source : `docs/plan/P2-lots/04-lignes-de-tableau-4.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

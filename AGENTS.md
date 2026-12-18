@@ -16,8 +16,8 @@ web**, comme le serait une autre plateforme de sortie, et il **donne des notions
 ni un plafond : le moteur natif doit être bien plus puissant, on ne bride qu'à l'export,
 et ses noms n'engagent pas le moteur — la correspondance se fait à l'export (DEC-060).
 
-Document d'autorité : `docs/00-brief.md`. Cette page en est le résumé opérationnel.
-Avant d'agir, lis aussi `docs/plan/ETAT.md` : il dit où en est le projet.
+Document d'autorité : `docs/regles/00-brief.md`. Cette page en est le résumé opérationnel.
+Avant d'agir, lis aussi `docs/specs/000-etudes/suivi/ETAT.md` : il dit où en est le projet.
 
 ## Les quatre règles
 
@@ -34,7 +34,7 @@ Un agent s'arrête à chaque porte et rend la main. Seul le mainteneur la franch
 
 Quand le mainteneur dit qu'il s'absente, l'agent ne pose pas de question et ne s'arrête
 pas pour un doute (DEC-090) : il cherche dans les specs, à défaut il regarde comment font
-les autres applications 3D, il choisit et il consigne son choix dans `docs/plan/ETAT.md`
+les autres applications 3D, il choisit et il consigne son choix dans `docs/specs/000-etudes/suivi/ETAT.md`
 et dans le rapport. Les portes restent au mainteneur, absent ou non.
 
 En cas de doute sur un comportement, que le mainteneur soit là ou non, l'agent cherche
@@ -44,7 +44,7 @@ règle écrite par le mainteneur passe avant.
 
 | Porte | Quand | Condition pour continuer |
 |-------|-------|--------------------------|
-| STOP-P0 | fin de P0 | accord du mainteneur sur `docs/plan/RAPPORT-P0.md` |
+| STOP-P0 | fin de P0 | accord du mainteneur sur `docs/specs/000-etudes/suivi/RAPPORT-P0.md` |
 | STOP-design | chaque design terminé | le bloc « Validation » du design porte `Statut : VALIDÉ` |
 | STOP-chantier | fin de chaque chantier | accord du mainteneur sur le rapport |
 
@@ -91,25 +91,25 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 
 | Besoin | Fichier |
 |--------|---------|
-| Le brief d'origine | `docs/00-brief.md` |
-| **Quoi faire ensuite, dans l'ordre (une case par lot, la première non cochée d'abord)** | `docs/plan/A-FAIRE-DANS-L-ORDRE.md` |
-| **La règle d'organisation (mainteneur, 2026-12-18)** | les specs, les designs (un texte par système, sans amendement à côté) et **une seule liste** : `docs/plan/A-FAIRE-DANS-L-ORDRE.md`. Rien d'autre ne décide de l'ordre. |
-| Où en est le projet | `docs/plan/ETAT.md` (court : résumé, ouvertes en une ligne, parties dans `docs/plan/ETAT/`) |
-| L'histoire close du projet | `docs/plan/ETAT-archive.md` et ses parties (ne se lit qu'au besoin) |
-| Le plan et la ligne de conduite | `docs/plan/plan-action.md` |
-| Le brief d'un chantier | `docs/plan/P#-….md` (P0 à P10, plus P3b, P3c, P3d, P6b, P6c, P6d, P6e, P8b, P8c, P9b, P9c et P11) |
-| Les décisions et les questions ouvertes (une ligne chacune) | `docs/plan/decisions.md` (index) et `docs/plan/decisions/` (les lignes, par époque) |
-| Le texte intégral des décisions, remplacées comprises | `docs/plan/decisions-archive.md` (ne se lit qu'au besoin) |
-| Les risques | `docs/plan/risques.md` |
+| Le brief d'origine | `docs/regles/00-brief.md` |
+| **Quoi faire ensuite, dans l'ordre (une case par lot, la première non cochée d'abord)** | `docs/specs/A-FAIRE-DANS-L-ORDRE.md` |
+| **La règle d'organisation (mainteneur, 2026-12-18)** | les specs, les designs (un texte par système, sans amendement à côté) et **une seule liste** : `docs/specs/A-FAIRE-DANS-L-ORDRE.md`. Rien d'autre ne décide de l'ordre. |
+| Où en est le projet | `docs/specs/000-etudes/suivi/ETAT.md` (court : résumé, ouvertes en une ligne, parties dans `docs/specs/000-etudes/suivi/ETAT/`) |
+| L'histoire close du projet | `docs/specs/000-etudes/suivi/ETAT-archive.md` et ses parties (ne se lit qu'au besoin) |
+| Le plan et la ligne de conduite | `docs/specs/000-etudes/suivi/plan-action.md` |
+| Le brief d'un chantier | `docs/specs/000-etudes/suivi/P#-….md` (P0 à P10, plus P3b, P3c, P3d, P6b, P6c, P6d, P6e, P8b, P8c, P9b, P9c et P11) |
+| Les décisions et les questions ouvertes (une ligne chacune) | `docs/specs/000-etudes/suivi/decisions.md` (index) et `docs/specs/000-etudes/suivi/decisions/` (les lignes, par époque) |
+| Le texte intégral des décisions, remplacées comprises | `docs/specs/000-etudes/suivi/decisions-archive.md` (ne se lit qu'au besoin) |
+| Les risques | `docs/specs/000-etudes/suivi/risques.md` |
 | Les règles | `docs/regles/` |
-| Ton rôle | `docs/agents/<role>.md` |
-| Les gabarits (spec, design, rapport, banc) | `docs/gabarits/` |
+| Ton rôle | `docs/regles/agents/<role>.md` |
+| Les gabarits (spec, design, rapport, banc) | `docs/regles/gabarits/` |
 | Ce que fait l'app de référence, système par système | `docs/specs/` |
 | Ce que fait Trillion3D : la cible web, et des notions | `docs/references/`, `docs/regles/11-trillion3d.md` |
 | La documentation technique, rangée par langue (anglais d'abord) | `docs/help/` |
 | L'architecture Rust, système par système | `docs/design/<x>.md` (index) et ses parties dans `docs/design/<x>/` : **le design est le seul texte qui fait foi** ; les anciens amendements y sont reversés, puis supprimés (ordre du mainteneur du 2026-12-18) |
-| Les rapports de chantier (un `RAPPORT-P#.md` écrit à chaque porte) | `docs/plan/` |
-| Le découpage en crates | `docs/architecture/crates.md` |
+| Les rapports de chantier (un `RAPPORT-P#.md` écrit à chaque porte) | `docs/specs/000-etudes/suivi/` |
+| Le découpage en crates | `docs/regles/crates.md` |
 | La machine de mesure | `docs/regles/08-machine-de-reference.md` |
 
 ## Rôles
@@ -126,7 +126,7 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 Tout agent peut lire le source de l'app de référence pour comprendre. Il lit, il referme, il ne fait
 jamais pareil, il n'emprunte aucun nom, et il reporte dans la spec ce qu'il a appris.
 
-Détail et consignes de lancement : `docs/agents/README.md`.
+Détail et consignes de lancement : `docs/regles/agents/README.md`.
 
 ## Commandes
 
@@ -167,7 +167,7 @@ poussé (DEC-085, DEC-089). `main` est la branche de la CI : à la fin de chaque
 avant la porte, l'agent y fusionne `develop` et pousse `main` ; il regarde la CI, corrige
 si elle échoue, et écrit le résultat dans le rapport (DEC-089).
 
-Détail : `docs/agents/README.md`, « La relecture complète d'une livraison ».
+Détail : `docs/regles/agents/README.md`, « La relecture complète d'une livraison ».
 
 ## Règles de code, en bref
 
@@ -221,7 +221,7 @@ commit ; un chiffre d'une plateforme ne vaut pas pour une autre.
   (DEC-240) ; son code attend la validation de chaque design et la porte de P1, sauf celui
   des crates-frontière de `gpu.md`, qui part dès ce design validé (DEC-242). Et les lots du
   chemin de la première fenêtre partent avant la porte de P1 (DEC-258) : leur liste est dans
-  `docs/plan/P2-lots.md`.
+  `docs/specs/P2/00-tableaux-des-lots.md`.
 - Coder quoi que ce soit, même un aperçu provisoire hors de `crates/`, sans la spec, l'étude et le
   design de son sujet dans la consigne (DEC-260) : les specs se respectent ; le compte rendu dit
   section par section ce qui est suivi et ce qui ne l'est pas encore.

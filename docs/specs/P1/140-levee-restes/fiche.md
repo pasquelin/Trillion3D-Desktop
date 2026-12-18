@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p23-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p23-lignes-de-tableau-id.md`
 
 - **Id** : `levee-restes` (`reglages.md` amendement 19 point 59, 2026-11-27)
 - **Contenu** : **ce que la règle resserrée du contrôle refuse dans le code déjà fusionné** : la macro `reflect_float_list!` prend ses champs dans l'ordre (le rang vient de la position, plus de rangs écrits à la main) et les tailles de ses types viennent des constantes de `t3dd_math` ; le nombre de coordonnées du schéma d'un vecteur (`t3dd_command`) lu d'une constante ; chaque constante de nombre sans phrase reçoit sa phrase `Fixed (<sorte>):` juste, ou devient un réglage déclaré si elle est un comportement. Aucun comportement ne change aux valeurs par défaut. Aucun nombre en dur ; une constante qui est un comportement n'est ni convertie ni étiquetée par le lot : elle est rendue à l'agent qui conduit, avec une proposition de réglage ; **tranché à son retour** (`core.md` amendement 24 point 42, 2026-11-27) : la profondeur de pile d'une zone devient le réglage de build `profiling.zone_call_stack_depth` ; le nombre de coordonnées d'une position du monde se lit de `t3dd_math`
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p23-lignes-de-tableau-id.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

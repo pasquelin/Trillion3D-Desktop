@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p23-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p23-lignes-de-tableau-id.md`
 
 - **Id** : `tasks-ecarts-controle` (neuf, 2026-11-30 ; contrôle des specs, rapport 08, écarts É1, É4, É7)
 - **Contenu** : **trois écarts de code dans l'ordonnanceur fusionné** : une attente depuis une tâche ou depuis un fil de travail est refusée tout de suite par `task.wait_inside_task` et `task.wait_on_worker` (EX-9 ; `ordonnanceur.md` ligne 95 et §3.10) ; l'essai « le plus urgent d'abord » (TSK-F3, TSK-F8) ; l'essai « le nombre de fils reste constant sous charge » (TSK-F5)
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p23-lignes-de-tableau-id.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

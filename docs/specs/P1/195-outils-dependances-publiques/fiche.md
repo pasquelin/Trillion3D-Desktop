@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p29-1-10-lots-inscrits-le-2026-11-30-apr.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p29-1-10-lots-inscrits-le-2026-11-30-apr.md`
 
 - **Id** : `outils-dependances-publiques`
 - **Contenu** : le contrôle des dépendances publiques dans les deux sens (`public-dep-undeclared`, `public-dep-unused`), les listes corrigées

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p18-lignes-de-tableau-frame-l4.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p18-lignes-de-tableau-frame-l4.md`
 
 - **Id** : `frame-disparitions` (`frame.md` amendement 21 point 23, 2026-11-30)
 - **Contenu** : tout le point 2 de l'amendement 21 tel que les points 13 et 14 le précisent : les disparitions et les sorties par retrait lues par `removals_since`, la voie de tête remise la première par le nœud 10, le trou du journal qui rend la publication complète, un emprunt refusé du journal traité comme une faute, le consommateur qui lâche une entité disparue ; aucun nombre en dur
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p18-lignes-de-tableau-frame-l4.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

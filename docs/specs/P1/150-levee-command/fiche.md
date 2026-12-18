@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p23-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p23-lignes-de-tableau-id.md`
 
 - **Id** : `levee-command`
 - **Contenu** : `t3dd_command`, `t3dd_command_macros` : 78 défauts et bornes en `Setting default` et `Setting bound` (P-1, `commandes.md` amendement 32 point 1) ; les bornes de `command.play.*` (M4, point 2) ; 4 réglages neufs (M10, M1 : points 3 et 7) ; E1 `command.busy_retry_permille` lu (point 4) ; E2 `job.paused`, `job.resumed` (point 5) ; E4 l'export des commandes globales (point 6) ; M5 à M8, M11 (points 8 à 11) ; les bornes des arguments en constantes nommées (point 12, l'ancien point 31.6 de `commandes-L10b`) ; 53 constantes (point 13). Taille estimée : 1 000 lignes. Aucun nombre en dur ; `dev.hardcoded.check` sur ses fichiers avant de rendre la main ; **point 38** (conformité finale) : `session.calls_capacity = 0` ne garde aucun relevé, « au moins un poids non nul » jugé, les constructeurs qui reçoivent un réglage
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p23-lignes-de-tableau-id.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

@@ -283,7 +283,7 @@ pub fn run_headless(options: EditorOptions) -> std::process::ExitCode; // pas 4 
   l'ordonnanceur (`t3dd_tasks`) pour les bandes, la fenêtre et la présentation du moteur
   (`presentation.md`). Les bandes passent sur l'ordonnanceur au pas 8 ; la boucle, au conducteur et au fil
   de présentation de `presentation.md` §3.13 au pas 8 et 9 (c'est là qu'une image n'attend plus le système
-  sur le fil de la fenêtre, l'écart du 2026-12-01 vers 9 h 30 dans `docs/plan/ETAT.md`).
+  sur le fil de la fenêtre, l'écart du 2026-12-01 vers 9 h 30 dans `docs/specs/000-etudes/suivi/ETAT.md`).
 - **Zones de profilage** (règle 07, « Instrumentation ») : aucune aujourd'hui ; au pas 1, la couche, la
   vue, chaque bande, la copie et la présentation ouvrent chacune une zone de `t3dd_profiling` (éteintes,
   elles ne coûtent rien).

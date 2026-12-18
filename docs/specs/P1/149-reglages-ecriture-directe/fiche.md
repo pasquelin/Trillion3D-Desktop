@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p23-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p23-lignes-de-tableau-id.md`
 
 - **Id** : `reglages-ecriture-directe` (`reglages.md` amendement 19 point 55 (a), (b) et (g))
 - **Contenu** : **une écriture directe n'a qu'un juge** : le contrôle d'avance sur les valeurs en marche disparaît de l'écriture, le jugement qui suit la série reste seul ; une écriture masquée répond `done` avec `setting.masked` ; une écriture juste sur la structure résolue n'est pas refusée ; une écriture admise paie un contrôle, pas deux ; rien de mort ne reste ; `setting.fact.list` rend un fait sous la forme que `--fact` relit ; un monde dont les valeurs imposées sont levées ne garde pas l'imposition d'avant (point 55 (g)). Aucun nombre en dur ; `dev.hardcoded.check` sur ses fichiers avant de rendre la main ; **point 56** : l'essai à blanc rend le verdict de l'écriture, et sert de contrôle d'avance aux commandes qui écrivent un fichier du projet ou de la plateforme ; **point 57** : l'essai à blanc posé dans une passe juge en place, sans copie ; un ensemble jugé une fois par commande ; une valeur pour une autre plateforme jugée seule ; deux tests par la plateforme où l'on tourne ; **point 58** (premier tour de relecture) : un `auto` jugé comme une valeur, une valeur commune jugée aussi dans chaque contexte qui copie l'ensemble, le contrôle d'avance ne résout que ce qu'il juge, aucune libération dans la passe, le nom de plateforme refusé d'abord
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p23-lignes-de-tableau-id.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

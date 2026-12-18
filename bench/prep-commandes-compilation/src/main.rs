@@ -1,7 +1,7 @@
 //! The command of the preparatory bench `prep-commandes-compilation`: what the dependencies of
 //! `commandes.md` cost to build, and what the forms of the host's entry point weigh in an
 //! executable (README.md of the bench; demand: bench 4 of
-//! `docs/plan/P1-bancs-preparatoires/commandes.md`).
+//! `docs/specs/P1/00-bancs-preparatoires/commandes.md`).
 //!
 //! From the root of the repository:
 //!

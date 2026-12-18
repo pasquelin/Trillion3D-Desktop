@@ -71,7 +71,7 @@ Tracy lui-même a cette étiquette.
 ### 3.3 `xtask crate-graph` : les couches et les cycles
 
 - **Trois déclarations de la couche d'une crate** : la table `tools/crates.tsv`, qui fait
-  autorité ; le manifeste de la crate ; la carte générée `docs/architecture/crates.md`.
+  autorité ; le manifeste de la crate ; la carte générée `docs/regles/crates.md`.
   Les trois doivent concorder, pour qu'aucune ne puisse être pliée.
 - **Toutes les sortes de dépendances sont suivies** : normales, de script de build, de
   développement. Cargo accepte un cycle qui passe par une dépendance de développement ;

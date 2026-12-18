@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p9-lignes-de-tableau-commandes-l4d-comm.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p9-lignes-de-tableau-commandes-l4d-comm.md`
 
 - **Id** : `commandes-L5`
 - **Contenu** : `t3dd_utcp`
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p9-lignes-de-tableau-commandes-l4d-comm.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

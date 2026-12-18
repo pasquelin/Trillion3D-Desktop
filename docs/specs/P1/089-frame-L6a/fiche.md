@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p18-lignes-de-tableau-frame-l4.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p18-lignes-de-tableau-frame-l4.md`
 
 - **Id** : `frame-L6a` (`frame.md` amendement 14 points 116 à 120 ; amendement 17 points 145 à 148, 167 ; amendement 18 point 171 ; `frame.md` amendement 19 points 173 et 178, 2026-11-29)
 - **Contenu** : **ce que `lot/P1-frame-L6` tient, retouché** : `frame.status` (toutes les pistes sans `track`, la principale marquée ; `clock_reloads` dès que `frame-L3b` est fusionné), `frame.track.list`, `frame.track.describe`, lus sans verrou sur le tableau d'état publié par le conducteur ; le tableau ne bâtit que les pistes et étages marqués comme touchés par le cycle (un bit par piste sous la capacité réservée, posé à chaque endroit d'écriture, garde de débogage), lit à part huit compteurs du cycle (`frame.md` amendement 20 point 207 : `sleeps_skipped` est le huitième), et laisse à la commande le calcul des centiles de l'attente ; l'enregistrement du conducteur n'est écrit que s'il a changé ; `frame.interpolation.blend_span_ms` et `blend_ticks` (portée `output`) et la règle commune de conversion d'une durée en pas ; `frame.wait.helper_threads` et le refus qui cite sa plage ; `SETTING_SETS` (la liste publiée de tous les ensembles de la crate) et `declare_sets_to_show`, qui la parcourt, pour un hôte sans conducteur ; `CONDUCTOR_SETS` devient interne à la crate ; la façade de `t3dd_engine` et son essai lisent `t3dd_frame::SETTING_SETS` (`core.md` amendement 25 point 35 (b)) ; la page `docs/help/en/frame/frame.md` (sans le fondu tardif, sans commande non écrite) ; **retirés** : `FrameLateSettings` et sa déclaration ; ni pause, ni historique, ni sujets, ni `frame.wait` ; `LatenessWindow` publique (`frame.md` amendement 20 point 192) et `CONDUCTOR_SETS` sous `#[cfg(test)]` (`frame.md` amendement 20 point 193) ; exception `src/conductor/mod.rs`, la ligne de réexportation, que l'auteur demandait
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p18-lignes-de-tableau-frame-l4.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

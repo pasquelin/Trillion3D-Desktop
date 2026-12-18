@@ -1,7 +1,7 @@
 //! The command of the preparatory bench `prep-commandes-socket`: the local socket of the host
 //! (Unix domain or TCP on the local loop), its three forms (A, B, C), and the hop the relay of
 //! the `t3dd` tool adds (README.md of the bench; demand: bench 2 of
-//! `docs/plan/P1-bancs-preparatoires/commandes.md`).
+//! `docs/specs/P1/00-bancs-preparatoires/commandes.md`).
 //!
 //! From the root of the repository:
 //!

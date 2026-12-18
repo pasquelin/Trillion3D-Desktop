@@ -24,7 +24,7 @@ son `-p` à la commande de l'étape `bridge-alloc` de `tools/check.sh`, une lign
 crée la crate : l'étape ne nomme que les crates qui existent.
 Chaque lot qui **crée une crate** ajoute en plus, en une ligne chacun : sa ligne dans
 `tools/crates.tsv` (DEC-226), la crate aux membres et aux dépendances du workspace dans le
-`Cargo.toml` racine, et la carte régénérée `docs/architecture/crates.md` (fichier produit par
+`Cargo.toml` racine, et la carte régénérée `docs/regles/crates.md` (fichier produit par
 `dev.crate_map.generate`, jamais écrit à la main). Le format des bandes est écrit **en
 entier** par `gpu-L3` (tous les codes d'opération, y compris ceux que les réalisations
 n'exécutent qu'ensuite : un code non encore encodé rend `gpu.path_blocked` avec la raison).

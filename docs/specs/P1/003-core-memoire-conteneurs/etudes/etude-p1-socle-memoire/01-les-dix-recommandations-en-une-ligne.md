@@ -36,7 +36,7 @@ Index : [etude-p1-socle-memoire.md](../etude-p1-socle-memoire.md)
 
 ## 1. Ce que le mainteneur a décidé, et la question que l'étude tranche
 
-**Décisions qui bornent le sujet** (lues dans `docs/plan/decisions.md` et dans les designs) :
+**Décisions qui bornent le sujet** (lues dans `docs/specs/000-etudes/suivi/decisions.md` et dans les designs) :
 
 - DEC-072 : une seule crate de maths, `t3dd_math` ; aucune autre ne dépend d'une bibliothèque
   de maths ; les types sont à nous (R2), la bibliothèque est dessous.

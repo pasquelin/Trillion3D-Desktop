@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p20-1-6-reglages-md-14.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p20-1-6-reglages-md-14.md`
 
 - **Id** : `reglages-L4a` (`reglages.md` amendement 16, 2026-11-24 : L4 coupé en deux, part tout de suite)
 - **Contenu** : les réglages `setting.*` laissés à L4 : `setting.strict_files`, `schema_directive`, `dev_user_dir`, `user_file`, `user_save_delay_ms`, `unreadable_user_file_suffix`, `list_page_size`, `facts_override`, `queue_capacity`, `file_max_depth` et `file_max_bytes` (qui forment `FileLimits`), et `setting.user.follow_platform` (ensemble de portée `user`) ; `SettingsCatalog` (copie de l'index, schéma `index` et `full` : c'est l'ancien `SettingsRegistry::schema`) ; `SettingsService` et la passe de réglages du lot (`open_pass`, `apply_entry`, `close_pass`, `apply_batch` réécrit sur elle ; une version par lot au plus ; qui dépose : `frame-L3`, après S2) ; `try_write`, `try_clear` ; `follow_platform` dans le registre ; l'échéance et le lancement des fichiers du joueur à écrire (`next_due`, `start_due_saves`) ; le travail de `setting.schema.generate`, `file.merge` et `file.migrate` en fonctions ordinaires ; les codes du §9 qui manquent, dont `setting.written_not_applied` et `setting.file_changed_on_disk` ; les sujets ; la page `docs/help/en/settings/settings.md`, tirée du schéma
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p20-1-6-reglages-md-14.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

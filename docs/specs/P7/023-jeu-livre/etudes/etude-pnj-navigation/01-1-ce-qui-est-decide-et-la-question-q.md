@@ -13,8 +13,8 @@ seulement (DEC-061 ; `deny.toml` admet MIT, Apache-2.0, BSD-2/3, ISC, Zlib, BSL-
 Unicode). Un modèle d'IA local est prévu pour l'éditeur, pas pour le jeu (DEC-135, P8c).
 
 **Ce qui manque.** Aucun chantier ne porte les personnages non joueurs (PNJ) : O-3 est restée
-ouverte (`docs/plan/decisions.md`, R-17). Trillion3D n'a **rien** : ni maillage de navigation,
-ni chemin, ni évitement, ni foule, ni comportement `[source : docs/specs/000-etudes-generales/trillion3d-sequenceur-et-navigation.md, partie B]`.
+ouverte (`docs/specs/000-etudes/suivi/decisions.md`, R-17). Trillion3D n'a **rien** : ni maillage de navigation,
+ni chemin, ni évitement, ni foule, ni comportement `[source : docs/specs/000-etudes/trillion3d-sequenceur-et-navigation.md, partie B]`.
 Il n'y a donc rien à reprendre, et aucun nom à éviter venu de lui.
 
 **La question.** Quelle est la meilleure combinaison connue pour des mondes très peuplés et

@@ -5,7 +5,7 @@ Index : [etude-p1-ordonnanceur-frame.md](../etude-p1-ordonnanceur-frame.md)
 
 Pour chaque lot : **ce qu'il fait**, **ce que l'état de l'art ferait mieux**, **le changement
 proposé**, **sa preuve**. Les lots d'`ordonnanceur.md` §14 et de `frame.md` §14 sont repris tels
-que `docs/plan/P1-lots.md` les nomme. Je ne touche à aucun design ; c'est à l'architecte de
+que `docs/specs/P1/00-tableaux-des-lots.md` les nomme. Je ne touche à aucun design ; c'est à l'architecte de
 choisir.
 
 ### Lots de l'ordonnanceur
@@ -206,7 +206,7 @@ mémoire, l'arène de chaque participant doit être **première touchée** par s
 
 ## 6. Les bancs de préparation à écrire avant de choisir
 
-Tous suivent `bench/README.md` et `docs/plan/P1-bancs-preparatoires/` : projet autonome,
+Tous suivent `bench/README.md` et `docs/specs/P1/00-bancs-preparatoires/` : projet autonome,
 `unsafe_code = "forbid"`, machine, commande et commit publiés. **Un seul banc à la fois.**
 Aucun n'est lancé par cette étude.
 

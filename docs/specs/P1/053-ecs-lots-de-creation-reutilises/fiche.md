@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p12-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p12-lignes-de-tableau-id.md`
 
 - **Id** : `ecs-lots-de-creation-reutilises` (créé par le conducteur le 2026-12-10, relecture d'`ecs-archetypes-directs`)
 - **Contenu** : **un lot de création se réemploie sans allouer** : un `CreationBatch` n'a aujourd'hui ni `clear` ni réemploi ; un jeu qui crée un lot à chaque image (projectiles, particules) alloue à chaque image ses listes au remplissage (`sections`, `columns`, `spans`…) et, à l'application, `covered` (`Vec<BitSet>`, `deferred/batch.rs:643`), `at`, `origin`, `handles`, `placing` ; un `CreationBatch::clear` qui garde sa place, les ensembles `covered` gardés par le monde ; un amendement d'`ecs.md` à son départ ; DEC-080
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p12-lignes-de-tableau-id.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

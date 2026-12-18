@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P2-lots/03-lignes-de-tableau-3.md`
+Source : `docs/specs/P2/00-tableaux-des-lots/03-lignes-de-tableau-3.md`
 
 - **Ordre** : 3
 - **Lot** : `frame-demande-image`
@@ -16,4 +16,4 @@ Source : `docs/plan/P2-lots/03-lignes-de-tableau-3.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

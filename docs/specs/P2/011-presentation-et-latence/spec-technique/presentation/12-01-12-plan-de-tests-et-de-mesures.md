@@ -57,7 +57,7 @@ Index : [presentation.md](../presentation.md)
    le rapport publie à côté la borne **calculée** à partir de la spec (§6.2 : images de recouvrement
    et file de présentation), dite calculée.
 
-**Les bancs de l'étude, et où ils tournent** (code et fiches écrits par un agent de mesures, `docs/gabarits/banc.md`, dans les lots `bancs-L1` à `bancs-L3` du §14) :
+**Les bancs de l'étude, et où ils tournent** (code et fiches écrits par un agent de mesures, `docs/regles/gabarits/banc.md`, dans les lots `bancs-L1` à `bancs-L3` du §14) :
 
 | Banc | Question | Machine |
 |------|----------|---------|

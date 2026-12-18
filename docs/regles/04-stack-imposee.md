@@ -1,8 +1,8 @@
 # Stack imposée
 
-> Autorité : `docs/00-brief.md`, amendé par les décisions DEC-005, DEC-010, DEC-019,
+> Autorité : `docs/regles/00-brief.md`, amendé par les décisions DEC-005, DEC-010, DEC-019,
 > DEC-023, DEC-026, DEC-027, DEC-040, DEC-061, DEC-064, DEC-072, DEC-102, DEC-122, DEC-123,
-> DEC-153, DEC-175 et DEC-185 (`docs/plan/decisions.md`).
+> DEC-153, DEC-175 et DEC-185 (`docs/specs/000-etudes/suivi/decisions.md`).
 > Tout écart demande une **justification chiffrée** dans un doc de design.
 
 ## Langage

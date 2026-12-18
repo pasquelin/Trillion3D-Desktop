@@ -25,7 +25,7 @@ Hors périmètre, couvert ailleurs :
 
 Non lus, déclarés en section 15 : l'eau (rivières, océan, lacs), les shaders de mélange de couches du terrain, les splines de terrain en détail, l'éclairage précalculé, le détail des éléments PCG, les greffons expérimentaux de terrain à maillage et de végétation procédurale.
 
-**Herbe, mise à jour du 2026-12-15 (seconde matière).** L'état de l'art de l'herbe en temps réel est dans `docs/specs/P6c/030-terrain-et-vegetation/etudes/etude-herbe.md` ; l'étude de Trillion3D rapporte l'audit d'une démo d'herbe WebGPU (`docs/specs/000-etudes-generales/trillion3d-terrain-et-vegetation.md`, partie 12). Les exigences EX-27 à EX-62 et les compléments des questions Q-6, Q-7, Q-8 et Q-15 en viennent. Ce ne sont pas des constats de lecture de l'app de référence : ils sont signalés comme tels, et rien n'a été mesuré. Le flux D reste celui de l'app de référence ; ce qu'il manque face à l'état de l'art est dit en 11, 12 et 13.
+**Herbe, mise à jour du 2026-12-15 (seconde matière).** L'état de l'art de l'herbe en temps réel est dans `docs/specs/P6c/030-terrain-et-vegetation/etudes/etude-herbe.md` ; l'étude de Trillion3D rapporte l'audit d'une démo d'herbe WebGPU (`docs/specs/000-etudes/trillion3d-terrain-et-vegetation.md`, partie 12). Les exigences EX-27 à EX-62 et les compléments des questions Q-6, Q-7, Q-8 et Q-15 en viennent. Ce ne sont pas des constats de lecture de l'app de référence : ils sont signalés comme tels, et rien n'a été mesuré. Le flux D reste celui de l'app de référence ; ce qu'il manque face à l'état de l'art est dit en 11, 12 et 13.
 
 ## 2. Rôle du système
 

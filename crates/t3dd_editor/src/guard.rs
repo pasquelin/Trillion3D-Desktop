@@ -1033,7 +1033,7 @@ fn callee_before(code: &str, at: usize) -> &str {
 
 /// Every word the window shows is in the one table of the words (`labels.rs`), in its fifteen
 /// languages: no source of the editor writes a text the window shows (écart C 9 of
-/// docs/plan/ETAT.md, docs/design/editeur.md §14.1, lot E2). The data of example and the texts
+/// docs/specs/000-etudes/suivi/ETAT.md, docs/design/editeur.md §14.1, lot E2). The data of example and the texts
 /// that go to the terminal, a journal or an error are not shown in the window.
 #[test]
 fn no_text_shown_is_written_in_the_code() {

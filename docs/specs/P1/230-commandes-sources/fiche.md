@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p8-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p8-lignes-de-tableau-id.md`
 
 - **Id** : `commandes-sources`
 - **Contenu** : **neuf (2026-11-30, `commandes.md` amendement 43 point 11 ; sur le chemin de la première fenêtre)** : `Registry::take_source_number`, le registre donne les numéros de source, jamais deux fois le même
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p8-lignes-de-tableau-id.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

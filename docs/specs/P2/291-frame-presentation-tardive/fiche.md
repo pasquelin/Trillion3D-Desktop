@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P2-lots/09-lignes-de-tableau-lot.md`
+Source : `docs/specs/P2/00-tableaux-des-lots/09-lignes-de-tableau-lot.md`
 
 - **Lot** : `frame-presentation-tardive`
 - **Design** : `frame.md` §4 (`LatePresentation`), amendement 13 point 95 (f)

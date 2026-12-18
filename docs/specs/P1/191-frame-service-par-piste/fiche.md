@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p29-1-10-lots-inscrits-le-2026-11-30-apr.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p29-1-10-lots-inscrits-le-2026-11-30-apr.md`
 
 - **Id** : `frame-service-par-piste` (neuf, 2026-11-30)
 - **Contenu** : une poignée par laquelle un travail hors d'un lot (le gardien de l'arrêt, un travail de fond) demande un lot de service à une piste nommée et réveille le conducteur, sans verrou : `TrackServiceHandle::request`, `FrameConductor::track_service`, `ServiceContext::track_service`, la raison `ServiceDemand::MODULE_WORK` ; une piste en pause joue un lot sans pas, une piste endormie est servie sans reprendre sa simulation ; rien au repos

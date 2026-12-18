@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/02-01-2-ordre-de-lancement.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/02-01-2-ordre-de-lancement.md`
 
 - **Vague** : V11
 - **Lots (≤ 5)** : `ecs-L5`, `scene-L8`, `reglages-L3`, `ordonnanceur-L6` (écriture), `commandes-L10`
@@ -15,4 +15,4 @@ Source : `docs/plan/P1-lots/02-01-2-ordre-de-lancement.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

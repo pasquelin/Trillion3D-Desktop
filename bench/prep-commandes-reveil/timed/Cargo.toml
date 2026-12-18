@@ -18,7 +18,7 @@ publish = false
 [features]
 count-allocations = ["prep-commandes-probe/count-allocations"]
 
-# The versions and options of the demand (docs/plan/P1-bancs-preparatoires/commandes.md).
+# The versions and options of the demand (docs/specs/P1/00-bancs-preparatoires/commandes.md).
 [dependencies]
 # The three forms at rest (the cost of the entry point with no work).
 prep-commandes-echo = { path = "../../prep-commandes-common/echo" }

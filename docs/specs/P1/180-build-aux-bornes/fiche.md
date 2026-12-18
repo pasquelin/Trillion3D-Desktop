@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p26-lignes-de-tableau-ordonnanceur-banc.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p26-lignes-de-tableau-ordonnanceur-banc.md`
 
 - **Id** : `build-aux-bornes`
 - **Contenu** : **tout réglage de build tient à ses deux bornes** (`workspace.md` amendement 22, corrigé par l'amendement 25) : six tests de `t3dd_ecs`, `t3dd_profiling` et `t3dd_topology` repris pour tenir à toute valeur ; la commande rejoue aussi les tests de `t3dd_reflect_macros`, qui compile un fichier de `t3dd_reflect`. Les bornes de `t3dd_reflect` ne sont plus à ce lot : `reflect-motifs-a-la-compilation` retire trois de ses quatre réglages, et le dernier ne pèse sur rien à l'exécution ; **à la fusion (2026-12-09, conducteur)** : des six essais d'abord nommés, les deux de `t3dd_profiling` et les deux de `t3dd_topology` étaient déjà repris sur `develop` (`bb0d7d584`, `c6994c3a2`), les deux de `t3dd_ecs` n'existaient plus (`2abf6706a`) ; le lot a repris le seul essai de `t3dd_ecs` qui tombait à la borne basse (`deferred/values.rs`) ; `tools/check.sh build-settings` passé
@@ -17,4 +17,4 @@ Source : `docs/plan/P1-lots/01-01-p26-lignes-de-tableau-ordonnanceur-banc.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

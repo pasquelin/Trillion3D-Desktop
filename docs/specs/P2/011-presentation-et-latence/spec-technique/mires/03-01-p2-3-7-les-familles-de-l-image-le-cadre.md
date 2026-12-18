@@ -60,9 +60,9 @@ par `particules.md` (P6b) ; les personnages par `peau-et-yeux.md` et `cheveux-et
 
 | Chemin | Ce qu'il porte | Couche, sorte |
 |--------|----------------|---------------|
-| `crates/t3dd_test_scenes/` | le contrat (§3.2), le catalogue, le module `test_scenes` (commandes, réglages, résultats, seuils), les mesures (`measure` : comptes, FLIP, résidu, scintillement, saut, ancre, recensement, intervalles d'affichage), les mondes de la famille de l'optimisation, le programme hôte `crates/t3dd_test_scenes/src/bin/t3dd-test-scenes.rs` (la façade, les modules du cœur, `test_scenes`, fenêtre ou sans fenêtre) | couche 5 (outils) ; module au choix, `default-only-in = "development"` ; sa ligne de `tools/crates.tsv` (chantier P1, couche 5, ce design) est écrite par l'agent qui conduit à la validation, et `docs/architecture/crates.md` est refait par `dev.crate_map.generate` |
+| `crates/t3dd_test_scenes/` | le contrat (§3.2), le catalogue, le module `test_scenes` (commandes, réglages, résultats, seuils), les mesures (`measure` : comptes, FLIP, résidu, scintillement, saut, ancre, recensement, intervalles d'affichage), les mondes de la famille de l'optimisation, le programme hôte `crates/t3dd_test_scenes/src/bin/t3dd-test-scenes.rs` (la façade, les modules du cœur, `test_scenes`, fenêtre ou sans fenêtre) | couche 5 (outils) ; module au choix, `default-only-in = "development"` ; sa ligne de `tools/crates.tsv` (chantier P1, couche 5, ce design) est écrite par l'agent qui conduit à la validation, et `docs/regles/crates.md` est refait par `dev.crate_map.generate` |
 | `crates/t3dd_test_scenes/thresholds/<mire>/<chemin>.ron` | les seuils et les ancres, un fichier par chemin (backend, niveau, régime) | données relues ; jamais écrites par une partie rouge |
-| `bench/mires/` | le banc qui joue les mires sur la machine de mesure (`bench-runner` de `bench/shared` : verrou, machine calme, un seul JSON) ; sa fiche selon `docs/gabarits/banc.md` | hors du workspace, comme les autres bancs |
+| `bench/mires/` | le banc qui joue les mires sur la machine de mesure (`bench-runner` de `bench/shared` : verrou, machine calme, un seul JSON) ; sa fiche selon `docs/regles/gabarits/banc.md` | hors du workspace, comme les autres bancs |
 | les crates de mires des familles de l'image (une par famille, ou par groupe de familles qui jugent les mêmes systèmes ; exemples de noms : `t3dd_test_scenes_motion`, `t3dd_test_scenes_lighting`, `t3dd_test_scenes_world`) | les mondes et les preuves des mires de la famille, sur le contrat de `t3dd_test_scenes` | créées par le design du chantier qui écrit la première mire de la famille, par amendement de `tools/crates.tsv`. **Règle** : une crate de mires ne dépend que des crates des systèmes qu'elle juge, jamais de tout le rendu ; une crate unique, ou une crate « image » qui couvrirait P3 et P3c, dépendrait de presque tout le rendu et se reconstruirait à chaque changement de chacun (D14). Comme `t3dd_test_scenes`, ce sont des modules de marque `development` (au plus `test`) : **jamais une dépendance d'un hôte livré** (DEC-101, §3.9 « Module au choix ») |
 
 **Rien dans `bench/shared` n'est refait** : `bench/mires` s'en sert (verrou, conditions, bruit de DEC-103,
@@ -109,7 +109,7 @@ bornée ; le JSON d'une série (`test_scenes.batch.run`) a de même un chemin st
 *(Réécrit par l'accord du 2026-12-03, §15 : décision du mainteneur, questionnaire du 2026-12-03.)*
 Le programme `examples/p2-apercu` n'est plus un aperçu jetable : il devient l'éditeur du moteur, reçoit
 son design `editeur.md`, écrit d'après ce qui existe, et se fusionne dans `develop` par lots relus
-(`docs/plan/P2-lots.md`, « L'éditeur »). Ce design ne lui écrit pas de mire à part : sa mire est
+(`docs/specs/P2/00-tableaux-des-lots.md`, « L'éditeur »). Ce design ne lui écrit pas de mire à part : sa mire est
 `editor-cadence` (§3.5), qui juge l'éditeur en plein écran, la vue 3D qui tourne (P3b), et dont le lot est
 demandé à `editeur.md` (§15). Sa chute de cadence en plein écran (ETAT du 2026-12-02, 13 h 40) **reste un
 défaut ouvert de l'éditeur**, mesuré par l'option de mesure en plein écran prévue par sa suite 34, à la

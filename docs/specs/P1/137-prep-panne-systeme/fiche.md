@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p21-1-8-bancs-preparatoires-ajoutes-ou-e.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p21-1-8-bancs-preparatoires-ajoutes-ou-e.md`
 
 - **Banc** : `prep-panne-systeme` (troisième passe)
 - **Neuf ou complément** : neuf

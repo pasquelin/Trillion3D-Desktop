@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/plan/P1-lots/01-01-p6-suite-passes-de-lt-core-md-14-worksp.md`
+Source : `docs/specs/P1/00-tableaux-des-lots/01-01-p6-suite-passes-de-lt-core-md-14-worksp.md`
 
 - **Passe** : `core-LT3`
 - **Contenu** : commandes `dev.*` par la macro, `catalog`, `call`, `dev.math_api.check`, `dev.math_usage.measure`, étapes `command-parity` et `math-api` ; **passe de cohérence** : le réglage `dev.bench.load_limit_percent` déclaré avec son défaut dérivé (la même règle que `core-LT2`) ; **amendement 2 de `workspace.md`** : `dev.target.check` enregistrée, la forme `cargo xtask target-check` retirée
@@ -14,4 +14,4 @@ Source : `docs/plan/P1-lots/01-01-p6-suite-passes-de-lt-core-md-14-worksp.md`
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)

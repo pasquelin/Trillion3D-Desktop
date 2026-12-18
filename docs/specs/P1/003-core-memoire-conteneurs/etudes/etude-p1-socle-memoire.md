@@ -4,7 +4,7 @@
 Date de rédaction : 2026-11-18. Sujet : `docs/specs/P1/001-core/spec-technique/core.md` (allocateur global, arènes,
 pools, conteneurs, handles, identifiants, temps, erreurs, journal, profilage, maths, façade) et
 `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` (temps de build). Les lots visés sont ceux de `core-*` dans
-`docs/plan/P1-lots.md`.
+`docs/specs/P1/00-tableaux-des-lots.md`.
 
 **Comment lire les marques.** Chaque affirmation porte une marque : **source** (une page ou une
 publication nommée, avec son lien), **inférence** (mon raisonnement pour notre moteur),
