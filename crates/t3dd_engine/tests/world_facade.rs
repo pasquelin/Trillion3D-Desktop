@@ -401,6 +401,28 @@ fn levels_given_without_frame_workers_are_filled() {
     );
 }
 
+/// Levels the person gives without their frame workers keep being filled once
+/// `task.frame_workers` is written in a running host: the pump says the frame workers that run
+/// on the level given, never the levels given with their frame workers at 0 back over them.
+#[test]
+fn levels_given_without_frame_workers_follow_a_write() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let (engine, lent) = engine(&project, &[&given_levels(None)]);
+    let (facts, running) = during_run(engine, lent, |registry| {
+        let before = frame_workers_running(&answered(registry, "task.worker.list", "{}"));
+        // Another count than the one in force, whatever the machine.
+        let written = if before == 1 { 2 } else { 1 };
+        frame_workers_written(registry, written);
+        (answered(registry, "setting.fact.list", "{}"), written)
+    });
+    assert_eq!(
+        levels_said(&facts),
+        vec![(GIVEN_LEVEL.to_owned(), running)],
+        "{facts}"
+    );
+}
+
 /// `task.topology.reread` in a host whose levels the person gives: what it answers, the source
 /// of the topology the scheduler runs on after it, and the facts then; the levels given with
 /// `frame_workers` when given.

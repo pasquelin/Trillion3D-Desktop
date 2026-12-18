@@ -3344,7 +3344,6 @@ mod tests {
         );
     }
 
-    /// `count` frame workers written, as the job of `task.*` applies them.
     /// A count of frame workers, 2 or 3, other than the one the scheduler of `harness` runs:
     /// applied, it changes the frame workers on any machine.
     fn other_count(harness: &Harness) -> u32 {
@@ -3363,6 +3362,7 @@ mod tests {
         }
     }
 
+    /// `count` frame workers written, as the job of `task.*` applies them.
     fn frame_workers_applied(harness: &Harness, count: u32) {
         let written = t3dd_tasks::SchedulerConfig {
             frame_workers: t3dd_tasks::Count::Set(count),

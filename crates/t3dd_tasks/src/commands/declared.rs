@@ -25,8 +25,8 @@ mod set {
     use crate::diagnostics::{
         GraphList, GraphReport, LaneList, StatusReport, SuspendedEntry, ThreadList, TimerList,
         TopologyReport, WorkerList, WorkerRuleEntry, ask_reread, graph_error, graph_of, graphs_of,
-        lanes_of, parse_slot, reread_preview, rule_entry, scheduler_of, status_of, threads_of,
-        timers_of, topology_of, workers_of,
+        lanes_of, parse_slot, reread_preview, rereads_closed, rule_entry, scheduler_of, status_of,
+        threads_of, timers_of, topology_of, workers_of,
     };
     use crate::graph::codes::{GRAPH_BUSY, SYSTEM_NOT_SUSPENDED, UNKNOWN_GRAPH};
     use crate::participant::Family;
@@ -204,7 +204,9 @@ mod set {
     /// The facade, which holds the reader of the topology, rereads at its next service point,
     /// pushes the facts that changed to the settings and applies them; `task.topology.changed`
     /// and `task.workers.changed` tell what changed. A dry run reads the machine on the
-    /// caller's thread and says what would change, changing nothing.
+    /// caller's thread and says what would change, changing nothing. When the levels of the
+    /// cores were given (`--fact cpu.levels=…`), the topology given is never read again: the
+    /// call asks nothing and answers `asked: false`, and its dry run reads nothing.
     #[command(
         name = "task.topology.reread",
         effect = control,
@@ -232,6 +234,12 @@ mod set {
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         let scheduler = scheduler_of(ctx.registry())?;
+        if rereads_closed(&scheduler) {
+            return Ok(Plan {
+                summary: "the levels of the cores were given: the topology given is never read again, nothing would be read".to_owned(),
+                ..Plan::default()
+            });
+        }
         let preview = reread_preview(&scheduler).map_err(|error| {
             CommandError::new(
                 error.code(),

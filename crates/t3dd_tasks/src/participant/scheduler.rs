@@ -260,7 +260,7 @@ impl SchedulerControl {
     /// frame — a choice of the agent that drives the work, 2026-12-18, so that no worker vanishes
     /// from the count. `None` only when the plan has no unit of the frame. Reads the units of the
     /// frame in place, without a copy.
-    pub fn frame_worker_unit(
+    pub(crate) fn frame_worker_unit(
         topology: &CpuTopology,
         plan: &WorkerPlan,
         rank: usize,
@@ -3883,5 +3883,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Every frame worker has a unit: in its domain while the units of the frame hold it, then
+    /// the units of the frame again from the first, `rank % count` (a choice of the agent that
+    /// drives the work, 2026-12-18), so that no worker vanishes from the count of each level.
+    #[test]
+    fn every_frame_worker_has_a_unit() {
+        // Fixed (test): the fast units of the plan of the test, and the workers past them.
+        const FAST: u16 = 4;
+        const WORKERS: usize = 6;
+        let topology =
+            t3dd_topology::test_support::levels_machine(&[("fast", FAST), ("slow", FAST)]);
+        let plan = t3dd_topology::WorkerPlan {
+            frame: 2,
+            service: 1,
+            blocking: 1,
+            oversubscribed: false,
+            units: u32::from(FAST) * 2,
+            fast_units: u32::from(FAST),
+            frame_domains: vec![0, 0],
+            service_domains: Vec::new(),
+            frame_units: t3dd_topology::UnitSet::range(0, FAST),
+            kept_free: t3dd_topology::UnitSet::default(),
+        };
+        let units: Vec<Option<u16>> = (0..WORKERS)
+            .map(|rank| super::SchedulerControl::frame_worker_unit(&topology, &plan, rank))
+            .collect();
+        assert_eq!(
+            units,
+            [Some(0), Some(1), Some(2), Some(3), Some(0), Some(1)],
+            "each rank its unit, past the units of the frame from the first again"
+        );
+        let none = t3dd_topology::WorkerPlan {
+            frame_units: t3dd_topology::UnitSet::default(),
+            frame_domains: Vec::new(),
+            ..plan
+        };
+        assert_eq!(
+            super::SchedulerControl::frame_worker_unit(&topology, &none, 0),
+            None,
+            "no unit without units of the frame"
+        );
     }
 }

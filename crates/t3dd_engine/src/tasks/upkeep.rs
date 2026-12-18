@@ -516,6 +516,10 @@ struct Pump {
     /// pump pushes, and the levels given without their frame workers stay the levels the frame
     /// workers are said on. A topology given is never read again (`Scheduler::close_rereads`).
     given: FactSet,
+    /// The facts given that win over those the pump pushes: all of `given`, but `cpu.levels`
+    /// when the person gives it without frame workers — the pump fills those levels itself
+    /// (`frame_worker_facts`), and the levels given, their frame workers at 0, would undo it.
+    pushed_under: FactSet,
 }
 
 /// The pump of the host that runs a conductor, while it runs.
@@ -604,6 +608,7 @@ pub(crate) fn start_pump(parts: PumpParts<'_>) -> Arc<UpkeepOut> {
         pending: None,
         in_force: scheduler_config(settings, &memory_sets(settings), resolution_ns),
         frame_units,
+        pushed_under: pushed_under(&given),
         given,
     });
     out
@@ -827,6 +832,20 @@ fn pump(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
     }
 }
 
+/// The facts given that win over those the pump pushes: `given`, without `cpu.levels` when it
+/// gives the levels to fill (`LevelsGiven::to_fill`), which the pump writes with their frame
+/// workers on those very levels.
+fn pushed_under(given: &FactSet) -> FactSet {
+    let fills = LevelsGiven::of(given).to_fill().is_some();
+    let mut under = FactSet::new();
+    for (name, value) in given.iter() {
+        if !(fills && name == fact_names::CPU_LEVELS) {
+            under.set(name, value.clone());
+        }
+    }
+    under
+}
+
 impl Pump {
     /// The frame workers of each level told again in `cpu.levels` (docs/design/core.md amendment
     /// 49 point 3), once the scheduler took a plan, on the units `units` it gives them: when it
@@ -884,7 +903,7 @@ impl Pump {
         }
         if let Some(facts) = self.pending.take() {
             // No fact of the pump wins over a fact the person gives.
-            match self.out.facts.push(over_given(facts, &self.given)) {
+            match self.out.facts.push(over_given(facts, &self.pushed_under)) {
                 Ok(()) => {
                     // The state of the rereading before the facts: node S3 that takes them
                     // reads it.

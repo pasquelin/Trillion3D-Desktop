@@ -585,14 +585,23 @@ pub enum HostWake {
     WorkerPanicked,
 }
 
+/// Whether the host closed the rereadings of the topology (`Scheduler::close_rereads`).
+pub(crate) fn rereads_closed(scheduler: &Scheduler) -> bool {
+    scheduler
+        .shared
+        .signals
+        .rereads_closed
+        .load(Ordering::Acquire)
+}
+
 /// Asks a rereading of the topology, which the facade serves at its service point, then tells
 /// the facade: whether it was asked, never once the host closed the rereadings
 /// (`Scheduler::close_rereads`).
 pub(crate) fn ask_reread(scheduler: &Scheduler) -> bool {
-    let signals = &scheduler.shared.signals;
-    if signals.rereads_closed.load(Ordering::Acquire) {
+    if rereads_closed(scheduler) {
         return false;
     }
+    let signals = &scheduler.shared.signals;
     signals.reread_asked.store(true, Ordering::Release);
     signals.wake_host(HostWake::RereadAsked);
     true
