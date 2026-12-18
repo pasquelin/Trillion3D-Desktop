@@ -13,7 +13,7 @@ use t3dd_reflect::{Reflect, Reflected};
 
 use crate::backend::objects::NativeQueue;
 use crate::device::GpuDevice;
-use crate::image_gate::devices_kept;
+use crate::image_gate::{DeviceId, devices_kept};
 use crate::memory::heap::TrimReport;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
@@ -609,10 +609,45 @@ pub(crate) struct GpuState {
     pub(crate) capabilities: CapabilityList,
     #[reflect(skip)]
     pub(crate) asked: Asked,
-    /// The device of the module, which a command reaches through it: a weak reference, taken
-    /// once at the preparation, that keeps nothing alive; `None` in a host that opens no device.
+    /// The device of the module, which a command reaches through it, with its number in the
+    /// module: both taken once at the preparation, after its watcher started, so that
+    /// `module_devices` gives the number without reaching the device; the weak reference keeps
+    /// nothing alive. `None` in a host that opens no device.
     #[reflect(skip)]
-    device: Option<Weak<GpuDevice>>,
+    device: Option<(DeviceId, Weak<GpuDevice>)>,
+}
+
+/// The devices of the module `gpu` in a world, each by its number in the module and a weak
+/// reference that keeps nothing alive (`docs/design/gpu.md` amendment 78 line 4): what
+/// `module_devices` gives. A concrete type, read from the state of the module, without an
+/// allocation; one device today, several with the lot of the several GPUs.
+#[derive(Debug)]
+pub struct ModuleDevices {
+    /// The devices left to give.
+    left: core::option::IntoIter<(DeviceId, Weak<GpuDevice>)>,
+}
+
+impl Iterator for ModuleDevices {
+    type Item = (DeviceId, Weak<GpuDevice>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.left.next()
+    }
+}
+
+/// The devices of the module `gpu` in `world`, each by its number (`DeviceId`) and a weak
+/// reference, as `module_device` gives the first: none when `world` holds no state of the module
+/// or when the host opens no device. One read of a resource of the world, then one copy of a weak
+/// reference per device; never on the path of an image. The same rules as `module_device` hold
+/// for a tool that upgrades a reference.
+pub fn module_devices(world: &World) -> ModuleDevices {
+    let device = world
+        .resource::<GpuState>()
+        .ok()
+        .and_then(|state| state.device.clone());
+    ModuleDevices {
+        left: device.into_iter(),
+    }
 }
 
 /// The device of the module `gpu` in `world`, for code outside the layer that needs it off the
@@ -629,7 +664,15 @@ pub(crate) struct GpuState {
 /// would stay open past the end of its module, closed on the tool's thread instead of its
 /// watcher's. A reference that no longer upgrades says the device closed.
 pub fn module_device(world: &World) -> Option<Weak<GpuDevice>> {
-    world.resource::<GpuState>().ok()?.device.clone()
+    Some(
+        world
+            .resource::<GpuState>()
+            .ok()?
+            .device
+            .as_ref()?
+            .1
+            .clone(),
+    )
 }
 
 /// Why the state reaches no device.
@@ -712,7 +755,7 @@ impl GpuState {
                 trims: TrimReport::default(),
                 ring_trim: false,
             },
-            device: Some(Arc::downgrade(device)),
+            device: Some((device.id(), Arc::downgrade(device))),
         }
     }
 
@@ -722,6 +765,7 @@ impl GpuState {
         self.device
             .as_ref()
             .ok_or(NoDevice::NotInThisHost)?
+            .1
             .upgrade()
             .ok_or(NoDevice::Closed)
     }

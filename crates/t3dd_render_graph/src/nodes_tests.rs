@@ -14,25 +14,26 @@ use t3dd_gpu::{
     TextureFormat, TextureId, TextureUsage, ViewDesc, ViewResource,
 };
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, ExclusiveOutcome, ExclusiveTask, NodeKind, NodeSpec,
-    RunInput, RunWait, Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase,
+    Band, ExclusiveOutcome, ExclusiveTask, NodeKind, NodeSpec, RunInput, RunWait, Scheduler,
+    SchedulerConfig, TaskContext, TaskFault, VersionBase,
 };
 use t3dd_topology::test_support::one_level_machine;
 
 use crate::bind::{CardObject, bind};
-use crate::compile::{
-    CompileInput, CutsMode, Footprint, FootprintSource, OrderMode, ResourceShape, compile,
-};
-use crate::declare::{
-    ContributionId, ImageBlockId, ImportedTexture, PassSetBuilder, ReadStage, Use,
-};
-use crate::graphs_tests::into_window;
-use crate::image::PlanSwitches;
+use crate::compile::{CompileInput, CutsMode, OrderMode, compile};
+use crate::declare::{ImageBlockId, ImportedTexture, PassSetBuilder, ReadStage, Use};
+use crate::graphs::open_upload_regions;
+use crate::graphs_tests::fixed_window;
 use crate::image_tests::small_input;
 use crate::nodes::{OutputImage, OutputImageParts, image_graph};
 use crate::output::{OutputExtent, OutputHooks};
 use crate::record::{ImageFacts, NeutralObjects, PassContext, PassRecord, RecordFault, Stamp};
+use crate::test_kit::{
+    Flat, SWITCHES, WITHOUT_KEPT, attach, clear_pass, copy_pass, declared, install, test_account,
+    test_name,
+};
 use crate::version::VersionCell;
+
 /// Fixed (test): the neutral objects of the output images of the tests, apart from every
 /// object and every view the tests make.
 const NEUTRAL: NeutralObjects = NeutralObjects {
@@ -103,6 +104,22 @@ pub(crate) struct Clear {
     pub(crate) block: Option<(ImageBlockId, Arc<AtomicU64>)>,
 }
 
+impl Clear {
+    /// A clear that says it records into `log`, stamped `stamp`, reading no block.
+    pub(crate) fn stamped(log: &Log, stamp: u64) -> Box<Self> {
+        Box::new(Self {
+            log: Arc::clone(log),
+            stamp: Arc::new(AtomicU64::new(stamp)),
+            block: None,
+        })
+    }
+
+    /// A clear that says it records into `log`, of a stamp that never changes.
+    pub(crate) fn of(log: &Log) -> Box<Self> {
+        Self::stamped(log, 1)
+    }
+}
+
 impl PassRecord for Clear {
     fn stamp(&self, _image: &ImageFacts) -> Stamp {
         Stamp(self.stamp.load(Ordering::Relaxed))
@@ -123,37 +140,10 @@ impl PassRecord for Clear {
     }
 }
 
-/// A pass that records nothing: shared by the tests of the crate.
-pub(crate) struct Nothing;
-
-impl PassRecord for Nothing {
-    fn record(
-        &self,
-        _ctx: &mut PassContext<'_>,
-        _items: core::ops::Range<u32>,
-    ) -> Result<(), RecordFault> {
-        Ok(())
-    }
-}
-
-/// Every resource a kibibyte: shared by the tests of the crate.
-pub(crate) struct Flat;
-
-impl FootprintSource for Flat {
-    fn footprint(&self, _shape: &ResourceShape) -> Footprint {
-        Footprint {
-            bytes: 1_024,
-            align: 256,
-        }
-    }
-}
-
 /// A target of the reference device, and its view.
 pub(crate) fn target(device: &GpuDevice) -> (TextureId, BindIndex) {
-    let account = t3dd_alloc::declare_account("render_graph.tests")
-        .unwrap_or_else(|error| panic!("an account: {error:?}"));
-    let name = t3dd_collections::intern("render_graph.tests.output")
-        .unwrap_or_else(|error| panic!("a name: {error:?}"));
+    let account = test_account();
+    let name = test_name("render_graph.tests.output");
     let texture = device
         .create_texture(
             &TextureDesc::one_level(
@@ -225,22 +215,20 @@ impl Rig {
         let (texture, index) = target(&device);
         let log: Log = Arc::default();
         let stamp = Arc::new(AtomicU64::new(1));
-        let (mut builder, out) = into_window(ImportedTexture::Fixed {
-            texture,
-            version: VersionCell::new(),
-        });
+        let (mut builder, out) = fixed_window(texture, VersionCell::new());
         let camera = builder.image_block(name_key("camera"), 64);
         let seen = Arc::new(AtomicU64::new(u64::MAX));
-        let mut pass = builder.pass(name_key("clear"));
-        pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-        pass.record(Box::new(Clear {
-            log: Arc::clone(&log),
-            stamp: Arc::clone(&stamp),
-            block: block.then(|| (camera, Arc::clone(&seen))),
-        }));
-        let set = builder
-            .finish()
-            .unwrap_or_else(|error| panic!("declared: {error}"));
+        clear_pass(
+            &mut builder,
+            "clear",
+            out,
+            Box::new(Clear {
+                log: Arc::clone(&log),
+                stamp: Arc::clone(&stamp),
+                block: block.then(|| (camera, Arc::clone(&seen))),
+            }),
+        );
+        let set = declared(builder);
         let form = compile(
             &[set],
             &CompileInput {
@@ -269,11 +257,7 @@ impl Rig {
                 texture_index: index,
                 ..NEUTRAL
             },
-            switches: PlanSwitches {
-                skip_unchanged: true,
-                kept: true,
-                split: true,
-            },
+            switches: SWITCHES,
             service: Arc::default(),
             switched_off: &[],
             timing: true,
@@ -287,15 +271,8 @@ impl Rig {
             ModuleName("render_graph"),
         )
         .unwrap_or_else(|error| panic!("the graph of the image: {error}"));
-        let slot = scheduler
-            .reserve_graph_slot()
-            .unwrap_or_else(|error| panic!("a slot: {error}"));
-        if let Err(refused) = scheduler.install_graph(slot, graph) {
-            panic!("installed: {}", refused.error);
-        }
-        let me = scheduler
-            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
-            .unwrap_or_else(|error| panic!("attached: {error}"));
+        let slot = install(&scheduler, graph);
+        let me = attach(&scheduler);
         Self {
             image,
             log,
@@ -312,9 +289,7 @@ impl Rig {
     fn image(&mut self) -> Vec<&'static str> {
         // What the point of service of the module does before each image: the regions of the
         // upload ring of the images opened.
-        for region in 0..self._device.upload_ring().regions() {
-            let _ = self._device.begin_upload_region(region);
-        }
+        open_upload_regions(&self._device);
         self.log.locked().clear();
         run_once(&mut self.me, self.slot);
         self.log.locked().clone()
@@ -413,11 +388,7 @@ fn output_image_of(
         extent: OutputExtent::new([SIDE, SIDE]),
         images_in_flight: 1,
         neutral: NEUTRAL,
-        switches: PlanSwitches {
-            skip_unchanged: true,
-            kept: true,
-            split: true,
-        },
+        switches: SWITCHES,
         service: Arc::default(),
         switched_off: &[],
         timing: false,
@@ -455,27 +426,14 @@ impl PassRecord for FirstReads {
 /// A long render pass of `items` into the window, reading the block of the image in its first
 /// unit, and the window's object.
 fn long_pass(device: &GpuDevice, items: u32) -> (crate::declare::PassSet, Vec<Vec<CardObject>>) {
-    let (texture, index) = target(device);
-    let (mut builder, out) = into_window(ImportedTexture::Fixed {
-        texture,
-        version: VersionCell::new(),
-    });
+    let (mut builder, out, objects, _) = versioned_window(device);
     let block = builder.image_block(name_key("camera"), 64);
     let mut pass = builder.pass(name_key("long"));
     pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
     pass.splittable(items);
     pass.record(Box::new(FirstReads { block }));
-    let set = builder
-        .finish()
-        .unwrap_or_else(|error| panic!("declared: {error}"));
-    (set, vec![vec![CardObject::Texture { texture, index }]])
-}
-
-/// Opens every region of the upload ring of `device`, as the point of service does.
-fn open_regions(device: &GpuDevice) {
-    for region in 0..device.upload_ring().regions() {
-        let _ = device.begin_upload_region(region);
-    }
+    let set = declared(builder);
+    (set, vec![objects])
 }
 
 /// One image of `image` played node by node on the thread of the test: the plan, each unit
@@ -486,7 +444,7 @@ pub(crate) fn play(
     device: &GpuDevice,
     take: bool,
 ) -> Vec<t3dd_gpu::CommandTape> {
-    open_regions(device);
+    open_upload_regions(device);
     assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
     let facts = image.facts();
     let units = image.unit_count();
@@ -512,11 +470,7 @@ fn a_pass_cut_into_units_poses_its_cuts_once() {
     let (_scheduler, device) = reference();
     let (set, objects) = long_pass(&device, 64);
     let image = output_image(&device, set, &objects, Arc::default(), CutsMode::Coarse);
-    image.set_switches(PlanSwitches {
-        skip_unchanged: true,
-        kept: false,
-        split: true,
-    });
+    image.set_switches(WITHOUT_KEPT);
     let _ = play(&image, &device, false);
     let tapes = play(&image, &device, true);
     assert!(tapes.len() > 1, "the pass is cut: {}", tapes.len());
@@ -558,33 +512,21 @@ fn a_block_read_by_any_unit_keeps_no_tape() {
 #[test]
 fn a_lost_image_gives_its_claim_back() {
     let (_scheduler, device) = reference();
-    let (texture, index) = target(&device);
-    let (mut builder, out) = into_window(ImportedTexture::Fixed {
-        texture,
-        version: VersionCell::new(),
-    });
+    let (mut builder, out, objects, _) = versioned_window(&device);
     // A block past what a region of the ring holds: the head of the image is refused.
     let too_large = u32::MAX / 2;
     builder.image_block(name_key("huge"), too_large);
-    let mut pass = builder.pass(name_key("clear"));
-    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    pass.record(Box::new(Clear {
-        log: Log::default(),
-        stamp: Arc::new(AtomicU64::new(1)),
-        block: None,
-    }));
-    let set = builder
-        .finish()
-        .unwrap_or_else(|error| panic!("declared: {error}"));
+    clear_pass(&mut builder, "clear", out, Clear::of(&Log::default()));
+    let set = declared(builder);
     let claims = Arc::new(AtomicU64::new(0));
     let image = output_image(
         &device,
         set,
-        &[vec![CardObject::Texture { texture, index }]],
+        &[objects],
         Arc::clone(&claims),
         CutsMode::Precise,
     );
-    open_regions(&device);
+    open_upload_regions(&device);
     assert_eq!(image.plan(None), ExclusiveOutcome::EndRun);
     assert_eq!(claims.load(Ordering::Relaxed), 0, "the claim given back");
     assert_eq!(image.counts.images_lost.load(Ordering::Relaxed), 1);
@@ -633,36 +575,18 @@ impl PassRecord for Quiet {
 #[test]
 fn image_graph_allocates_nothing_once_warm() {
     let (_scheduler, device) = reference();
-    let (texture, index) = target(&device);
-    let (mut builder, out) = into_window(ImportedTexture::Fixed {
-        texture,
-        version: VersionCell::new(),
-    });
+    let (mut builder, out, objects, _) = versioned_window(&device);
     // Passes that write no log: what the author does in `record` is its own (§6).
-    let mut pass = builder.pass(name_key("clear"));
-    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    pass.record(Box::new(Quiet));
+    clear_pass(&mut builder, "clear", out, Box::new(Quiet));
     let mut pass = builder.pass(name_key("glow"));
     pass.color(out, LoadAction::Load, StoreAction::Store);
     pass.optional();
     pass.record(Box::new(Quiet));
-    let set = builder
-        .finish()
-        .unwrap_or_else(|error| panic!("declared: {error}"));
-    let image = output_image(
-        &device,
-        set,
-        &[vec![CardObject::Texture { texture, index }]],
-        Arc::default(),
-        CutsMode::Precise,
-    );
+    let set = declared(builder);
+    let image = output_image(&device, set, &[objects], Arc::default(), CutsMode::Precise);
     assert!(image.switch_pass(name_key("glow"), true).is_ok());
     // Every pass records at each image: what is measured is the recording itself.
-    image.set_switches(PlanSwitches {
-        skip_unchanged: true,
-        kept: false,
-        split: true,
-    });
+    image.set_switches(WITHOUT_KEPT);
     for _ in 0..4 {
         let _ = play(&image, &device, false);
     }
@@ -679,27 +603,25 @@ fn image_graph_allocates_nothing_once_warm() {
     assert_eq!(counted, 0, "the nodes of an image allocate nothing");
 }
 
-/// A window imported of a version, its object and its cell.
+/// A contribution and its window imported of a version: the builder, the window, its object and
+/// its cell.
 fn versioned_window(
     device: &GpuDevice,
-    builder: &mut PassSetBuilder,
 ) -> (
+    PassSetBuilder,
     crate::declare::DeclaredTexture,
     Vec<CardObject>,
     VersionCell,
 ) {
     let (texture, index) = target(device);
     let version = VersionCell::new();
-    let out = builder.import_texture(
-        name_key("window"),
-        ImportedTexture::Fixed {
-            texture,
-            version: version.clone(),
-        },
-        Use::Undefined,
-        Use::Sampled(ReadStage::Fragment),
-    );
-    (out, vec![CardObject::Texture { texture, index }], version)
+    let (builder, out) = fixed_window(texture, version.clone());
+    (
+        builder,
+        out,
+        vec![CardObject::Texture { texture, index }],
+        version,
+    )
 }
 
 /// A pass that faults while `fault` is set.
@@ -730,23 +652,19 @@ impl PassRecord for Faults {
 fn faulting_clear(
     device: &Arc<GpuDevice>,
 ) -> (Arc<OutputImage>, Arc<core::sync::atomic::AtomicBool>) {
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let (out, objects, _) = versioned_window(device, &mut builder);
+    let (mut builder, out, objects, _) = versioned_window(device);
     let fault = Arc::new(core::sync::atomic::AtomicBool::new(false));
-    let mut pass = builder.pass(name_key("clear"));
-    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    pass.record(Box::new(Faults {
-        fault: Arc::clone(&fault),
-    }));
-    let set = builder
-        .finish()
-        .unwrap_or_else(|error| panic!("declared: {error}"));
+    clear_pass(
+        &mut builder,
+        "clear",
+        out,
+        Box::new(Faults {
+            fault: Arc::clone(&fault),
+        }),
+    );
+    let set = declared(builder);
     let image = output_image(device, set, &[objects], Arc::default(), CutsMode::Precise);
-    image.set_switches(PlanSwitches {
-        skip_unchanged: true,
-        kept: false,
-        split: true,
-    });
+    image.set_switches(WITHOUT_KEPT);
     (image, fault)
 }
 
@@ -788,10 +706,8 @@ impl PassRecord for Reads {
 
 /// A buffer of the reference device and its view.
 fn buffer(device: &GpuDevice) -> CardObject {
-    let account = t3dd_alloc::declare_account("render_graph.tests")
-        .unwrap_or_else(|error| panic!("an account: {error:?}"));
-    let name = t3dd_collections::intern("render_graph.tests.buffer")
-        .unwrap_or_else(|error| panic!("a name: {error:?}"));
+    let account = test_account();
+    let name = test_name("render_graph.tests.buffer");
     let bytes = 64;
     let buffer = device
         .create_buffer(
@@ -829,8 +745,7 @@ fn buffer(device: &GpuDevice) -> CardObject {
 #[test]
 fn a_lost_import_from_another_process_reads_the_neutral_texture() {
     let (_scheduler, device) = reference();
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let (window, mut objects, window_version) = versioned_window(&device, &mut builder);
+    let (mut builder, window, mut objects, window_version) = versioned_window(&device);
     let data_version = VersionCell::new();
     let data_object = buffer(&device);
     let data_buffer = match data_object {
@@ -856,13 +771,7 @@ fn a_lost_import_from_another_process_reads_the_neutral_texture() {
         Use::Undefined,
         Use::Sampled(ReadStage::Fragment),
     );
-    let mut pass = builder.pass(name_key("paint"));
-    pass.color(window, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    pass.record(Box::new(Clear {
-        log: Arc::default(),
-        stamp: Arc::new(AtomicU64::new(1)),
-        block: None,
-    }));
+    clear_pass(&mut builder, "paint", window, Clear::of(&Log::default()));
     let given = Arc::new(Mutex::new(Given::default()));
     let mut pass = builder.pass(name_key("look"));
     let texture = pass.sample(window, ReadStage::Fragment, None).token();
@@ -873,17 +782,14 @@ fn a_lost_import_from_another_process_reads_the_neutral_texture() {
         buffer: read,
         given: Arc::clone(&given),
     }));
-    let mut pass = builder.pass(name_key("grab"));
-    pass.copy_from(crate::declare::DeclaredResource::Texture(window));
-    pass.copy_to(crate::declare::DeclaredResource::Texture(shown));
-    pass.record(Box::new(Clear {
-        log: Arc::default(),
-        stamp: Arc::new(AtomicU64::new(1)),
-        block: None,
-    }));
-    let set = builder
-        .finish()
-        .unwrap_or_else(|error| panic!("declared: {error}"));
+    copy_pass(
+        &mut builder,
+        "grab",
+        window,
+        shown,
+        Clear::of(&Log::default()),
+    );
+    let set = declared(builder);
     let own = match objects.first() {
         Some(&CardObject::Texture { texture, index }) => (texture, index),
         _ => panic!("the window"),
@@ -972,7 +878,7 @@ fn a_refused_tape_loses_one_image_at_most() {
     let (image, fault) = faulting_clear(&device);
     let _ = play(&image, &device, false);
     fault.store(true, Ordering::Relaxed);
-    open_regions(&device);
+    open_upload_regions(&device);
     assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
     let facts = image.facts();
     for block in 0..image.unit_count() {
@@ -985,7 +891,7 @@ fn a_refused_tape_loses_one_image_at_most() {
     );
     assert_eq!(image.counts.images_lost.load(Ordering::Relaxed), 1);
     fault.store(false, Ordering::Relaxed);
-    open_regions(&device);
+    open_upload_regions(&device);
     assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
     let facts = image.facts();
     for block in 0..image.unit_count() {
@@ -1031,15 +937,12 @@ fn recording_spreads_over_participants() {
     let (_scheduler, device) = reference();
     for (participants, units) in [(1u32, 1u32), (4, 4)] {
         let ranges = Arc::new(Mutex::new(Vec::new()));
-        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-        let (out, objects, _) = versioned_window(&device, &mut builder);
+        let (mut builder, out, objects, _) = versioned_window(&device);
         let mut pass = builder.pass(name_key("long"));
         pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
         pass.splittable(64);
         pass.record(Box::new(Ranges(Arc::clone(&ranges))));
-        let set = builder
-            .finish()
-            .unwrap_or_else(|error| panic!("declared: {error}"));
+        let set = declared(builder);
         let image = output_image_of(
             &device,
             set,
@@ -1048,17 +951,13 @@ fn recording_spreads_over_participants() {
             CutsMode::Precise,
             participants,
         );
-        image.set_switches(PlanSwitches {
-            skip_unchanged: true,
-            kept: false,
-            split: true,
-        });
+        image.set_switches(WITHOUT_KEPT);
         let _ = play(&image, &device, false);
         if let Ok(mut ranges) = ranges.lock() {
             ranges.clear();
         }
         // The units recorded last first, as workers may take them.
-        open_regions(&device);
+        open_upload_regions(&device);
         assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
         let facts = image.facts();
         assert_eq!(image.unit_count(), units, "{participants} participants");
@@ -1086,8 +985,7 @@ fn recording_spreads_over_participants() {
 #[test]
 fn lock_node_rewrites_the_camera_block_seen_by_every_pass() {
     let (_scheduler, device) = reference();
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let (out, objects, _) = versioned_window(&device, &mut builder);
+    let (mut builder, out, objects, _) = versioned_window(&device);
     let camera = builder.image_block(name_key("camera"), 64);
     let seen: Vec<Arc<AtomicU64>> = (0..2).map(|_| Arc::new(AtomicU64::new(u64::MAX))).collect();
     for (rank, seen) in seen.iter().enumerate() {
@@ -1104,9 +1002,7 @@ fn lock_node_rewrites_the_camera_block_seen_by_every_pass() {
             block: Some((camera, Arc::clone(seen))),
         }));
     }
-    let set = builder
-        .finish()
-        .unwrap_or_else(|error| panic!("declared: {error}"));
+    let set = declared(builder);
     let image = output_image(
         &device,
         set,
@@ -1117,7 +1013,7 @@ fn lock_node_rewrites_the_camera_block_seen_by_every_pass() {
     let slot = image
         .block_slot(name_key("camera"))
         .unwrap_or_else(|| panic!("the camera has a slot"));
-    open_regions(&device);
+    open_upload_regions(&device);
     assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
     let facts = image.facts();
     for block in 0..image.unit_count() {
@@ -1137,18 +1033,13 @@ fn lock_node_rewrites_the_camera_block_seen_by_every_pass() {
 #[test]
 fn image_graph_allocates_nothing_with_kept_tapes_and_a_block() {
     let (_scheduler, device) = reference();
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let (out, objects, _) = versioned_window(&device, &mut builder);
+    let (mut builder, out, objects, _) = versioned_window(&device);
     let camera = builder.image_block(name_key("camera"), 64);
-    let mut pass = builder.pass(name_key("clear"));
-    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    pass.record(Box::new(Quiet));
+    clear_pass(&mut builder, "clear", out, Box::new(Quiet));
     let mut pass = builder.pass(name_key("camera"));
     pass.color(out, LoadAction::Load, StoreAction::Store);
     pass.record(Box::new(FirstReads { block: camera }));
-    let set = builder
-        .finish()
-        .unwrap_or_else(|error| panic!("declared: {error}"));
+    let set = declared(builder);
     let image = output_image(
         &device,
         set,
@@ -1161,7 +1052,7 @@ fn image_graph_allocates_nothing_with_kept_tapes_and_a_block() {
     }
     let mut total = 0;
     for _ in 0..100 {
-        open_regions(&device);
+        open_upload_regions(&device);
         let counted = allocations_of!(|| {
             assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
             let facts = image.facts();

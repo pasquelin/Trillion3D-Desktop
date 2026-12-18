@@ -10,9 +10,147 @@ t3dd_alloc::install_engine_allocator!(mimalloc);
 /// The modules linked into this game, in start order.
 #[rustfmt::skip]
 pub static PRESENT: &[&t3dd_module::PresentModule] = &[
+    #[cfg(all(feature = "multiplayer-test", feature = "t3dd-development", feature = "t3dd-test"))]
+    &MODULE_DEMO__1,
+    #[cfg(all(not(feature = "multiplayer-test"), feature = "t3dd-development", feature = "t3dd-test"))]
+    &MODULE_DEMO__2,
+    #[cfg(all(feature = "multiplayer-test", not(feature = "t3dd-development"), feature = "t3dd-test"))]
+    &MODULE_DEMO__3,
+    #[cfg(all(not(feature = "multiplayer-test"), not(feature = "t3dd-development"), feature = "t3dd-test"))]
+    &MODULE_DEMO__4,
+    #[cfg(all(not(feature = "multiplayer-test"), not(feature = "t3dd-development"), not(feature = "t3dd-test")))]
+    &MODULE_DEMO__5,
+    #[cfg(all(feature = "multiplayer-test", not(feature = "t3dd-development"), not(feature = "t3dd-test")))]
+    &MODULE_DEMO__6,
     #[cfg(feature = "t3dd-test")]
     &MODULE_LINK,
 ];
+
+/// Fixed (format): the module `demo` as this build links it, its load fingerprint as
+/// the generation computed it.
+#[cfg(all(feature = "multiplayer-test", feature = "t3dd-development", feature = "t3dd-test"))]
+#[rustfmt::skip]
+static MODULE_DEMO__1: t3dd_module::PresentModule = t3dd_module::PresentModule {
+    name: t3dd_base::ModuleName("demo"),
+    extra_domains: &[],
+    requires: &[],
+    hosts: t3dd_base::HostSet::of(&[t3dd_base::HostKind::Game]),
+    switch_needs_admin: false,
+    module: &crate::world_demo::MODULE,
+    reloadable: false,
+    needs: &[],
+    initial_state: t3dd_module::InitialState { development: true, shipped: true },
+    fingerprint: t3dd_module::LoadFingerprint {
+        toolchain: [0xdd, 0x81, 0xf9, 0xd9, 0xca, 0x10, 0x91, 0xed, 0xbf, 0x2e, 0x41, 0x2f, 0xae, 0x0a, 0x58, 0xd6],
+        build_options: [0x4c, 0x11, 0xf3, 0x3b, 0xdc, 0xaa, 0x88, 0x0d, 0xc4, 0x6b, 0x4a, 0x4f, 0x02, 0x4f, 0x4a, 0x9e],
+        api_catalog: [0xa2, 0x2f, 0xcd, 0xfc, 0xc2, 0xd6, 0x45, 0x41, 0x6f, 0xec, 0xc5, 0xa8, 0xb8, 0x90, 0x30, 0x9c],
+    },
+};
+
+/// Fixed (format): the module `demo` as this build links it, its load fingerprint as
+/// the generation computed it.
+#[cfg(all(not(feature = "multiplayer-test"), feature = "t3dd-development", feature = "t3dd-test"))]
+#[rustfmt::skip]
+static MODULE_DEMO__2: t3dd_module::PresentModule = t3dd_module::PresentModule {
+    name: t3dd_base::ModuleName("demo"),
+    extra_domains: &[],
+    requires: &[],
+    hosts: t3dd_base::HostSet::of(&[t3dd_base::HostKind::Game]),
+    switch_needs_admin: false,
+    module: &crate::world_demo::MODULE,
+    reloadable: false,
+    needs: &[],
+    initial_state: t3dd_module::InitialState { development: true, shipped: true },
+    fingerprint: t3dd_module::LoadFingerprint {
+        toolchain: [0xdd, 0x81, 0xf9, 0xd9, 0xca, 0x10, 0x91, 0xed, 0xbf, 0x2e, 0x41, 0x2f, 0xae, 0x0a, 0x58, 0xd6],
+        build_options: [0xe3, 0x2f, 0x84, 0x7d, 0xd1, 0x30, 0x8d, 0xf6, 0x52, 0x17, 0x73, 0x2e, 0xec, 0x39, 0xe1, 0x64],
+        api_catalog: [0xa2, 0x2f, 0xcd, 0xfc, 0xc2, 0xd6, 0x45, 0x41, 0x6f, 0xec, 0xc5, 0xa8, 0xb8, 0x90, 0x30, 0x9c],
+    },
+};
+
+/// Fixed (format): the module `demo` as this build links it, its load fingerprint as
+/// the generation computed it.
+#[cfg(all(feature = "multiplayer-test", not(feature = "t3dd-development"), feature = "t3dd-test"))]
+#[rustfmt::skip]
+static MODULE_DEMO__3: t3dd_module::PresentModule = t3dd_module::PresentModule {
+    name: t3dd_base::ModuleName("demo"),
+    extra_domains: &[],
+    requires: &[],
+    hosts: t3dd_base::HostSet::of(&[t3dd_base::HostKind::Game]),
+    switch_needs_admin: false,
+    module: &crate::world_demo::MODULE,
+    reloadable: false,
+    needs: &[],
+    initial_state: t3dd_module::InitialState { development: true, shipped: true },
+    fingerprint: t3dd_module::LoadFingerprint {
+        toolchain: [0xdd, 0x81, 0xf9, 0xd9, 0xca, 0x10, 0x91, 0xed, 0xbf, 0x2e, 0x41, 0x2f, 0xae, 0x0a, 0x58, 0xd6],
+        build_options: [0x4c, 0x3c, 0x87, 0x1b, 0xb5, 0xdd, 0x9b, 0x0d, 0xe2, 0xff, 0xd6, 0x77, 0x6d, 0x15, 0x09, 0x37],
+        api_catalog: [0xa2, 0x2f, 0xcd, 0xfc, 0xc2, 0xd6, 0x45, 0x41, 0x6f, 0xec, 0xc5, 0xa8, 0xb8, 0x90, 0x30, 0x9c],
+    },
+};
+
+/// Fixed (format): the module `demo` as this build links it, its load fingerprint as
+/// the generation computed it.
+#[cfg(all(not(feature = "multiplayer-test"), not(feature = "t3dd-development"), feature = "t3dd-test"))]
+#[rustfmt::skip]
+static MODULE_DEMO__4: t3dd_module::PresentModule = t3dd_module::PresentModule {
+    name: t3dd_base::ModuleName("demo"),
+    extra_domains: &[],
+    requires: &[],
+    hosts: t3dd_base::HostSet::of(&[t3dd_base::HostKind::Game]),
+    switch_needs_admin: false,
+    module: &crate::world_demo::MODULE,
+    reloadable: false,
+    needs: &[],
+    initial_state: t3dd_module::InitialState { development: true, shipped: true },
+    fingerprint: t3dd_module::LoadFingerprint {
+        toolchain: [0xdd, 0x81, 0xf9, 0xd9, 0xca, 0x10, 0x91, 0xed, 0xbf, 0x2e, 0x41, 0x2f, 0xae, 0x0a, 0x58, 0xd6],
+        build_options: [0x27, 0x5e, 0xa7, 0x08, 0x56, 0x8a, 0x19, 0xb1, 0xc0, 0x17, 0x10, 0x99, 0x42, 0x36, 0xa7, 0x4f],
+        api_catalog: [0xa2, 0x2f, 0xcd, 0xfc, 0xc2, 0xd6, 0x45, 0x41, 0x6f, 0xec, 0xc5, 0xa8, 0xb8, 0x90, 0x30, 0x9c],
+    },
+};
+
+/// Fixed (format): the module `demo` as this build links it, its load fingerprint as
+/// the generation computed it.
+#[cfg(all(not(feature = "multiplayer-test"), not(feature = "t3dd-development"), not(feature = "t3dd-test")))]
+#[rustfmt::skip]
+static MODULE_DEMO__5: t3dd_module::PresentModule = t3dd_module::PresentModule {
+    name: t3dd_base::ModuleName("demo"),
+    extra_domains: &[],
+    requires: &[],
+    hosts: t3dd_base::HostSet::of(&[t3dd_base::HostKind::Game]),
+    switch_needs_admin: false,
+    module: &crate::world_demo::MODULE,
+    reloadable: false,
+    needs: &[],
+    initial_state: t3dd_module::InitialState { development: true, shipped: true },
+    fingerprint: t3dd_module::LoadFingerprint {
+        toolchain: [0xdd, 0x81, 0xf9, 0xd9, 0xca, 0x10, 0x91, 0xed, 0xbf, 0x2e, 0x41, 0x2f, 0xae, 0x0a, 0x58, 0xd6],
+        build_options: [0xb8, 0x2d, 0xdf, 0x92, 0xda, 0xc9, 0xce, 0x21, 0x5a, 0x59, 0xf5, 0x38, 0x6c, 0x66, 0xff, 0x8d],
+        api_catalog: [0xa2, 0x2f, 0xcd, 0xfc, 0xc2, 0xd6, 0x45, 0x41, 0x6f, 0xec, 0xc5, 0xa8, 0xb8, 0x90, 0x30, 0x9c],
+    },
+};
+
+/// Fixed (format): the module `demo` as this build links it, its load fingerprint as
+/// the generation computed it.
+#[cfg(all(feature = "multiplayer-test", not(feature = "t3dd-development"), not(feature = "t3dd-test")))]
+#[rustfmt::skip]
+static MODULE_DEMO__6: t3dd_module::PresentModule = t3dd_module::PresentModule {
+    name: t3dd_base::ModuleName("demo"),
+    extra_domains: &[],
+    requires: &[],
+    hosts: t3dd_base::HostSet::of(&[t3dd_base::HostKind::Game]),
+    switch_needs_admin: false,
+    module: &crate::world_demo::MODULE,
+    reloadable: false,
+    needs: &[],
+    initial_state: t3dd_module::InitialState { development: true, shipped: true },
+    fingerprint: t3dd_module::LoadFingerprint {
+        toolchain: [0xdd, 0x81, 0xf9, 0xd9, 0xca, 0x10, 0x91, 0xed, 0xbf, 0x2e, 0x41, 0x2f, 0xae, 0x0a, 0x58, 0xd6],
+        build_options: [0x35, 0xc0, 0x12, 0xc5, 0x02, 0xae, 0xcd, 0x9c, 0x9d, 0xe9, 0x3d, 0xab, 0x04, 0x89, 0xd9, 0x1a],
+        api_catalog: [0xa2, 0x2f, 0xcd, 0xfc, 0xc2, 0xd6, 0x45, 0x41, 0x6f, 0xec, 0xc5, 0xa8, 0xb8, 0x90, 0x30, 0x9c],
+    },
+};
 
 /// Fixed (format): the module `link` as this build links it, its load fingerprint as
 /// the generation computed it.
@@ -39,44 +177,47 @@ static MODULE_LINK: t3dd_module::PresentModule = t3dd_module::PresentModule {
 #[rustfmt::skip]
 pub static DIRECTORY: &[t3dd_base::KnownModule] = &[
     t3dd_base::KnownModule { name: t3dd_base::ModuleName("controls"), extra_domains: &[], hosts: t3dd_base::HostSet::of(&[t3dd_base::HostKind::Game, t3dd_base::HostKind::Editor]) },
+    t3dd_base::KnownModule { name: t3dd_base::ModuleName("demo"), extra_domains: &[], hosts: t3dd_base::HostSet::of(&[t3dd_base::HostKind::Game]) },
     t3dd_base::KnownModule { name: t3dd_base::ModuleName("editor"), extra_domains: &[], hosts: t3dd_base::HostSet::of(&[t3dd_base::HostKind::Editor]) },
     t3dd_base::KnownModule { name: t3dd_base::ModuleName("gpu"), extra_domains: &[], hosts: t3dd_base::HostSet::of(&[t3dd_base::HostKind::Game, t3dd_base::HostKind::Editor, t3dd_base::HostKind::Tool]) },
     t3dd_base::KnownModule { name: t3dd_base::ModuleName("input"), extra_domains: &[], hosts: t3dd_base::HostSet::of(&[t3dd_base::HostKind::Game, t3dd_base::HostKind::Editor, t3dd_base::HostKind::Tool]) },
     t3dd_base::KnownModule { name: t3dd_base::ModuleName("link"), extra_domains: &[], hosts: t3dd_base::HostSet::of(&[t3dd_base::HostKind::Game, t3dd_base::HostKind::Editor, t3dd_base::HostKind::Server]) },
     t3dd_base::KnownModule { name: t3dd_base::ModuleName("present"), extra_domains: &[], hosts: t3dd_base::HostSet::of(&[t3dd_base::HostKind::Game, t3dd_base::HostKind::Editor]) },
+    t3dd_base::KnownModule { name: t3dd_base::ModuleName("render_graph"), extra_domains: &[], hosts: t3dd_base::HostSet::of(&[t3dd_base::HostKind::Game, t3dd_base::HostKind::Editor]) },
     t3dd_base::KnownModule { name: t3dd_base::ModuleName("scene"), extra_domains: &[], hosts: t3dd_base::HostSet::of(&[t3dd_base::HostKind::Game, t3dd_base::HostKind::Editor, t3dd_base::HostKind::Tool, t3dd_base::HostKind::Server]) },
+    t3dd_base::KnownModule { name: t3dd_base::ModuleName("shader"), extra_domains: &[], hosts: t3dd_base::HostSet::of(&[t3dd_base::HostKind::Game, t3dd_base::HostKind::Editor]) },
     t3dd_base::KnownModule { name: t3dd_base::ModuleName("window"), extra_domains: &[], hosts: t3dd_base::HostSet::of(&[t3dd_base::HostKind::Game, t3dd_base::HostKind::Editor]) },
 ];
 
 /// The build mark of this build.
 #[cfg(all(feature = "multiplayer-test", feature = "t3dd-development", feature = "t3dd-test"))]
 #[rustfmt::skip]
-pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=development;features=multiplayer-test,t3dd-development,t3dd-test;modules=link;rollback=on;paired-tracks=on;replication=on;texts=present;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=0b84c2ae6c58492403ec56cd9ecceeae04720db417db1de3c791dc6515efe740;end;");
+pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=development;features=multiplayer-test,t3dd-development,t3dd-test;modules=demo,link;rollback=on;paired-tracks=on;replication=on;texts=present;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=d6e98bc1e686a072891fc9edd6c8581df94e69f355ad25529dd90c9323e914e8;end;");
 
 /// The build mark of this build.
 #[cfg(all(not(feature = "multiplayer-test"), feature = "t3dd-development", feature = "t3dd-test"))]
 #[rustfmt::skip]
-pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=development;features=t3dd-development,t3dd-test;modules=link;rollback=off;paired-tracks=off;replication=off;texts=present;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=5e1d47b3f71b7e7302bb9fbc8432bc485f75239030d4c4f3cd1153b9478ba0bf;end;");
+pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=development;features=t3dd-development,t3dd-test;modules=demo,link;rollback=off;paired-tracks=off;replication=off;texts=present;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=a145e7c70b61212b15dd5316c8f4faf334131e8a5d9933f84d7245b54b108dbb;end;");
 
 /// The build mark of this build.
 #[cfg(all(feature = "multiplayer-test", not(feature = "t3dd-development"), feature = "t3dd-test"))]
 #[rustfmt::skip]
-pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=test;features=multiplayer-test,t3dd-test;modules=link;rollback=on;paired-tracks=on;replication=on;texts=present;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=15bbc7a8d0e2ba3784a3b132cfe3ca74a0d127513aa749baabfae4d7bd5e128d;end;");
+pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=test;features=multiplayer-test,t3dd-test;modules=demo,link;rollback=on;paired-tracks=on;replication=on;texts=present;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=8871bf099fd5de72c3aac97b4c75cd8f7b9b47140040c0a60067155197f2eeee;end;");
 
 /// The build mark of this build.
 #[cfg(all(not(feature = "multiplayer-test"), not(feature = "t3dd-development"), feature = "t3dd-test"))]
 #[rustfmt::skip]
-pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=test;features=t3dd-test;modules=link;rollback=off;paired-tracks=off;replication=off;texts=present;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=384a79cc604c8c2c1837f171d413b38110b2fb7cf55fd707b6279e4c2556989b;end;");
+pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=test;features=t3dd-test;modules=demo,link;rollback=off;paired-tracks=off;replication=off;texts=present;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=f25a7cd6711ff453d4de0535c5e1ffeffa196be6dfa4670a80a173ff2699d183;end;");
 
 /// The build mark of this build.
 #[cfg(all(not(feature = "multiplayer-test"), not(feature = "t3dd-development"), not(feature = "t3dd-test")))]
 #[rustfmt::skip]
-pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=production;features=;modules=;rollback=off;paired-tracks=off;replication=off;texts=absent;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=34cf47071d26bd6ef8f8bada7bba3ef646e339e30b134666f2ae84e75f6128b7;end;");
+pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=production;features=;modules=demo;rollback=off;paired-tracks=off;replication=off;texts=absent;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=a7916d7a70bae1aeb4782d9c80a489dec68ff5471aba5f7c5eff9a2876c0a2de;end;");
 
 /// The build mark of this build.
 #[cfg(all(feature = "multiplayer-test", not(feature = "t3dd-development"), not(feature = "t3dd-test")))]
 #[rustfmt::skip]
-pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=production;features=multiplayer-test;modules=;rollback=on;paired-tracks=on;replication=on;texts=absent;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=ca89b5e78c5784bcbdc921736615971294c7017ea00db390479a293805d40223;end;");
+pub const MARK: t3dd_module::BuildMark = t3dd_module::BuildMark("t3dd.build_mark.v1;output=production;features=multiplayer-test;modules=demo;rollback=on;paired-tracks=on;replication=on;texts=absent;target=aarch64-apple-darwin;os=macos;arch=aarch64;allocator=mimalloc;graph=9c649f93ecdb23292f5e6ace0b4d622960669cd6936239fb39c64345aa5f109c;end;");
 
 /// The build mark of a build whose features this list has no variant for: refused by
 /// `t3dd project.module.check_presence`; generate the list again.

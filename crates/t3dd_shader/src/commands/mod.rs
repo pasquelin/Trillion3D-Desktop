@@ -8,6 +8,7 @@ use t3dd_base::HasErrorCode as _;
 use t3dd_command::CommandError;
 
 use crate::error::ShaderError;
+use crate::module::ShaderState;
 use crate::recipe::{PackageId, RecipeId};
 
 /// Fixed (format): the longest text of an identifier, `<slot>v<generation>`.
@@ -39,6 +40,33 @@ fn refusal(error: ShaderError) -> CommandError {
         error.code(),
         t3dd_base::message!("{why}", why = error.to_string()),
     )
+}
+
+/// Whether `device`, as a command names it, is the device the module serves, or, before its
+/// first point of service, the device of the module `gpu` it will serve: any when it names none.
+///
+/// # Errors
+///
+/// `shader.no_device` for a device the module does not serve.
+pub(crate) fn on_device(state: &ShaderState, device: Option<u32>) -> Result<(), CommandError> {
+    if names_served(&state.system, state.device_id(), device) {
+        Ok(())
+    } else {
+        Err(refusal(ShaderError::NoDevice))
+    }
+}
+
+/// Whether the device `device` a command names (none: any) is the one `system` serves, or, before
+/// its first point of service, `module_device`, the device of the module `gpu` it will serve.
+fn names_served(
+    system: &crate::system::ShaderSystem,
+    module_device: Option<t3dd_gpu::DeviceId>,
+    device: Option<u32>,
+) -> bool {
+    device.is_none_or(|number| {
+        let named = t3dd_gpu::DeviceId(number);
+        system.serves(named) || module_device == Some(named)
+    })
 }
 
 /// The refusal of a package held (`shader.package_in_use`), naming who holds it: the owners of
@@ -157,11 +185,11 @@ mod set {
 
     use super::words::{FixedText, TargetsText, fixed_text, source_word, targets_text};
     use super::{
-        ID_BYTES, NAME_BYTES, PATH_BYTES, hex_of, id_text, in_use, known_word, package_of, raw_of,
-        recipe_of, refusal, unknown_package,
+        ID_BYTES, NAME_BYTES, PATH_BYTES, hex_of, id_text, in_use, known_word, on_device,
+        package_of, raw_of, recipe_of, refusal, unknown_package,
     };
     use crate::codes::{
-        FILE_EXISTS, PACKAGE_IN_USE, PREPARE_AFTER_LOAD, SCOPE_BLOCKED, UNKNOWN_PACKAGE,
+        FILE_EXISTS, NO_DEVICE, PACKAGE_IN_USE, PREPARE_AFTER_LOAD, SCOPE_BLOCKED, UNKNOWN_PACKAGE,
         UNKNOWN_PIPELINE, UNKNOWN_RECIPE,
     };
     use crate::error::ShaderError;
@@ -170,11 +198,23 @@ mod set {
     use crate::settings::LIST_LIMIT_HIGHEST;
     use crate::system::MadeState;
 
+    /// The arguments of the commands that read or change the state of one device.
+    #[t3dd_command::command_args]
+    #[reflect(name = "shader.device_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct DeviceArgs {
+        /// The device, by its number in the module `gpu` (`gpu.status`); empty: the device the
+        /// module serves.
+        pub device: Option<u32>,
+    }
+
     /// The arguments of `shader.pipeline.list`.
     #[t3dd_command::command_args]
     #[reflect(name = "shader.pipeline_list_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct PipelineListArgs {
+        /// The device, by its number in the module `gpu`; empty: the device the module serves.
+        pub device: Option<u32>,
         /// Only the pipelines of this quality (`specialized`, `branching`, `neutral`).
         #[reflect(length(1..=16))]
         pub quality: Option<String>,
@@ -196,6 +236,8 @@ mod set {
     #[reflect(name = "shader.pipeline_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct PipelineArgs {
+        /// The device, by its number in the module `gpu`; empty: the device the module serves.
+        pub device: Option<u32>,
         /// The pipeline, by its identifier as `shader.pipeline.list` writes it.
         #[reflect(length(1..=ID_BYTES))]
         pub pipeline: String,
@@ -236,6 +278,8 @@ mod set {
     #[reflect(name = "shader.prepare_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct PrepareArgs {
+        /// The device, by its number in the module `gpu`; empty: the device the module serves.
+        pub device: Option<u32>,
         /// What to prepare: `build`, the whole reachable inventory; `scene`, `recipe` and
         /// `reconfigure` are refused until their way is written (`shader.scope_blocked`).
         #[reflect(length(1..=16))]
@@ -291,6 +335,11 @@ mod set {
         pub gate_failed: u32,
         /// Whether the gate is open.
         pub gate_open: bool,
+        /// Whether creations wait for a place in the table of the pipelines of the layer, full.
+        pub awaits_room: bool,
+        /// The entries of the gate failed because that table was full and nothing could free a
+        /// place: the loading ended on their fallbacks.
+        pub failed_for_room: u64,
         /// Whether the loading ended.
         pub loading_done: bool,
         /// The policy after the loading in force.
@@ -304,8 +353,12 @@ mod set {
     /// The state of the module: packages, recipes, pipelines, gate, policies, paths blocked.
     ///
     /// The pipelines are counted by quality and by need.
-    #[command(name = "shader.status", effect = observe, scope = global, idempotent, example(args = "{}"))]
-    fn shader_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<StatusResult, CommandError> {
+    #[command(name = "shader.status", effect = observe, scope = global, idempotent, errors(NO_DEVICE), example(args = "{}"))]
+    fn shader_status(
+        args: &DeviceArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<StatusResult, CommandError> {
+        ctx.with_module_state::<ShaderState, _>(|state| on_device(state, args.device))??;
         ctx.with_module_state::<ShaderState, _>(|state| {
             let system = &state.system;
             // The pipelines counted in one pass, by quality then by need.
@@ -317,7 +370,7 @@ mod set {
             }
             let [specialized, branching, neutral] = qualities.map(t3dd_base::saturated_u32);
             let [for_load, ahead, reconfigure, on_demand] = needs.map(t3dd_base::saturated_u32);
-            let gate = system.load_gate();
+            let gate = system.gate();
             let config = system.config();
             StatusResult {
                 packages: t3dd_base::saturated_u32(system.package_count()),
@@ -332,15 +385,17 @@ mod set {
                 gate_pending: gate.pending(),
                 gate_failed: gate.failed(),
                 gate_open: gate.is_open(),
+                awaits_room: system.awaits_room(),
+                failed_for_room: system.counts().failed_for_room,
                 loading_done: system.loading_done(),
                 policy: config.policy.as_str().to_owned(),
                 fallback: config.fallback.as_str().to_owned(),
                 blocked: vec![
                     "fast_link: until the pieces by API (lot shader-morceaux); as never".to_owned(),
-                    "trim: the layer destroys no pipeline yet (lot gpu-pipelines-vie); nothing is given back".to_owned(),
                     "wait_offline: no output whose clock is not real time yet".to_owned(),
-                    "device: one device per module until the identifier of a device (lot gpu-pipelines-vie)".to_owned(),
+                    "device: one device served at a time until several GPUs (lot gpu-L9)".to_owned(),
                     "package.dir: empty reads nothing until a module is given the folder of its project".to_owned(),
+                    "end of the loading: until the host calls mark_loading_done (lot porte-chargement-modules)".to_owned(),
                 ],
             }
         })
@@ -394,11 +449,12 @@ mod set {
     }
 
     /// The pipelines made, with what only the module knows of each.
-    #[command(name = "shader.pipeline.list", effect = observe, scope = global, idempotent, example(args = "{}"), example(args = "{\"quality\":\"branching\"}"))]
+    #[command(name = "shader.pipeline.list", effect = observe, scope = global, idempotent, errors(NO_DEVICE), example(args = "{}"), example(args = "{\"quality\":\"branching\"}"))]
     fn shader_pipeline_list(
         args: &PipelineListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<PipelineList, CommandError> {
+        ctx.with_module_state::<ShaderState, _>(|state| on_device(state, args.device))??;
         let quality = known_word(
             "quality",
             args.quality.as_deref(),
@@ -503,11 +559,12 @@ mod set {
     ///
     /// Its state, its targets, its reflection and its fallbacks are read from the layer at the
     /// answer, never copied.
-    #[command(name = "shader.pipeline.get", effect = observe, scope = global, idempotent, errors(UNKNOWN_PIPELINE), example(args = "{\"pipeline\":\"0v1\"}"))]
+    #[command(name = "shader.pipeline.get", effect = observe, scope = global, idempotent, errors(NO_DEVICE, UNKNOWN_PIPELINE), example(args = "{\"pipeline\":\"0v1\"}"))]
     fn shader_pipeline_get(
         args: &PipelineArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<PipelineDetail, CommandError> {
+        ctx.with_module_state::<ShaderState, _>(|state| on_device(state, args.device))??;
         let pipeline = raw_of(&args.pipeline).map(t3dd_gpu::PipelineId::from_raw);
         ctx.with_module_state::<ShaderState, _>(|state| {
             let unknown = || {
@@ -864,11 +921,12 @@ mod set {
     }
 
     /// What the preparation has left, what is ready and what failed.
-    #[command(name = "shader.prepare.status", effect = observe, scope = global, idempotent, example(args = "{}"))]
+    #[command(name = "shader.prepare.status", effect = observe, scope = global, idempotent, errors(NO_DEVICE), example(args = "{}"))]
     fn shader_prepare_status(
-        _args: &NoArgs,
+        args: &DeviceArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<PrepareStatus, CommandError> {
+        ctx.with_module_state::<ShaderState, _>(|state| on_device(state, args.device))??;
         ctx.with_module_state::<ShaderState, _>(|state| {
             let (waiting, in_flight) = state.system.waiting();
             let counts = state.system.counts();
@@ -897,12 +955,13 @@ mod set {
     ///
     /// The entries the host may draw are queued in the order of `shader.prepare.order` and
     /// created at the points of service.
-    #[command(name = "shader.prepare.run", effect = control, scope = global, errors(SCOPE_BLOCKED, PREPARE_AFTER_LOAD), example(args = "{\"scope\":\"build\"}"))]
+    #[command(name = "shader.prepare.run", effect = control, scope = global, errors(NO_DEVICE, SCOPE_BLOCKED, PREPARE_AFTER_LOAD), example(args = "{\"scope\":\"build\"}"))]
     fn shader_prepare_run(
         args: &PrepareArgs,
         result: &mut PrepareRun,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
+        ctx.with_module_state::<ShaderState, _>(|state| on_device(state, args.device))??;
         scope_checked(&args.scope)?;
         *result = ctx.with_module_state::<ShaderState, _>(|state| {
             let queued = state.system.prepare_run().map_err(refusal)?;
@@ -933,6 +992,7 @@ mod set {
         args: &PrepareArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
+        ctx.with_module_state::<ShaderState, _>(|state| on_device(state, args.device))??;
         scope_checked(&args.scope)?;
         // The refusal the run would give, read without changing anything.
         ctx.with_module_state::<ShaderState, _>(|state| {
@@ -948,12 +1008,13 @@ mod set {
     ///
     /// Those asked after the loading, ahead, or for a reconfiguration wait; those of the gate go
     /// on.
-    #[command(name = "shader.prepare.pause", effect = control, scope = global, example(args = "{}"))]
+    #[command(name = "shader.prepare.pause", effect = control, scope = global, errors(NO_DEVICE), example(args = "{}"))]
     fn shader_prepare_pause(
-        _args: &NoArgs,
+        args: &DeviceArgs,
         _result: &mut t3dd_command::NoResult,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
+        ctx.with_module_state::<ShaderState, _>(|state| on_device(state, args.device))??;
         ctx.with_module_state::<ShaderState, _>(|state| state.system.pause(true))?;
         Ok(Applied::Done)
     }
@@ -961,9 +1022,10 @@ mod set {
     /// What `shader.prepare.pause` would do.
     #[plan]
     fn shader_prepare_pause_plan(
-        _args: &NoArgs,
-        _ctx: &ObserveCtx<'_>,
+        args: &DeviceArgs,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
+        ctx.with_module_state::<ShaderState, _>(|state| on_device(state, args.device))??;
         Ok(Plan {
             summary: "the creations outside the gate of loading would wait until shader.prepare.resume; those of the gate go on".to_owned(),
             ..Plan::default()
@@ -971,12 +1033,13 @@ mod set {
     }
 
     /// Takes the creations outside the gate up again.
-    #[command(name = "shader.prepare.resume", effect = control, scope = global, example(args = "{}"))]
+    #[command(name = "shader.prepare.resume", effect = control, scope = global, errors(NO_DEVICE), example(args = "{}"))]
     fn shader_prepare_resume(
-        _args: &NoArgs,
+        args: &DeviceArgs,
         _result: &mut t3dd_command::NoResult,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
+        ctx.with_module_state::<ShaderState, _>(|state| on_device(state, args.device))??;
         ctx.with_module_state::<ShaderState, _>(|state| {
             state.system.pause(false);
             state.ask_service();
@@ -987,9 +1050,10 @@ mod set {
     /// What `shader.prepare.resume` would do.
     #[plan]
     fn shader_prepare_resume_plan(
-        _args: &NoArgs,
-        _ctx: &ObserveCtx<'_>,
+        args: &DeviceArgs,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
+        ctx.with_module_state::<ShaderState, _>(|state| on_device(state, args.device))??;
         Ok(Plan {
             summary:
                 "the creations outside the gate would be handed again at the next point of service"
@@ -1216,11 +1280,12 @@ mod set {
     }
 
     /// The cases in fallback: recipe, values, level, uses.
-    #[command(name = "shader.fallback.list", effect = observe, scope = global, idempotent, example(args = "{}"))]
+    #[command(name = "shader.fallback.list", effect = observe, scope = global, idempotent, errors(NO_DEVICE), example(args = "{}"))]
     fn shader_fallback_list(
-        _args: &NoArgs,
+        args: &DeviceArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<FallbackList, CommandError> {
+        ctx.with_module_state::<ShaderState, _>(|state| on_device(state, args.device))??;
         ctx.with_module_state::<ShaderState, _>(|state| {
             let by_name = state.system.recipes_by_name();
             FallbackList {
@@ -1460,12 +1525,13 @@ mod set {
     }
 
     /// The counters of the module (§3.13).
-    #[command(name = "shader.stats.read", effect = observe, scope = global, idempotent, example(args = "{}"))]
-    fn shader_stats_read(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Stats, CommandError> {
+    #[command(name = "shader.stats.read", effect = observe, scope = global, idempotent, errors(NO_DEVICE), example(args = "{}"))]
+    fn shader_stats_read(args: &DeviceArgs, ctx: &ObserveCtx<'_>) -> Result<Stats, CommandError> {
+        ctx.with_module_state::<ShaderState, _>(|state| on_device(state, args.device))??;
         ctx.with_module_state::<ShaderState, _>(|state| {
             let counts = state.system.counts();
             let queue = state.system.unforeseen_queue();
-            let gate = state.system.load_gate();
+            let gate = state.system.gate();
             let (entered, ended) = gate.progress();
             let (p50, p99, longest) = state.system.creation_micros();
             Stats {
@@ -1503,34 +1569,44 @@ mod set {
     #[reflect(name = "shader.trim_result", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct TrimResult {
-        /// The pipelines no content asks any more.
+        /// The pipelines without an owner before the trim.
         pub unowned: u32,
-        /// The pipelines given back: none while the layer destroys none.
-        pub given_back: u32,
+        /// The pipelines forgotten by the module: given back to the layer once a table of the
+        /// variants that no longer names them is published, at a later point of service.
+        pub forgotten: u32,
     }
 
     /// Gives back the pipelines no content asks any more.
     ///
-    /// They are counted; the layer destroys none yet, so none is given back (said by
-    /// `shader.status`).
-    #[command(name = "shader.trim", effect = control, scope = global, example(args = "{}"))]
+    /// Each made specialized pipeline without an owner, its creation ended, that no entry of the
+    /// inventory of a loaded package names, is given back to the layer once a table that no
+    /// longer names it is published; the layer gives its native object back after the last
+    /// submission that may bind it. The fallbacks of a loaded recipe stay. Done again by
+    /// `shader.prepare.run`.
+    #[command(name = "shader.trim", effect = control, scope = global, errors(NO_DEVICE), example(args = "{}"))]
     fn shader_trim(
-        _args: &NoArgs,
+        args: &DeviceArgs,
         result: &mut TrimResult,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        *result = ctx.with_module_state::<ShaderState, _>(|state| TrimResult {
-            unowned: state.system.unowned(),
-            given_back: 0,
+        ctx.with_module_state::<ShaderState, _>(|state| on_device(state, args.device))??;
+        *result = ctx.with_module_state::<ShaderState, _>(|state| {
+            let unowned = state.system.unowned();
+            let forgotten = state.system.trim();
+            if forgotten > 0 {
+                state.ask_service();
+            }
+            TrimResult { unowned, forgotten }
         })?;
         Ok(Applied::Done)
     }
 
     /// What `shader.trim` would do.
     #[plan]
-    fn shader_trim_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    fn shader_trim_plan(args: &DeviceArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        ctx.with_module_state::<ShaderState, _>(|state| on_device(state, args.device))??;
         Ok(Plan {
-            summary: "the pipelines no content asks would be counted; none is given back while the layer destroys none".to_owned(),
+            summary: "the specialized pipelines no owner and no loaded inventory asks would be given back to the layer once a table without them is published, their native objects after the last submission that may bind them".to_owned(),
             ..Plan::default()
         })
     }
@@ -1559,8 +1635,9 @@ mod set {
     ///
     /// Said once per closing of the gate; the loading goes on.
     ///
-    /// Its words: the creations the gate still waits for, those still in its queue, and the
-    /// milliseconds it has been closed.
+    /// Its words: the creations the gate still waits for, those still in its queue, the
+    /// milliseconds it has been closed, and 1 when they wait for a place in the table of the
+    /// pipelines of the layer, full (`shader.pipelines_full`), 0 otherwise.
     #[event_topic(name = "shader.gate_late")]
     pub(crate) type GateLate;
 
@@ -1609,8 +1686,27 @@ mod set {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_gpu::DeviceId;
+
     use super::set::{CAPTURE_FORMAT, capture_text};
-    use super::{ShaderError, refusal};
+    use super::{ShaderError, names_served, refusal};
+    use crate::system::tests::system;
+
+    /// The argument `device` of a command names the device the module serves, or, before its first
+    /// point of service, the device of the module `gpu`: `{"device":0}` is taken whenever `{}` is.
+    /// Fault seen failing: the number of the device of the module refused before the first point of
+    /// service, while no number was taken.
+    #[test]
+    fn a_command_names_the_device_before_the_first_service() {
+        let mut served = system();
+        assert!(names_served(&served, None, None));
+        assert!(names_served(&served, Some(DeviceId(0)), Some(0)));
+        assert!(!names_served(&served, Some(DeviceId(0)), Some(1)));
+        assert!(!names_served(&served, None, Some(0)));
+        served.serve_device(DeviceId(0));
+        assert!(names_served(&served, None, Some(0)));
+        assert!(!names_served(&served, None, Some(1)));
+    }
 
     /// A refusal of the module carries its code and what the refusal says. Fault seen failing: a
     /// fixed sentence that hid which part of a package was refused.

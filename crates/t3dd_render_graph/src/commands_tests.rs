@@ -11,10 +11,10 @@ use super::set::{
     ResourceList as ResourceListResult, StatsResult, StatusResult, Switched, TimingResult, Trimmed,
 };
 use crate::compile_work::CompileEnd;
-use crate::compile_work::fake::{FakePoster, serve_through};
-use crate::graphs_tests::{contribution, graphs, open, with_glow};
+use crate::compile_work::fake::FakePoster;
+use crate::graphs_tests::{Opened, contribution, with_glow};
 use crate::module::RenderGraphState;
-use crate::nodes_tests::{Log, play, reference};
+use crate::nodes_tests::{Log, play};
 use crate::settings::RenderGraphSettings;
 
 /// The commands of the tests: a gate, and the world it reads, holding the state of the module.
@@ -32,20 +32,21 @@ impl Rig {
     /// tests (a transient drawn, copied into the window), or the clear and its optional glow
     /// when `glow`, and `images` images played.
     fn new(glow: bool, images: u32) -> Self {
-        let (scheduler, device) = reference();
-        let log: Log = Arc::default();
-        let mut graphs = graphs(4);
-        let id = open(&mut graphs, &device, "window", [16, 16], &log);
+        let mut opened = Opened::new(4);
         let set = if glow {
-            with_glow(&device, &log, 1)
+            with_glow(&opened.device, &opened.log, 1)
         } else {
-            contribution(&device, &log, 1_000)
+            opened.scene(1_000)
         };
-        assert!(graphs.sink().deposit(id, set).is_ok());
-        assert_eq!(
-            serve_through(&mut graphs, &scheduler.graph_compiler(), 0).compiled,
-            1
-        );
+        opened.deposit_set(opened.id, set);
+        opened.compile_once();
+        let Opened {
+            mut graphs,
+            id,
+            device,
+            scheduler,
+            ..
+        } = opened;
         let _ = graphs.take_ready_graph(id);
         if let Some(image) = graphs.image(id) {
             for _ in 0..images {

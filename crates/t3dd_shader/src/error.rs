@@ -32,8 +32,9 @@ pub mod codes {
         /// `wait_offline` asked under a clock of real time: a creation would make an image wait.
         /// What to do: keep `never`, or run an output whose clock is not real time.
         pub WAIT_OFFLINE_REFUSED = "shader.wait_offline_refused";
-        /// No device of the module `gpu` to create on. What to do: turn the module `gpu` on, with
-        /// an adapter at the floor.
+        /// No device of the module `gpu` to create on, or a device the module does not serve. What
+        /// to do: turn the module `gpu` on, with an adapter at the floor; name the device of the
+        /// module `gpu` (`gpu.status`), or none.
         pub NO_DEVICE = "shader.no_device";
         /// A combination of values its recipe does not declare, asked after the loading: drawn by
         /// the variant with branches, captured, never created. What to do: export the capture
@@ -54,6 +55,13 @@ pub mod codes {
         /// `wait_offline`) (C-3). What to do: prepare before the loading ends, in a host of
         /// development, or under a policy that creates.
         pub PREPARE_AFTER_LOAD = "shader.prepare_after_load";
+        /// The table of the pipelines of the layer is full (`gpu.table_full`) and the chain of
+        /// fallback of the request has nothing made: nothing was created nor kept, the creation
+        /// waits, parked or in its queue, and is asked again once the layer gives a pipeline back;
+        /// an entry of the gate that nothing can ever make a place for fails with it, the loading
+        /// ending on its fallbacks. What to do: give pipelines back (`shader.trim`), or raise
+        /// `gpu.objects.max_pipelines`.
+        pub PIPELINES_FULL = "shader.pipelines_full";
     }
 
     use t3dd_shader_package::codes as format;
@@ -61,7 +69,7 @@ pub mod codes {
     /// Fixed (format): the number of each code, of the module and of the format of a package, the
     /// word an event of refusal carries. A number is never moved nor reused: a new code, of either
     /// list, takes the next free one, so that adding a code shifts none published.
-    static NUMBERS: [(&t3dd_base::ErrorCode, u64); 16] = [
+    static NUMBERS: [(&t3dd_base::ErrorCode, u64); 17] = [
         (&UNKNOWN_RECIPE, 1),
         (&UNKNOWN_PACKAGE, 2),
         (&UNKNOWN_PIPELINE, 3),
@@ -78,6 +86,7 @@ pub mod codes {
         (&format::PACKAGE_VERSION, 14),
         (&UNKNOWN_ENTRY, 15),
         (&PREPARE_AFTER_LOAD, 16),
+        (&PIPELINES_FULL, 17),
     ];
 
     /// The number of `code` (`NUMBERS`): the word an event of refusal carries; 0 for a code of
@@ -111,7 +120,7 @@ pub mod codes {
             let mut numbers: Vec<u64> = NUMBERS.iter().map(|(_, number)| *number).collect();
             numbers.sort_unstable();
             numbers.dedup();
-            assert_eq!(numbers, (1..=16).collect::<Vec<u64>>());
+            assert_eq!(numbers, (1..=17).collect::<Vec<u64>>());
             assert_eq!(rank_of(FILE_EXISTS), 11);
             assert_eq!(rank_of(format::PACKAGE_UNREADABLE), 12);
             assert_eq!(rank_of(UNKNOWN_ENTRY), 15);
@@ -161,6 +170,8 @@ pub enum ShaderError {
     NotPrepared,
     /// `shader.prepare_after_load`.
     PrepareAfterLoad,
+    /// `shader.pipelines_full`: the table of the layer is full, for now.
+    PipelinesFull,
     /// `shader.unknown_entry`, naming the stage.
     UnknownEntry {
         /// The stage whose entry point is missing.
@@ -183,6 +194,7 @@ impl HasErrorCode for ShaderError {
             Self::NotPrepared => codes::NOT_PREPARED,
             Self::UnknownEntry { .. } => codes::UNKNOWN_ENTRY,
             Self::PrepareAfterLoad => codes::PREPARE_AFTER_LOAD,
+            Self::PipelinesFull => codes::PIPELINES_FULL,
         }
     }
 }
@@ -218,7 +230,9 @@ impl fmt::Display for ShaderError {
             Self::WaitOfflineRefused => {
                 f.write_str("wait_offline is refused under a clock of real time")
             }
-            Self::NoDevice => f.write_str("the module gpu has no device"),
+            Self::NoDevice => {
+                f.write_str("the module gpu has no device, or the module does not serve that device")
+            }
             Self::NotPrepared => f.write_str("that combination of values was not prepared"),
             Self::PrepareAfterLoad => f.write_str(
                 "this host creates no pipeline after its loading (neither a host of development nor a policy that creates, background or wait_offline): shader.prepare.run is refused",
@@ -226,6 +240,9 @@ impl fmt::Display for ShaderError {
             Self::UnknownEntry { stage } => write!(
                 f,
                 "the package holds no such entry point at the stage {stage}"
+            ),
+            Self::PipelinesFull => f.write_str(
+                "the table of the pipelines of the layer is full and nothing of its chain of fallback is made: asked again once a pipeline is given back",
             ),
         }
     }

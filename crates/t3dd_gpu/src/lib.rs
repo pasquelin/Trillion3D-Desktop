@@ -122,12 +122,13 @@ pub use commands::memory::{
     MemoryGroup, MemoryGrouping, MemoryReport, ResourceEntry, ResourceSort,
 };
 pub use commands::queue::{QueueEntry, QueuePriority};
-pub use commands::status::module_device;
+pub use commands::status::{ModuleDevices, module_device, module_devices};
 pub use device::GpuDevice;
 pub use encode::{ImageTape, ImageTapes, NativeEncodeTask};
 pub use handle_table::{HandleTable, Resolved};
 pub use image_gate::{
-    ImageAccess, ImageTapesOutcome, ImageTapesSlot, ImageUse, LendTapesTask, TakeBackTapesTask,
+    DeviceId, ImageAccess, ImageTapesOutcome, ImageTapesSlot, ImageUse, LendTapesTask,
+    TakeBackTapesTask,
 };
 pub use memory::budget::{BudgetChange, MemoryPressure, MemoryStatus};
 pub use memory::heap::TrimReport;

@@ -142,11 +142,11 @@ fn unknown_pipeline_in_a_shape_is_refused() {
     let mut system = system();
     let foreign = PipelineId::from_raw(handle_at(7));
     assert_eq!(
-        system.admit_shape(&[foreign], OwnerKey(42)),
+        system.admit_shape(DeviceId(0), &[foreign], OwnerKey(42)),
         Err(ShaderError::UnknownPipeline { owner: 42 })
     );
-    assert_eq!(system.admit_shape(&[], OwnerKey(42)), Ok(()));
-    assert_eq!(system.load_gate().pending(), 0);
+    assert_eq!(system.admit_shape(DeviceId(0), &[], OwnerKey(42)), Ok(()));
+    assert_eq!(system.gate().pending(), 0);
 }
 
 /// `wait_offline_refused_on_real_time_clock`: `wait_offline` under a clock of real time is
@@ -171,6 +171,31 @@ fn wait_offline_refused_on_real_time_clock() {
         system.configure(asked, true),
         Err(ShaderError::WaitOfflineRefused)
     );
+}
+
+/// A device the module does not serve (`shaders-et-pipelines.md` amendment 4 line 2): a request
+/// is refused (`shader.no_device`), a release gives back nothing, and its gate waits for nothing,
+/// while the gate of the device served waits for what entered it. Fault seen failing: the state of
+/// the device served given for any device named.
+#[test]
+fn a_device_not_served_is_refused_and_holds_nothing() {
+    let (Ok(served), Ok(other)) = (open_reference(), open_reference()) else {
+        panic!("two reference devices");
+    };
+    assert_ne!(served.id(), other.id());
+    let mut system = system();
+    system.serve_device(served.id());
+    let recipe = RecipeId::from_raw(handle_at(0));
+    assert_eq!(
+        system.request(&other, recipe, AxisValues(0), Need::ForLoad, OwnerKey(1)),
+        Err(ShaderError::NoDevice)
+    );
+    assert_eq!(system.release(other.id(), OwnerKey(1)), 0);
+    system.gate().enter();
+    assert_eq!(system.load_gate(served.id()).pending(), 1);
+    let idle = system.load_gate(other.id());
+    assert_eq!(idle.pending(), 0);
+    assert!(idle.is_open());
 }
 
 /// A recipe no package declares is refused; an unknown package is refused at its unloading.

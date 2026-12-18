@@ -54,6 +54,9 @@ t3dd_settings = { path = "../t3dd_settings" }
 t3dd_profiling = { path = "../t3dd_profiling" }
 # The one format of a package, read without its writer.
 t3dd_shader_package = { path = "../t3dd_shader_package" }
+# The codes of a post refused because the scheduler stops: a building of the table so refused is
+# not tried again by a due.
+t3dd_tasks = { path = "../t3dd_tasks" }
 
 [dev-dependencies]
 # The gate of the commands of the tests, its world lent.

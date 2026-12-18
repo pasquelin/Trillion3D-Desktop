@@ -11,7 +11,8 @@
 //! own: the realization of Metal creates no pipeline yet, and the reference verifies a package and
 //! hashes each artifact as the boundaries do, so that the road of the game is the one proved.
 
-mod load;
+mod life;
+pub(crate) mod load;
 mod system;
 
 use std::path::{Path, PathBuf};

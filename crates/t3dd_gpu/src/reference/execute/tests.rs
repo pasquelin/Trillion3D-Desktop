@@ -1122,15 +1122,18 @@ fn every_ring_has_its_native_object_once_the_tables_of_the_layer_are_full() {
     handles.max_buffers = Some(OBJECTS_LOWEST);
     handles.max_textures = Some(OBJECTS_LOWEST);
     handles.max_heaps = Some(OBJECTS_LOWEST);
+    handles.max_pipelines = OBJECTS_LOWEST;
     let device = device(&options);
     let reference = reference(&device);
     let objects = &device.objects;
+    // The native objects of the pipelines are slots of the same table (amendment 78 line 2).
     let room = [
         (objects.buffers.capacity(), objects.buffers.held_count()),
         (objects.textures.capacity(), objects.textures.held_count()),
         (objects.heaps.capacity(), objects.heaps.held_count()),
         (objects.views.capacity(), objects.views.held_count()),
         (objects.samplers.capacity(), objects.samplers.held_count()),
+        (objects.sizes.max_pipelines, 0),
     ]
     .into_iter()
     .map(|(capacity, held)| capacity - held)
