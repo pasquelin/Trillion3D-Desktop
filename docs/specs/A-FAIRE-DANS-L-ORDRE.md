@@ -19,7 +19,7 @@
 - [x] [`gpu-L6`](P3-rendu-3d-editeur-et-personnages/329-carte-graphique-pipelines-creation-en-fond) — les types d'un pipeline, sa création en fond, le sceau vérifié par le moteur de référence
 - [x] [`shader-L1`](P3-rendu-3d-editeur-et-personnages/330-shaders-pipelines-au-chargement) — les pipelines demandés au chargement, jamais pendant le jeu
 - [x] [`gpu-pipelines-vie`](P3-rendu-3d-editeur-et-personnages/344-carte-graphique-vie-des-pipelines) — vie des pipelines natifs
-- [ ] [`porte-chargement-modules`](P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement) — la liste de chaque forme remise à shader, la porte attendue avant mark_loading_done — **en cours**
+- [x] [`porte-chargement-modules`](P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement) — la liste de chaque forme remise à shader, la porte attendue avant mark_loading_done — fusionné le 2026-12-18
 - [ ] [`metal-dessin`](P3-rendu-3d-editeur-et-personnages/331-carte-graphique-metal-dessin-et-calcul) — les dessins et lancements encodés sous Metal — **en cours**
 - [ ] [`bench-prep-shaders-metal`](P3-rendu-3d-editeur-et-personnages/324-shaders-banc-chaine-vers-metal) — le choix mesuré de la chaîne vers Metal, parmi les chaînes admises
 - [ ] [`shader-build-L1`](P3-rendu-3d-editeur-et-personnages/332-shaders-slang-compiles-pour-metal) — les shaders écrits en Slang, compilés pour Metal, signés par la clé de la machine
