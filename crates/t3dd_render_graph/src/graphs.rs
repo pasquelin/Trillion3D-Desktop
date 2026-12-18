@@ -48,6 +48,7 @@ use crate::compile_work::{CompileEnd, CompileOrder, CompilePoster, CompileWork};
 use crate::declare::{ContributionId, ImportedBuffer, ImportedTexture, PassSet, ResourceOrigin};
 use crate::error::{RenderGraphError, refused};
 use crate::image::PlanSwitches;
+use crate::loading::ShapeLedger;
 use crate::nodes::{OutputImage, OutputImageParts, image_graph};
 use crate::output::{OutputDesc, OutputExtent, OutputHooks, capacity_for, fits, rendered_extent};
 use crate::policy::{ArenaScope, MeasuredPolicy};
@@ -739,6 +740,9 @@ pub struct RenderGraphs {
     now_ns: u64,
     /// The participants of the machine, read at the opening: the most units of a long pass.
     max_units: u32,
+    /// What the depot of the window of loading is owed of the forms (`render-graph.md`
+    /// amendment 2).
+    pub(crate) shapes: ShapeLedger,
     /// The shape keys computed since the opening: what proves none is computed where nothing
     /// changed.
     #[cfg(test)]
@@ -800,6 +804,7 @@ impl RenderGraphs {
             said: Vec::new(),
             now_ns: 0,
             max_units: t3dd_base::processing_units_seen().unwrap_or(1),
+            shapes: ShapeLedger::default(),
             #[cfg(test)]
             shape_hashes: 0,
         }
@@ -1104,6 +1109,7 @@ impl RenderGraphs {
         self.output(id)?;
         let slot = usize::try_from(id.slot).map_err(|_| RenderGraphError::UnknownOutput)?;
         if let Some(output) = self.outputs.get_mut(slot).and_then(Option::take) {
+            self.shapes.released(slot);
             if let Some(flight) = output.in_flight {
                 self.orphans.push((flight.ticket, false));
                 ask_service(&self.service);
@@ -1179,6 +1185,25 @@ impl RenderGraphs {
                 let output = output.as_ref()?;
                 Some((id_at(&self.generations, slot), output.desc.name))
             })
+    }
+
+    /// The pipelines of the form in place of the output at `slot`, for the depot of the window of
+    /// loading; none without a form.
+    pub(crate) fn pipelines_in_place(&self, slot: usize) -> Option<Box<[t3dd_gpu::PipelineId]>> {
+        let output = self.outputs.get(slot)?.as_ref()?;
+        Some(output.image.as_ref()?.form().pipelines().collect())
+    }
+
+    /// The outputs whose compilation is in flight or waits to be posted: what a window of loading
+    /// waits for.
+    pub(crate) fn compiling(&self) -> u32 {
+        let compiling = self
+            .outputs
+            .iter()
+            .flatten()
+            .filter(|output| output.in_flight.is_some() || output.waiting.is_some())
+            .count();
+        t3dd_base::saturated_u32(compiling)
     }
 
     /// The point of service: applies the contributions, then, for every output whose shape key
@@ -1566,6 +1591,13 @@ impl RenderGraphs {
         // been passing (the card, the scheduler).
         let retried = deposited
             && (output.failed.is_some() || output.tried.is_some_and(|tried| tried.interrupted));
+        // An interruption during a window of loading starts again of itself, once per window
+        // (`render-graph.md` amendment 2 point 4): the output never holds the window for ever.
+        let retried = retried
+            || (output
+                .tried
+                .is_some_and(|tried| tried.interrupted && tried.words == words)
+                && self.shapes.restarts(slot));
         let in_place = output.holds_form_for(words);
         let tried = output.tried.is_some_and(|tried| tried.words == words);
         let flying = output.in_flight.is_some_and(|flight| flight.words == words);
@@ -2008,6 +2040,10 @@ impl RenderGraphs {
                 report.arenas += u32::from(arena_made);
                 if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
                     output.compiled += 1;
+                    if let Some(image) = &output.image {
+                        let group = output.desc.access.group();
+                        self.shapes.placed(slot, group, image.form().pipelines());
+                    }
                     let passes = output
                         .image
                         .as_ref()

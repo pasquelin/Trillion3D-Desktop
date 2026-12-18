@@ -27,6 +27,7 @@ use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
 use crate::compile::FootprintSource;
 use crate::compile_work::{CompileEnd, CompilePoster, CompileWork};
 use crate::graphs::{NoFootprints, RenderGraphs, Said};
+use crate::loading::{GraphLoading, HostSide};
 use crate::settings::{RenderGraphSettings, SETTING_SETS};
 
 /// Fixed (format): the name a project takes the module under, its domain of commands.
@@ -110,6 +111,8 @@ impl ModuleDefinition for RenderGraphModule {
         declared.resources(&RENDER_GRAPH_RESOURCES);
         declared.commands(&crate::commands::SET);
         let _ = declared.memory_account(ACCOUNT)?;
+        // The forms compiled, handed to `shader` through the window of loading (amendment 2).
+        declared.loading_depot_posts(t3dd_gpu::SHAPE_PIPELINES_DEPOT);
         Ok(declared)
     }
 
@@ -138,7 +141,14 @@ impl ModuleDefinition for RenderGraphModule {
             clock,
         );
         graphs.set_service(context.opener().service_requester());
+        let opener = context.opener();
+        let loading = GraphLoading::new(Box::new(HostSide {
+            hold: opener.loading_hold()?,
+            watch: opener.loading_watch(),
+            depot: opener.loading_depot(t3dd_gpu::SHAPE_PIPELINES_DEPOT)?,
+        }));
         Ok(Box::new(Prepared {
+            loading,
             state: RenderGraphState {
                 graphs,
                 settings,
@@ -160,6 +170,7 @@ impl ModuleDefinition for RenderGraphModule {
 
 /// The module prepared: its state, placed in the world at its installation.
 struct Prepared {
+    loading: GraphLoading,
     state: RenderGraphState,
     opener: ModuleOpener,
     clock: MonotonicClock,
@@ -180,6 +191,7 @@ impl PreparedModule for Prepared {
         })?;
         output.resource(HeldResource::of::<RenderGraphState>(STATE_RESOURCE));
         Ok(Box::new(Running {
+            loading: self.loading,
             opener: self.opener,
             clock: self.clock,
             due: None,
@@ -191,6 +203,8 @@ impl PreparedModule for Prepared {
 
 /// The module running.
 struct Running {
+    /// Its part in the window of loading: its hold, the forms it hands `shader`.
+    loading: GraphLoading,
     /// Held for the life of the module: its service is asked through it.
     opener: ModuleOpener,
     clock: MonotonicClock,
@@ -313,11 +327,13 @@ impl RunningModule for Running {
 
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
         let _zone = t3dd_profiling::cpu_zone!("render_graph.serve");
-        let Some(compiler) = ctx.output.and_then(|board| board.graph_compiler()) else {
+        let compiler = ctx.output.and_then(|board| board.graph_compiler());
+        let now = self.clock.now().0;
+        let Ok(mut state) = ctx.world.resource_mut::<RenderGraphState>() else {
             return;
         };
-        let now = self.clock.now().0;
-        if let Ok(mut state) = ctx.world.resource_mut::<RenderGraphState>() {
+        self.loading.before(&mut state.graphs);
+        if let Some(compiler) = compiler {
             if core::mem::take(&mut self.trim_asked) {
                 let _ = state.graphs.trim();
             }
@@ -329,6 +345,7 @@ impl RunningModule for Running {
             }
             self.due = state.graphs.next_due();
         }
+        self.loading.after(&mut state.graphs);
     }
 
     fn service_due(&self) -> Option<Nanos> {
@@ -337,7 +354,11 @@ impl RunningModule for Running {
 
     /// Its state taken out of the world and dropped: every output closed, every object and
     /// every heap given back (`RenderGraphs`'s drop).
-    fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
+    fn stop(mut self: Box<Self>, context: &mut StopContext<'_>) {
+        // The forms in place let go with the module: said to the taker of the depot.
+        if let Ok(mut state) = context.world().resource_mut::<RenderGraphState>() {
+            self.loading.stop(&mut state.graphs.shapes);
+        }
         context.remove_resource(STATE_RESOURCE);
     }
 }
