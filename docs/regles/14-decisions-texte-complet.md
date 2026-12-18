@@ -687,3 +687,20 @@ Le mainteneur a demandé une contre-vérification sur internet de DEC-324 à DEC
 | 017 décodeurs zstd | lamelle-zstd, petunia-zstd et zstd-rs de shiguredo entrent au banc, licences lues d'abord | BENCH.md de lamelle-zstd (AMD EPYC 7R13) ; Trifecta Tech, 2026-06-01 |
 | 017 préparation des textures | une préparation avant zstd, au banc, avec un format à nous ; GACL 1.2 (MIT) sert d'étalon | Microsoft DirectX blog, 2026-12-01 |
 | DEC-326 Q-13 lumière du ciel | les tables du ciel se recalculent d'un coup au seuil ; seule la capture des reflets est répartie sur plusieurs images | Hillaire, EGSR 2020 : 0,31 ms en 720p sur GTX 1080 ; répartir les tables retarde les reflets |
+
+## DEC-332 — assets, rendu et brevets : dix réponses (2026-12-18)
+
+Questionnaire sur les mises à jour de l'état de l'art de `018-registre-et-preparation-des-assets/`, `015-eclairage-et-matieres/` et `024-ombres-ciel-et-image/`.
+
+| Question | Réponse |
+|---|---|
+| 018 cuiseur | un programme à part, qui garde son index |
+| 018 livraison incrémentale | permise si une cuisson complète de contrôle donne les mêmes octets |
+| 018 encodeurs C/C++ | par pont natif (contre la recommandation « WebAssembly ») ; crate-frontière avec son dossier d'`unsafe` (DEC-083, DEC-086) |
+| 018 fichier changé, date et taille égales | règle de Git : un fichier modifié dans la même seconde que sa lecture est relu |
+| 018 aperçu des textures | trois niveaux : aperçu sur GPU, rapide, final en fond |
+| 018 projets sous macOS | hors des dossiers protégés ; l'état de la surveillance reste visible |
+| 015 compression neuronale des textures (brevet NVIDIA US 12,802,279) | réponse du mainteneur : « il y a d'autres solutions qui permettent d'être aussi performant ? » ; la recherche cherche une autre voie, sans la technique brevetée |
+| 015 fusion texture et lumière sans image intermédiaire | mesurée au banc d'abord ; l'image intermédiaire reste en repli |
+| Brevets (éclairage, ombres, brouillard, nuages, exposition) | réponse du mainteneur : « on doit jamais utiliser le code breveté mais on peut se baser dessus pour faire mieux, il y a toujours une solution » ; chaque spec écarte ce que couvrent les revendications et propose une autre voie |
+| Mac M5 comme second poste de mesure | non ; ces chemins restent conçus sans mesure |
