@@ -49,7 +49,7 @@
 - [ ] [`ecs-L10a`](P1-coeur-du-moteur/340-monde-retour-en-arriere-exact-du-monde) — retour en arrière exact du monde — **en cours**
 - [ ] [`facade-pour-le-monde`](P1-coeur-du-moteur/070-socle-facade-pour-le-monde) — points 1, 3 et 5 de core.md amendement 49 : t3dd_ecs::commands::SET s'inscrit dans un hôte — **en cours**
 - [ ] [`frame-joueur-zero`](P1-coeur-du-moteur/342-boucle-d-image-joueur-zero) — joueur 0 de la piste principale — **en cours**
-- [ ] [`editeur-grille-propre`](P3-rendu-3d-editeur-et-personnages/364-editeur-grille-propre) — grille de la vue provisoire — **arrêté** (vue provisoire, jetée à l'étape 4)
+- [x] [`editeur-grille-propre`](P3-rendu-3d-editeur-et-personnages/364-editeur-grille-propre) — grille de la vue provisoire — **abandonné** le 2026-12-18 : branche supprimée, la vraie grille passe par la carte graphique
 
 ## Après l'étape 5 — le reste de P1, P2, P3, dans l'ordre du plan (pas encore trié en vagues)
 ### P1 cœur
