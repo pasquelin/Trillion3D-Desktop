@@ -157,9 +157,8 @@ struct Drive {
     held_answered: bool,
     /// The first refusal of the system, if any: the run fails on it.
     refused: Option<String>,
-    /// The first step its system saw, and the last.
+    /// The first step its system saw (the last is `seen`).
     first_step: Option<u64>,
-    last_step: Option<u64>,
     /// The steps its system did not see, each run of them as the step before and the step after:
     /// none in a run whose steps all played.
     gaps: Vec<(u64, u64)>,
@@ -195,13 +194,10 @@ fn drive_replay(world: &mut World) -> Result<(), EcsError> {
     let Some(drive) = held.as_mut() else {
         return Ok(());
     };
-    if let Some(before) = drive.last_step
-        && tick.0 != before.saturating_add(1)
-    {
-        drive.gaps.push((before, tick.0));
+    if drive.first_step.is_some() && tick.0 != drive.seen.saturating_add(1) {
+        drive.gaps.push((drive.seen, tick.0));
     }
     drive.first_step.get_or_insert(tick.0);
-    drive.last_step = Some(tick.0);
     drive.seen = tick.0;
     drive.run.at_step(tick);
     // The script holds no checkpoint: the fingerprints are the host's.
@@ -467,7 +463,6 @@ fn replayed(mode: &str, prints: Prints) -> Replayed {
         held_answered: false,
         refused: None,
         first_step: None,
-        last_step: None,
         gaps: Vec::new(),
         given_up: None,
         dated,
@@ -512,7 +507,11 @@ fn replayed(mode: &str, prints: Prints) -> Replayed {
         })
         .collect();
     Replayed {
-        steps: (drive.first_step, drive.last_step, drive.gaps),
+        steps: (
+            drive.first_step,
+            drive.first_step.map(|_| drive.seen),
+            drive.gaps,
+        ),
         prints: drive.taken,
         lines,
         held: drive.held,

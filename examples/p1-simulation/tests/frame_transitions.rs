@@ -5,9 +5,9 @@
 //! transitions one after the other, each in a window opened before its call and closed `PHASE`
 //! after it: a call that changes the loop allocates no more than the same call where it changes
 //! nothing (a pause of a paused track, a resume of a running one), which measures the cost of
-//! the surface — its arguments read, its answer written — beside it. The whole sequence is played once to
-//! warm up — each transition meets its first use there — then again, measured. The services of
-//! the background are turned off by setting, as the guards of C-2 turn them off.
+//! the surface — its arguments read, its answer written — beside it. The whole sequence is played
+//! once to warm up — each transition meets its first use there — then again, measured. The
+//! services of the background are turned off by setting, as the guards of C-2 turn them off.
 //!
 //! Not here yet, each named in frame.md amendment 70 with the lot that adds it back: the change of
 //! the rate of the output (60, 240, then 60 images a second), which waits for the declaration of
