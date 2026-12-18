@@ -252,21 +252,23 @@ plafond de poupées, et **le contrat de retard** de DEC-335 : aucun retard sous
 | Système | Ce qu'il fait |
 |---------|---------------|
 | `anim_physics_targets` (avant la physique) | écrit `RagdollTargets` par lot : la pose locale du pas en rotations de liaison, et les poids par corps venus du programme (opération `RagdollWeights`) et de la poupée active (ci-dessous) |
-| `anim_after_physics` (après la physique) | lit la pose physique du même pas (proche) ou du pas précédent (lointain), selon la règle de `027` ; **mélange par corps** avec la pose animée, aux poids de `RagdollTargets` (`pose_blend_lanes`, §3.9) ; puis solveurs tardifs et attaches |
+| `anim_after_physics` (après la physique) | **lit** la pose déjà mélangée par corps, du même pas (proche) ou du pas précédent (lointain), selon la règle de `027` ; puis solveurs tardifs et attaches |
 
-Le mélange par corps suit le contrat de `027` §3.14.2 et §3.14.5 (DEC-296) : les poids sont à la
-physique, la pose mélangée est faite par `anim_after_physics`, une seule fois ; aucun second solveur
-dans l'animation (Unreal en a un, spec flux G).
+**Le mélange animation-physique par corps appartient au module Jolt partagé** (DEC-296, DEC-346) :
+l'animation **le lit seulement**, jamais ne le calcule. Ce design demande à `027` (§13.3) une sortie de
+ce mélange par personnage (pose mélangée par corps, espace du modèle), écrite par le module partagé et
+lue en tranche par `anim_after_physics`. Aucun second solveur dans l'animation (Unreal en a un, spec
+flux G).
 
 **La poupée active** (DEC-133 : à nous, en Rust sûr, au-dessus de Jolt) : l'animation possède le
 **comportement**, la physique possède le **solveur**.
 
 | Partie | Ce qu'elle fait |
 |--------|-----------------|
-| modes | ceux de `027` : `Animated`, `Driven`, `Limp` ; la poupée active est une poupée `Driven` dont les gains et les cibles viennent des réflexes ; passage par fondu des gains |
-| muscles | gains par partie du corps (jambes, tronc, bras, tête), réglés par profils nommés |
+| modes | ceux de `027` : `Animated`, `Driven`, `Limp` ; la poupée active est une poupée `Driven` dont les cibles et le choix de profil viennent des réflexes |
+| muscles | **profils de pilotage nommés de `027`** (§3.14.1 : profils de liaison et de pilotage de l'asset) ; les réflexes choisissent un profil par partie du corps (jambes, tronc, bras, tête), jamais un gain à eux ; le choix par pas est une demande à `027` (§13.3) |
 | réflexes | machine d'état cuite, de classe B : garder l'équilibre (centre de masse au-dessus de l'appui), faire un pas de rattrapage (cible de pied posée par `leg_hinge`), tituber, protéger la tête, amortir la chute, se relever (avec ou sans clip), réagir à un choc ou à une balle (impulsion lue dans les événements de contact de la physique, tableaux triés par paire, DEC-334) |
-| sortie | cibles, poids et gains dans `RagdollTargets` ; changement de mode par la commande de `027` (`physics.ragdoll.set`) |
+| sortie | cibles et poids dans `RagdollTargets`, choix de profil par partie (demande à `027`) ; changement de mode par la commande de `027` (`physics.ragdoll.set`) |
 | défauts | les réglages du ragdoll de Trillion3D **au moment du chantier** (DEC-134), chacun déclaré ; banc `prep-poupee-trillion3d` qui rejoue les mêmes scènes (chute, choc, balle, se relever, s'accrocher) dans les deux moteurs et compare les poses |
 
 **Sortir d'une pénétration** est à `027` §3.14.4 (table fixe de paires sans collision, limites et

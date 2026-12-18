@@ -101,7 +101,7 @@ une lecture atomique par point de service ; essai `disabled_cook_link_costs_noth
 |------|------|--------------|
 | `AssetPackageId(u128)` | identité d'un paquet ; égale à l'`AssetId` de son asset primaire, ou dérivée pour un paquet généré | — |
 | `AssetHandle` (réexport) | poignée de session (F-12) : le type de `t3dd_ecs` (`crates/t3dd_ecs/src/identity/mod.rs`), réexporté, jamais redéfini (DEC-338, DEC-342) ; rien derrière elle hors de la table des résidents de 017 | `t3dd_ecs` |
-| `KindId(NameKey)`, `KindTable` | la table des sortes ; une entrée porte la moitié « cuisson » (`&'static dyn CookKind`) et la moitié « runtime » (`&'static dyn RuntimeKind` de 017) | remplie au démarrage par les modules et les outils ; lue ensuite sans verrou |
+| `KindId(NameKey)`, `KindTable` | la table des sortes ; une entrée porte la moitié « cuisson » (`&'static dyn CookKind`) et la moitié « runtime » (`&'static dyn RuntimeKindSlot`, que 017 relit en `RuntimeKindRef(&'static dyn RuntimeKind)`, partie 015 §4.1) | remplie au démarrage par les modules et les outils ; lue ensuite sans verrou |
 | `ContainerTable<'a>`, `AssetPackageView<'a>`, `ExtentEntry` | lecture en place de la table d'un conteneur et d'un paquet (F-1 à F-17) | aucune copie : vues sur des octets possédés par l'appelant |
 | `ContainerWriter`, `PackageWriter` (option `write`) | écriture déterministe | la cuisson |
 | `condition`, `uncondition` (le type d'étiquette `Conditioning` est repris de `t3dd_io`, 017 partie 014 : un seul type) | format de préparation des textures et sa transformation à la cuisson (DEC-331) ; l'inversion de référence sert aux essais, l'inversion rapide est à 017 | — |
@@ -159,7 +159,7 @@ Exemple : la personne enregistre `rocher.png` dans son outil de dessin ; une sc�
 | accalmie passée | `cook-plan` | `stat` : taille et date stables depuis `watch.settle_ms` ; date ≠ index → **changé** ; empreinte BLAKE3 de la source en tâche de fond (hachage parallèle par parties) | ≈ taille ÷ débit de BLAKE3 |
 | empreinte différente | `cook-plan` | révision de niveau `source` +1 ; marque « sale » des actions dont la trace cite cette source (index inverse) | O(actions qui la citent) |
 | aussitôt | `cook-plan` | l'éditeur montre la texture : action `texture` de niveau N0 (carte) en tête ; puis N1 ; N2 si `cook.texture.background_final` | — |
-| N0 fait | travailleur avec carte | encodage analytique sur la carte, mips compris | millisecondes à dizaines de ms (à mesurer) |
+| N0 fait | travailleur avec carte | encodage à mode fixe sur la carte (partie 014, §3.42), mips compris | millisecondes à dizaines de ms (à mesurer) |
 | sortie rangée | `cook-plan` | empreinte de sortie différente de l'ancienne → l'action « paquet » de l'asset se refait (assemblage seul) → `cook.package_written {asset, platform, level, output}` | ms |
 | événement | `cook_link` de l'éditeur | `stream.replace(handle)` (017) ; permutation au lot de service | budget de 017 |
 | N1, N2 | travailleurs | même chemin ; chaque niveau remplace le précédent ; le navigateur affiche le niveau | secondes |

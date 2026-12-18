@@ -140,11 +140,15 @@ l'ordre des tuiles** :
   texels (formes standard de Direct3D 12 et de Vulkan) ; ASTC 6×6 : la forme que le profil lit dans sa
   table `[à vérifier au lot : forme de la tuile éparse standard de l'ASTC 6×6 sous Vulkan et sous
   Metal ; Metal donne aussi des tuiles de 16 Kio sur Apple, que 017 lie par quatre]`.
-- **Disposition** : un mip plus grand qu'une tuile est une étendue dont les octets sont rangés **tuile
-  après tuile** (tuiles par lignes, blocs d'une tuile par lignes) ; `blocks` de l'étendue = nombre de
-  tuiles (une tuile = un bloc logique de 64 Kio, T-IO-6) ; une trame zstd groupe 1 à 4 tuiles (DEC-329) ;
-  une tuile se décode donc seule, droit dans sa page.
-- **Queue de mips** : les mips plus petits qu'une tuile sont rangés ensemble dans une étendue en ligne,
+- **Disposition** : un mip plus grand qu'une tuile est rangé **tuile après tuile** (tuiles par lignes,
+  blocs d'une tuile par lignes) et découpé en **plusieurs étendues de 1 à 4 tuiles** chacune : une tuile
+  = un bloc logique de 64 Kio (T-IO-6), donc une étendue ≤ 256 Kio décodés (F-6 de 017) ; chaque étendue
+  est une trame zstd (DEC-329) ; `blocks` = nombre de tuiles de l'étendue, `first_tile` = rang de sa
+  première tuile dans le mip, `level` = le mip (partie 013, §3.32). Exemple : le mip 0 d'une texture
+  4 096² en BC7 compte 256 tuiles, soit 64 étendues. Une étendue se lit et se décode seule, droit dans
+  ses pages (`cook.texture.tiles_per_extent`, défaut 4, fixé par le banc des codecs de 017).
+- **Queue de mips** : les mips plus petits qu'une tuile (pour une texture en tuiles, cette règle
+  l'emporte sur `cook.texture.inline_max_texels`) sont rangés ensemble dans une étendue en ligne,
   comme la queue que le matériel ne découpe pas.
 - **Bords** : un mip qui ne remplit pas sa dernière tuile est complété par répétition du dernier bloc
   (octets fixés : reproductibilité) ; `mem_bytes` compte la tuile entière.

@@ -225,13 +225,13 @@ poids de morphs sont un tableau dense de tous les morphs (ANI-F6, ANI-F20).
 | Niveau | Forme | Où il vit | Qui s'en sert |
 |--------|-------|-----------|---------------|
 | nom | texte | outils, éditeur, commandes, débogage | la personne, un agent |
-| `CurveId` | `u32` : 32 bits bas de `name_head(nom)` (BLAKE3, `t3dd_collections`), **unique par projet, vérifié à la cuisson** | code de jeu, réseau, fichiers cuits | une collision est une **erreur de cuisson** (`anim.cook.curve_id_collision`, avec les deux noms), jamais un bogue en jeu |
+| `AnimCurveId` | `u32` : 32 bits bas de `name_head(nom)` (BLAKE3, `t3dd_collections`), **unique par projet, vérifié à la cuisson** | code de jeu, réseau, fichiers cuits | une collision est une **erreur de cuisson** (`anim.cook.curve_id_collision`, avec les deux noms), jamais un bogue en jeu |
 | `CurveLane` | `u16` : case dense **par squelette**, attribuée à la cuisson pour les seules courbes que ce squelette emploie | lots, clips cuits, visage, morphs | le mélange additionne des tableaux de cases en SIMD |
 
 Pourquoi un hachage de 32 bits suffit : la probabilité d'au moins une collision parmi 10 000 noms est
 d'environ 1,2 % (1 − e^(−N²/2³³), calcul de l'étude 008 §16.2) ; la cuisson la détecte et refuse, donc
 le jeu n'en voit jamais. Le hachage réutilise `name_head` (aucune fonction de hachage neuve). Le code de
-jeu obtient un `CurveId` par `CurveId::of("nom")` **à l'installation de son module**, jamais dans un pas.
+jeu obtient un `AnimCurveId` par `AnimCurveId::of("nom")` **à l'installation de son module**, jamais dans un pas.
 
 **Dans un lot** : `curve_values[case][L]` en `f32` et un mot de présence de 64 bits par 64 cases et par
 voie ; une courbe absente vaut sa valeur par défaut (cuite par case). Mélanger deux registres :
@@ -246,7 +246,7 @@ valeur de jeu est déclarée par une **liaison cuite** (`CurveBinding { lane, ta
 un poids de morph (§3.32), un paramètre de matière (publié avec l'échantillon de pose, lu par le rendu
 comme un paramètre d'instance) ou une colonne de jeu (`AnimCurveOut`, `cosmetic`, au plus
 `anim.curves.game_outputs` valeurs par personnage). Un script ne lit jamais une courbe par nom dans un
-pas : la table nom → `CurveId` sert aux outils.
+pas : la table nom → `AnimCurveId` sert aux outils.
 
 Gain : coût proportionnel aux courbes **présentes**, pas au total ; preuve par `prep-anim-courbes`
 (ns par mélange à 8, 64, 800 courbes et 2, 4, 8 entrées : cases denses contre une fusion par nom
@@ -259,7 +259,7 @@ détruire le composant », tirés sur le thread de jeu ; un événement est tir�
 est avant lui et la courante après, et il se perd quand le maillage n'est pas rendu, quand la vitesse
 est extrême, ou quand une file est vidée deux fois (étude 008 §16.1, sources datées).
 
-**Cuisson** : chaque événement d'un clip a un `EventId` (`u32`, même règle que `CurveId`), un genre
+**Cuisson** : chaque événement d'un clip a un `ClipEventId` (`u32`, même règle que `AnimCurveId`), un genre
 (`Instant`, `WindowBegin`, `WindowEnd`, `WeightAbove`), un tick (dans la cadence du clip), un masque
 de niveaux (`u8`, bit `l` = émis au niveau `l`), un poids minimal (`u8`, en 1/255 du poids du lecteur)
 et une charge de 8 octets. La table est triée par tick.
@@ -274,13 +274,12 @@ visibilité. Ce choix suit la détection de front d'ozz-animation (« considère
 que Bevy a pour une animation pilotée image par image (issue n° 21122, 2025-09-18) parce que notre
 intervalle est en ticks, pas en échantillons.
 
-**Forme** (`AnimEventRecord`, 32 octets, `Copy`) :
+**Forme** (`AnimEventRecord`, 48 octets, `Copy`, déclaré `#[event(presentation)]` d'`ecs.md` §3.22.5) :
 
 | Champ | Type | Sens |
 |-------|------|------|
-| `step` | `u64` | numéro du pas d'émission |
-| `entity` | `EntityHandle` | le personnage (8 octets) |
-| `event` | `EventId` | identité |
+| `key` | `PresentationKey` d'`ecs.md` : `source: StableIdentity` (le personnage), `kind: EventKey` (le type d'événement du monde), `tick: TickIndex` (pas d'émission), `rank: u32` (rang dans le pas) | identité stable, réémise à l'identique par une resimulation |
+| `event` | `ClipEventId` | identité de l'événement de clip |
 | `tick_in_clip` | `u32` | instant exact dans le clip (phase exacte) |
 | `player` | `u8` | lecteur (0 à 3, 4 = action) |
 | `kind` | `u8` | genre |
@@ -288,7 +287,7 @@ intervalle est en ticks, pas en échantillons.
 | `payload` | `[u8; 4]` | quatre premiers octets de la charge ; la charge entière se relit dans le clip par (`event`, `tick_in_clip`) |
 
 Les messages sont écrits dans le **canal d'événements du monde** (`t3dd_ecs::event`), en sortie rangée
-par bloc ; au bilan du pas ils sont **triés** par (pas, entité, événement, lecteur), ordre total et
+par bloc ; au bilan du pas ils sont **triés** par (`tick`, `source`, `event`, `player`), ordre total et
 déterministe. Les consommateurs (son, effets, jeu) les lisent au pas suivant, comme tout événement :
 **aucun rappel ne s'exécute pendant l'évaluation** ; détruire un personnage est une commande appliquée
 au point suivant (CL-7).
@@ -296,18 +295,20 @@ au point suivant (CL-7).
 **Les contacts de pied** (demande du design du son, `020-audio`, sa partie 011 : « un événement de pas
 porte le point de contact et l'identifiant de matériau du sol lu avant le calcul ») : un événement de
 genre `Instant` marqué « contact » à la cuisson (pied posé, depuis les contacts annotés, §3.11) est suivi,
-dans le même canal, d'un second enregistrement de 32 octets, `AnimContactRecord` : pas (`u64`), entité
-(8 o), pied (`u8`), drapeaux (`u8`), matériau du sol (`u16`, lu dans `GroundColumns`, donc avant le
-calcul, DEC-339), point de contact relatif à la racine (`f32` × 3). Le son le place dans le monde par le
+dans le même canal, d'un second événement de présentation, `AnimContactRecord` (48 octets) :
+`PresentationKey` (même règle), pied (`u8`), drapeaux (`u8`), matériau du sol (`u16`, lu dans
+`GroundColumns`, donc avant le calcul, DEC-339), point de contact relatif à la racine (`f32` × 3). Pour
+les figurants lointains (niveaux 2 et 3), les pas sont **remplacés par une ambiance de foule** ; les
+personnages proches gardent leurs pas (DEC-349). Le son le place dans le monde par le
 placement de la racine du même pas. Sans colonne de sol (module `anim_solve` non pris), le matériau vaut
 « inconnu » et le son prend son matériau par défaut, comme son design le prévoit.
 
 **Classe A** (fenêtres de coup, d'annulation, d'invulnérabilité ; pas qui font du bruit pour l'IA) : les
 fenêtres sont une **table par tick** consultée comme fonction pure de (clip, tick) :
-`windows_at(clip, tick) -> WindowSet` (bits d'`EventId` actifs), sans message à rejouer au retour en
+`windows_at(clip, tick) -> WindowSet` (bits d'`ClipEventId` actifs), sans message à rejouer au retour en
 arrière (forme de la table par image d'un greffon tiers de retour en arrière et d'événements datés,
-étude 008 §16.3, option D). **Classe B** (pas sonores, particules) : messages avec clé de
-dédoublonnage (entité, événement, pas, ordinal), pour qu'une resimulation ne rejoue pas l'effet.
+étude 008 §16.3, option D). **Classe B** (pas sonores, particules) : la clé de présentation d'`ecs.md` (`PresentationKey`) suffit
+pour qu'une resimulation ne rejoue pas l'effet ; aucune clé de plus.
 
 Preuve : `prep-anim-evenements` (ns par événement émis à 1 000 et 10 000 personnages ; **perdus = 0**
 sur un balayage de 0,1 à 8 fois la vitesse et de 30 à 120 Hz ; ordre identique entre x86-64 et arm64).

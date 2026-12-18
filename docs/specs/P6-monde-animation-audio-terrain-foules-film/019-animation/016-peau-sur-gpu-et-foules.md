@@ -1,4 +1,4 @@
-# Animation — 3.30 La peau compacte … 3.35 Les replis (partie 6)
+# Animation — 3.30 La peau compacte … 3.35.7 Les décalques sur personnages (partie 6)
 Index : [Sommaire et validation](009-animation-sommaire-et-validation.md)
 
 Tout ce qui suit vit dans `t3dd_animation` (passes et shaders), sauf mention. Les passes sont des
@@ -31,8 +31,10 @@ influences** dans la source, la cuisson garde les 8 plus lourdes, renormalise, e
 `anim.cook.skin_error_m` (défaut 0,0005 m), la cuisson le signale (`anim.cook.skin_truncated`, avec les
 sommets). Indices en `u16` : aucune limite d'os par section, aucune section (EX-15).
 
-**Déformation** : peau linéaire par défaut ; **quaternions duaux par région** déclarée dans l'asset
-(épaules, avant-bras : là où la peau linéaire écrase le volume) ; la méthode des auteurs coûte « 7
+**Déformation** : peau linéaire hors des régions ; **quaternions duaux actifs par défaut** sur les
+régions que la cuisson **détecte** (DEC-349 : « activé par défaut mais réglable pour le désactiver ») :
+os à forte torsion dans le jeu de clips (épaules, avant-bras, poignets), là où la peau linéaire écrase
+le volume ; le réglage `anim.skin.dual_quat_regions` (§9, par projet et par asset) les éteint ; la méthode des auteurs coûte « 7
 instructions de plus » que la peau linéaire dans un shader de sommets (Kavan et coll., I3D 2007, page
 des auteurs) ; aucun brevet relevé sur cette page (étude 004 §3.8 ; absence non prouvée). Les deux
 dans la même passe : le bit de région choisit. Défaut connu (chemin le plus court entre deux
@@ -292,9 +294,9 @@ graine) :
    vitesse de lecture est réglée pour que la foulée colle à la vitesse (`anim.crowd.stride_match`) : un
    rapport, pas une retouche de pose.
 4. **Événements** : émis par intervalle de ticks comme pour tous (§3.14), **si leur masque de niveaux
-   contient le niveau 2** (défaut : les pas sonores des figurants sont éteints dans leur masque, le son
-   de foule est un son d'ambiance ; un jeu qui les veut change le masque à la cuisson). Aucun événement
-   n'est perdu quand il est voulu.
+   contient le niveau 2**. Les pas des figurants lointains sont **remplacés par une ambiance de foule**,
+   les personnages proches gardent leurs pas (DEC-349 ; réglage `anim.crowd.far_footsteps_ambience`).
+   Aucun événement voulu n'est perdu.
 5. **Publication** : 48 octets de classe A d'affichage, seulement quand ils changent (un figurant qui
    marche en boucle ne publie qu'à ses changements de clip, pas à chaque pas : la carte déduit le tick
    affiché de τ).
@@ -305,3 +307,42 @@ Coût visé : de l'ordre d'une centaine de nanosecondes par figurant et par appe
 Un figurant qui monte au niveau 1 reçoit sa ligne dans un magasin de lots (§3.5) au point
 d'application du pas ; sa première pose CPU part de l'échantillon du même tick (§3.7), son
 inertialisation absorbe l'écart entre le décodeur Slang et le décodeur Rust.
+
+### 3.35.7 Les décalques sur personnages (DEC-349, T-EFX-17, demande R-PTC-9 de `026-particules`)
+
+DEC-349 met les décalques sur personnages dans l'animation. T-EFX-17 en fixe la forme : rendu-cible en
+espace UV du personnage, positions avant peau, résolution réglable, réutilisation du rendu-cible le plus
+ancien, plafond de mémoire par personnage réglable et visible ; jamais un décalque attaché à un os (il
+glisse). Le design des particules (`026`, partie 019, §13.1 et R-PTC-9) le demande pour les impacts.
+
+**Entrée** : `anim.decal.add` ou un événement de jeu (`DecalRequest` : entité, os touché, position et
+direction **dans le repère de l'os**, taille, asset de décalque). L'os vient du demandeur (corps touché
+de la poupée de `027` → os, ou os le plus proche du point d'impact). Le repère de l'os rend le décalque
+indépendant de la pose : il est placé une fois, au pas de la demande.
+
+**Calcul** (passe `anim_decal`, dans l'image, seulement quand une demande arrive) :
+
+1. La boîte du décalque passe du repère de l'os à l'**espace de liaison** du maillage par la pose de
+   liaison de l'os (`inverse_bind` inverse, §3.8) : c'est la place du décalque **avant peau**.
+2. Un lancement trame les triangles du maillage **dans l'espace UV**, sur le rendu-cible du personnage ;
+   chaque texel reçoit la position **avant peau** du maillage (positions de liaison de `SkinAsset`) ;
+   le décalque s'écrit si cette position est dans la boîte, avec un fondu sur le bord et un test de
+   normale (pas de décalque à travers le corps).
+3. La matière du personnage lit le rendu-cible par ses UV, comme une couche de plus (demande au design
+   des matières `015`, §13.3).
+
+**Rendu-cible** : un par personnage décoré, `anim.decal.target_px` de côté (512 par défaut), pris dans
+une réserve de `anim.decal.max_targets` cibles ; réserve pleine : la cible **la plus anciennement
+employée** est réutilisée (effacée), compté ; mémoire par personnage plafonnée par
+`anim.decal.max_bytes_per_character`, visible par `anim.decal.stats`. Rien ne coûte tant qu'aucun
+décalque n'est demandé ; un personnage décoré ne coûte que la lecture de sa cible dans sa matière.
+
+**Pourquoi c'est juste** : le décalque vit dans l'espace UV, donc il suit la peau sous toute pose sans
+glisser ; les positions avant peau rendent la projection identique quelle que soit la pose au moment du
+coup. Brevet relevé sur les décalques (Activision US 12,064,688 : subdivision de la vue) : sans rapport,
+aucune subdivision de vue ici.
+
+**Essais** : `decal_follows_skin_in_any_pose` (même texel sous dix poses), `decal_never_bound_to_bone`,
+`decal_target_reuse_oldest`, `decal_memory_cap_respected`, `no_decal_no_pass`. **Banc** : `prep-decalques`,
+partie « personnages » (ms de carte par décalque, mémoire par personnage, plafond).
+

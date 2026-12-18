@@ -55,9 +55,14 @@ remplacés par leur entrée), donc **un programme compilé par niveau**, sans te
 
 **Exécution d'un lot** : les opérations s'exécutent dans l'ordre, chacune sur toutes les voies ; un
 **masque de voies actives** saute le travail des voies dont le poids est nul (INV-10 : sous
-`anim.program.zero_weight` = 1e-5) — le mélange SIMD se fait quand même sur le lot entier si une seule
+`anim.program.zero_weight`, règle à nous ci-dessous) — le mélange SIMD se fait quand même sur le lot entier si une seule
 voie est active, parce que c'est moins cher qu'un tri (`prep-anim-eval-lots` le vérifie ; sinon le
-lot est trié par masque). Le nombre de registres est cuit (analyse de vie des registres) : la mémoire
+lot est trié par masque).
+**Le seuil de poids nul** vient d'un calcul : une voie de poids `w` déplace un point de la coque d'au
+plus `w × π × portée` (rotation extrême d'un os à la portée maximale du squelette depuis la racine,
+cuite) ; ce déplacement doit rester sous l'erreur admise du codec (§3.10). D'où
+`seuil = anim.codec.max_error_m / (π × portée)` : pour 0,0001 m et une portée de 2 m, 1,6 × 10⁻⁵.
+`anim.program.zero_weight = auto` applique cette règle par squelette. Le nombre de registres est cuit (analyse de vie des registres) : la mémoire
 de travail est connue avant le pas.
 
 **Pourquoi pas un graphe à nœuds évalué en tirant la pose** : chaque nœud y est un appel par
@@ -165,7 +170,7 @@ le GPU est la limite, l'inverse. Jamais de relecture GPU dans l'image.
 | **meneur et suiveurs** (`PoseLeader { leader }`) | un suiveur n'évalue pas ; il lit la pose du meneur par une table d'os cuite (paire de squelettes, appariée par `bone_key`), suit son niveau et peut reprendre ses courbes ; aucune chaîne (un meneur ne suit personne : refus à l'écriture, `anim.leader_chain`) | une permutation |
 | **clones de la foule** (`anim.crowd.phase_buckets`) | les figurants qui jouent le même clip à la même phase quantifiée (sur `phase_buckets` seaux) partagent un échantillonnage sur la carte | un échantillonnage par seau occupé |
 
-Le partage par seaux est **éteint par défaut** (`phase_buckets = 0`) : il réduit le coût de la carte au
+Le partage par seaux est **éteint** (`phase_buckets = 0`, DEC-349), allumé seulement si le banc montre qu'il ne se voit pas : il réduit le coût de la carte au
 prix d'une foule plus synchrone (défaut connu, « une foule qui marche au pas », étude 004 §3.10) ; le banc
 `bench/animation-foule` dit à partir de combien de figurants il gagne sans se voir (seaux ≥ 32 : écart de
 phase ≤ 1/32 de cycle), et le défaut se règle par la mesure.

@@ -943,3 +943,16 @@ Propriétaires fixés par l'agent qui conduit, pour éviter les doublons entre `
 | 023 Mac Intel | non par défaut (contre la recommandation) : Apple Silicon seul ; Intel sur demande de l'auteur |
 | 023 mods compilés à la volée sur Mac | réglage de l'auteur, éteint par défaut |
 | 027 origine des grands mondes | par région (plusieurs cellules simulées ensemble) ; écart à la lettre de DEC-330 accordé |
+
+## DEC-351 — terrain et végétation : six réponses (2026-12-18)
+
+Questions de la spec brouillon `030-terrain-et-vegetation/020-…`.
+
+| Question | Réponse |
+|---|---|
+| Image des surfaces | sol, arbres et herbe écrivent dans le tampon de visibilité de 014 par des sources de paquets ; précision au texte de 014 portée par un lot nommé ; aucun G-buffer à part |
+| Cratères en jeu | autorité prédite et rejouée ; commandes datées ; collision au pas suivant |
+| Générateur de l'herbe | Philox du socle seulement ; s'il coûte trop, baisser la densité de candidats |
+| Profils de qualité | les cinq niveaux de rendu (DEC-348) ; aucun profil propre à la végétation |
+| Outils de sculpture | module au choix du jeu (DEC-101), absent par défaut du jeu livré |
+| Neige au sol | dans la météo de 024, avec le sol mouillé ; le terrain la lit à sa résolution |

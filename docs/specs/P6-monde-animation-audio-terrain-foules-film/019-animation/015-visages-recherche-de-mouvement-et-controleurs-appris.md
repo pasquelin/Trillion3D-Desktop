@@ -50,7 +50,10 @@ donne les déplacements : une passe de calcul sur la carte (§3.32), ou deux pro
 visage, formes creuses simples contre QMF 8, 10,66 et 16 bits, CPU et GPU ; si elle ne gagne pas au-delà
 du bruit, les formes creuses simples restent (DEC-103). Le code d'optimisation des auteurs (licence non
 lue, étude 007 §15.2) n'est **pas** pris : l'optimiseur (Adam avec projection de parcimonie, terme de
-lissage appliqué à l'**erreur** `L(A − BC)`, renfort des zones de rides) est écrit à nous dans le cuiseur.
+lissage appliqué à l'**erreur** `L(A − BC)`) est écrit à nous dans le cuiseur. **Aucun poids n'est posé
+sur des sommets** : la parcimonie garde les plus grandes valeurs sur toute la matrice, sans renfort par
+sommet ni par zone ; les rides se jugent à la métrique d'angle entre arêtes et au nombre de non nuls
+global, jamais par une priorité de sommets (voie hors de Lucasfilm US 8,786,610 B1).
 
 **Brevet** : Lucasfilm US 8,786,610 B1 (compression par sommets pondérés) vise la pondération de
 sommets avant compression ; la factorisation à pertes uniformes ne pose aucun poids de sommet. Le

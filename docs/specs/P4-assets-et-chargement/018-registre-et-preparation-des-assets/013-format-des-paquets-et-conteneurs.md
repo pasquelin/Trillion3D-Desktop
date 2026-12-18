@@ -11,9 +11,8 @@ est explicite et écrit à zéro (une cause de non-reproductibilité de moins, `
 - **Un paquet** = un asset primaire et ses objets internes, sous une identité `AssetPackageId(u128)`
   (type de `t3dd_asset` ; le nom `PackageId` est pris par les paquets de shaders de `t3dd_shader`).
   Pour un asset d'un fichier ou d'un document, `AssetPackageId` a les 128 bits de son `AssetId`.
-- **Un paquet généré** (cellule d'un monde, découpage) : `AssetPackageId` = 128 premiers bits de
-  `ContentHash("t3dd.generated.v1", parent, clé du générateur)` ; le générateur est une action
-  comme une autre, dont la sortie est la liste des paquets générés.
+- **Un paquet généré** (cellule d'un monde, découpage) : `AssetPackageId` = 128 bits lus en petit-boutiste dans les 16 premiers octets de `ContentHasher` sur (`"t3dd.generated.v1"`, puis l'identité du paquet parent en 16 octets petit-boutistes, puis la longueur de la clé du générateur en `u32` petit-boutiste et la clé) ; un résultat nul est refusé (`cook.generated_id_zero`) ; le
+  générateur est une action comme une autre, dont la sortie est la liste des paquets générés.
 - **La sortie de l'action `assemble_package`** est un fichier du magasin : un **paquet seul**, au format
   d'un conteneur à un paquet (§3.30), dont les étendues sont déjà compressées. Livrer, c'est concaténer
   des étendues et écrire une table : la livraison ne recompresse rien (§3.34).
@@ -58,7 +57,7 @@ d'abord), alignés sur 8, pour que les structures qui la portent n'exigent pas u
 | Rang | Section | Élément | Rôle |
 |-----:|---------|---------|------|
 | 0 | `files` | `ContainerFileEntry` (16 octets : `name_offset` u32 à 0, `name_len` u32 à 4, `file_bytes` u64 à 8) ; nom choisi pour ne pas doubler `FileEntry` de `t3dd_settings` | F-3 précisée : la liste des fichiers ; le fichier 0 est le conteneur lui-même |
-| 1 | `slots` | `Slot` (24 octets : `id_lo` u64 à 0, `id_hi` u64 à 8, `package` u32 à 16, réservé u32 à 20) | recherche en temps constant (§3.31) |
+| 1 | `slots` | `Slot` (24 octets : `id_lo` u64 à 0, `id_hi` u64 à 8, `package` u32 à 16 — `u32::MAX` = case vide —, réservé u32 à 20) | recherche en temps constant (§3.31) |
 | 2 | `packages` | `PackageEntry` (64 octets) | §3.32 |
 | 3 | `assets` | `CookedAssetEntry` (32 octets : `id_lo` u64 à 0, `id_hi` u64 à 8, `kind` u32 à 16, `first_payload` u32 à 20, `payload_count` u32 à 24, `flags` u32 à 28) | charges par asset (F-5) |
 | 4 | `extents` | `ExtentEntry` (96 octets) | §3.32 |
@@ -72,12 +71,18 @@ d'abord), alignés sur 8, pour que les structures qui la portent n'exigent pas u
 
 ### 3.31 La recherche d'un paquet en temps constant (F-2)
 
-Table à adressage ouvert : capacité `2^slot_capacity_log2` ≥ 2 × `package_count` ; position de départ
-= 64 bits de poids faible de l'identité modulo la capacité (les identités sont aléatoires) ; sondage
-linéaire. À l'écriture, si un sondage dépasse `cook.pack.max_probe` (défaut 16), la capacité double ;
-`max_probe` écrit dans l'en-tête borne la recherche : **au plus `max_probe` comparaisons de 16 octets**,
-quel que soit le nombre de paquets. Une case vide a l'identité 0 (aucune identité tirée ne vaut 0 :
-le tirage la refuse). Essai `lookup_probes_at_most_max_probe`.
+Table à adressage ouvert : capacité `2^slot_capacity_log2` ≥ 2 × `package_count` ; sondage linéaire.
+**Case de départ par mélange des 128 bits** : les identités ne sont pas toutes aléatoires (celle d'un
+document du moteur est sa `DocumentKey` = `StableId::from_parts(session, rang)`, `crates/t3dd_base/src/id.rs`,
+dont les bits de poids faible se suivent d'un objet au suivant) ; la case de départ est donc
+`((id_lo ^ id_hi.rotate_left(32)).wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> (64 − slot_capacity_log2)`
+(hachage multiplicatif de Fibonacci, D. Knuth, *The Art of Computer Programming*, vol. 3, §6.4 : le
+multiplicateur est ⌊2⁶⁴/φ⌋ ; les bits hauts du produit dépendent de tous les bits de l'entrée), puis
+sondage linéaire. À l'écriture, si un sondage dépasse `cook.pack.max_probe` (défaut 16), la capacité
+double ; `max_probe` écrit dans l'en-tête borne la recherche : **au plus `max_probe` comparaisons de 16
+octets**, quel que soit le nombre de paquets. **Une case vide** porte `package` = `u32::MAX` (aucune
+identité n'est réservée comme marque de vide). Essais `lookup_probes_at_most_max_probe` et
+`sequential_document_keys_spread` (10⁵ `DocumentKey` d'une même session : sondage moyen ≤ 2).
 
 ### 3.32 Le paquet et ses étendues (F-3, F-5, F-6, F-10, F-14, F-15, EX-25)
 
@@ -111,14 +116,14 @@ le tirage la refuse). Essai `lookup_probes_at_most_max_probe`.
 | 24 | 2 | `file` | rang dans la liste des fichiers (F-3 précisée ; 0 dans un conteneur livré) |
 | 26 | 2 | `level` | niveau de la charge : mip, niveau de détail, rang du morceau de son, page de géométrie dense |
 | 28 | 2 | `dict` | rang du dictionnaire (codec 3) |
-| 30 | 2 | `blocks` | nombre de blocs logiques de 64 Kio (F-3, F-6) ; pour un mip en tuiles : nombre de tuiles |
+| 30 | 2 | `blocks` | nombre de blocs logiques de 64 Kio (F-3, F-6) ; pour une étendue en tuiles : nombre de tuiles, 1 à 4 |
 | 32 | 1 | `codec` | 0 aucun, 1 LZ4, 2 zstd, 3 zstd avec dictionnaire, 4 GDeflate, 255 réservé neuronal (valeur sur le disque de `t3dd_io::BlockCodec` ; 255 refusé à la lecture, DEC-332) |
 | 33 | 1 | `conditioning` | valeur sur le disque de `t3dd_io::Conditioning` (§3.37.1) |
 | 34 | 1 | `payload_class` | 0 en ligne, 1 diffusée, 2 optionnelle (EX-25) |
 | 35 | 1 | `memory_kind` | 0 processeur, 1 carte, 2 les deux (F-5) |
 | 36 | 1 | `frame_blocks` | trame zstd : 1 à 4 blocs logiques (DEC-329) |
 | 37 | 1 | `flags` | bit 0 `calibration_probe` (F-17), 1 `dense_group` (F-15), 2 `tiled` (§3.43.1 de la partie 014) |
-| 38 | 2 | réservé | zéros |
+| 38 | 2 | `first_tile` | pour une étendue `tiled` : rang de sa première tuile dans le mip (tuiles par lignes) ; 0 sinon |
 | 40 | 32 | `digest` | BLAKE3 des octets sur le disque, après chiffrement s'il y en a (F-3, F-9) |
 | 72 | 16 | `seal_tag` | étiquette d'authentification (F-8) ; zéros sans chiffrement |
 | 88 | 8 | réservé | zéros |
@@ -165,8 +170,9 @@ la liste de ses recettes et valeurs d'axes (la forme de l'inventaire de `013-sha
 - **Une étendue n'est gardée compressée** que si elle gagne au moins `cook.pack.min_gain_bytes`
   (défaut 16 384 = `F_ALIGN` : chaque étendue commence sur une frontière de 16 Kio, donc un gain plus
   petit qu'un bloc d'alignement ne raccourcit souvent ni le fichier ni la lecture, et coûte un décodage)
-  **et** `cook.pack.min_gain_ratio` (défaut 0,05 : borne de départ à nous, sous laquelle le décodage
-  coûte plus qu'il ne rend en lecture sur un SSD rapide) ; sinon `aucun` (bornes affinées par
+  **et** `cook.pack.min_gain_ratio` (défaut 0 : désactivé ; `reasoning:` la règle d'un bloc d'alignement suffit, car
+  pour la plus grande étendue permise, 262 144 octets décodés (F-6), un bloc de 16 384 octets gagné vaut
+  déjà 16 384 ÷ 262 144 = 6,25 % ; une part en plus ne garderait rien de plus) ; sinon `aucun` (bornes affinées par
   `bench/codecs-blocs` de 017).
 - **Trame zstd** : 1 à 4 blocs logiques de 64 Kio (DEC-329) ; `cook.pack.zstd_frame_blocks` par sorte,
   fixé par le banc de 017.
@@ -264,10 +270,10 @@ Ce que déclare `CookKind` (partie 015, §4) :
 |-------------|------|
 | `kind()`, `steps()` | nom de la sorte et ses pas (`translate`, `encode`, `assemble_package`…) |
 | `fingerprint(step)` | empreinte calculée du code (§3.19 de la partie 012) |
-| `determinism(step)` | `identical` ou `tolerant` (§3.25 de la partie 012) |
-| `domains()` | domaines du profil requis : `render`, `audio`, `animation`, `physics` ; un profil sans le domaine n'appelle pas la sorte, sauf `keep_on_platform_without(domain)` déclaré (le mouvement racine d'une animation sur un serveur, EX-24, CL-25) |
+| `determinism(step) -> CookDeterminism` | `identical` ou `tolerant` (§3.25 de la partie 012) |
+| `domains()` | domaines du profil requis : `render`, `audio`, `animation`, `physics` ; un profil sans le domaine n'appelle pas la sorte, sauf les domaines que rend `keep_on_platform_without() -> DomainSet` (le mouvement racine d'une animation sur un serveur, EX-24, CL-25) |
 | `levels()` | niveaux de qualité qu'elle connaît |
-| `memory(inputs)` | mémoire prévue d'une action (réserve des travailleurs) |
+| `memory(step, inputs: &InputSizes) -> u64` | mémoire prévue d'une action (réserve des travailleurs) |
 | `run(step, inputs, outputs)` | l'exécution, dans un travailleur |
 | `payload_rules()` | les classes de charges par défaut (§3.32), surchargeables par la recette |
 
@@ -283,7 +289,7 @@ dans un paquet (`cook.raw_output_refused`).
 | chaque type écrit sa sortie cuite à sa façon ; retraits dispersés (`AST-F14`) | un contrat, une table qui dit tout | rapport sans code par type ; une sorte neuve n'écrit que ses pas | `cook_report_lists_inline_streamed_optional` |
 | un mode de référence au cache de données dérivées, éteint ; octets recopiés dans chaque paquet (`AST-F18`) | table de développement qui désigne le magasin ; livraison par concaténation | aucun octet recopié en développement | `dev_table_points_into_store` |
 | identifiant de 64 bits par empreinte du nom, collision fatale à la livraison (`AST-F8`) | 128 bits aléatoires, recherche bornée par `max_probe` | aucune livraison en échec par collision | `lookup_probes_at_most_max_probe` |
-| bloc gardé compressé s'il gagne 1 Kio et 5 % ; un seul groupe ; Oodle (flux 1 point 9) | mêmes seuils de départ, réglables ; zstd, LZ4, GDeflate ouverts ; préparation des textures | taille comparable sans codec fermé ; à mesurer | `bench/codecs-blocs` (017), `bench/cmp-cuisson` |
+| bloc gardé compressé s'il gagne 1 Kio et 5 % ; un seul groupe ; Oodle (flux 1 point 9) | gardé compressé s'il gagne au moins un bloc d'alignement de 16 Kio (16 384 octets, F-10), règle à nous, réglable ; zstd, LZ4, GDeflate ouverts ; préparation des textures | taille comparable sans codec fermé ; à mesurer | `bench/codecs-blocs` (017), `bench/cmp-cuisson` |
 
 ### 3.38.1 Un paquet seul, octet par octet (sortie de `assemble_package`)
 
@@ -292,10 +298,10 @@ Exemple : une texture couleur 4 096², BC7, profil `windows-d3d12`, niveau `fina
 | Plage dans le fichier | Contenu |
 |-----------------------|---------|
 | 0 à 511 | en-tête de conteneur (§3.30) : `file_count` = 1, `package_count` = 1, sans signature (le paquet seul n'est jamais signé ; la table de livraison l'est) |
-| 512 à fin de table | `files` (1), `slots` (2 cases), `packages` (1), `assets` (1), `extents` (8), `closure` (vide), `pipelines` (vide), `strings` ; `vt_pages` vide |
+| 512 à fin de table | `files` (1), `slots` (2 cases), `packages` (1), `assets` (1), `extents` (88), `closure` (vide), `pipelines` (vide), `strings` ; `vt_pages` vide |
 | bourrage jusqu'à 16 384 | zéros |
 | 16 384 | étendue 0 : données riches du paquet (`rkyv` validé : description de la texture, format, taille, nombre de mips, usage, niveau), en ligne, LZ4 |
-| suivantes, chacune à un multiple de 16 384 | étendue 1 : **mips 6 à 12** (64² et moins, `cook.texture.inline_max_texels` = 64), rangés ensemble en queue de mips, **en ligne** ; étendues 2 à 7 : **mips 5 à 0** (128² à 4 096²), **diffusés**, un par étendue, rangés tuile après tuile (§3.43.1 de la partie 014 : le mip 0 compte 256 tuiles de 256²) ; chacune zstd par trames de 1 à 4 tuiles, préparée `bcn_v1` si plus petite |
+| suivantes, chacune à un multiple de 16 384 | étendue 1 : la **queue de mips** (mips 5 à 12 : 128² et moins, plus petits qu'une tuile de 256² ; voir partie 014 §3.43.1), **en ligne** ; puis les mips diffusés **4 à 0** (256² à 4 096²), rangés tuile après tuile, **au plus 4 tuiles par étendue** (≤ 256 Kio décodés, F-6) : mip 4 = 1 tuile, 1 étendue ; mip 3 = 4 tuiles, 1 étendue ; mip 2 = 16 tuiles, 4 étendues ; mip 1 = 64 tuiles, 16 étendues ; mip 0 = 256 tuiles, 64 étendues ; soit 86 étendues diffusées, chacune une trame zstd, préparée `bcn_v1` si plus petite |
 
 La livraison recopie ces étendues dans le conteneur (offsets recalculés, `file` = 0) ; leurs empreintes
 ne changent pas (elles portent sur les octets sur le disque, avant chiffrement si le conteneur n'est

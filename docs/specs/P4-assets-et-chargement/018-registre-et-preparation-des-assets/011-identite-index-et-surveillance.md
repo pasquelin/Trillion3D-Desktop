@@ -13,7 +13,7 @@ jamais un chemin ni le nom. Le numéro vit à un seul endroit :
 | fichier d'un outil de création (image, modèle, son, police, fichier de langue) | le **fichier d'identité** `<source>.t3dd`, à côté de la source (`rocher.png` → `rocher.png.t3dd`) |
 | document du moteur (scène, matière, interface…) | l'en-tête du document : son `DocumentKey` (128 bits, `scene.md` §3.8) **est** son `AssetId` ; aucun second champ ; conversion par les 128 bits : `DocumentKey(StableId)` → `StableId::to_bits` → `AssetId::from_bits`, et l'inverse par `StableId::from_bits` (fonctions `asset_id_of_document` et `document_key_of_asset` de `t3dd_asset`, partie 015) (demande au §2.8 de la partie 009) |
 | produit d'une source à plusieurs produits (un glTF qui porte trois maillages et deux matières) | une entrée `[[product]]` du fichier d'identité de la source, une identité par produit |
-| paquet généré (cellule d'un monde, découpage) | dérivée : `AssetPackageId` = 128 premiers bits de `ContentHash(parent, "generated", clé du générateur)` ; jamais écrite dans le projet |
+| paquet généré (cellule d'un monde, découpage) | dérivée : `AssetPackageId` = 128 bits lus en petit-boutiste dans les 16 premiers octets de `ContentHasher` sur (`"t3dd.generated.v1"`, puis l'identité du paquet parent en 16 octets petit-boutistes, puis la longueur de la clé du générateur en `u32` petit-boutiste et la clé) ; un résultat nul est refusé (`cook.generated_id_zero`) (même formule qu'au §3.29 de la partie 013) ; jamais écrite dans le projet |
 
 **Le fichier d'identité** est un texte TOML canonique (même écrivain que les documents du moteur :
 clés triées, un champ par ligne, flottants écrits sans perte), lisible dans un diff, fusionné par le
@@ -339,6 +339,14 @@ n'est perdu en silence**.
   ailleurs) ne sont pas signalés : le balayage périodique les rattrape (`watch.windows_safety_scan_s`,
   défaut 600 s).
 
+#### 3.15.4 Renommages appariés (EX-28, AST-F16)
+
+Une suppression et un ajout dans la même fenêtre d'accalmie sont **appariés** quand l'identifiant de
+fichier de l'ajout est celui de l'entrée supprimée **et** que taille et date de modification sont
+égales : l'index change le chemin, aucune lecture du contenu. Sinon (identifiant absent, réemployé,
+taille différente), on retombe sur l'empreinte : si elle est celle de l'entrée supprimée, c'est un
+déplacement ; sinon, une suppression et un ajout.
+
 #### 3.15.5 Une seule surveillance : le service des shaders s'y abonne
 
 Le design validé des shaders promet que son service « passera par » la surveillance générale de P4
@@ -354,14 +362,6 @@ lui donne, sans doublon :
 
 Le service des shaders ne relit plus l'empreinte d'une source lui-même : l'événement ne part que si
 elle a changé (§3.14). Lot : `registre-cuisson-raccord-shaders` (partie 016, §14).
-
-#### 3.15.4 Renommages appariés (EX-28, AST-F16)
-
-Une suppression et un ajout dans la même fenêtre d'accalmie sont **appariés** quand l'identifiant de
-fichier de l'ajout est celui de l'entrée supprimée **et** que taille et date de modification sont
-égales : l'index change le chemin, aucune lecture du contenu. Sinon (identifiant absent, réemployé,
-taille différente), on retombe sur l'empreinte : si elle est celle de l'entrée supprimée, c'est un
-déplacement ; sinon, une suppression et un ajout.
 
 | L'app de référence fait (spec) | Nous faisons | Gain attendu | Banc ou essai |
 |--------------------------------|--------------|--------------|---------------|

@@ -18,11 +18,11 @@ code stable du domaine `anim` (`t3dd_base::ErrorCode`).
 impl BoneIndex { pub const NONE: BoneIndex = BoneIndex(u16::MAX); }
 
 /// Low 32 bits of `t3dd_collections::name_head` of a name; unique per project, checked at cook.
-#[repr(transparent)] pub struct CurveId(pub u32);
-#[repr(transparent)] pub struct EventId(pub u32);
+#[repr(transparent)] pub struct AnimCurveId(pub u32);
+#[repr(transparent)] pub struct ClipEventId(pub u32);
 #[repr(transparent)] pub struct BoneKey(pub u32);
-impl CurveId { pub fn of(name: &str) -> CurveId; }      // never called in a step (module install, tools)
-impl EventId { pub fn of(name: &str) -> EventId; }
+impl AnimCurveId { pub fn of(name: &str) -> AnimCurveId; }      // never called in a step (module install, tools)
+impl ClipEventId { pub fn of(name: &str) -> ClipEventId; }
 impl BoneKey { pub fn of(name: &str) -> BoneKey; }
 
 /// Dense slot of a curve in one skeleton, given at cook.
@@ -80,7 +80,7 @@ pub struct BoneAttach { pub bone: BoneIndex, pub offset: Placement }
 #[derive(Component, Reflect, Clone, Copy)] #[component(cosmetic)]
 pub struct PoseLeader { pub leader: EntityHandle, pub delay_steps: u8 }
 #[derive(Component, Reflect, Clone, Copy)] #[component(cosmetic)]
-pub struct AnimCurveOut { pub count: u8, pub values: [(CurveId, f32); MAX_GAME_CURVES] }
+pub struct AnimCurveOut { pub count: u8, pub values: [(AnimCurveId, f32); MAX_GAME_CURVES] }
 
 /// The views that decide levels and solver tolerances; written by the game's camera system.
 #[derive(Resource, Clone, Copy)]
@@ -106,11 +106,18 @@ pub enum AnimRequest {
     SetLevel { entity: EntityHandle, level: Option<AnimLevelKind> },   // None: automatic
 }
 
-#[derive(Clone, Copy, Pod, Zeroable)] #[repr(C)]
-pub struct AnimEventRecord {            // 32 bytes
-    pub step: u64, pub entity: EntityHandle, pub event: EventId, pub tick_in_clip: u32,
+/// A presentation event of ecs.md §3.22.5: its PresentationKey { source: StableIdentity, kind: EventKey,
+/// tick: TickIndex, rank: u32 } is emitted again with the same key by a resimulation. 48 bytes.
+#[derive(Clone, Copy, Event)] #[event(presentation)] #[repr(C)]
+pub struct AnimEventRecord {
+    pub key: PresentationKey,            // reused from t3dd_ecs, never redefined here
+    pub event: ClipEventId, pub tick_in_clip: u32,
     pub player: u8, pub kind: u8, pub weight: u16, pub payload: [u8; 4],
 }
+#[derive(Clone, Copy, Event)] #[event(presentation)] #[repr(C)]
+pub struct AnimContactRecord { pub key: PresentationKey, pub foot: u8, pub flags: u8, pub material: u16, pub point_root: Vec3 }
+pub struct DecalRequest { pub entity: EntityHandle, pub bone: BoneIndex, pub position_bone: Vec3, pub direction_bone: Vec3,
+                          pub size: Vec3, pub decal: AssetHandle }
 pub fn windows_at(clips: &ClipTable, clip: ClipSlot, tick: i64) -> WindowSet;   // pure, class A
 ```
 
@@ -288,7 +295,7 @@ octet pour octet (DEC-328).
 //   t3dd_terrain (030, §3.36): GroundQuery, GroundSample, in batches, one step late (its line R-TV-12)
 // Still asked of 027: the kinematic combat shapes read from CombatBones; contact impulses readable by the reflexes.
 
-// scene (t3dd_scene): the one evaluator of keyed curves (§13.4 question 1)
+// scene (t3dd_scene): the one evaluator of keyed curves (DEC-349)
 pub fn evaluate_curve(curve: &CurveView<'_>, at_ticks: i64) -> CurveValue;
 ```
 

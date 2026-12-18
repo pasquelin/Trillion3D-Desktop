@@ -48,6 +48,9 @@ d'une sortie « production ».
 | `anim.ragdoll.behaviour.set` | entité, profil de réflexes ou aucun | idem | allume ou coupe les réflexes de la poupée active ; le mode (`animated`, `driven`, `limp`) se change par `physics.ragdoll.set` de `027` | non | `anim.ragdoll.behaviour_changed` |
 | `anim.leader.set` | suiveur, meneur ou rien | idem | partage de pose | non | — |
 | `anim.face.set_control` | entité, contrôle, valeur | idem | écrit une case de contrôle | non | — |
+| `anim.decal.add` | entité, os, position et direction dans le repère de l'os, taille, décalque (asset) | identité | ajoute un décalque en espace UV (§3.35.7) | non | `anim.decal.added` |
+| `anim.decal.clear` | entité, décalque facultatif | — | efface | oui (essai à blanc) | — |
+| `anim.decal.stats` | entité facultative | rendus-cibles employés, mémoire par personnage, cibles réutilisées | — | non | — |
 | `anim.character.pause` (test) | entité, oui ou non | idem | fige la pose d'un personnage (aperçu) | non | — |
 
 ### 9.3 Éditer, cuire, recibler, enregistrer (outils, documents)
@@ -121,7 +124,7 @@ par `frame.md` ; ce module n'en pose que le défaut (table de §3.17 : `anim_pos
 | `anim.bounds.margin_permille` | entier | 50, à mesurer (essai des bornes) | 0 à 1 000 | ‰ | projet | cuisson | — |
 | `anim.curves.game_outputs` | entier | 8 | 0 à `MAX_GAME_CURVES` | valeurs | projet | rechargement | — |
 | `anim.program.max_blend_inputs` | entier | 8 | 2 à 32 | entrées | projet | cuisson | — |
-| `anim.program.zero_weight` | `f32` | 0,00001 (seuil d'Unreal, INV-10, gardé comme point de départ, à mesurer) | 0 à 0,01 | — | projet | immédiat | — |
+| `anim.program.zero_weight` | `f32` ou `auto` | `auto` : `anim.codec.max_error_m / (π × portée du squelette)`, calcul du §3.15 (1,6 × 10⁻⁵ pour 0,1 mm et 2 m) | 0 à 0,01 | — | projet | cuisson | — |
 | `anim.field.default_smoothing_ms` | entier | 100 | 0 à 2 000 | ms | projet | cuisson | — |
 | `anim.state.request_queue` | entier | 8 | 1 à 64 | requêtes | projet ; `simulation` | rechargement | — |
 | `anim.state.request_expiry_ms` | entier | 200 | 0 à 10 000 | ms | projet ; `simulation` | immédiat | — |
@@ -153,11 +156,17 @@ par `frame.md` ; ce module n'en pose que le défaut (table de §3.17 : `anim_pos
 | `anim.morph.zero_threshold` | `f32` | 1/1024 | 0 à 0,1 | — | projet | immédiat | — |
 | `anim.morph.fade_out_ms` | entier | 50 | 0 à 1 000 | ms | projet | immédiat | — |
 | `anim.crowd.max_players` | entier | 4 | 1 à 8 | lecteurs | projet | rechargement | oui (bas : 2) |
+| `anim.skin.dual_quat_regions` | booléen | vrai : quaternions duaux actifs sur les régions que la cuisson détecte (DEC-349) ; faux les éteint | — | — | projet ; par asset | cuisson | — |
+| `anim.crowd.far_footsteps_ambience` | booléen | vrai : pas des niveaux 2 et 3 remplacés par une ambiance de foule (DEC-349) | — | — | projet | immédiat | — |
+| `anim.decal.target_px` | entier | 512, à mesurer (`prep-decalques`) | 64 à 4 096 | px | projet ; plateforme | immédiat | oui (bas : 256) |
+| `anim.decal.max_targets` | entier | 32, à mesurer | 0 à 1 024 | rendus-cibles | projet ; plateforme | immédiat | oui |
+| `anim.decal.max_bytes_per_character` | entier | 2 097 152 (une cible de 512 × 512 en 8 octets par texel) | 0 à 2³⁰ | o | projet | immédiat | oui |
+| `anim.decal.max_per_character` | entier | 16 | 0 à 256 | décalques | projet | immédiat | — |
 | `anim.crowd.transition_ms` | entier | 200 | 0 à 2 000 | ms | projet | immédiat | — |
-| `anim.crowd.phase_buckets` | entier | 0 (éteint), à mesurer | 0 à 1 024 | seaux | projet | immédiat | oui |
+| `anim.crowd.phase_buckets` | entier | 0 (éteint, DEC-349 ; allumé seulement si `bench/animation-foule` montre qu'il ne se voit pas) | 0 à 1 024 | seaux | projet | immédiat | oui |
 | `anim.crowd.speed_jitter_permille` | entier | 50 | 0 à 500 | ‰ | projet ; `simulation` | immédiat | — |
 | `anim.crowd.stride_match` | booléen | vrai | — | — | projet | immédiat | — |
-| `anim.gpu.prefix_depth` | entier | 30 (arXiv 2505.06703), à mesurer | 1 à 1 024 | niveaux | plateforme | immédiat | — |
+| `anim.gpu.prefix_depth` | entier | 30 (arXiv 2505.06703, https://arxiv.org/html/2505.06703 §4, figure 4), à mesurer | 1 à 1 024 | niveaux | plateforme | immédiat | — |
 | `anim.gpu.max_bones_cook` | entier | 1 024, à relire par plateforme | 64 à 65 535 | os | projet ; plateforme | cuisson | — |
 | `anim.gpu.max_instants_per_image` | entier | 2 | 1 à 16 | instants | moteur ; session | immédiat | — |
 | `anim.record.max_seconds` | entier | 60 ; 0 = jusqu'à l'arrêt | 0 à 86 400 | s | utilisateur | immédiat | — |
@@ -181,7 +190,7 @@ par `frame.md` ; ce module n'en pose que le défaut (table de §3.17 : `anim_pos
 | `SKIN_MAX_INFLUENCES` | 8 | format de la peau compacte (DEC-335) |
 | `FACE_FACTOR_MAX` | 255 | index de colonne sur 8 bits (§3.29.2) |
 | `CODEC_BIT_WIDTHS` | table de 0, 3 à 16, 23 bits | format du codec |
-| `EVENT_RECORD_BYTES` | 32 | format du message |
+| `EVENT_RECORD_BYTES` | 48 | format du message (clé de présentation d'`ecs.md` comprise) |
 
 ## 12. Plan de tests et de mesures
 
@@ -230,6 +239,7 @@ tirer le verdict.
 | `prep-skin-gpu` | ms de carte par million de sommets ; passes de rendu de 1 à 6 qui lisent les sommets ; personnage immobile | forme de la passe |
 | `prep-skin-qualite` | écart au maillage de référence (mm) : peau linéaire contre quaternions duaux par région ; coût | régions par défaut |
 | `prep-anim-gpu-arbre` | ms de carte et nombre de lancements : remontée par fil contre préfixes ; profondeurs 12, 30, 60, 120 ; 1 000 à 100 000 personnages | `anim.gpu.prefix_depth` |
+| `prep-decalques` (partie « personnages ») | ms de carte par décalque, mémoire par personnage, plafond tenu, réutilisation des cibles | `anim.decal.*` |
 | `prep-foule-vs-textures` | ms de carte et Mo à 1 000 et 10 000 figurants : clip compressé contre texture cuite | le repli et son seuil |
 | `prep-anim-reciblage-contacts` | pénétration du sol, F1 des contacts de pied, glissement : reciblage cuit avec et sans optimisation de contacts | `anim.cook.retarget_contact_opt` |
 | `prep-anim-budget` | sous charge croissante, la durée des familles reste sous leur budget, sans pic ; niveaux descendus | défauts des budgets de famille |

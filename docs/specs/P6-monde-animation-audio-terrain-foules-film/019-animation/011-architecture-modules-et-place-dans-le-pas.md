@@ -230,7 +230,7 @@ pas ne ralentit jamais (DEC-171).
 | cases de courbes | `f32` par case et par voie, plus un mot de présence par 64 cases | 4 o × cases × `L` | `BatchStore` | magasin | idem |
 | état d'inertialisation | décalage et vitesse par os (rotation en angle-axe 3 `f32` + 3, translation 3 + 3) | 48 o par os, **seulement pendant une transition** | réserve du magasin, une case par transition active (`anim.transition.pool_lanes`) | transition | prise et rendue sans allocation ; réserve pleine : fondu sans inertialisation, compté |
 | colonnes de sol | 4 pieds au plus par personnage, 16 o par pied | 64 o | `BatchStore` | magasin | idem |
-| événements émis | `AnimEventRecord` de 32 o | 32 o par événement | sortie rangée par bloc du canal d'événements (`t3dd_ecs::event`) | pas | idem |
+| événements émis | `AnimEventRecord` de 48 o (événement de présentation d'`ecs.md`) | 48 o par événement | sortie rangée par bloc du canal d'événements (`t3dd_ecs::event`) | pas | idem |
 | échantillons publiés | pose locale changée : 40 o par os ; en-tête de 32 o par personnage | selon les changements | voies du canal de module (`frame.md`, A57) | emplacement de frame | idem |
 | pose sur la carte | deux échantillons par personnage visible (40 o par os chacun), plus matrices 3 × 4 courantes et précédentes (48 o par os chacune) | 176 o par os | `RangeBuffer` par blocs (`gpu.md`) | personnage | croissance au point de service |
 | sommets déformés | position `f32` × 3 et normale et tangente octaédriques : 20 o ; position précédente 12 o | 32 o par sommet déformé | `RangeBuffer`, plages de la table réservée par `014-rendu-de-la-scene` | instance | idem |
@@ -267,9 +267,11 @@ au point de service, comptée.
   `anim_authority` et `anim_combat_bones` font partie du graphe de resimulation pour les entités
   `Predicted` ; `anim_pose` et tout ce qui est `cosmetic` ne rejouent pas : après une correction, la
   pose de classe B reprend depuis la classe A corrigée par une inertialisation (`frame.md` §3.15).
-- **Effets** : les événements de classe B (pas sonores, effets) portent une clé de dédoublonnage
-  (entité, événement, pas, ordinal) : un retour en arrière ne rejoue pas un son déjà émis (étude 008
-  §16.3, Syncplay et Photon Quantum cités).
+- **Effets** : les événements de classe B sont des **événements de présentation** d'`ecs.md`
+  (`#[event(presentation)]`, §3.22.5, partie 011 de `ecs.md`) : chacun porte la clé
+  `PresentationKey { source: StableIdentity, kind: EventKey, tick: TickIndex, rank }`, réémise à
+  l'identique par une resimulation ; le son et les effets sautent une clé déjà jouée. Ce design n'écrit
+  aucune clé à lui.
 - **Réseau** : la classe A se réplique comme toute colonne `replicated` (P9) ; le client ne reçoit
   jamais de pose.
 - **Rejeu** : le relevé contient les commandes et les quotas de famille (`frame.md` §3.16 point 10) ;

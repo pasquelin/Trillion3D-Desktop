@@ -184,8 +184,10 @@ un cache d'équipe :
   cuisson : `cook.store.lookup {key}` (sorties d'une clé, chemins en place), `cook.store.stage`
   (un dossier de dépôt sur le volume du magasin), `cook.store.commit {staged, key, trace}` (vérifie les
   empreintes, range, écrit la carte) ;
-- `shader_build.job_cache.dir` et son dossier partagé en lecture sont **retirés** : le dossier partagé
-  devient le cache d'équipe (§3.24) ;
+- `shader_build.job_cache.dir` devient le magasin ; **son dossier partagé en lecture en option est
+  gardé** sous le nom `cook.store.shared_read_dir` (même promesse que 013 validé, DEC-264) : un dossier à
+  la disposition du magasin, en lecture seule, consulté après le magasin local et avant le cache
+  d'équipe, pour les travaux de shaders comme pour toute action `identical` ;
 - la compilation d'une recette appelée par la cuisson (`compile_shaders`, §3.27) et celle que fait le
   service du rechargement trouvent donc le même résultat.
 
@@ -216,9 +218,11 @@ par un adaptateur (`003-…` §4).
   cache, en plus de la double cuisson de la CI]`.
 - **Politique par requête** (`CachePolicy`) : `{ local: read_write | read | off, team: read | off }` ;
   la cuisson de livraison peut interdire le cache d'équipe (`cook.release.team_cache`, défaut `read`).
-- **Magasin lent** : au-delà de `cook.team_cache.slow_ms` (défaut 60 ms au 90e centile glissant ; borne
-  de départ à nous : au-delà, attendre une petite sortie coûte plus que la refaire en N1 ; affinée par
-  `bench/cuisson-cache`, qui publie les deux temps), le cache d'équipe est coupé
+- **Magasin lent** : quand le 90e centile glissant du temps de réponse dépasse
+  `cook.team_cache.slow_ms` (défaut `auto` : la médiane des durées des actions locales de la session,
+  car prendre au cache doit coûter moins que refaire ; avant toute mesure locale, 250 ms, le délai
+  médian que vise le banc du rechargement des shaders, `013-…/004-…` §3.12 ; affiné par
+  `bench/cuisson-cache`), le cache d'équipe est coupé
   pour la session et c'est dit (`cook.team_cache_disabled {p90_ms}`).
 - **Serveur** : `t3dd-cook-cache` (binaire de `t3dd_cook`, `hyper` en serveur) : stockage par contenu
   sur disque, éviction par taille (`cook_cache.max_bytes`) et ancienneté, vérification de complétude à

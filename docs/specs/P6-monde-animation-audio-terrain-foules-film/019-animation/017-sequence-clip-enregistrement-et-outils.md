@@ -128,7 +128,7 @@ c'est un outil d'éditeur de P8, demandé (§13.3).
    personne n'y a rien changé) ; le bloc source est visible, ses événements et ses marques sur leur
    piste.
 3. **Poser des événements** : sur la piste d'événements du clip ; chaque pose est une commande
-   (`anim.clip.event.add`), avec son `EventId` vérifié (collision refusée avec les deux noms).
+   (`anim.clip.event.add`), avec son `ClipEventId` vérifié (collision refusée avec les deux noms).
 4. **Corriger un mouvement** : ajouter une couche additive, déplacer un os dans la vue, poser une clé ;
    les clés sont des courbes du document, éditées par l'éditeur de courbes du séquenceur.
 5. **Aplatir** : nouveau clip, cuit ; l'aperçu passe au nouveau clip.
@@ -164,7 +164,7 @@ commande d'édition qui l'a changée), en un **programme de séquence** (`AnimPr
 |---------------------|----------------------|
 | section de remplacement | `Sample { player }` (lecteur `k` de la classe A de la copie), puis `MaskBlend` si masque |
 | section additive | `Sample`, puis `AddLocal` avec le poids de la section |
-| entrée et sortie d'une section | poids de la section multiplié par la courbe d'entrée ou de sortie (évaluée par l'évaluateur des courbes à clés, §13.4 question 1) |
+| entrée et sortie d'une section | poids de la section multiplié par la courbe d'entrée ou de sortie (évaluée par l'évaluateur des courbes à clés, DEC-349) |
 | deux sections qui se recouvrent | `Blend2` pondéré par leurs poids ; ordre des pistes pour les forçages (Q-27) |
 | couche additive de clés d'os | une opération `KeyedLayer` : les courbes de la couche, évaluées au tick, ajoutées par os |
 | couche de forçage | `KeyedLayer` en remplacement, sur son masque |

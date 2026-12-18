@@ -11,7 +11,7 @@
 
 Sources de ce design, lues le 2026-12-18 : la spec et les sept études du dossier, en entier ; le brief du
 chantier ; les décisions DEC-024, DEC-133, DEC-134, DEC-171, DEC-173, DEC-178 à DEC-182, DEC-296, DEC-313,
-DEC-323 à DEC-339 (texte complet de `docs/regles/14-decisions-texte-complet.md`) ; les règles `02` à `05`
+DEC-323 à DEC-350 (texte complet de `docs/regles/14-decisions-texte-complet.md`) ; les règles `02` à `05`
 et `07` à `11` ; les designs ci-dessus, leurs parties qui touchent l'animation (`ecs.md` §3.12 et §3.20,
 `frame.md` §3.7, §3.9, §3.16, `ordonnanceur.md` §3.23, `scene.md` §3.20, `014-rendu-de-la-scene` §3.5,
 §3.6, §3.21) ; le code des crates `t3dd_math` et `t3dd_collections` (exports publics) ; les pages web
@@ -59,7 +59,8 @@ de pose (DEC-335). Il établit :
 - **la recherche de mouvement** en module, et **l'interface d'inférence par lots** des contrôleurs appris
   (DEC-180, DEC-339) ;
 - **la peau sur la carte** : un seul chemin, compacte à 8 influences, une fois par image pour toutes les
-  passes (DEC-335) ; **la foule** sur la carte ;
+  passes (DEC-335), quaternions duaux actifs par défaut sur les régions détectées (DEC-349) ; **la foule**
+  sur la carte ; **les décalques sur personnages** en espace UV (DEC-349, T-EFX-17) ;
 - **l'apport de l'animation à l'outil unique de séquence et de clip** (DEC-335) et l'enregistrement.
 
 Non-objectifs, et où ils sont traités :
@@ -165,6 +166,7 @@ Le chemin de chaque plateforme et son état viennent de la table des chemins (§
 | `T-ANI-15` budget de famille lu par la boucle, dégradation par niveaux, version GPU déclarée | MUST | oui | §3.17 | mesurable |
 | `T-ANI-16` outils de débogage dès le design | SHOULD | oui | §3.38, §3.42 | mesurable |
 | `T-RND-12` animation et peau en calcul sur GPU | MUST (brief) | oui pour la pose affichée, la foule et la peau ; la pose des héros reste sur le CPU (écart §13.1) | §3.31, §3.33 | mesurable |
+| `T-EFX-17` décalques sur personnages : rendu-cible en espace UV, positions avant peau, plafond de mémoire par personnage | MUST | oui (DEC-349) | §3.35.7 | mesurable (`prep-decalques`, partie « personnages ») |
 | `T-RND-43` vecteurs de mouvement | MUST | oui : matrices et positions précédentes gardées par échange | §3.31 | mesurable |
 | `T-CPU-1`, `T-CPU-2`, `T-CPU-3` SoA, SIMD, arènes | MUST | oui | §3.9 | mesurable (NEON) |
 | `T-FILM-2`, `T-FILM-3` image par image, temps en entiers | MUST | oui | §3.14, §3.46 | mesurable |
@@ -192,9 +194,9 @@ Recherches du 2026-11-18 (études 002 à 005) et du 2026-12-18 (études 006 à 0
 | recherche sur la carte, départage par indice, phases étalées ; 250 personnages en 0,18 à 0,36 ms | Traverse, « Motion matching on the GPU » (2026-09-25) | PNJ proches | **oui** (version GPU déclarée, niveau 1) | `prep-mm-recherche` |
 | apprentissage de la recherche : 213,53 µs et 12,40 Mo en réseaux pleins | Kleanthous et Martini, MIG 2023 | contrôleurs appris par lots | **oui** (interface) ; mélange d'experts **non** (brevet) | `prep-anim-appris-lot` |
 | hiérarchie sur la carte : un fil par os feuille, 137 envois → 8, trois fois plus rapide | Remedy, GDC 2024, compte rendu tiers (2026-04-23) | GPU de la foule | **oui** | `prep-anim-gpu-arbre` |
-| préfixes parallèles par blocs de 64 os, meilleurs au-delà de 30 niveaux | arXiv 2505.06703 (2025-05-10) | squelettes profonds | **oui** (au-delà du seuil) | idem |
+| préfixes parallèles par blocs de 64 os, meilleurs au-delà de 30 niveaux | arXiv 2505.06703, https://arxiv.org/html/2505.06703, §4 « Experiment », figure 4 et sa conclusion (« when the number of bone levels > 30 ») (2025-05-10) | squelettes profonds | **oui** (au-delà du seuil) | idem |
 | foule en 7 envois quel que soit le nombre | Traverse, « Ray tracing animated crowds » (2023-12-24) | GPU | **oui** (cible) | idem |
-| formes de visage factorisées et quantifiées | Fedotov, Budge, Kavan, QMF-Blend, SIGGRAPH Asia 2025, https://doi.org/10.1145/3757377.3763961 (2025-12-14) | mémoire et temps des visages | **oui** (au cuiseur, à nous) | `prep-face-qmf` |
+| formes de visage factorisées et quantifiées | Fedotov, Budge, Kavan, QMF-Blend, SIGGRAPH Asia 2025, https://dl.acm.org/doi/10.1145/3757377.3763961 (page lisible de l'ACM, 2025-12-14) | mémoire et temps des visages | **oui** (au cuiseur, à nous) | `prep-face-qmf` |
 | reciblage sous contraintes de contact, 70 % de pénétration du sol en moins | Cheynel et coll., ReConForM, CGF 44(2) e70028 (2025-05-01) | pieds au sol de la foule reciblée | **oui** (au cuiseur) | `prep-anim-reciblage-contacts` |
 | verrouillage d'orteil, contacts à 0,1–0,5 m/s et 0,1 m | D. Holden, « Foot Locking IK » (2026-07-30) | glissement | **oui** | `prep-ik-sol` |
 | seuils perçus de glissement (21 mm ; tout glissement sur sol quadrillé) | Pražák, Hoyet, O'Sullivan, SCA 2011 | précision des pieds | **oui** (plancher) | `prep-ik-sol` |
@@ -245,6 +247,7 @@ Décision : DEC-063. Détail des gestes : §3.42 ([017-sequence-clip-enregistrem
 | reciblage : appariement coloré par confiance | panneau | `t3dd_editor` | `animation-outils-et-editeur` | `anim.retarget.pair`, `anim.retarget.preview`, `anim.retarget.cook` |
 | manipulateur d'os, cibles d'objectifs | outil de la vue 3D | `t3dd_editor` | `animation-outils-et-editeur` | `anim.edit.key_bone`, `anim.goal.set` |
 | niveaux, bornes, contacts, sondes, trajectoires | vue de diagnostic | `t3dd_animation` (données) ; rendu (modes) | `animation-outils-et-editeur` | `anim.stats`, modes du rendu |
+| décalques d'un personnage : rendu-cible UV, mémoire | lignes d'inspecteur | `t3dd_editor` | `animation-decalques` | `anim.decal.stats`, `anim.decal.clear` |
 | visage, recherche, foule, budget | panneaux | `t3dd_editor` | `animation-outils-et-editeur` | `anim.face.stats`, `anim.match.explain`, `anim.crowd.stats`, `anim.stats` |
 
 Rien n'est accessible uniquement par ces panneaux : ils n'appellent que des commandes de §9.

@@ -79,13 +79,14 @@ Aucune technique MUST du chantier n'est en écart du fait de ce design, hors des
 
 | Design | Demande | Pourquoi |
 |--------|---------|----------|
-| `027-physique` (brouillon du 2026-12-18) | ce que ce design emploie est déjà écrit là (§3.13, §3.14, partie 017) ; il demande encore : (a) les formes cinématiques de combat lues dans `CombatBones` (§3.4) ; (b) les impulsions de contact d'une poupée lisibles par les réflexes (événements triés par paire, DEC-334) ; (c) la mesure de `prep-anim-physique-retard` comme entrée du défaut de `physics.ragdoll.near_distance_m` | §3.4, §3.25 |
+| `027-physique` (brouillon du 2026-12-18) | ce que ce design emploie est déjà écrit là (§3.13, §3.14, partie 017) ; il demande encore : (a) **la sortie du mélange animation-physique par corps** (DEC-296 : calculé par le module Jolt partagé) : une colonne de pose mélangée par corps, espace du modèle, par personnage, que l'animation lit seulement ; (b) le **choix d'un profil de pilotage nommé par partie du corps**, écrit par pas dans `RagdollTargets` (les réflexes de la poupée active n'ont aucun gain à eux) ; (c) les formes cinématiques de combat lues dans `CombatBones` (§3.4) ; (d) les impulsions de contact d'une poupée lisibles par les réflexes (événements triés par paire, DEC-334) ; (e) la mesure de `prep-anim-physique-retard` comme entrée du défaut de `physics.ragdoll.near_distance_m` | §3.4, §3.25 |
+| `015-eclairage-et-matieres` | une couche « décalque de personnage » dans la matière d'un personnage, qui lit son rendu-cible par ses UV (§3.35.7) | §3.35.7 |
 | `018-registre-et-preparation-des-assets` (brouillon du 2026-12-18) | les cuiseurs de §3.11 s'inscrivent par `CookKind` dans `KindTable` ; la charge « autorité » des clips (racine, événements de classe A, os de combat) est déclarée `keep_on_platform_without(animation)` ; le cuiseur garde les pistes de racine, les tables d'événements de classe A et les os de combat dans les paquets d'un serveur (EX-24 de sa spec) ; le graphe neutre d'import porte squelette, clip, peau, formes | §3.11, §3.40, §3.45 |
 | `017-chargement-des-assets-en-continu` (brouillon) | les types d'animation inscrits comme `RuntimeKind` ; un clip `prepare` par segments bornés (transcodage) | §3.44 |
 | `014-rendu-de-la-scene` (validé) | rien de neuf hors de sa réserve §3.21 : la table creuse des plages de sommets déformés, le drapeau « déformé après coup », la borne de déplacement ; une ligne dans `SceneIntake` pour prendre `PoseSampleChannel` (couture) | §3.31 |
 | `032-image-temporelle-et-montee-en-resolution` (brouillon) | les trois chemins de produit de matrices (§3.33 de ce design-là) rangés dans un module de shaders commun, appelable par l'inférence par lots de l'animation | §3.29 |
 | design du séquenceur (`367`, à écrire) | un registre de genres de section où l'animation inscrit « clip de squelette » ; la copie de scène d'évaluation (DEC-335) ; l'interface `RecordingSource` pour l'enregistrement de plusieurs sources ; la tête qui saute n'émet pas d'événements | §3.36, §3.37, §3.41 |
-| `scene.md` (validé) | l'évaluateur des courbes à clés, écrit une fois dans `t3dd_scene` (question 1 ci-dessous) | §3.41 |
+| `scene.md` (validé) | l'évaluateur des courbes à clés, écrit une fois dans `t3dd_scene` (DEC-349) | §3.41 |
 | design du terrain (`030`, brouillon du 2026-12-18) | rien de neuf : `GroundQuery` en lot, un pas de retard, est déjà sa ligne `R-TV-12` ; la normale du sol dans `GroundSample` (la pente y est) | §3.21 |
 | chantier P6 des PNJ et foules (à écrire) | les quatre niveaux d'IA alignés sur les quatre niveaux d'animation ; l'interface d'intentions vers `CrowdClipTable` | §3.7, §3.35.6 |
 | `t3dd_math` (`core.md`, validé) | le module de séries `pose_lanes` (§3.9), écrit par le lot `animation-series-de-maths` dans la crate des maths, seule source des maths | §3.9 |
@@ -93,20 +94,13 @@ Aucune technique MUST du chantier n'est en écart du fait de ce design, hors des
 
 ### 13.4 Questions pour le mainteneur
 
-1. **Q — Où vit l'évaluateur des courbes à clés (clips édités, séquences) ?** **A (recommandé)** : dans
-   `t3dd_scene`, à côté du format des courbes, écrit une fois par le lot `animation-evaluateur-de-courbes`
-   de ce design ; le séquenceur et l'animation l'appellent. **B** : dans le design du séquenceur, et
-   l'animation attend ce design pour ses couches de clés.
-2. **Q — Les quaternions duaux par région sont-ils actifs par défaut sur un personnage importé ?**
-   **A (recommandé)** : non ; la cuisson propose les régions (épaules, avant-bras) et la personne les
-   active ; `prep-skin-qualite` dira si un défaut « actif » vaut son coût. **B** : actifs par défaut sur
-   les régions détectées.
-3. **Q — Le partage de pose des figurants par seaux de phase est-il allumé par défaut ?** **A
-   (recommandé)** : éteint, allumé par le banc s'il ne se voit pas. **B** : allumé à 64 seaux dès le
-   départ (moins de carte, foule un peu plus synchrone).
-4. **Q — Les pas sonores des figurants (niveau 2) sont-ils émis par défaut ?** **A (recommandé)** :
-   non, un son d'ambiance de foule les remplace ; un jeu les allume par le masque de l'événement.
-   **B** : oui, tous les événements de tous les niveaux.
+Aucune. Les quatre questions de la passe précédente sont tranchées par DEC-349 et écrites à leur place :
+courbes à clés évaluées dans `t3dd_scene` par un lot de ce design (§3.41, lot
+`animation-evaluateur-de-courbes`) ; quaternions duaux actifs par défaut sur les régions détectées,
+réglage pour les éteindre (§3.30, `anim.skin.dual_quat_regions`) ; pose partagée des figurants éteinte
+(§3.18, `anim.crowd.phase_buckets = 0`) ; pas lointains remplacés par une ambiance de foule, proches
+gardés (§3.14, §3.35.6, `anim.crowd.far_footsteps_ambience`). DEC-349 met aussi les décalques sur
+personnages dans ce design (§3.35.7).
 
 ### 13.5 Ce qui n'a pas pu être vérifié
 
@@ -144,7 +138,7 @@ Aucune technique MUST du chantier n'est en écart du fait de ce design, hors des
 | `014-rendu-de-la-scene` §3.21 | une passe de peau déclarée au graphe avant `Geometry` ; la table creuse des plages de sommets déformés, actuels et précédents | passes de §3.31 ; plages écrites par `anim_deform` | §3.31 |
 | `014-rendu-de-la-scene` §3.5 | un consommateur par appareil, nourri une fois par pas, idempotent | `PoseSampleChannel` pris par `SceneIntake`, idempotent par le numéro de pas | §3.31 |
 | `020-audio` (brouillon) | un événement de pas porte le point de contact et le matériau du sol lu avant le calcul | `AnimContactRecord` après l'événement de pas | §3.14 |
-| `026-particules` (brouillon, R-PTC-9) | lire l'échantillonnage d'un maillage animé et ses UV pour les naissances et les décalques | sommets déformés de la table du rendu, lus sur la carte, borne cuite publiée | §3.31 |
+| `026-particules` (brouillon, R-PTC-9) | lire l'échantillonnage d'un maillage animé et ses UV pour les naissances ; porter les décalques sur personnages (T-EFX-17, DEC-349) | sommets déformés de la table du rendu, lus sur la carte, borne cuite publiée ; décalques en espace UV par `DecalRequest` et `anim.decal.add` | §3.31, §3.35.7 |
 
 ### 13.7 Propositions à verser aux règles, après décision du mainteneur
 
@@ -180,12 +174,12 @@ tranche ; un écart dans le bruit garde le défaut (DEC-103).
 | TM-A9 itérations par niveau | 12 et 4 ; corps entier 16 | `prep-ik-solveurs` | la plus petite valeur dont le résidu reste sous la tolérance dans 99 % des cas |
 | TM-A10 sondes par pas | 512 | `prep-ik-sol` | assez pour que l'âge médian d'une sonde de pied posé reste d'un pas à 1 000 personnages |
 | TM-A11 profondeur de bascule vers les préfixes | 30 | `prep-anim-gpu-arbre` | le croisement mesuré sur la machine ; conçu ailleurs |
-| TM-A12 seaux de phase de la foule | 0 | `bench/animation-foule` | allumer au plus petit nombre de seaux sans foule synchrone visible, s'il gagne |
+| TM-A12 seaux de phase de la foule | 0, éteint (DEC-349) | `bench/animation-foule` | allumé seulement si le banc montre qu'il ne se voit pas |
 | TM-A13 distance « proche » des poupées (`physics.ragdoll.near_distance_m`, réglage de `027`) | 20 m (défaut de `027`) | `prep-anim-physique-retard` | la mesure est versée à `027`, qui tranche |
 | TM-A14 marge des bornes | 50 ‰ | essai des bornes | la plus petite marge sans sommet hors borne sur le corpus |
-| TM-A15 seuil de poids nul | 0,00001 | `prep-anim-eval-lots` | le plus grand seuil sans écart visible |
+| TM-A15 seuil de poids nul | `auto` : erreur du codec / (π × portée) (§3.15) | `prep-anim-eval-lots` | la règle tient si aucun écart n'est visible ; sinon le diviseur grandit |
 | TM-A16 forme des formes de visage | QMF si elle gagne | `prep-face-qmf` | octets et µs ; formes creuses simples sinon |
-| TM-A17 quaternions duaux par défaut | éteints (question 2) | `prep-skin-qualite` | écart au maillage de référence contre coût |
+| TM-A17 régions de quaternions duaux détectées | actives par défaut (DEC-349) ; `anim.skin.dual_quat_regions` les éteint | `prep-skin-qualite` | seuil de torsion de la détection : la plus petite liste de régions qui garde l'écart au maillage de référence sous la tolérance |
 | TM-A18 méthode de recherche | boîtes à deux niveaux | `prep-mm-recherche` | la plus rapide parmi les méthodes **exactes** |
 | TM-A19 biais de continuation | 0,01 | `prep-mm-recherche` | sauts par seconde contre glissement |
 
@@ -215,6 +209,8 @@ second de deux lots qui fusionnent reprend `develop` et accorde ces lignes.
 | recettes des shaders | `A/shaders/manifest.toml` (`animation-gpu-pose-et-peau`) | ses entrées |
 | contributions de passes | `A/src/gpu/passes.rs` (`animation-gpu-pose-et-peau`) | une ligne par passe ajoutée |
 | cuisson par type | `C/src/lib.rs` (`animation-cuisson-codec`) | la ligne `mod` et l'inscription de son type |
+| manifeste du cuiseur | `C/Cargo.toml` (`animation-cuisson-codec`) | l'option `import_openriglogic` (`animation-import-openriglogic`) |
+| modules de la crate des solveurs | `S/src/lib.rs` (`animation-solveurs`) | la ligne `mod` de ses modules (`animation-sol`, `animation-reciblage`, `animation-physique-et-poupee`) |
 | séries des maths | `crates/t3dd_math/src/lib.rs` (`core.md`) | la ligne `pub mod pose_lanes;` (`animation-series-de-maths`) |
 | table des crates | `tools/crates.tsv` (outillage) | la ligne de chaque crate neuve, par le lot qui la crée ; la ligne de `t3dd_animation` pointe vers la tête de ce design (`animation-socle`) |
 | manifeste de l'espace de travail | `Cargo.toml` (racine) | le membre de chaque crate neuve |
@@ -234,11 +230,12 @@ qu'il sait faire ; c'est une forme juste, pas un manque.
 | `animation-series-de-maths` | module `pose_lanes` de `t3dd_math` (§3.9), avec l'option `deterministic` | `crates/t3dd_math/src/pose_lanes.rs`, `crates/t3dd_math/tests/pose_lanes.rs` | `crates/t3dd_math/src/lib.rs` (une ligne) | design validé | `pose_lanes_same_bits_at_any_place`, `fk_matches_scalar_reference`, `deterministic_pose_lanes_same_bits_across_architectures` ; `tools/check.sh` ; zéro valeur en dur |
 | `animation-socle` | module `anim` : manifeste et bloc de module, `id`, composants de classe A et B (§4.2), `AnimViewers`, requêtes, codes d'erreur, réglages du socle, `anim.status`, `anim.character.list`, `anim.character.get` | `A/Cargo.toml`, `A/src/lib.rs`, `A/src/module.rs`, `A/src/id.rs`, `A/src/component/**`, `A/src/request.rs`, `A/src/codes.rs`, `A/src/settings/mod.rs`, `A/src/settings/core.rs`, `A/src/commands/mod.rs`, `A/src/commands/read.rs`, `A/tests/socle.rs`, `H/index.md`, `H/overview.md` | `tools/crates.tsv` (ligne de `t3dd_animation`) | design validé | `off_module_declares_nothing` (anim) ; `cosmetic_never_reaches_predicted` sur nos types ; C-8, C-9 |
 | `animation-squelette-et-clip` | `SkeletonAsset`, `ClipAsset`, décodeur Rust, `PoseBatch`, `BatchStore`, `RuntimeKind` des deux types, résidence des clips | `A/src/asset/skeleton.rs`, `A/src/asset/clip.rs`, `A/src/clip/**`, `A/src/pose/**`, `A/src/store/**`, `A/src/residency.rs`, `A/tests/clip.rs` | `A/src/lib.rs` | `animation-socle`, `animation-series-de-maths` | `lod_change_rebuilds_nothing`, `clip_bounds_enclose_every_sample` (avec le lot de cuisson), décodage sélectif ; C-2 |
-| `animation-cuisson-codec` | crate `t3dd_animation_cook` : encodeur du codec, archive (§3.11), bornes, contacts, os virtuels, cuisson du squelette, lecteurs du graphe neutre (§3.40), rapport d'erreur | `C/**` sauf les fichiers neufs des autres lots (`C/src/program/**`, `C/src/skin/**`, `C/src/face/**`, `C/src/match_db/**`, `C/src/retarget/**`, `C/src/record/**`, `C/src/import/openriglogic.rs`) | `tools/crates.tsv`, `Cargo.toml` (racine) | `animation-squelette-et-clip` | `cook_is_byte_identical`, `archive_round_trip_bytes`, `virtual_bones_stale_refused` |
+| `animation-cuisson-codec` | crate `t3dd_animation_cook` : encodeur du codec, archive (§3.11), bornes, contacts, os virtuels, cuisson du squelette, lecteurs du graphe neutre (§3.40), rapport d'erreur | `C/**` sauf les fichiers neufs des autres lots (`C/src/program/**`, `C/src/skin/**`, `C/src/face/**`, `C/src/match_db/**`, `C/src/retarget/**`, `C/src/record/**`, `C/src/import/openriglogic.rs`, `C/tests/openriglogic.rs`) | `tools/crates.tsv`, `Cargo.toml` (racine) | `animation-squelette-et-clip` | `cook_is_byte_identical`, `archive_round_trip_bytes`, `virtual_bones_stale_refused` |
 | `animation-programme-et-etats` | programme compilé, opérations, registres, champs de mélange, états, transitions (`Inertial`, `DeadBlend`, `Crossfade`, `Custom`), actions, liens de phase, miroir, `ProgramBuilder`, lecteur TOML, cuisson des programmes | `A/src/program/**`, `A/src/transition/**`, `A/tests/program.rs`, `C/src/program/**` | `A/src/lib.rs`, `C/src/lib.rs` | `animation-cuisson-codec` | essais de §3.18.5 ; `toml_and_rust_programs_cook_alike` |
 | `animation-pas-et-familles` | systèmes `anim_requests`, `anim_authority`, `anim_combat_bones`, `anim_levels`, `anim_pose`, `anim_publish` ; familles et défauts de budget ; courbes (§3.13) ; événements (§3.14) ; niveaux (§3.7) ; partage de pose ; commandes de §9.2 (hors poupée, visage) | `A/src/systems/**`, `A/src/curves/**`, `A/src/event/**`, `A/src/levels/**`, `A/src/budget/**`, `A/src/leader.rs`, `A/src/commands/act.rs`, `A/src/settings/levels.rs`, `A/tests/step.rs` | `A/src/lib.rs`, `A/src/module.rs`, `A/src/settings/mod.rs`, `A/src/commands/mod.rs` | `animation-programme-et-etats` | `class_a_identical_across_architectures`, `no_task_per_character`, `events_never_mutate_during_step`, `budget_lowers_levels_never_slows`, `anim_pose_allocates_nothing` |
 | `animation-gpu-pose-et-peau` | `SkinAsset` et sa cuisson ; `PoseSampleChannel` ; passes `anim_pose_upload`, `anim_pose_resolve`, `anim_deform` ; shaders `pose`, `skeleton`, `clip_decode`, `deform` ; peau CPU de repli | `A/src/gpu/**`, `A/shaders/pose.slang`, `A/shaders/skeleton.slang`, `A/shaders/clip_decode.slang`, `A/shaders/deform.slang`, `A/shaders/manifest.toml`, `A/src/asset/skin.rs`, `A/src/skin_cpu.rs`, `C/src/skin/**`, `A/tests/gpu_skin.rs` | `crates/t3dd_renderer/src/scene/intake.rs`, `crates/t3dd_renderer/src/view/sections.rs`, `A/src/lib.rs`, `C/src/lib.rs` | `animation-pas-et-familles` ; `rendu-L1` fusionné | essais de §3.35.4 (peau) ; C-3 |
 | `animation-morphs` | passe `anim_morph`, poids creux, fondu des poids | `A/src/gpu_morph/**`, `A/shaders/morph.slang`, `A/tests/morph.rs` | `A/src/gpu/passes.rs`, `A/shaders/manifest.toml` | `animation-gpu-pose-et-peau` | `morph_pass_skipped_when_weights_still`, `morph_weight_fades_out` |
+| `animation-decalques` | décalques sur personnages (§3.35.7) : `DecalRequest`, passe `anim_decal`, réserve de rendus-cibles, commandes `anim.decal.*`, réglages | `A/src/decal/**`, `A/shaders/decal.slang`, `A/tests/decal.rs` | `A/src/lib.rs`, `A/src/gpu/passes.rs`, `A/shaders/manifest.toml`, `A/src/commands/mod.rs`, `A/src/settings/mod.rs` | `animation-gpu-pose-et-peau` ; la couche de matière de `015` | essais de §3.35.7 ; `prep-decalques` (partie « personnages ») |
 | `animation-foule` | niveau 2 : `anim_crowd_sample`, `CrowdClipTable`, classe A de la foule, variété par graine, repli par textures cuites | `A/src/crowd/**`, `A/shaders/crowd.slang`, `A/shaders/crowd_texture.slang`, `A/tests/crowd.rs` | `A/Cargo.toml` (option `crowd`), `A/src/gpu/passes.rs`, `A/shaders/manifest.toml`, `A/src/module.rs` | `animation-gpu-pose-et-peau` | `crowd_seed_gives_same_crowd`, `crowd_never_marches_in_step`, `texture_fallback_builds_and_draws`, `gpu_limits_checked_at_cook` |
 | `animation-solveurs` | crate `t3dd_animation_solve` : modèle d'objectifs, solveurs, tolérance en pixels, rig cuit, déformation de racine, retouches | `S/**` sauf `S/src/ground/**`, `S/src/retarget/**`, `S/src/ragdoll/**`, `S/src/attach.rs` | `tools/crates.tsv`, `Cargo.toml` (racine) | `animation-pas-et-familles` | essais de §3.26.1 (solveurs, rig, racine) |
 | `animation-sol` | `anim_ground`, `GroundColumns`, verrouillage d'orteil | `S/src/ground/**`, `S/tests/ground.rs` | `S/src/lib.rs` | `animation-solveurs` ; les lots de `QueryGate` (`027`) et de `GroundQuery` (`030`) | `solvers_issue_no_query`, `ground_probe_budget_keeps_last_value`, `foot_lock_holds_contact_point` |
@@ -248,13 +245,13 @@ qu'il sait faire ; c'est une forme juste, pas un manque.
 | `animation-import-openriglogic` | importeur facultatif (DEC-339), après relecture de la licence | `C/src/import/openriglogic.rs`, `C/tests/openriglogic.rs` | `C/Cargo.toml` (option), `C/src/lib.rs` | `animation-visage` | `openriglogic_import_off_by_default` ; avis de licence gardé |
 | `animation-recherche` | crate `t3dd_animation_match` ; cuisson de la base ; version GPU déclarée | `M/**`, `C/src/match_db/**` | `tools/crates.tsv`, `Cargo.toml` (racine), `C/src/lib.rs` | `animation-pas-et-familles` | essais de recherche de §3.29.1 |
 | `animation-inference-par-lots` | crate `t3dd_animation_learned` : `BatchedNetwork`, chemin CPU ; chemin GPU par le module commun de `032` | `L/**` | `tools/crates.tsv`, `Cargo.toml` (racine) | `animation-pas-et-familles` ; pour le chemin GPU, le lot de `032` qui range ses noyaux | `learned_batch_equals_single`, `learned_falls_back_when_module_off` |
-| `animation-evaluateur-de-courbes` | l'évaluateur des courbes à clés de `scene.md` (question 1, réponse A) | `crates/t3dd_scene/src/curve_eval/**`, `crates/t3dd_scene/tests/curve_eval.rs` | `crates/t3dd_scene/src/lib.rs` (une ligne) | réponse du mainteneur à la question 1 | évaluation des genres `step`, `linear`, `hermite`, `bezier` et des bords ; ticks entiers ; banc `prep-pistes` relu |
+| `animation-evaluateur-de-courbes` | l'évaluateur des courbes à clés de `scene.md`, dans `t3dd_scene` (DEC-349) | `crates/t3dd_scene/src/curve_eval/**`, `crates/t3dd_scene/tests/curve_eval.rs` | `crates/t3dd_scene/src/lib.rs` (une ligne) | — (design validé) | évaluation des genres `step`, `linear`, `hermite`, `bezier` et des bords ; ticks entiers ; banc `prep-pistes` relu |
 | `animation-sequence-et-enregistrement` | genre de section « clip de squelette », opération `KeyedLayer`, compilation d'une piste (§3.41), couches, aplatir, enregistrement et réduction des clés | `A/src/sequence/**`, `A/src/record/**`, `C/src/record/**`, `A/tests/sequence.rs` | `A/src/program/ops.rs`, `A/src/commands/mod.rs`, `C/src/lib.rs` | `animation-evaluateur-de-courbes`, `animation-programme-et-etats` ; design du séquenceur validé | essais de §3.40.2 |
 | `animation-outils-et-editeur` | trace, diagnostic, anneau de classe A, vues de diagnostic, panneaux de §3.42 | `A/src/debug/**`, `crates/t3dd_editor/src/panels/animation/**` | registre des panneaux de l'éditeur, `A/src/commands/mod.rs` | `animation-pas-et-familles` (et chaque lot dont il montre les données) | `debug_tools_change_nothing` ; parité des panneaux (PIL-11) |
 | `animation-exemple` | `examples/p6-personnage` | `examples/p6-personnage/**` | — | lots de code de P6 qui le servent | l'exemple tourne et se pilote par le terminal |
 | `bench-prep-anim-codec` | `prep-anim-codec`, `prep-anim-codec-disque` | `bench/prep-anim-codec/**` | — | `animation-cuisson-codec` | fiche, commande, résultat versé |
 | `bench-prep-anim-cpu` | `prep-anim-eval-lots`, `prep-anim-melange`, `prep-anim-courbes`, `prep-anim-evenements`, `prep-anim-budget`, `prep-anim-identite` | `bench/prep-anim-cpu/**` | — | `animation-pas-et-familles` | idem |
-| `bench-prep-anim-gpu` | `prep-skin-gpu`, `prep-skin-qualite`, `prep-anim-gpu-arbre`, `prep-foule-vs-textures`, `prep-anim-interp-rendu` | `bench/prep-anim-gpu/**` | — | `animation-foule` | idem |
+| `bench-prep-anim-gpu` | `prep-skin-gpu`, `prep-skin-qualite`, `prep-anim-gpu-arbre`, `prep-foule-vs-textures`, `prep-anim-interp-rendu`, `prep-decalques` (partie « personnages ») | `bench/prep-anim-gpu/**` | — | `animation-foule`, `animation-decalques` | idem |
 | `bench-prep-anim-solveurs` | `prep-ik-solveurs`, `prep-ik-sol`, `prep-anim-physique-retard`, `prep-poupee-trillion3d`, `prep-anim-reciblage-contacts` | `bench/prep-anim-solveurs/**` | — | `animation-sol`, `animation-reciblage`, `animation-physique-et-poupee` | idem |
 | `bench-prep-anim-modules` | `prep-mm-recherche`, `prep-anim-appris-lot`, `prep-face-qmf` | `bench/prep-anim-modules/**` | — | `animation-recherche`, `animation-inference-par-lots`, `animation-visage` | idem |
 | `bench-animation-foule` | banc du brief (coût par personnage, avec et sans niveaux, poids des modules) | `bench/animation-foule/**` | — | `animation-foule` | idem |
@@ -266,7 +263,8 @@ qu'il sait faire ; c'est une forme juste, pas un manque.
 animation-series-de-maths ─┐
 animation-socle ───────────┴─► animation-squelette-et-clip ─► animation-cuisson-codec ─► animation-programme-et-etats
    ─► animation-pas-et-familles ─┬─► animation-gpu-pose-et-peau ─┬─► animation-morphs ─► animation-visage ─► animation-import-openriglogic
-                                 │                               └─► animation-foule
+                                 │                               ├─► animation-foule
+                                 │                               └─► animation-decalques
                                  ├─► animation-solveurs ─┬─► animation-sol
                                  │                       ├─► animation-reciblage
                                  │                       └─► animation-physique-et-poupee
