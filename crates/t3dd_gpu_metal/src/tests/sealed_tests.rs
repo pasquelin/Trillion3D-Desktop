@@ -584,6 +584,8 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
             let large = folded.source_copy();
             let slow = copies_tape(&device, QueueRole::Compute, image, |pass| {
                 pass.copy_texture(&large);
+                // At the end of the pass: a cut is refused inside a pass of drawing.
+                pass.cuts(&[COPY_TO_DRAW]);
             });
             let drawn = render_tape(
                 &device,
@@ -591,7 +593,6 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
                 image,
                 (&[cleared(small, OTHER)], None),
                 |pass| {
-                    pass.cuts(&[COPY_TO_DRAW]);
                     assert_eq!(pass.set_pipeline(compute.triangle), Ok(()));
                     assert_eq!(pass.push_data(&float_bytes(FIRST.0)), Ok(()));
                     pass.draw_one_indirect(range(args, 0, ONE_DRAW_BYTES));

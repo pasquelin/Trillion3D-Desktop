@@ -686,9 +686,11 @@ fn encoding_draws_allocates_nothing_once_warm() {
                 let pushed = pass.push_data(&kernel_bytes([1, 0, 0, 0], marks_case));
                 assert_eq!(pushed, Ok(()));
                 pass.dispatch_indirect(range(args, 0, DISPATCH_BYTES));
+                // At the end of the pass: a cut is refused inside a pass of drawing, and the
+                // boundary writes it at the start of the render pass that reads the arguments.
+                pass.cuts(&[COMPUTE_TO_INDIRECT]);
             });
             let render = draw.render(region, (&[cleared(target, BLACK.0)], None), |pass| {
-                pass.cuts(&[COMPUTE_TO_INDIRECT]);
                 let posed = pass.set_pipeline(triangle);
                 assert_eq!(posed, Ok(()));
                 let pushed = pass.push_data(&float_bytes(TRIANGLE.0));
