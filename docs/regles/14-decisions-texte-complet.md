@@ -625,3 +625,20 @@ Questionnaire sur la mise à jour de l'état de l'art de `032-image-temporelle-e
 | 017 Q-9 chargement bloquant | permis mais journalisé comme erreur, avec le nom du demandeur |
 | 017 Q-11 tri par place sur le disque | un réglage déclaré, sa valeur choisie par banc |
 | 017 Q-13 contenu téléchargé | entre complet dans P4 : cache disque, installation d'avance, lecture par bloc avec priorité et annulation |
+
+## DEC-328 — registre et préparation des assets : dix réponses (2026-12-18)
+
+Questionnaire sur `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/001-etude-reference.md`, section 14 ; les dix recommandations sont prises.
+
+| Question | Réponse |
+|---|---|
+| Q-1, Q-2 identité | un numéro unique invisible qui ne change jamais, et un nom lisible à part ; les références survivent au renommage (DEC-145) |
+| Q-3 unité de cuisson | le paquet |
+| Q-4 dépendances | captées automatiquement pendant la cuisson ; une classe inconnue est recuite |
+| Q-8 reproductibilité | identique octet pour octet d'une machine à l'autre, avec un outil de comparaison |
+| Q-9 suivi | progression, événements et annulation par commandes |
+| Q-10 index | un seul index persistant, avec des vues ; aucune copie qui diverge |
+| Q-11, Q-14 rechargement à chaud | des poignées qui suivent le remplacement ; un contrat unique par type d'asset ; aucun balayage de la mémoire |
+| Q-12 cache local | intégré au départ, derrière une interface qui permet de le séparer |
+| Q-17, Q-18 navigateur et vignettes | sources abstraites (dossiers virtuels possibles) ; vignettes dans un cache hors paquet, adressé par contenu |
+| Q-19, Q-20 import | un seul chemin ; graphe d'import neutre gardé avec l'asset pour réimporter sans relire la source |

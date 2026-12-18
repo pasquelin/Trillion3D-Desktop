@@ -15,3 +15,7 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 |---|---|---|
 | [01-comment-lire-ce-document.md](003-etudes-etude-assets-streaming-comment-lire-ce-document.md) | 487 | Comment lire ce document … 4.2 Capacité, chemin, repli par technique |
 | [02-5-ce-que-les-specs-et-designs-doiven.md](004-etudes-etude-assets-streaming-ce-que-les-specs-et-designs-doiven.md) | 237 | 5. Ce que les specs et designs doivent prévoir … Sources |
+| [03-mise-a-jour-2026-12-18-lecture-disque-et-decompression.md](005-etudes-etude-assets-streaming-mise-a-jour-2026-12-18-lecture-disque-et-decompression.md) | 164 | Mise à jour du 18 décembre 2026 : corrections des parties 1 et 2 ; lecture disque (macOS, Windows, Linux, Android, `mmap`) ; décompression (DirectStorage 1.4, GPU, Oodle contre zstd, décodeurs Rust) |
+| [04-battre-unreal-bancs-et-questions.md](006-etudes-etude-assets-streaming-battre-unreal-bancs-et-questions.md) | 121 | Streaming des jeux récents ; mémoire et pression ; sept techniques pour battre Unreal ; bancs ; non vérifié ; 4 questions ; sources S70 à S92 |
+
+**Mise à jour du 2026-12-18.** Les parties 3 et 4 complètent les parties 1 et 2 (écrites le 18 novembre 2026) sans les remplacer. La table « Corrections » du §12 de la partie 3 liste ce qui est périmé dans les parties 1 et 2 (DirectStorage 1.4 sorti en version finale le 2026-12-01, io_uring sur Android confirmé bloqué, extension Vulkan de décompression, débits publiés).
