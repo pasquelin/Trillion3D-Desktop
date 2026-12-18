@@ -10,26 +10,23 @@ use std::time::Instant;
 
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_gpu::conformance::{
-    NO_TEST_SHADERS, SealedKernel, SealedRead, SealedShaders, TEST_SHADERS_VARIABLE, service_point,
+    KERNEL_PUSH_BYTES, NO_TEST_SHADERS, SealedKernel, SealedRead, SealedShaders,
+    TEST_SHADERS_VARIABLE, TRIANGLE_PUSH_BYTES, service_point,
 };
 use t3dd_gpu::{
     AccessMask, BackgroundRegion, BackgroundSubmit, BufferCopy, BufferId, BufferRange, BufferRef,
-    BufferUsage, ColorAttachment, CommandTape, DeclaredAccess, DepthAttachment, DeviceObject,
-    DeviceOptions, DrawArgs, GpuDevice, GpuError, GpuValidateSettings, LoadAction, MemoryKind,
-    MetalApi, ObjectBackend as _, PassHeader, PassRecorder, PassRegion, PipelineDesc, PipelineId,
-    PipelineState, QueueRole, ReadOutcome, ReadSource, RenderPassDesc, SkipReason, StageMask,
-    StoreAction, SyncCut, TextureFormat, TextureId, TextureRegion, TextureUsage, ViewDesc,
-    ViewResource,
+    BufferUsage, ColorAttachment, CommandTape, DRAW_ARGS_BYTES, DeclaredAccess, DepthAttachment,
+    DeviceObject, DeviceOptions, DrawArgs, GpuDevice, GpuError, GpuValidateSettings, LoadAction,
+    MemoryKind, MetalApi, PassHeader, PassRecorder, PassRegion, PipelineDesc, PipelineId,
+    PipelineState, QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing, RenderPassDesc,
+    SkipReason, StageMask, StoreAction, SyncCut, TextureFormat, TextureId, TextureRegion,
+    TextureUsage, ViewDesc, ViewResource,
 };
 
 use super::{
-    AFTER_COLOUR, AFTER_COPY, Card, EXTENT, READ_SLOT_BYTES, READ_SLOTS, SETTLE, WARM_ROUNDS,
-    account, buffer_desc, metal, name, open, reach, served_until,
+    AFTER_COLOUR, AFTER_COPY, BOTH_PATHS, Card, SETTLE, WARM_ROUNDS, account, all_texels,
+    buffer_desc, encode_alone, name, reach, run_tapes, served_until,
 };
-
-/// Fixed (test): both paths of Metal, played in turn; a path the adapter does not take is said
-/// skipped by `open`.
-pub(crate) const BOTH_PATHS: [MetalApi; 2] = [MetalApi::Metal4, MetalApi::Metal3];
 
 /// Fixed (test): the format of the targets of colour.
 pub(crate) const COLOUR: TextureFormat = TextureFormat::Rgba8Unorm;
@@ -61,14 +58,8 @@ pub(crate) const TWO_TRIANGLES: DrawArgs = DrawArgs {
     ..ONE_TRIANGLE
 };
 
-/// Fixed (format): the bytes of the arguments of one draw, four words.
-pub(crate) const ONE_DRAW_BYTES: u64 = 16;
-
 /// Fixed (format): the bytes of the arguments of a dispatch, three words.
 pub(crate) const DISPATCH_BYTES: u64 = 12;
-
-/// Fixed (test): the bytes of the buffers of arguments and of marks.
-const ARGS_BYTES: u64 = 256;
 
 /// The writes of the compute shaders made visible to the copies that follow.
 pub(crate) const AFTER_COMPUTE: SyncCut = SyncCut::Stages {
@@ -87,8 +78,8 @@ pub(crate) const COMPUTE_TO_INDIRECT: SyncCut = SyncCut::Stages {
 };
 
 /// The words of `floats`, as a block of pushed data lays them.
-pub(crate) fn float_bytes(floats: [f32; 4]) -> [u8; 16] {
-    let mut bytes = [0; 16];
+pub(crate) fn float_bytes(floats: [f32; 4]) -> [u8; TRIANGLE_PUSH_BYTES as usize] {
+    let mut bytes = [0; TRIANGLE_PUSH_BYTES as usize];
     for (into, float) in bytes.chunks_mut(4).zip(floats) {
         into.copy_from_slice(&float.to_le_bytes());
     }
@@ -97,8 +88,8 @@ pub(crate) fn float_bytes(floats: [f32; 4]) -> [u8; 16] {
 
 /// The block of pushed data of a kernel: four words and the case of the buffer it writes, padded
 /// to the block of the kernels.
-pub(crate) fn kernel_bytes(words: [u32; 4], case: u32) -> [u8; 32] {
-    let mut bytes = [0; 32];
+pub(crate) fn kernel_bytes(words: [u32; 4], case: u32) -> [u8; KERNEL_PUSH_BYTES as usize] {
+    let mut bytes = [0; KERNEL_PUSH_BYTES as usize];
     for (into, word) in bytes.chunks_mut(4).zip(words.into_iter().chain([case])) {
         into.copy_from_slice(&word.to_le_bytes());
     }
@@ -113,18 +104,6 @@ pub(crate) fn words_of(bytes: &[u8]) -> Vec<u32> {
         .iter()
         .map(|word| u32::from_le_bytes(*word))
         .collect()
-}
-
-/// Whether `read` holds the texels of a texture of [`EXTENT`], each `texel` within one step of
-/// rounding.
-pub(crate) fn near_texels(read: &[u8], texel: [u8; 4]) -> bool {
-    let texels = usize::try_from(EXTENT[0] * EXTENT[1]).unwrap_or(0);
-    read.len() == texels * texel.len()
-        && read.chunks(texel.len()).all(|seen| {
-            seen.iter()
-                .zip(texel)
-                .all(|(got, want)| got.abs_diff(want) <= 1)
-        })
 }
 
 /// A device of Metal on one path, with what a draw needs: a ring of reading back, the upload ring
@@ -155,20 +134,11 @@ impl DrawCard {
     /// The device of `api` with the options by default; `None`, said, without an adapter at the
     /// floor, without the path, or without the package.
     pub(crate) fn open(api: MetalApi) -> Option<Self> {
-        let device = open(&DeviceOptions {
+        let card = Card::with(&DeviceOptions {
             metal_api: api,
             ..DeviceOptions::default()
         })?;
-        let shaders = sealed_shaders(&device)?;
-        let ring = device
-            .create_readback_ring(READ_SLOTS, READ_SLOT_BYTES)
-            .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
-        let card = Card {
-            device,
-            ring,
-            textures: Vec::new(),
-            buffers: Vec::new(),
-        };
+        let shaders = sealed_shaders(&card.device)?;
         // The service point of the module, played outside it: the upload ring made and its
         // background regions opened.
         served_until(
@@ -189,14 +159,7 @@ impl DrawCard {
 
     /// The pipeline `desc` describes, made now on the thread of the test: ready.
     pub(crate) fn pipeline(&self, desc: &PipelineDesc<'_>) -> PipelineId {
-        let id = self.device().create_pipeline_now(desc);
-        assert_eq!(
-            self.device().pipeline_state(id),
-            PipelineState::Ready,
-            "{:?}: a pipeline is made",
-            self.api
-        );
-        id
+        ready_pipeline(self.device(), desc)
     }
 
     /// The pipeline of the triangle, for a target of [`COLOUR`].
@@ -209,7 +172,7 @@ impl DrawCard {
         self.pipeline(&self.shaders.kernel(kernel, name(), account()))
     }
 
-    /// A target of colour of [`EXTENT`], read back by a copy.
+    /// A target of colour of [`EXTENT`](super::EXTENT), read back by a copy.
     pub(crate) fn target(&mut self) -> TextureId {
         self.card.texture(
             COLOUR,
@@ -217,20 +180,9 @@ impl DrawCard {
         )
     }
 
-    /// A target of depth of [`EXTENT`].
+    /// A target of depth of [`EXTENT`](super::EXTENT).
     pub(crate) fn depth_target(&mut self) -> TextureId {
         self.card.texture(DEPTH, TextureUsage::RENDER_TARGET)
-    }
-
-    /// A buffer of [`ARGS_BYTES`] of `usage`.
-    pub(crate) fn buffer(&mut self, usage: BufferUsage) -> BufferId {
-        let buffer = self
-            .card
-            .device
-            .create_buffer(&buffer_desc(ARGS_BYTES, MemoryKind::Device, usage), None)
-            .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
-        self.card.buffers.push(buffer);
-        buffer
     }
 
     /// The case of a view a shader writes `buffer` through, once `buffer` is resident.
@@ -271,13 +223,12 @@ impl DrawCard {
 
     /// Submits `tapes` in the background on the main queue with the region `lease`, and waits for
     /// the card.
-    pub(crate) fn submit(&self, tapes: &[&CommandTape], mut lease: BackgroundRegion<'_>) {
-        let value = submit_leased(self.device(), tapes, &mut lease);
-        reach(self.device(), QueueRole::Main, value);
-        let _ = self.device().serve_objects();
+    pub(crate) fn submit(&self, tapes: &[&CommandTape], lease: BackgroundRegion<'_>) {
+        run_tapes(self.device(), tapes, Some(lease));
     }
 
-    /// The texels of the corner of [`EXTENT`] of `texture`, after its writes of colour.
+    /// The texels of the corner of [`EXTENT`](super::EXTENT) of `texture`, after its writes of
+    /// colour.
     pub(crate) fn texels(&self, texture: TextureId) -> Vec<u8> {
         let (tape, ticket) = self.card.read_texture(AFTER_COLOUR, None, texture, COLOUR);
         self.card.run(&[&tape]);
@@ -285,15 +236,33 @@ impl DrawCard {
         assert_eq!(outcome, ReadOutcome::Ready, "{:?}: the texels", self.api);
         read
     }
+}
 
+impl Card {
     /// The first `words` words of `buffer`, after `cut`.
     pub(crate) fn buffer_words(&self, cut: SyncCut, buffer: BufferId, words: u64) -> Vec<u32> {
-        let (tape, ticket) = read_buffer_tape(&self.card, QueueRole::Main, cut, (buffer, 0, words));
-        self.card.run(&[&tape]);
-        let (outcome, read) = self.card.read(ticket);
-        assert_eq!(outcome, ReadOutcome::Ready, "{:?}: the words", self.api);
+        let (tape, ticket) = read_buffer_tape(
+            &self.device,
+            &self.ring,
+            &[cut],
+            range(buffer, 0, words * 4),
+        );
+        self.run(&[&tape]);
+        let (outcome, read) = self.read(ticket);
+        assert_eq!(outcome, ReadOutcome::Ready, "the words");
         words_of(&read)
     }
+}
+
+/// The pipeline `desc` describes, made now on `device` on the thread of the test: ready.
+pub(crate) fn ready_pipeline(device: &GpuDevice, desc: &PipelineDesc<'_>) -> PipelineId {
+    let id = device.create_pipeline_now(desc);
+    assert_eq!(
+        device.pipeline_state(id),
+        PipelineState::Ready,
+        "a pipeline is made"
+    );
+    id
 }
 
 /// The case of a view a shader writes `buffer` through, made once `buffer` is resident.
@@ -329,29 +298,6 @@ pub(crate) fn lease_of(device: &GpuDevice) -> BackgroundRegion<'_> {
             Err(error) => panic!("a background region: {error:?}"),
         }
     }
-}
-
-/// `tapes` submitted in the background on the main queue with `lease`, while the pools of the
-/// background run short, at most [`TEST_WAIT_LIMIT`]: the value of the submission.
-pub(crate) fn submit_leased(
-    device: &GpuDevice,
-    tapes: &[&CommandTape],
-    lease: &mut BackgroundRegion<'_>,
-) -> u64 {
-    let deadline = Instant::now() + TEST_WAIT_LIMIT;
-    let submitted = loop {
-        match device.submit_background(QueueRole::Main, tapes, &[], Some(&mut *lease)) {
-            Err(GpuError::PoolExhausted { .. }) if Instant::now() < deadline => {
-                let _ = device.serve_objects();
-                std::thread::yield_now();
-            }
-            submitted => break submitted,
-        }
-    };
-    let Ok(BackgroundSubmit::Submitted(point)) = submitted else {
-        panic!("the tapes are submitted: {submitted:?}");
-    };
-    point.value
 }
 
 /// The tape of a render pass on `role` of `device`.
@@ -409,27 +355,20 @@ pub(crate) fn copies_tape(
         .unwrap_or_else(|error| panic!("a pass ends: {error:?}"))
 }
 
-/// A pass of copies on `role` of `card` that reads back `words` words of `buffer` from `offset`,
-/// after `cut`: the tape and its ticket.
-fn read_buffer_tape(
-    card: &Card,
-    role: QueueRole,
-    cut: SyncCut,
-    (buffer, offset, words): (BufferId, u64, u64),
-) -> (CommandTape, t3dd_gpu::ReadTicket) {
+/// A pass of copies of the main queue of `device` that reads `from` back into `ring`, after `cuts`:
+/// the tape and its ticket.
+pub(crate) fn read_buffer_tape(
+    device: &GpuDevice,
+    ring: &ReadbackRing,
+    cuts: &[SyncCut],
+    from: BufferRange,
+) -> (CommandTape, ReadTicket) {
     let mut ticket = None;
-    let tape = copies_tape(&card.device, role, PassRegion::without(), |pass| {
-        pass.cuts(&[cut]);
+    let tape = copies_tape(device, QueueRole::Main, PassRegion::without(), |pass| {
+        pass.cuts(cuts);
         ticket = Some(
-            pass.read_back(
-                &card.ring,
-                ReadSource::Buffer(BufferRange {
-                    buffer: BufferRef::Buffer(buffer),
-                    offset,
-                    bytes: words * 4,
-                }),
-            )
-            .unwrap_or_else(|error| panic!("a read back: {error:?}")),
+            pass.read_back(ring, ReadSource::Buffer(from))
+                .unwrap_or_else(|error| panic!("a read back: {error:?}")),
         );
     });
     (tape, ticket.unwrap_or_else(|| panic!("a ticket")))
@@ -507,20 +446,11 @@ fn undeclared_direct_access_is_skipped() {
     };
     for api in BOTH_PATHS {
         for (options, tested) in [(DeviceOptions::default(), true), (off(), false)] {
-            let Some(device) = open(&DeviceOptions {
+            let Some(mut card) = Card::with(&DeviceOptions {
                 metal_api: api,
                 ..options
             }) else {
                 continue;
-            };
-            let ring = device
-                .create_readback_ring(READ_SLOTS, READ_SLOT_BYTES)
-                .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
-            let mut card = Card {
-                device,
-                ring,
-                textures: Vec::new(),
-                buffers: Vec::new(),
             };
             let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
             let [source, target, other] = [(); 3].map(|()| {
@@ -581,21 +511,9 @@ fn undeclared_direct_access_is_skipped() {
                 pass.finish()
                     .unwrap_or_else(|error| panic!("a pass ends: {error:?}"))
             };
-            let report = metal(&card.device).encode_report(
-                &[&record()],
-                &card.device.handles(),
-                card.device.queues().native(QueueRole::Main),
-            );
-            let _ = metal(&card.device).service();
+            let report = encode_alone(&card.device, &[&record()]);
             card.run(&[&record()]);
-            let words = |buffer| {
-                let (tape, ticket) =
-                    read_buffer_tape(&card, QueueRole::Main, AFTER_COPY, (buffer, 0, BYTES / 4));
-                card.run(&[&tape]);
-                let (outcome, read) = card.read(ticket);
-                assert_eq!(outcome, ReadOutcome::Ready);
-                words_of(&read)
-            };
+            let words = |buffer| card.buffer_words(AFTER_COPY, buffer, BYTES / 4);
             let every = |seen: Vec<u32>, word| seen.iter().all(|seen| *seen == word);
             if tested {
                 assert_eq!(report.skipped[SkipReason::Faulty.rank()], 2, "{api:?}");
@@ -652,7 +570,7 @@ fn encoding_draws_allocates_nothing_once_warm() {
         let written = BufferUsage::SHADER_WRITE
             .with(BufferUsage::INDIRECT)
             .with(BufferUsage::COPY_DESTINATION);
-        let (args, marks) = (draw.buffer(written), draw.buffer(written));
+        let (args, marks) = (draw.card.buffer(written), draw.card.buffer(written));
         draw.card.settle();
         let (args_case, marks_case) = (draw.view(args), draw.view(marks));
         let (triangle, write_args, mark_groups) = (
@@ -662,27 +580,27 @@ fn encoding_draws_allocates_nothing_once_warm() {
         );
         let record = |draw: &DrawCard, region: PassRegion| -> [CommandTape; 2] {
             let compute = draw.compute(region, |pass| {
-                let posed = pass.set_pipeline(write_args);
-                assert_eq!(posed, Ok(()));
-                let pushed = pass.push_data(&kernel_bytes([3, 1, 1, 0], args_case));
-                assert_eq!(pushed, Ok(()));
+                assert_eq!(pass.set_pipeline(write_args), Ok(()));
+                assert_eq!(
+                    pass.push_data(&kernel_bytes([3, 1, 1, 0], args_case)),
+                    Ok(())
+                );
                 pass.dispatch([1, 1, 1]);
-                let posed = pass.set_pipeline(mark_groups);
-                assert_eq!(posed, Ok(()));
-                let pushed = pass.push_data(&kernel_bytes([1, 0, 0, 0], marks_case));
-                assert_eq!(pushed, Ok(()));
+                assert_eq!(pass.set_pipeline(mark_groups), Ok(()));
+                assert_eq!(
+                    pass.push_data(&kernel_bytes([1, 0, 0, 0], marks_case)),
+                    Ok(())
+                );
                 pass.dispatch_indirect(range(args, 0, DISPATCH_BYTES));
                 // At the end of the pass: a cut is refused inside a pass of drawing, and the
                 // boundary writes it at the start of the render pass that reads the arguments.
                 pass.cuts(&[COMPUTE_TO_INDIRECT]);
             });
             let render = draw.render(region, (&[cleared(target, BLACK.0)], None), |pass| {
-                let posed = pass.set_pipeline(triangle);
-                assert_eq!(posed, Ok(()));
-                let pushed = pass.push_data(&float_bytes(TRIANGLE.0));
-                assert_eq!(pushed, Ok(()));
+                assert_eq!(pass.set_pipeline(triangle), Ok(()));
+                assert_eq!(pass.push_data(&float_bytes(TRIANGLE.0)), Ok(()));
                 pass.draw(&ONE_TRIANGLE);
-                pass.draw_one_indirect(range(args, 0, ONE_DRAW_BYTES));
+                pass.draw_one_indirect(range(args, 0, DRAW_ARGS_BYTES));
             });
             [compute, render]
         };
@@ -690,17 +608,11 @@ fn encoding_draws_allocates_nothing_once_warm() {
         {
             let lease = draw.lease();
             let tapes = record(&draw, lease.pass_region());
-            let report = metal(draw.device()).encode_report(
-                &[&tapes[0], &tapes[1]],
-                &draw.device().handles(),
-                draw.device().queues().native(QueueRole::Main),
-            );
+            let report = encode_alone(draw.device(), &[&tapes[0], &tapes[1]]);
             assert!(
                 report.skipped.iter().all(|skipped| *skipped == 0) && report.refused.is_none(),
                 "{api:?}: {report:?}"
             );
-            drop(lease);
-            let _ = metal(draw.device()).service();
         }
         // Warmed: the parts of the batches of a pool made at its first opening, the reservoir
         // grown, each pool back after its round.
@@ -735,7 +647,7 @@ fn encoding_draws_allocates_nothing_once_warm() {
             "{api:?}: the allocations of a round"
         );
         assert!(
-            near_texels(&draw.texels(target), TRIANGLE.1),
+            all_texels(&draw.texels(target), TRIANGLE.1, 1),
             "{api:?}: the round drew"
         );
     }

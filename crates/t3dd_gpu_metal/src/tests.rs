@@ -16,14 +16,14 @@ use t3dd_collections::{NameId, intern};
 use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, auto_adapter};
 use t3dd_gpu::test_images::TestImages;
 use t3dd_gpu::{
-    AccessMask, BackgroundSubmit, BlockReason, BufferCopy, BufferDesc, BufferId, BufferRange,
-    BufferRef, BufferTexels, BufferUsage, COPY_OVERLAPPING, COPY_WITHOUT_DESTINATION_USE,
-    COPY_WITHOUT_SOURCE_USE, ColorAttachment, CommandTape, CreateRequest, DeviceObject,
-    DeviceOptions, EncodeReport, GpuDevice, GpuError, GpuHandleSettings, GpuPoolSettings,
-    HandleKind, HandleWord, HeapDesc, LoadAction, MemoryKind, NativePlacement, NativeQueue,
-    NativeSlot, NativeWait, NotYet, OUTSIDE_ITS_RESOURCE, ObjectBackend, PassHeader, PassRecorder,
-    PassRegion, PathState, QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing,
-    RegionOutcome, Released, RenderPassDesc, ResourceDesc, ResourceState,
+    AccessMask, BackgroundRegion, BackgroundSubmit, BlockReason, BufferCopy, BufferDesc, BufferId,
+    BufferRange, BufferRef, BufferTexels, BufferUsage, COPY_OVERLAPPING,
+    COPY_WITHOUT_DESTINATION_USE, COPY_WITHOUT_SOURCE_USE, ColorAttachment, CommandTape,
+    CreateRequest, DeviceObject, DeviceOptions, EncodeReport, GpuDevice, GpuError,
+    GpuHandleSettings, GpuPoolSettings, HandleKind, HandleWord, HeapDesc, LoadAction, MemoryKind,
+    MetalApi, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, OUTSIDE_ITS_RESOURCE,
+    ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome,
+    ReadSource, ReadTicket, ReadbackRing, RegionOutcome, Released, ResourceDesc, ResourceState,
     SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, StageMask, StoreAction, SubmitBackend, SyncCut,
     Technique, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
     WaitOutcome,
@@ -43,6 +43,7 @@ mod stop_in_slices;
 // The drawing and the compute through the layer: the aids the sealed tests share, the check of the
 // declared accesses, the test of the allocations of the drawing.
 mod draw;
+use draw::{copies_tape, render_tape};
 // The tests that need the sealed test shaders, run by the step `sealed-draw`.
 mod sealed_tests;
 
@@ -56,6 +57,9 @@ const BUFFER_BYTES: u64 = 256;
 const READ_SLOTS: u32 = 4;
 /// See [`READ_SLOTS`].
 const READ_SLOT_BYTES: u64 = 4096;
+/// Fixed (test): both paths of Metal, played in turn; a path the adapter does not take is said
+/// skipped by `open`.
+const BOTH_PATHS: [MetalApi; 2] = [MetalApi::Metal4, MetalApi::Metal3];
 /// The colour of a first clear, and its texels in `rgba8_unorm`.
 const FIRST: ([f32; 4], [u8; 4]) = ([1.0, 0.0, 1.0, 1.0], [255, 0, 255, 255]);
 /// The colour of a second clear.
@@ -161,17 +165,19 @@ pub(crate) fn served_until<R>(
     }
 }
 
-/// `tapes` submitted in the background on `role` after `waits`, a service point while the pools
-/// of the background run short, at most [`TEST_WAIT_LIMIT`]: the value of the submission.
+/// `tapes` submitted in the background on `role` after `waits`, with the region `lease` if any, a
+/// service point while the pools of the background run short, at most [`TEST_WAIT_LIMIT`]: the
+/// value of the submission.
 fn submit_in_background(
     device: &GpuDevice,
     role: QueueRole,
     tapes: &[&CommandTape],
     waits: &[t3dd_gpu::TimelinePoint],
+    mut lease: Option<&mut BackgroundRegion<'_>>,
 ) -> u64 {
     let deadline = Instant::now() + TEST_WAIT_LIMIT;
     let submitted = loop {
-        match device.submit_background(role, tapes, waits, None) {
+        match device.submit_background(role, tapes, waits, lease.as_deref_mut()) {
             Err(GpuError::PoolExhausted { .. }) if Instant::now() < deadline => {
                 let _ = device.serve_objects();
                 std::thread::yield_now();
@@ -185,8 +191,30 @@ fn submit_in_background(
     point.value
 }
 
-/// What `ticket` of `ring` gives once its writer is done, at most [`TEST_WAIT_LIMIT`], and the bytes
-/// it read.
+/// Submits `tapes` in the background on the main queue of `device`, with the region `lease` if
+/// any, given back once submitted, and waits for their value.
+fn run_tapes(device: &GpuDevice, tapes: &[&CommandTape], mut lease: Option<BackgroundRegion<'_>>) {
+    let value = submit_in_background(device, QueueRole::Main, tapes, &[], lease.as_mut());
+    drop(lease);
+    reach(device, QueueRole::Main, value);
+    let _ = device.serve_objects();
+}
+
+/// The report of `tapes`, encoded alone into a background batch of the main queue of `device` and
+/// thrown away; the pool of that batch back to its reservoir after.
+fn encode_alone(device: &GpuDevice, tapes: &[&CommandTape]) -> EncodeReport {
+    let metal = metal(device);
+    let report = metal.encode_report(
+        tapes,
+        &device.handles(),
+        device.queues().native(QueueRole::Main),
+    );
+    let _ = metal.service();
+    report
+}
+
+/// What `ticket` of `ring` gives once its writer is done, at most [`TEST_WAIT_LIMIT`], and the
+/// bytes it read.
 pub(crate) fn read_ticket(
     device: &GpuDevice,
     ring: &ReadbackRing,
@@ -242,34 +270,6 @@ pub(crate) fn images(device: &Arc<GpuDevice>) -> TestImages {
     TestImages::new(device, &one_level_machine(IMAGE_CORES), &config, true)
 }
 
-/// A render pass on `role` of `device` on `colors`, with nothing in it.
-fn render_pass(device: &GpuDevice, role: QueueRole, colors: &[ColorAttachment]) -> CommandTape {
-    let pass = RenderPassDesc {
-        colors,
-        depth: None,
-        resumes: false,
-        suspends: false,
-    };
-    device
-        .begin_render(&pass, &PassHeader::on(1, role, PassRegion::without()))
-        .and_then(|recorder| recorder.finish())
-        .unwrap_or_else(|error| panic!("a render pass: {error:?}"))
-}
-
-/// A pass of copies on `role` of `device`, recorded by `record`.
-fn copy_pass(
-    device: &GpuDevice,
-    role: QueueRole,
-    record: impl FnOnce(&mut PassRecorder<'_>),
-) -> CommandTape {
-    let mut pass = device
-        .begin_copy(&PassHeader::on(2, role, PassRegion::without()))
-        .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
-    record(&mut pass);
-    pass.finish()
-        .unwrap_or_else(|error| panic!("a pass ends: {error:?}"))
-}
-
 /// A device, a ring of reading back, and the objects made, resident before a batch names them.
 struct Card {
     device: GpuDevice,
@@ -281,7 +281,12 @@ struct Card {
 impl Card {
     /// `None`, said "skipped", on a machine without an adapter at the floor.
     fn open() -> Option<Self> {
-        let device = open(&DeviceOptions::default())?;
+        Self::with(&DeviceOptions::default())
+    }
+
+    /// The device of `options`; `None`, said, without an adapter at the floor or without the path.
+    fn with(options: &DeviceOptions) -> Option<Self> {
+        let device = open(options)?;
         let ring = device
             .create_readback_ring(READ_SLOTS, READ_SLOT_BYTES)
             .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
@@ -332,7 +337,13 @@ impl Card {
 
     /// A render pass on `colors`, with nothing in it.
     fn render(&self, colors: &[ColorAttachment]) -> CommandTape {
-        render_pass(&self.device, QueueRole::Main, colors)
+        render_tape(
+            &self.device,
+            QueueRole::Main,
+            PassRegion::without(),
+            (colors, None),
+            |_| {},
+        )
     }
 
     /// A pass of copies: `cut` first, then `copy` if any, then a read back of `texture` taken as
@@ -372,22 +383,13 @@ impl Card {
     /// The report of a pass of copies that `record` fills, encoded alone into a background batch
     /// of the main queue and thrown away; the pool of that batch back to its reservoir after.
     fn encode_alone(&self, record: impl FnOnce(&mut PassRecorder<'_>)) -> EncodeReport {
-        let tape = copy_pass(&self.device, QueueRole::Main, record);
-        let metal = metal(&self.device);
-        let report = metal.encode_report(
-            &[&tape],
-            &self.device.handles(),
-            self.device.queues().native(QueueRole::Main),
-        );
-        let _ = metal.service();
-        report
+        let tape = copies_tape(&self.device, QueueRole::Main, PassRegion::without(), record);
+        encode_alone(&self.device, &[&tape])
     }
 
     /// Submits `tapes` in the background on the main queue, and waits for their value.
     fn run(&self, tapes: &[&CommandTape]) {
-        let value = submit_in_background(&self.device, QueueRole::Main, tapes, &[]);
-        reach(&self.device, QueueRole::Main, value);
-        let _ = self.device.serve_objects();
+        run_tapes(&self.device, tapes, None);
     }
 
     /// What `ticket` gives once its writer is done, and the bytes it read.
@@ -396,10 +398,16 @@ impl Card {
     }
 }
 
-/// Whether `read` holds the texels of a texture of [`EXTENT`] all `texel`.
-fn all_texels(read: &[u8], texel: [u8; 4]) -> bool {
+/// Whether `read` holds the texels of a texture of [`EXTENT`], each `texel` within `step` steps of
+/// rounding (0: exactly).
+fn all_texels(read: &[u8], texel: [u8; 4], step: u8) -> bool {
     let texels = usize::try_from(EXTENT[0] * EXTENT[1]).unwrap_or(0);
-    read.len() == texels * texel.len() && read.chunks(texel.len()).all(|seen| seen == texel)
+    read.len() == texels * texel.len()
+        && read.chunks(texel.len()).all(|seen| {
+            seen.iter()
+                .zip(texel)
+                .all(|(got, want)| got.abs_diff(want) <= step)
+        })
 }
 
 #[test]
@@ -474,22 +482,27 @@ fn readback_slots_start_on_the_texture_copy_step() {
         store: StoreAction::Store,
     }]);
     let mut tickets = Vec::with_capacity(SLOTS);
-    let reads = copy_pass(&card.device, QueueRole::Main, |pass| {
-        pass.cuts(&[AFTER_COLOUR]);
-        for _ in 0..SLOTS {
-            let ticket = pass
-                .read_back(
-                    &ring,
-                    ReadSource::Texture {
-                        from: TextureRegion::corner(texture),
-                        extent: [1, 1],
-                        format,
-                    },
-                )
-                .unwrap_or_else(|error| panic!("a read back: {error:?}"));
-            tickets.push(ticket);
-        }
-    });
+    let reads = copies_tape(
+        &card.device,
+        QueueRole::Main,
+        PassRegion::without(),
+        |pass| {
+            pass.cuts(&[AFTER_COLOUR]);
+            for _ in 0..SLOTS {
+                let ticket = pass
+                    .read_back(
+                        &ring,
+                        ReadSource::Texture {
+                            from: TextureRegion::corner(texture),
+                            extent: [1, 1],
+                            format,
+                        },
+                    )
+                    .unwrap_or_else(|error| panic!("a read back: {error:?}"));
+                tickets.push(ticket);
+            }
+        },
+    );
     card.run(&[&clear, &reads]);
     for (slot, ticket) in tickets.into_iter().enumerate() {
         let (outcome, read) = read_ticket(&card.device, &ring, ticket);
@@ -532,7 +545,7 @@ fn a_refused_pass_clears_nothing(refused_format: TextureFormat, refused_usage: T
     let (outcome, read) = card.read(ticket);
     assert_eq!(outcome, ReadOutcome::Ready);
     assert!(
-        all_texels(&read, FIRST.1),
+        all_texels(&read, FIRST.1, 0),
         "the first clear stays: {read:?}"
     );
 }
@@ -577,7 +590,10 @@ fn a_pass_past_the_colour_targets_clears_nothing() {
     card.run(&[&first, &past, &reads]);
     let (outcome, read) = card.read(ticket);
     assert_eq!(outcome, ReadOutcome::Ready);
-    assert!(all_texels(&read, FIRST.1), "nothing is cleared: {read:?}");
+    assert!(
+        all_texels(&read, FIRST.1, 0),
+        "nothing is cleared: {read:?}"
+    );
 }
 
 /// `a_row_step_past_the_largest_side_is_a_fault_before_a_blocked_path` (P53; `docs/design/gpu.md`
@@ -700,7 +716,10 @@ fn a_copy_into_a_texture_reads_only_its_declared_rows() {
     card.run(&[&first, &reads]);
     let (outcome, read) = card.read(ticket);
     assert_eq!(outcome, ReadOutcome::Ready);
-    assert!(all_texels(&read, FIRST.1), "the copy is skipped: {read:?}");
+    assert!(
+        all_texels(&read, FIRST.1, 0),
+        "the copy is skipped: {read:?}"
+    );
 }
 
 #[test]
@@ -1722,7 +1741,7 @@ fn a_wait_is_reached_at_once_and_times_out_never_before_its_deadline() {
     };
     let metal = metal(&device);
     let queue = device.queues().native(QueueRole::Main);
-    let value = submit_in_background(&device, QueueRole::Main, &[], &[]);
+    let value = submit_in_background(&device, QueueRole::Main, &[], &[], None);
     reach(&device, QueueRole::Main, value);
     let deadline = Instant::now() + TEST_WAIT_LIMIT;
     let reached = metal.wait_any(&[NativeWait { queue, value }], NanoDuration(0));
@@ -1906,7 +1925,7 @@ fn a_second_waiter_arms_then_the_bound_thread_takes_its_notification() {
         Some(next[0].value),
         "the second waiter armed its value"
     );
-    let value = submit_in_background(&device, QueueRole::Main, &[], &[]);
+    let value = submit_in_background(&device, QueueRole::Main, &[], &[], None);
     assert_eq!(value, next[0].value, "the value armed is submitted");
     reach(&device, QueueRole::Main, value);
     let started = Instant::now();
@@ -1919,7 +1938,7 @@ fn a_second_waiter_arms_then_the_bound_thread_takes_its_notification() {
         let _ = watch.wait_any(metal, &after, short);
     }
     // The value of the bound thread reached: nothing left in flight at the close.
-    let value = submit_in_background(&device, QueueRole::Main, &[], &[]);
+    let value = submit_in_background(&device, QueueRole::Main, &[], &[], None);
     reach(&device, QueueRole::Main, value);
 }
 
@@ -2033,7 +2052,7 @@ fn a_late_feedback_never_spins_the_watcher() {
     ));
     assert!(HOLD < hang / 2, "the hold fits in the deadline");
     let queue = device.queues().native(QueueRole::Main);
-    let value = submit_in_background(&device, QueueRole::Main, &[], &[]);
+    let value = submit_in_background(&device, QueueRole::Main, &[], &[], None);
     reach(&device, QueueRole::Main, value);
     let watch = &metal.watch;
     watch.hold_floor_under(value);
@@ -2087,7 +2106,7 @@ fn a_late_feedback_never_spins_the_watcher() {
 /// failing: `HeadCuts::NONE` passed on the background path, the count rises to 1.
 #[test]
 fn background_wait_on_its_own_queue_begins_with_a_cut() {
-    for api in [t3dd_gpu::MetalApi::Metal4, t3dd_gpu::MetalApi::Metal3] {
+    for api in BOTH_PATHS {
         let options = DeviceOptions {
             metal_api: api,
             ..DeviceOptions::default()
@@ -2115,7 +2134,7 @@ fn background_wait_on_its_own_queue_begins_with_a_cut() {
                     .all(|buffer| device.buffer_state(*buffer) == ResourceState::Ready)
             },
         );
-        let value = submit_in_background(&device, QueueRole::Main, &[], &[]);
+        let value = submit_in_background(&device, QueueRole::Main, &[], &[], None);
         let mut pass = device
             .begin_copy(&PassHeader::on(2, role, PassRegion::without()))
             .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
@@ -2135,7 +2154,7 @@ fn background_wait_on_its_own_queue_begins_with_a_cut() {
             role: QueueRole::Main,
             value,
         }];
-        let copied = submit_in_background(&device, role, &[&tape], &waits);
+        let copied = submit_in_background(&device, role, &[&tape], &waits, None);
         reach(&device, role, copied);
         assert_eq!(
             metal(&device).bridge().own_queue_waits_kept(),
@@ -2206,7 +2225,10 @@ fn export_after_a_fresh_ring_is_read_whole() {
         let mut bytes = Vec::new();
         let outcome = ring.try_take(&card.device, ticket, &mut |case| bytes = case.to_vec());
         assert_eq!(outcome, Ok(ReadOutcome::Ready), "read {read} written");
-        assert!(all_texels(&bytes, FIRST.1), "read {read} whole and right");
+        assert!(
+            all_texels(&bytes, FIRST.1, 0),
+            "read {read} whole and right"
+        );
         assert_eq!(card.device.release_readback_ring(&ring), Ok(()));
     }
     assert!(waited > 0, "a fresh ring waits for its service point");
@@ -2226,7 +2248,7 @@ const OWED_ROUNDS: u8 = 32;
 /// rise, whatever the word says (a race does not show at each run).
 #[test]
 fn a_cut_owed_orders_the_next_image() {
-    for api in [t3dd_gpu::MetalApi::Metal4, t3dd_gpu::MetalApi::Metal3] {
+    for api in BOTH_PATHS {
         let options = DeviceOptions {
             metal_api: api,
             ..DeviceOptions::default()
@@ -2271,7 +2293,7 @@ fn a_cut_owed_orders_the_next_image() {
         for round in 1..=OWED_ROUNDS {
             // A word of four alike bytes: a fill of Metal writes it.
             let word = u32::from_ne_bytes([round; 4]);
-            let fill = copy_pass(&device, QueueRole::Main, |pass| {
+            let fill = copies_tape(&device, QueueRole::Main, PassRegion::without(), |pass| {
                 pass.fill_buffer(
                     BufferRange {
                         buffer: BufferRef::Buffer(filled),
@@ -2284,7 +2306,7 @@ fn a_cut_owed_orders_the_next_image() {
             });
             assert_eq!(run(&mut images, fill), 0, "{api:?}: image N owes, unmarked");
             let mut ticket = None;
-            let read = copy_pass(&device, QueueRole::Main, |pass| {
+            let read = copies_tape(&device, QueueRole::Main, PassRegion::without(), |pass| {
                 let last = BufferRange {
                     buffer: BufferRef::Buffer(filled),
                     offset: OWED_FILL_BYTES - 4,
@@ -2387,12 +2409,18 @@ impl Folded {
             load: LoadAction::Clear(color),
             store: StoreAction::Store,
         }];
-        render_pass(&self.device, role, &colors)
+        render_tape(
+            &self.device,
+            role,
+            PassRegion::without(),
+            (&colors, None),
+            |_| {},
+        )
     }
 
     /// A pass of copies on `role`, recorded by `record`.
     fn copies(&self, role: QueueRole, record: impl FnOnce(&mut PassRecorder<'_>)) -> CommandTape {
-        copy_pass(&self.device, role, record)
+        copies_tape(&self.device, role, PassRegion::without(), record)
     }
 
     /// The copy of the whole source into the shared texture.
@@ -2404,17 +2432,17 @@ impl Folded {
         }
     }
 
-    /// A pass of copies of the main queue that reads the corner of the shared texture back,
-    /// after its writes of colour; its ticket.
-    fn read_shared(&self) -> (CommandTape, ReadTicket) {
+    /// A pass of copies of the main queue that reads the corner of `texture` back, after `cuts`;
+    /// its ticket.
+    fn read_texels(&self, texture: TextureId, cuts: &[SyncCut]) -> (CommandTape, ReadTicket) {
         let mut ticket = None;
         let tape = self.copies(QueueRole::Main, |pass| {
-            pass.cuts(&[AFTER_COLOUR, AFTER_COPY]);
+            pass.cuts(cuts);
             ticket = pass
                 .read_back(
                     &self.ring,
                     ReadSource::Texture {
-                        from: TextureRegion::corner(self.shared),
+                        from: TextureRegion::corner(texture),
                         extent: EXTENT,
                         format: TextureFormat::Rgba8Unorm,
                     },
@@ -2431,10 +2459,7 @@ impl Folded {
             self.clear(QueueRole::Main, self.shared, shared),
             self.clear(QueueRole::Main, self.source, source),
         ];
-        let value =
-            submit_in_background(&self.device, QueueRole::Main, &[&tapes[0], &tapes[1]], &[]);
-        reach(&self.device, QueueRole::Main, value);
-        let _ = self.device.serve_objects();
+        run_tapes(&self.device, &[&tapes[0], &tapes[1]], None);
     }
 
     /// One image: the tapes of `Main` pushed first, then those of `Compute`, `Main` waiting for
@@ -2481,29 +2506,29 @@ impl Folded {
 #[test]
 fn folded_queue_wait_orders_the_tape_that_waits() {
     const OTHER: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
-    for api in [t3dd_gpu::MetalApi::Metal4, t3dd_gpu::MetalApi::Metal3] {
+    for api in BOTH_PATHS {
         let Some(mut folded) = Folded::open(api) else {
             continue;
         };
         for round in 0..FOLDED_ROUNDS {
             // (a) Render then copy.
             folded.prepare(SECOND, OTHER);
-            let (read, ticket) = folded.read_shared();
+            let (read, ticket) = folded.read_texels(folded.shared, &[AFTER_COLOUR, AFTER_COPY]);
             let cleared = folded.clear(QueueRole::Compute, folded.shared, FIRST.0);
             let texels = folded.image(vec![read], vec![cleared], ticket);
             assert!(
-                all_texels(&texels, FIRST.1),
+                all_texels(&texels, FIRST.1, 0),
                 "{api:?} {round} (a): the copy reads what the render pass waited for wrote"
             );
             // (b) Copy then render.
             folded.prepare(OTHER, SECOND);
             let cleared = folded.clear(QueueRole::Main, folded.shared, FIRST.0);
-            let (read, ticket) = folded.read_shared();
+            let (read, ticket) = folded.read_texels(folded.shared, &[AFTER_COLOUR, AFTER_COPY]);
             let copy = folded.source_copy();
             let copied = folded.copies(QueueRole::Compute, |pass| pass.copy_texture(&copy));
             let texels = folded.image(vec![cleared, read], vec![copied], ticket);
             assert!(
-                all_texels(&texels, FIRST.1),
+                all_texels(&texels, FIRST.1, 0),
                 "{api:?} {round} (b): the clear of the tape that waits comes after the copy"
             );
             // (c) A copy, then a render pass, after a render pass of the queue waited for.
@@ -2517,11 +2542,11 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
                 });
             });
             let cleared = folded.clear(QueueRole::Main, folded.shared, FIRST.0);
-            let (read, ticket) = folded.read_shared();
+            let (read, ticket) = folded.read_texels(folded.shared, &[AFTER_COLOUR, AFTER_COPY]);
             let waited = folded.clear(QueueRole::Compute, folded.shared, SECOND);
             let texels = folded.image(vec![leading, cleared, read], vec![waited], ticket);
             assert!(
-                all_texels(&texels, FIRST.1),
+                all_texels(&texels, FIRST.1, 0),
                 "{api:?} {round} (c): the render pass after the leading copy is ordered too"
             );
         }
@@ -2908,7 +2933,7 @@ fn submitted_on_main(device: &GpuDevice) -> u64 {
 /// seen failing: the entry not translated, the image without its cut is submitted.
 #[test]
 fn default_metal_device_refuses_a_missing_cut() {
-    for api in [t3dd_gpu::MetalApi::Metal4, t3dd_gpu::MetalApi::Metal3] {
+    for api in BOTH_PATHS {
         let options = DeviceOptions {
             metal_api: api,
             ..DeviceOptions::default()
@@ -3035,7 +3060,7 @@ fn tracked_folded(api: t3dd_gpu::MetalApi) -> DeviceOptions {
 /// left out of the entry, the image is refused.
 #[test]
 fn metal_verifier_counts_the_head_cut_of_a_folded_wait() {
-    for api in [t3dd_gpu::MetalApi::Metal4, t3dd_gpu::MetalApi::Metal3] {
+    for api in BOTH_PATHS {
         let Some(device) = open(&tracked_folded(api)) else {
             continue;
         };
@@ -3136,7 +3161,7 @@ fn metal_verifier_counts_the_head_cut_of_a_folded_wait() {
 #[cfg(debug_assertions)]
 #[test]
 fn metal_verifier_refuses_a_wrong_layout() {
-    for api in [t3dd_gpu::MetalApi::Metal4, t3dd_gpu::MetalApi::Metal3] {
+    for api in BOTH_PATHS {
         let Some(device) = open(&tracked_folded(api)) else {
             continue;
         };

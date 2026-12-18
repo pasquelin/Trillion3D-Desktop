@@ -68,7 +68,8 @@ use crate::memory::kinds::{
 };
 use crate::memory::range_buffer::RangeBuffer;
 use crate::model::error::GpuError;
-use crate::model::handles::{BufferId, TextureId};
+use crate::model::handles::{BufferId, PipelineId, TextureId};
+use crate::pipeline::state::PipelineState;
 use crate::queue::QueueRole;
 use crate::readback::{ReadOutcome, ReadSource, ReadTicket, ReadbackRing};
 use crate::reference::{REFERENCE_ADAPTER, REFERENCE_REALIZATION, ReferenceDevice};
@@ -537,10 +538,7 @@ impl<'d> Stage<'d> {
     /// `format`, made now on the calling thread (`GpuDevice::create_pipeline_now`); `None`, the
     /// case then unplayable, without the package, a file of it, or under a key of the build that
     /// is not its own. The case gives it back (`release_pipeline`).
-    fn drawing_pipeline(
-        &self,
-        format: TextureFormat,
-    ) -> Result<Option<crate::model::handles::PipelineId>, CaseFailure> {
+    fn drawing_pipeline(&self, format: TextureFormat) -> Result<Option<PipelineId>, CaseFailure> {
         let SealedRead::Read(shaders) = SealedShaders::read(self.device) else {
             return Ok(None);
         };
@@ -548,12 +546,12 @@ impl<'d> Stage<'d> {
             self.device
                 .create_pipeline_now(&shaders.triangle(format, self.name, self.account));
         match self.device.pipeline_state(id) {
-            crate::pipeline::state::PipelineState::Ready => Ok(Some(id)),
-            crate::pipeline::state::PipelineState::Failed { error } => Err(CaseFailure::refused(
+            PipelineState::Ready => Ok(Some(id)),
+            PipelineState::Failed { error } => Err(CaseFailure::refused(
                 "the pipeline of the triangle is made",
                 error,
             )),
-            crate::pipeline::state::PipelineState::Pending => Err(CaseFailure::because(
+            PipelineState::Pending => Err(CaseFailure::because(
                 "the pipeline of the triangle is made at once",
             )),
         }

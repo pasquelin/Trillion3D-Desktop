@@ -154,8 +154,6 @@ pub use model::path::{
 };
 pub use module::{GPU_CHANNEL, GpuModule, MODULE_NAME, RefusedWhy, say_refused_adapter};
 pub use pipeline::cache::{CacheLoad, CacheRefusal};
-// The hash a package of shaders is known by, which a realization gives `VerifiedPackage::from_proof`
-// (spec `331-carte-graphique-metal-dessin-et-calcul` point 3).
 pub use pipeline::desc::{
     CompareOp, ConstantValue, CullMode, DepthBias, DepthState, FieldSource, FillMode, FixedState,
     FrontFace, PieceUse, PipelineDesc, PipelineFallbacks, PipelineKind, PipelineReads,
@@ -198,6 +196,8 @@ pub use settings::watch::{
 pub use submit::{BackgroundState, BackgroundSubmit, BackgroundTicket, SubmitTask};
 pub use surface::{DisplayLinkControl, GpuSurface, MainThreadToken, PresentTicket, SurfaceImage};
 pub use system::{AdapterChange, AdapterChoice, GpuSystem};
+// The hash a package of shaders is known by, which a realization gives
+// `VerifiedPackage::from_proof` (spec `331-carte-graphique-metal-dessin-et-calcul` point 3).
 pub use t3dd_collections::ContentHash;
 pub use t3dd_gpu_words::{
     BlendFactor, BlendOp, BlendState, BlendTerm, PathSet, PrimitiveKind, WRITE_ALL, WRITE_ALPHA,
@@ -208,8 +208,8 @@ pub use tape::cut::{
 };
 pub use tape::format::{
     AccelBuild, BufferCopy, BufferRange, BufferRef, BufferTexels, CHANNELS, ColorAttachment,
-    CommandWords, CopyKind, DepthAttachment, DrawArgs, EXTENT_AXES, FILL_ALIGN, GROUP_AXES,
-    HandleKind, HandleWord, IndirectBatch, LoadAction, Opcode, PLACE_FIELDS, ReadKind,
+    CommandWords, CopyKind, DRAW_ARGS_BYTES, DepthAttachment, DrawArgs, EXTENT_AXES, FILL_ALIGN,
+    GROUP_AXES, HandleKind, HandleWord, IndirectBatch, LoadAction, Opcode, PLACE_FIELDS, ReadKind,
     RenderCounts, RenderPassDesc, StoreAction, TextureCopy, TextureRegion, TimingLabel,
     places_overlap, ranges_overlap,
 };

@@ -8,13 +8,14 @@ use crate::conformance::{
     CaseFailure, CaseOutcome, NO_TEST_SHADERS, Stage, every_word_is, footprint, holds, whole,
 };
 use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
+use crate::model::handles::PipelineId;
 use crate::queue::QueueRole;
 use crate::readback::ReadSource;
 use crate::reference::ReferenceDevice;
 use crate::tape::cut::{AccessMask, Layout, StageMask, SyncCut};
 use crate::tape::format::{
-    BufferCopy, BufferRange, BufferRef, ColorAttachment, IndirectBatch, LoadAction, RenderPassDesc,
-    StoreAction, TextureRegion,
+    BufferCopy, BufferRange, BufferRef, ColorAttachment, DRAW_ARGS_BYTES, IndirectBatch,
+    LoadAction, RenderPassDesc, StoreAction, TextureRegion,
 };
 use crate::tape::recorder::CommandTape;
 
@@ -144,12 +145,10 @@ pub(super) fn indirect_count(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseF
 /// vertices of one instance from the first vertex and the first instance; then, sixteen bytes on,
 /// a draw of no vertex.
 const ONE_DRAW: [u32; 8] = [3, 1, 0, 0, 0, 1, 0, 0];
-/// Fixed (format): the bytes of the arguments of one draw, four words.
-const ONE_DRAW_BYTES: u64 = 16;
 /// Fixed (format): an offset off the word of the arguments.
 const OFF_THE_WORD: u64 = 2;
-/// Fixed (format): arguments cut short, three words.
-const CUT_SHORT: u64 = 12;
+/// Fixed (format): arguments cut short, one word less than a draw reads.
+const CUT_SHORT: u64 = DRAW_ARGS_BYTES - size_of::<u32>() as u64;
 /// Fixed (format): the draws refused at their encoding: off their word, cut short, in a buffer
 /// without the use `INDIRECT`.
 const REFUSED_DRAWS: u32 = 3;
@@ -180,15 +179,15 @@ pub(super) fn one_indirect_draw(stage: &mut Stage<'_>) -> Result<CaseOutcome, Ca
 /// The body of `one_indirect_draw`, its pipeline made.
 fn draw_one_indirect(
     stage: &mut Stage<'_>,
-    pipeline: crate::model::handles::PipelineId,
+    pipeline: PipelineId,
 ) -> Result<CaseOutcome, CaseFailure> {
     stage.open_uploads()?;
-    let args_bytes = ONE_DRAW_BYTES * 2;
+    let args_bytes = DRAW_ARGS_BYTES * 2;
     let usage = BufferUsage::COPY_SOURCE
         .with(BufferUsage::COPY_DESTINATION)
         .with(BufferUsage::INDIRECT);
     let args = stage.buffer(args_bytes, usage)?;
-    let plain = stage.copy_buffer(ONE_DRAW_BYTES)?;
+    let plain = stage.copy_buffer(DRAW_ARGS_BYTES)?;
     let target = stage.texture(
         TARGET_EXTENT,
         TextureFormat::Rgba8Unorm,
@@ -242,8 +241,8 @@ fn draw_one_indirect(
     let one = draws(
         stage,
         &[
-            at(args, 0, ONE_DRAW_BYTES),
-            at(args, ONE_DRAW_BYTES, ONE_DRAW_BYTES),
+            at(args, 0, DRAW_ARGS_BYTES),
+            at(args, DRAW_ARGS_BYTES, DRAW_ARGS_BYTES),
         ],
     )?;
     let source = ReadSource::Buffer(whole(args, args_bytes));
@@ -271,9 +270,9 @@ fn draw_one_indirect(
     let refused = draws(
         stage,
         &[
-            at(args, OFF_THE_WORD, ONE_DRAW_BYTES),
+            at(args, OFF_THE_WORD, DRAW_ARGS_BYTES),
             at(args, 0, CUT_SHORT),
-            at(plain, 0, ONE_DRAW_BYTES),
+            at(plain, 0, DRAW_ARGS_BYTES),
         ],
     )?;
     let (batch, report) = stage.encode(QueueRole::Main, &[&refused])?;

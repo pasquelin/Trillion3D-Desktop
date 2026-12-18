@@ -489,28 +489,32 @@ impl MetalDevice {
         handles: &HandleTable<'_>,
         word: HandleWord,
     ) -> Result<arc_swap::Guard<Option<Arc<Native>>>, SkippedCommand> {
+        self.named_as(handles, word, "resource")
+    }
+
+    /// The object a handle word names, live; a refusal names it `object`.
+    pub(crate) fn named_as(
+        &self,
+        handles: &HandleTable<'_>,
+        word: HandleWord,
+        object: &'static str,
+    ) -> Result<arc_swap::Guard<Option<Arc<Native>>>, SkippedCommand> {
         let slot = match handles.resolve(word) {
             Resolved::Live(slot) => slot,
             Resolved::Stale => {
-                return Err((
-                    SkipReason::StaleHandle,
-                    GpuError::StaleHandle { object: "resource" },
-                ));
+                return Err((SkipReason::StaleHandle, GpuError::StaleHandle { object }));
             }
             Resolved::Retiring => {
                 return Err((
                     SkipReason::UseAfterDestroy,
-                    GpuError::UseAfterDestroy { object: "resource" },
+                    GpuError::UseAfterDestroy { object },
                 ));
             }
         };
         match self.objects().find(slot) {
             Found::Live(held) => Ok(held),
-            Found::OtherDevice => Err(faulty_command(GpuError::WrongDevice { object: "resource" })),
-            Found::Stale => Err((
-                SkipReason::StaleHandle,
-                GpuError::StaleHandle { object: "resource" },
-            )),
+            Found::OtherDevice => Err(faulty_command(GpuError::WrongDevice { object })),
+            Found::Stale => Err((SkipReason::StaleHandle, GpuError::StaleHandle { object })),
         }
     }
 

@@ -301,6 +301,10 @@ pub struct DrawArgs {
     pub first_instance: u32,
 }
 
+/// Fixed (format): the bytes of the arguments of one draw the GPU reads, the four words of
+/// [`DrawArgs`] (`151-gpu-decision-062-a-reprendre.md` line 8 (b)); the same on every API.
+pub const DRAW_ARGS_BYTES: u64 = size_of::<DrawArgs>() as u64;
+
 /// Draws whose arguments and count the GPU reads (level 1 everywhere, §3.15).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct IndirectBatch {

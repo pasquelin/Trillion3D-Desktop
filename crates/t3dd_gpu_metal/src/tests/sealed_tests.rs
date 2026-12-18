@@ -15,30 +15,29 @@ use t3dd_gpu::conformance::{
     service_point,
 };
 use t3dd_gpu::{
-    AccessMask, BufferCopy, BufferId, BufferUsage, CommandTape, CompareOp, DepthState,
-    DeviceOptions, GpuDevice, GpuError, MemoryKind, ObjectBackend as _, PassRegion, PipelineId,
-    PipelineState, QueueRole, ReadSource, ReadTicket, RegionOutcome, ResourceState, SkipReason,
-    StageMask, SyncCut, TextureRegion,
+    AccessMask, BufferCopy, BufferId, BufferUsage, CommandTape, CompareOp, DRAW_ARGS_BYTES,
+    DepthState, DeviceOptions, GpuDevice, GpuError, MemoryKind, PassRegion, PipelineId,
+    PipelineState, QueueRole, ReadTicket, RegionOutcome, ResourceState, SkipReason, StageMask,
+    SyncCut,
 };
 
 use super::draw::{
-    AFTER_COMPUTE, BLACK, BOTH_PATHS, COLOUR, DEPTH, DISPATCH_BYTES, DrawCard, ONE_DRAW_BYTES,
-    ONE_TRIANGLE, TRIANGLE, TWO_TRIANGLES, cleared, compute_tape, copies_tape, depth_cleared,
-    float_bytes, kernel_bytes, lease_of, near_texels, range, render_tape, sealed_shaders,
-    submit_leased, upload_into, view_case, words_of,
+    AFTER_COMPUTE, BLACK, COLOUR, DEPTH, DISPATCH_BYTES, DrawCard, ONE_TRIANGLE, TRIANGLE,
+    TWO_TRIANGLES, cleared, compute_tape, copies_tape, depth_cleared, float_bytes, kernel_bytes,
+    lease_of, range, read_buffer_tape, ready_pipeline, render_tape, sealed_shaders, upload_into,
+    view_case, words_of,
 };
 use super::{
-    AFTER_COLOUR, EXTENT, FIRST, FOLDED_ROUNDS, Folded, SECOND, account, all_texels, buffer_desc,
-    metal, name, open, reach, served_until,
+    AFTER_COLOUR, BOTH_PATHS, FIRST, FOLDED_ROUNDS, Folded, SECOND, account, all_texels,
+    buffer_desc, encode_alone, name, open, run_tapes, served_until,
 };
-
-/// Fixed (test): the texel of the nearer triangle of the pair, red.
-const NEAR: [u8; 4] = [255, 0, 0, 255];
-/// Fixed (test): the texel of the farther triangle of the pair, green.
-const FAR: [u8; 4] = [0, 255, 0, 255];
 
 /// Fixed (test): a red the triangle is drawn in, and the texel it gives.
 const RED: ([f32; 4], [u8; 4]) = ([1.0, 0.0, 0.0, 1.0], [255, 0, 0, 255]);
+/// Fixed (test): the texel of the nearer triangle of the pair, red.
+const NEAR: [u8; 4] = RED.1;
+/// Fixed (test): the texel of the farther triangle of the pair, green.
+const FAR: [u8; 4] = [0, 255, 0, 255];
 
 /// The test of depth of the pair: the nearer passes, and writes its depth.
 const NEAREST: DepthState = DepthState {
@@ -72,21 +71,30 @@ fn depth_state_follows_its_pipeline() {
             draw.pipeline(&desc)
         };
         let (tested, untested) = (pair(Some(NEAREST)), pair(None));
-        let orders = [
-            vec![tested],
-            vec![untested],
-            vec![tested, untested],
-            vec![untested, tested],
+        // Each pass: the pipelines posed in turn, the texel its target holds, and why.
+        let passes: [(&[PipelineId], [u8; 4], &str); 4] = [
+            (&[tested], NEAR, "the test of depth keeps the nearest"),
+            (&[untested], FAR, "without a test, the last drawn"),
+            (
+                &[tested, untested],
+                FAR,
+                "the pipeline without a test, posed second, draws over all",
+            ),
+            (
+                &[untested, tested],
+                NEAR,
+                "the pipeline with the test, posed second, keeps the nearest",
+            ),
         ];
-        let tapes: Vec<CommandTape> = orders
+        let tapes: Vec<CommandTape> = passes
             .iter()
             .zip(targets.iter().zip(depths))
-            .map(|(order, (target, depth))| {
+            .map(|((order, _, _), (target, depth))| {
                 draw.render(
                     PassRegion::without(),
                     (&[cleared(*target, BLACK.0)], Some(depth_cleared(depth))),
                     |pass| {
-                        for pipeline in order {
+                        for pipeline in *order {
                             assert_eq!(pass.set_pipeline(*pipeline), Ok(()));
                             pass.draw(&TWO_TRIANGLES);
                         }
@@ -95,19 +103,11 @@ fn depth_state_follows_its_pipeline() {
             })
             .collect();
         draw.card.run(&tapes.iter().collect::<Vec<_>>());
-        for (target, (texel, said)) in targets.iter().zip([
-            (NEAR, "the test of depth keeps the nearest"),
-            (FAR, "without a test, the last drawn"),
-            (
-                FAR,
-                "the pipeline without a test, posed second, draws over all",
-            ),
-            (
-                NEAR,
-                "the pipeline with the test, posed second, keeps the nearest",
-            ),
-        ]) {
-            assert!(near_texels(&draw.texels(*target), texel), "{api:?}: {said}");
+        for (target, (_, texel, said)) in targets.iter().zip(passes) {
+            assert!(
+                all_texels(&draw.texels(*target), texel, 1),
+                "{api:?}: {said}"
+            );
         }
     }
 }
@@ -132,7 +132,9 @@ fn push_data_reaches_the_shader() {
             continue;
         };
         let (first, second) = (draw.target(), draw.target());
-        let written = draw.buffer(BufferUsage::SHADER_WRITE.with(BufferUsage::COPY_SOURCE));
+        let written = draw
+            .card
+            .buffer(BufferUsage::SHADER_WRITE.with(BufferUsage::COPY_SOURCE));
         draw.card.settle();
         let case = draw.view(written);
         let (triangle, write_args) = (draw.triangle(), draw.kernel(SealedKernel::WriteArgs));
@@ -157,15 +159,15 @@ fn push_data_reaches_the_shader() {
         });
         draw.submit(&[&red, &over, &words], lease);
         assert!(
-            near_texels(&draw.texels(first), RED.1),
+            all_texels(&draw.texels(first), RED.1, 1),
             "{api:?}: the first draw reads its colour"
         );
         assert!(
-            near_texels(&draw.texels(second), TRIANGLE.1),
+            all_texels(&draw.texels(second), TRIANGLE.1, 1),
             "{api:?}: the last draw reads the colour pushed last"
         );
         assert_eq!(
-            draw.buffer_words(AFTER_COMPUTE, written, 4),
+            draw.card.buffer_words(AFTER_COMPUTE, written, 4),
             WORDS,
             "{api:?}: the kernel reads its words"
         );
@@ -178,12 +180,7 @@ fn push_data_reaches_the_shader() {
                 assert_eq!(pass.push_data(&float_bytes(RED.0)), Ok(()));
             },
         );
-        let report = metal(draw.device()).encode_report(
-            &[&without],
-            &draw.device().handles(),
-            draw.device().queues().native(QueueRole::Main),
-        );
-        let _ = metal(draw.device()).service();
+        let report = encode_alone(draw.device(), &[&without]);
         assert_eq!(
             (report.skipped[SkipReason::Faulty.rank()], report.first_skip),
             (
@@ -271,7 +268,7 @@ fn draw_on_a_pipeline_not_ready_is_refused() {
         );
         draw.submit(&[&drawn], lease);
         assert!(
-            near_texels(&draw.texels(target), TRIANGLE.1),
+            all_texels(&draw.texels(target), TRIANGLE.1, 1),
             "{api:?}: once ready, it draws"
         );
         // Given back after a recording: the pose is skipped at the encoding, nothing drawn.
@@ -286,12 +283,7 @@ fn draw_on_a_pipeline_not_ready_is_refused() {
             },
         );
         assert_eq!(draw.device().release_pipeline(ready), Ok(()), "{api:?}");
-        let report = metal(draw.device()).encode_report(
-            &[&stale],
-            &draw.device().handles(),
-            draw.device().queues().native(QueueRole::Main),
-        );
-        let _ = metal(draw.device()).service();
+        let report = encode_alone(draw.device(), &[&stale]);
         assert_eq!(
             report.skipped[SkipReason::StaleHandle.rank()],
             1,
@@ -304,7 +296,7 @@ fn draw_on_a_pipeline_not_ready_is_refused() {
         );
         draw.submit(&[&stale], lease);
         assert!(
-            near_texels(&draw.texels(target), BLACK.1),
+            all_texels(&draw.texels(target), BLACK.1, 1),
             "{api:?}: a draw without its pipeline draws nothing"
         );
         for pipeline in [failed, pending, again] {
@@ -320,7 +312,10 @@ fn draw_on_a_pipeline_not_ready_is_refused() {
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn drawing_cases_agree_under_both_paths() {
+    let case = ConformanceCase::OneIndirectDraw;
     let reference = open_reference().unwrap_or_else(|error| panic!("the reference: {error:?}"));
+    // The reference does not depend on the path: played once.
+    let reference = play(&reference, case, TEST_WAIT_LIMIT);
     for api in BOTH_PATHS {
         let Some(device) = open(&DeviceOptions {
             metal_api: api,
@@ -331,7 +326,6 @@ fn drawing_cases_agree_under_both_paths() {
         if sealed_shaders(&device).is_none() {
             continue;
         }
-        let case = ConformanceCase::OneIndirectDraw;
         // Played again while the pools of the background run short: they come back once the card
         // let them go, and a refusal counted grows the reservoir at the next service point.
         let deadline = Instant::now() + TEST_WAIT_LIMIT;
@@ -350,7 +344,7 @@ fn drawing_cases_agree_under_both_paths() {
         let comparison = CaseComparison {
             case,
             played,
-            reference: play(&reference, case, TEST_WAIT_LIMIT),
+            reference,
         };
         assert!(
             matches!(comparison.played, CaseOutcome::Played { .. }) && comparison.agrees(),
@@ -397,11 +391,7 @@ impl FoldedCompute {
     fn open(folded: &Folded) -> Option<Self> {
         let device: &GpuDevice = &folded.device;
         let shaders = sealed_shaders(device)?;
-        let made = |desc| {
-            let id = device.create_pipeline_now(&desc);
-            assert_eq!(device.pipeline_state(id), PipelineState::Ready);
-            id
-        };
+        let made = |desc| ready_pipeline(device, &desc);
         let triangle = made(shaders.triangle(COLOUR, name(), account()));
         let write_args = made(shaders.kernel(SealedKernel::WriteArgs, name(), account()));
         let mark_groups = made(shaders.kernel(SealedKernel::MarkGroups, name(), account()));
@@ -422,8 +412,8 @@ impl FoldedCompute {
         };
         let (marks, args, source) = (
             resident(Self::MARKS_BYTES),
-            resident(ONE_DRAW_BYTES),
-            resident(ONE_DRAW_BYTES),
+            resident(DRAW_ARGS_BYTES),
+            resident(DRAW_ARGS_BYTES),
         );
         Some(Self {
             triangle,
@@ -437,12 +427,9 @@ impl FoldedCompute {
 
     /// Records the pass of copies `record` fills, submits it in the background, and waits.
     fn background(device: &GpuDevice, record: impl FnOnce(&mut t3dd_gpu::PassRecorder<'_>)) {
-        let mut lease = lease_of(device);
+        let lease = lease_of(device);
         let tape = copies_tape(device, QueueRole::Main, lease.pass_region(), record);
-        let value = submit_leased(device, &[&tape], &mut lease);
-        drop(lease);
-        reach(device, QueueRole::Main, value);
-        let _ = device.serve_objects();
+        run_tapes(device, &[&tape], Some(lease));
     }
 
     /// Writes `words` at the start of `buffer`, in the background, and waits.
@@ -451,9 +438,14 @@ impl FoldedCompute {
         Self::background(device, |pass| upload_into(pass, buffer, 0, &bytes));
     }
 
-    /// Zeroes `bytes` bytes of `buffer`, in the background, and waits.
-    fn zero(device: &GpuDevice, buffer: BufferId, bytes: u64) {
-        Self::background(device, |pass| pass.fill_buffer(range(buffer, 0, bytes), 0));
+    /// Zeroes the first `bytes` bytes of each of `buffers`, in one pass in the background, and
+    /// waits.
+    fn zero(device: &GpuDevice, buffers: &[(BufferId, u64)]) {
+        Self::background(device, |pass| {
+            for (buffer, bytes) in buffers {
+                pass.fill_buffer(range(*buffer, 0, *bytes), 0);
+            }
+        });
     }
 
     /// Opens the region of the image of the upload ring for the next image: service points of
@@ -473,22 +465,12 @@ impl FoldedCompute {
         cuts: &[SyncCut],
         (buffer, offset, words): (BufferId, u64, u64),
     ) -> (CommandTape, ReadTicket) {
-        let mut ticket = None;
-        let tape = copies_tape(
+        read_buffer_tape(
             &folded.device,
-            QueueRole::Main,
-            PassRegion::without(),
-            |pass| {
-                pass.cuts(cuts);
-                ticket = pass
-                    .read_back(
-                        &folded.ring,
-                        ReadSource::Buffer(range(buffer, offset, words * 4)),
-                    )
-                    .ok();
-            },
-        );
-        (tape, ticket.unwrap_or_else(|| panic!("a ticket")))
+            &folded.ring,
+            cuts,
+            range(buffer, offset, words * 4),
+        )
     }
 }
 
@@ -532,9 +514,11 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
         let device = Arc::clone(&folded.device);
         let ((marks, marks_case), (args, args_case)) = (compute.marks, compute.args);
         let image = PassRegion::image(0);
+        // Read alone, by the copies of (e) and (f): written once.
+        FoldedCompute::write(&device, compute.source, &DISPATCH);
         for round in 0..FOLDED_ROUNDS {
             // (d) A write by compute read by a copy.
-            FoldedCompute::zero(&device, marks, FoldedCompute::MARKS_BYTES);
+            FoldedCompute::zero(&device, &[(marks, FoldedCompute::MARKS_BYTES)]);
             FoldedCompute::open_region(&device);
             let marked = compute_tape(&device, QueueRole::Compute, image, |pass| {
                 assert_eq!(pass.set_pipeline(compute.mark_groups), Ok(()));
@@ -551,9 +535,10 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
                 "{api:?} {round} (d): the copy reads what the compute waited for wrote"
             );
             // (e) A write by a copy read by a compute.
-            FoldedCompute::zero(&device, marks, FoldedCompute::MARKS_BYTES);
-            FoldedCompute::zero(&device, args, ONE_DRAW_BYTES);
-            FoldedCompute::write(&device, compute.source, &DISPATCH);
+            FoldedCompute::zero(
+                &device,
+                &[(marks, FoldedCompute::MARKS_BYTES), (args, DRAW_ARGS_BYTES)],
+            );
             folded.prepare(SECOND, FIRST.0);
             FoldedCompute::open_region(&device);
             let (large, source) = (folded.source_copy(), compute.source);
@@ -598,12 +583,12 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
                 |pass| {
                     assert_eq!(pass.set_pipeline(compute.triangle), Ok(()));
                     assert_eq!(pass.push_data(&float_bytes(FIRST.0)), Ok(()));
-                    pass.draw_one_indirect(range(args, 0, ONE_DRAW_BYTES));
+                    pass.draw_one_indirect(range(args, 0, DRAW_ARGS_BYTES));
                 },
             );
             let leading = copies_tape(&device, QueueRole::Main, image, |pass| {
                 pass.copy_buffer(&BufferCopy {
-                    from: range(source, 0, ONE_DRAW_BYTES),
+                    from: range(source, 0, DRAW_ARGS_BYTES),
                     to: marks,
                     to_offset: 0,
                 });
@@ -613,24 +598,10 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
                 assert_eq!(pass.push_data(&kernel_bytes([0; 4], args_case)), Ok(()));
                 pass.dispatch([1, 1, 1]);
             });
-            let mut ticket = None;
-            let read = copies_tape(&device, QueueRole::Main, PassRegion::without(), |pass| {
-                pass.cuts(&[AFTER_COLOUR]);
-                ticket = pass
-                    .read_back(
-                        &folded.ring,
-                        ReadSource::Texture {
-                            from: TextureRegion::corner(small),
-                            extent: EXTENT,
-                            format: COLOUR,
-                        },
-                    )
-                    .ok();
-            });
-            let ticket = ticket.unwrap_or_else(|| panic!("a ticket"));
+            let (read, ticket) = folded.read_texels(small, &[AFTER_COLOUR]);
             let texels = folded.image(vec![leading, overwritten, read], vec![slow, drawn], ticket);
             assert!(
-                all_texels(&texels, FIRST.1),
+                all_texels(&texels, FIRST.1, 0),
                 "{api:?} {round} (f): the compute after the leading copy waits for the render pass"
             );
         }
@@ -678,7 +649,7 @@ fn pipeline_is_made_off_the_workers_of_the_image() {
         )
         .unwrap_or_else(|error| panic!("the scheduler: {error}"));
         let settings: Vec<Box<dyn SettingSetValue>> = vec![Box::new(GpuMetalSettings { api })];
-        let (mut host, mut world) = hosted::prepared(&scheduler, &settings)
+        let (mut host, mut world) = present_host::prepared_present_host(&scheduler, &settings)
             .unwrap_or_else(|error| panic!("{api:?}: {error}"));
         assert_eq!(hosted::serve(&mut host, &mut world).failed, 0, "{api:?}");
         assert_eq!(
@@ -725,96 +696,24 @@ fn pipeline_is_made_off_the_workers_of_the_image() {
 }
 
 /// The module `gpu` on the realization of Metal alone, installed by a host of the modules for
-/// `pipeline_is_made_off_the_workers_of_the_image`, as `tests/present_host/mod.rs` installs it for
-/// the tests of the crate's programs, which this library cannot name.
+/// `pipeline_is_made_off_the_workers_of_the_image`: the host the tests of the crate's programs
+/// share, the same file.
+#[cfg(debug_assertions)]
+#[path = "../../tests/present_host/mod.rs"]
+mod present_host;
+
+/// The service of the host of [`present_host`].
 #[cfg(debug_assertions)]
 mod hosted {
-    use std::sync::Arc;
-
-    use t3dd_base::{HostKind, HostSet, ModuleName, MonotonicClock, NO_MODULES, TrackId};
-    use t3dd_command::test_support::test_registry_builder;
-    use t3dd_command::{Capabilities, HostFacts};
     use t3dd_ecs::World;
-    use t3dd_ecs::test_support::test_world;
-    use t3dd_gpu::GpuModule;
-    use t3dd_module::test_support::{
-        self, PrepareGiven, TEST_DEDICATED_THREADS, host_values, types_of,
-    };
-    use t3dd_module::{
-        ChangeCause, ModuleHost, PresentModule, ServeLent, ServeReport, ServiceContext,
-    };
-    use t3dd_settings::{FactSet, SettingSetValue};
-    use t3dd_tasks::Scheduler;
-
-    /// The module `gpu` on the realization of Metal alone.
-    static MODULE: GpuModule = GpuModule::new(&[crate::REALIZATION], None);
-    static PRESENT: PresentModule = PresentModule::new(
-        ModuleName("gpu"),
-        &[],
-        HostSet::of(&[HostKind::Editor]),
-        &MODULE,
-    );
-
-    /// A host of the module `gpu` alone, its commands registered, prepared on `scheduler` with
-    /// `settings`, and the world of its state; or what refused, said.
-    pub(super) fn prepared(
-        scheduler: &Scheduler,
-        settings: &[Box<dyn SettingSetValue>],
-    ) -> Result<(ModuleHost, World), String> {
-        let mut builder = test_registry_builder(
-            NO_MODULES,
-            HostFacts {
-                capabilities: Capabilities::GPU,
-                ..HostFacts::for_tests()
-            },
-        );
-        let clock = MonotonicClock::start();
-        let mut host = ModuleHost::declare(
-            &[&PRESENT],
-            NO_MODULES,
-            host_values(TEST_DEDICATED_THREADS),
-            clock,
-        )
-        .map_err(|error| format!("the host: {error}"))?;
-        for (_, declared) in host.declarations() {
-            for set in declared.command_sets() {
-                builder
-                    .add_set(set)
-                    .map_err(|error| format!("the commands of the module: {error}"))?;
-            }
-        }
-        let commands = Arc::new(
-            builder
-                .freeze()
-                .map_err(|error| format!("the commands: {error}"))?,
-        );
-        let facts = FactSet::new();
-        let given = PrepareGiven {
-            facts: &facts,
-            settings,
-            clock,
-        };
-        test_support::prepare(&mut host, scheduler, &commands, &given, &|_| true)
-            .map_err(|error| format!("the preparation: {error}"))?;
-        let world = test_world(types_of(&host)).map_err(|error| format!("the world: {error}"))?;
-        Ok((host, world))
-    }
-
-    /// The context of a service of the module on `world`, without a board of the outputs.
-    fn context(world: &mut World) -> ServiceContext<'_> {
-        ServiceContext {
-            track: TrackId::MAIN,
-            world,
-            output: None,
-        }
-    }
+    use t3dd_module::{ChangeCause, ModuleHost, ServeLent, ServeReport, ServiceContext};
 
     /// One service point of `host` on `world`.
     pub(super) fn serve(host: &mut ModuleHost, world: &mut World) -> ServeReport {
         let wanted = host.board().wanted_generation();
         host.graphs_in_force(wanted);
         host.serve(
-            &mut context(world),
+            &mut ServiceContext::main(world),
             ServeLent {
                 settings: None,
                 budget: None,
@@ -824,6 +723,6 @@ mod hosted {
 
     /// Stops every module of `host`.
     pub(super) fn stop(host: &mut ModuleHost, world: &mut World) {
-        host.stop_all(&mut context(world), ChangeCause::HostStop);
+        host.stop_all(&mut ServiceContext::main(world), ChangeCause::HostStop);
     }
 }

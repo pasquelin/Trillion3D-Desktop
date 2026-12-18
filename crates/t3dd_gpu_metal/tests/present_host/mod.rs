@@ -1,8 +1,9 @@
-//! What the two tests of the module `gpu` installed by a host share (`tests/presents_alone.rs`,
-//! `tests/readiness.rs`; `docs/design/gpu.md` amendment 30 line 1, amendment 47 line 14): the
-//! module on the realization of Metal alone, presented to an editor, declared by a host of the
-//! modules whose commands are registered, prepared with the settings of the test, and the world
-//! of its state.
+//! What the tests of the module `gpu` installed by a host share (`tests/presents_alone.rs`,
+//! `tests/readiness.rs`, and `sealed_tests` of the library, which includes this file;
+//! `docs/design/gpu.md` amendment 30 line 1, amendment 47 line 14): the module on the realization
+//! of Metal alone, presented to an editor, declared by a host of the modules whose commands are
+//! registered, prepared with the settings of the test, and the world of its state. The crate that
+//! includes it names the realization `REALIZATION` at its root.
 
 use std::sync::Arc;
 
@@ -21,7 +22,7 @@ use t3dd_settings::{FactSet, SettingSetValue};
 use t3dd_tasks::Scheduler;
 
 /// The module `gpu` on the realization of Metal alone.
-static MODULE: GpuModule = GpuModule::new(&[t3dd_gpu_metal::REALIZATION], None);
+static MODULE: GpuModule = GpuModule::new(&[crate::REALIZATION], None);
 static PRESENT: PresentModule = PresentModule::new(
     ModuleName("gpu"),
     &[],

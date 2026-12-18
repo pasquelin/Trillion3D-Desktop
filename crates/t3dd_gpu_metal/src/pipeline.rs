@@ -102,26 +102,9 @@ impl DepthStates {
                 write,
                 stencil: None,
             })
-            .map_err(pipeline_refusal)?;
+            .map_err(refusal)?;
         *held = Some(slot);
         Ok(slot)
-    }
-}
-
-/// The refusal of the layer for a refusal of the boundary at the making of a pipeline: the seal
-/// and the capabilities by their own forms; the rest as every refusal of the boundary.
-pub(crate) fn pipeline_refusal(error: bridge::BridgeError) -> GpuError {
-    match error {
-        bridge::BridgeError::ArtifactNeedsUnsupported { artifact, missing } => {
-            GpuError::ArtifactNeedsUnsupported {
-                artifact,
-                absent: missing,
-                // Under Metal nothing is turned off at the opening: what the device lacks is
-                // absent from it.
-                not_turned_on: t3dd_gpu::PathSet::EMPTY,
-            }
-        }
-        other => refusal(other),
     }
 }
 
@@ -219,7 +202,7 @@ impl MetalDevice {
         let package = self
             .bridge()
             .verify_package(table, signature)
-            .map_err(pipeline_refusal)?;
+            .map_err(refusal)?;
         let artifacts = t3dd_base::saturated_u32(package.artifacts());
         Ok(VerifiedPackage::from_proof(
             t3dd_gpu::ContentHash(package.table_hash()),
@@ -315,7 +298,7 @@ impl MetalDevice {
                         push_bytes: desc.push_bytes,
                         label,
                     })
-                    .map_err(pipeline_refusal)?;
+                    .map_err(refusal)?;
                 Ok((made, render_pose(desc, state)))
             }
             PipelineKind::Compute { kernel, group } => {
@@ -327,7 +310,7 @@ impl MetalDevice {
                         push_bytes: desc.push_bytes,
                         label,
                     })
-                    .map_err(pipeline_refusal)?;
+                    .map_err(refusal)?;
                 Ok((made, PipelinePose::Compute))
             }
             PipelineKind::Mesh { .. } => Err(blocked("mesh_pipeline")),

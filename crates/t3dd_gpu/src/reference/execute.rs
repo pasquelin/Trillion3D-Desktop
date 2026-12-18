@@ -83,9 +83,9 @@ use crate::retire::widen;
 #[cfg(test)]
 use crate::tape::cut::PassKinds;
 use crate::tape::format::{
-    CHANNELS, CommandWords, CopyKind, EXTENT_AXES, HandleKind, HandleWord, LoadAction, Opcode,
-    PLACE_FIELDS, ReadKind, RenderCounts, TimingLabel, WordSink, header, places_overlap,
-    ranges_overlap, read_header,
+    CHANNELS, CommandWords, CopyKind, DRAW_ARGS_BYTES, DrawArgs, EXTENT_AXES, HandleKind,
+    HandleWord, LoadAction, Opcode, PLACE_FIELDS, ReadKind, RenderCounts, TimingLabel, WordSink,
+    header, places_overlap, ranges_overlap, read_header,
 };
 use crate::tape::recorder::CommandTape;
 use crate::timing::TimestampMark;
@@ -101,12 +101,6 @@ const UNORM8_MAX: f32 = 255.0;
 /// Fixed (format): an indirect batch reads words: its count is one word of 32 bits, its
 /// records are made of words.
 const INDIRECT_ALIGN: u64 = size_of::<u32>() as u64;
-/// Fixed (format): the arguments of one draw the card reads, four words: the vertices of an
-/// instance, the instances, the first vertex, the first instance
-/// (`151-gpu-decision-062-a-reprendre.md` line 8 (b)).
-const ONE_DRAW_WORDS: usize = 4;
-/// Fixed (format): the bytes of [`ONE_DRAW_WORDS`].
-const ONE_DRAW_BYTES: u64 = (ONE_DRAW_WORDS * size_of::<u32>()) as u64;
 /// The refusal of indirect arguments off their word, the same as a realization's.
 const ARGUMENTS_OFF_THEIR_WORD: GpuError = GpuError::OutOfBounds {
     what: "indirect arguments not aligned on their word",
@@ -1942,7 +1936,7 @@ impl ReferenceDevice {
                 if !args.1.is_multiple_of(INDIRECT_ALIGN) {
                     return Err(faulty_command(ARGUMENTS_OFF_THEIR_WORD));
                 }
-                if args.2 < ONE_DRAW_BYTES {
+                if args.2 < DRAW_ARGS_BYTES {
                     return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
                 }
                 declared.check(args.0, native.index, Wanted::Read)?;
@@ -2471,9 +2465,8 @@ impl ReferenceDevice {
                 let (args, offset, _) = words.range()?;
                 let (mut content, shape) = self.locked(args)?;
                 let start = usize::try_from(offset).ok()?;
-                let mut written = [0_u8; size_of::<u32>() * ONE_DRAW_WORDS];
-                let end = start + written.len();
-                written.copy_from_slice(content.of(args.generation, shape.bytes).get(start..end)?);
+                let end = start.checked_add(size_of::<DrawArgs>())?;
+                let written = content.of(args.generation, shape.bytes).get(start..end)?;
                 let (read, _) = written.as_chunks::<{ size_of::<u32>() }>();
                 // The vertices and the instances the card wrote: a draw of none draws nothing.
                 let [vertices, instances, ..] = read else {

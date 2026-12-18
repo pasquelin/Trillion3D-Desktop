@@ -21,16 +21,16 @@ use t3dd_base::RawHandle;
 use t3dd_gpu::{
     ATTACHMENT_WITHOUT_TARGET_USE, BufferId, BufferUsage, CHANNELS, CommandTape, CommandWords,
     DeviceObject, EXTENT_AXES, GROUP_AXES, GpuError, HandleKind, HandleTable, HandleWord,
-    LoadAction, Opcode, PLACE_FIELDS, PassKind, RenderCounts, Resolved,
-    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, TextureId, TextureUsage,
-    check_inside, faulty_command, misused_command,
+    LoadAction, Opcode, PLACE_FIELDS, PassKind, RenderCounts, SKIPPED_OUTSIDE_ITS_RESOURCE,
+    SkipReason, SkippedCommand, TextureId, TextureUsage, check_inside, faulty_command,
+    misused_command,
 };
 use t3dd_metal_bridge as bridge;
 
 use crate::device::{MetalDevice, blocked};
 use crate::encode_base::{later, skip};
 use crate::pipeline::PipelinePose;
-use crate::table::{Found, Native, widen};
+use crate::table::{Native, widen};
 
 /// Fixed (structure): the bit of the second word of a render pass that says it goes on from the
 /// tape before, as the recorder writes it.
@@ -235,7 +235,11 @@ impl MetalDevice {
                 let Some(word) = word_of(access.resource) else {
                     continue;
                 };
-                if let Ok(Some(resource)) = self.bridge_slot_of(handles, word) {
+                let resource = self
+                    .named(handles, word)
+                    .ok()
+                    .and_then(|held| held.as_deref().and_then(Native::bridge_slot));
+                if let Some(resource) = resource {
                     room.push(bridge::AccessEntry {
                         resource,
                         stages: access.stages,
@@ -265,20 +269,6 @@ impl MetalDevice {
             OpenPass::Compute => batch.end_compute(),
             OpenPass::None => {}
         }
-    }
-
-    /// The slot of the boundary of the buffer or the texture `word` names, live; `None` for an
-    /// object of another sort.
-    fn bridge_slot_of(
-        &self,
-        handles: &HandleTable<'_>,
-        word: HandleWord,
-    ) -> Result<Option<bridge::NativeSlot>, SkippedCommand> {
-        Ok(match self.named(handles, word)?.as_deref() {
-            Some(Native::Buffer { slot, .. } | Native::Texture { slot, .. }) => Some(*slot),
-            Some(Native::Ring { ring, .. }) => Some(ring.ring.slot()),
-            _ => None,
-        })
     }
 
     /// Encodes one command of drawing or of compute into `batch`.
@@ -493,35 +483,9 @@ impl MetalDevice {
         batch: &mut bridge::NativeBatch,
         state: &mut TapeEncoding<'_>,
     ) -> Result<(), SkippedCommand> {
-        let slot = match handles.resolve(word) {
-            Resolved::Live(slot) => slot,
-            Resolved::Stale => {
-                return Err((
-                    SkipReason::StaleHandle,
-                    GpuError::StaleHandle { object: "pipeline" },
-                ));
-            }
-            Resolved::Retiring => {
-                return Err((
-                    SkipReason::UseAfterDestroy,
-                    GpuError::UseAfterDestroy { object: "pipeline" },
-                ));
-            }
-        };
-        let (native, pose) = match self.objects().find(slot) {
-            Found::Live(held) => match held.as_deref() {
-                Some(Native::Pipeline { slot, pose }) => (*slot, *pose),
-                _ => return Err(misused_command("a pipeline handle on another object")),
-            },
-            Found::OtherDevice => {
-                return Err(faulty_command(GpuError::WrongDevice { object: "pipeline" }));
-            }
-            Found::Stale => {
-                return Err((
-                    SkipReason::StaleHandle,
-                    GpuError::StaleHandle { object: "pipeline" },
-                ));
-            }
+        let (native, pose) = match self.named_as(handles, word, "pipeline")?.as_deref() {
+            Some(Native::Pipeline { slot, pose }) => (*slot, *pose),
+            _ => return Err(misused_command("a pipeline handle on another object")),
         };
         match pose {
             PipelinePose::Render {
@@ -605,12 +569,11 @@ impl MetalDevice {
             })?;
         let offset = slice.offset();
         let target = slice.bytes();
-        let mut word = [0_u8; 4];
-        for (at, byte) in target.iter_mut().enumerate() {
-            if at.is_multiple_of(word.len()) {
-                word = words.word().to_le_bytes();
+        // One word of the tape per word of the slice, its last one cut to the bytes asked.
+        for chunk in target.chunks_mut(size_of::<u32>()) {
+            for (byte, value) in chunk.iter_mut().zip(words.word().to_le_bytes()) {
+                byte.write(value);
             }
-            byte.write(word[at % word.len()]);
         }
         let push = bridge::PushData {
             ring: ring.ring.slot(),

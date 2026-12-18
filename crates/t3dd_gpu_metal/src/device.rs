@@ -505,8 +505,8 @@ pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
         // The seal of the artifacts and the stencil and the samples not made yet, of the boundary
         // (`158-gpu-decision-069-validation.md` line 9; spec
         // `331-carte-graphique-metal-dessin-et-calcul` point 14): their own forms. The index of an
-        // artifact is known by the making of a pipeline, which says it
-        // (`crate::pipeline::pipeline_refusal`); under Metal nothing is turned off at the opening,
+        // artifact unsealed is known by the making of a pipeline, which says it (`crate::pipeline`,
+        // before the boundary); under Metal nothing is turned off at the opening,
         // so what an artifact needs is absent from the device.
         B::ArtifactUnsealed => GpuError::ArtifactUnsealed { artifact: None },
         B::ArtifactNeedsUnsupported { artifact, missing } => GpuError::ArtifactNeedsUnsupported {
