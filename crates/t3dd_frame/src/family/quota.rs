@@ -601,13 +601,18 @@ impl FamilyReads {
     }
 
     /// A replay gives the family of rank `family` the quota `quota`, from the step node 1 opens
-    /// next: taken in place of the one its regulator computes, until another value of it. A
-    /// rank past the families of the graph changes nothing. No allocation.
-    pub(crate) fn impose(&self, world: &mut World, family: usize, quota: u32) {
+    /// next: taken in place of the one its regulator computes, until another value of it; none
+    /// gives the family back to its regulator. A rank past the families of the graph changes
+    /// nothing. No allocation.
+    pub(crate) fn impose(&self, world: &mut World, family: usize, quota: Option<u32>) {
         if let Ok(mut steps) = world.resource_mut_at::<FamilySteps>(self.key)
             && let Some(state) = steps.families.get_mut(family)
         {
-            state.imposed = Some(quota);
+            // Given back, the regulator computes the quota again at the next step it opens.
+            if quota.is_none() && state.imposed.is_some() {
+                state.stale = true;
+            }
+            state.imposed = quota;
         }
     }
 

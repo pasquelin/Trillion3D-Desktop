@@ -39,7 +39,10 @@ images onward, and until then a value written changes nothing on screen.
 all, waits for the next service point of each track: there its clock is reloaded, and the first
 step not yet played is the first at the new rate; no time is lost or played twice. The value
 runs, and `setting.get` says it, once the clock is reloaded. `frame.sim.step_mode` (`fixed` or
-`variable`) takes effect at the next boundary of each track.
+`variable`) takes effect at the next boundary of each track. `lockstep` runs at a fixed step: a
+track that asks a variable step plays fixed steps there, and its variable step comes back when
+it leaves `lockstep`. `frame.status` shows the step mode in effect beside the one asked, and the
+journal says it with the code `frame.variable_step_in_lockstep`.
 
 ```
 t3dd call setting.set --args '{"name": "frame.sim.rate_hz", "value": "60"}'
@@ -860,12 +863,24 @@ since the step before). Both are recorded in the history of the track (`frame.hi
 kinds `quota` and `tick`). A replay gives them back, so that the world is the same on any
 machine: it fills the resource `ReplayedValues` of the world of the track with `StepValue`
 entries, each dated at its step (`StepValue::Quota { family, quota }`, `StepValue::Duration`).
-At each boundary, node 1 moves the values due into the dated queue of the track, as much as it
-has room, and applies them in place of computing them: a quota stays in force until another
-value of its family; a duration replaces that of the variable step it is dated at, and the clock
-of the track goes on from the end of that step. A track at a fixed step ignores a duration. The
+At each boundary, node 1 applies the values due in place of computing them, in the order of
+their steps among the versions of the settings dated for the track; they take no room in its
+dated queue, so a full queue never puts one off. A quota stays in force until another value of
+its family; given late, it holds from the first step it can. A duration replaces that of the
+variable step it is dated at, and only that one: it waits while its step does not play (a lot
+without a step, a step a pause cuts), and a duration given after its step has played is
+dropped. The clock of the track goes on from the end of that step. A track at a fixed step
+ignores a duration. A quota of `None` (`StepValue::Quota` with no quota) gives the family back
+to its regulator. The
 list is reserved once (`ReplayedValues::with_capacity`) and never grows: `push` gives a value
 back when it is full. Nothing is allocated on the thread of the loop.
+
+**Fingerprints of the world.** `frame.fingerprint.every_ticks` (per track; 120 in development, 0
+in a shipped game) keeps a fingerprint of the world every that many steps, which
+`frame.history.read` gives with `kind: "fingerprint"`. A world whose settings do not hold it
+takes 0: no fingerprint. An interval that asks more fingerprints than the ring holds (a shorter
+one, or one that leaves 0) asks the next service of the track, which reserves the ring anew off
+the steps; until then the ring reaches back less far.
 
 ## Looking at it
 
@@ -910,6 +925,7 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 | `world.track_name_taken` | `world.track.open` asked a name a living track holds: said by `world.track.opened` |
 | `world.track_asks_full` | as many births wait as `frame.tracks.limit`: ask again once `world.track.opened` said the births before |
 | `frame.main_track_removed` | `world.track.close` named the main track: it carries the service of the settings and the global commands, and is never removed |
+| `frame.variable_step_in_lockstep` | said in the journal, never an error of a call: a track asks a variable step in `lockstep`, which runs at a fixed step; it plays fixed steps until it leaves `lockstep` |
 | `frame.main_service_missing` | a track was made the main track, but its graph of service is not the main one: the main track carries the service of the settings, so it needs that graph |
 | `frame.returns_full` | the first node of a step found the list of the settings it gives back full: a fault of the loop, never a version of the settings put off; the track pauses |
 | `frame.node_input_not_lot` | a node of a step received something that is not the work of a track: a fault of the loop; the track pauses |

@@ -76,6 +76,13 @@ pub(crate) struct PrintHistory {
     ring: HistoryRing<PrintRecord>,
     /// `frame.fingerprint.every_ticks`, as the copies of the world last said it.
     every: u32,
+    /// The steps of the window the ring was reserved for.
+    steps: NonZeroUsize,
+    /// The records the ring holds.
+    room: NonZeroUsize,
+    /// The interval in force asks more records than the ring holds: the next lot of service
+    /// reserves it anew (`reserve_short`).
+    short: bool,
 }
 
 impl PrintHistory {
@@ -86,15 +93,32 @@ impl PrintHistory {
         every: u32,
         post: Arc<HistoryPost<PrintRecord>>,
     ) -> Self {
+        let room = prints_for(steps, every);
         Self {
-            ring: HistoryRing::new(prints_for(steps, every), post),
+            ring: HistoryRing::new(room, post),
             every,
+            steps,
+            room,
+            short: false,
         }
     }
 
     /// Its ring reserved anew for `steps` steps at the interval in force. Off the steps.
     pub(crate) fn reserve_anew(&mut self, steps: NonZeroUsize) {
-        self.ring.reserve_anew(prints_for(steps, self.every));
+        self.steps = steps;
+        self.room = prints_for(steps, self.every);
+        self.ring.reserve_anew(self.room);
+        self.short = false;
+    }
+
+    /// Its ring reserved anew for its window when the interval in force asks more records than
+    /// it holds: node S6, in a lot of service, off the steps. Whether it reserved.
+    pub(crate) fn reserve_short(&mut self) -> bool {
+        if !self.short {
+            return false;
+        }
+        self.reserve_anew(self.steps);
+        true
     }
 
     /// The box of this track leaves this ring: the next one numbers after it.
@@ -102,10 +126,13 @@ impl PrintHistory {
         self.ring.retire();
     }
 
-    /// The interval the copies say now. The ring keeps its room: a shorter interval than the one
-    /// it was reserved for reaches back less far, until the next reserve.
-    pub(crate) fn follow(&mut self, every: u32) {
+    /// The interval the copies say now. An interval that asks more records than the ring holds
+    /// (a shorter one, or one that leaves 0) reaches back less far until the next lot of service
+    /// reserves the ring anew: whether one must. No allocation.
+    pub(crate) fn follow(&mut self, every: u32) -> bool {
         self.every = every;
+        self.short = prints_for(self.steps, every) > self.room;
+        self.short
     }
 
     /// The end of step `tick` in `world`: its fingerprint written when the interval divides
@@ -140,6 +167,28 @@ mod tests {
         let mut words = PrintRecord::EMPTY_WORDS;
         record.to_words(&mut words);
         assert_eq!(PrintRecord::from_words(&words), record);
+    }
+
+    #[test]
+    fn an_interval_that_leaves_zero_reserves_the_ring_anew() {
+        let post = Arc::new(HistoryPost::new());
+        let steps = NonZeroUsize::new(8).unwrap_or(NonZeroUsize::MIN);
+        let mut prints = PrintHistory::new(steps, 0, Arc::clone(&post));
+        // From 0 to every step: the ring of one record asks a reserve anew, off the steps.
+        assert!(prints.follow(1));
+        assert!(prints.reserve_short());
+        assert!(!prints.reserve_short(), "reserved once");
+        for tick in 0..8 {
+            prints.ring.push(PrintRecord {
+                tick,
+                hash: ContentHash([0; CONTENT_HASH_BYTES]),
+            });
+        }
+        let mut kept = 0;
+        let _ = post.read(None, 64, |_, _| kept += 1);
+        assert_eq!(kept, 8, "the window of every step kept");
+        // A longer interval asks less than the ring holds: nothing to reserve.
+        assert!(!prints.follow(2));
     }
 
     #[test]

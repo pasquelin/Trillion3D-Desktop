@@ -2,7 +2,8 @@
 //! order it was dated (`docs/design/frame.md` §3.4, §3.7 node 1 (c); `reglages.md` §3.10).
 //! And the values of steps a replay gives a track (`frame.md` amendment 14 point 129 (b)): the
 //! quota of a family and the duration of a variable step, as the history recorded them, which
-//! node 1 applies in place of computing them.
+//! node 1 applies in place of computing them, in the order of their steps among the entries of
+//! the queue (spec 343, precision 10).
 
 use std::collections::VecDeque;
 
@@ -15,20 +16,19 @@ pub enum DatedItem {
     /// A version of the settings for this track: its changed fields, already resolved,
     /// applied at step 1c of the boundary (`reglages.md` §3.10, point 5).
     Settings(TrackDelta),
-    /// A value of a step a replay gives, applied by node 1 in place of the value it computes.
-    StepValues(StepValue),
 }
 
 /// A value of a step, as the history of a track recorded it and a replay gives it back.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StepValue {
     /// From its step on, the family of this rank in the graph of the steps takes this quota
-    /// (a record of `t3dd.frame.quota.v1`), until another value of it.
+    /// (a record of `t3dd.frame.quota.v1`), until another value of it; no quota gives the
+    /// family back to its regulator, which computes its quota again from that step.
     Quota {
         /// The rank of the family in the graph of the steps of the track.
         family: u16,
-        /// The units of all its nodes at each step.
-        quota: u32,
+        /// The units of all its nodes at each step; none, the quota its regulator computes.
+        quota: Option<u32>,
     },
     /// The duration of its step, in nanoseconds, when the track plays at a variable step (the
     /// last word of a record of `t3dd.frame.record.v1`). A track at a fixed step ignores it.
@@ -89,13 +89,6 @@ impl DatedQueue {
         at
     }
 
-    /// A value of a step a replay gives, dated at step `at`. Node 1 moves it here from the
-    /// values of its world (`ReplayedValues`) only while the queue has room: the queue never
-    /// grows.
-    pub(crate) fn push_step_value(&mut self, at: TickIndex, value: StepValue) {
-        self.push(at, DatedItem::StepValues(value));
-    }
-
     /// Places `item` for the boundary of step `at`, after every entry already dated at or
     /// before it.
     fn push(&mut self, at: TickIndex, item: DatedItem) {
@@ -139,8 +132,9 @@ impl DatedQueue {
 
 /// The values of steps a replay gives a track, in the order of their steps: a resource of the
 /// world of the track, filled by the replay (its host, or one of its systems), reserved once and
-/// never grown. At each boundary, node 1 moves those due into the dated queue of the track, as
-/// much as it has room, where they apply in the order they were dated.
+/// never grown. At each boundary, node 1 applies those due straight from here, in the order of
+/// their steps among the entries of the dated queue: they take no room in the queue, so a full
+/// queue never puts one off.
 #[derive(Debug, Default)]
 pub struct ReplayedValues {
     entries: VecDeque<(TickIndex, StepValue)>,
@@ -169,13 +163,15 @@ impl ReplayedValues {
         Ok(())
     }
 
-    /// The earliest value due at the boundary of step `tick`. No allocation.
+    /// The earliest value and its step, left in place. No allocation.
     #[inline]
-    pub(crate) fn pop_due(&mut self, tick: TickIndex) -> Option<(TickIndex, StepValue)> {
-        if self.entries.front()?.0 <= tick {
-            self.entries.pop_front()
-        } else {
-            None
-        }
+    pub(crate) fn front(&self) -> Option<(TickIndex, StepValue)> {
+        self.entries.front().copied()
+    }
+
+    /// Takes the earliest value out: node 1 applied it, or dropped it late. No allocation.
+    #[inline]
+    pub(crate) fn drop_front(&mut self) {
+        let _ = self.entries.pop_front();
     }
 }

@@ -115,3 +115,61 @@ fn variable_step_is_recorded_and_replayed() {
         );
     });
 }
+
+/// Fixed (test): the steps a second of the track without the setting of its fingerprints.
+const PRINT_TRACK_HZ: u32 = 120;
+
+/// Fixed (test): the cycles the track without the setting of its fingerprints plays, one step
+/// due at each.
+const PRINT_CYCLES: u64 = 12;
+
+#[test]
+fn a_world_without_its_fingerprint_setting_takes_none() {
+    within(|| {
+        // A world whose copies hold no `frame.fingerprint.every_ticks`: the value of a game
+        // shipped, no fingerprint, never the value of development.
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let mut world = trial_world();
+        let step = bound_step(
+            &rig,
+            &mut world,
+            StepTemplate::ordinary(),
+            &[StepSystem::core(&super::trial::SECOND)],
+        );
+        let graphs = TrackGraphs {
+            step,
+            service: idle(&rig),
+            more: Vec::new(),
+        };
+        let spec = spec(
+            "l7.prints",
+            Rate::whole(PRINT_TRACK_HZ),
+            StepMode::Fixed,
+            false,
+        );
+        let track = rig
+            .conductor
+            .add_track(&rig.scheduler, spec, world, graphs)
+            .unwrap_or_else(|error| panic!("the track was not added: {error}"));
+        let (board, reader) = t3dd_frame::commands::StatusBoard::new();
+        rig.conductor.set_status_board(Some(Box::new(board)));
+        let registry = t3dd_command::test_support::test_registry(
+            &[&t3dd_frame::commands::FRAME_SET],
+            vec![Box::new(reader)],
+        )
+        .unwrap_or_else(|said| panic!("{said}"));
+        let start = rig.conductor.time().0;
+        let step_ns = 1_000_000_000 / u64::from(PRINT_TRACK_HZ);
+        for cycle in 0..PRINT_CYCLES {
+            rig.cycle_then_back(Nanos(start + cycle * step_ns));
+        }
+        rig.settle(Nanos(start + PRINT_CYCLES * step_ns));
+        let page: t3dd_frame::commands::HistoryPage = t3dd_command::test_support::result_now(
+            &registry,
+            t3dd_frame::commands::FrameHistoryReadCommand::NAME,
+            &format!(r#"{{"track":"{}","kind":"fingerprint"}}"#, track.to_raw()),
+        )
+        .unwrap_or_else(|said| panic!("{said}"));
+        assert!(page.fingerprints.is_empty(), "no fingerprint: {page:?}");
+    });
+}

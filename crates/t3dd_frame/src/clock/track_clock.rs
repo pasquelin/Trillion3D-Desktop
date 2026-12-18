@@ -275,10 +275,22 @@ impl TrackClock {
         self.mode
     }
 
-    /// The step mode.
+    /// The step mode in effect: the one `frame.sim.step_mode` asks, but a fixed step in
+    /// `lockstep`, which refuses a variable step (`frame.md` amendment 5 point 1). The step mode
+    /// asked comes back when the track leaves `lockstep`.
     #[inline]
     pub fn step_mode(&self) -> StepMode {
-        self.step_mode
+        if self.mode == ClockMode::Lockstep {
+            StepMode::Fixed
+        } else {
+            self.step_mode
+        }
+    }
+
+    /// Whether the step mode asked is refused by the clock mode: a variable step in `lockstep`.
+    #[inline]
+    pub fn step_mode_refused(&self) -> bool {
+        self.mode == ClockMode::Lockstep && self.step_mode == StepMode::Variable
     }
 
     /// The bounds of catching up, as they run.
@@ -336,7 +348,7 @@ impl TrackClock {
 
     /// When the next step is due.
     pub fn next_due(&self) -> Due {
-        match (self.mode, self.step_mode) {
+        match (self.mode, self.step_mode()) {
             (ClockMode::AsFastAsPossible, _) => Due::Now,
             (ClockMode::Lockstep, _) | (_, StepMode::Variable) => Due::NextImage,
             (ClockMode::Realtime, StepMode::Fixed) => Due::At(self.next_due_at),
@@ -369,7 +381,7 @@ impl TrackClock {
     /// came. A read before it computes the value itself, and keeps nothing.
     #[inline]
     pub fn settle_beats(&mut self) {
-        if self.step_mode == StepMode::Fixed
+        if self.step_mode() == StepMode::Fixed
             && let Some(beats) = &mut self.external
             && beats.unsettled
         {
@@ -384,17 +396,11 @@ impl TrackClock {
     /// played, the drop is counted and given back, and the track restarts on time from the
     /// same step. The lot's steps are begun by `complete_lot`; no allocation.
     ///
-    /// `lockstep` is at a fixed step: a variable step is ignored in `lockstep`, and a debug build
-    /// says so.
+    /// `lockstep` is at a fixed step: a variable step is refused there (`step_mode`).
     pub fn plan_lot(&mut self, now: Nanos, pending: u32) -> LotPlan {
         let room = self.limits.max_pending_ticks.saturating_sub(pending);
         let mut plan = LotPlan::none(self.next, self.anchor, self.step);
-        let lockstep = self.mode == ClockMode::Lockstep;
-        debug_assert!(
-            !(lockstep && self.step_mode == StepMode::Variable),
-            "a variable step is refused in lockstep"
-        );
-        if self.step_mode == StepMode::Variable && !lockstep {
+        if self.step_mode() == StepMode::Variable {
             if room > 0 {
                 let duration = self.variable_duration(now);
                 plan.ticks = 1;
@@ -562,8 +568,14 @@ impl TrackClock {
     /// The clock mode changes: `frame.clock_mode`, applied at the boundary; the next step is
     /// due at once (under an external source, at its next beat).
     pub fn set_mode(&mut self, mode: ClockMode, now: Nanos) {
+        let step_mode = self.step_mode();
         self.mode = mode;
-        self.re_anchor(now);
+        if self.step_mode() == step_mode {
+            self.re_anchor(now);
+        } else {
+            // In or out of lockstep, a variable step asked: the steps go on at the rate.
+            self.reload_rate(self.anchor.rate, now);
+        }
     }
 
     /// The step mode changes: `frame.sim.step_mode`, applied at step 1c of step k and
@@ -1067,18 +1079,28 @@ mod tests {
         assert_eq!(beats.last_due, None);
     }
 
-    #[cfg(debug_assertions)]
     #[test]
-    #[should_panic(expected = "a variable step is refused in lockstep")]
-    fn variable_step_in_lockstep_is_said() {
+    fn variable_step_in_lockstep_plays_fixed_steps() {
         let rate = Rate::whole(120);
         let mut clock = TrackClock::new(
             rate,
             StepMode::Variable,
-            settings(ClockMode::Lockstep, rate),
+            settings(ClockMode::Realtime, rate),
             Nanos(0),
         );
-        let _ = clock.plan_lot(Nanos(0), 0);
+        // A variable step of the real time gone by, before the track enters lockstep.
+        let plan = clock.plan_lot(Nanos(3_000_000), 0);
+        assert_eq!(plan.variable_ns, Some(3_000_000));
+        clock.complete_lot(&plan, plan.ticks);
+        clock.set_mode(ClockMode::Lockstep, Nanos(4_000_000));
+        // In lockstep the variable step is refused: fixed steps of the rate, one turn of them.
+        assert_eq!(clock.step_mode(), StepMode::Fixed);
+        let plan = clock.plan_lot(Nanos(5_000_000), 0);
+        assert_eq!(plan.variable_ns, None);
+        assert_eq!(plan.step, SimStep::of_rate(rate));
+        // Out of lockstep, the step mode asked comes back.
+        clock.set_mode(ClockMode::Realtime, Nanos(6_000_000));
+        assert_eq!(clock.step_mode(), StepMode::Variable);
     }
 
     #[test]

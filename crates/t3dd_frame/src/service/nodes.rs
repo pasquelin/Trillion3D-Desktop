@@ -613,6 +613,13 @@ impl ExclusiveTask for ServiceEnd {
             reserve.done = true;
             served.progress = served.progress.saturating_add(1);
         }
+        // The ring of the fingerprints, too short for the interval node 1 read: reserved anew
+        // here, off the steps. A test of a flag when it holds.
+        if let Some(history) = history.as_mut()
+            && history.reserve_short()
+        {
+            served.progress = served.progress.saturating_add(1);
+        }
         if let Some(load) = served.main.as_deref_mut()
             && load.image_rings.reserve()
         {

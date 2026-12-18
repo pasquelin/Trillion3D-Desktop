@@ -66,8 +66,8 @@ use crate::publish::{ConsumerTracks, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder, SkippedRun};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
 use crate::settings::{
-    FrameFingerprintSettings, FrameHistorySettings, FrameOutputSettings, FrameRunSettings,
-    FrameServiceSettings, FrameTimeSettings, OutputBoardSettings, read_copy,
+    FrameHistorySettings, FrameOutputSettings, FrameRunSettings, FrameServiceSettings,
+    FrameTimeSettings, OutputBoardSettings, read_copy,
 };
 use crate::step::{CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
 use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
@@ -2682,13 +2682,13 @@ impl FrameConductor {
             history.with_quotas(QuotaHistory::new(steps, families, Arc::clone(post)));
         }
         // The history of the fingerprints of its world, reserved with it for the interval its
-        // copies say: one record, never written, at 0.
+        // copies say: one record, never written, at 0. Copies that do not hold the interval
+        // take 0, the value of a game shipped: no fingerprint, never the value of development.
         if let Some(post) = self
             .print_history
             .get_or_set(usize::from(id.to_raw()), || Arc::new(HistoryPost::new()))
         {
-            let every =
-                every_ticks(world).unwrap_or(FrameFingerprintSettings::default().every_ticks);
+            let every = every_ticks(world).unwrap_or_default();
             history.with_prints(PrintHistory::new(steps, every, Arc::clone(post)));
         }
         Some((history, steps))
@@ -2745,6 +2745,7 @@ impl FrameConductor {
                 fell_back = true;
             }
         }
+        say_step_mode_refused(&sim);
         let anchor = sim.clock.anchor();
         let step = sim.clock.step();
         let pending = usize::try_from(settings.limits.max_pending_ticks).unwrap_or(usize::MAX);
@@ -8812,7 +8813,22 @@ fn take_clock_mode(
     rest.wake(sim, now);
     sim.clock.set_mode(mode, now);
     entry.lockstep_done = false;
+    say_step_mode_refused(sim);
     true
+}
+
+/// The journal says, with its code, that the clock of `sim` refuses its variable step in
+/// `lockstep`: it plays fixed steps there. Nothing for a combination the clock takes.
+fn say_step_mode_refused(sim: &SimTrack) {
+    if sim.clock.step_mode_refused() {
+        t3dd_journal::journal!(
+            warn,
+            crate::CHANNEL,
+            "the track {} asks a variable step in lockstep, which runs at a fixed step ({}): it plays fixed steps until it leaves lockstep",
+            sim.name,
+            super::codes::VARIABLE_STEP_IN_LOCKSTEP.as_str()
+        );
+    }
 }
 
 /// A ring or a clock said reloaded (`reloaded` not empty) waits for node S1 of the main track:
@@ -8882,6 +8898,7 @@ fn follow_clock(
     {
         rest.wake(sim, now);
         sim.clock.set_step_mode(step_mode, now);
+        say_step_mode_refused(sim);
     }
     let rate = clock.rate_hz.unwrap_or_else(|| sim.clock.rate());
     let wanted = clock.clock_settings(mode, rate, master);

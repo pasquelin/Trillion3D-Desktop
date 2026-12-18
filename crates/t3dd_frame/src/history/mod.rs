@@ -600,8 +600,10 @@ impl StepHistory {
 
     /// The settings `frame.history.*` as the copies of `world` say them now, after a version
     /// was applied: whether the hours are noted, and the limits of a read. A value the copies
-    /// do not hold stays as it was. Off the steps but at a version applied.
-    pub(crate) fn follow(&mut self, world: &World) {
+    /// do not hold stays as it was. Off the steps but at a version applied. Whether the ring of
+    /// the fingerprints asks a reserve anew, which the next lot of service makes
+    /// (`reserve_short`).
+    pub(crate) fn follow(&mut self, world: &World) -> bool {
         let read = read_copy(world, FrameHistorySettings::DECL, |copy| {
             let limit_of = |setting: SettingRef| {
                 copy.read(setting.field)
@@ -614,13 +616,15 @@ impl StepHistory {
                 limit_of(FrameHistorySettings::READ_LIMIT_MAX),
             ))
         });
-        if let Some(prints) = self.prints.as_mut()
+        let short = if let Some(prints) = self.prints.as_mut()
             && let Some(every) = every_ticks(world)
         {
-            prints.follow(every);
-        }
+            prints.follow(every)
+        } else {
+            false
+        };
         let Some((step_times, limit, most)) = read else {
-            return;
+            return short;
         };
         if let Some(step_times) = step_times {
             self.step_times = step_times;
@@ -628,6 +632,15 @@ impl StepHistory {
         if let Some((limits, track)) = &self.limits {
             limits.follow(*track, limit, most);
         }
+        short
+    }
+
+    /// The ring of the fingerprints reserved anew when its interval asks more records than it
+    /// holds: node S6, in a lot of service, off the steps. Whether it reserved.
+    pub(crate) fn reserve_short(&mut self) -> bool {
+        self.prints
+            .as_mut()
+            .is_some_and(PrintHistory::reserve_short)
     }
 
     /// Whether the hours of the steps are noted.

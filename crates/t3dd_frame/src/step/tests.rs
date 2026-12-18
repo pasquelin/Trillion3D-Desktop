@@ -795,6 +795,104 @@ fn full_returns_fail_the_boundary() -> Outcome {
     Ok(())
 }
 
+/// Fixed (test): the duration of a variable step a replay gives, and the one the track computed.
+const REPLAYED_NS: u64 = 7_000_000;
+const COMPUTED_NS: u64 = 1_000_000;
+
+/// The reader lot with `values` given to its world, the graph installed in `scheduler`.
+fn replayed_lot(
+    test: &TestScheduler,
+    versions: &mut Versions,
+    values: &[(u64, crate::track::StepValue)],
+) -> Outcome<(t3dd_tasks::GraphSlot, TrackLot)> {
+    let (bound, mut lot) = reader_lot(&test.0, versions)?;
+    let slot = test.0.reserve_graph_slot()?;
+    if test.0.install_graph(slot, bound).is_err() {
+        return Err("the graph was not installed".into());
+    }
+    let mut replayed = crate::track::ReplayedValues::with_capacity(values.len().max(1));
+    for &(at, value) in values {
+        if replayed.push(TickIndex(at), value).is_err() {
+            return Err("the values have room".into());
+        }
+    }
+    lot.world.insert_resource(replayed)?;
+    Ok((slot, lot))
+}
+
+/// Arms `lot` for `ticks` steps from `first`, at a variable step of `COMPUTED_NS`.
+fn arm_variable(lot: &mut TrackLot, first: u64, ticks: u32) {
+    arm(lot, TickIndex(first), ticks);
+    lot.plan.variable_ns = Some(COMPUTED_NS);
+}
+
+#[test]
+fn replayed_duration_waits_for_the_lot_that_opens_its_step() -> Outcome {
+    let mut test = scheduler()?;
+    let mut versions = Versions::new()?;
+    let duration = crate::track::StepValue::Duration(REPLAYED_NS);
+    let (slot, mut lot) = replayed_lot(&test, &mut versions, &[(0, duration)])?;
+    // A lot without a step at step 0: the duration of step 0 waits, never dropped.
+    arm_variable(&mut lot, 0, 0);
+    let (_, me, port, keep) = &mut test;
+    let back = play(me, *port, keep, slot, VersionBase(0), Box::new(lot))?;
+    let base = back.report.version_base_end;
+    let mut input = back.input;
+    let lot = lot_in(&mut *input)?;
+    // The lot that opens step 0 plays it for the duration the replay gave.
+    arm_variable(lot, 0, 1);
+    let back = play(me, *port, keep, slot, base, input)?;
+    assert!(
+        matches!(back.outcome, RunOutcome::Done),
+        "{:?}",
+        back.outcome
+    );
+    let mut input = back.input;
+    let lot = lot_in(&mut *input)?;
+    assert_eq!(lot.plan.variable_ns, Some(REPLAYED_NS));
+    test.0.release_graph_slot(slot)?;
+    Ok(())
+}
+
+#[test]
+fn replayed_duration_applies_with_a_full_queue_and_only_at_its_step() -> Outcome {
+    let mut test = scheduler()?;
+    let mut versions = Versions::new()?;
+    let track = TrackId::MAIN;
+    let duration = crate::track::StepValue::Duration(REPLAYED_NS);
+    let (slot, mut lot) = replayed_lot(&test, &mut versions, &[(0, duration)])?;
+    // The dated queue full of versions for a later step: no room left for the values.
+    while lot.queue.free() > 0 {
+        lot.queue
+            .push_settings(versions.next(track)?, TickIndex(100));
+    }
+    arm_variable(&mut lot, 0, 1);
+    let (_, me, port, keep) = &mut test;
+    let back = play(me, *port, keep, slot, VersionBase(0), Box::new(lot))?;
+    let base = back.report.version_base_end;
+    let mut input = back.input;
+    let lot = lot_in(&mut *input)?;
+    // Step 0 played for the duration of the replay, the queue full or not.
+    assert_eq!(lot.plan.variable_ns, Some(REPLAYED_NS));
+    // A value dated at step 0 given late, at step 1: it never fixes step 1.
+    let late = crate::track::StepValue::Duration(2 * REPLAYED_NS);
+    if lot
+        .world
+        .resource_mut::<crate::track::ReplayedValues>()?
+        .push(TickIndex(0), late)
+        .is_err()
+    {
+        return Err("the values have room".into());
+    }
+    arm_variable(lot, 1, 1);
+    let back = play(me, *port, keep, slot, base, input)?;
+    let mut input = back.input;
+    let lot = lot_in(&mut *input)?;
+    assert_eq!(lot.plan.variable_ns, Some(COMPUTED_NS));
+    test.0.release_graph_slot(slot)?;
+    Ok(())
+}
+
 /// The graph of a step of the reader of the marks, bound to a world born in `versions`, and the
 /// lot of steps of that world.
 fn reader_lot(
@@ -1152,6 +1250,10 @@ fn a_boundary_its_world_refuses_leaves_no_table_open() -> Outcome {
 /// that no push allocates in the count.
 static REPLAY_SEEN: std::sync::Mutex<Vec<(u64, u32)>> = std::sync::Mutex::new(Vec::new());
 
+/// Held by a run of the family of the replay for its whole length: the tests that run it share
+/// the units seen and the speed of the machine, so they run one at a time.
+static REPLAY_ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The nanoseconds the system of the family of the replay turns at each step: the speed of the
 /// machine of a run.
 static REPLAY_TURN_NS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
@@ -1195,9 +1297,10 @@ type QuotaRun = (Vec<crate::history::QuotaRecord>, Vec<(u64, u32)>, f64);
 
 /// A run of the family of the replay over the lots of `counted_lots`, its system turning
 /// `turn_ns` at each step, the quotas `replayed` given to its world: the allocations of node 1,
-/// which moves them into the dated queue and imposes them, counted with the rest.
-fn quota_run(turn_ns: u64, replayed: &[crate::history::QuotaRecord]) -> Outcome<QuotaRun> {
+/// which takes them among the entries of the dated queue and imposes them, counted with the rest.
+fn quota_run(turn_ns: u64, replayed: &[(u64, crate::track::StepValue)]) -> Outcome<QuotaRun> {
     use t3dd_base::sync::MutexThroughPoison;
+    let _alone = REPLAY_ALONE.locked();
     REPLAY_TURN_NS.store(turn_ns, Ordering::Release);
     {
         let mut seen = REPLAY_SEEN.locked();
@@ -1215,12 +1318,8 @@ fn quota_run(turn_ns: u64, replayed: &[crate::history::QuotaRecord]) -> Outcome<
     let template = StepTemplate::ordinary().with_families(families);
     let mut world = world(0)?;
     let mut values = crate::track::ReplayedValues::with_capacity(replayed.len().max(1));
-    for record in replayed {
-        let value = crate::track::StepValue::Quota {
-            family: record.family,
-            quota: record.quota,
-        };
-        if values.push(TickIndex(record.tick), value).is_err() {
+    for &(tick, value) in replayed {
+        if values.push(TickIndex(tick), value).is_err() {
             return Err("the values have room".into());
         }
     }
@@ -1265,13 +1364,62 @@ fn family_quota_is_recorded_and_replayed() -> Outcome {
     );
     // A slower machine, given the quotas recorded: the same units at every step, in the
     // allocations of a step that computes them.
-    let (replayed, replayed_seen, slow_mean) = quota_run(SLOW_TURN_NS, &recorded)?;
+    let given: Vec<_> = recorded
+        .iter()
+        .map(|record| {
+            let value = crate::track::StepValue::Quota {
+                family: record.family,
+                quota: Some(record.quota),
+            };
+            (record.tick, value)
+        })
+        .collect();
+    let (replayed, replayed_seen, slow_mean) = quota_run(SLOW_TURN_NS, &given)?;
     assert!(
         slow_mean > fast_mean,
         "the second machine is slower ({slow_mean} against {fast_mean} per unit)"
     );
     assert_eq!(replayed_seen, seen, "the same units at every step");
     assert_eq!(replayed, recorded, "the same quotas recorded");
+    Ok(())
+}
+
+/// Fixed (test): the quota a replay imposes on the family of the replay, and the step it gives
+/// the family back to its regulator.
+const IMPOSED_QUOTA: u32 = 3;
+const RELEASED_AT: u64 = 12;
+
+#[test]
+fn replayed_quota_without_a_value_gives_the_family_back_to_its_regulator() -> Outcome {
+    let family = 0;
+    let given = [
+        (
+            0,
+            crate::track::StepValue::Quota {
+                family,
+                quota: Some(IMPOSED_QUOTA),
+            },
+        ),
+        (
+            RELEASED_AT,
+            crate::track::StepValue::Quota {
+                family,
+                quota: None,
+            },
+        ),
+    ];
+    let (_, seen, _) = quota_run(0, &given)?;
+    let (imposed, computed): (Vec<_>, Vec<_>) =
+        seen.iter().partition(|(tick, _)| *tick < RELEASED_AT);
+    assert!(!imposed.is_empty() && !computed.is_empty(), "{seen:?}");
+    assert!(
+        imposed.iter().all(|(_, units)| *units == IMPOSED_QUOTA),
+        "the quota of the replay until it is released: {seen:?}"
+    );
+    assert!(
+        computed.iter().any(|(_, units)| *units != IMPOSED_QUOTA),
+        "the regulator computes the quota again: {seen:?}"
+    );
     Ok(())
 }
 
