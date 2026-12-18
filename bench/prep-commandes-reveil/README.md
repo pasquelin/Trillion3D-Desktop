@@ -1,7 +1,7 @@
 # Banc — prep-commandes-reveil
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), banc 1 de la demande de l'architecte de `docs/design/commandes.md`
+porte »), banc 1 de la demande de l'architecte de `docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md`
 (`docs/plan/P1-bancs-preparatoires/commandes.md`, qui fait foi). Il ne mesure que des
 bibliothèques tierces et des appels de la plateforme ; aucune logique du moteur, aucune
 crate.
@@ -419,7 +419,7 @@ les durées réelles (`seconds`, `runs[].seconds`, `control_runs`).
 1.2.5 (MIT), `nix` 0.32.0 (MIT), `gdt-cpus` 0.2606.1 (MIT OR Apache-2.0), `stats_alloc`
 0.1.10 (MIT), `serde_json` 1.0.154 (MIT OR Apache-2.0).
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : un banc préparatoire compare des bibliothèques tierces.
 

@@ -2,14 +2,14 @@
 //! D16 of the defaults a design avoids; and in each study of Trillion3D, the note that it gives
 //! notions and no ceiling (DEC-057), with references to the rules under their current names.
 
-use super::{DESIGNS, Found, SPECS};
-use crate::layout::{MARKDOWN_EXTENSION, SECTION_HEADING};
+use super::Found;
+use crate::layout::{SECTION_HEADING, SpecDoc, spec_doc};
 use crate::repository::File;
-use crate::spec_index::{DEFAULTS, SPEC_HEAD, SPEC_INDEX};
+use crate::spec_index::{DEFAULTS, SPEC_HEAD};
 use crate::text::numbered_lines;
 
-/// The files of the folder of the specs that are no specs: its index and the head of P1.
-const NOT_SPECS: &[&str] = &[SPEC_INDEX, SPEC_HEAD];
+/// The files among the studies of the reference app that are no specs: the head of P1.
+const NOT_SPECS: &[&str] = &[SPEC_HEAD];
 /// The sections every spec holds: a line that holds each text.
 const SPEC_SECTIONS: &[&str] = &[
     "## 4. Flux de bout en bout",
@@ -19,8 +19,6 @@ const SPEC_SECTIONS: &[&str] = &[
     "## 16. Actions et états pilotables",
 ];
 
-/// The file of the folder of the designs that is no design: its index.
-const NOT_DESIGNS: &[&str] = &["docs/design/README.md"];
 /// The sections every design holds.
 const DESIGN_SECTIONS: &[&str] = &[
     "## 7. Défauts évités",
@@ -32,9 +30,8 @@ const DESIGN_SECTIONS: &[&str] = &[
     "## 16. Validation",
 ];
 
-/// The folder of the studies, and how the name of a study of Trillion3D starts; a study is a file
-/// of Markdown.
-const REFERENCES: &str = "docs/references";
+/// How the name of a study of Trillion3D starts; a study is a file of Markdown right in a folder
+/// of studies (`etudes/` of a spec, or the general studies).
 const STUDY_PREFIX: &str = "trillion3d-";
 /// The note every study of Trillion3D carries (DEC-057).
 const STUDY_NOTE: &str = "Notions, pas plafond (DEC-057)";
@@ -51,16 +48,19 @@ enum Kind {
     Study,
 }
 
-/// What `file` is to the section, if it is anything.
+/// What `file` is to the section, if it is anything: the `fiche.md` of a lot, the indexes and
+/// the parts of a spec or of a design are nothing to it.
 fn kind(file: &File) -> Option<Kind> {
-    if directly_in(file, SPECS).is_some() {
-        (!NOT_SPECS.contains(&file.path.as_str())).then_some(Kind::Spec)
-    } else if directly_in(file, DESIGNS).is_some() {
-        (!NOT_DESIGNS.contains(&file.path.as_str())).then_some(Kind::Design)
-    } else {
-        directly_in(file, REFERENCES)
+    match spec_doc(&file.path)? {
+        SpecDoc::ReferenceStudy => (!NOT_SPECS.contains(&file.path.as_str())).then_some(Kind::Spec),
+        SpecDoc::Design => Some(Kind::Design),
+        SpecDoc::Study { direct: true } => file
+            .path
+            .rsplit('/')
+            .next()
             .filter(|name| name.starts_with(STUDY_PREFIX))
-            .map(|_| Kind::Study)
+            .map(|_| Kind::Study),
+        _ => None,
     }
 }
 
@@ -78,14 +78,6 @@ pub fn file(file: &File, text: Option<&str>, found: &mut Found) {
         Some(Kind::Study) => study(file, text, found),
         None => {}
     }
-}
-
-/// The name of `file` when it lies right in `folder` and is a `.md` file.
-fn directly_in<'f>(file: &'f File, folder: &str) -> Option<&'f str> {
-    file.path
-        .strip_prefix(folder)
-        .and_then(|rest| rest.strip_prefix('/'))
-        .filter(|name| !name.contains('/') && file.extension() == Some(MARKDOWN_EXTENSION))
 }
 
 /// Refuses each section of `sections` that no line of `text`, the text of `file`, holds, and,

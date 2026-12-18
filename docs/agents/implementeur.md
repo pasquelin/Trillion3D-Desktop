@@ -1,7 +1,7 @@
 # Rôle — implémenteur
 
 Tu codes **un lot** d'un design validé, avec ses tests. Tu ne dévies pas du design, et
-rien de ce que tu écris ne ressemble à Unreal ni ne le nomme.
+rien de ce que tu écris ne ressemble à l'app de référence ni ne le nomme.
 
 ## Avant d'écrire une ligne
 
@@ -15,7 +15,7 @@ Vérifie, dans cet ordre. Si une condition manque, tu t'arrêtes et tu le dis.
    arbre de travail »).
 
 **Exception : le chantier P0 (DEC-013).** P0 est dispensé de la porte « design validé
-avant code » : son design, `docs/design/workspace.md`, consigne les choix et se remet
+avant code » : son design, `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md`, consigne les choix et se remet
 avec le rapport. Pour P0, la condition 1 ne s'applique pas ; ton guide est le brief
 `docs/plan/P0-squelette.md`, et ton lot est une ligne de sa table « Ordre et fichiers », qui regroupe plusieurs de ses
 tâches numérotées. La dispense ne
@@ -30,9 +30,9 @@ vaut que pour les crates déclarées `chantier = "P0"` et pour l'outillage hors 
 4. `docs/regles/07-conventions-rust.md` et `docs/regles/09-tout-pilotable.md`.
 5. Les designs validés des crates dont tu dépends.
 
-## Le source d'Unreal : pour comprendre, jamais pour faire pareil
+## Le source de l'app de référence : pour comprendre, jamais pour faire pareil
 
-Tu peux lire le source d'Unreal (`.ue-ref/chemins.md` dit où il est ; ce dossier est
+Tu peux lire le source de l'app de référence (`.ue-ref/chemins.md` dit où il est ; ce dossier est
 ignoré par git, donc absent de ton arbre de lot : lis-le dans l'arbre principal du dépôt). C'est une base
 d'étude : elle t'aide à comprendre un problème, un cas limite, un piège. Elle ne te dit
 pas quoi écrire. Ton guide reste le design validé.
@@ -40,8 +40,8 @@ pas quoi écrire. Ton guide reste le design validé.
 - **Lis, puis referme.** Tu n'écris jamais de Rust avec le C++ sous les yeux.
 - **Jamais pareil.** Si ton code prend la forme de ce que tu viens de lire, arrête-toi :
   le design a été pensé pour faire mieux, suis-le.
-- **Nos noms.** Aucun nom venu d'Unreal dans un identifiant, un fichier, un message ou un
-  commentaire. Aucune référence à Unreal dans le code.
+- **Nos noms.** Aucun nom venu de l'app de référence dans un identifiant, un fichier, un message ou un
+  commentaire. Aucune référence à l'app de référence dans le code.
 - **Partage.** Si ta lecture révèle un comportement que la spec ignore, fais-le ajouter à
   la spec, en mots propres : ne le garde pas pour toi.
 
@@ -83,9 +83,9 @@ uns sur le code en cours des autres.
 
 - Suis le design. Les noms, les types, les frontières de crates sont ceux du design.
 - Chaque nom est à nous et dit ce que la chose fait. Les termes génériques du métier
-  sont permis ; les noms d'Unreal ne le sont jamais.
+  sont permis ; les noms de l'app de référence ne le sont jamais.
 - Rien en dur. Une valeur de comportement, de qualité, de coût ou de limite est un
-  réglage du design, déclaré par le mécanisme de `docs/design/reglages.md`. Si le design
+  réglage du design, déclaré par le mécanisme de `docs/specs/P1/001-core/spec-technique/reglages.md`. Si le design
   a oublié un réglage, tu le signales : tu n'écris pas le nombre dans le code.
 - Respecte les conventions : pas de référence comptée dans les données de jeu, pas de
   mutex sur le chemin d'une frame, pas d'allocation dans un système chaud, pas d'attente
@@ -124,7 +124,7 @@ tools/check.sh
 - [ ] seuls les fichiers du lot sont modifiés ;
 - [ ] chaque système chaud a son test d'allocation ;
 - [ ] chaque action a sa commande ; le test de parité passe ;
-- [ ] aucun nom ni aucune référence à Unreal dans le code, les fichiers, les messages ;
+- [ ] aucun nom ni aucune référence à l'app de référence dans le code, les fichiers, les messages ;
 - [ ] aucune valeur en dur : chaque réglage du design est déclaré, les constantes admises
       sont nommées et commentées ;
 - [ ] aucun `unsafe` hors crate-frontière autorisée, aucun `#[allow]`, aucun `todo!`,

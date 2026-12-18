@@ -85,7 +85,7 @@ choisir dans `export-web.md`.
 | Terminal | `clap` 4 | MIT OR Apache-2.0 | P1 |
 | Schémas | `schemars` 1 | MIT | P1 |
 
-À confirmer dans `docs/design/commandes.md`.
+À confirmer dans `docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md`.
 
 ### Les maths : une crate commune, la forme la plus rapide mesurée (DEC-072, DEC-122)
 
@@ -99,7 +99,7 @@ reste.
 |-------|------------------------------------------|---------------|
 | `glam` | imposée par le brief ; types `f32` et `f64` ; voies SIMD | le cas général (DEC-122) |
 | `wide` | lots de calcul par paquets | toute série où il est plus rapide que glam hors du bruit de DEC-103, même sous 1,5 fois (DEC-123) ; nos types cachent la forme par paquets au reste du moteur |
-| nos méthodes, réécrites d'après la bibliothèque de maths de Trillion3D | la bibliothèque n'est pas versée dans le dépôt (DEC-122) ; sous nos noms et sur nos types, seulement pour les calculs où elle gagne hors du bruit (rotation d'un vecteur, rayon contre boîte, champ de la caméra, normalisation) ; rien de ce qu'elle tient d'Unreal n'entre (DEC-071) | ces calculs ; `ultraviolet` reste écarté ; `scalar::acos` et `scalar::trig` n'entrent pas |
+| nos méthodes, réécrites d'après la bibliothèque de maths de Trillion3D | la bibliothèque n'est pas versée dans le dépôt (DEC-122) ; sous nos noms et sur nos types, seulement pour les calculs où elle gagne hors du bruit (rotation d'un vecteur, rayon contre boîte, champ de la caméra, normalisation) ; rien de ce qu'elle tient de l'app de référence n'entre (DEC-071) | ces calculs ; `ultraviolet` reste écarté ; `scalar::acos` et `scalar::trig` n'entrent pas |
 
 L'égalité au bit près des résultats avec le moteur web n'est pas un critère du cœur : elle
 se traite à l'export (DEC-122 (4)).
@@ -135,7 +135,7 @@ résolution change avec le temps.
 
 - 100 % Rust, bâti sur le système d'interface du moteur, `t3dd_ui` (DEC-040) : un seul
   système d'interface pour l'éditeur et pour les jeux.
-- Le style est celui de l'éditeur de Trillion3D (`docs/references/trillion3d-interface.md`).
+- Le style est celui de l'éditeur de Trillion3D (`docs/specs/P6b/016-interface-en-jeu/etudes/trillion3d-interface.md`).
 - Chaque valeur d'aspect est un réglage ; les formulaires viennent du schéma des réglages.
 - La vue 3D est rendue par le moteur et affichée sans copie, sur le même device GPU.
   L'éditeur ne lui coûte rien de mesurable (DEC-039).
@@ -152,9 +152,9 @@ résolution change avec le temps.
 | Interdit | Vérification |
 |----------|--------------|
 | Toute dépendance GPL, LGPL, MPL ou CDLA, directe ou transitive : toute licence absente de la liste blanche (DEC-061) | `cargo deny check bans licenses sources` (étape `deny` de `tools/check.sh`), configuration `deny.toml`, avant chaque fusion de lot et en CI |
-| Tout code repris d'Unreal | règle n°1, relecture de conformité, contrôle de conformité (`tools/check.sh conformity`) |
+| Tout code repris de l'app de référence | règle n°1, relecture de conformité, contrôle de conformité (`tools/check.sh conformity`) |
 | C++ ou script visuel dans les projets | le contrôle de conformité (`tools/check.sh conformity`) refuse les fichiers C et C++ dans le dépôt |
-| Tout nom venu d'Unreal dans le moteur | contrôle de conformité (`tools/check.sh conformity`), section du vocabulaire |
+| Tout nom venu de l'app de référence dans le moteur | contrôle de conformité (`tools/check.sh conformity`), section du vocabulaire |
 
 ## Ajouter ou changer une dépendance
 

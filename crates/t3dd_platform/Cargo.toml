@@ -11,8 +11,8 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P2"
 couche = 2
-design = "docs/design/presentation.md"
-# A module a project chooses (docs/design/presentation.md §3.3): a dedicated server, or a host
+design = "docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.md"
+# A module a project chooses (docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.md §3.3): a dedicated server, or a host
 # that renders off screen, takes it out.
 kind = "module"
 # t3dd_base is public: the handle of a window and the instants of the loop are its types.
@@ -23,7 +23,7 @@ kind = "module"
 # state they read stay inside the crate.
 public-deps = ["t3dd_base", "t3dd_collections", "t3dd_tasks", "t3dd_module", "t3dd_settings", "t3dd_reflect", "t3dd_input", "raw-window-handle", "t3dd_math", "t3dd_window_buttons_plan"]
 
-# The module "window" (docs/design/presentation.md §3.3). It owns the domain `window`. It lives
+# The module "window" (docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.md §3.3). It owns the domain `window`. It lives
 # in the game and the editor, never on a dedicated server nor in a tool. It requires `input`: its
 # loop writes the events of the system in the ring of the window that module offers. A new
 # project takes it, switched on.
@@ -34,7 +34,7 @@ requires = ["input"]
 active-by-default = true
 initial-state = { development = "on", shipped = "on" }
 
-# The suite every realisation of the loop plays (docs/design/presentation.md §3.20): turned on
+# The suite every realisation of the loop plays (docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.md §3.20): turned on
 # by the tests of a realisation only, never in a shipped game. It brings the writer of the tests
 # in place of the line of the hook of the main thread (16.17 (n) (3)).
 [features]
@@ -52,7 +52,7 @@ test-support = []
 # (t3dd_command) and the world their state lives in (t3dd_ecs); the ring of the window
 # (t3dd_input); the channel `window` of the journal, what the loop says of a surface slow to go
 # (t3dd_journal); the rectangle of the plane of the frames the plans of the buttons place
-# (t3dd_math, docs/design/gpu.md amendment 53).
+# (t3dd_math, docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 53).
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }
@@ -62,7 +62,7 @@ t3dd_input = { path = "../t3dd_input" }
 t3dd_journal = { path = "../t3dd_journal" }
 t3dd_math = { path = "../t3dd_math" }
 # The readings, writings and plans of the buttons of a window the machines of `button_plan` and
-# `full_screen_exit` decide on, shared with the boundary that reads and writes them (docs/design/gpu.md
+# `full_screen_exit` decide on, shared with the boundary that reads and writes them (docs/specs/P2/010-gpu/spec-technique/gpu.md
 # amendment 53).
 t3dd_window_buttons_plan = { path = "../t3dd_window_buttons_plan" }
 t3dd_module = { path = "../t3dd_module" }
@@ -73,7 +73,7 @@ t3dd_topology = { path = "../t3dd_topology" }
 # The handles of a native window its shared hold gives a surface (`WindowKeepAlive`).
 raw-window-handle = { workspace = true }
 
-# The loop of the system's events and its windows (docs/design/presentation.md §3.20, §10):
+# The loop of the system's events and its windows (docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.md §3.20, §10):
 # winit, under the condition of the target. Not under tvOS nor visionOS, where winit 0.30.13 has
 # no path (W8, amendment 2): there the module `window` is blocked by its name
 # (`window.system`), until a stable winit carries them (DEC-255). No Cargo feature is tied to a
@@ -100,7 +100,7 @@ t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 # The harness of `winit_wait`, without the standard one: its `main` reads the arguments with it and
-# runs its test on the main thread (docs/design/presentation.md amendment 32).
+# runs its test on the main thread (docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.md amendment 32).
 libtest-mimic = { workspace = true }
 # Its own aids, for `winit_wait`: how a test ends, and the variable that asks the tests that open a
 # window (`test_support`).

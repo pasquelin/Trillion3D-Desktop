@@ -359,7 +359,7 @@ Lev ») n'est donc ni confirmé ni infirmé ; la barre de la partie D n'est cell
 DEC-078), puis un lancement. Les questions ouvertes 1 et 2 de la seconde passe (file à blocs publiée,
 version de `forte`) attendent ce lot.
 
-### Amendements que ces mesures imposent à `docs/design/ordonnanceur.md`
+### Amendements que ces mesures imposent à `docs/specs/P1/005-core-taches-threads/spec-technique/ordonnanceur.md`
 
 (Proposés, pas appliqués. Chaque amendement attend la confirmation de l'architecte, et les remesures
 sur machine calme sont listées plus bas.)

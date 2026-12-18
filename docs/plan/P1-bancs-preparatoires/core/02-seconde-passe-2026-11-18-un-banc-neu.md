@@ -4,8 +4,8 @@ Index : [core.md](../core.md)
 ## Seconde passe (2026-11-18) : un banc neuf et trois compléments
 
 Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui conduit le chantier
-(`docs/plan/P1-lots.md` §1.8), sur `docs/design/core.md` §3.13, §3.14, §6.7, §10 et §12
-(« Tests et mesures de la seconde passe ») et sur l'étude `docs/references/etude-usages-hors-jeu.md`
+(`docs/plan/P1-lots.md` §1.8), sur `docs/specs/P1/001-core/spec-technique/core.md` §3.13, §3.14, §6.7, §10 et §12
+(« Tests et mesures de la seconde passe ») et sur l'étude `docs/specs/P7/023-jeu-livre/etudes/etude-usages-hors-jeu.md`
 §12. **Rien de ce qui précède ne change** : les parties déjà mesurées gardent leurs règles et leurs
 verdicts. Aucun chiffre ci-dessous n'est une mesure. Là où le design ne dit pas assez pour écrire
 une règle chiffrée, la fiche le dit comme **question ouverte** et donne une lecture proposée, que
@@ -18,7 +18,7 @@ autres fiches y renvoient.
 
 - **Celles de « Contraintes communes » ci-dessus**, avec Rust 1.100.0 (DEC-118), profil `release`
   du workspace, `apple-m2`, aucun `unsafe` dans le code du banc, aucune logique du moteur, aucun nom
-  d'Unreal. Quand une candidate n'offre pas la boucle telle quelle, le banc écrit la boucle de
+  de l'app de référence. Quand une candidate n'offre pas la boucle telle quelle, le banc écrit la boucle de
   référence la plus courte (`reference_*`), d'après une formule publique ou une phrase du design,
   jamais le code d'une crate du moteur.
 - **Machine au repos demandée** (`P1-lots.md` §1.8) : la commande attend une machine calme avec les
@@ -26,7 +26,7 @@ autres fiches y renvoient.
   chantier qui décide de lancer avec la levée du refus (DEC-103), et le résultat le dit
   (`machine_at_rest`, charge avant et après).
 - **Un seul banc à la fois** ; aucun agent ne compile, aucun commit n'entre dans l'arbre mesuré
-  pendant la mesure (DEC-124) ; Unreal n'est pas lancé (DEC-068).
+  pendant la mesure (DEC-124) ; l'app de référence n'est pas lancé (DEC-068).
 - **Bruit et lecture** : un écart ne se lit que s'il dépasse deux fois le plus grand écart
   interquartile des deux séries (DEC-103) ; l'option plus rapide au-delà du bruit est prise, quelle
   que soit la taille du gain ; dans le bruit, l'option en place reste et se remesure ; quand chacune

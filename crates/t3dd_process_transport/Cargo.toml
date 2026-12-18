@@ -11,9 +11,9 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 5
-design = "docs/design/core.md"
+design = "docs/specs/P1/001-core/spec-technique/core.md"
 # A crate of the tool `t3dd`, of the editor and of the tooling, never in a game: a game launches
-# no provider of commands (docs/design/core.md, amendment 74, point 2).
+# no provider of commands (docs/specs/P1/001-core/spec-technique/core.md, amendment 74, point 2).
 kind = "tool"
 # t3dd_command is public: the transport implements its `ProviderTransport`, and the one way to
 # make a provider served by it gives a `ProviderDecl` from a `ServiceWaker` (amendment 74,

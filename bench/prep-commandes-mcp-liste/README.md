@@ -1,7 +1,7 @@
 # Banc — prep-commandes-mcp-liste
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), banc 3 de la demande de l'architecte de `docs/design/commandes.md`
+porte »), banc 3 de la demande de l'architecte de `docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md`
 (`docs/plan/P1-bancs-preparatoires/commandes.md`, qui fait foi). Il ne mesure que des
 bibliothèques tierces ; aucune logique du moteur, aucune crate.
 
@@ -274,7 +274,7 @@ ce peut être moins. La durée de la remesure sera dans `seconds` et `runs[].sec
 commune (`prep-commandes-probe`), `gdt-cpus` 0.2606.1 (MIT OR Apache-2.0) et `nix` 0.32.0
 (MIT). Le résultat écrit la licence de chaque paquet nommé.
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : un banc préparatoire compare des bibliothèques tierces.
 

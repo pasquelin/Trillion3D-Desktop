@@ -11,8 +11,8 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 5
-design = "docs/design/core.md"
-# The facade is in every game: the foundation that starts it (docs/design/core.md §3.6).
+design = "docs/specs/P1/001-core/spec-technique/core.md"
+# The facade is in every game: the foundation that starts it (docs/specs/P1/001-core/spec-technique/core.md §3.6).
 kind = "socle"
 # t3dd_base is public: a host is launched with its kind and its profile. t3dd_settings is
 # public: a host passes the declarations of the sets of the crates the facade does not link,
@@ -35,7 +35,7 @@ descriptions = ["t3dd_reflect/descriptions"]
 # `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds it
 # (docs/regles/07-conventions-rust.md).
 test-support = []
-# The federation of the providers outside the host (docs/design/commandes.md, amendment 87 point
+# The federation of the providers outside the host (docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md, amendment 87 point
 # B10): the option of the registry of commands, the settings `command.provider.*` and the
 # commands `command.provider.*` (`t3dd_command::FEDERATION_SET`). Taken by the editor; a shipped
 # game does not take it.
@@ -60,13 +60,13 @@ t3dd_settings = { path = "../t3dd_settings" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_ecs = { path = "../t3dd_ecs" }
 t3dd_frame = { path = "../t3dd_frame" }
-# The host of the modules of a host that runs a conductor (docs/design/core.md §3.7).
+# The host of the modules of a host that runs a conductor (docs/specs/P1/001-core/spec-technique/core.md §3.7).
 t3dd_module = { path = "../t3dd_module" }
-# The four folders of the person, read once at the start (docs/design/core.md §3.7 step 1,
+# The four folders of the person, read once at the start (docs/specs/P1/001-core/spec-technique/core.md §3.7 step 1,
 # amendment 79): the rule the tooling reads too, without the facade.
 t3dd_user_folders = { path = "../t3dd_user_folders" }
 
-# The stop signals of the system (docs/design/core.md amendment 53): on the systems of the Unix
+# The stop signals of the system (docs/specs/P1/001-core/spec-technique/core.md amendment 53): on the systems of the Unix
 # family, SIGTERM, SIGINT and SIGHUP; under Windows, the console events.
 [target.'cfg(unix)'.dependencies]
 signal-hook = { workspace = true }

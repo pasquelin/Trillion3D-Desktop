@@ -8,23 +8,23 @@
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-11-16 |
-| **Rôle de ce fichier** | Point d'entrée des specs de P1. Le brief demande `docs/specs/core.md` ; le périmètre étant trop large pour une seule lecture, il est réparti en plusieurs specs, listées ci-dessous. |
-| **Design associé** | `docs/design/core.md` et ses six compagnons (`docs/plan/P1-coeur.md`) |
+| **Rôle de ce fichier** | Point d'entrée des specs de P1. Le brief demande `docs/specs/P1/001-core/etude-reference.md` ; le périmètre étant trop large pour une seule lecture, il est réparti en plusieurs specs, listées ci-dessous. |
+| **Design associé** | `docs/specs/P1/001-core/spec-technique/core.md` et ses six compagnons (`docs/plan/P1-coeur.md`) |
 
 ## Les specs de P1
 
 | Spec | Ce qu'elle couvre | Design qui s'en nourrit |
 |------|-------------------|--------------------------|
-| [`core-memoire-conteneurs`](core-memoire-conteneurs.md) | allocateurs, mémoire plateforme, suivi mémoire, conteneurs | `core.md` |
-| [`core-taches-threads`](core-taches-threads.md) | TaskGraph, système de tâches, threads nommés, affinité, synchronisation | `ordonnanceur.md` |
-| [`core-boucle-de-frame`](core-boucle-de-frame.md) | phases d'une frame, tick, pas de temps, couplage jeu ↔ rendu, cadence | `frame.md` |
-| [`core-modele-objet`](core-modele-objet.md) | objets, ramasse-miettes, réflexion, acteurs et composants, Mass | `ecs.md`, `scene.md` |
-| [`pilotage-et-automatisation`](pilotage-et-automatisation.md) | console, ligne de commande, scripts, API distantes, MCP dans Unreal | `commandes.md`, `reglages.md` |
+| [`core-memoire-conteneurs`](../003-core-memoire-conteneurs/etude-reference.md) | allocateurs, mémoire plateforme, suivi mémoire, conteneurs | `core.md` |
+| [`core-taches-threads`](../005-core-taches-threads/etude-reference.md) | TaskGraph, système de tâches, threads nommés, affinité, synchronisation | `ordonnanceur.md` |
+| [`core-boucle-de-frame`](../002-core-boucle-de-frame/etude-reference.md) | phases d'une frame, tick, pas de temps, couplage jeu ↔ rendu, cadence | `frame.md` |
+| [`core-modele-objet`](../004-core-modele-objet/etude-reference.md) | objets, ramasse-miettes, réflexion, acteurs et composants, Mass | `ecs.md`, `scene.md` |
+| [`pilotage-et-automatisation`](../007-pilotage-et-automatisation/etude-reference.md) | console, ligne de commande, scripts, API distantes, MCP dans l'app de référence | `commandes.md`, `reglages.md` |
 
 Ce fichier ne remplace aucune d'elles : il les rassemble. Tout constat se lit dans la
 spec d'origine, avec son mécanisme et sa conséquence.
 
-## Ce que le cœur d'Unreal rend comme services
+## Ce que le cœur de l'app de référence rend comme services
 
 Le moteur Rust doit offrir ces services, sous une autre forme :
 
@@ -49,7 +49,7 @@ Rassemblés mécaniquement depuis les tables « Défauts identifiés » des spec
 
 Les défauts de gravité moyenne et basse restent dans chaque spec.
 
-## Ce qu'Unreal fait bien dans ce périmètre
+## Ce que l'app de référence fait bien dans ce périmètre
 
 La section 13 de chaque spec le détaille. C'est la barre à dépasser, pas un modèle à
 reproduire :

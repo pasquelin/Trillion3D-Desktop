@@ -1,7 +1,7 @@
 # Banc — prep-ecs
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), demandé par l'architecte de `docs/design/ecs.md` le 2026-11-17. La demande fait
+porte »), demandé par l'architecte de `docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md` le 2026-11-17. La demande fait
 foi : `docs/plan/P1-bancs-preparatoires/ecs.md`. Le banc ne contient aucune logique du
 moteur et n'entre dans aucune crate : les témoins T0, T1 et T1-B sont des **boucles de
 référence** écrites dans le banc (prototypes de mesure), en Rust sûr.
@@ -15,7 +15,7 @@ référence** écrites dans le banc (prototypes de mesure), en Rust sûr.
 | **Durée** | le premier tour, toutes les parties, mesuré : 1 092 s de mesure (18 min 12 s, `seconds.run` de `bench/resultats/P1/prep-ecs.json`) et 203 s de builds, de pause et d'attente (3 min 23 s) ; le second tour, estimé, pas mesuré : 15 à 20 minutes, l'estimation de la demande (`ecs.md`), plus l'attente d'une machine calme (voir « Durée ») |
 
 **Résultats.** Le premier tour est mesuré : `bench/resultats/P1/prep-ecs.json` (commit
-`4979a19`, lu dans `docs/design/ecs.md` §12). **Le second tour (DEC-128) n'est pas encore
+`4979a19`, lu dans `docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md` §12). **Le second tour (DEC-128) n'est pas encore
 mesuré** : aucun de ses chiffres n'est publié avant la mesure réelle, lancée après la
 relecture complète du code (DEC-078) et la conformité ; voir « Second tour ».
 
@@ -524,7 +524,7 @@ sans connaître les blocs.
 - **Toolchain.** Rust 1.100.0 (DEC-118 ; la demande dit encore 1.99.1 : un écart à la
   demande, la toolchain du dépôt ayant changé depuis), `rust-version = "1.100"` dans les
   trois manifestes, avec `[lints.cargo] unused_dependencies = "deny"`
-  (`docs/design/workspace.md` §15.6).
+  (`docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` §15.6).
 - **Build.** Profil `release` du moteur redit dans `loops/Cargo.toml` (`opt-level = 3`,
   `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`), sans
   instrumentation, et **redit à chaque build par `--config`** comme dans `prep-maths`
@@ -877,7 +877,7 @@ programme `prep-ecs-loops` laissé par un lancement interrompu, fait toujours re
 | `clock_step_ns` | ns | le pas de l'horloge (`Instant`), lu par `bench_runner::clock_step_ns` sur la machine, une fois les lancements finis |
 | `cases[].metrics[].ns_per_unit.clock_tick_ns`, `clock_tick_ns` de chaque statistique | ns par unité | ce pas dans l'unité des échantillons : divisé par les passes de l'échantillon le plus grossier et par les unités d'une passe (`null` sans le pas) ; la règle du bruit le lit |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : un banc préparatoire compare des bibliothèques tierces et des témoins.
 

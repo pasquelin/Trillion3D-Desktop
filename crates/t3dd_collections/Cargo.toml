@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 0
-design = "docs/design/core.md"
+design = "docs/specs/P1/001-core/spec-technique/core.md"
 kind = "socle"
 # A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
 web-target = true
@@ -22,7 +22,7 @@ web-target = true
 # t3dd_alloc is public: the making of a `RankStock` gives its `ZeroedRefused`.
 public-deps = ["t3dd_base", "t3dd_alloc", "hashbrown", "rustc-hash"]
 
-# The engine's containers (docs/design/core.md §3.4): the tables (`hashbrown`, hashed by
+# The engine's containers (docs/specs/P1/001-core/spec-technique/core.md §3.4): the tables (`hashbrown`, hashed by
 # `rustc-hash`, or by `foldhash` with a seed for keys chosen outside the process), the
 # bounded queue (`crossbeam-queue`), the ring of one producer and one consumer (`rtrb`),
 # the append-only array of the names (`boxcar`), the fixed-capacity vector (`arrayvec`) and
@@ -41,7 +41,7 @@ boxcar = { workspace = true }
 arrayvec = { workspace = true }
 blake3 = { workspace = true }
 
-# The random bytes of the system, for the secrets (`fill_system_bytes`, docs/design/core.md
+# The random bytes of the system, for the secrets (`fill_system_bytes`, docs/specs/P1/001-core/spec-technique/core.md
 # amendment 36 point 1): on the targets whose source `getrandom` reads without an option of
 # ours, and on no other, so that a build never breaks on a target it does not know (a
 # console, the web); there a secret is refused. The seeds take the standard library's keys.

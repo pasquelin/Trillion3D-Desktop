@@ -1,0 +1,20 @@
+# 130 — `prep-ecs-contention`
+
+- **Famille** : P1
+- **État** : PAS FAIT
+- **Ce que c'est** : neufs
+
+## La ligne du plan, telle qu'écrite
+
+Source : `docs/plan/P1-lots/01-01-p21-1-8-bancs-preparatoires-ajoutes-ou-e.md`
+
+- **Banc** : `prep-ecs-contention`, `prep-ecs-masse`, `prep-ecs-photo-grain`, `prep-ecs-groupes`, `prep-ecs-xarch` (CI), `prep-ecs-simd`, `prep-ecs-relations`, `prep-ecs-positions`, `prep-ecs-classique`
+- **Neuf ou complément** : neufs
+- **Design qui le demande** : `ecs.md` (DEC-151, T-ECS-1 à T-ECS-10)
+- **Question** : ceux de `ecs.md` §12
+- **Fiche** : `ecs.md` (fiches neuves)
+- **Qui attend ses réponses** : aucun lot : ces bancs se mesurent après la validation de `ecs.md`, sans retenir de lot (DEC-223), et n'apparaissent dans aucune colonne « Dépend de » ; leurs réponses entrent dans le design par un amendement (`prep-ecs-xarch` devient en plus l'étape `xarch-identity` de `core-LT7`)
+
+## Rapport
+
+(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)

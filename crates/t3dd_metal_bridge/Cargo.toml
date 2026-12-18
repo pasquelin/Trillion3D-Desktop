@@ -17,7 +17,7 @@ publish.workspace = true
 # screen in `t3dd_platform` (`src/test_support/no_screen.rs`, included by
 # `tests/main_thread_aids.rs`), and
 # without an adapter at the floor in `t3dd_gpu` (`src/conformance/no_adapter.rs`, included by
-# `tests/common.rs`) (docs/design/gpu.md amendment 55).
+# `tests/common.rs`) (docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 55).
 autotests = false
 
 # Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
@@ -25,19 +25,19 @@ autotests = false
 [package.metadata.t3dd]
 chantier = "P2"
 couche = 2
-design = "docs/design/gpu.md"
+design = "docs/specs/P2/010-gpu/spec-technique/gpu.md"
 # The crates whose types its public signatures name: the rectangles of the plane (`t3dd_math`),
 # the plans of the buttons of a window it is handed (`t3dd_window_buttons_plan`), and the words of
-# the GPU it shares with the layer (`t3dd_gpu_words`, docs/design/gpu.md amendment 68).
+# the GPU it shares with the layer (`t3dd_gpu_words`, docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 68).
 public-deps = ["t3dd_math", "t3dd_window_buttons_plan", "t3dd_gpu_words"]
 
 [features]
-# For the tests of the other crates only (docs/design/gpu.md amendment 30 line 6): opens
+# For the tests of the other crates only (docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 30 line 6): opens
 # `NativeBatch::hold_until_released` and `GpuHold`, a brake that holds a batch on the GPU until the
 # test lets it go. Asked by a dev-dependency alone; a shipped game never has it, and it builds
 # nothing without the debug assertions, which no profile of delivery has.
 hold-on-gpu = []
-# For the tests of the other crates only (docs/design/gpu.md amendment 33 line 6): counts the time
+# For the tests of the other crates only (docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 33 line 6): counts the time
 # the places of the tables of the native objects take to be written and closed (nothing else of a
 # table), read by `take_table_time`, which
 # the measure of the opening of `t3dd_gpu_metal` subtracts from each opening. Asked by a
@@ -46,7 +46,7 @@ hold-on-gpu = []
 # without them, as a game shipped.
 table-measure = []
 
-# A boundary crate (docs/design/gpu.md §10, "Frontières non Rust"; DEC-083, DEC-086): it wraps
+# A boundary crate (docs/specs/P2/010-gpu/spec-technique/gpu.md §10, "Frontières non Rust"; DEC-083, DEC-086): it wraps
 # Metal and the presentation layer of the system, and nothing of the engine. Its library uses
 # four crates of the foundation, of layer 0, without state and without `unsafe`: `t3dd_alloc`,
 # its arrays asked of the allocator at zero, those of the table of its native objects (amendment
@@ -68,12 +68,12 @@ objc2 = { workspace = true }
 block2 = { workspace = true }
 arc-swap = { workspace = true }
 # Arrays made at zero by the allocator: the words of the table of the native objects, flat
-# (docs/design/gpu.md amendment 26 line 4 (e)), of the table of the records of the declared
+# (docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 26 line 4 (e)), of the table of the records of the declared
 # accesses (`access.rs`, amendment 62) and of the sets of declared resources (`draw.rs`,
 # amendment 70).
 t3dd_alloc = { path = "../t3dd_alloc" }
 # The lowercase hexadecimal digits of the key of the build (`gpu.shader.trust_key`), read as every
-# hexadecimal text of the engine is (docs/design/gpu.md §3.14).
+# hexadecimal text of the engine is (docs/specs/P2/010-gpu/spec-technique/gpu.md §3.14).
 t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }
 # The rectangle of the plane of the frames of a window the buttons read and write (`Rect`),
@@ -87,28 +87,28 @@ t3dd_window_buttons_plan = { path = "../t3dd_window_buttons_plan" }
 # what a batch is for, the words of a surface, and the codes of its refusals. Data only, without
 # state and without `unsafe`, over `t3dd_base` and `t3dd_math`.
 t3dd_gpu_words = { path = "../t3dd_gpu_words" }
-# The bounded queues without a lock of the boundary (docs/design/gpu.md §10):
+# The bounded queues without a lock of the boundary (docs/specs/P2/010-gpu/spec-technique/gpu.md §10):
 # the reservoirs of command pools and the way back of a service point let go (P183). Its default
 # features are `std` alone, the one it needs.
 crossbeam-queue = { workspace = true }
-# A line of cache for each region of the upload ring (`CachePadded`, docs/design/gpu.md §3.8):
+# A line of cache for each region of the upload ring (`CachePadded`, docs/specs/P2/010-gpu/spec-technique/gpu.md §3.8):
 # the size of the line comes from the library, by target, never written here. No feature.
 crossbeam-utils = { workspace = true }
-# The queue of the main thread, in safe Rust (docs/design/gpu.md §10): the end
+# The queue of the main thread, in safe Rust (docs/specs/P2/010-gpu/spec-technique/gpu.md §10): the end
 # of a surface let go off the main thread, asked of the main queue without waiting: `alloc`
 # (`exec_async` boxes its closure; `main` and `exec_async` are under no other feature); and the
 # data a library of Metal is made of (`DispatchData::from_boxed`, under `block2`, amendment 62
 # line 4: the one copy of the bytes of an artifact, hashed, then read by Metal).
 dispatch2 = { workspace = true, features = ["alloc", "block2"] }
 # The files of Foundation the surface names: the geometry of a view, the main run loop and its
-# modes (docs/design/gpu.md §3.20); the list of the children of a view and its walk, which the
+# modes (docs/specs/P2/010-gpu/spec-technique/gpu.md §3.20); the list of the children of a view and its walk, which the
 # buttons of a window read (`NSArray`, `NSEnumerator`; F35, P210); the range of a fill (`NSRange`,
 # F16h, which `objc2-metal` takes already); the page of the system, the rounding of a heap
-# (`NSPageSize`, under `NSZone`; docs/design/gpu.md amendment 21 line 8 (d)): declared here
+# (`NSPageSize`, under `NSZone`; docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 21 line 8 (d)): declared here
 # because the code uses them, even where another crate pulls them too.
 objc2-foundation = { workspace = true, features = ["NSArray", "NSEnumerator", "NSGeometry", "NSRange", "NSRunLoop", "NSString", "NSZone", "objc2-core-foundation"] }
 # The times of a presentation (`CFTimeInterval`, F21 `present`, P158). The drawing
-# (docs/design/gpu.md amendment 62 lines 3 and 5): a library made of the bytes of a `metallib`
+# (docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 62 lines 3 and 5): a library made of the bytes of a `metallib`
 # (`dispatch2`, `MTLLibrary`); the pipelines of render and of compute, by the compiler of Metal 4
 # and by the device under Metal 3; the states of depth and stencil; the argument tables of Metal 4;
 # the passes of compute; the addresses on the GPU of the indirect arguments.
@@ -132,7 +132,7 @@ objc2-metal = { workspace = true, features = [
     "MTL4PipelineState",
     "MTL4RenderPipeline",
 ] }
-# The verification of the signed table of a package of shaders (docs/design/gpu.md §3.14, P18,
+# The verification of the signed table of a package of shaders (docs/specs/P2/010-gpu/spec-technique/gpu.md §3.14, P18,
 # P94; amendment 62 line 3 (a)): Ed25519, without the default features (no drawing of keys, no
 # keys in PEM, no X25519). Signing is compiled with verifying, the crate putting both behind one
 # switch (`disable-signatures` removes Ed25519 whole, the verification with it): the boundary only
@@ -144,11 +144,11 @@ blake3 = { workspace = true }
 objc2-quartz-core = { workspace = true, features = ["objc2-core-graphics"] }
 # The color spaces made from their names, and the names read (P191); under macOS, which device of
 # Metal drives a display, by the one safe question `CGDirectDisplayCopyCurrentMetalDevice`
-# (`display.rs`; docs/design/gpu.md amendment 50): never the list of the displays.
+# (`display.rs`; docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 50): never the list of the displays.
 objc2-core-graphics = { workspace = true, features = ["CGColorSpace", "CGDirectDisplay", "CGDirectDisplayMetal", "objc2", "objc2-metal"] }
 raw-window-handle = { workspace = true }
 
-# The views of AppKit, in safe Rust (docs/design/gpu.md §10): the child view
+# The views of AppKit, in safe Rust (docs/specs/P2/010-gpu/spec-technique/gpu.md §10): the child view
 # that hosts the layer, the weak reference to the view received, the constants of the resizing and
 # of the order of the subviews; the color spaces of the layer (P191); the window of the view, its
 # style and its three standard buttons (F35, P210); in full screen, the application and its main
@@ -172,7 +172,7 @@ objc2-app-kit = { workspace = true, features = [
     "objc2-quartz-core",
 ] }
 
-# The views of UIKit, in safe Rust (docs/design/gpu.md §10, P170): the view received, checked by its
+# The views of UIKit, in safe Rust (docs/specs/P2/010-gpu/spec-technique/gpu.md §10, P170): the view received, checked by its
 # class, and its layer, which hosts the layer of Metal. The features named alone, no default.
 [target.'cfg(any(target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
 objc2-ui-kit = { workspace = true, features = ["UIResponder", "UIView", "objc2-quartz-core"] }
@@ -181,36 +181,36 @@ objc2-ui-kit = { workspace = true, features = ["UIResponder", "UIView", "objc2-q
 # (docs/regles/07-conventions-rust.md, "Tout système chaud a un test d'allocation").
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dev-dependencies]
 allocation-counter = { workspace = true }
-# The writer of the signed table, for the tables its tests read (docs/design/shaders-et-pipelines.md
+# The writer of the signed table, for the tables its tests read (docs/specs/P3/013-shaders-et-pipelines/spec-technique/shaders-et-pipelines.md
 # amendment 2): never in the shipped crate.
 t3dd_gpu_words = { path = "../t3dd_gpu_words", features = ["write"] }
 # The dates the test binary of the surface runs the main run loop until.
 objc2-foundation = { workspace = true, features = ["NSDate"] }
 
 # The screens the tests of the display link look for (without one, they say "skipped",
-# docs/design/gpu.md §12) and the windows of the application come with the features of the code
+# docs/specs/P2/010-gpu/spec-technique/gpu.md §12) and the windows of the application come with the features of the code
 # above. The test binary of the buttons of a window (F35, F36): an alert shown as a sheet and its
 # block; its windows are made by winit, with the
 # options of the window of the editor, so that the binary holds no `unsafe`
-# (docs/design/presentation.md 15.6). winit is a dependency of the tests only: the crate's code does
+# (docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.md 15.6). winit is a dependency of the tests only: the crate's code does
 # not use it. The plan of the place of the buttons the binary drives the bridge with is the real
-# one, of `t3dd_platform` (docs/design/presentation.md 16.16 (c)): a dependency of the tests
+# one, of `t3dd_platform` (docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.md 16.16 (c)): a dependency of the tests
 # only, which ships nothing; the library of the crate uses no crate of the engine but those named
 # above. A click of a person on the head's green is played by two events of
 # the mouse made and posted to the application (`NSEvent`; `NSGraphicsContext` only for the
-# signature of their maker, the context passed empty; docs/design/gpu.md amendment 15 line 13
+# signature of their maker, the context passed empty; docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 15 line 13
 # (b)): the code of the crate does not take these options.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-app-kit = { workspace = true, features = ["NSAlert", "block2", "NSEvent", "NSGraphicsContext"] }
 winit = { workspace = true }
 t3dd_platform = { path = "../t3dd_platform" }
 # The reading of the arguments of the two test binaries without the harness, the choice, the run on
-# the main thread and the report of their tests (the runner they include; docs/design/gpu.md
+# the main thread and the report of their tests (the runner they include; docs/specs/P2/010-gpu/spec-technique/gpu.md
 # amendment 55).
 libtest-mimic = { workspace = true }
 
 # The tests of the surface, without the harness: the calls of the presentation layer need the
-# main thread, and the harness runs each test on a thread of its own (docs/design/gpu.md §12).
+# main thread, and the harness runs each test on a thread of its own (docs/specs/P2/010-gpu/spec-technique/gpu.md §12).
 # Its `main` runs on the main thread of the process.
 [[test]]
 name = "surface"
@@ -218,7 +218,7 @@ path = "tests/surface.rs"
 harness = false
 
 # The tests of the buttons of a window, in real windows, without the harness: AppKit and the loop
-# of events of winit need the main thread (docs/design/presentation.md 15.9).
+# of events of winit need the main thread (docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.md 15.9).
 [[test]]
 name = "window_buttons"
 path = "tests/window_buttons.rs"

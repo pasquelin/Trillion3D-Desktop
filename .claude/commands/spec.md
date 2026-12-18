@@ -1,5 +1,5 @@
 ---
-description: Relit ou complète une spec de lecture d'Unreal
+description: Relit ou complète une spec de lecture de l'app de référence
 argument-hint: <systeme> [points à lever]
 ---
 

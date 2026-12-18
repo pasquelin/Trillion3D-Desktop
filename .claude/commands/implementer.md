@@ -30,6 +30,6 @@ Design et lot : $ARGUMENTS
    ensuite `develop` (DEC-085, DEC-089) : `develop` seulement, jamais une branche de lot,
    jamais en force.
 
-L'implémenteur peut lire le source Unreal pour comprendre, jamais pour faire pareil, et
-aucun nom d'Unreal n'entre dans le code. Si le design est faux ou incomplet, on s'arrête
+L'implémenteur peut lire le source de l'app de référence pour comprendre, jamais pour faire pareil, et
+aucun nom de l'app de référence n'entre dans le code. Si le design est faux ou incomplet, on s'arrête
 et on propose un amendement.

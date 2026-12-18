@@ -1,0 +1,10 @@
+# 363 — `editeur-grille-sans-bruit`
+
+- **Famille** : P3b
+- **État** : FAIT
+- **Ce que c'est** : grille provisoire
+
+
+## Rapport
+
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)

@@ -1,4 +1,4 @@
-# Demande de bancs préparatoires — design `docs/design/ordonnanceur.md` (P1)
+# Demande de bancs préparatoires — design `docs/specs/P1/005-core-taches-threads/spec-technique/ordonnanceur.md` (P1)
 
 Demandeur : architecte de `ordonnanceur.md`, 2026-11-17 ; révisée le même jour pour la
 seconde passe du design (DEC-105 : le moteur ne suppose jamais la machine ; les nombres de
@@ -334,7 +334,7 @@ relecture de la topologie), Q-S8 (poids), Q-S9 (étalonnage de la rotation, B4),
 [14-01-depouillement-de-la-mesure-2026-11-18.md](ordonnanceur/14-01-depouillement-de-la-mesure-2026-11-18.md)
 ### Seconde passe de la demande : non mesurée
 [14-01-depouillement-de-la-mesure-2026-11-18.md](ordonnanceur/14-01-depouillement-de-la-mesure-2026-11-18.md)
-### Amendements que ces mesures imposent à `docs/design/ordonnanceur.md`
+### Amendements que ces mesures imposent à `docs/specs/P1/005-core-taches-threads/spec-technique/ordonnanceur.md`
 [14-01-depouillement-de-la-mesure-2026-11-18.md](ordonnanceur/14-01-depouillement-de-la-mesure-2026-11-18.md)
 ### À revoir par le mainteneur
 [14-01-depouillement-de-la-mesure-2026-11-18.md](ordonnanceur/14-01-depouillement-de-la-mesure-2026-11-18.md)

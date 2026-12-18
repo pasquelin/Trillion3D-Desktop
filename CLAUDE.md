@@ -14,7 +14,7 @@ Définis dans `.claude/agents/`. Chacun renvoie à son brief dans `docs/agents/`
 | Sous-agent | Rôle | Modèle |
 |------------|------|--------|
 | `recherche` | recherche et développement : l'état de l'art d'un sujet sur internet, une étude sourcée (DEC-140) | `sonnet` |
-| `lecteur-spec` | lit Unreal et écrit une spec ; lit Trillion3D et écrit une étude | `sonnet` |
+| `lecteur-spec` | lit l'app de référence et écrit une spec ; lit Trillion3D et écrit une étude | `sonnet` |
 | `architecte` | écrit un design, que tu relis et contestes avant la porte | `opus` |
 | `implementeur` | code un lot d'un design validé | `opus` |
 | `conformite` | relit specs, designs et code | `opus` |
@@ -57,7 +57,7 @@ la machine, dis-le et arrête-toi : une relecture « à la main » ne le remplac
 
 - Avant toute chose : lire `docs/plan/ETAT.md`.
 - Les portes STOP s'appliquent à toi : tu t'arrêtes et tu rends la main.
-- Le source Unreal se lit, il ne se modifie pas ; son chemin est dans `.ue-ref/chemins.md`.
+- Le source de l'app de référence se lit, il ne se modifie pas ; son chemin est dans `.ue-ref/chemins.md`.
 - Trillion3D se lit, il ne se modifie pas ; son chemin est dans le même fichier.
 - Un seul banc à la fois sur la machine.
 - Jamais plus de dix sous-agents en même temps dans cette session (DEC-310, qui remplace les
@@ -108,7 +108,7 @@ la machine, dis-le et arrête-toi : une relecture « à la main » ne le remplac
   reviennent à l'implémenteur, qui les vérifie et les committe sur sa branche. Le
   sous-agent `conformite` relit ensuite le code final. Les performances y sont
   prioritaires (DEC-080) : un défaut de performance relevé se corrige, il ne se note pas.
-- Le source Unreal se lit ; l'application Unreal peut aussi être lancée sur la machine
+- Le source de l'app de référence se lit ; l'application de l'app de référence peut aussi être lancée sur la machine
   quand la lecture ne suffit pas à comprendre (DEC-068). Jamais pendant un banc.
 - Aucun `unsafe` hors d'une crate-frontière autorisée. Quand tu conduis le chantier,
   c'est toi qui inscris la crate dans `tools/frontieres-autorisees.txt`, une fois le

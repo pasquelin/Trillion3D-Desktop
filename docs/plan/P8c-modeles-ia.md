@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **But** | L'éditeur télécharge des modèles d'IA sur geste de la personne et les fait tourner en local, dans un processus séparé et sans réseau, sans jamais gêner la vue 3D. |
-| **Entrée** | `docs/references/etude-modeles-ia.md` : l'audit d'une application tierce qui fait déjà cela (catalogue, téléchargement, exécution). Aucune spec d'Unreal. |
+| **Entrée** | `docs/specs/P7/023-jeu-livre/etudes/etude-modeles-ia.md` : l'audit d'une application tierce qui fait déjà cela (catalogue, téléchargement, exécution). Aucune spec de l'app de référence. |
 | **Design à produire** | `modeles-ia.md` |
 | **Porte** | **STOP-design**. |
 | **Dépend de** | P8 validé ; s'appuie sur P1 (commandes, réglages), P3b (panneau d'éditeur) et P6b (animation) |

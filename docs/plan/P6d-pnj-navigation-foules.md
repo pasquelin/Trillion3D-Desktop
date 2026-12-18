@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **But** | Des PNJ qui décident, perçoivent, se déplacent et s'évitent, du héros unique à la foule, sous un budget de temps d'IA par pas qui ne ralentit jamais la frame. |
-| **Spec d'entrée** | aucune spec d'Unreal ; la référence est l'étude `docs/references/etude-pnj-navigation.md` (Trillion3D n'a aucune navigation à étudier) |
-| **Études d'entrée** | `docs/references/etude-pnj-navigation.md` (DEC-170, DEC-171, DEC-172) ; à connaître : `etude-p1-ecs.md`, `etude-multijoueur.md` |
+| **Spec d'entrée** | aucune spec de l'app de référence ; la référence est l'étude `docs/specs/P7/023-jeu-livre/etudes/etude-pnj-navigation.md` (Trillion3D n'a aucune navigation à étudier) |
+| **Études d'entrée** | `docs/specs/P7/023-jeu-livre/etudes/etude-pnj-navigation.md` (DEC-170, DEC-171, DEC-172) ; à connaître : `etude-p1-ecs.md`, `etude-multijoueur.md` |
 | **Designs à produire** | `navigation.md`, `foules-et-detail-ia.md`, `decision-et-perception.md`, `pnj-langage.md` |
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P6b validé ; s'appuie sur P1 (ECS, ordonnanceur, frame, commandes, réglages), P5 (requêtes de scène, contrôleur), P6 (cellules, `f64`), P6c (terrain), P6b (animation, audio) ; P9 pour la réplication |

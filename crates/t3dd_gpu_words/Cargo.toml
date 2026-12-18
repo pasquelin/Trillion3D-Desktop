@@ -11,17 +11,17 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P2"
 couche = 2
-design = "docs/design/gpu.md"
+design = "docs/specs/P2/010-gpu/spec-technique/gpu.md"
 # The crates whose types its public signatures name: the codes of the refusals (`ErrorCode`,
 # `CodeList`, `t3dd_base`) and the hash of an artifact of a signed table (`ContentHash`,
 # `t3dd_collections`).
 public-deps = ["t3dd_base", "t3dd_collections"]
 
-# Data and their rules, without state and without `unsafe` (docs/design/gpu.md amendment 68):
+# Data and their rules, without state and without `unsafe` (docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 68):
 # the closed choices, the sets of flags and the codes of the refusals are written by the macros of
 # the foundation (`t3dd_base`); the least common multiple of the formats is the one of the maths
 # (`t3dd_math`); the hash of an artifact and the text of the key of the build are those of a
-# content hash (`t3dd_collections`, docs/design/gpu.md amendment 72 line 1).
+# content hash (`t3dd_collections`, docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 72 line 1).
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }
@@ -29,7 +29,7 @@ t3dd_math = { path = "../t3dd_math" }
 
 [features]
 # The one writer of the signed table of the shaders (`write_seal_table`, `SealWritten`;
-# docs/design/shaders-et-pipelines.md amendment 2, docs/design/gpu.md amendment 72 line 1): turned
+# docs/specs/P3/013-shaders-et-pipelines/spec-technique/shaders-et-pipelines.md amendment 2, docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 72 line 1): turned
 # on by the tooling (`xtask`) and by the tests of the readers only, never by a normal dependency of
 # the layer or of a boundary, so that a shipped game holds no writer. The tests of this crate
 # compile the writer without it (`cfg(any(test, feature = "write"))`), for their test of the bytes

@@ -8,7 +8,7 @@ mieux. Cette section inscrit ce qu'il retient : chaque ligne a son identifiant, 
 (vocabulaire du haut de cette page), son chantier et la mesure qui dira si la technique
 gagne. Quand le mainteneur a choisi autrement que l'étude, la décision fait foi ; une
 recommandation qu'une décision écarte n'est pas inscrite. Les études sont alors
-**verrouillées** (`docs/references/recherche-suivi.md`) et la relecture de conformité
+**verrouillées** (`docs/specs/000-etudes-generales/recherche-suivi.md`) et la relecture de conformité
 refuse un design qui les ignore.
 
 **Règles de lecture.**

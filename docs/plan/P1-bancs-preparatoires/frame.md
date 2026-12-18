@@ -1,11 +1,11 @@
-# Demande de bancs — design `docs/design/frame.md` (P1)
+# Demande de bancs — design `docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md` (P1)
 
 Date : 2026-11-17. Demandeur : l'architecte de `frame.md`. Destinataire : l'agent qui conduit
 le chantier, qui confie l'écriture à un agent de mesures (`opus` pour écrire le banc).
 
 Règles communes (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte » ;
 `bench/README.md`) : projet Cargo autonome hors du workspace, toolchain 1.100.0 (DEC-118),
-édition 2024, `unsafe_code = "forbid"`, aucune logique du moteur, aucun nom d'Unreal, un seul banc
+édition 2024, `unsafe_code = "forbid"`, aucune logique du moteur, aucun nom de l'app de référence, un seul banc
 à la fois sur la machine, profil release **au niveau de CPU de la machine de mesure**, lu sur elle
 et non supposé (DEC-148 ; `docs/regles/05-criteres-chiffres.md`, règle 3 ;
 `docs/regles/08-machine-de-reference.md` : `apple-m2` sur le M2 Max de la mesure actuelle), build
@@ -136,7 +136,7 @@ l'amendement « colonnes à double tampon » de son §11 avec ce chiffre.
 ## Seconde passe (2026-11-18) : un banc neuf, un banc partagé, un complément
 
 Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui conduit le chantier
-(`docs/plan/P1-lots.md` §1.8), sur `docs/design/frame.md` §3.16 (points 1, 2, 4 et 7), §9, §10 et
+(`docs/plan/P1-lots.md` §1.8), sur `docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md` §3.16 (points 1, 2, 4 et 7), §9, §10 et
 §12, et sur les études `etude-usages-hors-jeu.md` §12 (B2) et `etude-p1-ordonnanceur-frame.md` §6
 (B1). **Ce qui précède ne change pas** : `prep-frame-attente` parties A à D garde ses questions et
 ses règles. Aucun chiffre ci-dessous n'est une mesure. Contraintes : celles de la seconde passe de

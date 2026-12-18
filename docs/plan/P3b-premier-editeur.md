@@ -57,7 +57,7 @@ chantier, par des agents lecteur-spec :
 | `interface-en-jeu.md` | saisie de texte et méthodes de saisie, curseur et presse-papiers, menus et fenêtres surgissantes, glisser-déposer, arbres et tableaux, styles et thèmes, texte bidirectionnel et mise en forme des écritures complexes, accessibilité |
 | `editeur.md` | panneaux ancrables et disposition persistée, arbre de scène, manipulateurs (accrochage, espaces de coordonnées, sélection du manipulateur), navigation de caméra et vues multiples, raccourcis et leurs contextes, points d'accroche des panneaux (l'extensibilité complète se lit pour P8) |
 
-Lancer Unreal est permis pour saisir le fonctionnement d'ensemble d'un outil de l'éditeur
+Lancer de l'app de référence est permis pour saisir le fonctionnement d'ensemble d'un outil de l'éditeur
 quand le source ne suffit pas (DEC-068, `docs/regles/06-methode-lecture-ue.md`). Ce qu'on
 y voit se décrit en mots propres ; aucun nom de panneau ou d'outil n'en sort.
 
@@ -65,7 +65,7 @@ y voit se décrit en mots propres ; aucun nom de panneau ou d'outil n'en sort.
 
 L'interface suit la **charte visuelle** de l'éditeur de Trillion3D : surfaces, accent,
 densité, jetons de design, règles de panneau, comportement des composants. L'étude
-`docs/references/trillion3d-interface.md` en donne les valeurs. Toutes sont des
+`docs/specs/P6b/016-interface-en-jeu/etudes/trillion3d-interface.md` en donne les valeurs. Toutes sont des
 **réglages** (règle n°4) : le style de Trillion3D est le défaut, pas une constante.
 
 **On ne réinvente pas l'interface (DEC-081).** L'éditeur reprend les panneaux, la
@@ -77,7 +77,7 @@ bureau. L'en-tête de la fenêtre ne dessine jamais de menu, et ce que la fenêt
 déjà (plein écran, boutons de fenêtre) ne se redessine pas. Les fenêtres de l'éditeur (les réglages, une boîte de dialogue, une fenêtre flottante, un panneau détaché) sont de vraies fenêtres du système ; le menu du clic droit, les notifications, les boîtes de fichiers et les alertes sont ceux du système ; ce que le système n'a pas mais qui s'ouvre par-dessus le contenu (liste déroulante, sélecteur de couleur) s'ouvre dans une fenêtre du système ; rien n'est jamais dessiné flottant dans la fenêtre principale : l'éditeur est une application native qui utilise le système, pas une page web (DEC-275).
 
 Les **identifiants du code** restent à nous (DEC-018). L'étude signale ce que l'éditeur
-web tenait d'Unreal dans sa disposition et ses libellés ; le mainteneur le renomme dans
+web tenait de l'app de référence dans sa disposition et ses libellés ; le mainteneur le renomme dans
 Trillion3D (T3D-11). Un libellé qui en viendrait encore le jour du design est signalé à
 la porte du design, pas renommé d'office.
 
@@ -203,7 +203,7 @@ commande.
 
 **Interface** (`interface-en-jeu.md`)
 
-- En jeu, l'interface d'Unreal refait tout à chaque frame, même écran immobile. Le
+- En jeu, l'interface de l'app de référence refait tout à chaque frame, même écran immobile. Le
   mécanisme qui l'éviterait est désactivé par défaut, et même actif il renvoie tous les
   sommets.
 - Toute l'interface tourne sur le thread de jeu ; les propriétés liées sont des fonctions
@@ -217,7 +217,7 @@ commande.
   l'historique d'annulation sans prévenir.
 - Plusieurs centaines de commandes de l'éditeur de niveau n'existent que comme rappels
   d'interface, sans nom ni arguments appelables de l'extérieur.
-- Bien fait chez Unreal, donc barre à dépasser : le rejet automatique des transactions
+- Bien fait chez l'app de référence, donc barre à dépasser : le rejet automatique des transactions
   sans effet ; un historique d'annulation unique et cohérent.
 
 ## Demandé par le design de la fenêtre (`presentation.md` §13.6, DEC-251)

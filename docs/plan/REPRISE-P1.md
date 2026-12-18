@@ -12,7 +12,7 @@
 Tu reprends la **conduite du chantier P1** de Trillion3D Desktop, un moteur de jeu en Rust
 (crates `t3dd_*`), sur la machine de référence (macOS, MacBook Pro M2 Max). Tous les chemins
 de cette page sont relatifs à la racine du dépôt ; les chemins locaux de la machine (source
-d'Unreal, Trillion3D) sont dans `.ue-ref/chemins.md`, non versionné. Le mainteneur est Alban.
+de l'app de référence, Trillion3D) sont dans `.ue-ref/chemins.md`, non versionné. Le mainteneur est Alban.
 
 **Avant toute action, lis dans cet ordre :** `CLAUDE.md`, `AGENTS.md`, `docs/plan/ETAT.md`,
 `docs/plan/P1-coeur.md`, `docs/agents/README.md`, `docs/plan/decisions.md` (jusqu'à
@@ -38,7 +38,7 @@ DEC-106). Ces règles l'emportent sur cette page. Les plus importantes, à ne ja
 - **Relecture complète** (`/full-review`, DEC-078) de toute livraison de code, lancée par
   toi, jamais par l'auteur ; les performances y sont prioritaires (DEC-080).
 - **Un seul banc à la fois** sur la machine ; aucun agent ne compile pendant une mesure.
-- **Rien d'Unreal** n'entre dans le dépôt (code, commentaire, nom). Trillion3D (le moteur
+- **Rien de l'app de référence** n'entre dans le dépôt (code, commentaire, nom). Trillion3D (le moteur
   web, `Trillion3D-Motor` et `Trillion3D-Editor`, chemins dans `.ue-ref/chemins.md`) se lit,
   ne se modifie jamais.
 - **`unsafe`** : interdit hors d'une crate-frontière de `tools/frontieres-autorisees.txt`,
@@ -138,7 +138,7 @@ Laissé au lot d'outillage LT (à inscrire dans `ETAT.md`, ne pas corriger ici) 
 voisins ; `include!` et `#[path]` vers un fichier non `.rs` ; les liens symboliques non lus ;
 le nom d'une crate (`name = "…"`, `tools/crates.tsv`) jamais passé au contrôle des noms ;
 `mesh`/`task` ; la liste des langages généraux (`py`, `js`…) ; le contrôle « chemins
-locaux » ; le nom de composant d'Unreal trouvé dans `core.md` à ajouter à la liste du script.
+locaux » ; le nom de composant de l'app de référence trouvé dans `core.md` à ajouter à la liste du script.
 
 ### 2.2 Lot `lot/P1-prep-maths` — banc préparatoire des maths
 
@@ -159,7 +159,7 @@ fois) refusé par l'auteur, mesure à l'appui (~1 s par lancement) : accepté.
 2. `tools/check.sh` et `tools/check.sh bench` sur `68b0358`, dans un arbre propre.
 3. Fusion `--no-ff` dans `develop`, avec, **dans le même commit de fusion ou juste après sur
    `develop`**, ces phrases de documentation (données par la conformité) :
-   - `docs/design/workspace.md` §3.6 (vers l.601-603), après « `build-time-tool` (trois
+   - `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` §3.6 (vers l.601-603), après « `build-time-tool` (trois
      builds, occupe la machine) » : « et `bench` : les projets de `bench/`, hors du
      workspace (format, lints, tests, licences avec le `deny.toml` de la racine, la
      bibliothèque de maths de Trillion3D exclue) ; la CI ne la lance pas, puisque les
@@ -212,10 +212,10 @@ Conseil de l'architecte suivi partout, **sauf les lignes en gras**.
 **`core.md`**
 - Q1 maths de Trillion3D (licence non commerciale) : **la verser dans ce dépôt**, comme
   partie du moteur, sous nos noms et nos règles (pas « la publier sous licence libre »).
-  Vaut si le banc des maths la garde. Attention : rien de ce qu'elle tient d'Unreal n'entre.
+  Vaut si le banc des maths la garde. Attention : rien de ce qu'elle tient de l'app de référence n'entre.
 - Q2 conseils sur les modules : les deux (retirer pour alléger, ajouter le manquant).
 - Q3 choix des modules : **une fenêtre de l'éditeur liste les modules avec un interrupteur
-  par module** (« comme Unreal, une modale de la liste des modules/plugins ») ; derrière,
+  par module** (« comme l'app de référence, une modale de la liste des modules/plugins ») ; derrière,
   la liste générée par l'outil, sans recompiler le moteur ; chaque clic est une commande.
   → exigence pour `editeur.md` (P3b) et pour les commandes `module.*` de `core.md`.
 - Q4 quatre crates de plus : acceptées.
@@ -274,9 +274,9 @@ prennent le défaut.
 - DEC-105 (le moteur ne suppose jamais la machine) : les quatre points de la lecture sont
   **confirmés**. DEC-106 : cinq agents à la fois, **confirmé**. Mets à jour ces deux
   lignes de `decisions.md` (« confirmé par le mainteneur le 2026-11-17 »).
-- Nom d'Unreal dans l'historique en ligne (`d55b4a6`) : **laisser tel quel**.
+- Nom de l'app de référence dans l'historique en ligne (`d55b4a6`) : **laisser tel quel**.
 - Règle `07-conventions-rust.md`, « Nos noms, partout » : **l'outil de conformité est le
-  seul code qui nomme Unreal, dans ses listes de recherche** — à écrire.
+  seul code qui nomme de l'app de référence, dans ses listes de recherche** — à écrire.
 - L'audit de P0 d'une autre session (`docs/audits/`, ligne dans `docs/README.md`) : **supprimé
   à sa demande**, c'est fait. Retire la ligne de `ETAT.md` qui en parle.
 - Les 27 choix faits en son absence (`ETAT.md`) : 25 gardés ; deux changés :

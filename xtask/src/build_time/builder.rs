@@ -389,7 +389,7 @@ type SendSignal<'a> = &'a mut dyn FnMut(Signal, &[u32]) -> BTreeSet<u32>;
 /// is frozen at once, before anything is read, so that it starts nothing more while the list is
 /// read; each process read is frozen in turn, and the tree read again until it holds no new one
 /// (a frozen process starts no other), then all are stopped at once. No signal goes to a number
-/// the system may have given again to another process (`docs/design/workspace.md`, amendment
+/// the system may have given again to another process (`docs/specs/P1/008-modules-et-build/spec-technique/workspace.md`, amendment
 /// 43). Each reading is tried as `tries` says.
 #[cfg(unix)]
 fn stop(id: u32, tries: Tries, _rounds: NonZeroU32, root_waited: RootWaited<'_>) {
@@ -1579,7 +1579,7 @@ mod tests {
     }
 
     /// The wait for the end of a timed build without taking it back is the one of the repository,
-    /// written once in `t3dd_process_transport` (docs/design/core.md, amendment 74, point 13): no
+    /// written once in `t3dd_process_transport` (docs/specs/P1/001-core/spec-technique/core.md, amendment 74, point 13): no
     /// source of the tool calls the wait of the system itself.
     #[test]
     fn the_wait_without_taking_back_is_the_shared_one() -> Result<()> {

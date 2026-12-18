@@ -2,7 +2,7 @@
 
 Banc du moteur, pas un banc préparatoire : il mesure le code de la réalisation de Metal
 (`crates/t3dd_gpu_metal`) et de sa frontière (`crates/t3dd_metal_bridge`), sous la couche
-(`crates/t3dd_gpu`), là où l'amendement 34 de `docs/design/gpu.md` place deux de ses lignes :
+(`crates/t3dd_gpu`), là où l'amendement 34 de `docs/specs/P2/010-gpu/spec-technique/gpu.md` place deux de ses lignes :
 
 - **ligne 1** (« Metal C1 : l'encodage trouve une ressource par deux tables, plus par trois ») :
   chaque ressource qu'une commande nomme est cherchée dans la table des poignées de la couche,
@@ -352,7 +352,7 @@ Niveau de rendu : sans objet (aucune image rendue ; la surface présente une sor
 | p50, p99 d'un chemin et d'un bâti | comme la valeur | voir « Protocole » |
 | seuil du bruit | ns | deux fois le plus grand des deux écarts interquartiles |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : ce banc compare deux états du moteur.
 

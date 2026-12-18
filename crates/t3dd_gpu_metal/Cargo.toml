@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P2"
 couche = 2
-design = "docs/design/gpu.md"
+design = "docs/specs/P2/010-gpu/spec-technique/gpu.md"
 
 # The realization exists only on the Apple systems that have Metal, as its boundary does: the
 # target alone chooses (DEC-117), and the crate is empty everywhere else.
@@ -34,7 +34,7 @@ raw-window-handle = { workspace = true }
 # The conformance suite of the contract (§3.23), played on this realization.
 t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "test-support"] }
 # The brake that holds a batch on the GPU, for the tests of a stop in slices
-# (`src/tests/stop_in_slices.rs`; `docs/design/gpu.md` amendment 30 line 6): a dev-dependency
+# (`src/tests/stop_in_slices.rs`; `docs/specs/P2/010-gpu/spec-technique/gpu.md` amendment 30 line 6): a dev-dependency
 # alone asks it, never a shipped build. The time of the boundary's table, which the measure of
 # the opening subtracts from each opening (`tests/opening/mod.rs`; amendment 33 line 6), likewise.
 t3dd_metal_bridge = { path = "../t3dd_metal_bridge", features = ["hold-on-gpu", "table-measure"] }
@@ -59,7 +59,7 @@ winit = { workspace = true }
 # the system sees no screen (`skipped_without_screen`).
 t3dd_platform = { path = "../t3dd_platform", features = ["test-support"] }
 # The module `gpu` installed by a host of the modules and served with the board of the outputs of
-# a conductor (`tests/readiness.rs`; `docs/design/gpu.md` amendment 47 line 14): the conductor and
+# a conductor (`tests/readiness.rs`; `docs/specs/P2/010-gpu/spec-technique/gpu.md` amendment 47 line 14): the conductor and
 # its board, the host and its aids, the registry of the commands and its aids, the world of the
 # module's state, the copies of the settings; the stage drawn only when the system asks it
 # (`t3dd_frame::test_support::OnDemandStage`).
@@ -78,19 +78,19 @@ t3dd_math = { path = "../t3dd_math" }
 
 # The harness of the two programs of tests of a window, without the standard one: their `main`
 # reads the arguments with it and runs their test on the main thread, on every target, since off
-# the systems of Apple it says the test ignored (`docs/design/gpu.md` amendment 55).
+# the systems of Apple it says the test ignored (`docs/specs/P2/010-gpu/spec-technique/gpu.md` amendment 55).
 [dev-dependencies]
 libtest-mimic = { workspace = true }
 
 # The test of the surface needs the main thread, which the standard harness does not give: its
-# `main` runs on it (`docs/design/gpu.md` amendment 27 line 5).
+# `main` runs on it (`docs/specs/P2/010-gpu/spec-technique/gpu.md` amendment 27 line 5).
 [[test]]
 name = "surface_on_main"
 path = "tests/surface_on_main.rs"
 harness = false
 
 # The presents alone on the card, the module `gpu` installed by a host, need a surface on a window,
-# hence the main thread, like the test above (`docs/design/gpu.md` amendment 30 line 1).
+# hence the main thread, like the test above (`docs/specs/P2/010-gpu/spec-technique/gpu.md` amendment 30 line 1).
 [[test]]
 name = "presents_alone"
 path = "tests/presents_alone.rs"

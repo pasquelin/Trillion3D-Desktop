@@ -3,7 +3,7 @@ Index : [core.md](../core.md)
 
 ## Contraintes communes
 
-- **Aucune logique du moteur, aucun `unsafe`, aucun nom d'Unreal.** Seuls des appels aux
+- **Aucune logique du moteur, aucun `unsafe`, aucun nom de l'app de référence.** Seuls des appels aux
   bibliothèques candidates et à la plateforme. Là où une candidate n'offre pas la boucle
   telle quelle, le banc écrit la **boucle de référence la plus courte** avec les opérations
   de la candidate (une dizaine de lignes, nommée `reference_*`), la même pour toutes les
@@ -223,7 +223,7 @@ lecteur ; pertes.
 
 Pour chaque question Q-…, la réponse que donne la règle, avec les chiffres (médiane,
 écart interquartile, N, type, threads) et le chemin du résultat JSON. Le design
-`docs/design/core.md` porte chaque question marquée `[à mesurer : banc préparatoire
+`docs/specs/P1/001-core/spec-technique/core.md` porte chaque question marquée `[à mesurer : banc préparatoire
 prep-maths, Q-…]` ou `[à mesurer : banc préparatoire prep-memoire, Q-…]` ; un amendement
 du design, ou la passe qui suit la mesure avant la porte, y reporte les réponses.
 

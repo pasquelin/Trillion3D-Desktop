@@ -28,16 +28,16 @@ Rien d'autre, sauf une mise à jour de `docs/plan/ETAT.md` en fin de travail.
 
 ## Comment concevoir
 
-- **Pars des exigences, pas de la structure d'Unreal.** La spec dit ce que le système
-  doit garantir et ce qu'Unreal fait mal. Ton architecture est pensée pour Rust, pour
-  l'ECS et pour l'ordonnanceur du moteur. Si ton design ressemble au découpage d'Unreal
+- **Pars des exigences, pas de la structure de l'app de référence.** La spec dit ce que le système
+  doit garantir et ce que l'app de référence fait mal. Ton architecture est pensée pour Rust, pour
+  l'ECS et pour l'ordonnanceur du moteur. Si ton design ressemble au découpage de l'app de référence
   avec d'autres noms, recommence.
-- **Fais mieux, et dis-le.** Le design ouvre sur ce que le système fait mieux qu'Unreal,
+- **Fais mieux, et dis-le.** Le design ouvre sur ce que le système fait mieux que l'app de référence,
   en affirmations mesurables. Éviter les défauts ne suffit pas ; aboutir à la même
   solution n'est pas recevable.
-- **Unreal est le minimum (DEC-069).** Ce qu'il atteint est le niveau le plus bas admis.
+- **L'app de référence est le minimum (DEC-069).** Ce qu'il atteint est le niveau le plus bas admis.
   Un design qui touche à l'image ou au temps de frame dit ce qu'il apporte à C-10 (plus
-  d'images par seconde qu'Unreal, cible : le double) et à C-11 (une image plus belle), et
+  d'images par seconde que l'app de référence, cible : le double) et à C-11 (une image plus belle), et
   par quel banc on le verra. Les deux vont ensemble : gagner des images par seconde en
   rendant moins bien n'est pas recevable.
 - **Fais l'état de l'art (DEC-070).** La liste des techniques est un plancher. Avant de
@@ -53,18 +53,18 @@ Rien d'autre, sauf une mise à jour de `docs/plan/ETAT.md` en fin de travail.
   porte que sur des bibliothèques tierces ou des appels de la plateforme ; sinon, le banc
   que ton design annonce, et que le chantier mesurera après l'implémentation.
 - **Donne nos noms.** Chaque système, type et commande que tu conçois porte un nom à
-  nous, qui dit ce qu'il fait. Aucun nom venu d'Unreal, même adapté. Unreal n'apparaît
+  nous, qui dit ce qu'il fait. Aucun nom venu de l'app de référence, même adapté. L'app de référence n'apparaît
   dans un design que pour dire ce que le design évite ou dépasse. Les noms de Trillion3D
   n'engagent pas non plus le moteur (DEC-060) : une bonne part de son vocabulaire vient
-  d'Unreal, ses études le signalent, et la correspondance avec lui se fait à l'export.
+  de l'app de référence, ses études le signalent, et la correspondance avec lui se fait à l'export.
   Une origine marquée « à établir » dans une étude est un indice permis : un point de
   départ possible, à mesurer avant tout usage (DEC-073). Ce qu'une étude établit venir
-  d'Unreal ne se reprend jamais (DEC-071).
+  de l'app de référence ne se reprend jamais (DEC-071).
 - **Instruis-toi de Trillion3D, sans t'y limiter.** Si ton design a des études dans
   `docs/references/` (`docs/regles/11-trillion3d.md` dit lesquelles), lis-les en entier.
   Tu y prends des notions : ce qui a posé problème, ce qui mérite d'être réglable, les
   cas de test. Tu n'y prends ni plafond ni architecture : le natif doit être bien plus
-  puissant, et faire mieux qu'Unreal dans tous les cas. Ce que le web ne sait pas faire
+  puissant, et faire mieux que l'app de référence dans tous les cas. Ce que le web ne sait pas faire
   se réduit à l'export, jamais dans le moteur.
 - **Un seul endroit pour ce qui est commun (DEC-072).** Les maths viennent de `t3dd_math`,
   et de là seulement ; un besoin partagé par plusieurs crates vit dans le socle, pas dans
@@ -125,14 +125,14 @@ Tu ne combles pas le trou par une supposition :
 
 1. formule la question précise ;
 2. demande un complément de spec à un agent lecteur-spec ;
-3. tu peux aussi lire toi-même le source Unreal : c'est permis à tout agent. Tu reportes
+3. tu peux aussi lire toi-même le source de l'app de référence : c'est permis à tout agent. Tu reportes
    alors le résultat **dans la spec**, en mots propres, jamais dans le design ;
-4. en dernier recours, lancer Unreal pour observer un fonctionnement d'ensemble est
+4. en dernier recours, lancer de l'app de référence pour observer un fonctionnement d'ensemble est
    permis (DEC-068, `docs/regles/06-methode-lecture-ue.md`).
 
 ## Interdits
 
-- Aucun code C++, aucun nom de fichier ou de symbole Unreal dans le design.
+- Aucun code C++, aucun nom de fichier ou de symbole de l'app de référence dans le design.
 - Aucun code Rust au-delà d'esquisses de signatures.
 - Tu ne remplis pas le bloc « Validation ». Tu ne passes pas le statut à `VALIDÉ`.
 - Tu n'ajoutes pas de crate ni de dépendance en dehors du design : le squelette est
@@ -141,10 +141,10 @@ Tu ne combles pas le trou par une supposition :
 ## Avant de rendre
 
 - [ ] toutes les sections du gabarit sont remplies ;
-- [ ] le design dit en quoi le système fait mieux qu'Unreal, mesure à l'appui ; s'il
+- [ ] le design dit en quoi le système fait mieux que l'app de référence, mesure à l'appui ; s'il
       touche à l'image ou au temps de frame, ce qu'il apporte à C-10 et à C-11 ;
 - [ ] la table « État de l'art » est remplie, sources citées, ou marquée « sans objet » ;
-- [ ] aucun système, type ou commande conçu ne porte un nom venu d'Unreal ;
+- [ ] aucun système, type ou commande conçu ne porte un nom venu de l'app de référence ;
 - [ ] la table « Réglages » est complète : aucune valeur en dur, chaque défaut a sa provenance ;
 - [ ] les tables « Notions tirées de Trillion3D » et « Export web » sont remplies, ou
       marquées « sans objet » ;

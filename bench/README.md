@@ -50,7 +50,7 @@ Détail : `docs/regles/05-criteres-chiffres.md` et `docs/regles/08-machine-de-re
   dans `bench/resultats/<P#>/<nom>.json`.
 - Le résultat porte la machine, l'OS, le commit, la commande, la date, les paramètres et
   les métriques.
-- **Un seul banc à la fois** sur la machine, et rien d'autre : ni compilation, ni Unreal
+- **Un seul banc à la fois** sur la machine, et rien d'autre : ni compilation, ni de l'app de référence
   ouvert, sauf quand c'est lui qu'on mesure.
   Les bancs préparatoires de P1 se mesurent même si d'autres travaux tournent sur la
   machine (DEC-103) : leur résultat et leur fiche le disent, charge relevée à l'appui.
@@ -114,13 +114,13 @@ Les noms sont ceux des briefs de chantier. Chaque design confirme ou ajuste.
 | `reseau-serveur` | P9 | coût serveur, bande passante |
 | `rendu-avance` | P10 | coût GPU par système |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
-Unreal est le minimum à faire (DEC-069). Chaque banc `cmp-*` publie le rapport entre les
-images par seconde du moteur et celles d'Unreal (C-10 : plancher, plus qu'Unreal ; cible,
+L'app de référence est le minimum à faire (DEC-069). Chaque banc `cmp-*` publie le rapport entre les
+images par seconde du moteur et celles de l'app de référence (C-10 : plancher, plus que l'app de référence ; cible,
 le double). L'écart de chacun à la même image de référence (C-11) se mesure en P3c, P6 et
 P10 (DEC-074) ; ailleurs, C-10 se lit face au dernier C-11 mesuré. La référence est le
-rendu hors temps réel d'Unreal sur la même scène (DEC-075). Unreal est mesuré dans son
+rendu hors temps réel de l'app de référence sur la même scène (DEC-075). L'app de référence est mesuré dans son
 meilleur réglage raisonnable, jamais bridé ; aucune image interpolée ne compte.
 Détail : `docs/regles/05-criteres-chiffres.md`.
 
@@ -129,7 +129,7 @@ bibliothèques ou vérifier une capacité de la plateforme : il ne contient aucu
 du moteur (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte »).
 
 Les bancs `cmp-*` décrivent leur scène assez précisément pour qu'elle soit reconstruite à
-l'identique dans Unreal 5.8 : nombre d'objets, de triangles, de lumières, trajectoire de
+l'identique dans l'app de référence : nombre d'objets, de triangles, de lumières, trajectoire de
 caméra, résolution, durée. Les deux moteurs sont mesurés avec le même protocole, sur la
 même machine, et rendent les mêmes fonctions : tant que le moteur n'a ni ombres, ni ciel,
-ni post-traitement (jusqu'à P3c), Unreal est réglé sans eux et la fiche le dit.
+ni post-traitement (jusqu'à P3c), l'app de référence est réglé sans eux et la fiche le dit.

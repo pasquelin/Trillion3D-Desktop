@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **But** | Faire du moteur un outil d'architecture et d'industrie : configurateurs de produits, jumeaux numériques branchés sur des données en direct, revue en réalité virtuelle, très grandes maquettes (bâtiments, usines), le tout bâti sur les modules des chantiers précédents. |
-| **Spec d'entrée** | aucune spec d'Unreal nouvelle ; la référence est l'étude `docs/references/etude-usages-hors-jeu.md` |
-| **Études d'entrée** | `docs/references/etude-usages-hors-jeu.md` (DEC-177, DEC-181 à DEC-184) ; à connaître : `etude-rendu.md`, `etude-assets-streaming.md`, `etude-multijoueur.md` |
+| **Spec d'entrée** | aucune spec de l'app de référence nouvelle ; la référence est l'étude `docs/specs/P7/023-jeu-livre/etudes/etude-usages-hors-jeu.md` |
+| **Études d'entrée** | `docs/specs/P7/023-jeu-livre/etudes/etude-usages-hors-jeu.md` (DEC-177, DEC-181 à DEC-184) ; à connaître : `etude-rendu.md`, `etude-assets-streaming.md`, `etude-multijoueur.md` |
 | **Designs à produire** | `configurateurs.md`, `jumeaux-numeriques.md`, `revue-et-maquettes.md` |
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P10 validé ; s'appuie sur P1 (variantes et surcharges de `scene.md`, charge à la demande, commandes), P2 (module `xr`), P3 (stéréo multivue), P4 (import glTF, USD, STEP, IFC, 3D Tiles), P6 (grandes maquettes, `f64`), P6e (export d'images et de vidéo), P8 (panneaux de l'éditeur), P9 (revue à plusieurs) |

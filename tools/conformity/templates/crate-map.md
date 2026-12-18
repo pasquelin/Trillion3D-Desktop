@@ -25,7 +25,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 - **Chaque crate déclare son chantier, sa couche et son design** dans
   `[package.metadata.t3dd]`. Le contrôle de conformité refuse tout code dans une crate dont
   le design n'est pas validé.
-- **Nos noms.** Aucune crate ne porte un nom venu d'Unreal (DEC-018). La couche GPU
+- **Nos noms.** Aucune crate ne porte un nom venu de l'app de référence (DEC-018). La couche GPU
   s'appelle `gpu` (DEC-027).
 
 ## Les couches

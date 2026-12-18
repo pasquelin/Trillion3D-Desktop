@@ -39,3 +39,95 @@ pub const LINE_COMMENT: &str = "//";
 /// What opens the heading of a section of a document (a design, a study), and so ends the
 /// section before it.
 pub const SECTION_HEADING: &str = "## ";
+
+/// The folder of the specs: one folder per family, in it one folder per spec
+/// (`docs/specs/<family>/<NNN-spec>/`), and the folder of the general studies.
+pub const SPECS_FOLDER: &str = "docs/specs";
+
+/// The folder, under the specs, of the studies that belong to no one spec, with the indexes of
+/// the specs and of the designs.
+pub const GENERAL_STUDIES: &str = "000-etudes-generales";
+
+/// The study of the reference app of a spec, a file of its folder (and, as a folder of the same
+/// name, its parts).
+pub const REFERENCE_STUDY: &str = "etude-reference";
+
+/// The folder, in the folder of a spec, that holds its technical spec: the design as a file, its
+/// parts and its amendments as folders of the same name.
+pub const TECHNICAL_SPEC: &str = "spec-technique";
+
+/// The folder, in the folder of a spec, that holds its studies.
+pub const STUDIES: &str = "etudes";
+
+/// The index of the specs, in the folder of the general studies.
+pub const SPEC_INDEX_FILE: &str = "index-des-etudes.md";
+
+/// The index of the designs, in the folder of the general studies.
+pub const DESIGN_INDEX_FILE: &str = "index-des-designs.md";
+
+/// What a file of Markdown under `docs/specs/` is, from its path alone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SpecDoc {
+    /// The study of the reference app of a spec, the file `etude-reference.md`.
+    ReferenceStudy,
+    /// A part of that study, in the folder `etude-reference/`.
+    ReferenceStudyPart,
+    /// The index of the specs.
+    SpecIndex,
+    /// A design, the file `spec-technique/<design>.md`.
+    Design,
+    /// A part or an amendment of a design, deeper in `spec-technique/`.
+    DesignPart,
+    /// The index of the designs.
+    DesignIndex,
+    /// A study, in a folder `etudes/` or among the general studies.
+    Study {
+        /// Whether the file lies right in that folder, and not in a folder of its parts.
+        direct: bool,
+    },
+    /// Anything else, such as the `fiche.md` of a lot.
+    Other,
+}
+
+impl SpecDoc {
+    /// Whether the document is, or belongs to, a spec (the study of the reference app, or the
+    /// index of the specs).
+    pub fn is_spec_text(self) -> bool {
+        matches!(
+            self,
+            Self::ReferenceStudy | Self::ReferenceStudyPart | Self::SpecIndex
+        )
+    }
+
+    /// Whether the document is, or belongs to, a design (or is the index of the designs).
+    pub fn is_design_text(self) -> bool {
+        matches!(self, Self::Design | Self::DesignPart | Self::DesignIndex)
+    }
+}
+
+/// What the file `path` (from the root of the repository) is among the specs; `None` for a path
+/// outside `docs/specs/` or a file that is not Markdown.
+pub fn spec_doc(path: &str) -> Option<SpecDoc> {
+    if !has_extension(path, MARKDOWN_EXTENSION) {
+        return None;
+    }
+    let rest = path.strip_prefix(SPECS_FOLDER)?.strip_prefix('/')?;
+    let parts: Vec<&str> = rest.split('/').collect();
+    let doc = match parts.as_slice() {
+        [GENERAL_STUDIES, SPEC_INDEX_FILE] => SpecDoc::SpecIndex,
+        [GENERAL_STUDIES, DESIGN_INDEX_FILE] => SpecDoc::DesignIndex,
+        [GENERAL_STUDIES, _] => SpecDoc::Study { direct: true },
+        [GENERAL_STUDIES, ..] => SpecDoc::Study { direct: false },
+        [_family, _folder, rest @ ..] => match rest {
+            [file] if file.strip_suffix(".md") == Some(REFERENCE_STUDY) => SpecDoc::ReferenceStudy,
+            [REFERENCE_STUDY, ..] => SpecDoc::ReferenceStudyPart,
+            [TECHNICAL_SPEC, _file] => SpecDoc::Design,
+            [TECHNICAL_SPEC, ..] => SpecDoc::DesignPart,
+            [STUDIES, _file] => SpecDoc::Study { direct: true },
+            [STUDIES, ..] => SpecDoc::Study { direct: false },
+            _ => SpecDoc::Other,
+        },
+        _ => SpecDoc::Other,
+    };
+    Some(doc)
+}

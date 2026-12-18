@@ -11,8 +11,8 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 5
-design = "docs/design/commandes.md"
-# A module, not the foundation (docs/design/commandes.md §3.2, DEC-101, DEC-113): taken by
+design = "docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md"
+# A module, not the foundation (docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md §3.2, DEC-101, DEC-113): taken by
 # default with the mark `test`, removed from a game shipped as « production ».
 kind = "module"
 # t3dd_command is public: the scopes of a connection are its `Grants`, a connection calls its
@@ -22,7 +22,7 @@ kind = "module"
 # refuses by its `NoEntropy`.
 public-deps = ["t3dd_base", "t3dd_command", "t3dd_settings", "t3dd_reflect", "t3dd_module", "t3dd_collections"]
 
-# The module "link" (docs/design/commandes.md §3.2, §9.1, §14): it owns the domain `link`;
+# The module "link" (docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md §3.2, §9.1, §14): it owns the domain `link`;
 # switching it on or off asks the scope `admin`; a new project takes it, marked `test`: on
 # when a host of development starts, off in a game shipped as « test ».
 [package.metadata.t3dd.module]
@@ -34,7 +34,7 @@ initial-state = { development = "on", shipped = "off" }
 default-only-in = "test"
 switch-scope = "admin"
 
-# The form B of the entry point (docs/design/commandes.md §3.1.1, §10): one thread and its
+# The form B of the entry point (docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md §3.1.1, §10): one thread and its
 # loop of `mio`, the peer and the buffers of a socket through `nix` on the systems of Unix,
 # the buffers through `socket2` on Windows, their ceiling read through `sysctl` on the
 # systems of Apple, the token drawn from the source of the system through `t3dd_collections`

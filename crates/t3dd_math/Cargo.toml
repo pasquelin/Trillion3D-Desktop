@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 0
-design = "docs/design/core.md"
+design = "docs/specs/P1/001-core/spec-technique/core.md"
 kind = "socle"
 # A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
 web-target = true

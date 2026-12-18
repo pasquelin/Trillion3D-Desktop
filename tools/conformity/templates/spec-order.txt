@@ -1,12 +1,13 @@
-# The specs of the index of docs/specs/, in their order: by work package. A spec marked `*`
-# is one of P1, whose head (docs/specs/core.md) gathers the serious defects.
+# The specs of the index of the specs, in their order: by work package; each is the folder
+# docs/specs/<family>/<NNN>-<name>/, found by its name. A spec marked `*`
+# is one of P1, whose head (docs/specs/P1/001-core/etude-reference.md) gathers the serious defects.
 modules-et-build
 *core-memoire-conteneurs
 *core-taches-threads
 *core-boucle-de-frame
 *core-modele-objet
 *pilotage-et-automatisation
-rhi
+gpu
 render-graph
 shaders-et-pipelines
 presentation-et-latence

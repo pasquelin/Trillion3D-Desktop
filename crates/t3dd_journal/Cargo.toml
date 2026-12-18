@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 0
-design = "docs/design/core.md"
+design = "docs/specs/P1/001-core/spec-technique/core.md"
 kind = "socle"
 # A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
 web-target = true
@@ -26,7 +26,7 @@ public-deps = ["t3dd_base"]
 # it (docs/regles/07-conventions-rust.md).
 test-support = []
 
-# The engine's log (docs/design/core.md §3.5): the ring of each writing thread and the
+# The engine's log (docs/specs/P1/001-core/spec-technique/core.md §3.5): the ring of each writing thread and the
 # numbered history come from the engine's containers (`SpscRing`, `SequencedRing`), the
 # text of a name from its table of names; the alignment on the cache line (`CacheAligned`)
 # from the engine's memory. The list of rings and the table of sites only grow, and are read

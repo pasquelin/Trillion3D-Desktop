@@ -1,0 +1,18 @@
+# 309 — `win32-pont-L1`
+
+- **Famille** : P2
+- **État** : PAS FAIT
+- **Ce que c'est** : windows 0.62 à ses options ; inscription dans tools/frontieres-autorisees.txt par l'agent 
+
+## La ligne du plan, telle qu'écrite
+
+Source : `docs/plan/P2-lots/10-lignes-de-tableau-win32-pont-l1.md`
+
+- **Lot** : `win32-pont-L1`
+- **Design** : `presentation.md` §14 (frontière de Windows)
+- **Fichiers accordés en plus de la ligne du design** : `windows` 0.62 à ses options ; inscription dans `tools/frontieres-autorisees.txt` par l'agent qui conduit (DEC-086)
+- **État** : **pas lancé** : attend la porte de P1 (réponse 7 : DEC-242 non étendue)
+
+## Rapport
+
+(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)

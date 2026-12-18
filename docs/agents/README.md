@@ -8,13 +8,13 @@
 | Rôle | Fait | Ne fait jamais | Brief |
 |------|------|----------------|-------|
 | **recherche** | Cherche sur internet l'état de l'art d'un sujet (publications, moteurs, code ouvert, bancs publiés) et écrit une étude sourcée : ce qui fera du moteur le meilleur (DEC-140) | design, spec, code, chiffre sans source | `recherche.md` |
-| **lecteur-spec** | Lit le source Unreal, écrit ou amende une spec ; lit Trillion3D, écrit ou complète une étude | design, code Rust | `lecteur-spec.md` |
+| **lecteur-spec** | Lit le source de l'app de référence, écrit ou amende une spec ; lit Trillion3D, écrit ou complète une étude | design, code Rust | `lecteur-spec.md` |
 | **architecte** | Écrit un design à partir des specs | code Rust, validation | `architecte.md` |
-| **implémenteur** | Code un lot d'un design validé, avec ses tests | dévier du design, faire comme Unreal | `implementeur.md` |
+| **implémenteur** | Code un lot d'un design validé, avec ses tests | dévier du design, faire comme l'app de référence | `implementeur.md` |
 | **mesures** | Écrit et lance les bancs, rédige le rapport | embellir un chiffre | `mesures.md` |
 | **conformité** | Relit specs, designs et code face aux règles | corriger à la place de l'auteur sans le dire | `conformite.md` |
 
-Tout agent peut lire le source d'Unreal, quel que soit son rôle : c'est une base d'étude
+Tout agent peut lire le source de l'app de référence, quel que soit son rôle : c'est une base d'étude
 pour comprendre comment mieux faire (DEC-017). Lire donne des obligations : on lit puis
 on referme, on ne fait jamais pareil, on n'emprunte aucun nom, et on reporte dans la spec
 ce qu'on a appris (`docs/regles/01-lire-specifier-concevoir.md`, §4).
@@ -146,10 +146,10 @@ conformité les relit.
 - Écrire du code dans une crate dont le design n'est pas `VALIDÉ`.
 - Remplir un bloc « Validation » ou écrire `Statut : VALIDÉ`.
 - Enchaîner sur le chantier suivant.
-- Copier, traduire ou paraphraser du code Unreal ; faire entrer un nom de fichier ou de
-  symbole Unreal dans le dépôt.
-- Faire pareil qu'Unreal : reprendre sa structure, son découpage, ses noms.
-- Nommer ou citer Unreal dans le moteur : code, fichiers, commandes, messages.
+- Copier, traduire ou paraphraser du code de l'app de référence ; faire entrer un nom de fichier ou de
+  symbole de l'app de référence dans le dépôt.
+- Faire pareil que l'app de référence : reprendre sa structure, son découpage, ses noms.
+- Nommer ou citer de l'app de référence dans le moteur : code, fichiers, commandes, messages.
 - Écrire une valeur en dur : toute valeur de comportement est un réglage.
 - Écrire `unsafe` hors d'une crate-frontière autorisée, contourner le compilateur, ou
   écrire dans `tools/frontieres-autorisees.txt` : seul l'agent qui conduit le chantier le
@@ -171,9 +171,9 @@ conformité les relit.
 - Pousser autre chose que `develop` après un lot relu et fusionné — et seul l'agent qui
   conduit le chantier le fait (DEC-085, DEC-089) —, ou `main` ailleurs qu'à la fin d'un
   chantier ; pousser une branche de lot, pousser en force, ou réécrire l'historique.
-- Lancer Unreal pendant qu'un banc tourne, ou rapporter dans le dépôt un nom, une capture
-  ou un fichier d'Unreal. Seule exception : les images de nos scènes de comparaison
-  rendues par Unreal, publiées par les bancs `cmp-*` et les rapports.
+- Lancer de l'app de référence pendant qu'un banc tourne, ou rapporter dans le dépôt un nom, une capture
+  ou un fichier de l'app de référence. Seule exception : les images de nos scènes de comparaison
+  rendues par l'app de référence, publiées par les bancs `cmp-*` et les rapports.
 
 ## Rendre la main
 
@@ -238,7 +238,7 @@ Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
 > Tu travailles dans ton arbre de travail git, sur la branche `lot/<P#>-<systeme>-<L#>`,
 > et tu y committes ; ni sur `develop` ni sur `main`, aucun push.
 > Implémente le lot <L#> : uniquement les fichiers que ce lot possède. Tu peux lire le
-> source Unreal pour comprendre, jamais pour faire pareil, et aucun de ses noms n'entre
+> source de l'app de référence pour comprendre, jamais pour faire pareil, et aucun de ses noms n'entre
 > dans le code. Si le design est incomplet ou faux, arrête-toi et dis-le.
 
 ### Implémenter une tâche de P0
@@ -249,7 +249,7 @@ Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
 > travail git, sur la branche que nomme la table « Ordre et fichiers » du brief (`lot/P0-<nom>`), et tu y committes ; ni sur `develop` ni sur `main`,
 > aucun push. Réalise la tâche <n> : uniquement dans `t3dd_profiling`, dans l'outillage
 > hors de `crates/`, ou dans la configuration du workspace, selon la tâche. Consigne tes
-> choix et tes chiffres pour `docs/design/workspace.md`.
+> choix et tes chiffres pour `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md`.
 
 ### Reprendre les corrections d'une relecture complète
 

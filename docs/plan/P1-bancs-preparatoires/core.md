@@ -1,6 +1,6 @@
 # Demande de bancs préparatoires — design `core.md` (P1)
 
-Auteur : l'architecte de `docs/design/core.md`, le 2026-11-17 (mise à jour à la quatrième
+Auteur : l'architecte de `docs/specs/P1/001-core/spec-technique/core.md`, le 2026-11-17 (mise à jour à la quatrième
 passe du design ; le 2026-11-18, après la mesure de `prep-memoire` : version de Rust fixée par
 DEC-118 et suite demandée, en fin de page). Versée à `docs/plan/P1-bancs-preparatoires/core.md`. Pour l'agent de
 mesures (rôle `mesures`, modèle `opus` pour écrire le banc). Chaque question ci-dessous

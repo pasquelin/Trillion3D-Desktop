@@ -1,5 +1,5 @@
 //! `dev.bare_graph.check`: the graph of the normal dependencies of a package built without its
-//! default features holds none of the packages refused (docs/design/reglages.md, amendment 19,
+//! default features holds none of the packages refused (docs/specs/P1/001-core/spec-technique/reglages.md, amendment 19,
 //! point 25: a shipped game does not link `toml_edit`, and the step `settings-no-default` would
 //! still pass if it stopped being optional). The step names the package and the packages
 //! refused: they are the rule of that step, never values written here.

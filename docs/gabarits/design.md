@@ -4,14 +4,14 @@
 Gabarit de design. Règles : docs/regles/01-lire-specifier-concevoir.md.
 Rappels impératifs :
 - le design part des specs ; il ne recopie ni code, ni structure de classes UE ;
-- tout ce qu'il nomme porte un nom à nous : aucun nom venu d'Unreal pour un système, un
+- tout ce qu'il nomme porte un nom à nous : aucun nom venu de l'app de référence pour un système, un
   type ou une commande du moteur ;
-- il fait mieux qu'Unreal et dit comment on le mesurera : « pareil » n'est pas recevable ;
-- Unreal est le minimum (DEC-069) : un design qui touche à l'image ou au temps de frame
+- il fait mieux que l'app de référence et dit comment on le mesurera : « pareil » n'est pas recevable ;
+- l'app de référence est le minimum (DEC-069) : un design qui touche à l'image ou au temps de frame
   dit ce qu'il apporte aux critères C-10 (plus d'images par seconde) et C-11 (une image
   plus belle) ;
 - il fait l'état de l'art à sa date, sources citées (DEC-070) ;
-- il fait mieux qu'Unreal dans tous les cas ; Trillion3D lui donne des notions, jamais un
+- il fait mieux que l'app de référence dans tous les cas ; Trillion3D lui donne des notions, jamais un
   plafond ni des noms, et une limite du web ne bride jamais le natif ;
 - il déclare tous ses réglages : aucune valeur en dur ;
 - esquisses de signatures Rust autorisées, jamais de C++ ;
@@ -38,10 +38,10 @@ Supprimer ce commentaire une fois le design rédigé.
 Ce que ce système doit faire dans ce chantier. Ce qu'il ne fera pas, et où ce sera
 traité.
 
-**En quoi ce système fait mieux qu'Unreal.** Une à cinq affirmations mesurables, chacune
-reliée à un critère, un banc ou un test. C'est la raison d'être du design. Unreal est le
+**En quoi ce système fait mieux que l'app de référence.** Une à cinq affirmations mesurables, chacune
+reliée à un critère, un banc ou un test. C'est la raison d'être du design. L'app de référence est le
 minimum à faire (DEC-069) : un design qui touche à l'image ou au temps de frame dit ce
-qu'il apporte à C-10 (plus d'images par seconde qu'Unreal, cible : le double) et à C-11
+qu'il apporte à C-10 (plus d'images par seconde que l'app de référence, cible : le double) et à C-11
 (une image plus belle), et par quel banc on le verra.
 
 | Ce que le système fait mieux | Par rapport à quel constat de spec | Mesure qui le montrera |

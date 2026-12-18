@@ -2,7 +2,7 @@
 
 > Pour l'agent qui conduit le chantier. Rédigé le 2026-11-17 par un architecte, à partir du
 > §14 « Découpage en lots » des sept designs de P1 (tous `SOUMIS`, aucun `VALIDÉ`), du §14 de
-> `docs/design/workspace.md` (passes du lot LT), de `docs/plan/P1-coeur.md`, de
+> `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` (passes du lot LT), de `docs/plan/P1-coeur.md`, de
 > `docs/agents/README.md` (« Règles de parallélisme ») et de `docs/plan/ETAT.md`.
 > **Mis à jour sur les designs du commit `154fa75`.** `e26283b` a fermé les 24 incohérences
 > de la première version (`6d459c3`), `db22750` les 14 de la deuxième (`82d71a7`), `154fa75`
@@ -81,7 +81,7 @@ Règles qui s'appliquent à tout ce qui suit :
   pas ce lot ne la nomme pas, et le lot qui l'attend ajoute **sa seule ligne** : deux exceptions
   écrites, `scene-L7` pour `t3dd_module` et `reglages-L2` pour `t3dd_settings_macros` (§3.1).
 
-Notation : `core-L3` = lot L3 de `docs/design/core.md`. Préfixes : `core`, `commandes`,
+Notation : `core-L3` = lot L3 de `docs/specs/P1/001-core/spec-technique/core.md`. Préfixes : `core`, `commandes`,
 `ordonnanceur`, `ecs`, `frame`, `reglages`, `scene`. Branche d'un lot :
 `lot/P1-<préfixe>-<L#>` ; passe de LT : `lot/P1-core-LT<n>`. Les colonnes « Dépend de »
 reprennent les §14 tels quels : ce document n'y ajoute plus rien.
@@ -295,7 +295,7 @@ Plus aucun point de découpage ne bloque un lancement. Restent :
 
 1. **Les portes** : les sept designs `VALIDÉ` (DEC-107), `scene.md` compris, qui repasse
    devant le mainteneur (DEC-219) sans attendre ses nouveaux bancs (DEC-223) ; et l'amendement 1 de
-   `docs/design/workspace.md` pour LT.
+   `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` pour LT.
 2. ~~La question A2 de `workspace.md`~~ (section « Licences ») : **tranchée en (a) par DEC-224** —
    la section est retirée avec le script à `core-LT4`, sans portage.
 3. Fermés par `154fa75`, sans effet sur l'ordre : `core-LT2` n'attend plus que `prep-pistes` et

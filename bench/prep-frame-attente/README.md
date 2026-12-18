@@ -1,7 +1,7 @@
 # Banc — prep-frame-attente
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), demandé par l'architecte de `docs/design/frame.md` le 2026-11-17
+porte »), demandé par l'architecte de `docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md` le 2026-11-17
 (`docs/plan/P1-bancs-preparatoires/frame.md` : la demande fait foi). Il ne mesure que des
 appels de la bibliothèque standard et de deux bibliothèques tierces ; il ne contient aucune
 logique du moteur et n'entre dans aucune crate. Aucun design de P1 n'étant validé, les formes
@@ -798,7 +798,7 @@ réglage du système n'est à changer.
 | `bytes_per_second_at_median` (D) | octets/s | (octets lus + écrits par passe) ÷ médiane ; `null` (non mesuré) quand la médiane ne l'est pas, jamais 0 |
 | `fewest_threads_in_the_noise_of_the_fastest` (D) | nombre | nombre de threads au-delà duquel le débit ne monte plus |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : un banc préparatoire mesure la plateforme et des bibliothèques tierces.
 

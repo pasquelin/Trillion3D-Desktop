@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Critères couverts** | le coût d'un changement local de l'interface, C-6 et T-LAT-2 de l'éditeur (`docs/design/editeur.md` §12, §8) |
+| **Critères couverts** | le coût d'un changement local de l'interface, C-6 et T-LAT-2 de l'éditeur (`docs/specs/P3b/009-editeur/spec-technique/editeur.md` §12, §8) |
 | **Chantier d'introduction** | P3b (pas 1 de l'éditeur, lot `editeur-vitesse`) |
 | **Commande** | `cargo run --locked --manifest-path bench/editeur-interface-locale/Cargo.toml --target-dir target/bench/editeur-interface-locale -- [--trial] [--output <fichier>]`, depuis la racine du dépôt |
 | **Sortie** | `bench/resultats/P3b/editeur-interface-locale.json` |
@@ -129,6 +129,6 @@ L'enveloppe de `bench/shared` (machine, système, commit, commande, date, régla
   Une ligne passe par une place de son anneau et une file bornée, puis est écrite par le fil du
   journal : un verrou bref par ligne, compté dans le travail des images.
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet.

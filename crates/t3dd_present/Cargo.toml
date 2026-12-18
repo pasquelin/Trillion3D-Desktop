@@ -11,8 +11,8 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P2"
 couche = 2
-design = "docs/design/presentation.md"
-# A module a project chooses (docs/design/presentation.md §3.3, amendment 23 line 1): a dedicated
+design = "docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.md"
+# A module a project chooses (docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.md §3.3, amendment 23 line 1): a dedicated
 # server, which shows no image, takes it out.
 kind = "module"
 # t3dd_base through the instants and the images it counts; t3dd_frame through the output stage it
@@ -22,7 +22,7 @@ kind = "module"
 # graph. Its commands, their results and the state they read stay inside the crate.
 public-deps = ["t3dd_base", "t3dd_frame", "t3dd_gpu", "t3dd_platform", "t3dd_module", "t3dd_settings", "t3dd_reflect", "t3dd_tasks"]
 
-# The module "present" (docs/design/presentation.md §3.3, amendment 23 line 1). It owns the domain
+# The module "present" (docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.md §3.3, amendment 23 line 1). It owns the domain
 # `present`. It requires `gpu`: it starts after it, stops before it, and a reload of `gpu` stops
 # and starts it again. It lives in the game and the editor, never on a dedicated server nor in a
 # tool. A new project takes it, switched on.
@@ -89,7 +89,7 @@ t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 # The window of the test of the view of winit (`tests/winit_child_view.rs`).
 winit = { workspace = true }
 # The harness of the two programs of tests of a window, without the standard one: their test runs
-# on the main thread (`docs/design/gpu.md` amendment 55).
+# on the main thread (`docs/specs/P2/010-gpu/spec-technique/gpu.md` amendment 55).
 libtest-mimic = { workspace = true }
 
 # The realisation of Metal, for the test of the view of winit on the systems of Apple.

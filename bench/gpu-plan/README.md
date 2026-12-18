@@ -3,7 +3,7 @@
 Banc du moteur, pas un banc préparatoire : il mesure le code de `crates/t3dd_gpu`, le plan
 d'une image (`ImageWork::plan`, `crates/t3dd_gpu/src/encode.rs`), les appels de ses parts et sa
 soumission (`submit_image`, `crates/t3dd_gpu/src/submit.rs`), là où l'amendement 34 de
-`docs/design/gpu.md` place ses lignes 7 et 8 :
+`docs/specs/P2/010-gpu/spec-technique/gpu.md` place ses lignes 7 et 8 :
 
 - **ligne 7** (« gpu O1 : le plan ne reprend plus un tour que la soumission a vidé en
   entier ») : la boucle de rejet du plan, qui récrit chaque case du tour d'avant alors que la
@@ -355,7 +355,7 @@ Niveau de rendu : sans objet (aucune image affichée).
 | p99 d'un chemin et d'un bâti | ns par image | médiane des p99 de chaque lancement ; avec l'écart interquartile de ces p99 |
 | seuil du bruit | ns | deux fois le plus grand des deux écarts interquartiles (`T3DD_BENCH_NOISE_IQR_PERMILLE`) |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : ce banc compare deux états du moteur.
 

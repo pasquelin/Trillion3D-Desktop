@@ -1,7 +1,7 @@
 # Banc — prep-reglages-formats
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), demandé par l'architecte de `docs/design/reglages.md` le 2026-11-17
+porte »), demandé par l'architecte de `docs/specs/P1/001-core/spec-technique/reglages.md` le 2026-11-17
 (`docs/plan/P1-bancs-preparatoires/reglages.md`, qui fait foi). Il compare des formats de
 fichier et leurs bibliothèques tierces pour les **fichiers de réglages** ; il ne contient
 aucune logique du moteur et n'entre dans aucune crate.
@@ -486,7 +486,7 @@ froid de façon inégale ; la dispersion le montre.
 | `edit_checks[].trailing_comment`, `trailing_comment_kept` | — | le commentaire de fin de ligne de la clé dans C4 (`null` sans) ; s'il est encore au bout de la ligne de la clé dans le texte écrit (`null` sans commentaire) |
 | `comparisons[].ratio_b_over_a`, `verdict` | — | médiane de la candidate ÷ médiane de `toml_edit` ; `a faster`, `b faster` ou `in the noise` |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : un banc préparatoire compare des bibliothèques tierces.
 

@@ -11,10 +11,10 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 0
-design = "docs/design/core.md"
+design = "docs/specs/P1/001-core/spec-technique/core.md"
 
 # The disposition of a signal, read by `sigaction` with no new action: one call that is not safe
-# Rust (docs/design/core.md amendment 53). Every other system builds an empty crate.
+# Rust (docs/specs/P1/001-core/spec-technique/core.md amendment 53). Every other system builds an empty crate.
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 

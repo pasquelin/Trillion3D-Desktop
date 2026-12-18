@@ -5,7 +5,7 @@ Index : [decisions-archive.md](../decisions-archive.md)
 
 Le mainteneur : « fais le now ». Questionnaire de l'agent qui conduit, quatre questions :
 
-1. Perte prévue sur la scène « énorme maillage » de CMP-2 avant P10 (`renderer.md` question 8, écart à DEC-069) : **« Avancer la géométrie massive »** (contre la recommandation) — une partie du travail de P10 (géométrie virtualisée) est avancée pour ne jamais être plus lent qu'Unreal sur cette scène ; la première image 3D peut en arriver plus tard. L'agent qui conduit fait d'abord écrire par un architecte ce qui est avancé et dans quel ordre, puis le fait valider (DEC-233) avant tout code.
+1. Perte prévue sur la scène « énorme maillage » de CMP-2 avant P10 (`renderer.md` question 8, écart à DEC-069) : **« Avancer la géométrie massive »** (contre la recommandation) — une partie du travail de P10 (géométrie virtualisée) est avancée pour ne jamais être plus lent que l'app de référence sur cette scène ; la première image 3D peut en arriver plus tard. L'agent qui conduit fait d'abord écrire par un architecte ce qui est avancé et dans quel ordre, puis le fait valider (DEC-233) avant tout code.
 2. Téléchargements de la nuit (Slang 2026.24, `ed25519-compact` 2.6.1, `blake3` 1.8.7) : « Oui, les garder ».
 3. Ctrl-C sous Windows : « Dans son lot, plus tard » (`commandes-arret-serveur`).
 4. Phrases des mires traduites par un agent : « Garder, relire plus tard » — marquées à relire avant une sortie publique.
@@ -13,7 +13,7 @@ Le mainteneur : « fais le now ». Questionnaire de l'agent qui conduit, quatre 
 
 ## DEC-320 — écart à T-IO-6 pour la géométrie dense (2026-12-14)
 
-L'agent qui conduit, en validant `renderer.md` amendement 3 (DEC-233, DEC-319) : T-IO-6, géométrie dense : le conteneur range **un bloc de taille variable par groupe de paquets**, et non des blocs fixes de 64 Kio, pour une résidence au grain du groupe (16 à 18 Kio) ; un bloc de plus de 64 Kio n'est coupé que pour la couche générale. Sous Apple, une **variante de plateforme** du conteneur est écrite dans le format de la file d'entrées-sorties de Metal (morceaux de `render.dense.metal_chunk_kib`, méthodes `lz4` et `lzBitmap`, hors de la liste de T-IO-6). Le sommaire et les blocs de géométrie restent les mêmes partout. Choix tranchés par l'agent qui conduit dans l'amendement : scène de mesure fabriquée à graine fixe, brevets lus avant le code de la carte (DEC-146), `render_dense` pris par défaut (DEC-101), défaut `grow` au débordement de la réserve (une mémoire au-dessus d'Unreal y serait dite au mainteneur), dépendances `lz4_flex` et `ruzstd` (Rust pur, MIT).
+L'agent qui conduit, en validant `renderer.md` amendement 3 (DEC-233, DEC-319) : T-IO-6, géométrie dense : le conteneur range **un bloc de taille variable par groupe de paquets**, et non des blocs fixes de 64 Kio, pour une résidence au grain du groupe (16 à 18 Kio) ; un bloc de plus de 64 Kio n'est coupé que pour la couche générale. Sous Apple, une **variante de plateforme** du conteneur est écrite dans le format de la file d'entrées-sorties de Metal (morceaux de `render.dense.metal_chunk_kib`, méthodes `lz4` et `lzBitmap`, hors de la liste de T-IO-6). Le sommaire et les blocs de géométrie restent les mêmes partout. Choix tranchés par l'agent qui conduit dans l'amendement : scène de mesure fabriquée à graine fixe, brevets lus avant le code de la carte (DEC-146), `render_dense` pris par défaut (DEC-101), défaut `grow` au débordement de la réserve (une mémoire au-dessus de l'app de référence y serait dite au mainteneur), dépendances `lz4_flex` et `ruzstd` (Rust pur, MIT).
 
 ## Décisions de préparation
 
@@ -23,7 +23,7 @@ Aucune en attente : toutes ont été confirmées ou remplacées par le mainteneu
 
 | Id | Décision | Renversée par |
 |----|----------|---------------|
-| DEC-011 | L'agent qui implémente ne lit pas le source Unreal. | DEC-017 : tout agent peut le lire, pour comprendre et faire mieux. |
+| DEC-011 | L'agent qui implémente ne lit pas le source de l'app de référence. | DEC-017 : tout agent peut le lire, pour comprendre et faire mieux. |
 | DEC-007 | Documentation en français ; code et commits en anglais. | DEC-059 : la documentation de développement reste en français et provisoire ; la documentation d'utilisation s'écrit en anglais. |
 | DEC-008 | Nom de travail « rust3D », préfixe `r3d_`. | DEC-058 : le moteur s'appelle Trillion3D Desktop, préfixe `t3dd_`. |
 | DEC-109 | La bibliothèque de maths de Trillion3D, si le banc des maths la garde, est versée dans ce dépôt. | DEC-122 : le cœur prend la forme la plus rapide mesurée ; seules les méthodes qui gagnent hors du bruit sont réécrites sous nos noms ; l'égalité avec le web se traite à l'export. |
@@ -39,7 +39,7 @@ Aucune en attente : toutes ont été confirmées ou remplacées par le mainteneu
 
 | Id | Question | Bloque | Proposition |
 |----|----------|:---:|-------------|
-| **O-18** | Qualité d'image (C-11) : quelle mesure d'écart, quelle mesure de stabilité ? Et quelle référence si le rendu hors temps réel d'Unreal ne tourne pas sur la machine de référence ? | à la porte de `image-finale.md`, en P3c ; la référence s'essaie en P2 | Le principe est fixé par DEC-069, le calendrier par DEC-074, la référence par DEC-075 : chaque moteur est comparé au rendu hors temps réel d'Unreal, et l'écart du moteur doit être plus faible que celui d'Unreal. Restent à choisir par la mesure : la mesure d'écart perceptuel et la mesure de stabilité d'une image à l'autre, que `image-finale.md` arrête. |
+| **O-18** | Qualité d'image (C-11) : quelle mesure d'écart, quelle mesure de stabilité ? Et quelle référence si le rendu hors temps réel de l'app de référence ne tourne pas sur la machine de référence ? | à la porte de `image-finale.md`, en P3c ; la référence s'essaie en P2 | Le principe est fixé par DEC-069, le calendrier par DEC-074, la référence par DEC-075 : chaque moteur est comparé au rendu hors temps réel de l'app de référence, et l'écart du moteur doit être plus faible que celui de l'app de référence. Restent à choisir par la mesure : la mesure d'écart perceptuel et la mesure de stabilité d'une image à l'autre, que `image-finale.md` arrête. |
 
 La question que posait l'étude de géométrie de Trillion3D — quelle part de ses crates
 reprendre telle quelle — est close par DEC-071.

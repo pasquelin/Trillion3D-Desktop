@@ -11,16 +11,16 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 0
-design = "docs/design/core.md"
-# Part of the foundation (docs/design/core.md amendment 79): the facade links it, so every game
+design = "docs/specs/P1/001-core/spec-technique/core.md"
+# Part of the foundation (docs/specs/P1/001-core/spec-technique/core.md amendment 79): the facade links it, so every game
 # does; the tooling links it without the facade, to read the same rule.
 kind = "socle"
-# Compiled for the browser (docs/design/workspace.md §15.18): the settings and the commands, which
+# Compiled for the browser (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.18): the settings and the commands, which
 # the web export runs, take the folder of the engine from here.
 web-target = true
 
 # No dependency, of the repository or outside it, no option and no build script: the standard
-# library alone (docs/design/core.md amendment 79, point 3).
+# library alone (docs/specs/P1/001-core/spec-technique/core.md amendment 79, point 3).
 
 [lints]
 workspace = true

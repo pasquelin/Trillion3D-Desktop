@@ -32,8 +32,8 @@ fn the_map_lists_the_crates_by_layer_then_by_work_package() -> Result<(), String
     write(
         &scratch.join(CRATE_TABLE),
         "# name\tchantier\tcouche\tdesign\ttype\tdescription\n\
-         t3dd_late\tP2\t0\tdocs/design/gpu.md\tlib\tLate.\n\
-         t3dd_early\tP1\t0\tdocs/design/core.md\tlib\tEarly.\n\
+         t3dd_late\tP2\t0\tdocs/specs/P2/010-gpu/spec-technique/gpu.md\tlib\tLate.\n\
+         t3dd_early\tP1\t0\tdocs/specs/P1/001-core/spec-technique/core.md\tlib\tEarly.\n\
          \n\
          t3dd_top\tP1\t5\t-\tlib\tTop.\n",
     )?;
@@ -146,10 +146,13 @@ fn the_generated_files_of_the_repository_are_up_to_date() -> Result<(), String> 
 fn the_index_counts_the_defects_and_the_head_gathers_the_serious_ones() -> Result<(), String> {
     let scratch = TestFolder::new("generators-index");
     let specs = spec_index::ordered_specs();
-    for (name, of_p1) in &specs {
+    for (number, (name, of_p1)) in specs.iter().enumerate() {
         let work_package = if *of_p1 { "P1" } else { "P5 (transverse)" };
         write(
-            &scratch.join(format!("docs/specs/{name}.md")),
+            &scratch.join(format!(
+                "docs/specs/P1/{:03}-{name}/etude-reference.md",
+                number + 1
+            )),
             &format!(
                 "# Spec\n\n| **Chantier** | {work_package} |\n\n\
                  | `ABC-F1` | A serious one | D1, D16 | haute |\n\
@@ -168,7 +171,7 @@ fn the_index_counts_the_defects_and_the_head_gathers_the_serious_ones() -> Resul
     let words = 42;
     assert!(
         index.contains(&format!(
-            "| [`{first}`]({first}.md) | P5 | `ABC-F#` | 2 | 1 | 2 | 1 | 2 | {words} |\n"
+            "| [`{first}`](../P1/001-{first}/etude-reference.md) | P5 | `ABC-F#` | 2 | 1 | 2 | 1 | 2 | {words} |\n"
         )),
         "{index}"
     );
@@ -199,8 +202,11 @@ fn the_index_counts_the_defects_and_the_head_gathers_the_serious_ones() -> Resul
     assert!(!index.contains("@@") && !head.contains("@@"));
     // A spec of the order that is absent is refused.
     let (absent, _) = specs.last().ok_or("no spec in the order")?;
-    fs::remove_file(scratch.join(format!("docs/specs/{absent}.md")))
-        .map_err(|error| error.to_string())?;
+    fs::remove_file(scratch.join(format!(
+        "docs/specs/P1/{:03}-{absent}/etude-reference.md",
+        specs.len()
+    )))
+    .map_err(|error| error.to_string())?;
     assert_refused(spec_index::generate(&scratch), "spec absent");
     Ok(())
 }

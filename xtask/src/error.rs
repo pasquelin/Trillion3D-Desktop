@@ -141,7 +141,7 @@ pub enum Error {
     /// No design holds the section the citations of the dependencies are read from: the
     /// heading looked for no longer matches the designs.
     NoCitationSource {
-        /// The directory of the designs.
+        /// The directory of the specs, where the designs are.
         directory: PathBuf,
         /// The heading looked for.
         heading: String,
@@ -256,7 +256,7 @@ impl fmt::Display for FailureOutput {
     }
 }
 
-/// How a command answers an error (docs/design/commandes.md §3.12.1, docs/design/workspace.md
+/// How a command answers an error (docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md §3.12.1, docs/specs/P1/008-modules-et-build/spec-technique/workspace.md
 /// §15.12): what its arguments ask and cannot be, a refusal with its reason, or a failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
@@ -463,7 +463,7 @@ impl fmt::Display for Error {
             Self::ClockBeforeEpoch => write!(formatter, "the system clock is set before 1970"),
             Self::NoCitationSource { directory, heading } => write!(
                 formatter,
-                "no design of `{}` has the section `{heading}`, where the dependencies a \
+                "no design under `{}` has the section `{heading}`, where the dependencies a \
                  design cites are read: if the designs were translated, the heading the check \
                  looks for changes with them",
                 directory.display()

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **But** | Un projet Trillion3D Desktop s'exporte en jeu jouable dans un navigateur, par Trillion3D (chemin principal) ; plus tard, notre moteur tourne aussi lui-même dans le navigateur avec WebGPU (second chemin, DEC-215). |
-| **Entrée** | `docs/references/trillion3d-export-web.md` (24 exigences, 21 questions). Aucune spec d'Unreal : la référence est Trillion3D. |
+| **Entrée** | `docs/specs/P7/023-jeu-livre/etudes/trillion3d-export-web.md` (24 exigences, 21 questions). Aucune spec de l'app de référence : la référence est Trillion3D. |
 | **Designs à produire** | `export-web.md` (par Trillion3D), puis `export-web-webgpu.md` (notre moteur dans le navigateur, DEC-215) |
 | **Porte** | **STOP-design**. |
 | **Dépend de** | P8 validé ; s'appuie sur P4 (assets sources), P6 (monde), P6b (animation, audio, interface), P7 (code de jeu, application native) |
@@ -60,7 +60,7 @@ mainteneur peut l'avancer ou le reculer.
   des formats d'échange courants.
 - Ce compilateur est écrit en Rust, à cache déterministe adressé par contenu. L'export le
   lance comme un programme séparé (DEC-077) : rien de lui n'est lié ni copié dans ce
-  dépôt. Il contient un simplificateur de maillages repris d'Unreal ; c'est l'outil de
+  dépôt. Il contient un simplificateur de maillages repris de l'app de référence ; c'est l'outil de
   Trillion3D, il reste chez lui.
 - Un jeu exporté est un dossier statique ; le SDK s'utilise sans l'éditeur.
 - La physique de Trillion3D est Jolt ; celle du moteur natif aussi, par des bindings

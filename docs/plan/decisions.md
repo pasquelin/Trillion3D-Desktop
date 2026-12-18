@@ -17,7 +17,7 @@ Les décisions numérotées sont rangées par époque dans `docs/plan/decisions/
 
 | Partie | Lignes | Numéros | Sections |
 |---|---|---|---|
-| [01-cadre-du-projet-2026-11-16.md](decisions/01-cadre-du-projet-2026-11-16.md) | 127 | DEC-001 à DEC-106, 102 décisions | Cadre du projet (2026-11-16) ; Unreal : une référence, jamais un modèle ; Les règles du moteur ; Plateformes ; Périmètre ; Trillion3D ; Organisation ; Seconde et troisième revues de préparation ; Au lancement de P0 et conduite du chantier ; À la porte de P0 et au lancement de P1 (2026-11-17) |
+| [01-cadre-du-projet-2026-11-16.md](decisions/01-cadre-du-projet-2026-11-16.md) | 127 | DEC-001 à DEC-106, 102 décisions | Cadre du projet (2026-11-16) ; l'app de référence : une référence, jamais un modèle ; Les règles du moteur ; Plateformes ; Périmètre ; Trillion3D ; Organisation ; Seconde et troisième revues de préparation ; Au lancement de P0 et conduite du chantier ; À la porte de P0 et au lancement de P1 (2026-11-17) |
 | [02-a-la-porte-des-designs-de-p1-202.md](decisions/02-a-la-porte-des-designs-de-p1-202.md) | 47 | DEC-107 à DEC-147, 41 décisions | À la porte des designs de P1 (2026-11-17) |
 | [03-regle-d-or-et-revue-de-recherche.md](decisions/03-regle-d-or-et-revue-de-recherche.md) | 77 | DEC-148 à DEC-218, 71 décisions | Règle d'or et revue de recherche (2026-11-18) |
 | [04-le-2026-11-19-au-2026-11-30-p1-p.md](decisions/04-le-2026-11-19-au-2026-11-30-p1-p.md) | 71 | DEC-219 à DEC-283, 65 décisions | Le 2026-11-19 au 2026-11-30 : P1, premiers lots |
@@ -37,7 +37,7 @@ Aucune en attente : toutes ont été confirmées ou remplacées par le mainteneu
 
 ## Questions ouvertes
 
-- **O-18** : qualité d'image (C-11) : quelle mesure d'écart perceptuel et quelle mesure de stabilité d'une image à l'autre, et quelle référence si le rendu hors temps réel d'Unreal ne tourne pas sur la machine de mesure. Bloque la porte de `image-finale.md` (P3c) ; la référence s'essaie en P2. Principe : DEC-069 ; calendrier : DEC-074 ; référence : DEC-075 ; l'écart du moteur doit être plus faible que celui d'Unreal. Détail : archive.
+- **O-18** : qualité d'image (C-11) : quelle mesure d'écart perceptuel et quelle mesure de stabilité d'une image à l'autre, et quelle référence si le rendu hors temps réel de l'app de référence ne tourne pas sur la machine de mesure. Bloque la porte de `image-finale.md` (P3c) ; la référence s'essaie en P2. Principe : DEC-069 ; calendrier : DEC-074 ; référence : DEC-075 ; l'écart du moteur doit être plus faible que celui de l'app de référence. Détail : archive.
 
 La question de l'étude de géométrie de Trillion3D (quelle part de ses crates reprendre) est close par DEC-071. Les questions O-1 à O-17 sont closes : chacune est devenue une décision (O-8 fermée par DEC-046, remplacée par DEC-084 ; O-16 fermée par DEC-054, remplacée par DEC-060 ; O-3 par DEC-170, DEC-182, DEC-139 ; O-17 par DEC-185). Les numéros ne sont pas réutilisés.
 

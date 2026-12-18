@@ -14,7 +14,7 @@ Elle naît du
 lot `ordonnanceur-banc-tir` (`docs/plan/P1-lots.md`), qui avance une partie
 d'`ordonnanceur-L6` par la décision du mainteneur du 2026-12-02, « Mesurer d'abord » — « On
 écrit d'abord une mesure d'un tir de minuteur, et on décide sur le chiffre. » Ce qu'il mesure et
-la règle qui décide sont arrêtés par `docs/design/ordonnanceur.md`, amendement 34, **point 30**
+la règle qui décide sont arrêtés par `docs/specs/P1/005-core-taches-threads/spec-technique/ordonnanceur.md`, amendement 34, **point 30**
 (qui précise le point 19 et reprend le cadre du point 10 (2)) ; la fiche n'y ajoute rien.
 
 | | |
@@ -413,7 +413,7 @@ lot `ordonnanceur-banc-reprise`.
 | `decision.head_faster_on` | chemins | à l'issue 1 seulement (vide sinon) : les chemins où la tête est plus rapide au-delà du bruit, au p50 ou au p99. Une partie neuve dit que son changement paie seulement si l'un des chemins qui le prouvent y est (`bound-nodes` ou `inbox-waiting` ; `fine-grain` ; `burst-frame` ; un `retake-<P>`) ; plus rapide ailleurs seulement, ses mots disent que cela ne dit pas s'il paie |
 | `contrasts[]` | ns par unité | deux chemins d'un même bâti (`first`, `second`, `build`), lus par la même règle du bruit au p50 et au p99, la plus grosse des deux résolutions par unité (résolution ÷ N) ; `first_slower` : le premier plus lent au-delà du bruit ; `below_the_clock` : l'écart sous le pas de l'horloge ; `not_read_because` (la liste des raisons) au lieu d'un verdict quand l'un des deux chemins ne se lit pas sur ce bâti : un lancement pas au repos (dit une fois pour la paire), un lot refusé, un chemin pas joué, aucun lot gardé, des N différents, une résolution non écrite |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : le banc compare deux états du code du moteur.
 

@@ -39,7 +39,7 @@ Ce qu'il ne mesure pas :
 
 | Charge | Arguments de cargo | Crate modifiée en incrémental | Ce qui est construit |
 |--------|--------------------|-------------------------------|----------------------|
-| **moteur** | aucun : `cargo build` à la racine, qui ne construit que les membres par défaut (`crates/*`) | la feuille du haut du graphe, défaut de l'outil, calculé à chaque mesure : parmi les membres par défaut dont aucun membre ne dépend (dépendances d'essai mises à part) et qui ont une bibliothèque ou un exécutable où poser la fonction sonde, celui qui dépend du plus de membres, le premier par nom à égalité (`docs/design/workspace.md` amendement 34). Les séries de P0 ont modifié `t3dd_engine`, alors feuille ; depuis que `t3dd_editor` en dépend, le défaut est `t3dd_editor`, dont la bibliothèque change et dont l'exécutable se relie à chaque essai | à P0 : les 62 crates du moteur, dont 61 vides et `t3dd_profiling` sans sa feature d'instrumentation : 62 unités ; **aucun exécutable lié**, seules les trois crates de macros procédurales passent par l'éditeur de liens |
+| **moteur** | aucun : `cargo build` à la racine, qui ne construit que les membres par défaut (`crates/*`) | la feuille du haut du graphe, défaut de l'outil, calculé à chaque mesure : parmi les membres par défaut dont aucun membre ne dépend (dépendances d'essai mises à part) et qui ont une bibliothèque ou un exécutable où poser la fonction sonde, celui qui dépend du plus de membres, le premier par nom à égalité (`docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` amendement 34). Les séries de P0 ont modifié `t3dd_engine`, alors feuille ; depuis que `t3dd_editor` en dépend, le défaut est `t3dd_editor`, dont la bibliothèque change et dont l'exécutable se relie à chaque essai | à P0 : les 62 crates du moteur, dont 61 vides et `t3dd_profiling` sans sa feature d'instrumentation : 62 unités ; **aucun exécutable lié**, seules les trois crates de macros procédurales passent par l'éditeur de liens |
 | **exemple** | `-- --package p0-profilage --features instrumentation` | `p0-profilage` (`--modified-crate p0-profilage`) : l'exemple lui-même, que le build relie | à P0 : l'exemple et le client Tracy : 9 unités, dont le script de build de `tracy-client-sys` qui compile le client C++ ; **un exécutable lié** |
 
 La charge « moteur » est celle que C-1 chronomètre (`05-criteres-chiffres.md`) ; sur le
@@ -295,7 +295,7 @@ les champs de la dernière colonne.
 
 Depuis le lot `core-LT3` de P1, une série est la commande `dev.build_time.run_series` et se
 lance ainsi, depuis la racine du dépôt (les chiffres de C-1 se refont ainsi,
-`docs/design/workspace.md` §15.10) :
+`docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` §15.10) :
 
 ```
 cargo xtask call dev.build_time.run_series --args '{"name": "build-time-moteur-cold", "mode": "cold"}'
@@ -442,7 +442,7 @@ Ce qui ne se mesure pas, et pourquoi (sorties complètes dans
 **Choix : l'éditeur de liens d'Apple, par défaut, rien à configurer.** Le choix reposait,
 en 1.99.1, sur le refus du SDK courant par lld, pas sur un chiffre : avec un SDK plus
 ancien, lld ne changeait rien de lisible, les 15 ms de l'incrémental restant dans la
-dispersion de ce build. Pour 1.100.0, voir §3.5 du design `docs/design/workspace.md`.
+dispersion de ce build. Pour 1.100.0, voir §3.5 du design `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md`.
 **À remesurer en P1**, quand un exécutable liera le moteur, et à chaque nouvelle
 toolchain (lld suit LLVM).
 
@@ -599,7 +599,7 @@ fn main() {
 }
 ```
 
-**Recommandation pour `docs/design/workspace.md` (livrée en P7, sans code ici)** : un
+**Recommandation pour `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` (livrée en P7, sans code ici)** : un
 seul exécutable au plancher, et des noyaux choisis à l'exécution
 (`#[target_feature(enable = "…")]` derrière `is_aarch64_feature_detected!`), là où une
 fonction le mérite. Raisons : sur Apple, l'écart entre le plancher et la machine est de
@@ -718,7 +718,7 @@ analyser, et sur une machine plus calme.
 
 Non mesuré, une ligne chacune (options relevées par la recherche sur le web du
 2026-11-17 faite pour ce lot, hors du dépôt ; sa synthèse ira dans
-`docs/design/workspace.md`) :
+`docs/specs/P1/008-modules-et-build/spec-technique/workspace.md`) :
 
 - `-Zshare-generics` : utile quand des génériques se partagent entre crates ; aucune
   crate du squelette n'en a.
@@ -762,7 +762,7 @@ dépendances externes (`serde`, `clap`, `rmcp` et les crates de macros qu'elles 
 et doit être tranchée chiffres à l'appui avant P2, où arrivent les grosses (`winit`,
 `objc2-metal`, `shader-slang`), puis `joltc-sys` (P5) et `wasmtime` (P7).
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet.
 

@@ -110,21 +110,21 @@ late latching, pilotable par commandes et lançable sans fenêtre.
 
 P2 branche aussi les zones GPU de Tracy, définies en P0.
 
-## Préparer la comparaison avec Unreal (DEC-050, DEC-069)
+## Préparer la comparaison avec l'app de référence (DEC-050, DEC-069)
 
 P3 ouvre la comparaison ; elle se prépare ici, pendant que la couche GPU se construit.
 Un agent de mesures écrit les fiches des bancs `cmp-objets-dynamiques` et
-`cmp-geometrie-massive` selon `docs/gabarits/banc.md` ; le mainteneur lance Unreal.
+`cmp-geometrie-massive` selon `docs/gabarits/banc.md` ; le mainteneur lance de l'app de référence.
 
 - Les scènes sont décrites sans ambiguïté, pour être reconstruites à l'identique des deux
   côtés : objets, triangles, lumières, trajectoire de caméra, résolution, durée.
-- Le réglage d'Unreal est écrit : son meilleur réglage raisonnable pour la scène, jamais
-  bridé (`docs/regles/05-criteres-chiffres.md`, « Unreal est le minimum »).
-- Les chiffres d'Unreal sont relevés une première fois sur la machine de référence : ils
+- Le réglage de l'app de référence est écrit : son meilleur réglage raisonnable pour la scène, jamais
+  bridé (`docs/regles/05-criteres-chiffres.md`, « L'app de référence est le minimum »).
+- Les chiffres de l'app de référence sont relevés une première fois sur la machine de référence : ils
   fixent le minimum à dépasser (C-10) avant que le renderer existe, et la cible du double.
   Deux relevés par scène : sans ombres, ciel ni post-traitement, pour P3 (DEC-065), et
   sur image complète, pour P3c.
-- Le rendu hors temps réel d'Unreal, qui sert d'image de référence à C-11 à partir de P3c
+- Le rendu hors temps réel de l'app de référence, qui sert d'image de référence à C-11 à partir de P3c
   (DEC-075), est essayé sur la machine de référence. S'il n'y tourne pas, le rapport de P2
   le dit et le mainteneur choisit une autre référence. La mesure d'écart et la mesure de
   stabilité s'arrêtent dans `image-finale.md` (question O-18).
@@ -148,26 +148,26 @@ Un agent de mesures écrit les fiches des bancs `cmp-objets-dynamiques` et
 - Pas de mode de présentation nommé Mailbox : l'équivalent est à construire.
 - Écran à fréquence variable et résolution native élevée : fixer résolution et fréquence
   dans chaque fiche de banc.
-- Les GPU Apple sont des GPU à tuiles. Le backend Mac d'Unreal ne s'en sert pas : il ne
+- Les GPU Apple sont des GPU à tuiles. Le backend Mac de l'app de référence ne s'en sert pas : il ne
   se déclare pas « GPU à tuiles », n'emploie pas les cibles sans mémoire sur Mac, et ne
   fusionne donc pas ses passes (`specs/rhi.md`). `gpu.md` et `render-graph.md` disent ce
   que le moteur en tire, mesure à l'appui (T-GPU-8) : c'est un des leviers de C-10.
-- Le backend Metal d'Unreal n'emploie aucune interface de Metal 4 (`specs/rhi.md`) : ce
+- Le backend Metal de l'app de référence n'emploie aucune interface de Metal 4 (`specs/rhi.md`) : ce
   que Metal 4 apporte se mesure ici (DEC-049).
 
 ## Points d'attention tirés des specs
 
-**Couche GPU d'Unreal**
-- Dans Unreal, les transitions d'état sont à la charge de l'appelant, et Metal en masque
+**Couche GPU de l'app de référence**
+- Dans l'app de référence, les transitions d'état sont à la charge de l'appelant, et Metal en masque
   l'essentiel : du code correct sur Metal peut être faux sur D3D12 ou Vulkan. Une API
   conçue sur Mac seul risque le même piège.
-- Le backend Metal d'Unreal n'a qu'une file : pas de calcul asynchrone.
+- Le backend Metal de l'app de référence n'a qu'une file : pas de calcul asynchrone.
 - Certaines lectures GPU vident tout le pipeline ; l'acquisition de l'image à présenter
   peut attendre sous verrou.
 - Commandes polymorphes et allocations par soumission.
 
 **Render graph**
-- Le graphe d'Unreal est jeté et reconstruit à chaque frame, même scène immobile.
+- Le graphe de l'app de référence est jeté et reconstruit à chaque frame, même scène immobile.
 - Il ne réordonne pas les passes : il élimine, regroupe et fractionne les barrières dans
   l'ordre d'ajout.
 - Sur Metal, aucun allocateur transitoire avec recouvrement mémoire, et aucun calcul
@@ -186,11 +186,11 @@ Un agent de mesures écrit les fiches des bancs `cmp-objets-dynamiques` et
 - Au moins trois frames de retard par défaut quand le GPU limite.
 - L'entrée est lue une fois par frame, sans ré-échantillonnage ; la mise à jour tardive
   n'existe que pour la réalité virtuelle.
-- La mesure de latence d'Unreal repose sur une technologie absente du Mac.
+- La mesure de latence de l'app de référence repose sur une technologie absente du Mac.
 - Sur macOS, le clavier et la souris ordinaire sont vus une à deux frames plus tard ; la
   cadence de l'écran est supposée à 60 Hz ; une frame perdue faute d'image disponible
   n'est pas comptée.
-- Bien fait chez Unreal, donc barre à dépasser : le limiteur attend avant le pompage des entrées.
+- Bien fait chez l'app de référence, donc barre à dépasser : le limiteur attend avant le pompage des entrées.
 
 ## Déroulé
 
@@ -209,7 +209,7 @@ Un agent de mesures écrit les fiches des bancs `cmp-objets-dynamiques` et
 - [ ] Les quatre designs portent `Statut : VALIDÉ`.
 - [ ] C-3 est tenu par un test bloquant ; C-5, C-6 et C-7 sont mesurés et publiés.
 - [ ] Les zones GPU apparaissent dans Tracy.
-- [ ] Les fiches des deux bancs de comparaison sont écrites ; les chiffres d'Unreal sont
+- [ ] Les fiches des deux bancs de comparaison sont écrites ; les chiffres de l'app de référence sont
       relevés ; son rendu hors temps réel est essayé sur la machine de référence.
 - [ ] L'exemple se pilote par commandes, avec et sans fenêtre.
 - [ ] Le rapport liste ce qui n'a pas pu être mesuré sur la machine de référence.
