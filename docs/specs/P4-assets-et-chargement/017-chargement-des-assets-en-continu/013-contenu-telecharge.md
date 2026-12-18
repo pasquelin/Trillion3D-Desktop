@@ -51,7 +51,7 @@ valeurs fixes du code (`001-…` §4.8 point 2). Nous fusionnons selon **le coû
   `io.thread.net_class`) ; aucun autre fil.
 - **Connexions** : `io.net.connections_per_host` (défaut 2 : une pour les classes hautes, une pour
   `Prefetch` et `Background`, pour que les grosses plages d'installation ne retardent pas une étendue
-  visible dans la file TCP) ; **flux par connexion** : `io.net.max_streams` (défaut `auto`, de 4 à 64 :
+  visible dans la file TCP) ; **flux par connexion** : `io.net.max_streams` (défaut `auto`, de `io.net.max_streams_floor` (4) à `io.net.max_streams_ceiling` (64) :
   la sonde double le nombre de flux tant que le débit gagne plus de `io.net.stream_probe_gain` par doublement, défaut 0,05) ; **requêtes totales en vol** :
   `io.net.max_in_flight` (défaut `auto` = somme des flux).
 - **Priorité** : par classe puis échéance (la même file que le disque, §3.9 de la partie 010) ; les

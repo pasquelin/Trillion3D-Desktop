@@ -17,7 +17,7 @@ Quatre étages, chacun avec un propriétaire unique de ses données :
  │  ResidencyManager     : budgets, priorités, clients, époques  │
  │  ColdStore            : étage froid sur SSD (après brevets)   │
  └───────────────┬───────────────────────────────▲─────────────┘
-                 │ ReadRequest (lot)             │ fins de lecture (file de fin)
+                 │ ExtentRead (lot)             │ fins de lecture (file de fin)
                  ▼                               │
  ┌──────────────────────── t3dd_io ──────────────┴─────────────┐
  │  ReadService (fil t3dd-io-dispatch) : files par classe, âge  │
@@ -71,11 +71,12 @@ change cette colonne pour ce fichier de tête).
 | Type | Rôle | Propriétaire |
 |------|------|--------------|
 | `ReadService` | le service : anneau de dépôt, files par classe, chemins, réserve de tampons, comptes | le module `io` ; ses files, le fil `t3dd-io-dispatch` seul |
-| `ReadRequest` | une demande d'étendue : `SourceId`, `offset: u64`, `disk_len: u32`, `decoded_len: u32`, `codec: BlockCodec`, `digest: Option<ContentHash>` (`ContentHash` de `t3dd_collections`, BLAKE3 de 32 octets, `core.md` §3.4), `seal: Option<SealRef>`, `dest: Destination`, `class: ReadClass`, `deadline: Nanos`, `requester: Requester`, `cancel: CancelToken` | l'appelant jusqu'au dépôt, puis le service |
-| `ReadTicket` | poignée générationnelle d'une demande déposée | l'appelant ; copie libre |
+| `ExtentRead` | une demande d'étendue : `IoSourceId`, `offset: u64`, `disk_len: u32`, `decoded_len: u32`, `codec: BlockCodec`, `digest: Option<ContentHash>` (`ContentHash` de `t3dd_collections`, BLAKE3 de 32 octets, `core.md` §3.4), `seal: Option<SealRef>`, `dest: Destination`, `class: ReadClass`, `deadline: Nanos`, `requester: Requester`, `cancel: CancelToken` | l'appelant jusqu'au dépôt, puis le service |
+| `IoTicket` | poignée générationnelle d'une demande déposée | l'appelant ; copie libre |
 | `ReadClass` | `Blocking`, `Visible`, `Soon`, `Prefetch`, `Background` | — |
-| `SourceId`, `SourceKind` | une source montée : `LocalFile`, `Download`, `ColdStore` | le service (table des sources) |
-| `ReadPath` | le chemin natif : `ThreadPool`, `MetalQueue`, `Uring`, `WindowsRing`, `DirectStorage`, `ConsoleKit`, `BrowserFetch` | choisi au démarrage, relu par commande |
+| `IoSourceId`, `SourceKind` | une source montée : `LocalFile`, `Download`, `ColdStore` | le service (table des sources) |
+| `ReadPathKind` | énumération des chemins natifs : `ThreadPool`, `MetalQueue`, `Uring`, `WindowsRing`, `DirectStorage`, `ConsoleKit`, `BrowserFetch` | choisi au démarrage, relu par commande |
+| `ReadPath` | trait que chaque chemin implémente (partie 014, §4.1) | le service |
 | `BlockCodec` | `None`, `Lz4`, `Zstd { dict: Option<u16> }`, `Gdeflate`, `ReservedNeural` | — |
 | `Destination` | `Owned(BufferLease)`, `Upload { bytes }` (écrit dans l'anneau d'envoi par le rappel `upload_write` de `gpu.md` §3.8 ligne 110 : aucune tranche ne sort de l'anneau ; le résultat rend la plage `BufferRange`), `HeapRange(Placement, u64)` (`Placement` de `t3dd_gpu`, `memory/kinds.rs`), `TextureRegion(TextureRegion)` (`TextureRegion` de `t3dd_gpu`, `tape/format.rs`) | l'appelant prête, le service écrit, l'appelant reprend à la fin |
 | `ReadBufferPool` | tampons de lecture alignés, réservés au démarrage | le service |
@@ -88,14 +89,14 @@ change cette colonne pour ce fichier de tête).
 | Type | Rôle | Propriétaire |
 |------|------|--------------|
 | `AssetLoader` | les demandes de chargement, les tickets, les clôtures, les étapes | le module `streaming` ; ses tables vivent dans le module, touchées par le lot de service et par les tâches qui ne possèdent que leurs entrées |
-| `LoadTicket` | poignée générationnelle d'une demande de chargement | l'appelant |
+| `AssetLoadTicket` | poignée générationnelle d'une demande de chargement | l'appelant |
 | `LoadState` | `Queued`, `Reading`, `Preparing`, `Installing`, `Published`, `Failed(ErrorCode)`, `Cancelled` | — |
 | `ResidentTable` | `AssetHandle` → état, version, comptes de détenteurs, niveau résident, mémoire par genre | le module ; écrite au lot de service seulement ; lue sans verrou par une **copie publiée**, de la façon dont `frame.md` publie ses tables lues par les commandes (`004-point-de-service-et-publication.md`, A38.15 (h) : table refaite hors du chemin d'une image et échangée d'un coup par `arc-swap`, déjà dans l'espace de travail) ; ici, trois copies réservées tournent : le point de service où la table a changé écrit dans la copie que plus aucun lecteur ne tient, puis l'échange ; rien ne change, rien n'est publié ; aucune allocation en régime |
 | `RuntimeKind` | la moitié « runtime » du contrat d'un type d'asset : `prepare`, `install`, `release`, `swap`, `payloads` | chaque module qui déclare un type (rendu, son, physique…) ; enregistré dans la table des types de 018 |
 | `ResidencyManager` | budgets, priorités, époques, demandes de niveaux | le module |
 | `ResidencyClient` | trait objet d'un client (textures, maillages, sons, géométrie dense, texture virtuelle) | chaque module client |
-| `ViewSet` | vues de l'image : origine, orientation, champ, taille en pixels, vitesse, poids | publié par le rendu et les caméras |
-| `VisibleSetVersion` | version de la liste visible publiée par le rendu | le rendu |
+| `ViewSet` | vues de l'image : origine, orientation, champ, taille en pixels, vitesse, poids ; type déclaré ici | **rempli et publié par le rendu** (`ResidencyManager::publish_views`), lot `raccord-rendu-vues` (§13.3 de la partie 015) |
+| `VisibleSetVersion` | version de la liste visible ; type déclaré ici | **publiée par le rendu** après son tri des visibles, même lot |
 | `ColdStore` | l'étage froid (fichier de blocs, index, quota) | le module, option `stream-cold-tier` |
 | `RequestTrace` | une trace enregistrée (unités demandées, instants relatifs à un repère) | asset cuit (018 l'écrit dans le paquet du niveau) |
 
@@ -178,7 +179,7 @@ Les chemins de PlayStation et de Xbox vivent dans des dépôts à part, sous la 
    (`O_DIRECT` accepté ?), état BypassIO.
 2. Il lit la calibration gardée pour l'empreinte de la machine (modèle de processeur, carte, pilote,
    volume du jeu) ; si elle manque ou si l'empreinte a changé, **le premier chargement part tout de suite avec les défauts
-   écrits** (profondeur 4, ordre `priority_only`, décodage sur le processeur), et **la mesure se fait pendant
+   déclarés** (`io.calibration.start_depth` = 4, `io.calibration.start_order` = `priority_only`, décodage sur le processeur), et **la mesure se fait pendant
    ce chargement, sur ses propres lectures et ses propres décodages** (mesure passive : latence et débit de
    chaque lecture, débit de chaque tâche de décodage) ; les valeurs mesurées prennent effet dès qu'elles
    sont sûres (`io.calibration.min_samples` lectures, défaut 256), au milieu du chargement si possible.

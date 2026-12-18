@@ -135,7 +135,7 @@ par les dépôts des consoles) :
 
 - Groupe de fils : lectures de 256 Kio à 1 Mio, **départ aligné sur 16 Kio** (une lecture non alignée
   laisse environ un quart de ses pages dans le cache du système sur APFS, `005-…` §13.1 [S79]),
-  `F_NOCACHE` posé à l'ouverture, profondeur `auto` (calibration ; départ 4).
+  `F_NOCACHE` posé à l'ouverture, profondeur `auto` (calibration ; départ `io.calibration.start_depth`).
 - Metal IO : mêmes lectures en lot ; destinations de la carte écrites sans copie quand l'étendue n'a pas
   de codec (textures BC ou ASTC stockées sans compression générale : le gain de zstd sur ces données est
   à mesurer, `bench/codecs-blocs`).

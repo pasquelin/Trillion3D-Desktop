@@ -5,7 +5,7 @@ Index : [chargement](007-chargement-sommaire-et-validation.md)
 
 Une **demande de chargement** vise un asset (`AssetId`) ou un paquet (`AssetPackageId`), avec une classe
 (§3.8 de la partie 010), un **demandeur** (`Requester`) et, au besoin, un niveau voulu de ses charges
-diffusées. Elle rend tout de suite un `LoadTicket`. Le chargeur :
+diffusées. Elle rend tout de suite un `AssetLoadTicket`. Le chargeur :
 
 1. résout le paquet dans la table du conteneur monté (F-2, temps constant) ;
 2. lit la **clôture cuite** du paquet (F-4) et retient les paquets qui ne sont ni publiés ni en vol ;
@@ -134,7 +134,7 @@ taire l'erreur : DEC-327 veut un chargement bloquant journalisé comme erreur.
   service, **dans l'ordre de publication** (clôture d'abord), après toutes les installations du point de
   service : `stream.loaded {ticket, asset, handle, version}`, `stream.load_failed {ticket, asset, code,
   requester}`, `stream.load_cancelled`, `stream.unloaded`, `stream.reloaded`. Un système de jeu lit
-  `LoadTicket::state()` (lecture sans verrou de la copie publiée de la table) ou s'abonne par
+  `AssetLoadTicket::state()` (lecture sans verrou de la copie publiée de la table) ou s'abonne par
   `commandes.md`.
 - **Annulation** (`cancel(ticket)`) : la demande quitte la clôture ; chaque paquet de la clôture qui n'a
   plus de demande attachée annule ses lectures en attente (celles qu'une autre demande partage restent,
@@ -210,7 +210,7 @@ Chaque état garde l'instant d'entrée (horloge monotone) : `stream.request.get`
 ### 3.24.2 Le raccord avec la scène et le monde
 
 - **Scène** (`scene.md` §3.10, §3.12) : `t3dd_scene` est en couche 1 et ne dépend ni de `t3dd_io` ni de
-  `t3dd_streaming`. Deux raccords, sans toucher la scène : (1) **lecture** : la lecture d'un document est l'**étape 2 du §3.12 de `scene.md`** (« lire le fichier ») : un travail de fond qui lit par les fichiers de son contexte, donc par `StorageBackend` de `t3dd_command` (couche 1, `crates/t3dd_command/src/persist.rs`), une interface **déjà asynchrone** (`begin` rend tout de suite `Ready` ou un ticket, `woken` annonce la fin, le travail qui l'attend est repris par l'ordonnanceur ; rien n'attend sur un fil d'image) ; **le module `io` la remplit** par `IoStorageBackend` (`IO/src/storage_backend.rs`) : `Read` et `ReadAtMost` deviennent des demandes de classe `Visible`, la fin réveille le ticket ; les écritures, renommages et verrous passent au backend que l'hôte tenait avant, enveloppé ; la façade l'installe quand le module `io` est pris. `DocumentFiles` (le trait synchrone `list`, `read_head` de l'index des documents) reste à l'hôte : c'est l'index de l'éditeur, pas le chargement ; aucune ligne de `t3dd_scene` ne change; (2) **poignées** : un système
+  `t3dd_streaming`. Deux raccords, sans toucher la scène : (1) **lecture** : la lecture d'un document est l'**étape 2 du §3.12 de `scene.md`** (« lire le fichier ») : un travail de fond qui lit par les fichiers de son contexte, donc par `StorageBackend` de `t3dd_command` (couche 1, `crates/t3dd_command/src/persist.rs`), une interface **déjà asynchrone** (`begin` rend tout de suite `Ready` ou un ticket, `woken` annonce la fin, le travail qui l'attend est repris par l'ordonnanceur ; rien n'attend sur un fil d'image) ; **le module `io` la remplit** par `IoStorageBackend` (fichier `crates/t3dd_io/src/storage_backend.rs`) : `Read` et `ReadAtMost` deviennent des demandes de classe `Visible`, la fin réveille le ticket ; les écritures, renommages et verrous passent au backend que l'hôte tenait avant, enveloppé ; la façade l'installe quand le module `io` est pris. `DocumentFiles` (le trait synchrone `list`, `read_head` de l'index des documents) reste à l'hôte : c'est l'index de l'éditeur, pas le chargement ; aucune ligne de `t3dd_scene` ne change; (2) **poignées** : un système
   du module `streaming` (`AssetRefTracker`) lit dans le monde les composants `AssetRef` ajoutés et retirés
   (changements différés de l'ECS, `ecs.md`), dépose une demande (classe `Visible` pour le niveau ouvert,
   `Soon` pour une charge différée), et pose l'`AssetHandle` dans son composant `ResolvedAsset`, à l'état
