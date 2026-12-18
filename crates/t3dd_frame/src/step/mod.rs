@@ -287,13 +287,14 @@ pub(crate) mod errors {
         )
     }
 
-    /// The world of a track refused its table of players, by its code.
-    pub(crate) fn players_refused(code: ErrorCode) -> FrameError {
+    /// The world of a track being born or opened refused what was asked of it: its code, and
+    /// the whole text of its error.
+    pub(crate) fn of_world(error: &EcsError) -> FrameError {
         EngineError::new(
-            code,
+            error.code(),
             message!(
-                "the world of the track refused its table of players ({code})",
-                code = code.as_str()
+                "the world of a track being born or opened refused it: {error}",
+                error = error.to_string()
             ),
         )
     }

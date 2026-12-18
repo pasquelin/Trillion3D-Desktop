@@ -14,6 +14,7 @@ use t3dd_settings::commands::SettingsService;
 use super::template::{CompiledService, ServiceBindRefused};
 use crate::clock::SimStep;
 use crate::conductor::{TrackClockSettings, TrackGraphs};
+use crate::step::errors as step_errors;
 use crate::step::{CompiledStep, StepBindRefused, TrackBoundary, codes as step_codes};
 use crate::track::{FrameError, TrackSpec};
 
@@ -130,7 +131,7 @@ pub(crate) fn give_birth(
         return Err(errors::not_prepared());
     };
     let mut world = World::with_reserved_id(reserved, &birth.types, &birth.rules)
-        .map_err(|error| errors::of_world(&error))?;
+        .map_err(|error| step_errors::of_world(&error))?;
     let copies = service
         .registry_mut()
         .track_born(place, birth.name, birth.scene.take());
@@ -173,7 +174,7 @@ fn complete(
     copies.journal_refused();
     world
         .install_settings(copies, index)
-        .map_err(|error| errors::of_world(&error))?;
+        .map_err(|error| step_errors::of_world(&error))?;
     let clock = crate::step::read_clock(world, clock);
     let rate = birth.spec.rate;
     world
@@ -181,7 +182,7 @@ fn complete(
             NanoDuration(SimStep::of_rate(rate).duration_ns),
             clock.catchup_limits(rate).max_backlog_ticks,
         )
-        .map_err(|error| errors::of_world(&error))?;
+        .map_err(|error| step_errors::of_world(&error))?;
     // A world that does not take them keeps going in series: nothing more to do at a birth.
     if let Some(costs) = costs {
         give_costs(world, costs);
@@ -274,8 +275,7 @@ pub(crate) fn clear_costs(world: &mut World) -> bool {
 
 /// The errors of a birth, built off the frame.
 pub(crate) mod errors {
-    use t3dd_base::{EngineError, HasErrorCode, message};
-    use t3dd_ecs::EcsError;
+    use t3dd_base::{EngineError, message};
 
     use crate::service::codes;
     use crate::track::FrameError;
@@ -297,17 +297,6 @@ pub(crate) mod errors {
             codes::BIRTH_WITHOUT_GRAPHS,
             message!("a track is born with its graph of steps and its graph of service, both compiled";
                      hint = "compile both graphs for the identity reserved before the birth"),
-        )
-    }
-
-    /// The world refused what the birth asked.
-    pub(super) fn of_world(error: &EcsError) -> FrameError {
-        EngineError::new(
-            error.code(),
-            message!(
-                "a world being born refused it: {error}",
-                error = error.to_string()
-            ),
         )
     }
 }

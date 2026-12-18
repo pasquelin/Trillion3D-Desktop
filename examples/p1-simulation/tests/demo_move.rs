@@ -24,12 +24,8 @@ use t3dd_module::{
 };
 
 use self::common::{
-    Folder, Served, ask_stop, nothing_at_stop, person, present, run_to_its_stop, started,
+    Folder, PASSED, Served, ask_stop, nothing_at_stop, person, present, run_to_its_stop, started,
 };
-
-/// Fixed (structure): the instant of a due of service already passed, which makes the host serve
-/// the watch at each lot of service of the main track.
-const PASSED: Nanos = Nanos(0);
 
 /// Fixed (test): the services the test waits for a mover, then for the answer of the action,
 /// before it gives up and asks the stop.

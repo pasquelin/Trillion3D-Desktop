@@ -284,7 +284,7 @@ impl TrackBoundary {
     /// # Errors
     ///
     /// `play.too_many_players` when the table has no place for player 0; the refusals of the
-    /// world, by their code.
+    /// world, by their code and their text.
     pub(crate) fn seat_players(&self, world: &mut World) -> Result<(), FrameError> {
         let Some(limits) = self.play_limits() else {
             return Ok(());
@@ -292,7 +292,7 @@ impl TrackBoundary {
         match world.resource::<PlayerTable>() {
             Ok(_) => return Ok(()),
             Err(EcsError::NoComponent) => {}
-            Err(error) => return Err(errors::players_refused(error.code())),
+            Err(error) => return Err(errors::of_world(&error)),
         }
         let mut players = PlayerTable::new(&limits).map_err(|error| error.0)?;
         // Player 0, local: a table without its place is refused, never a track without its
@@ -302,7 +302,7 @@ impl TrackBoundary {
         }
         world
             .insert_resource(players)
-            .map_err(|error| errors::players_refused(error.code()))
+            .map_err(|error| errors::of_world(&error))
     }
 
     /// The calls the boundaries of step `tick` ranked so far, which the history of the step
