@@ -124,7 +124,7 @@ les reprend ou répond par une question au mainteneur.
 | Ordre des paquets sur le disque, regroupement | écrit (d'après les traces de ce design, partie 012 §3.34) | fournit les traces |
 | Classement des charges : en ligne, diffusées, optionnelles (018 EX-25) | décide par type | lit le classement ; une charge optionnelle absente n'empêche rien |
 | Premier morceau d'un son dans le paquet (DEC-329) | écrit | lit d'abord ce morceau |
-| Préparation des textures avant zstd (DEC-331) | définit le format (à nous), transforme à la cuisson, mesure la qualité | inverse au chargement (processeur ou carte), mesure le débit d'inversion et la taille finale contre GACL 1.2 |
+| Préparation des textures avant zstd (DEC-331) | définit le format (à nous), transforme à la cuisson, mesure la qualité | déclare le type unique `Conditioning { None, BcnV1, AstcV1, Gacl }` dans `t3dd_io` (couche 2 ; `t3dd_io` ne peut pas lire `t3dd_asset`), que 018 réutilise ; inverse au chargement (processeur ou carte), mesure le débit d'inversion et la taille finale contre GACL 1.2 |
 | Registre, index, requêtes, navigateur | possède | aucune requête de registre au runtime chaud : la table du conteneur suffit |
 | `AssetHandle` (type) | **réexporte** `t3dd_ecs::AssetHandle`, sans le redéfinir (DEC-342) | possède la **table des résidents** que la poignée désigne (DEC-338) |
 | Contrat par type d'asset (DEC-328, « un contrat unique par type ») | possède la moitié « cuisson » et la table d'enregistrement des types | possède la moitié « runtime » (`RuntimeKind` : préparer, installer, rendre, permuter), branchée dans la même entrée |
@@ -151,7 +151,7 @@ les reprend ou répond par une question au mainteneur.
 | **F-13** | Marque « à la demande » d'un conteneur (téléchargé), avec l'adresse de sa source et la taille totale | partie 013 |
 | **F-14** | La liste des pipelines qu'un paquet demande (T-IO-11) | D6 |
 | **F-15** | L'écart de la géométrie dense (un bloc par groupe, DEC-320) reste lisible comme des étendues de taille variable | aucun format à part |
-| **F-16** | Une étendue de texture dit sa préparation dans un ensemble fermé { aucune, préparation BCn version n } (format à nous, DEC-331) ; la préparation est **sans perte** à inverser ; une réduction d'entropie avec perte, si 018 la prend, ne demande aucune inversion et n'apparaît pas ici | l'inversion se fait au décodage, droit dans la destination |
+| **F-16** | Une étendue de texture dit sa préparation par le type unique `t3dd_io::Conditioning` { `None`, `BcnV1`, `AstcV1`, `Gacl` } (format à nous ou de GACL, DEC-331, DEC-338 ; 018 le réutilise, l'agent qui conduit le dit à 018) ; la préparation est **sans perte** à inverser ; une réduction d'entropie avec perte, si 018 la prend, ne demande aucune inversion et n'apparaît pas ici | l'inversion se fait au décodage, droit dans la destination |
 | **F-17** | Le **paquet de démarrage** contient le **jeu d'étendues témoin** de la calibration : pour chaque sorte (BC7, ASTC, géométrie, son) et chaque codec que le projet écrit, de 8 à 32 étendues réelles du jeu, choisies par la cuisson (les plus fréquentes dans les traces) ; **producteur : la cuisson de 018** ; la table les marque `calibration_probe` | la calibration mesure les décodeurs que le premier chargement n'a pas exercés sur de vraies données, sans fichier d'essai écrit (partie 009, §3.6.1) |
 
 **Si 018 refuse une exigence**, la question revient au mainteneur (partie 015, §13.4) ; ce design ne

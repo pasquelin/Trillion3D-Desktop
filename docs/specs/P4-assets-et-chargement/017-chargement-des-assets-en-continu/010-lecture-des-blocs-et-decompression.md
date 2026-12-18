@@ -107,8 +107,8 @@ fin O(1). `bench/io-file-attente` publie le coût par opération à 10³, 10⁴ 
 
 ### 3.11 Les chemins de lecture, plateforme par plateforme
 
-**Le contrat d'un chemin** (`ReadPath`, interface interne de `t3dd_io`, implémentée par chaque chemin et
-par les dépôts des consoles) :
+**Le contrat d'un chemin** (`ReadPath`, trait **public** du module public `t3dd_io::paths`, avec
+`ReadPathKind` ; implémenté par chaque chemin et par les dépôts des consoles, partie 014 §4.1) :
 
 | Opération | Ce que le chemin fait | Exigence |
 |-----------|-----------------------|----------|
@@ -214,7 +214,8 @@ nettement, son **format** est pris (DEC-338, ci-dessous). **Qui possède quoi** 
 
 | Pas | Possédé par | Où |
 |-----|-------------|----|
-| définition du format de préparation (versions, champs, identifiant dans l'étendue) | 018 (le format des paquets vient de la préparation) | `t3dd_asset` |
+| identifiant de la préparation dans l'étendue : le type unique `Conditioning { None, BcnV1, AstcV1, Gacl }` | **ce design** (couche plus basse ; 018 le réutilise) | `t3dd_io` |
+| octets de chaque format de préparation (champs, ordre) | 018 (le format des paquets vient de la préparation) | `t3dd_asset`, `t3dd_cook` |
 | transformation à la cuisson, choix par texture, réduction d'entropie avec perte (si 018 la prend), banc de qualité (`prep-textures-qualite`) | 018 | `t3dd_cook` |
 | **inversion au chargement**, après zstd, sur le processeur (dans la même tâche de décodage, droit dans la destination) ou sur la carte (noyau de calcul pendant un chargement) | **ce design** | `t3dd_io`, module `condition` |
 | débit de l'inversion et taille finale après zstd, contre GACL | **ce design** | `bench/codecs-blocs` |

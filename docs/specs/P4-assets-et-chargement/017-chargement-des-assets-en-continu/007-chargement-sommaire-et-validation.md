@@ -270,7 +270,7 @@ Le moteur natif n'est jamais bridé : c'est l'export qui réduit.
 
 | Fonction du système | À l'export web | Ce que fait l'export |
 |---------------------|:---:|----------------------|
-| lecture des blocs par file native | réduite | chemin 1 (Trillion3D) : le chargeur de Trillion3D, les paquets convertis par l'outil d'assets ; chemin 2 (WebGPU) : `fetch` du navigateur derrière la même interface (`ReadPath::BrowserFetch`) |
+| lecture des blocs par file native | réduite | chemin 1 (Trillion3D) : le chargeur de Trillion3D, les paquets convertis par l'outil d'assets ; chemin 2 (WebGPU) : `fetch` du navigateur derrière la même interface (`ReadPathKind::BrowserFetch`) |
 | décompression sur la carte | perdue | décodage par le processeur (WebAssembly) |
 | file à classes, attente bornée | gardée | chemin 2 : la même file ; chemin 1 : conversion des priorités, avertissement si une classe n'a pas d'équivalent |
 | gestionnaire de résidence | réduite | chemin 2 : gardé, sans éparse matérielle (repli recréation placée) ; chemin 1 : selon Trillion3D |

@@ -134,7 +134,7 @@ taire l'erreur : DEC-327 veut un chargement bloquant journalisé comme erreur.
   service, **dans l'ordre de publication** (clôture d'abord), après toutes les installations du point de
   service : `stream.loaded {ticket, asset, handle, version}`, `stream.load_failed {ticket, asset, code,
   requester}`, `stream.load_cancelled`, `stream.unloaded`, `stream.reloaded`. Un système de jeu lit
-  `AssetLoadTicket::state()` (lecture sans verrou de la copie publiée de la table) ou s'abonne par
+  `AssetLoader::state(ticket)` (lecture sans verrou de la copie publiée de la table) ou s'abonne par
   `commandes.md`.
 - **Annulation** (`cancel(ticket)`) : la demande quitte la clôture ; chaque paquet de la clôture qui n'a
   plus de demande attachée annule ses lectures en attente (celles qu'une autre demande partage restent,

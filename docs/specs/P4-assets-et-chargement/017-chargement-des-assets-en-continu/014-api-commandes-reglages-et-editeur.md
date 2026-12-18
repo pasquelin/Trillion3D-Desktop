@@ -17,8 +17,11 @@ pub struct CancelToken { /* shared atomic word */ }
 // ContentHash (BLAKE3, 32 bytes) comes from t3dd_collections (core.md §3.4); BoundedQueue<T> too.
 pub enum ReadClass { Blocking, Visible, Soon, Prefetch, Background }
 pub enum BlockCodec { None, Lz4, Zstd { dict: Option<u16> }, Gdeflate, ReservedNeural }
-pub enum Conditioning { None, Bcn { version: u8 } }          // DEC-331: our format, defined by 018
+pub enum Conditioning { None, BcnV1, AstcV1, Gacl }          // DEC-331, DEC-338: the one type; 018 reuses it in t3dd_asset (lower layer here)
 pub enum SourceKind { LocalFile, Download, ColdStore }
+pub mod paths;                                                // public: ReadPath and ReadPathKind
+pub struct SubmitFull { pub capacity: u32 }                  // the bounded queue was full: the caller keeps its request
+pub struct IoStatus { /* path, BypassIO, calibration, in-flight reads, wait percentiles per class, rates, promotions, failures */ }
 pub enum ReadPathKind { ThreadPool, MetalQueue, Uring, WindowsRing, DirectStorage, ConsoleKit, BrowserFetch }
 pub enum DecodePlacement { Cpu, Gpu }
 pub struct Requester { pub module: NameKey, pub name: NameKey }   // who asked (Q-9)
@@ -136,6 +139,9 @@ pub trait ResidencyClient: Send {
     fn cold_eligible(&self, _unit: UnitId) -> Option<ColdHint> { None }
 }
 
+pub struct ClientId(pub u16);                                  // rank of a registered ResidencyClient
+pub struct ResidentLevel { pub level: UnitLevel, pub wanted: UnitLevel }   // per streamed payload of an asset
+pub struct ResidencyStatus { /* budgets per memory kind (target, used, pressure), time steps, late units, thrash, bias, texture path */ }
 pub struct UnitId { pub client: ClientId, pub index: u32, pub generation: u32 }   // generational, per client
 pub struct UnitLevel(pub u8);                                                     // 0 = finest
 pub struct LevelWish { pub unit: UnitId, pub wanted: UnitLevel, pub level: UnitLevel, pub priority: f32,
@@ -213,7 +219,7 @@ viennent pas de l'app de référence.
 | `stream.trace.play` | `trace`, `mark`, `lead_ms?` | demandes déposées | `control` | non | — |
 | `stream.cold.status` | — | quota, occupé, écritures du jour, taux de réussite | `observe` | non | — |
 | `stream.cold.clear` | `dry_run?` | octets rendus | `destroy` | oui (les données se refont) | `stream.cold_cleared` |
-| `stream.stress` | `latency_ms?`, `drop_ratio?`, `random_levels?` | réglage d'essai posé | `control` ; refusé dans une sortie « production » | non | — |
+| `stream.stress` (lot `stream-residence`, `ST/src/commands/residency.rs`) | `latency_ms?`, `drop_ratio?`, `random_levels?` | réglage d'essai posé | `control` ; refusé dans une sortie « production » | non | — |
 
 **Événements** (sans abonné, aucun coût) : `io.calibrated`, `io.path_changed`, `io.source_mounted`,
 `io.source_unmounted`, `io.integrity_failed`, `io.download.progress`, `io.download.installed`,
