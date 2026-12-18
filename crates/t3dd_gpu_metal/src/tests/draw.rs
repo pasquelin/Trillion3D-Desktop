@@ -24,8 +24,8 @@ use t3dd_gpu::{
 };
 
 use super::{
-    AFTER_COLOUR, AFTER_COPY, BOTH_PATHS, Card, WARM_ROUNDS, account, all_texels, encode_alone,
-    name, reach, run_tapes, served_until, settle_service_points,
+    AFTER_COLOUR, AFTER_COPY, Card, WARM_ROUNDS, account, all_texels, encode_alone, name, paths,
+    reach, run_tapes, served_until, settle_service_points,
 };
 
 /// Fixed (test): the format of the targets of colour.
@@ -471,7 +471,7 @@ fn undeclared_direct_access_is_skipped() {
         },
         ..DeviceOptions::default()
     };
-    for api in BOTH_PATHS {
+    for api in paths() {
         for (options, tested) in [(DeviceOptions::default(), true), (off(), false)] {
             let Some(mut card) = Card::with(&DeviceOptions {
                 metal_api: api,
@@ -558,7 +558,7 @@ fn undeclared_direct_access_is_skipped() {
 /// at their encoding. No shader needed: nothing draws. On each path.
 #[test]
 fn a_draw_without_a_pipeline_is_skipped() {
-    for api in BOTH_PATHS {
+    for api in paths() {
         let Some(mut card) = Card::on(api) else {
             continue;
         };
@@ -641,7 +641,7 @@ fn colour_written(target: TextureId) -> DeclaredAccess {
 /// second, whose target it does not hold.
 #[test]
 fn a_declaration_lives_only_for_its_tape() {
-    for api in BOTH_PATHS {
+    for api in paths() {
         let Some(mut card) = Card::on(api) else {
             continue;
         };
@@ -684,7 +684,7 @@ fn a_declaration_lives_only_for_its_tape() {
 /// second access left out, the copy skipped as undeclared.
 #[test]
 fn a_declaration_past_its_room_refuses_its_tape() {
-    for api in BOTH_PATHS {
+    for api in paths() {
         let Some(mut card) = Card::with(&DeviceOptions {
             metal_api: api,
             validate: GpuValidateSettings {
@@ -748,7 +748,7 @@ fn a_cut_inside_a_render_pass_is_kept_for_its_end() {
         before_access: AccessMask::COLOR_WRITE,
         after_access: AccessMask::SHADER_READ,
     };
-    for api in BOTH_PATHS {
+    for api in paths() {
         let Some(mut card) = Card::on(api) else {
             continue;
         };
@@ -811,7 +811,7 @@ fn pushed_data_takes_its_slice_as_an_upload() {
     const BLOCK: [u8; 128] = [7; 128];
     /// Fixed (test): the blocks each tape pushes.
     const PER_TAPE: usize = 64;
-    for api in BOTH_PATHS {
+    for api in paths() {
         let Some(card) = card_with_regions(api, *GpuUploadSettings::BYTES_PER_IMAGE_RANGE.start())
         else {
             continue;
@@ -875,7 +875,7 @@ fn encoding_draws_allocates_nothing_once_warm() {
             "objc2 checks every message under debug assertions, which allocates: run under the profile bridge-alloc"
         );
     }
-    for api in BOTH_PATHS {
+    for api in paths() {
         let Some(mut draw) = DrawCard::open(api) else {
             continue;
         };

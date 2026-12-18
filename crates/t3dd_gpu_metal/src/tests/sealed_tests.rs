@@ -29,8 +29,8 @@ use super::draw::{
     upload_into, view_case, words_of,
 };
 use super::{
-    BOTH_PATHS, EXTENT, FIRST, FOLDED_ROUNDS, FOLDED_SIDE, Folded, SECOND, account, all_texels,
-    buffer_desc, encode_alone, name, open, run_tapes, served_until,
+    EXTENT, FIRST, FOLDED_ROUNDS, FOLDED_SIDE, Folded, SECOND, account, all_texels, buffer_desc,
+    encode_alone, name, open, paths, run_tapes, served_until,
 };
 
 /// Fixed (test): a red the triangle is drawn in, and the texel it gives.
@@ -58,7 +58,7 @@ const NEAREST: DepthState = DepthState {
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn depth_state_follows_its_pipeline() {
-    for api in BOTH_PATHS {
+    for api in paths() {
         let Some(mut draw) = DrawCard::open(api) else {
             continue;
         };
@@ -128,7 +128,7 @@ fn depth_state_follows_its_pipeline() {
 fn push_data_reaches_the_shader() {
     /// Fixed (test): the words pushed to the kernel.
     const WORDS: [u32; 4] = [7, 11, 13, 17];
-    for api in BOTH_PATHS {
+    for api in paths() {
         let Some(mut draw) = DrawCard::open(api) else {
             continue;
         };
@@ -222,7 +222,7 @@ fn a_copy_in_a_pass_of_compute_keeps_its_pipeline_and_its_data() {
         before_access: AccessMask::COPY_WRITE,
         after_access: AccessMask::SHADER_WRITE,
     };
-    for api in BOTH_PATHS {
+    for api in paths() {
         let Some(mut draw) = DrawCard::open(api) else {
             continue;
         };
@@ -271,7 +271,7 @@ fn a_copy_in_a_pass_of_compute_keeps_its_pipeline_and_its_data() {
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn pipelines_hold_their_own_bound() {
     let most = *GpuHandleSettings::MAX_PIPELINES_RANGE.start();
-    for api in BOTH_PATHS {
+    for api in paths() {
         let mut options = DeviceOptions {
             metal_api: api,
             ..DeviceOptions::default()
@@ -327,7 +327,7 @@ fn pipelines_hold_their_own_bound() {
 #[test]
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn draw_on_a_pipeline_not_ready_is_refused() {
-    for api in BOTH_PATHS {
+    for api in paths() {
         let Some(mut draw) = DrawCard::open(api) else {
             continue;
         };
@@ -437,7 +437,7 @@ fn drawing_cases_agree_under_both_paths() {
     let reference = open_reference().unwrap_or_else(|error| panic!("the reference: {error:?}"));
     // The reference does not depend on the path: played once.
     let reference = play(&reference, case, TEST_WAIT_LIMIT);
-    for api in BOTH_PATHS {
+    for api in paths() {
         let Some(device) = sealed_device(api) else {
             continue;
         };
@@ -648,7 +648,7 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
     /// Fixed (test): the times the render pass of case (f) draws its whole target over, so that
     /// a read the wait does not order runs before the pass ends.
     const OVERDRAWS: u32 = 64;
-    for api in BOTH_PATHS {
+    for api in paths() {
         let Some(mut folded) = Folded::open(api) else {
             continue;
         };
@@ -789,7 +789,7 @@ fn pipeline_is_made_off_the_workers_of_the_image() {
 
     use crate::pipeline::MADE_ON;
 
-    for api in BOTH_PATHS {
+    for api in paths() {
         // The path and the package, read on a device of the test first, said skipped as every
         // test of the realization says it.
         if sealed_device(api).is_none() {

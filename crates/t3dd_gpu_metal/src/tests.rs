@@ -57,9 +57,6 @@ const BUFFER_BYTES: u64 = 256;
 const READ_SLOTS: u32 = 4;
 /// See [`READ_SLOTS`].
 const READ_SLOT_BYTES: u64 = 4096;
-/// Fixed (test): both paths of Metal, played in turn; a path the adapter does not take is said
-/// skipped by `open`.
-const BOTH_PATHS: [MetalApi; 2] = [MetalApi::Metal4, MetalApi::Metal3];
 /// The colour of a first clear, and its texels in `rgba8_unorm`.
 const FIRST: ([f32; 4], [u8; 4]) = ([1.0, 0.0, 1.0, 1.0], [255, 0, 255, 255]);
 /// The colour of a second clear.
@@ -107,18 +104,36 @@ fn skipped_without_card<T>(chosen: Result<T, GpuError>) -> Option<T> {
     }
 }
 
+/// Whether the adapter `adapter` of `system` takes Metal 4.
+fn takes_metal4(system: &t3dd_gpu::GpuSystem, adapter: t3dd_gpu::AdapterId) -> bool {
+    system
+        .adapters()
+        .iter()
+        .any(|listed| listed.id == adapter && listed.driver.api == t3dd_gpu::GpuApiLevel::Metal4)
+}
+
+/// The paths of Metal the adapter `auto` chooses takes, played in turn by a test of each path:
+/// Metal 4 where it takes it, then Metal 3, every Mac at the floor alike (`AGENTS.md`, DEC-148).
+/// None, said "skipped", on a machine without an adapter at the floor.
+pub(crate) fn paths() -> Vec<MetalApi> {
+    let Some((system, adapter)) = skipped_without_card(auto_adapter(&crate::REALIZATION)) else {
+        return Vec::new();
+    };
+    if takes_metal4(&system, adapter) {
+        vec![MetalApi::Metal4, MetalApi::Metal3]
+    } else {
+        vec![MetalApi::Metal3]
+    }
+}
+
 /// A device of Metal on the adapter `auto` chooses, opened with `options`; `None`, said
-/// "skipped", on a machine without an adapter at the floor, and for Metal 4 asked of an adapter
-/// that does not take it: a test of both paths then plays Metal 3 alone.
+/// "skipped", on a machine without an adapter at the floor. Metal 4 asked of an adapter that does
+/// not take it is no fault of the machine: `None`, said without the mark of a skip, so that a step
+/// that refuses a skip passes on every Mac at the floor ([`paths`] never asks it).
 pub(crate) fn open(options: &DeviceOptions) -> Option<GpuDevice> {
     let (mut system, adapter) = skipped_without_card(auto_adapter(&crate::REALIZATION))?;
-    let takes_metal4 = || {
-        system.adapters().iter().any(|listed| {
-            listed.id == adapter && listed.driver.api == t3dd_gpu::GpuApiLevel::Metal4
-        })
-    };
-    if options.metal_api == t3dd_gpu::MetalApi::Metal4 && !takes_metal4() {
-        eprintln!("skipped: no Metal 4 on this adapter");
+    if options.metal_api == MetalApi::Metal4 && !takes_metal4(&system, adapter) {
+        eprintln!("not played: no Metal 4 on this adapter");
         return None;
     }
     let opened = system.open(adapter, options);
@@ -2116,7 +2131,7 @@ fn a_late_feedback_never_spins_the_watcher() {
 /// failing: `HeadCuts::NONE` passed on the background path, the count rises to 1.
 #[test]
 fn background_wait_on_its_own_queue_begins_with_a_cut() {
-    for api in BOTH_PATHS {
+    for api in paths() {
         let options = DeviceOptions {
             metal_api: api,
             ..DeviceOptions::default()
@@ -2258,7 +2273,7 @@ const OWED_ROUNDS: u8 = 32;
 /// rise, whatever the word says (a race does not show at each run).
 #[test]
 fn a_cut_owed_orders_the_next_image() {
-    for api in BOTH_PATHS {
+    for api in paths() {
         let options = DeviceOptions {
             metal_api: api,
             ..DeviceOptions::default()
@@ -2511,7 +2526,7 @@ impl Folded {
 #[test]
 fn folded_queue_wait_orders_the_tape_that_waits() {
     const OTHER: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
-    for api in BOTH_PATHS {
+    for api in paths() {
         let Some(mut folded) = Folded::open(api) else {
             continue;
         };
@@ -2932,7 +2947,7 @@ fn submitted_on_main(device: &GpuDevice) -> u64 {
 /// seen failing: the entry not translated, the image without its cut is submitted.
 #[test]
 fn default_metal_device_refuses_a_missing_cut() {
-    for api in BOTH_PATHS {
+    for api in paths() {
         let options = DeviceOptions {
             metal_api: api,
             ..DeviceOptions::default()
@@ -3059,7 +3074,7 @@ fn tracked_folded(api: t3dd_gpu::MetalApi) -> DeviceOptions {
 /// left out of the entry, the image is refused.
 #[test]
 fn metal_verifier_counts_the_head_cut_of_a_folded_wait() {
-    for api in BOTH_PATHS {
+    for api in paths() {
         let Some(device) = open(&tracked_folded(api)) else {
             continue;
         };
@@ -3160,7 +3175,7 @@ fn metal_verifier_counts_the_head_cut_of_a_folded_wait() {
 #[cfg(debug_assertions)]
 #[test]
 fn metal_verifier_refuses_a_wrong_layout() {
-    for api in BOTH_PATHS {
+    for api in paths() {
         let Some(device) = open(&tracked_folded(api)) else {
             continue;
         };
