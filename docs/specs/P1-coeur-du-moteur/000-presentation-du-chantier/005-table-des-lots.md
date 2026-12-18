@@ -784,7 +784,7 @@ touche plus. Les fichiers neufs des autres lots sont créés par eux.
 | `src/world_demo/**` (coquille `mod.rs`) | `ecs-L8` | `core-L7b` | `core.md:2667`, `ecs.md:2993` |
 | `src/scene_demo/**` (coquille `mod.rs`) | `scene-L7` | `core-L7b` | `core.md:2668`, `scene.md:2538` |
 | `scenes/**` (coquille `scenes/.gitkeep`) | `scene-L7` | `core-L7b` | `core.md:2669`, `scene.md:2538` |
-| `src/output_stage.rs` | `frame-L7` | `core-L7b` | `core.md:2670`, `frame.md:1903` |
+| `src/output_stage.rs` | `frame-L7-suite` | `core-L7b` | `core.md:2670`, `frame.md:1903` |
 | `scripts/frame-replay.jsonl` | `frame-L7` | `frame-L7` (neuf) | `frame.md:1903`, `core.md:2676` |
 | `tests/replay.rs` | `frame-L7` | `frame-L7` (neuf) | `frame.md:1903`, `core.md:2677` |
 | `tests/frame_transitions.rs` | `frame-L7` | `frame-L7` (neuf) | `frame.md:1904`, `core.md:2679` |
