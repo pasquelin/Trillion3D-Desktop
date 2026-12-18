@@ -265,7 +265,7 @@ seulement la table des clips publiée.
 |--------|------------------------------------|
 | production | modules pris par le projet ; commandes de lecture et de pilotage de jeu ; **ni** trace, ni diagnostic, ni anneau de classe A (marque `test`, `commandes.md`) |
 | test | tout, dont les outils de §3.38 (PIL-13 : une IA joue, lit l'état, rejoue) |
-| serveur | classe A seule : `anim_authority`, `anim_combat_bones`, événements de classe A ; aucun magasin de pose, aucune passe, aucun visage, aucune recherche (sauf `anim.match.authoritative`) ; les paquets d'un serveur n'ont pas les données de pose ni de peau (`018`, EX-24 de sa spec), mais gardent **les pistes de racine, les tables d'événements de classe A et les os de combat** des clips |
+| serveur | classe A seule : `anim_authority`, `anim_combat_bones`, événements de classe A ; aucun magasin de pose, aucune passe, aucun visage, aucune recherche (sauf `anim.match.authoritative`) ; les paquets d'un serveur n'ont pas les données de pose ni de peau (`018`, EX-24 de sa spec), mais gardent **les pistes de racine, les tables d'événements de classe A et les os de combat** des clips : le cuiseur des clips les sort dans une charge à part, déclarée `keep_on_platform_without(animation)` (`CookKind` de `018`) |
 
 L'essai `server_build_has_class_a_only` construit la sortie serveur et vérifie qu'aucun système de
 classe B n'est dans le graphe, et que les pistes de racine et les os de combat sont dans ses paquets.

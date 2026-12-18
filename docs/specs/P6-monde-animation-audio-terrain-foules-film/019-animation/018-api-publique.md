@@ -282,14 +282,11 @@ octet pour octet (DEC-328).
 ### 4.10 Ce que ce design demande aux interfaces d'autres crates (esquisses à confirmer par leurs designs)
 
 ```rust
-// t3dd_physics (027): batch ground probes and ragdoll targets (§3.21, §3.25)
-pub fn submit_ground_probes(gate: &QueryGate, probes: &[GroundProbe], ticket_out: &mut ProbeTicket);
-pub fn read_ground_results(snapshot: &QuerySnapshot, ticket: ProbeTicket, out: &mut [GroundHit]);
-#[derive(Component)] pub struct RagdollTargets { /* per body: local target Quat, blend weight f32, gains */ }
-#[derive(Component)] pub struct RagdollBlendedPose { /* per body: model-space pose after the per-body blend */ }
-
-// terrain (030): pure height read on the published field
-pub fn height_and_normal(field: &HeightFieldSnapshot, at: [f64; 2]) -> (f32, [u16; 2]);
+// Already written by neighbouring drafts, used as they are (no new interface asked):
+//   t3dd_physics (027, part 017): QueryGate::lease_published, QueryGate::run(QueryBatch), QueryKind::Ray { thickness },
+//     RagdollTargets (joint local rotation, body weight), RagdollMode { Animated, Driven, Limp }, RagdollState, CharacterState
+//   t3dd_terrain (030, §3.36): GroundQuery, GroundSample, in batches, one step late (its line R-TV-12)
+// Still asked of 027: the kinematic combat shapes read from CombatBones; contact impulses readable by the reflexes.
 
 // scene (t3dd_scene): the one evaluator of keyed curves (§13.4 question 1)
 pub fn evaluate_curve(curve: &CurveView<'_>, at_ticks: i64) -> CurveValue;

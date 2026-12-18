@@ -124,7 +124,7 @@ personnage, et il demande le reste (§13.3).
 | `Q-26` rendu de séquence | au séquenceur (DEC-182) | §13.3 |
 | `Q-27` biais hiérarchique | priorité par ordre des pistes (DEC-335) | §3.36 |
 | `Q-28` prises | versions d'une sous-séquence (DEC-335), au séquenceur | §13.3 |
-| `Q-29` sol sans requête | colonne de sol remplie avant le calcul ; champ de hauteurs du terrain lu sans rayon ; rayons groupés pour les objets ; un pas de retard (DEC-339) | §3.21 |
+| `Q-29` sol sans requête | colonne de sol remplie avant le calcul ; terrain par `GroundQuery` de `030` en lot ; rayons groupés de la porte de `027` pour les objets ; un pas de retard (DEC-339) | §3.21 |
 | `Q-30` squelette hors limites GPU | repli CPU visible (DEC-335) ; les limites sont lues sur l'appareil | §3.33 |
 | `Q-31` recherche à plusieurs rôles | après la première version (DEC-335) | §3.28 |
 
@@ -133,7 +133,7 @@ personnage, et il demande le reste (§13.3).
 | Décision | Ce qu'elle impose | Section |
 |----------|-------------------|---------|
 | DEC-024 | animation complète et avancée | tout le design |
-| DEC-133, DEC-134 | poupée active à nous, modes animé, actif, inerte, réflexes ; défauts de Trillion3D au moment du chantier ; banc qui rejoue les mêmes scènes | §3.25 |
+| DEC-133, DEC-134 | poupée active à nous (modes de `027` : `Animated`, `Driven`, `Limp`), muscles, réflexes ; défauts de Trillion3D au moment du chantier ; banc qui rejoue les mêmes scènes | §3.25 |
 | DEC-171 | budget en temps, le pas ne ralentit jamais | §3.17 |
 | DEC-173 | répartiteur CPU et GPU ; jamais de relecture GPU dans l'image | §3.7, §3.33 |
 | DEC-178, DEC-339 | bases 100STYLE, CMU, ACCAD admises avec mention ; jamais redistribuées brutes ; licence relue avant usage | §3.28, §3.29 |
@@ -173,8 +173,9 @@ Rien de cette table n'est réécrit ici. Un manque se demande au design qui poss
 | contribution de passes (`ContributionSink`, `PassSet`) | `render-graph.md` §4 | passes `anim_pose_upload`, `anim_crowd_sample`, `anim_deform` |
 | chaîne Slang, pipelines compilés au chargement, recettes | `013-shaders-et-pipelines` | shaders de l'animation, zéro compilation en jeu (C-3) |
 | moitié d'exécution du contrat par type `RuntimeKind`, `AssetHandle`, chargement en continu, décodeur zstd choisi par banc | `017-chargement-des-assets-en-continu` §4 ; DEC-329, DEC-338 | squelettes, clips, peaux, visages, bases de recherche ; transcodage du niveau d'archive |
-| cuiseur en programme à part, cuisson par paquet, octet pour octet | DEC-328, DEC-332 (`018-registre-et-preparation-des-assets`, design à venir) | moitié de cuisson des types d'animation (§3.11) |
-| poupée, liaisons, moteurs, requêtes en lots, mélange par corps | `027-physique` (design à venir), DEC-296, DEC-330 | §3.21, §3.25 : ce design ne les écrit pas, il les demande |
+| cuiseur en programme à part, cuisson par paquet, octet pour octet ; table des sortes `KindTable` et contrat de cuisson `CookKind` (entrées tracées `CookInputs`, domaines `render`, `audio`, `animation`, `physics`, `keep_on_platform_without(animation)` pour le mouvement de racine) ; nœuds d'import « squelette » et « animation » | DEC-328, DEC-332 ; `018-registre-et-preparation-des-assets` (brouillon du 2026-12-18 : parties 013 §3.29, 014, 015 §4) | moitié de cuisson des types d'animation (§3.11) |
+| asset de poupée, modes `Animated`, `Driven`, `Limp`, `RagdollTargets`, `RagdollState`, contrat de retard (`physics.ragdoll.near_distance_m`, `physics.ragdoll.far_lag_steps`), porte de requêtes `QueryGate` et `QueryBatch`, `CharacterState` (appui au sol) | `027-physique` §3.13, §3.14, partie 017 (brouillon du 2026-12-18), DEC-296, DEC-330 | §3.21, §3.25 : ce design ne les écrit pas |
+| requête de sol du terrain `GroundQuery`, en lot, un pas de retard (ligne `R-TV-12`) | `030-terrain-et-vegetation` §3.36 (brouillon du 2026-12-18) | §3.21 |
 | trois chemins de produit de matrices en Slang, mêmes poids | `032-image-temporelle-et-montee-en-resolution` §3.33 (brouillon) | chemin GPU de l'interface d'inférence par lots (§3.29) |
 
 ### 2.7 Qui possède quoi
@@ -187,13 +188,13 @@ Rien de cette table n'est réécrit ici. Un manque se demande au design qui poss
 | pose locale, cases de courbes, poses du niveau 2 | **ce design** | possède ses magasins hors des entités (lignes de lot) |
 | placement de la racine | `ecs.md` (`Placement`) ; mouvement de personnage (`027`) | lit ; ne l'écrit que si le personnage suit son déplacement de racine sans mouvement physique (§3.22) |
 | entités attachées à un os | `ecs.md` (hiérarchie) | écrit leur `Placement` local, par lot (§3.26) |
-| corps de la poupée, moteurs, mélange par corps, requêtes de sol | `027-physique` (DEC-296, DEC-330) | écrit les cibles et les poids, lit la pose mélangée |
+| corps de la poupée, modes, moteurs, poids par corps, contrat de retard, requêtes | `027-physique` (DEC-296, DEC-330) | écrit `RagdollTargets`, lit la pose physique, fait le mélange par corps dans `anim_after_physics` aux poids de `RagdollTargets` (`027` §3.14.5) |
 | comportement de la poupée active (modes, muscles, réflexes) | **ce design** (DEC-133) | §3.25 |
 | scène de la carte, mobiles, culling, vecteurs de vitesse | `014-rendu-de-la-scene` | publie la pose ; écrit les sommets déformés dans les plages réservées |
 | passe de peau, passe de morphs, échantillonnage de foule | **ce design** | contributions au graphe de rendu |
 | document de séquence, transport, éditeur de courbes, rendu de séquence | design du séquenceur (`367`) | enregistre le genre de section « clip de squelette » |
 | évaluateur des courbes à clés de `scene.md` | une seule écriture, dans `t3dd_scene` (question 1, §13.4) | l'appelle |
-| champ de hauteurs du terrain | design du terrain (`030`) | le lit sans rayon (§3.21) |
+| sol du terrain | design du terrain (`030`, `GroundQuery`) | le lit en lot (§3.21) |
 | niveaux d'IA, intentions des PNJ | chantier P6 (PNJ, navigation, foules) | quatre niveaux d'animation alignés (§3.7) |
 | noyaux de produit de matrices sur la carte | `032` §3.33 | chemin GPU de l'inférence par lots |
 
@@ -235,7 +236,7 @@ montrera. **Aucun gain de cette table n'est mesuré** : chacun est une cible, ju
 | contrôleurs appris | greffon expérimental : environ 1 ms de CPU par personnage et par image au meilleur niveau (étude 006 §14.5, lue en traduction) | interface d'inférence par lots, poids partagés, CPU SIMD ou GPU ; décodeur unique | au moins 4 fois moins de CPU par personnage avant le lot (213 µs publiés pour un apprentissage de recherche à réseaux pleins) | `prep-anim-appris-lot` |
 | codec | ACL (parité visée en mémoire) | format d'exécution à accès direct, plus un niveau d'archive prédictif compressé par zstd (DEC-339) | parité avec ACL 2.2 en mémoire ; octets sur disque **à mesurer** contre ACL 2.2 | `prep-anim-codec`, `prep-anim-codec-disque` |
 | clips GPU | rééchantillonnés à 30 Hz au plus | cadence source gardée ; même octets sur GPU | aucune perte de cadence pour la foule rapprochée | `prep-foule-vs-textures` |
-| poupée | mélange par corps sous verrou de lecture, retard d'une image, finalisation repoussée (ANI-F14) | zéro pas de retard près du joueur, un pas au loin, mélange par corps dans le module de physique | pose finale du même pas pour ce que voit le joueur | `prep-anim-physique-retard` |
+| poupée | mélange par corps sous verrou de lecture, retard d'une image, finalisation repoussée (ANI-F14) | zéro pas de retard près du joueur, un pas au loin (contrat de `027` §3.14.5, DEC-335) ; cibles en colonne, mélange une fois après la physique | pose finale du même pas pour ce que voit le joueur | `prep-anim-physique-retard` |
 | enregistrement | 30 images par seconde, clés linéaires, codec ancien (ANI-F29, ANI-F32) | cadence du moteur, réduction de clés sous tolérance de coque, même codec | fidélité des mouvements rapides ; mêmes octets qu'un clip importé | essai `recorded_clip_uses_the_clip_codec` |
 | édition | deux outils et deux modèles (clip, séquence) (ANI-F23) | un seul outil, clip = section | aucun choix d'outil pour trouver ses clés | au séquenceur |
 

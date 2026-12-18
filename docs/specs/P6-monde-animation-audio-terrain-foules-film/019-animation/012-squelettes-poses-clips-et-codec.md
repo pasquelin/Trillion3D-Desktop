@@ -161,7 +161,7 @@ transcodage par clip). Défaut `anim.codec.archive = auto` : l'archive n'est éc
 au-delà du bruit sur le corpus du projet (DEC-103, DEC-130), sinon le paquet porte le niveau
 d'exécution compressé par zstd comme tout bloc.
 
-**La moitié de cuisson** de chaque type d'animation (contrat par type de `018`, DEC-328) vit dans
+**La moitié de cuisson** de chaque type d'animation (une implémentation de `CookKind`, contrat par type de `018`, DEC-328 ; ses entrées passent par `CookInputs`, ses domaines sont `animation` et, pour la peau, `render`) vit dans
 `t3dd_animation_cook`, appelée par le cuiseur, programme à part (DEC-332) :
 
 | Type | Entrées | Sorties | Clé de cache |
@@ -292,6 +292,15 @@ par bloc ; au bilan du pas ils sont **triés** par (pas, entité, événement, l
 déterministe. Les consommateurs (son, effets, jeu) les lisent au pas suivant, comme tout événement :
 **aucun rappel ne s'exécute pendant l'évaluation** ; détruire un personnage est une commande appliquée
 au point suivant (CL-7).
+
+**Les contacts de pied** (demande du design du son, `020-audio`, sa partie 011 : « un événement de pas
+porte le point de contact et l'identifiant de matériau du sol lu avant le calcul ») : un événement de
+genre `Instant` marqué « contact » à la cuisson (pied posé, depuis les contacts annotés, §3.11) est suivi,
+dans le même canal, d'un second enregistrement de 32 octets, `AnimContactRecord` : pas (`u64`), entité
+(8 o), pied (`u8`), drapeaux (`u8`), matériau du sol (`u16`, lu dans `GroundColumns`, donc avant le
+calcul, DEC-339), point de contact relatif à la racine (`f32` × 3). Le son le place dans le monde par le
+placement de la racine du même pas. Sans colonne de sol (module `anim_solve` non pris), le matériau vaut
+« inconnu » et le son prend son matériau par défaut, comme son design le prévoit.
 
 **Classe A** (fenêtres de coup, d'annulation, d'invulnérabilité ; pas qui font du bruit pour l'IA) : les
 fenêtres sont une **table par tick** consultée comme fonction pure de (clip, tick) :

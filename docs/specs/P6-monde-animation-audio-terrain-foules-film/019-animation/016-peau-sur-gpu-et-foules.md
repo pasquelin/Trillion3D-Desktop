@@ -87,6 +87,13 @@ rendu (« drapeau déformé après coup », `014-rendu-de-la-scene` §3.21) ; au
 géométrie virtualisée de P10 (EX-52, ANI-F36). La borne de déplacement de l'instance est la borne cuite
 de §3.12.
 
+**Ce que d'autres lisent dans les sommets déformés** : les particules (`026-particules`, demande
+R-PTC-9 : naissances sur un maillage animé, décalques en espace UV) lisent, sur la carte, les plages de
+sommets déformés de la table réservée par le rendu (positions, normales, positions précédentes) et les
+coordonnées UV du maillage, sans copie ; l'animation ne fait rien de plus que publier la plage de chaque
+instance (déjà dans la table). La boîte de la pose qu'elles demandent est la borne cuite unie de §3.12,
+publiée avec l'instance.
+
 **Plusieurs vues à des instants τ différents** (deux fenêtres de l'éditeur à des cadences
 différentes) : la pose est résolue **par instant distinct** demandé dans l'image (au plus
 `anim.gpu.max_instants_per_image`, défaut 2) ; au-delà, la vue la plus lente prend l'instant de la plus

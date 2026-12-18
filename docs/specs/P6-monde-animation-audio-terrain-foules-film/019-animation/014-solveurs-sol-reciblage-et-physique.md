@@ -105,14 +105,16 @@ de la scène physique, et lit le composant de mouvement (ANI-F30).
 
 Elle est **remplie avant l'évaluation** par le système `anim_ground` (famille `anim_solve`) :
 
-1. **Terrain** : la hauteur et la normale se lisent **directement dans le champ de hauteurs** du terrain
-   (design du terrain, `030`), sans rayon (Soft Walks, arXiv 2104.10898, 2021 : sol en champ de hauteurs).
-   La lecture est une fonction pure du champ publié au pas (instantané), demandée au design du terrain
-   (§13.3).
-2. **Objets** (escaliers, rochers, véhicules) : des **sondes groupées** (rayons verticaux depuis la
-   hauteur du genou, rayon de la sonde `anim.ground.probe_radius_m`) posées dans la **porte de requêtes
-   en lots** de la physique (`027-physique`, étude §2.15 ; DEC-330 : « requêtes des personnages en lots
-   parallèles, avec un budget par image »), lues sur l'**instantané versionné** publié à la fin du pas ;
+1. **Terrain** : la hauteur, la pente et la matière se lisent par la **requête de sol unique du
+   terrain**, `GroundQuery` de `t3dd_terrain` (design `030`, §3.36, brouillon du 2026-12-18), **en lot**,
+   avec un pas de retard ; c'est ce que ce design-là a écrit pour l'animation (sa ligne `R-TV-12`). La
+   requête lit les hauteurs du champ, sans rayon (même idée que Soft Walks, arXiv 2104.10898, 2021 : sol
+   en champ de hauteurs). Ce design n'écrit aucune lecture du terrain.
+2. **Objets** (escaliers, rochers, véhicules) : des **sondes groupées** (rayons épais verticaux,
+   `QueryKind::Ray { thickness }`, depuis la hauteur du genou, épaisseur `anim.ground.probe_radius_m`)
+   posées dans un `QueryBatch` de la **porte de requêtes** de la physique (`QueryGate::run`,
+   `027-physique` partie 017 ; DEC-330 : « requêtes des personnages en lots parallèles, avec un budget
+   par image »), lues sur l'**instantané publié** (`lease_published`) ;
    le résultat sert **au pas suivant** : **un pas de retard** (8,33 ms à 120 Hz), celui que livre
    *Horizon Zero Dawn* à 30 Hz (Guerrilla, GDC 2017 : « sondes planifiées, résultats asynchrones de
    l'image précédente »).
@@ -236,36 +238,40 @@ panneau ; aucune paire n'est prise sans être montrée. Unreal prend le nom le p
 
 ### 3.25 Le raccord avec la physique et la poupée active (EX-16, Q-4, DEC-133, DEC-134, DEC-296, DEC-335)
 
-**Le contrat de retard** (DEC-335) : **aucun retard** pour le joueur et les personnages proches, **un
-pas** pour les lointains, réglable :
+**Ce qui est déjà écrit par la physique** (`027-physique` §3.14, brouillon du 2026-12-18) et que ce
+design **ne réécrit pas** : l'asset de poupée, la création, les modes `Animated`, `Driven`, `Limp`
+(`RagdollMode`, `RagdollState` prédit), la colonne de cibles `RagdollTargets` (rotation locale visée de
+chaque liaison, poids de chaque corps, capacité fixe, lue en tranche par `physics.ragdoll_drive`), les
+moteurs, la rupture, la sortie de pénétration sans coupure de branche, les niveaux de détail et le
+plafond de poupées, et **le contrat de retard** de DEC-335 : aucun retard sous
+`physics.ragdoll.near_distance_m` du joueur, `physics.ragdoll.far_lag_steps` pas au-delà (réglages de
+`027`, pas de ce design).
 
-| Niveau | Ordre dans le pas | Retard |
-|--------|-------------------|--------|
-| 0 et 1 avec `anim.physics.same_step_max_level` ≥ niveau (défaut 1) | `anim_pose` → `anim_physics_targets` → physique → `anim_after_physics` (lit la pose mélangée **du pas**) | 0 |
-| au-delà | `anim_after_physics` lit la pose mélangée du **pas précédent** | `anim.physics.far_delay_steps` (défaut 1, borne 0 à 1) |
+**Ce que fait l'animation** dans ce contrat :
 
-**Ce que fournit l'animation à la physique** (interface demandée à `027`, §13.3) : par personnage à
-poupée, une colonne de **cibles par corps** (rotation locale cible `Quat`, poids de mélange `f32`, gains
-de moteur), écrite par lot ; les **os cinématiques** (corps qui suivent la pose) au même pas ; aucune
-copie par os et par image hors de cette colonne (étude de physique §2.14, point (a)). **Ce que la
-physique rend** : la pose mélangée des corps (espace du modèle), dans une colonne lue par
-`anim_after_physics`. **Le mélange par corps** (poids de 0 à 1, moteurs vers la pose, raideurs de
-rappel) est fait **dans le module de physique partagé** (DEC-296) : ce design ne l'écrit pas.
+| Système | Ce qu'il fait |
+|---------|---------------|
+| `anim_physics_targets` (avant la physique) | écrit `RagdollTargets` par lot : la pose locale du pas en rotations de liaison, et les poids par corps venus du programme (opération `RagdollWeights`) et de la poupée active (ci-dessous) |
+| `anim_after_physics` (après la physique) | lit la pose physique du même pas (proche) ou du pas précédent (lointain), selon la règle de `027` ; **mélange par corps** avec la pose animée, aux poids de `RagdollTargets` (`pose_blend_lanes`, §3.9) ; puis solveurs tardifs et attaches |
+
+Le mélange par corps suit le contrat de `027` §3.14.2 et §3.14.5 (DEC-296) : les poids sont à la
+physique, la pose mélangée est faite par `anim_after_physics`, une seule fois ; aucun second solveur
+dans l'animation (Unreal en a un, spec flux G).
 
 **La poupée active** (DEC-133 : à nous, en Rust sûr, au-dessus de Jolt) : l'animation possède le
 **comportement**, la physique possède le **solveur**.
 
 | Partie | Ce qu'elle fait |
 |--------|-----------------|
-| modes | `Animated` (corps cinématiques), `Active` (moteurs vers la pose, gains par partie), `Limp` (inerte) ; passage par fondu des gains |
+| modes | ceux de `027` : `Animated`, `Driven`, `Limp` ; la poupée active est une poupée `Driven` dont les gains et les cibles viennent des réflexes ; passage par fondu des gains |
 | muscles | gains par partie du corps (jambes, tronc, bras, tête), réglés par profils nommés |
 | réflexes | machine d'état cuite, de classe B : garder l'équilibre (centre de masse au-dessus de l'appui), faire un pas de rattrapage (cible de pied posée par `leg_hinge`), tituber, protéger la tête, amortir la chute, se relever (avec ou sans clip), réagir à un choc ou à une balle (impulsion lue dans les événements de contact de la physique, tableaux triés par paire, DEC-334) |
-| sortie | cibles et gains de la colonne ci-dessus |
+| sortie | cibles, poids et gains dans `RagdollTargets` ; changement de mode par la commande de `027` (`physics.ragdoll.set`) |
 | défauts | les réglages du ragdoll de Trillion3D **au moment du chantier** (DEC-134), chacun déclaré ; banc `prep-poupee-trillion3d` qui rejoue les mêmes scènes (chute, choc, balle, se relever, s'accrocher) dans les deux moteurs et compare les poses |
 
-**Sortir d'une pénétration** se fait par les limites d'articulation et des contacts mous ; **aucune
-branche de la hiérarchie n'a ses collisions coupées puis réactivées** (voie du brevet Lucasfilm
-US 8,228,336 B2, étude 007 §15.1). Le marcheur à oscillateurs couplés de NaturalMotion (EP 1 392 556 B1)
+**Sortir d'une pénétration** est à `027` §3.14.4 (table fixe de paires sans collision, limites et
+contacts souples) ; les réflexes ne coupent jamais les collisions d'une branche (voie du brevet
+Lucasfilm US 8,228,336 B2, étude 007 §15.1). Le marcheur à oscillateurs couplés de NaturalMotion (EP 1 392 556 B1)
 est expiré : libre, mais non requis. Le contrôle physique appris (politiques, étude 007 §15.4 T7) est un
 **pari de recherche après P8**, jamais sur le chemin critique.
 
@@ -300,7 +306,7 @@ qui passe au niveau 2 est **cachée** (drapeau de rendu), pas détruite ; elle r
 | `retarget_runtime_equals_cooked` | même pose en ligne et hors ligne (bit à bit sous `deterministic`) |
 | `retarget_has_no_order_coupling` | l'ordre des personnages dans les lots ne change pas une pose |
 | `low_confidence_chain_is_flagged` | une paire sous le seuil est signalée et listée |
-| `near_character_sees_same_step_physics` | au niveau 0, la pose mélangée lue est celle du pas courant |
-| `far_character_sees_previous_step_physics` | au-delà du niveau réglé, celle du pas précédent |
+| `near_character_sees_same_step_physics` | sous `physics.ragdoll.near_distance_m`, la pose physique lue est celle du pas courant |
+| `far_character_sees_previous_step_physics` | au-delà, celle du pas précédent |
 | `attachments_written_in_batches` | les attaches s'écrivent par lot, sans tâche par personnage |
-| `ragdoll_never_disables_branch_collisions` | aucune coupure de collisions de branche dans la poupée active |
+| `reflexes_never_toggle_collisions` | les réflexes n'écrivent aucun filtre de collision |

@@ -139,12 +139,12 @@ phases du pas (`frame.md` §3.7). Les familles portent cadence et budget (`frame
 | 3 | `anim_combat_bones` | `simulate` | A | `anim_authority` | `AnimAuthority`, clips | `CombatBones` |
 | 4 | mouvement de personnage | `simulate` | A | (027) | `RootTravel`, intentions | `Placement` de la racine, état de sol du mouvement |
 | 5 | `anim_levels` | `simulate` | B | `anim_levels` (`OneIn(4)` : 30 Hz, phase par graine) | placement, bornes cuites, vues (`AnimViewers`), importance | `AnimLevel` (niveau voulu), demandes de passage de niveau |
-| 6 | `anim_ground` | `simulate` | B | `anim_solve` | résultats des sondes du pas précédent, champ de hauteurs (030), prédiction | `GroundColumns`, demandes de sondes groupées (027) |
+| 6 | `anim_ground` | `simulate` | B | `anim_solve` | résultats des sondes du pas précédent (`QueryGate` de 027, `GroundQuery` de 030), prédiction | `GroundColumns`, demandes de sondes groupées (027) |
 | 7 | `anim_pose` | `simulate` | B | `anim_pose` (cadence par niveau, §3.7) | classe A, `GroundColumns`, `GoalSet`, magasins | pose locale, courbes, événements de classe B |
 | 8 | `anim_match` | `simulate` | B | `anim_match` (`Rate` 10 Hz, phase par graine) | traits du pas, trajectoire voulue | choix de saut, lu par `anim_pose` **au pas suivant** |
-| 9 | `anim_physics_targets` | `simulate` | B | `anim_pose` | pose locale (niveaux 0 et 1 avec poupée) | cibles et poids par corps (interface de 027) |
-| 10 | physique | `simulate` | A et B | (027) | cibles, os cinématiques | corps ; pose mélangée par corps (DEC-296) |
-| 11 | `anim_after_physics` | `simulate` | B | `anim_pose` | pose mélangée **du même pas** (niveaux proches) ou du pas précédent (lointains) | pose finale ; solveurs tardifs (mains sur objets simulés) ; placements locaux des attaches |
+| 9 | `anim_physics_targets` | `simulate` | B | `anim_pose` | pose locale (niveaux 0 et 1 avec poupée) | `RagdollTargets` (composant de 027) |
+| 10 | physique | `simulate` | A et B | (027 : `physics.ragdoll_drive`, solveur) | `RagdollTargets`, os cinématiques | corps de la poupée |
+| 11 | `anim_after_physics` | `simulate` | B | `anim_pose` | pose physique **du même pas** (poupées proches) ou du pas précédent (lointaines), règle de `027` §3.14.5 | mélange par corps ; pose finale ; solveurs tardifs (mains sur objets simulés) ; placements locaux des attaches |
 | 12 | propagation | `react` | — | (`ecs.md`) | `Placement` des attaches | `GlobalPlacement` |
 | 13 | `anim_publish` | `publish` | B | — | échantillons de pose changés au pas | canal `PoseSampleChannel` (§3.31) |
 

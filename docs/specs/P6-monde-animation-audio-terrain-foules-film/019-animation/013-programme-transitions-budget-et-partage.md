@@ -32,6 +32,7 @@ nécessaire vit dans le magasin, à une place cuite) :
 | `Rig { ops }` | suite d'opérations cuite (§3.23) | registre | idem |
 | `Match { database }` | choix de saut du module `anim_match` (§3.28) | lecteur de la classe B | lecture du choix |
 | `Learned { controller }` | contrôleur appris (§3.29) | registre | inférence par lots |
+| `RagdollWeights { profile }` | poids par corps de la poupée (profil cuit, ou cases de courbes) | colonne `RagdollTargets` de `027` | par corps |
 | `Curve { op }` | opérations sur cases de courbes (copier, fixer, multiplier, seuil) | cases | par case |
 | `Cache { name }`, `Use { name }` | pose partagée nommée dans le programme | registre | aucun recalcul |
 
