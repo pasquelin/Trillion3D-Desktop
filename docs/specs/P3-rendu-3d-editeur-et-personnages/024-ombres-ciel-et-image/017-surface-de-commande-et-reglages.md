@@ -156,6 +156,7 @@ perdue).
 | `shadows.bias.slope` | f32 | 0,08 (Trillion3D D-2 : 8 cm par unité de pente) | 0 à 2 | m | p, s | i | — |
 | `shadows.bias.max_m` | f32 | 0,5 (Trillion3D D-2) | 0 à 5 | m | p, s | i | — |
 | `shadows.bias.normal_offset_texels` | f32 | 1,5 (Trillion3D D-2) | 0 à 8 | texels | p, s | i | — |
+| `shadows.bias.receiver_plane` | bool | vrai (`030` R-TV-4 (8), leçon D-13 de Trillion3D) | — | — | p, s | i | — |
 | `shadows.contact.enabled` | bool | vrai | — | — | n, p | r | oui partout |
 | `shadows.contact.max_lights` | u8 | à mesurer `B-oci-3` | 0 à 64 | lumières | n, p | r | 1 / 2 / 4 / 8 / 16 |
 | `shadows.contact.steps` | u8 | à mesurer | 4 à 64 | pas | n | r | 8 / 12 / 16 / 24 / 32 |
@@ -232,6 +233,13 @@ perdue).
 | `weather.dry.min_minutes` | f32 | 3 (FHWA-RD-87-105) | 0 à 60 | min | p, s | i | — |
 | `weather.puddle.evaporation_mm_h` | f32 | 0,61 (FHWA-RD-87-105, figure 27) | 0 à 10 | mm/h | p, s | i | — |
 | `weather.puddle.full_mm` | f32 | 3 : dix fois le film de Gallaway sous pluie modérée ([W17]), réglage d'auteur | 0,1 à 100 | mm | p, s | i | — |
+| `weather.snow.enabled` | bool | vrai (DEC-351) | — | — | p, s | i | — |
+| `weather.snow.density_kg_m3` | f32 | 140 (Senese et coll. 2014 ; [W21]) | 30 à 600 | kg/m³ | p, s | i | — |
+| `weather.snow.melt_mm_per_day_c` | f32 | 4,2 (de Quervain 1979, cité par Braithwaite 2008 ; plage de Hock 2003 ; [W22]) | 0 à 20 | mm d⁻¹ °C⁻¹ | p, s | i | — |
+| `weather.snow.melt_threshold_c` | f32 | 0 (Hock 2003 ; [W22]) | −10 à 10 | °C | p, s | i | — |
+| `weather.snow.full_cover_m` | f32 | 0,05, inférence : épaisseur où le sol ne se voit plus, réglée sur la mire `snow-cover` | 0,001 à 1 | m | p, s | i | — |
+| `weather.vortex.max_per_tile` | u8 | 4, inférence | 0 à 16 | — | p | i | — |
+| `weather.calm_mps` | f32 | 0,3 (force 0 de l'échelle de Beaufort, OMM) | 0 à 5 | m/s | p | i | — |
 | `weather.rain_fog.coefficient_per_km` | f32 | 0,25 (Atlas 1953 ; [W18]) | 0 à 5 | km⁻¹ | p, s | i | — |
 | `weather.rain_fog.exponent` | f32 | 0,63 (Atlas 1953 ; [W18]) | 0,1 à 1,5 | — | p, s | i | — |
 | `weather.occlusion.extent_m` | f32 | 128 | 16 à 2 048 | m | n, p | r | 64 / 96 / 128 / 128 / 256 |

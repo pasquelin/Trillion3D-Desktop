@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P3 |
-| **Statut** | BROUILLON |
+| **Statut** | RELUE |
 | **Date** | 2026-12-18 (décisions DEC-160, DEC-161, DEC-163, DEC-199, DEC-294, DEC-313, DEC-323 à DEC-349 ; recherches web du même jour ; reprise après relecture : DEC-341, DEC-348, DEC-349) |
 | **Specs d'entrée** | `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/001-etude-reference.md` (lecture de l'app de référence, version 5.8) ; études `002` à `007` du même dossier (état de l'art du 2026-12-18) ; brief `../000-presentation-du-chantier/003-chantier-image-complete.md` |
 | **Crates concernées** | existantes et vides : `t3dd_shadows`, `t3dd_sky`, `t3dd_final_image` ; neuves (couche 3) : `t3dd_weather`, `t3dd_fog_volume`, `t3dd_clouds_volume`, `t3dd_transparency`, `t3dd_camera_effects` ; touchées par ligne de déclaration ou fichier neuf accordé : `t3dd_renderer` (interface de visibilité, deux lignes de la lumière simple), `t3dd_editor` (panneaux), `t3dd_present` (une valeur de `present.final.tone_curve`) ; `t3dd_transparency` reçoit aussi les fichiers de la méthode `extinction_grid`, écrits par `026` (DEC-341) |
@@ -55,12 +55,12 @@ ne change**.
 | Sujet | Où |
 |-------|----|
 | ombres à pages, rayons d'ombre stochastiques, débruiteur d'ombre, pénombre en étages | `025` (P10) ; place réservée ici (§3.21) |
-| lumière directe des surfaces, matières, vernis d'eau, grille de lumières | `015` ; ce design lui donne visibilité, mouillé, exposition |
+| lumière directe des surfaces, matières, vernis d'eau, arbre de lumières (DEC-350) | `015` ; ce design lui donne visibilité, mouillé, exposition |
 | lumière indirecte, occlusion, reflets, précalcul | `lumiere-indirecte` (P3), `illumination-globale` (P10) ; ce design donne la lumière du ciel |
 | agrandisseur, gigue, historique de la vue, résolution dynamique | `032` |
 | passe finale, profils de sortie, fonction de transfert, interface | `present` (P2) ; ce design donne ses choix de courbe et sa table |
 | gouttes, éclaboussures, ruban de l'éclair, fumée | `026` (P6) ; ce design donne le champ météo et la carte du dessus |
-| neige accumulée, traces, végétation au vent, océan | P6 |
+| traces dans la neige (champ de contact), végétation au vent, océan | P6 ; la neige au sol est ici dès P3 (DEC-351, §3.43 bis) |
 | éclipses, réfraction de l'air à l'horizon | plus tard (§3.31 quater) |
 
 **En quoi ce système fait mieux que l'app de référence.** Unreal est le concurrent à battre, jamais un

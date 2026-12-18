@@ -250,6 +250,9 @@ partons de la moitié et ne lisons que des niveaux réduits. Gain en bande passa
 | 6 | `exposure_update` | `final_image` | calcul, un groupe | histogramme, travail d'exposition, courbe de clé, temps de l'image | état d'exposition (§3.58) |
 | 7 | `finish_apply` | `final_image` | calcul plein écran | couleur, bloom, état d'exposition, grain, vignette et franges (si `camera_effects`) | couleur de vue exposée |
 
+Une **ancre** `screen_effects` suit la passe 7 : les effets d'écran de `026` (T-EFX-22 : vignette de
+dégâts, gouttes sur l'objectif, givre, flash) y déclarent leurs passes ; vide, elle ne coûte rien.
+
 Puis `Helpers` et `Export` (`014`), puis la passe finale de `present` : table d'étalonnage, courbe de
 sortie à crête, passage de gamut, fonction de transfert, bruit de lissage, interface au blanc du papier.
 

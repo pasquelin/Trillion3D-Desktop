@@ -17,8 +17,8 @@ flags : SCREEN_PIXEL (pixel valide : contact et bruit fixe lus), VOLUME (froxel 
 ```
 
 Elle lit la **table des ombres** : un enregistrement de 32 octets par lumière, indexé par `LightId`.
-DEC-349 : ce design possède le nom `LightId` et le composant `LightShadow` ; `015` les lit et indexe
-sa liste gardée (DEC-325 Q-5) par le même `LightId`. Les structures sont écrites en Slang et
+DEC-349 : ce design possède le nom `LightId` (défini dans `t3dd_shadows`) et le composant `LightShadow` ;
+`015` importe `LightId` de `t3dd_shadows`, lit `LightShadow` et indexe sa liste gardée (DEC-325 Q-5) par lui. Les structures sont écrites en Slang et
 générées en Rust (`013` §3.7), comme celles de `014`.
 
 | Champ de `ShadowRecord` | Taille | Rôle |
@@ -40,7 +40,10 @@ générées en Rust (`013` §3.7), comme celles de `014`.
 barreau (tranche, case, `far`) avec son filtre ; pendant un fondu, les deux barreaux sont lus et
 mélangés ; (3) la transmittance colorée si la case existe ; (4) le masque de contact si
 `SCREEN_PIXEL` et si la lumière en a un ; (5) pour une lumière d'atmosphère (soleil, lune), la
-transmittance des nuages fournie par `sky` (§3.36). Le résultat est un `float3`.
+transmittance de l'air (`atmosphere_light_transmittance`, §3.27) et celle des nuages (§3.36), fournies par
+`sky`. C'est le **seul** endroit où cette transmittance s'applique : `CelestialLight` donne l'éclairement
+hors atmosphère, et `015` ne la réapplique pas (DEC-349). (6) au-delà de la tranche `far`, l'horizon du
+terrain de `030` (`terrain_horizon_visibility`), par un point d'accroche à variante neutre (§3.13). Le résultat est un `float3`.
 
 **Sans le module.** La fonction a une variante neutre qui rend `(1, 1, 1)`. Le choix entre la variante
 du module et la variante neutre se fait **au chargement** (axe `Constant` de la recette, `013`) : aucune
@@ -230,6 +233,10 @@ mobile actif (fait de `014` : `last_render_move_step`) rejoue ses carreaux mobil
 images (60 par défaut, à mesurer) entre dans la couche statique : sa boîte marque ses carreaux une fois.
 Une instance qui se remet à bouger sort de la couche statique de la même façon.
 
+**Les casseurs figés (`030` R-TV-4 (6)).** Une source de casseurs (plantes en pose de repos) peut se
+déclarer « figée » : ses casseurs entrent dans la couche statique même s'ils sont animés ailleurs, et ne
+salissent leur région qu'au changement de cellule de la caméra, jamais au vent.
+
 **Le soleil qui bouge (Q-4, T-RND-34).** La direction est quantifiée par pas de
 `shadows.sun.direction_step_deg`. À chaque nouveau pas, la couche statique de chaque tranche est périmée.
 La première tranche se refait dans l'image ; les autres se refont une par image, de la plus proche à la
@@ -297,7 +304,7 @@ pour un rendu d'ombres en temps réel ». Elle exige les quatre éléments ensem
 |-------------------------------|-----------------------|:---:|
 | (a) allouer une ou plusieurs cartes d'ombre **distinctes**, à des résolutions différentes, pour chaque lumière, faites de texels | l'atlas donne à chaque lumière une case de taille propre (§3.15) | **oui** ; cet élément seul est courant et ne suffit pas |
 | (b) **comprimer** ces cartes **en quantifiant chaque texel** | aucune étape de compression. La case est tramée une fois, par le tramage matériel, directement dans son format de profondeur (`d16` ou `d32f`), choisi à l'allocation de l'atlas. Aucune représentation plus précise n'existe avant ; aucune passe ne lit une carte pour en écrire une forme plus petite. La description du brevet montre ce que « comprimer » veut dire chez lui : quadtree, plans de profondeur, quantification vectorielle par arbre, environ 30:1. Rien de cela n'est fait ici | **non** |
-| (c) ranger les cartes comprimées dans une structure **conçue pour un groupe de fils de calcul en tuiles** | l'atlas est une texture unique, lue par la fonction de visibilité depuis n'importe quel étage (fragment, calcul par froxel, translucide), à l'adresse donnée par la table des ombres indexée par lumière. Il n'est ni découpé ni trié pour des groupes de calcul en tuiles d'écran ; les listes de lumières par cellule appartiennent à la grille de `015`, qui ne contient aucune carte | **non** |
+| (c) ranger les cartes comprimées dans une structure **conçue pour un groupe de fils de calcul en tuiles** | l'atlas est une texture unique, lue par la fonction de visibilité depuis n'importe quel étage (fragment, calcul par froxel, translucide), à l'adresse donnée par la table des ombres indexée par lumière. Il n'est ni découpé ni trié pour des groupes de calcul en tuiles d'écran ; les listes de lumières par cellule appartiennent à l'arbre de lumières de `015`, qui ne contient aucune carte | **non** |
 | (d) afficher, au rendu, les cartes comprimées rangées dans la structure | les cases ne sont ni comprimées (b) ni rangées ainsi (c) | **non** |
 
 Trois éléments sur quatre manquent : la voie est hors de la revendication 1. **Règle écrite pour garder la
@@ -401,6 +408,7 @@ Le découpage par masque (feuillage, grillage) suit la matière : la vue d'ombre
 | tranche `far` | partagée | centrée sur la caméra principale de la sortie |
 | atlas des lumières locales | partagé par appareil | taille d'une case = celle que demande la vue où la lumière est la plus grande |
 | masque de contact | par vue | écran |
+| caméra de sélection d'une vue d'ombre | celle de la vue principale | les sources de `030` choisissent leurs niveaux de détail depuis elle (`R-OCI-11`, `030` R-TV-4 (5)) |
 | ombre des nuages | partagée | lue dans le champ météo et la grille de lumière (§3.36) |
 
 ### 3.21 Ce que ce design laisse à P10, et comment le raccord se tient

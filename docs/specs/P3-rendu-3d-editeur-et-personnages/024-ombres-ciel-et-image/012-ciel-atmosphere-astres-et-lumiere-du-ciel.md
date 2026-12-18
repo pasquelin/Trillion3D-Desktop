@@ -146,7 +146,9 @@ donne le voile, brouillard de hauteur compris (**inférence**, `B-oci-14`).
 **Qui possède le soleil.** DEC-349 : ce design possède le soleil (direction, diamètre, éclairement hors
 atmosphère, nombre de soleils). Le composant `CelestialLight` (§4.2) le porte, sur une lumière
 directionnelle ; `sky.lights.max` borne le nombre de soleils de plus. `015` lit ces valeurs pour sa lumière
-directe et n'a plus ni sorte de lumière « soleil » ni capacité de soleils à lui.
+directe et n'a plus ni sorte de lumière « soleil » ni capacité de soleils à lui. `CelestialLight` donne
+l'éclairement **hors atmosphère** ; la transmittance de l'air (et des nuages) s'applique **une seule fois**,
+par pixel, dans `shadow_visibility` (§3.10, étape 5) ; `015` ne l'applique pas.
 
 **La transmittance par pixel.** La lumière d'atmosphère garde son éclairement **hors atmosphère**. La
 fonction `atmosphere_light_transmittance(position, light)` lit la table de transmittance à l'altitude
@@ -193,6 +195,9 @@ Algorithms* ; NOAA, calculateur solaire, https://gml.noaa.gov/grad/solcalc/, **n
 par le lot L7). Une formule n'appartient à personne ; le code est à nous. Précision visée : 0,01° pour
 le soleil, 0,1° pour la lune (à vérifier sur des éphémérides publiques par l'essai
 `ephemeris_matches_published_positions`).
+
+**La date pour les autres.** `sky.time.get` rend aussi le jour de l'année ; la constante d'image
+`celestial_day_of_year` le porte en Slang (`030` R-TV-4 (3) : saisons de la végétation).
 
 **Déterminisme.** L'heure du monde vient du temps simulé (`frame.md`) : deux machines au même pas ont le
 même ciel (T-MON-13).

@@ -17,7 +17,7 @@ blocks » ([S37]).
 | historique de poids 0,9, bruit qui change ; Epic reconnaît que la reprojection du brouillard « cause des erreurs visibles » ([S20]) | à l'arrêt, plus de reprojection : le volume se fige ; en mouvement, boîte min et max | aucun scintillement à l'arrêt | `B-oci-8` (part qui scintille) |
 | rayons de lumière par flou radial à l'écran, faux quand le soleil sort de l'écran (`IMG-F18`) | rayons = diffusion du volume | rayons justes hors de l'écran | mire `sun-behind-camera` |
 | transparence triée par objet ; tri par pixel éteint au niveau du projet (`001` §4.8) | ordre exact en mémoire de tuile là où elle existe, WBOIT ailleurs, actif d'office | plus de verre mal trié | `B-oci-9` |
-| translucides éclairés par un volume grossier à deux cascades (cellules d'environ un mètre), sans profondeur ni vitesse | éclairés par pixel par la grille de lumières et la visibilité unique ; couche transparente et vitesse données à l'agrandisseur | ombres nettes sur le verre ; moins de fantômes | `B-oci-9`, mire `ghost-resolve` de `032` |
+| translucides éclairés par un volume grossier à deux cascades (cellules d'environ un mètre), sans profondeur ni vitesse | éclairés par pixel par l'arbre de lumières de `015` (DEC-350) et la visibilité unique ; couche transparente et vitesse données à l'agrandisseur | ombres nettes sur le verre ; moins de fantômes | `B-oci-9`, mire `ghost-resolve` de `032` |
 
 ### 3.47 Un seul voile : le proche et le lointain (Q-8, EX-10, DEC-326 Q-8)
 
@@ -26,7 +26,7 @@ Le voile d'un pixel à la distance `d` se compose de deux morceaux qui décriven
 
 | Morceau | Portée | Porté par | Ombres et lumières locales |
 |---------|--------|-----------|----------------------------|
-| voile proche | `[0 ; D_f]`, `D_f = fog.volume.far_m` | volume de froxels (`fog_volume`) | oui : visibilité unique, grille de lumières |
+| voile proche | `[0 ; D_f]`, `D_f = fog.volume.far_m` | volume de froxels (`fog_volume`) | oui : visibilité unique, arbre de lumières de `015` |
 | voile lointain | `[D_f ; d]` | table du voile lointain (`sky`, §3.26) | non : stratifié, sans ombre volumétrique |
 
 Le raccord est la formule de §3.26 : rien n'est compté deux fois. Sans `fog_volume`, `D_f = 0` : la table
@@ -56,8 +56,8 @@ l'écran par la projection. Un écran plus grand ne coûte rien de plus au volum
 
 | Volume | Format | Rôle |
 |--------|--------|------|
-| milieu | RGBA16F : diffusion RGB, extinction A | injection : couches du milieu, volumes locaux (§3.49), brume de pluie (§3.44), particules voxélisées de `026` (demande `R-OCI-15`) |
-| lumière | RGBA16F, historique du graphe à deux couches | lumière diffusée vers la caméra par froxel : soleil et lune (visibilité unique, drapeau `VOLUME` ; nuages compris), lumières locales de la grille de `015`, ambiance (harmoniques du ciel, §3.30), éclairs |
+| milieu | RGBA16F : diffusion RGB, extinction A | injection : couches du milieu, volumes locaux (§3.49), brume de pluie (§3.44), particules voxélisées de `026` : un volume transitoire « densité des effets » (RGBA16F, même grille) écrit par `026` à l'ancre `fog_effects_input`, avant `fog_inject` (`R-OCI-15`, `026` R-PTC-2 (b)) |
+| lumière | RGBA16F, historique du graphe à deux couches | lumière diffusée vers la caméra par froxel : soleil et lune (visibilité unique, drapeau `VOLUME` ; nuages compris), lumières locales de l'arbre de lumières de `015` (DEC-350), ambiance (harmoniques du ciel, §3.30), éclairs |
 | intégré | RGBA16F : lumière RGB, transmittance A | intégration le long des tranches, de l'avant vers l'arrière |
 
 **La diffusion multiple du brouillard dense.** Option `fog.volume.octaves` (0 à 2 selon le niveau) : les
@@ -80,7 +80,7 @@ lecture (étude `005` §3.7). Le conseil relit (DEC-199).
 |-------|-----------|--------------------|
 | `fog_bin` | calcul, un fil par colonne de froxels (160 × 90 au niveau `haut`) | la liste des volumes locaux qui touchent la colonne (au plus `fog.local.max_per_column`) |
 | `fog_inject` | calcul, un fil par froxel, colonnes sales ou toutes | au centre décalé du froxel (décalage de Halton en profondeur tant que le volume converge) : diffusion et extinction des couches du milieu, de la brume de pluie de la tuile météo, des volumes de la colonne, des particules injectées par `026` |
-| `fog_scatter` | calcul, un fil par froxel | `L = Σ_lumières φ(θ) · V(x) · E · σ_s + ambiance · σ_s` : `V` = visibilité unique (drapeau `VOLUME`, nuages compris pour le soleil et la lune), `E` = éclairement de la lumière (grille de `015` pour les locales), `φ` = phase du milieu ; puis mélange avec l'historique reprojeté (poids `fog.volume.history_weight`, borné par la boîte min et max) |
+| `fog_scatter` | calcul, un fil par froxel | `L = Σ_lumières φ(θ) · V(x) · E · σ_s + ambiance · σ_s` : `V` = visibilité unique (drapeau `VOLUME`, nuages compris pour le soleil et la lune), `E` = éclairement de la lumière (arbre de lumières de `015` pour les locales), `φ` = phase du milieu ; puis mélange avec l'historique reprojeté (poids `fog.volume.history_weight`, borné par la boîte min et max) |
 | `fog_integrate` | calcul, un fil par colonne, boucle avant-arrière sur les tranches | intégration qui conserve l'énergie par tranche : `S_int = (S − S · e^(−σ_t · d)) / σ_t`, transmittance cumulée ; **source** : Hillaire, Frostbite 2015 ([S44], titre seulement ; formule à vérifier par le lot L14 sur les diapositives) |
 | lecture dans `atmosphere_compose` | une lecture trilinéaire par pixel | voile proche, puis raccord avec le voile lointain (§3.26) |
 
@@ -145,7 +145,7 @@ dépend pas de la définition). `upscale.history_cut` coupe l'historique de lumi
 | caméra dans un volume local | le froxel le plus proche porte la densité du volume ; le plan proche du volume suit celui de la vue |
 | brouillard très dense (moins de 2 m de visibilité) | octaves de diffusion multiple aux niveaux hauts ; la portée `D_f` se réduit d'elle-même à la distance où la transmittance passe sous 1/256 (aucun froxel inutile au-delà) |
 | aucune lumière dans la portée, ciel de nuit | le volume ne porte que l'ambiance et la lune ; il se fige comme le reste |
-| très nombreuses lumières locales | la grille de `015` borne le nombre par cellule ; le budget de `015` s'applique (T-RND-4) |
+| très nombreuses lumières locales | l'arbre de lumières de `015` tire les lumières importantes ; mode exact sous 16 lumières de vue (DEC-350) ; le budget de `015` s'applique |
 | mode de référence de `014` (accumulation) | volume recalculé à chaque sous-image, sans historique, décalages de Halton complets |
 
 ### 3.51 Les rayons de lumière et les vues multiples (EX-12, IMG-F18)
@@ -246,7 +246,7 @@ conventions que la vitesse de `014` : vers la position d'avant, sans gigue). `03
 
 | Terme | Pour un translucide | Unreal (`001` §4.8) |
 |-------|---------------------|----------------------|
-| lumières | la grille de lumières de `015`, par pixel | volume à deux cascades, cellules d'environ un mètre |
+| lumières | l'arbre de lumières de `015` (DEC-350 ; mode exact, sans tri, sous 16 lumières de vue), par pixel | volume à deux cascades, cellules d'environ un mètre |
 | ombres | la visibilité unique, drapeau `TRANSLUCENT`, pleine qualité du barreau de la lumière | celles de la grille, sauf la lumière « avant » |
 | voile proche | une lecture du volume intégré à la profondeur du pixel | une lecture par sommet par défaut |
 | voile lointain | la table du voile lointain | volume de la caméra |

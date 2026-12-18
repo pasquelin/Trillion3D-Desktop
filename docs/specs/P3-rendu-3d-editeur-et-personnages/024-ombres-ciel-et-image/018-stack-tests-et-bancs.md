@@ -16,7 +16,7 @@ nous :
 | tri et somme préfixe sur la carte (P3) | noyaux de `333-carte-graphique-noyaux-somme-prefixe-et-tri` | — |
 | compilation des shaders, axes `Constant`, porte de chargement (P2, P3) | `013` (Slang) | — |
 | mesures d'image (FLIP, scintillement, traînée) (P2, P3) | `mires` (module `measure`) | — |
-| bruits de nuages (Perlin, Worley), bruit de flaque, anneaux de pluie (P3) | écrits par nous, générés au chargement par une passe de calcul | quelques centaines de lignes de Slang et leurs essais (lot L9) |
+| bruits de nuages (Perlin, Worley), bruit de flaque, anneaux de pluie (P3) | écrits par nous, générés au chargement ; leurs tirages viennent du Philox du socle (`t3dd_math::draw`, et son miroir Slang de la bibliothèque du socle, seul propriétaire) ; aucun générateur à nous | quelques centaines de lignes de Slang et leurs essais (lot L9) |
 | formules de position du soleil et de la lune (P3) | écrites par nous d'après des formules publiques | un module et ses essais contre des éphémérides publiées (lot L7) |
 | textures de bruit bleu (P3) | fichiers CC0 de Christoph Peters ([S35]), versés comme asset | si le lot ne peut pas confirmer la licence CC0 à la source, il génère son bruit bleu (algorithme « void and cluster » d'Ulichney, 1993) |
 
@@ -80,6 +80,8 @@ son titre : le lot nommé la lit avant d'écrire l'algorithme qui s'y appuie (DE
 | W18 | Atlas, « Optical Extinction by Rainfall », *Journal of Meteorology* 10, 1953, doi 10.1175/1520-0469(1953)010<0486:OEBR>2.0.CO;2 (lu) | §3.44 |
 | W19 | McGuire et Bavoil, « Weighted Blended Order-Independent Transparency », JCGT 2(2), 2013, https://jcgt.org/published/0002/02/09/ (extrait lu : équations 7 à 10) | §3.52 |
 | W20 | revendication 1 de US 12,315,068 B2 (Warner), https://patents.google.com/patent/US12315068B2/en (lue) | §3.15 |
+| W21 | Senese et coll., « Using daily air temperature thresholds to evaluate snow melting occurrence and amount on Alpine glaciers by T-index models », *The Cryosphere* 8, 2014, https://tc.copernicus.org/articles/8/1921/2014/tc-8-1921-2014.pdf (extrait lu : densité de neige fraîche 140 kg/m³, tableau 6 des facteurs degré-jour) | §3.43 bis |
+| W22 | Hock, « Temperature index melt modelling in mountain areas », *Journal of Hydrology* 282, 2003, doi 10.1016/S0022-1694(03)00257-9 ; Braithwaite 2008 (Weissfluhjoch 4,2 mm d⁻¹ K⁻¹) (extraits lus) | §3.43 bis |
 
 ## 12. Plan de tests et de mesures
 
@@ -149,6 +151,9 @@ Un banc à la fois, sur la machine de mesure du moment, qui n'est pas une réfé
 | `idle_weather_costs_nothing` | `OCI-INV-11` |
 | `weather_is_deterministic_across_machines` | `OCI-INV-12`, T-MON-13 |
 | `ground_dries_over_time` | DEC-334 |
+| `snow_accumulates_and_melts` | §3.43 bis : chute, épaisseur, fonte au degré-jour, eau de fonte dans le film |
+| `snow_at_matches_snow_cover_at` | même épaisseur sur la carte et sur le processeur, abri et pente compris |
+| `wind_at_includes_vortices` | `R-TV-4` (1) |
 | `weather_persists_through_save_and_load` | persistance |
 | `top_down_map_holds_depth_only` | voie de US 12,263,404 |
 | `standing_water_never_flows_between_tiles` | voie de US 10,685,152 |
@@ -259,6 +264,7 @@ publié.
 | `fast-clouds` | aucune traînée quand le vent et la caméra vont vite | marche dense sans historique | traînée < seuil de `mires` |
 | `sun-behind-camera` | des rayons de lumière quand le soleil est derrière la caméra | intégration par pixel | FLIP < 0,05 |
 | `glass-in-fog` | le verre lit le brouillard par pixel | intégration par pixel | FLIP < 0,05 |
+| `snow-cover` | la neige blanchit toits et pentes douces, pas les surfaces abritées ni les murs ; la fonte suit le degré-jour | courbe de la fiche | écart < 10 % |
 | `drying-street` | une rue sèche en un temps fixé par la fiche, les creux gardent l'eau plus longtemps | courbe de séchage écrite dans la fiche | écart < 10 % |
 | `rainbow` | l'arc à 42° de l'opposé du soleil, l'arc secondaire plus pâle | angle mesuré dans l'image | ± 1° |
 | `bloom-energy` | la somme de la lumière avant et après le bloom | calcul | 0,1 % |

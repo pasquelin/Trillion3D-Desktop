@@ -129,7 +129,7 @@ Fonctions Slang publiées par `sky` : `atmosphere_light_transmittance`, `cloud_t
 #[repr(C)] pub struct WeatherTile { /* 16 bytes, §3.40; generated from shaders/weather.slang */ }
 #[derive(Clone, Copy, PartialEq, Eq, Hash)] pub struct TileCoord { pub x: i64, pub z: i64 }
 
-#[derive(Component, Reflect)] pub struct WeatherClimate { pub coverage: [f32; 2], pub wind_mps: [f32; 2], pub gust_mps: f32,
+#[derive(Component, Reflect)] pub struct WeatherClimate { pub coverage: [f32; 2], pub wind_mps: [f32; 2], pub gust_mps: f32, pub air_temperature_c: f32,
                                                           pub humidity: f32, pub seed: u64, pub cell_spawn_per_hour: f32 }
 #[derive(Component, Reflect)] pub struct WeatherCell { pub centre: DVec2, pub radius_m: f32, pub kind: CellKind,
                                                        pub life_s: f32, pub age_s: f32, pub seed: u64 }
@@ -139,18 +139,22 @@ pub enum CellKind { Shower, Storm, CumulusCongestus, Cumulonimbus, FogBank, Gust
 
 pub struct WeatherQueries { /* read-only view of the published tiles, lock-free (frame.md slots) */ }
 pub struct GroundWater { pub wetness: f32, pub standing_water: f32 }   // tile values, 0 to 1 (§3.43)
+pub struct SnowCover { pub depth_m: f32, pub water_equivalent_mm: f32, pub age_h: f32 }   // §3.43 bis
+#[repr(C)] pub struct GroundTile { /* 8 bytes: snow water equivalent, snow age, air temperature, reserved; generated from shaders/weather.slang */ }
 impl WeatherQueries {
     pub fn tile_at(&self, at: DVec2) -> WeatherTile;
-    pub fn wind_at(&self, at: DVec3, time_s: f64) -> Vec3;
+    pub fn wind_at(&self, at: DVec3, time_s: f64) -> Vec3;   // vortices of gust_vortex cells included
+    pub fn snow_cover_at(&self, at: DVec2) -> SnowCover;
+    pub fn wind_calm(&self) -> bool;                        // the fact weather_wind_calm
     pub fn ground_water_at(&self, at: DVec2) -> GroundWater;  // tile values: wetness and standing water, 0 to 1
 }
 pub struct WeatherModule { /* systems, window, versions */ }
 impl WeatherModule { pub fn status(&self) -> WeatherStatus; pub fn window_binding(&self) -> WeatherWindowBinding; }
-pub struct WeatherWindowBinding { pub tiles: BindIndex, pub origin: TileCoord, pub ripples: BindIndex,
+pub struct WeatherWindowBinding { pub tiles: BindIndex, pub ground: BindIndex, pub origin: TileCoord, pub ripples: BindIndex,
                                   pub top_down: Option<BindIndex>, pub version: u64 }
 ```
 
-Fonctions Slang publiées : `weather_tile`, `wind_at`, `wetness_at` (§3.43), `rain_haze`.
+Fonctions Slang publiées : `weather_tile`, `wind_at`, `wetness_at` (§3.43), `snow_at` (§3.43 bis), `rain_haze`.
 Événements : `weather.cell_born`, `weather.cell_died`, `weather.lightning`, `weather.tile_changed` (agrégé
 par pas).
 

@@ -67,7 +67,9 @@ déplacement plus une lecture 3D de bruit donnent le détail ([W4], diapositives
 secondaire**). Nos tables sont à nous, une par `kind`, éditables comme un asset.
 
 **Le bruit.** Deux textures 3D générées par nous au chargement : forme 128³ RGBA8 (Perlin et Worley
-mêlés), détail 32³ RGBA8. Aucune donnée de Nubis³ : son paquet n'a pas de licence ([S14], `NOTICE.md`).
+mêlés), détail 32³ RGBA8. Les points et les gradients aléatoires viennent du **seul** générateur du
+moteur, Philox 4 × 32-10 du socle (`t3dd_math::draw`, `core.md` §3.16) ; sur la carte, du miroir Slang de
+la bibliothèque Slang du socle, son seul propriétaire. Ce design n'écrit aucun générateur. Aucune donnée de Nubis³ : son paquet n'a pas de licence ([S14], `NOTICE.md`).
 Le vent du champ décale les deux bruits.
 
 **La forme.** `densité = remap(bruit, profil.z, lissage(profil.xy, couverture))`, la forme publiée par
@@ -84,7 +86,7 @@ Le vent du champ décale les deux bruits.
 | lumière du soleil et de la lune | `sky.clouds.light.marched_samples` échantillons marchés vers la lumière (2), puis la profondeur optique restante lue dans la grille de lumière | Nubis³ marche au plus les deux premiers échantillons puis lit une grille ([S14], notes de tiers) |
 | lumière du ciel | les harmoniques sphériques de la capture du ciel (§3.30), évaluées en haut et en bas du nuage | inférence |
 | voile sur le nuage | une seule fois, à la profondeur moyenne du nuage pondérée par la transmittance | Frostbite, [S2] diapositive 40 |
-| lumières locales et éclairs | lues dans la grille de lumières de `015` pour les couches basses ; l'éclair ajoute une émission autour de son point (§3.45) | inférence |
+| lumières locales et éclairs | lues par l'arbre de lumières de `015` (DEC-350 ; mode exact, sans tri, sous 16 lumières de vue) pour les couches basses ; l'éclair ajoute une émission autour de son point (§3.45) | inférence |
 
 **La grille de lumière d'une pile de couches.** Une texture 3D `sky.clouds.light_grid.size`
 (256 × 256 × 16 par défaut) couvre `sky.clouds.light_grid.extent_m` (32 km) autour de la caméra, de la
@@ -208,7 +210,8 @@ enregistrement de 16 octets :
 **Les sources.** Le climat de la scène (`WeatherClimate` : valeurs de base, saisonnières), les régions
 écrites par l'auteur (`WeatherRegion` : « ce marais est toujours brumeux »), et les **cellules**
 (`WeatherCell` : centre en `f64`, rayon, vitesse, sorte, courbe d'intensité sur sa vie, graine). Une
-cellule naît d'un tirage déterministe (graine du monde et temps daté), se déplace avec le vent, grandit,
+cellule naît d'un tirage déterministe (graine du monde et temps daté, par `t3dd_math::draw`, Philox du
+socle), se déplace avec le vent, grandit,
 précipite, meurt.
 
 **Le pas.** Les systèmes du module tournent dans la piste du monde, au pas fixe `weather.step_s` de temps
@@ -231,7 +234,13 @@ adressée en anneau. Seules les tuiles changées partent, par l'anneau d'envoi d
 
 Le vent d'une tuile (direction, force, rafale) est la base. Les lecteurs l'échantillonnent par une seule
 fonction Slang `wind_at(position, temps) -> float3`, qui ajoute un bruit de rafale déterministe à nous,
-et par la requête processeur `WeatherQueries::wind_at`. Lecteurs : nuages (dérive), pluie (inclinaison),
+et par la requête processeur `WeatherQueries::wind_at`. **Les tourbillons** (cellules `gust_vortex`, `030`
+`R-TV-4` (1)) entrent dans `wind_at` : vitesse tangentielle d'un tourbillon de Rankine (rotation solide
+dans le cœur de rayon `r_c`, décroissance en `1/r` au-delà), d'intensité suivant la vie de la cellule ;
+au plus `weather.vortex.max_per_tile` tourbillons lus par tuile. **Le calme** : le fait processeur
+`weather_wind_calm` vaut vrai quand toute tuile de la fenêtre a un vent et une rafale sous
+`weather.calm_mps` (0,3 m/s : force 0, « calme », de l'échelle de Beaufort de l'OMM) ; `030` s'en sert
+pour éteindre l'animation des plantes (`R-TV-4` (2)). Lecteurs : nuages (dérive), pluie (inclinaison),
 particules (`026`), végétation et tissu (P6), son (`020`). Un seul champ pour tous (T-MON-13 : « champ de
 vent unique pour végétation, tissu, particules et son »). Les vortex locaux de T-MON-13 sont des cellules
 de sorte `gust_vortex` (P6 en écrit l'effet sur la végétation).
@@ -318,6 +327,43 @@ le 2026-12-18). Notre voie : l'humidité d'une tuile évolue **partout** par la 
 du monde ; aucune marque de personnage n'est gardée ni rejouée. Les traces dans la neige et la boue sont
 de P6 : la demande `R-OCI-14` lui transmet cette voie à éviter.
 
+### 3.43 bis La neige au sol (DEC-351, `030` R-TV-19)
+
+DEC-351 : la neige au sol vit dans la météo, avec le sol mouillé, **dès P3** ; le terrain la lit à sa
+résolution. Ce design possède l'accumulation, la fonte, la persistance et la requête ; `030` garde
+seulement les traces du champ de contact.
+
+**L'état.** Un second enregistrement par tuile, `GroundTile` (8 octets, quatre demi-flottants) :
+équivalent en eau de la neige `E` (mm), âge de la neige (h), température de l'air (°C), réserve. La
+température vient du climat (`WeatherClimate::air_temperature_c`) et des régions ; une cellule peut la
+baisser pendant sa vie (réglage de la cellule).
+
+| Phase | Loi | Défaut et source |
+|-------|-----|------------------|
+| chute | si la sorte de précipitation de la tuile est `snow`, `E` monte du taux de précipitation (mm/h d'eau) | taux de la tuile (§3.40) |
+| épaisseur | `épaisseur = E / ρ` | `ρ = weather.snow.density_kg_m3` = 140 kg/m³, densité de neige fraîche prise par Senese et coll. (*The Cryosphere* 8, 2014, https://tc.copernicus.org/articles/8/1921/2014/tc-8-1921-2014.pdf, lu le 2026-12-18, [W21]) ; le tassement n'est pas modélisé en P3 (dit) |
+| fonte | modèle degré-jour : `fonte = f_m · max(0, T − T₀)` mm par jour, prise sur `E` ; l'eau de fonte entre dans le film `h` et l'eau stagnante `S` (§3.43) : la neige qui fond mouille le sol | `f_m = weather.snow.melt_mm_per_day_c` = 4,2 mm d⁻¹ °C⁻¹ (neige saisonnière, Weissfluhjoch, 28 saisons, de Quervain 1979, cité par Braithwaite 2008 et dans Hock 2003, plage 2,5 à 11,6) ; `T₀ = weather.snow.melt_threshold_c` = 0 °C, seuil le plus courant (Hock, *Journal of Hydrology* 282, 2003, doi 10.1016/S0022-1694(03)00257-9, [W22]) |
+| pluie sur la neige | la pluie entre dans `h` et `S` ; elle ne fond pas la neige en P3 (dit) | — |
+| persistance | `GroundTile` est sauvé avec la scène, comme l'humidité (§3.40) | — |
+
+**La requête processeur.** `WeatherQueries::snow_cover_at(at: DVec2) -> SnowCover { depth_m,
+water_equivalent_mm, age_h }` : valeurs de la tuile, bilinéaires, sans verrou (emplacements de `frame.md`).
+
+**La requête de la carte.** Fonction Slang `snow_at(position, normale) -> SnowSample { depth_m, cover,
+wetness }`, lue à la résolution de l'appelant (sommet ou pixel du terrain de `030`) :
+`depth_m` = épaisseur de la tuile (bilinéaire) × abri (carte du dessus, §3.42 : rien sous un toit) ×
+`max(0, n · haut)` (la neige tombe à la verticale : le flux reçu par une surface suit le cosinus de sa
+pente, règle géométrique) ; `cover` = part couverte, rampe sur `weather.snow.full_cover_m` ; `wetness` =
+eau de fonte du film. La fenêtre de la carte porte `GroundTile` dans une seconde texture RGBA16F de
+64 × 64 (32 Kio), envoyée comme la première, seulement pour les tuiles changées.
+
+**Sans coût quand rien ne change.** Une tuile sans neige ou gelée sans chute n'évolue pas ; une tuile
+enneigée qui fond est active au pas météo, comme une tuile humide (`OCI-INV-11`).
+
+**Ce que voit le joueur.** Une averse de neige blanchit les toits et les pentes douces ; les surfaces
+abritées restent sombres ; le redoux mouille la rue sous la neige qui fond ; les traces des pas sont
+celles de `030`, écrites par-dessus `snow_at`.
+
 ### 3.44 La brume et le rideau de pluie
 
 La pluie d'une tuile ajoute au milieu une brume (extinction et diffusion de type Mie) d'extinction
@@ -337,7 +383,7 @@ daté), au rythme de sa fréquence. Chaque éclair est un événement `weather.l
 | Effet | Qui le fait |
 |-------|-------------|
 | la lueur dans le nuage | ce design : un terme d'émission dans la marche, centré sur l'éclair, pendant `weather.lightning.flash_ms` |
-| la lumière sur la scène | `015` : une lumière ponctuelle dans la grille de lumières, sur la même courbe (demande `R-OCI-8`) |
+| la lumière sur la scène | `015` : une lumière ponctuelle de l'arbre de lumières (DEC-350), sur la même courbe (demande `R-OCI-8`) |
 | le trait de l'éclair | `026` : un ruban lumineux déterministe d'après la graine |
 | le tonnerre | `020` : un son daté d'après la distance |
 
