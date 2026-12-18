@@ -62,12 +62,6 @@ enum Manifest {
     Agrees { name: String },
 }
 
-/// What a design says of itself.
-#[derive(Clone, Copy)]
-struct Status {
-    validated: bool,
-}
-
 /// What the pass gives the gate, from a run of files in their order.
 #[derive(Default)]
 pub struct Gathered {
@@ -75,8 +69,8 @@ pub struct Gathered {
     with_code: BTreeSet<String>,
     /// Each manifest of a crate, with its path, in the order of the files.
     manifests: Vec<(String, Manifest)>,
-    /// The status of each design the table names that the pass read.
-    designs: BTreeMap<String, Status>,
+    /// Whether each design the table names that the pass read is `Statut : VALIDÉ`.
+    designs: BTreeMap<String, bool>,
 }
 
 impl Gathered {
@@ -172,10 +166,8 @@ impl Setup {
         if self.designs.contains(&file.path)
             && let Some(text) = text
         {
-            let status = Status {
-                validated: numbered_lines(text).any(|(_, line)| line.starts_with(VALIDATED)),
-            };
-            gathered.designs.insert(file.path.clone(), status);
+            let validated = numbered_lines(text).any(|(_, line)| line.starts_with(VALIDATED));
+            gathered.designs.insert(file.path.clone(), validated);
         }
     }
 
@@ -282,7 +274,7 @@ pub fn conclude(setup: &Setup, gathered: &Gathered, found: &mut Found) {
             .get(name)
             .map(|row| row.design.as_str())
             .unwrap_or_default();
-        let Some(status) = gathered.designs.get(design) else {
+        let Some(&validated) = gathered.designs.get(design) else {
             found.error(
                 "design-missing",
                 path,
@@ -291,7 +283,7 @@ pub fn conclude(setup: &Setup, gathered: &Gathered, found: &mut Found) {
             );
             continue;
         };
-        if !status.validated {
+        if !validated {
             found.error(
                 "design-not-validated",
                 path,

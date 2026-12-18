@@ -3,8 +3,8 @@
 # the structure reads.
 # `=== crate <name> <work package> <design>` writes a crate whose manifest takes the lints of
 # the workspace and adds its row to tools/crates.tsv; `=== design <path> <status>` writes a
-# design whose head and validation block say `VALIDÉ` or `SOUMIS`, or `AMENDÉ` for the status
-# `amended`, which DEC-322 removed: such a design is not validated.
+# design whose head and validation block say `VALIDÉ` or `SOUMIS`; the status `amended` writes
+# `AMENDÉ`, which DEC-322 removed, in the head over a `VALIDÉ` block: the gate reads the block only.
 
 ### case a-crate-with-code-and-a-validated-design | tool: -
 === crate t3dd_a P1 plans/a.md
@@ -30,7 +30,7 @@ pub fn f() {}
 === crates/t3dd_a/src/lib.rs
 pub fn f() {}
 
-### case a-crate-with-code-and-a-design-marked-amended-is-not-validated | tool: 5
+### case a-crate-with-code-and-an-old-amended-head-over-a-validated-block | tool: -
 === crate t3dd_a P1 plans/a.md
 === design plans/a.md amended
 === crates/t3dd_a/src/lib.rs

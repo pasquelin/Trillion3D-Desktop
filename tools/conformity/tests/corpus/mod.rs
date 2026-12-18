@@ -21,8 +21,9 @@
 //! - `=== delete <path>`: a file of the base removed;
 //! - `=== crate <name> <work package> <design>`: a crate whose manifest takes the lints of the
 //!   workspace, and its row in `tools/crates.tsv`;
-//! - `=== design <path> <validated|submitted|amended>`: a design with that status; `amended`,
-//!   a status DEC-322 removed, is not validated.
+//! - `=== design <path> <validated|submitted|amended>`: a design with that status; `amended`
+//!   writes `AMENDÉ`, a status DEC-322 removed, in the head over a validated block: only the
+//!   block counts.
 //!
 //! The base of every case is `tools/crates.tsv`, with its line of comment. No case writes a name
 //! of the studied engine nor a local path (DEC-119): markers stand for them, filled from the
@@ -373,7 +374,7 @@ pub fn make(case: &Case, root: &Path) -> Result<(), String> {
                 let (head, block) = match status.as_str() {
                     "validated" => ("VALIDÉ", "VALIDÉ"),
                     "submitted" => ("SOUMIS", "SOUMIS"),
-                    "amended" => ("AMENDÉ", "AMENDÉ"),
+                    "amended" => ("AMENDÉ", "VALIDÉ"),
                     other => return Err(format!("`{other}` is no status of a design")),
                 };
                 write(
