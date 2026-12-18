@@ -180,31 +180,31 @@
 - [ ] [`eclairage-et-matieres`](P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres) — spec `016-…` **RELUE** ; écarts du validateur global corrigés
 - [ ] [`ombres-ciel-et-image`](P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image) — spec `008-…` **RELUE** ; écarts du validateur global corrigés
 - [ ] [`image-temporelle`](P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution) — spec `007-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] `niveaux-de-rendu` — neuf (DEC-360) ; crate `t3dd_render_levels` existante ; à faire
-- [ ] `lumiere-indirecte` — neuf (DEC-360) ; crate `t3dd_indirect` demandée par 015 ; à faire
+- [ ] [`niveaux-de-rendu`](P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu) — étude d'Unreal faite, réponses DEC-363 ; recherche en cours
+- [ ] [`lumiere-indirecte`](P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte) — étude d'Unreal faite, réponses DEC-364 ; recherche à faire
 ### P4
 - [ ] [`chargement-des-assets`](P4-assets-et-chargement/017-chargement-des-assets-en-continu) — spec `007-…` **RELUE** ; écarts du validateur global corrigés
 - [ ] [`registre-et-cuisson`](P4-assets-et-chargement/018-registre-et-preparation-des-assets) — spec `008-…` **RELUE** ; écarts du validateur global corrigés
 ### P5
-- [ ] [`physique`](P5-physique/027-physique) — spec `009-…` **RELUE** ; alignement sur `../Trillion3D-Physics` en cours
+- [ ] [`physique`](P5-physique/027-physique) — spec `009-…` **RELUE**, alignée sur `../Trillion3D-Physics` (DEC-362) ; seconde passe du validateur en cours
 ### P6
 - [ ] [`interface-en-jeu`](P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu) — spec réécrite `039-…` (DEC-356) **RELUE** ; l'ancien brouillon `001-…` à `023-…` est retiré par le lot qui repointe `tools/crates.tsv`, `16-decoupage-en-crates.md` et `crates/t3dd_ui/Cargo.toml` vers `039-…`
 - [ ] [`animation`](P6-monde-animation-audio-terrain-foules-film/019-animation) — spec `009-…` **RELUE** ; écarts du validateur global corrigés
 - [ ] [`audio`](P6-monde-animation-audio-terrain-foules-film/020-audio) — spec `010-…` **RELUE** ; écarts du validateur global corrigés
 - [ ] [`particules`](P6-monde-animation-audio-terrain-foules-film/026-particules) — spec `011-…` **RELUE** ; écarts du validateur global corrigés
 - [ ] [`terrain-et-vegetation`](P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation) — spec `020-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`sequenceur-et-film`](P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation) — spec `006-…` brouillon, corrections de relecture en cours ; la navigation en sort (DEC-357), dossier à renommer
+- [ ] [`sequenceur-et-film`](P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation) — spec `006-…` **RELUE** ; la navigation en sort (DEC-357), dossier à renommer
 - [ ] `monde-ouvert` — neuf (DEC-360) ; crate `t3dd_world` ; à faire
 - [ ] `pnj-navigation-et-foules` — neuf (DEC-357, DEC-360) ; à faire
 ### P7
 - [ ] [`jeu-livre`](P7-code-de-jeu/023-jeu-livre-au-joueur) — spec `025-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`code-de-jeu`](P7-code-de-jeu/029-script-et-code-de-jeu) — spec `006-…` brouillon, corrections de relecture en cours
+- [ ] [`code-de-jeu`](P7-code-de-jeu/029-script-et-code-de-jeu) — spec `006-…` **RELUE**
 ### P8
-- [ ] [`outils-de-debogage`](P8-editeur-complet-export-web-et-ia/365-outils-de-debogage) — étude seulement ; avant P10 (DEC-355)
+- [ ] [`outils-de-debogage`](P8-editeur-complet-export-web-et-ia/365-outils-de-debogage) — étude d'Unreal faite (`004-…`), réponses DEC-364 ; recherche à faire
 - [ ] [`travail-en-equipe`](P8-editeur-complet-export-web-et-ia/366-travail-en-equipe) — étude seulement ; avant P10 (DEC-355)
 - [ ] `export-web` — neuf (DEC-360) ; à faire
 ### P9
-- [ ] [`reseau`](P9-reseau-serveurs-et-production-virtuelle/028-reseau) — spec `010-…` brouillon, corrections de relecture en cours
+- [ ] [`reseau`](P9-reseau-serveurs-et-production-virtuelle/028-reseau) — spec `010-…` **RELUE**
 ### P10
 - [ ] [`geometrie-a-detail-infini`](P10-rendu-avance/021-geometrie-a-detail-infini) — étude d'Unreal en brouillon ; à faire
 - [ ] [`eclairage-global`](P10-rendu-avance/022-eclairage-global) — étude d'Unreal en brouillon ; à faire
@@ -214,6 +214,8 @@
 - [ ] `socle-philox-slang` — miroir Slang de Philox et fonctions transcendantes déterministes (DEC-360) ; avant 024 L10, L11, L13, 026, 030
 - [ ] `rendu-deux-tailles` — précision R-U2 au texte de 014 et son code (DEC-349) ; avant 032 L1
 - [ ] `terrain-precision-014` — précisions R-TV-1, R-TV-2 au texte de 014 (DEC-351) ; avant les lots de 030 qui en dépendent
+- [ ] `monde-vue-au-pas` — vue « au pas k » du monde (`StepView`), précision au design du monde (DEC-364) ; avant les lots de 027 qui lisent le passé et 028
+- [ ] demandes D-1, D-2, D-3, D-5, D-6 au dépôt `../Trillion3D-Physics` (027, partie 018, §13.3 : plusieurs mondes, tâches du moteur, une couche de phase large, requêtes en lots, sauvegarde filtrée) ; avant le lot du pont de 027
 - [ ] précisions demandées par 015 (E-R2, E-R3), 023 (D-1, D-10, D-15, D-16) et 024 (R-OCI) aux designs validés — portées par les lots nommés dans ces specs
 
 ## Déjà fait (fusionné dans develop)
