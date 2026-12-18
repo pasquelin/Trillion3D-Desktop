@@ -112,8 +112,9 @@ appliquée à son échantillon ; gain : zéro allocation, départ à l'échantil
 ### 3.13 Les bus, la sortie, la sonie (EX-13, EX-16, EX-29, DEC-333 Q-22)
 
 - **Gains en rampe.** Tout gain change par une rampe linéaire à l'échantillon (EX-16).
-- **Pause.** Chaque bus porte « suit le temps du jeu » (défaut : oui sauf le bus `ui` et le bus
-  `music_paused`). `Pause` fige les voix de ces bus à l'échantillon, sans perdre leur position (EX-13).
+- **Pause.** Chaque bus porte « suit le temps du jeu » (défaut : oui sauf les bus `ui`, `narration`
+  et `music_paused`). Le bus `narration` (demande de 016 : la synthèse vocale de l'accessibilité) est dans
+  le mixage par défaut de tout projet ; il commande le ducking par bandes des autres bus. `Pause` fige les voix de ces bus à l'échantillon, sans perdre leur position (EX-13).
   `audio.pause` est la pause de l'audio, distincte de la pause du jeu.
 - **Ducking et chaîne latérale.** Évalués **dans le rappel**, sur les niveaux **mesurés de la période
   précédente** du bus qui commande (T-AUD-11) : aucune dépendance au jeu. Le ducking est **par bandes**

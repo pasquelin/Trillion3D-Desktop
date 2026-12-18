@@ -84,7 +84,10 @@ son et le retard (contre `AUD-F14`, `CL-15`). Le cache se dimensionne pour `stre
 
 ### 3.41 La cuisson des sons (T-AUD-5, Q-19, EX-28)
 
-Le cuiseur `t3dd_audio_cook` se branche par le **contrat par type** de 018 (moitié « cuisson ») :
+Le cuiseur `t3dd_audio_cook` se branche par le **contrat par type** de 018 (moitié « cuisson ») : il
+s'inscrit par `CookKind` (`KindTable::register_cook`, 018 `013-…` §3.38) sous le `KindId` **`sound`** de
+018, avec une empreinte de code neuve qui remplace la sorte `sound` PCM 16 bits provisoire de 018 (018
+`014-…` §3.46 ; demande accordée, `009-…` §2.13) ; tous les sons se recuisent alors une fois. Étapes :
 
 1. **Import** (un seul chemin, DEC-328) : WAV (PCM entier ou flottant), FLAC (`claxon`), Vorbis (`lewton`),
    Opus (décodeur retenu), à n'importe quel taux et nombre de canaux.
@@ -101,11 +104,14 @@ Le cuiseur `t3dd_audio_cook` se branche par le **contrat par type** de 018 (moit
    (`008-…` §20). **Codeur** : `opus-pure` (Rust pur) si le banc montre des **octets identiques** sur ARM et
    x86-64 (DEC-328) et une qualité égale à libopus ; sinon libopus 1.6.1 par `t3dd_opus_encode_bridge`
    (DEC-332). Ambiances ambisoniques : ordre 1 à 3 dans le même codec.
-6. **Morceaux** (forme « diffusé ») : coupés aux limites de paquets Opus, de taille bornée (018 EX-35 ;
-   défaut à mesurer, de l'ordre de 64 à 256 Kio, 017 §3.31) ; premier morceau dans le paquet (DEC-329).
-7. **Tête décodée** (forme « compressé ») : 100 ms en PCM dans la charge en ligne.
-8. **Fiche cuite** : forme, taux, canaux, longueur exacte en trames, descripteurs, table des morceaux, tête ;
-   lue en place (D5).
+6. **Morceaux** (forme « diffusé ») : la règle de 018 (`014-…` §3.46) : coupés « aux frontières de trames
+   du codec », donc aux limites de paquets Opus, au plus `cook.sound.chunk_max_bytes` (réglage de 018,
+   défaut 256 Kio, une étendue zstd) ; avertissement au-delà de `cook.sound.chunk_warn` morceaux ; premier
+   morceau en ligne de `cook.sound.first_chunk_inline_ms` (réglage de 018, défaut 500 ms, DEC-329). Ce design
+   ne redéclare aucun de ces réglages.
+7. **Tête décodée** (forme « compressé ») : 100 ms en PCM, dans la donnée riche de la sorte `sound`.
+8. **Fiche cuite** : **donnée riche de la sorte `sound`**, écrite dans l'étendue d'en-tête du paquet, en
+   ligne (018 `014-…` §3.46) ; 018 n'en fixe pas les champs, ce design les fixe ci-dessous ; lue en place (D5).
 
 **La fiche cuite d'un son** (lue en place, alignée sur 8 octets) :
 
@@ -155,6 +161,8 @@ On joue un **événement nommé**, jamais un fichier (`commandes.md` §3.16). `S
 | `looping`, `on_evict` | bouclé ; arrêter ou virtualiser à l'éviction |
 | `parameters` | paramètres nommés du jeu (vitesse, force d'impact) vers des courbes de gain, de hauteur, de filtre |
 | `surface_map` | pour un son de pas ou d'impact : variante par matériau acoustique (§3.32 de la partie 014) |
+| `line` | facultatif, pour une réplique : `text_key`, `speaker_key`, `channel` ; le son émet `audio.line_started` et `audio.line_ended` (demande de 016, partie 011) |
+| `caption_key` | facultatif : clé de légende d'un son non parlé, portée par l'événement `audio.caption` (demande de 016) |
 
 ### 3.44 Le mixage en données (DEC-186, T-AUD-11)
 

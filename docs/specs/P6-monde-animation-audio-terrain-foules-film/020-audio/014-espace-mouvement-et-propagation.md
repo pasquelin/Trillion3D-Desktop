@@ -171,7 +171,7 @@ humidité.
   différé (`gpu.md` §3.13), **jamais** dans la même image (T-AUD-9) ; l'identifiant de matériau acoustique
   d'une instance vient d'un tampon que le module tient à jour (une écriture par instance qui change) ; (2) sur
   le processeur, la porte de requêtes de la physique telle que sa spec l'écrit (`027-…/013-…` §3.8.4 et
-  §3.8.5, ligne « son : occlusion ») : un `QueryBatch` en colonnes (sorte `Ray`, mode `Closest` ou
+  §3.8.11, ligne « son : occlusion ») : un `QueryBatch` en colonnes (sorte `Ray`, mode `Closest` ou
   `All { max }`), gardé et réutilisé de cycle en cycle, lancé par `QueryGate::run` sur
   `lease_published`, hors du pas ; les résultats en `HitColumns` (distance, normale, `material: u16`).
   Aucun type de lot à nous. **Choix** : carte quand les structures existent et que B-AUD-13 montre que la concurrence avec le

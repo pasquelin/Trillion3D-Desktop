@@ -47,6 +47,9 @@ pub trait AudioPlay {                                   // offered by the module
     // R-PTC-10 of 026: a batch of named sounds, admitted in the order given (effects sort by instance and
     // birth index before the call); one admission pass, no reordering; refusals counted per batch.
     fn play_batch(&mut self, requests: &[PlayRequest], out: &mut [Result<SoundHandle, PlayRefusal>]);
+    // Request of 016 (narration bus): a PCM stream written by another module (the `Speech` trait of 016),
+    // played as a generated source on `bus`; the writer pushes frames into a SpscRing, never blocks.
+    fn open_stream(&mut self, bus: BusId, rate: Rate, channels: u16) -> Result<(SoundHandle, PcmStreamWriter), PlayRefusal>;
 }
 
 // State read by the game, without lock, at any time (Q-3).
@@ -149,7 +152,7 @@ pub fn opus_decoder(channels: u16) -> Box<dyn SoundDecoder>;   // the one the be
 ```rust
 // Processor path: no batch type of ours. The service fills a t3dd_physics_query::QueryBatch (kind Ray, mode
 // Closest or All { max }, reused from cycle to cycle) and reads HitColumns (distance, normal, material: u16),
-// through QueryGate::lease_published + run, off the step (027 §3.8.4, §3.8.5 row « son : occlusion »).
+// through QueryGate::lease_published + run, off the step (027 §3.8.4, §3.8.11 row « son : occlusion »).
 // GPU path: the same columns, written by the background pass into buffers of ours (instance, primitive, t),
 // the material read from the instance → AcousticMaterialId buffer the module keeps.
 pub trait AcousticRaySource: Send + Sync {                   // two implementations: PhysicsRays, GpuRays
@@ -223,7 +226,8 @@ planificateur), `input` (commande de jeu, datée, rejouable). Aucun chemin de fi
 | `audio.preview.set` | `on` | aperçu sonore de l'éditeur (interrupteur « Son en temps réel ») | `control` | non | — |
 | `audio.stats.reset` | — | — | `control` | non | — |
 
-**Événements** (abonnements de `commandes.md`) : `audio.sound_ended`, `audio.sound_refused`,
+**Événements** (abonnements de `commandes.md`) : `audio.line_started`, `audio.line_ended`,
+`audio.caption` (demandes de 016 : sous-titres et légendes), `audio.sound_ended`, `audio.sound_refused`,
 `audio.voice_stolen`, `audio.voice_starved`, `audio.stream_starved`, `audio.underrun`, `audio.overload`,
 `audio.plan_over_budget`, `audio.device_opened`, `audio.device_changed`, `audio.device_period_changed`,
 `audio.device_period_refused`, `audio.latency_warning`, `audio.realtime_refused`, `audio.mix_swapped`,
