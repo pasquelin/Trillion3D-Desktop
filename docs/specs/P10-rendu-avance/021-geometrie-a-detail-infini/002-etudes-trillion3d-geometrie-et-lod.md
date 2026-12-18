@@ -36,7 +36,7 @@ préfixe sont relatifs à `Trillion3D-Motor/` (`Motor/`).
 `packages/sdk-browser/src/`. Un numéro hexadécimal court (`f088fb191d`) est un commit de
 Trillion3D, retrouvable par `git show`. Les noms internes d'un moteur tiers ne sont pas cités :
 quand Trillion3D dit qu'il « suit la référence », on écrit « moteur de bureau de référence » : c'est
-L'app de référence (fonctionnalité Nanite pour la géométrie virtualisée). Ce qui en vient est rassemblé en 12.0.
+L'app de référence (fonctionnalité de la géométrie virtualisée de l'app de référence pour la géométrie virtualisée). Ce qui en vient est rassemblé en 12.0.
 
 ---
 

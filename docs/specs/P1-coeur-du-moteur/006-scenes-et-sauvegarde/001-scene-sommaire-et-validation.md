@@ -341,7 +341,7 @@ Défauts locaux relevés par les specs (ceux du modèle objet en mémoire, `OBJ-
 | `T-WEB-5` aucun accès direct aux fichiers dans le cœur ; une interface de stockage asynchrone (les deux chemins de DEC-215) | MUST | **oui** (sa part) | lecture et écriture par `StorageBackend` (§3.22.8) ; au chemin 1, la réalisation est le stockage de Trillion3D ; au chemin 2, `WebStorage` | `scene_round_trip_on_memory_storage` (L6) ; `prep-web-storage` (P8b) |
 
 Proposition d'identifiants pour les techniques retenues ci-dessous (à ajouter à
-`03-techniques-de-pointe.md` une fois le design validé, à la demande du mainteneur) : `T-DOC-1`
+`docs/regles/03-techniques-de-pointe/00-sommaire.md` une fois le design validé, à la demande du mainteneur) : `T-DOC-1`
 format source canonique, un objet par bloc, lu en flux et en parallèle ; `T-DOC-2` identités tirées
 par session, sans horloge ; `T-DOC-3` ordre des frères par indexation fractionnaire ; `T-DOC-4`
 annulation sélective par pas (bloquée depuis la troisième passe jusqu'à la lecture des brevets,

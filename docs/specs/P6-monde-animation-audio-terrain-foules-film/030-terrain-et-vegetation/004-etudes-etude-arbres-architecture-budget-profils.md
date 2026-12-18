@@ -40,10 +40,10 @@ Tout ce qui suit est une **recommandation** (inférence appuyée sur la partie 1
 
 | Représentation | Quand | Ce qui est dessiné | Source de l'idée |
 |---|---|---|---|
-| R0 : **géométrie pleine** | proche (≈ jusqu'à 30 à 60 m selon le profil) | tronc et branches en grappes ; feuilles en **pièces opaques d'un assemblage** (une feuille = 2 à 8 triangles) | Epic (assemblages) ; mieux : deux couches, pièces partagées |
-| R1 : **grappes simplifiées** | moyen | branches fines fusionnées ; feuilles regroupées en **bouquets opaques** dont le contour est découpé dans le maillage | Epic (erreur par grappe) |
+| R0 : **géométrie pleine** | proche (≈ jusqu'à 30 à 60 m selon le profil) | tronc et branches en grappes ; feuilles en **pièces opaques d'un assemblage** (une feuille = 2 à 8 triangles) | L'app de référence (assemblages) ; mieux : deux couches, pièces partagées |
+| R1 : **grappes simplifiées** | moyen | branches fines fusionnées ; feuilles regroupées en **bouquets opaques** dont le contour est découpé dans le maillage | L'app de référence (erreur par grappe) |
 | R2 : **élagage stochastique** | moyen à loin, dans R1 | on retire des feuilles, toujours les mêmes (rang par hachage de l'instance, **ou rang précalculé par importance pour chaque modèle de base**), et on **agrandit les restantes dans la limite d'un facteur réglé** ; la couverture est conservée | Pixar 2007 ; Gasch 2018 (rang précalculé) ; BroadLeaf 2023 (hiérarchie de feuilles, statique) : fichier 04, T5 |
-| R3 : **volume de feuilles** (voxels ou briques) | loin | briques de 4×4×4 rastérisées en compute (minimum atomique 64 bits d'une profondeur et d'un identifiant empaquetés : **Apple8, sous macOS seulement**, vérifié dans les tableaux d'Apple du 2026-10-23) ou par triangles ; **concurrent à mesurer** : forêt de niveaux de feuilles | Epic (voxels, **meilleur non prouvé**) |
+| R3 : **volume de feuilles** (voxels ou briques) | loin | briques de 4×4×4 rastérisées en compute (minimum atomique 64 bits d'une profondeur et d'un identifiant empaquetés : **Apple8, sous macOS seulement**, vérifié dans les tableaux d'Apple du 2026-10-23) ou par triangles ; **concurrent à mesurer** : forêt de niveaux de feuilles | L'app de référence (voxels, **meilleur non prouvé**) |
 | R4 : **fusion au fond** | très loin | silhouette de couleur, puis rien : la couleur rejoint le brouillard et le ciel ; **jamais de trou** | Ghost of Tsushima (texture au loin), Unity |
 
 **La taille réelle ne change jamais** : l'arbre garde sa hauteur et sa largeur dans toutes les représentations. Le tri ne le rétrécit pas et ne l'agrandit pas ; il retire des instances ou des feuilles. L'agrandissement des feuilles restantes (R2) a un **plafond réglé** (`grove.lod.leaf_grow_max`, départ 2,0) et ne touche que la feuille, jamais l'arbre. Cette règle vaut pour l'herbe de la même façon (**inférence**, cohérente avec le principe écrit dans les notes de la session web).
@@ -63,12 +63,12 @@ Tout ce qui suit est une **recommandation** (inférence appuyée sur la partie 1
 
 ### 3.4 La combinaison qui bat l'existant (inférence)
 
-1. **Feuilles en géométrie opaque** dans un tampon de surfaces unique, **sans test alpha** : le surdessin des cartes disparaît (Epic le fait en 5.7+, expérimental ; nous en faisons le défaut du moteur).
-2. **Assemblages à deux couches, pièces partagées, valeur par instance de pièce** : plus de mémoire gagnée et des feuilles qui vivent une à une (Epic : une couche, aucune valeur par instance).
-3. **Vent hiérarchique du monde, avec champ proche et collision** : un squelette léger, pivots dans les attributs, fréquence décroissante, vecteurs de mouvement exacts (Epic : vent global seulement, sans collision).
-4. **Tri GPU complet, sans parcours processeur** (Epic : arbre de grappes parcouru sur CPU pour le feuillage ordinaire) ; **un seul registre d'instances** pour tout le monde (pas un composant par type et par cellule).
-5. **Lointain continu** : grappes → élagage → voxels → fusion, **sans trou** ni saut (Epic : voxels expérimentaux, ombres par rayons défaillantes en 5.7).
-6. **Taille réelle statistique** : un arbre = une espèce × un âge × un site × un tirage ; contrôle automatique contre la plage de l'espèce (Tallo ; Epic : aucune notion d'âge réel).
+1. **Feuilles en géométrie opaque** dans un tampon de surfaces unique, **sans test alpha** : le surdessin des cartes disparaît (l'app de référence le fait en 5.7+, expérimental ; nous en faisons le défaut du moteur).
+2. **Assemblages à deux couches, pièces partagées, valeur par instance de pièce** : plus de mémoire gagnée et des feuilles qui vivent une à une (l'app de référence : une couche, aucune valeur par instance).
+3. **Vent hiérarchique du monde, avec champ proche et collision** : un squelette léger, pivots dans les attributs, fréquence décroissante, vecteurs de mouvement exacts (l'app de référence : vent global seulement, sans collision).
+4. **Tri GPU complet, sans parcours processeur** (l'app de référence : arbre de grappes parcouru sur CPU pour le feuillage ordinaire) ; **un seul registre d'instances** pour tout le monde (pas un composant par type et par cellule).
+5. **Lointain continu** : grappes → élagage → voxels → fusion, **sans trou** ni saut (l'app de référence : voxels expérimentaux, ombres par rayons défaillantes en 5.7).
+6. **Taille réelle statistique** : un arbre = une espèce × un âge × un site × un tirage ; contrôle automatique contre la plage de l'espèce (Tallo ; l'app de référence : aucune notion d'âge réel).
 7. **Même générateur pour le jeu et le cinéma** : la différence est un jeu de réglages plus un ou deux étages (3.8).
 8. **Buissons et arbres, une seule famille** : un buisson est un arbre à plusieurs troncs courts, sans tronc dominant ; pivot unique ou deux niveaux de vent, déformé par le champ de pousseurs.
 
@@ -82,7 +82,7 @@ Tout ce qui suit est une **recommandation** (inférence appuyée sur la partie 1
 | jusqu'à `grove.shadow.static_distance` (départ 150 m) | la **pose de repos** (sans vent), en cache | non : jamais invalidé par le vent |
 | au-delà | volume de feuilles R3 en ombre grossière ; puis ombres de contact et occlusion de base | — |
 
-Raisons : Unity coupe l'ombre de la petite végétation vers 15 m et la végétation vers 25 m (2018) ; Epic dit que les ombres virtuelles demandent de couper l'animation au loin ; une couronne couvre beaucoup de pages, donc la figer rapporte plus que pour l'herbe. Les seuils sont des **réglages** (REG), pas des constantes.
+Raisons : Unity coupe l'ombre de la petite végétation vers 15 m et la végétation vers 25 m (2018) ; l'app de référence dit que les ombres virtuelles demandent de couper l'animation au loin ; une couronne couvre beaucoup de pages, donc la figer rapporte plus que pour l'herbe. Les seuils sont des **réglages** (REG), pas des constantes.
 
 ### 3.6 Taille réaliste, variation, et garde-fous contre « tous pareils » et « tailles fausses » (inférence)
 
@@ -98,7 +98,7 @@ Raisons : Unity coupe l'ombre de la petite végétation vers 15 m et la végéta
 
 ### 3.7 Vent, interaction, saisons, chute (inférence)
 
-- **Vent** : trois niveaux (tronc : modes lents à une ou deux fréquences ; branches : pivots hiérarchiques ; feuilles : tremblement), tous lus du champ de vent du monde avec une **phase par instance** ; le tronc se plie en **os** (≈ 8 à 40 par arbre selon le profil, **à fixer**) ; les feuilles par pivot dans les attributs. Au-delà d'une taille à l'écran réglable, **seul le tronc** s'anime puis plus rien (Epic : 0,1). Les buissons : pivot unique plus pliage par pousseur.
+- **Vent** : trois niveaux (tronc : modes lents à une ou deux fréquences ; branches : pivots hiérarchiques ; feuilles : tremblement), tous lus du champ de vent du monde avec une **phase par instance** ; le tronc se plie en **os** (≈ 8 à 40 par arbre selon le profil, **à fixer**) ; les feuilles par pivot dans les attributs. Au-delà d'une taille à l'écran réglable, **seul le tronc** s'anime puis plus rien (l'app de référence : 0,1). Les buissons : pivot unique plus pliage par pousseur.
 - **Interaction** : le champ de déformation de l'herbe plie les buissons et les branches basses ; un volume de contact (capsule) du personnage écarte les feuilles (équivalent de la flexion au toucher de CryEngine, mais lu d'un champ, pas d'un proxy) ; la coupe d'un arbre retire un sous-squelette.
 - **Saisons** : réglage de saison global (courbe) ; couleur de feuille par pigments ; chute par retrait de pièces ; neige par masque d'orientation (la normale vers le haut) ; fleurs et fruits comme pièces optionnelles (HPG 2025 les liste).
 - **Rafales** : champ à l'horloge du monde ; variante en machine à états pour les rafales de gameplay.
@@ -109,7 +109,7 @@ Mêmes étages 0 à 9, avec : représentation R0 **verrouillée** (ou fondu à s
 
 ## 4. Budget de frame chiffré par niveau
 
-**Ce sont des cibles de conception (inférence), pas des mesures.** Elles valent pour une machine de la **classe cible du niveau** (à définir au design ; la machine de mesure n'est pas une référence, DEC-148). Les seuls repères **mesurés** (autres équipes, autre matériel, **non comparables entre eux**, voir fichier 04, 14.3) : (a) HPG 2025 : 1 200 arbres uniques régénérés à chaque image, 3,13 ms (G-buffer), 4,72 ms avec ombres, 7,74 ms l'image entière, RX 7900 XTX, 1080p ; (b) BroadLeaf (2023) : feuillage 2,5 ms contre 5,7 ms pour Nanite, RTX 3090 (chiffres de l'auteur) ; (c) placement GPU de Guerrilla ≈ 250 µs (2017, matériel non indiqué) ; (d) 100 000 os ≈ 0,1 ms (doc Epic, matériel non nommé) ; (e) ≈ 60 000 éléments dessinés sur plus d'un million (Yōtei, relus par le processeur). **Aucun ne valide 2,25 ms pour 5 000 à 10 000 arbres : c'est une cible, non prouvée.**
+**Ce sont des cibles de conception (inférence), pas des mesures.** Elles valent pour une machine de la **classe cible du niveau** (à définir au design ; la machine de mesure n'est pas une référence, DEC-148). Les seuls repères **mesurés** (autres équipes, autre matériel, **non comparables entre eux**, voir fichier 04, 14.3) : (a) HPG 2025 : 1 200 arbres uniques régénérés à chaque image, 3,13 ms (G-buffer), 4,72 ms avec ombres, 7,74 ms l'image entière, RX 7900 XTX, 1080p ; (b) BroadLeaf (2023) : feuillage 2,5 ms contre 5,7 ms pour la géométrie virtualisée de l'app de référence, RTX 3090 (chiffres de l'auteur) ; (c) placement GPU de Guerrilla ≈ 250 µs (2017, matériel non indiqué) ; (d) 100 000 os ≈ 0,1 ms (doc de l'app de référence, matériel non nommé) ; (e) ≈ 60 000 éléments dessinés sur plus d'un million (Yōtei, relus par le processeur). **Aucun ne valide 2,25 ms pour 5 000 à 10 000 arbres : c'est une cible, non prouvée.**
 
 **Exemple de calcul du nombre d'arbres** (**inférence**, densités d'hypothèse, **pas des mesures**) : forêt dense à 300 arbres par hectare (0,03 par m² ; **sans source** : les densités publiées sont ≈ 156/ha, diapositives de 2019, et ≈ 182/ha, HPG 2025), portée R = 1 000 m : disque de π·10⁶ m² = 314 ha → ≈ **94 000 arbres** avant tri ; un champ de 90° en garde le quart : ≈ **24 000** ; la distance (R3 puis R4) et l'occlusion en retirent une grande part, donc un ordre de **5 000 à 10 000 arbres dessinés en R0 à R3**. Un plafond dur à 30 000 arbres borne le pire cas.
 
@@ -129,7 +129,7 @@ Règles de garde (inférence) : (1) **plafond dur** d'arbres et de grappes par i
 
 Un **profil** est un jeu nommé de valeurs (REG-11) : `fast`, `game`, `high`, `cinema_live`, `cinema_frame`, `custom`. Un projet choisit un profil **par plateforme** (DEC-148) ; l'export web le plafonne (DEC-060). Tout se surcharge (REG-5).
 
-**Les valeurs sont des points de départ (inférence), à fixer par banc (REG-3).** Repères sourcés : Unity coupe l'ombre de la petite végétation à ≈ 15 m et la végétation à 25 m (2018, source) ; Epic coupe l'animation sous 0,1 de taille à l'écran ; briques de 4×4×4 voxels, au plus 128 par grappe (doc Epic).
+**Les valeurs sont des points de départ (inférence), à fixer par banc (REG-3).** Repères sourcés : Unity coupe l'ombre de la petite végétation à ≈ 15 m et la végétation à 25 m (2018, source) ; l'app de référence coupe l'animation sous 0,1 de taille à l'écran ; briques de 4×4×4 voxels, au plus 128 par grappe (doc de l'app de référence).
 
 ### 5.1 Valeurs par profil
 

@@ -60,7 +60,7 @@ l'appareil), pas de deuxième file de suppression propre à un backend (RHI-F12)
 
 Vérification faite le **2026-11-27** dans la documentation à jour, pour les quinze points
 P-1 à P-15 de `docs/specs/000-etudes/010-gpu/etude-reference.md` §15 et les trois points `[à vérifier en P2]` de
-`docs/regles/03-techniques-de-pointe.md`. Chaque affirmation dit sa source ; ce qui n'a pas
+`docs/regles/03-techniques-de-pointe/00-sommaire.md`. Chaque affirmation dit sa source ; ce qui n'a pas
 pu être établi est écrit « non établi », avec ce qui le lèverait. Un fil de forum n'est
 jamais une source d'autorité : il est cité comme indice.
 

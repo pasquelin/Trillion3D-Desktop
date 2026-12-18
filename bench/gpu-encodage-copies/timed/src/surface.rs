@@ -4,7 +4,7 @@
 //! the display link and the view of a window want the main thread, which the program's `main`
 //! keeps to the end. The realization of Metal makes no surface off screen (a layer lives in a
 //! view), so the turn is that of a window, through the layer alone (`GpuSurface`), so that the
-//! same source builds against the crates of both commits (docs/design/gpu.md amendment 44,
+//! same source builds against the crates of both commits (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/ amendment 44,
 //! point (5)).
 //!
 //! A turn reads the display link until its next update (`GpuSurface::link_update`: under Metal the

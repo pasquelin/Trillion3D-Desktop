@@ -4,9 +4,9 @@
 |---|---|
 | **Chantier** | P6b |
 | **Statut** | BROUILLON |
-| **Version UE lue** | 5.8 |
+| **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-11-16 ; complétée le 2026-12-05 (écouteurs, effet Doppler, concurrence, formats et décodeurs, rendu hors temps réel, horloges quantifiées, graphes procéduraux, spatialisation, passerelle externe, macOS) |
-| **Modules UE parcourus** | Engine (partie audio), AudioMixer, AudioMixerCore, AudioMixerCoreAudio, AudioMixerAudioUnit (survol, iOS), AudioExtensions, AudioPlatformConfiguration, SignalProcessing (en-têtes), Core (plateforme Apple, threads), Launch (démarrage) ; complément du 2026-12-05 : Engine (écouteurs, concurrence, précache), AudioMixer (sources générées, horloges quantifiées), SoundFields, ResonanceAudio, MicrosoftSpatialAudio et SteamAudio (existence), NonRealtimeAudioRenderer, AudioLink, MetaSound (générateur), AudioCapture (existence), décodeurs (Opus, Vorbis, ADPCM, Bink Audio, RAD Audio, PCM) |
+| **Modules de l'app de référence parcourus** | Engine (partie audio), AudioMixer, AudioMixerCore, AudioMixerCoreAudio, AudioMixerAudioUnit (survol, iOS), AudioExtensions, AudioPlatformConfiguration, SignalProcessing (en-têtes), Core (plateforme Apple, threads), Launch (démarrage) ; complément du 2026-12-05 : Engine (écouteurs, concurrence, précache), AudioMixer (sources générées, horloges quantifiées), SoundFields, ResonanceAudio, MicrosoftSpatialAudio et SteamAudio (existence), NonRealtimeAudioRenderer, AudioLink, l'audio procédural de l'app de référence (générateur), AudioCapture (existence), décodeurs (Opus, Vorbis, ADPCM, Bink Audio, RAD Audio, PCM) |
 | **Design associé** | `docs/design/audio.md` |
 
 ## 1. Périmètre
@@ -22,7 +22,7 @@ comportement diffère de façon utile. Les plateformes mobiles et consoles sont 
 
 Hors périmètre, couvert ailleurs : le chargement d'assets en général
 (`assets-chargement-et-streaming`), le système de tâches (`core-taches-threads`), la
-boucle de frame (`core-boucle-de-frame`). Les graphes sonores procéduraux (cues, MetaSounds,
+boucle de frame (`core-boucle-de-frame`). Les graphes sonores procéduraux (cues, l'audio procédural de l'app de référence,
 synthés) ne sont décrits que par leur rôle : ils produisent des « instances de lecture »
 ou des flux d'échantillons que la chaîne ci-dessous consomme. Les horloges quantifiées
 (Quartz), la capture micro, AudioLink, les graphes procéduraux, la spatialisation par greffon et les
@@ -55,7 +55,7 @@ audio du monde (réverbération par zone).
 
 ## 3. Vocabulaire
 
-| Terme public UE | Notion neutre | Remarque |
+| Terme public de l'app de référence | Notion neutre | Remarque |
 |-----------------|---------------|----------|
 | Audio Mixer | moteur de mélange par blocs, côté rendu | Seul moteur actif en 5.8 ; l'ancien moteur par plateforme n'est plus utilisé. |
 | Audio Device | contexte audio (une instance par monde ou par fenêtre d'aperçu) | Possède écouteurs, sons actifs, voix, catégories. |
@@ -75,7 +75,7 @@ audio du monde (réverbération par zone).
 | Listener | écouteur : position et orientation de la personne qui entend, une par vue locale | Un par joueur local ; l'atténuation d'un son se calcule contre l'écouteur le plus proche |
 | Doppler | décalage de hauteur dû à la vitesse relative entre source et écouteur | Pas une propriété de tout son : un nœud d'un graphe sonore |
 | Sound Cue | graphe sonore ancien : nœuds (mélange, hauteur, Doppler, modulateurs) qui produisent des instances de lecture | Interprété par le thread qui met à jour les voix |
-| MetaSounds | graphes sonores procéduraux compilés, rendus en continu par le mélangeur | Source « générée » : son rendu à la volée, hors fichier |
+| L'audio procédural de l'app de référence | graphes sonores procéduraux compilés, rendus en continu par le mélangeur | Source « générée » : son rendu à la volée, hors fichier |
 | Quartz | horloges et départs quantifiés (mesure, temps, fractions) comptés en échantillons du rendu | Description complétée en flux F |
 | Spatialization plugin | greffon qui spatialise une source mono (HRTF) en stéréo | Un par appareil ; appelé par source |
 | Soundfield / Ambisonics | format de champ sonore (ordre ambisonique par exemple) : encodeur par source, décodeur, convertisseur, mélangeur | Sert de format d'un sous-mix |
@@ -169,7 +169,7 @@ du matériel, le mélangeur demande un échange de périphérique forcé.
 1. **Thread de jeu, chaque frame, après le calcul de la vue.** Pour chaque vue locale (un joueur, ou plusieurs en écran partagé), le contrôleur donne la position de l'écouteur et un repère (devant, droite) ; si un casque de réalité virtuelle est actif, un décalage lié à la tête s'ajoute. Le pas de temps est passé avec la transformée ; il est nul quand la vue vient d'être coupée (changement de caméra). Cette étape ne se fait pas pour un jeu dont la fenêtre n'a pas le focus audio quand plusieurs mondes se partagent l'appareil principal.
 2. **Commande vers la logique audio.** Un transfert (une commande par écouteur et par frame) copie la transformée dans la structure vue par la logique de voix. Il y calcule la **vitesse de l'écouteur** (déplacement divisé par le pas, zéro si le pas est nul) et, si l'écouteur a bougé de façon notable, force une réévaluation des boucles virtualisées.
 3. **Choix de l'écouteur.** Pour chaque son, l'écouteur le plus proche (distance au carré, position de remplacement comprise : un écouteur peut déclarer une position d'atténuation différente de sa position) est choisi une fois ; il sert à l'atténuation, au panoramique, à l'occlusion, à la concurrence « plus loin » et au Doppler. Les autres écouteurs sont ignorés pour ce son : il n'y a pas de mélange du son entre écouteurs, ni de partage de la réverbération `[à vérifier : réverbération et intérieur de volume audio, lus sur l'écouteur le plus proche ou le premier]`.
-4. **Doppler.** La vitesse de la source est calculée, pour le son actif, comme son déplacement entre deux mises à jour divisé par le pas. Un nœud Doppler d'un graphe sonore multiplie la hauteur par un facteur issu des composantes de vitesse le long de la droite source-écouteur, avec une vitesse du son figée à 330 mètres par seconde (33 000 centimètres par seconde, code), une intensité de 1 par défaut et un lissage facultatif (désactivé par défaut, vitesse d'interpolation 5). Un son sans graphe, une onde jouée seule ou une source générée n'a **pas** de Doppler : dans le moteur, le mélangeur et les extensions lus, aucune autre source de Doppler n'a été trouvée `[à vérifier : MetaSounds et greffons]`.
+4. **Doppler.** La vitesse de la source est calculée, pour le son actif, comme son déplacement entre deux mises à jour divisé par le pas. Un nœud Doppler d'un graphe sonore multiplie la hauteur par un facteur issu des composantes de vitesse le long de la droite source-écouteur, avec une vitesse du son figée à 330 mètres par seconde (33 000 centimètres par seconde, code), une intensité de 1 par défaut et un lissage facultatif (désactivé par défaut, vitesse d'interpolation 5). Un son sans graphe, une onde jouée seule ou une source générée n'a **pas** de Doppler : dans le moteur, le mélangeur et les extensions lus, aucune autre source de Doppler n'a été trouvée `[à vérifier : l'audio procédural de l'app de référence et greffons]`.
 
 ### Flux E — admission d'un son par la concurrence (complément 2026-12-05)
 
@@ -618,7 +618,7 @@ Lu le 2026-12-05 (complément) :
 
 Non lu ou survolé, chacun portant son `[à vérifier]` :
 
-- Le calcul interne du Doppler pour des sources générées, des MetaSounds et des greffons `[à vérifier]`.
+- Le calcul interne du Doppler pour des sources générées, des audio procédural de l'app de référence et des greffons `[à vérifier]`.
 - La réverbération et l'intérieur d'un volume audio avec plusieurs écouteurs `[à vérifier]`.
 - La précision d'un départ quantifié à l'intérieur d'un bloc `[à vérifier]`.
 - Le graphe procédural lui-même (nœuds, cadence de bloc par défaut, cache d'opérateurs) `[à vérifier]`.
@@ -636,13 +636,13 @@ Les dépendances vers `assets-chargement-et-streaming` (lecture de morceaux, mé
 
 ## 16. Actions et états pilotables
 
-| Action ou état | Nature | Canal dans UE | Pilotable sans interface graphique ? | Remarque |
+| Action ou état | Nature | Canal dans l'app de référence | Pilotable sans interface graphique ? | Remarque |
 |----------------|--------|---------------|:---:|----------|
 | Couper le son de sortie / régler le volume principal | action, réglage | console, ligne de commande, code | oui | Le muet n'existe que hors version finale. |
 | Taille de bloc, nombre de tampons en file, nombre de voix | réglage | ligne de commande, fichier de configuration, paramètres du projet | oui (partiel) | Sur macOS : taille de bloc **sans effet** (toujours 1024) ; nombre de tampons en file à 2 par défaut (code de la plateforme), la valeur 1 de la configuration livrée n'étant pas lue, seule la ligne de commande le change. |
 | Activer le thread audio, le suspendre | réglage, action | configuration au démarrage, console | partiel | Le mode éditeur l'interdit. |
 | Priorité et affinité du thread de rendu | réglage | console | oui | |
-| Jouer un son (2D, 3D, composant) | action | script (Blueprint), code ; éditeur (aperçu) | non (aucun équivalent console général lu) | Aucune commande console générale de lecture lue ; à confirmer. [à vérifier] |
+| Jouer un son (2D, 3D, composant) | action | script (script visuel), code ; éditeur (aperçu) | non (aucun équivalent console général lu) | Aucune commande console générale de lecture lue ; à confirmer. [à vérifier] |
 | Arrêter un son, tout arrêter, vider le périphérique | action | script, code, console partiel | partiel | |
 | Pause, reprise des sons de jeu | action | état de pause du moteur | oui | Les sons d'interface sont exclus. |
 | Pousser / retirer un mix de catégories, régler une catégorie | action | script, code | non | Pas d'état de mix lisible par commande lu. |

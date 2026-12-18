@@ -68,7 +68,7 @@ ne recalcule rien quand rien ne change » (règle de code) ne doit pas faire exc
 | `docs/design/niveaux-de-rendu.md` (P3) | paliers A à D du §6.2 ; une valeur de chaque réglage par palier |
 | `docs/design/image-finale.md` (P3c) | R6 (lot réseau), R8 ; budget de 8,33 ms du §4.12 ; modules profondeur de champ, flou, grain, éclats ; tonage par table 3D |
 | `docs/design/presentation-et-latence.md` (P2) | point d'accroche de génération d'images après le tonage ; compteurs « rendues » et « affichées » |
-| `docs/regles/03-techniques-de-pointe.md` | y inscrire R1 à R10 à la verrouillage de l'étude |
+| `docs/regles/03-techniques-de-pointe/00-sommaire.md` | y inscrire R1 à R10 à la verrouillage de l'étude |
 | `docs/specs/P3-rendu-3d-editeur-et-personnages/000-presentation-du-chantier/001-chantier-renderer.md`, `P3c-image-complete.md` | inscrire cette étude comme entrée obligatoire ; P3c : ajouter profondeur de champ, flou, grain, lentille, réseau |
 | `docs/specs/000-suivi/060-risques.md` | ajouter le risque « brevets d'agrandissement et de génération d'images » (§3) |
 | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, `reglages.md` | commandes : choisir l'agrandisseur, la qualité, lire l'état de l'historique, forcer une coupure ; réglages : paliers, bornes, vitesses d'adaptation |

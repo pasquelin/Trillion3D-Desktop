@@ -1,6 +1,6 @@
 //! The data of this bench in the frame of its two builds (`bench_runner::pair`): the crates
 //! measured, `t3dd_gpu_words`, `t3dd_gpu`, `t3dd_gpu_metal` and `t3dd_metal_bridge`, put back
-//! together (the changes of docs/design/gpu.md amendment 34, lines 1 and 2, span them, and the
+//! together (the changes of docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/ amendment 34, lines 1 and 2, span them, and the
 //! words of amendment 68 lie under all three); its measured program; its
 //! profile, `game-release`, the profile of a shipped game, which unwinds (DEC-204), pinned
 //! (`bench_runner::PINNED_GAME_RELEASE`); the panic strategy a build must be described with,

@@ -300,7 +300,7 @@ pub enum Stop {
 }
 
 /// Fixed (format): the exit status of a run that failed, or whose result was set aside, the
-/// one set of the tooling (docs/design/commandes.md §3.12.1).
+/// one set of the tooling (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/ §3.12.1).
 pub const EXIT_FAILED: u8 = 1;
 /// Fixed (format): the exit status of a command line or a setting not understood.
 pub const EXIT_USAGE: u8 = 2;
@@ -2530,7 +2530,7 @@ pub struct EndedProcess {
 }
 
 /// The processes of the machine at one reading, each with its parent and its start: what the
-/// stop of a command and of what it started reads (`docs/design/workspace.md`, amendment 43). A
+/// stop of a command and of what it started reads (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/`, amendment 43). A
 /// signal goes only to a process listed by a reading made just before it with the start it had
 /// when it was first read ([`ProcessList::still_as_seen`]): a number the system gave again to
 /// another process in between is never signalled.
@@ -5768,7 +5768,7 @@ mod tests {
         let listing = [
             process(1, 9.5, "/Applications/Safari.app/Contents/MacOS/Safari"),
             // A home put together at run time: no file of the repository writes a local path
-            // (docs/design/workspace.md, §15.7).
+            // (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/, §15.7).
             process(2, 4.0, &format!("/{}/someone/.cargo/bin/rustc", "Users")),
             process(
                 3,

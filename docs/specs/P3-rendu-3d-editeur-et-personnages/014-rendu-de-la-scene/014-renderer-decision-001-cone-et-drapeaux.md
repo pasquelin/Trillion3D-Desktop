@@ -142,7 +142,7 @@ Index : [renderer.md](001-renderer-sommaire-et-validation.md) · [amendements](.
     `module` et `tool` ; une crate sans `kind` est une bibliothèque, comme `t3dd_gpu`. La phrase du
     §3.2 « `t3dd_geometry` est une bibliothèque (`kind = "library"`) sans module » se lit
     « `t3dd_geometry` est une bibliothèque, sans clé `kind` et sans module », et la ligne de
-    `docs/regles/crates.md` et `tools/crates.tsv` du §13.6 perd « manifeste `kind = "library"`
+    `docs/regles/16-decoupage-en-crates.md` et `tools/crates.tsv` du §13.6 perd « manifeste `kind = "library"`
     pour `t3dd_geometry` » ; la ligne `geometrie-L1` du §14 perd « manifeste `kind = "library"` ».
 20. **`t3dd_collections` n'est pas employé** par `t3dd_geometry` : le §10 la nommait ; la crate
     dépend de `t3dd_math`, `t3dd_base` et `bytemuck` seulement (ses tables sont des `Vec` indexés,

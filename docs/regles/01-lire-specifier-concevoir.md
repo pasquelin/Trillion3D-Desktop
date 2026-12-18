@@ -37,10 +37,10 @@ elle n'est pas une porte.
 
 | # | Étape | Produit | Qui | Porte de sortie |
 |---|-------|---------|-----|-----------------|
-| 0 | Étudier l'état de l'art sur internet (DEC-140) | `docs/references/etude-<sujet>.md`, datée et sourcée | recherche | — |
-| 1 | Lire les fichiers UE concernés | trace locale `.ue-ref/lecture/<systeme>.md` | lecteur-spec | — |
+| 0 | Étudier l'état de l'art sur internet (DEC-140) | `docs/specs/P#-…/NNN-<sujet>/NNN-etude-<sujet>.md` (dans le dossier de la spec), datée et sourcée | recherche | — |
+| 1 | Lire les fichiers de l'app de référence concernés | trace locale `.ue-ref/lecture/<systeme>.md` | lecteur-spec | — |
 | 2 | Spécifier | `docs/specs/<systeme>.md` | lecteur-spec | relecture de conformité |
-| 3 | Concevoir | `docs/design/<systeme>.md` | architecte | relecture de conformité |
+| 3 | Concevoir | le design, dans le dossier de la spec (`*-sommaire-et-validation.md` et ses parties) | architecte | relecture de conformité |
 | 4 | **STOP** | bloc « Validation » du design rempli | **mainteneur uniquement** | statut `VALIDÉ` |
 | 5 | Implémenter puis mesurer | code, tests, exemple, bancs, `rapport.md` dans le dossier du chantier (`docs/specs/P#-…/000-presentation-du-chantier/`) | implémenteur, mesures | relecture complète du code (DEC-078), relecture de conformité, critères chiffrés |
 
@@ -57,20 +57,20 @@ Règles de passage :
 
 | Contenu | Dépôt (versionné) | `.ue-ref/` (local, ignoré par git) |
 |---------|-------------------|-------------------------------------|
-| Code C++ ou shader UE, même une ligne | interdit | interdit (on ne recopie pas, on pointe) |
-| Commentaires UE recopiés ou traduits | interdit | interdit |
-| Noms de fichiers et chemins internes UE | interdit | autorisé |
-| Noms de classes, fonctions, champs, variables de console UE | interdit | autorisé |
+| Code C++ ou shader de l'app de référence, même une ligne | interdit | interdit (on ne recopie pas, on pointe) |
+| Commentaires de l'app de référence recopiés ou traduits | interdit | interdit |
+| Noms de fichiers et chemins internes de l'app de référence | interdit | autorisé |
+| Noms de classes, fonctions, champs, variables de console de l'app de référence | interdit | autorisé |
 | Hiérarchies de classes, listes de membres | interdit | interdit |
-| Noms publics de systèmes et de fonctionnalités (TaskGraph, RDG, Nanite, Lumen, World Partition, Iris, Chaos, Blueprint…) | autorisé | autorisé |
-| Noms de modules (Core, RHI, RenderCore, Renderer, l'app de référenceEd…) | autorisé | autorisé |
+| Noms publics de systèmes et de fonctionnalités (TaskGraph, RDG, la géométrie virtualisée de l'app de référence, l'éclairage global de l'app de référence, World Partition, Iris, le moteur physique de l'app de référence, script visuel…) | autorisé | autorisé |
+| Noms de modules (Core, RHI, RenderCore, Renderer, l'éditeur de l'app de référence…) | autorisé | autorisé |
 | Description d'un comportement en mots propres | **attendu** | — |
 | Valeurs par défaut, seuils, tailles observés (« 2 frames de retard par défaut ») | autorisé, comme fait de comportement | — |
 
 Conséquences pratiques :
 
 - Une spec ne contient **aucun** extrait de C++, aucun pseudo-code calqué sur une fonction
-  UE, aucun nom de fichier. Elle décrit des comportements.
+  l'app de référence, aucun nom de fichier. Elle décrit des comportements.
 - Pour retrouver où un comportement a été lu, on consulte la trace locale
   `.ue-ref/lecture/<systeme>.md`, qui n'est jamais versionnée.
 - Un design peut contenir des esquisses de signatures **Rust**. Jamais de C++.
@@ -82,8 +82,8 @@ Conséquences pratiques :
 | `docs/specs/` : l'étude | oui, c'est leur objet |
 | `docs/specs/`, fiches et résultats de `bench/` : la comparaison | oui, comme point de comparaison chiffré |
 | `docs/regles/`, `docs/specs/`, `.claude/agents/`, `AGENTS.md`, `README.md` : l'organisation de l'étude | oui |
-| `docs/design/` | seulement pour dire ce que le design évite ou dépasse ; jamais comme vocabulaire du système conçu |
-| `docs/references/` : l'étude de Trillion3D | seulement pour signaler ce que Trillion3D tient de l'app de référence, et qui ne se reprend pas (T3D-10) ; ces documents décrivent notre propre moteur web et citent librement ses noms |
+| Les designs (dossiers des specs) | seulement pour dire ce que le design évite ou dépasse ; jamais comme vocabulaire du système conçu |
+| Les études de Trillion3D (dans le dossier de leur spec) | seulement pour signaler ce que Trillion3D tient de l'app de référence, et qui ne se reprend pas (T3D-10) ; ces documents décrivent notre propre moteur web et citent librement ses noms |
 | `crates/`, `examples/`, code des bancs : **le moteur** | **jamais** |
 | `docs/help/` : la documentation d'utilisation | **jamais** |
 
@@ -93,7 +93,7 @@ Tout ce qui appartient au moteur porte un nom à nous : crates, fichiers, module
 fonctions, variables, commandes, formats, messages, libellés de l'interface.
 
 - Aucun nom de système, de fonctionnalité ou de type de l'app de référence, même adapté, préfixé ou
-  traduit. Un système du moteur n'est pas « notre Nanite » : il a son nom, qui dit ce
+  traduit. Un système du moteur n'est pas « notre géométrie virtualisée » : il a son nom, qui dit ce
   qu'il fait.
 - Aucun commentaire, aucune documentation de code qui renvoie à l'app de référence. Le code
   s'explique par lui-même et par son design.
@@ -108,7 +108,7 @@ Décision du mainteneur (DEC-017) : **tout agent peut lire le source de l'app de
 soit son rôle. C'est une base d'étude ouverte à tous, pour comprendre comment mieux
 faire.
 
-| Rôle | Lit le source UE | Écrit des specs | Écrit des designs | Écrit du code Rust |
+| Rôle | Lit le source de l'app de référence | Écrit des specs | Écrit des designs | Écrit du code Rust |
 |------|:---:|:---:|:---:|:---:|
 | lecteur-spec | oui, c'est son travail | oui | non | non |
 | architecte | oui, pour comprendre et dépasser | amende | oui | non (esquisses de signatures seulement) |
@@ -130,10 +130,10 @@ Lire donne des obligations :
    souvenir de code.
 
 **Lancer de l'app de référence est permis aussi (DEC-068).** Quand la lecture du source ne suffit pas à
-saisir un fonctionnement d'ensemble, un agent peut ouvrir et exécuter de l'app de référence sur la
+saisir un fonctionnement d'ensemble, un agent peut ouvrir et exécuter l'app de référence sur la
 machine de mesure pour l'observer. Les quatre obligations ci-dessus valent de la même
 façon : on observe, on referme, on ne fait jamais pareil, on n'emprunte aucun nom, et ce
-qu'on a appris va dans la spec. Modalités : `docs/regles/06-methode-lecture-ue.md`.
+qu'on a appris va dans la spec. Modalités : `docs/regles/06-methode-de-lecture-de-l-app-de-reference.md`.
 
 La porte de validation ne change pas : lire et observer sont libres, **coder attend
 toujours un design validé**.
@@ -150,7 +150,7 @@ Gabarit : `docs/regles/gabarits/spec.md`. Une spec décrit, en mots propres :
 - défauts identifiés, reliés à D1–D16 quand ils s'appliquent
   (`docs/regles/02-defauts-a-eviter.md`) ;
 - comportements discutables à ne pas reproduire ;
-- ce qu'UE fait bien : la barre à dépasser, pas un modèle à reproduire ;
+- ce que l'app de référence fait bien : la barre à dépasser, pas un modèle à reproduire ;
 - exigences et questions pour le design, **sans proposer la solution**.
 
 Une spec distingue toujours ce qui a été **lu** de ce qui est **supposé** : toute
@@ -166,7 +166,7 @@ Gabarit : `docs/regles/gabarits/design.md`. Un design contient au minimum :
 - une section **« Défauts évités »** : la liste D1–D16 cochée, plus chaque défaut local
   de la spec, avec la réponse apportée ;
 - une section **« Techniques appliquées »** : les identifiants de
-  `docs/regles/03-techniques-de-pointe.md`, leur niveau, leur statut sur la machine de
+  `docs/regles/03-techniques-de-pointe/00-sommaire.md`, leur niveau, leur statut sur la machine de
   référence ;
 - les **alternatives rejetées** et pourquoi ;
 - tout écart à la stack imposée, avec justification **chiffrée** ;
@@ -179,7 +179,7 @@ Gabarit : `docs/regles/gabarits/design.md`. Un design contient au minimum :
 | Porte | Quand | Ce que l'agent fait |
 |-------|-------|---------------------|
 | STOP-P0 | fin du chantier P0 | dépose `RAPPORT-P0.md`, met à jour `docs/specs/A-FAIRE-DANS-L-ORDRE.md`, s'arrête |
-| STOP-design | chaque doc de design terminé | passe le statut à `SOUMIS`, met à jour `ETAT.md`, s'arrête |
+| STOP-design | chaque doc de design terminé | passe le statut à `SOUMIS`, met à jour `docs/specs/A-FAIRE-DANS-L-ORDRE.md`, s'arrête |
 | STOP-chantier | fin de chaque chantier | dépose `RAPPORT-Px.md`, s'arrête ; le chantier suivant ne démarre qu'après accord |
 
 Un design est validé quand son bloc « Validation » porte la ligne
@@ -190,8 +190,8 @@ Un design est validé quand son bloc « Validation » porte la ligne
 Le contrôle de conformité (`tools/check.sh conformity`, commande `dev.conformity.check`) et
 l'étape `deny` de `tools/check.sh` sont exécutés en CI et avant toute remise :
 
-- aucun fichier C, C++ ou shader UE dans le dépôt ;
-- aucun extrait C++ ni chemin UE dans `docs/` ;
+- aucun fichier C, C++ ou shader de l'app de référence dans le dépôt ;
+- aucun extrait C++ ni chemin de l'app de référence dans `docs/` ;
 - aucun nom de l'app de référence dans le code du moteur ni dans ses noms de fichiers ;
 - aucune crate ne contient de code tant que le design dont elle dépend n'est pas `VALIDÉ` ;
 - toute licence absente de la liste blanche est refusée : GPL, LGPL, mais aussi MPL et

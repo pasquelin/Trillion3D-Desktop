@@ -153,7 +153,7 @@ Le seul coût de culling lu est celui d'Eidos (R9 390).
 | Deferred+ (2.2) | rectangles par matière | R9 390, 1080p, 1024 lumières : −4,31 ms contre forward à grappes **source** | non transposable tel quel |
 | **Arbre de lumières** (Conty et Kulla, HPG 2018 ; Yuksel, HPG 2019 ; Moreau, Pharr, Clarberg, HPG 2019) | arbre englobant, un tirage par pixel selon l'apport estimé | RTX 2080 Ti, 1080p : mise à jour de l'arbre sous 1 ms, milliers de lumières avec ombres par rayons en 16,1 ms **source** | bruit, filtre nécessaire |
 | Tirage par tuile avec réservoirs (HypeHype, SIGGRAPH 2025) | tuiles de 128×128 px gardant 16 lumières, rééchantillonnées en 1 à 4 par petite tuile | Adreno 610 : +0,66 ms par rapport au soleil seul ; Adreno 830 et RTX 4070 portable : +0,35 ms ; 50 lumières : +1,5 ms (téléphone d'entrée), environ +0,5 ms (haut de gamme, portable) ; 500 lumières : 0,02 ms pour la grande tuile **source** | réservoirs par case : voisin des brevets (ci-dessous) |
-| Tirage stochastique guidé par l'historique (MegaLights de l'app de référence) | tirage par pixel guidé | — | exige rayons, champs de distance ou ombres virtuelles ; coût en lumières par cellule (SHG-F12) **source** (spec) |
+| Tirage stochastique guidé par l'historique (l'éclairage à très grand nombre de lumières de l'app de référence de l'app de référence) | tirage par pixel guidé | — | exige rayons, champs de distance ou ombres virtuelles ; coût en lumières par cellule (SHG-F12) **source** (spec) |
 | ReSTIR | réutilisation de réservoirs | — | **écarté (DEC-149)** |
 
 **Ce que nos specs prévoient.** EX-2 (coût borné par pixel et cellule, non par lumière), EX-4
@@ -406,7 +406,7 @@ multiplie par plus de 1,5 (MBOIT), plus de 1,3 (WBOIT), environ 1,05 (AVBOIT). D
 scènes, MBOIT et WBOIT laissent des surfaces « passer au travers » d'autres ; seul AVBOIT
 résout du verre derrière du verre à grande distance. Retours : plus de tri manuel pour les
 décors, mais des plaintes d'artistes d'effets dont l'ordre truqué ne marche plus : la physique
-donne une image juste, pas toujours voulue. **source** Epic documente aussi une option AVBOIT
+donne une image juste, pas toujours voulue. **source** l'app de référence documente aussi une option AVBOIT
 (existence). **Brevets pour AVBOIT, WBOIT, MBOIT : non cherchés.**
 
 *Réfraction.* La transmittance seule ne réfracte pas : copie de la scène opaque, épaisseur (par
@@ -452,7 +452,7 @@ ellipsoïdes, textures de densité). **Publié.** Hillaire, Frostbite (SIGGRAPH 
 sur la caméra (froxels), extinction en cascades, particules voxélisées dedans, **tuiles de 16×16
 qui partagent les listes de lumières**, une diffusion de lumière par froxel, intégrée le long du
 rayon. **source** (page EA) ; coûts en ms **non lus**. AVBOIT réutilise une grille de type
-froxel (2.11) ; MegaLights range les volumes dans son périmètre. **source**
+froxel (2.11) ; l'éclairage à très grand nombre de lumières de l'app de référence range les volumes dans son périmètre. **source**
 
 **Recommandation.** (1) **Un seul volume de froxels** pour le brouillard global, les volumes
 locaux et l'extinction de l'OIT, avec la même liste de lumières (EX-12) ; (2) volumes injectés

@@ -24,7 +24,7 @@ Avant d'agir, lis aussi `docs/specs/A-FAIRE-DANS-L-ORDRE.md` : il dit où en est
 | # | Règle | Détail |
 |---|-------|--------|
 | 1 | **Lire, spécifier, concevoir — jamais traduire, jamais pareil.** Chaque système suit : étude de recherche (DEC-140) → lecture → spec → design → **STOP** → code → mesures → rapport. | `docs/regles/01-lire-specifier-concevoir.md` |
-| 2 | **Toujours mieux que l'app de référence, dans tous les cas.** Chaque design traite les seize défauts D1–D16, applique les techniques les plus récentes — **vérifiées sur internet à chaque design, amendement de méthode et lot qui écrit un algorithme (DEC-313)** —, et dit par quelle mesure il fait mieux. L'app de référence est le minimum : plus d'images par seconde, pour une image plus belle. | `docs/regles/02-defauts-a-eviter.md`, `03-techniques-de-pointe.md`, `05-criteres-chiffres.md` |
+| 2 | **Toujours mieux que l'app de référence, dans tous les cas.** Chaque design traite les seize défauts D1–D16, applique les techniques les plus récentes — **vérifiées sur internet à chaque design, amendement de méthode et lot qui écrit un algorithme (DEC-313)** —, et dit par quelle mesure il fait mieux. L'app de référence est le minimum : plus d'images par seconde, pour une image plus belle. | `docs/regles/02-defauts-a-eviter.md`, `docs/regles/03-techniques-de-pointe/00-sommaire.md`, `05-criteres-chiffres.md` |
 | 3 | **Tout est pilotable.** Toute action du moteur se joue depuis un terminal, par MCP et par UTCP. | `docs/regles/09-tout-pilotable.md` |
 | 4 | **Tout est réglable.** Rien n'est en dur : toute valeur a un défaut et se modifie. | `docs/regles/10-tout-reglable.md` |
 
@@ -57,7 +57,7 @@ le dossier de l'`unsafe` fait (DEC-086).
 ## Tout en Rust
 
 Le moteur, l'éditeur, les outils et les jeux créés avec le moteur s'écrivent en Rust.
-Aucun Blueprint, aucun script visuel, aucun C++. Seule exception : les shaders, qui
+Aucun script visuel, aucun C++. Seule exception : les shaders, qui
 s'écrivent en Slang ou en Rust, au choix du projet. Un graphe de matière reste permis :
 il décrit une apparence, pas une logique.
 
@@ -94,15 +94,16 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 | **Quoi faire ensuite, et où en est le projet** | `docs/specs/A-FAIRE-DANS-L-ORDRE.md` : une case par spec, la première non cochée d'abord ; rien d'autre ne décide de l'ordre |
 | Les specs | `docs/specs/P#-<chantier>/NNN-<sujet>/` : seulement des fichiers `NNN-….md` (la spec ; tant qu'elle n'est pas écrite, l'étude qui servira à l'écrire) et `rapport.md` quand elle est faite ; plus aucun amendement (ordre du mainteneur du 2026-12-18) |
 | Le brief d'un chantier | `docs/specs/P#-<chantier>/000-presentation-du-chantier/` |
+| Une étude, un design, un rapport | une étude : `docs/specs/P#-<chantier>/NNN-<sujet>/NNN-etude-<sujet>.md`, dans le dossier de sa spec ; un design : le fichier `*-sommaire-et-validation.md` de la spec et ses parties numérotées, dans le même dossier ; un rapport : `rapport.md` dans ce dossier (le rapport d'un chantier : `docs/specs/P#-<chantier>/000-presentation-du-chantier/rapport.md`) |
 | Le brief d'origine | `docs/regles/00-brief.md` |
 | Les règles | `docs/regles/` |
-| Les décisions et les questions ouvertes | `docs/regles/13-decisions.md` et `docs/regles/13-decisions-*.md` ; le texte intégral : `docs/regles/14-decisions-texte-complet*.md` |
+| Les décisions et les questions ouvertes | `docs/regles/13-decisions.md` (une ligne par décision) ; le texte intégral : `docs/regles/14-decisions-texte-complet.md` |
 | Le plan et la ligne de conduite | `docs/regles/15-plan-d-action.md` |
 | Ton rôle | `.claude/agents/<role>.md` ; leur lancement : `docs/regles/12-lancer-les-agents.md` |
 | Les gabarits (spec, design, rapport, banc) | `docs/regles/gabarits/` |
 | Trillion3D, la cible web : des notions | `docs/regles/11-trillion3d.md` |
 | La documentation technique, rangée par langue (anglais d'abord) | `docs/help/` |
-| Le découpage en crates | `docs/regles/crates.md` |
+| Le découpage en crates | `docs/regles/16-decoupage-en-crates.md` |
 | La machine de mesure | `docs/regles/08-machine-de-reference.md` |
 
 ## Rôles
@@ -214,7 +215,7 @@ commit ; un chiffre d'une plateforme ne vaut pas pour une autre.
   (DEC-240) ; son code attend la validation de chaque design et la porte de P1, sauf celui
   des crates-frontière de `gpu.md`, qui part dès ce design validé (DEC-242). Et les lots du
   chemin de la première fenêtre partent avant la porte de P1 (DEC-258) : leur liste est dans
-  `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-lots.md`.
+  `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`.
 - Coder quoi que ce soit, même un aperçu provisoire hors de `crates/`, sans la spec, l'étude et le
   design de son sujet dans la consigne (DEC-260) : les specs se respectent ; le compte rendu dit
   section par section ce qui est suivi et ce qui ne l'est pas encore.

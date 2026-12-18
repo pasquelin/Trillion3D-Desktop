@@ -1,7 +1,7 @@
 # P1 — demandes de bancs préparatoires
 
 Un design qui choisit par la mesure ne fait écrire aucun code du moteur avant sa validation
-(`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte »). Quand la mesure ne
+(`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la porte »). Quand la mesure ne
 porte que sur des bibliothèques tierces ou des appels de la plateforme, l'architecte demande
 un **banc préparatoire** : un agent de mesures l'écrit dans `bench/`, hors du workspace.
 
@@ -56,7 +56,7 @@ Sous Windows, les trois formes passent par la socket de domaine Unix de `uds_win
 locale TCP avec le jeton en repli (le design, §3.1.1 et §3.9.1, DEC-189 ; il explique aussi pourquoi
 pas un tube nommé) ; Windows n'est pas mesuré ici (`prep-commandes-socket-windows`, plus tard).
 
-Règle : `docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte ». Ces quatre
+Règle : `docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la porte ». Ces quatre
 bancs ne portent que sur des bibliothèques tierces : aucune logique du moteur, aucun
 `unsafe` écrit dans le banc (un allocateur qui compte passe par une bibliothèque éprouvée,
 choisie et citée par l'agent de mesures). Un banc à la fois, sur la machine de mesure du moment
@@ -609,7 +609,7 @@ passe du design ; le 2026-11-18, après la mesure de `prep-memoire` : version de
 DEC-118 et suite demandée, en fin de page). Versée à `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`. Pour l'agent de
 mesures (rôle `mesures`, modèle `opus` pour écrire le banc). Chaque question ci-dessous
 tranche un choix du design, qui reprend sa règle en une phrase (§12 de `core.md`, table
-« Chaque choix qu'un banc tranche »). Règles : `docs/regles/03-techniques-de-pointe.md`
+« Chaque choix qu'un banc tranche »). Règles : `docs/regles/03-techniques-de-pointe/00-sommaire.md`
 (« Mesurer avant la porte »), `docs/regles/05-criteres-chiffres.md`, `bench/README.md`,
 `docs/regles/gabarits/banc.md`.
 
@@ -1177,7 +1177,7 @@ base, T-BUILD-2, couvre déjà une partie du besoin) ?
 ## Demande de bancs préparatoires — design `ecs.md` (P1)
 
 Auteur : l'architecte de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`, le 2026-11-17 ; version à jour de la relecture de conformité du design (quatrième version : DEC-105, tranches suivies, découpage laissé à l'ordonnanceur, somme de flottants par arbre aligné, Q-ECS11) ; puis, le 2026-11-18, la toolchain 1.100.0 (DEC-118) et la mesure avec les réponses de l'auteur (dernière section). Ce fichier se lit seul ; il est versé ici, dans `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`. Pour l'agent de mesures
-(rôle `mesures`, modèle `opus` pour écrire le banc). Règles : `docs/regles/03-techniques-de-pointe.md`
+(rôle `mesures`, modèle `opus` pour écrire le banc). Règles : `docs/regles/03-techniques-de-pointe/00-sommaire.md`
 (« Mesurer avant la porte »), `docs/regles/05-criteres-chiffres.md`, `bench/README.md`,
 `docs/regles/gabarits/banc.md`. Les contraintes communes sont **celles de la demande de `core.md`**
 (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, section « Contraintes communes ») : aucune logique du moteur,
@@ -1894,7 +1894,7 @@ distance relative (sinon, défaut, revu avant la porte) ; la forme (b) est publi
 Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui conduit le chantier
 (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §1.8), sur `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` au commit `920ae5c` : §3.19 (« Regrouper par
 clé », « Un seul index de cases »), §3.22.1, §4 (`CellKey`), §8 (ligne T-MON-1), §12 (ligne « clé de
-cellule ») et §14 (L3) ; sur T-MON-1 (`docs/regles/03-techniques-de-pointe.md`), DEC-217 et DEC-130
+cellule ») et §14 (L3) ; sur T-MON-1 (`docs/regles/03-techniques-de-pointe/00-sommaire.md`), DEC-217 et DEC-130
 (`docs/regles/13-decisions.md`), et sur `docs/specs/000-etudes/006-monde/etudes/etude-monde-ouvert.md` §8. Aucun chiffre
 ci-dessous n'est une mesure.
 
@@ -2119,7 +2119,7 @@ fiche les posait :
 Date : 2026-11-17. Demandeur : l'architecte de `frame.md`. Destinataire : l'agent qui conduit
 le chantier, qui confie l'écriture à un agent de mesures (`opus` pour écrire le banc).
 
-Règles communes (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte » ;
+Règles communes (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la porte » ;
 `bench/README.md`) : projet Cargo autonome hors du workspace, toolchain 1.100.0 (DEC-118),
 édition 2024, `unsafe_code = "forbid"`, aucune logique du moteur, aucun nom de l'app de référence, un seul banc
 à la fois sur la machine, profil release **au niveau de CPU de la machine de mesure**, lu sur elle
@@ -2556,7 +2556,7 @@ décide**. Les budgets absolus ne changent pas (5 µs, 50 µs, 20 µs, 90 %, 1 m
 de B4). La condition de ± 30 % de B4 n'est plus une règle : manquée (0 % des démarrages), elle est
 remplacée par la règle de `ordonnanceur.md` §3.25 point 5 (la méthode la plus proche de B1 au-delà du
 bruit l'emporte ; amendement du 2026-11-19).
-Règle : `docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte ». Ce banc ne
+Règle : `docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la porte ». Ce banc ne
 porte que sur des **bibliothèques tierces** et des **appels de la plateforme passés par
 elles** : il ne contient aucune logique du moteur (ni graphe de frame, ni file de
 travail écrite par nous, ni boucle de worker à nous) et aucun `unsafe` écrit dans le
@@ -3191,7 +3191,7 @@ Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui cond
 (panique attrapée par système), §8 (ligne T-JEU-8), §9 (`task.panic.on_system`), §12 (ligne « panique
 d'un système ») et §13 (lignes DEC-204 et T-BUILD-1 amendé) ; sur `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` §8 (ligne
 T-BUILD-1 amendé) et §15.18 (profils `game-release`, `panic = "unwind"`, et `web-release`,
-`panic = "abort"`) ; sur T-JEU-8, T-BUILD-1 et T-WEB-2 (`docs/regles/03-techniques-de-pointe.md`),
+`panic = "abort"`) ; sur T-JEU-8, T-BUILD-1 et T-WEB-2 (`docs/regles/03-techniques-de-pointe/00-sommaire.md`),
 DEC-204, DEC-130 et DEC-215. **Les parties A à F et la seconde passe ne changent pas.** Aucun chiffre
 ci-dessous n'est une mesure.
 
@@ -3850,7 +3850,7 @@ sur machine calme sont listées plus bas.)
 ## Demande de bancs préparatoires — design `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` (P1)
 
 Demandeur : architecte de `reglages.md`, le 2026-11-17 ; **mise à jour de la seconde passe** (même jour) : les fichiers de réglages se lisent par un analyseur de syntaxe qui garde la position de chaque valeur, puis par le lecteur de valeurs piloté par la réflexion (`ecs.md` §3.14, voie (a)) ; plus aucune dérivation `serde` sur nos types. **Dernier alignement** : le lecteur de valeurs est `ReflectReader` (à événements, sans `serde`) ; `toml_edit` se mesure sans son option `serde`. Destinataire : un agent de
-mesures (`opus` pour écrire le banc). Règle : `docs/regles/03-techniques-de-pointe.md`,
+mesures (`opus` pour écrire le banc). Règle : `docs/regles/03-techniques-de-pointe/00-sommaire.md`,
 « Mesurer avant la porte ». Ces bancs ne portent que sur des bibliothèques tierces : ils
 ne contiennent aucune logique du moteur, n'entrent dans aucune crate, et passent la
 relecture complète et la conformité avant leur mesure réelle, seuls sur la machine.
@@ -4039,7 +4039,7 @@ Q-SC2 : le découpage vectorisé ; Q-SC6 et règle 6 : ce que fait une synchroni
 établi dans le source de la bibliothèque standard ; `rustix` ; règle 7). La table des questions et
 les règles de décision font foi dans le design (`docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` §12) ; cette demande en est
 le document de travail, pour l'agent qui écrira le banc. Pour l'agent de mesures
-(rôle `mesures`, modèle `opus` pour écrire le banc). Règles : `docs/regles/03-techniques-de-pointe.md`
+(rôle `mesures`, modèle `opus` pour écrire le banc). Règles : `docs/regles/03-techniques-de-pointe/00-sommaire.md`
 (« Mesurer avant la porte »), `docs/regles/05-criteres-chiffres.md`, `bench/README.md`,
 `docs/regles/gabarits/banc.md`. Les contraintes communes sont **celles de la demande de `core.md`**
 (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, « Contraintes communes ») : aucune logique du moteur, aucun

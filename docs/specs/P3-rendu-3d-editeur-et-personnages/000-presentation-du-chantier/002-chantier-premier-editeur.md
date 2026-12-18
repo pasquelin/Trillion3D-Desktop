@@ -15,7 +15,7 @@ Décision du mainteneur, questionnaire du 2026-12-03 : « on le jete pas on a tr
 
 ## Études d'entrée obligatoires (DEC-150)
 
-Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe/00-sommaire.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
@@ -58,7 +58,7 @@ chantier, par des agents lecteur-spec :
 | `editeur.md` | panneaux ancrables et disposition persistée, arbre de scène, manipulateurs (accrochage, espaces de coordonnées, sélection du manipulateur), navigation de caméra et vues multiples, raccourcis et leurs contextes, points d'accroche des panneaux (l'extensibilité complète se lit pour P8) |
 
 Lancer de l'app de référence est permis pour saisir le fonctionnement d'ensemble d'un outil de l'éditeur
-quand le source ne suffit pas (DEC-068, `docs/regles/06-methode-lecture-ue.md`). Ce qu'on
+quand le source ne suffit pas (DEC-068, `docs/regles/06-methode-de-lecture-de-l-app-de-reference.md`). Ce qu'on
 y voit se décrit en mots propres ; aucun nom de panneau ou d'outil n'en sort.
 
 ## L'interface de Trillion3D (DEC-019, DEC-060, DEC-081)

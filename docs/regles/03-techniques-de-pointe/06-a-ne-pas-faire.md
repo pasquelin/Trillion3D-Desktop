@@ -1,5 +1,5 @@
 # Techniques de pointe à appliquer — partie 6/7
-Index : [03-techniques-de-pointe.md](../03-techniques-de-pointe.md)
+Index : [00-sommaire.md](00-sommaire.md)
 
 ### À ne pas faire
 

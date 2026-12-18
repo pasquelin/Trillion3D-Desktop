@@ -198,7 +198,7 @@ Défauts locaux relevés par la spec :
 ## 8. Techniques appliquées
 
 Le chemin de chaque plateforme et son état viennent de la table des chemins du §3.5. Identifiants
-de `docs/regles/03-techniques-de-pointe.md`.
+de `docs/regles/03-techniques-de-pointe/00-sommaire.md`.
 
 | Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de mesure |
 |-----------|:---:|:---:|---------|------------------------------------|
@@ -240,7 +240,7 @@ de `docs/regles/03-techniques-de-pointe.md`.
 
 ### État de l'art
 
-Règle : `docs/regles/03-techniques-de-pointe.md`, « État de l'art à chaque design » (DEC-070).
+Règle : `docs/regles/03-techniques-de-pointe/00-sommaire.md`, « État de l'art à chaque design » (DEC-070).
 Sources lues le 2026-11-27 (§3.2) ou reprises de l'étude verrouillée, dont les repères sont
 gardés.
 

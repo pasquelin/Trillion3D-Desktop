@@ -159,7 +159,7 @@ Tiré de `ADS: docs/ci/adr/ADR-17…23`, `docs/fr/audits/`, `.agents/audits/pyto
 
 | Règle | Ce que cela donne |
 |---|---|
-| Tout en Rust (`T3DD: docs/regles/04-stack-imposee.md:6-25`) | Pas de Python. Moteur d'inférence = bibliothèque Rust ou liaison vers une bibliothèque C/C++ **admise par la liste de la stack** (comme Jolt, meshoptimizer). Aucun Blueprint ni script. |
+| Tout en Rust (`T3DD: docs/regles/04-stack-imposee.md:6-25`) | Pas de Python. Moteur d'inférence = bibliothèque Rust ou liaison vers une bibliothèque C/C++ **admise par la liste de la stack** (comme Jolt, meshoptimizer). Aucun script visuel ni script. |
 | Licences permissives (DEC-061, `T3DD: deny.toml:23-34`) | `deny.toml` ne liste que MIT, Apache-2.0 (+LLVM), BSD-2/3, ISC, Zlib, BSL-1.0, CC0, Unicode. **Pas de CC-BY-4.0** dans `deny.toml` (c'est une licence de données, `cargo-deny` ne juge que des crates) : une règle de licence **des poids** reste à écrire. Attention au piège connu : la racine de certificats `webpki-roots` est sous CDLA-Permissive-2.0, donc refusée (c'est ce que DEC-061 a coupé dans `quinn`) [non vérifié pour la pile HTTP : à contrôler avec `cargo deny`] ; il faudra utiliser le magasin de certificats du système. |
 | Module au choix, absent du jeu livré (DEC-101, DEC-113) | Outil **d'éditeur**, jamais du jeu ; marque « développement seulement » (`core.md` Q9) ; la sortie « production » ne l'embarque pas. Un jeu n'embarque aucun poids. |
 | Rien ne bloque une frame | Téléchargement, empreinte, chargement et inférence hors du fil de rendu, dans un process enfant à priorité basse (qualité de service de macOS : voir `core-taches-threads`). L'interface de l'éditeur ne fait qu'afficher une progression. |

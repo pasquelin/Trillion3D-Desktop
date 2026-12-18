@@ -1,5 +1,5 @@
 # Techniques de pointe à appliquer — partie 2/7
-Index : [03-techniques-de-pointe.md](../03-techniques-de-pointe.md)
+Index : [00-sommaire.md](00-sommaire.md)
 
 ## Techniques retenues par le tour de recherche (DEC-150)
 
@@ -26,7 +26,7 @@ refuse un design qui les ignore.
   foules), `T-PHY` (physique), `T-ANI` (animation), `T-FILM`, `T-CAO`, `T-PV` et `T-XR` (usages hors jeu : cinéma et vidéo, architecture et industrie, production virtuelle, réalité virtuelle et augmentée), `T-AUD` (audio), `T-UI` (interface en jeu), `T-MON` (grands mondes), `T-EFX` (effets visuels), `T-JEU` (code de jeu et mécaniques de jeu), `T-EDI` (éditeur), `T-WEB` (export web) et `T-NON` (à ne pas faire). `T-DOC-1` à `T-DOC-4` sont réservés aux lignes que `scene.md` propose pour sa
   validation ; les lignes de cette section continuent à partir de `T-DOC-5`.
 
-**Études citées** (toutes dans `docs/references/`) :
+**Études citées** (chacune dans le dossier de sa spec, sous `docs/specs/`) :
 
 | Sigle | Étude |
 |-------|-------|

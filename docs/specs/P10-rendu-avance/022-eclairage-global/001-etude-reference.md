@@ -1,28 +1,28 @@
-# Spec — Illumination globale temps réel (Lumen) et ray tracing matériel
+# Spec — Illumination globale temps réel (l'éclairage global de l'app de référence) et ray tracing matériel
 
 | | |
 |---|---|
 | **Chantier** | P10 |
 | **Statut** | BROUILLON |
-| **Version UE lue** | 5.8 |
+| **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-11-16, complétée le 2026-12-05 |
-| **Modules UE parcourus** | Renderer, RenderCore, Engine, RHI, MetalRHI, MeshUtilities |
+| **Modules de l'app de référence parcourus** | Renderer, RenderCore, Engine, RHI, MetalRHI, MeshUtilities |
 | **Design associé** | `docs/design/illumination-globale.md` |
 
 ## 1. Périmètre
 
 Cette spec couvre :
 
-- l'illumination globale diffuse et les réflexions temps réel de Lumen : représentation de la scène (cache de surface, champs de distance par mesh, champ de distance global), rassemblage final, cache de radiance en espace monde, réflexions, translucidité, ciel et émissifs ;
-- la variante de Lumen par ray tracing matériel (éclairage des impacts par le cache de surface ou évalué au point d'impact) ;
+- l'illumination globale diffuse et les réflexions temps réel de l'éclairage global de l'app de référence : représentation de la scène (cache de surface, champs de distance par mesh, champ de distance global), rassemblage final, cache de radiance en espace monde, réflexions, translucidité, ciel et émissifs ;
+- la variante de l'éclairage global de l'app de référence par ray tracing matériel (éclairage des impacts par le cache de surface ou évalué au point d'impact) ;
 - l'infrastructure de ray tracing matériel dont elle dépend : structures d'accélération, instances, budgets, maillages de repli de la géométrie virtualisée, état sur Metal ;
-- MegaLights, l'éclairage direct stochastique pour très grand nombre de lumières (4.4), le rassemblage par réservoirs (4.5) et le débruitage des reflets (4.6).
+- L'éclairage à très grand nombre de lumières de l'app de référence, l'éclairage direct stochastique pour très grand nombre de lumières (4.4), le rassemblage par réservoirs (4.5) et le débruitage des reflets (4.6).
 
-Elle laisse à d'autres specs : les ombres virtuelles (`ombres-virtuelles`), la géométrie virtualisée Nanite elle-même (`geometrie-virtualisee`), l'éclairage direct clusterisé (`renderer-shading-et-eclairage`), le graphe de rendu (`render-graph`) et la RHI (`rhi`). Elle renvoie à ces specs quand le comportement de Lumen s'y appuie sans le redéfinir.
+Elle laisse à d'autres specs : les ombres virtuelles (`ombres-virtuelles`), la géométrie virtualisée la géométrie virtualisée de l'app de référence elle-même (`geometrie-virtualisee`), l'éclairage direct clusterisé (`renderer-shading-et-eclairage`), le graphe de rendu (`render-graph`) et la RHI (`rhi`). Elle renvoie à ces specs quand le comportement de l'éclairage global de l'app de référence s'y appuie sans le redéfinir.
 
 ## 2. Rôle du système
 
-Lumen fournit un éclairage indirect diffuse et des réflexions spéculaires dynamiques, sans pré-calcul, pour des scènes dont la géométrie, les lumières et le ciel changent. Le système :
+L'éclairage global de l'app de référence fournit un éclairage indirect diffuse et des réflexions spéculaires dynamiques, sans pré-calcul, pour des scènes dont la géométrie, les lumières et le ciel changent. Le système :
 
 - maintient une représentation simplifiée et persistante de la scène (cartes de surface éclairées, champs de distance) interrogeable par rayons ;
 - capture les matériaux des surfaces dans un atlas, puis les éclaire en continu (lumière directe, rebonds) par petites fractions à chaque frame ;
@@ -32,13 +32,13 @@ Lumen fournit un éclairage indirect diffuse et des réflexions spéculaires dyn
 - peut remplacer le lancer de rayons logiciel par du ray tracing matériel, au prix d'une scène d'accélération maintenue à chaque frame ;
 - expose des budgets et des vitesses de mise à jour pour arbitrer qualité, retard de l'éclairage et coût.
 
-Le moteur dépend de lui pour l'éclairage ambiant de tout le contenu opaque, pour les réflexions, pour la lumière indirecte dans les volumes (brouillard, translucidité) et, via l'infrastructure de ray tracing, pour d'autres effets (ombres stochastiques, MegaLights).
+Le moteur dépend de lui pour l'éclairage ambiant de tout le contenu opaque, pour les réflexions, pour la lumière indirecte dans les volumes (brouillard, translucidité) et, via l'infrastructure de ray tracing, pour d'autres effets (ombres stochastiques, l'éclairage à très grand nombre de lumières de l'app de référence).
 
 ## 3. Vocabulaire
 
-| Terme public UE | Notion neutre | Remarque |
+| Terme public de l'app de référence | Notion neutre | Remarque |
 |-----------------|---------------|----------|
-| Lumen | système d'illumination globale et de réflexions temps réel | contient plusieurs sous-systèmes ci-dessous |
+| L'éclairage global de l'app de référence | système d'illumination globale et de réflexions temps réel | contient plusieurs sous-systèmes ci-dessous |
 | Surface Cache | atlas de cartes de surface (albédo, normale, profondeur, émissif) et de leur éclairage | représentation éclairée de la scène que les rayons lisent |
 | Mesh Cards | petit ensemble de plans orientés autour d'un mesh, générés hors ligne | un mesh en porte au plus 32 |
 | Mesh Distance Field | champ de distance signée par asset, par mesh | voxels de faible résolution, flux par niveaux de détail |
@@ -54,14 +54,14 @@ Le moteur dépend de lui pour l'éclairage ambiant de tout le contenu opaque, po
 | Translucency Volume | volume froxel de lumière indirecte pour les surfaces translucides | |
 | Far Field | représentation lointaine en ray tracing matériel, au-delà de la scène proche | désactivée par défaut |
 | BLAS / TLAS | structure d'accélération de géométrie / de scène | |
-| Nanite (repli) | maillage de repli simplifié utilisé pour le ray tracing | mode par défaut ; autres modes : géométrie streamée, clusters |
-| MegaLights | éclairage direct stochastique pour très grand nombre de lumières | expérimental, exige le ray tracing matériel |
+| La géométrie virtualisée de l'app de référence (repli) | maillage de repli simplifié utilisé pour le ray tracing | mode par défaut ; autres modes : géométrie streamée, clusters |
+| L'éclairage à très grand nombre de lumières de l'app de référence | éclairage direct stochastique pour très grand nombre de lumières | expérimental, exige le ray tracing matériel |
 
 ## 4. Flux de bout en bout
 
-### 4.1 Une frame avec Lumen par défaut (rassemblage par sondes écran, lancer logiciel)
+### 4.1 Une frame avec l'éclairage global de l'app de référence par défaut (rassemblage par sondes écran, lancer logiciel)
 
-1. **Début de frame, tâches parallèles à la visibilité.** Sur des threads de tâches, le système met à jour la scène Lumen : ajouts et retraits de groupes de primitives et de cartes (paquets de 128), lecture du retour d'usage envoyé par le GPU lors de frames précédentes (jusqu'à 4 lectures en vol, donc plusieurs frames de retard), décision des pages à capturer sous budget. Une autre tâche rassemble les lumières utiles à la surface cache.
+1. **Début de frame, tâches parallèles à la visibilité.** Sur des threads de tâches, le système met à jour la scène de l'éclairage global de l'app de référence : ajouts et retraits de groupes de primitives et de cartes (paquets de 128), lecture du retour d'usage envoyé par le GPU lors de frames précédentes (jusqu'à 4 lectures en vol, donc plusieurs frames de retard), décision des pages à capturer sous budget. Une autre tâche rassemble les lumières utiles à la surface cache.
 2. **Capture des cartes.** Après la préparation de la géométrie virtualisée, les cartes demandées sont rasterisées en projection orthographique dans un atlas de capture temporaire (maillages classiques et géométrie virtualisée), puis recopiées, compressées au passage, dans l'atlas persistant. Les couches sont : profondeur, albédo, normale, émissif. Une carte réallouée à une autre résolution recopie son éclairage précédent.
 3. **Éclairage du cache de surface (calcul asynchrone si possible).** Un histogramme de priorité sur toutes les pages choisit quelles tuiles de 8 par 8 texels sont mises à jour cette frame, séparément pour la lumière directe et pour l'indirect. La lumière directe est calculée par tuile (jusqu'à 8 lumières par tuile), avec ombres hors écran tracées dans les champs de distance ou en ray tracing matériel. La Radiosity trace des rayons depuis des sondes posées sur les cartes (une par 4 texels, 4 par 4 rayons), les filtre et les intègre. Un dernier passage combine albédo, émissif, direct et indirect dans l'atlas d'éclairage final, que tous les rayons liront.
 4. **Champ de distance global et cache de radiance.** Le champ global est mis à jour de façon partielle (nouvelles zones exposées par le déplacement de caméra, objets modifiés). Le cache de radiance monde marque les sondes réellement utilisées par l'écran, réutilise celles de la frame précédente, et en retrace un nombre borné (100 par frame par défaut) selon leur priorité.
@@ -83,7 +83,7 @@ Même sans mouvement : la liste de pages est reparcourue en entier, l'histogramm
 - **Changement de taille d'atlas, de format d'éclairage ou de pré-exposition mise en cache** : toutes les cartes sont retirées et recapturées.
 - **Pipelines de ray tracing matériel non compilés** : un matériau noir opaque remplace les impacts jusqu'à la fin de la compilation en arrière-plan.
 
-### 4.4 Éclairage direct stochastique à nombreuses lumières (MegaLights)
+### 4.4 Éclairage direct stochastique à nombreuses lumières (l'éclairage à très grand nombre de lumières de l'app de référence)
 
 Lu à fond le 2026-12-05. Ce n'est pas du rééchantillonnage entre pixels : c'est un échantillonnage de lumières par pixel, suivi d'un seul rayon d'ombre par échantillon, puis d'un débruitage. Il remplace l'éclairage direct clusterisé pour les lumières qui s'y inscrivent ; il exige du ray tracing matériel (le lancer logiciel existe mais est éteint par défaut), il est éteint par défaut au niveau du projet, et les lumières directionnelles n'y sont pas admises par défaut.
 
@@ -101,7 +101,7 @@ Chaîne par vue, dans l'ordre :
 
 Passes annexes : l'éclairage direct des volumes (brouillard volumétrique, volume de translucidité) suit la même méthode sur une grille de voxels (échantillons par voxel, historique, filtres) ; une variante dédiée à la couche translucide avant ; une variante pour les cheveux (échantillons par pixel propres, sous-pixel) ; un mode de référence qui boucle plusieurs passes complètes avec une séquence de nombres aléatoires plutôt que du bruit bleu, pour produire une image de comparaison ; plusieurs passes peuvent tourner en calcul asynchrone (volume, génération d'échantillons) quand le matériel l'admet.
 
-#### 4.4.1 Débruitage de MegaLights
+#### 4.4.1 Débruitage de l'éclairage à très grand nombre de lumières de l'app de référence
 
 Sorties de la résolution : éclairage diffus, éclairage spéculaire, confiance. Le **temporel** reprojette l'historique (filtre bicubique quand l'empreinte de lecture est entièrement valide, sinon moyenne des quatre voisins pondérée par leur validité), corrige la pré-exposition, travaille en luminance et chrominance, borne l'historique par le voisinage courant (moyenne et écart-type), avec un adoucissement : plus l'historique est loin du voisinage, plus sa confiance baisse et plus la fenêtre d'accumulation raccourcit. La longueur d'accumulation maximale est de 12 images, ramenée à 4 au minimum sur un échec d'historique, et plafonnée par la confiance d'ombrage. Les deux premiers moments de la luminance (moyenne et moyenne des carrés) sont conservés par pixel pour estimer la variance sans surcoût. Une quantification stochastique est appliquée avant écriture, car on mélange lentement l'historique à travers un format à faible précision. Le **spatial** n'agit que là où le bruit le justifie : en désocclusion (moins de deux images accumulées), la variance est estimée spatialement sur un voisinage de 5 sur 5 avec le noyau élargi ; sinon il ne filtre que si l'historique est assez long (au moins huit images) ou si l'écart-type spatial de la confiance de l'historique dépasse un seuil. Il ne filtre que si l'écart-type normalisé dépasse 0,2 (désocclusion) ou 0,5 ; le noyau a un rayon de 8 pixels et 4 échantillons, pondérés par la profondeur et la normale. Le commentaire du code précise que l'anticrénelage temporel de l'image nettoie le reste sans flou supplémentaire. Le filtre spatial est la dernière passe à écrire dans la couleur de la scène ; il gère aussi le damier de la diffusion sous la surface.
 
@@ -142,7 +142,7 @@ Réflexions tracées par ray tracing matériel : le lancer matériel est actif p
 | sortie | réflexions (rugosité faible à moyenne) | composition, translucidité | chaque frame | |
 | sortie | éclairage de surface cache pour d'autres systèmes | brouillard, translucidité | chaque frame | |
 | sortie | demandes de résidence de pages haute résolution | retour GPU vers CPU | chaque frame, retard de plusieurs frames | |
-| sortie | scène d'accélération (TLAS) et SBT | MegaLights, autres effets de ray tracing | chaque frame | |
+| sortie | scène d'accélération (TLAS) et SBT | L'éclairage à très grand nombre de lumières de l'app de référence, autres effets de ray tracing | chaque frame | |
 | entrée | capacités RHI (inline, shaders RT, indirect, async, compaction) | RHI | init | conditionne les chemins |
 
 Contrat attendu des autres systèmes : une scène qui peut ajouter ou retirer des primitives sans hitch, un graphe de rendu qui permet des passes asynchrones sur la file de calcul, des capacités RHI déclarées, et des données hors ligne (cartes, champs de distance).
@@ -150,7 +150,7 @@ Contrat attendu des autres systèmes : une scène qui peut ajouter ou retirer de
 ## 6. Modèle d'exécution
 
 **Threads.**
-- La mise à jour de la scène Lumen est une tâche parallèle (paquets de 128 primitives ou cartes), lancée tôt et attendue plus tard par le thread de rendu. La collecte des lumières est une autre tâche.
+- La mise à jour de la scène de l'éclairage global de l'app de référence est une tâche parallèle (paquets de 128 primitives ou cartes), lancée tôt et attendue plus tard par le thread de rendu. La collecte des lumières est une autre tâche.
 - Le thread de rendu construit le graphe, lit les retours GPU (verrouillage de tampons de lecture), alloue les pages, remplit le tableau des cartes.
 - Le calcul asynchrone sert à l'éclairage de scène, au rassemblage, parfois aux réflexions. Avec le ray tracing matériel, il n'est permis que si la RHI sait lancer des rayons en asynchrone ou si les passes sont inline.
 - La construction de la scène d'accélération sur le CPU : collecte parallèle des primitives, groupage d'instances, tâches de liaison de matériaux ; le TLAS lui-même se construit sur le GPU.
@@ -159,11 +159,11 @@ Contrat attendu des autres systèmes : une scène qui peut ajouter ou retirer de
 - La table de pages, l'allocateur, les groupes de primitives vivent côté CPU, propriété du thread de rendu et des tâches de mise à jour qui se terminent avant leur usage.
 - Les atlas, les sondes, les historiques sont des ressources GPU persistantes, par vue.
 
-**Ordre dans la frame.** collecte et mise à jour de la scène Lumen, mise à jour du champ global, capture de cartes, éclairage de la surface cache, mise à jour du cache de radiance, passe de géométrie, rassemblage (placement, rayons, traçage, filtrage, intégration, temporel), réflexions, translucidité, composition. La scène d'accélération est prête avant tout passage qui l'utilise ; avec le rassemblage asynchrone, le système attend sa construction avant de lancer le travail.
+**Ordre dans la frame.** collecte et mise à jour de la scène de l'éclairage global de l'app de référence, mise à jour du champ global, capture de cartes, éclairage de la surface cache, mise à jour du cache de radiance, passe de géométrie, rassemblage (placement, rayons, traçage, filtrage, intégration, temporel), réflexions, translucidité, composition. La scène d'accélération est prête avant tout passage qui l'utilise ; avec le rassemblage asynchrone, le système attend sa construction avant de lancer le travail.
 
 **Parallélisme.** Les passes d'éclairage de scène et le rassemblage peuvent se recouvrir avec le graphique si la RHI le permet. Les captures de cartes, les lectures de retour GPU et la scène d'accélération introduisent des attentes entre files.
 
-**Limites de vues.** Le nombre de vues pour lesquelles Lumen travaille est borné ; les vues secondaires (reflets planaires, captures de réflexion) ne mettent pas à jour la scène Lumen.
+**Limites de vues.** Le nombre de vues pour lesquelles l'éclairage global de l'app de référence travaille est borné ; les vues secondaires (reflets planaires, captures de réflexion) ne mettent pas à jour la scène de l'éclairage global de l'app de référence.
 
 ## 7. Mémoire
 
@@ -171,11 +171,11 @@ Contrat attendu des autres systèmes : une scène qui peut ajouter ou retirer de
 - **Grandes structures persistantes** : tableau des cartes, des pages, des groupes de primitives (copiés par vue ; une scène par origine de vue, partagée pour les captures cubiques).
 - **Allocations par frame** : tampons d'indices de pages, histogramme, tampons de sondes écran (atlas de directions : nombre de sondes fois 64 rayons), atlas de trace, tampons d'index de rayons, masques d'ombre, traces d'ombre ; toutes allouées via le graphe de rendu (ressources transitoires).
 - **Cache de radiance** : 4 clipmaps, grille de 48 cubes, sonde de 32 par 32 directions, atlas de 128 par 128 sondes ; un second cache pour la translucidité (grille de 24, sonde de 8). Un dépassement de l'atlas de sondes donne un rendu incorrect (documenté).
-- **Champ de distance global** : atlas de pages creux, 4 clipmaps, résolution de 252 par clipmap avec Lumen, plus un cache « surtout statique » séparé (coût mémoire additionnel indiqué par la documentation de la variable).
+- **Champ de distance global** : atlas de pages creux, 4 clipmaps, résolution de 252 par clipmap avec l'éclairage global de l'app de référence, plus un cache « surtout statique » séparé (coût mémoire additionnel indiqué par la documentation de la variable).
 - **Champs par mesh** : atlas de briques de 8 cubes, profondeur plafonnée, plus indirection ; densité par défaut 0,2 voxel par unité, résolution maximale par asset 256.
 - **Ray tracing** : BLAS de chaque géométrie (compactés après construction, taille estimée à la moitié avant compaction), pool de géométries résidentes de 400 Mo, tampon d'instances, tampon de description par vue, tampon de travail de construction (arrondi à un multiple pour éviter les pics), tampons de sommets partagés pour les géométries dynamiques (4 Mo par tas, collectés après 30 cycles), SBT persistante.
 - **Indirections** : le chemin chaud d'un impact lit successivement l'index de la carte du mesh, la table de pages (virtuelle vers physique), puis l'atlas final : trois indirections par rayon et par échantillon, plus la grille d'objets du champ global (jusqu'à 4 objets par cellule).
-- **Historiques** : un jeu par vue pour le rassemblage, les réflexions, la translucidité et MegaLights.
+- **Historiques** : un jeu par vue pour le rassemblage, les réflexions, la translucidité et l'éclairage à très grand nombre de lumières de l'app de référence.
 
 ## 8. Invariants
 
@@ -191,7 +191,7 @@ Contrat attendu des autres systèmes : une scène qui peut ajouter ou retirer de
 
 ## 9. Cas limites et pièges
 
-- **CL-1 Fuites de lumière.** Murs fins, planchers, objets dont les cartes ne couvrent pas la surface. Lumen réduit les fuites avec : surface des champs de distance gonflée, pondération par plan des sondes de radiosity, test d'occlusion de sondes, décalage des points d'impact. Aucune garantie : les biais sont nombreux et se compensent.
+- **CL-1 Fuites de lumière.** Murs fins, planchers, objets dont les cartes ne couvrent pas la surface. L'éclairage global de l'app de référence réduit les fuites avec : surface des champs de distance gonflée, pondération par plan des sondes de radiosity, test d'occlusion de sondes, décalage des points d'impact. Aucune garantie : les biais sont nombreux et se compensent.
 - **CL-2 Objets fins et feuillage.** Les feuillages (deux faces, couvertures partielles) utilisent des champs gonflés, des pas augmentés, une transparence stochastique par pas et un décalage de cartes plus fort ; l'éclairage est moins fiable.
 - **CL-3 Miroirs et rugosité nulle.** Le suivi de rebonds de réflexion multiples n'existe qu'avec le ray tracing matériel et l'éclairage à l'impact ; sinon un seul rebond, et les impacts voient la surface cache (basse résolution, lente à se mettre à jour). Un retour d'usage force alors la haute résolution et un rythme de mise à jour 4 fois supérieur sur les pages vues en réflexion.
 - **CL-4 Grandes scènes ouvertes.** La géométrie interrogeable est bornée par la distance de vue de la scène (20 000 par défaut) et par les 4 clipmaps ; au-delà, seul le champ lointain (ray tracing matériel, désactivé) ou le ciel existent. Les cartes ont une résolution plafonnée (512) et une densité maximale par unité.
@@ -203,8 +203,8 @@ Contrat attendu des autres systèmes : une scène qui peut ajouter ou retirer de
 - **CL-10 Hits sur l'image précédente.** Les traces d'écran lisent l'image précédente ; un objet qui bouge vite ou apparaît laisse de la traînée ou des erreurs d'occlusion pendant une frame ou plus ; un rejet par profondeur historique atténue.
 - **CL-11 Géométries qui ne concordent pas.** Le maillage de repli de la géométrie virtualisée, le champ de distance et les cartes sont trois approximations différentes de la surface ; les biais (départ de rayon, normale, recul à la reprise d'un trace d'écran, distance de saut des faces arrière) compensent mais produisent des fuites ou des auto-ombres selon l'échelle.
 - **CL-12 Hors vue.** Les pages proches du frustum sont mises à jour 2 fois plus vite ; derrière la caméra, les cartes vieillissent selon la distance. Un retournement rapide montre un éclairage retardé.
-- **CL-13 Changement de pré-exposition, de format ou de taille d'atlas.** Reconstruction totale de la scène Lumen, avec hitch.
-- **CL-14 Variante MegaLights.** Pas de lumières directionnelles par défaut ; la fonctionnalité exige le ray tracing matériel (le lancer logiciel n'y est qu'une option désactivée par défaut) ; une lumière peut choisir les ombres virtuelles à la place, avec un coût par lumière significatif.
+- **CL-13 Changement de pré-exposition, de format ou de taille d'atlas.** Reconstruction totale de la scène de l'éclairage global de l'app de référence, avec hitch.
+- **CL-14 Variante l'éclairage à très grand nombre de lumières de l'app de référence.** Pas de lumières directionnelles par défaut ; la fonctionnalité exige le ray tracing matériel (le lancer logiciel n'y est qu'une option désactivée par défaut) ; une lumière peut choisir les ombres virtuelles à la place, avec un coût par lumière significatif.
 
 ## 10. Coûts observés
 
@@ -212,7 +212,7 @@ Constats de lecture, aucune mesure.
 
 | Coût | Nature | Quand | Passe à l'échelle avec |
 |------|--------|-------|------------------------|
-| Mise à jour de la scène Lumen (ajouts, retraits, requêtes de pages) | thread + travail CPU | chaque frame, même scène immobile pour le parcours de requêtes | nombre de primitives et de cartes ; paquets de 128 |
+| Mise à jour de la scène de l'éclairage global de l'app de référence (ajouts, retraits, requêtes de pages) | thread + travail CPU | chaque frame, même scène immobile pour le parcours de requêtes | nombre de primitives et de cartes ; paquets de 128 |
 | Parcours de toutes les pages pour l'histogramme de priorité (deux fois : liste puis sélection) | travail inutile | chaque frame | nombre de pages |
 | Éclairage direct de fraction fixe de l'atlas (1/32) | travail inutile quand statique | chaque frame | taille d'atlas, nombre de lumières par tuile |
 | Radiosity (1/64 de l'atlas, probes tous les 4 texels, 16 rayons) | travail inutile quand statique | chaque frame | taille d'atlas |
@@ -245,7 +245,7 @@ Constats de lecture, aucune mesure.
 | `LUM-F6` | Reconstruction totale sur changement de configuration d'atlas | changer taille, compression, format d'éclairage ou pré-exposition mise en cache retire toutes les cartes de mesh | hitch de plusieurs frames, perte de l'éclairage accumulé | D16 | moyenne |
 | `LUM-F7` | Scène de ray tracing reconstruite à chaque frame | la scène d'accélération est à durée de vie d'une frame (la RHI ne prévoit pas le multi-frame) ; instances transitoires, tampon d'instances, TLAS reconstruits ; coût signalé au-delà de 100 000 instances | coût de fond du ray tracing proportionnel au nombre d'instances même scène immobile | D16, D7 | haute |
 | `LUM-F8` | Budgets d'accélération désactivés par défaut | construction des BLAS et mise à jour dynamique sans limite par frame tant que le budget vaut moins ou égal à zéro | pics de GPU à l'arrivée de beaucoup de géométrie ou d'animation ; pas de garantie de temps de frame | D16 | moyenne |
-| `LUM-F9` | Contraintes Metal : peu de capacités RT | le backend Metal ne déclare ni construction asynchrone des structures, ni table de liaison persistante, ni construction indirecte de la structure de haut niveau (capacité distincte des données d'instances indirectes, qui sont déclarées au niveau de shader récent et utilisées par Metal), ni opérations de cluster ; le ray tracing passe par un convertisseur de shaders. Constat de lecture : aucune de ces capacités n'est posée par le backend Metal ; pour la construction indirecte de la structure de haut niveau, aucun backend lu ne la pose [à vérifier ailleurs que sur Metal] | le ray tracing matériel y est plus coûteux qu'ailleurs ; l'asynchrone de Lumen ne s'applique qu'en inline | hors liste | moyenne |
+| `LUM-F9` | Contraintes Metal : peu de capacités RT | le backend Metal ne déclare ni construction asynchrone des structures, ni table de liaison persistante, ni construction indirecte de la structure de haut niveau (capacité distincte des données d'instances indirectes, qui sont déclarées au niveau de shader récent et utilisées par Metal), ni opérations de cluster ; le ray tracing passe par un convertisseur de shaders. Constat de lecture : aucune de ces capacités n'est posée par le backend Metal ; pour la construction indirecte de la structure de haut niveau, aucun backend lu ne la pose [à vérifier ailleurs que sur Metal] | le ray tracing matériel y est plus coûteux qu'ailleurs ; l'asynchrone de l'éclairage global de l'app de référence ne s'applique qu'en inline | hors liste | moyenne |
 | `LUM-F10` | Débordements non gérés | l'atlas de sondes de radiance déborde en rendu incorrect (documenté dans la variable) ; l'atlas de cartes sursouscrit dégrade sans recours | artefacts visibles sans recouvrement automatique | hors liste | moyenne |
 | `LUM-F11` | Dépendance à la reconfiguration complète du rendu | activer ou désactiver le ray tracing matériel, le champ lointain, les captures recrée l'état de rendu de tous les composants | hitch massif ; empêche un basculement à chaud fluide | D16 | moyenne |
 | `LUM-F12` | Monde ouvert limité | clipmaps du champ global et cartes bornés par une distance de scène ; plusieurs échelles sans lien ; chemin lointain réservé au ray tracing matériel | éclairage absent au loin ; pas de partition du monde | D12 | moyenne |
@@ -291,7 +291,7 @@ Constats de lecture, aucune mesure.
 - **Flux et résidence par référence des géométries de ray tracing**, avec pool de mémoire, évictions par ancienneté et taille, compaction.
 - **SBT persistante avec mises à jour différentielles** et pipelines créés en arrière-plan sans bloquer.
 - **Abstraction de capacités RHI** (inline, pipeline complet, asynchrone, indirect) qui permet un repli propre.
-- **Éclairage stochastique avec débruitage temporel et spatial guidé par visibilité** (MegaLights) : coût quasi indépendant du nombre de lumières.
+- **Éclairage stochastique avec débruitage temporel et spatial guidé par visibilité** (l'éclairage à très grand nombre de lumières de l'app de référence) : coût quasi indépendant du nombre de lumières.
 - **Outils de visualisation et messages à l'écran** (atlas plein, données absentes, pré-exposition hors plage).
 - **Poids cible logarithmique et historique de visibilité par empreintes** (4.4) : le logarithme de la luminance empêche une lumière très forte mais cachée de monopoliser les échantillons, et les empreintes par tuile de 8 sur 8 pixels (128 bits visibles, 64 bits cachés, deux bits par lumière) tiennent en mémoire constante quel que soit le nombre de lumières ; le garde-fou « trop faible pour être tirée n'est pas caché » évite les oscillations.
 - **Fusion des rayons identiques et compaction des rayons par vague** : un rayon pour deux échantillons identiques, rayons groupés pour la cohérence.
@@ -305,7 +305,7 @@ Constats de lecture, aucune mesure.
 ### Exigences
 
 - **EX-1** : une scène immobile, caméra fixe, ne doit consommer qu'un coût de fond quasi nul : les mises à jour d'éclairage de surface, de sondes monde et de rassemblage doivent pouvoir s'arrêter quand tout a convergé (D16).
-- **EX-2** : tout travail de gestion de la scène de rendu pour Lumen (cartes, pages, requêtes) doit croître avec ce qui change, non avec la taille de la scène ; le parcours complet par frame est interdit sur le chemin chaud (D7, D16).
+- **EX-2** : tout travail de gestion de la scène de rendu pour l'éclairage global de l'app de référence (cartes, pages, requêtes) doit croître avec ce qui change, non avec la taille de la scène ; le parcours complet par frame est interdit sur le chemin chaud (D7, D16).
 - **EX-3** : la quantité de travail d'illumination par frame est bornée par un budget explicite, avec priorité et dégradation prévisible, mesurable en temps GPU.
 - **EX-4** : l'éclairage mis en cache doit survivre à un changement d'exposition, de résolution ou de qualité sans reconstruction totale.
 - **EX-5** : le chemin de capture et d'éclairage ne doit introduire aucune permutation de shader qui ne soit pas précompilée au chargement ; aucune compilation en jeu, aucun matériau de remplacement visible (D6).
@@ -337,32 +337,32 @@ Constats de lecture, aucune mesure.
 - **Q-5** : comment partager les ombres entre éclairage direct de la vue et éclairage de scène (EX-14) ?
 - **Q-6** : que faire du retard de l'éclairage : le borner, l'afficher, le masquer ? Quel compromis entre bruit et latence ?
 - **Q-7** : quelle partition pour les grands mondes (D12) : clipmaps relatifs à la caméra, cartes par cellule, ciel lointain ?
-- **Q-8** : quelle part de l'éclairage stochastique (MegaLights) pour l'éclairage direct dans le moteur : prérequis du ray tracing matériel acceptable ?
+- **Q-8** : quelle part de l'éclairage stochastique (l'éclairage à très grand nombre de lumières de l'app de référence) pour l'éclairage direct dans le moteur : prérequis du ray tracing matériel acceptable ?
 - **Q-9** : comment traiter la géométrie virtualisée dans le ray tracing : maillage de repli, géométrie streamée ou rien ? Quel est le coût sur Metal sans opérations de cluster ?
 - **Q-10** : quels budgets (temps GPU, mémoire, CPU) par fonctionnalité et comment les arbitrer entre elles quand la frame dépasse son temps ?
 - **Q-11** : comment partager la scène d'accélération avec d'autres usages (ombres, occlusion, audio, physique) sans duplication ?
 - **Q-12** : le format de stockage d'éclairage et son échelle d'exposition (EX-4) : lequel, avec quelle plage ?
 - **Q-13** : pour l'éclairage direct à nombreuses lumières, faut-il garder le tirage par pixel sur la liste de la cellule (MEG-F2) ou chercher un arbre de lumières ou un échantillonnage importance guidé par la visibilité ? Quel est le gain mesurable, et quel coût en mémoire ?
-- **Q-14** : le rééchantillonnage entre pixels et entre images doit-il porter sur les lumières directes (l'app de référence ne le fait pas : MegaLights tire ses lumières pixel par pixel) ou seulement sur les rayons indirects (comme le rassemblage par réservoirs de l'app de référence, prototype Direct3D 12) ? Que faire pour que les deux cohabitent sans doublon de bruit ni de débruiteur ?
-- **Q-15** : comment rendre le rassemblage par réservoirs portable (Metal, Vulkan) puisque de l'app de référence ne l'offre que sous Direct3D 12 et marque le code prototype ? Quel plancher de matériel (rayons matériels, inline) faut-il, et par quel chemin le remplacer ailleurs ?
+- **Q-14** : le rééchantillonnage entre pixels et entre images doit-il porter sur les lumières directes (l'app de référence ne le fait pas : l'éclairage à très grand nombre de lumières de l'app de référence tire ses lumières pixel par pixel) ou seulement sur les rayons indirects (comme le rassemblage par réservoirs de l'app de référence, prototype Direct3D 12) ? Que faire pour que les deux cohabitent sans doublon de bruit ni de débruiteur ?
+- **Q-15** : comment rendre le rassemblage par réservoirs portable (Metal, Vulkan) puisque l'app de référence ne l'offre que sous Direct3D 12 et marque le code prototype ? Quel plancher de matériel (rayons matériels, inline) faut-il, et par quel chemin le remplacer ailleurs ?
 - **Q-16** : un seul débruiteur commun pour l'éclairage direct, l'indirect et les reflets (confiance, moments, désocclusion), ou trois comme dans l'app de référence ? Quel écart de qualité et de coût ?
 
 ## 15. Limites de cette spec
 
 - **Lu en détail** : gestion de la scène et de la surface cache, éclairage de surface (priorité, direct, radiosity), rassemblage par sondes écran (placement, rayons, filtrage, temporel), cache de radiance, réflexions (paramètres et flux), volume de translucidité (paramètres), champ de distance global, génération hors ligne des cartes, scène de ray tracing, résidence et flux des géométries de ray tracing, modes de ray tracing de la géométrie virtualisée, capacités RHI et état Metal.
-- **Comblé le 2026-12-05** : le rééchantillonnage par réservoirs (4.5), l'éclairage stochastique à nombreuses lumières (4.4) et le débruitage des reflets (4.6) sont lus à fond, dans leurs shaders et leurs réglages. **Constat qui change le cadrage de T-RND-9** : l'app de référence ne fait pas de rééchantillonnage de réservoirs pour l'éclairage direct à nombreuses lumières ; MegaLights utilise un échantillonnage pondéré en flux sans réutilisation entre pixels ni entre images, puis un débruiteur. Le seul rééchantillonnage de réservoirs du code lu est celui du rassemblage indirect, marqué prototype et limité à Direct3D 12. La combinaison « rééchantillonnage de réservoirs pour les lumières directes » reste donc à concevoir (EX-18, EX-19, Q-14) ; elle n'est pas dans le comportement de l'app de référence.
-- **Lu seulement en réglages ou en structure** (`[à vérifier]` pour la suite) : la formule exacte du seuil d'écrémage des lumières avant poids ; le détail des shaders de volume de MegaLights (fog, translucidité), de la variante cheveux et de la couche translucide avant (réglages seulement) ; les shaders d'accumulation et de filtre bilatéral du rassemblage par réservoirs, lus par structure.
-- **Non relu en détail** : variante champ d'irradiance, effets de ray tracing hors Lumen (ombres, ciel, occlusion, décalques, translucidité), cas des cheveux et du terrain.
-- **Lumière indirecte sans Lumen** : le survol de ce que l'app de référence offre quand Lumen est éteint (lumière du ciel, capture temps réel du ciel, occlusion et reflets à l'écran, valeurs par défaut) est en section 4.12 de `ombres-ciel-et-image`. Il est peu profond : cartes de lumière, volumes d'irradiance cuits, captures de reflets et plans de réflexion n'ont pas été lus.
-- **Metal** : sur Mac, le ray tracing est activé quand trois conditions sont réunies : le device Metal annonce la capacité de ray tracing (sans filtre par famille de GPU sur Mac ; la restriction aux familles récentes ne vaut que pour iOS), le niveau de shader maximal retenu au démarrage déclare le ray tracing, et l'option de désactivation en ligne de commande est absente. Le deuxième terme est décisif. Au niveau de shader ancien (SM5), les données de plateforme déclarent Lumen mais ni ray tracing, ni inline, ni géométrie virtualisée, ni opérations d'onde ; il n'y a donc pas de ray tracing, quelle que soit la capacité du device. Le niveau le plus récent (SM6) déclare ray tracing complet, inline, instances indirectes, géométrie virtualisée et atomiques 64 bits ; il n'est retenu que s'il est demandé (réglage de projet ou ligne de commande), sous macOS 15 au minimum et avec un GPU de la génération du M2 (famille Apple 8) ou plus récente. Conséquences dans l'app de référence : un M1 n'a pas de ray tracing (le démarrage retombe au niveau ancien, avec un message d'avertissement) ; sous macOS 14 ou moins, aucun Mac n'en a ; et ray tracing, géométrie virtualisée et ombres virtuelles partagent la même condition d'activation (niveau SM6, donc M2 et macOS 15). Le source lu ne dit rien d'une accélération matérielle dédiée du M2 pour les rayons : seul l'appel de capacité du device est lu [à vérifier]. Au niveau ancien, Lumen tourne aussi, mais en imposant un format d'éclairage plus large en mémoire. `[à vérifier]` : le coût réel de la construction sans asynchrone ni table persistante.
+- **Comblé le 2026-12-05** : le rééchantillonnage par réservoirs (4.5), l'éclairage stochastique à nombreuses lumières (4.4) et le débruitage des reflets (4.6) sont lus à fond, dans leurs shaders et leurs réglages. **Constat qui change le cadrage de T-RND-9** : l'app de référence ne fait pas de rééchantillonnage de réservoirs pour l'éclairage direct à nombreuses lumières ; l'éclairage à très grand nombre de lumières de l'app de référence utilise un échantillonnage pondéré en flux sans réutilisation entre pixels ni entre images, puis un débruiteur. Le seul rééchantillonnage de réservoirs du code lu est celui du rassemblage indirect, marqué prototype et limité à Direct3D 12. La combinaison « rééchantillonnage de réservoirs pour les lumières directes » reste donc à concevoir (EX-18, EX-19, Q-14) ; elle n'est pas dans le comportement de l'app de référence.
+- **Lu seulement en réglages ou en structure** (`[à vérifier]` pour la suite) : la formule exacte du seuil d'écrémage des lumières avant poids ; le détail des shaders de volume de l'éclairage à très grand nombre de lumières de l'app de référence (fog, translucidité), de la variante cheveux et de la couche translucide avant (réglages seulement) ; les shaders d'accumulation et de filtre bilatéral du rassemblage par réservoirs, lus par structure.
+- **Non relu en détail** : variante champ d'irradiance, effets de ray tracing hors de l'éclairage global de l'app de référence (ombres, ciel, occlusion, décalques, translucidité), cas des cheveux et du terrain.
+- **Lumière indirecte sans l'éclairage global de l'app de référence** : le survol de ce que l'app de référence offre quand l'éclairage global de l'app de référence est éteint (lumière du ciel, capture temps réel du ciel, occlusion et reflets à l'écran, valeurs par défaut) est en section 4.12 de `ombres-ciel-et-image`. Il est peu profond : cartes de lumière, volumes d'irradiance cuits, captures de reflets et plans de réflexion n'ont pas été lus.
+- **Metal** : sur Mac, le ray tracing est activé quand trois conditions sont réunies : le device Metal annonce la capacité de ray tracing (sans filtre par famille de GPU sur Mac ; la restriction aux familles récentes ne vaut que pour iOS), le niveau de shader maximal retenu au démarrage déclare le ray tracing, et l'option de désactivation en ligne de commande est absente. Le deuxième terme est décisif. Au niveau de shader ancien (SM5), les données de plateforme déclarent l'éclairage global de l'app de référence mais ni ray tracing, ni inline, ni géométrie virtualisée, ni opérations d'onde ; il n'y a donc pas de ray tracing, quelle que soit la capacité du device. Le niveau le plus récent (SM6) déclare ray tracing complet, inline, instances indirectes, géométrie virtualisée et atomiques 64 bits ; il n'est retenu que s'il est demandé (réglage de projet ou ligne de commande), sous macOS 15 au minimum et avec un GPU de la génération du M2 (famille Apple 8) ou plus récente. Conséquences dans l'app de référence : un M1 n'a pas de ray tracing (le démarrage retombe au niveau ancien, avec un message d'avertissement) ; sous macOS 14 ou moins, aucun Mac n'en a ; et ray tracing, géométrie virtualisée et ombres virtuelles partagent la même condition d'activation (niveau SM6, donc M2 et macOS 15). Le source lu ne dit rien d'une accélération matérielle dédiée du M2 pour les rayons : seul l'appel de capacité du device est lu [à vérifier]. Au niveau ancien, l'éclairage global de l'app de référence tourne aussi, mais en imposant un format d'éclairage plus large en mémoire. `[à vérifier]` : le coût réel de la construction sans asynchrone ni table persistante.
 - **Chiffres** : toutes les valeurs numériques citées sont des valeurs par défaut lues dans le source, pas des mesures.
-- **Dépend d'autres specs** : ombres virtuelles (réutilisation des ombres, EX-14), géométrie virtualisée (repli, flux, capture des cartes), renderer et éclairage direct (MegaLights, lumières), graphe de rendu (passes asynchrones, ressources transitoires), RHI (capacités de ray tracing, indirect, asynchrone), shaders et pipelines (permutations, compilation), pilotage et automatisation (surface de commande).
+- **Dépend d'autres specs** : ombres virtuelles (réutilisation des ombres, EX-14), géométrie virtualisée (repli, flux, capture des cartes), renderer et éclairage direct (l'éclairage à très grand nombre de lumières de l'app de référence, lumières), graphe de rendu (passes asynchrones, ressources transitoires), RHI (capacités de ray tracing, indirect, asynchrone), shaders et pipelines (permutations, compilation), pilotage et automatisation (surface de commande).
 
 ## 16. Actions et états pilotables
 
-Règle : `docs/regles/09-tout-pilotable.md`. Les actions sont décrites par ce qu'elles font ; les canaux sont ceux de UE.
+Règle : `docs/regles/09-tout-pilotable.md`. Les actions sont décrites par ce qu'elles font ; les canaux sont ceux de l'app de référence.
 
-| Action ou état | Nature | Canal dans UE | Pilotable sans interface graphique ? | Remarque |
+| Action ou état | Nature | Canal dans l'app de référence | Pilotable sans interface graphique ? | Remarque |
 |----------------|--------|---------------|:---:|----------|
 | Activer ou désactiver l'illumination globale, les réflexions, le rassemblage par sondes | réglage | console, volume de post-traitement, paramètres de projet | oui | l'activation « projet » est lue au démarrage |
 | Choisir la méthode de rassemblage (sondes écran, champ d'irradiance, réservoirs) | réglage | console, scalabilité | oui | |
@@ -374,7 +374,7 @@ Règle : `docs/regles/09-tout-pilotable.md`. Les actions sont décrites par ce q
 | Réinitialiser la surface cache, la reconstruire périodiquement, tout recapturer chaque frame | action | console | oui | |
 | Invalider la surface cache d'une primitive | action | code seulement (API de primitive) | non | pas de commande console |
 | Forcer une mise à jour complète des pages, du cache de radiance, du champ global | action | console | oui | |
-| Visualiser la scène Lumen, les cartes, les sondes, les traces, les tuiles, les pages, la radiosity | lecture | console, modes de visualisation (éditeur) | partiel | plusieurs modes viennent de la fenêtre d'éditeur |
+| Visualiser la scène de l'éclairage global de l'app de référence, les cartes, les sondes, les traces, les tuiles, les pages, la radiosity | lecture | console, modes de visualisation (éditeur) | partiel | plusieurs modes viennent de la fenêtre d'éditeur |
 | Statistiques d'éclairage de scène, de cache de radiance, de champ global (impression GPU) | lecture | console (impression à l'écran) | partiel | sortie dessinée à l'écran, pas de format machine |
 | Avertissements à l'écran (atlas plein, données absentes) | événement | affichage à l'écran | non | pas de signal lisible par machine |
 | Compteurs et profils de passes (GPU, mémoire) | lecture | outil de profilage, statistiques console | partiel | |
@@ -383,9 +383,9 @@ Règle : `docs/regles/09-tout-pilotable.md`. Les actions sont décrites par ce q
 | Statistiques de la scène d'accélération, de la SBT, de la géométrie (débogage ray tracing) | lecture | console, mode de visualisation de débogage | partiel | |
 | Choix du mode de ray tracing de la géométrie virtualisée (repli, streamé, clusters) | réglage | console, réglages de maillage | oui | |
 | Génération des cartes et des champs de distance des maillages | action | éditeur, cuisson, paramètres de projet | partiel | exige l'éditeur ou la cuisson ; reconstruction asynchrone |
-| Choix de MegaLights par projet, par volume, par lumière | réglage | console, volume, composant de lumière | oui | par lumière nécessite le composant |
-| Réglages de MegaLights (échantillons, filtrage, méthode d'ombre) | réglage | console | oui | |
-| Réinitialiser les historiques temporels (Lumen, MegaLights) | action | console | oui | débogage |
+| Choix de l'éclairage à très grand nombre de lumières de l'app de référence par projet, par volume, par lumière | réglage | console, volume, composant de lumière | oui | par lumière nécessite le composant |
+| Réglages de l'éclairage à très grand nombre de lumières de l'app de référence (échantillons, filtrage, méthode d'ombre) | réglage | console | oui | |
+| Réinitialiser les historiques temporels (l'éclairage global de l'app de référence, l'éclairage à très grand nombre de lumières de l'app de référence) | action | console | oui | débogage |
 | Régler le nombre d'échantillons par pixel, le sous-échantillonnage, les poids minimaux et les plafonds de poids de l'éclairage direct stochastique | réglage | console | oui | plusieurs au démarrage seulement |
 | Régler le guidage par l'historique de visibilité (poids d'une lumière cachée) | réglage | console | oui | |
 | Choisir pour chaque lumière : éclairage stochastique ou classique, rayons ou ombres virtuelles | réglage | composant de lumière, console (défaut projet) | oui | |

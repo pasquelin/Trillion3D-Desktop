@@ -54,7 +54,7 @@ léger, les roues et la perception des PNJ empruntent tous cette seule porte. Me
 **Ce qui se fait.** Jolt a un moteur de dessin de débogage et un enregistreur d'état ;
 l'application de test sort **un hash des positions et rotations finales** de la scène, qui sert de
 test de déterminisme **[source : page PerformanceTest de Jolt]**. Box3D annonce enregistrement et
-rejeu **[source : dépôt]**. La spec du dépôt (le contrat vu à travers Chaos) parle de visualisation par canaux
+rejeu **[source : dépôt]**. La spec du dépôt (le contrat vu à travers le moteur physique de l'app de référence) parle de visualisation par canaux
 activables et d'enregistrement relisible hors du jeu (spec, section 13).
 
 **Recommandation.** **[inférence]** Un format d'enregistrement du monde physique (état + entrées par

@@ -383,7 +383,7 @@ d'étude, MBOIT et WBOIT en repli ; mémoire en 4K de 4 Mo (MBOIT), 6 Mo (WBOIT)
 
 - **AVBOIT** (Drobot, Brendel, Jordan, Activision ; « Advances in Real-Time Rendering », SIGGRAPH
   2025 ; page de recherche d'Activision datée 2026). **Aucun brevet trouvé** par la recherche
-  (résultats : diapositives, page de recherche, documentation d'Epic). **Source** (résultats de
+  (résultats : diapositives, page de recherche, documentation de l'app de référence). **Source** (résultats de
   recherche) ; **non vérifié** au sens fort : c'est l'absence dans une recherche.
 - **WBOIT** (McGuire et Bavoil, JCGT 2013), **MBOIT** (Münstermann et al., 2018) et l'**adaptive
   transparency** d'Intel (Salvi, Montgomery, Lefohn, HPG 2011) : **aucun brevet accordé trouvé** ;
@@ -415,7 +415,7 @@ d'étude, MBOIT et WBOIT en repli ; mémoire en 4K de 4 Mo (MBOIT), 6 Mo (WBOIT)
 |-----------|---------|----------|
 | **WBOIT** | **Libre** (provisoire) | Aucun brevet trouvé ; publiée 2013 ; implémentation triviale |
 | **MBOIT** | **Libre** (provisoire) | Aucun brevet trouvé ; publiée 2018 |
-| **AVBOIT** | **Libre** (provisoire) | Aucun brevet trouvé ; présentation publique 2025 ; Epic en documente une version, ce qui ne dit rien d'un brevet |
+| **AVBOIT** | **Libre** (provisoire) | Aucun brevet trouvé ; présentation publique 2025 ; l'app de référence en documente une version, ce qui ne dit rien d'un brevet |
 | **Adaptive transparency** (Intel 2011) | **Non tranché**, probablement libre | Article de 2011 ; brevet éventuel d'Intel non cherché ; 2011 + 20 ans = 2031 au plus tard (**inférence**) |
 | Transparence en trame par pointillés (US 8,633,948) | **À écarter** jusqu'en 2030 | Ce n'est pas notre voie ; on ne l'écrit pas |
 

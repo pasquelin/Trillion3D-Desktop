@@ -24,7 +24,7 @@ vivantes sur le GPU. **source** (résultats de recherche).
 
 | Moteur | Ce que dit sa documentation publique | Limite relevée |
 |--------|--------------------------------------|----------------|
-| L'app de référence (Niagara) | particules GPU et CPU ; collision GPU par profondeur de l'écran ; moteur de rendu de lumières de particules ; ruban, maillage | la collision GPU lit la profondeur de la scène, donc **limitée à la vue de la caméra** ; conseil de la communauté de réserver la collision par rayons matériels aux effets bruyants **source** (forum officiel, pages de réponses) |
+| L'app de référence (le système de particules de l'app de référence) | particules GPU et CPU ; collision GPU par profondeur de l'écran ; moteur de rendu de lumières de particules ; ruban, maillage | la collision GPU lit la profondeur de la scène, donc **limitée à la vue de la caméra** ; conseil de la communauté de réserver la collision par rayons matériels aux effets bruyants **source** (forum officiel, pages de réponses) |
 | Unity (VFX Graph) | simulation GPU par graphe ; exige les shaders de calcul ; pas d'OpenGL ES ; sur URP seulement une partie des plateformes ; collisions GPU par profondeur de scène et formes **source** (documentation Unity) | dépend du calcul : aucun chemin processeur |
 | Frostbite (Emitter Graph) | graphe d'émetteurs GPU, GDC 2018 ; génération de shaders, gestion mémoire, tri, rendu ; premier emploi dans un jeu de guerre de 2017 **source** (page EA, résumé) | diapositives non lues **non vérifié** |
 | Godot 4 | particules GPU ; attracteurs (boîte, sphère, champ de vecteurs) ; collisionneurs (boîte, sphère, champ de distance, carte de hauteur) ; sous-émetteur ; traînées par peau de maillage ; le collisionneur à champ de distance est creux à l'intérieur **source** (documentation Godot) | un nœud qui a un sous-émetteur cesse d'émettre lui-même ; collision GPU seulement |
@@ -95,7 +95,7 @@ le résultat ; le recouvrement coûte cher en pixels (surdessin).
    performance n'est donc rapporté ici. **non vérifié** pour le détail.
 2. **Mise en œuvre dans un moteur connu.** Elle est présente dans la documentation de l'app de référence :
    activée par variables de console, hors de l'interface ; l'option pour la translucidité hors
-   Nanite, **particules comprises, est éteinte par défaut** ; exige le modèle de shader 6 sur
+   la géométrie virtualisée de l'app de référence, **particules comprises, est éteinte par défaut** ; exige le modèle de shader 6 sur
    bureau ; pas de mobile ; éteinte avec le MSAA. Limites annoncées : la réfraction et la
    distorsion ne se mélangent pas correctement ; une matière qui lit la scène derrière elle ajoute
    le fond deux fois ; dans une même tranche de profondeur, l'ordre est perdu (moyenne pondérée) ;
@@ -195,7 +195,7 @@ des matières). Lumière émise par un effet (feu qui éclaire) : voir 3.12.
    post-traitements, en WebGPU : hybride entre simulation hors ligne et planche d'images.
    **source** (résumé trouvé ; texte non lu).
 
-**Ce que fait l'app de référence (comparaison).** Niagara Fluids (grille 3D de gaz) : décrit par Puget
+**Ce que fait l'app de référence (comparaison).** les fluides du système de particules de l'app de référence (grille 3D de gaz) : décrit par Puget
 Systems comme encore en bêta dans leur banc ; le banc de Puget lance un test à 148 000 particules
 par seconde et 5 secondes de vie, soit environ 740 000 vivantes en régime établi, sur du
 matériel de station. **source** (page Puget ; matériel non relevé : **ne pas reprendre le chiffre**).
@@ -377,7 +377,7 @@ modules séparés (DEC-101), toutes pilotables (règle 3) et réglables (règle 
 
 ### 3.15 Outils d'auteur d'effets : graphes et modules
 
-**Publié.** Frostbite Emitter Graph (GDC 2018) ; Unity Visual Effect Graph (nœuds, GPU) ; Niagara
+**Publié.** Frostbite Emitter Graph (GDC 2018) ; Unity Visual Effect Graph (nœuds, GPU) ; le système de particules de l'app de référence
 (pile de modules) ; Flax (liste linéaire de modules dans un nœud) ; Snap Lens Studio (éditeur de
 VFX à nœuds avec plus de 50 sous-graphes prêts) ; Godot (matière de processus à paramètres, pas de
 graphe). **source** (pages citées). Trillion3D : éditeur à planche d'images **non** exposée, formes

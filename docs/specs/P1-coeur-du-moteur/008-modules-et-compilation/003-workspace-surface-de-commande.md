@@ -11,7 +11,7 @@ JSON ; **les scripts de contrôle et les aides répondent en texte** (écart à 
 *L'amendement 1 (§15.8, §15.12) remplace cette surface en P1 : commandes `dev.*` du
 registre (quinze, table du §15.12, dont `dev.module_presence.check` et
 `dev.settings_coverage.check` derrière les étapes du même nom), enveloppe JSON, statuts de
-`commandes.md` §3.12.1 ; `bench/temps-de-build/measure.sh` et `tools/check-conformite.sh`
+`commandes.md` §3.12.1 ; `bench/temps-de-build/measure.sh` et `tools/check.sh conformity`
 deviennent `dev.build_time.run_series` et le binaire `conformity-check` ; leurs réglages
 passent au registre (§15.12), sauf les listes qui disent une règle du mainteneur, écrites
 dans le code.*
@@ -23,7 +23,7 @@ dans le code.*
 | `cargo xtask help` | — | texte | aucun | non | — |
 | `bench/temps-de-build/measure.sh` | dossier de résultats, nom de série, mesure, options de l'outil, arguments de Cargo | JSON de l'outil ; relevé des conditions et journal en texte | refuse si la machine ou l'arbre ne s'y prête pas, attend une machine calme, lance une série | non : refuse un nom de série déjà pris | — |
 | `tools/check.sh [étape…]` | noms d'étapes ; `--help` ; `--cargo-deny-install` | texte | lance les contrôles | non | — |
-| `tools/check-conformite.sh` | — | texte | aucun | non | — |
+| `tools/check.sh conformity` | — | texte | aucun | non | — |
 | `cargo run -p p0-profilage -- [options]` | `--frames`, `--frame-micros`, `--workers`, `--work-steps`, `--wait-for-profiler-ms`, `--profiler-poll-ms` (au moins 1, amendement 37), `--help` | une ligne JSON | joue une boucle de frames instrumentée | non | — |
 
 Ce qui n'est pas encore exposé, et remonte à P1 :

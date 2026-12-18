@@ -8,7 +8,7 @@
 - **inférence** : mon raisonnement à partir de ce que j'ai lu, à contester ;
 - **non vérifié** : je le crois, mais je n'ai pas pu le confirmer.
 
-**Dates.** Les pages de documentation citées sont des pages vivantes, consultées le 2026-11-18, sans date de publication lue. Les sources datées le disent (Figma 2019, wiki Git LFS « époque 2.0 », aperçu Epic 4.27). **non vérifié** pour la version exacte de chaque page.
+**Dates.** Les pages de documentation citées sont des pages vivantes, consultées le 2026-11-18, sans date de publication lue. Les sources datées le disent (Figma 2019, wiki Git LFS « époque 2.0 », aperçu de l'app de référence 4.27). **non vérifié** pour la version exacte de chaque page.
 
 **Vendeurs.** Beaucoup de pages sur le sujet sont écrites par des vendeurs d'outils (Diversion, Anchorpoint, Assembla, Perforce). Je le signale chaque fois : ce sont des arguments commerciaux, pas des mesures. Les chiffres du banc Q-SC5 viennent du banc de préparation du dépôt (`scene.md`), je ne les ai pas refaits. Aucun chiffre ici n'est une mesure de cette étude ni de notre moteur. Aucune commande de build, de banc ou de git n'a été lancée, et aucune requête web ne contenait le nom du mainteneur, du projet ni un détail du dépôt.
 

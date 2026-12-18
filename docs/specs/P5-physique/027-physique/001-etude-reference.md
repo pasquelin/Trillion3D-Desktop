@@ -1,12 +1,12 @@
-# Spec — Physique : le contrat entre le moteur et le système physique (vu à travers Chaos)
+# Spec — Physique : le contrat entre le moteur et le système physique (vu à travers le moteur physique de l'app de référence)
 
 | | |
 |---|---|
 | **Chantier** | P5 |
 | **Statut** | BROUILLON |
-| **Version UE lue** | 5.8 |
+| **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-11-16 ; complétée le 2026-12-05 |
-| **Modules UE parcourus** | PhysicsCore, Engine (couche physique, collisions, composants de mouvement), Chaos (cadre d'exécution, échange de données, interface du solveur de corps rigides), ChaosSolverEngine ; en 2026-12-05 : asset physique d'un squelette, composant de mouvement de personnage et greffons de mouvement (Mover, Chaos Mover), cuisson des données de collision, réplication et prédiction physiques, endormissement du solveur ; hors de l'app de référence : documentation publique de Jolt Physics (licence MIT), branche principale consultée le 2026-12-05 |
+| **Modules de l'app de référence parcourus** | PhysicsCore, Engine (couche physique, collisions, composants de mouvement), le moteur physique de l'app de référence (cadre d'exécution, échange de données, interface du solveur de corps rigides), solveur du moteur physique ; en 2026-12-05 : asset physique d'un squelette, composant de mouvement de personnage et greffons de mouvement (Mover, Mover du moteur physique de l'app de référence), cuisson des données de collision, réplication et prédiction physiques, endormissement du solveur ; hors de l'app de référence : documentation publique de Jolt Physics (licence MIT), branche principale consultée le 2026-12-05 |
 | **Design associé** | `docs/design/physique.md` |
 
 ## 1. Périmètre
@@ -16,7 +16,7 @@ Cette spec décrit ce que le reste du moteur attend d'un système physique : les
 simulation et sa place dans la frame, l'échange de données entre le jeu et la simulation, les
 événements, les threads et les verrous, l'usage des requêtes par les composants de mouvement, le
 déterminisme et la resimulation, et les outils de visualisation. La physique de l'app de référence est lue à
-travers Chaos ; le moteur Rust, lui, branchera Jolt. L'algorithmique du solveur (détection de
+travers le moteur physique de l'app de référence ; le moteur Rust, lui, branchera Jolt. L'algorithmique du solveur (détection de
 collision, résolution des contraintes, îlots, arbres d'accélération) n'est pas spécifiée : seul le
 contrat compte.
 
@@ -56,9 +56,9 @@ vient de Jolt est signalé comme tel : ce n'est pas une lecture du source de l'a
 
 ## 3. Vocabulaire
 
-| Terme public UE | Notion neutre | Remarque |
+| Terme public de l'app de référence | Notion neutre | Remarque |
 |-----------------|---------------|----------|
-| Chaos | Système physique de référence | Une scène peut posséder plusieurs solveurs ; le solveur du monde est le principal |
+| Le moteur physique de l'app de référence | Système physique de référence | Une scène peut posséder plusieurs solveurs ; le solveur du monde est le principal |
 | Solveur (solver) | Instance de simulation d'une scène | Possède la simulation, un tampon de résultats, une file d'entrées |
 | Corps rigide statique / cinématique / dynamique | Trois types de corps | Cinématique : déplacé par le jeu ou par cible, pousse les dynamiques sans être poussé ; dynamique : simulé |
 | Sommeil (sleeping) | État d'un dynamique au repos | Le solveur l'endort et le réveille ; le jeu peut forcer l'un ou l'autre |
@@ -75,10 +75,10 @@ vient de Jolt est signalé comme tel : ce n'est pas une lecture du source de l'a
 | Callback de simulation | Code de jeu exécuté dans le pas | Pré-simulation, pré-intégration, pré-résolution, modification de contacts, etc. |
 | Pas fixe asynchrone (Async Physics Tick) | Simulation à pas constant, indépendante de la frame de jeu | Désactivée par défaut, déclarée expérimentale |
 | Rewind / resimulation | Retour en arrière puis rejeu avec entrées corrigées | Support de la prédiction côté client |
-| Chaos Visual Debugger | Outil d'enregistrement et de relecture de la simulation | Trace par canaux de données activables |
+| Le débogueur visuel du moteur physique de l'app de référence | Outil d'enregistrement et de relecture de la simulation | Trace par canaux de données activables |
 | Asset physique | Ensemble des corps, formes et liaisons d'un squelette, partagé par tous ses composants | Sert de poupée dans le monde ou de solveur dans le graphe d'animation |
 | Poupée (ragdoll) | Squelette dont les os deviennent des corps reliés par des liaisons | Côté Jolt : une structure à part, avec sa pose et ses moteurs |
-| Mouvement de personnage | Déplacement d'une capsule par balayages, avec modes (marche, chute, vol, nage) | Composant ancien, successeur expérimental (Mover) et variante physique (Chaos Mover) |
+| Mouvement de personnage | Déplacement d'une capsule par balayages, avec modes (marche, chute, vol, nage) | Composant ancien, successeur expérimental (Mover) et variante physique (Mover du moteur physique de l'app de référence) |
 | Prédiction physique | Le client simule en avance et se corrige quand l'état du serveur diverge | Désactivée par défaut, exige le pas fixe asynchrone |
 | Couche d'objets (Jolt) | Catégorie d'un corps pour la simulation et les requêtes | Remplace, en plus pauvre (collide ou non), les canaux et profils de l'app de référence |
 | Couche de phase large (Jolt) | Arbre d'accélération à part pour un groupe de couches d'objets | Peu nombreuses ; chacune coûte à entretenir |
@@ -210,7 +210,7 @@ Cette partie ne vient pas du source de l'app de référence : elle résume la do
 4. **Filtrage** (architecture, rubrique Collision Filtering). Chaque corps est dans une couche d'objets (16, 32 ou 64 bits, choix à la compilation de la bibliothèque, qui change aussi le format des données cuites). Un filtre de paires de couches dit si deux couches se heurtent (symétrique : le doc exige que A contre B égale B contre A) ; une correspondance couche d'objets vers couche de phase large place le corps dans un arbre ; un filtre dit quelles couches d'objets interrogent quels arbres. Chaque couche de phase large est un arbre quaternaire : peu de couches, parce que chacune coûte à interroger et à entretenir ; l'usage conseillé sépare statique, dynamique et débris. Deux implémentations toutes faites : une table de couches, et un couple groupe-masque (deux corps se heurtent si le groupe de chacun est dans le masque de l'autre). La chaîne de tests va de la couche de phase large, à la couche d'objets, au filtre de groupe (simulation seulement, par exemple pour désactiver les collisions entre os voisins d'une poupée), au filtre de corps (requêtes), au filtre de formes (simulation et requêtes, pour écarter une sous-forme d'un composé), puis à la possibilité de rejeter un contact dans l'écouteur, ce qui coûte cher parce que le travail est déjà fait. Il n'y a que deux réponses (se heurter ou non) : bloquer, recouvrir et ignorer, tels que l'app de référence les offre par canal, ne sont pas natifs ; le recouvrement passe par les capteurs. Un corps n'est que dans une couche : la double représentation (forme simple pour simuler, forme détaillée pour les tirs) se fait par deux corps, ou par un composé et des filtres de formes, avec une donnée utilisateur pour distinguer les formes.
 5. **Détection continue** (architecture, rubrique Continuous Collision Detection ; en-têtes des réglages et de la qualité de mouvement). Deux qualités de mouvement par corps. Discrète (par défaut) : détection au début du pas, puis le corps avance selon sa vitesse, donc un petit corps rapide traverse un mur mince. Balayage linéaire : après le pas, la forme est balayée du départ à l'arrivée ; si elle touche, le corps s'arrête à la première collision, « le temps lui est volé » (il avance moins loin que prévu), il garde toujours le droit d'avancer d'une fraction de son rayon intérieur pour ne pas rester coincé (donc il peut quand même finir par traverser), le balayage part de l'orientation finale (un objet long et fin qui tourne vite peut encore passer à travers), et l'écouteur peut recevoir des contacts « ajoutés » qui n'auront pas lieu. Réglages par défaut du code : le balayage ne s'active que si le corps avance de plus de 75 % de son rayon intérieur par pas, et il peut pénétrer de 25 % de ce rayon ; la distance des contacts spéculatifs est de 2 cm.
 6. **Capteurs** (architecture, rubrique Sensors). Un capteur est un corps qui rapporte ses contacts avec les dynamiques et cinématiques sans qu'ils soient résolus : c'est le déclencheur. Le moins cher est un capteur statique, qui ne voit que les corps éveillés (le contact se perd quand le corps s'endort) ; un capteur cinématique ou dynamique actif voit aussi les endormis, à plus de coût. Un capteur n'a que la qualité de mouvement discrète. Pour qu'il voie aussi des statiques, il faut une option, déconseillée avec un grand capteur contre un terrain en maillage (nuée de contacts). On le désactive en le retirant ou en le plaçant dans une couche qui ne heurte rien. Reste `[à vérifier]` : la page ne dit pas si un petit corps rapide, en balayage linéaire, est vu par un capteur mince qu'il traverse en un pas.
-7. **Sommeil** (architecture, rubrique Sleeping ; en-tête des réglages). Les corps dynamiques sont groupés en îlots (reliés par contact ou contrainte) ; à la fin du pas, un îlot entier dort s'il est au repos. Le repos se mesure sur trois points du corps (le centre de masse et les centres des faces les plus éloignées de la boîte englobante, trois points au total selon l'en-tête), sous 3 cm par seconde pendant 0,5 s (valeurs par défaut du code). Un endormi détecte encore les corps éveillés qui le touchent et se réveille à leur contact ; retirer un corps du monde ne réveille pas ses voisins (un appel dédié existe pour réveiller dans une boîte) ; changer une vitesse directement sur le corps ne réveille pas, il faut passer par l'interface de corps. **À comparer avec Chaos** (lu dans son code) : suivi par particule avec un compteur sur 8 bits (au plus 127), seuil par défaut de 20 pas ; seuils de vitesse linéaire et angulaire pris sur le matériau physique quand il existe, sinon sur des valeurs du solveur (0,001 et 0,0087 par défaut, en unité normalisée par la masse selon le commentaire du code `[à vérifier]`), le seuil angulaire pouvant être abaissé pour les grands objets ; endormissement par îlot entier ; l'endormissement partiel (un corps immobile dort même relié à des corps qui bougent, réveil à dix fois le seuil) est expérimental et éteint par défaut. Valeurs : code seulement, aucune configuration livrée lue.
+7. **Sommeil** (architecture, rubrique Sleeping ; en-tête des réglages). Les corps dynamiques sont groupés en îlots (reliés par contact ou contrainte) ; à la fin du pas, un îlot entier dort s'il est au repos. Le repos se mesure sur trois points du corps (le centre de masse et les centres des faces les plus éloignées de la boîte englobante, trois points au total selon l'en-tête), sous 3 cm par seconde pendant 0,5 s (valeurs par défaut du code). Un endormi détecte encore les corps éveillés qui le touchent et se réveille à leur contact ; retirer un corps du monde ne réveille pas ses voisins (un appel dédié existe pour réveiller dans une boîte) ; changer une vitesse directement sur le corps ne réveille pas, il faut passer par l'interface de corps. **À comparer avec le moteur physique de l'app de référence** (lu dans son code) : suivi par particule avec un compteur sur 8 bits (au plus 127), seuil par défaut de 20 pas ; seuils de vitesse linéaire et angulaire pris sur le matériau physique quand il existe, sinon sur des valeurs du solveur (0,001 et 0,0087 par défaut, en unité normalisée par la masse selon le commentaire du code `[à vérifier]`), le seuil angulaire pouvant être abaissé pour les grands objets ; endormissement par îlot entier ; l'endormissement partiel (un corps immobile dort même relié à des corps qui bougent, réveil à dix fois le seuil) est expérimental et éteint par défaut. Valeurs : code seulement, aucune configuration livrée lue.
 8. **Pas de simulation** (architecture, rubriques The Simulation Step et Detail). Un seul appel avance le monde de dt ; il se divise en pas de collision (par exemple deux à 60 Hz) ; la bibliothèque est dite stable à 60 Hz avec un seul pas de collision. Solveur à impulsions séquentielles avec démarrage à chaud : 10 itérations de vitesse et 2 de position par défaut (en-tête des réglages), la vitesse devant être au moins à 2 pour que le frottement agisse. Étapes : mise à jour de la phase large, écouteurs de pas, gravité, contraintes actives, îlots depuis les contraintes, recherche des collisions (avec un cache de paires qui évite de refaire la détection si l'orientation relative n'a pas changé), contraintes de vitesse, résolution par îlot (les grands îlots sont découpés en lots parallèles), intégration, collisions continues, nettoyage du cache et rappels de contact retiré, contraintes de position. La phase large est un arbre quaternaire ; les corps qui bougent élargissent les nœuds sans verrou, et un arbre serré est reconstruit en tâche de fond pendant le pas puis échangé avant sa fin, ce qui est possible parce qu'on ne peut ni ajouter ni retirer de corps pendant un pas.
 9. **Accès concurrent** (architecture, rubriques Multithreaded et Single Threaded Access ; en-tête du système de tâches). Deux interfaces de corps : avec verrous (un tableau de verrous, les corps y sont répartis par hachage) et sans verrou. On désigne un corps par un identifiant, jamais un pointeur ; le verrouillage échoue proprement si le corps a disparu entre-temps ; pour plusieurs corps il faut le verrou multiple (ordre cohérent, sinon blocage). Pendant la mise à jour, tous les verrous de corps sont pris : aucune lecture ni écriture de corps ou de contrainte depuis l'extérieur ; les rappels de contact et d'activation se lisent seulement et sont appelés depuis plusieurs threads ; les écouteurs de pas peuvent lire et écrire corps et contraintes sans en ajouter ni en retirer. Le système de tâches est une interface à fournir par l'application (création de tâche avec dépendances, barrière, attente, concurrence maximale) : une implémentation à pool de threads est livrée en exemple ; l'attente d'une barrière peut exécuter des tâches en attendant. Un allocateur temporaire est aussi une interface à fournir.
 10. **Requêtes** (architecture, rubriques Collision Detection et Narrow Phase). Phase large seule (boîtes), phase fine (algorithmes de distance convexe), rayon, forme posée, forme balayée, point contenu. La phase fine prend les formes sous verrou le temps d'en faire un instantané cohérent (forme comptée en références, pose, identifiant), puis travaille hors verrou ; pour une tâche très longue (génération de maillage de navigation), une fonction rassemble tous les instantanés d'une zone. Les rayons contre un maillage peuvent rater exactement une arête commune à deux triangles (arrondi) : la documentation conseille un petit balayage de sphère ou plusieurs rayons décalés. Les personnages virtuels ne sont pas vus par les requêtes du monde sauf avec un corps intérieur.
@@ -386,7 +386,7 @@ moteur, avec un plafond de workers et des seuils minimaux de lot.
 - **INV-14** (Jolt) Le filtre de paires de couches est symétrique ; une couche d'objets n'est que dans une couche de phase large.
 - **INV-15** (Jolt) Le déterminisme suppose le même ordre d'appels modifiant le monde et le même code binaire (ou l'option inter-plates-formes) ; les requêtes de phase large et l'ordre des rappels sont exclus de la garantie.
 - **INV-16** (Jolt) Une restauration d'état n'est valable que si l'ensemble des corps et des contraintes est le même qu'à la sauvegarde et si les identifiants de corps sont les mêmes.
-- **INV-17** (Chaos, resimulation) Un état serveur n'est comparé qu'à l'état client enregistré au même numéro de pas, jamais à l'état courant ; il n'est donc utilisable que si ce pas est encore dans l'historique.
+- **INV-17** (le moteur physique de l'app de référence, resimulation) Un état serveur n'est comparé qu'à l'état client enregistré au même numéro de pas, jamais à l'état courant ; il n'est donc utilisable que si ce pas est encore dans l'historique.
 
 ## 9. Cas limites et pièges
 
@@ -440,7 +440,7 @@ moteur, avec un plafond de workers et des seuils minimaux de lot.
 - **CL-20 Contacts avec endormis (Jolt).** Un capteur statique perd son contact quand le corps éveillé s'endort ; il faut un capteur cinématique ou dynamique actif pour voir les endormis, au prix d'un coût plus élevé.
 - **CL-21 Échelle et forme (Jolt).** Une échelle invalide pour une forme donnée est refusée ; changer l'échelle en cours de partie impose de reconstruire la forme ; un cisaillement (rotation puis échelle non uniforme) n'est pas supporté.
 - **CL-22 Personnage virtuel hors du monde (Jolt).** Il n'est pas vu par les requêtes du monde, ne voit les corps qu'au moment de son appel, et n'est vu des capteurs qu'avec un corps intérieur ; son heure d'avance par rapport aux corps rigides crée des défauts d'ordre (ascenseur).
-- **CL-23 Resimulation désynchronisée par le jeu (Chaos).** Toute modification du monde faite hors du pas pendant la fenêtre rejouée (frottement, création) n'est pas dans l'historique : elle doit être refaite à la main lors du rejeu, avec Chaos comme avec Jolt.
+- **CL-23 Resimulation désynchronisée par le jeu (le moteur physique de l'app de référence).** Toute modification du monde faite hors du pas pendant la fenêtre rejouée (frottement, création) n'est pas dans l'historique : elle doit être refaite à la main lors du rejeu, avec le moteur physique de l'app de référence comme avec Jolt.
 - **CL-24 Unités (Jolt).** Les tolérances de la bibliothèque sont réglées pour des objets de 0,1 à 10 m et des vitesses jusqu'à 500 m/s ; un monde en centimètres, ou des objets très éloignés de ces ordres de grandeur, se comporte mal sans mise à l'échelle explicite.
 
 ## 10. Coûts observés
@@ -666,7 +666,7 @@ Constats de lecture, pas mesures.
 - **Manque restant : réplication de la physique (P9).** La resimulation et la prédiction côté physique sont lues (flux J) : interrupteurs, seuils, correction, niveaux de détail, synchronisation des numéros de pas. La diffusion des états et des entrées sur le réseau (quantification, cache de réplication, redondance, protocole des historiques d'entrées) est seulement relevée comme interface `[à vérifier]` ; elle reste à lire avant le design de réseau (P9), avec la spec `reseau`.
 - **Lu dans la documentation de Jolt, pas dans le code de Jolt.** Les formes, capacités, filtres, détection continue, capteurs, sommeil, pas de simulation, déterminisme, retour arrière, grands mondes, contrôleurs de personnage et poupée du flux F viennent de la documentation publique (page d'architecture et en-têtes publics) consultée le 2026-12-05 ; le code du solveur de Jolt n'a pas été lu, ni sa version précisée `[à vérifier]`. Restent non lus : les pages détaillées des véhicules à roues et des corps mous de Jolt, la documentation de performance et ses comparaisons chiffrées, et le détail du dessin de debug `[à vérifier]`. Le comportement des capteurs face à un corps rapide qui les traverse en un seul pas n'est pas décrit `[à vérifier]`.
 - **Lu seulement à l'interface, côté de l'app de référence.** La destruction par fragments, les tissus, les déformables, les véhicules, la suspension, les champs et l'animation physique sont seulement nommés ; à lire avant le design de physique (P5) pour ceux que le jeu livré utilise (les études du chantier font des véhicules et de la destruction des modules à part), et avant celui de l'animation (P6b) pour l'animation physique. La construction par l'éditeur d'un asset physique (génération automatique des corps et liaisons à partir d'un maillage) n'est pas lue `[à vérifier]`.
-- Le solveur de Chaos n'est pas lu : contraintes, coloration, détection continue, marges ; la structure d'accélération n'est lue que pour son cycle de copie (PHY-F7). Le sommeil de Chaos est lu (flux F, puce 7) : compteur, seuils, endormissement partiel expérimental. Le déterminisme inter-plates-formes de Chaos n'est pas établi `[à vérifier]` ; ce que Jolt promet est dans le flux F, puce 11.
+- Le solveur du moteur physique de l'app de référence n'est pas lu : contraintes, coloration, détection continue, marges ; la structure d'accélération n'est lue que pour son cycle de copie (PHY-F7). Le sommeil du moteur physique de l'app de référence est lu (flux F, puce 7) : compteur, seuils, endormissement partiel expérimental. Le déterminisme inter-plates-formes du moteur physique de l'app de référence n'est pas établi `[à vérifier]` ; ce que Jolt promet est dans le flux F, puce 11.
 - Que le thread de jeu traite bien, pendant le groupe de tick « pendant la physique », les tâches nommées à priorité haute dont la simulation attend dépend de la planification du moteur ; la lecture établit la condition, pas la latence réelle `[à vérifier]` ; seule une observation en exécution le lèverait, elle n'a pas été faite.
 - Un point reste ouvert : le comportement réel quand plusieurs solveurs sont présents dans un même monde (solveurs d'acteurs séparés) n'est lu que sur la création et l'ordre de mise à jour `[à vérifier]`. Jolt, lui, autorise plusieurs systèmes si rien n'est partagé (flux F, puce 12).
 - La cuisson (flux I) est lue pour les convexes et les maillages ; les champs de hauteur et les formes de champ de distance, les corps de physique des terrains et le chemin exact de cuisson d'un niveau complet ne sont pas lus `[à vérifier]`.
@@ -678,10 +678,10 @@ Constats de lecture, pas mesures.
 
 ## 16. Actions et états pilotables
 
-Règle : `docs/regles/09-tout-pilotable.md`. Inventaire de ce que UE permet de déclencher ou de lire
-sur la physique. Spec voisine de référence côté UE : `docs/specs/000-etudes/007-pilotage-et-automatisation/etude-reference.md`.
+Règle : `docs/regles/09-tout-pilotable.md`. Inventaire de ce que l'app de référence permet de déclencher ou de lire
+sur la physique. Spec voisine de référence côté l'app de référence : `docs/specs/000-etudes/007-pilotage-et-automatisation/etude-reference.md`.
 
-| Action ou état | Nature | Canal dans UE | Pilotable sans interface graphique ? | Remarque |
+| Action ou état | Nature | Canal dans l'app de référence | Pilotable sans interface graphique ? | Remarque |
 |----------------|--------|---------------|:---:|----------|
 | Activer ou couper toute la simulation | réglage | console | oui | Coupe le tick de la scène physique |
 | Mettre en pause tous les solveurs, reprendre, avancer d'un pas | action | éditeur (boutons de pause et de pas en session de jeu) ; acteur de solveur (cases à cocher de debug) | non | Aucun équivalent console lu pour le pas à pas d'exécution ; le pas à pas de solveur de debug est un réglage d'éditeur |
@@ -699,29 +699,29 @@ sur la physique. Spec voisine de référence côté UE : `docs/specs/000-etudes/
 | Demander une resimulation à partir d'un pas | action | code seulement (callback de rewind) | non | Une fonction de resimulation de N pas est désactivée dans le code |
 | Gravité du monde | réglage | réglages du monde, éditeur, code | partiel | |
 | Canaux de collision, profils, types de surface | réglage | éditeur (réglages du projet) | non | Aucun chemin console lu |
-| Profil de collision d'un composant, réponses par canal, type de collision | action | éditeur, Blueprint, code | partiel | |
+| Profil de collision d'un composant, réponses par canal, type de collision | action | éditeur, script visuel, code | partiel | |
 | Matériaux physiques : friction, restitution, densité, seuils de sommeil | réglage | éditeur (assets) | non | Pas de commande |
-| Création, destruction, déplacement, téléportation d'un corps | action | Blueprint, code | partiel | Pas de commande générique par identifiant |
-| Forces, impulsions, vitesses, masse, amortissement, verrouillage d'axes | action | Blueprint, code | partiel | |
-| Mettre un corps en sommeil ou le réveiller | action | Blueprint, code | partiel | |
-| Contraintes : création, limites, moteurs, rupture | action | éditeur, Blueprint, code | partiel | |
-| Rupture, violation et déformation plastique de contrainte | événement | rappels de composant, Blueprint | partiel | |
-| Requêtes de scène (rayon, balayage, recouvrement ; synchrones et asynchrones) | action | Blueprint, code ; outil de debug de collision en éditeur | partiel | Pas de commande console générale |
+| Création, destruction, déplacement, téléportation d'un corps | action | script visuel, code | partiel | Pas de commande générique par identifiant |
+| Forces, impulsions, vitesses, masse, amortissement, verrouillage d'axes | action | script visuel, code | partiel | |
+| Mettre un corps en sommeil ou le réveiller | action | script visuel, code | partiel | |
+| Contraintes : création, limites, moteurs, rupture | action | éditeur, script visuel, code | partiel | |
+| Rupture, violation et déformation plastique de contrainte | événement | rappels de composant, script visuel | partiel | |
+| Requêtes de scène (rayon, balayage, recouvrement ; synchrones et asynchrones) | action | script visuel, code ; outil de debug de collision en éditeur | partiel | Pas de commande console générale |
 | Lecture : nombre de corps éveillés, liste des corps éveillés | lecture | console (commande de liste) | oui | Hors build final |
 | Lecture : statistiques de l'arbre d'accélération (éléments sales, feuilles, profondeur) | lecture | console (commande de liste de requêtes) ; groupes de statistiques ; profileur à échantillons | oui | |
 | Lecture : statistiques de solveur, compteurs, temps par phase | lecture | statistiques, enregistrement par canaux, profileur | oui | |
-| Événements de contact | événement | Blueprint, abonnement de composant, code | partiel | |
-| Événements de sommeil et de réveil | événement | rappels de composant, Blueprint | partiel | |
+| Événements de contact | événement | script visuel, abonnement de composant, code | partiel | |
+| Événements de sommeil et de réveil | événement | rappels de composant, script visuel | partiel | |
 | Détection de requêtes lentes (relance et journal) | réglage et lecture | console | oui | Hors build final |
 | Dessiner : formes, masse, densité, hiérarchie, collisions, îlots, état de sommeil, joints, suspension, arbre d'accélération, bornes, contacts | réglage | console (nombreux commutateurs) | oui | Rendu en jeu |
 | Dessiner : échelle, épaisseur, longueurs, priorité, filtre simple, complexe, serveur, client | réglage | console | oui | |
-| Enregistrer et relire la simulation (outil Chaos Visual Debugger) | action | commande console de canaux de données, fenêtre d'outil | partiel | La relecture est un outil d'éditeur |
+| Enregistrer et relire la simulation (outil de débogage visuel du moteur physique de l'app de référence) | action | commande console de canaux de données, fenêtre d'outil | partiel | La relecture est un outil d'éditeur |
 | Capture d'analyse de collision | action | éditeur | non | |
 | Callbacks de simulation et leurs options | action | code seulement | non | À rendre appelables sous forme de commandes de script |
 | Commandes à usage unique et commandes planifiées par pas | action | code seulement | non | |
 | Création de corps asynchrone sur workers | réglage | console (lecture seule, au démarrage) | oui | Expérimental |
 | Budget de temps pour la création d'état physique asynchrone | réglage | console | oui | |
-| Changer de solveur courant pour les nouveaux objets, activer ou couper la simulation d'un solveur d'acteur | action | éditeur, Blueprint | partiel | |
+| Changer de solveur courant pour les nouveaux objets, activer ou couper la simulation d'un solveur d'acteur | action | éditeur, script visuel | partiel | |
 | Sauvegarde et rechargement de l'état de la scène | action | non lu | non | `[à vérifier]` |
 | Accès par API distante aux réglages et propriétés de corps | action et lecture | non lu | non | `[à vérifier]` ; voir la spec de pilotage |
 | Activer la prédiction physique, la capture d'historique, la latence prise en charge | réglage | config de projet | partiel | Éteint par défaut ; exige le pas fixe asynchrone |
@@ -729,11 +729,11 @@ sur la physique. Spec voisine de référence côté UE : `docs/specs/000-etudes/
 | Seuils de resimulation (position, rotation, vitesses, sommeil) et correction pendant le rejeu | réglage | config de projet, console, composant de réglages | oui | Une partie n'existe qu'en console |
 | Niveaux de détail de la prédiction (distances de base, temps par distance) | réglage | config de projet | partiel | Éteint par défaut |
 | Synchronisation des pas client-serveur (intervalle, marge, dilatation du temps) | réglage | console (côté serveur) | oui | |
-| Créer, activer, poser, piloter vers une pose une poupée ; poids de mélange par corps | action | Blueprint, code | partiel | Pas de commande générique par identifiant |
-| Rendre simulés tous les corps ou ceux sous un os ; envoyer la pose animée aux moteurs ; forces de rappel par corps | action | Blueprint, code | partiel | |
+| Créer, activer, poser, piloter vers une pose une poupée ; poids de mélange par corps | action | script visuel, code | partiel | Pas de commande générique par identifiant |
+| Rendre simulés tous les corps ou ceux sous un os ; envoyer la pose animée aux moteurs ; forces de rappel par corps | action | script visuel, code | partiel | |
 | Asset physique : corps, formes, liaisons, profils, table de paires sans collision | réglage | éditeur (outil d'asset physique) | non | |
-| Modes, vitesses, accélération, hauteur de marche, pente praticable, friction du mouvement de personnage | réglage | éditeur, Blueprint, code ; console pour quelques-uns | partiel | |
-| Changer de mode de mouvement, lancer un personnage, téléporter | action | Blueprint, code | partiel | |
+| Modes, vitesses, accélération, hauteur de marche, pente praticable, friction du mouvement de personnage | réglage | éditeur, script visuel, code ; console pour quelques-uns | partiel | |
+| Changer de mode de mouvement, lancer un personnage, téléporter | action | script visuel, code | partiel | |
 | Mouvement de personnage asynchrone | réglage | console | oui | Déconseillé par le code |
 | Nettoyage de maillage à la cuisson ; forme de collision complexe ou simple d'un objet | réglage | éditeur, console | partiel | |
 | Reconstruire les données de collision d'un asset | action | éditeur | non | Pas de commande machine |

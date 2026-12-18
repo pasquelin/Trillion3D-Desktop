@@ -4,9 +4,9 @@
 |---|---|
 | **Chantier** | P7 |
 | **Statut** | BROUILLON |
-| **Version UE lue** | 5.8 |
+| **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-12-05 |
-| **Modules UE parcourus** | AutomationTool (commande de production, mise en place des fichiers, plateformes Mac et Apple), l'app de référenceBuildTool (chaîne d'outils Apple, projet Xcode généré, règles de cible), Projects (descripteurs), Launch (démarrage Mac et boucle du moteur), PakFile, IoStoreUtilities, Core (conteneurs d'E/S, ligne de commande, chemins, application, divers Mac), DeveloperToolSettings (réglages d'empaquetage), Engine (système de sauvegarde, en lecture de surface) ; en survol : IoStore à la demande |
+| **Modules de l'app de référence parcourus** | AutomationTool (commande de production, mise en place des fichiers, plateformes Mac et Apple), l'outil de compilation de l'app de référence (chaîne d'outils Apple, projet Xcode généré, règles de cible), Projects (descripteurs), Launch (démarrage Mac et boucle du moteur), PakFile, IoStoreUtilities, Core (conteneurs d'E/S, ligne de commande, chemins, application, divers Mac), DeveloperToolSettings (réglages d'empaquetage), Engine (système de sauvegarde, en lecture de surface) ; en survol : IoStore à la demande |
 | **Design associé** | `docs/design/application-native.md` |
 
 ## 1. Périmètre
@@ -34,7 +34,7 @@ Tout le reste dépend de la décision de ce système : un jeu qu'on ne sait pas 
 
 ## 3. Vocabulaire
 
-| Terme public UE | Notion neutre | Remarque |
+| Terme public de l'app de référence | Notion neutre | Remarque |
 |-----------------|---------------|----------|
 | Packaging | l'ensemble des étapes qui mènent du projet à un jeu livrable | La commande tient les étapes : compiler, cuire, mettre en place, empaqueter, archiver, déployer, lancer, rapatrier un fichier. |
 | Staging | rassembler dans un dossier tout ce que le jeu livré contient | Sépare les fichiers qui entrent dans des archives et ceux qui restent libres. |
@@ -174,7 +174,7 @@ Tout le reste dépend de la décision de ce système : un jeu qu'on ne sait pas 
 | `LVR-F4` | Le jeu de développement est la livraison par défaut ; la distribution est un état à part | Configuration d'empaquetage « Development » dans les valeurs livrées ; Shipping demandé par « pour la distribution » | Essais faits sur un autre binaire que celui remis au joueur ; écarts de comportement et de performance | D14 | moyenne |
 | `LVR-F5` | La production de l'application Mac passe par un projet Xcode généré, deux appels à xcodebuild, des outils de ligne de commande séparés pour les symboles et la signature | Chaîne de scripts qui génère un projet, le fait construire, et défait une partie du résultat (le binaire de la mise en place) | Dépendance d'Xcode et d'un compte Apple ; lenteur fixe ; échecs difficiles à lire ; sur machine de build, des certificats à installer | D10 | moyenne |
 | `LVR-F6` | Un fichier de configuration non listé est publié avec un simple avertissement | La décision par défaut est « mettre en place » quand ni liste d'autorisation ni liste d'interdiction ne le citent | Des réglages d'éditeur ou des secrets peuvent partir chez le joueur ; l'auteur doit lire les avertissements | hors liste | moyenne |
-| `LVR-F7` | Le dossier de données du joueur porte un nom de société figé (celui d'Epic) | Chaîne en dur dans la plateforme Apple, assortie d'un commentaire du source qui dit qu'elle devrait venir du nom de l'éditeur | Données mêlées aux autres jeux de la même société ; valeur impossible à changer sans modifier le moteur | hors liste (règle n°4) | moyenne |
+| `LVR-F7` | Le dossier de données du joueur porte un nom de société figé (celui de l'app de référence) | Chaîne en dur dans la plateforme Apple, assortie d'un commentaire du source qui dit qu'elle devrait venir du nom de l'éditeur | Données mêlées aux autres jeux de la même société ; valeur impossible à changer sans modifier le moteur | hors liste (règle n°4) | moyenne |
 | `LVR-F8` | Fiche d'identité Mac livrée : « non compatible haute résolution » et accès réseau arbitraire | Gabarit de plist avec ces deux valeurs | Rendu possiblement en basse résolution du système et un réseau sans restriction d'application [à vérifier l'effet réel] | hors liste | moyenne |
 | `LVR-F9` | Notarisation absente de la chaîne d'un jeu | Aucune étape de la commande de production ne l'appelle | L'auteur doit la faire à la main pour une distribution hors magasin [à vérifier] | hors liste | moyenne |
 | `LVR-F10` | Trois systèmes de stockage coexistent : archives, conteneurs et service de stockage local ; plus le contenu à la demande | Évolution par couches sans retrait de l'ancien format | Deux formats à tenir, deux chemins de montage, deux jeux d'options de compression, chiffrement et signature | hors liste | basse |
@@ -250,7 +250,7 @@ Tout le reste dépend de la décision de ce système : un jeu qu'on ne sait pas 
 
 Règle : `docs/regles/09-tout-pilotable.md`.
 
-| Action ou état | Nature | Canal dans UE | Pilotable sans interface graphique ? | Remarque |
+| Action ou état | Nature | Canal dans l'app de référence | Pilotable sans interface graphique ? | Remarque |
 |----------------|--------|---------------|:---:|----------|
 | Produire l'application d'une cible (étapes, options) | action | ligne de commande, bouton d'éditeur | oui | Pas d'API distante lue. |
 | Choisir configuration, architecture, format de conteneur, compression | réglage | réglages du projet, ligne de commande | oui | |

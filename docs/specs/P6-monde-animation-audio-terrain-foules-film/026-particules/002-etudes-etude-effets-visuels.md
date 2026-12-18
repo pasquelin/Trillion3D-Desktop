@@ -45,7 +45,7 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 | DEC-136 | retour en arrière et réplication : le jeu garde un résultat identique pour tous ; les effets sont cosmétiques |
 | DEC-101, DEC-061 | tout est un module au choix ; licences de la liste blanche seulement |
 
-Règles déjà retenues qui touchent les effets (`docs/regles/03-techniques-de-pointe.md`) : T-RND-17
+Règles déjà retenues qui touchent les effets (`docs/regles/03-techniques-de-pointe/00-sommaire.md`) : T-RND-17
 (transparence sans ordre, unifiée avec le brouillard local), T-RND-27 (décalques à grappes, un
 seul empaquetage, plafond par cellule), T-PHY-9 (physique d'effets sur GPU, deux versions,
 répartiteur), T-GPU et T-NON pour les familles voisines (couche GPU, déterminisme). **source**

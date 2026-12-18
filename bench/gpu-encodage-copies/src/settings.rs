@@ -69,7 +69,7 @@ pub const SHAPE_PATHS: &[(&str, &str)] = &[
 pub const ENCODING_SHAPES: &[&str] = &[fields::BUFFER, fields::ROWS];
 
 /// Setting default (bench.gpu_copies.bands): the bands of an image, 8: each its own pass of
-/// copies, as the bands of the image the design names (« N copies par bande », docs/design/gpu.md
+/// copies, as the bands of the image the design names (« N copies par bande », docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/
 /// amendment 34, line 1 (f)).
 pub const DEFAULT_BANDS: u64 = 8;
 /// Setting default (bench.gpu_copies.copies): N, the copies of a band, 64: 512 commands an

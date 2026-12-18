@@ -117,7 +117,7 @@ mesure ») et les fichiers `bench/resultats/P1/prep-ordonnanceur.json` et
 
 Sources : l'étude verrouillée `docs/specs/000-etudes/002-core-boucle-de-frame/etudes/etude-p1-ordonnanceur-frame.md` (§4, lots de
 l'ordonnanceur ; §8 ; §9, questions tranchées par DEC-154), les lignes T-CPU-17 à T-CPU-24 et
-T-NON-11 de `docs/regles/03-techniques-de-pointe.md`, DEC-142, DEC-148, DEC-173, DEC-181, et les
+T-NON-11 de `docs/regles/03-techniques-de-pointe/00-sommaire.md`, DEC-142, DEC-148, DEC-173, DEC-181, et les
 études du son, des PNJ, de la physique, de l'animation et des usages hors jeu. Le design reste
 `SOUMIS`.
 

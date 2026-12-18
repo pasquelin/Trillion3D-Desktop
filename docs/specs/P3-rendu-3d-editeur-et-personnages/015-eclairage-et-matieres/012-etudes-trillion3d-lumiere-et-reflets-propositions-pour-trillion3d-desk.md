@@ -11,7 +11,7 @@ des indices, à mesurer en natif (T3D-9). Ce que Trillion3D tient de l'app de r�
 ### 12.0 Ce qui vient de l'app de référence : ne se reprend pas (T3D-10)
 
 La « référence » dont parle le source de Trillion3D est le moteur de bureau de l'app de référence ; les
-fonctionnalités publiques correspondantes sont les ombres virtuelles (Virtual Shadow Maps), Lumen
+fonctionnalités publiques correspondantes sont les ombres virtuelles (Virtual Shadow Maps), l'éclairage global de l'app de référence
 (cache de surface, cache de radiance, sondes écran) et le post-traitement du moteur. Le tableau dit,
 élément par élément, ce que le source de Trillion3D déclare et **la classe** qui en résulte (celles de
 l'en-tête) : **1** établi repris de l'app de référence, jamais repris ; **2** origine à établir, indice permis à

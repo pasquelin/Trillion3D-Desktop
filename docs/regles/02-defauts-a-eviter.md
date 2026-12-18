@@ -19,7 +19,7 @@ pour faire mieux ; on ne copie pas, et rien dans le code ne renvoie à lui.
 
 | # | À éviter | À la place |
 |---|----------|------------|
-| **D1** | Graphe d'objets avec ramasse-miettes (UObject/GC), pointeurs partout | ECS par archétypes, handles générationnels, pas de `Rc`/`Arc` dans les données de jeu, pas de GC |
+| **D1** | Graphe d'objets avec ramasse-miettes (le modèle objet de l'app de référence/GC), pointeurs partout | ECS par archétypes, handles générationnels, pas de `Rc`/`Arc` dans les données de jeu, pas de GC |
 | **D2** | Logique de jeu sur un thread principal unique | Ordonnanceur de tâches (work stealing) + graphe de dépendances par frame, systèmes parallèles par défaut |
 | **D3** | Simulation et rendu synchronisés | Pipelining : simu N+1 ‖ préparation rendu N ‖ GPU N-1 |
 | **D4** | Allocations dans la boucle chaude | Arènas par frame, pools, zéro allocation dans les systèmes chauds (vérifié par test) |
@@ -33,7 +33,7 @@ pour faire mieux ; on ne copie pas, et rien dans le code ne renvoie à lui.
 | **D12** | Monde ouvert et réseau ajoutés après coup | Partition du monde, coordonnées `f64` et rendu relatif à la caméra, réplication dans l'ECS dès la conception |
 | **D13** | Chargement bloquant, désérialisation coûteuse | I/O asynchrones, formats lisibles sans désérialisation (rkyv), décompression GPU |
 | **D14** | Temps de compilation C++ énormes | Petites crates, génériques hors des API publiques, liaison dynamique + Cranelift + mold en dev |
-| **D15** | Latence d'entrée élevée, frames irrégulières | Voir « Latence et régularité des frames » dans `03-techniques-de-pointe.md` |
+| **D15** | Latence d'entrée élevée, frames irrégulières | Voir « Latence et régularité des frames » dans `docs/regles/03-techniques-de-pointe/00-sommaire.md` |
 | **D16** | Travail effectué même quand rien ne change | Scène immobile = coût quasi nul (CPU et GPU), redessin à la demande dans l'éditeur |
 
 ## Usage dans une spec

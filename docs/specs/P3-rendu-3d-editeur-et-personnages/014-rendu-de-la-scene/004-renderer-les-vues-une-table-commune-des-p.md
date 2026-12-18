@@ -165,7 +165,7 @@ jeu, les paquets venant ensuite pour les shaders de maillage). La présentation 
 https://vulkan.org/user/pages/09.events/vulkanised-2026/1415-Lucas-Silva-DevshGraphicsProgramming.pptx.pdf)
 **décrit ce schéma puis l'abandonne** sur ses casques, pour son coût sur carte à tuiles (ci-dessous) et
 au profit de boîtes englobantes votées contre une profondeur de basse résolution. La géométrie
-virtualisée publiée par Epic et Bevy fait autrement : elle teste les paquets de l'image courante
+virtualisée publiée par l'app de référence et Bevy fait autrement : elle teste les paquets de l'image courante
 contre la pyramide de l'image d'avant (Karis, SIGGRAPH 2021,
 https://advances.realtimerendering.com/s2021/Karis_Nanite_SIGGRAPH_Advances_2021_final.pdf) ; Bevy
 0.16 dit sa forme expérimentale pour des « known precision issues » qui peuvent marquer à tort des

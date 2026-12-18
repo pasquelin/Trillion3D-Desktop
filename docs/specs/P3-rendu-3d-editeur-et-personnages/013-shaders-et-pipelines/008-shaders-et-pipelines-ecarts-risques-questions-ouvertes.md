@@ -34,7 +34,7 @@ Index : [shaders-et-pipelines.md](001-shaders-et-pipelines-sommaire-et-validatio
 
 - Que les constantes de spécialisation de Slang deviennent des constantes de fonction de Metal, la
   disposition scalaire et les shaders de tuile sous chaque chaîne de Metal : B-GPU-8.
-- Le billet d'Epic du 2025-02-04, lu par extraits.
+- Le billet de l'app de référence du 2025-02-04, lu par extraits.
 - La sortie exacte de la réflexion JSON de Slang sur l'usage des champs par étage. **Vérifié en
   partie** le 2026-12-14 (`slangc` 2026.24, essai local) : elle donne décalages, tailles, liaisons et
   un champ `used` ; elle ne donne **pas** les capacités employées, d'où leur lecture dans les octets
@@ -133,5 +133,5 @@ statistique, lancé par le mainteneur (DEC-068).
 | `presentation.md`, `interface-de-jeu.md`, `mires.md` | leurs programmes du §3.14 en manifestes | leurs lots |
 | `commandes.md` | domaines `shader` (module) et `shader_build` (crate d'outil, comme `mcp`) | au premier lot, par l'annuaire |
 | `io-et-streaming.md` (P4) | la surveillance générale des fichiers reprend `notify` 9.0.0 (ou mieux, mesure à l'appui), et le service du rechargement des shaders passe par elle : une seule écriture | son design |
-| `docs/regles/crates.md`, `tools/crates.tsv` | `t3dd_shader` : « Shader recipes, inventory and pipeline preparation at load time; never waits: branching fallback » ; lignes neuves `t3dd_shader_package` (P2, couche 2, « The one format of a shader package: sealed artifacts, interfaces, recipes, inventory, read once, checked; the one writing of the signed table ») et `t3dd_shader_build` (P2, couche 5, « Shader build chain: Slang and Rust front ends run as separate processes, reflection, generated structures, budgets, sealed packages, system caches export, hot-reload service ») | `shader-L1` (les deux premières), `shader-build-L1` (la troisième) |
+| `docs/regles/16-decoupage-en-crates.md`, `tools/crates.tsv` | `t3dd_shader` : « Shader recipes, inventory and pipeline preparation at load time; never waits: branching fallback » ; lignes neuves `t3dd_shader_package` (P2, couche 2, « The one format of a shader package: sealed artifacts, interfaces, recipes, inventory, read once, checked; the one writing of the signed table ») et `t3dd_shader_build` (P2, couche 5, « Shader build chain: Slang and Rust front ends run as separate processes, reflection, generated structures, budgets, sealed packages, system caches export, hot-reload service ») | `shader-L1` (les deux premières), `shader-build-L1` (la troisième) |
 

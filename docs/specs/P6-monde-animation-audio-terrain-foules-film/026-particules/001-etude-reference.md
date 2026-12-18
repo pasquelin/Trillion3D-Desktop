@@ -4,14 +4,14 @@
 |---|---|
 | **Chantier** | P6b |
 | **Statut** | BROUILLON |
-| **Version UE lue** | 5.8 |
+| **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-12-05 |
-| **Modules UE parcourus** | greffon Niagara (système, émetteur, simulation de système, simulation GPU, gestion des comptes GPU, rendeurs de sprites, de maillages, de rubans, de lumières et de volumes, collisions, interfaces de données, canaux de données, cache de simulation, émetteurs sans état, type d'effet et mise à l'échelle), VectorVM, Engine (budget global des effets) ; Cascade seulement pour dire qu'il existe |
+| **Modules de l'app de référence parcourus** | greffon du système de particules de l'app de référence (système, émetteur, simulation de système, simulation GPU, gestion des comptes GPU, rendeurs de sprites, de maillages, de rubans, de lumières et de volumes, collisions, interfaces de données, canaux de données, cache de simulation, émetteurs sans état, type d'effet et mise à l'échelle), VectorVM, Engine (budget global des effets) ; Cascade seulement pour dire qu'il existe |
 | **Design associé** | `docs/design/particules.md` |
 
 ## 1. Périmètre
 
-Cette spec décrit comment de l'app de référence fait vivre des particules : la structure d'un effet (système, émetteurs, modules), la simulation sur processeur et sur GPU, la naissance et la mort des particules, les événements entre émetteurs et vers le jeu, le rendu (sprites, maillages, rubans, lumières, volumes), le tri et la transparence, les collisions, la mise à l'échelle (budgets, niveaux de détail, culling), le cache et la réutilisation, et ce que voit la personne qui fabrique l'effet. Elle recense aussi ce qu'elle ne couvre pas.
+Cette spec décrit comment l'app de référence fait vivre des particules : la structure d'un effet (système, émetteurs, modules), la simulation sur processeur et sur GPU, la naissance et la mort des particules, les événements entre émetteurs et vers le jeu, le rendu (sprites, maillages, rubans, lumières, volumes), le tri et la transparence, les collisions, la mise à l'échelle (budgets, niveaux de détail, culling), le cache et la réutilisation, et ce que voit la personne qui fabrique l'effet. Elle recense aussi ce qu'elle ne couvre pas.
 
 Hors périmètre, couvert ailleurs : le rendu en général et la transparence (`renderer-scene-et-culling`, `renderer-shading-et-eclairage`, `ombres-ciel-et-image`), les éclairages et ombres que reçoivent les particules (`renderer-shading-et-eclairage`), la physique (`physique`), l'audio que déclenchent les particules (`audio`), le vent et la végétation (non lus ici). Non lus : l'ancien moteur de particules (Cascade, remplacé), la compilation des scripts (génération des shaders, caches), l'éclairage des particules translucides, les rubans en détail, les fluides et grilles en détail, le séquenceur, la réplication, l'éditeur au-delà de ce que les en-têtes disent. Chacun porte `[à vérifier]` en section 15.
 
@@ -33,11 +33,11 @@ Le reste du moteur en dépend : le rendu (lots de dessin, tri, lumière), la phy
 
 ## 3. Vocabulaire
 
-| Terme public UE | Notion neutre | Remarque |
+| Terme public de l'app de référence | Notion neutre | Remarque |
 |-----------------|---------------|----------|
-| Niagara | moteur de particules et d'effets de l'app de référence | Remplace l'ancien moteur Cascade |
-| Niagara System | effet complet : un ou plusieurs émetteurs, des scripts de système, des paramètres exposés | Un asset ; ses instances vivent dans des composants |
-| Niagara Emitter | générateur d'un type de particules avec sa pile de modules et ses rendeurs | Cible de simulation : processeur ou GPU, choisie par émetteur |
+| Le système de particules de l'app de référence | moteur de particules et d'effets de l'app de référence | Remplace l'ancien moteur Cascade |
+| Un système du système de particules de l'app de référence | effet complet : un ou plusieurs émetteurs, des scripts de système, des paramètres exposés | Un asset ; ses instances vivent dans des composants |
+| Un émetteur du système de particules de l'app de référence | générateur d'un type de particules avec sa pile de modules et ses rendeurs | Cible de simulation : processeur ou GPU, choisie par émetteur |
 | Module, pile (stack) | fragment de logique ordonné qui lit et écrit des attributs de particule | Issu d'un graphe ; la pile a des étapes : naissance, mise à jour, événements |
 | Script de système, d'émetteur, de particule | trois niveaux de code exécutés à la naissance et à chaque mise à jour | Le niveau « particule » tourne une fois par particule |
 | Interface de données (Data Interface) | accès contrôlé à une ressource externe depuis les scripts : courbe, texture, grille, maillage, collision, audio, particules d'un autre émetteur | Plusieurs dizaines existent |
@@ -45,7 +45,7 @@ Le reste du moteur en dépend : le rendu (lots de dessin, tri, lumière), la phy
 | Type d'effet (Effect Type) | profil partagé de mise à l'échelle : distance, nombre d'instances, visibilité, budget, réaction au dépassement | Un par catégorie d'effets |
 | Niveau de qualité, ensemble de plateformes (Platform Set) | masque qui active ou règle un émetteur ou un rendeur selon la qualité et l'appareil | Utilisé aussi pour l'échelle du nombre de naissances |
 | Budget global d'effets (FX Budget) | temps maximal par image alloué à l'ensemble des effets, utilisé pour réduire l'agressivité des réglages | Désactivé par défaut |
-| Canal de données (Niagara Data Channel) | flux typé de données publiées par le jeu ou des effets et lues par des émetteurs | Sert aux rafales de jeu, aux positions de nombreux événements |
+| Canal de données (canaux de données du système de particules de l'app de référence) | flux typé de données publiées par le jeu ou des effets et lues par des émetteurs | Sert aux rafales de jeu, aux positions de nombreux événements |
 | Cache de simulation (Sim Cache) | enregistrement d'images de simulation, rejouable sans recalcul | Capturé par l'outil de cuisson, le séquenceur ou le script |
 | Émetteur sans état (Stateless) | émetteur sans script : une chaîne fixe de modules ordonnés (naissance, forces, résolution des vitesses, mises à l'échelle), qui fournit les attributs courants et précédents de chaque particule | Notion neutre choisie ici ; nom interne, récent `[à vérifier : version d'introduction et mode de calcul]` |
 | Rendeur de sprites, de maillages, de rubans, de lumières, de volumes, de décalques, de composants | manière de dessiner les particules d'un émetteur | Un émetteur peut en avoir plusieurs |
@@ -282,7 +282,7 @@ Non lu ou survolé, chacun marqué `[à vérifier]` :
 - La réplication des effets et les effets en réseau (aucun cas lu) `[à vérifier]`.
 - Le détail du proxy de culling et de la signifiance `[à vérifier]`.
 - Les outils d'auteur (éditeur de pile, débogueur, outil de cuisson, aperçu, relevés) : seuls les en-têtes sont lus `[à vérifier]`.
-- Les conversions depuis Cascade et les plugins voisins (fluides, rendu vers image, interface de rendu, Nanite) : noms seulement `[à vérifier]`.
+- Les conversions depuis Cascade et les plugins voisins (fluides, rendu vers image, interface de rendu, la géométrie virtualisée de l'app de référence) : noms seulement `[à vérifier]`.
 - Le comportement sur Metal : aucune des fonctions GPU (tri, comptes, traces) n'a été suivie jusqu'à la couche de Metal `[à vérifier]`.
 
 Dépend d'autres specs : le rendu des éléments de particules et le tri (`renderer-scene-et-culling`, `renderer-shading-et-eclairage`, `ombres-ciel-et-image`), les collisions (`physique`), le son (`audio`), la boucle de frame et les tâches (`core-boucle-de-frame`, `core-taches-threads`), la préparation des assets (`assets-registre-et-cook`).
@@ -291,7 +291,7 @@ Dépend d'autres specs : le rendu des éléments de particules et le tri (`rende
 
 Les noms de variables de console et de commandes de l'app de référence ne sont pas repris ; seules les actions sont décrites.
 
-| Action ou état | Nature | Canal dans UE | Pilotable sans interface graphique ? | Remarque |
+| Action ou état | Nature | Canal dans l'app de référence | Pilotable sans interface graphique ? | Remarque |
 |----------------|--------|---------------|:---:|----------|
 | Faire apparaître, activer, désactiver, réinitialiser un effet ; l'attacher à un objet | action | script, code | non | Aucune commande console générale lue |
 | Régler un paramètre utilisateur d'un effet (nombre, vecteur, couleur, objet) | action | script, code, éditeur | non | Ne passe pas par la console |

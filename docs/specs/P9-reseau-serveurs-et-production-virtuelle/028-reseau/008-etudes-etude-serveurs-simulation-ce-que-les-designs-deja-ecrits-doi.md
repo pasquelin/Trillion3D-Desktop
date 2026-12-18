@@ -65,7 +65,7 @@ Lecture des designs par recherche de mots-clés seulement : à confirmer à la l
 
 ## 7. Ce qui n'est pas vérifié
 
-- **Pages non ouvertes** : le blog technique d'Epic (403) pour Fortnite et son filtre de pertinence ;
+- **Pages non ouvertes** : le blog technique de l'app de référence (403) pour un jeu de l'éditeur de l'app de référence et son filtre de pertinence ;
   le billet d'architecture de New World sur AWS (tronqué) ; la page de la norme netcode.io (deux
   copies contradictoires) ; le texte des brevets (revendications) ; le billet d'AWS sur Pragma.
 - **Chiffres de presse ou de résumé** : joueurs par canal de Dune, New World, Star Citizen, EVE ;
@@ -122,7 +122,7 @@ l'éditeur lui-même l'appelle une rustine ; Valorant ne ralentit jamais et dime
 - C : tout en gRPC, paquets de jeu compris. Refusé par les jeux d'action pour la latence.
 
 L'app de référence n'a pas de protocole de contrôle dans le moteur [inférence] : l'hébergement passe par des modules des vendeurs
-(GameLift, Agones, Edgegap) ou par les services propriétaires d'Epic ; Nakama a le sien ; Agones et
+(GameLift, Agones, Edgegap) ou par les services propriétaires de l'app de référence ; Nakama a le sien ; Agones et
 Open Match 2 parlent gRPC.
 
 **Question 4. Le serveur retient-il ce que le joueur ne doit pas voir ?**

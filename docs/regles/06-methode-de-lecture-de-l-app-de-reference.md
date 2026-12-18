@@ -1,29 +1,29 @@
 # Méthode de lecture du code de l'app de référence
 
-> Autorité : `docs/regles/00-brief.md`, section « Méthode de lecture du code UE ».
+> Autorité : `docs/regles/00-brief.md`, section « Méthode de lecture du code de l'app de référence ».
 > S'applique à tout agent qui ouvre le source : le lecteur-spec d'abord, mais aussi
 > l'architecte et l'implémenteur, qui peuvent le lire pour comprendre (DEC-017).
 > Lire sert à faire mieux, jamais à faire pareil.
 
 ## Où est le source
 
-Le chemin local du source UE n'est pas versionné. Il est écrit dans
-`.ue-ref/chemins.md` (dossier ignoré par git). Version lue : **UE 5.8**.
+Le chemin local du source de l'app de référence n'est pas versionné. Il est écrit dans
+`.ue-ref/chemins.md` (dossier ignoré par git). Version lue : **version 5.8 de l'app de référence**.
 
-La carte « chantier → modules à lire » est dans `docs/regles/carte-lecture-reference.md`.
+La carte « chantier → modules à lire » est dans `docs/regles/17-carte-de-lecture-de-l-app-de-reference.md`.
 Elle reste au niveau des modules : aucun nom de fichier.
 
 ## Lancer de l'app de référence pour comprendre (DEC-068)
 
 Lire reste la méthode. Quand la lecture ne suffit pas à saisir un fonctionnement
 d'ensemble — l'enchaînement d'un outil de l'éditeur, le comportement visible d'un système,
-ce qu'un réglage change à l'écran — un agent peut **ouvrir et exécuter de l'app de référence** sur la
+ce qu'un réglage change à l'écran — un agent peut **ouvrir et exécuter l'app de référence** sur la
 machine de mesure. Le mainteneur l'autorise : c'est permis quand il faut vraiment
 comprendre.
 
 | Règle | Détail |
 |-------|--------|
-| En dernier recours | On lance de l'app de référence quand une question précise n'a pas de réponse dans le source. La question s'écrit avant, dans la trace locale. |
+| En dernier recours | On lance l'app de référence quand une question précise n'a pas de réponse dans le source. La question s'écrit avant, dans la trace locale. |
 | Observer, pas emporter | Aucune capture, aucun asset, aucun fichier de l'app de référence n'entre dans le dépôt. Seule exception : les images de nos scènes de comparaison rendues par l'app de référence, que les bancs `cmp-*` et les rapports publient côte à côte avec les nôtres (`05-criteres-chiffres.md`) ; ce sont des rendus de nos scènes, pas des captures de son éditeur ni de son contenu. Ce qu'on a compris s'écrit dans la spec, en mots propres, comme **constat d'observation**, distinct d'un constat de lecture. |
 | Mêmes interdits | Nos noms, jamais pareil : un nom de panneau, de menu ou d'outil vu à l'écran ne passe pas plus dans le moteur qu'un nom lu dans le source. |
 | Rien n'est modifié | Un projet d'essai, s'il en faut un, vit hors du dépôt et hors du dossier de l'app de référence. On ne touche ni à son installation ni à son source. |
@@ -81,7 +81,7 @@ On ne le reproduit pas. On le **signale** dans la spec, section « Comportements
 discutables », avec la raison : coût caché, surprise pour l'utilisateur, contrainte
 historique. La proposition de remplacement appartient au design, pas à la spec.
 
-À l'inverse, quand UE fait quelque chose de bien, on le note dans « Ce que l'app de référence fait
+À l'inverse, quand l'app de référence fait quelque chose de bien, on le note dans « Ce que l'app de référence fait
 bien : la barre à dépasser ». Ce n'est pas un modèle à reproduire : c'est le niveau que
 le moteur doit dépasser, par ses propres moyens et sous ses propres noms.
 
@@ -99,6 +99,6 @@ sort vers le dépôt.
 
 ## Hygiène
 
-- Lecture seule : on ne modifie rien dans le source UE, on n'y écrit aucun fichier.
-- On ne copie aucun fichier UE dans le dépôt, même temporairement.
-- On ne colle pas de code UE dans une conversation destinée à produire du code Rust.
+- Lecture seule : on ne modifie rien dans le source de l'app de référence, on n'y écrit aucun fichier.
+- On ne copie aucun fichier de l'app de référence dans le dépôt, même temporairement.
+- On ne colle pas de code de l'app de référence dans une conversation destinée à produire du code Rust.

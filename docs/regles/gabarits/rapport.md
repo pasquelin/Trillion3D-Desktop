@@ -12,7 +12,7 @@ Un rapport dit ce qui est vrai, pas ce qui était prévu : un critère non mesur
 | **Date** | AAAA-MM-JJ |
 | **Commit** | hash court |
 | **Machine de mesure** | voir `docs/regles/08-machine-de-reference.md` ; préciser tout écart (alimentation, mode d'énergie, état thermique) |
-| **Designs validés couverts** | `docs/design/…md` |
+| **Designs validés couverts** | le fichier `*-sommaire-et-validation.md` du dossier de la spec |
 
 ## 1. Résumé
 

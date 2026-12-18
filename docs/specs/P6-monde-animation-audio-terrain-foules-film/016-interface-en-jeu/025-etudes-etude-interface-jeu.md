@@ -6,7 +6,7 @@
 | **Chantiers** | P1 (réserves), P2 (entrées, HDR), P3 (passe d'interface), P3b (socle), P4 (polices, textes), P6b (lots de jeu), P8, P8b |
 | **Décision d'origine** | DEC-150 (tour de recherche, vague 3) |
 | **Date** | 2026-11-18 |
-| **Statut** | écrite, à relire ; aucune recommandation n'est encore dans `03-techniques-de-pointe.md` |
+| **Statut** | écrite, à relire ; aucune recommandation n'est encore dans `docs/regles/03-techniques-de-pointe/00-sommaire.md` |
 
 **Marques.** Chaque affirmation porte [source] (page nommée, avec sa date quand on la
 connaît), [inférence] (mon raisonnement pour notre moteur) ou [non vérifié] (résumé, page

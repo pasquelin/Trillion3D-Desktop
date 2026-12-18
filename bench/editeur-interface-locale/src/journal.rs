@@ -1,6 +1,6 @@
 //! What the bench reads in the journal of the events of the editor: the images handed over and
 //! what they sent to the GPU, the times the screen showed them, the period of the screen, and the
-//! cadence of those times against criterion C-6 (`docs/design/editeur.md` §12).
+//! cadence of those times against criterion C-6 (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/` §12).
 
 use crate::editor_run::{MILLI, facts};
 

@@ -14,7 +14,7 @@ des plafonds, et ce moteur tient ses cartes virtuelles de l'app de référence (
 
 Un mot d'avance sur ce que cette étude ne contient pas : **aucun coût en millisecondes
 publié pour les cartes d'ombre virtuelles elles-mêmes n'a été trouvé** (voir la
-section 2.1). Ce n'est pas un oubli : la documentation d'Epic n'en donne pas, et le blog
+section 2.1). Ce n'est pas un oubli : la documentation de l'app de référence n'en donne pas, et le blog
 qui en parlerait m'a refusé l'accès. C'est donc un banc à écrire.
 
 ---

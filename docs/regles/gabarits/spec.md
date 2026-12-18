@@ -3,11 +3,11 @@
 <!--
 Gabarit de spec. Règles : docs/regles/01-lire-specifier-concevoir.md.
 Rappels impératifs :
-- mots propres, aucun extrait de C++, aucun nom de fichier, de classe ou de fonction UE ;
-- noms publics de systèmes et de fonctionnalités autorisés (TaskGraph, RDG, Nanite…) ;
+- mots propres, aucun extrait de C++, aucun nom de fichier, de classe ou de fonction de l'app de référence ;
+- noms publics de systèmes et de fonctionnalités autorisés (TaskGraph, RDG, la géométrie virtualisée de l'app de référence…) ;
 - toute affirmation non vérifiée dans le source porte [à vérifier] ;
 - une valeur par défaut dit d'où elle vient : code ou configuration ;
-- ce qui a été vu en lançant de l'app de référence s'écrit « constat d'observation », en mots propres ;
+- ce qui a été vu en lançant l'app de référence s'écrit « constat d'observation », en mots propres ;
 - la spec décrit et critique ; elle ne conçoit pas. Les solutions vont dans le design.
 Supprimer ce commentaire une fois la spec rédigée.
 -->
@@ -16,10 +16,10 @@ Supprimer ce commentaire une fois la spec rédigée.
 |---|---|
 | **Chantier** | P# |
 | **Statut** | BROUILLON · RELUE · VALIDÉE |
-| **Version UE lue** | 5.8 |
+| **Version de l'app de référence lue** | 5.8 |
 | **Date** | AAAA-MM-JJ |
-| **Modules UE parcourus** | noms de modules uniquement |
-| **Design associé** | `docs/design/<systeme>.md` |
+| **Modules de l'app de référence parcourus** | noms de modules uniquement |
+| **Design associé** | le fichier `*-sommaire-et-validation.md` du dossier de cette spec |
 
 ## 1. Périmètre
 
@@ -27,12 +27,12 @@ Ce que cette spec couvre, et ce qu'elle laisse à d'autres specs (avec renvois).
 
 ## 2. Rôle du système
 
-À quoi sert ce système dans UE, pour qui, et ce dont le reste du moteur dépend.
+À quoi sert ce système dans l'app de référence, pour qui, et ce dont le reste du moteur dépend.
 Trois à dix responsabilités, formulées comme des verbes.
 
 ## 3. Vocabulaire
 
-| Terme public UE | Notion neutre | Remarque |
+| Terme public de l'app de référence | Notion neutre | Remarque |
 |-----------------|---------------|----------|
 | | | |
 
@@ -72,7 +72,7 @@ Ce qui doit toujours être vrai. Numérotés `INV-1`, `INV-2`…
 ## 9. Cas limites et pièges
 
 Situations où le comportement surprend, casse ou coûte cher. Numérotés `CL-1`, `CL-2`…
-Pour chacun : la situation, ce que fait UE, pourquoi c'est un piège.
+Pour chacun : la situation, ce que fait l'app de référence, pourquoi c'est un piège.
 
 ## 10. Coûts observés
 
@@ -90,12 +90,12 @@ Constats de lecture, pas mesures.
 
 ## 12. Comportements discutables à ne pas reproduire
 
-Ce qu'UE fait pour des raisons historiques ou par contrainte d'architecture, et qu'un
+Ce que l'app de référence fait pour des raisons historiques ou par contrainte d'architecture, et qu'un
 moteur neuf n'a pas à porter. La raison, pas la solution.
 
 ## 13. Ce que l'app de référence fait bien : la barre à dépasser
 
-Ce qu'UE fait bien : idées, garanties, ergonomie, outillage. Ce n'est pas un modèle à
+Ce que l'app de référence fait bien : idées, garanties, ergonomie, outillage. Ce n'est pas un modèle à
 reproduire : c'est le niveau que le design devra **dépasser**, par ses propres moyens.
 
 ## 14. Exigences et questions pour le design
@@ -110,15 +110,15 @@ Ce qui n'a pas été lu, ce qui reste incertain, ce qui dépend d'une autre spec
 ## 16. Actions et états pilotables
 
 Règle : `docs/regles/09-tout-pilotable.md`. Ce qu'un utilisateur ou un outil peut
-déclencher ou lire sur ce système dans UE, et par quel canal. C'est l'inventaire dont le
+déclencher ou lire sur ce système dans l'app de référence, et par quel canal. C'est l'inventaire dont le
 design tirera sa surface de commande (terminal, MCP, UTCP).
 
-| Action ou état | Nature | Canal dans UE | Pilotable sans interface graphique ? | Remarque |
+| Action ou état | Nature | Canal dans l'app de référence | Pilotable sans interface graphique ? | Remarque |
 |----------------|--------|---------------|:---:|----------|
 | | action · réglage · lecture · événement | console · éditeur · script · API distante · code seulement | oui / non / partiel | |
 
 Signaler en particulier ce qui n'est accessible **que** par l'interface graphique ou
 **que** par du code : ce sont les trous que le moteur Rust ne doit pas reproduire.
 
-Relever aussi les **valeurs figées dans le code** d'UE qui gênent (taille, seuil, limite
+Relever aussi les **valeurs figées dans le code** de l'app de référence qui gênent (taille, seuil, limite
 qu'aucun réglage ne permet de changer) : la règle n°4 du moteur interdit de les figer.

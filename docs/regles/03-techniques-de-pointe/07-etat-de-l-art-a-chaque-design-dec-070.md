@@ -1,5 +1,5 @@
 # Techniques de pointe à appliquer — partie 7/7
-Index : [03-techniques-de-pointe.md](../03-techniques-de-pointe.md)
+Index : [00-sommaire.md](00-sommaire.md)
 
 ## État de l'art à chaque design (DEC-070)
 
@@ -40,7 +40,7 @@ confirmée par le mainteneur le même jour (DEC-088).*
 ## Trillion3D
 
 Les techniques de Trillion3D ne sont pas listées ici : ce sont des notions, décrites
-dans `docs/references/`. Le moteur natif vise plus haut ; chaque design dit ce qu'il en a
+dans le dossier de sa spec, sous `docs/specs/`. Le moteur natif vise plus haut ; chaque design dit ce qu'il en a
 appris (`11-trillion3d.md`).
 
 ## Usage dans un design

@@ -123,7 +123,7 @@ résolution non vérifiée]**.
 phase large en tâches parallèles **[source : box2d.org, 2024-08]**.
 
 **L'écart avec notre brief.** Le brief ne parle pas de la phase large. La spec décrit le contrat
-d'un moteur physique vu à travers Chaos ; elle pose la question Q-6 (« qui possède l'accélérateur
+d'un moteur physique vu à travers le moteur physique de l'app de référence ; elle pose la question Q-6 (« qui possède l'accélérateur
 de requêtes ? »).
 
 **Recommandation.** **[inférence]** (a) Jamais un seul arbre pour tout : un arbre « statique » par
@@ -250,7 +250,7 @@ présentation, **non vérifié** pour tout détail de prédiction]**.
 **Un retour en arrière peu coûteux.** Le personnage cinématique (2.9) n'a pas de corps rigide : sa
 photo est de quelques valeurs. Les objets lourds hors de la zone du joueur ne reviennent pas en
 arrière : on ne resimule que **les îlots touchés par une correction** (c'est le contrat de la
-spec, Flux E, vu chez Chaos). **[inférence]** À 120 Hz, resimuler 6 pas (50 ms de latence) coûte
+spec, Flux E, vu chez le moteur physique de l'app de référence). **[inférence]** À 120 Hz, resimuler 6 pas (50 ms de latence) coûte
 6 fois un pas : il faut donc un pas de resimulation bon marché, un budget par image et un repli
 visible quand on le dépasse (lissage de l'erreur plutôt qu'une resimulation complète).
 

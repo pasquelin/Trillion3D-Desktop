@@ -48,35 +48,35 @@ est gardée : c'est le « cache ».
 **Qui le fait le mieux.**
 - *l'app de référence* : pages de 128 × 128, carte virtuelle de 16 384 × 16 384 par lumière ; soleil :
   niveaux emboîtés (clipmap) 6 à 22, « de 64 cm à 40 km » environ ; projecteur : une carte à
-  mips ; point : six cartes. Sans Nanite, les cartes virtuelles sont « probablement un mauvais
+  mips ; point : six cartes. Sans la géométrie virtualisée de l'app de référence, les cartes virtuelles sont « probablement un mauvais
   choix » ; avec beaucoup de petites lumières locales, c'est « un travail en cours » ; WPO et
   squelettes invalident leurs pages à chaque image ; déplacer une lumière invalide toutes ses
   pages ; exigence : SM 6.6 (atomiques 64 bits), `VK_KHR_shader_atomic_int64` ou Apple M2+.
-  **source** (documentation Epic, consultée le 2026-11-18).
-- *Fortnite chapitre 4* (blog d'Epic) : le soleil qui bouge provoque de gros changements de
+  **source** (documentation de l'app de référence, consultée le 2026-11-18).
+- *un jeu de l'éditeur de l'app de référence chapitre 4* (blog de l'app de référence) : le soleil qui bouge provoque de gros changements de
   table ; une page ne se reconstruit que si toutes ses pages sources étaient présentes.
   **non vérifié** (le blog m'a répondu 403 ; résumé de moteur de recherche).
-- *Forum Epic* : le chargement en flux des maillages n'invalide pas les pages par défaut.
+- *Forum de l'app de référence* : le chargement en flux des maillages n'invalide pas les pages par défaut.
   **non vérifié** (résumé). Pour nous : un changement de niveau de détail doit invalider.
 - *Olsson et al., I3D 2014* : cartes en cube virtuelles, centaines de lumières ; Sponza, 65
   lumières à ombre, 16 ms en 1080p sur GeForce Titan (2013). **source** (diapositives Chalmers).
 
 **Ce qui coûte.** La lecture de la spec (VSM-F1 à F12) montre que la gestion des pages
 (effacement des tables, allocation, marquage depuis la profondeur) se refait chaque image et
-dépend du nombre de cartes, pas de l'occupation. **source** (spec, non mesuré). Epic l'avoue à
-sa manière dans MegaLights : cacher les cartes « ne change pas beaucoup le passage à
+dépend du nombre de cartes, pas de l'occupation. **source** (spec, non mesuré). L'app de référence l'avoue à
+sa manière dans l'éclairage à très grand nombre de lumières de l'app de référence : cacher les cartes « ne change pas beaucoup le passage à
 l'échelle » ; les robots volants de la démo créent « des centaines de lumières mobiles qui
 cassent tout schéma de cache » ; les cartes virtuelles **remplissent les 4 Go maximum** du
 cache de pages sans loger toutes les lumières ; elles ne servent finalement qu'à la lumière
 directionnelle. **source** (Narkowicz et Costa, SIGGRAPH 2025).
 
-**Coût publié.** Aucun en ms pour les cartes virtuelles, ni dans la documentation Epic ni dans
-MegaLights. Le moteur web du mainteneur a des mesures (projection 1,2 à 1,5 ms ; culling de
+**Coût publié.** Aucun en ms pour les cartes virtuelles, ni dans la documentation de l'app de référence ni dans
+L'éclairage à très grand nombre de lumières de l'app de référence. Le moteur web du mainteneur a des mesures (projection 1,2 à 1,5 ms ; culling de
 rendu 0,31 à 3,61 ms ; débruitage 2,0 ms par itération, qualité max) : **source**
 (`trillion3d-lumiere-et-reflets.md`) ; il copie l'architecture de l'app de référence : un ordre de grandeur
 de la famille, pas ce que nous ferons.
 
-**Ce que prévoit la spec.** Elle décrit de l'app de référence. Ses exigences EX-1 à EX-13 sont justes (coût
+**Ce que prévoit la spec.** Elle décrit l'app de référence. Ses exigences EX-1 à EX-13 sont justes (coût
 quasi nul à l'arrêt, coût proportionnel aux pages occupées, rien d'alloué sur le chemin chaud,
 rendu piloté par le GPU, priorité au débordement, invalidation vérifiable). EX-13 (« défauts
 choisis pour macOS/Metal ») est à corriger (DEC-148) en « choisis par palier lu au
@@ -87,7 +87,7 @@ démarrage ». Q-11 (sans atomiques 64 bits ?) est le point le plus lourd.
 1. **Les atomiques 64 bits ne sont pas nécessaires pour une ombre.** Table Metal du
    2026-10-23 : atomiques 64 bits complets dès Apple9 (M3, A17 Pro) ; Apple8 (M2) : seulement
    min et max sur `ulong`, **et seulement sur macOS** ; atomiques sur textures 32 bits dès
-   Apple6. **source** (Apple). Epic les exige parce que son rastériseur écrit, par atomique 64 bits,
+   Apple6. **source** (Apple). L'app de référence les exige parce que son rastériseur écrit, par atomique 64 bits,
    la profondeur (poids fort) et l'identité du triangle (poids faible). **source** (spec
    `geometrie-virtualisee.md`, étape 7). Une page d'ombre n'écrit que de la **profondeur** : un `min`
    atomique 32 bits suffit. **inférence**, à prouver par B-om-2. Si c'est exact, le plan B « deux
@@ -117,13 +117,13 @@ démarrage ». Q-11 (sans atomiques 64 bits ?) est le point le plus lourd.
 6. **Priorité au débordement** (EX-5) : pages grossières d'abord, puis par taille à l'écran ;
    le biais global asynchrone de la spec (CL-2) est remplacé par un budget **connu du CPU avant
    l'image** (pool fixe, demande bornée par pixels / taille de page). **inférence**.
-7. **Soleil qui bouge** : toute nouvelle direction invalide tout (spec CL-6 ; doc Epic). Pour
+7. **Soleil qui bouge** : toute nouvelle direction invalide tout (spec CL-6 ; doc de l'app de référence). Pour
    120 images par seconde : direction **quantifiée** (pas angulaire réglable) et pages
    rafraîchies **en roulement**, comme Ubisoft rafraîchit sa seconde carte (1 024², 128 m,
    4 × 4 tuiles, sur 16 images). **source** (AC Shadows) ; transfert aux clipmaps : **inférence**.
 8. **Qui obtient des pages** : le soleil et un nombre **borné, réglable** de lumières « héros »
    (importance : énergie, taille à l'écran, déclaration de l'artiste) ; les autres : §2.3 et
-   §2.10. Même raison que MegaLights : le coût fixe par lumière s'accumule. **source**.
+   §2.10. Même raison que l'éclairage à très grand nombre de lumières de l'app de référence : le coût fixe par lumière s'accumule. **source**.
 
 **Brevets.** Aucun texte trouvé sur des brevets couvrant les cartes virtuelles à pages et à
 cache (principe publié depuis 2001 et 2007). **non vérifié**. Voir §10.
@@ -201,11 +201,11 @@ brins d'herbe) et protège des fuites au pied des objets.
   est public, la page ne dit pas sa licence ; une présentation SIGGRAPH 2023 est liée. **source**
   (blog Bend, « Inside Bend: Screen Space Shadows »). **Aucun coût en ms** sur la page :
   **non vérifié** pour la présentation.
-- *Epic, MegaLights* : les rayons d'écran évitent l'auto-ombrage où l'arbre de rayons
+- *l'app de référence, l'éclairage à très grand nombre de lumières de l'app de référence* : les rayons d'écran évitent l'auto-ombrage où l'arbre de rayons
   (BVH) ne ressemble pas assez à la géométrie rastérisée ; ils sont **exacts au pixel**
   (pas quelques pas courts) et tracés par la hiérarchie de profondeur (HZB) ; coût :
   0,47 ms pour l'opaque dans la démo PS5 en 1080p, 1 échantillon par pixel, 941 lumières.
-  **source** (MegaLights, SIGGRAPH 2025).
+  **source** (l'éclairage à très grand nombre de lumières de l'app de référence, SIGGRAPH 2025).
 - *id Software (Sousa, idTech 8, SIGGRAPH 2025)* : « ombres de contact pour chaque lumière »
   dans la composition, par marche dans l'hémisphère, avec filtre temporel. **source** (« Fast
   as Hell : idTech 8 Global Illumination »).
@@ -214,7 +214,7 @@ brins d'herbe) et protège des fuites au pied des objets.
 
 **Piège** : une profondeur d'écran n'a pas de face arrière ; l'épaisseur supposée est un
 réglage qui fuit ou qui assombrit à tort. **source** (réglage `contactShadowSurfaceThickness` du
-moteur web ; MegaLights note que le tracé d'écran « ne voit pas derrière la géométrie »).
+moteur web ; l'éclairage à très grand nombre de lumières de l'app de référence note que le tracé d'écran « ne voit pas derrière la géométrie »).
 
 **Recommandation.** Ombre de contact **dans tous les paliers**, à longueur et pas réglables :
 soleil (méthode à la Bend, en ondes de calcul) ; lumières locales : tracé court, borné en
@@ -232,10 +232,10 @@ plus que la source est grande. Une carte donne des bords durs : il faut estimer 
   largeur de pénombre, puis un filtre de taille variable. 4 × 4 ou 5 × 5 prises de recherche
   suffisent d'ordinaire, un échantillon peut rater un occulteur ; Hellgate : 16 + 16 prises.
   **source** (NVIDIA, GDC 2008). Variante par cohérence temporelle : TU Wien, 2013.
-- *Epic, rayons dans la carte (SMRT)* : des rayons lancés **dans la carte** vers un disque de
-  source ; 8 rayons par défaut au niveau « Epic », 4 à 8 échantillons par rayon ; rayon de
-  source (locales) ou angle (soleil). **source** (documentation Epic). Résultat « plausible »
-  et compatible avec des ombres tracées. **source** (MegaLights).
+- *l'app de référence, rayons dans la carte (SMRT)* : des rayons lancés **dans la carte** vers un disque de
+  source ; 8 rayons par défaut au niveau de qualité le plus haut, 4 à 8 échantillons par rayon ; rayon de
+  source (locales) ou angle (soleil). **source** (documentation de l'app de référence). Résultat « plausible »
+  et compatible avec des ombres tracées. **source** (l'éclairage à très grand nombre de lumières de l'app de référence).
 - *AMD, ombres hybrides (2021)* : une recherche d'occulteur dans les cascades **classe** les
   pixels par tuile 8 × 4 (éclairé sûr, ombre sûre, incertain) ; seuls les incertains lancent
   un rayon, sur l'intervalle utile ; masque de touche sur 32 bits (mémoire divisée par 32).
@@ -245,7 +245,7 @@ plus que la source est grande. Une carte donne des bords durs : il faut estimer 
   redonne le bon résultat ; débruiter l'ombre seule ne floute plus les textures. **source**
   (page de l'auteur ; aucun brevet cité, **non vérifié** ailleurs).
 
-**Écart.** Epic relance ses rayons à chaque image avec un bruit changeant et paie même à
+**Écart.** l'app de référence relance ses rayons à chaque image avec un bruit changeant et paie même à
 l'arrêt (VSM-F11, spec).
 
 **Recommandation (inférence sur l'assemblage, chaque brique est publiée).**
@@ -280,7 +280,7 @@ exact en netteté, bruité en pénombre ; un filtre débruite.
 - Le débruiteur de MetalFX existe dès Apple9 (M3) ; option seulement (DEC-146 (4)).
   **source** (tableau Apple).
 
-**Ce que disent les jeux.** MegaLights : les ombres directes **exposent** les proxys de
+**Ce que disent les jeux.** l'éclairage à très grand nombre de lumières de l'app de référence : les ombres directes **exposent** les proxys de
 l'arbre ; la géométrie dynamique est « un problème non résolu » à grande échelle ; le test
 d'alpha du feuillage dans le traceur coûte trop ; les maillages en kit se chevauchent.
 **source** (SIGGRAPH 2025). Ubisoft : rayon d'ombre ajouté seulement en haut de gamme PC et
@@ -294,7 +294,7 @@ seulement quand un point de sonde sort des deux cartes (reflets), **0,1 ms sur P
 2. Règle de composition : une méthode par **segment du rayon**, pas par lumière : (i) tracé
    d'écran d'abord (évite l'auto-ombrage), (ii) carte (page, cascade, case) pour le détail
    absent de l'arbre, (iii) rayon pour ce que la carte manque. **source** pour l'ordre
-   (MegaLights), **inférence** pour la généralisation.
+   (l'éclairage à très grand nombre de lumières de l'app de référence), **inférence** pour la généralisation.
 3. La carte reste la référence du détail fin ; l'arbre est le complément (loin, foule).
 
 ### 2.7 Ombres de distance : champs de distance signés
@@ -307,7 +307,7 @@ douce**.
 l'exécution), pénombre par angle de source ou rayon, ombre calculée à **demi-résolution** avec
 suréchantillonnage sensible à la profondeur, utile **au-delà de la portée des cascades**
 (exemple de la documentation : cascades jusqu'à 1 000 cm, champs jusqu'à environ 1,2 km) ;
-coût qui croît avec l'angle de source. **source** (documentation Epic 5.9, consultée le
+coût qui croît avec l'angle de source. **source** (documentation de l'app de référence 5.9, consultée le
 2026-11-18). Ses cartes virtuelles couvrent déjà jusqu'à 40 km (§2.1) : le champ de distance est donc
 un chemin de comparaison, pas un modèle. **inférence**.
 
@@ -326,8 +326,8 @@ générés hors ligne n'entrent pas : le moteur a déjà un champ global.
 
 **Végétation.**
 - Un feuillage dense gonfle le coût de tout chemin : test d'alpha dans le traceur de
-  rayons trop cher (MegaLights : repli sur les cartes) ; cartes de l'app de référence bien plus chères
-  sans Nanite et avec WPO. **source** (MegaLights ; documentation Epic).
+  rayons trop cher (l'éclairage à très grand nombre de lumières de l'app de référence : repli sur les cartes) ; cartes de l'app de référence bien plus chères
+  sans la géométrie virtualisée de l'app de référence et avec WPO. **source** (l'éclairage à très grand nombre de lumières de l'app de référence ; documentation de l'app de référence).
 - *AC Shadows* : feuilles en « translucidité mince » (face arrière = normale inversée),
   rayons d'ombre **biaisés vers la lumière** pour passer derrière la feuille, distance du dos
   au point d'impact = transmission. **source** (SIGGRAPH 2025). Coût non donné.
@@ -375,7 +375,7 @@ que si lumière, ombre ou caméra bougent (D16).
 ### 2.10 Ombres de très nombreuses lumières locales
 
 **État de l'art.**
-- *MegaLights* (Epic, 2025) : échantillonnage **stochastique** : quelques lumières par pixel
+- *l'éclairage à très grand nombre de lumières de l'app de référence* (l'app de référence, 2025) : échantillonnage **stochastique** : quelques lumières par pixel
   selon leur importance, **un rayon d'ombre par échantillon**, débruité. PS5, 1080p, 1
   échantillon par pixel, **941 lumières rectangulaires** (20 à 80 par pixel), toutes à ombre :
   **5,51 ms** pour tout l'éclairage direct, dont (opaque) échantillonnage 0,7, tracé d'écran
@@ -397,9 +397,9 @@ budget réglable. Banc B-om-6.
 
 ### 2.11 Ombres sur de très grands mondes
 
-- Epic : une valeur « double » est émulée par **deux flottants de 32 bits** ; les shaders passent
+- L'app de référence : une valeur « double » est émulée par **deux flottants de 32 bits** ; les shaders passent
   le plus tôt possible en **espace relatif à la caméra** ; avant la 5.4, des tuiles à décalage
-  fixe faisaient trembler. Rien sur les ombres dans cette page. **source** (documentation Epic).
+  fixe faisaient trembler. Rien sur les ombres dans cette page. **source** (documentation de l'app de référence).
 - AMD : profondeur **inversée** pour mieux reconstruire la position. **source** (« Hybrid
   Shadows »). Ubisoft : monde de 256 km², hors des deux cartes, « en ombre ». **source**.
 
@@ -425,11 +425,11 @@ invalide. (5) Banc B-om-9 : dérive du bord d'ombre en texels à 0, 10, 100, 1 0
 
 ## 3. Ce qui fera de nous les meilleurs : la combinaison
 
-**Principe.** Epic a fait une très bonne architecture de cartes virtuelles, mais elle a trois
+**Principe.** l'app de référence a fait une très bonne architecture de cartes virtuelles, mais elle a trois
 faiblesses structurelles que sa propre documentation et ses propres présentations avouent :
 (1) un coût fixe de gestion qui ne dépend pas de l'occupation ; (2) un passage à l'échelle faible
 avec le nombre de lumières locales ; (3) une dépendance au matériel d'atomiques 64 bits et à
-sa géométrie virtualisée. Nous battons de l'app de référence si nous traitons ces trois points **par
+sa géométrie virtualisée. Nous battons l'app de référence si nous traitons ces trois points **par
 conception**.
 
 **La combinaison** (sauf marque, **inférence** d'après les sources citées) :
@@ -438,20 +438,20 @@ conception**.
 |---|---|---|---|
 | 0 | Rien ne change | Compteur de version des ombres ; aucune passe ; masque relu | D16 ; moteur web « held » |
 | 1 | Soleil | Clipmap paginé, niveaux dimensionnés par la profondeur vue, cache statique/dynamique, rafraîchissement en roulement si le soleil bouge | Spec ; AC Shadows (roulement) |
-| 2 | Lumières héros | Pages (carte à mips), nombre borné | Spec ; MegaLights (limite) |
+| 2 | Lumières héros | Pages (carte à mips), nombre borné | Spec ; l'éclairage à très grand nombre de lumières de l'app de référence (limite) |
 | 3 | Lumières moyennes | Atlas à cache, octaèdre pour omni | HypeHype 2025 |
-| 4 | Foule | Sélection par arbre, un rayon par échantillon, débruitage par lumière | MegaLights ; Conty/Kulla |
-| 5 | Détail fin | Ombres de contact à l'écran, HZB, longueur réglable | Bend ; MegaLights ; idTech 8 |
+| 4 | Foule | Sélection par arbre, un rayon par échantillon, débruitage par lumière | L'éclairage à très grand nombre de lumières de l'app de référence ; Conty/Kulla |
+| 5 | Détail fin | Ombres de contact à l'écran, HZB, longueur réglable | Bend ; l'éclairage à très grand nombre de lumières de l'app de référence ; idTech 8 |
 | 6 | Pénombre | Estimation d'occulteur sur les mips, rayons dans la carte aux pixels incertains | PCSS ; AMD hybride ; SMRT |
-| 7 | Loin | Champ de distance global / champ de hauteur, demi-résolution | Doc Epic (comparaison) |
+| 7 | Loin | Champ de distance global / champ de hauteur, demi-résolution | Doc de l'app de référence (comparaison) |
 | 8 | Milieux | Nuages (Beer), brouillard (pages grossières), cheveux (volume + cuit + proxy) | étude de rendu ; MachineGames 2025 |
 | 9 | Contrôle qualité | FLIP + masque de visibilité vs référence | NVlabs/flip |
 
 **Pourquoi ça bat ce qui existe.**
-- À l'arrêt, nous ne payons **rien** (étage 0) quand de l'app de référence paie la gestion complète (VSM-F1,
+- À l'arrêt, nous ne payons **rien** (étage 0) quand l'app de référence paie la gestion complète (VSM-F1,
   F2, F11). **inférence** ; mesurée par B-om-1.
 - Avec 100 à 1 000 lumières, nous évitons le piège où le cache de pages sature la mémoire
-  (MegaLights cite 4 Go atteints). **source** pour le piège ; **inférence** pour notre évitement.
+  (l'éclairage à très grand nombre de lumières de l'app de référence cite 4 Go atteints). **source** pour le piège ; **inférence** pour notre évitement.
 - Sans atomiques 64 bits, nous gardons des ombres de même type (chemin 32 bits). **inférence**.
 - Nos ombres lointaines et notre pénombre sont économes, sans vingt niveaux de clipmap partout.
   **inférence**.
@@ -500,12 +500,12 @@ déclaré avec son défaut (règle 4).
 
 Ce que je sais, avec ses limites ; un chiffre d'une plateforme ne vaut pas pour une autre.
 
-- **Windows et Xbox (D3D12).** Atomiques 64 bits en SM 6.6 (Epic exige ce niveau) ; ressources
-  en tuiles de 64 Kio (tiers 1 à 3). **source** (documentation Epic ; Microsoft Learn). Aucun
+- **Windows et Xbox (D3D12).** Atomiques 64 bits en SM 6.6 (l'app de référence exige ce niveau) ; ressources
+  en tuiles de 64 Kio (tiers 1 à 3). **source** (documentation de l'app de référence ; Microsoft Learn). Aucun
   coût d'ombre publié sur Xbox, sauf 0,3 ms de cheveux en cinématique sur Series S
   (MachineGames). **source**. Le chemin 32 bits sert aussi les GPU anciens (**inférence**).
   Matériel de rayons DXR sur les machines modernes : **non vérifié**.
-- **Linux et Android (Vulkan).** `VK_KHR_shader_atomic_int64` pour Epic ; `VK_EXT_shader_image_atomic_int64`
+- **Linux et Android (Vulkan).** `VK_KHR_shader_atomic_int64` pour l'app de référence ; `VK_EXT_shader_image_atomic_int64`
   pour les images (page de registre non lue après redirection : **non vérifié**). La résidence
   éparse existe en Vulkan : **non vérifié**. **Mobile** : GPU à tuiles, bande passante
   comptée, HypeHype tourne sur des téléphones à 99 dollars avec atlas de 16 bits et ombres
@@ -521,12 +521,12 @@ Ce que je sais, avec ses limites ; un chiffre d'une plateforme ne vaut pas pour 
   « M2 + macOS 15 » du brief P10 vient de l'app de référence ; le chemin 32 bits le ramène à Apple6.
   **inférence**. Un matériel de rayons dédié au M3 : **non vérifié** (le tableau ne le dit pas).
 - **PlayStation.** Interface sous licence du constructeur (DEC-148) ; les chiffres PS5 cités
-  (MegaLights 5,51 ms, AC Shadows 0,3 à 0,4 ms sur PS5 Pro) sont des **mesures d'autres
+  (l'éclairage à très grand nombre de lumières de l'app de référence 5,51 ms, AC Shadows 0,3 à 0,4 ms sur PS5 Pro) sont des **mesures d'autres
   moteurs**. **source**. Rien de plus que j'aie pu vérifier. **non vérifié** pour le reste.
 - **GPU séparé et mémoire.** Le pool d'ombre est dimensionné d'après la mémoire dédiée lue
   au démarrage, jamais d'après une mémoire unifiée supposée : la spec cite 256 Mio par défaut
-  (2 048 pages × 2 couches × 64 Kio) ; Epic cite jusqu'à 4 Go de cache de pages à saturation.
-  **source** (spec §7 ; MegaLights). **inférence** pour la règle de dimensionnement.
+  (2 048 pages × 2 couches × 64 Kio) ; l'app de référence cite jusqu'à 4 Go de cache de pages à saturation.
+  **source** (spec §7 ; l'éclairage à très grand nombre de lumières de l'app de référence). **inférence** pour la règle de dimensionnement.
 - **Plusieurs GPU, intégré + séparé.** Aucune source trouvée sur les ombres multi-GPU.
   **non vérifié**. Idée de conception : un pool par GPU, une lumière dans un seul pool ;
   le soleil sur le GPU de rendu principal ; aucune copie de pages entre GPU dans l'image.
@@ -543,7 +543,7 @@ Aucun design d'ombre n'existe encore ; ces notes valent pour leur rédaction.
   unique** `visibilité(position, lumière, qualité)` et l'ordre écran / carte / rayon ; contact
   par HZB ; gel par compteur de version (D16) ; registre des projeteurs ; **même interface**
   de visibilité pour le raccord avec P10 ; réglages et commandes `shadow.*` ; statistiques
-  lisibles sans interface (la spec §16 relève ce trou chez Epic).
+  lisibles sans interface (la spec §16 relève ce trou chez l'app de référence).
 - **`ombres-virtuelles.md` (P10)** : réponses aux Q-1 à Q-12 de §2.1 ; pas de dépendance dure à
   la géométrie virtualisée (trois chemins de rendu de page) ; aucune limite en dur (page,
   mips, 16 lumières par pixel : spec §12).

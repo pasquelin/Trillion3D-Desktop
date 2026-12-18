@@ -16,7 +16,7 @@ séquence ; les points d'accroche du séquenceur sont donc prêts avant le code 
 
 ## Études d'entrée obligatoires (DEC-150)
 
-Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (T-FILM-1 à T-FILM-12, T-NON-19, T-NON-21), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe/00-sommaire.md` (T-FILM-1 à T-FILM-12, T-NON-19, T-NON-21), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|

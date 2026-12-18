@@ -10,7 +10,7 @@
 
 ## Études d'entrée obligatoires (DEC-150)
 
-Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe/00-sommaire.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
@@ -29,7 +29,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 Le brief intitulait ce chantier « Script WASM + hot reload Rust » et prévoyait un graphe
 visuel compilé vers WASM. Le mainteneur a tranché depuis :
 
-- **aucun Blueprint, aucun script visuel, aucun graphe de logique** ;
+- **aucun script visuel, aucun graphe de logique** ;
 - **aucun C++** ;
 - **tout projet s'écrit en Rust, y compris les jeux créés avec le moteur.**
 
@@ -38,7 +38,7 @@ jeu, le rechargement à chaud du code de jeu, et l'isolation. wasmtime reste dis
 pour une seule chose : exécuter du code de jeu **Rust** compilé vers WASM (DEC-016). Le
 design tranche entre natif rechargé à chaud, WASM, ou les deux selon le contexte.
 
-La spec n'est donc pas lue pour reproduire Blueprint, mais pour inventorier les besoins
+La spec n'est donc pas lue pour reproduire script visuel, mais pour inventorier les besoins
 qu'il couvre et que l'approche tout-Rust doit couvrir autrement.
 
 ## Reçu de P0
@@ -170,9 +170,9 @@ moteur : un jeu est lui aussi entièrement pilotable (règle n°3).
 
 ## Points d'attention tirés de la spec
 
-Besoins que Blueprint couvre dans l'app de référence et qu'il faut couvrir sans lui :
+Besoins que script visuel couvre dans l'app de référence et qu'il faut couvrir sans lui :
 
-- **Composition sans logique.** Un Blueprint sans graphe sert de prefab. Ce besoin est de
+- **Composition sans logique.** Un script visuel sans graphe sert de prefab. Ce besoin est de
   la donnée, pas du code : il relève des assets et de l'ECS, pas d'un langage.
 - **Actions étalées dans le temps** : délais, chronologies, attentes d'événement.
 - **Itération sans recompiler le moteur**, accessible à quelqu'un qui n'est pas

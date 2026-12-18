@@ -39,7 +39,7 @@ Identifiants stables `PIL-1` à `PIL-13`, à citer dans les designs et les rappo
 
 | Livrable | Obligation |
 |----------|------------|
-| Spec | Section « Actions et états pilotables » : ce qu'un utilisateur ou un outil peut déclencher et lire sur ce système dans UE, par quel canal, et ce qui n'est accessible que par l'interface ou par du code. |
+| Spec | Section « Actions et états pilotables » : ce qu'un utilisateur ou un outil peut déclencher et lire sur ce système dans l'app de référence, par quel canal, et ce qui n'est accessible que par l'interface ou par du code. |
 | Design | Section « Surface de commande » : la liste des commandes et des requêtes que le système expose, leurs arguments, leurs effets, leur caractère destructeur, les événements émis. Un design sans cette section est incomplet. |
 | Code | Chaque action livrée est enregistrée comme commande. Le test de parité passe. |
 | Exemple | Chaque exemple de `examples/` se lance et se pilote depuis le terminal. |
@@ -55,12 +55,12 @@ Identifiants stables `PIL-1` à `PIL-13`, à citer dans les designs et les rappo
 - **P3b** (premier éditeur) et **P8** (éditeur complet, mode Play) s'appuient dessus :
   le système d'annulation, puis le protocole éditeur ↔ process de jeu, transportent des
   commandes.
-- La spec de référence côté de l'app de référence est `docs/specs/000-etudes/007-pilotage-et-automatisation/etude-reference.md` : elle
-  décrit ce qu'UE expose à la console, aux scripts et aux API distantes, et ses trous.
+- La spec de référence côté de l'app de référence est l'étude de lecture de la spec `pilotage-et-automatisation` (dossier `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/`) : elle
+  décrit ce que l'app de référence expose à la console, aux scripts et aux API distantes, et ses trous.
 
 ## Ce que fait l'app de référence, et pourquoi cela ne suffit pas
 
-Constats de `docs/specs/000-etudes/007-pilotage-et-automatisation/etude-reference.md` et `docs/specs/000-etudes/009-editeur/etude-reference.md` :
+Constats de l'étude de lecture de la spec `pilotage-et-automatisation` (dossier `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/`) et de la spec `editeur` (dossier `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/`) :
 
 - l'app de référence embarque un serveur MCP, mais c'est un greffon expérimental, réservé à
   l'éditeur, adossé à un registre d'outils qui ne couvre qu'une partie des actions.

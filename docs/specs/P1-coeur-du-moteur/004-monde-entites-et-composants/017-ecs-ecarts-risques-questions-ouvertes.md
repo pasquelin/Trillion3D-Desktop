@@ -62,7 +62,7 @@ Source : la relecture de cohérence des designs soumis de P1, vérifiée dans le
 ### Troisième passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
 
 Ce qui a été tranché depuis la seconde passe : DEC-185 à DEC-206 ; les familles T-AUD, T-UI, T-MON,
-T-EFX et T-JEU de `docs/regles/03-techniques-de-pointe.md` ; les études `etude-audio.md`,
+T-EFX et T-JEU de `docs/regles/03-techniques-de-pointe/00-sommaire.md` ; les études `etude-audio.md`,
 `etude-interface-jeu.md`, `etude-monde-ouvert.md`, `etude-effets-visuels.md`, `etude-code-de-jeu.md`.
 P1 prévoit, il ne code pas les chantiers suivants.
 
@@ -87,7 +87,7 @@ non pris, aucune option compilée (`cell-key-128`, `full-photo`, `rollback` éte
 
 Ce qui a été tranché depuis la soumission : DEC-142, DEC-144, DEC-145, DEC-148, DEC-150 à DEC-152,
 DEC-154, DEC-172, DEC-174, DEC-176, DEC-180, DEC-181 ; les lignes T-ECS-1 à T-ECS-10, T-PIL-5,
-T-PIL-8, T-IO-3, T-IA-8 de `docs/regles/03-techniques-de-pointe.md` ; les parties « P1 » des
+T-PIL-8, T-IO-3, T-IA-8 de `docs/regles/03-techniques-de-pointe/00-sommaire.md` ; les parties « P1 » des
 études `etude-p1-ecs.md`, `etude-debug.md`, `etude-usages-hors-jeu.md`, `etude-animation.md`,
 `etude-pnj-navigation.md`, `etude-physique.md`, `etude-assets-streaming.md` ; la remarque R-b de
 la dernière relecture. Le design reste `SOUMIS`.
@@ -123,7 +123,7 @@ la dernière relecture. Le design reste `SOUMIS`.
 
 **Ce qui n'est pas repris, et pourquoi.** L'« ordre faible » entre systèmes que l'étude propose
 pour L6 (`before_weak`, Bevy 0.20) n'est inscrit dans aucune ligne retenue de
-`03-techniques-de-pointe.md` : il n'entre pas, et l'ordonnancement selon les conflits reste
+`docs/regles/03-techniques-de-pointe/00-sommaire.md` : il n'entre pas, et l'ordonnancement selon les conflits reste
 celui de `ordonnanceur.md`. Le témoin « bit sale qui remonte » de Bevy dans `bench/ecs-hierarchie`
 (étude, L7) est ajouté aux charges du banc par L9, sans changer la règle de §3.12.
 

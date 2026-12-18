@@ -611,7 +611,7 @@ de partage du §14) : `objc2-app-kit = { version = "0.3.2", default-features = f
 `objc2-core-graphics = { version = "0.3.2", default-features = false }`,
 `dispatch2 = { version = "0.3.1", default-features = false }` (la crate prend l'option `alloc`) (`crossbeam-queue` y est déjà), et, par l'amendement 7, `objc2-ui-kit = { version = "0.3.2", default-features = false }` (la crate-frontière Metal prend ses trois options sous le `cfg` d'iOS, de tvOS et de visionOS ; ligne écrite par `metal-pont-L1`, après le téléchargement accordé) et `openxr = { version = "0.22.0", default-features = false }` (ligne écrite par le premier des lots `vulkan-pont-xr` et `d3d12-pont-xr`, ou par `openxr-pont-L1` de `presentation.md`, qui y ajoute `loaded` dans sa crate), et, par les retouches de l'amendement 7, `objc2-compositor-services = { version = "0.3.2", default-features = false }` (ligne écrite par `metal-pont-xr`, après son téléchargement accordé),
 chaque crate les héritant par `workspace = true` avec ses options ; **la carte des crates**,
-`docs/regles/crates.md`, est produite par `dev.crate_map.generate` et jamais écrite à la main :
+`docs/regles/16-decoupage-en-crates.md`, est produite par `dev.crate_map.generate` et jamais écrite à la main :
 c'est **l'agent qui conduit** qui la régénère sur `develop` avec la fusion du lot, et `crate-graph`
 y voit alors la crate-frontière tirer ces quatre crates extérieures, comme `objc2-metal` aujourd'hui.
 Choix entre candidates (DEC-102) : capable (chacune couvre seule son besoin, sans autre candidate

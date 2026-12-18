@@ -174,7 +174,7 @@ capacité sont ceux de `presentation.md` quand la capacité est la sienne (`[tex
 ### 3.21 Les contrats déclarés en bas : aucune dépendance vers le haut (D14)
 
 Les crates de ce design sont en couche 4 ; les producteurs d'entrées, la passe finale et le pont des
-menus sont en couche 2 (`crates.md`). Chaque contrat que la couche 2 appelle ou lit est donc
+menus sont en couche 2 (`docs/regles/16-decoupage-en-crates.md`). Chaque contrat que la couche 2 appelle ou lit est donc
 **déclaré dans la crate de la couche 2**, en types qui ne nomment rien de l'interface ; la couche 4
 le réalise ou le remplit, et le remet à un point froid (l'installation du module, un point de
 service). Le graphe reste sans cycle, ce que vérifie `dev.crate_graph.check`.

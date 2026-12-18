@@ -1,6 +1,6 @@
 ---
 description: Déroule l'étape suivante d'un chantier, jusqu'à la prochaine porte STOP
-argument-hint: P0 | P1 | P2 | P3 | P3b | P3c | P3d | P4 | P5 | P6 | P6b | P6c | P6d | P6e | P7 | P8 | P8b | P8c | P9 | P9b | P9c | P10 | P11
+argument-hint: P1 à P11
 ---
 
 Chantier demandé : $ARGUMENTS
@@ -10,13 +10,9 @@ Chantier demandé : $ARGUMENTS
    ne l'est pas, arrête-toi et dis-le. Seule exception (DEC-240) : les étapes de papier de P2
    (specs, designs, conformité, porte STOP-design) se déroulent pendant la fin de P1, et le
    code des seules crates-frontière de `gpu.md` part dès ce design validé (DEC-242).
-3. Détermine l'étape suivante d'après `ETAT.md` et la section « Déroulé » du brief :
+3. Détermine l'étape suivante d'après `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et la section « Déroulé » du brief :
    relecture des specs et lectures à compléter, rédaction des designs, relecture de
    conformité, implémentation par lots, mesures, rapport.
-   **P0 est un cas à part (DEC-013)** : il n'a pas de porte « design validé avant code ».
-   Ses tâches se codent directement d'après le brief ; `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` consigne
-   les choix et se remet avec le rapport. Donne à chaque implémenteur la consigne
-   « Implémenter une tâche de P0 » de `docs/regles/12-lancer-les-agents.md`.
 4. Confie chaque tâche au sous-agent du rôle correspondant (`lecteur-spec`, `architecte`,
    `conformite`, `implementeur`, `mesures`), en parallèle quand `docs/regles/12-lancer-les-agents.md`
    le permet. Jamais deux bancs en même temps ; jamais deux agents sur le même fichier.
@@ -43,5 +39,5 @@ Chantier demandé : $ARGUMENTS
    complète, et ce que le mainteneur doit valider.
 
 Tu ne franchis aucune porte. Tu n'écris jamais `Statut : VALIDÉ`. Aucun code dans une
-crate dont le design n'est pas validé, hors des crates de P0. C'est toi, et non les
+crate dont le design n'est pas validé. C'est toi, et non les
 implémenteurs, qui portes leurs mises à jour dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`.

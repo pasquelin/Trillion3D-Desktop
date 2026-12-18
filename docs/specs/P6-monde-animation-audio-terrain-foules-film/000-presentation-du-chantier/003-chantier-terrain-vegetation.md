@@ -11,7 +11,7 @@
 
 ## Études d'entrée obligatoires (DEC-150)
 
-Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe/00-sommaire.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
@@ -50,7 +50,7 @@ provisoire (DEC-015).
 ## La spec à écrire
 
 Première étape du chantier, par un agent lecteur-spec : `docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/001-etude-reference.md`,
-selon le gabarit. Modules à lire : voir `docs/regles/carte-lecture-reference.md`. Lancer de l'app de référence est
+selon le gabarit. Modules à lire : voir `docs/regles/17-carte-de-lecture-de-l-app-de-reference.md`. Lancer de l'app de référence est
 permis pour observer un comportement visible (DEC-068). Aucune spec de l'app de référence n'existe encore
 pour ces sujets (`docs/specs/P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation/013-trillion3d-terrain-et-vegetation.md`, section 11).
 

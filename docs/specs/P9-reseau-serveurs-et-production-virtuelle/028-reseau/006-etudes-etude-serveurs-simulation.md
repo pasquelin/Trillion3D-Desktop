@@ -21,7 +21,7 @@ l'étude de 2026-11-18, elle le dit.
   commerciale, ou une page que je n'ai pas pu ouvrir. À rouvrir avant de s'en servir dans un design.
 
 **Ce que la recherche a pu lire.** Une quarantaine de requêtes web et une vingtaine de pages
-ouvertes. Trois pages n'ont pas pu être ouvertes (le blog technique d'Epic, deux erreurs 403 ; la
+ouvertes. Trois pages n'ont pas pu être ouvertes (le blog technique de l'app de référence, deux erreurs 403 ; la
 page technique de Riot sur les 128 images par seconde, erreur 504, remplacée par sa copie sur
 riotgames.com ; le billet d'architecture de New World sur AWS, tronqué). Les mots techniques sont
 expliqués la première fois. L'app de référence et les autres moteurs ne sont cités que pour comparer.

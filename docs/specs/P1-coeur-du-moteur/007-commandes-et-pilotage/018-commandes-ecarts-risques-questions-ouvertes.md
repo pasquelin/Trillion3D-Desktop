@@ -43,7 +43,7 @@ préparatoires de ce design reportés à leur place. Le design reste `SOUMIS`.
 ### Troisième passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
 
 Ce qui a été tranché depuis la seconde passe : DEC-185 à DEC-210 ; les familles T-AUD, T-UI, T-MON,
-T-EFX, T-JEU, T-EDI et T-WEB de `docs/regles/03-techniques-de-pointe.md`, et les lignes T-NON qui
+T-EFX, T-JEU, T-EDI et T-WEB de `docs/regles/03-techniques-de-pointe/00-sommaire.md`, et les lignes T-NON qui
 les bordent (T-NON-55, T-NON-63) ; DEC-215 à DEC-218 ; les études de l'audio, de l'interface, des
 grands mondes, des effets, du code de jeu, de l'éditeur et de l'export web.
 
@@ -103,7 +103,7 @@ les bancs 1, 3 et 4 ont tourné sur une machine qui n'était pas au repos :
 
 Ce qui a été tranché depuis la soumission : DEC-142, DEC-143, DEC-144, DEC-145, DEC-148,
 DEC-150, DEC-152, DEC-154, DEC-170, DEC-180, DEC-181 ; les lignes T-PIL-4 à T-PIL-9 et T-DOC-5
-(sa part) de `docs/regles/03-techniques-de-pointe.md` ; les parties « P1 » de
+(sa part) de `docs/regles/03-techniques-de-pointe/00-sommaire.md` ; les parties « P1 » de
 `etude-p1-commandes-reglages-scene.md`, `etude-debug.md`, `etude-equipe.md`,
 `etude-usages-hors-jeu.md`, `etude-animation.md`, `etude-pnj-navigation.md`, `etude-audio.md`. Le
 design reste `SOUMIS`.

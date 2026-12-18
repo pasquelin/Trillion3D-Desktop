@@ -13,7 +13,7 @@ P11 est le dernier chantier : l'ordre est P10, P11 (DEC-182).
 
 ## Études d'entrée obligatoires (DEC-150)
 
-Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (T-CAO-1 à T-CAO-9, T-XR-1 à T-XR-9), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe/00-sommaire.md` (T-CAO-1 à T-CAO-9, T-XR-1 à T-XR-9), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|

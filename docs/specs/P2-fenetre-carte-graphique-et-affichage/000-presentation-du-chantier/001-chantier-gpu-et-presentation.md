@@ -10,7 +10,7 @@
 
 ## Études d'entrée obligatoires (DEC-150)
 
-Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe/00-sommaire.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
@@ -114,7 +114,7 @@ P2 branche aussi les zones GPU de Tracy, définies en P0.
 
 P3 ouvre la comparaison ; elle se prépare ici, pendant que la couche GPU se construit.
 Un agent de mesures écrit les fiches des bancs `cmp-objets-dynamiques` et
-`cmp-geometrie-massive` selon `docs/regles/gabarits/banc.md` ; le mainteneur lance de l'app de référence.
+`cmp-geometrie-massive` selon `docs/regles/gabarits/banc.md` ; le mainteneur lance l'app de référence.
 
 - Les scènes sont décrites sans ambiguïté, pour être reconstruites à l'identique des deux
   côtés : objets, triangles, lumières, trajectoire de caméra, résolution, durée.
@@ -196,7 +196,7 @@ Un agent de mesures écrit les fiches des bancs `cmp-objets-dynamiques` et
 
 1. Relire les quatre specs ; lever les `[à vérifier]` qui pèsent sur un choix.
 2. Vérifier dans la documentation Apple à jour chaque point marqué `[à vérifier en P2]`
-   dans `docs/regles/03-techniques-de-pointe.md` et `08-machine-de-reference.md`.
+   dans `docs/regles/03-techniques-de-pointe/00-sommaire.md` et `08-machine-de-reference.md`.
 3. Rédiger les quatre designs. `gpu.md` conçoit l'API pour les trois backends et les
    implémente tous les trois (DEC-148), plus l'interface que remplira un backend de
    console ; il prévoit plusieurs GPU et la mémoire séparée d'une carte graphique.

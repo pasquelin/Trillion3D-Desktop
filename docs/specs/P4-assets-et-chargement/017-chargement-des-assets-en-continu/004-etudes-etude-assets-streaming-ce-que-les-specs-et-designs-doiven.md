@@ -219,7 +219,7 @@ Pages vivantes lues le 18 novembre 2026, sauf mention. [S0] : specs et études d
 - [S52] Godot, « Import process ».
 - [S53] Bazel, « Remote caching ».
 - [S54] Dépôt NativeLink/nativelink.
-- [S55] l'éditeur de l'app de référence, « Zen Storage Server » (UE 5.9).
+- [S55] l'éditeur de l'app de référence, « Zen Storage Server » (la version 5.9 de l'app de référence).
 - [S56] lib.rs, `blake3`.
 - [S57] lib.rs, `rkyv`.
 - [S58] lib.rs, `zerocopy`.

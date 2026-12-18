@@ -10,7 +10,7 @@
 **Tout est écrit en Rust** : le moteur, l'éditeur, les outils, et les jeux créés avec le
 moteur (DEC-010).
 
-- Aucun Blueprint, aucun script visuel, aucun graphe de logique.
+- Aucun script visuel, aucun graphe de logique.
 - Un graphe de matière est admis (DEC-052) : il décrit l'apparence d'une surface, en
   données, et se compile en shader à la préparation des assets.
 - Aucun C++ dans les projets, ni côté moteur ni côté jeu.
@@ -108,7 +108,7 @@ Le choix se fait calcul par calcul, sur les trois critères de DEC-102 (« Ajout
 point 5) : ce que chaque candidate sait faire face à ce dont le moteur aura besoin, sa
 vitesse, et la liberté d'en changer. Pour la vitesse,
 `core.md` les fait mesurer sur la machine de mesure, boucle chaude par boucle chaude,
-par un banc préparatoire (`03-techniques-de-pointe.md`, « Mesurer avant la porte ») : il
+par un banc préparatoire (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la porte ») : il
 compare les formes, sans code du moteur. Le design écrit laquelle sert où. Le
 SIMD portable (`wide`) passe lui aussi par `t3dd_math` : les lots de calcul vectorisés y
 vivent (T-CPU-2). Un gain, même petit, compte dès qu'il sort du bruit (DEC-130).

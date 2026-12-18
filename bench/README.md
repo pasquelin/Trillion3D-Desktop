@@ -126,7 +126,7 @@ Détail : `docs/regles/05-criteres-chiffres.md`.
 
 Un **banc préparatoire** peut précéder un design, quand celui-ci doit choisir entre deux
 bibliothèques ou vérifier une capacité de la plateforme : il ne contient aucune logique
-du moteur (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte »).
+du moteur (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la porte »).
 
 Les bancs `cmp-*` décrivent leur scène assez précisément pour qu'elle soit reconstruite à
 l'identique dans l'app de référence : nombre d'objets, de triangles, de lumières, trajectoire de

@@ -95,14 +95,14 @@ partie ralentit pour tout le monde.
 | Passage de 1 à 168 instances sur une machine | de 1,5 ms à 5,7 ms par pas | Riot, 2020-08-31 [source] ; le matériel de ce test n'est pas détaillé |
 | Matériel | passage de Xeon E5 à Xeon Scalable : environ 30 % ; horloge du système changée de `xen` à `tsc` : 1 à 3 % | Riot, 2020-08-31 [source] |
 | Une ligne qui coûte cher | une mise à jour de version du moteur a fait répliquer beaucoup plus souvent : détectée le 2022-08-25, cause trouvée le 2022-09-01 ; après correction, pas total en baisse de 15 % par rapport à avant la panne ; depuis le correctif 5.07, plus de 99,3 % des pas tiennent les 128 pas/s ; test de 22 clients à chaque version | Riot, 2023-03-09 [source] |
-| Animation sur le serveur | environ 0,3 ms par pas après optimisation ; un seul fil d'exécution, 3 parties par cœur | blog technique d'Epic sur Valorant [non vérifié : résumé de recherche, page non ouverte] |
+| Animation sur le serveur | environ 0,3 ms par pas après optimisation ; un seul fil d'exécution, 3 parties par cœur | blog technique de l'app de référence sur Valorant [non vérifié : résumé de recherche, page non ouverte] |
 
 **Autres points de comparaison** :
 
-- Fortnite : le premier but d'Epic était 100 joueurs à 20 Hz sur un serveur dédié, avec au plus 25
+- un jeu de l'éditeur de l'app de référence : le premier but de l'app de référence était 100 joueurs à 20 Hz sur un serveur dédié, avec au plus 25
   (salle d'attente) puis 50 (en jeu) joueurs mis à jour par pas, et une limite de fréquence des
   envois du client ; l'outil de pertinence (« replication graph ») de 2018 réduit le travail
-  répété du serveur [non vérifié : résumé de recherche du blog technique d'Epic, 2017-10 et
+  répété du serveur [non vérifié : résumé de recherche du blog technique de l'app de référence, 2017-10 et
   2018-12 ; page refusée (403)].
 - Overwatch : 21 pas/s au lancement, un mode « haute bande passante » à 60 pas/s sur PC ensuite
   [non vérifié : résumés de presse]. L'architecture à composants du jeu a été présentée à la GDC
@@ -139,7 +139,7 @@ Un **canal** est ici une partie, une instance ou une zone (DEC-137). Ce que les 
 | Cas | Joueurs par unité | Source |
 |---|---|---|
 | Valorant | 10 (test de 22) | Riot [source] |
-| Fortnite | environ 100 (visé en 2017) | Epic [non vérifié] |
+| un jeu de l'éditeur de l'app de référence | environ 100 (visé en 2017) | L'app de référence [non vérifié] |
 | Dune: Awakening | un « monde » de 20 serveurs ou plus ; plus de 1 000 joueurs par monde, en secteurs | Funcom, via presse [non vérifié : résumés] |
 | New World | 2 000 par monde au lancement (une source dit 2 500) | AWS et presse [non vérifié : contradiction, page tronquée] |
 | Star Citizen | 500 par fragment en production (2024-12) ; essais à 1 000 puis 2 000 | wiki de la communauté, via recherche [non vérifié] |
@@ -266,7 +266,7 @@ billet) [source : blog AWS, 2024-10-01]. Pragma a publié un test à 1 million d
 Pragma ; chiffres non lus]. Les deux sont **des tests de plans de contrôle par des vendeurs**, pas
 de simulation de jeu.
 
-**Leçon de 2018 (déjà dans l'étude de 2026-11-18)** : le pic de Fortnite a plié la base, l'appariement
+**Leçon de 2018 (déjà dans l'étude de 2026-11-18)** : le pic d'un jeu de l'éditeur de l'app de référence a plié la base, l'appariement
 et l'authentification, pas les serveurs de jeu [source : mp1st, via l'étude précédente].
 
 **Les hébergeurs tiers ne durent pas** : Hathora (annonce du 2026-03-04, arrêt le 2026-05-05) et

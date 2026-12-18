@@ -4,14 +4,14 @@
 |---|---|
 | **Chantier** | P4 |
 | **Statut** | BROUILLON |
-| **Version UE lue** | 5.8 |
+| **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-11-16, complétée le 2026-12-05 |
-| **Modules UE parcourus** | CoreUObject, Core, PakFile, Engine, RHI, MetalRHI (Apple), configuration de base du moteur ; complément du 2026-12-05 : file de lecture du répartiteur, priorités de threads sur Apple, outil de mise en conteneurs (compression, chiffrement, signature) |
+| **Modules de l'app de référence parcourus** | Le modèle objet de l'app de référence, Core, PakFile, Engine, RHI, MetalRHI (Apple), configuration de base du moteur ; complément du 2026-12-05 : file de lecture du répartiteur, priorités de threads sur Apple, outil de mise en conteneurs (compression, chiffrement, signature) |
 | **Design associé** | `docs/design/io-et-streaming.md` |
 
 ## 1. Périmètre
 
-Cette spec décrit comment de l'app de référence charge les assets cuits pendant l'exécution et comment il les maintient en mémoire : chargement asynchrone de paquets, chargement bloquant, couche d'entrées/sorties (E/S) par conteneurs, décompression, données volumineuses, désérialisation, streaming des textures et des niveaux de détail de maillages, interface de streaming de la géométrie virtualisée (Nanite), déchargement par ramasse-miettes, rechargement à chaud.
+Cette spec décrit comment l'app de référence charge les assets cuits pendant l'exécution et comment il les maintient en mémoire : chargement asynchrone de paquets, chargement bloquant, couche d'entrées/sorties (E/S) par conteneurs, décompression, données volumineuses, désérialisation, streaming des textures et des niveaux de détail de maillages, interface de streaming de la géométrie virtualisée (la géométrie virtualisée de l'app de référence), déchargement par ramasse-miettes, rechargement à chaud.
 
 Elle laisse à d'autres specs :
 
@@ -41,7 +41,7 @@ Dépendent de lui : tout le moteur de jeu (chargement de niveaux, de classes, de
 
 ## 3. Vocabulaire
 
-| Terme public UE | Notion neutre | Remarque |
+| Terme public de l'app de référence | Notion neutre | Remarque |
 |-----------------|---------------|----------|
 | Package (paquet) | Unité de chargement : un ensemble d'objets exportés avec leurs imports | Identifié par un hash 64 bits du nom |
 | Async Loading Thread | Thread unique dédié à la création et à la désérialisation | Activé par défaut sur plateformes cuites |
@@ -54,7 +54,7 @@ Dépendent de lui : tout le moteur de jeu (chargement de niveaux, de classes, de
 | Asset Manager (chargement par références douces) | Gestionnaire de chargement d'assets à la demande | Poignées avec priorité, annulation et rappels |
 | Texture Streaming | Gestion des mips résidents de textures | Décide d'après distance, taille d'écran, visibilité, budget |
 | Mesh LOD streaming | Même chose pour les niveaux de détail de maillages statiques | Pool séparable de celui des textures |
-| Nanite streaming | Chargement de pages de géométrie sur requêtes du GPU | Voir spec `geometrie-virtualisee` |
+| La géométrie virtualisée de l'app de référence streaming | Chargement de pages de géométrie sur requêtes du GPU | Voir spec `geometrie-virtualisee` |
 | Garbage Collection | Libération des objets inaccessibles | Incrémentale pour la purge, marquage global |
 | Hotfix | Correctif de contenu appliqué au moment du chargement d'une classe d'asset enregistrée | N'est pas un rechargement |
 
@@ -330,10 +330,10 @@ Constats de lecture, pas mesures.
 
 Règle : `docs/regles/09-tout-pilotable.md`. Les noms de commandes ne sont pas recopiés.
 
-| Action ou état | Nature | Canal dans UE | Pilotable sans interface graphique ? | Remarque |
+| Action ou état | Nature | Canal dans l'app de référence | Pilotable sans interface graphique ? | Remarque |
 |----------------|--------|---------------|:---:|----------|
 | Charger un ou plusieurs paquets (synchrone ou asynchrone) | action | console (builds non finaux), code | oui | Pas de retour structuré ; pas d'API distante dédiée |
-| Demander un chargement asynchrone avec priorité et rappel | action | code seulement | non | Le contrat principal est une API C++ ou scriptable par Blueprint |
+| Demander un chargement asynchrone avec priorité et rappel | action | code seulement | non | Le contrat principal est une API C++ ou scriptable par script visuel |
 | Vider (flush) le chargement, complet ou ciblé | action | code, console de diagnostic partielle | partiel | Bloquant ; interdit depuis certaines étapes |
 | Suspendre / reprendre le chargement | action | code seulement | non | Fatal si combiné à un vidage |
 | Annuler le chargement | action | code seulement | non | |
@@ -345,7 +345,7 @@ Règle : `docs/regles/09-tout-pilotable.md`. Les noms de commandes ne sont pas r
 | Forcer le chemin d'E/S générique, désactiver le chemin de plateforme | réglage | ligne de commande, console | oui | Réservé aux builds non finaux |
 | Monter / démonter un conteneur | action | code, ligne de commande au démarrage | partiel | Aucun contrôle utilisateur à l'exécution |
 | Lire les statistiques d'E/S (octets chargés, requêtes, cache de blocs, attentes) | lecture | traces, statistiques, CSV | partiel | Outils externes de profilage |
-| Charger un asset à la demande par référence douce (poignée, priorité, annulation, libération) | action | code, Blueprint | non | Pas d'accès par terminal |
+| Charger un asset à la demande par référence douce (poignée, priorité, annulation, libération) | action | code, script visuel | non | Pas d'accès par terminal |
 | Activer/désactiver le streaming de textures ; pause ; arrêt forcé de mips ; annulation des requêtes | action / réglage | console | oui | |
 | Régler pool de textures, pool de maillages, biais de mip, boost, mémoire temporaire, mode de réduction de mips | réglage | console, échelle de qualité, profils d'appareil, fichiers de configuration | oui | |
 | Forcer « tout résident » pour des assets ou groupes | action | console, code, cinématiques | partiel | |

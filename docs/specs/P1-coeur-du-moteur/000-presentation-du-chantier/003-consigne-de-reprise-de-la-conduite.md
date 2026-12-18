@@ -96,7 +96,7 @@ Fichier des cas rares de relecture (ne pas les faire remonter, ne pas les corrig
 
 ### 2.1 Lot `lot/P1-conformity-script-fixes` — PRIORITÉ 1 (le mainteneur attend sa mise en ligne pour relancer un audit)
 
-Ce que fait le lot : `tools/check-conformite.sh` environ trois fois plus rapide, ses brèches
+Ce que fait le lot : `tools/check.sh conformity` environ trois fois plus rapide, ses brèches
 fermées, les défauts d'un audit de P0 corrigés, et `bench/temps-de-build/measure.sh`
 corrigé (masquage des chemins, locale de `sed`, fichier de conditions partiel).
 
@@ -104,7 +104,7 @@ Fait : commits `4a52916`, `bd384c7`, `78346a5`, `796bbd6`, `bfe5b0a`, `7852ae4`,
 **trois tours de relecture complète** (le plafond) ; le troisième n'a trouvé aucun bloquant.
 
 **Reste, dans l'arbre `.claude/worktrees/agent-a337662a081a9d8c8` :**
-1. Une modification **non committée** de `tools/check-conformite.sh` (+15 −7) : l'auteur
+1. Une modification **non committée** de `tools/check.sh conformity` (+15 −7) : l'auteur
    s'est arrêté au milieu des retouches finales. Elles doivent faire exactement ceci :
    - `:594` et `:615` (`manifest_lints_fault`) : un manifeste est pris pour « sans
      paquet » dès qu'il n'a pas d'en-tête `[package]` écrit exactement ainsi. Compter aussi
@@ -276,7 +276,7 @@ prennent le défaut.
   lignes de `decisions.md` (« confirmé par le mainteneur le 2026-11-17 »).
 - Nom de l'app de référence dans l'historique en ligne (`d55b4a6`) : **laisser tel quel**.
 - Règle `07-conventions-rust.md`, « Nos noms, partout » : **l'outil de conformité est le
-  seul code qui nomme de l'app de référence, dans ses listes de recherche** — à écrire.
+  seul code qui nomme l'app de référence, dans ses listes de recherche** — à écrire.
 - L'audit de P0 d'une autre session (`docs/audits/`, ligne dans `docs/README.md`) : **supprimé
   à sa demande**, c'est fait. Retire la ligne de `ETAT.md` qui en parle.
 - Les 27 choix faits en son absence (`ETAT.md`) : 25 gardés ; deux changés :
@@ -310,7 +310,7 @@ prennent le défaut.
 ## 4. Les mesures préparatoires (avant la validation des plans)
 
 Demandes versionnées dans `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/P1-bancs-preparatoires/` (une par design ; lis le
-`README.md`). Règle : `docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte ».
+`README.md`). Règle : `docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la porte ».
 Chaque banc est écrit par un sous-agent `mesures` (**opus** pour écrire un banc), dans un
 arbre de travail, sur une branche `lot/P1-prep-<nom>`, **en s'appuyant sur `bench/shared`**
 (donc après la fusion de `prep-maths`) ; il passe la relecture complète (`/full-review`,

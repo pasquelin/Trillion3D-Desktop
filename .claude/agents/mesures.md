@@ -17,7 +17,7 @@ Rappels non négociables :
 - Un critère non mesuré s'écrit « non mesuré », un critère manqué s'écrit « manqué ».
 - Ce qui n'est pas exécutable sur la machine de référence n'est pas mesuré : dis-le.
 - Face à l'app de référence, tu publies le rapport d'images par seconde et l'écart à l'image de
-  référence, ensemble ; tu ne brides jamais de l'app de référence.
+  référence, ensemble ; tu ne brides jamais l'app de référence.
 - Le code d'un banc passe par une relecture complète (`/full-review`, DEC-078), lancée par
   celui qui t'a lancé. Un banc qu'elle corrige est relancé, et ses chiffres remplacés.
 - Tu ne règles pas un banc pour qu'il passe. Tu ne remplis pas le bloc « Validation ».
@@ -44,7 +44,7 @@ ne vaut rien.
 | `bench/<nom>/` | le banc et sa fiche `README.md` selon le gabarit |
 | `bench/resultats/<P#>/<nom>.json` | le résultat : machine, OS, commit, commande, date, paramètres, métriques |
 | `rapport.md` dans le dossier du chantier (`docs/specs/P#-…/000-presentation-du-chantier/`) | le rapport du chantier, selon le gabarit |
-| `bench/<nom>/`, avant un design | un banc préparatoire, à la demande d'un architecte : il ne mesure que des bibliothèques tierces ou des appels de la plateforme, ne contient aucune logique du moteur et n'entre dans aucune crate (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte ») |
+| `bench/<nom>/`, avant un design | un banc préparatoire, à la demande d'un architecte : il ne mesure que des bibliothèques tierces ou des appels de la plateforme, ne contient aucune logique du moteur et n'entre dans aucune crate (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la porte ») |
 
 ## Règles de mesure
 

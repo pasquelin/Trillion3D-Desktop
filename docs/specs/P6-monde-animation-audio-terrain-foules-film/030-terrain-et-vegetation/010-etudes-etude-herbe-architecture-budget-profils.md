@@ -41,7 +41,7 @@ Tout est lu au démarrage, aucun trait supposé : taille de groupe, mémoire par
 2. **Tri en deux étages**, tuile puis brin, avec **occlusion** (Jahrmann ; absent de la démo étudiée et de l'herbe de l'app de référence).
 3. **LOD continu emboîté**, couverture constante, élargissement sous le pixel : aucun saut ; l'app de référence crée et détruit des composants.
 4. **Une seule écriture dans le tampon de surfaces du moteur** : l'herbe reçoit ombres, brouillard, ciel, indirect et TAA comme le reste, sans passe d'éclairage à part.
-5. **Contre-jour réel avec ombre de transmission** (le minimum de l'app de référence), plus **couleur du sol à la racine** et **lumière indirecte prise au sol** (Lumen y échoue sur l'herbe, **rapporté**).
+5. **Contre-jour réel avec ombre de transmission** (le minimum de l'app de référence), plus **couleur du sol à la racine** et **lumière indirecte prise au sol** (l'éclairage global de l'app de référence y échoue sur l'herbe, **rapporté**).
 6. **Vent et interaction partagés, en temps réel, sans effet sur les ombres lointaines** (l'app de référence : pas de champ natif).
 7. **Même générateur pour le jeu et le cinéma** : la différence est un jeu de réglages et un ou deux étages en plus (3.5).
 

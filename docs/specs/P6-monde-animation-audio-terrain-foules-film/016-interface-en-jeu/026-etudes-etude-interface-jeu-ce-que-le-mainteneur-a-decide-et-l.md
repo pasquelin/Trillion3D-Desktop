@@ -14,7 +14,7 @@ Index : [etude-interface-jeu.md](025-etudes-etude-interface-jeu.md)
   simulation. DEC-142 : un chemin bloqué reste visible. DEC-148 : toutes les plateformes à
   égalité. DEC-061 : licences permissives de `deny.toml` seulement ; ni MPL, ni LGPL, ni GPL.
 - T-GPU-4 : un seul device GPU pour la scène et l'interface. T-LAT-12 : l'interface est
-  composée « au blanc de papier » en HDR [source : `03-techniques-de-pointe.md`].
+  composée « au blanc de papier » en HDR [source : `docs/regles/03-techniques-de-pointe/00-sommaire.md`].
 
 **But posé** : une interface d'une qualité de rendu parfaite et un coût presque nul à 120
 images par seconde, soit 8,33 ms par image [inférence : 1000 / 120].
@@ -63,7 +63,7 @@ ce qu'on veut voir, un moteur compare à l'arbre précédent et applique la diff
 | Noesis, Coherent Gameface | retenu, XAML ou HTML | propriétaires, C++ | **exclus** (fermé, pas en Rust) [source : docs de chaque produit] |
 | RmlUi | retenu, HTML/CSS simplifié | MIT [non vérifié] ; C++ | exclu : pas en Rust |
 | Blitz (HTML/CSS en Rust) | retenu, moteur de page | MIT OU Apache-2.0, **mais dépend de `stylo`, `cssparser`, `selectors`, `app_units`, tous MPL-2.0** | **exclu par DEC-061** : la dépendance indirecte MPL [source : registre, dépendances de `blitz-dom`] |
-| L'app de référence UMG/Slate (comparaison seulement) | retenu, deux arbres | propriétaire | défauts `GUI-F1` à `GUI-F15` de notre spec |
+| L'interface en jeu et la boîte d'interface de l'app de référence (comparaison seulement) | retenu, deux arbres | propriétaire | défauts `GUI-F1` à `GUI-F15` de notre spec |
 
 **Ce qu'il faut en retenir.**
 

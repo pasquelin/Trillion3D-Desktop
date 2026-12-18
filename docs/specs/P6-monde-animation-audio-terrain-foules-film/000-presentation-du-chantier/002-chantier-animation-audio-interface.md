@@ -11,7 +11,7 @@
 
 ## Études d'entrée obligatoires (DEC-150)
 
-Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe/00-sommaire.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
@@ -164,7 +164,7 @@ d'interface.
 - Le « thread audio » de l'app de référence est actif par défaut dans un jeu et coupé dans l'éditeur :
   la configuration livrée l'active, le code seul le laisse coupé (`specs/audio.md`). Ce
   n'est pas un thread dédié mais une chaîne de tâches sur le pool partagé : la comparaison
-  se fait contre cet de l'app de référence-là.
+  se fait contre celui de l'app de référence.
 - Au repos, le rendu audio se réveille des dizaines de fois par seconde.
 - La spec pose la question de rendre dans le rappel du périphérique plutôt que dans un
   thread séparé : au design de trancher, mesure à l'appui.

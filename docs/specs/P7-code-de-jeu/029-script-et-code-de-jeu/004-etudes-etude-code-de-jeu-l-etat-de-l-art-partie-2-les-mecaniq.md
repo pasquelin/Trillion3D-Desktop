@@ -235,7 +235,7 @@ contrôle.
    conditions sont des **expressions typées en données** (comparer un attribut, un état de
    quête, une étiquette, un nombre de passes) plus des **fonctions Rust enregistrées par nom
    stable** pour le cas qui ne se dit pas en données. C'est la seule réponse tout-Rust au
-   manque que les Blueprints comblent (spec §2, « colle de gameplay »).
+   manque que les scripts visuels comblent (spec §2, « colle de gameplay »).
 2. **Conduit par événements, jamais par sondage** (D16) : une quête s'abonne aux événements
    de jeu qui l'intéressent (§4.8) ; coût nul quand rien ne se passe.
 3. **Localisation** par Fluent et ICU4X, déjà retenus (T-UI-10) : la voix et le texte
@@ -254,7 +254,7 @@ N objets », quête de suite d'étapes.
 
 ### 4.7 Capacités et effets de jeu (attributs, modificateurs, effets dans le temps, réseau)
 
-**Ce qui est publié** (source : documentation publique d'Epic sur son système de capacités,
+**Ce qui est publié** (source : documentation publique de l'app de référence sur son système de capacités,
 une présentation de 2016 et un portage Unity open source trouvés ; ce sont des documents
 de l'app de référence, pour **comparer**, pas pour imiter) :
 
@@ -266,7 +266,7 @@ de l'app de référence, pour **comparer**, pas pour imiter) :
 - Des *étiquettes* hiérarchiques qui marquent objets et états et laissent les concepteurs
   construire des comportements sans code.
 - De la **prédiction côté client** avec « clés de prédiction » et fenêtres de prédiction ;
-  les effets appliqués par une capacité sont prédits (source : doc Epic ; présentation
+  les effets appliqués par une capacité sont prédits (source : doc de l'app de référence ; présentation
   de 2016). Je n'ai trouvé aucun talk qui compare ce système à une résimulation complète.
 - Pour comparer, un grand jeu d'action commercial l'a pris comme cœur (source : billet du
   fabricant sur *Atomic Heart*). Le coût d'adoption est connu des praticiens (guide « Deciding

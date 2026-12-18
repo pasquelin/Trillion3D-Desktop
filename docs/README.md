@@ -7,7 +7,7 @@ Tout est en français, sauf `help/` (anglais, c'est la référence). Le code, lu
 | Dossier | Ce qu'il contient |
 |---------|-------------------|
 | `help/` | La documentation technique du moteur, rangée par langue (`help/en/` d'abord). Elle sert l'aide de l'application et reste à la fin. |
-| `regles/` | Les règles (`00-brief.md` à `12-lancer-les-agents.md`), les décisions (`13-decisions*.md`, texte complet dans `14-decisions-texte-complet*.md`), le plan (`15-plan-d-action.md`), le découpage en crates (`crates.md`) et les gabarits (`gabarits/` : spec, design, rapport, banc). |
+| `regles/` | Les règles (`00-brief.md` à `12-lancer-les-agents.md`), les décisions (`13-decisions.md`, une ligne chacune ; texte complet dans `14-decisions-texte-complet.md`), le plan (`15-plan-d-action.md`), le découpage en crates (`16-decoupage-en-crates.md`) et les gabarits (`gabarits/` : spec, design, rapport, banc). |
 | `specs/` | Le travail, chantier par chantier. Provisoire : tout sauf `help/` est supprimé quand le travail est fait. |
 
 ## Par où commencer
@@ -31,7 +31,7 @@ Les documents se citent par identifiants stables.
 | Préfixe | Sens | Défini dans |
 |---------|------|-------------|
 | `D1`–`D16` | défaut de l'app de référence à ne pas reproduire | `regles/02-defauts-a-eviter.md` |
-| `T-…` | technique de pointe | `regles/03-techniques-de-pointe.md` |
+| `T-…` | technique de pointe | `regles/03-techniques-de-pointe/00-sommaire.md` |
 | `C-…`, `C-S…`, `CMP-…` | critère chiffré, critère SHOULD, scène de comparaison | `regles/05-criteres-chiffres.md` |
 | `PIL-…` | exigence de pilotage | `regles/09-tout-pilotable.md` |
 | `REG-…` | exigence de réglage | `regles/10-tout-reglable.md` |

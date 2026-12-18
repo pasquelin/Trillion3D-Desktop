@@ -81,7 +81,7 @@ ainsi.
 ### Troisième passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
 
 Ce qui a été tranché depuis la seconde passe : DEC-185 à DEC-210 ; les familles T-AUD, T-UI, T-MON,
-T-EFX, T-JEU, T-EDI et T-WEB de `docs/regles/03-techniques-de-pointe.md` ; DEC-215 à DEC-218.
+T-EFX, T-JEU, T-EDI et T-WEB de `docs/regles/03-techniques-de-pointe/00-sommaire.md` ; DEC-215 à DEC-218.
 
 | Écart ou décision | Où | Ce qui change | Test qui le tient |
 |-------------------|----|---------------|-------------------|
@@ -101,7 +101,7 @@ T-EFX, T-JEU, T-EDI et T-WEB de `docs/regles/03-techniques-de-pointe.md` ; DEC-2
 
 Ce qui a été tranché depuis la soumission : DEC-142, DEC-143, DEC-144, DEC-145, DEC-148,
 DEC-152, DEC-154, DEC-170, DEC-171, DEC-180, DEC-181 ; les lignes T-REG-4, T-REG-5, T-PIL-5 de
-`docs/regles/03-techniques-de-pointe.md` ; les parties « P1 » de
+`docs/regles/03-techniques-de-pointe/00-sommaire.md` ; les parties « P1 » de
 `etude-p1-commandes-reglages-scene.md`, `etude-equipe.md`, `etude-debug.md`,
 `etude-usages-hors-jeu.md`, `etude-animation.md`, `etude-pnj-navigation.md`, `etude-audio.md`. Le
 design reste `SOUMIS`.

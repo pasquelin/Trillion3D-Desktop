@@ -35,7 +35,7 @@ Sur la machine de référence (MacBook Pro M2 Max, Metal) seulement ; les autres
 ## 7. Ce qui n'est pas vérifié
 
 - Les chiffres de Tracy (8 à 18 ns, 2,25 ns contesté) viennent de miroirs de son dépôt et de sa FAQ ; matériel non précisé ; licence non lue (la décision de P0 vaut, DEC-061).
-- Gizmos et `Debug.DrawLine` d'Unity (404) ; PIX ; `show collision` et `stat` de l'app de référence ; Network Profiler d'Epic ; modules du Profiler d'Unity et surcoût ; diagnostics de Bevy ; modèle de temps de Rerun ; contenu des présentations d'Insomniac, de Remedy et d'Overwatch.
+- Gizmos et `Debug.DrawLine` d'Unity (404) ; PIX ; `show collision` et `stat` de l'app de référence ; Network Profiler de l'app de référence ; modules du Profiler d'Unity et surcoût ; diagnostics de Bevy ; modèle de temps de Rerun ; contenu des présentations d'Insomniac, de Remedy et d'Overwatch.
 - Le coût réel des tampons de dessin en Rust : aucun chiffre trouvé.
 - Capture GPU déclenchée par programme sous Metal.
 - Savoir si les outils de Godot et d'Unity existent dans un jeu exporté : les pages sont muettes.
@@ -63,8 +63,8 @@ Les pages de documentation ont été consultées le 2026-11-18. Les liens sont c
 L'app de référence (base d'étude seulement) :
 - Gameplay Debugger : https://dev.epicgames.com/documentation/en-us/unreal-engine/using-the-gameplay-debugger-in-unreal-engine
 - Visual Logger : https://dev.epicgames.com/documentation/en-us/unreal-engine/visual-logger-in-unreal-engine
-- l'app de référence Insights : https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-insights-in-unreal-engine
-- Chaos Visual Debugger : https://dev.epicgames.com/documentation/en-us/unreal-engine/chaos-visual-debugger-in-unreal-engine
+- l'outil d'analyse (Insights) de l'app de référence : https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-insights-in-unreal-engine
+- Le débogueur visuel du moteur physique de l'app de référence : https://dev.epicgames.com/documentation/en-us/unreal-engine/chaos-visual-debugger-in-unreal-engine
 - Animation Rewind Debugger (résultat de recherche, page non lue en entier) : https://dev.epicgames.com/documentation/en-us/unreal-engine/animation-rewind-debugger-in-unreal-engine
 - Dessin de débogage et builds livrés (forum) : https://forums.unrealengine.com/t/how-can-i-use-drawdebug-functions-in-a-shipping-build/409965
 

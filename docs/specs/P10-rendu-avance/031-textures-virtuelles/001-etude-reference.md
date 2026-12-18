@@ -4,9 +4,9 @@
 |---|---|
 | **Chantier** | P10 |
 | **Statut** | BROUILLON |
-| **Version UE lue** | 5.8 |
+| **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-11-16 |
-| **Modules UE parcourus** | Renderer, RenderCore, Engine (sous-système Virtual Texturing), RHI (survol des usages), shaders du texturing virtuel |
+| **Modules de l'app de référence parcourus** | Renderer, RenderCore, Engine (sous-système Virtual Texturing), RHI (survol des usages), shaders du texturing virtuel |
 | **Design associé** | `docs/design/texturing-virtuel.md` |
 
 ## 1. Périmètre
@@ -37,7 +37,7 @@ Le reste du moteur dépend de lui pour : les matériaux qui échantillonnent des
 
 ## 3. Vocabulaire
 
-| Terme public UE | Notion neutre | Remarque |
+| Terme public de l'app de référence | Notion neutre | Remarque |
 |-----------------|---------------|----------|
 | Virtual Texturing | Mémoire virtuelle de textures | Tout est logiciel : pas de ressources éparses matérielles. |
 | Streaming Virtual Texture (SVT) | Texture virtuelle lue du disque | Données cuites hors ligne en tuiles. |
@@ -288,7 +288,7 @@ Contrat attendu par les autres systèmes : un matériau peut échantillonner une
 
 Règle : `docs/regles/09-tout-pilotable.md`. Les noms de commandes ne sont pas recopiés ; les actions sont décrites par ce qu'elles font.
 
-| Action ou état | Nature | Canal dans UE | Pilotable sans interface graphique ? | Remarque |
+| Action ou état | Nature | Canal dans l'app de référence | Pilotable sans interface graphique ? | Remarque |
 |----------------|--------|---------------|:---:|----------|
 | Vider tout le cache de pages (avec re-production des tuiles verrouillées) | action | console | oui | Différé au début de frame suivante. |
 | Vider et éjecter aussi le cache de fichiers du disque | action | console | oui | Pour reproduire un démarrage à froid. |
@@ -312,10 +312,10 @@ Règle : `docs/regles/09-tout-pilotable.md`. Les noms de commandes ne sont pas r
 | Choisir le mode de table de pages (16 ou 32 bits) | réglage | console | oui | Recrée. |
 | Régler la taille de tuile et de bordure à la cuisson | réglage | console, éditeur | partiel | Nécessite de recuire. |
 | Choisir si une texture est virtuelle ; priorité de streaming | réglage | éditeur (propriétés de la texture), cook | non | Aucun accès autre que l'asset ; pas de commande. |
-| Propriétés d'un RVT (taille en tuiles, taille et bordure, type de contenu, compression, priorité, adaptatif, mise à jour continue, bas mips retirés) | réglage | éditeur, Blueprint en lecture | non | Pas de console ni d'API distante. |
+| Propriétés d'un RVT (taille en tuiles, taille et bordure, type de contenu, compression, priorité, adaptatif, mise à jour continue, bas mips retirés) | réglage | éditeur, script visuel en lecture | non | Pas de console ni d'API distante. |
 | Construire les bas mips en streaming d'un RVT | action | éditeur (bouton du composant) | non | Éditeur seulement. |
-| Invalider une zone d'un RVT | action | Blueprint, code | oui (script) | Avec priorité optionnelle. |
-| Précharger une zone d'un RVT à un niveau donné | action | Blueprint, code | oui (script) | |
+| Invalider une zone d'un RVT | action | script visuel, code | oui (script) | Avec priorité optionnelle. |
+| Précharger une zone d'un RVT à un niveau donné | action | script visuel, code | oui (script) | |
 | Demander des tuiles d'une texture à une taille d'écran (interface utilisateur) | action | code seulement | non | Trou : pas de commande. |
 | Enregistrer puis rejouer les requêtes de pages observées | action | éditeur, code | partiel | Enregistrement éditeur seulement. |
 | Capturer une image de débogage du rendu des pages RVT | action | console | oui | Dépend d'un outil de capture externe. |

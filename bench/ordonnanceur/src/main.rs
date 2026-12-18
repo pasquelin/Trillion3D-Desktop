@@ -2,7 +2,7 @@
 //! of the conductor on its inbox, a batch of a node of fine grain, a burst taken from a global
 //! shelf, a task posted then taken back, the end of a task of the reserve (`parts.rs`) — measured
 //! on the crate `t3dd_tasks` of a head against that of its reference, and the rule that decides on
-//! the figures (README.md of the bench; docs/design/ordonnanceur.md, amendment 34, points 30 and
+//! the figures (README.md of the bench; docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/, amendment 34, points 30 and
 //! 34; amendment 40 points 5 and 6; amendment 43 point 3).
 //!
 //! From the root of the repository, the head named:
@@ -92,7 +92,7 @@ fn designed_not_measured_here(arch: &str, part: Part) -> Vec<Value> {
         blocked.push(bench_runner::machine_blocked_here(
             "x86-64",
             "not this machine's architecture; the same bench, run on an x86-64 machine, \
-                    measures it (docs/design/ordonnanceur.md, amendment 34, point 31)",
+                    measures it (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/, amendment 34, point 31)",
         ));
     }
     if let Some(why) = part.not_measured() {

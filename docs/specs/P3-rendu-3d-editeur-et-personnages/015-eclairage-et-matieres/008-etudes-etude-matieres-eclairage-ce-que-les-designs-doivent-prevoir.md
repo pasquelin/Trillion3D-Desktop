@@ -79,7 +79,7 @@ qualité d'abord.
   MUST pour la compensation de multi-diffusion ; ajouter T-RND-20 (lumières surfaciques LTC).
 - **P3c / nouveau chantier** : T-RND-17 (OIT) liste trois voies ; peau, cheveux, œil, tissu dans un
   chantier propre (question 1).
-- **`docs/regles/03-techniques-de-pointe.md`** : au verrouillage, y inscrire les dix
+- **`docs/regles/03-techniques-de-pointe/00-sommaire.md`** : au verrouillage, y inscrire les dix
   recommandations avec chantier et banc.
 - **`etude-brevets-lumiere.md`** : ajouter à « à faire confirmer » US 9,659,404 (Disney), les
   tirages par tuile à réservoir, puis OIT, modèles de cheveux, sheen.

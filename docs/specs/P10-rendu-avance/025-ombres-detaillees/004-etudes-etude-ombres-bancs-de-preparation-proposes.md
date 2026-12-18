@@ -32,7 +32,7 @@ d'or, DEC-148). Un chiffre d'ici ne vaut pas pour une autre plateforme.
 3. **Gestion de pages proportionnelle à l'occupation** : table à deux niveaux, pages sales
    par compteurs de génération, marquage temporel (VSM-F1, F2).
 4. **Pages pour le soleil et quelques lumières héros, pas pour la foule** : budget borné,
-   réglable ; le reste par atlas puis stochastique (MegaLights l'impose en pratique).
+   réglable ; le reste par atlas puis stochastique (l'éclairage à très grand nombre de lumières de l'app de référence l'impose en pratique).
 5. **Atlas à cache pour les lumières moyennes** : statique/dynamique séparés, omni
    octaédrique, mises à jour réparties (HypeHype).
 6. **Soleil mobile traité** : direction quantifiée, pages rafraîchies en roulement.
@@ -62,7 +62,7 @@ d'or, DEC-148). Un chiffre d'ici ne vaut pas pour une autre plateforme.
   `P6b` : cheveux, ombres de PNJ nombreux.
 - `P10` : pages (3 chemins), débruiteur à nous, rayons héros, foule par arbre.
 - `P8b` : palier d'export (atlas, cascades, pas de rayons ; DEC-060).
-- `docs/regles/03-techniques-de-pointe.md` : inscrire les dix recommandations avec chantier et
+- `docs/regles/03-techniques-de-pointe/00-sommaire.md` : inscrire les dix recommandations avec chantier et
   mesure (condition de verrouillage de DEC-150) ; `decisions.md` : une décision par question
   de la section 10.
 
@@ -100,9 +100,9 @@ d'or, DEC-148). Un chiffre d'ici ne vaut pas pour une autre plateforme.
 
 ## 11. Ce qui n'est pas vérifié
 
-- **Aucun coût en ms publié pour des cartes d'ombre virtuelles** : ni Epic ni d'autres.
-  Le blog technique de Fortnite (Epic, 2022-2023) m'a refusé l'accès (403) ; ce qu'on en lit
-  ci-dessus est un résumé de moteur de recherche. La présentation d'Epic sur Nanite
+- **Aucun coût en ms publié pour des cartes d'ombre virtuelles** : ni l'app de référence ni d'autres.
+  Le blog technique d'un jeu de l'éditeur de l'app de référence (l'app de référence, 2022-2023) m'a refusé l'accès (403) ; ce qu'on en lit
+  ci-dessus est un résumé de moteur de recherche. La présentation de l'app de référence sur la géométrie virtualisée de l'app de référence
   (SIGGRAPH 2021) n'a pas été trouvée.
 - **Jeux récents** : cartes d'ombre d'Alan Wake 2, Cyberpunk 2077, Horizon, Black Myth,
   Doom Eternal/The Dark Ages : non lues ; la limite de recherche en ligne de la session a été
@@ -128,11 +128,11 @@ d'or, DEC-148). Un chiffre d'ici ne vaut pas pour une autre plateforme.
 
 ## Sources
 
-Epic, documentation : [Virtual Shadow Maps](https://dev.epicgames.com/documentation/en-us/unreal-engine/virtual-shadow-maps-in-unreal-engine),
+L'app de référence, documentation : [Virtual Shadow Maps](https://dev.epicgames.com/documentation/en-us/unreal-engine/virtual-shadow-maps-in-unreal-engine),
 [Distance Field Soft Shadows](https://dev.epicgames.com/documentation/en-us/unreal-engine/distance-field-soft-shadows-in-unreal-engine),
 [Large World Coordinates](https://dev.epicgames.com/documentation/en-us/unreal-engine/large-world-coordinates-rendering-in-unreal-engine-5).
 Advances in Real-Time Rendering, SIGGRAPH 2025 ([programme](https://www.advances.realtimerendering.com/s2025/index.html)) :
-[MegaLights](https://www.advances.realtimerendering.com/s2025/content/MegaLights_Stochastic_Direct_Lighting_2025.pdf),
+[l'éclairage à très grand nombre de lumières de l'app de référence](https://www.advances.realtimerendering.com/s2025/content/MegaLights_Stochastic_Direct_Lighting_2025.pdf),
 AC Shadows, HypeHype, Indiana Jones (cheveux),
 [idTech 8](https://www.advances.realtimerendering.com/s2025/content/SOUSA_SIGGRAPH_2025_Final.pdf) ;
 [Frostbite, cheveux 2019](https://www.advances.realtimerendering.com/s2019/hair_presentation_final.pdf) ;

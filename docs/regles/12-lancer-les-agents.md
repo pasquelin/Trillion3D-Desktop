@@ -47,8 +47,8 @@ Sonnet 5.5, `haiku` Haiku 5.5 (DEC-120).
 
 | Étape | Qui | Entrée | Sortie | Parallèle ? |
 |-------|-----|--------|--------|:---:|
-| 0. Étudier l'état de l'art du chantier sur internet (DEC-140) | recherche | brief du chantier, décisions | `docs/references/etude-<sujet>.md` | non : une seule étude à la fois, environ 90 recherches web (DEC-164) |
-| 1. Relire les specs du chantier, compléter les lectures listées dans `ETAT.md`, lever les `[à vérifier]` décisifs | lecteur-spec | specs, trace locale | specs amendées | oui, une spec par agent |
+| 0. Étudier l'état de l'art du chantier sur internet (DEC-140) | recherche | brief du chantier, décisions | `docs/specs/P#-…/NNN-<sujet>/NNN-etude-<sujet>.md` (dossier de la spec) | non : une seule étude à la fois, environ 90 recherches web (DEC-164) |
+| 1. Relire les specs du chantier, compléter les lectures listées dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`, lever les `[à vérifier]` décisifs | lecteur-spec | specs, trace locale | specs amendées | oui, une spec par agent |
 | 2. Rédiger les designs | architecte | specs, règles, brief du chantier | `docs/design/*.md`, statut `BROUILLON` | oui, un design par agent |
 | 3. Relire | conformité | designs | remarques, puis statut `SOUMIS` | oui |
 | 4. **STOP-design** | mainteneur | designs soumis | bloc « Validation » rempli | — |
@@ -124,7 +124,7 @@ conformité les relit.
 - **La fusion vers `develop` attend les relectures, pas le mainteneur** (DEC-079, DEC-089) : relecture
   complète (DEC-078), relecture de conformité, contrôles dans l'arbre du lot ; l'agent qui
   conduit le chantier fusionne alors, repasse les contrôles sur `develop`, puis met
-  `ETAT.md` à jour. Un seul agent fusionne, un lot à la fois. `main` n'avance qu'à la
+  `docs/specs/A-FAIRE-DANS-L-ORDRE.md` à jour. Un seul agent fusionne, un lot à la fois. `main` n'avance qu'à la
   fin du chantier, avant la porte : l'agent y fusionne `develop` et pousse `main` ; la
   CI tourne une fois, il regarde son résultat, corrige si elle échoue, et l'écrit dans
   le rapport. Personne ne la surveille entre deux portes.
@@ -149,7 +149,7 @@ conformité les relit.
 - Copier, traduire ou paraphraser du code de l'app de référence ; faire entrer un nom de fichier ou de
   symbole de l'app de référence dans le dépôt.
 - Faire pareil que l'app de référence : reprendre sa structure, son découpage, ses noms.
-- Nommer ou citer de l'app de référence dans le moteur : code, fichiers, commandes, messages.
+- Nommer ou citer l'app de référence dans le moteur : code, fichiers, commandes, messages.
 - Écrire une valeur en dur : toute valeur de comportement est un réglage.
 - Écrire `unsafe` hors d'une crate-frontière autorisée, contourner le compilateur, ou
   écrire dans `tools/frontieres-autorisees.txt` : seul l'agent qui conduit le chantier le
@@ -190,8 +190,7 @@ Tout agent termine par un message court :
   fichier dans son arbre de lot.
 
 Quand le mainteneur dit qu'il s'absente, l'agent ne pose pas de question et ne s'arrête
-pas pour un doute (DEC-090). Il cherche la réponse dans les specs (`docs/specs/`,
-`docs/references/`) ; si elles se taisent, il regarde comment font les autres
+pas pour un doute (DEC-090). Il cherche la réponse dans les specs (`docs/specs/`) ; si elles se taisent, il regarde comment font les autres
 applications 3D, moteurs et outils de création, sans rien copier ni reprendre leurs noms.
 Il choisit, puis consigne son choix dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md` (« Choix faits en l'absence
 du mainteneur ») et dans le rapport du chantier. Les portes STOP restent au mainteneur.
@@ -204,7 +203,7 @@ Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
 ### Étudier l'état de l'art d'un sujet
 
 > Tu es l'agent de recherche et développement de Trillion3D Desktop. Lis `AGENTS.md` et
-> `.claude/agents/recherche.md`. Écris `docs/references/etude-<sujet>.md` : l'état de l'art du
+> `.claude/agents/recherche.md`. Écris l'étude dans le dossier de la spec, `docs/specs/P#-…/NNN-<sujet>/NNN-etude-<sujet>.md` : l'état de l'art du
 > sujet sur internet, ce qui fera de nous les meilleurs, ce que les designs écrits doivent
 > prévoir, où le reste se range dans le plan, les bancs de préparation à écrire, et ce qui
 > n'est pas vérifié. N'écris rien d'autre, ne lance ni cargo ni banc.
@@ -221,7 +220,7 @@ Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
 
 > Tu es architecte sur le projet Trillion3D Desktop. Lis `AGENTS.md`, `docs/specs/A-FAIRE-DANS-L-ORDRE.md`,
 > `docs/specs/P#-…/000-presentation-du-chantier/001-chantier-….md` et `.claude/agents/architecte.md`. Rédige
-> `docs/design/<systeme>.md` selon `docs/regles/gabarits/design.md`, à partir des specs
+> le design dans le dossier de la spec (`docs/specs/P#-…/NNN-<systeme>/`, fichier `*-sommaire-et-validation.md` et ses parties) selon `docs/regles/gabarits/design.md`, à partir des specs
 > <liste>. Arrête-toi au statut `BROUILLON` et rends la main : tu n'écris pas de code et
 > tu ne valides rien.
 
@@ -234,22 +233,12 @@ Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
 ### Implémenter un lot
 
 > Tu es implémenteur sur le projet Trillion3D Desktop. Lis `AGENTS.md`, `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et
-> `.claude/agents/implementeur.md`. Le design `docs/design/<systeme>.md` est `VALIDÉ`.
+> `.claude/agents/implementeur.md`. Le design de la spec `docs/specs/P#-…/NNN-<systeme>/` est `VALIDÉ`.
 > Tu travailles dans ton arbre de travail git, sur la branche `lot/<P#>-<systeme>-<L#>`,
 > et tu y committes ; ni sur `develop` ni sur `main`, aucun push.
 > Implémente le lot <L#> : uniquement les fichiers que ce lot possède. Tu peux lire le
 > source de l'app de référence pour comprendre, jamais pour faire pareil, et aucun de ses noms n'entre
 > dans le code. Si le design est incomplet ou faux, arrête-toi et dis-le.
-
-### Implémenter une tâche de P0
-
-> Tu es implémenteur sur le projet Trillion3D Desktop. Lis `AGENTS.md`, `docs/specs/A-FAIRE-DANS-L-ORDRE.md`,
-> `docs/specs/P0-squelette-du-projet/000-presentation-du-chantier/001-chantier-squelette.md` et `.claude/agents/implementeur.md`. P0 est dispensé de la porte
-> « design validé » (DEC-013) : ton guide est le brief. Tu travailles dans ton arbre de
-> travail git, sur la branche que nomme la table « Ordre et fichiers » du brief (`lot/P0-<nom>`), et tu y committes ; ni sur `develop` ni sur `main`,
-> aucun push. Réalise la tâche <n> : uniquement dans `t3dd_profiling`, dans l'outillage
-> hors de `crates/`, ou dans la configuration du workspace, selon la tâche. Consigne tes
-> choix et tes chiffres pour `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`.
 
 ### Reprendre les corrections d'une relecture complète
 

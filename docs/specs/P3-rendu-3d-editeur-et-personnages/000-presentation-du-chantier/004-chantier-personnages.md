@@ -13,7 +13,7 @@ P4 dépend de P3d : l'ordre est P3c, P3d, P4.
 
 ## Études d'entrée obligatoires (DEC-150)
 
-Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md`, et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe/00-sommaire.md`, et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|

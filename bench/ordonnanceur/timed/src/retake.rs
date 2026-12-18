@@ -1,4 +1,4 @@
-//! The part `retake` (docs/design/ordonnanceur.md, amendment 34 point 10 (2), amendment 43
+//! The part `retake` (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/, amendment 34 point 10 (2), amendment 43
 //! points 1 and 2 (d); audit of 2026-12-05, finding C3): a task of fixed payload posted in the
 //! own queue of a participant, taken back and run by it to its end — the reserve's `put`, the
 //! take, the run, `finish` — in series, without a wake. Each task of fixed payload passes twice by

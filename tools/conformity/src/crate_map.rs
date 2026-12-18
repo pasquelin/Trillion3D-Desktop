@@ -16,7 +16,7 @@ pub const NO_DESIGN: &str = "-";
 pub const CRATE_TABLE: &str = "tools/crates.tsv";
 
 /// The map, relative to the root of the repository.
-pub const CRATE_MAP: &str = "docs/regles/crates.md";
+pub const CRATE_MAP: &str = "docs/regles/16-decoupage-en-crates.md";
 
 /// What starts, in the map, the heading of the section that lists the crates of a layer: the
 /// number of the layer follows. The check of the crate graph reads the map by it; it is written

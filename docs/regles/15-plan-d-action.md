@@ -71,7 +71,7 @@ ajoutés par le mainteneur (DEC-063, DEC-065, DEC-159, DEC-022, DEC-139, DEC-170
 Soixante designs en tout (trente-neuf, plus `lumiere-indirecte.md` en P3c, `particules.md` en P6b, les deux designs de P6c, les deux de P3d, les quatre de P6d, les trois de P6e, `mecaniques-de-jeu.md` en P7, `export-web-webgpu.md` en P8b, les trois de P9c et les trois de P11). Chacun a sa porte STOP, sauf `workspace.md`, écrit pendant
 P0 : le code de P0 n'avait pas de design à valider avant lui (DEC-013), mais son amendement 1
 (le lot d'outillage LT de P1) a sa porte : il ne part qu'une fois cet amendement validé par
-le mainteneur (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/003-lots.md`, §6).
+le mainteneur (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`, §6).
 
 **L'éditeur existe avant P3b (décision du mainteneur, questionnaire du 2026-12-03 : « on le jete pas on a travailler dessus et il est en review logiquement on a remplacé l'etat apercu par l'editeur directement et sont design, fini le moteur et place les mires apres (au plus vite) du moins la base du moteur, on fera les modules ensuite step by step », puis « Oui, mets le plan à jour »).** L'aperçu devient l'éditeur : relu, doté de son design `editeur.md`, fusionné ; la base du moteur d'abord, les mires dans l'éditeur aussitôt après, les modules ensuite un par un. P3b branche sa vue 3D sur le rendu (`P3b-premier-editeur.md`).
 
@@ -174,14 +174,13 @@ La préparation a livré, sans une ligne de logique :
 | Les règles : cycle, défauts, techniques, stack, critères, lecture, conventions et code propre, machine, pilotage, réglages, Trillion3D | `docs/regles/` |
 | Les gabarits : spec, design, rapport, banc | `docs/regles/gabarits/` |
 | 27 specs de lecture de l'app de référence, au statut BROUILLON, relues et corrigées par agents | `docs/specs/` |
-| 9 études de Trillion3D, relues et reprises par agents | `docs/references/` |
+| Les études de Trillion3D, relues et reprises par agents | le dossier de chaque spec, sous `docs/specs/` |
 | Un brief par chantier | `docs/specs/P#-…/000-presentation-du-chantier/001-chantier-….md` |
 | Les rôles d'agents et leurs consignes | `.claude/agents/`, `AGENTS.md`, `CLAUDE.md`, `.claude/` |
 | Le workspace : 62 crates vides, profils, stack, CI, licences | `Cargo.toml`, `crates/`, `.github/`, `deny.toml` |
 | Le contrôle de conformité et les générateurs | `tools/` |
 
-Huit designs existent dans `docs/design/` : `workspace.md` (P0, amendé pour LT) et les sept de
-P1, tous `SOUMIS` ; les cinquante-deux autres sont à écrire, chacun à l'ouverture de son chantier.
+Les designs vivent dans le dossier de leur spec (fichier `*-sommaire-et-validation.md` et ses parties) ; ceux qui ne sont pas écrits sont à écrire, chacun à l'ouverture de son chantier.
 
 ## Prochaines actions
 
@@ -192,8 +191,8 @@ Il reste, dans l'ordre :
 2. **P1, designs** (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/001-chantier-coeur.md`) : les sept designs sont `SOUMIS`, amendés trois
    fois depuis. Le mainteneur valide chaque design après ses bancs préparatoires (DEC-107) ;
    `scene.md` repasse devant lui (DEC-219). Les bancs préparatoires encore à mesurer ou à
-   remesurer sont listés dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/003-lots.md` §1.8.
-3. **P1, code** : après les validations, implémentation par lots (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/003-lots.md` :
+   remesurer sont listés dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §1.8.
+3. **P1, code** : après les validations, implémentation par lots (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` :
    67 lots, 20 vagues), mesures, `RAPPORT-P1.md`, STOP.
 4. Pendant P2 : un agent prépare les scènes de comparaison avec l'app de référence, que le
    mainteneur lance (DEC-050).
@@ -217,9 +216,9 @@ Il reste, dans l'ordre :
 
 | Événement | Fichier à mettre à jour |
 |-----------|-------------------------|
-| Une étape se termine | `ETAT.md` |
+| Une étape se termine | `docs/specs/A-FAIRE-DANS-L-ORDRE.md` |
 | Le mainteneur décide | `decisions.md`, et le brief ou la règle concernés |
 | Un risque apparaît ou se lève | `risques.md` |
 | Une spec est amendée | la spec, puis `cargo xtask call dev.spec_index.generate` |
-| Une étude de Trillion3D est complétée | la référence dans `docs/references/` |
+| Une étude de Trillion3D est complétée | le dossier de sa spec, sous `docs/specs/` |
 | Un design change le découpage en crates | `tools/crates.tsv`, puis `cargo xtask call dev.crate_skeleton.create` et `cargo xtask call dev.crate_map.generate` |

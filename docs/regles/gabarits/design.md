@@ -3,7 +3,7 @@
 <!--
 Gabarit de design. Règles : docs/regles/01-lire-specifier-concevoir.md.
 Rappels impératifs :
-- le design part des specs ; il ne recopie ni code, ni structure de classes UE ;
+- le design part des specs ; il ne recopie ni code, ni structure de classes de l'app de référence ;
 - tout ce qu'il nomme porte un nom à nous : aucun nom venu de l'app de référence pour un système, un
   type ou une commande du moteur ;
 - il fait mieux que l'app de référence et dit comment on le mesurera : « pareil » n'est pas recevable ;
@@ -137,7 +137,7 @@ Défauts locaux relevés par les specs :
 Le chemin de chaque plateforme et son état viennent de la table des chemins de la
 section 3 (DEC-142, DEC-148).
 
-Identifiants de `docs/regles/03-techniques-de-pointe.md`.
+Identifiants de `docs/regles/03-techniques-de-pointe/00-sommaire.md`.
 
 | Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de mesure |
 |-----------|:---:|:---:|---------|------------------------------------|
@@ -148,7 +148,7 @@ elle figure en section 13.
 
 ### État de l'art
 
-Règle : `docs/regles/03-techniques-de-pointe.md`, « État de l'art à chaque design »
+Règle : `docs/regles/03-techniques-de-pointe/00-sommaire.md`, « État de l'art à chaque design »
 (DEC-070). Ce qui existe de plus récent que la liste des techniques, à la date du design,
 et ce que le design en fait. Les sources sont citées. Si le système n'est pas concerné,
 écrire « sans objet » et la raison.
@@ -160,7 +160,7 @@ et ce que le design en fait. Les sources sont citées. Si le système n'est pas 
 ### Notions tirées de Trillion3D
 
 Règle : `docs/regles/11-trillion3d.md`. À remplir si le design a des études dans
-`docs/references/` ; sinon écrire « sans objet ». Trillion3D donne des notions : il n'est
+le dossier de sa spec, sous `docs/specs/` ; sinon écrire « sans objet ». Trillion3D donne des notions : il n'est
 ni un modèle ni un plafond.
 
 | Leçon, difficulté ou réglage relevé dans Trillion3D | Ce que ce design en fait | Test ou banc qui couvre la difficulté |

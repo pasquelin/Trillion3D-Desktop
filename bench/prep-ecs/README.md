@@ -1,6 +1,6 @@
 # Banc — prep-ecs
 
-Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
+Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la
 porte »), demandé par l'architecte de `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` le 2026-11-17. La demande fait
 foi : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/010-bancs-preparatoires-ecs.md`. Le banc ne contient aucune logique du
 moteur et n'entre dans aucune crate : les témoins T0, T1 et T1-B sont des **boucles de

@@ -44,7 +44,7 @@ Trillion3D se lit ; **il ne se modifie pas depuis ce dépôt**.
 
 ## Les études
 
-Chaque étude de Trillion3D est un document de `docs/references/`. Elle décrit ce qui
+Chaque étude de Trillion3D est un document du dossier de sa spec, sous `docs/specs/`. Elle décrit ce qui
 existe, avec ses valeurs et son journal des difficultés, puis liste des exigences
 (`EX-#`) et des questions (`Q-#`). Ces exigences sont des **propositions de l'agent
 lecteur** : le design les pèse, il n'y est pas tenu.
@@ -90,7 +90,7 @@ provenance d'un nom ou d'une valeur n'a pas pu être fixée.
 
 ## Ce que Trillion3D tient de l'app de référence
 
-Les études le relèvent : une partie de Trillion3D a été écrite en prenant de l'app de référence pour
+Les études le relèvent : une partie de Trillion3D a été écrite en prenant l'app de référence pour
 référence. Dans le rendu, des noms, des valeurs par défaut, et l'architecture de la
 lumière indirecte et des ombres en viennent. Dans l'éditeur aussi : la disposition des
 panneaux, leurs noms, les modes et une bonne part du vocabulaire des actions. Le

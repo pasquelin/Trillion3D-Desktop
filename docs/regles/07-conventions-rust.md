@@ -8,7 +8,7 @@
 - Documentation de développement (`docs/`, hors `docs/help/`) : français. Elle est
   provisoire : elle sera supprimée quand le travail sera fait (DEC-059).
 - Documentation d'utilisation (`docs/help/`) : anglais. Elle sera traduite plus tard,
-  en une session dédiée. Elle ne cite jamais de l'app de référence.
+  en une session dédiée. Elle ne cite jamais l'app de référence.
 - Code, identifiants, commentaires, rustdoc, messages de commit : anglais.
 - **Nos noms, partout.** Crates, fichiers, modules, types, fonctions, variables,
   commandes, formats, messages : rien ne porte un nom venu de l'app de référence, même adapté ou
@@ -30,7 +30,7 @@
 |-------|------|
 | Petites crates, une responsabilité chacune. Préfixe `t3dd_`. | D14 |
 | Chaque fonctionnalité du moteur est un module que le projet choisit (DEC-101). Non choisi : il n'est ni compilé dans le jeu livré, ni chargé. Choisi mais éteint pendant le jeu : il ne coûte rien — aucun système ordonnancé, aucune mémoire, aucune ressource GPU. Le socle (ce dont tout dépend) est la seule partie toujours présente ; `core.md` dit ce qui en fait partie. Un nouveau projet part d'un jeu de modules actifs par défaut : son auteur retire, il n'a pas tout à activer. | D14, D16 |
-| Dépendances acycliques, en couches (`docs/regles/crates.md`). Une crate ne dépend que de crates de sa couche ou d'une couche inférieure, sans cycle. | D14 |
+| Dépendances acycliques, en couches (`docs/regles/16-decoupage-en-crates.md`). Une crate ne dépend que de crates de sa couche ou d'une couche inférieure, sans cycle. | D14 |
 | Pas de génériques dans les API publiques entre crates, sauf justification dans le design. Préférer types concrets, traits objets aux frontières froides, fonctions non génériques qui délèguent. | D14 |
 | Les macros procédurales vivent dans des crates `*_macros` séparées et légères. | D14, D5 |
 | Code propre à une plateforme isolé par `cfg(target_os)` dans des modules dédiés, jamais dispersé. | — |

@@ -13,7 +13,7 @@ P6e suit P6d, et P7 dépend de P6e : l'ordre est P6b, P6d, P6e, P7. Ce chantier 
 
 ## Études d'entrée obligatoires (DEC-150)
 
-Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (T-IA-1 à T-IA-10, T-NON-13), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe/00-sommaire.md` (T-IA-1 à T-IA-10, T-NON-13), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|

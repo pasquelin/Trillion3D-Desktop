@@ -13,7 +13,7 @@ P10 dépend de P9c : l'ordre est P9, P9b, P9c, P10 (DEC-182).
 
 ## Études d'entrée obligatoires (DEC-150)
 
-Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (T-PV-1 à T-PV-10, T-NON-20, T-NON-21), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe/00-sommaire.md` (T-PV-1 à T-PV-10, T-NON-20, T-NON-21), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|

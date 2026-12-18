@@ -73,4 +73,4 @@ de `tools/crates.tsv`.
 ## Vérification
 
 P0 livre un test qui échoue si une crate dépend d'une couche supérieure ou si un cycle
-apparaît (`docs/specs/P0-squelette-du-projet/000-presentation-du-chantier/001-chantier-squelette.md`, tâche 7).
+apparaît (le test des couches, livré avec P0, déjà fini).

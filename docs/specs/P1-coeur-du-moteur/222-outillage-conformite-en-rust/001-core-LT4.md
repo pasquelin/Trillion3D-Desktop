@@ -9,7 +9,7 @@
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Passe** : `core-LT4`
-- **Contenu** : conformité en Rust (`dev.conformity.check`, paquet `tools/conformity` et son entrée de `members`), reports d'`ETAT.md`, corpus ; suppression de `tools/check-conformite.sh`
+- **Contenu** : conformité en Rust (`dev.conformity.check`, paquet `tools/conformity` et son entrée de `members`), reports d'`ETAT.md`, corpus ; suppression de `tools/check.sh conformity`
 - **Dépend de** : `core-LT3` ; `core-L0b` (`toml_parser`, `syn`) ; réponses A1, A2, A6 de `workspace.md`, données par DEC-224 (toutes (a) : la section « Licences » est retirée avec le script, sans portage)
 
 ## Rapport

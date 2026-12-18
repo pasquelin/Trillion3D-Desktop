@@ -107,7 +107,7 @@ et **18 (a)**. Leur texte reste ci-dessous pour mémoire ; §3.2 et §11 (altern
 | « machine de référence » dans la raison d'`engine.module_prepare_warn_ms` | §9 | « machine de mesure du moment », comme au §2 (Q-7) |
 | annuaire estimé sur 60 modules | §3.6, §14 (L7) | environ 70 (les tables du §3.2) : de l'ordre de 3,5 Kio ; le test `directory_bytes_reported` de L7 tranche |
 | « machine de référence » pour le seuil de démarrage | §2 (Q-7) | « machine de mesure du moment » (DEC-148, point 3), et ce que devient le seuil sur une autre machine de mesure |
-| la ligne `t3dd_base` de `tools/crates.tsv` dit « errors and the log » ; le journal est dans `t3dd_journal` | §14 (L0) | `core-L0` corrige la description et régénère `docs/regles/crates.md` (fichier produit par `tools/gen-carte-crates.sh`, qui ne se modifie pas à la main) |
+| la ligne `t3dd_base` de `tools/crates.tsv` dit « errors and the log » ; le journal est dans `t3dd_journal` | §14 (L0) | `core-L0` corrige la description et régénère `docs/regles/16-decoupage-en-crates.md` (fichier produit par `tools/gen-carte-crates.sh`, qui ne se modifie pas à la main) |
 
 ### Troisième passe d'amendement (2026-11-18) : ce qui a changé, et où
 
@@ -132,7 +132,7 @@ ne code pas les chantiers suivants. Le design reste `SOUMIS`.
 Elle reporte ce qui a été tranché depuis la soumission : les études verrouillées du socle
 (`etude-p1-socle-memoire.md`) et de l'ordonnanceur (`etude-p1-ordonnanceur-frame.md`), avec
 DEC-151 à DEC-154 et les lignes T-CPU-9 à T-CPU-16 et T-BUILD-4 de
-`docs/regles/03-techniques-de-pointe.md` ; la règle d'or (DEC-142, DEC-148) ; le débogage et le
+`docs/regles/03-techniques-de-pointe/00-sommaire.md` ; la règle d'or (DEC-142, DEC-148) ; le débogage et le
 travail en équipe (DEC-143 à DEC-145, études `etude-debug.md` et `etude-equipe.md`) ; les usages
 hors jeu (DEC-177, DEC-181 à DEC-184, étude `etude-usages-hors-jeu.md` §9.1) ; ce que demandent à
 P1 les études des PNJ, de la physique, de l'animation et des assets. Le design reste `SOUMIS`.

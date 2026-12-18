@@ -252,7 +252,7 @@ P1 ; il réserve leur place pour qu'aucun format ne se migre plus tard.
 
 Sources : les études verrouillées de l'audio, de l'interface en jeu, des grands mondes, des effets
 visuels et du code de jeu (DEC-185 à DEC-206) ; les lignes T-AUD, T-UI, T-MON, T-EFX et T-JEU de
-`docs/regles/03-techniques-de-pointe.md`. **P1 prévoit, il ne code pas les chantiers suivants** : ce
+`docs/regles/03-techniques-de-pointe/00-sommaire.md`. **P1 prévoit, il ne code pas les chantiers suivants** : ce
 qui suit est ce que le socle offre pour que P3, P6, P6b, P6c, P7 et P9 n'aient rien à casser. Chaque
 point dit ce qu'il coûte quand le module qui s'en sert est absent.
 

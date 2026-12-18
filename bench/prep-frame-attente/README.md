@@ -1,6 +1,6 @@
 # Banc — prep-frame-attente
 
-Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
+Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la
 porte »), demandé par l'architecte de `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` le 2026-11-17
 (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/013-bancs-preparatoires-frame.md` : la demande fait foi). Il ne mesure que des
 appels de la bibliothèque standard et de deux bibliothèques tierces ; il ne contient aucune
@@ -731,7 +731,7 @@ prouve.
 
 ## Remesures (troisième passe)
 
-Demandées avant la porte de `frame.md` (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/003-lots.md` §1.8 ; fiche
+Demandées avant la porte de `frame.md` (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §1.8 ; fiche
 `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/013-bancs-preparatoires-frame.md`, « Ce qui reste à mesurer », points 1 et 2). Chacune
 se lance seule sur la machine, depuis un terminal au premier plan, à la racine du dépôt, sur un
 commit, l'arbre propre, sans aucun commit pendant qu'elle tourne (DEC-124), la machine au

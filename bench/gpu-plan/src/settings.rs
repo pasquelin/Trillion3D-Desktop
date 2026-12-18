@@ -46,7 +46,7 @@ pub const SHAPE_NAMES: &[&str] = &[fields::PLAIN, fields::KEPT];
 pub const STAGES: &[&str] = &[fields::PLAN, fields::PARTS, fields::SUBMIT];
 
 /// Setting default (bench.gpu_plan.bands): the bands of an image, 64: the image the design names
-/// for this bench (docs/design/gpu.md, amendment 34, line 7 (c)).
+/// for this bench (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/, amendment 34, line 7 (c)).
 pub const DEFAULT_BANDS: u64 = 64;
 /// Setting default (bench.gpu_plan.parts): the parts an image is encoded in, 8: those the design
 /// names (amendment 34, line 7 (c)); a default of the bench, no trait of a machine (DEC-148). The

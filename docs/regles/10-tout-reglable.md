@@ -113,7 +113,7 @@ La règle ne doit rien coûter à l'exécution. Trois garde-fous :
 | Chantier | Ce qui est livré |
 |----------|------------------|
 | P1 | Le registre de réglages : design `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, crate `t3dd_settings`. Conçu avec le registre de commandes, puisque chaque réglage se lit et s'écrit par commande. |
-| P3 | Les niveaux de rendu : design `docs/design/niveaux-de-rendu.md`, crate `t3dd_render_levels`. Un niveau est un jeu nommé de valeurs de réglages. |
+| P3 | Les niveaux de rendu : design de la spec `niveaux-de-rendu` (dossier sous `docs/specs/P3-…/`), crate `t3dd_render_levels`. Un niveau est un jeu nommé de valeurs de réglages. |
 | chaque chantier | Chaque design déclare ses réglages ; chaque rapport mesure C-9. |
 
 ## Points à trancher dans le design `reglages.md`

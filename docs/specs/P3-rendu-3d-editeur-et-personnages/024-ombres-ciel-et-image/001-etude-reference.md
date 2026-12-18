@@ -4,9 +4,9 @@
 |---|---|
 | **Chantier** | P3c |
 | **Statut** | BROUILLON |
-| **Version UE lue** | 5.8 |
+| **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-12-05 |
-| **Modules UE parcourus** | Renderer, RenderCore, Engine (composants de lumière, de ciel, de nuages, de brouillard, réglages d'image), RHI Metal (sortie à grande plage), configuration livrée de qualité |
+| **Modules de l'app de référence parcourus** | Renderer, RenderCore, Engine (composants de lumière, de ciel, de nuages, de brouillard, réglages d'image), RHI Metal (sortie à grande plage), configuration livrée de qualité |
 | **Design associé** | `docs/design/ombres.md`, `docs/design/ciel-et-atmosphere.md`, `docs/design/image-finale.md` (et `docs/design/lumiere-indirecte.md` pour ce que le ciel lui donne) |
 
 ## 1. Périmètre
@@ -19,12 +19,12 @@ Cette spec décrit ce que l'app de référence fait entre « la surface est écl
 - le **brouillard** : de hauteur, volumétrique, volumes locaux, rayons de lumière ;
 - la **transparence** : passes, tri, résolution, éclairage, ce qu'elle perd face à l'opaque ;
 - la **chaîne d'image finale** : exposition, tonalité, flou de mouvement, profondeur de champ, éblouissement, couleurs, sortie à grande plage dynamique ;
-- en survol, **la lumière indirecte quand Lumen n'est pas là** (lumière du ciel, occlusion et reflets à l'écran).
+- en survol, **la lumière indirecte quand l'éclairage global de l'app de référence n'est pas là** (lumière du ciel, occlusion et reflets à l'écran).
 
 Elle laisse à d'autres specs :
 
 - les Virtual Shadow Maps, leur cache de pages et leur projection : `ombres-virtuelles` ;
-- Lumen, le lancer de rayons et MegaLights : `illumination-globale`, et pour la grille de lumières et le volume d'éclairage des translucides : `renderer-shading-et-eclairage` ;
+- L'éclairage global de l'app de référence, le lancer de rayons et l'éclairage à très grand nombre de lumières de l'app de référence : `illumination-globale`, et pour la grille de lumières et le volume d'éclairage des translucides : `renderer-shading-et-eclairage` ;
 - TSR, la résolution dynamique et la vitesse des matériaux : `upscaling-temporel` ;
 - le graphe de rendu, le RHI, les permutations de shaders : `render-graph`, `rhi`, `shaders-et-pipelines` ;
 - la météo, les précipitations, les étoiles et la lune comme données : aucune de ces notions n'est dans le système de ciel lu (voir section 15) ; l'étude `etude-rendu` (§ 2.3) les décrit côté état de l'art.
@@ -50,7 +50,7 @@ Le reste du moteur en dépend pour : l'éclairage direct (masques d'ombre), la l
 
 ## 3. Vocabulaire
 
-| Terme public UE | Notion neutre | Remarque |
+| Terme public de l'app de référence | Notion neutre | Remarque |
 |---|---|---|
 | Cascaded Shadow Maps (CSM) | Cartes d'ombre en tranches de distance pour la lumière du soleil | Une carte par tranche, découpe selon une loi géométrique |
 | Whole-scene shadow | Carte d'ombre d'une lumière locale couvrant toute la scène | Spot : une carte 2D ; ponctuelle : un cube en une passe |
@@ -202,7 +202,7 @@ Comble le manque annoncé par `ombres-virtuelles` § 15.
 - **Ce qui reste du classique sous les ombres virtuelles** : seule la **cascade par champ de distance** d'une lumière directionnelle (très grande distance) et la **cascade lointaine** sont encore produites par le chemin classique ; la distance de la dernière cascade proche est transmise aux niveaux emboîtés pour que le raccord se fasse à la bonne distance (rôle exact à vérifier). Les **ombres par objet** et pré-ombres ne sont **pas créées**. Les lumières stationnaires sont traitées comme mobiles. Les cubes de lumière ponctuelle ne sont **pas créés** (les pages du cube virtuel les remplacent).
 - **Ce que voit le joueur** à un changement de méthode n'a pas été observé (aucun lancement de l'app de référence).
 
-### 4.12 La lumière indirecte quand Lumen n'est pas là (survol)
+### 4.12 La lumière indirecte quand l'éclairage global de l'app de référence n'est pas là (survol)
 
 - **Lumière du ciel.** Source ambiante : cube capturé, harmoniques sphériques pour le diffus, cube filtré par rugosité pour le spéculaire. Un hémisphère inférieur noir par défaut. L'occlusion du ciel par les nuages (4.6) la module.
 - **Occlusion ambiante.** Méthode **SSAO par défaut** (occlusion à l'écran) ou **GTAO** (2 angles, rayon d'extinction 2 m) ; intensité 0,5, rayon 200 unités. Elle assombrit la lumière indirecte ambiante, **pas** l'éclairage direct [à vérifier].
@@ -410,7 +410,7 @@ Constats de lecture, pas mesures.
 
 **Chiffres.** Toutes les valeurs numériques sont des défauts du code ou de la configuration livrée de qualité ; **aucune mesure** n'a été faite.
 
-**Manques annoncés ailleurs, comblés ici :** `ombres-virtuelles` § 15 (bascule entre ombres virtuelles et autres méthodes : section 4.11) ; `renderer-shading-et-eclairage` § 15 (ombres classiques, ciel, brouillard, transparence, post-traitement : sections 4.2 à 4.9, en partie) ; `illumination-globale` § 15 (lumière indirecte sans Lumen : survol en 4.12, peu profond).
+**Manques annoncés ailleurs, comblés ici :** `ombres-virtuelles` § 15 (bascule entre ombres virtuelles et autres méthodes : section 4.11) ; `renderer-shading-et-eclairage` § 15 (ombres classiques, ciel, brouillard, transparence, post-traitement : sections 4.2 à 4.9, en partie) ; `illumination-globale` § 15 (lumière indirecte sans l'éclairage global de l'app de référence : survol en 4.12, peu profond).
 
 **Dépend d'autres specs** : `ombres-virtuelles`, `illumination-globale`, `renderer-shading-et-eclairage`, `upscaling-temporel`, `render-graph`, `rhi` (formats de profondeur, sortie HDR), `shaders-et-pipelines`, `presentation-et-latence` (sortie).
 
@@ -418,7 +418,7 @@ Constats de lecture, pas mesures.
 
 Règle : `docs/regles/09-tout-pilotable.md`. Dans l'app de référence presque tout passe par des variables de console, des propriétés d'éditeur et des fonctions de script ; aucune API distante propre au rendu n'a été lue. Les valeurs figées sont signalées.
 
-| Action ou état | Nature | Canal dans UE | Pilotable sans interface graphique ? | Remarque |
+| Action ou état | Nature | Canal dans l'app de référence | Pilotable sans interface graphique ? | Remarque |
 |----------------|--------|---------------|:---:|----------|
 | Choisir la méthode d'ombre du projet | réglage | éditeur (réglage de projet), console | partiel | lu à la création de chaque lumière |
 | Distance d'ombre, nombre de cascades, exposant, fondu d'une lumière | réglage | éditeur, script | oui par script | défauts du composant |

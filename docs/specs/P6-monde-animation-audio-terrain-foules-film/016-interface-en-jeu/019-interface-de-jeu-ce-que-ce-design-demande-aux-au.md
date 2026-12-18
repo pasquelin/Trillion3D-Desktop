@@ -351,7 +351,7 @@ d'inventaire (accord du 2026-12-03, §15).
    (`tools/ui-leaf-crates.txt`) ; c'est un **module au choix** (DEC-101) : pris par défaut pour
    l'éditeur et dans un projet neuf qui prend l'interface, absent de ce qui est livré quand le projet
    ne le prend pas, sans coût éteint ; son poids est mesuré à son premier lot ; `docs/regles/
-   crates.md` l'inscrit à la validation. (2) **Le champ de nombre** : le point toujours décimal, la
+   16-decoupage-en-crates.md` l'inscrit à la validation. (2) **Le champ de nombre** : le point toujours décimal, la
    virgule selon les formats régionaux de l'ordinateur ; aucun séparateur de milliers ; un texte
    invalide laisse la valeur, sans transaction, dit dans le champ ; expressions et affectations par
    objet, en double précision ; la personne peut taper tout ce que le calculateur sait lire, la racine

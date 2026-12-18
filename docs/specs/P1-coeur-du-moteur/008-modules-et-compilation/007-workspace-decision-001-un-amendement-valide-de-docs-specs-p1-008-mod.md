@@ -21,7 +21,7 @@ Il ne contient pas de code. Il ne cite que des mesures déjà publiées ; aucun 
 | `dev.hardcoded.check`, étapes `hardcoded` (bloquante) et `settings-coverage` | `reglages.md` §3.15, §12, L5 ; DEC-108 (Q5) | §15.4 |
 | `measure.sh` porté en Rust en `dev.build_time.run_series` ; `bench-runner` ; un seul jeu de statuts ; listes de variables de build mises en commun | DEC-100, `commandes.md` §3.14, `ETAT.md` | §15.5 |
 | l'étape `bench` de `tools/check.sh` ; `[lints.cargo] unused_dependencies = "deny"` dans les manifestes des bancs | lot `P1-prep-maths`, lot `P1-toolchain-1-100` | §15.6 |
-| `tools/check-conformite.sh` (hors « Licences ») et ses reports | `core.md` §14 ; lots `P1-conformity-script-fixes`, `P1-conformity-quoted-names` | §15.7 |
+| `tools/check.sh conformity` (hors « Licences ») et ses reports | `core.md` §14 ; lots `P1-conformity-script-fixes`, `P1-conformity-quoted-names` | §15.7 |
 | commandes `dev.*`, `cargo xtask catalog`, `cargo xtask call`, étape `command-parity`, `dev.math_api.check`, `dev.math_usage.measure`, étape `project.module.*` sur `p1-simulation`, page de manuel | `commandes.md` §3.14, §13 ; `core.md` §3.6, §9, §12 | §15.8 |
 | feature `instrumentation-on-demand` de `t3dd_profiling` | `core.md` §13 ; « Reçu de P0 » | §15.9 |
 | Rust 1.100 ; reprise des chiffres de C-1 | DEC-118, DEC-092 | §15.10 |
@@ -35,7 +35,7 @@ Il ne contient pas de code. Il ne cite que des mesures déjà publiées ; aucun 
 | ligne de commande `cargo xtask build-time …`, `cargo xtask crate-graph` | `cargo xtask catalog`, `cargo xtask call <nom> --args '<json>'`, `cargo xtask help` ; pour une personne, `t3dd dev …` (fédération, `commandes.md` §3.14). Pendant LT1 et LT2, avant le registre, les anciennes formes restent ; LT3 les retire | `commandes.md` §3.14, §13 |
 | statuts 0, 1, 2 pour `xtask` ; 0 à 5 pour `measure.sh` ; 0 à 4 pour `bench-runner` | un seul jeu : celui de `commandes.md` §3.12.1 (question A7) | « Un seul jeu de statuts de sortie au portage en Rust » (`ETAT.md`) |
 | `bench/temps-de-build/measure.sh` en bash | `dev.build_time.run_series`, en Rust ; le script est retiré | DEC-100 |
-| `tools/check-conformite.sh` en bash ; les quatre générateurs de `tools/` en bash | un paquet Rust sans dépendance au moteur, `tools/conformity/` (binaire, et `dev.conformity.check` par `xtask`) ; trois générateurs portés en commandes, le quatrième retiré (question A1) | §15.7 |
+| `tools/check.sh conformity` en bash ; les quatre générateurs de `tools/` en bash | un paquet Rust sans dépendance au moteur, `tools/conformity/` (binaire, et `dev.conformity.check` par `xtask`) ; trois générateurs portés en commandes, le quatrième retiré (question A1) | §15.7 |
 | `tools/check.sh` porte de la logique (projets de `bench/`, outil de mesure de bout en bout) | une liste d'étapes qui n'appellent que `cargo` et `cargo xtask call` (question A1) | DEC-100 ; une seule logique, en Rust, testée |
 | `t3dd.build-time.v1` | `t3dd.build-time.v2` (§15.5) ; les résultats v1 publiés restent tels quels, jamais convertis | le sens de `toolchain.linker` change ; politique de version du §3.4 |
 
@@ -430,7 +430,7 @@ DEC-100 nomme, seraient refusés par le contrôle des langages étendu :
 
 | Script | Rôle | Devient (question A1) |
 |--------|------|-----------------------|
-| `tools/gen-carte-crates.sh` | écrit `docs/regles/crates.md` depuis `tools/crates.tsv` | porté : `dev.crate_map.generate` (`persist`), dans `tools/conformity/` (il ne lit que la table) ; le titre `### Couche N` qu'il écrit et que `crate-graph` lit devient **une seule constante**, partagée : le risque du §3.3 (deux constantes à changer dans le même commit) disparaît |
+| `tools/gen-carte-crates.sh` | écrit `docs/regles/16-decoupage-en-crates.md` depuis `tools/crates.tsv` | porté : `dev.crate_map.generate` (`persist`), dans `tools/conformity/` (il ne lit que la table) ; le titre `### Couche N` qu'il écrit et que `crate-graph` lit devient **une seule constante**, partagée : le risque du §3.3 (deux constantes à changer dans le même commit) disparaît |
 | `tools/gen-index-specs.sh` | écrit `docs/specs/000-etudes/index-des-etudes.md` et `docs/specs/000-etudes/001-core/etude-reference.md` depuis les specs | porté : `dev.spec_index.generate` (`persist`), même paquet ; le texte des deux fichiers produits vit dans le code, comme aujourd'hui dans le script |
 | `tools/gen-squelette.sh` | crée les crates de la table qui n'existent pas, sans toucher aux autres | porté : `dev.crate_skeleton.create` (`persist`, dans `xtask`) ; `docs/regles/15-plan-d-action.md` le cite, l'agent qui conduit le raccorde |
 | `tools/normaliser-etudes.sh` | remet en forme l'en-tête des études (chemins locaux, renvois, note DEC-057) | retiré : ses trois corrections deviennent trois refus du contrôle (chemins locaux, section 3 ; renvoi et note manquants, section 4 étendue aux études de `docs/references/`) ; l'auteur d'une étude corrige à la main ce que le contrôle lui nomme |

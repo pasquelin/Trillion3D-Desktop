@@ -58,7 +58,7 @@ fn the_map_lists_the_crates_by_layer_then_by_work_package() -> Result<(), String
         write(&scratch.join(CRATE_TABLE), row)?;
         assert_refused(crate_map::generate(&scratch), reason);
     }
-    assert_eq!(CRATE_MAP, "docs/regles/crates.md");
+    assert_eq!(CRATE_MAP, "docs/regles/16-decoupage-en-crates.md");
     Ok(())
 }
 

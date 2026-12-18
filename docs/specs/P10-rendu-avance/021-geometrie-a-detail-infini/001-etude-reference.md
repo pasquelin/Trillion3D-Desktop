@@ -1,19 +1,19 @@
-# Spec — Géométrie virtualisée (Nanite)
+# Spec — Géométrie virtualisée (la géométrie virtualisée de l'app de référence)
 
 | | |
 |---|---|
 | **Chantier** | P10 |
 | **Statut** | BROUILLON |
-| **Version UE lue** | 5.8 |
+| **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-11-16 |
-| **Modules UE parcourus** | NaniteBuilder, NaniteUtilities (survol), Engine (partie Nanite : ressources, streaming, proxy de scène), RenderCore (aptitude de plateforme), Renderer (partie Nanite : culling, rastérisation, shading, ray tracing), shaders Nanite, MetalRHI (exigences seulement) |
+| **Modules de l'app de référence parcourus** | constructeur et outils de la géométrie virtualisée (survol), Engine (partie de la géométrie virtualisée de l'app de référence : ressources, streaming, proxy de scène), RenderCore (aptitude de plateforme), Renderer (partie de la géométrie virtualisée de l'app de référence : culling, rastérisation, shading, ray tracing), shaders la géométrie virtualisée de l'app de référence, MetalRHI (exigences seulement) |
 | **Design associé** | `docs/design/geometrie-virtualisee.md` |
 
 ## 1. Périmètre
 
-Cette spec couvre Nanite de bout en bout : la construction hors ligne d'une représentation hiérarchique de maillage (clusters, groupes, graphe de niveaux de détail, erreur, pages, encodage, maillage de repli), le choix du niveau de détail et le culling à l'exécution, la rastérisation vers un visibility buffer, le streaming des pages, et les interfaces vers le shading, les ombres virtuelles, le ray tracing et le rendu multi-vues.
+Cette spec couvre la géométrie virtualisée de l'app de référence de bout en bout : la construction hors ligne d'une représentation hiérarchique de maillage (clusters, groupes, graphe de niveaux de détail, erreur, pages, encodage, maillage de repli), le choix du niveau de détail et le culling à l'exécution, la rastérisation vers un visibility buffer, le streaming des pages, et les interfaces vers le shading, les ombres virtuelles, le ray tracing et le rendu multi-vues.
 
-Hors périmètre, couvert ailleurs : la scène GPU et le culling d'instances général (`renderer-scene-et-culling`) ; le shading des matériaux et l'éclairage (`renderer-shading-et-eclairage`) ; les ombres virtuelles (`ombres-virtuelles`) ; l'illumination globale et le ray tracing en général (`illumination-globale`). Ces systèmes ne sont décrits ici que par ce que Nanite leur demande et leur offre.
+Hors périmètre, couvert ailleurs : la scène GPU et le culling d'instances général (`renderer-scene-et-culling`) ; le shading des matériaux et l'éclairage (`renderer-shading-et-eclairage`) ; les ombres virtuelles (`ombres-virtuelles`) ; l'illumination globale et le ray tracing en général (`illumination-globale`). Ces systèmes ne sont décrits ici que par ce que la géométrie virtualisée de l'app de référence leur demande et leur offre.
 
 Choix de lecture : les chemins expérimentaux par défaut désactivés (voxels, courbes, assemblages, translucidité, feuillage) sont décrits en surface, car ils étendent le format sans changer l'architecture. Le streaming de maillages grossiers est obsolète en 5.8 et n'est pas décrit. Les plateformes cibles sont Metal d'abord, puis D3D12 et Vulkan.
 
@@ -32,9 +32,9 @@ Choix de lecture : les chemins expérimentaux par défaut désactivés (voxels, 
 
 ## 3. Vocabulaire
 
-| Terme public UE | Notion neutre | Remarque |
+| Terme public de l'app de référence | Notion neutre | Remarque |
 |-----------------|---------------|----------|
-| Nanite | géométrie virtualisée | Hiérarchie de clusters + rastérisation pilotée par le GPU. |
+| La géométrie virtualisée de l'app de référence | géométrie virtualisée | Hiérarchie de clusters + rastérisation pilotée par le GPU. |
 | Cluster | paquet de triangles | Au plus 128 triangles et 256 sommets, de 124 à 128 triangles visés. Unité de culling et de rastérisation. |
 | Groupe de clusters | ensemble simplifié ensemble | 8 à 32 clusters voisins simplifiés d'un bloc ; unité de la décision de niveau de détail. |
 | Graphe de LOD (DAG) | graphe de niveaux de détail | Un cluster fin a pour parents les clusters du groupe simplifié qui le remplace. |
@@ -44,7 +44,7 @@ Choix de lecture : les chemins expérimentaux par défaut désactivés (voxels, 
 | Page racine | page toujours résidente | Garantit qu'il y a toujours quelque chose à dessiner. |
 | Visibility buffer | tampon de visibilité | 64 bits par pixel : profondeur et identifiant de triangle. |
 | HZB | pyramide de profondeur | Sert au culling d'occlusion. |
-| Mesh de repli (fallback mesh) | maillage classique de substitution | Utilisé hors Nanite et par défaut en ray tracing. |
+| Mesh de repli (fallback mesh) | maillage classique de substitution | Utilisé hors de la géométrie virtualisée de l'app de référence et par défaut en ray tracing. |
 | Assemblage (Assembly) | maillage composé de pièces instanciées | Fonction désactivée par défaut. |
 | Voxel, courbes | géométrie alternative dans le même format | Fonctions désactivées par défaut. |
 
@@ -68,7 +68,7 @@ Choix de lecture : les chemins expérimentaux par défaut désactivés (voxels, 
 
 1. Au début du rendu, le gestionnaire de streaming fait installer les nouvelles ressources (téléversement des pages racines et de la hiérarchie), lance une tâche asynchrone de mise à jour, et programme la copie du tampon de demandes de la frame précédente vers le CPU.
 2. Le renderer construit les vues (une ou plusieurs) avec le seuil de pixels par arête, la distance, le HZB de la frame précédente, un drapeau d'occlusion.
-3. Culling d'instances : chaque instance Nanite de la scène GPU est testée (visibilité, distance, frustum, occlusion HZB). Les instances survivantes écrivent leurs nœuds racines dans la file de candidats.
+3. Culling d'instances : chaque instance de la géométrie virtualisée de l'app de référence de la scène GPU est testée (visibilité, distance, frustum, occlusion HZB). Les instances survivantes écrivent leurs nœuds racines dans la file de candidats.
 4. Traversée de la hiérarchie sur le GPU : pour chaque nœud candidat, on teste chaque enfant (bornes, distance, frustum, HZB) ; l'enfant est visité seulement si l'erreur de ses parents était trop grande pour la vue ; ses feuilles produisent des clusters candidats. En plateforme sans garantie de progression des threads (Metal), la traversée procède niveau par niveau avec des dispatches indirects, puis une passe distincte traite les clusters candidats.
 5. Test des clusters : un cluster est dessiné si sa propre erreur projetée est assez petite, sauf s'il est « feuille de streaming » (plus fin chargé), auquel cas il est dessiné même trop grossier. Le cluster est ensuite classé : petite taille à l'écran (arête maximale projetée inférieure à environ 32 pixels) vers le rastériseur logiciel, sinon vers le matériel ; les clusters qui coupent le plan proche vont au matériel.
 6. Occlusion en deux passes : les clusters et nœuds occultés par le HZB de la frame précédente ne sont pas dessinés dans la passe principale mais mémorisés ; après la passe principale, un nouveau HZB est construit à partir de ce qui vient d'être rastérisé, et la post-passe reteste ce qui avait été écarté puis dessine ce qui devient visible.
@@ -83,7 +83,7 @@ Choix de lecture : les chemins expérimentaux par défaut désactivés (voxels, 
 - **Streaming au repos** : quand plus aucune demande n'arrive, le tampon de retour reste lu à chaque frame (copie GPU vers CPU et nettoyage). Le coût est faible mais jamais nul.
 - **Page absente** : le cluster feuille chargé le plus fin est dessiné, même avec une erreur trop grande ; l'image est grossière jusqu'à l'arrivée des pages, jamais trouée. Si même les pages racines manquent, la ressource n'est pas rendue.
 - **Échec de construction** : le composant est rendu par le maillage de repli ; l'avertissement ne figure que dans le journal de construction.
-- **Plateforme non éligible** : tout le contenu Nanite est rendu par le maillage de repli, sans changer la scène.
+- **Plateforme non éligible** : tout le contenu de la géométrie virtualisée de l'app de référence est rendu par le maillage de repli, sans changer la scène.
 - **Débordement de tampons de travail** : la traversée tronque silencieusement ; un message n'est émis qu'en build non finale. Voir `NAN-F6`.
 
 ### 4.3 Maillages animés, ray tracing par coupe diffusée, tessellation (lus le 2026-12-05)
@@ -106,18 +106,18 @@ Choix de lecture : les chemins expérimentaux par défaut désactivés (voxels, 
 | entrée | instances visibles et leurs données (scène GPU) | scène GPU, culling d'instances | par frame | Jusqu'à 16 millions d'instances adressables. |
 | sortie | visibility buffer 64 bits, profondeur, masque de shading, vitesse, stencil | shading, post-process | par frame et par vue | Sert aussi d'entrée au HZB. |
 | sortie | liste des clusters visibles et leurs bacs | shading | par frame | Identifiant visible = cluster visible, triangle. |
-| sortie | profondeur de scène Nanite | ombres virtuelles et ombres classiques | par vue d'ombre | Émission convertie en profondeur de carte. |
+| sortie | profondeur de scène de la géométrie virtualisée de l'app de référence | ombres virtuelles et ombres classiques | par vue d'ombre | Émission convertie en profondeur de carte. |
 | sortie | tampon de demandes de pages (ressource, plage de pages, priorité) | streaming | par frame | Lu par le CPU avec retard. |
 | entrée | octets de pages (E/S) | disque, cache de données dérivées en éditeur | selon demandes | Lecture de pages de 128 Ko décompressées ; la taille disque est plus petite. |
 | sortie | géométrie pour le ray tracing | construction d'accélération | selon le mode | Repli par défaut ; sinon coupe diffusée en tampons ; ou structures de clusters si le GPU les offre. |
 | entrée | matériaux et leurs drapeaux (déplacement du sommet, profondeur de pixel, masque, deux faces, translucidité) | système de matériaux | à la création du proxy | Détermine les bacs de raster et de shading. |
 
-Ce que les autres systèmes attendent de Nanite : un tampon de visibilité complet en fin de rastérisation avant le shading ; un identifiant de pixel qui permette de retrouver le triangle, ses attributs et son matériau ; des profondeurs valides pour les ombres ; une garantie de n'avoir jamais de trou visible lorsque des pages manquent.
+Ce que les autres systèmes attendent de la géométrie virtualisée de l'app de référence : un tampon de visibilité complet en fin de rastérisation avant le shading ; un identifiant de pixel qui permette de retrouver le triangle, ses attributs et son matériau ; des profondeurs valides pour les ombres ; une garantie de n'avoir jamais de trou visible lorsque des pages manquent.
 
 ## 6. Modèle d'exécution
 
 - **Construction** : parallèle sur tous les cœurs (adjacence, partition, simplification par groupe, encodage par page), annulable. Le parallélisme est suivi de tris de fin qui imposent un ordre, pour viser le déterminisme du résultat (voir INV-7, non établi). [à vérifier]
-- **Thread de jeu** : crée le proxy et vérifie, sur la liste des matériaux du composant, si Nanite est autorisé ; un seul matériau non pris en charge (mode de fusion, modèle d'ombrage, usage non déclaré) renvoie **tout le composant** au maillage de repli.
+- **Thread de jeu** : crée le proxy et vérifie, sur la liste des matériaux du composant, si la géométrie virtualisée de l'app de référence est autorisé ; un seul matériau non pris en charge (mode de fusion, modèle d'ombrage, usage non déclaré) renvoie **tout le composant** au maillage de repli.
 - **Thread de rendu** : enregistre les passes ; installe les nouvelles ressources ; programme la copie de retour ; lance la tâche de streaming. Toutes les passes de culling et de raster sont des passes de calcul ou de dessin décrites dans le graphe de rendu (voir `render-graph`).
 - **Tâche de streaming (asynchrone)** : lit le tampon de retour de l'une des frames précédentes, fusionne avec les requêtes explicites et les préchargements, trie par priorité (tas), cherche des pages libres par LRU, lance les E/S, installe les pages arrivées, applique les corrections sur la hiérarchie et les clusters par mises à jour de dispersion ordonnées. Les installations et désinstallations sont **sérielles** côté CPU par choix de simplicité.
 - **GPU** : travail de culling et de raster en calcul synchrone ou asynchrone ; le transcodage de pages est lancé en calcul asynchrone. Sur plateforme à garantie de progression, une variante persistante fusionne traversée de nœuds et culling de clusters.
@@ -151,8 +151,8 @@ Ce que les autres systèmes attendent de Nanite : un tampon de visibilité compl
 
 ## 9. Cas limites et pièges
 
-- **CL-1 — Plus de 64 matériaux (indice de matériau supérieur à 63).** UE refuse de construire et le maillage reste classique. Piège : le message n'est qu'un avertissement de journal.
-- **CL-2 — Un seul matériau incompatible.** Mode de fusion translucide, domaine autre que surface, modèle d'ombrage « eau mono-couche », usage Nanite non déclaré : tout le composant sort de Nanite. Les matériaux masqués sont autorisés par défaut mais peuvent être interdits par monde. Le rendu devient très différent (coût, ombres, ray tracing).
+- **CL-1 — Plus de 64 matériaux (indice de matériau supérieur à 63).** l'app de référence refuse de construire et le maillage reste classique. Piège : le message n'est qu'un avertissement de journal.
+- **CL-2 — Un seul matériau incompatible.** Mode de fusion translucide, domaine autre que surface, modèle d'ombrage « eau mono-couche », usage de la géométrie virtualisée de l'app de référence non déclaré : tout le composant sort de la géométrie virtualisée de l'app de référence. Les matériaux masqués sont autorisés par défaut mais peuvent être interdits par monde. Le rendu devient très différent (coût, ombres, ray tracing).
 - **CL-3 — Maillage non fermé ou à arêtes non manifestes.** Les arêtes à plus de deux triangles sont liées en ordre trié ; elles restent verrouillées comme les bords du maillage. Le maillage tient mais la simplification est contrainte : les surfaces très trouées ou en lamelles ne réduisent pas.
 - **CL-4 — Adjacence par position.** L'adjacence se calcule sur les positions : des sommets de même position mais d'attributs différents (coutures d'UV, normales dures) restent des sommets distincts, mais leurs arêtes comptent comme internes. Ces coutures sont des discontinuités d'attributs que la simplification doit respecter ; un triangle dont l'UV est en miroir force une discontinuité.
 - **CL-5 — UV non interpolables.** Si les UV portent des indices ou des données non interpolables, l'option d'interpolation d'UV doit être coupée ; l'erreur d'UV n'est alors plus prise en compte dans le choix de LOD.
@@ -217,7 +217,7 @@ Constats de lecture, pas mesures.
 - **Pages racines non évictables, avec arrêt fatal à l'épuisement** : contrainte d'architecture (garantir qu'il y a toujours un niveau grossier pour éviter les trous) mal gérée ; un moteur neuf peut garantir le même invariant avec une dégradation contrôlée.
 - **Réglages par variables de console sans validation croisée** : la tessellation exige à la fois le raster programmable et le raster en calcul ; certaines combinaisons échouent à l'exécution plutôt qu'à la configuration.
 - **Surcharge du multiplicateur de LOD par plusieurs sources** (suréchantillonnage temporel, facteur de qualité de streaming, résolution dynamique, ombres, ray tracing) combinées multiplicativement sans point unique de décision : difficile à raisonner.
-- **Couplage de l'activation Nanite aux matériaux du composant** : l'éligibilité se décide sur la liste de matériaux, donc un changement de matériau déclenche une recréation de proxy.
+- **Couplage de l'activation de la géométrie virtualisée de l'app de référence aux matériaux du composant** : l'éligibilité se décide sur la liste de matériaux, donc un changement de matériau déclenche une recréation de proxy.
 - **Maillage de repli par composant, par défaut sans réduction** : le repli est une copie du maillage source ; sa mémoire n'est évitée que par un réglage explicite.
 - **Fonctions étiquetées expérimentales dans le même format** (voxels, courbes, assemblages, translucidité) dont le défaut est désactivé : le format de cluster, la hiérarchie et le shading portent les champs de ces fonctions même quand elles sont désactivées.
 
@@ -242,8 +242,8 @@ Constats de lecture, pas mesures.
 ### Exigences
 
 - **EX-1** : la construction doit produire, pour un maillage donné, une hiérarchie de clusters à erreur monotone, dont les groupes voisins se raccordent sans fissure ; elle doit être annulable et son déterminisme sur une même machine doit être testable (Q-15).
-- **EX-2** : les limites par cluster, par groupe, par page, par matériau et par vue doivent être explicites et documentées ; tout dépassement à la construction doit retourner un refus clair de Nanite avec la raison, et jamais une corruption ou un arrêt.
-- **EX-3** : l'éligibilité Nanite d'un maillage et de ses matériaux doit être interrogeable par commande avec la liste des causes de refus par matériau.
+- **EX-2** : les limites par cluster, par groupe, par page, par matériau et par vue doivent être explicites et documentées ; tout dépassement à la construction doit retourner un refus clair de la géométrie virtualisée de l'app de référence avec la raison, et jamais une corruption ou un arrêt.
+- **EX-3** : l'éligibilité de la géométrie virtualisée de l'app de référence d'un maillage et de ses matériaux doit être interrogeable par commande avec la liste des causes de refus par matériau.
 - **EX-4** : le choix de LOD doit se faire sur le GPU, par cluster, selon l'erreur projetée comparée à un seuil en pixels réglable, et doit pouvoir être compensé pour le suréchantillonnage temporel et la résolution dynamique.
 - **EX-5** : le rendu doit supporter l'occlusion en deux passes à partir d'une pyramide de profondeur et le culling d'instances par vue, avec un visibility buffer contenant profondeur et identité de triangle.
 - **EX-6** : le moteur doit supporter les deux rastériseurs (petits triangles en calcul, grands triangles par le matériel) et la possibilité de forcer un seul pour le diagnostic.
@@ -300,12 +300,12 @@ Dépendances : `rhi` (atomiques 64 bits, tampons indirects), `render-graph` (pas
 
 ## 16. Actions et états pilotables
 
-| Action ou état | Nature | Canal dans UE | Pilotable sans interface graphique ? | Remarque |
+| Action ou état | Nature | Canal dans l'app de référence | Pilotable sans interface graphique ? | Remarque |
 |----------------|--------|---------------|:---:|----------|
-| Activer Nanite sur un maillage et régler ses paramètres (précisions, résidence minimale, réduction, repli, déplacement) | réglage | éditeur (propriétés d'asset), script éditeur, code | partiel | Les propriétés sont accessibles aux scripts éditeur ; pas de commande dédiée en ligne de commande. |
-| Reconstruire les données Nanite d'un asset | action | éditeur, commandlet de cuisson | partiel | Cuisson en ligne de commande, pas de commande « reconstruire ce maillage » isolée. |
-| Interroger l'éligibilité Nanite d'un composant et la raison d'un refus | lecture | éditeur (audit de matériaux), journal | partiel | Message de journal et indication dans l'éditeur ; pas d'API structurée. |
-| Activer / désactiver globalement Nanite, le raster en calcul, le raster programmable, la tessellation | réglage | console, configuration | oui | Plusieurs réglages recréent l'état de rendu de tous les composants. |
+| Activer la géométrie virtualisée de l'app de référence sur un maillage et régler ses paramètres (précisions, résidence minimale, réduction, repli, déplacement) | réglage | éditeur (propriétés d'asset), script éditeur, code | partiel | Les propriétés sont accessibles aux scripts éditeur ; pas de commande dédiée en ligne de commande. |
+| Reconstruire les données de la géométrie virtualisée de l'app de référence d'un asset | action | éditeur, commandlet de cuisson | partiel | Cuisson en ligne de commande, pas de commande « reconstruire ce maillage » isolée. |
+| Interroger l'éligibilité de la géométrie virtualisée de l'app de référence d'un composant et la raison d'un refus | lecture | éditeur (audit de matériaux), journal | partiel | Message de journal et indication dans l'éditeur ; pas d'API structurée. |
+| Activer / désactiver globalement la géométrie virtualisée de l'app de référence, le raster en calcul, le raster programmable, la tessellation | réglage | console, configuration | oui | Plusieurs réglages recréent l'état de rendu de tous les composants. |
 | Régler le seuil de pixels par arête, le seuil de passage au rastériseur matériel, le débit de dicing | réglage | console | oui | Effet immédiat. |
 | Régler les budgets de temps du raster principal et des ombres et la mise à l'échelle de qualité associée | réglage | console | oui | Dépend de la résolution dynamique. |
 | Activer/désactiver chaque type de culling (HZB, frustum, distance, plan global, LOD minimal, nœuds skinnés, distance de WPO) pour test | réglage | console | oui | Utile pour isoler une cause ; coût. |
@@ -317,10 +317,10 @@ Dépendances : `rhi` (atomiques 64 bits, tampons indirects), `render-graph` (pas
 | Lire les statistiques de raster et de culling (instances, nœuds, clusters, triangles SW/HW) | lecture | console de statistiques, filtres par passe | oui | Passe par une commande de statistiques dédiée. |
 | Modes de visualisation (triangles, clusters, groupes, pages, instances, surcharge, bacs de raster, de shading, profondeur, matériau, tessellation, déplacement, voxels, skinning…) | lecture | console, menus de la fenêtre de vue | partiel | Console accessible, rendu à l'écran seulement ; pas de sortie machine structurée. |
 | Capturer la profondeur, le masque de matériau ou le tampon de visibilité | lecture | outils de capture GPU, modes de visualisation | non | Aucune commande de capture structurée. |
-| Choisir le mode de ray tracing de Nanite (repli, diffusion, structures de clusters) et ses budgets | réglage | console | oui | Le changement de mode recrée l'état des composants. |
+| Choisir le mode de ray tracing de la géométrie virtualisée de l'app de référence (repli, diffusion, structures de clusters) et ses budgets | réglage | console | oui | Le changement de mode recrée l'état des composants. |
 | Régler le seuil d'écran minimal d'animation, le taux de découpe, la distance de fondu de la tessellation, le biais de LOD et la tolérance de cache de structures d'accélération du ray tracing | réglage | console, réglage de ressource | oui | plusieurs recréent l'état de rendu |
-| Choisir le rendu des proxys quand Nanite n'est pas pris en charge | réglage | console | oui | |
-| Activer le rendu de Nanite dans la profondeur personnalisée ou le feuillage, les maillages à splines, skinnés, les voxels, les courbes, la translucidité | réglage | console, configuration de projet | oui | Beaucoup de ces réglages sont en lecture seule après le démarrage. |
+| Choisir le rendu des proxys quand la géométrie virtualisée de l'app de référence n'est pas pris en charge | réglage | console | oui | |
+| Activer le rendu de la géométrie virtualisée de l'app de référence dans la profondeur personnalisée ou le feuillage, les maillages à splines, skinnés, les voxels, les courbes, la translucidité | réglage | console, configuration de projet | oui | Beaucoup de ces réglages sont en lecture seule après le démarrage. |
 | Régler les capacités de tampons de travail (nœuds, clusters candidats, clusters visibles, patches) | réglage | console | oui | Dimensionnement manuel ; aucune adaptation automatique. |
 | Recevoir un événement de débordement de tampons de travail ou d'échec d'E/S | événement | journal, message à l'écran | partiel | Pas d'événement structuré. |
 | Émettre des avertissements de performances de matériaux (programmable avec masque ou profondeur de pixel) | réglage | console | oui | |

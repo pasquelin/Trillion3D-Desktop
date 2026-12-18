@@ -48,7 +48,7 @@ des clés et des courbes.
   entiers en microsecondes « jamais de secondes flottantes, la dérive s'accumule » (**source** :
   `docs/specs/P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation/001-trillion3d-sequenceur-et-navigation.md` §2.1). C'est une notion à garder.
 - **L'app de référence** (comparaison) : séquenceur à pistes avec clés par propriété ; rendu de film par une
-  file à échantillons temporels et spatiaux (2.2) (**source** : documentation d'Epic).
+  file à échantillons temporels et spatiaux (2.2) (**source** : documentation de l'app de référence).
 - **Blender, Houdini, Maya, Omniverse, Twinmotion, Godot, Notch, Disguise, Unity** : aucune page
   lue ; **non vérifié**. Seul fait lu : Disguise accepte OpenTrackIO (4.2).
 
@@ -74,7 +74,7 @@ Le but : une image par image, en qualité maximale, sans dépendre de l'horloge 
   d'ouverture de l'obturateur découpé en tranches) et des **échantillons spatiaux** (décalages
   sous-pixel) ; il vaut mieux mettre les échantillons en temporel qu'en spatial, car ce qui ne
   bouge pas reçoit le même anticrénelage et ce qui bouge est flouté (**source** : documentation
-  d'Epic, référence 4.26 et page « Cinematic rendering image quality settings »). Elle met en
+  de l'app de référence, référence 4.26 et page « Cinematic rendering image quality settings »). Elle met en
   garde contre trop d'échantillons temporels et demande de couper « verrouiller sur la cadence
   d'affichage » (**source** : même documentation et un fil de forum) : le moteur y devine le temps
   au lieu de le recevoir, ce que notre mode « image par image » doit éviter.
@@ -222,7 +222,7 @@ annotations partagées en réseau (P9 ; DEC-136 couvre déjà la revue à plusie
 
 ### 4.1 Murs d'écrans LED et rendu en frustum intérieur
 
-Principe (**source** : documentation d'Epic « In-Camera VFX », et guide d'une école de cinéma lu
+Principe (**source** : documentation de l'app de référence « In-Camera VFX », et guide d'une école de cinéma lu
 par recherche) : un mur d'écrans LED affiche un décor ; la **caméra de cinéma est suivie** ; la
 zone vue par la caméra (le **frustum intérieur**) est rendue avec le point de vue de la caméra et
 la bonne focale, à pleine qualité ; le reste du mur (le **frustum extérieur**) est rendu avec une
@@ -255,7 +255,7 @@ je n'ai pas pu chercher par titulaire (Industrial Light & Magic, Disney, fournis
   **état de synchronisation** (genlock, vidéo, PTP, NTP) ; données statiques envoyées environ
   toutes les 2 secondes ; **UDP**, multicast conseillé (`239.135.1.n`, port 55555 par défaut),
   charge en JSON ou CBOR, entête « OTrk » avec numéro de séquence et somme de contrôle
-  Fletcher-16 (**source** : page lue). Disguise, Epic (depuis la version 5.6), Mo-Sys et Sony
+  Fletcher-16 (**source** : page lue). Disguise, l'app de référence (depuis la version 5.6), Mo-Sys et Sony
   l'ont adopté (**source** : résultats de recherche). Canon a publié une sortie de distorsion
   compatible OpenLensIO (**source** : Mo-Sys, 2025-10). La licence exacte de la spécification
   et de CamDKit (dépôt SMPTE, Python et C++) n'est **pas indiquée** sur la page lue : **non
@@ -265,7 +265,7 @@ je n'ai pas pu chercher par titulaire (Industrial Light & Magic, Disney, fournis
 
 ### 4.3 Plusieurs machines et écrans synchronisés
 
-Ce que fait nDisplay (comparaison seulement) (**source** : documentation d'Epic, « Synchronization
+Ce que fait nDisplay (comparaison seulement) (**source** : documentation de l'app de référence, « Synchronization
 in nDisplay », lue) :
 
 - **genlock** (une horloge maîtresse), **framelock** (cartes graphiques en guirlande) ou les deux,

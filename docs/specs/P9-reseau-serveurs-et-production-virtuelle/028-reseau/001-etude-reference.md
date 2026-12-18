@@ -4,9 +4,9 @@
 |---|---|
 | **Chantier** | P9 |
 | **Statut** | BROUILLON |
-| **Version UE lue** | 5.8 |
+| **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-11-17 ; complétée le 2026-12-05 (flux 7 à 10) |
-| **Modules UE parcourus** | Engine (pilote réseau, connexions, canaux, réplication de propriétés et d'appels distants, composant de mouvement de personnage), Net/Core, Net/Common, Net/Iris, CoreUObject (types réseau), PacketHandlers, Sockets (survol), OnlineSubsystemUtils (transport IP), Replication Graph, Network Prediction, Mover (survol), Iris (greffon) |
+| **Modules de l'app de référence parcourus** | Engine (pilote réseau, connexions, canaux, réplication de propriétés et d'appels distants, composant de mouvement de personnage), Net/Core, Net/Common, Net/Iris, le modèle objet de l'app de référence (types réseau), PacketHandlers, Sockets (survol), OnlineSubsystemUtils (transport IP), Replication Graph, Network Prediction, Mover (survol), Iris (greffon) |
 | **Design associé** | `docs/design/reseau.md` |
 
 ## 1. Périmètre
@@ -32,7 +32,7 @@ Dépendent de lui : le gameplay (rôles, propriété, appels distants), l'animat
 
 ## 3. Vocabulaire
 
-| Terme public UE | Notion neutre | Remarque |
+| Terme public de l'app de référence | Notion neutre | Remarque |
 |---|---|---|
 | (pas de terme public) | pilote réseau : instance de réseau pour un monde : possède les connexions, le tour d'envoi, les caches communs. | Un pilote par usage (jeu, rejeu, balise). |
 | (pas de terme public) | connexion : lien logique entre le serveur et un client, avec ses séquences, son budget de débit, ses canaux. | Les écrans partagés créent des connexions enfants. |
@@ -228,7 +228,7 @@ Ce que les autres systèmes attendent : un acteur marqué répliqué finit par e
 
 ## 9. Cas limites et pièges
 
-- CL-1. **Acteur pertinent mais non traité faute de budget.** UE le marque « à considérer à la trame suivante ». Piège : sous charge soutenue, les acteurs de faible priorité peuvent ne jamais passer ; la priorité grandit avec le temps depuis le dernier envoi, ce qui limite la famine sans la supprimer.
+- CL-1. **Acteur pertinent mais non traité faute de budget.** l'app de référence le marque « à considérer à la trame suivante ». Piège : sous charge soutenue, les acteurs de faible priorité peuvent ne jamais passer ; la priorité grandit avec le temps depuis le dernier envoi, ce qui limite la famine sans la supprimer.
 - CL-2. **Acteur qui quitte la pertinence.** Son canal reste ouvert 5 secondes avant fermeture ; les appels fiables de diffusion peuvent encore l'atteindre. Piège : les appels de diffusion non fiables ne l'atteignent plus, d'où des états client incohérents pendant la période.
 - CL-3. **Premier envoi d'un acteur.** Le premier lot est fiable, l'acteur est créé chez le client à sa réception ; en attendant l'acquittement d'ouverture, certaines propriétés non fiables sont rafraîchies. Piège : un appel distant sur un acteur dont le canal n'est pas encore ouvert force une réplication immédiate de l'acteur.
 - CL-4. **Lot énorme.** Au-delà de 8 parties fragmentées, le lot devient fiable et la réplication du canal est suspendue jusqu'à acquittement ; au-delà d'une taille maximale cumulée (64 kio par défaut), le lot est refusé. Piège : une grosse mise à jour gèle l'acteur.
@@ -431,7 +431,7 @@ Constats de lecture, pas de mesure.
 
 ## 16. Actions et états pilotables
 
-| Action ou état | Nature | Canal dans UE | Pilotable sans interface graphique ? | Remarque |
+| Action ou état | Nature | Canal dans l'app de référence | Pilotable sans interface graphique ? | Remarque |
 |---|---|---|:---:|---|
 | Héberger un serveur, rejoindre un serveur, quitter | action | console, ligne de commande, API de jeu | oui | Par commande d'ouverture de carte avec option d'écoute. |
 | Lancer plusieurs joueurs et un serveur dédié en édition | action | éditeur (réglages de lancement), ligne de commande | partiel | Pilotage principal depuis l'éditeur. |
@@ -466,7 +466,7 @@ Constats de lecture, pas de mesure.
 | Mode de réplication physique d'un acteur, réglages de correction (par défaut), seuils de resimulation, niveau de détail | réglage | éditeur (réglages de projet, composant de réglages par acteur), variables de console | oui | Valeurs lues dans le flux 10. |
 | Prédiction physique (allumage), latence prise en charge, dilatation du temps, intervalle de synchronisation des pas | réglage | réglages de projet, variables de console | oui | Éteinte par défaut ; 1 000 ms ; 2,5 % ; 100 ms ; tampon 90 ms. |
 | Forcer ou journaliser les recalages brutaux de la physique | action | variable de console | oui | Hors version livrée. |
-| Appel distant d'un acteur | action | code, Blueprint | non | Aucune commande générique pour envoyer un appel distant ; pas d'inventaire des appels distants exposé. |
+| Appel distant d'un acteur | action | code, script visuel | non | Aucune commande générique pour envoyer un appel distant ; pas d'inventaire des appels distants exposé. |
 | Émission d'événements réseau (connexion, déconnexion, erreur de réseau) | événement | délégués de code | non | Pas de flux d'événements externe. |
 
 Trous à ne pas reproduire : l'inventaire des appels distants et des acteurs répliqués n'est lisible que par outil graphique ou code ; les réglages d'un acteur ne sont modifiables à chaud que par code ; les événements réseau ne sont pas abonnables depuis l'extérieur.

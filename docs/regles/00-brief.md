@@ -18,7 +18,7 @@
 >
 > - **DEC-005** — Règle n°3 : toute action du moteur est jouable depuis un terminal, par
 >   MCP et par UTCP (`docs/regles/09-tout-pilotable.md`).
-> - **DEC-010** — Ni Blueprint, ni script visuel, ni C++ : tout s'écrit en Rust, y compris
+> - **DEC-010** — Ni script visuel, ni C++ : tout s'écrit en Rust, y compris
 >   les jeux. Le « graphe visuel compilé vers WASM » de D9, de la stack et de P7 est
 >   abandonné.
 > - **DEC-017, DEC-018** — L'app de référence est une base d'étude et un point de comparaison, rien
@@ -91,7 +91,7 @@
 > - **DEC-185** — Audio : le mélangeur est écrit par nous sur `cpal`, sans kira.
 > - **DEC-204** — Une panique dans un système du jeu livré est attrapée à la frontière du
 >   système, qui est suspendu et signalé : `panic = "abort"` ne vaut pas pour le code de
->   jeu (`docs/regles/03-techniques-de-pointe.md`, T-BUILD-1 amendée, T-JEU-8).
+>   jeu (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, T-BUILD-1 amendée, T-JEU-8).
 >
 > - **DEC-073 à DEC-077** — Réponses du mainteneur au questionnaire du 2026-11-16 : une
 >   origine non établie est un indice permis ; la qualité d'image se mesure en P3c, P6 et
@@ -118,11 +118,11 @@ Machine de mesure : `<MACHINE_REF>` (CPU, GPU, RAM, OS).
 - Ne jamais copier de code, de commentaires, de noms de fichiers internes ou de
   structures de classes de l'app de référence dans le dépôt Rust.
 - Pour chaque sous-système, suivre ce cycle :
-  1. Lire les fichiers UE concernés.
+  1. Lire les fichiers de l'app de référence concernés.
   2. Rédiger une spec `docs/specs/<systeme>.md` en tes propres mots : responsabilités,
      entrées/sorties, invariants, cas limites, coûts observés (threads, allocations,
      synchronisations), et défauts identifiés.
-  3. Concevoir `docs/design/<systeme>.md` : l'architecture Rust cible, qui corrige
+  3. Concevoir le design, dans le dossier de la spec (`docs/specs/P#-…/NNN-<systeme>/`, fichier `*-sommaire-et-validation.md` et ses parties) : l'architecture Rust cible, qui corrige
      explicitement chaque défaut listé et indique quelles techniques de la section
      « Techniques de pointe » elle applique.
   4. **STOP** : attendre ma validation du design avant d'écrire du code.
@@ -136,7 +136,7 @@ ils s'appliquent.
 
 | # | À éviter | À la place |
 |---|----------|------------|
-| D1 | Graphe d'objets avec ramasse-miettes (UObject/GC), pointeurs partout | ECS par archétypes, handles générationnels, pas de Rc/Arc dans les données de jeu, pas de GC |
+| D1 | Graphe d'objets avec ramasse-miettes (le modèle objet de l'app de référence/GC), pointeurs partout | ECS par archétypes, handles générationnels, pas de Rc/Arc dans les données de jeu, pas de GC |
 | D2 | Logique de jeu sur un thread principal unique | Ordonnanceur de tâches (work stealing) + graphe de dépendances par frame, systèmes parallèles par défaut |
 | D3 | Simulation et rendu synchronisés | Pipelining : simu N+1 ‖ préparation rendu N ‖ GPU N-1 |
 | D4 | Allocations dans la boucle chaude | Arènas par frame, pools, zéro allocation dans les systèmes chauds (vérifié par test) |
@@ -209,7 +209,7 @@ chantier · **NICE** = après P10, si les mesures le justifient.
 - MUST Éclairage clusterisé (milliers de lumières).
 - MUST Upscaling temporel maison + intégration DLSS, FSR, XeSS et MetalFX via leurs SDK,
   dernières versions disponibles.
-- SHOULD Géométrie virtualisée façon Nanite : hiérarchie de clusters avec LOD continu,
+- SHOULD Géométrie virtualisée façon de la géométrie virtualisée de l'app de référence : hiérarchie de clusters avec LOD continu,
   rastérisation logicielle des micro-triangles en compute (atomics 64 bits).
 - SHOULD Ombres virtuelles (virtual shadow maps) avec mise en cache des pages
   inchangées.
@@ -291,19 +291,19 @@ chantier · **NICE** = après P10, si les mesures le justifient.
 
 Chaque chantier : spec → design → STOP validation → code → mesures → `RAPPORT-Px.md`.
 
-| Chantier | Contenu | Systèmes UE à lire en référence |
+| Chantier | Contenu | Systèmes de l'app de référence à lire en référence |
 |----------|---------|---------------------------------|
 | P0 | Squelette du workspace (crates, CI, Tracy, profils de build, mesure du temps de build) | Organisation des modules Runtime, système de build |
 | P1 | Cœur : mémoire, ordonnanceur conscient de la topologie, ECS SoA, pipelining de frames, pas fixe | Core (containers, TaskGraph, threading), boucle de frame |
 | P2 | RHI bindless multi-files + render graph + présentation faible latence | RHI, RenderCore, RDG |
-| P3 | Renderer GPU-driven : visibility buffer, meshlets, culling deux passes, éclairage clusterisé, upscalers | Renderer (Nanite, instance culling, base pass), TSR |
+| P3 | Renderer GPU-driven : visibility buffer, meshlets, culling deux passes, éclairage clusterisé, upscalers | Renderer (la géométrie virtualisée de l'app de référence, instance culling, base pass), TSR |
 | P4 | Pipeline d'assets : cook, streaming, I/O natifs, décompression GPU, rechargement à chaud | AssetRegistry, cook, streaming |
-| P5 | Physique Jolt sur l'ordonnanceur du moteur | Chaos (pour les interfaces attendues) |
+| P5 | Physique Jolt sur l'ordonnanceur du moteur | Le moteur physique de l'app de référence (pour les interfaces attendues) |
 | P6 | Monde : partition, streaming de cellules, coordonnées larges | World Partition, Large World Coordinates |
-| P7 | Script WASM + hot reload Rust | Blueprint VM (pour les besoins, pas l'implémentation) |
+| P7 | Script WASM + hot reload Rust | script visuel VM (pour les besoins, pas l'implémentation) |
 | P8 | Éditeur egui + mode Play en process enfant | Éditeur, transactions, undo |
 | P9 | Réseau : réplication ECS, prédiction | NetDriver, Iris |
-| P10 | Géométrie virtualisée, ombres virtuelles, GI/réflexions RT, texturing virtuel | Nanite, Virtual Shadow Maps, Lumen |
+| P10 | Géométrie virtualisée, ombres virtuelles, GI/réflexions RT, texturing virtuel | La géométrie virtualisée de l'app de référence, Virtual Shadow Maps, l'éclairage global de l'app de référence |
 
 **STOP après P0 et après chaque doc de design. Ne jamais enchaîner deux chantiers sans
 validation.**
@@ -346,14 +346,14 @@ commande et le commit.
 
 ## Livrables par chantier
 
-- `docs/specs/<systeme>.md` : ce que fait le système UE, en tes mots, avec ses défauts.
-- `docs/design/<systeme>.md` : architecture Rust, sections « Défauts évités » (D1–D16)
+- La spec, dans `docs/specs/P#-…/NNN-<systeme>/` : ce que fait le système de l'app de référence, en tes mots, avec ses défauts.
+- Le design, dans le même dossier (`*-sommaire-et-validation.md` et ses parties) : architecture Rust, sections « Défauts évités » (D1–D16)
   et « Techniques appliquées », alternatives rejetées et pourquoi.
 - Le code + tests unitaires + un exemple exécutable dans `examples/`.
 - `RAPPORT-Px.md` : ce qui est fait, mesures vs critères, écarts, risques, prochaine
   étape proposée.
 
-## Méthode de lecture du code UE
+## Méthode de lecture du code de l'app de référence
 
 - Commencer par les en-têtes publics et les points d'entrée (boucle de frame, init du
   module), pas par l'implémentation.
@@ -364,7 +364,7 @@ commande et le commit.
   corriger.
 - Ignorer le code de compatibilité legacy, les plateformes non ciblées et les chemins
   dépréciés.
-- Quand un comportement UE est discutable, ne pas le reproduire : le signaler dans la
+- Quand un comportement de l'app de référence est discutable, ne pas le reproduire : le signaler dans la
   spec et proposer mieux dans le design.
 
 ## Première tâche
@@ -373,5 +373,5 @@ commande et le commit.
    mesure du temps de build).
 2. Lire Core (containers, mémoire, TaskGraph, threading) et la boucle de frame du
    moteur.
-3. Rédiger `docs/specs/000-etudes/001-core/etude-reference.md` et `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`.
+3. Rédiger la spec et son étude de lecture, dans `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/`, et `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`.
 4. **STOP** : me soumettre le design de P1 avant toute implémentation.

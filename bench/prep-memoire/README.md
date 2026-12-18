@@ -1,8 +1,8 @@
 # Banc — prep-memoire
 
-Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
+Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la
 porte »), demandé par l'architecte de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` le 2026-11-17
-(`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/007-bancs-preparatoires-core.md`, « Banc 2 »). Il mesure ce que coûtent le Rust
+(`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, « Banc 2 »). Il mesure ce que coûtent le Rust
 sûr et les bibliothèques éprouvées sous `t3dd_alloc`, `t3dd_base`, `t3dd_collections` et
 `t3dd_journal` ; il ne contient aucune logique du moteur et n'entre dans aucune crate.
 
@@ -452,7 +452,7 @@ threads.
 ## Les deux compléments de la mesure du 2026-11-18 (DEC-129)
 
 Demandés par la section « Suite de la mesure du 2026-11-18 » de
-`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/007-bancs-preparatoires-core.md`, après les réponses du mainteneur aux questions 10 (a)
+`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, après les réponses du mainteneur aux questions 10 (a)
 et 11 (a) de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (DEC-129), et lus avec DEC-130. Même banc, mêmes contraintes,
 même partie « machine » ; ils ne refont pas la première mesure et n'écrasent pas son résultat.
 

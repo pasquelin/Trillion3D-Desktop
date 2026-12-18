@@ -12,7 +12,7 @@
 
 ## Études d'entrée obligatoires (DEC-150)
 
-Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe/00-sommaire.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
@@ -83,7 +83,7 @@ réalisme égal, face à l'app de référence et au moteur web.
 
 Première étape du chantier, par un agent lecteur-spec : `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/001-etude-reference.md`,
 selon le gabarit. Elle peut être scindée si le périmètre est trop large pour une lecture.
-Modules à lire : voir `docs/regles/carte-lecture-reference.md`. Lancer de l'app de référence est permis pour
+Modules à lire : voir `docs/regles/17-carte-de-lecture-de-l-app-de-reference.md`. Lancer de l'app de référence est permis pour
 observer un comportement visible (DEC-068).
 
 Ce qu'elle doit établir, côté de l'app de référence : ce que fait sa lumière indirecte quand les rayons matériels sont absents, et ce qu'elle coûte ; comment les ombres classiques cohabitent avec les

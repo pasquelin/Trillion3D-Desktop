@@ -10,7 +10,7 @@
 
 ## Études d'entrée obligatoires (DEC-150)
 
-Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe/00-sommaire.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
 
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
@@ -92,7 +92,7 @@ Exemple : `examples/p5-physique` — un empilement et des requêtes de scène, p
 
 ## Points d'attention tirés de la spec
 
-La spec décrit le contrat que le moteur attend d'une physique, vu à travers Chaos. Le
+La spec décrit le contrat que le moteur attend d'une physique, vu à travers le moteur physique de l'app de référence. Le
 design reprend ce contrat, pas l'implémentation. Points à traiter explicitement :
 
 - l'échange de données entre le jeu et la physique, et la frame de retard qu'il peut
@@ -101,7 +101,7 @@ design reprend ce contrat, pas l'implémentation. Points à traiter explicitemen
 - le coût des composants de mouvement, qui interrogent la scène à chaque frame ;
 - le déterminisme et le retour en arrière, dont P9 aura besoin ;
 - ce que la spec ne couvre pas, parce qu'elle décrit le contrat d'un moteur physique vu à
-  travers Chaos : les types de formes de Jolt et leur partage, les capacités fixes à
+  travers le moteur physique de l'app de référence : les types de formes de Jolt et leur partage, les capacités fixes à
   réserver (corps, contacts), la détection continue des collisions, son contrôleur de
   personnage, et la correspondance entre nos couches de collision et celles que Jolt
   impose. Ces points se lisent dans la documentation de Jolt, pas dans le source

@@ -1,5 +1,5 @@
 # Techniques de pointe à appliquer — partie 1/7
-Index : [03-techniques-de-pointe.md](../03-techniques-de-pointe.md)
+Index : [00-sommaire.md](00-sommaire.md)
 
 ## Toujours vérifier sur internet (DEC-313)
 

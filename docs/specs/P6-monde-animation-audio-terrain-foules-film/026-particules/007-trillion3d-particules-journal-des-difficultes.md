@@ -398,7 +398,7 @@ de pas, état, programme de dessin, arènes, cadre, ordre, mots de dessin, cible
 `bibliotheque.md`, `guide.md` (effets) ; `src/model/particleSystem.ts`, `particleTemplates.ts`,
 `particleLibrary/recipes.ts` ; `src/runtime/particles/plan.ts`, `effectInstance.ts`, `effects.ts` ;
 `src/runtime/game.d.ts` ; `src/features/particles/actions.ts`, `moduleFields.ts`, `previewWorld.ts` ;
-`src/model/level.ts` (acteur) ; `src/no-l'app de référence.test.ts` ; journal git de l'éditeur.
+`src/model/level.ts` (acteur) ; un essai d'absence du nom de l'app de référence ; journal git de l'éditeur.
 
 Études de Trillion3D Desktop consultées pour les renvois : `trillion3d-niveaux-de-rendu.md` (2.9, EX-18, Q-9),
 `trillion3d-lumiere-et-reflets.md`, `trillion3d-export-web.md`.

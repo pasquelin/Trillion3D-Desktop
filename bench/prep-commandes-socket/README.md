@@ -1,6 +1,6 @@
 # Banc — prep-commandes-socket
 
-Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
+Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la
 porte »), banc 2 de la demande de l'architecte de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`
 (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/006-bancs-preparatoires-commandes.md`, qui fait foi). Il ne mesure que des
 bibliothèques tierces et des appels de la plateforme ; aucune logique du moteur, aucune
@@ -271,7 +271,7 @@ résultat et `result.runs[].seconds` donneront la durée réelle. Pour une mesur
 
 ## Remesure (troisième passe)
 
-Demandée avant la porte de `commandes.md` (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/003-lots.md` §1.8 ; fiche
+Demandée avant la porte de `commandes.md` (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §1.8 ; fiche
 `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/006-bancs-preparatoires-commandes.md`, « Ce qui reste à mesurer » ; question 2 du
 §13 du design) : la queue de la forme A au calme (256 octets, un client, et le saut du
 relais). Elle se lance seule sur la machine, depuis un terminal au premier plan, à la racine du

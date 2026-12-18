@@ -20,7 +20,7 @@ de validation (écrêtage, tests d'identité) vient de ma connaissance et du bre
 **Qui le fait le mieux, avec chiffres.**
 
 - Agrandisseur de l'app de référence (TSR), comparaison seulement. **Source** [S5] (documentation, page non datée) :
-  sur PS5 et Xbox Series X, Fortnite chapitre 4, le coût de TSR est d'environ **1,5 ms** effectifs
+  sur PS5 et Xbox Series X, un jeu de l'éditeur de l'app de référence chapitre 4, le coût de TSR est d'environ **1,5 ms** effectifs
   (environ 1,1 ms sur le chemin critique, le calcul asynchrone en économisant 0,1) ; la passe de mise
   à jour de l'historique est la plus chère, et un historique à 200 % la rend quatre fois plus chère ;
   niveaux de qualité Low à Cinematic ; sorties « identiques sur toutes les plateformes ». La page cite

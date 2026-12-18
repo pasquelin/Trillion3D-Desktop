@@ -37,7 +37,7 @@ en entier ; la section 10 le dit.
 
 **La question.** Pour la scène de rendu, le culling, le modèle de matière, l'éclairage direct de
 très nombreuses lumières et les matières difficiles (peau, cheveux et fourrure, yeux, tissu, eau
-et surfaces mouillées, verre), quelle combinaison, sur tous les matériels à égalité, bat de l'app de référence
+et surfaces mouillées, verre), quelle combinaison, sur tous les matériels à égalité, bat l'app de référence
 en vitesse et en beauté, vise les 120 images par seconde, évite les brevets, et que doivent
 prévoir P3 et P3c pour ne pas la fermer ?
 

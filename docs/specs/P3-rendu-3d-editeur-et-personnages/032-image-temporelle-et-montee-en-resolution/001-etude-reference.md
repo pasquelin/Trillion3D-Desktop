@@ -4,9 +4,9 @@
 |---|---|
 | **Chantier** | P3 |
 | **Statut** | BROUILLON |
-| **Version UE lue** | 5.8 |
+| **Version de l'app de référence lue** | 5.8 |
 | **Date** | 2026-11-16 |
-| **Modules UE parcourus** | Renderer, Engine, RenderCore, greffon de profondeur de champ par accumulation (exemple d'upscaler tiers), configuration de scalabilité et d'informations de plateforme |
+| **Modules de l'app de référence parcourus** | Renderer, Engine, RenderCore, greffon de profondeur de champ par accumulation (exemple d'upscaler tiers), configuration de scalabilité et d'informations de plateforme |
 | **Design associé** | `docs/design/upscaling.md` |
 
 ## 1. Périmètre
@@ -55,7 +55,7 @@ précédentes. Responsabilités :
 
 ## 3. Vocabulaire
 
-| Terme public UE | Notion neutre | Remarque |
+| Terme public de l'app de référence | Notion neutre | Remarque |
 |-----------------|---------------|----------|
 | Temporal Super Resolution (TSR) | upscaler temporel de référence du moteur | remplace l'ancien anti-crénelage temporel pour tout rendu de qualité |
 | Screen percentage / fraction de résolution | rapport entre résolution de rendu et résolution de sortie | « primaire » ; la fraction « secondaire » est un second rapport appliqué en tout dernier |
@@ -373,7 +373,7 @@ Constats de lecture ; aucune mesure.
 | Réseau de convolutions de rejet | travail GPU, pression de registres | chaque frame | pixels de rendu ; surcoût de chevauchement de tuile |
 | Niveaux de qualité de mise à jour (4) | travail GPU | choix de scalabilité | pixels de sortie |
 | Anti-crénelage spatial de rejet | travail GPU | pixels rejetés | pixels rejetés |
-| Détection de géométrie fine et relâchement | travail GPU, mémoire | si activée (forcée avec feuillage Nanite) | pixels de rendu |
+| Détection de géométrie fine et relâchement | travail GPU, mémoire | si activée (forcée avec feuillage de la géométrie virtualisée de l'app de référence) | pixels de rendu |
 | Résurrection | mémoire, bande passante | si activée (désactivée par défaut) | nombre d'images stockées |
 | Passes de vitesse (opaque, translucide, translucide à profondeur écrêtée) | draw calls, GPU | chaque frame avec TSR | objets mobiles, translucides déclarant une vitesse |
 | Copie de profondeur et profondeur de remplacement (vitesse translucide anticipée) | travail GPU, mémoire | quand anticipée | pixels de rendu |
@@ -571,11 +571,11 @@ Constats de lecture ; aucune mesure.
 
 ## 16. Actions et états pilotables
 
-Règle : `docs/regles/09-tout-pilotable.md`. Dans UE, presque tout passe par des
+Règle : `docs/regles/09-tout-pilotable.md`. Dans l'app de référence, presque tout passe par des
 variables et commandes de console ; l'éditeur propose quelques réglages de projet ; peu
 d'états sont lisibles par un client distant.
 
-| Action ou état | Nature | Canal dans UE | Pilotable sans interface graphique ? | Remarque |
+| Action ou état | Nature | Canal dans l'app de référence | Pilotable sans interface graphique ? | Remarque |
 |----------------|--------|---------------|:---:|----------|
 | Choix de la méthode d'anti-crénelage (TSR, ancien temporel, spatial, aucun) | réglage | console, réglages de projet de l'éditeur, scalabilité | oui | une variable de projet et une variable d'exécution |
 | Activer ou désactiver l'upscaler tiers au profit du moteur | réglage | console | oui | ne fait rien si aucun upscaler tiers n'est posé |

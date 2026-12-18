@@ -11,7 +11,7 @@ correspondance se fait à l'export. Les valeurs de Trillion3D sont des indices, 
 ### 12.0 Ce qui vient de l'app de référence : ne se reprend pas (T3D-10)
 
 Trillion3D dit lui-même, dans ses commentaires et ses messages de commit, qu'il suit « la référence » (le
-moteur de bureau de l'app de référence, dont Nanite est la fonctionnalité de géométrie virtualisée) sur certains points ;
+moteur de bureau de l'app de référence, dont la géométrie virtualisée de l'app de référence est la fonctionnalité de géométrie virtualisée) sur certains points ;
 l'étude le signale ici élément par élément, avec la classe de chacun (celles de l'en-tête : **1** établi
 repris de l'app de référence ; **2** origine à établir, indice permis ; **3** du mainteneur). Rien de la classe 1 ne se
 reprend, ni le nom, ni la valeur par défaut, ni l'architecture : le design en tire ce qui est du

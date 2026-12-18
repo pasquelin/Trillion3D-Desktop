@@ -377,7 +377,7 @@ fn command_surface_part(root: &Path, folder: &str) -> Result<SurfacePart, Stop> 
                 DESIGNS_SETTING,
                 folder,
                 "a file; the setting names the folder of the parts of a design \
-                 (docs/design/<x>), in which the bench reads the part of its command table",
+                 (docs/specs/P1-coeur-du-moteur/NNN-<x>/), in which the bench reads the part of its command table",
             )
         } else {
             read(e)
@@ -742,7 +742,7 @@ fn on_both(tables: &Map<String, Value>, real: &str, synthetic: &str) -> Value {
 /// The verdict that counts, on the engine's own search: written, blocked (DEC-142).
 fn engine_search_part() -> Value {
     json!({
-        "state": "blocked: the registry of commands and command.search do not exist yet; they are written by the lots commandes-L1 to commandes-L9 of docs/design/commandes.md, after its gate (DEC-142: the part is written and blocked, not left out)",
+        "state": "blocked: the registry of commands and command.search do not exist yet; they are written by the lots commandes-L1 to commandes-L9 of docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/, after its gate (DEC-142: the part is written and blocked, not left out)",
         "unblocked_by": "commandes-L9",
         "what_it_reads": "the same intentions, their fingerprint checked; each searched by the engine's command.search {query, limit: the depth} on a host of P1, over the real registry (its catalogue read by command.get_catalog, its fingerprint written) and over a test registry that declares, beside the real commands, the synthetic ones of the same seed; the ranks read as here, the same rule on each catalogue",
         "counts_for_the_rule": true,

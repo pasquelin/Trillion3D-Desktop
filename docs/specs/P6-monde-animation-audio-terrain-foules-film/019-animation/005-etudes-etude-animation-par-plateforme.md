@@ -94,7 +94,7 @@ La plus grave si on l'oublie est R9 : sans elle, le tir rembobiné peut diverger
 - **P6d** : lier les quatre niveaux d'animation à T-IA-1 ; phase par graine.
 - **P8 / P8c** : panneaux de coût et de motion matching ; modèles appris en modules éteints.
 - **P9 / P9b** : répliquer la classe A ; foule par graine.
-- **`docs/regles/03-techniques-de-pointe.md`** : ajouter, après décision, des lignes T-ANI-* et des
+- **`docs/regles/03-techniques-de-pointe/00-sommaire.md`** : ajouter, après décision, des lignes T-ANI-* et des
   lignes T-NON pour : variété de phases (US 12,403,400), jeux de données non commerciaux, dépendance
   à un portage MPL (`ozz-animation-rs`), MotionBricks comme dépendance, audio vers visage d'un seul
   fabricant comme chemin par défaut.

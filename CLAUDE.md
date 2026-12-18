@@ -9,7 +9,7 @@ qui concerne l'outil.
 
 ### Sous-agents
 
-Définis dans `.claude/agents/`. Chacun renvoie à son brief dans `.claude/agents/`.
+Définis dans `.claude/agents/`. Le brief de chaque rôle est dans `.claude/agents/<role>.md`.
 
 | Sous-agent | Rôle | Modèle |
 |------------|------|--------|
@@ -41,7 +41,7 @@ Définies dans `.claude/commands/`.
 | Commande | Effet |
 |----------|-------|
 | `/etat` | résume l'état du projet et la prochaine action possible |
-| `/chantier P#` | déroule l'étape suivante du chantier (P0 à P10, P3b, P3c, P3d, P6b, P6c, P6d, P6e, P8b, P8c, P9b, P9c, P11), jusqu'à la prochaine porte |
+| `/chantier P#` | déroule l'étape suivante du chantier (P1 à P11), jusqu'à la prochaine porte |
 | `/spec <systeme>` | relit ou complète une spec |
 | `/design <systeme>` | rédige un design |
 | `/implementer <design> <lot>` | implémente un lot d'un design validé |
@@ -68,8 +68,8 @@ la machine, dis-le et arrête-toi : une relecture « à la main » ne le remplac
   places de plus existent pour le code des seules crates-frontière de `gpu.md` (DEC-242) :
   un auteur, ou une relecture ; jamais pour P1.
 - La fenêtre d'abord (DEC-258) : les lots du chemin de la première fenêtre (liste et ordre dans
-  `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-lots.md`) passent avant tout autre pour les places, les relecteurs et le
-  contrôle complet ; ceux de P2 partent avant la porte de P1 et prennent une des huit places ;
+  `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`) passent avant tout autre pour les places, les relecteurs et le
+  contrôle complet ; ceux de P2 partent avant la porte de P1 et prennent une des dix places ;
   le reste de P1 continue derrière.
 - On sèche ce qui est commencé (DEC-266, qui remplace le partage des places de DEC-261) : aucun lot
   ni design neuf ne part tant que ce qui est en cours n'est pas fini, dans l'ordre du plan ; un agent

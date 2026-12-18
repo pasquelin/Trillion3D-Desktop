@@ -34,7 +34,7 @@ Sur la machine de référence (MacBook Pro M2 Max) seulement.
 ## 7. Ce qui n'est pas vérifié
 
 - Le comportement exact de git quand deux modifications sont séparées par une seule ligne inchangée (variante (a)).
-- La documentation officielle d'Epic sur les verrous sous OFPA avec Perforce, et l'état actuel du greffon git d'Epic : ce qui précède vient de forums et de vendeurs.
+- La documentation officielle de l'app de référence sur les verrous sous OFPA avec Perforce, et l'état actuel du greffon git d'de l'app de référence : ce qui précède vient de forums et de vendeurs.
 - Multi-User Editing : seulement des résumés ; le comportement de l'hôte en fin de session est un témoignage de forum ; la présence et les verrous d'objets ne sont pas lus.
 - L'article original de Figma, lu par des résumés qui divergent sur les égalités.
 - Lore : la date d'annonce, le lien avec l'app de référence, ses verrous et sa fusion (la page officielle n'en parle pas).

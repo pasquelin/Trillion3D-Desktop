@@ -1,6 +1,6 @@
 # Banc — prep-commandes-reveil
 
-Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
+Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la
 porte »), banc 1 de la demande de l'architecte de `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`
 (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/006-bancs-preparatoires-commandes.md`, qui fait foi). Il ne mesure que des
 bibliothèques tierces et des appels de la plateforme ; aucune logique du moteur, aucune
@@ -273,7 +273,7 @@ Ce que le résultat en écrit (`result.rules`), sans trancher à la place du des
 
 ## Remesures (troisième passe)
 
-Demandées avant la porte de `commandes.md` (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/003-lots.md` §1.8 ; fiche
+Demandées avant la porte de `commandes.md` (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §1.8 ; fiche
 `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/006-bancs-preparatoires-commandes.md`, « Ce qui reste à mesurer » ; questions 1 et 5
 du §13 du design) : les p99 à 60 Hz, la série de contrôle en `standard`, au calme, et une série
 « cœurs saturés » avec le réveillé en `standard`. Chaque commande se lance seule sur la machine,
