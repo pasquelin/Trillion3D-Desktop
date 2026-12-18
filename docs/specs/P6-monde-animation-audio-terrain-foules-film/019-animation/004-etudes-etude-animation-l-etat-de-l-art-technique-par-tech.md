@@ -46,6 +46,7 @@ plusieurs personnages, cache adressé par contenu au cook (EX-6). Banc `prep-ani
 en étalon sur les mêmes clips. Licence : l'idée d'ACL est publique et sa licence est permissive ;
 reprendre du code exige de garder l'avis MIT **[inférence]**. Aucun brevet vu sur ACL
 **[non vérifié : je n'ai pas cherché de brevet sur la compression de clips]**.
+**Mise à jour du 2026-12-18 :** ACL est en version 2.2.0 (2026-12-10), étalon à jour (partie 4, §14.3) ; un brevet de compression par sommets pondérés (Lucasfilm, US 8,786,610) a été lu : partie 5, §15.1.
 
 ### 3.2 Mélange, machines d'état, inertialisation
 
@@ -96,6 +97,7 @@ dessus et on joue. Pas de graphe de transitions à tracer à la main.
   d'O3DE, « Motion Matching in O3DE »]**.
 - **Piège du coût** : plus de traits, plus de mémoire et de coût ; une base trop pauvre se voit par un coût de trait élevé ; on perd le contrôle fin de la durée des mouvements **[source : blog d'O3DE]**.
 - **Brevet.** Brevet américain **accordé** US 12,403,400 B2, « Learning character motion alignment with periodic autoencoders », **Electronic Arts** (inventeurs Starke et Chaput ; publié sous US20230310998A1 ; gazette de l'office du 2 septembre 2025, date déduite du nom de la page) **[source : Google Patents et gazette de l'USPTO ; revendications lues seulement en résumé]**. Il couvre un motion matching sur une **variété de phases** à plusieurs **canaux de phase locaux** (vecteurs à deux dimensions : phase, fréquence, amplitude), avec recherche du plus proche voisin par canal puis mélange **[source : même résumé]**, donc l'usage du **DeepPhase** (2022) en motion matching **[inférence]**. Le motion matching « classique » (traits de pose et de trajectoire) est publié depuis 2016 ; sa portée face au brevet est à faire lire par le conseil **[inférence]**. Aucun brevet trouvé sur le Learned Motion Matching **[absence non prouvée]**.
+**Mise à jour du 2026-12-18 :** la revendication 1 de US 12,403,400 est lue (variété de phases par canaux, recherche par canal, score) ; une demande de Tencent sur le motion matching appris à sous-réseaux est publiée : partie 5, §15.1.
 
 **Pour nous.** Chemin des **héros** et PNJ proches, jamais de la foule. À 120 Hz : recherche à 5-20 Hz étalée en créneaux, arbre kd ou recherche exhaustive SIMD, traits en demi-flottants, inertialisation à chaque saut, trajectoire future partagée avec l'évitement (étude PNJ §3.8) **[inférence]**. Une recherche exhaustive est parallèle et sans branche, donc naturelle sur GPU ; mais son résultat arrive une image plus tard, ce que DEC-173 interdit dans la même image : seulement pour le niveau 1 **[inférence ; à mesurer]**.
 
@@ -136,7 +138,7 @@ produit directement la prochaine pose.
 **Pour nous.** Un réseau tourne sur CPU (`tract-onnx` 0.23.10, MIT OU Apache-2.0, 5 nov. 2026 **[source : crates.io]**) ou sur GPU ; un petit réseau coûte de l'ordre de 30 µs **[source : Holden]**. Un réseau en virgule flottante n'est pas identique entre CPU, GPU et architectures : il ne décide jamais d'une chose d'autorité **[inférence]**. Sans captures à nous, un modèle appris est un risque de licence.
 
 **Recommandation (R4).** Les modèles appris entrent comme **modules facultatifs éteints par
-défaut**, après P8c (infrastructure d'inférence), pour le niveau 0 héros : (a) Learned Motion
+défaut**, après P8 (infrastructure d'inférence), pour le niveau 0 héros : (a) Learned Motion
 Matching (idée publique, aucun brevet trouvé), entraîné sur **nos** captures ; (b) un modèle à
 flux ou à diffusion à l'étude ; (c) **jamais** MotionBricks comme dépendance (GPU d'un seul
 fabricant, licences contradictoires, données fermées) ; il reste un comparateur de banc. Chaque
@@ -203,7 +205,7 @@ temps. Chaque solveur déclare son coût, son seuil de niveau de détail, son al
 
 **Recommandation (R5, suite).** Ragdoll actif par moteurs à ressort amorti et blend par os
 (niveaux de détail, budget de ragdolls actifs) en P6 ; contrôle appris en **pari de recherche** après
-P8c, sur nos données, jamais au chemin critique ; l'interface « pose cible par articulation »
+P8, sur nos données, jamais au chemin critique ; l'interface « pose cible par articulation »
 sans copie par os que demande l'étude de physique est l'entrée du design.
 
 ### 3.7 Animation des visages
@@ -235,6 +237,7 @@ cartes d'animation (rides, couleur du sang).
     : comparateur et module facultatif, pas le chemin par défaut **[inférence]**.
   - **Brevets** : plusieurs brevets américains de synchronisation des lèvres existent, par exemple US 12,154,204 (« Light-weight machine learning models for lip sync animation on mobile devices », priorité d'octobre 2021) et US 12,518,455 (« Machine learning-based approach for audio-driven avatar animation ») **[source : titres vus dans les résultats ; titulaires et statut non vérifiés]**. Un conseil les lit avant le design du visage appris.
 - **Capture de visage** : par téléphone (ARKit, MediaPipe), la voie bon marché ; latence de MediaPipe non publiée **[non vérifié]**. Le rig facial du moteur le plus répandu (spec §13) a une bibliothèque dont la licence n'est pas lue : pas une dépendance, aucun emprunt.
+  **Mise à jour du 2026-12-18 :** cette bibliothèque est publiée sous licence MIT (OpenRigLogic, 2026-06) ; comparateur de banc possible, pas une dépendance : partie 5, §15.2. Les deux brevets de lèvres relevés sont à Samsung ; revendication 1 lue : §15.1.
 
 **Pour nous.** Rien ne vaut l'**évaluation creuse** : seuls les contrôles non nuls coûtent
 (EX-14). Morphs de visage sur GPU en calcul (poids creux), avec repli CPU SIMD ; combinaison

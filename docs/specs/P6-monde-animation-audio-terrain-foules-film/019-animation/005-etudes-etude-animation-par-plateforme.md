@@ -71,9 +71,9 @@ Voir la section 9 : chaque changement y est rangé dans son chantier.
 | **R1** | Codec de clips à nous en Rust, erreur en distance de sommet, ACL (MIT) comme étalon de banc | P4, P6 | `prep-anim-codec` : rapport, erreur au 99e centile, µs par pose |
 | **R2** | Évaluation par lots SoA en SIMD ; graphe compilé en tableaux ; inertialisation par défaut | P6 | `prep-anim-eval-lots`, `prep-anim-melange` |
 | **R3** | Motion matching classique en module, recherche étalée à 5-20 Hz ; pas de variété de phases avant avis | P6 | `prep-mm-recherche` : µs par personnage, coût mémoire |
-| **R4** | Modèles appris : modules éteints, après P8c ; données à nous ou CC BY ; jamais MotionBricks comme dépendance | P8c | `prep-anim-appris` (comparateur) |
+| **R4** | Modèles appris : modules éteints, après P8 ; données à nous ou CC BY ; jamais MotionBricks comme dépendance | P8 | `prep-anim-appris` (comparateur) |
 | **R5** | Solveurs IK à nous, verrouillage d'orteil à contacts annotés au cook ; ragdoll actif par moteurs et blend par os, contrôle appris en pari | P5, P6 | `prep-anim-ik` ; `prep-physique-moteurs` (étude de physique) |
-| **R6** | Visage : contrôles creux (FACS), correspondance ARKit/MediaPipe à l'import, visèmes cuits, audio vers visage en module éteint | P6, P3d | `prep-face-morphs` |
+| **R6** | Visage : contrôles creux (FACS), correspondance ARKit/MediaPipe à l'import, visèmes cuits, audio vers visage en module éteint | P6, P3 | `prep-face-morphs` |
 | **R7** | Déformation : LBS + DQS par région + os correctifs, déformeur appris éteint ; un seul chemin de skinning GPU en calcul, tampon persistant, pose inchangée détectée, chemin CPU écrit | P2, P3, P6 | `prep-skin-qualite`, `prep-skin-gpu` |
 | **R8** | Foules : évaluation GPU du même format que les héros, quatre niveaux alignés sur l'IA, déphasage par graine ; reciblage au cook | P6, P6 | `bench/animation-foule` |
 | **R9** | Classes A et B d'état d'animation ; test d'identité x86-64 / ARM64 | P1, P6, P9 | `prep-anim-identite` |
@@ -86,14 +86,14 @@ La plus grave si on l'oublie est R9 : sans elle, le tir rembobiné peut diverger
 - **P1** : ajouter la colonne d'état d'animation de classe A et la tâche « lot de personnages » ; réglage
   et domaine `anim`.
 - **P2** : file de calcul de fond et tampons persistants par plages.
-- **P3 / P3c** : une passe de skinning pour toutes les passes ; vecteurs de mouvement par os.
-- **P3d** : arrêter avec P6 l'interface de l'animation de l'œil et du visage.
+- **P3 / P3** : une passe de skinning pour toutes les passes ; vecteurs de mouvement par os.
+- **P3** : arrêter avec P6 l'interface de l'animation de l'œil et du visage.
 - **P4** : cuire le codec, les os correctifs, les visèmes et les contacts de pied.
 - **P5** : boîtes de combat animées déterministes ; requêtes de sol en lots ; interface de pose cible.
 - **P6** : design `animation.md` à trois étages (autorité, héros, foule) ; modules séparés.
 - **P6** : lier les quatre niveaux d'animation à T-IA-1 ; phase par graine.
-- **P8 / P8c** : panneaux de coût et de motion matching ; modèles appris en modules éteints.
-- **P9 / P9b** : répliquer la classe A ; foule par graine.
+- **P8 / P8** : panneaux de coût et de motion matching ; modèles appris en modules éteints.
+- **P9 / P9** : répliquer la classe A ; foule par graine.
 - **`docs/regles/03-techniques-de-pointe/00-sommaire.md`** : ajouter, après décision, des lignes T-ANI-* et des
   lignes T-NON pour : variété de phases (US 12,403,400), jeux de données non commerciaux, dépendance
   à un portage MPL (`ozz-animation-rs`), MotionBricks comme dépendance, audio vers visage d'un seul
@@ -124,7 +124,7 @@ sa commande et son commit.
    MPL-2.0.
 2. **Le motion matching.** (a) **Recommandé : module classique dans P6 pour les héros, sans variété
    de phases.** (b) Seulement un graphe d'états en P6, le motion matching plus tard.
-3. **Les modèles appris d'animation.** (a) **Recommandé : modules éteints, après P8c, sur nos données
+3. **Les modèles appris d'animation.** (a) **Recommandé : modules éteints, après P8, sur nos données
    seulement.** (b) Jamais. (c) Dès P6 avec un modèle du commerce : non, licences et matériel.
 4. **Les données de mouvement.** (a) **Recommandé : constituer une base de captures à nous (ou sous
    licence commerciale lue par un conseil) ; 100STYLE (CC BY 4.0) seulement pour prototyper.**
@@ -140,6 +140,8 @@ sa commande et son commit.
    d'animation cuites en repli seulement.** (b) Textures cuites partout : plus simple, moins beau.
 
 ## 12. Ce qui n'est pas vérifié
+
+> **Mise à jour du 2026-12-18 :** plusieurs points ci-dessous sont levés ou remplacés. Brevets (revendication 1 lue), licences de jeux de données (CMU, 100STYLE, BONES-SEED) et licence de la bibliothèque de visage : parties 4 et 5, §14 et §15. Ce qui reste non vérifié : §15.8.
 
 - **Les revendications des brevets** : je n'ai lu que des résumés de l'office des brevets et de
   Google Patents ; **titulaires et statuts des brevets de synchronisation des lèvres**

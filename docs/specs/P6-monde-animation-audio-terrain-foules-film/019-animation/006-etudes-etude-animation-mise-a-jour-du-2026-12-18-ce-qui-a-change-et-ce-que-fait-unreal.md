@@ -13,8 +13,8 @@ Index : [etude-animation.md](002-etudes-etude-animation.md)
 > **Renvois, sans doublon.** Physique des personnages (ragdoll, moteurs, raccord) :
 > `docs/specs/P5-physique/027-physique/` (parties 5 et 6). Séquenceur et film :
 > `docs/specs/P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation/`.
-> Foules et IA : `etude-pnj-navigation.md` §3.8 (T-IA-1) et le chantier P6d. Monde et
-> streaming : chantier P6 monde. Rendu de la peau, des cheveux, des yeux : P3d.
+> Foules et IA : `etude-pnj-navigation.md` §3.8 (T-IA-1) et le chantier P6. Monde et
+> streaming : chantier P6 monde. Rendu de la peau, des cheveux, des yeux : P3.
 
 ### 14.1 Méthode et budget web (DEC-164)
 
@@ -23,7 +23,7 @@ Environ **45 recherches et lectures de pages** sur un budget de 90 : articles 20
 2026), présentations GDC 2024 à 2026, documentation de l'app de référence (versions 5.7 et 5.8),
 brevets de l'office américain (revendication 1 lue sur chaque brevet cité), licences de jeux de
 données, dépôts de code. Aucune requête ne contenait le nom du mainteneur ni du projet. **Pas
-lu** : voir 14.10. Trois pages n'ont pas pu être lues en entier : le PDF de CurveCodec 2
+lu** : voir 15.8. Trois pages n'ont pas pu être lues en entier : le PDF de CurveCodec 2
 (lu par extraits de recherche), la page anglaise de l'app de référence sur son plugin de
 contrôleurs appris (lue par un extrait en traduction automatique), et GDC Vault (connexion
 demandée).
@@ -101,7 +101,7 @@ Unreal fait le premier niveau (codec par défaut, spec §13) ; le second est une
 pour la taille d'installation, le temps de téléchargement et la bande passante de streaming
 (chantier P4 et P6 monde). La compression neuronale des textures est écartée (DEC-332) ; ici, un
 prédicteur à contexte sans réseau doit être essayé d'abord, le réseau restant l'option **[inférence
-; banc `prep-anim-codec-disque`, 14.9]**.
+; banc `prep-anim-codec-disque`, 15.6]**.
 
 ### 14.4 Évaluation sur GPU : ce qui est publié depuis la partie 2
 
@@ -154,12 +154,12 @@ cuiseur (EX-47) ; le chemin des visages ne passe pas par là.
 | Technique | Chiffres publiés | Matériel | Licence et brevet | Verdict pour nous |
 |---|---|---|---|---|
 | **Learned Motion Matching** (Ubisoft La Forge, 2020) avec réseaux entièrement connectés | **213,53 µs** de CPU par pas, **12,40 Mo** de poids ; motion matching classique : 78,20 µs, **52,37 Mo** (animation compressée 36,64 Mo, arbre kd 3,68 Mo, traits en demi-flottants 12,05 Mo) | Intel i9-11900K, un fil ; base de 154 130 images à 60 Hz, 96 os | code d'exemple MIT ; aucun brevet trouvé (15.1) | **Le plus simple à écrire** ; moins de 0,25 ms par personnage, déjà **4 à 5 fois moins** que les contrôleurs appris de l'app de référence |
-| **Mélange d'experts épars** (Tencent, MIG 2023, revue 2024) | **25,37 µs** de CPU par pas, **9,95 Mo** ; « 8,5 fois moins de CPU » et 80 % de la mémoire de l'approche précédente | même processeur ; les moteurs d'inférence courants ne sautent pas les experts à poids nul : **exécuteur à écrire soi-même** | **demande de brevet US 2026/0260388 A1** (2026-09-03), revendication 1 lue : **interdit** (15.1) | **Pas cette voie** : même gain visé par une autre architecture (14.7) |
+| **Mélange d'experts épars** (Tencent, MIG 2023, revue 2024) | **25,37 µs** de CPU par pas, **9,95 Mo** ; « 8,5 fois moins de CPU » et 80 % de la mémoire de l'approche précédente | même processeur ; les moteurs d'inférence courants ne sautent pas les experts à poids nul : **exécuteur à écrire soi-même** | **demande de brevet US 2026/0260388 A1** (2026-09-03), revendication 1 lue : **interdit** (15.1) | **Pas cette voie** : même gain visé par une autre architecture (15.4) |
 | **MotionBricks** (NVIDIA, ACM TOG 2026-07-03) | « 15 000 images par seconde avec 2 ms de latence » ; 350 000 clips dans un modèle | **matériel non précisé** dans le résumé ; les auteurs seuls | licences contradictoires (partie 2) ; échantillons sous licence d'évaluation NVIDIA ; données BONES (licence réservée, 15.3) | **Comparateur de banc** ; pas une dépendance |
 | **ARDY** (NVIDIA, ACM TOG 45(4), juillet 2026) | **33 ms** en moyenne par génération (4 pas de diffusion), 63 ms avec 10 pas ; fenêtre de 40 images à 20 Hz | **RTX 4090** | code et modèles « publiés » sur la page, licences **non lues** | **Trop lent pour 120 Hz** ; module éteint, classe B |
 | **Diffuse-CLoC** (SIGGRAPH 2025) | modèle de 19,95 M paramètres, environ **1 Go de mémoire GPU** à l'inférence | RTX 4060 avec TensorRT | non lue | idem |
 | **UniPhys** (ICCV 2025) | environ **10 images par seconde** (18 avec débruitage graduel) ; l'efficacité « n'était pas l'objectif » | non précisé | non lue | idem |
-| **Reciblage de la 5.8 : « AnimGen »** | voir 14.5 | processeur, 1 ms | page de l'app de référence | **le chiffre à battre** |
+| **Contrôleurs appris de l'app de référence (5.8)** | voir 14.5 | processeur, 1 ms | page de l'app de référence | **le chiffre à battre** |
 
 **Ce que montre l'écart [inférence].** À qualité comparable, une bonne implémentation de réseaux
 entièrement connectés (213 µs) est déjà **4,7 fois moins chère** que le meilleur niveau du plugin
@@ -167,7 +167,7 @@ de l'app de référence (1 ms, mesure de l'éditeur, matériel non dit). Une inf
 où N personnages partagent les mêmes poids, change l'ordre de grandeur : la multiplication
 matrice-vecteur devient une multiplication matrice-matrice. **Aucun chiffre publié ne le mesure
 pour des contrôleurs de personnage de jeu** ; MotionBricks annonce 15 000 images par seconde
-mais sans matériel **[non vérifié]**. Le banc `prep-anim-appris-lot` (14.9) mesure µs par
+mais sans matériel **[non vérifié]**. Le banc `prep-anim-appris-lot` (15.6) mesure µs par
 personnage à 1, 64 et 1 024 personnages par lot, sur CPU SIMD et sur GPU.
 
 **Vecteurs et tenseurs dans les shaders (matériel).**
@@ -229,7 +229,7 @@ physique appris **pour des humains** en jeu.
 | `anymotion` 0.1.1 (2025-12-31) | Apache-2.0 | crates.io | prototype : ni mélange, ni cinématique inverse, ni compression |
 | `myth_animation` 0.2.0 (2026-04-07) | MIT ou Apache-2.0 | lib.rs | jeune ; non lu en détail |
 | **marrow** (dépôt créé le 2026-06-18, 20 étoiles) | **MIT**, C11, sans dépendance ; « par lots d'abord » ; démonstration annoncée de 65 536 personnages (premier plan CPU, foule GPU cuite) | page GitHub | **comparateur de banc**, non lié ; chiffres **non vérifiés** |
-| `dem-bones` d'EA SEED | **BSD-3**, C++ à en-têtes seuls (Eigen, OpenMP) | dépôt GitHub, 2019 | outil du cuiseur possible (14.7 de la partie 7) |
+| `dem-bones` d'EA SEED | **BSD-3**, C++ à en-têtes seuls (Eigen, OpenMP) | dépôt GitHub, 2019 | outil du cuiseur possible (15.5) |
 | **OpenRigLogic** (Epic) | **MIT**, C++ avec liaisons Python | dépôt GitHub, 2026-06 | **comparateur de banc de visage** ; voir 15.2 |
 
 **Constat.** Il n'existe toujours **aucun runtime d'animation en Rust à licence admise, mûr**,

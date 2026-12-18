@@ -13,9 +13,9 @@ identique entre machines reste sur le CPU ; jamais de relecture GPU dans la mêm
 Les licences sont permissives seulement (DEC-061 : `deny.toml` admet MIT, Apache-2.0, BSD-2/3,
 ISC, Zlib, BSL-1.0, CC0, Unicode ; ni GPL, ni LGPL, ni MPL, ni CDLA). L'animation est « complète
 et avancée » (DEC-024) ; le ragdoll actif est voulu (DEC-133, DEC-134) ; les modèles d'IA locaux
-sont réservés à l'éditeur, au chantier P8c (DEC-135).
+sont réservés à l'éditeur, au chantier P8 (DEC-135).
 
-**Déjà traité ailleurs.** Raccord ragdoll-solveur : `etude-physique.md` §2.14. Interface IA vers animation et quatre niveaux de détail : `etude-pnj-navigation.md` §3.8 (T-IA-1). Rendu de la peau, des cheveux, des yeux : P3d.
+**Déjà traité ailleurs.** Raccord ragdoll-solveur : `etude-physique.md` §2.14. Interface IA vers animation et quatre niveaux de détail : `etude-pnj-navigation.md` §3.8 (T-IA-1). Rendu de la peau, des cheveux, des yeux : P3.
 
 **La question.** Quelle est la meilleure combinaison connue pour animer des personnages et des
 foules d'un réalisme extrême **à 120 images par seconde**, sur tous les matériels, avec un
