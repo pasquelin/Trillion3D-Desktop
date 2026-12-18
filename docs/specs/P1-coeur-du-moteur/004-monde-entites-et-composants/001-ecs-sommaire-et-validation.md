@@ -24,30 +24,29 @@ grandeur.
 
 ## Parties du document
 
-Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; cet index garde le titre, la table, les sections tenues par les contrôles (§7, §8, §16, Statut) et, pour chaque section déplacée, son titre avec le lien vers sa partie.
+Le texte de ce design est rangé en parties ; cet index garde le titre, la table, les sections tenues par les contrôles (§7, §8, §16, Statut) et, pour chaque section déplacée, son titre avec le lien vers sa partie.
 
 | Partie | Lignes | Contenu |
 |---|---|---|
-| [02-01-2-exigences-reprises-des-specs.md](002-ecs-exigences-reprises-des-specs.md) | 99 | 2. Exigences reprises des specs … Ce que `commandes.md` attend de ce design |
-| [03-01-p1-3-architecture.md](003-ecs-architecture.md) | 378 | 3. Architecture … 3.5 Le stockage |
-| [03-01-p2-3-6-la-detection-de-changement.md](004-ecs-la-detection-de-changement.md) | 251 | 3.6 La détection de changement … 3.7 Les requêtes |
-| [03-02-p1-3-8-les-changements-de-structure-dif.md](005-ecs-les-changements-de-structure-dif.md) | 294 | 3.8 Les changements de structure différés (T-CPU-8, EX-19) |
-| [03-02-p2-3-9-les-systemes-leurs-acces-et-l-ac.md](006-ecs-les-systemes-leurs-acces-et-l-ac.md) | 370 | 3.9 Les systèmes, leurs accès, et l'accès au monde depuis les tâches … 3.11 Ce que coûte chaque opération chaude |
-| [03-03-3-12-le-placement-et-la-hierarchie-d12.md](007-ecs-le-placement-et-la-hierarchie-d12.md) | 413 | 3.12 Le placement et la hiérarchie (D12, EX-6, EX-10, Q-14) … 3.16 Les commandes et l'accès au monde |
-| [03-04-p1-3-17-le-multijoueur-par-defaut-ce-qu.md](008-ecs-le-multijoueur-par-defaut-ce-qu.md) | 417 | 3.17 Le multijoueur par défaut : ce que le monde porte dès P1 (DEC-136) … 3.18 Les liens entre entités (DEC-151, T-ECS-2) |
-| [03-04-p2-3-19-operations-en-masse-groupes-par.md](009-ecs-operations-en-masse-groupes-par.md) | 166 | 3.19 Opérations en masse, groupes par clé, passage d'un monde à l'autre (DEC-151) … 3.21 Par plateforme : capacité, chemin, repli, état (DEC-142, DEC-148) |
-| [03-05-3-22-troisieme-passe-grands-mondes-int.md](010-ecs-troisieme-passe-grands-mondes-int.md) | 250 | 3.22 Troisième passe : grands mondes, interface, effets, son et code de jeu (DEC-185 à DEC-206) |
-| [04-01-4-api-publique.md](011-ecs-api-publique.md) | 403 | 4. API publique |
-| [06-01-6-memoire.md](012-ecs-memoire.md) | 131 | 6. Mémoire … 6.6 Ce qui borne le temps de compilation (D14, C-1) |
-| [09-01-9-surface-de-commande.md](013-ecs-surface-de-commande.md) | 166 | 9. Surface de commande … Dans l'éditeur |
-| [10-01-les-trois-criteres-de-dec-102-notre-ec.md](014-ecs-les-trois-criteres-de-dec-102-notre-ec.md) | 320 | Les trois critères de DEC-102 : notre ECS, ou une bibliothèque … Frontières non Rust |
-| [12-01-p1-12-plan-de-tests-et-de-mesures.md](015-ecs-plan-de-tests-et-de-mesures.md) | 112 | 12. Plan de tests et de mesures |
-| [12-01-p2-resultats-de-prep-ecs-et-les-decisio.md](016-ecs-resultats-de-prep-ecs-et-les-decisio.md) | 173 | Résultats de prep-ecs, et les décisions qu'ils donnent … Questions ouvertes de la fiche de prep-monde-cle : réponses (troisième passe) |
-| [13-01-p1-13-ecarts-risques-questions-ouvertes.md](017-ecs-ecarts-risques-questions-ouvertes.md) | 190 | 13. Écarts, risques, questions ouvertes … Demandes nées de prep-ecs aux autres designs |
-| [13-01-p2-seconde-passe-2026-11-17-ce-qui-a-ch.md](018-ecs-seconde-passe-2026-11-17-ce-qui-a-ch.md) | 300 | Seconde passe (2026-11-17) : ce qui a changé, et où … Ce que ce design fournit à scene.md, et ce qu'il lui laisse |
-| [13-01-p3-questions-pour-le-mainteneur.md](019-ecs-questions-pour-le-mainteneur.md) | 243 | Questions pour le mainteneur … Ce qui n'a pas pu être vérifié |
-| [14-01-14-decoupage-en-lots.md](020-ecs-decoupage-en-lots.md) | 119 | 14. Découpage en lots |
-| [amendements/README.md](../../P1/004-core-modele-objet/ecs/amendements/README.md) | 96 | amendements 1-43, 44-57, 60-80 : un fichier par amendement, une ligne chacun dans cet index (88 fichiers) |
+| [002-exigences-reprises-des-specs.md](002-exigences-reprises-des-specs.md) | 103 | 2. Exigences reprises des specs … Ce que `commandes.md` attend de ce design |
+| [003-architecture-crates-identites-et-stockage.md](003-architecture-crates-identites-et-stockage.md) | 450 | 3. Architecture … 3.5 Le stockage |
+| [004-detection-de-changement-et-requetes.md](004-detection-de-changement-et-requetes.md) | 306 | 3.6 La détection de changement … 3.7 Les requêtes |
+| [005-changements-de-structure-differes.md](005-changements-de-structure-differes.md) | 407 | 3.8 Les changements de structure différés (T-CPU-8, EX-19) |
+| [006-systemes-ressources-et-couts.md](006-systemes-ressources-et-couts.md) | 439 | 3.9 Les systèmes, leurs accès, et l'accès au monde depuis les tâches … 3.11 Ce que coûte chaque opération chaude |
+| [007-placement-hierarchie-replication-et-reflexion.md](007-placement-hierarchie-replication-et-reflexion.md) | 689 | 3.12 Le placement et la hiérarchie (D12, EX-6, EX-10, Q-14) … 3.16 Les commandes et l'accès au monde |
+| [008-multijoueur-par-defaut-et-liens-entre-entites.md](008-multijoueur-par-defaut-et-liens-entre-entites.md) | 460 | 3.17 Le multijoueur par défaut : ce que le monde porte dès P1 (DEC-136) … 3.18 Les liens entre entités (DEC-151, T-ECS-2) |
+| [009-operations-en-masse-et-plateformes.md](009-operations-en-masse-et-plateformes.md) | 167 | 3.19 Opérations en masse, groupes par clé, passage d'un monde à l'autre (DEC-151) … 3.21 Par plateforme : capacité, chemin, repli, état (DEC-142, DEC-148) |
+| [010-grands-mondes-interface-effets-et-son.md](010-grands-mondes-interface-effets-et-son.md) | 254 | 3.22 Troisième passe : grands mondes, interface, effets, son et code de jeu (DEC-185 à DEC-206) |
+| [011-api-publique.md](011-api-publique.md) | 685 | 4. API publique |
+| [012-memoire.md](012-memoire.md) | 156 | 6. Mémoire … 6.6 Ce qui borne le temps de compilation (D14, C-1) |
+| [013-surface-de-commande.md](013-surface-de-commande.md) | 271 | 9. Surface de commande … Dans l'éditeur |
+| [014-choix-de-pile-et-dependances.md](014-choix-de-pile-et-dependances.md) | 324 | Les trois critères de DEC-102 : notre ECS, ou une bibliothèque … Frontières non Rust |
+| [015-plan-de-tests-et-de-mesures.md](015-plan-de-tests-et-de-mesures.md) | 157 | 12. Plan de tests et de mesures |
+| [016-resultats-des-mesures-preparatoires.md](016-resultats-des-mesures-preparatoires.md) | 174 | Résultats de prep-ecs, et les décisions qu'ils donnent … Questions ouvertes de la fiche de prep-monde-cle : réponses (troisième passe) |
+| [017-ecarts-risques-et-questions-ouvertes.md](017-ecarts-risques-et-questions-ouvertes.md) | 191 | 13. Écarts, risques, questions ouvertes … Demandes nées de prep-ecs aux autres designs |
+| [018-seconde-passe-ce-qui-a-change.md](018-seconde-passe-ce-qui-a-change.md) | 301 | Seconde passe (2026-11-17) : ce qui a changé, et où … Ce que ce design fournit à scene.md, et ce qu'il lui laisse |
+| [019-questions-pour-le-mainteneur.md](019-questions-pour-le-mainteneur.md) | 244 | Questions pour le mainteneur … Ce qui n'a pas pu être vérifié |
+| [020-decoupage-en-lots.md](020-decoupage-en-lots.md) | 195 | 14. Découpage en lots |
 
 ## 1. Objectifs et non-objectifs
 
@@ -121,63 +120,63 @@ l'image : C-11 est sans objet. En P1, ses gains se montrent par les mesures ci-d
 | Une réflexion **statique** : aucune inscription au démarrage, aucun appel virtuel par champ sur le chemin de copie, une seule description pour les commandes, les réglages, la scène, l'éditeur et le réseau | `OBJ-F9`, `OBJ-F10` : chaque propriété est un objet à une trentaine de méthodes virtuelles ; enregistrement de toutes les classes et création de tous les objets par défaut au démarrage | test : aucune allocation ni écriture d'état global avant `main` ; banc annoncé `bench/reflect` ; banc annoncé `bench/macros-expansion` (budget : celui de `serde`, mesuré par Q-ECS8, §12 : 11,1 ms par type en build incrémental, profil dev, machine chargée ; `bevy_reflect` en coûte 58,0) |
 
 ## 2. Exigences reprises des specs
-[02-01-2-exigences-reprises-des-specs.md](002-ecs-exigences-reprises-des-specs.md)
+[002-exigences-reprises-des-specs.md](002-exigences-reprises-des-specs.md)
 ### `core-modele-objet.md`
-[02-01-2-exigences-reprises-des-specs.md](002-ecs-exigences-reprises-des-specs.md)
+[002-exigences-reprises-des-specs.md](002-exigences-reprises-des-specs.md)
 ### `reseau.md` (D12, flux 6)
-[02-01-2-exigences-reprises-des-specs.md](002-ecs-exigences-reprises-des-specs.md)
+[002-exigences-reprises-des-specs.md](002-exigences-reprises-des-specs.md)
 ### `monde.md` (ce qui touche au stockage des positions)
-[02-01-2-exigences-reprises-des-specs.md](002-ecs-exigences-reprises-des-specs.md)
+[002-exigences-reprises-des-specs.md](002-exigences-reprises-des-specs.md)
 ### Ce que `commandes.md` attend de ce design
-[02-01-2-exigences-reprises-des-specs.md](002-ecs-exigences-reprises-des-specs.md)
+[002-exigences-reprises-des-specs.md](002-exigences-reprises-des-specs.md)
 ## 3. Architecture
-[03-01-p1-3-architecture.md](003-ecs-architecture.md)
+[003-architecture-crates-identites-et-stockage.md](003-architecture-crates-identites-et-stockage.md)
 ### 3.1 Les crates et leur graphe
-[03-01-p1-3-architecture.md](003-ecs-architecture.md)
+[003-architecture-crates-identites-et-stockage.md](003-architecture-crates-identites-et-stockage.md)
 ### 3.2 Module au choix ou socle (DEC-101)
-[03-01-p1-3-architecture.md](003-ecs-architecture.md)
+[003-architecture-crates-identites-et-stockage.md](003-architecture-crates-identites-et-stockage.md)
 ### 3.3 Les entités et leurs identités
-[03-01-p1-3-architecture.md](003-ecs-architecture.md)
+[003-architecture-crates-identites-et-stockage.md](003-architecture-crates-identites-et-stockage.md)
 ### 3.4 Le registre des types
-[03-01-p1-3-architecture.md](003-ecs-architecture.md)
+[003-architecture-crates-identites-et-stockage.md](003-architecture-crates-identites-et-stockage.md)
 ### 3.5 Le stockage
-[03-01-p1-3-architecture.md](003-ecs-architecture.md)
+[003-architecture-crates-identites-et-stockage.md](003-architecture-crates-identites-et-stockage.md)
 ### 3.6 La détection de changement
-[03-01-p1-3-architecture.md](003-ecs-architecture.md)
+[003-architecture-crates-identites-et-stockage.md](003-architecture-crates-identites-et-stockage.md)
 ### 3.7 Les requêtes
-[03-01-p1-3-architecture.md](003-ecs-architecture.md)
+[003-architecture-crates-identites-et-stockage.md](003-architecture-crates-identites-et-stockage.md)
 ### 3.8 Les changements de structure différés (T-CPU-8, EX-19)
-[03-02-p1-3-8-les-changements-de-structure-dif.md](005-ecs-les-changements-de-structure-dif.md)
+[005-changements-de-structure-differes.md](005-changements-de-structure-differes.md)
 ### 3.9 Les systèmes, leurs accès, et l'accès au monde depuis les tâches
-[03-02-p1-3-8-les-changements-de-structure-dif.md](005-ecs-les-changements-de-structure-dif.md)
+[005-changements-de-structure-differes.md](005-changements-de-structure-differes.md)
 ### 3.10 Les ressources et les événements
-[03-02-p1-3-8-les-changements-de-structure-dif.md](005-ecs-les-changements-de-structure-dif.md)
+[005-changements-de-structure-differes.md](005-changements-de-structure-differes.md)
 ### 3.11 Ce que coûte chaque opération chaude
-[03-02-p1-3-8-les-changements-de-structure-dif.md](005-ecs-les-changements-de-structure-dif.md)
+[005-changements-de-structure-differes.md](005-changements-de-structure-differes.md)
 ### 3.12 Le placement et la hiérarchie (D12, EX-6, EX-10, Q-14)
-[03-03-3-12-le-placement-et-la-hierarchie-d12.md](007-ecs-le-placement-et-la-hierarchie-d12.md)
+[007-placement-hierarchie-replication-et-reflexion.md](007-placement-hierarchie-replication-et-reflexion.md)
 ### 3.13 La réplication, prévue dès maintenant (D12)
-[03-03-3-12-le-placement-et-la-hierarchie-d12.md](007-ecs-le-placement-et-la-hierarchie-d12.md)
+[007-placement-hierarchie-replication-et-reflexion.md](007-placement-hierarchie-replication-et-reflexion.md)
 ### 3.14 La réflexion (`t3dd_reflect`)
-[03-03-3-12-le-placement-et-la-hierarchie-d12.md](007-ecs-le-placement-et-la-hierarchie-d12.md)
+[007-placement-hierarchie-replication-et-reflexion.md](007-placement-hierarchie-replication-et-reflexion.md)
 ### 3.15 Ce que le monde fournit à `scene.md`, et ce qu'il lui laisse
-[03-03-3-12-le-placement-et-la-hierarchie-d12.md](007-ecs-le-placement-et-la-hierarchie-d12.md)
+[007-placement-hierarchie-replication-et-reflexion.md](007-placement-hierarchie-replication-et-reflexion.md)
 ### 3.16 Les commandes et l'accès au monde
-[03-03-3-12-le-placement-et-la-hierarchie-d12.md](007-ecs-le-placement-et-la-hierarchie-d12.md)
+[007-placement-hierarchie-replication-et-reflexion.md](007-placement-hierarchie-replication-et-reflexion.md)
 ### 3.17 Le multijoueur par défaut : ce que le monde porte dès P1 (DEC-136)
-[03-04-p1-3-17-le-multijoueur-par-defaut-ce-qu.md](008-ecs-le-multijoueur-par-defaut-ce-qu.md)
+[008-multijoueur-par-defaut-et-liens-entre-entites.md](008-multijoueur-par-defaut-et-liens-entre-entites.md)
 ### 3.18 Les liens entre entités (DEC-151, T-ECS-2)
-[03-04-p1-3-17-le-multijoueur-par-defaut-ce-qu.md](008-ecs-le-multijoueur-par-defaut-ce-qu.md)
+[008-multijoueur-par-defaut-et-liens-entre-entites.md](008-multijoueur-par-defaut-et-liens-entre-entites.md)
 ### 3.19 Opérations en masse, groupes par clé, passage d'un monde à l'autre (DEC-151)
-[03-04-p1-3-17-le-multijoueur-par-defaut-ce-qu.md](008-ecs-le-multijoueur-par-defaut-ce-qu.md)
+[008-multijoueur-par-defaut-et-liens-entre-entites.md](008-multijoueur-par-defaut-et-liens-entre-entites.md)
 ### 3.20 Ce que P1 prévoit pour les autres usages, sans le coder
-[03-04-p1-3-17-le-multijoueur-par-defaut-ce-qu.md](008-ecs-le-multijoueur-par-defaut-ce-qu.md)
+[008-multijoueur-par-defaut-et-liens-entre-entites.md](008-multijoueur-par-defaut-et-liens-entre-entites.md)
 ### 3.21 Par plateforme : capacité, chemin, repli, état (DEC-142, DEC-148)
-[03-04-p1-3-17-le-multijoueur-par-defaut-ce-qu.md](008-ecs-le-multijoueur-par-defaut-ce-qu.md)
+[008-multijoueur-par-defaut-et-liens-entre-entites.md](008-multijoueur-par-defaut-et-liens-entre-entites.md)
 ### 3.22 Troisième passe : grands mondes, interface, effets, son et code de jeu (DEC-185 à DEC-206)
-[03-05-3-22-troisieme-passe-grands-mondes-int.md](010-ecs-troisieme-passe-grands-mondes-int.md)
+[010-grands-mondes-interface-effets-et-son.md](010-grands-mondes-interface-effets-et-son.md)
 ## 4. API publique
-[04-01-4-api-publique.md](011-ecs-api-publique.md)
+[011-api-publique.md](011-api-publique.md)
 ## 5. Modèle d'exécution
 
 Un pas est **un seul graphe**, celui de `frame.md` §3.7 (forme R1, acceptée par
@@ -243,19 +242,19 @@ touchent à aucune donnée de composant. Entre deux barrières, les seules atten
 dépendances du graphe, qui viennent des accès déclarés.
 
 ## 6. Mémoire
-[06-01-6-memoire.md](012-ecs-memoire.md)
+[012-memoire.md](012-memoire.md)
 ### 6.1 Disposition
-[06-01-6-memoire.md](012-ecs-memoire.md)
+[012-memoire.md](012-memoire.md)
 ### 6.2 Allocateurs et durées de vie
-[06-01-6-memoire.md](012-ecs-memoire.md)
+[012-memoire.md](012-memoire.md)
 ### 6.3 Budget d'allocation par frame
-[06-01-6-memoire.md](012-ecs-memoire.md)
+[012-memoire.md](012-memoire.md)
 ### 6.4 Ce que la machine change, et ce qu'elle ne change pas (DEC-105)
-[06-01-6-memoire.md](012-ecs-memoire.md)
+[012-memoire.md](012-memoire.md)
 ### 6.5 Quand rien ne change
-[06-01-6-memoire.md](012-ecs-memoire.md)
+[012-memoire.md](012-memoire.md)
 ### 6.6 Ce qui borne le temps de compilation (D14, C-1)
-[06-01-6-memoire.md](012-ecs-memoire.md)
+[012-memoire.md](012-memoire.md)
 ## 7. Défauts évités
 
 | # | S'applique ? | Réponse du design | Vérification |
@@ -433,21 +432,21 @@ logique de jeu Rust, monde compris, est compilée en WebAssembly. **Chemin 2**, 
 | photo et retour en arrière, composants prédits (DEC-136) | perdus : ni l'option `rollback` ni piste qui prédit ; `predicted` reste une donnée sans effet ; le multijoueur du moteur web est à `export-web.md` | à décider par `export-web-webgpu.md` (P8b) ; rien en P1 |
 
 ## 9. Surface de commande
-[09-01-9-surface-de-commande.md](013-ecs-surface-de-commande.md)
+[013-surface-de-commande.md](013-surface-de-commande.md)
 ### Réglages
-[09-01-9-surface-de-commande.md](013-ecs-surface-de-commande.md)
+[013-surface-de-commande.md](013-surface-de-commande.md)
 ### Dans l'éditeur
-[09-01-9-surface-de-commande.md](013-ecs-surface-de-commande.md)
+[013-surface-de-commande.md](013-surface-de-commande.md)
 ## 10. Stack et dépendances
 
 ### Les trois critères de DEC-102 : notre ECS, ou une bibliothèque
-[10-01-les-trois-criteres-de-dec-102-notre-ec.md](014-ecs-les-trois-criteres-de-dec-102-notre-ec.md)
+[014-choix-de-pile-et-dependances.md](014-choix-de-pile-et-dependances.md)
 ### Les trois critères pour la réflexion
-[10-01-les-trois-criteres-de-dec-102-notre-ec.md](014-ecs-les-trois-criteres-de-dec-102-notre-ec.md)
+[014-choix-de-pile-et-dependances.md](014-choix-de-pile-et-dependances.md)
 ### Les trois critères pour l'analyse des macros
-[10-01-les-trois-criteres-de-dec-102-notre-ec.md](014-ecs-les-trois-criteres-de-dec-102-notre-ec.md)
+[014-choix-de-pile-et-dependances.md](014-choix-de-pile-et-dependances.md)
 ### Licences, sur toute la chaîne
-[10-01-les-trois-criteres-de-dec-102-notre-ec.md](014-ecs-les-trois-criteres-de-dec-102-notre-ec.md)
+[014-choix-de-pile-et-dependances.md](014-choix-de-pile-et-dependances.md)
 
 Lignes de tableau citant une dépendance, copiées ici pour les contrôles (le texte intact est dans la partie ci-dessus) :
 
@@ -456,12 +455,14 @@ Lignes de tableau citant une dépendance, copiées ici pour les contrôles (le t
 | `proc-macro2` | 1.0.107 | défaut | MIT OR Apache-2.0 | `unicode-ident` | admise |
 | `atomic_refcell` (`t3dd_ecs`, forme B) | 0.1.14 | défaut | Apache-2.0 OR MIT | aucune | admise ; proposée par `ordonnanceur.md`, qui la pèse sur les trois critères de DEC-102 (son §10) |
 | `serde` (`t3dd_reflect`, feature `serde`, sans dérivation) | 1.0.229 | `default-features = false`, `std` | MIT OR Apache-2.0 | `serde_core` 1.0.229 (idem) | admise ; déjà dans la stack (`04-stack-imposee.md`) |
+
 ### Frontières non Rust
-[10-01-les-trois-criteres-de-dec-102-notre-ec.md](014-ecs-les-trois-criteres-de-dec-102-notre-ec.md)
+[014-choix-de-pile-et-dependances.md](014-choix-de-pile-et-dependances.md)
 
 Lignes de tableau citant une dépendance, copiées ici pour les contrôles (le texte intact est dans la partie ci-dessus) :
 
 | **essai D** : `Serialize` et `DeserializeSeed` écrits une fois pour une valeur réfléchie, sans dérivation `serde` ; aller-retour par `serde_json` | **compile et tourne** ; aller-retour exact ; valeur hors bornes et champ inconnu refusés avec le nom du champ |
+
 ## 11. Alternatives rejetées
 
 | Alternative | Pourquoi elle était envisageable | Pourquoi elle est rejetée |
@@ -514,54 +515,135 @@ Lignes de tableau citant une dépendance, copiées ici pour les contrôles (le t
 | Prédire tous les composants d'un client, sans drapeau | rien à déclarer | une resimulation rejouerait le monde entier : 24 pas d'un monde de 2 ms coûtent 48 ms, hors d'une image ; l'étude et Unity limitent la prédiction à ce que le client touche |
 
 ## 12. Plan de tests et de mesures
-[12-01-p1-12-plan-de-tests-et-de-mesures.md](015-ecs-plan-de-tests-et-de-mesures.md)
+[015-plan-de-tests-et-de-mesures.md](015-plan-de-tests-et-de-mesures.md)
 ### Résultats de `prep-ecs`, et les décisions qu'ils donnent
-[12-01-p1-12-plan-de-tests-et-de-mesures.md](015-ecs-plan-de-tests-et-de-mesures.md)
+[015-plan-de-tests-et-de-mesures.md](015-plan-de-tests-et-de-mesures.md)
 ### Tests et bancs de la troisième passe
-[12-01-p1-12-plan-de-tests-et-de-mesures.md](015-ecs-plan-de-tests-et-de-mesures.md)
+[015-plan-de-tests-et-de-mesures.md](015-plan-de-tests-et-de-mesures.md)
 ### Questions ouvertes des fiches de bancs : réponses (seconde passe)
-[12-01-p1-12-plan-de-tests-et-de-mesures.md](015-ecs-plan-de-tests-et-de-mesures.md)
+[015-plan-de-tests-et-de-mesures.md](015-plan-de-tests-et-de-mesures.md)
 ### Questions ouvertes de la fiche de `prep-monde-cle` : réponses (troisième passe)
-[12-01-p1-12-plan-de-tests-et-de-mesures.md](015-ecs-plan-de-tests-et-de-mesures.md)
+[015-plan-de-tests-et-de-mesures.md](015-plan-de-tests-et-de-mesures.md)
 ## 13. Écarts, risques, questions ouvertes
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](017-ecs-ecarts-risques-questions-ouvertes.md)
+[017-ecarts-risques-et-questions-ouvertes.md](017-ecarts-risques-et-questions-ouvertes.md)
 ### Préparation de la validation sans les mesures (DEC-223, 2026-11-19)
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](017-ecs-ecarts-risques-questions-ouvertes.md)
+[017-ecarts-risques-et-questions-ouvertes.md](017-ecarts-risques-et-questions-ouvertes.md)
 ### Quatrième passe d'amendement (2026-11-19) : relecture de cohérence, ce qui a changé, et où
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](017-ecs-ecarts-risques-questions-ouvertes.md)
+[017-ecarts-risques-et-questions-ouvertes.md](017-ecarts-risques-et-questions-ouvertes.md)
 ### Troisième passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](017-ecs-ecarts-risques-questions-ouvertes.md)
+[017-ecarts-risques-et-questions-ouvertes.md](017-ecarts-risques-et-questions-ouvertes.md)
 ### Seconde passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](017-ecs-ecarts-risques-questions-ouvertes.md)
+[017-ecarts-risques-et-questions-ouvertes.md](017-ecarts-risques-et-questions-ouvertes.md)
 ### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](017-ecs-ecarts-risques-questions-ouvertes.md)
+[017-ecarts-risques-et-questions-ouvertes.md](017-ecarts-risques-et-questions-ouvertes.md)
 ### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](017-ecs-ecarts-risques-questions-ouvertes.md)
+[017-ecarts-risques-et-questions-ouvertes.md](017-ecarts-risques-et-questions-ouvertes.md)
 ### Demandes nées de `prep-ecs` aux autres designs
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](017-ecs-ecarts-risques-questions-ouvertes.md)
+[017-ecarts-risques-et-questions-ouvertes.md](017-ecarts-risques-et-questions-ouvertes.md)
 ### Seconde passe (2026-11-17) : ce qui a changé, et où
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](017-ecs-ecarts-risques-questions-ouvertes.md)
+[017-ecarts-risques-et-questions-ouvertes.md](017-ecarts-risques-et-questions-ouvertes.md)
 ### Écarts au brief et aux règles
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](017-ecs-ecarts-risques-questions-ouvertes.md)
+[017-ecarts-risques-et-questions-ouvertes.md](017-ecarts-risques-et-questions-ouvertes.md)
 ### Risques
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](017-ecs-ecarts-risques-questions-ouvertes.md)
+[017-ecarts-risques-et-questions-ouvertes.md](017-ecarts-risques-et-questions-ouvertes.md)
 ### Réponses aux attentes des autres designs
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](017-ecs-ecarts-risques-questions-ouvertes.md)
+[017-ecarts-risques-et-questions-ouvertes.md](017-ecarts-risques-et-questions-ouvertes.md)
 ### Ce que ce design fournit à `scene.md`, et ce qu'il lui laisse
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](017-ecs-ecarts-risques-questions-ouvertes.md)
+[017-ecarts-risques-et-questions-ouvertes.md](017-ecarts-risques-et-questions-ouvertes.md)
 ### Questions pour le mainteneur
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](017-ecs-ecarts-risques-questions-ouvertes.md)
+[017-ecarts-risques-et-questions-ouvertes.md](017-ecarts-risques-et-questions-ouvertes.md)
 ### Ce qui n'a pas pu être vérifié
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](017-ecs-ecarts-risques-questions-ouvertes.md)
+[017-ecarts-risques-et-questions-ouvertes.md](017-ecarts-risques-et-questions-ouvertes.md)
 ## 14. Découpage en lots
-[14-01-14-decoupage-en-lots.md](020-ecs-decoupage-en-lots.md)
-## 15. Amendements
+[020-decoupage-en-lots.md](020-decoupage-en-lots.md)
+## 15. Décisions intégrées
 
-Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
+Les anciennes précisions de ce design sont écrites dans le texte des parties, sous le titre « Précisions de cette partie » de chacune ; une précision plus récente (numéro plus haut) l'emporte sur une plus ancienne. Cette liste dit, pour chaque ancien numéro, son sujet et la partie qui le porte.
 
-| Fichier | Amendements | Lignes |
-|---|---|---|
-| [amendements/README.md](../../P1/004-core-modele-objet/ecs/amendements/README.md) | 1-43, 44-57, 60-80 | 96 |
+| Précision | Sujet | Partie |
+|:--:|---|---|
+| 1 | Chemin de champ dans le socle ; clé hecs conditionnelle (DEC-227) | [007](007-placement-hierarchie-replication-et-reflexion.md) |
+| 2 | Réflexion : précisions venues d'ecs-L1 | [007](007-placement-hierarchie-replication-et-reflexion.md) |
+| 3 | Réflexion : défauts du premier tour de relecture d'ecs-L1 | [007](007-placement-hierarchie-replication-et-reflexion.md) |
+| 4 | Réflexion : défauts du deuxième tour d'ecs-L1 | [007](007-placement-hierarchie-replication-et-reflexion.md) |
+| 5 | Réflexion : écarts de conformité d'ecs-L1 | [007](007-placement-hierarchie-replication-et-reflexion.md) |
+| 6 | Dérivation : ce que le lot ecs-L2 a trouvé | [011](011-api-publique.md) |
+| 7 | Monde : ce que le lot ecs-L3 a précisé | [011](011-api-publique.md) |
+| 8 | Demandes de commandes-L1 à la réflexion | [007](007-placement-hierarchie-replication-et-reflexion.md) |
+| 9 | Dérivation : défauts de la relecture d'ecs-L2 | [007](007-placement-hierarchie-replication-et-reflexion.md) |
+| 10 | Réflexion : défauts trouvés par les tests de commandes-L1 | [007](007-placement-hierarchie-replication-et-reflexion.md) |
+| 11 | Monde : défauts de la relecture d'ecs-L3 | [011](011-api-publique.md) |
+| 12 | Monde : défauts du deuxième tour d'ecs-L3 | [003](003-architecture-crates-identites-et-stockage.md) |
+| 13 | ecs-L2 se fusionne avant commandes-L1 ; seconde passe ecs-L2b | [020](020-decoupage-en-lots.md) |
+| 14 | Dérivation : écarts de conformité d'ecs-L2 | [020](020-decoupage-en-lots.md) |
+| 15 | Monde : défauts du troisième tour d'ecs-L3 | [011](011-api-publique.md) |
+| 16 | Monde : écarts de conformité d'ecs-L3 | [011](011-api-publique.md) |
+| 17 | Demandes de scene-L1 à la réflexion | [004](004-detection-de-changement-et-requetes.md) |
+| 18 | Dérivation : ce que l'écriture d'ecs-L2b a précisé | [020](020-decoupage-en-lots.md) |
+| 19 | Demandes de la conformité de commandes-L2 à la réflexion | [020](020-decoupage-en-lots.md) |
+| 20 | Requêtes et détection de changement : ce que l'écriture d'ecs-L4 a précisé | [011](011-api-publique.md) |
+| 21 | Requêtes : décisions de la relecture complète d'ecs-L4 | [006](006-systemes-ressources-et-couts.md) |
+| 22 | Changements différés : ce que l'écriture d'ecs-L5 a montré | [003](003-architecture-crates-identites-et-stockage.md) |
+| 23 | Changements différés : décisions de la relecture d'ecs-L5 | [003](003-architecture-crates-identites-et-stockage.md) |
+| 24 | Emprunt du magasin par tâche ; graphe de systèmes ; arrêt d'ecs-L6 | [006](006-systemes-ressources-et-couts.md), [011](011-api-publique.md) |
+| 25 | Tout est réglable : valeurs en dur levées avant la fusion de `core-LT5` (DEC-236) | [003](003-architecture-crates-identites-et-stockage.md), [011](011-api-publique.md), [013](013-surface-de-commande.md) |
+| 26 | Demandes de frame-L3 au monde | [011](011-api-publique.md) |
+| 27 | Hiérarchie : propagation sur tous les cœurs ; découpe d'ecs-L7 | [007](007-placement-hierarchie-replication-et-reflexion.md) |
+| 28 | Demandes de la relecture de frame-L3 | [006](006-systemes-ressources-et-couts.md) |
+| 29 | Table de hiérarchie en pages à numéro stable | [007](007-placement-hierarchie-replication-et-reflexion.md) |
+| 30 | Conformité finale d'ecs-L7b | [011](011-api-publique.md) |
+| 31 | Seconde relecture d'ecs-L7 : résultat faux, à-coups, coûts | [004](004-detection-de-changement-et-requetes.md), [007](007-placement-hierarchie-replication-et-reflexion.md), [015](015-plan-de-tests-et-de-mesures.md) |
+| 32 | Commandes destructrices : garder de quoi revenir (DEC-270) | [013](013-surface-de-commande.md) |
+| 33 | Accord de défaut : aucune liste de choix non vide | [007](007-placement-hierarchie-replication-et-reflexion.md) |
+| 34 | Précisions et défauts relevés par les branches du gardien du code | [005](005-changements-de-structure-differes.md) |
+| 35 | Audit du code : défauts et précisions de l'ECS | [005](005-changements-de-structure-differes.md) |
+| 36 | Aides d'essai de l'ECS écrites une fois | [015](015-plan-de-tests-et-de-mesures.md) |
+| 37 | Coûts de la propagation remis à l'état de départ | [007](007-placement-hierarchie-replication-et-reflexion.md) |
+| 38 | Liaison au stockage lue une fois ; monde des essais | [011](011-api-publique.md) |
+| 39 | Précisions du code de l'audit : nœud coupé, liaison par nœud | [005](005-changements-de-structure-differes.md) |
+| 40 | Marche des références en lecture | [005](005-changements-de-structure-differes.md) |
+| 41 | Une seule FNV-1a, employée partout | [011](011-api-publique.md) |
+| 42 | Table des références d'un gel ; marche bornée par un chemin | [005](005-changements-de-structure-differes.md) |
+| 43 | Monde d'essai d'une liste de modules écrit une fois | [015](015-plan-de-tests-et-de-mesures.md) |
+| 44 | Demandes d'ecs-L8 aux autres designs | [013](013-surface-de-commande.md) |
+| 45 | Première lecture : tout voir à since égal 0 | [004](004-detection-de-changement-et-requetes.md) |
+| 46 | Passes de profondeur et sortie en un déplacement (ecs-L7c) | [007](007-placement-hierarchie-replication-et-reflexion.md) |
+| 47 | Sorties du journal de structure précisées | [004](004-detection-de-changement-et-requetes.md) |
+| 48 | Budget d'un lot de service lisible | [011](011-api-publique.md) |
+| 49 | Identité exacte d'un type dans sa description | [007](007-placement-hierarchie-replication-et-reflexion.md) |
+| 50 | Verdicts et table des références rangés par identité | [005](005-changements-de-structure-differes.md) |
+| 51 | Mémoire de l'ECS comptée juste | [012](012-memoire.md) |
+| 52 | Réponses aux demandes d'ecs-L8 | [013](013-surface-de-commande.md) |
+| 53 | Fichiers et précisions d'ecs-L7d | [006](006-systemes-ressources-et-couts.md) |
+| 54 | Ajout de plusieurs types droit à l'archétype d'arrivée | [003](003-architecture-crates-identites-et-stockage.md) |
+| 55 | Valeur neuve d'un réglage du graphe de pas : recompilation | [004](004-detection-de-changement-et-requetes.md) |
+| 56 | Lot de création réemployé sans allouer | [005](005-changements-de-structure-differes.md) |
+| 57 | Graphe de pas de chaque monde : un seul circuit | [006](006-systemes-ressources-et-couts.md) |
+| 60 | Événement poussé et erreurs gardées en un appel | [011](011-api-publique.md) |
+| 61 | Placement global de la racine : oracle d'essai | [015](015-plan-de-tests-et-de-mesures.md) |
+| 62 | Ensembles de drapeaux écrits par la macro du socle | [011](011-api-publique.md) |
+| 63 | Vérification d'une valeur donnée typée | [011](011-api-publique.md) |
+| 64 | Réflexion des choix fermés des crates du socle | [007](007-placement-hierarchie-replication-et-reflexion.md) |
+| 65 | L'ensemble ecs.spatial est sa propre valeur | [007](007-placement-hierarchie-replication-et-reflexion.md) |
+| 66 | Champ aplati dans son propriétaire | [007](007-placement-hierarchie-replication-et-reflexion.md) |
+| 67 | Module ecs en constante publique ; noms tenus par déclaration | [003](003-architecture-crates-identites-et-stockage.md) |
+| 68 | Attribut `#[system(passes = …)]` : chemin de la constante du réglage | [012](012-memoire.md) |
+| 69 | Ligne d'une valeur trop loin : code du refus | [005](005-changements-de-structure-differes.md) |
+| 70 | Plan, parcours et construction d'un système : blocs et lignes | [011](011-api-publique.md) |
+| 71 | Refus d'une autre crate : `EcsError::Refused` | [011](011-api-publique.md) |
+| 72 | FNV-1a dans le socle ; noms des lignes du journal | [007](007-placement-hierarchie-replication-et-reflexion.md) |
+| 73 | Champs, variante courante et enveloppe d'un champ réfléchis | [007](007-placement-hierarchie-replication-et-reflexion.md) |
+| 74 | Commandes du monde nommées par leur déclaration | [013](013-surface-de-commande.md) |
+| 75 | Départ d'ecs-L10 : prises de la photo, cimetière, trois temps | [020](020-decoupage-en-lots.md) |
+| 76 | ecs-L8b coupé en deux temps | [020](020-decoupage-en-lots.md) |
+| 77 | Échéance d'une porte de cadence : pas de réouverture | [004](004-detection-de-changement-et-requetes.md) |
+| 78 | Monde vide d'un essai écrit une fois | [015](015-plan-de-tests-et-de-mesures.md) |
+| 79 | Fin du premier temps d'ecs-L8b : liens, pause, world.status | [013](013-surface-de-commande.md) |
+| 80 | Écriture en place d'une valeur réfléchie | [011](011-api-publique.md) |
+| 81 | Ligne de colonne détachée déplacée sans être jetée | [005](005-changements-de-structure-differes.md) |
+| 82 | État des nœuds de photo ; réserve ; réglages de la mémoire de retour | [008](008-multijoueur-par-defaut-et-liens-entre-entites.md) |
+| 83 | Démonstration de l'exemple : ce que demande ecs-L8c | [008](008-multijoueur-par-defaut-et-liens-entre-entites.md) |
+| 84 | Voies des écrivains différés égalisées à chaque application | [005](005-changements-de-structure-differes.md) |
 
 ## 16. Validation
 

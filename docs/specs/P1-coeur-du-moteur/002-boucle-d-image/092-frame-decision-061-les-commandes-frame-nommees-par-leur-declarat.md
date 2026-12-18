@@ -1,9 +1,0 @@
-# frame — amendement 61
-Index : [frame.md](001-frame-sommaire-et-validation.md) · [amendements](../../P1/002-core-boucle-de-frame/README.md)
-
-**Amendement 61, « Les commandes `frame.*` nommées par leur déclaration »** — **validé par le mainteneur le 2026-12-16 (questionnaire).** (2026-12-15 ; écrit par l'implémenteur de `lot/doublons-53-noms-de-commandes`, parti de `develop` à `969a2056a`, pour la chasse aux doublons ; le mainteneur est absent (DEC-090) ; numéro vérifié libre le 2026-12-15 sur `develop`, sur toutes les branches locales et dans tous les arbres de travail ; note jumelle de `commandes.md` amendement 107, qui porte le détail et l'état de l'art (DEC-313) ; **aucune promesse retirée** (DEC-264), aucun réglage, code d'erreur ni commande neufs, aucun `unsafe`, aucune dépendance neuve ; **aucun texte écrit ne change**). Le statut et le bloc « Validation » ne changent pas.
-
-| # | Ce qui change | Où |
-|:--:|---------------|----|
-| 1 | **`t3dd_frame::commands::*Command`** (neufs, publics, tous les marqueurs de `frame.*` : l'ensemble marqué `#[command_set(markers)]`, `commandes.md` amendement 107 point 9, ses fonctions privées, un seul `pub use declared::markers::*;`) : les marqueurs que prennent les conseils de la boucle (`conductor`, `publish`, `track`, `interp`), la façade (`engine_commands/tracks.rs`) et les essais ; `t3dd_frame` vérifie `t3dd_command::grammar::cited_below::FRAME_TRACK_LIST`, cité par `t3dd_command` et `t3dd_ecs` sous lui. Les conseils `memory.status` et `name.status`, déclarés par la façade au-dessus, prennent `cited_below::{MEMORY_STATUS, NAME_STATUS}` ; `setting.set` et `setting.describe` le marqueur de `t3dd_settings`, `task.*` celui de `t3dd_tasks`. Trois essais (`stages_in_play.rs`, `suite_publication.rs`, `l6_status.rs`) prennent `t3dd_command::test_support::result_now` au lieu de leur copie | `crates/t3dd_frame/src/commands/{mod,declared}.rs` et les fichiers des conseils |
-| 2 | **Coût** : aucun | — |

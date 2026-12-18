@@ -117,7 +117,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | Crate | Chantier | Design | Rôle |
 |-------|:---:|--------|------|
 | `t3dd_ui` | P3 | `001-interface-de-jeu-sommaire-et-validation.md` | Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes. |
-| `t3dd_controls` | P3 | `014-editeur-sommaire-et-validation.md` | The controls of the interface, each written once: fields, lists, trees, menus, tabs, their drawing on the processor, their text and icons. |
+| `t3dd_controls` | P3 | `009-editeur-sommaire-et-validation.md` | The controls of the interface, each written once: fields, lists, trees, menus, tabs, their drawing on the processor, their text and icons. |
 | `t3dd_physics` | P5 | `physique.md` | Jolt physics driven by the engine task scheduler. |
 | `t3dd_world` | P6 | `monde.md` | Spatial cells, cell streaming and 64-bit world positions. |
 | `t3dd_animation` | P6 | `animation.md` | Skeletal animation, GPU skinning, blending, state machines, IK, retargeting and ragdoll. |
@@ -140,7 +140,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_project` | P1 | `001-core-sommaire-et-validation.md` | Tooling for a game project: module list, catalogue and presence proofs; never linked into a host. |
 | `t3dd_project_settings` | P1 | `001-core-sommaire-et-validation.md` | The settings project.* of the tools of a game project, each declared once: the build marks, the proof of presence, the creation, the programs of the toolchain and of git; linked by the tool and by the editor, never by a game. |
 | `t3dd_process_transport` | P1 | `001-core-sommaire-et-validation.md` | The transport of a command provider by a child process: its launch, its whole process tree stopped, its end awaited without polling, its event lines read as they come; and the wait without reaping that the tooling shares. |
-| `t3dd_editor` | P3 | `014-editeur-sommaire-et-validation.md` | First editor: panels, windows, settings window, commands; built on t3dd_controls. |
+| `t3dd_editor` | P3 | `009-editeur-sommaire-et-validation.md` | First editor: panels, windows, settings window, commands; built on t3dd_controls. |
 | `t3dd_import` | P4 | `assets.md` | Source asset import. |
 | `t3dd_cook` | P4 | `assets.md` | Incremental content-addressed cook and hot asset reload. |
 | `t3dd_bundle` | P7 | `application-native.md` | Builds, bundles and signs a native game application. |

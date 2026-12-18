@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | VALIDÉ |
-| **Date** | 2026-11-17 (troisième passe, après la relecture de conformité du commit `35b7bf8` ; ce qui a changé à chaque passe est listé en §13 ; les choix qui portaient `[à mesurer : banc préparatoire, Q-SC…]` sont tranchés depuis la mesure du banc préparatoire `prep-scene-formats` (`bench/resultats/P1/prep-scene-formats.json`, commit `6515a8d`, DEC-124 ; décisions et chiffres au §12, « Résultats de `prep-scene-formats` ») ; la table et les règles sont en §12, ceux marqués `[à mesurer : bench/…]` les bancs annoncés ; aucun point ne reste à accorder avec un autre design, §13 ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108 et DEC-116, §13 ; puis deux chiffres corrigés après l'audit des bancs préparatoires de P1, points SC-1 et SC-2, sans décision changée, §13 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : mêmes identités sur un serveur et chez un client, empreinte d'un document pour la connexion, chargement sur un serveur sans fenêtre ; §3.18 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : liste des modules que l'hôte n'accueille pas reçue par le chargement, sans dépendance à `t3dd_module`, état de l'art ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (chargement d'une paire en pause, `scene.pair_running`) ; puis la troisième relecture de conformité de DEC-136 reprise (DEC-169) ; puis la neuvième relecture de conformité de DEC-136 reprise (lots du nœud S4 d'origine service) ; puis la onzième relecture de conformité de DEC-136 reprise (éditions et projections vers une paire en marche refusées) ; puis, le 2026-11-18, la **seconde passe d'amendement**, qui reporte ce qui a été tranché depuis la soumission (DEC-142 à DEC-184 ; études `etude-p1-commandes-reglages-scene.md`, `etude-equipe.md`, `etude-debug.md`, `etude-usages-hors-jeu.md`, `etude-assets-streaming.md`, `etude-pnj-navigation.md`) : fusion à trois voies et pilote de fusion de git en P1 (DEC-143), diff sémantique, écrire du TOML 1.0 et lire le 1.1, fichiers d'or, schéma des composants dans le projet, lien vers un asset par son identité, migration seulement des objets touchés, pistes et courbes à temps entier, charge différée, clé de source et métadonnées libres, clés réservées pour la suite, texte non fiable, table des chemins par plateforme, et la condition « paire en marche » refaite à l'application d'un paquet (remarque R-a) ; §3.19 à §3.21 nouvelles, table en tête du §13 ; puis la relecture de conformité de la seconde passe reprise : format des codes temporels, nom unique du budget d'une famille, techniques de DEC-150 au §8, tables par plateforme à une colonne par plateforme, réponses aux questions des fiches de bancs au §12 ; puis, le 2026-11-18, la **troisième passe d'amendement** (DEC-185 à DEC-210 ; études de l'audio, de l'interface en jeu, des grands mondes, des effets visuels, du code de jeu et de l'éditeur ; familles T-AUD, T-UI, T-MON, T-EFX, T-JEU de la règle 03) : cellules et écarts, projection pure d'une cellule, écrans en documents à clés de texte, piste de son, effets sauvés par leur graine, migration en mémoire, sauvegarde de partie, points d'accroche de l'éditeur ; §3.22 nouvelle ; table en tête du §13) ; **2026-11-19, passe de cohérence** : le design **repasse devant le mainteneur** (DEC-219 : l'accord de DEC-125 portait sur le commit `5c8df84`, le bloc « Validation » n'a jamais été rempli, le statut reste `SOUMIS`) ; §15 « Amendements » rempli (tout ce qui a changé depuis `5c8df84`) ; flottants : `ryu` pour les `f32` de scène, `zmij` ailleurs (DEC-221) ; `zmij` et `memchr` dits retenus ; commandes `history.*` renvoyées à la table de `commandes.md` §9.1 ; domaine `task` au singulier ; règles 1, 2 et 7 du banc préparatoire relues avec DEC-130 ; table en tête du §13 |
+| **Date** | 2026-11-17 ; validé le 2026-11-19 (DEC-225). Les passes d'écriture avant la validation sont listées en §13 ; les précisions venues ensuite sont écrites dans le texte (§15, « Décisions intégrées »). |
 | **Specs d'entrée** | `docs/specs/000-etudes/004-core-modele-objet/etude-reference.md` (4.7 à 4.10, S12 à S16, §7, CL-21 à CL-35, `OBJ-F25` à `OBJ-F37`, EX-21 à EX-31, Q-15 à Q-22) ; `docs/specs/000-etudes/007-pilotage-et-automatisation/etude-reference.md` (EX-8, EX-10, EX-11, Q-3, Q-5, Q-10, Q-12) ; à connaître : `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md`, `monde.md` ; étude `docs/specs/000-etudes/007-pilotage-et-automatisation/etudes/trillion3d-actions-et-mcp.md` (§3.4, §4, §5) |
 | **Crates concernées** | `t3dd_scene` |
 | **Designs dont celui-ci dépend** | `ecs.md` (sa base : §3.15 ; `d26ac42`), `frame.md` (`d740c20`), `reglages.md` (`2b6b613`), `ordonnanceur.md` (`d740c20`), `core.md` (`d740c20`) et `commandes.md` (`1773564`) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité, avec les treize points tranchés au tour d'accord final ; ce que ce design attend de chacun et lui fournit est en §13 |
@@ -31,24 +31,23 @@ design fait mieux dans tous les cas, quelle que soit la réponse.
 
 ## Parties du document
 
-Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; cet index garde le titre, la table, les sections tenues par les contrôles (§7, §8, §16, Statut) et, pour chaque section déplacée, son titre avec le lien vers sa partie.
+Le texte de ce design est rangé en parties ; cet index garde le titre, la table, les sections tenues par les contrôles (§7, §8, §16, Statut) et, pour chaque section déplacée, son titre avec le lien vers sa partie.
 
 | Partie | Lignes | Contenu |
 |---|---|---|
-| [02-01-2-exigences-reprises-des-specs.md](002-scene-exigences-reprises-des-specs.md) | 90 | 2. Exigences reprises des specs … Ce que les autres designs attendent de celui-ci |
-| [03-01-p1-3-architecture.md](003-scene-architecture.md) | 423 | 3. Architecture … 3.7 Les valeurs sont gravées, pas héritées |
-| [03-01-p2-3-8-les-identites.md](004-scene-les-identites.md) | 210 | 3.8 Les identités … 3.10 Plusieurs documents |
-| [03-02-p1-3-11-la-projection.md](005-scene-la-projection.md) | 364 | 3.11 La projection … 3.13 L'enregistrement |
-| [03-02-p2-3-14-les-editions-et-l-annulation.md](006-scene-les-editions-et-l-annulation.md) | 317 | 3.14 Les éditions et l'annulation … 3.17 Ce que ce design laisse au format cuit, et ce qu'il lui garantit |
-| [03-03-3-18-le-multijoueur-par-defaut-memes-i.md](007-scene-le-multijoueur-par-defaut-memes-i.md) | 433 | 3.18 Le multijoueur par défaut : mêmes identités partout, un serveur sans fenêtre (DEC-136) … 3.22 Troisième passe : cellules générées, écrans, pistes de son, effets, sauvegardes et rechargement (DEC-185 à DEC-206) |
-| [04-01-4-api-publique.md](008-scene-api-publique.md) | 157 | 4. API publique |
-| [09-01-p1-9-surface-de-commande.md](009-scene-surface-de-commande.md) | 167 | 9. Surface de commande |
-| [09-01-p2-reglages.md](010-scene-reglages.md) | 87 | Réglages … Dans l'éditeur |
-| [12-01-12-plan-de-tests-et-de-mesures.md](011-scene-plan-de-tests-et-de-mesures.md) | 282 | 12. Plan de tests et de mesures … Questions ouvertes des fiches de bancs : réponses (seconde passe) |
-| [13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-scene-ecarts-risques-questions-ouvertes.md) | 192 | 13. Écarts, risques, questions ouvertes … Troisième passe (2026-11-17) : la relecture de conformité de 35b7bf8 |
-| [13-01-p2-seconde-passe-2026-11-17-ce-qui-a-ch.md](013-scene-seconde-passe-2026-11-17-ce-qui-a-ch.md) | 397 | Seconde passe (2026-11-17) : ce qui a changé, et où … Ce qui n'a pas pu être vérifié |
-| [14-01-14-decoupage-en-lots.md](014-scene-decoupage-en-lots.md) | 97 | 14. Découpage en lots |
-| [amendements/README.md](../../P1/006-monde/scene/amendements/README.md) | 37 | amendements 1-27 et 29 : un fichier par amendement, une ligne chacun dans cet index (29 fichiers) |
+| [002-exigences-reprises-des-specs.md](002-exigences-reprises-des-specs.md) | 94 | 2. Exigences reprises des specs … Ce que les autres designs attendent de celui-ci |
+| [003-architecture-format-et-migration.md](003-architecture-format-et-migration.md) | 502 | 3. Architecture … 3.7 Les valeurs sont gravées, pas héritées |
+| [004-identites-compositions-et-documents.md](004-identites-compositions-et-documents.md) | 317 | 3.8 Les identités … 3.10 Plusieurs documents |
+| [005-projection-chargement-et-enregistrement.md](005-projection-chargement-et-enregistrement.md) | 463 | 3.11 La projection … 3.13 L'enregistrement |
+| [006-editions-annulation-et-reglages-de-scene.md](006-editions-annulation-et-reglages-de-scene.md) | 368 | 3.14 Les éditions et l'annulation … 3.17 Ce que ce design laisse au format cuit, et ce qu'il lui garantit |
+| [007-multijoueur-fusion-et-usages-a-venir.md](007-multijoueur-fusion-et-usages-a-venir.md) | 463 | 3.18 Le multijoueur par défaut : mêmes identités partout, un serveur sans fenêtre (DEC-136) … 3.22 Troisième passe : cellules générées, écrans, pistes de son, effets, sauvegardes et rechargement (DEC-185 à DEC-206) |
+| [008-api-publique.md](008-api-publique.md) | 221 | 4. API publique |
+| [009-surface-de-commande.md](009-surface-de-commande.md) | 188 | 9. Surface de commande |
+| [010-reglages-et-editeur.md](010-reglages-et-editeur.md) | 106 | Réglages … Dans l'éditeur |
+| [011-plan-de-tests-et-de-mesures.md](011-plan-de-tests-et-de-mesures.md) | 294 | 12. Plan de tests et de mesures … Questions ouvertes des fiches de bancs : réponses (seconde passe) |
+| [012-ecarts-et-questions-ouvertes.md](012-ecarts-et-questions-ouvertes.md) | 193 | 13. Écarts, risques, questions ouvertes … Troisième passe (2026-11-17) : la relecture de conformité de 35b7bf8 |
+| [013-risques-reponses-et-attendus.md](013-risques-reponses-et-attendus.md) | 398 | Seconde passe (2026-11-17) : ce qui a changé, et où … Ce qui n'a pas pu être vérifié |
+| [014-decoupage-en-lots.md](014-decoupage-en-lots.md) | 126 | 14. Découpage en lots |
 
 ## 1. Objectifs et non-objectifs
 
@@ -110,65 +109,65 @@ perdu.
 | **Des migrations déclarées, rejouables et testées une à une**, dont l'état se lit sans lire le code ; un document plus récent que le moteur s'ouvre en lecture partielle au lieu d'être refusé en entier | `OBJ-F26`, `OBJ-F27` : conversions écrites à la main dans la lecture de chaque classe, refus du document entier | test `every_migration_step_has_a_fixture` ; commande `scene.migration.list` |
 
 ## 2. Exigences reprises des specs
-[02-01-2-exigences-reprises-des-specs.md](002-scene-exigences-reprises-des-specs.md)
+[002-exigences-reprises-des-specs.md](002-exigences-reprises-des-specs.md)
 ### `core-modele-objet.md`
-[02-01-2-exigences-reprises-des-specs.md](002-scene-exigences-reprises-des-specs.md)
+[002-exigences-reprises-des-specs.md](002-exigences-reprises-des-specs.md)
 ### `pilotage-et-automatisation.md`
-[02-01-2-exigences-reprises-des-specs.md](002-scene-exigences-reprises-des-specs.md)
+[002-exigences-reprises-des-specs.md](002-exigences-reprises-des-specs.md)
 ### Les specs d'assets et du monde (ce que ce design prépare)
-[02-01-2-exigences-reprises-des-specs.md](002-scene-exigences-reprises-des-specs.md)
+[002-exigences-reprises-des-specs.md](002-exigences-reprises-des-specs.md)
 ### L'étude de Trillion3D (propositions pesées)
-[02-01-2-exigences-reprises-des-specs.md](002-scene-exigences-reprises-des-specs.md)
+[002-exigences-reprises-des-specs.md](002-exigences-reprises-des-specs.md)
 ### Ce que les autres designs attendent de celui-ci
-[02-01-2-exigences-reprises-des-specs.md](002-scene-exigences-reprises-des-specs.md)
+[002-exigences-reprises-des-specs.md](002-exigences-reprises-des-specs.md)
 ## 3. Architecture
-[03-01-p1-3-architecture.md](003-scene-architecture.md)
+[003-architecture-format-et-migration.md](003-architecture-format-et-migration.md)
 ### 3.1 La crate et sa place
-[03-01-p1-3-architecture.md](003-scene-architecture.md)
+[003-architecture-format-et-migration.md](003-architecture-format-et-migration.md)
 ### 3.2 Module au choix ou socle (DEC-101)
-[03-01-p1-3-architecture.md](003-scene-architecture.md)
+[003-architecture-format-et-migration.md](003-architecture-format-et-migration.md)
 ### 3.3 Le document est la vérité : ce qui vit où
-[03-01-p1-3-architecture.md](003-scene-architecture.md)
+[003-architecture-format-et-migration.md](003-architecture-format-et-migration.md)
 ### 3.4 Le format source
-[03-01-p1-3-architecture.md](003-scene-architecture.md)
+[003-architecture-format-et-migration.md](003-architecture-format-et-migration.md)
 ### 3.5 Versions et migration
-[03-01-p1-3-architecture.md](003-scene-architecture.md)
+[003-architecture-format-et-migration.md](003-architecture-format-et-migration.md)
 ### 3.6 Ce que le code ne connaît pas
-[03-01-p1-3-architecture.md](003-scene-architecture.md)
+[003-architecture-format-et-migration.md](003-architecture-format-et-migration.md)
 ### 3.7 Les valeurs sont gravées, pas héritées
-[03-01-p1-3-architecture.md](003-scene-architecture.md)
+[003-architecture-format-et-migration.md](003-architecture-format-et-migration.md)
 ### 3.8 Les identités
-[03-01-p1-3-architecture.md](003-scene-architecture.md)
+[003-architecture-format-et-migration.md](003-architecture-format-et-migration.md)
 ### 3.9 Les compositions
-[03-01-p1-3-architecture.md](003-scene-architecture.md)
+[003-architecture-format-et-migration.md](003-architecture-format-et-migration.md)
 ### 3.10 Plusieurs documents
-[03-01-p1-3-architecture.md](003-scene-architecture.md)
+[003-architecture-format-et-migration.md](003-architecture-format-et-migration.md)
 ### 3.11 La projection
-[03-02-p1-3-11-la-projection.md](005-scene-la-projection.md)
+[005-projection-chargement-et-enregistrement.md](005-projection-chargement-et-enregistrement.md)
 ### 3.12 Le chargement
-[03-02-p1-3-11-la-projection.md](005-scene-la-projection.md)
+[005-projection-chargement-et-enregistrement.md](005-projection-chargement-et-enregistrement.md)
 ### 3.13 L'enregistrement
-[03-02-p1-3-11-la-projection.md](005-scene-la-projection.md)
+[005-projection-chargement-et-enregistrement.md](005-projection-chargement-et-enregistrement.md)
 ### 3.14 Les éditions et l'annulation
-[03-02-p1-3-11-la-projection.md](005-scene-la-projection.md)
+[005-projection-chargement-et-enregistrement.md](005-projection-chargement-et-enregistrement.md)
 ### 3.15 Un document, un écrivain ; plusieurs clients, plusieurs pistes
-[03-02-p1-3-11-la-projection.md](005-scene-la-projection.md)
+[005-projection-chargement-et-enregistrement.md](005-projection-chargement-et-enregistrement.md)
 ### 3.16 Les réglages de scène
-[03-02-p1-3-11-la-projection.md](005-scene-la-projection.md)
+[005-projection-chargement-et-enregistrement.md](005-projection-chargement-et-enregistrement.md)
 ### 3.17 Ce que ce design laisse au format cuit, et ce qu'il lui garantit
-[03-02-p1-3-11-la-projection.md](005-scene-la-projection.md)
+[005-projection-chargement-et-enregistrement.md](005-projection-chargement-et-enregistrement.md)
 ### 3.18 Le multijoueur par défaut : mêmes identités partout, un serveur sans fenêtre (DEC-136)
-[03-03-3-18-le-multijoueur-par-defaut-memes-i.md](007-scene-le-multijoueur-par-defaut-memes-i.md)
+[007-multijoueur-fusion-et-usages-a-venir.md](007-multijoueur-fusion-et-usages-a-venir.md)
 ### 3.19 La fusion à trois voies, le diff sémantique et le pilote de git (DEC-143, T-DOC-5)
-[03-03-3-18-le-multijoueur-par-defaut-memes-i.md](007-scene-le-multijoueur-par-defaut-memes-i.md)
+[007-multijoueur-fusion-et-usages-a-venir.md](007-multijoueur-fusion-et-usages-a-venir.md)
 ### 3.20 Ce que le format réserve pour les usages à venir (DEC-181)
-[03-03-3-18-le-multijoueur-par-defaut-memes-i.md](007-scene-le-multijoueur-par-defaut-memes-i.md)
+[007-multijoueur-fusion-et-usages-a-venir.md](007-multijoueur-fusion-et-usages-a-venir.md)
 ### 3.21 Par plateforme : capacité, chemin, repli, état (DEC-142, DEC-148)
-[03-03-3-18-le-multijoueur-par-defaut-memes-i.md](007-scene-le-multijoueur-par-defaut-memes-i.md)
+[007-multijoueur-fusion-et-usages-a-venir.md](007-multijoueur-fusion-et-usages-a-venir.md)
 ### 3.22 Troisième passe : cellules générées, écrans, pistes de son, effets, sauvegardes et rechargement (DEC-185 à DEC-206)
-[03-03-3-18-le-multijoueur-par-defaut-memes-i.md](007-scene-le-multijoueur-par-defaut-memes-i.md)
+[007-multijoueur-fusion-et-usages-a-venir.md](007-multijoueur-fusion-et-usages-a-venir.md)
 ## 4. API publique
-[04-01-4-api-publique.md](008-scene-api-publique.md)
+[008-api-publique.md](008-api-publique.md)
 ## 5. Modèle d'exécution
 
 | Travail | Où | Quand | Synchronisation |
@@ -177,7 +176,7 @@ perdu.
 | commande `scene.*` d'édition : plan, application au document, pas, projection dans ce monde | nœud exclusif de frontière de la piste d'édition (nœud 1), l'une après l'autre | début du pas | `&mut World` de cette piste, par `WorldAccess` (R1) |
 | essai à blanc | idem, nœud de lecture | — | lecture seule ; le plan est pur |
 | suite d'une édition longue (§3.14) | nœud 1 des frontières suivantes de la piste d'édition, comme suite interne | sous le budget des commandes, l'échéance vérifiée entre deux objets | `&mut World` ; les autres commandes sur le document attendent |
-| relecture d'un document (`scene.reload`, `scene.changes.clear`) | travail de fond (lecture, décodage, différence ; pour `scene.changes.clear`, la copie du document abandonné aussi), puis nœud S4 de la piste d'édition (remplacement, `scene.reload`) ou frontière de la piste d'édition en tranches sous le budget (un pas, `scene.changes.clear`, amendement 20) | après la commande | comme un chargement ; comme une édition longue |
+| relecture d'un document (`scene.reload`, `scene.changes.clear`) | travail de fond (lecture, décodage, différence ; pour `scene.changes.clear`, la copie du document abandonné aussi), puis nœud S4 de la piste d'édition (remplacement, `scene.reload`) ou frontière de la piste d'édition en tranches sous le budget (un pas, `scene.changes.clear`, A20) | après la commande | comme un chargement ; comme une édition longue |
 | enregistrement : toutes les tranches sales par un seul `replace_files` (temporaires, synchronisation, fiche de reprise, copies gardées, renommages : `commandes.md` §3.4.1) | tâche déclarée bloquante, famille de service | après l'instantané | un enregistrement à la fois par document |
 | paquets de projection vers un autre monde | produits par la frontière de la piste d'édition, appliqués par la frontière de la piste cible | premier pas que la cible n'a pas commencé | file datée de la piste cible, un consommateur (§3.15) |
 | commandes globales (`scene.open`, `scene.list`, `scene.document.*`…) ; création et retrait d'une piste pour un document | lot de service de la piste principale, nœud S2 (commandes globales) | après le lot où elles sont acceptées | le catalogue, prêté au seul S2 : un écrivain |
@@ -226,7 +225,7 @@ mémoire :
 
 | Borne | Règle | 512 Mio permis | 4 Gio permis |
 |-------|-------|---------------:|-------------:|
-| pointe d'un chargement (environ deux fois les valeurs, plus le texte d'une tranche par travail) | estimée avant de décoder, depuis la taille des fichiers (amendement 27 point 3) : `scene.load.read_peak_ratio` fois le texte (le facteur relevé par Q-SC3, lecture : 1,04 fois le fichier, texte compris), plus deux copies des valeurs (les lots, puis le monde), chacune au plus la taille du texte ; B2 la vérifie ; le chargement n'est lancé que si elle tient dans `scene.load.memory_margin_fraction` de ce qui reste permis, sinon `scene.memory_insufficient` (estimation, place restante), avant toute allocation | une scène de l'ordre de 10⁵ objets `[à mesurer : B2]` | de l'ordre de 10⁶ |
+| pointe d'un chargement (environ deux fois les valeurs, plus le texte d'une tranche par travail) | estimée avant de décoder, depuis la taille des fichiers (A27.3) : `scene.load.read_peak_ratio` fois le texte (le facteur relevé par Q-SC3, lecture : 1,04 fois le fichier, texte compris), plus deux copies des valeurs (les lots, puis le monde), chacune au plus la taille du texte ; B2 la vérifie ; le chargement n'est lancé que si elle tient dans `scene.load.memory_margin_fraction` de ce qui reste permis, sinon `scene.memory_insufficient` (estimation, place restante), avant toute allocation | une scène de l'ordre de 10⁵ objets `[à mesurer : B2]` | de l'ordre de 10⁶ |
 | boîte sortante par cible | `scene.projection.outbox_max_bytes`, dérivée de `memory.allowed_bytes` | 8 Mio | 64 Mio |
 | catalogue des documents | 64 Kio réservés, puis doublement | idem | idem |
 | historique | `history.max_bytes` par document, `machine = none` (`commandes.md`) : et, pour tous les historiques du processus, `history.max_total_bytes`, un huitième de `memory.allowed_bytes`, tenu par le nœud S5 de chaque piste (`commandes.md` §3.8.2, §9.4) | 64 Mio | 512 Mio |
@@ -247,6 +246,44 @@ mémoire :
 document et monde, pas de minuterie ; l'index des documents ne se relit que sur commande en P1
 (la surveillance des fichiers est à P4, `assets-registre-et-cook`, limites).
 
+**Précision A10.1.** le nom d'un objet est rangé dans le texte du document (décalage et longueur), pas comme `NameId` du processus : un nom d'objet n'a pas à vivre plus longtemps que son document, et un nom long ne fait pas échouer l'ouverture
+
+**Précision A11.3.** les tampons du document (liens, textes, blocs gardés, champs inconnus, commentaires, références) sont compactés à chaque enregistrement et dès que leur place morte dépasse leur place vivante (règle d'amortissement, comme la croissance d'un tableau) : la mémoire suit la taille du document, pas le nombre d'éditions
+
+**Précision A11.4.** la liste des composants d'un objet est une plage d'un tableau commun du document (pas quatre couples rangés dans l'enregistrement)
+
+**Précision A11.6.** une édition garde ses tampons de travail dans le document (capacité gardée) : le budget du §6 (une allocation par pas nouveau) vaut pour la résolution d'un chemin, la copie, le retrait d'un sous-arbre et le nom libre
+
+**Précision A12.2.** l'écrivain lit le document sans le changer ; la sauvegarde (L6) appelle `Document::compact()` avant d'écrire ; après une modification, le compactage se fait de lui-même dès que la place morte dépasse la place vivante ; une référence rendue par le document vaut jusqu'au changement suivant (le compactage renumérote)
+
+**Précision A12.7.** précise A12.2 : une copie partage avec sa source les textes de ses blocs gardés, champs inconnus et commentaires ; ces textes partagés ne comptent pas comme place morte quand l'un des deux objets est retiré ou remplacé (la marque est levée par le compactage) : un coller suivi d'une annulation ne déclenche pas de compactage
+
+**Précision A13.5.** remplace A10.6 : les tables `[[merge_conflict]]` après le dernier objet passent par l'arbre de l'objet ; le crochet est `Flush::trailer`, dans `src/format/syntax/read.rs` (exception à la propriété de L1, comme `format/records.rs`) ; L2 corrige aussi le commentaire périmé de `tests/format.rs` sur les infinis
+
+**Précision A13.6.** une valeur qu'une colonne refuse à la lecture est gardée telle quelle (texte d'origine), signalée, et réécrite sans changement : jamais perdue à l'enregistrement suivant
+
+**Précision A13.7.** le compactage se déclenche par tampon (celui dont la place morte dépasse la vivante), pas pour tout le document ; le facteur est la constante nommée `COMPACT_DEAD_FACTOR` (2), au tableau des constantes gardées en dur du §9
+
+**Précision A13.10.** précise A13.7 (DEC-080) : chaque entrée des tampons annexes connaît son objet, une entrée morte est vidée au retrait ; compacter un tampon parcourt ses entrées, jamais tous les objets ; la sauvegarde ne compacte que les tampons qui ont de la place morte ; la table des références a son propre compte de place morte
+
+**Précision A13.11.** (DEC-080) un index inverse des références (identité visée → valeurs qui la tiennent), construit à la lecture et tenu à jour par chaque écriture, donne les références laissées pendantes par un retrait sans parcourir le document
+
+**Précision A13.16.** précise A13.11 (DEC-080) : dans l'index inverse, chaque liste est liée dans les deux sens et chaque maillon connaît sa cible ; les maillons d'une même valeur sont enchaînés, et une table (objet, type) donne le premier : oublier une valeur coûte le nombre de ses références, jamais la longueur de la liste d'une cible ni un parcours par réflexion
+
+**Précision A13.18.** précise A13.7 : une marque par texte partagé — nom (`SHARED_NAME`), clé d'ordre (`SHARED_ORDER`), annexes (`SHARED_TEXTS`) —, posée seulement sur ce qu'une copie partage vraiment, levée dès que l'objet écrit un texte neuf à cette place, et par le compactage ; seul un texte encore marqué ne compte pas comme place morte
+
+**Précision A13.19.** précise A13.16 (DEC-080, mémoire) : un maillon de l'index inverse désigne sa cible par un numéro `u32` de case de tête, pas par l'identité (`u128`) ; la tête de la chaîne d'une valeur vit dans le lien de l'objet quand c'est possible, sinon dans une table : un maillon tient en 24 octets au plus
+
+**Précision A13.23.** précise A13.6 : une valeur refusée par sa colonne est gardée en texte canonique (pas toujours le texte d'origine octet pour octet)
+
+**Précision A14.7.** un ajout ou un retrait d'objet dans une source n'a pas de mise à jour incrémentale de la résolution dans L3 : `affected()` et `chain()` donnent à L4 de quoi ne projeter que ce qui change
+
+**Précision A27.3.** **Réglage neuf `scene.load.read_peak_ratio`** (réel, 1,04, `measure:` Q-SC3, 1 à 4, rapport, projet ; auteur ; prochain chargement ; ligne ajoutée au §9) : le facteur de la lecture que le §6 nomme pour estimer la pointe d'un chargement ; une constante mesurée est refusée en dur (DEC-236). La pointe estimée est `read_peak_ratio` fois le texte, plus deux copies des valeurs (les lots, puis le monde), chacune au plus la taille du texte (`load::estimate_peak`, `admit_loading`) ; le §6 est accordé
+
+**Précision A27.9.** **Les compteurs d'essai du document et de la résolution deviennent atomiques** (`document::StepCount`, sous `cfg(test)`) : un document gardé dans l'état d'un monde doit être `Sync` dans les essais aussi. Exceptions : `document/store.rs`, `document/mod.rs`, `compose/resolution.rs`, `compose/resolve.rs`
+
+**Précision A28.5.** **Aucune allocation pour une édition sur une page déjà copiée** : `before_change` rend sans rien faire (essai `a_change_on_a_copied_page_allocates_nothing`, allocateur de comptage). La copie elle-même alloue la place de la copie : elle ne tourne qu'après `scene.save`, une commande, jamais dans une image sans commande (§6, « Budget d'allocation »)
+
 ## 7. Défauts évités
 
 | # | S'applique ? | Réponse du design | Vérification |
@@ -265,7 +302,7 @@ document et monde, pas de minuterie ; l'index des documents ne se relit que sur 
 | D12 | oui | Positions `f64` écrites sans perte ; identités stables d'où dérive l'identité réseau, les mêmes sur toutes les machines ; tranches par identifiant et lecture sélective pour le monde partitionné | test d'aller-retour à 2⁴² unités de l'origine ; test `derived_ids_same_on_all_machines` (valeurs figées dans le test) ; depuis DEC-136 : `same_identities_any_composition`, `server_skips_client_only_modules_silently`, `document_fingerprint_is_stable` (§3.18) |
 | D13 | oui | Chargement en tâches de service, lu en flux sans arbre, application par tranches ; le format cuit sans désérialisation vient en P4 depuis la forme résolue (§3.17) | `bench/scene-document` B1, B2 ; banc préparatoire `prep-scene-formats` Q-SC1 à Q-SC3, mesuré (§12) : lecture en flux bloc par bloc à 1,04 fois la taille du fichier en mémoire |
 | D14 | oui | Une crate, sans macro procédurale, sans script de build ; cinq dépendances directes : `toml_parser`, `toml_writer`, déjà dans la chaîne de `toml_edit` que lie `t3dd_settings`, et, retenues par la mesure (§12), `zmij` et `memchr`, déjà dans `Cargo.lock`, et `ryu` (DEC-221, une petite crate sans dépendance) ; `rustix` n'entre pas (règle 6) ; aucune API publique générique | C-1 ; `cargo xtask crate-graph` |
-| D15 | oui | Tranches d'application bornées en **durée**, un groupe entier ou rien ; le mode `at_once` ne fait sa frame longue que quand on le demande ; aucune collecte globale au retrait | `bench/scene-document` B2 : p99 de la tranche ≤ budget + un groupe ; test `at_once_stops_only_its_track` (le mode `at_once` n'arrête que sa piste ; amendement 21) |
+| D15 | oui | Tranches d'application bornées en **durée**, un groupe entier ou rien ; le mode `at_once` ne fait sa frame longue que quand on le demande ; aucune collecte globale au retrait | `bench/scene-document` B2 : p99 de la tranche ≤ budget + un groupe ; test `at_once_stops_only_its_track` (le mode `at_once` n'arrête que sa piste ; A21) |
 | D16 | oui | Module sans commande : aucun travail ; une édition ne projette que ce qu'elle change ; un enregistrement sans changement n'écrit rien ; rien n'est sondé | tests `idle_scene_costs_nothing` (compteurs du module à zéro sur 10⁴ frames), `save_unchanged_writes_nothing` ; `bench/scene-document` B8 |
 
 Défauts locaux relevés par les specs (ceux du modèle objet en mémoire, `OBJ-F1` à `OBJ-F24`, sont
@@ -408,12 +445,16 @@ notre moteur entier tourne dans le navigateur avec WebGPU, et lit nos documents 
 | stockage (T-WEB-5) | celui de Trillion3D, derrière `StorageBackend` (`commandes.md` §3.18.7), pour ce que le module de jeu lit ou sauve | `WebStorage` (OPFS et IndexedDB) derrière `StorageBackend` (§3.22.8) |
 | mêmes identités dans toute composition, modules sautés sur un serveur (DEC-136) | gardées : la page charge la scène comme un jeu ; aucun hôte serveur à l'export | gardées |
 
+**Précision A12.4.** une clé d'ordre comme `b0`, qui n'a pas de tête entière complète, se traite par ses octets
+
+**Précision A29.11.** **Sources** (DEC-313, vérifiées le 2026-12-16) : (1) Figma, *How Figma's multiplayer technology works* (<https://www.figma.com/blog/how-figmas-multiplayer-technology-works/>) : l'annulation écrit l'historique de réfection au moment de l'annulation, et la suppression garde ses données dans le tampon d'annulation de qui l'a faite ; (2) Qt 6, `QUndoCommand::mergeWith` et `id()` (<https://doc.qt.io/qt-6/qundocommand.html>) : la compression des commandes successives d'un même geste ; (3) ProseMirror, `Step.invert(doc)` (<https://prosemirror.net/docs/ref/>) : l'inverse d'un pas fait avec le document tel qu'avant le pas ; (4) Rust, `std::boxed` (<https://doc.rust-lang.org/std/boxed/index.html>) : une boîte d'une valeur de taille nulle n'alloue pas. Ce que le lot fait mieux qu'eux : l'inverse ne garde que l'état d'avant, la valeur d'un champ courant dans la boîte même, et un glisser ne touche plus son pas
+
 ## 9. Surface de commande
-[09-01-p1-9-surface-de-commande.md](009-scene-surface-de-commande.md)
+[009-surface-de-commande.md](009-surface-de-commande.md)
 ### Réglages
-[09-01-p1-9-surface-de-commande.md](009-scene-surface-de-commande.md)
+[009-surface-de-commande.md](009-surface-de-commande.md)
 ### Dans l'éditeur
-[09-01-p1-9-surface-de-commande.md](009-scene-surface-de-commande.md)
+[009-surface-de-commande.md](009-surface-de-commande.md)
 ## 10. Stack et dépendances
 
 **Le format des fichiers de scène**, pesé sur les trois critères de DEC-102. Capable : ce dont le
@@ -444,7 +485,7 @@ commun avec `reglages.md` §3.11 : mêmes versions de `toml_parser`, `toml_write
 montées ensemble dans un seul lot ; `toml_parser` et `toml_writer` **épinglées** dans
 `[workspace.dependencies]` (`=1.1.5`, `=1.2.0`), `winnow` **tenue par `Cargo.lock`** (une seule
 version, celle que tire `toml_parser` ; aucune crate du moteur ne la nomme, elle n'a donc pas de
-clé : amendement 1). JSON
+clé : A1). JSON
 Lines était la seconde candidate, si la règle 2 (§12) la désignait : elle ne la désigne pas
 (2,8 fois plus rapide sur un thread en débit, 3,1 en temps, mais sans commentaire ni écriture à la main : elle ne gagne
 pas sur sa seule vitesse, DEC-102 ; et la lecture TOML de 10⁶ objets tient en 0,69 s sur 8 threads dans sa meilleure
@@ -490,7 +531,7 @@ ok, sources ok` (refaite à la seconde passe avec `toml_edit`, `toml_writer` et 
 forme de scène (règles 1 et 2, Q-SC3) ; `rustix` dans `t3dd_command` (règle 6 : `persist.sync`
 reste `full`).
 
-(Amendement 3 point 2 et DEC-234 : le manifeste ne déclare que ce que le code emploie ; le paragraphe qui suit dit la liste visée, pas l'ordre des lignes.) Dépendances du moteur reprises : `t3dd_base`, `t3dd_alloc`, `t3dd_collections` (dont BLAKE3 pour les
+(A3.2 et DEC-234 : le manifeste ne déclare que ce que le code emploie ; le paragraphe qui suit dit la liste visée, pas l'ordre des lignes.) Dépendances du moteur reprises : `t3dd_base`, `t3dd_alloc`, `t3dd_collections` (dont BLAKE3 pour les
 identités dérivées et les empreintes), `t3dd_journal`, `t3dd_reflect`, `t3dd_ecs`, `t3dd_tasks`,
 `t3dd_command`, `t3dd_settings`, `t3dd_frame`, `t3dd_module`. Toutes sont déclarées au manifeste
 par le lot L0, **sauf `t3dd_module`**, crate neuve de P1 qui n'existe qu'après `core-L6` : sa
@@ -510,6 +551,12 @@ analyseur éprouvé, utilisé par Cargo lui-même au travers de `toml` ; `zmij` 
 n'a d'interface sûre nulle part (§3.13) : elle n'est pas retenue, plutôt que d'écrire un `unsafe`.
 `memchr`, retenu par la règle 7, contient du `unsafe` (ses recherches vectorisées) : bibliothèque
 éprouvée, sous `regex` et une grande part de l'écosystème, et déjà dans `Cargo.lock`.
+
+**Précision A3.2.** §10 et §14 suivent DEC-234 : un manifeste ne déclare que les dépendances que le code emploie ; une dépendance qui ne sert qu'au moteur s'écrit `optional = true` et entre dans l'option `engine` dans le même commit ; la ligne `t3dd_module` de L7 n'est plus une exception
+
+**Précision A13.9.** `t3dd_scene` dépend de `t3dd_command` sous `engine` (dépendance publique), pour `Revision` et `command.id_conflict`
+
+**Précision A26.7.** **La dépendance `t3dd_journal`**, optionnelle, entre par l'option `engine` (`Cargo.toml`, DEC-234) : pour la ligne `scene.internal_fault`
 
 ## 11. Alternatives rejetées
 
@@ -566,68 +613,111 @@ n'a d'interface sûre nulle part (§3.13) : elle n'est pas retenue, plutôt que 
 | Une édition longue faite d'un bloc dans la frontière, au prix d'une frontière longue sur la piste d'édition | plus simple ; la piste d'édition ne simule pas | la frontière de cette piste sert aussi les autres commandes de tous les clients, et la piste d'édition peut être celle d'un jeu (`into` une piste qui joue) : découpée, aucune frontière ne dépasse son budget (§3.14) |
 | Lire les valeurs par un adaptateur `serde` (un `Deserializer` par table de composant) | les outils de `serde` | une couche de traduction de plus, et une dépendance ; `toml_parser` donne déjà des événements avec leurs empans, que `ReflectReader` prend tels quels (§3.4) |
 
+**Précision A21.5.** (contrôle des specs : **des essais cités comme preuves que personne ne porte**) Chaque essai cité au §11 (défauts évités) ou au §12 est maintenant porté par un lot, dont le critère de fin le **nomme** (une ligne de `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` à compléter par l'agent qui conduit) : (a) `save_unchanged_writes_nothing` (D16 : un enregistrement d'un document propre n'écrit aucun octet, aucune copie) : **`scene-L6`** ; (b) `idle_scene_costs_nothing` (D16 : compteurs du module à zéro sur 10⁴ frames, documents ouverts ou non) : **`scene-L7`**, le module branché, seul propriétaire de cet essai ; `scene-L4` porte un essai à lui, `idle_projection_costs_nothing` (les compteurs de la projection à zéro sur 10⁴ frames), dans son propre fichier d'essais (A21.8 (e) : un essai, un propriétaire) ; à ne pas confondre avec `idle_scene_allocates_nothing` (C-2, aucune allocation), qui reste où il est ; (c) `open_never_blocks_boundary` (`STR-F4` : aucune frontière ne dépasse son budget pendant une ouverture, même `at_once`) : **`scene-L4`** ; (d) `every_object_has_identity_in_world` (`OBJ-F31` : chaque objet projeté porte sa `StableIdentity`) : **`scene-L4`** ; la forme cuite le reprend en **P4**, dans le design des assets ; (e) `at_once_stops_only_its_track` (déjà à la liste du §12) : **`scene-L4`** ; la table des défauts citait « `at_once` », qui est un mode de chargement et pas un essai : la ligne D15 nomme maintenant l'essai (accordé en place) ; (f) `history_trim_is_announced` est à **`scene-L5`** (groupe « annulation et clients ») et `unload_touches_only_its_entities` à **`scene-L4`** (groupe « projection ») : leurs critères de fin ne nommaient que le groupe ; ils nomment désormais l'essai
+
+**Précision A21.6.** (les essais écrits par le lot `scene-preuves`) **Les noms du design et du code sont les mêmes** : `rename_keeps_links` (`tests/compose.rs`), `default_change_does_not_change_documents` (`tests/identity.rs`), `move_keeps_file` (`tests/format.rs`), `newer_block_opens_rest` et `format_too_new_is_refused_cleanly` (`tests/migrate.rs`), ces deux derniers par renommage de `a_block_too_new_is_kept_and_the_rest_is_read` et `a_format_too_new_is_refused_properly`. Aucun nom du design ne change. Lot : `scene-preuves`
+
 ## 12. Plan de tests et de mesures
-[12-01-12-plan-de-tests-et-de-mesures.md](011-scene-plan-de-tests-et-de-mesures.md)
+[011-plan-de-tests-et-de-mesures.md](011-plan-de-tests-et-de-mesures.md)
 ### Tests et bancs de la seconde passe
-[12-01-12-plan-de-tests-et-de-mesures.md](011-scene-plan-de-tests-et-de-mesures.md)
+[011-plan-de-tests-et-de-mesures.md](011-plan-de-tests-et-de-mesures.md)
 ### Banc préparatoire `bench/prep-scene-formats` : ce qu'il mesure, et la règle qui décide
-[12-01-12-plan-de-tests-et-de-mesures.md](011-scene-plan-de-tests-et-de-mesures.md)
+[011-plan-de-tests-et-de-mesures.md](011-plan-de-tests-et-de-mesures.md)
 ### Résultats de `prep-scene-formats`, et les décisions qu'ils donnent
-[12-01-12-plan-de-tests-et-de-mesures.md](011-scene-plan-de-tests-et-de-mesures.md)
+[011-plan-de-tests-et-de-mesures.md](011-plan-de-tests-et-de-mesures.md)
 ### Tests et bancs de la troisième passe
-[12-01-12-plan-de-tests-et-de-mesures.md](011-scene-plan-de-tests-et-de-mesures.md)
+[011-plan-de-tests-et-de-mesures.md](011-plan-de-tests-et-de-mesures.md)
 ### Questions ouvertes des fiches de bancs : réponses (seconde passe)
-[12-01-12-plan-de-tests-et-de-mesures.md](011-scene-plan-de-tests-et-de-mesures.md)
+[011-plan-de-tests-et-de-mesures.md](011-plan-de-tests-et-de-mesures.md)
 ## 13. Écarts, risques, questions ouvertes
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-scene-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-et-questions-ouvertes.md](012-ecarts-et-questions-ouvertes.md)
 ### Préparation à la validation (DEC-223, 2026-11-19) : ce qui a changé, et où
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-scene-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-et-questions-ouvertes.md](012-ecarts-et-questions-ouvertes.md)
 ### À trancher par la mesure (DEC-223, 2026-11-19)
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-scene-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-et-questions-ouvertes.md](012-ecarts-et-questions-ouvertes.md)
 ### Passe de cohérence (2026-11-19) : ce qui a changé, et où
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-scene-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-et-questions-ouvertes.md](012-ecarts-et-questions-ouvertes.md)
 ### Troisième passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-scene-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-et-questions-ouvertes.md](012-ecarts-et-questions-ouvertes.md)
 ### Seconde passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-scene-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-et-questions-ouvertes.md](012-ecarts-et-questions-ouvertes.md)
 ### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-scene-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-et-questions-ouvertes.md](012-ecarts-et-questions-ouvertes.md)
 ### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-scene-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-et-questions-ouvertes.md](012-ecarts-et-questions-ouvertes.md)
 ### Demandes nées de `prep-scene-formats` aux autres designs
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-scene-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-et-questions-ouvertes.md](012-ecarts-et-questions-ouvertes.md)
 ### Troisième passe (2026-11-17) : la relecture de conformité de `35b7bf8`
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-scene-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-et-questions-ouvertes.md](012-ecarts-et-questions-ouvertes.md)
 ### Seconde passe (2026-11-17) : ce qui a changé, et où
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-scene-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-et-questions-ouvertes.md](012-ecarts-et-questions-ouvertes.md)
 ### Écarts au brief et aux règles
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-scene-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-et-questions-ouvertes.md](012-ecarts-et-questions-ouvertes.md)
 ### Risques
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-scene-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-et-questions-ouvertes.md](012-ecarts-et-questions-ouvertes.md)
 ### Réponses aux attendus des autres designs
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-scene-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-et-questions-ouvertes.md](012-ecarts-et-questions-ouvertes.md)
 ### Tour de clôture (2026-11-17) : réponses reçues
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-scene-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-et-questions-ouvertes.md](012-ecarts-et-questions-ouvertes.md)
 ### `[à accorder]` qui restent : aucun
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-scene-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-et-questions-ouvertes.md](012-ecarts-et-questions-ouvertes.md)
 ### Attendu des designs à venir
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-scene-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-et-questions-ouvertes.md](012-ecarts-et-questions-ouvertes.md)
 ### Questions pour le mainteneur
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-scene-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-et-questions-ouvertes.md](012-ecarts-et-questions-ouvertes.md)
 ### Ce qui n'a pas pu être vérifié
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-scene-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-et-questions-ouvertes.md](012-ecarts-et-questions-ouvertes.md)
 ## 14. Découpage en lots
-[14-01-14-decoupage-en-lots.md](014-scene-decoupage-en-lots.md)
-## 15. Amendements
+[014-decoupage-en-lots.md](014-decoupage-en-lots.md)
+## 15. Décisions intégrées
 
-Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
+Les anciens amendements 1 à 29 sont écrits dans le texte du design, à la place de la règle qu'ils précisent. Chaque précision porte son identifiant `A<amendement>.<point>`, repris dans les renvois. Le plus récent l'emporte quand deux précisions se contredisent. Cette table dit où retrouver chaque ancien amendement.
 
-| Fichier | Amendements | Lignes |
+| Ancien amendement | Sujet | Précisions écrites dans |
 |---|---|---|
-| [amendements/README.md](../../P1/006-monde/scene/amendements/README.md) | 1-27, 29 | 37 |
+| A1 | `winnow` tenue par `Cargo.lock`, option `simd` gardée (DEC-227) | [001-scene-sommaire-et-validation.md](001-scene-sommaire-et-validation.md) |
+| A2 | `DocumentId`, `Revision`, `StepNumber` viennent de `t3dd_command` | [008-api-publique.md](008-api-publique.md) |
+| A3 | `state.rs` et manifeste grandissent avec le code (DEC-234) | [001-scene-sommaire-et-validation.md](001-scene-sommaire-et-validation.md), [003-architecture-format-et-migration.md](003-architecture-format-et-migration.md), [014-decoupage-en-lots.md](014-decoupage-en-lots.md) |
+| A4 | descripteur `MODULE`, exports de `lib.rs`, build sans `engine` | [008-api-publique.md](008-api-publique.md), [014-decoupage-en-lots.md](014-decoupage-en-lots.md) |
+| A5 | lot L1 : erreurs, résumés de lecture, formes d'écriture | [003-architecture-format-et-migration.md](003-architecture-format-et-migration.md), [007-multijoueur-fusion-et-usages-a-venir.md](007-multijoueur-fusion-et-usages-a-venir.md), [008-api-publique.md](008-api-publique.md), [009-surface-de-commande.md](009-surface-de-commande.md), [014-decoupage-en-lots.md](014-decoupage-en-lots.md) |
+| A6 | relecture de L1, tour 1 : surface publique, tables refusées | [003-architecture-format-et-migration.md](003-architecture-format-et-migration.md), [008-api-publique.md](008-api-publique.md) |
+| A7 | relecture de L1, tour 3 : commentaires et champs mis de côté | [003-architecture-format-et-migration.md](003-architecture-format-et-migration.md) |
+| A8 | conformité de L1 : surface publique, essais, noms mis de côté | [003-architecture-format-et-migration.md](003-architecture-format-et-migration.md), [008-api-publique.md](008-api-publique.md), [014-decoupage-en-lots.md](014-decoupage-en-lots.md) |
+| A9 | corrections de L1 : champs inconnus, jugement par bloc | [003-architecture-format-et-migration.md](003-architecture-format-et-migration.md) |
+| A10 | lot L2 : nom en texte, codes, index des documents | [001-scene-sommaire-et-validation.md](001-scene-sommaire-et-validation.md), [003-architecture-format-et-migration.md](003-architecture-format-et-migration.md), [008-api-publique.md](008-api-publique.md), [009-surface-de-commande.md](009-surface-de-commande.md) |
+| A11 | relecture de L2, tour 1 : tampons, copies, clés d'ordre | [001-scene-sommaire-et-validation.md](001-scene-sommaire-et-validation.md), [003-architecture-format-et-migration.md](003-architecture-format-et-migration.md), [004-identites-compositions-et-documents.md](004-identites-compositions-et-documents.md) |
+| A12 | corrections de L2 : lecture seule, rendus, clés renouvelées | [001-scene-sommaire-et-validation.md](001-scene-sommaire-et-validation.md), [004-identites-compositions-et-documents.md](004-identites-compositions-et-documents.md), [008-api-publique.md](008-api-publique.md) |
+| A13 | conformité de L2 : chaînage, retraits, index inverse, surface | [001-scene-sommaire-et-validation.md](001-scene-sommaire-et-validation.md), [003-architecture-format-et-migration.md](003-architecture-format-et-migration.md), [006-editions-annulation-et-reglages-de-scene.md](006-editions-annulation-et-reglages-de-scene.md), [008-api-publique.md](008-api-publique.md) |
+| A14 | lot L3 : clés de composition du document, surcharges | [001-scene-sommaire-et-validation.md](001-scene-sommaire-et-validation.md), [003-architecture-format-et-migration.md](003-architecture-format-et-migration.md), [008-api-publique.md](008-api-publique.md), [009-surface-de-commande.md](009-surface-de-commande.md), [014-decoupage-en-lots.md](014-decoupage-en-lots.md) |
+| A15 | relecture de L3, tour 1 : cycles, détachement, résolution chaude | [004-identites-compositions-et-documents.md](004-identites-compositions-et-documents.md) |
+| A16 | relecture de L3, tour 2 et 3 : réserve décodée, détachement | [004-identites-compositions-et-documents.md](004-identites-compositions-et-documents.md), [008-api-publique.md](008-api-publique.md) |
+| A17 | lot L8 : vingt sortes d'entrées du diff, codes | [003-architecture-format-et-migration.md](003-architecture-format-et-migration.md), [007-multijoueur-fusion-et-usages-a-venir.md](007-multijoueur-fusion-et-usages-a-venir.md), [008-api-publique.md](008-api-publique.md), [009-surface-de-commande.md](009-surface-de-commande.md), [014-decoupage-en-lots.md](014-decoupage-en-lots.md) |
+| A18 | relecture de L8 : diff, validation, comparaison de projection | [005-projection-chargement-et-enregistrement.md](005-projection-chargement-et-enregistrement.md), [007-multijoueur-fusion-et-usages-a-venir.md](007-multijoueur-fusion-et-usages-a-venir.md), [014-decoupage-en-lots.md](014-decoupage-en-lots.md) |
+| A19 | tout est réglable : réglages de la scène déclarés avant la fusion de `core-LT5` (DEC-236) | [004-identites-compositions-et-documents.md](004-identites-compositions-et-documents.md), [007-multijoueur-fusion-et-usages-a-venir.md](007-multijoueur-fusion-et-usages-a-venir.md), [009-surface-de-commande.md](009-surface-de-commande.md), [010-reglages-et-editeur.md](010-reglages-et-editeur.md), [014-decoupage-en-lots.md](014-decoupage-en-lots.md) |
+| A20 | abandonner les changements non enregistrés s'annule | [005-projection-chargement-et-enregistrement.md](005-projection-chargement-et-enregistrement.md), [006-editions-annulation-et-reglages-de-scene.md](006-editions-annulation-et-reglages-de-scene.md), [009-surface-de-commande.md](009-surface-de-commande.md), [011-plan-de-tests-et-de-mesures.md](011-plan-de-tests-et-de-mesures.md), [014-decoupage-en-lots.md](014-decoupage-en-lots.md) |
+| A21 | surcharge `parent` rétablie (DEC-264), essais, renommage | [001-scene-sommaire-et-validation.md](001-scene-sommaire-et-validation.md), [003-architecture-format-et-migration.md](003-architecture-format-et-migration.md), [004-identites-compositions-et-documents.md](004-identites-compositions-et-documents.md), [009-surface-de-commande.md](009-surface-de-commande.md), [011-plan-de-tests-et-de-mesures.md](011-plan-de-tests-et-de-mesures.md), [014-decoupage-en-lots.md](014-decoupage-en-lots.md) |
+| A22 | `reload` et `close` gardent la version ; arrêt du moteur (DEC-270) | [005-projection-chargement-et-enregistrement.md](005-projection-chargement-et-enregistrement.md), [006-editions-annulation-et-reglages-de-scene.md](006-editions-annulation-et-reglages-de-scene.md), [014-decoupage-en-lots.md](014-decoupage-en-lots.md) |
+| A23 | audit du code : gel du lecteur, références, renumérotation (DEC-243, DEC-090) | [004-identites-compositions-et-documents.md](004-identites-compositions-et-documents.md), [005-projection-chargement-et-enregistrement.md](005-projection-chargement-et-enregistrement.md), [014-decoupage-en-lots.md](014-decoupage-en-lots.md) |
+| A24 | option `test-support` de `t3dd_scene` | [008-api-publique.md](008-api-publique.md) |
+| A25 | précisions du code de l'audit : gel, refus, essais | [005-projection-chargement-et-enregistrement.md](005-projection-chargement-et-enregistrement.md) |
+| A26 | refus d'une valeur trop profonde, `scene.internal_fault` | [001-scene-sommaire-et-validation.md](001-scene-sommaire-et-validation.md), [003-architecture-format-et-migration.md](003-architecture-format-et-migration.md), [005-projection-chargement-et-enregistrement.md](005-projection-chargement-et-enregistrement.md) |
+| A27 | lot L4 : projection, chargement, nœud S4, carte | [001-scene-sommaire-et-validation.md](001-scene-sommaire-et-validation.md), [005-projection-chargement-et-enregistrement.md](005-projection-chargement-et-enregistrement.md), [008-api-publique.md](008-api-publique.md), [010-reglages-et-editeur.md](010-reglages-et-editeur.md), [011-plan-de-tests-et-de-mesures.md](011-plan-de-tests-et-de-mesures.md) |
+| A28 | lot L6, première étape : instantané, enregistrement, rechargement | [001-scene-sommaire-et-validation.md](001-scene-sommaire-et-validation.md), [003-architecture-format-et-migration.md](003-architecture-format-et-migration.md), [004-identites-compositions-et-documents.md](004-identites-compositions-et-documents.md), [005-projection-chargement-et-enregistrement.md](005-projection-chargement-et-enregistrement.md), [007-multijoueur-fusion-et-usages-a-venir.md](007-multijoueur-fusion-et-usages-a-venir.md), [010-reglages-et-editeur.md](010-reglages-et-editeur.md), [014-decoupage-en-lots.md](014-decoupage-en-lots.md) |
+| A29 | lot L5 : éditions, pas d'annulation, gestes, surcharge `parent` | [001-scene-sommaire-et-validation.md](001-scene-sommaire-et-validation.md), [004-identites-compositions-et-documents.md](004-identites-compositions-et-documents.md), [006-editions-annulation-et-reglages-de-scene.md](006-editions-annulation-et-reglages-de-scene.md), [008-api-publique.md](008-api-publique.md), [009-surface-de-commande.md](009-surface-de-commande.md), [011-plan-de-tests-et-de-mesures.md](011-plan-de-tests-et-de-mesures.md) |
 
-Renvoi : le canal du journal de la scène, `CHANNEL` (`pub(crate)`, sous l'option `engine`), est
-décrit par l'amendement 102 de `core.md`, point 5 ([core/amendements/102.md](../../P1/006-monde/spec-technique/core/amendements/102.md)).
+Passes d'écriture avant la validation du 2026-11-19 (DEC-225), dans l'ordre. Le mainteneur avait donné son accord le 2026-11-17 sur le commit `5c8df84` (DEC-125) ; le design a changé ensuite. Chaque passe a sa table au §13.
+
+| Date | Commit | Passe |
+|---|---|---|
+| 2026-11-18 | `d3aea84` | audit des bancs préparatoires (SC-1, SC-2) : deux chiffres corrigés |
+| 2026-11-18 | `7f7faa4` | DEC-136 (tout est multijoueur par défaut ; avec DEC-137, DEC-147, DEC-168, DEC-169) : §3.18 |
+| 2026-11-18 | `502b202` | seconde passe (DEC-142 à DEC-184) : DEC-143 (fusion à trois voies), DEC-181 (pistes et courbes), DEC-188 (`[[merge_conflict]]`), DEC-154 |
+| 2026-11-18 | `920ae5c` | troisième passe (DEC-185 à DEC-218) : §3.22 |
+| 2026-11-18 | `d1f8ce1` | DEC-130 : Q-SC2 lue sans seuil de 10 % (grain de découpe au repli, 1 Mio) |
+| 2026-11-19 | passe de cohérence | DEC-219, DEC-221 (`ryu` pour les `f32` de scène, `zmij` ailleurs) |
+| 2026-11-19 | préparation à la validation | DEC-223 (points à trancher par la mesure), DEC-224 |
+
+Lots qui ont porté des précisions : `lot/scene-L4`, `lot/scene-L5`, `lot/scene-L6`, `lot/ecs-verdicts-par-type`, `lot/doublons-2`, `lot/P1-audit-scene`. Commits de référence des audits : `996af51d2` (code lu pour A23), `940b963e6` (`develop` relu pour A23), `0b914482c` (conformité du lot de A25).
 
 ## 16. Validation
 

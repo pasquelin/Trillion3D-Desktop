@@ -40,24 +40,23 @@ changé, et où » ouvre le §13.
 
 ## Parties du document
 
-Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; cet index garde le titre, la table, les sections tenues par les contrôles (§7, §8, §16, Statut) et, pour chaque section déplacée, son titre avec le lien vers sa partie.
+Le texte de ce design est rangé en parties ; cet index garde le titre, la table, les sections tenues par les contrôles (§7, §8, §16, Statut) et, pour chaque section déplacée, son titre avec le lien vers sa partie.
 
-| Partie | Lignes | Contenu |
-|---|---|---|
-| [14-ix-14-decoupage-en-lots.md](014-frame-decoupage-en-lots.md) | 50 | 14. Découpage en lots |
-| [03-01-p1-3-architecture.md](002-frame-architecture.md) | 426 | 3. Architecture … 3.6 Lots, emplacements de frame, et pourquoi aucun étage n'attend |
-| [03-01-p2-3-7-le-graphe-d-un-pas.md](003-frame-le-graphe-d-un-pas.md) | 163 | 3.7 Le graphe d'un pas |
-| [03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md](004-frame-le-point-de-service-un-lot-pas-l.md) | 335 | 3.8 Le point de service : un lot, pas le conducteur … 3.9 Publication par pas et interpolation |
-| [03-02-p2-3-10-la-scene-immobile-la-simulation.md](005-frame-la-scene-immobile-la-simulation.md) | 295 | 3.10 La scène immobile : la simulation s'endort et le dit … 3.14 Ce que le design ne suppose pas de la machine (DEC-105) |
-| [03-03-p1-3-15-le-multijoueur-par-defaut-un-pa.md](006-frame-le-multijoueur-par-defaut-un-pa.md) | 347 | 3.15 Le multijoueur par défaut : un pas rejouable, deux pistes, la resimulation (DEC-136) |
-| [03-03-p2-3-16-seconde-passe-le-temps-du-film.md](007-frame-seconde-passe-le-temps-du-film.md) | 361 | 3.16 Seconde passe : le temps du film, les horloges dirigées, plusieurs sorties, le rythme par plateforme, les familles à budget, le débogage … 3.17 Troisième passe : l'entrée datée d'une cellule, l'étape d'interface, … |
-| [04-01-4-api-publique.md](008-frame-api-publique.md) | 236 | 4. API publique |
-| [09-01-p1-9-surface-de-commande.md](009-frame-surface-de-commande.md) | 59 | 9. Surface de commande |
-| [09-01-p2-reglages.md](010-frame-reglages.md) | 124 | Réglages … Dans l'éditeur |
-| [12-01-12-plan-de-tests-et-de-mesures.md](011-frame-plan-de-tests-et-de-mesures.md) | 106 | 12. Plan de tests et de mesures |
-| [13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-frame-ecarts-risques-questions-ouvertes.md) | 215 | 13. Écarts, risques, questions ouvertes … Risques |
-| [13-01-p2-reponses-aux-sections-attendu-de-fra.md](013-frame-reponses-aux-sections-attendu-de-fra.md) | 263 | Réponses aux sections « Attendu de frame.md » … Ce qui n'a pas pu être vérifié |
-| [amendements/README.md](../../P1/002-core-boucle-de-frame/frame/amendements/README.md) | 95 | amendements 1-38, 39-70 : un fichier par amendement, une ligne chacun dans cet index (87 fichiers) |
+| Partie | Contenu |
+|---|---|
+| [014-decoupage-en-lots.md](014-decoupage-en-lots.md) | 14. Découpage en lots |
+| [002-architecture-conducteur-et-lots.md](002-architecture-conducteur-et-lots.md) | 3. Architecture … 3.6 Lots, emplacements de frame, et pourquoi aucun étage n'attend |
+| [003-graphe-d-un-pas.md](003-graphe-d-un-pas.md) | 3.7 Le graphe d'un pas |
+| [004-point-de-service-et-publication.md](004-point-de-service-et-publication.md) | 3.8 Le point de service : un lot, pas le conducteur … 3.9 Publication par pas et interpolation |
+| [005-scene-immobile-et-latence.md](005-scene-immobile-et-latence.md) | 3.10 La scène immobile : la simulation s'endort et le dit … 3.14 Ce que le design ne suppose pas de la machine (DEC-105) |
+| [006-multijoueur-par-defaut.md](006-multijoueur-par-defaut.md) | 3.15 Le multijoueur par défaut : un pas rejouable, deux pistes, la resimulation (DEC-136) |
+| [007-temps-du-film-et-horloges.md](007-temps-du-film-et-horloges.md) | 3.16 Seconde passe : le temps du film, les horloges dirigées, plusieurs sorties, le rythme par plateforme, les familles à budget, le débogage … 3.17 Troisième passe : l'entrée datée d'une cellule, l'étape d'interface, … |
+| [008-api-publique.md](008-api-publique.md) | 4. API publique |
+| [009-surface-de-commande.md](009-surface-de-commande.md) | 9. Surface de commande |
+| [010-reglages.md](010-reglages.md) | Réglages … Dans l'éditeur |
+| [011-plan-de-tests-et-mesures.md](011-plan-de-tests-et-mesures.md) | 12. Plan de tests et de mesures |
+| [012-ecarts-risques-et-questions.md](012-ecarts-risques-et-questions.md) | 13. Écarts, risques, questions ouvertes … Risques, Propositions à valider par le mainteneur |
+| [013-reponses-aux-attendus.md](013-reponses-aux-attendus.md) | Réponses aux sections « Attendu de frame.md » … Ce qui n'a pas pu être vérifié |
 
 ## 1. Objectifs et non-objectifs
 
@@ -126,10 +125,10 @@ chaque pas, que ce qui a changé, jamais à chaque image), et la **latence d'ent
 |----------|-----------------|
 | `EX-1` ordre des phases documenté, un seul point d'écriture de l'horloge, même delta pour tous | §3.7 : le graphe d'un pas fixe l'ordre, vérifié par test ; le nœud de frontière écrit `SimClock` une fois par pas, avant tout système ; le conducteur lit l'horloge monotone une fois par cycle pour décider |
 | `EX-2` dépendances déclarées | `ecs.md`, `ordonnanceur.md` ; entre étages : chaque lot **possède** ce qu'il touche, le compilateur refuse que deux étages touchent la même donnée (§3.6) |
-| `EX-3` sans changement : ni pas, ni commande de rendu, ni dessin | §3.10 : sommeil de la piste ; aucune publication ; aucune image demandée ; **pour tout hôte, jeu compris** : `frame.output.redraw = on_demand` par défaut, une image ne part que sur une nouveauté (amendement 22) |
+| `EX-3` sans changement : ni pas, ni commande de rendu, ni dessin | §3.10 : sommeil de la piste ; aucune publication ; aucune image demandée ; **pour tout hôte, jeu compris** : `frame.output.redraw = on_demand` par défaut, une image ne part que sur une nouveauté (A22) |
 | `EX-4` avance bornée, réglable, mesurable | §3.6 : emplacements et pas en attente bornés par réglages exprimés en pas ; lus dans `frame.status` et l'historique ; l'étage GPU : P2 |
 | `EX-5` pas variable, fixe, plafonné ; découplage dit | §3.3 ; interpolation (§3.9) |
-| `EX-6` cadence précise, sans latence ajoutée, méthode documentée | §3.5 : attente par sémaphore ; mesurée par `prep-frame-attente` Q-W1 (commit mesuré `51bdf39`) : seuil manqué sous macOS (environ un quart de l'attente, jusqu'à 5 ms) : **EX-6 n'est pas tenu, c'est un défaut ouvert, pas une limite acceptée** (amendement 22 : voies à mesurer, lots `frame-attente-mesure` puis `frame-attente-precise`) ; le retard reste publié ; verrouillage de phase sur l'écran quand les cadences s'accordent (§3.9) ; la cadence d'affichage elle-même : P2 |
+| `EX-6` cadence précise, sans latence ajoutée, méthode documentée | §3.5 : attente par sémaphore ; mesurée par `prep-frame-attente` Q-W1 (commit mesuré `51bdf39`) : seuil manqué sous macOS (environ un quart de l'attente, jusqu'à 5 ms) : **EX-6 n'est pas tenu, c'est un défaut ouvert, pas une limite acceptée** (A22 : voies à mesurer, lots `frame-attente-mesure` puis `frame-attente-precise`) ; le retard reste publié ; verrouillage de phase sur l'écran quand les cadences s'accordent (§3.9) ; la cadence d'affichage elle-même : P2 |
 | `EX-7` pause, arrière-plan, minimisation, sans fenêtre : même structure | §3.7 : une pause est un lot à zéro pas ; arrière-plan : la sortie cesse, la simulation suit `frame.background.sim` ; **minimisation** : la même structure que l'arrière-plan — l'étage de sortie ne rend plus d'image due (`image_due` rend `None` tant que la fenêtre est cachée, fait fourni par P2), aucun lot d'image ne part, aucune attente du GPU n'est ajoutée, et la simulation suit `frame.background.sim` ; sans fenêtre : pas d'étage de sortie |
 | `EX-8` plusieurs mondes sans état global | §3.4 |
 | `EX-9` coût attribué par phase, système, monde ; marqueurs de latence | §3.13, §9 : historique par pas et par image, bilan de l'ordonnanceur par nœud ; marqueurs d'échéance, de frontière, de publication, de début d'image ; ceux de l'entrée et de la présentation : P2 |
@@ -164,43 +163,43 @@ chaque pas, que ce qui a changé, jamais à chaque image), et la **latence d'ent
 | Sections « Attendu de `frame.md` » de `core.md`, `commandes.md`, `ordonnanceur.md`, `ecs.md`, `reglages.md` | réponses point par point en §13 |
 
 ## 3. Architecture
-[03-01-p1-3-architecture.md](002-frame-architecture.md)
+[002-architecture-conducteur-et-lots.md](002-architecture-conducteur-et-lots.md)
 ### 3.1 Vue d'ensemble
-[03-01-p1-3-architecture.md](002-frame-architecture.md)
+[002-architecture-conducteur-et-lots.md](002-architecture-conducteur-et-lots.md)
 ### 3.2 Module au choix ou socle (DEC-101)
-[03-01-p1-3-architecture.md](002-frame-architecture.md)
+[002-architecture-conducteur-et-lots.md](002-architecture-conducteur-et-lots.md)
 ### 3.3 Le temps : réel, simulé, pas
-[03-01-p1-3-architecture.md](002-frame-architecture.md)
+[002-architecture-conducteur-et-lots.md](002-architecture-conducteur-et-lots.md)
 ### 3.4 Les pistes de simulation
-[03-01-p1-3-architecture.md](002-frame-architecture.md)
+[002-architecture-conducteur-et-lots.md](002-architecture-conducteur-et-lots.md)
 ### 3.5 Le conducteur
-[03-01-p1-3-architecture.md](002-frame-architecture.md)
+[002-architecture-conducteur-et-lots.md](002-architecture-conducteur-et-lots.md)
 ### 3.6 Lots, emplacements de frame, et pourquoi aucun étage n'attend
-[03-01-p1-3-architecture.md](002-frame-architecture.md)
+[002-architecture-conducteur-et-lots.md](002-architecture-conducteur-et-lots.md)
 ### 3.7 Le graphe d'un pas
-[03-01-p1-3-architecture.md](002-frame-architecture.md)
+[002-architecture-conducteur-et-lots.md](002-architecture-conducteur-et-lots.md)
 ### 3.8 Le point de service : un lot, pas le conducteur
-[03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md](004-frame-le-point-de-service-un-lot-pas-l.md)
+[004-point-de-service-et-publication.md](004-point-de-service-et-publication.md)
 ### 3.9 Publication par pas et interpolation
-[03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md](004-frame-le-point-de-service-un-lot-pas-l.md)
+[004-point-de-service-et-publication.md](004-point-de-service-et-publication.md)
 ### 3.10 La scène immobile : la simulation s'endort et le dit
-[03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md](004-frame-le-point-de-service-un-lot-pas-l.md)
+[004-point-de-service-et-publication.md](004-point-de-service-et-publication.md)
 ### 3.11 Le rejeu exact
-[03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md](004-frame-le-point-de-service-un-lot-pas-l.md)
+[004-point-de-service-et-publication.md](004-point-de-service-et-publication.md)
 ### 3.12 La latence, de l'entrée à l'image (B3)
-[03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md](004-frame-le-point-de-service-un-lot-pas-l.md)
+[004-point-de-service-et-publication.md](004-point-de-service-et-publication.md)
 ### 3.13 Ce que P1 livre et mesure, ce qui est prévu pour P2
-[03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md](004-frame-le-point-de-service-un-lot-pas-l.md)
+[004-point-de-service-et-publication.md](004-point-de-service-et-publication.md)
 ### 3.14 Ce que le design ne suppose pas de la machine (DEC-105)
-[03-02-p1-3-8-le-point-de-service-un-lot-pas-l.md](004-frame-le-point-de-service-un-lot-pas-l.md)
+[004-point-de-service-et-publication.md](004-point-de-service-et-publication.md)
 ### 3.15 Le multijoueur par défaut : un pas rejouable, deux pistes, la resimulation (DEC-136)
-[03-03-p1-3-15-le-multijoueur-par-defaut-un-pa.md](006-frame-le-multijoueur-par-defaut-un-pa.md)
+[006-multijoueur-par-defaut.md](006-multijoueur-par-defaut.md)
 ### 3.16 Seconde passe : le temps du film, les horloges dirigées, plusieurs sorties, le rythme par plateforme, les familles à budget, le débogage
-[03-03-p1-3-15-le-multijoueur-par-defaut-un-pa.md](006-frame-le-multijoueur-par-defaut-un-pa.md)
+[006-multijoueur-par-defaut.md](006-multijoueur-par-defaut.md)
 ### 3.17 Troisième passe : l'entrée datée d'une cellule, l'étape d'interface, l'horloge des effets, l'échange du code, la visée au dernier instant
-[03-03-p1-3-15-le-multijoueur-par-defaut-un-pa.md](006-frame-le-multijoueur-par-defaut-un-pa.md)
+[006-multijoueur-par-defaut.md](006-multijoueur-par-defaut.md)
 ## 4. API publique
-[04-01-4-api-publique.md](008-frame-api-publique.md)
+[008-api-publique.md](008-api-publique.md)
 ## 5. Modèle d'exécution
 
 | Travail | Où | Quand | Synchronisation |
@@ -246,7 +245,7 @@ a que des passages de propriété.
 | emplacements, voies | `FrameBuffer` ; sur la machine de mesure, tampons visibles par le GPU (P2) ; index des segments réservé pour `max_pending_ticks` pas (§3.6) | piste | sans allocation passé l'échauffement ; une voie qui dépasse son plus haut niveau grandit une fois, comptée |
 | cases de la publication, sauts reportés | `BlockOutput` du pendant : une case alignée sur `CacheAligned` par place de participant et par graphe de pas (point 12) ; la liste des sauts reportés, un `FrameBuffer<u32>` né vide (point 33) ; toutes deux sous `frame.publish` | graphe de pas | les cases réservées à la naissance du pendant, hors de la frame ; la liste ne grandit qu'après une faute, comptée, et garde sa capacité jusqu'à la chute du graphe, que le vidage n'atteint pas (point 20) |
 | tampons de commandes des systèmes | ceux des changements différés (`ecs.md`) | système | idem |
-| interpolation processeur | `RetainedVec` en SoA, plus un `FastMap` entité → rang pour l'ensemble inscrit, ses places libres et la file des pas pris avec leurs seules fiches de l'ensemble suivi, le tout compté sous le compte de l'interpolation (la table par ses entrées ; amendement 21 point 40) | sortie | idem |
+| interpolation processeur | `RetainedVec` en SoA, plus un `FastMap` entité → rang pour l'ensemble inscrit, ses places libres et la file des pas pris avec leurs seules fiches de l'ensemble suivi, le tout compté sous le compte de l'interpolation (la table par ses entrées ; A21.40) | sortie | idem |
 | historique des images | un `SequencedRing` par étage de sortie, réservé une fois pour `span × frame.history.image_rate_ceiling_hz` enregistrements (16 000 par défaut) | session | une écriture par image ; **jamais redimensionné quand la cadence des images change** : à une cadence plus basse, l'anneau couvre plus que `span`, et au-delà du plafond, un peu moins, sans allouer |
 | historique des pas | un `SequencedRing` par piste, `span × frame.sim.rate_hz` enregistrements (1 920 à 120 pas par seconde et 16 s) | piste | une écriture par pas ; refait seulement quand la cadence de **simulation** de la piste change (réglage `simulation`, rare, appliqué au service) : événement hors régime, compté par C-2 comme la croissance de la table des pistes, et hors de la fenêtre du test de C-2 |
 | retards de la mesure de D | anneau de `delay_window_ticks` valeurs, histogramme de 64 classes fermées et une ouverte, file monotone de la classe ouverte (`delay_window_ticks` entrées) (§3.9) | étage de sortie | réservés quand le réglage prend effet ; aucune allocation par image |
@@ -406,11 +405,11 @@ Recherches du 2026-11-17.
 | historique, état lisible | perdue | gardée | chemin 2 : nos commandes |
 
 ## 9. Surface de commande
-[09-01-p1-9-surface-de-commande.md](009-frame-surface-de-commande.md)
+[009-surface-de-commande.md](009-surface-de-commande.md)
 ### Réglages
-[09-01-p1-9-surface-de-commande.md](009-frame-surface-de-commande.md)
+[009-surface-de-commande.md](009-surface-de-commande.md)
 ### Dans l'éditeur
-[09-01-p1-9-surface-de-commande.md](009-frame-surface-de-commande.md)
+[009-surface-de-commande.md](009-surface-de-commande.md)
 ## 10. Stack et dépendances
 
 **Une seule dépendance tierce, depuis la seconde passe, et seulement sous Linux et Android** :
@@ -438,7 +437,7 @@ TM-F1), et c'est sur elle que se jugent les seuils de l'attente (§3.5). Machine
 |-----------------------------------------------|-----------------------------------|--------------------|-----------------------------------------------|----------------|-----------------------------------------------|
 | attendre une échéance et être réveillé (P1) | **offert** | absent : ne se réveille pas | absent | offert | — |
 | réveil sans verrou ni allocation (P1) | **offert** | — | — | **absent** (verrou de `SyncWaker`) | — |
-| précision sous la milliseconde (P1, P2) | **mesurée** (Q-W1, commit mesuré `51bdf39`) : environ un quart de l'attente sous macOS, jusqu'à 5 ms ; **défaut ouvert**, publié, que ferment `frame-attente-mesure` puis `frame-attente-precise` (§3.5, amendement 22 points 6 à 8) | 125 µs supposés, puis cession du cœur par défaut sous macOS | la meilleure selon Apple | non mesurée (écarté pour son verrou) | une marge de boucle active ne suffit pas (mesurée, §3.5) : `frame.wait.spin_margin_us` reste à 0 |
+| précision sous la milliseconde (P1, P2) | **mesurée** (Q-W1, commit mesuré `51bdf39`) : environ un quart de l'attente sous macOS, jusqu'à 5 ms ; **défaut ouvert**, publié, que ferment `frame-attente-mesure` puis `frame-attente-precise` (§3.5, A22.6 à 8) | 125 µs supposés, puis cession du cœur par défaut sous macOS | la meilleure selon Apple | non mesurée (écarté pour son verrou) | une marge de boucle active ne suffit pas (mesurée, §3.5) : `frame.wait.spin_margin_us` reste à 0 |
 | Linux, Windows (spécifié) | même interface (futex, attente sur adresse) ; granularité de Windows : lue dans le source de `std` 1.100.0, `park_timeout` en millisecondes (`WaitOnAddress`), `sleep` à minuteur haute résolution (§8, état de l'art ; dossier de l'attente sous Windows, ci-dessous) | minuterie haute résolution sous Windows | macOS seulement | portable | P2 |
 | sans `unsafe` chez nous | **oui** | oui | **non** (bloc externe `unsafe`) | oui | une crate-frontière, non demandée |
 
@@ -462,17 +461,17 @@ mesures, `cpu-time` 1.0.0 (MIT/Apache-2.0) ; chaîne contrôlée par lui.
 ### Frontières non Rust
 
 **Aucune crate-frontière demandée d'office** ; une seule, conditionnelle : `t3dd_apple_wait`, seulement
-si les voies sûres manquent la règle de Q-W1, dossier fait et inscrite avant le banc (amendement 22
+si les voies sûres manquent la règle de Q-W1, dossier fait et inscrite avant le banc (A22
 points 7 et 8 (b), recherche du 2026-11-30). Recherche du 2026-11-17 (DEC-083), pour attendre une
 échéance avec précision sous macOS :
 
 | Piste | Source | Verdict |
 |-------|--------|---------|
-| `std::thread::park_timeout` | source de `std` (`58cf8f9c35`) | **convient** pour réveiller ; sa précision mesurée sous macOS manque Q-W1 : **défaut ouvert**, pas une limite (§3.5 ; amendement 22 points 6 à 8 : les voies sûres A1, A2, A2', A4' d'abord) |
+| `std::thread::park_timeout` | source de `std` (`58cf8f9c35`) | **convient** pour réveiller ; sa précision mesurée sous macOS manque Q-W1 : **défaut ouvert**, pas une limite (§3.5 ; A22.6 à 8 : les voies sûres A1, A2, A2', A4' d'abord) |
 | `std::thread::sleep_until` | même source ; https://doc.rust-lang.org/unstable-book/library-features/thread-sleep-until.html ; essai : E0658 | instable : non |
-| attente absolue du noyau, politique « à contrainte de temps » | TN2169 ; source de `mach2` 0.7.0 | appels C `unsafe` ; seulement si Q-W1 montre que l'attente sûre ne suffit pas : c'est l'amendement 22 (points 7 et 8 (b), la crate-frontière conditionnelle `t3dd_apple_wait`) |
+| attente absolue du noyau, politique « à contrainte de temps » | TN2169 ; source de `mach2` 0.7.0 | appels C `unsafe` ; seulement si Q-W1 montre que l'attente sûre ne suffit pas : c'est A22 (points 7 et 8 (b), la crate-frontière conditionnelle `t3dd_apple_wait`) |
 | `spin_sleep` 1.3.3 | source lu | sûre, mais ne se réveille pas sur commande ; témoin |
-| classe de service du conducteur | `thread-priority` 3.1.1 (lue dans son source le 2026-11-30 : sous macOS, une politique POSIX, `SCHED_FIFO` ou `SCHED_RR`, par `pthread_setschedparam`, pas la classe « interactive pour l'utilisateur » ni la politique à contrainte de temps ; la classe du conducteur vient d'`ordonnanceur.md` ; `SCHED_FIFO` est la voie A4' à mesurer, amendement 22 point 7) | `ordonnanceur.md` |
+| classe de service du conducteur | `thread-priority` 3.1.1 (lue dans son source le 2026-11-30 : sous macOS, une politique POSIX, `SCHED_FIFO` ou `SCHED_RR`, par `pthread_setschedparam`, pas la classe « interactive pour l'utilisateur » ni la politique à contrainte de temps ; la classe du conducteur vient d'`ordonnanceur.md` ; `SCHED_FIFO` est la voie A4' à mesurer, A22.7) | `ordonnanceur.md` |
 
 Bibliothèques à `unsafe` interne : la bibliothèque standard ; `crossbeam-queue` (`core.md`) ;
 celles qu'apportent `ecs.md` et `ordonnanceur.md` pour leurs emprunts vérifiés.
@@ -559,44 +558,117 @@ justifie un `unsafe` qu'en dernier recours, mesure à l'appui).
 | **Supposer la mémoire partagée avec la carte graphique** (première passe, sur la machine de mesure) | le chemin le plus simple | faux pour une carte séparée (DEC-148) ; deux chemins écrits (§3.9) |
 
 ## 12. Plan de tests et de mesures
-[12-01-12-plan-de-tests-et-de-mesures.md](011-frame-plan-de-tests-et-de-mesures.md)
+[011-plan-de-tests-et-mesures.md](011-plan-de-tests-et-mesures.md)
 ## 13. Écarts, risques, questions ouvertes
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-frame-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-risques-et-questions.md](012-ecarts-risques-et-questions.md)
 ### Préparation de la validation sans les mesures (DEC-223, 2026-11-19)
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-frame-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-risques-et-questions.md](012-ecarts-risques-et-questions.md)
 ### Quatrième passe d'amendement (2026-11-19) : relecture de cohérence, ce qui a changé, et où
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-frame-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-risques-et-questions.md](012-ecarts-risques-et-questions.md)
 ### Troisième passe d'amendement (2026-11-18) : ce qui a changé, et où
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-frame-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-risques-et-questions.md](012-ecarts-risques-et-questions.md)
 ### Seconde passe d'amendement (2026-11-18) : ce qui a changé, et où
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-frame-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-risques-et-questions.md](012-ecarts-risques-et-questions.md)
 ### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-frame-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-risques-et-questions.md](012-ecarts-risques-et-questions.md)
 ### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-frame-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-risques-et-questions.md](012-ecarts-risques-et-questions.md)
 ### Écarts
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-frame-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-risques-et-questions.md](012-ecarts-risques-et-questions.md)
 ### Risques
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-frame-ecarts-risques-questions-ouvertes.md)
+[012-ecarts-risques-et-questions.md](012-ecarts-risques-et-questions.md)
+### Propositions à valider par le mainteneur (anciens brouillons 70 à 72)
+[012-ecarts-risques-et-questions.md](012-ecarts-risques-et-questions.md)
 ### Réponses aux sections « Attendu de `frame.md` »
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-frame-ecarts-risques-questions-ouvertes.md)
+[013-reponses-aux-attendus.md](013-reponses-aux-attendus.md)
 ### Questions pour le mainteneur
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-frame-ecarts-risques-questions-ouvertes.md)
+[013-reponses-aux-attendus.md](013-reponses-aux-attendus.md)
 ### Exigence pour `export-web.md` (P8b), DEC-116
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-frame-ecarts-risques-questions-ouvertes.md)
+[013-reponses-aux-attendus.md](013-reponses-aux-attendus.md)
 ### Ce qui n'a pas pu être vérifié
-[13-01-p1-13-ecarts-risques-questions-ouvertes.md](012-frame-ecarts-risques-questions-ouvertes.md)
+[013-reponses-aux-attendus.md](013-reponses-aux-attendus.md)
 ## 14. Découpage en lots
 
-[14-ix-14-decoupage-en-lots.md](014-frame-decoupage-en-lots.md)
+[014-decoupage-en-lots.md](014-decoupage-en-lots.md)
 
-## 15. Amendements
+## 15. Décisions intégrées
 
-Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
+Ce design dit la règle actuelle, sans récit : chaque ancien amendement est écrit dans la partie qui le porte, en puces étiquetées `(A<n>.<p>)` sous « Précisions de conception ». Cette table dit seulement où lire chacun ; la colonne « Parties » donne le numéro du fichier de la partie (`NNN-…`). Les trois derniers étaient des brouillons jamais validés : ils ne sont pas des règles, ils sont proposés au mainteneur dans la partie 012, section « Propositions à valider par le mainteneur ».
 
-| Fichier | Amendements | Lignes |
+| Ancien amendement | Sujet | Parties |
 |---|---|---|
-| [amendements/README.md](../../P1/002-core-boucle-de-frame/frame/amendements/README.md) | 1-38, 39-70 | 95 |
+| A1 | réveil au repos du journal, armement | 002 |
+| A2 | manifeste, dépendances publiques, dépendances de test | 014 |
+| A3 | lot du conducteur : armement du réveil, chemins d'accès | 014 |
+| A4 | temps et pistes précisés par le premier lot | 002, 008, 009 |
+| A5 | relecture du premier lot, tour 1 | 002 |
+| A6 | conformité du premier lot | 002, 009, 014 |
+| A7 | service de réglages prêté, route, boîtes aux lettres | 002, 003, 004, 005, 007, 008, 009, 014 |
+| A8 | ce que l'écriture du lot L2 a montré | 002, 007, 008, 014 |
+| A9 | relecture complète du lot L2 | 002, 004, 007, 014 |
+| A10 | sous-pas, liaison des systèmes, pas abandonné | 003 |
+| A11 | tout est réglable : réglages du conducteur | 002, 004, 006, 007, 009, 014 |
+| A12 | frontière, gabarit et naissances du lot L3 | 002, 003, 004, 006, 007, 009 |
+| A13 | un pas sur n, relectures de L3, L3b, L4 et L5, entrées, marqueur, fil dédié | 002, 003, 004, 005, 006, 007, 008, 014 |
+| A14 | coupe L6a et L6b, pause, pas à pas, historique, attente, sujets | 002, 003, 004, 005, 006, 007, 008, 009, 011, 014 |
+| A15 | retouches du second tour du lot L3b | 002, 007 |
+| A16 | gabarit de service ouvert aux nœuds de core-L6 | 004 |
+| A17 | conformité : tenues, réponses gardées, historique, essais, coût de chaque chemin | 002, 003, 004, 005, 006, 009, 011, 014 |
+| A18 | vidange gardée, rechargement d'horloge, service sans piste | 003, 004, 007 |
+| A19 | pause pendant un contrôle, calage, demande de publication | 002, 006, 009, 011, 014 |
+| A20 | hôte des modules, lot L3b fusionné, façade des ensembles | 002, 004, 008, 009, 011, 014 |
+| A21 | publication complète, disparitions, vidage, demande d'image | 002, 003, 004, 005, 008, 009, 011, 012, 014 |
+| A22 | dessin à la demande, repos d'un étage, attente précise | 002, 005, 007, 011, 014 |
+| A23 | destruction d'une paire et restauration sans retour | 006, 009 |
+| A24 | rembobinage gardé et rejouable, marques de retour | 006, 008, 009, 011, 014 |
+| A25 | demande de service par piste (poignée de service) | 002, 004, 008, 011, 014 |
+| A26 | la pompe d'un fil attaché refuse les tâches | 002 |
+| A27 | le fil du conducteur est l'attache du conducteur | 002, 014 |
+| A28 | le repos en tours remplace les crochets de repos | 005, 008 |
+| A29 | fabrique d'attente et réglages de l'attente au lot core-L7b | 002, 007, 008, 014 |
+| A30 | service sans boucle à vide : horloge, marque globale, progression | 004, 005, 009, 011, 014 |
+| A31 | écarts du lot : borne de l'appel, progression par nœud | 004, 005, 011, 014 |
+| A32 | réveil à drapeau, horloge de S2, banc B1F | 002, 004, 007, 014 |
+| A33 | nœuds parallèles liés par la place de stockage du nœud | 003 |
+| A34 | conducteur sans worker, tranches, arrêt en ordre | 002, 007, 008, 009, 011 |
+| A35 | règles du banc B1F, noms publics, coûts de propagation | 002, 004, 005, 008, 009, 011, 014 |
+| A36 | étage au repos : redessin, tableau, effacement, anneau | 004, 008, 009, 011, 014 |
+| A37 | graphe de service compilé pour le monde, vidage des emplacements | 004, 008, 009, 011, 014 |
+| A38 | suite par vue : publication, scénarios, invariants, état de l'art | 004, 008, 009, 011, 014 |
+| A39 | étages ajoutés et retirés par le tableau des sorties, groupes d'images | 002, 004, 007, 008, 009, 014 |
+| A40 | table des systèmes, mondes prêtés, événements de structure, regel | 003, 004, 014 |
+| A41 | le conducteur aide le service hors des images | 002, 008 |
+| A42 | précisions de l'écriture des étages en marche | 002, 007, 008, 009, 011 |
+| A43 | une réponse en attente laisse dormir la piste | 005, 011 |
+| A44 | une place réservée à l'arrêt | 003, 004 |
+| A45 | précisions de l'écriture des disparitions | 004, 011 |
+| A46 | une piste se retire pendant que le conducteur tourne | 002, 004, 008, 011 |
+| A47 | l'étage des essais à la demande, écrit une fois | 011 |
+| A48 | la façade, la fin d'un cycle et l'attente | 002, 011 |
+| A49 | demandes du service et sortes de lots par macro | 008 |
+| A50 | nom du module de la boucle et du réglage de cadence | 008 |
+| A51 | tables des choix de la cadence, écrites une fois | 002, 008, 011 |
+| A52 | neuf réglages de l'horloge d'une piste tenus dans un champ | 008 |
+| A53 | parts de l'enregistrement du conducteur dans l'état | 009 |
+| A54 | nom de la cadence d'une piste par sa déclaration | 008 |
+| A55 | indice d'entité dans la fiche, consommateurs des emplacements | 002, 003, 004, 005, 008, 009, 012, 014 |
+| A56 | précisions des consommateurs, canaux d'un module reportés | 002, 004, 008, 009, 014 |
+| A57 | canaux d'un module : paramètre de sortie, curseur, voies, essais, lot | 002, 003, 004, 008, 009, 010, 011, 014 |
+| A58 | précisions du lot des canaux : reprise, vidage, refus | 002, 003, 004, 008, 009, 011, 012, 014 |
+| A59 | canal du journal de la boucle nommé une fois | 002, 008 |
+| A60 | contexte de service de la piste principale pour les essais | 002, 008, 014 |
+| A61 | commandes de la boucle nommées par leur déclaration | 002, 009 |
+| A62 | part de mémoire du retour, étalonnage de la photo, lot L9 | 002, 006, 014 |
+| A63 | précisions du lot L5b : sommeil, repos, échéances, images | 002, 005, 014 |
+| A64 | système du cœur du moteur écrit une fois | 008 |
+| A65 | lot L6b, premier temps : cellule de contrôle, pause, pas à pas | 002, 003, 009, 010, 011 |
+| A66 | lot L6b, second temps : groupes, pas d'arrêt commun, calage | 002, 004, 009, 010, 011 |
+| A67 | lot L6b, troisième temps : historique, sujets, attente | 002, 004, 009, 011, 014 |
+| A68 | génération de la place de l'étage dans l'entrée d'image | 002, 008 |
+| A69 | lot L6b, quatrième temps : anneaux, demandes, réglages, essais | 002, 005, 009, 010, 011, 014 |
+| A70 | brouillon : lot L7, étage d'essai, monde vide, dépendances | 012 |
+| A71 | brouillon : publication sans allocation sous naissances, réserve de voies | 012 |
+| A72 | brouillon : joueur 0 de la piste principale dès l'ouverture | 012 |
 
 ## 16. Validation
 

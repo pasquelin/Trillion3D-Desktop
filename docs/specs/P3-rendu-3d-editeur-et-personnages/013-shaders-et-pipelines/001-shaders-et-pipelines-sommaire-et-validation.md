@@ -13,19 +13,18 @@
 
 ## Parties du document
 
-Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; cet index garde le titre, la table, les sections tenues par les contrôles (§7, §8, §16, Statut) et, pour chaque section déplacée, son titre avec le lien vers sa partie.
+Le texte de ce design est rangé en parties ; cet index garde le titre, la table, les sections tenues par les contrôles (§7, §8, §16, Statut) et, pour chaque section déplacée, son titre avec le lien vers sa partie.
 
 | Partie | Lignes | Contenu |
 |---|---|---|
-| [14-ix-14-decoupage-en-lots.md](009-shaders-et-pipelines-decoupage-en-lots.md) | 77 | 14. Découpage en lots |
-| [03-01-p1-3-architecture.md](002-shaders-et-pipelines-architecture.md) | 325 | 3. Architecture … 3.7 Structures partagées, réflexion (EX-8, EX-12, EX-18, S1) |
-| [03-01-p2-3-8-preparer-la-porte-de-chargement.md](003-shaders-et-pipelines-preparer-la-porte-de-chargement.md) | 275 | 3.8 Préparer : la porte de chargement, la largeur, les créations d'avance (C-3, S1, EX-1, EX-6, Q-4, Q-10) … 3.10 Paquets, archives, sceau (EX-7, EX-15, Q-5, Q-6, D13) |
-| [03-02-3-11-la-chaine-de-compilation-ex-4-ex.md](004-shaders-et-pipelines-la-chaine-de-compilation-ex-4-ex.md) | 262 | 3.11 La chaîne de compilation (EX-4, EX-5, EX-16, D10, D14) … 3.17 Hors du jeu : configurateurs, film, production virtuelle |
-| [04-01-4-api-publique.md](005-shaders-et-pipelines-api-publique.md) | 102 | 4. API publique |
-| [09-01-9-surface-de-commande.md](006-shaders-et-pipelines-surface-de-commande.md) | 136 | 9. Surface de commande … Dans l'éditeur |
-| [12-01-12-plan-de-tests-et-de-mesures.md](007-shaders-et-pipelines-plan-de-tests-et-de-mesures.md) | 84 | 12. Plan de tests et de mesures |
-| [13-01-13-ecarts-risques-questions-ouvertes.md](008-shaders-et-pipelines-ecarts-risques-questions-ouvertes.md) | 134 | 13. Écarts, risques, questions ouvertes … 13.6 Ce que ce design demande aux autres designs |
-| [amendements/README.md](../../P3/013-shaders-et-pipelines/shaders-et-pipelines/amendements/README.md) | 10 | amendements 2 et 3 : un fichier par amendement, une ligne chacun dans cet index (l'amendement 1 reste au §15) |
+| [002-architecture.md](002-architecture.md) | 336 | 3. Architecture … 3.7 Structures partagées, réflexion (EX-8, EX-12, EX-18, S1) |
+| [003-porte-de-chargement-repli-et-paquets.md](003-porte-de-chargement-repli-et-paquets.md) | 361 | 3.8 Préparer : la porte de chargement, la largeur, les créations d'avance … 3.10 Paquets, archives, sceau (EX-7, EX-15, Q-5, Q-6, D13) |
+| [004-chaine-de-compilation-et-rechargement.md](004-chaine-de-compilation-et-rechargement.md) | 274 | 3.11 La chaîne de compilation (EX-4, EX-5, EX-16, D10, D14) … 3.17 Hors du jeu : configurateurs, film, production virtuelle |
+| [005-api-publique.md](005-api-publique.md) | 115 | 4. API publique |
+| [006-surface-de-commande.md](006-surface-de-commande.md) | 160 | 9. Surface de commande … Dans l'éditeur |
+| [007-plan-de-tests-et-de-mesures.md](007-plan-de-tests-et-de-mesures.md) | 98 | 12. Plan de tests et de mesures |
+| [008-ecarts-risques-et-questions.md](008-ecarts-risques-et-questions.md) | 138 | 13. Écarts, risques, questions ouvertes … 13.6 Ce que ce design demande aux autres designs |
+| [009-decoupage-en-lots.md](009-decoupage-en-lots.md) | 85 | 14. Découpage en lots |
 
 ## Résumé pour le mainteneur (une page)
 
@@ -215,43 +214,43 @@ correction de l'inventaire), et l'éditeur montre le cas pour que l'auteur le d�
 | noyau de durée réglée, marque `development` | `mires.md` | §3.14 |
 
 ## 3. Architecture
-[03-01-p1-3-architecture.md](002-shaders-et-pipelines-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.1 Vue d'ensemble
-[03-01-p1-3-architecture.md](002-shaders-et-pipelines-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.2 La forme commune des deux langages (DEC-026, DEC-031, EX-11, R-20)
-[03-01-p1-3-architecture.md](002-shaders-et-pipelines-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.3 Table des chemins (DEC-142, DEC-148)
-[03-01-p1-3-architecture.md](002-shaders-et-pipelines-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.4 L'artefact, et la description qu'on remplit (types livrés par `gpu-L6`)
-[03-01-p1-3-architecture.md](002-shaders-et-pipelines-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.5 Recettes, axes, sortes, budgets (EX-3, EX-13, EX-19, EX-20, Q-3, Q-8, Q-12)
-[03-01-p1-3-architecture.md](002-shaders-et-pipelines-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.6 L'inventaire (EX-2, Q-1, SHD-F3, SHD-F8)
-[03-01-p1-3-architecture.md](002-shaders-et-pipelines-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.7 Structures partagées, réflexion (EX-8, EX-12, EX-18, S1)
-[03-01-p1-3-architecture.md](002-shaders-et-pipelines-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.8 Préparer : la porte de chargement, la largeur, les créations d'avance (C-3, S1, EX-1, EX-6, Q-4, Q-10)
-[03-01-p1-3-architecture.md](002-shaders-et-pipelines-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.9 Jamais d'attente : la chaîne de repli (EX-21, Q-2, Q-11, SHD-F2, SHD-F4, SHD-F21)
-[03-01-p1-3-architecture.md](002-shaders-et-pipelines-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.10 Paquets, archives, sceau (EX-7, EX-15, Q-5, Q-6, D13)
-[03-01-p1-3-architecture.md](002-shaders-et-pipelines-architecture.md)
+[002-architecture.md](002-architecture.md)
 ### 3.11 La chaîne de compilation (EX-4, EX-5, EX-16, D10, D14)
-[03-02-3-11-la-chaine-de-compilation-ex-4-ex.md](004-shaders-et-pipelines-la-chaine-de-compilation-ex-4-ex.md)
+[004-chaine-de-compilation-et-rechargement.md](004-chaine-de-compilation-et-rechargement.md)
 ### 3.12 Le rechargement à chaud (EX-9, EX-17, T-EDI-11, T-GPU-13, D10)
-[03-02-3-11-la-chaine-de-compilation-ex-4-ex.md](004-shaders-et-pipelines-la-chaine-de-compilation-ex-4-ex.md)
+[004-chaine-de-compilation-et-rechargement.md](004-chaine-de-compilation-et-rechargement.md)
 ### 3.13 Compteurs, événements (EX-10)
-[03-02-3-11-la-chaine-de-compilation-ex-4-ex.md](004-shaders-et-pipelines-la-chaine-de-compilation-ex-4-ex.md)
+[004-chaine-de-compilation-et-rechargement.md](004-chaine-de-compilation-et-rechargement.md)
 ### 3.14 Les premiers programmes demandés au moteur
-[03-02-3-11-la-chaine-de-compilation-ex-4-ex.md](004-shaders-et-pipelines-la-chaine-de-compilation-ex-4-ex.md)
+[004-chaine-de-compilation-et-rechargement.md](004-chaine-de-compilation-et-rechargement.md)
 ### 3.15 Pipelines en morceaux (T-GPU-13)
-[03-02-3-11-la-chaine-de-compilation-ex-4-ex.md](004-shaders-et-pipelines-la-chaine-de-compilation-ex-4-ex.md)
+[004-chaine-de-compilation-et-rechargement.md](004-chaine-de-compilation-et-rechargement.md)
 ### 3.16 Très petite et très grosse machine (DEC-105, DEC-141, DEC-148)
-[03-02-3-11-la-chaine-de-compilation-ex-4-ex.md](004-shaders-et-pipelines-la-chaine-de-compilation-ex-4-ex.md)
+[004-chaine-de-compilation-et-rechargement.md](004-chaine-de-compilation-et-rechargement.md)
 ### 3.17 Hors du jeu : configurateurs, film, production virtuelle
-[03-02-3-11-la-chaine-de-compilation-ex-4-ex.md](004-shaders-et-pipelines-la-chaine-de-compilation-ex-4-ex.md)
+[004-chaine-de-compilation-et-rechargement.md](004-chaine-de-compilation-et-rechargement.md)
 ## 4. API publique
-[04-01-4-api-publique.md](005-shaders-et-pipelines-api-publique.md)
+[005-api-publique.md](005-api-publique.md)
 ## 5. Modèle d'exécution
 
 - **Hors image, en travail de fond du module** (`core.md` amendement 86, `spawn_background`) :
@@ -421,11 +420,11 @@ Recherche faite le 2026-12-11 (DEC-313), après l'étude du 2026-11-18 ; revue l
 | Rechargement à chaud | perdue | sans objet à l'export |
 
 ## 9. Surface de commande
-[09-01-9-surface-de-commande.md](006-shaders-et-pipelines-surface-de-commande.md)
+[006-surface-de-commande.md](006-surface-de-commande.md)
 ### Réglages
-[09-01-9-surface-de-commande.md](006-shaders-et-pipelines-surface-de-commande.md)
+[006-surface-de-commande.md](006-surface-de-commande.md)
 ### Dans l'éditeur
-[09-01-9-surface-de-commande.md](006-shaders-et-pipelines-surface-de-commande.md)
+[006-surface-de-commande.md](006-surface-de-commande.md)
 ## 10. Stack et dépendances
 
 | Besoin du moteur (et chantier) | Candidate A | Candidate B | Si cela manque |
@@ -501,34 +500,37 @@ compilation par lancement des outils ; la vitesse sur la carte par l'interface s
 | Heuristiques sur le cache du pilote | moins de créations | SHD-F15 |
 
 ## 12. Plan de tests et de mesures
-[12-01-12-plan-de-tests-et-de-mesures.md](007-shaders-et-pipelines-plan-de-tests-et-de-mesures.md)
+[007-plan-de-tests-et-de-mesures.md](007-plan-de-tests-et-de-mesures.md)
 ## 13. Écarts, risques, questions ouvertes
-[13-01-13-ecarts-risques-questions-ouvertes.md](008-shaders-et-pipelines-ecarts-risques-questions-ouvertes.md)
+[008-ecarts-risques-et-questions.md](008-ecarts-risques-et-questions.md)
 ### 13.1 Écarts au brief ou aux règles
-[13-01-13-ecarts-risques-questions-ouvertes.md](008-shaders-et-pipelines-ecarts-risques-questions-ouvertes.md)
+[008-ecarts-risques-et-questions.md](008-ecarts-risques-et-questions.md)
 ### 13.2 Risques
-[13-01-13-ecarts-risques-questions-ouvertes.md](008-shaders-et-pipelines-ecarts-risques-questions-ouvertes.md)
+[008-ecarts-risques-et-questions.md](008-ecarts-risques-et-questions.md)
 ### 13.3 Ce qui n'a pas pu être vérifié
-[13-01-13-ecarts-risques-questions-ouvertes.md](008-shaders-et-pipelines-ecarts-risques-questions-ouvertes.md)
+[008-ecarts-risques-et-questions.md](008-ecarts-risques-et-questions.md)
 ### 13.4 Questions pour le mainteneur (recommandation en premier)
-[13-01-13-ecarts-risques-questions-ouvertes.md](008-shaders-et-pipelines-ecarts-risques-questions-ouvertes.md)
+[008-ecarts-risques-et-questions.md](008-ecarts-risques-et-questions.md)
 ### 13.5 Questions pour le lecteur de specs
-[13-01-13-ecarts-risques-questions-ouvertes.md](008-shaders-et-pipelines-ecarts-risques-questions-ouvertes.md)
+[008-ecarts-risques-et-questions.md](008-ecarts-risques-et-questions.md)
 ### 13.6 Ce que ce design demande aux autres designs
-[13-01-13-ecarts-risques-questions-ouvertes.md](008-shaders-et-pipelines-ecarts-risques-questions-ouvertes.md)
+[008-ecarts-risques-et-questions.md](008-ecarts-risques-et-questions.md)
 ## 14. Découpage en lots
 
-[14-ix-14-decoupage-en-lots.md](009-shaders-et-pipelines-decoupage-en-lots.md)
+[009-decoupage-en-lots.md](009-decoupage-en-lots.md)
 
-## 15. Amendements
+## 15. Décisions intégrées
 
-**Amendement 1, « La création sous Metal : le travail indivisible et la forme asynchrone, mesurés, la plus rapide gardée ; `shader.prepare.in_flight` suit la largeur de préparation »** — **validé par l'agent qui conduit le 2026-12-14 (DEC-233), après quatre lectures de conformité et sa relecture des reprises de la quatrième (`afe4c12bf`)** (2026-12-14 ; écrit par l'architecte sur la branche `design/amendements-shaders`, partie de `develop` à `41401e338`, sur les décisions de l'agent qui conduit après la première lecture de conformité des amendements de ce design (G4, G5, G14), **repris après la seconde** (M5, M12, F8) **et après la troisième** (G2, sur la décision de l'agent qui conduit fondée sur DEC-311) ; jumelle de `gpu.md` amendement 67 (lignes 6 et 7) et d'`ordonnanceur.md` amendement 72 (point 2) ; **numéro** : 1, vérifié libre le 2026-12-14 sur `develop`, sur toutes les branches locales et distantes et dans les arbres de `git worktree list` ; **aucune promesse retirée (DEC-264)** : aucune création n'a lieu dans l'image ni après le chargement de plus qu'avant ; **la forme asynchrone de Metal promise au §3.8 est tenue** (écrite dans `t3dd_metal_bridge` avec son dossier de DEC-083, mesurée contre le travail indivisible, la plus rapide gardée, DEC-311) ; aucun réglage neuf (une règle de défaut précisée) ; aucun `unsafe` dans ce design, ceux de la forme asynchrone dans la crate-frontière déjà inscrite). Le statut et le bloc « Validation » ne changent pas.
+Les règles venues des anciens amendements sont écrites dans le texte des parties ; chacune porte un identifiant stable `Rk.n`, dans la section « Règles de réalisation » de sa partie.
 
-1. **Le §3.8, table « La largeur, API par API », lignes Metal 4 et Metal 3, se lit ainsi** (G4, G14). Le code de `lot/metal-pont-dessin` (lu le 2026-12-14) crée par les appels **synchrones** (`newRenderPipelineStateWithDescriptor:compilerTaskOptions:error:` du compilateur de Metal 4, `newRenderPipelineStateWithDescriptor:error:` sous Metal 3, et leurs jumelles de calcul). **Dès `gpu-L6`, et jusqu'à ce que B-GPU-7 ait départagé les deux formes**, sous Metal 4 comme sous Metal 3, chaque création est donc **un travail indivisible non bloquant**, posé par `gpu-L6` comme sous Vulkan (`gpu.md` amendement 67 ligne 7) : elle n'occupe jamais un fil de l'image, et la fenêtre de préparation lui donne la largeur de la machine (`ordonnanceur.md` amendement 72). La compilation concurrente maximale de Metal 3 (`setShouldMaximizeConcurrentCompilation`, **une fonction sûre** d'`objc2-metal` 0.3.2) est allumée pendant une porte (`gpu.md` amendement 67 ligne 6 (b)). **Les formes asynchrones** (`..._completionHandler` sous Metal 4 et Metal 3), qui sont des **`unsafe fn`** d'`objc2-metal` 0.3.2, **s'écrivent aussi**, dans la crate-frontière `t3dd_metal_bridge`, avec leur dossier de DEC-083 (`gpu.md` amendement 67 ligne 6 (c), lot `metal-pipelines-asynchrones`) : **DEC-311** admet un `unsafe` justifié et veut la voie la plus rapide (« la performance prime ») ; **B-GPU-7** (`bench/prep-gpu-pipelines`, temps de la porte) les mesure contre les travaux indivisibles, et **la plus rapide est gardée** (DEC-130) : **la promesse du §3.8 est tenue** (repris G2). La colonne « Largeur » de ces deux lignes se lit : « la largeur de préparation de l'ordonnanceur ; le système répartit en plus l'intérieur de chaque compilation ». Les phrases du §3.16 « sous Metal 4 et Metal 3 le système répartit de toute façon » et la ligne EX-14 du §2 se lisent de même.
-2. **`shader.prepare.in_flight = auto`** (§9, G5) : pendant une fenêtre de préparation, **la valeur `auto` lit `Scheduler::preparation_width()`** (`ordonnanceur.md` amendement 72, point 2), sur toutes les API tant que les créations sont des travaux indivisibles, plus un par fil pour qu'un fil qui finit trouve la création suivante : `2 × preparation_width()`, **et sous Metal `2 × min(preparation_width(), gpu.metal.compile_tasks)`**, le nombre de compilations concurrentes que l'appareil annonce (`gpu.md` amendement 67 ligne 6 (b), repris F8) ; hors fenêtre, la règle du §9 telle quelle (sous Vulkan et Direct3D 12, la famille de service ; sous Metal, la même règle que Vulkan tant que le travail indivisible est la forme gardée, deux fois les cœurs permis si la forme asynchrone l'emporte). La valeur est relue à chaque point de service de la porte (une lecture atomique) : elle suit la largeur quand des fils de préparation naissent ou que la pression mémoire la réduit. **Essai** `in_flight_follows_the_preparation_width` (`shader-L1`, sur le backend de référence : une fenêtre ouverte sur une largeur donnée par l'essai, le nombre de créations remises à `gpu` suit ; faute posée : la valeur lue une fois à l'ouverture). **Avant `taches-pret-de-preparation`**, `preparation_width()` n'existe pas : `shader-L1` écrit la seule lecture de la largeur dans **`crates/t3dd_shader/src/gate/width.rs`** (une fonction), où il lit le nombre de workers de service résolu ; `taches-pret-de-preparation`, qui part après `shader-L1`, possède ce fichier par exception dite et y lit `preparation_width()` (repris M5, `ordonnanceur.md` amendement 72 point 9).
-3. **Défauts.** D6 et D13 : la porte prépare sur toute la largeur permise, sous Metal aussi. D14 (et la règle de DEC-083) : aucun `unsafe` neuf avant une mesure. D15, D16 : rien dans l'image ; rien sans demande. Les autres : sans objet. **État de l'art** : sources de `gpu.md` amendement 67 et d'`ordonnanceur.md` amendement 72.
+| Ancien amendement | Sujet | Partie qui le porte |
+|---|---|---|
+| 1 | création sous Metal : travail indivisible, forme asynchrone mesurée ; `shader.prepare.in_flight` suit la largeur (R1.1 à R1.3) | [003](003-porte-de-chargement-repli-et-paquets.md), [006](006-surface-de-commande.md) |
+| 2 | forme et écrivain de la table signée dans `t3dd_gpu_words`, option `write` (R2.1 à R2.5) | [003](003-porte-de-chargement-repli-et-paquets.md), [007](007-plan-de-tests-et-de-mesures.md) |
+| 3 | départ de `shader-L1` : format du paquet, table des variantes, porte, ordre, relectures (R3.1 à R3.32) | [002](002-architecture.md) à [009](009-decoupage-en-lots.md) |
+| 4 | `gpu-pipelines-vie` côté `shader` : réveil, rendu des pipelines, fin du chargement, périphérique nommé (R4.1 à R4.6) | [003](003-porte-de-chargement-repli-et-paquets.md), [004](004-chaine-de-compilation-et-rechargement.md), [005](005-api-publique.md), [006](006-surface-de-commande.md) |
 
-Les amendements suivants sont rangés un par fichier : [amendements/README.md](../../P3/013-shaders-et-pipelines/shaders-et-pipelines/amendements/README.md) (amendement 2).
+L'agent qui conduit a validé ces règles (DEC-233). Plusieurs choix ont été faits en son absence (DEC-090) ; ils sont écrits dans R3.31 et R3.15.
 
 ## 16. Validation
 
