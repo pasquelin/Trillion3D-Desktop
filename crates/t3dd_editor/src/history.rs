@@ -88,6 +88,14 @@ enum Saved {
 /// that the state of the scene after it is named by it.
 type Stamped = (u64, Edit);
 
+/// One of the two piles of the history: the edits done, to undo, or those undone, to redo. Undo
+/// takes from the first and puts on the second; redo the other way round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pile {
+    Done,
+    Undone,
+}
+
 /// The two piles of the scene: the edits to undo, the newest last, and those undone that can be
 /// redone; and whether the scene is the document in front, the one Undo and Redo act on (charte
 /// §5.6): while another is, they have nothing to act on.
@@ -138,24 +146,33 @@ impl History {
         if depth == self.depth {
             return false;
         }
-        let over = self.done.len().saturating_sub(depth);
-        for _ in 0..over {
-            if let Some((stamp, _)) = self.done.pop_front() {
-                self.forgot_done(stamp);
-            }
-        }
-        let over_undone = self.undone.len().saturating_sub(depth);
-        for _ in 0..over_undone {
-            if let Some((stamp, _)) = self.undone.pop_front() {
-                self.forgot_undone(stamp);
-            }
-        }
+        let over = self.forget_past(Pile::Done, depth);
+        let over_undone = self.forget_past(Pile::Undone, depth);
         for pile in [&mut self.done, &mut self.undone] {
             pile.shrink_to(depth);
             pile.reserve_exact(depth.saturating_sub(pile.len()));
         }
         self.depth = depth;
-        over > 0 || over_undone > 0
+        over || over_undone
+    }
+
+    /// Forgets the oldest edits of `pile` past `depth`, each in its turn; whether one was.
+    fn forget_past(&mut self, pile: Pile, depth: usize) -> bool {
+        let over = self.pile(pile).len().saturating_sub(depth);
+        for _ in 0..over {
+            if let Some((stamp, _)) = self.pile(pile).pop_front() {
+                self.forgot(pile, stamp);
+            }
+        }
+        over > 0
+    }
+
+    /// The edits of `pile`.
+    fn pile(&mut self, pile: Pile) -> &mut VecDeque<Stamped> {
+        match pile {
+            Pile::Done => &mut self.done,
+            Pile::Undone => &mut self.undone,
+        }
     }
 
     /// Whether an edit done was forgotten since the opening: the oldest step kept is then not the
@@ -213,12 +230,17 @@ impl History {
 
     /// A new document: every edit forgotten, their room kept, the scene as its file holds it.
     pub(crate) fn reset(&mut self) {
-        self.done.clear();
-        self.undone.clear();
         self.trimmed = false;
         self.in_hand = None;
-        self.forget_empty();
+        self.forget_all();
         self.saved = Saved::At(Point::Empty(self.epoch));
+    }
+
+    /// Both piles emptied, their room kept, and a new epoch of the empty pile.
+    fn forget_all(&mut self) {
+        self.done.clear();
+        self.undone.clear();
+        self.forget_empty();
     }
 
     /// Whether the scene, whose edits these are, is the document in front.
@@ -234,14 +256,10 @@ impl History {
 
     /// An edit made by a command: it can be undone; what was undone can no longer be redone.
     pub(crate) fn record(&mut self, edit: Edit) {
-        while let Some((stamp, _)) = self.undone.pop_front() {
-            self.forgot_undone(stamp);
-        }
-        let stamp = self.next_stamp;
-        self.next_stamp += 1;
-        if let Some(dropped) = push_bounded(&mut self.done, (stamp, edit), self.depth) {
-            self.forgot_done(dropped);
-        }
+        // A depth of zero forgets every step undone, the oldest first.
+        self.forget_past(Pile::Undone, 0);
+        let stamp = self.new_stamp();
+        self.push(Pile::Done, (stamp, edit));
     }
 
     /// Every edit forgotten, to undo and to redo; their room is kept. The scene as it stands is
@@ -250,9 +268,7 @@ impl History {
     pub(crate) fn clear(&mut self) {
         self.trimmed |= !self.done.is_empty();
         let saved = !self.unsaved();
-        self.done.clear();
-        self.undone.clear();
-        self.forget_empty();
+        self.forget_all();
         self.saved = if saved {
             Saved::At(Point::Empty(self.epoch))
         } else {
@@ -262,31 +278,50 @@ impl History {
 
     /// The edit to undo, if any, taken off its pile; once played back, [`History::undone`].
     pub(crate) fn undo(&mut self) -> Option<Edit> {
-        let (stamp, edit) = self.done.pop_back()?;
-        self.in_hand = Some(stamp);
-        Some(edit)
+        self.take(Pile::Done)
     }
 
     /// The edit undone, as played back (a handle may have changed): it can be redone.
     pub(crate) fn undone(&mut self, edit: Edit) {
-        let stamp = self.take_in_hand();
-        if let Some(dropped) = push_bounded(&mut self.undone, (stamp, edit), self.depth) {
-            self.forgot_undone(dropped);
-        }
+        self.played(Pile::Undone, edit);
     }
 
     /// The edit to redo, if any, taken off its pile; once played again, [`History::redone`].
     pub(crate) fn redo(&mut self) -> Option<Edit> {
-        let (stamp, edit) = self.undone.pop_back()?;
-        self.in_hand = Some(stamp);
-        Some(edit)
+        self.take(Pile::Undone)
     }
 
     /// The edit redone, as played again: it can be undone, and the rest stays to redo.
     pub(crate) fn redone(&mut self, edit: Edit) {
+        self.played(Pile::Done, edit);
+    }
+
+    /// The newest edit of `pile`, if any, taken off it and held until it is played back.
+    fn take(&mut self, pile: Pile) -> Option<Edit> {
+        let (stamp, edit) = self.pile(pile).pop_back()?;
+        self.in_hand = Some(stamp);
+        Some(edit)
+    }
+
+    /// The edit held, as played back, put on `pile` under the stamp it was taken with.
+    fn played(&mut self, pile: Pile, edit: Edit) {
         let stamp = self.take_in_hand();
-        if let Some(dropped) = push_bounded(&mut self.done, (stamp, edit), self.depth) {
-            self.forgot_done(dropped);
+        self.push(pile, (stamp, edit));
+    }
+
+    /// Pushes `stamped` on `pile`, the oldest forgotten past the depth: never beyond its room,
+    /// and without moving the others.
+    fn push(&mut self, pile: Pile, stamped: Stamped) {
+        let depth = self.depth;
+        let edits = self.pile(pile);
+        let dropped = if edits.len() >= depth {
+            edits.pop_front().map(|(stamp, _)| stamp)
+        } else {
+            None
+        };
+        edits.push_back(stamped);
+        if let Some(dropped) = dropped {
+            self.forgot(pile, dropped);
         }
     }
 
@@ -308,29 +343,37 @@ impl History {
 
     /// The stamp of the edit taken off its pile; a new one if none was taken.
     fn take_in_hand(&mut self) -> u64 {
-        self.in_hand.take().unwrap_or_else(|| {
-            let stamp = self.next_stamp;
-            self.next_stamp += 1;
-            stamp
-        })
-    }
-
-    /// The oldest edit done, `stamp`, was forgotten: an empty pile now stands for the scene after
-    /// it, so a file that held that state is reached by undoing everything; a file that held the
-    /// state before it can no longer be.
-    fn forgot_done(&mut self, stamp: u64) {
-        self.trimmed = true;
-        self.forget_empty();
-        if self.saved == Saved::At(Point::Edit(stamp)) {
-            self.saved = Saved::At(Point::Empty(self.epoch));
+        match self.in_hand.take() {
+            Some(stamp) => stamp,
+            None => self.new_stamp(),
         }
     }
 
-    /// The edit undone `stamp`, the farthest to redo, was forgotten: the state after it can no
-    /// longer be reached.
-    fn forgot_undone(&mut self, stamp: u64) {
-        if self.saved == Saved::At(Point::Edit(stamp)) {
-            self.saved = Saved::Lost;
+    /// A stamp no edit was given before.
+    fn new_stamp(&mut self) -> u64 {
+        let stamp = self.next_stamp;
+        self.next_stamp += 1;
+        stamp
+    }
+
+    /// The oldest edit of `pile`, `stamp`, was forgotten. Done: an empty pile now stands for the
+    /// scene after it, so a file that held that state is reached by undoing everything; a file
+    /// that held the state before it can no longer be. Undone, the farthest to redo: the state
+    /// after it can no longer be reached.
+    fn forgot(&mut self, pile: Pile, stamp: u64) {
+        match pile {
+            Pile::Done => {
+                self.trimmed = true;
+                self.forget_empty();
+                if self.saved == Saved::At(Point::Edit(stamp)) {
+                    self.saved = Saved::At(Point::Empty(self.epoch));
+                }
+            }
+            Pile::Undone => {
+                if self.saved == Saved::At(Point::Edit(stamp)) {
+                    self.saved = Saved::Lost;
+                }
+            }
         }
     }
 
@@ -384,18 +427,6 @@ impl History {
     }
 }
 
-/// Pushes `stamped` on `pile`, the oldest forgotten past `depth`: never beyond its room, and
-/// without moving the others. The stamp of the one forgotten, if one was.
-fn push_bounded(pile: &mut VecDeque<Stamped>, stamped: Stamped, depth: usize) -> Option<u64> {
-    let dropped = if pile.len() >= depth {
-        pile.pop_front().map(|(stamp, _)| stamp)
-    } else {
-        None
-    };
-    pile.push_back(stamped);
-    dropped
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,6 +441,13 @@ mod tests {
             EntityHandle::DANGLING,
             AxesHeld::default(),
         )
+    }
+
+    /// Undoes the newest step, played back as it was taken, if there is one.
+    fn undo_played(history: &mut History) {
+        if let Some(edit) = history.undo() {
+            history.undone(edit);
+        }
     }
 
     #[test]
@@ -447,13 +485,9 @@ mod tests {
         assert!(!history.unsaved(), "written at its point");
         history.record(edit(2));
         assert!(history.unsaved());
-        if let Some(undone) = history.undo() {
-            history.undone(undone);
-        }
+        undo_played(&mut history);
         assert!(!history.unsaved(), "undone back to the point written");
-        if let Some(undone) = history.undo() {
-            history.undone(undone);
-        }
+        undo_played(&mut history);
         assert!(history.unsaved(), "undone past it");
         if let Some(redone) = history.redo() {
             history.redone(redone);
@@ -464,9 +498,7 @@ mod tests {
         history.record(edit(3));
         history.mark_saved(written);
         assert!(history.unsaved(), "an edit after the image taken");
-        if let Some(undone) = history.undo() {
-            history.undone(undone);
-        }
+        undo_played(&mut history);
         assert!(!history.unsaved());
         // A new edit forgets what was undone: the point saved stays reachable below.
         history.record(edit(4));
@@ -477,9 +509,7 @@ mod tests {
             "the point written forgotten past the room"
         );
         for _ in 0..3 {
-            if let Some(undone) = history.undo() {
-                history.undone(undone);
-            }
+            undo_played(&mut history);
         }
         assert!(
             !history.unsaved(),
@@ -490,9 +520,7 @@ mod tests {
         history.record(edit(9));
         history.record(edit(10));
         for _ in 0..3 {
-            if let Some(undone) = history.undo() {
-                history.undone(undone);
-            }
+            undo_played(&mut history);
         }
         assert!(
             history.unsaved(),
@@ -526,9 +554,7 @@ mod tests {
             history.record(edit(rank));
         }
         for _ in 0..2 {
-            if let Some(undone) = history.undo() {
-                history.undone(undone);
-            }
+            undo_played(&mut history);
         }
         history.mark_saved(written);
         assert!(
@@ -634,9 +660,7 @@ mod tests {
     fn clearing_the_history_keeps_the_scene_unsaved_when_it_was_edited() {
         let mut history = History::new(DEPTH);
         history.record(edit(1));
-        if let Some(undone) = history.undo() {
-            history.undone(undone);
-        }
+        undo_played(&mut history);
         history.clear();
         assert!(
             !history.unsaved() && !history.trimmed(),
