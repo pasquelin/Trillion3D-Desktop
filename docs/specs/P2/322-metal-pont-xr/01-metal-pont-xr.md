@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2/000-chantier/P2-lots/10-lignes-de-tableau-win32-pont-l1.md`
+Source : `docs/specs/P2/000-chantier/12-lots-lignes-de-tableau-win32-pont-l1.md`
 
 - **Lot** : `metal-pont-xr`
 - **Design** : `gpu.md` amendement 7, ses retouches (la voie du casque d'Apple dans la crate-frontière Metal : F34, par les services d'affichage du casque ; DEC-251 appliquée par analogie)

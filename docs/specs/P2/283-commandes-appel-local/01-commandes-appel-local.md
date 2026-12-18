@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2/000-chantier/P2-lots/07-l-editeur-l-apercu-de-dec-259-devenu.md`
+Source : `docs/specs/P2/000-chantier/09-lots-l-editeur-l-apercu-de-dec-259-devenu.md`
 
 - **Lot** : `commandes-appel-local`
 - **Design** : `commandes.md` amendement 82, partie A

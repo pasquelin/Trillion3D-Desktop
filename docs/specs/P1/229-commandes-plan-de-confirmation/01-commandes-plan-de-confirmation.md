@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p8-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/000-chantier/29-lots-lignes-de-tableau-id.md`
 
 - **Id** : `commandes-plan-de-confirmation` (neuf, 2026-12-01 ; `commandes.md` amendement 43 point 89 (c), second pas, validé par DEC-233 le 2026-12-01 (`f7b64fb9`) ; l'arrêt 3 de l'auteur du premier temps de `reglages-ecriture-admin`)
 - **Contenu** : **le plan qu'une personne voit avant de confirmer l'appel d'une commande globale est celui de son essai à blanc, fait au nœud S2 avec ce que le lot prête** : l'appel mis en attente suit la file de la piste principale à son rang ; au nœud S2, son plan est fait, puis l'appel est mis en attente avec lui (jeton, `confirmation.requested`) et `needs_confirmation` part avec le jeton et le plan ; un essai à blanc qui refuse rend son refus, rien n'attend ; table pleine : `busy` ; le verrou de la table pris seulement s'il est libre, sinon au passage suivant de S2 ; appels immédiats et de piste inchangés ; le repli de la porte de `t3dd_settings` retiré s'il n'est plus atteint (avec celui des plans de profil, point 90 (b))

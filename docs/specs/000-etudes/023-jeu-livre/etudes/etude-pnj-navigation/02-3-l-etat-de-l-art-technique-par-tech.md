@@ -446,7 +446,7 @@ Les clients reçoivent des positions et des états, pas des décisions.
 
 **Meilleur connu et recoupements.**
 - **Rejeu exact** : `frame.md` §3.11 vise le même monde à pas fixe sur le même binaire et la même
-  plateforme `[source : docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md]`. `etude-multijoueur.md` §6 dit que le déterminisme
+  plateforme `[source : docs/specs/P1/002-core-boucle-de-frame/001-frame-sommaire-et-validation.md]`. `etude-multijoueur.md` §6 dit que le déterminisme
   « même machine, même binaire » est bon marché, le bit-à-bit entre plateformes cher `[source :
   docs/specs/000-etudes/028-reseau/etudes/etude-multijoueur.md]`.
 - **Un moteur de génération de maillage** (`rerecast`) annonce un mode déterministe entre

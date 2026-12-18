@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p12-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/000-chantier/33-lots-lignes-de-tableau-id.md`
 
 - **Id** : `ecs-L2`
 - **Contenu** : `#[derive(Reflect)]` ; seconde passe : attributs `color_space`, `display` ; **troisième passe (demandes d'`ecs.md`, `scene.md`, `commandes.md`, `reglages.md`)** : `editor_attributes_in_descriptor`, `exported_catalog_round_trips`, `exported_catalog_ignores_keys`

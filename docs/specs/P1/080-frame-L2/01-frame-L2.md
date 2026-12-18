@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p17-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/000-chantier/38-lots-lignes-de-tableau-id.md`
 
 - **Id** : `frame-L2`
 - **Contenu** : conducteur, anneau ; crochet de piste `TrackHook` (`LotChoice::Run` ou `NotYet`, redemandé à la fin de chaque lot de pas de l'autre piste ; `validate_graph` à chaque compilation), plus de deux graphes par piste (DEC-136, sans code d'option) ; **seconde passe (§3.16)** : cycle `lockstep`, source d'horloge extérieure et son repli, plusieurs étages de sortie, `PresentationClock`, `PacingMarkers`, précision de l'attente, `HelperSleepWaiter`, `FutexDeadlineWaiter`, `FrameLoad` ; **troisième passe** : mode conduit par l'hôte (`ConductorDrive::Host`, `run_one_image`), `host_driven_image_never_waits` ; **mesures de `prep-ordonnanceur`** (commit mesuré `51bdf39`, versé en `6312072`, machine de mesure seulement) : test `conductor_never_runs_the_probe` : la sonde ne tourne jamais chez le conducteur, son cycle reste sous 2 µs

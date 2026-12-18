@@ -4,7 +4,7 @@ Index : [etude-pnj-navigation.md](../etude-pnj-navigation.md)
 ## 1. Ce qui est décidé, et la question que l'étude tranche
 
 **Décidé.** Le moteur vise 120 images par seconde et le monde d'un nouveau jeu avance **120 fois
-par seconde** (`docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md`, DEC-116). La machine du mainteneur n'est pas une
+par seconde** (`docs/specs/P1/002-core-boucle-de-frame/001-frame-sommaire-et-validation.md`, DEC-116). La machine du mainteneur n'est pas une
 référence (DEC-148) ; aucune fonction n'est absente, un chemin qui manque de matériel est écrit
 et bloqué, visible (DEC-142). Tout est multijoueur par défaut, avec un serveur qui fait foi
 (DEC-136). Toute action en jeu est une commande, ce qui permet à une IA de tester le jeu

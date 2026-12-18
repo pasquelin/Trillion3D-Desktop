@@ -1,0 +1,5 @@
+# reglages — amendement 31
+Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](README.md)
+
+**Amendement 31, « Les aides d'essai des réglages, écrites une fois » (2026-12-07 ; écrit par l'agent qui conduit d'après la relecture complète de la seconde partie de la chasse aux doublons ordonnée par le mainteneur le 2026-12-07, branche `lot/doublons-2` ; validé par : DEC-233, par l'agent qui conduit, le 2026-12-07, en l'absence du mainteneur (DEC-090) ; amendement de précision : il écrit les aides d'essai que la réunion des copies a rendues communes ; aucune promesse retirée (DEC-264), aucun réglage, aucun `unsafe`, rien qui entre dans un build livré (les deux barrières de `docs/regles/07-conventions-rust.md`) ; précise l'amendement 29 point 2 et l'amendement 30)** : les aides d'essai partagées de `t3dd_settings` (`src/test_support.rs`, deux barrières) gagnent `name_key`, `user_profile`, `put_text`, `interned`, `setting_key`, `atlas_edge_rule`, `memory_facts` et `session_write`, qui remplacent leurs copies dans les essais de la crate. Le statut et le bloc « Validation » ne changent pas.
+

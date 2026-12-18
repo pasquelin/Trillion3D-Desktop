@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p9-lignes-de-tableau-commandes-l4d-comm.md`
+Source : `docs/specs/P1/000-chantier/30-lots-lignes-de-tableau-commandes-l4d-comm.md`
 
 - **Id** : `commandes-L12` (`commandes.md` amendement 34, 2026-11-27)
 - **Contenu** : **la frontière vue par la boucle**, ce que l'arrêt de `frame-L3` demande à `t3dd_command` : `BoundaryHook` et `ChangeRoute` dans `t3dd_command`, `BoundaryInput::hook` et ses appels autour de chaque action de jeu (point 1) ; `TrackCommands::sent_calls` et `SentCalls`, la règle du rang d'une frontière ouverte par un puits (point 2) ; `Registry::open_global` et `GlobalCommands`, `BoundaryReads::pending_len` publique (point 3) ; aucun nombre en dur ; rien de plus sur une frontière sans crochet qu'un test d'`Option` par action ; **précision du point 1** (2026-11-27) : `player_change` reçoit l'invocation de l'appel ; sur `DatedForGroup` l'appel est répondu `pending` et reste en attente sous son invocation (§4, ligne de `play.player.add`) ; **précisions de la conformité courte** (2026-11-27) : la table d'attente des commandes globales ne grandit jamais au-delà de sa réservation ; un retrait dont le joueur ne se lit pas échoue l'appel ; le joueur lu par le type des arguments ; les numéros des deux commandes de joueurs trouvés une fois au gel ; un seul marqueur « sans code » dans le format du relevé ; **cinquième tour** (2026-11-27) : un départ encore retenu à la fin d'une passe se compte, même entré après le dernier appel (`commandes.md` amendement 34 point 5 (c), cinquième tour)

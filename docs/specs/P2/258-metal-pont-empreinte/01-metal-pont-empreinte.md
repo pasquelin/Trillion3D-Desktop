@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2/000-chantier/P2-lots/02-lignes-de-tableau-ordre.md`
+Source : `docs/specs/P2/000-chantier/04-lots-lignes-de-tableau-ordre.md`
 
 - **Ordre** : 2
 - **Lot** : `metal-pont-empreinte` (neuf, 2026-11-30 : `gpu.md` amendement 10 lignes 110 et 113)

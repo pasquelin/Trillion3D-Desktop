@@ -1,5 +1,5 @@
 //! `dev.shipped_build.check`: no test and no aid of the tests in a shipped program, the test
-//! pattern excepted (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 46). Two proofs, for each program of the
+//! pattern excepted (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 46). Two proofs, for each program of the
 //! workspace that is not of the tooling (`tool` in `tools/hors-livre.tsv`), each read alone, as a
 //! program is shipped:
 //!
@@ -152,7 +152,7 @@ pub struct DevelopmentKey;
 
 /// Refuses `variable`, the value of `T3DD_GPU_SHADER_TRUST_KEY` the analysis would build with,
 /// when it is the public key of development of the machine whose folder of data is `data_dir`
-/// (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 49, point 7): read from its seed, never drawn; no
+/// (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 49, point 7): read from its seed, never drawn; no
 /// variable, no seed, or another key (that of the project) passes. Given both values, so that no
 /// test touches the environment of its process.
 pub fn development_key_in_build(

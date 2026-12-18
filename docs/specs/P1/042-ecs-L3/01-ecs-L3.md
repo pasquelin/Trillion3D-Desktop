@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/04-01-4-incoherences-entre-les-14.md`
+Source : `docs/specs/P1/000-chantier/52-lots-incoherences-entre-les-14.md`
 
 - **#** : 44
 - **Objet** : fichiers neufs, un propriétaire chacun : `crates/t3dd_ecs/src/rollback/**` (coquille créée par `ecs-L3`, à `ecs-L10` ensuite), `crates/t3dd_frame/src/pairing/**`, `src/resim/**` et `src/effects/**` (coquilles de `frame-L0`, à `frame-L9` ensuite) ; leurs tests `tests/l10_*.rs` et `tests/l9_*.rs` ; trois dossiers de bancs

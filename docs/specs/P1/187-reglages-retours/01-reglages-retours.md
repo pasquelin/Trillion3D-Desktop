@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p29-1-10-lots-inscrits-le-2026-11-30-apr.md`
+Source : `docs/specs/P1/000-chantier/50-lots-lots-inscrits-le-2026-11-30-apr.md`
 
 - **Id** : `reglages-retours`
 - **Contenu** : les retours des commandes `setting.*` (la valeur d'avant, `backup.restore`), `setting.fact.simulate` qui rend ce qu'il a remplacé, `project.build_setting.set` et `list` déclarées avec leur retour

@@ -8,9 +8,9 @@ publish.workspace = true
 
 [package.metadata.t3dd]
 chantier = "P1"
-design = "docs/specs/P1/001-core/spec-technique/core.md"
+design = "docs/specs/P1/001-core/001-core-sommaire-et-validation.md"
 
-# The module of the game (docs/specs/P1/001-core/spec-technique/core.md, amendments 49 point 4 and 56): the demonstration
+# The module of the game (docs/specs/P1/001-core/001-core-sommaire-et-validation.md, amendments 49 point 4 and 56): the demonstration
 # of the world (`world_demo`), in every output of the example. The generated list names it after
 # the modules it requires, at the path its definition gives in the library of the example.
 [package.metadata.t3dd.module]
@@ -64,7 +64,7 @@ t3dd_tasks = { path = "../../crates/t3dd_tasks", features = ["allocation-probe"]
 [target.'cfg(unix)'.dev-dependencies]
 libc = { workspace = true }
 
-# The outputs of a game (docs/specs/P1/001-core/spec-technique/core.md §3.2): `t3dd-development` for a build for
+# The outputs of a game (docs/specs/P1/001-core/001-core-sommaire-et-validation.md §3.2): `t3dd-development` for a build for
 # development, which implies `t3dd-test`, the output "test"; neither for "production". The option
 # `multiplayer-test` builds the example with the options of the multiplayer of the crates of the
 # foundation (DEC-136): the paired tracks, going back, the marks of replication.

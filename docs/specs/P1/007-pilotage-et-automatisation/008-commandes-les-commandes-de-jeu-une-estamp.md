@@ -1,0 +1,236 @@
+# commandes — 3.12 Les trois surfaces … 3.18 Troisième passe : interface, grands mondes, son, effets, code de jeu, éditeur (DEC-185 à DEC-210) (partie 2/3)
+Index : [commandes.md](001-commandes-sommaire-et-validation.md)
+
+### 3.16 Les commandes de jeu : une estampille, une porte, toutes les origines (DEC-136)
+
+**Ce que le mainteneur a décidé.** Tout est multijoueur par défaut : une partie solo est une
+partie en réseau dont le réseau est éteint, avec un monde qui fait foi (DEC-136). Il l'a
+précisé le 2026-11-18 : « qui peut le plus peut le moins » — tout est pensé pour le
+multijoueur dès P1, et un jeu solo peut retirer les modules du réseau et du serveur
+(DEC-101) sans rien payer pour eux. Pour ce registre, cela veut dire une chose : **toute
+action de jeu est une commande** (DEC-132, déjà) **et elle porte, dès P1, ce qu'il faudra au
+réseau** — pour qui, pour quel pas, dans quel ordre, d'où. En solo, c'est le même chemin et
+le même code ; seule l'origine change.
+
+**Ce que porte une commande de jeu** (`play = input`, §3.3). L'estampille (`PlayStamp`) :
+
+| Champ | Sens | Qui le pose | En solo |
+|-------|------|-------------|---------|
+| `player` | le joueur pour qui l'action est faite (`PlayerId`, 32 bits, `t3dd_base`, `core.md` §3.12 ; un numéro de joueur n'est jamais réutilisé dans un monde) | **la porte**, d'après la liaison de la source (ci-dessous) ; **jamais l'appelant** : ni le fil `t3dd.link.v1` ni l'appel interne n'ont de champ « joueur ». Un argument peut nommer un autre joueur comme **cible** (donner un objet au joueur 3) ; l'auteur de l'action reste celui de l'estampille | le joueur local 0 |
+| `source` | d'où vient la suite des numéros : la source de l'appel (`InvocationId::source`, §3.15 : une connexion, l'interface), la connexion pour une origine `network`, et pour un rejeu une source **dérivée** `(rejeu, source relevée)` (ci-dessous). **Une copie appariée garde la source d'origine** : le couple `(source, seq)` est le même de bout en bout | la porte | la source de l'appel |
+| `seq` | numéro de l'action **dans sa source**, croissant, toujours présent : avec `source`, il rend chaque action unique, donc l'ordre total et le doublon sûr | à l'**acceptation**, par le thread qui possède la source (un compteur par source, un seul écrivain) pour une source locale ou `link` ; l'émetteur pour une source qui peut renvoyer (un client distant, P9 ; une ligne de script, qui porte le numéro relevé) ; pour un système, son rang dans l'ordre de la clé d'`ecs.md`. Une copie appariée le garde tel quel | posé à l'acceptation |
+| `target_tick` (seconde passe : `target`, une date sur le pas, le temps d'une séquence, un échantillon audio ou un code temporel ; « Dater sur une autre base », plus bas ; la forme `Tick` garde ce sens) | le pas que l'action vise | l'émetteur s'il le donne (un client qui prédit ou qui retarde ses entrées, P9 ; une ligne de script) ; sinon le premier pas que la piste n'a pas commencé | le pas suivant |
+| `origin` | `local` (interface, appel interne), `link` (outil `t3dd`, agent), `script` (rejeu), `system` (envoyée par un système), `pair_copy` (copie d'une piste appariée du même processus, option `paired-tracks`, `frame.md` §3.15), `network` (**réservée** à P9 : aucune source ne la produit en P1). Un joueur factice de P9b arrive par `network` ou par `link` : il n'a pas d'origine à lui | la porte, d'après le transport | `local`, `link` ou `script` |
+| `sub_step` | fraction du pas, sur 16 bits, pour ordonner deux actions d'un même pas à l'instant près (une option que relève l'étude, `docs/specs/000-etudes/028-reseau/etudes/etude-multijoueur.md`) | **réservé** : 0 en P1 ; P9 dira s'il le remplit | 0 |
+
+**Chaque contrôle a une place, et une seule** (§3.5.1) :
+
+| Où | Quoi | Sur quel thread |
+|----|------|-----------------|
+| porte, étape 2 (portée) | une origine `network` n'est admise que pour une commande `input` : toute autre rend `command.not_from_remote` (ce qu'une origine distante pourra lire est à P9, qui le filtre par pertinence) | celui qui lit l'appel, hors de la frame |
+| porte, fin de l'étape 4 (après la validation des arguments) | l'estampille : `player` lu dans la table des liaisons, `source`, `seq` (le compteur de la source, s'il ne vient pas de l'émetteur), `origin`, `target_tick` par défaut ; rien d'autre | idem |
+| nœud 1 du pas, étape (a′) (`frame.md` §3.7, §3.15), après les commandes des systèmes et avant celles des surfaces, **hors du budget** de la frontière (différer une action de jeu selon l'heure ferait dépendre la partie de l'heure, comme pour les commandes des systèmes, §5) | dans l'ordre `(target_tick, player, source, seq)`, **total** (le couple `(source, seq)` est unique) et qui ne dépend que des estampilles, donc le même dans le monde qui fait foi et dans ses copies : joueur connu (`play.unknown_player`), doublon pour une origine qui peut renvoyer — `network`, `script` — (`unchanged`, avertissement `play.duplicate`), quota du joueur pour ce pas (`play.rate_limited`, compté) ; puis l'exécution | le worker du nœud 1, monde en exclusif |
+
+Une action dont le `target_tick` est futur n'entre pas dans le pas : elle attend dans la **table
+des actions datées** de la piste, réservée à la création de la piste
+(`command.play.pending_capacity`), au plus `command.play.max_lead_ms` en avance
+(`play.too_early` au-delà) ; table pleine, `play.too_many_pending` (`retryable`). Une action
+dont le pas est passé suit `command.play.late_policy` (en P1 : appliquée au pas courant,
+`late_by` dans l'enveloppe).
+
+**Ce que coûte le nœud 1, borné.** Au plus `command.play.max_per_tick` actions par joueur et par
+pas, et au plus `command.play.max_players` joueurs par monde : le travail de l'étape (a′) est
+borné par leur produit, quel que soit ce que les sources envoient (au-delà, refus comptés). Les
+actions d'un pas sont rangées dans un tampon du monde de la piste, à capacité gardée
+(`FrameBuffer`, réservé pour ce produit à la création de la piste), puis triées **sur place**
+par la clé de l'ordre (`sort_unstable_by_key`, qui n'alloue pas ; la clé étant unique, un tri
+instable donne le même ordre qu'un tri stable) : test `play_order_allocates_nothing`. Les bornes
+du nœud 1 (`command.play.*`, de portée `track`) sont celles **de sa piste** : le nœud 1 de
+`frame.md` les lit dans la version de réglages appliquée au monde, comme le budget de la
+frontière, et les passe dans `BoundaryInput::play_limits` (`frame-L3`) ; `Registry::apply_settings`
+ne porte que les réglages globaux (test `play_limits_follow_track_settings`, deux pistes à quotas
+différents).
+
+**La fenêtre des doublons**, pour les seules origines qui peuvent renvoyer : un mot de 64 bits par
+couple (joueur, source), dans une table de `command.play.seq_sources_per_player` places par
+joueur. Un numéro déjà vu, ou plus ancien que la fenêtre, est un doublon : refusé, compté à part
+quand il est plus ancien (`stale` dans `play.player.list`) ; P9 ne renvoie qu'à l'intérieur de la
+fenêtre. **Une place se libère quand sa source finit** — une connexion fermée, un rejeu terminé :
+le propriétaire de la source dépose une marque de fin dans la file de la piste, et le nœud 1 rend
+la place au pas où il la lit. Une place de plus que la table n'en a, sources vivantes toutes,
+rend `play.too_many_sources`.
+
+**Les joueurs, et qui écrit quoi, sans verrou.**
+
+| Donnée | Un seul écrivain | Ce qu'il en fait |
+|--------|------------------|------------------|
+| la table des joueurs d'un monde (`PlayerTable`, dans la ressource `PlayersResource` du monde, `ecs.md` §3.17) | le **nœud 1** de la piste (commandes `play.player.add`, `play.player.remove`, et l'étape (a′)) | ajoute un joueur (le numéro suivant, jamais réutilisé dans ce monde, donc le même au rejeu), en retire un, tient fenêtres et compteurs ; publie la liste des joueurs dans un `SequencedRing` (`core.md`) à chaque changement |
+| la table des liaisons (source, piste) → joueur | le **thread qui possède la source** (point d'entrée, interface, lecteur de script), par `play.binding.set` | pose la liaison ; il lit la liste publiée pour refuser tout de suite un joueur inconnu ou retiré (elle peut dater d'un pas : c'est un premier tri, pas la vérité) |
+
+Les liaisons ne sont pas dans le monde : l'autorité d'une paire ne les lit pas, elle prend le
+joueur de l'estampille copiée. Ce qui change les joueurs d'un monde apparié (`play.player.add`,
+`play.player.remove`) s'applique **au même pas dans tous les mondes de la paire** (`frame.md`
+§3.15). Un joueur retiré ne touche pas aux liaisons (elles ont un autre écrivain) : une liaison
+vers lui devient inerte, et chaque action qu'elle porte est refusée au nœud 1 (`play.unknown_player`) ;
+`play.binding.get` le dit (« joueur retiré »). Par défaut, chaque source est liée au joueur
+local 0 de la piste visée. **Qui crée le joueur 0** : le nœud S2 qui fait naître un monde où
+l'on joue sur cette machine (rôles `solo`, `host`, `local_pair`, `core.md` §3.12) l'insère dans
+sa table avant le pas 0 ; un monde du rôle `server` naît sans joueur.
+
+**Une porte, toutes les origines.** Une action venue d'une autre machine (`network`, P9) passe
+par `Registry::call` et **toutes** ses étapes : ses octets sont lus et validés comme ceux d'une
+source non sûre, ses droits et ses quotas contrôlés, comme pour un agent par `link` ; il n'y a
+pas de seconde entrée pour le réseau (D12). La **copie appariée** (option `paired-tracks`,
+`frame.md` §3.15) est autre chose : un **raccourci à l'intérieur du processus**, jamais une
+porte d'entrée. Le nœud 1 du miroir **réserve** d'abord une place dans la **file appariée** de
+son autorité (`PairQueue` : une voie `SpscRing` de `core.md` par commande `input`, un seul
+producteur — le nœud 1 du miroir — et un seul consommateur — le nœud 1 de l'autorité —, plus un
+anneau de l'ordre, capacités `command.play.pair_queue_capacity`) ; s'il n'y en a pas, l'action
+est refusée **avant** d'être appliquée (`play.pair_queue_full`, `retryable`, comptée) : elle
+n'est appliquée nulle part, et les deux mondes restent égaux. Sinon il l'applique, puis écrit
+dans la place ses arguments, déjà validés dans ce processus par ce binaire, et **son estampille
+entière, sans rien y changer** (même `player`, même `source`, même `seq`, même `target_tick` ;
+seule l'origine devient `pair_copy`) ; rien n'y est désérialisé ni revalidé, puisque rien n'a
+quitté le processus. L'autorité refait les contrôles de l'étape (a′) (joueur, quota, retard) et
+applique dans le même ordre `(target_tick, player, source, seq)`. Le miroir ne réserve
+qu'après ses propres contrôles de l'étape (a′) (joueur, quota, retard) ; si le gestionnaire échoue
+ensuite (une commande s'applique entière ou pas du tout, l'enveloppe dit `failed`), la place est
+**rendue** : `PairQueue::cancel`, au même nœud, avant la place suivante ; une place n'est jamais
+écrite à moitié (test `pair_slot_returned_on_failure`). Ainsi : un joueur nourri à la fois par
+un script et par l'interface arrive à l'autorité sous ses deux sources, sans numéro qui se heurte
+(test `script_and_ui_same_player_in_pair`). Seules les commandes `input` ont une voie (les voies
+sont bâties à l'inscription, à partir des déclarations `play = input`) ; `PairQueue::push`
+cherche la voie de la commande et refuse une commande qui n'en a pas (`play.not_an_input`, test
+`pair_queue_refuses_non_input`). Le trait `PlayInput` ne peut pas être scellé : la macro écrit
+son implémentation dans la crate du jeu ; c'est donc la table des voies, tirée des déclarations,
+qui garde le raccourci. Aucune donnée venue de l'extérieur du processus n'emprunte ce
+raccourci.
+
+**Les commandes des systèmes.** Une commande `input` envoyée par un système
+(`DeferredWriter::send`, `ecs.md` §3.8) porte le joueur réservé `PlayerId::WORLD`, l'origine
+`system`, la source réservée `SourceId::SYSTEM`, pour `seq` son rang dans l'ordre de la clé, le
+pas k+1 (celui où elle s'applique) ; elle n'est pas soumise au quota, et son ordre
+reste celui de la clé d'`ecs.md`. Elle n'est **ni copiée vers l'autorité, ni gardée dans le
+journal des actions** (`PlayLog`) : chaque monde la recalcule, puisque ses systèmes la renvoient ;
+dans une resimulation, elle revient par l'étape (a) du nœud 1, que la rafale rejoue
+(`frame.md` §3.15).
+
+**Le relevé et les scripts.** L'enregistrement fixe du relevé (§3.8.3) garde l'estampille entière
+d'une commande `input`, `source` et `seq` compris ; une ligne de `t3dd.script.v1` porte `player`,
+`source`, `seq` et `target_tick` ; `script.run` les **réimpose** (origine `script`) : c'est la
+porte qui rejoue ce qu'elle a posé, pas un appelant qui choisit un joueur. La source d'une ligne
+rejouée est **dérivée** : `(rejeu, source relevée)`, où le rejeu est un identifiant tiré de la
+source d'identifiants de la session (`IdSource`, donc le même au rejeu) ; un relevé à plusieurs
+sources garde ainsi ses sources distinctes et leur ordre relatif, et deux rejeux du même script
+ne se prennent jamais pour des doublons l'un de l'autre. Un script peut ainsi jouer une partie à
+plusieurs joueurs, en solo, et la rejouer à l'identique, dans un monde seul comme dans une paire.
+
+**Défaire une action prédite n'est pas `history.undo`.** `history.undo` défait une édition de
+document (§3.8.2). Une action prédite chez un client, puis corrigée par le monde qui fait foi,
+est défaite par le **retour en arrière du monde** (`ecs.md` §3.17) suivi d'une resimulation qui
+rejoue les actions gardées (`frame.md` §3.15). Les deux mécanismes ne se mêlent pas : une
+commande `input` est `undo = none`.
+
+**Le gestionnaire** d'une commande `input` reçoit un `PlayCtx` : le monde de la piste (comme
+`ControlCtx`) et l'estampille, en lecture. Il ne reçoit ni l'horloge réelle, ni la source
+d'identifiants de la session, ni la surface : ce qu'il fait ne dépend que du monde, des
+arguments et de l'estampille, donc il se rejoue et se resimule tel quel.
+
+**Un serveur reste pilotable.** Le module `link` nomme l'hôte `server` (§3.2) : un serveur dédié
+se pilote par commande, sans fenêtre (PIL-5). Son exploitation à distance (une console en ligne,
+des droits d'exploitation) reste à P9b et au module `console` (DEC-144).
+
+**Ce que le solo paie, et rien de plus.** Dans un jeu sans module réseau ni serveur, une
+commande de jeu fait le chemin d'aujourd'hui (porte, file de la piste, nœud 1), plus
+l'estampille : six champs écrits à l'acceptation (dont un compteur par source), **48 octets** depuis la
+seconde passe (`player` 4, `seq` 4, `source` 8, `target` 24 sous sa forme rangée `StampTarget` ci-dessous,
+`origin` 1, `sub_step` 2, le reste en remplissage pour un alignement de 8 ; 32 octets avant, quand
+`target_tick` valait 8), puis, au nœud 1, une comparaison de l'étiquette de la date (la forme `Tick`
+dans un jeu solo), une comparaison de pas, un compteur de quota, une place dans le tampon trié. Les
+dates sur une autre base (séquence, échantillon, code temporel) ne coûtent rien à un jeu qui ne prend
+ni séquenceur, ni audio daté, ni source de code temporel : aucune base n'est inscrite, la table des
+actions datées par base reste vide (DEC-101). Ni sérialisation, ni copie vers une autre
+piste, ni doublon cherché (une source locale ne renvoie jamais), ni journal de
+resimulation (ce journal et la file appariée n'existent qu'avec leurs options). Que cela ne se
+mesure pas est vérifié par `bench/session-solo` (`frame.md` §12) : `[à mesurer :
+bench/session-solo, partie « porte »]`.
+
+**Dater sur une autre base que le pas** (seconde passe, DEC-181, `etude-usages-hors-jeu.md` §2.1,
+§9.5 ; `etude-audio.md` §4, recommandation 4). Un séquenceur déclenche une action à un instant de
+**sa** ligne de temps ; un son doit partir à l'**échantillon** près ; une régie déclenche sur un
+**code temporel**. Le champ `target_tick` de l'estampille devient `target`, une date à quatre
+formes, toutes à valeurs entières, dont les types viennent de `core.md` (`core-L1`) :
+
+| Forme | Valeur | Qui la convertit en pas | En P1 |
+|-------|--------|-------------------------|-------|
+| `Tick(TickIndex)` | le pas visé : la forme d'aujourd'hui | — | oui |
+| `SequenceTime { sequence: StableId, at: RationalTime }` | un instant de la séquence en ticks entiers à sa cadence rationnelle (`RationalTime` de `core.md`) | la base de temps de la séquence (un `TimeBase` inscrit par son module, P6e) | forme et chemin écrits ; aucune base inscrite, sauf celle de l'hôte de test |
+| `AudioSample { clock: AudioClockId, at: RationalTime }` | un échantillon de l'horloge d'un périphérique audio (DEC-185 : chaque commande sonore se date à l'échantillon ou sur le temps de séquence, l'horloge du périphérique fait foi ; la commande passe au fil audio par la file sans attente `rtrb` du socle, `SpscRing` de `core.md`) : un `RationalTime` dont la cadence est celle de l'appareil (`48000/1`), nom arrêté avec `core.md` §3.13, qui n'ajoute aucun type ; jamais un `u64` nu ; la comparaison exacte à un pas vient du produit croisé de `RationalTime` ; une cadence qui n'est pas celle de l'horloge nommée est refusée (`command.sample_rate_mismatch`) | la base de temps du module audio (P6b), qui garde la correspondance entre son horloge et les pas | idem |
+| `Timecode { source: TimeBaseName, at: Timecode, format: Option<TimecodeFormat> }` | un code temporel, images sautées comprises. `core.md` sépare la valeur (`Timecode` : heures, minutes, secondes, images) de son **format** (`TimecodeFormat { rate, drop_frame }`) : sans format, un code temporel ne désigne aucun instant. Le format vient de la **source nommée** (`source`), comme `SequenceTime` nomme sa séquence et `AudioSample` son horloge : chaque source de codes temporels inscrite (une régie, un générateur de synchronisation, l'horloge d'une séquence) déclare son format en s'inscrivant, et `command.time_base.list` le montre. S'il y a plusieurs sources, la commande en nomme toujours une : il n'y a pas de source par défaut implicite, une date sans source inscrite rend `command.no_time_base`. Le champ `format`, facultatif, sert de vérification : s'il est donné et diffère de celui de la source, la date est refusée (`command.timecode_format_mismatch`), jamais convertie en silence. Un code temporel revient à zéro chaque jour : la source garde le jour qu'elle sert et y place le code (`Timecode::from_index` rend le nombre de jours, `core.md` §4) | la base de temps de la source nommée (`frame.md` §3.16 : une source d'horloge extérieure inscrite comme `TimeBase`, P9c) | idem |
+
+Le trait `TimeBase` (dans `t3dd_command`, sans dépendance vers la frame) rend, pour un pas qui
+commence, l'intervalle `[début, fin)` de sa base que ce pas couvre ; le nœud 1, à l'étape (a′),
+range une action datée sur une autre base dans la table des actions datées **par sa base**, et
+l'applique au premier pas dont l'intervalle la contient, dans l'ordre `(date, player, source,
+seq)` : la même règle d'ordre total, et la même table, bornée par `command.play.pending_capacity`.
+Une date dont la base n'est pas inscrite rend `command.no_time_base` ; une date passée suit
+`command.play.late_policy`. Ce qui part **dans** le pas à l'instant exact (un son à l'échantillon
+d'une image, une clé de séquence entre deux pas) n'est pas l'affaire du registre : le pas donne
+l'instant visé au module qui sert la base (l'audio commence son son à l'échantillon dit, sans
+rééchantillonner : `etude-audio.md` §4). Les lignes de script (`t3dd.script.v1`) portent la date
+dans la même forme. Une commande d'outil (`play = none`) se date de même par l'enveloppe
+(`at`), avec les mêmes règles, pour les pistes d'appels d'un séquenceur. Tests
+`sequence_dated_command_applied_at_its_step`, `sample_dated_command_applied_at_its_step`,
+`undeclared_time_base_refused`, `sample_rate_mismatch_refused`, `timecode_format_mismatch_refused` (L1,
+avec des bases de test).
+
+L'estampille ne garde pas les noms : la porte, à l'étape 4, résout le nom d'une base en son rang
+(`TimeBaseIndex`) et un code temporel en un numéro d'image par le format de sa source
+(`Timecode::to_index`), après la vérification du format ; l'estampille range la forme compacte
+`StampTarget` (24 octets, §4), que le relevé et `t3dd.script.v1` écrivent sous la forme nommée,
+relisible sur une autre machine. Esquisse (noms des bases ; `NameKey` de `core.md`) :
+
+```rust
+pub struct TimeBaseName(pub NameKey);   // the name a time base registered under: an audio clock, a timecode source
+pub type AudioClockId = TimeBaseName;   // same registry, same listing (command.time_base.list)
+pub enum DateTarget {
+    Tick(TickIndex),
+    SequenceTime { sequence: StableId, at: RationalTime },
+    AudioSample { clock: AudioClockId, at: RationalTime },             // device rate, e.g. 48000/1
+    Timecode { source: TimeBaseName, at: Timecode, format: Option<TimecodeFormat> },  // format comes from the source; a given one is only checked
+}
+pub trait TimeBase: Send + Sync {
+    fn name(&self) -> TimeBaseName;
+    fn timecode_format(&self) -> Option<TimecodeFormat>;               // Some for a timecode source
+    fn span_of_step(&self, step: TickIndex) -> Option<(RationalTime, RationalTime)>;   // [start, end) covered by the step
+}
+```
+
+**Jouer un son passe par un événement nommé, jamais par un chemin** (`etude-audio.md`, demande à
+ce design ; DEC-185 pour le mélangeur qui les sert). Une commande ou un système qui fait entendre quelque chose nomme un **événement
+sonore** déclaré par le projet (un nom stable, `ui.click`, `weapon.rifle.fire`), que le module
+audio (P6b) relie à ses sons ; aucune commande n'accepte un chemin de fichier audio comme argument
+de jeu (le registre le refuse à l'inscription d'une commande `play = input` dont un argument est de
+genre chemin, `command.path_in_play_input`). Le nom de l'événement voyage dans le relevé, se rejoue
+et se réplique ; le fichier peut changer de place sans toucher au jeu (DEC-145). Le domaine `audio`
+est réservé au module d'audio (§9.3).
+
+**Ce qui reste à P9 et P9b** (et pourquoi pas ici) : produire l'origine `network` (le
+transport, l'authentification de la connexion, d'où vient la liaison joueur → connexion) ;
+l'accusé de réception des `seq` et l'envoi redondant des dernières actions ; la politique
+« trop tard » `drop` ; le délai d'entrée qu'un client choisit (un `target_tick` en avance,
+que la table des actions datées sert déjà) ; le remplissage de `sub_step` ; l'état `predicted`
+puis `confirmed` de l'enveloppe ; les quotas par connexion contre la saturation et les jetons de
+connexion (P9b). Tous se branchent sur l'estampille et la porte de cette section, sans second
+chemin (D12) : ils demandent un transport et des connexions, qui n'existent pas en P1.
+
+### 3.17 Par plateforme : capacité, chemin, repli, état (DEC-142, DEC-148)
+
+| Capacité | Windows | Xbox | Linux | Android | macOS | iOS | PlayStation | Web | Repli | État |
+|----------|---------|------|-------|---------|-------|-----|-------------|-----|-------|------|
+| prise locale (`link`), dans le dossier privé | socket de domaine Unix depuis Windows 10 build 17063 (`uds_windows`) | pas de point d'entrée `link` dans un jeu livré ; en développement, la boucle locale TCP du kit, derrière le même fil `t3dd.link.v1` | socket de domaine Unix | pas dans un jeu livré ; en développement, la boucle locale TCP du téléphone relié | socket de domaine Unix | comme Android | comme Xbox | chemin 1 (Trillion3D) : rien de ce module ; chemin 2 (notre moteur dans la page, DEC-215) : pas de socket d'écoute, MCP et UTCP par un pont de l'hôte sur le fil `t3dd.link.v1` (§3.18.8, P8b) ; WebMCP hors de P1 | Windows : boucle locale TCP avec jeton ; un dossier trop long : `/tmp/t3dd-<uid>` (macOS, Linux) | macOS mesuré (`prep-commandes-socket`) ; Linux conçu ; Windows : `prep-commandes-socket-windows` (T-PIL-9 : le défaut est le domaine Unix, DEC-189 ; TCP ne le remplace que s'il est plus rapide au-delà du bruit, lu sur les médianes, et que le contrôle du pair reste impossible, DEC-130 ; il reste le repli quand la prise AF_UNIX manque), « conçu sans être mesuré » tant qu'aucun Windows n'existe ; consoles sous l'accord du constructeur, dans un dépôt à part (DEC-148) |
+| identité du pair | aucune (dossier de l'utilisateur et jeton) | — | `SO_PEERCRED` | — | `getpeereid` | — | — | — | le jeton | macOS mesuré ; le reste conçu |
+| dossier privé de l'utilisateur | `%LOCALAPPDATA%` | — | `$XDG_RUNTIME_DIR` | dossier de l'application | `$TMPDIR` | dossier de l'application | — | — | `/tmp/t3dd-<uid>` en 0700 ; Windows : refus (`link.no_private_dir`) | macOS relevé ; le reste conçu (§3.9.1) |
+| dossier de données (réserve de copies, points de reprise des travaux) | `%LOCALAPPDATA%` | l'interface du kit | `$XDG_DATA_HOME` | dossier de l'application | `~/Library/Application Support` | dossier de l'application | l'interface du kit | chemin 1 : le stockage de Trillion3D ; chemin 2 : `WebStorage`, OPFS et IndexedDB (P8b, §3.18.7) | — | §3.4.1 ; derrière `StorageBackend` partout |
+| entiers de 64 bits (§3.3.1) | même règle | même règle | même règle | même règle | même règle | même règle | même règle | même règle | — | indépendant de la plateforme : test `u64_roundtrip_on_all_surfaces` |
+

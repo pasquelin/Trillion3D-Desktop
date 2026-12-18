@@ -3,7 +3,7 @@
 Ce que tout banc qui tourne seul sur la machine de mesure doit faire, écrit une fois, en
 Rust (DEC-100). Une bibliothèque, pas un banc : elle ne mesure rien. Elle sert aussi la
 série de l'outil de temps de build (`dev.build_time.run_series`,
-`docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` §15.5), qui en prend les pièces au lieu de les réécrire.
+`docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md` §15.5), qui en prend les pièces au lieu de les réécrire.
 
 **Membre du workspace** depuis le lot `core-LT2` de P1 : hors des couches, comme `xtask`
 (`[package.metadata.t3dd]`, `kind = "tool"`), pas membre par défaut (`cargo build`, que
@@ -645,7 +645,7 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
 
 ## Ce qu'un banc n'écrit plus lui-même (lot `doublons-42-bancs`)
 
-Ce que plusieurs bancs écrivaient chacun, écrit une fois ici (`docs/specs/P1/008-modules-et-build/spec-technique/workspace.md`,
+Ce que plusieurs bancs écrivaient chacun, écrit une fois ici (`docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md`,
 amendement 52) :
 
 - **Le nom d'un banc vient de son paquet.** `bench_identity!` écrit les méthodes de `Bench`

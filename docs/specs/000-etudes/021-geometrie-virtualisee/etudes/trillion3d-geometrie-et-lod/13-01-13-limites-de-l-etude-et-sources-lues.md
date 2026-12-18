@@ -21,7 +21,7 @@ Index : [trillion3d-geometrie-et-lod.md](../trillion3d-geometrie-et-lod.md)
 
 ### 13.2 Sources lues
 
-Briefs Trillion3D Desktop : `AGENTS.md` (règles) ; `docs/specs/P3/000-chantier/P3-renderer.md`, `P4-assets.md`, `P6-monde.md`,
+Briefs Trillion3D Desktop : `AGENTS.md` (règles) ; `docs/specs/P3/000-chantier/01-chantier-renderer.md`, `P4-assets.md`, `P6-monde.md`,
 `P10-rendu-avance.md` (ce que Trillion3D Desktop doit construire) ; `docs/specs/000-etudes/023-jeu-livre/etudes/trillion3d-export-web.md` (style et
 périmètre voisin).
 

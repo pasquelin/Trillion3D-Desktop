@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p21-1-8-bancs-preparatoires-ajoutes-ou-e.md`
+Source : `docs/specs/P1/000-chantier/42-lots-bancs-preparatoires-ajoutes-ou-e.md`
 
 - **Banc** : `prep-ordonnanceur`, remesure au calme et **complément de banc** (troisième passe ; mesure du commit `51bdf39`, versée en `6312072`, machine de mesure seulement)
 - **Neuf ou complément** : remesure et complément

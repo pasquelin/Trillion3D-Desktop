@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p24-lignes-de-tableau-tasks-travaux-pani.md`
+Source : `docs/specs/P1/000-chantier/45-lots-lignes-de-tableau-tasks-travaux-pani.md`
 
 - **Id** : `tasks-travaux-panique`
 - **Contenu** : `ordonnanceur.md` amendement 30 point 10 : une étape de travail qui panique rend le travail en faute, le worker survit

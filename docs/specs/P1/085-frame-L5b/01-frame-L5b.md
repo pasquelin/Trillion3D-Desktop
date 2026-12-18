@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p18-lignes-de-tableau-frame-l4.md`
+Source : `docs/specs/P1/000-chantier/39-lots-lignes-de-tableau-frame-l4.md`
 
 - **Id** : `frame-L5b` (`frame.md` amendement 13 point 92 (c), (d), (g))
 - **Contenu** : **une piste dort jusqu'à l'échéance de ses systèmes** : le nœud de bilan lit `World::next_deadline` ; les systèmes à échéance ne gardent plus la piste éveillée ; `frame.idle.verify` nomme les systèmes qui ont écrit (`World::writers_in`) ; le saut dans tous les modes, dit mode par mode ; aucun nombre en dur ; **`frame.md` amendement 13 point 94** (2026-11-28) : le saut des pas dormis en `lockstep`, `external` et en pas variable, et la règle « ne dort pas dans ces modes » retirée mode par mode ; **point 99 (b)** (2026-11-28) : le drapeau « reprise » posé par `SimTrack::resume` et porté au lot, qui fait tomber la fenêtre de `frame.idle.verify` à une reprise après une pause ; **point 99 (e)** : un changement de cadence ou d'échelle réveille d'abord la piste, si ni `frame-L5` ni `frame-L3b` ne l'a posé à leur fusion ; **point 102 (e)** (2026-11-28) : le repos devient un état par conducteur, un vidage refusé réveille ce que le journal réveille (la poignée à part retirée ; exception : le réveil du journal dans `t3dd_journal`), test `two_conductors_rest_and_wake_apart` ; **`frame.md` amendement 13 point 110 (b)** : une piste qui tient une action datée d'un pas à venir dort jusqu'à ce pas, au lieu de rester éveillée

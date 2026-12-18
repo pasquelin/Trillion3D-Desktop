@@ -11,11 +11,11 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P2"
 couche = 2
-design = "docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.md"
+design = "docs/specs/P2/011-presentation-et-latence/011-presentation-sommaire-et-validation.md"
 # t3dd_math is public: the frames read and written are its rectangles.
 public-deps = ["t3dd_math"]
 
-# The rectangle of the plane and the dimensions of its parts (docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 53).
+# The rectangle of the plane and the dimensions of its parts (docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md amendment 53).
 [dependencies]
 t3dd_math = { path = "../t3dd_math" }
 

@@ -1,5 +1,5 @@
 //! The commands of the tooling, in the domain `dev`, declared with the macro of the command
-//! registry (docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md §3.14, docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.8, §15.12), and the
+//! registry (docs/specs/P1/007-pilotage-et-automatisation/001-commandes-sommaire-et-validation.md §3.14, docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.8, §15.12), and the
 //! entry points of the process that serve them:
 //!
 //! - `cargo xtask catalog` writes the catalogue (`t3dd.catalog.v1`) on standard output;
@@ -17,7 +17,7 @@
 //!
 //! Every command runs in the call, on the thread of the process: a command of the tool never
 //! waits for a boundary. A `persist` command always runs as a job of the registry
-//! (docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md §3.4.1); the tool has no scheduler, so the job comes back to the
+//! (docs/specs/P1/007-pilotage-et-automatisation/001-commandes-sommaire-et-validation.md §3.4.1); the tool has no scheduler, so the job comes back to the
 //! call that started it, which runs it to its end before it answers.
 
 mod bare_graph;
@@ -113,7 +113,7 @@ const PROJECT_FINGERPRINT: u64 = 0;
 
 /// Fixed (structure): the reserve of the kept copies of the tooling, under the folder of data of
 /// the person: apart from the reserve of the engine, whose settings `persist.*` the tool does not
-/// declare (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 45, points 5 and 10).
+/// declare (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 45, points 5 and 10).
 const TOOLING_RESERVE: &str =
     t3dd_base::joined_text!(t3dd_user_folders::ENGINE_USER_FOLDER, "/tooling-backup");
 
@@ -314,7 +314,7 @@ impl Tool {
     /// and `backup`, the reserve of the tooling under the folder of data; a root the
     /// surroundings do not give refuses its paths. Of the settings `persist.*`, the tool poses
     /// the folder of its reserve and keeps the defaults of the engine for the others; it writes
-    /// no checkpoint (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 45, points 5 and 10).
+    /// no checkpoint (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 45, points 5 and 10).
     pub fn with_surroundings(surroundings: Surroundings) -> Result<Self, RegistrationError> {
         let reserve = surroundings
             .data_folder
@@ -417,7 +417,7 @@ fn call_source() -> CallSource {
     )
 }
 
-/// The exit status of an envelope (docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md §3.12.1). A call of the tool runs to
+/// The exit status of an envelope (docs/specs/P1/007-pilotage-et-automatisation/001-commandes-sommaire-et-validation.md §3.12.1). A call of the tool runs to
 /// its end before it answers: an answer still pending is a failure here, where the terminal reads
 /// it as a job accepted.
 pub fn envelope_status(envelope: &Envelope) -> u8 {

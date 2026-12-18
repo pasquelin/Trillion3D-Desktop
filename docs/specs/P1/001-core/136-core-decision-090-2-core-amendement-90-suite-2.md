@@ -1,0 +1,5 @@
+# core — amendement 90, suite 2
+Index : [core.md](001-core-sommaire-et-validation.md) · [amendements](README.md)
+
+**Alternatives rejetées.** (1) **La façade qui dépend de `shader` et du graphe de rendu** pour appeler `admit_shape` elle-même : contre le §3.6 (la façade ne dépend d'aucun module) et EX-6 (modifier un module ne recompile que lui). (2) **`shader` qui dépend du graphe de rendu** pour lire ses formes : `shaders-et-pipelines.md` §3.7 le refuse, et le graphe de rendu ne requiert que `gpu`. (3) **Une offre de préparation** (`PrepareContext::offer`) au lieu du dépôt : une offre n'a qu'une valeur par vie et demande que le preneur requière le déposant. (4) **Fermer la fenêtre à une échéance** : un chargement coupé laisserait créer des pipelines après `mark_loading_done`, contre C-3. (5) **Une seconde surface de lancement écrite dans `t3dd_shader_build`** : une seconde écriture de l'arbre et de l'attente (DEC-072). (6) **Des tubes pour les sorties des compilateurs** : l'enfant attend qu'on le lise, et la course de macOS de l'amendement 74 point 1 (c).
+

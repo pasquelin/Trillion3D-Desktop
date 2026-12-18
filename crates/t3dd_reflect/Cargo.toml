@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 1
-design = "docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md"
+design = "docs/specs/P1/004-core-modele-objet/001-ecs-sommaire-et-validation.md"
 kind = "socle"
 # A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
 web-target = true
@@ -21,7 +21,7 @@ web-target = true
 # through the reflection of its vectors, matrices and world positions. serde is public
 # under the option of the same name: its two adapters implement its traits.
 # t3dd_reflect_macros is public: `#[derive(Reflect)]` is re-exported, so that a crate that
-# derives depends on this crate alone (docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md, amendment 6, point 6). t3dd_alloc
+# derives depends on this crate alone (docs/specs/P1/004-core-modele-objet/001-ecs-sommaire-et-validation.md, amendment 6, point 6). t3dd_alloc
 # and t3dd_journal are public: the choices of the memory and the level of the journal are
 # reflected here, their types implementing `Reflect` and `Reflected` (amendment 64).
 public-deps = ["t3dd_base", "t3dd_collections", "t3dd_math", "t3dd_reflect_macros", "serde", "t3dd_alloc", "t3dd_journal"]
@@ -30,15 +30,15 @@ public-deps = ["t3dd_base", "t3dd_collections", "t3dd_math", "t3dd_reflect_macro
 # The level "texts" of the reflection (the build setting `reflect.descriptions`): the
 # documentation of each type, field and variant, titles, categories and the hints of the
 # editor. On for the editor, the tools and the development hosts; off in a shipped game
-# unless its project asks for it (docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md §3.14, §9).
+# unless its project asks for it (docs/specs/P1/004-core-modele-objet/001-ecs-sommaire-et-validation.md §3.14, §9).
 descriptions = []
-# The two serde adapters of the commands (docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md §3.14): `ReflectSeed` and
+# The two serde adapters of the commands (docs/specs/P1/004-core-modele-objet/001-ecs-sommaire-et-validation.md §3.14): `ReflectSeed` and
 # `ValueToSerde`, over serde without any derivation. Off by default: the settings and the
 # scene read through `ReflectReader`, without serde.
 serde = ["dep:serde"]
 
 [dependencies]
-# The closed choices of the foundation a setting holds (docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md, amendment 64): the
+# The closed choices of the foundation a setting holds (docs/specs/P1/004-core-modele-objet/001-ecs-sommaire-et-validation.md, amendment 64): the
 # levels of the journal and the choices of the memory, each reflected here, since neither crate
 # depends on the reflection; the placement of the frame workers is a type of t3dd_base.
 # t3dd_alloc was already built under this crate, through t3dd_collections; t3dd_journal is one
@@ -54,7 +54,7 @@ serde = { workspace = true, optional = true }
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
 # for the tests that prove a write through the reflection allocates nothing; and the three
 # syntax readers whose events feed `ReflectReader` in the test of the value reader
-# (docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md §12): `serde_json` through `ReflectSeed`, `toml_parser` and the tree
+# (docs/specs/P1/004-core-modele-objet/001-ecs-sommaire-et-validation.md §12): `serde_json` through `ReflectSeed`, `toml_parser` and the tree
 # of `toml_edit` directly.
 [dev-dependencies]
 # The outcome of a test (`test_support::Outcome`), written once.

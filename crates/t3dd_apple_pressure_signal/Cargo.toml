@@ -11,11 +11,11 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 0
-design = "docs/specs/P1/001-core/spec-technique/core.md"
+design = "docs/specs/P1/001-core/001-core-sommaire-et-validation.md"
 
 # The memory pressure source of the system's queues, on the Apple systems the readings of
 # the foundation cover (the condition of `sysctl` in `t3dd_alloc`): one call that is not safe
-# Rust, `DispatchSource::new` (docs/specs/P1/001-core/spec-technique/core.md amendment 47). `alloc` alone, which the
+# Rust, `DispatchSource::new` (docs/specs/P1/001-core/001-core-sommaire-et-validation.md amendment 47). `alloc` alone, which the
 # library requires to build at all; the source, its handler as a plain function and its
 # activation are under no other feature. Every other system builds an empty crate.
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]

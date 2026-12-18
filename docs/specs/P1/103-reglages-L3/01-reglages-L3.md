@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p20-1-6-reglages-md-14.md`
+Source : `docs/specs/P1/000-chantier/41-lots-reglages-md-14.md`
 
 - **Id** : `reglages-L3`
 - **Contenu** : fichiers de réglages ; seconde passe : partagé ou local, `file::merge3`, ligne `#:schema`, TOML 1.0 ; **troisième passe (demandes d'`ecs.md`, `scene.md`, `commandes.md`, `reglages.md`)** : fichiers par `StorageBackend` ; `user_profile_file_round_trips`, `settings_round_trip_on_memory_storage`

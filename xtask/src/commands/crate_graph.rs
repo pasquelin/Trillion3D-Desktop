@@ -107,7 +107,7 @@ pub mod commands {
         _ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         // The settings of the check: no session source, so that a merge never passes through
-        // a value typed for one call (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, §15.2).
+        // a value typed for one call (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, §15.2).
         let start = start_directory()?;
         let resolved = settings::resolve(&repository_root(&start)?, &Session::new())?;
         let held: CrateGraphSettings = resolved.set();

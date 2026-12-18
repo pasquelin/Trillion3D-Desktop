@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
+Source : `docs/specs/P1/000-chantier/34-lots-lignes-de-tableau-modules-ressources.md`
 
 - **Id** : `facade-pour-le-monde` (créé par le conducteur le 2026-12-09, demandes de l'amendement 44 d'`ecs.md` ; `core.md` amendement 49 point 6)
 - **Contenu** : points 1, 3 et 5 de `core.md` amendement 49 : `t3dd_ecs::commands::SET` s'inscrit dans un hôte à conducteur — **par la liste `t3dd_ecs::commands::inscribed_sets()`** (`ecs.md` amendement 75 point 7, écrite par `ecs-L10a`), qui donne aussi, quand le build a l'option `rollback`, `t3dd_ecs::rollback::commands::SET` (`world.rollback.status`, `world.rollback.photo.*`, le sujet `world.rolled_back`) ; si ce lot part avant la fusion d'`ecs-L10a`, il inscrit `commands::SET` seul et `ecs-L10a` remplace cet appel par la liste —, la façade remplit `CpuLevel::frame_workers`, la façade publie les déclarations des types du monde avec le registre des commandes ; page du manuel `docs/help/en/world/world-commands.md` (où vivent les commandes du monde, et d'où vient le regel), après `ecs-L8b` ; **ne tourne en même temps ni que `commandes-pour-le-monde` ni qu'`ecs-L8b-valeurs` (`ecs.md` amendement 76, validé point 4 : la page, et `tests/world_facade.rs`) : le second part de la page du premier fusionné** ; part après `ecs-L8b` (le premier temps : l'ensemble inscrit quel qu'en soit le contenu, et `frame_workers` ; `entity.move` y entre avec `ecs-L8b-valeurs`, qui repasse la parité C-8 et `world_commands_are_listed_with_a_conductor_only`), qui touche aussi `crates/t3dd_engine/src/boot/facts.rs`, jamais en même temps ; `frame-regel` part après ce lot

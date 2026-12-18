@@ -2,7 +2,7 @@
 //! everyday words, does the right command come among the first three results of a lexical
 //! search (BM25, and a table of synonyms when one is given), on the catalogue of P1 drawn from
 //! the designs and on a synthetic catalogue of 2 000 commands? (README.md of the bench; demand:
-//! bench 5 of `docs/specs/P1/000-chantier/P1-bancs-preparatoires/commandes.md`.)
+//! bench 5 of `docs/specs/P1/000-chantier/06-bancs-preparatoires-commandes.md`.)
 //!
 //! From the root of the repository:
 //!
@@ -79,7 +79,7 @@ macro_rules! synonyms_setting {
 }
 const SYNONYMS_SETTING: &str = synonyms_setting!();
 const DESIGNS_SETTING: &str = "T3DD_PREP_RECHERCHE_DESIGNS";
-/// The seven designs of P1 (`docs/specs/P1/000-chantier/P1-coeur.md`), whose command tables are the real
+/// The seven designs of P1 (`docs/specs/P1/000-chantier/01-chantier-coeur.md`), whose command tables are the real
 /// catalogue the demand names: the folder of each design's parts, in which the part of its §9
 /// holds its one command table ([`COMMAND_SURFACE_SUFFIX`]).
 const DEFAULT_DESIGNS: &str = "docs/design/commandes,docs/design/core,docs/design/ecs,\

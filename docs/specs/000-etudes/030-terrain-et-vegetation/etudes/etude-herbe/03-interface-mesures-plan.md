@@ -148,5 +148,5 @@ Ouvertes et lues pendant cette étude (le 2026-12-15) sauf mention.
 
 **Hors de l'étude, déjà dans le dépôt** : la lecture de l'app de référence par la session de l'audit (rapportée), l'audit d'une démo commerciale d'herbe WebGPU étudiée le 2026-12-15 (rapporté), le plan web de la même session (estimations seulement).
 
-**Ligne proposée pour le tableau des études d'entrée de `docs/specs/P6c/000-chantier/P6c-terrain-vegetation.md`** (non ajoutée ici : une autre branche s'en charge) :
+**Ligne proposée pour le tableau des études d'entrée de `docs/specs/P6c/000-chantier/01-chantier-terrain-vegetation.md`** (non ajoutée ici : une autre branche s'en charge) :
 `| etude-herbe.md | herbe : brins sans mémoire triés sur GPU, couverture constante, transmission, deux couches d'ombre, vent et interaction partagés, profils jeu/cinéma, budget par niveau, panneau de mesure |`

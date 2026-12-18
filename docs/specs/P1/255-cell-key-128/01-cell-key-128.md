@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/04-01-4-incoherences-entre-les-14.md`
+Source : `docs/specs/P1/000-chantier/52-lots-incoherences-entre-les-14.md`
 
 - **68** : 82
 - **toujours vingt vagues et un chemin critique de vingt lots ; 73 lancements (74 depuis DEC-223, point 86)** : table de l'autre moitié reprise (tests de `ecs`, `scene`, `commandes`, `reglages`) ; options `cell-key-128` et `full-photo` au manifeste d'`ecs-L3`, étape `ecs-options` à `core-LT7` ; banc `prep-monde-cle`, qui n'est plus avant `ecs-L3` mais après la validation, sans retenir de lot (DEC-223, point 86)

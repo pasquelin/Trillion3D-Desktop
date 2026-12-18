@@ -15,9 +15,9 @@ Vérifie, dans cet ordre. Si une condition manque, tu t'arrêtes et tu le dis.
    arbre de travail »).
 
 **Exception : le chantier P0 (DEC-013).** P0 est dispensé de la porte « design validé
-avant code » : son design, `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md`, consigne les choix et se remet
+avant code » : son design, `docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md`, consigne les choix et se remet
 avec le rapport. Pour P0, la condition 1 ne s'applique pas ; ton guide est le brief
-`docs/specs/P0/000-chantier/P0-squelette.md`, et ton lot est une ligne de sa table « Ordre et fichiers », qui regroupe plusieurs de ses
+`docs/specs/P0/000-chantier/01-chantier-squelette.md`, et ton lot est une ligne de sa table « Ordre et fichiers », qui regroupe plusieurs de ses
 tâches numérotées. La dispense ne
 vaut que pour les crates déclarées `chantier = "P0"` et pour l'outillage hors de
 `crates/` : aucune ligne de code dans une crate d'un autre chantier.
@@ -85,7 +85,7 @@ uns sur le code en cours des autres.
 - Chaque nom est à nous et dit ce que la chose fait. Les termes génériques du métier
   sont permis ; les noms de l'app de référence ne le sont jamais.
 - Rien en dur. Une valeur de comportement, de qualité, de coût ou de limite est un
-  réglage du design, déclaré par le mécanisme de `docs/specs/P1/001-core/spec-technique/reglages.md`. Si le design
+  réglage du design, déclaré par le mécanisme de `docs/specs/P1/001-core/163-reglages-sommaire-et-validation.md`. Si le design
   a oublié un réglage, tu le signales : tu n'écris pas le nombre dans le code.
 - Respecte les conventions : pas de référence comptée dans les données de jeu, pas de
   mutex sur le chemin d'une frame, pas d'allocation dans un système chaud, pas d'attente

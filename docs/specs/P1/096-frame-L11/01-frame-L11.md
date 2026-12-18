@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p19-lignes-de-tableau-frame-l6b-frame-md.md`
+Source : `docs/specs/P1/000-chantier/40-lots-lignes-de-tableau-frame-l6b-frame-md.md`
 
 - **Id** : `frame-L11` (`frame.md` amendement 13 point 73, 2026-11-27)
 - **Contenu** : **un nœud de famille redevient parallèle** : la part d'un nœud est une fenêtre de rangs de sa première requête, avec un curseur par membre tenu par `FamilySteps` et avancé par le nœud 1 seul ; `StepQuota` planifie la fenêtre et `single_task` part ; le même monde sur toute machine et à tout nombre de participants ; « un pas sur n » reste par index (le passage aux rangs se tranche à P6d avec le banc des PNJ) ; signatures par amendement à son départ

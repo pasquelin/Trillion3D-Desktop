@@ -1,0 +1,18 @@
+# frame — amendement 38, suite 4
+Index : [frame.md](001-frame-sommaire-et-validation.md) · [amendements](README.md)
+
+**Amendement 38, les invariants.** Chaque invariant dit ce qui le tient.
+
+| Invariant | Énoncé | Ce qui le tient |
+|-----------|--------|-----------------|
+| S1, la vérité d'une suite | Une vue ouverte à `held` sur une piste tient tous les changements de la piste jusqu'à `held` (des fiches plus récentes en plus n'y changent rien : ce sont des états). | Elle ne passe à `through` qu'en lisant un emplacement qui la continue : `after` n'est pas plus tard que `held`, et l'emplacement tient `]after, through]` (point 2 (b), (c)). |
+| S2, la dette ne recule pas | Tant qu'une vue doit, sa `held` ne bouge pas, et rien qu'elle ne lit pas elle-même ne lui fait cesser de devoir, **sauf** un lot qui portait sa dette et n'a rien publié (`pay_unchanged`) : rien de ce que la piste regarde n'a changé depuis sa reprise, la vue tient la piste telle quelle. | Une perte lève `owes` sans toucher `held` ; seule une lecture qui la continue l'abaisse ; aucune autre vue, aucun compte, aucune date ne l'abaisse (point 2 (d), (f)) ; l'exception, `pay_unchanged` (point 2 (f)), ne lit qu'un emplacement dont la reprise a été tenue par un pas fermé (point 15) ; seule la fermeture d'une vue cachée l'efface, la vue redemandant alors la scène. |
+| S3, la dette rejoint la vue | Tout lot de pas lancé pendant qu'une vue doit porte une reprise pas plus tard que sa `held`, et tout emplacement qu'il écrit la continue. | `carry` est recalculé à chaque changement d'état d'une suite et lu à chaque lancement (point 2 (e)) ; le nœud 1 note la reprise dans l'emplacement (point 2 (b)). |
+| S4, la perte vue tout de suite | Une vue qui perd un emplacement doit avant le lancement du lot suivant. | La perte est notée pour l'étage et chaque vue placée après lui, au lancement de l'image qui libère ou du lot qui reprend, avant ce qu'il porte (point 2 (d)). |
+| S5, la complète arrive | Une vue en attente reçoit une publication complète : une est demandée ou en route vers elle, gardée, jusqu'à ce qu'elle la lise. | Seules la vue ajoutée et la vue fermée qui dessine la demandent ; aucune image ne libère un emplacement gardé, aucun lot ne le reprend tant qu'il a autre chose (point 2 (g), (h)) ; la reprise sur faute est renvoyée (point 7) ; la reprise forcée ferme la vue et lui demande une image (point 2 (h)). |
+| S6, une complète par vue | Une vue ajoutée ou revenue de cachée coûte une publication complète, plus une par reprise forcée. | S5, et rien d'autre ne pose « jamais » (point 2 (k)). |
+| S7, la piste et le maître | La piste a toujours de quoi écrire, l'étage maître et les étages « chaque pas » ne sautent aucun pas. | La garde n'ôte aucun emplacement aux reprises, elle n'en change que l'ordre ; la place laissée ne change pas (point 2 (g), (h) ; amendement 9 points 27, 28, 31). |
+| S8, caché ne coûte rien | Une vue cachée ne fait rien publier, ne garde aucun emplacement complet, n'affame aucune vue. | Fermée à sa première perte, au lancement d'un lot qui porte sa dette, à une reprise ; fermée, elle n'entre ni dans `owed` ni dans `awaiting_last` ; passée à une reprise (point 2 (i)). |
+| S9, le retour | Une vue cachée reçoit toute la scène à son retour : la publication complète part au prochain pas de chaque piste après qu'elle a dessiné de nouveau, et son image suivante la tient. | Restée ouverte, elle n'a rien perdu ; fermée, sa première image demande la complète, que le prochain lot de pas de la piste publie, gardée jusqu'à elle (S5). |
+| S10, le coût ordinaire | Un lot ordinaire lit un seul champ vide de plus au lancement et n'alloue rien. | `carry` seul est lu ; tout le reste est froid, en place fixe (point 2 (k)). |
+

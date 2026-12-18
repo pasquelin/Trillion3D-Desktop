@@ -71,7 +71,7 @@ ajoutés par le mainteneur (DEC-063, DEC-065, DEC-159, DEC-022, DEC-139, DEC-170
 Soixante designs en tout (trente-neuf, plus `lumiere-indirecte.md` en P3c, `particules.md` en P6b, les deux designs de P6c, les deux de P3d, les quatre de P6d, les trois de P6e, `mecaniques-de-jeu.md` en P7, `export-web-webgpu.md` en P8b, les trois de P9c et les trois de P11). Chacun a sa porte STOP, sauf `workspace.md`, écrit pendant
 P0 : le code de P0 n'avait pas de design à valider avant lui (DEC-013), mais son amendement 1
 (le lot d'outillage LT de P1) a sa porte : il ne part qu'une fois cet amendement validé par
-le mainteneur (`docs/specs/P1/000-chantier/P1-lots.md`, §6).
+le mainteneur (`docs/specs/P1/000-chantier/03-lots.md`, §6).
 
 **L'éditeur existe avant P3b (décision du mainteneur, questionnaire du 2026-12-03 : « on le jete pas on a travailler dessus et il est en review logiquement on a remplacé l'etat apercu par l'editeur directement et sont design, fini le moteur et place les mires apres (au plus vite) du moins la base du moteur, on fera les modules ensuite step by step », puis « Oui, mets le plan à jour »).** L'aperçu devient l'éditeur : relu, doté de son design `editeur.md`, fusionné ; la base du moteur d'abord, les mires dans l'éditeur aussitôt après, les modules ensuite un par un. P3b branche sa vue 3D sur le rendu (`P3b-premier-editeur.md`).
 
@@ -189,11 +189,11 @@ Au 2026-11-19. Le mainteneur a tranché les questions de démarrage ; P0 est acc
 Il reste, dans l'ordre :
 
 1. **P0** : fait. `RAPPORT-P0.md` accepté le 2026-11-17, porte STOP-P0 franchie.
-2. **P1, designs** (`docs/specs/P1/000-chantier/P1-coeur.md`) : les sept designs sont `SOUMIS`, amendés trois
+2. **P1, designs** (`docs/specs/P1/000-chantier/01-chantier-coeur.md`) : les sept designs sont `SOUMIS`, amendés trois
    fois depuis. Le mainteneur valide chaque design après ses bancs préparatoires (DEC-107) ;
    `scene.md` repasse devant lui (DEC-219). Les bancs préparatoires encore à mesurer ou à
-   remesurer sont listés dans `docs/specs/000-etudes/suivi/ETAT.md` et `docs/specs/P1/000-chantier/P1-lots.md` §1.8.
-3. **P1, code** : après les validations, implémentation par lots (`docs/specs/P1/000-chantier/P1-lots.md` :
+   remesurer sont listés dans `docs/specs/000-etudes/suivi/ETAT.md` et `docs/specs/P1/000-chantier/03-lots.md` §1.8.
+3. **P1, code** : après les validations, implémentation par lots (`docs/specs/P1/000-chantier/03-lots.md` :
    67 lots, 20 vagues), mesures, `RAPPORT-P1.md`, STOP.
 4. Pendant P2 : un agent prépare les scènes de comparaison avec l'app de référence, que le
    mainteneur lance (DEC-050).

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p6-suite-passes-de-lt-core-md-14-worksp.md`
+Source : `docs/specs/P1/000-chantier/27-lots-suite-passes-de-lt-core-md-14-worksp.md`
 
 - **Passe** : `core-LT2`
 - **Contenu** : `bench-runner` (`bench/shared`) membre du workspace, listes de variables uniques, `dev.build_time.run_series` (fin de `measure.sh`), étape `bench` en Rust ; seconde passe : séries de T-BUILD-4 (`--timings`, `wild` documenté) ; **passe de cohérence** : la charge permise de `bench-runner` devient la règle dérivée de `dev.bench.load_limit_percent` (niveaux de cœurs lus sur la machine, 400 % n'est que l'exemple du M2 Max ; `workspace.md` §15.12, §15.19), écrite une fois et lue aussi par `dev.build_time.run_series`, test `load_limit_rule_on_synthetic_machines`

@@ -1,9 +1,9 @@
 # Banc — prep-temps-rationnel
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), demandé par la seconde passe de `docs/specs/P1/001-core/spec-technique/core.md` (§3.13 et §12, DEC-181) et lu
-aussi par `docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md` (§3.16, point 1). La demande fait foi :
-`docs/specs/P1/000-chantier/P1-bancs-preparatoires/core.md`, « Banc neuf — `bench/prep-temps-rationnel/` ». Le
+porte »), demandé par la seconde passe de `docs/specs/P1/001-core/001-core-sommaire-et-validation.md` (§3.13 et §12, DEC-181) et lu
+aussi par `docs/specs/P1/002-core-boucle-de-frame/001-frame-sommaire-et-validation.md` (§3.16, point 1). La demande fait foi :
+`docs/specs/P1/000-chantier/07-bancs-preparatoires-core.md`, « Banc neuf — `bench/prep-temps-rationnel/` ». Le
 banc ne mesure que des formules écrites d'après les phrases du design et la règle publique du
 code temporel ; il ne contient aucune logique du moteur et n'entre dans aucune crate. Aucun
 design de P1 n'étant validé, ces formules vivent dans le banc, comme prototypes de mesure.

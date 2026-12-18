@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2/000-chantier/P2-lots/10-lignes-de-tableau-win32-pont-l1.md`
+Source : `docs/specs/P2/000-chantier/12-lots-lignes-de-tableau-win32-pont-l1.md`
 
 - **Lot** : `d3d12-pont-xr`
 - **Design** : `gpu.md` amendement 7 (la liaison d'OpenXR dans la crate-frontière Direct3D 12 : F33, P196 à P200, sous l'option Cargo `xr`)

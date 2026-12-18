@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2/000-chantier/P2-lots/10-lignes-de-tableau-win32-pont-l1.md`
+Source : `docs/specs/P2/000-chantier/12-lots-lignes-de-tableau-win32-pont-l1.md`
 
 - **Lot** : `modules-reouverture`
 - **Design** : `core.md` amendement 25 point 27 (la commande `module.reopen`) ; la place de réouverture de chaque module, tenue hors de la liste des libres depuis `core-L6` (rang 2·N·k + i), se rend à sa réponse sans y revenir (`core.md` point 265 « La réouverture », accordé par le point 277 (9)) ; la garde de `give_back` est codée par `core-L6` (`core.md` amendement 25 point 278 (j)) : ce lot ne touche pas `switch_queue.rs` pour elle ; la réouverture se compte à part dans `join` et `undo` (aujourd'hui parmi les extinctions)

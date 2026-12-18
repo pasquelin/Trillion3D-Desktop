@@ -1,5 +1,5 @@
 //! `dev.hardcoded.check`: no value of behaviour written in the code of the engine, of the
-//! tooling or of the benches (docs/specs/P1/001-core/spec-technique/reglages.md §3.15, docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.4).
+//! tooling or of the benches (docs/specs/P1/001-core/163-reglages-sommaire-et-validation.md §3.15, docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.4).
 //!
 //! Reads, with `syn`, every file of Rust under the paths of the setting `dev.hardcoded.paths`
 //! (by default the code of the engine, of the tooling, of the examples and of the benches), but

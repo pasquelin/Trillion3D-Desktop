@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p9-lignes-de-tableau-commandes-l4d-comm.md`
+Source : `docs/specs/P1/000-chantier/30-lots-lignes-de-tableau-commandes-l4d-comm.md`
 
 - **Id** : `commandes-L8`
 - **Contenu** : bout en bout sur l'exemple ; seconde passe : entiers de 64 bits et `untrusted` de bout en bout ; **troisième passe** : `background_job_on_real_band`, le vrai test de la bande de fond, sur la vraie bande ; aucune dépendance nouvelle (il attend déjà `commandes-L1`, et `ordonnanceur-L2` par `commandes-L3`) ; **critère de fin ajouté par `commandes.md` amendement 87 (2026-12-13)** : l'essai `a_shipped_game_holds_nothing_of_the_federation` (`examples/p1-simulation/tests/shipped_outputs.rs`), la preuve positive sur le programme `t3dd` de `commandes-L6`

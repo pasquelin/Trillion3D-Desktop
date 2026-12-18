@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p20-1-6-reglages-md-14.md`
+Source : `docs/specs/P1/000-chantier/41-lots-reglages-md-14.md`
 
 - **Id** : `reglages-L4b` (`reglages.md` amendement 16)
 - **Contenu** : les commandes `setting.*` du §9 (dont `setting.get_fingerprint`, DEC-136) et la commande neuve `setting.user.save`, par la macro, chacune là où le tableau de l'amendement 16 la place (`immediate`, S2, ou S2 puis un travail puis S2) ; préparations et poses des fichiers d'auteur (le compilateur des profils part avec le travail) ; fichier du joueur posé à S2 et écrit après `setting.user_save_delay_ms` ; jeu de commandes et sujets inscrits ; `SettingsSearch` (classement de `t3dd_command`) ; marques `untrusted` ; parité C-8 ; les deux refus

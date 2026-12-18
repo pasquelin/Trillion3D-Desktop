@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p10-1-3-ordonnanceur-md-14.md`
+Source : `docs/specs/P1/000-chantier/31-lots-ordonnanceur-md-14.md`
 
 - **Id** : `ordonnanceur-L0`
 - **Contenu** : manifestes des deux crates (DEC-234 : métadonnées seulement, chaque lot ajoute ses dépendances ; `ordonnanceur.md` amendement 2), naguère « toutes les dépendances de tous les lots » ; seconde passe : `rustix` (Linux)

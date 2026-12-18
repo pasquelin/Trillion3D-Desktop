@@ -100,4 +100,4 @@ Autres :
 - Insomniac, refonte des outils, 2012 (titre) : https://fr.slideshare.net/cellperformance/rebooting-the-insomniac-tools-pax-dev12
 - Rejeu d'Overwatch (titre) : https://gdcvault.com/play/1024053/contactUs
 
-Dépôt : `docs/regles/09-tout-pilotable.md`, `docs/specs/000-etudes/suivi/decisions.md` (DEC-101, 113, 132, 133, 136, 137, 141), `docs/specs/P1/001-core/spec-technique/core.md`, `ecs.md`, `frame.md`, `commandes.md`, `ordonnanceur.md`, `workspace.md`, `reglages.md`, `docs/specs/000-etudes/suivi/P3b`, `P5`, `P7`, `P8`, `docs/specs/000-etudes/007-pilotage-et-automatisation/etude-reference.md`, `docs/specs/000-etudes/027-physique/etude-reference.md`.
+Dépôt : `docs/regles/09-tout-pilotable.md`, `docs/specs/000-etudes/suivi/decisions.md` (DEC-101, 113, 132, 133, 136, 137, 141), `docs/specs/P1/001-core/001-core-sommaire-et-validation.md`, `ecs.md`, `frame.md`, `commandes.md`, `ordonnanceur.md`, `workspace.md`, `reglages.md`, `docs/specs/000-etudes/suivi/P3b`, `P5`, `P7`, `P8`, `docs/specs/000-etudes/007-pilotage-et-automatisation/etude-reference.md`, `docs/specs/000-etudes/027-physique/etude-reference.md`.

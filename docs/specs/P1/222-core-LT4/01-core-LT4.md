@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p6-suite-passes-de-lt-core-md-14-worksp.md`
+Source : `docs/specs/P1/000-chantier/27-lots-suite-passes-de-lt-core-md-14-worksp.md`
 
 - **Passe** : `core-LT4`
 - **Contenu** : conformité en Rust (`dev.conformity.check`, paquet `tools/conformity` et son entrée de `members`), reports d'`ETAT.md`, corpus ; suppression de `tools/check-conformite.sh`

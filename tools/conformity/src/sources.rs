@@ -1,6 +1,6 @@
 //! The sources the binary was built from, their fingerprints carved into it at compile time,
 //! and their comparison with the fingerprints of the sources present: a binary older than its
-//! sources gives no verdict (`docs/specs/P1/008-modules-et-build/spec-technique/workspace.md`, §15.7). The sources are those of the
+//! sources gives no verdict (`docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md`, §15.7). The sources are those of the
 //! package: its manifest, its code and its templates; its tests are not part of the binary.
 //!
 //! The sources present are those of the list the check makes of the repository, ignored files

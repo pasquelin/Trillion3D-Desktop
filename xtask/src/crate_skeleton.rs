@@ -1,5 +1,5 @@
 //! `dev.crate_skeleton.create`: the crates of `tools/crates.tsv` that do not exist yet, made
-//! empty, never one that exists (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.7, question A1; the generator in
+//! empty, never one that exists (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.7, question A1; the generator in
 //! bash it replaces wrote the same files, byte for byte).
 //!
 //! Each crate made has a manifest that names its work package, its layer and its design, and a
@@ -157,9 +157,9 @@ mod tests {
     use crate::test_support::TemporaryDirectory;
 
     const TABLE: &str = "# A comment.\n\n\
-        t3dd_kept\tP1\t0\tdocs/specs/P1/001-core/spec-technique/core.md\tlib\tKept as it is.\n\
-        t3dd_new\tP2\t3\tdocs/specs/P2/010-gpu/spec-technique/gpu.md\tlib\tA new crate.\n\
-        t3dd_new_macros\tP2\t3\tdocs/specs/P2/010-gpu/spec-technique/gpu.md\tmacro\tIts macros.\n\
+        t3dd_kept\tP1\t0\tdocs/specs/P1/001-core/001-core-sommaire-et-validation.md\tlib\tKept as it is.\n\
+        t3dd_new\tP2\t3\tdocs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md\tlib\tA new crate.\n\
+        t3dd_new_macros\tP2\t3\tdocs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md\tmacro\tIts macros.\n\
         t3dd_later\t-\t9\t-\tlib\tLater.\n";
 
     /// The files the generator in bash wrote, byte for byte.
@@ -175,11 +175,11 @@ mod tests {
              # Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse\n\
              # tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».\n\
              [package.metadata.t3dd]\nchantier = \"P2\"\ncouche = 3\n\
-             design = \"docs/specs/P2/010-gpu/spec-technique/gpu.md\"\n\n[lints]\nworkspace = true\n"
+             design = \"docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md\"\n\n[lints]\nworkspace = true\n"
         );
         assert_eq!(
             library_text(&lines[1]),
-            "//! A new crate.\n//!\n//! Work package P2. Design: `docs/specs/P2/010-gpu/spec-technique/gpu.md`.\n\
+            "//! A new crate.\n//!\n//! Work package P2. Design: `docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md`.\n\
              //! Intentionally empty until that design is validated\n\
              //! (`docs/regles/01-lire-specifier-concevoir.md`).\n"
         );

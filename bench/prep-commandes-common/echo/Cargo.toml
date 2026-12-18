@@ -33,7 +33,7 @@ form-c = ["dep:tokio"]
 # leaves of `prep-commandes-compilation`.
 report = ["dep:nix", "nix/resource"]
 
-# The versions and options of the demand (docs/specs/P1/000-chantier/P1-bancs-preparatoires/commandes.md).
+# The versions and options of the demand (docs/specs/P1/000-chantier/06-bancs-preparatoires-commandes.md).
 [dependencies]
 nix = { version = "=0.32.0", default-features = false, features = ["socket", "user"], optional = true }
 mio = { version = "=1.2.5", default-features = false, features = ["os-poll", "net", "os-ext"], optional = true }

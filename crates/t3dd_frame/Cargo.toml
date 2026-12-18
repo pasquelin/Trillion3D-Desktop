@@ -11,8 +11,8 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 1
-design = "docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md"
-# Always present: without the frame loop no host advances (docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md §3.2).
+design = "docs/specs/P1/002-core-boucle-de-frame/001-frame-sommaire-et-validation.md"
+# Always present: without the frame loop no host advances (docs/specs/P1/002-core-boucle-de-frame/001-frame-sommaire-et-validation.md §3.2).
 kind = "socle"
 # A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
 web-target = true
@@ -28,7 +28,7 @@ web-target = true
 # the states the interpolation gives.
 public-deps = ["t3dd_base", "t3dd_collections", "t3dd_ecs", "t3dd_settings", "t3dd_tasks", "t3dd_command", "t3dd_reflect", "t3dd_math"]
 
-# The two options of the crate for multiplayer (docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md §3.2, §3.15; DEC-136),
+# The two options of the crate for multiplayer (docs/specs/P1/002-core-boucle-de-frame/001-frame-sommaire-et-validation.md §3.2, §3.15; DEC-136),
 # off by default: a solo game does not take them, and without them their code is not
 # compiled.
 [features]

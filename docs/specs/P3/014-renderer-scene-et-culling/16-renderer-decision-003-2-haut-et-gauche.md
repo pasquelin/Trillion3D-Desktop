@@ -1,0 +1,332 @@
+# renderer — amendement 3, suite 2
+Index : [renderer.md](01-renderer-sommaire-et-validation.md) · [amendements](README.md)
+
+   4.6. **Le dessin logiciel des triangles minuscules** (`rendu-tramage-micro`).
+   - **Le tri** : un paquet va au dessin logiciel si sa sphère se projette sur au plus
+     `render.dense.micro_max_px` pixels de diamètre, s'il ne coupe pas le plan proche, et si la ligne
+     `micro_raster` de la table de l'appareil dit `software` ; sinon au circuit (§3.13). Les deux sortes
+     prennent leur case dans la réserve de l'instance (`dense_settle`), les matériels depuis le début,
+     les logiciels depuis la fin.
+   - **Le dessin** : un groupe de calcul par paquet ; sommets décodés une fois en mémoire partagée (par
+     `compact.slang`), puis un fil par triangle : arêtes en virgule fixe à `render.dense.subpixel_bits`
+     bits, la règle de couverture du circuit (centres de pixel, « haut et gauche »), rejet des faces
+     arrière et des triangles sans aire, boîte d'au plus `micro_max_px` de côté ; chaque pixel couvert
+     écrit **`atomic_max((profondeur inversée << 32) | charge utile)`** dans le **plan logiciel** (64 bits
+     par pixel, transitoire, effacé une fois par image). Même code, même virgule fixe à chaque passage :
+     même profondeur au bit près.
+   - **L'ordre dans une phase** : le circuit d'abord (grands triangles, test de profondeur, élimination
+     des surfaces cachées gardée), puis le calcul, qui lit la profondeur du circuit et saute ce qui est
+     déjà plus proche.
+   - **Le contrat reste un** : `shaders/surface.slang` et la pyramide lisent les deux plans du circuit et
+     le plan logiciel et gardent le plus proche (à profondeur égale, la plus grande charge utile).
+     `bench/rendu-dense` mesure le coût de cette lecture double (estimé : 8 octets de plus par pixel et
+     par lecteur) contre une conversion plein écran, prise si elle gagne.
+   - **L'effacement** du plan logiciel : en entier (83 Mio à 4 112 × 2 658), ou par les tuiles écrites à
+     l'image d'avant (carte d'un bit par tuile de `render.dense.soft_clear_tile_px` pixels de côté : 21
+     Kio au défaut) ; la ligne `soft_clear` tranche.
+   - **Les atomiques de 64 bits, plateforme par plateforme** : Direct3D 12, modèle 6.6 (tampons bruts,
+     obligatoire ; textures typées si `AtomicInt64OnTypedResourceSupported`) ; Vulkan,
+     `shaderBufferInt64Atomics` (tampons) et `shaderImageInt64Atomics` de `VK_EXT_shader_image_atomic_int64`
+     (images), lus au démarrage ; Metal, Apple8 sous macOS (minimum et maximum sur tampons et textures),
+     Apple9 et plus partout ; consoles, le kit ; WebGPU (export), absent. **Sans elles** : le **plan B en
+     deux passes de 32 bits**, par phase, séparées par une barrière, sur un plan de profondeur et un plan
+     de charge effacés une seule fois par image : **passe A**, `old = atomic_max(profondeur, d)`, et, si
+     le fil a relevé la profondeur, il remet aussitôt à 0 la charge de ce pixel ; **barrière** ; **passe
+     B**, aux pixels où la profondeur du triangle est égale à celle du plan, `atomic_max(charge, payload)`.
+     La remise à 0 empêche qu'une charge de la phase 1 reste à la profondeur d'un triangle plus proche de
+     la phase 2 ; entre triangles de même profondeur, la plus grande charge l'emporte, quel que soit
+     l'ordre. **Coût** (estimé) : la passe B, de 0,6 à 1 fois la passe A ; le plan B, de 1,6 à 2 fois le
+     dessin en 64 bits ; la table le mesure contre le circuit seul.
+   - **Aucune forme n'est supposée gagner** : `bench-prep-tramage-micro` mesure circuit contre calcul pour
+     des triangles de 0,5 à 64 pixels (rendus partiels relevés là où l'outil du fabricant les donne) ; la
+     table de chaque appareil prend l'option la plus rapide au-delà du bruit ; **sans mesure, `hardware`**.
+
+   4.7. **La résidence par groupe, sous un budget.**
+   - **L'unité** est **le groupe** : ses paquets enfants, voisins dans le tableau, avec leurs sommets et
+     leurs bandes (aucune référence de la mémoire n'en sort) ; environ 2 000 triangles à 8 ou 9 octets,
+     soit **16 à 18 Kio** au format du point 4.2 (« The streaming system operates at the granularity of
+     geometry groups », `vk_lod_clusters`) : **sept à huit fois plus fin que la page de flux de 128 Kio**
+     du moteur étudié (spec §3). **Un bloc par groupe** (M-D), de taille variable, sur disque comme en
+     mémoire (point 4.8). Les racines sont toujours résidentes et
+     comptent dans le budget.
+   - **Le budget** suit **une règle par pixel** (M-2, DEC-148) : `render.dense.resident_bytes_per_pixel`
+     octets par pixel de la plus grande vue qui montre un maillage à hiérarchie, plus
+     `render.dense.resident_headroom_permille` de réserve pour le mouvement, plus les racines et les
+     tableaux ; borné par le budget de `gpu.md` (pression `critical` comprise) ; `render.dense.resident_budget_mib`
+     le remplace s'il est donné. Le réservoir du moteur étudié n'est pas un modèle : c'est le chiffre à
+     battre. **Le calcul, avec la profondeur** (estimé, à mesurer), pour une vue de 1,09 × 10⁷ pixels, **au
+     format par défaut, tangentes comprises, environ 9 octets par triangle de la hiérarchie** (M-H) :
+     - **sans** demandes après l'occlusion, la mémoire suivrait toutes les couches du tronc, 5 à 10 fois
+       la surface vue : de **0,4 à 2,7 Gio** ;
+     - **avec** elles : la coupe vue (3 × 10⁶ à 10⁷ triangles) × 1,5 (le grain du groupe) × 1,5 (la marge
+       d'anticipation et le mouvement) × 2 (les groupes plus grossiers que la fermeture garde : chaque
+       niveau a la moitié des triangles du suivant) : de 1,35 × 10⁷ à 4,5 × 10⁷ triangles, soit **de 116
+       à 386 Mio**, plus de l'ordre de 10 % pour les couches cachées, gardées à leurs niveaux grossiers :
+       **jusqu'à 425 Mio (445,5 × 10⁶ octets), de 12 à 41 octets par pixel** (sans tangentes : jusqu'à 378
+       Mio, 36 octets par pixel) ;
+     - la bande d'anticipation par le mouvement (ci-dessous) **vit dans la réserve** : elle ne demande
+       que tant que la réserve a de la place, et ne compte donc pas en plus ;
+     - **la place perdue par l'allocateur de blocs** (ci-dessous) : la découpe est exacte, il n'y a donc
+       pas de perte dans un bloc ; restent la **fragmentation externe** (des blocs de 4 à 32 Kio qui
+       entrent et sortent sans cesse) et l'**arrondi au pas de copie** (`upload_align_bytes` de `gpu.md`,
+       lu : moins de 1 % pour un pas de quelques centaines d'octets) ; la fragmentation externe n'a pas de
+       chiffre publié vérifié pour cette charge (Masmano et al. la disent, pour leur allocateur, « un peu
+       sous » celle du meilleur ajustement, sans chiffre lu ici) : **hypothèse de départ de 5 à 15 %, à
+       mesurer** ; elle **vit dans la réserve de 200 ‰**, avec le mouvement, et `bench/rendu-dense` la
+       publie ;
+     - **si la réserve déborde** : par défaut (`render.dense.resident_overflow = grow`, décision de l'agent
+       qui conduit), **la réserve grandit pour garder l'image**, **par pages** : des tampons de la carte de
+       `render.dense.reserve_page_mib` chacun, ajoutés au point de service suivant **sans rien déplacer**,
+       chacun sous-alloué par le même allocateur (qui tient déjà plusieurs blocs) ; une case de résidence
+       porte **(page, décalage)** (16 bits de page, 32 bits de décalage), et les shaders lisent l'adresse
+       de la page dans une petite table de la vue : **une indirection de plus par paquet** (une lecture de
+       8 octets, gardée en mémoire partagée du groupe), jamais par sommet. La réserve s'arrête au budget de
+       `gpu.md` ; **au-delà, c'est `coarsen`**, compté et dit. Les pages vides sont rendues au point de
+       service quand la demande retombe. La mémoire est alors comparée de nouveau au banc, et, si elle
+       passe au-dessus de la sienne, **c'est une perte en mémoire, dite au mainteneur** ; le choix
+       `coarsen` garde le budget et montre plus grossier : une image **en deçà** de la sienne, dite au
+       mainteneur. Essai `reserve_overflow_grows_by_pages_or_coarsens` (la réserve forcée petite : en
+       `grow`, une page ajoutée, aucun bloc déplacé, l'image inchangée ; à la limite du budget, plus
+       grossier et dit ; en `coarsen`, plus grossier et dit). Le moteur étudié, lui, quand son réservoir
+       dépasse environ 85 % pendant deux images, baisse un facteur de qualité de 3 % par image (plancher
+       0,3), ce qui agrandit son seuil de pixels : son image devient plus grossière, sans signal (spec,
+       CL-10 et NAN-F8) ;
+     - d'où le défaut de **41 octets par pixel**, plus **200 ‰** de réserve, plus racines et tableaux
+       (environ 15 Mio pour 10⁸ triangles) : **environ 528 Mio** à 4 112 × 2 658, soit **de l'ordre de 50
+       à 110 Mio de moins, estimé** que ses 576 Mio (50 avec tangentes, 110 sans) ; environ 108 Mio à
+       1 920 × 1 080, où lui garde toujours ses 576 : la mémoire suit l'écran, pas un chiffre fixe.
+     - **Les vues d'ombre** (M-G) **n'écrivent pas de demandes en P3** : elles prennent ce qui est
+       résident, plus grossier pour ce que la caméra ne voit pas, et c'est dit (`render.status`) ; si
+       `ombres.md` (P3c) les fait demander, il ajoute leurs pixels à la règle, par amendement.
+     - `bench/rendu-dense` cherche **la plus petite règle** qui garde l'image et l'arrivée du détail
+       meilleures que les siennes, sur chaque plateforme mesurée.
+   - **La règle de fermeture** : les enfants d'un groupe `P` ne sont installés que si les enfants de
+     chaque groupe `Q` qui contient une sortie de `P` sont résidents ; un bloc n'est retiré que si aucun
+     bloc qui en dépend n'est résident (un compteur de dépendants résidents). C'est ce qui garde la
+     couverture exacte (point 4.3). **Jamais de trou** : un groupe dont les enfants manquent montre ses
+     sorties, plus grossières, en attendant.
+   - **Les demandes** (point 4.5 : après l'occlusion) : un paquet visible demande les enfants de son
+     producteur `P` quand `e(P)` dépasse `τ·(1 − render.dense.prefetch_permille / 1000)`, au plus une fois
+     par image (le numéro de la dernière demande, la forme de `vk_lod_clusters`), priorité = `e(P)`.
+     **L'anticipation par le mouvement** (M-4) se fait **dans le même parcours**, sans second parcours :
+     le tronc et le test des sphères sont élargis par le mouvement prévu de la caméra, **position et
+     orientation**, extrapolées de ses deux derniers blocs sur `render.dense.prefetch_ahead_ms`, **pour
+     la seule écriture des demandes**. **Bornée** (M-F), parce que ces groupes, pas encore à l'écran,
+     n'ont pas d'essai d'occlusion contre l'image courante : (1) ils sont testés contre la pyramide
+     de l'image d'avant, recalée sur la caméra prévue, **pour la seule demande**, mais ce test est vide
+     pour ce qui sort du tronc d'avant, c'est-à-dire justement la bande d'une caméra qui tourne (f-5) :
+     **ce sont les bornes (2) et (3) qui tiennent la mémoire** ; (2) ils ne demandent **qu'un niveau au-delà du résident** ;
+     (3) leurs demandes passent après celles de la vue, avec une priorité plus basse, et **seulement tant
+     que la réserve du budget a de la place**, sous la capacité `render.dense.request_capacity`.
+     **Coût** (estimé) : à 90°/s et 100 ms, 9° de plus de chaque côté d'un champ de 90°, de l'ordre de 20 %
+     de nœuds testés en plus au parcours, seulement quand la caméra bouge ; en mémoire, rien au-delà de la
+     réserve ; `bench/rendu-dense` publie la mémoire et les octets lus avec et sans la bande. Essai
+     **`motion_prefetch_requests_ahead_of_rotation`** (une caméra qui tourne : les groupes qui entrent dans
+     la vue sont demandés avant d'y entrer ; faute posée : l'orientation non extrapolée).
+   - **Les âges et le retrait, gardés** (M-3) : un bloc reçoit son âge **à son installation** ; les âges
+     sont lus des images plus tard, donc **aucun bloc vu depuis moins de `render.dense.evict_min_age_images`
+     images n'est retiré** (défaut : le retard de lecture de `gpu.md` §3.13, lu, plus deux) ; parmi les
+     autres, les plus anciens sans dépendant résident partent d'abord ; **si le budget est plein de blocs
+     récents, aucune installation n'a lieu** : la vue reste plus grossière, `render.mesh_trimmed` part
+     avec sa cause (`budget_full`), compté. **L'ordre du retrait** (f-1) : la case passe d'abord à « non
+     résidente », par une écriture logée dans la bande de l'image `N` ; la plage n'est rendue à
+     l'allocateur qu'**après le compteur de cette image `N`**, celle qui porte l'écriture, jamais d'une
+     image d'avant (la règle du §3.5).
+   - **Les installations** : au point de service, demandes triées par priorité, fermeture vérifiée,
+     lectures lancées sous le budget de temps du flux (point 4.8) ; **la fermeture se vérifie aussi à
+     l'arrivée** (M-1) : les arrivées sont asynchrones sur tous les chemins, si bien qu'un bloc peut
+     arriver avant un groupe qu'il nomme ; un tel bloc **attend**, sa plage gardée, sans recopie, sa case
+     non résidente, compté (`render.cull.stats` : blocs en attente de leur groupe nommé), jusqu'au point
+     de service où chacun de ses groupes nommés est résident ou recopié avant lui dans la même soumission ; un bloc décodé est écrit dans la
+     réserve par l'anneau d'envoi, sa case de résidence passe à « résident » au point de service
+     suivant : la carte le voit à l'image qui suit, la table restant figée pendant une image.
+   - **La réserve de blocs : l'allocateur à deux niveaux de `gpu.md`, seul, sans miroir** (G-1 des
+     cinquième et sixième conformités). Des classes en puissances de deux perdraient de 28 à 50 % de la
+     place. La forme à deux niveaux de listes libres, en temps constant et sans déplacement, est celle de
+     TLSF (« Two-Level Segregated Fit », l'allocateur par défaut de VMA depuis sa version 3.0, 2022) et
+     d'`OffsetAllocator` (S. Aaltonen, MIT, « similar to the two-level segregated fit (TLSF) algorithm »).
+     **C'est l'allocateur du code de `gpu.md`** (`crates/t3dd_gpu/src/memory/suballoc.rs`, M-1) : une
+     classe par puissance de deux, **coupée en 16 sous-classes par octave** (`SUBDIVISION_BITS = 4`,
+     constante de structure ; les listes d'une classe dans un champ de 16 bits), **une découpe exacte** de
+     la plage prise (le reste retourne libre), des nœuds tenus dans un tableau réservé à l'ouverture,
+     aucune allocation du processeur pour prendre une plage. **Il n'est pas employé par un `RangeBuffer`**
+     (sixième conformité, décision de l'agent qui conduit) : un `RangeBuffer` garde une copie entière de
+     son tampon sur le processeur (environ 528 Mio de plus, une mémoire doublée sur une machine à mémoire
+     unifiée), envoie la plage prise remise à zéro (un envoi qui pourrait passer après un décodage par la
+     carte et effacer le bloc) et ajoute une copie. La réserve est **un tampon de la carte sous-alloué par
+     cet allocateur, sans copie gardée et sans envoi de zéros** : prendre une plage ne rend qu'un
+     décalage ; **le bloc y est écrit par son décodage lui-même** (une tranche de l'anneau d'envoi copiée
+     vers la plage, ou la carte qui décode droit dans la plage) ; demande (d) à `gpu.md` (point 14).
+     **La finesse** : celle du code, 16 sous-classes par octave ; le réglage
+     `render.dense.block_fineness_log2` vaut **4** par défaut, de 0 à 4 (le champ de 16 bits) ; la demande
+     (d) fait de cette constante un paramètre de la réserve, pour que le banc en essaie de plus grossières.
+     **L'ordre, sur chaque chemin : plage prise → bloc écrit → case résidente.** (1) Repli des tâches de
+     fond : au point de service, la plage est prise ; la tâche de décodage reçoit le numéro de **la région
+     de l'anneau d'envoi ouverte pour l'image en préparation** et décode **dans le rappel
+     d'`upload_write`** de cette région (la tranche ne vit que le temps du rappel, `gpu.md`) ; si la
+     région est déjà soumise (`gpu.region_submitted`), rien n'a été écrit : la tâche refait la demande sur
+     la région suivante, comptée (`stream_region_retries`), sans décodage perdu ; la copie de la tranche
+     vers la plage se loge dans la bande de **l'image de cette région** ; la recopie des sommets nommés
+     (point 4.8) après elle ; l'écriture de la case de résidence après les deux. (2) Chemins où la carte
+     décompresse (DirectStorage, décompression de Vulkan, file de Metal vers un tampon de la carte) : la
+     lecture écrit dans un tampon d'arrivée ; **le travail de la carte n'est logé dans une bande qu'une
+     fois la valeur de la lecture lue atteinte, sans attente, au point de service** (barrière de
+     DirectStorage, sémaphore à compteur de Vulkan, événement partagé de Metal, lus) : **ni l'image ni la
+     carte n'attendent jamais une lecture du disque** ; la carte décompresse et décode alors **droit dans
+     la plage**, recopie les sommets nommés, puis écrit la case. (3) File de Metal sur mémoire unifiée :
+     même lecture de la valeur atteinte, puis le décodage sur les tâches de fond, comme (1). **Les
+     coupures** (`SyncCut::Stages` de `gpu.md` §3.9, posées par le graphe ; sous Direct3D 12, une
+     barrière globale renforcée ; sous Vulkan, une barrière mémoire de `synchronization2`) : (a) copie,
+     puis recopie (écriture de transfert, lecture du calcul) ; (b) entre deux niveaux de recopie
+     (écriture, puis lecture, du calcul) ; (c) recopie, puis écriture de la case (écriture du calcul,
+     puis écriture de la case) ; (d) écriture de la case, puis parcours de l'image suivante (écriture,
+     puis lecture) : l'ordre de soumission seul n'ordonne pas la fin des copies. Une
+     plage rendue ne resert qu'après le compteur des images en vol. Aucun bloc déplacé ; la place perdue
+     est comptée (`render.scene.get`), publiée par `bench/rendu-dense`, et **vit dans la réserve**
+     (calcul ci-dessus).
+
+   4.8. **Le disque compressé et la lecture à la demande** (`rendu-flux-geometrie` ; décision de l'agent
+   qui conduit : la compression sur disque est avancée ; **visée : strictement moins que le moteur
+   étudié**, G-1 de la quatrième conformité).
+   - **Le conteneur** suit **T-IO-6** (MUST, DEC-150 : « un codec par bloc ») et **T-IO-9** (MUST : ce flux
+     est le premier client du gestionnaire de résidence unique, avec son budget en millisecondes), avec
+     **un écart déclaré** (M-D, décision de l'agent qui conduit) : **un bloc par groupe, de taille
+     variable** (16 à 18 Kio en moyenne au format mémoire, moins sur disque), et non des blocs fixes de
+     64 Kio qui mêleraient plusieurs groupes. **Pourquoi** : un bloc de plusieurs groupes oblige soit à
+     installer tous ses groupes (la résidence retombe au grain du bloc, de l'ordre de sa page), soit à
+     jeter les voisins décodés (lectures et décodages multipliés par 4 à 5 au pire). Le sommaire du
+     conteneur dit, par groupe, son décalage, sa taille et son codec ; les blocs sont rangés par niveau et
+     par ordre de Morton, pour que des demandes voisines lisent des octets voisins. Un bloc de plus de
+     64 Kio sur disque (aux bornes des réglages) est coupé en morceaux de 64 Kio **pour la couche
+     générale seulement** (GDeflate décode par blocs de 64 Ko, « streamed in 64 KB blocks », f-g), la
+     résidence restant celle du groupe. Adressé par le contenu (la clé du maillage et l'empreinte des
+     réglages, D10). La cuisson de P4 écrira le même conteneur ; si son design garde des blocs fixes de
+     64 Kio pour les autres sortes de données, la géométrie dense garde cet écart, dit au §13.1.
+   - **Un codage propre au disque, écrit par nous** (DEC-146), distinct du format en mémoire, **en flux
+     alignés sur l'octet et rangés par sorte** (positions, normales, angles de tangente, coordonnées,
+     références, topologie, en-têtes) avant la couche générale : des données qui ne tombent pas sur
+     l'octet desservent une couche générale (Karis 2021 : « Pad data up to byte alignment »).
+     - **Positions** : écarts entiers dans le groupe, dans l'ordre du premier emploi, repliés (zigzag) et
+       rangés par octets ; la largeur suit l'étendue du groupe.
+     - **Normales, angles de tangente, coordonnées** : écarts repliés au sommet précédent dans l'ordre du
+       premier emploi, octets répartis par plans (l'idée du codec de sommets v1 de meshoptimizer,
+       normalisé en `KHR_meshopt_compression` début 2026 ; ce codec lui-même n'est pas fait pour des
+       paquets sérialisés un par un, note 11 du billet *redux*, d'où notre forme par groupe).
+     - **Topologie sur disque, 5 bits par triangle au plus** (visée ; le moteur étudié : environ 5 bits,
+       Karis 2021, « Disk - Topology encoding ») : les bandes du format mémoire, mais chaque coin repris
+       codé comme **un petit écart depuis le plus haut sommet déjà vu** (les sommets étant rangés par
+       premier emploi, les reprises sont proches), sur 5 bits avec un code d'échappement ; les bandes à
+       accès direct sont rebâties au décodage, pour la mémoire seulement. L'idée du codec de paquets de
+       meshoptimizer 1.1 (environ 6,5 bits par triangle sur Zorah) est mise au banc à côté.
+     - **Références** (M-1) : les **références dans le groupe** du format en mémoire sont gardées sur
+       disque telles quelles (environ 0,175 par triangle, point 4.2), et seuls **les sommets du bord du
+       groupe** (de l'ordre de 15 à 20 % des sommets propres, estimé, à environ 2 000 triangles par
+       groupe), qui existent aussi dans les groupes plus grossiers dont la **règle de fermeture** (point
+       4.7) garantit la résidence quand ce bloc arrive, sont **nommés** (groupe, sommet) au lieu d'être
+       répétés (la forme de Karis 2021, « Disk - Vertex deduplication », environ 30 % de ses sommets en
+       références, pages parentes comprises). **La recopie des sommets nommés se fait toujours sur la
+       carte** (décision de l'agent qui conduit) : un petit calcul (`dense_patch_refs.slang`) lit le bloc
+       du groupe nommé et écrit le sommet à sa place, avant que la case de résidence passe à
+       « résident » ; aucun cache du processeur, aucune relecture en chaîne. **L'ordre** : la recopie d'un
+       bloc n'est lancée qu'**une fois son bloc entier écrit** (un bloc tient dans une seule tranche de
+       l'anneau, ou une seule écriture de la carte) ; un bloc qui arrive avant un groupe qu'il nomme attend
+       (point 4.7, les installations) ; dans un même point de service, les blocs se recopient
+       **niveau par niveau, du plus grossier au plus fin**, si bien qu'un groupe nommé arrivé au même point
+       de service est déjà recopié quand un bloc plus fin le lit ; le groupe nommé est compté parmi les
+       dépendants dès la prise de la plage, et ne peut donc pas partir avant la fin de la recopie. Essai
+       `named_vertices_are_copied_on_the_card` (un bloc et le groupe plus grossier qu'il nomme installés au
+       même point de service ; **et le bloc fin arrivé un point de service avant son groupe nommé** : il
+       attend, sa case non résidente, puis se recopie juste).
+   - **Une couche générale par bloc** (T-IO-6 : aucune, LZ4, zstd, GDeflate), choisie par le banc, **par
+     chemin de plateforme**. **Dépendances, en Rust pur** (M-I ; « Tout en Rust ») : **`lz4_flex` 0.14.2**
+     (MIT), sans ses options par défaut, avec `std`, `safe-encode`, `safe-decode`, `checked-decode` : sans
+     `unsafe` sur ces chemins et **aucune dépendance tirée** (lue le 2026-12-14 sur crates.io) ;
+     **`ruzstd` 0.9.1** (MIT), sans ses options par défaut, avec `std` : un décodeur zstd en Rust,
+     **aucune dépendance tirée** ; son codeur ne tient que des niveaux rapides (à vérifier au lot) : si son
+     taux ne suffit pas, l'écriture zstd attend `t3dd_io`, sans aucune bibliothèque C. Les deux licences
+     sont dans la liste blanche de `deny.toml`. **Écart à la stack** (`docs/regles/04`, qui ne les nomme
+     pas), déclaré (f-3) : T-IO-6 nomme déjà LZ4 et zstd comme codecs de bloc, et, au format par défaut,
+     le codage de disque seul reste de 10,5 à 11 octets par triangle de source (ci-dessous), à égalité
+     avec les 11,4 du moteur étudié, couche comprise : la couche générale est ce qui peut le faire passer
+     dessous. **Un dictionnaire par maillage** (M-2) sert à la couche générale de chaque bloc
+     (`lz4_flex` et `ruzstd` décodent avec dictionnaire) : de petits blocs compressent mal sans lui ;
+     `bench/geometrie-compacte` publie le taux de la couche selon la taille de bloc, avec et sans
+     dictionnaire. **GDeflate** (M-7) : aucune crate en Rust pur ne l'écrit ni ne le lit (la crate
+     `gdeflate` 0.4.1 lie une bibliothèque C par `gdeflate-sys`, vérifié le 2026-12-14) ; **son codeur et
+     son décodeur sur le processeur sont écrits par nous, en Rust**, d'après la description du flux
+     publiée à l'IETF (`draft-uralsky-gdeflate-00`, **un brouillon individuel, expiré le 2025-01-08**, pas
+     une norme, f-1), au lot neuf `flux-gdeflate`, **qui porte aussi tous les chemins GDeflate** (M-5) ;
+     d'ici là, le choix `gdeflate` n'est pas offert et la construction prend
+     LZ4 ou zstd ; la cuisson de P4 prendra ce même codeur. Quand `t3dd_io` existera, les codecs y passeront (un seul endroit pour eux,
+     T-IO-6, DEC-072).
+   - **La lecture et le décodage, plateforme par plateforme** (précision du mainteneur : tous les OS ;
+     T-IO-1) :
+
+     | Plateforme | Lecture | Couche générale | Codage de disque | État |
+     |------------|---------|-----------------|------------------|------|
+     | **toutes, repli toujours présent** | tâches bloquantes de la famille de service (avant P4), puis `t3dd_io` (T-IO-8) | décodée sur les tâches de fond (`lz4_flex`, `ruzstd`) | **décodé sur les tâches de fond, droit dans l'anneau d'envoi** (« fast enough to sit in the streaming path », `vk_lod_clusters`) | écrit partout ; macOS : mesuré ici ; autres : conçus |
+     | Windows (Direct3D 12) | DirectStorage (T-IO-1) | LZ4 ou zstd sur les tâches de fond ; **après `flux-gdeflate`, GDeflate décompressé par la carte** (DirectStorage 1.1 et plus) | sur les tâches de fond ; **sur la carte** quand la couche y est décodée (les octets sont dans sa mémoire ; le noyau `dense_decode.slang`) | conçu sans être mesuré ; demande (b) à `gpu.md` |
+     | Linux, Android (Vulkan) | `io_uring` (Linux), lecture asynchrone du système (Android) | LZ4 ou zstd sur les tâches de fond ; **après `flux-gdeflate`**, GDeflate par la carte : `VK_EXT_memory_decompression` (ratifiée, méthode GDeflate 1.0) ou `VK_NV_memory_decompression`, lues ; sinon le noyau de calcul GDeflate publié (`microsoft/DirectStorage`, `GDeflate/shaders/GDeflate.hlsl`, **sous Apache-2.0 d'après son en-tête**, f-a : porté en Slang, une œuvre dérivée qui garde son avis de licence et un fichier `NOTICE` ; Apache-2.0 est dans la liste blanche) ; sinon les tâches de fond | sur la carte quand la couche y est décodée ; sinon sur les tâches de fond | conçu sans être mesuré ; demande (b) |
+     | macOS, iOS (Metal) | **la file d'entrées-sorties de Metal** (`MTLIOCommandQueue`, macOS 13 et iOS 16) | **décompressée par elle** ; elle ne lit que **son propre format** (fichiers écrits par `MTLIOCompressionContext`, par morceaux, méthodes `lz4`, `lzBitmap`, `lzfse`, `lzma`, `zlib`) (M-B) : **une variante de plateforme du conteneur** (le même sommaire, les mêmes blocs de géométrie, la couche écrite par le contexte de Metal), un écart à « un seul conteneur » de T-IO-6, déclaré, et les choix `metal_lz4`, `metal_lzbitmap` de `render.dense.disk_codec`, **hors de la liste de T-IO-6**, dits ; ou bien la file lit des blocs sans couche, celle-ci décodée sur les tâches de fond ; le banc tranche. **Le grain de lecture sous Apple** (M-4) : la file décompresse par morceaux de taille fixe (`MTLIOCreateCompressionContext(path, type, chunkSize)`) ; chaque groupe commence sur une frontière de morceau, le morceau valant `render.dense.metal_chunk_kib` (8 Kio par défaut, la taille moyenne d'un groupe sur disque) : un groupe se lit en ses seuls morceaux, sans décompression en trop, au prix du bourrage de son dernier morceau ; le banc publie le facteur de lecture et la place perdue sur disque selon la taille de morceau | sur les tâches de fond, depuis le tampon partagé, quand la mémoire est unifiée ; **sur une carte séparée** (Mac à processeur Intel, macOS 13 et plus ; M-5), le type de mémoire lu au démarrage fait charger la file dans un tampon de la carte et décoder par `dense_decode.slang`, ou dans un tampon du processeur décodé sur les tâches de fond puis envoyé ; le banc tranche | macOS : mesuré ici dès la frontière ; carte séparée : conçue sans être mesurée ; demande (a) à `gpu.md` |
+     | **Xbox, PlayStation et autres consoles** (f-b) | le kit | **le décompresseur matériel de la console** (le moteur étudié s'en sert aussi : « Hardware LZ decompression … In consoles now », Karis 2021) | sur la carte ou sur les tâches de fond, selon le kit | conçu |
+     | export web (WebGPU) | lecture du navigateur | décodée par le processeur | idem | conçu |
+
+     Chaque chemin est choisi au démarrage par les capacités lues ; un chemin absent est **bloqué et dit**
+     (`render.status`), et le repli des tâches de fond est toujours là.
+   - **Le coût, étape par étape** (M-E ; estimé, à mesurer), pour la règle de **16 Mio de format en
+     mémoire par image** (le plafond du moteur étudié, 128 installations de 128 Kio) : sur disque,
+     environ 7 à 9 Mio (ci-dessous). **Lecture** : environ 1 000 blocs d'environ 8 Kio par image ;
+     **les demandes voisines se regroupent** (M-2) : les blocs étant rangés par niveau et par ordre de
+     Morton, des blocs demandés séparés de moins de `render.dense.read_merge_gap_kib` se lisent en une
+     seule requête, soit de l'ordre de 125 à 250 lectures par image (estimé, à mesurer ; lui : jusqu'à 128
+     installations). Par `io_uring`, DirectStorage, la file de Metal et le kit, les lectures ne tiennent
+     aucun cœur ; **sur le repli par tâches bloquantes**, elles en tiennent : de l'ordre de 125 à 250
+     lectures à quelques dizaines de microsecondes chacune, soit de 6 à 12 ms de cœur bloqué par image,
+     réparties sur les fils de service (estimé, compté dans `stream_ms_per_image`). **Couche générale, sur un cœur** : `none`, rien ; LZ4, de l'ordre de 2 à 4 ms (un décodeur
+     sûr à quelques Go/s) ; zstd par `ruzstd`, de l'ordre de 8 à 15 ms (à mesurer : aucun chiffre publié
+     lu pour lui). **Codage de disque, sur un cœur** : de 3 à 8 ms (2 à 5 Go/s, l'ordre des décodeurs de
+     sommets de meshoptimizer, « multiple gigabytes per second » ; les « up to 10 GB/s » du billet *redux*
+     ne valent que pour son codec de topologie). **Copie dans l'anneau d'envoi** : faite par le décodage
+     lui-même. **Sur les chemins de la carte** (M-C) : la couche et le codage décodés par la carte
+     coûtent **du temps de la carte**, sur la file de calcul asynchrone là où la table de `render-graph.md`
+     l'accorde, sinon comme une passe déclarée de l'image, **comptée dans C-10** et dans
+     `bench/rendu-dense` ; estimé : de l'ordre de 0,3 à 0,8 ms de carte par image à 20 à 50 Go/s (le moteur
+     étudié transcode « ~50 GB/s » sur PS5, Karis 2021), seulement pendant l'arrivée du détail.
+   - **Le budget du flux, en millisecondes** (M-E, T-IO-9) : `render.dense.stream_ms_per_image` est le
+     **temps de travail cumulé** des fils de service (lecture lancée, couche, codage), **toutes tâches
+     additionnées**, par image ; **le défaut est la règle** (le temps qu'il faut pour 16 Mio par image,
+     mesuré au démarrage par le débit du décodeur sur un bloc d'essai du maillage) ; **le point de départ
+     suit les coûts réels** (f-3) : **24 ms** cumulées sur le repli par tâches bloquantes (lectures bloquées
+     de 6 à 12 ms, LZ4 de 2 à 4, codage de 3 à 8 : de 11 à 24 ms ; sur quatre fils de service, de 3 à 6 ms
+     chacun, hors de l'image), de 5 à 12 ms là où les lectures ne tiennent aucun cœur. **La tension entre deux planchers**, dite : le plancher du disque pousse
+     vers zstd (plus serré, plus lent), celui de l'arrivée du détail vers le débit (LZ4 ou rien). Le banc
+     choisit par plateforme un `disk_codec` qui tient **les deux** ; **si aucun ne les tient**, le rapport
+     le signale au mainteneur, chiffres à l'appui, au lieu d'en sacrifier un en silence.
+   - **La taille sur disque, refaite étape par étape** (M-1 ; estimé, à mesurer ; par triangle de la
+     hiérarchie, au format par défaut, normales et coordonnées de 16 bits) :
+     - sommets propres : environ 0,5 par triangle **après** les références dans le groupe (point 4.2),
+       moins les sommets de bord nommés dans un groupe plus grossier (15 à 20 %) : **environ 0,42** ;
+     - par sommet propre, 97 bits bruts sans tangentes (3 × 11 de position, 32 de normale, 32 de
+       coordonnées), 110 avec (13 de l'angle et de l'orientation) ; les écarts au sommet précédent dans
+       l'ordre du premier emploi en retirent une part **supposée de 30 à 40 %**, faute d'une source sur des
+       données déjà quantifiées (les chiffres de zeux.io portent sur des flottants) : environ 8 octets sans
+       tangentes, environ 9 avec ; d'où **environ 3,4 octets** sans tangentes, **environ 3,8 avec** ;
+     - références : 0,175 dans le groupe et environ 0,08 vers les groupes plus grossiers, de 0,25 à 0,28
+       par triangle à 1,5 octet : **environ 0,4** ;
+     - topologie : 5 bits visés, **de 5,5 à 6 bits plus probables** (environ 3 bits de masques et des coins
+       repris à 5 bits) : **environ 0,7** ;
+     - en-têtes de paquet sur disque (environ 32 octets pour une centaine de triangles) : **environ 0,3** ;
+       tableaux de la hiérarchie : **environ 0,05** ;
+     - soit **de 4,6 à 4,9 octets par triangle de la hiérarchie** sans tangentes, et, à 2,04 triangles de
+       hiérarchie par triangle de source, **de 9,4 à 10,0 octets par triangle de source sans tangentes, de
+       10,5 à 11 avec (le défaut)** (f-2), avant la couche générale ; sans aucun gain des écarts, environ 13.
+     - **Face aux 11,4 octets du moteur étudié** (Kraken compris, et Karis annonçait déjà « ~20 %
+       improvement since Early Access » et « Increased focus going forward ») : **à égalité visée** au
+       format par défaut ; **strictement moins** dépend de la couche générale avec dictionnaire et de la part
+       supposée des écarts. Tant que `bench/geometrie-compacte` ne l'a pas
+       mesuré, le point 11 bis écrit **« à égalité visée, à mesurer »**, et le plancher (3) de
+       `bench-cmp-massive` se lit contre **sa taille mesurée sur sa version 5.8**, pas contre le chiffre de
+       2021.
+   - **Ce qui reste à P10** : le transcodage par la carte comme chemin par défaut partout, et les
+     ressources éparses (point 5).
+

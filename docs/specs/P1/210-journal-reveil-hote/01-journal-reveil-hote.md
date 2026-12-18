@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p4-lignes-de-tableau-modules-garde.md`
+Source : `docs/specs/P1/000-chantier/25-lots-lignes-de-tableau-modules-garde.md`
 
 - **Id** : `journal-reveil-hote`
 - **Contenu** : **neuf (2026-11-30, `core.md` amendement 25 point 205 ; hors du chemin de la première fenêtre)** : le réveil du journal suit l'hôte en marche (posé au lancement, retiré à l'arrêt, une place sans verrou et une génération à la place du `OnceLock`) ; un second hôte en même temps dans le processus est refusé par `engine.host_already_running` ; il remet `service_only_loop_sleeps_at_rest` à sa forme d'avant ; **amendement 25 point 234 (g)** : un seul mot d'état changé par comparaison-échange, un écrivain réveille au plus deux fois par repos, essai `a_writer_wakes_at_most_twice_per_rest`, `JournalError::IdleWakerAlreadySet` avec le champ `holder` ; **amendement 25 point 240 (b)** : la boucle compte `journal_lots` et `drains_posted`, l'essai tient `lots <= sleeps + journal_lots` et `journal_lots <= drains_posted` ; un essai du second hôte ; il retire la pose du réveil sans effet que `essai-repos-service` a mise dans l'essai ; **lancé le 2026-11-30**, de `develop` (`d5cd614b`), dès la fusion d'`essai-repos-service` : il fusionne ainsi avant que `core-L7b`, qui tient `boot/mod.rs`, ne parte ; deux commits (`bef4ea02` : le réveil suit l'hôte qui tourne ; le manuel) ; l'auteur coupé avant la fin, un auteur de relais à lancer

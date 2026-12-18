@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p26-lignes-de-tableau-ordonnanceur-banc.md`
+Source : `docs/specs/P1/000-chantier/47-lots-lignes-de-tableau-ordonnanceur-banc.md`
 
 - **Id** : `ordonnanceur-banc-reprise` (neuf, 2026-12-02 ; **validé par DEC-233 le 2026-12-02, avec l'amendement 34** : `ordonnanceur.md` amendement 34 point 34, sa validation à l'agent qui conduit, DEC-233 ; la décision du mainteneur du 2026-12-02, « Fusionner, mesurer plus tard (Recommandé) » — « Ce point est mesuré dans la série de mesures de nuit, au calme, avant la porte de P1 ; s'il coûte, on le corrige » (point 10 (4) (a)), citée au point 34 ; avance une partie d'`ordonnanceur-L6`, exception à DEC-235 et à DEC-239, qui la redit, par la décision du mainteneur du 2026-12-02)
 - **Contenu** : **la mesure « poser puis reprendre, avec l'exécution »** : la partie du point 10 (2) ajoutée à `bench/ordonnanceur` : une chaîne de N tâches à charge fixe vides (`spawn_fixed`), chacune posant la suivante dans la file locale d'un participant seul, jouée par un seul appel de `pump`, chronométrée d'un bloc, les tâches comptées par elles-mêmes ; p50, p99 et leurs écarts interquartiles ; la règle du bruit (DEC-103), le pas de l'horloge divisé par N ; au p99, la lecture du point 30 (e), retouché le 2026-12-03, après un contrôle « A contre A » passé dans la même séance ; le bâti du lot prend `t3dd_tasks` au commit de fusion de `tasks-fin-sans-blocage` dans `develop`, la référence au premier parent de ce commit

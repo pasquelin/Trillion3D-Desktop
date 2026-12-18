@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/02-01-2-ordre-de-lancement.md`
+Source : `docs/specs/P1/000-chantier/51-lots-ordre-de-lancement.md`
 
 - **Vague** : après la porte (DEC-235)
 - **Lots (≤ 5)** : `core-L9`, `commandes-L9` (après `commandes-L10b`), `ordonnanceur-L6`, `ecs-L11`, `frame-L10`, `reglages-L7`, `scene-L9`

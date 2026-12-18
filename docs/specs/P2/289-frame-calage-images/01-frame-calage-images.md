@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2/000-chantier/P2-lots/09-lignes-de-tableau-lot.md`
+Source : `docs/specs/P2/000-chantier/11-lots-lignes-de-tableau-lot.md`
 
 - **Lot** : `frame-calage-images` (neuf, 2026-11-30)
 - **Design** : `frame.md` amendement 21 point 42

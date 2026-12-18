@@ -52,9 +52,13 @@ pub const GENERAL_STUDIES: &str = "000-etudes";
 /// name, its parts).
 pub const REFERENCE_STUDY: &str = "etude-reference";
 
-/// The folder, in the folder of a spec, that holds its technical spec: the design as a file, its
-/// parts and its amendments as folders of the same name.
-pub const TECHNICAL_SPEC: &str = "spec-technique";
+/// What ends the name of the head of a design, the file that holds its validation block, in the
+/// folder of its spec: `NN-<design>-sommaire-et-validation.md`.
+pub const DESIGN_HEAD_SUFFIX: &str = "-sommaire-et-validation.md";
+
+/// Fixed (structure): the folders of the specs of the systems hold the numbers 001 to this one;
+/// the folders past it hold the specs of lots and of work packages, which are no designs.
+pub const LAST_SYSTEM_SPEC: u32 = 32;
 
 /// The folder, in the folder of a spec, that holds its studies.
 pub const STUDIES: &str = "etudes";
@@ -74,9 +78,9 @@ pub enum SpecDoc {
     ReferenceStudyPart,
     /// The index of the specs.
     SpecIndex,
-    /// A design, the file `spec-technique/<design>.md`.
+    /// A design, the file `NN-<design>-sommaire-et-validation.md` of the folder of a spec.
     Design,
-    /// A part or an amendment of a design, deeper in `spec-technique/`.
+    /// A part or a later decision of a design, another numbered file of the folder of a spec.
     DesignPart,
     /// The index of the designs.
     DesignIndex,
@@ -117,17 +121,28 @@ pub fn spec_doc(path: &str) -> Option<SpecDoc> {
         [GENERAL_STUDIES, SPEC_INDEX_FILE] => SpecDoc::SpecIndex,
         [GENERAL_STUDIES, DESIGN_INDEX_FILE] => SpecDoc::DesignIndex,
         [GENERAL_STUDIES, _] => SpecDoc::Study { direct: true },
-        [GENERAL_STUDIES, ..] => SpecDoc::Study { direct: false },
-        [_family, _folder, rest @ ..] => match rest {
+        [GENERAL_STUDIES, _spec, rest @ ..] => match rest {
             [file] if file.strip_suffix(".md") == Some(REFERENCE_STUDY) => SpecDoc::ReferenceStudy,
             [REFERENCE_STUDY, ..] => SpecDoc::ReferenceStudyPart,
-            [TECHNICAL_SPEC, _file] => SpecDoc::Design,
-            [TECHNICAL_SPEC, ..] => SpecDoc::DesignPart,
             [STUDIES, _file] => SpecDoc::Study { direct: true },
-            [STUDIES, ..] => SpecDoc::Study { direct: false },
-            _ => SpecDoc::Other,
+            _ => SpecDoc::Study { direct: false },
         },
+        [_family, folder, file] if is_system_spec(folder) => {
+            if file.ends_with(DESIGN_HEAD_SUFFIX) {
+                SpecDoc::Design
+            } else {
+                SpecDoc::DesignPart
+            }
+        }
         _ => SpecDoc::Other,
     };
     Some(doc)
+}
+
+/// Whether the folder `folder` (`NNN-<name>`) holds the spec of a system, by its number.
+fn is_system_spec(folder: &str) -> bool {
+    folder
+        .split_once('-')
+        .and_then(|(number, _)| number.parse::<u32>().ok())
+        .is_some_and(|number| (1..=LAST_SYSTEM_SPEC).contains(&number))
 }

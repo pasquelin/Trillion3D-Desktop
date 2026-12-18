@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2/000-chantier/P2-lots/10-lignes-de-tableau-win32-pont-l1.md`
+Source : `docs/specs/P2/000-chantier/12-lots-lignes-de-tableau-win32-pont-l1.md`
 
 - **Lot** : `controle-metal-cibles-telephone` (neuf, 2026-11-30 ; contrôle des specs, rapport 02 ; DEC-142)
 - **Design** : `workspace.md` amendement 31, `gpu.md` amendement 11 (validés par DEC-233 après leurs conformités, `d52ebf65` et `1b1f378b`)

@@ -430,11 +430,11 @@ mod tests {
     fn cites_by_designs_and_by_the_stack_of_open_work_packages() -> Result<()> {
         let directory = TemporaryDirectory::create("citations");
         directory.write(
-            "docs/specs/P1/001-core/spec-technique/core.md",
+            "docs/specs/P1/001-core/001-core-sommaire-et-validation.md",
             &design("VALIDÉ", "P1", "serde"),
         );
         directory.write(
-            "docs/specs/P2/010-gpu/spec-technique/gpu.md",
+            "docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md",
             &design("SOUMIS", "P2", "ash"),
         );
         directory.write(
@@ -467,7 +467,7 @@ mod tests {
     fn fails_loudly_when_no_design_has_the_section() -> Result<()> {
         let directory = TemporaryDirectory::create("citations-none");
         directory.write(
-            "docs/specs/P1/001-core/spec-technique/core.md",
+            "docs/specs/P1/001-core/001-core-sommaire-et-validation.md",
             "# Design\n\n## 10. Stack\n",
         );
         directory.write(STACK_RULE, STACK);

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2/000-chantier/P2-lots/10-lignes-de-tableau-win32-pont-l1.md`
+Source : `docs/specs/P2/000-chantier/12-lots-lignes-de-tableau-win32-pont-l1.md`
 
 - **Lot** : `openxr-pont-L1`
 - **Design** : `presentation.md` §14 (frontière OpenXR : chargeur, instance et son extension de liaison, attente d'image ; réponse 8 ; amendement 2)

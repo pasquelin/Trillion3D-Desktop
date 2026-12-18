@@ -8,7 +8,7 @@ publish.workspace = true
 
 [package.metadata.t3dd]
 chantier = "P0"
-design = "docs/specs/P1/008-modules-et-build/spec-technique/workspace.md"
+design = "docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md"
 
 [features]
 # Build-time setting, off by default: forwards the one of `t3dd_profiling`. Off, the

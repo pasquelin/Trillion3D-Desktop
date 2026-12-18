@@ -3,7 +3,7 @@
 Banc du moteur, pas un banc préparatoire : il mesure le code de `crates/t3dd_gpu`, le plan
 d'une image (`ImageWork::plan`, `crates/t3dd_gpu/src/encode.rs`), les appels de ses parts et sa
 soumission (`submit_image`, `crates/t3dd_gpu/src/submit.rs`), là où l'amendement 34 de
-`docs/specs/P2/010-gpu/spec-technique/gpu.md` place ses lignes 7 et 8 :
+`docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md` place ses lignes 7 et 8 :
 
 - **ligne 7** (« gpu O1 : le plan ne reprend plus un tour que la soumission a vidé en
   entier ») : la boucle de rejet du plan, qui récrit chaque case du tour d'avant alors que la

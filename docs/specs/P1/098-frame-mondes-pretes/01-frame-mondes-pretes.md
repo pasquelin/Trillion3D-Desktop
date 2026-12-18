@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p19-lignes-de-tableau-frame-l6b-frame-md.md`
+Source : `docs/specs/P1/000-chantier/40-lots-lignes-de-tableau-frame-l6b-frame-md.md`
 
 - **Id** : `frame-mondes-pretes` (créé par le conducteur le 2026-12-09, demandes de l'amendement 44 d'`ecs.md` ; `frame.md` amendement 40 point 5)
 - **Contenu** : points 2 et 3 de `frame.md` amendement 40 : les mondes prêtés d'un passage (`ServiceLent` implémente `LentWorlds`, `commandes.md` amendement 65 point 4) et les événements de structure dits à la frontière (`World::tell_structure` à la fin du nœud 1) ; page du manuel `docs/help/en/frame/frame.md` ; après `frame-systemes`

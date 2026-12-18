@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p20-1-6-reglages-md-14.md`
+Source : `docs/specs/P1/000-chantier/41-lots-reglages-md-14.md`
 
 - **Id** : `scene-L8`
 - **Contenu** : comparaison ; seconde passe : diff sémantique (déplacé, renommé, chemins lisibles)

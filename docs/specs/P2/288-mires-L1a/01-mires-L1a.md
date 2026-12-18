@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2/000-chantier/P2-lots/07-l-editeur-l-apercu-de-dec-259-devenu.md`
+Source : `docs/specs/P2/000-chantier/09-lots-l-editeur-l-apercu-de-dec-259-devenu.md`
 
 - **Travail** : ajouts à `mires-L1a` et `mires-L3`
 - **Ce que le mainteneur voit** : le champ `concerns`, `show` avec un défaut volontaire, `test_scenes.readings`, `t3dd-test-scenes --show`, l'arrêt quand le lien de l'éditeur se ferme

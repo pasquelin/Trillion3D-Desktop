@@ -86,7 +86,7 @@ Proposées pendant la préparation, confirmées en bloc par le mainteneur.
 | Id | Décision | Pourquoi |
 |----|----------|----------|
 | **DEC-009** | Les chemins et noms de symboles de l'app de référence ne sont jamais versionnés : ils vivent dans `.ue-ref/`, ignoré par git. La carte de lecture versionnée reste au niveau des modules. | Le brief interdit les noms de fichiers internes de l'app de référence dans le dépôt. |
-| **DEC-012** | Le socle de commande (registre, terminal, MCP, UTCP) est conçu en P1, dans `docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md`. | Chaque système doit pouvoir y enregistrer ses actions dès sa première version. |
+| **DEC-012** | Le socle de commande (registre, terminal, MCP, UTCP) est conçu en P1, dans `docs/specs/P1/007-pilotage-et-automatisation/001-commandes-sommaire-et-validation.md`. | Chaque système doit pouvoir y enregistrer ses actions dès sa première version. |
 | **DEC-013** | Les crates de P0 sont dispensées de la porte « design validé » ; toutes les autres y sont soumises. | Le brief fait de P0 une création directe suivie d'un STOP. |
 | **DEC-014** | Les rapports vont dans `docs/rapports/RAPPORT-Px.md`. | Le brief ne fixe pas l'emplacement. |
 | **DEC-015** | Découpage en crates de `docs/regles/crates.md` : provisoire, chaque design peut l'amender. Cela vaut aussi pour les cinq crates et les cinq noms de designs posés le 2026-11-16 pour porter DEC-063, DEC-065 et DEC-066 : `t3dd_scene`, `t3dd_shadows`, `t3dd_sky`, `t3dd_final_image`, `t3dd_editor_tools`. | Le squelette devait exister avant les designs. |

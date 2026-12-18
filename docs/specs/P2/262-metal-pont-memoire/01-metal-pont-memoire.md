@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2/000-chantier/P2-lots/02-lignes-de-tableau-ordre.md`
+Source : `docs/specs/P2/000-chantier/04-lots-lignes-de-tableau-ordre.md`
 
 - **Ordre** : 2
 - **Lot** : `metal-pont-memoire` (neuf, 2026-12-01 : `gpu.md` amendement 10 ligne 211, en brouillon ; la mémoire que tient la carte, lue sous Metal par `currentAllocatedSize` ; court, avant `metal-L1`)

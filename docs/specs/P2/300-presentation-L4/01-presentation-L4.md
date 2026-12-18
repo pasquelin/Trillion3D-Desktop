@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2/000-chantier/P2-lots/09-lignes-de-tableau-lot.md`
+Source : `docs/specs/P2/000-chantier/11-lots-lignes-de-tableau-lot.md`
 
 - **Lot** : `presentation-L4`
 - **Design** : `presentation.md` §14 (caméra, reprojection, HDR)

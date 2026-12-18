@@ -43,6 +43,6 @@ multiple_unsafe_ops_per_block = "deny"
 
 # A dependency declared in [dependencies] and never used is refused when Cargo compiles
 # every non-test target of this project (the bench step of tools/check.sh does, by clippy
-# --all-targets; docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.6).
+# --all-targets; docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.6).
 [lints.cargo]
 unused_dependencies = "deny"

@@ -1,5 +1,5 @@
 //! A sample for `dev.hardcoded.check`, never compiled: every case the rule of the hard-coded
-//! values refuses (docs/specs/P1/001-core/spec-technique/reglages.md §3.15). Each line that holds a refused literal ends
+//! values refuses (docs/specs/P1/001-core/163-reglages-sommaire-et-validation.md §3.15). Each line that holds a refused literal ends
 //! with a comment that names the reason of each, in their order on the line; the test of the
 //! check reads these comments.
 

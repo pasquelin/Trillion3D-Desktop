@@ -1,8 +1,8 @@
 # Banc — prep-ecs
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), demandé par l'architecte de `docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md` le 2026-11-17. La demande fait
-foi : `docs/specs/P1/000-chantier/P1-bancs-preparatoires/ecs.md`. Le banc ne contient aucune logique du
+porte »), demandé par l'architecte de `docs/specs/P1/004-core-modele-objet/001-ecs-sommaire-et-validation.md` le 2026-11-17. La demande fait
+foi : `docs/specs/P1/000-chantier/10-bancs-preparatoires-ecs.md`. Le banc ne contient aucune logique du
 moteur et n'entre dans aucune crate : les témoins T0, T1 et T1-B sont des **boucles de
 référence** écrites dans le banc (prototypes de mesure), en Rust sûr.
 
@@ -15,7 +15,7 @@ référence** écrites dans le banc (prototypes de mesure), en Rust sûr.
 | **Durée** | le premier tour, toutes les parties, mesuré : 1 092 s de mesure (18 min 12 s, `seconds.run` de `bench/resultats/P1/prep-ecs.json`) et 203 s de builds, de pause et d'attente (3 min 23 s) ; le second tour, estimé, pas mesuré : 15 à 20 minutes, l'estimation de la demande (`ecs.md`), plus l'attente d'une machine calme (voir « Durée ») |
 
 **Résultats.** Le premier tour est mesuré : `bench/resultats/P1/prep-ecs.json` (commit
-`4979a19`, lu dans `docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md` §12). **Le second tour (DEC-128) n'est pas encore
+`4979a19`, lu dans `docs/specs/P1/004-core-modele-objet/001-ecs-sommaire-et-validation.md` §12). **Le second tour (DEC-128) n'est pas encore
 mesuré** : aucun de ses chiffres n'est publié avant la mesure réelle, lancée après la
 relecture complète du code (DEC-078) et la conformité ; voir « Second tour ».
 
@@ -241,7 +241,7 @@ chaque passe et la dernière plage sur le thread appelant (à k = 1, aucun threa
 
 ## Second tour (DEC-128, lu avec DEC-130)
 
-Consigne : `docs/specs/P1/000-chantier/P1-bancs-preparatoires/ecs.md`, « Second tour (DEC-128) ». Les trois
+Consigne : `docs/specs/P1/000-chantier/10-bancs-preparatoires-ecs.md`, « Second tour (DEC-128) ». Les trois
 corrections de la maquette T1 au design, **chacune mesurée à côté de la forme du premier
 tour**, qui reste sous son nom ; la règle lit la meilleure forme de T1 (`t1_best` du Q-ECS1,
 `by_load[…][…].form` du Q-ECS2), et chaque forme est publiée (`every_form`,
@@ -524,7 +524,7 @@ sans connaître les blocs.
 - **Toolchain.** Rust 1.100.0 (DEC-118 ; la demande dit encore 1.99.1 : un écart à la
   demande, la toolchain du dépôt ayant changé depuis), `rust-version = "1.100"` dans les
   trois manifestes, avec `[lints.cargo] unused_dependencies = "deny"`
-  (`docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` §15.6).
+  (`docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md` §15.6).
 - **Build.** Profil `release` du moteur redit dans `loops/Cargo.toml` (`opt-level = 3`,
   `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`), sans
   instrumentation, et **redit à chaque build par `--config`** comme dans `prep-maths`
@@ -963,7 +963,7 @@ aux quatre tailles ; B1 : 22 de plus ; E : 26 de plus, à une troisième taille 
 moins), A7 de 22 à 24 cas par nombre de threads, et le compte des allocations prend 3 cas de
 plus par taille. Soit environ **12 à 16 minutes de mesure, plus 3 à 4 minutes de builds (trois
 variantes en LTO complète) et de pause, 15 à 20 minutes en tout**, l'estimation de la demande
-(`docs/specs/P1/000-chantier/P1-bancs-preparatoires/ecs.md`, « Conditions et durée »), plus l'attente d'une machine calme. Mémoire au plus fort : un peu plus qu'au premier tour (A1 à 4 000 000 d'entités, onze
+(`docs/specs/P1/000-chantier/10-bancs-preparatoires-ecs.md`, « Conditions et durée »), plus l'attente d'une machine calme. Mémoire au plus fort : un peu plus qu'au premier tour (A1 à 4 000 000 d'entités, onze
 mondes à la fois, dont un rangé par segments).
 
 ## Pièges connus

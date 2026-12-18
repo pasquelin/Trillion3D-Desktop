@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 0
-design = "docs/specs/P1/001-core/spec-technique/core.md"
+design = "docs/specs/P1/001-core/001-core-sommaire-et-validation.md"
 # A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
 web-target = true
 
@@ -21,13 +21,13 @@ web-target = true
 # with it the bound of a wait of the tests (`TEST_WAIT_LIMIT`), as the profile `bridge-alloc`
 # builds tests without the debug assertions (the tests of `t3dd_gpu_metal` take that bound there);
 # every other aid stays under `cfg(any(test, all(feature = "test-support", debug_assertions)))`
-# (docs/regles/07-conventions-rust.md; docs/specs/P1/001-core/spec-technique/core.md amendment 69 point 7).
+# (docs/regles/07-conventions-rust.md; docs/specs/P1/001-core/001-core-sommaire-et-validation.md amendment 69 point 7).
 test-support = []
 
 # No dependency of the engine, and one third-party dependency: `quanta`, the source of
 # the stopwatch of one thread, `ThreadStopwatch`, and of the monotonic clock in the
 # browser only, where the standard clock is missing; elsewhere the monotonic clock reads
-# `std::time::Instant`, which stays monotonic across threads (docs/specs/P1/001-core/spec-technique/core.md §3.3
+# `std::time::Instant`, which stays monotonic across threads (docs/specs/P1/001-core/001-core-sommaire-et-validation.md §3.3
 # and §10). Only this crate names `quanta`.
 [dependencies]
 quanta = { workspace = true }

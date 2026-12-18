@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p24-lignes-de-tableau-tasks-travaux-pani.md`
+Source : `docs/specs/P1/000-chantier/45-lots-lignes-de-tableau-tasks-travaux-pani.md`
 
 - **Id** : `commandes-reprise-une-place` (neuf, 2026-12-01 ; `commandes.md` amendement 44 point 11, en brouillon ; l'écart de `docs/specs/000-etudes/suivi/ETAT.md` du 2026-12-01 vers 3 h 05, DEC-266)
 - **Contenu** : **une reprise de point de reprise ne tient qu'une place** : le travail que l'appel `job.resume` ouvre pour lire ses fichiers devient le travail repris (un seul numéro, une seule place comptée, aucun second départ), si bien qu'une reprise part avec `job.max_running` à 1 ; l'ordre de priorité de la commande reprise dès le premier pas ; l'effacement du point et le dossier rendu avant le premier pas de la commande ; la seconde réservation, `ResumeStep::Reserved`, `Started`, `Refused` et `free_reserved` retirés ; le commentaire de la case locale de `job_resume` (mineur m1 de la conformité finale de `commandes-reprise-panique`)

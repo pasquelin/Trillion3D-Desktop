@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p9-lignes-de-tableau-commandes-l4d-comm.md`
+Source : `docs/specs/P1/000-chantier/30-lots-lignes-de-tableau-commandes-l4d-comm.md`
 
 - **Id** : `commandes-L4f` (`commandes.md` amendement 43 point 28 (f) ; hors du chemin de la première fenêtre)
 - **Contenu** : **l'hôte qui sert MCP lui-même garde ses clés de requête** : `GateHost` accepte une clé (`command.call`) mais n'en garde aucune, si bien qu'un agent qui renvoie un appel après une attente expirée le ferait jouer deux fois ; il les garde selon la règle de la source d'appels (la clé en vol, ce qu'une clé garde, la borne en octets : points 28 à 30), avec `mcp.request_keys_kept` et `mcp.request_keys_bytes` déclarés comme leurs pareils `link.*` ; la page du manuel le dit. Aucun nombre en dur ; `dev.hardcoded.check` sur ses fichiers avant de rendre la main

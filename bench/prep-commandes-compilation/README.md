@@ -1,8 +1,8 @@
 # Banc — prep-commandes-compilation
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), banc 4 de la demande de l'architecte de `docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md`
-(`docs/specs/P1/000-chantier/P1-bancs-preparatoires/commandes.md`, qui fait foi). Il ne mesure que des
+porte »), banc 4 de la demande de l'architecte de `docs/specs/P1/007-pilotage-et-automatisation/001-commandes-sommaire-et-validation.md`
+(`docs/specs/P1/000-chantier/06-bancs-preparatoires-commandes.md`, qui fait foi). Il ne mesure que des
 bibliothèques tierces ; aucune logique du moteur, aucune crate.
 
 | | |

@@ -1,7 +1,7 @@
 # Banc — prep-maths
 
 Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), demandé par l'architecte de `docs/specs/P1/001-core/spec-technique/core.md` le 2026-11-17. Il compare les
+porte »), demandé par l'architecte de `docs/specs/P1/001-core/001-core-sommaire-et-validation.md` le 2026-11-17. Il compare les
 bibliothèques qui peuvent se trouver sous `t3dd_math` ; il ne contient aucune logique du
 moteur et n'entre dans aucune crate.
 

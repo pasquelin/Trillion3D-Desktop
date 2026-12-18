@@ -4,7 +4,7 @@ Index : [etude-animation.md](../etude-animation.md)
 ## 1. Ce qui est décidé, et la question que l'étude tranche
 
 **Décidé.** Le moteur vise 120 images par seconde ; le monde d'un nouveau jeu avance 120 fois par
-seconde (`docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md`, DEC-116). La machine du mainteneur n'est pas une référence
+seconde (`docs/specs/P1/002-core-boucle-de-frame/001-frame-sommaire-et-validation.md`, DEC-116). La machine du mainteneur n'est pas une référence
 (DEC-148) : toutes les plateformes et tous les matériels à égalité. Aucune fonction n'est absente
 parce qu'une machine ne la porte pas ; un chemin qui manque de matériel est écrit et bloqué,
 visible (DEC-142). Tout est multijoueur par défaut, serveur qui fait foi (DEC-136). Un répartiteur

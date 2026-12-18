@@ -1,6 +1,6 @@
 //! `dev.conformity.check`, `dev.crate_map.generate` and `dev.spec_index.generate`: the check of
 //! the rules of the project and the two generators of development documents, whose logic lives
-//! in the conformity package (`conformity_check`, docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.7), which depends
+//! in the conformity package (`conformity_check`, docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.7), which depends
 //! on nothing of the engine; the step `conformity` of `tools/check.sh` runs its binary.
 
 use std::fs;

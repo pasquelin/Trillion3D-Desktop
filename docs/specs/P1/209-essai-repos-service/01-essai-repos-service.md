@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p4-lignes-de-tableau-modules-garde.md`
+Source : `docs/specs/P1/000-chantier/25-lots-lignes-de-tableau-modules-garde.md`
 
 - **Id** : `essai-repos-service`
 - **Contenu** : **neuf (2026-11-30, correctif ; `core.md` amendement 25 point 206)** : l'essai `service_only_loop_sleeps_at_rest` rougissait au hasard sur une machine très chargée (environ une fois sur dix, après toute sa patience) : il juge maintenant le repos sur la boucle seule, en vidant lui-même le journal avant de demander si un anneau attend ; ce qu'il garde ne change pas (une boucle au repos ne tourne pas à vide) ; **écrit le 2026-11-30** (`38f82eda`, parti de `b8443e91` : dix lignes dans le seul corps de l'essai ; la faute posée exprès, une boucle qui tourne à vide, est vue en 0,25 s ; vingt lancements du fichier d'essais sur vingt passent, dont dix pendant une compilation du moteur) ; restent la relecture complète, la conformité et le contrôle complet ; **premier tour de relecture rendu** (non propre : une autre porte ouverte par le vidage, un commentaire faux), **corrigé** (`8ba0c3f0` : l'essai prend lui-même le réveil du journal, `core.md` amendement 25 point 240 (a) ; le fichier 50 fois et l'essai seul 50 fois sous forte charge, sans échec) ; **second tour de relecture propre** (rien à changer) ; `develop` repris (`0b7ee159` : l'essai seul 200 fois et la suite de l'hôte 30 fois, sans un échec) ; **conformité finale : conforme** ; `develop` repris (`3034f280`) ; **contrôle complet passé** (17 étapes) ; **fusionné le 2026-11-30 (`d5cd614b`)**

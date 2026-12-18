@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
+Source : `docs/specs/P1/000-chantier/34-lots-lignes-de-tableau-modules-ressources.md`
 
 - **Id** : `tasks-interrupteur-systemes` (créé par le conducteur le 2026-12-09, demandes de l'amendement 44 d'`ecs.md` ; `ordonnanceur.md` amendement 50 point 6)
 - **Contenu** : `ordonnanceur.md` amendement 50 : un mot d'arrêt par nœud (`held`), `Scheduler::switch_system`, les comptes d'exécutions, de sauts et de temps sans rien payer pour un saut ; page du manuel `docs/help/en/scheduler/scheduler.md` ; il ouvre `frame-systemes`

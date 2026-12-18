@@ -27,7 +27,7 @@ unsafe_code = "forbid"
 missing_docs = "warn"
 unused_must_use = "deny"
 # The condition of compilation the analysis for the web sets, and nothing else
-# (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 17): declared here, so that no other compilation
+# (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 17): declared here, so that no other compilation
 # warns of an unknown condition.
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(t3dd_web_analysis)"] }
 
@@ -47,7 +47,7 @@ multiple_unsafe_ops_per_block = "deny"
 # `[workspace.dependencies]` below is, by rule, the one place where the imposed stack
 # and its versions are declared, before any crate uses them: its header says it is a
 # starting point, and docs/regles/04-stack-imposee.md gives the starting list of the
-# stack. The first lot of a design (L0 of docs/specs/P1/001-core/spec-technique/core.md) declares the dependencies
+# stack. The first lot of a design (L0 of docs/specs/P1/001-core/001-core-sommaire-et-validation.md) declares the dependencies
 # of all its lots, and the work package that first needs a crate inherits it. Entries
 # not yet inherited are the expected state, not a mistake; the other lints of Cargo stay
 # at their default level. The cost: an abandoned entry is no longer reported. It is made
@@ -57,13 +57,13 @@ unused_workspace_dependencies = "allow"
 
 # --- Imposed stack ----------------------------------------------------------
 # docs/regles/04-stack-imposee.md. The Foundation, Commands, Scheduler, ECS, Frame, Settings
-# and Scene sections follow §10 of their design (docs/specs/P1/001-core/spec-technique/core.md, commandes.md,
+# and Scene sections follow §10 of their design (docs/specs/P1/001-core/001-core-sommaire-et-validation.md, commandes.md,
 # ordonnanceur.md, ecs.md, frame.md, reglages.md, scene.md): a version there moves only
 # through an amendment of its design. The other sections hold versions read on crates.io on
 # 2026-11-16: a starting point, to be confirmed by the design of each work package before
 # use. Crates inherit them with `workspace = true`; no version anywhere but here.
 [workspace.dependencies]
-# Foundation (P1): the keys of docs/specs/P1/001-core/spec-technique/core.md, §10, with its versions and options,
+# Foundation (P1): the keys of docs/specs/P1/001-core/001-core-sommaire-et-validation.md, §10, with its versions and options,
 # written by its lot L0. A crate turns on no option the design does not name.
 # Keys for some systems only are inherited under a `[target.'cfg(…)'.dependencies]` table:
 # `sysctl` on the Apple systems the crate supports, macOS, iOS and iPadOS, tvOS and
@@ -96,24 +96,24 @@ raw-cpuid = "11.6.0"
 memory-stats = "1.2.0"
 getrandom = "0.4.3"
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
-# The signature of the packages of shaders (docs/specs/P2/010-gpu/spec-technique/gpu.md §3.14, §10; docs/specs/P1/008-modules-et-build/spec-technique/workspace.md,
+# The signature of the packages of shaders (docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md §3.14, §10; docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md,
 # amendment 49, point 9): Ed25519, MIT. Without its default options: a boundary verifies only; the
 # tooling, which draws the key of development and signs, turns on `random` (`getrandom`).
 ed25519-compact = { version = "2.6.1", default-features = false }
 memmap2 = "0.9.12"
-# The stop signals of the system (docs/specs/P1/001-core/spec-technique/core.md amendment 53): `signal-hook` on the systems
+# The stop signals of the system (docs/specs/P1/001-core/001-core-sommaire-et-validation.md amendment 53): `signal-hook` on the systems
 # of the Unix family, only its iterator (a handler that raises a mark and writes one byte in a
 # pipe); `ctrlc` under Windows, for Ctrl+C, Ctrl+Break and the close of the console. Inherited
 # under `[target.'cfg(unix)'.dependencies]` and `[target.'cfg(windows)'.dependencies]`.
 signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
 ctrlc = "3.5.4"
 # The reading of the disposition of a signal, in the boundary crate `t3dd_unix_signal_disposition`
-# (docs/specs/P1/001-core/spec-technique/core.md amendment 53): `sigaction` with no new action; and the number of `SIGTERM`
+# (docs/specs/P1/001-core/001-core-sommaire-et-validation.md amendment 53): `sigaction` with no new action; and the number of `SIGTERM`
 # in the test `stop_on_signal` of `p1-simulation`.
 libc = "0.2.191"
 # The same requirement as `wide` 1.7.1, so the tree holds one `bytemuck`.
 # `extern_crate_alloc` and `zeroable_atomics`, both empty, make the arrays of atomics at zero of
-# `t3dd_alloc` (docs/specs/P1/001-core/spec-technique/core.md amendment 33 point 3).
+# `t3dd_alloc` (docs/specs/P1/001-core/001-core-sommaire-et-validation.md amendment 33 point 3).
 bytemuck = { version = "1.24.0", features = ["derive", "extern_crate_alloc", "zeroable_atomics"] }
 loom = "0.7.3"
 allocation-counter = "0.8.1"
@@ -125,14 +125,14 @@ libm = { version = "0.2.16", default-features = false }
 rkyv = "0.8"
 # Profiling (P0)
 tracy-client = { version = "0.19", default-features = false }
-# Commands (P1, rule 3): the keys of docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md, §10, with its versions and
+# Commands (P1, rule 3): the keys of docs/specs/P1/007-pilotage-et-automatisation/001-commandes-sommaire-et-validation.md, §10, with its versions and
 # options, written by the lot L0 of core.md. `getrandom` is declared once, above.
 # No UTCP crate: `rs-utcp` pulls in a dependency under MPL-2.0, refused (DEC-061).
 # The UTCP manual is generated straight from the command registry.
 # No `schemars` key: the engine's reflection describes every type, commands included; the
 # crate only comes into the tree through `rmcp`.
 serde = { version = "1.0.229", default-features = false, features = ["std"] }
-# `float_roundtrip`: a `f64` read back exactly, to its last digit (docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md,
+# `float_roundtrip`: a `f64` read back exactly, to its last digit (docs/specs/P1/004-core-modele-objet/001-ecs-sommaire-et-validation.md,
 # amendment 3, point 1).
 serde_json = { version = "1.0.154", features = ["preserve_order", "float_roundtrip"] }
 # `io-std` comes with `rmcp` (its `transport-io` option); no other crate turns it on.
@@ -155,61 +155,61 @@ hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"
 clap = { version = "4.6.8", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions"] }
 # Tests only. Default features off: they pull in HTTP resolution and `rustls`.
 jsonschema = { version = "0.61.2", default-features = false }
-# The transport of a command provider by a child process (docs/specs/P1/001-core/spec-technique/core.md, amendment 74,
+# The transport of a command provider by a child process (docs/specs/P1/001-core/001-core-sommaire-et-validation.md, amendment 74,
 # point 15): the job object that stops a whole tree of processes under Windows, its stop and its
 # shared handle through safe functions. Pinned exactly; default features off. Windows only:
 # inherited under `[target.'cfg(windows)'.dependencies]` of `t3dd_process_transport`, behind its
 # option `provider`, with the options `std`, `job-object` and `kill-on-drop`.
 process-wrap = { version = "=11.1.0", default-features = false }
-# Scheduler (P1): the keys of docs/specs/P1/005-core-taches-threads/spec-technique/ordonnanceur.md, §10, with its versions and
+# Scheduler (P1): the keys of docs/specs/P1/005-core-taches-threads/001-ordonnanceur-sommaire-et-validation.md, §10, with its versions and
 # options, written by the lot L0b of core.md. `loom`, `crossbeam-queue`, `sysctl` and
 # `allocation-counter` are declared once, under Foundation.
 # Default features off: they take `rtkit`, which the design does not name.
 gdt-cpus = { version = "0.2606.1", default-features = false }
-# Every Apple target, per docs/specs/P1/005-core-taches-threads/spec-technique/ordonnanceur.md §10: inherited under
+# Every Apple target, per docs/specs/P1/005-core-taches-threads/001-ordonnanceur-sommaire-et-validation.md §10: inherited under
 # `[target.'cfg(target_vendor = "apple")'.dependencies]`.
 objc2 = { version = "0.6.5", default-features = false, features = ["std"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSThread", "NSObjCRuntime", "NSProcessInfo"] }
-# Also the key of docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md, §10: the checked borrows of its form B.
+# Also the key of docs/specs/P1/004-core-modele-objet/001-ecs-sommaire-et-validation.md, §10: the checked borrows of its form B.
 atomic_refcell = "0.1.14"
-# Also the key of docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md, §10. Each crate inherits it under its own target
+# Also the key of docs/specs/P1/002-core-boucle-de-frame/001-frame-sommaire-et-validation.md, §10. Each crate inherits it under its own target
 # table: Linux for `t3dd_tasks`, Linux and Android for `t3dd_frame`, and Linux and Android
-# for `t3dd_topology`, which adds the `process` feature (docs/specs/P1/005-core-taches-threads/spec-technique/ordonnanceur.md, amendment 3),
+# for `t3dd_topology`, which adds the `process` feature (docs/specs/P1/005-core-taches-threads/001-ordonnanceur-sommaire-et-validation.md, amendment 3),
 # Unix for `xtask`, which adds it too for the signals of the stop of a timed build
-# (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 43), and `t3dd_process_transport`, which adds it for the
+# (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 43), and `t3dd_process_transport`, which adds it for the
 # wait without taking back, with `event` and `net` under its `provider` option
-# (docs/specs/P1/001-core/spec-technique/core.md, amendment 74).
+# (docs/specs/P1/001-core/001-core-sommaire-et-validation.md, amendment 74).
 # `time` (no dependency of its own): the monotonic clock of the system, which the futex wait of
-# the conductor takes its absolute deadline on (docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md, amendment 8, point 11).
+# the conductor takes its absolute deadline on (docs/specs/P1/002-core-boucle-de-frame/001-frame-sommaire-et-validation.md, amendment 8, point 11).
 rustix = { version = "1.1.6", default-features = false, features = ["thread", "std", "time"] }
 # The lowest priority a helper of preparation poses on itself in play under Linux, Android, iOS and
-# iPadOS (docs/specs/P1/005-core-taches-threads/spec-technique/ordonnanceur.md, amendment 72, point 4 ter): `SCHED_IDLE`, or the lowest
+# iPadOS (docs/specs/P1/005-core-taches-threads/001-ordonnanceur-sommaire-et-validation.md, amendment 72, point 4 ter): `SCHED_IDLE`, or the lowest
 # priority of the normal policy, by its safe `set_thread_priority_and_policy`. MIT.
 thread-priority = "=3.1.1"
-# ECS (P1): the keys of docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md, §10, with its versions and options, written by
+# ECS (P1): the keys of docs/specs/P1/004-core-modele-objet/001-ecs-sommaire-et-validation.md, §10, with its versions and options, written by
 # the lot L0b of core.md. `atomic_refcell` is declared once, above; `serde` once, under
 # Commands, in the form the design asks. No `hecs` key: it enters only if the measure moves
 # the storage to it (ecs.md, §10 and §14).
 # The options of the procedural macros. A crate that also walks a syntax tree adds `visit`
-# where it inherits the key (docs/specs/P1/001-core/spec-technique/reglages.md, §10).
+# where it inherits the key (docs/specs/P1/001-core/163-reglages-sommaire-et-validation.md, §10).
 syn = { version = "3.0.10", default-features = false, features = ["derive", "full", "parsing", "printing", "proc-macro", "clone-impls"] }
 quote = "1.0.47"
 proc-macro2 = "1.0.107"
-# Frame (P1): docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md, §10, has one third-party key, `rustix`, declared once,
+# Frame (P1): docs/specs/P1/002-core-boucle-de-frame/001-frame-sommaire-et-validation.md, §10, has one third-party key, `rustix`, declared once,
 # under Scheduler. No key here.
-# Settings (P1): the keys of docs/specs/P1/001-core/spec-technique/reglages.md, §10, with its versions and options,
+# Settings (P1): the keys of docs/specs/P1/001-core/163-reglages-sommaire-et-validation.md, §10, with its versions and options,
 # written by the lot L0b of core.md. `syn`, `quote` and `proc-macro2` are declared once,
 # under ECS.
 # Default features off, the two needed restated. No `serde`: values are read through the
 # engine's reflection (reglages.md §10, §3.11).
 # Optional in `t3dd_settings`, behind its `author-files` option: never in a shipped game.
 toml_edit = { version = "0.25.19", default-features = false, features = ["parse", "display"] }
-# Writes the floats of the player's file. Also the key of docs/specs/P1/006-monde/spec-technique/scene.md, §10.
+# Writes the floats of the player's file. Also the key of docs/specs/P1/006-monde/01-scene-sommaire-et-validation.md, §10.
 zmij = "1.0.23"
-# Scene (P1): the keys of docs/specs/P1/006-monde/spec-technique/scene.md, §10 and §14, with its versions and options,
+# Scene (P1): the keys of docs/specs/P1/006-monde/01-scene-sommaire-et-validation.md, §10 and §14, with its versions and options,
 # written by the lot L0b of core.md. `zmij` is declared once, above.
 # Pinned exactly, on the versions `toml_edit` above is built on: the scene and the settings
-# share one base parser (docs/specs/P1/001-core/spec-technique/reglages.md, §3.11). Its `unsafe` option is never on.
+# share one base parser (docs/specs/P1/001-core/163-reglages-sommaire-et-validation.md, §3.11). Its `unsafe` option is never on.
 toml_parser = { version = "=1.1.5", default-features = false, features = ["std", "simd"] }
 toml_writer = "=1.2.0"
 # Writes the `f32` of a scene (DEC-221); `zmij` writes the other floats. No option.
@@ -217,20 +217,20 @@ ryu = "1.0.23"
 # `memmem` cuts a scene file into blocks; also pulled by the `simd` option of `toml_parser`.
 memchr = "2.8.3"
 # Platform and GPU (P2)
-# The windows and the loop of events of the system (docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.md §10): default
+# The windows and the loop of events of the system (docs/specs/P2/011-presentation-et-latence/011-presentation-sommaire-et-validation.md §10): default
 # features off, so that no decorations drawn by the client (`wayland-csd-adwaita`) and their stack
 # of text come in; the handles of `raw-window-handle` 0.6, X11 and Wayland, the libraries of
 # Wayland opened at run time.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 # Tests only: the harness of the test programs without the standard one, which run their tests
-# on the main thread (docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 55, docs/specs/P2/011-presentation-et-latence/spec-technique/presentation.md amendment 32).
+# on the main thread (docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md amendment 55, docs/specs/P2/011-presentation-et-latence/011-presentation-sommaire-et-validation.md amendment 32).
 # It has no option of its own; it turns on `clap` with its default options and `derive`. Pinned
 # exactly: the runner of those programs reads before it what it does not take as the standard
 # harness does, by lists that follow this version (`tests/common/main_thread_arguments.rs` of
 # `t3dd_base`); they are read again at each new version.
 libtest-mimic = "=0.8.2"
 # The bindings of Metal and of its presentation layer, for the boundary crate
-# `t3dd_metal_bridge` alone (docs/specs/P2/010-gpu/spec-technique/gpu.md §10): default features off, only the files
+# `t3dd_metal_bridge` alone (docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md §10): default features off, only the files
 # of the types the boundary uses, and `block2`, the block of the notifications of the
 # shared events (§3.11). Today: the device, the queues of Metal 4 and Metal 3,
 # the shared events, buffers, textures, heaps, the residency set, command buffers, the
@@ -268,20 +268,20 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
     "MTL4RenderCommandEncoder",
     "MTL4RenderPass",
 ] }
-# The blocks of Objective-C, for `t3dd_metal_bridge` alone (docs/specs/P2/010-gpu/spec-technique/gpu.md §10, amendment
+# The blocks of Objective-C, for `t3dd_metal_bridge` alone (docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md §10, amendment
 # 1, point 20): the block of the notifications of the shared events, made once per queue
 # (§3.11). The version `objc2-metal` 0.3.2 pulls in; default features off, `std` restated.
 block2 = { version = "0.6.2", default-features = false, features = ["std"] }
-# The slots of the table of native objects of `t3dd_metal_bridge` (docs/specs/P2/010-gpu/spec-technique/gpu.md §10,
+# The slots of the table of native objects of `t3dd_metal_bridge` (docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md §10,
 # invariant 5; amendment 1, line 25): a slot that holds a counted object, replaced without a
 # lock, read without touching the shared count in the common case. No feature.
 arc-swap = "1.9.5"
 # The line of cache each region of the upload ring of `t3dd_metal_bridge` holds alone
-# (`CachePadded`; docs/specs/P2/010-gpu/spec-technique/gpu.md §3.8, amendment 10, lines 162 (b) and 163 (b)): the
+# (`CachePadded`; docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md §3.8, amendment 10, lines 162 (b) and 163 (b)): the
 # version `crossbeam-queue` 0.3.14 pulls in already, so no package more. Default features off:
 # `CachePadded` needs none, and `crossbeam-queue` turns `std` on by itself.
 crossbeam-utils = { version = "0.8.23", default-features = false }
-# The presentation layer of Metal only (docs/specs/P2/010-gpu/spec-technique/gpu.md §10): the layer, its device and
+# The presentation layer of Metal only (docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md §10): the layer, its device and
 # its drawables (`objc2-metal`), its size in pixels (`objc2-core-foundation`) and its metadata of
 # extended range (`CAEDRMetadata`, F21 `set_hdr_metadata`); its display link and the range of
 # its rates (amendment 3, line 1); the clock of Core Animation (`CABase`, `CACurrentMediaTime`:
@@ -300,18 +300,18 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
     "objc2-metal",
     "objc2-core-foundation",
 ] }
-# The window handle a boundary crate borrows for the length of a call (docs/specs/P2/010-gpu/spec-technique/gpu.md
+# The window handle a boundary crate borrows for the length of a call (docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md
 # §3.20, P169; §10, amendment 1, point 20). No dependency; default features.
 raw-window-handle = "0.6.2"
 # The PNG file `gpu.texture.export` writes, and the decoder its test reads it back with
-# (docs/specs/P2/010-gpu/spec-technique/gpu.md §10). Default features.
+# (docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md §10). Default features.
 png = "0.18.1"
-# The safe bindings of the boundary crate `t3dd_metal_bridge` alone (docs/specs/P2/010-gpu/spec-technique/gpu.md §10,
+# The safe bindings of the boundary crate `t3dd_metal_bridge` alone (docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md §10,
 # amendment 5, lines 9, 10 and 14): the views of AppKit and their color spaces, the color spaces
 # of Core Graphics, the queue of the main thread; the views of UIKit (§3.20, P170). Default
 # features off; each crate takes its features where it uses them. `objc2-core-graphics` also
 # gives the boundary the one safe question of which device of Metal drives a display,
-# `CGDirectDisplayCopyCurrentMetalDevice` (docs/specs/P2/010-gpu/spec-technique/gpu.md amendment 50, accepted by the agent
+# `CGDirectDisplayCopyCurrentMetalDevice` (docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md amendment 50, accepted by the agent
 # that leads the work on 2026-12-10); never the list of the displays, whose calls are not safe.
 objc2-app-kit = { version = "0.3.2", default-features = false }
 objc2-ui-kit = { version = "0.3.2", default-features = false }
@@ -330,7 +330,7 @@ wasmtime = "50"
 # Editor (P3b, P8)
 muda = { version = "=0.21.2", default-features = false }
 rfd = { version = "=0.18.0", default-features = false }
-# The text of the controls (docs/specs/P3b/009-editeur/spec-technique/editeur.md §3.2, §10; DEC-192), on every target: the
+# The text of the controls (docs/specs/P3b/009-editeur/14-editeur-sommaire-et-validation.md §3.2, §10; DEC-192), on every target: the
 # fonts of the system and their fallback by script (Fontique: Core Text, DirectWrite,
 # Fontconfig), the layout of a line (Parley), its shaping (HarfRust), the outlines of the glyphs
 # (Skrifa, the version Parley takes), their rasterizing by coverage. Pinned exactly, default
@@ -401,7 +401,7 @@ inherits = "release"
 debug = "line-tables-only"
 strip = false
 
-# game-release: the shipped native game (DEC-204, docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.18). A
+# game-release: the shipped native game (DEC-204, docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.18). A
 # panic in one system of the game is caught at that system's node of the scheduler, which
 # needs unwinding. Cargo sets the panic strategy for the whole executable, not per package,
 # so the whole game, engine included, unwinds; `release` keeps `abort` for the tools and
@@ -410,7 +410,7 @@ strip = false
 inherits = "release"
 panic = "unwind"
 
-# The tests of allocation of the boundary crates (docs/specs/P2/010-gpu/spec-technique/gpu.md, amendment 2, line 23),
+# The tests of allocation of the boundary crates (docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md, amendment 2, line 23),
 # run by the step `bridge-alloc` of tools/check.sh: without debug assertions, under which objc2
 # checks the signature of every message and allocates to do it. The ordinary tests keep that
 # check.
@@ -435,7 +435,7 @@ codegen-units = 16
 panic = "unwind"
 strip = false
 
-# web-release: the web export (DEC-211, DEC-215, docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.18).
+# web-release: the web export (DEC-211, DEC-215, docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.18).
 # WebAssembly does not unwind by default: a panic stops the page or the game module, and
 # nothing in the engine relies on recovering from it. Kept apart from `game-release`.
 [profile.web-release]

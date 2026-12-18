@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P2/000-chantier/P2-lots/05-lignes-de-tableau-6.md`
+Source : `docs/specs/P2/000-chantier/07-lots-lignes-de-tableau-6.md`
 
 - **Ordre** : 7
 - **Lot** : `metal-pont-copies` (neuf, 2026-12-04 : `gpu.md` amendement 20, validé par DEC-233, lignes 5 à 9 ; dans `t3dd_metal_bridge` : remplissage d'un tampon, copie entre textures, copie et lecture d'une partie de texture, texture vers un tampon ; la sonnette du veilleur (`WatchBell`, `WakeOutcome::Rung`, sans `unsafe`) ; les limites de l'adaptateur ; l'allocation d'un envoi (close par la mesure, `gpu.md` amendement 22 ligne 1) ; la table des objets par tranches ; trois blocs `unsafe` neufs, P212 et P213, dans la crate déjà inscrite ; court, avant le second temps de `metal-L1`)

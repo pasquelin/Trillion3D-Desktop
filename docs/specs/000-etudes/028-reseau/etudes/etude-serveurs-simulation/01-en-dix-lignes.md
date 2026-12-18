@@ -66,7 +66,7 @@ Index : [etude-serveurs-simulation.md](../etude-serveurs-simulation.md)
   la migration d'une cellule est l'extraction de ses entités ; le brevet US 2010/0113159 se lit
   avant le design ; on ne conçoit jamais de « deltas de visibilité précalculés par région de
   vue » (US 9,489,762).
-- **Le programme est déjà esquissé** dans `docs/specs/P1/001-core/spec-technique/core.md` (les rôles `solo`, `local_pair`,
+- **Le programme est déjà esquissé** dans `docs/specs/P1/001-core/001-core-sommaire-et-validation.md` (les rôles `solo`, `local_pair`,
   `host`, `join`, `server`, `scripted_player`) : « `server` : une piste `authority` par canal,
   aucun étage de sortie ».
 

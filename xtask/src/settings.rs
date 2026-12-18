@@ -1,4 +1,4 @@
-//! The settings of the tooling, `dev.*` (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.4, « Réglages de
+//! The settings of the tooling, `dev.*` (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.4, « Réglages de
 //! l'outillage au registre », and the table of §15.12): declared with the derivation of the
 //! settings registry, scope `global`, resolved by `t3dd_settings` with the repository of the
 //! engine as the project.
@@ -68,7 +68,7 @@ pub struct HardcodedSettings {
     /// traced, through the project file.
     #[reflect(range(JSON_EXACT_LEAST..=JSON_EXACT_MOST), length(0..=16), unit = "none")]
     #[setting(default = SettingList::of(&[0_i64, 1]), machine = none,
-              origin = "reasoning: the two literals that carry no choice, an empty count, one item, the first index (docs/specs/P1/001-core/spec-technique/reglages.md §3.15)",
+              origin = "reasoning: the two literals that carry no choice, an empty count, one item, the first index (docs/specs/P1/001-core/163-reglages-sommaire-et-validation.md §3.15)",
               sources = "project, session", writer = author)]
     pub allowed_literals: SettingList<i64>,
 
@@ -86,7 +86,7 @@ pub struct HardcodedSettings {
                   String::from("bench/*/src"),
                   String::from("bench/*/*/src"),
               ]), machine = none,
-              origin = "reasoning: rule n°4 holds for the engine, the tooling, the examples, which are models, and every bench written from 2026-11-29, a program added under tools/, examples/ or bench/ read with no change; the tests have their own data (docs/specs/P1/001-core/spec-technique/reglages.md §9, docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.4, amendments 24 and 26)",
+              origin = "reasoning: rule n°4 holds for the engine, the tooling, the examples, which are models, and every bench written from 2026-11-29, a program added under tools/, examples/ or bench/ read with no change; the tests have their own data (docs/specs/P1/001-core/163-reglages-sommaire-et-validation.md §9, docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.4, amendments 24 and 26)",
               sources = "project, session", writer = author)]
     pub paths: SettingList<String>,
 
@@ -114,7 +114,7 @@ pub struct HardcodedSettings {
                   String::from("bench/prep-scene-formats"),
                   String::from("bench/prep-temps-rationnel"),
               ]), machine = none,
-              origin = "reasoning: the decision of the maintainer, the sixteen preparatory benches present in bench/ on 2026-11-29 stay as they are, every newer bench is read (DEC-254, docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 26)",
+              origin = "reasoning: the decision of the maintainer, the sixteen preparatory benches present in bench/ on 2026-11-29 stay as they are, every newer bench is read (DEC-254, docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 26)",
               sources = "project, session", writer = author)]
     pub excluded_paths: SettingList<String>,
 
@@ -122,7 +122,7 @@ pub struct HardcodedSettings {
     /// holds the machine. Never more threads than the cores read, nor than files.
     #[reflect(range(0..=u32::MAX), unit = "count(threads)")]
     #[setting(default = 0, machine = none,
-              origin = "reasoning: 0 is the rule, one thread per core read on the machine, as for the conformity check (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 19, point 1)",
+              origin = "reasoning: 0 is the rule, one thread per core read on the machine, as for the conformity check (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 19, point 1)",
               sources = "project, session", writer = author)]
     pub threads: u32,
 }
@@ -137,14 +137,14 @@ pub struct SettingsCoverageSettings {
     #[reflect(length(1..=PATH_MOST_BYTES), path)]
     #[setting(default = String::from("bench/resultats/brut/settings-coverage/<date>/"),
               machine = none,
-              origin = "reasoning: ignored by git; the report of the work package copies it (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.4)",
+              origin = "reasoning: ignored by git; the report of the work package copies it (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.4)",
               sources = "project, session", writer = author)]
     pub report_dir: String,
 
     /// Whether the call writes its dated report: a check that writes none leaves nothing on
     /// the disk, its result holding what the report holds.
     #[setting(default = true, machine = none,
-              origin = "reasoning: a call by hand keeps its report for the report of the work package; the steps of the checks write none (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 19, point 2)",
+              origin = "reasoning: a call by hand keeps its report for the report of the work package; the steps of the checks write none (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 19, point 2)",
               sources = "project, session", writer = author)]
     pub write_report: bool,
 
@@ -198,12 +198,12 @@ pub struct ShippedBuildSettings {
     /// script made there is told by the target directory.
     #[reflect(length(1..=PATH_MOST_BYTES), path)]
     #[setting(default = String::from("shipped-check"), machine = none,
-              origin = "reasoning: a folder of its own under the target directory, which `cargo clean` empties and the build of the step `release` never shares (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 46, points 5 and 12)",
+              origin = "reasoning: a folder of its own under the target directory, which `cargo clean` empties and the build of the step `release` never shares (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 46, points 5 and 12)",
               sources = "project", writer = author)]
     pub target_dir: String,
 }
 
-/// The settings of `dev.test_shaders.generate` (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 49, point 2).
+/// The settings of `dev.test_shaders.generate` (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 49, point 2).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "dev.test_shaders_settings", version = 1, default)]
 #[settings(domain = "dev.test_shaders", group = none)]
@@ -214,7 +214,7 @@ pub struct TestShadersSettings {
     #[reflect(length(1..=16), path)]
     #[setting(default = SettingList::of(&[String::from("crates/t3dd_metal_bridge/tests/shaders")]),
               machine = none,
-              origin = "reasoning: the one writing of the test shaders, those of the boundary of Metal, which its realization reads too (docs/specs/P2/010-gpu/spec-technique/gpu.md, amendment 62, line 8 (c); docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 49, point 2)",
+              origin = "reasoning: the one writing of the test shaders, those of the boundary of Metal, which its realization reads too (docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md, amendment 62, line 8 (c); docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 49, point 2)",
               sources = "project, session", writer = author)]
     pub sources: SettingList<String>,
 
@@ -223,7 +223,7 @@ pub struct TestShadersSettings {
     /// builds.
     #[reflect(length(1..=PATH_MOST_BYTES), path)]
     #[setting(default = String::from("t3dd-test-shaders"), machine = none,
-              origin = "reasoning: a folder of its own under the target directory, which follows CARGO_TARGET_DIR, --target-dir and build.target-dir and goes with cargo clean (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 49, point 2)",
+              origin = "reasoning: a folder of its own under the target directory, which follows CARGO_TARGET_DIR, --target-dir and build.target-dir and goes with cargo clean (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 49, point 2)",
               sources = "project, session", writer = author)]
     pub target_dir: String,
 
@@ -232,7 +232,7 @@ pub struct TestShadersSettings {
     /// `slangc` of the `PATH`. A path named that is not a file fails the seal.
     #[reflect(length(0..=PATH_MOST_BYTES), path)]
     #[setting(default = String::new(), machine = none,
-              origin = "reasoning: each machine installs slangc where it likes; the variable, then the PATH, find it without a value (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 49, point 2)",
+              origin = "reasoning: each machine installs slangc where it likes; the variable, then the PATH, find it without a value (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 49, point 2)",
               sources = "project, session", writer = author)]
     pub slangc: String,
 }
@@ -247,7 +247,7 @@ pub struct CrateGraphSettings {
     #[reflect(length(0..=64), path)]
     #[setting(default = SettingList::of(&[String::from(crate::settings_coverage::DEFAULT_GAME)]),
               machine = none,
-              origin = "reasoning: the one game of the workspace in P1 (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.12)",
+              origin = "reasoning: the one game of the workspace in P1 (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.12)",
               sources = "project", writer = author)]
     pub game_workspaces: SettingList<String>,
 }
@@ -316,7 +316,7 @@ fn out_of_bounds(setting: SettingRef) -> crate::error::Error {
 pub struct BuildTimeSettings {
     /// The color of the timed builds: `never`, what a build without a terminal sees.
     #[setting(default = ColorChoice::Never, machine = none,
-              origin = "reasoning: a measured build writes for no terminal (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.5)",
+              origin = "reasoning: a measured build writes for no terminal (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.5)",
               sources = "project, session", writer = author)]
     pub cargo_color: ColorChoice,
 
@@ -325,21 +325,21 @@ pub struct BuildTimeSettings {
     #[reflect(length(1..=PATH_MOST_BYTES), path)]
     #[setting(default = String::from("bench/resultats/brut/temps-de-build/<date>/"),
               machine = none,
-              origin = "reasoning: ignored by git, so that no measure copies them (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.5)",
+              origin = "reasoning: ignored by git, so that no measure copies them (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.5)",
               sources = "project, session", writer = author)]
     pub results_dir: String,
 
     /// The longest time of a timed build, 0 for none.
     #[reflect(range(0..=u32::MAX), unit = "s")]
     #[setting(default = 0, machine = none,
-              origin = "reasoning: a measure is never cut short unless asked (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.5)",
+              origin = "reasoning: a measure is never cut short unless asked (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.5)",
               sources = "project, session", writer = author)]
     pub trial_timeout_seconds: u32,
 
     /// The timed builds of a measure, at least 1.
     #[reflect(range(1..=u32::MAX), unit = "count(trials)")]
     #[setting(default = 5, machine = none,
-              origin = "reasoning: five trials give a median and its spread for the price of five builds (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §3.4)",
+              origin = "reasoning: five trials give a median and its spread for the price of five builds (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §3.4)",
               sources = "project, session", writer = author)]
     pub trials: u32,
 
@@ -405,7 +405,7 @@ pub struct BuildTimeSettings {
 
 /// The rule of the load the other programs may take while a bench or a series runs: one core
 /// for each logical core of every level but the fastest, read in the fact `cpu.levels`; one
-/// core on a machine of one level, or whose levels are not read (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md
+/// core on a machine of one level, or whose levels are not read (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md
 /// §15.12, §15.19). The rule of `bench_runner`, written once there.
 fn bench_load_limit_rule(view: &FactView<'_>) -> SettingValue {
     let cores: Vec<u64> = view
@@ -670,7 +670,7 @@ pub struct BenchSettings {
     /// takes no lock of the benches.
     #[reflect(length(0..=32))]
     #[setting(default = machine_names(&bench_runner::TOOLS), machine = none,
-              origin = "reasoning: the build-time tool run by hand takes no lock of the benches (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.12)",
+              origin = "reasoning: the build-time tool run by hand takes no lock of the benches (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.12)",
               sources = "project, session", writer = author)]
     pub tools: SettingList<String>,
 
@@ -805,7 +805,7 @@ pub struct ConformitySettings {
     /// holds the machine. Never more threads than the cores read, nor than batches of files.
     #[reflect(range(0..=u32::MAX), unit = "count(threads)")]
     #[setting(default = CONFORMITY_THREADS_DEFAULT, machine = none,
-              origin = "reasoning: 0 is the rule, one thread per core read on the machine (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 15, point 11)",
+              origin = "reasoning: 0 is the rule, one thread per core read on the machine (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 15, point 11)",
               sources = "project, session", writer = author)]
     pub threads: u32,
 
@@ -813,7 +813,7 @@ pub struct ConformitySettings {
     /// shared, never what the check finds.
     #[reflect(range(FILES_PER_BATCH_LEAST..=u32::MAX), unit = "count(files)")]
     #[setting(default = FILES_PER_BATCH_DEFAULT, machine = none,
-              origin = "reasoning: few enough that the threads end together, whatever the sizes of the files, enough that taking them costs nothing (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.7)",
+              origin = "reasoning: few enough that the threads end together, whatever the sizes of the files, enough that taking them costs nothing (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.7)",
               sources = "project, session", writer = author)]
     pub files_per_batch: u32,
 
@@ -824,7 +824,7 @@ pub struct ConformitySettings {
     /// command, for a check by hand, and is seen in the command typed.
     #[reflect(range(0..=u32::MAX), unit = "count(characters)")]
     #[setting(default = HEADER_STEM_CHARS_DEFAULT, machine = none,
-              origin = "reasoning: a shorter name (`x.h`) is more often a variable or an abbreviation of a text than a header (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.7)",
+              origin = "reasoning: a shorter name (`x.h`) is more often a variable or an abbreviation of a text than a header (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md §15.7)",
               sources = "session", writer = author)]
     pub header_stem_chars: u32,
 }
@@ -853,14 +853,14 @@ pub struct CheckSettings {
     /// the path of a program. Never the launcher of the Linux subsystem of Windows.
     #[reflect(length(1..=PATH_MOST_BYTES))]
     #[setting(default = String::from(crate::commands::check::SHELL_AUTO), machine = none,
-              origin = "reasoning: the bash the system gives, as the continuous integration runs it (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 14, points 10 and 11)",
+              origin = "reasoning: the bash the system gives, as the continuous integration runs it (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 14, points 10 and 11)",
               sources = "project, session", writer = author)]
     pub shell: String,
 
     /// The last lines of each step that `dev.check.run` keeps in its entry.
     #[reflect(range(0..=u32::MAX), unit = "count(lines)")]
     #[setting(default = 20, machine = none,
-              origin = "reasoning: the end of a step, where it says why it failed, within one screen (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 14, point 3)",
+              origin = "reasoning: the end of a step, where it says why it failed, within one screen (docs/specs/P1/008-modules-et-build/01-workspace-sommaire-et-validation.md, amendment 14, point 3)",
               sources = "project, session", writer = author)]
     pub tail_lines: u32,
 }
@@ -1382,7 +1382,7 @@ mod tests {
         assert!(resolved.is_rule(BenchSettings::LOAD_LIMIT_PERCENT));
         assert!(resolved.is_default(CheckSettings::SHELL));
         // The defaults of the settings of the tooling, read from their declarations
-        // (docs/specs/P1/001-core/spec-technique/reglages.md, amendment 19, point 2).
+        // (docs/specs/P1/001-core/163-reglages-sommaire-et-validation.md, amendment 19, point 2).
         assert_eq!(check.tail_lines, 20);
         let build_time: super::BuildTimeSettings = resolved.set();
         assert_eq!(

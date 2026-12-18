@@ -1,6 +1,6 @@
 //! The command of the preparatory bench `prep-ordonnanceur`: the libraries and platform calls
 //! that `docs/design/ordonnanceur.md` relies on, measured on the measuring machine (README.md
-//! of the bench, the demand `docs/specs/P1/000-chantier/P1-bancs-preparatoires/ordonnanceur.md`).
+//! of the bench, the demand `docs/specs/P1/000-chantier/14-bancs-preparatoires-ordonnanceur.md`).
 //!
 //! From the root of the repository:
 //!

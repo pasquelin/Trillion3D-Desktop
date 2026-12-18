@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P3/014-renderer-scene-et-culling/spec-technique/renderer/amendements/004-3.md`
+Source : `docs/specs/P3/014-renderer-scene-et-culling/19-renderer-decision-004-3-mettre-a-jour-son-14-1.md`
 
 - **Ordre** : 5
 - **Lot** : `present-passe-finale`

@@ -6,7 +6,6 @@
 use std::fs;
 use std::path::Path;
 
-use crate::layout::{MARKDOWN_EXTENSION, has_extension};
 use crate::repository::followed_under;
 use crate::text::numbered_lines;
 
@@ -32,6 +31,8 @@ const TEMPLATE: &str = include_str!("../templates/crate-map.md");
 const PLAN: &str = "docs/specs";
 /// The folder of a work package that holds its brief.
 const BRIEF_FOLDER: &str = "000-chantier/";
+/// What the name of the brief of a work package holds, in that folder: `01-chantier-<name>.md`.
+const BRIEF_NAME: &str = "-chantier-";
 /// What starts the name of a brief, before the number of its work package; a brief is a file of
 /// Markdown.
 const BRIEF_PREFIX: &str = "P";
@@ -74,9 +75,12 @@ fn work_packages(root: &Path) -> Result<Vec<String>, GenerateError> {
             .strip_prefix(PLAN)
             .and_then(|rest| rest.strip_prefix('/'))
             .and_then(|rest| rest.split_once('/'))
-            .and_then(|(_, file)| file.strip_prefix(BRIEF_FOLDER))
-            .filter(|file| !file.contains('/'));
-        if let Some((number, work_package)) = name.and_then(brief_work_package) {
+            .and_then(|(family, file)| {
+                file.strip_prefix(BRIEF_FOLDER)
+                    .filter(|file| !file.contains('/') && file.contains(BRIEF_NAME))
+                    .map(|_| family)
+            });
+        if let Some((number, work_package)) = name.and_then(family_work_package) {
             found.push((number, work_package.to_owned()));
         }
     }
@@ -88,17 +92,16 @@ fn work_packages(root: &Path) -> Result<Vec<String>, GenerateError> {
         .collect())
 }
 
-/// The work package a brief of the plan named `name` is for, with its number: `P`, digits,
-/// small letters, then `-` and the rest of a name ending in `.md`.
-fn brief_work_package(name: &str) -> Option<(u32, &str)> {
-    let (work_package, rest) = name.split_once('-')?;
-    let after = work_package.strip_prefix(BRIEF_PREFIX)?;
+/// The work package of the family folder `family`, with its number: `P`, digits, small letters.
+fn family_work_package(family: &str) -> Option<(u32, &str)> {
+    let after = family.strip_prefix(BRIEF_PREFIX)?;
     let count = after.bytes().take_while(u8::is_ascii_digit).count();
     let number = after.get(..count)?.parse().ok()?;
     let letters = after.get(count..)?;
-    (letters.bytes().all(|byte| byte.is_ascii_lowercase())
-        && has_extension(rest, MARKDOWN_EXTENSION))
-    .then_some((number, work_package))
+    letters
+        .bytes()
+        .all(|byte| byte.is_ascii_lowercase())
+        .then_some((number, family))
 }
 
 /// Why a file cannot be generated.

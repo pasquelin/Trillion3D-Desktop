@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/02-01-2-ordre-de-lancement.md`
+Source : `docs/specs/P1/000-chantier/51-lots-ordre-de-lancement.md`
 
 - **Vague** : V17
 - **Lots (≤ 5)** : `commandes-L3`, `scene-L5`, `scene-L6`, `frame-L6`, `levee-project`

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p23-lignes-de-tableau-id.md`
+Source : `docs/specs/P1/000-chantier/44-lots-lignes-de-tableau-id.md`
 
 - **Id** : `levee-settings`
 - **Contenu** : `t3dd_settings`, `t3dd_settings_macros` : E1 (dérivation des trois ensembles : 32 réglages et 18 rangs), E2 à E8, E10, E11 (`reglages.md` amendement 19 points 17 à 29) ; les constantes associées et les textes des expressions (point 15) ; deux réglages neufs ; la table des machines synthétiques en données (97 refus) ; 36 constantes. Taille estimée : 1 300 lignes, dont environ 600 retirées. Aucun nombre en dur ; `dev.hardcoded.check` sur ses fichiers avant de rendre la main ; **point 55 (c) à (f)** (conformité finale) ; le contrôle d'avance d'une écriture directe, qui existait avant le lot, part à `reglages-ecriture-directe`

@@ -6,7 +6,7 @@
 
 ## La ligne du plan, telle qu'écrite
 
-Source : `docs/specs/P1/000-chantier/P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md`
+Source : `docs/specs/P1/000-chantier/34-lots-lignes-de-tableau-modules-ressources.md`
 
 - **Id** : `ecs-vidage-sans-colonnes` (créé par le conducteur le 2026-12-08, relecture de `frame-vidage` ; `frame.md` amendement 37 point 10)
 - **Contenu** : **le vidage de S5 ne reparcourt pas ce que les nœuds des magasins ont vidé** : `World::trim` gagne une portée (ou lit `trimmed_by_nodes`) qui laisse les magasins de colonnes déjà vidés par les nœuds du même lot de service, et S5 la demande ; le vidage des colonnes reste entier là où la mémoire ne revient jamais au système (les nœuds des magasins n'y tournent pas, `returns_to_system`) ; les docs périmées de `t3dd_ecs` qui parlent encore du nœud exclusif de la demande (`entity/world.rs:208`, `deferred/nodes.rs:410`) disent le drapeau que pose le conducteur (`frame.md` amendement 37 point 1) ; `ecs.md` amendement 31 point 19 renvoie à `frame.md` amendement 37 point 3 (la demande posée et baissée par le conducteur)
