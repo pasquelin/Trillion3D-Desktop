@@ -1,8 +1,9 @@
 // A kernel that reads a texture and writes what it read into a buffer, both named by their cases
 // in the table of resources: the test shader of a compute that reads what a render pass wrote
-// (`151-gpu-decision-062-a-reprendre.md` line 8 (d), amendment 28 line 4, case (f); granted by the
-// maintainer on 2026-12-18). The case of a view of a texture holds the identifier of the texture,
-// that of a view of a buffer the address of the buffer on the GPU (docs/design/gpu.md §3.7).
+// (`151-gpu-decision-062-a-reprendre.md` line 8 (d), `112-gpu-decision-028-…` line 4, case (f);
+// granted by the maintainer on 2026-12-18). The case of a view of a texture holds the identifier of
+// the texture, that of a view of a buffer the address of the buffer on the GPU
+// (`002-gpu-architecture.md` §3.7).
 //
 // `read_texels` reads, for each group it runs, the texel at the place of the group in the texture
 // of the case `words.y`, level 0, and writes its first channel, scaled to 0..255 and rounded, at

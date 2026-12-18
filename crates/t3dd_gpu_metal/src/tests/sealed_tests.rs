@@ -680,8 +680,9 @@ impl FoldedCompute {
     }
 }
 
-/// The cases of compute of `folded_queue_wait_orders_the_tape_that_waits` (`docs/design/gpu.md`
-/// amendment 27 line 1 (g), amendment 28 line 4; `151-gpu-decision-062-a-reprendre.md` line 8 (d):
+/// The cases of compute of `folded_queue_wait_orders_the_tape_that_waits`
+/// (`110-gpu-decision-027-3-…` line 1 (g), `112-gpu-decision-028-…` line 4;
+/// `151-gpu-decision-062-a-reprendre.md` line 8 (d):
 /// they go with the dispatches, written by this lot), on the card, Metal 4 and Metal 3, the
 /// compute queue folded on the main one, `Main` waiting for the submission of `Compute` of the
 /// image, its tapes pushed first; the cases of render and copy, (a) to (c), stay in the test of
