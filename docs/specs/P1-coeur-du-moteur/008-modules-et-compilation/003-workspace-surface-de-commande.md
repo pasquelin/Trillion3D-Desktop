@@ -8,7 +8,7 @@ lance depuis le terminal, sans interaction, écrit sa progression et ses erreurs
 sortie d'erreur, et sort avec un statut stable : 0 succès, 1 échec, 2 ligne de commande
 non comprise. Les mesures de `xtask`, sa vérification du graphe et l'exemple répondent en
 JSON ; **les scripts de contrôle et les aides répondent en texte** (écart à PIL-6, §13).
-*L'amendement 1 (§15.8, §15.12) remplace cette surface en P1 : commandes `dev.*` du
+*L'§15 (§15.8, §15.12) remplace cette surface en P1 : commandes `dev.*` du
 registre (quinze, table du §15.12, dont `dev.module_presence.check` et
 `dev.settings_coverage.check` derrière les étapes du même nom), enveloppe JSON, statuts de
 `commandes.md` §3.12.1 ; `bench/temps-de-build/measure.sh` et `tools/check.sh conformity`
@@ -24,7 +24,7 @@ dans le code.*
 | `bench/temps-de-build/measure.sh` | dossier de résultats, nom de série, mesure, options de l'outil, arguments de Cargo | JSON de l'outil ; relevé des conditions et journal en texte | refuse si la machine ou l'arbre ne s'y prête pas, attend une machine calme, lance une série | non : refuse un nom de série déjà pris | — |
 | `tools/check.sh [étape…]` | noms d'étapes ; `--help` ; `--cargo-deny-install` | texte | lance les contrôles | non | — |
 | `tools/check.sh conformity` | — | texte | aucun | non | — |
-| `cargo run -p p0-profilage -- [options]` | `--frames`, `--frame-micros`, `--workers`, `--work-steps`, `--wait-for-profiler-ms`, `--profiler-poll-ms` (au moins 1, amendement 37), `--help` | une ligne JSON | joue une boucle de frames instrumentée | non | — |
+| `cargo run -p p0-profilage -- [options]` | `--frames`, `--frame-micros`, `--workers`, `--work-steps`, `--wait-for-profiler-ms`, `--profiler-poll-ms` (au moins 1, §15.56), `--help` | une ligne JSON | joue une boucle de frames instrumentée | non | — |
 
 Ce qui n'est pas encore exposé, et remonte à P1 :
 
@@ -50,7 +50,7 @@ comportement est une option avec son défaut, ou une valeur de configuration du 
 | `TRACY_PORT` | entier | premier port libre à partir de 8086 : défaut du client | port TCP | — | session | démarrage | — |
 | `--trials` | entier | 5 : C-1 se définit sur la médiane de 5 essais | ≥ 1 | essais | session | immédiat | — |
 | `--profile` | texte | `dev` : C-1 se mesure en profil dev | profils du workspace | — | session | immédiat | — |
-| `--modified-crate` | texte | la feuille du haut du graphe, lue par la mesure (amendement 34) | membre par défaut, feuille sauf `--allow-dependents` | — | session | immédiat | — |
+| `--modified-crate` | texte | la feuille du haut du graphe, lue par la mesure (§15.53) | membre par défaut, feuille sauf `--allow-dependents` | — | session | immédiat | — |
 | `--allow-dependents` | booléen | non : C-1 porte sur une crate feuille | — | — | session | immédiat | — |
 | `--build-dir` | chemin | `<dossier de build>/xtask/build-time` | vide ou marqué | — | session | immédiat | — |
 | `--keep-build-dir` | booléen | non | — | — | session | immédiat | — |
