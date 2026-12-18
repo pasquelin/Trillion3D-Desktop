@@ -54,23 +54,18 @@ pub(crate) enum PipelinePose {
 /// Fixed (structure): the comparisons of depth, the eight of [`CompareOp`].
 const COMPARISONS: usize = 8;
 
+/// Fixed (structure): the writes of a state of depth: written or not.
+const DEPTH_WRITES: usize = 2;
+
 /// Fixed (structure): the states of depth a device makes at most: one per comparison, written or
 /// not. A state of stencil is never made before the lot `metal-gabarit-echantillons`. The boundary
 /// counts them with the pipelines: it is opened with this room more than `gpu.objects.max_pipelines`.
-pub(crate) const DEPTH_STATES: usize = COMPARISONS * 2;
+pub(crate) const DEPTH_STATES: usize = COMPARISONS * DEPTH_WRITES;
 
-/// The rank of `op` among the [`COMPARISONS`].
-const fn compare_rank(op: CompareOp) -> usize {
-    match op {
-        CompareOp::Never => 0,
-        CompareOp::Less => 1,
-        CompareOp::Equal => 2,
-        CompareOp::LessEqual => 3,
-        CompareOp::Greater => 4,
-        CompareOp::NotEqual => 5,
-        CompareOp::GreaterEqual => 6,
-        CompareOp::Always => 7,
-    }
+/// The rank of the state of depth of `op` and `write`: the rank of `op` in the order of
+/// [`CompareOp`], one of the [`COMPARISONS`], then whether it writes.
+fn depth_rank(op: CompareOp, write: bool) -> usize {
+    op as usize * DEPTH_WRITES + usize::from(write)
 }
 
 /// The states of depth of a device: made at the first pipeline that asks one, then shared by every
@@ -90,7 +85,7 @@ impl DepthStates {
         compare: CompareOp,
         write: bool,
     ) -> Result<bridge::NativeSlot, GpuError> {
-        let rank = compare_rank(compare) * 2 + usize::from(write);
+        let rank = depth_rank(compare, write);
         let mut made = self.made.locked();
         let held = made.get_mut(rank).ok_or(GpuError::InvalidDescription {
             reason: "a comparison of depth outside the eight",

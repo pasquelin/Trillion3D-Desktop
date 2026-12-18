@@ -106,8 +106,10 @@ pub struct SealedShaders {
 
 /// The functions of the package, interned once.
 struct Names {
-    triangle: [NameId; 2],
-    depth_pair: [NameId; 2],
+    /// Of vertices, then of fragments.
+    triangle: (NameId, NameId),
+    /// Of vertices, then of fragments.
+    depth_pair: (NameId, NameId),
     write_args: NameId,
     mark_groups: NameId,
     read_texels: NameId,
@@ -171,7 +173,7 @@ impl SealedShaders {
         name: NameId,
         account: MemoryAccount,
     ) -> PipelineDesc<'_> {
-        let [vertex, fragment] = self.names.triangle;
+        let (vertex, fragment) = self.names.triangle;
         self.render(
             (&self.triangle, vertex, fragment),
             (color, None),
@@ -190,7 +192,7 @@ impl SealedShaders {
         name: NameId,
         account: MemoryAccount,
     ) -> PipelineDesc<'_> {
-        let [vertex, fragment] = self.names.depth_pair;
+        let (vertex, fragment) = self.names.depth_pair;
         self.render(
             (&self.depth_pair, vertex, fragment),
             (color, Some(depth_format)),
@@ -307,8 +309,8 @@ impl Names {
         let [triangle_vertex, triangle_fragment] = TRIANGLE_ENTRIES;
         let [pair_vertex, pair_fragment] = DEPTH_PAIR_ENTRIES;
         Some(Self {
-            triangle: [name(triangle_vertex)?, name(triangle_fragment)?],
-            depth_pair: [name(pair_vertex)?, name(pair_fragment)?],
+            triangle: (name(triangle_vertex)?, name(triangle_fragment)?),
+            depth_pair: (name(pair_vertex)?, name(pair_fragment)?),
             write_args: name(SealedKernel::WriteArgs.function())?,
             mark_groups: name(SealedKernel::MarkGroups.function())?,
             read_texels: name(SealedKernel::ReadTexels.function())?,

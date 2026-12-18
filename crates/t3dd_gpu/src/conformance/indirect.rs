@@ -177,6 +177,8 @@ fn count_draws(stage: &mut Stage<'_>, pipeline: PipelineId) -> Result<CaseOutcom
 /// vertices of one instance from the first vertex and the first instance; then, sixteen bytes on,
 /// a draw of no vertex.
 const ONE_DRAW: [u32; 8] = [3, 1, 0, 0, 0, 1, 0, 0];
+/// Fixed (format): the bytes of the arguments of the two draws of [`ONE_DRAW`].
+const TWO_DRAWS_BYTES: u64 = DRAW_ARGS_BYTES * 2;
 /// Fixed (format): an offset off the word of the arguments.
 const OFF_THE_WORD: u64 = 2;
 /// Fixed (format): arguments cut short, one word less than a draw reads.
@@ -203,11 +205,10 @@ fn draw_one_indirect(
     pipeline: PipelineId,
 ) -> Result<CaseOutcome, CaseFailure> {
     stage.open_uploads()?;
-    let args_bytes = DRAW_ARGS_BYTES * 2;
     let usage = BufferUsage::COPY_SOURCE
         .with(BufferUsage::COPY_DESTINATION)
         .with(BufferUsage::INDIRECT);
-    let args = stage.buffer(args_bytes, usage)?;
+    let args = stage.buffer(TWO_DRAWS_BYTES, usage)?;
     let plain = stage.copy_buffer(DRAW_ARGS_BYTES)?;
     let target = stage.texture(
         TARGET_EXTENT,
@@ -266,7 +267,7 @@ fn draw_one_indirect(
             at(args, DRAW_ARGS_BYTES, DRAW_ARGS_BYTES),
         ],
     )?;
-    let source = ReadSource::Buffer(whole(args, args_bytes));
+    let source = ReadSource::Buffer(whole(args, TWO_DRAWS_BYTES));
     let (read, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
         pass.cuts(&[AFTER_INDIRECT]);
         Ok(())
@@ -279,7 +280,7 @@ fn draw_one_indirect(
     )?;
     let value = stage.submit(QueueRole::Main, batch, &[])?;
     stage.reach(QueueRole::Main, value)?;
-    let bytes = stage.read(ticket, args_bytes)?;
+    let bytes = stage.read(ticket, TWO_DRAWS_BYTES)?;
     holds(bytes == sent, "the arguments stay as written")?;
     let executed = draws_of(stage);
     if let (Some(before), Some(executed)) = (before, executed) {
