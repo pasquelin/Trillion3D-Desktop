@@ -15,8 +15,7 @@ Confie le travail au sous-agent `recherche` (modèle `sonnet`), avec cette consi
 > d'autre, ne lance ni cargo ni banc.
 
 Une seule étude de recherche tourne à la fois, avec un budget d'environ 90 recherches web
-(DEC-164) : l'outil limite les recherches web à 200 par session, partagées entre la session
-et ses sous-agents, et rechargées d'environ 100 par heure. Un sujet large s'étudie en
+(DEC-164). Un sujet large s'étudie en
 plusieurs études, l'une après l'autre ; le travail sans web (designs, verrouillage, briefs)
 avance en parallèle.
 

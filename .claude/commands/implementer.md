@@ -6,7 +6,7 @@ argument-hint: <design> <lot>
 Design et lot : $ARGUMENTS
 
 1. Ouvre le fichier `*-sommaire-et-validation.md` du design, dans le dossier de sa spec (`docs/specs/P#-…/NNN-<design>/`). Si son bloc « Validation » ne porte pas
-   `Statut : VALIDÉ`, ou si son en-tête porte `AMENDÉ`, **arrête-toi** : rien ne se code
+   `Statut : VALIDÉ`, **arrête-toi** : rien ne se code
    avant validation.
 2. Vérifie que le design et ce dont le lot dépend sont committés sur `develop` : l'arbre de
    travail du lot part de là. Sinon, committe-les toi-même (DEC-079), sans toucher au bloc
@@ -31,4 +31,4 @@ Design et lot : $ARGUMENTS
 
 L'implémenteur peut lire le source de l'app de référence pour comprendre, jamais pour faire pareil, et
 aucun nom de l'app de référence n'entre dans le code. Si le design est faux ou incomplet, on s'arrête
-et on propose un amendement.
+et on propose la précision à écrire dans le texte du design.

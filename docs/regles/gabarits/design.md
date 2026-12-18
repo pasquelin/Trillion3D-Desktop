@@ -27,7 +27,7 @@ Supprimer ce commentaire une fois le design rédigé.
 | | |
 |---|---|
 | **Chantier** | P# |
-| **Statut** | BROUILLON · SOUMIS · VALIDÉ · AMENDÉ |
+| **Statut** | BROUILLON · SOUMIS · VALIDÉ |
 | **Date** | AAAA-MM-JJ |
 | **Specs d'entrée** | `docs/specs/…md` |
 | **Crates concernées** | `t3dd_…` |
@@ -297,10 +297,10 @@ Deux lots ne possèdent jamais le même fichier. Chaque lot vit dans son arbre d
 git, sur sa branche (DEC-062) : la colonne « Dépend de » dit quels lots doivent être
 fusionnés avant qu'un autre parte.
 
-## 15. Amendements
+## 15. Précisions après validation
 
-Modifications apportées après validation, datées, avec la raison. Tout amendement remet
-le statut à `AMENDÉ` et redemande une validation.
+Une précision s'écrit dans le texte du design, à sa place (DEC-322). Un changement de promesse
+repasse par le mainteneur : statut `SOUMIS`, puis `VALIDÉ` (DEC-264).
 
 ## 16. Validation
 

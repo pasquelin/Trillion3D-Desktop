@@ -9,7 +9,7 @@ Chantier demandé : $ARGUMENTS
 2. Vérifie que le chantier précédent est validé (ordre : `docs/regles/15-plan-d-action.md`). S'il
    ne l'est pas, arrête-toi et dis-le. Seule exception (DEC-240) : les étapes de papier de P2
    (specs, designs, conformité, porte STOP-design) se déroulent pendant la fin de P1, et le
-   code des seules crates-frontière de `gpu.md` part dès ce design validé (DEC-242).
+   code des seules crates-frontière du design de la carte graphique part dès ce design validé (DEC-242).
 3. Détermine l'étape suivante d'après `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et la section « Déroulé » du brief :
    relecture des specs et lectures à compléter, rédaction des designs, relecture de
    conformité, implémentation par lots, mesures, rapport.

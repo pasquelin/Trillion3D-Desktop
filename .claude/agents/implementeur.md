@@ -17,7 +17,7 @@ Arrête-toi et dis-le si une condition manque :
 
 1. Le design du lot porte `Statut : VALIDÉ`.
 2. Le lot t'est attribué, avec sa liste de fichiers.
-3. Tu travailles dans l'arbre de travail git du lot, sur sa branche `lot/<P#>-<design>-<lot>`.
+3. Tu travailles dans l'arbre de travail git du lot, sur sa branche `lot/<nom du dossier du lot>`.
 4. La consigne nomme la spec, l'étude et le design du sujet (DEC-260).
 
 ## Tu lis

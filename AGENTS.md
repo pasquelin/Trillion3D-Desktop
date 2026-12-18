@@ -19,7 +19,7 @@ Avant d'agir, lis `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et `docs/regles/00-brief.
 ## Les quatre règles
 
 1. **Lire, spécifier, concevoir : jamais traduire, jamais pareil.** Étude (DEC-140) → lecture → spec → design → **STOP** → code → mesures → rapport. `docs/regles/01-lire-specifier-concevoir.md`.
-2. **Toujours mieux que l'app de référence.** Chaque design traite les seize défauts D1–D16, applique les techniques les plus récentes **vérifiées sur internet** (à chaque design, amendement de méthode et lot qui écrit un algorithme, DEC-313), et dit par quelle mesure il fait mieux. `docs/regles/02`, `03-techniques-de-pointe/`, `05`.
+2. **Toujours mieux que l'app de référence.** Chaque design traite les seize défauts D1–D16, applique les techniques les plus récentes **vérifiées sur internet** (à chaque design et à chaque lot qui écrit un algorithme, DEC-313), et dit par quelle mesure il fait mieux. `docs/regles/02`, `03-techniques-de-pointe/`, `05`.
 3. **Tout est pilotable** (terminal, MCP, UTCP) : `docs/regles/09-tout-pilotable.md`.
 4. **Tout est réglable** (défaut, modifiable) : `docs/regles/10-tout-reglable.md`.
 
@@ -34,13 +34,13 @@ Un agent s'arrête à chaque porte et rend la main. Seul le mainteneur la franch
 | STOP-chantier | fin de chaque chantier | accord sur le rapport |
 
 - **Aucun code dans une crate tant que son design n'est pas `VALIDÉ`** ; le contrôle automatique le refuse. P0 en est dispensé (DEC-013). Un agent n'écrit jamais `Statut : VALIDÉ`.
-- Exceptions : designs de P2 pendant la fin de P1 (DEC-240) ; code des crates-frontière de `gpu.md` dès leur design validé (DEC-242) ; lots du chemin de la première fenêtre avant la porte de P1 (DEC-258 ; liste : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-lots.md`).
+- Exceptions : designs de P2 pendant la fin de P1 (DEC-240) ; code des crates-frontière du design de la carte graphique (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`) dès leur design validé (DEC-242) ; lots du chemin de la première fenêtre avant la porte de P1 (DEC-258 ; liste : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`).
 - **Mainteneur absent** (DEC-090) : ne pose pas de question et ne t'arrête pas pour un doute. Cherche dans les specs, sinon regarde comment font les autres applications 3D, choisis, consigne le choix dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et dans le rapport. Les portes restent au mainteneur.
 - **Doute sur un comportement** (DEC-277) : regarde comment fait l'app de référence. Reprends ce que voit et obtient la personne, jamais le code, les noms ni la structure ; fais au moins aussi bien. Une règle écrite par le mainteneur passe avant.
 
 ## Tout en Rust
 
-Moteur, éditeur, outils et jeux : Rust. Aucun Blueprint, script visuel ni C++. Exception : les shaders (Slang ou Rust). Un graphe de matière reste permis : il décrit une apparence, pas une logique.
+Moteur, éditeur, outils et jeux : Rust. Aucun script visuel ni C++. Exception : les shaders (Slang ou Rust). Un graphe de matière reste permis : il décrit une apparence, pas une logique.
 
 ## Ce qui ne doit jamais entrer dans le dépôt
 
@@ -116,7 +116,7 @@ Machine de mesure du moment : MacBook Pro M2 Max (macOS, Metal). Ce qu'elle n'ex
 - Coder avant la validation du design (hors P0, DEC-013), ou enchaîner deux chantiers (exceptions : DEC-240, DEC-242, DEC-258).
 - Coder, même un aperçu hors de `crates/`, sans la spec, l'étude et le design du sujet dans la consigne (DEC-260). Le compte rendu dit, section par section, ce qui est suivi ou non.
 - Remplir un bloc « Validation ».
-- Dévier d'un design validé, ou écrire un amendement : **plus aucun amendement** (ordre du mainteneur du 2026-12-18). Un lot qui précise son design écrit la précision **dans le texte du design**, sur sa branche ; la conformité la relit. Une promesse ne se retire jamais sans le mainteneur (DEC-264).
+- Dévier d'un design validé, ou écrire un amendement : **plus aucun amendement** (DEC-322). Un lot qui précise son design écrit la précision **dans le texte du design**, sur sa branche ; la conformité la relit. Une promesse ne se retire jamais sans le mainteneur (DEC-264).
 - Faire pareil que l'app de référence, lui prendre un nom, ou reprendre par Trillion3D ce qu'il tient d'elle.
 - Écrire une valeur en dur.
 - Écrire `unsafe` hors d'une crate-frontière autorisée, faire taire le compilateur, ou écrire un `unsafe` sans recherche web ni justification écrite (DEC-083).
@@ -128,7 +128,7 @@ Machine de mesure du moment : MacBook Pro M2 Max (macOS, Metal). Ce qu'elle n'ex
 - Committer ailleurs que sur la branche de son lot. Seul l'agent qui conduit committe sur `develop` et y fusionne (DEC-062, DEC-079, DEC-089).
 - Fusionner un lot sans relecture complète, conformité et contrôles.
 - Pousser autre chose que `develop` après un lot relu et fusionné, ou `main` ailleurs qu'à la fin d'un chantier ; pousser une branche de lot ou en force ; réécrire l'historique (DEC-085, DEC-089).
-- Lancer un sous-agent sur le modèle de la session principale, ou sans nommer son modèle (DEC-084).
+- Lancer un sous-agent sur `fable`, ou sans nommer son modèle (DEC-084, DEC-322).
 
 ## Façon d'écrire : ASD-STE100
 

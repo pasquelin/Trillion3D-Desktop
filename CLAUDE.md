@@ -16,7 +16,7 @@ Définis dans `.claude/agents/`. Nomme le modèle à chaque lancement. Cette tab
 | `sonnet` | recherche, travail mécanique (un rebase, une correction déjà décrite), tout texte qu'une personne lit | `recherche`, `lecteur-spec`, `mesures` quand il lance des bancs existants et rédige le rapport |
 | `haiku` | une petite tâche qui ne juge rien : liste, compte, tri | aucun |
 
-- Jamais le modèle de la session principale (`fable`) pour un sous-agent, donc jamais de fork : un relecteur est un agent neuf, à qui tu dis de relire seulement.
+- Jamais `fable` pour un sous-agent (DEC-322). Jamais de fork non plus : un relecteur est un agent neuf, à qui tu dis de relire seulement.
 - `CLAUDE_CODE_SUBAGENT_MODEL=opus` dans `.claude/settings.json` rattrape un lancement sans modèle nommé.
 - Dans OpenCode, un sous-agent est une session neuve : `opus` est Opus 5.5, `sonnet` Sonnet 5.5, `haiku` Haiku 5.5 (DEC-120).
 
@@ -27,7 +27,7 @@ Définies dans `.claude/commands/`.
 | Commande | Effet |
 |----------|-------|
 | `/etat` | résume l'état du projet et la prochaine action possible |
-| `/chantier P#` | déroule l'étape suivante du chantier (P0 à P11, y compris P3b, P3c, P3d, P6b à P6e, P8b, P8c, P9b, P9c), jusqu'à la prochaine porte |
+| `/chantier P#` | déroule l'étape suivante du chantier (P1 à P11), jusqu'à la prochaine porte |
 | `/spec <systeme>` | relit ou complète une spec |
 | `/design <systeme>` | rédige un design |
 | `/implementer <design> <lot>` | implémente un lot d'un design validé |
@@ -48,7 +48,7 @@ Définies dans `.claude/commands/`.
 - Lance `implementeur` avec l'isolation `worktree` : un lot, un arbre, une branche (DEC-062).
 - Un seul banc à la fois ; jamais l'app de référence pendant un banc.
 - Tu inscris toi-même la crate dans `tools/frontieres-autorisees.txt`, une fois le dossier de l'`unsafe` fait ; le rapport de chantier le dit (DEC-086). Un sous-agent n'y écrit jamais.
-- Jamais plus de dix sous-agents en même temps (DEC-310, qui remplace les huit de DEC-238). Compte ceux qui tournent avant d'en lancer ou d'en réveiller un ; au-delà, le suivant attend. Une autre session ne compte pas : ses messages informent seulement. Places en plus, jamais pour P1 : une pour les specs et designs de P2 pendant la fin de P1, un agent à la fois, sans compiler (DEC-240) ; deux pour le code des crates-frontière de `gpu.md`, un auteur ou une relecture (DEC-242).
+- Jamais plus de dix sous-agents en même temps (DEC-310, qui remplace les huit de DEC-238). Compte ceux qui tournent avant d'en lancer ou d'en réveiller un ; au-delà, le suivant attend. Une autre session ne compte pas : ses messages informent seulement. Places en plus, jamais pour P1 : une pour les specs et designs de P2 pendant la fin de P1, un agent à la fois, sans compiler (DEC-240) ; deux pour le code des crates-frontière du design de la carte graphique, un auteur ou une relecture (DEC-242).
 - La fenêtre d'abord (DEC-258) : les lots du chemin de la première fenêtre passent avant tout autre (places, relecteurs, contrôle complet) ; le reste de P1 continue derrière.
 - On sèche ce qui est commencé (DEC-266, qui remplace DEC-261) : aucun lot ni design neuf tant que ce qui est en cours n'est pas fini, dans l'ordre du plan. Un agent place toute l'interface (fenêtre de configuration et tous les onglets, même vides ou avec des données d'exemple). Un ou deux agents corrigent tous les retours ; chaque écart reste suivi dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md` jusqu'à sa fermeture. Chaque code, aperçu compris, passe sa relecture complète.
 - Les specs se respectent, aperçu compris (DEC-260) : chaque consigne d'un agent qui code nomme la spec, l'étude et le design de son sujet. Avant de montrer une fenêtre ou de fusionner, compare toi-même le résultat à la spec et essaie ce que fait chaque commande.

@@ -34,7 +34,7 @@ Détail, listes de contrôle et décisions : `docs/regles/18-details-des-roles.m
 - Il cite l'état de l'art à la date du design, sources à l'appui, vérifié sur internet (DEC-070, DEC-313).
 - Il traite les seize défauts D1–D16, chaque « oui » avec sa vérification.
 - Il répond à chaque `EX-#` et `Q-#`.
-- Il liste les réglages (aucune valeur en dur), la surface de commande complète, les alternatives rejetées, les chiffres, la section « Dans l'éditeur » (dès P3c).
+- Il liste les réglages (aucune valeur en dur), la surface de commande complète, les alternatives rejetées, les chiffres, la section « Dans l'éditeur » (dès P3).
 - Il découpe en lots disjoints : chaque lot a ses fichiers et son arbre git.
 - Il donne des noms à nous, qui disent ce que la chose fait.
 - Il lit les capacités de la machine au démarrage : aucune machine n'est supposée (DEC-105, DEC-148).
