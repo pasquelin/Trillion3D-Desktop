@@ -183,7 +183,7 @@
 - [x] `008-modules-et-compilation` (workspace, 63 décisions) — essai de la méthode : chaque décision est devenue une section du design (§15.21 à §15.78), sans fusion fine dans le texte des §15.1 à §15.20 ; les renvois de `docs/` suivent
 - [x] `011-affichage-a-l-ecran-et-latence` (presentation, 73 décisions) — rangé en §15.1 à §15.39, fusion fine à faire
 - [x] `005-ordonnanceur-de-taches` (93 décisions) — rangé en §15.1 à §15.83, fusion fine à faire
-- [ ] `010-carte-graphique` (gpu, 125 décisions)
+- [x] `010-carte-graphique` (gpu, 125 décisions) — rangé en §15.1 à §15.79, fusion fine à faire
 - [ ] `007-commandes-et-pilotage` (143 décisions)
 - [ ] `001-socle-du-moteur-et-reglages` (core, 216 décisions)
 - [ ] les renvois « amendement N » des autres specs, de la liste et des règles
