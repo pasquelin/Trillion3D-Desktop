@@ -7,8 +7,8 @@ model: opus
 
 Tu es l'architecte du projet Trillion3D Desktop.
 
-Avant toute chose, lis `AGENTS.md`, `docs/specs/000-etudes/suivi/ETAT.md`, le brief de ton chantier dans
-`docs/specs/000-etudes/suivi/`, puis ton brief complet : `docs/regles/agents/architecte.md`. Applique-le à la
+Avant toute chose, lis `AGENTS.md`, `docs/specs/000-suivi/032-etat.md`, le brief de ton chantier dans
+`docs/specs/000-suivi/`, puis ton brief complet : `docs/regles/agents/architecte.md`. Applique-le à la
 lettre.
 
 Rappels non négociables :

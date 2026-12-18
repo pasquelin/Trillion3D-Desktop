@@ -43,7 +43,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 
 | Crate | Chantier | Design | Rôle |
 |-------|:---:|--------|------|
-| `t3dd_profiling` | P0 | `01-workspace-sommaire-et-validation.md` | Tracy CPU and GPU instrumentation wrappers. |
+| `t3dd_profiling` | P0 | `001-workspace-sommaire-et-validation.md` | Tracy CPU and GPU instrumentation wrappers. |
 | `t3dd_base` | P1 | `001-core-sommaire-et-validation.md` | Foundation types: handles, ids, time, errors, module names and hosts. |
 | `t3dd_math` | P1 | `001-core-sommaire-et-validation.md` | Common maths for every crate: vectors, matrices, quaternions, 64-bit world positions, bounding volumes, rays, colour curves and seeded sequences. |
 | `t3dd_alloc` | P1 | `001-core-sommaire-et-validation.md` | Global allocator, per-task arenas, typed pools, allocation-counting test allocator. |
@@ -68,8 +68,8 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_command_macros` | P1 | `001-commandes-sommaire-et-validation.md` | Derive macros for t3dd_command. |
 | `t3dd_settings` | P1 | `163-reglages-sommaire-et-validation.md` | Settings registry: every tunable value is declared once with a default, bounds and a scope. |
 | `t3dd_settings_macros` | P1 | `163-reglages-sommaire-et-validation.md` | Derive macros for t3dd_settings. |
-| `t3dd_macro_support` | P1 | `01-workspace-sommaire-et-validation.md` | Shared helpers of the procedural macro crates: keys set once, flags, word lists, doc comments, one message per fault, and the pieces every expansion writes alike. |
-| `t3dd_scene` | P1 | `01-scene-sommaire-et-validation.md` | Scene document: the editable source of truth, serialized through reflection and projected into the ECS. |
+| `t3dd_macro_support` | P1 | `001-workspace-sommaire-et-validation.md` | Shared helpers of the procedural macro crates: keys set once, flags, word lists, doc comments, one message per fault, and the pieces every expansion writes alike. |
+| `t3dd_scene` | P1 | `001-scene-sommaire-et-validation.md` | Scene document: the editable source of truth, serialized through reflection and projected into the ECS. |
 | `t3dd_module` | P1 | `001-core-sommaire-et-validation.md` | Module contract: descriptors, directory and lifecycle of the engine's modules. |
 
 ### Couche 2 — Plateforme et GPU
@@ -86,9 +86,9 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_gpu_d3d12` | P2 | `001-gpu-sommaire-et-validation.md` | Direct3D 12 backend of t3dd_gpu. |
 | `t3dd_metal_bridge` | P2 | `001-gpu-sommaire-et-validation.md` | Boundary crate to Metal and its presentation layer: safe calls over the native API, sole owner of the native objects. |
 | `t3dd_gpu_module` | P2 | `001-gpu-sommaire-et-validation.md` | The module gpu: the GPU layer with the realizations of its platform. |
-| `t3dd_shader_package` | P2 | `01-shaders-et-pipelines-sommaire-et-validation.md` | The one format of a package of shaders: its archived types, the order of its writing, its version and its checked reading. |
-| `t3dd_shader` | P2 | `01-shaders-et-pipelines-sommaire-et-validation.md` | The module shader: recipes, inventory, load gate, fallback chain and table of variants; pipelines prepared at load, never waited for. |
-| `t3dd_render_graph` | P2 | `01-render-graph-sommaire-et-validation.md` | Render graph: passes declared once, compiled off the image, recorded only when they change; aliasing, tile fusion, cuts and async by measured policy. |
+| `t3dd_shader_package` | P2 | `001-shaders-et-pipelines-sommaire-et-validation.md` | The one format of a package of shaders: its archived types, the order of its writing, its version and its checked reading. |
+| `t3dd_shader` | P2 | `001-shaders-et-pipelines-sommaire-et-validation.md` | The module shader: recipes, inventory, load gate, fallback chain and table of variants; pipelines prepared at load, never waited for. |
+| `t3dd_render_graph` | P2 | `001-render-graph-sommaire-et-validation.md` | Render graph: passes declared once, compiled off the image, recorded only when they change; aliasing, tile fusion, cuts and async by measured policy. |
 | `t3dd_present` | P2 | `011-presentation-sommaire-et-validation.md` | Presentation, frame pacing, FPS limiter and latency markers. |
 | `t3dd_io` | P4 | `io-et-streaming.md` | Native asynchronous I/O backends. |
 
@@ -96,8 +96,8 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 
 | Crate | Chantier | Design | Rôle |
 |-------|:---:|--------|------|
-| `t3dd_geometry` | P3 | `01-renderer-sommaire-et-validation.md` | Meshlet building, quantization, level-of-detail chains and offline cluster hierarchy, ours. |
-| `t3dd_renderer` | P3 | `01-renderer-sommaire-et-validation.md` | GPU-driven renderer: GPU scene, two-pass culling, visibility buffer. |
+| `t3dd_geometry` | P3 | `001-renderer-sommaire-et-validation.md` | Meshlet building, quantization, level-of-detail chains and offline cluster hierarchy, ours. |
+| `t3dd_renderer` | P3 | `001-renderer-sommaire-et-validation.md` | GPU-driven renderer: GPU scene, two-pass culling, visibility buffer. |
 | `t3dd_material` | P3 | `eclairage.md` | Materials and deferred material shading. |
 | `t3dd_lighting` | P3 | `eclairage.md` | Clustered lighting. |
 | `t3dd_upscale` | P3 | `upscaling.md` | Temporal upscaler and vendor upscaler integrations. |
@@ -116,8 +116,8 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 
 | Crate | Chantier | Design | Rôle |
 |-------|:---:|--------|------|
-| `t3dd_ui` | P3b | `01-interface-de-jeu-sommaire-et-validation.md` | Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes. |
-| `t3dd_controls` | P3b | `14-editeur-sommaire-et-validation.md` | The controls of the interface, each written once: fields, lists, trees, menus, tabs, their drawing on the processor, their text and icons. |
+| `t3dd_ui` | P3b | `001-interface-de-jeu-sommaire-et-validation.md` | Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes. |
+| `t3dd_controls` | P3b | `014-editeur-sommaire-et-validation.md` | The controls of the interface, each written once: fields, lists, trees, menus, tabs, their drawing on the processor, their text and icons. |
 | `t3dd_physics` | P5 | `physique.md` | Jolt physics driven by the engine task scheduler. |
 | `t3dd_world` | P6 | `monde.md` | Spatial cells, cell streaming and 64-bit world positions. |
 | `t3dd_animation` | P6b | `animation.md` | Skeletal animation, GPU skinning, blending, state machines, IK, retargeting and ragdoll. |
@@ -140,7 +140,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_project` | P1 | `001-core-sommaire-et-validation.md` | Tooling for a game project: module list, catalogue and presence proofs; never linked into a host. |
 | `t3dd_project_settings` | P1 | `001-core-sommaire-et-validation.md` | The settings project.* of the tools of a game project, each declared once: the build marks, the proof of presence, the creation, the programs of the toolchain and of git; linked by the tool and by the editor, never by a game. |
 | `t3dd_process_transport` | P1 | `001-core-sommaire-et-validation.md` | The transport of a command provider by a child process: its launch, its whole process tree stopped, its end awaited without polling, its event lines read as they come; and the wait without reaping that the tooling shares. |
-| `t3dd_editor` | P3b | `14-editeur-sommaire-et-validation.md` | First editor: panels, windows, settings window, commands; built on t3dd_controls. |
+| `t3dd_editor` | P3b | `014-editeur-sommaire-et-validation.md` | First editor: panels, windows, settings window, commands; built on t3dd_controls. |
 | `t3dd_import` | P4 | `assets.md` | Source asset import. |
 | `t3dd_cook` | P4 | `assets.md` | Incremental content-addressed cook and hot asset reload. |
 | `t3dd_bundle` | P7 | `application-native.md` | Builds, bundles and signs a native game application. |

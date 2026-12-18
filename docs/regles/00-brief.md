@@ -3,11 +3,11 @@
 > **Document d'autorité.** Texte du mainteneur, repris tel quel (seule la mise en forme
 > des tableaux a été restaurée). Tous les autres documents du dépôt le précisent sans
 > le contredire. En cas de conflit entre ce texte et une décision du mainteneur,
-> la décision l'emporte (`docs/specs/000-etudes/suivi/decisions.md`) ; celles qui contredisent un MUST de ce
+> la décision l'emporte (`docs/specs/000-suivi/052-decisions.md`) ; celles qui contredisent un MUST de ce
 > texte sont inscrites ci-dessous.
 >
 > `<MACHINE_REF>` est résolu dans `docs/regles/08-machine-de-reference.md`.
-> Les décisions prises depuis sont consignées dans `docs/specs/000-etudes/suivi/decisions.md`.
+> Les décisions prises depuis sont consignées dans `docs/specs/000-suivi/052-decisions.md`.
 >
 > **Amendements du mainteneur, postérieurs à ce texte et qui l'emportent sur lui :**
 >

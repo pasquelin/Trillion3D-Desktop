@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **But** | Des PNJ qui décident, perçoivent, se déplacent et s'évitent, du héros unique à la foule, sous un budget de temps d'IA par pas qui ne ralentit jamais la frame. |
-| **Spec d'entrée** | aucune spec de l'app de référence ; la référence est l'étude `docs/specs/000-etudes/023-jeu-livre/etudes/etude-pnj-navigation.md` (Trillion3D n'a aucune navigation à étudier) |
-| **Études d'entrée** | `docs/specs/000-etudes/023-jeu-livre/etudes/etude-pnj-navigation.md` (DEC-170, DEC-171, DEC-172) ; à connaître : `etude-p1-ecs.md`, `etude-multijoueur.md` |
+| **Spec d'entrée** | aucune spec de l'app de référence ; la référence est l'étude `docs/specs/000-etudes/023-jeu-livre/008-etudes-etude-pnj-navigation.md` (Trillion3D n'a aucune navigation à étudier) |
+| **Études d'entrée** | `docs/specs/000-etudes/023-jeu-livre/008-etudes-etude-pnj-navigation.md` (DEC-170, DEC-171, DEC-172) ; à connaître : `etude-p1-ecs.md`, `etude-multijoueur.md` |
 | **Designs à produire** | `navigation.md`, `foules-et-detail-ia.md`, `decision-et-perception.md`, `pnj-langage.md` |
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P6b validé ; s'appuie sur P1 (ECS, ordonnanceur, frame, commandes, réglages), P5 (requêtes de scène, contrôleur), P6 (cellules, `f64`), P6c (terrain), P6b (animation, audio) ; P9 pour la réplication |
@@ -113,7 +113,7 @@ ville peuplée de PNJ qui marchent, s'évitent et réagissent, pilotée par comm
 1. Faire relire les brevets relevés par un conseil ; relire l'étude.
 2. Rédiger les quatre designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots (sauf `pnj-langage`, après P8c), mesurer.
-4. `docs/specs/000-etudes/suivi/RAPPORT-P6d.md`, puis **STOP-chantier**.
+4. `docs/specs/000-suivi/RAPPORT-P6d.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

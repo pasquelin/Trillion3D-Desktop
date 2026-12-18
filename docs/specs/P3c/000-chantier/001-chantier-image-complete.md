@@ -81,7 +81,7 @@ réalisme égal, face à l'app de référence et au moteur web.
 
 ## La spec à écrire
 
-Première étape du chantier, par un agent lecteur-spec : `docs/specs/000-etudes/024-ombres-ciel-et-image/etude-reference.md`,
+Première étape du chantier, par un agent lecteur-spec : `docs/specs/000-etudes/024-ombres-ciel-et-image/001-etude-reference.md`,
 selon le gabarit. Elle peut être scindée si le périmètre est trop large pour une lecture.
 Modules à lire : voir `docs/regles/carte-lecture-reference.md`. Lancer de l'app de référence est permis pour
 observer un comportement visible (DEC-068).
@@ -176,7 +176,7 @@ sortie à grande plage dynamique sur l'écran de la machine (T-RND-16, `[à vér
    `trillion3d-lumiere-et-reflets.md` (T3D-11).
 2. Rédiger les quatre designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots, en parallèle, mesurer, comparer avec l'app de référence.
-4. `docs/specs/000-etudes/suivi/RAPPORT-P3c.md`, puis **STOP-chantier**.
+4. `docs/specs/000-suivi/RAPPORT-P3c.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

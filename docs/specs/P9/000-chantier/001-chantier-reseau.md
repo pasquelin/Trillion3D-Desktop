@@ -126,7 +126,7 @@ le source de l'app de référence.
 1. Relire les specs ; lever les `[à vérifier]` décisifs.
 2. Rédiger le design, relecture de conformité, **STOP-design**.
 3. Après validation : implémenter par lots, mesurer.
-4. `docs/specs/000-etudes/suivi/RAPPORT-P9.md`, puis **STOP-chantier**.
+4. `docs/specs/000-suivi/RAPPORT-P9.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

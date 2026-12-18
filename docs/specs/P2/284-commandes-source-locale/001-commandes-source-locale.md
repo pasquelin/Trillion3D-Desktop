@@ -17,4 +17,4 @@ Source : `docs/specs/P2/000-chantier/009-lots-l-editeur-l-apercu-de-dec-259-deve
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

@@ -3,7 +3,7 @@
 > Pour l'agent qui conduit le chantier. Rédigé le 2026-11-17 par un architecte, à partir du
 > §14 « Découpage en lots » des sept designs de P1 (tous `SOUMIS`, aucun `VALIDÉ`), du §14 de
 > `docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md` (passes du lot LT), de `docs/specs/P1/000-chantier/001-chantier-coeur.md`, de
-> `docs/regles/agents/README.md` (« Règles de parallélisme ») et de `docs/specs/000-etudes/suivi/ETAT.md`.
+> `docs/regles/agents/README.md` (« Règles de parallélisme ») et de `docs/specs/000-suivi/032-etat.md`.
 > **Mis à jour sur les designs du commit `154fa75`.** `e26283b` a fermé les 24 incohérences
 > de la première version (`6d459c3`), `db22750` les 14 de la deuxième (`82d71a7`), `154fa75`
 > les trois de la troisième (§4.3) : plus aucune n'est ouverte. Ce document ne change aucun
@@ -185,7 +185,7 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 | les modules des réglages de `t3dd_ecs`, `t3dd_frame`, `t3dd_scene` (`src/settings/`, DEC-236, `reglages.md` amendement 19 point 13) | le lot de levée crée le module et y déclare ce que le code fusionné lit (`levee-ecs-a`, `levee-frame`, `levee-scene`) ; chaque lot suivant qui déclare (`ecs-L7`, `ecs-L8`, `frame-L6`, `scene-L7`) a **son fichier** dans le module, créé vide par le lot de levée | aucun fichier commun : un fichier par lot |
 | les fichiers d'`ecs-L6a` que lève `levee-ecs-b`, puis qu'`ecs-L6c` reprend (`src/entity/world.rs`, `src/storage/mod.rs`, `src/change/log.rs`, `src/deferred/lanes.rs`…) | `ecs-L6a`, puis `levee-ecs-b`, puis `ecs-L6c` | lots successifs : `levee-ecs-b` attend la fusion d'`ecs-L6a`, `ecs-L6c` celle de `levee-ecs-b` |
 | `xtask/**`, `tools/conformity/**`, `bench/shared/**` après `core-LT5` | `levee-tooling`, puis `core-LT6` | `core-LT6` attend la fusion de `levee-tooling` |
-| `docs/specs/000-etudes/suivi/ETAT.md` | l'agent qui conduit seul | jamais dans un arbre de lot |
+| `docs/specs/000-suivi/032-etat.md` | l'agent qui conduit seul | jamais dans un arbre de lot |
 
 Dans une crate, les §14 règlent le partage par coquilles (`ordonnanceur-L2`, `ecs-L3`,
 `frame-L0`, `scene-L0`, `reglages-L1`) et par un seul propriétaire du manifeste, qui déclare
@@ -284,7 +284,7 @@ seul lot : aucun conflit. `ecs-L8`, `frame-L7`, `frame-L9`, `scene-L7`, `reglage
 | C-4 mesuré | `ecs-L9` écrit `bench/ecs-scaling` ; mesuré seul (8 cœurs performance) ; `ordonnanceur-L6` l'éclaire | — |
 | C-5 mesuré | `frame-L8` écrit `bench/scene-immobile-cpu`, avec les scénarios de `core`, `commandes`, `reglages`, `scene` ; mesuré seul | — |
 | L'exemple tourne sans fenêtre et se pilote par commandes | `core-L7b` (l'exemple, son démarrage ; `core-L7a` en avance : `p1-settings-host` se pilote par MCP dès V15), `commandes-L8` (`t3dd`, MCP, UTCP ; `commandes-demo.jsonl` rejoué deux fois) ; démonstrations de `ecs-L8`, `frame-L7`, `reglages-L6`, `scene-L7` ; `core-LT6` (`module-presence`) | — |
-| `tools/check.sh` et la CI passent ; le rapport est déposé | les sept passes de `core-LT` (dont `hardcoded`, `settings-coverage`, `command-parity`, `module-presence`, CI dans `ci.yml`) ; l'agent qui conduit fusionne `develop` dans `main`, pousse, lit la CI (DEC-089) ; un agent de mesures écrit `docs/specs/000-etudes/suivi/RAPPORT-P1.md` avec les bancs et les reçus de P0 (`P1-coeur.md:48-69`) | — (A2 tranchée par DEC-224) |
+| `tools/check.sh` et la CI passent ; le rapport est déposé | les sept passes de `core-LT` (dont `hardcoded`, `settings-coverage`, `command-parity`, `module-presence`, CI dans `ci.yml`) ; l'agent qui conduit fusionne `develop` dans `main`, pousse, lit la CI (DEC-089) ; un agent de mesures écrit `docs/specs/000-suivi/RAPPORT-P1.md` avec les bancs et les reçus de P0 (`P1-coeur.md:48-69`) | — (A2 tranchée par DEC-224) |
 
 C-9 : `reglages-L4a` sur les déclarations présentes, `reglages-L6` sur `p1-simulation`,
 `core-LT5` (étape `settings-coverage`).
@@ -320,7 +320,7 @@ Ce qui reste, dans l'ordre où cela se ferme ; le détail est aux vagues V12 à 
 5. **Le multijoueur et les deux bancs de la porte** : `frame-L9`, `ecs-L9` (C-4), `frame-L8` (C-5)
    (V21) ; puis `core-LT7` et `commandes-L10b` (V22).
 6. **La porte** : la série de mesures de nuit de `ecs-L9`, `frame-L8` et `ordonnanceur-banc-reprise` (DEC-235 ; le troisième par la décision du mainteneur du 2026-12-02, en brouillon, `ordonnanceur.md` amendement 34 point 34), `develop` fusionnée
-   dans `main` et poussée, la CI lue (DEC-089), le rapport `docs/specs/000-etudes/suivi/RAPPORT-P1.md`, STOP-chantier.
+   dans `main` et poussée, la CI lue (DEC-089), le rapport `docs/specs/000-suivi/RAPPORT-P1.md`, STOP-chantier.
 7. **Après la porte** (DEC-235) : les sept autres lots de bancs (`core-L9`, `commandes-L9` après
    `commandes-L10b`, `ordonnanceur-L6`, `ecs-L11`, `frame-L10`, `reglages-L7`, `scene-L9`), écrits et
    mesurés quand la machine est libre ; le rapport de P1 les dit reportés.

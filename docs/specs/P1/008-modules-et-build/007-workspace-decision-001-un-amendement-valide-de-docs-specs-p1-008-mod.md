@@ -432,7 +432,7 @@ DEC-100 nomme, seraient refusés par le contrôle des langages étendu :
 |--------|------|-----------------------|
 | `tools/gen-carte-crates.sh` | écrit `docs/regles/crates.md` depuis `tools/crates.tsv` | porté : `dev.crate_map.generate` (`persist`), dans `tools/conformity/` (il ne lit que la table) ; le titre `### Couche N` qu'il écrit et que `crate-graph` lit devient **une seule constante**, partagée : le risque du §3.3 (deux constantes à changer dans le même commit) disparaît |
 | `tools/gen-index-specs.sh` | écrit `docs/specs/000-etudes/index-des-etudes.md` et `docs/specs/000-etudes/001-core/etude-reference.md` depuis les specs | porté : `dev.spec_index.generate` (`persist`), même paquet ; le texte des deux fichiers produits vit dans le code, comme aujourd'hui dans le script |
-| `tools/gen-squelette.sh` | crée les crates de la table qui n'existent pas, sans toucher aux autres | porté : `dev.crate_skeleton.create` (`persist`, dans `xtask`) ; `docs/specs/000-etudes/suivi/plan-action.md` le cite, l'agent qui conduit le raccorde |
+| `tools/gen-squelette.sh` | crée les crates de la table qui n'existent pas, sans toucher aux autres | porté : `dev.crate_skeleton.create` (`persist`, dans `xtask`) ; `docs/specs/000-suivi/059-plan-action.md` le cite, l'agent qui conduit le raccorde |
 | `tools/normaliser-etudes.sh` | remet en forme l'en-tête des études (chemins locaux, renvois, note DEC-057) | retiré : ses trois corrections deviennent trois refus du contrôle (chemins locaux, section 3 ; renvoi et note manquants, section 4 étendue aux études de `docs/references/`) ; l'auteur d'une étude corrige à la main ce que le contrôle lui nomme |
 
 Les fichiers produits doivent être identiques à ceux des scripts au moment du portage

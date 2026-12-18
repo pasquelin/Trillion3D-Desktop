@@ -216,7 +216,7 @@ Apple avant chaque design :
 2. Vérifier les capacités Metal listées ci-dessus.
 3. Rédiger les quatre designs, relecture de conformité, **STOP-design** pour chacun.
 4. Après validation : implémenter par lots, en parallèle, mesurer, comparer avec l'app de référence.
-5. `docs/specs/000-etudes/suivi/RAPPORT-P10.md`, puis **STOP-chantier**.
+5. `docs/specs/000-suivi/RAPPORT-P10.md`, puis **STOP-chantier**.
 
 ## Après P10
 

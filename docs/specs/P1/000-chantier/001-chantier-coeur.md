@@ -47,7 +47,7 @@ Ordre conseillé : `core.md` et `commandes.md` d'abord (les autres en dépendent
 
 ## Reçu de P0
 
-Ce que le rapport de P0 demande d'inscrire ici (`docs/specs/000-etudes/suivi/RAPPORT-P0.md`, section 9 ;
+Ce que le rapport de P0 demande d'inscrire ici (`docs/specs/000-suivi/RAPPORT-P0.md`, section 9 ;
 accord du mainteneur, DEC-091). Chaque point nomme le design de P1 qui le porte.
 
 | Reçu de P0 | Design de P1 |
@@ -347,7 +347,7 @@ Constats de lecture de l'app de référence que le design doit dépasser, pas co
   partie partagent un repère d'origine zéro).
 - La détection de ce qui a changé dans un objet répliqué se fait par marquage explicite ou
   par sondage, avec un masque par membre. La détection de changement de l'ECS doit
-  servir aussi la réplication, sans second mécanisme (`docs/specs/000-etudes/028-reseau/etude-reference.md`, flux 6,
+  servir aussi la réplication, sans second mécanisme (`docs/specs/000-etudes/028-reseau/001-etude-reference.md`, flux 6,
   EX-22 à EX-28).
 
 **Modules, pour `core.md`**
@@ -378,7 +378,7 @@ Constats de lecture de l'app de référence que le design doit dépasser, pas co
    attendent les sept validations, et tout lot qui en dépend aussi (`docs/specs/P1/000-chantier/003-lots.md`,
    §2.1, « Ce que chaque validation ouvre »).
 6. **Mesurer** : bancs, tests d'allocation, test de parité.
-7. **Rapport** `docs/specs/000-etudes/suivi/RAPPORT-P1.md`, puis **STOP-chantier**.
+7. **Rapport** `docs/specs/000-suivi/RAPPORT-P1.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

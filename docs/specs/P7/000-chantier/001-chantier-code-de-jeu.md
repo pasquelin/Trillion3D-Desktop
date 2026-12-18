@@ -202,7 +202,7 @@ les commandes, pas par un langage visuel.
 1. Relire les deux specs ; lever les `[à vérifier]` décisifs.
 2. Rédiger les trois designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots, mesurer.
-4. `docs/specs/000-etudes/suivi/RAPPORT-P7.md`, puis **STOP-chantier**.
+4. `docs/specs/000-suivi/RAPPORT-P7.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

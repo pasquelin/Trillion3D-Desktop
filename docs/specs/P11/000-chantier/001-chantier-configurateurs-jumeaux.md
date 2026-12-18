@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **But** | Faire du moteur un outil d'architecture et d'industrie : configurateurs de produits, jumeaux numériques branchés sur des données en direct, revue en réalité virtuelle, très grandes maquettes (bâtiments, usines), le tout bâti sur les modules des chantiers précédents. |
-| **Spec d'entrée** | aucune spec de l'app de référence nouvelle ; la référence est l'étude `docs/specs/000-etudes/023-jeu-livre/etudes/etude-usages-hors-jeu.md` |
-| **Études d'entrée** | `docs/specs/000-etudes/023-jeu-livre/etudes/etude-usages-hors-jeu.md` (DEC-177, DEC-181 à DEC-184) ; à connaître : `etude-rendu.md`, `etude-assets-streaming.md`, `etude-multijoueur.md` |
+| **Spec d'entrée** | aucune spec de l'app de référence nouvelle ; la référence est l'étude `docs/specs/000-etudes/023-jeu-livre/012-etudes-etude-usages-hors-jeu.md` |
+| **Études d'entrée** | `docs/specs/000-etudes/023-jeu-livre/012-etudes-etude-usages-hors-jeu.md` (DEC-177, DEC-181 à DEC-184) ; à connaître : `etude-rendu.md`, `etude-assets-streaming.md`, `etude-multijoueur.md` |
 | **Designs à produire** | `configurateurs.md`, `jumeaux-numeriques.md`, `revue-et-maquettes.md` |
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P10 validé ; s'appuie sur P1 (variantes et surcharges de `scene.md`, charge à la demande, commandes), P2 (module `xr`), P3 (stéréo multivue), P4 (import glTF, USD, STEP, IFC, 3D Tiles), P6 (grandes maquettes, `f64`), P6e (export d'images et de vidéo), P8 (panneaux de l'éditeur), P9 (revue à plusieurs) |
@@ -106,7 +106,7 @@ capteur, visité par deux clients, piloté par commandes.
 1. Relire l'étude ; lancer les bancs `prep-*` ; choisir par banc les bibliothèques de liaison.
 2. Rédiger les trois designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots, mesurer.
-4. `docs/specs/000-etudes/suivi/RAPPORT-P11.md`, puis **STOP-chantier**.
+4. `docs/specs/000-suivi/RAPPORT-P11.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

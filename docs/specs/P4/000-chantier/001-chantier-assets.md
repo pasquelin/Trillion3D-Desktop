@@ -142,7 +142,7 @@ un asset, le tout par commandes.
   qu'à la mise en conteneur.
 
 **Chargement et streaming**
-- Voir `docs/specs/000-etudes/017-assets-chargement-et-streaming/etude-reference.md` : cas de chargement bloquant forcé,
+- Voir `docs/specs/000-etudes/017-assets-chargement-et-streaming/001-etude-reference.md` : cas de chargement bloquant forcé,
   étapes de finalisation sur le thread de jeu, rôle du ramasse-miettes au déchargement.
 
 ## Déroulé
@@ -150,7 +150,7 @@ un asset, le tout par commandes.
 1. Relire les specs ; lever les `[à vérifier]` décisifs.
 2. Rédiger les deux designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots, mesurer.
-4. `docs/specs/000-etudes/suivi/RAPPORT-P4.md`, puis **STOP-chantier**.
+4. `docs/specs/000-suivi/RAPPORT-P4.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

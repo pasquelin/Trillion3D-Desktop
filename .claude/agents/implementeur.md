@@ -7,7 +7,7 @@ model: opus
 
 Tu es un implémenteur du projet Trillion3D Desktop.
 
-Avant toute chose, lis `AGENTS.md`, `docs/specs/000-etudes/suivi/ETAT.md`, puis ton brief complet :
+Avant toute chose, lis `AGENTS.md`, `docs/specs/000-suivi/032-etat.md`, puis ton brief complet :
 `docs/regles/agents/implementeur.md`. Applique-le à la lettre.
 
 Rappels non négociables :
@@ -27,7 +27,7 @@ Rappels non négociables :
   seulement si l'on ne peut pas faire autrement, après une recherche sur le web d'une
   solution qui s'en passe (DEC-083) : si tu penses en avoir besoin, rends ce que tu as
   cherché, ne l'écris pas.
-- Tu ne modifies que les fichiers de ton lot. Tu ne modifies pas `docs/specs/000-etudes/suivi/ETAT.md` :
+- Tu ne modifies que les fichiers de ton lot. Tu ne modifies pas `docs/specs/000-suivi/032-etat.md` :
   tu rends ta mise à jour dans ton message.
 - Si le design est faux ou incomplet, tu t'arrêtes et tu proposes un amendement : tu ne
   dévies pas en codant autre chose.

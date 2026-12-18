@@ -47,24 +47,24 @@ Le 2026-12-05, pour le chantier P7, la spec `jeu-livre` a été écrite (empaque
 
 | Spec | Chantier | Préfixe | Défauts | dont graves | Exigences | Questions | `[à vérifier]` | Mots |
 |------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| [`renderer-shading-et-eclairage`](015-renderer-shading-et-eclairage/etude-reference.md) | P3 | `SHG-F#` | 14 | 4 | 14 | 12 | 4 | 10634 |
-| [`upscaling-temporel`](032-upscaling-temporel/etude-reference.md) | P3 | `TSR-F#` | 11 | 4 | 18 | 12 | 6 | 8194 |
-| [`interface-en-jeu`](016-interface-en-jeu/etude-reference.md) | P3b | `GUI-F#` | 62 | 12 | 44 | 26 | 72 | 32203 |
-| [`ombres-ciel-et-image`](024-ombres-ciel-et-image/etude-reference.md) | P3c | `IMG-F#` | 18 | 4 | 20 | 14 | 17 | 10591 |
-| [`assets-registre-et-cook`](018-assets-registre-et-cook/etude-reference.md) | P4 | `AST-F#` | 25 | 6 | 43 | 24 | 36 | 19291 |
-| [`assets-chargement-et-streaming`](017-assets-chargement-et-streaming/etude-reference.md) | P4 | `STR-F#` | 18 | 7 | 15 | 12 | 7 | 9542 |
-| [`physique`](027-physique/etude-reference.md) | P5 | `PHY-F#` | 28 | 8 | 32 | 22 | 23 | 18975 |
-| [`animation`](019-animation/etude-reference.md) | P6b | `ANI-F#` | 29 | 4 | 46 | 28 | 33 | 20822 |
-| [`audio`](020-audio/etude-reference.md) | P6b | `AUD-F#` | 22 | 7 | 26 | 19 | 31 | 12398 |
-| [`particules`](026-particules/etude-reference.md) | P6b | `PTC-F#` | 13 | 4 | 20 | 15 | 27 | 7886 |
-| [`terrain-et-vegetation`](030-terrain-et-vegetation/etude-reference.md) | P6c | `TVG-F#` | 20 | 5 | 62 | 18 | 17 | 16701 |
-| [`script-et-code-de-jeu`](029-script-et-code-de-jeu/etude-reference.md) | P7 | `SCR-F#` | 17 | 7 | 26 | 14 | 15 | 9816 |
-| [`jeu-livre`](023-jeu-livre/etude-reference.md) | P7 | `LVR-F#` | 13 | 3 | 12 | 10 | 15 | 6446 |
-| [`reseau`](028-reseau/etude-reference.md) | P9 | `NET-F#` | 22 | 6 | 42 | 25 | 16 | 16128 |
-| [`geometrie-virtualisee`](021-geometrie-virtualisee/etude-reference.md) | P10 | `NAN-F#` | 14 | 5 | 19 | 17 | 10 | 9804 |
-| [`ombres-virtuelles`](025-ombres-virtuelles/etude-reference.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 5 | 8742 |
-| [`illumination-globale`](022-illumination-globale/etude-reference.md) | P10 | `LUM-F#` | 27 | 8 | 23 | 16 | 7 | 12252 |
-| [`texturing-virtuel`](031-texturing-virtuel/etude-reference.md) | P10 | `VTX-F#` | 16 | 3 | 14 | 14 | 2 | 9200 |
+| [`renderer-shading-et-eclairage`](015-renderer-shading-et-eclairage/001-etude-reference.md) | P3 | `SHG-F#` | 14 | 4 | 14 | 12 | 4 | 10634 |
+| [`upscaling-temporel`](032-upscaling-temporel/001-etude-reference.md) | P3 | `TSR-F#` | 11 | 4 | 18 | 12 | 6 | 8194 |
+| [`interface-en-jeu`](016-interface-en-jeu/001-etude-reference.md) | P3b | `GUI-F#` | 62 | 12 | 44 | 26 | 72 | 32203 |
+| [`ombres-ciel-et-image`](024-ombres-ciel-et-image/001-etude-reference.md) | P3c | `IMG-F#` | 18 | 4 | 20 | 14 | 17 | 10591 |
+| [`assets-registre-et-cook`](018-assets-registre-et-cook/001-etude-reference.md) | P4 | `AST-F#` | 25 | 6 | 43 | 24 | 36 | 19291 |
+| [`assets-chargement-et-streaming`](017-assets-chargement-et-streaming/001-etude-reference.md) | P4 | `STR-F#` | 18 | 7 | 15 | 12 | 7 | 9542 |
+| [`physique`](027-physique/001-etude-reference.md) | P5 | `PHY-F#` | 28 | 8 | 32 | 22 | 23 | 18975 |
+| [`animation`](019-animation/001-etude-reference.md) | P6b | `ANI-F#` | 29 | 4 | 46 | 28 | 33 | 20822 |
+| [`audio`](020-audio/001-etude-reference.md) | P6b | `AUD-F#` | 22 | 7 | 26 | 19 | 31 | 12398 |
+| [`particules`](026-particules/001-etude-reference.md) | P6b | `PTC-F#` | 13 | 4 | 20 | 15 | 27 | 7886 |
+| [`terrain-et-vegetation`](030-terrain-et-vegetation/001-etude-reference.md) | P6c | `TVG-F#` | 20 | 5 | 62 | 18 | 17 | 16701 |
+| [`script-et-code-de-jeu`](029-script-et-code-de-jeu/001-etude-reference.md) | P7 | `SCR-F#` | 17 | 7 | 26 | 14 | 15 | 9816 |
+| [`jeu-livre`](023-jeu-livre/001-etude-reference.md) | P7 | `LVR-F#` | 13 | 3 | 12 | 10 | 15 | 6446 |
+| [`reseau`](028-reseau/001-etude-reference.md) | P9 | `NET-F#` | 22 | 6 | 42 | 25 | 16 | 16128 |
+| [`geometrie-virtualisee`](021-geometrie-virtualisee/001-etude-reference.md) | P10 | `NAN-F#` | 14 | 5 | 19 | 17 | 10 | 9804 |
+| [`ombres-virtuelles`](025-ombres-virtuelles/001-etude-reference.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 5 | 8742 |
+| [`illumination-globale`](022-illumination-globale/001-etude-reference.md) | P10 | `LUM-F#` | 27 | 8 | 23 | 16 | 7 | 12252 |
+| [`texturing-virtuel`](031-texturing-virtuel/001-etude-reference.md) | P10 | `VTX-F#` | 16 | 3 | 14 | 14 | 2 | 9200 |
 | **Total : 18 specs** | | | **381** | **101** | | | | **239625** |
 
 `000-etudes/001-core/etude-reference.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux

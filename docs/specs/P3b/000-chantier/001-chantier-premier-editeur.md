@@ -65,7 +65,7 @@ y voit se décrit en mots propres ; aucun nom de panneau ou d'outil n'en sort.
 
 L'interface suit la **charte visuelle** de l'éditeur de Trillion3D : surfaces, accent,
 densité, jetons de design, règles de panneau, comportement des composants. L'étude
-`docs/specs/000-etudes/016-interface-en-jeu/etudes/trillion3d-interface.md` en donne les valeurs. Toutes sont des
+`docs/specs/000-etudes/016-interface-en-jeu/005-etudes-trillion3d-interface.md` en donne les valeurs. Toutes sont des
 **réglages** (règle n°4) : le style de Trillion3D est le défaut, pas une constante.
 
 **On ne réinvente pas l'interface (DEC-081).** L'éditeur reprend les panneaux, la
@@ -231,7 +231,7 @@ commande.
 2. Rédiger `interface-de-jeu.md`, relecture de conformité, **STOP-design**.
 3. Rédiger `editeur.md`, relecture de conformité, **STOP-design**.
 4. Après validation : implémenter par lots, mesurer.
-5. `docs/specs/000-etudes/suivi/RAPPORT-P3b.md`, puis **STOP-chantier**.
+5. `docs/specs/000-suivi/RAPPORT-P3b.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

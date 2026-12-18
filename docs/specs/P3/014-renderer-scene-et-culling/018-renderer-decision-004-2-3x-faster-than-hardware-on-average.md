@@ -254,7 +254,7 @@ Index : [renderer.md](001-renderer-sommaire-et-validation.md) · [amendements](R
       d'absence : la recherche de brevets est une condition des lots sur la carte.
     - **Pour le lecteur de specs** (f-12) : `geometrie-virtualisee.md` §2 dit « erreur géométrique » quand
       §4.1 point 4 dit l'erreur pondérée par les attributs ; à corriger.
-    - **`docs/specs/000-etudes/suivi/ETAT.md`** : remis comme sur `develop` (f-h) ; l'agent qui conduit écrit l'état.
+    - **`docs/specs/000-suivi/032-etat.md`** : remis comme sur `develop` (f-h) ; l'agent qui conduit écrit l'état.
     - **Le codeur de `ruzstd`** : ses niveaux et son taux sont à vérifier au lot ; le chiffre de décodage
       de `lz4_flex` et `ruzstd` sur nos blocs n'est pas publié : mesuré par `bench/geometrie-compacte`.
     - **La part retirée par les écarts** sur des sommets déjà quantifiés (30 à 40 % supposés) n'a aucune

@@ -14,8 +14,8 @@ Tu reprends la **conduite du chantier P1** de Trillion3D Desktop, un moteur de j
 de cette page sont relatifs à la racine du dépôt ; les chemins locaux de la machine (source
 de l'app de référence, Trillion3D) sont dans `.ue-ref/chemins.md`, non versionné. Le mainteneur est Alban.
 
-**Avant toute action, lis dans cet ordre :** `CLAUDE.md`, `AGENTS.md`, `docs/specs/000-etudes/suivi/ETAT.md`,
-`docs/specs/P1/000-chantier/001-chantier-coeur.md`, `docs/regles/agents/README.md`, `docs/specs/000-etudes/suivi/decisions.md` (jusqu'à
+**Avant toute action, lis dans cet ordre :** `CLAUDE.md`, `AGENTS.md`, `docs/specs/000-suivi/032-etat.md`,
+`docs/specs/P1/000-chantier/001-chantier-coeur.md`, `docs/regles/agents/README.md`, `docs/specs/000-suivi/052-decisions.md` (jusqu'à
 DEC-106). Ces règles l'emportent sur cette page. Les plus importantes, à ne jamais enfreindre :
 
 - **Les portes sont au mainteneur.** Tu n'écris jamais `Statut : VALIDÉ` ni rien dans un
@@ -56,7 +56,7 @@ DEC-106). Ces règles l'emportent sur cette page. Les plus importantes, à ne ja
 ### P0 — terminé
 P0 est accepté par le mainteneur (DEC-091), fusionné dans `develop` et dans `main`
 (`main` = `origin/main` = `c544f6e`). Il ne reste que deux gestes **du mainteneur**, pas
-de toi : remplir le bloc « Validation » de `docs/specs/000-etudes/suivi/RAPPORT-P0.md`, et (quand il le
+de toi : remplir le bloc « Validation » de `docs/specs/000-suivi/RAPPORT-P0.md`, et (quand il le
 veut) vérifier l'affichage de Tracy (`docs/help/en/tools/profiling.md`). Les 27 « choix faits en
 son absence » de P0 lui ont été reposés un par un : 25 gardés, 2 changés (voir §3.3).
 
@@ -193,7 +193,7 @@ fois) refusé par l'auteur, mesure à l'appui (~1 s par lancement) : accepté.
 
 ## 3. Les réponses du mainteneur (2026-11-17), à écrire dans le dépôt
 
-Rien de ceci n'est encore dans le dépôt. **Ajoute à `docs/specs/000-etudes/suivi/decisions.md` une décision
+Rien de ceci n'est encore dans le dépôt. **Ajoute à `docs/specs/000-suivi/052-decisions.md` une décision
 par sujet, à partir de DEC-107**, au format des précédentes (décision en gras, citation du
 mainteneur, portée, fichiers touchés). Puis fais amender les designs concernés par leur
 architecte (`architecte`, opus) — un design `SOUMIS` qui change repasse sous ta relecture et
@@ -353,7 +353,7 @@ seul écrit `Statut : VALIDÉ`.
 3. **Mesures** (sous-agent `mesures`) : bancs annoncés des designs, tests d'allocation, test
    de parité des commandes ; C-2 et C-8 par tests bloquants, C-4 et C-5 mesurés ; seuils du
    temps de compilation fixés (core Q5) ; les chiffres de C-1 refaits avec Rust 1.100.
-4. **Rapport** `docs/specs/000-etudes/suivi/RAPPORT-P1.md` (gabarit `docs/regles/gabarits/rapport.md`), puis
+4. **Rapport** `docs/specs/000-suivi/RAPPORT-P1.md` (gabarit `docs/regles/gabarits/rapport.md`), puis
    fusion de `develop` dans `main`, push de `main`, lecture du résultat de la CI (corriger
    si elle échoue, l'écrire au rapport), `ETAT.md`, et **arrêt à STOP-chantier**. Ne
    démarre pas P2.
@@ -390,6 +390,6 @@ manque, dis-le et arrête-toi. Sa forme dans ce dépôt :
 
 À chaque étape notable (lot fusionné et en ligne, banc mesuré, design représenté), une ou
 deux phrases en mots simples : ce qui est fait, ce que ça change pour lui, ce qui vient
-ensuite. Tiens `docs/specs/000-etudes/suivi/ETAT.md` à jour (toi seul l'écris), journal compris. Si une
+ensuite. Tiens `docs/specs/000-suivi/032-etat.md` à jour (toi seul l'écris), journal compris. Si une
 décision nouvelle lui revient, un questionnaire à options, recommandation en premier ; le
 travail qui n'en dépend pas continue.

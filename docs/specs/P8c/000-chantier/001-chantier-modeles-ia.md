@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **But** | L'éditeur télécharge des modèles d'IA sur geste de la personne et les fait tourner en local, dans un processus séparé et sans réseau, sans jamais gêner la vue 3D. |
-| **Entrée** | `docs/specs/000-etudes/023-jeu-livre/etudes/etude-modeles-ia.md` : l'audit d'une application tierce qui fait déjà cela (catalogue, téléchargement, exécution). Aucune spec de l'app de référence. |
+| **Entrée** | `docs/specs/000-etudes/023-jeu-livre/005-etudes-etude-modeles-ia.md` : l'audit d'une application tierce qui fait déjà cela (catalogue, téléchargement, exécution). Aucune spec de l'app de référence. |
 | **Design à produire** | `modeles-ia.md` |
 | **Porte** | **STOP-design**. |
 | **Dépend de** | P8 validé ; s'appuie sur P1 (commandes, réglages), P3b (panneau d'éditeur) et P6b (animation) |
@@ -136,7 +136,7 @@ le charger, l'interroger, le décharger, le supprimer.
 2. Banc de préparation, puis rédiger le design, avec le banc et ses chiffres ; relecture de
    conformité ; **STOP-design**.
 3. Après validation : implémenter par lots, mesurer.
-4. `docs/specs/000-etudes/suivi/RAPPORT-P8c.md`, puis **STOP-chantier**.
+4. `docs/specs/000-suivi/RAPPORT-P8c.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

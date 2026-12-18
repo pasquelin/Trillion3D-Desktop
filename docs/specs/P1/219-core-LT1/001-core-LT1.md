@@ -15,4 +15,4 @@ Source : `docs/specs/P1/000-chantier/027-lots-suite-passes-de-lt-core-md-14-work
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-etudes/suivi/ETAT*`)
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

@@ -2,8 +2,8 @@
 description: Résume l'état du projet et la prochaine action possible
 ---
 
-Lis `docs/specs/000-etudes/suivi/ETAT.md`, `docs/specs/000-etudes/suivi/decisions.md` (questions ouvertes) et, si un chantier
-est en cours, son brief dans `docs/specs/000-etudes/suivi/`.
+Lis `docs/specs/000-suivi/032-etat.md`, `docs/specs/000-suivi/052-decisions.md` (questions ouvertes) et, si un chantier
+est en cours, son brief dans `docs/specs/000-suivi/`.
 
 Réponds en français, brièvement :
 

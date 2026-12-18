@@ -127,7 +127,7 @@ verrouillables, et le pilote de fusion ; le texte n'est jamais verrouillé, DEC-
 Décision du mainteneur (DEC-136, DEC-137) et sa précision du 2026-11-18 : tout est pensé pour
 le multijoueur dès P1 ; un jeu solo peut retirer les modules du réseau et du serveur et ne
 paie rien pour eux. Sources : `docs/specs/P9/000-chantier/001-chantier-reseau.md`, `docs/specs/P9b/000-chantier/001-chantier-serveurs.md`, l'étude
-`docs/specs/000-etudes/028-reseau/etudes/etude-multijoueur.md`. Le design reste `SOUMIS`.
+`docs/specs/000-etudes/028-reseau/002-etudes-etude-multijoueur.md`. Le design reste `SOUMIS`.
 
 | Point | Ce qui a changé | Sections touchées |
 |-------|-----------------|-------------------|

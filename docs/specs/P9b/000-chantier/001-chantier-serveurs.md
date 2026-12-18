@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **But** | Extraire du jeu son serveur de simulation, le déployer sur autant de machines qu'il faut pour des millions de joueurs répartis en canaux de jeu, et écrire le protocole qui le relie aux services en ligne du projet Trillion3D Server. |
-| **Entrée** | `docs/specs/000-etudes/028-reseau/etudes/etude-multijoueur.md` (étude des techniques et des architectures, sur le web) ; à connaître : `docs/specs/000-etudes/028-reseau/etude-reference.md`, le design `reseau.md` de P9 |
+| **Entrée** | `docs/specs/000-etudes/028-reseau/002-etudes-etude-multijoueur.md` (étude des techniques et des architectures, sur le web) ; à connaître : `docs/specs/000-etudes/028-reseau/001-etude-reference.md`, le design `reseau.md` de P9 |
 | **Design à produire** | `serveurs.md` |
 | **Porte** | **STOP-design**. |
 | **Dépend de** | P9 validé ; s'appuie sur P1 (modules, commandes, réglages, monde, boucle de temps), P7 (programme livré, code de jeu) et P9 (transport, réplication) |
@@ -103,7 +103,7 @@ par commandes.
 1. Lire l'étude ; lever les questions décisives auprès du mainteneur.
 2. Rédiger `serveurs.md` avec `reseau.md` de P9, relecture de conformité, **STOP-design**.
 3. Après validation : implémenter par lots, mesurer.
-4. `docs/specs/000-etudes/suivi/RAPPORT-P9b.md`, puis **STOP-chantier**.
+4. `docs/specs/000-suivi/RAPPORT-P9b.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

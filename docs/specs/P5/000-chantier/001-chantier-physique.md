@@ -107,14 +107,14 @@ design reprend ce contrat, pas l'implémentation. Points à traiter explicitemen
   impose. Ces points se lisent dans la documentation de Jolt, pas dans le source
   de l'app de référence.
 
-Voir `docs/specs/000-etudes/027-physique/etude-reference.md` pour le détail.
+Voir `docs/specs/000-etudes/027-physique/001-etude-reference.md` pour le détail.
 
 ## Déroulé
 
 1. Relire la spec ; lever les `[à vérifier]` décisifs.
 2. Rédiger le design, relecture de conformité, **STOP-design**.
 3. Après validation : implémenter par lots, mesurer.
-4. `docs/specs/000-etudes/suivi/RAPPORT-P5.md`, puis **STOP-chantier**.
+4. `docs/specs/000-suivi/RAPPORT-P5.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

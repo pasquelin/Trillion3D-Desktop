@@ -311,6 +311,6 @@ d'`editeur-langues-systeme`, qui l'attend (17.10).
 ce qu'il possède ; chaque demande va au design qui possède le mécanisme, avec ce qu'elle doit tenir ; **les gardiens**
 : D1 et D2 sont portées par l'agent qui conduit à la validation de l'amendement 14, qui les reprend ou les refuse par
 écrit ; D3 avec la réserve du §13.11 d'`interface-de-jeu.md` ; D4 est inscrite par l'agent qui conduit, à la
-validation de cet amendement, dans le tableau des exigences pour les designs à venir de `docs/specs/000-etudes/suivi/ETAT.md` et dans
+validation de cet amendement, dans le tableau des exigences pour les designs à venir de `docs/specs/000-suivi/032-etat.md` et dans
 « Ce que `application-native.md` doit établir » de `docs/specs/P7/000-chantier/001-chantier-code-de-jeu.md`).
 

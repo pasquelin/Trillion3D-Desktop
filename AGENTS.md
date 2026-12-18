@@ -17,7 +17,7 @@ ni un plafond : le moteur natif doit être bien plus puissant, on ne bride qu'à
 et ses noms n'engagent pas le moteur — la correspondance se fait à l'export (DEC-060).
 
 Document d'autorité : `docs/regles/00-brief.md`. Cette page en est le résumé opérationnel.
-Avant d'agir, lis aussi `docs/specs/000-etudes/suivi/ETAT.md` : il dit où en est le projet.
+Avant d'agir, lis aussi `docs/specs/000-suivi/032-etat.md` : il dit où en est le projet.
 
 ## Les quatre règles
 
@@ -34,7 +34,7 @@ Un agent s'arrête à chaque porte et rend la main. Seul le mainteneur la franch
 
 Quand le mainteneur dit qu'il s'absente, l'agent ne pose pas de question et ne s'arrête
 pas pour un doute (DEC-090) : il cherche dans les specs, à défaut il regarde comment font
-les autres applications 3D, il choisit et il consigne son choix dans `docs/specs/000-etudes/suivi/ETAT.md`
+les autres applications 3D, il choisit et il consigne son choix dans `docs/specs/000-suivi/032-etat.md`
 et dans le rapport. Les portes restent au mainteneur, absent ou non.
 
 En cas de doute sur un comportement, que le mainteneur soit là ou non, l'agent cherche
@@ -44,7 +44,7 @@ règle écrite par le mainteneur passe avant.
 
 | Porte | Quand | Condition pour continuer |
 |-------|-------|--------------------------|
-| STOP-P0 | fin de P0 | accord du mainteneur sur `docs/specs/000-etudes/suivi/RAPPORT-P0.md` |
+| STOP-P0 | fin de P0 | accord du mainteneur sur `docs/specs/000-suivi/RAPPORT-P0.md` |
 | STOP-design | chaque design terminé | le bloc « Validation » du design porte `Statut : VALIDÉ` |
 | STOP-chantier | fin de chaque chantier | accord du mainteneur sur le rapport |
 
@@ -94,13 +94,13 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 | Le brief d'origine | `docs/regles/00-brief.md` |
 | **Quoi faire ensuite, dans l'ordre (une case par lot, la première non cochée d'abord)** | `docs/specs/A-FAIRE-DANS-L-ORDRE.md` |
 | **La règle d'organisation (mainteneur, 2026-12-18)** | les specs, les designs (un texte par système, sans amendement à côté) et **une seule liste** : `docs/specs/A-FAIRE-DANS-L-ORDRE.md`. Rien d'autre ne décide de l'ordre. |
-| Où en est le projet | `docs/specs/000-etudes/suivi/ETAT.md` (court : résumé, ouvertes en une ligne, parties dans `docs/specs/000-etudes/suivi/ETAT/`) |
-| L'histoire close du projet | `docs/specs/000-etudes/suivi/ETAT-archive.md` et ses parties (ne se lit qu'au besoin) |
-| Le plan et la ligne de conduite | `docs/specs/000-etudes/suivi/plan-action.md` |
-| Le brief d'un chantier | `docs/specs/000-etudes/suivi/P#-….md` (P0 à P10, plus P3b, P3c, P3d, P6b, P6c, P6d, P6e, P8b, P8c, P9b, P9c et P11) |
-| Les décisions et les questions ouvertes (une ligne chacune) | `docs/specs/000-etudes/suivi/decisions.md` (index) et `docs/specs/000-etudes/suivi/decisions/` (les lignes, par époque) |
-| Le texte intégral des décisions, remplacées comprises | `docs/specs/000-etudes/suivi/decisions-archive.md` (ne se lit qu'au besoin) |
-| Les risques | `docs/specs/000-etudes/suivi/risques.md` |
+| Où en est le projet | `docs/specs/000-suivi/032-etat.md` (court : résumé, ouvertes en une ligne, parties dans `docs/specs/000-suivi/ETAT/`) |
+| L'histoire close du projet | `docs/specs/000-suivi/001-etat-archive.md` et ses parties (ne se lit qu'au besoin) |
+| Le plan et la ligne de conduite | `docs/specs/000-suivi/059-plan-action.md` |
+| Le brief d'un chantier | `docs/specs/000-suivi/P#-….md` (P0 à P10, plus P3b, P3c, P3d, P6b, P6c, P6d, P6e, P8b, P8c, P9b, P9c et P11) |
+| Les décisions et les questions ouvertes (une ligne chacune) | `docs/specs/000-suivi/052-decisions.md` (index) et `docs/specs/000-suivi/decisions/` (les lignes, par époque) |
+| Le texte intégral des décisions, remplacées comprises | `docs/specs/000-suivi/038-decisions-archive.md` (ne se lit qu'au besoin) |
+| Les risques | `docs/specs/000-suivi/060-risques.md` |
 | Les règles | `docs/regles/` |
 | Ton rôle | `docs/regles/agents/<role>.md` |
 | Les gabarits (spec, design, rapport, banc) | `docs/regles/gabarits/` |
@@ -108,7 +108,7 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 | Ce que fait Trillion3D : la cible web, et des notions | `docs/references/`, `docs/regles/11-trillion3d.md` |
 | La documentation technique, rangée par langue (anglais d'abord) | `docs/help/` |
 | L'architecture Rust, système par système | `docs/design/<x>.md` (index) et ses parties dans `docs/design/<x>/` : **le design est le seul texte qui fait foi** ; les anciens amendements y sont reversés, puis supprimés (ordre du mainteneur du 2026-12-18) |
-| Les rapports de chantier (un `RAPPORT-P#.md` écrit à chaque porte) | `docs/specs/000-etudes/suivi/` |
+| Les rapports de chantier (un `RAPPORT-P#.md` écrit à chaque porte) | `docs/specs/000-suivi/` |
 | Le découpage en crates | `docs/regles/crates.md` |
 | La machine de mesure | `docs/regles/08-machine-de-reference.md` |
 

@@ -4,7 +4,7 @@
 |---|---|
 | **But** | Les matières qui font croire à un visage et à un vêtement : peau, cheveux et fourrure, yeux, tissu. Chacune a son chemin borné, son repli par palier de matériel et son banc. |
 | **Spec d'entrée** | aucune spec de l'app de référence nouvelle : l'étude suffit, pas de lecture supplémentaire (DEC-162). À connaître : `renderer-shading-et-eclairage.md` |
-| **Études d'entrée** | `docs/specs/000-etudes/015-renderer-shading-et-eclairage/etudes/etude-matieres-eclairage.md` (matières difficiles, nombreuses lumières, tables « capacité, chemin, repli » ; DEC-159, DEC-162), `docs/specs/000-etudes/015-renderer-shading-et-eclairage/etudes/etude-brevets-rendu.md` (brevets de la peau, des cheveux et des LTC ; DEC-166), `docs/specs/000-etudes/025-ombres-virtuelles/etudes/etude-ombres.md` (ombres des cheveux : visibilité cuite, volume, proxy ; DEC-162) |
+| **Études d'entrée** | `docs/specs/000-etudes/015-renderer-shading-et-eclairage/005-etudes-etude-matieres-eclairage.md` (matières difficiles, nombreuses lumières, tables « capacité, chemin, repli » ; DEC-159, DEC-162), `docs/specs/000-etudes/015-renderer-shading-et-eclairage/002-etudes-etude-brevets-rendu.md` (brevets de la peau, des cheveux et des LTC ; DEC-166), `docs/specs/000-etudes/025-ombres-virtuelles/002-etudes-etude-ombres.md` (ombres des cheveux : visibilité cuite, volume, proxy ; DEC-162) |
 | **Designs à produire** | `peau-et-yeux.md`, `cheveux-et-tissu.md` |
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P3c validé ; s'appuie sur P3 (visibility buffer, éclairage, niveaux de rendu) et sur P3c (ombres, transparence, image finale) |
@@ -117,7 +117,7 @@ chemin ; ce qui ne s'exécute pas ici est « conçu sans être mesuré » (DEC-1
 1. Relire les trois études d'entrée ; lire les brevets « non tranchés » concernés.
 2. Rédiger les deux designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots, mesurer.
-4. `docs/specs/000-etudes/suivi/RAPPORT-P3d.md`, puis **STOP-chantier**.
+4. `docs/specs/000-suivi/RAPPORT-P3d.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

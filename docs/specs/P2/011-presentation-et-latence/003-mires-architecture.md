@@ -182,7 +182,7 @@ durée n'est mesurée (R5).
 - **Le relever revient au mainteneur.** Relever un seuil retire une promesse : DEC-264 le réserve au
   mainteneur, et DEC-080 veut qu'un défaut de performance se corrige, pas qu'il se fige dans un seuil.
   La commande `test_scenes.threshold.raise` existe donc (règle n°3), mais elle exige le numéro de la
-  décision du mainteneur qui l'accorde (dans ce dépôt, une ligne de `docs/specs/000-etudes/suivi/decisions.md`) et la
+  décision du mainteneur qui l'accorde (dans ce dépôt, une ligne de `docs/specs/000-suivi/052-decisions.md`) et la
   raison, porte la classe `destroy` (elle retire une promesse) et passe donc par la confirmation d'une
   personne que `commandes.md` (§3.9.2) impose par défaut sur toute surface d'agent ; elle garde la
   version d'avant (`backup.restore`). Elle écrit le fichier par un travail de fond, qui reçoit

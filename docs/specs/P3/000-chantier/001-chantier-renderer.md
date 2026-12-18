@@ -208,7 +208,7 @@ ne se transpose pas tel quel à Windows.
 2. Vérifier dans la documentation Apple les capacités Metal marquées `[à vérifier en P3]`.
 3. Rédiger les quatre designs, relecture de conformité, **STOP-design** pour chacun.
 4. Après validation : implémenter par lots, mesurer, comparer avec l'app de référence.
-5. `docs/specs/000-etudes/suivi/RAPPORT-P3.md`, puis **STOP-chantier**.
+5. `docs/specs/000-suivi/RAPPORT-P3.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 

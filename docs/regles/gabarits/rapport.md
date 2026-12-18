@@ -1,7 +1,7 @@
 # RAPPORT-P# — <Nom du chantier>
 
 <!--
-Gabarit de rapport de chantier. À déposer dans docs/specs/000-etudes/suivi/RAPPORT-P#.md.
+Gabarit de rapport de chantier. À déposer dans docs/specs/000-suivi/RAPPORT-P#.md.
 Un rapport dit ce qui est vrai, pas ce qui était prévu : un critère non mesuré est écrit
 « non mesuré », un critère manqué est écrit « manqué » avec le chiffre.
 -->
