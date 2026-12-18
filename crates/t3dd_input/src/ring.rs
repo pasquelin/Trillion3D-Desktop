@@ -1757,7 +1757,7 @@ mod tests {
         InputKind, InputRecord, NO_WINDOW, RecordFlags, TEXT_PIECE_BYTES, TouchPhase,
     };
     use crate::settings::Background;
-    use crate::test_support::drained;
+    use crate::test_support::{attached, drained};
 
     /// Rings of `records` records over a board of four slots.
     fn rings(records: usize, max_skew_ms: u32) -> Outcome<InputRings> {
@@ -1805,15 +1805,36 @@ mod tests {
         ring.front(device, 1, InputKind::Key, code, down, at(ns))
     }
 
+    /// A time received at `received_ns`, the system's being `system_ns`.
+    fn dated(received_ns: u64, system_ns: u64) -> EventTime {
+        EventTime {
+            received: Nanos(received_ns),
+            system: Some(Nanos(system_ns)),
+        }
+    }
+
     /// A device of `kind` attached by `ring`, for window 1.
     fn device(
         ring: &mut ProducerRing,
         kind: DeviceKind,
         path: InputPath,
     ) -> Outcome<AttachedDevice> {
-        Ok(ring
-            .attach(kind, path, intern("trial device")?, 1, at(1))
-            .map_err(|refusal| format!("{refusal:?}"))?)
+        attached(ring, kind, path, "trial device", 1, 1)
+    }
+
+    /// The relative records the boundary takes until `until_ns`: the time of each, and whether
+    /// it is the system's.
+    fn relative_seen(rings: &mut InputRings, until_ns: u64) -> Vec<(u64, bool)> {
+        drained(rings, until_ns)
+            .iter()
+            .filter(|record| record.kind == InputKind::Relative)
+            .map(|record| {
+                (
+                    record.at_ns,
+                    record.flags.contains(RecordFlags::SYSTEM_TIME),
+                )
+            })
+            .collect()
     }
 
     #[test]
@@ -1955,26 +1976,31 @@ mod tests {
         let mut raw = rings.open_producer(ProducerKind::Raw).ok_or("open")?;
         let mouse = device(&mut raw, DeviceKind::Mouse, InputPath::RawInput)?;
         let ms = 1_000_000;
-        let dated = |received: u64, system: u64| EventTime {
-            received: Nanos(received * ms),
-            system: Some(Nanos(system * ms)),
-        };
         let step = [1.0, 0.0];
         // A time of the system later than its receipt: refused, the receipt's is taken.
-        raw.motion(mouse, 1, InputKind::Relative, step, dated(100, 120));
+        raw.motion(
+            mouse,
+            1,
+            InputKind::Relative,
+            step,
+            dated(100 * ms, 120 * ms),
+        );
         // Accepted, but earlier than the record before it: raised to its time.
-        raw.motion(mouse, 1, InputKind::Relative, step, dated(101, 60));
-        raw.motion(mouse, 1, InputKind::Relative, step, dated(102, 101));
-        let seen: Vec<(u64, bool)> = drained(&mut rings, 200 * ms)
-            .iter()
-            .filter(|record| record.kind == InputKind::Relative)
-            .map(|record| {
-                (
-                    record.at_ns,
-                    record.flags.contains(RecordFlags::SYSTEM_TIME),
-                )
-            })
-            .collect();
+        raw.motion(
+            mouse,
+            1,
+            InputKind::Relative,
+            step,
+            dated(101 * ms, 60 * ms),
+        );
+        raw.motion(
+            mouse,
+            1,
+            InputKind::Relative,
+            step,
+            dated(102 * ms, 101 * ms),
+        );
+        let seen = relative_seen(&mut rings, 200 * ms);
         assert_eq!(
             seen,
             [(100 * ms, false), (100 * ms, false), (101 * ms, true)]
@@ -2009,11 +2035,7 @@ mod tests {
         let joined: String = pieces.iter().filter_map(InputRecord::text).collect();
         assert_eq!(joined, text);
         // An empty text is no event: nothing written, and its time, refused, not counted.
-        let later = EventTime {
-            received: Nanos(3),
-            system: Some(Nanos(4)),
-        };
-        assert_eq!(ring.text(keys, 1, "", later), Written::Pushed);
+        assert_eq!(ring.text(keys, 1, "", dated(3, 4)), Written::Pushed);
         let status = rings.shared().producer_status(ProducerKind::Window);
         assert_eq!(status.stamp_rejected, 0);
         // A keystroke is one record, the last of its text.
@@ -2296,15 +2318,14 @@ mod tests {
     fn ring_overflow_resyncs_held_buttons() -> Outcome {
         let mut rings = rings(4, 50)?;
         let mut ring = rings.open_producer(ProducerKind::Window).ok_or("open")?;
-        let keyboard = ring
-            .attach(
-                DeviceKind::Keyboard,
-                InputPath::WindowEvents,
-                intern("keys")?,
-                1,
-                at(1),
-            )
-            .map_err(|refusal| format!("{refusal:?}"))?;
+        let keyboard = attached(
+            &mut ring,
+            DeviceKind::Keyboard,
+            InputPath::WindowEvents,
+            "keys",
+            1,
+            1,
+        )?;
         assert_eq!(drained(&mut rings, 1).len(), 1);
         // Key 10 pressed and seen; then the ring fills while the boundary is late: key 10
         // released (lost), keys 20 and 30 pressed (lost).
@@ -2376,20 +2397,15 @@ mod tests {
     fn stamp_rejected_on_skew() -> Outcome {
         let mut rings = rings(16, 5)?;
         let mut ring = rings.open_producer(ProducerKind::Raw).ok_or("open")?;
-        let mouse = ring
-            .attach(
-                DeviceKind::Mouse,
-                InputPath::RawInput,
-                intern("mouse")?,
-                1,
-                at(0),
-            )
-            .map_err(|refusal| format!("{refusal:?}"))?;
+        let mouse = attached(
+            &mut ring,
+            DeviceKind::Mouse,
+            InputPath::RawInput,
+            "mouse",
+            1,
+            0,
+        )?;
         let ms = 1_000_000;
-        let dated = |received: u64, system: u64| EventTime {
-            received: Nanos(received),
-            system: Some(Nanos(system)),
-        };
         let step = [1.0, 0.0];
         // Within the skew: the system's time is kept.
         ring.motion(
@@ -2415,16 +2431,7 @@ mod tests {
             step,
             dated(102 * ms, 90 * ms),
         );
-        let seen: Vec<(u64, bool)> = drained(&mut rings, 200 * ms)
-            .iter()
-            .filter(|record| record.kind == InputKind::Relative)
-            .map(|record| {
-                (
-                    record.at_ns,
-                    record.flags.contains(RecordFlags::SYSTEM_TIME),
-                )
-            })
-            .collect();
+        let seen = relative_seen(&mut rings, 200 * ms);
         assert_eq!(
             seen,
             [(97 * ms, true), (101 * ms, false), (102 * ms, false)]
@@ -2443,15 +2450,14 @@ mod tests {
             rings.sizes,
         );
         let mut ring = rings.open_producer(ProducerKind::Raw).ok_or("open")?;
-        let mouse = ring
-            .attach(
-                DeviceKind::Mouse,
-                InputPath::RawInput,
-                intern("mouse")?,
-                1,
-                at(0),
-            )
-            .map_err(|refusal| format!("{refusal:?}"))?;
+        let mouse = attached(
+            &mut ring,
+            DeviceKind::Mouse,
+            InputPath::RawInput,
+            "mouse",
+            1,
+            0,
+        )?;
         ring.motion(
             mouse,
             1,
@@ -2472,24 +2478,22 @@ mod tests {
         let mut window = rings.open_producer(ProducerKind::Window).ok_or("open")?;
         let mut raw = rings.open_producer(ProducerKind::Raw).ok_or("open")?;
         assert!(rings.open_producer(ProducerKind::Raw).is_none());
-        let keys = window
-            .attach(
-                DeviceKind::Keyboard,
-                InputPath::WindowEvents,
-                intern("keys")?,
-                1,
-                at(1),
-            )
-            .map_err(|refusal| format!("{refusal:?}"))?;
-        let mouse = raw
-            .attach(
-                DeviceKind::Mouse,
-                InputPath::RawInput,
-                intern("mouse")?,
-                1,
-                at(1),
-            )
-            .map_err(|refusal| format!("{refusal:?}"))?;
+        let keys = attached(
+            &mut window,
+            DeviceKind::Keyboard,
+            InputPath::WindowEvents,
+            "keys",
+            1,
+            1,
+        )?;
+        let mouse = attached(
+            &mut raw,
+            DeviceKind::Mouse,
+            InputPath::RawInput,
+            "mouse",
+            1,
+            1,
+        )?;
         let port = open_injection(&mut rings)?;
         raw.motion(mouse, 1, InputKind::Relative, [2.0, 0.0], at(5));
         key(&mut window, keys, 4, true, 3);
@@ -2537,15 +2541,14 @@ mod tests {
     fn detach_releases_then_frees_the_slot_at_the_boundary() -> Outcome {
         let mut rings = rings(16, 50)?;
         let mut ring = rings.open_producer(ProducerKind::Pads).ok_or("open")?;
-        let pad = ring
-            .attach(
-                DeviceKind::Gamepad,
-                InputPath::Gilrs,
-                intern("pad")?,
-                NO_WINDOW,
-                at(1),
-            )
-            .map_err(|refusal| format!("{refusal:?}"))?;
+        let pad = attached(
+            &mut ring,
+            DeviceKind::Gamepad,
+            InputPath::Gilrs,
+            "pad",
+            NO_WINDOW,
+            1,
+        )?;
         ring.front(pad, NO_WINDOW, InputKind::Button, 3, true, at(2));
         ring.axis(pad, NO_WINDOW, 1, 0.5, at(2));
         assert_eq!(ring.detach(pad, InputKind::Button, at(3)), Written::Pushed);
@@ -2575,15 +2578,14 @@ mod tests {
             ring.axis(pad, NO_WINDOW, 1, 0.5, at(6)),
             Written::StaleDevice
         );
-        let again = ring
-            .attach(
-                DeviceKind::Gamepad,
-                InputPath::Gilrs,
-                intern("pad")?,
-                NO_WINDOW,
-                at(7),
-            )
-            .map_err(|refusal| format!("{refusal:?}"))?;
+        let again = attached(
+            &mut ring,
+            DeviceKind::Gamepad,
+            InputPath::Gilrs,
+            "pad",
+            NO_WINDOW,
+            7,
+        )?;
         assert_eq!(again.slot(), pad.slot());
         assert_ne!(again.compact(), pad.compact());
         // An element past what a slot holds is refused too; both refusals are counted.
@@ -2605,15 +2607,14 @@ mod tests {
     fn input_path_allocates_nothing() -> Outcome {
         let mut rings = rings(64, 50)?;
         let mut ring = rings.open_producer(ProducerKind::Window).ok_or("open")?;
-        let keys = ring
-            .attach(
-                DeviceKind::Keyboard,
-                InputPath::WindowEvents,
-                intern("keys")?,
-                1,
-                at(1),
-            )
-            .map_err(|refusal| format!("{refusal:?}"))?;
+        let keys = attached(
+            &mut ring,
+            DeviceKind::Keyboard,
+            InputPath::WindowEvents,
+            "keys",
+            1,
+            1,
+        )?;
         let port = open_injection(&mut rings)?;
         let mut pads = rings.open_producer(ProducerKind::Pads).ok_or("open")?;
         let pad_name = intern("pad")?;
