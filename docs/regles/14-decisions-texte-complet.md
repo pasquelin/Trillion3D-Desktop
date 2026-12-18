@@ -931,3 +931,15 @@ Questions de la spec brouillon `024-ombres-ciel-et-image/008-…`.
 | 026 décalques sur personnages | dans l'animation (019) |
 
 Propriétaires fixés par l'agent qui conduit, pour éviter les doublons entre `015-eclairage-et-matieres` et `024-ombres-ciel-et-image` : 024 possède le soleil (direction, diamètre, éclairement, nombre de soleils), la demande d'ombre d'une lumière (`LightShadow`) et le nom de l'indice de lumière (`LightId`) ; 015 lit ces valeurs.
+
+## DEC-350 — éclairage, jeu livré, physique (2026-12-18)
+
+| Question | Réponse |
+|---|---|
+| 015 arbre de lumières | codé dès maintenant ; seul chemin ; aucune liste de lumières, donc hors des revendications 1 et 11 de AMD US 10,803,655 ; un conseil relit avant toute vente |
+| 015 mode exact | toutes les lumières évaluées sous 16 lumières de vue ; seuil fixé par le banc B-lum-2 |
+| 015 défaut de l'image des surfaces | image intermédiaire de 16 octets (`split`), comme DEC-346 |
+| 023 version de Rust | passer à 1.101 et `trim-paths` au premier lot qui compile un jeu livré |
+| 023 Mac Intel | non par défaut (contre la recommandation) : Apple Silicon seul ; Intel sur demande de l'auteur |
+| 023 mods compilés à la volée sur Mac | réglage de l'auteur, éteint par défaut |
+| 027 origine des grands mondes | par région (plusieurs cellules simulées ensemble) ; écart à la lettre de DEC-330 accordé |
