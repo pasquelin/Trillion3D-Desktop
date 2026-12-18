@@ -178,6 +178,17 @@
 - [ ] chantier P10 — rendu avancé
 - [ ] chantier P11 — configurateurs, jumeaux
 
+## Ranger les anciens amendements dans les designs (DEC-322) — branche `docs/specs-sans-amendements`, avant les specs restantes
+> Choix du mainteneur, 2026-12-18 : finaliser toutes les specs, d'abord ce rangement, puis les specs restantes. Chaque fichier `NNN-<sujet>-decision-…` entre dans le texte de son design, comme pour la boucle d'image ; les validations du mainteneur restent dans le bloc « Validation » ; aucune promesse retirée. Les renvois « amendment N » des commentaires du code changent après la fusion des lots en cours.
+- [ ] `008-modules-et-compilation` (workspace, 63 décisions) — essai de la méthode — **en cours**
+- [ ] `011-affichage-a-l-ecran-et-latence` (presentation, 73 décisions)
+- [ ] `005-ordonnanceur-de-taches` (93 décisions)
+- [ ] `010-carte-graphique` (gpu, 125 décisions)
+- [ ] `007-commandes-et-pilotage` (143 décisions)
+- [ ] `001-socle-du-moteur-et-reglages` (core, 216 décisions)
+- [ ] les renvois « amendement N » des autres specs, de la liste et des règles
+- [ ] les renvois « amendment N » des commentaires du code (après la fusion de `metal-dessin` et de `frame-L7-suite`)
+
 ## Specs restantes (branche `docs/specs-restantes`, DEC-323) — dans l'ordre du plan
 > Chaque sujet : étude d'Unreal finie, recherche sourcée, questions au mainteneur, spec au format de P1, relectures, statut RELUE ; VALIDÉ par le mainteneur. Une case se coche à VALIDÉ.
 ### P3
