@@ -1,0 +1,6 @@
+{"format":"t3dd.script.v1","api_level":0,"catalog":"","modules":["demo"],"seed":"000000000000002a","next":0}
+{"call":"frame.pause","args":{},"track":0,"tick":3000}
+{"call":"frame.step","args":{"steps":30},"track":0,"tick":3001}
+{"call":"frame.resume","args":{},"track":0,"tick":3031}
+{"call":"frame.pause","args":{},"track":0,"tick":6000}
+{"call":"frame.resume","args":{},"track":0,"tick":6001}
