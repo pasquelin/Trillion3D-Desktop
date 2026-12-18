@@ -122,7 +122,9 @@ for every graphics API and on the reference. The
 boundary checks the targets and the arguments of a pass of drawing or of compute: it receives the
 declaration just before the pass opens, so nothing of one tape applies to the next. If it refuses
 the declaration, the command that opens the pass and every command after it in the tape are
-skipped. A read back skipped in any way reads as never written. The realization checks the copies, the fills and the readings back itself, after their
+skipped. A read back skipped in any way reads as never written, when its case was free. If an
+earlier read of the same case was given up while its copy still ran, the case is not free: its
+ticket is then refused with `gpu.readback_not_requested`, on Metal as on the reference. The realization checks the copies, the fills and the readings back itself, after their
 checks of use. A resource used and not declared for that use skips the command with
 `gpu.access_undeclared`, which names the resource.
 See [Checking the order of the work of the graphics card](gpu-validation.md).

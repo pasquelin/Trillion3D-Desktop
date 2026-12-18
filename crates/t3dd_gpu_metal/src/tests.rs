@@ -1053,6 +1053,86 @@ fn a_read_of_a_buffer_without_copy_source_is_skipped_as_on_the_reference() {
     assert_eq!(encoded.commands, 1, "{encoded:?}");
 }
 
+/// `a_skipped_read_leaves_a_case_its_old_writer_holds_unmarked` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 10), as the reference marks it: a ring of one
+/// case; a read encoded into a batch not yet thrown away, then given up, its case back to the layer
+/// while its writer still holds it at the boundary; the next read of that case, skipped by its own
+/// checks, encoded meanwhile. Once the old writer lets the case go, its ticket is refused as never
+/// asked (`gpu.readback_not_requested`), as on the reference, never read `Unwritten`. Fault seen
+/// failing: the mark set whatever holds the case, the ticket read `Unwritten`.
+#[test]
+fn a_skipped_read_leaves_a_case_its_old_writer_holds_unmarked() {
+    // One batch of the background more, open with the first, and its places on each queue.
+    let mut options = DeviceOptions::default();
+    let pools = &mut options.tapes.pools;
+    pools.background = pools.background.saturating_add(1);
+    pools.max_per_queue = pools.max_per_queue.saturating_add(pools.max_growth_factor);
+    let Some(mut card) = Card::with(&options) else {
+        return;
+    };
+    let unreadable = card.buffer(BufferUsage::COPY_DESTINATION);
+    let readable = card.buffer(BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION));
+    card.settle();
+    let ring = card
+        .device
+        .create_readback_ring(1, READ_SLOT_BYTES)
+        .unwrap_or_else(|error| panic!("a ring of one case: {error:?}"));
+    served_until(
+        || card.device.serve_objects(),
+        "the ring becomes ready",
+        || ring.is_ready(&card.device),
+    );
+    let read_tape = |buffer: BufferId| {
+        let mut ticket = None;
+        let tape = copies_tape(
+            &card.device,
+            QueueRole::Main,
+            PassRegion::without(),
+            |pass| {
+                ticket = pass
+                    .read_back(
+                        &ring,
+                        ReadSource::Buffer(BufferRange {
+                            buffer: BufferRef::Buffer(buffer),
+                            offset: 0,
+                            bytes: BUFFER_BYTES,
+                        }),
+                    )
+                    .ok();
+            },
+        );
+        (
+            tape,
+            ticket.unwrap_or_else(|| panic!("a read back is recorded")),
+        )
+    };
+    let (first, given_up) = read_tape(readable);
+    let metal = metal(&card.device);
+    let handles = card.device.handles();
+    let queue = card.device.queues().native(QueueRole::Main);
+    let mut skipped = None;
+    let held = metal.encode_report_holding(&[&first], &handles, queue, || {
+        assert_eq!(ring.abandon(&card.device, given_up), Ok(()));
+        let (second, ticket) = read_tape(unreadable);
+        let report = metal.encode_report(&[&second], &handles, queue);
+        skipped = Some((second, ticket, report));
+    });
+    assert_eq!(held.commands, 1, "{held:?}");
+    let Some((second, ticket, report)) = skipped else {
+        panic!("the second read is encoded while the first batch holds the case");
+    };
+    assert_eq!(
+        report.first_skip,
+        Some(COPY_WITHOUT_SOURCE_USE),
+        "{report:?}"
+    );
+    let answer = ring
+        .try_take(&card.device, ticket, &mut |_| {})
+        .map_err(|refused| refused.error);
+    assert_eq!(answer, Err(GpuError::ReadbackNotRequested));
+    drop(second);
+}
+
 /// A copy between buffers is checked before the boundary, by the checks of the reference and in
 /// its order: the range read inside its buffer, the range written inside its buffer, the use of
 /// the source, the use of the destination, the two ranges apart in one buffer; each refused by

@@ -612,9 +612,12 @@ impl MetalDevice {
     }
 
     /// Marks the slot of the read back `words` names asked, after its command was `encoded` or
-    /// skipped, however it was skipped (by its own checks, with a pass refused, or with its tape),
-    /// as the reference marks it: a slot the boundary then holds free was never written. Not for
-    /// a slot a writer before still holds (`gpu.readback_in_use`), nor for a ring gone.
+    /// skipped, as the reference marks it: a slot the boundary then holds free was never written.
+    /// Encoded, it is marked. Skipped, however it was skipped (by its own checks, with a pass
+    /// refused, or with its tape), it is marked only when the boundary holds it free, a slot given
+    /// up whose writer is done freed first: a slot a writer before still holds, refused
+    /// (`gpu.readback_in_use`) or given up while its copy runs, stays unmarked. Nothing for a
+    /// ring gone.
     fn mark_read_back(
         &self,
         mut words: t3dd_gpu::CommandWords<'_>,
@@ -624,9 +627,19 @@ impl MetalDevice {
             return;
         }
         let (ring, index) = ring_and_slot(&mut words);
-        if let Ok(read) = self.rings.find(ring)
-            && let Ok(ring) = held(&read)
-        {
+        let Ok(read) = self.rings.find(ring) else {
+            return;
+        };
+        let Ok(ring) = held(&read) else {
+            return;
+        };
+        let asked = encoded.is_ok()
+            || self
+                .bridge()
+                .readback_slot_in(ring.native, widen(index))
+                .and_then(|slot| self.bridge().readback_slot_free(slot))
+                .unwrap_or(false);
+        if asked {
             ring.ask(index);
         }
     }
@@ -1268,6 +1281,18 @@ impl MetalDevice {
         handles: &HandleTable<'_>,
         queue: NativeQueue,
     ) -> EncodeReport {
+        self.encode_report_holding(tapes, handles, queue, || {})
+    }
+
+    /// The report of `tapes` encoded into a background batch of `queue`, thrown away once `held`
+    /// ran: `held` runs while the batch, never submitted, still holds what it writes.
+    pub(crate) fn encode_report_holding(
+        &self,
+        tapes: &[&CommandTape],
+        handles: &HandleTable<'_>,
+        queue: NativeQueue,
+        held: impl FnOnce(),
+    ) -> EncodeReport {
         let (case, mut open) = self
             .open_background(queue)
             .unwrap_or_else(|error| panic!("a batch opens: {error:?}"));
@@ -1275,6 +1300,7 @@ impl MetalDevice {
         for tape in tapes {
             self.encode_tape(tape, handles, (case, &mut open), &mut report);
         }
+        held();
         self.discard_in(&mut open.pool, open.batch);
         self.batches().end(case);
         report
