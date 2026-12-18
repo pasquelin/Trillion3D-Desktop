@@ -10,6 +10,15 @@ Every command here belongs to a track (the main track when none is named). A com
 writes applies at the boundary of the next step, before the systems run; a command that reads
 sees the world as that boundary left it, and several reads run at once.
 
+## Where these commands live
+
+The commands of the world are offered by a host that runs the frame loop: a game, the editor,
+a server, any program started with its tracks. Only such a host lends worlds, through its
+tracks, so only its catalogue lists `entity.*`, `component.*` and `world.*`. A host without a
+track — a tool that only serves commands, a program that only declares its modules — does not
+list them at all: `command.list` never offers a command that could only answer
+`command.unavailable`.
+
 ## Naming an entity
 
 An entity is named by its handle, `<index>v<generation>` (`17v3`), as every command writes
@@ -122,6 +131,16 @@ the placements of its parents.
 is open, while a part of its storage is lent to a node, or while a deferred change waits: the
 world is then exactly as it was. A host that reloads the code of a game releases its graphs
 first, then calls it, then builds its graphs again.
+
+What a reload freezes again comes from the host. At its start, a host with tracks lists the
+types of the world once — those of the foundation, of the step and of what it shows, then the
+components and the resources of every module of the program, switched on or not, in the order
+the modules start — and freezes that list once, before any thread of the engine runs. It
+publishes both with the registry of the commands: the main world is made with that very
+freeze, and `world.types.reload` compares the world to it. A reload of the same declarations
+answers `rekeyed: false` at once, every type kept at its key; its dry run reads the world
+against the freeze published, without freezing anything during a frame. A type a module
+declares outside its domain refuses the start, the module named.
 
 ## A game action that writes the world
 

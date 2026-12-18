@@ -230,6 +230,61 @@ impl SchedulerControl {
         self.shared.topology.locked().clone()
     }
 
+    /// The unit each frame worker in its place and not asked to leave is given by the plan of
+    /// workers as it is applied (`frame_worker_unit`): what tells the level of each frame worker.
+    /// The plan, then the topology, read under their locks in the order of every reader, nothing
+    /// copied but the list given back; off the frame: it allocates.
+    pub fn frame_worker_units(&self) -> Vec<u16> {
+        let shared = &self.shared;
+        let plan = shared.plan.locked();
+        let topology = shared.topology.locked();
+        shared.slots[..shared.worker_places]
+            .iter()
+            .filter(|slot| {
+                slot.occupant() == Occupant::FrameWorker && !slot.state.departure_asked()
+            })
+            .filter_map(|slot| {
+                let rank = usize::try_from(slot.state.rank.load(Ordering::Relaxed)).ok()?;
+                Self::frame_worker_unit(&topology, &plan, rank)
+            })
+            .collect()
+    }
+
+    /// The unit the frame worker of rank `rank` is counted on, by `plan` on `topology`: where
+    /// the placement `core` fixes it (`worker_placement`) — in the domain its rank gives it
+    /// (`WorkerPlan::frame_domains`), the next unit of the frame (`WorkerPlan::frame_units`)
+    /// after those of the workers of the same domain before it; else the unit of its rank among
+    /// the units of the frame. A rank past the units of the frame (more workers than units:
+    /// `task.frame_workers` written, or a share of the frame past the fast units) is left
+    /// unpinned by the placement; it is counted on the unit `rank % count` of the units of the
+    /// frame — a choice of the agent that drives the work, 2026-12-18, so that no worker vanishes
+    /// from the count. `None` only when the plan has no unit of the frame. Reads the units of the
+    /// frame in place, without a copy.
+    pub(crate) fn frame_worker_unit(
+        topology: &CpuTopology,
+        plan: &WorkerPlan,
+        rank: usize,
+    ) -> Option<u16> {
+        let pool = &plan.frame_units;
+        let in_domain = plan.frame_domains.get(rank).and_then(|domain| {
+            let before = plan.frame_domains[..rank]
+                .iter()
+                .filter(|other| *other == domain)
+                .count();
+            topology
+                .domains()
+                .get(usize::from(*domain))?
+                .units
+                .iter()
+                .filter(|unit| pool.contains(*unit))
+                .nth(before)
+        });
+        in_domain.or_else(|| {
+            let count = usize::try_from(pool.len()).ok()?;
+            pool.iter().nth(rank.checked_rem(count)?)
+        })
+    }
+
     /// Starts `count` more workers of `family`, in free places, each with its domain and
     /// the units `task.pin_workers` gives it.
     fn grow(&self, family: Family, count: u32, resolved: &Resolved) -> Result<(), TaskError> {
@@ -3828,5 +3883,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Every frame worker has a unit: in its domain while the units of the frame hold it, then
+    /// the units of the frame again from the first, `rank % count` (a choice of the agent that
+    /// drives the work, 2026-12-18), so that no worker vanishes from the count of each level.
+    #[test]
+    fn every_frame_worker_has_a_unit() {
+        // Fixed (test): the fast units of the plan of the test, and the workers past them.
+        const FAST: u16 = 4;
+        const WORKERS: usize = 6;
+        let topology =
+            t3dd_topology::test_support::levels_machine(&[("fast", FAST), ("slow", FAST)]);
+        let plan = t3dd_topology::WorkerPlan {
+            frame: 2,
+            service: 1,
+            blocking: 1,
+            oversubscribed: false,
+            units: u32::from(FAST) * 2,
+            fast_units: u32::from(FAST),
+            frame_domains: vec![0, 0],
+            service_domains: Vec::new(),
+            frame_units: t3dd_topology::UnitSet::range(0, FAST),
+            kept_free: t3dd_topology::UnitSet::default(),
+        };
+        let units: Vec<Option<u16>> = (0..WORKERS)
+            .map(|rank| super::SchedulerControl::frame_worker_unit(&topology, &plan, rank))
+            .collect();
+        assert_eq!(
+            units,
+            [Some(0), Some(1), Some(2), Some(3), Some(0), Some(1)],
+            "each rank its unit, past the units of the frame from the first again"
+        );
+        let none = t3dd_topology::WorkerPlan {
+            frame_units: t3dd_topology::UnitSet::default(),
+            frame_domains: Vec::new(),
+            ..plan
+        };
+        assert_eq!(
+            super::SchedulerControl::frame_worker_unit(&topology, &none, 0),
+            None,
+            "no unit without units of the frame"
+        );
     }
 }
