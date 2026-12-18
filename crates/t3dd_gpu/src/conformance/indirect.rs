@@ -50,11 +50,39 @@ fn draws_of(stage: &Stage<'_>) -> Option<u64> {
     stage.reference().map(ReferenceDevice::indirect_draws)
 }
 
-/// The count written by a fill, then an indirect batch of at most `MOST` draws that reads it,
-/// in one batch: every command encoded, the count read back as written; on the reference, the
-/// draws executed are the count, never past the most. Then a batch whose records do not hold
-/// its most: skipped and counted `Faulty` at its encoding, nothing executed.
+/// Plays `body` with the pipeline of the triangle of the sealed test shaders, made for a target
+/// of `Rgba8Unorm`, then gives it back: a draw needs a render pipeline posed (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 12). Unplayable, said, without the sealed
+/// test shaders.
+fn with_triangle(
+    stage: &mut Stage<'_>,
+    body: impl FnOnce(&mut Stage<'_>, PipelineId) -> Result<CaseOutcome, CaseFailure>,
+) -> Result<CaseOutcome, CaseFailure> {
+    let Some(pipeline) = stage.drawing_pipeline(TextureFormat::Rgba8Unorm)? else {
+        return Ok(CaseOutcome::Unplayable {
+            why: NO_TEST_SHADERS,
+        });
+    };
+    let played = body(stage, pipeline);
+    let given_back = stage.device.release_pipeline(pipeline);
+    let played = played?;
+    given_back.map_err(|error| {
+        CaseFailure::refused("the pipeline of the triangle is given back", error)
+    })?;
+    Ok(played)
+}
+
+/// The count written by a fill, then an indirect batch of at most `MOST` draws that reads it, on
+/// the pipeline of the triangle, in one batch: every command encoded, the count read back as
+/// written; on the reference, the draws executed are the count, never past the most. Then a batch
+/// whose records do not hold its most: skipped and counted `Faulty` at its encoding, nothing
+/// executed. Unplayable, said, without the sealed test shaders.
 pub(super) fn indirect_count(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+    with_triangle(stage, count_draws)
+}
+
+/// The body of `indirect_count`, its pipeline made.
+fn count_draws(stage: &mut Stage<'_>, pipeline: PipelineId) -> Result<CaseOutcome, CaseFailure> {
     let args_bytes = u64::from(STRIDE * RECORDS);
     // Filled and read back by copies, read by the batch as its arguments and its count.
     let usage = BufferUsage::COPY_SOURCE
@@ -81,14 +109,18 @@ pub(super) fn indirect_count(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseF
         suspends: false,
     };
     let draws = |stage: &Stage<'_>, most| -> Result<CommandTape, CaseFailure> {
-        stage.render(&pass, |recorder| {
+        let mut posed = Ok(());
+        let tape = stage.render(&pass, |recorder| {
+            posed = recorder.set_pipeline(pipeline);
             recorder.draw_indirect(&IndirectBatch {
                 args: whole(args, args_bytes),
                 count: whole(count, COUNT_WORD_BYTES),
                 max_count: most,
                 stride: STRIDE,
             });
-        })
+        })?;
+        posed.map_err(|error| CaseFailure::refused("the pipeline is posed", error))?;
+        Ok(tape)
     };
     // Records of zeros: each draw, if the card draws it, draws nothing.
     let written = stage.copies(QueueRole::Main, |pass| {
@@ -162,18 +194,7 @@ const REFUSED_DRAWS: u32 = 3;
 /// `Faulty`, nothing executed: off their word, cut short, in a buffer without the use `INDIRECT`.
 /// Unplayable, said, without the sealed test shaders.
 pub(super) fn one_indirect_draw(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
-    let Some(pipeline) = stage.drawing_pipeline(TextureFormat::Rgba8Unorm)? else {
-        return Ok(CaseOutcome::Unplayable {
-            why: NO_TEST_SHADERS,
-        });
-    };
-    let played = draw_one_indirect(stage, pipeline);
-    let given_back = stage.device.release_pipeline(pipeline);
-    let played = played?;
-    given_back.map_err(|error| {
-        CaseFailure::refused("the pipeline of the triangle is given back", error)
-    })?;
-    Ok(played)
+    with_triangle(stage, draw_one_indirect)
 }
 
 /// The body of `one_indirect_draw`, its pipeline made.
@@ -305,6 +326,8 @@ mod tests {
     use crate::conformance::ConformanceCase;
     use crate::conformance::tests::played_on_the_reference;
 
+    /// Played on the reference first, with the sealed test shaders; unplayable, said, without
+    /// them.
     #[test]
     fn indirect_batch_count_from_gpu() {
         played_on_the_reference(ConformanceCase::IndirectCount);

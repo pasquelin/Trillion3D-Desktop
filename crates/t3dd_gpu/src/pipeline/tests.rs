@@ -163,6 +163,31 @@ fn render_desc(sealed: &Sealed, colors: usize) -> PipelineDesc<'_> {
     }
 }
 
+/// A pipeline of render of the tests made at once on `device`, ready, writing one target of
+/// colour: the reference runs no shader, a draw only needs one posed.
+pub(crate) fn render_pipeline(device: &GpuDevice) -> PipelineId {
+    let sealed = package();
+    let id = device.create_pipeline_now(&render_desc(&sealed, 1));
+    assert_eq!(device.pipeline_state(id), PipelineState::Ready);
+    id
+}
+
+/// A pipeline of the tests asked on `device` and made at once, whose creation fails: its kernel is
+/// not the artifact its package seals at its index.
+pub(crate) fn failed_pipeline(device: &GpuDevice) -> PipelineId {
+    let sealed = package();
+    let mut forged = kernel_desc(&sealed);
+    if let PipelineKind::Compute { kernel, .. } = &mut forged.kind {
+        kernel.artifact.bytes = VERTEX;
+    }
+    let id = device.create_pipeline_now(&forged);
+    assert!(matches!(
+        device.pipeline_state(id),
+        PipelineState::Failed { .. }
+    ));
+    id
+}
+
 /// Whether recording `id` in a pass of `device` is taken.
 fn recorded(device: &GpuDevice, id: PipelineId) -> Result<(), GpuError> {
     let mut pass = device

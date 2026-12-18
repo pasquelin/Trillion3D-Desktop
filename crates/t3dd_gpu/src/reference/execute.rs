@@ -87,7 +87,7 @@ use crate::tape::format::{
     HandleWord, LoadAction, Opcode, PLACE_FIELDS, ReadKind, RenderCounts, TimingLabel, WordSink,
     header, places_overlap, ranges_overlap, read_header,
 };
-use crate::tape::recorder::CommandTape;
+use crate::tape::recorder::{CommandTape, PassKind};
 use crate::timing::TimestampMark;
 use crate::verify::state::{PassDeclaration, Wanted};
 use crate::watch::ReserveCount;
@@ -104,6 +104,12 @@ const INDIRECT_ALIGN: u64 = size_of::<u32>() as u64;
 /// The refusal of indirect arguments off their word, the same as a realization's.
 const ARGUMENTS_OFF_THEIR_WORD: GpuError = GpuError::OutOfBounds {
     what: "indirect arguments not aligned on their word",
+};
+/// The refusal of a draw with no render pipeline posed in its render pass, or outside a render
+/// pass: a realization refuses it at its encoding (spec `331-carte-graphique-metal-dessin-et-calcul`
+/// point 12).
+const DRAW_WITHOUT_PIPELINE: GpuError = GpuError::InvalidDescription {
+    reason: "a draw without a render pipeline posed in its render pass",
 };
 /// Fixed (format): the bytes of the widest texel, four channels of 32 bits.
 const MAX_TEXEL_BYTES: usize = CHANNELS * size_of::<f32>();
@@ -1753,15 +1759,24 @@ impl ReferenceDevice {
 
     /// Encodes one command into `out`, each handle resolved: what it recorded, or why it is
     /// skipped. A render pass refused skips the rest of its tape. A read back takes its case
-    /// and puts it at the head of the chain `head` of the batch.
+    /// and puts it at the head of the chain `head` of the batch. A draw is skipped unless
+    /// `drawable`, a render pipeline posed in its render pass, checked where a realization checks
+    /// it: after its arguments, before its declaration.
     fn encode_command(
         &self,
         handles: &HandleTable<'_>,
         opcode: Opcode,
         mut words: CommandWords<'_>,
         (out, declared): (&mut CaseWords, &PassDeclaration),
-        head: &mut u64,
+        (head, drawable): (&mut u64, bool),
     ) -> Result<(), SkippedCommand> {
+        let posed = || {
+            if drawable {
+                Ok(())
+            } else {
+                Err(faulty_command(DRAW_WITHOUT_PIPELINE))
+            }
+        };
         let length = t3dd_base::saturated_u32(words.len());
         match opcode {
             // The reference executes in order, alone: a cut, pushed data or a phase change
@@ -1911,6 +1926,7 @@ impl ReferenceDevice {
                 if args.2 < needed || count.2 < INDIRECT_ALIGN {
                     return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
                 }
+                posed()?;
                 declared.check(args.0, args_native.index, Wanted::Read)?;
                 declared.check(count.0, count_native.index, Wanted::Read)?;
                 let mut sink = Recorded(out);
@@ -1939,6 +1955,7 @@ impl ReferenceDevice {
                 if args.2 < DRAW_ARGS_BYTES {
                     return Err(SKIPPED_OUTSIDE_ITS_RESOURCE);
                 }
+                posed()?;
                 declared.check(args.0, native.index, Wanted::Read)?;
                 let mut sink = Recorded(out);
                 sink.word(header(opcode, length));
@@ -1974,10 +1991,19 @@ impl ReferenceDevice {
                     )),
                 }
             }
+            // A direct draw: its pipeline first, as a realization checks it; then not traced.
+            Opcode::Draw | Opcode::DrawMesh => {
+                posed()?;
+                Err((
+                    SkipReason::PathBlocked,
+                    GpuError::PathBlocked {
+                        capability: opcode.as_str(),
+                        reason: NOT_TRACED,
+                    },
+                ))
+            }
             Opcode::ChunkEnd
             | Opcode::Accesses
-            | Opcode::Draw
-            | Opcode::DrawMesh
             | Opcode::Dispatch
             | Opcode::DispatchIndirect
             | Opcode::BuildAccel => Err((
@@ -2004,14 +2030,22 @@ impl ReferenceDevice {
     ) {
         self.declare_pass(tape, handles, declared);
         let mut skipping = false;
+        // A render pipeline posed in the render pass of the tape: a pipeline let go since the
+        // recording leaves the one posed before.
+        let render = tape.kind() == PassKind::Render;
+        let mut posed = false;
         for (opcode, words) in tape.read() {
             let encoded = if skipping {
                 Err(faulty_command(PASS_COMMAND_REFUSED))
             } else {
-                self.encode_command(handles, opcode, words, (out, declared), head)
+                let drawable = render && posed;
+                self.encode_command(handles, opcode, words, (out, declared), (head, drawable))
             };
             match encoded {
-                Ok(()) => report.commands += 1,
+                Ok(()) => {
+                    posed |= opcode == Opcode::SetPipeline;
+                    report.commands += 1;
+                }
                 Err((reason, error)) => {
                     // A read back skipped: its case marked never written, but for the filet
                     // of a case still at an old writer.

@@ -561,6 +561,61 @@ fn undeclared_direct_access_is_skipped() {
 /// (`151-gpu-decision-062-a-reprendre.md` line 7). On each path. As the other tests of the
 /// allocations of this crate, it runs without the debug assertions, in the step `bridge-alloc`,
 /// where `objc2` checks no message; run with them, it falls rather than count nothing.
+/// `a_draw_without_a_pipeline_is_skipped` on Metal (spec `331-carte-graphique-metal-dessin-et-calcul`
+/// point 12), as on the reference: a draw in a render pass with no pipeline posed, and a draw
+/// outside a render pass, are skipped and counted `Faulty` at their encoding. No shader needed:
+/// nothing draws. On each path.
+#[test]
+fn a_draw_without_a_pipeline_is_skipped() {
+    for api in BOTH_PATHS {
+        let Some(mut card) = Card::with(&DeviceOptions {
+            metal_api: api,
+            ..DeviceOptions::default()
+        }) else {
+            continue;
+        };
+        let args = card.buffer(BufferUsage::INDIRECT);
+        let target = card.texture(COLOUR, TextureUsage::RENDER_TARGET);
+        card.settle();
+        let draw_both = |recorder: &mut PassRecorder<'_>| {
+            recorder.draw(&ONE_TRIANGLE);
+            recorder.draw_one_indirect(range(args, 0, DRAW_ARGS_BYTES));
+        };
+        let colors = [cleared(target, BLACK.0)];
+        let unposed = render_tape(
+            &card.device,
+            QueueRole::Main,
+            PassRegion::without(),
+            (&colors, None),
+            draw_both,
+        );
+        let copies = copies_tape(
+            &card.device,
+            QueueRole::Main,
+            PassRegion::without(),
+            draw_both,
+        );
+        let compute = compute_tape(
+            &card.device,
+            QueueRole::Main,
+            PassRegion::without(),
+            draw_both,
+        );
+        for (what, tape) in [
+            ("a render pass", &unposed),
+            ("a pass of copies", &copies),
+            ("a pass of compute", &compute),
+        ] {
+            let report = encode_alone(&card.device, &[tape]);
+            assert_eq!(
+                report.skipped[SkipReason::Faulty.rank()],
+                2,
+                "{api:?}: {what}: {report:?}"
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
 fn encoding_draws_allocates_nothing_once_warm() {

@@ -1356,4 +1356,4 @@ impl GpuDevice {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

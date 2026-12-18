@@ -16,13 +16,14 @@ use crate::encode::ImageTape;
 use crate::encode::tests::{at_the_case_floor, images, kept_back, lend_all};
 use crate::memory::kinds::{BufferDesc, DeviceObject, MemoryKind, TextureDesc};
 use crate::model::handles::{BindIndex, BufferId, TextureId};
+use crate::pipeline::tests::render_pipeline;
 use crate::queue::QueueRole;
 use crate::readback::{ReadOutcome, ReadSource};
 use crate::retire::tests::{buffer_desc, buffer_with, device, heap_desc, reference, texture_desc};
 use crate::settings::memory::{OBJECTS_LOWEST, RESOURCE_SLOTS_LOWEST, SAMPLER_SLOTS_LOWEST};
 use crate::tape::cut::{AccessMask, StageMask};
 use crate::tape::format::{
-    BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, IndirectBatch,
+    BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, DrawArgs, IndirectBatch,
     RenderPassDesc, StoreAction, TextureCopy, TextureRegion,
 };
 use crate::tape::kept::KeptTape;
@@ -473,9 +474,11 @@ fn indirect_batch_count_from_gpu() {
         resumes: false,
         suspends: false,
     };
+    let pipeline = render_pipeline(&device);
     let draws = device
         .begin_render(&pass, &HEADER)
         .and_then(|mut recorder| {
+            recorder.set_pipeline(pipeline)?;
             recorder.draw_indirect(&IndirectBatch {
                 args: whole(args, 64),
                 count: whole(count, 4),
@@ -489,7 +492,7 @@ fn indirect_batch_count_from_gpu() {
     let writes = |value| tape(&device, |pass| pass.fill_buffer(whole(count, 16), value));
     let three = writes(3);
     let report = run(&device, &[&three, &draws]);
-    assert_eq!(report.commands, 3);
+    assert_eq!(report.commands, 4);
     assert_eq!(
         reference(&device).indirect_draws(),
         2,
@@ -502,6 +505,7 @@ fn indirect_batch_count_from_gpu() {
     let past = device
         .begin_render(&pass, &HEADER)
         .and_then(|mut recorder| {
+            recorder.set_pipeline(pipeline)?;
             recorder.draw_indirect(&IndirectBatch {
                 args: whole(args, 64),
                 count: whole(count, 4),
@@ -550,10 +554,12 @@ fn one_indirect_draw_reads_its_arguments() {
         resumes: false,
         suspends: false,
     };
+    let pipeline = render_pipeline(&device);
     let draws = |ranges: &[BufferRange]| {
         device
             .begin_render(&pass, &HEADER)
             .and_then(|mut recorder| {
+                recorder.set_pipeline(pipeline)?;
                 for range in ranges {
                     recorder.draw_one_indirect(*range);
                 }
@@ -584,6 +590,81 @@ fn one_indirect_draw_reads_its_arguments() {
     let report = run(&device, &[&refused]);
     assert_eq!(report.skipped[SkipReason::Faulty.rank()], 3);
     assert_eq!(reference(&device).indirect_draws(), 1);
+}
+
+/// `a_draw_without_a_pipeline_is_skipped` (spec `331-carte-graphique-metal-dessin-et-calcul`
+/// point 12), as Metal skips it: in a render pass with no pipeline posed, every draw is skipped
+/// and counted `Faulty`, nothing drawn; outside a render pass too, a pipeline posed or not. Fault
+/// seen failing: the draws taken without a pipeline, the indirect ones drawn.
+#[test]
+fn a_draw_without_a_pipeline_is_skipped() {
+    let device = device(&DeviceOptions::default());
+    let args = buffer_with(&device, 32, BufferUsage::INDIRECT);
+    let count = buffer_with(&device, 16, BufferUsage::INDIRECT);
+    let texture = device
+        .create_texture(
+            &TextureDesc {
+                usage: TextureUsage::RENDER_TARGET,
+                ..texture_desc(4)
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a target: {error}"));
+    let colors = [ColorAttachment {
+        target: TextureRegion::corner(texture),
+        load: LoadAction::DontCare,
+        store: StoreAction::DontCare,
+    }];
+    let pass = RenderPassDesc {
+        colors: &colors,
+        depth: None,
+        resumes: false,
+        suspends: false,
+    };
+    let draw_all = |recorder: &mut crate::tape::recorder::PassRecorder<'_>| {
+        recorder.draw(&DrawArgs {
+            vertex_count: 3,
+            instance_count: 1,
+            first_vertex: 0,
+            first_instance: 0,
+        });
+        recorder.draw_indirect(&IndirectBatch {
+            args: whole(args, 32),
+            count: whole(count, 4),
+            max_count: 2,
+            stride: 16,
+        });
+        recorder.draw_one_indirect(whole(args, 16));
+    };
+    let unposed = device
+        .begin_render(&pass, &HEADER)
+        .and_then(|mut recorder| {
+            draw_all(&mut recorder);
+            recorder.finish()
+        })
+        .unwrap_or_else(|error| panic!("a render pass: {error}"));
+    let filled = tape(&device, |pass| {
+        pass.fill_buffer(whole(args, 32), 1);
+        pass.fill_buffer(whole(count, 16), 1);
+    });
+    let report = run(&device, &[&filled, &unposed]);
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 3);
+    assert_eq!(report.commands, 3, "the fills and the opening of the pass");
+    assert_eq!(reference(&device).indirect_draws(), 0);
+    // Outside a render pass: a pass of copies and a pass of compute, a pipeline posed there.
+    let pipeline = render_pipeline(&device);
+    let copies = tape(&device, |pass| draw_all(pass));
+    let compute = device
+        .begin_compute(&HEADER)
+        .and_then(|mut recorder| {
+            recorder.set_pipeline(pipeline)?;
+            draw_all(&mut recorder);
+            recorder.finish()
+        })
+        .unwrap_or_else(|error| panic!("a pass of compute: {error}"));
+    let report = run(&device, &[&copies, &compute]);
+    assert_eq!(report.skipped[SkipReason::Faulty.rank()], 6);
+    assert_eq!(reference(&device).indirect_draws(), 0);
 }
 
 #[test]
@@ -2059,7 +2140,10 @@ fn usage_mismatch_is_refused() {
         ("a count without indirect", BufferUsage::INDIRECT, without),
     ] {
         let (report, drawn) = indirect(args, count);
-        assert_eq!(report.commands, 2, "{what}: the fill and the pass only");
+        assert_eq!(
+            report.commands, 3,
+            "{what}: the fill, the pass and its pipeline only"
+        );
         assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1, "{what}");
         assert!(
             matches!(report.first_skip, Some(GpuError::UsageMismatch { .. })),
@@ -2068,13 +2152,14 @@ fn usage_mismatch_is_refused() {
         assert_eq!(drawn, 0, "{what}: nothing drawn");
     }
     let (report, drawn) = indirect(BufferUsage::INDIRECT, BufferUsage::INDIRECT);
-    assert_eq!(report.commands, 3, "{report:?}");
+    assert_eq!(report.commands, 4, "{report:?}");
     assert_eq!(drawn, 1);
 }
 
-/// A render pass into a target of its own that draws one indirect batch, its arguments in
-/// `args`, its count in the first word of `count`, at most one draw.
+/// A render pass into a target of its own that poses a pipeline and draws one indirect batch, its
+/// arguments in `args`, its count in the first word of `count`, at most one draw.
 fn indirect_draws(device: &GpuDevice, args: BufferId, count: BufferId) -> CommandTape {
+    let pipeline = render_pipeline(device);
     let target = texture(device, TextureUsage::RENDER_TARGET);
     let colors = [ColorAttachment {
         target: TextureRegion::corner(target),
@@ -2090,6 +2175,7 @@ fn indirect_draws(device: &GpuDevice, args: BufferId, count: BufferId) -> Comman
     device
         .begin_render(&pass, &HEADER)
         .and_then(|mut recorder| {
+            recorder.set_pipeline(pipeline)?;
             recorder.draw_indirect(&IndirectBatch {
                 args: whole(args, 16),
                 count: whole(count, 4),

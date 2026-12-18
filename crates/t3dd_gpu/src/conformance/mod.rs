@@ -545,16 +545,7 @@ impl<'d> Stage<'d> {
         let id =
             self.device
                 .create_pipeline_now(&shaders.triangle(format, self.name, self.account));
-        match self.device.pipeline_state(id) {
-            PipelineState::Ready => Ok(Some(id)),
-            PipelineState::Failed { error } => Err(CaseFailure::refused(
-                "the pipeline of the triangle is made",
-                error,
-            )),
-            PipelineState::Pending => Err(CaseFailure::because(
-                "the pipeline of the triangle is made at once",
-            )),
-        }
+        ready_or_given_back(self.device, id).map(Some)
     }
 
     /// Opens the region of the upload ring the tapes of the suite upload into.
@@ -878,6 +869,23 @@ pub(crate) const fn whole(buffer: BufferId, bytes: u64) -> BufferRange {
     }
 }
 
+/// `id`, made at once on `device`, when it is ready; otherwise given back, so that a case that
+/// fails leaves no pipeline behind, and the failure. A creation still running refuses its give
+/// back (`gpu.pipeline_in_use`): the failure says it is not made.
+fn ready_or_given_back(device: &GpuDevice, id: PipelineId) -> Result<PipelineId, CaseFailure> {
+    let failure = match device.pipeline_state(id) {
+        PipelineState::Ready => return Ok(id),
+        PipelineState::Failed { error } => {
+            CaseFailure::refused("the pipeline of the triangle is made", error)
+        }
+        PipelineState::Pending => {
+            CaseFailure::because("the pipeline of the triangle is made at once")
+        }
+    };
+    let _ = device.release_pipeline(id);
+    Err(failure)
+}
+
 /// Whether every word of `bytes` is `word`, and there is one at least.
 pub(crate) fn every_word_is(bytes: &[u8], word: u32) -> bool {
     let (words, rest) = bytes.as_chunks::<{ size_of::<u32>() }>();
@@ -906,7 +914,12 @@ mod tests {
     fn played_or_said(case: ConformanceCase, outcome: CaseOutcome) -> bool {
         match outcome {
             CaseOutcome::Played { .. } => true,
-            CaseOutcome::Unplayable { why } if case == ConformanceCase::OneIndirectDraw => {
+            CaseOutcome::Unplayable { why }
+                if matches!(
+                    case,
+                    ConformanceCase::IndirectCount | ConformanceCase::OneIndirectDraw
+                ) =>
+            {
                 eprintln!("skipped: {}: {why}", case.name());
                 true
             }
@@ -992,6 +1005,20 @@ mod tests {
                 case.name()
             );
         }
+    }
+
+    /// A pipeline of a case not made is given back with the failure. Fault seen failing: the
+    /// failure returned with its pipeline still held.
+    #[test]
+    fn a_pipeline_not_made_is_given_back() {
+        let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
+        let failed = crate::pipeline::tests::failed_pipeline(&device);
+        assert!(ready_or_given_back(&device, failed).is_err());
+        assert_eq!(
+            device.release_pipeline(failed),
+            Err(GpuError::StaleHandle { object: "pipeline" }),
+            "given back already"
+        );
     }
 
     #[test]
