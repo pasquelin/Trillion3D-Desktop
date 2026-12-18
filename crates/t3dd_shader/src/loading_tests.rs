@@ -8,7 +8,7 @@ use t3dd_module::LoadingPhase;
 
 use crate::module::tests::SHADER;
 use crate::sealed_tests::load::GPU;
-use crate::sealed_tests::loading::{Loading, counts};
+use crate::sealed_tests::loading::Loading;
 
 /// `host_with_shader_ends_its_loading`: a host of `gpu` and `shader`, its first window armed as
 /// the facade arms it, ends its loading: the window closes, the device is told, the module follows
@@ -26,7 +26,7 @@ fn host_with_shader_ends_its_loading() {
     });
     assert!(followed, "the device told, the module follows it");
     assert_eq!(
-        counts(&device).after_load,
+        device.pipeline_counts().after_load,
         0,
         "nothing created after the loading"
     );

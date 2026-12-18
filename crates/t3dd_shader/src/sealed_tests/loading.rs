@@ -16,9 +16,7 @@ use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, TestFolder, until_wit
 use t3dd_base::{EngineError, HostKind, HostSet, ModuleName};
 use t3dd_command::JobPriority;
 use t3dd_command::JobStep;
-use t3dd_gpu::{
-    GpuDevice, PipelineCountsReading, SHAPE_PIPELINES_DEPOT, ShapePipelines, ShapeReleased,
-};
+use t3dd_gpu::{GpuDevice, SHAPE_PIPELINES_DEPOT, ShapePipelines, ShapeReleased};
 use t3dd_module::test_support::SilentLoadingRelay;
 use t3dd_module::{
     LoadingDepot, LoadingPhase, ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext,
@@ -102,6 +100,13 @@ impl Loading {
         device
     }
 
+    /// Serves the host until the module `gpu` opened its device: the device.
+    fn device_after_first_service(&mut self) -> Arc<GpuDevice> {
+        let opened = self.serve_until(|loading| t3dd_gpu::module_device(&loading.world).is_some());
+        assert!(opened, "the module gpu opens its device");
+        self.device()
+    }
+
     /// What `read` reads of the state of the module `shader`.
     pub(crate) fn state<R>(&self, read: impl FnOnce(&ShaderState) -> R) -> R {
         let Ok(state) = self.world.resource::<ShaderState>() else {
@@ -118,11 +123,6 @@ impl Loading {
         drop(self.host);
         self.scheduler.stop();
     }
-}
-
-/// The counts of the pipelines of `device`: what C-3 reads.
-pub(crate) fn counts(device: &GpuDevice) -> PipelineCountsReading {
-    device.pipeline_counts()
 }
 
 /// A folder of the test that holds the package of the test shaders, and the settings that name it
@@ -279,15 +279,6 @@ fn shape_lists_reach_admit_shape() {
 /// Fixed (test): the owner of the shape of the test, under the prefix of no module.
 const SHAPE_OWNER: u64 = 0xff << 56;
 
-impl Loading {
-    /// Serves the host until the module `gpu` opened its device: the device.
-    fn device_after_first_service(&mut self) -> Arc<GpuDevice> {
-        let opened = self.serve_until(|loading| t3dd_gpu::module_device(&loading.world).is_some());
-        assert!(opened, "the module gpu opens its device");
-        self.device()
-    }
-}
-
 /// `shader_holds_until_the_gate_is_empty` (`core.md` amendment 90 point 5 (b) (iii)): while a
 /// creation of the gate has not ended, the window stays open; it closes once the gate is empty,
 /// every creation asked made before the end of the loading, and none counted after it (C-3).
@@ -323,7 +314,7 @@ fn shader_holds_until_the_gate_is_empty() {
     let device = loading.device();
     let marked = loading.serve_until(|_| device.loading_done());
     assert!(marked, "the end of the loading said to the device");
-    let reading = counts(&device);
+    let reading = device.pipeline_counts();
     assert!(reading.asked > 0);
     assert_eq!(reading.ready, reading.asked);
     assert_eq!(
