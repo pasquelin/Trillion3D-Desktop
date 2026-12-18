@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| **Chantier** | P3c |
+| **Chantier** | P3 |
 | **Statut** | BROUILLON |
 | **Version de l'app de référence lue** | 5.8 |
-| **Date** | 2026-12-05 |
+| **Date** | 2026-12-05, relue et complétée le 2026-12-18 (ordre ciel/ombres et bascule des ombres vérifiés dans le source) |
 | **Modules de l'app de référence parcourus** | Renderer, RenderCore, Engine (composants de lumière, de ciel, de nuages, de brouillard, réglages d'image), RHI Metal (sortie à grande plage), configuration livrée de qualité |
 | **Design associé** | `docs/design/ombres.md`, `docs/design/ciel-et-atmosphere.md`, `docs/design/image-finale.md` (et `docs/design/lumiere-indirecte.md` pour ce que le ciel lui donne) |
 
@@ -81,7 +81,7 @@ Le reste du moteur en dépend pour : l'éclairage direct (masques d'ombre), la l
 Les passes sont enregistrées dans un seul graphe de rendu par scène (voir `renderer-shading-et-eclairage` § 4.1 pour l'ordre complet). Pour les systèmes de cette spec :
 
 1. **Thread de rendu, avant le graphe.** Pour **chaque lumière visible** qui peut avoir une ombre, une boucle crée les « ombres projetées » : une par cascade, une par carte de lumière locale, une par objet mobile concerné. C'est du travail CPU par lumière et par primitive (voir 4.2 et 4.3). Une tâche trie ensuite les lumières, puis le graphe est construit.
-2. **Début du graphe.** Les tables du ciel sont produites en recouvrement avec la pré-passe de profondeur (ou avant la passe de base). Les ombres ne sont pas encore rendues à cet endroit : la table de vue du ciel qui échantillonne l'ombre du soleil lit donc les profondeurs d'ombre d'une frame **déjà rendue** ou une ombre absente [à vérifier lequel].
+2. **Début du graphe.** Les tables du ciel sont produites avant la passe de base (ou, si leur calcul est passé en asynchrone, en recouvrement avec la pré-passe de profondeur) : c'est l'ordre par défaut. Les ombres classiques ne sont rendues qu'**après** la passe de base (sauf rendu direct ou réglage d'ombres précoces, hors du chemin par défaut). La table de vue du ciel, quand elle échantillonne l'ombre du soleil, lit donc la carte d'ombre **de la frame précédente** (les cartes d'ombre sont des cibles conservées d'une frame à l'autre, pas recréées vides) ; à la toute première frame, aucune carte n'existe encore et l'échantillon est absent.
 3. **Après la passe de base.** Rendu des profondeurs d'ombre : atlas 2D pour les cascades et les projecteurs, cubes pour les ponctuelles, avec les mêmes dessins que les opaques et la géométrie virtualisée pour les ombres compatibles. Puis, par lumière, **projection** dans un masque d'écran, puis éclairage direct.
 4. **Après l'éclairage.** Brouillard volumétrique (grille 3D), nuages (tracé à fraction de pixels, historique), ciel (pixels de profondeur lointaine, depuis la table de vue du ciel), perspective aérienne appliquée aux opaques, brouillard de hauteur, exposition de la frame (copie de la dernière valeur lue).
 5. **Translucidité**, séparée ou non, puis **post-traitement** : voir 4.7 et 4.8.
@@ -198,8 +198,9 @@ Comble le manque annoncé par `ombres-virtuelles` § 15.
 
 - Le choix est **global au projet** et vaut pour **toutes** les lumières : un réglage de projet (« méthode de carte d'ombre ») ; la valeur du code est « classique » ; elle n'est effective que si la plateforme supporte les ombres virtuelles **et** la géométrie virtualisée avec atomiques 64 bits (voir `ombres-virtuelles` § 15 pour la condition sur Mac : GPU de la génération M2, macOS 15, niveau de shader récent).
 - Le choix est lu **à la création de la représentation de rendu de chaque lumière**, pas à chaque frame ; changer la valeur en cours d'exécution force la recréation de ce qui en dépend (dessins en cache, états de profondeur) et se voit comme une **reconstruction complète** [constat de lecture ; durée non mesurée].
-- **Aucune bascule par lumière, par distance ou par taille d'écran** : une lumière a l'une ou l'autre. Une plateforme sans support retombe sur le classique **sans avertissement lu** [à vérifier].
-- **Ce qui reste du classique sous les ombres virtuelles** : seule la **cascade par champ de distance** d'une lumière directionnelle (très grande distance) et la **cascade lointaine** sont encore produites par le chemin classique ; la distance de la dernière cascade proche est transmise aux niveaux emboîtés pour que le raccord se fasse à la bonne distance (rôle exact à vérifier). Les **ombres par objet** et pré-ombres ne sont **pas créées**. Les lumières stationnaires sont traitées comme mobiles. Les cubes de lumière ponctuelle ne sont **pas créés** (les pages du cube virtuel les remplacent).
+- **Aucune bascule par lumière, par distance ou par taille d'écran** : une lumière a l'une ou l'autre.
+- **Ce qui reste du classique sous les ombres virtuelles** : seule la **cascade par champ de distance** d'une lumière directionnelle (très grande distance) et la **cascade lointaine** sont encore produites par le chemin classique (un réglage global permet de garder ces deux cascades même avec les ombres virtuelles actives). La distance de la dernière cascade proche, non virtuelle, est transmise à la représentation d'ombre virtuelle de la lumière : elle sert à exclure de l'ombre virtuelle (et de la distance de culling qui lui est propre) tout ce qui est déjà couvert par cette cascade proche classique, pour que le raccord entre les deux techniques se fasse à la bonne distance, sans zone ombrée deux fois ni trou. Les **ombres par objet** et pré-ombres ne sont **pas créées**. Les lumières stationnaires sont traitées comme mobiles. Les cubes de lumière ponctuelle ne sont **pas créés** (les pages du cube virtuel les remplacent).
+- **Une plateforme sans support retombe sur le classique sans message ni avertissement** : la fonction qui décide d'utiliser les ombres virtuelles rend une simple valeur vraie ou fausse, sans consigner la raison du repli.
 - **Ce que voit le joueur** à un changement de méthode n'a pas été observé (aucun lancement de l'app de référence).
 
 ### 4.12 La lumière indirecte quand l'éclairage global de l'app de référence n'est pas là (survol)
@@ -263,7 +264,7 @@ Le contrat à offrir : un masque d'ombre par lumière lisible par l'éclairage, 
 - **CL-1. Plus d'une lumière directionnelle.** Une seule porte les cascades (ou une seule est « forward » pour les translucides, le brouillard et l'eau) ; l'éditeur avertit, le jeu non (voir `renderer-shading-et-eclairage`).
 - **CL-2. Cache de cascades annoncé actif.** L'aide du réglage dit « activé par défaut » ; le code l'éteint. Quiconque se fie à l'aide paie la redessin de chaque frame.
 - **CL-3. Statique qui change.** Un seul ajout ou retrait de décor statique qui projette jette tout le cache d'une lumière, même s'il est loin de la zone éclairée.
-- **CL-4. Ciel avant ombres.** La table de vue du ciel est produite avant que les ombres existent : l'ombre du soleil qu'elle échantillonne est celle d'une frame antérieure ou absente.
+- **CL-4. Ciel avant ombres.** La table de vue du ciel est produite avant que les ombres classiques de la frame ne soient rendues : l'ombre du soleil qu'elle échantillonne est celle de la frame précédente (absente à la toute première frame).
 - **CL-5. Chaque cascade a la même taille.** La première tranche est très dense, la dernière très étirée ; l'exposant les rééquilibre mais ne change pas le nombre de texels.
 - **CL-6. Tables de ciel par vue.** Un écran partagé ou une capture de scène triple le coût des tables, sans partage.
 - **CL-7. Perspective aérienne limitée.** Au-delà de 96 km, ou pour des tranches de 6 km, un monde miniature ou un monde immense trahit la résolution du volume ; le début à 100 m laisse le proche sans voile.
@@ -406,7 +407,8 @@ Constats de lecture, pas mesures.
 - l'éclairage précalculé (cartes de lumière, volumes d'irradiance), les captures de reflets, les plans de réflexion, le SSGI : non lus ;
 - la météo (pluie, neige, surfaces mouillées) : l'app de référence la porte hors de ces systèmes (particules, matières), non lue ici ;
 - ACES version 2, tonalité détaillée, le chemin mobile ;
-- ce que voit le joueur à un changement de méthode d'ombre : aucun lancement de l'app de référence (DEC-068) n'a été fait.
+- ce que voit le joueur à un changement de méthode d'ombre : aucun lancement de l'app de référence (DEC-068) n'a été fait ;
+- des points de détail restés en surface, marqués `[à vérifier]` à l'endroit où ils sont cités : ce qui incrémente la version de l'état de l'atmosphère et le détail exact des deux tables à longue durée de vie (§ 4.5.1) ; le point du calcul où la teinte du soleil par la transmittance passe d'une valeur par vue à une option par pixel (§ 4.5.3) ; si un seul composant de nuages par scène est une limite dure ou un choix de configuration (§ 4.6.1) ; si le brouillard de hauteur traite les translucides dans une passe à part ou dans leur propre matière (§ 4.7) ; la résolution exacte, en texels par lumière, du volume d'éclairage grossier qui remplace l'ombre par pixel pour la transparence (§ 4.8.6) ; si la plage de luminance étendue de l'exposition automatique peut être choisie par un modèle de projet (§ 4.9) ; si la quantité de flou de mouvement correspond à un angle d'obturateur précis (§ 4.9) ; si l'occlusion ambiante assombrit aussi l'éclairage direct ou seulement l'indirect (§ 4.12) ; la profondeur de bits des atlas d'ombre classique et le format des cellules de la grille de brouillard volumétrique (§ 7).
 
 **Chiffres.** Toutes les valeurs numériques sont des défauts du code ou de la configuration livrée de qualité ; **aucune mesure** n'a été faite.
 
