@@ -164,8 +164,6 @@ struct Drive {
     gaps: Vec<(u64, u64)>,
     /// Why the hand gave the run up, if it did: the test fails on it.
     given_up: Option<String>,
-    /// Each call line of the script with the step it is dated at, read once.
-    dated: Vec<(usize, u64)>,
     /// The lines of the script that pause the main track (`PAUSE`), read once.
     pauses: Vec<usize>,
     /// The lines of the script that play steps of the paused track (`STEP`), read once.
@@ -263,9 +261,9 @@ fn serve(commands: &Registry) {
 }
 
 /// What the hand of the host does at each of its looks, `started` the start of the run. Nothing
-/// while the track plays its steps and no line that pauses it waits for its answer. Once such a
-/// line is given, the answers are handed back (no lot of service runs while the track stands
-/// paused); once the track stands paused, the lines due at the step it plays next are given, as
+/// while no answer of the replay is awaited and the track plays its steps (`pausing`). Otherwise
+/// the answers are handed back (no lot of service runs while the track stands paused); once the
+/// track stands paused, the lines due at the step it plays next are given, as
 /// its system would give them at that step. Past `RUN_DEADLINE`, or a paused track with no line
 /// left to give, the run is given up: the track resumed, the stop asked, the reason noted for
 /// the test.
@@ -302,31 +300,19 @@ fn hand_look(commands: &Registry, started: Instant) {
     }
 }
 
-/// Whether the replay of `drive` waits for a line that pauses the track, or stands after one:
-/// the one time the hand acts.
+/// Whether the hand acts: an answer of the replay of `drive` is awaited, which may be that of a
+/// line that pauses the track (no lot of service runs once it stands paused); the track stands
+/// paused after a line; or steps are played one call at a time, whose final answer comes with
+/// the track paused. Whatever the order of the boundary and the lots of service, every answer
+/// is taken by the hand at its next look, and every line due at a paused track given then.
 fn pausing(drive: &Drive) -> bool {
-    let pauses = |line: usize| drive.pauses.contains(&line) || drive.steps.contains(&line);
-    leaves_paused(drive)
-        // Steps played one call at a time: their final answer comes with the track paused.
+    drive.run.answers_awaited()
+        || leaves_paused(drive)
         || drive
             .run
             .results()
             .last()
             .is_some_and(|last| drive.steps.contains(&last.line))
-        || (drive.run.answers_awaited() && last_due(drive).is_some_and(pauses))
-}
-
-/// The last line of the replay of `drive` due by the step after the one its system saw last,
-/// counted from its first step: the last it may have given.
-fn last_due(drive: &Drive) -> Option<usize> {
-    let first = drive.first_step?;
-    let by = drive.seen.saturating_add(1);
-    drive
-        .dated
-        .iter()
-        .rev()
-        .find(|(_, tick)| first.saturating_add(*tick) <= by)
-        .map(|(line, _)| *line)
 }
 
 /// The answers of the replay of `drive` handed back to it; the stop asked once the last step is
@@ -365,7 +351,8 @@ fn give_up(drive: &mut Drive, commands: &Registry, reason: String) {
 }
 
 /// Whether the last line the replay of `drive` answered leaves the main track paused: a pause
-/// played, or steps played one call at a time whose final answer came (`held_answered`).
+/// played; or steps played one call at a time (`frame.step`), either their final answer come
+/// after a first `pending` (`held_answered`), or their first answer `Done` already.
 fn leaves_paused(drive: &Drive) -> bool {
     let Some(last) = drive.run.results().last() else {
         return false;
@@ -444,14 +431,6 @@ fn replayed(mode: &str, prints: Prints) -> Replayed {
     let script = script();
     let pauses = lines_calling(&script, PAUSE);
     let steps = lines_calling(&script, STEP);
-    let dated = script
-        .lines
-        .iter()
-        .filter_map(|line| match line {
-            ScriptLine::Call(call) => Some((call.line, call.tick.unwrap_or(0))),
-            _ => None,
-        })
-        .collect();
     *DRIVE.locked() = Some(Drive {
         registry: Arc::clone(&registry),
         run: ScriptRun::new(script, REPLAY_RUN, Grants::interface().grant_all(), true),
@@ -465,7 +444,6 @@ fn replayed(mode: &str, prints: Prints) -> Replayed {
         first_step: None,
         gaps: Vec::new(),
         given_up: None,
-        dated,
         pauses,
         steps,
     });
