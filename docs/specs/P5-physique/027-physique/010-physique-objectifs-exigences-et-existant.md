@@ -95,7 +95,7 @@ spec, sections 11 et 13. Trois gains portent l'essentiel :
 | Question | Réponse | Où |
 |----------|---------|-----|
 | `Q-1` pas fixe seul ? | Oui. 120 pas par seconde (DEC-116), un sous-pas par défaut, sous-pas par îlot, budget qui dégrade doucement (DEC-176). Aucun mode variable, même pour l'éditeur : l'éditeur met la piste en pause ou la fait avancer pas à pas | §3.7 |
-| `Q-2` retard d'interpolation acceptable ? | Un pas (8,3 ms à 120 Hz), et prédiction pour le joueur par la présentation tardive de P1 (DEC-330) | §3.13.4 |
+| `Q-2` retard d'interpolation acceptable ? | Un pas (8,3 ms à 120 Hz), et prédiction pour le joueur par la présentation tardive de P1 (DEC-330) | §3.13.5 |
 | `Q-3` une copie ou deux ? | Deux copies légères, échangées par lots, lues sans verrou (DEC-330) | §3.4 |
 | `Q-4` verrou, instantané ou copie à la demande ? | Instantané versionné de l'index, lu sans verrou ; l'ECS est lu par ses emprunts vérifiés | §3.8 |
 | `Q-5` requêtes des composants de mouvement ? | Lots parallèles par pas, avec un nombre fixe d'itérations par personnage pour le prédit ; budget pour le non prédit (DEC-330) | §3.13 |
@@ -144,7 +144,7 @@ spec, sections 11 et 13. Trois gains portent l'essentiel :
 | DEC-298 : déterminisme Jolt dans les modules qui prédisent ; un système en double précision (révisé par DEC-330) | §3.12 ; §3.5 | — |
 | DEC-313 : état de l'art vérifié | §8 de la tête, pages lues le 2026-12-18 | §8 |
 | DEC-323 : tout sourcé, aucun doublon | §2.5 et §2.6 ci-dessous | — |
-| DEC-330 : dix réponses | 32 et 64 bits (§3.5) ; un pas de retard et prédiction (§3.13.4) ; deux copies légères (§3.4) ; requêtes en lots (§3.8) ; balayage (§3.10) ; rejeu par îlot (§3.12) ; déplacement par commande datée (§3.4.4) | — |
+| DEC-330 : dix réponses | 32 et 64 bits (§3.5) ; un pas de retard et prédiction (§3.13.5) ; deux copies légères (§3.4) ; requêtes en lots (§3.8) ; balayage (§3.10) ; rejeu par îlot (§3.12) ; déplacement par commande datée (§3.4.4) | — |
 | DEC-332 : jamais une technique brevetée | §8 « Brevets » de la tête | — |
 | DEC-334 : index à nous (arbre mixte), événements triés, matériaux prouvés, grille de foule en P6 | §3.8, §3.9, §3.11 ; renvoi P6 | — |
 | DEC-335 : aucun retard avec la physique près du joueur, une image au loin | §3.14.5 | — |
@@ -274,7 +274,7 @@ forme, et dit comment il le dépasse.
 | visualisation par canaux, enregistrement | dessin commun, rejeu de P1, empreinte d'état |
 | un asset physique par squelette, profils, paires sans collision | asset de ragdoll cuit, profils, table fixe de paires |
 | cuisson par contenu | la sorte `physics` de la cuisson de P4 : clé d'action et empreinte de contenu de la spec 018, résultat identique entre architectures |
-| successeur modulaire du mouvement | l'idée « l'état ne change que par des voies déclarées » ; nos catégories viennent du besoin physique (§3.13.3), une action par pas |
+| successeur modulaire du mouvement | l'idée « l'état ne change que par des voies déclarées » ; la forme est à nous : vitesse libre projetée sur des contraintes composées, sans table d'états (§3.13.2) ; une action par pas |
 | comparaison au pas passé, niveaux de détail, synchronisation | comparaison au pas enregistré, vitesses actives ; synchronisation à P9 |
 | seuils par corps | seuils par corps, réglables |
 

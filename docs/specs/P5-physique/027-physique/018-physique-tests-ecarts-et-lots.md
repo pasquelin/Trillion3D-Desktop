@@ -58,7 +58,7 @@ diffèrent des défauts et sa machine (DEC-148).
 ### 12.4 Tests
 
 Les tests sont nommés dans chaque partie : §3.7.13 (le pas), §3.8.17 (requêtes), §3.9.8 (événements),
-§3.10.5 (filtrage et capteurs), §3.11.6 (matériaux), §3.12.8 (déterminisme et rejeu), §3.13.7
+§3.10.5 (filtrage et capteurs), §3.11.6 (matériaux), §3.12.8 (déterminisme et rejeu), §3.13.6
 (personnages), §3.18.1 (poupées, véhicules, destruction, terrain, eau). S'y ajoutent :
 
 | Test | Ce qu'il prouve |
@@ -112,7 +112,7 @@ l'empreinte d'état à la fin (exigence du brief).
 | `EX-24` capteurs, coût, balayage | `physique-evenements-et-capteurs` | `sensor_never_sleeps`, `sweep_no_double_entry` |
 | `EX-25` poupée par données | `physique-poupees`, `physique-cuisson` | `ragdoll_created_in_one_lot` |
 | `EX-26` rupture, plasticité, mélange | `physique-pont-solveur` (dépôt partagé) | `joint_breaks_once`, `plastic_target_moves` |
-| `EX-27` personnage à pas fixe | `physique-personnages` | `character_same_at_any_rate` |
+| `EX-27` personnage à pas fixe | `physique-personnages` | `character_same_at_any_rate`, `character_state_size_capped` |
 | `EX-28` mouvement changé sans écriture directe | `physique-personnages` | `character_state_only_by_dated_actions`, `character_cases_compose` |
 | `EX-29` données cuites | `physique-cuisson` | `cook_same_bytes_x86_arm` |
 | `EX-30` déclenchement des corrections | `physique-rejeu-par-ilot` | `resim_trigger_sees_velocity` |
@@ -135,7 +135,7 @@ l'empreinte d'état à la fin (exigence du brief).
 | `contact_began_fields_complete` | chaque champ d'EX-11 est rempli et cohérent (normale unitaire, masses positives) |
 | `physics_disable_keeps_state` | `system.disable physics.solve` puis `system.enable` laisse poses et vitesses intactes |
 | `cell_entry_one_lot` | 10⁴ corps fixes d'une cellule entrent en un seul lot, au pas daté |
-| `character_state_only_by_dated_actions` | `CharacterState` ne change que par le pas et par des actions datées (`intent`, `force`, `hold`, `gauge`, `position`, `velocity`) |
+| `character_state_only_by_dated_actions` | `CharacterState` ne change que par le pas et par des actions datées (`steer`, `force`, `hold`, `limits`, `position`, `velocity`) |
 
 ## 13. Écarts, risques, questions ouvertes
 
@@ -179,6 +179,17 @@ l'empreinte d'état à la fin (exigence du brief).
 | brevets | DEC-332 : la spec écarte elle-même les revendications ; elles ont été lues et les voies écrites, élément par élément (§8 de la tête, §3.8.2) ; aucune relecture préalable | §13.2 |
 | origine des grands mondes | par région, plusieurs cellules simulées ensemble ; écart à la lettre de DEC-330 accordé (DEC-350) | §3.5 |
 
+**Demandes de l'animation** (`019-animation`, partie `020-…` §13.3, ligne `027-physique`, et partie
+`014-…`) :
+
+| Demande | Réponse | Où et comment |
+|---------|---------|---------------|
+| (a) sortie du mélange animation-physique par corps | **accordée** | `RagdollBlendedPose`, écrit par `physics.collect`, lu seulement par l'animation (§3.14.2) |
+| (b) choix d'un profil de pilotage nommé par partie du corps, écrit par pas dans `RagdollTargets` | **accordée** | l'asset cuit ses **parties** (au plus `RAGDOLL_PARTS_MAX` = 8, chacune une liste de corps) et ses profils de pilotage nommés (§3.14.1). `RagdollTargets` gagne une colonne `part_profile` : un indice de profil (`u8`) par partie, écrit par pas. `physics.ragdoll_drive` donne aux moteurs des liaisons de la partie la raideur et l'amortissement du profil choisi. Aucun gain libre : un indice hors de la table est refusé et compté. Test `ragdoll_part_profile_applies` (§3.14.2) |
+| (c) formes cinématiques de combat lues dans `CombatBones` | **accordée** | pour chaque personnage qui a `CombatBones`, `physics.intake` crée un corps cinématique par os de combat (forme cuite dans l'asset de ragdoll, classe `gameplay`) ; `physics.kinematic_targets` (système 3, avant `physics.solve`) lui donne la pose de l'os comme cible du pas (§3.14.7). Profil `combat` : réponse `report` (contact signalé, aucune poussée). Même pas, aucune lecture de la pose complète. Test `combat_shapes_follow_bones_same_step` |
+| (d) impulsions de contact lisibles par les réflexes | **accordée** | `ContactBegan`, `ContactPersisted` et `ContactHit` portent l'impulsion normale, triés par paire (§3.9.1) ; les réflexes les lisent comme tout lecteur |
+| (e) mesure `prep-anim-physique-retard` comme entrée du défaut de `physics.ragdoll.near_distance_m` | **accordée** | la règle écrite du défaut (tête, réglages) reste la valeur d'attente ; la mesure la remplace au lot `physique-poupees` |
+
 **Demandes à d'autres designs** (ce design ne les écrit pas ; il les nomme) :
 
 | À qui | Demande | Pourquoi |
@@ -200,9 +211,9 @@ l'empreinte d'état à la fin (exigence du brief).
 | DEC-296 (4) | prédiction active dans les modules réseau | §3.12.10 |
 | DEC-298 (1) | déterminisme de Jolt dans les modules qui prédisent ou rejouent, cuisson identique | §3.12.1, §3.19.2 |
 | DEC-330 | 32 bits dans la cellule, 64 bits pour la placer ; DEC-176 prime sur DEC-298 (2) | §3.5 (origine par région, accordée par DEC-350) |
-| DEC-330 | un pas de retard, prédiction pour le joueur | §3.13.6 |
+| DEC-330 | un pas de retard, prédiction pour le joueur | §3.13.5 |
 | DEC-330 | deux copies légères, échangées par lots, lues sans verrou | §3.4 |
-| DEC-330 | requêtes des personnages en lots parallèles, budget par image | §3.8.5, §3.13.4, §3.7.10 |
+| DEC-330 | requêtes des personnages en lots parallèles, budget par image | §3.8.5, §3.13.3, §3.7.10 |
 | DEC-330 | test de balayage pour les objets rapides | §3.10.4 |
 | DEC-330 | rejeu par îlot dès P5 | §3.12.4 |
 | DEC-330 | déplacement direct seulement par commande datée | §3.4.4 |

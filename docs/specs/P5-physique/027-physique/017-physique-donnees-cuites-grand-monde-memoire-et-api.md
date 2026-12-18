@@ -234,14 +234,14 @@ pub enum HoldConstraint {                                                       
     Curve { path: u32 /* path id from P6 navigation or the game */ },
     Tether { anchor: t3dd_math::WorldPosition, max_m: f32 },
 }
-pub struct Gauge { pub height: f32, pub radius: f32, pub max_speed: f32, pub max_accel: f32, pub gravity_scale: f32 } // dated action
-pub struct MoveIntent { pub direction: t3dd_math::Vec3, pub vertical_impulse: f32 }                   // one dated action per step
+pub struct CapsuleLimits { pub height: f32, pub radius: f32, pub max_speed: f32, pub max_accel: f32, pub gravity_scale: f32 } // dated action
+pub struct CharacterSteer { pub direction: t3dd_math::Vec3, pub vertical_impulse: f32 }                   // one dated action per step
 pub fn project_on_constraints(free_move: t3dd_math::Vec3, planes: &[ContactPlane], holds: &[HoldConstraint],
                               iterations: u32) -> t3dd_math::Vec3; // pure; same result on every machine
 pub fn late_present_character(state: &CharacterState, input: &RawInputView, lease: &SnapshotLease<'_>) -> t3dd_math::WorldAffine; // writes nothing
 
 // ---------------- t3dd_physics_ragdoll ----------------
-#[derive(Component)] pub struct RagdollTargets { /* columns: joint local rotation, body weight; fixed capacity */ }
+#[derive(Component)] pub struct RagdollTargets { /* columns: joint local rotation, body weight, part_profile (u8 per part); fixed capacity */ }
 #[derive(Component)] pub struct RagdollBlendedPose { /* columns: blended body pose, model space; written by physics.collect only */ }
 pub enum RagdollMode { Animated, Driven, Limp }
 #[derive(Component)] #[component(predicted)] pub struct RagdollState { pub mode: RagdollMode, pub broken: JointMask }

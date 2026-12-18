@@ -30,7 +30,7 @@ nommé** qui change ses lois. À chaque pas, un seul calcul :
 2. un **ensemble de contraintes**, rassemblé à neuf à chaque pas : contraintes **unilatérales** (« ne
    pas entrer ») venues des contacts, contraintes **bilatérales** (« rester sur ») venues du jeu ;
 3. une **projection** : le déplacement retenu est le plus proche du déplacement libre qui respecte
-   toutes les contraintes du pas (§3.13.4, étape 2).
+   toutes les contraintes du pas (§3.13.3, étape 2).
 
 Chaque comportement du besoin est une **quantité mesurée** ou une **contrainte**, jamais un état :
 
@@ -40,18 +40,22 @@ Chaque comportement du besoin est une **quantité mesurée** ou une **contrainte
 | glisser sur une pente trop raide | le plan d'une surface plus raide que `physics.character.max_slope_deg` devient un **mur** : sa normale est mise à l'horizontale, l'intention ne peut pas y monter, la gravité fait glisser | la sonde de sol |
 | tomber | aucune contrainte ne retient le corps : la gravité agit seule | rien à écrire |
 | flotter, nager | `immersion` ∈ [0, 1], fraction de la capsule dans un volume de fluide : poussée et traînée proportionnelles | une requête de volume dans l'eau de P6 |
-| se déplacer sans gravité | `gravity_scale` = 0 dans le gabarit | le jeu, par action datée |
+| se déplacer sans gravité | `gravity_scale` = 0 dans les limites de capsule | le jeu, par action datée |
 | échelle, rail, corde, chemin | une contrainte bilatérale du jeu : sur un **axe**, sur une **courbe**, ou à une **distance** au plus d'un point | le jeu ou la navigation de P6, par action datée |
 | vent, explosion, courant | une **force** du jeu, en m/s², avec un pas de fin | le jeu, par action datée |
 | être placé, être lancé | une écriture datée de la position ou de la vitesse, comme pour tout composant prédit | le jeu, par action datée |
-| se baisser, ralentir | le **gabarit** : capsule, vitesse et accélération maximales, `gravity_scale` | le jeu, par action datée |
+| se baisser, ralentir | les **limites de capsule** : capsule, vitesse et accélération maximales, `gravity_scale` | le jeu, par action datée |
 
 **Pourquoi cette forme fait mieux.** Une table d'états oblige à écrire chaque transition et chaque
 mélange de cas (nager sur une pente, être sur un rail dans le vent). Ici, les cas se composent seuls :
 plusieurs contraintes et plusieurs forces s'additionnent dans le même calcul. Un jeu ajoute un
 comportement en ajoutant une force ou une contrainte, jamais un état. Le rejeu ne garde que des nombres.
 
-**L'état par pas.** Un composant prédit, `CharacterState`, à taille fixe (≈ 192 octets, mesuré au lot) :
+**L'état par pas.** Un composant prédit, `CharacterState`, à taille fixe, **plafonnée à
+`CHARACTER_STATE_MAX_BYTES` = 384 octets** (six lignes de cache). Compte : vitesse 12 o, contact au sol
+24 o, porteur 36 o, immersion 4 o, forces 4 × 24 o, contraintes 4 × 40 o, limites 20 o, consigne 16 o,
+soit ≈ 368 o. Test `character_state_size_capped` : `size_of::<CharacterState>()` ≤ 384, vérifié à la
+compilation ; une hausse demande de changer la constante, donc la tête de ce design :
 
 | Champ | Contenu |
 |-------|---------|
@@ -62,8 +66,8 @@ comportement en ajoutant une force ou une contrainte, jamais un état. Le rejeu 
 | immersion | fraction de la capsule dans un fluide, de 0 à 1 |
 | forces du jeu | jusqu'à `CHARACTER_FORCES_MAX` `CharacterForce` : source, accélération, pas de fin |
 | contraintes du jeu | jusqu'à `CHARACTER_CONSTRAINTS_MAX` `HoldConstraint` : axe, courbe ou distance |
-| gabarit | `Gauge` : hauteur et rayon de la capsule, vitesse et accélération maximales, `gravity_scale` |
-| intention du pas | `MoveIntent` : direction voulue, impulsion verticale voulue ; **une seule action datée par pas** (EX-28) |
+| limites de capsule | `CapsuleLimits` : hauteur et rayon de la capsule, vitesse et accélération maximales, `gravity_scale` |
+| intention du pas | `CharacterSteer` : direction voulue, impulsion verticale voulue ; **une seule action datée par pas** (EX-28) |
 
 - **L'état ne change que par le pas et par des actions datées.** Aucune écriture directe : c'est ce qui
   rend la prédiction possible. Un jeu écrit en Rust un système prédit, déclaré par son module, qui
@@ -73,7 +77,7 @@ comportement en ajoutant une force ou une contrainte, jamais un état. Le rejeu 
 - La spec relève une organisation de l'état (EX-28) ; ce design garde le besoin et la règle « une seule
   action datée par pas », pas l'organisation.
 
-#### 3.13.4 Le personnage rapide, pas à pas
+#### 3.13.3 Le personnage rapide, pas à pas
 
 À chaque pas, système `physics.characters`, famille `physics_characters` (prédite, quota fixe) :
 
@@ -110,16 +114,16 @@ comportement en ajoutant une force ou une contrainte, jamais un état. Le rejeu 
 **Forme allégée pour la foule** (T-IA-7, étude `004-…` §2.9) : un seul balayage par pas, ni marches ni
 plates-formes. P6 le choisit par personnage.
 
-#### 3.13.5 Le personnage simulé
+#### 3.13.4 Le personnage simulé
 
 Un corps `Dynamic` en capsule, rotation bloquée (axes bloqués), mené par une **vitesse cible** calculée
-comme au §3.13.4 (étape 1), puis projetée sur les contraintes du jeu : la différence de vitesse devient une impulsion bornée,
+comme au §3.13.3 (étape 1), puis projetée sur les contraintes du jeu : la différence de vitesse devient une impulsion bornée,
 datée, au lot d'entrée. L'appui se lit sur la sortie du solveur (contacts du pas) plus une sonde. Il
 pousse et il est poussé. Jolt propose un personnage de même idée (un corps qui ne fait que de la
 translation et reste droit, spec flux H) ; le nôtre est au-dessus de `SolverBackend`, identique quel que
 soit le solveur.
 
-#### 3.13.6 Un pas de retard, et la prédiction pour le joueur (DEC-330, Q-2)
+#### 3.13.5 Un pas de retard, et la prédiction pour le joueur (DEC-330, Q-2)
 
 - Tout corps s'affiche avec un pas de retard au plus : le temps de calculer un pas (`frame.md` §3.9,
   §3.12).
@@ -130,7 +134,7 @@ soit le solveur.
   `frame.late.blend_ticks` (`frame.md` §3.12). La simulation seule décide.
 - Unreal affiche ses corps deux pas fixes en retard (PHY-F2). Banc : C-7 (`bench/latence`, P2).
 
-#### 3.13.7 Mesures et tests des personnages
+#### 3.13.6 Mesures et tests des personnages
 
 | Mesure ou test | Ce qu'il montre | Seuil |
 |----------------|-----------------|-------|
@@ -140,6 +144,7 @@ soit le solveur.
 | `character_rides_descending_lift` | aucun écart vertical sur un ascenseur qui descend | ≤ peau de la capsule |
 | `character_cases_compose` | nager sur une pente, tenir un rail dans le vent : aucune règle propre au cas, même résultat que la somme des contraintes et des forces | identique |
 | `character_steep_slope_slides` | sur une pente plus raide que le seuil, l'intention ne fait pas monter ; la gravité fait glisser | — |
+| `character_state_size_capped` | `size_of::<CharacterState>()` ne dépasse pas `CHARACTER_STATE_MAX_BYTES`, vérifié à la compilation | 384 o |
 | `character_pushes_bounded` | l'impulsion de poussée ne dépasse pas son plafond | — |
 | `character_resim_cheap` | rejouer 6 pas de 10³ personnages tient dans le budget de la rafale | mesuré |
 | `late_presentation_writes_nothing` | la prédiction d'affichage n'écrit pas l'état | — |
@@ -172,6 +177,12 @@ l'animation (bornes cuites par clip, DEC-335) : l'asset n'en porte aucune.
 - **Pose cible sans copie par os** (T-PHY-15) : le composant `RagdollTargets`, à capacité fixe, range en
   colonnes la rotation locale visée de chaque liaison et le poids de chaque corps. L'animation (P6)
   l'écrit une fois par pas ; `physics.ragdoll_drive` le lit en tranche, sans copie intermédiaire.
+- **Profil de pilotage par partie du corps** (demande de l'animation, §13.3) : l'asset cuit au plus
+  `RAGDOLL_PARTS_MAX` parties (jambes, tronc, bras, tête : chacune une liste de corps). La colonne
+  `part_profile` de `RagdollTargets` porte, par partie, l'indice d'un profil de pilotage nommé de
+  l'asset, écrit par pas. `physics.ragdoll_drive` donne aux moteurs de la partie la raideur et
+  l'amortissement de ce profil. Aucun gain libre ; un indice hors de la table est refusé et compté.
+  Test `ragdoll_part_profile_applies`.
 - **Mélange par corps : la physique en est le seul propriétaire** (DEC-296, DEC-346). Un poids de 0 à 1
   par corps, ou pour tous les corps sous un os, vient de `RagdollTargets`. Le module Jolt partagé
   calcule le mélange de la pose animée et de la pose simulée. `physics.collect` range le résultat dans
@@ -220,6 +231,19 @@ solveur du monde (spec flux G constat d). **Nous faisons** un seul solveur, une 
 aucun retard près du joueur. **Gain attendu** : un seul jeu de réglages ; pas de second solveur à
 payer. **Banc** : `prep-physique-moteurs` (16 piles de 10 poupées à moteurs, la scène du banc de Jolt,
 étude `004-…` §2.7) ; `prep-anim-ik` (P6).
+
+#### 3.14.7 Formes de combat (demande de l'animation, §13.3)
+
+- L'animation écrit `CombatBones` (classe A, prédit) : la pose des seuls os de combat, au pas.
+- `physics.intake` crée, à l'arrivée de `CombatBones` sur un personnage, un **corps cinématique** par os
+  de combat, dont la forme est cuite dans l'asset de ragdoll (classe `gameplay`).
+- À chaque pas, `physics.kinematic_targets` (système 3, §3.7.1, avant `physics.solve`) donne la pose de
+  l'os comme cible du corps cinématique, sans lire la pose complète.
+- Profil `combat` : réponse `report` contre les profils de corps et de personnage ; le contact est
+  signalé, rien n'est poussé. Les coups se lisent dans les événements triés (§3.9).
+- Le système tourne aussi sur un serveur : `CombatBones` est calculé sans GPU.
+- Test `combat_shapes_follow_bones_same_step` : la forme est à la pose de l'os du même pas, sur x86-64
+  et arm64.
 
 ### 3.15 Véhicules (module `vehicle`, éteint par défaut, DEC-176)
 
