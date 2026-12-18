@@ -135,6 +135,18 @@ fn quantized_positions_hold_the_requested_precision() -> Outcome {
     Ok(())
 }
 
+/// The rotation of the triangle `[a, b, c]` that starts at its lowest index: it keeps the
+/// winding.
+fn lowest_first([a, b, c]: [u32; 3]) -> [u32; 3] {
+    if a <= b && a <= c {
+        [a, b, c]
+    } else if b <= c {
+        [b, c, a]
+    } else {
+        [c, a, b]
+    }
+}
+
 #[test]
 fn every_triangle_comes_back_once_with_its_winding() -> Outcome {
     let mesh = wavy_surface(24, 4.0);
@@ -144,27 +156,13 @@ fn every_triangle_comes_back_once_with_its_winding() -> Outcome {
     for (meshlet, sources) in headers(&built).iter().zip(&sources) {
         assert!([3, 7].contains(&meshlet.material_slot));
         for t in 0..meshlet.triangle_count {
-            let [a, b, c] = triangle(&built, meshlet, t).map(|corner| sources[corner].0 as u32);
-            // The rotation that starts at the lowest index keeps the winding.
-            let rotated = if a <= b && a <= c {
-                [a, b, c]
-            } else if b <= c {
-                [b, c, a]
-            } else {
-                [c, a, b]
-            };
+            let rotated =
+                lowest_first(triangle(&built, meshlet, t).map(|corner| sources[corner].0 as u32));
             *seen.entry(rotated).or_insert(0) += 1;
         }
     }
     for source in mesh.indices.chunks(3) {
-        let [a, b, c] = [source[0], source[1], source[2]];
-        let rotated = if a <= b && a <= c {
-            [a, b, c]
-        } else if b <= c {
-            [b, c, a]
-        } else {
-            [c, a, b]
-        };
+        let rotated = lowest_first([source[0], source[1], source[2]]);
         assert_eq!(seen.remove(&rotated), Some(1), "{rotated:?}");
     }
     assert!(seen.is_empty());

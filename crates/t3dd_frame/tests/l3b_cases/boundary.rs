@@ -884,6 +884,26 @@ fn asleep(bench: &Bench, track: TrackId) -> bool {
     matches!(bench.rig.track_state(track), TrackState::Asleep { .. })
 }
 
+/// The invocations of one take of `bench`: the next answer's, if one is waiting.
+fn taken_next(bench: &mut Bench) -> Vec<InvocationId> {
+    bench
+        .answers
+        .take_next(&bench.registry)
+        .map(|answer| answer.invocation)
+        .into_iter()
+        .collect()
+}
+
+/// Takes every waiting answer of `bench`, checks each is done and adds its invocation to
+/// `answered`.
+#[track_caller]
+fn take_done(bench: &mut Bench, answered: &mut Vec<InvocationId>) {
+    for answer in bench.answers.take_all(&bench.registry) {
+        assert_eq!(answer.status, Status::Done);
+        answered.push(answer.invocation);
+    }
+}
+
 /// The steps a game action of the test of the sleep is dated ahead of the next step: past the
 /// next, so that the track has steps to sleep through.
 const LEAD: u64 = 6;
@@ -993,21 +1013,13 @@ fn a_track_sleeps_while_its_answers_wait_for_room() {
         assert_eq!(bench.rig.conductor.track_steps(track), steps);
         // A place freed wakes it: one step, the steps it slept through skipped without a burst,
         // and the answer that waited goes out.
-        let mut answered: Vec<InvocationId> = bench
-            .answers
-            .take_next(&bench.registry)
-            .map(|answer| answer.invocation)
-            .into_iter()
-            .collect();
+        let mut answered = taken_next(&mut bench);
         bench.step();
         assert_eq!(
             bench.rig.conductor.track_steps(track),
             steps.map(|steps| steps + 1)
         );
-        for answer in bench.answers.take_all(&bench.registry) {
-            assert_eq!(answer.status, Status::Done);
-            answered.push(answer.invocation);
-        }
+        take_done(&mut bench, &mut answered);
         assert_eq!(answered, calls);
     });
 }
@@ -1072,12 +1084,7 @@ fn calls_behind_a_full_table(paused: bool) {
             "a call behind a full table gives a lot"
         );
         // A take wakes it: one lot.
-        let mut answered: Vec<InvocationId> = bench
-            .answers
-            .take_next(&bench.registry)
-            .map(|answer| answer.invocation)
-            .into_iter()
-            .collect();
+        let mut answered = taken_next(&mut bench);
         bench.step();
         assert_ne!(
             bench.rig.conductor.track_lots(track),
@@ -1089,10 +1096,7 @@ fn calls_behind_a_full_table(paused: bool) {
             if answered.len() == calls.len() {
                 break;
             }
-            for answer in bench.answers.take_all(&bench.registry) {
-                assert_eq!(answer.status, Status::Done);
-                answered.push(answer.invocation);
-            }
+            take_done(&mut bench, &mut answered);
             bench.step();
         }
         assert_eq!(answered, calls);
