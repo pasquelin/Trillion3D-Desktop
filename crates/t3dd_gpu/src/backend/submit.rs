@@ -577,9 +577,55 @@ pub const COPY_INSIDE_RENDER_PASS: &str = "a copy inside a render pass";
 /// every realization.
 pub const PIPELINE_ON_ANOTHER_OBJECT: &str = "a pipeline handle on another object";
 
-/// The table a pass declares its accesses in, which `gpu.table_full` names past
-/// `gpu.validate.declared_per_pass`: the same on every realization, each skipping at its encoding
-/// a pass past it.
+/// Fixed (format): the step of the offset of indirect arguments and of an indirect count, one word
+/// of 32 bits, as the card reads them: the same on every realization.
+pub const INDIRECT_ALIGN: u64 = size_of::<u32>() as u64;
+
+/// What indirect arguments in a buffer without the use `INDIRECT` misuse (`gpu.usage_mismatch`),
+/// the same on every realization.
+pub const ARGUMENTS_WITHOUT_INDIRECT: &str = "indirect arguments in a buffer without indirect";
+
+/// The refusal of indirect arguments whose offset is off [`INDIRECT_ALIGN`], the same on every
+/// realization.
+pub const ARGUMENTS_OFF_THEIR_WORD: GpuError = GpuError::OutOfBounds {
+    what: "indirect arguments not aligned on their word",
+};
+
+/// The refusal of a draw with no render pipeline posed in its render pass, or outside a render
+/// pass: each realization refuses it at its encoding, before the boundary, the same way (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 12).
+pub const DRAW_WITHOUT_PIPELINE: GpuError = GpuError::InvalidDescription {
+    reason: "a draw without a render pipeline posed in its render pass",
+};
+
+/// The skip of a cut recorded inside a render pass that holds back the draws left in it
+/// ([`cut_holds_draws`]): no realization writes such a cut inside its pass yet, so each skips it
+/// by its path, the same way (spec `331-carte-graphique-metal-dessin-et-calcul` point 20).
+pub const SKIPPED_CUT_INSIDE_RENDER_PASS: SkippedCommand = (
+    SkipReason::PathBlocked,
+    GpuError::PathBlocked {
+        capability: "cut_inside_render_pass",
+        reason: "a cut inside a render pass that holds back its draws is carried by no realization yet",
+    },
+);
+
+/// Whether `cut`, recorded inside a render pass, holds back the draws left in it: a cut of stages
+/// whose side before names a sort of pass and whose side after names the render passes. A cut of
+/// another sort, or with a side of no sort, orders nothing a render pass draws.
+#[inline]
+pub fn cut_holds_draws(cut: &SyncCut) -> bool {
+    match cut {
+        SyncCut::Stages { before, after, .. } => {
+            !PassKinds::of_stages(*before).is_empty()
+                && PassKinds::of_stages(*after).contains(PassKinds::RENDER)
+        }
+        _ => false,
+    }
+}
+
+/// The table a pass declares its accesses in, which `gpu.table_full` names past the place of the
+/// accesses of a list (`gpu.tape.tapes_per_image` times `gpu.validate.declared_per_pass`, the
+/// setting it names): the same on every realization, each skipping at its encoding a pass past it.
 pub const DECLARED_ACCESSES_TABLE: &str = "declared accesses of a pass";
 
 /// The refusal of a command whose words do not hold its format, of a range or a place outside

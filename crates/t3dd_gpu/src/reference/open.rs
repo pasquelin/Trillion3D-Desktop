@@ -400,8 +400,9 @@ pub(super) fn open(
         options
             .validate
             .declared_accesses
-            .then(|| options.validate.declared_per_pass())
-            .transpose()?,
+            .then(|| crate::verify::entry::declared_entry_places(options))
+            .transpose()?
+            .map(|places| t3dd_base::saturated_u32(places.uses)),
     );
     Ok(Box::new(ReferenceDevice {
         pipelines: ReferencePipelines::new(options.pipelines.cache_folder.clone()),

@@ -73,8 +73,9 @@ struct BatchCase {
     /// The batch, absent while an encoding or the submission holds it.
     open: ArrayQueue<OpenBatch>,
     /// The room of the declaration of a pass, absent while an encoding reads it: reserved at the
-    /// opening to `gpu.validate.declared_per_pass` accesses, none when nothing is declared to the
-    /// boundary (spec `331-carte-graphique-metal-dessin-et-calcul` point 10).
+    /// opening to the accesses of the declared entry of a list, `gpu.tape.tapes_per_image` times
+    /// `gpu.validate.declared_per_pass`, the place every pass of the list shares; none when nothing
+    /// is declared to the boundary (spec `331-carte-graphique-metal-dessin-et-calcul` point 10).
     room: ArrayQueue<Vec<bridge::AccessEntry>>,
 }
 
@@ -147,14 +148,9 @@ impl Batches {
     /// The cases of a device tagged `device` with `queues` native queues, each with at most
     /// `per_queue` pools alive (`gpu.pools.max_per_queue`): as many batches open. Off the image.
     /// Each scratch reserves the flat form of a declared entry of `entry` places, each case the
-    /// declaration of a pass of `per_pass` accesses.
-    pub(crate) fn new(
-        device: u32,
-        queues: u32,
-        per_queue: NonZeroU32,
-        entry: EntryPlaces,
-        per_pass: usize,
-    ) -> Self {
+    /// declaration of a pass of as many accesses as the entry holds: a pass may take the whole
+    /// place of its list.
+    pub(crate) fn new(device: u32, queues: u32, per_queue: NonZeroU32, entry: EntryPlaces) -> Self {
         let count = queues.saturating_mul(per_queue.get()).max(1);
         let per_queue = widen(per_queue.get());
         let free = ArrayQueue::new(widen(count));
@@ -169,7 +165,7 @@ impl Batches {
                 .map(|_| {
                     let room = ArrayQueue::new(1);
                     // An empty queue of one place: the push never fails.
-                    let _ = room.push(Vec::with_capacity(per_pass));
+                    let _ = room.push(Vec::with_capacity(entry.uses));
                     BatchCase {
                         generation: AtomicU32::new(1),
                         open: ArrayQueue::new(1),
@@ -463,11 +459,6 @@ const fn origin(place: [u32; PLACE_FIELDS]) -> [u32; EXTENT_AXES] {
 const BATCH_ON_TWO_THREADS: GpuError = GpuError::UsageMismatch {
     what: "a batch encoded by two threads at once",
 };
-
-/// Fixed (structure): the capability named by a cut that holds back the draws left in its render
-/// pass: the boundary writes no cut inside a render pass (spec
-/// `331-carte-graphique-metal-dessin-et-calcul` point 20).
-const CUT_INSIDE_RENDER_PASS: &str = "cut_inside_render_pass";
 
 /// Fixed (structure): every sort of the passes this realization encodes, both sides of a head cut;
 /// builds are not encoded by this realization yet.
@@ -973,8 +964,9 @@ impl MetalDevice {
     /// Encodes the cuts the words of a `Cuts` command carry. Outside a render pass, each is given
     /// to the boundary. Inside one, each is kept for the end of the pass, where the boundary writes
     /// it: what it orders for the passes after is written whole. What it orders for the draws left
-    /// in the pass is not: a cut that holds back the render passes is then skipped by its path
-    /// (`gpu.path_blocked`, `cut_inside_render_pass`), counted, its cut kept all the same.
+    /// in the pass is not: a cut that holds back the render passes ([`t3dd_gpu::cut_holds_draws`])
+    /// is then skipped by its path (`gpu.path_blocked`, `cut_inside_render_pass`), counted, its
+    /// cut kept all the same, as the reference skips it.
     fn cuts(
         &self,
         words: t3dd_gpu::CommandWords<'_>,
@@ -984,6 +976,7 @@ impl MetalDevice {
         let in_pass = state.in_render_pass();
         let mut holds_draws = false;
         for cut in read_cuts(words) {
+            holds_draws |= in_pass && t3dd_gpu::cut_holds_draws(&cut);
             if let SyncCut::Stages { before, after, .. } = cut {
                 let cut = bridge::Cut {
                     before: encoded_pass_kinds(before),
@@ -994,7 +987,6 @@ impl MetalDevice {
                     continue;
                 }
                 if in_pass {
-                    holds_draws |= cut.after.contains(PassKinds::RENDER);
                     state.hold_cut(cut);
                 } else {
                     batch.cut(self.bridge(), &cut).map_err(skip)?;
@@ -1002,7 +994,7 @@ impl MetalDevice {
             }
         }
         if holds_draws {
-            return Err((SkipReason::PathBlocked, blocked(CUT_INSIDE_RENDER_PASS)));
+            return Err(t3dd_gpu::SKIPPED_CUT_INSIDE_RENDER_PASS);
         }
         Ok(())
     }

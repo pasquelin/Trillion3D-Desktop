@@ -16,11 +16,12 @@ use t3dd_gpu::conformance::{
 use t3dd_gpu::{
     AccessMask, BackgroundRegion, BackgroundSubmit, BufferCopy, BufferId, BufferRange, BufferRef,
     BufferUsage, COPY_INSIDE_RENDER_PASS, ColorAttachment, CommandTape, DRAW_ARGS_BYTES,
-    DeclaredAccess, DepthAttachment, DeviceObject, DeviceOptions, DrawArgs, GpuDevice, GpuError,
-    GpuUploadSettings, GpuValidateSettings, LoadAction, MetalApi, PassHeader, PassRecorder,
-    PassRegion, PipelineDesc, PipelineId, PipelineState, QueueRole, ReadOutcome, ReadSource,
-    ReadTicket, ReadbackRing, RenderPassDesc, SkipReason, StageMask, StoreAction, SyncCut,
-    TextureFormat, TextureId, TextureRegion, TextureUsage, ViewDesc, ViewResource,
+    DRAW_WITHOUT_PIPELINE, DeclaredAccess, DepthAttachment, DeviceObject, DeviceOptions, DrawArgs,
+    GpuDevice, GpuError, GpuTapeSettings, GpuUploadSettings, GpuValidateSettings, INDIRECT_ALIGN,
+    IndirectBatch, LoadAction, MetalApi, PassHeader, PassRecorder, PassRegion, PipelineDesc,
+    PipelineId, PipelineState, QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing,
+    RenderPassDesc, SkipReason, StageMask, StoreAction, SyncCut, TextureFormat, TextureId,
+    TextureRegion, TextureUsage, ViewDesc, ViewResource,
 };
 
 use super::{
@@ -555,9 +556,12 @@ fn undeclared_direct_access_is_skipped() {
 }
 
 /// `a_draw_without_a_pipeline_is_skipped` on Metal (spec
-/// `331-carte-graphique-metal-dessin-et-calcul` point 12), as on the reference: a draw in a render
-/// pass with no pipeline posed, and a draw outside a render pass, are skipped and counted `Faulty`
-/// at their encoding. No shader needed: nothing draws. On each path.
+/// `331-carte-graphique-metal-dessin-et-calcul` point 12), as on the reference: every draw in a
+/// render pass with no pipeline posed, and every draw outside a render pass, is skipped and
+/// counted `Faulty` at its encoding by the one refusal the reference gives
+/// (`DRAW_WITHOUT_PIPELINE`), the draws this lot does not encode included. No shader needed:
+/// nothing draws. On each path. Fault seen failing: the direct draw refused by the boundary under
+/// another message, the batches and the mesh draw skipped by their path.
 #[test]
 fn a_draw_without_a_pipeline_is_skipped() {
     for api in paths() {
@@ -567,9 +571,18 @@ fn a_draw_without_a_pipeline_is_skipped() {
         let args = card.buffer(BufferUsage::INDIRECT);
         let target = card.texture(COLOUR, TextureUsage::RENDER_TARGET);
         card.settle();
-        let draw_both = |recorder: &mut PassRecorder<'_>| {
+        let batch = IndirectBatch {
+            args: range(args, 0, DRAW_ARGS_BYTES),
+            count: range(args, 0, INDIRECT_ALIGN),
+            max_count: 1,
+            stride: 16,
+        };
+        let draw_all = |recorder: &mut PassRecorder<'_>| {
             recorder.draw(&ONE_TRIANGLE);
             recorder.draw_one_indirect(range(args, 0, DRAW_ARGS_BYTES));
+            recorder.draw_indirect(&batch);
+            recorder.draw_mesh([1, 1, 1]);
+            recorder.draw_mesh_indirect(&batch);
         };
         let colors = [cleared(target, BLACK.0)];
         let unposed = render_tape(
@@ -577,19 +590,19 @@ fn a_draw_without_a_pipeline_is_skipped() {
             QueueRole::Main,
             PassRegion::without(),
             (&colors, None),
-            draw_both,
+            draw_all,
         );
         let copies = copies_tape(
             &card.device,
             QueueRole::Main,
             PassRegion::without(),
-            draw_both,
+            draw_all,
         );
         let compute = compute_tape(
             &card.device,
             QueueRole::Main,
             PassRegion::without(),
-            draw_both,
+            draw_all,
         );
         for (what, tape) in [
             ("a render pass", &unposed),
@@ -598,8 +611,8 @@ fn a_draw_without_a_pipeline_is_skipped() {
         ] {
             let report = encode_alone(&card.device, &[tape]);
             assert_eq!(
-                report.skipped[SkipReason::Faulty.rank()],
-                2,
+                (report.skipped[SkipReason::Faulty.rank()], report.first_skip),
+                (5, Some(DRAW_WITHOUT_PIPELINE)),
                 "{api:?}: {what}: {report:?}"
             );
         }
@@ -678,38 +691,55 @@ fn a_declaration_lives_only_for_its_tape() {
     }
 }
 
-/// `a_declaration_at_its_bound_is_tested_whole` (spec `331-carte-graphique-metal-dessin-et-calcul`
-/// point 10): the room of a case holds the most live buffers and textures a pass declares,
-/// `gpu.validate.declared_per_pass`, so each one is tested. With two accesses a pass, a pass of
-/// copies that declares its source and its target copies and fills, nothing skipped; with one
-/// access more, the pass is recorded whole and skipped at its encoding, each command counted
-/// `gpu.table_full`, as on the reference. On each path. Fault seen failing: the room reserved one
-/// access short, the tape refused whole by `gpu.table_full`.
+/// `a_declaration_past_the_place_of_its_list_skips_its_pass` on Metal (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 10; `166-gpu-decision-077-…` line 8): the
+/// room of a case holds the place of the accesses of a list, `gpu.tape.tapes_per_image` times
+/// `gpu.validate.declared_per_pass`, which its passes share. With one access a pass, a pass of
+/// copies that declares its source and its target copies and fills, nothing skipped; so does a
+/// pass that declares the whole place. With one access more than the place, the pass is recorded
+/// whole and skipped at its encoding, each command counted `gpu.table_full`, as on the reference.
+/// On each path. Fault seen failing: the pass of two accesses, past one access a pass, was
+/// skipped.
 #[test]
-fn a_declaration_at_its_bound_is_tested_whole() {
+fn a_declaration_past_the_place_of_its_list_skips_its_pass() {
+    let tapes = *GpuTapeSettings::TAPES_PER_IMAGE_RANGE.start();
+    let place = usize::try_from(tapes).unwrap_or(usize::MAX);
     for api in paths() {
-        let Some(mut card) = Card::with(&DeviceOptions {
+        let mut options = DeviceOptions {
             metal_api: api,
             validate: GpuValidateSettings {
-                declared_per_pass: 2,
+                declared_per_pass: 1,
                 ..GpuValidateSettings::default()
             },
             ..DeviceOptions::default()
-        }) else {
+        };
+        options.tapes.tape.tapes_per_image = tapes;
+        let Some(mut card) = Card::with(&options) else {
             continue;
         };
         let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
-        let [source, target, other] = [(); 3].map(|()| card.buffer(both));
+        let (source, target) = (card.buffer(both), card.buffer(both));
+        let others: Vec<_> = (0..place - 1).map(|_| card.buffer(both)).collect();
         card.settle();
-        let accesses = copy_declared(source, target);
-        let header = PassHeader {
-            accesses: &accesses,
-            ..PassHeader::main(1, PassRegion::without())
+        let [read, written] = copy_declared(source, target);
+        // The source and the target, then `count` other buffers declared read.
+        let declared = |count: usize| -> Vec<DeclaredAccess> {
+            [read, written]
+                .into_iter()
+                .chain(others.iter().take(count).map(|other| DeclaredAccess {
+                    resource: DeviceObject::Buffer(*other),
+                    ..read
+                }))
+                .collect()
         };
-        let copies = |header: &PassHeader<'_>| {
+        let copies = |accesses: &[DeclaredAccess]| {
+            let header = PassHeader {
+                accesses,
+                ..PassHeader::main(1, PassRegion::without())
+            };
             let mut recorder = card
                 .device
-                .begin_copy(header)
+                .begin_copy(&header)
                 .unwrap_or_else(|error| panic!("a pass of copies: {error:?}"));
             recorder.copy_buffer(&BufferCopy {
                 from: range(source, 0, DRAW_ARGS_BYTES),
@@ -722,28 +752,15 @@ fn a_declaration_at_its_bound_is_tested_whole() {
                 .finish()
                 .unwrap_or_else(|error| panic!("a pass ends: {error:?}"))
         };
-        let report = encode_alone(&card.device, &[&copies(&header)]);
-        assert_eq!(
-            (report.commands, report.skipped),
-            (3, [0; SkipReason::COUNT]),
-            "{api:?}: {report:?}"
-        );
-        let [first, second] = accesses;
-        let past = [
-            first,
-            second,
-            DeclaredAccess {
-                resource: DeviceObject::Buffer(other),
-                ..first
-            },
-        ];
-        let report = encode_alone(
-            &card.device,
-            &[&copies(&PassHeader {
-                accesses: &past,
-                ..header
-            })],
-        );
+        for within in [0, place - 2] {
+            let report = encode_alone(&card.device, &[&copies(&declared(within))]);
+            assert_eq!(
+                (report.commands, report.skipped),
+                (3, [0; SkipReason::COUNT]),
+                "{api:?} with {within} more: {report:?}"
+            );
+        }
+        let report = encode_alone(&card.device, &[&copies(&declared(place - 1))]);
         assert_eq!(report.commands, 0, "{api:?}: {report:?}");
         assert_eq!(
             report.skipped[SkipReason::Faulty.rank()],
@@ -753,7 +770,7 @@ fn a_declaration_at_its_bound_is_tested_whole() {
         assert!(
             matches!(
                 report.first_skip,
-                Some(GpuError::TableFull { capacity: 2, .. })
+                Some(GpuError::TableFull { capacity, .. }) if capacity == tapes
             ),
             "{api:?}: {report:?}"
         );

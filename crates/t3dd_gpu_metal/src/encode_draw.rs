@@ -7,8 +7,9 @@
 //! of the bit of the encoding, the resources a command names against what its pass declares.
 //!
 //! A tape is one pass. Its declaration is read once, at its start, into the room of its batch
-//! (`gpu.validate.declared_per_pass` accesses, reserved with the cases of the batches; a tape that
-//! declares more live buffers and textures is skipped whole, as on the reference): the boundary is
+//! (the accesses of the declared entry of a list, `gpu.tape.tapes_per_image` times
+//! `gpu.validate.declared_per_pass`, reserved with the cases of the batches; a tape that declares
+//! more live buffers and textures than the whole place is skipped whole, as on the reference): the boundary is
 //! given it just before its pass opens, for the targets and the arguments of that pass, and the
 //! copies are tested against it here. A render
 //! pass opens at its first command; a pass of compute at its first command that needs one, and
@@ -23,10 +24,11 @@ use core::num::NonZeroU32;
 
 use t3dd_base::RawHandle;
 use t3dd_gpu::{
-    ATTACHMENT_WITHOUT_TARGET_USE, BufferId, BufferUsage, CHANNELS,
-    COMPUTE_PIPELINE_OUTSIDE_ITS_PASS, CommandTape, CommandWords, DECLARED_ACCESSES_TABLE,
-    DeviceObject, EXTENT_AXES, GROUP_AXES, GpuError, GpuValidateSettings, HandleKind, HandleTable,
-    HandleWord, LoadAction, Opcode, PIPELINE_ON_ANOTHER_OBJECT, PLACE_FIELDS, PassKind, PassRegion,
+    ARGUMENTS_OFF_THEIR_WORD, ARGUMENTS_WITHOUT_INDIRECT, ATTACHMENT_WITHOUT_TARGET_USE, BufferId,
+    BufferUsage, CHANNELS, COMPUTE_PIPELINE_OUTSIDE_ITS_PASS, CommandTape, CommandWords,
+    DECLARED_ACCESSES_TABLE, DRAW_ARGS_BYTES, DRAW_WITHOUT_PIPELINE, DeviceObject, EXTENT_AXES,
+    GROUP_AXES, GpuError, GpuValidateSettings, HandleKind, HandleTable, HandleWord, INDIRECT_ALIGN,
+    LoadAction, Opcode, PIPELINE_ON_ANOTHER_OBJECT, PLACE_FIELDS, PassKind, PassRegion,
     RENDER_PIPELINE_OUTSIDE_ITS_PASS, RenderCounts, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason,
     SkippedCommand, TextureId, TextureUsage, UploadBytes, check_inside, faulty_command,
     misused_command,
@@ -45,25 +47,14 @@ const RESUMES: u32 = 1;
 /// Fixed (structure): the bit that says it goes on in the next tape.
 const SUSPENDS: u32 = 1 << 1;
 
-/// Fixed (format): the words of the arguments of one draw the card reads, as [`t3dd_gpu::DrawArgs`]
-/// lays them: the vertices of an instance, the instances, the first vertex, the first instance.
-const ONE_DRAW_WORDS: u64 = 4;
-/// Fixed (format): the bytes of one word of the arguments.
-const WORD_BYTES: u64 = 4;
-/// Fixed (format): the bytes of the arguments of one draw.
-const ONE_DRAW_BYTES: u64 = ONE_DRAW_WORDS * WORD_BYTES;
-/// Fixed (format): the bytes of the arguments of a dispatch, a count of groups per axis.
-const DISPATCH_BYTES: u64 = GROUP_AXES as u64 * WORD_BYTES;
+/// Fixed (format): the bytes of the arguments of a dispatch, a count of groups per axis, one word
+/// each.
+const DISPATCH_BYTES: u64 = GROUP_AXES as u64 * INDIRECT_ALIGN;
 
 /// Fixed (structure): the capability named by a render pass suspended or resumed under Metal 3,
 /// which only Metal 4 carries
 /// (`154-gpu-decision-065-ce-que-le-lot-metal-pont-dessin-a-trouve-en-c.md` line 6).
 const SUSPENSION: &str = "render_pass_suspension";
-
-/// The refusal of indirect arguments off their word, the same as the reference's.
-const ARGUMENTS_OFF_THEIR_WORD: GpuError = GpuError::OutOfBounds {
-    what: "indirect arguments not aligned on their word",
-};
 
 /// Fixed (format): the nearest and the farthest depths of the viewport a pipeline is posed with.
 const DEPTH_RANGE: [f32; 2] = [0.0, 1.0];
@@ -131,6 +122,10 @@ pub(crate) struct TapeEncoding<'r> {
     refused: Option<SkippedCommand>,
     /// What a tape of compute posed.
     posed: ComputePosed,
+    /// Whether a draw may be encoded: a render pipeline posed in its open render pass. Each draw
+    /// is refused without it before the boundary, as on the reference (spec
+    /// `331-carte-graphique-metal-dessin-et-calcul` point 12).
+    drawable: bool,
     /// The cuts recorded inside its open render pass, joined, written once the pass ends.
     held_cut: Option<bridge::Cut>,
 }
@@ -146,6 +141,16 @@ impl TapeEncoding<'_> {
     pub(crate) fn copy_ends_compute(&mut self) {
         if self.pass == OpenPass::Compute {
             self.pass = OpenPass::None;
+        }
+    }
+
+    /// `Ok` when a draw may be encoded: a render pipeline posed in its open render pass; the draw
+    /// skipped otherwise (`gpu.invalid_description`), as on the reference.
+    fn posed_for_draw(&self) -> Result<(), SkippedCommand> {
+        if self.drawable {
+            Ok(())
+        } else {
+            Err(faulty_command(DRAW_WITHOUT_PIPELINE))
         }
     }
 
@@ -171,7 +176,7 @@ impl TapeEncoding<'_> {
     /// boundary names `slot`: always in a pass that declared nothing; written, the resource
     /// declared written; read, declared read, or written by a pass that also reads it. The command
     /// skipped otherwise, by `gpu.access_undeclared` naming the resource. One pass over the
-    /// declaration, of at most `gpu.validate.declared_per_pass` accesses.
+    /// accesses the pass declares.
     pub(crate) fn check(
         &self,
         word: HandleWord,
@@ -267,11 +272,12 @@ fn clear_of(load: LoadAction) -> [f32; CHANNELS] {
 impl MetalDevice {
     /// Begins the encoding of `tape`: its declaration read into `room`, each resource gone left out
     /// (a command that names it is skipped by its handle first); given to the boundary just before
-    /// its pass of drawing or of compute opens. The room holds `gpu.validate.declared_per_pass`
-    /// accesses, the most live buffers and textures a pass of this device declares. It never
-    /// grows: a live resource found past it refuses the whole tape (`gpu.table_full`, naming the
-    /// setting), each command skipped and counted, no access left out of the test, as the
-    /// reference refuses it (spec `331-carte-graphique-metal-dessin-et-calcul` point 10). The room
+    /// its pass of drawing or of compute opens. The room holds the accesses of the declared entry
+    /// of a list (`166-gpu-decision-077-…` line 8), the place the passes of a list share: one pass
+    /// may take it whole. It never grows: a live resource found past it refuses the whole tape
+    /// (`gpu.table_full`, naming `gpu.validate.declared_per_pass`), each command skipped and
+    /// counted, no access left out of the test, as the reference refuses it (spec
+    /// `331-carte-graphique-metal-dessin-et-calcul` point 10). The room
     /// is empty when the boundary does not check the declared accesses: nothing is tested then.
     pub(crate) fn begin_tape<'r>(
         &self,
@@ -319,6 +325,7 @@ impl MetalDevice {
             tested,
             refused,
             posed: ComputePosed::default(),
+            drawable: false,
             held_cut: None,
         }
     }
@@ -377,6 +384,7 @@ impl MetalDevice {
             }
             Opcode::PushData => self.push_data(handles, words, batch, state),
             Opcode::Draw => {
+                state.posed_for_draw()?;
                 let call = bridge::DrawCall {
                     vertex_count: words.word(),
                     instance_count: words.word(),
@@ -386,7 +394,8 @@ impl MetalDevice {
                 batch.draw(&call).map_err(skip)
             }
             Opcode::DrawOneIndirect => {
-                let (word, buffer, offset) = self.indirect(handles, words, ONE_DRAW_BYTES)?;
+                let (word, buffer, offset) = self.indirect(handles, words, DRAW_ARGS_BYTES)?;
+                state.posed_for_draw()?;
                 batch
                     .draw_indirect_one(self.bridge(), buffer, offset)
                     .map_err(|error| skip_naming(word, error))
@@ -407,6 +416,12 @@ impl MetalDevice {
             // is `metal-L2`'s: until then they are passed, counted, and the image has no time of
             // the card (`151-gpu-decision-062-a-reprendre.md` line 8 (e)).
             Opcode::BeginTiming | Opcode::EndTiming => Ok(()),
+            // The draws this lot does not encode (`151-gpu-decision-062-a-reprendre.md` line 9):
+            // their pipeline first, as the reference checks it, then their path.
+            Opcode::DrawIndirect | Opcode::DrawMesh | Opcode::DrawMeshIndirect => {
+                state.posed_for_draw()?;
+                Err(later(opcode.as_str()))
+            }
             _ => Err(later(opcode.as_str())),
         }
     }
@@ -424,11 +439,9 @@ impl MetalDevice {
         let (buffer, shape) = self.buffer(handles, word)?;
         check_inside(offset, range, shape.bytes)?;
         if !shape.usage.contains(BufferUsage::INDIRECT) {
-            return Err(misused_command(
-                "indirect arguments in a buffer without indirect",
-            ));
+            return Err(misused_command(ARGUMENTS_WITHOUT_INDIRECT));
         }
-        if !offset.is_multiple_of(WORD_BYTES) {
+        if !offset.is_multiple_of(INDIRECT_ALIGN) {
             return Err(faulty_command(ARGUMENTS_OFF_THEIR_WORD));
         }
         if range < bytes {
@@ -605,7 +618,7 @@ impl MetalDevice {
                     .map_err(skip)?;
                 let [width, height] = extent;
                 let [near, far] = DEPTH_RANGE;
-                batch
+                let posed = batch
                     .set_raster(&bridge::RasterState {
                         cull,
                         front,
@@ -620,7 +633,10 @@ impl MetalDevice {
                         scissor: [0, 0, width, height],
                         depth_bias: bias,
                     })
-                    .map_err(skip)
+                    .map_err(skip);
+                // A pipeline whose pose is skipped leaves the one posed before.
+                state.drawable |= posed.is_ok();
+                posed
             }
             PipelinePose::Compute => {
                 if state.kind != PassKind::Compute {
@@ -651,15 +667,7 @@ impl MetalDevice {
     ) -> Result<(), SkippedCommand> {
         let length = words.word();
         self.open_compute(batch, state)?;
-        // One word of the tape per word of the slice, its last one cut to the bytes asked.
-        let mut write = |slice: &mut UploadBytes<'_>| {
-            for at in (0..widen(length)).step_by(size_of::<u32>()) {
-                let word = words.word().to_le_bytes();
-                let left = widen(length) - at;
-                // The slice holds exactly the bytes asked: the write is never refused.
-                let _ = slice.write(at, word.get(..left).unwrap_or(&word));
-            }
-        };
+        let mut write = |slice: &mut UploadBytes<'_>| words.write_pushed(length, slice);
         // The ring the slice is in, read once with it: a switch of the ring between two readings
         // would name a slice of one ring in another.
         let mut ring = None;

@@ -350,18 +350,12 @@ pub(crate) fn open(
                 tag,
                 natives,
                 pools.max_per_queue,
+                // The boundary tests the declaration of a pass when it checks the declared
+                // accesses alone (spec `331-carte-graphique-metal-dessin-et-calcul` point 10).
                 if options.validate.declared_accesses {
                     t3dd_gpu::declared_entry_places(options)?
                 } else {
                     t3dd_gpu::EntryPlaces::default()
-                },
-                // The boundary tests the declaration of a pass when it checks the declared
-                // accesses alone; the value is in its range, checked by `declared_entry_places`
-                // just above (spec `331-carte-graphique-metal-dessin-et-calcul` point 10).
-                if options.validate.declared_accesses {
-                    widen(options.validate.declared_per_pass)
-                } else {
-                    0
                 },
             ),
             objects: ObjectTable::new(tag, capacity, chunk_slots),

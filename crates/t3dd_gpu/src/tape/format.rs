@@ -778,6 +778,19 @@ impl<'w> CommandWords<'w> {
         word
     }
 
+    /// Writes the next words into `slice`, the `bytes` bytes of pushed data they carry: one word
+    /// of the tape per word of the slice, its last one cut to the bytes asked. The one writing of
+    /// pushed data, on every realization.
+    pub fn write_pushed(&mut self, bytes: u32, slice: &mut crate::UploadBytes<'_>) {
+        let bytes = crate::retire::widen(bytes);
+        for at in (0..bytes).step_by(size_of::<u32>()) {
+            let word = self.word().to_le_bytes();
+            let left = bytes - at;
+            // A slice holds the bytes asked: the write is never refused.
+            let _ = slice.write(at, word.get(..left).unwrap_or(&word));
+        }
+    }
+
     /// The next value of 64 bits.
     pub fn wide(&mut self) -> u64 {
         let low = self.word();
