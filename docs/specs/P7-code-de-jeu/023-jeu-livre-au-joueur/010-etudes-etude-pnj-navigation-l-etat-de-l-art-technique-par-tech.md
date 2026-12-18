@@ -88,7 +88,7 @@ partent en un lot unique vers la physique, avec un nombre maximal de rayons par 
 sans rayon ce pas gardant leur dernier verdict ; (d) l'ouïe est un *événement* (bruit, rayon,
 type) diffusé dans un graphe de zones et par distance, jamais un rayon par oreille ; (e) la
 mémoire est une petite table par PNJ « dernier vu, âge » qui décroît ; (f) un délai de réaction
-réglable (défaut 0,3 s, réglable, d'après Rabin). L'audio (P6b) et la perception partagent le
+réglable (défaut 0,3 s, réglable, d'après Rabin). L'audio (P6) et la perception partagent le
 même graphe de zones `[inférence]`. Un PNJ en niveau de détail lointain n'a **aucune**
 perception active (3.7).
 
@@ -349,7 +349,7 @@ continuum héros/foule (Q-10, ANI-F12). Rien sur la commande venue de l'IA.
 apparié suit la trajectoire prédite ; aux niveaux 2-3 : clips GPU à phase déphasée (une foule qui
 marche **au pas** est un défaut connu de Trillion3D `[source : trillion3d-sequenceur-et-navigation.md §8.1]`). Les
 sauts et grimpes sont des *actions à cible* (pose d'appui, recalage de la racine), donc
-l'animation doit les offrir en P6b. La trajectoire du mouvement apparié est calculée *une fois*,
+l'animation doit les offrir en P6. La trajectoire du mouvement apparié est calculée *une fois*,
 partagée avec l'évitement.
 
 ### 3.9 Dialogues, comportements émergents
@@ -434,8 +434,8 @@ choisit pas (DEC-101), avec cette forme :
 3. Budget GPU explicite, déchargé à l'inactivité, **jamais** sur le chemin d'une frame.
 4. Texte *grounded* : le modèle lit des faits fournis par des outils (comme PUBG Ally), pas le
    monde brut.
-5. **Calendrier** : l'interface se conçoit en P6d (pour ne pas être refaite) ; la mise en œuvre
-   attend l'infrastructure de modèles de P8c (DEC-135) `[inférence]`.
+5. **Calendrier** : l'interface se conçoit en P6 (pour ne pas être refaite) ; la mise en œuvre
+   attend l'infrastructure de modèles de P8 (DEC-135) `[inférence]`.
 Un pari à mesurer : petit modèle local (≤ 4 milliards de paramètres) contre appel distant
 facultatif ; le moteur ne dépend pas d'un service, un projet peut en brancher un par module.
 
@@ -494,7 +494,7 @@ d'IA de bout en bout.
 
 **Recommandation.** (1) **Trace de décision** par PNJ : pourquoi ce choix ? (scores d'utilité,
 chemin dans l'arbre, plan HTN), dans un anneau borné, activée par commande ; (2) **superpositions
-d'éditeur** (maillage, chemins, cônes de vue, évitement, niveau d'IA) comme panneaux (P3b/P8) ;
+d'éditeur** (maillage, chemins, cônes de vue, évitement, niveau d'IA) comme panneaux (P3/P8) ;
 (3) **commandes** `pnj.explique`, `pnj.pourquoi`, `nav.test_chemin` accessibles par terminal, MCP
 et UTCP (règle 3) ; (4) **banc de scénarios** déterministes en CI (un PNJ doit contourner un
 mur : critère D8 de l'audit de Trillion3D `[source : trillion3d-sequenceur-et-navigation.md §8.2]`) ;
@@ -519,7 +519,7 @@ absence de résultat ne vaut pas absence de brevet]`. Les recherches de brevets 
 moteur généraliste.
 
 **Recommandation.** Même méthode que DEC-149 et DEC-161 : un **conseil en brevets** relit ces
-quatre fiches avant le design de P6d, plus une recherche par un professionnel sur les champs de flux,
+quatre fiches avant le design de P6, plus une recherche par un professionnel sur les champs de flux,
 l'évitement, l'IA à niveaux de détail et les PNJ à modèle de langage. En attendant :
 (1) l'état d'un lien (porte, ascenseur) est un drapeau de coût, pas une regénération (3.6) ;
 (2) pas de pipeline « transcriptions vers réseau de tâches » ; (3) le chemin GPU de foule est écrit

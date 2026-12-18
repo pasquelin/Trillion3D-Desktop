@@ -31,7 +31,7 @@ navigateur. C'était faux pour le chemin principal. Le mainteneur a tranché (DE
 | Qui fait le rendu, l'audio, les entrées, le stockage, le réseau | **Trillion3D** | **nous** |
 | Ce que le projet devient | converti vers Trillion3D à l'export (DEC-060) | un jeu WebAssembly du moteur natif |
 | Qui bride | Trillion3D, selon ce qu'il sait faire (DEC-057) | les capacités du navigateur (DEC-142) |
-| Design (P8b) | `export-web.md`, crate `t3dd_export_web` | `export-web-webgpu.md`, crate `t3dd_export_webgpu`, après le premier |
+| Design (P8) | `export-web.md`, crate `t3dd_export_web` | `export-web-webgpu.md`, crate `t3dd_export_webgpu`, après le premier |
 
 **Ce qui revient à Trillion3D dans le chemin 1.** Le rendu WebGPU, l'audio, les entrées, le
 stockage et le réseau du jeu exporté sont ceux de Trillion3D. Ce qui lui manque pour porter un
@@ -55,7 +55,7 @@ binaires, compilateur de nuit isolé, navigateurs garantis, textures universelle
 | R5 deux binaires, budget mémoire, pas de Memory64 | les deux | DEC-211, DEC-215 |
 | R6 Slang vers WGSL hors ligne, refus visible | 2 | chemin 1 : un shader sur mesure est signalé perdu, aucune voie vers Trillion3D |
 | R7 peu de commandes d'API | 2 | chemin 1 : à demander à Trillion3D s'il y a lieu |
-| R8 textures, cache, stockage | textures : les deux ; cache : 2 | chemin 1 : les formats de textures que l'outil d'assets de Trillion3D accepte (à lire en P8b) |
+| R8 textures, cache, stockage | textures : les deux ; cache : 2 | chemin 1 : les formats de textures que l'outil d'assets de Trillion3D accepte (à lire en P8) |
 | R9 réseau, audio, manette | 2 les réalise | chemin 1 : demandes à Trillion3D ; un navigateur n'héberge jamais (DEC-168) |
 | R10 brevets | les deux | — |
 | P1-1 à P1-8 (§6) | les deux | P1-2 : réserve de Workers du chemin 2 seulement ; P1-6 : budgets du chemin 2, mémoire du module dans le chemin 1 |
@@ -123,7 +123,7 @@ textes (DEC-149 a déjà fixé cette pratique pour la lumière).
 par l'état de jeu** (la demande ci-dessus). Notre streaming (T-IO, `etude-assets-streaming.md`)
 est piloté par la caméra et la zone, ce qui est un autre critère ; mais seule une lecture des
 revendications peut le dire. **Recommandation 10** ci-dessous la confie au conseil en brevets
-avant le design de P4 et de P8b.
+avant le design de P4 et de P8.
 
 ---
 
@@ -468,7 +468,7 @@ recherche ajoute :
   image dans le module, et une cadence de simulation découplée (déjà la règle de `frame.md`).
 
 **Rien de ce qui précède n'est une mesure de notre moteur.** Les chiffres de notre export
-viendront des bancs `prep-web-*` (section 8) puis de P8b.
+viendront des bancs `prep-web-*` (section 8) puis de P8.
 
 ### 3.11 Ce que font les autres moteurs
 
@@ -486,7 +486,7 @@ limites. Ce que le moteur de Trillion3D fait déjà (rendu à géométrie virtua
 seul) est, d'après les sources lues ici, **plus avancé** que ce que les autres exposent ; mais
 c'est une lecture de documentation, pas une comparaison mesurée. Le Pixel Streaming contourne toutes les
 limites de ce chapitre, au prix d'un serveur GPU par joueur et d'une latence réseau ; il ne
-remplace pas un export (DEC-214 : pas dans P8b, question rouverte avec P9b).
+remplace pas un export (DEC-214 : pas dans P8, question rouverte avec P9).
 
 ### 3.12 Chemin 1 : correspondance entre le moteur natif et Trillion3D
 
@@ -497,14 +497,14 @@ noms de Trillion3D n'engagent pas le moteur ; ce qui vient de l'app de référen
 - **Runtime WebGPU seul** (appareil sans WebGPU refusé par son nom) : l'export n'a aucun chemin WebGL ; les replis de §3.4
   se font dans WebGPU ; un navigateur sans WebGPU reçoit un refus visible.
 - **Document de niveau JSON versionné (version 6), acteurs en liste plate, matériaux en données** : la conversion de
-  scène est une écriture de document (P8b) ; les réglages TOML de P1 n'ont pas à être lus par Trillion3D.
+  scène est une écriture de document (P8) ; les réglages TOML de P1 n'ont pas à être lus par Trillion3D.
 - **Compilateur d'assets en Rust**, lancé comme programme séparé (DEC-077), avec une version `wasm32-wasip1-threads` de
   17,6 Mo qui exige une page isolée : preuve que le mainteneur sait servir COOP/COEP ; le lecteur de jeu en dépend-il ?
   **non vérifié**.
 - **Physique Jolt en WebAssembly, dans un worker** : même bibliothèque que le natif (P5) ; l'export fait correspondre les
   réglages.
 - **Scripts TypeScript sur le fil principal, aucune voie pour de la logique Rust** : DEC-041 impose un module
-  WebAssembly, une liste d'appels au moteur et un pont généré, soit une **demande à Trillion3D** (T3D-12) décrite par P8b.
+  WebAssembly, une liste d'appels au moteur et un pont généré, soit une **demande à Trillion3D** (T3D-12) décrite par P8.
 - **Interface rendue dans la page** (éléments + ARIA, T-UI-12) : l'arbre d'interface devient des éléments de page.
 - **Géométrie virtualisée recompilée à partir de sources triangulées** : la nôtre n'est pas importable.
 - **Budgets du web** : réglages de l'**export**, jamais limites du moteur natif.

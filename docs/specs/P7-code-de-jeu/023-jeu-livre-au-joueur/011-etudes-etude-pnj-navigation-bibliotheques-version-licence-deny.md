@@ -96,17 +96,17 @@ Aucune réécriture ; des *amendements de place* (les designs de P1 ne sont pas 
 
 ## 9. Où placer le chantier, et ce qu'il demande avant lui
 
-**Recommandation : un chantier nouveau, P6d « Personnages non joueurs, navigation et foules »,
-placé après P6b (animation, audio, interface) et avant P7 (code de jeu).**
+**Recommandation : un chantier nouveau, P6 « Personnages non joueurs, navigation et foules »,
+placé après P6 (animation, audio, interface) et avant P7 (code de jeu).**
 
 Pourquoi là, et pas ailleurs `[inférence]` :
 - **Avant P7.** Le code de jeu en Rust (P7) est l'endroit où l'auteur écrit ses comportements ;
   l'interface de P7 doit déjà offrir les points d'accroche IA (intentions, ordres, source de
   répliques). Placer l'IA après P7 obligerait à rouvrir cette interface.
-- **Après P6b.** L'IA a besoin de l'animation (mouvement apparié, sauts à cible, foule GPU, 3.8)
+- **Après P6.** L'IA a besoin de l'animation (mouvement apparié, sauts à cible, foule GPU, 3.8)
   et de l'audio (perception de l'ouïe). Sans elles, on ne mesurerait pas le coût réel d'un PNJ,
   seulement celui de sa décision.
-- **Après P6 et P6c.** Les tuiles de navigation suivent les cellules du monde et la géométrie
+- **Après P6 et P6.** Les tuiles de navigation suivent les cellules du monde et la géométrie
   du terrain ; l'origine flottante et le streaming sont ceux de P6.
 - **Après P5.** Perception (rayons), contrôleur de personnage et liens physiques.
 - **Pas après P10.** L'IA conditionne le *contenu* d'un jeu peuplé ; la remettre tout à la fin
@@ -115,23 +115,23 @@ Pourquoi là, et pas ailleurs `[inférence]` :
   perception) partagent un budget et des données ; les disperser recrée le défaut « plusieurs
   systèmes aux budgets incomparables ».
 
-**Contenu proposé** (quatre designs, comme P6c en a deux) : `navigation.md` (maillage, tuiles,
+**Contenu proposé** (quatre designs, comme P6 en a deux) : `navigation.md` (maillage, tuiles,
 chemins, liens), `foules-et-detail-ia.md` (niveaux, budget, évitement, simulation à distance),
 `decision-et-perception.md` (arbres, utilité, HTN, perception, mémoire, débogage), et l'interface
-`pnj-langage.md` écrite mais mise en œuvre après P8c. Dépend de P1 (ECS, ordonnanceur, frame,
-commandes, réglages), P5 (requêtes de scène, contrôleur), P6 (cellules, `f64`), P6c (terrain),
-P6b (animation, audio) ; s'appuie en plus sur P9 pour la réplication (la décision est autoritaire,
+`pnj-langage.md` écrite mais mise en œuvre après P8. Dépend de P1 (ECS, ordonnanceur, frame,
+commandes, réglages), P5 (requêtes de scène, contrôleur), P6 (cellules, `f64`), P6 (terrain),
+P6 (animation, audio) ; s'appuie en plus sur P9 pour la réplication (la décision est autoritaire,
 le transport est de P9).
 
 **Ce qu'il demande des chantiers avant lui** : voir section 8 pour P1 ; P5 doit offrir des
 requêtes de scène **en lots** (pas un appel par rayon) et un contrôleur de personnage *léger*
 (sans coût de balayage répété, PHY-F8) ; P6 doit exposer les cellules actives et leurs
-événements ; P6c, la géométrie de marche ; P6b, l'interface d'intentions (3.8) et un continuum
+événements ; P6, la géométrie de marche ; P6, l'interface d'intentions (3.8) et un continuum
 d'animation héros → foule (Q-10).
 
 ## 10. Les dix recommandations
 
-1. **Créer P6d** (après P6b, avant P7) et trancher O-3 ainsi (section 9).
+1. **Créer P6** (après P6, avant P7) et trancher O-3 ainsi (section 9).
 2. **Budget IA décidé par un marché de niveaux** (quatre niveaux), jamais par la seule distance ;
    rétrograder plutôt que ralentir le pas.
 3. **Décision étalée à 5-20 Hz** au-dessus d'un mouvement à 120 Hz ; un plafond de temps IA par
@@ -149,7 +149,7 @@ d'animation héros → foule (Q-10).
 9. **L'IA est un système d'autorité** (DEC-136) : graine par entité, état compact dans la photo,
    foule ambiante répliquée par graine ; trace de décision et défilement par la photo.
 10. **Modèle de langage en module facultatif** : l'IA classique décide, le modèle propose, résultat
-    enregistré ; interface en P6d, mise en œuvre après P8c ; **conseil en brevets avant le code**
+    enregistré ; interface en P6, mise en œuvre après P8 ; **conseil en brevets avant le code**
     (quatre fiches de la section 4).
 
 ## 11. Changements proposés, chantier par chantier
@@ -162,13 +162,13 @@ d'animation héros → foule (Q-10).
 | P4 | cuisson des tuiles de navigation avec le cuit du monde ; entrées/sorties asynchrones des tuiles ; brevet US 10,702,778 relu |
 | P5 | requêtes de scène en lots ; contrôleur de personnage léger ; banc de préparation inclut un PNJ simple |
 | P6 | événements d'activation de cellule exposés ; cellules = unités de tuiles de navigation ; `f64` → tuile locale |
-| P6c | géométrie de marche (terrain, végétation) exportée vers le générateur de maillage |
-| P6b | interface d'intentions IA → animation ; continuum héros-foule ; sauts à cible ; audio : graphe de zones partagé |
-| **P6d (nouveau)** | quatre designs de la section 9 ; bancs de la section 12 ; module `pnj-langage` en interface seulement |
+| P6 | géométrie de marche (terrain, végétation) exportée vers le générateur de maillage |
+| P6 | interface d'intentions IA → animation ; continuum héros-foule ; sauts à cible ; audio : graphe de zones partagé |
+| **P6 (nouveau)** | quatre designs de la section 9 ; bancs de la section 12 ; module `pnj-langage` en interface seulement |
 | P7 | points d'accroche IA dans l'interface de code de jeu (ordres, source de répliques, objets intelligents) |
 | P8 | panneaux et superpositions d'IA dans l'éditeur (maillage, chemins, cônes, niveaux), plus test par scénarios |
-| P8b | plafond propre à l'export web (nombre de PNJ, évitement CPU) |
-| P8c | accueillir la mise en œuvre de `pnj-langage` sur l'infrastructure de modèles |
+| P8 | plafond propre à l'export web (nombre de PNJ, évitement CPU) |
+| P8 | accueillir la mise en œuvre de `pnj-langage` sur l'infrastructure de modèles |
 | P9 | réplication des PNJ proches un par un ; foule ambiante par graine ; pertinence sur l'index de cases |
 | P10 | rien |
 
@@ -191,16 +191,16 @@ ne vaut mesure de notre moteur.
 
 ## 13. Questions pour le mainteneur (la recommandation d'abord)
 
-1. **Où placer les PNJ ?** *Recommandé* : P6d, après P6b, avant P7. Autres choix : répartis dans les
+1. **Où placer les PNJ ?** *Recommandé* : P6, après P6, avant P7. Autres choix : répartis dans les
    chantiers existants ; ou après P10.
 2. **Combien de PNJ visés ?** *Recommandé* : ne pas fixer un nombre ; fixer un **budget d'IA par
    pas** (défaut proposé : de l'ordre d'1 ms, à fixer par banc), et laisser le nombre monter
    avec la machine (DEC-141). Autre choix : cible chiffrée (par exemple 10 000 PNJ proches,
    100 000 au total) pour guider les bancs.
-3. **Modèle de langage.** *Recommandé* : module facultatif, éteint par défaut, interface en P6d,
-   mise en œuvre après P8c. Autres choix : l'écarter du moteur ; ou l'inclure dès P6d.
+3. **Modèle de langage.** *Recommandé* : module facultatif, éteint par défaut, interface en P6,
+   mise en œuvre après P8. Autres choix : l'écarter du moteur ; ou l'inclure dès P6.
 4. **Brevets.** *Recommandé* : un conseil relit les quatre fiches (section 4) avant le design de
-   P6d, comme DEC-149 et DEC-161. Autre choix : attendre le code.
+   P6, comme DEC-149 et DEC-161. Autre choix : attendre le code.
 5. **Libertés de l'IA en réseau.** *Recommandé* : IA système d'autorité, foule ambiante répliquée
    par graine. Autre choix : tout répliquer un par un (simple, très cher).
 6. **Bibliothèques Rust.** *Recommandé* : mesurer `rerecast`, `polyanya` et `dodgy_2d` d'abord, et

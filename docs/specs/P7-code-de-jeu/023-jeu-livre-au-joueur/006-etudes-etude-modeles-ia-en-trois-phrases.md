@@ -195,9 +195,9 @@ Une seule description, car tout est lié.
 
 ## 11. Dans quel chantier cela entre
 
-- **Aucun chantier existant ne l'accueille en entier.** P4 (assets) fait l'import et le cook, P6b l'animation (le plan nomme squelettes, **reciblage**, IK, ragdoll), P8 l'éditeur complet. Le sujet « infrastructure d'IA de l'éditeur » n'y est pas.
-- **Proposition** : l'infrastructure (catalogue, téléchargeur, stockage, exécution, commandes, réglages, panneau) comme **un design et un petit chantier à part** (par exemple « modèles d'IA de l'éditeur »), placé **après P8** ou plus tôt si le mainteneur le veut, car elle réutilise `t3dd_io`/`t3dd_cook` (P4), les commandes (P1), les réglages (P1) et l'éditeur (P3b). Pour ne pas enchaîner deux chantiers (« Ne jamais » d'`AGENTS.md`), c'est le mainteneur qui place ce chantier, par une décision (comme DEC-063 l'a fait pour l'éditeur).
-- **Les usages se branchent ensuite** : le squelette automatique et les poids de peau dans `animation.md` (P6b), qui prévoit déjà squelettes, reciblage et animation procédurale ; l'import-puis-rig dans `assets.md`/`t3dd_import` (P4) ; l'assistant dans l'éditeur (P8).
+- **Aucun chantier existant ne l'accueille en entier.** P4 (assets) fait l'import et le cook, P6 l'animation (le plan nomme squelettes, **reciblage**, IK, ragdoll), P8 l'éditeur complet. Le sujet « infrastructure d'IA de l'éditeur » n'y est pas.
+- **Proposition** : l'infrastructure (catalogue, téléchargeur, stockage, exécution, commandes, réglages, panneau) comme **un design et un petit chantier à part** (par exemple « modèles d'IA de l'éditeur »), placé **après P8** ou plus tôt si le mainteneur le veut, car elle réutilise `t3dd_io`/`t3dd_cook` (P4), les commandes (P1), les réglages (P1) et l'éditeur (P3). Pour ne pas enchaîner deux chantiers (« Ne jamais » d'`AGENTS.md`), c'est le mainteneur qui place ce chantier, par une décision (comme DEC-063 l'a fait pour l'éditeur).
+- **Les usages se branchent ensuite** : le squelette automatique et les poids de peau dans `animation.md` (P6), qui prévoit déjà squelettes, reciblage et animation procédurale ; l'import-puis-rig dans `assets.md`/`t3dd_import` (P4) ; l'assistant dans l'éditeur (P8).
 - **Rien à faire maintenant** : P1 est en cours (designs validés après leurs bancs). Ce qui peut se faire tout de suite sans casser le plan : inscrire une décision et une question ouverte ; prévoir dans `commandes.md`/`reglages.md` (déjà écrits) que ces commandes et réglages existeront.
 
 ## 12. Usages concrets pour un moteur 3D

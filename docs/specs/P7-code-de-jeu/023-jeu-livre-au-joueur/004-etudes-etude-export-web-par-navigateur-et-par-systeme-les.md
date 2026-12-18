@@ -66,7 +66,7 @@ Valent pour les deux chemins (§0). Lus en lecture seule : `core.md`, `ecs.md`, 
 Ce que ces designs disent aujourd'hui :
 - `core.md` : « `wasm32` est conçu sans être prouvé en P1 » ; le calcul identique d'une architecture
   à l'autre est joué sur arm64, x86-64 et **`wasm32-wasip1`** sous `wasmtime`, et « wasm32 entre à
-  P8b » pour les valeurs figées.
+  P8 » pour les valeurs figées.
 - `ecs.md` (B5, `prep-ecs-xarch`) et `workspace.md` §15.17 : étape de CI `xarch-identity` sur
   `wasm32-wasip1`, `wasmtime` en exécuteur, outil de CI jamais lié.
 - `frame.md` : table « Export web » (§ « Export web ») : pas fixe gardé à la cadence que l'export
@@ -74,7 +74,7 @@ Ce que ces designs disent aujourd'hui :
 
 | # | Ce que le design doit prévoir | Design et section | Pourquoi |
 |---|-------------------------------|-------------------|----------|
-| P1-1 (les deux) | **La cible navigateur est `wasm32-unknown-unknown`, pas `wasm32-wasip1`.** Ajouter à `xarch-identity` (ou à une étape voisine) un contrôle des crates de l'ensemble d'export pour `wasm32-unknown-unknown` : compilation, **et analyse statique** (`disallowed_methods` de clippy, configuration propre à l'étape) qui refuse fils, système de fichiers et horloge système. Un profil Cargo web à part, avec `panic = "abort"`. | `workspace.md` §15.17 ; `core.md` (tableau de l'identité d'architecture) | Un test réussi sous `wasip1` ne prouve pas que le navigateur compile. Ces appels se compilent sur cette cible et échouent à l'exécution (§0) : seule l'analyse statique évite de découvrir à P8b que `std::fs`, `std::time::Instant` ou `std::thread` ont été utilisés dans un crate central. |
+| P1-1 (les deux) | **La cible navigateur est `wasm32-unknown-unknown`, pas `wasm32-wasip1`.** Ajouter à `xarch-identity` (ou à une étape voisine) un contrôle des crates de l'ensemble d'export pour `wasm32-unknown-unknown` : compilation, **et analyse statique** (`disallowed_methods` de clippy, configuration propre à l'étape) qui refuse fils, système de fichiers et horloge système. Un profil Cargo web à part, avec `panic = "abort"`. | `workspace.md` §15.17 ; `core.md` (tableau de l'identité d'architecture) | Un test réussi sous `wasip1` ne prouve pas que le navigateur compile. Ces appels se compilent sur cette cible et échouent à l'exécution (§0) : seule l'analyse statique évite de découvrir à P8 que `std::fs`, `std::time::Instant` ou `std::thread` ont été utilisés dans un crate central. |
 | P1-2 (les deux ; réserve de Workers : chemin 2) | **Le fil d'exécution est un fournisseur.** `ordonnanceur.md` doit pouvoir tourner avec **zéro fil de travail** (tout sur le fil appelant, en tranches) et avec une **réserve de Workers** sans attente bloquante. Aucune attente de tâche ne bloque le fil principal. | `ordonnanceur.md` (modèle de tâches, §« Export web »), `core.md` (tâches et fils) | Sans en-têtes COOP/COEP, pas de mémoire partagée (§3.6). `Atomics.wait` est interdit sur le fil principal. |
 | P1-3 (les deux) | **La boucle de frame est appelée par l'hôte.** Sur le web, c'est `requestAnimationFrame` qui appelle le moteur ; le moteur ne possède pas une boucle `loop {}`. `frame.md` doit exposer un point d'entrée « avance d'une image avec cette heure externe » (les « horloges externes » de la seconde passe existent déjà) et un mode où l'entrée est lue avant la simulation. | `frame.md` §« Export web » et §13 ; `core.md` (vocabulaire du temps) | Le navigateur cadence ; l'heure d'affichage n'est pas demandable (`etude-affichage-latence.md`). |
 | P1-5 (les deux) | **Aucun accès direct au système de fichiers dans le cœur.** Tout passe par une interface « stockage » (lecture asynchrone, écriture, liste) avec réalisations : fichiers natifs, OPFS, mémoire. `reglages.md` (fichiers TOML) et `scene.md` (fichiers de scène) lisent par cette interface. | `reglages.md` (lecture/écriture des fichiers), `scene.md` (écrivain/lecteur), `workspace.md` | `wasm32-unknown-unknown` n'a pas de système de fichiers ; OPFS est asynchrone et en Worker. |
@@ -90,7 +90,7 @@ Ce que ces designs disent aujourd'hui :
 ## 7. Où le reste se range dans le plan
 
 - **P2** (chemin 2 ; `rhi.md`, `shaders-et-pipelines.md`, `render-graph.md`) : une réalisation WebGPU de la couche d'accès, même non
-  mesurée avant P8b (DEC-142) ; limites demandées à l'ouverture ; liaison bornée (§3.2) ; une seule file ; extensions
+  mesurée avant P8 (DEC-142) ; limites demandées à l'ouverture ; liaison bornée (§3.2) ; une seule file ; extensions
   lues comme capacités, une famille de pipelines par capacité ; Slang vers WGSL en CI avec le rapport des capacités
   interdites (§3.5) ; coût d'un lancement d'API dans le profileur.
 - **P3** (chemin 2) : le dessin indirect de niveau 1 suffit à tout le rendu virtualisé (T-GPU-11) ; passes fusionnées.
@@ -98,12 +98,12 @@ Ce que ces designs disent aujourd'hui :
   manifeste lisible sans système de fichiers ; compression de transport sur ce qui n'est pas déjà compressé ; lecture des
   brevets (§2).
 - **P5** (chemin 1 surtout) : Jolt existe côté web dans un worker ; l'export vérifie les réglages et limite les corps.
-- **P6b** (chemin 2 les réalise ; chemin 1 : demandes à Trillion3D) : audio sur worklet de 128 images, tampon circulaire ; arbre d'interface en éléments de page ; manette par
+- **P6** (chemin 2 les réalise ; chemin 1 : demandes à Trillion3D) : audio sur worklet de 128 images, tampon circulaire ; arbre d'interface en éléments de page ; manette par
   interrogation avant la simulation, vibration détectée.
-- **P6d** (les deux) : plafond de PNJ lié aux budgets d'export.
+- **P6** (les deux) : plafond de PNJ lié aux budgets d'export.
 - **P7** (les deux) : frontière d'API jeu-moteur en descripteurs (T-JEU-3) ; le jeu est un `.wasm` séparé, chargeable à la demande ;
   mêmes interfaces de mods (DEC-203).
-- **P8b** : deux designs. `export-web.md` (chemin 1) : conversion, liste des demandes à Trillion3D, rapport.
+- **P8** : deux designs. `export-web.md` (chemin 1) : conversion, liste des demandes à Trillion3D, rapport.
   `export-web-webgpu.md` (chemin 2) : tout le reste de ce chapitre, serveur de développement avec en-têtes,
   deux binaires, bancs `prep-web-*`.
 - **P9** (les deux) : transports WebTransport et WebSocket ; client web seulement (DEC-168) ; certificat par empreinte.
@@ -125,9 +125,9 @@ Tous à lancer **avant** de choisir (chemins : §0). La machine de mesure du mom
 | `prep-web-textures` | Basis (ETC1S, UASTC) contre deux jeux natifs (BC, ASTC) | taille disque, temps de transcodage en Mo/s, erreur FLIP et PSNR, mémoire de pic | P4 |
 | `prep-web-streaming` | Débit utile de chargement par HTTP/2 et HTTP/3, avec zstd, Brotli, plages | octets utiles par seconde, temps jusqu'à la première image jouable, requêtes simultanées utiles | P4 |
 | `prep-web-storage` | OPFS contre IndexedDB contre Cache ; effet du plafond de Safari | débit de lecture et d'écriture d'un bloc de 64 Mo ; reprise après redémarrage | P4 |
-| `prep-web-audio` | Latence et craquements d'un AudioWorklet avec et sans mémoire partagée | rapport d'underruns sur 10 minutes, latence de sortie annoncée | P6b |
+| `prep-web-audio` | Latence et craquements d'un AudioWorklet avec et sans mémoire partagée | rapport d'underruns sur 10 minutes, latence de sortie annoncée | P6 |
 | `prep-web-transport` | WebTransport contre WebSocket : latence, pertes, taille de datagramme, avec un serveur natif | médiane, 99e centile, taux de perte sous réseau simulé | P9 |
-| `prep-web-memory` | Mémoire utile d'un téléphone Safari et d'un téléphone Chrome | plus grande allocation réussie, plafond après rechargements | P8b |
+| `prep-web-memory` | Mémoire utile d'un téléphone Safari et d'un téléphone Chrome | plus grande allocation réussie, plafond après rechargements | P8 |
 
 Aucun de ces bancs n'a été lancé ici.
 
@@ -157,7 +157,7 @@ Aucun de ces bancs n'a été lancé ici.
 
 1. *(chemin 2)* **WebGPU seul, par variantes de capacités** : une famille de pipelines par capacité demandée à
    l'ouverture (sous-groupes, demi-flottants, extensions de texture), un rapport d'export par
-   navigateur ; le mode de compatibilité de Chrome comme palier à décider après banc (P2, P8b,
+   navigateur ; le mode de compatibilité de Chrome comme palier à décider après banc (P2, P8,
    `prep-web-shaders`).
 2. *(les deux)* **Compiler tôt pour `wasm32-unknown-unknown`** : un contrôle de compilation en CI pour les crates
    de l'ensemble d'export dès `workspace.md` §15.17 (étape voisine de `xarch-identity`), avec une analyse
@@ -168,24 +168,24 @@ Aucun de ces bancs n'a été lancé ici.
    avec une réserve de Workers, sans jamais bloquer le fil principal (P1 `ordonnanceur.md`,
    `core.md`).
 4. *(les deux)* **La boucle de frame est appelée par l'hôte** (`requestAnimationFrame`) : un point d'entrée
-   « une image, heure externe » dans `frame.md` (P1, P8b).
+   « une image, heure externe » dans `frame.md` (P1, P8).
 5. *(les deux)* **Deux binaires** : « fils + SIMD » quand la page est isolée, « un fil » sinon ; budget de mémoire
    par classe d'appareil (iOS : quelques centaines de Mo) ; ne jamais fonder le design sur Memory64
-   (P1, P8b, `prep-web-threads`, `prep-web-memory`).
+   (P1, P8, `prep-web-threads`, `prep-web-memory`).
 6. *(chemin 2)* **Slang vers WGSL hors ligne, validation de CI sur deux validateurs (Naga et Tint)**, refus visible
-   d'un shader qui emploie rayons, mesh ou tessellation (P2, P8b, `prep-web-shaders`).
+   d'un shader qui emploie rayons, mesh ou tessellation (P2, P8, `prep-web-shaders`).
 7. *(chemin 2)* **Peu de commandes d'API, beaucoup de calcul** : fusion de passes et dessin indirect de niveau 1
    suffisent à tout le rendu à l'export ; le coût par lancement (24–71 µs) est publié dans le
    profileur (P2, P3, `prep-web-dispatch`).
 8. *(textures : les deux ; cache : chemin 2)* **Textures : Basis par défaut (T-IO-7), choix par appareil si le banc le justifie**, cache
    d'assets adressé par contenu dans OPFS, persistance demandée, reconstruction possible
-   (P4, P8b, `prep-web-textures`, `prep-web-storage`, `prep-web-streaming`).
+   (P4, P8, `prep-web-textures`, `prep-web-storage`, `prep-web-streaming`).
 9. *(chemin 2 les réalise ; chemin 1 : demandes)* **Réseau : WebTransport d'abord, WebSocket en repli, un navigateur n'héberge jamais** (DEC-168
    inchangée) ; audio sur AudioWorklet de 128 images avec tampon circulaire ; manette par
-   interrogation avant la simulation (P9, P6b).
+   interrogation avant la simulation (P9, P6).
 10. *(les deux)* **Brevets** : faire lire par le conseil en brevets la demande 20240335746, le brevet US
     10,987,579 et les revendications sur la traduction de shaders et les formats de texture, avant
-    le design de P4 et de P8b (DEC-149 élargie).
+    le design de P4 et de P8 (DEC-149 élargie).
 
 ---
 
@@ -203,11 +203,11 @@ Questionnaire du 2026-11-18 (DEC-088) ; le conseil de l'étude est suivi, sauf D
   Windows et macOS ; ailleurs, le jeu dit que le navigateur bloque (DEC-142).
 - **DEC-214** : textures universelles (Basis) par défaut, formats natifs par appareil seulement si un
   banc le justifie (T-IO-7) ; mode de compatibilité de Chrome mesuré avant d'être un palier ; `wasm-pack`
-  remplacé par cargo, `wasm-bindgen` et `wasm-opt`, licences relues ; pas d'export en flux vidéo dans P8b
-  (question rouverte avec P9b) ; le conseil en brevets lit les brevets de chargement en flux avant les
-  designs de P4 et de P8b.
+  remplacé par cargo, `wasm-bindgen` et `wasm-opt`, licences relues ; pas d'export en flux vidéo dans P8
+  (question rouverte avec P9) ; le conseil en brevets lit les brevets de chargement en flux avant les
+  designs de P4 et de P8.
 - **DEC-215** : deux chemins d'export web ; Trillion3D reste le principal (DEC-020, DEC-041, DEC-057,
-  DEC-060 inchangés) ; notre moteur dans le navigateur est le second, avec son design en P8b ; P1 le
+  DEC-060 inchangés) ; notre moteur dans le navigateur est le second, avec son design en P8 ; P1 le
   prépare dès maintenant ; DEC-211 à DEC-214 valent pour le second chemin et, quand ils le concernent,
   pour le module de jeu du premier.
 

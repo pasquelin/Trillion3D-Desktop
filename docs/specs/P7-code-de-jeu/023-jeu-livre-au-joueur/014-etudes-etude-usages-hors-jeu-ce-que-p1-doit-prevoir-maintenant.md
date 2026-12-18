@@ -16,7 +16,7 @@ son chantier sans coût de migration.
 | Les **unités photométriques** (lumen, candela, lux, nit) et un **marqueur d'espace colorimétrique** dans les unités déclarables par la réflexion | une lumière en unités réelles, une couleur sans ambiguïté (3.5, 2.4) | **P1** |
 | Les **modules d'usage** réservés dans le catalogue (`film`, `cad`, `bim`, `usd`, `broadcast`, `xr`, `ar`) avec « bloqué faute de matériel » visible | DEC-101, DEC-142 | plus tard (catalogue) ; **le mécanisme du « bloqué visible » doit exister** (**à vérifier** dans `core.md` §3.2) |
 | `HostProfile::Headless` existe : la **ferme de rendu** est un hôte sans fenêtre avec GPU | 2.5 | déjà posé ; **vérifier** que Headless n'implique pas « sans GPU » |
-| **Threads « périphérique »** : rôle déclaré pour un fil qui attend une carte de capture, un paquet UDP, une horloge externe | éviter qu'un attente de périphérique occupe un worker | **P1** (une phrase et un rôle) ; le code en P2/P9c |
+| **Threads « périphérique »** : rôle déclaré pour un fil qui attend une carte de capture, un paquet UDP, une horloge externe | éviter qu'un attente de périphérique occupe un worker | **P1** (une phrase et un rôle) ; le code en P2/P9 |
 
 ### 9.2 `ecs.md`
 
@@ -33,7 +33,7 @@ son chantier sans coût de migration.
 |-------|----------|:-----:|
 | `frame.sim.rate_hz` **entier** (1 à 1 000, §9) → **cadence rationnelle** (num/den) ; la formule `⌊(k−k₀)·10⁹/cadence⌋` devient `⌊(k−k₀)·10⁹·den/num⌋` en 128 bits : même exactitude, même coût | 23,976 ; 29,97 ; 59,94 sont les cadences de la télévision et du film ; **sans cela, une séquence à 30 images par seconde jouée contre une vidéo à 29,97 dérive d'environ 108 images, soit 3,6 s, par heure** (**inférence** de calcul : un facteur 1001/1000 sur 108 000 images) | **P1** |
 | Un **troisième mode d'horloge, « image par image »** (`lockstep`) en plus de `realtime` et `as_fast_as_possible` : le conducteur avance de **N sous-pas par image**, attend la fin du GPU, ne saute et n'interpole **rien**, et n'utilise pas le retard mesuré D (§3.9) ; la sortie est une fonction pure du numéro d'image | 2.2 ; le défaut de l'app de référence est de deviner le temps | **P1** |
-| Un mode d'horloge **dirigée de l'extérieur** (`external`) : les pas sont dus quand une source donne un instant (carte genlock, code temporel, runtime XR, PTP) | 4.3, 5.2 | **P1** (l'interface de source d'horloge ; le contenu en P2/P9c) |
+| Un mode d'horloge **dirigée de l'extérieur** (`external`) : les pas sont dus quand une source donne un instant (carte genlock, code temporel, runtime XR, PTP) | 4.3, 5.2 | **P1** (l'interface de source d'horloge ; le contenu en P2/P9) |
 | L'extraction/interpolation (§3.9) **prend un instant** (rationnel) en entrée, pas seulement α et « dernier état » | flou de mouvement exact, plusieurs instants par image (2.2) | **P1** |
 | **Plusieurs étages de sortie** de cadences différentes (écran 120, mur 60, casque 90, flux vidéo 24) ; aujourd'hui `frame.output.rate_hz` est unique (§9) | 4, 5 | **P1** (le registre ; l'usage en P2) |
 | Pas de **rattrapage** ni de « temps perdu » en `lockstep` : on attend | une image par image ne perd rien | **P1** |
@@ -43,7 +43,7 @@ son chantier sans coût de migration.
 | Point | Pourquoi | Quand |
 |-------|----------|:-----:|
 | Le **temps d'une courbe** en **entiers (ticks)** avec une cadence rationnelle de séquence ; l'exemple `anim.curve@2` écrit `t = 0.0` (flottant) | OTIO, USD, et la leçon du moteur web (2.1) | **P1** |
-| **Pistes** : « cible par identité + chemin de propriété + courbe » ; la cible est une identité d'origine (le mécanisme de surcharge de §3.9 existe déjà, il s'agit de lui adosser des courbes) | séquenceur sans migration | **P1** (le schéma de piste), P6e (le séquenceur) |
+| **Pistes** : « cible par identité + chemin de propriété + courbe » ; la cible est une identité d'origine (le mécanisme de surcharge de §3.9 existe déjà, il s'agit de lui adosser des courbes) | séquenceur sans migration | **P1** (le schéma de piste), P6 (le séquenceur) |
 | **Types de courbes** : pas, linéaire, Hermite/Bézier, spline ; bords ; clés avec tangentes | 2.1 ; USD a des splines depuis 25.08 | **P1** (champ de type, valeurs extensibles) |
 | **Décalage et échelle de temps** dans `instance_of` | sous-séquences et plans (2.1) ; équivalent des décalages de couche d'USD | plus tard **si** le schéma d'instance accepte des champs facultatifs (c'est le cas, §3.5 migration) ; sinon **P1** |
 | **Charge différée** d'un sous-arbre ou d'une instance | maquettes (3.2) | **P1** (drapeau et règle de projection) |
@@ -57,16 +57,16 @@ son chantier sans coût de migration.
 
 | Point | Pourquoi | Quand |
 |-------|----------|:-----:|
-| Une commande **longue, annulable, reprenable, avec progression** (`render.job.*`) | ferme et film (2.5) | **P1** (la forme générale) ; le catalogue en P6e |
+| Une commande **longue, annulable, reprenable, avec progression** (`render.job.*`) | ferme et film (2.5) | **P1** (la forme générale) ; le catalogue en P6 |
 | Commandes **datées sur le temps de la séquence** (pas seulement par numéro de pas, DEC-136) | pistes d'événements, déclenchements par code temporel (2.1, 4.4) | **P1** (le champ de date accepte deux bases) |
-| **Cibler un ensemble de machines** : une commande, N nœuds, même pas | murs et grappes (4.3) | plus tard (P9, P9c) : DEC-136 le prévoit déjà |
+| **Cibler un ensemble de machines** : une commande, N nœuds, même pas | murs et grappes (4.3) | plus tard (P9, P9) : DEC-136 le prévoit déjà |
 
 ### 9.6 `reglages.md`
 
 | Point | Pourquoi | Quand |
 |-------|----------|:-----:|
 | Un **type de réglage rationnel** (num/den) et un type **espace colorimétrique** (choix) | `frame.sim.rate_hz` rationnel ; sorties couleur | **P1** |
-| **Profil de rendu hors ligne** : un profil nommé (§3.5 existe) qui change d'un coup échantillons, obturateur, résolution, passes, débruiteur | on bascule d'un aperçu à un rendu de film sans écrire 40 réglages | plus tard (P6e) : le mécanisme de profils suffit déjà |
+| **Profil de rendu hors ligne** : un profil nommé (§3.5 existe) qui change d'un coup échantillons, obturateur, résolution, passes, débruiteur | on bascule d'un aperçu à un rendu de film sans écrire 40 réglages | plus tard (P6) : le mécanisme de profils suffit déjà |
 | Les réglages `frame.sim.rate_hz` et `frame.output.rate_hz` : **par piste et par sortie** | plusieurs sorties de cadences différentes | **P1** (avec `frame.md`) |
 
 ### 9.7 `ordonnanceur.md`
@@ -86,19 +86,19 @@ Le plan a vingt chantiers (`plan-action.md`). Je ne propose que **trois chantier
 
 | Usage | Où | Pourquoi |
 |-------|-----|----------|
-| **Séquenceur** (pistes, courbes, plans, caméras de cinéma, événements) | **chantier neuf P6e « Séquenceur et film »**, juste après P6b (animation, audio, particules, interface) | il a besoin d'animation, de son, de particules et de la caméra ; ce sont les dépendances de P6b ; `trillion3d-sequenceur-et-navigation.md` partie A donne les notions ; DEC-051 laissait O-3 ouvert pour lui ; P6d (PNJ) ne le bloque pas |
-| **Rendu image par image, accumulation, passes** | accumulation (jitter, obturateur, ouverture) dans **P3c** (image complète, où l'on traite la profondeur de champ et le flou) ; passes d'ID et AOV dans **P3** (visibility buffer) ; **file de rendu** dans P6e | l'accumulation est une propriété du pipeline d'image, pas du séquenceur ; DEC-075 prévoit déjà un « rendu hors temps réel » comme image de référence |
+| **Séquenceur** (pistes, courbes, plans, caméras de cinéma, événements) | **chantier neuf P6 « Séquenceur et film »**, juste après P6 (animation, audio, particules, interface) | il a besoin d'animation, de son, de particules et de la caméra ; ce sont les dépendances de P6 ; `trillion3d-sequenceur-et-navigation.md` partie A donne les notions ; DEC-051 laissait O-3 ouvert pour lui ; P6 (PNJ) ne le bloque pas |
+| **Rendu image par image, accumulation, passes** | accumulation (jitter, obturateur, ouverture) dans **P3** (image complète, où l'on traite la profondeur de champ et le flou) ; passes d'ID et AOV dans **P3** (visibility buffer) ; **file de rendu** dans P6 | l'accumulation est une propriété du pipeline d'image, pas du séquenceur ; DEC-075 prévoit déjà un « rendu hors temps réel » comme image de référence |
 | **Qualité maximale en rayons** | **P10** | le niveau à rayons y est |
-| **Export d'images et de vidéo** (EXR, AV1, codecs du système) | **P6e**, module `film`, avec le format de conteneur de **P4** | l'export est une sortie du film, pas du cook |
-| **Gestion des couleurs** (OCIO-like, ACES, HDR) | **P3c** (post-traitement), **P2** (HDR, DEC-155 à 158) | l'image finale |
-| **Ferme de calcul** | **P9b** (commandes et services de serveurs) | même infrastructure : file de travaux, nœuds, reprise |
+| **Export d'images et de vidéo** (EXR, AV1, codecs du système) | **P6**, module `film`, avec le format de conteneur de **P4** | l'export est une sortie du film, pas du cook |
+| **Gestion des couleurs** (OCIO-like, ACES, HDR) | **P3** (post-traitement), **P2** (HDR, DEC-155 à 158) | l'image finale |
+| **Ferme de calcul** | **P9** (commandes et services de serveurs) | même infrastructure : file de travaux, nœuds, reprise |
 | **Import glTF et USD** | **P4**, modules `gltf` et `usd` | ce sont des importeurs |
 | **Import STEP et IFC, tessellation NURBS** | **P4** (modules `cao`, `bim`) ; le cook garde la source exacte | même pipeline que les autres importeurs ; dépend du simplificateur (DEC-146) |
 | **Maquettes très grandes** | **P3** et **P6** (géométrie virtualisée, partition en cellules, positions `f64`) ; **P10** | déjà prévus pour les grands mondes |
 | **Configurateurs, jumeaux numériques, revue** | **chantier neuf P11 « Usages professionnels »**, après P10 | applications des modules précédents : panneaux, liaisons de données, export d'un état |
-| **Rendu physique** (unités réelles, IES, ciel) | **P3c** | l'éclairage et le ciel y sont |
-| **Production virtuelle** (frustum intérieur, suivi de caméra, synchronisation, code temporel, entrées/sorties vidéo, incrustation) | **chantier neuf P9c « Grappes et production virtuelle »**, après P9b ; le suivi de caméra (entrée) en **P2** (entrées), l'incrustation en **P3c** | dépend du réseau (P9), des serveurs (P9b) et de P2 (présentation et synchro) |
-| **Réalité virtuelle et augmentée** | **module `xr` dans P2** (chaîne d'échange fournie par le runtime, boucle de pose, entrées) ; **stéréo multivue et fovéation dans P3** ; reprojection dans P2 (déjà prévue) ; **AR téléphone dans P7/P8b** (application native) | le casque est une présentation et une entrée ; rien ne justifie un chantier à part, **mais** le design de P2 doit réserver « vues » au pluriel |
+| **Rendu physique** (unités réelles, IES, ciel) | **P3** | l'éclairage et le ciel y sont |
+| **Production virtuelle** (frustum intérieur, suivi de caméra, synchronisation, code temporel, entrées/sorties vidéo, incrustation) | **chantier neuf P9 « Grappes et production virtuelle »**, après P9 ; le suivi de caméra (entrée) en **P2** (entrées), l'incrustation en **P3** | dépend du réseau (P9), des serveurs (P9) et de P2 (présentation et synchro) |
+| **Réalité virtuelle et augmentée** | **module `xr` dans P2** (chaîne d'échange fournie par le runtime, boucle de pose, entrées) ; **stéréo multivue et fovéation dans P3** ; reprojection dans P2 (déjà prévue) ; **AR téléphone dans P7/P8** (application native) | le casque est une présentation et une entrée ; rien ne justifie un chantier à part, **mais** le design de P2 doit réserver « vues » au pluriel |
 
 **Pourquoi trois chantiers et non un seul** (**inférence**) : le séquenceur sert tous les jeux, la
 production virtuelle dépend du réseau, l'industrie de l'import ; un seul les mêlerait.
@@ -116,20 +116,20 @@ production virtuelle dépend du réseau, l'industrie de l'import ; un seul les m
 4. **Donner au conducteur une interface de source d'horloge extérieure** (genlock, code
    temporel, PTP, runtime XR) : une seule porte pour quatre usages (P1).
 5. **Mettre le temps des courbes en entiers dans `scene.md`** et ajouter la **piste** (cible par
-   identité + propriété + courbe) comme élément du format (P1). Le séquenceur lui-même vient en P6e.
+   identité + propriété + courbe) comme élément du format (P1). Le séquenceur lui-même vient en P6.
 6. **Reconnaître qu'un monde ne contient pas tout un document** (charge à la demande, projection
    partielle) : c'est ce qui rend possibles les maquettes de 10⁷ pièces (P1, règle ; P6, cellules).
 7. **Ne pas écrire de codec propriétaire** : EXR + suites d'images + AV1 + codecs du système ;
-   ProRes seulement par le système d'un fabricant qui l'autorise (P6e).
+   ProRes seulement par le système d'un fabricant qui l'autorise (P6).
 8. **Écrire les protocoles ouverts en Rust sûr** : OpenTrackIO (UDP, JSON/CBOR), code temporel
    LTC, lecteur/écrivain OpenTimelineIO ; **charger à l'exécution** les kits fermés (NDI, SDI) comme
-   DEC-156 le fait pour les outils de latence (P2/P9c).
+   DEC-156 le fait pour les outils de latence (P2/P9).
 9. **Tout usage est un module qui peut être bloqué visiblement faute de matériel** (DEC-142) :
    `xr`, `st2110`, `ndi`, `sdi`, `genlock`. Les chemins sont écrits et compilés partout ; aucun
-   n'est mesuré hors macOS tant qu'il n'y a pas de machine (P2, P9c).
+   n'est mesuré hors macOS tant qu'il n'y a pas de machine (P2, P9).
 10. **Faire lire les brevets avant chaque module** (fovéation Intel et Meta, séquenceur à paires
     de clés US 8,134,558, production virtuelle non recherchée) : un conseil, comme DEC-161 et
-    DEC-172, avant le design de P2 (XR) et de P6e.
+    DEC-172, avant le design de P2 (XR) et de P6.
 
 ---
 
@@ -154,13 +154,13 @@ sur la machine de référence et **peuvent s'écrire avant la validation des ame
 
 Chaque question porte ma recommandation en premier.
 
-1. **Placer le séquenceur et le film.** *Recommandé* : chantier neuf **P6e** après P6b ;
+1. **Placer le séquenceur et le film.** *Recommandé* : chantier neuf **P6** après P6 ;
    autres options : l'inclure dans P8 (éditeur) ; ou après P10.
 2. **Cadence rationnelle et code temporel dans P1.** *Recommandé* : amender `core.md`,
    `frame.md` et `reglages.md` maintenant (le coût en code est faible, la migration plus tard est
-   forte) ; autre option : attendre P6e.
+   forte) ; autre option : attendre P6.
 3. **Mode d'horloge image par image dans `frame.md`.** *Recommandé* : l'ajouter maintenant, avec
-   B2 avant la validation ; autre option : le garder pour P6e.
+   B2 avant la validation ; autre option : le garder pour P6.
 4. **Licence TOSL 1.0** (Apache-2.0 sauf la section sur les marques) pour OpenUSD et la crate
    `openusd`. *Recommandé* : l'admettre, car la seule différence est la clause de marques
    (source : fichier de licence) ; autre option : écrire notre propre lecteur d'un sous-ensemble
@@ -170,11 +170,11 @@ Chaque question porte ma recommandation en premier.
    protocoles ouverts.
 6. **ProRes.** *Recommandé* : ne pas écrire d'encodeur ; EXR et AV1 d'abord, ProRes seulement par
    le système sur macOS ; autre option : demander une licence à Apple.
-7. **Deux chantiers neufs de plus : P9c (grappes et production virtuelle) et P11 (usages
+7. **Deux chantiers neufs de plus : P9 (grappes et production virtuelle) et P11 (usages
    professionnels).** *Recommandé* : les inscrire maintenant avec leur étude comme entrée
-   obligatoire ; autre option : les décider à l'arrivée de P9b.
+   obligatoire ; autre option : les décider à l'arrivée de P9.
 8. **Brevets.** *Recommandé* : un conseil lit d'abord fovéation (Intel, Meta) et séquenceur
-   (US 8,134,558) avant les designs de P2 et P6e ; autre option : lire seulement au moment du code.
+   (US 8,134,558) avant les designs de P2 et P6 ; autre option : lire seulement au moment du code.
 9. **Casque d'Apple.** *Recommandé* : écrire le chemin visionOS (Compositor Services) en même
    temps que celui d'OpenXR, bloqué sans appareil (DEC-142) ; autre option : OpenXR seulement.
 10. **Données sensibles.** *Recommandé* : le regard et les mains ne sont jamais écrits dans un

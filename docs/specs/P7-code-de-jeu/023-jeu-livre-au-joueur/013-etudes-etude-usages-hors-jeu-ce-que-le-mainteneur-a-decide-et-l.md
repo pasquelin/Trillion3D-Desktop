@@ -120,16 +120,16 @@ possède déjà l'ID de triangle et d'instance ; les écrire dans une passe d'ID
 - **Inférence pour le moteur** : une **étiquette d'espace colorimétrique** doit exister sur
   chaque valeur de couleur dès `ecs.md` et `scene.md` (sinon une couleur écrite dans un
   document ne dit pas dans quel espace). Les transformations elles-mêmes (ACES, vue d'écran, HDR)
-  sont le travail de P3c et de P2 (affichage HDR, DEC-155 à DEC-158), pas de P1.
+  sont le travail de P3 et de P2 (affichage HDR, DEC-155 à DEC-158), pas de P1.
 - **Option** (inférence) : OCIO est en C++, donc `unsafe` de frontière (DEC-083). Écrire en Rust
   les opérateurs utiles (matrice, courbe, LUT) et **lire le format de configuration** évite la
-  dépendance ; choix de P3c.
+  dépendance ; choix de P3.
 
 ### 2.5 Ferme de calcul
 
 Outils connus de mémoire (OpenCue, Open Job Description, Deadline) : **non vérifié**, aucune page
 lue. **Inférence** : le moteur a déjà des travaux reprenables, des voies ordonnées
-(`ordonnanceur.md` §3.14), des serveurs (P9b) et un hôte sans fenêtre (`HostProfile::Headless`,
+(`ordonnanceur.md` §3.14), des serveurs (P9) et un hôte sans fenêtre (`HostProfile::Headless`,
 `core.md`). Une ferme n'a besoin que de commandes `render.job.*` (soumettre, suivre, annuler,
 reprendre). Rien de plus en P1.
 
@@ -205,7 +205,7 @@ adressable (règle 3 du dépôt, déjà posée).
   contenir les unités photométriques, sinon une lumière « en candelas » ne peut pas se déclarer
   proprement (**inférence**, à vérifier dans `core.md`).
 - **Profils IES** (ANSI/IES LM-63) : format texte de distribution d'intensité d'un luminaire ;
-  lecture simple, aucun frein de licence connu (**non vérifié**). P3c.
+  lecture simple, aucun frein de licence connu (**non vérifié**). P3.
 - **Ciel physique** : étudié dans `etude-rendu.md` (moteur de ciel, DEC-138).
 - **Caméra physique** : focale, ouverture, obturateur, sensibilité, mise au point, capteur,
   distorsion. OpenTrackIO transporte ces grandeurs (4.2) : le composant caméra de P3 s'y aligne
@@ -285,7 +285,7 @@ chemin OpenGL (groupes d'échange) fonctionnait (**source** : forum NVIDIA ; un 
 
 **Trois couches** (**inférence**) : (a) une **horloge commune** (PTP, IEEE 1588 ; `linuxptp` existe,
 **non vérifié**) ; (b) un **pas daté** sur cette horloge, que `frame.md` sait ancrer ; (c) une
-**barrière de présentation**, matérielle si possible. (c) tient au matériel : P2 et P9c ; (a) et (b)
+**barrière de présentation**, matérielle si possible. (c) tient au matériel : P2 et P9 ; (a) et (b)
 se préparent en P1 (section 9).
 
 ### 4.4 Code temporel
@@ -307,8 +307,8 @@ se préparent en P1 (section 9).
 | **NDI** | vidéo sur IP, kit de développement gratuit mais **propriétaire** : l'application peut embarquer les bibliothèques d'exécution, avec lien vers ndi.video, mention de marque déposée « NDI® est une marque de Vizrt NDI AB », interdiction de redistribuer les outils NDI ; les codecs AAC/H.264/H.265 demandent leur propre licence ; le kit « Advanced » est sous redevance (**source** : docs.ndi.video, « Licensing », lu) | fermée, redistribuable | pas de licence de la liste blanche ; **traiter comme DEC-156** (outil de fabricant chargé à l'exécution, jamais lié) ; les crates Rust (`grafton-ndi`, annoncée Apache-2.0 dans un ancien README ; `ndi-sdk`, MIT, mais envoi/réception non implémentés) sont des liaisons : elles demandent la bibliothèque NDI et du code `unsafe` (**source** : docs.rs et lib.rs) |
 | **SMPTE ST 2110** | vidéo, audio, métadonnées en flux IP séparés, synchronisés par PTP (ST 2059) | norme payante de SMPTE ; implémentation libre : **Intel Media Transport Library**, **BSD-3-Clause**, couvre ST 2110-10, -20, -21, -30, -40 et ST 2022-7 ; le chemin noyau (sockets) sert de repli ; l'espacement serré des paquets demande une carte Intel E810 ou E830 avec DPDK ; Ubuntu 24.04 est la seule version testée sur matériel nu (**source** : dépôt, lu). Bibliothèque en C : une liaison Rust demande `unsafe` | admise comme licence, **pas comme code Rust** | module `st2110` écrit, bloqué sans carte (DEC-142) |
 | **SDI** | cartes de capture/sortie de Blackmagic, AJA, Bluefish… | kits fermés (**non vérifié**) | module par fabricant, chargé à l'exécution, **conçu sans être mesuré** |
-| **Incrustation (keying)** | clé d'un fond uni, ou clé externe (alpha fournie) | technique ouverte ; pas de brevet recherché | P3c, module de post-traitement |
-| **Graphismes de diffusion** | habillage, bandeaux, incrustations en direct, sortie avec **alpha** | — | interface en jeu (P6b) + sortie fill/key |
+| **Incrustation (keying)** | clé d'un fond uni, ou clé externe (alpha fournie) | technique ouverte ; pas de brevet recherché | P3, module de post-traitement |
+| **Graphismes de diffusion** | habillage, bandeaux, incrustations en direct, sortie avec **alpha** | — | interface en jeu (P6) + sortie fill/key |
 
 **Disguise RenderStream** : recherche refusée ; **non vérifié**, à lire avant le design du module.
 

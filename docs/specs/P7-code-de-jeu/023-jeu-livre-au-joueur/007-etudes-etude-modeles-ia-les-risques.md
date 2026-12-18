@@ -25,11 +25,11 @@ Index : [etude-modeles-ia.md](005-etudes-etude-modeles-ia.md)
 2. **Quelle règle de licence pour les poids ?**
    Recommandation : **liste stricte** (MIT, Apache-2.0, BSD, ISC, Zlib, CC0), **plus CC-BY-4.0 si tu l'acceptes** (il demande une mention). Refus de tout ce qui est non commercial, OpenRAIL, Llama, Gemma, « other », ou dont la provenance est douteuse. Cette règle complète DEC-061, qui ne parle que des bibliothèques.
 3. **Squelette automatique : algorithme classique d'abord, modèle ensuite ?**
-   Recommandation : **oui**. Algorithme classique en P6b (rapide, rien à télécharger) ; modèle d'IA seulement s'il le bat à la mesure. Make-It-Animatable écarté tant que le litige Mixamo n'est pas levé.
+   Recommandation : **oui**. Algorithme classique en P6 (rapide, rien à télécharger) ; modèle d'IA seulement s'il le bat à la mesure. Make-It-Animatable écarté tant que le litige Mixamo n'est pas levé.
 4. **Quel moteur pour faire tourner les modèles ?**
    Recommandation : un **banc de préparation** (comme DEC-134 pour la physique) entre candle, une liaison llama-cpp (ou son serveur en process enfant) et, pour de petits ONNX, une autre voie ; on garde le meilleur au-delà du bruit (DEC-130). En attendant : process enfant sans réseau.
 5. **Dans quel chantier ?**
-   Recommandation : **un petit chantier à part pour l'infrastructure**, placé après P8 (ou plus tôt si tu préfères), puis les usages rejoignent P6b (squelette, poids de peau, reciblage) et P8 (assistant). Je ne l'insérerais pas dans P4 ni P6b dont le périmètre est déjà fixé.
+   Recommandation : **un petit chantier à part pour l'infrastructure**, placé après P8 (ou plus tôt si tu préfères), puis les usages rejoignent P6 (squelette, poids de peau, reciblage) et P8 (assistant). Je ne l'insérerais pas dans P4 ni P6 dont le périmètre est déjà fixé.
 6. **Premier modèle de test de l'infrastructure ?**
    Recommandation : **Qwen2.5 1,5 B Instruct en GGUF Q4_K_M (1,12 Go, Apache-2.0)**, ou EfficientSAM-Ti (41 Mo, Apache-2.0) si on veut le plus petit. Il prouve téléchargement, empreinte, chargement, déchargement et commande de bout en bout sans litige de licence.
 7. **Quel budget disque et quelle politique de téléchargement ?**
@@ -49,4 +49,4 @@ Index : [etude-modeles-ia.md](005-etudes-etude-modeles-ia.md)
 
 ADS : `AGENTS.md`, `llms.txt`, `src/shared/domain/localModels.json`, `localModel.ts`, `modelFit.ts`, `src/main/ai/{catalogue,modelInstall,modelStore,manager,admission,hardwareProbe,electronHardwarePort,electronLlamaPort,llamaRuntime,localRuntimes,autoRigHost,autoRigHandlers,ownMotionModel,handlers}.ts`, `src/main/serviceLocalAi.ts`, `src/renderer/src/features/assistant/coreHandlers.ts`, `src/shared/domain/coreActions.ts`, `scripts/pin-models.mjs`, `engine/src/aidesktopstudio_engine/{autorig,motion,adapters,tools}`, `engine/embedded-runtime.json`, `docs/ci/adr/ADR-17…23`, `docs/fr/audits/{mia-phase5,mia-user-download-licence,rig-integration-fix}`, `.agents/audits/pytorch-2026-09-08/RAPPORT.md`, `.agents/rules/mcp.md`.
 
-T3DD : `AGENTS.md`, `CLAUDE.md`, `deny.toml`, `docs/specs/000-suivi/{decisions (DEC-060, 061, 083, 086, 101, 105, 113, 130, 131, 132, 133, 134), P4-assets, P6b-animation-audio-interface, P8-editeur, ETAT}.md`, `docs/regles/{04-stack-imposee, 09-tout-pilotable, 10-tout-reglable}.md`, `docs/regles/16-decoupage-en-crates.md`.
+T3DD : `AGENTS.md`, `CLAUDE.md`, `deny.toml`, `docs/specs/000-suivi/{decisions (DEC-060, 061, 083, 086, 101, 105, 113, 130, 131, 132, 133, 134), P4-assets, P6-animation-audio-interface, P8-editeur, ETAT}.md`, `docs/regles/{04-stack-imposee, 09-tout-pilotable, 10-tout-reglable}.md`, `docs/regles/16-decoupage-en-crates.md`.

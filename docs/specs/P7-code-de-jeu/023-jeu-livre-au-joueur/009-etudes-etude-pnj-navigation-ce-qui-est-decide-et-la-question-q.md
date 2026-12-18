@@ -10,7 +10,7 @@ et bloqué, visible (DEC-142). Tout est multijoueur par défaut, avec un serveur
 (DEC-136). Toute action en jeu est une commande, ce qui permet à une IA de tester le jeu
 (DEC-132). Les modules sont au choix du projet (DEC-101). Les licences sont permissives
 seulement (DEC-061 ; `deny.toml` admet MIT, Apache-2.0, BSD-2/3, ISC, Zlib, BSL-1.0, CC0,
-Unicode). Un modèle d'IA local est prévu pour l'éditeur, pas pour le jeu (DEC-135, P8c).
+Unicode). Un modèle d'IA local est prévu pour l'éditeur, pas pour le jeu (DEC-135, P8).
 
 **Ce qui manque.** Aucun chantier ne porte les personnages non joueurs (PNJ) : O-3 est restée
 ouverte (`docs/regles/13-decisions.md`, R-17). Trillion3D n'a **rien** : ni maillage de navigation,
@@ -19,7 +19,7 @@ Il n'y a donc rien à reprendre, et aucun nom à éviter venu de lui.
 
 **La question.** Quelle est la meilleure combinaison connue pour des mondes très peuplés et
 crédibles à 120 images par seconde, et dans quel chantier la placer ? Réponse courte : un
-**chantier dédié P6d, après P6b et avant P7** (section 9), bâti sur une idée simple : *le
+**chantier dédié P6, après P6 et avant P7** (section 9), bâti sur une idée simple : *le
 nombre de PNJ ne coûte jamais plus que le budget qu'on lui donne*, grâce à des niveaux de détail
 de l'IA décidés par un budget et non par une distance (section 3.7).
 
@@ -44,9 +44,9 @@ de l'IA décidés par un budget et non par une distance (section 3.7).
 | Pas fixe 120 Hz, rattrapage borné, rappel après délai | `frame.md` §3.3-3.6, §3.14 | oui | un système PNJ à cadence propre doit s'y inscrire ; rien de dit sur un budget IA |
 | Travail étalé, priorités, workers sur tous les cœurs | `ordonnanceur.md` §3.6 | quatre bandes de priorité, aucun verrou | pas de « travail à budget » qui s'arrête de lui-même à une durée |
 | Positions `f64`, copies `f32` « pour le rendu, l'audio, la navigation » | `ecs.md` EX-24 ; `monde.md` EX-24, Q-13 | oui (spec) | la navigation n'a pas de design ; la règle « sommets locaux à la tuile » est dans la spec seulement |
-| Hiérarchie : une foule attachée paie le pire prix | `ecs.md` §3.12 (10 000 personnages × 20 entités = 200 000 nœuds) | la table en ordre de parcours | un PNJ ne doit pas porter 20 entités attachées ; à écrire dans le design de P6d |
+| Hiérarchie : une foule attachée paie le pire prix | `ecs.md` §3.12 (10 000 personnages × 20 entités = 200 000 nœuds) | la table en ordre de parcours | un PNJ ne doit pas porter 20 entités attachées ; à écrire dans le design de P6 |
 | Photo du monde, retour en arrière, `predicted` | `ecs.md` §3.17, `frame.md` §3.15, DEC-136 | oui, option `rollback` | l'état IA doit tenir dans la photo : colonnes compactes |
-| Foule animée sur GPU, continuité avec le chemin « héros » | `animation.md` EX-19, Q-10, ANI-F12 ; P6b banc `animation-foule` | à concevoir en P6b | le lien décision → animation n'est pas défini |
+| Foule animée sur GPU, continuité avec le chemin « héros » | `animation.md` EX-19, Q-10, ANI-F12 ; P6 banc `animation-foule` | à concevoir en P6 | le lien décision → animation n'est pas défini |
 | Mouvement de personnage synchrone, coût sériel | `physique.md` PHY-F8 ; contrôleur de personnage de Jolt prévu en P5 | oui | un PNJ conduit par la physique coûte trop cher pour une foule : il faut un chemin sans physique |
 | Navigation, IA | `core-modele-objet.md` : la lecture du module de foule de l'ECS de l'app de référence n'a pas lu ses modules de mouvement ni de navigation | rien | aucune spec de l'app de référence sur la navigation : l'étude est la seule base |
 
