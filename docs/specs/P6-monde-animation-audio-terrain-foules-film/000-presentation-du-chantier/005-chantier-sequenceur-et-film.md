@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **But** | Faire du moteur un outil de cinéma et de vidéo : un séquenceur à pistes, des caméras de cinéma, un rendu image par image hors du temps réel, une file de rendu, l'export (images EXR, suites d'images, vidéo), des passes de composition et une gestion des couleurs de bout en bout, avec la ferme de calcul pour les longs rendus. |
-| **Spec d'entrée** | aucune spec de l'app de référence nouvelle ; la référence est l'étude `docs/specs/000-etudes/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md`. À connaître : `docs/specs/000-etudes/037-sequenceur-et-navigation/001-trillion3d-sequenceur-et-navigation.md` (partie A : notions du séquenceur web) |
-| **Études d'entrée** | `docs/specs/000-etudes/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` (DEC-177, DEC-181 à DEC-184) ; à connaître : `etude-image-temporelle.md`, `etude-animation.md`, `etude-multijoueur.md` |
+| **Spec d'entrée** | aucune spec de l'app de référence nouvelle ; la référence est l'étude `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md`. À connaître : `docs/specs/P6-monde-animation-audio-terrain-foules-film/037-sequenceur-et-navigation/001-trillion3d-sequenceur-et-navigation.md` (partie A : notions du séquenceur web) |
+| **Études d'entrée** | `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` (DEC-177, DEC-181 à DEC-184) ; à connaître : `etude-image-temporelle.md`, `etude-animation.md`, `etude-multijoueur.md` |
 | **Designs à produire** | `sequenceur.md`, `rendu-film.md`, `sorties-et-couleur.md` |
 | **Porte** | **STOP-design** après chaque design, et un **conseil en brevets du séquenceur avant le premier design** (DEC-184). |
 | **Dépend de** | P6b validé ; s'appuie sur P1 (temps rationnel, code temporel, horloge image par image, pistes, commandes datées), P3 (passes d'identifiants et AOV), P3c (accumulation, couleurs), P4 (conteneur, import et export), P6b (animation, audio, particules, caméra), P9b (ferme de calcul) |

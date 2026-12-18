@@ -135,7 +135,7 @@ résolution change avec le temps.
 
 - 100 % Rust, bâti sur le système d'interface du moteur, `t3dd_ui` (DEC-040) : un seul
   système d'interface pour l'éditeur et pour les jeux.
-- Le style est celui de l'éditeur de Trillion3D (`docs/specs/000-etudes/016-interface-en-jeu/005-etudes-trillion3d-interface.md`).
+- Le style est celui de l'éditeur de Trillion3D (`docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/028-etudes-trillion3d-interface.md`).
 - Chaque valeur d'aspect est un réglage ; les formulaires viennent du schéma des réglages.
 - La vue 3D est rendue par le moteur et affichée sans copie, sur le même device GPU.
   L'éditeur ne lui coûte rien de mesurable (DEC-039).

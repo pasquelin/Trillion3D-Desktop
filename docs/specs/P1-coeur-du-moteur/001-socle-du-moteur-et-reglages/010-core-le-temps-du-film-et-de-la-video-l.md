@@ -139,7 +139,7 @@ haute pour une horloge extérieure. Il ne touche aucun monde : ce qu'il lit part
 un producteur (`SpscRing`) et un réveil (`WakeHandle` de `frame.md`). Rien ne se code en P1 au-delà
 du rôle : les appareils arrivent en P2 et en P9c.
 
-**Le son, à l'échantillon près** (seconde passe, étude `docs/specs/000-etudes/020-audio/002-etudes-etude-audio.md` §4 et
+**Le son, à l'échantillon près** (seconde passe, étude `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/002-etudes-etude-audio.md` §4 et
 §7). Une commande ou un événement sonore se date à l'échantillon : c'est un `RationalTime` dont la
 cadence est celle de l'appareil (`48000/1`) — **nom arrêté avec `commandes.md`** : `RationalTime` est
 à la fois l'instant de séquence et l'instant en échantillons ; la forme « échantillon » de la cible

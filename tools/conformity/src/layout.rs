@@ -44,9 +44,12 @@ pub const SECTION_HEADING: &str = "## ";
 /// (`docs/specs/<family>/<NNN-spec>/`), and the folder of the general studies.
 pub const SPECS_FOLDER: &str = "docs/specs";
 
-/// The folder, under the specs, of the studies of the systems that have no written spec:
-/// `000-etudes/<NNN>-<name>/`, flat, numbered files.
-pub const GENERAL_STUDIES: &str = "000-etudes";
+/// What the name of a study of the state of the art holds, after its number, in the folder of a
+/// spec not yet written: `NNN-etudes-<name>.md`.
+pub const STUDY_PREFIX: &str = "etudes-";
+
+/// What the name of a study of the web engine holds, after its number: `NNN-trillion3d-<name>.md`.
+pub const WEB_STUDY_PREFIX: &str = "trillion3d-";
 
 /// What the name of the reference study of a system holds, after its number: the file
 /// `NNN-etude-reference.md`; its parts are `NNN-etude-reference-<part>.md`.
@@ -101,24 +104,19 @@ pub fn spec_doc(path: &str) -> Option<SpecDoc> {
     let rest = path.strip_prefix(SPECS_FOLDER)?.strip_prefix('/')?;
     let parts: Vec<&str> = rest.split('/').collect();
     let doc = match parts.as_slice() {
-        [GENERAL_STUDIES, _] => SpecDoc::Study { direct: true },
-        [GENERAL_STUDIES, _system, file] => match after_number(file) {
+        [_family, folder, file] if is_system_spec(folder) => match after_number(file) {
             Some(rest) if rest.strip_suffix(".md") == Some(REFERENCE_STUDY) => {
                 SpecDoc::ReferenceStudy
             }
             Some(rest) if rest.starts_with(&format!("{REFERENCE_STUDY}-")) => {
                 SpecDoc::ReferenceStudyPart
             }
-            _ => SpecDoc::Study { direct: true },
-        },
-        [GENERAL_STUDIES, ..] => SpecDoc::Study { direct: false },
-        [_family, folder, file] if is_system_spec(folder) => {
-            if file.ends_with(DESIGN_HEAD_SUFFIX) {
-                SpecDoc::Design
-            } else {
-                SpecDoc::DesignPart
+            Some(rest) if rest.starts_with(STUDY_PREFIX) || rest.starts_with(WEB_STUDY_PREFIX) => {
+                SpecDoc::Study { direct: true }
             }
-        }
+            _ if file.ends_with(DESIGN_HEAD_SUFFIX) => SpecDoc::Design,
+            _ => SpecDoc::DesignPart,
+        },
         _ => SpecDoc::Other,
     };
     Some(doc)

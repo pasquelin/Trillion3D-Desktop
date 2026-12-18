@@ -347,7 +347,7 @@ Constats de lecture de l'app de référence que le design doit dépasser, pas co
   partie partagent un repère d'origine zéro).
 - La détection de ce qui a changé dans un objet répliqué se fait par marquage explicite ou
   par sondage, avec un masque par membre. La détection de changement de l'ECS doit
-  servir aussi la réplication, sans second mécanisme (`docs/specs/000-etudes/028-reseau/001-etude-reference.md`, flux 6,
+  servir aussi la réplication, sans second mécanisme (`docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/001-etude-reference.md`, flux 6,
   EX-22 à EX-28).
 
 **Modules, pour `core.md`**

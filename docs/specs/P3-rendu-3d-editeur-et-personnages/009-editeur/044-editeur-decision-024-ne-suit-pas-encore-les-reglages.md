@@ -20,7 +20,7 @@ Index : [editeur.md](014-editeur-sommaire-et-validation.md) · [amendements](../
 
 **Les fichiers de `t3dd_controls`.** Ce lot touche, par exception, des fichiers de la crate des composants (`widgets.rs`, `widgets/{panel_head.rs, segmented.rs (neuf), choice.rs, property.rs, tests.rs}`, `theme.rs`, `settings.rs`) : la consigne du conducteur du 2026-12-14 les lui donne, pour que le calibreur ne dessine rien à la main (DEC-265) sans attendre un lot de l'agent des composants.
 
-*La référence, lue le 2026-12-14 :* l'éditeur web, `src/components/ViewSwitch/ViewSwitch.tsx` (l'auge `bg-panel border rounded-md p-0.5 gap-0.5`, les segments `h-control rounded-sm px-3 text-xs`, le choisi `bg-accent text-accent-content`, les autres `text-muted hover:text-text`) ; ses jetons, `docs/specs/000-etudes/016-interface-en-jeu/005-etudes-trillion3d-interface.md` (rayons 4 et 6).
+*La référence, lue le 2026-12-14 :* l'éditeur web, `src/components/ViewSwitch/ViewSwitch.tsx` (l'auge `bg-panel border rounded-md p-0.5 gap-0.5`, les segments `h-control rounded-sm px-3 text-xs`, le choisi `bg-accent text-accent-content`, les autres `text-muted hover:text-text`) ; ses jetons, `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/028-etudes-trillion3d-interface.md` (rayons 4 et 6).
 
 *Les sources du parcours au clavier, lues le 2026-12-14 (DEC-313) :*
 - WAI-ARIA Authoring Practices Guide, *Tabs Pattern* (https://www.w3.org/WAI/ARIA/apg/patterns/tabs/), « Keyboard Interaction » : dans une liste d'onglets horizontale, Flèche gauche va à l'onglet précédent, et du premier au dernier ; Flèche droite au suivant, et du dernier au premier ; Début et Fin (facultatifs) au premier et au dernier. C'est le motif que le `ViewSwitch` du web suit (`role="tablist"`).

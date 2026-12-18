@@ -2,7 +2,7 @@
 # design; the note and the references of the studies of Trillion3D.
 
 ### case a-spec-with-its-sections | tool: -
-=== docs/specs/000-etudes/001-a/001-etude-reference.md
+=== docs/specs/P1/001-a/001-etude-reference.md
 # Spec
 ## 4. Flux de bout en bout
 ## 11. Défauts identifiés
@@ -11,7 +11,7 @@
 ## 16. Actions et états pilotables
 
 ### case a-spec-without-a-section | tool: 4
-=== docs/specs/000-etudes/001-a/001-etude-reference.md
+=== docs/specs/P1/001-a/001-etude-reference.md
 # Spec
 ## 4. Flux de bout en bout
 ## 11. Défauts identifiés
@@ -19,7 +19,7 @@
 ## 16. Actions et états pilotables
 
 ### case a-part-of-the-reference-study | tool: -
-=== docs/specs/000-etudes/001-more/002-etude-reference-a.md
+=== docs/specs/P1/001-more/002-etude-reference-a.md
 # Notes
 
 ### case a-design-with-its-sections-and-rows | tool: -
@@ -102,14 +102,14 @@
 ## 16. Validation
 
 ### case a-part-of-a-study-needs-no-note | tool: - | report: studies
-=== docs/specs/000-etudes/001-x/003-etudes-trillion3d-x-part.md
+=== docs/specs/P1/001-x/003-etudes-trillion3d-x-part.md
 # Study, part 1/2
 Index : [trillion3d-x.md](002-etudes-trillion3d-x.md)
 
 ## 1. A section
 
 ### case a-study-with-its-note | tool: - | report: studies
-=== docs/specs/000-etudes/001-x/002-etudes-trillion3d-x.md
+=== docs/specs/P1/001-x/002-etudes-trillion3d-x.md
 # Study
 
 > **Notions, pas plafond (DEC-057).** A note.
@@ -117,13 +117,13 @@ Index : [trillion3d-x.md](002-etudes-trillion3d-x.md)
 See docs/regles/11-trillion3d.md and T3D-11.
 
 ### case a-study-without-its-note | tool: 4 | change: a study of Trillion3D carries its note | report: studies
-=== docs/specs/000-etudes/001-x/002-etudes-trillion3d-x.md
+=== docs/specs/P1/001-x/002-etudes-trillion3d-x.md
 # Study
 
 See docs/regles/11-trillion3d.md.
 
 ### case a-study-that-names-the-former-rule | tool: 4 | change: a study names the rule by its current name | report: studies
-=== docs/specs/000-etudes/001-x/002-etudes-trillion3d-x.md
+=== docs/specs/P1/001-x/002-etudes-trillion3d-x.md
 # Study
 
 > **Notions, pas plafond (DEC-057).** A note.
@@ -131,13 +131,13 @@ See docs/regles/11-trillion3d.md.
 See docs/regles/11-heritage-trillion3d.md.
 
 ### case a-study-whose-head-names-the-former-duty | tool: 4 | change: a study names the duty by its current number | report: studies
-=== docs/specs/000-etudes/001-x/002-etudes-trillion3d-x.md
+=== docs/specs/P1/001-x/002-etudes-trillion3d-x.md
 # Study
 
 > **Notions, pas plafond (DEC-057).** A note, then T3D-14.
 
 ### case a-study-whose-long-head-names-the-former-duty | tool: 4 | change: the head of a study ends at its first section, however long | report: studies
-=== docs/specs/000-etudes/001-x/002-etudes-trillion3d-x.md
+=== docs/specs/P1/001-x/002-etudes-trillion3d-x.md
 # Study
 
 > **Notions, pas plafond (DEC-057).** A note.
@@ -158,7 +158,7 @@ See docs/regles/11-heritage-trillion3d.md.
 ## 0. In one page
 
 ### case a-study-that-cites-the-former-duty-past-its-head | tool: - | report: studies
-=== docs/specs/000-etudes/001-x/002-etudes-trillion3d-x.md
+=== docs/specs/P1/001-x/002-etudes-trillion3d-x.md
 # Study
 
 > **Notions, pas plafond (DEC-057).** A note.
@@ -168,5 +168,5 @@ See docs/regles/11-heritage-trillion3d.md.
 The history: T3D-14 became T3D-11.
 
 ### case another-study-is-no-study-of-trillion3d | tool: -
-=== docs/specs/000-etudes/001-x/003-etudes-etude-x.md
+=== docs/specs/P1/001-x/003-etudes-etude-x.md
 # Study without the note

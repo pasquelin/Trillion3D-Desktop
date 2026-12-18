@@ -81,7 +81,7 @@ réalisme égal, face à l'app de référence et au moteur web.
 
 ## La spec à écrire
 
-Première étape du chantier, par un agent lecteur-spec : `docs/specs/000-etudes/024-ombres-ciel-et-image/001-etude-reference.md`,
+Première étape du chantier, par un agent lecteur-spec : `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/001-etude-reference.md`,
 selon le gabarit. Elle peut être scindée si le périmètre est trop large pour une lecture.
 Modules à lire : voir `docs/regles/carte-lecture-reference.md`. Lancer de l'app de référence est permis pour
 observer un comportement visible (DEC-068).

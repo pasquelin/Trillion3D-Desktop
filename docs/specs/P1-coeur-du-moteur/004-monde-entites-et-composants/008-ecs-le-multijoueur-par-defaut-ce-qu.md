@@ -30,7 +30,7 @@ capacité) : c'est le cas de `PlayersResource`, dont la table a la capacité
 `command.play.max_players` (`commandes.md` §3.16), et de `WorldSeed`, qui est `Copy`. Un
 composant non prédit n'est jamais photographié : ce qui fait foi est reçu du serveur (P9), ce
 qui est local (rendu, interface) ne se rejoue pas — la règle que l'étude dégage
-(`docs/specs/000-etudes/028-reseau/002-etudes-etude-multijoueur.md`, « Ce qui doit être exclu du retour en arrière ») ; son,
+(`docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/002-etudes-etude-multijoueur.md`, « Ce qui doit être exclu du retour en arrière ») ; son,
 effets, interface, caméra restent hors de la photo, et leurs effets sortent datés par pas
 (`frame.md` §3.15).
 

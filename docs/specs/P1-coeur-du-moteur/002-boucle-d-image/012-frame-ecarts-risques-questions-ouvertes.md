@@ -116,7 +116,7 @@ le multijoueur dès P1 ; un jeu solo peut retirer les modules du réseau et du s
 paie rien pour eux ; les deux pistes appariées servent l'hébergement local, le test local à
 plusieurs et la preuve que solo et multijoueur s'accordent, pas le jeu solo livré. Sources :
 `docs/specs/P9-reseau-serveurs-et-production-virtuelle/000-presentation-du-chantier/001-chantier-reseau.md`, `docs/specs/P9-reseau-serveurs-et-production-virtuelle/000-presentation-du-chantier/002-chantier-serveurs.md` (« Un seul serveur, trois tailles »),
-l'étude `docs/specs/000-etudes/028-reseau/002-etudes-etude-multijoueur.md`. Le design reste `SOUMIS`.
+l'étude `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/002-etudes-etude-multijoueur.md`. Le design reste `SOUMIS`.
 
 | Point | Ce qui a changé | Sections touchées |
 |-------|-----------------|-------------------|

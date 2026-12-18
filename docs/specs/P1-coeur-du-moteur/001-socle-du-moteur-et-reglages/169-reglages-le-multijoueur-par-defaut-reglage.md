@@ -41,7 +41,7 @@ les appeler (`frame-L9`).
 l'empreinte (`ContentHash`) des réglages `simulation` de la piste, rangés par nom, valeurs sous
 leur forme canonique : deux mondes qui la partagent jouent la même partie. P9 la compare à
 l'ouverture d'une connexion et refuse un client qui ne l'a pas (l'idée « doit correspondre » de
-l'étude, `docs/specs/000-etudes/028-reseau/002-etudes-etude-multijoueur.md`, « Ce que les designs de P1 doivent prévoir ») ;
+l'étude, `docs/specs/P9-reseau-serveurs-et-production-virtuelle/028-reseau/002-etudes-etude-multijoueur.md`, « Ce que les designs de P1 doivent prévoir ») ;
 en P1, `frame.pairing.status` la compare entre les pistes d'une paire, et le test
 `mirror_track_simulation_settings_imposed` aussi.
 

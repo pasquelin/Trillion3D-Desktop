@@ -107,7 +107,7 @@ design reprend ce contrat, pas l'implémentation. Points à traiter explicitemen
   impose. Ces points se lisent dans la documentation de Jolt, pas dans le source
   de l'app de référence.
 
-Voir `docs/specs/000-etudes/027-physique/001-etude-reference.md` pour le détail.
+Voir `docs/specs/P5-physique/027-physique/001-etude-reference.md` pour le détail.
 
 ## Déroulé
 

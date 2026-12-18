@@ -5,7 +5,7 @@
 | **Chantier** | P1 pour la crate `t3dd_test_scenes` et les lots du cœur (DEC-285 (1) : l'optimisation du moteur déjà écrit) ; P2 pour les mires de la fenêtre ; les familles de l'image arrivent avec P3, P3b, P3c, P4, P6 et P10, par le design de leur chantier (§3.9, §14) |
 | **Statut** | BROUILLON |
 | **Date** | 2026-12-02 |
-| **Specs d'entrée** | aucune spec propre (une mire n'est pas un système étudié) ; tient lieu d'entrée : `docs/regles/05-criteres-chiffres.md` et l'étude `docs/specs/000-etudes/011-affichage-a-l-ecran-et-latence/001-etudes-trillion3d-mires-et-niveaux-de-detail.md` ; specs des systèmes jugés : `upscaling-temporel.md`, `illumination-globale.md`, `ombres-virtuelles.md`, `geometrie-virtualisee.md`, `texturing-virtuel.md`, `monde.md`, `presentation-et-latence.md`, `renderer-scene-et-culling.md`, `renderer-shading-et-eclairage.md` |
+| **Specs d'entrée** | aucune spec propre (une mire n'est pas un système étudié) ; tient lieu d'entrée : `docs/regles/05-criteres-chiffres.md` et l'étude `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/111-etudes-trillion3d-mires-et-niveaux-de-detail.md` ; specs des systèmes jugés : `upscaling-temporel.md`, `illumination-globale.md`, `ombres-virtuelles.md`, `geometrie-virtualisee.md`, `texturing-virtuel.md`, `monde.md`, `presentation-et-latence.md`, `renderer-scene-et-culling.md`, `renderer-shading-et-eclairage.md` |
 | **Crates concernées** | `t3dd_test_scenes` (neuve, couche 5, outil ; sa ligne de `tools/crates.tsv` au chantier P1, §3.9) ; le banc `bench/mires` (neuf) ; plus tard, les crates de mires des familles de l'image, créées par le design de leur chantier (§3.9) |
 | **Designs dont celui-ci dépend** | `core.md` (modules, façade), `ecs.md`, `ordonnanceur.md`, `frame.md` (modes d'horloge, commandes datées, `frame.status`), `commandes.md` (registre, terminal, MCP, UTCP, marques `test` et `development`, classes d'effet, confirmation), `reglages.md`, `workspace.md` (étapes de `tools/check.sh`, commandes `dev.*`, `bench/shared`), `gpu.md` (compteurs, `gpu.timing.get`, lectures, backend de référence), `presentation.md` (fenêtres et leurs modes, marqueurs d'image, heure d'affichage, `bench/latence`, `bench/pacing`) |
 
@@ -347,7 +347,7 @@ Aucune dépendance tierce neuve. Les crates du moteur (`t3dd_ecs`, `t3dd_tasks`,
   livré n'est pas pour autant hors d'un brevet (l'usage compte aussi). **À vérifier avant `mires-L2`** :
   une recherche dans les bases de brevets (titulaire NVIDIA, inventeurs des deux articles, mots « carte
   d'erreur perçue », « images alternées »), écrite par un agent de recherche dans
-  `docs/specs/000-etudes/015-eclairage-et-matieres/002-etudes-etude-brevets-rendu.md` ; `mires-L2` en dépend (§14). Si un brevet couvre la mesure,
+  `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/002-etudes-etude-brevets-rendu.md` ; `mires-L2` en dépend (§14). Si un brevet couvre la mesure,
   `mires-L2` écrit une mesure à nous qui l'évite, et le dit.
 - **L'étalon sans l'outil en CI** : les valeurs de l'outil d'origine (v1.7) sur les paires d'essai sont
   gardées dans la crate (`crates/t3dd_test_scenes/tests/data/flip_reference.ron`), avec la version de
