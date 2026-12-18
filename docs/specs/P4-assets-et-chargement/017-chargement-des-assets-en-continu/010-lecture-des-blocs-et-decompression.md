@@ -199,7 +199,7 @@ carte est compté dans le budget GPU du streaming (partie 012, §3.26).
 |-------|---------|---------|---------------------------|-----------------------|:---:|
 | `lamelle-zstd` | 0.1.0 (2026-12-14) | MIT OU Apache-2.0 | aucune | décodeur seul, sortie vérifiée contre libzstd ; noyaux en assembleur et vecteurs choisis à l'exécution (x86-64, aarch64 ; `unsafe` interne), code portable sûr ailleurs ; son `BENCH.md` (relu le 2026-12-18 ; EPYC 7R13 et Graviton3, un cœur, images de lames) : ×1,08 à ×1,39 de libzstd 1.6.0 avec ses noyaux, ×0,57 à ×0,74 en code portable ; `ruzstd` à ×0,15 à ×0,30 | oui, décodeur seul ; les deux modes mesurés |
 | `shiguredo_zstd` (dépôt `shiguredo/zstd-rs`) | 2026.1.0 (2026-12-08) | Apache-2.0 | aucune | Rust pur, sans `unsafe`, `no_std`, dictionnaires, taille décodée bornée (README lu le 2026-12-18) | oui |
-| `petunia-zstd` | 0.1.2 (2026-12-08) | **MPL-2.0** | aucune | codeur et décodeur de trames entières | **non** : licence refusée (DEC-061) ; question 2 (§13.4 de la partie 015) au mainteneur s'il veut une exception |
+| `petunia-zstd` | 0.1.2 (2026-12-08) | **MPL-2.0** | aucune | codeur et décodeur de trames entières | **non** : licence refusée (DEC-061), même pour un banc (DEC-338) |
 
 Le banc mesure chacun sur les mêmes étendues (1, 2 et 4 blocs par trame, avec et sans dictionnaire, avec
 et sans préparation des textures) ; un décodeur qui rend un octet faux contre la bibliothèque de
@@ -208,9 +208,9 @@ référence est éliminé (essai `zstd_decoders_match_reference`).
 **La préparation des textures avant zstd (DEC-331).** Un format **à nous** de préparation sans perte des
 blocs BCn (et ASTC si le banc y trouve un gain) : réordonner les octets de chaque bloc compressé par
 champ (extrémités, indices) pour que zstd trouve plus de répétitions. **GACL 1.2** (MIT, Microsoft
-DirectX blog, 2026-12-01, [S82] de `006-…`) sert d'**étalon de banc seulement** : sa taille finale après
-zstd et son débit d'inversion sont la barre ; son code n'entre pas dans le moteur, et aucun nom ne vient
-de lui. **Qui possède quoi** (sans recouvrement, §2.5 de la partie 008) :
+DirectX blog, 2026-12-01, [S82] de `006-…`) sert d'**étalon de banc** : sa taille finale après
+zstd et son débit d'inversion sont la barre ; son code n'entre pas dans le moteur ; s'il gagne
+nettement, son **format** est pris (DEC-338, ci-dessous). **Qui possède quoi** (sans recouvrement, §2.5 de la partie 008) :
 
 | Pas | Possédé par | Où |
 |-----|-------------|----|
@@ -219,12 +219,16 @@ de lui. **Qui possède quoi** (sans recouvrement, §2.5 de la partie 008) :
 | **inversion au chargement**, après zstd, sur le processeur (dans la même tâche de décodage, droit dans la destination) ou sur la carte (noyau de calcul pendant un chargement) | **ce design** | `t3dd_io`, module `condition` |
 | débit de l'inversion et taille finale après zstd, contre GACL | **ce design** | `bench/codecs-blocs` |
 
-Sous DirectStorage, l'inversion de GACL faite par la bibliothèque ne lit pas notre format : notre
-inversion tourne alors sur nos tâches ou notre noyau, comptée ; si le banc montre que le format de GACL
-gagne nettement, la question revient au mainteneur (question 3 du §13.4 de la partie 015), ce design ne le prend pas seul.
+**Si GACL bat nettement notre format au banc, on prend le format de GACL** (DEC-338) : « nettement » =
+une taille finale après zstd plus petite au-delà du bruit (règle DEC-103, DEC-130), à débit d'inversion
+au moins égal. Alors 018 écrit le format de GACL (MIT, sa description publiée), notre inversion le lit en
+Rust (vecteurs écrits par la bibliothèque de GACL, gardés comme données d'essai avec leur avis), et sous
+DirectStorage la bibliothèque l'inverse elle-même. Sinon, notre format reste, et sous DirectStorage
+notre inversion tourne sur nos tâches ou notre noyau, comptée. Le rapport du lot `io-codecs` écrit le
+verdict.
 
-**Calibration du décodage** (à la première phase de chargement qui suit la première image, avec les autres mesures, partie 009 §3.6.1, en pas) : chaque décodeur disponible
-décode le jeu d'étendues témoin ; la carte aussi, si elle est permise ; les débits sont gardés par
+**Calibration du décodage** (pendant le premier chargement, partie 009 §3.6.1, en pas) : chaque tâche de
+décodage du chargement est mesurée ; un décodeur qu'il n'a pas employé décode le jeu d'étendues témoin ; la carte aussi, si elle est permise ; les débits sont gardés par
 empreinte de la machine et relus par `io.calibration.get`. Un changement de pilote ou de carte refait la
 mesure. `io.calibrate` la refait sur demande.
 

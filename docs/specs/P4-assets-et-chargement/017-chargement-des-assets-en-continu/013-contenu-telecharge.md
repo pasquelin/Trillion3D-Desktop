@@ -128,7 +128,7 @@ valeurs fixes du code (`001-…` §4.8 point 2). Nous fusionnons selon **le coû
 - **Confidentialité** : le chiffrement par étendue du conteneur (F-8) la donne si le projet la veut ; le
   transport chiffré (HTTPS) protège en plus les métadonnées (quels paquets un joueur lit).
 - **HTTPS** : `rustls` avec un fournisseur **sans C** (`rustls-graviola`) et les racines du système
-  (`rustls-platform-verifier`) ; `ring` et `aws-lc-rs` compilent du C, refusés ; `webpki-roots` est sous
+  (`rustls-platform-verifier`) ; `ring` et `aws-lc-rs` sont refusés (DEC-336 : « `rustls`, sans C ») ; `webpki-roots` est sous
   CDLA, refusé (§10 de la tête). Ce choix est **retenu par DEC-336**, après `cargo deny` de toute la chaîne ;
   `io.net.transport = https` est le défaut ; `http_signed` (HTTP, intégrité par signature) reste un repli
   réglable, et le statut dit le transport pris.

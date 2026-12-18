@@ -808,3 +808,22 @@ Questionnaire sur la mise à jour de l'état de l'art de `019-animation/` (parti
 ## DEC-340 — SDK des fabricants hors de l'éditeur (2026-12-18)
 
 Question de la spec `032-image-temporelle-et-montee-en-resolution/` (D11). Un SDK fermé qui plante emporte le processus qui le charge. Réponse du mainteneur (recommandation prise) : aucun SDK d'agrandisseur d'un fabricant n'est chargé dans le processus de l'éditeur ; il tourne seulement dans le processus enfant lancé par « Jouer ». Un plantage du SDK ne ferme jamais l'éditeur.
+
+## DEC-341 — particules : dix réponses (2026-12-18)
+
+Questionnaire sur `026-particules/001-etude-reference.md` (section 14) et sur la mise à jour de l'état de l'art (parties 008 à 010).
+
+| Question | Réponse |
+|---|---|
+| Transparence sans ordre | une voie à nous, inspirée d'AVBOIT (Drobot, SIGGRAPH 2025 : 4,967 ms sur PS5 en 4K), hors de toute revendication (DEC-199, DEC-332) ; WBOIT reste le repli prêt |
+| DEC-200 grille creuse | grilles emboîtées en clipmap comme base (EA SEED, GPC 2025) ; briques décidées par le GPU seul pour les grands panaches, hors US 9,940,689 ; grille dense réduite sur processeur |
+| Langage d'effet (DEC-297) | programmes par famille de modules, expressions et réglages en données ; aucune explosion de pipelines |
+| Q-16 mémoire | 32 à 40 octets par particule ; mouvement déduit, courbes lues à l'âge |
+| Q-11 cache de simulation | format à nous, compressé par blocs, sans réseau ; barre : au moins 12 fois plus petit que le VDB brut |
+| Q-1 travail processeur | tranches de particules, avec vol de tâches |
+| Q-4, Q-5 bornes et comptes GPU | calculés par le GPU, lus une image plus tard avec marge ; majorant côté processeur au retard borné et affiché |
+| Q-7 collision | contrat « distance et normale » : champ de distance, puis profondeur de vue, puis rayons si le matériel les porte |
+| Q-12 lumières de particules | plafond réglable ; au-delà, fusion en lumières de grappe |
+| Q-13 export web | dégradation automatique, plus une commande qui dit ce que l'export perd |
+
+Brevets ajoutés à la lecture : NVIDIA US 12,651,098 (FLIP creux) et sa suite US 2026/0397691, US 9,646,412, la demande de transparence par pointillé US 2010/0188416 ; aucune de ces voies n'est employée.

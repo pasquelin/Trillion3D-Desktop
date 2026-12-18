@@ -38,7 +38,7 @@ Tout est lu au démarrage, aucun trait supposé : taille de groupe, mémoire par
 ### 3.3 La combinaison qui bat l'existant (inférence)
 
 1. **Sans mémoire par brin** (Ghost of Tsushima, Yōtei, Horizon) mais **sans relecture par le processeur** (Yōtei et l'herbe de l'app de référence en font une).
-2. **Tri en deux étages**, tuile puis brin, avec **occlusion** (Jahrmann ; absent de la démo étudiée et de l'herbe de l'app de référence).
+2. **Tri en deux étages**, tuile puis brin, avec **occlusion** (Jahrmann ; absent de la démo étudiée ; l'herbe de l'app de référence a une occlusion, mais **par grappe** de brins et jamais par brin : lu dans son source, spec 001, flux D, correction du 2026-12-18).
 3. **LOD continu emboîté**, couverture constante, élargissement sous le pixel : aucun saut ; l'app de référence crée et détruit des composants.
 4. **Une seule écriture dans le tampon de surfaces du moteur** : l'herbe reçoit ombres, brouillard, ciel, indirect et TAA comme le reste, sans passe d'éclairage à part.
 5. **Contre-jour réel avec ombre de transmission** (le minimum de l'app de référence), plus **couleur du sol à la racine** et **lumière indirecte prise au sol** (l'éclairage global de l'app de référence y échoue sur l'herbe, **rapporté**).
