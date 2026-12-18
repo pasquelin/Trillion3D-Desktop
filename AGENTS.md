@@ -102,7 +102,7 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 | Le texte intégral des décisions, remplacées comprises | `docs/specs/000-suivi/038-decisions-archive.md` (ne se lit qu'au besoin) |
 | Les risques | `docs/specs/000-suivi/060-risques.md` |
 | Les règles | `docs/regles/` |
-| Ton rôle | `docs/regles/agents/<role>.md` |
+| Ton rôle | `.claude/agents/<role>.md` |
 | Les gabarits (spec, design, rapport, banc) | `docs/regles/gabarits/` |
 | Ce que fait l'app de référence, système par système | `docs/specs/` |
 | Ce que fait Trillion3D : la cible web, et des notions | `docs/references/`, `docs/regles/11-trillion3d.md` |
@@ -126,7 +126,7 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 Tout agent peut lire le source de l'app de référence pour comprendre. Il lit, il referme, il ne fait
 jamais pareil, il n'emprunte aucun nom, et il reporte dans la spec ce qu'il a appris.
 
-Détail et consignes de lancement : `docs/regles/agents/README.md`.
+Détail et consignes de lancement : `docs/regles/12-lancer-les-agents.md`.
 
 ## Commandes
 
@@ -167,7 +167,7 @@ poussé (DEC-085, DEC-089). `main` est la branche de la CI : à la fin de chaque
 avant la porte, l'agent y fusionne `develop` et pousse `main` ; il regarde la CI, corrige
 si elle échoue, et écrit le résultat dans le rapport (DEC-089).
 
-Détail : `docs/regles/agents/README.md`, « La relecture complète d'une livraison ».
+Détail : `docs/regles/12-lancer-les-agents.md`, « La relecture complète d'une livraison ».
 
 ## Règles de code, en bref
 
@@ -221,7 +221,7 @@ commit ; un chiffre d'une plateforme ne vaut pas pour une autre.
   (DEC-240) ; son code attend la validation de chaque design et la porte de P1, sauf celui
   des crates-frontière de `gpu.md`, qui part dès ce design validé (DEC-242). Et les lots du
   chemin de la première fenêtre partent avant la porte de P1 (DEC-258) : leur liste est dans
-  `docs/specs/P2/000-chantier/002-lots.md`.
+  `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-lots.md`.
 - Coder quoi que ce soit, même un aperçu provisoire hors de `crates/`, sans la spec, l'étude et le
   design de son sujet dans la consigne (DEC-260) : les specs se respectent ; le compte rendu dit
   section par section ce qui est suivi et ce qui ne l'est pas encore.

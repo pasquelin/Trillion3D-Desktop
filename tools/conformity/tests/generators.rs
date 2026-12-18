@@ -11,11 +11,13 @@ use bench_runner::test_support::TestFolder;
 use common::{git, write};
 use conformity_check::crate_map::{self, CRATE_MAP, CRATE_TABLE, MAP_LAYER_HEADING};
 
-/// Writes a brief of the plan, `docs/specs/<work package>/000-chantier/<name>`, that git follows: `folder` is made a
+/// Writes a brief of the plan, `docs/specs/<work package>-<name>/000-presentation-du-chantier/<name>`, that git follows: `folder` is made a
 /// repository of git the first time.
 fn write_brief(folder: &Path, name: &str) -> Result<(), String> {
     let work_package = name.split_once('-').map_or(name, |(head, _)| head);
-    let path = format!("docs/specs/{work_package}/000-chantier/001-chantier-{name}");
+    let path = format!(
+        "docs/specs/{work_package}-chantier/000-presentation-du-chantier/001-chantier-{name}"
+    );
     write(&folder.join(&path), "# Brief\n")?;
     if !folder.join(".git").is_dir() {
         git(folder, &["init", "-q"])?;
@@ -32,8 +34,8 @@ fn the_map_lists_the_crates_by_layer_then_by_work_package() -> Result<(), String
     write(
         &scratch.join(CRATE_TABLE),
         "# name\tchantier\tcouche\tdesign\ttype\tdescription\n\
-         t3dd_late\tP2\t0\tdocs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md\tlib\tLate.\n\
-         t3dd_early\tP1\t0\tdocs/specs/P1/001-core/001-core-sommaire-et-validation.md\tlib\tEarly.\n\
+         t3dd_late\tP2\t0\tdocs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md\tlib\tLate.\n\
+         t3dd_early\tP1\t0\tdocs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md\tlib\tEarly.\n\
          \n\
          t3dd_top\tP1\t5\t-\tlib\tTop.\n",
     )?;
@@ -106,15 +108,21 @@ fn the_work_packages_are_those_of_the_plan() -> Result<(), String> {
     // So is one whose brief git does not follow: a draft on one machine names no work package
     // (second review of LT4, F5).
     write(
-        &scratch.join("docs/specs/P12/000-chantier/001-chantier-P12-brouillon.md"),
+        &scratch.join(
+            "docs/specs/P12-chantier/000-presentation-du-chantier/001-chantier-P12-brouillon.md",
+        ),
         "# Draft\n",
     )?;
     write(&scratch.join(CRATE_TABLE), "t3dd_x\tP12\t0\t-\tlib\tX.\n")?;
     assert_refused(crate_map::generate(&scratch), "unknown work package");
     // So is one whose brief git follows but that is gone from the disk, its removal not yet
     // given to git (third review of LT4, D-2).
-    fs::remove_file(scratch.join("docs/specs/P11/000-chantier/001-chantier-P11-jumeaux.md"))
-        .map_err(|error| error.to_string())?;
+    fs::remove_file(
+        scratch.join(
+            "docs/specs/P11-chantier/000-presentation-du-chantier/001-chantier-P11-jumeaux.md",
+        ),
+    )
+    .map_err(|error| error.to_string())?;
     write(&scratch.join(CRATE_TABLE), "t3dd_x\tP11\t0\t-\tlib\tX.\n")?;
     assert_refused(crate_map::generate(&scratch), "unknown work package");
     Ok(())

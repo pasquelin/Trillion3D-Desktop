@@ -11,8 +11,8 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P2"
 couche = 2
-design = "docs/specs/P2/011-presentation-et-latence/011-presentation-sommaire-et-validation.md"
-# A module a project chooses (docs/specs/P2/011-presentation-et-latence/011-presentation-sommaire-et-validation.md §3.3): a dedicated server, or
+design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md"
+# A module a project chooses (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md §3.3): a dedicated server, or
 # a game of demonstration without input, takes it out.
 kind = "module"
 # t3dd_base is public: the handle of a device and the instants of the records are its types.
@@ -22,7 +22,7 @@ kind = "module"
 # the module `input`. Its commands, their results and the state they read stay inside the crate.
 public-deps = ["t3dd_base", "t3dd_collections", "t3dd_tasks", "t3dd_settings", "t3dd_reflect", "t3dd_module"]
 
-# The module "input" (docs/specs/P2/011-presentation-et-latence/011-presentation-sommaire-et-validation.md §3.3). It owns the domain `input`. It lives
+# The module "input" (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md §3.3). It owns the domain `input`. It lives
 # in the game and the editor, and in a tool, which injects and replays input without a window;
 # never on a dedicated server. It needs no other module: without the window, only the injected
 # input and the gamepads exist. A new project takes it, switched on.
@@ -33,7 +33,7 @@ requires = []
 active-by-default = true
 initial-state = { development = "on", shipped = "on" }
 
-# The suite every producer of input plays (docs/specs/P2/011-presentation-et-latence/011-presentation-sommaire-et-validation.md §3.20): turned on by
+# The suite every producer of input plays (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md §3.20): turned on by
 # the tests of a realisation only, never in a shipped game.
 [features]
 conformance = []

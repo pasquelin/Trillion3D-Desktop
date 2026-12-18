@@ -14,14 +14,14 @@ proc-macro = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 1
-design = "docs/specs/P1/004-core-modele-objet/001-ecs-sommaire-et-validation.md"
+design = "docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md"
 
 # The analysis of the syntax, with the helpers the crates of macros share (`t3dd_macro_support`,
-# docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md amendment 33), and of the engine only `t3dd_base`, for the one reading of the
-# build setting of the patterns (`build_setting!`, docs/specs/P1/001-core/163-reglages-sommaire-et-validation.md §3.13): the
+# docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md amendment 33), and of the engine only `t3dd_base`, for the one reading of the
+# build setting of the patterns (`build_setting!`, docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md §3.13): the
 # derivation reads it, with the form of the tables of a pattern, in the file it shares with
 # `t3dd_reflect`. The expansion names `t3dd_reflect`, which re-exports the derivation
-# (docs/specs/P1/004-core-modele-objet/001-ecs-sommaire-et-validation.md §3.1, §6.6). No dependency for the tests either: `t3dd_reflect` depends
+# (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md §3.1, §6.6). No dependency for the tests either: `t3dd_reflect` depends
 # on this crate, and the graph of the workspace refuses any cycle; the examples of a derived
 # type, that compile or must not, live in `t3dd_reflect`.
 [dependencies]

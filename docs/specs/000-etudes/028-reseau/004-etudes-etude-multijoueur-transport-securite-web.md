@@ -51,7 +51,7 @@ str0m ; `fixed` et `libm`. Rien de tout cela n'est admis ou refusé avant ce con
 ### 7.2 quinn et la licence refusée
 
 quinn 0.11.12 a pour options par défaut `tracing-log`, `platform-verifier`, `runtime-tokio`,
-`rustls-ring`, `bloom` [source : Cargo.toml de quinn, lien ci-dessus]. `docs/specs/P9/000-chantier/001-chantier-reseau.md` et
+`rustls-ring`, `bloom` [source : Cargo.toml de quinn, lien ci-dessus]. `docs/specs/P9-reseau-serveurs-et-production-virtuelle/000-presentation-du-chantier/001-chantier-reseau.md` et
 `docs/regles/04-stack-imposee.md` disent déjà que `platform-verifier` tire une dépendance sous
 CDLA-Permissive-2.0, refusée. Le vérificateur de plateforme demande au système (macOS, Windows,
 Android) si un certificat est de confiance ; `rustls-platform-verifier` est MIT OR Apache-2.0
@@ -137,7 +137,7 @@ Une **attaque par amplification** envoie un petit paquet avec une fausse adresse
 
 Le jeu exporté tourne dans un navigateur et ne peut pas ouvrir de socket UDP : **toute partie
 multijoueur d'un jeu exporté passe par WebTransport ou WebSocket**. Le moteur web de Trillion3D est
-la cible d'export (`docs/specs/000-etudes/023-jeu-livre/015-etudes-trillion3d-export-web.md`, non relu en détail pour cette étude
+la cible d'export (`docs/specs/000-etudes/023-jeu-livre-au-joueur/015-etudes-trillion3d-export-web.md`, non relu en détail pour cette étude
 [non vérifié]) ; c'est une contrainte forte sur `t3dd_net`.
 
 | Voie | Pour | Contre |

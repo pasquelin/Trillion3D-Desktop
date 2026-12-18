@@ -1,6 +1,6 @@
 //! The command of the preparatory bench `prep-scene-formats`: the forms and readers a large
 //! scene file may take, and what a safe save costs, on the measuring machine (README.md of the
-//! bench, questions Q-SC1 to Q-SC7 of `docs/specs/P1/000-chantier/021-bancs-preparatoires-scene.md`).
+//! bench, questions Q-SC1 to Q-SC7 of `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/021-bancs-preparatoires-scene.md`).
 //!
 //! From the root of the repository:
 //!

@@ -11,11 +11,11 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 0
-design = "docs/specs/P1/001-core/001-core-sommaire-et-validation.md"
+design = "docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md"
 # A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
 web-target = true
 
-# The engine's memory (docs/specs/P1/001-core/001-core-sommaire-et-validation.md): one engine dependency, the
+# The engine's memory (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md): one engine dependency, the
 # foundation types; the arena of a task (`bumpalo`); the resident memory of the process
 # (`memory-stats`); the large blocks taken straight from the system (`memmap2`, through
 # its safe anonymous mapping only) and their typed view (`bytemuck`).
@@ -54,7 +54,7 @@ mimalloc = { workspace = true }
 # The readings of the machine, per system: the Apple systems the crate supports (not
 # watchOS, where `sysctl` does not build its interface) read the kernel keys, and take each
 # change of the memory pressure from the system's signal, through its boundary crate
-# (docs/specs/P1/001-core/001-core-sommaire-et-validation.md amendment 47)...
+# (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md amendment 47)...
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
 sysctl = { workspace = true }
 t3dd_apple_pressure_signal = { path = "../t3dd_apple_pressure_signal" }

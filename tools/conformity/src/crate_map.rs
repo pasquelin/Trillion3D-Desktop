@@ -27,10 +27,10 @@ pub const MAP_LAYER_HEADING: &str = "### Couche ";
 const TEMPLATE: &str = include_str!("../templates/crate-map.md");
 
 /// The folder of the specs, which holds a folder per work package, and in it its brief:
-/// `P<number>/000-chantier/<NNN>-chantier-<name>.md`.
+/// `P<number>-<name>/000-presentation-du-chantier/<NNN>-chantier-<name>.md`.
 const PLAN: &str = "docs/specs";
 /// The folder of a work package that holds its brief.
-const BRIEF_FOLDER: &str = "000-chantier/";
+const BRIEF_FOLDER: &str = "000-presentation-du-chantier/";
 /// What the name of the brief of a work package holds, in that folder: `001-chantier-<name>.md`.
 const BRIEF_NAME: &str = "-chantier-";
 /// What starts the name of a brief, before the number of its work package; a brief is a file of
@@ -55,7 +55,7 @@ const LAYERS: &[&str] = &[
 const TABLE_COMMENT: &str = "#";
 
 /// The work packages of the repository at `root`, in the order of the plan: those its briefs
-/// name, each in the folder of its work package under `docs/specs/` (`P3/000-chantier/001-chantier-editeur.md`
+/// name, each in the folder of its work package under `docs/specs/` (`P3-…/000-presentation-du-chantier/001-chantier-editeur.md`
 /// names `P3`), by their number. The briefs are the files git follows that lie on the disk: a draft not added names
 /// no work package, nor does a brief removed from the disk whose removal git has not yet been
 /// given. Unlike the check, which also reads the files git would follow, a file git does not
@@ -91,8 +91,10 @@ fn work_packages(root: &Path) -> Result<Vec<String>, GenerateError> {
         .collect())
 }
 
-/// The work package of the family folder `family`, with its number: `P` then digits only.
+/// The work package of the family folder `family` (`P<number>-<what it holds>`), with its number:
+/// `P` then digits only, before the first `-`.
 fn family_work_package(family: &str) -> Option<(u32, &str)> {
+    let family = family.split_once('-').map_or(family, |(head, _)| head);
     let number = family.strip_prefix(BRIEF_PREFIX)?;
     (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
         .then(|| number.parse().ok().map(|number| (number, family)))?

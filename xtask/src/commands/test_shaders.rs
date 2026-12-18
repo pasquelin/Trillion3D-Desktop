@@ -1,6 +1,6 @@
 //! `dev.test_shaders.generate`: the test shaders compiled, their table signed by the key of
 //! development of the machine, the package written under the target directory
-//! (`crate::test_shaders`; docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, amendment 49).
+//! (`crate::test_shaders`; docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49).
 
 use t3dd_command::{command_args, command_result, command_set};
 

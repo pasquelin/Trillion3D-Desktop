@@ -562,7 +562,7 @@ mod tests {
     #[test]
     fn splits_a_command_of_windows() {
         // The home of a user on Windows, put together at run time: no file of the repository
-        // writes a local path (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, §15.7).
+        // writes a local path (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, §15.7).
         let rustc = format!(r"C:\{}\a\.rustup\rustc.exe", "Users");
         let line = format!(
             r#"{rustc} --crate-name leaf -C "linker=C:\Program Files\LLVM\bin\lld-link.exe" --cfg "feature=\"std\"" -C linker=C:\x\ "a\\\\" """#

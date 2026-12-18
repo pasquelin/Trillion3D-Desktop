@@ -3,7 +3,7 @@ Index : [etude-physique.md](002-etudes-etude-physique.md)
 
 ## 1. Ce qui est décidé, et la question que l'étude tranche
 
-**Décidé.** Le monde d'un nouveau jeu avance 120 fois par seconde (`docs/specs/P1/002-core-boucle-de-frame/001-frame-sommaire-et-validation.md`,
+**Décidé.** Le monde d'un nouveau jeu avance 120 fois par seconde (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`,
 DEC-116) : à 120 images par seconde, une image dure 8,33 ms, et la physique en prend une
 part **[inférence]**. La machine du mainteneur n'est pas une référence (DEC-148) ; aucune
 fonction n'est absente, un chemin qui manque de matériel est écrit et bloqué, visible

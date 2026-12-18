@@ -14,11 +14,11 @@ Chantier demandé : $ARGUMENTS
    relecture des specs et lectures à compléter, rédaction des designs, relecture de
    conformité, implémentation par lots, mesures, rapport.
    **P0 est un cas à part (DEC-013)** : il n'a pas de porte « design validé avant code ».
-   Ses tâches se codent directement d'après le brief ; `docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md` consigne
+   Ses tâches se codent directement d'après le brief ; `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` consigne
    les choix et se remet avec le rapport. Donne à chaque implémenteur la consigne
-   « Implémenter une tâche de P0 » de `docs/regles/agents/README.md`.
+   « Implémenter une tâche de P0 » de `docs/regles/12-lancer-les-agents.md`.
 4. Confie chaque tâche au sous-agent du rôle correspondant (`lecteur-spec`, `architecte`,
-   `conformite`, `implementeur`, `mesures`), en parallèle quand `docs/regles/agents/README.md`
+   `conformite`, `implementeur`, `mesures`), en parallèle quand `docs/regles/12-lancer-les-agents.md`
    le permet. Jamais deux bancs en même temps ; jamais deux agents sur le même fichier.
    Lance chaque `implementeur` avec l'isolation par arbre de travail git (DEC-062) : un
    lot, un arbre, une branche `lot/…`, sur laquelle il committe. Un arbre part du dernier

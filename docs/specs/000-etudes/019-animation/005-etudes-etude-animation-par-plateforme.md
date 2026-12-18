@@ -53,10 +53,10 @@ et ce qu'elle n'exécute pas est « conçu sans être mesuré » jusqu'à une ma
 
 | Design | Section | À prévoir **[inférence]** |
 |--------|---------|---------------------------|
-| `docs/specs/P1/004-core-modele-objet/001-ecs-sommaire-et-validation.md` | colonnes et photo | une colonne « état de classe A » compacte (clip, temps, état, paramètres) ; aucune pose complète dans la photo ; la pose de classe B hors photo |
-| `docs/specs/P1/002-core-boucle-de-frame/001-frame-sommaire-et-validation.md` | pas fixe, rappel après délai | un créneau d'animation étalé (motion matching, IK) rappelé à 5-20 Hz ; interpolation de pose entre deux pas à 120 Hz |
-| `docs/specs/P1/005-core-taches-threads/001-ordonnanceur-sommaire-et-validation.md` | tâches par lots, budget | tâche « lot de personnages » ; déclaration d'une version GPU (DEC-173) ; budget d'animation lu par la boucle |
-| `docs/specs/P1/001-core/163-reglages-sommaire-et-validation.md`, `commandes.md`, `core.md`, `scene.md` | réglages, domaines, modules, fusion | tout réglage déclaré (fréquence de recherche, influences, tolérance du codec, budget) ; domaines `anim` et `trace` ; modules `animation`, `motion_matching`, `ik`, `face`, `anim_learned` (éteint), `crowd_anim` ; clips et graphes fusionnables |
+| `docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md` | colonnes et photo | une colonne « état de classe A » compacte (clip, temps, état, paramètres) ; aucune pose complète dans la photo ; la pose de classe B hors photo |
+| `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | pas fixe, rappel après délai | un créneau d'animation étalé (motion matching, IK) rappelé à 5-20 Hz ; interpolation de pose entre deux pas à 120 Hz |
+| `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` | tâches par lots, budget | tâche « lot de personnages » ; déclaration d'une version GPU (DEC-173) ; budget d'animation lu par la boucle |
+| `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, `commandes.md`, `core.md`, `scene.md` | réglages, domaines, modules, fusion | tout réglage déclaré (fréquence de recherche, influences, tolérance du codec, budget) ; domaines `anim` et `trace` ; modules `animation`, `motion_matching`, `ik`, `face`, `anim_learned` (éteint), `crowd_anim` ; clips et graphes fusionnables |
 | P2 (rhi, render-graph) | files et passes | file de calcul de fond à priorité ; tampons persistants par plages ; une passe « skinning » déclarée au graphe, pas de barrière à la main (D8) |
 | P3 (visibility buffer) | positions précédentes | vecteurs de mouvement par os (T-RND-43) |
 

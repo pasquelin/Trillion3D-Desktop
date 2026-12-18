@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P2"
 couche = 2
-design = "docs/specs/P3/012-render-graph/001-render-graph-sommaire-et-validation.md"
+design = "docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md"
 # t3dd_base through the names, codes and handles of its API; t3dd_gpu through the cuts, the
 # recorder, the handles and the formats its declarations and its forms name.
 public-deps = ["t3dd_base", "t3dd_gpu", "t3dd_tasks", "t3dd_module", "t3dd_settings", "t3dd_reflect", "t3dd_ecs"]

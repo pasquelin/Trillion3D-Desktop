@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P3"
 couche = 4
-design = "docs/specs/P6/016-interface-en-jeu/001-interface-de-jeu-sommaire-et-validation.md"
+design = "docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/001-interface-de-jeu-sommaire-et-validation.md"
 
 [lints]
 workspace = true

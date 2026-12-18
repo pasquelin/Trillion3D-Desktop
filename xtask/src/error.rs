@@ -256,7 +256,7 @@ impl fmt::Display for FailureOutput {
     }
 }
 
-/// How a command answers an error (docs/specs/P1/007-pilotage-et-automatisation/001-commandes-sommaire-et-validation.md §3.12.1, docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md
+/// How a command answers an error (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.12.1, docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md
 /// §15.12): what its arguments ask and cannot be, a refusal with its reason, or a failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {

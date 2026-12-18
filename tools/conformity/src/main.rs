@@ -13,7 +13,7 @@
 //!
 //! It writes each section and what it found, or, with `--json`, one JSON object
 //! (`t3dd.conformity.v1`). Its exit status is the one of the terminal of the commands
-//! (docs/specs/P1/007-pilotage-et-automatisation/001-commandes-sommaire-et-validation.md §3.12.1): 0 the repository conforms (warnings allowed), 1 it does
+//! (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.12.1): 0 the repository conforms (warnings allowed), 1 it does
 //! not, or the check could not run (with `--json`, said in an object `failed`), 2 the command
 //! line is not understood, 3 refused: the binary is older than its sources, and gives no verdict
 //! (`sources_changed`). Its sources are read in the pass of the check, with the other files.

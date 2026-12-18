@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Critères couverts** | C-5 de l'éditeur (`docs/specs/P3/009-editeur/014-editeur-sommaire-et-validation.md` §12, « éditeur au repos ») |
+| **Critères couverts** | C-5 de l'éditeur (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/014-editeur-sommaire-et-validation.md` §12, « éditeur au repos ») |
 | **Chantier d'introduction** | P3b (pas 1 de l'éditeur, lot `editeur-vitesse`) |
 | **Commande** | `cargo run --locked --manifest-path bench/editeur-au-repos/Cargo.toml --target-dir target/bench/editeur-au-repos -- [--trial] [--output <fichier>]`, depuis la racine du dépôt |
 | **Sortie** | `bench/resultats/P3b/editeur-au-repos.json` |
@@ -79,7 +79,7 @@ L'enveloppe de `bench/shared` (machine, système, commit, commande, date, régla
 
 ## Seuils
 
-C-5 (`docs/specs/P3/009-editeur/014-editeur-sommaire-et-validation.md` §12) :
+C-5 (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/014-editeur-sommaire-et-validation.md` §12) :
 - **0 image** ;
 - **au plus un réveil** par période du compteur après la dernière image, puis aucun ;
 - un temps de processeur **dans le bruit d'un programme endormi** : pour **chaque** repos, son temps

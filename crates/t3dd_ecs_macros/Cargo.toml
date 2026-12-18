@@ -14,11 +14,11 @@ proc-macro = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 1
-design = "docs/specs/P1/004-core-modele-objet/001-ecs-sommaire-et-validation.md"
+design = "docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md"
 
 # The analysis of the syntax, with the helpers the crates of macros share (`t3dd_macro_support`,
-# docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md amendment 33), and of the engine only the grammar of its names, read from the
-# foundation, the one place of that rule (docs/specs/P1/004-core-modele-objet/001-ecs-sommaire-et-validation.md amendment 25 point 28 (c)): the
+# docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md amendment 33), and of the engine only the grammar of its names, read from the
+# foundation, the one place of that rule (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md amendment 25 point 28 (c)): the
 # expansion names `t3dd_ecs`, which re-exports these macros (amendment 24 point 8). No
 # dependency for the tests either: `t3dd_ecs` depends on this crate; the examples that must
 # not compile live in the documentation of `t3dd_ecs::stage`.

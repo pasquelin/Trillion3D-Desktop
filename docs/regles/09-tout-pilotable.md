@@ -49,7 +49,7 @@ Identifiants stables `PIL-1` à `PIL-13`, à citer dans les designs et les rappo
 ## Où cela vit dans le plan
 
 - Le socle (registre de commandes, schémas, terminal, serveurs MCP et UTCP) est conçu en
-  **P1**, dans `docs/specs/P1/007-pilotage-et-automatisation/001-commandes-sommaire-et-validation.md`, avec sa propre porte STOP. Il doit exister
+  **P1**, dans `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`, avec sa propre porte STOP. Il doit exister
   avant tout autre système, puisque chacun y enregistre ses actions.
 - Chaque chantier suivant ajoute ses commandes et vérifie la parité.
 - **P3b** (premier éditeur) et **P8** (éditeur complet, mode Play) s'appuient dessus :

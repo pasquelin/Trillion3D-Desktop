@@ -1,5 +1,5 @@
 //! A sample for `dev.hardcoded.check`, never compiled: every case the rule of the hard-coded
-//! values admits (docs/specs/P1/001-core/163-reglages-sommaire-et-validation.md §3.15). The check finds nothing in this file.
+//! values admits (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md §3.15). The check finds nothing in this file.
 
 /// Fixed (math): the degrees of a half turn.
 const HALF_TURN_DEGREES: f64 = 180.0;

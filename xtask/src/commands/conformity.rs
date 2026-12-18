@@ -1,6 +1,6 @@
 //! `dev.conformity.check` and `dev.crate_map.generate`: the check of
 //! the rules of the project and the generator of the map of the crates, whose logic lives
-//! in the conformity package (`conformity_check`, docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md §15.7), which depends
+//! in the conformity package (`conformity_check`, docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md §15.7), which depends
 //! on nothing of the engine; the step `conformity` of `tools/check.sh` runs its binary.
 
 use std::fs;

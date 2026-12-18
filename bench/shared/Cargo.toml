@@ -16,11 +16,11 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
-# Tooling outside `crates/`: no layer, no design gate of its own (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md,
+# Tooling outside `crates/`: no layer, no design gate of its own (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md,
 # §15.5). It depends on nothing of the engine, and the engine never depends on it.
 [package.metadata.t3dd]
 chantier = "P1"
-design = "docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md"
+design = "docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md"
 kind = "tool"
 
 [features]

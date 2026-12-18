@@ -11,9 +11,9 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 5
-design = "docs/specs/P1/001-core/001-core-sommaire-et-validation.md"
+design = "docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md"
 # A crate of the `t3dd` tool and of the editor, never in a game: a game never has the programs
-# the tools run in its table of settings (docs/specs/P1/001-core/001-core-sommaire-et-validation.md, amendment 73, points 2 and 6).
+# the tools run in its table of settings (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md, amendment 73, points 2 and 6).
 kind = "tool"
 # t3dd_settings is public: each set is a set of settings, its declaration a `SettingSetDecl`,
 # a list of patterns a `SettingList`, a setting named by a `SettingRef`, a fault of a list a
@@ -27,7 +27,7 @@ public-deps = ["t3dd_reflect", "t3dd_settings"]
 # it (docs/regles/07-conventions-rust.md).
 test-support = []
 
-# The settings `project.*` of the tools of a game project (docs/specs/P1/001-core/001-core-sommaire-et-validation.md §9, amendment 24
+# The settings `project.*` of the tools of a game project (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md §9, amendment 24
 # point 13, amendment 73): declared here, by the derivation of `t3dd_settings`, with the
 # reflection every set derives, so that a host that is not the tool (the editor) can take them
 # without the logic of the `project.*` commands; without the files of the author, which the

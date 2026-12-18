@@ -373,5 +373,5 @@ commande et le commit.
    mesure du temps de build).
 2. Lire Core (containers, mémoire, TaskGraph, threading) et la boucle de frame du
    moteur.
-3. Rédiger `docs/specs/000-etudes/001-core/etude-reference.md` et `docs/specs/P1/001-core/001-core-sommaire-et-validation.md`.
+3. Rédiger `docs/specs/000-etudes/001-core/etude-reference.md` et `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`.
 4. **STOP** : me soumettre le design de P1 avant toute implémentation.

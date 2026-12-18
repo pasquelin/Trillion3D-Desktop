@@ -2,36 +2,36 @@
 
 > **Règle (mainteneur, 2026-12-18)** : l'agent qui conduit prend **toujours la première case non cochée**, dans l'ordre de cette page, et rien d'autre. Un lot pris hors de cet ordre est d'abord justifié ici, en une ligne, et dit au mainteneur. Un lot créé en cours de route est d'abord placé dans cette liste, jamais lancé directement. La vérification ne change pas (relecture complète, conformité, `tools/check.sh`). Une case se coche à la fusion dans `develop`.
 
-> Ordre des étapes : celui du mainteneur du 2026-12-16 (le socle d'abord : boucle d'image → rendu de base → scènes → éditeur sur le moteur → pas 11 ; aucun module en plus avant l'étape 5). Dans une étape, l'ordre écrit du plan (`docs/specs/P1/000-chantier/051-lots-ordre-de-lancement.md` pour P1, `docs/specs/P3/014-renderer-scene-et-culling/019-renderer-decision-004-3-mettre-a-jour-son-14-1.md` pour le rendu).
+> Ordre des étapes : celui du mainteneur du 2026-12-16 (le socle d'abord : boucle d'image → rendu de base → scènes → éditeur sur le moteur → pas 11 ; aucun module en plus avant l'étape 5). Dans une étape, l'ordre écrit du plan (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/051-lots-ordre-de-lancement.md` pour P1, `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/019-renderer-decision-004-3-mettre-a-jour-son-14-1.md` pour le rendu).
 
 ## Étape 1 — finir la boucle d'image
-- [ ] [`frame-L7`](P1/092-frame-L7/) — piste principale, rejeu exact, C-2 des transitions — **en cours**
-- [ ] [`frame-publication-sans-allocation`](P1/341-frame-publication-sans-allocation/) — zéro allocation pendant l'image sous naissances et morts — **en cours**
-- [ ] [`ecs-vidage-sans-colonnes`](P1/059-ecs-vidage-sans-colonnes/) — le vidage de S5 ne reparcourt pas ce que les nœuds des magasins ont vidé : World::trim gag
-- [ ] [`frame-L7-suite`](P1/343-frame-L7-suite/) — ce que frame-L7 laisse : `frame.output.rate_hz`, étage d'essai, lockstep, B6, `every_ticks`, StepValues, deux allocations C-2 (créé le 2026-12-17, amendement frame 70)
+- [ ] [`frame-L7`](P1-coeur-du-moteur/092-boucle-d-image-piste-principale-et-rejeu) — piste principale, rejeu exact, C-2 des transitions — **en cours**
+- [ ] [`frame-publication-sans-allocation`](P1-coeur-du-moteur/341-boucle-d-image-publication-sans-allocation) — zéro allocation pendant l'image sous naissances et morts — **en cours**
+- [ ] [`ecs-vidage-sans-colonnes`](P1-coeur-du-moteur/059-ecs-vidage-sans-reparcours) — le vidage de S5 ne reparcourt pas ce que les nœuds des magasins ont vidé : World::trim gag
+- [ ] [`frame-L7-suite`](P1-coeur-du-moteur/343-boucle-d-image-suite-de-la-piste-principale) — ce que frame-L7 laisse : `frame.output.rate_hz`, étage d'essai, lockstep, B6, `every_ticks`, StepValues, deux allocations C-2 (créé le 2026-12-17, amendement frame 70)
 
 ## Étape 2 — le rendu de base (jusqu'à la première image 3D)
-- [x] [`graphe-L1`](P3/325-graphe-L1/) — les passes déclarées, la liste des pipelines de chaque forme
+- [x] [`graphe-L1`](P3-rendu-3d-editeur-et-personnages/325-graphe-de-rendu-passes-et-pipelines) — les passes déclarées, la liste des pipelines de chaque forme
 - [x] `graphe-compilation-de-fond` — le graphe de rendu compile ses formes en fond, jamais pendant une image
-- [x] [`core-travail-de-fond`](P3/326-core-travail-de-fond/) — le travail de fond d'un module (lecture des paquets de shaders, tables refaites) ; le cham
-- [x] [`core-lancements-ponctuels`](P3/327-core-lancements-ponctuels/) — les compilateurs lancés sans attente, arbres arrêtés ; une seule recherche d'un programme
-- [x] [`core-porte-de-chargement`](P3/328-core-porte-de-chargement/) — la fenêtre de chargement de la façade et son dépôt
-- [x] [`gpu-L6`](P3/329-gpu-L6/) — les types d'un pipeline, sa création en fond, le sceau vérifié par le moteur de référence
-- [x] [`shader-L1`](P3/330-shader-L1/) — les pipelines demandés au chargement, jamais pendant le jeu
-- [x] [`gpu-pipelines-vie`](P3/344-gpu-pipelines-vie/) — vie des pipelines natifs
-- [ ] [`porte-chargement-modules`](P3/334-porte-chargement-modules/) — la liste de chaque forme remise à shader, la porte attendue avant mark_loading_done — **en cours**
-- [ ] [`metal-dessin`](P3/331-metal-dessin/) — les dessins et lancements encodés sous Metal — **en cours**
-- [ ] [`bench-prep-shaders-metal`](P3/324-bench-prep-shaders-metal/) — le choix mesuré de la chaîne vers Metal, parmi les chaînes admises
-- [ ] [`shader-build-L1`](P3/332-shader-build-L1/) — les shaders écrits en Slang, compilés pour Metal, signés par la clé de la machine
-- [ ] [`graphe-sortie`](P3/345-graphe-sortie/) — la sortie du graphe de rendu (attendue par present-passe-finale)
-- [ ] [`present-passe-finale`](P3/335-present-passe-finale/) — la passe finale jouée dans l'image et copiée, en SDR
-- [ ] [`rendu-L1`](P3/336-rendu-L1/) — **LA PREMIÈRE IMAGE 3D**
-- [ ] [`noyaux-L1`](P3/333-noyaux-L1/) — somme préfixe, tri, encodage des arguments (pour rendu-L2, pas pour la première image)
-- [ ] [`rendu-L2`](P3/346-rendu-L2/) — le rendu de base, suite (`renderer.md`)
+- [x] [`core-travail-de-fond`](P3-rendu-3d-editeur-et-personnages/326-socle-travail-de-fond-des-modules) — le travail de fond d'un module (lecture des paquets de shaders, tables refaites) ; le cham
+- [x] [`core-lancements-ponctuels`](P3-rendu-3d-editeur-et-personnages/327-socle-lancements-ponctuels) — les compilateurs lancés sans attente, arbres arrêtés ; une seule recherche d'un programme
+- [x] [`core-porte-de-chargement`](P3-rendu-3d-editeur-et-personnages/328-socle-porte-de-chargement) — la fenêtre de chargement de la façade et son dépôt
+- [x] [`gpu-L6`](P3-rendu-3d-editeur-et-personnages/329-gpu-pipelines-creation-en-fond) — les types d'un pipeline, sa création en fond, le sceau vérifié par le moteur de référence
+- [x] [`shader-L1`](P3-rendu-3d-editeur-et-personnages/330-shaders-pipelines-au-chargement) — les pipelines demandés au chargement, jamais pendant le jeu
+- [x] [`gpu-pipelines-vie`](P3-rendu-3d-editeur-et-personnages/344-gpu-vie-des-pipelines) — vie des pipelines natifs
+- [ ] [`porte-chargement-modules`](P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement) — la liste de chaque forme remise à shader, la porte attendue avant mark_loading_done — **en cours**
+- [ ] [`metal-dessin`](P3-rendu-3d-editeur-et-personnages/331-metal-dessin-et-calcul) — les dessins et lancements encodés sous Metal — **en cours**
+- [ ] [`bench-prep-shaders-metal`](P3-rendu-3d-editeur-et-personnages/324-banc-chaine-de-shaders-metal) — le choix mesuré de la chaîne vers Metal, parmi les chaînes admises
+- [ ] [`shader-build-L1`](P3-rendu-3d-editeur-et-personnages/332-shaders-slang-compiles-pour-metal) — les shaders écrits en Slang, compilés pour Metal, signés par la clé de la machine
+- [ ] [`graphe-sortie`](P3-rendu-3d-editeur-et-personnages/345-graphe-de-rendu-sortie) — la sortie du graphe de rendu (attendue par present-passe-finale)
+- [ ] [`present-passe-finale`](P3-rendu-3d-editeur-et-personnages/335-presentation-passe-finale-en-sdr) — la passe finale jouée dans l'image et copiée, en SDR
+- [ ] [`rendu-L1`](P3-rendu-3d-editeur-et-personnages/336-rendu-premiere-image-3d) — **LA PREMIÈRE IMAGE 3D**
+- [ ] [`noyaux-L1`](P3-rendu-3d-editeur-et-personnages/333-noyaux-somme-prefixe-et-tri) — somme préfixe, tri, encodage des arguments (pour rendu-L2, pas pour la première image)
+- [ ] [`rendu-L2`](P3-rendu-3d-editeur-et-personnages/346-rendu-de-base-suite) — le rendu de base, suite (`renderer.md`)
 
 ## Étape 3 — les scènes enregistrées par le moteur
-- [ ] [`scene-L6`](P1/118-scene-L6/) — enregistrement ; troisième passe (demandes d'ecs.md, scene.md, commandes.md, reglages.md) — **en cours**
-- [ ] [`scene-L7`](P1/119-scene-L7/) — commandes (dont scene.get_fingerprint, DEC-136), réglages, module (dont la liste ModulesNo
+- [ ] [`scene-L6`](P1-coeur-du-moteur/118-scene-enregistrement) — enregistrement ; troisième passe (demandes d'ecs.md, scene.md, commandes.md, reglages.md) — **en cours**
+- [ ] [`scene-L7`](P1-coeur-du-moteur/119-scene-commandes-et-module) — commandes (dont scene.get_fingerprint, DEC-136), réglages, module (dont la liste ModulesNo
 
 ## Étape 4 — l'éditeur sur le vrai moteur (vue provisoire retirée)
 - [x] [`editeur-lien`](P3b/350-editeur-lien/) — pas 3 : le moteur dans la fenêtre de l'éditeur
@@ -45,85 +45,85 @@
 - [ ] [`editeur`](P3b/009-editeur/) pas 11 — sélection, manipulateurs, inspecteur
 
 ## Écrits hors de l'ordre (passent seulement leur contrôle complet, aucune nouvelle place)
-- [ ] [`ecs-L10a`](P1/340-ecs-L10a/) — retour en arrière exact du monde — **en cours**
-- [ ] [`facade-pour-le-monde`](P1/070-facade-pour-le-monde/) — points 1, 3 et 5 de core.md amendement 49 : t3dd_ecs::commands::SET s'inscrit dans un hôte — **en cours**
-- [ ] [`frame-joueur-zero`](P1/342-frame-joueur-zero/) — joueur 0 de la piste principale — **en cours**
+- [ ] [`ecs-L10a`](P1-coeur-du-moteur/340-ecs-retour-en-arriere-exact-du-monde) — retour en arrière exact du monde — **en cours**
+- [ ] [`facade-pour-le-monde`](P1-coeur-du-moteur/070-facade-pour-le-monde) — points 1, 3 et 5 de core.md amendement 49 : t3dd_ecs::commands::SET s'inscrit dans un hôte — **en cours**
+- [ ] [`frame-joueur-zero`](P1-coeur-du-moteur/342-boucle-d-image-joueur-zero) — joueur 0 de la piste principale — **en cours**
 - [ ] [`editeur-grille-propre`](P3b/364-editeur-grille-propre/) — grille de la vue provisoire — **arrêté** (vue provisoire, jetée à l'étape 4)
 
 ## Après l'étape 5 — le reste de P1, P2, P3, dans l'ordre du plan (pas encore trié en vagues)
 ### P1 cœur
-- [ ] [`ecs-L8b-valeurs`](P1/067-ecs-L8b-valeurs/) — le point 1 de ecs.md amendement 52 (les valeurs des commandes du monde en ValueText : enti
-- [ ] [`commandes-pour-le-monde`](P1/069-commandes-pour-le-monde/) — points 1 à 7 de commandes.md amendement 65 : ValueText (les valeurs d'un type nommé à l'ex
-- [ ] [`ecs-L12`](P1/077-ecs-L12/) — la fenêtre de rangs : un paramètre restreint, à son plan, la première requête de son nœud
-- [ ] [`frame-L9`](P1/094-frame-L9/) — frame-L6b ; de tout ecs-L10, ecs-L10a et ecs-L10b seulement (frame.md amendement 62 point
-- [ ] [`frame-L11`](P1/096-frame-L11/) — un nœud de famille redevient parallèle : la part d'un nœud est une fenêtre de rangs de sa
-- [ ] [`frame-systemes`](P1/097-frame-systemes/) — point 1 de frame.md amendement 40 : la table des systèmes d'une piste (StepSystems) et les
-- [ ] [`frame-mondes-pretes`](P1/098-frame-mondes-pretes/) — points 2 et 3 de frame.md amendement 40 : les mondes prêtés d'un passage (ServiceLent impl
-- [ ] [`frame-regel`](P1/099-frame-regel/) — point 4 de frame.md amendement 40 (ecs.md amendement 44 point 1 (b)) : world.types.reload
-- [ ] [`frame-etalonnage-photo`](P1/100-frame-etalonnage-photo/) — l'appel de l'étalonnage de la photo du monde (t3dd_ecs::rollback, écrit par ecs-L10c) au m
-- [ ] [`reglages-L6`](P1/107-reglages-L6/) — intégration sur l'exemple : réglages du projet (dont ceux de frame-L7), test de bout en bo
-- [ ] [`scene-L4b`](P1/116-scene-L4b/) — ce que scene-L4 laisse, avec un porteur : (a) la projection incrémentale et les paquets ve
-- [ ] [`scene-L10`](P1/122-scene-L10/) — seconde passe (DEC-143) : fusion à trois voies champ par champ (scene.merge), son algorith
-- [ ] [`tasks-destructeurs-panique`](P1/166-tasks-destructeurs-panique/) — un destructeur de l'application qui panique ne laisse rien tenu : (3) la libération des co
-- [ ] [`demarrage-etalonnage`](P1/172-demarrage-etalonnage/) — l'étalonnage du chronomètre sort du chemin de démarrage : environ 210 ms observés sur 450
-- [ ] [`essais-communs`](P1/185-essais-communs/) — les faits d'essai écrits une fois entre crates : les faits d'essai de l'hôte (fn host() ->
-- [ ] [`commandes-destruction-annulable`](P1/186-commandes-destruction-annulable/) — une commande destructrice dit son retour (way_back) ou porte la marque « ne peut pas être
-- [ ] [`reglages-retours`](P1/187-reglages-retours/) — les retours des commandes setting. (la valeur d'avant, backup.restore), setting.fact.simul
-- [ ] [`arret-garde-travail`](P1/188-arret-garde-travail/) — engine.stop garde d'abord les changements non enregistrés (le trait UnsavedKeeper du contr
-- [ ] [`socle-commandes-memoire`](P1/189-socle-commandes-memoire/) — les quatre commandes du socle que core-L7b n'écrit pas, chacune telle que le §9 de core.md
-- [ ] [`frame-service-par-piste`](P1/191-frame-service-par-piste/) — une poignée par laquelle un travail hors d'un lot (le gardien de l'arrêt, un travail de fo
-- [ ] [`profilage-traces`](P1/192-profilage-traces/) — l'enregistreur de traces de t3dd_profiling et les dix commandes profiling.trace., leurs ré
-- [ ] [`build-liaison-dynamique`](P1/193-build-liaison-dynamique/) — la liaison dynamique en développement : t3dd_dev_dylib, l'option dev-dynamic d'un jeu, le
-- [ ] [`outils-dependances-publiques`](P1/195-outils-dependances-publiques/) — le contrôle des dépendances publiques dans les deux sens (public-dep-undeclared, public-de
-- [ ] [`copies-modules`](P1/211-copies-modules/) — core-L6, core-L6b
-- [ ] [`horloge-comptee`](P1/212-horloge-comptee/) — neuf le 2026-11-30 (core.md amendement 25 point 223 (4)) : un compteur des lectures de Mon
-- [ ] [`reglages-borne-fait`](P1/215-reglages-borne-fait/) — une borne de réglage qui lit un fait est une limite de l'appareil : #[setting(fact_limit(m
-- [ ] [`core-LT`](P1/218-core-LT/) — outillage, sept passes (table ci-dessous)
-- [ ] [`core-LT6`](P1/223-core-LT6/) — étape module-presence sur p1-simulation (dont, DEC-136, la marque de l'exemple sans option
-- [ ] [`core-LT7`](P1/224-core-LT7/) — DEC-136 : étape multiplayer-options : t3dd_command, t3dd_ecs, t3dd_frame construits et tes
-- [ ] [`commandes-plan-de-confirmation`](P1/229-commandes-plan-de-confirmation/) — le plan qu'une personne voit avant de confirmer l'appel d'une commande globale est celui d
-- [ ] [`commandes-L7`](P1/239-commandes-L7/) — parité de l'outillage fédéré
-- [ ] [`commandes-L8`](P1/240-commandes-L8/) — bout en bout sur l'exemple ; seconde passe : entiers de 64 bits et untrusted de bout en bo
-- [ ] [`ecs-L10b`](P1/249-ecs-L10b/) — d'abord ecs-L10b et ecs-L8c ensemble ; puis frame-L9, ecs-L10c et ecs-L8b-valeurs ensemble
-- [ ] [`core-L7`](P1/251-core-L7/) — ordonnanceur et conducteur dans core-L7
-- [ ] [`xarch-identity`](P1/254-xarch-identity/) — étape de CI xarch-identity (demande d'ecs.md, B5) à core-LT7 : arm64, x86-64, wasm32-wasip
-- [ ] [`cell-key-128`](P1/255-cell-key-128/) — table de l'autre moitié reprise (tests de ecs, scene, commandes, reglages) ; options cell-
-- [ ] [`ecs-L6`](P1/256-ecs-L6/) — §1.4, §1.5, §2.2, §2.3, §3.1, §5.4
+- [ ] [`ecs-L8b-valeurs`](P1-coeur-du-moteur/067-ecs-valeurs-des-commandes-du-monde) — le point 1 de ecs.md amendement 52 (les valeurs des commandes du monde en ValueText : enti
+- [ ] [`commandes-pour-le-monde`](P1-coeur-du-moteur/069-commandes-pour-le-monde) — points 1 à 7 de commandes.md amendement 65 : ValueText (les valeurs d'un type nommé à l'ex
+- [ ] [`ecs-L12`](P1-coeur-du-moteur/077-ecs-fenetre-de-rangs) — la fenêtre de rangs : un paramètre restreint, à son plan, la première requête de son nœud
+- [ ] [`frame-L9`](P1-coeur-du-moteur/094-boucle-d-image-retour-en-arriere) — frame-L6b ; de tout ecs-L10, ecs-L10a et ecs-L10b seulement (frame.md amendement 62 point
+- [ ] [`frame-L11`](P1-coeur-du-moteur/096-boucle-d-image-noeud-parallele) — un nœud de famille redevient parallèle : la part d'un nœud est une fenêtre de rangs de sa
+- [ ] [`frame-systemes`](P1-coeur-du-moteur/097-boucle-d-image-table-des-systemes) — point 1 de frame.md amendement 40 : la table des systèmes d'une piste (StepSystems) et les
+- [ ] [`frame-mondes-pretes`](P1-coeur-du-moteur/098-boucle-d-image-mondes-pretes) — points 2 et 3 de frame.md amendement 40 : les mondes prêtés d'un passage (ServiceLent impl
+- [ ] [`frame-regel`](P1-coeur-du-moteur/099-boucle-d-image-regel-des-types) — point 4 de frame.md amendement 40 (ecs.md amendement 44 point 1 (b)) : world.types.reload
+- [ ] [`frame-etalonnage-photo`](P1-coeur-du-moteur/100-boucle-d-image-etalonnage-de-la-photo) — l'appel de l'étalonnage de la photo du monde (t3dd_ecs::rollback, écrit par ecs-L10c) au m
+- [ ] [`reglages-L6`](P1-coeur-du-moteur/107-reglages-integration-sur-l-exemple) — intégration sur l'exemple : réglages du projet (dont ceux de frame-L7), test de bout en bo
+- [ ] [`scene-L4b`](P1-coeur-du-moteur/116-scene-projection-incrementale) — ce que scene-L4 laisse, avec un porteur : (a) la projection incrémentale et les paquets ve
+- [ ] [`scene-L10`](P1-coeur-du-moteur/122-scene-fusion-a-trois-voies) — seconde passe (DEC-143) : fusion à trois voies champ par champ (scene.merge), son algorith
+- [ ] [`tasks-destructeurs-panique`](P1-coeur-du-moteur/166-taches-destructeurs-en-panique) — un destructeur de l'application qui panique ne laisse rien tenu : (3) la libération des co
+- [ ] [`demarrage-etalonnage`](P1-coeur-du-moteur/172-demarrage-etalonnage-du-chronometre) — l'étalonnage du chronomètre sort du chemin de démarrage : environ 210 ms observés sur 450
+- [ ] [`essais-communs`](P1-coeur-du-moteur/185-essais-faits-communs) — les faits d'essai écrits une fois entre crates : les faits d'essai de l'hôte (fn host() ->
+- [ ] [`commandes-destruction-annulable`](P1-coeur-du-moteur/186-commandes-destruction-annulable) — une commande destructrice dit son retour (way_back) ou porte la marque « ne peut pas être
+- [ ] [`reglages-retours`](P1-coeur-du-moteur/187-reglages-retours-des-commandes) — les retours des commandes setting. (la valeur d'avant, backup.restore), setting.fact.simul
+- [ ] [`arret-garde-travail`](P1-coeur-du-moteur/188-arret-garde-le-travail-non-enregistre) — engine.stop garde d'abord les changements non enregistrés (le trait UnsavedKeeper du contr
+- [ ] [`socle-commandes-memoire`](P1-coeur-du-moteur/189-socle-commandes-de-memoire) — les quatre commandes du socle que core-L7b n'écrit pas, chacune telle que le §9 de core.md
+- [ ] [`frame-service-par-piste`](P1-coeur-du-moteur/191-boucle-d-image-service-par-piste) — une poignée par laquelle un travail hors d'un lot (le gardien de l'arrêt, un travail de fo
+- [ ] [`profilage-traces`](P1-coeur-du-moteur/192-profilage-enregistreur-de-traces) — l'enregistreur de traces de t3dd_profiling et les dix commandes profiling.trace., leurs ré
+- [ ] [`build-liaison-dynamique`](P1-coeur-du-moteur/193-build-liaison-dynamique) — la liaison dynamique en développement : t3dd_dev_dylib, l'option dev-dynamic d'un jeu, le
+- [ ] [`outils-dependances-publiques`](P1-coeur-du-moteur/195-outils-controle-dependances-publiques) — le contrôle des dépendances publiques dans les deux sens (public-dep-undeclared, public-de
+- [ ] [`copies-modules`](P1-coeur-du-moteur/211-copies-des-modules) — core-L6, core-L6b
+- [ ] [`horloge-comptee`](P1-coeur-du-moteur/212-horloge-comptee) — neuf le 2026-11-30 (core.md amendement 25 point 223 (4)) : un compteur des lectures de Mon
+- [ ] [`reglages-borne-fait`](P1-coeur-du-moteur/215-reglages-borne-lue-sur-l-appareil) — une borne de réglage qui lit un fait est une limite de l'appareil : #[setting(fact_limit(m
+- [ ] [`core-LT`](P1-coeur-du-moteur/218-outillage-sept-passes) — outillage, sept passes (table ci-dessous)
+- [ ] [`core-LT6`](P1-coeur-du-moteur/223-outillage-etape-presence-des-modules) — étape module-presence sur p1-simulation (dont, DEC-136, la marque de l'exemple sans option
+- [ ] [`core-LT7`](P1-coeur-du-moteur/224-outillage-etape-options-multijoueur) — DEC-136 : étape multiplayer-options : t3dd_command, t3dd_ecs, t3dd_frame construits et tes
+- [ ] [`commandes-plan-de-confirmation`](P1-coeur-du-moteur/229-commandes-plan-de-confirmation) — le plan qu'une personne voit avant de confirmer l'appel d'une commande globale est celui d
+- [ ] [`commandes-L7`](P1-coeur-du-moteur/239-commandes-parite-des-outils) — parité de l'outillage fédéré
+- [ ] [`commandes-L8`](P1-coeur-du-moteur/240-commandes-essai-de-bout-en-bout) — bout en bout sur l'exemple ; seconde passe : entiers de 64 bits et untrusted de bout en bo
+- [ ] [`ecs-L10b`](P1-coeur-du-moteur/249-ecs-retour-en-arriere-ordre-des-lots) — d'abord ecs-L10b et ecs-L8c ensemble ; puis frame-L9, ecs-L10c et ecs-L8b-valeurs ensemble
+- [ ] [`core-L7`](P1-coeur-du-moteur/251-socle-ordonnanceur-et-conducteur) — ordonnanceur et conducteur dans core-L7
+- [ ] [`xarch-identity`](P1-coeur-du-moteur/254-identite-entre-architectures) — étape de CI xarch-identity (demande d'ecs.md, B5) à core-LT7 : arm64, x86-64, wasm32-wasip
+- [ ] [`cell-key-128`](P1-coeur-du-moteur/255-cle-de-cellule-sur-128-bits) — table de l'autre moitié reprise (tests de ecs, scene, commandes, reglages) ; options cell-
+- [ ] [`ecs-L6`](P1-coeur-du-moteur/256-ecs-systemes-et-acces) — §1.4, §1.5, §2.2, §2.3, §3.1, §5.4
 ### P2 fenêtre (GPU, présentation)
-- [ ] [`metal-pont-memoire`](P2/262-metal-pont-memoire/) — P2
-- [ ] [`calibreur-temps-0b`](P2/287-calibreur-temps-0b/) — la fenêtre Réglages qui applique chaque valeur aussitôt (A1.2 F de mires.md) : plus d'Appl
-- [ ] [`mires-L1a`](P2/288-mires-L1a/) — le champ concerns, show avec un défaut volontaire, test_scenes.readings, t3dd-test-scenes
-- [ ] [`frame-calage-images`](P2/289-frame-calage-images/) — pas lancé : après frame-L4, frame-demande-image (mêmes fichiers) et frame-L6b ; avant pres
-- [ ] [`frame-accroche-entrees`](P2/290-frame-accroche-entrees/) — dans crates/t3dd_frame : le point d'accroche au début du nœud 1 (BoundarySampler::sample,
-- [ ] [`frame-presentation-tardive`](P2/291-frame-presentation-tardive/) — pas lancé : attend frame-accroche-entrees, qui crée InputSinceBoundary dans t3dd_frame ; s
-- [ ] [`presentation-L2`](P2/292-presentation-L2/) — —
-- [ ] [`presentation-L3`](P2/293-presentation-L3/) — —
-- [ ] [`gpu-L8`](P2/294-gpu-L8/) — —
-- [ ] [`vulkan-L1`](P2/295-vulkan-L1/) — —
-- [ ] [`d3d12-L1`](P2/296-d3d12-L1/) — —
-- [ ] [`metal-L2`](P2/299-metal-L2/) — —
-- [ ] [`presentation-L4`](P2/300-presentation-L4/) — remis par fenetre-L1 (presentation.md amendement 22 point 4) : le profil de sortie d'un éc
-- [ ] [`presentation-L5`](P2/301-presentation-L5/) — —
-- [ ] [`entrees-L2`](P2/302-entrees-L2/) — — ; contrat des modules : l'heure au point de service : ctx.clock() (core.md amendement 25
-- [ ] [`entrees-L3`](P2/303-entrees-L3/) — gilrs 0.11.2 au Cargo.toml racine ; libudev admise (réponse 5), dite au rapport
-- [ ] [`entrees-L4`](P2/304-entrees-L4/) — rusty-xinput 1.3.0, admis par cargo deny
-- [ ] [`fenetre-L2`](P2/305-fenetre-L2/) — remis par fenetre-L1 (presentation.md amendement 22 points 3, 4, 8, 16 et 21 (i)) : window
-- [ ] [`exemple-L2`](P2/306-exemple-L2/) — —
-- [ ] [`exemple-L3`](P2/307-exemple-L3/) — —
-- [ ] [`basse-latence-L1`](P2/308-basse-latence-L1/) — —
-- [ ] [`win32-pont-L1`](P2/309-win32-pont-L1/) — windows 0.62 à ses options ; inscription dans tools/frontieres-autorisees.txt par l'agent
-- [ ] [`apple-pont-L1`](P2/310-apple-pont-L1/) — objc2-game-controller, objc2-foundation à leurs options ; inscription (DEC-086)
-- [ ] [`android-pont-L1`](P2/311-android-pont-L1/) — ndk à ses options ; inscription (DEC-086)
-- [ ] [`openxr-pont-L1`](P2/312-openxr-pont-L1/) — openxr 0.22.0, option loaded seule ; inscription (DEC-086)
-- [ ] [`xr-L1`](P2/313-xr-L1/) — —
-- [ ] [`commandes-puits-actions`](P2/318-commandes-puits-actions/) — dans crates/t3dd_command : le trait, sa réalisation tendue par le nœud 1, son test ; fichi
-- [ ] [`vulkan-pont-xr`](P2/320-vulkan-pont-xr/) — openxr 0.22.0 au Cargo.toml racine, sans option par défaut (téléchargement à demander au m
-- [ ] [`d3d12-pont-xr`](P2/321-d3d12-pont-xr/) — comme vulkan-pont-xr ; conçu sans être mesuré sur la machine de mesure
-- [ ] [`metal-pont-xr`](P2/322-metal-pont-xr/) — objc2-compositor-services 0.3.2 (téléchargement à demander au mainteneur) ; la fonction re
+- [ ] [`metal-pont-memoire`](P2-fenetre-carte-graphique-et-affichage/262-metal-pont-memoire-gpu) — P2
+- [ ] [`calibreur-temps-0b`](P2-fenetre-carte-graphique-et-affichage/287-calibreur-reglages-appliques-aussitot) — la fenêtre Réglages qui applique chaque valeur aussitôt (A1.2 F de mires.md) : plus d'Appl
+- [ ] [`mires-L1a`](P2-fenetre-carte-graphique-et-affichage/288-mires-scenes-d-essai) — le champ concerns, show avec un défaut volontaire, test_scenes.readings, t3dd-test-scenes
+- [ ] [`frame-calage-images`](P2-fenetre-carte-graphique-et-affichage/289-boucle-d-image-calage-des-images) — pas lancé : après frame-L4, frame-demande-image (mêmes fichiers) et frame-L6b ; avant pres
+- [ ] [`frame-accroche-entrees`](P2-fenetre-carte-graphique-et-affichage/290-boucle-d-image-accroche-des-entrees) — dans crates/t3dd_frame : le point d'accroche au début du nœud 1 (BoundarySampler::sample,
+- [ ] [`frame-presentation-tardive`](P2-fenetre-carte-graphique-et-affichage/291-boucle-d-image-presentation-tardive) — pas lancé : attend frame-accroche-entrees, qui crée InputSinceBoundary dans t3dd_frame ; s
+- [ ] [`presentation-L2`](P2-fenetre-carte-graphique-et-affichage/292-presentation-rythme-et-redessin-a-la-demande) — —
+- [ ] [`presentation-L3`](P2-fenetre-carte-graphique-et-affichage/293-presentation-marqueurs-et-latence) — —
+- [ ] [`gpu-L8`](P2-fenetre-carte-graphique-et-affichage/294-gpu-diagnostic-et-reouverture-de-l-appareil) — —
+- [ ] [`vulkan-L1`](P2-fenetre-carte-graphique-et-affichage/295-vulkan-realisation-du-premier-jeu) — —
+- [ ] [`d3d12-L1`](P2-fenetre-carte-graphique-et-affichage/296-d3d12-realisation-du-premier-jeu) — —
+- [ ] [`metal-L2`](P2-fenetre-carte-graphique-et-affichage/299-metal-chemin-de-composition) — —
+- [ ] [`presentation-L4`](P2-fenetre-carte-graphique-et-affichage/300-presentation-camera-reprojection-hdr) — remis par fenetre-L1 (presentation.md amendement 22 point 4) : le profil de sortie d'un éc
+- [ ] [`presentation-L5`](P2-fenetre-carte-graphique-et-affichage/301-presentation-manuel-de-l-utilisateur) — —
+- [ ] [`entrees-L2`](P2-fenetre-carte-graphique-et-affichage/302-entrees-carte-et-echantillonnage) — — ; contrat des modules : l'heure au point de service : ctx.clock() (core.md amendement 25
+- [ ] [`entrees-L3`](P2-fenetre-carte-graphique-et-affichage/303-entrees-manettes-par-gilrs) — gilrs 0.11.2 au Cargo.toml racine ; libudev admise (réponse 5), dite au rapport
+- [ ] [`entrees-L4`](P2-fenetre-carte-graphique-et-affichage/304-entrees-manettes-natives-windows) — rusty-xinput 1.3.0, admis par cargo deny
+- [ ] [`fenetre-L2`](P2-fenetre-carte-graphique-et-affichage/305-fenetre-prise-en-charge-des-plateformes) — remis par fenetre-L1 (presentation.md amendement 22 points 3, 4, 8, 16 et 21 (i)) : window
+- [ ] [`exemple-L2`](P2-fenetre-carte-graphique-et-affichage/306-exemple-camera-lue-au-debut-de-l-image) — —
+- [ ] [`exemple-L3`](P2-fenetre-carte-graphique-et-affichage/307-exemple-rendu-minimal-sans-liaison-fixe) — —
+- [ ] [`basse-latence-L1`](P2-fenetre-carte-graphique-et-affichage/308-basse-latence-outils-des-fabricants) — —
+- [ ] [`win32-pont-L1`](P2-fenetre-carte-graphique-et-affichage/309-windows-pont-vers-le-systeme) — windows 0.62 à ses options ; inscription dans tools/frontieres-autorisees.txt par l'agent
+- [ ] [`apple-pont-L1`](P2-fenetre-carte-graphique-et-affichage/310-apple-pont-vers-le-systeme) — objc2-game-controller, objc2-foundation à leurs options ; inscription (DEC-086)
+- [ ] [`android-pont-L1`](P2-fenetre-carte-graphique-et-affichage/311-android-pont-vers-le-systeme) — ndk à ses options ; inscription (DEC-086)
+- [ ] [`openxr-pont-L1`](P2-fenetre-carte-graphique-et-affichage/312-openxr-pont-chargeur-et-instance) — openxr 0.22.0, option loaded seule ; inscription (DEC-086)
+- [ ] [`xr-L1`](P2-fenetre-carte-graphique-et-affichage/313-casque-module-openxr) — —
+- [ ] [`commandes-puits-actions`](P2-fenetre-carte-graphique-et-affichage/318-commandes-puits-d-actions) — dans crates/t3dd_command : le trait, sa réalisation tendue par le nœud 1, son test ; fichi
+- [ ] [`vulkan-pont-xr`](P2-fenetre-carte-graphique-et-affichage/320-vulkan-pont-realite-etendue) — openxr 0.22.0 au Cargo.toml racine, sans option par défaut (téléchargement à demander au m
+- [ ] [`d3d12-pont-xr`](P2-fenetre-carte-graphique-et-affichage/321-d3d12-pont-realite-etendue) — comme vulkan-pont-xr ; conçu sans être mesuré sur la machine de mesure
+- [ ] [`metal-pont-xr`](P2-fenetre-carte-graphique-et-affichage/322-metal-pont-realite-etendue) — objc2-compositor-services 0.3.2 (téléchargement à demander au mainteneur) ; la fonction re
 ### P3 rendu
-- [ ] [`graphe-accord-pipelines`](P3/337-graphe-accord-pipelines/) — le refus nommé d'un écart de cibles, les replis déclarés d'eux-mêmes
-- [ ] [`outils-lancer-avec-la-cle`](P3/338-outils-lancer-avec-la-cle/) — l'éditeur et les exemples lancés en développement avec la clé de la machine, par dev.progr
-- [ ] [`metal-concurrence-porte`](P3/339-metal-concurrence-porte/) — la compilation concurrente maximale de Metal pendant une porte ; toute la machine pour pré
+- [ ] [`graphe-accord-pipelines`](P3-rendu-3d-editeur-et-personnages/337-graphe-accord-des-pipelines) — le refus nommé d'un écart de cibles, les replis déclarés d'eux-mêmes
+- [ ] [`outils-lancer-avec-la-cle`](P3-rendu-3d-editeur-et-personnages/338-outils-lancer-avec-la-cle-machine) — l'éditeur et les exemples lancés en développement avec la clé de la machine, par dev.progr
+- [ ] [`metal-concurrence-porte`](P3-rendu-3d-editeur-et-personnages/339-metal-compilation-concurrente-a-la-porte) — la compilation concurrente maximale de Metal pendant une porte ; toute la machine pour pré
 ### Éditeur, autres pas
 - [ ] [`editeur-cadence`](P3b/351-editeur-cadence/) — pas 3b
 - [ ] [`editeur-sans-fenetre`](P3b/352-editeur-sans-fenetre/) — pas 4
@@ -131,27 +131,27 @@
 - [ ] [`editeur-transactions`](P3b/355-editeur-transactions/) — pas 6
 
 ## Bancs de mesure — en une série de nuit, avant le rapport de fin de P1 (DEC-223, DEC-224, DEC-235)
-- [ ] [`ordonnanceur-L6`](P1/039-ordonnanceur-L6/) — banc bench/ordonnanceur, partie « canaux » comprise (DEC-136) ; seconde passe : parties «
-- [ ] [`ecs-L9`](P1/074-ecs-L9/) — six bancs (dont, DEC-136, bench/ecs-structure sur des lots du jeu de lignes de 16 octets à
-- [ ] [`ecs-L11`](P1/076-ecs-L11/) — DEC-136 : banc bench/ecs-instantane, dans les deux portées (all, marked) ; seconde passe :
-- [ ] [`frame-L8`](P1/093-frame-L8/) — bancs ; seconde passe : B6, B7, B8, cas à 480 Hz, profils de cœurs ; frame.md amendement 1
-- [ ] [`frame-L10`](P1/095-frame-L10/) — DEC-136 : bancs bench/resimulation, bench/session-solo (« accord » entre le build solo et
-- [ ] [`reglages-L7`](P1/108-reglages-L7/) — banc bench/reglages
-- [ ] [`scene-L9`](P1/121-scene-L9/) — bancs ; seconde passe : fusion de 10⁶ objets ; troisième passe (demandes d'ecs.md, scene.m
-- [ ] [`prep-image-par-image`](P1/124-prep-image-par-image/) — neuf
-- [ ] [`prep-ecs-contention`](P1/130-prep-ecs-contention/) — neufs
-- [ ] [`prep-grande-maquette`](P1/131-prep-grande-maquette/) — neuf
-- [ ] [`prep-scene-fusion`](P1/132-prep-scene-fusion/) — neuf
-- [ ] [`prep-monde-cle`](P1/136-prep-monde-cle/) — neuf
-- [ ] [`prep-panne-systeme`](P1/137-prep-panne-systeme/) — neuf
-- [ ] [`prep-durable-plateforme`](P1/138-prep-durable-plateforme/) — neuf, plus tard
-- [ ] [`outils-recompilation-dependants`](P1/194-outils-recompilation-dependants/) — le cas de mesure « corps privé changé » : le temps de chaque dépendant, publié ; l'écart d
-- [ ] [`mesure-cache-build`](P1/196-mesure-cache-build/) — la mesure qui tranche le cache de build partagé (agent de mesures, séries existantes)
-- [ ] [`core-L9`](P1/217-core-L9/) — cinq bancs de ce design, dont bench/pool (DEC-129) ; seconde passe : B2 et les tampons dir
-- [ ] [`commandes-L9`](P1/241-commandes-L9/) — banc bench/commandes-latence ; seconde passe : avec prep-commandes-recherche mesuré
-- [ ] [`bancs-L1`](P2/315-bancs-L1/) — —
-- [ ] [`bancs-L2`](P2/316-bancs-L2/) — —
-- [ ] [`bancs-L3`](P2/317-bancs-L3/) — —
+- [ ] [`ordonnanceur-L6`](P1-coeur-du-moteur/039-ordonnanceur-banc-de-mesure) — banc bench/ordonnanceur, partie « canaux » comprise (DEC-136) ; seconde passe : parties «
+- [ ] [`ecs-L9`](P1-coeur-du-moteur/074-ecs-bancs-de-mesure) — six bancs (dont, DEC-136, bench/ecs-structure sur des lots du jeu de lignes de 16 octets à
+- [ ] [`ecs-L11`](P1-coeur-du-moteur/076-ecs-banc-des-instantanes) — DEC-136 : banc bench/ecs-instantane, dans les deux portées (all, marked) ; seconde passe :
+- [ ] [`frame-L8`](P1-coeur-du-moteur/093-boucle-d-image-bancs-de-mesure) — bancs ; seconde passe : B6, B7, B8, cas à 480 Hz, profils de cœurs ; frame.md amendement 1
+- [ ] [`frame-L10`](P1-coeur-du-moteur/095-boucle-d-image-bancs-resimulation) — DEC-136 : bancs bench/resimulation, bench/session-solo (« accord » entre le build solo et
+- [ ] [`reglages-L7`](P1-coeur-du-moteur/108-reglages-banc-de-mesure) — banc bench/reglages
+- [ ] [`scene-L9`](P1-coeur-du-moteur/121-scene-bancs-de-mesure) — bancs ; seconde passe : fusion de 10⁶ objets ; troisième passe (demandes d'ecs.md, scene.m
+- [ ] [`prep-image-par-image`](P1-coeur-du-moteur/124-preparation-mesure-image-par-image) — neuf
+- [ ] [`prep-ecs-contention`](P1-coeur-du-moteur/130-preparation-mesure-ecs-contention) — neufs
+- [ ] [`prep-grande-maquette`](P1-coeur-du-moteur/131-preparation-mesure-grande-maquette) — neuf
+- [ ] [`prep-scene-fusion`](P1-coeur-du-moteur/132-preparation-mesure-fusion-de-scene) — neuf
+- [ ] [`prep-monde-cle`](P1-coeur-du-moteur/136-preparation-mesure-monde-a-cle) — neuf
+- [ ] [`prep-panne-systeme`](P1-coeur-du-moteur/137-preparation-mesure-panne-du-systeme) — neuf
+- [ ] [`prep-durable-plateforme`](P1-coeur-du-moteur/138-preparation-mesure-stockage-durable) — neuf, plus tard
+- [ ] [`outils-recompilation-dependants`](P1-coeur-du-moteur/194-outils-mesure-recompilation-dependants) — le cas de mesure « corps privé changé » : le temps de chaque dépendant, publié ; l'écart d
+- [ ] [`mesure-cache-build`](P1-coeur-du-moteur/196-mesure-cache-de-build-partage) — la mesure qui tranche le cache de build partagé (agent de mesures, séries existantes)
+- [ ] [`core-L9`](P1-coeur-du-moteur/217-socle-bancs-de-mesure) — cinq bancs de ce design, dont bench/pool (DEC-129) ; seconde passe : B2 et les tampons dir
+- [ ] [`commandes-L9`](P1-coeur-du-moteur/241-commandes-banc-de-latence) — banc bench/commandes-latence ; seconde passe : avec prep-commandes-recherche mesuré
+- [ ] [`bancs-L1`](P2-fenetre-carte-graphique-et-affichage/315-bancs-latence-et-garde-contre-sans-garde) — —
+- [ ] [`bancs-L2`](P2-fenetre-carte-graphique-et-affichage/316-bancs-cadence-entrees-et-presentation) — —
+- [ ] [`bancs-L3`](P2-fenetre-carte-graphique-et-affichage/317-bancs-camera-relue-avant-soumission) — —
 
 ## Chantiers suivants (ni design ni lots)
 - [ ] chantier P4 — assets
@@ -191,204 +191,204 @@
 - [ ] design `interface-de-jeu` — brouillon à finir
 
 ## Déjà fait (fusionné dans develop)
-- [x] [`ordonnanceur-L0`](P1/033-ordonnanceur-L0/) — manifestes des deux crates (DEC-234 : métadonnées seulement, chaque lot ajoute ses dépenda (P1 cœur)
-- [x] [`ordonnanceur-L1`](P1/034-ordonnanceur-L1/) — topologie, classes de threads ; seconde passe (§3.23) : domaines de cache et nœuds mémoire (P1 cœur)
-- [x] [`ordonnanceur-L2`](P1/035-ordonnanceur-L2/) — noyau d'exécution ; lib.rs, fichiers vides de L3 à L5 ; seconde passe : vol « domaine d'ab (P1 cœur)
-- [x] [`ordonnanceur-L3`](P1/036-ordonnanceur-L3/) — graphe, liaison, ModulePresence, nœuds exclusifs, BlockOutput ; test burst_rearms_and_neve (P1 cœur)
-- [x] [`ordonnanceur-L4`](P1/037-ordonnanceur-L4/) — voies, minuteurs, JobRunner ; seconde passe : tolérance et regroupement des minuteurs, mar (P1 cœur)
-- [x] [`ordonnanceur-L5`](P1/038-ordonnanceur-L5/) — task., diagnostics, allocation-probe ; seconde passe : champs nouveaux de task. et réglage (P1 cœur)
-- [x] [`ecs-L1`](P1/040-ecs-L1/) — réflexion ; seconde passe : genres relation, asset_ref, rate, timecode, timecode_format (P1 cœur)
-- [x] [`ecs-L2`](P1/041-ecs-L2/) — #[derive(Reflect)] ; seconde passe : attributs color_space, display ; troisième passe (dem (P1 cœur)
-- [x] [`ecs-L3`](P1/042-ecs-L3/) — monde, entités, stockage, identités, empreintes (par composant aussi, DEC-136) ; drapeau p (P1 cœur)
-- [x] [`ecs-L4`](P1/043-ecs-L4/) — changements, requêtes ; require_log_window (point d'accroche générique, DEC-136) ; seconde (P1 cœur)
-- [x] [`ecs-L5`](P1/044-ecs-L5/) — différé, CreationBatch et son origine (BatchOrigin, une entrée de journal par application (P1 cœur)
-- [x] [`ecs-L6a`](P1/045-ecs-L6a/) — la base des systèmes : SystemDecl, SystemNeed, AccessList, conflicts, SystemSetup (avec ra (P1 cœur)
-- [x] [`ecs-L6b`](P1/046-ecs-L6b/) — les attributs : DEC-136 : predicted des composants, ressources et systèmes et leurs refus (P1 cœur)
-- [x] [`ecs-L6c`](P1/047-ecs-L6c/) — le regel à nouvelles clés (troisième passe) : World::rekey, RekeyReport, RekeyRefusal, Key (P1 cœur)
-- [x] [`ecs-L7`](P1/048-ecs-L7/) — placement, hiérarchie, propagation ; Placement, ParentLink et GlobalPlacement déclarés pre (P1 cœur)
-- [x] [`ecs-L7b`](P1/049-ecs-L7b/) — les points d'accroche du placement dans le monde : TypeRegistry::new déclare les types et (P1 cœur)
-- [x] [`ecs-L7c`](P1/050-ecs-L7c/) — les passes s'allument : spatial.propagate déclaré passes = "ecs.spatial.depth_passes" (la (P1 cœur)
-- [x] [`ecs-L7d`](P1/051-ecs-L7d/) — ce qu'ecs-L7c laisse, avec un porteur : les passes s'allument pour de vrai : le champ Syst (P1 cœur)
-- [x] [`ecs-archetypes-directs`](P1/052-ecs-archetypes-directs/) — l'ajout de plusieurs types va droit à l'archétype d'arrivée : insert_all_now, AddValues, l (P1 cœur)
-- [x] [`ecs-lots-de-creation-reutilises`](P1/053-ecs-lots-de-creation-reutilises/) — un lot de création se réemploie sans allouer : un CreationBatch n'a aujourd'hui ni clear n (P1 cœur)
-- [x] [`reglages-graphe-de-pas`](P1/054-reglages-graphe-de-pas/) — une nouvelle valeur d'un réglage partagé à cible step_graph recompile le graphe de pas : a (P1 cœur)
-- [x] [`mondes-graphe-de-pas`](P1/055-mondes-graphe-de-pas/) — le graphe de pas d'un monde non principal suit ses attentes step_graph : aujourd'hui seul (P1 cœur)
-- [x] [`modules-ressources-rechargees`](P1/056-modules-ressources-rechargees/) — un module dit au registre des réglages qu'une de ses ressources est rechargée : aujourd'hu (P1 cœur)
-- [x] [`mondes-naissances`](P1/057-mondes-naissances/) — un monde non principal naît et meurt par la façade : aujourd'hui aucun chemin du moteur ne (P1 cœur)
-- [x] [`present-rechargements-restants`](P1/058-present-rechargements-restants/) — present dit rechargées ses deux autres cibles : present.thread_class (cible present_thread (P1 cœur)
-- [x] [`ecs-premiere-lecture`](P1/060-ecs-premiere-lecture/) — un passage de requête à since = 0 ne filtre pas par changement (la première passe voit les (P1 cœur)
-- [x] [`ecs-journal-sorties`](P1/061-ecs-journal-sorties/) — la seconde suite du journal (les sorties), la version de la dernière sortie, removals_sinc (P1 cœur)
-- [x] [`ecs-pas-de-piste`](P1/062-ecs-pas-de-piste/) — le pas d'un monde est celui de sa piste : World::open_step(step, StepTime { tick, anchor } (P1 cœur)
-- [x] [`ecs-entretien`](P1/063-ecs-entretien/) — l'entretien du stockage ne tient pas le monde lié : StorageBinding::upkeep_share, que seul (P1 cœur)
-- [x] [`ecs-commutateurs`](P1/064-ecs-commutateurs/) — deux accès de requête lisent le commutateur d'un type avec la ligne : Switch<T> (lecture) (P1 cœur)
-- [x] [`ecs-L8`](P1/065-ecs-L8/) — commandes, WorldRead/WorldAccess implémentés, réglages (dont ecs.authority.check ; DEC-236 (P1 cœur)
-- [x] [`ecs-L8b`](P1/066-ecs-L8b/) — points 2, 3, 4, 5, 6 (a), 8 et 10 de ecs.md amendement 52 (la part du monde ; celle de la (P1 cœur)
-- [x] [`ecs-L8c`](P1/068-ecs-L8c/) — la démonstration de l'exemple (demo.move, types et systèmes prédits, écrivains structurels (P1 cœur)
-- [x] [`projet-module-du-jeu`](P1/071-projet-module-du-jeu/) — point 4 de core.md amendement 49 : une crate de jeu déclare son propre module dans son man (P1 cœur)
-- [x] [`tasks-interrupteur-systemes`](P1/072-tasks-interrupteur-systemes/) — vérifiées par git diff --name-only develop...<branche> le 2026-12-09 : doublons-9-en-jeu e (P1 cœur)
-- [x] [`ecs-L8a`](P1/073-ecs-L8a/) — la part du stockage lue par les commandes : impl t3dd_command::WorldRead for StorageShare, (P1 cœur)
-- [x] [`ecs-L10`](P1/075-ecs-L10/) — DEC-136 : tout le code de l'option rollback de la crate (ombre, nœuds de photo, contrôle d (P1 cœur)
-- [x] [`frame-L0`](P1/078-frame-L0/) — modules déclarés, fichiers vides (dont ceux de L9), manifeste (DEC-234 : métadonnées et op (P1 cœur)
-- [x] [`frame-L1`](P1/079-frame-L1/) — temps et pistes ; TrackRole dans TrackSpec, TrackGroup (DEC-136) ; seconde passe : Rate da (P1 cœur)
-- [x] [`frame-L2`](P1/080-frame-L2/) — conducteur, anneau ; crochet de piste TrackHook (LotChoice::Run ou NotYet, redemandé à la (P1 cœur)
-- [x] [`frame-L3`](P1/081-frame-L3/) — gabarit du pas, nœuds 1, 2, 9, 10, lot de service, budget lu à k+1 ; DEC-136, sans code d' (P1 cœur)
-- [x] [`frame-L3b`](P1/082-frame-L3b/) — la frontière, les naissances, les réglages par piste : ce que frame-L3 n'a pas pu écrire : (P1 cœur)
-- [x] [`frame-L4`](P1/083-frame-L4/) — publication, interpolation, cadence ; seconde passe : follow_sim, sample_at, sample_many (P1 cœur)
-- [x] [`frame-L5`](P1/084-frame-L5/) — sommeil, réveil ; l'armement du réveil au repos du journal et son test (frame.md amendemen (P1 cœur)
-- [x] [`frame-L5b`](P1/085-frame-L5b/) — une piste dort jusqu'à l'échéance de ses systèmes : le nœud de bilan lit World::next_deadl (P1 cœur)
-- [x] [`frame-vidage`](P1/086-frame-vidage/) — les nœuds de vidage au graphe de service : le graphe de service se lie au monde à S6 (à S2 (P1 cœur)
-- [x] [`frame-suite-publication`](P1/087-frame-suite-publication/) — la reprise d'une suite rompue par le conducteur (étage ajouté, emplacement sauté ou repris (P1 cœur)
-- [x] [`frame-disparitions`](P1/088-frame-disparitions/) — tout le point 2 de l'amendement 21 tel que les points 13 et 14 le précisent : les disparit (P1 cœur)
-- [x] [`frame-L6a`](P1/089-frame-L6a/) — ce que lot/P1-frame-L6 tient, retouché : frame.status (toutes les pistes sans track, la pr (P1 cœur)
-- [x] [`frame-jeton-arret`](P1/090-frame-jeton-arret/) — ExternalClockSource::run reçoit &DedicatedContext ; l'enveloppe StopToken de t3dd_frame es (P1 cœur)
-- [x] [`frame-L6b`](P1/091-frame-L6b/) — premier temps (après frame-L3b et commandes-L14) : la cellule de contrôle dans le TrackLot (P1 cœur)
-- [x] [`reglages-L1`](P1/101-reglages-L1/) — t3dd_settings ; manifeste complet ; src/file/mod.rs et src/commands/mod.rs vides ; valeurs (P1 cœur)
-- [x] [`reglages-L2`](P1/102-reglages-L2/) — t3dd_settings_macros, crate créée entière (simulation exige scope = track, DEC-136) ; sa s (P1 cœur)
-- [x] [`reglages-L3`](P1/103-reglages-L3/) — fichiers de réglages ; seconde passe : partagé ou local, file::merge3, ligne #:schema, TOM (P1 cœur)
-- [x] [`reglages-L4a`](P1/104-reglages-L4a/) — les réglages setting. laissés à L4 : setting.strict_files, schema_directive, dev_user_dir, (P1 cœur)
-- [x] [`reglages-L4b`](P1/105-reglages-L4b/) — les commandes setting. du §9 (dont setting.get_fingerprint, DEC-136) et la commande neuve (P1 cœur)
-- [x] [`reglages-L5`](P1/106-reglages-L5/) — pas un lot : demande à core-LT5 (P1 cœur)
-- [x] [`reglages-defaut-par-cle`](P1/109-reglages-defaut-par-cle/) — un réglage à clé peut avoir un défaut par clé : declare_keys reçoit un défaut facultatif a (P1 cœur)
-- [x] [`reglages-cle-au-milieu`](P1/110-reglages-cle-au-milieu/) — la dérivation Settings sait placer la clé d'un réglage à clé au milieu de son nom (frame.f (P1 cœur)
-- [x] [`scene-L0`](P1/111-scene-L0/) — squelette : manifeste (sans t3dd_module ; hôtes du module, server compris, DEC-136), lib.r (P1 cœur)
-- [x] [`scene-L1`](P1/112-scene-L1/) — format et migration ; seconde passe : écrivain TOML 1.0, ligne #:schema, clés réservées, p (P1 cœur)
-- [x] [`scene-L2`](P1/113-scene-L2/) — document, identités, index ; seconde passe : AssetRef, source_key ; troisième passe (deman (P1 cœur)
-- [x] [`scene-L3`](P1/114-scene-L3/) — compositions ; seconde passe : instances différées (P1 cœur)
-- [x] [`scene-L4`](P1/115-scene-L4/) — projection, chargement, nœud S4 ; lots du nœud S4 d'origine Service { owner: "scene" }, ch (P1 cœur)
-- [x] [`scene-L5`](P1/117-scene-L5/) — éditions, annulation (P1 cœur)
-- [x] [`scene-L8`](P1/120-scene-L8/) — comparaison ; seconde passe : diff sémantique (déplacé, renommé, chemins lisibles) (P1 cœur)
-- [x] [`prep-temps-rationnel`](P1/123-prep-temps-rationnel/) — neuf (P1 cœur)
-- [x] [`prep-memoire`](P1/125-prep-memoire/) — complément (P1 cœur)
-- [x] [`prep-maths`](P1/126-prep-maths/) — complément (P1 cœur)
-- [x] [`prep-frame-attente`](P1/127-prep-frame-attente/) — complément (P1 cœur)
-- [x] [`prep-commandes-socket`](P1/128-prep-commandes-socket/) — remesure (P1 cœur)
-- [x] [`prep-ordonnanceur`](P1/129-prep-ordonnanceur/) — remesure et complément (P1 cœur)
-- [x] [`prep-pistes`](P1/133-prep-pistes/) — neuf (P1 cœur)
-- [x] [`prep-commandes-recherche`](P1/134-prep-commandes-recherche/) — neuf (P1 cœur)
-- [x] [`prep-reglages-lecture`](P1/135-prep-reglages-lecture/) — neuf (P1 cœur)
-- [x] [`core-LT5`](P1/139-core-LT5/) — l'admission des points 1, 5, 7, 9 et 10 de reglages.md amendement 19 ; la liste des consta (P1 cœur)
-- [x] [`levee-restes`](P1/140-levee-restes/) — ce que la règle resserrée du contrôle refuse dans le code déjà fusionné : la macro reflect (P1 cœur)
-- [x] [`levee-base`](P1/141-levee-base/) — t3dd_base : 104 constantes Fixed ; 70 refus de structure ; les unités communes publiques ( (P1 cœur)
-- [x] [`base-horloge-hote`](P1/142-base-horloge-hote/) — l'étape web-target repasse, sans aucune permission dans le code : l'analyse du web pose un (P1 cœur)
-- [x] [`tasks-test-reveil`](P1/143-tasks-test-reveil/) — un test ne fait plus échouer le contrôle complet sous la charge : no_wake_is_lost_when_a_t (P1 cœur)
-- [x] [`levee-math`](P1/144-levee-math/) — t3dd_math : 36 constantes Fixed ; les constantes de dimension pour les longueurs de tablea (P1 cœur)
-- [x] [`levee-alloc`](P1/145-levee-alloc/) — t3dd_alloc : 23 réglages en Setting default et Setting bound (É1) ; les facteurs des règle (P1 cœur)
-- [x] [`levee-journal-collections-profiling`](P1/146-levee-journal-collections-profiling/) — t3dd_journal, t3dd_collections, t3dd_profiling : 22 réglages en Setting default et Setting (P1 cœur)
-- [x] [`levee-reflect`](P1/147-levee-reflect/) — t3dd_reflect, t3dd_reflect_macros : 49 constantes Fixed ; trois réglages de build des moti (P1 cœur)
-- [x] [`levee-settings`](P1/148-levee-settings/) — t3dd_settings, t3dd_settings_macros : E1 (dérivation des trois ensembles : 32 réglages et (P1 cœur)
-- [x] [`reglages-ecriture-directe`](P1/149-reglages-ecriture-directe/) — une écriture directe n'a qu'un juge : le contrôle d'avance sur les valeurs en marche dispa (P1 cœur)
-- [x] [`levee-command`](P1/150-levee-command/) — t3dd_command, t3dd_command_macros : 78 défauts et bornes en Setting default et Setting bou (P1 cœur)
-- [x] [`levee-mcp-utcp`](P1/151-levee-mcp-utcp/) — t3dd_mcp, t3dd_utcp : McpSettings dérivé (dépendance t3dd_settings), défauts et bornes dan (P1 cœur)
-- [x] [`levee-tasks`](P1/152-levee-tasks/) — t3dd_tasks, t3dd_topology : les défauts une fois, depuis TaskSettingSets (33 refus, la dou (P1 cœur)
-- [x] [`tasks-arret`](P1/153-tasks-arret/) — t3dd_tasks : l'arrêt n'attend plus les workers de service endormis (ordonnanceur.md amende (P1 cœur)
-- [x] [`tasks-liberation-graphes`](P1/154-tasks-liberation-graphes/) — un défaut du moteur, dans du code fusionné : un graphe retiré peut ne jamais être libéré s (P1 cœur)
-- [x] [`scene-preuves`](P1/155-scene-preuves/) — des preuves seulement, sur du code fusionné : cinq des douze essais que la table des défau (P1 cœur)
-- [x] [`tasks-ecarts-controle`](P1/156-tasks-ecarts-controle/) — trois écarts de code dans l'ordonnanceur fusionné : une attente depuis une tâche ou depuis (P1 cœur)
-- [x] [`tasks-amorcage`](P1/157-tasks-amorcage/) — t3dd_tasks : la tâche d'amorçage par worker. PrimingKind, PrimingSpec, Priming (retrait à (P1 cœur)
-- [x] [`modules-amorcage`](P1/158-modules-amorcage/) — un module inscrit sa tâche d'amorçage par PrepareContext::enlist_priming ou DedicatedConte (P1 cœur)
-- [x] [`tasks-travaux-panique`](P1/159-tasks-travaux-panique/) — la fusion de core-L6 : même fichier crates/t3dd_tasks/src/job.rs (ordonnanceur.md amendeme (P1 cœur)
-- [x] [`commandes-reprise-panique`](P1/160-commandes-reprise-panique/) — une reprise de point de reprise (job.resume) qui panique rend ce qu'elle avait pris : la m (P1 cœur)
-- [x] [`commandes-reprise-une-place`](P1/161-commandes-reprise-une-place/) — une reprise de point de reprise ne tient qu'une place : le travail que l'appel job.resume (P1 cœur)
-- [x] [`tasks-fin-sans-blocage`](P1/162-tasks-fin-sans-blocage/) — deux blocages du code fusionné, et ce qu'ils cachent : l'arrêt et le démarrage demandés de (P1 cœur)
-- [x] [`tasks-voies-panique`](P1/163-tasks-voies-panique/) — un vidage de voie qui panique rend la voie : aujourd'hui, une panique pendant lane::run_dr (P1 cœur)
-- [x] [`alloc-sous-charge`](P1/164-alloc-sous-charge/) — un ouvrier fait ce qu'il garde avant de poser sa classe, et le démarrage l'attend : épingl (P1 cœur)
-- [x] [`alloc-sous-charge-2`](P1/165-alloc-sous-charge-2/) — un fil lit sa classe avant de la changer pour la première fois : la première lecture garde (P1 cœur)
-- [x] [`tasks-fil-image`](P1/167-tasks-fil-image/) — la lecture publique du fil appelant : CallingThread { FrameWorker, Conductor, FrameTask, O (P1 cœur)
-- [x] [`ordonnanceur-banc-tir`](P1/168-ordonnanceur-banc-tir/) — la mesure d'un tir de minuteur, qui décide de la fusion de tasks-fin-sans-blocage : bench/ (P1 cœur)
-- [x] [`ordonnanceur-banc-reprise`](P1/169-ordonnanceur-banc-reprise/) — la mesure « poser puis reprendre, avec l'exécution » : la partie du point 10 (2) ajoutée à (P1 cœur)
-- [x] [`commandes-reveil`](P1/170-commandes-reveil/) — trois trous que le premier hôte réel a montrés : un appel déposé réveille le service (une (P1 cœur)
-- [x] [`commandes-abonnement-lecture`](P1/171-commandes-abonnement-lecture/) — un agent qui observe s'abonne aux événements pour sa propre lecture : event.subscribe et e (P1 cœur)
-- [x] [`alloc-pression-apple`](P1/173-alloc-pression-apple/) — la lecture de la pression mémoire sous les systèmes d'Apple n'alloue plus : aujourd'hui ci (P1 cœur)
-- [x] [`levee-ecs-a`](P1/174-levee-ecs-a/) — t3dd_ecs, pendant ecs-L6a : la déclaration EcsSettings (ce qu'EcsRules tient, 51 refus) (P1 cœur)
-- [x] [`levee-ecs-b`](P1/175-levee-ecs-b/) — t3dd_ecs, sur les fichiers d'ecs-L6a : World::apply_rules, apply_step_facts, la fenêtre du (P1 cœur)
-- [x] [`levee-frame`](P1/176-levee-frame/) — t3dd_frame : la déclaration FrameConductorSettings (19 réglages tenus) ; frame.sim.backlog (P1 cœur)
-- [x] [`levee-scene`](P1/177-levee-scene/) — t3dd_scene : la déclaration SceneDocumentSettings (9 réglages lus) ; les bornes du format (P1 cœur)
-- [x] [`levee-project`](P1/178-levee-project/) — t3dd_project : project. dérivé (dépendance t3dd_settings) ; les trois lignes du §9 ; read_ (P1 cœur)
-- [x] [`levee-tooling`](P1/179-levee-tooling/) — xtask, tools/conformity, bench/shared : les refus des outils et des bancs (non comptés : à (P1 cœur)
-- [x] [`build-aux-bornes`](P1/180-build-aux-bornes/) — tout réglage de build tient à ses deux bornes (workspace.md amendement 22, corrigé par l'a (P1 cœur)
-- [x] [`reflect-motifs-a-la-compilation`](P1/181-reflect-motifs-a-la-compilation/) — les motifs de texte préparés à la compilation : chaque motif devient, dans la dérivation o (P1 cœur)
-- [x] [`levee-exemples`](P1/182-levee-exemples/) — les exemples tiennent la règle n°4 (workspace.md amendement 24 point 2) : les dix refus de (P1 cœur)
-- [x] [`alloc-option-par-cible`](P1/183-alloc-option-par-cible/) — le socle compile pour iOS : t3dd_alloc ne prend l'option extended de mimalloc en version 3 (P1 cœur)
-- [x] [`outils-lancer-un-banc`](P1/184-outils-lancer-un-banc/) — un banc se lance par l'outil, avec ses réglages (workspace.md amendement 23 point 2) : la (P1 cœur)
-- [x] [`service-sans-boucle-a-vide`](P1/190-service-sans-boucle-a-vide/) — les sources du conducteur qui tourne à vide ou ne répond plus, hors de la façade, trouvées (P1 cœur)
-- [x] [`xtask-essais-charge`](P1/197-xtask-essais-charge/) — les verrous de fichier de l'outillage sont rendus explicitement à leur destruction, et non (P1 cœur)
-- [x] [`reflect-variantes-par-nom`](P1/198-reflect-variantes-par-nom/) — une liste de choix non vide s'écrit dans un réglage par toutes les voies : le lecteur de l (P1 cœur)
-- [x] [`core-L0`](P1/199-core-L0/) — DEC-226 : plus les six crates neuves de P1 (chacune inscrite par le lot qui la crée) ; la (P1 cœur)
-- [x] [`core-L0b`](P1/200-core-L0b/) — les clés de ordonnanceur, ecs, frame, reglages, scene, une fois chacune (syn, quote, proc- (P1 cœur)
-- [x] [`core-L1`](P1/201-core-L1/) — handles, StableId, IdSource, temps, UtcClock, TickIndex, TrackId, PlayerId, ModuleName (DE (P1 cœur)
-- [x] [`core-L2`](P1/202-core-L2/) — nos types de maths sur glam, séries wide (DEC-123), quatre méthodes réécrites (DEC-122) (P1 cœur)
-- [x] [`core-L3`](P1/203-core-L3/) — allocateur global, arènes, FrameBuffer, Pool, étiquettes, lectures de la machine, pression (P1 cœur)
-- [x] [`core-L4`](P1/204-core-L4/) — crate t3dd_collections entière ; troisième passe : spsc_round_trip_returns_ownership (T-AU (P1 cœur)
-- [x] [`core-L5`](P1/205-core-L5/) — crate t3dd_journal entière, réveil armé ; seconde passe : sujet facultatif d'un enregistre (P1 cœur)
-- [x] [`core-L6`](P1/206-core-L6/) — crate t3dd_module entière (dont PresentModule::hosts, DEC-136 ; KnownModule et HostSet son (P1 cœur)
-- [x] [`core-L6b`](P1/207-core-L6b/) — le drapeau de la porte des commandes suit l'état du module (core.md amendement 25 point 28 (P1 cœur)
-- [x] [`modules-garde`](P1/208-modules-garde/) — neuf (2026-11-30, core.md amendement 25 points 189 et 192 ; sur le chemin de la première f (P1 cœur)
-- [x] [`essai-repos-service`](P1/209-essai-repos-service/) — neuf (2026-11-30, correctif ; core.md amendement 25 point 206) : l'essai service_only_loop (P1 cœur)
-- [x] [`journal-reveil-hote`](P1/210-journal-reveil-hote/) — neuf (2026-11-30, core.md amendement 25 point 205 ; hors du chemin de la première fenêtre) (P1 cœur)
-- [x] [`core-L7a`](P1/213-core-L7a/) — le registre de réglages, son application et MCP depuis un hôte sans fenêtre : au démarrage (P1 cœur)
-- [x] [`core-L7b`](P1/214-core-L7b/) — le reste de la façade (ce que la ligne L7 de core.md §14 tenait hors de core-L7a) : la cré (P1 cœur)
-- [x] [`core-L8`](P1/216-core-L8/) — crate t3dd_project (logique des project.) ; marque de construction avec l'état des options (P1 cœur)
-- [x] [`core-LT1`](P1/219-core-LT1/) — contrôles de §3.6 (dont le programme serveur, DEC-136, server_graph_refuses_client_module) (P1 cœur)
-- [x] [`core-LT2`](P1/220-core-LT2/) — bench-runner (bench/shared) membre du workspace, listes de variables uniques, dev.build_ti (P1 cœur)
-- [x] [`core-LT3`](P1/221-core-LT3/) — commandes dev. par la macro, catalog, call, dev.math_api.check, dev.math_usage.measure, ét (P1 cœur)
-- [x] [`core-LT4`](P1/222-core-LT4/) — conformité en Rust (dev.conformity.check, paquet tools/conformity et son entrée de members (P1 cœur)
-- [x] [`commandes-L1`](P1/225-commandes-L1/) — t3dd_command : registre, porte, frontière, files, travaux, événements, relevé, scripts, re (P1 cœur)
-- [x] [`commandes-L2`](P1/226-commandes-L2/) — t3dd_command_macros ; attribut play = input et ses contraintes (DEC-136) ; seconde passe : (P1 cœur)
-- [x] [`commandes-L3`](P1/227-commandes-L3/) — t3dd_link, ses réglages link. ; Windows : la prise de domaine Unix, la boucle locale TCP e (P1 cœur)
-- [x] [`reglages-ecriture-admin`](P1/228-reglages-ecriture-admin/) — pour qui n'a pas admin, l'écriture d'un réglage qui accorde des portées, lève une confirma (P1 cœur)
-- [x] [`commandes-sources`](P1/230-commandes-sources/) — neuf (2026-11-30, commandes.md amendement 43 point 11 ; sur le chemin de la première fenêt (P1 cœur)
-- [x] [`commandes-L4`](P1/231-commandes-L4/) — t3dd_mcp ; seconde passe : rmcp = "=3.11.0", McpHost, serveur minimal en plan B, tracepare (P1 cœur)
-- [x] [`commandes-L4d`](P1/232-commandes-L4d/) — un hôte qui sert MCP lui-même : l'option rmcp de t3dd_mcp, allumée par défaut (rmcp, tokio (P1 cœur)
-- [x] [`commandes-L4e`](P1/233-commandes-L4e/) — une vraie attente par l'hôte qui sert MCP lui-même : une réponse pending qui en annonce un (P1 cœur)
-- [x] [`commandes-L4c`](P1/234-commandes-L4c/) — les événements offerts à un agent MCP comme ressources (E3) : chaque sujet est une ressour (P1 cœur)
-- [x] [`commandes-L4f`](P1/235-commandes-L4f/) — l'hôte qui sert MCP lui-même garde ses clés de requête : GateHost accepte une clé (command (P1 cœur)
-- [x] [`commandes-cles-de-requete-uniques`](P1/236-commandes-cles-de-requete-uniques/) — les clés de requête à un seul endroit : la mémoire d'une réponse à clé gardée là où la rép (P1 cœur)
-- [x] [`commandes-L5`](P1/237-commandes-L5/) — t3dd_utcp (P1 cœur)
-- [x] [`commandes-L6`](P1/238-commandes-L6/) — t3dd_cli, réglages de l'outil, branchement des project., manuel ; seconde passe : compléti (P1 cœur)
-- [x] [`commandes-L10`](P1/242-commandes-L10/) — la table de synonymes livrée avec le moteur, défaut de command.search.synonyms : des mots (P1 cœur)
-- [x] [`commandes-L10b`](P1/243-commandes-L10b/) — la table de synonymes complétée pour les commandes déclarées depuis commandes-L10, mêmes r (P1 cœur)
-- [x] [`commandes-L11`](P1/244-commandes-L11/) — l'état des commandes globales, demandé par reglages-L4b : état publié figé avec le registr (P1 cœur)
-- [x] [`commandes-L12`](P1/245-commandes-L12/) — la frontière vue par la boucle, ce que l'arrêt de frame-L3 demande à t3dd_command : Bounda (P1 cœur)
-- [x] [`commandes-L13`](P1/246-commandes-L13/) — les changements de joueurs datés d'un groupe : trois entrées publiques de t3dd_command : d (P1 cœur)
-- [x] [`commandes-L14`](P1/247-commandes-L14/) — ce que la boucle demande au registre pour ses commandes : l'état du propriétaire de la fro (P1 cœur)
-- [x] [`commandes-L15`](P1/248-commandes-L15/) — les fichiers de commandes.md amendement 42 point 1 (P1 cœur)
-- [x] [`p1-simulation`](P1/250-p1-simulation/) — C-9 sur p1-simulation à reglages-L4 (P1 cœur)
-- [x] [`paired-tracks`](P1/252-paired-tracks/) — options de crates : rollback (t3dd_command, t3dd_ecs, t3dd_frame), replication (t3dd_ecs), (P1 cœur)
-- [x] [`frame-L6`](P1/253-frame-L6/) — troisième relecture : la pause d'un groupe arrête ses pistes à un pas commun, frame.step a (P1 cœur)
-- [x] [`metal-pont-L1`](P2/257-metal-pont-L1/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`metal-pont-empreinte`](P2/258-metal-pont-empreinte/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`metal-pont-boutons`](P2/259-metal-pont-boutons/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`metal-pont-plein-ecran`](P2/260-metal-pont-plein-ecran/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`metal-pont-opacite`](P2/261-metal-pont-opacite/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`metal-pont-transaction`](P2/263-metal-pont-transaction/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`metal-pont-surface`](P2/264-metal-pont-surface/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`metal-pont-images`](P2/265-metal-pont-images/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`gpu-L1`](P2/266-gpu-L1/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`entrees-L1`](P2/267-entrees-L1/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`frame-demande-image`](P2/268-frame-demande-image/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`gpu-L2`](P2/269-gpu-L2/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`platform-avis-fenetres-ecrans`](P2/270-platform-avis-fenetres-ecrans/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`gpu-L3`](P2/271-gpu-L3/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`facade-fil-principal`](P2/272-facade-fil-principal/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`gpu-L4`](P2/273-gpu-L4/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`fenetre-L1`](P2/274-fenetre-L1/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`gpu-L4-images`](P2/275-gpu-L4-images/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`gpu-metal-accords`](P2/276-gpu-metal-accords/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`metal-pont-copies`](P2/277-metal-pont-copies/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`metal-L1`](P2/278-metal-L1/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`frame-etages-en-marche`](P2/279-frame-etages-en-marche/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`gpu-porte-image`](P2/280-gpu-porte-image/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`presentation-L1`](P2/281-presentation-L1/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`exemple-L1`](P2/282-exemple-L1/) — P2 (P2 fenêtre (GPU, présentation))
-- [x] [`commandes-appel-local`](P2/283-commandes-appel-local/) — le pas 1b d'editeur.md (editeur-geste-sans-allocation) (P2 fenêtre (GPU, présentation))
-- [x] [`commandes-source-locale`](P2/284-commandes-source-locale/) — core-piste-du-programme (P2 fenêtre (GPU, présentation))
-- [x] [`core-piste-du-programme`](P2/285-core-piste-du-programme/) — le pas 3 d'editeur.md (editeur-lien) (P2 fenêtre (GPU, présentation))
-- [x] [`calibreur-apercu`](P2/286-calibreur-apercu/) — le sous-menu Outils › Débogage, l'onglet Calibreur et ses volets, toutes les mires grisées (P2 fenêtre (GPU, présentation))
-- [x] [`gpu-L4b`](P2/297-gpu-L4b/) — — (P2 fenêtre (GPU, présentation))
-- [x] [`metal-pont-image-cible`](P2/298-metal-pont-image-cible/) — — (P2 fenêtre (GPU, présentation))
-- [x] [`xr-L2`](P2/314-xr-L2/) — la bibliothèque standard de Rust pour aarch64-apple-visionos (installée, DEC-254) (P2 fenêtre (GPU, présentation))
-- [x] [`modules-reouverture`](P2/319-modules-reouverture/) — dans crates/t3dd_engine : la commande, ses événements, ses tests ; fichiers à fixer à son (P2 fenêtre (GPU, présentation))
-- [x] [`controle-metal-cibles-telephone`](P2/323-controle-metal-cibles-telephone/) — xtask/src/features.rs, xtask/src/commands/features.rs, tools/check.sh, .github/workflows/c (P2 fenêtre (GPU, présentation))
+- [x] [`ordonnanceur-L0`](P1-coeur-du-moteur/033-ordonnanceur-manifestes-des-crates) — manifestes des deux crates (DEC-234 : métadonnées seulement, chaque lot ajoute ses dépenda (P1 cœur)
+- [x] [`ordonnanceur-L1`](P1-coeur-du-moteur/034-ordonnanceur-topologie-et-classes-de-fils) — topologie, classes de threads ; seconde passe (§3.23) : domaines de cache et nœuds mémoire (P1 cœur)
+- [x] [`ordonnanceur-L2`](P1-coeur-du-moteur/035-ordonnanceur-noyau-d-execution) — noyau d'exécution ; lib.rs, fichiers vides de L3 à L5 ; seconde passe : vol « domaine d'ab (P1 cœur)
+- [x] [`ordonnanceur-L3`](P1-coeur-du-moteur/036-ordonnanceur-graphe-de-taches) — graphe, liaison, ModulePresence, nœuds exclusifs, BlockOutput ; test burst_rearms_and_neve (P1 cœur)
+- [x] [`ordonnanceur-L4`](P1-coeur-du-moteur/037-ordonnanceur-voies-et-minuteurs) — voies, minuteurs, JobRunner ; seconde passe : tolérance et regroupement des minuteurs, mar (P1 cœur)
+- [x] [`ordonnanceur-L5`](P1-coeur-du-moteur/038-ordonnanceur-diagnostics-et-reglages) — task., diagnostics, allocation-probe ; seconde passe : champs nouveaux de task. et réglage (P1 cœur)
+- [x] [`ecs-L1`](P1-coeur-du-moteur/040-ecs-reflexion-des-types) — réflexion ; seconde passe : genres relation, asset_ref, rate, timecode, timecode_format (P1 cœur)
+- [x] [`ecs-L2`](P1-coeur-du-moteur/041-ecs-derivation-de-la-reflexion) — #[derive(Reflect)] ; seconde passe : attributs color_space, display ; troisième passe (dem (P1 cœur)
+- [x] [`ecs-L3`](P1-coeur-du-moteur/042-ecs-monde-entites-stockage) — monde, entités, stockage, identités, empreintes (par composant aussi, DEC-136) ; drapeau p (P1 cœur)
+- [x] [`ecs-L4`](P1-coeur-du-moteur/043-ecs-changements-et-requetes) — changements, requêtes ; require_log_window (point d'accroche générique, DEC-136) ; seconde (P1 cœur)
+- [x] [`ecs-L5`](P1-coeur-du-moteur/044-ecs-ecritures-differees-par-lots) — différé, CreationBatch et son origine (BatchOrigin, une entrée de journal par application (P1 cœur)
+- [x] [`ecs-L6a`](P1-coeur-du-moteur/045-ecs-base-des-systemes) — la base des systèmes : SystemDecl, SystemNeed, AccessList, conflicts, SystemSetup (avec ra (P1 cœur)
+- [x] [`ecs-L6b`](P1-coeur-du-moteur/046-ecs-attributs-de-prediction) — les attributs : DEC-136 : predicted des composants, ressources et systèmes et leurs refus (P1 cœur)
+- [x] [`ecs-L6c`](P1-coeur-du-moteur/047-ecs-regel-des-cles) — le regel à nouvelles clés (troisième passe) : World::rekey, RekeyReport, RekeyRefusal, Key (P1 cœur)
+- [x] [`ecs-L7`](P1-coeur-du-moteur/048-ecs-placement-et-hierarchie) — placement, hiérarchie, propagation ; Placement, ParentLink et GlobalPlacement déclarés pre (P1 cœur)
+- [x] [`ecs-L7b`](P1-coeur-du-moteur/049-ecs-points-d-accroche-du-placement) — les points d'accroche du placement dans le monde : TypeRegistry::new déclare les types et (P1 cœur)
+- [x] [`ecs-L7c`](P1-coeur-du-moteur/050-ecs-passes-de-propagation-allumees) — les passes s'allument : spatial.propagate déclaré passes = "ecs.spatial.depth_passes" (la (P1 cœur)
+- [x] [`ecs-L7d`](P1-coeur-du-moteur/051-ecs-passes-de-propagation-pour-de-vrai) — ce qu'ecs-L7c laisse, avec un porteur : les passes s'allument pour de vrai : le champ Syst (P1 cœur)
+- [x] [`ecs-archetypes-directs`](P1-coeur-du-moteur/052-ecs-ajout-direct-a-l-archetype) — l'ajout de plusieurs types va droit à l'archétype d'arrivée : insert_all_now, AddValues, l (P1 cœur)
+- [x] [`ecs-lots-de-creation-reutilises`](P1-coeur-du-moteur/053-ecs-lots-de-creation-reutilises) — un lot de création se réemploie sans allouer : un CreationBatch n'a aujourd'hui ni clear n (P1 cœur)
+- [x] [`reglages-graphe-de-pas`](P1-coeur-du-moteur/054-reglages-qui-recompilent-le-graphe-de-pas) — une nouvelle valeur d'un réglage partagé à cible step_graph recompile le graphe de pas : a (P1 cœur)
+- [x] [`mondes-graphe-de-pas`](P1-coeur-du-moteur/055-mondes-secondaires-et-graphe-de-pas) — le graphe de pas d'un monde non principal suit ses attentes step_graph : aujourd'hui seul (P1 cœur)
+- [x] [`modules-ressources-rechargees`](P1-coeur-du-moteur/056-modules-ressources-rechargeables) — un module dit au registre des réglages qu'une de ses ressources est rechargée : aujourd'hu (P1 cœur)
+- [x] [`mondes-naissances`](P1-coeur-du-moteur/057-mondes-secondaires-naissance-et-mort) — un monde non principal naît et meurt par la façade : aujourd'hui aucun chemin du moteur ne (P1 cœur)
+- [x] [`present-rechargements-restants`](P1-coeur-du-moteur/058-presentation-rechargements-restants) — present dit rechargées ses deux autres cibles : present.thread_class (cible present_thread (P1 cœur)
+- [x] [`ecs-premiere-lecture`](P1-coeur-du-moteur/060-ecs-premiere-lecture-des-changements) — un passage de requête à since = 0 ne filtre pas par changement (la première passe voit les (P1 cœur)
+- [x] [`ecs-journal-sorties`](P1-coeur-du-moteur/061-ecs-journal-des-sorties) — la seconde suite du journal (les sorties), la version de la dernière sortie, removals_sinc (P1 cœur)
+- [x] [`ecs-pas-de-piste`](P1-coeur-du-moteur/062-ecs-pas-du-monde-suit-sa-piste) — le pas d'un monde est celui de sa piste : World::open_step(step, StepTime { tick, anchor } (P1 cœur)
+- [x] [`ecs-entretien`](P1-coeur-du-moteur/063-ecs-entretien-du-stockage) — l'entretien du stockage ne tient pas le monde lié : StorageBinding::upkeep_share, que seul (P1 cœur)
+- [x] [`ecs-commutateurs`](P1-coeur-du-moteur/064-ecs-lecture-des-commutateurs) — deux accès de requête lisent le commutateur d'un type avec la ligne : Switch<T> (lecture) (P1 cœur)
+- [x] [`ecs-L8`](P1-coeur-du-moteur/065-ecs-commandes-et-reglages) — commandes, WorldRead/WorldAccess implémentés, réglages (dont ecs.authority.check ; DEC-236 (P1 cœur)
+- [x] [`ecs-L8b`](P1-coeur-du-moteur/066-ecs-commandes-du-monde-suite) — points 2, 3, 4, 5, 6 (a), 8 et 10 de ecs.md amendement 52 (la part du monde ; celle de la (P1 cœur)
+- [x] [`ecs-L8c`](P1-coeur-du-moteur/068-ecs-demonstration-de-l-exemple) — la démonstration de l'exemple (demo.move, types et systèmes prédits, écrivains structurels (P1 cœur)
+- [x] [`projet-module-du-jeu`](P1-coeur-du-moteur/071-projet-module-propre-au-jeu) — point 4 de core.md amendement 49 : une crate de jeu déclare son propre module dans son man (P1 cœur)
+- [x] [`tasks-interrupteur-systemes`](P1-coeur-du-moteur/072-taches-interrupteur-des-systemes) — vérifiées par git diff --name-only develop...<branche> le 2026-12-09 : doublons-9-en-jeu e (P1 cœur)
+- [x] [`ecs-L8a`](P1-coeur-du-moteur/073-ecs-lecture-du-stockage-par-commandes) — la part du stockage lue par les commandes : impl t3dd_command::WorldRead for StorageShare, (P1 cœur)
+- [x] [`ecs-L10`](P1-coeur-du-moteur/075-ecs-retour-en-arriere-du-monde) — DEC-136 : tout le code de l'option rollback de la crate (ombre, nœuds de photo, contrôle d (P1 cœur)
+- [x] [`frame-L0`](P1-coeur-du-moteur/078-boucle-d-image-modules-et-manifeste) — modules déclarés, fichiers vides (dont ceux de L9), manifeste (DEC-234 : métadonnées et op (P1 cœur)
+- [x] [`frame-L1`](P1-coeur-du-moteur/079-boucle-d-image-temps-et-pistes) — temps et pistes ; TrackRole dans TrackSpec, TrackGroup (DEC-136) ; seconde passe : Rate da (P1 cœur)
+- [x] [`frame-L2`](P1-coeur-du-moteur/080-boucle-d-image-conducteur-et-anneau) — conducteur, anneau ; crochet de piste TrackHook (LotChoice::Run ou NotYet, redemandé à la (P1 cœur)
+- [x] [`frame-L3`](P1-coeur-du-moteur/081-boucle-d-image-gabarit-du-pas) — gabarit du pas, nœuds 1, 2, 9, 10, lot de service, budget lu à k+1 ; DEC-136, sans code d' (P1 cœur)
+- [x] [`frame-L3b`](P1-coeur-du-moteur/082-boucle-d-image-frontiere-et-naissances) — la frontière, les naissances, les réglages par piste : ce que frame-L3 n'a pas pu écrire : (P1 cœur)
+- [x] [`frame-L4`](P1-coeur-du-moteur/083-boucle-d-image-publication-et-cadence) — publication, interpolation, cadence ; seconde passe : follow_sim, sample_at, sample_many (P1 cœur)
+- [x] [`frame-L5`](P1-coeur-du-moteur/084-boucle-d-image-sommeil-et-reveil) — sommeil, réveil ; l'armement du réveil au repos du journal et son test (frame.md amendemen (P1 cœur)
+- [x] [`frame-L5b`](P1-coeur-du-moteur/085-boucle-d-image-sommeil-jusqu-a-l-echeance) — une piste dort jusqu'à l'échéance de ses systèmes : le nœud de bilan lit World::next_deadl (P1 cœur)
+- [x] [`frame-vidage`](P1-coeur-du-moteur/086-boucle-d-image-noeuds-de-vidage) — les nœuds de vidage au graphe de service : le graphe de service se lie au monde à S6 (à S2 (P1 cœur)
+- [x] [`frame-suite-publication`](P1-coeur-du-moteur/087-boucle-d-image-reprise-de-publication) — la reprise d'une suite rompue par le conducteur (étage ajouté, emplacement sauté ou repris (P1 cœur)
+- [x] [`frame-disparitions`](P1-coeur-du-moteur/088-boucle-d-image-disparitions) — tout le point 2 de l'amendement 21 tel que les points 13 et 14 le précisent : les disparit (P1 cœur)
+- [x] [`frame-L6a`](P1-coeur-du-moteur/089-boucle-d-image-commande-statut) — ce que lot/P1-frame-L6 tient, retouché : frame.status (toutes les pistes sans track, la pr (P1 cœur)
+- [x] [`frame-jeton-arret`](P1-coeur-du-moteur/090-boucle-d-image-jeton-d-arret) — ExternalClockSource::run reçoit &DedicatedContext ; l'enveloppe StopToken de t3dd_frame es (P1 cœur)
+- [x] [`frame-L6b`](P1-coeur-du-moteur/091-boucle-d-image-cellule-de-controle) — premier temps (après frame-L3b et commandes-L14) : la cellule de contrôle dans le TrackLot (P1 cœur)
+- [x] [`reglages-L1`](P1-coeur-du-moteur/101-reglages-socle-des-valeurs) — t3dd_settings ; manifeste complet ; src/file/mod.rs et src/commands/mod.rs vides ; valeurs (P1 cœur)
+- [x] [`reglages-L2`](P1-coeur-du-moteur/102-reglages-macros-de-declaration) — t3dd_settings_macros, crate créée entière (simulation exige scope = track, DEC-136) ; sa s (P1 cœur)
+- [x] [`reglages-L3`](P1-coeur-du-moteur/103-reglages-fichiers-de-reglages) — fichiers de réglages ; seconde passe : partagé ou local, file::merge3, ligne #:schema, TOM (P1 cœur)
+- [x] [`reglages-L4a`](P1-coeur-du-moteur/104-reglages-les-reglages-restants) — les réglages setting. laissés à L4 : setting.strict_files, schema_directive, dev_user_dir, (P1 cœur)
+- [x] [`reglages-L4b`](P1-coeur-du-moteur/105-reglages-commandes-de-reglage) — les commandes setting. du §9 (dont setting.get_fingerprint, DEC-136) et la commande neuve (P1 cœur)
+- [x] [`reglages-L5`](P1-coeur-du-moteur/106-reglages-lot-renvoye-a-un-autre) — pas un lot : demande à core-LT5 (P1 cœur)
+- [x] [`reglages-defaut-par-cle`](P1-coeur-du-moteur/109-reglages-defaut-par-cle) — un réglage à clé peut avoir un défaut par clé : declare_keys reçoit un défaut facultatif a (P1 cœur)
+- [x] [`reglages-cle-au-milieu`](P1-coeur-du-moteur/110-reglages-cle-au-milieu-du-nom) — la dérivation Settings sait placer la clé d'un réglage à clé au milieu de son nom (frame.f (P1 cœur)
+- [x] [`scene-L0`](P1-coeur-du-moteur/111-scene-squelette-de-la-crate) — squelette : manifeste (sans t3dd_module ; hôtes du module, server compris, DEC-136), lib.r (P1 cœur)
+- [x] [`scene-L1`](P1-coeur-du-moteur/112-scene-format-et-migration) — format et migration ; seconde passe : écrivain TOML 1.0, ligne #:schema, clés réservées, p (P1 cœur)
+- [x] [`scene-L2`](P1-coeur-du-moteur/113-scene-document-et-identites) — document, identités, index ; seconde passe : AssetRef, source_key ; troisième passe (deman (P1 cœur)
+- [x] [`scene-L3`](P1-coeur-du-moteur/114-scene-compositions) — compositions ; seconde passe : instances différées (P1 cœur)
+- [x] [`scene-L4`](P1-coeur-du-moteur/115-scene-projection-et-chargement) — projection, chargement, nœud S4 ; lots du nœud S4 d'origine Service { owner: "scene" }, ch (P1 cœur)
+- [x] [`scene-L5`](P1-coeur-du-moteur/117-scene-editions-et-annulation) — éditions, annulation (P1 cœur)
+- [x] [`scene-L8`](P1-coeur-du-moteur/120-scene-comparaison) — comparaison ; seconde passe : diff sémantique (déplacé, renommé, chemins lisibles) (P1 cœur)
+- [x] [`prep-temps-rationnel`](P1-coeur-du-moteur/123-preparation-mesure-temps-rationnel) — neuf (P1 cœur)
+- [x] [`prep-memoire`](P1-coeur-du-moteur/125-preparation-mesure-memoire) — complément (P1 cœur)
+- [x] [`prep-maths`](P1-coeur-du-moteur/126-preparation-mesure-maths) — complément (P1 cœur)
+- [x] [`prep-frame-attente`](P1-coeur-du-moteur/127-preparation-mesure-attente-d-image) — complément (P1 cœur)
+- [x] [`prep-commandes-socket`](P1-coeur-du-moteur/128-preparation-mesure-commandes-socket) — remesure (P1 cœur)
+- [x] [`prep-ordonnanceur`](P1-coeur-du-moteur/129-preparation-mesure-ordonnanceur) — remesure et complément (P1 cœur)
+- [x] [`prep-pistes`](P1-coeur-du-moteur/133-preparation-mesure-pistes) — neuf (P1 cœur)
+- [x] [`prep-commandes-recherche`](P1-coeur-du-moteur/134-preparation-mesure-recherche-de-commandes) — neuf (P1 cœur)
+- [x] [`prep-reglages-lecture`](P1-coeur-du-moteur/135-preparation-mesure-lecture-des-reglages) — neuf (P1 cœur)
+- [x] [`core-LT5`](P1-coeur-du-moteur/139-socle-admission-des-points-de-reglages) — l'admission des points 1, 5, 7, 9 et 10 de reglages.md amendement 19 ; la liste des consta (P1 cœur)
+- [x] [`levee-restes`](P1-coeur-du-moteur/140-valeurs-en-dur-restes-du-code-fusionne) — ce que la règle resserrée du contrôle refuse dans le code déjà fusionné : la macro reflect (P1 cœur)
+- [x] [`levee-base`](P1-coeur-du-moteur/141-valeurs-en-dur-du-socle-de-base) — t3dd_base : 104 constantes Fixed ; 70 refus de structure ; les unités communes publiques ( (P1 cœur)
+- [x] [`base-horloge-hote`](P1-coeur-du-moteur/142-socle-horloge-de-l-hote) — l'étape web-target repasse, sans aucune permission dans le code : l'analyse du web pose un (P1 cœur)
+- [x] [`tasks-test-reveil`](P1-coeur-du-moteur/143-taches-essai-du-reveil-sous-charge) — un test ne fait plus échouer le contrôle complet sous la charge : no_wake_is_lost_when_a_t (P1 cœur)
+- [x] [`levee-math`](P1-coeur-du-moteur/144-valeurs-en-dur-des-maths) — t3dd_math : 36 constantes Fixed ; les constantes de dimension pour les longueurs de tablea (P1 cœur)
+- [x] [`levee-alloc`](P1-coeur-du-moteur/145-valeurs-en-dur-de-l-allocateur) — t3dd_alloc : 23 réglages en Setting default et Setting bound (É1) ; les facteurs des règle (P1 cœur)
+- [x] [`levee-journal-collections-profiling`](P1-coeur-du-moteur/146-valeurs-en-dur-journal-et-profilage) — t3dd_journal, t3dd_collections, t3dd_profiling : 22 réglages en Setting default et Setting (P1 cœur)
+- [x] [`levee-reflect`](P1-coeur-du-moteur/147-valeurs-en-dur-de-la-reflexion) — t3dd_reflect, t3dd_reflect_macros : 49 constantes Fixed ; trois réglages de build des moti (P1 cœur)
+- [x] [`levee-settings`](P1-coeur-du-moteur/148-valeurs-en-dur-des-reglages) — t3dd_settings, t3dd_settings_macros : E1 (dérivation des trois ensembles : 32 réglages et (P1 cœur)
+- [x] [`reglages-ecriture-directe`](P1-coeur-du-moteur/149-reglages-ecriture-directe) — une écriture directe n'a qu'un juge : le contrôle d'avance sur les valeurs en marche dispa (P1 cœur)
+- [x] [`levee-command`](P1-coeur-du-moteur/150-valeurs-en-dur-des-commandes) — t3dd_command, t3dd_command_macros : 78 défauts et bornes en Setting default et Setting bou (P1 cœur)
+- [x] [`levee-mcp-utcp`](P1-coeur-du-moteur/151-valeurs-en-dur-de-mcp-et-utcp) — t3dd_mcp, t3dd_utcp : McpSettings dérivé (dépendance t3dd_settings), défauts et bornes dan (P1 cœur)
+- [x] [`levee-tasks`](P1-coeur-du-moteur/152-valeurs-en-dur-des-taches) — t3dd_tasks, t3dd_topology : les défauts une fois, depuis TaskSettingSets (33 refus, la dou (P1 cœur)
+- [x] [`tasks-arret`](P1-coeur-du-moteur/153-taches-arret-sans-attente-des-fils) — t3dd_tasks : l'arrêt n'attend plus les workers de service endormis (ordonnanceur.md amende (P1 cœur)
+- [x] [`tasks-liberation-graphes`](P1-coeur-du-moteur/154-taches-liberation-des-graphes-retires) — un défaut du moteur, dans du code fusionné : un graphe retiré peut ne jamais être libéré s (P1 cœur)
+- [x] [`scene-preuves`](P1-coeur-du-moteur/155-scene-preuves-par-essais) — des preuves seulement, sur du code fusionné : cinq des douze essais que la table des défau (P1 cœur)
+- [x] [`tasks-ecarts-controle`](P1-coeur-du-moteur/156-taches-ecarts-du-controle) — trois écarts de code dans l'ordonnanceur fusionné : une attente depuis une tâche ou depuis (P1 cœur)
+- [x] [`tasks-amorcage`](P1-coeur-du-moteur/157-taches-amorcage-par-fil) — t3dd_tasks : la tâche d'amorçage par worker. PrimingKind, PrimingSpec, Priming (retrait à (P1 cœur)
+- [x] [`modules-amorcage`](P1-coeur-du-moteur/158-modules-amorcage-par-fil) — un module inscrit sa tâche d'amorçage par PrepareContext::enlist_priming ou DedicatedConte (P1 cœur)
+- [x] [`tasks-travaux-panique`](P1-coeur-du-moteur/159-taches-travaux-en-panique) — la fusion de core-L6 : même fichier crates/t3dd_tasks/src/job.rs (ordonnanceur.md amendeme (P1 cœur)
+- [x] [`commandes-reprise-panique`](P1-coeur-du-moteur/160-commandes-reprise-en-panique) — une reprise de point de reprise (job.resume) qui panique rend ce qu'elle avait pris : la m (P1 cœur)
+- [x] [`commandes-reprise-une-place`](P1-coeur-du-moteur/161-commandes-reprise-une-seule-place) — une reprise de point de reprise ne tient qu'une place : le travail que l'appel job.resume (P1 cœur)
+- [x] [`tasks-fin-sans-blocage`](P1-coeur-du-moteur/162-taches-arret-et-demarrage-sans-blocage) — deux blocages du code fusionné, et ce qu'ils cachent : l'arrêt et le démarrage demandés de (P1 cœur)
+- [x] [`tasks-voies-panique`](P1-coeur-du-moteur/163-taches-voies-en-panique) — un vidage de voie qui panique rend la voie : aujourd'hui, une panique pendant lane::run_dr (P1 cœur)
+- [x] [`alloc-sous-charge`](P1-coeur-du-moteur/164-allocateur-sous-charge) — un ouvrier fait ce qu'il garde avant de poser sa classe, et le démarrage l'attend : épingl (P1 cœur)
+- [x] [`alloc-sous-charge-2`](P1-coeur-du-moteur/165-allocateur-sous-charge-suite) — un fil lit sa classe avant de la changer pour la première fois : la première lecture garde (P1 cœur)
+- [x] [`tasks-fil-image`](P1-coeur-du-moteur/167-taches-fil-appelant-lisible) — la lecture publique du fil appelant : CallingThread { FrameWorker, Conductor, FrameTask, O (P1 cœur)
+- [x] [`ordonnanceur-banc-tir`](P1-coeur-du-moteur/168-ordonnanceur-banc-du-tir-de-minuteur) — la mesure d'un tir de minuteur, qui décide de la fusion de tasks-fin-sans-blocage : bench/ (P1 cœur)
+- [x] [`ordonnanceur-banc-reprise`](P1-coeur-du-moteur/169-ordonnanceur-banc-poser-puis-reprendre) — la mesure « poser puis reprendre, avec l'exécution » : la partie du point 10 (2) ajoutée à (P1 cœur)
+- [x] [`commandes-reveil`](P1-coeur-du-moteur/170-commandes-reveil-du-service) — trois trous que le premier hôte réel a montrés : un appel déposé réveille le service (une (P1 cœur)
+- [x] [`commandes-abonnement-lecture`](P1-coeur-du-moteur/171-commandes-abonnement-aux-evenements) — un agent qui observe s'abonne aux événements pour sa propre lecture : event.subscribe et e (P1 cœur)
+- [x] [`alloc-pression-apple`](P1-coeur-du-moteur/173-allocateur-pression-memoire-apple) — la lecture de la pression mémoire sous les systèmes d'Apple n'alloue plus : aujourd'hui ci (P1 cœur)
+- [x] [`levee-ecs-a`](P1-coeur-du-moteur/174-valeurs-en-dur-de-l-ecs-partie-a) — t3dd_ecs, pendant ecs-L6a : la déclaration EcsSettings (ce qu'EcsRules tient, 51 refus) (P1 cœur)
+- [x] [`levee-ecs-b`](P1-coeur-du-moteur/175-valeurs-en-dur-de-l-ecs-partie-b) — t3dd_ecs, sur les fichiers d'ecs-L6a : World::apply_rules, apply_step_facts, la fenêtre du (P1 cœur)
+- [x] [`levee-frame`](P1-coeur-du-moteur/176-valeurs-en-dur-de-la-boucle-d-image) — t3dd_frame : la déclaration FrameConductorSettings (19 réglages tenus) ; frame.sim.backlog (P1 cœur)
+- [x] [`levee-scene`](P1-coeur-du-moteur/177-valeurs-en-dur-des-scenes) — t3dd_scene : la déclaration SceneDocumentSettings (9 réglages lus) ; les bornes du format (P1 cœur)
+- [x] [`levee-project`](P1-coeur-du-moteur/178-valeurs-en-dur-du-projet) — t3dd_project : project. dérivé (dépendance t3dd_settings) ; les trois lignes du §9 ; read_ (P1 cœur)
+- [x] [`levee-tooling`](P1-coeur-du-moteur/179-valeurs-en-dur-des-outils) — xtask, tools/conformity, bench/shared : les refus des outils et des bancs (non comptés : à (P1 cœur)
+- [x] [`build-aux-bornes`](P1-coeur-du-moteur/180-build-bornes-des-reglages) — tout réglage de build tient à ses deux bornes (workspace.md amendement 22, corrigé par l'a (P1 cœur)
+- [x] [`reflect-motifs-a-la-compilation`](P1-coeur-du-moteur/181-reflexion-motifs-prepares-a-la-compilation) — les motifs de texte préparés à la compilation : chaque motif devient, dans la dérivation o (P1 cœur)
+- [x] [`levee-exemples`](P1-coeur-du-moteur/182-valeurs-en-dur-des-exemples) — les exemples tiennent la règle n°4 (workspace.md amendement 24 point 2) : les dix refus de (P1 cœur)
+- [x] [`alloc-option-par-cible`](P1-coeur-du-moteur/183-allocateur-option-par-cible) — le socle compile pour iOS : t3dd_alloc ne prend l'option extended de mimalloc en version 3 (P1 cœur)
+- [x] [`outils-lancer-un-banc`](P1-coeur-du-moteur/184-outils-lancer-un-banc) — un banc se lance par l'outil, avec ses réglages (workspace.md amendement 23 point 2) : la (P1 cœur)
+- [x] [`service-sans-boucle-a-vide`](P1-coeur-du-moteur/190-service-sans-boucle-a-vide) — les sources du conducteur qui tourne à vide ou ne répond plus, hors de la façade, trouvées (P1 cœur)
+- [x] [`xtask-essais-charge`](P1-coeur-du-moteur/197-xtask-verrous-de-fichier-rendus) — les verrous de fichier de l'outillage sont rendus explicitement à leur destruction, et non (P1 cœur)
+- [x] [`reflect-variantes-par-nom`](P1-coeur-du-moteur/198-reflexion-variantes-par-nom) — une liste de choix non vide s'écrit dans un réglage par toutes les voies : le lecteur de l (P1 cœur)
+- [x] [`core-L0`](P1-coeur-du-moteur/199-socle-manifestes-et-nouvelles-crates) — DEC-226 : plus les six crates neuves de P1 (chacune inscrite par le lot qui la crée) ; la (P1 cœur)
+- [x] [`core-L0b`](P1-coeur-du-moteur/200-socle-dependances-communes) — les clés de ordonnanceur, ecs, frame, reglages, scene, une fois chacune (syn, quote, proc- (P1 cœur)
+- [x] [`core-L1`](P1-coeur-du-moteur/201-socle-identifiants-et-temps) — handles, StableId, IdSource, temps, UtcClock, TickIndex, TrackId, PlayerId, ModuleName (DE (P1 cœur)
+- [x] [`core-L2`](P1-coeur-du-moteur/202-socle-types-de-maths) — nos types de maths sur glam, séries wide (DEC-123), quatre méthodes réécrites (DEC-122) (P1 cœur)
+- [x] [`core-L3`](P1-coeur-du-moteur/203-socle-allocateur-et-arenes) — allocateur global, arènes, FrameBuffer, Pool, étiquettes, lectures de la machine, pression (P1 cœur)
+- [x] [`core-L4`](P1-coeur-du-moteur/204-socle-collections) — crate t3dd_collections entière ; troisième passe : spsc_round_trip_returns_ownership (T-AU (P1 cœur)
+- [x] [`core-L5`](P1-coeur-du-moteur/205-socle-journal) — crate t3dd_journal entière, réveil armé ; seconde passe : sujet facultatif d'un enregistre (P1 cœur)
+- [x] [`core-L6`](P1-coeur-du-moteur/206-socle-modules) — crate t3dd_module entière (dont PresentModule::hosts, DEC-136 ; KnownModule et HostSet son (P1 cœur)
+- [x] [`core-L6b`](P1-coeur-du-moteur/207-socle-porte-des-commandes-des-modules) — le drapeau de la porte des commandes suit l'état du module (core.md amendement 25 point 28 (P1 cœur)
+- [x] [`modules-garde`](P1-coeur-du-moteur/208-modules-garde) — neuf (2026-11-30, core.md amendement 25 points 189 et 192 ; sur le chemin de la première f (P1 cœur)
+- [x] [`essai-repos-service`](P1-coeur-du-moteur/209-essai-service-au-repos) — neuf (2026-11-30, correctif ; core.md amendement 25 point 206) : l'essai service_only_loop (P1 cœur)
+- [x] [`journal-reveil-hote`](P1-coeur-du-moteur/210-journal-reveil-de-l-hote) — neuf (2026-11-30, core.md amendement 25 point 205 ; hors du chemin de la première fenêtre) (P1 cœur)
+- [x] [`core-L7a`](P1-coeur-du-moteur/213-socle-facade-reglages-et-mcp) — le registre de réglages, son application et MCP depuis un hôte sans fenêtre : au démarrage (P1 cœur)
+- [x] [`core-L7b`](P1-coeur-du-moteur/214-socle-reste-de-la-facade) — le reste de la façade (ce que la ligne L7 de core.md §14 tenait hors de core-L7a) : la cré (P1 cœur)
+- [x] [`core-L8`](P1-coeur-du-moteur/216-socle-crate-projet) — crate t3dd_project (logique des project.) ; marque de construction avec l'état des options (P1 cœur)
+- [x] [`core-LT1`](P1-coeur-du-moteur/219-outillage-controles-de-structure) — contrôles de §3.6 (dont le programme serveur, DEC-136, server_graph_refuses_client_module) (P1 cœur)
+- [x] [`core-LT2`](P1-coeur-du-moteur/220-outillage-lanceur-de-bancs) — bench-runner (bench/shared) membre du workspace, listes de variables uniques, dev.build_ti (P1 cœur)
+- [x] [`core-LT3`](P1-coeur-du-moteur/221-outillage-commandes-de-developpement) — commandes dev. par la macro, catalog, call, dev.math_api.check, dev.math_usage.measure, ét (P1 cœur)
+- [x] [`core-LT4`](P1-coeur-du-moteur/222-outillage-conformite-en-rust) — conformité en Rust (dev.conformity.check, paquet tools/conformity et son entrée de members (P1 cœur)
+- [x] [`commandes-L1`](P1-coeur-du-moteur/225-commandes-registre-et-files) — t3dd_command : registre, porte, frontière, files, travaux, événements, relevé, scripts, re (P1 cœur)
+- [x] [`commandes-L2`](P1-coeur-du-moteur/226-commandes-macros-de-declaration) — t3dd_command_macros ; attribut play = input et ses contraintes (DEC-136) ; seconde passe : (P1 cœur)
+- [x] [`commandes-L3`](P1-coeur-du-moteur/227-commandes-liaison-locale) — t3dd_link, ses réglages link. ; Windows : la prise de domaine Unix, la boucle locale TCP e (P1 cœur)
+- [x] [`reglages-ecriture-admin`](P1-coeur-du-moteur/228-reglages-ecriture-reservee-aux-admins) — pour qui n'a pas admin, l'écriture d'un réglage qui accorde des portées, lève une confirma (P1 cœur)
+- [x] [`commandes-sources`](P1-coeur-du-moteur/230-commandes-sources-des-appels) — neuf (2026-11-30, commandes.md amendement 43 point 11 ; sur le chemin de la première fenêt (P1 cœur)
+- [x] [`commandes-L4`](P1-coeur-du-moteur/231-commandes-serveur-mcp) — t3dd_mcp ; seconde passe : rmcp = "=3.11.0", McpHost, serveur minimal en plan B, tracepare (P1 cœur)
+- [x] [`commandes-L4d`](P1-coeur-du-moteur/232-commandes-hote-mcp-integre) — un hôte qui sert MCP lui-même : l'option rmcp de t3dd_mcp, allumée par défaut (rmcp, tokio (P1 cœur)
+- [x] [`commandes-L4e`](P1-coeur-du-moteur/233-commandes-vraie-attente-mcp) — une vraie attente par l'hôte qui sert MCP lui-même : une réponse pending qui en annonce un (P1 cœur)
+- [x] [`commandes-L4c`](P1-coeur-du-moteur/234-commandes-evenements-pour-agents-mcp) — les événements offerts à un agent MCP comme ressources (E3) : chaque sujet est une ressour (P1 cœur)
+- [x] [`commandes-L4f`](P1-coeur-du-moteur/235-commandes-cles-de-requete-gardees) — l'hôte qui sert MCP lui-même garde ses clés de requête : GateHost accepte une clé (command (P1 cœur)
+- [x] [`commandes-cles-de-requete-uniques`](P1-coeur-du-moteur/236-commandes-cles-de-requete-uniques) — les clés de requête à un seul endroit : la mémoire d'une réponse à clé gardée là où la rép (P1 cœur)
+- [x] [`commandes-L5`](P1-coeur-du-moteur/237-commandes-utcp) — t3dd_utcp (P1 cœur)
+- [x] [`commandes-L6`](P1-coeur-du-moteur/238-commandes-terminal-et-manuel) — t3dd_cli, réglages de l'outil, branchement des project., manuel ; seconde passe : compléti (P1 cœur)
+- [x] [`commandes-L10`](P1-coeur-du-moteur/242-commandes-table-de-synonymes) — la table de synonymes livrée avec le moteur, défaut de command.search.synonyms : des mots (P1 cœur)
+- [x] [`commandes-L10b`](P1-coeur-du-moteur/243-commandes-synonymes-completes) — la table de synonymes complétée pour les commandes déclarées depuis commandes-L10, mêmes r (P1 cœur)
+- [x] [`commandes-L11`](P1-coeur-du-moteur/244-commandes-etat-des-commandes-globales) — l'état des commandes globales, demandé par reglages-L4b : état publié figé avec le registr (P1 cœur)
+- [x] [`commandes-L12`](P1-coeur-du-moteur/245-commandes-frontiere-vue-par-la-boucle) — la frontière vue par la boucle, ce que l'arrêt de frame-L3 demande à t3dd_command : Bounda (P1 cœur)
+- [x] [`commandes-L13`](P1-coeur-du-moteur/246-commandes-changements-de-joueurs) — les changements de joueurs datés d'un groupe : trois entrées publiques de t3dd_command : d (P1 cœur)
+- [x] [`commandes-L14`](P1-coeur-du-moteur/247-commandes-demandes-de-la-boucle) — ce que la boucle demande au registre pour ses commandes : l'état du propriétaire de la fro (P1 cœur)
+- [x] [`commandes-L15`](P1-coeur-du-moteur/248-commandes-fichiers-de-commandes) — les fichiers de commandes.md amendement 42 point 1 (P1 cœur)
+- [x] [`p1-simulation`](P1-coeur-du-moteur/250-simulation-exemple-p1) — C-9 sur p1-simulation à reglages-L4 (P1 cœur)
+- [x] [`paired-tracks`](P1-coeur-du-moteur/252-pistes-appariees-et-options-de-crates) — options de crates : rollback (t3dd_command, t3dd_ecs, t3dd_frame), replication (t3dd_ecs), (P1 cœur)
+- [x] [`frame-L6`](P1-coeur-du-moteur/253-boucle-d-image-pause-d-un-groupe) — troisième relecture : la pause d'un groupe arrête ses pistes à un pas commun, frame.step a (P1 cœur)
+- [x] [`metal-pont-L1`](P2-fenetre-carte-graphique-et-affichage/257-metal-pont-appareil-et-files) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`metal-pont-empreinte`](P2-fenetre-carte-graphique-et-affichage/258-metal-pont-empreinte-de-l-appareil) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`metal-pont-boutons`](P2-fenetre-carte-graphique-et-affichage/259-metal-pont-boutons-de-fenetre) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`metal-pont-plein-ecran`](P2-fenetre-carte-graphique-et-affichage/260-metal-pont-plein-ecran) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`metal-pont-opacite`](P2-fenetre-carte-graphique-et-affichage/261-metal-pont-opacite-de-fenetre) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`metal-pont-transaction`](P2-fenetre-carte-graphique-et-affichage/263-metal-pont-transactions) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`metal-pont-surface`](P2-fenetre-carte-graphique-et-affichage/264-metal-pont-surface-d-affichage) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`metal-pont-images`](P2-fenetre-carte-graphique-et-affichage/265-metal-pont-images) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`gpu-L1`](P2-fenetre-carte-graphique-et-affichage/266-gpu-module-et-choix-de-l-appareil) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`entrees-L1`](P2-fenetre-carte-graphique-et-affichage/267-entrees-evenements-clavier-souris) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`frame-demande-image`](P2-fenetre-carte-graphique-et-affichage/268-boucle-d-image-demande-d-image) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`gpu-L2`](P2-fenetre-carte-graphique-et-affichage/269-gpu-ressources) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`platform-avis-fenetres-ecrans`](P2-fenetre-carte-graphique-et-affichage/270-plateforme-avis-fenetres-et-ecrans) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`gpu-L3`](P2-fenetre-carte-graphique-et-affichage/271-gpu-files-de-commandes) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`facade-fil-principal`](P2-fenetre-carte-graphique-et-affichage/272-facade-fil-principal) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`gpu-L4`](P2-fenetre-carte-graphique-et-affichage/273-gpu-presentation-des-images) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`fenetre-L1`](P2-fenetre-carte-graphique-et-affichage/274-fenetre-ouverture-et-evenements) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`gpu-L4-images`](P2-fenetre-carte-graphique-et-affichage/275-gpu-images-de-presentation) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`gpu-metal-accords`](P2-fenetre-carte-graphique-et-affichage/276-gpu-metal-accords-d-appareil) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`metal-pont-copies`](P2-fenetre-carte-graphique-et-affichage/277-metal-pont-copies) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`metal-L1`](P2-fenetre-carte-graphique-et-affichage/278-metal-appareil-et-presentation) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`frame-etages-en-marche`](P2-fenetre-carte-graphique-et-affichage/279-boucle-d-image-etages-en-marche) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`gpu-porte-image`](P2-fenetre-carte-graphique-et-affichage/280-gpu-porte-de-l-image) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`presentation-L1`](P2-fenetre-carte-graphique-et-affichage/281-presentation-premiere-image-a-l-ecran) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`exemple-L1`](P2-fenetre-carte-graphique-et-affichage/282-exemple-fenetre-qui-s-affiche) — P2 (P2 fenêtre (GPU, présentation))
+- [x] [`commandes-appel-local`](P2-fenetre-carte-graphique-et-affichage/283-commandes-appel-local) — le pas 1b d'editeur.md (editeur-geste-sans-allocation) (P2 fenêtre (GPU, présentation))
+- [x] [`commandes-source-locale`](P2-fenetre-carte-graphique-et-affichage/284-commandes-source-locale) — core-piste-du-programme (P2 fenêtre (GPU, présentation))
+- [x] [`core-piste-du-programme`](P2-fenetre-carte-graphique-et-affichage/285-socle-piste-du-programme) — le pas 3 d'editeur.md (editeur-lien) (P2 fenêtre (GPU, présentation))
+- [x] [`calibreur-apercu`](P2-fenetre-carte-graphique-et-affichage/286-calibreur-apercu-de-l-interface) — le sous-menu Outils › Débogage, l'onglet Calibreur et ses volets, toutes les mires grisées (P2 fenêtre (GPU, présentation))
+- [x] [`gpu-L4b`](P2-fenetre-carte-graphique-et-affichage/297-gpu-image-acquise-comme-cible) — — (P2 fenêtre (GPU, présentation))
+- [x] [`metal-pont-image-cible`](P2-fenetre-carte-graphique-et-affichage/298-metal-pont-image-comme-cible) — — (P2 fenêtre (GPU, présentation))
+- [x] [`xr-L2`](P2-fenetre-carte-graphique-et-affichage/314-casque-d-apple-visionos) — la bibliothèque standard de Rust pour aarch64-apple-visionos (installée, DEC-254) (P2 fenêtre (GPU, présentation))
+- [x] [`modules-reouverture`](P2-fenetre-carte-graphique-et-affichage/319-modules-reouverture) — dans crates/t3dd_engine : la commande, ses événements, ses tests ; fichiers à fixer à son (P2 fenêtre (GPU, présentation))
+- [x] [`controle-metal-cibles-telephone`](P2-fenetre-carte-graphique-et-affichage/323-controle-metal-cibles-telephone) — xtask/src/features.rs, xtask/src/commands/features.rs, tools/check.sh, .github/workflows/c (P2 fenêtre (GPU, présentation))
 - [x] [`editeur-vitesse`](P3b/347-editeur-vitesse/) — pas 1
 - [x] [`editeur-geste-sans-allocation`](P3b/348-editeur-geste-sans-allocation/) — pas 1b
 - [x] [`editeur-commandes`](P3b/349-editeur-commandes/) — pas 2

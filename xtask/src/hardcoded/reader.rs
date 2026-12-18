@@ -1,5 +1,5 @@
 //! The reading of one file of Rust: every numeric literal in the position of an expression that
-//! the rule of the hard-coded values refuses (docs/specs/P1/001-core/163-reglages-sommaire-et-validation.md §3.15, amendment 19), the
+//! the rule of the hard-coded values refuses (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md §3.15, amendment 19), the
 //! constants of a default or a bound of a setting it holds, the numeric build settings it
 //! declares (each call of `build_setting!`, its key and its variable), the modules of tests the
 //! file declares in other files, which the check leaves out, and, when it is asked, the sets

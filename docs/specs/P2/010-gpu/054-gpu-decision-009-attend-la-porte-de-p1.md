@@ -1,5 +1,0 @@
-# gpu — amendement 9
-Index : [gpu.md](001-gpu-sommaire-et-validation.md) · [amendements](README.md)
-
-**Amendement 9 (2026-11-29, DEC-258, décision du mainteneur)** : la fenêtre d'abord. Au §14, « attend la porte de P1 » ne vaut plus pour les lots du chemin de la première fenêtre que ce design possède : `gpu-L1` à `gpu-L4` et `metal-L1`. Chacun part dès que ce qu'il emploie est fusionné dans `develop`, ou depuis la branche du lot dont il dépend une fois ce lot passé par un tour de relecture complète (il ne fusionne alors qu'après lui). Les autres lots de ce design attendent toujours la porte de P1. Rien d'autre ne change : chaque lot garde sa relecture complète, sa conformité et ses contrôles ; l'ordre et l'état de chaque lot du chemin sont dans `docs/specs/P2/000-chantier/002-lots.md`.
-

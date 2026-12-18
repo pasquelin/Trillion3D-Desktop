@@ -39,7 +39,7 @@ const LOWERING_OPTIONS: &[&str] = &["-A", "--allow", "--cap-lints", "--force-war
 /// The levels of `unsafe_code` a project outside the workspace may keep.
 const KEPT_LEVELS: &[&str] = &["forbid", "deny"];
 
-/// The handles of a module that no step may hold (docs/specs/P1/001-core/001-core-sommaire-et-validation.md §3.7).
+/// The handles of a module that no step may hold (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md §3.7).
 const MODULE_HANDLES: &[&str] = &["ModuleOpener", "FactOutbox"];
 /// What makes a value that is `Send` shareable between threads, written on the same line as a
 /// handle of a module.

@@ -1,4 +1,4 @@
-//! The events of the tooling (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md §15.8): the progress of a long command
+//! The events of the tooling (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md §15.8): the progress of a long command
 //! as declared topics, whose records `cargo xtask call` renders as lines on its error stream.
 //!
 //! A command emits its event to the registry; the call that runs it follows every topic of the

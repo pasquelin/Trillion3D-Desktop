@@ -9,7 +9,7 @@ qui concerne l'outil.
 
 ### Sous-agents
 
-Définis dans `.claude/agents/`. Chacun renvoie à son brief dans `docs/regles/agents/`.
+Définis dans `.claude/agents/`. Chacun renvoie à son brief dans `.claude/agents/`.
 
 | Sous-agent | Rôle | Modèle |
 |------------|------|--------|
@@ -68,7 +68,7 @@ la machine, dis-le et arrête-toi : une relecture « à la main » ne le remplac
   places de plus existent pour le code des seules crates-frontière de `gpu.md` (DEC-242) :
   un auteur, ou une relecture ; jamais pour P1.
 - La fenêtre d'abord (DEC-258) : les lots du chemin de la première fenêtre (liste et ordre dans
-  `docs/specs/P2/000-chantier/002-lots.md`) passent avant tout autre pour les places, les relecteurs et le
+  `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-lots.md`) passent avant tout autre pour les places, les relecteurs et le
   contrôle complet ; ceux de P2 partent avant la porte de P1 et prennent une des huit places ;
   le reste de P1 continue derrière.
 - On sèche ce qui est commencé (DEC-266, qui remplace le partage des places de DEC-261) : aucun lot

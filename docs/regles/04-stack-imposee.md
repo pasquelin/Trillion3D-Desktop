@@ -85,7 +85,7 @@ choisir dans `export-web.md`.
 | Terminal | `clap` 4 | MIT OR Apache-2.0 | P1 |
 | Schémas | `schemars` 1 | MIT | P1 |
 
-À confirmer dans `docs/specs/P1/007-pilotage-et-automatisation/001-commandes-sommaire-et-validation.md`.
+À confirmer dans `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`.
 
 ### Les maths : une crate commune, la forme la plus rapide mesurée (DEC-072, DEC-122)
 

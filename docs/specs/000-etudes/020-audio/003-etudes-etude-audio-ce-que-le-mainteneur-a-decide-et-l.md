@@ -17,7 +17,7 @@ Index : [etude-audio.md](002-etudes-etude-audio.md)
   DEC-136 : tout est multijoueur par défaut ; DEC-180 : visages par visèmes cuits ; DEC-181 : cadence rationnelle, code temporel, horloge
   dirigée de l'extérieur, extraction à un instant arbitraire.
 - Les designs de P1 prévoient déjà la place du fil audio : une classe de fil qui « occupe un cœur pendant la
-  frame » sans prendre de tâches (`docs/specs/P1/005-core-taches-threads/001-ordonnanceur-sommaire-et-validation.md` §3.19) ; la politique de contrainte de
+  frame » sans prendre de tâches (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` §3.19) ; la politique de contrainte de
   temps et le groupe de travail du système sont « hors de P1 : `audio.md` fera le dossier »
   (`ordonnanceur.md`, tableau des recherches d'`unsafe`) ; `frame.effects.late_max_ms` vaut 100 ms par défaut
   (`frame.md`, réglages) `[source : lecture des designs]`.

@@ -15,7 +15,7 @@
 //! is not Rust.
 //!
 //! Each finding says its line: `proc_macro2` keeps the positions of its tokens, its option
-//! `span-locations` (docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md, amendment 15). A finding of an attribute says the
+//! `span-locations` (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 15). A finding of an attribute says the
 //! line of its `#`; one of what a macro takes first, the line of its word.
 
 use std::str::FromStr;

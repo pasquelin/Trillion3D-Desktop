@@ -1,0 +1,20 @@
+# 109 — `reglages-defaut-par-cle`
+
+- **Famille** : P1
+- **État** : FAIT
+- **Ce que c'est** : un réglage à clé peut avoir un défaut par clé : declare_keys reçoit un défaut facultatif a
+
+## La ligne du plan, telle qu'écrite
+
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/041-lots-reglages-md-14.md`
+
+- **Id** : `reglages-defaut-par-cle` (`reglages.md` amendement 20 point 1, 2026-11-27)
+- **Contenu** : **un réglage à clé peut avoir un défaut par clé** : `declare_keys` reçoit un défaut facultatif avec chaque clé, vérifié au gel contre la plage du réglage ; `setting.describe` et `setting.source.list` disent ce défaut et le module qui l'a donné ; aucune allocation après le gel, rien de plus sur une lecture ; signatures par amendement à son départ ; **signatures fixées** (`reglages.md` amendement 20 point 2, 2026-11-27) ; **conformité courte** (2026-11-27) : « conforme après retouches » ; le message d'un refus au gel donne la plage admise ; `default_origin` d'une clé qui a son défaut rend le chemin de sa constante ; `setting.not_in_choices` éprouvé ; l'exemple du manuel ne nomme pas un réglage qui n'existe pas encore
+- **Fichiers possédés** : **fixés à son départ** (amendement 20 point 2) : dans `crates/t3dd_settings` : `src/index.rs` (`DeclaredKey`, `KeyDefault`, `key_default!`, les ensembles de clés dans `DeclIndex`), `src/registry/build.rs` (`declare_keys`, le défaut d'une clé dans sa case, les refus au gel, `SettingsError`, `KeySetFault`), `src/registry/mod.rs` et `src/lib.rs` (les réexports), `src/commands/forms.rs` (`default_module`), `src/commands/observe.rs` (`setting.describe`, `setting.source.list`), `src/commands/files.rs` (les ensembles de clés relus dans l'index), `src/commands/search.rs` (la ligne `named_constants` d'une clé), `src/containers.rs` (le seul commentaire de `KeyedSetting::default_value`) ; tests : `tests/commands_calls/keyed.rs` (neuf), `tests/commands_calls/main.rs` (une ligne), `tests/commands_calls/host.rs` (l'ensemble à clé d'essai, seulement s'il est demandé), `tests/commands_calls/surface.rs` (la marque du champ neuf), et le seul appel de `declare_keys` dans `tests/derive_settings.rs`, `tests/commands_schema.rs`, `tests/registry/main.rs`, `tests/registry/kit.rs`, `tests/registry/judged.rs`, `tests/files_suite/common.rs` ; `docs/help/en/settings/settings.md` (un paragraphe) ; **pour les corrections de son premier tour** (2026-11-27) : `crates/t3dd_settings/src/registry/engine.rs` (la seule part « par clé » de `check_on_reference` : ne contrôler que la case de la clé, par la même fonction que `file/meaning.rs`), `src/commands/answer.rs` (rendre `admitted_text` visible dans la crate) et `src/commands/mod.rs` (la ligne qui le rend accessible au registre) ; **pour les corrections de son second tour** (amendement 20 point 6) : `src/commands/catalog.rs` (la seule origine du défaut d'une clé, dans `annotate`, et ce que le manuel généré en lit) ; `crates/t3dd_settings/tests/commands_calls/host.rs` est tenu par trois lots, sans recouvrement : ce lot (ses aides de gel), `commandes-L12` (fusionné : la ligne `hook: None`) et `core-L7a` (exception : la réponse du moteur d'essai à une opération de stockage neuve, que l'auteur dit ne pas avoir eu à écrire) ; à la reprise de `develop`, les changements de chacun sont gardés
+- **Dépend de** : `reglages-ecriture-directe` fusionné (mêmes fichiers du registre) ; avant le point 75 de `frame-L3b`
+- **Critère de fin** : ses tests ; `tools/check.sh`
+- **Tests et bancs portés** : `keyed_default_per_key_is_explained` ; `keyed_default_costs_nothing_after_the_freeze`, `keyed_default_out_of_bounds_is_refused_at_freeze`, `key_given_twice_is_refused`, `key_set_declared_again_differently_is_refused`, `keyed_default_on_a_rule_is_refused`, `keyed_defaults_serve_one_setting`, `machine_check_keeps_keyed_defaults`, `keyed_default_constant_is_named` ; amendement 20 point 6 : `keyed_freeze_checks_each_cell_once`, `declaration_out_of_bounds_does_not_accuse_a_module`
+
+## Rapport
+
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/specs/000-suivi/ETAT*`)

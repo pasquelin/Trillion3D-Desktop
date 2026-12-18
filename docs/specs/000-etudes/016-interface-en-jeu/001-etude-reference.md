@@ -7,7 +7,7 @@
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-11-16 ; § 17 ajoutée le 2026-11-30 (DEC-276, DEC-277) ; § 18 ajoutée le 2026-12-05 (DEC-290) |
 | **Modules UE parcourus** | Slate, SlateCore, SlateRHIRenderer, UMG, Engine (couche de jeu du viewport, HUD classique, viewport de jeu), Launch (ordre de la boucle) ; § 17 (30 novembre 2026) : ApplicationCore (couche application de la plateforme : Windows, Mac, Linux ; accessibilité ; méthodes de saisie ; presse-papiers), InputCore, AppFramework (sélecteur de couleur), Editor (copie d'acteurs seulement) ; AdvancedWidgets non lu ; § 18 (5 décembre 2026) : Slate, SlateCore (mise en page, découpe, dessin, animations, mise en forme du texte), SlateRHIRenderer (composition de l'interface à grande plage), UMG (animations), Engine (viewport de scène), ApplicationCore (curseur), Editor/l'app de référenceEd (client de vue d'éditeur : curseur et molette), shaders d'interface |
-| **Design associé** | `docs/specs/P6/016-interface-en-jeu/001-interface-de-jeu-sommaire-et-validation.md` |
+| **Design associé** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/001-interface-de-jeu-sommaire-et-validation.md` |
 
 ## 1. Périmètre
 

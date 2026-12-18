@@ -2,7 +2,7 @@
 
 Banc du moteur, pas un banc préparatoire : il mesure le code de la réalisation de Metal
 (`crates/t3dd_gpu_metal`) et de sa frontière (`crates/t3dd_metal_bridge`), sous la couche
-(`crates/t3dd_gpu`), là où l'amendement 34 de `docs/specs/P2/010-gpu/001-gpu-sommaire-et-validation.md` place deux de ses lignes :
+(`crates/t3dd_gpu`), là où l'amendement 34 de `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` place deux de ses lignes :
 
 - **ligne 1** (« Metal C1 : l'encodage trouve une ressource par deux tables, plus par trois ») :
   chaque ressource qu'une commande nomme est cherchée dans la table des poignées de la couche,

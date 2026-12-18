@@ -30,7 +30,7 @@ SDK de macOS 27 en 1.99.1 ; en 1.100.0, un programme d'essai lie, `bench/resulta
 profil dev inchangé sauf les crates des scripts de build ; toolchain épinglée à 1.99.1 en P0, à 1.100.0 depuis P1 (DEC-118) ;
 seul le plancher `apple-m1` activé. Détail, commandes et commits :
 `bench/temps-de-build/README.md` et
-`docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md`, §3.5.
+`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, §3.5.
 
 ### Lots 2 et 4 : ce qui est livré
 
@@ -96,7 +96,7 @@ Limite de la relecture : le plafond de trois tours a été atteint. Les correcti
 troisième tour et les quatre retouches de la conformité n'ont pas été relues par un tour
 de plus ; elles ont passé les contrôles et les captures ci-dessus.
 
-Relevé par la conformité du lot 1, et écrit depuis dans `docs/specs/P1/008-modules-et-build/001-workspace-sommaire-et-validation.md` (§3.2, §5, §6, §10) :
+Relevé par la conformité du lot 1, et écrit depuis dans `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md` (§3.2, §5, §6, §10) :
 
 - le dossier DEC-083 de l'arrêt propre du client Tracy et du verrou des événements GPU,
   avec ses sources ;

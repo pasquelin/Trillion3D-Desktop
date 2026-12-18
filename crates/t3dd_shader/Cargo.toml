@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P2"
 couche = 2
-design = "docs/specs/P3/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md"
+design = "docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md"
 # The crates whose types its public signatures name: the handles and codes of the foundation
 # (`t3dd_base`), the identifiers of the pipelines of the layer (`t3dd_gpu`), the package it
 # declares its recipes from (`t3dd_shader_package`), the contract of a module, its settings and
