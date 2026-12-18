@@ -144,7 +144,8 @@ code `project.bundle.windows_signing_way_unset`, dont le message nomme les deux 
   `docker`, défaut `podman`), dossier du projet monté en lecture, dossier de sortie en écriture.
 - **Forme** : un dossier ordinaire (Valve : ni AppImage ni autre emballage, 023 §2.6) ; un fichier
   `<nom>.desktop` (spécification de freedesktop.org : `Name`, `Exec`, `Icon`, `Categories=Game;`) ; icônes
-  aux tailles 64, 128, 256, 512.
+  aux tailles du réglage `project.bundle.linux.icon_sizes` (défaut `[64, 128, 256, 512]`, pari : les tailles
+  courantes des bureaux, à confirmer sur la spécification des thèmes d'icônes de freedesktop.org au lot).
 - **Canal direct** : archive `<nom>-<version>-linux-<arch>.tar.zst` (tar par la crate `tar`, zstd par
   `t3dd_zstd_c_bridge` sous `encode`) et sa signature Ed25519 détachée `.sig`, faite par la graine de
   livraison de 018 (`cook.release.key_seed`) ; la clé publique est celle du projet (`io.trust.project_key`).
@@ -215,13 +216,12 @@ Un binaire jamais compilé deux fois garantit que les symboles gardés correspon
 
 ### 3.33 Les chemins de la machine de build (DEC-067, DEC-095)
 
-- **Aujourd'hui** (toolchain 1.100.0) : l'étape `compile` ajoute à `RUSTFLAGS` trois remplacements de
-  préfixe : la racine du dépôt devient `.`, `CARGO_HOME` devient `/cargo`, le sysroot de la toolchain devient
-  `/rustc` (option stable `--remap-path-prefix`).
-- **Demain** (Cargo 1.101, stable le 2026-12-24, lu le 2026-12-18) : `trim-paths = "object"` au profil
-  `game-release` fait le même travail ; le fichier `<binaire>.trim-paths.json` qu'il écrit porte des chemins
-  absolus et **n'est jamais livré** (l'étape `stage` le classe dans le magasin de symboles). Le passage à
-  1.101 appartient au mainteneur (DEC-118) : question, partie 031.
+- **Décision** (DEC-350) : le premier lot qui compile un jeu livré (`jeu-livre-socle-commande`) passe la
+  toolchain à 1.101 et pose `trim-paths = "object"` au profil `game-release` (Cargo Book, « Profiles », et
+  CHANGELOG de Cargo 1.101, lus le 2026-12-18) : chemins du dépôt remplacés par `.`, du registre par
+  `/cargo/registry/…`, du sysroot par `/rustc/<commit>`.
+- **Le fichier de correspondance** `<binaire>.trim-paths.json` porte des chemins absolus : il **n'est jamais
+  livré** ; l'étape `stage` le range dans le magasin de symboles.
 - **Ce qui reste** : les emplacements des paniques (fichier, ligne) sous une forme **relative**
   (`./crates/…`) ; les retirer demande l'option instable `-Z location-detail` (Rust Unstable Book, lu le
   2026-12-18), refusée (toolchain stable, DEC-045). Écart déclaré, partie 031 §13 ; aucun chemin de la
@@ -251,7 +251,7 @@ Un binaire jamais compilé deux fois garantit que les symboles gardés correspon
 ```json
 {"version":"1.4.2","build_number":57,"target":"aarch64-apple-darwin","output":"production",
  "cpu_level":"apple-m1","build_id":"5f1c…(32 chiffres hexadécimaux)","executable_digest":"…",
- "build_mark":"t3dd.build_mark.v1;output=production;…;end;","toolchain":"1.100.0",
+ "build_mark":"t3dd.build_mark.v1;output=production;…;end;","toolchain":"1.101.0",
  "files":{"breakpad":"jeu.macos.aarch64.apple-m1.sym","native":"jeu.dSYM"}}
 ```
 

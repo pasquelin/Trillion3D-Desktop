@@ -35,8 +35,8 @@ Deux règles tiennent l'ensemble :
 | Crate | Couche | Sorte | Rôle | Dépend de |
 |-------|-------:|-------|------|-----------|
 | `t3dd_bundle` (existe, vide) | 5 | outil | commande de production, assemblage par plateforme, fiche d'identité Apple, signature, notarisation, symboles, parties de correctif, lecture des rapports | `t3dd_base`, `t3dd_collections`, `t3dd_command`, `t3dd_settings`, `t3dd_project`, `t3dd_project_settings`, `t3dd_process_transport`, `t3dd_user_folders`, `t3dd_asset` (écrivain de table, D-8), `t3dd_zstd_c_bridge` (option `encode`), tierces du §10 |
-| `t3dd_crash` (neuve) | 4 | module `crash` | gestionnaire de plantage, processus veilleur, minidump nettoyé, rapport lisible, accord, envoi | `t3dd_base`, `t3dd_journal`, `t3dd_settings`, `t3dd_command`, `t3dd_module`, `t3dd_user_folders`, `t3dd_io` (connecteur HTTPS, D-2, option `send`), `crash-handler`, `minidumper`, `minidump-writer` ; `t3dd_windows_crash_bridge` sous `cfg(all(windows, target_arch = "aarch64"))` |
-| `t3dd_windows_crash_bridge` (neuve, crate-frontière) | 4 | frontière | Windows : filtre d'exception, contexte, `MiniDumpWriteDump` appelé par le veilleur, pour les cibles que `crash-handler` et `minidump-writer` ne couvrent pas (aarch64) | `windows` (clé de l'espace de travail) |
+| `t3dd_crash` (neuve) | 4 | module `crash` | gestionnaire de plantage (par la frontière), processus veilleur, minidump nettoyé, rapport lisible, accord, envoi ; **aucun `unsafe`** | `t3dd_base`, `t3dd_journal`, `t3dd_settings`, `t3dd_command` (dont `persist`), `t3dd_module`, `t3dd_user_folders`, `t3dd_io` (connecteur HTTPS, D-2, option `send`), `t3dd_crash_bridge`, `minidumper`, `minidump-writer` |
+| `t3dd_crash_bridge` (neuve, crate-frontière, toutes plateformes) | 4 | frontière | tout ce qui demande `unsafe` dans la capture d'un plantage : pose du gestionnaire (`crash_handler::make_crash_event`, fonction `unsafe`), filtre d'exception de Windows ARM64, écriture de repli dans le contexte du signal, copie de la pile du fil fautif, lecture « débogueur attaché », `MiniDumpWriteDump` appelé par le veilleur sous Windows ARM64 | `crash-handler`, `libc`, `windows` (clé de l'espace de travail) |
 | `t3dd_update` (neuve) | 4 | module `update` | client de notre canal : manifeste neuf, installation par 017, échange atomique, correctif de l'exécutable | `t3dd_base`, `t3dd_settings`, `t3dd_command`, `t3dd_module`, `t3dd_io`, `t3dd_streaming` (plan d'installation d'avance), `t3dd_asset` (lecture du manifeste), `t3dd_user_folders`, `t3dd_zstd_c_bridge` |
 
 Modules de `t3dd_bundle` (un fichier ou un dossier chacun ; noms des fichiers au §14 de la partie 031) :
@@ -154,7 +154,7 @@ démarrage (018 §3.37) et le cache de pipelines appartient à `013-shaders-et-p
 
 `steps.json` : un objet par étape : `name`, `input_fingerprint` (64 chiffres hexadécimaux), `outputs`
 (chemin et empreinte de chaque fichier produit), `tool_versions`, `duration_ms`, `finished_unix_s`. Écrit par
-l'écriture durable (D-12) à la fin de chaque étape : une coupure perd au plus l'étape en cours.
+par `t3dd_command::persist` (`crates/t3dd_command/src/persist.rs` : `StorageCalls::write` puis `StorageCalls::rename` sur `NativeFiles`, fichiers temporaires synchronisés, dossiers synchronisés, renommages) à la fin de chaque étape : une coupure perd au plus l'étape en cours.
 
 `stage.json` : un objet par fichier livré : `path` (relatif à la racine de la forme), `bytes`, `digest`,
 `class` (`FileClass`), `origin` (étape ou module qui l'a fourni), `warning` (pour un fichier non classé).
@@ -181,7 +181,7 @@ posés et leur origine ; les avertissements ; le résultat de `verify` ; la dur�
 
 #### 3.6.3 Une production Mac de bout en bout (niveau `production`, profil `direct`)
 
-1. `compile` : deux compilations en parallèle (aarch64 au plancher `apple-m1`, x86_64), informations de
+1. `compile` : une compilation aarch64 au plancher `apple-m1` (x86_64 seulement si l'auteur le demande, DEC-350), informations de
    débogage à part, préfixes de chemins remplacés ;
 2. `cook` : `cook.release`, `cook.release.control`, `cook.release.seal` (018) ;
 3. `symbols` : `dsymutil`, puis `dump_syms`, rangés dans le magasin, en parallèle de `cook` ;
@@ -215,7 +215,7 @@ binaire est signé et contrôlé**. Les deux sont des arguments distincts, de no
 | `production` | celle de `check` | `check`, plus notarisation, agrafage, image disque signée, `syspolicy_check distribution` | notarisation | 5 à 15 min (023 §2.1 [S1]) | la remise au joueur |
 
 - **Le niveau `production` exige une version** : `project.bundle.version` (texte `MAJEUR.MINEUR.CORRECTIF`)
-  plus grande que la dernière produite à ce niveau pour cette cible (lue dans `<sortie>/releases.json`) ;
+  plus grande que la dernière produite à ce niveau pour cette cible (lue dans `<projet>/build/bundles/releases.json`) ;
   sinon `project.bundle.version_not_increased`.
 - **Un niveau plus haut réemploie** : `production` réemploie la signature de `check` si son empreinte est
   la même.
@@ -228,7 +228,8 @@ binaire est signé et contrôlé**. Les deux sont des arguments distincts, de no
 |--------|----|---------|-------|
 | `dev` | `Cargo.toml` racine (existe) | optimisation 1, tables de lignes | développement, éditeur, « Jouer » |
 | `game-release` | `Cargo.toml` racine (existe, `workspace.md` §15.18) | hérite de `release` (`lto = "fat"`, `codegen-units = 1`, `opt-level = 3`, `strip = "symbols"`), `panic = "unwind"` (DEC-204) | les deux sorties du jeu livré |
-| `game-profiling` | **neuf**, ligne partagée du manifeste racine (lot `jeu-livre-socle-commande`) | hérite de `game-release`, `debug = "line-tables-only"`, `strip = false`, `split-debuginfo = "packed"` | Tracy et les bancs sur le binaire livré ; jamais remis au joueur (`project.bundle.run` refuse le niveau `production` avec ce profil : `project.bundle.profiling_not_shippable`) |
+| `profiling` | `Cargo.toml` racine (existe ; `workspace.md`, partie 003, ligne « profils `release` et `profiling` ») | hérite de `release`, `debug = "line-tables-only"`, `strip = false` | Tracy et les bancs instrumentés des outils |
+| `game-profiling` | **neuf**, ligne partagée du manifeste racine (lot `jeu-livre-socle-commande`) | `inherits = "profiling"` et `panic = "unwind"`, rien d'autre : sa seule raison d'exister est la stratégie de panique du jeu livré (DEC-204), que Cargo fixe pour tout l'exécutable ; symboles et tables de lignes viennent de `profiling` | Tracy et les bancs sur le binaire livré ; jamais remis au joueur (`project.bundle.run` refuse le niveau `production` avec ce profil : `project.bundle.profiling_not_shippable`) |
 
 **Les informations de débogage du binaire livré.** Le profil `game-release` retire les symboles du binaire
 (`strip = "symbols"`) ; pour que l'auteur garde des symboles, la commande compile avec
@@ -237,17 +238,16 @@ binaire est signé et contrôlé**. Les deux sont des arguments distincts, de no
 rien dans le manifeste : les informations partent dans un fichier à part (`.dSYM`, `.pdb`, `.dwp`), l'étape
 `symbols` les range, l'exécutable n'en garde rien (partie 029, §3.32).
 
-**Les chemins de la machine de build** (DEC-067, DEC-095) : la commande ajoute à `RUSTFLAGS`
+**Les chemins de la machine de build** (DEC-067, DEC-095, DEC-350) : le lot `jeu-livre-socle-commande` passe `rust-toolchain.toml` à 1.101 et pose `trim-paths = "object"` au profil `game-release` (Cargo 1.101, stable le 2026-12-24). Tant que ce lot n'est pas fusionné, la commande ajouterait à `RUSTFLAGS`
 `--remap-path-prefix=<racine du dépôt>=.`, `--remap-path-prefix=<CARGO_HOME>=/cargo`,
-`--remap-path-prefix=<sysroot de rustup>=/rustc` ; quand le mainteneur passe à Cargo 1.101,
-`trim-paths = "object"` au profil `game-release` remplace ces options (question, partie 031, §13).
+`--remap-path-prefix=<sysroot de rustup>=/rustc` ; ces options ne sont jamais écrites une fois `trim-paths` posé.
 
 ### 3.9 Le niveau de processeur (T-BUILD-2, DEC-096, DEC-154)
 
 | Famille | Ce qui est livré | Sélection au lancement | Réglages |
 |---------|------------------|------------------------|----------|
-| Apple (macOS, iOS) | un exécutable par architecture, au plancher `apple-m1` pour aarch64 (existe, `workspace.md`) ; sous macOS, aarch64 et x86_64 réunis par `lipo` en un exécutable universel | aucune : le système choisit la tranche ; les noyaux chauds choisissent leur chemin à l'exécution (`is_aarch64_feature_detected!`) | `project.bundle.macos.architectures` (défaut `[aarch64, x86_64]`) |
-| x86-64 (Windows, Linux) | deux exécutables : `<nom>` au niveau de base (`project.bundle.cpu.x86_64_base`, défaut `x86-64`, le défaut de la cible de Rust) et `<nom>-v3` au niveau `x86-64-v3` | `<nom>` lit les capacités (`is_x86_feature_detected!` : `avx2`, `fma`, `bmi1`, `bmi2`, `lzcnt`, `movbe`, `f16c`) ; si toutes sont là et que `<nom>-v3` est à côté, il le **relance** avec les mêmes arguments et la variable `T3DD_CPU_LEVEL=v3` (qui empêche une boucle) : sous Linux par `exec` (`std::os::unix::process::CommandExt`, sûr), sous Windows par un processus enfant dont il attend la fin et rend le code de sortie | `project.bundle.cpu.x86_64_levels` (défaut `[base, v3]`), `project.bundle.cpu.select` (`relaunch` par défaut, `off`) |
+| Apple (macOS, iOS) | un exécutable par architecture, au plancher `apple-m1` pour aarch64 (existe, `workspace.md`) ; sous macOS, aarch64 seul par défaut (DEC-350 : Apple Silicon seul, Intel sur demande de l'auteur) ; si l'auteur ajoute x86_64, les deux tranches sont réunies par `lipo` | aucune : le système choisit la tranche ; les noyaux chauds choisissent leur chemin à l'exécution (`is_aarch64_feature_detected!`) | `project.bundle.macos.architectures` (défaut `[aarch64]`, DEC-350) |
+| x86-64 (Windows, Linux) | deux exécutables : `<nom>` au niveau de base (`project.bundle.cpu.x86_64_base`, défaut `x86-64`, le défaut de la cible de Rust) et `<nom>-v3` au niveau `x86-64-v3` | `<nom>` lit les capacités (`is_x86_feature_detected!` : `avx2`, `fma`, `bmi1`, `bmi2`, `lzcnt`, `movbe`, `f16c`) ; si toutes sont là et que `<nom>-v3` est à côté, il le **relance** (fonction écrite par `core.md`, demande D-16) avec les mêmes arguments et la variable `T3DD_CPU_LEVEL=v3` (qui empêche une boucle) : sous Linux par `exec` (`std::os::unix::process::CommandExt`, sûr), sous Windows par un processus enfant dont il attend la fin et rend le code de sortie | `project.bundle.cpu.x86_64_levels` (défaut `[base, v3]`), `project.bundle.cpu.select` (`relaunch` par défaut, `off`) |
 | aarch64 hors Apple (Windows, Linux, Android) | un exécutable au niveau de base de la cible | aucune ; noyaux choisis à l'exécution | — |
 
 La relance coûte un démarrage de processus ; `bench/demarrage-premier-lancement` la mesure sous Linux et
@@ -289,7 +289,7 @@ contenu, affiche une fenêtre qui dit de déplacer le dossier entier, au lieu de
 | notariser, contrôler en local | SmartScreen : aucune procédure ; `signtool verify /pa` | — | `notarytool`, `stapler`, `syspolicy_check` | — | — | `check` sans envoi | macOS mesuré ici |
 | séparer les symboles | `.pdb` | `.dwp` (DWARF séparé), lien de débogage | `.dSYM` par `dsymutil` | kit | — | aucun | macOS mesuré ici |
 | relancer au niveau v3 | processus enfant | `exec` | sans objet | sans objet | sans objet | `cpu.select = off` | conçu sans être mesuré |
-| écrire un minidump | x86-64 : `minidump-writer` ; aarch64 : `t3dd_windows_crash_bridge` | x86-64 : `minidump-writer` ; aarch64 : `minidump-writer` (« non testé » chez l'auteur : banc d'abord) ; Android : `minidump-writer` (« non testé ») | macOS aarch64 et x86-64 : `minidump-writer` ; iOS : non écrit chez l'auteur → rapport texte seul | kit | web : perdu | rapport texte seul (pile du fil fautif lue par le gestionnaire, partie 030, §3.51) | macOS mesuré ici ; autres conçus |
+| écrire un minidump | x86-64 : `minidump-writer` ; aarch64 : `t3dd_crash_bridge` | x86-64 : `minidump-writer` ; aarch64 : `minidump-writer` (« non testé » chez l'auteur : banc d'abord) ; Android : `minidump-writer` (« non testé ») | macOS aarch64 et x86-64 : `minidump-writer` ; iOS : non écrit chez l'auteur → rapport texte seul | kit | web : perdu | rapport texte seul (pile du fil fautif lue par le gestionnaire, partie 030, §3.51) | macOS mesuré ici ; autres conçus |
 | dossier des données du joueur | `%LOCALAPPDATA%` | `$XDG_DATA_HOME` ; Android : stockage interne | `~/Library/Application Support` ; conteneur sous bac à sable | kit | navigateur : `WebStorage` | aucun : un dossier absent est un fait absent, le jeu le dit | macOS mesuré ici |
 
 ### 3.12 Très petite et très grosse machine (DEC-105, DEC-141)

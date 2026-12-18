@@ -30,7 +30,7 @@ Index : [jeu livré](025-jeu-livre-sommaire-et-validation.md)
 | Exigence du brief | Prise en compte |
 |-------------------|-----------------|
 | étapes du build, ce que chacune produit, ce qui est réutilisé | partie 027, §3.5 (table des étapes) et §3.6 (empreintes) |
-| profils : développement, livraison, profilage | partie 027, §3.8 : `dev` (développement), `game-release` (livraison, existe), `game-profiling` (neuf : `game-release` plus symboles, pour Tracy et les bancs livrés) |
+| profils : développement, livraison, profilage | partie 027, §3.8 : `dev` (développement), `game-release` (livraison, existe), `profiling` (existe, `Cargo.toml` racine, `workspace.md` partie 003 ligne des profils : `release` plus symboles) et `game-profiling` (neuf : hérite de `profiling`, ne change que la stratégie de panique, `unwind`, DEC-204) |
 | niveau de processeur et sélection au lancement (T-BUILD-2, DEC-096) | partie 027, §3.9 |
 | réglages laissés au joueur, réservés à l'auteur | partie 030, §3.42 (droits `writer` de `reglages.md`) |
 | commandes exposées, fermeture de l'accès | partie 030, §3.41 (sorties de DEC-113, liste de l'auteur, console de DEC-144) |
@@ -107,7 +107,7 @@ ci-dessous.
 | cuisson de livraison `cook.release`, `cook.release.control`, `cook.release.seal`, `cook.release.report` ; réglages `cook.release.*` et `cook.pack.*` (dont zstd 19) | 018, parties 012 et 015 | l'étape `cook` de la commande appelle ces trois commandes, dans cet ordre ; aucune cuisson à nous |
 | montage `io.mount` avec priorité, vérification des tables par la clé du projet (`io.trust.project_key`), source téléchargée, cache d'installation, installation d'avance, HTTPS par `rustls` sans C | 017, parties 010, 013, 014 | lecture des parties de correctif (priorité), mise à jour sur notre canal (installation d'avance), transport de l'envoi des rapports |
 | crate-frontière `t3dd_zstd_c_bridge` (décompression ; `compress_to` sous l'option `encode`) | 017, §10 | le correctif de l'exécutable ; une fonction de plus demandée (D-11) |
-| écriture durable (fichier à côté, synchronisation, renommage, synchronisation du dossier) | `scene.md` §3.13 (partie 005) | l'échange du manifeste actif (partie 028, §3.21), l'écriture des rapports de plantage (partie 030) ; l'aide est appelée, jamais recopiée ; si elle vit dans `t3dd_scene`, D-12 demande qu'elle descende au socle |
+| l'écriture d'un fichier par une commande : fichiers temporaires verrouillés et synchronisés, copies gardées, relevé de reprise, dossiers synchronisés, renommages | `crates/t3dd_command/src/persist.rs` (`StorageBackend`, `NativeFiles`, `StorageCalls::write`, `StorageCalls::rename`) | l'échange du manifeste actif (partie 028, §3.21), `steps.json` (partie 027), les rapports de plantage (partie 030) ; appelé, jamais recopié |
 | hôte des mods (`t3dd_wasm_host`, vide), `wasmtime` 50 au manifeste | `tools/crates.tsv`, `Cargo.toml` | rien ici ; D-9 à `code-de-jeu.md` |
 | module `link`, catalogue avec ou sans textes, `session.info` qui dit la sortie | `commandes.md` §3.2.3 | sortie `test` : `link` présent et éteint ; `production` : absent |
 
@@ -128,7 +128,7 @@ ci-dessous.
 | droits des réglages, fichier du joueur | `reglages.md` | appelé |
 | sorties, module `link`, grammaire des commandes, travaux | `commandes.md` | appelé |
 | profils de Cargo du manifeste racine, `dev.shipped_build.check` | `workspace.md` | une ligne partagée (profil `game-profiling`) ; demande D-10 |
-| gestionnaire de plantage, veilleur, rapport, accord, envoi | ce design (`t3dd_crash`, `t3dd_windows_crash_bridge`) | écrit |
+| gestionnaire de plantage, veilleur, rapport, accord, envoi | ce design (`t3dd_crash`, `t3dd_crash_bridge`) | écrit |
 | client de mise à jour de notre canal | ce design (`t3dd_update`) | écrit |
 | hôte des mods | `code-de-jeu.md` | demande D-9 |
 | écriture d'une sauvegarde | `mecaniques-de-jeu.md` sur `scene.md` §3.13 | renvoi |
@@ -149,25 +149,25 @@ promesse.
 | D-5 | 018 (§3.37, registre embarqué) | écrire dans les 2 octets de bourrage de chaque entrée du registre embarqué le **rang du conteneur** qui l'emporte (rang dans la liste du manifeste) | index racine de Q-7 sans structure neuve | `jeu-livre-demarrage` |
 | D-6 | 018 (§3.37, manifeste `game.t3dm`) | quatre champs : `release_version` (u64, croissant d'une livraison à l'autre), `expires_unix_s` (u64, 0 = jamais), par conteneur `priority` (i16, explicite) et `role` (`base`, `patch`, `boot`) ; et une section `app_files` (chemin relatif, taille, empreinte BLAKE3, sorte `executable` ou `resource`, correctifs offerts : empreinte de départ → nom du fichier `.zst`), écrite par `t3dd_bundle` au scellé (partie 028, §3.23) | EX-11 ; refus d'un retour en arrière (TUF) | `jeu-livre-correctifs-outil` |
 | D-7 | 018 (§3.34) | une **classe d'étendue « démarrage »** : les étendues du paquet de démarrage et des paquets lus avant la première image dans les traces enregistrées prennent le codec `cook.pack.boot_codec` (défaut `lz4`, choix `none`), sous le plafond `cook.pack.boot_class_max_bytes` ; l'auteur force la classe d'un asset, jamais un niveau | Q-6 (DEC-343) | aucun (018 l'écrit) |
-| D-8 | 018 (§3.30, §3.32) et 017 (§3.15) | **la partie de correctif** : un conteneur livré de drapeau neuf `patch` peut avoir `file_count > 1` ; le fichier 0 est lui-même, les fichiers 1 à n sont des conteneurs de base nommés par leur nom et leur `content_root` ; une étendue inchangée porte `file` ≥ 1 et son décalage dans la base ; 017 l'accepte pour un conteneur `patch` (et seulement lui) après avoir vérifié que chaque fichier de base monté a le `content_root` attendu ; 018 expose son écrivain de table (`ContainerWriter`) à `t3dd_bundle` | DEC-344 (recouvrement à la lecture, aucun fichier recomposé) | `jeu-livre-correctifs-outil` |
-| D-9 | `code-de-jeu.md` (`t3dd_wasm_host`) | sur Apple, iOS et consoles, l'hôte des mods exécute par **Pulley** par défaut (cible `pulley64`, option `pulley` de `wasmtime`) ; la compilation native est un réglage `mods.execution` (`interpreter` par défaut sous Apple, `native` ailleurs), dont le choix `native` sous Apple demande le droit `allow-jit` que la commande assemble ; le cache des modules compilés en bytecode vit dans `<cache>/<data_folder>/mods/` | DEC-343 (Q-16) | `jeu-livre-signature-apple` (assemblage du droit) |
+| D-8 | 018 (§3.30, §3.32) et 017 (§3.15) | **la partie de correctif** : un conteneur livré de drapeau neuf `patch` peut avoir `file_count > 1` ; le fichier 0 est lui-même ; les fichiers 1 à n sont des conteneurs de base nommés par leur nom et leur `content_root` ; une étendue réutilisée porte le drapeau `by_identity`, le rang du conteneur de base, son empreinte, et un décalage nul ; 017 l'accepte pour un conteneur `patch` (et seulement lui), vérifie le `content_root` de chaque base montée, et trouve l'étendue par son empreinte dans la table de la base installée (index trié des préfixes d'empreinte, bâti au montage) ; 018 expose son écrivain de table (`ContainerWriter`) à `t3dd_bundle` | DEC-344 (recouvrement à la lecture, aucun fichier recomposé, aucun décalage d'une version ancienne, partie 028 §3.16.2) | `jeu-livre-correctifs-outil` |
+| D-9 | `code-de-jeu.md` (`t3dd_wasm_host`) | sur Apple, iOS et consoles, l'hôte des mods interprète par défaut (Pulley d'ici le banc Pulley contre Wasmi, DEC-353) ; la compilation à la volée est un réglage de l'auteur `mods.execution = native`, **éteint par défaut** (DEC-350), dont le choix sous macOS demande le droit `allow-jit` que la commande assemble ; mods en composants WebAssembly (WIT), temps compté en carburant, aucun état propre en mémoire WebAssembly (DEC-353) ; le cache des modules compilés en bytecode vit dans `<cache>/<data_folder>/mods/` | DEC-343 (Q-16), DEC-350, DEC-353 | `jeu-livre-signature-apple` (assemblage du droit) |
 | D-10 | `workspace.md` (`xtask/src/shipped_build.rs`) | rendre la fonction de règle de `dev.shipped_build.check` appelable par `t3dd_bundle` (bibliothèque `shipped_rules` d'outillage, ou déplacement dans `t3dd_project`) pour que l'étape `verify` prouve la même règle sur un jeu, sans copie | aucun doublon | `jeu-livre-socle-commande` |
 | D-11 | 017 (`t3dd_zstd_c_bridge`) | une fonction `decompress_with_prefix(dst, src, prefix, window_log_max)` (référence de préfixe de libzstd, le mécanisme de `--patch-from`) et, sous l'option `encode`, `compress_with_prefix(dst, src, prefix, level, window_log)` ; même dossier `unsafe` (aucun chez nous : la crate `zstd` l'offre) | DEC-344 (exécutable) | `jeu-livre-binaire-correctif` |
-| D-12 | `scene.md` (§3.13) | si l'aide d'écriture durable vit dans `t3dd_scene`, la descendre au socle (`t3dd_base` ou `t3dd_user_folders`) sous le nom `write_durably(path, bytes)` | `t3dd_crash` et `t3dd_update` ne dépendent pas de la scène | `jeu-livre-plantage`, `jeu-livre-mise-a-jour` |
 | D-13 | `commandes.md` (§9.3) | aucun verbe neuf : toutes les commandes de ce design prennent des verbes de la liste fermée (`run`, `check`, `generate`, `read`, `approve`, `reject`…) ; un domaine de module neuf `crash` et un `update` (modules de même nom) ; rien à réserver | — | — |
 | D-14 | 017 (§3.15) | un emplacement de montage « à un décalage de base dans un fichier » (`MountLocation::PathAt { path, base_offset }`) : les décalages de la table s'ajoutent à `base_offset` | conteneurs rangés sans compression dans un APK (Android), lus sans copie | `jeu-livre-mobiles` |
 | D-15 | `commandes.md` (registre des codes) | un code `command.not_open_to_player` : une commande appelée par du texte dans un jeu livré hors de la liste `project.bundle.player_commands` ; une ligne du registre des codes, écrite par le lot `jeu-livre-socle-commande` comme ligne partagée | DEC-300 point 3 | `jeu-livre-socle-commande` |
+| D-16 | `core.md` (`t3dd_engine`, `main` généré par `t3dd_project`) | la **relance au niveau `x86-64-v3`** (partie 027, §3.9) : une fonction de la façade, appelée la première dans le `main` généré, avant tout réglage ; elle lit les capacités, cherche `<nom>-v3` à côté, relance par `exec` (Linux) ou par un processus enfant attendu (Windows), pose `T3DD_CPU_LEVEL=v3` ; essai `relaunch_never_loops` | T-BUILD-2, DEC-096 ; un seul propriétaire pour le code qui vit dans le jeu | `jeu-livre-niveaux-cpu` (essai de bout en bout) |
 
 ## 2.7 Brevets
 
 **Règle** (DEC-332, DEC-344) : aucune technique brevetée ; une autre voie, nommée. **Limite** : la
 revendication 1 seule a été lue par la recherche (023 §6, 024 §5) ; ce n'est pas un avis juridique ; le
-conseil (DEC-214) confirme. La liste du conseil reçoit ces dix entrées (Q-14).
+conseil (DEC-214) confirme. La liste du conseil reçoit ces onze entrées (Q-14) : les dix de la table de livraison et le brevet rANS de la dernière ligne.
 
 | Brevet (titulaire, octroi) | Ce que couvre la revendication 1 | Notre voie, et pourquoi elle est autre |
 |-----------------------------|----------------------------------|-----------------------------------------|
-| US 11,709,810 B1 (Valve, 2023-07-25) | le client reçoit un morceau neuf sans le morceau commun, reçoit des décalages, **recompose** la version 2 du fichier | aucun fichier n'est recomposé : la partie de correctif est un fichier neuf, immuable ; une étendue inchangée est **lue** dans le fichier de base, au moment de la lecture, par une entrée de table (D-8) |
-| US 11,157,472 B1 (Valve, 2021-10-26) | un serveur génère un manifeste de décalages entre portions de deux versions d'un fichier | aucun manifeste de décalages entre deux versions d'un même fichier : la table d'une partie de correctif dit, pour chaque étendue, le fichier et la position où elle est **déjà** ; aucune portion n'est comparée |
+| US 11,709,810 B1 (Valve, 2023-07-25) | le client reçoit un morceau neuf sans le morceau commun, reçoit des décalages, **recompose** la version 2 du fichier | aucun décalage reçu pour l'ancien contenu ; aucun fichier recomposé : une étendue réutilisée est renvoyée par son empreinte et lue, au moment de la lecture, à la place que donne la table **installée** de la base (D-8) ; analyse élément par élément : partie 028, §3.16.2 |
+| US 11,157,472 B1 (Valve, 2021-10-26) | un serveur génère un manifeste de décalages d'octets : portion de la version 1 contenue dans la version 2 et portion de la version 2 absente de la version 1 | ni serveur qui calcule, ni décalage d'une version ancienne : la table de la partie nomme une étendue réutilisée par son empreinte et l'identité de son conteneur ; les seuls décalages écrits sont ceux des étendues neuves dans la partie neuve ; aucune « version 2 » d'un même fichier n'existe ; analyse élément par élément : partie 028, §3.16.2 ; repli V2 par `project.patch.extent_reuse = off` |
 | US 11,886,391 B2, US 12,443,570 B2 (Valve) | repérer dans une version des valeurs qui sont des décalages vers le même fichier, délimiter des portions autour | aucun repérage de pointeurs : l'index est séparé des données et écrit par la cuisson |
 | US 11,070,618 B2 (Valve) | dictionnaires générés pour des portions de deux versions, différence comparée à un seuil | les dictionnaires de 018 sont entraînés par sorte sur un échantillon, jamais entre deux versions ; `--patch-from` prend l'ancien exécutable entier comme préfixe, sans seuil ni dictionnaire par portion |
 | US 12,003,580 (Valve, 2024-06-04) | choix **par portion** entre « conversion » et « telle quelle » selon un seuil de similarité | le correctif de l'exécutable est un seul flux zstd sur le fichier entier ; aucune portion, aucun seuil ; les données ne sont jamais différenciées, seulement remplacées par étendue |
@@ -214,7 +214,7 @@ mise à jour emploie (le lot `jeu-livre-mise-a-jour` attend `io-telechargement`,
 | `CL-2` archives absentes | le jeu ne trouve aucun `game.t3dm` : fenêtre « contenu introuvable » qui dit où il a cherché, jamais un jeu vide |
 | `CL-3` dossier de base d'un Mac | aucun fichier marqueur : le contenu est cherché par `content_locations` |
 | `CL-4` chemins de recherche des bibliothèques | aucune bibliothèque dynamique du moteur ; rien à retirer |
-| `CL-5` plusieurs architectures | `lipo` réunit deux exécutables compilés en parallèle ; poids publié (`bench/build-application`) |
+| `CL-5` plusieurs architectures | aarch64 seul par défaut sous macOS (DEC-350) ; si l'auteur ajoute x86_64, `lipo` réunit deux exécutables compilés en parallèle ; poids publié (`bench/build-application`) |
 | `CL-6` fichier de configuration nouveau | publié avec avertissement nommé (DEC-300 point 8) |
 | `CL-7` fichier mal classé | la classification de `stage` est unique et listée au rapport |
 | `CL-8` clé inconnue au montage | montage en attente nommé (`waiting_key`, D-4) |
@@ -302,6 +302,7 @@ mise à jour emploie (le lot `jeu-livre-mise-a-jour` attend `io-telechargement`,
 7. US 11,307,841 B2 (Sony) ;
 8. US 12,169,706 B2 (Sony) ;
 9. US 10,360,017 B1 (Microsoft) ;
-10. US 2024/0082706 A1 (Activision, demande).
+10. US 2024/0082706 A1 (Activision, demande) ;
+11. US 11,234,023 B2 (Microsoft, décodeur rANS).
 
 Le conseil lit aussi, pour la mise à jour, le cache d'installation de 017 §3.40 contre les numéros 1 et 2.

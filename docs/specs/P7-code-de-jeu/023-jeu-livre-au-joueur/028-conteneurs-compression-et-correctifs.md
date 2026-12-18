@@ -87,17 +87,23 @@ fois, jamais modifié. Elle porte :
 
 - **les paquets qui ont changé** entre la livraison N−1 et la livraison N, chacun avec une entrée de paquet
   complète ;
-- pour chaque étendue d'un paquet changé : si une étendue de **même empreinte** existe déjà dans un
-  conteneur de base installé, l'entrée de la table la **désigne** (`file` ≥ 1, décalage dans ce fichier de
-  base) ; sinon, l'étendue est **écrite dans la partie** (`file` = 0) ;
-- dans sa liste `files`, les conteneurs de base qu'elle désigne, chacun avec son nom et son `content_root`
-  attendu ;
+- pour chaque étendue d'un paquet changé : si elle est **neuve**, elle est **écrite dans la partie**
+  (`file` = 0, décalage **dans la partie**) ; si une étendue de **même empreinte** existe dans un conteneur de
+  base, l'entrée la **renvoie par identité** : drapeau `by_identity`, rang du conteneur de base dans la liste
+  `files`, empreinte BLAKE3 de l'étendue, champ `offset` à zéro. **Aucun décalage d'une version ancienne
+  n'est écrit ni envoyé** ;
+- dans sa liste `files`, les conteneurs de base qu'elle renvoie, chacun nommé par son nom et son
+  `content_root` (identité du conteneur, pas une position) ;
 - le paquet de démarrage neuf si le registre a changé (un rang de conteneur au moins change dès qu'un
   paquet passe dans la partie).
 
 **Lecture par recouvrement.** La partie est montée avec une priorité plus haute que la base (champ
 `priority` du manifeste, D-6 ; `MountSpec::priority` de 017). Pour un paquet présent dans les deux, la
-partie répond. Une étendue désignée dans la base se lit **directement dans le fichier de base**, à sa place.
+partie répond. Pour une étendue renvoyée par identité, 017 cherche l'empreinte dans la table du conteneur de
+base **installé chez le joueur** (index trié des préfixes d'empreinte de ses étendues, bâti au montage, 12
+octets par étendue, empreinte entière comparée ensuite) et lit l'étendue à la place que **cette table-là**
+donne. La position vient de la base installée, écrite par la cuisson de la livraison de base ; la partie ne
+la porte pas.
 Aucun fichier n'est recomposé ; aucune donnée n'est copiée ; aucun octet existant n'est réécrit.
 
 **Granularité.** L'unité de changement est l'**étendue** (64 Kio à 256 Kio décodés, 018 §3.32) ; l'unité de
@@ -113,30 +119,53 @@ reconstruit chez le joueur ; aucun assemblage par le serveur.
 1. lire le manifeste et les tables de la livraison N−1 (gardée dans `<sortie>/releases/<version>/`, 018
    garde les manifestes des `cook.release.keep` dernières livraisons) et ceux de la livraison N (sortie de
    `cook.release.seal`) ;
-2. bâtir l'ensemble des empreintes d'étendues de N−1 (`ContentHash` → fichier, décalage) ;
+2. bâtir l'ensemble des empreintes d'étendues des conteneurs de base (`ContentHash` → rang du conteneur), sans aucune position ;
 3. pour chaque paquet de N dont la liste d'empreintes diffère de N−1 : écrire son entrée et ses étendues
    comme dit plus haut ;
 4. écrire la partie par l'écrivain de table de 018 (`ContainerWriter`, D-8), la signer par la graine de
    livraison (`cook.release.key_seed`, 018 §3.36) ;
 5. écrire le manifeste N : il garde les conteneurs de base, ajoute la partie avec la priorité
    `max(priorités) + 1`, son rôle `patch`, la `release_version` N, l'expiration ; le signer ;
-6. rendre le rapport : octets écrits dans la partie, octets désignés dans la base, espace mort ajouté,
+6. rendre le rapport : octets écrits dans la partie, octets renvoyés par identité, espace mort ajouté,
    couches de correctif empilées.
 
 **Déterminisme.** Deux fabrications des mêmes entrées donnent les mêmes octets (essai
 `patch_is_byte_identical_twice`) : l'ordre des paquets est celui de la table de N, l'ordre des étendues
 écrites celui des paquets.
 
+#### 3.16.2 La voie par identité face aux revendications 1 relevées (analyse, pas un avis juridique)
+
+Revendications résumées par la recherche (023 §6, 024 §5, texte de l'office américain lu le 2026-12-18).
+
+| Élément de la revendication 1 | US 11,157,472 (Valve) | Notre voie |
+|-------------------------------|------------------------|------------|
+| (a) un serveur qui produit | un **serveur** génère le manifeste | l'outil de l'auteur, chez l'auteur ; le serveur héberge des fichiers statiques (§3.18) |
+| (b) un manifeste de **décalages d'octets** | le manifeste porte des décalages | la table de la partie ne porte **aucun décalage d'une version ancienne** : une étendue réutilisée est nommée par son empreinte et l'identité de son conteneur ; les seuls décalages écrits sont ceux des étendues neuves **dans la partie neuve** |
+| (c) décalages d'une portion de la version 1 contenue dans la version 2, et d'une portion de la version 2 absente de la version 1 | positions des deux portions dans les deux versions d'un **même fichier** | il n'existe pas de « version 2 du fichier » : la partie est un fichier neuf, la base un autre, inchangé ; aucune position de la base n'est calculée ni transmise |
+| (d) envoi du manifeste et de la portion neuve à un client qui a la portion ancienne | oui | le client reçoit la partie et le manifeste du jeu ; il trouve lui-même la position d'une étendue dans **sa** table installée, comme pour toute lecture |
+
+| Élément de la revendication 1 | US 11,709,810 (Valve) | Notre voie |
+|-------------------------------|------------------------|------------|
+| le client reçoit un morceau neuf sans le morceau commun | oui | oui pour les étendues neuves : élément présent |
+| le client reçoit des **décalages** | oui | **non** : aucune position reçue pour l'ancien contenu |
+| le client **recompose** le fichier de la version 2 avec le morceau neuf, le morceau commun et les décalages | oui | **non** : aucun fichier n'est écrit ni recomposé ; chaque lecture va à l'étendue là où elle est |
+
+**Conclusion de l'analyse** : au moins un élément de chaque revendication 1 manque (b et c pour la
+première, les deux derniers pour la seconde). Le conseil (DEC-214) confirme avant toute vente. **Repli
+écrit** : le réglage `project.patch.extent_reuse` (`by_identity` par défaut, `off`) ; `off` est la voie V2 de
+023 §6.4 (partie neuve complète : chaque paquet changé y est écrit avec **toutes** ses étendues, aucun
+renvoi vers la base). Basculer ne demande aucun code de plus : les essais couvrent les deux valeurs.
+
 #### 3.16.1 Un correctif, chiffre par chiffre (exemple de calcul, pas une mesure)
 
 Livraison N−1 : un conteneur de base `world.t3c` de 2 Gio, 10⁴ paquets, environ 10⁵ étendues. Livraison N :
 une texture couleur de 4 096² change (mip 0 retouché) et un son neuf est ajouté.
 
-| Élément | Dans la partie de correctif | Désigné dans la base |
+| Élément | Dans la partie de correctif | Renvoyé dans la base |
 |---------|-----------------------------|----------------------|
 | entrée du paquet de la texture (64 octets) et ses 14 entrées d'étendues (96 octets chacune) | oui | — |
 | étendue du mip 0 changé (256 Kio décodés, environ 180 Kio sur le disque après zstd 19, valeur d'exemple) | oui | — |
-| 13 autres étendues de la texture | — | oui (`file` = 1) |
+| 13 autres étendues de la texture | — | oui (renvoi par identité : rang de `world.t3c` et empreinte, aucun décalage) |
 | paquet du son neuf, ses étendues | oui | — |
 | paquet de démarrage (registre : deux rangs de conteneur changés) | oui (quelques centaines de Kio pour 10⁴ assets) | — |
 | manifeste N | fichier à part, quelques Ko | — |
@@ -232,7 +261,7 @@ Le module `update` vit dans le jeu, éteint au repos. Ses états :
 | `verifying` | signature, version, expiration (§3.19) | refus nommé ou `planning` |
 | `planning` | liste des conteneurs et des fichiers de l'application absents du cache d'installation ; comparaison « parties » contre « base fusionnée » (§3.20) | plan : octets, fichiers |
 | `installing` | chaque conteneur à télécharger est monté comme source téléchargée de 017 (`MountLocation::Url`) et son contenu entier est mis dans le **plan d'installation d'avance** de 017 (§3.41 de 017) ; les fichiers de l'application suivent §3.23 | `update.progress` |
-| `ready` | tout est là et vérifié ; le manifeste neuf est écrit **à côté** de l'actif (`game.t3dm.next`) par l'écriture durable (D-12) | `update.ready` |
+| `ready` | tout est là et vérifié ; le manifeste neuf est écrit **à côté** de l'actif (`game.t3dm.next`) par `t3dd_command::persist` (`crates/t3dd_command/src/persist.rs` : `StorageCalls::write` puis `StorageCalls::rename` sur `NativeFiles`, fichiers temporaires synchronisés, dossiers synchronisés, renommages) | `update.ready` |
 | `active` (au lancement suivant) | la façade trouve `game.t3dm.next` valide, l'échange avec `game.t3dm` (renommage durable), garde l'ancien sous `game.t3dm.previous` | `update.applied` |
 
 - **Reprise** : une coupure à toute étape laisse l'ancien état actif ; le cache d'installation de 017 rejoue

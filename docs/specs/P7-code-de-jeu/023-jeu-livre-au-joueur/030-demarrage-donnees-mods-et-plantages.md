@@ -9,8 +9,8 @@ ce que le jeu livré fait **avant** et **autour** de cet ordre, et ce qu'il ne f
 | Temps | Ce qui se passe | Qui | Coût visé |
 |-------|-----------------|-----|-----------|
 | 0 | le système charge un exécutable lié statiquement : aucune bibliothèque dynamique du moteur (022 §3.1 [S10] : chaque bibliothèque allonge le lancement) | système | celui du système |
-| 1 | `main` généré : si `T3DD_CPU_LEVEL` est absent et que le niveau v3 est livré et porté, relance (partie 027, §3.9) | `t3dd_bundle` (code généré dans le jeu par le gabarit) | un démarrage de processus, x86-64 seulement |
-| 2 | `main` : si l'argument `--t3dd-crash-monitor` est présent, entrée du veilleur et fin (partie 030) | `t3dd_crash::enter_monitor_if_asked` (D-1 c) | aucun pour le jeu |
+| 1 | `main` généré : si `T3DD_CPU_LEVEL` est absent et que le niveau v3 est livré et porté, relance (partie 027, §3.9) | `core.md` seul (fonction de relance et `main` généré, demande D-16 ; le comportement est fixé partie 027, §3.9) | un démarrage de processus, x86-64 seulement |
+| 2 | `main` : si l'argument `--t3dd-crash-monitor` est présent, entrée du veilleur et fin (partie 030) | `t3dd_crash::enter_monitor_if_asked`, appelée par le `main` généré de `core.md` (D-1 c) | aucun pour le jeu |
 | 3 | le module `crash` lance le veilleur **en parallèle** de la suite ; le jeu ne l'attend pas | `t3dd_crash` | aucun sur le chemin |
 | 4 | étapes 1 à 8 de `core.md` §3.7 : faits de la machine, dossiers de la personne, déclarations, réglages (table cuite et fichier du joueur, aucun texte TOML : `reglages.md` §3.11), ordonnanceur, préparation des modules | façade | aucun fichier de configuration analysé en texte |
 | 5 | le module `streaming` monte le manifeste et le conteneur de démarrage seulement (partie 028, §3.14) | 017 | deux lectures de table |
@@ -144,7 +144,7 @@ Ce que ce design ajoute :
 
 | L'app de référence fait | Nous faisons | Gain attendu | Essai |
 |-------------------------|--------------|--------------|-------|
-| tout réglage non marqué « triche » se règle par un fichier posé chez le joueur (`LVR-F14`) | seuls les réglages déclarés `writer = player` | un joueur ne règle que ce que l'auteur lui laisse | `player_file_cannot_raise_author_setting` ; banc `bench/reglages` de `reglages.md`, scénario « fichier du joueur » (réemployé, aucun banc neuf) |
+| tout réglage non marqué « triche » se règle par un fichier posé chez le joueur (`LVR-F14`) | seuls les réglages déclarés `writer = player` | un joueur ne règle que ce que l'auteur lui laisse | `player_file_cannot_raise_author_setting` ; bancs existants `prep-reglages-formats` et `prep-reglages-lecture` de `reglages.md` (réemployés, aucun banc neuf) |
 
 ### 3.43 Les mods (Q-9, Q-16, DEC-203, DEC-343)
 
@@ -152,10 +152,14 @@ Ce que ce design ajoute :
   rien d'autre n'est lu (aucun fichier libre ne remplace un asset : DEC-300 point 6).
 - **Qui les charge** : l'hôte de `code-de-jeu.md` (`t3dd_wasm_host`) ; ce design ne fixe que le dossier,
   le droit d'Apple et l'interdit de code natif (T-NON-43).
-- **Exécution** : Pulley (interpréteur de Wasmtime) par défaut sous Apple, iOS et consoles : ni
-  `allow-jit` ni `allow-unsigned-executable-memory` (docs.wasmtime.dev, lu le 2026-12-18) ; environ 10 fois
-  plus lent que la compilation native (même source ; mesure tierce sur M4 Max, Wasmtime 49.0.3). Ailleurs,
-  compilation native. Réglage `mods.execution` (demande D-9).
+- **Forme** (DEC-353, renvoi à `code-de-jeu.md`) : composants WebAssembly décrits en WIT, liaisons générées,
+  un appel par mod et par pas ; temps compté en instructions (carburant de Wasmtime), identique sur serveur et
+  clients ; aucun état propre en mémoire WebAssembly : l'état vit dans des composants du monde.
+- **Exécution** : interprétée sous Apple, iOS et consoles, par Pulley d'ici que le banc de `code-de-jeu.md`
+  tranche entre Pulley et Wasmi (DEC-353) : ni `allow-jit` ni `allow-unsigned-executable-memory`
+  (docs.wasmtime.dev, lu le 2026-12-18) ; environ 10 fois plus lente que la compilation native (même source).
+  La compilation à la volée (`mods.execution = native`) est un **réglage de l'auteur, éteint par défaut**
+  (DEC-350) ; ailleurs le choix appartient à `code-de-jeu.md` (demande D-9).
 - **Le droit** : le choix `native` sous macOS fait assembler `com.apple.security.cs.allow-jit` à l'étape
   `sign` (§3.27 de la partie 029) et le rapport le dit (Gatekeeper plus strict envers un programme qui
   porte ce droit, 023 §2.3 [S4]).
@@ -205,7 +209,7 @@ Linux sur ARM64 couverts maintenant.
    ├ lance le veilleur (--t3dd-crash-monitor <jeton>)  ├ attend sur le canal, sans réveil
    ├ ouvre le canal (minidumper : client)              │
    └ pose le gestionnaire (crash-handler,              │
-     ou t3dd_windows_crash_bridge sur Windows ARM64)   │
+     ou t3dd_crash_bridge sur Windows ARM64)   │
  plantage : signal ou exception                        │
    ├ remplit le contexte (fil fautif, registres)  ───▶ ├ écrit le minidump du processus EXTERNE
    ├ ajoute les dernières lignes du journal,           │   (minidump-writer, ou MiniDumpWriteDump)
@@ -228,7 +232,7 @@ livrer.
 | démarrage | `prepare` : réserve le tampon de contexte et lance le veilleur ; `install` : pose le gestionnaire |
 | éteint (`crash.enabled = false`) | aucun gestionnaire, aucun veilleur, aucune mémoire réservée |
 | absent | ni compilé ni lié ; `--t3dd-crash-monitor` refusé comme argument inconnu |
-| sous le débogueur | le gestionnaire n'est pas posé si `crash.skip_under_debugger` (défaut vrai) et qu'un débogueur est attaché (lu par l'état du processus : `sysctl` `P_TRACED` sous Apple, `/proc/self/status` `TracerPid` sous Linux, `IsDebuggerPresent` sous Windows par la crate-frontière) |
+| sous le débogueur | le gestionnaire n'est pas posé si `crash.skip_under_debugger` (défaut vrai) et qu'un débogueur est attaché (lu par `t3dd_crash_bridge::debugger_attached` : `sysctl` `P_TRACED` sous Apple, `/proc/self/status` `TracerPid` sous Linux, `IsDebuggerPresent` sous Windows) |
 
 ### 3.49 Le canal et le veilleur
 
@@ -252,9 +256,9 @@ livrer.
 
 | Sorte (`kind`) | Comment | Plateformes |
 |----------------|---------|-------------|
-| `signal` | `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`, `SIGABRT`, `SIGTRAP` par `crash-handler` (pile de secours par fil) | macOS, Linux, Android |
+| `signal` | `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`, `SIGABRT`, `SIGTRAP` par `crash-handler` posé par `t3dd_crash_bridge::install` (pile de secours par fil) | macOS, Linux, Android |
 | `mach_exception` | ports d'exception de Mach par `crash-handler` | macOS, iOS (hors iOS : non écrit chez l'auteur de la crate, rapport texte seul) |
-| `exception` | filtre d'exception non gérée ; `crash-handler` sur x86-64, `t3dd_windows_crash_bridge` sur aarch64 | Windows |
+| `exception` | filtre d'exception non gérée ; `crash-handler` sur x86-64, `t3dd_crash_bridge` sur aarch64 | Windows |
 | `panic_abort` | une panique hors d'un système (le fil principal, un fil dédié) : le crochet de panique de la bibliothèque standard note le message et l'emplacement, puis le processus s'arrête et le gestionnaire écrit le rapport | toutes |
 | `panic_caught` | une panique attrapée dans un système (DEC-204) : le jeu continue ; le module ajoute une entrée au fichier `crash/caught.json` (système, message, nombre) ; **aucun dump** ; elle part avec le rapport suivant si le joueur l'accepte | toutes |
 | `vanished` | fin du jeu sans plantage signalé (§3.49) | toutes |
@@ -268,18 +272,19 @@ titulaire de licence ; chez nous, toujours un rapport.
 - **Écrit par le veilleur**, pour un processus externe : `minidump-writer` 0.15.0 (MIT) sous macOS (aarch64,
   x86-64), Linux x86-64, Windows x86-64 (✅ chez l'auteur) ; Linux aarch64 et Android (⚠️ « non testé »
   chez l'auteur) : employé, avec `bench/plantage-minidump` comme preuve avant la première livraison sur ces
-  cibles ; Windows aarch64 (⭕ « non écrit ») : `t3dd_windows_crash_bridge` (§3.55).
+  cibles ; Windows aarch64 (⭕ « non écrit ») : `t3dd_crash_bridge` (§3.55).
 - **Contenu** : liste des modules chargés (nom, adresse, identifiant de construction), fils, registres,
   piles **nettoyées** (option de `minidump-writer` qui remplace les valeurs qui ne sont pas des pointeurs,
   023 §4.1 [S21]), mémoire autour du pointeur d'instruction fautif (`crash.dump.ip_context_bytes`, défaut
   256) ; **jamais** le tas entier.
 - **Taille** : publiée par `bench/plantage-minidump` ; seuil visé ≤ 2 Mio pour le jeu d'essai (pari).
-- **Repli en processus** (veilleur absent ou pas encore prêt) : le gestionnaire écrit dans le tampon réservé
-  la pile du fil fautif (adresses de retour lues par les pointeurs de cadre, que le profil livré garde :
-  option `-C force-frame-pointers=yes` posée par la commande sur les cibles où elle n'est pas le défaut) et
-  la liste des modules, puis écrit ce tampon dans `crash/<horodatage>/fallback.bin` par des appels du système
-  qui n'allouent pas (`open`, `write`, ou `CreateFileW`, `WriteFile` par la crate-frontière) ; le veilleur
-  du lancement suivant le transforme en rapport lisible.
+- **Repli en processus** (veilleur absent ou pas encore prêt) : par `t3dd_crash_bridge`, le gestionnaire
+  copie dans le tampon réservé les registres du contexte et au plus `crash.fallback.stack_bytes` octets de la
+  pile du fil fautif à partir du pointeur de pile (`copy_stack`), plus la liste des modules relevée au
+  démarrage, puis écrit ce tampon dans `crash/<horodatage>/fallback.bin` par des appels du système qui
+  n'allouent pas (`write_fallback` : `open` et `write`, ou `CreateFileW` et `WriteFile`). Aucune lecture des
+  pointeurs de cadre : `project.crash.read` retrouve les trames par balayage de la pile copiée contre les
+  plages des modules (méthode de repli de Breakpad, que `minidump-unwind` porte), marquées « balayage ».
 
 ### 3.52 Le rapport local, lisible sur place
 
@@ -292,7 +297,7 @@ Dossier `<data>/<data_folder>/crash/<AAAAMMJJ-hhmmss>-<4 chiffres>/` :
 | `minidump.dmp` | §3.51 |
 | `caught.json` | les paniques attrapées depuis le dernier envoi |
 
-- **Écriture durable** (D-12) : un rapport n'est jamais à moitié écrit.
+- **Écriture** par `t3dd_command::persist` (`crates/t3dd_command/src/persist.rs` : `StorageCalls::write` puis `StorageCalls::rename` sur `NativeFiles`, fichiers temporaires synchronisés, dossiers synchronisés, renommages), depuis le veilleur (jamais dans le contexte du signal) : un rapport n'est jamais à moitié écrit.
 - **Réduction des chemins** : le dossier personnel de la personne est remplacé par `~` dans le texte et
   le JSON avant l'écriture (023 §4 recommandation 1, inférence de l'étude) ; le nom de compte ne part pas.
 - **Garde** : `crash.report.keep` (défaut 10 rapports) ; les plus vieux partent (DEC-131).
@@ -338,12 +343,12 @@ Dossier `<data>/<data_folder>/crash/<AAAAMMJJ-hhmmss>-<4 chiffres>/` :
 
 | Cible | Capter | Écrire le dump | Preuve |
 |-------|--------|----------------|--------|
-| `aarch64-pc-windows-msvc` | `t3dd_windows_crash_bridge::install_filter` : `SetUnhandledExceptionFilter` et un gestionnaire vectoriel de dernier recours ; copie de `EXCEPTION_POINTERS` (contexte et enregistrement) dans le tampon réservé ; signal au veilleur par l'événement nommé du canal | dans le **veilleur** : `MiniDumpWriteDump` (bibliothèque DbgHelp du système) sur le processus du jeu, avec `MINIDUMP_EXCEPTION_INFORMATION` (`ClientPointers = TRUE`, adresses lues dans le processus du jeu) ; appels sérialisés (DbgHelp est à un seul fil, Microsoft Learn, lu le 2026-12-18) | essai `windows_arm64_monitor_writes_dump` ; conçu sans être mesuré (aucun Windows sur ARM ici) |
+| `aarch64-pc-windows-msvc` | `t3dd_crash_bridge::install_filter` : `SetUnhandledExceptionFilter` et un gestionnaire vectoriel de dernier recours ; copie de `EXCEPTION_POINTERS` (contexte et enregistrement) dans le tampon réservé ; signal au veilleur par l'événement nommé du canal | dans le **veilleur** : `MiniDumpWriteDump` (bibliothèque DbgHelp du système) sur le processus du jeu, avec `MINIDUMP_EXCEPTION_INFORMATION` (`ClientPointers = TRUE`, adresses lues dans le processus du jeu) ; appels sérialisés (DbgHelp est à un seul fil, Microsoft Learn, lu le 2026-12-18) | essai `windows_arm64_monitor_writes_dump` ; conçu sans être mesuré (aucun Windows sur ARM ici) |
 | `x86_64-pc-windows-msvc` | `crash-handler` | `minidump-writer` | conçu sans être mesuré |
-| `aarch64-unknown-linux-gnu` | `crash-handler` | `minidump-writer` (« non testé » chez l'auteur) | `bench/plantage-minidump` sur une machine Linux ARM64 (image de conteneur sur la machine de mesure, aarch64 natif) **avant** la première livraison ; si le banc échoue, la crate-frontière gagne une branche Linux (lecture de `/proc/<pid>/mem` et `ptrace`), déclarée comme écart |
+| `aarch64-unknown-linux-gnu` | `crash-handler` | `minidump-writer` (« non testé » chez l'auteur) | `bench/plantage-minidump` sur une machine Linux ARM64 (image de conteneur sur la machine de mesure, aarch64 natif) **avant** la première livraison ; si le banc échoue, Linux ARM64 livre le rapport texte et le repli seuls (registres, pile copiée), écart déclaré, et le défaut part chez l'auteur de la crate ; aucune lecture d'un autre processus n'est écrite chez nous |
 | `x86_64-unknown-linux-gnu` | `crash-handler` | `minidump-writer` | conçu sans être mesuré |
 
-**Pourquoi une crate-frontière** : `crash-handler` ne couvre pas Windows ARM64 (tableau du dépôt
+**Pourquoi une crate-frontière, pour toutes les plateformes** : la pose du gestionnaire passe par `crash_handler::make_crash_event`, fonction `unsafe` (docs.rs, `crash-handler` 0.8.1, lu le 2026-12-18) ; l'écriture de repli et la copie de pile se font dans le contexte du signal. De plus, `crash-handler` ne couvre pas Windows ARM64 (tableau du dépôt
 `EmbarkStudios/crash-handling`, lu le 2026-12-18) et `minidump-writer` ne l'a pas écrit ; l'API du système
 est la seule voie (dossier `unsafe` au §10 de la partie 031).
 
