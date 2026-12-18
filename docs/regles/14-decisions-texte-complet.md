@@ -557,3 +557,30 @@ Le mainteneur : « fais moi un questionnaire si tu att des reponse de ma part »
 Question du mainteneur : « coté editor la parti gestion de fichiers, save ..... on en est ou en gros on va pouvoir commencer quand a pouvoir travailler avec l'app ? meme si le moteur avance en parallele ? ». Constat : l'éditeur n'ouvre ni n'enregistre aucun fichier (documents d'exemple, `sample_data`) ; le moteur enregistre et recharge une scène (`scene-L7`, `save_reload_gives_same_world`) ; le pas 11 d'`editeur.md` (document de scène) venait après les pas 3 à 10, le pas 10 attendant le rendu (P3). Questionnaire du 2026-12-15, réponse : « Avancer les fichiers maintenant (Recommandé) ».
 
 Effet : la partie « document de scène » du pas 11 (ouvrir un projet du disque, lister et ouvrir ses scènes, éditer, enregistrer avec l'état modifié, recharger) passe devant les pas 3 à 10, sur la vue provisoire ; elle part comme lot de l'éditeur dès la grille fusionnée (un seul agent sur l'éditeur). La sélection par la carte, les manipulateurs et l'inspecteur tiré de la réflexion gardent leur place au pas 11. Le lot suit la spec `editeur.md` (19.9 le document de scène, 20.5) et le design `editeur.md` ; un amendement dit ce qu'il avance, sans retirer de promesse (DEC-264).
+
+## DEC-323 — finir les specs restantes : méthode (2026-12-18)
+
+Demande du mainteneur, dans ses mots : « on doit faire mieux que unreal… ne jamais copier… tjr sourcer pour ne pas avoir d'allusination… surveiller ce qui existe pour ne jamais faire doublons, si y a des doublons la mission echoue… pas plus de 5 agents sonnet en meme temps ».
+
+Effet : sur la branche `docs/specs-restantes`, chaque sujet restant suit ces étapes :
+
+1. L'étude d'Unreal (`001-etude-reference.md`) est finie et ses `[à vérifier]` sont levés.
+2. Un agent de recherche met à jour l'état de l'art sur internet : techniques récentes, articles, algorithmes, et comment battre Unreal en images par seconde, en mémoire et en beauté.
+3. L'agent qui conduit pose au mainteneur les questions ouvertes, avec des options simples.
+4. La spec pour coder est écrite au format de P1 : une tête `*-sommaire-et-validation.md` et des parties numérotées aux noms clairs.
+
+Chaque affirmation porte sa source : un fichier lu, noté dans la trace locale, ou un lien daté. Ce qui existe déjà (specs validées, crates, sujets voisins) se référence et ne se réécrit pas : un doublon fait échouer la spec. Cinq agents Sonnet au plus tournent en même temps. Le numéro de chantier ne porte jamais de lettre. L'agent qui conduit passe une spec relue à RELUE ; VALIDÉ reste au mainteneur. Une étude est supprimée quand la spec est validée et qu'on est certain de ne plus en avoir besoin.
+
+## DEC-324 — image temporelle : sept réponses (2026-12-18)
+
+Questionnaire sur `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/001-etude-reference.md`, section 14 ; les sept recommandations sont prises.
+
+| Question | Réponse |
+|---|---|
+| Q-1 objets fins | le masque est produit aux niveaux moyens et hauts, éteint aux niveaux bas ; éteint, il ne coûte rien |
+| Q-2 transparence | une image séparée avec transparence pour notre agrandisseur ; un masque simple pour ceux des fabricants |
+| Q-4 profondeur de champ | avant l'agrandissement ; le banc B7 confirme ou change le choix |
+| Q-8 mémoire des agrandisseurs des fabricants | le moteur impose une taille déclarée et un vidage par commande ; la mémoire reste visible |
+| Q-9 agrandissement simple | un agrandisseur comme les autres, derrière le même contrat |
+| Q-11 écran partagé | une mémoire d'image par joueur |
+| Q-12 téléportation | signal explicite du jeu, plus détection quand une grande part des pixels est rejetée |
