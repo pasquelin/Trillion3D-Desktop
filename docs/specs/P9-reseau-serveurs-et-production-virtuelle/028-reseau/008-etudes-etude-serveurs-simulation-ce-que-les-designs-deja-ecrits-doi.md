@@ -1,4 +1,4 @@
-# Étude : le serveur de simulation et le protocole des services en ligne (P9b) — partie 2/2
+# Étude : le serveur de simulation et le protocole des services en ligne (P9) — partie 2/2
 Index : [etude-serveurs-simulation.md](006-etudes-etude-serveurs-simulation.md)
 
 ## 4. Ce que les designs déjà écrits doivent prévoir dès maintenant
@@ -7,10 +7,10 @@ Lecture des designs par recherche de mots-clés seulement : à confirmer à la l
 
 - **`core.md`, rôles de programme (§3.12)** : la ligne `server` dit « une piste `authority` par
   canal ». Prévoir : un état « prêt » et un signal d'arrêt avec délai de grâce (déjà évoqué dans
-  l'étude du 2026-11-18, §8.4) ; ils entrent dans le plan de P9b, pas dans P1.
+  l'étude du 2026-11-18, §8.4) ; ils entrent dans le plan de P9, pas dans P1.
 - **`ecs.md` §3.19 (`World::extract`)** : le passage d'une cellule est aujourd'hui « extraire puis
   insérer ». Le passage en **deux temps** demande de pouvoir **annuler** : la source garde l'entité
-  tant que la cible n'a pas confirmé. À écrire au design de P9b ; à signaler à `ecs.md` comme
+  tant que la cible n'a pas confirmé. À écrire au design de P9 ; à signaler à `ecs.md` comme
   usage, pas comme changement (extraction en lecture + destruction différée).
 - **`scene.md` et `frame.md`** : la photo doit porter l'identité des entités et le format d'état
   d'un joueur, versionné et migrable ; le serveur écrit **le même format** (DEC-137, `T-JEU-17`).
@@ -18,7 +18,7 @@ Lecture des designs par recherche de mots-clés seulement : à confirmer à la l
   `server.channel.*` sont un contrat à droits ; **quotas par commande** (DEC-302 point 3) et
   **durée de reprise** (point 4) sont des réglages.
 - **`reseau.md` (P9, à écrire)** : le jeton de connexion et la table des versions sont partagés
-  avec P9b ; la pertinence par cellule doit prévoir une **avance** et un **rappel d'effet** (§2.7).
+  avec `serveurs.md` ; la pertinence par cellule doit prévoir une **avance** et un **rappel d'effet** (§2.7).
 
 ---
 
@@ -27,7 +27,7 @@ Lecture des designs par recherche de mots-clés seulement : à confirmer à la l
 | Chantier | Ce qui revient |
 |---|---|
 | **P9** (`reseau.md`) | format des paquets ; vérification du jeton ; pertinence par cellule avec avance ; compteur d'appels refusés ; **allumage par défaut** de la détection d'abus ; test de charge d'une partie pleine à chaque version |
-| **P9b** (`serveurs.md`) | programme serveur, canal, passage en deux temps, reprise, spectateurs et rejeu, plan de contrôle gRPC, cycle de vie à la manière d'Agones, photos périodiques, banc de contention |
+| **P9** (`serveurs.md`) | programme serveur, canal, passage en deux temps, reprise, spectateurs et rejeu, plan de contrôle gRPC, cycle de vie à la manière d'Agones, photos périodiques, banc de contention |
 | **Trillion3D Server** | annuaire, appariement, jetons signés, journal de transfert, relais, orchestrateur (au moins un mode sans Kubernetes) ; il importe `t3dd_wire` |
 | **P5** | coût du rejeu physique côté serveur, mesuré (DEC-296) |
 | **P6** | zones = ensembles de cellules (`monde.md`) |

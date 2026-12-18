@@ -2,7 +2,7 @@
 
 Lecture seule, sans code. Rien n'a été compilé, mesuré ni lancé : tout chiffre de performance
 ci-dessous est une hypothèse de calcul ou une valeur publiée par un tiers, jamais une mesure de
-notre moteur. Cette étude sert d'entrée à `reseau.md` (P9), à `serveurs.md` (P9b), au projet
+notre moteur. Cette étude sert d'entrée à `reseau.md` (P9), à `serveurs.md` (P9), au projet
 Trillion3D Server, et aux amendements des sept designs de P1 que demande DEC-136.
 
 Elle fusionne deux recherches faites le 2026-11-18 : l'une sur les techniques de réseau de jeu

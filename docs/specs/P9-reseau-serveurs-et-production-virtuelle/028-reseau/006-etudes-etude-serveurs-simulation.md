@@ -1,7 +1,7 @@
-# Étude : le serveur de simulation et le protocole des services en ligne (P9b)
+# Étude : le serveur de simulation et le protocole des services en ligne (P9)
 
 Étude de recherche et développement (DEC-140), écrite le 2026-12-05 par l'agent de recherche.
-Elle sert le design `serveurs.md` (P9b), `reseau.md` (P9) et le projet Trillion3D Server
+Elle sert le design `serveurs.md` (P9), `reseau.md` (P9) et le projet Trillion3D Server
 (DEC-137). Lecture seule, sans code : rien n'a été compilé, mesuré ni lancé. **Aucun chiffre
 ci-dessous n'est une mesure de notre moteur** : ce sont des valeurs publiées par des tiers, avec
 leur matériel quand il est connu, ou des calculs d'hypothèse dits comme tels.

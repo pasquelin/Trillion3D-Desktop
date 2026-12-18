@@ -47,7 +47,7 @@ Mots. Un **NAT** est la boîte (le routeur domestique) qui partage une adresse p
 
 **Ce qu'on peut préparer sans les kits** [inférence] : une **couche d'identité** (identifiant du projet, comptes de plateforme liés en type et identifiant opaque, interface de fournisseur : connexion, amis, invitations, présence, succès, achats, permissions) avec réalisations « local » et PC ; une **couche de permissions** (« peut-il parler à ce joueur d'une autre plateforme ? ») décidée par le serveur ; un protocole indépendant de la plateforme, avec **relais** plutôt que pair à pair ; le chemin **invitation → canal** ; un **anti-triche à deux étages** (côté serveur dans le moteur ; côté client dépendant de la plateforme : le système sur console, un produit tiers sur PC). **Ce qui exige les kits** : connexions, amis, invitations, présence et succès réels de chaque console ; relais des plateformes ; cycle de vie imposé (veille, suspension) ; certification ; boutiques ; abonnements.
 
-Un million de joueurs sur PC et consoles est surtout un problème de **plan de contrôle, de comptes et de certification**, pas de simulation [inférence]. Les interfaces d'identité et de permissions et le protocole sont dans Desktop (P9b) ; les comptes et la présence réels, dans Server.
+Un million de joueurs sur PC et consoles est surtout un problème de **plan de contrôle, de comptes et de certification**, pas de simulation [inférence]. Les interfaces d'identité et de permissions et le protocole sont dans Desktop (P9) ; les comptes et la présence réels, dans Server.
 
 ---
 
@@ -70,7 +70,7 @@ Un million de joueurs sur PC et consoles est surtout un problème de **plan de c
   les désynchronisations (zéro), les fuites de connexions. Il faut le client sans rendu.
 - **Zéro allocation** dans la boucle de prédiction (règle du dépôt), tampons préalloués, prouvé par test.
 - **Bancs** : ceux de P9 (`bench/reseau-serveur`, `bench/latence`), complétés par le coût du retour en
-  arrière (temps de resimulation par pas rejoué, mémoire de l'anneau, à 12 et 24 pas), et ceux de P9b
+  arrière (temps de resimulation par pas rejoué, mémoire de l'anneau, à 12 et 24 pas), et ceux de P9
   (`bench/serveurs-simulation` : joueurs par canal, canaux par processus, coût par joueur, passage d'un
   canal à l'autre sans perte d'état). Tout chiffre publié vient d'un banc, avec machine, commande et
   commit ; ceux de cette étude sont des hypothèses.
@@ -99,13 +99,13 @@ Tout ce qui suit est une **inférence**. Les deux recherches n'ont relu que par 
 
 ---
 
-## 14. Ce qui revient à P9, à P9b et à Trillion3D Server
+## 14. Ce qui revient au réseau (`reseau.md`), aux serveurs (`serveurs.md`) et à Trillion3D Server
 
-**P9** (`reseau.md`, `t3dd_net`, `t3dd_replication`) [inférence] : l'interface de transport et ses **quatre réalisations** (bouclage, QUIC natif par quinn options coupées, WebTransport, WebSocket) ; canaux, paquets d'environ 1200 octets, budget, priorité, écart, quantification ; **vérification** des jetons, limite d'amplification, plafonds de connexions ; négociation de version ; prédiction, réconciliation et retour en arrière sur la photo de P1 ; synchronisation du temps ; simulateur de conditions et empreintes (`net.desync`) ; bancs (coût par connexion et par entité, bande passante avec et sans écart, retour en arrière) ; **`cargo deny` sur toute la chaîne avant de figer le transport** ; `examples/p9-reseau` (un serveur, deux clients sans fenêtre, un client web si l'export le permet).
+**Réseau** (`reseau.md`, `t3dd_net`, `t3dd_replication`) [inférence] : l'interface de transport et ses **quatre réalisations** (bouclage, QUIC natif par quinn options coupées, WebTransport, WebSocket) ; canaux, paquets d'environ 1200 octets, budget, priorité, écart, quantification ; **vérification** des jetons, limite d'amplification, plafonds de connexions ; négociation de version ; prédiction, réconciliation et retour en arrière sur la photo de P1 ; synchronisation du temps ; simulateur de conditions et empreintes (`net.desync`) ; bancs (coût par connexion et par entité, bande passante avec et sans écart, retour en arrière) ; **`cargo deny` sur toute la chaîne avant de figer le transport** ; `examples/p9-reseau` (un serveur, deux clients sans fenêtre, un client web si l'export le permet).
 
-**P9b** (`serveurs.md` avec `reseau.md`) [source : brief ; détail : inférence] : le programme serveur de simulation (profil sans rendu, rôle `dedicated`, démarrage, arrêt, mise à jour, surveillance) ; le canal (capacité, canaux par processus et par machine, coût par joueur, cycle de vie, drainage) ; passage d'un canal à l'autre, reconnexion, spectateurs, rejeux ; le **protocole commun** (§9.5) ; la sécurité (§7.8) ; l'identité et le lien aux comptes de plateforme par interfaces (§11) ; client sans rendu, tests de charge et d'endurance, test local avec mauvais réseau ; ce qu'il faut au moins comme infrastructure et ce que le pair à pair permet (§10) ; `bench/serveurs-simulation`, `examples/p9b-serveurs`.
+**Serveurs** (`serveurs.md` avec `reseau.md`) [source : brief ; détail : inférence] : le programme serveur de simulation (profil sans rendu, rôle `dedicated`, démarrage, arrêt, mise à jour, surveillance) ; le canal (capacité, canaux par processus et par machine, coût par joueur, cycle de vie, drainage) ; passage d'un canal à l'autre, reconnexion, spectateurs, rejeux ; le **protocole commun** (§9.5) ; la sécurité (§7.8) ; l'identité et le lien aux comptes de plateforme par interfaces (§11) ; client sans rendu, tests de charge et d'endurance, test local avec mauvais réseau ; ce qu'il faut au moins comme infrastructure et ce que le pair à pair permet (§10) ; `bench/serveurs-simulation`, `examples/p9b-serveurs`.
 
-**Autres chantiers de Desktop** : **P5** (état de la physique sauvable, Jolt, déterminisme) ; **P6** (intérêt par zones, transferts entre serveurs de zones) ; **P7** (interface de jeu : autorité, droits, prédiction invisible, jamais de test « en réseau ou non ») ; **P8 et P8b** (serveur local et « jouer à deux » depuis l'éditeur, panneau réseau, client web vers serveur natif).
+**Autres chantiers de Desktop** : **P5** (état de la physique sauvable, Jolt, déterminisme) ; **P6** (intérêt par zones, transferts entre serveurs de zones) ; **P7** (interface de jeu : autorité, droits, prédiction invisible, jamais de test « en réseau ou non ») ; **P8** (serveur local et « jouer à deux » depuis l'éditeur, panneau réseau, client web vers serveur natif).
 
 **Trillion3D Server** [source : DEC-137 ; détail : inférence] : annuaire et passerelle, jetons de connexion et de transfert, appariement, présence, comptes, persistance, relais et signalisation, déploiement, orchestration, mises à jour par vagues, observabilité de la flotte, module qui **génère** la base de services, réalisations des interfaces de plateforme, commandes de flotte ; deux faces par service. Il importe `t3dd_wire`.
 

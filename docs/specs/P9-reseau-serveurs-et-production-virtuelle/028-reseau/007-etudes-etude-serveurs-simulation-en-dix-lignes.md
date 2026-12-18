@@ -1,4 +1,4 @@
-# Étude : le serveur de simulation et le protocole des services en ligne (P9b) — partie 1/2
+# Étude : le serveur de simulation et le protocole des services en ligne (P9) — partie 1/2
 Index : [etude-serveurs-simulation.md](006-etudes-etude-serveurs-simulation.md)
 
 ## En dix lignes
@@ -398,7 +398,7 @@ récentes ajoutent :
   ligues, via recherche ; **les deux valeurs se contredisent**, à rouvrir].
 - [inférence] Notre version : un spectateur est un client sans autorité qui lit un **flux d'état**
   déjà produit pour le rejeu (même format), servi par un relais ; le retard est un réglage.
-  L'enregistrement et le rejeu d'une partie (brief P9b) sont le même flux écrit sur disque.
+  L'enregistrement et le rejeu d'une partie (brief P9) sont le même flux écrit sur disque.
 
 ### 2.9 Reprise sur panne
 

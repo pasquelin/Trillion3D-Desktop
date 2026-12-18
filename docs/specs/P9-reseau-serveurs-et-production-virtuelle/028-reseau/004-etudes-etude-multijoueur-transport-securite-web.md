@@ -158,7 +158,7 @@ WebTransport, WebSocket de repli. (La première recherche en comptait trois, san
 la seconde en compte quatre et est retenue.) Un client web joue contre un serveur natif **si** le
 protocole sur le fil est fixé par nous et réimplémentable des deux côtés ; les flottants du natif et
 du wasm peuvent différer, donc on ne compte pas sur un déterminisme croisé sans l'option `libm`
-(§6). À traiter à P9 et à l'export (P8b).
+(§6). À traiter à P9 et à l'export (P8).
 
 ### 7.8 Sécurité : le client est un adversaire
 
