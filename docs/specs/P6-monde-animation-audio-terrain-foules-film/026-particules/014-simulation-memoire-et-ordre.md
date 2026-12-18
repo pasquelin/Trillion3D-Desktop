@@ -203,7 +203,7 @@ en mémoire de groupe chaque image chez Unreal (CL-21). Le coût de la somme pr�
 `vivantes / 64` entrées seulement. **À mesurer** contre l'ajout atomique par groupe :
 `prep-compactage-stable` (ms, de 10⁴ à 10⁷ particules, identité d'une exécution à l'autre). Règle de
 choix (DEC-130) : si l'ajout atomique gagne au-delà du bruit, il devient le défaut **en jeu seulement**
-(`effects.order = fast`) ; le film et la commande `effects.determinism.check` gardent `stable` (question 1).
+(`effects.order = fast`) ; le film et la commande `effects.determinism.check` gardent `stable` (DEC-349).
 
 **Sans garantie de progression.** La somme préfixe ne doit pas attendre d'autres groupes : les puces
 d'Apple, Mali et Adreno n'en donnent pas la garantie (`009` §16.2 ; Smith et al., SPAA 2025). Ce design
@@ -257,7 +257,7 @@ sur un cœur.
 tranche en plans de mots (64 × 7 mots × 4 octets = 1 792 octets pour `Standard`), alignées sur la
 ligne de cache **lue** par `t3dd_topology` (jamais supposée). Elle exécute le jeu d'instructions du
 §3.9 par l'interprète de `t3dd_effects_lang`, vectorisé par les types de `t3dd_math` (`wide`, huit ou
-quatre voies selon la machine lue). Mêmes fonctions transcendantes, même ordre des opérations, même
+quatre voies selon la machine lue). Mêmes fonctions transcendantes (celles de `t3dd_math`), même ordre des opérations, même
 quantification, même tirage.
 
 **Les tâches.** Le nœud `effects_sim` de la famille `effects_sim` (budget `frame.family.effects_sim.budget_permille`)

@@ -3,25 +3,25 @@
 | | |
 |---|---|
 | **Chantier** | P6 |
-| **Statut** | BROUILLON |
-| **Date** | 2026-12-18 (DEC-162, DEC-173, DEC-174, DEC-199 à DEC-202, DEC-297, DEC-313, DEC-323 à DEC-341 appliquées) |
+| **Statut** | RELUE |
+| **Date** | 2026-12-18 (DEC-162, DEC-173, DEC-174, DEC-199 à DEC-202, DEC-297, DEC-313, DEC-323 à DEC-352 appliquées ; reprise après relecture le même jour : DEC-346, DEC-349, DEC-350, DEC-351, têtes voisines à jour) |
 | **Specs d'entrée** | `001-etude-reference.md` de ce dossier (Unreal 5.8 lu dans son source, §1 à §16) ; études `002-` à `004-` (2026-11-18) et `008-` à `010-` (mise à jour du 2026-12-18) ; études de Trillion3D `005-` à `007-` (lues en entier) ; brief `../000-presentation-du-chantier/002-chantier-animation-audio-interface.md` (ligne `particules.md`) et `001-chantier-monde.md` |
 | **Crates concernées** | neuves, toutes demandées ici : `t3dd_effects_lang` (couche 3), `t3dd_effects` (couche 4, module `effects`), `t3dd_effects_render` (couche 4, module `effects_render`), `t3dd_effects_grid` (couche 4, sous-module `effects_grid`), `t3dd_effects_fluid` (couche 4, sous-module `effects_fluid`), `t3dd_effects_cache` (couche 3), `t3dd_effects_tools` (couche 5, module `effects_tools`) ; touchées par des lots nommés, fichiers neufs seulement : `t3dd_transparency` (méthode `extinction_grid`), `t3dd_editor` (panneau « Effets »), `t3dd_export_web` (correspondance d'export) |
-| **Designs dont celui-ci dépend** | validés : P1 (`core`, `ecs`, `frame`, `ordonnanceur`, `commandes`, `reglages`, `scene`), `010-carte-graphique` (P2), `012-graphe-de-rendu`, `013-shaders-et-pipelines`, `014-rendu-de-la-scene` ; brouillons voisins lus, sans recouvrement : `015-eclairage-et-matieres`, `024-ombres-ciel-et-image`, `032-image-temporelle-et-montee-en-resolution`, `017-chargement-des-assets-en-continu`, `018-registre-et-preparation-des-assets` ; spec sans design : `P5-physique/027-physique` |
+| **Designs dont celui-ci dépend** | validés : P1 (`core`, `ecs`, `frame`, `ordonnanceur`, `commandes`, `reglages`, `scene`), `010-carte-graphique` (P2), `012-graphe-de-rendu`, `013-shaders-et-pipelines`, `014-rendu-de-la-scene` ; brouillons voisins lus, sans recouvrement : `015-eclairage-et-matieres`, `024-ombres-ciel-et-image`, `032-image-temporelle-et-montee-en-resolution`, `017-chargement-des-assets-en-continu`, `018-registre-et-preparation-des-assets`, `P5-physique/027-physique` (tête `009`), `019-animation` (tête `009`), `020-audio` (tête `010`), `030-terrain-et-vegetation` (tête `020`) |
 
 Sources de ce design, lues le 2026-12-18 : la spec `001` en entier (§14 à §16 compris) ; les études `002`
 à `010` de ce dossier en entier ; les règles `02` à `05`, `07` à `11` ; les décisions citées ; les
 designs validés de P1, `010-carte-graphique` (§3.13, §3.15, §3.16, §3.21, §3.22), `012`, `013`, `014`
-(§3.9, §3.17, API) ; les brouillons `015` (parties 016, 017), `024` (parties 009, 010), `032` (parties 007,
-008), `017` (partie 007), `018` (partie 008) ; le dépôt `crates/` (recherche des noms `particle`,
+(§3.9, §3.17, API) ; les brouillons `015` (parties 016 à 023), `024` (parties 008 à 019), `032` (parties 007,
+008), `017` (partie 007), `018` (partie 008), `027` (parties 009, 010, 012, 016), `019` (parties 009, 016, 018,
+020), `020` (parties 010, 011, 016), `030` (parties 020, 021, 027, 029) ; le dépôt `crates/` (recherche des noms `particle`,
 `effect`, `effects` le 2026-12-18 : aucune crate d'effets, seulement deux libellés inertes de l'éditeur et
 un essai de format de scène). Sur internet, pour ce design (DEC-313), le 2026-12-18 : Mueller, « Smolder »,
 SIGGRAPH 2026 Advances (https://advances.realtimerendering.com/s2026/content/AlexanderMueller_Smolder_Siggraph26.pdf) ;
 PlayStation Blog, « The VFX tech behind Saros », 2026-06-17 (https://blog.playstation.com/2026/06/17/the-vfx-tech-behind-saros-from-ngp-to-graphite/) ;
 Smith et al., « Decoupled Fallback: A Portable Single-Pass GPU Scan », SPAA 2025 (https://doi.org/10.1145/3694906.3743326) ;
-« WebSplatter », arXiv 2602.03207, 2026-02-03 (tri par chiffres sans attente active) ; la proposition de
-module de primitives parallèles portables de Slang (https://github.com/shader-slang/slang/issues/14027,
-2026-10-29). Chaque autre source porte son lien et sa date là où elle sert, ou renvoie à l'étude qui la
+« WebSplatter », arXiv 2602.03207, 2026-02-03 (https://arxiv.org/abs/2602.03207 ; tri par chiffres sans
+attente active). Chaque autre source porte son lien et sa date là où elle sert, ou renvoie à l'étude qui la
 cite. Rien ne vient du source d'Unreal : les constats sur lui sont ceux de la spec `001`.
 
 ## Parties du document
@@ -69,9 +69,13 @@ même résultat.
 emboîtées, briques décidées par la carte seule, grille réduite sur processeur ; programmes par famille,
 réglages en données ; 32 à 40 octets ; cache à nous sans réseau ; travail processeur par tranches ;
 bornes et comptes par la carte ; contrat de collision unique ; lumières fusionnées au-delà du plafond ;
-export web par dégradation et rapport (DEC-341). Aucune technique brevetée (DEC-332).
+export web par dégradation et rapport (DEC-341). Ordre stable, rapide en jeu seulement s'il gagne ;
+champ de distance par P10 ; `t3dd_effects*` ; positions 16 et 32 bits ; décalques sur personnages dans
+`019` ; courbes de `t3dd_scene` (DEC-349). Éclairage par l'arbre de lumières de `015` (DEC-350). Aucune
+technique brevetée (DEC-332).
 
-**Ce qui reste à vous** (§13.4, partie 019) : cinq questions courtes.
+**Ce que vous avez tranché** (DEC-349) : les cinq questions de la première version. **Ce qui reste à
+vous** (§13.4, partie 019) : une question neuve, née de l'arbre de lumières de `015` (DEC-350).
 
 ## 1. Objectifs et non-objectifs
 
@@ -82,7 +86,8 @@ export web par dégradation et rapport (DEC-341). Aucune technique brevetée (DE
 - **La simulation** : naissance, mouvement, forces, collision, mort, événements, retours vers le jeu
   et le son, sur la carte et par tranches sur le processeur, sous le répartiteur (DEC-173, DEC-174).
 - **Le rendu** : sprites, maillages, rubans, lumières de particules, volumes ; transparence sans tri ;
-  éclairage par la grille partagée (DEC-202) ; mouvement et réactivité pour l'agrandisseur.
+  éclairage par l'arbre de lumières de `015` (`sample_lights`, DEC-350) ; mouvement et réactivité pour
+  l'agrandisseur ; effets d'écran à l'ancre `screen_effects` que `024` accorde (T-EFX-22, §3.36 bis).
 - **Fumée et feu en grilles** (DEC-200, DEC-341), **fluides d'effet** en sous-module éteint (DEC-202),
   **caches de simulation** à nous (DEC-341), planches cuites.
 - **Budgets** actifs, quatre niveaux de détail, coût nul hors champ et à l'arrêt (DEC-297 (2), DEC-202).
@@ -95,15 +100,14 @@ export web par dégradation et rapport (DEC-341). Aucune technique brevetée (DE
 | Sujet | Où |
 |-------|----|
 | Champ météo, vent, humidité, carte du dessus, volume de cases (froxels), méthodes de transparence existantes, couche transparente, copie de la couleur de scène | `024-ombres-ciel-et-image` : ce design lit (§3.2) |
-| Grille de lumières, fonction d'éclairage, table des lumières et des décalcomanies | `015-eclairage-et-matieres` : ce design y écrit des lumières et des décalcomanies passagères par demande (R-PTC-3) |
+| Arbre de lumières, `sample_lights` (`shaders/lighting_sample.slang`), table des lumières, table des décalcomanies | `015-eclairage-et-matieres` : ce design y ajoute ses lumières par `LightTable::add_transient` et ses décalcomanies par la même forme de `DecalTable` (R-PTC-3) |
 | Tramage de la visibilité, sections de l'image, interrupteur de vue | `014-rendu-de-la-scene` |
 | Agrandisseur, réactivité tirée de la couche transparente | `032-image-temporelle-et-montee-en-resolution` |
 | Noyaux de somme préfixe, de tri, de compaction ; lot indirect ; anneau de lecture ; temps de la carte ; répartiteur | `010-carte-graphique` (`t3dd_gpu_kernels`, `offload`) |
 | Horloge des effets, budget de famille processeur, composant `effects.instance`, événement de présentation daté, tirage Philox | P1 (`frame` §3.17 point 3, `ecs` §3.22.5, `core` §3.16 point 2) |
-| Décalques sur personnages en espace UV (T-EFX-17) | `019-animation` (demande R-PTC-9) |
-| Effets d'écran (T-EFX-22) | image finale de `024` (demande R-PTC-2 (f)) |
-| Physique de jeu, corps rigides, liste d'éclats écrite | `027-physique` (P5) ; ce design fixe le format lu (§3.26) |
-| Champ de distance de la scène | sans propriétaire aujourd'hui : question 2 (§13.4) ; la source est écrite et bloquée |
+| Décalques sur personnages en espace UV (T-EFX-17) | `019-animation` (DEC-349) : ce design envoie un `DecalRequest` ou `anim.decal.add` (`019` §3.35.7) |
+| Physique de jeu, corps rigides, liste des collisionneurs d'effets (`physics.effects_colliders`), liste d'éclats (`destruction.fracture`) | `027-physique` (P5) ; ce design les lit (§3.24, §3.26) |
+| Champ de distance de la scène | l'éclairage global de P10 (DEC-349) ; d'ici là, la profondeur à l'écran ; la source est écrite et bloquée |
 | Lancer de rayons sur les effets, volumes de cinéma (T-EFX-30) | P10 |
 | Réplication : seul l'événement d'effet voyage (T-EFX-27) | P9 ; ce design garantit l'effet rejoué par graine |
 
@@ -122,7 +126,7 @@ modèle (DEC-323). Chaque choix a sa ligne « Unreal fait, nous faisons, gain, b
 **C-10 et C-11 ensemble (DEC-069).** **C-10** : moins de mémoire lue par particule, aucun tri,
 aucune copie pour le rendu, des lots par famille au lieu de lancements par émetteur, la simulation sur
 la file asynchrone, des pixels réduits par l'aire estimée. **C-11** : transparence juste entre effets,
-fumée éclairée par la grille et auto-ombrée, feu par combustion, mouvement écrit pour l'agrandisseur,
+fumée éclairée par l'arbre de lumières de `015` et auto-ombrée, feu par combustion, mouvement écrit pour l'agrandisseur,
 aucune lumière ni ombre coupée à distance. Un gain d'images obtenu en dessinant moins bien n'est pas un
 gain : chaque banc de vitesse se lit avec son erreur FLIP-image.
 
@@ -191,7 +195,7 @@ Défauts locaux relevés par la spec :
 | `PTC-F12` trois moteurs | un seul moteur ; le sans état est un mode du même langage (§3.11) | revue |
 | `PTC-F13` retours fixes perdus sans erreur | capacité réglable, ordre défini, pertes comptées et dites (§3.23) | `feedback_overflow_is_counted` |
 | `PTC-F14` gestionnaire événements × particules | gestionnaire par événement, en lot indexé (§3.22) | `event_handler_cost_is_linear` |
-| `PTC-F15` un objet par particule | lumières et décalcomanies passagères dans la grille de `015` ; maillages instanciés (§3.28, §3.35, §3.36) | `particle_lights_draw_nothing` |
+| `PTC-F15` un objet par particule | lumières et décalcomanies passagères dans les tables de `015` ; maillages instanciés (§3.28, §3.35, §3.36) | `particle_lights_draw_nothing` |
 | `PTC-F16` mémoire gonflée | 36 octets, un seul tampon d'état, mouvement déduit (§3.13) | `prep-particules-memoire` |
 | `PTC-F17` temps perdu au-delà de 0,125 s | sous-pas jusqu'à `frame.effects.max_steps_per_image`, perte dite ; sans état : aucune perte (§3.16) | `long_image_catches_up_or_says` |
 | `PTC-F18` grilles denses | grilles emboîtées et briques creuses (§3.38, §3.39) | `prep-fumee-clipmap-briques` |
@@ -212,18 +216,18 @@ Le chemin de chaque plateforme et son état viennent de la table des chemins (§
 | T-EFX-6 transparence sans ordre | MUST | oui | §3.30 : grille d'extinction à nous (DEC-341), WBOIT en repli | à mesurer ici (`prep-oit-particules`) |
 | T-EFX-7 masque et vecteur de mouvement | MUST | oui | §3.33 | à mesurer (B1 de `032`) |
 | T-EFX-8 distorsion | SHOULD | oui | §3.36 | conçu, à mesurer |
-| T-EFX-9 éclairage par la grille partagée | MUST | oui | §3.34 | à mesurer ici (`prep-lumiere-particules-grille`) |
+| T-EFX-9 éclairage des particules par l'éclairage commun | MUST | oui | §3.34 : `sample_lights` sur l'arbre de `015` (DEC-350), la grille n'existant plus | à mesurer ici (`prep-lumiere-particules-grille`) |
 | T-EFX-10 lumières d'effets fusionnées | SHOULD | oui | §3.35 | à mesurer ici |
 | T-EFX-11, T-EFX-12 fumée en trois paliers, grille creuse décidée par la carte | MUST | oui | §3.37 à §3.42 | à mesurer ici (`prep-fumee-clipmap-briques`) |
 | T-EFX-13 explosions héros précalculées | SHOULD | oui | §3.44 (caches) | conçu |
 | T-EFX-14 fluides MLS-MPM éteints | SHOULD | oui | §3.43 | à mesurer ici (`prep-fluide-mpm`, `prep-mpm-virgule-fixe`) |
 | T-EFX-15 éclairage neuronal | NICE | non | piste hors chemin principal (DEC-202, T-NON-39) | — |
-| T-EFX-16, T-EFX-17 décalques | MUST | pour sa part | décalques d'impact écrits dans la grille de `015` (§3.36) ; UV sur personnages : `019` | conçu |
+| T-EFX-16, T-EFX-17 décalques | MUST | pour sa part | décalques d'impact dans la table des décalcomanies de `015` (§3.36) ; UV sur personnages : `019` (DEC-349) | conçu |
 | T-EFX-18 rubans en calcul | SHOULD | oui | §3.28 : ordre stable, aucun tri ; transport parallèle | à mesurer (mire de ruban) |
 | T-EFX-19 éclats de destruction | MUST | oui | §3.26 | conçu (attend `027`) |
 | T-EFX-20 météo en trois étages | MUST | pour sa part | §3.27 : étages 2 et 3 (particules) ; étage 1 et carte du dessus : `024` | à mesurer (`prep-meteo`) |
 | T-EFX-21 éclairs | SHOULD | oui | §3.27 | conçu |
-| T-EFX-22 effets d'écran | SHOULD | non ici | image finale de `024` (R-PTC-2 (f)) | — |
+| T-EFX-22 effets d'écran | SHOULD | oui | §3.36 bis : passes à l'ancre `screen_effects` de `024` (accordée) | conçu |
 | T-EFX-23 modules plus graphe de valeurs | MUST | oui | §3.7, §3.8 ; compilés en tables, jamais en image | essai C-3 |
 | T-EFX-24 budget en ms, quatre niveaux | MUST | oui | §3.46, §3.47 | à mesurer ici (`prep-budget-effets`) |
 | T-EFX-25 déterminisme, graine, pas fixe | MUST | oui | §3.21 ; `t3dd_math::draw` | essai |
@@ -233,7 +237,7 @@ Le chemin de chaque plateforme et son état viennent de la table des chemins (§
 | T-EFX-29 effets de fond | SHOULD | oui | §3.20 : `GpuJob` de `offload` | conçu |
 | T-EFX-30 rayons sur les effets | NICE | plus tard (P10) | source « rayons » du contrat écrite et bloquée (§3.24) | conçu |
 | T-PHY-9 physique d'effets sur la carte | MUST | oui | §3.20, §3.43 | à mesurer |
-| T-RND-4, T-RND-17, T-RND-27 | MUST, SHOULD | lus | grille de `015`, transparence de `024`, décalques de `015` | chez eux |
+| T-RND-4, T-RND-17, T-RND-27 | MUST, SHOULD | lus | arbre de lumières de `015`, transparence de `024`, décalcomanies de `015` | chez eux |
 | T-MON-2, T-MON-13 | MUST | oui | ancre en deux flottants ; vent et météo lus | essai |
 
 ### État de l'art
@@ -253,7 +257,7 @@ reprend et l'a complétée le même jour (lignes marquées ★).
 | ★ Éclairage du volume à cadence réduite partagée dans la vague, avec bruit bleu | ★ Mueller, « Smolder », SIGGRAPH 2026 Advances (lien en tête) : environ 50 % gagnés sur une fumée dense, Xbox Series S | marche de rayon moins chère à qualité proche | oui (§3.41) | `prep-fumee-clipmap-briques` (rendu) |
 | ★ Volume nourri par rastérisation de nuages de points | ★ PlayStation Blog, Saros, 2026-06-17 | particules qui suivent un maillage animé et remplissent un volume | oui : densité des particules écrite dans une grille (§3.34, §3.41) | `prep-lumiere-particules-grille` |
 | Occlusion volumétrique en forme fermée | Lewin, Vaporwave, `010` §24.5 | fumée auto-ombrée sans marche de rayon | oui (§3.34) | `prep-lumiere-particules-grille` |
-| Grille de lumières en cascades du monde, ambiance lue dans le volume du brouillard | Sousa, SIGGRAPH 2025, `010` §24.1, §24.2 | aucune coupure d'éclairage à distance | lu chez `015` et `024` (§3.34) | même banc |
+| Grille de lumières en cascades du monde, ambiance lue dans le volume du brouillard | Sousa, SIGGRAPH 2025, `010` §24.1, §24.2 | aucune coupure d'éclairage à distance | non pour la grille : `015` prend l'arbre (DEC-350) ; oui pour l'ambiance, lue chez `024` (§3.34) | même banc |
 | Rastérisation en calcul des particules d'un pixel | blog 2020-02-11, `010` §23.2 (ancien, non vérifié sur Apple) | 31 à 350 % sur NVIDIA et AMD | oui, chemin « infime » (§3.32) | `prep-rendu-adaptatif` |
 | Résolution choisie par l'aire estimée en écrans | petit moteur ouvert, `010` §23.1 | moins de pixels sur les nappes larges | oui (§3.32) | `prep-rendu-adaptatif` |
 | MLS-MPM, transfert en virgule fixe | Hu et al., « A Moving Least Squares Material Point Method », ACM TOG 37(4), 2018 ; bancs publics `009` §19 | fluide d'effet déterministe | oui, sous-module éteint (§3.43) | `prep-fluide-mpm`, `prep-mpm-virgule-fixe` |
@@ -332,6 +336,7 @@ Détail, arguments, codes et événements : [019-commandes-reglages-stack-tests-
 | `effects.restart`, `effects.advance` | instance ; secondes | — | remise à zéro ; avance | non | — |
 | `effects.param.set`, `effects.param.get` | instance, nom, valeur | — ; valeur | paramètre | non | — |
 | `effects.burst` | instance, émetteur ?, nombre | — | rafale | non | — |
+| `effects.screen.play`, `effects.screen.stop` | effet d'écran, durée, force ; — | instance ; — | effet d'écran (§3.36 bis) | non | `effects.instance_born` |
 | `effects.asset.compile`, `effects.asset.validate` | asset | rapport (tables, familles, erreurs nommées) | compile en fond | non | `effects.asset_compiled` |
 | `effects.cost.read` | instance ou asset | µs processeur, µs carte par famille, octets | lecture | non | — |
 | `effects.budget.status`, `effects.lod.force` | — ; instance, niveau ou `auto` | état ; — | force un niveau | non | `effects.budget_degraded` |
@@ -375,7 +380,7 @@ Le panneau ne dessine aucun champ à la main : il prend les composants de `t3dd_
 |-------------|----------------------------------|---------------------------|
 | Un programme de calcul par effet (forme d'Unreal et d'Enshrouded) | code le plus rapide par effet | 6 787 pipelines et 30 minutes de compilation dans un jeu livré (`009` §17) ; contraire à D6 et C-3 ; DEC-341 |
 | Machine virtuelle générale sur la carte | un seul noyau | « trop générale » selon Enshrouded (`009` §17) ; nos familles fixes plus un petit programme à pile borné gardent la vitesse |
-| Compaction par ajout atomique par groupe | une passe de moins | ordre au hasard : pas de film identique, rubans à trier ; gardée seulement si le banc montre un gain hors du bruit, en jeu, jamais en film (question 1) |
+| Compaction par ajout atomique par groupe | une passe de moins | ordre au hasard : pas de film identique, rubans à trier ; gardée seulement si le banc montre un gain hors du bruit, en jeu, jamais en film (DEC-349) |
 | Deux ou trois tampons d'état | lecture et écriture séparées | deux fois la mémoire ; la mise à jour en place par indice suffit (`009` §16.1) |
 | Estimation apprise de la capacité | aucun calcul à la déclaration | pics d'allocation, avertissement tardif (PTC-F5) ; la borne se calcule |
 | Tri par rendeur et par vue | ordre exact par rendeur | faux entre effets (PTC-F7) ; coûteux ; la grille d'extinction est juste sans tri |
@@ -388,7 +393,7 @@ Le panneau ne dessine aucun champ à la main : il prend les composants de `t3dd_
 | Lumière individuelle par particule sans plafond | simple | coût linéaire en nombre et en rayon (CL-16) ; fusion au-delà du plafond (DEC-341) |
 | NanoVDB à l'exécution | format connu | pression de registres trop forte selon Smolder (SIGGRAPH 2026) ; lecteur en Rust sous MPL-2.0 refusé ; notre format est plus compact |
 | Compression neuronale des caches | 140 fois | entraînement par image ; DEC-341 demande un format sans réseau |
-| Garder `t3dd_particles` (nom du brief) | nom du brief | le socle réserve déjà les modules `effects`, `effects_render`, `effects_tools` (`core` §3.16 point 3) ; question 3 |
+| Garder `t3dd_particles` (nom du brief) | nom du brief | le socle réserve déjà les modules `effects`, `effects_render`, `effects_tools` (`core` §3.16 point 3) ; DEC-349 retient `t3dd_effects*` |
 
 ## 12. Plan de tests et de mesures
 

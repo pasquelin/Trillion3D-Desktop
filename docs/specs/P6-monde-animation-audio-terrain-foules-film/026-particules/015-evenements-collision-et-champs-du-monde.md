@@ -126,8 +126,8 @@ frottement 0,2, **à mesurer** sur la mire de pluie et d'étincelles contre la v
 
 | Rang | Source | Ce qu'elle lit | Où elle sait | État |
 |:---:|--------|----------------|--------------|------|
-| 1 | formes analytiques | plans, boîtes, sphères, capsules déclarés par l'effet ou posés par le jeu (`EffectCollider`, 64 au plus par vue, `effects.collision.max_colliders`) | partout | écrit, à mesurer |
-| 2 | champ de distance de la scène | distance signée et gradient, si un propriétaire le construit (question 2) | dans son volume | écrit, **bloqué et dit** tant qu'aucun design ne le fournit |
+| 1 | collisionneurs d'effets et formes de l'effet | la liste `physics.effects_colliders` de `027` (sphères, capsules, boîtes, enveloppes convexes simplifiées, références aux tuiles de hauteur du terrain ; `027/016` §3.17, `027/012` nœud 11), plus les plans, boîtes, sphères et capsules déclarés dans l'asset d'effet ; au plus `effects.collision.max_colliders` testés par vue | partout | écrit, à mesurer |
+| 2 | champ de distance de la scène | distance signée et gradient, construit par l'éclairage global de P10 (DEC-349) | dans son volume | écrit, **bloqué et dit** jusqu'à P10 ; la profondeur (rang 4) le remplace |
 | 3 | carte du dessus | hauteur vue d'en haut, de `024` (§3.42 de `024`) | dans son étendue, pour les particules qui tombent (angle de la vitesse sous `effects.collision.top_map_max_angle_deg` = 45° de la verticale) | écrit, à mesurer |
 | 4 | profondeur de la vue | profondeur de l'image courante de la vue principale et sa normale tirée de trois voisins | dans la vue, devant la profondeur ; hors de la vue : `Unknown` | écrit, à mesurer |
 | 5 | rayons | requête de rayon en ligne contre la structure de scène de P10 | partout où la structure existe | écrit, **bloqué** sans structure (P10) et sans capacité (§3.5) |
@@ -161,8 +161,8 @@ que par un événement déclaré (§3.23), lu en retard.
 
 | Source | Entrées lues (et leur propriétaire) | Calcul pour un segment | Normale | Matière | Coût par particule testée |
 |--------|-------------------------------------|------------------------|---------|---------|---------------------------|
-| formes analytiques | `EffectCollider` des entités proches, rangés dans une liste par vue de 64 formes au plus (ce design), plus les formes déclarées dans l'effet | intersection exacte segment contre plan, boîte, sphère, capsule balayés du rayon | exacte | celle de la forme | une à quatre formes testées, choisies par une grille grossière de 8³ cases autour de la vue |
-| champ de distance | volume de distance signée et son origine (propriétaire à nommer, question 2) | marche par sphères le long du segment, au plus `effects.collision.sdf_steps` (8) pas | gradient par différences centrées | aucune (`material = unknown`) | 8 lectures au plus |
+| collisionneurs d'effets et formes de l'effet | `physics.effects_colliders` de `027`, recopiée vers la carte par le chemin ordinaire de P2 (`027` §3.17) ; formes de l'asset d'effet. **Ce design n'ajoute aucun composant** : il ajoute seulement, sur la carte, un rangement des collisionneurs de la liste dans une grille grossière de `effects.collision.broadphase_cells` (8) cases par axe autour de la vue, refait quand la liste change | intersection exacte du segment balayé du rayon contre plan, boîte, sphère, capsule ; enveloppe convexe par plans (au plus 32 plans, la forme simplifiée de `027`) ; tuile de hauteur par lecture de la hauteur | exacte | celle du collisionneur (matière de `027`) | une à quatre formes testées |
+| champ de distance | volume de distance signée et son origine (éclairage global de P10, DEC-349) | marche par sphères le long du segment, au plus `effects.collision.sdf_steps` (8) pas | gradient par différences centrées | aucune (`material = unknown`) | 8 lectures au plus |
 | carte du dessus | hauteur et matière vues d'en haut, étendue et version (`024` §3.42) | comparaison de la hauteur du point d'arrivée et du point de départ ; point de contact par interpolation linéaire sur le segment | gradient de la carte | matière de la carte | 2 lectures |
 | profondeur de la vue | profondeur de l'image courante de la vue principale, étendue dessinée, matrices (`014` `ViewResources`) | projection du segment, `effects.collision.depth_march_steps` (4) lectures ; plan local tiré de trois voisins | du plan local | aucune | 4 + 3 lectures |
 | rayons | structure de scène de P10, requête en ligne | un rayon le long du segment, longueur du segment plus le rayon | celle de la surface touchée | celle de la surface | une requête |
@@ -197,9 +197,9 @@ contre un calcul en `f64`.
 | `vector_field` | une texture 3D de vitesses, asset de l'effet ou champ de la grille de fumée (§3.38) | ce design |
 | `curl_noise` | bruit de gradient à rotationnel nul, période fixe, dérive repliée sur le processeur | ce design |
 | `attract`, `vortex` | point, axe, force ; un paramètre de l'effet peut les lier à une entité | ce design |
-| humidité (module `wetness_modulate`) | `wetness_at` pour régler l'opacité des éclaboussures | `024` |
+| humidité (module `wetness_modulate`) | `WeatherQueries::ground_water_at` (humidité du sol) pour régler l'opacité des éclaboussures | `024` |
 
-Le vent et l'humidité se lisent par les fonctions de `024` en Slang (une lecture par particule), et par
+Le vent et l'humidité se lisent par `WeatherQueries` de `024` (§4.3 de `024`) en Slang (une lecture par particule), et par
 leur version Rust pour la simulation processeur. Aucun champ n'est copié par ce design.
 
 **Échantillonnage d'un maillage animé** (`on_skinned_mesh`) : la position et la normale d'un point de la
@@ -211,16 +211,23 @@ référence, dit (`effects.module_absent`).
 T-EFX-19 : la physique écrit une fois une liste d'éclats que l'effet consomme, sans autorité en retour.
 DEC-174 : débris de petite taille, jamais des corps rigides.
 
-**Le format lu**, fixé ici (le producteur est `027`, demande R-PTC-7) : un événement de présentation daté
-`physics.fracture` (clé stable, `ecs` §3.22.5) qui porte un tableau d'éclats de 32 octets :
+**Le producteur** est le système `destruction.fracture` de `027` (module `destruction`,
+`027/016` §3.16, `027/010` ligne 227) : au-delà de `destruction.debris_bodies_max` corps, les plus petits
+morceaux deviennent une **liste d'éclats** (forme, vitesse, matière) écrite **une fois** pour les effets
+sur la carte, sans retour. Ce design la lit ; il n'écrit aucun événement de physique. `027` nomme les trois
+grandeurs sans fixer d'octets : **ce que ce design ajoute**, et seulement cela, est la disposition d'un
+éclat telle qu'il la lit (32 octets), demandée à `027` (R-PTC-7) pour qu'un seul format existe :
 
-| Champ | Taille |
-|-------|--------|
-| position relative à l'ancre de la cellule (`f32` × 3) | 12 |
-| vitesse (`f16` × 3) | 6 |
-| vitesse angulaire (`f16` × 3) | 6 |
-| identifiant de maillage d'éclat (`u16`), matière (`u16`) | 4 |
-| taille (`f16`), drapeaux (`u16`) | 4 |
+| Champ | Taille | Grandeur de `027` |
+|-------|--------|-------------------|
+| position relative à l'origine de la région (`f32` × 3 ; DEC-350 : origine par région) | 12 | forme (place) |
+| vitesse (`f16` × 3) | 6 | vitesse |
+| vitesse angulaire (`f16` × 3) | 6 | vitesse |
+| identifiant de maillage d'éclat (`u16`), matière (`u16`, table de DEC-334) | 4 | forme, matière |
+| taille (`f16`), drapeaux (`u16`) | 4 | forme |
+
+Le lot reçoit la liste par l'événement de présentation daté de `destruction.fracture` (clé stable,
+`ecs` §3.22.5) : un retour en arrière ne fait pas naître deux fois les mêmes éclats.
 
 **Ce que l'effet en fait.** Un effet de destruction déclare `on_fracture_spawn` : une particule maillée
 par éclat, plus les poussières et la fumée que la matière choisit (table de matières de DEC-334 : la même
@@ -242,7 +249,7 @@ particules de pluie, les éclaboussures, le ruban de l'éclair et la fumée.
 |-------|-----|---------|
 | 1. pluie lointaine en couches de textures | `024` | — |
 | 2. pluie et neige proches | **ce design** | un effet fourni `weather_rain_near` : naissance dans une boîte qui suit la caméra (`in_box` lié à la vue), débit lu dans le champ météo (`024`), vitesse = chute plus vent, sprite étiré par la vitesse, collision par la carte du dessus (rang 3) ; mort à l'impact avec un événement `on_collision` |
-| 3. éclaboussures, ondulations, humidité | **ce design** pour les éclaboussures ; `024` pour les flaques et le sol mouillé | l'événement d'impact fait naître une éclaboussure ; son opacité suit `wetness_at` ; une particule ne se compte pas dans les flaques |
+| 3. éclaboussures, ondulations, humidité | **ce design** pour les éclaboussures ; `024` pour les flaques et le sol mouillé | l'événement d'impact fait naître une éclaboussure ; son opacité suit `ground_water_at` ; une particule ne se compte pas dans les flaques |
 
 **Neige** : même effet, vitesse de chute et vent différents ; l'accumulation au sol est au terrain (P6,
 `024` §3.4).
@@ -279,7 +286,7 @@ projet les copie et les change. Ils servent d'essais et de démonstration.
 | `impact_sparks` | `burst`, `cone`, `gravity`, `drag`, `collide`, `sprite`, `light` | formes, profondeur | `bench/particules` (série « impacts ») |
 | `fire_small` | `grid_domain`, `grid_source`, `fire`, `volume` | vent | mire « feu » (C-11) |
 | `smoke_plume` | `grid_domain` à briques, `grid_source` | vent | `prep-fumee-clipmap-briques` |
-| `debris_fracture` | `on_fracture_spawn`, `mesh`, `collide`, `volume_splat` | éclats (`027`) | essai de contrat avec un producteur témoin |
+| `debris_fracture` | `on_fracture_spawn`, `mesh`, `collide`, `volume_splat` | liste d'éclats de `destruction.fracture` (`027`) | essai de contrat avec un producteur témoin |
 
 ### 3.27 ter Essais de cette partie
 

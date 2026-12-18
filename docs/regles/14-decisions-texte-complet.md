@@ -984,3 +984,7 @@ Questionnaire sur `029-script-et-code-de-jeu/005-etudes-etude-code-de-jeu-mise-a
 | Interface des mods | composants WebAssembly (WIT), liaisons générées, un appel par mod et par pas |
 | Migrations de sauvegarde | squelette généré, corps écrit à la main ; migration pas à pas à la lecture |
 | Code sur iPhone en développement | systèmes en WebAssembly interprété sur l'appareil, en essai ; le jeu livré reste natif |
+
+## DEC-354 — lumières d'effets dans le mode exact (2026-12-18)
+
+Question de la spec `026-particules/011-…`. Réponse du mainteneur (recommandation prise) : les lumières d'effets comptent dans le seuil du mode exact de `015` (16 lumières de vue, DEC-350) ; plafonds bas de 12 lumières individuelles et 4 lumières de grappe, tenus seulement quand un effet lumineux vit ; aucun passage d'éclairage à part.

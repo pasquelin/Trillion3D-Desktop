@@ -261,8 +261,8 @@ Esquisses de signatures, en anglais comme le code. Aucun générique dans une AP
                                            pub events: Vec<EventDecl>, pub capacity: CapacityRule, pub feedback: FeedbackDecl }
 #[derive(Reflect)] pub struct ModuleDoc { pub kind: ModuleKind, pub enabled: bool, pub fields: Vec<FieldValue> }
 pub enum ModuleKind { /* §3.8 table: SteadyRate, RateCurve, Burst, DistanceRate, OnEventSpawn, AtPoint, InBox, ..., Distortion */ }
-pub enum FieldValue { Const(f32x4), Range(f32x4, f32x4), Curve(CurveDoc), Expr(ExprDoc) }
-pub struct CurveDoc { pub keys: Vec<CurveKey>, pub interp: Interp }   // keys sorted, t in [0, 1]
+pub enum FieldValue { Const(f32x4), Range(f32x4, f32x4), Curve(SceneCurveRef), Expr(ExprDoc) }
+// SceneCurveRef: a keyed curve of t3dd_scene (DEC-349), evaluated by t3dd_scene::evaluate_curve; no curve type here
 pub enum CapacityRule { Computed, Fixed(u32) }
 
 // compilation (§3.9)
@@ -274,9 +274,8 @@ pub struct CompileReport { pub emitters: Vec<EmitterReport> }   // layout, capac
 pub enum StateLayout { Stateless, Minimal, Standard, Wide }
 pub enum ReachKind { Analytic { half_extent_m: [f32; 3] }, Measured }
 
-// the one instruction set, the shared approximations, the reference interpreter (§3.9, §3.19)
+// the one instruction set and the reference interpreter (§3.9, §3.19); transcendentals and draws come from t3dd_math
 pub mod isa { pub struct Op(u32); pub const EXPR_STACK_DEPTH: usize = 8; /* opcode table */ }
-pub mod approx { pub fn sin(x: f32) -> f32; pub fn cos(x: f32) -> f32; pub fn exp2(x: f32) -> f32; pub fn log2(x: f32) -> f32; }
 pub struct StepInput { pub step: u64, pub dt: f32, pub time: f64, pub emitter_prev: PlacementF32, pub emitter_now: PlacementF32 }
 pub struct Slice<'a> { /* 64 places, word planes of the layout */ }
 pub fn run_slice(effect: &CompiledEffect, emitter: u16, slice: &mut Slice<'_>, input: &StepInput, out: &mut SliceOut);
@@ -293,8 +292,8 @@ pub struct EffectsModule { /* per world: instance table, page allocators per dev
 // the ECS side: the component of ecs §3.22.5 is reused; this design adds its runtime-only companions
 #[derive(Component, Reflect)] pub struct EffectParams { /* overrides by name, versioned */ }
 #[derive(Component, Reflect)] pub struct EffectOwner { pub entity: EntityRef }      // optional: attach to an entity
-#[derive(Component, Reflect)] pub struct EffectCollider { pub shape: ColliderShape } // analytic source of §3.24
-pub enum ColliderShape { Plane { normal: [f32; 3], offset_m: f32 }, Box { half_m: [f32; 3] }, Sphere { radius_m: f32 },
+// no collider component: the scene colliders are physics.effects_colliders of 027 (§3.24); these shapes live inside an effect asset only
+pub enum EffectShape { Plane { normal: [f32; 3], offset_m: f32 }, Box { half_m: [f32; 3] }, Sphere { radius_m: f32 },
                          Capsule { radius_m: f32, half_height_m: f32 } }
 
 // identities
@@ -369,14 +368,16 @@ pub fn capture_cache(instance: InstanceId, range: TimeRange, rate_hz: Rational, 
 
 | Voisin | Ajout demandé | Forme |
 |--------|---------------|-------|
-| `t3dd_transparency` (`024`) | une variante `ExtinctionGrid` de la liste des méthodes | une ligne ; le code est dans des fichiers neufs de notre lot |
-| `t3dd_lighting` (`015`) | une plage passagère de la table des lumières et des décalcomanies, écrite par la carte | `TransientRange { first, capacity }` et un compte écrit par la carte |
+| `t3dd_transparency` (`024`) | une variante `ExtinctionGrid` de la liste des méthodes (`TR/src/methods.rs`) | accordée (`024/019` §13.2 bis) ; une ligne ; le code est dans nos fichiers |
+| `t3dd_lighting` (`015`) | sur les places prises par `LightTable::add_transient` et par la même forme de `DecalTable`, un drapeau « enregistrement écrit par la carte » (§3.35, §3.36) | un drapeau de plus sur `add_transient` ; `light_upload` saute ces places |
 | `t3dd_renderer` (`014`) | une source d'instances extérieures pour le tramage de la visibilité | un tampon de fiches d'instance et un compte écrits par la carte |
 | `t3dd_gpu_kernels` (`010`) | une somme préfixe segmentée sans attente active | variante de noyau, même interface |
+| bibliothèque Slang du socle | le miroir de `t3dd_math::draw` (R-TV-10 de `030`) et celui des quatre fonctions transcendantes de `t3dd_math` (R-PTC-13) | fonctions Slang, un seul propriétaire |
+| `t3dd_scene` (lot de `019`) | la version Slang de `evaluate_curve` (R-PTC-9 (c)) | une fonction Slang, un seul propriétaire |
 
 ### 4.6 Les formats sur la carte
 
-Ces formats sont écrits **une fois**, dans un fichier Slang de `t3dd_effects` (`shaders/effects_records.slang`),
+Ces formats sont écrits **une fois**, dans un fichier Slang de `t3dd_effects` (`shaders/core/effects_records.slang`),
 et les types Rust en sont générés au build des shaders (même règle que `014` pour `scene.slang`) : une
 seule source de la disposition.
 
@@ -450,12 +451,12 @@ retour** : §3.23 (32 octets).
 | compilation d'un effet, cuisson, capture | worker de fond, outil | à la demande | jamais dans une image |
 | décodage d'un cache | tâches de `017` | en avance de l'image | anneau de 4 images décodées |
 
-**Précision sur les lumières de particules.** La grille de lumières de `015` se construit en section
-`Lighting`, avant `Translucent`. Les lumières passagères d'un émetteur doivent donc être choisies **avant**
-`Lighting` : la passe `effects_lights_select` est déclarée dans la section `Scene` (une fois par sortie),
+**Précision sur les lumières de particules.** L'arbre de lumières de `015` se construit dans la section
+`Scene` (`light_tree_build`, après `light_upload`), donc avant `Lighting` et `Translucent`. Les lumières passagères d'un émetteur doivent donc être choisies **avant**
+`light_tree_build` : la passe `effects_lights_select` est déclarée dans la section `Scene` (une fois par sortie), ordonnée avant lui par l'usage des enregistrements,
 à partir de l'état du pas de cette image pour les émetteurs simulés en `Scene`, et la culture contre
 les troncs des vues s'y fait sur les troncs connus de l'image. Un émetteur à rendeur `light` qui lit la
-profondeur de la vue (simulé en `Atmosphere`, après `Lighting`) donne ses lumières **à partir de l'état
+profondeur de la vue (simulé en `Atmosphere`, après la construction de l'arbre) donne ses lumières **à partir de l'état
 de l'image d'avant** : ses lumières ont une image de retard sur ses particules, et seulement elles. Le
 rapport de compilation le dit (`light_lag_images: 1`) ; l'auteur peut retirer la profondeur des sources
 de collision pour l'éviter.

@@ -71,9 +71,10 @@ de naissance, fiches d'instance changées, budget et niveaux, lecture des retour
 
 | Section | Passes de ce design | Condition |
 |---------|---------------------|-----------|
-| `Scene` (une fois par sortie) | envoi des fiches ; pour les émetteurs qui ne lisent aucune ressource de vue : `effects_spawn`, `effects_update`, `effects_compact`, `effects_events` (× pas dus) ; grilles de fumée sans collision de vue ; fluides | une fiche, ou une instance vivante non figée ; `async_candidate` (file asynchrone si la politique mesurée de `012` le dit) |
+| `Scene` (une fois par sortie) | envoi des fiches ; pour les émetteurs qui ne lisent aucune ressource de vue : `effects_spawn`, `effects_update`, `effects_compact`, `effects_events` (× pas dus) ; grilles de fumée sans collision de vue ; fluides ; choix et écriture des lumières de particules (`effects_lights_select`, avant `light_tree_build` de `015`) | une fiche, ou une instance vivante non figée ; `async_candidate` (file asynchrone si la politique mesurée de `012` le dit) |
 | `Atmosphere` (vue principale) | mêmes passes pour les émetteurs qui lisent la profondeur ou la carte du dessus ; dépôt de densité vers le volume de cases de `024` et vers la grille d'auto-ombrage (§3.34) | après la carte du dessus (`Shadows`) et la profondeur ; avant l'injection du volume de `024` (ordre par usage) |
 | `Translucent` (chaque vue) | `effects_render_prep` (culture par particule, chemin de rendu, arguments) ; éclairage par particule (§3.34) ; grille d'extinction (§3.30) ; distorsion (§3.36) ; dessins ; volumes (§3.41) | au moins un émetteur visible dans la vue (fait de vue) |
+| `Finish`, ancre `screen_effects` de `024` | effets d'écran (§3.36 bis) | un effet d'écran actif |
 | `Helpers` | vues de diagnostic | mode de diagnostic allumé |
 
 Les sections sont des ancres ; à l'intérieur, l'ordre vient des usages (`012` §3.8). **Aucun point
@@ -181,7 +182,9 @@ Avec la grille d'extinction, aucun effet n'a besoin d'un tri pour être juste. L
 | repli `sorted` de `024` sur une carte qui n'a ni grille ni WBOIT | même tri |
 | rubans | aucun (§3.28) |
 
-Sous 131 072 éléments, le tri se fait en mémoire de groupe en un lancement (`009` §16.2, inférence) ;
+Sous `effects.sort.single_group_max` éléments (défaut par règle lue sur l'appareil : la mémoire de groupe
+disponible, lue par `010`, divisée par 8 octets par paire ; 4 096 pour 32 Kio), le tri se fait dans un seul
+groupe, en mémoire de groupe, en un lancement ;
 au-delà, en passes séparées, **sans attente active entre groupes** (portable sur Apple, `009` §16.2 ;
 **source** WebSplatter, arXiv 2602.03207). Les clés sont des paires, pas des clés seules (882 contre
 4 131 millions de clés par seconde sur M4 Pro pour la forme à paires, `009` §16.2, **ordre de grandeur
@@ -222,9 +225,11 @@ résidu de traînée et écart FLIP-image. Essai `smoke_same_look_camera_moving_
 
 ## 3.34 L'éclairage des particules
 
-DEC-202 et T-EFX-9 : éclairées par la grille de lumières partagée, même plafond par cellule ; ombre reçue
-par un échantillon de la carte d'ombres par particule ; ombre portée par la densité dans le volume de
-cases. Unreal : volume de translucidité de 2 cascades de 64³, coupé à 1 500 puis 5 000 unités (CL-17) ;
+DEC-202 et T-EFX-9 : les particules sont éclairées par l'éclairage commun. DEC-346 et DEC-350 ont changé
+cet éclairage : `015` n'écrit **aucune grille de lumières** ; l'**arbre de lumières** est son seul
+chemin, avec un **mode exact** sans tri sous 16 lumières de vue (seuil fixé par le banc B-lum-2 de
+`015`) et une descente de l'arbre au-dessus. Ce design ne refait rien de cela : il appelle la fonction de
+`015`. Unreal : volume de translucidité de 2 cascades de 64³, coupé à 1 500 puis 5 000 unités (CL-17) ;
 Trillion3D : aucun éclairage (`006` §4.2).
 
 **Une passe d'éclairage par particule** (`effects_light_particles`, section `Translucent`, par vue), pour
@@ -232,10 +237,16 @@ les émetteurs dont la matière est éclairée :
 
 | Terme | Lu chez | Comment |
 |-------|---------|---------|
-| lumière directe | `015` : `lighting.slang`, grille de la vue | une évaluation au centre de la particule (plus deux points le long de la vue pour une particule épaisse, `effects.lighting.thick_samples`) ; la grille sert aussi le translucide et le brouillard : aucune coupure à distance |
+| lumière directe | `015` : `sample_lights(p, n, …)` de `shaders/lighting_sample.slang` (`015/020` ligne 344), sur l'arbre de la sortie | une évaluation au centre de la particule (plus des points le long de la vue pour une particule épaisse, `effects.lighting.thick_samples`) ; en mode exact, toutes les lumières, sans bruit ; en mode arbre, `effects.lighting.tree_samples` descentes par particule (4 par défaut, à mesurer) ; l'arbre sert aussi le translucide et le brouillard : aucune coupure à distance |
 | ombre reçue | `024` : `shadow_visibility` | un échantillon par particule, jamais par pixel d'un grand sprite (la fumée est lisse, `003` §3.5) |
 | ambiance | `024` : irradiance du volume de cases en harmoniques à 2 bandes s'il est pris ; sinon lumière du ciel (9 coefficients) | une lecture ; aucun calcul propre (**source** : DOOM: The Dark Ages, SIGGRAPH 2025, `010` §24.2) |
 | auto-ombrage | ce design : grille de densité des effets | ci-dessous |
+
+**Le bruit du mode arbre.** Au-dessus du seuil, une descente de l'arbre est un tirage : une particule
+éclairée par peu de descentes est bruitée. Trois garde-fous : plusieurs descentes par particule ; un
+tirage par particule (graine Philox de la particule), donc un bruit qui varie d'une particule à l'autre et
+se moyenne dans une nappe ; à cadence réduite, la moyenne des tirages gardés. Erreur publiée par
+`prep-lumiere-particules-grille` contre le mode exact.
 
 **Le résultat** : 8 octets par particule éclairée (irradiance en `RGB9E5`, direction dominante en
 octaèdre sur 16 bits, part directe sur 16 bits), dans un tampon de la vue rangé comme la liste des
@@ -244,9 +255,10 @@ modèle de diffusion simple.
 
 **À cadence propre** (`010` §24.3 ; **source** DOOM 2016, Courrèges, 2016-09-09 ; 80.lv, 2017-05-25 :
 « découpler l'éclairage du dessin ») : une instance petite à l'écran, lointaine ou lente se rééclaire une
-image sur `k` (1, 2 ou 4), choisi avec hystérésis par `effects.lighting.rate_*` ; son tampon d'éclairage
-est alors **gardé** d'une image à l'autre (8 octets de plus par particule, comptés). Une instance pleine
-se rééclaire à chaque image sans rien garder.
+image sur `k`, `k` puissance de deux entre 1 et `effects.lighting.max_rate_divisor` (4 par défaut),
+choisi avec hystérésis par les seuils `effects.lighting.rate_half_px` et `effects.lighting.rate_quarter_px` ;
+son tampon d'éclairage est alors **gardé** d'une image à l'autre (8 octets de plus par particule, comptés).
+Une instance pleine se rééclaire à chaque image sans rien garder.
 
 **Auto-ombrage sans marche de rayon** (`010` §24.5 ; **source** Lewin, Vaporwave, GPC 2025) : les
 émetteurs à `volume_splat` déposent leur densité dans une **grille de densité des effets** emboîtée autour
@@ -257,10 +269,11 @@ lumière et vers le ciel en découle **en forme fermée**. Une lecture par parti
 contre une marche de rayon : `prep-lumiere-particules-grille` (ms, bruit, erreur). Brevet : aucun relevé
 (**non vérifié**).
 
-**Ombre portée par la fumée** : la même densité, déposée dans le volume de cases de `024` (R-PTC-2 (b)),
-assombrit le brouillard et ce qui est derrière ; les ombres sur les surfaces opaques sont celles que
-`024` tire de son volume. Unreal : ombres des particules translucides cassées avec ses ombres virtuelles
-(`002` §5.1, rapports d'utilisateurs).
+**Ombre portée par la fumée** : la même densité, écrite dans le volume transitoire « densité des effets »
+de `024` à l'ancre `fog_effects_input`, avant `fog_inject` (accordé, `024/014` ligne 59), assombrit le
+brouillard et ce qui est derrière ; les ombres sur les surfaces opaques sont celles que `024` tire de son
+volume. Unreal : ombres des particules translucides cassées avec ses ombres virtuelles (`002` §5.1,
+rapports d'utilisateurs).
 
 ## 3.35 Les lumières de particules
 
@@ -272,40 +285,92 @@ plafond, translucide éteint par défaut (CL-16).
 et intensité lues à l'âge, rayon lu à l'âge, borné par `effects.lights.max_radius_m` (10 m).
 
 **Le choix, sur la carte, sans tri** (`effects_lights_select`, section `Scene`, une fois par sortie,
-avant la passe `Lighting` de `015` : partie 018, §5) :
+avant `light_tree_build` de `015` : partie 018, §5) :
 
 1. culture des candidates contre le tronc élargi des vues ;
-2. importance = intensité × angle solide vu de la caméra ; un **histogramme** des importances sur 256
-   classes ; le seuil est la classe au-dessus de laquelle tiennent au plus `effects.lights.max_individual`
-   (128) candidates : celles-là deviennent des lumières individuelles, dans l'ordre de leur indice de
-   naissance (aucun atomique d'ordre) ;
+2. importance = intensité × angle solide vu de la caméra ; un **histogramme** des importances sur
+   `effects.lights.importance_bins` classes (256 par défaut : un octet de rang, à mesurer) ; le seuil est
+   la classe au-dessus de laquelle tiennent au plus `effects.lights.max_individual` (12) candidates :
+   elles deviennent des lumières individuelles, dans l'ordre de leur indice de naissance (aucun atomique
+   d'ordre) ;
 3. les autres sont **fusionnées** : chacune ajoute son flux (addition entière en virgule fixe) à une
    case d'une grille de hachage dont la taille de case croît avec la distance à la caméra
    (`effects.lights.fuse_cell_px` = 64 pixels projetés) ; une case devient une lumière de grappe (centre =
-   barycentre du flux, rayon = rayon englobant borné) ; au plus `effects.lights.max_fused` (64) cases, par
+   barycentre du flux, rayon = rayon englobant borné) ; au plus `effects.lights.max_fused` (4) cases, par
    le même seuil d'histogramme ; le reste est compté (`lights_dropped`).
 
-**L'écriture.** Les lumières choisies vont dans une **plage passagère** de la table des lumières de `015`,
-écrite par la carte (R-PTC-3 (a)) : elles éclairent opaques, translucides, brouillard et particules par
-la même grille, sans dessin. Sans ombre par défaut ; une lumière « héroïque » d'un effet (explosion) peut
-demander une ombre par son module, plafonnée par le budget d'ombres de `024`.
+**Pourquoi des plafonds si bas.** Les lumières d'effets entrent dans la **même table** que les autres
+(`015` §3.23) et comptent contre le seuil du mode exact (16 lumières de vue, DEC-350). Seize lumières
+d'effets feraient passer seules une scène au mode arbre, bruité. Les défauts (12 et 4) laissent un effet
+seul sous le seuil ; une scène qui a déjà des lumières passera au mode arbre de toute façon. La question
+du §13.4 (partie 019) demande au mainteneur s'il veut un autre partage.
+
+**L'écriture dans la table de `015`.** `015` offre `LightTable::add_transient(light, at, images, curve)`
+(`015/020` lignes 104 à 106, `015/021` ligne 179) : une lumière sans entité, son `LightId`, une durée en
+images et une courbe d'intensité. Ce design s'en sert ainsi :
+
+- **tant qu'une instance à rendeur `light` vit**, il tient des places prises par `add_transient`, au plus
+  `max_individual + max_fused` par sortie, rendues à la fin de la dernière telle instance ; ainsi le fait
+  `light_count` de `015`, connu du processeur, ne compte les places d'effets que lorsqu'elles servent, et le
+  mode exact reste possible sans effet lumineux ;
+- **à chaque image**, `effects_lights_select` écrit, **sur la carte**, la position, la couleur,
+  l'intensité et le rayon de ces places dans les enregistrements de la table, avant `light_tree_build` ;
+  une place sans lumière ce jour a une intensité nulle.
+
+Cette écriture par la carte n'existe pas dans `015` aujourd'hui : `add_transient` prend ses valeurs du
+processeur. **Demande justifiée** (R-PTC-3 (a)) : un drapeau « enregistrement écrit par la carte » sur les
+places réservées, que `light_upload` saute et que `light_tree_build` lit après notre passe ; tant qu'une de
+ces places sert, le module lève `light_version` à chaque image où une lumière d'effet a été écrite, pour que
+l'arbre se refasse (`015` ne le refait que si `light_version` bouge). Raison : les
+lumières viennent de particules simulées sur la carte ; les passer par le processeur demanderait une
+relecture, interdite dans la même image (DEC-173), donc `L` images de retard entre une étincelle et sa
+lumière. **Repli tant que la demande n'est pas accordée** : le processeur relit le choix par l'anneau de
+lecture et appelle `add_transient` chaque image avec ces valeurs ; les lumières ont `L` images de retard,
+dit par `effects.status` (`light_lag_images`).
+
+Sans ombre par défaut ; une lumière « héroïque » d'un effet (explosion) peut demander une ombre par
+`LightShadow` de `024` (DEC-349), plafonnée par le budget d'ombres de `024`.
 
 **À mesurer** : `prep-lumieres-effets` (milliers de candidates, ms du choix et de la fusion, erreur
-d'image contre toutes les lumières individuelles).
+d'image contre toutes les lumières individuelles, part d'images en mode arbre).
 
 ## 3.36 La distorsion et les décalques d'impact
 
 **Distorsion** (T-EFX-8 ; `003` §3.13, **inférence**, aucune recherche aboutie). Un rendeur `distortion`
 écrit un décalage d'écran (`RG16F`) dans un tampon de la vue, dans la section `Translucent`, **avant**
 le dessin des transparents. Une passe applique le décalage en lisant la **copie de la couleur de scène**
-que `024` fait déjà pour la réfraction du verre (R-PTC-2 (c)) : aucune seconde copie. La zone distordue
-pose le bit « mouvement inconnu » de `032`. Un effet de distorsion ne se distord pas lui-même. Essai
-d'image de référence `heat_haze_reference_image` ; coût de la passe publié par `bench/particules`.
+de `024` (une copie par image au plus, partagée, accordée : `024` §3.56) : aucune seconde copie. La zone
+distordue pose le bit « mouvement inconnu » de `032`. Un effet de distorsion ne se distord pas lui-même.
+Essai d'image de référence `heat_haze_reference_image` ; coût de la passe publié par `bench/particules`.
 
 **Décalques d'impact.** Un rendeur `decal` transforme un événement d'impact en **décalcomanie
-passagère** de la table de `015` (R-PTC-3 (b)) : projection orientée par la normale du contact, taille et
-couleur lues à l'âge, durée de vie, fondu. Écrite par la carte dans une plage réservée ; appliquée dans la
-grille, pendant le calcul de la matière, sans dessin (DEC-325 Q-6). Capacité
+passagère** de la table des décalcomanies de `015` (`DecalTable`, « même forme » que `LightTable`,
+`015/021` ligne 181) : projection orientée par la normale du contact, taille et couleur lues à l'âge,
+durée de vie, fondu ; appliquée par `015` pendant le calcul de la matière, sans dessin (DEC-325 Q-6).
+Même procédé que les lumières : places réservées à l'installation, enregistrements écrits par la carte
+(R-PTC-3 (b)) ; repli par le processeur avec `L` images de retard. Capacité
 `effects.decals.max_transient` (2 048) ; au-delà, la plus vieille est remplacée, compté. Unreal crée un
-objet de scène par particule, ajouté et retiré chaque image (CL-22). Une grille à un seul niveau
-(T-NON-33, US 12,064,688) : c'est la grille de `015`.
+objet de scène par particule, ajouté et retiré chaque image (CL-22). Aucune subdivision hiérarchique de la
+vue (T-NON-33, US 12,064,688) : `015` range ses décalcomanies sur un seul niveau.
+
+**Impacts sur un personnage.** Un impact qui touche un personnage animé n'est pas une décalcomanie de
+`015` : ce design envoie un `DecalRequest` (entité, os, position et direction dans le repère de l'os,
+taille, asset) ou la commande `anim.decal.add` à `019`, qui tient le décalque en espace UV (DEC-349,
+`019/016` §3.35.7). L'os vient de la matière touchée (collisionneur de `027` lié à un os) ou, à défaut, de
+l'os le plus proche, lu par `019`.
+
+### 3.36 bis Les effets d'écran
+
+T-EFX-22 : vignette de dégâts, gouttes sur l'objectif, givre, flash, onde de choc. `024` accorde une
+ancre `screen_effects` dans sa section `Finish`, après `finish_apply` ; ce design y déclare ses passes ;
+vide, aucun coût (`024/019` §13.2 bis, ligne R-PTC-2 (f)).
+
+| Effet | Passe | Entrée |
+|-------|-------|--------|
+| vignette de dégâts, flash | une passe plein écran, couleur et force sur une courbe de temps | `effects.screen.play { kind, duration_s, strength }` |
+| gouttes, givre | une passe qui lit une texture de gouttes ou de givre et la couleur de la vue | même commande ; la pluie de `024` peut la lancer (humidité de la caméra) |
+| onde de choc | décalage radial de l'écran à partir d'un point projeté | même commande, avec une place dans le monde |
+
+Au plus `effects.screen.max_active` (4) effets d'écran à la fois ; un cinquième remplace le plus ancien,
+compté. Une passe ne tourne que pendant la durée de son effet. Coût publié par niveau de rendu par
+`bench/particules`. Les effets d'écran sont des données (assets `effect_screen`) ; aucun code de jeu.

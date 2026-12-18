@@ -27,14 +27,14 @@ d'entrée ; `008` à `010 §x` les études du 2026-12-18 ; `003 §x` l'étude du
 | `EX-14` | événements typés, ordonnés, bornés, aussi sur la carte | listes d'événements de 16 octets, compaction stable, capacité déclarée | §3.22 |
 | `EX-15` | cache compressé, interpolation, rebasage, tolérance à la qualité | format à nous : briques, plage par brique, delta temporel, zstd de `017` ; interpolation ; ancre | §3.44 |
 | `EX-16` | forme fermée sans état, même modèle d'auteur | mode sans état du même langage, choisi par le compilateur | §3.11 |
-| `EX-17` | lumières de particules reliées à l'éclairage commun, plafond par défaut | lumières passagères dans la grille de `015`, plafond, fusion | §3.35 |
+| `EX-17` | lumières de particules reliées à l'éclairage commun, plafond par défaut | lumières passagères dans la table de `015` (`LightTable::add_transient`), plafond, fusion ; éclairées par l'arbre (DEC-350) | §3.35 |
 | `EX-18` | un seul moteur livré | aucun ancien moteur | §3.3 |
 | `EX-19` | chaque action est une commande | `effects.*` (§9) | partie 019 |
 | `EX-20` | chaque réglage a un défaut et se règle | table des réglages | partie 019 |
 | `EX-21` | mémoire par particule mesurée | 28 octets d'état et 8 de listes ; 0 sans état ; banc | §3.13 |
 | `EX-22` | gestionnaire jamais événements × particules | gestionnaire par événement, en lot indexé | §3.22 |
 | `EX-23` | plafonds par plateforme dits et signalés | plafond lu sur l'appareil (taille de liaison, adressage), dit par `effects.status` et `effects.capacity_reached` | §3.14, §3.50 |
-| `EX-24` | décalques, composants, lumières sans objet de scène | décalcomanies et lumières passagères dans la grille de `015` ; aucun composant par particule | §3.35, §3.36, §3.51 |
+| `EX-24` | décalques, composants, lumières sans objet de scène | décalcomanies et lumières passagères dans les tables de `015` ; aucun composant par particule | §3.35, §3.36, §3.51 |
 | `EX-25` | pas long rattrapé par sous-pas bornés, perte dite, même comportement | `frame.effects.max_steps_per_image` ; perte dite par `frame.status` ; sans état sans perte | §3.16 |
 | `EX-26` | sons ordonnés par identifiant stable, plafond, pertes comptées | demandes triées par indice de naissance, plafond par image, pertes comptées | §3.23 |
 | `EX-27` | calcul GPU dans le graphe avec ses dépendances | passes déclarées par crochets ; dépendances par usage ; aucun point fixe | §3.29 |
@@ -50,12 +50,12 @@ d'entrée ; `008` à `010 §x` les études du 2026-12-18 ; `003 §x` l'étude du
 | `Q-4` bornes sûres sans relecture | boîte analytique par module à la compilation ; sinon boîte mesurée et dilatée par la vitesse maximale × retard | §3.18 |
 | `Q-5` nombre vivant | exact sur la carte ; lu une à trois images plus tard (retard mesuré) ; sert à la fin d'effet, aux comptes et au budget ; la culture se fait sur la carte, sans attendre | §3.18 |
 | `Q-6` tri entre rendeurs et effets | aucun tri : la grille d'extinction compose tous les effets ensemble | §3.30 |
-| `Q-7` collision et technique par plateforme | contrat « distance et normale » ; ordre : formes analytiques, champ de distance, carte du dessus, profondeur de la vue, rayons (DEC-341 en donne l'ordre pour la scène) | §3.24 |
+| `Q-7` collision et technique par plateforme | contrat « distance et normale » ; ordre : formes analytiques, champ de distance, carte du dessus, profondeur de la vue, rayons (DEC-341 en donne l'ordre pour la scène ; DEC-349 : le champ de distance vient de P10, la profondeur le remplace en attendant) | §3.24 |
 | `Q-8` valeurs de départ du budget | 150 ‰ de la période sur la carte, 80 ‰ sur le processeur, à mesurer par `prep-budget-effets` | §3.46 |
 | `Q-9` calcul dans le graphe ou points fixes ; latence du translucide | dans le graphe, placé par ses usages ; le translucide lit toujours l'image courante, sans retard | §3.29 |
 | `Q-10` déterminisme | tranchée (DEC-201) ; ce design donne mieux : identique au bit près par défaut sur une machine | §3.21 |
 | `Q-11` cache de simulation | format à nous, compressé, sans réseau, au moins 12 fois plus petit que le VDB brut (DEC-341) ; rôle : effets lourds cuits, film, séquenceur | §3.44 |
-| `Q-12` plafond des lumières de particules | 128 lumières individuelles par vue, 64 lumières de grappe, rayon de 10 m au plus, à mesurer | §3.35 |
+| `Q-12` plafond des lumières de particules | 12 lumières individuelles et 4 lumières de grappe par sortie, rayon de 10 m au plus, à mesurer ; petits pour ne pas faire passer seuls une scène hors du mode exact de `015` (16 lumières, DEC-350 ; question du §13.4) | §3.35 |
 | `Q-13` export web | dégradation automatique et rapport (DEC-341) | tête §8 « Export web » |
 | `Q-14` ce que voit la personne en direct | aperçu, coût par émetteur et par famille, niveau, retard des comptes, vues de diagnostic | tête §9 « Dans l'éditeur » |
 | `Q-15` réserve de composants | non : un effet est une entité et une réserve de mémoire calculée | §3.51 |
@@ -72,13 +72,17 @@ d'entrée ; `008` à `010 §x` les études du 2026-12-18 ; `003 §x` l'étude du
 | DEC-199 | brevets des effets lus par le conseil ; la conception les évite | partie 019 §10.3 |
 | DEC-200 | fumée et feu en grille creuse, version processeur réduite, bloqué et visible sans matériel | §3.37 à §3.42 |
 | DEC-201 | identique au bit près sur une machine ; tolérance bornée entre cartes ; chemin sans atomiques ordonnés | §3.21 |
-| DEC-202 | éclairage par la grille ; modules plus graphe de valeurs ; MLS-MPM éteint ; quatre niveaux ; « FLIP-image » et « FLIP-fluide » | §3.8, §3.34, §3.43, §3.47 |
+| DEC-202 | éclairage par l'éclairage commun (la grille de DEC-202 est remplacée par l'arbre de DEC-350) ; modules plus graphe de valeurs ; MLS-MPM éteint ; quatre niveaux ; « FLIP-image » et « FLIP-fluide » | §3.8, §3.34, §3.43, §3.47 |
 | DEC-297 | un langage compilé deux fois ; budget actif par défaut | §3.9, §3.46 |
 | DEC-313 | état de l'art vérifié à chaque design et à chaque lot qui écrit un algorithme | tête §8 ; chaque lot (partie 019) |
 | DEC-323 | Unreal à battre ; tout sourcé ; aucun doublon | §3.1, §3.2, §3.6 |
 | DEC-332 | jamais une technique brevetée ; une autre voie, dite par brevet | partie 019 §10.3 |
 | DEC-334 | météo dans le ciel de P3 ; les particules la lisent | §3.25, §3.27 |
 | DEC-341 | dix réponses sur les particules | §3.10, §3.13, §3.18, §3.19, §3.24, §3.30, §3.35, §3.38, §3.44 ; export |
+| DEC-346, DEC-350 | `015` : aucune grille de lumières ; l'arbre de lumières est le seul chemin, mode exact sans tri sous 16 lumières | §3.34, §3.35 |
+| DEC-348 | cinq niveaux de rendu dans toutes les specs ; éclairs dès P3 aux niveaux hauts | partie 019 (réglages) ; §3.27 |
+| DEC-349 | ordre stable par défaut, rapide en jeu seulement s'il gagne au banc, stable pour le film ; champ de distance par P10, profondeur en attendant ; `t3dd_effects*` ; positions 16 bits, 32 bits au-delà de 2 mm ; décalques sur personnages dans `019` ; courbes à clés évaluées dans `t3dd_scene` | §3.8, §3.13, §3.17, §3.24, §3.36 ; §3.3 |
+| DEC-351 | un seul générateur, Philox du socle ; son miroir Slang appartient à la bibliothèque Slang du socle (R-TV-10 de `030`) | §3.15 ; partie 019 (lots) |
 
 ### 2.4 Les propositions de l'étude de Trillion3D (`007` §11)
 
@@ -117,7 +121,7 @@ Elles sont des propositions (T3D-2) ; ce design les pèse.
 | Q-7 vecteurs de mouvement | oui | §3.33 |
 | Q-8 tri total ou transparence sans ordre | transparence sans ordre | §3.30 |
 | Q-9 gravité 9,8 ou 9,81 | celle du monde physique (`027`) ; sans physique, 9,80665 m/s² (pesanteur normale, constante de la CGPM, 1901) | §3.25 |
-| Q-10 courbes à 128 échantillons ou à clés | à clés, lues exactement ; jusqu'à `effects.curve.max_keys` | §3.8 |
+| Q-10 courbes à 128 échantillons ou à clés | à clés, par l'évaluateur unique de `t3dd_scene` (DEC-349) | §3.8 |
 | Q-12 sous-ensemble exportable | tête §8 | — |
 | Q-13 offrir ce que l'éditeur web n'offre pas | oui : toutes les formes et courbes | §3.8 |
 | Q-14 effets et physique | éclats lus, aucun retour (DEC-174) | §3.26 |
@@ -134,7 +138,10 @@ quelle ; ce design n'en écrit aucune autre version.
 | Ce qui existe | Où (fichier et section) | Ce que ce design en prend |
 |---------------|-------------------------|---------------------------|
 | Noms des modules `effects`, `effects_render`, `effects_tools` ; domaine de commandes `effects` ; jamais sur l'hôte `server` | `P1-…/001-socle-…/010-core-le-temps-du-film-et-de-la-video-l.md` point 3 ; `007-commandes-et-pilotage/009-…` | les trois modules ; deux sous-modules neufs demandés (R-PTC-6) |
-| Le tirage à compteur Philox 4×32-10, `draw::block`, `draw::child_key` | `P1-…/001-socle-…/011-core-api-publique.md` (module `draw`) ; §3.16 point 2 de `core` | tout aléa d'une particule : clé = graine de l'effet, compteur = indice de naissance ; le même calcul en Slang, comparé valeur par valeur |
+| Le tirage à compteur Philox 4×32-10, `draw::block`, `draw::child_key` | `P1-…/001-socle-…/011-core-api-publique.md` (module `draw`) ; §3.16 point 2 de `core` | tout aléa d'une particule : clé = graine de l'effet, compteur = indice de naissance |
+| Le miroir Slang de `t3dd_math::draw` et l'essai `gpu_draw_matches_cpu_draw` | bibliothèque Slang du socle, seul propriétaire (R-TV-10 de `030`, `030/029` §13.3 bis ; DEC-351) | tous les tirages de nos noyaux ; ce design ne l'écrit pas |
+| Les conversions `to_half`, `from_half` | `crates/t3dd_math/src/half.rs` | stockage des vitesses et des tables en `f16` côté processeur |
+| L'évaluateur unique des courbes à clés (`evaluate_curve`, `CurveView`) | `t3dd_scene`, écrit par un lot de `019` (DEC-349 ; `019/018` §4.10) | toutes les courbes d'un effet (§3.8) |
 | L'horloge des effets `EffectClock`, `frame.effects.rate_hz` (60), `frame.effects.max_steps_per_image` (4), `frame.effects.follow_game_pause` | `P1-…/002-boucle-d-image/007-temps-du-film-et-horloges.md` §3.17 point 3 ; `010-reglages.md` | le pas de simulation, l'âge déduit, le temps abandonné dit |
 | Le budget de la famille `effects_sim` (`frame.family.effects_sim.budget_permille`) et la déclaration d'une version carte (`gpu_variant`, `Determinism::Free`) | `frame` §3.17 point 3 ; `P1-…/005-ordonnanceur-de-taches/` §3.24 point 5 | le budget processeur ; le nœud à deux versions ; ce design en donne le défaut (`KeyDefault`) |
 | Le composant `effects.instance` (type, graine `u64`, pas de naissance) ; l'événement de présentation daté à clé stable | `P1-…/004-monde-entites-et-composants/010-grands-mondes-interface-effets-et-son.md` §3.22.5 | l'entité d'un effet ; la naissance rejouée sans doublon après un retour en arrière ; le registre des clés jouées est ici |
@@ -151,8 +158,12 @@ quelle ; ce design n'en écrit aucune autre version.
 | Les portées de temps de la carte et l'étalonnage | `010` §3.21 | le budget en millisecondes |
 | Le répartiteur `offload`, les travaux de fond `GpuJob`, `offload.variant.set` | `010` §3.22 | la bascule processeur et carte ; les effets de fond |
 | La mémoire de tuile et la capacité `tile_based` | `010` §3.16 | le chemin de mélange en tuile de la transparence |
-| La grille de lumières, `lighting.slang`, la table des lumières versionnée, les décalcomanies dans la grille | `015` §3.22 à §3.30 (partie 016) | l'éclairage des particules ; nos lumières et décalcomanies passagères (R-PTC-3) |
-| Le champ météo, `wind_at`, `wetness_at`, la carte du dessus, le volume de cases, la couche transparente, les méthodes `transparency`, la visibilité `shadow_visibility`, la lumière du ciel | `024` §3.4, §3.39 à §3.57 (parties 009, 010) | lus ; méthode `extinction_grid` ajoutée par notre lot (R-PTC-2) |
+| L'arbre de lumières, `sample_lights` de `shaders/lighting_sample.slang` (mode exact sous le seuil, descente au-dessus), la table des lumières versionnée, `LightTable::add_transient`, la table des décalcomanies | `015` §3.23 à §3.30 (`015/020` lignes 104 à 106, 342, 344 ; `015/021` ligne 179) | l'éclairage des particules ; nos lumières et décalcomanies passagères (R-PTC-3) |
+| Le champ météo (`WeatherQueries` : `wind_at`, `ground_water_at`, `tile_at`), la carte du dessus, le volume de cases et son ancre `fog_effects_input`, la couche transparente et sa vitesse, les méthodes `transparency` (`TR/src/methods.rs`), la copie de la couleur de scène, l'ancre `screen_effects`, `shadow_visibility`, la lumière du ciel, l'événement `weather.lightning` | `024` §3.39 à §3.57, §3.69 bis, §4.3 (`024/016`) ; réponses `024/019` §13.2 bis | lus ; méthode `extinction_grid` et passes d'écran écrites par nos lots (R-PTC-2, accordée) |
+| La liste des collisionneurs d'effets (`physics.effects_colliders`) et la liste d'éclats (`destruction.fracture`) | `027/016` §3.16, §3.17 ; `027/012` nœud 11 ; `027/010` ligne 227 | sources de collision (§3.24) ; éclats (§3.26) |
+| Les sommets déformés des personnages et leurs UV, la borne cuite de la pose ; `DecalRequest`, `anim.decal.add` | `019/016` §3.35 (ligne 92), §3.35.7 | naissances sur maillage animé ; décalques d'impact sur personnages |
+| `AudioPlay::play_batch` | `020/016` (ligne 49) | sons des effets, par lot, dans notre ordre |
+| `terrain_height_at` et le champ de contact, en Slang | `030` (`R-TV-11`) | sol sous une particule, si un effet le demande |
 | La réactivité tirée de la couche transparente ; le bit « mouvement inconnu » | `032` §3.5 (partie 008) | rien à écrire de plus que la couche et sa vitesse |
 | Le chargement par blocs, la décompression zstd choisie par banc | `017` §3.13 (partie 010) | lecture des caches et des volumes |
 | Le contrat par type d'asset, les poignées qui suivent le rechargement, l'import hors processus, la cuisson reproductible | `018` §3.29 (partie 013), tête de `018` | nos types d'asset (effet, planche, cache) ; l'import de volumes |
@@ -178,19 +189,20 @@ Une ligne par chose ; une seule colonne « possédée par ». Aucun recouvrement
 | Champ météo, vent, humidité, carte du dessus, pluie lointaine en couches | `024` (DEC-334) | lit (§3.25, §3.27) |
 | Particules de pluie et de neige proches, éclaboussures, ruban de l'éclair | **ce design** (`024` §3.4 les lui laisse) | §3.27 |
 | Volume de cases (brouillard) et son injection | `024` (`fog_volume`) | y dépose la densité des particules (R-PTC-2 (b)) |
-| Grille et table des lumières, fonction d'éclairage, décalcomanies | `015` | y ajoute des lumières et des décalcomanies passagères (R-PTC-3) |
+| Arbre et table des lumières, `sample_lights`, décalcomanies | `015` | y ajoute des lumières et des décalcomanies passagères (R-PTC-3) |
 | Visibilité des ombres, lumière du ciel, irradiance du brouillard | `024` | lit (§3.34) |
 | Tramage de la visibilité, sections, interrupteur | `014` | ajoute ses passes et ses faits ; demande une source d'instances extérieures pour les maillages opaques (R-PTC-1) |
 | Agrandisseur, historique | `032` | lit la couche transparente ; rien d'autre |
 | Noyaux communs, lot indirect, anneau de lecture, temps, répartiteur | `010` | utilise ; demande une variante sans attente active (R-PTC-5) |
 | Horloge des effets, budget de famille, composant d'instance, événement daté, Philox | P1 | utilise |
-| Corps rigides, liste d'éclats écrite, gravité du monde | `027` (P5) | lit (§3.26) |
-| Décalques sur personnages en espace UV, échantillonnage d'un maillage animé | `019-animation` | lit l'échantillonnage pour les naissances sur maillage animé (R-PTC-9) |
-| Sons joués, voix, plafond de voix | `020-audio` | envoie des demandes triées par événement nommé (R-PTC-10) |
-| Champ de distance de la scène | **sans propriétaire** (question 2) | source écrite, bloquée et dite |
+| Corps rigides, collisionneurs d'effets, liste d'éclats, gravité du monde | `027` (P5) | lit (§3.24, §3.26) |
+| Décalques sur personnages en espace UV, sommets déformés | `019-animation` (DEC-349) | envoie `DecalRequest` ; lit les sommets déformés (R-PTC-9, accordée) |
+| Sons joués, voix, plafond de voix | `020-audio` | appelle `AudioPlay::play_batch` avec des demandes triées (R-PTC-10, accordée) |
+| Champ de distance de la scène | éclairage global de P10 (DEC-349) | source écrite, bloquée et dite jusque-là ; la profondeur le remplace |
 | Cuisson, index, contrat par type, import | `018` | enregistre trois types (R-PTC-8) |
 | Lecture par blocs, décompression | `017` | utilise |
-| Effets d'écran | image finale de `024` | hors de ce design (R-PTC-2 (f)) |
+| Effets d'écran : l'ancre `screen_effects` | `024` | ce design y déclare ses passes (§3.36 bis) |
+| Effets d'écran : les passes | **ce design** (`t3dd_effects_render`) | §3.36 bis |
 | Valeurs par niveau de rendu | `niveaux-de-rendu.md` | une valeur par niveau pour chaque réglage concerné (partie 019) |
 | Export vers le web | `t3dd_export_web` (P8) | notre lot ajoute la correspondance des effets en fichiers neufs |
 
@@ -198,7 +210,7 @@ Une ligne par chose ; une seule colonne « possédée par ». Aucun recouvrement
 
 Le brief nomme une crate `t3dd_particles`. Le socle réserve déjà les noms de modules `effects`,
 `effects_render` et `effects_tools` (`core` §3.16 point 3) et le domaine `effects`. Ce design aligne
-les crates sur ces noms (question 3). Une crate porte un module, comme `t3dd_render_graph`.
+les crates sur ces noms (DEC-349). Une crate porte un module, comme `t3dd_render_graph`.
 
 | Module (crate) | Couche | Rôle | Dans un projet neuf | Requiert | Pourquoi ce défaut |
 |----------------|:---:|------|---------------------|----------|---------------------|
@@ -261,22 +273,25 @@ grande que la liaison se découpe en plusieurs tampons ; une instance ne chevauc
 
 ### 3.5 Table des chemins (DEC-142, DEC-148, T-EFX-28)
 
-| Capacité demandée | Windows et Xbox (D3D12) | Linux et Android (Vulkan) | macOS, iOS et iPadOS (Metal) | PlayStation | Autres | Chemin de repli | État |
-|-------------------|-------------------------|---------------------------|------------------------------|-------------|--------|-----------------|------|
-| calcul et lancement indirect | oui | oui | oui | non lu | WebGPU à l'export | simulation processeur à budget réduit, dite | à mesurer ici (macOS) ; autres conçus |
-| dessin indirect à compte | exécution indirecte à compte | dessin indirect à compte, ou chaîne de `010` | tampon indirect encodé par noyau | non lu | — | lot indirect de niveau 1 de `010` | à mesurer ici |
-| atomiques entiers 32 bits (ajout, min, max) sur tampon | oui | oui | oui | non lu | — | requis (aucun chemin sans) | requis |
-| demi-flottants en tampon et en calcul | oui | selon l'appareil | oui | non lu | — | état en 32 bits (disposition `Wide`), dit | à mesurer ici |
-| sous-groupes (somme, min, max dans la vague) | oui | selon l'appareil | oui | non lu | — | réductions en mémoire de groupe | conçu |
-| file de calcul asynchrone | oui | file de calcul si présente | file à part, mesurée | non lu | — | file principale | `MeasuredPolicy` de `012` |
-| file de fond à basse priorité | priorités de file | priorités si présentes | lue | non lu | — | tranches bornées dans la file de calcul (`010` §3.22) | conçu |
-| texture 3D en écriture (grilles) | oui | oui | oui | non lu | — | grille en tampon, lue à la main | conçu |
-| mémoire de tuile (mélange de la transparence) | non | selon l'appareil | oui | non lu | — | mélange ordinaire | à mesurer ici |
-| rayons en ligne dans un calcul (collision) | DXR 1.1 | requête de rayon | requête d'intersection de Metal (Apple6 et plus, à vérifier) | non lu | — | champ de distance, puis profondeur | conçu, bloqué sans structure de scène (P10) |
-| horodatage par passe | oui | oui | oui | non lu | — | budget en nombre de particules seulement, dit | à mesurer ici |
-| mémoire unifiée lue | fait `gpu.unified_memory` | idem | idem | non lu | — | copie par tranche pour le processeur | à mesurer ici |
-| grilles : briques en table logicielle | oui | oui | oui | non lu | — | grilles emboîtées seules | conçu |
-| fluides MLS-MPM : ajout atomique entier | oui | oui | oui | non lu | — | sous-module refusé, dit | conçu |
+| Capacité demandée | Windows et Xbox (D3D12) | Linux et Android (Vulkan) | macOS, iOS et iPadOS (Metal) | PlayStation | Web (WebGPU, à l'export) | Chemin de repli | État |
+|-------------------|-------------------------|---------------------------|------------------------------|-------------|--------------------------|-----------------|------|
+| calcul et lancement indirect | oui | oui | oui | non lu | oui (`dispatchWorkgroupsIndirect`) | simulation processeur à budget réduit, dite | à mesurer ici (macOS) ; autres conçus |
+| dessin indirect à compte | exécution indirecte à compte | dessin indirect à compte, ou chaîne de `010` | tampon indirect encodé par noyau | non lu | dessin indirect simple, un par lot, sans compte | lot indirect de niveau 1 de `010` | à mesurer ici |
+| atomiques entiers 32 bits (ajout, min, max) sur tampon | oui | oui | oui | non lu | oui | requis (aucun chemin sans) | requis |
+| demi-flottants en tampon et en calcul | oui | selon l'appareil | oui | non lu | option `shader-f16`, lue | état en 32 bits (disposition `Wide`), dit | à mesurer ici |
+| sous-groupes (somme, min, max dans la vague) | oui | selon l'appareil | oui | non lu | option `subgroups`, lue | réductions en mémoire de groupe | conçu |
+| file de calcul asynchrone | oui | file de calcul si présente | file à part, mesurée | non lu | non (une file) | file principale | `MeasuredPolicy` de `012` |
+| file de fond à basse priorité | priorités de file | priorités si présentes | lue | non lu | non | tranches bornées dans la file de calcul (`010` §3.22) | conçu |
+| texture 3D en écriture (grilles) | oui | oui | oui | non lu | oui (formats de stockage permis seulement) | grille en tampon, lue à la main | conçu |
+| mémoire de tuile (mélange de la transparence) | non | selon l'appareil | oui | non lu | non | mélange ordinaire | à mesurer ici |
+| rayons en ligne dans un calcul (collision) | DXR 1.1 | requête de rayon | requête d'intersection de Metal (famille à vérifier) | non lu | non | profondeur à l'écran | conçu, bloqué sans structure de scène (P10) |
+| horodatage par passe | oui | oui | oui | non lu | option `timestamp-query`, lue | budget en nombre de particules seulement, dit | à mesurer ici |
+| mémoire unifiée lue | fait `gpu.unified_memory` | idem | idem | non lu | jamais exposée : copie | copie par tranche pour le processeur | à mesurer ici |
+| grilles : briques en table logicielle | oui | oui | oui | non lu | perdue à l'export (planche) | grilles emboîtées seules | conçu |
+| fluides MLS-MPM : ajout atomique entier | oui | oui | oui | non lu | perdue à l'export | sous-module refusé, dit | conçu |
+
+La colonne « Web » dit ce que la cible de l'export (Trillion3D, WebGPU) porte ; ce qu'elle ne porte pas
+est réduit ou perdu à l'export seulement (T3D-3, tête §8 « Export web »), jamais dans le moteur natif.
 
 « PlayStation : non lu » veut dire : le kit n'est pas accessible ; le chemin est écrit sur les mêmes
 capacités et reste bloqué et visible tant qu'aucune lecture ne le confirme (DEC-142). Chaque ligne a son
@@ -300,11 +315,11 @@ capacités et reste bloqué et visible tant qu'aucune lecture ne le confirme (DE
 | Budget | éteint, processeur seul (PTC-F6) | actif, processeur et carte, quatre niveaux | temps d'image tenu (C-6) | `prep-budget-effets` |
 | Mise à l'échelle | aucun type d'effet par défaut ; vérification à la naissance (EX-10) | profil par défaut actif ; visibilité testée par la carte à chaque image | coût nul hors champ | `default_profile_culls_hidden_effect` |
 | Pas long | 0,125 s, temps perdu (PTC-F17) | sous-pas bornés, perte dite ; sans état sans perte | effet juste après une saccade | `long_image_catches_up_or_says` |
-| Éclairage | volume de translucidité 2 × 64³ jusqu'à 5 000 unités (CL-17) | grille de lumières de `015`, ambiance du volume du brouillard, auto-ombrage | aucune coupure ; fumée auto-ombrée | `prep-lumiere-particules-grille` ; **C-11** |
+| Éclairage | volume de translucidité 2 × 64³ jusqu'à 5 000 unités (CL-17) | arbre de lumières de `015` (`sample_lights`), ambiance du volume du brouillard, auto-ombrage | aucune coupure ; fumée auto-ombrée | `prep-lumiere-particules-grille` ; **C-11** |
 | Lumières de particules | une lumière simple par particule, sans plafond (CL-16) | lumières passagères plafonnées, fusion en grappes | coût borné | `prep-lumieres-effets` |
 | Fumée | grilles denses, plafonds fixes ; fluides 3D classés « cinéma » (PTC-F18) | grilles emboîtées, briques creuses, combustion à 4 grandeurs | feu en jeu ; mémoire suivant la matière | `prep-fumee-clipmap-briques` |
 | Cache | blocs bruts sans compression ; 5 000 Mo de volumes ; interpolation éteinte (§7) | format à nous, compressé, interpolé, saut direct | au moins 12 fois plus petit que le VDB brut (DEC-341) | `prep-cache-volume` |
-| Décalques, composants | un objet de scène par particule (PTC-F15) | décalcomanies passagères dans la grille ; aucun composant | coût par tuile, pas par particule | `particle_decals_draw_nothing` |
+| Décalques, composants | un objet de scène par particule (PTC-F15) | décalcomanies passagères dans la table de `015` ; aucun composant | coût par tuile, pas par particule | `particle_decals_draw_nothing` |
 | Déterminisme | éteint ; ne couvre ni sons ni ordre GPU (CL-14) | complet par défaut | rejeu au bit près | `film_run_twice_same_bits` |
 | PSO manquants | attente sans délai (CL-15) | aucun pipeline par effet ; repli sur la famille générique | aucun effet absent à la première apparition | `effect_never_waits_a_pipeline` |
 | Sans état | troisième moteur, 8 groupes de naissance (PTC-F19, CL-19) | mode du même langage, groupes sans plafond fixe | un seul outil | `stateless_and_stateful_same_author_model` |

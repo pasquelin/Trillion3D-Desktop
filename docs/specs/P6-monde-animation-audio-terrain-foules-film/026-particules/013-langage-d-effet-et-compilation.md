@@ -37,7 +37,7 @@ module appartient à une **famille** ; la famille fixe sa place dans le pas.
 | `shape` | `at_point`, `in_box`, `in_sphere`, `in_cylinder`, `in_ring`, `on_mesh`, `on_skinned_mesh`, `along_spline`, `along_path` | lieu de naissance ; surface ou volume ; triangle tiré par l'aire (table d'alias) ; maillage animé lu chez `019` ; chemin parcouru par l'émetteur depuis le pas d'avant |
 | `init` | `initial_speed`, `cone`, `inherit_velocity`, `initial_size`, `initial_spin`, `lifetime`, `variant` | valeurs de naissance tirées par Philox |
 | `force` | `gravity`, `acceleration`, `drag`, `wind`, `curl_noise`, `attract`, `vortex`, `vector_field`, `speed_limit` | accélérations ; `drag` intégrée exactement ; `wind` lit `wind_at` de `024` ; `vortex` tourne aussi la vitesse (D-17) |
-| `collide` | `collide` (un seul module, à sources), `kill_volume`, `kill_plane` | contrat du §3.24 |
+| `collide` | `collide` (un seul module, à sources), `kill_volume`, `kill_plane`, `ground_contact` | contrat du §3.24 ; `ground_contact` lit `terrain_height_at` et le champ de contact de `030` (R-TV-11), en lecture seule |
 | `integrate` | implicite, toujours présent | intégration exacte sous accélération constante sur le pas ; quantification ; mort par l'âge |
 | `event` | `on_death`, `on_collision`, `on_threshold`, `on_age` | écrit un événement (§3.22) |
 | `render` | `sprite`, `mesh`, `ribbon`, `light`, `decal`, `volume_splat`, `distortion` | §3.28, §3.35, §3.36 ; leurs couleurs, tailles et images sont des valeurs lues à l'âge |
@@ -51,11 +51,14 @@ module appartient à une **famille** ; la famille fixe sa place dans le pas.
 | courbe | `size = curve(age_norm)` | une entrée de la table des courbes (clés, §ci-dessous) |
 | expression | `size = 0.2 * curve(age_norm) * param(scale)` | un programme à pile (§3.9) |
 
-**Les courbes** (question Q-10 de Trillion3D). Lues **à leurs clés**, jamais cuites en 128 échantillons
-(valeur d'origine tierce, `007` §9.2). Une courbe a 2 à `effects.curve.max_keys` clés (32 par défaut),
-triées par l'éditeur, refusées non triées dans l'asset (`effects.curve_keys_unsorted`). Interpolation
-par clé : `step`, `linear`, `hermite` (tangentes données). Évaluation : recherche linéaire déroulée sous
-9 clés, dichotomique au-delà ; coût publié par `prep-effets-pipelines`. Couleur : clés RGBA en linéaire.
+**Les courbes** (question Q-10 de Trillion3D ; DEC-349). Une courbe d'effet **est** une courbe à clés de
+`t3dd_scene` : même format (`CurveView`), même évaluateur (`evaluate_curve`, écrit une fois par un lot de
+`019`, `019/018` §4.10). Ce design n'écrit aucun évaluateur ni aucune validation de courbe : il donne le
+temps (l'âge normalisé, porté sur l'échelle de temps de la courbe) et lit la valeur. Jamais de cuisson en
+128 échantillons (valeur d'origine tierce, `007` §9.2). **La version Slang** de l'évaluateur a un seul
+propriétaire : le lot de `019` qui écrit l'évaluateur de `t3dd_scene`, dans la bibliothèque Slang de
+cette crate ; ce design l'importe (demande R-PTC-9 (c)). Un essai commun compare les deux versions,
+valeur par valeur ; il vit avec elles.
 
 **Valeurs par défaut des modules neufs.** Elles ne viennent pas de l'app de référence. Celles que
 Trillion3D a d'origine non établie (taille 0,1 m, vie 1 s, vitesse 1 m/s, `007` §9.3) sont des indices,
@@ -100,6 +103,7 @@ mêmes ; ce sont des unités du SI, pas un choix tiers). Les défauts marqués �
 | `speed_limit` | vitesse maximale (m/s) | aucune | oui | borne `v_max` |
 | `collide` | sources permises, réponse (`bounce`, `stop`, `slide`, `kill`), restitution, frottement, rayon (part de la taille), `behind` | toutes ; `bounce` ; 0,3 ; 0,2 ; 1 ; `unknown` | non (sauf source `plane`) | — |
 | `kill_volume`, `kill_plane` | forme, côté | — | oui | — |
+| `ground_contact` | réponse au sol (`stop`, `kill`, `slide`), lecture du champ de contact (oui ou non) | `stop` ; non | non | — |
 | `on_death`, `on_age` | événement, âge (part de la vie) | — | oui | — |
 | `on_collision`, `on_threshold` | événement, attribut, seuil | — | non | — |
 | `sprite` | orientation, planche, douceur (m), étirement (s), mélange (`additive`, `premultiplied`, `ordered`), couleur et opacité sur la vie | face à la caméra ; aucune ; taille max ; 0 ; `premultiplied` | — | — |
@@ -128,7 +132,7 @@ les mêmes octets sur toute machine (DEC-328 : cuisson reproductible ; essai `co
 | liste des modules | une entrée de 16 octets par module : genre (`u16`), famille (`u8`), drapeaux (`u8`), décalage de ses champs dans la table des champs (`u32`), nombre de champs (`u16`), réserve | 16 octets × modules |
 | table des champs | un mot de 32 bits par champ : forme (2 bits) et indice (30 bits) vers constante, intervalle, courbe ou programme | 4 octets × champs |
 | constantes | `f32` | 4 octets chacune |
-| courbes | en-tête (nombre de clés, interpolation) puis clés `(t: f32, v: [f32; 4], tangents)` | 32 octets par clé au plus |
+| courbes | copies des courbes de `t3dd_scene` au format de `CurveView`, rangées dans l'arène des tables | celle du format de `t3dd_scene` |
 | programmes | mots de 32 bits | au plus `effects.expr.max_ops` mots par expression |
 | plan des événements | sources, consommateurs, charges | 16 octets par lien |
 | rendeurs | descripteurs (§3.28) | 64 octets chacun |
@@ -145,12 +149,13 @@ structure). Aucune boucle, aucun saut : seul `select` choisit. Un programme fait
 | fonctions | `sqrt` (correctement arrondie des deux côtés), `sin`, `cos`, `exp2`, `log2`, `pow` (par `exp2` et `log2`) |
 | choix | `lt`, `gt`, `select` |
 
-**Les fonctions transcendantes** sont **les nôtres**, des deux côtés : un polynôme minimax à coefficients
-fixés, écrit une fois en Rust (`t3dd_effects_lang::approx`) et généré en Slang depuis les mêmes
-coefficients ; aucun appel à la bibliothèque du système ni du pilote. Les produits ne sont pas fusionnés
-(qualificatif `precise` en Slang, aucune contraction en Rust) ; que le compilateur de Metal le respecte
+**Les fonctions transcendantes et le tirage** ne sont pas écrits ici. Côté processeur : le seul chemin
+transcendant de `t3dd_math` (DEC-154) et `t3dd_math::draw`. Côté carte : la bibliothèque Slang du socle,
+seul propriétaire du miroir de `draw` (R-TV-10 de `030`, DEC-351) ; ce design lui demande d'y tenir aussi
+le miroir des quatre fonctions `sin`, `cos`, `exp2`, `log2` de `t3dd_math`, mêmes coefficients, produits
+non fusionnés (qualificatif `precise`) (demande R-PTC-13). Que le compilateur de Metal respecte `precise`
 est **à vérifier** au lot `particules-noyaux-simulation` (essai `cpu_gpu_same_within_ulps`). Raison :
-DEC-154 (un seul chemin transcendant) et EX-1.
+DEC-154 (un seul chemin transcendant), DEC-351 (un seul générateur) et EX-1.
 
 **Repliement.** Une expression sans entrée variable devient une constante ; un intervalle de bornes égales
 devient une constante ; un module dont tous les champs sont nuls et sans effet est retiré (rapport de
@@ -247,7 +252,6 @@ enregistré par le contrat par type de `018` sous le type `effect` (R-PTC-8).
 |------|-----|
 | `effects.module_order` | un module hors de sa famille, ou une famille dans le mauvais ordre |
 | `effects.range_malformed` | intervalle à bornes inversées, non finies, ou d'un seul nombre là où deux sont dus |
-| `effects.curve_keys_unsorted` | clés non triées, temps hors de `[0, 1]` |
 | `effects.expr_too_long` | programme au-delà de `effects.expr.max_ops` |
 | `effects.expr_stack_overflow` | profondeur de pile au-delà de `EXPR_STACK_DEPTH` |
 | `effects.param_unknown` | référence à un paramètre absent |
@@ -289,7 +293,7 @@ Ce que la compilation en fait :
 | capacité 64 (40 arrondi à 64) | une rafale, aucun débit |
 | boîte analytique : point, plus `9 m/s × 0,7 s`, plus `9,81 × 0,7² / 2` | chaque module donne sa part ; `drag` la réduit (vitesse de repos nulle) |
 | noyau `effects_update` générique, pile `gravity, drag, collide, integrate, on_collision` | pile courte ; variante chaude seulement si la mesure la place parmi les plus coûteuses |
-| collision par la profondeur : l'émetteur tourne en section `Atmosphere` ; ses lumières suivent avec une image de retard | §5 de la partie 018 : la grille de lumières se bâtit avant `Atmosphere` ; le rapport de compilation le dit (`light_lag_images: 1`) |
+| collision par la profondeur : l'émetteur tourne en section `Atmosphere` ; ses lumières suivent avec une image de retard | §5 de la partie 018 : l'arbre de lumières de `015` se bâtit avant `Atmosphere` ; le rapport de compilation le dit (`light_lag_images: 1`) |
 | tables : 12 constantes, 2 courbes, 0 programme | toutes les valeurs sont des constantes, des intervalles ou des courbes |
 
 **Esquisse des types publics** (détail en partie 018) :
@@ -301,7 +305,6 @@ pub fn compile(doc: &EffectDoc, target: &CompileTarget) -> Result<(CompiledEffec
 pub fn validate(doc: &EffectDoc, target: &CompileTarget) -> ValidationReport;
 pub struct CompileTarget { /* platform caps read for EX-23, layout policy, hot variants chosen */ }
 pub enum EffectLangError { /* one variant per code above, each with its path in the document */ }
-pub mod approx { /* sin, cos, exp2, log2: minimax polynomials, coefficients shared with the Slang source */ }
 pub fn run_reference(effect: &CompiledEffect, emitter: u16, state: &mut ReferenceState, step: &StepInput);
 ```
 

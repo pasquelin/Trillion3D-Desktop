@@ -133,7 +133,7 @@ l'arrière, pas = `effects.grid.march_step_cells` (1) cellule du niveau travers�
 |-------|---------|
 | arrêt | quand la transmittance tombe sous `effects.grid.march_epsilon`, ou à la profondeur opaque, ou à la profondeur de transmittance nulle de la grille d'extinction (§3.30) : la marche s'arrête **avant** d'avoir fait le travail inutile, sans seaux de profondeur (US 10,580,198) |
 | ombre du soleil | une grille de transmittance vers le soleil, calculée une fois par pas de simulation à la demi-définition du domaine (une marche courte par cellule), lue en trilinéaire |
-| lumières locales | `lighting.slang` de `015` à cadence réduite (ci-dessous) |
+| lumières locales | `sample_lights` de `015` (arbre de lumières, mode exact sous le seuil, DEC-350), à cadence réduite (ci-dessous) |
 | ambiance | irradiance du volume de cases de `024`, ou lumière du ciel |
 | émission | corps noir (§3.40) |
 | auto-ombrage multiple | extinction « effective » colorée (**source** Vaporwave, `010` §24.5, Kubelka-Munk) |
@@ -293,8 +293,9 @@ images, 256 pixels par image, 30 images par seconde ; **à mesurer** par `prep-f
 octets à chaque fois (DEC-328), puisque la simulation l'est (§3.21).
 
 **L'import de volumes VDB** a lieu **dans l'importeur de `018`** seulement (processus à part) ; le moteur
-ne lit jamais un VDB (`009` §20). Lecteur en Rust : `vdb` 0.1.0 (MIT) ou `openvdb-rs` (Apache-2.0),
-choisi au lot `particules-caches` après lecture de leurs licences sur toute la chaîne et un essai de
-fidélité sur des fichiers d'EmberGen et de Houdini (`nanovdb-rs` est refusé : MPL-2.0). Si aucun ne lit
-juste, la bibliothèque OpenVDB (Apache-2.0 depuis la version 12.0) passe par un pont natif dans
-l'importeur (DEC-332), demande écrite en partie 019. L'importeur produit un cache de volume du §3.44.
+ne lit jamais un VDB (`009` §20). Lecteur en Rust : `openvdb-rs` 0.1.0 (MIT, Rust sans C) d'abord, `vdb-rs` 0.6.0 (MIT, tire la bibliothèque C
+`blosc-src`) ensuite, choisi au lot `particules-caches` après un essai de fidélité sur des fichiers
+d'EmberGen et de Houdini et la lecture de leurs chaînes de licences (API de crates.io lue le 2026-12-18 ;
+`nanovdb-rs` est refusé : MPL-2.0). Si aucun ne lit juste, la bibliothèque OpenVDB (Apache-2.0 depuis la
+version 12.0) passe par un pont natif dans l'importeur (DEC-332), dossier de DEC-083 écrit en partie 019
+(§10.2). L'importeur produit un cache de volume du §3.44.
