@@ -20,7 +20,7 @@ use quote::quote;
 use syn::{Attribute, Data, DeriveInput, Fields};
 
 use crate::expand::settings_crate;
-use t3dd_macro_support::local;
+use t3dd_macro_support::{attributes_named, local};
 
 /// Writes the `SettingType` of a closed choice.
 pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
@@ -187,10 +187,7 @@ struct Options {
 fn options(attrs: &[Attribute]) -> syn::Result<Options> {
     let (mut table, mut read, mut byte, mut wide, mut inner) = (false, false, false, false, false);
     let mut read_in = None;
-    for attr in attrs
-        .iter()
-        .filter(|attr| attr.path().is_ident(CHOICE_ATTRIBUTE))
-    {
+    for attr in attributes_named(attrs, CHOICE_ATTRIBUTE) {
         attr.parse_nested_meta(|meta| {
             let word = if meta.path.is_ident(TABLE_WORD) {
                 &mut table

@@ -10,8 +10,8 @@ use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, Ident, LitStr, Path, Token, token};
 use t3dd_macro_support::{
-    GIVEN_TWICE, TextOrPath, Words, doc_line, flag_at, known_word, pass_over, set_once, text_value,
-    word_named, word_of, word_value,
+    GIVEN_TWICE, TextOrPath, Words, attributes_named, doc_line, flag_at, known_word, pass_over,
+    set_once, text_value, word_named, word_of, word_value,
 };
 
 /// The attribute of a set.
@@ -538,10 +538,7 @@ impl SetAttrs {
     /// Reads the attributes of a set.
     pub(crate) fn read(attrs: &[Attribute]) -> syn::Result<Self> {
         let mut read = Self::default();
-        for attr in attrs
-            .iter()
-            .filter(|attr| attr.path().is_ident(SET_ATTRIBUTE))
-        {
+        for attr in attributes_named(attrs, SET_ATTRIBUTE) {
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("domain") {
                     set_once(&mut read.domain, text_value(&meta)?, &meta)
@@ -569,10 +566,7 @@ impl SettingAttrs {
     /// Reads the attributes of a setting.
     pub(crate) fn read(attrs: &[Attribute]) -> syn::Result<Self> {
         let mut read = Self::default();
-        for attr in attrs
-            .iter()
-            .filter(|attr| attr.path().is_ident(SETTING_ATTRIBUTE))
-        {
+        for attr in attributes_named(attrs, SETTING_ATTRIBUTE) {
             read.written_at.get_or_insert(attr.span());
             attr.parse_nested_meta(|meta| read.key(&meta))?;
         }
@@ -648,10 +642,7 @@ impl ReflectFieldAttrs {
     /// is passed over too, without a word: the reflection refuses it, once.
     pub(crate) fn read(attrs: &[Attribute]) -> syn::Result<Self> {
         let mut read = Self::default();
-        for attr in attrs
-            .iter()
-            .filter(|attr| attr.path().is_ident(REFLECT_ATTRIBUTE))
-        {
+        for attr in attributes_named(attrs, REFLECT_ATTRIBUTE) {
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("rename") {
                     // Read on a copy, taken only when it is `= "…"`.
