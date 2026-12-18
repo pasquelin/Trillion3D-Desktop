@@ -1,7 +1,7 @@
 # 092 — `frame-L7`
 
 - **Famille** : P1
-- **État** : EN COURS
+- **État** : FUSIONNÉ le 2026-12-18
 - **Ce que c'est** : piste principale, sortie d'essai, rejeu, C-2 des transitions ; seconde passe : script imag
 
 ## La ligne du plan, telle qu'écrite
@@ -15,6 +15,27 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 - **Critère de fin** : `replay_is_exact_across_rates` ; `frame_transitions_allocate_nothing` ; `lockstep_output_is_a_function_of_image_number` (`debug_tools_change_nothing` va à `frame-L9`, qui écrit `frame.pairing.compare`)
 - **Tests et bancs portés** : `tests/replay.rs`, `tests/frame_transitions.rs` ; `family_quota_is_recorded_and_replayed`, `variable_step_is_recorded_and_replayed`
 
+## Précisions écrites au départ du lot (2026-12-17)
+
+Ces précisions remplacent l'ancien amendement frame 70 (DEC-322). Aucune promesse n'est retirée (DEC-264) : ce que ce lot n'écrit pas passe à `frame-L7-suite` (spec 343).
+
+1. **L'étage d'essai est servi par le module du jeu de l'exemple.** Un étage de sortie entre dans le conducteur avant `run` (par qui tient le conducteur) ou par un module, à son point de service (`OutputBoard::add_stage`). `EngineBuilder` ne peut ajouter aucun module à la liste générée. L'étage vit donc dans la bibliothèque de l'exemple (`src/lib.rs`) ; le module du jeu (`demo`) le dépose une fois à son service et garde son bail. Le module et la bibliothèque viennent d'`ecs-L8c`.
+2. **Écartés.** Une méthode neuve de la façade pour ajouter des modules (deux chemins pour une chose) ; `main.rs` qui recopie la liste générée ; `src/output_stage.rs` inclus par `#[path]` dans les essais (compilé deux fois) ; un étage écrit dans les essais seulement (doublon, DEC-265).
+3. **Les deux questions « à trancher à son départ », tranchées.** (1) Déjà fermée : les travaux endormis ont une liste par piste (`TrackInbound::sleepers_arrived`, `sleepers_due`), vidée à la seule frontière de cette piste. (2) Une pause relevée se rejoue à son pas, et le rejeu reste exact sous elle. Une pause posée à la main pendant un rejeu ne change pas le monde, seulement l'heure.
+4. **État de l'art (DEC-313), vérifié le 2026-12-17.** Une divergence se voit par l'empreinte de l'état entier, comparée à intervalle fixe (G. Fiedler, « Deterministic Lockstep », https://gafferongames.com/post/deterministic_lockstep/ ; Factorio, « Friday Facts #302 », https://www.factorio.com/blog/post/fff-302 ; GGRS, `SessionBuilder::with_desync_detection_mode`, https://docs.rs/ggrs/latest/ggrs/struct.SessionBuilder.html). **Mieux** : à la première empreinte qui diffère, l'essai rejoue les deux courses avec une empreinte à chaque pas, et nomme le premier pas fautif. La recherche ne coûte rien tant que rien ne diverge.
+
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+**Fait.**
+
+| Fichier | Contenu |
+|---------|---------|
+| `examples/p1-simulation/scripts/frame-replay.jsonl` | un script `t3dd.script.v1` daté : deux pauses, un pas à pas de 30 pas, deux reprises |
+| `examples/p1-simulation/tests/replay.rs` | `replay_is_exact_across_rates` : 10 000 pas du module du jeu (`demo.spawn_per_step` 4, `demo.lifespan_steps` 3 600), en temps réel à 120 pas par seconde puis au plus vite, même graine ; l'empreinte `layout` du monde tous les 100 pas ; chaque appel appliqué au même pas dans les deux courses ; vu échouer sous une faute posée (« les mondes diffèrent dès le pas 1 »). Et `the_script_of_the_example_is_dated` |
+| `examples/p1-simulation/tests/frame_transitions.rs` | `frame_transitions_allocate_nothing` : la part de C-2 que la boucle tient aujourd'hui (régime, pause, frontières seules, reprise, accroc du service de 50 ms puis rattrapage), mesurée fenêtre par fenêtre après un tour d'échauffement ; zéro octet, cinq passages sur cinq |
+
+**Le rejeu mené par l'hôte.** L'essai soumet chaque ligne du script au pas qu'il dit (`ScriptRun::submit_due`, dans un système exclusif des essais). C'est aujourd'hui le seul chemin exact : `script.run` ne l'est pas encore (spec 343, point 6).
+
+**Vérification.** Relecture complète en deux tours (commits `c40d5c170` à `ed2521690`) ; conformité ; `tools/check.sh` après la fusion de `develop` du 2026-12-18.
+
+**Reste dû**, sans promesse retirée : voir `frame-L7-suite` (spec 343).
