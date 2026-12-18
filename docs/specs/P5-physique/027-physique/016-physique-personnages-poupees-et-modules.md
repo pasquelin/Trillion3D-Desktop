@@ -7,65 +7,86 @@ Index : [physique](009-physique-sommaire-et-validation.md)
 
 | Sorte | Pour qui | Ce qu'elle est | Ce qu'elle fait mieux |
 |-------|----------|----------------|-----------------------|
-| `Fast` | joueur, PNJ, foule (mode léger) | une capsule déplacée par des requêtes de la porte, hors du solveur, avec un corps cinématique intérieur pour être vue des capteurs et des requêtes | coût minime, en lots, état minuscule, rejeu presque gratuit |
+| `Fast` | joueur, PNJ, foule (forme allégée) | une capsule déplacée par des requêtes de la porte, hors du solveur, avec un corps cinématique intérieur pour être vue des capteurs et des requêtes | coût minime, en lots, état minuscule, rejeu presque gratuit |
 | `Simulated` | cas très physiques : pousser et être poussé, monter sur des objets qui bougent sous les pieds | un corps dynamique en capsule, rotation bloquée, mené par une vitesse cible | réagit à tout ce que le solveur résout |
 
-Les deux ont **le même état par pas, les mêmes régimes, les mêmes réglages** : un jeu qui passe de l'un
-à l'autre ne change pas de sensation sans changer un réglage (PHY-F32). Unreal a trois systèmes, avec
-des défauts différents (PHY-F18, PHY-F32).
+Les deux ont **le même état par pas, les mêmes contraintes, les mêmes réglages** : un jeu qui passe de
+l'un à l'autre ne change pas de sensation sans changer un réglage (PHY-F32). Unreal a trois systèmes,
+avec des défauts différents (PHY-F18, PHY-F32).
 
-#### 3.13.2 L'état par pas (EX-27)
+#### 3.13.2 Le besoin, et la forme choisie (EX-27, EX-28)
 
-Un composant prédit, `CharacterState`, à taille fixe (≈ 128 octets, mesuré au lot) :
+**Le besoin, sans emprunt.** Un personnage reste sur un sol qu'il peut gravir et glisse sur un sol trop
+raide. Il tombe sous la gravité quand rien ne le retient, flotte dans l'eau, avance selon l'intention du
+joueur, reçoit des forces du jeu (vent, explosion, courant) et peut être retenu par le jeu (échelle,
+corde, rail, chemin). Tout cela se rejoue au pas fixe.
+
+**La forme : des contraintes composées, pas une table d'états.** Le personnage n'a **aucun état
+nommé** qui change ses lois. À chaque pas, un seul calcul :
+
+1. une **vitesse libre** : vitesse du pas d'avant, plus les **accélérations** du pas (gravité, poussée
+   d'Archimède et traînée selon la fraction immergée, forces du jeu), plus l'**intention** du joueur
+   bornée par l'adhérence ;
+2. un **ensemble de contraintes**, rassemblé à neuf à chaque pas : contraintes **unilatérales** (« ne
+   pas entrer ») venues des contacts, contraintes **bilatérales** (« rester sur ») venues du jeu ;
+3. une **projection** : le déplacement retenu est le plus proche du déplacement libre qui respecte
+   toutes les contraintes du pas (§3.13.4, étape 2).
+
+Chaque comportement du besoin est une **quantité mesurée** ou une **contrainte**, jamais un état :
+
+| Besoin | Ce qui le produit | Mesuré ou écrit par |
+|--------|-------------------|---------------------|
+| rester sur un sol praticable | plan du sol, unilatéral, avec le frottement de son matériau ; plus une contrainte de **tenue au sol** : en descente, le déplacement ne quitte pas le sol tant que la chute reste sous `physics.character.ground_hold_m` | la sonde de sol (étape 4) |
+| glisser sur une pente trop raide | le plan d'une surface plus raide que `physics.character.max_slope_deg` devient un **mur** : sa normale est mise à l'horizontale, l'intention ne peut pas y monter, la gravité fait glisser | la sonde de sol |
+| tomber | aucune contrainte ne retient le corps : la gravité agit seule | rien à écrire |
+| flotter, nager | `immersion` ∈ [0, 1], fraction de la capsule dans un volume de fluide : poussée et traînée proportionnelles | une requête de volume dans l'eau de P6 |
+| se déplacer sans gravité | `gravity_scale` = 0 dans le gabarit | le jeu, par action datée |
+| échelle, rail, corde, chemin | une contrainte bilatérale du jeu : sur un **axe**, sur une **courbe**, ou à une **distance** au plus d'un point | le jeu ou la navigation de P6, par action datée |
+| vent, explosion, courant | une **force** du jeu, en m/s², avec un pas de fin | le jeu, par action datée |
+| être placé, être lancé | une écriture datée de la position ou de la vitesse, comme pour tout composant prédit | le jeu, par action datée |
+| se baisser, ralentir | le **gabarit** : capsule, vitesse et accélération maximales, `gravity_scale` | le jeu, par action datée |
+
+**Pourquoi cette forme fait mieux.** Une table d'états oblige à écrire chaque transition et chaque
+mélange de cas (nager sur une pente, être sur un rail dans le vent). Ici, les cas se composent seuls :
+plusieurs contraintes et plusieurs forces s'additionnent dans le même calcul. Un jeu ajoute un
+comportement en ajoutant une force ou une contrainte, jamais un état. Le rejeu ne garde que des nombres.
+
+**L'état par pas.** Un composant prédit, `CharacterState`, à taille fixe (≈ 192 octets, mesuré au lot) :
 
 | Champ | Contenu |
 |-------|---------|
 | position | dans `Placement` (P1), `f64` |
 | vitesse | `Vec3`, m/s |
-| régime d'appui | `Supported`, `Unsupported`, `Immersed`, `Unbound`, `Guided`, `Game(id)` (§3.13.3) |
-| appui | normale, corps d'appui (`BodyKey`), matériau, pente praticable ou non |
+| contact au sol | `GroundContact` : normale, corps (`BodyKey`), matériau, praticable ou non ; vide si rien |
 | porteur | corps qui porte le personnage et pose relative, s'il y en a |
-| apports de vitesse | jusqu'à `CHARACTER_CONTRIBUTIONS_MAX` apports, chacun avec sa source, son poids et sa durée restante |
-| paramètres de corps | hauteur et rayon de la capsule, vitesse et accélération maximales en cours |
-| intention du pas | direction voulue, impulsion verticale voulue, régime voulu ; **une seule action datée par pas** (EX-28) |
+| immersion | fraction de la capsule dans un fluide, de 0 à 1 |
+| forces du jeu | jusqu'à `CHARACTER_FORCES_MAX` `CharacterForce` : source, accélération, pas de fin |
+| contraintes du jeu | jusqu'à `CHARACTER_CONSTRAINTS_MAX` `HoldConstraint` : axe, courbe ou distance |
+| gabarit | `Gauge` : hauteur et rayon de la capsule, vitesse et accélération maximales, `gravity_scale` |
+| intention du pas | `MoveIntent` : direction voulue, impulsion verticale voulue ; **une seule action datée par pas** (EX-28) |
 
-L'état est entier, copiable, dans la photo, rejoué par P1. Unreal dérive sa vitesse du déplacement
-obtenu et lie le mouvement au temps de frame du client (PHY-F17) ; ici, tout est au pas fixe.
-
-#### 3.13.3 Nos catégories, tirées du besoin (EX-28)
-
-**Le besoin.** Un personnage doit : se tenir sur ce qui le porte, tomber quand rien ne le porte, flotter
-ou nager dans un fluide, se déplacer sans gravité (échelle, apesanteur, outil de caméra libre), suivre
-un chemin donné ; recevoir des poussées venues du jeu ou de l'animation ; changer d'état d'un coup
-(être placé, être lancé) ; changer de gabarit (se baisser, ralentir). Et tout cela doit se rejouer.
-Nos quatre catégories répondent à ces besoins, une par sorte de changement :
-
-| Catégorie | Ce qu'elle décide | Comment elle se choisit | Nom |
-|-----------|-------------------|-------------------------|-----|
-| **régime d'appui** | les lois du pas : gravité, frottement, sol cherché ou non | **déduit de l'état physique** au début du pas : une surface praticable sous la capsule → `Supported` ; rien dessous → `Unsupported` ; capsule dans un volume de fluide (eau de P6) → `Immersed` ; gravité coupée pour ce personnage → `Unbound` ; un chemin donné par le jeu ou la navigation de P6 → `Guided` ; un régime écrit par le jeu → `Game(id)` | `SupportRegime` |
-| **apports de vitesse** | ce qui s'ajoute à la vitesse voulue : poussée, mouvement venu de l'animation, attraction vers une cible | ajoutés par le jeu ou l'animation, chacun avec un poids et une durée ; sommés dans l'ordre de leur source | `VelocityContribution` |
-| **sauts d'état** | un changement d'état sans durée : placer, lancer, forcer un régime | une action datée, appliquée au début du pas, avant le régime | `StateJump` |
-| **paramètres de corps** | gabarit et limites : capsule, vitesse et accélération maximales | écrits par le jeu, par action datée | `BodyParams` |
-
-- **Le régime vient de l'état, pas d'une machine à états** : c'est la physique qui dit si le personnage
-  est porté. Un jeu peut le forcer par un saut d'état, ou ajouter un régime `Game(id)` écrit en Rust, par
-  un système prédit déclaré par son module.
-- **L'état ne change que par ces quatre voies.** Aucune écriture directe : c'est ce qui rend la
-  prédiction possible. La spec relève l'idée générale (EX-28) ; nos catégories, leur découpage et leurs
-  noms viennent du besoin ci-dessus.
-- `Guided` projette la position voulue sur le chemin ou le maillage de navigation de P6 (renvoi), puis
-  suit la même résolution que `Supported`.
+- **L'état ne change que par le pas et par des actions datées.** Aucune écriture directe : c'est ce qui
+  rend la prédiction possible. Un jeu écrit en Rust un système prédit, déclaré par son module, qui
+  ajoute forces et contraintes avant `physics.characters`.
+- L'état est entier, copiable, dans la photo, rejoué par P1. Unreal dérive sa vitesse du déplacement
+  obtenu et lie le mouvement au temps de frame du client (PHY-F17) ; ici, tout est au pas fixe.
+- La spec relève une organisation de l'état (EX-28) ; ce design garde le besoin et la règle « une seule
+  action datée par pas », pas l'organisation.
 
 #### 3.13.4 Le personnage rapide, pas à pas
 
 À chaque pas, système `physics.characters`, famille `physics_characters` (prédite, quota fixe) :
 
-1. **Vitesse voulue.** Le régime d'appui calcule la vitesse voulue à partir de l'entrée, de l'accélération, du
-   freinage et du frottement du sol, en m/s et en m/s², sur `dt` fixe.
+1. **Vitesse libre.** Accélérations du pas (gravité × `gravity_scale`, fluide × `immersion`, forces
+   du jeu), puis intention : la vitesse tend vers la direction voulue × vitesse maximale, à
+   l'accélération maximale × adhérence. Adhérence = la plus grande de trois valeurs : le frottement
+   du matériau du sol s'il est praticable, `immersion` (on nage contre le fluide),
+   `physics.character.free_grip`. Unités : m/s et m/s², sur `dt` fixe.
 2. **Déplacement par plans, en lots.** Les itérations sont **synchrones entre personnages** : à
    l'itération i, **tous** les personnages qui n'ont pas fini font leur balayage de capsule dans **un
    seul lot** de la porte, sur l'instantané du pas. Puis chacun, en parallèle, rassemble ses plans de
-   contact (un recouvrement, dans le lot suivant), et calcule le déplacement le plus proche du voulu
+   contact (un recouvrement, dans le lot suivant), y joint les contraintes du jeu et la tenue au sol, et
+   calcule le déplacement le plus proche du voulu
    qui respecte tous les plans, puis retire de la vitesse la part qui entre dans les surfaces. C'est la
    résolution de plans que Box3D publie pour son contrôleur (`CastMover`, `CollideMover`,
    `SolvePlanes`, `ClipVector`, documentation de Box3D, étude `004-…` §2.9), écrite par nous en Rust. Au
@@ -73,8 +94,9 @@ Nos quatre catégories répondent à ces besoins, une par sorte de changement :
    les suivantes, le résultat ne dépend pas de la machine.
 3. **Marches.** Bloqué par un obstacle plus bas que `physics.character.step_height_m` : trois
    balayages (monter, avancer, redescendre) dans les lots suivants.
-4. **Sol.** Une sonde vers le bas (rayon épais) ; collage au sol en descente sur une distance réglée ;
-   test de pente contre `physics.character.max_slope_deg`.
+4. **Sol.** Une sonde vers le bas (rayon épais) mesure `GroundContact` : normale, corps, matériau,
+   praticable si la pente est sous `physics.character.max_slope_deg`. La tenue au sol et le mur des pentes
+   raides du pas suivant en découlent (§3.13.2) ; aucun état n'est posé.
 5. **Plate-forme.** Les plates-formes cinématiques ont bougé avant (§3.7.3) : le personnage reçoit leur
    déplacement du pas. Le défaut de Jolt, un personnage qui flotte au-dessus d'un ascenseur qui
    descend (spec CL-22), n'arrive pas.
@@ -85,13 +107,13 @@ Nos quatre catégories répondent à ces besoins, une par sorte de changement :
 8. **Écriture.** `CharacterState` et `Placement` ; le corps cinématique intérieur prend la cible
    `target_pose` du pas (il pousse ce qu'il touche dans le solveur, et il est vu des capteurs).
 
-**Mode léger pour la foule** (T-IA-7, étude `004-…` §2.9) : un seul balayage par pas, ni marches ni
+**Forme allégée pour la foule** (T-IA-7, étude `004-…` §2.9) : un seul balayage par pas, ni marches ni
 plates-formes. P6 le choisit par personnage.
 
 #### 3.13.5 Le personnage simulé
 
-Un corps `Dynamic` en capsule, rotation bloquée (axes bloqués), mené par une **vitesse cible** que le
-régime calcule comme au §3.13.4 (étape 1) : la différence de vitesse devient une impulsion bornée,
+Un corps `Dynamic` en capsule, rotation bloquée (axes bloqués), mené par une **vitesse cible** calculée
+comme au §3.13.4 (étape 1), puis projetée sur les contraintes du jeu : la différence de vitesse devient une impulsion bornée,
 datée, au lot d'entrée. L'appui se lit sur la sortie du solveur (contacts du pas) plus une sonde. Il
 pousse et il est poussé. Jolt propose un personnage de même idée (un corps qui ne fait que de la
 translation et reste droit, spec flux H) ; le nôtre est au-dessus de `SolverBackend`, identique quel que
@@ -116,6 +138,8 @@ soit le solveur.
 | `character_same_at_any_rate` | même trajectoire quelle que soit la cadence d'écran | identique |
 | `character_queries_fixed_count` | nombre de requêtes indépendant de la machine | constant |
 | `character_rides_descending_lift` | aucun écart vertical sur un ascenseur qui descend | ≤ peau de la capsule |
+| `character_cases_compose` | nager sur une pente, tenir un rail dans le vent : aucune règle propre au cas, même résultat que la somme des contraintes et des forces | identique |
+| `character_steep_slope_slides` | sur une pente plus raide que le seuil, l'intention ne fait pas monter ; la gravité fait glisser | — |
 | `character_pushes_bounded` | l'impulsion de poussée ne dépasse pas son plafond | — |
 | `character_resim_cheap` | rejouer 6 pas de 10³ personnages tient dans le budget de la rafale | mesuré |
 | `late_presentation_writes_nothing` | la prédiction d'affichage n'écrit pas l'état | — |
@@ -148,8 +172,11 @@ l'animation (bornes cuites par clip, DEC-335) : l'asset n'en porte aucune.
 - **Pose cible sans copie par os** (T-PHY-15) : le composant `RagdollTargets`, à capacité fixe, range en
   colonnes la rotation locale visée de chaque liaison et le poids de chaque corps. L'animation (P6)
   l'écrit une fois par pas ; `physics.ragdoll_drive` le lit en tranche, sans copie intermédiaire.
-- **Mélange par corps** (DEC-296, DEC-346) : un poids de 0 à 1 par corps, ou pour tous les corps sous un
-  os ; le mélange s'exécute dans le dépôt partagé du module Jolt ; nous en réglons les poids.
+- **Mélange par corps : la physique en est le seul propriétaire** (DEC-296, DEC-346). Un poids de 0 à 1
+  par corps, ou pour tous les corps sous un os, vient de `RagdollTargets`. Le module Jolt partagé
+  calcule le mélange de la pose animée et de la pose simulée. `physics.collect` range le résultat dans
+  `RagdollBlendedPose` (pose mélangée par corps, espace du modèle, colonnes à capacité fixe).
+  L'animation (019) **lit** ce composant en tranche ; elle ne mélange rien (demande au §13.3).
 - **Rupture et déformation** (DEC-296, DEC-346) : celles des liaisons, dans le dépôt partagé (§3.7.12).
 - **Moteurs à ressort mou** (fréquence et amortissement), sous-pas par îlot pour la poupée (îlot
   difficile par chaîne), priorités de liaison de la racine vers les feuilles (Jolt :
@@ -175,8 +202,8 @@ souples (sous-pas), jamais par une coupure temporaire de branche. Test :
 
 | Poupée | Ordre dans le pas | Retard |
 |--------|-------------------|--------|
-| proche du joueur (distance < `physics.ragdoll.near_distance_m`) | animation avant la physique (cibles) → `physics.ragdoll_drive` → solveur → animation après la physique (mélange) lit la pose physique **du même pas** | aucun |
-| lointaine | l'animation lit la pose physique **du pas précédent** (`physics.ragdoll.far_lag_steps`) | un pas |
+| proche du joueur (distance < `physics.ragdoll.near_distance_m`) | animation avant la physique (cibles) → `physics.ragdoll_drive` → solveur → animation après la physique lit `RagdollBlendedPose` **du même pas** | aucun |
+| lointaine | l'animation lit `RagdollBlendedPose` **du pas précédent** (`physics.ragdoll.far_lag_steps`) | un pas |
 
 La distance au joueur se lit sur des positions prédites, et l'ordre des poupées par distance est trié
 (bits de la distance, puis `BodyKey`) : le choix est rejouable.
@@ -262,7 +289,7 @@ payer. **Banc** : `prep-physique-moteurs` (16 piles de 10 poupées à moteurs, l
 
 **Collision du terrain (terrain `EX-11`, `EX-25`, `Q-11`).**
 - Un **champ de hauteur** par tuile de terrain, cuit (hauteurs, matériau par cellule, trous), une feuille
-  de l'arbre fixe de sa cellule.
+  de l'arbre mixte de sa région.
 - **Modification en jeu** : `physics.heightfield.set` (cellule, rectangle, hauteurs, matériaux, pas visé)
   met à jour le champ **en place** par le solveur (Jolt : mise à jour des hauteurs en place ; deux défauts
   de cette mise à jour corrigés en 5.7.0, notes du 2026-11-14), refait la boîte de la feuille, et

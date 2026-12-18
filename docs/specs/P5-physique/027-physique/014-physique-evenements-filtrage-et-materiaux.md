@@ -23,9 +23,12 @@ files par pas. Aucun canal à nous.
 | `RegionRebased` | région, ancienne et nouvelle origine | déplacement d'une région (§3.5) |
 | `CapacityExceeded` | région, sorte, valeur, besoin | débordement (§3.7.9) |
 
-Le **drapeau par forme** (EX-11) se règle par `physics.shape.set { events }` : `begin_end`
-(défaut : faux pour une forme fixe, vrai pour une forme mobile qui a un composant de jeu qui les lit ;
-la règle est écrite au lot), `persist`, `hit`.
+Le **drapeau par forme** (EX-11) se règle par `physics.shape.set { events }` : `begin_end`, `persist`,
+`hit`. **Règle du défaut de `begin_end`** : vrai pour toute forme d'un capteur ; vrai pour une forme d'un
+corps cinématique ou dynamique dont le profil a au moins une réponse `report` (le projet a déclaré
+vouloir être prévenu) ; faux sinon, et faux pour une forme fixe. Une paire produit ses événements dès
+qu'**une** de ses deux formes les demande : un contact entre une caisse et un sol fixe est signalé par
+la caisse. `persist` et `hit` : faux par défaut (DEC-334).
 
 #### 3.9.2 Comment les événements se produisent
 
@@ -151,7 +154,7 @@ profils nommés, reconstruits sur les couches du solveur (DEC-296 (2)).
 
 | Ce que nous voulons | Comment, avec un solveur à couches (Jolt) | Source |
 |---------------------|-------------------------------------------|--------|
-| peu d'arbres de phase large | **quatre** couches de phase large : fixe, mobile, débris, capteurs ; les débris dans leur couche pour qu'un tas d'éclats ne charge pas l'arbre mobile | usage conseillé par Jolt (statique, dynamique, débris), spec flux F point 4 |
+| aucun arbre fixe séparé d'un arbre mobile, dans Jolt non plus | **une seule** couche de phase large par région, pour tous les corps ; la distinction entre fixe, mobile, débris et capteur passe par la couche d'objets (le profil) et le filtre de paires, pas par des arbres séparés. Raison : US 7,940,265 (§8 de la tête). Jolt conseille trois couches (statique, dynamique, débris, spec flux F point 4) : le coût de notre choix se mesure par `prep-physique-moteurs` et `prep-physique-statique` | spec flux F point 4 ; §3.8.8 |
 | décision par paire de profils | couche d'objets = profil (16 bits ; Jolt 5.7 accepte des couches de 64 bits) ; le filtre de paires de couches du solveur lit notre table | notes de 5.7.0 ; spec flux F point 4 |
 | troisième réponse `report` | le contact est créé, puis marqué « capteur » dans les réglages du contact : aucune réponse physique, contact signalé | `ContactSettings::mIsSensor`, documentation de Jolt lue le 2026-12-18 |
 | collisions coupées entre voisins d'une poupée | filtre de groupe du solveur : groupe = poupée, sous-groupe = os, table de paires fixe cuite | spec flux F point 4, flux G |
@@ -159,6 +162,13 @@ profils nommés, reconstruits sur les couches du solveur (DEC-296 (2)).
 
 Le moteur d'essai n'a pas de couches : il lit la même table par `ContactRules`. La règle de réponse
 reste la nôtre, la même dans les deux moteurs.
+
+**Les quatre catégories, dans l'index à nous.** Les catégories fixe, mobile, débris et capteur ne sont
+pas des arbres. Chaque feuille de l'arbre mixte (§3.8.2) porte sa catégorie dans ses drapeaux ; chaque
+nœud porte le **masque** des catégories qu'il couvre (l'union de ceux de ses enfants, tenue à jour au
+refit et à l'insertion, quatre bits). Une requête dit quelles catégories elle veut ; la descente saute
+tout nœud dont le masque ne les contient pas. La catégorie vient du profil de la forme (§3.10.1) et de
+la sorte de son corps.
 
 #### 3.10.3 Les capteurs (EX-24)
 
@@ -182,8 +192,11 @@ signaler (spec flux F point 6, PHY-F30).
 1. Après le pas du solveur, `physics.sensor_sweep` prend les corps dont le déplacement du pas dépasse
    `physics.sensor_sweep.min_m` (défaut `auto` : la moitié de la plus petite épaisseur des capteurs
    chargés), plus ceux marqués `bullet`.
-2. Pour chacun, il balaie sa forme de la pose de début à la pose de fin du pas, contre la **couche des
-   capteurs** de l'index (§3.8), par un lot de requêtes `Sweep` du pas.
+2. Pour chacun, il balaie sa forme de la pose de début à la pose de fin du pas dans l'arbre mixte
+   (§3.8.2), par un lot de requêtes `Sweep` du pas qui ne demandent que la catégorie **capteur** : la
+   descente ne suit que les nœuds dont le masque contient « capteur », donc son coût suit les capteurs
+   sur la trajectoire, pas tous les corps de la région ; à chaque feuille capteur atteinte, le test fin
+   de forme dit si le balayage la traverse et à quelle fraction.
 3. Pour chaque capteur traversé sans paire au début ni à la fin du pas : `SensorEntered` puis
    `SensorLeft`, au même pas, drapeau `swept`, dans l'ordre de la fraction du balayage.
 4. Un capteur où le corps finit son pas : l'entrée ordinaire, sans double.

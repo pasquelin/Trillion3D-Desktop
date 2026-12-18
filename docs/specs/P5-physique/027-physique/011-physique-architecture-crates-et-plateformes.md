@@ -45,11 +45,11 @@ qu'elle sert depuis la couche 4. Aucun cycle. Aucune API publique générique en
 | `t3dd_physics_solver` | l'interface `SolverBackend`, ses types (corps, formes, entrées, sorties, filtres, états), et un **moteur d'essai** à nous (sphères et boîtes, sans rotation de contact) pour tester les couches du dessus sans le solveur retenu | `t3dd_base`, `t3dd_math`, `t3dd_alloc` | — | `physique-interface-solveur` |
 | `t3dd_physics_backend` | le module Jolt du dépôt partagé derrière `SolverBackend`, avec sa rupture, sa déformation et son mélange ; adaptateur de tâches ; arènes ; la seule crate-frontière | `t3dd_physics_solver`, `t3dd_tasks`, `t3dd_alloc`, `t3dd_math` | — | `physique-pont-solveur` |
 | `t3dd_physics_rules` | canaux, profils, réponses ; table de matériaux, combinaison, exceptions par paire, zones de surface ; implémente `ContactRules` de l'interface | `t3dd_physics_solver`, `t3dd_base`, `t3dd_math`, `t3dd_reflect`, `t3dd_ecs` (ressources prédites) | — | `physique-filtrage-et-materiaux` |
-| `t3dd_physics_query` | index à deux niveaux, instantanés versionnés, porte des requêtes en lots, tri canonique | `t3dd_physics_solver`, `t3dd_physics_rules`, `t3dd_math`, `t3dd_tasks`, `t3dd_alloc`, `t3dd_collections` | — | `physique-index-et-requetes` |
+| `t3dd_physics_query` | index mixte par région, instantanés versionnés, porte des requêtes en lots, tri canonique | `t3dd_physics_solver`, `t3dd_physics_rules`, `t3dd_math`, `t3dd_tasks`, `t3dd_alloc`, `t3dd_collections` | — | `physique-index-et-requetes` |
 | `t3dd_physics_events` | types d'événements, ensemble des paires, différence triée, test de balayage des capteurs | `t3dd_physics_solver`, `t3dd_physics_query`, `t3dd_ecs` | — | `physique-evenements-et-capteurs` |
 | `t3dd_physics_bodies` | composants des corps, régions, échange par lots, sommeil, capacités, champ de hauteur, flottaison, liste des collisionneurs d'effets, systèmes du pas | toutes les crates ci-dessus, `t3dd_ecs`, `t3dd_frame`, `t3dd_settings`, `t3dd_command` | — | `physique-corps-et-pas` |
 | `t3dd_physics_replay` | choix des îlots rejoués, corps suivis, état interne du moteur rangé chaque pas dans une ressource prédite du monde, empreinte du moteur dans un composant ; aucun historique à elle (DEC-345) | `t3dd_physics_solver`, `t3dd_physics_bodies`, `t3dd_ecs`, `t3dd_frame` | — | `physique-rejeu-par-ilot` |
-| `t3dd_physics_character` | personnage rapide (requêtes, plans) et personnage simulé ; modes, couches, effets | `t3dd_physics_query`, `t3dd_physics_bodies`, `t3dd_ecs`, `t3dd_math` | — | `physique-personnages` |
+| `t3dd_physics_character` | personnage rapide (requêtes, plans) et personnage simulé ; vitesse libre, contraintes composées, projection | `t3dd_physics_query`, `t3dd_physics_bodies`, `t3dd_ecs`, `t3dd_math` | — | `physique-personnages` |
 | `t3dd_physics_ragdoll` | asset de ragdoll, création, pose cible, réglage des poids ; la rupture, la déformation et le mélange sont exécutés par le module Jolt partagé | `t3dd_physics_solver`, `t3dd_physics_bodies`, `t3dd_ecs` | — | `physique-poupees` |
 | `t3dd_physics` | le module `physics` : déclaration, ordre des systèmes, démarrage et arrêt, table des commandes, réglages du module | toutes les crates `t3dd_physics_*` ci-dessus | `physics` | `physique-module` |
 | `t3dd_physics_cook` | la sorte de cuisson `physics` (`CookKind` de la spec 018) : enveloppes, maillages, champs de hauteur, ragdolls, graphes de soutien, arbres de cellule | `t3dd_physics_solver`, `t3dd_physics_backend`, `t3dd_physics_rules` | — | `physique-cuisson` |
@@ -316,7 +316,7 @@ publication des transformations et l'interpolation suivent, par P1.
 
 #### 3.6.5 Ce que ce découpage garantit
 
-- **Le C++ du module Jolt partagé** est dans `t3dd_physics_backend` et dans la sorte de cuisson, rien d'autre.
+- **Le C++ du module Jolt partagé** est dans `t3dd_physics_backend` seul ; la sorte de cuisson l'appelle par cette crate.
 - **Un jeu sans véhicules ni destruction** ne paie rien pour eux (modules éteints).
 - **Un serveur** n'a ni dessin, ni effets sur GPU, ni éditeur : ces chemins sont dans des modules ou
   des crates que son hôte ne prend pas.

@@ -73,8 +73,19 @@ pas. Détail : §3.13 (partie 016).
 - **Comment, avec Jolt.** La documentation lue de Jolt n'offre pas de pas par îlot. Le pas par îlot
   s'écrit donc dans le **dépôt partagé du module Jolt**, avec la rupture, la déformation et le mélange
   (DEC-346 : les ajouts vivent là), et le pont l'appelle. Tant qu'il n'y est pas, le pont isole
-  l'îlot dans un pas supplémentaire où les autres corps sont gelés (vitesses nulles, sommeil forcé) ;
-  `physics.status` dit le chemin pris, et `prep-physique-solveur` en mesure le coût. C'est aussi la
+  l'îlot dans un pas supplémentaire où les autres corps sont **gelés**, en quatre temps, toujours dans
+  l'ordre canonique des `BodyKey` :
+  1. **sauver** : `save_bodies` range, pour les corps éveillés de la région hors de l'îlot, leur état de
+     mouvement complet (pose, vitesses, état de sommeil, démarrage à chaud de leurs contacts) dans un
+     tampon du pont à capacité gardée (prêt `TaskScratch`) ;
+  2. **geler** : ces corps passent en sommeil forcé, vitesses nulles, sans réveil de leurs voisins ;
+  3. **avancer** : un pas de `dt / (1 + n)` pour l'îlot seul, n fois ;
+  4. **rendre** : `restore_bodies` remet l'état sauvé de ces corps, octet pour octet ; ils n'ont donc
+     pas avancé pendant les sous-pas en plus, et rien d'eux ne change le résultat du pas ordinaire.
+  Un corps gelé qu'un corps de l'îlot touche pendant le sous-pas en plus se comporte comme un corps
+  immobile ; ce contact est compté (`physics.status`). Le tampon et les quatre temps ne lisent ni
+  n'écrivent rien hors de la région ; le rejeu refait la même suite. `prep-physique-solveur` mesure le
+  coût de ce chemin. C'est aussi la
   voie des ragdolls (DEC-345 : sous-pas par îlot, aucune correction après le calcul).
 - **Un seul grand îlot (EX-35).** Unreal confie un îlot entier à un seul groupe de résolution
   (PHY-F31). Jolt découpe les grands îlots en lots parallèles (spec flux F point 8). La montée se mesure par `prep-physique-scaling`
@@ -158,7 +169,7 @@ Coût mesuré par `prep-physique-sommeil`.
 | boucle | aucun système de la physique n'est planifié : leurs entrées n'ont pas changé (activations `OnChange`) ; la piste peut dormir (`frame.md` §3.10) | `sleeping_world_plans_no_physics_system` |
 | solveur | îlots endormis non intégrés ; `physics.solve` non planifié si aucune région n'a d'îlot éveillé ni d'entrée | compteur du solveur |
 | échange | seuls les corps actifs sortent ; aucun ne l'est | `collect_writes_nothing_at_rest` |
-| index | arbre actif vide ; arbres fixes inchangés ; aucune publication | `index_publishes_nothing_at_rest` |
+| index | aucune feuille ne sort de sa boîte élargie : aucun nœud ni page touchés, aucune publication | `index_publishes_nothing_at_rest` |
 | événements | aucune paire changée ; contact continu éteint par défaut | `events_emit_nothing_at_rest` |
 | photo | aucune ligne marquée ; l'ensemble des paires inchangé (version) | `photo_segment_empty_at_rest` (P1) |
 | état du moteur rangé | aucun îlot actif, rien rangé | `solver_state_empty_at_rest` |

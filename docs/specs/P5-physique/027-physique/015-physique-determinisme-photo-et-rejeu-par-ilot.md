@@ -208,7 +208,7 @@ les remplace par des mesures.
 | la synchronisation des numéros de pas, sans dilatation visible au-delà d'une borne (EX-31) | rien : la physique suit le pas de la piste |
 | le lissage visuel d'une correction | l'écart, par corps, en sortie de rafale |
 | la pertinence (qui reçoit quoi) | rien |
-| la compensation de latence d'un serveur | la porte sur un instantané passé (§3.8.16) |
+| la compensation de latence d'un serveur | la porte sur un instantané passé (§3.8.15) |
 
 #### 3.12.10 Un serveur, un client, un jeu solo
 
@@ -264,7 +264,7 @@ du monde.
 
 | Risque | Effet | Moyen de le lever |
 |--------|-------|-------------------|
-| contacts fréquents entre corps rejoués et suivis (îlots qui se rencontrent pendant la rafale) | corrections en chaîne | compteur publié ; banc avec des tas qui se touchent ; si le taux dépasse un seuil mesuré, R s'élargit aux îlots voisins dès la fermeture (règle à écrire au lot, par précision) |
+| contacts fréquents entre corps rejoués et suivis (îlots qui se rencontrent pendant la rafale) | corrections en chaîne | compteur publié ; banc avec des tas qui se touchent ; **règle d'élargissement** : un corps suivi qui a eu un contact avec un corps rejoué entre dans la liste de surveillance ; à la correction suivante, la fermeture (§3.12.4 point 3) ajoute à R tout îlot qui contient un corps de cette liste, puis le retire de la liste. R grandit donc d'un îlot par contact constaté, jamais au hasard ; le budget de rafale borne le tout |
 | un îlot qui se scinde ou fusionne entre N et le pas courant | R trop petit | la fermeture prend l'union sur **tous** les pas de la fenêtre (§3.12.4 point 3) |
 | restauration par parties trop chère sur Jolt | rafales plus chères | mesuré par `prep-physique-retour` ; le budget de rafale s'applique (§3.12.4) |
 | corps suivi qui devrait réagir | écart jusqu'à la correction suivante | accepté et compté ; c'est la borne de coût |

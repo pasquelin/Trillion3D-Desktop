@@ -69,17 +69,17 @@ spec, sections 11 et 13. Trois gains portent l'essentiel :
 | `EX-15` forcer ou couper le déterminisme, coût annoncé | le niveau suit `math.deterministic` (`core.md`, build) ; coût mesuré par `prep-physique-determinisme` et dit par `physics.status` | §3.12 |
 | `EX-16` rejeu borné, par îlot, branchable par le réseau | rejeu par îlot dans les rafales de P1 ; fenêtre de P1 | §3.12 |
 | `EX-17` pause, pas, couper sans arrêter | `frame.pause`, `frame.step`, `module.disable`, `system.disable` (P1) | §9 de la tête |
-| `EX-18` créations en masse sans bloquer la frame | lots de création, triés, appliqués à l'entrée du pas ; arbres fixes cuits | §3.7.2, §3.8 |
+| `EX-18` créations en masse sans bloquer la frame | lots de création, triés, appliqués à l'entrée du pas ; feuilles fixes cuites par cellule, arbre mixte construit en fond | §3.7.2, §3.8 |
 | `EX-19` positions `f64` sans perte | `WorldPosition` dans l'ECS ; région `f32` placée en `f64` | §3.5 |
 | `EX-20` tout joignable par commande | §9 de la tête | §9 |
-| `EX-21` filtrage exprimable sur les couches du solveur | quatre couches de phase large ; mot de filtre en couche d'objets ; troisième réponse par contact « capteur » | §3.10 |
+| `EX-21` filtrage exprimable sur les couches du solveur | une seule couche de phase large par région (US 7,940,265) ; quatre catégories en masque dans l'index ; mot de filtre en couche d'objets ; troisième réponse par contact « capteur » | §3.10 |
 | `EX-22` capacités déduites du contenu, dépassement signalé | `physics.capacity.*` à `auto` ; erreur et croissance au service | §3.7.9 |
 | `EX-23` détection continue par corps, limites dites | qualité de mouvement par corps, passage automatique, limites documentées | §3.7.7 |
 | `EX-24` capteurs, coût annoncé, statiques au choix, balayage pour les rapides | trois sortes de capteurs, coût dit, test de balayage | §3.10 |
 | `EX-25` squelette physique par données | asset de poupée cuit ; profils nommés | §3.14 |
 | `EX-26` rupture, plasticité, projection, poids de mélange | rupture, déformation (plasticité) et mélange dans le dépôt partagé du module Jolt (DEC-296, DEC-346) ; projection retirée, des sous-pas par îlot la remplacent (DEC-345, DEC-264) | §3.14, §13 |
 | `EX-27` personnage à pas fixe, état entier, requêtes en lot, interpolation séparée | §3.13 | §3.13 |
-| `EX-28` modes, couches, effets, modificateurs ; une commande par pas | le besoin est tenu par nos propres catégories : régime d'appui, apports de vitesse, sauts d'état, paramètres de corps ; une seule action datée par pas | §3.13 |
+| `EX-28` changer le mouvement d'un personnage sans écriture directe ; une commande par pas | le besoin est tenu par des contraintes composées et des quantités mesurées, sans table d'états (forme différente de celle relevée par la spec) ; une seule action datée par pas | §3.13.2 |
 | `EX-29` données cuites séparées, adressées par contenu, identiques entre architectures | §3.19 | §3.19 |
 | `EX-30` comparaison au pas enregistré, seuils globaux et par corps, profondeur par la latence | §3.12.5 | §3.12 |
 | `EX-31` synchronisation des pas sans dilatation visible du temps | renvoi P9 (synchronisation) ; la physique ne dilate rien | §2.4 |
@@ -99,7 +99,7 @@ spec, sections 11 et 13. Trois gains portent l'essentiel :
 | `Q-3` une copie ou deux ? | Deux copies légères, échangées par lots, lues sans verrou (DEC-330) | §3.4 |
 | `Q-4` verrou, instantané ou copie à la demande ? | Instantané versionné de l'index, lu sans verrou ; l'ECS est lu par ses emprunts vérifiés | §3.8 |
 | `Q-5` requêtes des composants de mouvement ? | Lots parallèles par pas, avec un nombre fixe d'itérations par personnage pour le prédit ; budget pour le non prédit (DEC-330) | §3.13 |
-| `Q-6` qui possède l'accélérateur ? | Un index à nous à deux niveaux ; l'arbre de Jolt en repli si le banc le montre aussi bon, et seulement hors du brevet US 7,940,265 (DEC-334, §8 de la tête) | §3.8 |
+| `Q-6` qui possède l'accélérateur ? | Un index à nous : un arbre mixte par région (DEC-334 sous la forme que permet US 7,940,265) ; le repli par l'arbre de Jolt est bloqué jusqu'au 2028-06-18 (§3.8.8) | §3.8 |
 | `Q-7` où détecter les déclencheurs ? | Dans la simulation : corps capteurs, plus test de balayage pour les corps rapides (DEC-330) ; reliés à l'ECS par les événements de l'anneau | §3.10 |
 | `Q-8` forme des événements ? | Tableaux par pas, triés par paire, sans rappel ; ensemble des paires dans la photo (DEC-334) | §3.9 |
 | `Q-9` déterminisme de Jolt ? | Option de compilation dans les modules qui prédisent ou rejouent (DEC-298) ; « même binaire » ailleurs (DEC-176) ; coût mesuré | §3.12 |
@@ -146,7 +146,7 @@ spec, sections 11 et 13. Trois gains portent l'essentiel :
 | DEC-323 : tout sourcé, aucun doublon | §2.5 et §2.6 ci-dessous | — |
 | DEC-330 : dix réponses | 32 et 64 bits (§3.5) ; un pas de retard et prédiction (§3.13.4) ; deux copies légères (§3.4) ; requêtes en lots (§3.8) ; balayage (§3.10) ; rejeu par îlot (§3.12) ; déplacement par commande datée (§3.4.4) | — |
 | DEC-332 : jamais une technique brevetée | §8 « Brevets » de la tête | — |
-| DEC-334 : index à deux niveaux, événements triés, matériaux prouvés, grille de foule en P6 | §3.8, §3.9, §3.11 ; renvoi P6 | — |
+| DEC-334 : index à nous (arbre mixte), événements triés, matériaux prouvés, grille de foule en P6 | §3.8, §3.9, §3.11 ; renvoi P6 | — |
 | DEC-335 : aucun retard avec la physique près du joueur, une image au loin | §3.14.5 | — |
 
 ### 2.4 Exigences des specs voisines, prises ici ou renvoyées
@@ -187,7 +187,7 @@ physique prend, d'où, et ce qu'elle n'écrit donc pas.
 | Index de cases unique du monde | `ecs.md` §3.19 (seconde passe), P6 `monde.md` | la grille de perception des foules est cet index (DEC-334) | aucune grille à elle |
 | Positions `f64`, `Placement`, `GlobalPlacement` | `ecs.md` §3.12 ; `t3dd_math::WorldPosition` | position canonique des corps | aucun type de position à elle |
 | Boîtes, rayons, sphères, plans, tirage Philox, option `deterministic` | `t3dd_math` (`Aabb`, `Ray`, `Sphere`, `Plane`, `draw`, `transcendental`) | bornes de l'index, rayons d'entrée, graines de destruction | aucune bibliothèque de maths à elle (DEC-072) |
-| Tâches à charge fixe, enfants d'un nœud, bandes, vol par domaine | `ordonnanceur.md` §3.7, §3.23 | les tâches du solveur sont des enfants du nœud ; les arbres fixes se construisent en bande `Deferred` | aucun pool de fils |
+| Tâches à charge fixe, enfants d'un nœud, bandes, vol par domaine | `ordonnanceur.md` §3.7, §3.23 | les tâches du solveur sont des enfants du nœud ; l'arbre mixte se construit en bande `Deferred` | aucun pool de fils |
 | Arènes par fil et prêts par tâche (`WorkerArena`, `TaskScratch`), compteur d'allocations d'essai | `t3dd_alloc` (`crates/t3dd_alloc/src/arena.rs`) | allocateur temporaire du moteur physique ; tests C-2 | aucun allocateur à elle |
 | Empreinte du monde, par composant | `ecs.md` (`world.get_fingerprint`, `crates/t3dd_ecs/src/fingerprint/mod.rs`) | l'empreinte du moteur physique est un composant prédit, couvert par elle (§3.12.6) | aucune commande d'empreinte à elle |
 | Couper un système, un module | `ecs.md` (`system.disable`), `core.md` (`module.disable`) | couper la physique sans arrêter le monde (EX-17) | aucune commande à elle |
@@ -210,7 +210,7 @@ physique prend, d'où, et ce qu'elle n'écrit donc pas.
 | vitesses, sommeil d'un corps (`BodyMotion`) | `t3dd_physics_bodies` (composant de l'ECS) | jeu, réseau, animation | `physics.collect` |
 | état complet du solveur (masses, inerties, contacts, démarrage à chaud) | `t3dd_physics_backend` (copie de simulation) | la physique seule | le solveur, dans le pas |
 | formes cuites | P4 (spec 018), sorte `physics` écrite dans `t3dd_physics_cook` | moteur physique, index | le cuiseur de P4 |
-| index des requêtes (arbres fixes et arbre actif) | `t3dd_physics_query` | tout fil, par lot | `physics.index_publish` ; construction des arbres fixes en fond |
+| index des requêtes (arbre mixte par région) | `t3dd_physics_query` | tout fil, par lot | `physics.index_publish` ; construction de l'arbre mixte en fond |
 | table de matériaux, exceptions par paire | `t3dd_physics_rules` (ressource prédite du monde) | solveur (combinaison), requêtes, son, effets | commandes datées |
 | canaux, profils | `t3dd_physics_rules` (ressource prédite) | solveur, requêtes | commandes datées |
 | ensemble des paires en contact | `t3dd_physics_events` (ressource prédite) | événements, réseau, éditeur | `physics.events` |

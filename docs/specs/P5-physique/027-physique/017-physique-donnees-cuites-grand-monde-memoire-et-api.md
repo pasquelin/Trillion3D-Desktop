@@ -37,8 +37,8 @@ déterminisme de Jolt et les maths de `t3dd_math` sous `deterministic`, et le te
 `cook_same_bytes_x86_arm` compare les octets cuits des mêmes sources sur les deux architectures
 (DEC-298 (1) : « cuisson identique partout »).
 
-**Les pas de la sorte `physics`** (`CookKind::steps`) : `shape` (une forme), `cell_tree` (l'arbre fixe
-d'une cellule, qui lit les sorties `shape` de ses corps), `ragdoll`, `support_graph`.
+**Les pas de la sorte `physics`** (`CookKind::steps`) : `shape` (une forme), `cell_leaves` (les feuilles fixes
+d'une cellule, triées sur une courbe de Morton, qui lit les sorties `shape` de ses corps), `ragdoll`, `support_graph`.
 
 #### 3.19.3 Ce qui se cuit
 
@@ -52,7 +52,7 @@ d'une cellule, qui lit les sorties `shape` de ses corps), `ragdoll`, `support_gr
 | variante miroir | **seulement** si une instance placée a une échelle négative (le cuiseur de scène le voit) | Unreal cuit les deux variantes par défaut pour gérer le miroir (spec flux I) |
 | asset de ragdoll | corps, liaisons, table de paires sans collision, profils, classe | §3.14 |
 | graphe de soutien | morceaux, liens, ancrages | §3.16 |
-| arbre fixe de cellule | l'arbre de l'index (§3.8.2) pour les corps fixes de la cellule | une donnée de la cellule |
+| feuilles fixes d'une cellule | la suite des feuilles fixes, triée sur une courbe de Morton, sans nœuds (§3.8.2) | une donnée de la cellule |
 | points de flottaison | quelques points et leur part de volume | §3.18 |
 | épaisseur d'un capteur | la plus petite épaisseur de la forme | sert `physics.sensor_sweep.min_m` à `auto` |
 
@@ -138,7 +138,7 @@ pub trait SolverBackend: Send {
     fn create_shape(&mut self, cooked: &[u8]) -> Result<ShapeId, SolverError>;
     fn release_shape(&mut self, shape: ShapeId);
     fn apply_inputs(&mut self, region: RegionId, input: &InputBatch) -> Result<(), SolverError>;
-    fn step(&mut self, region: RegionId, plan: &StepPlan, rules: &dyn ContactRules,
+    fn step(&mut self, region: RegionId, plan: &StepPlan<'_>, rules: &dyn ContactRules,
             hooks: &[&dyn SubstepHook], tasks: &dyn SolverTasks, scratch: &t3dd_alloc::TaskScratch<'_>,
             out: &mut OutputBatch) -> Result<StepReport, SolverError>;
     // pure shape tests, used by the query gate; no body lock, no world state
@@ -156,7 +156,7 @@ pub trait SolverBackend: Send {
     fn set_heights(&mut self, region: RegionId, body: BodyKey, rect: HeightRect, heights: &[f32], materials: &[u16]) -> Result<(), SolverError>;
     fn diagnostics(&self, region: RegionId) -> SolverDiagnostics;
 }
-pub struct StepPlan { pub dt: f32, pub substeps: u32, pub extra_substeps: &'static [(IslandRef, u32)] /* slice of the step's plan */ }
+pub struct StepPlan<'a> { pub dt: f32, pub substeps: u32, pub extra_substeps: &'a [(IslandRef, u32)] /* borrowed from the step's plan */ }
 pub struct StepReport { pub overflow: OverflowReport, pub islands_solved: u32, pub nanos_by_stage: StageNanos }
 #[cfg(feature = "testing")] pub fn test_solver() -> Box<dyn SolverBackend>;
 
@@ -226,15 +226,23 @@ pub fn choose_replayed_islands(states: &ReceivedStates, step: TickIndex, view: &
 // ---------------- t3dd_physics_character ----------------
 #[derive(Component)] #[component(predicted)] pub struct CharacterState { /* §3.13.2 */ }
 pub enum CharacterKind { Fast { light: bool }, Simulated }
-pub enum SupportRegime { Supported, Unsupported, Immersed, Unbound, Guided, Game(u16) } // deduced from the physical state (§3.13.3)
-pub struct VelocityContribution { pub source: u16, pub velocity: t3dd_math::Vec3, pub weight: f32, pub remaining_steps: u32 }
-pub enum StateJump { Place(t3dd_math::WorldPosition), Launch(t3dd_math::Vec3), ForceRegime(SupportRegime) } // dated action
-pub struct BodyParams { pub height: f32, pub radius: f32, pub max_speed: f32, pub max_accel: f32 }       // dated action
-pub struct StepIntent { pub direction: t3dd_math::Vec3, pub vertical_impulse: f32, pub wanted_regime: Option<SupportRegime> } // one dated action per step
+pub struct ContactPlane { pub normal: t3dd_math::Vec3, pub offset: f32 }                          // one-sided: do not enter
+pub struct GroundContact { pub normal: t3dd_math::Vec3, pub body: BodyKey, pub material: u16, pub walkable: bool } // measured by the ground probe
+pub struct CharacterForce { pub source: u16, pub accel: t3dd_math::Vec3, pub until: TickIndex }           // m/s², dated action
+pub enum HoldConstraint {                                                                            // two-sided, dated action
+    Axis { origin: t3dd_math::WorldPosition, dir: t3dd_math::Vec3 },
+    Curve { path: u32 /* path id from P6 navigation or the game */ },
+    Tether { anchor: t3dd_math::WorldPosition, max_m: f32 },
+}
+pub struct Gauge { pub height: f32, pub radius: f32, pub max_speed: f32, pub max_accel: f32, pub gravity_scale: f32 } // dated action
+pub struct MoveIntent { pub direction: t3dd_math::Vec3, pub vertical_impulse: f32 }                   // one dated action per step
+pub fn project_on_constraints(free_move: t3dd_math::Vec3, planes: &[ContactPlane], holds: &[HoldConstraint],
+                              iterations: u32) -> t3dd_math::Vec3; // pure; same result on every machine
 pub fn late_present_character(state: &CharacterState, input: &RawInputView, lease: &SnapshotLease<'_>) -> t3dd_math::WorldAffine; // writes nothing
 
 // ---------------- t3dd_physics_ragdoll ----------------
 #[derive(Component)] pub struct RagdollTargets { /* columns: joint local rotation, body weight; fixed capacity */ }
+#[derive(Component)] pub struct RagdollBlendedPose { /* columns: blended body pose, model space; written by physics.collect only */ }
 pub enum RagdollMode { Animated, Driven, Limp }
 #[derive(Component)] #[component(predicted)] pub struct RagdollState { pub mode: RagdollMode, pub broken: JointMask }
 
@@ -243,7 +251,7 @@ pub static MODULE: ModuleDecl;            // name "physics", systems of §3.7.1,
 pub fn physics_module() -> &'static ModuleDecl;
 
 // ---------------- t3dd_physics_cook ----------------
-pub struct PhysicsCookKind;              // implements t3dd_asset::CookKind (spec 018 §4.2): steps shape, cell_tree, ragdoll, support_graph
+pub struct PhysicsCookKind;              // implements t3dd_asset::CookKind (spec 018 §4.2): steps shape, cell_leaves, ragdoll, support_graph
 pub static PHYSICS_COOK_KIND: PhysicsCookKind; // registered in the KindTable of the cook service; its key is the service's ActionKey
 ```
 
@@ -281,8 +289,7 @@ possèdent leur état ; `t3dd_physics` les rassemble dans la déclaration du mod
 | mémoire temporaire du moteur | prêt `TaskScratch` du `WorkerArena` de chaque fil | `t3dd_alloc` (`arena.rs`) | étape | aucune allocation sur le tas |
 | état du solveur | interne au solveur, capacités fixées à la région | allocateur donné au solveur (tas, hors pas) | région | aucune allocation dans le pas (capacités) |
 | feuilles de l'index | colonnes de 64 octets alignées | tas, réservé à l'entrée de cellule (hors pas) | cellule ou région | refit sans allocation |
-| nœuds du sous-arbre actif et du haut de l'arbre | tableaux contigus, trois copies (anneau) | tas, réservé à la région | région | sans allocation |
-| sous-arbre au repos | tableaux contigus, une copie | tas, réservé à la région | région | change au sommeil et au réveil seulement |
+| nœuds et feuilles de l'arbre mixte | pages de taille fixe, copie sur écriture des seules pages touchées | tas, réserve de pages à capacité gardée | région | sans allocation |
 | lots de requêtes | colonnes à capacité gardée, par demandeur | tas, à la création du demandeur | demandeur | sans allocation |
 | `ContactPairs` | suite triée de `PairKey`, capacité fixe | `RollbackCopy` de l'ECS | monde | fusion linéaire en place |
 | tampons d'événements par tâche | colonnes à capacité gardée | tas, au démarrage | session | sans allocation |
@@ -314,6 +321,6 @@ taille (jamais une valeur supposée de la machine, DEC-105) :
 | capacités d'une région | `physics.capacity.*` à `auto`, du contenu chargé |
 | lots d'entrée et de sortie | capacités de la région |
 | tampons d'événements | `physics.events.capacity_per_step` |
-| anneau du sous-arbre actif | trois fois les nœuds de la capacité de corps mobiles |
+| réserve de pages de l'arbre | l'arbre mixte de la capacité de la région, plus les versions de `physics.query.snapshots_kept` pas |
 | `SolverState` | `physics.solver_state.max_bytes`, dans la borne de la photo du monde |
 | arènes des fils | celles de `t3dd_alloc` ; la politique d'arène (`ArenaPolicy`) dit ce qu'un dépassement fait |
