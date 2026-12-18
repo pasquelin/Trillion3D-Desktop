@@ -13,19 +13,20 @@ différé par l'anneau de lecture de `gpu.md` §3.13 (jamais attendus), gardés 
 | Compteur | Unité | Grain | Commande |
 |----------|-------|-------|----------|
 | temps de la carte de chaque passe de ce design | µs | par vue, par image | `lighting.cost.read`, `material.cost.read` |
-| tuiles par classe, par mode de lumière, par clé | tuiles | par vue | `material.cost.read` |
+| tuiles par classe et par clé ; mode de lumière de la vue (exact, arbre) et tirages par pixel | tuiles, tirages | par vue | `material.cost.read`, `lighting.cost.read` |
 | pixels ombrés par classe et par programme | pixels | par vue | `material.cost.read` |
 | tuiles mixtes, pixels en repli de programme | tuiles, pixels | par vue | `material.cost.read` |
-| entrées de la grille (lumières, décalcomanies), maximum et moyenne par case, cases pleines | entrées, cases | par vue | `lighting.decals.grid.stats` |
-| par lumière : cases touchées, pixels éclairés (somme des pixels des cases), coût estimé | cases, pixels, « unités d'évaluation » | par lumière, par vue | `lighting.cost.read {top}` |
+| entrées de la grille des décalcomanies, maximum et moyenne par case, cases pleines | entrées, cases | par vue | `lighting.decals.grid.stats` |
+| arbre : lumières, profondeur, temps de construction, constructions et recalages par seconde | lumières, niveaux, µs | par appareil | `lighting.tree.stats` |
+| par lumière : tirages reçus (mode arbre, compte échantillonné sur une image à la demande) ou pixels de la vue (mode exact), coût estimé | tirages, pixels, « unités d'évaluation » | par lumière, par vue | `lighting.cost.read {top}` (module `lighting_diag`) |
 | par matière : pixels ombrés | pixels | par matière, à la demande | `material.cost.read {top}` (module `lighting_diag`) |
 | octets envoyés (matières, lumières, décalcomanies) | octets | par image | `material.status`, `lighting.status` |
 | mémoire de la carte par ressource | octets | par vue et par appareil | `material.status`, `lighting.status` |
 
 **Le coût par lumière.** Le temps d'une lumière ne se mesure pas seule sur la carte (toutes sont dans la
-même boucle). Le compteur publie donc ce qui le détermine, exact : les pixels de ses cases, multipliés par
-le coût de sa forme (une unité pour une ponctuelle, le coût mesuré de LTC pour une forme à surface, plus
-une unité pour un profil, une texture, une fonction). Le coût mesuré de chaque forme vient de B-lum-2 et
+même boucle). Le compteur publie donc ce qui le détermine : ses tirages (ou les pixels de la vue en mode
+exact), multipliés par le coût de sa forme (une unité pour une ponctuelle, le coût mesuré de LTC pour une
+forme à surface, plus une unité pour un profil, une texture, un motif). Le coût de chaque forme vient de B-lum-2 et
 s'écrit dans la table de politique. C'est une estimation dite comme telle ; le temps total de la passe,
 lui, est mesuré.
 
@@ -39,10 +40,11 @@ section `Lighting` de la vue (même mécanisme que `014` §3.16).
 
 | Mode | Ce qu'il montre |
 |------|-----------------|
-| `light_count` | lumières par case, échelle de couleur réglable, cases pleines en rouge |
-| `grid_cells` | les cases et leurs tranches, au survol de la souris les listes |
+| `light_samples` | lumière tirée par pixel (une couleur par `LightId`), et la probabilité du tirage |
+| `tree_depth` | nœuds parcourus par pixel, échelle réglable |
+| `decal_cells` | les cases de la grille des décalcomanies, cases pleines en rouge |
 | `tile_class` | la classe de chaque tuile, les tuiles mixtes marquées |
-| `light_mode` | exact, sous-tuiles (avec le facteur), arbre |
+| `light_mode` | exact ou arbre (avec le nombre de tirages), fondu en cours |
 | `material_id` | une couleur par identifiant de matière |
 | `decal_count` | décalcomanies par case |
 | `surface {canal}` | un canal de la surface (couleur de base, normale, rugosité, métal, occlusion, émission), qu'il vienne du chemin fusionné ou de l'image intermédiaire |
@@ -50,9 +52,9 @@ section `Lighting` de la vue (même mécanisme que `014` §3.16).
 | `white_furnace` | toutes les matières en blanc sous un ciel blanc uniforme : l'écart à 1 en fausses couleurs |
 | `energy_loss` | l'énergie perdue par pixel par rapport à la référence du four blanc |
 | `shading_rate` | les carrés ombrés à un sur quatre |
-| `cost` | l'estimation du coût par pixel (lumières × forme) |
+| `cost` | l'estimation du coût par pixel (lumières évaluées × forme) |
 
-**Ce que fait Unreal.** Ses compteurs passent par sa console de statistiques et des traces ; la grille ne
+**Ce que fait Unreal.** Ses compteurs passent par sa console de statistiques et des traces ; sa grille ne
 se voit que dans l'éditeur ; le coût de son mode stochastique a sa vue (spec §16). Ici, chaque compteur et
 chaque vue sont des commandes : un agent, un script ou un banc les lisent sans interface.
 
@@ -66,10 +68,10 @@ Les cas limites de la spec `001` (§9) et ce que devient chacun ici.
 | Cas de la spec | Ce qui se passe ici | Essai |
 |----------------|---------------------|-------|
 | CL-1 prépasse forcée complète | aucune prépasse : la profondeur vient du tampon de visibilité de `014` | — |
-| CL-2 pyramide absente pour la grille | la grille lit les profondeurs des tuiles écrites par `material_classify`, toujours présentes | `grid_reads_tile_depths` |
-| CL-3 dernière tranche étendue | tranches jusqu'à la plus lointaine profondeur visible, bornée par un réglage | B-lum-3 |
-| CL-4 dépassement d'indices | index 16 ou 32 bits selon la vue, réserve qui grandit, repli sans perte | `grid_overflow_loses_no_light` |
-| CL-5 plus d'une lumière directionnelle | jusqu'à `lighting.sun.capacity` soleils, tous évalués partout ; le brouillard et l'eau de `024` lisent la même table | `two_suns_light_everything` |
+| CL-2 pyramide absente pour la grille | aucune grille de lumières ; l'arbre ne lit aucune profondeur ; la grille des décalcomanies a une partition fixe par vue | — |
+| CL-3 dernière tranche étendue | lumières : sans objet (aucune tranche) ; décalcomanies : tranches exponentielles jusqu'à `lighting.decals.grid.far_m` | B9 |
+| CL-4 dépassement d'indices | lumières : aucun index par case ; arbre dimensionné sur la table ; décalcomanies : réserve qui grandit, repli sans perte | `decal_grid_overflow_loses_nothing`, `tree_holds_every_light` |
+| CL-5 plus d'une lumière directionnelle | toutes les directionnelles de la table évaluées partout, sans tirage ; leur nombre est celui de `024` (DEC-349) et des auteurs ; le brouillard et l'eau de `024` lisent la même table | `two_directionals_light_everything` |
 | CL-6 motif hors de l'atlas | dernière image connue ou sans motif, dit ; aucune passe de plus | `full_atlas_keeps_the_last_image` |
 | CL-7 shader de lumière non précompilé | toutes les variantes au chargement ; variante à branchements en repli | `lighting_creates_no_pipeline_after_load` |
 | CL-8 matériau non compilé | programme standard avec les paramètres de repli, dit | `program_not_ready_falls_back_and_is_said` |
@@ -77,11 +79,11 @@ Les cas limites de la spec `001` (§9) et ce que devient chacun ici.
 | CL-10 paramètre modifié plusieurs fois | la dernière valeur seule part ; aucune attente | `material_storm_keeps_frame_time` |
 | CL-11 matières complexes, tuiles complexes | une passe par classe pour toutes les lumières | `dispatch_count_does_not_grow_with_lights_or_materials` |
 | CL-12 ombres et ciel | ordre des sections : les ombres avant la lumière (§3.7) | `frame_order_is_the_same_for_every_option` |
-| CL-13 résolution dynamique | grille et réserves dimensionnées sur l'étendue de capacité de la vue (`012`) ; l'étendue lue à chaque image | `dynamic_resolution_rebuilds_nothing` |
+| CL-13 résolution dynamique | grille des décalcomanies et réserves dimensionnées sur l'étendue de capacité de la vue (`012`) ; l'étendue lue à chaque image | `dynamic_resolution_rebuilds_nothing` |
 | CL-14 translucide dans et sous l'eau | `024` | — |
 | CL-15 deux familles de formules | une seule | `white_furnace_holds_for_every_lobe` |
 | CL-16 atlas refait chaque image | case redessinée au seul changement | `light_pattern_redraws_only_on_change` |
-| CL-17 rectangle dessiné par une sphère | aucun dessin ; découpe par la forme et ses volets | `rect_light_touches_only_its_cells` |
+| CL-17 rectangle dessiné par une sphère | aucun dessin ; LTC par la forme et ses volets ; importance par sa boîte et son cône | `rect_light_lights_only_its_side` |
 | CL-18 ordre des cheveux et du verre | chantier des personnages et `024` | — |
 
 ## 4. API publique
@@ -148,16 +150,16 @@ pub enum SurfacePath { Fused, FusedWithSurface, Split, TileSplit }
 #[derive(Component, Reflect)]
 pub struct LightSource { pub shape: LightShape, pub intensity: f32, pub unit: LightUnit, pub color: LightColor,
                          pub range: LightRange, pub channels: u8, pub diffuse_scale: f32, pub specular_scale: f32,
-                         pub profile: Option<AssetRef>, pub cookie: Option<AssetRef>, pub function: Option<MaterialRef>,
-                         pub shadow: ShadowRequest, pub volumetric_scale: f32, pub enabled: bool }
-pub enum LightShape { Sun { angular_diameter_deg: f32 }, Point { radius_m: f32 },
+                         pub profile: Option<AssetRef>, pub cookie: Option<AssetRef>, pub pattern: Option<MaterialRef>,
+                         pub volumetric_scale: f32, pub enabled: bool }
+// shadows: 024's LightShadow component on the same entity; sun direction, size and illuminance: 024 (DEC-349)
+pub enum LightShape { Directional, Point { radius_m: f32 },
                       Spot { radius_m: f32, inner_deg: f32, outer_deg: f32 },
                       Rect { width_m: f32, height_m: f32, barn_door_m: f32, barn_door_deg: f32, two_sided: bool },
                       Disk { radius_m: f32, two_sided: bool }, Tube { length_m: f32, radius_m: f32 } }
 pub enum LightUnit { Candela, Lumen, Lux, Nit }
 pub enum LightColor { Linear([f32; 3]), Temperature { kelvin: f32 } }
 pub enum LightRange { Auto, Meters(f32) }
-pub enum ShadowRequest { Auto, Always, Never }       // read by 024 only
 
 #[derive(Component, Reflect)]
 pub struct ProjectedDecal { pub material: MaterialRef, pub size_m: [f32; 3], pub order: i16, pub channels: DecalChannels,
@@ -168,35 +170,36 @@ pub enum DecalReceivers { Accepting, All }
 
 #[repr(C)] pub struct LightRecord { /* 64 bytes (§3.23) */ }
 #[repr(C)] pub struct LightShapeRecord { /* 32 bytes */ }
-#[repr(C)] pub struct ViewLight { /* 32 bytes (§3.24) */ }
 #[repr(C)] pub struct DecalRecord { /* 96 bytes (§3.30) */ }
 #[repr(C)] pub struct LightTreeNode { /* 32 bytes (§3.28) */ }
-pub struct LightId(pub u32);                       // stable from add to remove; u32::MAX = none
+pub struct LightId(pub u32);   // name and meaning fixed by 024 (DEC-349); declared in this lower crate so t3dd_shadows imports it without a cycle
 
-pub struct LightTable { /* per device: slots, quarantine, entity → light slot, CPU copy, dirty bits, motion table, suns, version */ }
+pub struct LightTable { /* per device: ids, quarantine, entity → LightId, CPU copy, dirty bits, motion table, directional list, version */ }
+impl LightTable {
+    pub fn set_sky_light(&mut self, id: LightId, illuminance_rgb_lux: [f32; 3], angular_radius_rad: f32) -> Result<(), LightingError>;  // 024 only
+    pub fn add_transient(&mut self, light: &LightSource, at: WorldPosition, images: u32, curve: [f32; 4]) -> Result<LightId, LightingError>;  // no entity (R-OCI-8)
+}
 pub struct DecalTable { /* the same shape */ }
 pub struct LightIntake { /* slot consumer (frame.md F-R3): LightDelta and DecalDelta channels, placement lanes; idempotent by step */ }
 
 // what a view of the lighting module gives to the other sections (024 reads it)
-pub struct LightingResources { /* DeclaredBuffer/DeclaredHistory handles: view lights, grid headers, index reserve,
-                                   decal lists, suns, tree, tile records, light-mode bits, profile array, function atlas */ }
+pub struct LightingResources { /* DeclaredBuffer/DeclaredHistory handles: light table, tree, directional list,
+                                   view light list and mode, decal grid, tile records, profile array, pattern atlas */ }
 pub trait AmbientProvider: Send + Sync + 'static {               // lumiere-indirecte (reads 024's sky light), later P10/022
     fn module(&self) -> ShaderModuleRef;                         // defines indirect_light(...) (§3.29)
     fn version(&self) -> u64;
 }
 impl LightingModule {
     pub fn set_ambient_provider(&mut self, p: Box<dyn AmbientProvider>) -> Result<(), LightingError>;
-    pub fn add_transient(&mut self, light: &LightSource, at: WorldPosition, images: u32) -> Result<LightId, LightingError>;  // no entity (R-OCI-8)
     pub fn request_surface(&mut self, view: ViewOutputId, need: SurfaceNeed) -> Result<SurfaceHandle, LightingError>;
 }
 
 // the measured policy of the module (per device; same shape as render_graph's MeasuredPolicy)
 pub enum PixelOrder { Tile, MaterialSorted }
 pub enum DispatchEncoding { Level1, GpuEncoded }
-pub enum GridBuild { LightCentric, CellCentric }
-pub struct LightingPolicy { /* per device and per shade key: surface path, pixel order, dispatch encoding, grid build; dates */ }
+pub struct LightingPolicy { /* per device and per shade key: surface path, pixel order, dispatch encoding, tree layout; dates */ }
 
-// the two section hooks (014 §4): AfterGeometry (classification) and Lighting (everything else)
+// the section hooks (014 §4): AfterGeometry (classification), Scene (uploads, tree) and Lighting (the rest)
 pub struct MaterialSectionHook { /* … */ }   // impl SectionHook
 pub struct LightingSectionHook { /* … */ }   // impl SectionHook; facts(): material_version, light_version, decal_version, …
 
@@ -207,7 +210,9 @@ pub enum LightingError { /* each with its code, lighting.* */ }
 `define_handle!`, `NameKey` viennent de `core.md` ; `Component`, `Reflect`, `AssetRef` d'`ecs.md` ;
 `MaterialRef` est un `AssetRef` typé ; `PassSetBuilder`, `ViewFacts`, `ViewOutputId`, `SectionHook` de
 `012` et `014` ; `RecipeId`, `ShaderModuleRef` de `013` ; `RangeBuffer` de `gpu.md`.
-`SectionHook::facts` est la méthode demandée au texte de `014` (§3.13, §13.6).
+`SectionHook::facts` est la méthode demandée au texte de `014` (§3.13, §13.6). `LightId` : le nom et le
+sens sont ceux de `024` (DEC-349) ; le type est déclaré dans `t3dd_lighting`, la crate du bas, pour que
+`t3dd_shadows` l'importe sans cycle (demande E-R7, §13.6).
 
 **Les bibliothèques Slang publiques** (une seule écriture chacune, importées par qui en a besoin) :
 
@@ -217,7 +222,7 @@ pub enum LightingError { /* each with its code, lighting.* */ }
 | `shaders/surface_model.slang` | `t3dd_material` | lobes de base, F82-tint, EON, compensation, tables | nos passes ; classes déclarées ; `024` (translucide) |
 | `shaders/material_program.slang` | `t3dd_material` | interface d'un programme (§3.20) | programmes compilés (P8, P4) |
 | `shaders/surface_image.slang` | `t3dd_material` | codage et décodage de l'image intermédiaire (§3.11) | nos passes ; lecteurs déclarés (personnages, `lumiere-indirecte`, `P10/022`, `024`) |
-| `shaders/lighting_sample.slang` | `t3dd_lighting` | parcours de case, évaluation d'une lumière, LTC | nos passes ; `024` (translucide, brouillard) ; effets |
+| `shaders/lighting_sample.slang` | `t3dd_lighting` | `sample_lights` (mode exact et descente de l'arbre), évaluation d'une lumière, LTC | nos passes ; `024` (translucide, brouillard) ; effets |
 | `shaders/decals.slang` | `t3dd_lighting` | application des décalcomanies | nos passes |
 
 ## 5. Modèle d'exécution
@@ -227,16 +232,16 @@ pub enum LightingError { /* each with its code, lighting.* */ }
 | extraction de `LightSource`, `ProjectedDecal`, `MaterialParams` | systèmes des modules, workers de la piste, par blocs | publication du pas (nœud 9 de `frame.md`) | canaux du module (`PublishChannel`), une valeur par ligne |
 | `LightIntake`, prise des changements de matières | workers de frame, appelés par la tête de `present` avant `PlanImageTask` (consommateurs des emplacements, F-R3) | en tête de l'image | prise par échange ; seuls écrivains de leurs tables ; idempotents par le numéro de pas |
 | `material_upload`, `light_upload`, `decal_upload` | unités de passes de copie découpables, section `Scene` de `014` | seulement s'il y a des bits sales | chaque unité possède ses blocs |
-| conversion des unités, portée, couleur des températures, construction de l'arbre, tri des décalcomanies par clé | point de service du module | au changement | hors image |
+| conversion des unités, portée, couleur des températures, tri de la liste des décalcomanies de la vue par clé | point de service du module | au changement | hors image |
 | déclaration d'une classe, enregistrement d'un programme, croissance des tables et réserves, lecture différée des compteurs | point de service | hors image | lectures jamais attendues (`gpu.md` §3.13) |
 | construction des contributions (nos sections) | point de service, par `014` | à l'ouverture d'une vue, à un changement de forme | `ContributionSink::deposit` de `012` |
 | interrupteurs | `PlanImageTask` | dans l'image | faits du processeur, aucune attente |
-| tout le reste (classement, grille, listes, ombrage, reconstruction, arbre) | la carte | image N-1 vue du processeur | coupures du graphe |
+| tout le reste (classement, arbre, grille des décalcomanies, listes de tuiles, ombrage, reconstruction) | la carte | image N-1 vue du processeur | coupures du graphe |
 
 **Ce que fait encore le processeur** : prendre les changements (une écriture par champ changé), convertir
-les unités au changement, construire l'arbre à l'ajout ou au retrait d'une lumière, enregistrer une fois
-les lancements fixes (gardés). **Il ne fait plus** : ni tri des lumières, ni empaquetage par vue, ni
-grille, ni requête de visibilité de bacs, ni enregistrement par bac (spec §6, §10).
+les unités au changement, enregistrer une fois les lancements fixes (gardés). L'arbre se construit sur
+la carte (§3.28). **Il ne fait plus** : ni tri des lumières, ni empaquetage par vue, ni grille de
+lumières, ni requête de visibilité de bacs, ni enregistrement par bac (spec §6, §10).
 
 **Une image côté processeur, pas à pas.**
 
@@ -250,15 +255,15 @@ grille, ni requête de visibilité de bacs, ni enregistrement par bac (spec §6,
    carte).
 4. Les passes de copie (`material_upload`, `light_upload`, `decal_upload`) écrivent les zones sales dans
    l'anneau d'envoi, en parallèle par blocs.
-5. Point de service, hors de l'image : conversions d'unités, arbre, croissance des réserves, lectures
+5. Point de service, hors de l'image : conversions d'unités, croissance des réserves, lectures
    différées des compteurs et des débordements, événements regroupés.
 
 **Place dans le recouvrement des étages (D3).** Pendant que la piste calcule le pas N+1, le lot d'image
 prend les changements de l'image N et enregistre ce qui a changé ; la carte exécute l'image N-1. Ce
 design n'ajoute aucune attente.
 
-**Plusieurs vues.** Les passes de grille et d'ombrage sont par vue ; les tables (matières, lumières,
-décalcomanies, profils, fonctions, arbre) sont une fois par appareil. Les vues d'une même sortie
+**Plusieurs vues.** Les passes de la grille des décalcomanies et d'ombrage sont par vue ; les tables
+(matières, lumières, décalcomanies, profils, motifs, arbre) sont une fois par appareil. Les vues d'une même sortie
 partagent leurs envois.
 
 ## 6. Mémoire
@@ -270,17 +275,17 @@ partagent leurs envois.
 | jeux de matières | carte, en-têtes et emplacements | celle des jeux | 8 o par jeu, 4 o par emplacement |
 | paramètres globaux | carte | celle du module | `material.globals.capacity` × 16 o (défaut 64 : 1 Kio) |
 | table des lumières, fiches de forme, table de mouvement | carte et copie processeur | celle des lumières | 64 o par lumière, 32 o par forme, 32 o par lumière mobile ; 10⁴ lumières : 640 Kio |
-| table entité → place de lumière, de décalcomanie | processeur et carte | celle du monde | 4 o par entité de la capacité du monde, chacune |
+| table entité → `LightId`, entité → décalcomanie | processeur et carte | celle du monde | 4 o par entité de la capacité du monde, chacune |
 | table des décalcomanies | carte et copie processeur | celle des décalcomanies | 96 o par décalcomanie |
-| lumières de la vue | transitoire de la vue | une image (ou gardée) | 32 o par lumière gardée |
-| grille : en-têtes de case | historique de la vue, deux couches | celle de la vue | 8 o par case (début, nombre de lumières, nombre de décalcomanies, drapeaux) ; 2 560 × 1 440 en tuiles de 32 et 32 tranches : 115 200 cases, 0,9 Mio par couche |
-| grille : réserve d'index | historique de la vue, deux couches | celle de la vue | 2 o par entrée (index empaquetés) ; règle : cases × 16 ; l'exemple : 3,5 Mio par couche |
+| liste des lumières de la vue (mode exact) | transitoire de la vue | une image (ou gardée) | 4 o par lumière gardée, au plus le seuil |
+| grille des décalcomanies : en-têtes | historique de la vue, deux couches | celle de la vue | 4 o par case (début, nombre) ; 2 560 × 1 440 en tuiles de 32 et 32 tranches : 115 200 cases, 0,45 Mio par couche ; rien sans décalcomanie |
+| grille des décalcomanies : réserve | historique de la vue, deux couches | celle de la vue | 2 o par entrée ; règle : cases × 4 ; l'exemple : 0,9 Mio par couche |
 | enregistrements de tuile | transitoire de la vue | une image | 16 o par tuile ; l'exemple : 3 600 tuiles, 56 Kio |
 | listes de tuiles, paquets de pixels, arguments | transitoires de la vue | une image | 4 o par tuile par clé ; paquets : 4 o par pixel des tuiles à programme, au plus |
 | image intermédiaire (chemin `split` seulement) | transitoire de la vue, aliasée (`012`) | une image | 16 o par pixel ; 2 560 × 1 440 : 56 Mio ; 0 en `fused` et en `tile_split` |
 | réserve d'extension par tuile | transitoire de la vue | une image | 16 Kio par tuile de classe étendue ; capacité : 250 ‰ des tuiles (défaut) |
-| lumière démodulée des sous-tuiles | transitoire de la vue, réserve par tuile | une image | 16 o par pixel des tuiles hors du mode exact |
-| arbre de lumières | carte | celle des lumières | 32 o par nœud, environ deux nœuds par lumière |
+| lumière démodulée du mode arbre | transitoire de la vue | une image | 16 o par pixel, seulement quand la vue est en mode arbre ; 2 560 × 1 440 : 56 Mio |
+| arbre de lumières | carte, avec ses tampons de tri | celle des lumières | 32 o par nœud, deux nœuds par feuille ; 10⁴ lumières (16 384 feuilles) : 1 Mio |
 | profils | tableau de textures | celle des profils | 256 × 64 × 2 o = 32 Kio par profil au défaut |
 | atlas des motifs | texture | celle du module | 128² × 4 o = 64 Kio par case au défaut ; 64 cases : 4 Mio |
 | tables LTC et d'énergie | textures | celle du module | 64 × 64 × 8 o × 2 + 3 tables de 32 × 32 × 2 o : 70 Kio |
@@ -288,7 +293,7 @@ partagent leurs envois.
 **L'exemple face à Unreal**, à 2 560 × 1 440 de rendu (exemple seulement, DEC-148) : Unreal écrit pour
 tout l'écran 20 octets par pixel au format « blendable », 80 au format adaptatif (spec §7) : 70 à 281 Mio ;
 sa grille porte des index de 32 bits sur Metal. Ici : 0 octet par pixel sur les tuiles fusionnées, 56 Mio
-en chemin `split` ; grille d'environ 4,4 Mio par couche, index de 16 bits partout.
+en chemin `split` ; aucune grille de lumières ; arbre de 1 Mio pour 10⁴ lumières, indépendant de l'écran.
 
 **Budget d'allocation par image : zéro** sur tout le chemin (extraction, prise, envois, passes), une fois
 les capacités chaudes ; prouvé par `lighting_allocates_nothing_once_warm` et
@@ -298,5 +303,5 @@ bougent et 10⁴ paramètres changés par image. La croissance a lieu au point d
 **Quand rien ne change** : aucune écriture, aucun envoi, aucune passe ; la mémoire ne bouge pas.
 
 **Plafonds** : chaque capacité est déduite du budget de mémoire lu (`gpu.memory.budget_bytes`) ; un
-refus de croissance au-delà du budget garde la dernière capacité, prend le repli dit (liste de la vue,
-chemin fusionné, dernière image connue), et l'événement du module le dit.
+refus de croissance au-delà du budget garde la dernière capacité, prend le repli dit (liste des décalcomanies de la vue,
+chemin fusionné, dernière image connue, moins de tirages), et l'événement du module le dit.

@@ -267,8 +267,8 @@ ne les écrit pas, il fixe la place) :
 **Un exemple de bout en bout : un configurateur change une jante.** L'utilisateur choisit « jante
 noire ». L'outil appelle `material.set.bind {set, slot: 3, material: jante_noire}` : un mot de la table
 des emplacements change, un bit sale, `material_version` monte. À l'image suivante : `material_upload`
-envoie 4 octets (une plage) ; `material_classify` ne tourne que si la classe change (ici, non) ; la
-grille est gardée ; seules les passes d'ombrage tournent. Aucune recompilation (le programme standard
+envoie 4 octets (une plage) ; `material_classify` ne tourne que si la classe change (ici, non) ;
+l'arbre est gardé ; seules les passes d'ombrage tournent. Aucune recompilation (le programme standard
 sert les deux jantes), aucune image qui attend. Unreal : un changement de paramètre d'instance poste une
 commande par valeur et réévalue l'ensemble des constantes (spec §4.7).
 

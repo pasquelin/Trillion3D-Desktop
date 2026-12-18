@@ -4,8 +4,9 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
 ### 3.7 L'ordre des passes (EX-1, Q-9, Q-10, SHG-F8)
 
 `014` §3.9 fixe les sections d'une vue et leur ordre ; il laisse à ce design le contenu des sections
-`AfterGeometry` et `Lighting`. Ce design y déclare ses passes par deux crochets de section
-(`SectionHook`, `014` §4), dans la contribution que `014` construit pour chaque sortie. Rien n'est
+`AfterGeometry` et `Lighting`. Ce design y déclare ses passes par ses crochets de section
+(`SectionHook`, `014` §4), dans la contribution que `014` construit pour chaque sortie ; ses passes de
+sortie (envois, construction de l'arbre) vont dans la section `Scene`. Rien n'est
 ajouté au graphe hors des sections ; aucune passe n'écrit une importation (`014` §3.17, règle 1).
 
 **L'ordre dans une vue.** Les colonnes « lit » et « écrit » sont les usages déclarés au graphe : ce sont
@@ -13,26 +14,26 @@ eux qui ordonnent, avec les ancres des sections.
 
 | # | Passe | Section | Module | Lit | Écrit | Quand elle tourne |
 |---|-------|---------|--------|-----|-------|-------------------|
-| 1 | `material_classify` | `AfterGeometry` | `material` | tampon de visibilité, paquets visibles, instances visibles (`014`), table des jeux, table des matières | enregistrement de tuile (`TileRecord`, 16 o) ; octet de masques (bits 0 à 4) | la vue tourne et (la visibilité ou une classe de matière a changé) |
-| 2 | `lights_view_cull` | `Lighting` | `lighting` | table des lumières, constantes de vue | lumières de la vue (`ViewLight`, 32 o), liste visible | la vue tourne et (caméra ou lumières ont changé) ; sinon historique gardé |
-| 3 | `grid_count`, `grid_scan`, `grid_fill` | `Lighting` | `lighting` | lumières de la vue, décalcomanies de la vue, `TileRecord` (profondeurs) | grille (en-têtes de case, réserve d'index) | idem, et la profondeur a changé |
-| 4 | `tile_light_mode` | `Lighting` | `lighting` | grille, `TileRecord` | mode de lumière et bit de décalcomanies dans `TileRecord` | avec la grille |
+| 0 | `light_upload`, `light_tree_build` (ou `light_tree_refit`) | `Scene` | `lighting` | table des lumières, table de mouvement | table de la carte, arbre (§3.28) | une fois par sortie, et seulement si `light_version` a bougé |
+| 1 | `material_classify` | `AfterGeometry` | `material` | tampon de visibilité, paquets visibles, instances visibles (`014`), table des jeux, table des matières ; cible de vitesse | enregistrement de tuile (`TileRecord`, 16 o) ; bits 0 à 4 de l'octet de masques de la cible de vitesse de `014`, après la passe `velocity` (règle de `014` §3.15) | la vue tourne et (la visibilité ou une classe de matière a changé) |
+| 2 | `lights_view_cull` | `Lighting` | `lighting` | table des lumières, constantes de vue | liste des lumières locales de la vue (mode exact), leur nombre, mode de la vue | la vue tourne et (caméra ou lumières ont changé) ; sinon historique gardé |
+| 3 | `decal_view_cull`, `decal_grid_count`, `decal_grid_scan`, `decal_grid_fill`, `decal_sort` | `Lighting` | `lighting_decals` | table des décalcomanies, constantes de vue | grille des décalcomanies ; bit « décalcomanies » de `TileRecord` | la vue a des décalcomanies et (caméra ou décalcomanies ont changé) |
 | 5 | `tile_lists` | `Lighting` | `material` | `TileRecord`, visibilité (programmes) | listes de tuiles par clé, paquets de pixels par programme, arguments indirects | la vue tourne |
-| 6 | `shading_rate` (facultative, §3.12) | `Lighting` | `lighting` | couleur résolue d'avant (`032`), vitesse | image de taux (2 bits par quad) | `lighting.shading_rate.enabled` |
-| 7 | `shade` (une par clé et par programme) | `Lighting` | `lighting` | tout ce qui précède ; fonction de visibilité et lumière ambiante de `024` ; état d'exposition | couleur de scène pré-exposée ; image intermédiaire si un lecteur la demande | la vue tourne |
+| 6 | `shading_rate` (facultative, §3.12) | `Lighting` | `lighting` | visibilité, `TileRecord`, table des matières, dérivées de `surface.slang` (image courante seule) | image de taux (1 bit par carré de 2 × 2) | `lighting.shading_rate.enabled` |
+| 7 | `shade` (une par clé et par programme) | `Lighting` | `lighting` | tout ce qui précède ; `shadow_visibility` de `024` ; terme indirect de `AmbientProvider` ; état d'exposition | couleur de scène pré-exposée ; image intermédiaire si un lecteur la demande | la vue tourne |
 | 7 bis | `surface_write` puis `light_apply` | `Lighting` | `material`, `lighting` | idem | image intermédiaire, puis couleur de scène | à la place de 7 pour les clés en chemin `split` (§3.10) |
-| 8 | `subtile_resolve` | `Lighting` | `lighting` | lumière démodulée des tuiles en sous-tuiles ou en arbre | couleur de scène | au moins une tuile hors du mode exact |
+| 8 | `light_resolve` | `Lighting` | `lighting` | lumière démodulée du mode arbre | couleur de scène | la vue est en mode arbre |
 | 9 | `lighting_debug` (`lighting_diag`) | `Lighting` | `lighting` | selon le mode | couleur de la vue | un mode de débogage est choisi |
 
 **La place des ombres.** Les passes de `024` qui produisent la visibilité des lumières (marquage des
 pages depuis la profondeur, dessin, masques) doivent précéder la passe 7. `014` §3.9 range la section
-`Shadows` **après** `Lighting` dans sa table : ce design demande une précision du texte de `014`
-(`004-vues-et-niveaux-de-detail.md`, §3.9, table des sections) qui place `Shadows` entre
-`AfterGeometry` et `Lighting` ; elle est portée par le lot `eclairage-matieres-L3-lumieres-et-grille`
-(§13.6). Rien n'en dépend avant `024` : sans ses passes, la visibilité vaut 1, dite (§3.29).
+`Shadows` **après** `Lighting` dans sa table. La précision du texte de `014` qui place `Shadows` entre
+`AfterGeometry` et `Lighting` est la demande `R-OCI-2` de `024`, portée par **un seul** lot, celui que
+`024` nomme (`ombres-ciel-image-L1-visibilite`) ; ce design n'en écrit pas une seconde. Rien n'en dépend
+avant `024` : sans ses passes, la visibilité vaut 1, dite (§3.29).
 
-**Calcul asynchrone (Q-9).** Les passes 2 et 3 sont déclarées `async_candidate` : elles ne lisent que la
-profondeur et des tables. Le graphe (`012`, `MeasuredPolicy`) les met sur la seconde file seulement si
+**Calcul asynchrone (Q-9).** Les passes 0, 2 et 3 sont déclarées `async_candidate` : elles ne lisent que
+des tables et des constantes. Le graphe (`012`, `MeasuredPolicy`) les met sur la seconde file seulement si
 la mesure de la paire le montre plus rapide. Sous Metal, la seconde file est `second_queue` ; jamais
 présumé (`gpu.md` ; table des chemins de `032` §3.9).
 
@@ -54,11 +55,11 @@ rectangles ; 300 matières dont deux programmes de graphe ; 150 décalcomanies.
 | Étape | Ce qui tourne | Ordre de grandeur du travail |
 |-------|---------------|------------------------------|
 | `material_classify` | 3 600 tuiles de 32 × 32 | 3,7 × 10⁶ pixels, quatre lectures dépendantes chacun |
-| `lights_view_cull` | 1 000 lumières | 1 000 tests, 32 Kio écrits |
-| `grid_count`, `grid_scan`, `grid_fill` | 115 200 cases | somme des cases couvertes par les boîtes des lumières gardées (de l'ordre de 10⁵ à 10⁶ tests) |
-| `tile_light_mode` | 3 600 tuiles | 32 cases lues par tuile |
+| `light_tree_build` | 1 000 lumières, seulement si l'une a bougé | tri de 1 024 clés, 11 niveaux de réduction (Lin et Yuksel publient 0,15 ms pour 12 146 lumières sur RTX 2080, §3.24) |
+| `lights_view_cull` | 1 000 lumières | 1 000 tests ; au-delà du seuil, la vue passe en mode arbre |
+| décalcomanies | 150 décalcomanies, 115 200 cases | somme des cases couvertes par leurs boîtes |
 | `tile_lists` | 3 600 tuiles | 30 clés au plus ; paquets de pixels pour les seules tuiles à programme |
-| `surface_write`, `light_apply` (chemin `split`) ou `shade` (fusion) | 30 lancements de clé + 2 × 30 de programme, gardés | par pixel : la matière une fois, les lumières de sa case |
+| `surface_write`, `light_apply` (chemin `split`) ou `shade` (fusion) | 30 lancements de clé + 2 × 30 de programme, gardés | par pixel : la matière une fois ; S descentes de 10 niveaux et S lumières évaluées (mode arbre) |
 | processeur | aucune passe enregistrée de nouveau quand la forme ne change pas | constant, de 1 à 10⁴ lumières |
 
 Unreal, sur la même scène et son chemin par défaut : 1 000 passes de tramage par vue (une par lumière
@@ -69,9 +70,9 @@ sur Metal, sans test de bornes de profondeur pour les écarter.
 
 **La tuile commune.** L'écran de rendu est coupé en tuiles de `lighting.tile_px` pixels de côté (défaut
 32, à mesurer parmi 8, 16, 32 et 64 par B-tuiles). La même tuile sert au classement des matières, aux
-colonnes de la grille (§3.24), aux décalcomanies (§3.30) et au taux d'ombrage (§3.12). Raison : id
-Software aligne ses tuiles de classement sur ses grappes de lumières et de décalques (étude `013`
-§2.2, [E7]). Une tuile au bord de l'écran est partielle ; ses pixels hors de l'écran ne font rien.
+colonnes de la grille des décalcomanies (§3.30) et au taux d'ombrage (§3.12) ; la lumière n'en emploie
+aucune (§3.24). Raison : id Software aligne ses tuiles de classement sur ses grappes de décalques
+(étude `013` §2.2, [E7]). Une tuile au bord de l'écran est partielle ; ses pixels hors de l'écran ne font rien.
 
 **L'enregistrement de tuile** (`TileRecord`, 16 octets, structure générée d'une source Slang) :
 
@@ -80,7 +81,7 @@ Software aligne ses tuiles de classement sur ses grappes de lumières et de déc
 | 0 | masque des traits de matière de la tuile (32 bits) : le « ou » des traits de chaque pixel |
 | 1 | profondeur de vue la plus proche (flottant 32 bits ; mètres, distance au plan de la caméra) |
 | 2 | profondeur de vue la plus lointaine (flottant 32 bits) |
-| 3 | bits 0 à 7 : classe retenue ; bits 8 et 9 : mode de lumière (exact, sous-tuiles, arbre) ; bit 10 : décalcomanies présentes ; bit 11 : programme autre que le standard présent ; bit 12 : pixels de fond seuls ; bits 13 à 31 : réservés, à zéro |
+| 3 | bits 0 à 7 : classe retenue ; bit 8 : mode de lumière de la vue (exact, arbre), recopié pour la clé ; bit 9 : décalcomanies présentes ; bit 10 : programme autre que le standard présent ; bit 11 : pixels de fond seuls ; bits 12 à 31 : réservés, à zéro |
 
 **Les traits et les classes.** Chaque modèle de surface déclare des **traits** (un bit chacun, 32 au
 plus) et chaque **classe** (`SurfaceClass`, 8 bits) déclare l'ensemble des traits qu'elle sait évaluer.
@@ -111,10 +112,17 @@ lumières ni des matières. Le champ de classe a 8 bits et les traits 32 : aucun
 (EX-11).
 
 **Le passage `material_classify`.** Un groupe par tuile (`lighting.tile_px`² fils, coupé en sous-groupes
-de 64 si la tuile est plus grande que ce que la carte permet par groupe). Chaque fil lit son pixel dans
+quand la tuile dépasse le nombre de fils par groupe **lu sur l'appareil** au démarrage, `gpu.md`).
+Aucune taille de groupe n'est écrite en dur. Chaque fil lit son pixel dans
 le tampon de visibilité (`014` §3.14), retrouve l'instance par la liste des paquets visibles, puis
 l'identifiant de matière (§3.17), puis les traits et les bits de masques de cette matière (§3.16). Il
-écrit les bits 0 à 4 de l'octet de masques du pixel (réactivité, animation de pixel ; `032` §3.5), et
+écrit les bits 0 à 4 de l'octet de masques de la cible de vitesse de `014` (réactivité, animation de
+pixel ; conventions de `032` §3.5). **Une seule source** : `014` §3.15 dit que les canaux de masque
+« sont écrits par les sections qui les connaissent » ; la section des matières les connaît, donc
+`material_classify` les écrit, **après** la passe `velocity` (usage déclaré au graphe), par une
+lecture-écriture de l'octet qui garde les bits 5 à 7. Le format de la cible ne change pas : aucune
+précision n'est demandée à `014` ; `032` reçoit la précision « écrits par la section des matières »
+(E-R6, §13.6). Il
 réduit en mémoire partagée le « ou » des traits, le minimum et le maximum de la profondeur, et le bit
 « programme autre que le standard ». Le dernier fil écrit `TileRecord`. Coût : un passage sur les
 pixels, quatre lectures dépendantes par pixel, aucune écriture par pixel hors du masque.
@@ -242,26 +250,39 @@ agencement déclaré ne peut pas écrire dans la réserve.
 
 ### 3.12 Le taux d'ombrage en calcul (T-RND-10, demande de `014` §13.6)
 
-**Ce que c'est.** Sur une zone où l'image varie peu, un seul pixel d'un carré de 2 × 2 est ombré, et sa
-couleur est donnée aux trois autres. id Software rapporte 1 à 2 ms gagnées par image (Microsoft, avril
-2026, cité par `014` §8 ; étude `013` §2.2, [E8]). Le taux matériel ne cadence pas un ombrage fait en
-calcul : la décision est à nous.
+**Ce que c'est.** Sur une zone où la lumière varie peu, un seul pixel d'un carré de 2 × 2 évalue les
+lumières, et sa lumière **démodulée** est donnée aux trois autres, qui la remodulent par leur propre
+matière : la texture reste nette, seule la lumière est partagée. id Software rapporte 1 à 2 ms gagnées
+par image (Fuller, Hammer, Graphics Programming Conference 2025, « Variable-Rate Compute Shaders in DOOM:
+The Dark Ages » ; étude `013` §2.2, [E8]). Le taux matériel ne cadence pas un ombrage fait en calcul :
+la décision est à nous.
 
-**La passe `shading_rate`.** Elle lit la couleur résolue de l'image d'avant (`previous_resolved`, `032`
-§3.10 bis), la reprojette par la vitesse de `014`, et calcule par carré de 2 × 2 une différence de
-luminance relative entre ses pixels. Sous le seuil `lighting.shading_rate.threshold`, le carré est
-marqué « un sur quatre ». Les carrés où les quatre pixels n'ont pas la **même matière**, ou dont la
-profondeur varie de plus de `lighting.shading_rate.depth_ratio`, restent à plein taux. Une vue sans
-historique (coupure de `032`, première image) reste à plein taux.
+**Les brevets cherchés** (Google Patents et USPTO par le web, 2026-12-18 ; lectures publiques, pas un
+avis juridique) :
 
-**Dans la passe `shade`.** Le fil du premier pixel d'un carré marqué ombre ; les trois autres prennent
-sa lumière **démodulée** (diffus et spéculaire divisés par leurs albédos), puis la remodulent par leur
-propre matière : la texture reste nette, seule la lumière est partagée.
+| Brevet | Ce qu'il couvre | Ce que nous faisons |
+|--------|-----------------|---------------------|
+| US 10,388,063 B2 (Microsoft, actif jusqu'au 2037-08-23) | reprojeter le pixel vers l'image d'avant, analyser le détail de l'image d'avant contre un seuil, en tirer le taux | **aucune lecture de l'image d'avant** |
+| US 2023/0086288 A1 (Qualcomm, demande) | carte de fréquence tirée d'une analyse de couleur d'une image précédente | idem |
+| US 10,930,022 B2, US 11,308,658 B2 (NVIDIA) | taux tiré du mouvement (amorti sur deux images ; seuils de vitesse par axe) | **aucun mouvement lu** |
+| US 9,934,606 B2 (Intel, déposé 2014-09-16) | régularité lue dans le G-buffer : d'abord dans le pixel (échantillons), puis par groupe ; ombrage du taux bas d'abord, réutilisé aux taux hauts | un seul niveau, le carré 2 × 2 ; aucune analyse dans le pixel ; aucune réutilisation d'un taux à l'autre |
+| US 10,235,799 B2 (Microsoft) | passes différées à taux variable par tuile | revendications non lues : **à lire** |
+
+**La voie retenue : la décision vient de l'image courante seule, avant l'ombrage.** Dans la passe
+`shading_rate` (après `material_classify`), un carré est marqué « un sur quatre » si ses quatre pixels
+ont **la même instance et la même matière**, des normales dont le cosinus deux à deux dépasse
+`lighting.shading_rate.normal_cos`, une profondeur sur le plan du premier pixel à
+`lighting.shading_rate.depth_ratio` près (plan donné par les dérivées exactes de `014` §3.14), et une
+rugosité au-dessus de `lighting.shading_rate.min_roughness` (un reflet net reste à plein taux). Rien
+n'est lu de l'image d'avant, ni du mouvement ; aucune luminance n'est analysée. L'ombrage du carré
+marqué se fait une fois ; aucun autre taux n'existe.
 
 **Prudence.** Éteint par défaut (`lighting.shading_rate.enabled = false`) jusqu'à deux conditions : le
-banc B-VRCS (temps et FLIP contre le plein taux, stabilité sur `fine-detail-flicker`), et la lecture
-des brevets du taux d'ombrage en calcul (Sony, Microsoft : « à chercher », étude `015` §5) par le
-conseil (DEC-332). La passe est écrite et testée ; son défaut se change par un réglage.
+banc B-VRCS (temps et FLIP contre le plein taux, stabilité sur `fine-detail-flicker`), et la lecture par
+le conseil de US 9,934,606 et US 10,235,799 (DEC-332). La passe est écrite et testée ; son défaut se
+change par un réglage. **Unreal fait** un taux matériel par tuile, inopérant sur un ombrage en calcul ;
+**nous faisons** un taux en calcul décidé sans l'image d'avant ; **gain** attendu : 1 à 2 ms au rapport
+publié d'id, à mesurer par B-VRCS.
 
 ### 3.13 Ce qui ne coûte rien quand rien ne change (D16, EX-5, C-5, T-RND-50)
 
@@ -275,7 +296,8 @@ conseil (DEC-332). La passe est écrite et testée ; son défaut se change par u
 | `decal_version` | idem pour les décalcomanies (§3.30) |
 | `profile_version` | profils, textures et motifs de lumière (§3.31, §3.32) |
 | `animated_materials_present` | au moins une instance vivante porte une matière marquée `ANIMATED` (programme qui lit le temps, ou paramètre animé) ; tenu au point de service par un compte |
-| `ambient_version`, `exposure_settled` | faits de `024` (lumière du ciel, exposition posée) |
+| `ambient_version` | fait du fournisseur du terme indirect (`AmbientProvider`, §3.29), seule source de lumière indirecte |
+| `exposure_settled` | fait de `024` (exposition posée) |
 
 **Les interrupteurs** (`014` §3.17 donne la règle ; ce design y ajoute ses faits) :
 
@@ -283,26 +305,32 @@ conseil (DEC-332). La passe est écrite et testée ; son défaut se change par u
 |-------|---------------|
 | toutes les passes de ce design dans une vue | la vue est éteinte par `014` **et** aucun de nos faits n'a bougé depuis la dernière image de la vue, **et** `animated_materials_present` est faux |
 | `material_classify` | la visibilité de la vue n'a pas été retramée et `material_class_version` n'a pas bougé |
-| `lights_view_cull`, `grid_*`, `tile_light_mode` | caméra, profondeur, `light_version`, `decal_version` et les réglages de la grille n'ont pas bougé : la grille d'avant est gardée (historique à deux couches de `012`, qui n'avance pas quand ses écrivains sont sautés, R-R1 de `014`) |
+| `light_tree_build`, `light_tree_refit` | `light_version` n'a pas bougé : l'arbre d'avant sert (ressource de l'appareil) |
+| `lights_view_cull` | caméra et `light_version` n'ont pas bougé : la liste d'avant est gardée (historique à deux couches de `012`, qui n'avance pas quand ses écrivains sont sautés, R-R1 de `014`) |
+| passes de la grille des décalcomanies | caméra, `decal_version` et les réglages de la grille n'ont pas bougé (même règle) |
 | `tile_lists` | rien de ce qu'elle lit n'a changé |
-| `shade`, `surface_write`, `light_apply`, `subtile_resolve` | rien de ce qu'elles lisent n'a changé |
+| `shade`, `surface_write`, `light_apply`, `light_resolve` | rien de ce qu'elles lisent n'a changé |
 
 **Ce que cela donne.** Scène, caméra, lumières et matières immobiles : aucune passe, aucun octet
-envoyé. Une matière change de couleur : seules les passes d'ombrage tournent ; ni la grille ni le
-classement. Une lumière bouge, caméra fixe : grille et ombrage, pas le classement. La caméra bouge :
+envoyé. Une matière change de couleur : seules les passes d'ombrage tournent ; ni l'arbre ni le
+classement. Une lumière bouge, caméra fixe : arbre et ombrage, pas le classement. La caméra bouge :
 tout tourne, mais aucun octet n'est envoyé pour les lumières ni les matières.
 
 **Ce que ce design demande au texte de `014`** (§13.6) : que les faits d'un module qui déclare des
 passes dans les sections entrent dans l'interrupteur de la vue (une ligne de la table « Les faits du
 processeur », `005-groupes-de-tramage-et-dessins-indirects.md` §3.17), par une méthode du crochet de
 section (`SectionHook::facts`, §4). Sans elle, une vue immobile dont une matière change resterait
-éteinte : faux. D'ici la précision, le module `lighting` tient la vue allumée à toute image où un de ses
-faits bouge, par la demande d'image de `frame.md` (`frame.output.redraw`) et le réglage de diagnostic
-`render.view.always_on` pour cette image seulement : juste, compté.
+éteinte : faux. **Le repli, présent dans le jeu livré**, tant que la précision n'est pas écrite : nos crochets
+publient leurs faits dans la version de leurs réglages de section, que `014` compte déjà dans
+`settings_version` (« les réglages du rendu et ceux des sections de la vue », `014` §3.17). Un fait qui
+bouge monte cette version : la vue se rallume par le mécanisme existant, et une image est demandée par la
+route de `frame.md` (`ImageRequestHandle::request`). Juste dans tout jeu livré ; le coût en plus (toutes
+les passes de la vue tournent, pas seulement les nôtres) est compté (`lighting.status`,
+`facts_by_settings`). Aucun module de diagnostic n'est requis.
 
 **Le fait pour `032`** (R-U5). `animated_materials_present` est publié comme fait du processeur, lu par
 le gel de l'historique de `032` : une matière animée visible empêche le gel.
 
 **Essais.** `lights_still_send_nothing` (10⁴ lumières immobiles, 300 images : zéro octet envoyé, zéro
-passe de grille) ; `grid_is_kept_when_only_a_material_changes` ; `animated_material_keeps_the_view_on`
+construction d'arbre) ; `tree_is_kept_when_only_a_material_changes` ; `facts_relight_a_still_view_without_the_precision` ; `animated_material_keeps_the_view_on`
 ; `still_view_submits_none_of_its_passes` relancé avec les deux modules pris.

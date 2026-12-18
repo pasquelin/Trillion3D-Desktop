@@ -305,7 +305,7 @@ le budget, il remonte avec une hystérésis. Le signal est visible (`lighting.st
 tirer les lumières aux impacts de ses rayons (DEC-149), et que le brouillard de `024` lit dans ses
 cases de volume : une seule écriture (bibliothèque `lighting_sample.slang`, §3.29).
 
-**Défaut.** Le sous-module `lighting_tree` n'existe plus à part : l'arbre est le chemin de `lighting`,
+**Défaut.** L'arbre n'est pas un sous-module à part : il est le chemin de `lighting`,
 actif dès que le module est pris.
 
 ### 3.29 Ombres, ciel, exposition et brouillard : les interfaces avec `024`
