@@ -956,3 +956,17 @@ Questions de la spec brouillon `030-terrain-et-vegetation/020-…`.
 | Profils de qualité | les cinq niveaux de rendu (DEC-348) ; aucun profil propre à la végétation |
 | Outils de sculpture | module au choix du jeu (DEC-101), absent par défaut du jeu livré |
 | Neige au sol | dans la météo de 024, avec le sol mouillé ; le terrain la lit à sa résolution |
+
+## DEC-352 — code de jeu : sept réponses (2026-12-18)
+
+Questionnaire sur `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/001-etude-reference.md`, section 14 ; les sept recommandations sont prises.
+
+| Question | Réponse |
+|---|---|
+| Q-4 plafonds des mods | trois plafonds déclarés par le mod (objets, temps par pas, mémoire), défauts bas ; le mod fautif s'arrête seul, le jeu continue |
+| Q-6, Q-7, Q-11 liaisons | poignées typées ; les noms servent seulement à l'outillage et aux messages |
+| Q-9 modèles d'objets | données lues à la création, héritage et surcharge champ par champ, sans compilation |
+| Q-10 éditeur et modules | chaque module déclare composants, commandes et réglages dans le registre ; l'éditeur les lit sans connaître le code |
+| Q-13 entrées | un seul module ; le remappage est un réglage du même système |
+| Q-14 sauvegarde | seulement les composants et champs marqués |
+| Q-15 système qui ne rend plus la main | une sentinelle de fond : elle signale, suspend le système au pas suivant, puis arrête le processus avec un rapport s'il ne rend jamais la main (complète DEC-204) |

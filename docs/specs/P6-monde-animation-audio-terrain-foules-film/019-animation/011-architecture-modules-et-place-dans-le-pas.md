@@ -144,7 +144,7 @@ phases du pas (`frame.md` §3.7). Les familles portent cadence et budget (`frame
 | 8 | `anim_match` | `simulate` | B | `anim_match` (`Rate` 10 Hz, phase par graine) | traits du pas, trajectoire voulue | choix de saut, lu par `anim_pose` **au pas suivant** |
 | 9 | `anim_physics_targets` | `simulate` | B | `anim_pose` | pose locale (niveaux 0 et 1 avec poupée) | `RagdollTargets` (composant de 027) |
 | 10 | physique | `simulate` | A et B | (027 : `physics.ragdoll_drive`, solveur) | `RagdollTargets`, os cinématiques | corps de la poupée |
-| 11 | `anim_after_physics` | `simulate` | B | `anim_pose` | pose physique **du même pas** (poupées proches) ou du pas précédent (lointaines), règle de `027` §3.14.5 | mélange par corps ; pose finale ; solveurs tardifs (mains sur objets simulés) ; placements locaux des attaches |
+| 11 | `anim_after_physics` | `simulate` | B | `anim_pose` | pose physique **du même pas** (poupées proches) ou du pas précédent (lointaines), règle de `027` §3.14.5 | lecture du mélange par corps (`RagdollBlendedPose` de `027`, seul propriétaire) ; pose finale ; solveurs tardifs (mains sur objets simulés) ; placements locaux des attaches |
 | 12 | propagation | `react` | — | (`ecs.md`) | `Placement` des attaches | `GlobalPlacement` |
 | 13 | `anim_publish` | `publish` | B | — | échantillons de pose changés au pas | canal `PoseSampleChannel` (§3.31) |
 
