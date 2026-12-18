@@ -40,37 +40,49 @@ appelé dans la tâche, sans accès au monde ; il remplace les rappels de filtre
 distance ou fraction, matériau, indice de face d'origine (si demandé et cuit), drapeaux (départ en
 pénétration, CL-15 ; touche un capteur ; touche une face arrière).
 
-#### 3.8.2 L'index à deux niveaux
+#### 3.8.2 L'index à deux niveaux, sous une seule racine
 
-**Premier niveau : un arbre fixe par cellule.**
+**La forme, en une phrase.** Chaque région a **un seul index**, avec **une seule racine**. Ses enfants
+sont : les **sous-arbres fixes** des cellules (premier niveau, cuits), le **sous-arbre au repos** (corps
+mobiles qui dorment ou ne bougent pas) et le **sous-arbre actif** (les seuls corps actifs, DEC-334). Une
+requête parcourt cet arbre unique. Cette forme est aussi la voie hors du brevet US 7,940,265 (deux index
+séparés, parcourus l'un après l'autre) et hors de US 8,004,518 (branches depuis les feuilles fixes) :
+voir §8 « Brevets » de la tête. Les nœuds portent des **boîtes englobantes** qui peuvent se chevaucher,
+jamais des plans de coupe.
+
+**Premier niveau : un sous-arbre fixe par cellule.**
 - Il range les corps `Static` d'une cellule (maillages, enveloppes, champs de hauteur comme une seule
   feuille, capteurs fixes à part).
-- Il est **cuit** par P4 avec la cellule (§3.19) : à l'entrée de la cellule, il arrive construit, et
-  se publie d'un bloc. Sans arbre cuit (contenu en cours d'édition), il se construit en bande
-  `Deferred`, puis se publie au pas qui suit sa fin. Rien ne bloque une image.
-- Construction : arbre binaire par découpe en « boîtes » selon la surface (SAH « binned ») ; la
-  construction parallèle se mesure contre PLOC (étude `007-…` §5.1 : H-PLOC jusqu'à 4,4 fois plus
-  rapide que PLOC++ sur GPU ; parry fournit PLOC et la construction « binned »). Le choix se fait au
-  banc `prep-physique-statique`.
+- Il est **cuit** par la sorte `physics` de la cuisson de P4 (§3.19) : à l'entrée de la cellule, il
+  arrive construit et s'accroche à la racine d'un bloc. Sans sous-arbre cuit (contenu en cours
+  d'édition), il se construit en bande `Deferred`, puis s'accroche au pas qui suit sa fin. Rien ne
+  bloque une image.
+- Construction : arbre binaire de boîtes, objets répartis selon le coût de surface par « boîtes de
+  tri » (SAH « binned ») ; la construction parallèle se mesure contre PLOC (étude `007-…` §5.1 : H-PLOC
+  jusqu'à 4,4 fois plus rapide que PLOC++ sur GPU ; parry fournit PLOC et la construction « binned »).
+  Le choix se fait au banc `prep-physique-statique`.
 - Il ne change jamais pendant que la cellule est chargée, sauf par une action datée sur un corps fixe
-  (rare) : la cellule est alors reconstruite en fond, l'ancien arbre reste publié jusqu'au bloc neuf.
-- **Fusion d'une cellule.** Comme PhysX fusionne un bloc précalculé sans reconstruire
-  (`PxPruningStructure`, étude `007-…` §5.1), l'index tient une **liste des arbres de cellule** par
-  région, et un petit arbre au-dessus des cellules (une feuille par cellule), refait à chaque entrée
-  ou sortie de cellule, en temps proportionnel au nombre de cellules.
+  (rare) : il est alors reconstruit en fond ; l'ancien reste accroché jusqu'au neuf.
+- **Accrocher une cellule.** Comme PhysX fusionne un bloc précalculé sans reconstruire
+  (`PxPruningStructure`, étude `007-…` §5.1), le haut de l'arbre (la racine et ses nœuds au-dessus des
+  sous-arbres) se refait à chaque entrée ou sortie de cellule, en temps proportionnel au nombre de
+  cellules, sans toucher les sous-arbres.
 
-**Second niveau : un arbre mobile par région.**
-- Il range les corps `Kinematic`, `Dynamic` et les capteurs mobiles de la région, endormis compris.
-- **Mise à jour par les seuls corps actifs** : à chaque pas, `physics.index_publish` reprend les
-  boîtes des corps écrits par `physics.collect` et refait les nœuds sur leur chemin vers la racine
-  (« refit »). Un corps endormi ne bouge pas : son chemin n'est pas touché.
-- **Reconstruction en fond** quand le coût de surface de l'arbre dépasse
+**Second niveau, deux sous-arbres mobiles par région.**
+- **Le sous-arbre actif** range les seuls corps actifs : `Dynamic` éveillés, `Kinematic` qui bougent,
+  capteurs mobiles qui bougent. À chaque pas, `physics.index_publish` reprend les boîtes des corps
+  écrits par `physics.collect` et refait les nœuds sur leur chemin vers sa racine (« refit »).
+- **Le sous-arbre au repos** range les corps mobiles qui dorment ou ne bougent pas. Il ne change que
+  quand un corps s'endort ou se réveille : la feuille passe d'un sous-arbre à l'autre, insérée par une
+  seule descente gloutonne selon la surface (Box2D, étude `007-…` §5.1). Coût proportionnel aux
+  changements d'état ; **zéro au repos**.
+- **Reconstruction en fond** d'un sous-arbre mobile quand son coût de surface dépasse
   `physics.index.rebuild_cost_ratio` fois celui d'un arbre neuf (estimé au dernier refit) : une tâche
-  `Deferred` construit un arbre neuf sur une copie des feuilles ; il est échangé au premier pas où il
-  est prêt, après avoir rejoué les déplacements survenus depuis la copie. Idée publiée par Jolt (arbre
-  serré reconstruit en fond, échangé, spec flux F point 8) et par PhysX (reconstruction étalée,
+  `Deferred` construit un sous-arbre neuf sur une copie des feuilles ; il est échangé au premier pas où
+  il est prêt, après avoir rejoué les déplacements survenus depuis la copie. Idée publiée par Jolt
+  (arbre serré reconstruit en fond, échangé, spec flux F point 8) et par PhysX (reconstruction étalée,
   `dynamicTreeRebuildRateHint`, étude `007-…`).
-- **Boîtes élargies** : la boîte d'une feuille mobile est élargie de la distance parcourue en un pas
+- **Boîtes élargies** : la boîte d'une feuille active est élargie de la distance parcourue en un pas
   (vitesse × dt) plus une marge, pour éviter un refit à chaque petit mouvement ; Box2D garde des
   boîtes « grasses » de même idée (étude `007-…` §5.1).
 
@@ -91,11 +103,11 @@ ligne de cache lue au démarrage.
 
 #### 3.8.3 Instantanés versionnés, lus sans verrou
 
-- L'index publie, par région, un **instantané** : une vue immuable sur les arbres fixes de ses
-  cellules, l'arbre au-dessus des cellules et l'arbre mobile, avec un **numéro de version** (le pas qui
+- L'index publie, par région, un **instantané** : une vue immuable sur son arbre unique (le haut de
+  l'arbre, les sous-arbres fixes de ses cellules, les sous-arbres au repos et actif), avec un **numéro de version** (le pas qui
   l'a produit).
 - Les instantanés vivent dans un anneau de `physics.query.snapshots_kept` emplacements (3 par défaut :
-  un en écriture, un publié, un lu en retard). Les arbres fixes ne se copient pas : un instantané les
+  un en écriture, un publié, un lu en retard). Les sous-arbres fixes ne se copient pas : un instantané les
   nomme.
 - **Lire** : un demandeur prend un **bail** sur l'emplacement publié (un compteur atomique par
   emplacement) et le rend à la fin de son lot. Aucun verrou, aucune attente.
@@ -105,7 +117,7 @@ ligne de cache lue au démarrage.
   suit sa prise. Un bail plus long est une faute comptée (`physics.query.status`), et l'emplacement
   reste tenu ; si aucun emplacement n'est libre, la publication garde l'emplacement d'écriture du pas
   précédent et le dit (`stale_publications`). Test : `publication_never_waits_readers`.
-- **Mémoire de l'arbre mobile** : l'anneau tient trois copies des nœuds de l'arbre mobile seulement ;
+- **Mémoire** : l'anneau tient trois copies des nœuds du sous-arbre actif et du haut de l'arbre seulement ;
   les feuilles fixes et les arbres de cellule ne sont jamais copiés.
 
 **Unreal fait** une recopie de la partie dynamique de son arbre à chaque cycle, même au repos, puis
@@ -124,8 +136,8 @@ mesure le prix d'un verrou partagé : 500 µs perdues par fil, contre 10 µs ave
    devient deux sous-requêtes, chacune en `f32` relative à sa région.
 3. Le lot part en **tâches** de l'ordonnanceur, par groupes de requêtes contigus (taille de groupe
    réglée au banc), dans la bande du demandeur.
-4. Chaque tâche parcourt l'instantané : phase large dans l'arbre au-dessus des cellules, dans les
-   arbres de cellule touchés et dans l'arbre mobile ; pré-filtre par mot et liste d'ignorance ; puis
+4. Chaque tâche parcourt l'instantané : phase large dans l'arbre unique de la région, depuis sa
+   racine ; pré-filtre par mot et liste d'ignorance ; puis
    **phase fine** par les tests purs de forme du solveur (`SolverBackend`, §3.3), qui ne prennent ni
    verrou de corps ni état du monde (Jolt : les tests sur une forme sont des fonctions constantes sur
    une forme comptée en références, spec flux F point 10).
@@ -138,7 +150,7 @@ mesure le prix d'un verrou partagé : 500 µs perdues par fil, contre 10 µs ave
 | Lecteur | Instantané lu | Budget | Pourquoi |
 |---------|---------------|--------|----------|
 | systèmes **prédits** du pas k (personnages, roues, sol de l'animation, poupées, jeu prédit) | l'instantané **du début du pas k** (publié à la fin de k − 1) | aucun : un nombre fixe de requêtes par entité, déclaré | le résultat doit être le même au rejeu ; il ne dépend jamais de la vitesse de la machine |
-| systèmes et tâches **non prédits** (IA de décision, son, caméra, effets, commandes, éditeur) | le **dernier instantané publié** | `physics.query.budget_per_step` | réactivité ; aucun effet sur l'état qui fait foi |
+| systèmes et tâches **non prédits** (IA de décision, son, caméra, effets, commandes, éditeur) | le **dernier instantané publié** | `frame.family.physics_queries.budget_permille` | réactivité ; aucun effet sur l'état qui fait foi |
 | caméra (T-JEU-14) | l'instantané du pas précédent, un lancer de forme par caméra et par pas | dans le budget non prédit | décision de l'étude du code de jeu |
 
 Unreal offre trois contextes (copie jeu interpolée, données de simulation avec ou sans retour, spec
@@ -147,8 +159,11 @@ aucune lecture des données internes du solveur depuis le jeu.
 
 #### 3.8.6 Budget des requêtes non prédites
 
-- Le budget compte des requêtes par pas, toutes sortes confondues, pondérées par sorte (un balayage
-  compte plus qu'un rayon ; poids mesurés au banc).
+- Les requêtes non prédites forment la famille `physics_queries` de P1, non prédite, avec son budget
+  `frame.family.physics_queries.budget_permille` (défaut : 100 ‰, le défaut commun des familles de P1,
+  `frame.md` A20.197). Le régulateur de P1 le traduit en un quota de requêtes par pas, pondérées par
+  sorte (un balayage compte plus qu'un rayon ; poids mesurés au banc). La physique ne déclare aucun
+  budget à elle.
 - Au-delà, une requête n'est **jamais jetée en silence** : elle passe au pas suivant, son résultat
   porte le drapeau `deferred`, et `physics.query.status` compte les reports. Un demandeur peut
   marquer une requête `must_run` : elle passe avant les autres et compte quand même.
@@ -159,7 +174,7 @@ aucune lecture des données internes du solveur depuis le jeu.
 
 - Les résultats sont triés par une clé qui ne dépend ni du nombre de fils, ni de la forme de l'arbre,
   ni de l'histoire de l'arbre : la forme de l'arbre ne change que l'ordre de parcours, jamais le
-  résultat trié. Un arbre mobile reconstruit ou non donne donc les mêmes résultats.
+  résultat trié. Un sous-arbre reconstruit ou non donne donc les mêmes résultats.
 - C'est la réponse à la leçon de Rapier (un état de l'arbre non sauvé a fait diverger deux clients au
   retour en arrière, issue Rapier #910, étude `004-…` §2.3) : l'index est **une donnée dérivée**, hors
   de la photo, et ses résultats ne dépendent pas de son état caché.
@@ -171,10 +186,12 @@ aucune lecture des données internes du solveur depuis le jeu.
 
 #### 3.8.8 Le repli : l'arbre du solveur
 
-`physics.index.backend_tree = solver` sert la même porte par la phase large du solveur (Jolt :
-arbres par couche de phase large). La sortie reste triée par la même clé. Ce repli n'est pris que si
-`prep-physique-requetes` montre qu'il égale l'index à nous à 1 et à N cœurs, à 0 %, 1 % et 100 % de
-corps actifs, avec 10⁵ fixes (DEC-334). Le banc publie les trois colonnes : arbre du solveur, arbre à
+`physics.index.backend_tree = solver` servirait la même porte par la phase large de Jolt (un arbre par
+couche de phase large), sortie triée par la même clé. Deux conditions : `prep-physique-requetes` montre
+qu'il égale l'index à nous à 1 et à N cœurs, à 0 %, 1 % et 100 % de corps actifs, avec 10⁵ fixes
+(DEC-334) ; **et** le brevet US 7,940,265 ne s'y oppose plus (échéance affichée : 2028-06-18) ou le
+conseil de DEC-176 dit que ces arbres sont hors de ses revendications. Jusque-là, le réglage refuse
+`solver` avec la raison. Le banc publie les trois colonnes : arbre du solveur, arbre à
 nous, grille.
 
 #### 3.8.9 Ce qui n'est pas ici : la grille de perception des foules
@@ -195,7 +212,7 @@ vue. Ce design n'écrit aucune grille.
   pour sortir (§3.13).
 - **Requête dans une cellule pas encore publiée** : le résultat dit `cell_pending` pour la zone ;
   aucune attente.
-- **Personnages** : leur corps cinématique intérieur est dans l'arbre mobile ; ils sont donc vus des
+- **Personnages** : leur corps cinématique intérieur est dans un sous-arbre mobile ; ils sont donc vus des
   requêtes et des capteurs (CL-22).
 
 #### 3.8.12 Le contrat de chaque appelant
@@ -221,12 +238,13 @@ vue. Ce design n'écrit aucune grille.
 | feuille | 64 o | une par forme indexée (un corps composé peut indexer son seul englobant, au choix du banc) | deux colonnes de 32 o pour le parcours et la phase fine |
 | nœud binaire | 32 o (deux boîtes `f32` compactes, deux indices) | feuilles − 1 | ou 4 enfants : 112 o pour 4 boîtes et 4 indices, feuilles / 3 |
 | arbre de cellule | feuilles + nœuds de la cellule | un par cellule chargée | jamais copié ; cuit |
-| arbre au-dessus des cellules | une feuille par cellule | un par région | refait à l'entrée et à la sortie d'une cellule |
-| arbre mobile | feuilles + nœuds des corps mobiles | un par région | trois copies des nœuds (anneau), feuilles partagées en double tampon |
+| haut de l'arbre (racine et nœuds au-dessus des sous-arbres) | une feuille par cellule, plus deux | un par région | refait à l'entrée et à la sortie d'une cellule |
+| sous-arbre actif | feuilles + nœuds des corps actifs | un par région | trois copies des nœuds (anneau), feuilles partagées en double tampon |
+| sous-arbre au repos | feuilles + nœuds des corps mobiles au repos | un par région | change seulement au sommeil ou au réveil |
 | bail | 8 o | un par emplacement | compteur atomique aligné sur la ligne de cache |
 
-Exemple de la règle, sur 10⁵ corps fixes et 10⁴ corps mobiles, nœuds binaires : arbres fixes
-≈ 10⁵ × (64 + 32) o ≈ 9,6 Mo, cuits et chargés une fois ; arbre mobile ≈ 10⁴ × 64 o de feuilles
+Exemple de la règle, sur 10⁵ corps fixes et 10⁴ corps mobiles, nœuds binaires : sous-arbres fixes
+≈ 10⁵ × (64 + 32) o ≈ 9,6 Mo, cuits et chargés une fois ; sous-arbres mobiles ≈ 10⁴ × 64 o de feuilles
 plus 3 × 10⁴ × 32 o de nœuds ≈ 1,6 Mo. Ces chiffres sont un calcul de taille, pas une mesure.
 
 #### 3.8.14 Ce que le banc décide, et la règle de chaque choix
@@ -235,7 +253,7 @@ plus 3 × 10⁴ × 32 o de nœuds ≈ 1,6 Mo. Ces chiffres sont un calcul de tai
 |-------|-----------|-------|
 | largeur des nœuds | 2, 4 | la plus rapide au-delà du bruit, à 1 et à N cœurs ; à égalité, 2 (moins de mémoire) |
 | construction d'un arbre de cellule | SAH « binned », PLOC | durée de construction à qualité de parcours égale |
-| refit ou reconstruction de l'arbre mobile | `rebuild_cost_ratio` de 1,1 à 2 | coût moyen par pas sur une scène de 10⁴ corps qui bougent |
+| refit ou reconstruction des sous-arbres mobiles | `rebuild_cost_ratio` de 1,1 à 2 | coût moyen par pas sur une scène de 10⁴ corps qui bougent |
 | taille des groupes de requêtes | 16 à 1 024 requêtes par tâche | débit à N cœurs sans perte à 1 cœur |
 | poids des sortes dans le budget | rayon, balayage, recouvrement | durée moyenne mesurée de chaque sorte |
 | index à nous ou arbre du solveur | les deux | DEC-334 : le nôtre par défaut ; le solveur seulement s'il l'égale partout |
@@ -261,7 +279,7 @@ La compensation de latence d'un serveur (valider un tir dans l'état que voyait 
 - elle accepte, pour une requête, un **numéro d'instantané** encore gardé dans l'anneau
   (`physics.query.snapshots_kept` pas en arrière) ;
 - au-delà, P9 reconstruit les feuilles mobiles de l'instant T depuis la vue de l'ECS, et la porte
-  parcourt un arbre mobile temporaire bâti sur elles, avec les mêmes tests et le même tri.
+  parcourt un sous-arbre temporaire, accroché sous la même racine, bâti sur elles, avec les mêmes tests et le même tri.
 Ce second chemin est écrit par le lot de P9 qui en a besoin, sur l'API publique de
 `t3dd_physics_query` (`QueryGate::run_on_leaves`, §4).
 
@@ -272,7 +290,7 @@ Ce second chemin est écrit par le lot de P9 qui en a besoin, sur l'API publique
 - Elle ne garde aucun état entre deux requêtes, hors des capacités de ses lots.
 - Elle ne rend jamais un résultat dans un ordre qui dépend du nombre de fils.
 
-#### 3.8.11 Mesures et tests
+#### 3.8.18 Mesures et tests
 
 | Mesure ou test | Ce qu'il montre | Seuil |
 |----------------|-----------------|-------|
@@ -283,8 +301,10 @@ Ce second chemin est écrit par le lot de P9 qui en a besoin, sur l'API publique
 | `query_batch_allocates_nothing` | aucun allocation dans un lot réutilisé | C-2 |
 | `query_batch_same_step` | le résultat est lu dans la tâche, au pas de la demande | — |
 | `index_publishes_nothing_at_rest` | aucune publication sans corps actif ni cellule changée | — |
+| `sleep_moves_leaf_to_rest_subtree` | un corps qui s'endort quitte le sous-arbre actif ; le sous-arbre actif d'un monde endormi est vide | — |
+| `one_root_per_region` | une requête parcourt un seul arbre par région ; aucune branche depuis une feuille fixe | revue et test de forme |
 | `publication_never_waits_readers` | un lecteur lent ne retarde pas la publication | — |
-| `index_rebuild_same_results` | un arbre mobile reconstruit rend les mêmes résultats triés | identique |
+| `index_rebuild_same_results` | un sous-arbre reconstruit rend les mêmes résultats triés | identique |
 | `query_across_regions_merged` | une requête à cheval sur deux régions rend la même suite qu'une région unique de même contenu | identique à 0,5 mm près (précision des régions) |
 | `deferred_query_never_dropped` | un dépassement du budget reporte, ne jette pas | compte exact |
 | `thick_ray_hits_shared_edge` | un rayon épais touche l'arête commune de deux triangles qu'un rayon fin peut manquer | touche |

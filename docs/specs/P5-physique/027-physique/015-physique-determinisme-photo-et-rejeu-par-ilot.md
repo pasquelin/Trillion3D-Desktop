@@ -13,11 +13,11 @@ active dans les modules réseau (DEC-296 (4)) ; rejeu par groupe d'objets dès P
 | Niveau | Ce qu'il garantit | Quand | Comment |
 |--------|-------------------|-------|---------|
 | ordre canonique | même résultat quel que soit le nombre de fils, l'ordre d'arrivée des entrées, la forme de l'index | **toujours** | tri par `BodyKey` canonique à l'entrée, à la sortie, aux événements, aux requêtes |
-| même binaire, même machine | même résultat d'un lancement à l'autre sur la même machine | défaut sans module réseau (`physics.determinism = machine`) | ordre canonique ; solveur déterministe sous mêmes appels (Jolt 5.7 : « toujours déterministe », notes du 2026-11-14) |
-| entre architectures | même empreinte sur x86-64 et arm64, et entre compilateurs | défaut avec un module qui prédit ou rejoue (`physics.determinism = cross_platform`, DEC-298) | option de compilation du solveur (Jolt : déterminisme entre plateformes, environ 8 % annoncés, spec flux F point 11) ; `math.deterministic` de `t3dd_math` (`core.md`) ; cuisson identique (§3.19) |
+| même binaire, même machine | même résultat d'un lancement à l'autre sur la même machine | `math.deterministic` faux (`core.md`) | ordre canonique ; solveur déterministe sous mêmes appels (Jolt 5.7 : « toujours déterministe », notes du 2026-11-14) |
+| entre architectures | même empreinte sur x86-64 et arm64, et entre compilateurs | `math.deterministic` vrai, ce que demandent les modules qui prédisent ou rejouent (DEC-298) | option de compilation du solveur (Jolt : déterminisme entre plateformes, environ 8 % annoncés, spec flux F point 11) ; `math.deterministic` de `t3dd_math` (`core.md`) ; cuisson identique (§3.19) |
 
-`physics.determinism = cross_platform` entraîne `math.deterministic` : les deux sont des réglages de
-build ; le contrôle de cohérence des réglages refuse l'un sans l'autre (REG-6). **Coût annoncé (EX-15)** :
+**Aucun réglage à nous** : le niveau suit le réglage de build `math.deterministic` de `core.md`. Quand il
+est vrai, le pont compile le module Jolt avec son option de déterminisme entre plateformes. **Coût annoncé (EX-15)** :
 celui que `prep-physique-determinisme` mesure, publié dans `physics.status` (« niveau, coût mesuré sur
 cette plateforme »), jamais supposé.
 
@@ -66,17 +66,19 @@ cette plateforme »), jamais supposé.
 | régions (origines, cellules) | ressource prédite `Regions` | oui | restauration de P1 |
 | état des personnages, des véhicules, pilotage des poupées | composants prédits | oui | restauration de P1 |
 | file des actions datées futures | P1 (journal des actions) | à P1 | P1 |
-| **état interne du solveur** (démarrage à chaud, cache de contacts, données d'îlots) | `IslandHistory` de `t3dd_physics_replay` | non : historique à part, sous l'option `rollback` | restauration filtrée du solveur (§3.12.4) |
+| **état interne du moteur** des îlots actifs (démarrage à chaud, cache de contacts, appartenance aux îlots) | ressource prédite `SolverState` (`RollbackCopy` à capacité fixe), écrite chaque pas par `physics.solver_state`, sous l'option `rollback` | **oui** : la photo du monde la garde (DEC-345 : un seul historique, celui du monde) | lue au pas N par la vue « au pas k », puis restauration filtrée du moteur (§3.12.4) |
+| empreinte du moteur par région | composant prédit `RegionDigest` (`ContentHash`) d'une entité par région | oui | restauration de P1 ; couvert par `world.get_fingerprint` |
 | index des requêtes | `t3dd_physics_query` | non : donnée dérivée | republié après la restauration ; résultats indépendants de son état (§3.8.7) |
 | files d'événements | anneau de P1 | non : dérivées | recalculées par différence |
 
-**Pourquoi l'état du solveur n'est pas dans l'ECS.** Il est propre au solveur, gros, et seul le rejeu
-s'en sert. Le garder par **îlot actif** fait suivre son coût aux corps utiles, pas au monde entier
-(EX-32) : Jolt sauve tous les corps de sa phase large sans filtre, fixes compris (spec flux J point 7).
+**Pourquoi l'état du moteur est une ressource du monde.** DEC-345 veut un seul historique, celui du
+monde : la physique n'en garde pas. Le ranger par **îlot actif** fait suivre son coût aux corps utiles,
+pas au monde entier (EX-32) : Jolt sauve tous les corps de sa phase large sans filtre, fixes compris
+(spec flux J point 7) ; nous lui passons le filtre des corps actifs.
 
 **Preuve qu'aucun état n'est caché** : `physics_resim_identity` restaure au pas N, rejoue jusqu'au
 pas courant sans changer aucune entrée, et compare l'empreinte au premier passage : égalité exigée,
-pour chaque solveur candidat, au banc et en CI.
+avec Jolt et avec le moteur d'essai, au banc et en CI.
 
 #### 3.12.4 Le rejeu par îlot (DEC-330, EX-16, Q-10, Q-20)
 
@@ -89,26 +91,27 @@ passer par le conducteur, et seulement pour les entités prédites dans la port�
 
 1. **Réception** (P9). Un état du serveur arrive, daté du pas N, pour des corps.
 2. **Comparaison** (`choose_replayed_islands`, §3.12.5). Pour chaque corps, l'état reçu se compare à
-   l'état **enregistré au pas N** sur ce client, lu par la vue « au pas k » de l'ECS (demande du §2.7).
+   l'état **enregistré au pas N** sur ce client, lu par la vue « au pas k » du monde (avancée en P5, DEC-345).
    Les corps hors seuil forment l'ensemble D.
 3. **Fermeture par îlots.** R = l'union des îlots qui contiennent un corps de D à **un pas
-   quelconque** de N au pas courant. L'appartenance aux îlots se lit dans `IslandHistory` (une liste
-   de `BodyKey` par îlot et par pas, petite).
+   quelconque** de N au pas courant. L'appartenance aux îlots se lit dans `SolverState`, au pas k, par
+   la même vue (une liste de `BodyKey` par îlot, petite).
 4. **Marquage.** Les entités de R reçoivent le commutateur `Predicted` de P1 pour la rafale (portée
    `marked`) ; à la fin, il revient à sa valeur d'avant. Un corps toujours prédit (celui du joueur)
    l'a déjà.
 5. **Premier pas rejoué (N).** La photo de P1 remet l'état ECS des entités marquées au pas N, puis
-   écrit l'état du serveur pour les corps de D. `physics.history`, en rafale, **restaure l'état du
-   solveur des îlots de R** au pas N, par restauration filtrée (Jolt : sauvegarde et restauration par
+   écrit l'état du serveur pour les corps de D. `physics.solver_state`, en rafale, lit `SolverState` au pas N et **restaure l'état du
+   moteur des îlots de R** au pas N, par restauration filtrée (Jolt : sauvegarde et restauration par
    parties avec filtre de corps et de contacts, notes de 5.2.0 ; spec flux J point 7).
 6. **Corps suivis.** Les corps de la région qui ne sont pas dans R mais qui touchent la boîte d'un
    îlot de R sont **suivis** : pendant la rafale, ils deviennent cinématiques et prennent, à chaque pas
    rejoué k, leur pose enregistrée au pas k (vue « au pas k »). Ils poussent R, R ne les pousse pas.
    C'est le contrat d'Unreal (« les autres suivent l'historique », spec flux E point 2), rendu exact :
    une pose enregistrée, pas une valeur courante.
-7. **Contagion.** Si, pendant la rafale, un corps de R touche un corps suivi qu'il ne touchait pas au
-   premier passage (paire absente de l'ensemble enregistré au même pas), c'est une **contagion** :
-   comptée (`physics.resim.status`), le corps suivi garde sa trajectoire enregistrée, et il entre dans
+7. **Contact entre un corps rejoué et un corps suivi** (DEC-345). Si, pendant la rafale, un corps de R
+   touche un corps suivi qu'il ne touchait pas au premier passage (paire absente de l'ensemble
+   enregistré au même pas), ce contact est
+   compté (`physics.resim.status`), le corps suivi garde sa trajectoire enregistrée, et il entre dans
    la liste de surveillance de la correction suivante. La rafale n'est pas recommencée : son coût
    reste borné.
 8. **Fin de rafale.** Les corps suivis reprennent leur état courant (inchangé) et leur sorte ; les
@@ -149,29 +152,35 @@ proportionnel aux îlots touchés. **Banc** : `prep-physique-retour` (photo, res
 
 #### 3.12.6 L'empreinte d'état
 
-- `physics.hash.get` rend l'empreinte de l'état physique prédit d'un pas : composants des corps,
-  ensemble des paires, tables, régions, plus l'empreinte que le solveur donne de son état interne
-  (Jolt : son banc sait calculer une empreinte de l'état final, spec flux F point 11).
-- L'empreinte s'ajoute aux empreintes tous les M pas du rejeu de P1 (`frame.md` §3.16 point 10) : un
-  désaccord entre deux machines se voit au premier pas qui diverge.
-- Le hachage est celui de `t3dd_collections` (empreintes de contenu du socle), sur les bits des
-  valeurs, dans l'ordre canonique.
-- La CI compare l'empreinte de 10⁴ pas d'une scène de banc sur x86-64 et sur arm64
-  (`prep-physique-determinisme`, puis `physics_hash_same_on_x86_and_arm`).
+- **Aucune commande ni fonction d'empreinte à nous.** L'empreinte de l'état est celle du monde,
+  `world.get_fingerprint` (`ecs.md`, `crates/t3dd_ecs/src/fingerprint/mod.rs`, forme `by_component`) :
+  elle couvre déjà les composants prédits des corps (`Placement`, `BodyMotion`, `BodyAwake`).
+- **Ce que la physique y ajoute** : l'empreinte **interne** du moteur, que seul le moteur connaît
+  (démarrage à chaud, cache de contacts). `physics.solver_state` la calcule chaque pas par région
+  (`SolverBackend::hash_state`, sur les corps actifs ; Jolt : son banc sait calculer une empreinte de
+  l'état final, spec flux F point 11) et la range dans le composant prédit `RegionDigest` (un
+  `ContentHash` de `t3dd_collections`) d'une entité par région. `world.get_fingerprint` la couvre
+  donc, comme tout composant.
+- Les empreintes tous les M pas du rejeu de P1 (`frame.md` §3.16 point 10) la voient : un désaccord
+  entre deux machines se voit au premier pas qui diverge, y compris dans l'état caché du moteur.
+- La CI compare l'empreinte du monde de 10⁴ pas d'une scène de banc sur x86-64 et sur arm64
+  (`prep-physique-determinisme`, puis `fingerprint_same_on_x86_and_arm`).
 
-#### 3.12.7 L'historique des îlots : mémoire et coût
+#### 3.12.7 L'état du moteur dans la photo du monde : mémoire et coût
 
-| Élément | Taille | Combien | Remarque |
-|---------|-------:|---------|----------|
-| état du solveur d'un corps actif | ≈ 64 o (pose, vitesses, données de mouvement ; la taille exacte est celle du solveur retenu, mesurée) | par corps actif et par pas | les corps endormis et fixes ne sont jamais sauvés |
+| Élément de `SolverState` | Taille | Combien | Remarque |
+|--------------------------|-------:|---------|----------|
+| état du moteur d'un corps actif | ≈ 64 o (pose, vitesses, données de mouvement ; taille exacte mesurée sur Jolt) | par corps actif et par pas | les corps endormis et fixes ne sont jamais rangés |
 | contacts d'un îlot actif (démarrage à chaud) | ≈ 32 o par point de contact (mesuré) | par contact actif et par pas | — |
 | appartenance aux îlots | 8 o par corps actif et par pas | — | sert la fermeture (§3.12.4 point 3) |
 
-Exemple de la règle : 1 000 corps actifs, 3 000 contacts, fenêtre de 30 pas (250 ms à 120 Hz) :
-(1 000 × 72 + 3 000 × 32) × 30 ≈ 5 Mo. L'anneau a une capacité fixe, `physics.history.max_bytes`,
-réservée au démarrage ; un dépassement réduit la fenêtre effective de la physique, le compte et le
-dit (jamais une allocation dans le pas). Ces tailles sont des ordres de grandeur ; le banc les
-remplace par des mesures.
+Exemple de la règle : 1 000 corps actifs, 3 000 contacts : 1 000 × 72 + 3 000 × 32 ≈ 170 Kio par pas ;
+sur une fenêtre de 30 pas (250 ms à 120 Hz), ≈ 5 Mo dans les segments de la photo du monde. La capacité
+de la ressource, `physics.solver_state.max_bytes`, est réservée au démarrage ; elle compte dans la borne
+de la photo (`ecs.rollback.max_bytes`). Un pas qui la dépasse range les îlots dans l'ordre canonique
+jusqu'à la capacité, marque les autres « non rejouables », le compte et le dit ; une correction qui les
+touche s'applique au pas courant (§3.12.4, budget). Ces tailles sont des ordres de grandeur ; le banc
+les remplace par des mesures.
 
 #### 3.12.8 Tests
 
@@ -180,15 +189,15 @@ remplace par des mesures.
 | `physics_resim_identity` | restaurer puis rejouer sans changement redonne la même empreinte |
 | `island_resim_touches_only_its_bodies` | un rejeu d'un îlot ne change aucun corps hors de R (empreinte des autres inchangée) |
 | `followed_bodies_take_recorded_poses` | un corps suivi a, à chaque pas rejoué, sa pose enregistrée |
-| `contagion_is_counted_not_restarted` | une contagion est comptée ; la rafale finit ; la correction suivante surveille le corps |
+| `replayed_followed_contact_counted_and_watched` | un contact entre un corps rejoué et un corps suivi est compté ; la rafale finit ; la correction suivante surveille le corps |
 | `resim_trigger_sees_velocity` | un écart de vitesse seul déclenche la correction |
 | `resim_over_budget_snaps_and_says` | une correction trop chère s'applique au pas courant et le compte |
 | `same_set_any_creation_order_same_result` | l'ordre d'appel des créations d'un pas ne change rien |
-| `physics_hash_same_on_x86_and_arm` | même empreinte sur deux architectures, option active |
-| `history_empty_at_rest` | aucun octet rangé quand aucun îlot n'est actif |
-| `history_capacity_reduces_window_and_says` | un historique plein réduit la fenêtre et le dit |
-| `cross_platform_requires_math_deterministic` | le build refuse `physics.determinism = cross_platform` sans `math.deterministic` |
-| `solo_game_has_no_history` | sans option `rollback`, aucun système d'historique dans le graphe |
+| `fingerprint_same_on_x86_and_arm` | même `world.get_fingerprint` (avec `RegionDigest`) sur deux architectures, `math.deterministic` vrai |
+| `solver_state_empty_at_rest` | aucun octet rangé dans `SolverState` quand aucun îlot n'est actif |
+| `solver_state_full_marks_and_says` | une ressource pleine marque les îlots non rangés et le dit |
+| `bridge_follows_math_deterministic` | le pont compile Jolt avec l'option entre plateformes si et seulement si `math.deterministic` est vrai |
+| `solo_game_has_no_solver_state` | sans option `rollback`, ni `physics.solver_state` dans le graphe ni ressource `SolverState` |
 
 #### 3.12.9 Ce que le réseau (P9) écrit, et ce que la physique lui donne
 
@@ -203,12 +212,12 @@ remplace par des mesures.
 
 #### 3.12.10 Un serveur, un client, un jeu solo
 
-| Hôte | Niveau de déterminisme | Historique des îlots | Rejeu |
-|------|------------------------|----------------------|-------|
-| jeu solo sans module réseau | `machine` | aucun | aucun |
-| serveur (P9) | `cross_platform` (le module réseau est pris) | aucun : l'autorité ne rejoue pas | aucun |
-| client prédictif | `cross_platform` | oui | par îlot |
-| pistes appariées (P1) | `cross_platform` | oui pour le miroir | par îlot, en test |
+| Hôte | `math.deterministic` | `SolverState` dans la photo du monde | Rejeu |
+|------|----------------------|--------------------------------------|-------|
+| jeu solo sans module réseau | selon le projet | aucun | aucun |
+| serveur (P9) | vrai (un module qui prédit est pris) | aucun : l'autorité ne rejoue pas | aucun |
+| client prédictif | vrai | oui | par îlot |
+| pistes appariées (P1) | vrai | oui pour le miroir | par îlot, en test |
 
 #### 3.12.11 Une correction, pas à pas (exemple de la règle, pas une mesure)
 
@@ -217,7 +226,7 @@ une caisse que le joueur a poussée.
 
 1. La comparaison lit l'état enregistré de la caisse au pas 994 : 3 cm d'écart, au-dessus de
    `physics.resim.position_m`. D = { caisse }.
-2. L'historique dit que la caisse était, de 994 à 1 000, dans un îlot de 12 corps (la caisse, une pile
+2. `SolverState`, lu par la vue « au pas k », dit que la caisse était, de 994 à 1 000, dans un îlot de 12 corps (la caisse, une pile
    de 10 planches, le personnage du joueur par son corps intérieur). R = ces 12 corps.
 3. Trois corps fixes et deux caisses voisines, endormies, touchent la boîte de l'îlot : les deux
    caisses sont suivies (pose enregistrée à chaque pas) ; les fixes n'ont rien à suivre.
@@ -232,17 +241,15 @@ DEC-330 demande de prendre dès P5.
 
 #### 3.12.12 Ce que le pont du solveur doit offrir pour le rejeu
 
-| Opération de `SolverBackend` | Ce qu'elle fait | Jolt | Rapier | Box3D |
-|------------------------------|-----------------|------|--------|-------|
-| `save_bodies(filter, out)` | sauve l'état de simulation d'un ensemble de corps et de leurs contacts | sauvegarde par parties, filtre par corps et par contact (5.2.0) | état sérialisable ; filtre non lu | enregistrement et rejeu annoncés ; filtre non lu |
-| `restore_bodies(filter, in)` | remet cet état sans toucher les autres corps | restauration par parties (5.2.0) | à mesurer | à mesurer |
-| `follow(bodies, poses)` | rend des corps cinématiques le temps d'une rafale, à une pose donnée | changement de sorte et cible cinématique | changement de sorte | changement de sorte |
-| `hash_state(filter)` | empreinte de l'état interne | empreinte de l'état du banc de Jolt (spec flux F point 11) | à écrire au pont | condensés de l'enregistrement (annonce) |
-| `islands(out)` | îlots actifs et leurs corps | îlots du solveur | îlots persistants (journal 2026) | îlots persistants |
+| Opération de `SolverBackend` | Ce qu'elle fait | Module Jolt partagé | Moteur d'essai |
+|------------------------------|-----------------|------|--------|
+| `save_bodies(filter, out)` | sauve l'état de simulation d'un ensemble de corps et de leurs contacts | sauvegarde par parties, filtre par corps et par contact (5.2.0) | copie de ses tableaux |
+| `restore_bodies(filter, in)` | remet cet état sans toucher les autres corps | restauration par parties (5.2.0) | copie de ses tableaux |
+| `follow(bodies, poses)` | rend des corps cinématiques le temps d'une rafale, à une pose donnée | changement de sorte et cible cinématique | changement de sorte |
+| `hash_state(filter)` | empreinte de l'état interne | empreinte de l'état du banc de Jolt (spec flux F point 11), appelée par le pont | `ContentHash` de ses tableaux |
+| `islands(out)` | îlots actifs et leurs corps | îlots de Jolt | ses îlots |
 
-Ce qui manque chez un candidat se mesure au banc (`prep-physique-retour`) et entre dans le choix
-(DEC-102 : « ce que coûte de le compléter »). Si aucun candidat ne restaure par parties, le pont sauve
-la région entière et ne restaure que les corps de R, au prix mesuré.
+Le coût de ces opérations sur Jolt se mesure par `prep-physique-retour`.
 
 #### 3.12.13 Pourquoi pas la sauvegarde complète du solveur à chaque pas
 
@@ -250,15 +257,16 @@ la région entière et ne restaure que les corps de R, au prix mesuré.
   sans filtre (spec flux J point 7). EX-32 demande un coût selon les corps utiles.
 - Elle rejoue le monde entier : DEC-330 demande le rejeu par îlot.
 - Elle double la photo de l'ECS pour la pose et les vitesses, qui y sont déjà : doublon.
-La sauvegarde par îlot actif ne garde que ce que l'ECS n'a pas : l'état interne du solveur.
+La sauvegarde par îlot actif ne range que ce que l'ECS n'a pas : l'état interne du moteur, dans la photo
+du monde.
 
 #### 3.12.14 Risques du rejeu par îlot, et comment on les lève
 
 | Risque | Effet | Moyen de le lever |
 |--------|-------|-------------------|
-| contagions fréquentes (îlots qui se rencontrent pendant la rafale) | corrections en chaîne | compteur publié ; banc avec des tas qui se touchent ; si le taux dépasse un seuil mesuré, R s'élargit aux îlots voisins dès la fermeture (règle à écrire au lot, par précision) |
+| contacts fréquents entre corps rejoués et suivis (îlots qui se rencontrent pendant la rafale) | corrections en chaîne | compteur publié ; banc avec des tas qui se touchent ; si le taux dépasse un seuil mesuré, R s'élargit aux îlots voisins dès la fermeture (règle à écrire au lot, par précision) |
 | un îlot qui se scinde ou fusionne entre N et le pas courant | R trop petit | la fermeture prend l'union sur **tous** les pas de la fenêtre (§3.12.4 point 3) |
-| restauration partielle absente du solveur retenu | coût de la région entière | mesuré au banc, entre dans le choix |
+| restauration par parties trop chère sur Jolt | rafales plus chères | mesuré par `prep-physique-retour` ; le budget de rafale s'applique (§3.12.4) |
 | corps suivi qui devrait réagir | écart jusqu'à la correction suivante | accepté et compté ; c'est la borne de coût |
 | fenêtre de P1 trop courte pour la latence | état du pas N absent | P1 le dit (« hors fenêtre ») ; la correction s'applique au pas courant |
 
@@ -274,7 +282,7 @@ lui manque.
 | état à un pas donné | la photo de P1 ; le rejeu depuis un point d'ancrage |
 | retour en arrière dans l'éditeur | le rembobinage de P1 (`frame.md` §3.15) |
 | preuve que la relecture est fidèle | l'empreinte d'état physique tous les M pas (§3.12.6) |
-| vue de ce qui s'est passé : formes, contacts, îlots, régions, capteurs, balayages | le dessin de débogage, par `physics.draw.set`, à n'importe quel pas relu |
+| vue de ce qui s'est passé : formes, contacts, îlots, régions, capteurs, balayages | le dessin de débogage, par les catégories `debug.draw.physics_*`, à n'importe quel pas relu |
 | état figé pour un rapport de défaut | `physics.state.export` (fichier hors de la frame) |
 
 Le dessin de débogage est un système **cosmétique** : il ne change rien, il ne tourne que si un canal
@@ -288,14 +296,11 @@ est allumé, et il n'existe pas dans un jeu de production (module `debug` de `co
 - **WebAssembly** : Jolt annonce depuis 5.1 un résultat identique à Windows et Linux (étude `004-…`
   §2.6). Au chemin 1 de l'export, la page n'a pas l'option `rollback` (`frame.md`, « Export web ») :
   le déterminisme sert le rejeu de test, pas la prédiction.
-- **Un solveur sans option entre architectures** (si le banc en retenait un) ferait de
-  `cross_platform` un réglage bloqué et visible, avec la raison ; DEC-298 demande alors une décision du
-  mainteneur.
 
 #### 3.12.17 Réglages propres à ce chapitre
 
 | Réglage | Défaut | Où il est décrit |
 |---------|--------|------------------|
-| `physics.determinism` | `machine` ou `cross_platform` selon les modules pris | §9 de la tête |
+| `math.deterministic` (de `core.md`, pas de la physique) | voir `core.md` | §3.12.1 |
 | `physics.resim.*` (seuils, budget) | voir §9 de la tête | §3.12.5 |
-| `physics.history.max_bytes` | règle : un quart de `ecs.rollback.max_bytes` ; à mesurer `prep-physique-retour` | §3.12.7 |
+| `physics.solver_state.max_bytes` | règle : l'état du moteur pour la capacité de corps actifs, mesuré par `prep-physique-retour` ; compte dans `ecs.rollback.max_bytes` | §3.12.7 |

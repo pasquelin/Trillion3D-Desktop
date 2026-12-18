@@ -16,7 +16,7 @@ différé par l'anneau de lecture de `gpu.md` §3.13 (jamais attendus), gardés 
 | tuiles par classe, par mode de lumière, par clé | tuiles | par vue | `material.cost.read` |
 | pixels ombrés par classe et par programme | pixels | par vue | `material.cost.read` |
 | tuiles mixtes, pixels en repli de programme | tuiles, pixels | par vue | `material.cost.read` |
-| entrées de la grille (lumières, décalcomanies), maximum et moyenne par case, cases pleines | entrées, cases | par vue | `lighting.grid.stats` |
+| entrées de la grille (lumières, décalcomanies), maximum et moyenne par case, cases pleines | entrées, cases | par vue | `lighting.decals.grid.stats` |
 | par lumière : cases touchées, pixels éclairés (somme des pixels des cases), coût estimé | cases, pixels, « unités d'évaluation » | par lumière, par vue | `lighting.cost.read {top}` |
 | par matière : pixels ombrés | pixels | par matière, à la demande | `material.cost.read {top}` (module `lighting_diag`) |
 | octets envoyés (matières, lumières, décalcomanies) | octets | par image | `material.status`, `lighting.status` |
@@ -70,7 +70,7 @@ Les cas limites de la spec `001` (§9) et ce que devient chacun ici.
 | CL-3 dernière tranche étendue | tranches jusqu'à la plus lointaine profondeur visible, bornée par un réglage | B-lum-3 |
 | CL-4 dépassement d'indices | index 16 ou 32 bits selon la vue, réserve qui grandit, repli sans perte | `grid_overflow_loses_no_light` |
 | CL-5 plus d'une lumière directionnelle | jusqu'à `lighting.sun.capacity` soleils, tous évalués partout ; le brouillard et l'eau de `024` lisent la même table | `two_suns_light_everything` |
-| CL-6 fonction hors de l'atlas | dernière image connue ou sans fonction, dit ; aucune passe de plus | `full_atlas_keeps_the_last_image` |
+| CL-6 motif hors de l'atlas | dernière image connue ou sans motif, dit ; aucune passe de plus | `full_atlas_keeps_the_last_image` |
 | CL-7 shader de lumière non précompilé | toutes les variantes au chargement ; variante à branchements en repli | `lighting_creates_no_pipeline_after_load` |
 | CL-8 matériau non compilé | programme standard avec les paramètres de repli, dit | `program_not_ready_falls_back_and_is_said` |
 | CL-9 pointeur de constantes périmé | aucun pointeur : des indices dans une table | revue ; `stale_material_id_is_refused` |
@@ -80,7 +80,7 @@ Les cas limites de la spec `001` (§9) et ce que devient chacun ici.
 | CL-13 résolution dynamique | grille et réserves dimensionnées sur l'étendue de capacité de la vue (`012`) ; l'étendue lue à chaque image | `dynamic_resolution_rebuilds_nothing` |
 | CL-14 translucide dans et sous l'eau | `024` | — |
 | CL-15 deux familles de formules | une seule | `white_furnace_holds_for_every_lobe` |
-| CL-16 atlas refait chaque image | case redessinée au seul changement | `light_function_redraws_only_on_change` |
+| CL-16 atlas refait chaque image | case redessinée au seul changement | `light_pattern_redraws_only_on_change` |
 | CL-17 rectangle dessiné par une sphère | aucun dessin ; découpe par la forme et ses volets | `rect_light_touches_only_its_cells` |
 | CL-18 ordre des cheveux et du verre | chantier des personnages et `024` | — |
 
@@ -171,7 +171,7 @@ pub enum DecalReceivers { Accepting, All }
 #[repr(C)] pub struct ViewLight { /* 32 bytes (§3.24) */ }
 #[repr(C)] pub struct DecalRecord { /* 96 bytes (§3.30) */ }
 #[repr(C)] pub struct LightTreeNode { /* 32 bytes (§3.28) */ }
-pub struct LightSlot(pub u32);                       // stable from add to remove; u32::MAX = none
+pub struct LightId(pub u32);                       // stable from add to remove; u32::MAX = none
 
 pub struct LightTable { /* per device: slots, quarantine, entity → light slot, CPU copy, dirty bits, motion table, suns, version */ }
 pub struct DecalTable { /* the same shape */ }
@@ -186,7 +186,7 @@ pub trait AmbientProvider: Send + Sync + 'static {               // lumiere-indi
 }
 impl LightingModule {
     pub fn set_ambient_provider(&mut self, p: Box<dyn AmbientProvider>) -> Result<(), LightingError>;
-    pub fn add_transient(&mut self, light: &LightSource, at: WorldPosition, images: u32) -> Result<LightSlot, LightingError>;  // no entity (R-OCI-8)
+    pub fn add_transient(&mut self, light: &LightSource, at: WorldPosition, images: u32) -> Result<LightId, LightingError>;  // no entity (R-OCI-8)
     pub fn request_surface(&mut self, view: ViewOutputId, need: SurfaceNeed) -> Result<SurfaceHandle, LightingError>;
 }
 
@@ -217,7 +217,7 @@ pub enum LightingError { /* each with its code, lighting.* */ }
 | `shaders/surface_model.slang` | `t3dd_material` | lobes de base, F82-tint, EON, compensation, tables | nos passes ; classes déclarées ; `024` (translucide) |
 | `shaders/material_program.slang` | `t3dd_material` | interface d'un programme (§3.20) | programmes compilés (P8, P4) |
 | `shaders/surface_image.slang` | `t3dd_material` | codage et décodage de l'image intermédiaire (§3.11) | nos passes ; lecteurs déclarés (personnages, `lumiere-indirecte`, `P10/022`, `024`) |
-| `shaders/lighting_loop.slang` | `t3dd_lighting` | parcours de case, évaluation d'une lumière, LTC | nos passes ; `024` (translucide, brouillard) ; effets |
+| `shaders/lighting_sample.slang` | `t3dd_lighting` | parcours de case, évaluation d'une lumière, LTC | nos passes ; `024` (translucide, brouillard) ; effets |
 | `shaders/decals.slang` | `t3dd_lighting` | application des décalcomanies | nos passes |
 
 ## 5. Modèle d'exécution
@@ -282,7 +282,7 @@ partagent leurs envois.
 | lumière démodulée des sous-tuiles | transitoire de la vue, réserve par tuile | une image | 16 o par pixel des tuiles hors du mode exact |
 | arbre de lumières | carte | celle des lumières | 32 o par nœud, environ deux nœuds par lumière |
 | profils | tableau de textures | celle des profils | 256 × 64 × 2 o = 32 Kio par profil au défaut |
-| atlas des fonctions | texture | celle du module | 128² × 4 o = 64 Kio par case au défaut ; 64 cases : 4 Mio |
+| atlas des motifs | texture | celle du module | 128² × 4 o = 64 Kio par case au défaut ; 64 cases : 4 Mio |
 | tables LTC et d'énergie | textures | celle du module | 64 × 64 × 8 o × 2 + 3 tables de 32 × 32 × 2 o : 70 Kio |
 
 **L'exemple face à Unreal**, à 2 560 × 1 440 de rendu (exemple seulement, DEC-148) : Unreal écrit pour

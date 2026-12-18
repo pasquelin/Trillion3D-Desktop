@@ -22,13 +22,13 @@ la phase de simulation du graphe du pas de P1 (`frame.md` §3.7). L'ordre vient 
 | 9 | `physics.events` | prédit | après `physics.collect`, s'il y a des paires changées ou des corps endormis ou réveillés | différence triée de l'ensemble des paires ; files d'événements | écrit `ContactPairs` (ressource prédite), files `Event` |
 | 10 | `physics.index_publish` | dérivé (`derived`) | après `physics.collect`, si un corps a bougé ou si une cellule a changé | remet à jour l'arbre actif, publie un instantané | écrit l'index (ressource dérivée) |
 | 11 | `physics.effects_colliders` | cosmétique | si un effet sur GPU lit la liste | écrit la liste des collisionneurs d'effets | lit `Placement`, `BodyDesc` |
-| 12 | `physics.history` | prédit, sous l'option `rollback` | après `physics.collect` | range l'état du solveur des îlots actifs dans l'historique | lit `SolverWorlds` ; écrit `IslandHistory` |
+| 12 | `physics.solver_state` | prédit, sous l'option `rollback` | après `physics.collect` | range l'état interne du moteur des îlots actifs dans la ressource prédite `SolverState` (la photo du monde la garde, DEC-345) et l'empreinte du moteur dans le composant `RegionDigest` | lit `SolverWorlds` ; écrit `SolverState`, `RegionDigest` |
 
 La publication des transformations (nœud 9 de `frame.md`) suit, comme pour toute entité. La physique
 n'interpole rien.
 
 **Les systèmes `vehicle.drive` et `destruction.fracture`** (modules au choix) se placent entre 3 et 6
-et entre 9 et 10, par `after` et `before` sur le module `physics` (`frame.md` §3.16, A13.88).
+et entre 9 et 10, par `after` et `before` sur le module `physics` (`frame.md` §3.16).
 
 #### 3.7.2 L'entrée du pas : un lot trié
 
@@ -37,6 +37,8 @@ et entre 9 et 10, par `after` et `before` sur le module `physics` (`frame.md` §
    impulsions, téléportations, cibles, réveils, changements de type, créations, destructions).
 2. `physics.intake` lit ces files et les lignes de `BodyDesc` et `Placement` marquées depuis le pas
    précédent (marques de ligne de `ecs.md`), pour les seuls corps cinématiques, fixes et téléportés.
+   Une ligne de `Placement` d'un corps dynamique marquée **sans** action datée est défaite : comptée,
+   puis réécrite au même pas par `physics.collect` avec la pose du moteur (§3.4.4).
 3. Il range tout dans un **lot d'entrée** par région, **trié par `BodyKey`**, puis par sorte
    d'entrée dans un ordre fixe : destructions, créations, formes, types, poses, vitesses, forces,
    impulsions, réveils, liaisons. Ce tri rend l'ordre des appels au solveur indépendant de l'ordre
@@ -68,15 +70,14 @@ pas. Détail : §3.13 (partie 016).
   jusqu'à `physics.island.extra_substeps_max` sous-pas de plus, dans la limite du quota (§3.7.10).
   Raison : « un budget fixe vaut mieux dépensé en sous-pas qu'en itérations » (Catto, Solver2D,
   2024-02 ; Macklin et autres, SCA 2019 ; étude `004-…` §2.2). Un îlot calme ne dépense rien.
-- **Comment, selon le solveur.** Si le solveur offre le pas par îlot, l'appel le nomme ; sinon, le
-  pont isole l'îlot dans un pas supplémentaire où les autres corps sont gelés (vitesses nulles,
-  sommeil forcé) : coût mesuré par `prep-physique-solveur`, et ce chemin dit dans `physics.status`.
-  **Le choix de l'un ou de l'autre est une sortie du banc** (Jolt n'a pas de pas par îlot dans sa
-  documentation lue ; Box3D et Rapier : non lu).
+- **Comment, avec Jolt.** La documentation lue de Jolt n'offre pas de pas par îlot. Le pas par îlot
+  s'écrit donc dans le **dépôt partagé du module Jolt**, avec la rupture, la déformation et le mélange
+  (DEC-346 : les ajouts vivent là), et le pont l'appelle. Tant qu'il n'y est pas, le pont isole
+  l'îlot dans un pas supplémentaire où les autres corps sont gelés (vitesses nulles, sommeil forcé) ;
+  `physics.status` dit le chemin pris, et `prep-physique-solveur` en mesure le coût. C'est aussi la
+  voie des ragdolls (DEC-345 : sous-pas par îlot, aucune correction après le calcul).
 - **Un seul grand îlot (EX-35).** Unreal confie un îlot entier à un seul groupe de résolution
-  (PHY-F31). Le solveur retenu doit découper les grands îlots : Jolt les découpe en lots parallèles
-  (spec flux F point 8), Box3D les colore (annonce de Box3D, 2026-06-30), Rapier 0.35 résout en
-  parallèle dans un îlot (journal du 2026-08-02). La montée se mesure par `prep-physique-scaling`
+  (PHY-F31). Jolt découpe les grands îlots en lots parallèles (spec flux F point 8). La montée se mesure par `prep-physique-scaling`
   (un tas de 10⁵ corps en un seul îlot, de 1 à N cœurs) ; si elle plafonne, la limite est dite dans
   `physics.status` et au rapport.
 
@@ -160,7 +161,7 @@ Coût mesuré par `prep-physique-sommeil`.
 | index | arbre actif vide ; arbres fixes inchangés ; aucune publication | `index_publishes_nothing_at_rest` |
 | événements | aucune paire changée ; contact continu éteint par défaut | `events_emit_nothing_at_rest` |
 | photo | aucune ligne marquée ; l'ensemble des paires inchangé (version) | `photo_segment_empty_at_rest` (P1) |
-| historique | aucun îlot actif, rien rangé | `history_empty_at_rest` |
+| état du moteur rangé | aucun îlot actif, rien rangé | `solver_state_empty_at_rest` |
 
 Test d'ensemble : `sleeping_world_costs_nothing` (10⁶ corps endormis, 100 pas : aucun système
 planifié, aucune allocation, coût CPU de la piste sous le seuil de C-5). Banc :
@@ -195,22 +196,32 @@ rien du tout au repos. **Banc** : C-5 `bench/scene-immobile-cpu`.
   `physics.degrade.order` : d'abord les sous-pas en plus des îlots loin du joueur, puis la détection
   continue loin du joueur, puis les poupées loin du joueur, puis les itérations. Ce qui touche le
   joueur se dégrade en dernier.
-- **Le pas ne ralentit jamais** (`frame.md`, DEC-171). Un îlot qui n'a pas eu ses sous-pas en plus a
+- **Le pas ne ralentit jamais** (`frame.md`, DEC-171).
+- **Les personnages ont leur famille**, `physics_characters`, prédite, avec son budget
+  `frame.family.physics_characters.budget_permille` (défaut : 100 ‰, le défaut commun des familles de
+  P1). Unité : une itération de personnage. **Règle de dépassement** : chaque personnage garde son
+  itération de base (déplacement par plans, sol) ; les itérations en plus, les marches et les
+  plates-formes se coupent d'abord pour les personnages loin du joueur, dans l'ordre trié des distances
+  (bits de la distance, puis `BodyKey`) ; le personnage du joueur garde toutes les siennes. Le quota est
+  fixe ou relevé par l'autorité : le rejeu coupe les mêmes. Test : `character_quota_cuts_far_first`.
+- **Les requêtes non prédites ont leur famille**, `physics_queries` (§3.8.6), non prédite : son quota
+  se mesure sur la machine (permis : rien de ce qui fait foi n'en dépend). Un îlot qui n'a pas eu ses sous-pas en plus a
   quand même son sous-pas de base.
 - **Test** : `physics_budget_degrades_without_spike` (charge croissante : le temps du pas reste sous
   le budget, aucun pic) ; `physics_quota_is_replayed` (même quota au rejeu).
 
 #### 3.7.11 Couper la physique sans arrêter le monde (EX-17)
 
-- `physics.disable` (datée) retire `physics.solve`, `physics.characters` et `physics.collect` du plan
-  du pas : les corps gardent leur pose et leur vitesse, aucune requête ne change d'instantané.
-- `physics.enable` les rend au pas visé. Les deux sont rejouées.
+- `module.disable physics` (P1, `core.md`) retire tous les systèmes du module du graphe au lot de
+  service ; `system.disable physics.solve` (P1, `ecs.md`) ne retire que le pas du moteur : les corps
+  gardent leur pose et leur vitesse, aucune requête ne change d'instantané. Aucune commande de la
+  physique ne le redit.
 - La pause et le pas à pas d'un monde entier sont ceux de P1 (`frame.pause`, `frame.step`).
 
 #### 3.7.12 Les liaisons
 
-Les liaisons (« contraintes ») vivent dans le solveur ; leur description et leurs règles de jeu
-sont à nous, identiques quel que soit le solveur.
+Les liaisons (« contraintes ») vivent dans le module Jolt ; leur description et leurs commandes sont
+à nous.
 
 | Sorte (`JointKind`) | Ce qu'elle tient | Offerte si |
 |---------------------|------------------|------------|
@@ -222,29 +233,28 @@ sont à nous, identiques quel que soit le solveur.
 | `Cone` | un cône de balancement | toujours |
 | `SwingTwist` | balancement et torsion bornés, moteurs : la liaison des poupées | toujours |
 | `SixAxes` | chaque axe libre, borné ou bloqué, moteurs | toujours |
-| `Path`, `Gear`, `RackPinion`, `Pulley` | chemin sur courbe, engrenage, crémaillère, poulie | si le solveur retenu les offre (Jolt : oui, spec flux F point 13) ; sinon refusées avec la raison |
+| `Path`, `Gear`, `RackPinion`, `Pulley` | chemin sur courbe, engrenage, crémaillère, poulie | Jolt les offre (spec flux F point 13) ; le moteur d'essai les refuse avec la raison |
 
 **Moteurs.** Arrêt, vitesse, position, position et vitesse ; réglage par fréquence et amortissement
 (ressort mou, préféré pour la stabilité aux sous-pas : Catto, « Soft Constraints », GDC 2011, étude
 `004-…` §2.2) ; force et couple maximaux en newtons.
 
-**Rupture (à nous, DEC-296).** Après chaque pas, `physics.collect` lit l'impulsion appliquée de chaque
-liaison cassable (sortie du solveur, en lot). Au-delà du seuil linéaire ou angulaire, la liaison est
-désactivée au pas suivant par une action datée produite par le système, et un événement
-`JointBroken` part une fois. Unreal a des seuils natifs dans son solveur ; Jolt n'en a pas (spec flux F
-point 13) : la règle à nous est la même pour tout solveur. Test : `joint_breaks_once`.
+**Rupture et déformation qui reste (DEC-296, DEC-346).** Elles sont écrites **dans le dépôt partagé du
+module Jolt** : Jolt n'a ni rupture ni plasticité natives (spec flux F point 13), et DEC-346 place ces
+ajouts dans ce dépôt, commun au natif et au web. Ce design en fixe le contrat vu du moteur : les seuils
+se règlent par `physics.constraint.set` (datés) ; une liaison cassée sort dans le lot de sortie du pas,
+et `physics.events` émet `JointBroken` une fois ; la déformation déplace la cible du moteur de la
+liaison, dans le module. Le seul lot de ce design qui les touche est `physique-pont-solveur`, qui les
+lie. Tests de contrat : `joint_breaks_once`, `plastic_target_moves`.
 
-**Plasticité (à nous, DEC-296).** Au-delà du seuil de plasticité, la cible du moteur de la liaison
-glisse vers la pose atteinte, au pas suivant, par action datée. Test : `plastic_target_moves`.
-
-**Priorité.** Chaque liaison a une priorité ; les liaisons proches de la racine d'une poupée passent
+**Priorité.** Chaque liaison a une priorité ; les liaisons proches de la racine d'un ragdoll passent
 après les feuilles quand le solveur l'accepte (Jolt : priorités des poupées, notes 5.5.0), ce qui rend
 l'ordre d'ajout indifférent (spec flux F point 11).
 
 **Unreal fait** des liaisons riches avec projection, propagation de choc et conditionnement des
-masses dans son solveur (spec flux G). **Nous faisons** les liaisons du solveur, plus rupture et
-plasticité au-dessus, sans projection (question au mainteneur, §13). **Gain attendu** : même
-comportement de jeu quel que soit le solveur ; rejeu exact des ruptures. **Banc** :
+masses dans son solveur (spec flux G). **Nous faisons** les liaisons de Jolt, avec rupture et
+déformation dans le module partagé, sans projection (retirée, DEC-345, DEC-264). **Gain attendu** :
+même comportement en natif et au web ; rejeu exact des ruptures. **Banc** :
 `prep-physique-moteurs` (poupées), `joint_breaks_once`.
 
 #### 3.7.13 Tests du pas
@@ -263,7 +273,7 @@ comportement de jeu quel que soit le solveur ; rejeu exact des ruptures. **Banc*
 | `sleep_time_same_at_any_rate` | un corps posé dort après la même durée simulée à 30, 60 et 120 pas par seconde |
 | `free_body_never_sleeps_at_apex` | un corps lancé à la verticale ne dort pas au sommet |
 | `capacity_overflow_is_reported` | un tas qui dépasse les capacités émet l'événement, le compteur, et grandit au service |
-| `physics_off_costs_nothing` | module éteint : aucun nœud dans le graphe, aucune allocation |
+| `physics_off_costs_nothing` | `module.disable physics` : aucun nœud dans le graphe, aucune allocation |
 
 ## 5. Modèle d'exécution
 
@@ -279,7 +289,7 @@ comportement de jeu quel que soit le solveur ; rejeu exact des ruptures. **Banc*
 | `physics.index_publish` | workers : remise à jour de l'arbre actif ; un échange de propriété pour publier | après `collect` | publication par échange d'un emplacement (§3.8) |
 | construction d'un arbre fixe de cellule (si non cuit) | bande `Deferred` de l'ordonnanceur | en fond, à l'entrée d'une cellule | publication d'un bloc au pas suivant sa fin |
 | lots de requêtes non prédits (IA, son, caméra, jeu) | n'importe quel worker, bande du demandeur | n'importe quand | lisent un instantané publié, sans verrou |
-| `physics.history` | workers par îlot | sous l'option `rollback` | écrit l'historique de l'îlot, à capacité gardée |
+| `physics.solver_state` | workers par îlot | sous l'option `rollback` | écrit `SolverState` et `RegionDigest`, à capacité gardée |
 | rafale de rejeu par îlot | le graphe de resimulation de P1 | sur correction (P9) | `frame.md` §3.15 |
 | croissance des capacités | lot de service (`frame.md` §3.8) | après un débordement | hors de la frame |
 
@@ -287,7 +297,7 @@ comportement de jeu quel que soit le solveur ; rejeu exact des ruptures. **Banc*
 défaut) :
 
 ```text
-pas k   [F] intake regions kin chars ragdoll ─[solve: R1 ‖ R2 … enfants]─ sweep collect events index history [pub P1]
+pas k   [F] intake regions kin chars ragdoll ─[solve: R1 ‖ R2 … enfants]─ sweep collect events index state [pub P1]
                ▲ actions datées du pas k        ▲ tâches du solveur sur tous les workers        ▲ instantané k+1 publié
 lecteurs non prédits (IA, son, caméra) : lisent l'instantané k pendant tout le pas, puis k+1
 ```

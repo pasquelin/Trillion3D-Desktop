@@ -19,7 +19,7 @@ files par pas. Aucun canal à nous.
 | `ContactHit` | comme `ContactBegan`, vitesse d'approche | quand la vitesse d'approche dépasse `physics.events.hit_speed_mps` et que la forme le demande (sons, éclats) |
 | `SensorEntered`, `SensorLeft` | capteur, visiteur, sous-formes, drapeau `swept` | entrée et sortie d'un capteur (§3.10.3) |
 | `BodySlept`, `BodyWoke` | corps | changement d'état de sommeil |
-| `JointBroken` | liaison, corps, impulsion au moment de la rupture | rupture (§3.7.12) |
+| `JointBroken` | liaison, corps, impulsion au moment de la rupture | rupture décidée par le module Jolt partagé, lue dans le lot de sortie (§3.7.12) |
 | `RegionRebased` | région, ancienne et nouvelle origine | déplacement d'une région (§3.5) |
 | `CapacityExceeded` | région, sorte, valeur, besoin | débordement (§3.7.9) |
 
@@ -98,7 +98,7 @@ disparu est annulé en fondu (`frame.md` §3.15, `EffectLedger`). La physique n'
   reste exact (il n'a pas de capacité perdue : il grandit au service, et un pas qui déborde le dit).
 - Côté lecteurs, le compteur de pertes par lecteur de l'anneau de P1 s'applique (`ecs.md` §3.10).
 
-#### 3.9.9 Tests des événements
+#### 3.9.8 Tests des événements
 
 | Test | Ce qu'il prouve |
 |------|-----------------|
@@ -114,7 +114,7 @@ disparu est annulé en fondu (`frame.md` §3.15, `EffectLedger`). La physique n'
 | `persist_off_by_default` | aucun contact continu sans demande d'une forme |
 | `event_overflow_is_counted` | un dépassement de capacité compte et le dit, l'ensemble des paires reste exact |
 
-#### 3.9.8 Unreal contre nous
+#### 3.9.9 Unreal contre nous
 
 **Unreal fait** une collecte dans le solveur, une purge au pas suivant, des tables de paires et des
 tableaux de notifications alloués à chaque image, une course connue sur objet détruit (PHY-F10,
@@ -157,8 +157,8 @@ profils nommés, reconstruits sur les couches du solveur (DEC-296 (2)).
 | collisions coupées entre voisins d'une poupée | filtre de groupe du solveur : groupe = poupée, sous-groupe = os, table de paires fixe cuite | spec flux F point 4, flux G |
 | forme simple pour simuler, forme détaillée pour les requêtes | un corps, deux sous-formes ; filtre de sous-formes de la simulation | Jolt 5.3.0 (`SetSimShapeFilter`) |
 
-Sur un solveur sans couches (Rapier : groupes de collision ; Box3D : filtres), le pont tient la même
-table et la donne à son filtre de paires. La règle de réponse reste la nôtre, identique pour tous.
+Le moteur d'essai n'a pas de couches : il lit la même table par `ContactRules`. La règle de réponse
+reste la nôtre, la même dans les deux moteurs.
 
 #### 3.10.3 Les capteurs (EX-24)
 
@@ -248,8 +248,8 @@ chaque propriété (symétrie, bornes, déterminisme) son test.
 - **Exceptions par paire** : une petite table **creuse**, triée par (identifiant le plus petit, le
   plus grand), donne des valeurs fixes (pneu sur glace). Jamais de table dense : NVIDIA la juge
   « souvent impraticable » (en-tête public du matériau de PhysX, étude `007-…` §5.3).
-- **Un seul coefficient de frottement** : les solveurs candidats n'en ont qu'un (Jolt, Box2D, Rapier :
-  étude `007-…` §5.3).
+- **Un seul coefficient de frottement** : Jolt, Box2D et Rapier n'en ont qu'un (étude
+  `007-…` §5.3).
 - **Où elle se calcule** : à la **création d'un contact**, par la fonction pure que le solveur appelle
   (Jolt : `ContactSettings::mCombinedFriction` et `mCombinedRestitution` à l'ajout du contact). Elle
   se relit seulement si la **version** de la table change ou si une surcharge existe. Box2D recombine à

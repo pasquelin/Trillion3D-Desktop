@@ -1,0 +1,270 @@
+# jeu livré — 3.13 à 3.24 : conteneurs livrés, compression, correctifs, mise à jour
+Index : [jeu livré](025-jeu-livre-sommaire-et-validation.md)
+
+Le format des conteneurs, de leur table et du manifeste du jeu appartient à 018 (partie 013) ; leur lecture
+et leur montage à 017 (partie 010). Cette partie dit **comment le jeu livré les emploie** et **ce qu'elle
+demande** à leurs propriétaires (demandes D-3, D-5 à D-8, D-11, D-14 de la partie 026). Elle ne redéfinit
+aucun octet de leurs formats.
+
+### 3.13 L'index racine et l'index par partie (Q-7, DEC-343)
+
+DEC-343 retient « un petit index racine et un index par partie ». Les deux existent déjà dans 018 ; il
+manque un seul lien entre eux.
+
+| Rôle | Ce qui le tient (018) | Taille | Lu quand |
+|------|-----------------------|--------|----------|
+| **index racine** | le manifeste du jeu `game.t3dm` (liste des conteneurs, empreinte racine de chacun, taille, rôle, priorité, version de livraison) et le **registre embarqué** du paquet de démarrage (une entrée par asset : `AssetId`, `AssetPackageId`, sorte, étiquettes) | manifeste : environ 100 octets par conteneur (inférence de 022 §4.2) ; registre : 40 octets par asset | au démarrage, en une lecture chacun |
+| **lien racine → partie** | **demandé (D-5)** : le rang du conteneur qui l'emporte, écrit dans les 2 octets de bourrage de l'entrée du registre (rien ne grandit) | 0 octet de plus | avec le registre |
+| **index de partie** | la table du conteneur `.t3c` (en-tête de 256 octets, sections, recherche bornée par `max_probe`) | environ 11 Mio pour 10⁴ paquets de 10 étendues (018 §3.38.3) | au premier paquet demandé de ce conteneur (§3.14) |
+
+**Pourquoi pas une structure neuve.** La recherche de l'étude (022 §4.3) proposait un hachage parfait
+minimal (`ptr_hash`). 018 a déjà une recherche en temps borné dans la table (au plus `max_probe`
+comparaisons, §3.31) et une dichotomie dans le registre. Une troisième structure serait un doublon. Si 018
+veut comparer, le banc `prep-index-hachage-parfait` de 023 §7 lui revient.
+
+**Index séparé des données.** Dans un conteneur de 018, la table est d'un seul tenant en tête du fichier
+et chaque étendue est alignée sur `F_ALIGN` (16 384) : un changement de table ne déplace pas les données
+tant que la table tient dans son bourrage. Une partie de correctif est un **fichier neuf** : aucune table
+existante n'est jamais réécrite (§3.16). C'est la règle de Valve (« un index compact, au début ou à la
+fin ») sans remplissage à 1 Mio (022 §6.3 [S11]).
+
+**Android** (demande **D-14** à 017, §3.15) : les conteneurs sont rangés sans compression dans l'APK et
+alignés sur 16 384 octets par notre écrivain de zip ; 017 monte un conteneur « à un décalage de base dans
+un fichier » (`MountLocation::PathAt { path, base_offset }`) : le chemin de l'APK est lisible par le jeu
+(`ApplicationInfo.sourceDir`), les décalages de la table s'ajoutent à `base_offset`. Conçu sans être
+mesuré.
+
+### 3.14 Le montage paresseux et parallèle (EX-15, demande D-3 à 017)
+
+**Au démarrage**, le module `streaming` monte seulement :
+
+1. le manifeste `game.t3dm` (une lecture, signature vérifiée par `io.trust.project_key`) ;
+2. le conteneur de rôle `boot` (une lecture de table) ; son paquet de démarrage porte le registre embarqué.
+
+**Ensuite**, à la première demande d'un paquet :
+
+1. le registre donne `AssetPackageId` et le **rang du conteneur** (D-5) ;
+2. si ce conteneur n'est pas monté, une tâche de fond le monte : lecture de la table, vérification de la
+   signature, enregistrement à sa priorité ; la demande attend ce montage dans la classe de lecture qu'elle
+   porte (017) ;
+3. plusieurs montages tournent en parallèle, un par ouvrier libre ;
+4. un conteneur que rien ne demande n'est jamais lu.
+
+**Coût.** Le démarrage lit deux petites tables ; le reste est proportionnel aux conteneurs **utilisés**.
+
+| L'app de référence fait (spec) | Nous faisons | Gain attendu | Banc |
+|--------------------------------|--------------|--------------|------|
+| toutes les archives montées une par une, sur le fil de démarrage, deux index complets gardés par archive (§4.2 point 4, `LVR-F11`) | deux tables au démarrage, les autres au premier besoin, en parallèle | montage indépendant du nombre de fichiers des parties non utilisées | `bench/demarrage-premier-lancement` ; essai `boot_mounts_only_used_containers` |
+| archive invalide : avertissement, contenu manquant en silence (§4.5) | conteneur invalide : `io.container_signature_invalid` (017), le paquet passe en échec nommé, l'événement part | une panne se lit | essai repris de 017 |
+
+### 3.15 La compression livrée (Q-6, DEC-343)
+
+**Ce qui existe (018 §3.34) et que ce design garde tel quel** : zstd niveau 19 en livraison
+(`cook.pack.zstd_level`), 3 en aperçu ; trame de 1 à 4 blocs de 64 Kio ; une étendue n'est gardée
+compressée que si elle gagne `cook.pack.min_gain_bytes` et `cook.pack.min_gain_ratio` ; codeur libzstd
+épinglé, `nbWorkers` = 1, version dans l'empreinte du cuiseur ; aucune recompression d'une étendue
+inchangée (le magasin de la cuisson garde ses octets).
+
+**Ce qui est demandé (D-7)** : la **classe « démarrage »**. La cuisson marque « démarrage » les étendues du
+paquet de démarrage et celles des paquets lus avant la première image dans les traces enregistrées
+(`RequestTrace`, 018 §3.33) ; ces étendues prennent `cook.pack.boot_codec` (`lz4` par défaut, ou `none`),
+jusqu'au plafond `cook.pack.boot_class_max_bytes` (défaut `auto` = 2 % de la taille totale des conteneurs,
+valeur de départ à fixer par `bench/demarrage-premier-lancement`). L'auteur peut forcer la classe d'un asset
+par sa recette ; il ne règle jamais un niveau par asset.
+
+**Pourquoi.** Le niveau coûte du temps de cuisson, pas de décodage (022 §5.1 [S16, S17]). Le premier
+affichage lit peu ; brut ou LZ4 (3 850 Mo/s par cœur [S16]), il sort le décodage zstd du chemin critique.
+
+| L'app de référence fait (spec §4.1 point 5) | Nous faisons | Gain attendu | Banc |
+|---------------------------------------------|--------------|--------------|------|
+| Oodle Kraken niveau 7 en distribution, 4 ailleurs, blocs de 64 Kio, codec fermé | zstd 19 par étendue, LZ4 ou brut pour la classe « démarrage » ; codec ouvert | fichiers plus petits à décodage égal ; première image plus tôt | `bench/codecs-blocs` (017) ; `bench/demarrage-premier-lancement` |
+| compression gardée si elle gagne 1 Kio et 5 % | mêmes seuils de départ (018), réglables | — | — |
+
+### 3.16 La partie de correctif (DEC-344)
+
+**Définition.** Une partie de correctif est un **conteneur de 018**, de drapeau `patch` (D-8), écrit une
+fois, jamais modifié. Elle porte :
+
+- **les paquets qui ont changé** entre la livraison N−1 et la livraison N, chacun avec une entrée de paquet
+  complète ;
+- pour chaque étendue d'un paquet changé : si une étendue de **même empreinte** existe déjà dans un
+  conteneur de base installé, l'entrée de la table la **désigne** (`file` ≥ 1, décalage dans ce fichier de
+  base) ; sinon, l'étendue est **écrite dans la partie** (`file` = 0) ;
+- dans sa liste `files`, les conteneurs de base qu'elle désigne, chacun avec son nom et son `content_root`
+  attendu ;
+- le paquet de démarrage neuf si le registre a changé (un rang de conteneur au moins change dès qu'un
+  paquet passe dans la partie).
+
+**Lecture par recouvrement.** La partie est montée avec une priorité plus haute que la base (champ
+`priority` du manifeste, D-6 ; `MountSpec::priority` de 017). Pour un paquet présent dans les deux, la
+partie répond. Une étendue désignée dans la base se lit **directement dans le fichier de base**, à sa place.
+Aucun fichier n'est recomposé ; aucune donnée n'est copiée ; aucun octet existant n'est réécrit.
+
+**Granularité.** L'unité de changement est l'**étendue** (64 Kio à 256 Kio décodés, 018 §3.32) ; l'unité de
+recherche est le **paquet**. Un asset de 100 Kio dont un mip change coûte une étendue et une entrée de
+paquet, pas l'asset entier.
+
+**Ce que la partie ne fait jamais** (DEC-344, §2.7 de la partie 026) : aucun manifeste de décalages entre
+deux versions d'un même fichier ; aucun morceau de taille variable d'un flux concaténé ; aucun fichier
+reconstruit chez le joueur ; aucun assemblage par le serveur.
+
+**Fabrication** (`project.patch.generate`, crate `t3dd_bundle::patch`, chez l'auteur) :
+
+1. lire le manifeste et les tables de la livraison N−1 (gardée dans `<sortie>/releases/<version>/`, 018
+   garde les manifestes des `cook.release.keep` dernières livraisons) et ceux de la livraison N (sortie de
+   `cook.release.seal`) ;
+2. bâtir l'ensemble des empreintes d'étendues de N−1 (`ContentHash` → fichier, décalage) ;
+3. pour chaque paquet de N dont la liste d'empreintes diffère de N−1 : écrire son entrée et ses étendues
+   comme dit plus haut ;
+4. écrire la partie par l'écrivain de table de 018 (`ContainerWriter`, D-8), la signer par la graine de
+   livraison (`cook.release.key_seed`, 018 §3.36) ;
+5. écrire le manifeste N : il garde les conteneurs de base, ajoute la partie avec la priorité
+   `max(priorités) + 1`, son rôle `patch`, la `release_version` N, l'expiration ; le signer ;
+6. rendre le rapport : octets écrits dans la partie, octets désignés dans la base, espace mort ajouté,
+   couches de correctif empilées.
+
+**Déterminisme.** Deux fabrications des mêmes entrées donnent les mêmes octets (essai
+`patch_is_byte_identical_twice`) : l'ordre des paquets est celui de la table de N, l'ordre des étendues
+écrites celui des paquets.
+
+### 3.17 Ce qu'un petit correctif exige de la mise en page
+
+Les règles de Valve, d'Epic et de Riot (022 §6.3 ; 024 §4) sont tenues par construction :
+
+| Règle | Qui la tient |
+|-------|--------------|
+| cuisson déterministe | 018 (`cook.release.control`, octets identiques, DEC-328, DEC-332) |
+| ordre stable des assets | 018 §3.33 (ordre des traces, puis composantes, puis identité) |
+| index compact, séparé, relatif | table d'un seul tenant, étendues alignées (018) ; partie neuve plutôt que table réécrite (§3.16) |
+| contenu neuf dans une partie neuve | §3.16 : un paquet neuf va dans la partie, jamais dans un conteneur de base |
+| compression par asset, jamais à travers des assets | 018 : une trame zstd par étendue |
+| aucun remplissage pour une grille de boutique | aucun : la partie additive donne déjà un petit delta (§3.22) |
+
+### 3.18 Le serveur de notre canal : un hébergeur muet
+
+Le canal direct est un **dossier de fichiers statiques** servi par HTTPS (ou HTTP, l'intégrité ne dépend pas
+du transport, 017 §3.42). La commande `project.patch.generate` écrit ce dossier ; le serveur ne calcule
+rien (voie hors de US 10,360,017, partie 026 §2.7).
+
+```
+<racine du canal>/
+  channels/<canal>/game.t3dm            manifeste signé courant du canal (petit, jamais mis en cache longtemps)
+  containers/<content_root en hex>.t3c  conteneurs de base et parties, nommés par leur empreinte : immuables
+  app/<plateforme>/<empreinte>.<ext>    fichiers de l'application (exécutable, fiche, ressources)
+  app/<plateforme>/patches/<de>-<vers>.zst   correctifs de l'exécutable (§3.24)
+```
+
+- **Nom par empreinte** : un fichier une fois publié ne change jamais ; un cache de réseau peut le garder
+  sans limite.
+- **Canaux** : `project.patch.channels` (défaut `["stable"]`) ; un joueur suit un canal
+  (`update.channel`, défaut `stable`).
+
+### 3.19 Version croissante et expiration (idées du cadre TUF)
+
+Le manifeste porte `release_version` (u64) et `expires_unix_s` (D-6). Le client `update` :
+
+- **refuse** un manifeste dont la version est **plus basse ou égale** à la version active
+  (`update.manifest_not_newer`) : aucune attaque par retour en arrière (TUF 1.0.37, 023 §5.2 [S24]) ;
+- **refuse** un manifeste **expiré** (`update.manifest_expired`) : aucune attaque par gel ; l'expiration
+  par défaut d'un manifeste publié est `project.patch.manifest_lifetime_days` (défaut 365) ;
+- **refuse** un manifeste dont la signature ne vérifie pas par `io.trust.project_key`
+  (`update.manifest_signature_invalid`) ;
+- ne prend aucune dépendance de plus : `ed25519-compact` et `blake3` sont déjà dans l'espace de travail.
+
+Un jeu installé par une boutique ne prend pas le module `update` : la boutique tient la version.
+
+### 3.20 La fusion rare
+
+Les parties s'empilent. Une fusion remplace la base et ses parties par des **conteneurs de base neufs**
+(la sortie complète de `cook.release`), qui deviennent la base de la livraison suivante.
+
+| Déclencheur | Réglage | Défaut, et d'où il vient |
+|-------------|---------|--------------------------|
+| espace mort (octets de base recouverts) au-delà d'une part du total | `project.patch.rebase_dead_fraction` | 0,25 — pari de départ, fixé par `bench/delta-livraison` et `prep-retardataire` |
+| couches de correctif empilées | `project.patch.max_layers` | 8 — pari de départ, même banc (chaque couche est une table de plus à monter) |
+| version majeure neuve | `project.bundle.version` | toujours |
+| demande de l'auteur | `project.patch.generate {mode: rebase}` | — |
+
+**Coût pour le joueur.** Une fusion télécharge la base neuve ; le client garde l'ancienne jusqu'à ce que la
+neuve soit installée et vérifiée, puis efface ce qu'aucun manifeste actif ne nomme. Un joueur très en
+retard reçoit plusieurs parties, ou la base fusionnée si elle pèse moins (le client compare les octets à
+télécharger des deux chemins et prend le plus petit).
+
+### 3.21 La mise à jour sur notre canal (module `update`)
+
+Le module `update` vit dans le jeu, éteint au repos. Ses états :
+
+| État | Ce qui se passe | Sortie |
+|------|-----------------|--------|
+| `idle` | rien | `update.run` |
+| `fetching` | lecture du manifeste du canal par le connecteur HTTPS de 017 (D-2), classe `Background` | octets reçus |
+| `verifying` | signature, version, expiration (§3.19) | refus nommé ou `planning` |
+| `planning` | liste des conteneurs et des fichiers de l'application absents du cache d'installation ; comparaison « parties » contre « base fusionnée » (§3.20) | plan : octets, fichiers |
+| `installing` | chaque conteneur à télécharger est monté comme source téléchargée de 017 (`MountLocation::Url`) et son contenu entier est mis dans le **plan d'installation d'avance** de 017 (§3.41 de 017) ; les fichiers de l'application suivent §3.23 | `update.progress` |
+| `ready` | tout est là et vérifié ; le manifeste neuf est écrit **à côté** de l'actif (`game.t3dm.next`) par l'écriture durable (D-12) | `update.ready` |
+| `active` (au lancement suivant) | la façade trouve `game.t3dm.next` valide, l'échange avec `game.t3dm` (renommage durable), garde l'ancien sous `game.t3dm.previous` | `update.applied` |
+
+- **Reprise** : une coupure à toute étape laisse l'ancien état actif ; le cache d'installation de 017 rejoue
+  son journal (017 §3.40) ; `update.run` reprend où il en était.
+- **Retour** : si le lancement qui suit l'échange échoue avant la première image deux fois de suite
+  (compteur écrit dans `<data>/<data_folder>/update/state.json`), le lancement suivant reprend
+  `game.t3dm.previous` et le dit (`update.rolled_back`). Réglage `update.rollback_after_failed_boots`
+  (défaut 2).
+- **Pendant le jeu** : débit plafonné par 017 (`io.download.install_share_in_play`) ; aucune image ne
+  l'attend (D15).
+- **Quand** : `update.check_policy` (`on_launch` par défaut : une lecture du manifeste au lancement, en
+  fond ; `manual` : seulement par `update.run`).
+- **Attente des brevets** : le lot `jeu-livre-mise-a-jour` emploie la source téléchargée et le cache
+  d'installation de 017, dont le lot `io-telechargement` attend la lecture du conseil (DEC-214, DEC-336).
+
+### 3.22 La livraison aux boutiques (Steam, Epic, Xbox PC, consoles)
+
+Les boutiques calculent leur propre delta, sous leurs propres brevets (024 §6.1 point 7). Nous leur
+livrons des **fichiers ordinaires** : le dossier de §3.10 de la partie 027, avec les conteneurs de base et
+les parties de correctif côte à côte, et `game.t3dm`.
+
+- **La même mise en page sert les deux canaux.** Une partie de correctif est un fichier **neuf** : pour la
+  boutique, le delta d'une livraison est ce fichier, le manifeste et le paquet de démarrage ; aucun fichier
+  existant ne change. La boutique n'a rien à découper dans un gros fichier modifié.
+- **Aucun remplissage** pour une grille de boutique (022 §6.3).
+- **Une fusion** change les fichiers de base : elle se fait rarement, à une version majeure de préférence.
+- Le module `update` n'est pas pris (marque du projet par canal : `project.bundle.channel` vaut `direct`,
+  `steam`, `epic`, `xbox_pc`, `store`, ou le nom d'une console ; un canal de boutique retire `update` du
+  binaire par `project.module.set` au moment de la préparation, si l'auteur l'a pris).
+
+| L'app de référence fait | Nous faisons | Gain attendu | Banc |
+|-------------------------|--------------|--------------|------|
+| archive de correctif nommée, priorité par le nom, paquets entiers changés ; une boutique lui conseille un remplissage à 1 Mio et un outil externe (022 §6.1 [S11, S12]) | partie neuve à priorité explicite, étendues changées seulement, aucun remplissage | delta de boutique et delta de notre canal de l'ordre des étendues changées | `bench/delta-livraison` : octets du delta d'une boutique simulé (grille fixe de 1 Mio sur nos fichiers) et de notre canal |
+
+### 3.23 Les fichiers de l'application sur notre canal
+
+Le manifeste porte la liste `app_files` (demande D-6, champ ajouté au manifeste de 018) : pour chaque
+fichier de l'application de la plateforme, chemin relatif, taille, empreinte BLAKE3, sorte (`executable`,
+`resource`), et la liste des correctifs offerts (`from` empreinte → fichier `.zst`).
+
+Ordre d'application, dans l'état `installing` :
+
+1. télécharger chaque fichier dont l'empreinte a changé : le correctif s'il existe pour l'empreinte
+   installée, sinon le fichier entier ;
+2. reconstruire dans un **dossier neuf** à côté de l'application (`<Nom>.app.next/` ou `<nom>.next/`) ;
+   vérifier l'empreinte de chaque fichier obtenu contre `app_files` ; une erreur jette le dossier neuf ;
+3. à `ready`, l'échange se fait par renommages : l'application courante devient `.previous`, la neuve
+   prend sa place ; sous Windows, l'exécutable en cours se renomme (le système le permet), jamais il ne
+   s'écrase ;
+4. la signature du système reste valable : le fichier obtenu a **les mêmes octets** que le fichier signé et
+   notarisé de la livraison N (son empreinte le prouve) ; aucun fichier n'est signé chez le joueur.
+
+### 3.24 Le correctif de l'exécutable (DEC-344)
+
+- **Fabrication** (chez l'auteur, `project.patch.generate`) : pour chaque exécutable, et pour chacune des
+  `project.patch.exe_from_versions` dernières livraisons (défaut 3), un correctif `zstd` qui prend
+  l'ancien fichier comme **préfixe de référence** (le mécanisme de `zstd --patch-from`), niveau
+  `project.patch.exe_level` (défaut 19 ; l'étude mesure 7,57 % de la taille au niveau 21, 022 §6.2 [S15]),
+  fenêtre `window_log` = log2 de la taille de l'exécutable arrondie au-dessus ; par `compress_with_prefix`
+  de `t3dd_zstd_c_bridge` sous l'option `encode` (demande D-11).
+- **Application** (chez le joueur, `update`) : `decompress_with_prefix` (D-11), en flux, mémoire bornée par
+  la fenêtre (§3.12 de la partie 027) ; résultat vérifié par BLAKE3.
+- **Repli** : un correctif absent ou une empreinte fausse → le fichier entier.
+- **Aucune portion, aucun seuil** : un seul flux sur le fichier entier (hors de US 12,003,580).
+- **Gain attendu** : la taille d'un correctif d'exécutable est publiée par `bench/delta-livraison` ; seuil
+  visé : ≤ 15 % de l'exécutable entre deux versions correctives d'un même jeu d'essai (pari, à mesurer).

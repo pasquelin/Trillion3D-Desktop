@@ -57,7 +57,7 @@ diffèrent des défauts et sa machine (DEC-148).
 
 ### 12.4 Tests
 
-Les tests sont nommés dans chaque partie : §3.7.13 (le pas), §3.8.11 (requêtes), §3.9.9 (événements),
+Les tests sont nommés dans chaque partie : §3.7.13 (le pas), §3.8.18 (requêtes), §3.9.8 (événements),
 §3.10.5 (filtrage et capteurs), §3.11.6 (matériaux), §3.12.8 (déterminisme et rejeu), §3.13.7
 (personnages), §3.18.1 (poupées, véhicules, destruction, terrain, eau). S'y ajoutent :
 
@@ -223,8 +223,8 @@ seul à la fois, comme en P1. Noms en français, préfixés `physique-`.
 | `physique-interface-solveur` | `SolverBackend`, types, solveur d'essai, tests de contrat | `crates/t3dd_physics_solver/**` | `physique-squelettes` | `test_solver_matches_contract` ; C-2 du solveur d'essai |
 | `physique-pont-solveur` | le solveur retenu derrière l'interface ; adaptateur de tâches ; arène ; si C ou C++ : la crate-frontière et son dossier d'`unsafe` | `crates/t3dd_physics_backend/**` | `physique-banc-moteurs`, `physique-interface-solveur` | `backend_matches_contract` ; `physics_creates_no_thread` ; `physics_hash_same_on_x86_and_arm` |
 | `physique-filtrage-et-materiaux` | canaux, profils, réponses, table de matériaux, combinaison, zones, commandes `physics.channel.*`, `physics.profile.*`, `physics.filter.check`, `physics.material*` | `crates/t3dd_physics_rules/**` | `physique-interface-solveur` | §3.10.5 et §3.11.6 |
-| `physique-index-et-requetes` | index à deux niveaux, instantanés, porte, commandes `physics.query.*` | `crates/t3dd_physics_query/**` | `physique-interface-solveur`, `physique-filtrage-et-materiaux` | §3.8.11 ; `prep-physique-requetes` |
-| `physique-evenements-et-capteurs` | événements, ensemble des paires, test de balayage, `physics.contact.list` | `crates/t3dd_physics_events/**` | `physique-index-et-requetes` | §3.9.9 ; `prep-physique-evenements` |
+| `physique-index-et-requetes` | index à deux niveaux, instantanés, porte, commandes `physics.query.*` | `crates/t3dd_physics_query/**` | `physique-interface-solveur`, `physique-filtrage-et-materiaux` | §3.8.18 ; `prep-physique-requetes` |
+| `physique-evenements-et-capteurs` | événements, ensemble des paires, test de balayage, `physics.contact.list` | `crates/t3dd_physics_events/**` | `physique-index-et-requetes` | §3.9.8 ; `prep-physique-evenements` |
 | `physique-corps-et-pas` | composants, régions, entrée et sortie, sommeil, capacités, liaisons, rupture, plasticité, champ de hauteur, flottaison, collisionneurs d'effets, systèmes du pas, commandes `physics.body.*`, `physics.force.add`, `physics.impulse.add`, `physics.shape.*`, `physics.constraint.*`, `physics.region.*`, `physics.island.list`, `physics.heightfield.set` | `crates/t3dd_physics_bodies/**` | `physique-index-et-requetes`, `physique-evenements-et-capteurs` | §3.7.13 ; `sleeping_world_costs_nothing` (sur le solveur d'essai) |
 | `physique-rejeu-par-ilot` | historique, choix des îlots, corps suivis, empreinte, `physics.hash.get`, `physics.resim.*`, `physics.state.export` | `crates/t3dd_physics_replay/**` | `physique-corps-et-pas` ; vue « au pas k » de l'ECS (question 3) | §3.12.8 |
 | `physique-personnages` | personnages rapide et simulé, présentation tardive, `physics.character.*` | `crates/t3dd_physics_character/**` | `physique-corps-et-pas` | §3.13.7 |

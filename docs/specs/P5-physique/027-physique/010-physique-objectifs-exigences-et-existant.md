@@ -9,8 +9,9 @@ Index : [physique](009-physique-sommaire-et-validation.md)
   formes, liaisons, matériaux, filtrage, sommeil, détection continue.
 - Il place cette physique **dans le pas fixe** de la boucle de P1, comme un ensemble de systèmes de
   l'ECS. Aucun fil à elle. Aucun rappel de jeu dans le pas.
-- Il fixe **l'interface** entre le moteur et le solveur de corps rigides. Le solveur se choisit par
-  le banc `prep-physique-moteurs` (DEC-175). Jolt est le candidat de DEC-298.
+- Il branche **le module Jolt du dépôt partagé avec le web** (DEC-296, DEC-346), où vivent la rupture,
+  la déformation et le mélange. Le banc `prep-physique-moteurs` en donne les chiffres. Une interface à
+  nous (`SolverBackend`) sépare nos couches du module, pour les tester avec un moteur d'essai.
 - Il écrit **à nous** tout ce que le jeu voit : la porte des requêtes et son index, les événements,
   la table de matériaux, le filtrage, le rejeu par îlot, les personnages, les poupées, les véhicules.
 - Il rend la physique **rejouable** : ordre canonique, photo sans état caché, empreinte d'état,
@@ -30,7 +31,7 @@ Index : [physique](009-physique-sommaire-et-validation.md)
 | L'évaluation de l'animation, le mélange final, le reciblage | animation (P6) ; ce design donne la pose physique et reçoit la pose cible |
 | Les solveurs de tissu, de cheveux, de fluides sur GPU | effets (P6) ; ce design fixe leur contrat |
 | La grille de perception des foules | P6 (DEC-334) ; c'est l'index de cases unique du monde (`ecs.md`, P6) |
-| La cuisson des assets en général | P4 ; ce design donne la fonction de cuisson des formes |
+| La cuisson des assets en général | P4 (spec 018) ; ce design donne la sorte de cuisson `physics` (`CookKind`) |
 | L'éditeur d'asset de poupée | P8 ; sur les commandes de ce design |
 
 ### 1.3 Ce qui est mieux qu'Unreal, mesurable
@@ -65,9 +66,9 @@ spec, sections 11 et 13. Trois gains portent l'essentiel :
 | `EX-12` jamais un objet détruit sans le dire | identifiants générationnels ; fin des paires émise à la destruction | §3.9 |
 | `EX-13` déclencheurs dans la simulation, jamais manqués | capteurs, plus test de balayage | §3.10 |
 | `EX-14` rappels purs et rejouables | aucun rappel de jeu ; extensions par systèmes prédits à entrées datées | §3.7.5 |
-| `EX-15` forcer ou couper le déterminisme, coût annoncé | `physics.determinism` (build) ; coût mesuré par `prep-physique-determinisme` | §3.12 |
+| `EX-15` forcer ou couper le déterminisme, coût annoncé | le niveau suit `math.deterministic` (`core.md`, build) ; coût mesuré par `prep-physique-determinisme` et dit par `physics.status` | §3.12 |
 | `EX-16` rejeu borné, par îlot, branchable par le réseau | rejeu par îlot dans les rafales de P1 ; fenêtre de P1 | §3.12 |
-| `EX-17` pause, pas, couper sans arrêter | `frame.pause`, `frame.step` (P1) ; `physics.disable` | §9 de la tête |
+| `EX-17` pause, pas, couper sans arrêter | `frame.pause`, `frame.step`, `module.disable`, `system.disable` (P1) | §9 de la tête |
 | `EX-18` créations en masse sans bloquer la frame | lots de création, triés, appliqués à l'entrée du pas ; arbres fixes cuits | §3.7.2, §3.8 |
 | `EX-19` positions `f64` sans perte | `WorldPosition` dans l'ECS ; région `f32` placée en `f64` | §3.5 |
 | `EX-20` tout joignable par commande | §9 de la tête | §9 |
@@ -76,16 +77,16 @@ spec, sections 11 et 13. Trois gains portent l'essentiel :
 | `EX-23` détection continue par corps, limites dites | qualité de mouvement par corps, passage automatique, limites documentées | §3.7.7 |
 | `EX-24` capteurs, coût annoncé, statiques au choix, balayage pour les rapides | trois sortes de capteurs, coût dit, test de balayage | §3.10 |
 | `EX-25` squelette physique par données | asset de poupée cuit ; profils nommés | §3.14 |
-| `EX-26` rupture, plasticité, projection, poids de mélange | rupture, plasticité, mélange au-dessus du solveur (DEC-296) ; projection : question au mainteneur | §3.14, §13 |
+| `EX-26` rupture, plasticité, projection, poids de mélange | rupture, déformation (plasticité) et mélange dans le dépôt partagé du module Jolt (DEC-296, DEC-346) ; projection retirée, des sous-pas par îlot la remplacent (DEC-345, DEC-264) | §3.14, §13 |
 | `EX-27` personnage à pas fixe, état entier, requêtes en lot, interpolation séparée | §3.13 | §3.13 |
-| `EX-28` modes, couches, effets, modificateurs ; une commande par pas | §3.13 | §3.13 |
+| `EX-28` modes, couches, effets, modificateurs ; une commande par pas | le besoin est tenu par nos propres catégories : régime d'appui, apports de vitesse, sauts d'état, paramètres de corps ; une seule action datée par pas | §3.13 |
 | `EX-29` données cuites séparées, adressées par contenu, identiques entre architectures | §3.19 | §3.19 |
 | `EX-30` comparaison au pas enregistré, seuils globaux et par corps, profondeur par la latence | §3.12.5 | §3.12 |
 | `EX-31` synchronisation des pas sans dilatation visible du temps | renvoi P9 (synchronisation) ; la physique ne dilate rien | §2.4 |
 | `EX-32` instantané restaurable, identifiants stables, coût selon les corps utiles | sauvegarde filtrée par îlot ; identifiants canoniques | §3.12 |
 | `EX-33` sommeil en unités physiques, corps libre jamais figé | secondes et m/s ; corps sans contact ne dort pas | §3.7.8 |
 | `EX-34` ordre de résolution indépendant de l'ordre de création | identifiants du solveur donnés dans l'ordre des identités stables | §3.12.2 |
-| `EX-35` monter en cœurs sur un seul îlot, ou dire la limite | découpe du solveur retenu ; limite mesurée et dite | §3.7.4 |
+| `EX-35` monter en cœurs sur un seul îlot, ou dire la limite | découpe des grands îlots par Jolt ; régions en parallèle ; limite mesurée et dite | §3.7.4 |
 | `EX-36` jamais attendre un rappel du fil du jeu | aucun rappel | §3.7.5 |
 | `EX-37` contenu non cuit refusé ou cuit hors de la frame | §3.19 | §3.19 |
 
@@ -98,7 +99,7 @@ spec, sections 11 et 13. Trois gains portent l'essentiel :
 | `Q-3` une copie ou deux ? | Deux copies légères, échangées par lots, lues sans verrou (DEC-330) | §3.4 |
 | `Q-4` verrou, instantané ou copie à la demande ? | Instantané versionné de l'index, lu sans verrou ; l'ECS est lu par ses emprunts vérifiés | §3.8 |
 | `Q-5` requêtes des composants de mouvement ? | Lots parallèles par pas, avec un nombre fixe d'itérations par personnage pour le prédit ; budget pour le non prédit (DEC-330) | §3.13 |
-| `Q-6` qui possède l'accélérateur ? | Un index à nous à deux niveaux ; l'arbre du solveur en repli si le banc le montre aussi bon (DEC-334) | §3.8 |
+| `Q-6` qui possède l'accélérateur ? | Un index à nous à deux niveaux ; l'arbre de Jolt en repli si le banc le montre aussi bon, et seulement hors du brevet US 7,940,265 (DEC-334, §8 de la tête) | §3.8 |
 | `Q-7` où détecter les déclencheurs ? | Dans la simulation : corps capteurs, plus test de balayage pour les corps rapides (DEC-330) ; reliés à l'ECS par les événements de l'anneau | §3.10 |
 | `Q-8` forme des événements ? | Tableaux par pas, triés par paire, sans rappel ; ensemble des paires dans la photo (DEC-334) | §3.9 |
 | `Q-9` déterminisme de Jolt ? | Option de compilation dans les modules qui prédisent ou rejouent (DEC-298) ; « même binaire » ailleurs (DEC-176) ; coût mesuré | §3.12 |
@@ -108,7 +109,7 @@ spec, sections 11 et 13. Trois gains portent l'essentiel :
 | `Q-13` combinaison des matériaux ? | Table à identifiants 16 bits, moyenne pondérée, modes explicites, exceptions par paire, un seul frottement, zones cuites, sommeil en secondes (DEC-334) | §3.11 |
 | `Q-14` hiérarchie des horloges, pause ? | Horloges de `frame.md` ; la physique lit `SimClock` ; en pause, aucun pas, aucun coût | §3.7 |
 | `Q-15` trois réponses ? | Oui, par canal, avec profils nommés (DEC-296 (2)) | §3.10 |
-| `Q-16` rupture, plasticité, projection, mélange ? | Rupture, plasticité, mélange : ajoutés (DEC-296 (1)). Projection : proposée retirée, remplacée par sous-pas et priorités ; décision du mainteneur demandée (DEC-264) | §3.14, §13 |
+| `Q-16` rupture, plasticité, projection, mélange ? | Rupture, déformation, mélange : dans le dépôt partagé (DEC-296 (1), DEC-346). Projection : retirée, accordé par le mainteneur (DEC-345, DEC-264) ; sous-pas par îlot à la place | §3.14, §13 |
 | `Q-17` un ou deux mouvements de personnage ? | Deux, un rapide à requêtes et un simulé (DEC-296 (3)), écrits par nous (DEC-176) | §3.13 |
 | `Q-18` prédiction active par défaut ? | Oui dans les modules réseau (DEC-296 (4)) | §3.12 |
 | `Q-19` quelle option de déterminisme ? | Celle de DEC-298 (1), avec cuisson identique partout | §3.12, §3.19 |
@@ -135,7 +136,9 @@ spec, sections 11 et 13. Trois gains portent l'essentiel :
 | DEC-154 : maths de `t3dd_math` dans les systèmes prédits | toute notre arithmétique prédite passe par `t3dd_math` | §3.12 |
 | DEC-173 : répartiteur CPU/GPU | effets sur GPU, version processeur à budget réduit | §3.17 |
 | DEC-174 : jeu sur processeur, effets sur GPU sans retour | §3.17 | §3.17 |
-| DEC-175 : choix par banc, Rust sûr d'abord | `SolverBackend` ; §10 | §3.3 |
+| DEC-175 : banc avant P5 | lu sous DEC-296 et DEC-346 : le banc donne les chiffres de Jolt, Rapier et PhysX en repère | §10 de la tête |
+| DEC-345 : ragdolls par sous-pas, lecture « au pas k » en P5, véhicules à chaque sous-pas, contact rejoué et non rejoué compté | §3.14, §3.12, §3.15 | — |
+| DEC-346 : moteur sur toutes les plateformes ; module Jolt partagé ; Box3D hors du choix | §10 de la tête | — |
 | DEC-176 : 120 Hz, déterminisme même binaire, contrôleur à nous, véhicules en module éteint | §3.7, §3.12, §3.13, §3.15 | — |
 | DEC-296 : dépôt partagé de Jolt, rupture, déformation, mélange ; trois réponses ; deux mouvements ; prédiction active | §3.3, §3.10, §3.13, §3.14, §3.12 | — |
 | DEC-298 : déterminisme Jolt dans les modules qui prédisent ; un système en double précision (révisé par DEC-330) | §3.12 ; §3.5 | — |
@@ -185,7 +188,13 @@ physique prend, d'où, et ce qu'elle n'écrit donc pas.
 | Positions `f64`, `Placement`, `GlobalPlacement` | `ecs.md` §3.12 ; `t3dd_math::WorldPosition` | position canonique des corps | aucun type de position à elle |
 | Boîtes, rayons, sphères, plans, tirage Philox, option `deterministic` | `t3dd_math` (`Aabb`, `Ray`, `Sphere`, `Plane`, `draw`, `transcendental`) | bornes de l'index, rayons d'entrée, graines de destruction | aucune bibliothèque de maths à elle (DEC-072) |
 | Tâches à charge fixe, enfants d'un nœud, bandes, vol par domaine | `ordonnanceur.md` §3.7, §3.23 | les tâches du solveur sont des enfants du nœud ; les arbres fixes se construisent en bande `Deferred` | aucun pool de fils |
-| Arènes par tâche, compteur d'allocations d'essai | `t3dd_alloc` (`core.md`) | allocateur temporaire du solveur ; tests C-2 | aucun allocateur à elle |
+| Arènes par fil et prêts par tâche (`WorkerArena`, `TaskScratch`), compteur d'allocations d'essai | `t3dd_alloc` (`crates/t3dd_alloc/src/arena.rs`) | allocateur temporaire du moteur physique ; tests C-2 | aucun allocateur à elle |
+| Empreinte du monde, par composant | `ecs.md` (`world.get_fingerprint`, `crates/t3dd_ecs/src/fingerprint/mod.rs`) | l'empreinte du moteur physique est un composant prédit, couvert par elle (§3.12.6) | aucune commande d'empreinte à elle |
+| Couper un système, un module | `ecs.md` (`system.disable`), `core.md` (`module.disable`) | couper la physique sans arrêter le monde (EX-17) | aucune commande à elle |
+| Rejeu depuis un pas | `frame.md` (`frame.resim.run`) | provoquer un rejeu par îlot pour un essai | aucune commande à elle |
+| Catégories du dessin de débogage | `reglages.md` (famille `debug.*`, `debug.draw.<catégorie>.enabled`) | catégories `debug.draw.physics_*` | aucun réglage de dessin à elle |
+| Cuisson par sorte, clé d'action, empreinte de contenu | spec 018 (`CookKind`, `ActionKey`), `t3dd_collections` (`ContentHash`) | la sorte `physics` (§3.19) | aucune clé de cuisson à elle |
+| Lecture « au pas k » du monde, un seul historique | `ecs.md`, avancée de P9 à P5 (DEC-345) | état des corps suivis et état interne du moteur au pas k | aucun historique à elle |
 | Registre de réglages, relevé des réglages `simulation` | `reglages.md` (`t3dd_settings`) | tous les réglages `physics.*` | aucun fichier de réglages à elle |
 | Registre de commandes, trois surfaces, essai à blanc, annulation | `commandes.md` (`t3dd_command`) | toutes les commandes `physics.*` | aucune console à elle |
 | Modules au choix, faits du matériel, modules bloqués | `core.md` §3.2, §3.6 | modules `physics`, `vehicle`, `destruction` ; effets GPU bloqués sans le matériel | — |
@@ -200,14 +209,14 @@ physique prend, d'où, et ce qu'elle n'écrit donc pas.
 | position canonique d'un corps (`Placement`, `f64`) | ECS (P1) | rendu, son, IA, réseau, physique | système prédit `physics.collect` pour les corps dynamiques actifs ; le jeu, par commande datée, pour les cinématiques et les téléportations |
 | vitesses, sommeil d'un corps (`BodyMotion`) | `t3dd_physics_bodies` (composant de l'ECS) | jeu, réseau, animation | `physics.collect` |
 | état complet du solveur (masses, inerties, contacts, démarrage à chaud) | `t3dd_physics_backend` (copie de simulation) | la physique seule | le solveur, dans le pas |
-| formes cuites | P4 (assets), format donné par `t3dd_physics_cook` | solveur, index | la cuisson |
+| formes cuites | P4 (spec 018), sorte `physics` écrite dans `t3dd_physics_cook` | moteur physique, index | le cuiseur de P4 |
 | index des requêtes (arbres fixes et arbre actif) | `t3dd_physics_query` | tout fil, par lot | `physics.index_publish` ; construction des arbres fixes en fond |
 | table de matériaux, exceptions par paire | `t3dd_physics_rules` (ressource prédite du monde) | solveur (combinaison), requêtes, son, effets | commandes datées |
 | canaux, profils | `t3dd_physics_rules` (ressource prédite) | solveur, requêtes | commandes datées |
 | ensemble des paires en contact | `t3dd_physics_events` (ressource prédite) | événements, réseau, éditeur | `physics.events` |
 | files d'événements | ECS (anneau, P1) | tout système, commandes | `physics.events` |
 | régions de simulation | `t3dd_physics_bodies` | commandes, éditeur | `physics.regions` (daté) |
-| historique des îlots (état du solveur par îlot et par pas) | `t3dd_physics_replay` | rejeu par îlot | `physics.history` |
+| état interne du moteur des îlots actifs d'un pas | ressource prédite du monde `SolverState`, gardée par la photo du monde (DEC-345) | rejeu par îlot | `physics.solver_state` |
 | état d'un personnage | `t3dd_physics_character` (composant prédit) | animation, caméra, réseau | `physics.characters` |
 | poses cibles et poids d'une poupée | animation (P6) écrit, `t3dd_physics_ragdoll` déclare le composant | `physics.ragdolls` | animation |
 | pose physique d'une poupée | `t3dd_physics_ragdoll` | animation | `physics.ragdolls` |
@@ -225,10 +234,10 @@ de son propriétaire. Aucune n'est un changement de promesse.
 
 | Design | Demande | Pourquoi |
 |--------|---------|----------|
-| `ecs.md` (P1) | une **lecture en vue « au pas k »** d'un composant prédit, dans la fenêtre de la photo, sans toucher l'état courant ; prévue pour P9 (compensation de latence, `ecs.md` §3.17), à livrer dès P5 | le rejeu par îlot fait suivre aux corps non rejoués leur trajectoire enregistrée (§3.12.4) ; sans cette vue, la physique devrait garder un second historique (doublon) |
+| `ecs.md` (P1) | la **lecture en vue « au pas k »** d'un composant ou d'une ressource prédits, dans la fenêtre de la photo, sans toucher l'état courant : avancée de P9 à P5 par DEC-345 | le rejeu par îlot lit l'état des corps suivis et l'état interne du moteur au pas k (§3.12.4) ; un seul historique, celui du monde |
 | `ecs.md` (P1) | rien d'autre : `RollbackCopy` à capacité fixe suffit pour l'ensemble des paires, la table de matériaux et les profils | — |
 | `frame.md` (P1) | une famille `physics_solve` déclarée par le module `physics`, prédite, à quota fixe ou relevé par l'autorité (déjà prévu, §3.16 point 9) | dégradation douce rejouable |
-| `frame.md` (P1) | rien d'autre : la fonction de présentation tardive du personnage passe par le trait de §3.12 | — |
+| `frame.md` (P1) | rien d'autre : la fonction de présentation tardive du personnage passe par le trait de §3.12 ; le rejeu d'essai passe par `frame.resim.run` | — |
 | `core.md` (P1) | inscrire `physics` (déjà nommé), `vehicle`, `destruction` dans la table des modules avec leurs domaines (déjà dans la table §3.2) ; inscrire les nouvelles crates par `tools/crates.tsv` | — |
 | `ordonnanceur.md` (P1) | rien : l'adaptateur de tâches est écrit ici, sur les tâches à charge fixe et l'imbrication (§3.7, §3.23 point 9) | — |
 | terrain (P6) | donner les tuiles de hauteur cuites et la valeur de trou unique ; appeler `physics.heightfield.set` pour une retouche | collision en place (EX-11) |
@@ -238,7 +247,7 @@ de son propriétaire. Aucune n'est un changement de promesse.
 | effets (P6) | lire la liste des collisionneurs d'effets ; jamais écrire la physique de jeu ; écarter les brevets du §8 | DEC-174 |
 | réseau (P9) | appeler `choose_replayed_islands` avant une rafale ; porter le lissage visuel des corrections, générique à tout composant répliqué | §3.12 |
 | éditeur (P8) | l'éditeur d'asset de poupée, sur les commandes de §9 | — |
-| cuisson (P4) | appeler `t3dd_physics_cook` pour chaque forme ; garder la clé de cuisson de §3.19 | EX-29 |
+| cuisson (P4, spec 018) | inscrire la sorte `physics` (`CookKind`) de `t3dd_physics_cook` dans la table des sortes ; classe `Identical` (018 EX-36, DEC-298) | EX-29 |
 
 ## 2.8 Ce qui est repris de la spec comme barre à dépasser
 
@@ -260,12 +269,12 @@ forme, et dit comment il le dépasse.
 | modification de contacts | combinaison de matériaux, échelles de masse, troisième réponse, par la table |
 | commandes à usage unique | actions datées de P1 |
 | cible cinématique | `target_pose` |
-| historique borné, resimulation par îlot | rejeu par îlot dans la fenêtre de P1 |
+| historique borné, resimulation par îlot | rejeu par îlot dans la fenêtre de la photo du monde, sans historique à nous (DEC-345) |
 | pause, pas à pas | P1 |
 | visualisation par canaux, enregistrement | dessin commun, rejeu de P1, empreinte d'état |
-| un asset physique par squelette, profils, paires sans collision | asset de poupée cuit, profils, table fixe de paires |
-| cuisson par contenu | clé de cuisson qui inclut le solveur et le format, identique entre architectures |
-| successeur modulaire du mouvement | modes, couches, effets, modificateurs, une commande par pas |
+| un asset physique par squelette, profils, paires sans collision | asset de ragdoll cuit, profils, table fixe de paires |
+| cuisson par contenu | la sorte `physics` de la cuisson de P4 : clé d'action et empreinte de contenu de la spec 018, résultat identique entre architectures |
+| successeur modulaire du mouvement | l'idée « l'état ne change que par des voies déclarées » ; nos catégories viennent du besoin physique (§3.13.3), une action par pas |
 | comparaison au pas passé, niveaux de détail, synchronisation | comparaison au pas enregistré, vitesses actives ; synchronisation à P9 |
 | seuils par corps | seuils par corps, réglables |
 

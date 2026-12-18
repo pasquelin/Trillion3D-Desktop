@@ -1,0 +1,229 @@
+# Terrain et végétation — 3.21 à 3.28 Le rendu du sol : nœuds, paquets, fondu, source, matière, texture virtuelle, horizon, repos
+Index : [Sommaire et validation](020-terrain-et-vegetation-sommaire-et-validation.md)
+
+**Les choix de ce chapitre face à Unreal**
+
+| Unreal fait (`001`) | Nous faisons | Gain attendu | Banc |
+|---|---|---|---|
+| niveau continu par section, calculé sur le processeur et envoyé à chaque image, pour chaque vue (flux B, TVG-F1) | quadtree parcouru sur la carte, un lancement par niveau ; rien si la vue et le sol sont immobiles | 0 µs de processeur par image ; 0 passe à l'arrêt | `bench/terrain`, `still_terrain_submits_nothing` |
+| élimination par tuile de 4 × 4 mailles, champ de vision seul, boîte de la hauteur de toute la section, coupée avec les ombres virtuelles (TVG-F22) | boîte par paquet de 8 × 8 mailles, deux phases d'occlusion de `014`, jamais coupées | triangles cachés derrière une colline écartés (≥ 30 %, à mesurer) | `bench/terrain` (« vallée ») |
+| un dessin par niveau et par composant | les paquets du sol vont dans la liste visible ; quatre dessins par phase pour toute la scène | dessins indépendants de l'étendue | `draw_count_does_not_grow_with_instances` |
+| fondu entre niveaux sur une bande au bord de chaque section (0,1 de la section) | fondu de chaque sommet vers la grille parente, par la distance (CDLOD) | aucune bande, aucune fissure | `seams_bit_exact_all_level_pairs` |
+| terrain dessiné jusqu'à cinq fois (classique, grille fixe pour textures virtuelles, eau, éclairage global, géométrie virtualisée) (TVG-F17) | une seule représentation, pour l'image, les ombres, les rayons (`022`) | moins de dessins, aucune divergence | compte des passes |
+| couches mélangées dans un graphe de l'auteur, une lecture par couche (CL-4) | indices de 16 bits, quatre voisins, mélange par hauteur ; texture virtuelle quand elle existe | coût de pixel constant | `prep-terrain-matiere` |
+| ombres lointaines par cartes d'ombre seules | horizon cuit, lu par la tranche lointaine de `024` | ombre des montagnes jusqu'à 20 km pour un coût fixe | `B-terrain-horizon` |
+
+### 3.21 Le choix des nœuds sur la carte (EX-4, T-RND-1)
+
+**Le nœud.** Une tuile de niveau k est découpée en nœuds de `terrain.lod.node_quads` × `terrain.lod.node_quads` mailles
+(32 par défaut : 4 × 4 nœuds par tuile de 128 mailles). Un nœud de niveau k a pour côté `32 × pas × 2^k` (16 m au
+niveau 0 à 0,5 m). Le quadtree des nœuds traverse les tuiles : les quatre enfants d'un nœud de niveau k+1 sont des
+nœuds de niveau k, dans la même tuile ou dans l'une des quatre tuiles enfants.
+
+**Les portées** (forme de CDLOD, Strugar, JGT 14(4), 2009, https://doi.org/10.1080/2151237X.2009.10129287 ; code public
+https://github.com/fstrugar/CDLOD, lu le 2026-12-18) :
+
+- l'angle d'un pixel de la vue : `θ = 2 · tan(fov_y / 2) / hauteur_en_pixels` ;
+- la portée du niveau 0 : `R_0 = pas_0 / (terrain.lod.quad_px × θ)` (une maille du niveau 0 fait `quad_px` pixels à la
+  distance `R_0`) ; exemple : pas de 0,5 m, 3 px, 60° sur 1 440 lignes → `R_0 ≈ 229 m` ;
+- `R_k = R_0 × 2^k` ; le dernier niveau va jusqu'à `terrain.lod.view_distance_m` (20 km par défaut ; valeur par niveau
+  de rendu).
+
+**Le parcours**, un lancement de calcul par niveau (aucun fil persistant : la carte d'Apple ne garantit pas la
+progression entre groupes avant Apple11, `014` §3.10) :
+
+1. le niveau le plus haut place ses nœuds racines (ceux des tuiles de sommet résidentes) dans une liste ;
+2. pour chaque nœud de la liste du niveau k : si la boîte du nœud (bornes du §3.15) est à moins de `R_{k−1}` du point
+   de référence de la vue **et** si la tuile de ses enfants est résidente, il pousse ses quatre enfants dans la liste du
+   niveau k−1 ; sinon il est **retenu** au niveau k ;
+3. un nœud retenu passe le champ de vision (boîte) ; il écrit ses 16 paquets candidats dans la liste des candidats ;
+4. la liste du niveau suivant est lancée en indirect (arguments écrits par le niveau courant).
+
+**Le point de référence** est la caméra de la vue ; pour une vue `Shadow`, celui de la caméra principale
+(`terrain.lod.shadow_follows_main`, §3.11). **La condition de grain** de CDLOD (« une seule transition par nœud ») :
+`R_0 ≥ terrain.lod.min_range_nodes × diagonale d'un nœud du niveau 0`. Elle est vérifiée au chargement des réglages ; si
+elle est fausse, `R_0` est relevé et la raison est dite (`terrain.lod_range_raised`), jamais une fissure possible. Le
+démonstrateur de CDLOD fait de même : il avertit en mode de débogage.
+
+**Coût** : de l'ordre de quelques milliers de nœuds visités par vue ; un lancement par niveau (≤ 16). Far Cry 5 annonce
+≈ 0,1 ms pour son quadtree sur la carte (GDC 2018, matériel non nommé) : repère, pas une cible. Mesuré par `bench/terrain`.
+
+### 3.22 Le paquet de sol : 8 × 8 mailles (T-RND-2, `014` §3.7)
+
+Un paquet de sol est un carré de 8 × 8 mailles d'un nœud : **128 triangles et 81 sommets**, dans les bornes du format de
+`014` (au plus 128 triangles et 256 sommets). Un nœud a 16 paquets. Aucun paquet n'est stocké : sa géométrie se calcule
+depuis la tuile.
+
+- **Triangle t du paquet** (0 à 127) : maille `m = t / 2` ; ligne `m / 8`, colonne `m % 8` ; demi-maille `t % 2` ;
+  diagonale du damier (§3.13).
+- **Bornes** : à l'installation d'une tuile, une passe calcule, par paquet, les hauteurs minimale et maximale (deux
+  demi-flottants relatifs au décalage de la tuile : 256 paquets × 4 o = 1 Ko par tuile). Le paquet passe le champ de
+  vision et l'occlusion par sa boîte. Aucun cône de faces arrière : un sol vu par-dessous est rare et le test coûterait une
+  table de plus (mesuré par `bench/terrain` ; le cône s'ajoute si le banc le montre utile).
+- **Trous** : une maille trouée écarte ses deux triangles au sommet (§3.16).
+
+**L'entrée de la liste visible** (demande `R-TV-1`) : `source = terrain` (3 bits) ; le champ d'instance porte la **place
+de la tuile** dans l'atlas (14 bits : 16 384 tuiles résidentes au plus par terrain et par appareil, `terrain.atlas.max_tiles`)
+; le champ de paquet porte le nœud (4 bits), le paquet dans le nœud (4 bits) et le niveau k (5 bits). Le reste est à
+zéro.
+
+### 3.23 Les deux phases d'occlusion (`014` §3.10, TVG-F22)
+
+Le sol est le plus grand occulteur d'un monde ouvert : une colline cache une vallée. Il suit les deux phases de `014`.
+
+1. **Phase 1** : les paquets retenus dont le bit de visibilité de l'image d'avant est levé sont tramés d'abord. Les bits
+   vivent dans un historique de la vue, possédé par le graphe : un bit par paquet possible des tuiles résidentes (256 bits
+   par tuile, 32 o).
+2. **Pyramide** de `014`, sur la profondeur de la phase 1 (sol compris).
+3. **Phase 2** : tous les paquets candidats sont testés contre la pyramide de l'image courante ; ceux qui passent et n'ont
+   pas été tramés le sont ; chaque paquet reçoit son nouveau bit.
+
+**Un changement de niveau** rend les bits du nœud caducs pour une image (comme `014` le fait pour une instance) : la
+phase 1 prend alors tous les paquets du nœud s'il était visible. **Sur une carte à tuiles**, la politique de `014`
+(`two_phase` contre `single`) s'applique aussi au sol : aucune règle à part.
+
+### 3.24 Le fondu des sommets vers la grille parente (EX-2, D-1 de Trillion3D)
+
+**Le fondu** (CDLOD, adapté) : chaque sommet d'un paquet de niveau k a un facteur `m` dans [0, 1] :
+
+- `d` = distance du point de référence de la vue au point `(x, z, h_{k+1}(x, z))`, où `h_{k+1}` est la hauteur de la
+  tuile **parente**, lue en bilinéaire au même (x, z) ;
+- `m = clamp((d − R_k × (1 − f)) / (R_k × f), 0, 1)`, avec `f = terrain.lod.morph_fraction` (0,3 ; CDLOD conseille 15 à
+  30 %).
+
+**La position du sommet** : `(i, j)` ses indices dans la grille du niveau k ; `(i', j')` le sommet de la grille parente
+vers lequel il glisse (un sommet d'indice impair glisse vers son voisin pair, règle de CDLOD) ;
+
+- horizontale : `lerp((i, j), (i', j'), m)` mailles ;
+- verticale : `lerp(h_k(i, j), h_{k+1}(i'/2, j'/2), m)`, où `h_{k+1}(i'/2, j'/2)` est un **échantillon** de la tuile parente
+  (pas une interpolation : le sommet pair de la grille fine est un sommet de la grille parente, par la décimation du §3.15).
+
+**Pourquoi c'est sans fissure, au bit près.**
+
+1. Deux nœuds de même niveau partagent un sommet de bord : ils lisent la même hauteur de niveau k (règle des bords du
+   §3.14), la même hauteur parente (même tuile, ou bord de deux tuiles parentes, identique par la même règle) et calculent
+   le même `d` à partir des mêmes entrées : même `m`, même sommet.
+2. Un nœud de niveau k touche un nœud de niveau k+1 seulement à la distance `R_k`, où `m = 1` du côté fin : ses sommets
+   sont alors **exactement** ceux de la grille parente, hauteurs comprises (lues dans la tuile parente). Du côté grossier,
+   à cette distance, `m = 0` (le fondu du niveau k+1 ne commence qu'à `R_{k+1} × (1 − f)`, plus loin, pour `f < 0,5`).
+3. Aucun calcul ne dépend de l'ordre des fils ; les mêmes entrées donnent les mêmes bits.
+
+**Les essais** : `seams_bit_exact_all_level_pairs` place une caméra sur une grille de positions et de hauteurs, rend le sol
+en vue de référence, et compare les positions des sommets partagés, paire de niveaux par paire de niveaux (k, k) et
+(k, k+1), pour tous les k ; tolérance : zéro bit. `no_crack_pixel` rend une vue rasante sur un ciel blanc et un sol noir :
+aucun pixel blanc sous l'horizon du sol.
+
+**La normale** suit la même règle : `lerp` entre la normale de la tuile de niveau k et celle de la tuile parente, puis
+normalisée ; la normale de coin est la même pour les quatre tuiles d'un coin (calculée depuis les hauteurs de bord,
+identiques). **La couture d'ombrage** de Trillion3D (D-1) disparaît : aucun côté n'a de normale propre.
+
+**La vitesse** (`014` §3.15, T-RND-43) : la position d'avant d'un sommet est celle du `m` de l'image d'avant (point de
+référence de l'image d'avant, matrices de la vue) : un sommet qui glisse a une vitesse vraie, l'agrandisseur ne la prend pas
+pour un objet immobile.
+
+### 3.25 La source de géométrie et la matière du sol (EX-9, Q-3, Q-4, DEC-342, TVG-F12, TVG-F17)
+
+**La source `terrain`** (déclarée par `GeometrySourceDecl`, `R-TV-1`) donne à `014` :
+
+| Fonction Slang | Ce qu'elle rend |
+|---|---|
+| `terrain_triangle(entry, tri)` | les trois positions relatives à la caméra (§3.20), après fondu |
+| `terrain_previous_triangle(entry, tri)` | les mêmes à l'image d'avant (vitesse) |
+| `terrain_surface_key(entry, tri)` | la clé de surface : classe `standard` (ou `wet` si `wetness_at` n'est pas nul, choix de `015`), programme `terrain_ground` |
+| `terrain_raster_group()` | opaque, une face |
+
+**La matière : le programme `terrain_ground`** (interface de `015` §3.20, `evaluate(SurfaceInput, record, params)`) :
+
+1. lit les quatre échantillons d'indice qui entourent le pixel (grille du niveau dessiné, poids bilinéaires `w_i`) et, si
+   la tuile l'a, le second indice et son poids ;
+2. pour chaque indice distinct (quatre au plus), évalue la matière de `015` (`sample_material_texture` : couleur, normale,
+   rugosité, métal, occlusion) en coordonnées du monde (projection sur trois plans si l'entrée de palette le demande et si
+   la pente dépasse `terrain.material.triplanar_slope_deg`) ;
+3. mélange par hauteur : `w_i' = w_i × max(ε, a_i + h_i − max_j(a_j + h_j) + b)`, avec `a_i` le relief de mélange
+   (`height_blend`), `h_i` la carte de hauteur de la matière, `b = terrain.material.blend_band` ; puis normalise (forme
+   publiée par Far Cry 5 : « quatre échantillons voisins, mélange par hauteur », GDC 2018 ; la formule exacte est à
+   nous) ;
+4. ajoute la teinte lente (`tint_variation` × bruit du monde, Philox, §3.47) ;
+5. ajoute l'estampe des plantes basses (§3.42) et la teinte de couvert de l'herbe (§3.51) ;
+6. rend un `SurfaceSample` de `015` ; l'humidité et les flaques sont appliquées par `015` (`wetness_at` de `024`).
+
+**Coût** : quatre évaluations de matière au plus par pixel, chacune trois lectures (couleur, normale, rugosité) : douze
+lectures dans le chemin direct, trente-six avec trois plans. C'est le chemin de départ. Le chemin par texture virtuelle
+(§3.26) les remplace par deux à trois lectures. Aucun des deux ne dépend du nombre d'entrées de la palette : **un seul
+programme, une seule recette, quelle que soit la palette** (EX-9, D6). Essai `palette_size_changes_no_recipe`.
+
+**Une surface comme une autre** (DEC-342 Q-4). Le sol est dans le même tampon de visibilité ; il reçoit ombres, lumière
+indirecte, brouillard, agrandisseur ; il projette ses ombres par les vues `Shadow` de `024` (même source, même fondu) ;
+il entre dans les structures de rayons de `022` par la même fonction de triangles (`R-TV-18`). Aucune « grille fixe »
+de plus pour une capture, une carte d'eau ou un éclairage : TVG-F17 disparaît.
+
+**Brevet US 12,263,404 (Take-Two)** : aucune carte du sol vue du dessus ne garde de la lumière ; la lumière rebondie du sol
+est à `022` (DEC-334, demande de `024` `R-OCI-13`).
+
+### 3.26 La texture virtuelle du sol (T-RND-8, DEC-334, DEC-342)
+
+**Unreal fait** une texture virtuelle rendue à l'exécution pour fondre terrain et objets (`001` §5), par une grille fixe
+du terrain dessinée une fois de plus. **Nous faisons** : quand le module de texture virtuelle de `031` est pris, le sol est
+un **producteur de pages** (`R-TV-17`). **Gain attendu** : deux à trois lectures par pixel au lieu de douze ; les routes et
+décalques composés une fois par page (FC5). **Banc** : `prep-terrain-matiere` (chemin direct contre texture virtuelle).
+
+- **Le contrat** : `031` demande une page (niveau de mip, tuile du monde) ; le sol la compose en un calcul (les étapes 1 à 5
+  du programme, pour chaque texel de la page) dans les canaux de `015` (couleur et alpha en BC7 ou ASTC, normale en BC5,
+  rugosité-métal-occlusion en BC7) ; `031` la range.
+- **Le programme** lit la page quand elle est résidente, à son niveau ; sinon le niveau plus grossier résident ; sinon le
+  chemin direct. Une image n'attend jamais une page.
+- **Une retouche** du sol (opération, trait de pinceau) marque les pages de la région : `031` les recompose.
+- **Sans `031`** : le chemin direct, toujours écrit, toujours juste. C'est l'état de la première version (la texture
+  virtuelle est en P10).
+
+### 3.27 L'horizon : l'ombre lointaine des montagnes (T-RND-39, DEC-342 Q-4)
+
+**Unreal fait** des ombres lointaines par cartes d'ombre seules (étude `017` §3). **Nous faisons** un **horizon cuit** par
+tuile de niveau ≥ `terrain.horizon.from_level` (3 : tuiles de 512 m), lu par la tranche lointaine de `024` (`R-TV-4` (4)).
+**Gain attendu** : des montagnes qui ombrent la vallée jusqu'à 20 km, sans passe d'ombre, pour un coût fixe par pixel.
+**Banc** : `B-terrain-horizon` (coût par pixel, écart à une ombre par rayons sur la même scène).
+
+- **La donnée** : par texel (65 × 65 par tuile), l'angle d'élévation de l'horizon en fonction de l'azimut, codé par une série
+  de Fourier tronquée à quatre coefficients en demi-flottants (8 o par texel ; 33 800 o par tuile). La forme vient de
+  « Fast Planetary Shadows using Fourier-Compressed Horizon Maps » (DLR, HPG 2025, https://elib.dlr.de/216096/1/hpg20251171.pdf,
+  résumé et diapositives lus par l'étude `017` §2.4) ; leur ordre de série exact n'est pas lu : quatre termes est **notre
+  choix, à mesurer**.
+- **La cuisson** : pour chaque texel, `terrain.horizon.directions` azimuts (32), une marche sur la pyramide jusqu'à
+  `terrain.horizon.max_distance_m` (20 km), l'angle maximal ; puis l'ajustement des coefficients par moindres carrés, en
+  `f64`, ordre fixe : mêmes octets sur deux machines.
+- **La lecture** : `terrain_horizon_visibility(position, direction_du_soleil)` rend une visibilité douce (pénombre de
+  `terrain.horizon.penumbra_deg`). `024` l'appelle au-delà de sa dernière tranche, et la multiplie avec sa tranche `far`
+  dans la zone de raccord.
+- **Rien ne bouge, rien ne coûte** : l'horizon est statique ; une retouche du sol le marque sale pour ses tuiles et leurs
+  voisines dans la portée ; la cuisson incrémentale le refait.
+
+### 3.28 Rien quand rien ne change (D16, EX-3, TVG-F1)
+
+| Passe | Éteinte quand |
+|---|---|
+| `terrain_tile_upload`, `terrain_tile_normals` | aucune tuile arrivée, aucun écart changé |
+| `terrain_select` (deux phases) | la vue a montré le dernier `terrain_version` et ni sa caméra ni ses réglages n'ont bougé (interrupteur de `014` §3.17) |
+| passes d'ombre du sol | `024` : version d'ombre de la région inchangée (une retouche écrit sa boîte dans `SceneChangeLog`, `R-TV-2`) |
+| pages de texture virtuelle | aucune page marquée sale |
+| horizon | aucune cuisson |
+
+**L'essai** `still_terrain_submits_nothing` : un terrain de 16 km² chargé, caméra et vent immobiles, gigue figée : zéro passe
+soumise pour la vue (compte de `render_graph.stats`), zéro octet envoyé ; puis un cratère par commande : la vue tourne à
+nouveau, puis s'éteint quand l'image a montré le pas du cratère.
+
+**Les essais de ce chapitre**
+
+| Essai | Ce qu'il vérifie |
+|---|---|
+| `seams_bit_exact_all_level_pairs` | positions des sommets partagés identiques au bit, paires (k, k) et (k, k+1) |
+| `no_crack_pixel` | aucun pixel de ciel sous le sol en vue rasante |
+| `lod_range_raised_when_grain_fails` | condition de grain vérifiée, portée relevée et dite |
+| `refine_waits_resident_tile` | un nœud ne s'affine pas sans sa tuile |
+| `terrain_occludes_valley` | phase 2 : les paquets derrière une colline sont écartés (compte) |
+| `terrain_velocity_while_morphing` | un sommet qui glisse a une vitesse non nulle |
+| `palette_size_changes_no_recipe` | 4 ou 4 096 entrées de palette : mêmes recettes |
+| `terrain_creates_no_pipeline_after_load` | C-3 |
+| `terrain_image_allocates_nothing` | C-2, caméra en mouvement |
+| `still_terrain_submits_nothing` | D16 |
+| `horizon_same_bytes_two_machines` | cuisson de l'horizon reproductible |
+| `horizon_matches_ray_reference` | écart de l'horizon à une visibilité par rayons sur le processeur, seuil fixé par le banc |

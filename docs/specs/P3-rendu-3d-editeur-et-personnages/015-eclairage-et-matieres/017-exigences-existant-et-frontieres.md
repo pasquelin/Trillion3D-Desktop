@@ -22,7 +22,7 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
 | EX-13 | Metal d'abord ; une alternative à chaque fonction absente de Metal | §3.5 : aucune dépendance aux groupes pré-enregistrés, graphes de travail, test de bornes de profondeur, conversion de type de tampon |
 | EX-14 | tout pilotable et lisible par commande | §9 de la tête ; C-8 |
 | EX-15 | un seul jeu de formules, énergie toujours conservée, non réglable par projet | §3.15 |
-| EX-16 | capacités fixes en réglages, dépassement dit ; atlas des fonctions redessiné au seul changement | §3.31, §3.32 ; réglages (partie 022) |
+| EX-16 | capacités fixes en réglages, dépassement dit ; atlas des motifs redessiné au seul changement | §3.31, §3.32 ; réglages (partie 022) |
 | EX-17 | une lumière à surface n'élargit pas son empreinte ; rejet hors portée sans test de bornes de profondeur | §3.24 (découpe par sa forme, ses volets) ; §3.26 |
 
 ### 2.2 Les questions de la spec (§14)
@@ -108,7 +108,7 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
 | ombres virtuelles lues par bits de masque, sans masque d'écran | la visibilité de `024` se lit par une fonction, une lecture par lumière | §3.29 |
 | expressions de matière évaluées une fois par changement | paramètres en table : rien n'est évalué tant que rien ne change ; un programme évalue ses expressions par pixel, seulement s'il en a | §3.16, §3.20 |
 | repli immédiat sur une matière ou un shader générique | repli toujours prêt pour chaque clé et chaque programme (DEC-293 (1)) | §3.20 |
-| atlas de fonctions dédupliqué par matière | dédupliqué aussi, et redessiné au seul changement | §3.32 |
+| atlas de motifs dédupliqué par matière | dédupliqué aussi, et redessiné au seul changement | §3.32 |
 | calcul asynchrone pour la grille | candidat, décidé par la mesure | §3.7 |
 | classification de tuiles par complexité | classes ouvertes, déclarées par les modules | §3.8 |
 | tampons dimensionnés sur la taille maximale (résolution dynamique) | idem, par l'étendue de capacité de `012` | §3.34 |
@@ -125,7 +125,7 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
 | éclairage précalculé qui multiplie les variantes de la passe de base | hors cible en P3 ; aucune variante de plus |
 | une seule lumière directionnelle « forward » choisie par priorité | jusqu'à `lighting.sun.capacity` soleils, tous évalués |
 | mise en page de G-buffer variable | un contrat unique (§3.11) |
-| fonctions de lumière rendues dans le masque d'écran | jamais de masque d'écran par lumière |
+| motifs de lumière rendues dans le masque d'écran | jamais de masque d'écran par lumière |
 | réécriture complète des listes chaque image | table persistante, grille gardée |
 | pointeurs de constantes recopiés | indices dans une table |
 | une commande de rendu par paramètre modifié | un mot et un bit, un envoi par image |
@@ -155,9 +155,9 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
 |------------------------------------|-----|
 | mode de pré-passe, nettoyage avant la passe de base, passe de base parallèle | sans objet : `014` (tampon de visibilité) |
 | format de précision du G-buffer ; format et octets du modèle en couches | contrat unique ; chemin `material.surface.path` |
-| taille de cellule, tranches, budget, liste chaînée, découpe, asynchrone, distance de la grille | `lighting.tile_px`, `lighting.grid.*`, `lighting.policy.*` |
+| taille de cellule, tranches, budget, liste chaînée, découpe, asynchrone, distance de la grille | `lighting.tile_px`, `lighting.decals.grid.*`, `lighting.policy.*` |
 | visualiser la grille, la complexité, les modèles, les tampons | `lighting.debug.view` (tous les modes, aussi sans éditeur) |
-| activer chaque type de lumière, fonctions, profils, ombres | composant `LightSource` (`enabled`), sous-modules, `024` pour les ombres |
+| activer chaque type de lumière, motifs, profils, ombres | composant `LightSource` (`enabled`), sous-modules, `024` pour les ombres |
 | éclairage stochastique : activer, échantillons, méthode d'ombre, résolution | `lighting.subtile.*`, `lighting.tree.*` (sans rayons) |
 | réinitialiser l'historique de l'éclairage stochastique | sans objet : aucun historique de choix |
 | volume d'éclairage des translucides, translucidité séparée, tri, OIT | `024` |
@@ -165,12 +165,12 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
 | régler et lire un paramètre de matière d'une instance | `material.param.set`, `material.param.get`, `MaterialParams` |
 | régler une collection de paramètres | `material.globals.*` |
 | propriétés d'une lumière précise | `component.set` sur `LightSource` ; `lighting.light.get` |
-| compteurs de lumières, durées par passe, bacs | `lighting.cost.read`, `material.cost.read`, `lighting.grid.stats` |
+| compteurs de lumières, durées par passe, bacs | `lighting.cost.read`, `material.cost.read`, `lighting.decals.grid.stats` |
 | forcer la réévaluation d'une matière, vider les caches | sans objet : aucune évaluation gardée ; `material.tables.rebuild` pour les tables |
 | allumer le modèle en couches, son format, ses closures | sans objet : un seul modèle, classes déclarées |
 | qualité d'éclairage du modèle en couches, diffus rugueux, conservation d'énergie | sans objet : une formule, énergie toujours conservée (EX-15) |
 | débruiteur de l'éclairage stochastique | `lighting.subtile.depth_sigma`, `normal_power` |
-| capacité de l'atlas des fonctions, taille des cases | `lighting.functions.*` |
+| capacité de l'atlas des motifs, taille des cases | `lighting.patterns.*` |
 | atlas des profils et des textures de rectangles | `lighting.profiles.*` ; textures par la table sans emplacement |
 | ombrage de la géométrie virtualisée (binning, taux, bundles) | `material.pixel_order`, `material.dispatch_encoding`, `lighting.shading_rate.*` |
 | choisir l'ordre des passes ou brancher ses extensions (code seulement) | sections de `014` et crochets ; ordre lisible par `render.view.get` |
@@ -221,7 +221,7 @@ Une ligne par chose ; une seule colonne « possède ».
 | Classement des tuiles, commandes de pixels, lancements de l'ombrage | **ce design** (`t3dd_material`) | §3.8, §3.9 |
 | Lumières (composant, table, unités), grille, éclairage direct, LTC, sous-tuiles, arbre | **ce design** (`t3dd_lighting`) | §3.22 à §3.28 |
 | Décalcomanies (composant, table, listes de la grille, application) | **ce design** (`t3dd_lighting`, sous-module `lighting_decals`) | §3.30 |
-| Profils de lumière, textures et fonctions de lumière | **ce design** (`lighting_profiles`) | §3.31, §3.32 |
+| Profils de lumière, textures et motifs de lumière | **ce design** (`lighting_profiles`) | §3.31, §3.32 |
 | Ombres (cartes, pages, masques, contact, budget), fonction de visibilité | `024` (et `P10-rendu-avance/025-ombres-detaillees`) | lit sa fonction (§3.29) |
 | Ciel, lumière du ciel (harmoniques et cube filtré, `024` §3.30), atmosphère, champ météo | `024` (DEC-334) | lit l'humidité (`wetness_at`, §3.15, §3.29) ; la lumière du ciel arrive par `lumiere-indirecte` |
 | Brouillard et volume de cases (froxels), transparence, ordre de la transparence | `024` | lui donne la grille et `lighting.slang` (§3.29) |
@@ -245,7 +245,7 @@ sans lumière (configurateur en lumière simple) s'en passent.
 | `material` (`t3dd_material`) | modèle, table, jeux, classes, commandes de pixels, lancements de l'ombrage, image intermédiaire | oui (hôtes « jeu » et « éditeur ») | `render`, `shader` | sans lui, une surface n'a que la teinte de `RenderedMesh` |
 | `lighting` (`t3dd_lighting`) | lumières, grille, éclairage direct, LTC, sous-tuiles | oui (hôtes « jeu » et « éditeur ») | `material` | sans lui, la lumière simple de `014` |
 | `lighting_decals` | décalcomanies | oui | `lighting` | la grille les porte à coût nul quand il n'y en a pas |
-| `lighting_profiles` | profils de lumière, textures et fonctions de lumière | oui | `lighting` | coût nul sans profil ; un projet d'architecture les veut |
+| `lighting_profiles` | profils de lumière, textures et motifs de lumière | oui | `lighting` | coût nul sans profil ; un projet d'architecture les veut |
 | `lighting_tree` | arbre de lumières | **non, jusqu'au banc B-lum-2** | `lighting` | DEC-130 : adopté s'il gagne |
 | `lighting_diag` | vues de débogage, coûts par matière à la demande | oui dans l'éditeur et les builds de développement ; non dans un jeu livré | `lighting` | coût nul éteint |
 
@@ -310,14 +310,14 @@ raisonnable, jamais bridé (`docs/regles/05`).
 | une passe de tramage par lumière non groupée, géométrie englobante sphérique même pour un rectangle, relecture du G-buffer par lumière (spec §4.2 point 4, SHG-F1, CL-17) | une boucle par pixel sur la liste de sa case, dans un seul calcul par classe de tuile | temps processeur constant en lumières ; lectures de surface : une fois ; cible C-10 : **au plus la moitié du temps d'éclairage direct d'Unreal** sur `cmp-eclairage` | `bench/cmp-eclairage` ; B-lum-2 |
 | éclairage stochastique qui exige les rayons matériels (spec §4.4, étude `013` §2.1), absents du M2 Max | sous le seuil : boucle exacte, sans bruit ; au-delà : sous-tuiles puis arbre, sans rayons | tourne partout ; aucun bruit dans le cas courant | B-lum-2, captures |
 | liste, tri, empaquetage et grille refaits chaque image (SHG-F3) | table persistante par différences ; grille gardée en historique | zéro envoi et zéro grille quand rien ne bouge | `lights_still_send_nothing` ; C-5 |
-| index de grille de 32 bits sur Metal (spec §17.2) | deux index de 16 bits par mot, partout | grille deux fois plus petite sur Apple | `lighting.grid.stats` (octets) |
+| index de grille de 32 bits sur Metal (spec §17.2) | deux index de 16 bits par mot, partout | grille deux fois plus petite sur Apple | `lighting.decals.grid.stats` (octets) |
 | budget de liens global, avertissement unique, lumières perdues (CL-4) | listes exactes, repli sur la liste de la vue, compté à chaque point de service | aucune lumière perdue | `grid_overflow_loses_no_light` |
 | dernière tranche étendue jusqu'à 2,1 km, découpe médiocre au loin (CL-3) | tranches exponentielles jusqu'à la plus lointaine profondeur visible de la tuile, bornée par un réglage | moins de lumières par case au loin | B-lum-3 |
 | G-buffer de 20 octets (format « blendable ») ou 80 (adaptatif), écrit puis relu (spec §7) | aucun G-buffer sur les tuiles fusionnées ; 16 octets en repli | bande passante ; mémoire | B-fusion |
 | un lancement processeur par bac de matière visible, enregistré à chaque image (SHG-F6) | lancements fixes par classe et programme, remplis par la carte, gardés | processeur indépendant du nombre de matières | B-cmd |
 | treize formules fixes dépréciées et un modèle en couches éteint par défaut ; énergie conservée selon le réglage (SHG-F15) | un seul modèle, énergie toujours conservée, F82-tint, EON | image plus juste, un seul chemin à tester | B4 ; C-11 |
 | un cube par décalcomanie, DBuffer qui force la prépasse complète (SHG-F9, CL-1) | décalcomanies dans la grille, appliquées pendant la matière | zéro dessin ; aucune prépasse | B9 |
-| atlas de fonctions de lumière redessiné chaque image, 16 cases (SHG-F16) | case redessinée seulement à son changement ; capacité réglable | zéro coût pour une fonction fixe | `light_function_redraws_only_on_change` |
+| atlas de motifs de lumière redessiné chaque image, 16 cases (SHG-F16) | case redessinée seulement à son changement ; capacité réglable | zéro coût pour une fonction fixe | `light_pattern_redraws_only_on_change` |
 | une commande de rendu par paramètre de matière modifié, attente de la tâche globale (SHG-F7) | un mot et un bit sale, un envoi par image | aucune attente ; latence d'une image | `material_storm_keeps_frame_time` |
 | lumières rectangulaires par LTC (spec §18.1) | LTC aussi, tables refaites par nous, volets et texture dans la découpe | parité sur la formule, mieux sur la découpe (EX-17) | B4 ; B-lum-2 |
 | intensité « sans unité » par défaut (5000) | unités physiques seulement | un éclairage qui se transpose d'un outil à l'autre | `light_units_round_trip` |

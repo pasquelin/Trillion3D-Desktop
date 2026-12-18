@@ -13,8 +13,10 @@ graphe du pas de P1. Elle a trois couches :
    destruction.
 2. **L'interface du solveur** (`SolverBackend`), écrite par nous : ce que le module demande à un
    solveur de corps rigides, sans rien de plus.
-3. **Le solveur**, choisi par banc (DEC-175), enveloppé par une seule crate,
-   `t3dd_physics_backend`. Si c'est du C ou du C++, c'est la seule crate-frontière du sujet.
+3. **Le moteur physique** : le module Jolt du dépôt partagé avec le web (DEC-296, DEC-346), avec la
+   rupture, la déformation et le mélange écrits dans ce dépôt. Une seule crate l'enveloppe,
+   `t3dd_physics_backend`, la seule crate-frontière du sujet. Le banc `prep-physique-moteurs` en donne
+   les chiffres.
 
 ```text
                   jeu, IA, son, caméra, animation, réseau, éditeur
@@ -22,15 +24,15 @@ graphe du pas de P1. Elle a trois couches :
 ┌──────────────────────────▼────────────────▼──────────────────▼──────────────────┐
 │ module physics (t3dd_physics) : déclaration, ordre des systèmes, commandes       │
 │  bodies · query · events · rules · replay · character · ragdoll                  │
-│  (ECS : copie « jeu » légère ; index à nous ; tables ; historique des îlots)     │
+│  (ECS : copie « jeu » légère ; index à nous ; tables ; état du moteur au pas)   │
 └──────────────────────────┬───────────────────────────────────────────────────────┘
                            │ SolverBackend (objet de trait, aucun générique)
 ┌──────────────────────────▼───────────────────────────────────────────────────────┐
-│ t3dd_physics_backend : solveur retenu (copie « simulation » complète)            │
-│  tâches → enfants du nœud de l'ordonnanceur ; arène par pas ; aucun fil          │
+│ t3dd_physics_backend : module Jolt partagé (copie « simulation » complète)       │
+│  tâches → enfants du nœud ; arènes de t3dd_alloc ; aucun fil                     │
 └──────────────────────────────────────────────────────────────────────────────────┘
 modules au choix au-dessus : vehicle (t3dd_physics_vehicle), destruction (t3dd_physics_destruction)
-cuisson hors du jeu : t3dd_physics_cook (appelée par le cuiseur de P4)
+cuisson hors du jeu : t3dd_physics_cook (sorte `physics` du cuiseur de P4)
 ```
 
 ### 3.2 Crates, couches et dépendances
@@ -40,17 +42,17 @@ qu'elle sert depuis la couche 4. Aucun cycle. Aucune API publique générique en
 
 | Crate | Rôle | Dépend de (moteur) | Module | Lot |
 |-------|------|--------------------|--------|-----|
-| `t3dd_physics_solver` | l'interface `SolverBackend`, ses types (corps, formes, entrées, sorties, filtres, états), et un **solveur d'essai** à nous (sphères et boîtes, sans rotation de contact) pour tester les couches du dessus sans le solveur retenu | `t3dd_base`, `t3dd_math`, `t3dd_alloc` | — | `physique-interface-solveur` |
-| `t3dd_physics_backend` | le solveur retenu derrière `SolverBackend` ; adaptateur de tâches ; arène par pas ; seule crate-frontière éventuelle | `t3dd_physics_solver`, `t3dd_tasks`, `t3dd_alloc`, `t3dd_math` | — | `physique-pont-solveur` |
+| `t3dd_physics_solver` | l'interface `SolverBackend`, ses types (corps, formes, entrées, sorties, filtres, états), et un **moteur d'essai** à nous (sphères et boîtes, sans rotation de contact) pour tester les couches du dessus sans le solveur retenu | `t3dd_base`, `t3dd_math`, `t3dd_alloc` | — | `physique-interface-solveur` |
+| `t3dd_physics_backend` | le module Jolt du dépôt partagé derrière `SolverBackend`, avec sa rupture, sa déformation et son mélange ; adaptateur de tâches ; arènes ; la seule crate-frontière | `t3dd_physics_solver`, `t3dd_tasks`, `t3dd_alloc`, `t3dd_math` | — | `physique-pont-solveur` |
 | `t3dd_physics_rules` | canaux, profils, réponses ; table de matériaux, combinaison, exceptions par paire, zones de surface ; implémente `ContactRules` de l'interface | `t3dd_physics_solver`, `t3dd_base`, `t3dd_math`, `t3dd_reflect`, `t3dd_ecs` (ressources prédites) | — | `physique-filtrage-et-materiaux` |
 | `t3dd_physics_query` | index à deux niveaux, instantanés versionnés, porte des requêtes en lots, tri canonique | `t3dd_physics_solver`, `t3dd_physics_rules`, `t3dd_math`, `t3dd_tasks`, `t3dd_alloc`, `t3dd_collections` | — | `physique-index-et-requetes` |
 | `t3dd_physics_events` | types d'événements, ensemble des paires, différence triée, test de balayage des capteurs | `t3dd_physics_solver`, `t3dd_physics_query`, `t3dd_ecs` | — | `physique-evenements-et-capteurs` |
 | `t3dd_physics_bodies` | composants des corps, régions, échange par lots, sommeil, capacités, champ de hauteur, flottaison, liste des collisionneurs d'effets, systèmes du pas | toutes les crates ci-dessus, `t3dd_ecs`, `t3dd_frame`, `t3dd_settings`, `t3dd_command` | — | `physique-corps-et-pas` |
-| `t3dd_physics_replay` | historique par îlot, choix des îlots rejoués, corps suivis, empreinte d'état | `t3dd_physics_solver`, `t3dd_physics_bodies`, `t3dd_ecs`, `t3dd_frame` | — | `physique-rejeu-par-ilot` |
+| `t3dd_physics_replay` | choix des îlots rejoués, corps suivis, état interne du moteur rangé chaque pas dans une ressource prédite du monde, empreinte du moteur dans un composant ; aucun historique à elle (DEC-345) | `t3dd_physics_solver`, `t3dd_physics_bodies`, `t3dd_ecs`, `t3dd_frame` | — | `physique-rejeu-par-ilot` |
 | `t3dd_physics_character` | personnage rapide (requêtes, plans) et personnage simulé ; modes, couches, effets | `t3dd_physics_query`, `t3dd_physics_bodies`, `t3dd_ecs`, `t3dd_math` | — | `physique-personnages` |
-| `t3dd_physics_ragdoll` | asset de poupée, création, pose cible, mélange, rupture, plasticité | `t3dd_physics_solver`, `t3dd_physics_bodies`, `t3dd_ecs` | — | `physique-poupees` |
+| `t3dd_physics_ragdoll` | asset de ragdoll, création, pose cible, réglage des poids ; la rupture, la déformation et le mélange sont exécutés par le module Jolt partagé | `t3dd_physics_solver`, `t3dd_physics_bodies`, `t3dd_ecs` | — | `physique-poupees` |
 | `t3dd_physics` | le module `physics` : déclaration, ordre des systèmes, démarrage et arrêt, table des commandes, réglages du module | toutes les crates `t3dd_physics_*` ci-dessus | `physics` | `physique-module` |
-| `t3dd_physics_cook` | cuisson des formes : enveloppes, maillages, champs de hauteur, poupées, graphes de soutien ; clé de cuisson | `t3dd_physics_solver`, `t3dd_physics_backend`, `t3dd_physics_rules` | — | `physique-cuisson` |
+| `t3dd_physics_cook` | la sorte de cuisson `physics` (`CookKind` de la spec 018) : enveloppes, maillages, champs de hauteur, ragdolls, graphes de soutien, arbres de cellule | `t3dd_physics_solver`, `t3dd_physics_backend`, `t3dd_physics_rules` | — | `physique-cuisson` |
 | `t3dd_physics_vehicle` | module `vehicle` : véhicules à lancers de formes | `t3dd_physics` et ses crates | `vehicle` | `physique-vehicules` |
 | `t3dd_physics_destruction` | module `destruction` : graphe de soutien, cassure limitée, éclats | `t3dd_physics` et ses crates | `destruction` | `physique-destruction` |
 
@@ -66,7 +68,7 @@ seul à la fois (§14).
   ni les poupées ni les véhicules.
 - **Lots disjoints.** Un fichier n'a qu'un lot propriétaire ; une crate par lot évite qu'un `lib.rs`
   passe entre deux lots.
-- **Un changement de solveur** ne touche que `t3dd_physics_backend` (DEC-102).
+- **Le C++ du module partagé** ne touche que `t3dd_physics_backend` : nos couches se testent sans lui, sur le moteur d'essai.
 
 ### 3.3 L'interface du solveur
 
@@ -87,8 +89,8 @@ nomme jamais le solveur. Le trait ne porte que ce dont le module a besoin, en lo
 
 **Ce qu'elle n'est pas.** Elle ne porte ni la requête de scène complète (l'index est à nous), ni les
 événements (la différence triée est à nous), ni les matériaux (la table est à nous), ni les
-personnages, ni les poupées, ni les véhicules. Ce qui est au-dessus du trait est identique quel que
-soit le solveur : c'est ce qui borne le coût d'un changement (DEC-102).
+personnages, ni les poupées, ni les véhicules. Ce qui est au-dessus du trait se teste avec le moteur d'essai,
+sans la crate-frontière. Le trait ne promet aucun autre moteur que Jolt (DEC-296).
 
 **Les tâches du solveur.** Le solveur reçoit un **adaptateur de tâches** à nous. Chaque tâche qu'il
 crée devient un **enfant du nœud** qui l'appelle, une tâche à charge fixe de l'ordonnanceur
@@ -98,30 +100,32 @@ l'interface de système de tâches de la bibliothèque, avec la création par lo
 (`JobSystem::CreateJobs`, changements d'interface du 2026-10-24) ; la concurrence maximale annoncée
 est le nombre de participants de frame que l'ordonnanceur donne.
 
-**L'allocateur temporaire.** Une arène par pas et par région, de `t3dd_alloc`, remise à zéro au
-début du pas. Sa taille se lit au banc et se règle par le lot de service ; un dépassement est
-compté, jamais une allocation dans le pas.
+**L'allocateur temporaire.** Celui de `t3dd_alloc` (`crates/t3dd_alloc/src/arena.rs`) : chaque fil a
+son `WorkerArena`, chaque tâche du moteur reçoit un prêt `TaskScratch`, rendu à la fin de l'étape
+(`end_stage`). Aucune arène à nous. Le pont donne à Jolt un allocateur temporaire qui puise dans ce
+prêt ; un dépassement suit la politique de l'arène (`ArenaPolicy`), compté, jamais une allocation
+sur le tas dans le pas.
 
-**Le solveur d'essai.** `t3dd_physics_solver` porte, sous l'option `testing`, un solveur minimal à
+**Le moteur d'essai.** `t3dd_physics_solver` porte, sous l'option `testing`, un moteur minimal à
 nous : sphères et boîtes alignées, intégration explicite, contacts sans frottement de rotation,
 déterministe par construction. Il sert aux tests des couches du dessus (index, événements, rejeu,
 personnages) sans la crate-frontière. Il n'entre dans aucun jeu livré (option de test seulement).
 
-### 3.3.1 Ce que le banc doit dire avant le lot du pont
+### 3.3.1 Ce que le banc mesure
 
-Le lot `physique-pont-solveur` ne part qu'après `prep-physique-moteurs` (DEC-175). Le banc mesure,
-sur nos scènes et à travers une interface minimale de même forme que `SolverBackend` :
+Le moteur est fixé par DEC-296 et DEC-346 ; le banc `prep-physique-moteurs` **donne les chiffres**,
+il ne choisit pas. Il mesure Jolt dans notre moteur, avec Rapier et PhysX en repère (Box3D hors du
+choix, DEC-346), sur nos scènes :
 
 - empilements stables longs, milliers de corps actifs, grand monde figé (10⁵ à 2·10⁶ fixes),
-  poupées à moteurs, rafales de requêtes, détection continue ;
-- montée de 1 à N cœurs **par notre ordonnanceur** (pour Rapier : monofil, puis pont `rayon` s'il
-  existe ; pour Jolt et Box3D : leur interface de tâches) ;
+  ragdolls à moteurs, rafales de requêtes, détection continue ;
+- montée de 1 à N cœurs **par notre ordonnanceur** (interface de tâches de Jolt) ;
 - coût d'une sauvegarde et d'une restauration filtrées à 100 et 10 000 corps ;
-- empreinte d'état identique sur x86-64 et arm64, avec l'option de déterminisme ;
-- ce que coûterait la perte de la parité avec le moteur web (DEC-296).
+- empreinte identique sur x86-64 et arm64, avec l'option de déterminisme ;
+- les défauts à poser (itérations, sous-pas, capacités).
 
-Règle de choix : Jolt est pris sauf si un autre gagne au-delà du bruit (DEC-103, DEC-130). À gain
-égal, le Rust sûr gagne (DEC-175, DEC-083).
+Ses chiffres fixent des défauts et publient l'écart à Rapier et à PhysX ; ils ne changent pas le
+moteur.
 
 ### 3.4 Deux copies légères (DEC-330)
 
@@ -135,8 +139,9 @@ Règle de choix : Jolt est pris sauf si un autre gagne au-delà du bruit (DEC-10
 | `BodyDesc` | type, formes (identifiants d'assets cuits), matériau, profil, qualité de mouvement, masse donnée ou déduite, axes bloqués, échelle de gravité | ≈ 32 o | auteur | le jeu, par commande ou par la scène |
 | `BodyLink` | `BodyKey` : région, index et génération dans la copie de simulation | 8 o | exécution (`runtime`, `ecs.md` §3.5) | `physics.intake` |
 
-Un corps actif écrit donc, par pas, sa position (P1) et 24 octets de vitesses : 52 octets de
-données de jeu par corps actif et par pas, en comptant la position et la rotation. Un corps endormi
+Un corps actif écrit donc, par pas, `Placement` (56 octets) et `BodyMotion` (24 octets) : 80 octets
+par corps actif et par pas. Un corps dynamique tient en tout environ 120 octets de données de jeu
+(§6). Un corps endormi
 n'écrit rien. Un corps fixe n'a ni `BodyMotion` ni `BodyAwake` : il n'a pas d'état de sommeil
 (PHY-F16).
 
@@ -145,8 +150,9 @@ inerties, formes, contacts, démarrage à chaud, liaisons. Les formes cuites son
 comptage dans la crate-frontière ; l'ECS ne tient que leurs identifiants d'assets.
 
 **L'échange, par lots, sans verrou.**
-- **Entrée** (début du pas, système `physics.intake`) : les lignes de `BodyDesc` et `Placement` que
-  le jeu a écrites depuis le pas précédent (marques de ligne de l'ECS), et les actions datées du pas
+- **Entrée** (début du pas, système `physics.intake`) : les lignes de `BodyDesc` écrites depuis le pas
+  précédent, les lignes de `Placement` des corps fixes et cinématiques (marques de ligne de l'ECS), et
+  les actions datées du pas
   (forces, impulsions, téléportations, cibles cinématiques, réveils), forment **un lot trié** par
   `BodyKey`, appliqué en un appel.
 - **Sortie** (après le pas du solveur, système `physics.collect`) : la liste des corps actifs du
@@ -192,6 +198,17 @@ Seules trois sources écrivent la pose d'un corps dynamique : une **téléportat
 **correction réseau** (P9), un **outil de l'éditeur**. Les trois passent par une action datée
 (`physics.body.set { pose, target_tick }`). La téléportation met les vitesses à zéro sauf si elles
 sont données, et publie le drapeau de téléportation de `frame.md` §3.9 (aucun glissé à l'écran).
+
+**Une écriture de `Placement` sans action datée, sur un corps dynamique.** Un autre système peut
+écrire `Placement` (le type appartient à P1). `physics.intake` voit la ligne marquée sans action datée
+correspondante : il ne la transmet pas au moteur, la compte (`physics.write_not_dated`, journal,
+`physics.status`), et demande la réécriture de la pose du moteur pour ce corps ; `physics.collect` la
+réécrit au même pas, même si le corps dort. L'écriture est donc défaite au pas où elle a lieu, de
+la même façon sur toute machine. Test : `undated_placement_write_is_undone`.
+
+**L'exception du monde `view`.** Un monde `view` (éditeur à l'arrêt, aperçu) n'a ni actions de jeu
+ni rejeu (`frame.md` §3.15) : une datation n'y a pas de sens. Une édition y passe par le document de
+scène, annulable par la scène (`scene.md`), et `physics.intake` l'applique comme une téléportation.
 
 ### 3.5 Régions de simulation : 32 bits dedans, 64 bits pour les placer (DEC-330)
 
@@ -277,7 +294,7 @@ que la règle donne.
 
 | Capacité demandée | Windows et Xbox (D3D12) | Linux et Android (Vulkan) | macOS, iOS et iPadOS (Metal) | PlayStation | Autres (Web) | Chemin de repli | État |
 |-------------------|-------------------------|---------------------------|------------------------------|-------------|--------|-----------------|------|
-| solveur sur le processeur | solveur retenu, x86-64 et arm64 | idem | idem, arm64 | solveur retenu, kit non vérifié | chemin 1 : solveur du moteur web ; chemin 2 : notre module monofil | — | arm64 macOS mesuré ici ; le reste conçu sans être mesuré |
+| moteur physique sur le processeur | module Jolt partagé, x86-64 et arm64 | idem | idem, arm64 | module Jolt partagé (port de Jolt sous accord), kit non vérifié | chemin 1 : solveur du moteur web ; chemin 2 : notre module monofil | — | arm64 macOS mesuré ici ; le reste conçu sans être mesuré |
 | tâches fournies par l'application | ordonnanceur | ordonnanceur | ordonnanceur | ordonnanceur | page sans mémoire partagée : monofil | exécution en série, même résultat | mesuré ici |
 | déterminisme entre architectures | option de compilation | idem | idem | idem, kit non vérifié | WASM : vérifié par Jolt 5.1 (étude `004-…` §2.6) | « même binaire » | CI x86-64 et arm64 |
 | largeur vectorielle de l'index | SSE2, AVX2 | NEON (Android arm64), SSE2 | NEON | kit non vérifié | WASM SIMD | scalaire | mesuré ici (NEON) |
@@ -294,14 +311,14 @@ le dit.
 
 Le détail est dans la partie 012. En une ligne : entrée datée → personnages et cinématiques →
 solveur, région par région en parallèle → test de balayage des capteurs → sortie vers l'ECS →
-événements triés → publication de l'index → historique des îlots (sous l'option `rollback`). La
+événements triés → publication de l'index → état interne du moteur rangé dans le monde (sous l'option `rollback`). La
 publication des transformations et l'interpolation suivent, par P1.
 
 #### 3.6.5 Ce que ce découpage garantit
 
-- **Changer de solveur** touche `t3dd_physics_backend` et la clé de cuisson, rien d'autre.
+- **Le C++ du module Jolt partagé** est dans `t3dd_physics_backend` et dans la sorte de cuisson, rien d'autre.
 - **Un jeu sans véhicules ni destruction** ne paie rien pour eux (modules éteints).
 - **Un serveur** n'a ni dessin, ni effets sur GPU, ni éditeur : ces chemins sont dans des modules ou
   des crates que son hôte ne prend pas.
-- **Un jeu solo sans réseau** n'a ni historique des îlots ni rejeu : la crate `t3dd_physics_replay`
+- **Un jeu solo sans réseau** n'a ni état du moteur rangé par pas ni rejeu : la crate `t3dd_physics_replay`
   n'agit que sous l'option `rollback` de P1, et son système n'est pas dans le graphe sans elle.

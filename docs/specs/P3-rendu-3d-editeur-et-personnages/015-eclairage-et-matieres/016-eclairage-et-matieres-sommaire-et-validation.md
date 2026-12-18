@@ -31,7 +31,7 @@ et « Dans l'éditeur », §11, §16) et le lien vers chaque partie.
 | [017-exigences-existant-et-frontieres.md](017-exigences-existant-et-frontieres.md) | 2. Exigences reprises (EX-1 à EX-17, Q-1 à Q-12, DEC-325 à DEC-334) ; 3.1 ce qui existe déjà et que ce design réutilise ; 3.2 qui possède quoi ; 3.3 modules ; 3.4 machines ; 3.5 table des chemins ; 3.6 face à Unreal |
 | [018-structure-de-l-image-apres-la-geometrie.md](018-structure-de-l-image-apres-la-geometrie.md) | 3.7 l'ordre des passes ; 3.8 tuiles et classes ; 3.9 commandes de pixels ; 3.10 fusion texture et lumière, image intermédiaire en repli ; 3.11 le contrat de l'image intermédiaire ; 3.12 taux d'ombrage en calcul ; 3.13 ce qui ne coûte rien quand rien ne change |
 | [019-matieres-modele-table-et-parametres.md](019-matieres-modele-table-et-parametres.md) | 3.14 le modèle de surface ; 3.15 les formules et l'énergie ; 3.16 la table GPU des matières ; 3.17 jeux de matières ; 3.18 changer un paramètre ; 3.19 textures ; 3.20 programmes de matière et repli ; 3.21 contrat d'import OpenPBR |
-| [020-lumieres-grille-et-eclairage-direct.md](020-lumieres-grille-et-eclairage-direct.md) | 3.22 la lumière dans le monde ; 3.23 la table des lumières ; 3.24 la grille ; 3.25 l'éclairage d'un pixel ; 3.26 lumières à surface ; 3.27 au-delà du seuil : sous-tuiles ; 3.28 l'arbre de lumières ; 3.29 ombres, ciel et exposition lus chez `024` ; 3.30 décalcomanies dans la grille ; 3.31 profils de lumière ; 3.32 textures et fonctions de lumière |
+| [020-lumieres-arbre-et-eclairage-direct.md](020-lumieres-arbre-et-eclairage-direct.md) | 3.22 la lumière dans le monde ; 3.23 la table des lumières ; 3.24 la grille ; 3.25 l'éclairage d'un pixel ; 3.26 lumières à surface ; 3.27 au-delà du seuil : sous-tuiles ; 3.28 l'arbre de lumières ; 3.29 ombres, ciel et exposition lus chez `024` ; 3.30 décalcomanies dans la grille ; 3.31 profils de lumière ; 3.32 textures et motifs de lumière |
 | [021-couts-cas-limites-api-execution-et-memoire.md](021-couts-cas-limites-api-execution-et-memoire.md) | 3.33 coûts lisibles et vues de débogage ; 3.34 cas limites ; 4. API publique ; 5. Modèle d'exécution ; 6. Mémoire |
 | [022-reglages-stack-brevets-tests-et-mesures.md](022-reglages-stack-brevets-tests-et-mesures.md) | Réglages (§9) et constantes ; 10. Stack et dépendances ; frontières non Rust ; brevets et autres voies ; 12. Plan de tests et de mesures |
 | [023-ecarts-demandes-questions-et-lots.md](023-ecarts-demandes-questions-et-lots.md) | 13. Écarts, risques, demandes aux autres designs, questions ; 14. Découpage en lots |
@@ -83,7 +83,7 @@ unique de T-RND-4. (2) Deux brevets d'AMD trouvés par ce design sur les listes 
   au-delà d'un seuil, un mode par sous-tuiles sans réservoir ; au-delà d'un second seuil, un arbre de
   lumières (T-RND-4, DEC-303 (2), DEC-149).
 - **Les décalcomanies dans la grille** (DEC-325 Q-6, T-RND-27, T-NON-33).
-- **Les profils de lumière et les fonctions de lumière** sans passe par image (EX-16).
+- **Les profils de lumière et les motifs de lumière** sans passe par image (EX-16).
 - **Les coûts lisibles** par commande et en vues de débogage (DEC-325 Q-8).
 - Tout pilotable (`material.*`, `lighting.*`), tout réglable, deux modules et leurs sous-modules.
 
@@ -133,7 +133,7 @@ intégrateur de référence.
 [017-exigences-existant-et-frontieres.md](017-exigences-existant-et-frontieres.md) (3.1 à 3.6),
 [018-structure-de-l-image-apres-la-geometrie.md](018-structure-de-l-image-apres-la-geometrie.md) (3.7 à 3.13),
 [019-matieres-modele-table-et-parametres.md](019-matieres-modele-table-et-parametres.md) (3.14 à 3.21),
-[020-lumieres-grille-et-eclairage-direct.md](020-lumieres-grille-et-eclairage-direct.md) (3.22 à 3.32),
+[020-lumieres-arbre-et-eclairage-direct.md](020-lumieres-arbre-et-eclairage-direct.md) (3.22 à 3.32),
 [021-couts-cas-limites-api-execution-et-memoire.md](021-couts-cas-limites-api-execution-et-memoire.md) (3.33, 3.34).
 
 ## 4. API publique
@@ -152,7 +152,7 @@ intégrateur de référence.
 
 | # | S'applique ? | Réponse du design | Vérification |
 |---|:---:|---|---|
-| D1 | oui | Aucun représentant de matière ni de lumière côté rendu : des tables plates indexées par identifiant (matière 32 bits, place de lumière 32 bits) ; les lumières et les décalcomanies sont des composants de l'ECS ; aucun `Rc` ni `Arc` ; poignées générationnelles (`MaterialId`, `LightSlot`) | essai `stale_material_id_is_refused` ; revue : aucun `Rc`/`Arc` dans les deux crates (contrôle de conformité) |
+| D1 | oui | Aucun représentant de matière ni de lumière côté rendu : des tables plates indexées par identifiant (matière 32 bits, place de lumière 32 bits) ; les lumières et les décalcomanies sont des composants de l'ECS ; aucun `Rc` ni `Arc` ; poignées générationnelles (`MaterialId`, `LightId`) | essai `stale_material_id_is_refused` ; revue : aucun `Rc`/`Arc` dans les deux crates (contrôle de conformité) |
 | D2 | oui | Extraction des lumières et des décalcomanies en parallèle par blocs ; écriture des enregistrements changés par une passe découpable (`splittable`) ; aucun fil de rendu | `bench/eclairage-lumieres` scénario « 10⁴ lumières ajoutées » : temps et montée avec les workers |
 | D3 | oui | Pas N+1, image N, carte N-1 ; aucune lecture de la carte dans l'image ; les compteurs de coût et de débordement se lisent au point de service, des images plus tard, jamais attendus | `lighting_image_never_waits_on_the_gpu` |
 | D4 | oui | Zéro allocation par image : tables en blocs grandis au point de service ; listes de la grille dimensionnées par règle, grandies hors image ; aucune allocation dans le chemin d'un paramètre changé | `lighting_allocates_nothing_once_warm`, `material_change_allocates_nothing` (allocateur qui compte, `core.md`) |
@@ -167,7 +167,7 @@ intégrateur de référence.
 | D13 | oui | Tables de matières, LTC et énergie en tableaux `Pod`, lues sans désérialisation, envoyées telles quelles | `material_record_bytes_are_upload_ready` |
 | D14 | oui | Deux petites crates, aucun générique public, un trait objet pour la déclaration d'une classe par un autre module | `cargo build -p t3dd_lighting` mesuré par C-1 |
 | D15 | oui | Aucune attente de la carte ; rien de ce design ne s'exécute entre le verrou de la caméra et la soumission ; aucun pic de frame à un changement de matière (une écriture, un envoi groupé) | `bench/latence` (C-7) avec 10³ lumières ; `material_storm_keeps_frame_time` (10⁴ paramètres changés par image) |
-| D16 | oui | Table des lumières, table des matières et grille gardées avec un numéro de version (DEC-325 Q-5) ; une vue immobile ne soumet aucune passe (`014` §3.17) ; une matière changée relance l'ombrage, pas la grille ; un profil ou une fonction de lumière ne se redessine qu'à son changement | `lights_still_send_nothing` ; `grid_is_kept_when_only_a_material_changes` ; `light_function_redraws_only_on_change` |
+| D16 | oui | Table des lumières, table des matières et grille gardées avec un numéro de version (DEC-325 Q-5) ; une vue immobile ne soumet aucune passe (`014` §3.17) ; une matière changée relance l'ombrage, pas la grille ; un profil ou une motif de lumière ne se redessine qu'à son changement | `lights_still_send_nothing` ; `grid_is_kept_when_only_a_material_changes` ; `light_pattern_redraws_only_on_change` |
 
 Défauts locaux relevés par la spec `001` (§11) :
 
@@ -188,7 +188,7 @@ Défauts locaux relevés par la spec `001` (§11) :
 | `SHG-F13` dimensions de permutation très larges | trois axes (classe, mode, décalcomanies), comptés à la préparation sous le budget de `013` (§3.9) | `shader_build.variants.list` ; `lighting_creates_no_pipeline_after_load` |
 | `SHG-F14` G-buffer qui dépend de la configuration | un contrat unique de l'image intermédiaire, fixé ici et testé (§3.11) | `surface_contract_is_one` |
 | `SHG-F15` deux familles de formules | un seul jeu de formules, énergie toujours conservée, aucun réglage de projet qui la coupe (§3.15) | `white_furnace_holds_for_every_lobe` |
-| `SHG-F16` atlas de fonctions de lumière redessiné chaque image | case redessinée seulement à son changement, capacité réglable, débordement dit (§3.32) | `light_function_redraws_only_on_change` |
+| `SHG-F16` atlas de motifs de lumière redessiné chaque image | case redessinée seulement à son changement, capacité réglable, débordement dit (§3.32) | `light_pattern_redraws_only_on_change` |
 
 ## 8. Techniques appliquées
 
@@ -291,16 +291,16 @@ chemin.
 | `lighting.status` | — | modules pris, lumières par sorte, mode retenu par palier, capacités de la grille, débordements, envois de la dernière image | lecture | non | — |
 | `lighting.light.list` | `page`, `filter?` | entités, sorte, place, unités | lecture | non | — |
 | `lighting.light.get` | `entity` | enregistrement, portée calculée, cases touchées et pixels éclairés par vue (dernière image lue) | lecture | non | — |
-| `lighting.grid.stats` | `view?`, `images?` | cases, entrées, maximum et moyenne par case, débordements, cases repliées, tuiles par mode | lecture différée | non | — |
+| `lighting.decals.grid.stats` | `view?`, `images?` | cases, entrées, maximum et moyenne par case, débordements, cases repliées, tuiles par mode | lecture différée | non | — |
 | `lighting.cost.read` | `view?`, `top?` | par lumière : cases, pixels, coût estimé ; par mode : tuiles, temps de la carte | lecture différée | non | — |
 | `lighting.debug.view` (`lighting_diag`) | `view`, `mode` (`none`, `light_count`, `grid_cells`, `tile_class`, `light_mode`, `material_id`, `decal_count`, `surface {canal}`, `unlit`, `white_furnace`, `energy_loss`, `shading_rate`, `cost`) | état | une passe de diagnostic remplace `Lighting` | non | — |
 | `lighting.policy.list`, `lighting.policy.set`, `lighting.policy.measure` | `device`, `key`, `value` | table : fusion par classe, ordre des pixels, encodage des lancements, mode au-delà du seuil | lecture, forçage, mesure en fond | non | `lighting.policy_measured` |
-| `lighting.profile.list`, `lighting.function.list` | — | profils chargés, cases de l'atlas des fonctions, versions | lecture | non | — |
+| `lighting.profile.list`, `lighting.function.list` | — | profils chargés, cases de l'atlas des motifs, versions | lecture | non | — |
 | `lighting.decal.list`, `lighting.decal.get` (`lighting_decals`) | `page` ou `entity` | décalcomanies, ordre, cases touchées | lecture | non | — |
 
 **Événements** : `material.created`, `material.destroyed`, `material.table_ready`,
-`material.program_fallback`, `lighting.grid_overflow`, `lighting.light_units_clamped`,
-`lighting.function_atlas_full`, `lighting.policy_measured`, `lighting.section_fallback` ; émis
+`material.program_fallback`, `lighting.decals.grid_overflow`, `lighting.light_units_clamped`,
+`lighting.pattern_atlas_full`, `lighting.policy_measured`, `lighting.section_fallback` ; émis
 seulement s'il existe un abonné ; ceux qui se répètent sont regroupés par point de service.
 
 **Codes** : `material.unknown`, `material.unknown_param`, `material.wrong_type`,
@@ -323,7 +323,7 @@ des réglages. Rien n'est accessible seulement par l'interface graphique.
 | les lignes de `LightSource` (sorte, unité, intensité, couleur ou température, portée, forme, volets, profil, canaux) avec l'unité affichée et la conversion | lignes d'inspecteur (réflexion) | `t3dd_editor` | `eclairage-matieres-editeur` | `component.set` |
 | les lignes de `ProjectedDecal` et sa boîte dans la vue | lignes d'inspecteur, aides de `014` §3.18 | `t3dd_editor` | `eclairage-matieres-editeur` | `component.set`, `render.helpers.draw` |
 | la matière de l'objet choisi : paramètres nommés, classe, textures, programme | lignes d'inspecteur | `t3dd_editor` | `eclairage-matieres-editeur` | `material.get`, `material.param.set` |
-| le panneau « Éclairage » : lumières par sorte, grille, débordements, coûts par classe, par lumière, par matière, table de politique et bouton de mesure | panneau | `t3dd_editor` | `eclairage-matieres-editeur` | `lighting.status`, `lighting.grid.stats`, `lighting.cost.read`, `material.cost.read`, `lighting.policy.*` |
+| le panneau « Éclairage » : lumières par sorte, grille, débordements, coûts par classe, par lumière, par matière, table de politique et bouton de mesure | panneau | `t3dd_editor` | `eclairage-matieres-editeur` | `lighting.status`, `lighting.decals.grid.stats`, `lighting.cost.read`, `material.cost.read`, `lighting.policy.*` |
 | le menu de diagnostic de la vue (les modes de `lighting.debug.view`) | vue de diagnostic | `t3dd_editor` | `eclairage-matieres-editeur` | `lighting.debug.view` |
 
 Rien n'est accessible seulement par ces panneaux : ils n'appellent que des commandes du tableau.

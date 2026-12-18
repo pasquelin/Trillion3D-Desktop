@@ -273,7 +273,7 @@ conseil (DEC-332). La passe est écrite et testée ; son défaut se change par u
 | `material_class_version` | montée quand une écriture change la classe ou les traits d'une matière, ou qu'une classe est déclarée |
 | `light_version` | montée à tout changement pris de la table des lumières (ajout, retrait, champ, mouvement) (§3.23) |
 | `decal_version` | idem pour les décalcomanies (§3.30) |
-| `profile_version` | profils, textures et fonctions de lumière (§3.31, §3.32) |
+| `profile_version` | profils, textures et motifs de lumière (§3.31, §3.32) |
 | `animated_materials_present` | au moins une instance vivante porte une matière marquée `ANIMATED` (programme qui lit le temps, ou paramètre animé) ; tenu au point de service par un compte |
 | `ambient_version`, `exposure_settled` | faits de `024` (lumière du ciel, exposition posée) |
 

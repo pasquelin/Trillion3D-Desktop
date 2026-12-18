@@ -10,7 +10,7 @@ Index : [physique](009-physique-sommaire-et-validation.md)
 | `Fast` | joueur, PNJ, foule (mode léger) | une capsule déplacée par des requêtes de la porte, hors du solveur, avec un corps cinématique intérieur pour être vue des capteurs et des requêtes | coût minime, en lots, état minuscule, rejeu presque gratuit |
 | `Simulated` | cas très physiques : pousser et être poussé, monter sur des objets qui bougent sous les pieds | un corps dynamique en capsule, rotation bloquée, mené par une vitesse cible | réagit à tout ce que le solveur résout |
 
-Les deux ont **le même état par pas, les mêmes modes, les mêmes réglages** : un jeu qui passe de l'un
+Les deux ont **le même état par pas, les mêmes régimes, les mêmes réglages** : un jeu qui passe de l'un
 à l'autre ne change pas de sensation sans changer un réglage (PHY-F32). Unreal a trois systèmes, avec
 des défauts différents (PHY-F18, PHY-F32).
 
@@ -22,37 +22,45 @@ Un composant prédit, `CharacterState`, à taille fixe (≈ 128 octets, mesuré 
 |-------|---------|
 | position | dans `Placement` (P1), `f64` |
 | vitesse | `Vec3`, m/s |
-| mode | `Walk`, `Fall`, `Fly`, `Swim`, `NavWalk`, `Custom(id)` |
-| appui | au sol ou non, normale, corps d'appui (`BodyKey`), matériau, pente praticable ou non |
-| plate-forme | corps porteur et pose relative, s'il y en a |
-| couches | jusqu'à `CHARACTER_LAYERS_MAX` mouvements temporaires (constante de format du lot), chacun avec sa durée restante |
-| modificateurs | bits (accroupi, course, furtif…), déclarés par le jeu |
-| entrée du pas | l'intention du pas : direction, saut, mode demandé ; **une seule action datée par pas** (EX-28) |
+| régime d'appui | `Supported`, `Unsupported`, `Immersed`, `Unbound`, `Guided`, `Game(id)` (§3.13.3) |
+| appui | normale, corps d'appui (`BodyKey`), matériau, pente praticable ou non |
+| porteur | corps qui porte le personnage et pose relative, s'il y en a |
+| apports de vitesse | jusqu'à `CHARACTER_CONTRIBUTIONS_MAX` apports, chacun avec sa source, son poids et sa durée restante |
+| paramètres de corps | hauteur et rayon de la capsule, vitesse et accélération maximales en cours |
+| intention du pas | direction voulue, impulsion verticale voulue, régime voulu ; **une seule action datée par pas** (EX-28) |
 
 L'état est entier, copiable, dans la photo, rejoué par P1. Unreal dérive sa vitesse du déplacement
 obtenu et lie le mouvement au temps de frame du client (PHY-F17) ; ici, tout est au pas fixe.
 
-#### 3.13.3 Modes, couches, effets, modificateurs (EX-28)
+#### 3.13.3 Nos catégories, tirées du besoin (EX-28)
 
-- **Un mode** est actif à la fois. Chaque mode est une fonction pure : (état, entrée, réglages,
-  résultats de requêtes) → déplacement voulu et nouvel état. Un jeu ajoute un mode en Rust
-  (`Custom`), par un système prédit déclaré par son module.
-- **Une couche** ajoute un mouvement temporaire au mode : poussée, mouvement venu de l'animation (P6),
-  attraction vers une cible. Elle a une durée et un mélange.
-- **Un effet instantané** change l'état sans consommer de temps : téléportation, lancement,
-  changement de mode. Il arrive par une action datée.
-- **Un modificateur** change des réglages du mode (vitesse maximale, hauteur de capsule).
-- **L'état ne se change que par ces quatre voies.** Aucune écriture directe : c'est ce qui rend la
-  prédiction possible. L'idée vient du successeur modulaire d'Unreal (spec flux H, §13), sans son
-  couplage à un greffon de prédiction.
-- `NavWalk` projette la position voulue sur le maillage de navigation de P6 (renvoi), puis suit la même
-  résolution que `Walk`.
+**Le besoin.** Un personnage doit : se tenir sur ce qui le porte, tomber quand rien ne le porte, flotter
+ou nager dans un fluide, se déplacer sans gravité (échelle, apesanteur, outil de caméra libre), suivre
+un chemin donné ; recevoir des poussées venues du jeu ou de l'animation ; changer d'état d'un coup
+(être placé, être lancé) ; changer de gabarit (se baisser, ralentir). Et tout cela doit se rejouer.
+Nos quatre catégories répondent à ces besoins, une par sorte de changement :
+
+| Catégorie | Ce qu'elle décide | Comment elle se choisit | Nom |
+|-----------|-------------------|-------------------------|-----|
+| **régime d'appui** | les lois du pas : gravité, frottement, sol cherché ou non | **déduit de l'état physique** au début du pas : une surface praticable sous la capsule → `Supported` ; rien dessous → `Unsupported` ; capsule dans un volume de fluide (eau de P6) → `Immersed` ; gravité coupée pour ce personnage → `Unbound` ; un chemin donné par le jeu ou la navigation de P6 → `Guided` ; un régime écrit par le jeu → `Game(id)` | `SupportRegime` |
+| **apports de vitesse** | ce qui s'ajoute à la vitesse voulue : poussée, mouvement venu de l'animation, attraction vers une cible | ajoutés par le jeu ou l'animation, chacun avec un poids et une durée ; sommés dans l'ordre de leur source | `VelocityContribution` |
+| **sauts d'état** | un changement d'état sans durée : placer, lancer, forcer un régime | une action datée, appliquée au début du pas, avant le régime | `StateJump` |
+| **paramètres de corps** | gabarit et limites : capsule, vitesse et accélération maximales | écrits par le jeu, par action datée | `BodyParams` |
+
+- **Le régime vient de l'état, pas d'une machine à états** : c'est la physique qui dit si le personnage
+  est porté. Un jeu peut le forcer par un saut d'état, ou ajouter un régime `Game(id)` écrit en Rust, par
+  un système prédit déclaré par son module.
+- **L'état ne change que par ces quatre voies.** Aucune écriture directe : c'est ce qui rend la
+  prédiction possible. La spec relève l'idée générale (EX-28) ; nos catégories, leur découpage et leurs
+  noms viennent du besoin ci-dessus.
+- `Guided` projette la position voulue sur le chemin ou le maillage de navigation de P6 (renvoi), puis
+  suit la même résolution que `Supported`.
 
 #### 3.13.4 Le personnage rapide, pas à pas
 
 À chaque pas, système `physics.characters`, famille `physics_characters` (prédite, quota fixe) :
 
-1. **Vitesse voulue.** Le mode calcule la vitesse voulue à partir de l'entrée, de l'accélération, du
+1. **Vitesse voulue.** Le régime d'appui calcule la vitesse voulue à partir de l'entrée, de l'accélération, du
    freinage et du frottement du sol, en m/s et en m/s², sur `dt` fixe.
 2. **Déplacement par plans, en lots.** Les itérations sont **synchrones entre personnages** : à
    l'itération i, **tous** les personnages qui n'ont pas fini font leur balayage de capsule dans **un
@@ -83,7 +91,7 @@ plates-formes. P6 le choisit par personnage.
 #### 3.13.5 Le personnage simulé
 
 Un corps `Dynamic` en capsule, rotation bloquée (axes bloqués), mené par une **vitesse cible** que le
-mode calcule comme au §3.13.4 (étape 1) : la différence de vitesse devient une impulsion bornée,
+régime calcule comme au §3.13.4 (étape 1) : la différence de vitesse devient une impulsion bornée,
 datée, au lot d'entrée. L'appui se lit sur la sortie du solveur (contacts du pas) plus une sonde. Il
 pousse et il est poussé. Jolt propose un personnage de même idée (un corps qui ne fait que de la
 translation et reste droit, spec flux H) ; le nôtre est au-dessus de `SolverBackend`, identique quel que
@@ -123,31 +131,37 @@ rejeu exact. **Banc** : `prep-physique-personnages`.
 
 Cuit par P4 (§3.19) : une liste de corps (un par os, formes primitives : sphère, boîte, capsule,
 capsule conique, enveloppe convexe) ; une liste de liaisons (`SwingTwist` le plus souvent) avec leur
-repère dans chaque corps, limites, moteurs, seuils de rupture et de plasticité ; une **table fixe de
-paires sans collision** ; des **profils nommés** (de liaison, de pilotage) ; la liste des os qui
-comptent pour les bornes ; un drapeau « pas de corps sur un serveur dédié ».
+repère dans chaque corps, limites, moteurs, seuils de rupture et de déformation ; une **table fixe de
+paires sans collision** ; des **profils nommés** (de liaison, de pilotage) ; et sa **classe** :
+`gameplay` (le résultat compte pour le jeu : composants prédits, simulé partout, serveur compris) ou
+`presentation` (seulement vu : composants cosmétiques, jamais simulé sur un hôte sans sortie d'image,
+donc ni sur un serveur, `ecs.md` §3.20). Les bornes d'affichage d'un personnage sont celles de
+l'animation (bornes cuites par clip, DEC-335) : l'asset n'en porte aucune.
 
 #### 3.14.2 Création, pilotage, mélange
 
 - **Création** : un seul lot d'entrée (corps et liaisons), groupe de filtre propre à la poupée
   (§3.10.2). Si les capacités manquent : refus dit (`physics.capacity_exceeded`), jamais un « rien ».
 - **Modes** : `Animated` (corps cinématiques qui suivent l'animation), `Driven` (moteurs vers la pose
-  cible), `Limp` (moteurs coupés).
+  cible), `Limp` (moteurs coupés). Ces trois modes sont ceux que Jolt offre pour mener un ragdoll
+  (corps cinématiques ou moteurs, étude `005-…` §2.14).
 - **Pose cible sans copie par os** (T-PHY-15) : le composant `RagdollTargets`, à capacité fixe, range en
   colonnes la rotation locale visée de chaque liaison et le poids de chaque corps. L'animation (P6)
   l'écrit une fois par pas ; `physics.ragdoll_drive` le lit en tranche, sans copie intermédiaire.
-- **Mélange par corps** (DEC-296) : un poids de 0 à 1 par corps, ou pour tous les corps sous un os.
-- **Rupture et plasticité** (DEC-296) : celles des liaisons (§3.7.12).
+- **Mélange par corps** (DEC-296, DEC-346) : un poids de 0 à 1 par corps, ou pour tous les corps sous un
+  os ; le mélange s'exécute dans le dépôt partagé du module Jolt ; nous en réglons les poids.
+- **Rupture et déformation** (DEC-296, DEC-346) : celles des liaisons, dans le dépôt partagé (§3.7.12).
 - **Moteurs à ressort mou** (fréquence et amortissement), sous-pas par îlot pour la poupée (îlot
   difficile par chaîne), priorités de liaison de la racine vers les feuilles (Jolt :
   `CalculateConstraintPriorities`, notes de 5.5.0).
 
-#### 3.14.3 La projection (Q-16)
+#### 3.14.3 Aucune correction des liaisons après le calcul (Q-16)
 
-Unreal projette ses liaisons après la résolution, active par défaut (spec flux G). DEC-296 ne la
-nomme pas. **Proposition** : ne pas l'écrire ; la remplacer par des sous-pas en plus pour l'îlot de la
-poupée et des priorités de liaison, qui tiennent les chaînes sans correction « semi-physique ». Retirer
-une promesse de la spec demande le mainteneur (DEC-264) : question au §13.
+Unreal corrige ses liaisons après la résolution (« projection »), active par défaut (spec flux G). Le
+mainteneur l'a retirée (DEC-345, DEC-346, DEC-264) : des **sous-pas par îlot** pour l'îlot du ragdoll
+(îlot difficile par chaîne, §3.7.4) et des priorités de liaison tiennent les chaînes, sans correction
+« semi-physique ». Test : `ragdoll_chain_holds_without_projection` (chaîne de 20 os sous un choc, écart
+de liaison sous un seuil mesuré).
 
 #### 3.14.4 Sortir d'une pénétration sans couper une branche
 
@@ -190,7 +204,7 @@ payer. **Banc** : `prep-physique-moteurs` (16 piles de 10 poupées à moteurs, l
   barres anti-roulis.
 - **Sous-pas par véhicule** (`vehicle.substeps`) : le modèle de roue tourne à une cadence plus fine que
   le pas. Il s'exécute par un **crochet de sous-pas du moteur** que `SolverBackend` appelle à chaque
-  sous-pas : une fonction pure **du moteur**, jamais du jeu, déclarée, prédite, qui lit l'état de ses
+  sous-pas du moteur physique (DEC-345) : une fonction pure **du moteur**, jamais du jeu, déclarée, prédite, qui lit l'état de ses
   corps et écrit leurs forces. Les balayages des roues lisent l'instantané du début du pas (limite dite :
   un obstacle mobile est vu à sa pose de début de pas).
 - **Gravats légers** : la caisse s'enfonce sur une pièce légère prise entre deux lourdes (en-tête de Jolt,
@@ -200,8 +214,8 @@ payer. **Banc** : `prep-physique-moteurs` (16 piles de 10 poupées à moteurs, l
 - **Sommeil** au repos (`vehicle.sleep_idle_s`) ; **état petit** (corps, régime, rapport, roues) dans la
   photo ; commandes de conduite datées.
 - **Unreal fait** des véhicules par rappel de simulation sur le fil physique, traces de suspension depuis
-  ce fil (spec flux K point 7). **Nous faisons** des roues en lots de balayages, un modèle à nous
-  identique pour tout solveur. **Banc** : `prep-physique-vehicules` (stabilité à haute vitesse, rapports
+  ce fil (spec flux K point 7). **Nous faisons** des roues en lots de balayages, un modèle à nous,
+  identique avec Jolt et avec le moteur d'essai. **Banc** : `prep-physique-vehicules` (stabilité à haute vitesse, rapports
   de masse, temps par véhicule).
 
 ### 3.16 Destruction (module `destruction`, éteint par défaut)
@@ -209,18 +223,21 @@ payer. **Banc** : `prep-physique-moteurs` (16 piles de 10 poupées à moteurs, l
 - **Préfracturée** : P4 cuit les morceaux (enveloppes convexes) et un **graphe de soutien** (qui tient
   qui, ancrages au sol) (étude `004-…` §2.11, T-PHY-13).
 - **Dégâts** : une action datée (`destruction.damage.add` : point, impulsion, graine) ou une impulsion de
-  contact au-dessus d'un seuil, lue sur la sortie du solveur. Les liens du graphe accumulent les dégâts ;
-  au-delà du seuil, ils cassent ; les morceaux qui ne tiennent plus à un ancrage deviennent des corps
-  dynamiques, en un lot, au pas suivant.
-- **Cassure limitée à l'exécution** : un objet simple se coupe par des plans tirés d'une graine (Philox de
-  `t3dd_math::draw`), au plus `destruction.fracture_per_step_max` cassures par pas ; les suivantes
-  attendent le pas d'après, dites.
+  contact au-dessus d'un seuil, lue sur la sortie du moteur. Le dégât va aux **liens du morceau touché**
+  par le point d'impact, sans rayon qui retire ou divise des morceaux. Les liens accumulent les dégâts ;
+  au-delà du seuil, ils cassent ; les morceaux qui ne tiennent plus à un ancrage (connexité du graphe,
+  sans simulation de contraintes par nœud) deviennent des corps dynamiques, en un lot, au pas suivant.
+  C'est la voie hors de US 8,152,613 (§8 « Brevets » de la tête).
+- **Cassure limitée à l'exécution** : un objet simple **entier** se coupe par des plans tirés d'une graine
+  (Philox de `t3dd_math::draw`). Le nombre de cassures d'un pas suit le quota de la famille
+  `destruction_fracture` (budget `frame.family.destruction_fracture.budget_permille`, quota relevé par
+  l'autorité) ; les suivantes attendent le pas d'après, dites.
 - **Éclats** : au-delà de `destruction.debris_bodies_max` corps, les plus petits morceaux deviennent une
   **liste d'éclats** (forme, vitesse, matière) écrite **une fois** pour les effets sur GPU, sans retour
   (T-EFX-19, DEC-174).
 - **Réseau** : seuls les dégâts et la graine voyagent ; chaque machine refait les mêmes morceaux.
-- **Brevets** : aucune recherche n'a trouvé de brevet de cassure (étude `006-…` §3, résultat négatif,
-  **non prouvé**) : lecture du conseil avant le lot (§13).
+- **Brevets** : US 8,152,613 (Sony) lu ; voie hors revendication ci-dessus. US 2017/0124225 (Microsoft) :
+  abandonnée (§8 « Brevets » de la tête).
 - **Unreal fait** des collections de géométries à niveaux de grappes, seuils de dégâts par niveau, cassures
   illimitées par défaut (spec flux K point 7). **Nous faisons** un graphe cuit, une cassure bornée par pas,
   des éclats en effets. **Banc** : `prep-physique-destruction` (morceaux par ms ; mur de 1 000 morceaux).
@@ -282,7 +299,7 @@ payer. **Banc** : `prep-physique-moteurs` (16 piles de 10 poupées à moteurs, l
 | `vehicle_same_any_solver` | même trajectoire avec le solveur d'essai et le solveur retenu, sur sol plat (tolérance mesurée) |
 | `vehicle_sleeps_when_idle` | un véhicule arrêté dort après `vehicle.sleep_idle_s` |
 | `fracture_same_from_seed` | mêmes dégâts et même graine : mêmes morceaux sur deux machines |
-| `fracture_budget_holds` | jamais plus de `destruction.fracture_per_step_max` cassures dans un pas ; le reste attend, compté |
+| `fracture_budget_holds` | jamais plus de cassures que le quota de la famille dans un pas ; le reste attend, compté ; même quota au rejeu |
 | `debris_over_cap_become_shards` | au-delà du plafond, les éclats partent en liste pour les effets, sans retour |
 | `heightfield_update_wakes_bodies` | une retouche réveille les corps posés dans le rectangle ; aucun ne traverse |
 | `hole_test_is_unique` | collision et terrain décident un trou par la même valeur |

@@ -33,13 +33,13 @@ les arrête (paliers 0 à 4 de T-RND-40 ; les noms des niveaux sont les siens).
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
 | `lighting.tile_px` | choix (8, 16, 32, 64) | 32 ; source : taille des tuiles de classement et des grappes d'id Software et de DFTS (étude `013`) ; à mesurer (B-tuiles) | — | pixels | appareil | recompilation en fond (forme de la vue) | — |
-| `lighting.grid.slices` | entier | 32 ; à mesurer (B-lum-3 : lumières par case contre mémoire) | 8 à 128 | tranches | appareil | recompilation en fond | 16, 24, 32, 32, 48 |
-| `lighting.grid.near_m` | flottant facultatif | aucun : le plan proche de la vue | 10⁻³ à 100 | m | vue | immédiat | — |
-| `lighting.grid.far_m` | flottant | 10 000 ; règle : au-delà, l'éclairement d'une lumière locale est sous le seuil de coupure | 10 à 10⁶ | m | projet | immédiat | — |
-| `lighting.grid.mean_entries` | entier | 16 ; à mesurer (B-lum-3 : débordements sur les scènes du banc) | 1 à 1 024 | entrées par case | appareil | point de service | — |
-| `lighting.grid.pool_entries` | entier ou `auto` | `auto` : cases × `mean_entries`, grandit au point de service | 2¹⁰ à 2³⁰ | entrées | vue | point de service | — |
-| `lighting.grid.build` | choix (`auto`, `light_centric`, `cell_centric`) | `auto` : la table ; sans mesure, `light_centric` | — | — | appareil | recompilation en fond | — |
-| `lighting.grid.two_level` | booléen | faux ; à mesurer (B-lum-3) ; lumières seulement, jamais les décalcomanies | — | — | appareil | recompilation en fond | — |
+| `lighting.decals.grid.slices` | entier | 32 ; à mesurer (B-lum-3 : lumières par case contre mémoire) | 8 à 128 | tranches | appareil | recompilation en fond | 16, 24, 32, 32, 48 |
+| `lighting.decals.grid.near_m` | flottant facultatif | aucun : le plan proche de la vue | 10⁻³ à 100 | m | vue | immédiat | — |
+| `lighting.decals.grid.far_m` | flottant | 10 000 ; règle : au-delà, l'éclairement d'une lumière locale est sous le seuil de coupure | 10 à 10⁶ | m | projet | immédiat | — |
+| `lighting.decals.grid.mean_entries` | entier | 16 ; à mesurer (B-lum-3 : débordements sur les scènes du banc) | 1 à 1 024 | entrées par case | appareil | point de service | — |
+| `lighting.decals.grid.pool_entries` | entier ou `auto` | `auto` : cases × `mean_entries`, grandit au point de service | 2¹⁰ à 2³⁰ | entrées | vue | point de service | — |
+| `lighting.decals.grid.build` | choix (`auto`, `light_centric`, `cell_centric`) | `auto` : la table ; sans mesure, `light_centric` | — | — | appareil | recompilation en fond | — |
+| `lighting.decals.grid.two_level` | booléen | faux ; à mesurer (B-lum-3) ; lumières seulement, jamais les décalcomanies | — | — | appareil | recompilation en fond | — |
 | `lighting.light.cutoff_lux` | flottant | 0,01 ; à mesurer (captures, énergie perdue de B4) | 10⁻⁵ à 10 | lux | projet | immédiat (portées recalculées au point de service) | 0,05, 0,02, 0,01, 0,005, 0,001 |
 | `lighting.light.max_range_m` | flottant | 10 000 ; même raison que `grid.far_m` | 1 à 10⁶ | m | projet | immédiat | — |
 | `lighting.light.window_exponent` | entier | 8 ; à mesurer (B4 : énergie perdue contre la loi en 1/d²) | 2 à 32 | — | projet | recompilation en fond | — |
@@ -62,9 +62,9 @@ les arrête (paliers 0 à 4 de T-RND-40 ; les noms des niveaux sont les siens).
 | `lighting.decals.sort_shared_max` | entier | 64 ; règle : une liste de case tient dans la mémoire partagée d'un groupe de 64 fils | 8 à 1 024 | entrées | appareil | recompilation en fond | — |
 | `lighting.profiles.resolution` | choix (128 × 32, 256 × 64, 512 × 128) | 256 × 64 ; à mesurer (B4 sur la galerie de profils) | — | texels | projet | rechargement | — |
 | `lighting.profiles.capacity` | entier | 64 ; grandit au point de service | 1 à 2 048 | profils | projet | point de service | — |
-| `lighting.functions.tile_px` | entier | 128 ; à mesurer (netteté des motifs contre mémoire) | 32 à 1 024 | pixels | projet | rechargement | 64, 128, 128, 256, 256 |
-| `lighting.functions.capacity` | entier | 64 ; grandit au point de service | 1 à 4 096 | cases | projet | point de service | — |
-| `lighting.functions.max_rate_hz` | flottant | 30 ; règle : une fonction animée plus vite ne se distingue pas sur un éclairage | 1 à 480 | Hz | projet | immédiat | 15, 30, 30, 60, 60 |
+| `lighting.patterns.tile_px` | entier | 128 ; à mesurer (netteté des motifs contre mémoire) | 32 à 1 024 | pixels | projet | rechargement | 64, 128, 128, 256, 256 |
+| `lighting.patterns.capacity` | entier | 64 ; grandit au point de service | 1 à 4 096 | cases | projet | point de service | — |
+| `lighting.patterns.max_rate_hz` | flottant | 30 ; règle : une fonction animée plus vite ne se distingue pas sur un éclairage | 1 à 480 | Hz | projet | immédiat | 15, 30, 30, 60, 60 |
 | `lighting.debug.light_count_scale` (`lighting_diag`) | entier | 64 ; lisibilité de la vue | 1 à 65 535 | lumières | utilisateur | immédiat | — |
 
 ### Constantes gardées en dur, et pourquoi
@@ -185,7 +185,7 @@ doit lire avant le code.
 | L4 éclairage direct | `ggx_has_no_rings_at_the_floor_roughness`, `white_furnace_holds_for_every_lobe`, `ltc_table_reproduces_brdf_integrals`, `no_light_no_light`, `exposure_jump_keeps_lighting_finite`, `surface_contract_is_one`, `extension_layout_is_declared_once`, `split_matches_reference_shading` (image du chemin `split` contre un ombrage de référence sur le processeur, cent pixels), `failed_lighting_section_falls_back_to_plain_light`, `lighting_off_costs_nothing` |
 | L5 fusion | `fused_equals_split` (au bit près sur la même clé), `fused_with_surface_writes_the_same_surface`, `extra_reserve_overflow_takes_the_fused_path`, `tile_split_equals_split` (Metal) |
 | L6 décalcomanies | `decal_count_draws_nothing`, `decals_compose_in_order`, `fine_decal_list_never_reads_a_coarse_one`, `decal_gradients_are_exact` |
-| L7 profils et fonctions | `profile_shapes_the_light`, `light_function_redraws_only_on_change`, `animated_function_follows_its_rate`, `full_atlas_keeps_the_last_image` |
+| L7 profils et motifs | `profile_shapes_the_light`, `light_pattern_redraws_only_on_change`, `animated_pattern_follows_its_rate`, `full_atlas_keeps_the_last_image` |
 | L8 sous-tuiles | `every_light_mode_matches_the_exact_loop_in_the_limit` (sous-tuiles accumulées sur 256 images égales à la boucle exacte sous une erreur bornée), `subtile_keeps_no_choice_across_images` (essai de structure : aucune ressource lue d'une image à l'autre par le mode) |
 | L9 arbre | `tree_refit_keeps_bounds`, `tree_sampling_is_unbiased` (moyenne de 4 096 tirages égale à la boucle exacte), `budget_lowers_the_threshold_and_says_it` |
 | L10 taux d'ombrage | `shading_rate_keeps_texture_detail`, `shading_rate_off_costs_nothing` |
