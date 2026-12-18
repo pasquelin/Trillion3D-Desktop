@@ -85,7 +85,7 @@ choisir dans `export-web.md`.
 | Terminal | `clap` 4 | MIT OR Apache-2.0 | P1 |
 | Schémas | `schemars` 1 | MIT | P1 |
 
-À confirmer dans `docs/design/commandes.md`.
+À confirmer dans `docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md`.
 
 ### Les maths : une crate commune, la forme la plus rapide mesurée (DEC-072, DEC-122)
 
@@ -135,7 +135,7 @@ résolution change avec le temps.
 
 - 100 % Rust, bâti sur le système d'interface du moteur, `t3dd_ui` (DEC-040) : un seul
   système d'interface pour l'éditeur et pour les jeux.
-- Le style est celui de l'éditeur de Trillion3D (`docs/references/trillion3d-interface.md`).
+- Le style est celui de l'éditeur de Trillion3D (`docs/specs/P6b/016-interface-en-jeu/etudes/trillion3d-interface.md`).
 - Chaque valeur d'aspect est un réglage ; les formulaires viennent du schéma des réglages.
 - La vue 3D est rendue par le moteur et affichée sans copie, sur le même device GPU.
   L'éditeur ne lui coûte rien de mesurable (DEC-039).

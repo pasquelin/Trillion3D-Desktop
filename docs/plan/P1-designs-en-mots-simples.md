@@ -142,14 +142,14 @@ lisible que git peut fusionner objet par objet et champ par champ.
 
 ## Les huit fichiers à valider
 
-1. `docs/design/core.md`
-2. `docs/design/reglages.md`
-3. `docs/design/workspace.md` (son amendement 1, §15)
-4. `docs/design/ordonnanceur.md`
-5. `docs/design/frame.md`
-6. `docs/design/ecs.md`
-7. `docs/design/commandes.md`
-8. `docs/design/scene.md`
+1. `docs/specs/P1/001-core/spec-technique/core.md`
+2. `docs/specs/P1/001-core/spec-technique/reglages.md`
+3. `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` (son amendement 1, §15)
+4. `docs/specs/P1/005-core-taches-threads/spec-technique/ordonnanceur.md`
+5. `docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md`
+6. `docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md`
+7. `docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md`
+8. `docs/specs/P1/006-monde/spec-technique/scene.md`
 
 ## Pourquoi les huit ensemble
 

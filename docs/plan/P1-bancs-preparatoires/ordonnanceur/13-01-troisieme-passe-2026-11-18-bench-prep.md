@@ -4,9 +4,9 @@ Index : [ordonnanceur.md](../ordonnanceur.md)
 ## Troisième passe (2026-11-18) : `bench/prep-panne-systeme/`
 
 Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui conduit le chantier
-(`docs/plan/P1-lots.md` §1.8), sur `docs/design/ordonnanceur.md` au commit `920ae5c` : §3.24 point 1
+(`docs/plan/P1-lots.md` §1.8), sur `docs/specs/P1/005-core-taches-threads/spec-technique/ordonnanceur.md` au commit `920ae5c` : §3.24 point 1
 (panique attrapée par système), §8 (ligne T-JEU-8), §9 (`task.panic.on_system`), §12 (ligne « panique
-d'un système ») et §13 (lignes DEC-204 et T-BUILD-1 amendé) ; sur `docs/design/workspace.md` §8 (ligne
+d'un système ») et §13 (lignes DEC-204 et T-BUILD-1 amendé) ; sur `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` §8 (ligne
 T-BUILD-1 amendé) et §15.18 (profils `game-release`, `panic = "unwind"`, et `web-release`,
 `panic = "abort"`) ; sur T-JEU-8, T-BUILD-1 et T-WEB-2 (`docs/regles/03-techniques-de-pointe.md`),
 DEC-204, DEC-130 et DEC-215. **Les parties A à F et la seconde passe ne changent pas.** Aucun chiffre

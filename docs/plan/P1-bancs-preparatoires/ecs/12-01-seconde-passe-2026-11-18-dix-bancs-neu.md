@@ -4,9 +4,9 @@ Index : [ecs.md](../ecs.md)
 ## Seconde passe (2026-11-18) : dix bancs neufs
 
 Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui conduit le chantier
-(`docs/plan/P1-lots.md` §1.8), sur `docs/design/ecs.md` §3.6, §3.9, §3.12, §3.17.2, §3.18 à §3.21,
+(`docs/plan/P1-lots.md` §1.8), sur `docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md` §3.6, §3.9, §3.12, §3.17.2, §3.18 à §3.21,
 §8, §9, §12 et §14 (seconde passe, DEC-151, T-ECS-1 à T-ECS-9, DEC-181), sur l'étude
-`docs/references/etude-p1-ecs.md` §7 (B1 à B9) et sur `etude-usages-hors-jeu.md` §3.2 et §12 (B3).
+`docs/specs/P1/004-core-modele-objet/etudes/etude-p1-ecs.md` §7 (B1 à B9) et sur `etude-usages-hors-jeu.md` §3.2 et §12 (B3).
 **Ce qui précède ne change pas** : `prep-ecs` et son second tour gardent leurs questions et leurs
 règles. Aucun chiffre ci-dessous n'est une mesure. Le design se retouche peut-être en ce moment : la
 fiche suit le texte lu le 2026-11-18 ; un écart avec une version plus récente se signale à
@@ -297,10 +297,10 @@ distance relative (sinon, défaut, revu avant la porte) ; la forme (b) est publi
 ### `bench/prep-monde-cle/` (troisième passe : T-MON-1, DEC-217)
 
 Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui conduit le chantier
-(`docs/plan/P1-lots.md` §1.8), sur `docs/design/ecs.md` au commit `920ae5c` : §3.19 (« Regrouper par
+(`docs/plan/P1-lots.md` §1.8), sur `docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md` au commit `920ae5c` : §3.19 (« Regrouper par
 clé », « Un seul index de cases »), §3.22.1, §4 (`CellKey`), §8 (ligne T-MON-1), §12 (ligne « clé de
 cellule ») et §14 (L3) ; sur T-MON-1 (`docs/regles/03-techniques-de-pointe.md`), DEC-217 et DEC-130
-(`docs/plan/decisions.md`), et sur `docs/references/etude-monde-ouvert.md` §8. Aucun chiffre
+(`docs/plan/decisions.md`), et sur `docs/specs/P1/006-monde/etudes/etude-monde-ouvert.md` §8. Aucun chiffre
 ci-dessous n'est une mesure.
 
 | | |

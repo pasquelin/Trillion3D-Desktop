@@ -1,4 +1,4 @@
-# Demande de bancs préparatoires — design `docs/design/reglages.md` (P1)
+# Demande de bancs préparatoires — design `docs/specs/P1/001-core/spec-technique/reglages.md` (P1)
 
 Demandeur : architecte de `reglages.md`, le 2026-11-17 ; **mise à jour de la seconde passe** (même jour) : les fichiers de réglages se lisent par un analyseur de syntaxe qui garde la position de chaque valeur, puis par le lecteur de valeurs piloté par la réflexion (`ecs.md` §3.14, voie (a)) ; plus aucune dérivation `serde` sur nos types. **Dernier alignement** : le lecteur de valeurs est `ReflectReader` (à événements, sans `serde`) ; `toml_edit` se mesure sans son option `serde`. Destinataire : un agent de
 mesures (`opus` pour écrire le banc). Règle : `docs/regles/03-techniques-de-pointe.md`,
@@ -106,7 +106,7 @@ Mesuré le 2026-11-18 sur le commit `4979a19`, Rust 1.100.0, MacBook Pro M2 Max,
 sur secteur, **la machine pas au repos** (charge des autres programmes au-dessus de la limite
 de 400 % à la fin : 481 %), permis par DEC-103 :
 `bench/resultats/P1/prep-reglages-formats.json`. Les règles sont appliquées par l'auteur de la
-demande dans le design (`docs/design/reglages.md` §12, « Résultats de
+demande dans le design (`docs/specs/P1/001-core/spec-technique/reglages.md` §12, « Résultats de
 `prep-reglages-formats` ») : règle 1 tenue, **TOML par `toml_edit`** pour les fichiers de
 l'auteur ; règle 2 **non tenue** (F6 : `toml_edit` ajoute 165 680 octets, 161,8 Kio, au-delà
 de 150 Kio ; F3 tient), donc **JSON pour le fichier du joueur**, et l'analyseur qui garde les
@@ -118,7 +118,7 @@ emploi (aucune décision ne tient à un écart dans le bruit).
 ## Seconde passe (2026-11-18) : `bench/prep-reglages-lecture/` (T-REG-5)
 
 Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui conduit le chantier
-(`docs/plan/P1-lots.md` §1.8), sur `docs/design/reglages.md` §3.9 (« Lire sans coût »), §3.19, §8
+(`docs/plan/P1-lots.md` §1.8), sur `docs/specs/P1/001-core/spec-technique/reglages.md` §3.9 (« Lire sans coût »), §3.19, §8
 (T-REG-5), §12 et §14, et sur l'étude `etude-p1-commandes-reglages-scene.md` §6, banc 3.
 **`prep-reglages-formats` ne change pas.** Aucun chiffre ci-dessous n'est une mesure. Le design se
 retouche peut-être en ce moment : la fiche suit le texte lu le 2026-11-18. Contraintes : celles de la

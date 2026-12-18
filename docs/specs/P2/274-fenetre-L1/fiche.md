@@ -1,0 +1,19 @@
+# 274 — `fenetre-L1`
+
+- **Famille** : P2
+- **État** : FAIT
+- **Ce que c'est** : P2
+
+## La ligne du plan, telle qu'écrite
+
+Source : `docs/plan/P2-lots/05-lignes-de-tableau-6.md`
+
+- **Ordre** : 6
+- **Lot** : `fenetre-L1`
+- **Chantier** : P2
+- **Ce qu'il attend** : `entrees-L1`, `facade-fil-principal`
+- **État** : **prêt** (`facade-fil-principal` fusionné, `141257d14`) ; doit aussi les obligations (a) à (e) de `core.md` amendement 46 point 10 (la porte, la préparation qui ne touche pas au fil principal, la boucle qui sert pendant l'arrêt, `LoopLeave`, le refus `module.blocked { capability: "window.main_thread" }` sans porte) ; porte aussi `presentation.md` 16.17 (n) (3), validé par DEC-233 le 2026-12-03
+
+## Rapport
+
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)

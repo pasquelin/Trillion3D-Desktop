@@ -45,7 +45,7 @@ Légende : `—` pas commencé · `B` brouillon · `S` soumis · `V` validé · 
 
 Les 31 specs (les 27 d'origine, plus `ombres-ciel-et-image`, `particules`, `terrain-et-vegetation` et `jeu-livre`) sont au statut BROUILLON : rédigées par des agents lecteurs, passées au
 contrôle automatique, **relues trois fois par des agents le 2026-11-16** (deux fois face
-au source, une fois en conformité), jamais relues par un humain. Index : `docs/specs/README.md`.
+au source, une fois en conformité), jamais relues par un humain. Index : `docs/specs/000-etudes-generales/index-des-etudes.md`.
 
 Les 9 études de Trillion3D (`docs/references/`) sont dans le même état. Elles donnent des
 notions ; elles ne fixent aucun plafond (DEC-057) et leurs noms n'engagent pas le moteur

@@ -65,7 +65,7 @@ y voit se décrit en mots propres ; aucun nom de panneau ou d'outil n'en sort.
 
 L'interface suit la **charte visuelle** de l'éditeur de Trillion3D : surfaces, accent,
 densité, jetons de design, règles de panneau, comportement des composants. L'étude
-`docs/references/trillion3d-interface.md` en donne les valeurs. Toutes sont des
+`docs/specs/P6b/016-interface-en-jeu/etudes/trillion3d-interface.md` en donne les valeurs. Toutes sont des
 **réglages** (règle n°4) : le style de Trillion3D est le défaut, pas une constante.
 
 **On ne réinvente pas l'interface (DEC-081).** L'éditeur reprend les panneaux, la

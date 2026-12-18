@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **But** | Mémoire, ordonnanceur conscient de la topologie, ECS en SoA, document de scène, pipelining de frames, pas fixe, et le socle de commande. Tout le reste du moteur s'appuie dessus. |
-| **Specs d'entrée** | `core.md` (chapeau), `core-memoire-conteneurs.md`, `core-taches-threads.md`, `core-boucle-de-frame.md`, `core-modele-objet.md`, `pilotage-et-automatisation.md` ; à connaître pour `scene.md` : `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md` ; pour `ecs.md` (D12) : `reseau.md`, `monde.md` ; reçu de P0 : `modules-et-build.md` et le design `docs/design/workspace.md` (voir « Reçu de P0 ») |
+| **Specs d'entrée** | `core.md` (chapeau), `core-memoire-conteneurs.md`, `core-taches-threads.md`, `core-boucle-de-frame.md`, `core-modele-objet.md`, `pilotage-et-automatisation.md` ; à connaître pour `scene.md` : `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md` ; pour `ecs.md` (D12) : `reseau.md`, `monde.md` ; reçu de P0 : `modules-et-build.md` et le design `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` (voir « Reçu de P0 ») |
 | **Références Trillion3D** | `trillion3d-actions-et-mcp.md` (pour `commandes.md` et `scene.md`), `trillion3d-niveaux-de-rendu.md` (pour `reglages.md`) |
 | **Designs à produire** | `core.md`, `ordonnanceur.md`, `ecs.md`, `scene.md`, `frame.md`, `commandes.md`, `reglages.md` |
 | **Porte** | **STOP-design** après chaque design. Aucun code avant `Statut : VALIDÉ`. Le brief demande explicitement de soumettre le design de P1 avant toute implémentation. |
@@ -52,7 +52,7 @@ accord du mainteneur, DEC-091). Chaque point nomme le design de P1 qui le porte.
 
 | Reçu de P0 | Design de P1 |
 |------------|--------------|
-| Prendre en entrée la spec `docs/specs/modules-et-build.md` et le design `docs/design/workspace.md` | tous, d'abord `core.md` |
+| Prendre en entrée la spec `docs/specs/P1/008-modules-et-build/etude-unreal.md` et le design `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` | tous, d'abord `core.md` |
 | L'ordre de démarrage tiré du graphe de crates et l'arrêt inverse (EX-4, `BLD-F10`) ; l'hôte, la phase et les plateformes déclarés par données (EX-3) ; les dépendances publiques et privées (EX-2) | `core.md` (façade du moteur) |
 | La première mesure « socle » et les seuils du build à froid, du socle et du « sans changement » (EX-10) | `core.md`, section des mesures ; rapport de P1 |
 | Une charge de mesure qui relie un exécutable du moteur : C-1 ne voit pas l'éditeur de liens aujourd'hui | rapport de P1, avec l'exemple `p1-simulation` |
@@ -62,11 +62,11 @@ accord du mainteneur, DEC-091). Chaque point nomme le design de P1 qui le porte.
 | `tools/check-conformite.sh` traduit en anglais, dans un commit qui ne fait que cela (DEC-098) ; fait, puis le script est remplacé par `tools/conformity` (core-LT4, `workspace.md` amendement 15) | un lot à part, relu comme toute livraison de code ; il n'attend aucun design |
 | Les exceptions de l'instrumentation sont admises pour les builds instrumentés (DEC-093) : `ordonnanceur.md` et `frame.md` les prennent comme un fait, et disent ce que le client du profileur devient avec l'ordonnanceur | `ordonnanceur.md`, `frame.md` |
 | Les mesures à refaire avec du code : éditeur de liens, Cranelift, liaison dynamique des crates du moteur, profil dev (dont le niveau des crates de macros), frontal parallèle, gain d'exécution de `apple-m2`, coût d'un build `profiling` | rapport de P1 |
-| L'outillage de P0 (`cargo xtask build-time`, `crate-graph`, les contrôles) et l'état de l'instrumentation exposés par commande ; ses options passées au registre de réglages ; la logique de la commande du banc (`bench/temps-de-build/measure.sh`) portée en Rust dans `cargo xtask` (DEC-100) | `commandes.md`, `reglages.md` ; amendement de `docs/design/workspace.md`, lot d'outillage de P1 |
+| L'outillage de P0 (`cargo xtask build-time`, `crate-graph`, les contrôles) et l'état de l'instrumentation exposés par commande ; ses options passées au registre de réglages ; la logique de la commande du banc (`bench/temps-de-build/measure.sh`) portée en Rust dans `cargo xtask` (DEC-100) | `commandes.md`, `reglages.md` ; amendement de `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md`, lot d'outillage de P1 |
 | Le contrôle « aucune de nos crates n'a de script de build sans justification dans son design » (règle écrite, DEC-094) | `core.md`, puis `crate-graph` |
-| La clé `paths` de la configuration de Cargo, que `crate-graph` ne voit pas | amendement de `docs/design/workspace.md`, lot d'outillage de P1 |
-| Dans un résultat de mesure, le champ `toolchain.linker` ne reflète pas un éditeur de liens passé par `-C linker=` ; la couleur des builds mesurés est laissée à l'environnement | amendement de `docs/design/workspace.md`, lot d'outillage de P1 ; les mesures se reprennent après |
-| Une option « enregistrer seulement quand un profileur est connecté » pour un build instrumenté | `core.md` ou amendement de `docs/design/workspace.md` |
+| La clé `paths` de la configuration de Cargo, que `crate-graph` ne voit pas | amendement de `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md`, lot d'outillage de P1 |
+| Dans un résultat de mesure, le champ `toolchain.linker` ne reflète pas un éditeur de liens passé par `-C linker=` ; la couleur des builds mesurés est laissée à l'environnement | amendement de `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md`, lot d'outillage de P1 ; les mesures se reprennent après |
+| Une option « enregistrer seulement quand un profileur est connecté » pour un build instrumenté | `core.md` ou amendement de `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` |
 
 Plus loin, hors de P1 : le coût des verrous du client Tracy avec de vraies zones GPU (P2) ;
 la sélection du niveau de CPU et les chemins de sources du build livré (P7).
@@ -125,7 +125,7 @@ Mesures : la taille d'un jeu livré avec et sans un module se publie en P7
 choisi n'est pas lié, et qu'un module éteint ne coûte rien (C-5, scène immobile).
 
 Le moteur web de Trillion3D a des modules qu'on éteint
-(`docs/references/trillion3d-niveaux-de-rendu.md`, « Modules ») : une notion à connaître,
+(`docs/specs/P3/014-renderer-scene-et-culling/etudes/trillion3d-niveaux-de-rendu.md`, « Modules ») : une notion à connaître,
 pas un mécanisme à reprendre.
 
 ## Le document de scène (DEC-066)
@@ -155,7 +155,7 @@ Ce que `scene.md` doit établir :
 ## Commandes et réglages : partir de Trillion3D
 
 L'éditeur de Trillion3D a déjà un registre d'actions dont dérivent les boutons, les menus
-et les outils MCP (`docs/references/trillion3d-actions-et-mcp.md`). `commandes.md` en
+et les outils MCP (`docs/specs/P1/007-pilotage-et-automatisation/etudes/trillion3d-actions-et-mcp.md`). `commandes.md` en
 reprend les idées qui ont fait leurs preuves, et corrige ses manques relevés par l'étude :
 
 - à reprendre : une porte d'exécution unique qui ne lève jamais et rend soit un résultat,
@@ -249,7 +249,7 @@ document de scène, lancée, pilotée et interrogée entièrement par commandes.
 ## Machine de mesure du moment
 
 Faits de la machine de mesure (un MacBook Pro M2 Max), relus sur elle le 2026-11-17
-(`docs/specs/core-taches-threads.md`, 6.9, où chaque fait porte sa source : en-tête du SDK,
+(`docs/specs/P1/005-core-taches-threads/etude-unreal.md`, 6.9, où chaque fait porte sa source : en-tête du SDK,
 page de manuel, ou constaté). Ce sont des faits de cette machine, pas des hypothèses du
 moteur : les designs les lisent au démarrage et ne supposent aucune machine (DEC-105), le
 moteur visant toutes les plateformes et tous les matériels à égalité (DEC-148) :
@@ -347,13 +347,13 @@ Constats de lecture d'Unreal que le design doit dépasser, pas contourner.
   partie partagent un repère d'origine zéro).
 - La détection de ce qui a changé dans un objet répliqué se fait par marquage explicite ou
   par sondage, avec un masque par membre. La détection de changement de l'ECS doit
-  servir aussi la réplication, sans second mécanisme (`docs/specs/reseau.md`, flux 6,
+  servir aussi la réplication, sans second mécanisme (`docs/specs/P9/028-reseau/etude-unreal.md`, flux 6,
   EX-22 à EX-28).
 
 **Modules, pour `core.md`**
 - Unreal n'a aucun graphe d'ordre de démarrage : neuf phases jouées, à gros grain, et dans une
   phase l'ordre vient de l'écriture d'un descripteur ou d'une table de hachage. Un module
-  qui a besoin d'un autre le charge lui-même (`docs/specs/modules-et-build.md`, §4.2).
+  qui a besoin d'un autre le charge lui-même (`docs/specs/P1/008-modules-et-build/etude-unreal.md`, §4.2).
 
 ## Déroulé
 
@@ -382,7 +382,7 @@ Constats de lecture d'Unreal que le design doit dépasser, pas contourner.
 
 ## Terminé quand
 
-- [ ] Les sept designs portent `Statut : VALIDÉ`, et l'amendement 1 de `docs/design/workspace.md`
+- [ ] Les sept designs portent `Statut : VALIDÉ`, et l'amendement 1 de `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md`
   (le lot d'outillage LT) est validé par le mainteneur.
 - [ ] Une scène s'enregistre, se recharge et redonne le même monde, test à l'appui.
 - [ ] C-2 et C-8 sont tenus par des tests bloquants ; C-4 et C-5 sont mesurés.

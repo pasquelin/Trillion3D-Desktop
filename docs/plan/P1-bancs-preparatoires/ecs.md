@@ -1,6 +1,6 @@
 # Demande de bancs préparatoires — design `ecs.md` (P1)
 
-Auteur : l'architecte de `docs/design/ecs.md`, le 2026-11-17 ; version à jour de la relecture de conformité du design (quatrième version : DEC-105, tranches suivies, découpage laissé à l'ordonnanceur, somme de flottants par arbre aligné, Q-ECS11) ; puis, le 2026-11-18, la toolchain 1.100.0 (DEC-118) et la mesure avec les réponses de l'auteur (dernière section). Ce fichier se lit seul ; il est versé ici, dans `docs/plan/P1-bancs-preparatoires/ecs.md`. Pour l'agent de mesures
+Auteur : l'architecte de `docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md`, le 2026-11-17 ; version à jour de la relecture de conformité du design (quatrième version : DEC-105, tranches suivies, découpage laissé à l'ordonnanceur, somme de flottants par arbre aligné, Q-ECS11) ; puis, le 2026-11-18, la toolchain 1.100.0 (DEC-118) et la mesure avec les réponses de l'auteur (dernière section). Ce fichier se lit seul ; il est versé ici, dans `docs/plan/P1-bancs-preparatoires/ecs.md`. Pour l'agent de mesures
 (rôle `mesures`, modèle `opus` pour écrire le banc). Règles : `docs/regles/03-techniques-de-pointe.md`
 (« Mesurer avant la porte »), `docs/regles/05-criteres-chiffres.md`, `bench/README.md`,
 `docs/gabarits/banc.md`. Les contraintes communes sont **celles de la demande de `core.md`**
@@ -175,7 +175,7 @@ les budgets absolus (1 µs à 0 % en Q-ECS4, budget de `serde` en Q-ECS8) resten
 
 Pour chaque question `Q-ECS…`, la réponse que donne la règle, avec les chiffres (médiane,
 écart interquartile, N, threads, archétypes) et le chemin du résultat JSON. Le design
-`docs/design/ecs.md` porte chaque choix marqué `[à mesurer : banc préparatoire prep-ecs,
+`docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md` porte chaque choix marqué `[à mesurer : banc préparatoire prep-ecs,
 Q-ECS…]` et dit, en une phrase, la règle de chaque question (son §12, « Choix décidés par un banc préparatoire ») ; il y reporte les réponses, par amendement, avant la porte.
 
 ## Mesure et réponses de l'auteur de la demande (2026-11-18)
@@ -184,7 +184,7 @@ Q-ECS…]` et dit, en une phrase, la règle de chaque question (son §12, « Cho
 `4979a19`, Rust 1.100.0, MacBook Pro M2 Max, le 2026-11-18, **machine pas au repos** (charge des
 autres programmes de 629 % à la lecture qui a lancé la mesure, 549 % au relevé d'avant, 376 à 1 127 % après les 69 premiers lancements, 166 % après la partie D, 167 % à la fin ; lancé
 avec `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0`, DEC-103). Les réponses des
-règles, avec leurs chiffres, sont dans `docs/design/ecs.md` §12, « Résultats de `prep-ecs` ».
+règles, avec leurs chiffres, sont dans `docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md` §12, « Résultats de `prep-ecs` ».
 
 **Les deux questions que la fiche pose à l'auteur de la demande**, tranchées avec les chiffres :
 

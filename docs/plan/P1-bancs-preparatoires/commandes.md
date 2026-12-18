@@ -1,6 +1,6 @@
-# Demande de bancs préparatoires — design `docs/design/commandes.md` (P1)
+# Demande de bancs préparatoires — design `docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md` (P1)
 
-Demandeur : architecte de `docs/design/commandes.md` (statut SOUMIS), 2026-11-17 ;
+Demandeur : architecte de `docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md` (statut SOUMIS), 2026-11-17 ;
 cinquième version : réponses aux quatre questions de l'auteur des bancs (nombre de réveils
 du banc 1, règle et témoin du banc 3, classes des threads, transport lu par le banc 2),
 reprises dans « Réponses à l'auteur des bancs » en fin de demande. Passe de cohérence du
@@ -295,7 +295,7 @@ chaque banc doit changer est dit ici ; le reste de la demande l'écrit déjà.
 ## Seconde passe (2026-11-18) : banc 5, `prep-commandes-recherche` (T-PIL-6)
 
 Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui conduit le chantier
-(`docs/plan/P1-lots.md` §1.8), sur `docs/design/commandes.md` §3.12.2 (« La qualité de la recherche
+(`docs/plan/P1-lots.md` §1.8), sur `docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md` §3.12.2 (« La qualité de la recherche
 d'outils se mesure »), §8 (T-PIL-6), §9 (`command.search.synonyms`), §12 et §14 (`commandes-L9`), et
 sur l'étude `etude-p1-commandes-reglages-scene.md` §6, banc 1. **Les bancs 1 à 4 ne changent pas.**
 Aucun chiffre ci-dessous n'est une mesure. Le design se retouche peut-être en ce moment : la fiche suit

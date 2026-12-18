@@ -249,7 +249,7 @@ Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
 > travail git, sur la branche que nomme la table « Ordre et fichiers » du brief (`lot/P0-<nom>`), et tu y committes ; ni sur `develop` ni sur `main`,
 > aucun push. Réalise la tâche <n> : uniquement dans `t3dd_profiling`, dans l'outillage
 > hors de `crates/`, ou dans la configuration du workspace, selon la tâche. Consigne tes
-> choix et tes chiffres pour `docs/design/workspace.md`.
+> choix et tes chiffres pour `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md`.
 
 ### Reprendre les corrections d'une relecture complète
 

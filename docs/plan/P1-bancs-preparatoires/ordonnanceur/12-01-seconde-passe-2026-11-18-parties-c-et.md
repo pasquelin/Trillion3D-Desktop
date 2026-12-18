@@ -4,7 +4,7 @@ Index : [ordonnanceur.md](../ordonnanceur.md)
 ## Seconde passe (2026-11-18) : parties C et D élargies (B3 et B2 de l'étude)
 
 Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui conduit le chantier
-(`docs/plan/P1-lots.md` §1.8), sur `docs/design/ordonnanceur.md` §3.23, §10 (table « notre boucle de
+(`docs/plan/P1-lots.md` §1.8), sur `docs/specs/P1/005-core-taches-threads/spec-technique/ordonnanceur.md` §3.23, §10 (table « notre boucle de
 workers, ou une bibliothèque de tâches ») et §12 (« Tests et mesures de la seconde passe », ligne
 « barre de D et files élargies », T-NON-11), et sur l'étude `etude-p1-ordonnanceur-frame.md` §2.3 et
 §6 (B2, B3). **Les parties A à F ci-dessus ne changent pas** ; les ajouts sont marqués C4, C5 et

@@ -159,7 +159,7 @@ fois) refusé par l'auteur, mesure à l'appui (~1 s par lancement) : accepté.
 2. `tools/check.sh` et `tools/check.sh bench` sur `68b0358`, dans un arbre propre.
 3. Fusion `--no-ff` dans `develop`, avec, **dans le même commit de fusion ou juste après sur
    `develop`**, ces phrases de documentation (données par la conformité) :
-   - `docs/design/workspace.md` §3.6 (vers l.601-603), après « `build-time-tool` (trois
+   - `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` §3.6 (vers l.601-603), après « `build-time-tool` (trois
      builds, occupe la machine) » : « et `bench` : les projets de `bench/`, hors du
      workspace (format, lints, tests, licences avec le `deny.toml` de la racine, la
      bibliothèque de maths de Trillion3D exclue) ; la CI ne la lance pas, puisque les

@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **But** | Un workspace où l'on itère vite, instrumenté dès le premier commit, dont le temps de build est mesuré. |
-| **Spec d'entrée** | `docs/specs/modules-et-build.md` |
-| **Design à produire** | `docs/design/workspace.md` (léger : il consigne les choix, il est remis avec le rapport) |
+| **Spec d'entrée** | `docs/specs/P1/008-modules-et-build/etude-unreal.md` |
+| **Design à produire** | `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` (léger : il consigne les choix, il est remis avec le rapport) |
 | **Crates** | `t3dd_profiling`, une crate d'outillage `xtask` à créer |
 | **Porte** | **STOP-P0** : rapport déposé, puis arrêt. P1 ne démarre qu'après accord. |
 | **Particularité** | P0 est dispensé de la porte « design validé avant code » (DEC-013). |
@@ -49,7 +49,7 @@ La préparation a livré (DEC-002) :
 | D5 | Aucune étape de génération de code séparée avant la compilation : les macros dérivées restent dans des crates `*_macros`. |
 
 Les défauts locaux `BLD-F1` à `BLD-F11` de la spec reçoivent chacun une réponse dans
-`docs/design/workspace.md`.
+`docs/specs/P1/008-modules-et-build/spec-technique/workspace.md`.
 
 ## Critères mesurés
 
@@ -77,11 +77,11 @@ en P1.
 
 ## Déroulé
 
-1. Lire `docs/specs/modules-et-build.md` et ce brief.
+1. Lire `docs/specs/P1/008-modules-et-build/etude-unreal.md` et ce brief.
 2. Faire les tâches 1 à 11, dans l'ordre du tableau « Ordre et fichiers » ci-dessous.
    P0 n'a pas de porte « design validé » : l'implémenteur suit ce brief
    (`docs/agents/implementeur.md`, « Exception : le chantier P0 »).
-3. Rédiger `docs/design/workspace.md` : choix faits, chiffres, alternatives rejetées,
+3. Rédiger `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` : choix faits, chiffres, alternatives rejetées,
    réponse à chaque `BLD-F#`, sections « Défauts évités » et « Techniques appliquées ».
 4. Lancer `tools/check.sh`. La CI ne part que
    sur `main` et sur une demande de fusion : l'agent qui conduit le chantier fusionne
@@ -115,7 +115,7 @@ fusion du lot 2, dont il utilise l'outil, et une machine où plus rien ne compil
 | 4 | `lot/P0-ci` | 9 (CI et licences) | `.github/workflows/ci.yml` ; `deny.toml`, sans allonger la liste blanche des licences : seul le mainteneur le fait (DEC-061) |
 
 Les mesures du lot 3 se font avec l'outil du lot 2 : chaque chiffre vient d'une commande
-rejouable. `docs/design/workspace.md` et le rapport s'écrivent sur `develop`, après la
+rejouable. `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` et le rapport s'écrivent sur `develop`, après la
 fusion du dernier lot, par l'agent qui clôt le chantier.
 
 Le contrôle de conformité a été durci à la relecture du 2026-11-16. La seule crate
@@ -130,7 +130,7 @@ vocabulaire et de code propre.
 - [ ] Le temps de build est mesuré par une commande et publié.
 - [ ] Le choix d'itération en dev est fait, chiffres à l'appui.
 - [ ] Le test du graphe de crates passe.
-- [ ] `docs/design/workspace.md` et `docs/plan/RAPPORT-P0.md` sont déposés.
+- [ ] `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` et `docs/plan/RAPPORT-P0.md` sont déposés.
 - [ ] `tools/check.sh` passe ; la CI passe sur `main` à la fin du chantier, avant
       la porte (DEC-089).
 - [ ] Les choix du lot 3 (éditeur de liens, niveaux de CPU, profils, tâches 8 et 11) sont

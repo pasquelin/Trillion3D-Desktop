@@ -29,7 +29,7 @@ tu notes dans l'étude ce que le budget ne t'a pas laissé vérifier (« non vé
 | Fichier | Contenu |
 |---------|---------|
 | `docs/references/etude-<sujet>.md` | l'étude, selon le plan ci-dessous |
-| `docs/references/etat-de-l-art.md` | quand on te le demande : la carte, sujet par sujet, de la meilleure technique connue, de sa source et du chantier qui la porte |
+| `docs/specs/000-etudes-generales/etat-de-l-art.md` | quand on te le demande : la carte, sujet par sujet, de la meilleure technique connue, de sa source et du chantier qui la porte |
 
 Tu n'écris aucun autre fichier, tu ne lances aucune commande git, tu ne laisses aucun fichier
 de travail dans le dépôt. Tu ne lances ni cargo, ni build, ni banc.

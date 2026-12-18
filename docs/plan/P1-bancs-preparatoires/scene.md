@@ -1,10 +1,10 @@
-# Demande de bancs préparatoires — design `docs/design/scene.md` (P1)
+# Demande de bancs préparatoires — design `docs/specs/P1/006-monde/spec-technique/scene.md` (P1)
 
-Auteur : l'architecte de `docs/design/scene.md`, le 2026-11-17 ; mise à jour aux deuxième et
+Auteur : l'architecte de `docs/specs/P1/006-monde/spec-technique/scene.md`, le 2026-11-17 ; mise à jour aux deuxième et
 troisième passes du design (Q-SC1 : la traduction en événements de valeur et l'option `simd` ;
 Q-SC2 : le découpage vectorisé ; Q-SC6 et règle 6 : ce que fait une synchronisation sous macOS,
 établi dans le source de la bibliothèque standard ; `rustix` ; règle 7). La table des questions et
-les règles de décision font foi dans le design (`docs/design/scene.md` §12) ; cette demande en est
+les règles de décision font foi dans le design (`docs/specs/P1/006-monde/spec-technique/scene.md` §12) ; cette demande en est
 le document de travail, pour l'agent qui écrira le banc. Pour l'agent de mesures
 (rôle `mesures`, modèle `opus` pour écrire le banc). Règles : `docs/regles/03-techniques-de-pointe.md`
 (« Mesurer avant la porte »), `docs/regles/05-criteres-chiffres.md`, `bench/README.md`,
@@ -187,7 +187,7 @@ et le poids des bibliothèques TOML : `prep-reglages-formats`, F5 et F6.
 ## Seconde passe (2026-11-18) : deux bancs neufs, un banc conçu, un banc partagé
 
 Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui conduit le chantier
-(`docs/plan/P1-lots.md` §1.8), sur `docs/design/scene.md` §3.19 à §3.21, §12 et §14 (DEC-143,
+(`docs/plan/P1-lots.md` §1.8), sur `docs/specs/P1/006-monde/spec-technique/scene.md` §3.19 à §3.21, §12 et §14 (DEC-143,
 DEC-181, T-DOC-5, T-DOC-8), sur les études `etude-p1-commandes-reglages-scene.md` §6 et
 `etude-usages-hors-jeu.md` §12 (B3, B4). **`prep-scene-formats` ne change pas.** Aucun chiffre
 ci-dessous n'est une mesure, sauf ceux que la fiche cite de `bench/resultats/P1/prep-scene-formats.json`
@@ -337,7 +337,7 @@ Le mainteneur valide les designs sans attendre leurs mesures (DEC-223). Aucun no
 lancé avant la validation : `prep-pistes`, en cours, finit ; `prep-scene-fusion` (pas écrit, il
 demande Mergiraf) et `prep-grande-maquette` se mesurent après. **Aucun lot de `scene.md` n'attend
 plus ces bancs** : `scene-L1` code le format des pistes, `scene-L10` la fusion. Le détail — défaut,
-banc et règle de chaque point — est dans `docs/design/scene.md` §13, « À trancher par la mesure »
+banc et règle de chaque point — est dans `docs/specs/P1/006-monde/spec-technique/scene.md` §13, « À trancher par la mesure »
 (TM-S1, TM-S2 pour la fusion ; TM-S3 à TM-S9 pour les pistes ; TM-S10, TM-S11).
 
 **`prep-scene-fusion`** : sa partie `git merge-file` et Mergiraf se mesure après la validation, et non

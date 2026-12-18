@@ -1,0 +1,18 @@
+# 290 — `frame-accroche-entrees`
+
+- **Famille** : P2
+- **État** : PAS FAIT
+- **Ce que c'est** : dans crates/t3dd_frame : le point d'accroche au début du nœud 1 (BoundarySampler::sample, 
+
+## La ligne du plan, telle qu'écrite
+
+Source : `docs/plan/P2-lots/09-lignes-de-tableau-lot.md`
+
+- **Lot** : `frame-accroche-entrees`
+- **Design** : `frame.md` amendement 13 points 111 (le point d'accroche), 112 (le marqueur) et 114 (où tourne le conducteur), demandés par `presentation.md` §13.6
+- **Fichiers accordés en plus de la ligne du design** : dans `crates/t3dd_frame` : le point d'accroche au début du nœud 1 (`BoundarySampler::sample`, absent sans le module des entrées), les types `InputSinceBoundary` et `LateInputValue`, le marqueur `PacingMarker::InputSample` ; fichiers à fixer à son départ, avec l'amendement
+- **État** : **pas lancé** : attend la porte de P1 (code d'une crate de P1) ; avant `frame-presentation-tardive`, `entrees-L2` et les lots de `presentation.md` qui lisent les entrées tardives ; après la fusion du quatrième temps d'`entrees-L1` (`presentation.md` amendement 8 point 103 (e))
+
+## Rapport
+
+(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)

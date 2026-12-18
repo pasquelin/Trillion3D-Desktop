@@ -1,4 +1,4 @@
-# Demande de bancs — design `docs/design/frame.md` (P1)
+# Demande de bancs — design `docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md` (P1)
 
 Date : 2026-11-17. Demandeur : l'architecte de `frame.md`. Destinataire : l'agent qui conduit
 le chantier, qui confie l'écriture à un agent de mesures (`opus` pour écrire le banc).
@@ -136,7 +136,7 @@ l'amendement « colonnes à double tampon » de son §11 avec ce chiffre.
 ## Seconde passe (2026-11-18) : un banc neuf, un banc partagé, un complément
 
 Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui conduit le chantier
-(`docs/plan/P1-lots.md` §1.8), sur `docs/design/frame.md` §3.16 (points 1, 2, 4 et 7), §9, §10 et
+(`docs/plan/P1-lots.md` §1.8), sur `docs/specs/P1/002-core-boucle-de-frame/spec-technique/frame.md` §3.16 (points 1, 2, 4 et 7), §9, §10 et
 §12, et sur les études `etude-usages-hors-jeu.md` §12 (B2) et `etude-p1-ordonnanceur-frame.md` §6
 (B1). **Ce qui précède ne change pas** : `prep-frame-attente` parties A à D garde ses questions et
 ses règles. Aucun chiffre ci-dessous n'est une mesure. Contraintes : celles de la seconde passe de

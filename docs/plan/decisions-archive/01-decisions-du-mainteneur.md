@@ -74,7 +74,7 @@ Toutes datées du 2026-11-16.
 |----|----------|-------|
 | **DEC-057** | **Trillion3D sert au web et donne des notions.** Le moteur natif doit être bien plus puissant, et faire mieux qu'Unreal dans tous les cas. On ne bride qu'à l'export, selon ce que le moteur web sait faire. | Précise DEC-028. `docs/regles/11-trillion3d.md`. |
 | **DEC-028** | Les difficultés que le mainteneur a rencontrées dans Trillion3D (LOD, HLOD, optimisation des triangles, reflets, lumière indirecte) et ce qu'il y a réglé servent de notions ; Trillion3D Desktop gère des niveaux de rendu comme lui. | Études dans `docs/references/` ; design `niveaux-de-rendu.md`. Lu à la lumière de DEC-057 : des notions, pas un plafond. |
-| **DEC-019** | **L'interface suit le style de Trillion3D.** | `docs/references/trillion3d-interface.md` ; P3b, P8. Le style, pas les noms : panneaux, modes et outils portent des noms à nous (DEC-060). Amendée par DEC-081 : l'interface de l'éditeur reprend aussi les panneaux et la disposition de l'éditeur web. |
+| **DEC-019** | **L'interface suit le style de Trillion3D.** | `docs/specs/P6b/016-interface-en-jeu/etudes/trillion3d-interface.md` ; P3b, P8. Le style, pas les noms : panneaux, modes et outils portent des noms à nous (DEC-060). Amendée par DEC-081 : l'interface de l'éditeur reprend aussi les panneaux et la disposition de l'éditeur web. |
 | **DEC-041** | **Pour le web, la logique de jeu en Rust est compilée en WebAssembly**, pas traduite en TypeScript. | P7 : l'interface entre le jeu et le moteur existe des deux côtés. P8b. |
 | **DEC-055** | L'ajout nécessaire à Trillion3D (chargeur de module WebAssembly, liste des appels du jeu au moteur) est décrit dès P7 ; le mainteneur le réalise dans Trillion3D. | Livrable de P7 : `docs/references/demande-trillion3d-module-de-jeu.md`. Ferme O-15. |
 | **DEC-038** | **La licence de Trillion3D ne bloque rien** : le mainteneur en est le propriétaire. | À revoir seulement si Trillion3D Desktop est diffusé à des tiers, ou si Trillion3D reçoit du code d'autres auteurs. |
@@ -86,7 +86,7 @@ Proposées pendant la préparation, confirmées en bloc par le mainteneur.
 | Id | Décision | Pourquoi |
 |----|----------|----------|
 | **DEC-009** | Les chemins et noms de symboles Unreal ne sont jamais versionnés : ils vivent dans `.ue-ref/`, ignoré par git. La carte de lecture versionnée reste au niveau des modules. | Le brief interdit les noms de fichiers internes d'Unreal dans le dépôt. |
-| **DEC-012** | Le socle de commande (registre, terminal, MCP, UTCP) est conçu en P1, dans `docs/design/commandes.md`. | Chaque système doit pouvoir y enregistrer ses actions dès sa première version. |
+| **DEC-012** | Le socle de commande (registre, terminal, MCP, UTCP) est conçu en P1, dans `docs/specs/P1/007-pilotage-et-automatisation/spec-technique/commandes.md`. | Chaque système doit pouvoir y enregistrer ses actions dès sa première version. |
 | **DEC-013** | Les crates de P0 sont dispensées de la porte « design validé » ; toutes les autres y sont soumises. | Le brief fait de P0 une création directe suivie d'un STOP. |
 | **DEC-014** | Les rapports vont dans `docs/rapports/RAPPORT-Px.md`. | Le brief ne fixe pas l'emplacement. |
 | **DEC-015** | Découpage en crates de `docs/architecture/crates.md` : provisoire, chaque design peut l'amender. Cela vaut aussi pour les cinq crates et les cinq noms de designs posés le 2026-11-16 pour porter DEC-063, DEC-065 et DEC-066 : `t3dd_scene`, `t3dd_shadows`, `t3dd_sky`, `t3dd_final_image`, `t3dd_editor_tools`. | Le squelette devait exister avant les designs. |

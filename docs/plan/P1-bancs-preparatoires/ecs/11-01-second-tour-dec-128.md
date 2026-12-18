@@ -4,7 +4,7 @@ Index : [ecs.md](../ecs.md)
 ## Second tour (DEC-128)
 
 Consigne pour l'agent de mesures (rôle `mesures`, modèle `opus` : il modifie le banc). Décision :
-DEC-128 (questions 6 et 7 de `docs/design/ecs.md`, réponses (a)). Le banc reste celui de la
+DEC-128 (questions 6 et 7 de `docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md`, réponses (a)). Le banc reste celui de la
 première mesure, `bench/prep-ecs/`, avec ses contraintes (aucun `unsafe`, aucune logique du moteur,
 aucun nom venu du moteur de référence, Rust 1.100.0, profil `release`, `apple-m2`, alternance des
 cas, contrôles hors chronométrage) ; il passe par la relecture complète et la conformité avant la
@@ -154,7 +154,7 @@ calme. L'écriture des formes, leurs tests et la relecture complète ne sont pas
 ### Ce qui revient à l'architecte
 
 Le résultat et la fiche à jour ; l'architecte applique la règle ci-dessus et reporte dans
-`docs/design/ecs.md` : le stockage retenu (§10, §11, §14, licence de `hecs`), les quatre points de
+`docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md` : le stockage retenu (§10, §11, §14, licence de `hecs`), les quatre points de
 la question 7, et toute forme corrigée qui serait retenue (par exemple les segments de blocs, qui
 deviendraient un réglage du design, avec son défaut et sa provenance) ; puis le design est
 représenté au mainteneur (DEC-107).

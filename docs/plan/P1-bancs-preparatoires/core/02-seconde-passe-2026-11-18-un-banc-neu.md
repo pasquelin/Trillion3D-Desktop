@@ -4,8 +4,8 @@ Index : [core.md](../core.md)
 ## Seconde passe (2026-11-18) : un banc neuf et trois compléments
 
 Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui conduit le chantier
-(`docs/plan/P1-lots.md` §1.8), sur `docs/design/core.md` §3.13, §3.14, §6.7, §10 et §12
-(« Tests et mesures de la seconde passe ») et sur l'étude `docs/references/etude-usages-hors-jeu.md`
+(`docs/plan/P1-lots.md` §1.8), sur `docs/specs/P1/001-core/spec-technique/core.md` §3.13, §3.14, §6.7, §10 et §12
+(« Tests et mesures de la seconde passe ») et sur l'étude `docs/specs/P7/023-jeu-livre/etudes/etude-usages-hors-jeu.md`
 §12. **Rien de ce qui précède ne change** : les parties déjà mesurées gardent leurs règles et leurs
 verdicts. Aucun chiffre ci-dessous n'est une mesure. Là où le design ne dit pas assez pour écrire
 une règle chiffrée, la fiche le dit comme **question ouverte** et donne une lecture proposée, que

@@ -1127,7 +1127,7 @@ section of a design that justifies it:
 
 ```toml
 [package.metadata.t3dd.platform-features]
-metal-capture = { platforms = ["macos"], design = "docs/design/gpu.md#4.2" }
+metal-capture = { platforms = ["macos"], design = "docs/specs/P2/010-rhi/spec-technique/gpu.md#4.2" }
 ```
 
 `platforms` takes `macos`, `linux` and `windows`. Every feature without a mark is built and
@@ -2158,7 +2158,7 @@ be made or written, the command fails with `dev.crate_map.generate_failed`.
 cargo xtask call dev.spec_index.generate
 ```
 
-It writes `docs/specs/README.md`, the index of the specs, and `docs/specs/core.md`, the head
+It writes `docs/specs/000-etudes-generales/index-des-etudes.md`, the index of the specs, and `docs/specs/P1/001-core/etude-unreal.md`, the head
 of the specs of P1, from the specs themselves: for each spec, its work package, the prefix of
 its defects, how many defects, how many serious, its requirements, its questions, its
 assertions to check and its words; the defects that cite each default D1 to D16; and the

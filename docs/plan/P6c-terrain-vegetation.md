@@ -4,7 +4,7 @@
 |---|---|
 | **But** | Un terrain à la taille d'un monde ouvert et une végétation par millions d'instances, qui tiennent dans le budget d'une frame, se modifient dans l'éditeur et se streament avec le monde. |
 | **Spec d'entrée** | `terrain-et-vegetation.md` — **à écrire** au début du chantier (lecture d'Unreal, selon le gabarit ; elle peut être scindée en deux) ; à connaître : `monde.md`, `renderer-shading-et-eclairage.md` |
-| **Référence Trillion3D** | `docs/references/trillion3d-terrain-et-vegetation.md` (terrain, végétation, monde découpé, journal des difficultés) ; `trillion3d-geometrie-et-lod.md` (LOD, HLOD), `trillion3d-niveaux-de-rendu.md` (groupe `foliage`) |
+| **Référence Trillion3D** | `docs/specs/000-etudes-generales/trillion3d-terrain-et-vegetation.md` (terrain, végétation, monde découpé, journal des difficultés) ; `trillion3d-geometrie-et-lod.md` (LOD, HLOD), `trillion3d-niveaux-de-rendu.md` (groupe `foliage`) |
 | **Designs à produire** | `terrain.md`, `vegetation.md` |
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P6 validé ; s'appuie sur P3 (rendu), P3c (ombres, lumière indirecte, ciel), P4 (cook, streaming, niveaux de détail) et P6 (partition du monde, `f64`, rendu relatif à la caméra) |
@@ -49,10 +49,10 @@ provisoire (DEC-015).
 
 ## La spec à écrire
 
-Première étape du chantier, par un agent lecteur-spec : `docs/specs/terrain-et-vegetation.md`,
+Première étape du chantier, par un agent lecteur-spec : `docs/specs/P6c/030-terrain-et-vegetation/etude-unreal.md`,
 selon le gabarit. Modules à lire : voir `docs/plan/carte-lecture-ue.md`. Lancer Unreal est
 permis pour observer un comportement visible (DEC-068). Aucune spec d'Unreal n'existe encore
-pour ces sujets (`docs/references/trillion3d-terrain-et-vegetation.md`, section 11).
+pour ces sujets (`docs/specs/000-etudes-generales/trillion3d-terrain-et-vegetation.md`, section 11).
 
 Ce qu'elle doit établir, côté Unreal : comment le terrain est représenté, découpé et
 streamé, et ce qui est refait à chaque frame ; ce que coûtent les niveaux de détail et les

@@ -2,7 +2,7 @@
 
 > **Règle (mainteneur, 2026-12-18)** : l'agent qui conduit prend **toujours la première case non cochée**, dans l'ordre de cette page, et rien d'autre. Un lot pris hors de cet ordre est d'abord justifié ici, en une ligne, et dit au mainteneur. Un lot créé en cours de route est d'abord placé dans cette liste, jamais lancé directement. La vérification ne change pas (relecture complète, conformité, `tools/check.sh`). Une case se coche à la fusion dans `develop`.
 
-> Ordre des étapes : celui du mainteneur du 2026-12-16 (le socle d'abord : boucle d'image → rendu de base → scènes → éditeur sur le moteur → pas 11 ; aucun module en plus avant l'étape 5). Dans une étape, l'ordre écrit du plan (`docs/plan/P1-lots/02-01-2-ordre-de-lancement.md` pour P1, `docs/design/renderer/amendements/004-3.md` pour le rendu).
+> Ordre des étapes : celui du mainteneur du 2026-12-16 (le socle d'abord : boucle d'image → rendu de base → scènes → éditeur sur le moteur → pas 11 ; aucun module en plus avant l'étape 5). Dans une étape, l'ordre écrit du plan (`docs/plan/P1-lots/02-01-2-ordre-de-lancement.md` pour P1, `docs/specs/P3/014-renderer-scene-et-culling/spec-technique/renderer/amendements/004-3.md` pour le rendu).
 
 ## Étape 1 — finir la boucle d'image
 - [ ] `frame-L7` — piste principale, rejeu exact, C-2 des transitions — **en cours**

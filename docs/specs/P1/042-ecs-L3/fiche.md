@@ -1,0 +1,17 @@
+# 042 — `ecs-L3`
+
+- **Famille** : P1
+- **État** : FAIT
+- **Ce que c'est** : monde, entités, stockage, identités, empreintes (par composant aussi, DEC-136) ; drapeau p
+
+## La ligne du plan, telle qu'écrite
+
+Source : `docs/plan/P1-lots/04-01-4-incoherences-entre-les-14.md`
+
+- **#** : 44
+- **Objet** : fichiers neufs, un propriétaire chacun : `crates/t3dd_ecs/src/rollback/**` (coquille créée par `ecs-L3`, à `ecs-L10` ensuite), `crates/t3dd_frame/src/pairing/**`, `src/resim/**` et `src/effects/**` (coquilles de `frame-L0`, à `frame-L9` ensuite) ; leurs tests `tests/l10_*.rs` et `tests/l9_*.rs` ; trois dossiers de bancs
+- **Où c'est écrit** : `ecs.md` §14, `frame.md` §14
+
+## Rapport
+
+(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans `docs/plan/ETAT*`)

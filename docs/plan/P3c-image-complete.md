@@ -4,7 +4,7 @@
 |---|---|
 | **But** | Ce qui manque à l'image de P3 pour être complète : les ombres, la lumière indirecte, l'occlusion ambiante et les reflets sans rayons matériels, le ciel et l'atmosphère, la transparence, et la chaîne qui va de la surface éclairée à l'image affichée. |
 | **Spec d'entrée** | `ombres-ciel-et-image.md` — **à écrire** au début du chantier ; à connaître : `renderer-shading-et-eclairage.md`, `ombres-virtuelles.md`, `upscaling-temporel.md`, `illumination-globale.md` (pour ce que fait Unreal de la lumière indirecte) |
-| **Étude d'entrée** | `docs/references/etude-rendu.md` (état de l'art, sur le web : lumière indirecte avec et sans rayons, reflets, occlusion, précalcul, débruitage, capacités du M2 Max, ciel et atmosphère ; DEC-138) — **à écrire**, avant P2 ; elle dit ce que ce chantier doit prévoir |
+| **Étude d'entrée** | `docs/specs/P3/014-renderer-scene-et-culling/etudes/etude-rendu.md` (état de l'art, sur le web : lumière indirecte avec et sans rayons, reflets, occlusion, précalcul, débruitage, capacités du M2 Max, ciel et atmosphère ; DEC-138) — **à écrire**, avant P2 ; elle dit ce que ce chantier doit prévoir |
 | **Référence Trillion3D** | `trillion3d-lumiere-et-reflets.md` (passes d'une frame, ombres, post-traitement, journal des difficultés), `trillion3d-niveaux-de-rendu.md` |
 | **Designs à produire** | `ombres.md`, `lumiere-indirecte.md`, `ciel-et-atmosphere.md`, `image-finale.md` |
 | **Porte** | **STOP-design** après chaque design. |
@@ -81,7 +81,7 @@ réalisme égal, face à Unreal et au moteur web.
 
 ## La spec à écrire
 
-Première étape du chantier, par un agent lecteur-spec : `docs/specs/ombres-ciel-et-image.md`,
+Première étape du chantier, par un agent lecteur-spec : `docs/specs/P3c/024-ombres-ciel-et-image/etude-unreal.md`,
 selon le gabarit. Elle peut être scindée si le périmètre est trop large pour une lecture.
 Modules à lire : voir `docs/plan/carte-lecture-ue.md`. Lancer Unreal est permis pour
 observer un comportement visible (DEC-068).
@@ -171,7 +171,7 @@ sortie à grande plage dynamique sur l'écran de la machine (T-RND-16, `[à vér
 
 ## Déroulé
 
-0. Lire `docs/references/etude-rendu.md` (DEC-138).
+0. Lire `docs/specs/P3/014-renderer-scene-et-culling/etudes/etude-rendu.md` (DEC-138).
 1. Écrire la spec `ombres-ciel-et-image.md` ; la relire ; remettre à jour l'étude
    `trillion3d-lumiere-et-reflets.md` (T3D-11).
 2. Rédiger les quatre designs, relecture de conformité, **STOP-design** pour chacun.

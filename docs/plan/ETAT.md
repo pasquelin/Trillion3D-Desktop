@@ -119,7 +119,7 @@ Une entrée neuve s'écrit **ici, sous « Maintenant »** (en tête, une ligne p
 - Les 27 choix faits en son absence : relus le 2026-11-17, 25 gardés, deux changés (règle
 - Quand il le veut : ouvrir tracy-profiler, lancer l'exemple
 - Question à lui poser par questionnaire (DEC-088), 2026-12-05 : retirer ou non la promesse
-- À relire et valider, 2026-12-05 : la section 16 de docs/design/editeur.md. Cette section
+- À relire et valider, 2026-12-05 : la section 16 de docs/specs/P3b/009-editeur/spec-technique/editeur.md. Cette section
 - Lectures des architectes à confirmer à la représentation de leur design (report des
 - Points ouverts, écrits, à régler dans les lots : le lot L0 de core.md remplace, et ne
 - À la porte de chaque chantier : relire les crates-frontière que l'agent a inscrites
