@@ -102,20 +102,13 @@ pub enum ValueOp {
 
 /// The codes of the migration, in the domain `scene`.
 pub mod codes {
-    use t3dd_base::ErrorCode;
-
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// A step met a value it cannot read as it expects.
-        pub MIGRATION_FAILED = "scene.migration_failed"
-    );
-    t3dd_base::error_code!(
+        pub MIGRATION_FAILED = "scene.migration_failed";
         /// Two steps declared for the same type and version, or a step that does not go up
         /// by one.
-        pub MIGRATION_DECLARATION_INVALID = "scene.migration_declaration_invalid"
-    );
-
-    /// Every code of the migration.
-    pub static ALL: &[&ErrorCode] = &[&MIGRATION_FAILED, &MIGRATION_DECLARATION_INVALID];
+        pub MIGRATION_DECLARATION_INVALID = "scene.migration_declaration_invalid";
+    }
 }
 
 /// What a migration refuses. Small and `Copy`.

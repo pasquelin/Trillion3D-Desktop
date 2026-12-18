@@ -10,10 +10,12 @@ use core::fmt;
 
 use t3dd_base::StableId;
 use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes, ReferenceJudgments};
+use t3dd_reflect::Reflect;
 
 use crate::document::change::Replaced;
 use crate::document::compact::{WithTexts, copied_entries, moved};
 use crate::document::error::DocumentError;
+use crate::document::head_edit::{held, tree_bytes};
 use crate::document::read::dangling_field;
 use crate::document::store::{
     CommentEntry, Document, KeptEntry, Link, NONE, ObjectAux, ObjectSlot, References, TextRange,
@@ -99,6 +101,29 @@ impl Removed {
         self.objects.len()
     }
 
+    /// The bytes it holds beyond its own size, at the capacity of its buffers: its objects,
+    /// texts, links, values, kept blocks, unknown fields, comments, keys held by syntax and
+    /// references (what an undo step keeping it counts against the bounds of the history).
+    pub fn bytes(&self) -> usize {
+        let values: usize = self
+            .values
+            .iter()
+            .map(|(_, column)| usize::try_from(column.room_bytes()).unwrap_or(usize::MAX))
+            .sum();
+        held(&self.objects)
+            + self.texts.capacity()
+            + held(&self.links)
+            + held(&self.values)
+            + values
+            + held(&self.kept)
+            + held(&self.unknown)
+            + held(&self.comments)
+            + tree_bytes(&self.syntax)
+            + held(&self.references.ids)
+            + self.references.numbers.capacity() * (size_of::<StableId>() + size_of::<u32>())
+            + held(&self.dangling)
+    }
+
     /// Whether nothing was removed.
     pub fn is_empty(&self) -> bool {
         self.objects.is_empty()
@@ -107,6 +132,14 @@ impl Removed {
     /// The identities of the objects removed, parents first.
     pub fn ids(&self) -> impl Iterator<Item = StableId> + '_ {
         self.objects.iter().map(|object| object.id)
+    }
+
+    /// Each value of a component it keeps, of every object: what a count of the bytes it
+    /// holds walks.
+    pub(crate) fn values(&self) -> impl Iterator<Item = &dyn Reflect> + '_ {
+        self.values
+            .iter()
+            .flat_map(|(_, column)| (0..column.len()).filter_map(move |row| column.row(row)))
     }
 
     /// The parent of the top object, by identity; `None` for a root.

@@ -4,6 +4,8 @@
 //! (amendment 3 point 8) —; the switches of the optional passes; the table of policy; the trim of
 //! the memory. Each reads the state of the module in the world, off the image.
 
+use std::sync::Arc;
+
 use t3dd_base::{HasErrorCode as _, NameKey};
 use t3dd_command::CommandError;
 
@@ -11,6 +13,7 @@ use crate::compile::graph::ResourceRole;
 use crate::error::RenderGraphError;
 use crate::graphs::RenderOutputId;
 use crate::module::RenderGraphState;
+use crate::nodes::OutputImage;
 
 /// Fixed (format): the longest text of an identifier of an output, `<slot>v<generation>`.
 pub(crate) const ID_BYTES: u32 = 24;
@@ -48,6 +51,13 @@ fn output_of(state: &RenderGraphState, text: &str) -> Result<RenderOutputId, Com
         .find(|(id, _)| id.is_text(text))
         .map(|(id, _)| id)
         .ok_or_else(unknown_output)
+}
+
+/// The image of the output named `text` among those of `state`: an unknown output refused as
+/// such, an output without an image as an unknown name.
+fn image_of(state: &RenderGraphState, text: &str) -> Result<Arc<OutputImage>, CommandError> {
+    let id = output_of(state, text)?;
+    state.graphs.image(id).ok_or_else(unknown_name)
 }
 
 /// The refusal `error` of the render graph as a command gives it: its code, and a sentence.
@@ -125,8 +135,8 @@ mod set {
     use crate::error::RenderGraphError;
 
     use super::{
-        ID_BYTES, NAME_BYTES, key_of, kind_name, named_use_text, output_of, refusal, role_name,
-        unknown_name, use_text,
+        ID_BYTES, NAME_BYTES, image_of, key_of, kind_name, named_use_text, output_of, refusal,
+        role_name, unknown_name, use_text,
     };
     use crate::codes::{NOT_OPTIONAL, UNKNOWN_OUTPUT, UNKNOWN_RESOURCE};
     use crate::compile::CutsMode;
@@ -731,8 +741,7 @@ mod set {
         ctx: &ObserveCtx<'_>,
     ) -> Result<PassEntry, CommandError> {
         ctx.with_module_state::<RenderGraphState, _>(|state| {
-            let id = output_of(state, &args.output)?;
-            let image = state.graphs.image(id).ok_or_else(unknown_name)?;
+            let image = image_of(state, &args.output)?;
             let position = image
                 .form()
                 .pass_names()
@@ -1000,8 +1009,7 @@ mod set {
         ctx: &ObserveCtx<'_>,
     ) -> Result<ResourceEntry, CommandError> {
         ctx.with_module_state::<RenderGraphState, _>(|state| {
-            let id = output_of(state, &args.output)?;
-            let image = state.graphs.image(id).ok_or_else(unknown_name)?;
+            let image = image_of(state, &args.output)?;
             let form = image.form();
             let rank = form
                 .resources
@@ -1321,9 +1329,8 @@ mod set {
         summary: &str,
     ) -> Result<Plan, CommandError> {
         ctx.with_module_state::<RenderGraphState, _>(|state| {
-            let id = output_of(state, &args.output)?;
+            let image = image_of(state, &args.output)?;
             let name = key_of(&args.pass)?;
-            let image = state.graphs.image(id).ok_or_else(unknown_name)?;
             match image.form().optional_pass(name) {
                 Ok(_) => Ok(()),
                 Err(RenderGraphError::UnknownResource) => Err(unknown_name()),

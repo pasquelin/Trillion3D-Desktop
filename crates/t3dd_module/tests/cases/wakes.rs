@@ -3,8 +3,8 @@
 //! still prepares, run no lot. (A switch undone by the shortcut: `generations.rs`.)
 
 use super::common::{
-    Latch, Latched, Log, Witness, ask, behind, closed, commands, launch_in_force, launch_target,
-    prepared_host, present, scheduler, serve_only, until, witness, world,
+    Bench, Latch, Latched, Log, Witness, ask, behind, launch_in_force, launch_target, present,
+    serve_only, until, witness,
 };
 use t3dd_base::test_support::Outcome;
 use t3dd_module::{ModuleHost, ModuleState, PresentModule, ServeReport, ServiceContext};
@@ -39,37 +39,37 @@ static P_ORDINARY: PresentModule = present("ordinary", &[], &ORDINARY);
 /// the module cannot be installed before its outcome, which wakes node S3 itself.
 #[test]
 fn an_ordinary_switch_on_runs_two_lots() -> Outcome {
-    let scheduler = scheduler()?;
+    let mut bench = Bench::prepared(&[&P_ORDINARY], false)?;
     // Dropped before the scheduler: opened as the test ends, even on a failure.
     let ordinary_latch = ORDINARY_LATCH.held();
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_ORDINARY], false, &scheduler, &commands)?;
-    let mut world = world()?;
-    launch_in_force(&mut host, &world)?;
-    let mut ctx = ServiceContext::main(&mut world);
-    lots_until_rest(&mut host, &mut ctx)?;
-    ask(&host, "ordinary", true, 4)?;
-    let first = lot(&mut host, &mut ctx).ok_or("the switch-on asks a lot")?;
+    launch_in_force(&mut bench.host, &bench.world)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    lots_until_rest(&mut bench.host, &mut ctx)?;
+    ask(&bench.host, "ordinary", true, 4)?;
+    let first = lot(&mut bench.host, &mut ctx).ok_or("the switch-on asks a lot")?;
     assert!(first.recipe_built, "{first:?}");
     // The facade compiles the recipe while the module prepares, says its graphs in force and
     // gives it back.
-    let recipe = host
+    let recipe = bench
+        .host
         .board()
         .take_recipe()
         .ok_or("the recipe of the switch-on")?;
-    host.graphs_in_force(recipe.generation());
-    host.board().give_recipe_back(recipe);
-    let between = lot(&mut host, &mut ctx);
+    bench.host.graphs_in_force(recipe.generation());
+    bench.host.board().give_recipe_back(recipe);
+    let between = lot(&mut bench.host, &mut ctx);
     drop(ordinary_latch);
     assert!(between.is_none(), "a lot with nothing to do: {between:?}");
     // The preparation ran, its outcome given.
-    assert!(behind(&scheduler)?);
-    let last = lot(&mut host, &mut ctx).ok_or("the outcome asks a lot")?;
+    assert!(behind(&bench.scheduler)?);
+    let last = lot(&mut bench.host, &mut ctx).ok_or("the outcome asks a lot")?;
     assert_eq!(last.installed, 1, "{last:?}");
-    assert_eq!(host.board().state_of("ordinary"), Some(ModuleState::On));
-    assert!(!host.board().pending());
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert_eq!(
+        bench.host.board().state_of("ordinary"),
+        Some(ModuleState::On)
+    );
+    assert!(!bench.host.board().pending());
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -81,30 +81,26 @@ static P_DUE: PresentModule = present("due_recipe", &[], &DUE);
 /// wakes node S3, whose next lot builds the recipe.
 #[test]
 fn a_recipe_given_back_while_one_is_due_wakes_the_node() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_DUE], false, &scheduler, &commands)?;
-    let mut world = world()?;
-    let launch = host.launch_recipe(launch_target(&world)?, 0)?;
-    host.graphs_in_force(launch.generation());
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::prepared(&[&P_DUE], false)?;
+    let launch = bench.host.launch_recipe(launch_target(&bench.world)?, 0)?;
+    bench.host.graphs_in_force(launch.generation());
+    let mut ctx = ServiceContext::main(&mut bench.world);
     // The spare goes out with a switch-on, the recipe of the launch still at the facade.
-    ask(&host, "due_recipe", true, 10)?;
-    let built = lot(&mut host, &mut ctx).ok_or("the switch-on asks a lot")?;
+    ask(&bench.host, "due_recipe", true, 10)?;
+    let built = lot(&mut bench.host, &mut ctx).ok_or("the switch-on asks a lot")?;
     assert!(built.recipe_built, "{built:?}");
-    let spare = host.board().take_recipe().ok_or("the spare recipe")?;
+    let spare = bench.host.board().take_recipe().ok_or("the spare recipe")?;
     // A recipe is due, and none is home.
-    ask(&host, "due_recipe", false, 11)?;
-    let waiting = lot(&mut host, &mut ctx).ok_or("the switch-off asks a lot")?;
+    ask(&bench.host, "due_recipe", false, 11)?;
+    let waiting = lot(&mut bench.host, &mut ctx).ok_or("the switch-off asks a lot")?;
     assert!(!waiting.recipe_built, "{waiting:?}");
     // The outcome of the preparation given, then taken: nothing else asks a lot.
-    assert!(behind(&scheduler)?);
-    lots_until_rest(&mut host, &mut ctx)?;
-    host.board().give_recipe_back(launch);
-    let again = lot(&mut host, &mut ctx).ok_or("the recipe given back asks a lot")?;
+    assert!(behind(&bench.scheduler)?);
+    lots_until_rest(&mut bench.host, &mut ctx)?;
+    bench.host.board().give_recipe_back(launch);
+    let again = lot(&mut bench.host, &mut ctx).ok_or("the recipe given back asks a lot")?;
     assert!(again.recipe_built, "{again:?}");
     drop(spare);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }

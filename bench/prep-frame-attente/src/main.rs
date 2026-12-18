@@ -387,7 +387,7 @@ mod tests {
         let read = machine_cpu(&timed);
         assert!(read.is_ok(), "{read:?}");
         let Ok(read) = read else { return };
-        let Some(floor) = floor_in(config, &read.host) else {
+        let Some(floor) = bench_runner::floor_cpu(config, &read.host) else {
             return;
         };
         // Read as every level a bench names is (`CpuLevel::named`), refused when unknown.
@@ -398,37 +398,6 @@ mod tests {
             read.default_features,
             "the floor {floor} of .cargo/config.toml for {} is not the compiler's default",
             read.host
-        );
-    }
-
-    /// The `target-cpu` that `.cargo/config.toml` sets for `host`, if any: in the table
-    /// `[target.<host>]`, quoted or not.
-    fn floor_in<'a>(config: &'a str, host: &str) -> Option<&'a str> {
-        let headers = [format!("[target.{host}]"), format!("[target.\"{host}\"]")];
-        let mut in_host = false;
-        for line in config.lines().map(str::trim) {
-            if line.starts_with('[') {
-                in_host = headers.iter().any(|h| h == line);
-            } else if in_host
-                && !line.starts_with('#')
-                && let Some((_, cpu)) = line.split_once("target-cpu=")
-            {
-                return cpu.split(['"', '\'', ' ', ',', ']']).next();
-            }
-        }
-        None
-    }
-
-    #[test]
-    fn the_floor_is_read_in_the_table_of_its_host() {
-        let config = "[build]\nx = 1\n[target.aarch64-apple-darwin]\n\
-                      rustflags = [\"-C\", \"target-cpu=apple-m1\"]\n[alias]\ny = \"z\"\n";
-        assert_eq!(floor_in(config, "aarch64-apple-darwin"), Some("apple-m1"));
-        assert_eq!(floor_in(config, "x86_64-unknown-linux-gnu"), None);
-        let quoted = "[target.\"x86_64-unknown-linux-gnu\"]\nrustflags = [\"-C\", \"target-cpu=x86-64-v2\"]\n";
-        assert_eq!(
-            floor_in(quoted, "x86_64-unknown-linux-gnu"),
-            Some("x86-64-v2")
         );
     }
 

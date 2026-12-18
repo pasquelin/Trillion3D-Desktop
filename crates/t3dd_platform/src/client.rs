@@ -104,6 +104,21 @@ pub struct WindowSpec {
     pub ime: bool,
 }
 
+#[cfg(test)]
+impl WindowSpec {
+    /// The spec the tests of the crate ask: windowed, framed by the system, without the method of
+    /// input, titled `title`, of the size `size_px` (the system's choice when absent).
+    pub(crate) fn windowed_for_tests(title: &str, size_px: Option<[u32; PAIR_PARTS]>) -> Self {
+        Self {
+            title: title.into(),
+            size_px,
+            mode: WindowMode::Windowed,
+            decorations: true,
+            ime: false,
+        }
+    }
+}
+
 /// A change of a window, applied on the main thread at its next turn: the system may adjust or
 /// refuse, and `window.get` says what it did.
 #[derive(Clone, PartialEq, Debug)]

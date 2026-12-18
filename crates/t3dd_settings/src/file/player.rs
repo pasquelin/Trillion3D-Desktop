@@ -9,7 +9,7 @@ use t3dd_base::ErrorCode;
 
 use crate::codes;
 use crate::decl::{SettingDecl, Source, TakesEffect};
-use crate::file::json::{self, JsonDocument, JsonKind};
+use crate::file::json::{self, JsonDocument, JsonEntry, JsonKind};
 use crate::file::meaning::{EventSink, ValueReader, ValueSyntax};
 use crate::file::text::{Plain, json_string, json_value, write_separated};
 use crate::file::{
@@ -237,10 +237,10 @@ pub(crate) fn parse_player_file_keeping(
         return (parsed, kept);
     };
     // The format first, wherever it is: a file of a newer engine is not read.
-    let format = document.members(0).find(|key| {
-        !document.tokens[*key].duplicate && document.text(&document.tokens[*key]) == "format"
-    });
-    match format.and_then(|key| document.tokens.get(key + 1)) {
+    let format = document
+        .entries(0)
+        .find(|member| !member.key.duplicate && document.text(member.key) == "format");
+    match format.map(|member| member.value) {
         Some(value) if value.kind == JsonKind::Text => match check_format(document.text(value)) {
             FormatCheck::Readable => {}
             FormatCheck::TooNew => {
@@ -267,12 +267,9 @@ pub(crate) fn parse_player_file_keeping(
             "the key `format` is missing",
         )),
     }
-    for key in document.members(0) {
-        let key_token = document.tokens[key];
-        let Some(value) = document.tokens.get(key + 1) else {
-            continue;
-        };
-        let name = document.text(&key_token);
+    for member in document.entries(0) {
+        let (key_token, value) = (member.key, member.value);
+        let name = document.text(key_token);
         if key_token.duplicate {
             // Kept as written, after the first: said, never lost.
             parsed.errors.push(lines.error(
@@ -287,13 +284,11 @@ pub(crate) fn parse_player_file_keeping(
         let section = match name {
             "format" => continue,
             "meta" if value.kind == JsonKind::Object => {
-                for member in document.members(key + 1) {
-                    if let Some(member_value) = document.tokens.get(member + 1) {
-                        kept.meta.push((
-                            Box::from(document.text(&document.tokens[member])),
-                            Box::from(lines.slice(member_value.span)),
-                        ));
-                    }
+                for meta in document.entries(member.value_at) {
+                    kept.meta.push((
+                        Box::from(document.text(meta.key)),
+                        Box::from(lines.slice(meta.value.span)),
+                    ));
                 }
                 continue;
             }
@@ -340,7 +335,7 @@ pub(crate) fn parse_player_file_keeping(
             section,
             refused_lists,
         };
-        for entry in document.members(key + 1) {
+        for entry in document.entries(member.value_at) {
             reading.entry(entry, &mut parsed, &mut kept);
         }
     }
@@ -360,13 +355,15 @@ struct Reading<'r, 'i> {
 }
 
 impl Reading<'_, '_> {
-    /// Reads the member whose key is at `key`.
-    fn entry(&mut self, key: usize, parsed: &mut ParsedSettingsFile, kept: &mut KeptEntries) {
+    /// Reads one member of an object of entries.
+    fn entry(
+        &mut self,
+        member: JsonEntry<'_>,
+        parsed: &mut ParsedSettingsFile,
+        kept: &mut KeptEntries,
+    ) {
         let document = self.document;
-        let key_token = document.tokens[key];
-        let Some(value) = document.tokens.get(key + 1).copied() else {
-            return;
-        };
+        let (key_token, value) = (*member.key, *member.value);
         let name = document.text(&key_token);
         let at = self.lines.at(key_token.span);
         let mut keep = |reason, key: Option<SettingKey>| {
@@ -442,7 +439,7 @@ impl Reading<'_, '_> {
             return;
         }
         // A number past what a setting holds refuses its entry alone.
-        if let Some(span) = document.out_of_range(key + 1) {
+        if let Some(span) = document.out_of_range(member.value_at) {
             parsed.errors.push(self.lines.entry_error(
                 setting,
                 codes::OUT_OF_RANGE,
@@ -456,7 +453,7 @@ impl Reading<'_, '_> {
             return;
         }
         let emit = |out: &mut EventSink<'_>| {
-            document.emit(key + 1, out);
+            document.emit(member.value_at, out);
         };
         let syntax = ValueSyntax {
             span: value.span,

@@ -244,7 +244,7 @@ zero.
 - A handle of a pool never becomes valid again after its object is removed.
 - Not served as commands yet: a trim on demand, a release on demand, a pressure simulation, and
   a list of the pools. They are in the Rust interface only (`request_trim`,
-  `simulate_pressure`, `Pool::stats`). See `docs/plan/doc-technique.md`.
+  `simulate_pressure`, `Pool::stats`). See `docs/specs/000-suivi/058-doc-technique.md`.
 
 ## Code
 

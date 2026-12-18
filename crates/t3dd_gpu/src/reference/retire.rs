@@ -85,6 +85,9 @@ enum NativeKind {
     BufferView,
     TextureView,
     Sampler,
+    /// A pipeline: its bytes are those of its artifacts, what the reference holds in place of a
+    /// binary of the driver; no memory of the budget.
+    Pipeline,
 }
 
 t3dd_base::define_choice_table!(pub(crate) NativeKind {
@@ -93,7 +96,8 @@ t3dd_base::define_choice_table!(pub(crate) NativeKind {
     Texture,
     BufferView,
     TextureView,
-    Sampler
+    Sampler,
+    Pipeline
 } read wide);
 
 impl NativeKind {
@@ -248,15 +252,16 @@ impl ReferenceObjects {
         max_rings: NonZeroU32,
         budget: u64,
     ) -> Result<Self, GpuError> {
-        // One slot per object every table of the layer holds, and those no table counts: the
-        // buffers of the upload ring and the rings of reading back. A table of the layer is
-        // full before this one.
+        // One slot per object every table of the layer holds, the pipelines included, and those
+        // no table counts: the buffers of the upload ring and the rings of reading back. A table
+        // of the layer is full before this one.
         let capacity = [
             sizes.max_buffers,
             sizes.max_textures,
             sizes.max_heaps,
             sizes.resource_slots,
             sizes.sampler_slots,
+            sizes.max_pipelines,
             UPLOAD_RING_BUFFERS,
             max_rings.get(),
         ]
@@ -290,12 +295,6 @@ impl ReferenceObjects {
     #[cfg(test)]
     pub(super) fn fresh_taken(&self) -> u32 {
         self.ranks.fresh_taken()
-    }
-
-    /// The number of its device, which its native slots carry: the pipelines of the device carry
-    /// it too.
-    pub(super) fn device(&self) -> u32 {
-        self.device
     }
 
     /// Its slots: the ranks the shapes and the contents of the execution count too.
@@ -493,6 +492,22 @@ impl ReferenceObjects {
                 let cell = self.case(&self.sampler_cases, case.0)?;
                 self.write_case(cell, case.0, NativeKind::Sampler, MemoryKind::Device, None)
             }
+        }
+    }
+
+    /// Makes the native object of a pipeline whose artifacts hold `bytes`: retired and released
+    /// as every other object, after the counters.
+    pub(super) fn create_pipeline(&self, bytes: u64) -> Result<NativeSlot, GpuError> {
+        self.take(NativeKind::Pipeline, MemoryKind::Device, bytes, 0, None, 0)
+    }
+
+    /// The bytes the pipeline `slot` holds, while it is one of this device and not given back.
+    pub(super) fn pipeline_bytes(&self, slot: NativeSlot) -> Option<u64> {
+        match self.find(slot) {
+            Found::Here(rank, word) if word.kind == NativeKind::Pipeline => {
+                Some(self.bytes[rank].load(Ordering::Relaxed))
+            }
+            _ => None,
         }
     }
 

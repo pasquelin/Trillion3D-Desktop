@@ -1,4 +1,4 @@
-//! The part `steal` (audit of 2026-12-05, finding C1; docs/design/ordonnanceur.md, amendment 43
+//! The part `steal` (audit of 2026-12-05, finding C1; docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/, amendment 43
 //! point 3): a burst of tasks taken from a global shelf by the workers, their own queues empty.
 //! A worker of frame looks for a task band by band, from the highest: its own queue, then the
 //! global shelf of the band, then the thieves' turn. A take from an empty shelf pays a full
@@ -411,12 +411,6 @@ mod tests {
 
     #[test]
     fn a_path_is_read_by_its_name() {
-        for &path in Path::ALL {
-            assert_eq!(
-                common::named(Path::ALL, Path::name, path.name()),
-                Some(path)
-            );
-        }
-        assert_eq!(common::named(Path::ALL, Path::name, "burst"), None);
+        common::assert_each_path_named(Path::ALL, Path::name, "burst");
     }
 }

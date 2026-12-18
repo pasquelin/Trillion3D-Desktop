@@ -605,6 +605,7 @@ fn domains_of(
 mod tests {
     use super::*;
     use crate::description::LevelDescription;
+    use crate::fixture::machine;
 
     const LINE: u32 = 64;
     const PAGE: u32 = 4096;
@@ -673,10 +674,7 @@ mod tests {
             last_level_bytes: Some(1 << 20),
             memory_node: 0,
         }];
-        let topology = match CpuTopology::from_description(&description) {
-            Ok(topology) => topology,
-            Err(error) => panic!("{error}"),
-        };
+        let topology = machine(&description, "a valid description");
         let domains = topology.domains();
         assert_eq!(domains.len(), 2);
         assert_eq!(domains[1].units, UnitSet::range(4, 4));
@@ -685,10 +683,7 @@ mod tests {
         assert_eq!(topology.memory_nodes(), 2);
         // No domain given: one of each node.
         description.domains.clear();
-        let topology = match CpuTopology::from_description(&description) {
-            Ok(topology) => topology,
-            Err(error) => panic!("{error}"),
-        };
+        let topology = machine(&description, "a valid description");
         let nodes: Vec<u16> = topology.domains().iter().map(|d| d.memory_node).collect();
         assert_eq!(nodes, [0, 1]);
     }
@@ -720,10 +715,7 @@ mod tests {
 
     #[test]
     fn a_description_builds_its_levels_and_units() {
-        let topology = match CpuTopology::from_description(&eight_and_four()) {
-            Ok(topology) => topology,
-            Err(error) => panic!("{error}"),
-        };
+        let topology = machine(&eight_and_four(), "a valid description");
         assert_eq!(topology.source(), TopologySource::Given);
         assert_eq!(topology.levels().len(), 2);
         assert_eq!(topology.levels()[0].label.as_str(), "performance");
@@ -741,9 +733,7 @@ mod tests {
         let mut description = eight_and_four();
         description.allowed = Some(UnitSet::range(0, 10));
         description.units_allocated_elsewhere = Some(UnitSet::of([0, 1]));
-        let Ok(topology) = CpuTopology::from_description(&description) else {
-            panic!("a valid description");
-        };
+        let topology = machine(&description, "a valid description");
         assert_eq!(topology.permitted_units().len(), 8);
         assert_eq!(topology.levels()[0].cores_permitted, 6);
         assert_eq!(topology.levels()[1].units_permitted, 2);
@@ -812,9 +802,7 @@ mod tests {
             last_level_bytes: Some(16 << 20),
             memory_node: 0,
         }];
-        let Ok(topology) = CpuTopology::from_description(&description) else {
-            panic!("a valid description");
-        };
+        let topology = machine(&description, "a valid description");
         assert_eq!(topology.domains().len(), 2);
         assert_eq!(topology.domains()[1].units, UnitSet::range(8, 4));
         assert_eq!(topology.domains()[1].last_level_bytes, None);

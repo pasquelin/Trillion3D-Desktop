@@ -15,7 +15,7 @@ use t3dd_frame::commands::{
 use t3dd_frame::settings::FrameCommandSettings;
 use t3dd_frame::track::TrackState;
 
-use super::bench::{Bench, detail, paused_at, result_of};
+use super::bench::{Bench, assert_failed, detail, paused_at, result_of};
 use crate::l2_common::within;
 
 /// Fixed (test): the steps of time two tracks play before the pause.
@@ -215,11 +215,7 @@ fn second_control_is_refused_while_one_holds() {
         bench.step();
         let second = bench.call(track, FrameStepCommand::NAME, r#"{"steps":1}"#);
         let refused = bench.first_answer(second);
-        assert_eq!(refused.status, Status::Failed, "{refused:?}");
-        assert_eq!(
-            refused.error_code(),
-            Some(control_codes::CONTROL_IN_PROGRESS)
-        );
+        assert_failed(&refused, control_codes::CONTROL_IN_PROGRESS);
         // Stopped by a pause, the first answers once.
         let pause = bench.call(track, FramePauseCommand::NAME, "{}");
         assert_eq!(bench.first_answer(pause).status, Status::Done);
@@ -241,11 +237,7 @@ fn a_second_order_at_one_boundary_is_refused() {
         let paused = bench.first_answer(first);
         assert_eq!(paused.status, Status::Done, "{paused:?}");
         let refused = bench.final_answer(second);
-        assert_eq!(refused.status, Status::Failed, "{refused:?}");
-        assert_eq!(
-            refused.error_code(),
-            Some(control_codes::CONTROL_IN_PROGRESS)
-        );
+        assert_failed(&refused, control_codes::CONTROL_IN_PROGRESS);
         assert_eq!(
             detail(&refused, "hold").as_deref(),
             Some("order_at_boundary"),
@@ -268,8 +260,7 @@ fn step_on_a_track_that_plays_is_refused() {
         let track = bench.track("l6b.not_paused", false);
         let step = bench.call(track, FrameStepCommand::NAME, r#"{"steps":1}"#);
         let refused = bench.first_answer(step);
-        assert_eq!(refused.status, Status::Failed, "{refused:?}");
-        assert_eq!(refused.error_code(), Some(control_codes::NOT_PAUSED));
+        assert_failed(&refused, control_codes::NOT_PAUSED);
         // Past `frame.command.step_max`: refused at the boundary, before anything else, the
         // field said.
         let most = FrameCommandSettings::default().step_max + 1;

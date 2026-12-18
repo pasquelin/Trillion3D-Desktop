@@ -11,10 +11,7 @@ use crate::persist::StorageCalls;
 
 fn start(registry: &Registry) -> Outcome<crate::ids::JobId> {
     let mut source = interface();
-    let envelope = registry
-        .call(&mut source, CallRequest::json("demo.run", "{}"))
-        .ready()
-        .ok_or("pending now")?;
+    let envelope = called_at_once(registry, &mut source, "demo.run", "{}")?;
     assert_eq!(envelope.status, Status::Pending, "{envelope:?}");
     envelope.job.ok_or_else(|| "a job".into())
 }
@@ -303,10 +300,7 @@ fn job_resumes_from_checkpoint() -> Outcome {
     );
     let mut source = interface();
     let args = format!("{{\"id\":\"{}\"}}", checkpoints[0].path.relative);
-    let resumed = registry
-        .call(&mut source, CallRequest::json("job.resume", &args))
-        .ready()
-        .ok_or("now")?;
+    let resumed = called_at_once(&registry, &mut source, "job.resume", &args)?;
     // It reads a file: it goes on as a job, never on the caller's thread.
     assert_eq!(resumed.status, Status::Pending, "{resumed:?}");
     while runner.run_once(&registry) > 0 {}
@@ -346,10 +340,7 @@ fn a_resumed_job_reads_the_state_of_its_checkpoint() -> Outcome {
     assert_eq!(checkpoints[0].stage, 2);
     let mut source = interface();
     let args = format!("{{\"id\":\"{}\"}}", checkpoints[0].path.relative);
-    registry
-        .call(&mut source, CallRequest::json("job.resume", &args))
-        .ready()
-        .ok_or("now")?;
+    called_at_once(&registry, &mut source, "job.resume", &args)?;
     while runner.run_once(&registry) > 0 {}
     // Its first step resumed reads the state its stage 2 confided, byte for byte.
     assert_eq!(resumed_state_read(), Some(vec![2]));
@@ -377,13 +368,12 @@ fn job_checkpoint_stale_refused() -> Outcome {
     )?;
     let other_runner = held_jobs(&other);
     let mut source = interface();
-    let pending = other
-        .call(
-            &mut source,
-            CallRequest::json("job.resume", &format!("{{\"id\":\"{}\"}}", path.relative)),
-        )
-        .ready()
-        .ok_or("now")?;
+    let pending = called_at_once(
+        &other,
+        &mut source,
+        "job.resume",
+        &format!("{{\"id\":\"{}\"}}", path.relative),
+    )?;
     assert_eq!(pending.status, Status::Pending);
     while other_runner.run_once(&other) > 0 {}
     let refused = drain(&other);
@@ -401,13 +391,12 @@ fn no_wait_when_caller_may_not_wait() -> Outcome {
         let runner = held_jobs(&registry);
         let job = start(&registry)?;
         let mut source = interface();
-        let answer = registry
-            .call(
-                &mut source,
-                CallRequest::json(JOB_WAIT, &format!("{{\"id\":\"{job}\",\"wait_ms\":500}}")),
-            )
-            .ready()
-            .ok_or("now")?;
+        let answer = called_at_once(
+            &registry,
+            &mut source,
+            JOB_WAIT,
+            &format!("{{\"id\":\"{job}\",\"wait_ms\":500}}"),
+        )?;
         assert!(answer.to_json(&registry).contains("\"state\":\"running\""));
         assert_eq!(source.waits.len(), waits);
         while runner.run_once(&registry) > 0 {}
@@ -465,10 +454,7 @@ fn a_panicking_handler_tells_its_runner_once() -> Outcome {
     })?;
     let runner = held_jobs(&registry);
     let mut source = interface();
-    let pending = registry
-        .call(&mut source, CallRequest::json("demo.fault.run", "{}"))
-        .ready()
-        .ok_or("pending now")?;
+    let pending = called_at_once(&registry, &mut source, "demo.fault.run", "{}")?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
     assert_eq!(runner.run_once(&registry), 1);
     let answers = drain(&registry);
@@ -547,10 +533,7 @@ fn an_arc_relays_every_method_of_its_runner() -> Outcome {
     assert!(registry.cancel_job(job)?);
     while jobs.run_once(&registry) > 0 {}
     let mut source = interface();
-    registry
-        .call(&mut source, CallRequest::json("demo.fault.run", "{}"))
-        .ready()
-        .ok_or("pending now")?;
+    called_at_once(&registry, &mut source, "demo.fault.run", "{}")?;
     while jobs.run_once(&registry) > 0 {}
     let count =
         |calls: &std::sync::atomic::AtomicUsize| calls.load(std::sync::atomic::Ordering::Relaxed);
@@ -577,16 +560,10 @@ fn job_wait_answers_pending_then_once() -> Outcome {
     let job = start(&registry)?;
     let mut source = interface();
     let wait = format!("{{\"id\":\"{job}\",\"wait_ms\":500}}");
-    let first = registry
-        .call(&mut source, CallRequest::json(JOB_WAIT, &wait))
-        .ready()
-        .ok_or("now")?;
+    let first = called_at_once(&registry, &mut source, JOB_WAIT, &wait)?;
     assert_eq!(first.status, Status::Pending, "{first:?}");
     // The table of waits is bounded by `command.max_waiting_calls`.
-    let second = registry
-        .call(&mut source, CallRequest::json(JOB_WAIT, &wait))
-        .ready()
-        .ok_or("now")?;
+    let second = called_at_once(&registry, &mut source, JOB_WAIT, &wait)?;
     assert_eq!(second.error_code(), Some(crate::codes::BUSY));
     while runner.run_once(&registry) > 0 {}
     // Ended, but its result not yet kept by the endpoint: the report waits for it.
@@ -721,10 +698,7 @@ fn refused_spawn_gives_its_place_back() -> Outcome {
     let mut source = interface();
     // Each call is told why; none finds the table full of jobs that never ran.
     for _ in 0..3 {
-        let answer = registry
-            .call(&mut source, CallRequest::json("demo.run", "{}"))
-            .ready()
-            .ok_or("now")?;
+        let answer = called_at_once(&registry, &mut source, "demo.run", "{}")?;
         assert_eq!(
             answer.error_code(),
             Some(crate::codes::UNAVAILABLE),
@@ -837,10 +811,7 @@ fn checkpoint_resume_answers_its_caller_once() -> Outcome {
     let checkpoints = registry.checkpoints(&mut StorageCalls::immediate(registry.storage()))?;
     let mut source = interface();
     let args = format!("{{\"id\":\"{}\"}}", checkpoints[0].path.relative);
-    let asked = registry
-        .call(&mut source, CallRequest::json("job.resume", &args))
-        .ready()
-        .ok_or("now")?;
+    let asked = called_at_once(&registry, &mut source, "job.resume", &args)?;
     assert_eq!(asked.status, Status::Pending, "{asked:?}");
     while runner.run_once(&registry) > 0 {}
     let answers = drain(&registry);
@@ -1050,13 +1021,12 @@ fn ask_resume(
     source: &mut crate::endpoint::CallSource,
     path: &crate::persist::StoragePath,
 ) -> Outcome<Box<crate::envelope::Envelope>> {
-    registry
-        .call(
-            source,
-            CallRequest::json("job.resume", &format!("{{\"id\":\"{}\"}}", path.relative)),
-        )
-        .ready()
-        .ok_or_else(|| "now".into())
+    called_at_once(
+        registry,
+        source,
+        "job.resume",
+        &format!("{{\"id\":\"{}\"}}", path.relative),
+    )
 }
 
 #[test]
@@ -1340,10 +1310,7 @@ fn life_end_applied_at_a_boundary_erases_the_point_before_it_is_posted() -> Outc
     for answers in BOTH {
         let (storage, registry, runner) = life(answers)?;
         let mut track = Track::open(&registry, TrackId::MAIN)?;
-        let asked = registry
-            .call(&mut interface(), CallRequest::json("ck.run", "{}"))
-            .ready()
-            .ok_or("pending now")?;
+        let asked = called_at_once(&registry, &mut interface(), "ck.run", "{}")?;
         assert_eq!(asked.status, Status::Pending, "{asked:?}");
         // The job runs and posts its end: its checkpoint is gone before.
         let _ = settle(&registry, &runner, &storage);
@@ -1473,13 +1440,12 @@ fn reserved_place_is_hidden_until_its_start() -> Outcome {
     // Neither listed nor known: a job that never started is not shown.
     assert!(registry.job_info(id).is_none());
     assert!(registry.jobs.listed().all(|listed| listed != id));
-    let status = registry
-        .call(
-            &mut interface(),
-            CallRequest::json("job.status", &format!("{{\"id\":\"{id}\"}}")),
-        )
-        .ready()
-        .ok_or("at once")?;
+    let status = called_at_once(
+        &registry,
+        &mut interface(),
+        "job.status",
+        &format!("{{\"id\":\"{id}\"}}"),
+    )?;
     assert!(
         status.error_code().is_some()
             || status
@@ -1666,13 +1632,12 @@ fn disk_a_living_owner_is_never_adopted() -> Outcome {
             .first()
             .map(|checkpoint| checkpoint.path.clone())
             .ok_or("a checkpoint")?;
-        let asked = reader
-            .call(
-                &mut interface(),
-                CallRequest::json("job.resume", &format!("{{\"id\":\"{}\"}}", path.relative)),
-            )
-            .ready()
-            .ok_or("now")?;
+        let asked = called_at_once(
+            &reader,
+            &mut interface(),
+            "job.resume",
+            &format!("{{\"id\":\"{}\"}}", path.relative),
+        )?;
         while reader_runner.run_once(&reader) > 0 {}
         let ends = drain(&reader);
         let end = ends
@@ -1696,13 +1661,12 @@ fn disk_a_dead_folder_adopted_resumed_given_back() -> Outcome {
     assert!(root_files(&roots)?.contains(&owner_lock));
     // Resumed: adopted for the time of the resume, its point erased, then given back with
     // its lock file, the folder empty.
-    let _ = heir
-        .call(
-            &mut interface(),
-            CallRequest::json("job.resume", &format!("{{\"id\":\"{}\"}}", path.relative)),
-        )
-        .ready()
-        .ok_or("now")?;
+    let _ = called_at_once(
+        &heir,
+        &mut interface(),
+        "job.resume",
+        &format!("{{\"id\":\"{}\"}}", path.relative),
+    )?;
     while heir_runner.run_once(&heir) > 0 {}
     let ends = drain(&heir);
     assert!(
@@ -1729,11 +1693,7 @@ fn a_panicking_resume_gives_its_point_its_place_and_its_folder_back() -> Outcome
         let heir = on_disk_with(&roots, &[&DEMO_SET_OF], &one)?;
         let runner = held_jobs(&heir);
         let resume = format!("{{\"id\":\"{}\"}}", path.relative);
-        let ask = || {
-            heir.call(&mut interface(), CallRequest::json("job.resume", &resume))
-                .ready()
-                .ok_or("now")
-        };
+        let ask = || called_at_once(&heir, &mut interface(), "job.resume", &resume);
         // The resume panics once, at `at`: its call is answered `internal`, the runner told.
         let asked = ask()?;
         heir.jobs.panic_once_at(at);
@@ -1829,16 +1789,12 @@ fn disk_a_registry_without_a_command_never_takes_a_folder_for_empty() -> Outcome
     let heir = on_disk(&roots, &[&DEMO_SET_OF, &RENDER_ONLY])?;
     let heir_runner = held_jobs(&heir);
     for path in heir.checkpoints(&mut StorageCalls::immediate(heir.storage()))? {
-        let _ = heir
-            .call(
-                &mut interface(),
-                CallRequest::json(
-                    "job.resume",
-                    &format!("{{\"id\":\"{}\"}}", path.path.relative),
-                ),
-            )
-            .ready()
-            .ok_or("now")?;
+        let _ = called_at_once(
+            &heir,
+            &mut interface(),
+            "job.resume",
+            &format!("{{\"id\":\"{}\"}}", path.path.relative),
+        )?;
         while heir_runner.run_once(&heir) > 0 {}
         let _ = drain(&heir);
         // One point left after the first: the lock file stays until the last.
@@ -1898,13 +1854,12 @@ fn resume_of_a_path_not_a_checkpoint_is_refused_before_any_file() -> Outcome {
         format!("{token}x/demo.run/x.ckpt"),
         format!("{token}/demo.run/x.ckpt/y"),
     ] {
-        let refused = registry
-            .call(
-                &mut interface(),
-                CallRequest::json("job.resume", &format!("{{\"id\":\"{path}\"}}")),
-            )
-            .ready()
-            .ok_or("at once")?;
+        let refused = called_at_once(
+            &registry,
+            &mut interface(),
+            "job.resume",
+            &format!("{{\"id\":\"{path}\"}}"),
+        )?;
         assert_eq!(
             refused.error_code(),
             Some(crate::codes::INVALID_ARGUMENTS),
@@ -2328,11 +2283,9 @@ fn disk_an_owner_frozen_while_others_list_and_resume_is_never_adopted() -> Outco
 
 /// Asks `command` with `args`: its job.
 fn ask_job(registry: &Registry, command: &str, args: &str) -> Outcome<crate::ids::JobId> {
-    registry
-        .call(&mut interface(), CallRequest::json(command, args))
-        .ready()
-        .and_then(|envelope| envelope.job)
-        .ok_or_else(|| "a job".into())
+    Ok(called_at_once(registry, &mut interface(), command, args)?
+        .job
+        .ok_or("a job")?)
 }
 
 #[test]
@@ -3179,13 +3132,12 @@ fn a_resumed_job_keeps_the_number_of_its_call() -> Outcome {
     assert!(!info.state.is_over());
     assert!(registry.job_report(job).command.contains("demo.run"));
     // A wait on the number of the answer waits for the end of the job resumed.
-    let wait = registry
-        .call(
-            &mut source,
-            CallRequest::json(JOB_WAIT, &format!("{{\"id\":\"{job}\",\"wait_ms\":500}}")),
-        )
-        .ready()
-        .ok_or("now")?;
+    let wait = called_at_once(
+        &registry,
+        &mut source,
+        JOB_WAIT,
+        &format!("{{\"id\":\"{job}\",\"wait_ms\":500}}"),
+    )?;
     assert_eq!(wait.status, Status::Pending, "{wait:?}");
     let ends = settle(&registry, &runner, &storage);
     let finals = finals_of(&ends);
@@ -3372,11 +3324,7 @@ fn a_panic_while_a_resume_clears_its_point_gives_its_place_back() -> Outcome {
     let heir = on_disk_with(&roots, &[&DEMO_SET_OF], &one_place())?;
     let runner = held_jobs(&heir);
     let resume = format!("{{\"id\":\"{}\"}}", path.relative);
-    let ask = || {
-        heir.call(&mut interface(), CallRequest::json("job.resume", &resume))
-            .ready()
-            .ok_or("now")
-    };
+    let ask = || called_at_once(&heir, &mut interface(), "job.resume", &resume);
     let job = ask()?.job.ok_or("the call goes on as a job")?;
     heir.jobs.panic_once_at(ResumePanic::InClearing);
     while runner.run_once(&heir) > 0 {}

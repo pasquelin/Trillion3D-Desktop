@@ -1,13 +1,26 @@
 # Section 5, the validation gate: no code in a crate while its design is not validated. The
-# designs of these cases lie outside docs/design/, which the section of the structure reads.
+# designs of these cases lie outside the technical specs of docs/specs/, which the section of
+# the structure reads.
 # `=== crate <name> <work package> <design>` writes a crate whose manifest takes the lints of
 # the workspace and adds its row to tools/crates.tsv; `=== design <path> <status>` writes a
-# design whose validation block says `VALIDÉ` or `SOUMIS`, and whose head says `AMENDÉ` for
-# the status `amended`.
+# design whose head and validation block say `VALIDÉ` or `SOUMIS`; the status `amended` writes
+# `AMENDÉ`, which DEC-322 removed, in the head over a `VALIDÉ` block: the gate reads the block only.
 
 ### case a-crate-with-code-and-a-validated-design | tool: -
 === crate t3dd_a P1 plans/a.md
 === design plans/a.md validated
+=== crates/t3dd_a/src/lib.rs
+pub fn f() {}
+
+### case a-crate-with-code-and-a-validated-design-in-the-flat-specs | tool: 4
+=== crate t3dd_a P1 docs/specs/P1/001-a/001-a-sommaire-et-validation.md
+=== design docs/specs/P1/001-a/001-a-sommaire-et-validation.md validated
+=== crates/t3dd_a/src/lib.rs
+pub fn f() {}
+
+### case a-crate-with-code-and-a-submitted-design-in-the-flat-specs | tool: 4,5
+=== crate t3dd_a P1 docs/specs/P1/001-a/001-a-sommaire-et-validation.md
+=== design docs/specs/P1/001-a/001-a-sommaire-et-validation.md submitted
 === crates/t3dd_a/src/lib.rs
 pub fn f() {}
 
@@ -17,7 +30,7 @@ pub fn f() {}
 === crates/t3dd_a/src/lib.rs
 pub fn f() {}
 
-### case a-crate-with-code-and-an-amended-design | tool: 5
+### case a-crate-with-code-and-an-old-amended-head-over-a-validated-block | tool: -
 === crate t3dd_a P1 plans/a.md
 === design plans/a.md amended
 === crates/t3dd_a/src/lib.rs

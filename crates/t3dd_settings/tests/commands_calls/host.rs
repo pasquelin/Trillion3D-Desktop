@@ -19,7 +19,7 @@ use t3dd_command::{
     PlayerTable, Registry, RegistryBuilder, StoragePath, StorageRoot, TrackCommands,
 };
 use t3dd_reflect::Reflect;
-use t3dd_settings::commands::commands::GetCommand;
+use t3dd_settings::commands::commands::{FileReloadCommand, GetCommand, SetCommand};
 use t3dd_settings::commands::{
     SETTING_COMMANDS, SettingsCatalog, SettingsSearch, SettingsService, declare_sets,
 };
@@ -987,6 +987,31 @@ pub fn value(host: &mut Host, name: &str) -> Outcome<String> {
         .result_as::<t3dd_settings::commands::forms::GetResult>()
         .ok_or("a state")?;
     Ok(states.states.first().ok_or("one state")?.value.clone())
+}
+
+/// A host started at its defaults, whose `setting.schema_path` is set to
+/// `tools/settings.schema.json` in the session.
+#[track_caller]
+pub fn schema_path_host() -> Host {
+    let mut host = Host::new(Start::default());
+    let set = host.run(
+        SetCommand::NAME,
+        r#"{"name":"setting.schema_path","value":"tools/settings.schema.json"}"#,
+    );
+    assert_eq!(set.status, t3dd_command::Status::Done, "{set:?}");
+    host
+}
+
+/// Every file read again as it is: done, and nothing taken as changed.
+#[track_caller]
+pub fn reloaded_unchanged(host: &mut Host) -> Outcome {
+    let reload = host.run(FileReloadCommand::NAME, "{}");
+    assert_eq!(reload.status, t3dd_command::Status::Done, "{reload:?}");
+    let reload = reload
+        .result_as::<t3dd_settings::commands::forms::FileWritten>()
+        .ok_or("the files")?;
+    assert_eq!(reload.changed, 0, "{reload:?}");
+    Ok(())
 }
 
 /// The invocation of a queued call.

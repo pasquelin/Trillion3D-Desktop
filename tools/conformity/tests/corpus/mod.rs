@@ -21,7 +21,9 @@
 //! - `=== delete <path>`: a file of the base removed;
 //! - `=== crate <name> <work package> <design>`: a crate whose manifest takes the lints of the
 //!   workspace, and its row in `tools/crates.tsv`;
-//! - `=== design <path> <validated|submitted|amended>`: a design with that status.
+//! - `=== design <path> <validated|submitted|amended>`: a design with that status; `amended`
+//!   writes `AMENDÉ`, a status DEC-322 removed, in the head over a validated block: only the
+//!   block counts.
 //!
 //! The base of every case is `tools/crates.tsv`, with its line of comment. No case writes a name
 //! of the studied engine nor a local path (DEC-119): markers stand for them, filled from the
@@ -82,7 +84,7 @@ pub struct Case {
     pub tool: BTreeSet<u8>,
     /// What the port changed that the case shows, when it shows a change.
     pub change: Option<String>,
-    /// The report of `docs/plan/ETAT.md` the case covers.
+    /// The report of `docs/specs/A-FAIRE-DANS-L-ORDRE.md` the case covers.
     pub report: Option<String>,
     pub actions: Vec<Action>,
 }

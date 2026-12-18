@@ -77,6 +77,22 @@ fn device() -> GpuDevice {
     device_with(adapter_on(ApiFamily::Vulkan), &DeviceOptions::default())
 }
 
+/// A device of the reference of Vulkan's column whose watchers hold the fewest ends
+/// (`gpu.pipeline.ends_per_watcher` at its lowest), its creations run by the test.
+fn device_with_lowest_ends() -> GpuDevice {
+    let options = DeviceOptions {
+        pipelines: PipelineOptions {
+            pipeline: GpuPipelineSettings {
+                ends_per_watcher: crate::settings::pipeline::ENDS_PER_WATCHER_LOWEST,
+                ..GpuPipelineSettings::default()
+            },
+            ..PipelineOptions::default()
+        },
+        ..DeviceOptions::default()
+    };
+    device_with(adapter_on(ApiFamily::Vulkan), &options)
+}
+
 /// Runs every creation waiting, as the works would.
 fn run_all(device: &GpuDevice) {
     while device.creation_step() == CreationStep::Ran {}
@@ -584,17 +600,7 @@ fn pipeline_end_wakes_its_watcher() {
 #[test]
 fn full_end_queue_asks_a_full_reread() {
     let sealed = package();
-    let options = DeviceOptions {
-        pipelines: PipelineOptions {
-            pipeline: GpuPipelineSettings {
-                ends_per_watcher: crate::settings::pipeline::ENDS_PER_WATCHER_LOWEST,
-                ..GpuPipelineSettings::default()
-            },
-            ..PipelineOptions::default()
-        },
-        ..DeviceOptions::default()
-    };
-    let device = device_with(adapter_on(ApiFamily::Vulkan), &options);
+    let device = device_with_lowest_ends();
     let ends = device.watch_pipeline_ends(WakeHandle::of_current_thread());
     let asked = crate::settings::pipeline::ENDS_PER_WATCHER_LOWEST + 1;
     let ids: Vec<_> = (0..asked)
@@ -653,17 +659,7 @@ fn a_full_table_says_so_through_the_handle() {
 #[test]
 fn an_end_between_two_steps_of_take_is_never_lost() {
     let sealed = package();
-    let options = DeviceOptions {
-        pipelines: PipelineOptions {
-            pipeline: GpuPipelineSettings {
-                ends_per_watcher: crate::settings::pipeline::ENDS_PER_WATCHER_LOWEST,
-                ..GpuPipelineSettings::default()
-            },
-            ..PipelineOptions::default()
-        },
-        ..DeviceOptions::default()
-    };
-    let device = Arc::new(device_with(adapter_on(ApiFamily::Vulkan), &options));
+    let device = Arc::new(device_with_lowest_ends());
     let ends = device.watch_pipeline_ends(WakeHandle::of_current_thread());
     let full = crate::settings::pipeline::ENDS_PER_WATCHER_LOWEST;
     for _ in 0..full {
@@ -824,6 +820,190 @@ fn a_pipeline_made_says_its_bytes() {
         .read_entry(id, |entry| entry.bytes);
     let artifacts = u64::try_from(VERTEX.len() + FRAGMENT.len()).unwrap_or(0);
     assert_eq!(bytes, Some(Some(artifacts)));
+}
+
+/// The bytes the account `name` holds now.
+fn account_bytes(name: &'static str) -> u64 {
+    t3dd_alloc::declare_account(name)
+        .unwrap_or_else(|_| panic!("an account"))
+        .stats()
+        .reserved_bytes
+}
+
+/// `released_pipeline_waits_for_its_last_submission` (amendment 78 line 2): a pipeline given back
+/// is stale at once for every caller, its native object kept by the realization until the card
+/// passed the last submission that may have bound it, given back at the next service point after
+/// it, and its memory leaves its account then; its slot is taken again only after. Fault seen
+/// failing: the native object given back at once, or its account never lowered.
+#[test]
+fn released_pipeline_waits_for_its_last_submission() {
+    const ACCOUNT: &str = "test.gpu.pipelines.released";
+    let sealed = package();
+    let device = device();
+    let desc = PipelineDesc {
+        account: t3dd_alloc::declare_account(ACCOUNT).unwrap_or_else(|_| panic!("an account")),
+        ..kernel_desc(&sealed)
+    };
+    let id = device.create_pipeline(&desc);
+    run_all(&device);
+    let bytes = u64::try_from(KERNEL.len()).unwrap_or(0);
+    assert_eq!(account_bytes(ACCOUNT), bytes);
+    let native = device
+        .pipelines
+        .shared
+        .table
+        .live(id.raw())
+        .unwrap_or_else(|| panic!("a native object"));
+    // A batch that may bind it is in flight on the main queue.
+    let main = device.queues().native(crate::QueueRole::Main);
+    let realization = crate::retire::tests::reference(&device);
+    let value = realization.simulate_submission(main);
+    assert_eq!(device.release_pipeline(id), Ok(()));
+    let stale = GpuError::StaleHandle { object: "pipeline" };
+    assert_eq!(
+        device.pipeline_state(id),
+        PipelineState::Failed { error: stale }
+    );
+    assert_eq!(recorded(&device, id), Err(stale));
+    assert_eq!(device.release_pipeline(id), Err(stale));
+    assert_eq!(device.pipeline_counts().released, 1);
+    // The card has not passed it: the native object and its memory stay, its slot is not free.
+    device.serve_objects();
+    assert_eq!(device.backend_ref().pipeline_bytes(native), Some(bytes));
+    assert_eq!(account_bytes(ACCOUNT), bytes);
+    let other = device.create_pipeline(&kernel_desc(&sealed));
+    assert_ne!(other.raw().index(), id.raw().index());
+    // Passed: given back at the next service point.
+    realization.simulate_progress(main, value);
+    let report = device.serve_objects();
+    assert_eq!(report.released, 1);
+    assert_eq!(device.backend_ref().pipeline_bytes(native), None);
+    assert_eq!(account_bytes(ACCOUNT), 0);
+    // Its slot is taken again, under its next generation: the handle of before stays stale.
+    let again = device.create_pipeline(&desc);
+    assert_eq!(again.raw().index(), id.raw().index());
+    assert_ne!(again, id);
+    run_all(&device);
+    assert_eq!(device.pipeline_state(again), PipelineState::Ready);
+    assert_eq!(
+        device.pipeline_state(id),
+        PipelineState::Failed { error: stale }
+    );
+}
+
+/// `pipeline_used_as_fallback_is_not_released` (amendment 78 line 2): a pipeline a held pipeline
+/// falls back on, and one whose creation runs, are refused (`gpu.pipeline_in_use`), nothing
+/// changed; once the pipeline that falls back on it is given back, it is. A pipeline whose
+/// creation failed holds no native object: freed at once. Fault seen failing: a fallback given
+/// back under a pipeline that still draws with it.
+#[test]
+fn pipeline_used_as_fallback_is_not_released() {
+    let sealed = package();
+    let device = device();
+    let fallback = device.create_pipeline(&kernel_desc(&sealed));
+    let pending = |device: &GpuDevice| device.release_pipeline(fallback);
+    assert_eq!(
+        pending(&device),
+        Err(GpuError::PipelineInUse { pending: true })
+    );
+    run_all(&device);
+    let falls_back = device.create_pipeline(&PipelineDesc {
+        fallbacks: PipelineFallbacks {
+            branching: None,
+            neutral: Some(fallback),
+        },
+        ..kernel_desc(&sealed)
+    });
+    run_all(&device);
+    assert_eq!(
+        device.release_pipeline(fallback),
+        Err(GpuError::PipelineInUse { pending: false })
+    );
+    assert_eq!(device.pipeline_state(fallback), PipelineState::Ready);
+    assert_eq!(device.pipeline_counts().released, 0);
+    assert_eq!(device.release_pipeline(falls_back), Ok(()));
+    assert_eq!(device.release_pipeline(fallback), Ok(()));
+    // A failed creation (its fallback given back): no native object, its slot free at once, taken
+    // again.
+    let failed = device.create_pipeline(&PipelineDesc {
+        fallbacks: PipelineFallbacks {
+            branching: None,
+            neutral: Some(fallback),
+        },
+        ..kernel_desc(&sealed)
+    });
+    assert!(matches!(
+        device.pipeline_state(failed),
+        PipelineState::Failed { .. }
+    ));
+    assert_eq!(device.release_pipeline(failed), Ok(()));
+    assert_eq!(device.pipeline_counts().released, 3);
+    let again = device.create_pipeline(&kernel_desc(&sealed));
+    assert_eq!(again.raw().index(), failed.raw().index());
+    // The slot of the refusals of a full table names no pipeline.
+    assert_eq!(
+        device.release_pipeline(PipelineTable::full_table_id()),
+        Err(GpuError::StaleHandle { object: "pipeline" })
+    );
+}
+
+/// Pipelines given back wake the watchers of the ends once, at the next service point of the
+/// objects, no end told, saying it (`take_given_back`): their fallbacks lost a user or their slots
+/// are free, and a module retries at once what waited for that, never by a period. Fault seen
+/// failing: a fallback forgotten by a module never given back until an unrelated point of
+/// service; then one pass over the watchers per pipeline given back.
+#[test]
+fn pipelines_given_back_wake_the_watchers_once() {
+    let sealed = package();
+    let device = device();
+    let ends = device.watch_pipeline_ends(WakeHandle::of_current_thread());
+    let fallback = device.create_pipeline(&kernel_desc(&sealed));
+    let falls_back = device.create_pipeline(&PipelineDesc {
+        fallbacks: PipelineFallbacks {
+            branching: None,
+            neutral: Some(fallback),
+        },
+        ..kernel_desc(&sealed)
+    });
+    run_all(&device);
+    let mut ended = Vec::new();
+    let _ = ends.take(&mut ended);
+    assert!(!ends.woken());
+    assert_eq!(device.release_pipeline(falls_back), Ok(()));
+    assert_eq!(device.release_pipeline(fallback), Ok(()));
+    // Asked of the service point, said there once for both.
+    assert!(!ends.woken());
+    assert!(!ends.take_given_back());
+    assert_eq!(device.pipeline_counts().retiring, 2);
+    device.serve_objects();
+    assert!(ends.woken());
+    assert!(ends.take_given_back());
+    assert!(!ends.take_given_back());
+    assert_eq!(device.pipeline_counts().retiring, 0);
+    ended.clear();
+    assert!(!ends.take(&mut ended));
+    assert!(ended.is_empty());
+    // Nothing given back since: the next service point wakes nobody.
+    device.serve_objects();
+    assert!(!ends.woken());
+}
+
+/// `loading_done_read_by_a_module` (amendment 78 line 3): the end of the loading the host says is
+/// read by a module, one load, from the moment it is said; the watchers of the ends are woken by
+/// it, so that a module reads it at once. Fault seen failing: a module that learns the end of the
+/// loading only at an unrelated point of service.
+#[test]
+fn loading_done_read_by_a_module() {
+    let device = device();
+    let ends = device.watch_pipeline_ends(WakeHandle::of_current_thread());
+    assert!(!device.loading_done());
+    assert!(!ends.woken());
+    device.mark_loading_done();
+    assert!(device.loading_done());
+    assert!(ends.woken());
+    let mut ended = Vec::new();
+    assert!(!ends.take(&mut ended));
+    assert!(ended.is_empty());
 }
 
 /// A request never waits for the lock of the shared bytes: held by another thread, its bytes are
@@ -1493,6 +1673,55 @@ mod through_the_module {
             drop(device);
             host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
         }
+        Ok(())
+    }
+
+    /// `module_woken_at_each_pipeline_end` (amendment 78 line 1): a module watches the ends by its
+    /// point of service; one end puts the pipeline in its ring and asks its service once, without
+    /// an allocation. Fault seen failing: a module told nothing until it polls.
+    #[test]
+    fn module_woken_at_each_pipeline_end() -> Outcome {
+        let scheduler = scheduler()?;
+        let commands = commands()?;
+        let mut host = host_of(&P_VULKAN, &Start::on(Vec::new()), &scheduler, &commands)?;
+        let mut world = new_world(&host)?;
+        let mut ctx = ServiceContext::main(&mut world);
+        if serve_point(&mut host, &mut ctx).failed > 0 {
+            return Err("the installation of the module failed".into());
+        }
+        let device = device_of(ctx.world)?;
+        let requester = ctx
+            .world
+            .resource::<crate::commands::status::GpuState>()?
+            .asked
+            .requester
+            .clone()
+            .ok_or("what asks the service of the module")?;
+        device.create_by_hand();
+        let ends = device.watch_pipeline_ends_for(requester);
+        serve_point(&mut host, &mut ctx);
+        assert!(!host.board().pending());
+        let sealed = package();
+        let id = device.create_pipeline(&kernel_desc(&sealed));
+        assert!(!host.board().pending(), "nothing ended yet");
+        assert_eq!(device.creation_step(), CreationStep::Ran);
+        assert!(host.board().pending(), "the end asks the service");
+        let mut ended = Vec::with_capacity(4);
+        assert!(!ends.take(&mut ended));
+        assert_eq!(ended, [id]);
+        serve_point(&mut host, &mut ctx);
+        assert!(!host.board().pending());
+        ended.clear();
+        // One end, one ask, nothing allocated.
+        let shared = &device.pipelines.shared;
+        let counted = allocations_of!(|| shared.ends.tell(id));
+        assert_eq!(counted, 0);
+        assert!(host.board().pending());
+        assert!(!ends.take(&mut ended));
+        assert_eq!(ended, [id]);
+        drop(ends);
+        drop(device);
+        host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
         Ok(())
     }
 }

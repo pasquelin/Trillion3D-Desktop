@@ -34,6 +34,8 @@ pub mod output;
 pub mod policy;
 pub mod record;
 pub mod settings;
+#[cfg(test)]
+mod test_kit;
 pub mod version;
 
 pub use bind::{BoundCase, BoundForm, CardObject, bind};

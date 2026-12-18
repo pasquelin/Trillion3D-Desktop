@@ -14,7 +14,7 @@ use t3dd_collections::InlineVec;
 use t3dd_command::{CommandError, HeldCall, InvocationId};
 use t3dd_tasks::RunInput;
 
-use super::{FrameConductor, entry_in};
+use super::{FrameConductor, entry_in, next_track};
 use crate::clock::{ClockMode, Due};
 use crate::commands::{
     ControlAsk, ControlEnd, ControlFailure, ControlFinish, ControlOrder, HoldWord,
@@ -282,12 +282,9 @@ impl FrameConductor {
     pub(super) fn sweep_alone_holds(&mut self, now: Nanos) {
         let mut left = self.alone_holds;
         let mut place = 0;
-        while left > 0 && place < self.entries.len() {
-            let track = u16::try_from(place).ok().map(TrackId::from_raw);
-            place += 1;
-            let Some(track) = track else {
-                break;
-            };
+        while left > 0
+            && let Some(track) = next_track(&mut place, self.entries.len())
+        {
             if !self.entry(track).is_some_and(|entry| entry.hold.is_some()) {
                 continue;
             }

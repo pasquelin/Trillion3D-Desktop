@@ -8,72 +8,37 @@ use t3dd_ecs::EcsError;
 /// The codes of the document: what its reading says (each goes out by its channel,
 /// docs/design/scene.md §9, the table of the reports), and what its changes refuse.
 pub mod codes {
-    use t3dd_base::ErrorCode;
-
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
+        /// An order key read outside the alphabet `0-9A-Za-z`: kept as it is, a sibling still
+        /// finds a key next to it; a warning, never an error of the reading.
+        pub ORDER_KEY_UNUSUAL = "scene.order_key_unusual";
+        /// A key of source longer than `scene.source_key.max_bytes`: kept as it is; a warning,
+        /// never an error of the reading.
+        pub SOURCE_KEY_TOO_LONG = "scene.source_key_too_long";
         /// A warning of an opening: an identity twice in a document, both blocks kept, the
         /// first projected, both read only. A change that would add an identity already there
         /// is an error of its own, `command.id_conflict`.
-        pub OBJECT_ID_DUPLICATE = "scene.object_id_duplicate"
-    );
-    t3dd_base::error_code!(
+        pub OBJECT_ID_DUPLICATE = "scene.object_id_duplicate";
         /// A reference to an object absent from the document (a parent, a field `entity_ref`):
         /// the identity kept as it is, projected as a dangling reference.
-        pub REFERENCE_DANGLING = "scene.reference_dangling"
-    );
-    t3dd_base::error_code!(
+        pub REFERENCE_DANGLING = "scene.reference_dangling";
         /// A literal text in a field of a screen that holds a key of text: kept as it is, not
         /// projected.
-        pub LITERAL_TEXT_REFUSED = "scene.literal_text_refused"
-    );
-    t3dd_base::error_code!(
+        pub LITERAL_TEXT_REFUSED = "scene.literal_text_refused";
         /// A change of an object the document holds read only (an identity twice).
-        pub READ_ONLY = "scene.read_only"
-    );
-    t3dd_base::error_code!(
+        pub READ_ONLY = "scene.read_only";
         /// A slot of an object removed since.
-        pub OBJECT_STALE = "scene.object_stale"
-    );
-    t3dd_base::error_code!(
+        pub OBJECT_STALE = "scene.object_stale";
         /// A parent that would make an object its own ancestor.
-        pub HIERARCHY_CYCLE = "scene.hierarchy_cycle"
-    );
-    t3dd_base::error_code!(
+        pub HIERARCHY_CYCLE = "scene.hierarchy_cycle";
         /// A place among siblings that does not hold: the sibling given (`after`) is not a
         /// child of the parent given, or the order key does not sort right after it.
-        pub ORDER_ANCHOR_INVALID = "scene.order_anchor_invalid"
-    );
-    t3dd_base::error_code!(
+        pub ORDER_ANCHOR_INVALID = "scene.order_anchor_invalid";
         /// A parent written for an object the document projects as a root, that the document
         /// itself holds: such a parent is the object's own, by `move_object`, not a parent
         /// written (amendment 16 point 10).
-        pub PARENT_HELD_BY_DOCUMENT = "scene.parent_held_by_document"
-    );
-
-    t3dd_base::error_code!(
-        /// An order key read outside the alphabet `0-9A-Za-z`: kept as it is, a sibling still
-        /// finds a key next to it; a warning, never an error of the reading.
-        pub ORDER_KEY_UNUSUAL = "scene.order_key_unusual"
-    );
-    t3dd_base::error_code!(
-        /// A key of source longer than `scene.source_key.max_bytes`: kept as it is; a warning,
-        /// never an error of the reading.
-        pub SOURCE_KEY_TOO_LONG = "scene.source_key_too_long"
-    );
-
-    /// Every code of the documents.
-    pub static ALL: &[&ErrorCode] = &[
-        &ORDER_KEY_UNUSUAL,
-        &SOURCE_KEY_TOO_LONG,
-        &OBJECT_ID_DUPLICATE,
-        &REFERENCE_DANGLING,
-        &LITERAL_TEXT_REFUSED,
-        &READ_ONLY,
-        &OBJECT_STALE,
-        &HIERARCHY_CYCLE,
-        &ORDER_ANCHOR_INVALID,
-        &PARENT_HELD_BY_DOCUMENT,
-    ];
+        pub PARENT_HELD_BY_DOCUMENT = "scene.parent_held_by_document";
+    }
 }
 
 /// What a change of the document refuses. Small and `Copy`.

@@ -118,12 +118,18 @@ fn versions_never_go_back() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn the_boundary_keeps_its_own_version() -> Outcome {
+/// A world where node 3 of the step of base 10 created one entity, the step then written.
+fn written_at_ten() -> Outcome<World> {
     let mut world = world(4096)?;
     in_node(&mut world, 10, 3)?;
     world.create_now(&mut Bundle::at(0.0))?;
     world.written_in(nodes(10), &executed(&[3]));
+    Ok(world)
+}
+
+#[test]
+fn the_boundary_keeps_its_own_version() -> Outcome {
+    let mut world = written_at_ten()?;
     // Out of a step, the version is the end of the last one: a change of the boundary is
     // marked at it, and no step holds it.
     assert_eq!(world.version(), WorldVersion(14));
@@ -463,10 +469,7 @@ fn the_window_counts_the_steps_finished() -> Outcome {
 
 #[test]
 fn a_record_the_log_could_not_take_is_a_gap() -> Outcome {
-    let mut world = world(4096)?;
-    in_node(&mut world, 10, 3)?;
-    world.create_now(&mut Bundle::at(0.0))?;
-    world.written_in(nodes(10), &executed(&[3]));
+    let mut world = written_at_ten()?;
     let share = share_of(&world)?;
     // At the boundary, a command creates while a service reads the log on its share.
     let mut made = Ok(EntityHandle::DANGLING);
@@ -565,11 +568,8 @@ fn a_step_past_the_bound_is_counted_and_read_at_the_boundary() -> Outcome {
 
 #[test]
 fn reserve_rows_reserves_nothing_while_the_log_is_read() -> Outcome {
-    let mut world = world(4096)?;
+    let mut world = written_at_ten()?;
     let position = world.types().key_of::<Position>().ok_or("position")?;
-    in_node(&mut world, 10, 3)?;
-    world.create_now(&mut Bundle::at(0.0))?;
-    world.written_in(nodes(10), &executed(&[3]));
     let chunks = world.status()?.chunks;
     let share = share_of(&world)?;
     // A loader reserves while a service reads the log: refused, and nothing reserved, so that

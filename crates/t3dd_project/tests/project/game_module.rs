@@ -75,6 +75,21 @@ fn generated<'f>(
     Ok((project, report.list))
 }
 
+/// Checks that leaving `module` from `project`, with `cascade`, as a dry run or not, is refused
+/// as required by the game's module, the refusal saying `expected`.
+#[track_caller]
+fn refused_as_required(project: &Project<'_>, module: &str, dry_run: bool, expected: &str) {
+    let refused = project
+        .remove_module(module, true, dry_run, &mut DiskWriter::default())
+        .err();
+    assert_eq!(
+        refused.as_ref().map(|error| error.code),
+        Some(codes::MODULE_REQUIRED)
+    );
+    let said = refused.map(|error| error.to_string()).unwrap_or_default();
+    assert!(said.contains(expected), "{said}");
+}
+
 #[test]
 fn a_game_module_is_listed_after_what_it_requires() -> Outcome {
     let fixture = Fixture::new("game-module-order")?;
@@ -347,17 +362,11 @@ fn the_remedy_names_what_the_game_module_lists() -> Outcome {
         "name = \"demo\"\nrequires = [\"sky\"]\n",
     )?;
     let (project, _) = generated(&fixture, &game)?;
-    let refused = project
-        .remove_module("renderer", true, true, &mut DiskWriter::default())
-        .err();
-    assert_eq!(
-        refused.as_ref().map(|error| error.code),
-        Some(codes::MODULE_REQUIRED)
-    );
-    let said = refused.map(|error| error.to_string()).unwrap_or_default();
-    assert!(
-        said.contains("the module demo of the game requires renderer: its `requires` lists sky"),
-        "{said}"
+    refused_as_required(
+        &project,
+        "renderer",
+        true,
+        "the module demo of the game requires renderer: its `requires` lists sky",
     );
     // Without `cascade`, the modules of the engine that require it are said first.
     let refused = project
@@ -494,17 +503,11 @@ fn the_commands_of_the_modules_see_the_game_module() -> Outcome {
     assert_eq!(scene.required_by, ["demo"]);
     // What it requires is not left, even with `cascade`, dry run or not.
     for dry_run in [true, false] {
-        let refused = project
-            .remove_module("scene", true, dry_run, &mut DiskWriter::default())
-            .err();
-        assert_eq!(
-            refused.as_ref().map(|error| error.code),
-            Some(codes::MODULE_REQUIRED)
-        );
-        let said = refused.map(|error| error.to_string()).unwrap_or_default();
-        assert!(
-            said.contains("the module demo of the game requires scene: its `requires` lists scene"),
-            "{said}"
+        refused_as_required(
+            &project,
+            "scene",
+            dry_run,
+            "the module demo of the game requires scene: its `requires` lists scene",
         );
     }
     // Nor given a mark narrower than every output.

@@ -296,6 +296,18 @@ fn add_present<V: PairwiseSum>(a: Option<V>, b: Option<V>) -> Option<V> {
 /// level the neighbours 2i and 2i + 1 are added, the last one passing alone when the count is
 /// odd. `None` for no value.
 pub fn pairwise<V: PairwiseSum>(values: &mut [V]) -> Option<V> {
+    pairwise_by(values, |left, right| left + right)
+}
+
+/// The same for values of which some are absent: an absent one lets the other pass.
+pub fn pairwise_present<V: PairwiseSum>(values: &mut [Option<V>]) -> Option<V> {
+    pairwise_by(values, add_present).flatten()
+}
+
+/// The one writing of the tree by pairs aligned on their rank, in place, for any `add`: at
+/// each level the neighbours 2i and 2i + 1 are added in that order, the last one passing alone
+/// when the count is odd. `None` for no value.
+fn pairwise_by<T: Copy>(values: &mut [T], add: impl Fn(T, T) -> T) -> Option<T> {
     let mut len = values.len();
     while len > 1 {
         let half = len / PAIR;
@@ -303,7 +315,7 @@ pub fn pairwise<V: PairwiseSum>(values: &mut [V]) -> Option<V> {
             if let (Some(&left), Some(&right)) = (values.get(PAIR * at), values.get(PAIR * at + 1))
                 && let Some(slot) = values.get_mut(at)
             {
-                *slot = left + right;
+                *slot = add(left, right);
             }
         }
         if len % PAIR == 1
@@ -315,29 +327,6 @@ pub fn pairwise<V: PairwiseSum>(values: &mut [V]) -> Option<V> {
         len = len.div_ceil(PAIR);
     }
     values.first().copied()
-}
-
-/// The same for values of which some are absent: an absent one lets the other pass.
-pub fn pairwise_present<V: PairwiseSum>(values: &mut [Option<V>]) -> Option<V> {
-    let mut len = values.len();
-    while len > 1 {
-        let half = len / PAIR;
-        for at in 0..half {
-            let left = values.get(PAIR * at).copied().flatten();
-            let right = values.get(PAIR * at + 1).copied().flatten();
-            if let Some(slot) = values.get_mut(at) {
-                *slot = add_present(left, right);
-            }
-        }
-        if len % PAIR == 1
-            && let Some(&last) = values.get(len - 1)
-            && let Some(slot) = values.get_mut(half)
-        {
-            *slot = last;
-        }
-        len = len.div_ceil(PAIR);
-    }
-    values.first().copied().flatten()
 }
 
 #[cfg(test)]
@@ -367,6 +356,39 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    /// Both sums add the neighbours of each level in the order of their ranks, the odd last
+    /// one passing alone, absent values letting the other pass, to the bit; values chosen so
+    /// that a sum from left to right gives another result. In place, they allocate nothing.
+    #[test]
+    fn sums_by_pairs_keep_the_rank_tree_and_allocate_nothing() {
+        let [a, b, c, d, e] = [1e8_f32, 1.0, -1e8, 3.0, 0.5];
+        let expected = Some((((a + b) + (c + d)) + e).to_bits());
+        assert_ne!(expected, Some(((((a + b) + c) + d) + e).to_bits()));
+        let mut values = [a, b, c, d, e];
+        let [p, q, r, s, t] = [1.0_f32, 1.0, 1.0, 1e8, -1e8];
+        let mut present = [
+            Some(p),
+            Some(q),
+            None,
+            Some(r),
+            Some(s),
+            None,
+            Some(t),
+            None,
+        ];
+        let expected_present = Some((((p + q) + r) + (s + t)).to_bits());
+        assert_ne!(expected_present, Some(((((p + q) + r) + s) + t).to_bits()));
+        let mut sums = (None, None);
+        let allocations = t3dd_base::test_support::allocations_of!(|| {
+            sums = (pairwise(&mut values), pairwise_present(&mut present));
+        });
+        assert_eq!(sums.0.map(f32::to_bits), expected);
+        assert_eq!(sums.1.map(f32::to_bits), expected_present);
+        assert_eq!(allocations, 0, "a sum by pairs allocates nothing");
+        assert_eq!(pairwise::<f32>(&mut []), None);
+        assert_eq!(pairwise_present::<f32>(&mut [None, None, None]), None);
     }
 
     /// Rows absent or filtered inside the blocks let the other branch pass: the sum is the

@@ -27,20 +27,13 @@ use t3dd_base::{BaseError, ErrorCode, HasErrorCode};
 
 /// The codes of the lookups of an object.
 pub mod codes {
-    use t3dd_base::ErrorCode;
-
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// A path that names several objects: their count is given, and `find_path` lists
         /// them, for the answer of a command to name their identities.
-        pub AMBIGUOUS_PATH = "scene.ambiguous_path"
-    );
-    t3dd_base::error_code!(
+        pub AMBIGUOUS_PATH = "scene.ambiguous_path";
         /// A reference that names no object of the document.
-        pub OBJECT_NOT_FOUND = "scene.object_not_found"
-    );
-
-    /// Every code of the lookups.
-    pub static ALL: &[&ErrorCode] = &[&AMBIGUOUS_PATH, &OBJECT_NOT_FOUND];
+        pub OBJECT_NOT_FOUND = "scene.object_not_found";
+    }
 }
 
 /// Why a reference names no single object.

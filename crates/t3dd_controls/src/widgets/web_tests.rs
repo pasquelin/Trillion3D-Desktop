@@ -173,18 +173,12 @@ fn the_reset_of_a_vector_is_always_drawn_and_faded_while_nothing_differs() {
     let spec = NumberSpec::new(0.01, 2);
     let line = PropertyLine::at(&look, Rect::new(0, 0, 436, look.control));
     let reset = line.action(&look, 1);
-    let draw = |vector: &mut VectorField| {
-        let mut canvas = canvas(460, look.control as u32);
-        canvas.fill(0, 0, 460, look.control, look.panel);
-        vector.draw_line(&mut canvas, (&text, &look), ("Position", &spec), &line);
-        canvas
-    };
     // At its default, and without defaults at all: drawn, faded.
     for mut vector in [
         VectorField::new([0.0; 3], false).with_defaults([0.0; 3]),
         VectorField::new([1.0; 3], false),
     ] {
-        let canvas = draw(&mut vector);
+        let canvas = vector_line_canvas(&mut vector, (&text, &look), &spec, &line);
         assert!(drawn(&canvas, reset, look.panel), "always drawn");
         assert!(
             seen(&canvas, reset)
@@ -206,9 +200,7 @@ fn the_letter_of_an_axis_stands_before_its_field_whose_start_edge_takes_the_colo
     let spec = NumberSpec::new(0.01, 2);
     let line = PropertyLine::at(&look, Rect::new(0, 0, 436, look.control));
     let mut vector = VectorField::new([1.0, 2.0, 3.0], false);
-    let mut canvas = canvas(460, look.control as u32);
-    canvas.fill(0, 0, 460, look.control, look.panel);
-    vector.draw_line(&mut canvas, (&text, &look), ("Position", &spec), &line);
+    let canvas = vector_line_canvas(&mut vector, (&text, &look), &spec, &line);
     let width = (line.control.w - 2 * look.gap) / 3;
     for axis in 0..3 {
         let column = line.control.x + axis as i64 * (width + look.gap);
@@ -326,9 +318,7 @@ fn a_press_on_the_name_unfolds_a_line_per_axis_each_with_its_padlock_and_its_res
         [0.0, 0.0, 0.0],
         "a held axis does not move"
     );
-    let mut canvas = canvas(460, vector.height(&look, look.control) as u32);
-    canvas.fill(0, 0, 460, canvas.height() as i64, look.panel);
-    vector.draw_line(&mut canvas, (&text, &look), ("Position", &spec), &line);
+    let canvas = vector_line_canvas(&mut vector, (&text, &look), &spec, &line);
     assert_eq!(
         canvas.pixel(x.control.x + look.axis_band + look.edge, x.control.y + 2),
         Some(look.faded(look.surface, true)),

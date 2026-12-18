@@ -272,6 +272,33 @@ pub(crate) mod errors {
         )
     }
 
+    /// The table of the players of a track opened or born has no place for its player 0.
+    pub(super) fn no_player_zero() -> FrameError {
+        EngineError::new(
+            t3dd_command::codes::TOO_MANY_PLAYERS,
+            message!(
+                "the table of the players of a track has no place for its player 0";
+                hint = t3dd_base::joined_text!(
+                    "give `",
+                    t3dd_command::settings::names::COMMAND_PLAY_MAX_PLAYERS,
+                    "` at least one player for the track"
+                )
+            ),
+        )
+    }
+
+    /// The world of a track being born or opened refused what was asked of it: its code, and
+    /// the whole text of its error.
+    pub(crate) fn of_world(error: &EcsError) -> FrameError {
+        EngineError::new(
+            error.code(),
+            message!(
+                "the world of a track being born or opened refused it: {error}",
+                error = error.to_string()
+            ),
+        )
+    }
+
     /// An error of the world or of the scheduler, by its code, while a graph of the step is
     /// made.
     pub(crate) fn of_code(code: ErrorCode, what: &'static str) -> FrameError {

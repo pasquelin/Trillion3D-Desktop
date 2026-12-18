@@ -3,8 +3,7 @@
 //! scheduler refuses ends a life that keeps saying the facts of the life before it absent.
 
 use super::common::{
-    HeldPlaces, ask, closed, commands, prepared_host, present, scheduler, serve, serve_until,
-    serve_with, settings_service, world,
+    Bench, HeldPlaces, ask, present, serve, serve_until, serve_with, settings_service,
 };
 use super::facts::{GIVEN, P_SILENT};
 use super::settings::{TunedSettings, declares_tuned};
@@ -59,18 +58,14 @@ static P_TOUCHY: PresentModule = present("tuned", &[], &TOUCHY);
 /// the module is off.
 #[test]
 fn an_installation_whose_first_notice_panics_is_a_failure() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
     let mut service =
         settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
-    let mut host = prepared_host(&[&P_TOUCHY], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    let report = serve_with(&mut host, &mut ctx, &mut service);
+    let mut bench = Bench::prepared(&[&P_TOUCHY], true)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let report = serve_with(&mut bench.host, &mut ctx, &mut service);
     assert_eq!((report.installed, report.failed), (0, 1), "{report:?}");
-    assert_eq!(host.board().state_of("tuned"), Some(ModuleState::Off));
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert_eq!(bench.host.board().state_of("tuned"), Some(ModuleState::Off));
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -79,29 +74,33 @@ fn an_installation_whose_first_notice_panics_is_a_failure() -> Outcome {
 /// the gathering still finds them.
 #[test]
 fn a_refused_preparation_keeps_the_absences_of_the_life_before() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_SILENT], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    serve(&mut host, &mut ctx);
-    assert_eq!(host.board().state_of("facade"), Some(ModuleState::On));
+    let mut bench = Bench::prepared(&[&P_SILENT], true)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    serve(&mut bench.host, &mut ctx);
+    assert_eq!(bench.host.board().state_of("facade"), Some(ModuleState::On));
     let mut before = FactSet::new();
-    host.board().take_facts(&mut before);
-    ask(&host, "facade", false, 71)?;
-    assert!(serve_until(&mut host, &mut ctx, "facade", ModuleState::Off));
-    ask(&host, "facade", true, 72)?;
+    bench.host.board().take_facts(&mut before);
+    ask(&bench.host, "facade", false, 71)?;
+    assert!(serve_until(
+        &mut bench.host,
+        &mut ctx,
+        "facade",
+        ModuleState::Off
+    ));
+    ask(&bench.host, "facade", true, 72)?;
     // Every place of the table of the jobs held: the next preparation is refused.
     let places = HeldPlaces::default();
-    let held = places.hold(&scheduler, scheduler.status().jobs.stepped_places)?;
-    let report = serve(&mut host, &mut ctx);
+    let held = places.hold(
+        &bench.scheduler,
+        bench.scheduler.status().jobs.stepped_places,
+    )?;
+    let report = serve(&mut bench.host, &mut ctx);
     drop(held);
     assert_eq!(report.failed, 1, "{report:?}");
     let mut gathered = FactSet::new();
-    host.board().take_facts(&mut gathered);
+    bench.host.board().take_facts(&mut gathered);
     assert_eq!(gathered.get(GIVEN), &FactValue::Absent);
     assert_eq!(gathered.len(), 1);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }

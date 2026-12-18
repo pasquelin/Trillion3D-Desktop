@@ -552,10 +552,7 @@ fn an_ending_pending_names_its_reader() -> Outcome {
     assert!(validator.is_valid(&json), "{json}");
     assert_eq!(ended(&registry, 7)?, 1);
     // An answer of any other command says nothing of it.
-    let other = registry
-        .call(&mut source, CallRequest::json("command.status", "{}"))
-        .ready()
-        .ok_or("at once")?;
+    let other = super::called_at_once(&registry, &mut source, "command.status", "{}")?;
     let json: serde_json::Value = serde_json::from_str(&other.to_json(&registry))?;
     assert!(json.get("hint_command").is_none(), "{json}");
     Ok(())
@@ -579,10 +576,7 @@ fn the_help_of_pending_called_as_it_is_reads_the_outcome() -> Outcome {
         json["hint_args"][crate::registry::AFTER_PENDING_ARGUMENT].is_string(),
         "{json}"
     );
-    let read = registry
-        .call(&mut source, CallRequest::json(command, &args))
-        .ready()
-        .ok_or("at once")?;
+    let read = super::called_at_once(&registry, &mut source, command, &args)?;
     assert_eq!(read.status, Status::Done, "{read:?}");
     assert_eq!(
         read.result_as::<Started>()
@@ -628,13 +622,12 @@ fn an_ending_wait_ignores_another_subject() -> Outcome {
 fn an_undeclared_ending_is_refused() -> Outcome {
     let registry = ender_registry()?;
     let mut source = linked_agent(2);
-    let answer = registry
-        .call(
-            &mut source,
-            CallRequest::json("ender.run_undeclared", "{\"place\":0,\"subject\":0}"),
-        )
-        .ready()
-        .ok_or("at once")?;
+    let answer = super::called_at_once(
+        &registry,
+        &mut source,
+        "ender.run_undeclared",
+        "{\"place\":0,\"subject\":0}",
+    )?;
     assert_eq!(answer.error_code(), Some(codes::ENDING_UNDECLARED));
     assert_eq!(ended(&registry, 0)?, 0);
     Ok(())

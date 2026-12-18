@@ -1,251 +1,143 @@
 # Trillion3D Desktop — règles pour tout agent
 
-Moteur de jeu en Rust, conçu pour être plus rapide, plus fluide et à plus faible latence
-qu'Unreal Engine. Le source d'Unreal 5.8 est une **base d'étude** et un **point de
-comparaison**, rien d'autre : on le lit pour comprendre comment mieux faire. On ne fait
-jamais pareil, on fait toujours mieux, et rien dans le moteur ne porte un nom d'Unreal.
-Ce qu'Unreal atteint est le minimum à faire : le moteur doit rendre plus d'images par
-seconde que lui, pour une image plus belle (DEC-069).
+Moteur de jeu en Rust, plus rapide, plus fluide et à latence plus faible que l'app de référence. Son source est une **base d'étude** et un **point de comparaison** : on le lit pour comprendre, on ne fait jamais pareil (DEC-069). Ce qu'elle atteint est le minimum : plus d'images par seconde, image plus belle.
 
-Dans tout le dépôt, « Trillion3D » seul désigne le moteur web du mainteneur et son
-éditeur ; « Trillion3D Desktop » désigne ce moteur natif.
+« Trillion3D » seul désigne le moteur web du mainteneur ; « Trillion3D Desktop », ce moteur natif. Trillion3D est la **cible de l'export web** et donne des **notions**. Il n'est ni un modèle ni un plafond : on bride seulement à l'export, ses noms n'engagent pas le moteur (DEC-060).
 
-Trillion3D, le moteur web, a deux rôles : il est **la cible de l'export
-web**, comme le serait une autre plateforme de sortie, et il **donne des notions**
-(difficultés déjà rencontrées, niveaux de rendu, style d'interface). Il n'est ni un modèle
-ni un plafond : le moteur natif doit être bien plus puissant, on ne bride qu'à l'export,
-et ses noms n'engagent pas le moteur — la correspondance se fait à l'export (DEC-060).
+Avant d'agir, lis `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et `docs/regles/00-brief.md` (document d'autorité).
 
-Document d'autorité : `docs/00-brief.md`. Cette page en est le résumé opérationnel.
-Avant d'agir, lis aussi `docs/plan/ETAT.md` : il dit où en est le projet.
+## Les specs : règle stricte
+
+- Un dossier `docs/specs/P#-<chantier>/NNN-<sujet>/` = une spec. Suis-la à la lettre.
+- Il contient seulement des fichiers `NNN-<nom>.md` (la spec, son design, ses études tant que la spec n'est pas écrite) et `rapport.md` quand la spec est faite. Aucun sous-dossier.
+- Aucun amendement, aucune note, aucun fichier à côté. Écris une précision dans le texte de la spec, sur la branche du lot. La conformité la relit.
+- Ne retire jamais une promesse de la spec sans le mainteneur (DEC-264). Signale un écart au mainteneur : ne l'écris pas.
+- L'ordre vient seulement de `docs/specs/A-FAIRE-DANS-L-ORDRE.md` : la première case non cochée. Inscris un lot neuf dans la liste avant son départ.
+- Supprime une étude quand sa spec est écrite.
+- Noms : en français, compréhensibles sans ouvrir le fichier ; numéros à 3 chiffres ; un lot commence par le nom court de sa spec.
 
 ## Les quatre règles
 
-| # | Règle | Détail |
-|---|-------|--------|
-| 1 | **Lire, spécifier, concevoir — jamais traduire, jamais pareil.** Chaque système suit : étude de recherche (DEC-140) → lecture → spec → design → **STOP** → code → mesures → rapport. | `docs/regles/01-lire-specifier-concevoir.md` |
-| 2 | **Toujours mieux qu'Unreal, dans tous les cas.** Chaque design traite les seize défauts D1–D16, applique les techniques les plus récentes — **vérifiées sur internet à chaque design, amendement de méthode et lot qui écrit un algorithme (DEC-313)** —, et dit par quelle mesure il fait mieux. Unreal est le minimum : plus d'images par seconde, pour une image plus belle. | `docs/regles/02-defauts-a-eviter.md`, `03-techniques-de-pointe.md`, `05-criteres-chiffres.md` |
-| 3 | **Tout est pilotable.** Toute action du moteur se joue depuis un terminal, par MCP et par UTCP. | `docs/regles/09-tout-pilotable.md` |
-| 4 | **Tout est réglable.** Rien n'est en dur : toute valeur a un défaut et se modifie. | `docs/regles/10-tout-reglable.md` |
+1. **Lire, spécifier, concevoir : jamais traduire, jamais pareil.** Étude (DEC-140) → lecture → spec → design → **STOP** → code → mesures → rapport. `docs/regles/01-lire-specifier-concevoir.md`.
+2. **Toujours mieux que l'app de référence.** Chaque design traite les seize défauts D1–D16, applique les techniques les plus récentes **vérifiées sur internet** (à chaque design et à chaque lot qui écrit un algorithme, DEC-313), et dit par quelle mesure il fait mieux. `docs/regles/02`, `03-techniques-de-pointe/`, `05`.
+3. **Tout est pilotable** (terminal, MCP, UTCP) : `docs/regles/09-tout-pilotable.md`.
+4. **Tout est réglable** (défaut, modifiable) : `docs/regles/10-tout-reglable.md`.
 
 ## Les portes
 
 Un agent s'arrête à chaque porte et rend la main. Seul le mainteneur la franchit.
 
-Quand le mainteneur dit qu'il s'absente, l'agent ne pose pas de question et ne s'arrête
-pas pour un doute (DEC-090) : il cherche dans les specs, à défaut il regarde comment font
-les autres applications 3D, il choisit et il consigne son choix dans `docs/plan/ETAT.md`
-et dans le rapport. Les portes restent au mainteneur, absent ou non.
-
-En cas de doute sur un comportement, que le mainteneur soit là ou non, l'agent cherche
-comment fait Unreal et prend la même logique (DEC-277) : ce que voit et obtient la
-personne, jamais le code, les noms ni la structure, et toujours au moins aussi bien. Une
-règle écrite par le mainteneur passe avant.
-
 | Porte | Quand | Condition pour continuer |
 |-------|-------|--------------------------|
-| STOP-P0 | fin de P0 | accord du mainteneur sur `docs/rapports/RAPPORT-P0.md` |
-| STOP-design | chaque design terminé | le bloc « Validation » du design porte `Statut : VALIDÉ` |
-| STOP-chantier | fin de chaque chantier | accord du mainteneur sur le rapport |
+| STOP-P0 | fin de P0 | accord sur le rapport (accordé, DEC-091) |
+| STOP-design | chaque design terminé | le bloc « Validation » porte `Statut : VALIDÉ` |
+| STOP-chantier | fin de chaque chantier | accord sur le rapport |
 
-**Aucun code dans une crate tant que son design n'est pas `VALIDÉ`.** Le contrôle
-automatique le refuse. Seul P0 en est dispensé : il n'a pas de design à valider
-(DEC-013). Un agent n'écrit jamais `Statut : VALIDÉ`. Dans
-`tools/frontieres-autorisees.txt`, seul l'agent qui conduit le chantier écrit, une fois
-le dossier de l'`unsafe` fait (DEC-086).
+- **Aucun code dans une crate tant que son design n'est pas `VALIDÉ`** ; le contrôle automatique le refuse. P0 en est dispensé (DEC-013). Un agent n'écrit jamais `Statut : VALIDÉ`.
+- Exceptions : designs de P2 pendant la fin de P1 (DEC-240) ; code des crates-frontière du design de la carte graphique (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`) dès leur design validé (DEC-242) ; lots du chemin de la première fenêtre avant la porte de P1 (DEC-258 ; liste : `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`).
+- **Mainteneur absent** (DEC-090) : ne pose pas de question et ne t'arrête pas pour un doute. Cherche dans les specs, sinon regarde comment font les autres applications 3D, choisis, consigne le choix dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md` et dans le rapport. Les portes restent au mainteneur.
+- **Doute sur un comportement** (DEC-277) : regarde comment fait l'app de référence. Reprends ce que voit et obtient la personne, jamais le code, les noms ni la structure ; fais au moins aussi bien. Une règle écrite par le mainteneur passe avant.
 
 ## Tout en Rust
 
-Le moteur, l'éditeur, les outils et les jeux créés avec le moteur s'écrivent en Rust.
-Aucun Blueprint, aucun script visuel, aucun C++. Seule exception : les shaders, qui
-s'écrivent en Slang ou en Rust, au choix du projet. Un graphe de matière reste permis :
-il décrit une apparence, pas une logique.
+Moteur, éditeur, outils et jeux : Rust. Aucun script visuel ni C++. Exception : les shaders (Slang ou Rust). Un graphe de matière reste permis : il décrit une apparence, pas une logique.
 
 ## Ce qui ne doit jamais entrer dans le dépôt
 
-- Du code Unreal, même une ligne ; des commentaires Unreal recopiés ou traduits.
-- Des noms de fichiers, de classes, de fonctions ou de variables Unreal.
-- Une structure de classes calquée sur Unreal.
-- Une dépendance GPL, LGPL, MPL ou CDLA : seules les licences permissives de la liste
-  blanche de `deny.toml` sont admises (DEC-061).
+- Du code de l'app de référence, même une ligne ; ses commentaires copiés ou traduits ; un nom de fichier, classe, fonction ou variable qui en vient ; une structure de classes calquée sur la sienne.
+- Une dépendance GPL, LGPL, MPL ou CDLA : seules les licences de la liste blanche de `deny.toml` passent (DEC-061).
 
-Unreal n'est cité que là où il est étudié ou comparé : les specs, les rapports, les
-fiches de bancs, les règles et le plan ; dans un design, seulement pour dire ce qu'il
-évite ou dépasse ; dans une étude de Trillion3D, seulement pour signaler ce qui en vient.
-Les chemins de son source vivent dans `.ue-ref/`, ignoré par git. Le lire est permis à
-tout agent ; le lancer sur la machine de mesure aussi, quand la lecture ne suffit pas
-à comprendre un fonctionnement d'ensemble (DEC-068).
+Nomme l'app de référence seulement dans les specs, rapports, fiches de bancs, règles et plan. Dans un design : seulement pour dire ce qu'il évite ou dépasse. Dans une étude de Trillion3D : seulement pour signaler ce qui en vient. Ses chemins vivent dans `.ue-ref/` (ignoré par git). Tout agent peut la lire, et la lancer quand la lecture ne suffit pas (DEC-068). Lis Trillion3D sans le modifier depuis ce dépôt ; ne reprends aucun nom qu'il tient de l'app de référence.
 
-Trillion3D se lit aussi, et ne se modifie jamais depuis ce dépôt. Rien n'oblige à
-reprendre ses noms : le moteur a les siens (DEC-060). Ceux que Trillion3D tient d'Unreal
-n'entrent jamais.
-
-## Nos noms, partout
-
-Tout ce qui appartient au moteur porte un nom à nous : crates, fichiers, modules, types,
-fonctions, variables, commandes, formats, messages. Aucun nom venu d'Unreal, même adapté
-ou traduit ; aucune référence à Unreal dans le code, pas même un commentaire. Un nom dit
-ce que la chose fait. Les termes génériques du métier restent permis.
+**Nos noms, partout** : crates, fichiers, modules, types, fonctions, variables, commandes, formats, messages. Un nom dit ce que la chose fait. Aucun nom de l'app de référence, même adapté ou traduit ; aucune référence à elle dans le code, pas même un commentaire. Les termes génériques du métier restent permis.
 
 ## Où est quoi
 
 | Besoin | Fichier |
 |--------|---------|
-| Le brief d'origine | `docs/00-brief.md` |
-| Où en est le projet | `docs/plan/ETAT.md` (court : résumé, ouvertes en une ligne, parties dans `docs/plan/ETAT/`) |
-| L'histoire close du projet | `docs/plan/ETAT-archive.md` et ses parties (ne se lit qu'au besoin) |
-| Le plan et la ligne de conduite | `docs/plan/plan-action.md` |
-| Le brief d'un chantier | `docs/plan/P#-….md` (P0 à P10, plus P3b, P3c, P3d, P6b, P6c, P6d, P6e, P8b, P8c, P9b, P9c et P11) |
-| Les décisions et les questions ouvertes (une ligne chacune) | `docs/plan/decisions.md` (index) et `docs/plan/decisions/` (les lignes, par époque) |
-| Le texte intégral des décisions, remplacées comprises | `docs/plan/decisions-archive.md` (ne se lit qu'au besoin) |
-| Les risques | `docs/plan/risques.md` |
+| **Quoi faire ensuite, où en est le projet** | `docs/specs/A-FAIRE-DANS-L-ORDRE.md` |
+| Les specs | `docs/specs/P#-<chantier>/NNN-<sujet>/` |
+| Brief d'un chantier | `docs/specs/P#-<chantier>/000-presentation-du-chantier/` |
 | Les règles | `docs/regles/` |
-| Ton rôle | `docs/agents/<role>.md` |
-| Les gabarits (spec, design, rapport, banc) | `docs/gabarits/` |
-| Ce que fait Unreal, système par système | `docs/specs/` |
-| Ce que fait Trillion3D : la cible web, et des notions | `docs/references/`, `docs/regles/11-trillion3d.md` |
-| La documentation technique, rangée par langue (anglais d'abord) | `docs/help/` |
-| L'architecture Rust, système par système | `docs/design/<x>.md` (index) ; ses parties dans `docs/design/<x>/`, un amendement par fichier dans `docs/design/<x>/amendements/` (index d'une ligne par amendement : `README.md`) |
-| Les rapports de chantier | `docs/rapports/` |
-| Le découpage en crates | `docs/architecture/crates.md` |
-| La machine de mesure | `docs/regles/08-machine-de-reference.md` |
+| Décisions et questions ouvertes | `docs/regles/13-decisions*.md` ; texte intégral : `14-decisions-texte-complet*.md` |
+| Le plan et la ligne de conduite | `docs/regles/15-plan-d-action.md` |
+| Ton rôle | `.claude/agents/<role>.md` ; détail des rôles : `docs/regles/18-details-des-roles.md` ; lancement : `docs/regles/12-lancer-les-agents.md` |
+| Les gabarits (spec, design, rapport, banc) | `docs/regles/gabarits/` |
+| Trillion3D, cible web | `docs/regles/11-trillion3d.md` |
+| Documentation technique, par langue (anglais d'abord) | `docs/help/` |
+| Découpage en crates | `docs/regles/16-decoupage-en-crates.md` |
+| Machine de mesure | `docs/regles/08-machine-de-reference.md` |
 
 ## Rôles
 
-| Rôle | Écrit |
-|------|-------|
-| recherche | études de l'état de l'art, sur internet (DEC-140) |
-| lecteur-spec | specs, études de Trillion3D |
-| architecte | designs |
-| implémenteur | code et tests d'un lot validé |
-| mesures | bancs et rapports |
-| conformité | relectures |
-
-Tout agent peut lire le source d'Unreal pour comprendre. Il lit, il referme, il ne fait
-jamais pareil, il n'emprunte aucun nom, et il reporte dans la spec ce qu'il a appris.
-
-Détail et consignes de lancement : `docs/agents/README.md`.
+Les six rôles (recherche, lecteur-spec, architecte, implémenteur, mesures, conformité) sont dans `.claude/agents/`. Tout agent peut lire le source de l'app de référence : il lit, il referme, il reporte dans la spec ce qu'il a appris.
 
 ## Commandes
 
 ```
-tools/check.sh                       # tous les contrôles d'un lot : ceux de la CI, sauf ce qui ne tourne que nommé
+tools/check.sh                       # tous les contrôles d'un lot (ceux de la CI, sauf ce qui ne tourne que nommé)
 tools/check.sh --help                # les étapes et leurs commandes
 tools/check.sh <étape>...            # une ou plusieurs étapes (fmt, clippy, test, conformity, deny…)
-tools/check.sh --cargo-deny-install  # la commande qui installe la version épinglée de cargo-deny
+tools/check.sh --cargo-deny-install  # installe la version épinglée de cargo-deny
 ```
 
-`tools/check.sh` doit passer avant de rendre la main ; la CI appelle les mêmes étapes, à chaque porte
-(DEC-089).
+`tools/check.sh` doit passer avant de rendre la main. La CI appelle les mêmes étapes à chaque porte (DEC-089).
 
 ## Livraison
 
-Chaque livraison de code — un lot, un banc, un outil — passe par une **relecture
-complète** avant d'être rendue au mainteneur (DEC-078). Des agents qui n'en ont rien écrit
-la nettoient, y cherchent les bugs et les ressources jamais rendues ; les défauts réels
-sont corrigés, puis les corrections sont relues à leur tour ; après trois tours, seul un
-défaut qui donne un résultat faux, un plantage ou un coût pendant le jeu relance un tour
-complet, et l'agent qui conduit relit lui-même la correction d'un défaut faible (DEC-243).
-Elle précède la relecture de
-conformité et ne la remplace pas. C'est l'agent qui a lancé l'auteur du code qui la
-lance, jamais l'auteur.
-
-Les performances y sont prioritaires (DEC-080) : un défaut de performance relevé se
-corrige avant de rendre, il ne part pas dans une note.
-
-Rien ne traîne sur la machine, dont le disque est limité (DEC-131) : le code mort se
-retire à chaque livraison ; un résultat de banc remplacé, un résultat d'essai et les
-sorties brutes d'un résultat versé s'effacent ; les journaux, diffs et fichiers d'essai
-d'une étape s'effacent à sa fin ; un lot fusionné perd son arbre de travail, ses
-dossiers de build (`target/`) et sa branche locale (déjà dans `develop`).
-
-Un lot relu — relecture complète, conformité, contrôles — est fusionné dans `develop` par
-l'agent qui conduit le chantier, sans attendre de demande (DEC-079), puis `develop` est
-poussé (DEC-085, DEC-089). `main` est la branche de la CI : à la fin de chaque chantier,
-avant la porte, l'agent y fusionne `develop` et pousse `main` ; il regarde la CI, corrige
-si elle échoue, et écrit le résultat dans le rapport (DEC-089).
-
-Détail : `docs/agents/README.md`, « La relecture complète d'une livraison ».
+- Toute livraison de code (lot, banc, outil) passe par une **relecture complète** avant le mainteneur (DEC-078). Celui qui a lancé l'auteur la lance, jamais l'auteur. Elle précède la conformité. Détail, y compris DEC-243 : `docs/regles/12-lancer-les-agents.md`.
+- Corrige tout défaut de performance avant de rendre (DEC-080).
+- Fusion, push, fin de chantier et CI : `CLAUDE.md` (DEC-079, DEC-085, DEC-089).
+- Rien ne traîne, le disque est limité (DEC-131) : retire le code mort ; efface résultat de banc remplacé, résultat d'essai, sorties brutes versées, journaux et fichiers d'essai finis. Un lot fusionné perd son arbre, ses `target/` et sa branche locale.
 
 ## Règles de code, en bref
 
 Détail : `docs/regles/07-conventions-rust.md`.
 
-- Petites crates en couches, préfixe `t3dd_`, sans cycle ; pas de générique dans une API
-  publique entre crates.
-- Ce qui est commun vit dans le socle, à un seul endroit : les maths viennent de
-  `t3dd_math`, et de là seulement.
-- Données de jeu dans l'ECS : pas de `Rc` ni d'`Arc`, handles générationnels.
-- Systèmes parallèles par défaut ; pas de mutex sur le chemin d'une frame.
-- Zéro allocation dans un système chaud, prouvé par un test.
-- Rien ne bloque une frame : ni I/O, ni compilation, ni lecture GPU.
-- Rien n'est recalculé quand rien ne change.
-- Toute action est une commande enregistrée.
-- Rien en dur : toute valeur de comportement est un réglage déclaré, avec un défaut.
-- Chaque fonctionnalité est un module que le projet choisit (DEC-101) : non choisi, il
-  n'est pas dans le jeu livré ; choisi mais éteint, il ne coûte rien. Un nouveau projet
-  part d'un jeu de modules actifs par défaut.
-- Du Rust propre : aucun `unsafe`, rien qui contourne le compilateur. Seule exception :
-  les crates-frontière inscrites dans `tools/frontieres-autorisees.txt`.
-  `unsafe` n'y est admis que si l'on ne peut pas faire autrement, justifié par écrit,
-  après une recherche sur le web d'une solution qui s'en passe (DEC-083). Un gain de
-  vitesse ne le justifie qu'en dernier recours, mesure à l'appui (DEC-086).
-- L'interface s'écrit en composants (DEC-265) : chaque sorte de champ de saisie, de bouton, de
-  liste ou de ligne n'a qu'une écriture, que tous les panneaux emploient ; un panneau ne dessine
-  jamais un champ à la main, et un composant qui manque se demande, il ne se réécrit pas sur place.
-- Code, identifiants et commentaires en anglais. Documentation de développement en
-  français, provisoire ; documentation technique en anglais, dans `docs/help/en/` (une langue par dossier, DEC-309).
+- Petites crates en couches, préfixe `t3dd_`, sans cycle ; pas de générique dans une API publique entre crates.
+- Le commun vit une seule fois, dans le socle ; les maths viennent de `t3dd_math`, et de là seulement.
+- Données de jeu dans l'ECS : ni `Rc` ni `Arc`, handles générationnels.
+- Systèmes parallèles par défaut ; pas de mutex sur le chemin d'une frame ; zéro allocation dans un système chaud, prouvé par un test.
+- Rien ne bloque une frame (I/O, compilation, lecture GPU). Rien n'est recalculé quand rien ne change.
+- Toute action est une commande enregistrée. Toute valeur de comportement est un réglage déclaré, avec un défaut.
+- Chaque fonctionnalité est un module au choix du projet (DEC-101) : non choisi, absent du jeu livré ; éteint, il ne coûte rien. Un nouveau projet part d'un jeu de modules actifs par défaut.
+- Rust propre : aucun `unsafe`, rien qui contourne le compilateur. Exception : les crates-frontière de `tools/frontieres-autorisees.txt`. `unsafe` n'y est admis que si l'on ne peut pas faire autrement, après une recherche web d'une solution qui s'en passe : écris ce que tu as cherché, tes sources, pourquoi rien ne convient (DEC-083). Un gain de vitesse ne le justifie qu'en dernier recours, mesure à l'appui (DEC-086).
+- Interface en composants (DEC-265) : une seule écriture par sorte de champ, bouton, liste ou ligne, pour tous les panneaux. Ne dessine jamais un champ à la main ; un composant qui manque se demande.
+- Code, identifiants et commentaires en anglais. Documentation de développement en français, provisoire ; documentation technique en anglais dans `docs/help/en/`, une langue par dossier (DEC-309).
 
 ## Machine de mesure
 
-**Règle d'or (DEC-148) : la machine du mainteneur n'est pas une référence.** Le moteur vise
-toutes les plateformes à égalité — Windows, Xbox, Linux, Android, macOS, iOS, PlayStation —
-et tous les matériels : GPU séparé ou intégré, plusieurs GPU, ARM ou x86-64, peu ou
-beaucoup de cœurs. Aucun design ne prend Apple pour cas général ni ne suppose un trait de
-la machine (mémoire unifiée, taille de page, nombre de cœurs…) : tout se lit au démarrage.
-Aucune fonction n'est absente parce qu'une machine ne la porte pas : elle est écrite, et
-bloquée seulement là où le matériel manque (DEC-142).
+**Règle d'or (DEC-148) : la machine du mainteneur n'est pas une référence.** Le moteur vise à égalité Windows, Xbox, Linux, Android, macOS, iOS, PlayStation et tous les matériels (GPU séparé ou intégré, plusieurs GPU, ARM ou x86-64, peu ou beaucoup de cœurs). Ne prends pas Apple pour cas général. Ne suppose aucun trait de machine (mémoire unifiée, taille de page, nombre de cœurs) : lis-le au démarrage. Écris toute fonction ; bloque-la seulement là où le matériel manque (DEC-142).
 
-La machine de mesure du moment est un MacBook Pro M2 Max (macOS, Metal) : c'est là que
-tournent les bancs. Ce qu'elle n'exécute pas (Vulkan, D3D12, DLSS, Reflex,
-DirectStorage, io_uring…) est conçu sans être mesuré, jusqu'à une machine qui le mesure.
-Tout chiffre publié vient d'un banc de `bench/`, avec la machine, la commande et le
-commit ; un chiffre d'une plateforme ne vaut pas pour une autre.
+Machine de mesure du moment : MacBook Pro M2 Max (macOS, Metal). Ce qu'elle n'exécute pas (Vulkan, D3D12, DLSS, Reflex, DirectStorage, io_uring…) est conçu sans être mesuré. Tout chiffre publié vient d'un banc de `bench/`, avec machine, commande et commit ; il ne vaut que pour sa plateforme.
 
 ## Ne jamais
 
-- Coder avant validation du design (hors P0, DEC-013), ou enchaîner deux chantiers. Seule
-  exception, décidée par le mainteneur : les designs de P2 s'écrivent pendant la fin de P1
-  (DEC-240) ; son code attend la validation de chaque design et la porte de P1, sauf celui
-  des crates-frontière de `gpu.md`, qui part dès ce design validé (DEC-242). Et les lots du
-  chemin de la première fenêtre partent avant la porte de P1 (DEC-258) : leur liste est dans
-  `docs/plan/P2-lots.md`.
-- Coder quoi que ce soit, même un aperçu provisoire hors de `crates/`, sans la spec, l'étude et le
-  design de son sujet dans la consigne (DEC-260) : les specs se respectent ; le compte rendu dit
-  section par section ce qui est suivi et ce qui ne l'est pas encore.
+- Coder avant la validation du design (hors P0, DEC-013), ou enchaîner deux chantiers (exceptions : DEC-240, DEC-242, DEC-258).
+- Coder, même un aperçu hors de `crates/`, sans la spec, l'étude et le design du sujet dans la consigne (DEC-260). Le compte rendu dit, section par section, ce qui est suivi ou non.
 - Remplir un bloc « Validation ».
-- Dévier d'un design validé sans amendement.
-- Faire pareil qu'Unreal, ou donner à quoi que ce soit un nom d'Unreal ; reprendre par
-  Trillion3D un code, une architecture ou une valeur qu'il tient d'Unreal.
+- Dévier d'un design validé, ou écrire un amendement : **plus aucun amendement** (DEC-322). Un lot qui précise son design écrit la précision **dans le texte du design**, sur sa branche ; la conformité la relit. Une promesse ne se retire jamais sans le mainteneur (DEC-264).
+- Faire pareil que l'app de référence, lui prendre un nom, ou reprendre par Trillion3D ce qu'il tient d'elle.
 - Écrire une valeur en dur.
-- Écrire `unsafe` hors d'une crate-frontière autorisée, ou faire taire le compilateur.
-- Écrire ou demander un `unsafe` sans avoir cherché sur le web une solution qui s'en
-  passe, ou sans justification écrite (DEC-083).
-- Écrire dans `tools/frontieres-autorisees.txt` sans être l'agent qui conduit le
-  chantier, ou sans le dossier fait (DEC-086).
+- Écrire `unsafe` hors d'une crate-frontière autorisée, faire taire le compilateur, ou écrire un `unsafe` sans recherche web ni justification écrite (DEC-083).
+- Écrire dans `tools/frontieres-autorisees.txt` sans être l'agent qui conduit, ou sans le dossier fait (DEC-086).
 - Modifier Trillion3D depuis ce dépôt.
 - Publier un chiffre non reproductible, ou présenter comme mesuré ce qui ne l'est pas.
-- Laisser sur la machine du code mort, une mesure périmée, un journal, un essai ou un
-  dossier de build qui ne sert plus (DEC-131).
-- Rendre une livraison de code sans sa relecture complète, ou relire soi-même le code
-  qu'on a écrit (DEC-078).
-- Committer ailleurs que sur la branche de son lot, dans son arbre de travail (DEC-062).
-  Seul l'agent qui conduit le chantier committe sur `develop` et y fusionne un lot
-  (DEC-079, DEC-089) ; jamais un implémenteur, ni sur `develop` ni sur `main`.
-- Fusionner un lot qui n'a pas passé sa relecture complète, la conformité et les
-  contrôles.
-- Pousser autre chose que `develop` après un lot relu et fusionné (DEC-085, DEC-089), ou
-  `main` à la fin d'un chantier ; pousser une branche de lot, pousser en force, ou
-  réécrire l'historique.
-- Lancer un sous-agent sur le modèle de la session principale, ou sans nommer son modèle
-  (DEC-084).
+- Laisser sur la machine du code mort, une mesure périmée, un journal, un essai ou un dossier de build inutile (DEC-131).
+- Rendre une livraison de code sans relecture complète, ou relire soi-même son code (DEC-078).
+- Committer ailleurs que sur la branche de son lot. Seul l'agent qui conduit committe sur `develop` et y fusionne (DEC-062, DEC-079, DEC-089).
+- Fusionner un lot sans relecture complète, conformité et contrôles.
+- Pousser autre chose que `develop` après un lot relu et fusionné, ou `main` ailleurs qu'à la fin d'un chantier ; pousser une branche de lot ou en force ; réécrire l'historique (DEC-085, DEC-089).
+- Lancer un sous-agent sur `fable`, ou sans nommer son modèle (DEC-084, DEC-322).
+
+## Façon d'écrire : ASD-STE100
+
+Toute réponse au mainteneur, tout rapport d'agent et tout texte de règles suit les principes d'ASD-STE100 (Simplified Technical English, la norme de l'aéronautique), appliqués à la langue du texte :
+
+- Une phrase = une idée. Consigne : 20 mots au plus. Explication : 25 mots au plus.
+- Une consigne commence par son verbe (« Lance… », « Vérifie… »).
+- Voix active. Le sujet dit qui fait quoi.
+- Un mot = un seul sens. Toujours le même mot pour la même chose.
+- Pas plus de 3 noms à la suite. Pas de jargon ni de sigle sans explication.
+- Paragraphe : 6 phrases au plus. Les étapes en liste ou en tableau.
+- Le résultat d'abord, puis le détail utile. Rien de superflu.

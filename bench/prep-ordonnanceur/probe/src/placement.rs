@@ -1121,6 +1121,19 @@ mod tests {
         }
     }
 
+    /// A chain of 1 ms measured without warmup, in slices of 200 µs reading the clock at each
+    /// multiply-add, a slice past twice its length being interrupted.
+    fn chain_shape() -> Shape {
+        Shape {
+            kernel: Kernel::Chain,
+            warmup: Duration::ZERO,
+            measure: Duration::from_millis(1),
+            slice: Duration::from_micros(200),
+            chunk: 1,
+            interrupt_factor: 2.0,
+        }
+    }
+
     /// A thread's switching counts, before any switch.
     fn no_switch_yet() -> Switching {
         Switching {
@@ -1321,14 +1334,7 @@ mod tests {
 
     #[test]
     fn a_long_slice_is_interrupted() {
-        let shape = Shape {
-            kernel: Kernel::Chain,
-            warmup: Duration::ZERO,
-            measure: Duration::from_millis(1),
-            slice: Duration::from_micros(200),
-            chunk: 1,
-            interrupt_factor: 2.0,
-        };
+        let shape = chain_shape();
         assert!(!interrupted((10, 399_000), &shape));
         assert!(interrupted((10, 401_000), &shape));
         assert_eq!(rate((200, 200_000)), 1e6);
@@ -1390,14 +1396,7 @@ mod tests {
             ),
             thread("service", json!({ "asked": "utility", "degraded": true })),
         ];
-        let shape = Shape {
-            kernel: Kernel::Chain,
-            warmup: Duration::ZERO,
-            measure: Duration::from_millis(1),
-            slice: Duration::from_micros(200),
-            chunk: 1,
-            interrupt_factor: 2.0,
-        };
+        let shape = chain_shape();
         let references = [References {
             performance: 2e6,
             efficiency: 1e6,

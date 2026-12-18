@@ -365,6 +365,15 @@ mod tests {
         SurfaceLoan::new(WindowId::from_raw(t3dd_base::test_support::handle_at(0)))
     }
 
+    /// A case whose creation was asked, then given up by its thread, which ended.
+    #[track_caller]
+    fn given_up_case() -> SurfaceLoan {
+        let loan = case();
+        assert!(loan.ask_create());
+        assert!(loan.give_up(None));
+        loan
+    }
+
     /// A creation asked takes the case once: a second asker finds it taken, and only the case
     /// given back to `none` lets another ask. Fault seen failing: `ask_create` that writes `lent`
     /// without the exchange (two creations on one window).
@@ -414,9 +423,7 @@ mod tests {
     /// leaves a lent case `lent`.
     #[test]
     fn an_orphan_creation_ends_on_the_main_thread() {
-        let loan = case();
-        assert!(loan.ask_create());
-        assert!(loan.give_up(None));
+        let loan = given_up_case();
         assert_eq!(loan.state(), LoanState::Orphan);
         loan.give_back(None);
         assert_eq!(loan.state(), LoanState::None);
@@ -428,9 +435,7 @@ mod tests {
     /// without a surface as it is (the close of the window waits for ever).
     #[test]
     fn an_orphan_creation_never_served_goes_back_to_none() {
-        let loan = case();
-        assert!(loan.ask_create());
-        assert!(loan.give_up(None));
+        let loan = given_up_case();
         assert_eq!(loan.state(), LoanState::Orphan);
         assert!(loan.destroy_held(), "back to none, said");
         assert!(loan.ended_on().is_empty(), "no surface to end");
@@ -442,9 +447,7 @@ mod tests {
     /// first, whose thread is never woken).
     #[test]
     fn both_sides_waiting_are_woken() {
-        let loan = case();
-        assert!(loan.ask_create());
-        assert!(loan.give_up(None));
+        let loan = given_up_case();
         let (presenter, closer) = (std::thread::current(), std::thread::current());
         assert!(!loan.wait_with(Waiter::Presenter, presenter));
         assert!(!loan.wait_with(Waiter::Closer, closer));

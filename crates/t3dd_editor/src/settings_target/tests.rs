@@ -83,6 +83,20 @@ impl Alone {
         );
     }
 
+    /// The calls of the window sent, then served until it has nothing in flight.
+    fn flush(&mut self) {
+        self.settings.send_calls(&mut self.link);
+        self.quiet();
+    }
+
+    /// `value` written for `name` at the level of the project, sent and served: the file of
+    /// settings of the project then.
+    fn written_to_project(&mut self, name: &str, value: &str) -> String {
+        assert_eq!(self.settings.write(name, value), Ok(Level::Project));
+        self.flush();
+        self.project_file()
+    }
+
     /// The key of `name`.
     fn key(&self, name: &str) -> SettingKey {
         match self.settings.key(name) {
@@ -244,6 +258,37 @@ fn changed_lines<'a>(before: &str, after: &'a str) -> Vec<&'a str> {
         .filter(|at| was.get(*at) != now.get(*at))
         .filter_map(|at| now.get(at).copied())
         .collect()
+}
+
+/// A host of its own on a project whose file of settings holds 50 for `STEPS`, 70 set for it in
+/// the trial, sent and served.
+fn with_trial_70() -> Alone {
+    let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
+    assert_eq!(host.settings.set(STEPS, "70"), Ok(()));
+    host.flush();
+    host
+}
+
+/// A host of its own on a project whose file of settings holds 50 for `STEPS`, the file then
+/// changed on the disk by a teammate (99 for `STEPS`, a comment and another key): the host, and
+/// the file the teammate wrote.
+fn after_a_teammate() -> (Alone, String) {
+    let host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
+    let teammate =
+        format!("{HEAD}\"{STEPS}\" = 99\n# Theirs.\n\"engine.stop.user_files_budget_ms\" = 900\n");
+    if let Err(error) = std::fs::write(host.project_path(), &teammate) {
+        panic!("the teammate writes: {error}");
+    }
+    (host, teammate)
+}
+
+/// A host under the player's value ([`under_the_player`]), 30 foreseen for `PAGE_SIZE` and the
+/// dry run sent, not yet served.
+fn foreseen_page_size() -> Alone {
+    let mut host = under_the_player();
+    assert_eq!(host.settings.foresee(PAGE_SIZE, "30"), Ok(()));
+    host.settings.send_calls(&mut host.link);
+    host
 }
 
 /// A host of its own on a project whose file of settings holds 40 for `PAGE_SIZE`, the player's
@@ -448,9 +493,7 @@ fn a_refused_step_lets_nothing_that_followed_it_go() {
 /// for a value no longer there.
 #[test]
 fn a_dry_run_answered_after_cancel_says_nothing() {
-    let mut host = under_the_player();
-    assert_eq!(host.settings.foresee(PAGE_SIZE, "30"), Ok(()));
-    host.settings.send_calls(&mut host.link);
+    let mut host = foreseen_page_size();
     host.settings.forget_foreseen(Some(PAGE_SIZE));
     host.quiet();
     assert_eq!(
@@ -518,8 +561,7 @@ fn two_lines_applied_together_write_the_project_once() {
     let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n\"{PAGE_SIZE}\" = 40\n"));
     let applied = host.settings.apply(&[(STEPS, "71"), (PAGE_SIZE, "41")]);
     assert_eq!(applied, [Ok(Level::Project), Ok(Level::Project)]);
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     let file = host.project_file();
     assert!(file.contains(&format!("\"{STEPS}\" = 71")), "{file}");
     assert!(file.contains(&format!("\"{PAGE_SIZE}\" = 41")), "{file}");
@@ -543,8 +585,7 @@ fn a_drag_writes_the_project_file_once_with_one_previous_version() {
         host.settings.send_calls(&mut host.link);
     }
     assert_eq!(host.settings.write(STEPS, "90"), Ok(Level::Project));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     assert_eq!(host.words(STEPS), "90");
     assert_eq!(
         host.given(STEPS),
@@ -605,8 +646,7 @@ fn every_setting_but_a_build_one_is_written_by_the_window() {
         host.settings.write(&name, &(!now).to_string()),
         Ok(Level::Project)
     );
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     assert!(
         host.project_file()
             .contains(&format!("\"{name}\" = {}", !now)),
@@ -622,13 +662,11 @@ fn every_setting_but_a_build_one_is_written_by_the_window() {
 fn an_editor_preference_for_one_project_never_enters_the_versioned_project() {
     let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
     assert_eq!(host.settings.choose_target(WindowTarget::Project), Ok(()));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     assert_eq!(host.settings.target(), WindowTarget::Project);
     let before = host.project_file();
     assert_eq!(host.settings.write(LOG_LINES, "77"), Ok(Level::Player));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     assert_eq!(host.words(LOG_LINES), "77");
     assert_eq!(host.given(LOG_LINES), Given::Level(Level::Player));
     assert_eq!(host.project_file(), before, "the project is not touched");
@@ -649,8 +687,7 @@ fn an_engine_setting_goes_to_this_project_without_choosing() {
     let mut host = Alone::on("");
     assert_eq!(host.settings.target(), WindowTarget::Auto);
     assert_eq!(host.settings.write(STEPS, "321"), Ok(Level::Project));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     assert!(host.project_file().contains(&format!("\"{STEPS}\" = 321")));
     assert_eq!(host.given(STEPS), Given::Level(Level::Project));
     assert!(host.settings.has_all_projects(), "the host has Global");
@@ -668,8 +705,7 @@ fn an_engine_setting_goes_to_this_project_without_choosing() {
 fn the_chosen_target_is_gone_when_the_window_closes() {
     let mut host = Alone::on("");
     assert_eq!(host.settings.choose_target(WindowTarget::Trial), Ok(()));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     assert_eq!(host.settings.target(), WindowTarget::Trial);
     assert_eq!(
         host.given(SettingsWindowSettings::SAVE_TARGET_NAME),
@@ -677,8 +713,7 @@ fn the_chosen_target_is_gone_when_the_window_closes() {
         "in the session"
     );
     host.settings.forget_target();
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     assert_eq!(host.settings.target(), WindowTarget::Auto);
     assert_eq!(
         host.given(SettingsWindowSettings::SAVE_TARGET_NAME),
@@ -692,13 +727,11 @@ fn the_chosen_target_is_gone_when_the_window_closes() {
 fn trial_values_are_gone_after_a_restart() {
     let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
     assert_eq!(host.settings.choose_target(WindowTarget::Trial), Ok(()));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     let before = host.project_file();
     assert_eq!(host.settings.write(STEPS, "55"), Ok(Level::Trial));
     assert_eq!(host.settings.write(LOG_LINES, "55"), Ok(Level::Trial));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     assert_eq!(host.words(STEPS), "55");
     assert_eq!(host.given(STEPS), Given::Level(Level::Trial));
     assert_eq!(host.project_file(), before, "no file written");
@@ -718,16 +751,14 @@ fn trial_values_are_gone_after_a_restart() {
 fn one_click_goes_back_to_the_level_below_and_says_which() {
     let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
     assert_eq!(host.settings.set(STEPS, "60"), Ok(()));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     assert_eq!(host.given(STEPS), Given::Level(Level::Trial));
     for (back, value, then) in [
         ("project", "50", Given::Level(Level::Project)),
         ("default", "1000", Given::Default),
     ] {
         assert_eq!(host.settings.ask_origin(STEPS), Ok(()));
-        host.settings.send_calls(&mut host.link);
-        host.quiet();
+        host.flush();
         let key = host.key(STEPS);
         assert_eq!(
             host.settings.would_return(key),
@@ -735,8 +766,7 @@ fn one_click_goes_back_to_the_level_below_and_says_which() {
             "said before the click"
         );
         assert!(host.settings.put_back(STEPS).is_ok());
-        host.settings.send_calls(&mut host.link);
-        host.quiet();
+        host.flush();
         assert_eq!(host.words(STEPS), value, "one level back");
         assert_eq!(host.given(STEPS), then);
     }
@@ -753,13 +783,9 @@ fn one_click_goes_back_to_the_level_below_and_says_which() {
 /// the same), or a file written twice.
 #[test]
 fn a_trial_value_put_in_the_project_leaves_the_session() {
-    let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
-    assert_eq!(host.settings.set(STEPS, "70"), Ok(()));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    let mut host = with_trial_70();
     assert_eq!(host.settings.move_to(STEPS, Level::Project), Ok(()));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     assert_eq!(host.given(STEPS), Given::Level(Level::Project));
     assert!(host.project_file().contains(&format!("\"{STEPS}\" = 70")));
     assert_eq!(host.previous_versions(), 1);
@@ -773,10 +799,7 @@ fn a_value_changed_in_the_window_is_a_one_line_diff() {
         "# The team's choices.\n\"{PAGE_SIZE}\" = 40\n# The history.\n\"{STEPS}\" = 50 # kept\n\"engine.stop.user_files_budget_ms\" = 900\n"
     ));
     let before = host.project_file();
-    assert_eq!(host.settings.write(PAGE_SIZE, "41"), Ok(Level::Project));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
-    let after = host.project_file();
+    let after = host.written_to_project(PAGE_SIZE, "41");
     assert_eq!(before.lines().count(), after.lines().count(), "{after}");
     assert_eq!(
         changed_lines(&before, &after),
@@ -790,16 +813,8 @@ fn a_value_changed_in_the_window_is_a_one_line_diff() {
 /// before.
 #[test]
 fn a_project_file_changed_on_disk_is_never_overwritten() {
-    let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
-    let teammate =
-        format!("{HEAD}\"{STEPS}\" = 99\n# Theirs.\n\"engine.stop.user_files_budget_ms\" = 900\n");
-    if let Err(error) = std::fs::write(host.project_path(), &teammate) {
-        panic!("the teammate writes: {error}");
-    }
-    assert_eq!(host.settings.write(PAGE_SIZE, "41"), Ok(Level::Project));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
-    let after = host.project_file();
+    let (mut host, teammate) = after_a_teammate();
+    let after = host.written_to_project(PAGE_SIZE, "41");
     for theirs in teammate.lines() {
         assert!(
             after.lines().any(|line| line == theirs),
@@ -820,16 +835,8 @@ fn a_project_file_changed_on_disk_is_never_overwritten() {
 /// with it.
 #[test]
 fn a_key_a_teammate_changed_on_disk_is_written_over_and_said() {
-    let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
-    let teammate =
-        format!("{HEAD}\"{STEPS}\" = 99\n# Theirs.\n\"engine.stop.user_files_budget_ms\" = 900\n");
-    if let Err(error) = std::fs::write(host.project_path(), &teammate) {
-        panic!("the teammate writes: {error}");
-    }
-    assert_eq!(host.settings.write(STEPS, "70"), Ok(Level::Project));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
-    let after = host.project_file();
+    let (mut host, _) = after_a_teammate();
+    let after = host.written_to_project(STEPS, "70");
     assert!(after.contains(&format!("\"{STEPS}\" = 70")), "{after}");
     assert!(!after.contains(&format!("\"{STEPS}\" = 99")), "{after}");
     for theirs in ["# Theirs.", "\"engine.stop.user_files_budget_ms\" = 900"] {
@@ -863,8 +870,7 @@ fn a_project_file_that_cannot_be_written_says_so_on_the_line() {
     let file = host.project_path();
     let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444));
     assert_eq!(host.settings.write(STEPS, "51"), Ok(Level::Project));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     set(0o755);
     let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644));
     let note = host.settings.note(host.key(STEPS)).cloned();
@@ -898,11 +904,9 @@ fn a_session_of_settings_replays_the_same_files() {
         }
         assert_eq!(host.settings.write(STEPS, "70"), Ok(Level::Project));
         assert_eq!(host.settings.write(PAGE_SIZE, "42"), Ok(Level::Project));
-        host.settings.send_calls(&mut host.link);
-        host.quiet();
+        host.flush();
         assert!(host.settings.put_back(PAGE_SIZE).is_ok());
-        host.settings.send_calls(&mut host.link);
-        host.quiet();
+        host.flush();
         (host.project_file(), host.link.sent().to_vec())
     };
     assert!(written.contains(&format!("\"{STEPS}\" = 70")), "{written}");
@@ -922,8 +926,7 @@ fn a_project_value_under_a_player_value_says_so_before() {
     let mut host = under_the_player();
     let before = host.project_file();
     assert_eq!(host.settings.foresee(PAGE_SIZE, "30"), Ok(()));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     assert_eq!(host.project_file(), before, "a dry run writes nothing");
     let key = host.key(PAGE_SIZE);
     let Some(LineNote::Masked {
@@ -955,13 +958,10 @@ fn a_project_value_under_a_player_value_says_so_before() {
 /// on, the value never said, the warning never shown.
 #[test]
 fn a_value_applied_before_the_provenance_keeps_its_warning() {
-    let mut host = under_the_player();
-    assert_eq!(host.settings.foresee(PAGE_SIZE, "30"), Ok(()));
-    host.settings.send_calls(&mut host.link);
+    let mut host = foreseen_page_size();
     let key = masked_before_provenance(&mut host);
     assert_eq!(host.settings.write(PAGE_SIZE, "30"), Ok(Level::Project));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     assert_masked_by_the_player(&host, key);
 }
 
@@ -971,10 +971,7 @@ fn a_value_applied_before_the_provenance_keeps_its_warning() {
 /// after it.
 #[test]
 fn a_trial_value_a_teammate_changed_is_put_in_the_project_as_shown() {
-    let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
-    assert_eq!(host.settings.set(STEPS, "70"), Ok(()));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    let mut host = with_trial_70();
     let mut teammate = match host.link.beside() {
         Ok(link) => link,
         Err(why) => panic!("a second writer: {why}"),
@@ -990,8 +987,7 @@ fn a_trial_value_a_teammate_changed_is_put_in_the_project_as_shown() {
         settings.value(key) == Some(&SettingValue::Unsigned(75))
     }));
     assert_eq!(host.settings.move_to(STEPS, Level::Project), Ok(()));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     assert_eq!(host.settings.note(key), None, "no other writer said");
     assert!(host.project_file().contains(&format!("\"{STEPS}\" = 75")));
     teammate.keep_what_a_test_wrote();
@@ -1006,8 +1002,7 @@ fn a_trial_value_a_teammate_changed_is_put_in_the_project_as_shown() {
 fn the_same_value_applied_again_is_kept_as_written() {
     let mut host = Alone::on(&format!("\"{STEPS}\" = 50\n"));
     assert_eq!(host.settings.write(STEPS, "60"), Ok(Level::Project));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     let mut teammate = match host.link.beside() {
         Ok(link) => link,
         Err(why) => panic!("a second writer: {why}"),
@@ -1023,8 +1018,7 @@ fn the_same_value_applied_again_is_kept_as_written() {
         }));
     }
     assert_eq!(host.settings.write(STEPS, "60"), Ok(Level::Project));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     assert_eq!(host.settings.note(key), None, "no other writer said");
     assert_eq!(host.given(STEPS), Given::Level(Level::Project));
     assert!(host.project_file().contains(&format!("\"{STEPS}\" = 60")));
@@ -1070,15 +1064,12 @@ fn a_target_chosen_after_another_holds_while_the_first_answers() {
 /// note kept, the warning never said.
 #[test]
 fn a_value_kept_by_ok_before_the_provenance_keeps_its_warning() {
-    let mut host = under_the_player();
-    assert_eq!(host.settings.foresee(PAGE_SIZE, "30"), Ok(()));
-    host.settings.send_calls(&mut host.link);
+    let mut host = foreseen_page_size();
     let key = masked_before_provenance(&mut host);
     // OK: the values applied, then the window closed.
     assert_eq!(host.settings.write(PAGE_SIZE, "30"), Ok(Level::Project));
     host.settings.forget_foreseen(None);
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     assert_masked_by_the_player(&host, key);
 }
 
@@ -1096,8 +1087,7 @@ fn a_value_the_program_gives_writes_no_file() {
         host.settings.give_from_program(project, Some(&folder)),
         Ok(())
     );
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     assert_eq!(
         host.given(project),
         Given::Level(Level::Trial),
@@ -1128,8 +1118,7 @@ fn a_project_value_beats_the_all_projects_one() {
         "{global}"
     );
     assert_eq!(host.settings.ask_origin(STEPS), Ok(()));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     assert_eq!(host.words(STEPS), "50", "the project wins");
     assert_eq!(host.given(STEPS), Given::Level(Level::Project));
     let back = host.settings.would_return(host.key(STEPS));
@@ -1143,8 +1132,7 @@ fn a_project_value_beats_the_all_projects_one() {
         ("1000", Given::Default),
     ] {
         assert!(host.settings.put_back(STEPS).is_ok());
-        host.settings.send_calls(&mut host.link);
-        host.quiet();
+        host.flush();
         assert_eq!(host.words(STEPS), value);
         assert_eq!(host.given(STEPS), given);
     }
@@ -1162,12 +1150,10 @@ fn an_all_projects_value_under_a_project_value_says_so_before() {
         host.settings.choose_target(WindowTarget::AllProjects),
         Ok(())
     );
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     let before = host.all_projects_file().1;
     assert_eq!(host.settings.foresee(STEPS, "12"), Ok(()));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     assert_eq!(
         host.all_projects_file().1,
         before,
@@ -1203,8 +1189,7 @@ fn an_all_projects_value_under_a_project_value_says_so_before() {
 fn an_editor_preference_goes_to_all_projects_and_follows_every_project() {
     let mut host = Alone::on("");
     assert_eq!(host.settings.write(LOG_LINES, "77"), Ok(Level::AllProjects));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     assert_eq!(host.given(LOG_LINES), Given::Level(Level::AllProjects));
     assert!(host.all_projects_file().1.contains(LOG_LINES), "in Global");
     assert!(
@@ -1274,8 +1259,7 @@ fn moving_an_all_projects_value_to_the_project_writes_two_files_each_with_its_pr
         settings.given(key) == Some(&Given::Level(Level::AllProjects))
     }));
     assert_eq!(host.settings.move_to(STEPS, Level::Project), Ok(()));
-    host.settings.send_calls(&mut host.link);
-    host.quiet();
+    host.flush();
     assert_eq!(host.given(STEPS), Given::Level(Level::Project));
     assert!(host.project_file().contains(&format!("\"{STEPS}\" = 81")));
     assert!(!host.all_projects_file().1.contains(STEPS), "out of Global");

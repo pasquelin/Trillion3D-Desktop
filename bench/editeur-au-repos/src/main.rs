@@ -1,5 +1,5 @@
 //! The bench `editeur-au-repos`: the editor at rest, criterion C-5 of its design
-//! (`docs/design/editeur.md` §12). The editor opens in the full screen of the system, nothing
+//! (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/` §12). The editor opens in the full screen of the system, nothing
 //! touches it, and once it settled, for the time of the rest: the images it composes (none), the
 //! turns of its loop woken by its time (at most one after the last image), and the time of the
 //! processor it takes (in the noise of a program asleep). README.md of the bench.

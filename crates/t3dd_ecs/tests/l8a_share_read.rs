@@ -15,8 +15,8 @@
 #[path = "common/machine.rs"]
 mod machine;
 
-#[path = "common/view_settings.rs"]
-mod view_settings;
+#[path = "common/game_settings.rs"]
+mod game_settings;
 
 #[path = "common/track.rs"]
 #[expect(
@@ -40,15 +40,12 @@ use t3dd_ecs::{
     ResourceWrite, StorageShare, SystemDecl, TestWorld, TypeRegistry, World, WorldSeed, system,
 };
 use t3dd_reflect::Reflect;
-use t3dd_settings::test_support::{registry_of_sets, session_write};
-use t3dd_settings::{
-    Address, FactSet, FieldIndex, PublishTarget, SettingRef, SettingValue, Settings, SettingsBatch,
-    SettingsPublisher, TrackName, VersionOut,
-};
+use t3dd_settings::test_support::registry_of_sets;
+use t3dd_settings::{FactSet, FieldIndex, SettingValue, SettingsPublisher};
 use t3dd_tasks::NodeRank;
 
+use game_settings::{GameSettings, ViewSettings, track_delta};
 use t3dd_base::test_support::Outcome;
-use view_settings::ViewSettings;
 
 /// A score: a resource of the game, placed in the world.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
@@ -514,18 +511,6 @@ fn system_resource_parameters_read_by_key() -> Outcome {
 
 // The version of the settings of the world (amendment 28 point 3).
 
-/// The settings of the module `game`, changed by the test.
-#[derive(Clone, Debug, PartialEq, Settings, t3dd_reflect::Reflect)]
-#[reflect(name = "game.settings", version = 1, default)]
-#[settings(domain = "game", group = none)]
-struct GameSettings {
-    /// A count of lanes.
-    #[reflect(range(1..=8), unit = "count(lanes)")]
-    #[setting(default = 4, machine = none, origin = "reasoning: a value of a test",
-              scope = track, sources = "project, session", writer = player)]
-    lanes: u8,
-}
-
 /// The count of lanes the test writes.
 const LANES: u64 = 6;
 
@@ -552,25 +537,11 @@ fn settings_changed_at_follows_applied_and_installed_copies() -> Outcome {
     assert_eq!(world.settings_changed_at(), installed);
     // A version of the settings applied at a node: the version of that node, for every set
     // together, while the copy of the set unchanged keeps its version.
-    let mut batch = SettingsBatch::new();
-    let mut out = VersionOut::new();
-    batch.push(
-        1,
-        session_write(
-            SettingRef {
-                set: GameSettings::DECL,
-                field: FieldIndex(0),
-            },
-            Address::Track(TrackName::Id(track)),
-            SettingValue::Unsigned(LANES),
-        ),
-    );
-    let mut version = registry
-        .apply_batch(&mut batch, &mut out)
-        .ok_or("no version")?;
-    let mut delta = version
-        .take_delta(PublishTarget::Track(track))
-        .ok_or("no delta")?;
+    let mut delta = track_delta(
+        &mut registry,
+        track,
+        [(FieldIndex(0), SettingValue::Unsigned(LANES))],
+    )?;
     let applied = enter_next_step(&mut world)?;
     world.apply_delta(&mut delta);
     assert_eq!(world.settings_changed_at(), applied);

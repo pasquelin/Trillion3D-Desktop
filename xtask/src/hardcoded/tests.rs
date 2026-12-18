@@ -1,5 +1,5 @@
 //! The samples of `xtask/tests/hardcoded/`, admitted and refused, against the rule of
-//! docs/design/reglages.md §3.15: each refused literal is on a line that names its reason.
+//! docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md §3.15: each refused literal is on a line that names its reason.
 
 use std::path::{Path, PathBuf};
 
@@ -79,6 +79,11 @@ fn found_in(report: &Report, file: &str) -> Vec<(usize, String)> {
         .filter(|finding| finding.file == file)
         .map(|finding| (finding.refused.line, finding.refused.reason.to_owned()))
         .collect()
+}
+
+/// `files` as the report shows them, relative to `root`.
+fn shown_all(root: &Path, files: &[PathBuf]) -> Vec<String> {
+    files.iter().map(|file| super::shown(root, file)).collect()
 }
 
 /// The text of the sample `name`.
@@ -587,12 +592,8 @@ fn the_paths_are_read_with_their_wildcards() -> Result<()> {
     directory.write("crates/t3dd_b/tests/out.rs", "fn c() -> u32 { 6 }\n");
     directory.write("crates/t3dd_b/src/notes.txt", "7\n");
     let files = listed_files(directory.path(), &["crates/*/src".to_owned()], &[])?;
-    let shown: Vec<String> = files
-        .iter()
-        .map(|file| super::shown(directory.path(), file))
-        .collect();
     assert_eq!(
-        shown,
+        shown_all(directory.path(), &files),
         [
             "crates/t3dd_a/src/lib.rs",
             "crates/t3dd_b/src/inner/deep.rs"
@@ -631,11 +632,10 @@ fn an_excluded_folder_is_left_out_of_the_paths() -> Result<()> {
     directory.write("bench/new/src/main.rs", "fn c() -> u32 { 7 }\n");
     let paths = ["bench/*/src".to_owned(), "bench/*/*/src".to_owned()];
     let files = listed_files(directory.path(), &paths, &["bench/old".to_owned()])?;
-    let shown: Vec<String> = files
-        .iter()
-        .map(|file| super::shown(directory.path(), file))
-        .collect();
-    assert_eq!(shown, ["bench/new/src/main.rs"]);
+    assert_eq!(
+        shown_all(directory.path(), &files),
+        ["bench/new/src/main.rs"]
+    );
     let report = check(
         directory.path(),
         &Options {
@@ -683,11 +683,10 @@ fn an_excluded_file_is_left_out_of_its_folder() -> Result<()> {
         &["bench/*/src".to_owned()],
         &["bench/new/src/old.rs".to_owned()],
     )?;
-    let shown: Vec<String> = files
-        .iter()
-        .map(|file| super::shown(directory.path(), file))
-        .collect();
-    assert_eq!(shown, ["bench/new/src/main.rs"]);
+    assert_eq!(
+        shown_all(directory.path(), &files),
+        ["bench/new/src/main.rs"]
+    );
     Ok(())
 }
 
@@ -723,7 +722,7 @@ fn an_excluded_folder_absent_or_with_a_wildcard_is_refused() -> Result<()> {
 const BENCHES: &str = "bench";
 
 /// The sixteen preparatory benches present in `bench/` on 2026-11-29, left out of the check as
-/// they are (DEC-254, docs/design/workspace.md, amendment 26). Closed: a bench is never added.
+/// they are (DEC-254, docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 26). Closed: a bench is never added.
 /// A copy of the default of `dev.hardcoded.excluded_paths` kept apart on purpose: a default
 /// lengthened by hand still fails here.
 const PREPARATORY_BENCHES: &[&str] = &[
@@ -764,7 +763,7 @@ fn the_list_of_the_benches_left_out_is_closed() -> Result<()> {
         assert!(
             PREPARATORY_BENCHES.contains(&folder.as_str()),
             "`{folder}` is left out of dev.hardcoded.check but is none of the sixteen \
-             preparatory benches: lift its numbers instead (docs/design/workspace.md, amendment 26)"
+             preparatory benches: lift its numbers instead (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 26)"
         );
     }
     // Only the paths whose first part is `bench` can read a bench: the rest of the repository is

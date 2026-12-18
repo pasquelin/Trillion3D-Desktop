@@ -31,7 +31,7 @@ use crate::change::step::{NodeWrites, RunVersions};
 use crate::change::{VersionRange, WorldVersion};
 use crate::deferred::AuthorityCheck;
 use crate::deferred::batch::batch_budget_of;
-use crate::deferred::hooks::Hooks;
+use crate::deferred::hooks::{Hooks, IndexFate, SinkTarget};
 use crate::deferred::lanes::{DeferredCells, RekeyedDeferred};
 use crate::deferred::plan::{ApplyRoom, ApplyState, MovedEntities};
 use crate::entity::EntityHandle;
@@ -239,6 +239,11 @@ pub(crate) struct WorldCells {
     /// (`Planner::op`) and where a plan exchanges them with the cells of the stores
     /// (`Planner::finish`); set by a trim and by new keys. Never a walk at an application.
     pub(crate) apply_steps_bytes: AtomicU64,
+    /// What the nodes of the photo reach by their share: the shadow and the segments of each
+    /// store predicted, and what `world.rollback.status` reads on a share (docs/design/ecs.md
+    /// §3.17.2; amendment 82, draft): empty while the window is zero.
+    #[cfg(feature = "rollback")]
+    pub(crate) rollback: crate::rollback::RollbackCells,
 }
 
 /// Fixed (format): the words of the first identity refused, in `WorldTally`: the entity, its
@@ -848,6 +853,12 @@ pub struct World {
     pub(crate) tail_fragmented: bool,
     /// How far the structure events were said (`World::tell_structure`).
     pub(crate) told: crate::change::told::Told,
+    /// The state of the going back that only the world reaches: the window, the scope, the
+    /// floor, the records of the structure of the steps kept, the graveyard and the photo of the
+    /// resources (docs/design/ecs.md §3.17.2, amendment 75 point 12); empty while the window is
+    /// zero.
+    #[cfg(feature = "rollback")]
+    pub(crate) rollback: crate::rollback::RollbackState,
 }
 
 /// An observer of the structure, with what it asked when it was registered.
@@ -1116,6 +1127,8 @@ impl World {
             tally: WorldTally::new(rules.chunk_rule_read_the_cache()),
             apply_held: AtomicU64::new(0),
             apply_steps_bytes: AtomicU64::new(0),
+            #[cfg(feature = "rollback")]
+            rollback: crate::rollback::RollbackCells::new(types)?,
         };
         let mut world = Self {
             cells: Arc::new(cells),
@@ -1149,6 +1162,8 @@ impl World {
             covered_rows: BitSet::new(),
             tail_fragmented: false,
             told: crate::change::told::Told::default(),
+            #[cfg(feature = "rollback")]
+            rollback: crate::rollback::RollbackState::default(),
         };
         // The seed of the world, a resource of the foundation, made with it; the conductor
         // sets it from the seed of the session (`set_world_seed`).
@@ -1233,6 +1248,14 @@ impl World {
             }
         }
         if self.observers.is_empty() {
+            // A change an observer makes while it is called (the keeper of the hierarchy that
+            // detaches the children of a parent destroyed) is told to no observer; the going
+            // back follows it all the same, so that nothing an entity followed loses escapes
+            // it (docs/design/ecs.md amendment 75 point 4; amendment 82, draft).
+            #[cfg(feature = "rollback")]
+            if self.rollback.observing {
+                self.follow_application(records, &from);
+            }
             return;
         }
         let mut observers = mem::take(&mut self.observers);
@@ -1242,6 +1265,10 @@ impl World {
         self.give_moves(&mut observers);
         observers.append(&mut self.observers);
         self.observers = observers;
+        // The values the graveyards took in the change and in what its observers changed,
+        // judged once, at its end (docs/design/ecs.md amendment 82, draft).
+        #[cfg(feature = "rollback")]
+        self.judge_graves();
     }
 
     /// Gives the observers that ask the entities that changed place in a change that writes no
@@ -1465,7 +1492,11 @@ impl World {
 
     /// Gives `entity` the component of type `key` made from `value` (of the type, or of the
     /// carrier of its kind), its bounds checked: the value is built from the starting value of
-    /// the type, then filled field by field. A component it already has is replaced.
+    /// the type, then filled field by field. A component it already has is replaced; given a
+    /// value of the type itself, it is written in place, its bounds checked first, field by
+    /// field: no value made, a text or a list keeping its room (one allocation when the new one
+    /// is longer than that room), the fields the reflection skips keeping theirs
+    /// (docs/design/ecs.md amendment 80). A group key is never written in place.
     pub fn insert_reflected(
         &mut self,
         entity: EntityHandle,
@@ -1483,6 +1514,39 @@ impl World {
         key: ComponentKey,
         source: BundleValue<'_>,
     ) -> Result<(), EcsError> {
+        let done = self.insert_quiet(entity, key, source)?;
+        match done {
+            Inserted {
+                kind: Some(kind),
+                companion: None,
+            } => self.notify(
+                &[StructureRecord::new(entity, Some(key), kind, 0)],
+                AppliedFrom::Immediate,
+            ),
+            // The type and its companion, added in one move: two records, in this order.
+            Inserted {
+                kind: Some(kind),
+                companion: Some(companion),
+            } => self.notify(
+                &[
+                    StructureRecord::new(entity, Some(key), kind, 0),
+                    StructureRecord::new(entity, Some(companion), StructureKind::Add, 0),
+                ],
+                AppliedFrom::Immediate,
+            ),
+            // A change of group alone, which writes no record.
+            Inserted { kind: None, .. } => self.notify_moves(),
+        }
+        Ok(())
+    }
+
+    /// `insert`, without telling the observers: what it did, for its caller to tell them.
+    fn insert_quiet(
+        &mut self,
+        entity: EntityHandle,
+        key: ComponentKey,
+        source: BundleValue<'_>,
+    ) -> Result<Inserted, EcsError> {
         let done = {
             let cells: &WorldCells = &self.cells;
             let decl = cells.types.decl(key)?;
@@ -1539,29 +1603,7 @@ impl World {
             }
             done
         };
-        match done {
-            Inserted {
-                kind: Some(kind),
-                companion: None,
-            } => self.notify(
-                &[StructureRecord::new(entity, Some(key), kind, 0)],
-                AppliedFrom::Immediate,
-            ),
-            // The type and its companion, added in one move: two records, in this order.
-            Inserted {
-                kind: Some(kind),
-                companion: Some(companion),
-            } => self.notify(
-                &[
-                    StructureRecord::new(entity, Some(key), kind, 0),
-                    StructureRecord::new(entity, Some(companion), StructureKind::Add, 0),
-                ],
-                AppliedFrom::Immediate,
-            ),
-            // A change of group alone, which writes no record.
-            Inserted { kind: None, .. } => self.notify_moves(),
-        }
-        Ok(())
+        Ok(done)
     }
 
     /// Gives `entity` every component of `values` at once, in one move of archetype
@@ -1705,6 +1747,13 @@ impl World {
     /// Removes the component of type `key` from `entity`, at once. `NoComponent` when it has
     /// none; a link is undone by `unrelate_now`.
     pub fn remove_now(&mut self, entity: EntityHandle, key: ComponentKey) -> Result<(), EcsError> {
+        self.remove_quiet(entity, key)?;
+        self.notify(&[removal_record(entity, key)], AppliedFrom::Immediate);
+        Ok(())
+    }
+
+    /// `remove_now`, without telling the observers.
+    fn remove_quiet(&mut self, entity: EntityHandle, key: ComponentKey) -> Result<(), EcsError> {
         {
             let decl = self.cells.types.decl(key)?;
             if decl.relation.is_some() {
@@ -1718,31 +1767,50 @@ impl World {
             } else {
                 None
             };
+            // The sinks receive the value that leaves, whatever the path (docs/design/ecs.md
+            // amendment 75 point 4 (2)): one read of a boolean without them.
+            let mut sinks = self.hooks.any_sink.then(|| self.hooks.sinks(cells));
             match decl.storage {
                 Storage::Keyed => {
-                    let removed = cells.keyed(key)?.exclusive()?.remove(entity);
+                    let mut store = cells.keyed(key)?.exclusive()?;
+                    let removed = match sinks.as_mut().and_then(|sinks| sinks.column(key)) {
+                        Some(out) => store.take_into(entity, out)?,
+                        None => store.remove(entity),
+                    };
                     if !removed {
                         return Err(EcsError::NoComponent);
                     }
                     change.touch(&[key]);
                 }
-                Storage::Dense => remove_dense(
-                    cells,
-                    &self.rules,
-                    &mut change,
-                    Removal {
-                        entity,
-                        location,
-                        keys: core::slice::from_ref(&key),
-                    },
-                    &mut self.apply.moved,
-                )?,
+                Storage::Dense => {
+                    if let Some(sinks) = sinks.as_mut() {
+                        sinks.keep_switches(
+                            &mut change,
+                            (location.archetype, location.row),
+                            core::slice::from_ref(&key),
+                        )?;
+                    }
+                    remove_dense(
+                        cells,
+                        &self.rules,
+                        &mut change,
+                        Removal {
+                            entity,
+                            location,
+                            keys: core::slice::from_ref(&key),
+                        },
+                        &mut self.apply.moved,
+                        sinks.as_mut().map(|sinks| sinks as &mut dyn RowTarget),
+                    )?;
+                }
+            }
+            if let Some(sinks) = sinks.as_mut() {
+                sinks.deliver(entity);
             }
             if let Some(previous) = previous_identity {
                 cells.index_mut()?.remove(previous, entity);
             }
         }
-        self.notify(&[removal_record(entity, key)], AppliedFrom::Immediate);
         Ok(())
     }
 
@@ -1823,6 +1891,10 @@ impl World {
         sorted.sort_unstable();
         let location = cells.entities()?.locate(entity)?;
         let mut change = cells.stores.begin_change(self.version)?;
+        let mut sinks = self.hooks.any_sink.then(|| self.hooks.sinks(cells));
+        if let Some(sinks) = sinks.as_mut() {
+            sinks.keep_switches(&mut change, (location.archetype, location.row), sorted)?;
+        }
         remove_dense(
             cells,
             &self.rules,
@@ -1833,7 +1905,12 @@ impl World {
                 keys: sorted,
             },
             &mut self.apply.moved,
-        )
+            sinks.as_mut().map(|sinks| sinks as &mut dyn RowTarget),
+        )?;
+        if let Some(sinks) = sinks.as_mut() {
+            sinks.deliver(entity);
+        }
+        Ok(())
     }
 
     /// Destroys `entity` at once: its generation moves on, so that any handle kept reads
@@ -1851,7 +1928,7 @@ impl World {
         let mut records = mem::take(&mut self.records);
         cascade.clear();
         records.clear();
-        let outcome = self.destroy_cascade(entity, &mut cascade, &mut records);
+        let outcome = self.destroy_cascade(entity, &mut cascade, &mut records, true);
         for doomed in &cascade {
             self.doomed.remove(index_of(*doomed));
         }
@@ -1868,12 +1945,14 @@ impl World {
     /// Destroys `entity` and the cascade it causes as one change: the cascade found first
     /// (the sources of the links that destroy their source, each entity once), then every
     /// column of every entity of it held, then each destroyed in that order. It goes to its
-    /// end, or refuses before it starts.
+    /// end, or refuses before it starts. Without `follow_links`, `entity` alone goes, its links
+    /// undone, never their sources (a birth the going back undoes).
     fn destroy_cascade(
         &mut self,
         entity: EntityHandle,
         cascade: &mut Vec<EntityHandle>,
         records: &mut Vec<StructureRecord>,
+        follow_links: bool,
     ) -> Result<(), EcsError> {
         let Self {
             cells,
@@ -1883,6 +1962,7 @@ impl World {
             doomed,
             version,
             apply,
+            hooks,
             ..
         } = self;
         let cells: &WorldCells = cells;
@@ -1914,7 +1994,7 @@ impl World {
         doomed.insert(index_of(entity));
         cascade.push(entity);
         let mut next = 0;
-        while let Some(&source_of_cascade) = cascade.get(next) {
+        while let Some(&source_of_cascade) = cascade.get(next).filter(|_| follow_links) {
             next += 1;
             for &relation in live_destroying.iter() {
                 #[cfg(test)]
@@ -1943,6 +2023,9 @@ impl World {
             relations: live_relations,
             keyed: live_keyed,
         };
+        // The sinks receive every row the cascade drops, and say the fate of each index
+        // (docs/design/ecs.md amendment 75 point 4 (2)): one read of a boolean without them.
+        let mut sinks = hooks.any_sink.then(|| hooks.sinks(cells));
         for &doomed in cascade.iter() {
             destroy_one(
                 cells,
@@ -1951,7 +2034,7 @@ impl World {
                 &mut lists,
                 asked,
                 doomed,
-                None,
+                Leaves::Dropped(sinks.as_mut()),
             )?;
         }
         Ok(())
@@ -2001,10 +2084,131 @@ impl World {
                 &mut lists,
                 asked,
                 entity,
-                Some(target),
+                Leaves::Moved(target),
             )?;
             all.left()?;
         }
+        Ok(())
+    }
+
+    /// Brings back the entity `entity`, whose index a sink holds, into a row of `archetype`,
+    /// with its handle (docs/design/ecs.md amendment 75 point 5): every column of the archetype
+    /// and every keyed value given by `source` (the graveyard of the rollback, which moves them
+    /// by `Change::push_detached` and the keyed stores), its stable identity back in its index.
+    /// Every column is checked to have a value before a row is taken: a refusal changes
+    /// nothing. Its record (`Create`) is written into `records`, for its caller to tell the
+    /// observers.
+    #[cfg(feature = "rollback")]
+    pub(crate) fn revive(
+        &mut self,
+        entity: EntityHandle,
+        archetype: ArchetypeId,
+        source: &mut dyn crate::rollback::ReviveSource,
+        records: &mut Vec<StructureRecord>,
+    ) -> Result<(), EcsError> {
+        let cells: &WorldCells = &self.cells;
+        let graph = cells.archetypes()?;
+        let arrival = graph.get(archetype)?;
+        let columns = arrival.columns();
+        if columns.iter().any(|&key| !source.holds(cells, key)) {
+            return Err(EcsError::NoComponent);
+        }
+        let group = match arrival.group_key() {
+            Some(key) => {
+                let group_of = cells
+                    .types
+                    .decl(key)?
+                    .ops()
+                    .group_of
+                    .ok_or(EcsError::WrongType)?;
+                source
+                    .group(cells, key, group_of)
+                    .ok_or(EcsError::NoComponent)?
+            }
+            None => 0,
+        };
+        let mut change = cells.stores.begin_change(self.version)?;
+        let row = change.allocate_row(archetype, columns, group, entity)?;
+        change.touch(arrival.by_name());
+        for &key in columns {
+            source.push(cells, &mut change, key, archetype, row)?;
+        }
+        let location = Location { archetype, row };
+        cells
+            .entities_mut()?
+            .revive_held(entity.raw().index(), location)?;
+        for &key in cells.keyed_keys.iter() {
+            let mut store = cells.keyed(key)?.exclusive()?;
+            if source.give_keyed(cells, key, entity, &mut **store)? {
+                change.touch(&[key]);
+            }
+        }
+        if let Some(id) = identity_in(cells, &mut change, location)? {
+            cells.index_mut()?.insert(id, entity)?;
+        }
+        records.push(StructureRecord::new(entity, None, StructureKind::Create, 0));
+        Ok(())
+    }
+
+    /// Undoes the birth of `entity` (docs/design/ecs.md amendment 75 point 5): it alone, never
+    /// the sources a link that destroys its source binds to it (an entity older than it would go
+    /// for good), its generation moved on and its index freed, so that its handle never names
+    /// anything again; the rollback calls it with the sinks set aside, so that nothing
+    /// reaches the graveyard: it is not a destruction of the game. Its records are written into
+    /// `records`.
+    #[cfg(feature = "rollback")]
+    pub(crate) fn retract_birth(
+        &mut self,
+        entity: EntityHandle,
+        records: &mut Vec<StructureRecord>,
+    ) -> Result<(), EcsError> {
+        let mut cascade = mem::take(&mut self.cascade);
+        cascade.clear();
+        let outcome = self.destroy_cascade(entity, &mut cascade, records, false);
+        for doomed in &cascade {
+            self.doomed.remove(index_of(*doomed));
+        }
+        cascade.clear();
+        self.cascade = cascade;
+        outcome
+    }
+
+    /// Gives `entity` again the component of `key` it lost, from `source`, without telling the
+    /// observers: its records written into `records` (the rollback, which tells them once).
+    #[cfg(feature = "rollback")]
+    pub(crate) fn restore_component(
+        &mut self,
+        entity: EntityHandle,
+        key: ComponentKey,
+        source: BundleValue<'_>,
+        records: &mut Vec<StructureRecord>,
+    ) -> Result<(), EcsError> {
+        let done = self.insert_quiet(entity, key, source)?;
+        if let Some(kind) = done.kind {
+            records.push(StructureRecord::new(entity, Some(key), kind, 0));
+        }
+        if let Some(companion) = done.companion {
+            records.push(StructureRecord::new(
+                entity,
+                Some(companion),
+                StructureKind::Add,
+                0,
+            ));
+        }
+        Ok(())
+    }
+
+    /// Takes the component of `key` off `entity` without telling the observers: its record
+    /// written into `records` (the rollback, which undoes an addition).
+    #[cfg(feature = "rollback")]
+    pub(crate) fn withdraw_component(
+        &mut self,
+        entity: EntityHandle,
+        key: ComponentKey,
+        records: &mut Vec<StructureRecord>,
+    ) -> Result<(), EcsError> {
+        self.remove_quiet(entity, key)?;
+        records.push(removal_record(entity, key));
         Ok(())
     }
 
@@ -2643,10 +2847,33 @@ pub(crate) mod destroy_counts {
     }
 }
 
+/// Where the values of an entity a destruction takes out go: into another world (`extract`
+/// in `Move`), or dropped, handed first to the sinks of the stores when the world has any.
+enum Leaves<'t, 'h> {
+    /// Moved into the columns of a target.
+    Moved(&'t mut dyn RowTarget),
+    /// Dropped, through the sinks when there are.
+    Dropped(Option<&'t mut SinkTarget<'h>>),
+}
+
+impl Leaves<'_, '_> {
+    /// Where the values go, column by column: the target, or the sinks; none when they are
+    /// dropped without sinks.
+    fn target(&mut self) -> Option<&mut dyn RowTarget> {
+        match self {
+            Self::Moved(target) => Some(&mut **target),
+            Self::Dropped(sinks) => sinks
+                .as_deref_mut()
+                .map(|sinks| sinks as &mut dyn RowTarget),
+        }
+    }
+}
+
 /// Destroys one entity of a cascade held by `change`: its records written into the records of
 /// `lists`, the entity that takes its row into its moves. Of the stores outside the archetype,
 /// only those of `asked` are read, never the other types; each in shared mode, and borrowed to
-/// write only when the entity is in it.
+/// write only when the entity is in it. Its values go where `leaves` says; dropped with sinks,
+/// they reach them, and the sinks say whether its index is held.
 fn destroy_one(
     cells: &WorldCells,
     change: &mut Change<'_>,
@@ -2654,7 +2881,7 @@ fn destroy_one(
     lists: &mut Leaving<'_>,
     asked: Asked<'_>,
     entity: EntityHandle,
-    mut target: Option<&mut dyn RowTarget>,
+    mut leaves: Leaves<'_, '_>,
 ) -> Result<(), EcsError> {
     let Leaving {
         records,
@@ -2663,6 +2890,13 @@ fn destroy_one(
     let location = cells.entities()?.locate(entity)?;
     let archetype = archetypes.get(location.archetype)?;
     let columns = archetype.columns();
+    // What the sinks say of its index, read before anything changes: a sink borrowed
+    // elsewhere refuses the destruction before it starts (docs/design/ecs.md amendment 82,
+    // draft).
+    let fate = match &mut leaves {
+        Leaves::Dropped(Some(sinks)) => sinks.fate(columns, entity)?,
+        _ => IndexFate::Free,
+    };
     records.push(StructureRecord::new(
         entity,
         None,
@@ -2721,7 +2955,7 @@ fn destroy_one(
                 continue;
             }
         }
-        match target.as_mut().and_then(|target| target.column(key)) {
+        match leaves.target().and_then(|target| target.column(key)) {
             Some(out) => {
                 cell.exclusive()?.take_into(entity, out)?;
             }
@@ -2735,7 +2969,10 @@ fn destroy_one(
         cells.index_mut()?.remove(id, entity);
     }
     let mut entities = cells.entities_mut()?;
-    let moved = change.swap_remove(location.archetype, columns, location.row, target)?;
+    if let Leaves::Dropped(Some(sinks)) = &mut leaves {
+        sinks.keep_switches(change, (location.archetype, location.row), columns)?;
+    }
+    let moved = change.swap_remove(location.archetype, columns, location.row, leaves.target())?;
     // The row is gone: every type of the entity lost one.
     change.touch(archetype.by_name());
     if let Some(moved) = moved {
@@ -2748,7 +2985,16 @@ fn destroy_one(
         )?;
         moved_list.note(moved.entity);
     }
-    entities.release(entity)
+    match fate {
+        IndexFate::Free => entities.release(entity)?,
+        IndexFate::Hold => entities.hold(entity)?,
+    }
+    if let Leaves::Dropped(Some(sinks)) = leaves {
+        sinks.deliver(entity);
+        // Noted once the row is gone, never for a destruction refused on its way.
+        sinks.note_death(entity, location.archetype, fate);
+    }
+    Ok(())
 }
 
 /// The index of `entity`, as a rank of a set of bits.
@@ -3028,6 +3274,29 @@ fn insert_dense(
     if had && !has_store {
         return Ok(Inserted::default());
     }
+    // A reflected value of the type, over a value the entity has, is written in place: no
+    // value made, a text or a list keeping its room (docs/design/ecs.md amendment 80); the row
+    // is reached once, the bits of before compared there for a type that records its
+    // replacements. A group key moves the row to the group of its value: never in place.
+    if had
+        && has_store
+        && !decl.group_key
+        && let BundleValue::Reflected(value) = &source
+    {
+        let mut replaced = false;
+        let mut compare = |held: &dyn Reflect| replaced = changes_bits(decl, held, &source);
+        let before: crate::storage::HeardBefore<'_> = if decl.replace_recorded {
+            Some(&mut compare)
+        } else {
+            None
+        };
+        if change.assign_reflected(key, location.archetype, location.row, *value, before)? {
+            return Ok(Inserted {
+                kind: replaced.then_some(StructureKind::Replace),
+                companion: None,
+            });
+        }
+    }
     let replaced = had && replaces_row(change, decl, key, location, &source)?;
     if has_store {
         change.stage(key, source)?;
@@ -3176,7 +3445,15 @@ fn place_dense(
                     keeps_switch: decl.toggle,
                     companion: None,
                 };
-                move_entity(cells, change, graph, entity, location, target, moved)?;
+                move_entity(
+                    cells,
+                    change,
+                    graph,
+                    (entity, location),
+                    target,
+                    moved,
+                    None,
+                )?;
                 return Ok(Placed::Kept);
             }
         }
@@ -3218,7 +3495,15 @@ fn place_dense(
             keeps_switch: false,
             companion: companion_staged,
         };
-        move_entity(cells, change, graph, entity, location, target, moved)
+        move_entity(
+            cells,
+            change,
+            graph,
+            (entity, location),
+            target,
+            moved,
+            None,
+        )
     };
     let added = add();
     if added.is_err()
@@ -3278,13 +3563,15 @@ struct Removal<'k> {
 }
 
 /// Removes the dense types `keys` from `entity` in one move: the entity goes once to the
-/// archetype without them; `NoComponent`, nothing moved, when it lacks one.
+/// archetype without them; `NoComponent`, nothing moved, when it lacks one. With `dropped`,
+/// the values the move leaves go there, moved typed (the sinks of the removed rows).
 fn remove_dense(
     cells: &WorldCells,
     rules: &EcsRules,
     change: &mut Change<'_>,
     removal: Removal<'_>,
     moved: &mut MovedEntities,
+    dropped: Option<&mut dyn RowTarget>,
 ) -> Result<(), EcsError> {
     let Removal {
         entity,
@@ -3316,7 +3603,15 @@ fn remove_dense(
         keeps_switch: false,
         companion: None,
     };
-    move_entity(cells, change, &graph, entity, location, target, moved)
+    move_entity(
+        cells,
+        change,
+        &graph,
+        (entity, location),
+        target,
+        moved,
+        dropped,
+    )
 }
 
 /// Moves `entity` from `location` to a row of the group `group` of `to` (the same archetype
@@ -3332,10 +3627,10 @@ fn move_entity(
     cells: &WorldCells,
     change: &mut Change<'_>,
     graph: &ArchetypeGraph,
-    entity: EntityHandle,
-    location: Location,
+    (entity, location): (EntityHandle, Location),
     target: Target,
     moved_list: &mut MovedEntities,
+    dropped: Option<&mut dyn RowTarget>,
 ) -> Result<(), EcsError> {
     let Target {
         to,
@@ -3368,6 +3663,7 @@ fn move_entity(
             row: to_row,
         },
         staged.filter(|_| !keeps_switch),
+        dropped,
     )?;
     // The row moved: the types of both archetypes saw it leave or come, the type staged
     // among them. A refusal before this point raised nothing.
@@ -3852,6 +4148,7 @@ fn place_all(
                 row: to_row,
             },
             replaced,
+            None,
         )?;
         change.touch(from_archetype.by_name());
         change.touch(to_archetype.by_name());
@@ -4290,12 +4587,23 @@ impl World {
         let Some((made, map)) = prepared.made else {
             return Ok(RekeyReport::default());
         };
+        // The photos, the graveyard and the records of the going back hold the keys of now:
+        // refused while the window is open, the world left as it was (docs/design/ecs.md
+        // amendment 82, draft).
+        #[cfg(feature = "rollback")]
+        if self.rollback.active {
+            return Err(refused(RekeyRefusal::RollbackWindowOpen));
+        }
         self.check_exchange()?;
         if self.apply.planned || self.cells.deferred.pending() {
             return Err(refused(RekeyRefusal::DeferredPending));
         }
         self.cells.refuse_held_gone(Forgotten::ByMap(&map))?;
         let made = *made;
+        // The photos of the types `predicted`, made again for the new types: the window is
+        // closed (above), they hold nothing (docs/design/ecs.md amendment 82, draft).
+        #[cfg(feature = "rollback")]
+        let photos = crate::rollback::RollbackCells::new(&made.types)?;
         let Some(cells) = Arc::get_mut(&mut self.cells) else {
             return Err(refused(RekeyRefusal::SharesAlive { shares: 0 }));
         };
@@ -4332,7 +4640,14 @@ impl World {
         cells.run_versions.forget_nodes();
         tables.put_in(cells);
         cells.types = types;
+        #[cfg(feature = "rollback")]
+        {
+            cells.rollback = photos;
+        }
         self.hooks.any_sink = cells.deferred.any_sink();
+        // What a reader of the state sees follows the photos made again.
+        #[cfg(feature = "rollback")]
+        self.publish_rollback();
         // The tables of the types written by each graph go with the graphs: each is prepared
         // again for one built from the new types.
         self.node_writes = NodeWrites::default();

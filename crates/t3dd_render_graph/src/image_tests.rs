@@ -9,12 +9,12 @@ use t3dd_gpu::{ApiFamily, LoadAction, StoreAction, TextureFormat, TextureId};
 
 use crate::compile::{CompileInput, CompiledRenderGraph, CutsMode, OrderMode, compile};
 use crate::declare::{
-    ContributionId, DeclaredTextureDesc, Extent, ImportedTexture, PassSetBuilder, ReadStage, Use,
+    ContributionId, DeclaredTexture, ImportedTexture, PassSetBuilder, ReadStage, Use,
 };
 use crate::error::RenderGraphError;
 use crate::image::{ImagePlan, PassDecision, PlanSwitches, SkipReason};
-use crate::nodes_tests::Flat;
 use crate::record::{ImageFacts, PassContext, PassRecord, RecordFault, Stamp};
+use crate::test_kit::{Flat, SWITCHES, clear_pass, position, whole};
 use crate::version::VersionCell;
 
 /// Fixed (test): the images of a window of the test of the allocations.
@@ -68,11 +68,18 @@ pub(crate) fn small_input(api: ApiFamily) -> CompileInput {
     }
 }
 
-/// The positions of the passes of `Scene`, in the order of submission.
-fn at(form: &CompiledRenderGraph, name: &str) -> usize {
-    form.pass_names()
-        .position(|pass| pass == name_key(name))
-        .unwrap_or_else(|| panic!("{name} is in the form"))
+/// The window of the tests imported into `builder`, the one texture read through the cell
+/// `version`, entering and leaving presented.
+fn presented_window(builder: &mut PassSetBuilder, version: VersionCell) -> DeclaredTexture {
+    builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture: TextureId::from_raw(handle_at(1)),
+            version,
+        },
+        Use::Present,
+        Use::Present,
+    )
 }
 
 /// The scene, its glow optional when `glow_optional`.
@@ -80,28 +87,14 @@ fn scene(glow_optional: bool) -> Result<Scene, RenderGraphError> {
     let camera = Arc::new(AtomicU64::new(1));
     let interface = Arc::new(AtomicU64::new(1));
     let output_version = VersionCell::new();
-    let desc = DeclaredTextureDesc {
-        extent: Extent::OutputScaled { permille: 1_000 },
-        format: TextureFormat::Rgba16Float,
-        mips: 1,
-        layers: 1,
-        samples: 1,
-    };
+    let desc = whole(TextureFormat::Rgba16Float);
     let mut builder = PassSetBuilder::new(ContributionId(1), 0);
     let depth = builder.texture(name_key("depth"), &desc);
     let lit = builder.texture(name_key("lit"), &desc);
     let view = builder.texture(name_key("view"), &desc);
     let glow = builder.texture(name_key("glow"), &desc);
     builder.export_texture(view, Use::Sampled(ReadStage::Fragment))?;
-    let out = builder.import_texture(
-        name_key("window"),
-        ImportedTexture::Fixed {
-            texture: TextureId::from_raw(handle_at(1)),
-            version: output_version.clone(),
-        },
-        Use::Present,
-        Use::Present,
-    );
+    let out = presented_window(&mut builder, output_version.clone());
     let mut pass = builder.pass(name_key("depth_pass"));
     pass.depth(depth, LoadAction::Clear([1.0; 4]), StoreAction::Store, true);
     pass.record(Box::new(Stamped(Arc::clone(&camera))));
@@ -123,9 +116,12 @@ fn scene(glow_optional: bool) -> Result<Scene, RenderGraphError> {
     pass.color(view, LoadAction::DontCare, StoreAction::Store);
     pass.keeps_output();
     pass.record(Box::new(Stamped(Arc::clone(&camera))));
-    let mut pass = builder.pass(name_key("interface"));
-    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    pass.record(Box::new(Stamped(Arc::clone(&interface))));
+    clear_pass(
+        &mut builder,
+        "interface",
+        out,
+        Box::new(Stamped(Arc::clone(&interface))),
+    );
     let form = compile(&[builder.finish()?], &small_input(ApiFamily::Metal), &Flat)?;
     Ok(Scene {
         form,
@@ -134,13 +130,6 @@ fn scene(glow_optional: bool) -> Result<Scene, RenderGraphError> {
         output_version,
     })
 }
-
-/// The switches of the tests: the skips and the kept tapes on.
-const SWITCHES: PlanSwitches = PlanSwitches {
-    skip_unchanged: true,
-    kept: true,
-    split: true,
-};
 
 /// The facts of the image `image`.
 fn facts(image: u64) -> ImageFacts {
@@ -242,14 +231,14 @@ fn unchanged_view_submits_none_of_its_passes() -> Result<(), RenderGraphError> {
     for name in ["depth_pass", "lighting", "glow_make", "view_pass"] {
         assert!(
             matches!(
-                plan.decision(at(&scene.form, name)),
+                plan.decision(position(&scene.form, name)),
                 Some(PassDecision::Skip(_))
             ),
             "{name} is not submitted"
         );
     }
     assert_eq!(
-        plan.decision(at(&scene.form, "interface")),
+        plan.decision(position(&scene.form, "interface")),
         Some(PassDecision::Record),
         "the interface that changed records"
     );
@@ -266,21 +255,21 @@ fn kept_output_skips_its_passes() -> Result<(), RenderGraphError> {
     run(&mut plan, &scene.form, 1, &mut kept);
     run(&mut plan, &scene.form, 2, &mut kept);
     assert_eq!(
-        plan.decision(at(&scene.form, "view_pass")),
+        plan.decision(position(&scene.form, "view_pass")),
         Some(PassDecision::Skip(SkipReason::Unchanged))
     );
     scene.camera.store(2, Ordering::Relaxed);
     run(&mut plan, &scene.form, 3, &mut kept);
     for name in ["depth_pass", "lighting", "view_pass"] {
         assert_eq!(
-            plan.decision(at(&scene.form, name)),
+            plan.decision(position(&scene.form, name)),
             Some(PassDecision::Record),
             "{name} records the moved camera"
         );
     }
     run(&mut plan, &scene.form, 4, &mut kept);
     assert_eq!(
-        plan.decision(at(&scene.form, "view_pass")),
+        plan.decision(position(&scene.form, "view_pass")),
         Some(PassDecision::Skip(SkipReason::Unchanged))
     );
     Ok(())
@@ -292,7 +281,7 @@ fn kept_output_skips_its_passes() -> Result<(), RenderGraphError> {
 fn optional_pass_switched_off_skips_its_group() -> Result<(), RenderGraphError> {
     let scene = scene(true)?;
     let mut plan = ImagePlan::new(&scene.form);
-    let glow = at(&scene.form, "glow_make");
+    let glow = position(&scene.form, "glow_make");
     let off: Vec<core::sync::atomic::AtomicBool> = (0..scene.form.passes.len())
         .map(|position| core::sync::atomic::AtomicBool::new(position == glow))
         .collect();
@@ -303,12 +292,12 @@ fn optional_pass_switched_off_skips_its_group() -> Result<(), RenderGraphError> 
         Some(PassDecision::Skip(SkipReason::Optional))
     );
     assert_eq!(
-        plan.decision(at(&scene.form, "view_pass")),
+        plan.decision(position(&scene.form, "view_pass")),
         Some(PassDecision::Skip(SkipReason::Optional)),
         "the view, which reads the glow, is in its group"
     );
     assert_eq!(
-        plan.decision(at(&scene.form, "interface")),
+        plan.decision(position(&scene.form, "interface")),
         Some(PassDecision::Record)
     );
     Ok(())
@@ -324,7 +313,7 @@ fn a_lost_import_from_another_process_is_counted_and_skips_its_writer()
     let scene = scene(false)?;
     let mut plan = ImagePlan::new(&scene.form);
     let mut kept = Vec::new();
-    let interface = at(&scene.form, "interface");
+    let interface = position(&scene.form, "interface");
     run(&mut plan, &scene.form, 1, &mut kept);
     run(&mut plan, &scene.form, 2, &mut kept);
     assert_eq!(plan.decision(interface), Some(PassDecision::Reuse));
@@ -357,13 +346,12 @@ fn a_long_pass_is_cut_into_units_each_kept_apart() -> Result<(), RenderGraphErro
     // The view not skipped when unchanged: what is planned is the lighting itself.
     const KEEP_ONLY: PlanSwitches = PlanSwitches {
         skip_unchanged: false,
-        kept: true,
-        split: true,
+        ..SWITCHES
     };
     let scene = scene(false)?;
     let form = &scene.form;
-    let lighting = at(form, "lighting");
-    let position = t3dd_base::saturated_u32(lighting);
+    let lighting = position(form, "lighting");
+    let lighting_rank = t3dd_base::saturated_u32(lighting);
     let places: Vec<u32> = (0..3)
         .filter_map(|unit| ImagePlan::kept_place(form, lighting, &facts(1), unit))
         .collect();
@@ -382,11 +370,15 @@ fn a_long_pass_is_cut_into_units_each_kept_apart() -> Result<(), RenderGraphErro
         .units()
         .iter()
         .map(|&word| ImagePlan::unit_of(word))
-        .filter(|unit| unit.0 == position)
+        .filter(|unit| unit.0 == lighting_rank)
         .collect();
     assert_eq!(
         units,
-        [(position, 0, 3), (position, 1, 3), (position, 2, 3)]
+        [
+            (lighting_rank, 0, 3),
+            (lighting_rank, 1, 3),
+            (lighting_rank, 2, 3)
+        ]
     );
     plan.plan(form, &facts(2), KEEP_ONLY, &[], &mut |_| true, &counts);
     assert_eq!(plan.decision(lighting), Some(PassDecision::Reuse));
@@ -419,9 +411,12 @@ fn a_kept_tape_of_a_case_is_taken_back_only_for_its_own_inputs() -> Result<(), R
         Use::Undefined,
         Use::Present,
     );
-    let mut pass = builder.pass(name_key("clear"));
-    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    pass.record(Box::new(Stamped(Arc::clone(&stamp))));
+    clear_pass(
+        &mut builder,
+        "clear",
+        out,
+        Box::new(Stamped(Arc::clone(&stamp))),
+    );
     let form = compile(&[builder.finish()?], &small_input(ApiFamily::Metal), &Flat)?;
     let mut plan = ImagePlan::new(&form);
     let mut kept = Vec::new();
@@ -462,25 +457,20 @@ fn every_decision_reads_back_from_its_byte() {
 fn a_switched_off_writer_of_a_lost_import_forgets_its_tapes() -> Result<(), RenderGraphError> {
     let version = VersionCell::new();
     let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = builder.import_texture(
-        name_key("window"),
-        ImportedTexture::Fixed {
-            texture: TextureId::from_raw(handle_at(1)),
-            version: version.clone(),
-        },
-        Use::Present,
-        Use::Present,
-    );
+    let out = presented_window(&mut builder, version.clone());
     let stamp = Arc::new(AtomicU64::new(1));
-    let mut pass = builder.pass(name_key("base"));
-    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-    pass.record(Box::new(Stamped(Arc::clone(&stamp))));
+    clear_pass(
+        &mut builder,
+        "base",
+        out,
+        Box::new(Stamped(Arc::clone(&stamp))),
+    );
     let mut pass = builder.pass(name_key("overlay"));
     pass.color(out, LoadAction::Load, StoreAction::Store);
     pass.optional();
     pass.record(Box::new(Stamped(Arc::clone(&stamp))));
     let form = compile(&[builder.finish()?], &small_input(ApiFamily::Metal), &Flat)?;
-    let overlay = at(&form, "overlay");
+    let overlay = position(&form, "overlay");
     let off: Vec<core::sync::atomic::AtomicBool> = (0..form.passes.len())
         .map(|_| core::sync::atomic::AtomicBool::new(false))
         .collect();

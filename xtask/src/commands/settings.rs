@@ -1,6 +1,6 @@
 //! `dev.setting.*`: the settings of the tooling read and written by the commands of the tool
-//! itself (docs/design/workspace.md, amendment 45), the same forms as the commands `setting.*` of
-//! a host, answered by the same functions of `t3dd_settings` (docs/design/reglages.md, amendments
+//! itself (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 45), the same forms as the commands `setting.*` of
+//! a host, answered by the same functions of `t3dd_settings` (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md, amendments
 //! 52 and 54), on the registry of the tooling resolved at each call (`crate::settings::resolve`).
 //!
 //! Three sources: the declared default, the repository (`settings/project.toml` at its root,
@@ -202,7 +202,7 @@ pub mod commands {
 
     /// The writes of the settings of the tooling: judged by the host's functions, one write of
     /// the file of the repository through the storage of the tool, read back
-    /// (docs/design/workspace.md, amendment 45, point 3).
+    /// (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 45, point 3).
     fn write_file(
         write: &AuthorWrite<'_>,
         result: &mut FileWritten,
@@ -246,7 +246,7 @@ pub mod commands {
     /// line changed, every entry refused, the state of the settings `keys` written, the warnings
     /// of what does not act (`warn`); `setting.written_not_applied` when an entry written is
     /// refused once read back, the line kept in the file, as `setting.project.set` answers
-    /// (docs/design/workspace.md, amendment 45, point 3 (4) and (5)).
+    /// (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 45, point 3 (4) and (5)).
     pub(crate) fn answer_read_back(
         before: &SettingsRegistry,
         (after, refused): (&SettingsRegistry, &Refused),
@@ -1247,31 +1247,42 @@ format = "t3dd.settings.v1"
         let tail = key_of("dev.check.tail_lines");
         // The file is the same before and after the write: one reading is both.
         let before = after.registry();
-        // Another entry refused: the write is done, the entry said.
-        let mut result = FileWritten {
-            files: vec![format!("project:{PROJECT_FILE}")],
-            ..FileWritten::default()
+        // The write answered as the host answers it, against `refused` once read back.
+        let answer = |refused: &crate::settings::Refused,
+                      write: &AuthorWrite<'_>,
+                      key: t3dd_settings::SettingKey| {
+            let mut result = FileWritten {
+                files: vec![format!("project:{PROJECT_FILE}")],
+                ..FileWritten::default()
+            };
+            let answered = answer_read_back(
+                before,
+                (after.registry(), refused),
+                write,
+                &[key],
+                &mut result,
+                &mut |_| {},
+            );
+            (answered, result)
         };
+        // The write done, the entry refused said.
+        let done_with_stem_refused =
+            |(answered, result): (t3dd_command::HandlerResult, FileWritten)| {
+                assert_eq!(answered, Ok(Applied::Done));
+                assert!(
+                    result
+                        .refused
+                        .iter()
+                        .any(|entry| entry.name == "dev.conformity.header_stem_chars"),
+                    "{result:?}"
+                );
+            };
+        // Another entry refused: the write is done, the entry said.
         let write = AuthorWrite::Set {
             name: "dev.check.tail_lines",
             value: "20",
         };
-        let answered = answer_read_back(
-            before,
-            (after.registry(), &refused),
-            &write,
-            &[tail],
-            &mut result,
-            &mut |_| {},
-        );
-        assert_eq!(answered, Ok(Applied::Done));
-        assert!(
-            result
-                .refused
-                .iter()
-                .any(|entry| entry.name == "dev.conformity.header_stem_chars"),
-            "{result:?}"
-        );
+        done_with_stem_refused(answer(&refused, &write, tail));
         // The entry written refused once read back, by the reading of the file (the source does
         // not take it): a fault of the reading, counted as the host counts it, never a refusal
         // of the registry; the write is done, the entry said, as the host answers. The count of
@@ -1286,48 +1297,18 @@ format = "t3dd.settings.v1"
             "{:?}",
             refused.errors
         );
-        let mut result = FileWritten {
-            files: vec![format!("project:{PROJECT_FILE}")],
-            ..FileWritten::default()
-        };
         let write = AuthorWrite::Set {
             name: "dev.conformity.header_stem_chars",
             value: "3",
         };
-        let answered = answer_read_back(
-            before,
-            (after.registry(), &refused),
-            &write,
-            &[stem],
-            &mut result,
-            &mut |_| {},
-        );
-        assert_eq!(answered, Ok(Applied::Done));
-        assert!(
-            result
-                .refused
-                .iter()
-                .any(|entry| entry.name == "dev.conformity.header_stem_chars"),
-            "{result:?}"
-        );
+        done_with_stem_refused(answer(&refused, &write, stem));
         // The same entry taken as a refusal of the registry (no fault of the reading): the
         // guard the tooling cannot reach by a file, written then refused, the call failed.
         let by_the_registry = crate::settings::Refused {
             read: 0,
             errors: refused.errors.clone(),
         };
-        let mut result = FileWritten {
-            files: vec![format!("project:{PROJECT_FILE}")],
-            ..FileWritten::default()
-        };
-        let answered = answer_read_back(
-            before,
-            (after.registry(), &by_the_registry),
-            &write,
-            &[stem],
-            &mut result,
-            &mut |_| {},
-        );
+        let (answered, _) = answer(&by_the_registry, &write, stem);
         assert!(
             format!("{answered:?}").contains("written_not_applied"),
             "{answered:?}"

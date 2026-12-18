@@ -705,8 +705,8 @@ fn the_answer_goes_to_the_caller_s_source() -> Outcome {
     let mut linked = linked_agent(3);
     let request = || CallRequest::json("dev.check.run", "{}");
     let calls = [
-        first.call(&registry, request()).ready().ok_or("waits")?,
-        second.call(&registry, request()).ready().ok_or("waits")?,
+        local_at_once(&registry, &mut first, request())?,
+        local_at_once(&registry, &mut second, request())?,
         answered_now(&registry, &mut linked, request())?,
     ];
     jobs.run_once(&registry);

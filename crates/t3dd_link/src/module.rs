@@ -66,12 +66,7 @@ impl ModuleDefinition for LinkModule {
             .map_err(|error| refused(&error))?;
         let settings = settings_of(context.settings(LinkSettings::DECL));
         let registry = context.shared_commands();
-        // The name of the project as the facade gave it to the registry: empty when it gave
-        // none, written as it is.
-        let host = HostDescription {
-            kind: registry.host().kind.as_str().to_owned(),
-            project: registry.project().to_owned(),
-        };
+        let host = HostDescription::of(&registry);
         let endpoint = Endpoint::open(registry, &settings, &host, &doorbell)
             .map_err(|error| refused(&error))?;
         // Held before the thread starts: a thread started for a life that ended meanwhile is

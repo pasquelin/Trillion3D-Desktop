@@ -1104,11 +1104,39 @@ pub(crate) mod live {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::topology::CpuTopology;
+    use crate::fixture::machine;
     use t3dd_alloc::system_reads::{group_mounts, process_groups};
 
     /// The ratio of one level, the value of the tests (`fixture::values`).
     const SAME_LEVEL: f64 = crate::fixture::values::levels::SAME_LEVEL_RATIO;
+
+    /// The description `sample` gives, with lines of 64 bytes and pages of 4 KiB; fails with
+    /// `what` when it gives none.
+    #[track_caller]
+    fn described(sample: &SysfsSample, what: &str) -> TopologyDescription {
+        let Some(description) = describe(sample, 64, 4096, SAME_LEVEL) else {
+            panic!("{what}");
+        };
+        description
+    }
+
+    /// The sample the files under `tree` give, `online` the processors online.
+    #[track_caller]
+    fn sample_of(tree: &crate::fixture::Tree, online: String) -> SysfsSample {
+        let Some(sample) = sample_under(tree.root(), online) else {
+            panic!("the tree reads");
+        };
+        sample
+    }
+
+    /// Two domains of four units each, the first on the memory node 0, the second on 1.
+    #[track_caller]
+    fn assert_two_nodes_of_four(domains: &[DomainDescription]) {
+        assert_eq!(domains.len(), 2);
+        assert_eq!(domains[0].units, UnitSet::range(0, 4));
+        assert_eq!(domains[1].units, UnitSet::range(4, 4));
+        assert_eq!((domains[0].memory_node, domains[1].memory_node), (0, 1));
+    }
 
     /// A cache of a sample.
     fn cache(level: &str, kind: &str, size: &str, shared: &str) -> SysfsCache {
@@ -1196,12 +1224,8 @@ mod tests {
 
     #[test]
     fn domains_read_from_sample_sysfs() {
-        let Some(description) = describe(&two_complexes(), 64, 4096, SAME_LEVEL) else {
-            panic!("the sample is readable");
-        };
-        let Ok(topology) = CpuTopology::from_description(&description) else {
-            panic!("the sample is a machine");
-        };
+        let description = described(&two_complexes(), "the sample is readable");
+        let topology = machine(&description, "the sample is a machine");
         assert_eq!(topology.domains().len(), 2);
         let first = &topology.domains()[0];
         assert_eq!(first.units, UnitSet::of((0..8).chain(16..24)));
@@ -1230,12 +1254,8 @@ mod tests {
             cpu.caches.clear();
         }
         bare.nodes.clear();
-        let Some(bare) = describe(&bare, 64, 4096, SAME_LEVEL) else {
-            panic!("the bare sample is readable");
-        };
-        let Ok(bare) = CpuTopology::from_description(&bare) else {
-            panic!("the bare sample is a machine");
-        };
+        let bare = described(&bare, "the bare sample is readable");
+        let bare = machine(&bare, "the bare sample is a machine");
         assert_eq!((bare.domains().len(), bare.memory_nodes()), (1, 1));
         assert!(bare.absent_reason(TopologyFact::CacheDomains).is_some());
         assert!(bare.absent_reason(TopologyFact::MemoryNodes).is_some());
@@ -1275,13 +1295,8 @@ mod tests {
     #[test]
     fn capacity_fallback_chain_on_sample_sysfs() {
         let read = |sample: &SysfsSample| {
-            let Some(description) = describe(sample, 64, 4096, SAME_LEVEL) else {
-                panic!("the sample is readable");
-            };
-            match CpuTopology::from_description(&description) {
-                Ok(topology) => topology,
-                Err(error) => panic!("{error}"),
-            }
+            let description = described(sample, "the sample is readable");
+            machine(&description, "the sample is a machine")
         };
         let by_capacity = read(&hybrid(true, true, true));
         assert_eq!(by_capacity.capacity_source(), CapacitySource::Capacity);
@@ -1350,12 +1365,8 @@ mod tests {
     #[test]
     fn clusters_of_arm_keep_their_cores_apart() {
         for siblings in [true, false] {
-            let Some(description) = describe(&clusters(siblings), 64, 4096, SAME_LEVEL) else {
-                panic!("the sample is readable");
-            };
-            let Ok(topology) = CpuTopology::from_description(&description) else {
-                panic!("the sample is a machine");
-            };
+            let description = described(&clusters(siblings), "the sample is readable");
+            let topology = machine(&description, "the sample is a machine");
             let levels = topology.levels();
             assert_eq!(levels.len(), 2);
             // The four large cores first, each a core of its own, one thread each.
@@ -1375,12 +1386,8 @@ mod tests {
         for cpu in &mut only_siblings.cpus {
             cpu.cluster_id = None;
         }
-        let Some(description) = describe(&only_siblings, 64, 4096, SAME_LEVEL) else {
-            panic!("the sample is readable");
-        };
-        let Ok(topology) = CpuTopology::from_description(&description) else {
-            panic!("the sample is a machine");
-        };
+        let description = described(&only_siblings, "the sample is readable");
+        let topology = machine(&description, "the sample is a machine");
         assert_eq!(topology.levels()[0].cores_permitted, 4);
     }
 
@@ -1661,34 +1668,20 @@ mod tests {
         let Some(online) = online_under(tree.root()) else {
             panic!("the online list reads");
         };
-        let Some(sample) = sample_under(tree.root(), online) else {
-            panic!("the tree reads");
-        };
-        let Some(description) = describe(&sample, 64, 4096, SAME_LEVEL) else {
-            panic!("the tree is a machine");
-        };
+        let sample = sample_of(&tree, online);
+        let description = described(&sample, "the tree is a machine");
         let domains = &description.domains;
-        assert_eq!(domains.len(), 2);
-        assert_eq!(domains[0].units, UnitSet::range(0, 4));
-        assert_eq!(domains[1].units, UnitSet::range(4, 4));
-        assert_eq!((domains[0].memory_node, domains[1].memory_node), (0, 1));
+        assert_two_nodes_of_four(domains);
         // Each part takes the cache in proportion to its units: half of 32 MiB.
         assert_eq!(domains[0].last_level_bytes, Some(16 * MIB));
         assert_eq!(domains[1].last_level_bytes, Some(16 * MIB));
-        let topology = match CpuTopology::from_description(&description) {
-            Ok(topology) => topology,
-            Err(error) => panic!("{error}"),
-        };
+        let topology = machine(&description, "the description is a machine");
         assert_eq!(topology.memory_nodes(), 2);
         // One node: one domain, the whole cache.
         let tree = crate::fixture::Tree::new("one_node");
         write_socket(&tree, &["0-7"], true);
-        let Some(sample) = sample_under(tree.root(), "0-7".to_owned()) else {
-            panic!("the tree reads");
-        };
-        let Some(description) = describe(&sample, 64, 4096, SAME_LEVEL) else {
-            panic!("the tree is a machine");
-        };
+        let sample = sample_of(&tree, "0-7".to_owned());
+        let description = described(&sample, "the tree is a machine");
         assert_eq!(description.domains.len(), 1);
         assert_eq!(description.domains[0].last_level_bytes, Some(32 * MIB));
     }
@@ -1698,12 +1691,8 @@ mod tests {
         // No cache told, two memory nodes: a domain of each node (amendment 4, point 6).
         let tree = crate::fixture::Tree::new("no_caches");
         write_socket(&tree, &["0-3", "4-7"], false);
-        let Some(sample) = sample_under(tree.root(), "0-7".to_owned()) else {
-            panic!("the tree reads");
-        };
-        let Some(description) = describe(&sample, 64, 4096, SAME_LEVEL) else {
-            panic!("the tree is a machine");
-        };
+        let sample = sample_of(&tree, "0-7".to_owned());
+        let description = described(&sample, "the tree is a machine");
         assert!(
             description
                 .absent
@@ -1711,26 +1700,16 @@ mod tests {
                 .any(|absent| absent.fact == TopologyFact::CacheDomains)
         );
         let domains = &description.domains;
-        assert_eq!(domains.len(), 2);
-        assert_eq!(domains[0].units, UnitSet::range(0, 4));
-        assert_eq!(domains[1].units, UnitSet::range(4, 4));
-        assert_eq!((domains[0].memory_node, domains[1].memory_node), (0, 1));
+        assert_two_nodes_of_four(domains);
         assert_eq!(domains[0].last_level_bytes, None);
         assert_eq!(description.units[5].memory_node, 1);
         // No node either: no domain told, one domain of every unit is built.
         let tree = crate::fixture::Tree::new("nothing_told");
         write_socket(&tree, &[], false);
-        let Some(sample) = sample_under(tree.root(), "0-7".to_owned()) else {
-            panic!("the tree reads");
-        };
-        let Some(description) = describe(&sample, 64, 4096, SAME_LEVEL) else {
-            panic!("the tree is a machine");
-        };
+        let sample = sample_of(&tree, "0-7".to_owned());
+        let description = described(&sample, "the tree is a machine");
         assert!(description.domains.is_empty());
-        let topology = match CpuTopology::from_description(&description) {
-            Ok(topology) => topology,
-            Err(error) => panic!("{error}"),
-        };
+        let topology = machine(&description, "the description is a machine");
         assert_eq!(topology.domains().len(), 1);
     }
 

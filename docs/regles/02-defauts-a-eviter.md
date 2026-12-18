@@ -1,16 +1,16 @@
-# Règle n°2 — Défauts d'Unreal à ne pas reproduire (D1–D16)
+# Règle n°2 — Défauts de l'app de référence à ne pas reproduire (D1–D16)
 
-> Autorité : `docs/00-brief.md`. Les identifiants D1–D16 sont stables : on les cite tels
+> Autorité : `docs/regles/00-brief.md`. Les identifiants D1–D16 sont stables : on les cite tels
 > quels dans les specs, les designs et les rapports.
 
 ## Principe : jamais pareil, toujours mieux
 
-Éviter les seize défauts est le minimum. L'objectif est de **faire mieux qu'Unreal**
+Éviter les seize défauts est le minimum. L'objectif est de **faire mieux que l'app de référence**
 sur chaque système, et de le montrer par une mesure. Un design qui aboutit à la même
-solution qu'Unreal, même sans ses défauts, n'a pas rempli son rôle : il doit dire ce
+solution que l'app de référence, même sans ses défauts, n'a pas rempli son rôle : il doit dire ce
 qu'il gagne, et comment on le constatera.
 
-**Unreal est le minimum à faire (DEC-069).** Ce qu'il atteint est le niveau le plus bas
+**L'app de référence est le minimum à faire (DEC-069).** Ce qu'il atteint est le niveau le plus bas
 admis : le moteur doit rendre plus d'images par seconde que lui, pour une image plus
 belle (critères C-10 et C-11, `05-criteres-chiffres.md`). On s'inspire de ce qu'on a lu
 pour faire mieux ; on ne copie pas, et rien dans le code ne renvoie à lui.
@@ -19,7 +19,7 @@ pour faire mieux ; on ne copie pas, et rien dans le code ne renvoie à lui.
 
 | # | À éviter | À la place |
 |---|----------|------------|
-| **D1** | Graphe d'objets avec ramasse-miettes (UObject/GC), pointeurs partout | ECS par archétypes, handles générationnels, pas de `Rc`/`Arc` dans les données de jeu, pas de GC |
+| **D1** | Graphe d'objets avec ramasse-miettes (le modèle objet de l'app de référence/GC), pointeurs partout | ECS par archétypes, handles générationnels, pas de `Rc`/`Arc` dans les données de jeu, pas de GC |
 | **D2** | Logique de jeu sur un thread principal unique | Ordonnanceur de tâches (work stealing) + graphe de dépendances par frame, systèmes parallèles par défaut |
 | **D3** | Simulation et rendu synchronisés | Pipelining : simu N+1 ‖ préparation rendu N ‖ GPU N-1 |
 | **D4** | Allocations dans la boucle chaude | Arènas par frame, pools, zéro allocation dans les systèmes chauds (vérifié par test) |
@@ -33,7 +33,7 @@ pour faire mieux ; on ne copie pas, et rien dans le code ne renvoie à lui.
 | **D12** | Monde ouvert et réseau ajoutés après coup | Partition du monde, coordonnées `f64` et rendu relatif à la caméra, réplication dans l'ECS dès la conception |
 | **D13** | Chargement bloquant, désérialisation coûteuse | I/O asynchrones, formats lisibles sans désérialisation (rkyv), décompression GPU |
 | **D14** | Temps de compilation C++ énormes | Petites crates, génériques hors des API publiques, liaison dynamique + Cranelift + mold en dev |
-| **D15** | Latence d'entrée élevée, frames irrégulières | Voir « Latence et régularité des frames » dans `03-techniques-de-pointe.md` |
+| **D15** | Latence d'entrée élevée, frames irrégulières | Voir « Latence et régularité des frames » dans `docs/regles/03-techniques-de-pointe/00-sommaire.md` |
 | **D16** | Travail effectué même quand rien ne change | Scène immobile = coût quasi nul (CPU et GPU), redessin à la demande dans l'éditeur |
 
 ## Usage dans une spec
@@ -44,7 +44,7 @@ des seize points, la référence `D#` correspondante. Un défaut hors liste est 
 on le note « hors liste » et on le décrit.
 
 Un défaut n'est retenu que s'il est étayé par la lecture : quel mécanisme, quel coût,
-dans quelles conditions. Une opinion générale sur Unreal n'est pas un défaut de spec.
+dans quelles conditions. Une opinion générale sur l'app de référence n'est pas un défaut de spec.
 
 ## Usage dans un design
 

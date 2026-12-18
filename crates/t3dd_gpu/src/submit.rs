@@ -1955,6 +1955,22 @@ pub(crate) mod tests {
         assert!(device.take_back_image_tapes().is_some());
     }
 
+    /// Claims the cases of the image 1 on `device`, whose realization gives no reserve: the claim
+    /// is refused (`PoolExhausted` of the spare reserve), the image skipped, and the region of the
+    /// image refused not written.
+    #[track_caller]
+    fn assert_image_claim_refused(device: &GpuDevice) {
+        assert_eq!(
+            device.claim_image_cases(1),
+            Err(GpuError::PoolExhausted {
+                reservoir: "spare",
+                size: 0,
+            })
+        );
+        assert_eq!(device.background.skipped_images.load(Ordering::Relaxed), 1);
+        assert_eq!(device.image.region.load(Ordering::Relaxed), 0);
+    }
+
     /// The main native queue of `device`.
     fn main_of(device: &GpuDevice) -> NativeQueue {
         device.queues().native(QueueRole::Main)
@@ -2067,15 +2083,7 @@ pub(crate) mod tests {
         // The realization takes no part: the image is skipped as for a refusal, never
         // planned on a part without its reserve.
         reference(&device).reserve_at_most(0);
-        assert_eq!(
-            device.claim_image_cases(1),
-            Err(GpuError::PoolExhausted {
-                reservoir: "spare",
-                size: 0,
-            })
-        );
-        assert_eq!(device.background.skipped_images.load(Ordering::Relaxed), 1);
-        assert_eq!(device.image.region.load(Ordering::Relaxed), 0);
+        assert_image_claim_refused(&device);
     }
 
     #[test]
@@ -2084,16 +2092,8 @@ pub(crate) mod tests {
         assert_eq!(device.claim_image_cases(0), Ok(()));
         // The realization finds no free reserve to exchange for a busy one.
         reference(&device).reserve_at_most(crate::reference::ReferenceDevice::RESERVE_REFUSED);
-        assert_eq!(
-            device.claim_image_cases(1),
-            Err(GpuError::PoolExhausted {
-                reservoir: "spare",
-                size: 0,
-            })
-        );
-        assert_eq!(device.background.skipped_images.load(Ordering::Relaxed), 1);
-        // The region of the image refused is not written, and nothing was lent nor recorded.
-        assert_eq!(device.image.region.load(Ordering::Relaxed), 0);
+        assert_image_claim_refused(&device);
+        // Nothing was lent nor recorded.
         assert!(device.take_back_image_tapes().is_none());
         // Reserves free again: the next image is claimed.
         reference(&device).reserve_at_most(crate::reference::ReferenceDevice::RESERVE_ALL);

@@ -1,16 +1,16 @@
 # Règle n°1 — Lire, spécifier, puis concevoir (jamais traduire)
 
-> Autorité : `docs/00-brief.md`. Ce fichier précise la règle et la rend vérifiable.
+> Autorité : `docs/regles/00-brief.md`. Ce fichier précise la règle et la rend vérifiable.
 > En cas de contradiction, le brief l'emporte, sauf sur une décision du mainteneur qui
-> l'amende : la décision l'emporte (`docs/plan/decisions.md`, en-tête du brief).
+> l'amende : la décision l'emporte (`docs/regles/13-decisions.md`, en-tête du brief).
 
 ## 1. Principe
 
-Le source d'Unreal Engine est une **base d'étude**, rien d'autre. On le lit pour
+Le source de l'app de référence est une **base d'étude**, rien d'autre. On le lit pour
 comprendre comment un problème a été abordé, ses cas limites et ses pièges, dans un seul
 but : **faire mieux**. On ne fait jamais pareil.
 
-Unreal a deux rôles dans ce projet, et seulement deux : **objet d'étude** (les specs) et
+L'app de référence a deux rôles dans ce projet, et seulement deux : **objet d'étude** (les specs) et
 **point de comparaison** (les bancs et les rapports). Il n'est ni un modèle, ni une source
 de noms, ni une source de code.
 
@@ -18,15 +18,15 @@ Quatre interdits absolus :
 
 1. Traduire un fichier C++ ligne à ligne ou classe par classe vers Rust.
 2. Faire entrer dans le dépôt du code, des commentaires, des noms de fichiers internes
-   ou des structures de classes d'Unreal.
+   ou des structures de classes de l'app de référence.
 3. Écrire du code d'un sous-système avant que son design soit validé par le mainteneur.
    Seul le chantier P0, qui n'a pas de design à valider, en est dispensé (DEC-013).
-4. Donner à quoi que ce soit dans le moteur un nom venu d'Unreal, ou y faire référence à
-   Unreal : fonctions, variables, types, fichiers, crates, commandes, messages
+4. Donner à quoi que ce soit dans le moteur un nom venu de l'app de référence, ou y faire référence à
+   l'app de référence : fonctions, variables, types, fichiers, crates, commandes, messages
    (DEC-018).
 
 Et une obligation : **toujours faire mieux.** Chaque design dit en quoi son système fait
-mieux qu'Unreal, et par quelle mesure on le constatera. « Aussi bien » n'est pas un
+mieux que l'app de référence, et par quelle mesure on le constatera. « Aussi bien » n'est pas un
 objectif ; « pareil » n'est pas recevable.
 
 ## 2. Le cycle, étape par étape
@@ -37,12 +37,12 @@ elle n'est pas une porte.
 
 | # | Étape | Produit | Qui | Porte de sortie |
 |---|-------|---------|-----|-----------------|
-| 0 | Étudier l'état de l'art sur internet (DEC-140) | `docs/references/etude-<sujet>.md`, datée et sourcée | recherche | — |
-| 1 | Lire les fichiers UE concernés | trace locale `.ue-ref/lecture/<systeme>.md` | lecteur-spec | — |
+| 0 | Étudier l'état de l'art sur internet (DEC-140) | `docs/specs/P#-…/NNN-<sujet>/NNN-etude-<sujet>.md` (dans le dossier de la spec), datée et sourcée | recherche | — |
+| 1 | Lire les fichiers de l'app de référence concernés | trace locale `.ue-ref/lecture/<systeme>.md` | lecteur-spec | — |
 | 2 | Spécifier | `docs/specs/<systeme>.md` | lecteur-spec | relecture de conformité |
-| 3 | Concevoir | `docs/design/<systeme>.md` | architecte | relecture de conformité |
+| 3 | Concevoir | le design, dans le dossier de la spec (`*-sommaire-et-validation.md` et ses parties) | architecte | relecture de conformité |
 | 4 | **STOP** | bloc « Validation » du design rempli | **mainteneur uniquement** | statut `VALIDÉ` |
-| 5 | Implémenter puis mesurer | code, tests, exemple, bancs, `docs/rapports/RAPPORT-Px.md` | implémenteur, mesures | relecture complète du code (DEC-078), relecture de conformité, critères chiffrés |
+| 5 | Implémenter puis mesurer | code, tests, exemple, bancs, `rapport.md` dans le dossier du chantier (`docs/specs/P#-…/000-presentation-du-chantier/`) | implémenteur, mesures | relecture complète du code (DEC-078), relecture de conformité, critères chiffrés |
 
 Règles de passage :
 
@@ -57,33 +57,33 @@ Règles de passage :
 
 | Contenu | Dépôt (versionné) | `.ue-ref/` (local, ignoré par git) |
 |---------|-------------------|-------------------------------------|
-| Code C++ ou shader UE, même une ligne | interdit | interdit (on ne recopie pas, on pointe) |
-| Commentaires UE recopiés ou traduits | interdit | interdit |
-| Noms de fichiers et chemins internes UE | interdit | autorisé |
-| Noms de classes, fonctions, champs, variables de console UE | interdit | autorisé |
+| Code C++ ou shader de l'app de référence, même une ligne | interdit | interdit (on ne recopie pas, on pointe) |
+| Commentaires de l'app de référence recopiés ou traduits | interdit | interdit |
+| Noms de fichiers et chemins internes de l'app de référence | interdit | autorisé |
+| Noms de classes, fonctions, champs, variables de console de l'app de référence | interdit | autorisé |
 | Hiérarchies de classes, listes de membres | interdit | interdit |
-| Noms publics de systèmes et de fonctionnalités (TaskGraph, RDG, Nanite, Lumen, World Partition, Iris, Chaos, Blueprint…) | autorisé | autorisé |
-| Noms de modules (Core, RHI, RenderCore, Renderer, UnrealEd…) | autorisé | autorisé |
+| Noms publics de systèmes et de fonctionnalités (TaskGraph, RDG, la géométrie virtualisée de l'app de référence, l'éclairage global de l'app de référence, World Partition, Iris, le moteur physique de l'app de référence, script visuel…) | autorisé | autorisé |
+| Noms de modules (Core, RHI, RenderCore, Renderer, l'éditeur de l'app de référence…) | autorisé | autorisé |
 | Description d'un comportement en mots propres | **attendu** | — |
 | Valeurs par défaut, seuils, tailles observés (« 2 frames de retard par défaut ») | autorisé, comme fait de comportement | — |
 
 Conséquences pratiques :
 
 - Une spec ne contient **aucun** extrait de C++, aucun pseudo-code calqué sur une fonction
-  UE, aucun nom de fichier. Elle décrit des comportements.
+  l'app de référence, aucun nom de fichier. Elle décrit des comportements.
 - Pour retrouver où un comportement a été lu, on consulte la trace locale
   `.ue-ref/lecture/<systeme>.md`, qui n'est jamais versionnée.
 - Un design peut contenir des esquisses de signatures **Rust**. Jamais de C++.
 
-### Où Unreal peut être cité
+### Où l'app de référence peut être cité
 
-| Endroit | Unreal peut-il y être cité ? |
+| Endroit | L'app de référence peut-il y être cité ? |
 |---------|------------------------------|
 | `docs/specs/` : l'étude | oui, c'est leur objet |
-| `docs/rapports/`, fiches et résultats de `bench/` : la comparaison | oui, comme point de comparaison chiffré |
-| `docs/regles/`, `docs/plan/`, `docs/agents/`, `AGENTS.md`, `README.md` : l'organisation de l'étude | oui |
-| `docs/design/` | seulement pour dire ce que le design évite ou dépasse ; jamais comme vocabulaire du système conçu |
-| `docs/references/` : l'étude de Trillion3D | seulement pour signaler ce que Trillion3D tient d'Unreal, et qui ne se reprend pas (T3D-10) ; ces documents décrivent notre propre moteur web et citent librement ses noms |
+| `docs/specs/`, fiches et résultats de `bench/` : la comparaison | oui, comme point de comparaison chiffré |
+| `docs/regles/`, `docs/specs/`, `.claude/agents/`, `AGENTS.md`, `README.md` : l'organisation de l'étude | oui |
+| Les designs (dossiers des specs) | seulement pour dire ce que le design évite ou dépasse ; jamais comme vocabulaire du système conçu |
+| Les études de Trillion3D (dans le dossier de leur spec) | seulement pour signaler ce que Trillion3D tient de l'app de référence, et qui ne se reprend pas (T3D-10) ; ces documents décrivent notre propre moteur web et citent librement ses noms |
 | `crates/`, `examples/`, code des bancs : **le moteur** | **jamais** |
 | `docs/help/` : la documentation d'utilisation | **jamais** |
 
@@ -92,23 +92,23 @@ Conséquences pratiques :
 Tout ce qui appartient au moteur porte un nom à nous : crates, fichiers, modules, types,
 fonctions, variables, commandes, formats, messages, libellés de l'interface.
 
-- Aucun nom de système, de fonctionnalité ou de type d'Unreal, même adapté, préfixé ou
-  traduit. Un système du moteur n'est pas « notre Nanite » : il a son nom, qui dit ce
+- Aucun nom de système, de fonctionnalité ou de type de l'app de référence, même adapté, préfixé ou
+  traduit. Un système du moteur n'est pas « notre géométrie virtualisée » : il a son nom, qui dit ce
   qu'il fait.
-- Aucun commentaire, aucune documentation de code qui renvoie à Unreal. Le code
+- Aucun commentaire, aucune documentation de code qui renvoie à l'app de référence. Le code
   s'explique par lui-même et par son design.
 - Les termes génériques du métier restent permis (render graph, meshlet, visibility
   buffer, ECS, culling…) : ils n'appartiennent à personne.
-- Le contrôle de conformité refuse les noms d'Unreal les plus reconnaissables dans le
+- Le contrôle de conformité refuse les noms de l'app de référence les plus reconnaissables dans le
   code et les noms de fichiers ; la relecture attrape le reste.
 
 ## 4. Qui lit le source, et pour quoi faire
 
-Décision du mainteneur (DEC-017) : **tout agent peut lire le source d'Unreal**, quel que
+Décision du mainteneur (DEC-017) : **tout agent peut lire le source de l'app de référence**, quel que
 soit son rôle. C'est une base d'étude ouverte à tous, pour comprendre comment mieux
 faire.
 
-| Rôle | Lit le source UE | Écrit des specs | Écrit des designs | Écrit du code Rust |
+| Rôle | Lit le source de l'app de référence | Écrit des specs | Écrit des designs | Écrit du code Rust |
 |------|:---:|:---:|:---:|:---:|
 | lecteur-spec | oui, c'est son travail | oui | non | non |
 | architecte | oui, pour comprendre et dépasser | amende | oui | non (esquisses de signatures seulement) |
@@ -129,18 +129,18 @@ Lire donne des obligations :
    tête d'un agent, et le design continue de s'appuyer sur un document, pas sur un
    souvenir de code.
 
-**Lancer Unreal est permis aussi (DEC-068).** Quand la lecture du source ne suffit pas à
-saisir un fonctionnement d'ensemble, un agent peut ouvrir et exécuter Unreal sur la
+**Lancer de l'app de référence est permis aussi (DEC-068).** Quand la lecture du source ne suffit pas à
+saisir un fonctionnement d'ensemble, un agent peut ouvrir et exécuter l'app de référence sur la
 machine de mesure pour l'observer. Les quatre obligations ci-dessus valent de la même
 façon : on observe, on referme, on ne fait jamais pareil, on n'emprunte aucun nom, et ce
-qu'on a appris va dans la spec. Modalités : `docs/regles/06-methode-lecture-ue.md`.
+qu'on a appris va dans la spec. Modalités : `docs/regles/06-methode-de-lecture-de-l-app-de-reference.md`.
 
 La porte de validation ne change pas : lire et observer sont libres, **coder attend
 toujours un design validé**.
 
 ## 5. Contenu obligatoire d'une spec
 
-Gabarit : `docs/gabarits/spec.md`. Une spec décrit, en mots propres :
+Gabarit : `docs/regles/gabarits/spec.md`. Une spec décrit, en mots propres :
 
 - responsabilités du système et périmètre lu ;
 - entrées, sorties, interfaces attendues par les autres systèmes ;
@@ -150,7 +150,7 @@ Gabarit : `docs/gabarits/spec.md`. Une spec décrit, en mots propres :
 - défauts identifiés, reliés à D1–D16 quand ils s'appliquent
   (`docs/regles/02-defauts-a-eviter.md`) ;
 - comportements discutables à ne pas reproduire ;
-- ce qu'UE fait bien : la barre à dépasser, pas un modèle à reproduire ;
+- ce que l'app de référence fait bien : la barre à dépasser, pas un modèle à reproduire ;
 - exigences et questions pour le design, **sans proposer la solution**.
 
 Une spec distingue toujours ce qui a été **lu** de ce qui est **supposé** : toute
@@ -158,15 +158,15 @@ affirmation non vérifiée dans le source porte la mention `[à vérifier]`.
 
 ## 6. Contenu obligatoire d'un design
 
-Gabarit : `docs/gabarits/design.md`. Un design contient au minimum :
+Gabarit : `docs/regles/gabarits/design.md`. Un design contient au minimum :
 
-- **en quoi le système fait mieux qu'Unreal**, par des affirmations mesurables ;
+- **en quoi le système fait mieux que l'app de référence**, par des affirmations mesurables ;
 - l'architecture Rust cible (crates, types, flux de données, threads), sous des noms à
   nous ;
 - une section **« Défauts évités »** : la liste D1–D16 cochée, plus chaque défaut local
   de la spec, avec la réponse apportée ;
 - une section **« Techniques appliquées »** : les identifiants de
-  `docs/regles/03-techniques-de-pointe.md`, leur niveau, leur statut sur la machine de
+  `docs/regles/03-techniques-de-pointe/00-sommaire.md`, leur niveau, leur statut sur la machine de
   référence ;
 - les **alternatives rejetées** et pourquoi ;
 - tout écart à la stack imposée, avec justification **chiffrée** ;
@@ -178,8 +178,8 @@ Gabarit : `docs/gabarits/design.md`. Un design contient au minimum :
 
 | Porte | Quand | Ce que l'agent fait |
 |-------|-------|---------------------|
-| STOP-P0 | fin du chantier P0 | dépose `RAPPORT-P0.md`, met à jour `docs/plan/ETAT.md`, s'arrête |
-| STOP-design | chaque doc de design terminé | passe le statut à `SOUMIS`, met à jour `ETAT.md`, s'arrête |
+| STOP-P0 | fin du chantier P0 | dépose `RAPPORT-P0.md`, met à jour `docs/specs/A-FAIRE-DANS-L-ORDRE.md`, s'arrête |
+| STOP-design | chaque doc de design terminé | passe le statut à `SOUMIS`, met à jour `docs/specs/A-FAIRE-DANS-L-ORDRE.md`, s'arrête |
 | STOP-chantier | fin de chaque chantier | dépose `RAPPORT-Px.md`, s'arrête ; le chantier suivant ne démarre qu'après accord |
 
 Un design est validé quand son bloc « Validation » porte la ligne
@@ -190,9 +190,9 @@ Un design est validé quand son bloc « Validation » porte la ligne
 Le contrôle de conformité (`tools/check.sh conformity`, commande `dev.conformity.check`) et
 l'étape `deny` de `tools/check.sh` sont exécutés en CI et avant toute remise :
 
-- aucun fichier C, C++ ou shader UE dans le dépôt ;
-- aucun extrait C++ ni chemin UE dans `docs/` ;
-- aucun nom d'Unreal dans le code du moteur ni dans ses noms de fichiers ;
+- aucun fichier C, C++ ou shader de l'app de référence dans le dépôt ;
+- aucun extrait C++ ni chemin de l'app de référence dans `docs/` ;
+- aucun nom de l'app de référence dans le code du moteur ni dans ses noms de fichiers ;
 - aucune crate ne contient de code tant que le design dont elle dépend n'est pas `VALIDÉ` ;
 - toute licence absente de la liste blanche est refusée : GPL, LGPL, mais aussi MPL et
   CDLA (DEC-061 ; `cargo deny`, configuration `deny.toml`).

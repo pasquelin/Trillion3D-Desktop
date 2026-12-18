@@ -1,4 +1,4 @@
-//! The part `bound` (docs/design/ordonnanceur.md, amendment 40 point 5 (d), amendment 43 point
+//! The part `bound` (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/, amendment 40 point 5 (d), amendment 43 point
 //! 3): what the wait of the conductor costs while tasks are posted to its inbox. The conductor is
 //! the thread of the program, attached as `Main`: it runs only what is bound to it, and while it
 //! waits it spins on `has_work`, which borrows its inbox at each turn — the word of the borrow
@@ -557,12 +557,6 @@ mod tests {
 
     #[test]
     fn a_path_is_read_by_its_name() {
-        for &path in Path::ALL {
-            assert_eq!(
-                common::named(Path::ALL, Path::name, path.name()),
-                Some(path)
-            );
-        }
-        assert_eq!(common::named(Path::ALL, Path::name, "bound"), None);
+        common::assert_each_path_named(Path::ALL, Path::name, "bound");
     }
 }

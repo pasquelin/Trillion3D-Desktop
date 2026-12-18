@@ -80,6 +80,42 @@ pub(super) fn swatch_of(look: &super::Look, rect: super::Rect) -> super::Rect {
     super::Rect::new(rect.x, rect.y, look.swatch.0, rect.h)
 }
 
+/// The intents a field of a color at `rect` gives for `events`, those that are not none, in their
+/// order.
+#[cfg(test)]
+pub(super) fn color_intents(
+    field: &mut super::ColorField,
+    events: &[Event<'_>],
+    rect: super::Rect,
+    (text, look): (&Text, &super::Look),
+) -> Vec<super::ColorIntent> {
+    events
+        .iter()
+        .map(|event| field.event_field(*event, rect, look, text))
+        .filter(|intent| *intent != super::ColorIntent::None)
+        .collect()
+}
+
+/// The width of the canvas of a line of a vector in the tests: the widest line they lay, 436, and
+/// air past it.
+#[cfg(test)]
+const VECTOR_LINE_CANVAS_WIDTH: u32 = 460;
+
+/// The line `line` of `vector`, named « Position », drawn with the values of `spec` on a canvas of
+/// the panel as high as the field.
+#[cfg(test)]
+pub(super) fn vector_line_canvas(
+    vector: &mut super::VectorField,
+    (text, look): (&Text, &super::Look),
+    spec: &super::NumberSpec,
+    line: &super::PropertyLine,
+) -> Canvas {
+    let height = u32::try_from(vector.height(look, look.control)).unwrap_or(0);
+    let mut canvas = filled_canvas(VECTOR_LINE_CANVAS_WIDTH, height, look.panel);
+    vector.draw_line(&mut canvas, (text, look), ("Position", spec), line);
+    canvas
+}
+
 /// A click in the middle of `part`, each of its events given to `play` with `target`.
 #[cfg(test)]
 pub(super) fn press<T, R>(

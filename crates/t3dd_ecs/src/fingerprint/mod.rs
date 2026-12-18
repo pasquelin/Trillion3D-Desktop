@@ -539,6 +539,37 @@ fn for_each_type(
     Ok(())
 }
 
+/// Whether the fingerprints read the type of `key`: every type but one declared out of them
+/// (`ComponentDecl::out_of_fingerprints`), read on its declaration.
+fn fingerprinted(cells: &WorldCells, key: ComponentKey) -> bool {
+    cells.types.decl(key).is_ok_and(|decl| decl.fingerprinted)
+}
+
+/// Fixed (format): a type a fingerprint reads, in the table `cover_table` writes.
+const COVERED: u32 = 1;
+
+/// Writes in `slots`, by key, whether the fingerprint reads each type of the world (`covers`
+/// on its declaration): `COVERED`, or 0. Once per call; its room kept between two calls.
+fn cover_table(
+    cells: &WorldCells,
+    slots: &mut Vec<u32>,
+    covers: impl Fn(&crate::registry::decl::ComponentDecl) -> bool,
+) {
+    slots.clear();
+    slots.extend(cells.types.keys().map(|key| {
+        if cells.types.decl(key).is_ok_and(&covers) {
+            COVERED
+        } else {
+            0
+        }
+    }));
+}
+
+/// Whether the table `slots` (`cover_table`) says the fingerprint reads the type of `key`.
+fn covers_key(slots: &[u32], key: ComponentKey) -> bool {
+    slots.get(key.index()) == Some(&COVERED)
+}
+
 /// No hasher for a type, in the table of the slots of `fingerprint_components`.
 const NO_SLOT: u32 = u32::MAX;
 
@@ -632,6 +663,10 @@ impl WorldCells {
                 visitor.bytes(b"layout");
                 let entities = cells.entities()?;
                 let archetypes = cells.archetypes()?;
+                // The types the fingerprint reads, judged once per call, not per entity.
+                cover_table(cells, room.slots, |decl| decl.fingerprinted);
+                let slots: &[u32] = room.slots;
+                let printed = |key: ComponentKey| covers_key(slots, key);
                 for index in 0..entities.end() {
                     let Some((entity, location)) = entities.live_at(index) else {
                         continue;
@@ -640,8 +675,15 @@ impl WorldCells {
                     visitor.word(u64::from(index));
                     visitor.word(u64::from(entity.raw().generation().get()));
                     let archetype = archetypes.get(location.archetype)?;
-                    visitor.word(u64::try_from(archetype.by_name().len()).unwrap_or(u64::MAX));
-                    for key in archetype.by_name() {
+                    // The types out of the fingerprints are neither counted nor named
+                    // (docs/design/ecs.md amendment 75 point 21 (b)).
+                    let printed_types = archetype
+                        .by_name()
+                        .iter()
+                        .filter(|key| printed(**key))
+                        .count();
+                    visitor.word(u64::try_from(printed_types).unwrap_or(u64::MAX));
+                    for key in archetype.by_name().iter().filter(|key| printed(**key)) {
                         visitor.bytes(cells.types.name_of(*key).as_bytes());
                     }
                     visitor.word(u64::from(
@@ -653,7 +695,7 @@ impl WorldCells {
                         location,
                         archetype,
                         &mut visitor,
-                        &|_| true,
+                        &printed,
                         room.links,
                     )?;
                 }
@@ -662,12 +704,11 @@ impl WorldCells {
                 visitor.bytes(b"content");
                 visitor.references = References::ByIdentity(cells);
                 identity_order(cells, room.order)?;
-                let authored = |key: ComponentKey| {
-                    cells
-                        .types
-                        .decl(key)
-                        .is_ok_and(|decl| matches!(decl.role, Role::Authored))
-                };
+                cover_table(cells, room.slots, |decl| {
+                    matches!(decl.role, Role::Authored) && decl.fingerprinted
+                });
+                let slots: &[u32] = room.slots;
+                let authored = |key: ComponentKey| covers_key(slots, key);
                 let entities = cells.entities()?;
                 let archetypes = cells.archetypes()?;
                 for &(id, entity) in room.order.iter() {
@@ -731,7 +772,9 @@ impl WorldCells {
         let mut total = 0;
         for &key in cells.types.keys_by_name() {
             let name = cells.types.name_of(key);
-            if !filter.covers(name) {
+            // A type out of the fingerprints is not covered: named, it has no pair, without an
+            // error, and it is not counted (docs/design/ecs.md amendment 75 point 21 (b)).
+            if !filter.covers(name) || !fingerprinted(cells, key) {
                 continue;
             }
             total += 1;

@@ -27,6 +27,19 @@ static WORLD_SET_OF: CommandSet = CommandSet {
     topics: &[],
 };
 
+/// Queues `demo.set` with the values 1 to `last` on the main track as a person, each call
+/// checked queued.
+fn queue_main_sets(registry: &Registry, last: u32) {
+    let mut source = interface();
+    for value in 1..=last {
+        let ticket = registry.call(
+            &mut source,
+            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")).on(TrackId::MAIN),
+        );
+        assert!(matches!(ticket, CallTicket::Queued(_)), "{value}");
+    }
+}
+
 #[test]
 fn deferred_call_returns_envelope() -> Outcome {
     let registry = registry()?;
@@ -95,13 +108,7 @@ fn outbound_full_keeps_envelopes() -> Outcome {
     values.outbound_capacity = 16;
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
     let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut source = interface();
-    for value in 1..=40 {
-        let _ = registry.call(
-            &mut source,
-            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
-        );
-    }
+    queue_main_sets(&registry, 40);
     track.step(&registry);
     assert_eq!(track.commands.waiting(), 24);
     let mut delivered = drain(&registry).len();
@@ -259,14 +266,7 @@ fn track_opened_again_keeps_the_places_of_its_queue() -> Outcome {
     }
     track.world = TestWorld::new(&track.limits, &track.commands);
     // A full queue: every call taken, none lost, none refused.
-    let mut source = interface();
-    for value in 1..=first {
-        let ticket = registry.call(
-            &mut source,
-            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")).on(TrackId::MAIN),
-        );
-        assert!(matches!(ticket, CallTicket::Queued(_)), "{value}");
-    }
+    queue_main_sets(&registry, first);
     track.step(&registry);
     let answers = drain(&registry);
     assert_eq!(answers.len(), places.get());
@@ -359,13 +359,7 @@ fn budget_defers_and_keeps_order() -> Outcome {
         budget_permille: 1,
         ..BoundaryBudget::with_defaults(1)
     };
-    let mut source = interface();
-    for value in 1..=5 {
-        let _ = registry.call(
-            &mut source,
-            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
-        );
-    }
+    queue_main_sets(&registry, 5);
     let report = track.step(&registry);
     assert_eq!(report.applied, 1);
     assert_eq!(report.deferred_by_budget, 4);
@@ -621,14 +615,7 @@ fn play_quota_on_64_bits_is_the_quota_on_128() {
 fn a_track_closed_for_good_answers_every_call_it_holds() -> Outcome {
     let registry = registry()?;
     let track = Track::open(&registry, TrackId::MAIN)?;
-    let mut source = interface();
-    for value in 1..=3 {
-        let ticket = registry.call(
-            &mut source,
-            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")).on(TrackId::MAIN),
-        );
-        assert!(matches!(ticket, CallTicket::Queued(_)), "{value}");
-    }
+    queue_main_sets(&registry, 3);
     assert!(
         drain(&registry).is_empty(),
         "the calls wait for the boundary"
@@ -650,14 +637,7 @@ fn a_track_closed_for_good_answers_every_call_it_holds() -> Outcome {
 fn closing_a_track_answers_its_queued_calls() -> Outcome {
     let registry = registry()?;
     let _track = Track::open(&registry, TrackId::MAIN)?;
-    let mut source = interface();
-    for value in 1..=3 {
-        let ticket = registry.call(
-            &mut source,
-            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")).on(TrackId::MAIN),
-        );
-        assert!(matches!(ticket, CallTicket::Queued(_)), "{value}");
-    }
+    queue_main_sets(&registry, 3);
     assert!(registry.close_track(TrackId::MAIN));
     let answers = drain(&registry);
     assert_eq!(answers.len(), 3, "{answers:?}");

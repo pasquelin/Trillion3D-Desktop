@@ -616,6 +616,25 @@ fn a_session_file_of_the_working_folder_is_read() {
     );
 }
 
+/// Writes `setting.list_page_size` for the player through `host`, stops it, and finds the
+/// setting in `file`, the file of the player written at the stop.
+#[track_caller]
+fn page_size_kept_in(mut host: Host, file: &Path) {
+    let written = host.call(
+        "setting.user.set",
+        json!({"name": "setting.list_page_size", "value": "42"}),
+    );
+    assert_eq!(written["status"], json!("done"), "{written}");
+    let (status, errors, _) = host.finish();
+    assert!(status.success(), "{errors}");
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    assert!(
+        text.contains("setting.list_page_size"),
+        "{}: {text}",
+        file.display()
+    );
+}
+
 #[test]
 fn the_project_named_dot_keeps_the_file_of_the_player() {
     let project = Project::new(None);
@@ -626,24 +645,11 @@ fn the_project_named_dot_keeps_the_file_of_the_player() {
     // The setting says the folder the host takes: absolute, named as the folder of the project.
     let (given, _) = get(&mut host, "engine.project_dir");
     let taken = serde_json::from_str::<String>(&given).unwrap_or_default();
-    let taken = std::path::Path::new(&taken);
+    let taken = Path::new(&taken);
     assert!(taken.is_absolute(), "{given}");
     assert_eq!(taken.file_name(), folder.file_name(), "{given}");
-    let written = host.call(
-        "setting.user.set",
-        json!({"name": "setting.list_page_size", "value": "42"}),
-    );
-    assert_eq!(written["status"], json!("done"), "{written}");
-    let (status, errors, _) = host.finish();
-    assert!(status.success(), "{errors}");
     // The file of the player of the project, named by its folder, written at the stop.
-    let file = project.player_file(DEV_USER_FOLDER);
-    let text = std::fs::read_to_string(&file).unwrap_or_default();
-    assert!(
-        text.contains("setting.list_page_size"),
-        "{}: {text}",
-        file.display()
-    );
+    page_size_kept_in(host, &project.player_file(DEV_USER_FOLDER));
 }
 
 #[test]
@@ -685,20 +691,7 @@ fn the_folder_of_the_player_written_in_a_file_of_the_session_takes_effect() {
     );
     host.initialize();
     assert_eq!(get(&mut host, "setting.dev_user_dir").0, "\"elsewhere\"");
-    let written = host.call(
-        "setting.user.set",
-        json!({"name": "setting.list_page_size", "value": "42"}),
-    );
-    assert_eq!(written["status"], json!("done"), "{written}");
-    let (status, errors, _) = host.finish();
-    assert!(status.success(), "{errors}");
-    let file = project.player_file("elsewhere");
-    let text = std::fs::read_to_string(&file).unwrap_or_default();
-    assert!(
-        text.contains("setting.list_page_size"),
-        "{}: {text}",
-        file.display()
-    );
+    page_size_kept_in(host, &project.player_file("elsewhere"));
 }
 
 #[test]

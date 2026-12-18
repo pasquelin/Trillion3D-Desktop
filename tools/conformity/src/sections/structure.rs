@@ -2,14 +2,12 @@
 //! D16 of the defaults a design avoids; and in each study of Trillion3D, the note that it gives
 //! notions and no ceiling (DEC-057), with references to the rules under their current names.
 
-use super::{DESIGNS, Found, SPECS};
-use crate::layout::{MARKDOWN_EXTENSION, SECTION_HEADING};
+use super::Found;
+use crate::layout::{SECTION_HEADING, SpecDoc, after_number, spec_doc};
 use crate::repository::File;
-use crate::spec_index::{DEFAULTS, SPEC_HEAD, SPEC_INDEX};
 use crate::text::numbered_lines;
 
-/// The files of the folder of the specs that are no specs: its index and the head of P1.
-const NOT_SPECS: &[&str] = &[SPEC_INDEX, SPEC_HEAD];
+/// The files among the studies of the reference app that are no specs: the head of P1.
 /// The sections every spec holds: a line that holds each text.
 const SPEC_SECTIONS: &[&str] = &[
     "## 4. Flux de bout en bout",
@@ -19,8 +17,6 @@ const SPEC_SECTIONS: &[&str] = &[
     "## 16. Actions et états pilotables",
 ];
 
-/// The file of the folder of the designs that is no design: its index.
-const NOT_DESIGNS: &[&str] = &["docs/design/README.md"];
 /// The sections every design holds.
 const DESIGN_SECTIONS: &[&str] = &[
     "## 7. Défauts évités",
@@ -32,10 +28,20 @@ const DESIGN_SECTIONS: &[&str] = &[
     "## 16. Validation",
 ];
 
-/// The folder of the studies, and how the name of a study of Trillion3D starts; a study is a file
-/// of Markdown.
-const REFERENCES: &str = "docs/references";
+/// How the name of a study of Trillion3D starts; a study is a file of Markdown right in a folder
+/// of studies (`etudes/` of a spec, or the general studies).
 const STUDY_PREFIX: &str = "trillion3d-";
+/// What precedes the name of a study in the folder of a system: `NNN-etudes-<name>.md`.
+const STUDIES_WORD: &str = "etudes-";
+/// Fixed (format): how many lines from the top of a part of a study hold the link to its first
+/// file.
+const PART_MARK_LINES: usize = 3;
+/// What a part of a study carries in its head, a link to its first file: only the first file
+/// carries the note.
+const PART_MARK: &str = "Index : [";
+/// Fixed (format): the defaults of the brief, D1 to D16, the rows of
+/// `docs/regles/02-defauts-a-eviter.md`: each design answers them in a row of its table.
+const DEFAULTS: usize = 16;
 /// The note every study of Trillion3D carries (DEC-057).
 const STUDY_NOTE: &str = "Notions, pas plafond (DEC-057)";
 /// Former references a study must no longer hold: the former name of the rule on Trillion3D,
@@ -51,16 +57,19 @@ enum Kind {
     Study,
 }
 
-/// What `file` is to the section, if it is anything.
+/// What `file` is to the section, if it is anything: the le fichier de la spec du lot of a lot, the indexes and
+/// the parts of a spec or of a design are nothing to it.
 fn kind(file: &File) -> Option<Kind> {
-    if directly_in(file, SPECS).is_some() {
-        (!NOT_SPECS.contains(&file.path.as_str())).then_some(Kind::Spec)
-    } else if directly_in(file, DESIGNS).is_some() {
-        (!NOT_DESIGNS.contains(&file.path.as_str())).then_some(Kind::Design)
-    } else {
-        directly_in(file, REFERENCES)
-            .filter(|name| name.starts_with(STUDY_PREFIX))
-            .map(|_| Kind::Study)
+    match spec_doc(&file.path)? {
+        SpecDoc::ReferenceStudy => Some(Kind::Spec),
+        SpecDoc::Design => Some(Kind::Design),
+        SpecDoc::Study { direct: true } => after_number(file.name())
+            .filter(|name| {
+                let name = name.strip_prefix(STUDIES_WORD).unwrap_or(name);
+                name.starts_with(STUDY_PREFIX)
+            })
+            .map(|_| Kind::Study),
+        _ => None,
     }
 }
 
@@ -78,14 +87,6 @@ pub fn file(file: &File, text: Option<&str>, found: &mut Found) {
         Some(Kind::Study) => study(file, text, found),
         None => {}
     }
-}
-
-/// The name of `file` when it lies right in `folder` and is a `.md` file.
-fn directly_in<'f>(file: &'f File, folder: &str) -> Option<&'f str> {
-    file.path
-        .strip_prefix(folder)
-        .and_then(|rest| rest.strip_prefix('/'))
-        .filter(|name| !name.contains('/') && file.extension() == Some(MARKDOWN_EXTENSION))
 }
 
 /// Refuses each section of `sections` that no line of `text`, the text of `file`, holds, and,
@@ -144,7 +145,11 @@ fn default_row(line: &str) -> Option<usize> {
 
 /// Refuses a study of Trillion3D without its note, or with a former reference.
 fn study(file: &File, text: &str, found: &mut Found) {
-    if !text.contains(STUDY_NOTE) {
+    let is_part = text
+        .lines()
+        .take(PART_MARK_LINES)
+        .any(|line| line.starts_with(PART_MARK));
+    if !is_part && !text.contains(STUDY_NOTE) {
         found.error(
             "study-note-missing",
             &file.path,

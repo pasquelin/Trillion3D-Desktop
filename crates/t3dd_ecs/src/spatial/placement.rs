@@ -284,7 +284,7 @@ impl Component for Placement {
         .with_tracking(Tracking::Rows)
         .toggled()
         .switched_off_at_birth()
-        .predicted()
+        .predicted::<Placement>()
         .with_companion::<GlobalPlacement>();
 }
 
@@ -292,7 +292,7 @@ impl Component for GlobalPlacement {
     const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<GlobalPlacement>()
         .with_role(Role::Derived)
         .with_tracking(Tracking::Rows)
-        .predicted();
+        .predicted::<GlobalPlacement>();
 }
 
 impl Component for ParentLink {
@@ -303,14 +303,19 @@ impl Component for ParentLink {
     const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<ParentLink>()
         .with_role(Role::Authored)
         .with_tracking(Tracking::Rows)
-        .predicted()
+        .predicted::<ParentLink>()
         .replace_recorded::<ParentLink>();
 }
 
 impl Component for HierarchyLinks {
+    /// Out of the fingerprints (docs/design/ecs.md amendment 75 point 21 (b)): every field it
+    /// holds — the first child, the next and the previous sibling, the node number — says the
+    /// order of the siblings or a place in the table, which is not a simulated state; the
+    /// keeper rebuilds it from `ParentLink`, which is fingerprinted.
     const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<HierarchyLinks>()
         .with_role(Role::Derived)
-        .with_tracking(Tracking::Rows);
+        .with_tracking(Tracking::Rows)
+        .out_of_fingerprints();
 }
 
 impl Component for HierarchyDepth {

@@ -1,4 +1,5 @@
 use core::cell::Cell;
+use std::path::PathBuf;
 
 use t3dd_base::HasErrorCode;
 use t3dd_base::test_support::TestFolder;
@@ -409,24 +410,34 @@ fn archives_are_of_their_sort() {
     }
 }
 
-#[test]
-fn package_file_is_read_whole() {
+/// The path of the package file `stem` in `folder`.
+fn package_file(folder: &TestFolder, stem: &str) -> PathBuf {
+    folder.path().join(format!("{stem}.{PACKAGE_EXTENSION}"))
+}
+
+/// The sample package written to a file of a test folder `name`: the folder, kept while the
+/// file is read, the path of the file and the bytes written.
+#[track_caller]
+fn package_on_disk(name: &str) -> (TestFolder, PathBuf, PackageBytes) {
     let bytes = written(&sample());
-    let folder = TestFolder::new("whole");
-    let path = folder.path().join(format!("sample.{PACKAGE_EXTENSION}"));
+    let folder = TestFolder::new(name);
+    let path = package_file(&folder, "sample");
     assert!(
         std::fs::write(&path, bytes.as_slice()).is_ok(),
         "the package is written"
     );
+    (folder, path, bytes)
+}
+
+#[test]
+fn package_file_is_read_whole() {
+    let (folder, path, bytes) = package_on_disk("whole");
     let Ok(read) = PackageBytes::read_file(&path, u64::MAX) else {
         panic!("the file is read");
     };
     assert_eq!(read.as_slice(), bytes.as_slice());
     assert!(read_package(&read).is_ok());
-    let Err(missing) = PackageBytes::read_file(
-        &folder.path().join(format!("missing.{PACKAGE_EXTENSION}")),
-        u64::MAX,
-    ) else {
+    let Err(missing) = PackageBytes::read_file(&package_file(&folder, "missing"), u64::MAX) else {
         panic!("a missing file");
     };
     assert_eq!(missing.code(), codes::PACKAGE_UNREADABLE);
@@ -436,13 +447,7 @@ fn package_file_is_read_whole() {
 /// before a byte is read. Fault seen failing: a folder opened and read, a file of any length read.
 #[test]
 fn only_a_file_within_the_most_is_read() {
-    let bytes = written(&sample());
-    let folder = TestFolder::new("most");
-    let path = folder.path().join(format!("sample.{PACKAGE_EXTENSION}"));
-    assert!(
-        std::fs::write(&path, bytes.as_slice()).is_ok(),
-        "the package is written"
-    );
+    let (folder, path, bytes) = package_on_disk("most");
     let length = u64::try_from(bytes.as_slice().len()).unwrap_or(u64::MAX);
     assert!(PackageBytes::read_file(&path, length).is_ok());
     let Err(long) = PackageBytes::read_file(&path, length - 1) else {
@@ -468,7 +473,7 @@ fn only_a_file_within_the_most_is_read() {
 #[test]
 fn a_named_pipe_is_refused_unopened() {
     let folder = TestFolder::new("pipe");
-    let pipe = folder.path().join(format!("pipe.{PACKAGE_EXTENSION}"));
+    let pipe = package_file(&folder, "pipe");
     let made = std::process::Command::new("mkfifo").arg(&pipe).status();
     assert!(made.is_ok_and(|status| status.success()), "a named pipe");
     assert_eq!(
@@ -520,8 +525,8 @@ fn a_package_hashed_in_parts_reads_as_one_pass() {
 #[test]
 fn a_listed_link_is_refused() {
     let folder = TestFolder::new("link");
-    let file = folder.path().join(format!("file.{PACKAGE_EXTENSION}"));
-    let link = folder.path().join(format!("link.{PACKAGE_EXTENSION}"));
+    let file = package_file(&folder, "file");
+    let link = package_file(&folder, "link");
     assert!(std::fs::write(&file, written(&sample()).as_slice()).is_ok());
     assert!(std::os::unix::fs::symlink(&file, &link).is_ok());
     assert!(PackageBytes::read_file(&link, u64::MAX).is_ok());

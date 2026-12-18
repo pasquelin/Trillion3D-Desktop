@@ -1,5 +1,5 @@
 # Techniques de pointe à appliquer — partie 5/7
-Index : [03-techniques-de-pointe.md](../03-techniques-de-pointe.md)
+Index : [00-sommaire.md](00-sommaire.md)
 
 ### Éditeur (T-EDI)
 

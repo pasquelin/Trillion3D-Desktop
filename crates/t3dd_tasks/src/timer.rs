@@ -908,7 +908,7 @@ impl Drop for Departure<'_> {
 mod tests {
     use loom::sync::Arc;
     use loom::sync::atomic::{AtomicU64, Ordering};
-    use loom::thread;
+    use loom::thread::{self, JoinHandle};
 
     use super::{
         ARMED, FIRING, FREE, REARMED, TimerWords, earliest, next_due, settle_deadline,
@@ -943,14 +943,36 @@ mod tests {
             );
         }
 
+        /// Tells the table changed, then sets its deadline again.
+        fn changed(&self) {
+            table_changed::<Explored>(&self.version);
+            self.settle();
+        }
+
         /// Arms case `at` due at `due`, tolerance 1: its generation.
         fn arm(&self, at: usize, due: u64) -> u64 {
             let generation = self.cases[at].claim().unwrap_or(0);
             self.cases[at].publish(generation, due, 1, 0);
-            table_changed::<Explored>(&self.version);
-            self.settle();
+            self.changed();
             generation
         }
+    }
+
+    /// A keeper thread that departs case 0 of `generation` at time 5, if it is still armed,
+    /// ends that departure armed again at `rearm`, then tells the table changed.
+    fn departing_keeper(
+        table: &Arc<ModelTable>,
+        generation: u64,
+        rearm: Option<u64>,
+    ) -> JoinHandle<()> {
+        let table = Arc::clone(table);
+        thread::spawn(move || {
+            let seen = table.cases[0].word.load(Ordering::Acquire);
+            if table.cases[0].begin_fire(seen, 5).is_some() {
+                table.cases[0].end_fire(generation, rearm, |_| None);
+            }
+            table.changed();
+        })
     }
 
     /// Two timers armed at once: the deadline left is the smaller end of window.
@@ -975,17 +997,7 @@ mod tests {
         checker().check(|| {
             let table = Arc::new(ModelTable::new());
             let first = table.arm(0, 1);
-            let keeper = {
-                let table = Arc::clone(&table);
-                thread::spawn(move || {
-                    let seen = table.cases[0].word.load(Ordering::Acquire);
-                    if table.cases[0].begin_fire(seen, 5).is_some() {
-                        table.cases[0].end_fire(first, None, |_| None);
-                    }
-                    table_changed::<Explored>(&table.version);
-                    table.settle();
-                })
-            };
+            let keeper = departing_keeper(&table, first, None);
             table.arm(1, 10);
             assert!(keeper.join().is_ok());
             assert_eq!(table.deadline.load(Ordering::SeqCst), 11);
@@ -999,20 +1011,9 @@ mod tests {
         checker().check(|| {
             let table = Arc::new(ModelTable::new());
             let generation = table.arm(0, 1);
-            let keeper = {
-                let table = Arc::clone(&table);
-                thread::spawn(move || {
-                    let seen = table.cases[0].word.load(Ordering::Acquire);
-                    if table.cases[0].begin_fire(seen, 5).is_some() {
-                        table.cases[0].end_fire(generation, Some(10), |_| None);
-                    }
-                    table_changed::<Explored>(&table.version);
-                    table.settle();
-                })
-            };
+            let keeper = departing_keeper(&table, generation, Some(10));
             let disarmed = table.cases[0].disarm(generation);
-            table_changed::<Explored>(&table.version);
-            table.settle();
+            table.changed();
             assert!(keeper.join().is_ok());
             assert!(disarmed, "the disarm of an armed timer was lost");
             assert_eq!(
@@ -1031,16 +1032,19 @@ mod tests {
         case
     }
 
+    /// A thread that ends the task of `case`, generation 1, never armed again.
+    fn ending_task(case: &Arc<TimerWords<Explored>>) -> JoinHandle<()> {
+        let case = Arc::clone(case);
+        thread::spawn(move || case.end_fire(1, None, |_| None))
+    }
+
     /// The case of `wake_service_at` cleared then set again while its task ends (amendment 24
     /// point 6): the later setting stands, never lost under a write of the end.
     #[test]
     fn timer_a_setting_after_a_clear_survives_the_end_of_the_task() {
         checker().check(|| {
             let case = Arc::new(firing_case(FIRING));
-            let ender = {
-                let case = Arc::clone(&case);
-                thread::spawn(move || case.end_fire(1, None, |_| None))
-            };
+            let ender = ending_task(&case);
             case.clear();
             case.set_once(50, || {});
             assert!(ender.join().is_ok());
@@ -1056,10 +1060,7 @@ mod tests {
     fn timer_a_clear_of_a_setting_survives_the_end_of_the_task() {
         checker().check(|| {
             let case = Arc::new(firing_case(REARMED));
-            let ender = {
-                let case = Arc::clone(&case);
-                thread::spawn(move || case.end_fire(1, None, |_| None))
-            };
+            let ender = ending_task(&case);
             assert!(case.clear(), "the clear of a setting was refused");
             assert!(ender.join().is_ok());
             assert_eq!(

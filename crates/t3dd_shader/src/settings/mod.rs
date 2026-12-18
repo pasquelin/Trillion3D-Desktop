@@ -196,14 +196,16 @@ pub(crate) struct ShaderPrepareSettings {
               sources = "project, user", writer = author)]
     pub warn_after_ms: u32,
 
-    /// How often the module reads the state of its creations in flight, while it has some: until
-    /// the layer wakes the module at the end of a creation (`gpu` amendment 78, lot
-    /// `gpu-pipelines-vie`), which makes it unneeded.
-    #[reflect(range(1..=1_000), unit = "ms")]
-    #[setting(default = 10, machine = none,
-              origin = "reasoning: (amendment 3 point 15): a creation takes from 1 to 50 ms; reading every 10 ms ends the gate at most 10 ms late, at the cost of one reading of a few counters",
+    /// How long before the module tries again a step refused with nothing of its own left to ask
+    /// its service: a building of the table the scheduler did not take (not when it stops),
+    /// pipelines the layer had no place to take back (its queue of retirements full). A fallback
+    /// still held and a full table of pipelines wait for the layer to give a pipeline back
+    /// instead. Never a period: no due while nothing is refused.
+    #[reflect(range(1..=60_000), unit = "ms")]
+    #[setting(default = 100, machine = none,
+              origin = "reasoning: (shaders-et-pipelines.md amendment 4 line 5): a refusal of the scheduler or a full queue of retirements clears within a few images; 100 ms tries again at most ten times a second, never at each image",
               sources = "project, user", writer = author)]
-    pub poll_ms: u32,
+    pub retry_ms: u32,
 }
 
 /// The settings `shader.inventory.*`.

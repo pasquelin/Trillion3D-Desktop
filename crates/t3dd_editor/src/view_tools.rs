@@ -1362,6 +1362,11 @@ mod tests {
         Speeds::of(&NavigationSettings::default())
     }
 
+    /// The text and the look of the editor at one pixel a point.
+    fn text_and_look() -> (Text, Look) {
+        (crate::test_kit::text(1.0), crate::test_kit::look(1.0))
+    }
+
     /// The bars on the default settings.
     fn bars() -> ViewTools {
         ViewTools::new(speeds())
@@ -1841,8 +1846,7 @@ mod tests {
     /// whether an entity is chosen, the language, the scales): never at each image.
     #[test]
     fn the_bars_are_laid_again_only_when_what_their_sizes_hang_on_changes() {
-        use crate::test_kit::text;
-        let (text, look) = (text(1.0), crate::test_kit::look(1.0));
+        let (text, look) = text_and_look();
         let mut tools = bars();
         let mut canvas = sized_canvas(1, 1);
         let view = Rect::new(0, 0, 1600, 900);
@@ -1875,8 +1879,7 @@ mod tests {
     /// own bubble, never that of the list whose place they took.
     #[test]
     fn the_items_that_end_a_narrowed_bar_say_their_own_bubble() {
-        use crate::test_kit::text;
-        let (text, look) = (text(1.0), crate::test_kit::look(1.0));
+        let (text, look) = text_and_look();
         let mut canvas = sized_canvas(1, 1);
         let mut narrowed = 0;
         for width in (200..1600).step_by(20) {
@@ -1904,8 +1907,7 @@ mod tests {
 
     #[test]
     fn a_view_too_low_for_the_column_wraps_it_into_a_second_column_beside_the_first() {
-        use crate::test_kit::text;
-        let (text, look) = (text(1.0), crate::test_kit::look(1.0));
+        let (text, look) = text_and_look();
         let state = (CHOSEN, Language::French);
         let inset = 8;
         let mut tall = bars();
@@ -1998,9 +2000,8 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn the_face_of_a_bar_says_a_move_to_another_item_and_not_one_along_the_same() {
-        use crate::test_kit::text;
         use t3dd_controls::widgets::Mods;
-        let (text, look) = (text(1.0), crate::test_kit::look(1.0));
+        let (text, look) = text_and_look();
         let setup = (&text, &look);
         let mut tools = bars();
         let bare = (BARE, Language::French);
@@ -2034,8 +2035,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn the_menu_of_the_views_closes_when_a_choice_lays_the_column_again() {
-        use crate::test_kit::text;
-        let (text, look) = (text(1.0), crate::test_kit::look(1.0));
+        let (text, look) = text_and_look();
         let setup = (&text, &look);
         let mut tools = bars();
         let bare = (BARE, Language::French);
@@ -2065,10 +2065,9 @@ mod tests {
     #[test]
     fn a_family_of_the_views_opens_its_submenu_at_the_right_of_its_line_and_a_view_greyed_is_not_chosen()
      {
-        use crate::test_kit::text;
         use t3dd_controls::widgets::Mods;
         use t3dd_controls::widgets::test_kit::click;
-        let (text, look) = (text(1.0), crate::test_kit::look(1.0));
+        let (text, look) = text_and_look();
         let (setup, state) = ((&text, &look), (BARE, Language::French));
         let work = Rect::new(0, 0, 4000, 4000);
         let mut tools = bars();

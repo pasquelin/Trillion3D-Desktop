@@ -467,7 +467,13 @@ impl ConsumerEntry {
                 });
                 continue;
             }
-            match reserve.take_empty(slot.capacity()) {
+            // A consumer that does not take the placements is given no shape of their family.
+            let shape = if self.taking.placements {
+                slot.publication().transforms().shape()
+            } else {
+                None
+            };
+            match reserve.take_empty(slot.track(), slot.capacity(), shape) {
                 Some(mut package) => {
                     package.take(slot, image, &self.taking);
                     let place = t3dd_base::saturated_u16(scratch.packages.len());
@@ -518,6 +524,13 @@ impl ConsumerEntry {
     #[inline]
     pub(crate) fn short_now(&mut self) -> bool {
         self.consumer.reserve().short_now()
+    }
+
+    /// Whether its packages are to be given the shape of the family of the transforms a slot
+    /// keeps (`frame.md` amendment 71), none added.
+    #[inline]
+    pub(crate) fn reshape_now(&mut self) -> bool {
+        self.consumer.reserve().reshape_now()
     }
 
     /// Grows its reserve by the packages of `images` images, never past `most` images more than
@@ -1241,6 +1254,71 @@ mod tests {
         assert_eq!(held, Some(1), "only the package of this image held");
         assert_eq!(input.feed.take_thrown(), 0, "nothing left this time");
         assert_eq!(input.feed.take_panicked(), None, "every call returned");
+    }
+
+    /// A consumer that does not take the placements is given no shape of their family: its
+    /// packages are never reshaped for lanes it never reads; one that takes them is (`frame.md`
+    /// amendment 71).
+    #[test]
+    fn a_consumer_without_the_placements_is_given_no_shape() {
+        for placements in [false, true] {
+            let wants = ConsumerWants {
+                key: ConsumerKey(name_key("scene")),
+                module: ModuleName("consumers_unit"),
+                tracks: ConsumerTracks::All,
+                placements,
+                channels: ChannelRanks::new(),
+            };
+            let (Some(images), Some(slots)) = (NonZeroU32::new(4), NonZeroU32::new(1)) else {
+                panic!("a reserve");
+            };
+            let mut reserve = ConsumerReserve::new(&wants, images, slots)
+                .unwrap_or_else(|error| panic!("{error}"));
+            reserve.grow(0, 4, 4);
+            let mut input = ImageInput::new(
+                OutputId::from_raw(0),
+                PublishedCopies::default(),
+                1,
+                (2, 1, (account(), 0)),
+            );
+            input.feed.reserve(2, 4);
+            input.consumers.push(ConsumerEntry {
+                consumer: Box::new(Panicky {
+                    wants,
+                    reserve,
+                    panics: Arc::new(AtomicBool::new(false)),
+                }),
+                place: 0,
+                generation: 0,
+                tracks: ConsumerTracks::All,
+                taking: Taking {
+                    key: 1,
+                    placements,
+                    channels: ChannelRanks::new(),
+                },
+                images: 0,
+                steps: 0,
+                short_image: false,
+                panic_said: false,
+            });
+            // A slot settled by a publication whose lanes hold 8 records: it asks that shape.
+            let mut slot = FrameSlot::new(TrackId::MAIN, 4);
+            let mut lanes = crate::publish::LaneReserve::default();
+            lanes.note_step(1, 8, account());
+            slot.publication_mut()
+                .transforms_mut()
+                .settle(&mut lanes, 4);
+            let mut case = FrameBuffer::new(account(), 8);
+            case.push(TransformRecord::default());
+            slot.publication_mut()
+                .transforms_mut()
+                .exchange_reserved(&mut case, &mut lanes);
+            assert!(slot.close_tick(SimClock::default()).is_ok());
+            input.taken.push(slot);
+            input.feed_consumers(SHOWN);
+            let reshape = input.consumers.first_mut().map(|entry| entry.reshape_now());
+            assert_eq!(reshape, Some(placements), "placements taken: {placements}");
+        }
     }
 
     /// The channel presented late holds its reserve and no more: a record past it is refused and

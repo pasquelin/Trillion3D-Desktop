@@ -458,15 +458,21 @@ mod tests {
     use super::*;
     use crate::compile::{CompileInput, compile};
     use crate::declare::{
-        ContributionId, DeclaredTextureDesc, Extent, ImportedTexture, PassSetBuilder, ReadStage,
-        Use,
+        ContributionId, DeclaredHistory, ImportedTexture, PassSetBuilder, ReadStage, Use,
     };
     use crate::image_tests::small_input;
-    use crate::nodes_tests::{Flat, Nothing};
+    use crate::test_kit::{Flat, Nothing, clear_pass, whole};
 
     /// The texture of rank `rank`.
     fn handle(rank: u32) -> TextureId {
         TextureId::from_raw(t3dd_base::test_support::handle_at(rank))
+    }
+
+    /// A contribution and its history `taa` of two layers, of the output's extent.
+    fn taa_history() -> (PassSetBuilder, DeclaredHistory) {
+        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+        let history = builder.history(name_key("taa"), &whole(TextureFormat::Rgba16Float), 2);
+        (builder, history)
     }
 
     /// The texture of rank `rank`, its view at the same index.
@@ -482,15 +488,7 @@ mod tests {
     /// taken as the layer now, the history read where it is written.
     #[test]
     fn each_case_names_the_objects_of_its_case() -> Result<(), RenderGraphError> {
-        let desc = DeclaredTextureDesc {
-            extent: Extent::OutputScaled { permille: 1_000 },
-            format: TextureFormat::Rgba16Float,
-            mips: 1,
-            layers: 1,
-            samples: 1,
-        };
-        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-        let history = builder.history(name_key("taa"), &desc, 2);
+        let (mut builder, history) = taa_history();
         let out = builder.import_texture(
             name_key("window"),
             ImportedTexture::Varying(vec![handle(10), handle(11)]),
@@ -501,9 +499,7 @@ mod tests {
         let before = pass.previous(history, ReadStage::Compute);
         pass.current(history);
         pass.record(Box::new(Nothing));
-        let mut pass = builder.pass(name_key("show"));
-        pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-        pass.record(Box::new(Nothing));
+        clear_pass(&mut builder, "show", out, Box::new(Nothing));
         let form = compile(&[builder.finish()?], &small_input(ApiFamily::Vulkan), &Flat)?;
         let layers = vec![texture(1), texture(2)];
         let objects = vec![layers.clone(), layers, vec![texture(10), texture(11)]];
@@ -541,15 +537,7 @@ mod tests {
     /// the history read at the layer it writes one image in three.
     #[test]
     fn a_pass_of_an_import_and_a_history_takes_each_at_its_turn() -> Result<(), RenderGraphError> {
-        let desc = DeclaredTextureDesc {
-            extent: Extent::OutputScaled { permille: 1_000 },
-            format: TextureFormat::Rgba16Float,
-            mips: 1,
-            layers: 1,
-            samples: 1,
-        };
-        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-        let history = builder.history(name_key("taa"), &desc, 2);
+        let (mut builder, history) = taa_history();
         let out = builder.import_texture(
             name_key("window"),
             ImportedTexture::Varying(vec![handle(10), handle(11), handle(12)]),
@@ -616,15 +604,7 @@ mod tests {
     /// never had.
     #[test]
     fn the_layers_of_a_new_history_are_laid_out_once() -> Result<(), RenderGraphError> {
-        let desc = DeclaredTextureDesc {
-            extent: Extent::OutputScaled { permille: 1_000 },
-            format: TextureFormat::Rgba16Float,
-            mips: 1,
-            layers: 1,
-            samples: 1,
-        };
-        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-        let history = builder.history(name_key("taa"), &desc, 2);
+        let (mut builder, history) = taa_history();
         let mut pass = builder.pass(name_key("resolve"));
         pass.previous(history, ReadStage::Compute);
         pass.current(history);
@@ -649,11 +629,9 @@ mod tests {
             }
         )));
         let mut builder = PassSetBuilder::new(ContributionId(2), 0);
-        let view = builder.texture(name_key("view"), &desc);
+        let view = builder.texture(name_key("view"), &whole(TextureFormat::Rgba16Float));
         builder.export_texture(view, Use::Sampled(ReadStage::Fragment))?;
-        let mut pass = builder.pass(name_key("draw"));
-        pass.color(view, LoadAction::Clear([0.0; 4]), StoreAction::Store);
-        pass.record(Box::new(Nothing));
+        clear_pass(&mut builder, "draw", view, Box::new(Nothing));
         let kept = compile(&[builder.finish()?], &small_input(ApiFamily::Vulkan), &Flat)?;
         let (cuts, _) = first_layouts(&kept, &[vec![texture(3)]]);
         assert_eq!(

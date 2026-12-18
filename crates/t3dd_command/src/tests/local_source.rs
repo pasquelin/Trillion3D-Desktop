@@ -244,11 +244,11 @@ fn a_local_source_past_its_answer_places_is_busy() -> Outcome {
     }
     let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
     let deposited = inbound.inbound.len();
-    let CallTicket::Ready(refused) =
-        local.call(&registry, CallRequest::json("demo.set", "{\"value\":9}"))
-    else {
-        return Err("the call past the places is refused at once".into());
-    };
+    let refused = local_at_once(
+        &registry,
+        &mut local,
+        CallRequest::json("demo.set", "{\"value\":9}"),
+    )?;
     assert_eq!(refused.error_code(), Some(codes::BUSY), "{refused:?}");
     assert_eq!(inbound.inbound.len(), deposited, "nothing deposited");
     assert_eq!(places_held(&registry, &local), capacity);
@@ -271,11 +271,11 @@ fn a_refused_deposit_gives_its_places_back() -> Outcome {
     while let CallTicket::Queued(_) =
         registry.call(&mut link, CallRequest::json("demo.set", "{\"value\":1}"))
     {}
-    let CallTicket::Ready(refused) =
-        local.call(&registry, CallRequest::json("demo.set", "{\"value\":2}"))
-    else {
-        return Err("the deposit is refused".into());
-    };
+    let refused = local_at_once(
+        &registry,
+        &mut local,
+        CallRequest::json("demo.set", "{\"value\":2}"),
+    )?;
     assert_eq!(refused.error_code(), Some(codes::BUSY), "{refused:?}");
     assert_eq!(places_held(&registry, &local), 0, "the places came back");
     local.close(&registry)?;
@@ -315,10 +315,7 @@ fn a_job_end_has_its_place() -> Outcome {
     let registry = local_registry(&settings())?;
     let runner = held_jobs(&registry);
     let (mut local, _) = open_local(&registry)?;
-    let CallTicket::Ready(pending) = local.call(&registry, CallRequest::json("demo.run", "{}"))
-    else {
-        return Err("the job answers `pending` at once".into());
-    };
+    let pending = local_at_once(&registry, &mut local, CallRequest::json("demo.run", "{}"))?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
     let job = pending.job.ok_or("the job of the call")?;
     // The `pending` given at once gave its place back: the end of the job keeps one.
@@ -344,20 +341,16 @@ fn a_local_job_end_is_kept_for_job_status() -> Outcome {
     let runner = held_jobs(&registry);
     let endpoint = super::endpoint_waits::count_endpoint_wakes(&registry);
     let (mut local, _) = open_local(&registry)?;
-    let pending = local
-        .call(&registry, CallRequest::json("demo.run", "{}"))
-        .ready()
-        .ok_or("at once")?;
+    let pending = local_at_once(&registry, &mut local, CallRequest::json("demo.run", "{}"))?;
     let job = pending.job.ok_or("the job of the call")?;
     // Another source, served by the endpoint, waits for the end of the job.
     let mut other = interface();
-    let waiting = registry
-        .call(
-            &mut other,
-            CallRequest::json(JOB_WAIT, &format!("{{\"id\":\"{job}\",\"wait_ms\":500}}")),
-        )
-        .ready()
-        .ok_or("now")?;
+    let waiting = called_at_once(
+        &registry,
+        &mut other,
+        JOB_WAIT,
+        &format!("{{\"id\":\"{job}\",\"wait_ms\":500}}"),
+    )?;
     assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
     assert_eq!(other.waits.len(), 1, "its wait is registered");
     runner.finish(&registry);
@@ -382,13 +375,12 @@ fn a_local_job_end_is_kept_for_job_status() -> Outcome {
     assert_eq!(answered.len(), 1, "the wait answered");
     assert!(other.waits.is_empty());
     // And `job.status` reads it.
-    let status = registry
-        .call(
-            &mut other,
-            CallRequest::json("job.status", &format!("{{\"id\":\"{job}\"}}")),
-        )
-        .ready()
-        .ok_or("at once")?;
+    let status = called_at_once(
+        &registry,
+        &mut other,
+        "job.status",
+        &format!("{{\"id\":\"{job}\"}}"),
+    )?;
     assert_eq!(status.status, Status::Done, "{status:?}");
     local.close(&registry)?;
     Ok(())
@@ -405,11 +397,11 @@ fn a_refused_or_expired_confirmation_has_its_place() -> Outcome {
         }))?;
         let _track = Track::open(&registry, TrackId::MAIN)?;
         let (mut local, _) = open_local(&registry)?;
-        let CallTicket::Ready(asked) =
-            local.call(&registry, CallRequest::json("demo.remove", "{}"))
-        else {
-            return Err("a person is asked at once".into());
-        };
+        let asked = local_at_once(
+            &registry,
+            &mut local,
+            CallRequest::json("demo.remove", "{}"),
+        )?;
         assert_eq!(
             asked.error_code(),
             Some(codes::NEEDS_CONFIRMATION),
@@ -451,10 +443,11 @@ fn a_refused_or_expired_confirmation_has_its_place() -> Outcome {
 fn a_command_that_may_end_on_an_event_takes_its_place() -> Outcome {
     let registry = local_registry(&settings())?;
     let (mut local, _) = open_local(&registry)?;
-    let answer = local
-        .call(&registry, CallRequest::json("gi.ender.run", "{}"))
-        .ready()
-        .ok_or("answered at once")?;
+    let answer = local_at_once(
+        &registry,
+        &mut local,
+        CallRequest::json("gi.ender.run", "{}"),
+    )?;
     assert_eq!(answer.status, Status::Done, "{answer:?}");
     assert_eq!(
         PLACES_SEEN.load(Ordering::Acquire),
@@ -558,10 +551,7 @@ fn command_status_lists_each_local_source() -> Outcome {
     let (mut busy, _) = open_local(&registry)?;
     busy.reserve_envelopes(&registry)?;
     queued_set(&registry, &mut busy, 2)?;
-    let page = registry
-        .call(&mut interface(), CallRequest::json("command.status", "{}"))
-        .ready()
-        .ok_or("at once")?;
+    let page = called_at_once(&registry, &mut interface(), "command.status", "{}")?;
     let page: serde_json::Value = serde_json::from_str(&page.to_json(&registry))?;
     let listed = page
         .pointer("/result/local_sources")
@@ -646,9 +636,13 @@ fn a_replay_answer_goes_to_its_script_not_to_a_local_place() -> Outcome {
         track.step(&registry);
         assert!(local.next_answer(&registry).is_some());
     }
-    let script = super::local::exported_script(
-        local.call(&registry, CallRequest::json("session.export_script", "{}")),
+    // An export reads the calls of its own source: the local one, the only one that called.
+    let exported = local_at_once(
+        &registry,
+        &mut local,
+        CallRequest::json("session.export_script", "{}"),
     )?;
+    let script = export_of(&exported)?.script;
     track.world.value = 0;
     // A replay by `script.run`: its calls come from the source of its run (`REPLAYED_SOURCE`),
     // never the number of the local source; their answers go to the box of the script, never to
@@ -722,10 +716,11 @@ fn a_source_let_go_has_its_leftovers_ended_at_the_next_sorting() -> Outcome {
     registry
         .subscribe(local.id(), &[topic])
         .ok_or("a subscription")?;
-    let CallTicket::Ready(asked) = local.call(&registry, CallRequest::json("demo.remove", "{}"))
-    else {
-        return Err("a person is asked".into());
-    };
+    let asked = local_at_once(
+        &registry,
+        &mut local,
+        CallRequest::json("demo.remove", "{}"),
+    )?;
     assert_eq!(asked.error_code(), Some(codes::NEEDS_CONFIRMATION));
     drop(local);
     // No opening of the place: the next sorting of events ends what it left.
@@ -816,10 +811,11 @@ fn a_local_source_of_another_registry_is_refused() -> Outcome {
     let registry = local_registry(&settings())?;
     let other = local_registry(&settings())?;
     let (mut local, _) = open_local(&registry)?;
-    let refused = local
-        .call(&other, CallRequest::json("demo.set", "{\"value\":1}"))
-        .ready()
-        .ok_or("refused at once")?;
+    let refused = local_at_once(
+        &other,
+        &mut local,
+        CallRequest::json("demo.set", "{\"value\":1}"),
+    )?;
     assert_eq!(refused.error_code(), Some(codes::INVALID_STATE));
     // A loop that empties it with the other registry ends at once.
     assert!(local.next_answer(&other).is_none());
@@ -1014,10 +1010,7 @@ fn a_close_counts_the_answers_never_read() -> Outcome {
     }
     track.step(&registry);
     local.close(&registry)?;
-    let page = registry
-        .call(&mut interface(), CallRequest::json("command.status", "{}"))
-        .ready()
-        .ok_or("at once")?;
+    let page = called_at_once(&registry, &mut interface(), "command.status", "{}")?;
     let page: serde_json::Value = serde_json::from_str(&page.to_json(&registry))?;
     let unread = page
         .pointer("/result/local_answers_unread")
@@ -1217,10 +1210,7 @@ fn the_end_of_a_job_sent_while_its_source_closes_is_kept_for_job_status() -> Out
     let registry = local_registry(&settings())?;
     let runner = held_jobs(&registry);
     let (mut local, _) = open_local(&registry)?;
-    let pending = local
-        .call(&registry, CallRequest::json("demo.run", "{}"))
-        .ready()
-        .ok_or("at once")?;
+    let pending = local_at_once(&registry, &mut local, CallRequest::json("demo.run", "{}"))?;
     let job = pending.job.ok_or("the job of the call")?;
     runner.finish(&registry);
     let slot = registry.local_place_of(local.id()).ok_or("its place")?;
@@ -1642,10 +1632,11 @@ fn a_source_let_go_leaves_nothing_to_the_next() -> Outcome {
         .ok_or("a subscription")?;
     queued_set(&registry, &mut local, 1)?;
     queued_set(&registry, &mut local, 2)?;
-    let CallTicket::Ready(asked) = local.call(&registry, CallRequest::json("demo.remove", "{}"))
-    else {
-        return Err("a person is asked".into());
-    };
+    let asked = local_at_once(
+        &registry,
+        &mut local,
+        CallRequest::json("demo.remove", "{}"),
+    )?;
     assert_eq!(asked.error_code(), Some(codes::NEEDS_CONFIRMATION));
     track.step(&registry);
     drop(local);
@@ -1665,10 +1656,7 @@ fn a_source_let_go_leaves_nothing_to_the_next() -> Outcome {
         "its answers counted never read"
     );
     next.close(&registry)?;
-    let page = registry
-        .call(&mut interface(), CallRequest::json("command.status", "{}"))
-        .ready()
-        .ok_or("at once")?;
+    let page = called_at_once(&registry, &mut interface(), "command.status", "{}")?;
     let page: serde_json::Value = serde_json::from_str(&page.to_json(&registry))?;
     assert!(
         page.pointer("/result/local_answers_late").is_some()

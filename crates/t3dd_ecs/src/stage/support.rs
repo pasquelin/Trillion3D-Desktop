@@ -96,7 +96,7 @@ pub const fn require_predicted<T: PredictedCopy>() {}
 )]
 pub trait PredictedResourceCopy {}
 
-impl<T: RollbackCopy> PredictedResourceCopy for T {}
+impl<T: RollbackCopy + Clone> PredictedResourceCopy for T {}
 
 /// What checks that a resource `predicted` copies, in a function the expansion never calls:
 /// the inherent method for a type `Copy`, found first; `RollbackCopied` otherwise (which the
@@ -109,15 +109,46 @@ impl<T: Copy> PredictedProbe<T> {
     pub fn copies(&self) {}
 }
 
+impl<T: Copy + Send + Sync + 'static> PredictedProbe<T> {
+    /// The copy of a resource `Copy` into the reserve of the photo (`ResourceCopy`): what the
+    /// function the derivation passes to `ResourceDecl::predicted_with` calls.
+    pub fn copy(
+        &self,
+        src: &dyn core::any::Any,
+        dst: Option<&mut dyn core::any::Any>,
+    ) -> Option<Box<dyn core::any::Any + Send + Sync>> {
+        crate::resource::copy_of_copy::<T>(src, dst)
+    }
+}
+
 /// The answer of `PredictedProbe` for a resource that is not `Copy`: it must be
 /// `RollbackCopy`, asked by the method itself, so that the message of the world is the one
 /// shown.
 pub trait RollbackCopied<T> {
+    /// The probe itself, by the trait: what the function the derivation passes calls first, so
+    /// that the trait it brings into scope is read whatever the resource.
+    fn probe(&self) -> &Self {
+        self
+    }
+
     /// A resource `RollbackCopy`.
     fn copies(&self)
     where
         T: PredictedResourceCopy,
     {
+    }
+
+    /// The copy of a resource `RollbackCopy` into the reserve of the photo: its reserve a clone
+    /// of the same capacity, each copy after it `copy_into`.
+    fn copy(
+        &self,
+        src: &dyn core::any::Any,
+        dst: Option<&mut dyn core::any::Any>,
+    ) -> Option<Box<dyn core::any::Any + Send + Sync>>
+    where
+        T: PredictedResourceCopy + RollbackCopy + Clone + Send + Sync + 'static,
+    {
+        crate::resource::copy_of_rollback_copy::<T>(src, dst)
     }
 }
 

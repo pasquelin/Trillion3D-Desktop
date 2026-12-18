@@ -6,14 +6,16 @@
 //! name each other by slot and by identity; every text lives in one buffer.
 
 use core::num::NonZeroU32;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_base::{FieldPath, RawHandle, STABLE_ID_TEXT_BYTES, StableId};
-use t3dd_collections::FastMap;
+use t3dd_collections::{BitSet, FastMap};
 use t3dd_command::Revision;
 use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
 use t3dd_reflect::Reflect;
 
 use crate::document::referrers::Referrers;
+use crate::document::snapshot::{ChangeWatch, IdPlace, MigratedOrigins};
 use crate::document::walk::renumber_held;
 use crate::format::syntax::SourceTree;
 use crate::format::syntax::value::to_u32;
@@ -62,6 +64,19 @@ pub(crate) mod flag {
     pub(crate) const SHARED_ORDER: u32 = 1 << 6;
     /// Every mark of a shared text: what the compaction clears.
     pub(crate) const SHARED: u32 = SHARED_TEXTS | SHARED_NAME | SHARED_ORDER;
+}
+
+/// Fixed (structure): the revision a reading gives its records: no change stamps it, the revisions of the document
+/// starting after it; a record at `AS_READ` is as its file had it (`scene.save.migrate`).
+pub(crate) const AS_READ: u64 = 0;
+
+/// The first revision a document carries, the revision `Revision(0)` says.
+const FIRST_REVISION: u64 = AS_READ + 1;
+
+/// The public revision of a raw one, counted from `FIRST_REVISION`; a record at `AS_READ` says
+/// the first.
+fn public_revision(raw: u64) -> Revision {
+    Revision(raw.saturating_sub(FIRST_REVISION))
 }
 
 /// One object: eighty bytes (its identity aligned on sixteen), its values in the columns.
@@ -173,6 +188,9 @@ pub(crate) struct Waste {
     pub(crate) unknown: usize,
     pub(crate) comments: usize,
     pub(crate) syntax: usize,
+    /// The bytes of the text of the syntax no entry holds any more: the values a path hint
+    /// replaced, weighed against the length of that text.
+    pub(crate) syntax_text: usize,
     /// Whether a copy shares texts with its source: the texts are then compacted at a save
     /// even without a dead room counted.
     pub(crate) shared: bool,
@@ -202,6 +220,10 @@ pub(crate) struct Work {
     pub(crate) syntax: SourceTree,
     /// The siblings whose order keys are renewed.
     pub(crate) siblings: Vec<u32>,
+    /// One copy per type of component, by the rank of its key, for a field written through a
+    /// copy of its component (`Document::set_field`): kept, so that a write of each frame
+    /// allocates nothing; dropped with the types (`Document::clear`).
+    pub(crate) scratch: Vec<Option<Box<dyn DetachedColumn>>>,
     /// The path of a field and a subject, for the walks of the references.
     pub(crate) walk_path: String,
     pub(crate) walk_subject: String,
@@ -220,6 +242,12 @@ pub(crate) struct Work {
     /// The spans of keys still to split, and a key being made.
     pub(crate) spans: Vec<(u32, u32)>,
     pub(crate) spread_key: String,
+    /// The records whose place in the hierarchy the end of a save under another path takes
+    /// again, the records whose ancestors it climbed (a bit each), and the places of the
+    /// identities written in the texts of an object it takes again (`take_renewed`).
+    pub(crate) kin: Vec<u32>,
+    pub(crate) climbed: BitSet,
+    pub(crate) id_places: Vec<IdPlace>,
     /// The buffers of the last compaction, kept for the next one.
     pub(crate) spare_texts: String,
     pub(crate) spare_links: Vec<Link>,
@@ -266,6 +294,14 @@ pub(crate) struct References {
     pub(crate) numbers: FastMap<StableId, u32>,
 }
 
+/// The number the next content of a document takes (`Document::generation`).
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// A number of content no document took before.
+pub(crate) fn fresh_generation() -> u64 {
+    NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)
+}
+
 /// The generation of a reference: the only one.
 const REFERENCE_GENERATION: NonZeroU32 = NonZeroU32::MIN;
 
@@ -297,9 +333,20 @@ impl References {
     /// a reference this table does not know stays as it is. `holds`: whether a value of its
     /// type can hold one (the fact its column keeps); when it cannot, nothing is walked.
     pub(crate) fn renumber(&self, value: &mut dyn Reflect, holds: bool, to: &mut References) {
+        self.renumber_mapped(value, holds, to, |id| id);
+    }
+
+    /// As `renumber`, each identity named given first to `map`: the identity `to` numbers.
+    pub(crate) fn renumber_mapped(
+        &self,
+        value: &mut dyn Reflect,
+        holds: bool,
+        to: &mut References,
+        map: impl Fn(StableId) -> StableId,
+    ) {
         renumber_held(value, holds, &mut |handle| {
             self.id_of_handle(handle)
-                .map_or(handle, |id| to.handle_of_id(id))
+                .map_or(handle, |id| to.handle_of_id(map(id)))
         });
     }
 }
@@ -361,11 +408,23 @@ pub struct Document {
     pub(crate) references: References,
     /// For each identity a value names, the values that name it.
     pub(crate) referrers: Referrers,
+    /// Its revision, counted from `AS_READ + 1`: the revision of a record that no change has
+    /// stamped since the reading stays `AS_READ`, whatever the order of `advance_revision` and
+    /// of the change (the mark « not touched » of `scene.save.migrate = touched`).
     pub(crate) revision: u64,
+    /// The text of each block migrated at the reading, as the file had it.
+    pub(crate) origins: MigratedOrigins,
     /// The room no live object uses any more.
     pub(crate) waste: Waste,
     /// The buffers of the changes and the lookups.
     pub(crate) work: Work,
+    /// The places of the objects changed since a save under another path that the session
+    /// follows took its copy: what the end of that save takes again from the document.
+    pub(crate) watch: ChangeWatch,
+    /// The number of the content of the document, drawn anew whenever it is made or replaced
+    /// whole (`new`, `clear`, `replace_with`), never the same twice in the process: a copy
+    /// taken before no longer stands for it (`take_renewed`).
+    pub(crate) generation: u64,
     /// A buffer is built again after a change when it has dead room and its length passes
     /// this factor times its live room (`scene.documents.compact_dead_factor`).
     pub(crate) compact_dead_factor: u32,
@@ -402,10 +461,13 @@ impl Document {
             tail: Vec::new(),
             references: References::default(),
             referrers: Referrers::default(),
-            revision: 0,
+            revision: FIRST_REVISION,
             waste: Waste::default(),
             work: Work::default(),
+            watch: ChangeWatch::default(),
+            generation: fresh_generation(),
             compact_dead_factor: SceneDocumentsSettings::default().compact_dead_factor,
+            origins: MigratedOrigins::default(),
             #[cfg(test)]
             steps: StepCount::default(),
         }
@@ -431,6 +493,7 @@ impl Document {
         self.columns.clear();
         self.work.copies.clear();
         self.work.columns.clear();
+        self.work.scratch.clear();
         self.aux.clear();
         self.kept.clear();
         self.unknown.clear();
@@ -441,10 +504,13 @@ impl Document {
         self.tail.clear();
         self.references.clear();
         self.referrers.clear();
-        self.revision = 0;
+        self.revision = FIRST_REVISION;
+        self.origins.clear();
         self.waste = Waste::default();
         self.work.renewed.clear();
         self.work.renewed_text.clear();
+        self.watch = ChangeWatch::default();
+        self.generation = fresh_generation();
     }
 
     // ---- the identity of the document ----
@@ -469,13 +535,13 @@ impl Document {
 
     /// The revision of the document: the change it is at.
     pub fn revision(&self) -> Revision {
-        Revision(self.revision)
+        public_revision(self.revision)
     }
 
     /// Moves the document to its next revision, which the next changes carry.
     pub fn advance_revision(&mut self) -> Revision {
         self.revision += 1;
-        Revision(self.revision)
+        self.revision()
     }
 
     // ---- objects ----
@@ -583,9 +649,25 @@ impl Document {
         self.record(slot).map(|record| record.descendants)
     }
 
+    /// The count of records, live or free: the places `live_at` takes.
+    pub(crate) fn record_count(&self) -> usize {
+        self.records.len()
+    }
+
+    /// The identity of the record at the place `at`, and the revision of its last change, when
+    /// it is live.
+    pub(crate) fn live_at(&self, at: usize) -> Option<(StableId, Revision)> {
+        let record = self
+            .records
+            .get(at)
+            .filter(|record| record.has(flag::LIVE))?;
+        Some((record.id, public_revision(record.revision)))
+    }
+
     /// The revision of the document at the last change of `slot`.
     pub fn object_revision(&self, slot: ObjectSlot) -> Option<Revision> {
-        self.record(slot).map(|record| Revision(record.revision))
+        self.record(slot)
+            .map(|record| public_revision(record.revision))
     }
 
     /// Whether `slot` is read only: its identity is twice in the document.

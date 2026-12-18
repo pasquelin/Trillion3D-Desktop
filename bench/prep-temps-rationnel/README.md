@@ -1,9 +1,9 @@
 # Banc — prep-temps-rationnel
 
-Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), demandé par la seconde passe de `docs/design/core.md` (§3.13 et §12, DEC-181) et lu
-aussi par `docs/design/frame.md` (§3.16, point 1). La demande fait foi :
-`docs/plan/P1-bancs-preparatoires/core.md`, « Banc neuf — `bench/prep-temps-rationnel/` ». Le
+Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la
+porte »), demandé par la seconde passe de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (§3.13 et §12, DEC-181) et lu
+aussi par `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` (§3.16, point 1). La demande fait foi :
+`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, « Banc neuf — `bench/prep-temps-rationnel/` ». Le
 banc ne mesure que des formules écrites d'après les phrases du design et la règle publique du
 code temporel ; il ne contient aucune logique du moteur et n'entre dans aucune crate. Aucun
 design de P1 n'étant validé, ces formules vivent dans le banc, comme prototypes de mesure.
@@ -364,7 +364,7 @@ Le résultat dit alors `"machine_at_rest": false` et pourquoi ; la fiche des chi
 | `published_values` (T3) | oui ou non | chaque valeur publique retrouvée dans les deux sens |
 | `ns_per_conversion` (T3) | ns | temps d'un passage sur les numéros tirés ÷ leur nombre, par sens ; médiane, quartiles, écart interquartile ; d'une série vide, chacun `null` (non mesuré) |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : banc préparatoire, aucune scène.
 

@@ -1,6 +1,6 @@
 //! The command of the preparatory bench `prep-scene-formats`: the forms and readers a large
 //! scene file may take, and what a safe save costs, on the measuring machine (README.md of the
-//! bench, questions Q-SC1 to Q-SC7 of `docs/plan/P1-bancs-preparatoires/scene.md`).
+//! bench, questions Q-SC1 to Q-SC7 of `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/021-bancs-preparatoires-scene.md`).
 //!
 //! From the root of the repository:
 //!
@@ -1008,7 +1008,7 @@ fn peak_runs(runner: &Runner, p: &Params, n: u64, case: &str) -> Result<Value, S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::{self, pinned_profile_mismatch};
+    use bench_runner::test_support::{self, pinned_profile_mismatch, toolchain_mismatch};
 
     #[test]
     fn the_parser_winnow_is_the_locked_one() {
@@ -1029,31 +1029,11 @@ mod tests {
     #[test]
     fn both_projects_take_the_toolchain_of_the_root_and_refuse_an_unused_dependency() {
         let toolchain = include_str!("../../../rust-toolchain.toml");
-        let channel = toolchain
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("channel = "))
-            .map(|c| c.trim_matches('"'))
-            .unwrap_or("");
-        // `1.100.0` gives `1.100`, the form of `rust-version`.
-        let minor: Vec<&str> = channel.split('.').take(2).collect();
-        assert_eq!(minor.len(), 2, "{channel}");
-        let rust_version = format!("\nrust-version = \"{}\"\n", minor.join("."));
         for (name, manifest) in [
             ("Cargo.toml", include_str!("../Cargo.toml")),
             ("work/Cargo.toml", include_str!("../work/Cargo.toml")),
         ] {
-            assert!(manifest.contains(&rust_version), "{name}: {rust_version}");
-            let cargo_lints = manifest
-                .split("\n[lints.cargo]\n")
-                .nth(1)
-                .and_then(|rest| rest.split("\n[").next())
-                .unwrap_or("");
-            assert!(
-                cargo_lints
-                    .lines()
-                    .any(|l| l.trim() == "unused_dependencies = \"deny\""),
-                "{name}"
-            );
+            assert_eq!(toolchain_mismatch(name, manifest, toolchain), None);
         }
     }
 
@@ -1093,30 +1073,6 @@ mod tests {
                        602948424  peak memory footprint\n";
         assert_eq!(peak_of(report), Some((602_948_424, 603_668_480)));
         assert_eq!(peak_of("nothing"), None);
-    }
-
-    #[test]
-    fn the_builds_take_turns_and_share_the_samples() {
-        assert_eq!(
-            bench_runner::variant_order(2, 0).collect::<Vec<_>>(),
-            vec![0, 1]
-        );
-        assert_eq!(
-            bench_runner::variant_order(2, 1).collect::<Vec<_>>(),
-            vec![1, 0]
-        );
-        assert_eq!(
-            (0..3)
-                .map(|r| bench_runner::share_of_run(15, 3, r))
-                .sum::<u64>(),
-            15
-        );
-        assert_eq!(
-            (0..2)
-                .map(|r| bench_runner::share_of_run(15, 2, r))
-                .collect::<Vec<_>>(),
-            vec![8, 7]
-        );
     }
 
     #[test]

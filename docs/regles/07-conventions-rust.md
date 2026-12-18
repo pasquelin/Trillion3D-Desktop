@@ -8,17 +8,17 @@
 - Documentation de développement (`docs/`, hors `docs/help/`) : français. Elle est
   provisoire : elle sera supprimée quand le travail sera fait (DEC-059).
 - Documentation d'utilisation (`docs/help/`) : anglais. Elle sera traduite plus tard,
-  en une session dédiée. Elle ne cite jamais Unreal.
+  en une session dédiée. Elle ne cite jamais l'app de référence.
 - Code, identifiants, commentaires, rustdoc, messages de commit : anglais.
 - **Nos noms, partout.** Crates, fichiers, modules, types, fonctions, variables,
-  commandes, formats, messages : rien ne porte un nom venu d'Unreal, même adapté ou
-  traduit, et rien dans le code ne fait référence à Unreal, pas même un commentaire
+  commandes, formats, messages : rien ne porte un nom venu de l'app de référence, même adapté ou
+  traduit, et rien dans le code ne fait référence à l'app de référence, pas même un commentaire
   (règle n°1, DEC-018). Un nom dit ce que la chose fait. Seule exception : l'outil de
   conformité, qui doit nommer ce qu'il cherche — ses motifs de recherche et les commentaires
   qui les expliquent, dans le seul fichier `tools/conformity/src/vocabulary_patterns.rs`
   (confirmé par le mainteneur, DEC-119) ; et ses gabarits (`tools/conformity/templates/`),
   qui sont le texte des documents de développement qu'ils produisent
-  (`docs/design/workspace.md`, §15.7 et amendement 15, point 10).
+  (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, §15.7 et amendement 15, point 10).
 - Les termes génériques du métier sont permis : ils n'appartiennent à personne.
 - **Rien en dur.** Aucun nombre littéral nu sur une valeur de comportement, de qualité, de
   coût ou de limite : c'est un réglage déclaré, avec un défaut (règle n°4). Les rares
@@ -30,7 +30,7 @@
 |-------|------|
 | Petites crates, une responsabilité chacune. Préfixe `t3dd_`. | D14 |
 | Chaque fonctionnalité du moteur est un module que le projet choisit (DEC-101). Non choisi : il n'est ni compilé dans le jeu livré, ni chargé. Choisi mais éteint pendant le jeu : il ne coûte rien — aucun système ordonnancé, aucune mémoire, aucune ressource GPU. Le socle (ce dont tout dépend) est la seule partie toujours présente ; `core.md` dit ce qui en fait partie. Un nouveau projet part d'un jeu de modules actifs par défaut : son auteur retire, il n'a pas tout à activer. | D14, D16 |
-| Dépendances acycliques, en couches (`docs/architecture/crates.md`). Une crate ne dépend que de crates de sa couche ou d'une couche inférieure, sans cycle. | D14 |
+| Dépendances acycliques, en couches (`docs/regles/16-decoupage-en-crates.md`). Une crate ne dépend que de crates de sa couche ou d'une couche inférieure, sans cycle. | D14 |
 | Pas de génériques dans les API publiques entre crates, sauf justification dans le design. Préférer types concrets, traits objets aux frontières froides, fonctions non génériques qui délèguent. | D14 |
 | Les macros procédurales vivent dans des crates `*_macros` séparées et légères. | D14, D5 |
 | Code propre à une plateforme isolé par `cfg(target_os)` dans des modules dédiés, jamais dispersé. | — |
@@ -135,7 +135,7 @@ solution est possible sans lui. Trois écrits précèdent donc tout `unsafe` :
 | 3 | Ce que l'`unsafe` enveloppe | Les appels ou le point exact, et l'invariant qui les rend sûrs. |
 
 Ils s'écrivent dans le design, section « Frontières non Rust ». En P0, qui n'a pas de
-design à valider, ils s'écrivent dans `docs/design/workspace.md`. Sans eux, pas
+design à valider, ils s'écrivent dans `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`. Sans eux, pas
 d'`unsafe` : la relecture de conformité le relève comme un écart.
 
 Une solution sans `unsafe` qui existe mais fait moins bien se dit aussi : ce qu'elle
@@ -164,7 +164,7 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
 - Tests unitaires dans la crate, à côté du code.
 - Un exemple exécutable par chantier dans `examples/`, lançable et pilotable depuis le
   terminal.
-- Les bancs vivent dans `bench/`, chacun avec sa fiche (`docs/gabarits/banc.md`).
+- Les bancs vivent dans `bench/`, chacun avec sa fiche (`docs/regles/gabarits/banc.md`).
 - Un correctif de bug arrive avec le test qui l'aurait attrapé.
 - **Les aides d'essai partagées entre crates** (décision du conducteur du 2026-12-06, versée par
   `commandes.md` amendement 50, `ordonnanceur.md` amendement 40, `reglages.md` amendement 29 et
@@ -201,7 +201,7 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   `t3dd_gpu_metal`, qui y prennent la borne d'une attente (`TEST_WAIT_LIMIT`) ; les essais en
   version optimisée se jouent par le profil `test-optimized`, qui garde les assertions ; jamais
   dans le livré, l'option n'étant demandée que par une déclaration de `[dev-dependencies]`
-  (décision du mainteneur du 2026-12-12, par questionnaire : « Oui, comme Unreal » ; `core.md`
+  (décision du mainteneur du 2026-12-12, par questionnaire : « Oui, comme l'app de référence » ; `core.md`
   amendement 69 point 7 ; décision du mainteneur du 2026-12-12, par questionnaire : « Resserrer à
   la seule durée » et « Corriger la phrase ») ; (6) l'option `self-test` de `t3dd_editor` et celle de
   `t3dd_controls` qu'elle allume (l'auto-essai de l'éditeur, ses modules `selftest` et
@@ -230,7 +230,7 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   `P1(ecs): add archetype storage`.
 - Deux lots ne modifient jamais le même fichier (section « Découpage en lots » du design).
 - Une livraison de code passe par une relecture complète avant d'être rendue (DEC-078,
-  `docs/agents/README.md`). Ses corrections reviennent à l'implémenteur, qui les committe
+  `docs/regles/12-lancer-les-agents.md`). Ses corrections reviennent à l'implémenteur, qui les committe
   sur la branche du lot.
 - Rien n'est fusionné sans relecture complète, sans relecture de conformité, ni sans
   passer `tools/check.sh`, qui comprend le contrôle de conformité (étape `conformity`). Un lot relu est

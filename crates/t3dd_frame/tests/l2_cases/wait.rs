@@ -23,6 +23,18 @@ fn helpers(scheduler: &Scheduler, helpers: u32, window: usize) -> HelperSleepWai
     }
 }
 
+/// A waiter of one helper on `scheduler`, which sleeps in slices of `slice`, once that helper
+/// is free.
+fn sliced_helper(scheduler: &Scheduler, slice: NanoDuration) -> HelperSleepWaiter {
+    let waiter =
+        match HelperSleepWaiter::with_sleep(scheduler, 1, HelperSleep::Slices, slice, wakes(16)) {
+            Ok(waiter) => waiter,
+            Err(error) => panic!("{error}"),
+        };
+    wait_for("the helper free", || waiter.helpers_idle() == 1);
+    waiter
+}
+
 /// Waits to `deadline`, again when a wake comes first: what a wait at its deadline gives.
 fn wait_to(waiter: &mut dyn ConductorWaiter, clock: MonotonicClock, deadline: Nanos) {
     while waiter.wait_until(Some(deadline)) == WakeCause::Woken && clock.now() < deadline {}
@@ -257,18 +269,8 @@ fn helper_sleep_waiter_without_a_free_helper_keeps_its_deadline() {
         let clock = scheduler.clock();
         // One helper, whose slices are long: once busy, it stays so a while.
         let slice = NanoDuration(1_000 * MS);
-        let mut waiter = match HelperSleepWaiter::with_sleep(
-            &scheduler,
-            1,
-            HelperSleep::Slices,
-            slice,
-            wakes(16),
-        ) {
-            Ok(waiter) => waiter,
-            Err(error) => panic!("{error}"),
-        };
+        let mut waiter = sliced_helper(&scheduler, slice);
         // The one helper is free, and serves a short wait.
-        wait_for("the helper free", || waiter.helpers_idle() == 1);
         wait_to(
             &mut waiter,
             clock,
@@ -310,18 +312,8 @@ fn sliced_helpers_keep_time_and_end_within_a_slice() {
         let scheduler = one_worker();
         let clock = scheduler.clock();
         let slice = NanoDuration(20 * MS);
-        let mut waiter = match HelperSleepWaiter::with_sleep(
-            &scheduler,
-            1,
-            HelperSleep::Slices,
-            slice,
-            wakes(16),
-        ) {
-            Ok(waiter) => waiter,
-            Err(error) => panic!("{error}"),
-        };
+        let mut waiter = sliced_helper(&scheduler, slice);
         // On time across several slices, served by the helper.
-        wait_for("the helper free", || waiter.helpers_idle() == 1);
         wait_to(
             &mut waiter,
             clock,

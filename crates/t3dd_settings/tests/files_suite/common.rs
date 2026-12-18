@@ -13,7 +13,7 @@ use t3dd_reflect::Reflect;
 #[cfg(feature = "author-files")]
 use t3dd_settings::PROJECT_FILE;
 use t3dd_settings::file::{FileLimits, KeptEntries, parse_player_file, write_player_file};
-use t3dd_settings::test_support::{atlas_edge_rule, interned, setting_key};
+use t3dd_settings::test_support::{atlas_edge_rule, freeze, interned, setting_key};
 use t3dd_settings::{
     Address, DeclIndex, EntryValue, FileError, FileLayer, FileOrigin, KeyedSetting,
     ParsedSettingsFile, PreparedSource, RegistrySettings, SettingList, SettingValue, Settings,
@@ -222,10 +222,7 @@ pub fn registry(files: Vec<ParsedSettingsFile>) -> SettingsRegistry {
     for file in files {
         builder.add_source_file(file);
     }
-    match builder.freeze() {
-        Ok((registry, _)) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    }
+    freeze(builder)
 }
 
 /// The registry's own settings, as they are by default.

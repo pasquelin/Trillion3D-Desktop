@@ -1,0 +1,12 @@
+# reglages — amendement 21
+Index : [reglages.md](163-reglages-sommaire-et-validation.md) · [amendements](../../P1/001-core/README.md)
+
+**Amendement 21 (2026-11-29, validé par DEC-233)** : ce que les arrêts de l'auteur de `core-L6` (la crate des modules) demandent à ce design (`core.md` amendement 25 points 37 à 53) : les copies publiées d'un module vivent avec le monde, un seul preneur des ensembles changés par lot, un défaut de clé venu du manifeste d'un module, un ensemble changé lu par son rang. Le statut et le bloc « Validation » ne changent pas. **Conformité du 2026-11-29 : non conforme** (avec `core.md` amendement 25 points 37 à 53 : quatre bloquants, treize majeurs) ; un architecte reprend ces lignes : seul ce que la reprise confirme se code. **Repris le 2026-11-29 : `core.md` amendement 25 points 56 à 84.**
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | (A9 de `core-L6`, 2026-11-29 ; `core.md` amendement 25 point 50) **retire** l'exigence « copies publiées insérées au `start` d'un module et retirées à son `stop` » (§14, ligne `core-L6`) ; dans le tableau du §3.9, la ligne « un module démarre » devient « un module démarre : rien à insérer, ses copies sont dans chaque monde depuis sa naissance ; `install` les lit » ; au §6, la durée de vie des copies publiées devient « tant que le monde vit » | §3.9, §6, §14 |
+| 2 | (`core.md` amendement 25 point 46) **un seul preneur de `take_changed_sets` par lot** : dans un hôte qui a des pistes, le nœud S3 ; dans la boucle de service sans piste (`core-L7a`), cette boucle. Aucun changement de code du service | §3.10, §4 |
+| 3 | (`core.md` amendement 25 point 42) **le défaut d'une clé peut venir du manifeste d'un module** : texte d'origine `manifest: <clé du manifeste>` (ici `manifest: initial-state`), avec le module dans `KeyDefault::module` ; `setting.coverage.check` ne cherche pas de constante pour une telle clé et la range sous la sorte « manifeste » ; le schéma, le manuel généré et `setting.describe` disent la même origine. Lot : `core-L6`, exception sur le seul fichier de `t3dd_settings` qui fait la jointure des défauts de clé (l'auteur le nomme) | §3.3, §3.15 |
+| 4 | (`core.md` amendement 25 point 46, performance) `SettingsRegistry::changed_set(&self, rank: usize) -> Option<(&'static SettingSetDecl, &FieldBits, &dyn SettingSetValue)>` : un ensemble changé par son rang, une lecture, sans parcours. Test `a_changed_set_is_read_by_its_rank`. Lot : `core-L6`, exception sur `crates/t3dd_settings/src/registry/mod.rs`, cette seule lecture | §4 |
+

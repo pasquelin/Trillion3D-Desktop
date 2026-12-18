@@ -418,7 +418,7 @@ pub struct Focus(pub u32);
 
 static FOCUS_PREDICTED: ComponentSet = ComponentSet {
     module: "ui",
-    components: &[&ComponentDecl::of_cloneable::<Focus>().predicted()],
+    components: &[&ComponentDecl::of_cloneable::<Focus>().predicted::<Focus>()],
 };
 
 static FOCUS: ComponentSet = ComponentSet {
@@ -428,7 +428,9 @@ static FOCUS: ComponentSet = ComponentSet {
 
 static FOCUS_RESOURCE_PREDICTED: ResourceSet = ResourceSet {
     module: "ui",
-    resources: &[&ResourceDecl::of::<Focus>().predicted()],
+    resources: &[
+        &ResourceDecl::of::<Focus>().predicted_with(t3dd_ecs::resource::copy_of_copy::<Focus>)
+    ],
     events: &[],
 };
 
@@ -449,7 +451,9 @@ macro_rules! fold {
 
 fold!(
     FOLD_PREDICTED,
-    ComponentDecl::of_cloneable::<Fold>().cosmetic().predicted()
+    ComponentDecl::of_cloneable::<Fold>()
+        .cosmetic()
+        .predicted::<Fold>()
 );
 fold!(
     FOLD_REPLICATED,
@@ -472,7 +476,7 @@ fold!(
 fold!(
     FOLD_LINK_PREDICTED,
     ComponentDecl::of_cloneable::<Fold>()
-        .predicted()
+        .predicted::<Fold>()
         .with_relation(RelationDecl::unordered(
             RelationTargets::One,
             OnTargetDestroyed::Remove,

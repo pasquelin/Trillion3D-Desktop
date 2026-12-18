@@ -7,7 +7,7 @@ use t3dd_command::{Status, StoragePath, StorageRoot};
 use t3dd_settings::commands::forms::{
     CheckResult, DiffResult, ExportResult, GetResult, ImportResult,
 };
-use t3dd_settings::commands::forms::{FactList, FactsResult, FileList, FileWritten};
+use t3dd_settings::commands::forms::{FactList, FactsResult, FileList};
 #[cfg(feature = "author-files")]
 use t3dd_settings::commands::forms::{MachineCheck, SettingState};
 use t3dd_settings::fact_names;
@@ -17,7 +17,7 @@ use t3dd_settings::{FactSet, FactValue, SettingsEntry};
 
 use t3dd_base::NS_PER_MS;
 
-use crate::host::{Host, Start, queued, value};
+use crate::host::{Host, Start, queued, reloaded_unchanged, value};
 use crate::plain_hosts::player_host;
 use t3dd_settings::commands::commands::{
     ClearCommand, CoverageCheckCommand, DiffCommand, ExportCommand, FactClearCommand,
@@ -571,10 +571,7 @@ fn an_import_counts_what_its_swap_poses() -> Outcome {
 #[test]
 fn a_file_of_the_player_read_again_unchanged_swaps_nothing() -> Outcome {
     let mut host = saved_six(None);
-    let reload = host.run(FileReloadCommand::NAME, "{}");
-    assert_eq!(reload.status, Status::Done, "{reload:?}");
-    let reload = reload.result_as::<FileWritten>().ok_or("the files")?;
-    assert_eq!(reload.changed, 0, "{reload:?}");
+    reloaded_unchanged(&mut host)?;
     Ok(())
 }
 

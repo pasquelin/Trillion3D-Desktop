@@ -14,7 +14,7 @@ use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_while, until_within};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_command::Registry;
-use t3dd_ecs::spatial::PropagationCosts;
+use t3dd_frame::commands::{FRAME_SET, StatusBoard};
 use t3dd_frame::conductor::{
     FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, WaitChange, WaitMethod,
 };
@@ -31,6 +31,7 @@ use t3dd_tasks::{ExclusiveOutcome, RunInput, TaskContext, TaskFault};
 
 use super::boundary::AWAKE;
 use super::commands::{project_write, test_commands, test_settings_service};
+use super::home_settings::{FACADE_MEASURE, wait_calibrated};
 use super::trial::{
     SECOND, add_served_track, add_track, install_born, main_settings, play, service_graph,
 };
@@ -72,6 +73,15 @@ pub(crate) fn two_tracks_of(
     two_tracks_with(sets, prepare, fanout, &[StepSystem::core(&SECOND)], |rig| {
         service_graph(rig, ServiceTemplate::track())
     })
+}
+
+/// The registry of the commands `frame.*` reading the status board `rig` publishes to.
+pub(crate) fn status_registry(rig: &mut Rig) -> Registry {
+    let (board, reader) = StatusBoard::new();
+    let status = t3dd_command::test_support::test_registry(&[&FRAME_SET], vec![Box::new(reader)])
+        .unwrap_or_else(|said| panic!("{said}"));
+    rig.conductor.set_status_board(Some(Box::new(board)));
+    status
 }
 
 /// `two_tracks_of`, the systems of the steps of the second track `systems`, its graph of
@@ -569,24 +579,24 @@ fn service_does_not_stop_other_tracks() {
     });
 }
 
+/// Two tracks of `two_tracks`, settled at the instant they start, once the scheduler has
+/// calibrated its wake: the rig, the main track, the other and that instant.
+fn calibrated_two_tracks() -> (Rig, TrackId, TrackId, Nanos) {
+    let (mut rig, main, other) = two_tracks(|_| {}, None);
+    let start = rig.conductor.time();
+    rig.settle(start);
+    wait_calibrated(&rig);
+    (rig, main, other, start)
+}
+
 #[test]
 fn propagation_costs_reach_each_world_once() {
     within(|| {
-        let (mut rig, main, other) = two_tracks(|_| {}, None);
-        let start = rig.conductor.time();
-        rig.settle(start);
-        wait_for("the calibrated wake", || {
-            rig.scheduler.wake_cost().is_some()
-        });
+        let (mut rig, main, other, start) = calibrated_two_tracks();
         let lots = |rig: &Rig| [main, other].map(|track| service_lots(rig, track));
         let before = lots(&rig);
         // A measure of the facade, completed by the conductor with its workers and the wake.
-        rig.conductor.set_propagation_costs(PropagationCosts {
-            dirty_trees_ns: 1.0,
-            levels_ns: 1.0,
-            workers: 0,
-            wake_ns: 0.0,
-        });
+        rig.conductor.set_propagation_costs(FACADE_MEASURE);
         play(&mut rig, start, 1..8);
         let frame = rig.scheduler.worker_counts().frame;
         assert!(
@@ -610,18 +620,8 @@ const MORE_FRAME_WORKERS: u32 = 3;
 #[test]
 fn propagation_costs_follow_the_frame_workers() {
     within(|| {
-        let (mut rig, _main, _other) = two_tracks(|_| {}, None);
-        let start = rig.conductor.time();
-        rig.settle(start);
-        wait_for("the calibrated wake", || {
-            rig.scheduler.wake_cost().is_some()
-        });
-        rig.conductor.set_propagation_costs(PropagationCosts {
-            dirty_trees_ns: 1.0,
-            levels_ns: 1.0,
-            workers: 0,
-            wake_ns: 0.0,
-        });
+        let (mut rig, _main, _other, start) = calibrated_two_tracks();
+        rig.conductor.set_propagation_costs(FACADE_MEASURE);
         play(&mut rig, start, 1..4);
         assert_eq!(
             rig.conductor.propagation_costs().map(|costs| costs.workers),
@@ -652,20 +652,10 @@ fn propagation_costs_follow_the_frame_workers() {
 #[test]
 fn propagation_costs_are_taken_back_under_two_frame_workers() {
     within_alone(|| {
-        let (mut rig, main, other) = two_tracks(|_| {}, None);
-        let start = rig.conductor.time();
-        rig.settle(start);
-        wait_for("the calibrated wake", || {
-            rig.scheduler.wake_cost().is_some()
-        });
+        let (mut rig, main, other, start) = calibrated_two_tracks();
         let refused = "the costs of the propagation were refused by a world";
         let refused_before = journal_lines_after(0, t3dd_frame::CHANNEL, refused);
-        rig.conductor.set_propagation_costs(PropagationCosts {
-            dirty_trees_ns: 1.0,
-            levels_ns: 1.0,
-            workers: 0,
-            wake_ns: 0.0,
-        });
+        rig.conductor.set_propagation_costs(FACADE_MEASURE);
         play(&mut rig, start, 1..4);
         assert!(rig.conductor.propagation_costs().is_some(), "given at two");
         let lots = |rig: &Rig| [main, other].map(|track| service_lots(rig, track));

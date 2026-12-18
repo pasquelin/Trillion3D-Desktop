@@ -4,7 +4,6 @@
 //! the lot emits. Every test ends within a bound of time, or fails.
 
 mod applied;
-mod graph_slot;
 mod l5_common;
 mod l5_events;
 mod l5_graphs;
@@ -867,6 +866,34 @@ fn topology_reread_asks_the_facade() {
         assert_eq!(asked.status, Status::Done, "{:?}", asked.error);
         assert!(scheduler.take_reread_request());
         assert!(!scheduler.take_reread_request());
+    });
+}
+
+/// Rereadings closed by the host (the levels of the cores given): the dry run reads nothing
+/// and says why, the call asks nothing.
+#[test]
+fn topology_reread_closed_reads_nothing() {
+    within(|| {
+        let scheduler = start(&test_config(), &one_level(2));
+        scheduler.close_rereads();
+        let registry = registry(Some(&scheduler));
+        let plan = call(
+            &registry,
+            CallRequest::json(TaskTopologyRereadCommand::NAME, "{}").dry_run(),
+        );
+        let Some(plan) = plan.result_as::<Plan>() else {
+            panic!("the dry run gives its plan: {:?}", plan.error);
+        };
+        assert!(
+            plan.summary.contains("never read again") && plan.changes.is_empty(),
+            "{plan:?}"
+        );
+        let asked = call(
+            &registry,
+            CallRequest::json(TaskTopologyRereadCommand::NAME, "{}"),
+        );
+        assert_eq!(asked.status, Status::Done, "{:?}", asked.error);
+        assert!(!scheduler.take_reread_request(), "no rereading asked");
     });
 }
 

@@ -7,10 +7,7 @@ use std::sync::Mutex;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Outcome, allocations_of};
 
-use super::common::{
-    Inert, closed, commands, install_launch, prepared_host, present, scheduler, switch_and_serve,
-    values, world,
-};
+use super::common::{Bench, Inert, install_launch, present, switch_and_serve, values};
 use t3dd_base::{EngineError, ModuleName, MonotonicClock, NO_MODULES};
 use t3dd_module::{
     FactOutbox, ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PreparedModule,
@@ -70,9 +67,7 @@ static P_FACADE: PresentModule = present("facade", &[], &FACADE);
 /// was handed is of its module; the refused fact never reaches the board.
 #[test]
 fn a_fact_not_declared_is_refused() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let host = prepared_host(&[&P_FACADE], true, &scheduler, &commands)?;
+    let bench = Bench::prepared(&[&P_FACADE], true)?;
     let seen = core::mem::take(&mut *SEEN.locked());
     let [(module, given, refused)] = &seen[..] else {
         panic!("one preparation: {}", seen.len());
@@ -84,10 +79,9 @@ fn a_fact_not_declared_is_refused() -> Outcome {
         Some(codes::FACT_NOT_DECLARED)
     );
     let mut taken = FactSet::new();
-    host.board().take_facts(&mut taken);
+    bench.host.board().take_facts(&mut taken);
     assert_eq!(taken.get(NOT_DECLARED), &FactValue::Absent);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -120,10 +114,8 @@ static P_PUBLISHER: PresentModule = present("facade", &[], &PUBLISHER);
 /// nothing waits; the outbox kept beyond the preparation publishes again, the last value wins.
 #[test]
 fn a_fact_published_reaches_the_registry() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let host = prepared_host(&[&P_PUBLISHER], true, &scheduler, &commands)?;
-    let board = host.board();
+    let bench = Bench::prepared(&[&P_PUBLISHER], true)?;
+    let board = bench.host.board();
     assert!(board.facts_pending());
     let mut taken = FactSet::new();
     board.take_facts(&mut taken);
@@ -143,11 +135,8 @@ fn a_fact_published_reaches_the_registry() -> Outcome {
     assert!(board.facts_pending());
     board.take_facts(&mut taken);
     assert_eq!(taken.get(GIVEN), &FactValue::Text(Box::from("later")));
-    scheduler.stop();
-    drop(commands);
-    drop(board);
-    drop(kept);
-    assert!(closed(host), "the host kept its board");
+    drop((board, kept));
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -160,13 +149,10 @@ pub(super) static P_SILENT: PresentModule = present("facade", &[], &SILENT);
 /// allocation, nothing taken.
 #[test]
 fn nothing_published_costs_one_load() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_SILENT], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
-    let board = host.board();
+    let mut bench = Bench::prepared(&[&P_SILENT], true)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
+    let board = bench.host.board();
     let mut taken = FactSet::new();
     let mut pending = false;
     let counted = allocations_of!(|| {
@@ -178,10 +164,8 @@ fn nothing_published_costs_one_load() -> Outcome {
     assert!(!pending, "a box waits with nothing published");
     assert_eq!(counted, 0);
     assert!(taken.is_empty());
-    scheduler.stop();
-    drop(commands);
     drop(board);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -271,17 +255,14 @@ static P_OUTBOX_KEEPER: PresentModule = present("facade", &[], &OUTBOX_KEEPER);
 /// stop is dropped with its box: the fact goes absent; the outbox of the next life publishes.
 #[test]
 fn a_fact_published_after_stop_is_refused() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_OUTBOX_KEEPER], true, &scheduler, &commands)?;
-    let board = host.board();
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::prepared(&[&P_OUTBOX_KEEPER], true)?;
+    let board = bench.host.board();
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     let first = KEPT_BY_LIFE.locked().remove(0);
     first.publish(GIVEN, FactValue::Text(Box::from("before the stop")))?;
     assert!(board.facts_pending());
-    switch_and_serve(&mut host, &mut ctx, "facade", false)?;
+    switch_and_serve(&mut bench.host, &mut ctx, "facade", false)?;
     let refused = first.publish(GIVEN, FactValue::Text(Box::from("after the stop")));
     assert_eq!(
         refused.err().map(|error| error.code),
@@ -296,7 +277,7 @@ fn a_fact_published_after_stop_is_refused() -> Outcome {
         "the box of a stopped life was not emptied"
     );
 
-    switch_and_serve(&mut host, &mut ctx, "facade", true)?;
+    switch_and_serve(&mut bench.host, &mut ctx, "facade", true)?;
     let second = KEPT_BY_LIFE.locked().remove(0);
     assert_eq!(
         first
@@ -309,10 +290,7 @@ fn a_fact_published_after_stop_is_refused() -> Outcome {
     second.publish(GIVEN, FactValue::Text(Box::from("next life")))?;
     board.take_facts(&mut taken);
     assert_eq!(taken.get(GIVEN), &FactValue::Text(Box::from("next life")));
-    scheduler.stop();
-    drop(commands);
-    drop(board);
-    drop((first, second));
-    assert!(closed(host), "the host kept its board");
+    drop((board, first, second));
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }

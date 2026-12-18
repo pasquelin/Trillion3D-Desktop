@@ -306,18 +306,23 @@ fn interpolation_turns_within_half_a_degree() {
     assert!(worst <= 0.5, "the worst error of the turn: {worst}°");
 }
 
-#[test]
-fn interpolation_counts_an_image_past_the_steps_and_extrapolates_one_step() {
-    let mut interpolation = CpuInterpolation::new(TrackId::MAIN, account(), 1, SLOT_STEPS);
-    interpolation.set_extrapolate_max_ticks(1);
-    let mut out = FrameBuffer::new(account(), 1);
-    interpolation.apply(&slot_of(
+/// A slot from step 0 of two steps: member 0 shown at the origin, then moved to 4 on x.
+fn two_step_slot() -> FrameSlot {
+    slot_of(
         0,
         &[
             vec![member_record(0, flags::CPU_IN, [0.0; 3], Quat::IDENTITY)],
             vec![member_record(0, 0, [4.0, 0.0, 0.0], Quat::IDENTITY)],
         ],
-    ));
+    )
+}
+
+#[test]
+fn interpolation_counts_an_image_past_the_steps_and_extrapolates_one_step() {
+    let mut interpolation = CpuInterpolation::new(TrackId::MAIN, account(), 1, SLOT_STEPS);
+    interpolation.set_extrapolate_max_ticks(1);
+    let mut out = FrameBuffer::new(account(), 1);
+    interpolation.apply(&two_step_slot());
     let past = DisplayInstant {
         tau: SimInstant(2 * STEP + STEP / 2),
         fraction: 1.0,
@@ -340,13 +345,7 @@ fn interpolation_counts_an_image_past_the_steps_and_extrapolates_one_step() {
     assert_eq!(by_instance(&out, 1)[0], [4.0, 0.0, 0.0]);
     // Made without the setting: the steps its declaration gives by default, never none.
     let mut fresh = CpuInterpolation::new(TrackId::MAIN, account(), 1, SLOT_STEPS);
-    fresh.apply(&slot_of(
-        0,
-        &[
-            vec![member_record(0, flags::CPU_IN, [0.0; 3], Quat::IDENTITY)],
-            vec![member_record(0, 0, [4.0, 0.0, 0.0], Quat::IDENTITY)],
-        ],
-    ));
+    fresh.apply(&two_step_slot());
     fresh.sample(far_past, InterpolationMode::Extrapolate, &mut out);
     let ahead = f64::from(FrameInterpolationSettings::EXTRAPOLATE_MAX_TICKS_DEFAULT);
     assert_eq!(

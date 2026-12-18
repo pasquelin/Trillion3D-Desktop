@@ -239,6 +239,13 @@ pub trait RecordSink {
     fn comment(&mut self, place: CommentPlace<'_>, text: &str) {
         let _ = (place, text);
     }
+    /// The next component was brought by its steps from `version`: its block as the file had
+    /// it, its comments in its text, which a save writes again while the object is not touched
+    /// (`scene.save.migrate`). Given only by a reader that keeps them
+    /// (`RecordReader::keep_origins`).
+    fn migrated_from(&mut self, component: ComponentKey, version: u32, text: &str) {
+        let _ = (component, version, text);
+    }
 }
 
 // ---- the pieces of a block, kept ----
@@ -580,6 +587,8 @@ struct Component {
     /// Whether a step ran on the block, read through the tree: its text is no longer that of
     /// the file.
     migrated: bool,
+    /// The text of a block its steps brought to the version of the code, as the file had it.
+    origin: Place,
 }
 
 impl Component {
@@ -604,6 +613,7 @@ impl Component {
             comments: (0, 0),
             last_field: None,
             migrated: false,
+            origin: Place::Own(0, 0),
         }
     }
 }
@@ -979,6 +989,29 @@ fn object_item(values: &ValueTree) -> Option<u32> {
         .flatten()
 }
 
+/// The bytes of the file of the block `node` when it was one table there (no table under it),
+/// its leading comments included, to the end of its last line; `None` otherwise.
+fn one_table_text(file: &str, values: &ValueTree, node: u32) -> Option<Place> {
+    let found = values.node(node).copied()?;
+    let one_table = found.flags & flag::HEADER != 0
+        && values.children(node).all(|child| {
+            values
+                .node(child)
+                .is_some_and(|inner| inner.flags & flag::HEADER == 0)
+        });
+    if !one_table {
+        return None;
+    }
+    let end = found.end as usize;
+    let line_end = file
+        .as_bytes()
+        .get(end..)
+        .and_then(|rest| memchr::memchr(b'\n', rest))
+        .map_or(file.len(), |at| end + at);
+    let piece = trimmed(file, found.start as usize, line_end);
+    Some(Place::File(found.start, found.start + to_u32(piece.len())))
+}
+
 /// The text of the block `node` of the tree, to keep: byte for byte from the file when it
 /// was one table there, to the end of its last line; in canonical text otherwise.
 fn table_text(
@@ -988,24 +1021,8 @@ fn table_text(
     walk: &mut Vec<WalkFrame>,
     texts: &mut String,
 ) -> Place {
-    let Some(found) = values.node(node).copied() else {
-        return Place::Own(0, 0);
-    };
-    let one_table = found.flags & flag::HEADER != 0
-        && values.children(node).all(|child| {
-            values
-                .node(child)
-                .is_some_and(|inner| inner.flags & flag::HEADER == 0)
-        });
-    if one_table {
-        let end = found.end as usize;
-        let line_end = file
-            .as_bytes()
-            .get(end..)
-            .and_then(|rest| memchr::memchr(b'\n', rest))
-            .map_or(file.len(), |at| end + at);
-        let piece = trimmed(file, found.start as usize, line_end);
-        return Place::File(found.start, found.start + to_u32(piece.len()));
+    if let Some(place) = one_table_text(file, values, node) {
+        return place;
     }
     let start = to_u32(texts.len());
     texts.push_str("[object.");
@@ -1018,6 +1035,106 @@ fn table_text(
         texts.push('\n');
     }
     Place::Own(start, to_u32(texts.len()))
+}
+
+/// The text of the block `node` as its file had it, every comment with it: the bytes of the
+/// file for a block of one table (its leading comments included); for a block of several
+/// tables, which other blocks may cut, its tables written again one after the other, each with
+/// the comments before it and on its header line, each entry with those before it and at the
+/// end of its line, its value as the file wrote it (a comment inside a list on several lines
+/// stays in its place). Kept for an object a save writes again as read
+/// (`scene.save.migrate`).
+fn origin_text(
+    file: &str,
+    values: &ValueTree,
+    node: u32,
+    (walk, path): (&mut Vec<WalkFrame>, &mut String),
+    texts: &mut String,
+) -> Place {
+    if let Some(place) = one_table_text(file, values, node) {
+        return place;
+    }
+    let start = to_u32(texts.len());
+    path.clear();
+    path.push_str("object.");
+    write_key(values.key(node), path);
+    write_table_again((file, values), node, path, false, walk, texts);
+    Place::Own(start, to_u32(texts.len()))
+}
+
+/// Writes the table `node` of the tree `values` of `file` under the header `path` (`[[path]]`
+/// for an item of a list of tables), with its comments: its values first, each as the file
+/// wrote it, then its tables, each under its own header.
+fn write_table_again(
+    (file, values): (&str, &ValueTree),
+    node: u32,
+    path: &mut String,
+    item: bool,
+    walk: &mut Vec<WalkFrame>,
+    texts: &mut String,
+) {
+    let Some(found) = values.node(node).copied() else {
+        return;
+    };
+    // A comment that came inside a value is written with it, in its place: never again before
+    // the node after it.
+    let comments = |texts: &mut String, leading: (u32, u32)| {
+        for index in (leading.0..leading.1).filter(|&index| !values.comment_is_inner(index)) {
+            texts.push_str(values.comment(index));
+            texts.push('\n');
+        }
+    };
+    let trailing = |texts: &mut String, at: u32| {
+        if at != NONE && !values.comment_is_inner(at) {
+            texts.push(' ');
+            texts.push_str(values.comment(at));
+        }
+    };
+    comments(texts, found.leading);
+    texts.push_str(if item { "[[" } else { "[" });
+    texts.push_str(path);
+    texts.push_str(if item { "]]" } else { "]" });
+    trailing(texts, found.trailing);
+    texts.push('\n');
+    let is_table = |child: u32| {
+        values.node(child).is_some_and(|inner| match inner.kind {
+            NodeKind::Table => inner.flags & flag::INLINE == 0,
+            NodeKind::List => inner.flags & flag::TABLE_ARRAY != 0,
+            _ => false,
+        })
+    };
+    for child in values.children(node).filter(|&child| !is_table(child)) {
+        let Some(entry) = values.node(child).copied() else {
+            continue;
+        };
+        comments(texts, entry.leading);
+        write_key(values.key(child), texts);
+        texts.push_str(" = ");
+        match file.get(entry.value_start as usize..entry.value_end as usize) {
+            Some(written) if !written.is_empty() => texts.push_str(written),
+            _ => values.write_value(child, true, walk, texts),
+        }
+        trailing(texts, entry.trailing);
+        texts.push('\n');
+    }
+    for child in values.children(node).filter(|&child| is_table(child)) {
+        let length = path.len();
+        path.push('.');
+        write_key(values.key(child), path);
+        if values
+            .node(child)
+            .is_some_and(|inner| inner.kind == NodeKind::List)
+        {
+            for each in values.children(child) {
+                texts.push('\n');
+                write_table_again((file, values), each, path, true, walk, texts);
+            }
+        } else {
+            texts.push('\n');
+            write_table_again((file, values), child, path, false, walk, texts);
+        }
+        path.truncate(length);
+    }
 }
 
 /// What a classification of a component header gives.
@@ -1103,6 +1220,12 @@ pub struct RecordReader {
     /// The blocks of the object read through the tree, and its children.
     tree_blocks: Vec<TreeBlock>,
     tree_children: Vec<u32>,
+    /// Whether a migrated block read from its file gives the text its file had
+    /// (`RecordSink::migrated_from`, `scene.save.migrate = touched`).
+    keep_origins: bool,
+    /// The header of a table written again by `origin_text`, its room kept from one block to
+    /// the next.
+    origin_path: String,
 }
 
 impl RecordReader {
@@ -1112,6 +1235,17 @@ impl RecordReader {
             syntax: SyntaxReader::new(),
             ..Self::default()
         }
+    }
+
+    /// Whether a migrated block read from its file gives the text its file had to the sink
+    /// (`RecordSink::migrated_from`): only when its sink writes it again
+    /// (`scene.save.migrate = touched`, `DocumentLimits::keeping_origins`). Off by default: the
+    /// text is given to no one, and built only where its steps could take it away — a block
+    /// of one table is a span of the file, built never and taken from the file when its steps
+    /// fail; a block of several tables is written again before its steps, which change its
+    /// tree, so that it is still the text kept when they fail.
+    pub fn keep_origins(&mut self, keep: bool) {
+        self.keep_origins = keep;
     }
 
     /// Reads the whole of `text`: its header, then its objects, into `sink`.
@@ -1766,6 +1900,8 @@ impl RecordReader {
             object,
             translator,
             walk,
+            keep_origins,
+            origin_path,
             ..
         } = self;
         let SyntaxReader {
@@ -1792,6 +1928,22 @@ impl RecordReader {
         // object, which reaches every block.
         let mut from_file = !component.migrated && !*stepped;
         if migrate && component.version < desc.version {
+            // The text of the block before its steps, kept by the block it is when its steps
+            // fail: with every comment, as its file had it, while no step of the object ran;
+            // otherwise as a kept block is. Given to the sink only when it keeps it. A block of
+            // one table is a span of the file, nothing built; one of several tables is written
+            // again here, before the steps that change its tree.
+            let origin = if from_file {
+                origin_text(file, values, node, (walk, origin_path), texts)
+            } else {
+                table_text(file, values, node, walk, texts)
+            };
+            if from_file
+                && *keep_origins
+                && let Some(found) = components.get_mut(rank)
+            {
+                found.origin = origin;
+            }
             from_file = false;
             let mut block = BlockValue::new(values, node);
             let migrated = context.migrations.migrate_block(
@@ -1809,7 +1961,7 @@ impl RecordReader {
                 });
                 if let Some(found) = components.get_mut(rank) {
                     found.reason = KeptReason::MigrationFailed;
-                    found.text = table_text(file, values, node, walk, texts);
+                    found.text = origin;
                 }
                 return;
             }
@@ -2363,6 +2515,10 @@ impl RecordReader {
                     trailing: comment.trailing,
                 };
                 sink.comment(place_of, place(comment.text));
+            }
+            let origin = place(component.origin);
+            if !origin.is_empty() {
+                sink.migrated_from(component.key, component.version, origin);
             }
             sink.component(component.key, value)?;
             report.components += 1;

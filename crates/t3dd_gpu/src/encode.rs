@@ -3244,6 +3244,25 @@ pub(crate) mod tests {
         assert!(device.take_back_image_tapes().is_some());
     }
 
+    /// An image run on `images` whose copy of the main queue waits for a fill of 7 of the compute
+    /// queue, the tape of the copy pushed before the one of the fill it waits for, no image
+    /// refused: the buffer of a word the copy wrote.
+    fn copy_after_fill(device: &Arc<GpuDevice>, images: &mut TestImages) -> BufferId {
+        let (from, to) = (buffer(device, 1), buffer(device, 1));
+        let tapes = vec![
+            copy_on(device, QueueRole::Main, from, to),
+            fill_on(device, QueueRole::Compute, from, 7),
+        ];
+        run_waiting(
+            device,
+            images,
+            tapes,
+            &[(QueueRole::Main, QueueRole::Compute)],
+        );
+        assert_eq!(refused_images(device), 0);
+        to
+    }
+
     /// The marks of the blocks of the last round: their image ranks, each with its sorts.
     pub(crate) fn marks_of(device: &GpuDevice) -> Vec<Vec<(u32, PassKinds)>> {
         device
@@ -3268,19 +3287,7 @@ pub(crate) mod tests {
         for options in folded_then_separate() {
             let device = Arc::new(device(&options));
             let mut images = images(&device, 2, true);
-            let (from, to) = (buffer(&device, 1), buffer(&device, 1));
-            // The tape of `on` pushed before the one of `of` it waits for.
-            let tapes = vec![
-                copy_on(&device, QueueRole::Main, from, to),
-                fill_on(&device, QueueRole::Compute, from, 7),
-            ];
-            run_waiting(
-                &device,
-                &mut images,
-                tapes,
-                &[(QueueRole::Main, QueueRole::Compute)],
-            );
-            assert_eq!(refused_images(&device), 0);
+            let to = copy_after_fill(&device, &mut images);
             assert_eq!(
                 words(&device, to),
                 [7],
@@ -3544,18 +3551,7 @@ pub(crate) mod tests {
         reference(&device).reserve_at_most(1);
         device.image.min_block_words.store(1, Ordering::Relaxed);
         let mut images = images(&device, 4, true);
-        let (from, to) = (buffer(&device, 1), buffer(&device, 1));
-        let tapes = vec![
-            copy_on(&device, QueueRole::Main, from, to),
-            fill_on(&device, QueueRole::Compute, from, 7),
-        ];
-        run_waiting(
-            &device,
-            &mut images,
-            tapes,
-            &[(QueueRole::Main, QueueRole::Compute)],
-        );
-        assert_eq!(refused_images(&device), 0);
+        let to = copy_after_fill(&device, &mut images);
         assert_eq!(blocks_of(&device), [(0, 1)], "one block, two groups");
         assert_eq!(words(&device, to), [7]);
     }

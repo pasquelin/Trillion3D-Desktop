@@ -17,7 +17,7 @@ use t3dd_frame::commands::{
 use t3dd_frame::service::{GROUP_CHECK_NODE, ServiceTemplate, ServiceVariant};
 use t3dd_frame::track::{FrameError, GroupCheck, TrackState};
 
-use super::bench::{Bench, Service, detail, paused_at, result_of};
+use super::bench::{Bench, Service, assert_failed, detail, paused_at, result_of};
 use super::holder::{GATE, holds};
 use crate::l2_common::{wait_for, within};
 use t3dd_base::test_support::Lift;
@@ -319,11 +319,7 @@ fn a_control_under_way_refuses_another() {
         for track in [first, second] {
             let again = bench.call(track, FrameStepCommand::NAME, r#"{"steps":1}"#);
             let answer = bench.final_answer(again);
-            assert_eq!(answer.status, Status::Failed, "{answer:?}");
-            assert_eq!(
-                answer.error_code(),
-                Some(control_codes::CONTROL_IN_PROGRESS)
-            );
+            assert_failed(&answer, control_codes::CONTROL_IN_PROGRESS);
             // The hold that refused it, and the delay to wait.
             let hold = detail(&answer, "hold").unwrap_or_default();
             assert!(hold.contains("group_stepping"), "{answer:?}");
@@ -358,11 +354,7 @@ fn a_control_with_every_answer_place_held_is_refused() {
         }
         let pause = bench.call(first, FramePauseCommand::NAME, "{}");
         let refused = bench.final_answer(pause);
-        assert_eq!(refused.status, Status::Failed, "{refused:?}");
-        assert_eq!(
-            refused.error_code(),
-            Some(control_codes::CONTROL_IN_PROGRESS)
-        );
+        assert_failed(&refused, control_codes::CONTROL_IN_PROGRESS);
         assert_eq!(
             detail(&refused, "hold").as_deref(),
             Some("answers_full"),
@@ -395,11 +387,7 @@ fn group_resume_runs_its_check_in_a_service_lot() {
         let (first, other, seen) = checked_pair(&mut bench, "l6b.refused", false);
         let resume = bench.call(first, FrameResumeCommand::NAME, "{}");
         let answer = bench.final_answer(resume);
-        assert_eq!(answer.status, Status::Failed, "{answer:?}");
-        assert_eq!(
-            answer.error_code(),
-            Some(t3dd_frame::track::codes::GROUP_INVALID)
-        );
+        assert_failed(&answer, t3dd_frame::track::codes::GROUP_INVALID);
         assert_eq!(seen.calls.load(Ordering::Relaxed), 1);
         for track in [first, other] {
             assert_eq!(bench.state(track), TrackState::Paused { at: TickIndex(0) });
@@ -477,11 +465,7 @@ fn a_member_leaving_ends_its_receipts() {
                 .is_some()
         );
         let answer = bench.final_answer(step);
-        assert_eq!(answer.status, Status::Failed, "{answer:?}");
-        assert_eq!(
-            answer.error_code(),
-            Some(control_codes::CONTROL_GROUP_CHANGED)
-        );
+        assert_failed(&answer, control_codes::CONTROL_GROUP_CHANGED);
         // Each stopped at its first step not planned.
         bench.steps_of_time(WARM);
         for track in [first, second] {

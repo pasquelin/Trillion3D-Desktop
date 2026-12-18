@@ -814,7 +814,7 @@ fn derive_struct(
         Shape::Ranked => quote!(tuple),
     };
     let version = attrs.version.unwrap_or(FIRST_VERSION);
-    let (index, other, visitor) = (local("index"), local("other"), local("visitor"));
+    let index = local("index");
     let flattens = reflected.iter().any(|field| field.attrs.flatten);
     let (fields_desc, joined, field_body, field_mut_body) = if flattens {
         let flat = flattened_fields(&r, ident, &reflected, &descs, &index);
@@ -835,8 +835,19 @@ fn derive_struct(
     };
     let mut type_desc = quote!(#r::TypeDesc::#constructor(
         ::core::any::TypeId::of::<Self>(), #stable_name, #version, #fields_desc, #boxed));
+    // Its own skipped fields, and those of the structures it flattens; joined by `|`, which a
+    // constant promoted in place takes, where `||` would not be.
+    let skips_own = fields.iter().any(|field| field.attrs.skip);
+    let flattened_types = reflected
+        .iter()
+        .filter(|field| field.attrs.flatten)
+        .map(|field| field.ty);
+    type_desc.extend(quote!(.with_skipped_fields(
+        #skips_own #(| <#flattened_types as #r::Reflected>::TYPE_DESC.skips_fields)*
+    )));
     let value_kind = mark_type(&r, attrs, &mut type_desc);
     type_desc.extend(type_texts(&r, attrs));
+    let methods = common_reflect_methods(&r, &index, &field_body, &field_mut_body);
 
     Ok(quote! {
         const _: () = {
@@ -851,33 +862,48 @@ fn derive_struct(
                 }
             }
             impl #r::Reflect for #ident {
-                fn type_desc(&self) -> &'static #r::TypeDesc {
-                    <Self as #r::Reflected>::TYPE_DESC
-                }
-                fn field(&self, #index: usize) -> ::core::option::Option<&dyn #r::Reflect> {
-                    #field_body
-                }
-                fn field_mut(
-                    &mut self,
-                    #index: usize,
-                ) -> ::core::option::Option<&mut dyn #r::Reflect> {
-                    #field_mut_body
-                }
-                fn set_from(
-                    &mut self,
-                    #other: &dyn #r::Reflect,
-                ) -> ::core::result::Result<(), #r::ReflectError> {
-                    #r::copy_value(self, #other)
-                }
-                fn visit(&self, #visitor: &mut dyn #r::ValueVisitor) {
-                    #r::visit_composite(self, #visitor);
-                }
+                #methods
             }
             const _: () = {
                 #checks
             };
         };
     })
+}
+
+/// The methods of `Reflect` a structure and an enumeration write alike: the descriptor, the field
+/// at a rank (`field_body`, `field_mut_body`, over the local `index`), the copy of a value and the
+/// visit of a composite.
+fn common_reflect_methods(
+    r: &TokenStream,
+    index: &Ident,
+    field_body: &TokenStream,
+    field_mut_body: &TokenStream,
+) -> TokenStream {
+    let (other, visitor) = (local("other"), local("visitor"));
+    quote! {
+        fn type_desc(&self) -> &'static #r::TypeDesc {
+            <Self as #r::Reflected>::TYPE_DESC
+        }
+        fn field(&self, #index: usize) -> ::core::option::Option<&dyn #r::Reflect> {
+            #field_body
+        }
+        fn field_mut(
+            &mut self,
+            #index: usize,
+        ) -> ::core::option::Option<&mut dyn #r::Reflect> {
+            #field_mut_body
+        }
+        fn set_from(
+            &mut self,
+            #other: &dyn #r::Reflect,
+        ) -> ::core::result::Result<(), #r::ReflectError> {
+            #r::copy_value(self, #other)
+        }
+        fn visit(&self, #visitor: &mut dyn #r::ValueVisitor) {
+            #r::visit_composite(self, #visitor);
+        }
+    }
 }
 
 /// The checks of a flattened field, at compile time where the descriptors are known: its type
@@ -1140,6 +1166,8 @@ fn derive_enum(
     let mut select_with_arms = Vec::new();
     let mut adopt_arms = Vec::new();
     let mut chosen_arms = Vec::new();
+    // Whether a variant has a field the reflection skips.
+    let mut skips_fields = false;
     for (variant_rank, variant) in data.variants.iter().enumerate() {
         let variant_attrs = VariantAttrs::read(&variant.attrs)?;
         let (name, name_span) = match &variant_attrs.rename {
@@ -1179,6 +1207,7 @@ fn derive_enum(
                  holds",
             ));
         }
+        skips_fields |= fields.iter().any(|field| field.attrs.skip);
         let reflected: Vec<&FieldInfo> = fields.iter().filter(|field| !field.attrs.skip).collect();
         let label = format!("{owner}::{}", variant.ident);
         refuse_twice(
@@ -1272,6 +1301,9 @@ fn derive_enum(
         &[#(#variant_descs),*],
         #r::derive_support::DefaultProbe::<Self>::BOXED
     ));
+    if skips_fields {
+        type_desc.extend(quote!(.with_skipped_fields(true)));
+    }
     let value_kind = mark_type(&r, attrs, &mut type_desc);
     type_desc.extend(type_texts(&r, attrs));
 
@@ -1337,7 +1369,8 @@ fn derive_enum(
             }
         }
     };
-    let (other, visitor, make) = (local("other"), local("visitor"), local("make"));
+    let make = local("make");
+    let methods = common_reflect_methods(&r, &index, &field_body, &field_body);
     let (chosen, made) = (local("chosen"), local("made"));
     // A rank past the variants, or a variant with fields: never made from its name alone.
     let from_chosen = if chosen_arms.is_empty() {
@@ -1374,27 +1407,7 @@ fn derive_enum(
                 }
             }
             impl #r::Reflect for #ident {
-                fn type_desc(&self) -> &'static #r::TypeDesc {
-                    <Self as #r::Reflected>::TYPE_DESC
-                }
-                fn field(&self, #index: usize) -> ::core::option::Option<&dyn #r::Reflect> {
-                    #field_body
-                }
-                fn field_mut(
-                    &mut self,
-                    #index: usize,
-                ) -> ::core::option::Option<&mut dyn #r::Reflect> {
-                    #field_body
-                }
-                fn set_from(
-                    &mut self,
-                    #other: &dyn #r::Reflect,
-                ) -> ::core::result::Result<(), #r::ReflectError> {
-                    #r::copy_value(self, #other)
-                }
-                fn visit(&self, #visitor: &mut dyn #r::ValueVisitor) {
-                    #r::visit_composite(self, #visitor);
-                }
+                #methods
                 fn variant_rank(&self) -> ::core::option::Option<usize> {
                     #some(match self {
                         #(#rank_arms)*

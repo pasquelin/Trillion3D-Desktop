@@ -10,6 +10,8 @@
 //! within a bound of time, or fails.
 
 mod l2_common;
+#[path = "l2_common/one_each.rs"]
+mod one_each;
 mod poll;
 
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -19,6 +21,7 @@ use std::time::Instant;
 use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, until_within};
 
 use l2_common::{one_level, progressed, quiet_config, until, within};
+use one_each::one_each_config;
 use t3dd_base::NanoDuration;
 use t3dd_tasks::test_support::frame_family;
 use t3dd_tasks::{
@@ -198,12 +201,10 @@ const WAKE_CYCLES: u64 = if cfg!(debug_assertions) {
 #[test]
 fn no_wake_is_lost_when_a_task_is_posted_as_the_worker_sleeps() {
     within(|| {
-        let mut config = quiet_config();
+        let mut config = one_each_config();
         // No spinning: each worker falls asleep at once, the race at its worst.
         config.spin_ratio_frame = 0.0;
         config.spin_ratio_service = Some(0.0);
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(1);
         let scheduler = Scheduler::start(&config, &one_level(2))?;
         for cycle in 1..=WAKE_CYCLES {
             scheduler.spawn_fixed(&COUNT, TaskPayload([7, 0, 0, 0]), Band::Frame)?;
@@ -514,10 +515,8 @@ fn a_family_shrunk_then_grown_at_once_keeps_its_workers() {
 #[test]
 fn the_shelf_of_steps_is_taken_by_the_service_while_a_run_is_open() {
     within(|| {
-        let mut config = quiet_config();
+        let mut config = one_each_config();
         let topology = one_level(4);
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(1);
         let scheduler = Scheduler::start(&config, &topology)?;
         // A run is open: the frame workers leave the shelf of steps, the service takes it at
         // any time (amendment 21 point 7), whether the frame helps the background or not.

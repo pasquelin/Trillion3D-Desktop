@@ -60,7 +60,7 @@ use crate::queue::{
 };
 use crate::readback::{ReadChain, ReadSlot};
 use crate::surface::{BridgeSurface, FinalCopy, PresentedImage, SurfaceImage};
-use crate::table::NativeSlot;
+use crate::table::{NativeRead, NativeSlot};
 use crate::{BridgeError, keep_forever};
 
 /// Fixed (standard): the multiple of bytes the offsets and the size of a copy between buffers keep
@@ -1227,6 +1227,18 @@ pub(crate) fn to_native(value: u64) -> Result<usize, BridgeError> {
     usize::try_from(value).map_err(|_| BridgeError::OutOfBounds)
 }
 
+/// The two ends of a copy, read in the guard of its batch for its native call (F16h): the source
+/// first, then the destination, each refused as the table refuses a read. Two reads of the table.
+fn read_copy_ends<'g>(
+    device: &BridgeDevice,
+    guard: &'g EpochGuard,
+    source: NativeSlot,
+    destination: NativeSlot,
+) -> Result<(NativeRead<'g, NativeObject>, NativeRead<'g, NativeObject>), BridgeError> {
+    let table = device.table();
+    Ok((table.read(guard, source)?, table.read(guard, destination)?))
+}
+
 pub(crate) fn as_buffer(object: &NativeObject) -> Result<&BufferObject, BridgeError> {
     match object {
         NativeObject::Buffer(buffer) => Ok(buffer),
@@ -2115,9 +2127,8 @@ impl NativeBatch {
         copy: &BufferCopy,
     ) -> Result<(), BridgeError> {
         self.check(device)?;
-        let table = device.table();
-        let source = table.read(&self.guard, copy.source)?;
-        let destination = table.read(&self.guard, copy.destination)?;
+        let (source, destination) =
+            read_copy_ends(device, &self.guard, copy.source, copy.destination)?;
         let (source, destination) = (as_buffer(&source)?, as_buffer(&destination)?);
         if !source.usage.contains(BufferUsage::COPY_SOURCE)
             || !destination.usage.contains(BufferUsage::COPY_DESTINATION)
@@ -2162,9 +2173,8 @@ impl NativeBatch {
         copy: &BufferToTexture,
     ) -> Result<(), BridgeError> {
         self.check(device)?;
-        let table = device.table();
-        let source = table.read(&self.guard, copy.source)?;
-        let destination = table.read(&self.guard, copy.destination)?;
+        let (source, destination) =
+            read_copy_ends(device, &self.guard, copy.source, copy.destination)?;
         let (source, texture) = (as_buffer(&source)?, as_texture(&destination)?);
         if !source.usage.contains(BufferUsage::COPY_SOURCE)
             || !texture.usage.contains(TextureUsage::COPY_DESTINATION)
@@ -2207,9 +2217,8 @@ impl NativeBatch {
         copy: &TextureToBuffer,
     ) -> Result<(), BridgeError> {
         self.check(device)?;
-        let table = device.table();
-        let source = table.read(&self.guard, copy.source)?;
-        let destination = table.read(&self.guard, copy.destination)?;
+        let (source, destination) =
+            read_copy_ends(device, &self.guard, copy.source, copy.destination)?;
         let (texture, destination) = (as_texture(&source)?, as_buffer(&destination)?);
         if !texture.usage.contains(TextureUsage::COPY_SOURCE)
             || texture.format.is_depth()
@@ -2256,9 +2265,8 @@ impl NativeBatch {
         copy: &TextureCopy,
     ) -> Result<(), BridgeError> {
         self.check(device)?;
-        let table = device.table();
-        let source = table.read(&self.guard, copy.source)?;
-        let destination = table.read(&self.guard, copy.destination)?;
+        let (source, destination) =
+            read_copy_ends(device, &self.guard, copy.source, copy.destination)?;
         let (source, destination) = (as_texture(&source)?, as_texture(&destination)?);
         if !source.usage.contains(TextureUsage::COPY_SOURCE)
             || !destination.usage.contains(TextureUsage::COPY_DESTINATION)

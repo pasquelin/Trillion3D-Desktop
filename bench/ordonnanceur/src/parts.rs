@@ -279,7 +279,7 @@ impl Part {
             Part::Fire => Reading::Fire,
             Part::Bound => Reading::Gain(Gain {
                 change: "the inbox read without its borrow by its owner \
-                         (docs/design/ordonnanceur.md, amendment 40 point 5)",
+                         (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/, amendment 40 point 5)",
                 no_gain: NOT_CODED,
                 proves: |path| path == fields::BOUND_NODES || path == fields::INBOX_WAITING,
                 proving_paths: || format!("{}, {INBOX_WAITING}", fields::BOUND_NODES),
@@ -309,7 +309,7 @@ impl Part {
             }),
             Part::TaskEnd => Reading::Cost(Cost {
                 change: "the end of a task of the reserve kept as a guard, one jump more on the \
-                         return of `run_pooled` (docs/design/ordonnanceur.md, amendment 34 point \
+                         return of `run_pooled` (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/, amendment 34 point \
                          34)",
                 not_slower: "the jump more on the return of `run_pooled` costs nothing beyond \
                              the noise; the gap tracked since the merge of tasks-fin-sans-blocage \

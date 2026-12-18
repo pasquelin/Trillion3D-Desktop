@@ -9,7 +9,8 @@ use syn::spanned::Spanned;
 use syn::{Attribute, Ident, LitInt, LitStr, Path, Token};
 
 use t3dd_macro_support::{
-    TextOrPath, doc_line, flag_at, pass_over, set_once, text_or_path, text_value, word_value,
+    TextOrPath, attributes_named, doc_line, flag_at, pass_over, set_once, text_or_path, text_value,
+    word_value,
 };
 pub(crate) use t3dd_macro_support::{Words, word_named, word_of};
 
@@ -630,7 +631,7 @@ pub(crate) const REFUSED_KEYS: &[&str] = &[SKIP_KEY, "untrusted", "trusted"];
 /// the reflection's, and passed over.
 pub(crate) fn reflect_keys(attrs: &[Attribute], keys: &[&str]) -> syn::Result<Vec<(String, Span)>> {
     let mut found = Vec::new();
-    for attr in attrs.iter().filter(|attr| attr.path().is_ident("reflect")) {
+    for attr in attributes_named(attrs, "reflect") {
         attr.parse_nested_meta(|meta| {
             if let Some(ident) = meta.path.get_ident() {
                 let text = ident.to_string();

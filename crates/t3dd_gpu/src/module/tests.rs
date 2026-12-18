@@ -1306,6 +1306,22 @@ fn host_with_commands(
     Ok((host, registry))
 }
 
+/// `present` hosted with the commands of the module (`host_with_commands`), its module installed
+/// in a new world, and a gate opened on its registry: the host, the registry, the world and the
+/// gate, in the order they were made.
+fn gated_host(
+    present: &'static PresentModule,
+    start: &Start,
+    scheduler: &Scheduler,
+    capabilities: Capabilities,
+) -> Outcome<(ModuleHost, Arc<Registry>, World, CommandGate)> {
+    let (mut host, registry) = host_with_commands(present, start, scheduler, capabilities)?;
+    let mut world = new_world(&host)?;
+    installed(&mut host, &mut world)?;
+    let gate = CommandGate::open(&registry)?;
+    Ok((host, registry, world, gate))
+}
+
 /// The times the backend of `growing` listed its adapters.
 static GROWING_LISTED: AtomicUsize = AtomicUsize::new(0);
 
@@ -1378,15 +1394,13 @@ fn the_commands_of_the_module_enter_the_registry() -> Outcome {
 #[test]
 fn the_commands_read_the_state_of_the_module() -> Outcome {
     let scheduler = scheduler()?;
-    let (mut host, registry) = host_with_commands(
+    let (mut host, _registry, mut world, mut gate) = gated_host(
         &P_OPENS,
         &Start::on(Vec::new()),
         &scheduler,
         Capabilities::GPU,
     )?;
-    let mut world = new_world(&host)?;
-    let mut ctx = installed(&mut host, &mut world)?;
-    let mut gate = CommandGate::open(&registry)?;
+    let mut ctx = ServiceContext::main(&mut world);
     let said: GpuStatus = gate.result(ctx.world, GpuStatusCommand::NAME, "{}")?;
     assert_eq!(
         (
@@ -1488,17 +1502,15 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
 #[test]
 fn reread_twice_before_serve_is_done_by_the_second() -> Outcome {
     let scheduler = scheduler()?;
-    let (mut host, registry) = host_with_commands(
+    let (mut host, _registry, mut world, mut gate) = gated_host(
         &P_SERVES,
         &Start::on(Vec::new()),
         &scheduler,
         Capabilities::GPU,
     )?;
-    let mut world = new_world(&host)?;
-    let mut ctx = installed(&mut host, &mut world)?;
+    let mut ctx = ServiceContext::main(&mut world);
     let published = facts_of(&host);
     assert_eq!(published.get(GPU_ADAPTER_COUNT), &FactValue::Unsigned(1));
-    let mut gate = CommandGate::open(&registry)?;
     // Asked twice: each answer at once, pending, with its own number; the reading waits for
     // the service of the module.
     for number in [1, 2] {
@@ -1561,15 +1573,13 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
     // Blocked: the status says it and what the module misses. The kind of host gives no `gpu`:
     // the module gives it once on, and a command it allows while it is not on is never refused
     // for it.
-    let (mut host, registry) = host_with_commands(
+    let (mut host, registry, mut world, mut gate) = gated_host(
         &P_WAITS,
         &Start::on(Vec::new()),
         &scheduler,
         Capabilities::NONE,
     )?;
-    let mut world = new_world(&host)?;
-    let mut ctx = installed(&mut host, &mut world)?;
-    let mut gate = CommandGate::open(&registry)?;
+    let mut ctx = ServiceContext::main(&mut world);
     let said: GpuStatus = gate.result(ctx.world, GpuStatusCommand::NAME, "{}")?;
     assert_eq!(
         (said.state.as_str(), said.detail.as_str()),
@@ -1626,11 +1636,9 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
     // A host without the capability gpu: what needs a device is refused by its mode; the status
     // answers.
     let start = Start::headless_none();
-    let (mut host, registry) =
-        host_with_commands(&P_OPENS, &start, &scheduler, Capabilities::NONE)?;
-    let mut world = new_world(&host)?;
-    let mut ctx = installed(&mut host, &mut world)?;
-    let mut gate = CommandGate::open(&registry)?;
+    let (mut host, _registry, mut world, mut gate) =
+        gated_host(&P_OPENS, &start, &scheduler, Capabilities::NONE)?;
+    let mut ctx = ServiceContext::main(&mut world);
     for name in [
         GpuAdapterListCommand::NAME,
         GpuAdapterRereadCommand::NAME,
@@ -1670,15 +1678,13 @@ fn a_dry_reread_refuses_as_the_call() -> Outcome {
     let scheduler = scheduler()?;
     // Open: the dry run answers its plan, and asks no reading: neither the service of the
     // module, nor a number, which the first call made after it still gets.
-    let (mut host, registry) = host_with_commands(
+    let (mut host, _registry, mut world, mut gate) = gated_host(
         &P_OPENS,
         &Start::on(Vec::new()),
         &scheduler,
         Capabilities::GPU,
     )?;
-    let mut world = new_world(&host)?;
-    let mut ctx = installed(&mut host, &mut world)?;
-    let mut gate = CommandGate::open(&registry)?;
+    let mut ctx = ServiceContext::main(&mut world);
     let planned = gate.answer(ctx.world, reread_request().dry_run())?;
     let served = serve_point(&mut host, &mut ctx).served;
     let called: RereadResult = gate.result(ctx.world, REREAD, "{}")?;
@@ -1688,15 +1694,13 @@ fn a_dry_reread_refuses_as_the_call() -> Outcome {
     assert!(planned.result_as::<Plan>().is_some());
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     // Blocked: the dry run refuses as the call does, by the same code, text and advice.
-    let (mut host, registry) = host_with_commands(
+    let (mut host, registry, mut world, mut gate) = gated_host(
         &P_WAITS,
         &Start::on(Vec::new()),
         &scheduler,
         Capabilities::GPU,
     )?;
-    let mut world = new_world(&host)?;
-    let mut ctx = installed(&mut host, &mut world)?;
-    let mut gate = CommandGate::open(&registry)?;
+    let mut ctx = ServiceContext::main(&mut world);
     let (called, dry) = reread_and_dry_run(&mut gate, ctx.world)?;
     assert_eq!(called.error_code(), Some(t3dd_command::codes::UNAVAILABLE));
     assert_eq!(refusal_of(&dry), refusal_of(&called));
@@ -3171,15 +3175,13 @@ mod objects_served {
     #[test]
     fn gpu_status_says_what_waits_on_its_views() -> Outcome {
         let scheduler = scheduler()?;
-        let (mut host, registry) = host_with_commands(
+        let (mut host, _registry, mut world, mut gate) = gated_host(
             &P_OPENS,
             &Start::on(Vec::new()),
             &scheduler,
             Capabilities::GPU,
         )?;
-        let mut world = new_world(&host)?;
-        let mut ctx = installed(&mut host, &mut world)?;
-        let mut gate = CommandGate::open(&registry)?;
+        let mut ctx = ServiceContext::main(&mut world);
         let waiting = |gate: &mut CommandGate, world: &mut World| -> Outcome<u32> {
             let said: GpuStatus = gate.result(world, GpuStatusCommand::NAME, "{}")?;
             Ok(said.retire.waiting_on_views)
@@ -3501,11 +3503,10 @@ mod objects_served {
         let scheduler = scheduler()?;
         // What each of the five commands of the device answers on `host`: its code and the
         // command it advises.
-        let refused = |host: ModuleHost, registry: &Arc<Registry>| -> Outcome<Vec<_>> {
-            let mut host = host;
-            let mut world = new_world(&host)?;
-            let mut ctx = installed(&mut host, &mut world)?;
-            let mut gate = CommandGate::open(registry)?;
+        let refused = |present: &'static PresentModule, start: &Start| -> Outcome<Vec<_>> {
+            let (mut host, _registry, mut world, mut gate) =
+                gated_host(present, start, &scheduler, Capabilities::NONE)?;
+            let mut ctx = ServiceContext::main(&mut world);
             let mut said = Vec::new();
             for (name, args) in DEVICE_COMMANDS {
                 let refusal = refusal_of(&*gate.answer(ctx.world, CallRequest::json(name, args))?);
@@ -3522,9 +3523,8 @@ mod objects_served {
             ..Start::on(Vec::new())
         };
         // The kind of host gives no `gpu`: only the module would, once on.
-        let (host, registry) = host_with_commands(&P_OPENS, &off, &scheduler, Capabilities::NONE)?;
         assert_eq!(
-            refused(host, &registry)?,
+            refused(&P_OPENS, &off)?,
             every(Some((
                 t3dd_command::codes::MODULE_OFF,
                 Some(ModuleEnableCommand::NAME)
@@ -3533,18 +3533,15 @@ mod objects_served {
         // Blocked: no state either, and no `gpu` given while the module does not run; the gate
         // lets its commands reach it, and they say where the verdict of each adapter is.
         let on = Start::on(Vec::new());
-        let (host, registry) = host_with_commands(&P_WAITS, &on, &scheduler, Capabilities::NONE)?;
         assert_eq!(
-            refused(host, &registry)?,
+            refused(&P_WAITS, &on)?,
             every(Some((t3dd_command::codes::UNAVAILABLE, Some(JOURNAL_READ))))
         );
         // A state without a device: the reason gpu.status says.
         let headless = Start::headless_none();
-        let (mut host, registry) =
-            host_with_commands(&P_OPENS, &headless, &scheduler, Capabilities::GPU)?;
-        let mut world = new_world(&host)?;
-        let mut ctx = installed(&mut host, &mut world)?;
-        let mut gate = CommandGate::open(&registry)?;
+        let (mut host, _registry, mut world, mut gate) =
+            gated_host(&P_OPENS, &headless, &scheduler, Capabilities::GPU)?;
+        let mut ctx = ServiceContext::main(&mut world);
         let status: GpuStatus = gate.result(ctx.world, GpuStatusCommand::NAME, "{}")?;
         // Its detail stays the reason of this host, never the device closed.
         assert_eq!(
@@ -3606,15 +3603,13 @@ mod objects_served {
     #[test]
     fn the_memory_commands_read_the_device_of_the_module() -> Outcome {
         let scheduler = scheduler()?;
-        let (mut host, registry) = host_with_commands(
+        let (mut host, _registry, mut world, mut gate) = gated_host(
             &P_OPENS,
             &Start::on(Vec::new()),
             &scheduler,
             Capabilities::GPU,
         )?;
-        let mut world = new_world(&host)?;
-        let mut ctx = installed(&mut host, &mut world)?;
-        let mut gate = CommandGate::open(&registry)?;
+        let mut ctx = ServiceContext::main(&mut world);
         // The queues first, before the test reaches the device.
         let queues: QueueListResult = gate.result(ctx.world, GpuQueueListCommand::NAME, "{}")?;
         let roles: Vec<&str> = queues

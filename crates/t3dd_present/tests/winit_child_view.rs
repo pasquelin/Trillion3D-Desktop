@@ -22,6 +22,11 @@
 #[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
 mod one_test_on_main;
 
+/// What the programs of tests of a window share: the device of Metal, the name of what they make,
+/// and their outputs.
+#[cfg(all(debug_assertions, target_os = "macos"))]
+mod common;
+
 /// The name of the one test of the binary.
 const NAME: &str = "metal_child_view_hosts_the_layer_on_winit_view";
 
@@ -34,17 +39,15 @@ mod apple {
     use std::time::Instant;
 
     use t3dd_base::FrameIndex;
-    use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, open_auto_device};
-    use t3dd_gpu::test_support::{watched_device, window_surface};
+    use t3dd_gpu::conformance::NO_ADAPTER_AT_THE_FLOOR;
+    use t3dd_gpu::test_support::window_surface;
     use t3dd_gpu::{
-        BackgroundSubmit, DeviceOptions, FinalStep, GpuDevice, GpuError, GpuSurface,
-        OutputLastWrite, PassHeader, QueueRole, SurfaceDesc, TextureDesc, TextureFormat, TextureId,
-        TextureUsage,
+        BackgroundSubmit, FinalStep, GpuDevice, GpuError, GpuSurface, OutputLastWrite, PassHeader,
+        QueueRole, SurfaceDesc, TextureFormat, TextureId,
     };
     use t3dd_platform::test_support::outcome::Ran;
     use t3dd_platform::test_support::{WindowTest, WithoutLoop, run_window_test};
-    use t3dd_tasks::{Scheduler, SchedulerConfig};
-    use t3dd_topology::test_support::one_level_machine;
+    use t3dd_tasks::Scheduler;
     use winit::application::ApplicationHandler;
     use winit::dpi::PhysicalSize;
     use winit::event::WindowEvent;
@@ -52,6 +55,7 @@ mod apple {
     use winit::window::{Window, WindowId};
 
     use super::NAME;
+    use super::common::{output_texture, test_name, watched_metal_device};
     /// The side of the window, in pixels.
     const SIDE: u32 = 320;
     /// The format of the images of the layer.
@@ -95,20 +99,7 @@ mod apple {
 
     /// The output of `extent`, the image copied into it, waited for.
     fn output(device: &GpuDevice, extent: [u32; 2]) -> Result<TextureId, String> {
-        let texture = device
-            .create_texture(
-                &TextureDesc::one_level(
-                    extent,
-                    FORMAT,
-                    TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
-                    t3dd_alloc::declare_account("present.test")
-                        .map_err(|error| format!("{error}"))?,
-                    t3dd_collections::intern("present.test")
-                        .map_err(|error| format!("{error:?}"))?,
-                ),
-                None,
-            )
-            .map_err(|error| format!("the output: {error:?}"))?;
+        let texture = output_texture(device, extent, FORMAT)?;
         let give_up = Instant::now() + SHOWN;
         let side = extent[0].min(extent[1]);
         let bytes = image(side);
@@ -184,11 +175,7 @@ mod apple {
         let extent = surface.extent();
         let desc = SurfaceDesc {
             opaque: false,
-            ..SurfaceDesc::copied(
-                t3dd_collections::intern("present.test").map_err(|error| format!("{error:?}"))?,
-                extent,
-                FORMAT,
-            )
+            ..SurfaceDesc::copied(test_name()?, extent, FORMAT)
         };
         surface
             .configure(device, &desc)
@@ -229,13 +216,7 @@ mod apple {
         /// Opens the window and the surface on the main thread, then starts the thread of
         /// presentation; the reason the test is skipped instead, if it is.
         fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<Option<&'static str>, String> {
-            let Some((scheduler, device)) = watched_device(
-                &SchedulerConfig::for_tests(1, 1),
-                &one_level_machine(t3dd_topology::test_support::TEST_CORES),
-                &|| open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default()),
-            )
-            .map_err(|error| error.to_string())?
-            else {
+            let Some((scheduler, device)) = watched_metal_device()? else {
                 return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
             };
             let window = Arc::new(
@@ -252,7 +233,7 @@ mod apple {
             let surface = window_surface(
                 &device,
                 Arc::<Window>::clone(&window),
-                t3dd_collections::intern("present.test").map_err(|error| format!("{error:?}"))?,
+                test_name()?,
                 [size.width, size.height],
                 FORMAT,
             )

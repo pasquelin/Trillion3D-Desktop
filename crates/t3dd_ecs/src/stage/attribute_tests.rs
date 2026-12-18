@@ -9,7 +9,7 @@ use t3dd_tasks::NodeRank;
 
 use crate::World;
 use crate::change::WorldVersion;
-use crate::entity::ReflectedValues;
+use crate::entity::{EntityHandle, ReflectedValues};
 use crate::identity::Predicted;
 use crate::query::{AccessMode, Query};
 use crate::registry::decl::{Component, ComponentSet};
@@ -18,8 +18,8 @@ use crate::registry::frozen::TypeRegistry;
 use crate::registry::rules::small_page_rules;
 use crate::resource::ResourceSet;
 use crate::stage::need::{NeedBuild, NeedPlan, RunCtx, SystemNeed, WakeAt};
-use crate::stage::node::{StageNode, StageTask};
-use crate::stage::tests::{open, open_in_mode, track_tick};
+use crate::stage::node::StageTask;
+use crate::stage::tests::{bound_task, open, open_in_mode, play_step, track_tick};
 use crate::stage::{GraphSlot, GraphSystems, SystemDecl, SystemSetup};
 use crate::test_support::close_step;
 
@@ -132,15 +132,26 @@ fn world(count: u32) -> Result<World, EcsError> {
         open: false,
         reopens_ns: 0,
     })?;
-    let switch = types.key_of::<Predicted>().ok_or(EcsError::UnknownType)?;
+    predicted_places(&mut world, count)?;
+    Ok(world)
+}
+
+/// `count` places made in `world`, the even ones predicted here; their handles.
+fn predicted_places(world: &mut World, count: u32) -> Result<Vec<EntityHandle>, EcsError> {
+    let switch = world
+        .types()
+        .key_of::<Predicted>()
+        .ok_or(EcsError::UnknownType)?;
+    let mut handles = Vec::new();
     for at in 0..count {
         let made = world.create_now(&mut ReflectedValues(&[
             (Position::DECL, &Position { x: 0.0 }),
             (Predicted::DECL, &Predicted),
         ]))?;
         world.set_enabled_now(made, switch, at % 2 == 0)?;
+        handles.push(made);
     }
-    Ok(world)
+    Ok(handles)
 }
 
 /// The parallel node of `decl` for `world` at rank 0, built for a resimulation when `resim`
@@ -156,13 +167,7 @@ fn bound(
     let mut systems = GraphSystems::new(world.id(), &types);
     systems.add(NodeRank(0), decl, &built)?;
     world.prepare_systems(GraphSlot(0), &systems)?;
-    let StageNode::Parallel(mut task) = built.node else {
-        return Err(EcsError::WrongType);
-    };
-    let mut binding = world.storage_binding()?;
-    task.bind_to(&mut binding)?;
-    drop(binding);
-    Ok(task)
+    bound_task(world, built.node)
 }
 
 /// Opens or shuts the lamp, out of a step.
@@ -228,11 +233,7 @@ fn a_gate_shut_by_a_cadence_gives_the_step_it_reopens_at() -> Result<(), EcsErro
     let task = bound(&mut world, &DOZE, false)?;
     let frame = |world: &mut World| -> Result<u32, EcsError> {
         on_cadence(world)?;
-        let (step, version) = open(world)?;
-        let plan = task.plan_at(version).blocks;
-        task.run_blocks(0, 0..plan)?;
-        close_step(world, step);
-        Ok(plan)
+        play_step(world, &*task)
     };
     // Its first run, at the first opening, asks to be called back two steps on, where the
     // cadence is shut.
@@ -351,13 +352,7 @@ fn a_reopening_follows_a_change_of_rate_while_its_track_sleeps() -> Result<(), E
 fn a_gate_shut_without_a_reopening_keeps_its_deadline_in_its_node() -> Result<(), EcsError> {
     let mut world = world(4)?;
     let task = bound(&mut world, &DOZE, false)?;
-    let frame = |world: &mut World| -> Result<u32, EcsError> {
-        let (step, version) = open(world)?;
-        let plan = task.plan_at(version).blocks;
-        task.run_blocks(0, 0..plan)?;
-        close_step(world, step);
-        Ok(plan)
-    };
+    let frame = |world: &mut World| play_step(world, &*task);
     // Its first run asks to be called back two steps on.
     light(&mut world, true)?;
     assert_eq!(frame(&mut world)?, 1);
@@ -487,16 +482,7 @@ fn a_resimulation_walks_the_predicted_rows_only_and_allocates_nothing() -> Resul
 fn a_query_of_the_predicted_rows_writes_no_other_by_its_handle() -> Result<(), EcsError> {
     let mut world = world(0)?;
     let types = world.types().clone();
-    let switch = types.key_of::<Predicted>().ok_or(EcsError::UnknownType)?;
-    let mut handles = Vec::new();
-    for at in 0..4_u32 {
-        let made = world.create_now(&mut ReflectedValues(&[
-            (Position::DECL, &Position { x: 0.0 }),
-            (Predicted::DECL, &Predicted),
-        ]))?;
-        world.set_enabled_now(made, switch, at % 2 == 0)?;
-        handles.push(made);
-    }
+    let mut handles = predicted_places(&mut world, 4)?;
     // A place received, without `Predicted`.
     let received = world.create_now(&mut ReflectedValues(&[(
         Position::DECL,

@@ -427,11 +427,46 @@ pub fn one_node_graph(
     bound(scheduler, GraphSpec::new(name, vec![node]))
 }
 
+/// A slot of graph of `scheduler`; a failure of the test, said, when none is left.
+#[track_caller]
+pub fn reserved_slot(scheduler: &Scheduler) -> GraphSlot {
+    // Not through a closure: the failure points at the line of the test.
+    match scheduler.reserve_graph_slot() {
+        Ok(slot) => slot,
+        Err(error) => panic!("a slot of graph is reserved: {error}"),
+    }
+}
+
 /// `spec` [`bound`], then installed in `slot`; a failure of the test, said, when it is refused.
+#[track_caller]
 pub fn installed(scheduler: &Scheduler, slot: GraphSlot, spec: GraphSpec) {
-    if let Err(refused) = scheduler.install_graph(slot, bound(scheduler, spec)) {
+    install_bound(scheduler, slot, bound(scheduler, spec));
+}
+
+/// `graph`, already bound, installed in `slot`; a failure of the test, said, when it is refused.
+#[track_caller]
+pub fn install_bound(scheduler: &Scheduler, slot: GraphSlot, graph: BoundGraph) {
+    if let Err(refused) = scheduler.install_graph(slot, graph) {
         panic!("the graph of the test is installed: {}", refused.error);
     }
+}
+
+/// The names of the nodes of `graph`, already bound, in their ranks, as `scheduler` reads them
+/// once the graph is installed in a slot of its own, given back after; a failure of the test,
+/// said, when the slot, the installation, the reading or the return is refused.
+#[track_caller]
+pub fn installed_names(scheduler: &Scheduler, graph: BoundGraph) -> Vec<&'static str> {
+    let slot = reserved_slot(scheduler);
+    install_bound(scheduler, slot, graph);
+    // Not through a closure: the failure points at the line of the test.
+    let names = match scheduler.graph_nodes(slot) {
+        Ok(nodes) => nodes.iter().map(|node| node.name).collect(),
+        Err(error) => panic!("the nodes of the graph read: {error}"),
+    };
+    if let Err(error) = scheduler.release_graph_slot(slot) {
+        panic!("the slot of graph is given back: {error}");
+    }
+    names
 }
 
 /// The threads of the system, but never the thread of the timekeeper: the path where the provider

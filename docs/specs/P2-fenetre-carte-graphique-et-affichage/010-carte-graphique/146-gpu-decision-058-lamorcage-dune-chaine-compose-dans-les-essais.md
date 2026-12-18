@@ -1,0 +1,10 @@
+# gpu — amendement 58
+Index : [gpu.md](001-gpu-sommaire-et-validation.md) · [amendements](../../P2/010-gpu/README.md)
+
+**Amendement 58, « L'amorçage d'une chaîne `compose`, dans les essais, tient toutes les images à la fois » (2026-12-13 ; écrit par l'implémenteur de `lot/moteur-essais-instables-12-12` ; numéro 58, vérifié libre sur `develop` et sur toutes les branches `lot/*`, `design/*` et `docs/*` non fusionnées le 2026-12-13 (57 sur `develop`) ; **validé par l'agent qui conduit le 2026-12-13 (DEC-233), après la relecture complète, et le contrôle complet du lot ; correction d'un défaut d'essai ; aucune promesse retirée (DEC-264)**, aucun code du pont changé ; **précise** l'amendement 16 ligne 16 (b))** : les essais de la chaîne `compose` amorcent la chaîne en tenant toutes les images de la couche à la fois.
+
+| # | Précision | Où |
+|---|-----------|-----|
+| 1 | **Le défaut d'essai.** Core Animation ne fait la texture d'une image que la première fois qu'aucune n'est libre. L'amorçage des essais (`primed`, `crates/t3dd_metal_bridge/tests/surface.rs`) présentait chaque image avant d'acquérir la suivante : il recevait souvent deux textures sur trois, et la troisième venait plus tard, sous une machine chargée, quand le compositeur gardait les autres plus longtemps. C'était une première inscription, juste, que `a_texture_that_comes_back_is_not_inscribed_again` prenait pour une inscription refaite (9 échecs sur 720 lancements, Metal3, 24 à la fois sous un `cargo build`). Le pont tient la ligne 16 (b) | §12 |
+| 2 | **La règle des essais.** `primed` acquiert toutes les images de la couche (`made_images`) avant d'en présenter une, puis les présente, puis fait un tour de plus : chaque texture de la couche est inscrite une fois. `a_texture_that_comes_back_is_not_inscribed_again` vérifie alors exactement `fresh_images == made_images` après l'amorçage, puis qu'aucun tour n'inscrit de nouveau. `an_acquired_texture_leaves_the_table_after_its_last_submission` et `layer_texture_inscription_allocates_nothing` emploient le même amorçage : une texture neuve après lui y compterait une allocation à tort. Après : 0 échec sur 600 lancements | §12 |
+

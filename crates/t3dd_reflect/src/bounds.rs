@@ -239,6 +239,20 @@ pub fn check_bounds_keeping_infinities(
     check_bounds_of(field, value, Infinities::Kept)
 }
 
+/// `check_bounds_keeping_infinities` of a value written alone at the end of a path, against
+/// the field the path reaches (`resolve_field`): for an item of a list, the range and the
+/// pattern of the field of the list, never its length, which counts the list.
+pub fn check_reached_bounds_keeping_infinities(
+    reached: crate::path::FieldReached,
+    value: &dyn Reflect,
+) -> Result<(), ReflectError> {
+    let mut bounds = Bounds::of_field(reached.field, None, Infinities::Kept);
+    if reached.item {
+        bounds.length = None;
+    }
+    check_value(bounds, value, &mut Trail::new(false)).map_err(|refusal| refusal.error)
+}
+
 /// `check_bounds`, with infinities refused or kept.
 fn check_bounds_of(
     field: &FieldDesc,

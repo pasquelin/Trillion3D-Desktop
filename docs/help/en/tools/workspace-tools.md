@@ -27,8 +27,7 @@ of the workspace in one go.
 | `dev.ignored_test.run` | run one ignored test alone, and fail unless it ran |
 | `dev.crate_skeleton.create` | make the crates of `tools/crates.tsv` that do not exist yet, empty |
 | `dev.conformity.check` | check the rules of the project: provenance, languages, documentation, structure, validation gate, vocabulary, clean code |
-| `dev.crate_map.generate` | write the map of the crates, `docs/architecture/crates.md`, from `tools/crates.tsv` |
-| `dev.spec_index.generate` | write the index of the specs and the head of the specs of P1 from the specs |
+| `dev.crate_map.generate` | write the map of the crates, `docs/regles/16-decoupage-en-crates.md`, from `tools/crates.tsv` |
 | `dev.setting.describe` | give the schema of the settings of the tooling, or its fingerprint |
 | `dev.setting.list` | list the settings of the tooling, a page at a time, each with its value and where it comes from |
 | `dev.setting.source.list` | give each source of a value of a setting of the tooling, and the one that wins |
@@ -1014,7 +1013,7 @@ The layer of an engine crate is declared in three places that must agree:
 
 - the table `tools/crates.tsv`, which is the authority;
 - the manifest of the crate, in `[package.metadata.t3dd]`, under the key `couche`;
-- the generated map `docs/architecture/crates.md`.
+- the generated map `docs/regles/16-decoupage-en-crates.md`.
 
 A crate may depend on a crate of its own layer or of a lower layer. Engine crates live in
 `crates/`. A member that lives elsewhere, such as tooling, has no layer: it may depend on
@@ -1105,7 +1104,7 @@ list for the engine and for this check.
 | `test-source-link` | a link lies under the `src/` of a shipped crate: the check never follows it | replace it with the files themselves |
 | `test-support-turns-on` | the option `test-support` of a crate turns on a dependency or a feature | declare it `test-support = []` |
 
-The command needs `Cargo.lock`, `tools/crates.tsv`, `docs/architecture/crates.md`,
+The command needs `Cargo.lock`, `tools/crates.tsv`, `docs/regles/16-decoupage-en-crates.md`,
 `tools/hors-livre.tsv`, the designs of `docs/design/` and `docs/regles/04-stack-imposee.md`. If one is missing or
 cannot be read, or if no design has the section where dependencies are cited, the command
 fails with an error instead of reporting a pass.
@@ -1127,7 +1126,7 @@ section of a design that justifies it:
 
 ```toml
 [package.metadata.t3dd.platform-features]
-metal-capture = { platforms = ["macos"], design = "docs/design/gpu.md#4.2" }
+metal-capture = { platforms = ["macos"], design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md#4.2" }
 ```
 
 `platforms` takes `macos`, `linux` and `windows`. Every feature without a mark is built and
@@ -2023,7 +2022,7 @@ checks them all. Name a section by its name or its number.
 | 2 | `languages` | a source file in a language other than Rust or Slang: Objective-C, Swift, Metal, WGSL, HLSL, GLSL and its stages, effects, and the scripting languages (Python, JavaScript, TypeScript, Ruby, Perl, Lua, PHP, PowerShell, the command files of Windows, the shells); `tools/check.sh` is the one script allowed. A Rust or Slang extension not in lower case. A `.mesh` or `.task` file whose first useful line is a version directive of a shading language |
 | 3 | `documentation` | in `docs/`: a C, C++ or shader code block, a marker of the studied engine's C++ (`#include`, its reflection macros), a path or a file name of its source tree; in `docs/specs/`, any code block. In every file: a local path under the home of a user, on macOS, Linux or Windows. An identifier in the form of the studied engine's in a spec or a design is a warning, to check by hand |
 | 4 | `structure` | a spec of `docs/specs/` or a design of `docs/design/` without one of its required sections, a design without one of the rows D1 to D16 of its defaults; a study of Trillion3D (`docs/references/trillion3d-*.md`) without its note `Notions, pas plafond (DEC-057)`, or with a former reference (the former name of the rule on Trillion3D, the former number of the duty to read it again in its head) |
-| 5 | `gate` | code (Rust or Slang) in a crate of `crates/` whose design is missing, not `Statut : VALIDÉ`, or marked `AMENDÉ`; a crate missing from `tools/crates.tsv`, listed twice, or whose manifest says another work package or design; a crate moved to `P0` outside the crates exempt from the gate. The table is the authority |
+| 5 | `gate` | code (Rust or Slang) in a crate of `crates/` whose design is missing or not `Statut : VALIDÉ`; a crate missing from `tools/crates.tsv`, listed twice, or whose manifest says another work package or design; a crate moved to `P0` outside the crates exempt from the gate. The table is the authority |
 | 6 | `vocabulary` | a name of the studied engine in the code (Rust, Slang, TOML, and the files of the languages section 2 refuses), in the user documentation, in a file or folder name, in the name of a package, in the table of the crates |
 | 7 | `clean-code` | in all the Rust of the repository, outside the boundary crates of `tools/frontieres-autorisees.txt`: `unsafe` in any of its uses, `transmute`, an item `static mut`, a function of ours named `…_unchecked`, `UnsafeCell`, `mem::forget`, `ManuallyDrop`, raw pointers, `#[allow]` in any of its forms, `#[expect]` without `reason = "…"`, an `#[expect]` of a lint of the lists of the web (`clippy::disallowed_methods`, `clippy::disallowed_types`), or of a group that holds one (`clippy::all`, `clippy::style`), under no condition false on the web target, an `include!` or a `#[path]` aimed at a file that is not Rust, a file that does not read as Rust. A lint level lowered in a configuration of Cargo. A member of the workspace whose lints are not the workspace's alone; a project outside the workspace whose lints do not keep `unsafe_code` at `forbid` or `deny`; a byte order mark in front of a manifest. A boundary crate listed that does not exist |
 
@@ -2089,7 +2088,7 @@ this check.
 | `engine-like-identifier` | 3 | a warning: an identifier in the studied engine's form in a spec or a design |
 | `missing-section`, `missing-default-row`, `study-note-missing`, `study-stale-reference` | 4 | a required section; a row of the defaults; the note of a study; a former reference in a study |
 | `crate-table-missing`, `crate-listed-twice`, `p0-not-exempt`, `crate-not-listed`, `manifest-disagrees`, `manifest-unreadable` | 5 | the table of the crates, and what the manifests say of each crate against it |
-| `design-missing`, `design-not-validated`, `design-amended` | 5 | code in a crate whose design is missing, not validated, or amended |
+| `design-missing`, `design-not-validated` | 5 | code in a crate whose design is missing or not validated |
 | `refused-name`, `refused-name-in-path`, `refused-name-in-package`, `refused-name-in-crate-table` | 6 | a name of the studied engine in a text, a file or folder name, the name of a package, the table of the crates |
 | `unsafe-code`, `transmute`, `static-mut`, `unchecked-function`, `unsafe-cell`, `mem-forget`, `manually-drop`, `raw-pointer`, `allow-attribute`, `expect-without-reason` | 7 | what gets around the compiler, one identifier each |
 | `web-expectation-unguarded` | 7 | an expectation of a lint of the lists of the web, or of a group that holds one, that no condition of its attribute makes false on the web target: it would silence the refusal on the web itself. A condition is read for what it says of `wasm32-unknown-unknown` (its `target_arch`, `target_os` and `target_family`, the families `unix` and `windows`, `not`, `all`, `any`); a condition written on the item or on a module around it, rather than on the attribute, is not read, and the expectation is refused |
@@ -2140,33 +2139,17 @@ this check.
 cargo xtask call dev.crate_map.generate
 ```
 
-It writes `docs/architecture/crates.md` from `tools/crates.tsv`: the crates by layer, then by
+It writes `docs/regles/16-decoupage-en-crates.md` from `tools/crates.tsv`: the crates by layer, then by
 work package, with their design and their role, and the crates of each work package. Its fixed
 text is the template `tools/conformity/templates/crate-map.md`: change the template, never the
 map. The file is written only when it differs, through a file beside it renamed over it, so it
 is never left half written; the version it replaces stays in the history of git. The command
 answers `unchanged` when the map was already up to date. The work packages are those of the
-briefs of the plan that git follows, `docs/plan/P<number><letters>-….md`, in the order of their
+briefs of the plan that git follows, `docs/specs/000-suivi/P<number><letters>-….md`, in the order of their
 numbers, then of their letters: a work package added to the plan needs no change of the
 generator. A work package without a brief, or a layer outside the six, is refused. The heading
 of each layer is one constant, which the check of the crate graph reads too. When the map cannot
 be made or written, the command fails with `dev.crate_map.generate_failed`.
-
-## Write the index of the specs: `dev.spec_index.generate`
-
-```
-cargo xtask call dev.spec_index.generate
-```
-
-It writes `docs/specs/README.md`, the index of the specs, and `docs/specs/core.md`, the head
-of the specs of P1, from the specs themselves: for each spec, its work package, the prefix of
-its defects, how many defects, how many serious, its requirements, its questions, its
-assertions to check and its words; the defects that cite each default D1 to D16; and the
-serious defects of the specs of P1. The specs it lists, in their order, are those of
-`tools/conformity/templates/spec-order.txt`; its fixed texts are the templates `spec-index.md`
-and `spec-head.md` beside it. A spec of the list that is absent is refused. Each file is written
-only when it differs, as the map is. When the index or the head cannot be made or written, the
-command fails with `dev.spec_index.generate_failed`.
 
 ## Run every check: `tools/check.sh`
 

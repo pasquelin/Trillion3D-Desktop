@@ -457,15 +457,24 @@ pub(crate) fn new_buffer(
     let native = device
         .newBufferWithLength_options(length, options)
         .ok_or(BridgeError::NativeRefused)?;
-    Ok(BufferObject {
+    Ok(buffer_object(native, desc, false))
+}
+
+/// The buffer `native` of `desc`, placed in a heap or not: its address read once, here.
+fn buffer_object(
+    native: Retained<ProtocolObject<dyn MTLBuffer>>,
+    desc: &BufferDesc,
+    placed: bool,
+) -> BufferObject {
+    BufferObject {
         gpu_address: native.gpuAddress(),
         native: SharedBuffer(native),
         bytes: desc.bytes,
         kind: desc.kind,
         usage: desc.usage,
-        placed: false,
+        placed,
         access: None,
-    })
+    }
 }
 
 /// Makes a texture of its own allocation, its description checked.
@@ -787,15 +796,7 @@ pub(crate) fn place_buffer(
             .newBufferWithLength_options_offset(length, options, offset)
     }
     .ok_or(BridgeError::NativeRefused)?;
-    Ok(BufferObject {
-        gpu_address: native.gpuAddress(),
-        native: SharedBuffer(native),
-        bytes: desc.bytes,
-        kind: desc.kind,
-        usage: desc.usage,
-        placed: true,
-        access: None,
-    })
+    Ok(buffer_object(native, desc, true))
 }
 
 /// Places a texture at `offset` of the heap of `creator`, as [`place_buffer`] does.

@@ -389,7 +389,7 @@ type SendSignal<'a> = &'a mut dyn FnMut(Signal, &[u32]) -> BTreeSet<u32>;
 /// is frozen at once, before anything is read, so that it starts nothing more while the list is
 /// read; each process read is frozen in turn, and the tree read again until it holds no new one
 /// (a frozen process starts no other), then all are stopped at once. No signal goes to a number
-/// the system may have given again to another process (`docs/design/workspace.md`, amendment
+/// the system may have given again to another process (`docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md`, amendment
 /// 43). Each reading is tried as `tries` says.
 #[cfg(unix)]
 fn stop(id: u32, tries: Tries, _rounds: NonZeroU32, root_waited: RootWaited<'_>) {
@@ -1103,6 +1103,16 @@ mod tests {
         (signal, ids.to_vec())
     }
 
+    /// The build 10 and its compiler 42 frozen one after the other, then both ended.
+    #[cfg(unix)]
+    fn frozen_then_stopped() -> [SentSignal; 3] {
+        [
+            sent(FREEZE_SIGNAL, &[10]),
+            sent(FREEZE_SIGNAL, &[42]),
+            sent(STOP_SIGNAL, &[10, 42]),
+        ]
+    }
+
     /// The build 10, and its compiler 42, as one reading lists them.
     #[cfg(unix)]
     const BUILD_AND_COMPILER: &str = "10 1 Sat Dec  5 13:40:01 2026\n\
@@ -1148,14 +1158,7 @@ mod tests {
     #[cfg(unix)]
     fn a_child_of_a_frozen_process_is_frozen_at_the_reading_that_shows_it() {
         let (signals, readings) = stop_of(&[Some(BUILD_AND_COMPILER)]);
-        assert_eq!(
-            signals,
-            [
-                sent(FREEZE_SIGNAL, &[10]),
-                sent(FREEZE_SIGNAL, &[42]),
-                sent(STOP_SIGNAL, &[10, 42]),
-            ]
-        );
+        assert_eq!(signals, frozen_then_stopped());
         assert_eq!(readings, 2);
     }
 
@@ -1184,14 +1187,7 @@ mod tests {
             Some(BUILD_AND_GRANDCHILD),
             Some(GRANDCHILD_NUMBER_GIVEN_AGAIN),
         ]);
-        assert_eq!(
-            signals,
-            [
-                sent(FREEZE_SIGNAL, &[10]),
-                sent(FREEZE_SIGNAL, &[42]),
-                sent(STOP_SIGNAL, &[10, 42]),
-            ]
-        );
+        assert_eq!(signals, frozen_then_stopped());
     }
 
     #[test]
@@ -1212,14 +1208,7 @@ mod tests {
     #[cfg(unix)]
     fn a_reading_that_fails_is_tried_again() {
         let (signals, readings) = stop_of(&[None, None, Some(BUILD_AND_COMPILER)]);
-        assert_eq!(
-            signals,
-            [
-                sent(FREEZE_SIGNAL, &[10]),
-                sent(FREEZE_SIGNAL, &[42]),
-                sent(STOP_SIGNAL, &[10, 42]),
-            ]
-        );
+        assert_eq!(signals, frozen_then_stopped());
         assert_eq!(readings, 4);
     }
 
@@ -1227,14 +1216,7 @@ mod tests {
     #[cfg(unix)]
     fn the_frozen_are_ended_when_no_reading_can_be_made() {
         let (signals, readings) = stop_of(&[Some(BUILD_AND_COMPILER), None]);
-        assert_eq!(
-            signals,
-            [
-                sent(FREEZE_SIGNAL, &[10]),
-                sent(FREEZE_SIGNAL, &[42]),
-                sent(STOP_SIGNAL, &[10, 42]),
-            ]
-        );
+        assert_eq!(signals, frozen_then_stopped());
         assert_eq!(readings, 1 + TRIES.get() as usize);
     }
 
@@ -1310,14 +1292,7 @@ mod tests {
         // Its number is held: a reading that shows it with another start ends the rounds, and
         // the build, frozen, gets its end all the same.
         let (signals, _) = stop_of(&[Some(BUILD_AND_COMPILER), Some(BUILD_GIVEN_AGAIN)]);
-        assert_eq!(
-            signals,
-            [
-                sent(FREEZE_SIGNAL, &[10]),
-                sent(FREEZE_SIGNAL, &[42]),
-                sent(STOP_SIGNAL, &[10, 42]),
-            ]
-        );
+        assert_eq!(signals, frozen_then_stopped());
     }
 
     #[test]
@@ -1579,7 +1554,7 @@ mod tests {
     }
 
     /// The wait for the end of a timed build without taking it back is the one of the repository,
-    /// written once in `t3dd_process_transport` (docs/design/core.md, amendment 74, point 13): no
+    /// written once in `t3dd_process_transport` (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md, amendment 74, point 13): no
     /// source of the tool calls the wait of the system itself.
     #[test]
     fn the_wait_without_taking_back_is_the_shared_one() -> Result<()> {

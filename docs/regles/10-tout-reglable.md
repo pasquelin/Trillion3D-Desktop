@@ -102,9 +102,9 @@ La règle ne doit rien coûter à l'exécution. Trois garde-fous :
 
 | Livrable | Obligation |
 |----------|------------|
-| Spec | La section 16 relève aussi les réglages qu'Unreal expose, et les valeurs qu'il fige dans son code : une valeur figée qui gêne est un défaut à signaler. |
+| Spec | La section 16 relève aussi les réglages que l'app de référence expose, et les valeurs qu'il fige dans son code : une valeur figée qui gêne est un défaut à signaler. |
 | Design | La section « Surface de commande » contient la table « Réglages » : nom, type, défaut et sa justification, bornes, unité, portée, moment de prise d'effet, niveau de rendu lié. |
-| Code | Aucun nombre littéral nu sur une valeur de comportement. Les réglages sont déclarés par le mécanisme de `docs/design/reglages.md`. Les constantes admises sont nommées et commentées. |
+| Code | Aucun nombre littéral nu sur une valeur de comportement. Les réglages sont déclarés par le mécanisme de `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`. Les constantes admises sont nommées et commentées. |
 | Banc | La fiche du banc liste les réglages qui diffèrent des défauts ; le résultat enregistre l'ensemble des réglages effectifs. |
 | Rapport | Le critère C-9 est mesuré. Toute valeur restée en dur est listée comme écart. |
 
@@ -112,8 +112,8 @@ La règle ne doit rien coûter à l'exécution. Trois garde-fous :
 
 | Chantier | Ce qui est livré |
 |----------|------------------|
-| P1 | Le registre de réglages : design `docs/design/reglages.md`, crate `t3dd_settings`. Conçu avec le registre de commandes, puisque chaque réglage se lit et s'écrit par commande. |
-| P3 | Les niveaux de rendu : design `docs/design/niveaux-de-rendu.md`, crate `t3dd_render_levels`. Un niveau est un jeu nommé de valeurs de réglages. |
+| P1 | Le registre de réglages : design `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`, crate `t3dd_settings`. Conçu avec le registre de commandes, puisque chaque réglage se lit et s'écrit par commande. |
+| P3 | Les niveaux de rendu : design de la spec `niveaux-de-rendu` (dossier sous `docs/specs/P3-…/`), crate `t3dd_render_levels`. Un niveau est un jeu nommé de valeurs de réglages. |
 | chaque chantier | Chaque design déclare ses réglages ; chaque rapport mesure C-9. |
 
 ## Points à trancher dans le design `reglages.md`

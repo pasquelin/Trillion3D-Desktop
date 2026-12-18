@@ -31,11 +31,12 @@ use super::violation::Violation;
 /// The table of the root manifest that declares the dependencies of the workspace.
 const WORKSPACE_DEPENDENCIES_TABLE: &str = "workspace.dependencies";
 
-/// The directory of the designs, under the workspace root.
-const DESIGN_DIRECTORY: &str = "docs/design";
+/// The directory of the specs, under the workspace root: the designs are the heads of designs in
+/// the folder of each spec, `<family>/<spec>/<NNN>-<design>-sommaire-et-validation.md`.
+const SPEC_DIRECTORY: &str = conformity_check::layout::SPECS_FOLDER;
 
-/// Extension of a design: a file of Markdown.
-const DESIGN_EXTENSION: &str = conformity_check::layout::MARKDOWN_EXTENSION;
+/// What the name of the file of the head of a design ends with.
+const DESIGN_HEAD_SUFFIX: &str = conformity_check::layout::DESIGN_HEAD_SUFFIX;
 
 /// The heading of the section of a design that lists its dependencies.
 const STACK_HEADING: &str = "## 10. Stack et dépendances";
@@ -58,7 +59,7 @@ const STACK_CRATE_COLUMN: &str = "Crate";
 /// The heading of the column of the work packages, in the tables of the stack rule.
 const STACK_WORK_PACKAGE_COLUMN: &str = "Chantier";
 
-/// What starts the name of a work package: `P1`, `P3b`.
+/// What starts the name of a work package: `P1`, `P3`.
 const WORK_PACKAGE_INITIAL: char = 'P';
 
 /// What starts and ends a row of a Markdown table, and separates its cells.
@@ -195,16 +196,24 @@ fn cited_names(root: &Path) -> Result<BTreeSet<String>> {
 /// The names the section « 10. Stack et dépendances » of the designs cites, and the work
 /// packages of the validated designs. No design with that section is an error.
 fn design_citations(root: &Path) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
-    let directory = root.join(DESIGN_DIRECTORY);
-    let mut designs: Vec<PathBuf> = fs::read_dir(&directory)
-        .map_err(Error::io(action::READ, &directory))?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<std::io::Result<_>>()
-        .map_err(Error::io(action::READ, &directory))?;
-    designs.retain(|path| {
-        path.extension()
-            .is_some_and(|extension| extension == DESIGN_EXTENSION)
-    });
+    let directory = root.join(SPEC_DIRECTORY);
+    let mut designs = Vec::new();
+    for family in read_directories(&directory)? {
+        for spec in read_directories(&family)? {
+            let entries = fs::read_dir(&spec).map_err(Error::io(action::READ, &spec))?;
+            for entry in entries {
+                let path = entry.map_err(Error::io(action::READ, &spec))?.path();
+                if path.is_file()
+                    && path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.ends_with(DESIGN_HEAD_SUFFIX))
+                {
+                    designs.push(path);
+                }
+            }
+        }
+    }
     designs.sort();
 
     let mut cited = BTreeSet::new();
@@ -246,6 +255,19 @@ fn design_citations(root: &Path) -> Result<(BTreeSet<String>, BTreeSet<String>)>
         });
     }
     Ok((cited, validated_work_packages))
+}
+
+/// The sub-directories of `directory`, in no set order.
+fn read_directories(directory: &Path) -> Result<Vec<PathBuf>> {
+    let entries = fs::read_dir(directory).map_err(Error::io(action::READ, directory))?;
+    let mut found = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(Error::io(action::READ, directory))?.path();
+        if path.is_dir() {
+            found.push(path);
+        }
+    }
+    Ok(found)
 }
 
 /// Adds to `cited` the crates of the stack rule's rows that name a work package not in
@@ -330,10 +352,7 @@ fn work_packages_in(text: &str) -> Vec<String> {
             let digits_end = (index + 1..characters.len())
                 .find(|&next| !characters[next].is_ascii_digit())
                 .unwrap_or(characters.len());
-            let mut end = digits_end;
-            if end < characters.len() && characters[end].is_ascii_lowercase() {
-                end += 1;
-            }
+            let end = digits_end;
             let ends_word = end == characters.len() || !characters[end].is_alphanumeric();
             if digits_end > index + 1 && ends_word {
                 found.push(characters[index..end].iter().collect());
@@ -373,7 +392,7 @@ mod tests {
     fn finds_the_names_of_work_packages() {
         assert_eq!(work_packages_in("P1, P4"), ["P1", "P4"]);
         assert_eq!(work_packages_in("après P3"), ["P3"]);
-        assert_eq!(work_packages_in("P3b, P8"), ["P3b", "P8"]);
+        assert_eq!(work_packages_in("P3, P8"), ["P3", "P8"]);
         assert_eq!(
             work_packages_in("P0 ; amendement 1 (§15) : P1, lot"),
             ["P0", "P1"]
@@ -404,9 +423,18 @@ mod tests {
     #[test]
     fn cites_by_designs_and_by_the_stack_of_open_work_packages() -> Result<()> {
         let directory = TemporaryDirectory::create("citations");
-        directory.write("docs/design/core.md", &design("VALIDÉ", "P1", "serde"));
-        directory.write("docs/design/gpu.md", &design("SOUMIS", "P2", "ash"));
-        directory.write("docs/design/notes.txt", "| `ignored` |\n");
+        directory.write(
+            "docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md",
+            &design("VALIDÉ", "P1", "serde"),
+        );
+        directory.write(
+            "docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md",
+            &design("SOUMIS", "P2", "ash"),
+        );
+        directory.write(
+            "docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/002-core-notes.txt",
+            "| `ignored` |\n",
+        );
         directory.write(STACK_RULE, STACK);
         directory.write(
             ROOT_MANIFEST,
@@ -432,7 +460,10 @@ mod tests {
     #[test]
     fn fails_loudly_when_no_design_has_the_section() -> Result<()> {
         let directory = TemporaryDirectory::create("citations-none");
-        directory.write("docs/design/core.md", "# Design\n\n## 10. Stack\n");
+        directory.write(
+            "docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md",
+            "# Design\n\n## 10. Stack\n",
+        );
         directory.write(STACK_RULE, STACK);
         directory.write(ROOT_MANIFEST, "[workspace.dependencies]\nserde = \"1\"\n");
         let mut violations = Vec::new();
@@ -445,15 +476,7 @@ mod tests {
 
     #[test]
     fn refuses_the_refused_and_the_reserved_crates() {
-        let dependency = |name: &str, kind| Dependency {
-            name: name.to_owned(),
-            rename: None,
-            kind,
-            optional: false,
-            features: Vec::new(),
-            default_features: true,
-            target: None,
-        };
+        let dependency = |name: &str, kind| Dependency::of_test(name, kind, &[]);
         let member =
             |name: &str, dependencies| Package::of_test(name, PathBuf::new(), &[], dependencies);
         let packages = [

@@ -42,10 +42,10 @@ use crate::registry::{ArchetypeId, ComponentKey, KeyMap};
 use column::{Chunk, ChunkCell, ColumnMetas, DenseStore, ErasedColumns};
 use layout::{ArchetypeLayout, SlotTaken};
 
-pub(crate) use column::ChunkMeta;
+pub(crate) use column::{ChunkMeta, HeardBefore};
 pub(crate) use layout::Tail;
 pub(crate) use replay::{
-    RefTally, ReplaySource, SinkParts, SinkSlot, StoreOp, ValueAt, set_entity,
+    RefTally, ReplaySource, SinkParts, SinkSlot, SlotSink, StoreOp, ValueAt, set_entity,
 };
 
 /// A row of an archetype: the slot of its chunk and its offset in the chunk, packed in 32
@@ -922,6 +922,27 @@ impl Change<'_> {
         Ok(())
     }
 
+    /// Writes `value` into the row `row` of the column of `key`, in place, `before` hearing
+    /// the value held first (`ErasedColumns::assign_reflected`): `Ok(false)`, nothing written,
+    /// for a value the store does not write in place, which the caller stages.
+    pub(crate) fn assign_reflected(
+        &mut self,
+        key: ComponentKey,
+        archetype: ArchetypeId,
+        row: Row,
+        value: &dyn Reflect,
+        before: HeardBefore<'_>,
+    ) -> Result<bool, EcsError> {
+        let version = self.version;
+        let written = self
+            .store(key)?
+            .assign_reflected(archetype, row, value, version, before)?;
+        if written {
+            self.stores.raise_type_version(key, version);
+        }
+        Ok(written)
+    }
+
     /// Moves the row `row` of `from` to the row `to_row` (just taken) of `to`: each column of
     /// `from` that `to` also has moves its value, but `replaced`, whose new value is pushed
     /// after; the others drop theirs. The last row of the group of `row` takes its place in
@@ -930,11 +951,16 @@ impl Change<'_> {
     ///
     /// Every column of `from` is held already by the change (its caller took them to decide
     /// the move): they are not taken again (docs/design/ecs.md amendment 27 point 22 (e)).
+    ///
+    /// With `dropped`, the value of each column `to` does not have moves into the column
+    /// `dropped` gives for its type, instead of being dropped: the sinks of the removed rows of a
+    /// removal made at once (docs/design/ecs.md amendment 75 point 4 (2)).
     pub(crate) fn move_held_row(
         &mut self,
         from: RowAt<'_>,
         to: RowAt<'_>,
         replaced: Option<ComponentKey>,
+        mut dropped: Option<&mut dyn RowTarget>,
     ) -> Result<Option<RowMove>, EcsError> {
         let Self {
             stores,
@@ -954,10 +980,19 @@ impl Change<'_> {
         let mut place = 0_usize;
         for &key in from.columns {
             while arrival.next_if(|&other| other < key).is_some() {}
-            let kept = arrival.peek() == Some(&key) && replaced != Some(key);
+            let arrives = arrival.peek() == Some(&key);
+            let kept = arrives && replaced != Some(key);
             let target = kept.then_some((to.archetype, to.row));
             place = held_place(held, stores, key, place)?;
-            held_at(held, place)?.take_into(from.archetype, from.row, last, target)?;
+            let store = held_at(held, place)?;
+            match dropped
+                .as_mut()
+                .filter(|_| !arrives)
+                .and_then(|dropped| dropped.column(key))
+            {
+                Some(out) => store.take_detached(from.archetype, from.row, last, out)?,
+                None => store.take_into(from.archetype, from.row, last, target)?,
+            }
         }
         let (moved, chunk) = layout.free(from.row, last)?;
         tails.gave(layout, chunk);
@@ -1963,7 +1998,7 @@ mod tests {
                     columns: &[],
                     row: to,
                 };
-                change.move_held_row(from, to, None).map(drop)
+                change.move_held_row(from, to, None, None).map(drop)
             })?,
             1,
             "move_held_row"

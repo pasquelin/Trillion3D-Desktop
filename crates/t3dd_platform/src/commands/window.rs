@@ -899,13 +899,7 @@ mod tests {
 
     /// The spec of the tests, asked through `window.create`.
     fn spec_asked() -> crate::client::WindowSpec {
-        crate::client::WindowSpec {
-            title: "a".into(),
-            size_px: None,
-            mode: WindowMode::Windowed,
-            decorations: true,
-            ime: false,
-        }
+        crate::client::WindowSpec::windowed_for_tests("a", None)
     }
 
     #[test]

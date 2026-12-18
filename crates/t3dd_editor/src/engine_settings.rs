@@ -61,7 +61,7 @@ use crate::settings_target::{
 /// carry, each by its stable name, with its reason: every other set is carried (`linked_sets`),
 /// which the guard `every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out` holds to.
 #[cfg(test)]
-pub(crate) const LEFT_OUT: [(&str, &str); 12] = [
+pub(crate) const LEFT_OUT: [(&str, &str); 13] = [
     ("cx.settings", TEST_SET_LEFT_OUT),
     ("command.provider_settings", FEDERATION_LEFT_OUT),
     ("project.build_mark_settings", PROJECT_LEFT_OUT),
@@ -74,6 +74,7 @@ pub(crate) const LEFT_OUT: [(&str, &str); 12] = [
     ("cli.provider_settings", TOOL_LEFT_OUT),
     ("http.settings", TOOL_LEFT_OUT),
     ("utcp.settings", TOOL_LEFT_OUT),
+    ("ecs.rollback_settings", ROLLBACK_LEFT_OUT),
 ];
 
 /// Why the sets of the tool `t3dd_project` are left out: a tool no host links (docs/design/core.md
@@ -97,6 +98,14 @@ const TOOL_LEFT_OUT: &str = "declared by the tool t3dd_cli, which no host links:
 #[cfg(test)]
 pub(crate) const FEDERATION_LEFT_OUT: &str =
     "the editor does not take the option federation of the facade yet; lot L3c";
+
+/// Why the settings of the going back of a world are left out: the world declares them under its
+/// option `rollback`, which the editor does not take (docs/design/ecs.md amendment 82). As for the
+/// federation, the guard stays strict: the day the manifest of the editor asks for the option,
+/// this line is "left out for nothing" and goes.
+#[cfg(test)]
+pub(crate) const ROLLBACK_LEFT_OUT: &str =
+    "the editor does not take the option rollback of the world; docs/design/ecs.md amendment 82";
 
 /// Why a set of the tests is left out: an aid of the tests of `t3dd_settings`, behind its option
 /// `test-support`, which no host carries.
@@ -3838,10 +3847,7 @@ mod tests {
     #[test]
     fn the_settings_window_calls_only_setting_commands() {
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let read = |name: &str| match std::fs::read_to_string(folder.join(name)) {
-            Ok(text) => text,
-            Err(error) => panic!("{name}: {error}"),
-        };
+        let read = |name: &str| crate::test_kit::text_of(&folder.join(name));
         // The window's client of the host, and where it keeps a value (the commands of each level).
         let code: String = ["engine_settings.rs", "settings_target.rs"]
             .into_iter()
@@ -3900,7 +3906,7 @@ mod tests {
         };
         files.retain(|file| !file.ends_with("engine_settings.rs"));
         for file in files {
-            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            let text = crate::test_kit::text_of(&file);
             for [head, tail] in retired {
                 let named = format!("\"{head}.{tail}\"");
                 assert!(!text.contains(&named), "{} names {named}", file.display());
@@ -5213,10 +5219,7 @@ mod tests {
         assert_eq!(folders.len(), crate::engine_host::MODULES.len());
         for (folder, module) in folders.iter().zip(crate::engine_host::MODULES) {
             let path = crates.join(folder).join("Cargo.toml");
-            let text = match std::fs::read_to_string(&path) {
-                Ok(text) => text,
-                Err(error) => panic!("{}: {error}", path.display()),
-            };
+            let text = crate::test_kit::text_of(&path);
             let section: Vec<&str> = text
                 .lines()
                 .skip_while(|line| line.trim() != "[package.metadata.t3dd.module]")

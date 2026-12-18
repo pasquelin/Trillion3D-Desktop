@@ -230,6 +230,61 @@ impl SchedulerControl {
         self.shared.topology.locked().clone()
     }
 
+    /// The unit each frame worker in its place and not asked to leave is given by the plan of
+    /// workers as it is applied (`frame_worker_unit`): what tells the level of each frame worker.
+    /// The plan, then the topology, read under their locks in the order of every reader, nothing
+    /// copied but the list given back; off the frame: it allocates.
+    pub fn frame_worker_units(&self) -> Vec<u16> {
+        let shared = &self.shared;
+        let plan = shared.plan.locked();
+        let topology = shared.topology.locked();
+        shared.slots[..shared.worker_places]
+            .iter()
+            .filter(|slot| {
+                slot.occupant() == Occupant::FrameWorker && !slot.state.departure_asked()
+            })
+            .filter_map(|slot| {
+                let rank = usize::try_from(slot.state.rank.load(Ordering::Relaxed)).ok()?;
+                Self::frame_worker_unit(&topology, &plan, rank)
+            })
+            .collect()
+    }
+
+    /// The unit the frame worker of rank `rank` is counted on, by `plan` on `topology`: where
+    /// the placement `core` fixes it (`worker_placement`) — in the domain its rank gives it
+    /// (`WorkerPlan::frame_domains`), the next unit of the frame (`WorkerPlan::frame_units`)
+    /// after those of the workers of the same domain before it; else the unit of its rank among
+    /// the units of the frame. A rank past the units of the frame (more workers than units:
+    /// `task.frame_workers` written, or a share of the frame past the fast units) is left
+    /// unpinned by the placement; it is counted on the unit `rank % count` of the units of the
+    /// frame — a choice of the agent that drives the work, 2026-12-18, so that no worker vanishes
+    /// from the count. `None` only when the plan has no unit of the frame. Reads the units of the
+    /// frame in place, without a copy.
+    pub(crate) fn frame_worker_unit(
+        topology: &CpuTopology,
+        plan: &WorkerPlan,
+        rank: usize,
+    ) -> Option<u16> {
+        let pool = &plan.frame_units;
+        let in_domain = plan.frame_domains.get(rank).and_then(|domain| {
+            let before = plan.frame_domains[..rank]
+                .iter()
+                .filter(|other| *other == domain)
+                .count();
+            topology
+                .domains()
+                .get(usize::from(*domain))?
+                .units
+                .iter()
+                .filter(|unit| pool.contains(*unit))
+                .nth(before)
+        });
+        in_domain.or_else(|| {
+            let count = usize::try_from(pool.len()).ok()?;
+            pool.iter().nth(rank.checked_rem(count)?)
+        })
+    }
+
     /// Starts `count` more workers of `family`, in free places, each with its domain and
     /// the units `task.pin_workers` gives it.
     fn grow(&self, family: Family, count: u32, resolved: &Resolved) -> Result<(), TaskError> {
@@ -2486,7 +2541,7 @@ mod tests {
     use t3dd_base::test_support::{Lift, held_until};
     use t3dd_topology::ThreadClass;
 
-    use super::{Scheduler, look_at_workers, perf_hint_wake_at, searchers_of};
+    use super::{AttachedThread, Scheduler, look_at_workers, perf_hint_wake_at, searchers_of};
     use crate::fixed::{TaskKind, TaskPayload, TaskTraits};
     use crate::participant::test_waits::until;
     use crate::participant::{
@@ -2498,10 +2553,36 @@ mod tests {
     use crate::test_support::{threadless_on, threadless_on_one_core};
     use crate::threads::{DedicatedRole, NativeThreads, ThreadProvider};
     use crate::timer::TimerSpec;
-    use t3dd_topology::test_support::one_level_machine;
+    use t3dd_topology::test_support::{levels_machine, one_level_machine};
 
     /// The period of an image the tests give, at 120 Hz.
     const IMAGE_PERIOD: NanoDuration = NanoDuration(t3dd_base::NS_PER_SECOND / 120);
+
+    /// A scheduler of `config` whose threads come from `provider`, on `TEST_CORES` cores of one
+    /// level: the scheduler and its machine.
+    fn started_with_provider(
+        config: &SchedulerConfig,
+        provider: Box<dyn ThreadProvider>,
+    ) -> (Scheduler, CpuTopology) {
+        let topology = one_level_machine(TEST_CORES);
+        let scheduler = match Scheduler::start_with(config, &topology, provider) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("no scheduler: {error}"),
+        };
+        (scheduler, topology)
+    }
+
+    /// The calling thread attached to `scheduler` as a participant of the tests, asleep while it
+    /// waits.
+    fn attach_participant(scheduler: &Scheduler) -> AttachedThread {
+        let Ok(attached) = scheduler.attach_current_thread(
+            crate::participant::AttachedRole::Participant("test"),
+            crate::threads::CoreOccupancy::Sleeping,
+        ) else {
+            panic!("not attached");
+        };
+        attached
+    }
 
     /// A handle of control applies what the scheduler applies, from another thread; once the
     /// scheduler stops, it applies nothing and says the stop.
@@ -2605,17 +2686,10 @@ mod tests {
     #[test]
     fn the_wake_is_calibrated_at_start_without_workers_of_the_frame() {
         let running = Arc::new(AtomicU32::new(0));
-        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
-            panic!("no topology");
-        };
-        let scheduler = match Scheduler::start_with(
+        let (scheduler, _) = started_with_provider(
             &SchedulerConfig::for_tests(0, 0),
-            &topology,
             Box::new(CountedThreads(Arc::clone(&running))),
-        ) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("no scheduler: {error}"),
-        };
+        );
         // The start joined them: their ends told, each body leaves its count just after.
         assert!(
             until(|| running.load(Ordering::SeqCst) == 0),
@@ -2745,12 +2819,7 @@ mod tests {
         let moved = config.spins_before_yield + 1;
         std::thread::scope(|scope| {
             let attached = scope.spawn(|| {
-                let Ok(mut me) = scheduler.attach_current_thread(
-                    crate::participant::AttachedRole::Participant("test"),
-                    crate::threads::CoreOccupancy::Sleeping,
-                ) else {
-                    panic!("not attached");
-                };
+                let mut me = attach_participant(&scheduler);
                 assert_eq!(crate::atomics::spins_taken(), config.spins_before_yield);
                 let changed = SchedulerConfig {
                     spins_before_yield: moved,
@@ -2776,12 +2845,7 @@ mod tests {
         let words = &scheduler.shared.arena_words;
         std::thread::scope(|scope| {
             let attached = scope.spawn(|| {
-                let Ok(mut me) = scheduler.attach_current_thread(
-                    crate::participant::AttachedRole::Participant("test"),
-                    crate::threads::CoreOccupancy::Sleeping,
-                ) else {
-                    panic!("not attached");
-                };
+                let mut me = attach_participant(&scheduler);
                 let first = me.arena_sequence();
                 assert_eq!(first, words.sequence());
                 config.arena_retention = ArenaRetention::HighWater;
@@ -2813,17 +2877,11 @@ mod tests {
         let (one, two) = (attach(first), attach(second));
         std::thread::scope(|scope| {
             let attached = scope.spawn(|| {
-                let role = crate::participant::AttachedRole::Participant("test");
-                let sleeping = crate::threads::CoreOccupancy::Sleeping;
                 // The thread's own turns, other than the default.
                 crate::atomics::take_spins_before_yield(own);
-                let Ok(to_one) = one.attach_current_thread(role, sleeping) else {
-                    panic!("not attached");
-                };
+                let to_one = attach_participant(&one);
                 assert_eq!(crate::atomics::spins_taken(), first);
-                let Ok(to_two) = two.attach_current_thread(role, sleeping) else {
-                    panic!("not attached");
-                };
+                let to_two = attach_participant(&two);
                 assert_eq!(crate::atomics::spins_taken(), second);
                 // The first leaves before the second: nothing changes for the second.
                 drop(to_one);
@@ -2832,12 +2890,8 @@ mod tests {
                 assert_eq!(crate::atomics::spins_taken(), own);
                 // The second leaves before the first: the first gets its turns back. Each
                 // attachment is told apart by its name, unique in the thread.
-                let Ok(to_one) = one.attach_current_thread(role, sleeping) else {
-                    panic!("not attached");
-                };
-                let Ok(to_two) = two.attach_current_thread(role, sleeping) else {
-                    panic!("not attached");
-                };
+                let to_one = attach_participant(&one);
+                let to_two = attach_participant(&two);
                 drop(to_two);
                 assert_eq!(crate::atomics::spins_taken(), first);
                 drop(to_one);
@@ -2916,13 +2970,7 @@ mod tests {
     #[test]
     fn a_new_policy_of_the_arenas_reaches_the_workers() {
         let mut config = SchedulerConfig::for_tests(2, 1);
-        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
-            panic!("no topology");
-        };
-        let scheduler = match Scheduler::start(&config, &topology) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("no scheduler: {error}"),
-        };
+        let (scheduler, topology) = started_with_provider(&config, Box::new(NativeThreads));
         let shared = &scheduler.shared;
         let before = shared.arena_words.sequence();
         assert!(scheduler.apply(&config, &topology).is_ok());
@@ -3034,11 +3082,7 @@ mod tests {
         // its half that may block, pass their most.
         let level =
             t3dd_base::saturated_u16_of_u32(*TaskServiceSettings::MAX_BLOCKING_RANGE.end() * 3);
-        let Ok(topology) =
-            CpuTopology::given_levels(&[("Performance", level), ("Efficiency", level)])
-        else {
-            panic!("no topology");
-        };
+        let topology = levels_machine(&[("Performance", level), ("Efficiency", level)]);
         let config = SchedulerConfig::default();
         let resolved = super::resolve_all(&config, &config.worker_rules, &topology, 0, u32::MAX);
         assert!(resolved.plan.service > *TaskSettings::SERVICE_WORKERS_RANGE.end());
@@ -3063,9 +3107,7 @@ mod tests {
 
         let most = *TaskSettings::MAX_PARTICIPANTS_RANGE.end();
         for units in [5_000_u16, 8_192] {
-            let Ok(topology) = CpuTopology::given_one_level(units) else {
-                panic!("no topology");
-            };
+            let topology = one_level_machine(units);
             let config = SchedulerConfig::default();
             // As `start` judges them, with every thread the system may give.
             let judged =
@@ -3094,9 +3136,7 @@ mod tests {
         use crate::commands::TaskSettings;
 
         let most = *TaskSettings::MAX_PARTICIPANTS_RANGE.end();
-        let Ok(topology) = CpuTopology::given_one_level(8_192) else {
-            panic!("no topology");
-        };
+        let topology = one_level_machine(8_192);
         let written = 1_024;
         let config = SchedulerConfig {
             service_workers: Count::Set(written),
@@ -3124,9 +3164,7 @@ mod tests {
         use crate::participant::TaskError;
         use t3dd_topology::plan_workers;
 
-        let Ok(topology) = CpuTopology::given_one_level(8_192) else {
-            panic!("no topology");
-        };
+        let topology = one_level_machine(8_192);
         let written = 3_700;
         let config = SchedulerConfig {
             frame_workers: Count::Set(written),
@@ -3234,13 +3272,7 @@ mod tests {
         provider: Box<dyn ThreadProvider>,
     ) -> (Scheduler, usize) {
         config.service_workers = Count::Set(1);
-        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
-            panic!("no topology");
-        };
-        let scheduler = match Scheduler::start_with(&config, &topology, provider) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("no scheduler: {error}"),
-        };
+        let (scheduler, _) = started_with_provider(&config, provider);
         let shared = &scheduler.shared;
         let Some(place) = (0..shared.worker_places)
             .find(|place| shared.slots[*place].occupant() == Occupant::ServiceWorker)
@@ -3370,13 +3402,7 @@ mod tests {
     #[test]
     fn a_stop_behind_a_first_one_that_woke_nobody_wakes_the_workers() {
         let config = SchedulerConfig::for_tests(1, 0);
-        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
-            panic!("no topology");
-        };
-        let scheduler = match Scheduler::start(&config, &topology) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("no scheduler: {error}"),
-        };
+        let (scheduler, _) = started_with_provider(&config, Box::new(NativeThreads));
         let shared = &scheduler.shared;
         assert!(
             until(|| shared.sleep.sleepers[Family::Frame.rank()].count() == 1),
@@ -3616,17 +3642,8 @@ mod tests {
     #[test]
     fn grow_starts_no_worker_once_the_stop_is_written() {
         let config = SchedulerConfig::for_tests(0, 1);
-        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
-            panic!("no topology");
-        };
-        let scheduler = match Scheduler::start_with(
-            &SchedulerConfig::for_tests(0, 0),
-            &topology,
-            Box::new(NativeThreads),
-        ) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("no scheduler: {error}"),
-        };
+        let (scheduler, topology) =
+            started_with_provider(&SchedulerConfig::for_tests(0, 0), Box::new(NativeThreads));
         let shared = &scheduler.shared;
         let resolved = match super::resolve_judged(
             &config,
@@ -3657,13 +3674,7 @@ mod tests {
     #[test]
     fn stop_here_waits_for_a_task_under_way() {
         let config = SchedulerConfig::for_tests(1, 0);
-        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
-            panic!("no topology");
-        };
-        let scheduler = match Scheduler::start(&config, &topology) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("no scheduler: {error}"),
-        };
+        let (scheduler, _) = started_with_provider(&config, Box::new(NativeThreads));
         let began = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
         let returned = AtomicBool::new(false);
@@ -3762,9 +3773,7 @@ mod tests {
     #[test]
     fn a_start_that_fails_to_grow_waits_for_the_workers_it_started() {
         let config = SchedulerConfig::for_tests(2, 0);
-        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
-            panic!("no topology");
-        };
+        let topology = one_level_machine(TEST_CORES);
         let ended = Arc::new(AtomicU32::new(0));
         let provider = FirstThreadOnly {
             asked: AtomicU32::new(0),
@@ -3803,12 +3812,8 @@ mod tests {
             Some(HostKind::Tool),
             Some(HostKind::Server),
         ];
-        let Ok(one) = CpuTopology::given_one_level(TEST_CORES) else {
-            panic!("no topology");
-        };
-        let Ok(two) = CpuTopology::given_levels(&[("Performance", 4), ("Efficiency", 4)]) else {
-            panic!("no topology");
-        };
+        let one = one_level_machine(TEST_CORES);
+        let two = levels_machine(&[("Performance", 4), ("Efficiency", 4)]);
         assert_eq!(SchedulerConfig::default().service_class, None);
         for host_kind in kinds {
             let config = SchedulerConfig {
@@ -3828,5 +3833,46 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Every frame worker has a unit: in its domain while the units of the frame hold it, then
+    /// the units of the frame again from the first, `rank % count` (a choice of the agent that
+    /// drives the work, 2026-12-18), so that no worker vanishes from the count of each level.
+    #[test]
+    fn every_frame_worker_has_a_unit() {
+        // Fixed (test): the fast units of the plan of the test, and the workers past them.
+        const FAST: u16 = 4;
+        const WORKERS: usize = 6;
+        let topology = levels_machine(&[("fast", FAST), ("slow", FAST)]);
+        let plan = t3dd_topology::WorkerPlan {
+            frame: 2,
+            service: 1,
+            blocking: 1,
+            oversubscribed: false,
+            units: u32::from(FAST) * 2,
+            fast_units: u32::from(FAST),
+            frame_domains: vec![0, 0],
+            service_domains: Vec::new(),
+            frame_units: t3dd_topology::UnitSet::range(0, FAST),
+            kept_free: t3dd_topology::UnitSet::default(),
+        };
+        let units: Vec<Option<u16>> = (0..WORKERS)
+            .map(|rank| super::SchedulerControl::frame_worker_unit(&topology, &plan, rank))
+            .collect();
+        assert_eq!(
+            units,
+            [Some(0), Some(1), Some(2), Some(3), Some(0), Some(1)],
+            "each rank its unit, past the units of the frame from the first again"
+        );
+        let none = t3dd_topology::WorkerPlan {
+            frame_units: t3dd_topology::UnitSet::default(),
+            frame_domains: Vec::new(),
+            ..plan
+        };
+        assert_eq!(
+            super::SchedulerControl::frame_worker_unit(&topology, &none, 0),
+            None,
+            "no unit without units of the frame"
+        );
     }
 }

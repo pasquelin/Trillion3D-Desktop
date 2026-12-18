@@ -1252,6 +1252,19 @@ fn take_out_consumer(
     );
 }
 
+/// The track at `place` among the `len` places of the entries, and `place` moved past it;
+/// `None` at the end of the places, or past the places a track number holds. The walk of the
+/// tracks by their places, without a list of them: nothing allocated, one comparison a place.
+#[inline]
+fn next_track(place: &mut usize, len: usize) -> Option<TrackId> {
+    if *place >= len {
+        return None;
+    }
+    let raw = u16::try_from(*place).ok()?;
+    *place += 1;
+    Some(TrackId::from_raw(raw))
+}
+
 /// The entry of `track` among `entries`: a borrow of the entries alone, beside the table of
 /// tracks or the stages.
 #[inline]
@@ -3439,9 +3452,12 @@ impl FrameConductor {
             // A reserve short grows by the margin, one image at least (a margin of 0 asks none at
             // the inscription, never none to a reserve short), never past its bound; and the
             // steps an image lends with it.
+            // A reserve whose packages only want the shape of the family a slot keeps grows by
+            // none (`frame.md` amendment 71).
             let mut growth = None;
             for entry in &mut input.consumers {
-                if entry.short_now() {
+                let short = entry.short_now();
+                if short || entry.reshape_now() {
                     let (margin, most) = *growth.get_or_insert_with(|| {
                         let settings = consumer_settings(&input.copies, &desk.settings);
                         (
@@ -3449,7 +3465,7 @@ impl FrameConductor {
                             room(settings.reserve_growth_max_images),
                         )
                     });
-                    entry.grow(margin, steps, most);
+                    entry.grow(if short { margin } else { 0 }, steps, most);
                 }
             }
             if growth.is_some() {
@@ -4020,11 +4036,8 @@ impl FrameConductor {
     fn grow_rings(&mut self) {
         // By the places of the tracks, without a list of them: a stage removed in a cycle
         // allocates nothing here.
-        for place in 0..self.entries.len() {
-            let Ok(raw) = u16::try_from(place) else {
-                break;
-            };
-            let id = TrackId::from_raw(raw);
+        let mut place = 0;
+        while let Some(id) = next_track(&mut place, self.entries.len()) {
             let Some(rate) = self.tracks.get(id).map(|track| track.clock.rate()) else {
                 continue;
             };
@@ -6022,12 +6035,7 @@ impl FrameConductor {
         );
         let mut fresh = 0_u32;
         let mut place = 0;
-        while place < self.entries.len() {
-            let Ok(raw) = u16::try_from(place) else {
-                break;
-            };
-            place += 1;
-            let track = TrackId::from_raw(raw);
+        while let Some(track) = next_track(&mut place, self.entries.len()) {
             let (Some(sim), Some(entry)) = (
                 self.tracks.get_mut(track),
                 entry_in(&mut self.entries, track),
@@ -6203,7 +6211,7 @@ impl FrameConductor {
                         [place, u64::from(entry.place), input.image.0, 0, 0, 0],
                     );
                 }
-                self.consumer_news |= entry.short_now();
+                self.consumer_news |= entry.short_now() || entry.reshape_now();
             }
             let over = input.late.over();
             if over > 0 {
@@ -6501,12 +6509,7 @@ impl FrameConductor {
         let port_room = self.port.capacity();
         let master_image = self.master_next_image();
         let mut place = 0;
-        while place < self.entries.len() {
-            let Ok(raw) = u16::try_from(place) else {
-                break;
-            };
-            place += 1;
-            let track = TrackId::from_raw(raw);
+        while let Some(track) = next_track(&mut place, self.entries.len()) {
             if self.port_flight >= port_room {
                 continue;
             }
@@ -9155,6 +9158,15 @@ mod tests {
     /// A stage of the tests never due, drawn by the rule of transition by default.
     const UNSEEN: NeverDueStage = NeverDueStage(OutputRedraw::WhileAwake);
 
+    /// The request of a stage named `name` never due, on an idle graph.
+    fn unseen_request(scheduler: &Scheduler, name: &str) -> Outcome<StageRequest> {
+        Ok(StageRequest {
+            name: NameKey::new(name)?,
+            stage: Box::new(UNSEEN),
+            graph: idle_graph(scheduler, "frame_test.unseen"),
+        })
+    }
+
     /// A conductor of `settings` on a board of one place of activity per stage, a scheduler
     /// without worker: the conductor, its board and the scheduler.
     fn board_conductor(
@@ -9211,16 +9223,9 @@ mod tests {
         let graphs = idle_graphs(&scheduler);
         let world = crate::step::tests::world(0)?;
         let _ = conductor.add_track(&scheduler, spec, world, graphs)?;
-        let ask = |name: &str| -> Outcome<StageRequest> {
-            Ok(StageRequest {
-                name: NameKey::new(name)?,
-                stage: Box::new(UNSEEN),
-                graph: idle_graph(&scheduler, "frame_test.unseen"),
-            })
-        };
         // Through the board.
         conductor.refuse_next_ring = true;
-        let Ok(mut lease) = board.add_stage(ask("by_board")?) else {
+        let Ok(mut lease) = board.add_stage(unseen_request(&scheduler, "by_board")?) else {
             return Err("the request came back".into());
         };
         let now = conductor.time();
@@ -9337,12 +9342,7 @@ mod tests {
     #[test]
     fn the_lists_of_a_stage_removed_with_its_spares_out_are_owed() -> Outcome {
         let (scheduler, mut conductor, board) = board_conductor(&FrameSettings::default())?;
-        let ask = StageRequest {
-            name: NameKey::new("window")?,
-            stage: Box::new(UNSEEN),
-            graph: idle_graph(&scheduler, "frame_test.unseen"),
-        };
-        let Ok(mut lease) = board.add_stage(ask) else {
+        let Ok(mut lease) = board.add_stage(unseen_request(&scheduler, "window")?) else {
             return Err("the request came back".into());
         };
         let now = conductor.time();
@@ -9372,15 +9372,8 @@ mod tests {
     #[test]
     fn a_full_table_of_places_refuses_the_add() -> Outcome {
         let (scheduler, mut conductor, board) = board_conductor(&FrameSettings::default())?;
-        let ask = |name: &str| -> Outcome<StageRequest> {
-            Ok(StageRequest {
-                name: NameKey::new(name)?,
-                stage: Box::new(UNSEEN),
-                graph: idle_graph(&scheduler, "frame_test.unseen"),
-            })
-        };
         // The first place held by a stage of the conductor, every other one made held.
-        let Ok(mut first) = board.add_stage(ask("first")?) else {
+        let Ok(mut first) = board.add_stage(unseen_request(&scheduler, "first")?) else {
             return Err("the request came back".into());
         };
         let now = conductor.time();
@@ -9389,7 +9382,7 @@ mod tests {
         for _ in 1..=u16::MAX {
             assert!(board.take_place(None, None).is_some());
         }
-        let Ok(mut refused) = board.add_stage(ask("refused")?) else {
+        let Ok(mut refused) = board.add_stage(unseen_request(&scheduler, "refused")?) else {
             return Err("the request came back".into());
         };
         let _ = conductor.cycle(&scheduler, &mut NoServices, now)?;
@@ -9408,7 +9401,7 @@ mod tests {
         drop(first);
         let _ = conductor.cycle(&scheduler, &mut NoServices, now)?;
         assert_eq!(conductor.stage_count(), 0);
-        let Ok(mut added) = board.add_stage(ask("added")?) else {
+        let Ok(mut added) = board.add_stage(unseen_request(&scheduler, "added")?) else {
             return Err("the request came back".into());
         };
         let _ = conductor.cycle(&scheduler, &mut NoServices, now)?;

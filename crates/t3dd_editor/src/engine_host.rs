@@ -140,9 +140,10 @@ pub(crate) static MODULES: [&PresentModule; 5] = [&GPU, &INPUT, &WINDOW, &PRESEN
 static DIRECTORY: [KnownModule; 0] = [];
 
 /// The sets of settings of the crates the facade does not link, passed by the editor
-/// (`HostLaunch::sets`): its own and the controls' (which it follows), the scene's, the server of
-/// MCP's, the render graph's and the shaders' (carried for their declarations alone: the editor runs
-/// neither yet); never those of the tool `t3dd_project`, which no host links
+/// (`HostLaunch::sets`): its own and the controls' (which it follows), the scene's (its documents,
+/// its loading, its edits), the server of MCP's, the render graph's and the shaders' (carried for
+/// their declarations alone: the editor runs neither yet); never those of the tool `t3dd_project`,
+/// which no host links
 /// (`engine_settings::LEFT_OUT`). Made once per process: the facade takes a list that lives as
 /// long as it.
 pub(crate) fn passed_sets() -> &'static [&'static SettingSetDecl] {
@@ -162,6 +163,12 @@ pub(crate) fn passed_sets() -> &'static [&'static SettingSetDecl] {
                     .iter()
                     .copied(),
             )
+            .chain(
+                t3dd_scene::settings::SceneSaveSettingSets::SETS
+                    .iter()
+                    .copied(),
+            )
+            .chain([t3dd_scene::settings::SceneEditSettings::DECL])
             .chain([t3dd_mcp::McpSettings::DECL])
             .chain(t3dd_render_graph::settings::SETTING_SETS.iter().copied())
             .chain(t3dd_shader::settings::SETTING_SETS.iter().copied())

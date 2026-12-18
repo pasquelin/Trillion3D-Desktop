@@ -9,9 +9,9 @@ publish.workspace = true
 # Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
 # tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
 [package.metadata.t3dd]
-chantier = "P3b"
+chantier = "P3"
 couche = 4
-design = "docs/design/interface-de-jeu.md"
+design = "docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/001-interface-de-jeu-sommaire-et-validation.md"
 
 [lints]
 workspace = true

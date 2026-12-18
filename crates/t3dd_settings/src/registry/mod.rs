@@ -208,7 +208,8 @@ pub(crate) struct Context {
 }
 
 impl Context {
-    fn target(&self) -> PublishTarget {
+    /// The target this live context publishes to.
+    pub(crate) fn target(&self) -> PublishTarget {
         match self.name {
             ContextName::Track(id, _) => PublishTarget::Track(id),
             ContextName::Output(name) => PublishTarget::Output(name),

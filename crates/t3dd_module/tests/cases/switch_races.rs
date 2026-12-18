@@ -8,10 +8,10 @@ use core::time::Duration;
 use t3dd_base::test_support::{Lift, Outcome, TEST_WAIT_LIMIT, allocations_of, until_within};
 
 use super::common::{
-    CAUSE_COMMAND, CAUSE_FAILURE, CAUSE_HOST_STOP, Heard, Held, HeldStep, Inert, KeptOpener, Latch,
-    Latched, SPENT_LOT, StepHold, UNCHANGED, ask, closed, command_settings, head_of, history,
-    host_facts, place, prepare_and_attach, present, rest, result, said_host, scheduler, serve,
-    serve_in, serve_until, switch_of, switch_when_entered, until, values, world,
+    Bench, CAUSE_COMMAND, CAUSE_FAILURE, CAUSE_HOST_STOP, Heard, Held, HeldStep, Inert, KeptOpener,
+    Latch, Latched, SPENT_LOT, StepHold, UNCHANGED, ask, closed, command_settings, head_of,
+    history, host_facts, place, prepare_and_attach, present, rest, result, scheduler, serve,
+    serve_in, serve_until, serve_until_holds, switch_of, switch_when_entered, until, values, world,
 };
 use super::endings::{LONG_WAIT_MS, agent};
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -131,40 +131,48 @@ static P_STOP_HELD: PresentModule = present("stop_held_by_command", &[], &STOP_H
 /// are said done at the installation.
 #[test]
 fn enable_while_a_command_stops_a_module_keeps_its_invocation() -> Outcome {
-    let scheduler = scheduler()?;
+    let name = "stop_held_by_command";
+    let mut bench = Bench::said(&[&P_STOP_HELD])?;
     // Dropped before the scheduler: opened as the test ends, even on a failure.
     let released = STOP_RELEASED.held();
-    let name = "stop_held_by_command";
-    let (mut host, commands) = said_host(&[&P_STOP_HELD], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(serve_until(&mut host, &mut ctx, name, ModuleState::On));
-    let mut heard = Heard::of(&commands, &TOPICS)?;
-    let at = place(&host, name)?;
-    ask(&host, name, false, 71)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(serve_until(
+        &mut bench.host,
+        &mut ctx,
+        name,
+        ModuleState::On
+    ));
+    let mut heard = Heard::of(&bench.commands, &TOPICS)?;
+    let at = place(&bench.host, name)?;
+    ask(&bench.host, name, false, 71)?;
     send_during_a_pass(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         (&STOP_ENTERED, released),
         name,
         switch(true, 72),
     )?;
-    assert_eq!(host.board().state_of(name), Some(ModuleState::Off));
-    ask(&host, name, true, 73)?;
-    assert!(serve_until(&mut host, &mut ctx, name, ModuleState::On));
-    assert_eq!(invocations(&mut heard, &commands, STOPPED, at), [71]);
-    assert_eq!(invocations(&mut heard, &commands, STARTED, at), [72, 73]);
+    assert_eq!(bench.host.board().state_of(name), Some(ModuleState::Off));
+    ask(&bench.host, name, true, 73)?;
+    assert!(serve_until(
+        &mut bench.host,
+        &mut ctx,
+        name,
+        ModuleState::On
+    ));
+    assert_eq!(invocations(&mut heard, &bench.commands, STOPPED, at), [71]);
+    assert_eq!(
+        invocations(&mut heard, &bench.commands, STARTED, at),
+        [72, 73]
+    );
     for invocation in [71, 72, 73] {
         assert_eq!(
-            outcome(&commands, invocation)?.status,
+            outcome(&bench.commands, invocation)?.status,
             "done",
             "{invocation}"
         );
     }
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -207,30 +215,33 @@ fn send_during_the_install(
 /// `module.stopped` (82).
 #[test]
 fn disable_while_a_module_installs_keeps_its_invocation() -> Outcome {
-    let scheduler = scheduler()?;
-    let released = INSTALL_RELEASED.held();
     let name = "install_held";
-    let (mut host, commands) = said_host(&[&P_INSTALL_HELD], false, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    let mut heard = Heard::of(&commands, &TOPICS)?;
-    let at = place(&host, name)?;
-    ask(&host, name, true, 80)?;
+    let mut bench = Bench::said_off(&[&P_INSTALL_HELD])?;
+    let released = INSTALL_RELEASED.held();
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let mut heard = Heard::of(&bench.commands, &TOPICS)?;
+    let at = place(&bench.host, name)?;
+    ask(&bench.host, name, true, 80)?;
     send_during_the_install(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         (&INSTALL_ENTERED, released),
         name,
         &[switch(false, 81)],
     )?;
-    ask(&host, name, false, 82)?;
-    assert!(serve_until(&mut host, &mut ctx, name, ModuleState::Off));
-    assert_eq!(invocations(&mut heard, &commands, STARTED, at), [80]);
-    assert_eq!(invocations(&mut heard, &commands, STOPPED, at), [81, 82]);
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    ask(&bench.host, name, false, 82)?;
+    assert!(serve_until(
+        &mut bench.host,
+        &mut ctx,
+        name,
+        ModuleState::Off
+    ));
+    assert_eq!(invocations(&mut heard, &bench.commands, STARTED, at), [80]);
+    assert_eq!(
+        invocations(&mut heard, &bench.commands, STOPPED, at),
+        [81, 82]
+    );
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -250,36 +261,37 @@ static P_UNDO_HELD: PresentModule = present("install_undone", &[], &UNDO_HELD);
 /// is said cancelled, the switch-on done, its state unchanged; the module runs.
 #[test]
 fn disable_then_enable_while_a_module_installs_answers_both() -> Outcome {
-    let scheduler = scheduler()?;
-    let released = UNDO_RELEASED.held();
     let name = "install_undone";
-    let (mut host, commands) = said_host(&[&P_UNDO_HELD], false, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    let mut heard = Heard::of(&commands, &TOPICS)?;
-    let at = place(&host, name)?;
-    ask(&host, name, true, 85)?;
+    let mut bench = Bench::said_off(&[&P_UNDO_HELD])?;
+    let released = UNDO_RELEASED.held();
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let mut heard = Heard::of(&bench.commands, &TOPICS)?;
+    let at = place(&bench.host, name)?;
+    ask(&bench.host, name, true, 85)?;
     send_during_the_install(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         (&UNDO_ENTERED, released),
         name,
         &[switch(false, 83), switch(true, 84)],
     )?;
-    assert!(rest(&mut host, &mut ctx));
-    assert_eq!(host.board().state_of(name), Some(ModuleState::On));
-    let cancelled = outcome(&commands, 83)?;
+    assert!(rest(&mut bench.host, &mut ctx));
+    assert_eq!(bench.host.board().state_of(name), Some(ModuleState::On));
+    let cancelled = outcome(&bench.commands, 83)?;
     assert_eq!(
         (cancelled.status.as_str(), cancelled.code.as_str()),
         ("failed", codes::STOP_CANCELLED.as_str())
     );
-    assert_eq!(outcome(&commands, 84)?.status, "unchanged");
-    assert_eq!(invocations(&mut heard, &commands, STOP_CANCELLED, at), [83]);
-    assert_eq!(invocations(&mut heard, &commands, STARTED, at), [85, 84]);
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert_eq!(outcome(&bench.commands, 84)?.status, "unchanged");
+    assert_eq!(
+        invocations(&mut heard, &bench.commands, STOP_CANCELLED, at),
+        [83]
+    );
+    assert_eq!(
+        invocations(&mut heard, &bench.commands, STARTED, at),
+        [85, 84]
+    );
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -294,36 +306,36 @@ static P_TRIPLE: PresentModule = present("triple_switch", &[], &TRIPLE);
 /// the switch-off cancelled, the last switch-on done at the installation.
 #[test]
 fn enable_disable_enable_during_a_preparation_answers_all_three() -> Outcome {
-    let scheduler = scheduler()?;
-    let latch = TRIPLE_LATCH.held();
     let name = "triple_switch";
-    let (mut host, commands) = said_host(&[&P_TRIPLE], false, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, name, true, 91)?;
-    serve(&mut host, &mut ctx);
+    let mut bench = Bench::said_off(&[&P_TRIPLE])?;
+    let latch = TRIPLE_LATCH.held();
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, name, true, 91)?;
+    serve(&mut bench.host, &mut ctx);
     assert!(until(|| TRIPLE_LATCH.prepared() == 1));
-    ask(&host, name, false, 92)?;
-    ask(&host, name, true, 93)?;
-    serve(&mut host, &mut ctx);
+    ask(&bench.host, name, false, 92)?;
+    ask(&bench.host, name, true, 93)?;
+    serve(&mut bench.host, &mut ctx);
     drop(latch);
-    assert!(serve_until(&mut host, &mut ctx, name, ModuleState::On));
-    let first = outcome(&commands, 91)?;
+    assert!(serve_until(
+        &mut bench.host,
+        &mut ctx,
+        name,
+        ModuleState::On
+    ));
+    let first = outcome(&bench.commands, 91)?;
     assert_eq!(
         (first.status.as_str(), first.code.as_str()),
         ("failed", codes::START_CANCELLED.as_str())
     );
-    let off = outcome(&commands, 92)?;
+    let off = outcome(&bench.commands, 92)?;
     assert_eq!(
         (off.status.as_str(), off.code.as_str()),
         ("failed", codes::STOP_CANCELLED.as_str())
     );
-    assert_eq!(outcome(&commands, 93)?.status, "done");
+    assert_eq!(outcome(&bench.commands, 93)?.status, "done");
     assert_eq!(TRIPLE_LATCH.prepared(), 1, "one preparation only");
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -349,31 +361,39 @@ static P_DEPENDENT_HELD: PresentModule = present("stop_held", &["trim_panics"], 
 /// with its requirement.
 #[test]
 fn enable_while_the_host_stops_a_module_starts_it_again() -> Outcome {
-    let scheduler = scheduler()?;
-    let released = HOST_STOP_RELEASED.held();
     let name = "stop_held";
-    let (mut host, commands) = said_host(&[&P_TRIM_PANICS, &P_DEPENDENT_HELD], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(serve_until(&mut host, &mut ctx, name, ModuleState::On));
+    let mut bench = Bench::said(&[&P_TRIM_PANICS, &P_DEPENDENT_HELD])?;
+    let released = HOST_STOP_RELEASED.held();
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(serve_until(
+        &mut bench.host,
+        &mut ctx,
+        name,
+        ModuleState::On
+    ));
     let mut trimmed = TrimReport::new();
-    host.trim(TrimScope::All, &mut trimmed, None);
+    bench.host.trim(TrimScope::All, &mut trimmed, None);
     send_during_a_pass(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         (&HOST_STOP_ENTERED, released),
         name,
         switch(true, 61),
     )?;
-    assert!(serve_until(&mut host, &mut ctx, name, ModuleState::On));
-    assert_eq!(host.board().state_of("trim_panics"), Some(ModuleState::On));
-    let started = outcome(&commands, 61)?;
+    assert!(serve_until(
+        &mut bench.host,
+        &mut ctx,
+        name,
+        ModuleState::On
+    ));
+    assert_eq!(
+        bench.host.board().state_of("trim_panics"),
+        Some(ModuleState::On)
+    );
+    let started = outcome(&bench.commands, 61)?;
     assert_eq!(started.status, "done");
     assert_eq!(started.modules, ["trim_panics", "stop_held"]);
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -385,38 +405,37 @@ static P_ABOVE: PresentModule = present("refused_above", &["refused_base"], &PLA
 /// dependent; both run on.
 #[test]
 fn disable_under_an_asked_dependent_is_refused_at_its_pass() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_BASE, &P_ABOVE], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_BASE, &P_ABOVE])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "refused_above",
         ModuleState::On
     ));
-    let mut heard = Heard::of(&commands, &TOPICS)?;
-    ask(&host, "refused_base", false, 101)?;
-    serve(&mut host, &mut ctx);
-    let refused = outcome(&commands, 101)?;
+    let mut heard = Heard::of(&bench.commands, &TOPICS)?;
+    ask(&bench.host, "refused_base", false, 101)?;
+    serve(&mut bench.host, &mut ctx);
+    let refused = outcome(&bench.commands, 101)?;
     assert_eq!(
         (refused.status.as_str(), refused.code.as_str()),
         ("failed", codes::REQUIRED.as_str())
     );
     assert_eq!(refused.required_by, ["refused_above"]);
     assert!(refused.message.contains("refused_above"), "{refused:?}");
-    let at = place(&host, "refused_base")?;
+    let at = place(&bench.host, "refused_base")?;
     assert_eq!(
-        invocations(&mut heard, &commands, STOP_CANCELLED, at),
+        invocations(&mut heard, &bench.commands, STOP_CANCELLED, at),
         [101]
     );
     for name in ["refused_base", "refused_above"] {
-        assert_eq!(host.board().state_of(name), Some(ModuleState::On), "{name}");
+        assert_eq!(
+            bench.host.board().state_of(name),
+            Some(ModuleState::On),
+            "{name}"
+        );
     }
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -434,41 +453,35 @@ static P_OFF_ON: PresentModule = present("asked_off_on_unplayed", &[], &PLAIN);
 /// answer, and none is answered twice.
 #[test]
 fn the_stop_of_the_host_answers_every_switch_asked() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(
-        &[&P_ASKED_ON, &P_ASKED_OFF, &P_ON_OFF, &P_OFF_ON],
-        false,
-        &scheduler,
-    )?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "asked_off_unplayed", true, 59)?;
-    ask(&host, "asked_off_on_unplayed", true, 60)?;
+    let mut bench = Bench::said_off(&[&P_ASKED_ON, &P_ASKED_OFF, &P_ON_OFF, &P_OFF_ON])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "asked_off_unplayed", true, 59)?;
+    ask(&bench.host, "asked_off_on_unplayed", true, 60)?;
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "asked_off_unplayed",
         ModuleState::On
     ));
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "asked_off_on_unplayed",
         ModuleState::On
     ));
-    assert!(rest(&mut host, &mut ctx));
-    let mut heard = Heard::of(&commands, &TOPICS)?;
-    ask(&host, "asked_on_unplayed", true, 61)?;
-    ask(&host, "asked_off_unplayed", false, 62)?;
-    ask(&host, "asked_on_off_unplayed", true, 63)?;
-    ask(&host, "asked_on_off_unplayed", false, 64)?;
-    ask(&host, "asked_off_on_unplayed", false, 65)?;
-    ask(&host, "asked_off_on_unplayed", true, 66)?;
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    assert!(rest(&mut bench.host, &mut ctx));
+    let mut heard = Heard::of(&bench.commands, &TOPICS)?;
+    ask(&bench.host, "asked_on_unplayed", true, 61)?;
+    ask(&bench.host, "asked_off_unplayed", false, 62)?;
+    ask(&bench.host, "asked_on_off_unplayed", true, 63)?;
+    ask(&bench.host, "asked_on_off_unplayed", false, 64)?;
+    ask(&bench.host, "asked_off_on_unplayed", false, 65)?;
+    ask(&bench.host, "asked_off_on_unplayed", true, 66)?;
+    bench.host.stop_all(&mut ctx, ChangeCause::HostStop);
     // Each event with the kind of its cause and the bit « unchanged »; the code of a switch
     // failed or cancelled is compared, that of a change is not.
     let mut said: Vec<(usize, u64, u64, u64, u64)> = heard
-        .switches(&commands)
+        .switches(&bench.commands)
         .iter()
         .map(|said| {
             let code = if said.topic == START_FAILED || said.topic == STOP_CANCELLED {
@@ -481,32 +494,32 @@ fn the_stop_of_the_host_answers_every_switch_asked() -> Outcome {
         .collect();
     said.sort_unstable();
     let cancelled = head_of(codes::START_CANCELLED.as_str());
-    let off_on = place(&host, "asked_off_on_unplayed")?;
+    let off_on = place(&bench.host, "asked_off_on_unplayed")?;
     let mut expected: Vec<(usize, u64, u64, u64, u64)> = vec![
         (
             START_FAILED,
-            place(&host, "asked_on_unplayed")?,
+            place(&bench.host, "asked_on_unplayed")?,
             61,
             0,
             cancelled,
         ),
         (
             STOPPED,
-            place(&host, "asked_off_unplayed")?,
+            place(&bench.host, "asked_off_unplayed")?,
             62,
             CAUSE_COMMAND,
             0,
         ),
         (
             START_FAILED,
-            place(&host, "asked_on_off_unplayed")?,
+            place(&bench.host, "asked_on_off_unplayed")?,
             63,
             0,
             cancelled,
         ),
         (
             STOPPED,
-            place(&host, "asked_on_off_unplayed")?,
+            place(&bench.host, "asked_on_off_unplayed")?,
             64,
             CAUSE_COMMAND | UNCHANGED,
             0,
@@ -525,7 +538,7 @@ fn the_stop_of_the_host_answers_every_switch_asked() -> Outcome {
     assert_eq!(said, expected);
     // Each invocation read again by `module.get_switch_outcome`: answered, none left waiting.
     let statuses = (61..=66)
-        .map(|invocation| Ok(outcome(&commands, invocation)?.status))
+        .map(|invocation| Ok(outcome(&bench.commands, invocation)?.status))
         .collect::<Outcome<Vec<String>>>()?;
     assert_eq!(
         statuses,
@@ -545,20 +558,19 @@ fn the_stop_of_the_host_answers_every_switch_asked() -> Outcome {
         "asked_off_on_unplayed",
     ] {
         assert_eq!(
-            host.board().state_of(name),
+            bench.host.board().state_of(name),
             Some(ModuleState::Off),
             "{name}"
         );
     }
-    serve(&mut host, &mut ctx);
+    serve(&mut bench.host, &mut ctx);
     assert_eq!(
-        heard.switches(&commands).len(),
+        heard.switches(&bench.commands).len(),
         said.len(),
         "a switch said twice"
     );
-    scheduler.stop();
-    drop((heard, commands));
-    assert!(closed(host), "the host kept its board");
+    drop(heard);
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -573,78 +585,79 @@ static P_STOPS_LATER: PresentModule = present("stops_later", &["stops_above"], &
 /// each time, both stop, the dependent first.
 #[test]
 fn disable_while_a_dependent_stops_already_is_done() -> Outcome {
-    let scheduler = scheduler()?;
     let present = [&P_STOPS_FIRST, &P_STOPS_ABOVE, &P_STOPS_LATER];
-    let (mut host, commands) = said_host(&present, false, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "stops_above", true, 110)?;
+    let mut bench = Bench::said_off(&present)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "stops_above", true, 110)?;
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "stops_above",
         ModuleState::On
     ));
-    let first = place(&host, "stops_first")?;
-    let above = place(&host, "stops_above")?;
-    let mut heard = Heard::of(&commands, &TOPICS)?;
+    let first = place(&bench.host, "stops_first")?;
+    let above = place(&bench.host, "stops_above")?;
+    let mut heard = Heard::of(&bench.commands, &TOPICS)?;
     for (dependent_off, module_off, put_off) in [(111, 112, false), (114, 115, true)] {
         if put_off {
-            ask(&host, "stops_later", true, dependent_off - 1)?;
+            ask(&bench.host, "stops_later", true, dependent_off - 1)?;
             assert!(serve_until(
-                &mut host,
+                &mut bench.host,
                 &mut ctx,
                 "stops_later",
                 ModuleState::On
             ));
         }
-        let before = heard.switches(&commands).len();
+        let before = heard.switches(&bench.commands).len();
         if put_off {
             // The stop of the dependent's own dependent takes the one unit of the spent lot:
             // the stop of the dependent is put off, the dependent withdrawn and still running.
-            ask(&host, "stops_later", false, dependent_off + 2)?;
+            ask(&bench.host, "stops_later", false, dependent_off + 2)?;
         }
-        ask(&host, "stops_above", false, dependent_off)?;
+        ask(&bench.host, "stops_above", false, dependent_off)?;
         if put_off {
-            serve_in(&mut host, &mut ctx, SPENT_LOT);
-            assert_eq!(host.board().state_of("stops_later"), Some(ModuleState::Off));
+            serve_in(&mut bench.host, &mut ctx, SPENT_LOT);
             assert_eq!(
-                host.board().state_of("stops_above"),
+                bench.host.board().state_of("stops_later"),
+                Some(ModuleState::Off)
+            );
+            assert_eq!(
+                bench.host.board().state_of("stops_above"),
                 Some(ModuleState::Stopping)
             );
         }
-        ask(&host, "stops_first", false, module_off)?;
-        assert!(rest(&mut host, &mut ctx));
+        ask(&bench.host, "stops_first", false, module_off)?;
+        assert!(rest(&mut bench.host, &mut ctx));
         for invocation in [dependent_off, module_off] {
-            let answered = outcome(&commands, invocation)?;
+            let answered = outcome(&bench.commands, invocation)?;
             assert_eq!(
                 (answered.status.as_str(), answered.code.as_str()),
                 ("done", ""),
                 "{invocation}"
             );
         }
-        assert_eq!(host.board().state_of("stops_first"), Some(ModuleState::Off));
+        assert_eq!(
+            bench.host.board().state_of("stops_first"),
+            Some(ModuleState::Off)
+        );
         let stops: Vec<u64> = heard
-            .switches(&commands)
+            .switches(&bench.commands)
             .iter()
             .skip(before)
             .filter(|said| said.topic == STOPPED && [above, first].contains(&said.place))
             .map(|said| said.place)
             .collect();
         assert_eq!(stops, [above, first]);
-        ask(&host, "stops_above", true, module_off + 100)?;
+        ask(&bench.host, "stops_above", true, module_off + 100)?;
         assert!(serve_until(
-            &mut host,
+            &mut bench.host,
             &mut ctx,
             "stops_above",
             ModuleState::On
         ));
     }
     drop(heard);
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -660,12 +673,10 @@ static P_ON_LOCKED: PresentModule = present("on_locked", &["locked_requirement"]
 /// naming L, which stays off.
 #[test]
 fn an_enable_without_admin_never_switches_an_admin_requirement() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_LOCKED, &P_ON_LOCKED], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_LOCKED, &P_ON_LOCKED])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "on_locked",
         ModuleState::On
@@ -677,26 +688,28 @@ fn an_enable_without_admin_never_switches_an_admin_requirement() -> Outcome {
     };
     for (off, on, pass_between) in [(121, 122, false), (123, 124, true)] {
         drop(
-            host.board()
+            bench
+                .host
+                .board()
                 .request("locked_requirement", switch_of(false, true, off))?,
         );
         if pass_between {
             assert!(serve_until(
-                &mut host,
+                &mut bench.host,
                 &mut ctx,
                 "locked_requirement",
                 ModuleState::Off
             ));
         }
-        drop(host.board().request(
+        drop(bench.host.board().request(
             "on_locked",
             Switch {
                 invocation: on,
                 ..without_admin
             },
         )?);
-        assert!(rest(&mut host, &mut ctx));
-        let refused = outcome(&commands, on)?;
+        assert!(rest(&mut bench.host, &mut ctx));
+        let refused = outcome(&bench.commands, on)?;
         assert_eq!(
             (
                 refused.status.as_str(),
@@ -710,21 +723,18 @@ fn an_enable_without_admin_never_switches_an_admin_requirement() -> Outcome {
             )
         );
         assert_eq!(
-            host.board().state_of("locked_requirement"),
+            bench.host.board().state_of("locked_requirement"),
             Some(ModuleState::Off)
         );
-        ask(&host, "on_locked", true, on + 100)?;
+        ask(&bench.host, "on_locked", true, on + 100)?;
         assert!(serve_until(
-            &mut host,
+            &mut bench.host,
             &mut ctx,
             "on_locked",
             ModuleState::On
         ));
     }
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -745,22 +755,17 @@ static P_NAMED_SIDE: PresentModule = present("named_side", &["named_base"], &PLA
 /// misses; « nothing to do » as unchanged.
 #[test]
 fn the_final_answer_names_what_the_host_decided() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(
-        &[&P_NAMED_BASE, &P_NAMED_TOP, &P_NAMED_BLOCKED, &P_NAMED_SIDE],
-        false,
-        &scheduler,
-    )?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "named_top", true, 131)?;
+    let mut bench =
+        Bench::said_off(&[&P_NAMED_BASE, &P_NAMED_TOP, &P_NAMED_BLOCKED, &P_NAMED_SIDE])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "named_top", true, 131)?;
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "named_top",
         ModuleState::On
     ));
-    let on = outcome(&commands, 131)?;
+    let on = outcome(&bench.commands, 131)?;
     assert_eq!(
         (
             on.status.as_str(),
@@ -773,9 +778,9 @@ fn the_final_answer_names_what_the_host_decided() -> Outcome {
             ["on".to_owned(), "on".to_owned()].as_slice()
         )
     );
-    ask(&host, "named_side", true, 130)?;
+    ask(&bench.host, "named_side", true, 130)?;
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "named_side",
         ModuleState::On
@@ -783,21 +788,22 @@ fn the_final_answer_names_what_the_host_decided() -> Outcome {
     // The two dependents, by decreasing place: the order of a switch-off.
     let mut by: Vec<(u64, &str)> = ["named_top", "named_side"]
         .iter()
-        .map(|&name| Ok((place(&host, name)?, name)))
+        .map(|&name| Ok((place(&bench.host, name)?, name)))
         .collect::<Outcome<Vec<_>>>()?;
     by.sort_unstable_by(|left, right| right.cmp(left));
     let by: Vec<&str> = by.iter().map(|&(_, name)| name).collect();
-    let planned = host
+    let planned = bench
+        .host
         .board()
         .plan("named_base", switch(false, 0))
         .err()
         .ok_or("the dry run of a switch-off under dependents is refused")?;
     assert!(planned.to_string().contains(&by.join(", ")), "{planned}");
-    ask(&host, "named_base", false, 132)?;
-    ask(&host, "named_top", true, 133)?;
-    ask(&host, "named_blocked", true, 134)?;
-    assert!(rest(&mut host, &mut ctx));
-    let required = outcome(&commands, 132)?;
+    ask(&bench.host, "named_base", false, 132)?;
+    ask(&bench.host, "named_top", true, 133)?;
+    ask(&bench.host, "named_blocked", true, 134)?;
+    assert!(rest(&mut bench.host, &mut ctx));
+    let required = outcome(&bench.commands, 132)?;
     assert_eq!(required.code, codes::REQUIRED.as_str());
     assert_eq!(required.required_by, by);
     // Outside `module.blocked`, neither a capability nor a reason: neither said kept.
@@ -805,18 +811,18 @@ fn the_final_answer_names_what_the_host_decided() -> Outcome {
         (required.capability_kept, required.reason_kept),
         (false, false)
     );
-    assert_eq!(outcome(&commands, 133)?.status, "unchanged");
+    assert_eq!(outcome(&bench.commands, 133)?.status, "unchanged");
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "named_blocked",
         ModuleState::Blocked {
             capability: "device.gpu"
         }
     ));
-    ask(&host, "named_blocked", true, 135)?;
-    assert!(rest(&mut host, &mut ctx));
-    let blocked = outcome(&commands, 135)?;
+    ask(&bench.host, "named_blocked", true, 135)?;
+    assert!(rest(&mut bench.host, &mut ctx));
+    let blocked = outcome(&bench.commands, 135)?;
     assert_eq!(
         (
             blocked.status.as_str(),
@@ -831,12 +837,12 @@ fn the_final_answer_names_what_the_host_decided() -> Outcome {
     NAMED_BLOCKED.store(false, Ordering::Release);
     NAMED_OPENER.take()?.request_service();
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "named_blocked",
         ModuleState::On
     ));
-    let read_again = outcome(&commands, 135)?;
+    let read_again = outcome(&bench.commands, 135)?;
     assert_eq!(
         (
             read_again.capability.as_str(),
@@ -845,10 +851,7 @@ fn the_final_answer_names_what_the_host_decided() -> Outcome {
         ),
         ("device.gpu", true, true)
     );
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -866,45 +869,39 @@ static P_PENDING_TOP: PresentModule = present("pending_top", &["pending_base"], 
 /// gives the refusal `module.required` and the modules that require; unknown, not found.
 #[test]
 fn an_outcome_past_pending_is_read_by_its_invocation() -> Outcome {
-    let scheduler = scheduler()?;
+    let mut bench = Bench::said_off(&[&P_PENDING, &P_PENDING_BASE, &P_PENDING_TOP])?;
     let latch = PENDING_LATCH.held();
-    let (mut host, commands) = said_host(
-        &[&P_PENDING, &P_PENDING_BASE, &P_PENDING_TOP],
-        false,
-        &scheduler,
-    )?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "pending_read", true, 141)?;
-    let deposited = outcome(&commands, 141)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "pending_read", true, 141)?;
+    let deposited = outcome(&bench.commands, 141)?;
     assert_eq!(
         (deposited.status.as_str(), deposited.module.as_str()),
         ("not_applied", "pending_read")
     );
-    serve(&mut host, &mut ctx);
-    let waiting = outcome(&commands, 141)?;
+    serve(&mut bench.host, &mut ctx);
+    let waiting = outcome(&bench.commands, 141)?;
     assert_eq!(
         (waiting.status.as_str(), waiting.module.as_str()),
         ("waiting", "pending_read")
     );
     drop(latch);
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "pending_read",
         ModuleState::On
     ));
-    assert_eq!(outcome(&commands, 141)?.status, "done");
-    ask(&host, "pending_top", true, 142)?;
+    assert_eq!(outcome(&bench.commands, 141)?.status, "done");
+    ask(&bench.host, "pending_top", true, 142)?;
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "pending_top",
         ModuleState::On
     ));
-    ask(&host, "pending_base", false, 143)?;
-    serve(&mut host, &mut ctx);
-    let refused = outcome(&commands, 143)?;
+    ask(&bench.host, "pending_base", false, 143)?;
+    serve(&mut bench.host, &mut ctx);
+    let refused = outcome(&bench.commands, 143)?;
     assert_eq!(
         (refused.status.as_str(), refused.code.as_str()),
         ("failed", codes::REQUIRED.as_str())
@@ -919,11 +916,8 @@ fn an_outcome_past_pending_is_read_by_its_invocation() -> Outcome {
             .contains("the module pending_base is required by"),
         "{refused:?}"
     );
-    assert_eq!(outcome(&commands, 9_999)?.status, "not_found");
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert_eq!(outcome(&bench.commands, 9_999)?.status, "not_found");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -946,38 +940,34 @@ const SWITCHES_WHILE_WAITING: u64 = 2_000;
 /// switches two thousand times; at the unblocking, the answer still names A and B, in order.
 #[test]
 fn an_outcome_waited_behind_a_blocked_module_stays_whole() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_WHOLE_A, &P_WHOLE_B, &P_WHOLE_C], false, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "whole_waiting", true, 151)?;
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        matches!(
+    let mut bench = Bench::said_off(&[&P_WHOLE_A, &P_WHOLE_B, &P_WHOLE_C])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "whole_waiting", true, 151)?;
+    assert!(serve_until_holds(
+        &mut bench.host,
+        &mut ctx,
+        |host| matches!(
             host.board().state_of("whole_blocked"),
             Some(ModuleState::Blocked { .. })
         )
-    }));
+    ));
     for at in 0..SWITCHES_WHILE_WAITING {
-        ask(&host, "whole_busy", at % 2 == 0, 10_000 + at)?;
-        serve(&mut host, &mut ctx);
+        ask(&bench.host, "whole_busy", at % 2 == 0, 10_000 + at)?;
+        serve(&mut bench.host, &mut ctx);
     }
-    assert_eq!(outcome(&commands, 151)?.status, "waiting");
+    assert_eq!(outcome(&bench.commands, 151)?.status, "waiting");
     WHOLE_BLOCKED.store(false, Ordering::Release);
     WHOLE_OPENER.take()?.request_service();
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "whole_waiting",
         ModuleState::On
     ));
-    let answered = outcome(&commands, 151)?;
+    let answered = outcome(&bench.commands, 151)?;
     assert_eq!(answered.status, "done");
     assert_eq!(answered.modules, ["whole_blocked", "whole_waiting"]);
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -988,11 +978,9 @@ static P_FROM_THREAD: PresentModule = present("from_another_thread", &[], &PLAIN
 /// is read at its registration, one written after is said by the event the wait reads.
 #[test]
 fn a_switch_posed_from_another_thread_keeps_its_answer() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_FROM_THREAD], false, &scheduler)?;
-    let mut sorter = commands.event_sorter().ok_or("a sorter")?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said_off(&[&P_FROM_THREAD])?;
+    let mut sorter = bench.commands.event_sorter().ok_or("a sorter")?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let mut source = agent();
     let asked = AtomicBool::new(false);
     let waiting = std::thread::scope(|scope| {
@@ -1002,7 +990,7 @@ fn a_switch_posed_from_another_thread_keeps_its_answer() -> Outcome {
                 r#"{"name":"from_another_thread"}"#,
             )
             .wait(LONG_WAIT_MS);
-            let ticket = commands.call(&mut source, request);
+            let ticket = bench.commands.call(&mut source, request);
             asked.store(true, Ordering::Release);
             ticket
         });
@@ -1011,7 +999,7 @@ fn a_switch_posed_from_another_thread_keeps_its_answer() -> Outcome {
         // join.
         let _asked = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
             asked.load(Ordering::Acquire) || {
-                serve(&mut host, &mut ctx);
+                serve(&mut bench.host, &mut ctx);
                 false
             }
         });
@@ -1026,19 +1014,16 @@ fn a_switch_posed_from_another_thread_keeps_its_answer() -> Outcome {
         if answers.iter().any(|answer| answer.status == Status::Done) {
             return true;
         }
-        serve(&mut host, &mut ctx);
-        commands.sort_events(&mut sorter);
-        answers.extend(commands.service_waits(&mut source));
+        serve(&mut bench.host, &mut ctx);
+        bench.commands.sort_events(&mut sorter);
+        answers.extend(bench.commands.service_waits(&mut source));
         false
     }));
     assert_eq!(
-        host.board().state_of("from_another_thread"),
+        bench.host.board().state_of("from_another_thread"),
         Some(ModuleState::On)
     );
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -1143,29 +1128,27 @@ static P_BOUND_OTHER: PresentModule = present("bound_other", &[], &PLAIN);
 /// another module still switches.
 #[test]
 fn joined_switches_are_bounded_per_module() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) =
-        said_host(&[&P_BOUND_X, &P_BOUND_Y, &P_BOUND_OTHER], false, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said_off(&[&P_BOUND_X, &P_BOUND_Y, &P_BOUND_OTHER])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     for invocation in 171..176 {
-        ask(&host, "bound_waiting", true, invocation)?;
+        ask(&bench.host, "bound_waiting", true, invocation)?;
     }
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        matches!(
+    assert!(serve_until_holds(
+        &mut bench.host,
+        &mut ctx,
+        |host| matches!(
             host.board().state_of("bound_blocked"),
             Some(ModuleState::Blocked { .. })
         )
-    }));
+    ));
     for invocation in 171..175 {
         assert_eq!(
-            outcome(&commands, invocation)?.status,
+            outcome(&bench.commands, invocation)?.status,
             "waiting",
             "{invocation}"
         );
     }
-    let busy = outcome(&commands, 175)?;
+    let busy = outcome(&bench.commands, 175)?;
     assert_eq!(
         (
             busy.status.as_str(),
@@ -1174,18 +1157,14 @@ fn joined_switches_are_bounded_per_module() -> Outcome {
         ),
         ("failed", codes::SWITCHES_BUSY.as_str(), "bound_waiting")
     );
-    ask(&host, "bound_other", true, 176)?;
+    ask(&bench.host, "bound_other", true, 176)?;
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "bound_other",
         ModuleState::On
     ));
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    drop(BOUND_OPENER.take());
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[&BOUND_OPENER]), "the host kept its board");
     Ok(())
 }
 
@@ -1200,12 +1179,10 @@ static P_GUARDED: PresentModule = PresentModule {
 /// the dependent; both run on.
 #[test]
 fn a_cascade_without_admin_never_stops_an_admin_dependent() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_CASCADED, &P_GUARDED], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_CASCADED, &P_GUARDED])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "guarded_dependent",
         ModuleState::On
@@ -1216,7 +1193,8 @@ fn a_cascade_without_admin_never_stops_an_admin_dependent() -> Outcome {
         invocation: 181,
     };
     // Its dry run, on the state the host published, refuses as the host will.
-    let planned = host
+    let planned = bench
+        .host
         .board()
         .plan("cascaded_base", cascade)
         .err()
@@ -1226,9 +1204,9 @@ fn a_cascade_without_admin_never_stops_an_admin_dependent() -> Outcome {
         planned.to_string().contains("guarded_dependent"),
         "{planned}"
     );
-    drop(host.board().request("cascaded_base", cascade)?);
-    assert!(rest(&mut host, &mut ctx));
-    let refused = outcome(&commands, 181)?;
+    drop(bench.host.board().request("cascaded_base", cascade)?);
+    assert!(rest(&mut bench.host, &mut ctx));
+    let refused = outcome(&bench.commands, 181)?;
     assert_eq!(
         (
             refused.status.as_str(),
@@ -1242,12 +1220,13 @@ fn a_cascade_without_admin_never_stops_an_admin_dependent() -> Outcome {
         )
     );
     for name in ["cascaded_base", "guarded_dependent"] {
-        assert_eq!(host.board().state_of(name), Some(ModuleState::On), "{name}");
+        assert_eq!(
+            bench.host.board().state_of(name),
+            Some(ModuleState::On),
+            "{name}"
+        );
     }
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -1268,42 +1247,45 @@ static P_PUT_OFF_TOP: PresentModule = present("put_off_top", &["put_off_base"], 
 /// base, without the bit « unchanged »: the base ran.
 #[test]
 fn a_host_dropped_with_a_stop_put_off_says_the_switch_off_changed() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_PUT_OFF_BASE, &P_PUT_OFF_TOP], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_PUT_OFF_BASE, &P_PUT_OFF_TOP])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "put_off_top",
         ModuleState::On
     ));
-    assert!(rest(&mut host, &mut ctx));
-    let mut heard = Heard::of(&commands, &TOPICS)?;
-    let base = place(&host, "put_off_base")?;
+    assert!(rest(&mut bench.host, &mut ctx));
+    let mut heard = Heard::of(&bench.commands, &TOPICS)?;
+    let base = place(&bench.host, "put_off_base")?;
     drop(
-        host.board()
+        bench
+            .host
+            .board()
             .request("put_off_base", switch_of(false, true, 241))?,
     );
-    serve_in(&mut host, &mut ctx, SPENT_LOT);
-    assert_eq!(host.board().state_of("put_off_top"), Some(ModuleState::Off));
+    serve_in(&mut bench.host, &mut ctx, SPENT_LOT);
     assert_eq!(
-        host.board().state_of("put_off_base"),
+        bench.host.board().state_of("put_off_top"),
+        Some(ModuleState::Off)
+    );
+    assert_eq!(
+        bench.host.board().state_of("put_off_base"),
         Some(ModuleState::Stopping)
     );
-    let left = std::sync::Arc::downgrade(&host.board());
-    drop(host);
+    let left = std::sync::Arc::downgrade(&bench.host.board());
+    drop(bench.host);
     let stopped: Vec<(u64, u64)> = heard
-        .switches(&commands)
+        .switches(&bench.commands)
         .iter()
         .filter(|said| said.topic == STOPPED && said.place == base)
         .map(|said| (said.invocation, said.cause))
         .collect();
     assert_eq!(stopped, [(241, CAUSE_COMMAND)]);
-    assert_eq!(outcome(&commands, 241)?.status, "done");
-    scheduler.stop();
+    assert_eq!(outcome(&bench.commands, 241)?.status, "done");
+    bench.scheduler.stop();
     // Nothing holds the board of the host dropped with its stop put off.
-    drop((heard, commands));
+    drop((heard, bench.commands));
     assert!(
         until(|| left.upgrade().is_none()),
         "the dropped host kept its board"
@@ -1316,19 +1298,17 @@ fn a_host_dropped_with_a_stop_put_off_says_the_switch_off_changed() -> Outcome {
 /// `module.host_stopped`; a request that follows is refused at once.
 #[test]
 fn a_host_dropped_without_its_stop_answers_every_switch() -> Outcome {
-    let scheduler = scheduler()?;
+    let mut bench = Bench::said_off(&[&P_DROPPED, &P_DROPPED_OTHER])?;
     let latch = DROPPED_LATCH.held();
-    let (mut host, commands) = said_host(&[&P_DROPPED, &P_DROPPED_OTHER], false, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "dropped_preparing", true, 191)?;
-    serve(&mut host, &mut ctx);
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "dropped_preparing", true, 191)?;
+    serve(&mut bench.host, &mut ctx);
     assert!(until(|| DROPPED_LATCH.prepared() == 1));
-    ask(&host, "dropped_other", true, 192)?;
-    let board = host.board();
-    drop(host);
+    ask(&bench.host, "dropped_other", true, 192)?;
+    let board = bench.host.board();
+    drop(bench.host);
     for invocation in [191, 192] {
-        let refused = outcome(&commands, invocation)?;
+        let refused = outcome(&bench.commands, invocation)?;
         assert_eq!(
             (refused.status.as_str(), refused.code.as_str()),
             ("failed", codes::HOST_STOPPED.as_str()),
@@ -1341,11 +1321,11 @@ fn a_host_dropped_without_its_stop_answers_every_switch() -> Outcome {
         .map(|error| error.code);
     assert_eq!(after, Some(codes::HOST_STOPPED));
     drop(latch);
-    scheduler.stop();
+    bench.scheduler.stop();
     // Nothing of the host dropped holds its board once the test lets it go: neither the
     // preparation in flight at the drop nor a place answered.
     let left = std::sync::Arc::downgrade(&board);
-    drop((board, commands));
+    drop((board, bench.commands));
     assert!(
         until(|| left.upgrade().is_none()),
         "the dropped host kept its board"
@@ -1360,17 +1340,15 @@ static P_QUIET: PresentModule = present("quiet_switches", &[], &PLAIN);
 /// the events said —, measured on a pass once one has warmed what it fills.
 #[test]
 fn a_pass_that_applies_switches_allocates_nothing() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_QUIET], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_QUIET])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "quiet_switches",
         ModuleState::On
     ));
-    assert!(rest(&mut host, &mut ctx));
+    assert!(rest(&mut bench.host, &mut ctx));
     let mut invocation = 201;
     let mut pass = |host: &mut ModuleHost, ctx: &mut ServiceContext<'_>| -> Outcome<u64> {
         ask(host, "quiet_switches", false, invocation)?;
@@ -1381,17 +1359,14 @@ fn a_pass_that_applies_switches_allocates_nothing() -> Outcome {
         });
         Ok(counted)
     };
-    pass(&mut host, &mut ctx)?;
-    assert_eq!(pass(&mut host, &mut ctx)?, 0);
+    pass(&mut bench.host, &mut ctx)?;
+    assert_eq!(pass(&mut bench.host, &mut ctx)?, 0);
     assert_eq!(
-        outcome(&commands, 203)?.code,
+        outcome(&bench.commands, 203)?.code,
         codes::STOP_CANCELLED.as_str()
     );
-    assert_eq!(outcome(&commands, 204)?.status, "unchanged");
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert_eq!(outcome(&bench.commands, 204)?.status, "unchanged");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -1405,10 +1380,8 @@ static P_STOPPED_TOP: PresentModule = present("stopped_top", &["stopped_base"], 
 /// posted, a cost the design admits: it is outside the measure.
 #[test]
 fn a_pass_that_answers_a_cascade_by_its_stops_allocates_nothing() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, commands) = said_host(&[&P_STOPPED_BASE, &P_STOPPED_TOP], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said(&[&P_STOPPED_BASE, &P_STOPPED_TOP])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let round =
         |host: &mut ModuleHost, ctx: &mut ServiceContext<'_>, invocation: u64| -> Outcome<u64> {
             assert!(serve_until(host, ctx, "stopped_top", ModuleState::On));
@@ -1427,18 +1400,15 @@ fn a_pass_that_answers_a_cascade_by_its_stops_allocates_nothing() -> Outcome {
                     "{name}"
                 );
             }
-            let answered = outcome(&commands, invocation)?;
+            let answered = outcome(&bench.commands, invocation)?;
             assert_eq!(answered.status, "done");
             assert_eq!(answered.modules, ["stopped_top", "stopped_base"]);
             ask(host, "stopped_top", true, invocation + 1)?;
             Ok(counted)
         };
-    round(&mut host, &mut ctx, 211)?;
-    assert_eq!(round(&mut host, &mut ctx, 213)?, 0);
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    round(&mut bench.host, &mut ctx, 211)?;
+    assert_eq!(round(&mut bench.host, &mut ctx, 213)?, 0);
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -1480,7 +1450,6 @@ static P_SPELLED_5: PresentModule = present(
 /// before any post.
 #[test]
 fn a_pass_that_walks_requirements_written_out_allocates_nothing() -> Outcome {
-    let scheduler = scheduler()?;
     let present = [
         &P_SPELLED_BASE,
         &P_SPELLED_1,
@@ -1489,9 +1458,8 @@ fn a_pass_that_walks_requirements_written_out_allocates_nothing() -> Outcome {
         &P_SPELLED_4,
         &P_SPELLED_5,
     ];
-    let (mut host, commands) = said_host(&present, false, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said_off(&present)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let round = |host: &mut ModuleHost,
                  ctx: &mut ServiceContext<'_>,
                  (name, invocation): (&str, u64)|
@@ -1505,7 +1473,7 @@ fn a_pass_that_walks_requirements_written_out_allocates_nothing() -> Outcome {
         let counted = allocations_of!(|| {
             serve(host, ctx);
         });
-        let refused = outcome(&commands, invocation)?;
+        let refused = outcome(&bench.commands, invocation)?;
         assert_eq!(
             (
                 refused.status.as_str(),
@@ -1522,12 +1490,9 @@ fn a_pass_that_walks_requirements_written_out_allocates_nothing() -> Outcome {
     };
     // The first round walks two requirements only: the walk of the measured round goes past
     // anything it could have warmed.
-    round(&mut host, &mut ctx, ("spelled_2", 222))?;
-    assert_eq!(round(&mut host, &mut ctx, ("spelled_5", 223))?, 0);
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    round(&mut bench.host, &mut ctx, ("spelled_2", 222))?;
+    assert_eq!(round(&mut bench.host, &mut ctx, ("spelled_5", 223))?, 0);
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -1548,11 +1513,9 @@ static P_TORN_TOP: PresentModule = present("torn_top", &["torn_left", "torn_righ
 /// switched on again between the rounds, outside the measure.
 #[test]
 fn a_pass_that_tears_down_a_panic_allocates_nothing() -> Outcome {
-    let scheduler = scheduler()?;
     let present = [&P_TORN_BASE, &P_TORN_LEFT, &P_TORN_RIGHT, &P_TORN_TOP];
-    let (mut host, commands) = said_host(&present, false, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::said_off(&present)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let round =
         |host: &mut ModuleHost, ctx: &mut ServiceContext<'_>, invocation: u64| -> Outcome<u64> {
             ask(host, "torn_top", true, invocation)?;
@@ -1588,12 +1551,9 @@ fn a_pass_that_tears_down_a_panic_allocates_nothing() -> Outcome {
             assert_eq!(recorded, order, "the reverse order of the sort");
             Ok(counted)
         };
-    round(&mut host, &mut ctx, 231)?;
-    assert_eq!(round(&mut host, &mut ctx, 232)?, 0);
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    round(&mut bench.host, &mut ctx, 231)?;
+    assert_eq!(round(&mut bench.host, &mut ctx, 232)?, 0);
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -1617,45 +1577,45 @@ static P_ASKED_OFF_TOP: PresentModule =
 /// 252, with `module.start_cancelled` — never `failure`; the base ends by its own panic.
 #[test]
 fn a_failure_never_rewrites_the_end_of_a_module_asked_off() -> Outcome {
-    let scheduler = scheduler()?;
-    let latch = ASKED_OFF_TOP_LATCH.held();
     let present = [&P_ASKED_OFF_BASE, &P_ASKED_OFF_TOP];
-    let (mut host, commands) = said_host(&present, false, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "asked_off_base", true, 250)?;
+    let mut bench = Bench::said_off(&present)?;
+    let latch = ASKED_OFF_TOP_LATCH.held();
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "asked_off_base", true, 250)?;
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "asked_off_base",
         ModuleState::On
     ));
-    let mut heard = Heard::of(&commands, &TOPICS)?;
-    let top = place(&host, "asked_off_top")?;
-    ask(&host, "asked_off_top", true, 251)?;
-    serve(&mut host, &mut ctx);
+    let mut heard = Heard::of(&bench.commands, &TOPICS)?;
+    let top = place(&bench.host, "asked_off_top")?;
+    ask(&bench.host, "asked_off_top", true, 251)?;
+    serve(&mut bench.host, &mut ctx);
     assert!(until(|| ASKED_OFF_TOP_LATCH.prepared() == 1));
-    let before = history(&host).len();
+    let before = history(&bench.host).len();
     drop(
-        host.board()
+        bench
+            .host
+            .board()
             .request("asked_off_base", switch_of(false, true, 252))?,
     );
     let mut trimmed = TrimReport::new();
-    host.trim(TrimScope::All, &mut trimmed, None);
-    serve(&mut host, &mut ctx);
+    bench.host.trim(TrimScope::All, &mut trimmed, None);
+    serve(&mut bench.host, &mut ctx);
     assert_eq!(
-        host.board().state_of("asked_off_top"),
+        bench.host.board().state_of("asked_off_top"),
         Some(ModuleState::Stopping)
     );
     drop(latch);
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "asked_off_top",
         ModuleState::Off
     ));
-    assert!(rest(&mut host, &mut ctx));
-    let recorded: Vec<ChangeCause> = history(&host)
+    assert!(rest(&mut bench.host, &mut ctx));
+    let recorded: Vec<ChangeCause> = history(&bench.host)
         .iter()
         .skip(before)
         .filter(|(at, _)| u64::from(*at) == top)
@@ -1666,7 +1626,7 @@ fn a_failure_never_rewrites_the_end_of_a_module_asked_off() -> Outcome {
     // 252 with the code its history does not keep. One event of each topic: their order across
     // topics is not kept.
     let mut ends: Vec<(usize, u64, u64, u64)> = heard
-        .switches(&commands)
+        .switches(&bench.commands)
         .iter()
         .filter(|said| said.place == top)
         .map(|said| (said.topic, said.invocation, said.cause, said.code))
@@ -1683,12 +1643,12 @@ fn a_failure_never_rewrites_the_end_of_a_module_asked_off() -> Outcome {
     // The base, asked off by 252 as well, ends by its own panic: the end of a module that ran
     // and is torn down, whatever withdrew it; its change is said as the panic's, and 252 is
     // answered done, saying its own command.
-    let base = place(&host, "asked_off_base")?;
+    let base = place(&bench.host, "asked_off_base")?;
     assert_eq!(
-        host.board().state_of("asked_off_base"),
+        bench.host.board().state_of("asked_off_base"),
         Some(ModuleState::Off)
     );
-    let base_recorded: Vec<ChangeCause> = history(&host)
+    let base_recorded: Vec<ChangeCause> = history(&bench.host)
         .iter()
         .skip(before)
         .filter(|(at, _)| u64::from(*at) == base)
@@ -1696,7 +1656,7 @@ fn a_failure_never_rewrites_the_end_of_a_module_asked_off() -> Outcome {
         .collect();
     assert_eq!(base_recorded, [ChangeCause::Failure]);
     let base_ends: Vec<(usize, u64, u64, u64)> = heard
-        .switches(&commands)
+        .switches(&bench.commands)
         .iter()
         .filter(|said| said.place == base)
         .map(|said| (said.topic, said.invocation, said.cause, said.code))
@@ -1709,11 +1669,8 @@ fn a_failure_never_rewrites_the_end_of_a_module_asked_off() -> Outcome {
             (STOPPED, 252, CAUSE_COMMAND, 0)
         ]
     );
-    assert_eq!(outcome(&commands, 252)?.status, "done");
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert_eq!(outcome(&bench.commands, 252)?.status, "done");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -1729,28 +1686,26 @@ static P_SAME_INSTANT: PresentModule = present("same_instant", &[], &SAME_INSTAN
 /// change for both.
 #[test]
 fn two_switch_ons_of_a_starting_module_say_the_same_instant() -> Outcome {
-    let scheduler = scheduler()?;
+    let mut bench = Bench::said_off(&[&P_SAME_INSTANT])?;
     let latch = SAME_INSTANT_LATCH.held();
-    let (mut host, commands) = said_host(&[&P_SAME_INSTANT], false, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    let mut heard = Heard::of(&commands, &TOPICS)?;
-    let at = place(&host, "same_instant")?;
-    let before = history(&host).len();
-    ask(&host, "same_instant", true, 261)?;
-    serve(&mut host, &mut ctx);
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let mut heard = Heard::of(&bench.commands, &TOPICS)?;
+    let at = place(&bench.host, "same_instant")?;
+    let before = history(&bench.host).len();
+    ask(&bench.host, "same_instant", true, 261)?;
+    serve(&mut bench.host, &mut ctx);
     assert!(until(|| SAME_INSTANT_LATCH.prepared() == 1));
-    ask(&host, "same_instant", true, 262)?;
-    serve(&mut host, &mut ctx);
+    ask(&bench.host, "same_instant", true, 262)?;
+    serve(&mut bench.host, &mut ctx);
     drop(latch);
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "same_instant",
         ModuleState::On
     ));
     let started: Vec<(u64, u64)> = heard
-        .said(&commands)
+        .said(&bench.commands)
         .iter()
         .filter(|(topic, words)| *topic == STARTED && words[0] == at)
         .map(|(_, words)| (words[2], words[3]))
@@ -1764,11 +1719,12 @@ fn two_switch_ons_of_a_starting_module_say_the_same_instant() -> Outcome {
         [261, 262]
     );
     assert_eq!(started[0].1, started[1].1, "one change, one instant");
-    assert_eq!(history(&host).len(), before + 1, "one change recorded");
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert_eq!(
+        history(&bench.host).len(),
+        before + 1,
+        "one change recorded"
+    );
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }
 
@@ -1788,31 +1744,32 @@ static P_OTHER_TOP: PresentModule = present("other_top", &["other_base"], &PLAIN
 /// withdrew it.
 #[test]
 fn a_requirement_asked_by_another_says_its_cancelled_start() -> Outcome {
-    let scheduler = scheduler()?;
+    let mut bench = Bench::said_off(&[&P_OTHER_BASE, &P_OTHER_TOP])?;
     let latch = OTHER_BASE_LATCH.held();
-    let (mut host, commands) = said_host(&[&P_OTHER_BASE, &P_OTHER_TOP], false, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    let mut heard = Heard::of(&commands, &TOPICS)?;
-    let (base, top) = (place(&host, "other_base")?, place(&host, "other_top")?);
-    let before = history(&host).len();
-    ask(&host, "other_top", true, 10)?;
-    serve(&mut host, &mut ctx);
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let mut heard = Heard::of(&bench.commands, &TOPICS)?;
+    let (base, top) = (
+        place(&bench.host, "other_base")?,
+        place(&bench.host, "other_top")?,
+    );
+    let before = history(&bench.host).len();
+    ask(&bench.host, "other_top", true, 10)?;
+    serve(&mut bench.host, &mut ctx);
     assert!(until(|| OTHER_BASE_LATCH.prepared() == 1));
-    ask(&host, "other_top", false, 11)?;
-    ask(&host, "other_base", false, 12)?;
-    serve(&mut host, &mut ctx);
+    ask(&bench.host, "other_top", false, 11)?;
+    ask(&bench.host, "other_base", false, 12)?;
+    serve(&mut bench.host, &mut ctx);
     drop(latch);
     assert!(serve_until(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         "other_base",
         ModuleState::Off
     ));
-    assert!(rest(&mut host, &mut ctx));
+    assert!(rest(&mut bench.host, &mut ctx));
     let cancelled = head_of(codes::START_CANCELLED.as_str());
     let mut failed: Vec<(u64, u64, u64)> = heard
-        .switches(&commands)
+        .switches(&bench.commands)
         .iter()
         .filter(|said| said.topic == START_FAILED)
         .map(|said| (said.place, said.invocation, said.code))
@@ -1821,14 +1778,17 @@ fn a_requirement_asked_by_another_says_its_cancelled_start() -> Outcome {
     let mut expected = vec![(base, 10, cancelled), (top, 10, cancelled)];
     expected.sort_unstable();
     assert_eq!(failed, expected, "each cancelled start said once");
-    assert_eq!(invocations(&mut heard, &commands, STOPPED, base), [12]);
-    assert_eq!(invocations(&mut heard, &commands, STOPPED, top), [11]);
-    let answered = outcome(&commands, 10)?;
+    assert_eq!(
+        invocations(&mut heard, &bench.commands, STOPPED, base),
+        [12]
+    );
+    assert_eq!(invocations(&mut heard, &bench.commands, STOPPED, top), [11]);
+    let answered = outcome(&bench.commands, 10)?;
     assert_eq!(
         (answered.status.as_str(), answered.code.as_str()),
         ("failed", codes::START_CANCELLED.as_str())
     );
-    let recorded: Vec<ChangeCause> = history(&host)
+    let recorded: Vec<ChangeCause> = history(&bench.host)
         .iter()
         .skip(before)
         .filter(|(at, _)| u64::from(*at) == base)
@@ -1837,14 +1797,11 @@ fn a_requirement_asked_by_another_says_its_cancelled_start() -> Outcome {
     assert_eq!(recorded, [ChangeCause::Command { invocation: 12 }]);
     for name in ["other_base", "other_top"] {
         assert_eq!(
-            host.board().state_of(name),
+            bench.host.board().state_of(name),
             Some(ModuleState::Off),
             "{name}"
         );
     }
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.end(&[]), "the host kept its board");
     Ok(())
 }

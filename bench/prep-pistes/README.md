@@ -1,9 +1,9 @@
 # Banc — prep-pistes
 
-Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
-porte »), demandé par `docs/design/scene.md` (§3.20, §12) et par l'étude
-`docs/references/etude-usages-hors-jeu.md` (§9.4, §12, banc B4), décidé par DEC-181. La fiche
-fait foi : `docs/plan/P1-bancs-preparatoires/scene.md`, « Banc neuf — `bench/prep-pistes/` ». Il
+Banc préparatoire de P1 (`docs/regles/03-techniques-de-pointe/00-sommaire.md`, « Mesurer avant la
+porte »), demandé par `docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md` (§3.20, §12) et par l'étude
+`docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/012-etudes-etude-usages-hors-jeu.md` (§9.4, §12, banc B4), décidé par DEC-181. La fiche
+fait foi : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/021-bancs-preparatoires-scene.md`, « Banc neuf — `bench/prep-pistes/` ». Il
 ne mesure que la bibliothèque standard et trois bibliothèques tierces (`toml_parser`, `ryu`,
 `zmij`) ; l'évaluateur de courbes est écrit dans le banc, sans code du moteur, comme prototype
 de mesure. Aucun design de P1 n'est validé.
@@ -326,7 +326,7 @@ gardent le nom, comme dans les autres bancs.
 | `agreement` | compte, valeur | voir « Contrôles faits pendant la mesure » |
 | `roundtrip.cases[]` | compte, octets | voir « Aller-retour » ; plus `bytes`, la taille du document |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : banc préparatoire.
 
@@ -470,7 +470,7 @@ lanceur, au moins aussi longue qu'en natif. L'essai à blanc a pris 14 s, build 
 ## Contrôle de conformité
 
 Aucun `unsafe` (`unsafe_code = "forbid"` dans les deux manifestes), aucune logique du moteur,
-aucun nom d'Unreal. Projets Cargo hors du workspace ; `tools/check.sh bench` les contrôle
+aucun nom de l'app de référence. Projets Cargo hors du workspace ; `tools/check.sh bench` les contrôle
 (format, lints, tests, licences avec le `deny.toml` du dépôt). Licences des dépendances :
 `toml_parser` et `serde_json` (MIT OR Apache-2.0), `winnow` et `zmij` (MIT), `memchr`
 (Unlicense OR MIT), `ryu` (Apache-2.0 OR BSL-1.0), déjà admises pour `prep-scene-formats` ; dans

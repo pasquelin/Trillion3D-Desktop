@@ -8,8 +8,8 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Outcome, allocations_of};
 
 use super::common::{
-    ask, behind, closed, commands, install_launch, installed, launched, prepared_host, present,
-    scheduler, serve_with, settings_service, values, world, write_setting,
+    Bench, ask, behind, install_launch, present, reads_track, serve_with, settings_service, values,
+    write_setting,
 };
 use t3dd_base::{
     CodeList, EngineError, HostKind, HostProfile, ModuleName, MonotonicClock, NO_MODULES, NameKey,
@@ -122,21 +122,15 @@ static P_TUNED: PresentModule = present("tuned", &[], &TUNED);
 /// reads.
 #[test]
 fn installed_module_told_of_its_settings_with_every_field() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
     let mut registry = registry_of_sets(
         HostKind::Game,
         &[("tuned", TunedSettings::DECL)],
         FactSet::new(),
         None,
     )?;
-    let mut world = world()?;
-    world.install_settings(
-        registry.track_born(TrackId::MAIN, None, None),
-        registry.decl_index(),
-    )?;
-    let mut host = prepared_host(&[&P_TUNED], true, &scheduler, &commands)?;
-    install_launch(&mut host, &mut ServiceContext::main(&mut world))?;
+    let mut bench = Bench::prepared(&[&P_TUNED], true)?;
+    reads_track(&mut bench.world, &mut registry, TrackId::MAIN)?;
+    install_launch(&mut bench.host, &mut ServiceContext::main(&mut bench.world))?;
     let told = TOLD.locked().clone();
     // The width its world reads: the default of the declaration.
     assert_eq!(
@@ -147,8 +141,7 @@ fn installed_module_told_of_its_settings_with_every_field() -> Outcome {
             Some(8)
         )]
     );
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -217,17 +210,13 @@ impl RunningModule for Counted {
     t3dd_module::stops_nothing!();
 }
 
-/// The settings service of the counted module, the world that reads its set, and its host
-/// installed with the recipe of the launch, lent the service.
-fn counted_host(
-    present: &'static PresentModule,
-    scheduler: &t3dd_tasks::Scheduler,
-    commands: &std::sync::Arc<t3dd_command::Registry>,
-) -> Outcome<(ModuleHost, SettingsService, t3dd_ecs::World)> {
+/// The bench of the counted module, installed with the recipe of the launch, its world reading
+/// the set of the settings service it was lent, and that service.
+fn counted_bench(present: &'static PresentModule) -> Outcome<(Bench, SettingsService)> {
     let mut service =
         settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
-    let (host, world) = installed(&[present], &mut service, scheduler, commands)?;
-    Ok((host, service, world))
+    let bench = Bench::installed(&[present], &mut service)?;
+    Ok((bench, service))
 }
 
 static FIRST_COUNTS: Counts = Counts::new();
@@ -246,26 +235,23 @@ pub(super) const WRITTEN_WIDTH: u64 = 12;
 /// nothing: the room of the ranks was reserved at the recipe of the launch.
 #[test]
 fn a_first_set_change_allocates_nothing() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let (mut host, mut service, mut world) = counted_host(&P_FIRST_COUNTED, &scheduler, &commands)?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let (mut bench, mut service) = counted_bench(&P_FIRST_COUNTED)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let at_install = FIRST_COUNTS.told();
     write_setting(
         &mut service,
-        &commands,
+        &bench.commands,
         "tuned.width",
         SettingValue::Unsigned(WRITTEN_WIDTH),
     );
     let mut report = ServeReport::default();
     let counted = allocations_of!(|| {
-        report = serve_with(&mut host, &mut ctx, &mut service);
+        report = serve_with(&mut bench.host, &mut ctx, &mut service);
     });
     assert_eq!(report.settings_told, 1, "{report:?}");
     assert_eq!(FIRST_COUNTS.told(), at_install + 1);
     assert_eq!(counted, 0);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -280,37 +266,28 @@ static P_INSTALLING_COUNTED: PresentModule = present("tuned", &[], &INSTALLING_C
 /// pass tells them again, the set changed.
 #[test]
 fn a_set_changed_in_the_installing_pass_reaches_its_module() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
     let mut service =
         settings_service(&[("tuned", TunedSettings::DECL)], &[], FactSet::new(), &[])?;
-    let (mut host, mut world) = launched(
-        &[&P_INSTALLING_COUNTED],
-        false,
-        &mut service,
-        &scheduler,
-        &commands,
-    )?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "tuned", true, 3)?;
-    serve_with(&mut host, &mut ctx, &mut service);
+    let mut bench = Bench::launched(&[&P_INSTALLING_COUNTED], false, &mut service)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "tuned", true, 3)?;
+    serve_with(&mut bench.host, &mut ctx, &mut service);
     // The preparation ran, its outcome given: the next pass installs it.
-    assert!(behind(&scheduler)?);
+    assert!(behind(&bench.scheduler)?);
     write_setting(
         &mut service,
-        &commands,
+        &bench.commands,
         "tuned.width",
         SettingValue::Unsigned(WRITTEN_WIDTH),
     );
-    let report = serve_with(&mut host, &mut ctx, &mut service);
+    let report = serve_with(&mut bench.host, &mut ctx, &mut service);
     assert_eq!(report.installed, 1, "{report:?}");
     assert_eq!(INSTALLING_COUNTS.told(), 2);
     assert_eq!(
         INSTALLING_COUNTS.width.load(Ordering::Relaxed),
         WRITTEN_WIDTH
     );
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -328,30 +305,27 @@ const STEADY_CHANGES: u64 = 64;
 /// lot that tells it allocates.
 #[test]
 fn set_change_reaches_its_module_without_allocation() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let (mut host, mut service, mut world) = counted_host(&P_MANY_COUNTED, &scheduler, &commands)?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let (mut bench, mut service) = counted_bench(&P_MANY_COUNTED)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let mut allocations = 0;
     for width in 1..=STEADY_CHANGES {
         let before = MANY_COUNTS.told();
         write_setting(
             &mut service,
-            &commands,
+            &bench.commands,
             "tuned.width",
             SettingValue::Unsigned(width),
         );
         let mut report = ServeReport::default();
         allocations += allocations_of!(|| {
-            report = serve_with(&mut host, &mut ctx, &mut service);
+            report = serve_with(&mut bench.host, &mut ctx, &mut service);
         });
         assert_eq!(report.settings_told, 1, "{width}: {report:?}");
         assert_eq!(MANY_COUNTS.told(), before + 1);
         assert_eq!(MANY_COUNTS.width.load(Ordering::Relaxed), width);
     }
     assert_eq!(allocations, 0);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 

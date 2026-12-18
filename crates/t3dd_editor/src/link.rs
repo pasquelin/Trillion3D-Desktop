@@ -46,10 +46,7 @@ impl LinkServing {
         doorbell
             .install_in(&registry)
             .map_err(|error| format!("its doorbell in the registry: {error}"))?;
-        let host = HostDescription {
-            kind: registry.host().kind.as_str().to_owned(),
-            project: registry.project().to_owned(),
-        };
+        let host = HostDescription::of(&registry);
         let endpoint = Endpoint::open(Arc::clone(&registry), &settings, &host, &doorbell)
             .map_err(|error| format!("its socket: {error}"))?;
         let handle = endpoint.handle();

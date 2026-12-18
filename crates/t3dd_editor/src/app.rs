@@ -280,7 +280,7 @@ const RELEASED_OUTSIDE_Y: f32 = -1.0;
 /// desktop application gives it up). None, the pointer never over the window.
 fn release_point(cursor: Option<(f64, f64)>, last: Option<(f64, f64)>) -> Option<(f32, f32)> {
     match (cursor, last) {
-        (Some(at), _) => Some((at.0 as f32, at.1 as f32)),
+        (Some(at), _) => Some(point_of(at)),
         (None, Some(at)) => Some((at.0 as f32, RELEASED_OUTSIDE_Y)),
         (None, None) => None,
     }
@@ -2480,7 +2480,7 @@ impl Running {
             {
                 let head = widgets::WindowHead::DIALOG.height(&look) as f64;
                 let shape = if at.1 < head {
-                    window.head_cursor(&look, (at.0 as f32, at.1 as f32))
+                    window.head_cursor(&look, point_of(at))
                 } else {
                     let point = (at.0 as f32, (at.1 - head) as f32);
                     field.cursor_window((&self.text, &look), (size, words), point)
@@ -5071,7 +5071,7 @@ impl Running {
         self.woken = true;
         // The pointer as the line under it says, after what the event changed.
         if let Some(at) = self.host(level).pane_mut().and_then(|pane| pane.cursor) {
-            let shape = self.surface_cursor(level, (at.0 as f32, at.1 as f32));
+            let shape = self.surface_cursor(level, point_of(at));
             if let Some(pane) = self.host(level).pane_mut() {
                 pane.follow_pointer(shape);
             }
@@ -5967,7 +5967,7 @@ impl Running {
         let search = self.inputs.bars.get(usize::from(place))?.search_tip_at(
             (&self.text, &self.inputs.look),
             (rect, kept.lay),
-            (&kept.view(), (at.0 as f32, at.1 as f32)),
+            (&kept.view(), point_of(at)),
         )?;
         Some((search, place))
     }
@@ -5979,7 +5979,7 @@ impl Running {
             return None;
         }
         let rect = self.ui.rect_of(Hit::LogBar)?;
-        let point = (at.0 as f32, at.1 as f32);
+        let point = point_of(at);
         self.inputs
             .log_bar
             .tip_at((&self.text, &self.inputs.look), rect, point)
@@ -6246,7 +6246,7 @@ impl Running {
         self.woken |= changed;
         // The pointer as the control under it says, after what the event changed.
         if changed && let Some(at) = window.pane.cursor {
-            let shape = window.cursor_at((&self.text, look), (at.0 as f32, at.1 as f32));
+            let shape = window.cursor_at((&self.text, look), point_of(at));
             window.pane.follow_pointer(shape);
         }
         match asked {
@@ -6479,7 +6479,7 @@ impl Running {
                 pane.stale = true;
                 // The pointer as the piece under it says, after what the event changed.
                 if let Some(at) = pane.cursor {
-                    let point = (at.0 as f32, at.1 as f32);
+                    let point = point_of(at);
                     pane.follow_pointer(config.cursor_at(&self.inputs.look, point));
                 }
             }
@@ -7034,8 +7034,15 @@ impl Running {
     /// The handle under the pointer at `at` (none away from the view or from a handle) is lit:
     /// the view is drawn again when that changed.
     fn light_axis(&mut self, at: Option<(f64, f64)>) {
+        let under = at.and_then(|at| self.ui.at(at));
+        self.light_axis_under(at, under);
+    }
+
+    /// [`Running::light_axis`], `under` the piece of the window already found under the pointer
+    /// at `at`: a handle is lit only where no piece lies.
+    fn light_axis_under(&mut self, at: Option<(f64, f64)>, under: Option<Hit>) {
         let lit = at
-            .filter(|at| self.ui.at(*at).is_none() && self.in_scene(*at))
+            .filter(|at| under.is_none() && self.in_scene(*at))
             .and_then(|at| self.axis_at(at))
             .map(|(_, axis, _)| axis);
         if lit != self.axis_lit {
@@ -7989,6 +7996,11 @@ impl Running {
     /// changed.
     fn hover(&mut self) {
         let under = self.cursor.and_then(|at| self.ui.at(at));
+        self.hover_under(under);
+    }
+
+    /// [`Running::hover`], `under` the piece of the window already found under the pointer.
+    fn hover_under(&mut self, under: Option<Hit>) {
         if under != self.ui.hovered {
             // Only what shows the piece left and the piece under the pointer is drawn again.
             let left = std::mem::replace(&mut self.ui.hovered, under);
@@ -8025,39 +8037,40 @@ impl Running {
         // one to go to it: then the controls are told the pointer is gone, not that they lost the
         // focus, which would close it.
         let lost = left_event(self.surface.owner().is_some(), mods_of(self.modifiers));
-        if std::mem::take(&mut self.over_shelves) {
+        // Each piece is over nothing now: the one the pointer was over hears it left.
+        if hovered(false, &mut self.over_shelves) {
             self.give_shelves(lost);
         }
-        if std::mem::take(&mut self.over_tree) {
+        if hovered(false, &mut self.over_tree) {
             self.give_tree(lost);
         }
-        if std::mem::take(&mut self.over_folders) {
+        if hovered(false, &mut self.over_folders) {
             self.give_folders(lost);
         }
-        if std::mem::take(&mut self.over_crumbs) {
+        if hovered(false, &mut self.over_crumbs) {
             self.give_crumbs(lost);
         }
-        if let Some(place) = self.over_bar.take() {
+        for place in hovered_place(None, &mut self.over_bar) {
             self.give_bar(place, lost);
         }
-        if std::mem::take(&mut self.over_log_bar) {
+        if hovered(false, &mut self.over_log_bar) {
             self.give_log_bar(lost);
         }
-        if std::mem::take(&mut self.over_project)
+        if hovered(false, &mut self.over_project)
             && let Some(rect) = self.ui.rect_of(Hit::Project)
         {
             self.give_project(lost, rect);
         }
-        if let Some(hit) = self.over_tabs_or_tiles.take() {
+        for hit in hovered_place(None, &mut self.over_tabs_or_tiles) {
             self.give_tabs_or_tiles(hit, lost);
         }
         // A line of a vector being edited keeps its edit.
-        if let Some(place) = self.over_vector.take()
-            && self.focus != Some(Hit::Vector(place))
-        {
-            self.give_vector(place, lost);
+        for place in hovered_place(None, &mut self.over_vector) {
+            if self.focus != Some(Hit::Vector(place)) {
+                self.give_vector(place, lost);
+            }
         }
-        if let Some(bar) = self.over_tools.take() {
+        for bar in hovered_place(None, &mut self.over_tools) {
             let state = (view_tools::Held::of(&self.session.editor), self.language);
             let setup = (&self.text, &self.inputs.look);
             let _ = self.tools.event(bar, lost, setup, state);
@@ -8103,7 +8116,7 @@ impl Running {
         let inputs = &self.inputs;
         // Where the piece lies and the point over it, for the pieces that say it point by point.
         let rect = self.ui.rect_of(hit).unwrap_or_default();
-        let point = self.cursor.map_or(NOWHERE, |at| (at.0 as f32, at.1 as f32));
+        let point = self.cursor.map_or(NOWHERE, point_of);
         let setup = (&self.text, &inputs.look);
         match hit {
             Hit::Shelves => inputs
@@ -9975,117 +9988,88 @@ impl App {
             (Some(Drag::Rail { .. }), Some(at)) => running.carry_rail(at),
             (Some(Drag::Edge(edge)), Some(at)) => {
                 let mods = mods_of(running.modifiers);
-                running.give_sash(edge, widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                running.give_sash(edge, widgets::Event::Move(point_of(at), mods));
                 running.drag = Some(Drag::Edge(edge));
                 running.follow_pointer();
             }
             (None, None) => running.pointer_left(),
             (None, Some(at)) if running.button_down && running.focus.is_some() => {
                 let mods = mods_of(running.modifiers);
-                running.give_focused(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                running.give_focused(widgets::Event::Move(point_of(at), mods));
             }
             (None, Some(at)) => {
+                // The piece under the pointer and the move told to those that follow it, found
+                // once for the whole move: the pieces below, the handle lit and the piece lit
+                // (none of them changes what lies where).
+                let under = running.ui.at(at);
+                let event = widgets::Event::Move(point_of(at), mods_of(running.modifiers));
                 // The panel of things to place lights the line under the pointer, and lets it
                 // go when the pointer leaves.
-                let over = running.ui.at(at) == Some(Hit::Shelves);
-                if over || running.over_shelves {
-                    running.over_shelves = over;
-                    let mods = mods_of(running.modifiers);
-                    running.give_shelves(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                if hovered(under == Some(Hit::Shelves), &mut running.over_shelves) {
+                    running.give_shelves(event);
                 }
                 // The tree of the scene, the same: the eye under the pointer is lit.
-                let over = running.ui.at(at) == Some(Hit::Tree);
-                if over || running.over_tree {
-                    running.over_tree = over;
-                    let mods = mods_of(running.modifiers);
-                    running.give_tree(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                if hovered(under == Some(Hit::Tree), &mut running.over_tree) {
+                    running.give_tree(event);
                 }
                 // The tree of the folders of the browser, the same: the « + » under the pointer
                 // is lit.
-                let over = running.ui.at(at) == Some(Hit::Folders);
-                if over || running.over_folders {
-                    running.over_folders = over;
-                    let mods = mods_of(running.modifiers);
-                    running.give_folders(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                if hovered(under == Some(Hit::Folders), &mut running.over_folders) {
+                    running.give_folders(event);
                 }
                 // The trail of folders of the browser, the same: the crumb under the pointer is
                 // underlined.
-                let over = running.ui.at(at) == Some(Hit::Crumbs);
-                if over || running.over_crumbs {
-                    running.over_crumbs = over;
-                    let mods = mods_of(running.modifiers);
-                    running.give_crumbs(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                if hovered(under == Some(Hit::Crumbs), &mut running.over_crumbs) {
+                    running.give_crumbs(event);
                 }
                 // The bars of the collections, the same: the one left and the one under the
                 // pointer (drawn again only when what they show changed).
-                let over = match running.ui.at(at) {
+                let bar = match under {
                     Some(Hit::Bar(place)) => Some(place),
                     _ => None,
                 };
-                let left = running.over_bar.filter(|place| Some(*place) != over);
-                running.over_bar = over;
-                for place in [left, over].into_iter().flatten() {
-                    let mods = mods_of(running.modifiers);
-                    let event = widgets::Event::Move((at.0 as f32, at.1 as f32), mods);
+                for place in hovered_place(bar, &mut running.over_bar) {
                     running.give_bar(place, event);
                 }
                 // The bar of the log, the same.
-                let over = running.ui.at(at) == Some(Hit::LogBar);
-                if over || running.over_log_bar {
-                    running.over_log_bar = over;
-                    let mods = mods_of(running.modifiers);
-                    running.give_log_bar(widgets::Event::Move((at.0 as f32, at.1 as f32), mods));
+                if hovered(under == Some(Hit::LogBar), &mut running.over_log_bar) {
+                    running.give_log_bar(event);
                 }
                 // The chooser of the project, the same: its menu opens as the pointer comes over
                 // it.
-                let over = running.ui.at(at) == Some(Hit::Project);
+                let over = under == Some(Hit::Project);
                 if (over || running.over_project)
                     && let Some(rect) = running.ui.rect_of(Hit::Project)
                 {
                     running.over_project = over;
-                    let mods = mods_of(running.modifiers);
-                    let event = widgets::Event::Move((at.0 as f32, at.1 as f32), mods);
                     running.give_project(event, rect);
                 }
                 // The band of the tabs (the close of the tab under the pointer) and the tiles of a
                 // library (the tile under it), the same.
-                let under = match running.ui.at(at) {
+                let tabs_or_tiles = match under {
                     Some(hit @ (Hit::Tabs | Hit::LibraryTiles(_) | Hit::CalibratorLayouts)) => {
                         Some(hit)
                     }
                     _ => None,
                 };
-                let left = running.over_tabs_or_tiles.filter(|hit| Some(*hit) != under);
-                for hit in [left, under].into_iter().flatten() {
-                    let event = widgets::Event::Move(
-                        (at.0 as f32, at.1 as f32),
-                        mods_of(running.modifiers),
-                    );
+                for hit in hovered_place(tabs_or_tiles, &mut running.over_tabs_or_tiles) {
                     running.give_tabs_or_tiles(hit, event);
                 }
-                running.over_tabs_or_tiles = under;
                 // A line of a vector lights its button under the pointer, and lets it go when the
                 // pointer leaves (a move away, which ends no edit).
-                let vector = match running.ui.at(at) {
+                let vector = match under {
                     Some(Hit::Vector(place)) => Some(place),
                     _ => None,
                 };
-                let left = running.over_vector.filter(|place| Some(*place) != vector);
-                for place in [left, vector].into_iter().flatten() {
-                    let mods = mods_of(running.modifiers);
-                    running.give_vector(
-                        place,
-                        widgets::Event::Move((at.0 as f32, at.1 as f32), mods),
-                    );
+                for place in hovered_place(vector, &mut running.over_vector) {
+                    running.give_vector(place, event);
                 }
-                running.over_vector = vector;
                 // A bar of tools lights its item under the pointer, and lets it go when the
                 // pointer leaves.
-                let tools = match running.ui.at(at) {
+                let tools = match under {
                     Some(Hit::Tools(bar)) => Some(bar),
                     _ => None,
                 };
-                let point = (at.0 as f32, at.1 as f32);
                 // What the bars show of the pointer before the move: drawn again only if it
                 // changes; read only when the move is told to a bar, none changing else.
                 let lit_before =
@@ -10094,20 +10078,16 @@ impl App {
                     .into_iter()
                     .filter(|bar| [running.over_tools, tools].contains(&Some(*bar)));
                 for bar in heard {
-                    let mods = mods_of(running.modifiers);
                     let state = (
                         view_tools::Held::of(&running.session.editor),
                         running.language,
                     );
                     let setup = (&running.text, &running.inputs.look);
-                    let _ =
-                        running
-                            .tools
-                            .event(bar, widgets::Event::Move(point, mods), setup, state);
+                    let _ = running.tools.event(bar, event, setup, state);
                 }
                 running.over_tools = tools;
                 // The handle of the entity chosen under the pointer is lit.
-                running.light_axis(Some(at));
+                running.light_axis_under(Some(at), under);
                 // The item under the pointer, for the tooltip that names it.
                 running.tool_tip = tools.and_then(|bar| {
                     let state = (
@@ -10123,7 +10103,7 @@ impl App {
                     running.overlays_stale = true;
                     running.woken = true;
                 }
-                running.hover();
+                running.hover_under(under);
             }
             _ => running.hover(),
         }
@@ -10187,20 +10167,14 @@ impl App {
             let down = -lines * running.inputs.look.control as f32;
             // The clock first: the bar shows from now.
             running.give_shelves(running.tick());
-            running.give_shelves(widgets::Event::Wheel(
-                (cursor.0 as f32, cursor.1 as f32),
-                down,
-            ));
+            running.give_shelves(widgets::Event::Wheel(point_of(cursor), down));
             running.scrolled();
         } else if hit == Some(Hit::Tree) {
             let rows_per_line = running.session.settings.editor().wheel_rows;
             let down = tree_rows(delta, lines, rows_per_line) * running.inputs.look.control as f32;
             // The clock first: the bar shows from now.
             running.give_tree(running.tick());
-            running.give_tree(widgets::Event::Wheel(
-                (cursor.0 as f32, cursor.1 as f32),
-                down,
-            ));
+            running.give_tree(widgets::Event::Wheel(point_of(cursor), down));
             running.scrolled();
         } else if hit == Some(Hit::CalibratorList) {
             // The list of the test scenes of the calibrator scrolls its rows.
@@ -10208,14 +10182,11 @@ impl App {
             let rect = running.ui.rect_of(Hit::CalibratorList).unwrap_or_default();
             let tick = running.tick();
             running.give_calibrator_list(tick, rect);
-            running.give_calibrator_list(
-                widgets::Event::Wheel((cursor.0 as f32, cursor.1 as f32), down),
-                rect,
-            );
+            running.give_calibrator_list(widgets::Event::Wheel(point_of(cursor), down), rect);
             running.scrolled();
         } else if let Some(hit @ (Hit::Folders | Hit::FileList)) = hit {
             let down = -lines * running.inputs.look.control as f32;
-            let wheel = widgets::Event::Wheel((cursor.0 as f32, cursor.1 as f32), down);
+            let wheel = widgets::Event::Wheel(point_of(cursor), down);
             // The clock first: the bar shows from now.
             let tick = running.tick();
             if hit == Hit::Folders {
@@ -10266,7 +10237,7 @@ impl App {
                 }
                 running.take_hand(at);
                 let under = running.ui.at(at);
-                let point = (at.0 as f32, at.1 as f32);
+                let point = point_of(at);
                 let mods = running.press_mods(running.events_window(), point);
                 // A press elsewhere ends the edit of the control that had the focus (it keeps
                 // what was typed).
@@ -10438,7 +10409,7 @@ impl App {
         running.woken = true;
         running.surface_from = running.apart;
         running.take_hand(at);
-        let point = (at.0 as f32, at.1 as f32);
+        let point = point_of(at);
         let mods = mods_of(running.modifiers);
         let under = running.ui.at(at);
         running.end_edit_off(under);
@@ -10601,7 +10572,7 @@ impl App {
             .settings_pane
             .as_ref()
             .and_then(|pane| pane.cursor)
-            .map(|at| (at.0 as f32, at.1 as f32));
+            .map(point_of);
         match event {
             // Closed by the system's button: as by Escape, a question first when a value waits.
             WindowEvent::CloseRequested => running.close_settings_by_system(),
@@ -10614,7 +10585,7 @@ impl App {
                 if let Some(pane) = running.settings_pane.as_mut() {
                     pane.pointer_moved(point);
                 }
-                running.give_settings(widgets::Event::Move((point.0 as f32, point.1 as f32), mods));
+                running.give_settings(widgets::Event::Move(point_of(point), mods));
             }
             // Nothing stays lit under a pointer gone (a page of the list, a control); a drag held
             // goes on out of the window, its last point kept for the release.
@@ -10748,13 +10719,13 @@ impl App {
             .host(level)
             .pane_mut()
             .and_then(|pane| pane.cursor)
-            .map(|at| (at.0 as f32, at.1 as f32));
+            .map(point_of);
         match event {
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
             WindowEvent::CursorMoved { position, .. } => {
                 let at = Some(input::cursor_in_image(position));
                 if let Some(point) = running.host(level).pointer_at(at) {
-                    let point = (point.0 as f32, point.1 as f32);
+                    let point = point_of(point);
                     running.give_surface(level, widgets::Event::Move(point, mods));
                 }
             }
@@ -10877,7 +10848,7 @@ impl App {
             .windows
             .get(index)
             .and_then(|window| window.pane.cursor)
-            .map(|at| (at.0 as f32, at.1 as f32));
+            .map(point_of);
         match event {
             // Its button of the system closes it.
             WindowEvent::CloseRequested => running.close_window_by_system(index),
@@ -10904,10 +10875,7 @@ impl App {
                 if let Some(window) = running.windows.get_mut(index) {
                     window.pane.pointer_moved(point);
                 }
-                running.give_window(
-                    index,
-                    widgets::Event::Move((point.0 as f32, point.1 as f32), mods),
-                );
+                running.give_window(index, widgets::Event::Move(point_of(point), mods));
             }
             WindowEvent::MouseInput {
                 state,
@@ -11035,7 +11003,7 @@ impl App {
             .picker
             .as_ref()
             .and_then(|picker| picker.pane.cursor)
-            .map(|at| (at.0 as f32, at.1 as f32));
+            .map(point_of);
         match event {
             WindowEvent::CloseRequested => running.close_picker(),
             WindowEvent::ModifiersChanged(modifiers) => running.modifiers = modifiers.state(),
@@ -11061,7 +11029,7 @@ impl App {
                 if let Some(picker) = running.picker.as_mut() {
                     picker.pane.pointer_moved(point);
                 }
-                running.give_picker(widgets::Event::Move((point.0 as f32, point.1 as f32), mods));
+                running.give_picker(widgets::Event::Move(point_of(point), mods));
             }
             // As the other windows: a drag held goes on out of the window, its last point kept
             // for the release; the button up, the pointer is gone.
@@ -11900,7 +11868,7 @@ fn menu_line_tip<'a>(
     lines: &[widgets::MenuEntry<'a>],
     (placed, size, pointer): (Rect, (i64, i64), (f64, f64)),
 ) -> Option<(Rect, widgets::Placement, widgets::Tip<'a>, bool)> {
-    let point = (pointer.0 as f32, pointer.1 as f32);
+    let point = point_of(pointer);
     let (index, row) = menu.line_at(look, &widgets::Entries(lines), (size, point))?;
     let widgets::MenuEntry::Item(item) = lines.get(index).copied()? else {
         return None;
@@ -13229,6 +13197,31 @@ fn left_event(open: bool, mods: widgets::Mods) -> widgets::Event<'static> {
     } else {
         widgets::Event::FocusLost
     }
+}
+
+/// The pointer at `at`, in the pixels of its window, as the controls read it.
+fn point_of(at: (f64, f64)) -> (f32, f32) {
+    (at.0 as f32, at.1 as f32)
+}
+
+/// Whether a piece of the window that follows the pointer hears a move, `over` whether the pointer
+/// is now over it, `was` whether it was (kept up to date): the piece under the pointer, and the
+/// one it just left, which puts out what it lit.
+fn hovered(over: bool, was: &mut bool) -> bool {
+    let heard = over || *was;
+    *was = over;
+    heard
+}
+
+/// The places of a piece of the window, one of several alike, that hear a move, `over` the place
+/// the pointer is now over, `was` the one it was over (kept up to date): the place it just left,
+/// first, then the one under it; one place only when it did not leave it.
+fn hovered_place<T: Copy + PartialEq>(
+    over: Option<T>,
+    was: &mut Option<T>,
+) -> impl Iterator<Item = T> + use<T> {
+    let left = std::mem::replace(was, over).filter(|place| Some(*place) != over);
+    [left, over].into_iter().flatten()
 }
 
 /// The main window `attributes`, asked hidden: it is shown once the device, the text, the

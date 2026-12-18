@@ -1,4 +1,4 @@
-//! The part `fire` (docs/design/ordonnanceur.md, amendment 34, point 30 (a) and (b)): the round
+//! The part `fire` (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/, amendment 34, point 30 (a) and (b)): the round
 //! of the table of the timers — `fire`, its departures, the end of the round — on the return,
 //! no timer panicking. It is played by `pump` on an attached thread of role `Participant` of a
 //! scheduler without workers of frame nor of service, its probe off: that thread keeps the time,
@@ -319,13 +319,7 @@ mod tests {
 
     #[test]
     fn a_path_is_read_by_its_name() {
-        for &path in Path::ALL {
-            assert_eq!(
-                common::named(Path::ALL, Path::name, path.name()),
-                Some(path)
-            );
-        }
-        assert_eq!(common::named(Path::ALL, Path::name, "periodic"), None);
+        common::assert_each_path_named(Path::ALL, Path::name, "periodic");
         assert_eq!(Path::OneShot.rounds(16), 1);
         assert_eq!(Path::PeriodicDerived.rounds(16), 16);
     }

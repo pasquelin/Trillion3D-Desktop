@@ -245,25 +245,31 @@ fn immediately_ending_child_is_seen() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn tool_run_past_its_deadline_stops_its_tree() -> Outcome {
-    let mut trial = TrialRuns::of(CAPACITY)?;
+/// A tool run of `hang` under a deadline of `deadline`: it ends timed out, past its deadline and
+/// naming its setting, and its whole tree is stopped.
+#[track_caller]
+fn timed_out_after(trial: &mut TrialRuns, deadline: Duration) -> Outcome {
     let mut launch = trial.launch("hang", "child");
     launch.deadline = Some(RunDeadline {
-        after: SHORT_DEADLINE,
+        after: deadline,
         setting: DEADLINE_SETTING,
     });
     let run = trial.runs.start(launch)?;
     let end = trial.end_of(run)?;
     assert!(
         matches!(end, ToolRunEnd::TimedOut { waited_ms, setting }
-            if setting == DEADLINE_SETTING
-                && u128::from(waited_ms) >= SHORT_DEADLINE.as_millis()),
+            if setting == DEADLINE_SETTING && u128::from(waited_ms) >= deadline.as_millis()),
         "{end:?}"
     );
     trial.dir.ended("child")?;
     trial.dir.ended("grandchild")?;
     Ok(())
+}
+
+#[test]
+fn tool_run_past_its_deadline_stops_its_tree() -> Outcome {
+    let mut trial = TrialRuns::of(CAPACITY)?;
+    timed_out_after(&mut trial, SHORT_DEADLINE)
 }
 
 #[test]
@@ -523,21 +529,7 @@ fn alone_launches_never_wait_for_each_other() -> Outcome {
 fn alone_launch_past_its_deadline_times_out() -> Outcome {
     let mut trial = TrialRuns::of(CAPACITY)?;
     trial.probe().alone.store(true, Ordering::Relaxed);
-    let mut launch = trial.launch("hang", "child");
-    launch.deadline = Some(RunDeadline {
-        after: ALONE_DEADLINE,
-        setting: DEADLINE_SETTING,
-    });
-    let run = trial.runs.start(launch)?;
-    let end = trial.end_of(run)?;
-    assert!(
-        matches!(end, ToolRunEnd::TimedOut { waited_ms, setting }
-            if setting == DEADLINE_SETTING && u128::from(waited_ms) >= ALONE_DEADLINE.as_millis()),
-        "{end:?}"
-    );
-    trial.dir.ended("child")?;
-    trial.dir.ended("grandchild")?;
-    Ok(())
+    timed_out_after(&mut trial, ALONE_DEADLINE)
 }
 
 #[cfg(unix)]

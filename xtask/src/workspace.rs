@@ -402,7 +402,7 @@ impl Workspace {
 
 /// Which members `next` leads to from `starts`, by index. The starts themselves count as
 /// reached.
-fn reached(next: &[Vec<usize>], starts: &[usize]) -> Vec<bool> {
+pub(crate) fn reached(next: &[Vec<usize>], starts: &[usize]) -> Vec<bool> {
     let mut reached = vec![false; next.len()];
     for &start in starts {
         reached[start] = true;

@@ -122,6 +122,10 @@ pub(crate) struct PipelineStatusResult {
     pub(crate) failed: u64,
     /// Those asked after the end of the loading (C-3: 0 in a game that prepared its pipelines).
     pub(crate) created_after_load: u64,
+    /// Those given back (`release_pipeline`).
+    pub(crate) released: u64,
+    /// Those given back whose native object waits for the card.
+    pub(crate) retiring: u64,
     /// What reading the cache of the driver at the opening gave: `loaded`, `absent`, `off`,
     /// `unsupported`, or why it was refused (`truncated`, `oversized`, `other_form`, `foreign`,
     /// `corrupt`, `unreadable`, `setting_out_of_range`).
@@ -189,6 +193,8 @@ pub(crate) fn pipeline_status_of(device: &GpuDevice) -> PipelineStatusResult {
         pending: counts.pending,
         failed: counts.failed,
         created_after_load: counts.after_load,
+        released: counts.released,
+        retiring: counts.retiring,
         cache: cache.as_str().to_owned(),
         cache_bytes: match cache {
             CacheLoad::Loaded { bytes } => bytes,

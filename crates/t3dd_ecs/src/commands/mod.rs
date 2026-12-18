@@ -35,3 +35,16 @@ pub use forms::{
     WorldStatusResult,
 };
 pub use play::PlayWorld;
+/// How a command of another set of the world (the going back) reaches the cells of the world.
+#[cfg(feature = "rollback")]
+pub(crate) use reach::read_cells;
+
+/// The sets of commands of the world a host inscribes, the one list a facade reads (DEC-265):
+/// the world's (`SET`), then, with the option `rollback`, the going back's
+/// (`rollback::commands::SET`, docs/design/ecs.md amendment 75 point 7).
+pub fn inscribed_sets() -> impl Iterator<Item = &'static t3dd_command::CommandSet> {
+    let sets = [&SET].into_iter();
+    #[cfg(feature = "rollback")]
+    let sets = sets.chain([&crate::rollback::commands::SET]);
+    sets
+}

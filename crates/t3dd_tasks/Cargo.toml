@@ -11,11 +11,11 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 1
-design = "docs/design/ordonnanceur.md"
-# Part of the foundation (docs/design/ordonnanceur.md §3.2): no project runs without
+design = "docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md"
+# Part of the foundation (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md §3.2): no project runs without
 # running its systems.
 kind = "socle"
-# Compiled for the browser too (docs/design/workspace.md §15.18): threads come from a
+# Compiled for the browser too (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md §15.18): threads come from a
 # `ThreadProvider`, the clock from t3dd_base, and the code that starts a thread of the system
 # or sets its timer slack is under `cfg(not(target_family = "wasm"))`.
 web-target = true
@@ -28,7 +28,7 @@ web-target = true
 # value).
 public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_topology", "t3dd_command", "t3dd_settings", "t3dd_reflect"]
 
-# Each lot of docs/design/ordonnanceur.md adds the lines of the dependencies its code
+# Each lot of docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md adds the lines of the dependencies its code
 # starts to use, with their targets from §10 (DEC-234, amendment 2), and names in
 # `public-deps` those its interface shows. The `allocation-probe` option (§3.17) comes with
 # its lot, with the dependency it turns on. Lot L2: the core of the scheduler. The global

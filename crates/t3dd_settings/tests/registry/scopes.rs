@@ -4,13 +4,32 @@
 use t3dd_base::{HostProfile, TrackId};
 use t3dd_settings::{
     Address, CommandLineSetting, EntryValue, FactSet, FactValue, FileLayer, PublishTarget, Refusal,
-    ReplyOutcome, SettingValue, SettingsPublisher, TrackName, codes,
+    ReplyOutcome, SettingKey, SettingValue, SettingsPublisher, SettingsRegistry, TrackName, codes,
 };
 
 use crate::sets::{ACCESS_SET, FRAME_SET, SHADOW_SET};
 use crate::{builder, file, freeze, key, prepared, registry_with, run, set, value, write};
 use t3dd_base::test_support::name_key;
 use t3dd_settings::test_support::{registry_of_sets, user_profile};
+
+/// A registry frozen with the outputs `main` and `wall` born, and the key of their rate.
+fn two_outputs() -> (SettingsRegistry, SettingKey) {
+    let mut registry = freeze(builder(HostProfile::Development));
+    let rate = key(&registry, "frame.output.rate_hz");
+    registry.output_born(name_key("main"));
+    registry.output_born(name_key("wall"));
+    (registry, rate)
+}
+
+/// The fact of the scale of the text of the platform falls to 1.0, read by a pass.
+fn text_scale_falls(registry: &mut SettingsRegistry) {
+    let facts = FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.0));
+    run(
+        registry,
+        vec![t3dd_settings::SettingsEntry::Facts(facts)],
+        0,
+    );
+}
 
 #[test]
 fn track_setting_differs_per_track() {
@@ -206,10 +225,7 @@ fn command_line_value_refused_fails_the_freeze() {
 
 #[test]
 fn output_scope_resolves_per_output() {
-    let mut registry = freeze(builder(HostProfile::Development));
-    let rate = key(&registry, "frame.output.rate_hz");
-    registry.output_born(name_key("main"));
-    registry.output_born(name_key("wall"));
+    let (mut registry, rate) = two_outputs();
     let wall = Address::Output(name_key("wall"));
     let main = Address::Output(name_key("main"));
     assert!(
@@ -250,10 +266,7 @@ fn output_born_gets_resolution() {
 
 #[test]
 fn output_common_entry_applies_to_every_stage() {
-    let mut registry = freeze(builder(HostProfile::Development));
-    let rate = key(&registry, "frame.output.rate_hz");
-    registry.output_born(name_key("main"));
-    registry.output_born(name_key("wall"));
+    let (mut registry, rate) = two_outputs();
     assert!(
         write(
             &mut registry,
@@ -385,12 +398,7 @@ fn user_profile_starts_from_platform_facts() {
         SettingValue::Float(1.5)
     );
     // The fact changes later: the profile keeps its starting value.
-    let facts = FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.0));
-    run(
-        &mut registry,
-        vec![t3dd_settings::SettingsEntry::Facts(facts)],
-        0,
-    );
+    text_scale_falls(&mut registry);
     let person = Address::User(user_profile("player"));
     assert_eq!(
         registry.effective(scale, person),
@@ -494,12 +502,7 @@ fn a_user_profile_is_created_once() {
     let person = Address::User(user_profile("player"));
     let before = registry.effective(scale, person).cloned();
     // The fact changes, then the profile is created again: refused, its values kept.
-    let facts = FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.0));
-    run(
-        &mut registry,
-        vec![t3dd_settings::SettingsEntry::Facts(facts)],
-        0,
-    );
+    text_scale_falls(&mut registry);
     let Err(error) = registry.user_create(user_profile("player")) else {
         panic!("a live profile is not created again");
     };

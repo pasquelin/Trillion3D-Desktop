@@ -93,25 +93,38 @@ impl Places {
         }
     }
 
-    /// A place now, if one is free and none waits before.
-    pub(crate) fn try_take(self: &Arc<Self>) -> Option<Place> {
-        let mut state = self.state();
+    /// A place now, if one is free and none waits before; `state` is the lock already held.
+    fn take_free(self: &Arc<Self>, state: &mut State) -> Option<Place> {
         (state.free > 0 && state.waiters.is_empty()).then(|| {
             state.free -= 1;
             Place(Arc::clone(self))
         })
     }
 
+    /// A place now, as [`Places::take_free`]; else one more in line, last, told when the place
+    /// is its own. Under the lock already held (`state`): a place given back after reaches it.
+    fn take_or_queue(self: &Arc<Self>, state: &mut State) -> Result<Place, Arc<Waiter>> {
+        if let Some(place) = self.take_free(state) {
+            return Ok(place);
+        }
+        let waiter = Arc::new(Waiter::default());
+        state.waiters.push_back(Arc::clone(&waiter));
+        Err(waiter)
+    }
+
+    /// A place now, if one is free and none waits before.
+    pub(crate) fn try_take(self: &Arc<Self>) -> Option<Place> {
+        self.take_free(&mut self.state())
+    }
+
     /// A place, the thread waiting in line for it; `None` once `cancelled` holds (it is looked
     /// at each time the thread is woken: see [`Places::wake_waiters`]).
     pub(crate) fn take_blocking(self: &Arc<Self>, cancelled: impl Fn() -> bool) -> Option<Place> {
         let mut state = self.state();
-        if state.free > 0 && state.waiters.is_empty() {
-            state.free -= 1;
-            return Some(Place(Arc::clone(self)));
-        }
-        let waiter = Arc::new(Waiter::default());
-        state.waiters.push_back(Arc::clone(&waiter));
+        let waiter = match self.take_or_queue(&mut state) {
+            Ok(place) => return Some(place),
+            Err(waiter) => waiter,
+        };
         loop {
             if waiter.given.load(Ordering::Acquire) {
                 return Some(Place(Arc::clone(self)));
@@ -143,15 +156,10 @@ impl Places {
         self: &Arc<Self>,
         cancelled: impl Fn() -> bool,
     ) -> Option<Place> {
-        let waiter = {
-            let mut state = self.state();
-            if state.free > 0 && state.waiters.is_empty() {
-                state.free -= 1;
-                return Some(Place(Arc::clone(self)));
-            }
-            let waiter = Arc::new(Waiter::default());
-            state.waiters.push_back(Arc::clone(&waiter));
-            waiter
+        let queued = self.take_or_queue(&mut self.state());
+        let waiter = match queued {
+            Ok(place) => return Some(place),
+            Err(waiter) => waiter,
         };
         let mut line = InLine {
             places: self,

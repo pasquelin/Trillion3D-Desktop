@@ -5,7 +5,7 @@
 use core::fmt;
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
-use t3dd_base::{ErrorCode, HasErrorCode, NameKey};
+use t3dd_base::{ErrorCode, HasErrorCode, ModuleName, NameKey, TickIndex};
 use t3dd_reflect::ReflectError;
 use t3dd_tasks::TaskFault;
 
@@ -163,6 +163,24 @@ pub mod codes {
         /// machine compares with. In the domain `world`: the refusal says the state of a world,
         /// read by commands of several domains (docs/design/ecs.md amendment 75 point 16).
         pub PAIR_RUNNING = "world.pair_running";
+        /// A step to go back to older than the floor of the window the world keeps: the oldest
+        /// step it can still reach is said; a full state is asked for instead.
+        pub ROLLBACK_TOO_OLD = "ecs.rollback_too_old";
+        /// A step to go back to older than a batch of a service the world applied since (a
+        /// load of the scene): the world never goes back past it; the step of the batch and the
+        /// service are said.
+        pub ROLLBACK_BEFORE_LOAD = "ecs.rollback_before_load";
+        /// A going back asked of a world that keeps no window: it captures nothing.
+        pub ROLLBACK_OFF = "ecs.rollback_off";
+        /// The window of the going back opened while a sink of removed rows of a host is
+        /// plugged on a store: the graveyard would take its place; unplug it first.
+        pub ROLLBACK_SINK_TAKEN = "ecs.rollback_sink_taken";
+        /// A sink of removed rows plugged or unplugged while the window of the going back is
+        /// open: the graveyard holds every store; close the window first.
+        pub ROLLBACK_SINK_WINDOW_OPEN = "ecs.rollback_sink_window_open";
+        /// A node of the photo run for another scope of the going back than the one it was
+        /// built for: it would read the switch `Predicted` without having said it.
+        pub ROLLBACK_SCOPE_CHANGED = "ecs.rollback_scope_changed";
         /// A warning, never a refusal: the rows left empty in the last chunks of the
         /// archetypes passed `ecs.archetype.warn_tail_fraction` of the chunks that hold rows and
         /// reached `ecs.archetype.warn_tail_min_bytes`, said once each time they pass upward, in
@@ -257,6 +275,9 @@ pub enum RekeyRefusal {
     ChangedSincePrepared,
     /// The new keys were prepared for another world: their tables are of that world.
     PreparedForAnotherWorld,
+    /// The window of the going back is open: its photos, its graveyard and its records hold
+    /// the keys of the types now.
+    RollbackWindowOpen,
 }
 
 impl RekeyRefusal {
@@ -273,6 +294,9 @@ impl RekeyRefusal {
             Self::TypeGone => "is absent from the new types and the world still holds it",
             Self::ChangedSincePrepared => "the world changed since the new keys were prepared",
             Self::PreparedForAnotherWorld => "the new keys were prepared for another world",
+            Self::RollbackWindowOpen => {
+                "the window of the going back is open, its photos held by the keys of now"
+            }
         }
     }
 
@@ -299,6 +323,9 @@ impl RekeyRefusal {
             }
             Self::PreparedForAnotherWorld => {
                 "prepare the new keys on the world that applies them (`World::prepare_rekey`)"
+            }
+            Self::RollbackWindowOpen => {
+                "close the window first (set `ecs.rollback.window_ticks` to 0, then `World::set_rollback_scope`), reload, then open it again"
             }
         }
     }
@@ -613,6 +640,31 @@ pub enum EcsError {
     /// `world.pair_running`: the world carries the mark of a running pair
     /// (`WorldCells::pair_running`).
     PairRunning,
+    /// `ecs.rollback_too_old`: the step asked is older than the floor of the window kept.
+    RollbackTooOld {
+        /// The oldest step the world can still go back to.
+        floor: TickIndex,
+    },
+    /// `ecs.rollback_before_load`: the step asked is older than a batch of a service applied
+    /// since, which the world never goes back past.
+    RollbackBeforeLoad {
+        /// The step the batch was applied in.
+        at: TickIndex,
+        /// The service that applied it, or the world itself for what left it whole (an
+        /// extraction of entities it keeps no row of).
+        owner: ModuleName,
+    },
+    /// `ecs.rollback_off`: the world keeps no window of steps to go back in.
+    RollbackOff,
+    /// `ecs.rollback_sink_taken`: a sink of a host is plugged on a store; the window of the
+    /// going back does not open over it.
+    RollbackSinkTaken,
+    /// `ecs.rollback_sink_window_open`: a sink plugged or unplugged while the window of the
+    /// going back is open.
+    RollbackSinkWindowOpen,
+    /// `ecs.rollback_scope_changed`: a node of the photo built for another scope than the one
+    /// the world follows.
+    RollbackScopeChanged,
 }
 
 impl From<ReflectError> for EcsError {
@@ -702,6 +754,12 @@ impl HasErrorCode for EcsError {
             Self::TypesChanged => codes::TYPES_CHANGED,
             Self::EventReaderNameTaken { .. } => codes::EVENT_READER_NAME_TAKEN,
             Self::PairRunning => codes::PAIR_RUNNING,
+            Self::RollbackTooOld { .. } => codes::ROLLBACK_TOO_OLD,
+            Self::RollbackBeforeLoad { .. } => codes::ROLLBACK_BEFORE_LOAD,
+            Self::RollbackOff => codes::ROLLBACK_OFF,
+            Self::RollbackSinkTaken => codes::ROLLBACK_SINK_TAKEN,
+            Self::RollbackSinkWindowOpen => codes::ROLLBACK_SINK_WINDOW_OPEN,
+            Self::RollbackScopeChanged => codes::ROLLBACK_SCOPE_CHANGED,
         }
     }
 }
@@ -923,7 +981,8 @@ impl fmt::Display for EcsError {
                     (
                         RekeyRefusal::DeferredPending
                         | RekeyRefusal::ChangedSincePrepared
-                        | RekeyRefusal::PreparedForAnotherWorld,
+                        | RekeyRefusal::PreparedForAnotherWorld
+                        | RekeyRefusal::RollbackWindowOpen,
                         _,
                     )
                     | (_, None) => f.write_str(cause)?,
@@ -940,6 +999,28 @@ impl fmt::Display for EcsError {
             ),
             Self::PairRunning => f.write_str(
                 "this world is the reference of a running pair of tracks: passing entities, reloading its types or restoring a photo would change what the other machine compares with; stop the pair first",
+            ),
+            Self::RollbackTooOld { floor } => write!(
+                f,
+                "the step asked is older than the window the world keeps: the oldest step it can go back to is {}; ask for a full state instead",
+                floor.0
+            ),
+            Self::RollbackBeforeLoad { at, owner } => write!(
+                f,
+                "the world never goes back past a batch the service `{}` applied at step {}: ask for a step at or after it",
+                owner.0, at.0
+            ),
+            Self::RollbackOff => f.write_str(
+                "this world keeps no window of steps to go back in: it captures nothing; turn its track predicting first",
+            ),
+            Self::RollbackSinkTaken => f.write_str(
+                "a sink of removed rows is plugged on a store of this world: the graveyard of the going back would take its place; unplug it (`set_removed_row_sink` with none), then open the window",
+            ),
+            Self::RollbackSinkWindowOpen => f.write_str(
+                "the window of the going back is open: its graveyard holds every store, and no sink is plugged or unplugged meanwhile; close the window first (set `ecs.rollback.window_ticks` to 0, then `World::set_rollback_scope`)",
+            ),
+            Self::RollbackScopeChanged => f.write_str(
+                "this node of the photo was built for another scope of the going back than the one the world follows now: build the graph again (`capture_nodes` with the scope given to `World::set_rollback_scope`)",
             ),
         }
     }
@@ -1082,6 +1163,17 @@ mod tests {
                 name: "a.reader",
             },
             EcsError::PairRunning,
+            EcsError::RollbackTooOld {
+                floor: TickIndex(3),
+            },
+            EcsError::RollbackBeforeLoad {
+                at: TickIndex(5),
+                owner: ModuleName("scene"),
+            },
+            EcsError::RollbackOff,
+            EcsError::RollbackSinkTaken,
+            EcsError::RollbackSinkWindowOpen,
+            EcsError::RollbackScopeChanged,
         ];
         // The codes of the errors, then those the world only says.
         assert_eq!(all.len() + codes::WARNED.len(), codes::ALL.len());

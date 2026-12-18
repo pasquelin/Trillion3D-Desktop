@@ -1,5 +1,5 @@
 //! The command of the bench `gpu-encodage-copies`: the encoding of copies on Metal, where each
-//! resource a command names is found by its tables (`MetalDevice::named`, docs/design/gpu.md
+//! resource a command names is found by its tables (`MetalDevice::named`, docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/
 //! amendment 34, line 1), and a turn of a surface on a window, its acquisition and its present,
 //! where the times of presentation are taken (line 2 (c)); measured on the crates of a head
 //! against those of its reference, and the rule that decides on the figures (README.md of the

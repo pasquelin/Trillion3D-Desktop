@@ -14,7 +14,7 @@ use crate::batch::apply_all;
 use crate::script::Census;
 use crate::support::{
     Aims, Bundle, CHUNK_SIZES, Mood, PartOf, Position, Remembers, Velocity, reflected, type_key,
-    types,
+    types, whole_aimed_by_its_parts,
 };
 
 /// Rules of chunks of a page, a batch of the game cut at `rows` rows.
@@ -62,18 +62,7 @@ fn local_references_keep_their_rows_whatever_the_order_of_the_sections() -> Outc
     batch.group(&[(whole, 0, 1)])?;
     // Cut at two rows: the parts alone, then the whole.
     apply_all(&mut world, &mut batch, BatchOrigin::World)?;
-    let mut whole_entity = EntityHandle::DANGLING;
-    for entity in census.live() {
-        if !world.has(entity, aims)? {
-            whole_entity = entity;
-        }
-    }
-    let mut sources = Vec::new();
-    world.for_each_source(part_of, whole_entity, &mut |source, _| sources.push(source))?;
-    assert_eq!(sources.len(), 3);
-    for source in sources {
-        assert_eq!(reflected::<Aims>(&world, source)?.target, whole_entity);
-    }
+    whole_aimed_by_its_parts(&world, &census, (aims, part_of), 3)?;
     Ok(())
 }
 

@@ -1,5 +1,5 @@
 //! The reading of the launches, and the rule that decides on the figures
-//! (docs/design/ordonnanceur.md, amendment 34, point 30 (e)): the frame of two builds of
+//! (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/, amendment 34, point 30 (e)): the frame of two builds of
 //! `bench_runner::pair` — at p50 the median of every lot kept, at p99 the median of the 99th
 //! percentiles of the launches, each with the interquartile range of the quantity compared, the
 //! noise rule of bench/shared (DEC-103) at the resolution of the path (`resolution_ns`, the finest
