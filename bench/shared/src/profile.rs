@@ -57,6 +57,32 @@ pub const PINNED_DEV: [&str; 5] = [
 /// repository does not read it).
 pub const REPOSITORY_CARGO_CONFIG: &str = ".cargo/config.toml";
 
+/// The floor of `target` in [`REPOSITORY_CARGO_CONFIG`] (`config`, its text): the `target-cpu`
+/// of its table `[target.<target>]`, the name of the target quoted or not, comments left out;
+/// `None` when that table sets none, or an empty one. The only reading of the floor for the
+/// benches.
+pub fn floor_cpu<'a>(config: &'a str, target: &str) -> Option<&'a str> {
+    let headers = [
+        format!("[target.{target}]"),
+        format!("[target.\"{target}\"]"),
+    ];
+    let mut in_target = false;
+    for line in config.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_target = headers.iter().any(|h| h == line);
+        } else if in_target
+            && !line.starts_with('#')
+            && let Some((_, cpu)) = line.split_once("target-cpu=")
+        {
+            return cpu
+                .split(['"', '\'', ' ', ',', ']'])
+                .next()
+                .filter(|cpu| !cpu.is_empty());
+        }
+    }
+    None
+}
+
 /// `strip` of the release profile of the engine, as a `--config` setting: pinned by a bench
 /// that reads the size of what it builds, beside [`PINNED_RELEASE`].
 pub const PINNED_RELEASE_STRIP: &str = "profile.release.strip=\"symbols\"";
@@ -144,6 +170,32 @@ pub fn pinned_profile_mismatch(manifest: &str, profile: &str, pinned: &[&str]) -
     }
     (checked < LEAST_CHECKED)
         .then(|| format!("{checked} keys of [profile.{profile}] checked: {written:?}"))
+}
+
+/// Why the manifest `manifest` of a project of a bench, named `name` in the words, does not take
+/// the toolchain of the root (`toolchain`, the text of its `rust-toolchain.toml`) or does not
+/// refuse an unused dependency; `None` when it does both: its `rust-version` is the `major.minor`
+/// of the channel the root pins (`1.100.0` gives `1.100`), and its table `[lints.cargo]` writes
+/// `unused_dependencies = "deny"`.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub fn toolchain_mismatch(name: &str, manifest: &str, toolchain: &str) -> Option<String> {
+    let channel = toolchain
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("channel = "))
+        .map(|c| c.trim_matches('"'))
+        .unwrap_or("");
+    let minor: Vec<&str> = channel.split('.').take(2).collect();
+    if minor.len() != 2 {
+        return Some(format!("{name}: no major.minor in the channel {channel:?}"));
+    }
+    let rust_version = format!("\nrust-version = \"{}\"\n", minor.join("."));
+    if !manifest.contains(&rust_version) {
+        return Some(format!("{name}: {rust_version}"));
+    }
+    let denied = profile_table(manifest, "\n[lints.cargo]")
+        .iter()
+        .any(|(key, value)| key == "unused_dependencies" && value == "\"deny\"");
+    (!denied).then(|| format!("{name}: no unused_dependencies = \"deny\" in [lints.cargo]"))
 }
 
 /// Fixed (format): the folder of a release build in a target folder of Cargo.
@@ -382,5 +434,49 @@ mod tests {
         // Too few keys written to tell: refused.
         let short = "[profile.release]\nopt-level = 3\n";
         assert!(pinned_profile_mismatch(short, "release", &PINNED_RELEASE).is_some());
+    }
+
+    /// The floor is read in the table of its target, its name quoted or not, comments left out.
+    #[test]
+    fn the_floor_is_read_in_the_table_of_its_target() {
+        let config = "[build]\nx = 1\n[target.aarch64-apple-darwin]\n\
+                      rustflags = [\"-C\", \"target-cpu=apple-m1\"]\n[alias]\ny = \"z\"\n";
+        assert_eq!(floor_cpu(config, "aarch64-apple-darwin"), Some("apple-m1"));
+        assert_eq!(floor_cpu(config, "x86_64-unknown-linux-gnu"), None);
+        let quoted = "[target.\"x86_64-unknown-linux-gnu\"]\nrustflags = [\"-C\", \"target-cpu=x86-64-v2\"]\n";
+        assert_eq!(
+            floor_cpu(quoted, "x86_64-unknown-linux-gnu"),
+            Some("x86-64-v2")
+        );
+        let commented = "# [target.t]\n# rustflags = [\"-C\", \"target-cpu=x\"]\n[target.u]\n\
+                         rustflags = [\"-C\", \"target-cpu=y\"]\n[target.t]\nrunner = \"r\"\n";
+        assert_eq!(floor_cpu(commented, "t"), None);
+        assert_eq!(floor_cpu(commented, "u"), Some("y"));
+        // An empty level is no floor.
+        let empty = "[target.t]\nrustflags = [\"-C\", \"target-cpu=\"]\n";
+        assert_eq!(floor_cpu(empty, "t"), None);
+        // The floor of the repository: one for the aarch64 target of macOS, none for a target it
+        // does not name.
+        let root = include_str!("../../../.cargo/config.toml");
+        assert_eq!(floor_cpu(root, "aarch64-apple-darwin"), Some("apple-m1"));
+        assert_eq!(floor_cpu(root, "x86_64-unknown-linux-gnu"), None);
+    }
+
+    /// A project takes the `major.minor` of the channel of the root as its `rust-version`, and
+    /// refuses an unused dependency in its table `[lints.cargo]`, not elsewhere.
+    #[test]
+    fn a_project_off_the_toolchain_of_the_root_is_named() {
+        let toolchain = "[toolchain]\nchannel = \"1.100.0\"\n";
+        let manifest = "[package]\nname = \"x\"\nrust-version = \"1.100\"\npublish = false\n\n\
+                        [lints.cargo]\nunused_dependencies = \"deny\"\n";
+        assert_eq!(toolchain_mismatch("x", manifest, toolchain), None);
+        let older = manifest.replace("1.100\"", "1.99\"");
+        assert!(toolchain_mismatch("x", &older, toolchain).is_some_and(|w| w.contains("1.100")));
+        let elsewhere = manifest.replace("[lints.cargo]", "[lints.rust]");
+        assert!(
+            toolchain_mismatch("x", &elsewhere, toolchain)
+                .is_some_and(|w| w.contains("unused_dependencies"))
+        );
+        assert!(toolchain_mismatch("x", manifest, "[toolchain]\n").is_some());
     }
 }

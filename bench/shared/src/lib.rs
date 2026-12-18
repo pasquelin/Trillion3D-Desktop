@@ -121,8 +121,9 @@ pub use params_reader::{
 };
 pub use profile::{
     GAME_RELEASE, PINNED_DEV, PINNED_GAME_RELEASE, PINNED_RELEASE, PINNED_RELEASE_STRIP,
-    REPOSITORY_CARGO_CONFIG, back_to_root, cargo_line, config_args, pinned_release_stripped,
-    release_build_args, release_build_args_with, released_program, replay_in,
+    REPOSITORY_CARGO_CONFIG, back_to_root, cargo_line, config_args, floor_cpu,
+    pinned_release_stripped, release_build_args, release_build_args_with, released_program,
+    replay_in,
 };
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
@@ -4360,13 +4361,35 @@ mod tests {
 
     #[test]
     fn the_shares_of_the_runs_add_up_to_the_total() {
-        assert_eq!(
-            (0..3).map(|r| share_of_run(10, 3, r)).collect::<Vec<_>>(),
-            [4, 3, 3]
-        );
-        assert_eq!((0..4).map(|r| share_of_run(21, 4, r)).sum::<u64>(), 21);
+        let shares = |total, runs| (0..runs).map(move |r| share_of_run(total, runs, r));
+        assert_eq!(shares(10, 3).collect::<Vec<_>>(), [4, 3, 3]);
+        // The first runs take one more when the runs do not divide the total.
+        assert_eq!(shares(15, 2).collect::<Vec<_>>(), [8, 7]);
+        assert_eq!(shares(21, 4).collect::<Vec<_>>(), [6, 5, 5, 5]);
+        assert_eq!(shares(30, 4).collect::<Vec<_>>(), [8, 8, 7, 7]);
+        for (total, runs) in [(15, 3), (21, 3), (21, 4), (30, 3), (1000, 3)] {
+            assert_eq!(
+                shares(total, runs).sum::<u64>(),
+                total,
+                "{total} over {runs}"
+            );
+        }
         // No run counts as one: the whole total.
         assert_eq!(share_of_run(7, 0, 0), 7);
+    }
+
+    /// The variants take turns: each run starts one further, so that no variant always follows
+    /// the same one; one variant alone is always first.
+    #[test]
+    fn the_variants_take_turns() {
+        let order = |count, run| variant_order(count, run).collect::<Vec<_>>();
+        assert_eq!(order(2, 0), [0, 1]);
+        assert_eq!(order(2, 1), [1, 0]);
+        assert_eq!(order(3, 0), [0, 1, 2]);
+        assert_eq!(order(3, 1), [1, 2, 0]);
+        assert_eq!(order(3, 2), [2, 0, 1]);
+        assert_eq!(order(3, 3), [0, 1, 2]);
+        assert_eq!(order(1, 5), [0]);
     }
 
     /// The list kept is the one the git of the machine names: a git that adds a variable local

@@ -272,6 +272,21 @@ pub fn named<P: Copy>(all: &[P], name_of: fn(P) -> &'static str, name: &str) -> 
     all.iter().copied().find(|path| name_of(*path) == name)
 }
 
+/// For the tests of a part: each path of `all` is found by its name, by `name_of`, and the name
+/// `unknown` finds none.
+#[cfg(test)]
+#[track_caller]
+pub fn assert_each_path_named<P: Copy + PartialEq + core::fmt::Debug>(
+    all: &[P],
+    name_of: fn(P) -> &'static str,
+    unknown: &str,
+) {
+    for &path in all {
+        assert_eq!(named(all, name_of, name_of(path)), Some(path));
+    }
+    assert_eq!(named(all, name_of, unknown), None);
+}
+
 /// The part's paths named in `params`, each found by its name (`name_of`), in the order of
 /// `all`.
 pub fn paths_of<P: Copy + PartialEq>(
