@@ -8,11 +8,11 @@
 | **Specs d'entrée** | `001-etude-reference.md` de ce dossier (Unreal 5.8 lu dans son source, §1 à §18) ; brief `../000-presentation-du-chantier/001-chantier-renderer.md` ; à connaître : `../000-presentation-du-chantier/003-chantier-image-complete.md`, `../000-presentation-du-chantier/004-chantier-personnages.md` |
 | **Études d'entrée** | `002-` à `004-` (brevets, 2026-11-18), `005-` à `008-` (matières et éclairage, 2026-11-18), `009-` à `012-` (Trillion3D, lumière et reflets, lues en entier), `013-` et `014-` (mise à jour du 2026-12-18), `015-` (brevets, mise à jour du 2026-12-18) |
 | **Crates concernées** | `t3dd_material` et `t3dd_lighting` (existantes, vides, couche 3) ; touchée : `t3dd_editor` (panneau « Éclairage », lignes d'inspecteur), par le lot de l'éditeur |
-| **Designs dont celui-ci dépend** | `012-graphe-de-rendu` (validé), `013-shaders-et-pipelines` (validé), `014-rendu-de-la-scene` (validé : tampon de visibilité, sections, `surface.slang`, `shade_plain`) ; P2 : `010-carte-graphique`, `presentation`, `mires` ; brouillons voisins sans recouvrement : `024-ombres-ciel-et-image` (spec et études, design à écrire), `032-image-temporelle-et-montee-en-resolution` (design brouillon), `P10-rendu-avance/022-eclairage-global` (spec) |
+| **Designs dont celui-ci dépend** | `012-graphe-de-rendu` (validé), `013-shaders-et-pipelines` (validé), `014-rendu-de-la-scene` (validé : tampon de visibilité, sections, `surface.slang`, `shade_plain`) ; P2 : `010-carte-graphique`, `presentation`, `mires` ; brouillons voisins sans recouvrement : `024-ombres-ciel-et-image` (design brouillon en cours d'écriture le même jour, parties 009 à 018 lues), `032-image-temporelle-et-montee-en-resolution` (design brouillon), `P10-rendu-avance/022-eclairage-global` (spec) |
 
 Sources de ce design, lues le 2026-12-18 : la spec `001` et les études `002` à `015` de ce dossier, en
 entier ; les designs `012`, `013`, `014` (toutes les parties de `014`, géométrie dense comprise) ; le
-design brouillon `032` (parties 007 et 008) ; la spec `024` (§14) ; la spec `P10/022` (§1, §2) ; les
+design brouillon `032` (parties 007 et 008) ; la spec `024` (§14) et son design brouillon en cours (parties 010, 011 §3.10 et §3.19, 012 §3.30, 013, 016) ; la spec `P10/022` (§1, §2) ; les
 manifestes des crates `t3dd_material`, `t3dd_lighting`, `t3dd_renderer` ; les décisions DEC-146 à
 DEC-337 citées. Sur internet, pour ce design (DEC-313), le 2026-12-18 : la spécification OpenPBR
 (F82-tint), l'article EON (JCGT 14(1), licence de l'article), la documentation d'Apple sur les
@@ -94,7 +94,8 @@ unique de T-RND-4. (2) Deux brevets d'AMD trouvés par ce design sur les listes 
 | Tampon de visibilité, reconstruction des attributs (`surface.slang`), vitesse et masques, sections, lumière simple | `014` (validé) : ce design les lit, sans rien redéfinir (§3.1) |
 | Ombres (cartes, masques, contact), ciel, atmosphère, brouillard, transparence, exposition et pré-exposition | `024-ombres-ciel-et-image` : ce design leur donne la grille et la fonction d'éclairage, et lit leurs interfaces (§3.29) |
 | Agrandissement, historique, gigue, biais de détail | `032` : ce design lui donne les masques par matière et un fait (§3.13) |
-| Illumination globale, reflets (dont reflets d'écran), occlusion à courte portée | `P10-rendu-avance/022-eclairage-global` |
+| Lumière indirecte de premier niveau : sondes, passes à l'écran, occlusion ambiante, reflets d'écran | `lumiere-indirecte.md` (chantier de l'image complète, `t3dd_indirect`) ; ce design lit son terme indirect (§3.29) |
+| Illumination globale par rayons, reflets tracés | `P10-rendu-avance/022-eclairage-global` |
 | Peau, cheveux, yeux, tissu (duvet) | chantier des personnages (DEC-159) : ce design leur réserve des classes (§3.8, §3.20) |
 | Import des fichiers, cuisson et compression des textures | P4 (`018-registre-et-preparation-des-assets`, `017-chargement-des-assets-en-continu`) : ce design fixe le contrat (§3.19, §3.21) |
 | Éditeur de graphe de matière | P8 (`editeur-complet.md`) : ce design fixe l'interface d'un programme (§3.20) |

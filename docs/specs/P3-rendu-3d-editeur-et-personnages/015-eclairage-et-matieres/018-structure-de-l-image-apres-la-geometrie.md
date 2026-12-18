@@ -186,7 +186,7 @@ clé, et la table (`lighting.policy`, clé `surface_path`) prend le plus rapide 
 
 **Les lecteurs de l'image intermédiaire.** Une autre section peut **demander** l'image (`SurfaceNeed`,
 §4) : la peau (diffusion sous la surface, chantier des personnages), l'occlusion et l'indirect de
-`P10/022`, l'ombre de contact en espace écran de `024`. Quand un lecteur la demande, le chemin
+`lumiere-indirecte` puis de `P10/022`, l'ombre de contact en espace écran de `024`. Quand un lecteur la demande, le chemin
 `fused` écrit **en plus** l'image (forme `fused_with_surface`) ; il garde son gain de calcul, pas sa
 mémoire. Sans lecteur, l'image n'existe pas : aucune ressource déclarée, aucun octet.
 

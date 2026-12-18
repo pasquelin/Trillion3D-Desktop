@@ -47,7 +47,7 @@ projet : c'est le banc B4 qui le fixe, pour tout le moteur.
 | multi-diffusion spéculaire | compensation : f = f₁ · (1 + F_moy · (1 − E(μo))/E(μo)), tables E(μ, α) et E_moy(α) faites par nous | Turquin 2019 (étude `007` §2.1) | active seulement selon le format du modèle en couches (SHG-F15) |
 | couplage diffus-spéculaire | diffus atténué par (1 − E_spec(μo)·F_moy) ; même règle pour le vernis sur la base, plus l'assombrissement du vernis | OpenPBR 1.1.2 (couches par mélange statistique et assombrissement) | transmittance des couches ramenée par une puissance en 1/N·L |
 | vernis | GGX, indice propre (F0 = ((n−1)/(n+1))²), normale propre, absorption par `coat_color` sur le trajet aller-retour | OpenPBR 1.1.2 | F0 fixe 0,04, rugosité au moins 0,02 |
-| mouillé | vernis d'eau d'indice 1,33 et de rugosité basse ; diffus assombri par `porosité × humidité` | Lagarde 2013 (étude `007` §2.10) ; humidité lue dans le champ météo de `024` (DEC-334) | aucun modèle de mouillé |
+| mouillé | vernis d'eau d'indice 1,33 et de rugosité basse ; diffus assombri par `porosité × mouillé` ; dans une flaque, normale aplatie puis ondes ajoutées | Lagarde 2013 (étude `007` §2.10) ; `wetness_at(position, normale, matière) -> Wetness { mouillé, flaque, normale_ondes }` donnée par le module météo de `024` (DEC-334, R-OCI-5) | aucun modèle de mouillé |
 
 **La forme numérique (leçon EX-10 de Trillion3D).** La distribution GGX se calcule avec
 sin²θh = |n × h|² par le produit vectoriel, pas 1 − (n·h)² : à la rugosité plancher, la forme usuelle
@@ -95,7 +95,7 @@ service. L'enregistrement 0 est la **matière neutre** (gris 0,5, `standard`), j
 |------|---------|
 | 0 | traits (32 bits) |
 | 1 | classe (8) ; programme (16) ; masques de l'agrandisseur : réactivité (4), animation de pixel (1) ; deux faces (1) ; découpe (1) ; reçoit les décalcomanies (1) |
-| 2 | ombre (2 : complète, simplifiée, substitut, aucune ; lue par `024`, EX-20 de sa spec) ; canaux de lumière (8) ; seuil de découpe (8, unorm) ; éclairée par le brouillard (1) ; réservé (13) |
+| 2 | bits de `024` (R-OCI-6, sens fixé par `024` §3.19) : sorte d'ombre (2 : complète, simplifiée, aucune, réservé), transmet en couleur (1), reçoit le voile (1), classe de transparence (2 : défaut, verre « héros », effet) ; canaux de lumière (8) ; seuil de découpe (8, unorm) ; réservé (10) |
 | 3–4 | `base_color` (3 × f16), `base_weight` (f16) |
 | 5 | `metalness`, `specular_weight` (f16) |
 | 6 | `specular_roughness`, `anisotropy` (f16) |

@@ -180,17 +180,13 @@ pub struct LightIntake { /* slot consumer (frame.md F-R3): LightDelta and DecalD
 // what a view of the lighting module gives to the other sections (024 reads it)
 pub struct LightingResources { /* DeclaredBuffer/DeclaredHistory handles: view lights, grid headers, index reserve,
                                    decal lists, suns, tree, tile records, light-mode bits, profile array, function atlas */ }
-pub trait VisibilityProvider: Send + Sync + 'static {            // registered by 024's module
-    fn module(&self) -> ShaderModuleRef;                         // defines light_visibility(...) (§3.29)
-    fn declare_reads(&self, view: &ViewFacts, set: &mut PassSetBuilder) -> Result<(), LightingError>;
-}
-pub trait AmbientProvider: Send + Sync + 'static {               // 024 (sky), later P10/022 (indirect)
-    fn module(&self) -> ShaderModuleRef;                         // defines sky_ambient(...)
+pub trait AmbientProvider: Send + Sync + 'static {               // lumiere-indirecte (reads 024's sky light), later P10/022
+    fn module(&self) -> ShaderModuleRef;                         // defines indirect_light(...) (§3.29)
     fn version(&self) -> u64;
 }
 impl LightingModule {
-    pub fn set_visibility_provider(&mut self, p: Box<dyn VisibilityProvider>) -> Result<(), LightingError>;
     pub fn set_ambient_provider(&mut self, p: Box<dyn AmbientProvider>) -> Result<(), LightingError>;
+    pub fn add_transient(&mut self, light: &LightSource, at: WorldPosition, images: u32) -> Result<LightSlot, LightingError>;  // no entity (R-OCI-8)
     pub fn request_surface(&mut self, view: ViewOutputId, need: SurfaceNeed) -> Result<SurfaceHandle, LightingError>;
 }
 
@@ -220,7 +216,7 @@ pub enum LightingError { /* each with its code, lighting.* */ }
 | `shaders/material.slang` | `t3dd_material` | identifiant de matière d'un pixel, lecture de l'enregistrement, `material_alpha_test`, masques | nos passes ; `014` (`rendu-decoupe`) |
 | `shaders/surface_model.slang` | `t3dd_material` | lobes de base, F82-tint, EON, compensation, tables | nos passes ; classes déclarées ; `024` (translucide) |
 | `shaders/material_program.slang` | `t3dd_material` | interface d'un programme (§3.20) | programmes compilés (P8, P4) |
-| `shaders/surface_image.slang` | `t3dd_material` | codage et décodage de l'image intermédiaire (§3.11) | nos passes ; lecteurs déclarés (personnages, `P10/022`, `024`) |
+| `shaders/surface_image.slang` | `t3dd_material` | codage et décodage de l'image intermédiaire (§3.11) | nos passes ; lecteurs déclarés (personnages, `lumiere-indirecte`, `P10/022`, `024`) |
 | `shaders/lighting_loop.slang` | `t3dd_lighting` | parcours de case, évaluation d'une lumière, LTC | nos passes ; `024` (translucide, brouillard) ; effets |
 | `shaders/decals.slang` | `t3dd_lighting` | application des décalcomanies | nos passes |
 

@@ -90,7 +90,11 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
 | `014` §3.20 | changer le fait `render.working_color_space` seulement par une précision du texte de `014` | aucun changement : les matières travaillent en `LinearSrgb` (§3.19) |
 | `032` §3.3, §3.5 | réactivité (4 bits) et animation de pixel (1 bit) par matière, recopiées par la passe `velocity` | §3.16 |
 | `032` R-U5 | fait `animated_materials_present` | §3.13 |
-| `032` §3.10 bis | la couleur résolue d'avant, lue par les « reflets d'écran (015) » | les reflets d'écran sont à `P10/022` ; précision demandée au texte de `032` (§13.6) |
+| `024` R-OCI-5 | la réponse au mouillé (vernis d'eau) lit `wetness_at(position, normale, matière) -> Wetness { mouillé, flaque, normale_ondes }` | §3.15 |
+| `024` R-OCI-6 | quatre bits de la table des matières (sorte d'ombre, transmet en couleur, reçoit le voile) et la classe de transparence | §3.16, mot 2 |
+| `024` R-OCI-7 | l'éclairage des opaques appelle `shadow_visibility` | §3.25, §3.29 |
+| `024` R-OCI-8 | une lumière d'un autre module (l'éclair) entre dans la grille | §3.23 (lumières d'effets sans entité) |
+| `032` §3.10 bis | la couleur résolue d'avant, lue par les « reflets d'écran (015) » | les reflets d'écran sont à `lumiere-indirecte.md` (chantier de l'image complète), puis à `P10/022` ; précision demandée au texte de `032` (§13.6) |
 
 ### 2.6 Ce qu'Unreal fait bien (spec §13) : la barre à dépasser
 
@@ -219,11 +223,12 @@ Une ligne par chose ; une seule colonne « possède ».
 | Décalcomanies (composant, table, listes de la grille, application) | **ce design** (`t3dd_lighting`, sous-module `lighting_decals`) | §3.30 |
 | Profils de lumière, textures et fonctions de lumière | **ce design** (`lighting_profiles`) | §3.31, §3.32 |
 | Ombres (cartes, pages, masques, contact, budget), fonction de visibilité | `024` (et `P10-rendu-avance/025-ombres-detaillees`) | lit sa fonction (§3.29) |
-| Ciel, lumière du ciel, atmosphère, champ météo | `024` (DEC-334) | lit sa lumière ambiante et l'humidité (§3.29, §3.15) |
+| Ciel, lumière du ciel (harmoniques et cube filtré, `024` §3.30), atmosphère, champ météo | `024` (DEC-334) | lit l'humidité (`wetness_at`, §3.15, §3.29) ; la lumière du ciel arrive par `lumiere-indirecte` |
 | Brouillard et volume de cases (froxels), transparence, ordre de la transparence | `024` | lui donne la grille et `lighting.slang` (§3.29) |
 | Exposition, pré-exposition dans l'image | `024` (EX-15 de sa spec) ; forme de l'état : `032` §3.5 | lit l'état (§3.29) |
 | Agrandissement, historique, gigue, biais de détail | `032` | donne les masques par matière et un fait ; lit le biais par les dérivées de `014` |
-| Illumination globale, reflets (écran compris), occlusion à courte portée, rayons | `P10-rendu-avance/022-eclairage-global` | lit, quand elle existera, un terme indirect par la même interface que la lumière du ciel (§3.29) |
+| Lumière indirecte de premier niveau (sondes, passes à l'écran, occlusion ambiante, reflets d'écran) | `lumiere-indirecte.md` (chantier de l'image complète, `t3dd_indirect`) | lit son terme indirect par `AmbientProvider` (§3.29) |
+| Illumination globale par rayons, reflets tracés | `P10-rendu-avance/022-eclairage-global` | la même interface, plus tard |
 | Arbre de lumières pour l'indirect et les rayons | `P10/022` le **réutilise** | l'arbre est écrit ici (§3.28), une seule fois |
 | Peau, cheveux, yeux, tissu | chantier des personnages | réserve leurs classes et leur interface (§3.8, §3.20) |
 | Import, cuisson, compression des textures, textures virtuelles | P4 (`017`, `018`) | fixe le contrat des canaux et des formats (§3.19, §3.21) |

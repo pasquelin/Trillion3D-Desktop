@@ -186,9 +186,9 @@ Dans la passe `shade` (ou `light_apply` en chemin `split`), pour chaque pixel :
      d'énergie avant la portée (à R/2 : 0,4 % de moins contre 12 %), et la portée vient de l'intensité ;
    - cône du projecteur : transition d'Hermite entre cosinus extérieur et intérieur ;
    - profil, texture, fonction (§3.31, §3.32) : une lecture chacun ;
-   - visibilité : une lecture de la fonction de `024` (§3.29).
-5. **Lumière ambiante** : celle du ciel de `024` (irradiance et réflexion préfiltrée), le spéculaire par
-   nos tables d'énergie (découpage en deux sommes et terme de F82).
+   - visibilité : un appel de `shadow_visibility` de `024` (§3.29).
+5. **Terme indirect** : celui de `AmbientProvider` (`lumiere-indirecte`, qui lit la lumière du ciel de
+   `024`), le spéculaire pondéré par nos tables d'énergie (découpage en deux sommes et terme de F82).
 6. **Émission**, puis écriture de la couleur de scène, **pré-exposée** (§3.29).
 
 Diffus et spéculaire sont gardés séparés jusqu'à la fin de la boucle : le taux d'ombrage (§3.12) et les
@@ -296,19 +296,20 @@ lumières aux impacts de ses rayons (DEC-149) : une seule écriture.
 
 ### 3.29 Ombres, ciel, exposition et brouillard : les interfaces avec `024`
 
-`024` n'a pas encore de design. Ce design fixe **ce qu'il lit et ce qu'il donne** ; `024` en écrit le
-contenu (§13.6).
+`024` écrit son design le même jour (brouillon) ; ce design reprend ses noms (`shadow_visibility`,
+`wetness_at`, bits R-OCI-6) et fixe ce qu'il lit et ce qu'il donne (§13.6).
 
 | Interface | Sens | Forme | Sans le module de `024` |
 |-----------|------|-------|-------------------------|
-| visibilité d'une lumière en un point | lue ici | fonction Slang `light_visibility(slot: u32, p: float3, n: float3, sample_dir: float3) -> LightVisibility { surface: float, transmission: float }`, déclarée par `024` dans son module de shaders, avec ses ressources dans `ViewResources` | vaut (1, 1) ; dit (`lighting.status`, « ombres : module absent ») |
+| visibilité d'une lumière en un point | lue ici | la fonction unique de `024` (§3.10 de son design) : `shadow_visibility(query: ShadowQuery) -> float3`, transmittance RGB, `ShadowQuery { position_rel_camera, normal, light, pixel, flags }` avec `light` = notre place de lumière et le drapeau `SCREEN_PIXEL` ; l'interface et sa variante neutre sont réservées par `014` (R-OCI-1 de `024`), choisies au chargement (axe `constant` de `013`) | la variante neutre rend (1, 1, 1) ; dit (`lighting.status`, « ombres : module absent ») |
 | ombre de contact | lue ici, dans la même fonction | `024` (EX-8 de sa spec) | aucune |
-| lumière ambiante du ciel | lue ici | `sky_ambient(n, v, roughness) -> AmbientSample { irradiance, prefiltered }` ; version `ambient_version` | zéro (aucune ambiance en dur, D-18) |
+| terme indirect (diffus et spéculaire) | lu ici | `indirect_light(p, n, v, roughness) -> IndirectSample { diffuse, specular_prefiltered }`, donnée par `AmbientProvider` : `lumiere-indirecte.md` (qui lit la lumière du ciel de `024` §3.30 : neuf harmoniques et cube filtré), puis `P10/022` ; version `ambient_version` | zéro (aucune ambiance en dur, D-18) ; dit |
 | état d'exposition | lu ici | 16 octets (pré-exposition courante, d'avant, exposition, version), la forme fixée par `032` §3.5 | constante (1, 1, 1, 0) |
-| humidité du sol | lue ici | `weather_wetness(p) -> float` du champ météo (DEC-334) | zéro |
+| mouillé, flaque, ondes | lus ici | `wetness_at(position, normale, matière) -> Wetness { mouillé, flaque, normale_ondes }` du module météo de `024` (R-OCI-5, DEC-334) | sec |
+| lumières d'un autre module (éclair, lumières d'effets) | données | une entité `LightSource`, ou `LightTable::add_transient` pour une lumière sans entité, de durée en images (R-OCI-8 de `024`, T-EFX des effets) | — |
 | grille, tables des lumières et des décalcomanies | données | ressources de la vue (`LightingResources`, §4) | — |
 | bibliothèque d'éclairage | donnée | `shaders/lighting_loop.slang` : `for_each_light(cell, p, …)` et l'évaluation d'une lumière, génériques sur l'évaluateur de lobes ; le translucide et le brouillard de `024` l'importent | — |
-| ombre déclarée par la matière | donnée | mot 2 de `MaterialRecord` (EX-20 de la spec de `024`) | — |
+| bits d'ombre, de voile, de transparence de la matière | donnés | mot 2 de `MaterialRecord`, sens fixé par `024` (R-OCI-6) | — |
 
 **La pré-exposition (leçon D-33 de Trillion3D).** Toute écriture de couleur de ce design est multipliée
 par la pré-exposition courante, puis bornée à la plus grande valeur finie du format de la couleur de

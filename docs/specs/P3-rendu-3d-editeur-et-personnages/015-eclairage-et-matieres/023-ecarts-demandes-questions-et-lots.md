@@ -16,14 +16,14 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
 | T-RND-22 à T-RND-25 (peau, cheveux, yeux, tissu) ne sont pas écrits ici | aucun : le brief les range au chantier des personnages (DEC-159) | à ses designs ; les classes sont réservées |
 | C-11 n'est pas mesuré en P3 (DEC-074) | captures côte à côte et B4 contre notre intégrateur | avec l'image complète |
 | Les manifestes de `t3dd_material` et `t3dd_lighting` portent `design = "docs/design/eclairage.md"` | le contrôle de la porte lit un chemin ancien | au lot L1 (matières) et L3 (lumières), qui les repointent vers la tête de ce design |
-| Le §3.10 bis de `032` attend des « reflets d'écran (015) » | aucun : les reflets sont à `P10/022` | précision demandée au texte de `032` (§13.6) |
+| Le §3.10 bis de `032` attend des « reflets d'écran (015) » | aucun : les reflets d'écran sont à `lumiere-indirecte.md`, puis à `P10/022` | précision demandée au texte de `032` (§13.6) |
 
 ### 13.2 Risques, et ce qui les lève
 
 | Risque | Ce qui le lève |
 |--------|----------------|
 | La fusion manque de registres sur Apple8 (pas de mise en cache dynamique avant Apple9, étude `014` §2.7) et perd contre `split` | défaut `split` ; table par clé ; B-fusion par appareil ; chaque classe déclare son coût |
-| `024` n'a pas de design : pas d'ombres, pas de lumière du ciel en P3 au début | interfaces fixées ici (§3.29) ; replis dits (visibilité 1, ambiance 0) ; l'image reste juste pour ce qu'elle montre |
+| `024` et `lumiere-indirecte` arrivent après L4 : pas d'ombres ni de terme indirect au début | interfaces fixées ici (§3.29), noms repris de `024` ; replis dits (visibilité 1, indirect 0) ; l'image reste juste pour ce qu'elle montre |
 | Le bruit des sous-tuiles se bat avec le rejet d'historique de `032` (boîte min/max) | brouillage décorrélé par image, reconstruction spatiale avant l'historique ; B-lum-2 mesure la stabilité avec l'agrandisseur de `032` |
 | Une lumière immense (portée qui couvre l'écran) charge un seul fil du comptage | travail réparti par somme préfixe sur la taille des boîtes (§3.24) ; B-lum-3 |
 | Les commandes de calcul encodées par la carte demandent des pipelines créés « pour les tampons de commandes indirects » | demande G-E1 à `gpu.md` ; sans elle, niveau 1 |
@@ -50,7 +50,7 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
 - **Le coût des lancements indirects vides** sur Apple8 : non publié ; B-cmd le mesure.
 - **Le comportement du pilote d'Apple** pour les blocs d'image de 16 octets par pixel à `tile_px = 32` :
   non publié ; B2.
-- **Les interfaces de `024`** : décrites par leur besoin ; à confirmer par son design.
+- **Les interfaces de `024`** : reprises de son design brouillon du 2026-12-18 ; à confirmer à sa validation. **`lumiere-indirecte.md`** : pas encore écrit.
 
 ### 13.4 Questions pour le mainteneur (recommandation en premier)
 
@@ -89,8 +89,9 @@ Chaque précision d'un texte validé s'écrit dans ce texte, sur la branche du l
 | `014` | **E-R3** : le champ « jeu de matières » de la fiche fixe porte l'indice de la poignée de session du jeu, que la table des jeux de ce design indexe | `003-architecture.md` §3.5 (table des tableaux) | `eclairage-matieres-L1-table-des-matieres` |
 | `014` | **E-R4** : l'octet de masques de la vitesse est un plan à part (`R8Uint`) ; ses bits 0 à 4 sont écrits par `material_classify` de ce design | `005-…` §3.15 | `eclairage-matieres-L2-classes-et-commandes` |
 | `014` | **E-R5** : le nom `eclairage.md` désigne ce design (`015-eclairage-et-matieres/016-…`) ; la ligne `rendu-decoupe` dépend de `eclairage-matieres-L1-table-des-matieres` et importe `material_alpha_test` | `011-decoupage-en-lots.md` (ligne `rendu-decoupe`) ; `001-…` (non-objectifs) | `eclairage-matieres-L1-table-des-matieres` |
-| `032` | **E-R6** : les bits 0 à 4 des masques sont écrits par `material_classify` (pas recopiés par `velocity`) ; la couleur résolue d'avant est lue par les reflets de `P10/022` et par `shading_rate` de ce design ; R-U5 : le fait `animated_materials_present` existe (§3.13) | `008-architecture-et-contrat.md` §3.3, §3.5, §3.10 bis | à l'agent qui conduit `032` (brouillon, pas de lot ici) |
-| `024` | **E-R7** : fournir `light_visibility`, `sky_ambient`, l'état d'exposition, `weather_wetness` (§3.29) par `VisibilityProvider` et `AmbientProvider` ; importer `lighting_loop.slang` pour le translucide et le brouillard ; lire les bits d'ombre de `MaterialRecord` | son design, à écrire | — |
+| `032` | **E-R6** : les bits 0 à 4 des masques sont écrits par `material_classify` (pas recopiés par `velocity`) ; la couleur résolue d'avant est lue par les reflets de `lumiere-indirecte` (puis `P10/022`) et par `shading_rate` de ce design ; R-U5 : le fait `animated_materials_present` existe (§3.13) | `008-architecture-et-contrat.md` §3.3, §3.5, §3.10 bis | à l'agent qui conduit `032` (brouillon, pas de lot ici) |
+| `024` | **E-R7** : ses demandes R-OCI-5 à R-OCI-8 sont accordées sous ses noms (`wetness_at`, bits du mot 2, `shadow_visibility`, lumières sans entité) ; en retour : importer `lighting_loop.slang` pour le translucide et le brouillard (une seule boucle de lumières) ; indexer sa table des ombres par notre place de lumière ; l'état d'exposition dans la forme de `032` | son design brouillon (`010`, `011`, `013`, `016`) | — |
+| `lumiere-indirecte.md` | **E-R8** : fournir `indirect_light` par `AmbientProvider` (il lit la lumière du ciel de `024`) ; demander l'image des surfaces par `SurfaceNeed` s'il en a besoin ; porter les reflets d'écran | son design, à écrire | — |
 | `gpu.md` | **G-E1** : commandes de calcul encodées par la carte, pipeline par commande (Metal : tampon de commandes indirect de calcul ; Vulkan : `VK_EXT_device_generated_commands` avec ensemble d'exécution indirect), capacité `gpu_encoded_dispatch` lue | sa table des chemins et sa frontière | lot de `gpu.md` à nommer par lui ; d'ici là, niveau 1 |
 | `gpu.md` | rappels : G-R1 (`subgroup`, demandé par `014`) ; G-U1 (`float16`, demandé par `032`) | — | leurs lots |
 | `niveaux-de-rendu.md` | une valeur par niveau pour chaque réglage marqué dans la partie 022 | son design | — |
@@ -109,8 +110,8 @@ Les deux sont des brouillons ou des specs. S'ils changent :
 
 | Si… | Ce qui change ici |
 |-----|-------------------|
-| `024` donne la visibilité par un masque d'écran par lumière plutôt que par une fonction | la boucle lit le masque au lieu d'appeler la fonction ; une lecture par lumière ; rien d'autre |
-| `024` ne porte pas la lumière du ciel en P3 | l'ambiance reste à zéro, dite ; `P10/022` la donnera par la même interface |
+| `024` change la forme de `shadow_visibility` | l'appel change à un seul endroit (`lighting_loop.slang`) ; rien d'autre |
+| `lumiere-indirecte.md` tarde | le terme indirect reste à zéro, dit ; l'image reste juste pour la lumière directe |
 | `024` place l'exposition après l'éclairage sans état dans l'image | la pré-exposition reste la constante de `032` (1, 1, 1, 0) ; D-33 tenu par la borne du format |
 | `024` refuse d'importer `lighting_loop.slang` | son translucide et son brouillard écrivent une seconde boucle : un doublon, refusé par ce design ; la question remonte au mainteneur |
 | `032` garde « recopiés par `velocity` » pour les masques | la passe `velocity` de `014` importe `material_masks` ; cela demande une dépendance de shaders de `t3dd_renderer` vers `t3dd_material`, que ce design évite ; à trancher par l'agent qui conduit |
@@ -292,7 +293,7 @@ Pour qu'un implémenteur code sans question. Chaque point renvoie à sa section.
    projecteur ; lecture uniforme par vague (§3.25).
 4. `surface_image.slang`, `surface_write`, `light_apply` (chemin `split`) ; réserve d'extension (§3.10,
    §3.11).
-5. `VisibilityProvider`, `AmbientProvider` et leurs replis ; état d'exposition ; pré-exposition et borne
+5. l'appel de `shadow_visibility` (variante neutre sans `024`), `AmbientProvider`, `wetness_at`, et leurs replis ; état d'exposition ; pré-exposition et borne
    du format (§3.29).
 6. Crochet `Lighting` ; `shade_plain` de `014` non déclarée quand le module est pris (`014` §3.16).
 7. L'exemple `examples/p3-eclairage` ; la mire `lighting-calibration` ; essais L4.
