@@ -58,6 +58,11 @@ start of each of its images, so a change takes effect at its next image.
 t3dd call setting.set --args '{"name": "frame.output.rate_hz", "value": "240"}'
 ```
 
+The example `p1-simulation` has an output stage without a window, `main`, served by its game
+module. Its project sets `frame.output.rate_hz` to 120. Each image of the stage interpolates the
+movers on the processor at the instant it shows, then keeps a fingerprint of the transforms it
+showed, in a ring reserved when the stage is added. Its tests compare these fingerprints.
+
 ## When the machine falls behind
 
 A step is due at the start of its interval. When steps take longer than real time gives
