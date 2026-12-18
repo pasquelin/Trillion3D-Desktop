@@ -107,9 +107,9 @@ la moitié au moins. `shader_build.variants.list` les dit à chaque préparation
 **Aucune dépendance nouvelle** dans les crates du moteur. `t3dd_material` dépend de `t3dd_renderer`
 (sections, ressources de vue), `t3dd_shader`, `t3dd_render_graph`, `t3dd_gpu`, `t3dd_gpu_kernels`,
 `t3dd_frame`, `t3dd_ecs`, `t3dd_reflect`, `t3dd_settings`, `t3dd_command`, `t3dd_math`, `t3dd_base`, et de
-`bytemuck` (déjà dans l'espace de travail). `t3dd_lighting` dépend des mêmes, de `t3dd_material` et de `t3dd_shadows` (pour ses types `LightId` et
-`CelestialLight`, DEC-349).
-Aucun cycle : `t3dd_shadows` ne dépend pas de `t3dd_lighting` ; `t3dd_renderer` ne dépend d'aucune des deux (il les appelle par ses crochets de section,
+`bytemuck` (déjà dans l'espace de travail). `t3dd_lighting` dépend des mêmes, de `t3dd_material`, de `t3dd_shadows` (type `LightId`) et de
+`t3dd_sky` (type `CelestialLight`), DEC-349.
+Aucun cycle : ni `t3dd_shadows` ni `t3dd_sky` ne dépendent de `t3dd_lighting` ; `t3dd_renderer` ne dépend d'aucune des deux (il les appelle par ses crochets de section,
 des traits objets).
 
 | Besoin du moteur (et le chantier où il arrive) | Écrit par nous | Bibliothèque tierce | Si cela manque : ce que coûte de le compléter |

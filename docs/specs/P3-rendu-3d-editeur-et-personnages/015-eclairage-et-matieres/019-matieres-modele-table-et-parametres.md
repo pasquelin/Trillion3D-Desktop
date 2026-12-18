@@ -95,7 +95,7 @@ service. L'enregistrement 0 est la **matière neutre** (gris 0,5, `standard`), j
 |------|---------|
 | 0 | traits (32 bits) |
 | 1 | classe (8) ; programme (16) ; masques de l'agrandisseur : réactivité (4), animation de pixel (1) ; deux faces (1) ; découpe (1) ; reçoit les décalcomanies (1) |
-| 2 | bits de `024` (R-OCI-6, sens fixé par `024` §3.19) : sorte d'ombre (2 : complète, simplifiée, aucune, réservé), transmet en couleur (1), reçoit le voile (1), classe de transparence (2 : défaut, verre « héros », effet) ; canaux de lumière (8) ; seuil de découpe (8, unorm) ; mouvement inconnu (1 : la matière n'a pas de vitesse juste, par exemple une texture qui défile ou un programme qui déplace ses sommets ; masque de l'agrandisseur, R-U5 de `032`) ; réservé (9) |
+| 2 | bits de `024` (R-OCI-6, sens fixé par `024` §3.19) : sorte d'ombre (2 : complète, simplifiée, aucune, réservé), transmet en couleur (1), reçoit le voile (1), classe de transparence (2 : défaut, verre « héros », effet) ; canaux de lumière (8) ; seuil de découpe (8, unorm) ; mouvement inconnu (1 : la matière n'a pas de vitesse juste, par exemple une texture qui défile ou un programme qui déplace ses sommets ; masque de l'agrandisseur, R-U5 de `032`) ; reçoit les décalques de personnage (1 : demande de `019-animation` §3.35.7, accordée) ; réservé (8) |
 | 3–4 | `base_color` (3 × f16), `base_weight` (f16) |
 | 5 | `metalness`, `specular_weight` (f16) |
 | 6 | `specular_roughness`, `anisotropy` (f16) |
@@ -117,6 +117,14 @@ service. L'enregistrement 0 est la **matière neutre** (gris 0,5, `standard`), j
 le bit « mouvement inconnu » sont lus par `material_classify` et écrits dans l'octet de masques de la vue
 (bits 0 à 5), à la règle de `014` §3.15 (« écrits par les sections qui les connaissent ») ;
 `material_classify` est le seul écrivain de l'octet (`032` §3.5, R-U5 accordée).
+
+**La couche « décalque de personnage »** (demande de `019-animation`, sa partie 020 et son §3.35.7,
+accordée). Une matière dont le bit « reçoit les décalques de personnage » (mot 2) est levé lit, dans le
+programme standard, la fonction Slang `character_decal_sample(instance, uv) -> DecalSample` déclarée par
+le module d'animation (son rendu-cible en espace UV, par instance) ; sa variante neutre, choisie au
+chargement sans ce module (axe `constant` de `013`), rend « rien ». Le mélange suit celui des
+décalcomanies (§3.30, étape 4) : couleur, rugosité, métal par mélange linéaire, normale par
+réorientation. Une seule lecture de texture par pixel de ces matières ; zéro pour les autres.
 
 **La découpe pour `014`** (`rendu-decoupe`, §3.13 de `014`). La bibliothèque `shaders/material.slang`
 de ce design donne `material_alpha_test(material: u32, uv: float2, grads: float4) -> bool` : elle lit le

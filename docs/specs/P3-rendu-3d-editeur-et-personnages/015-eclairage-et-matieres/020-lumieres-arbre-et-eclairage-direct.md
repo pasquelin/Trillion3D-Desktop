@@ -82,7 +82,7 @@ lointaine est dite (`lighting.light_units_clamped`). Unreal fixe une portée de 
 |------|---------|
 | 0–2 | position, partie haute (3 × `f32`) |
 | 3–5 | position, partie basse (3 × `f32`) ; positions en deux flottants (D12, `014` §3.6) |
-| 6 | forme (4 bits) ; drapeaux (12 : deux faces, profil, texture, motif, éclaire le translucide, éclaire le brouillard, mobile, ombre demandée, réservés) ; canaux (8) ; réservé (8) |
+| 6 | forme (4 bits) ; drapeaux (12 : deux faces, profil, texture, motif, éclaire le translucide, éclaire le brouillard, mobile, ombre demandée, écrit par la carte, réservés) ; canaux (8) ; réservé (8) |
 | 7 | direction (octaédrique 2 × 16 bits) |
 | 8–10 | intensité (cd), luminance (nit) ou éclairement (lux), par canal de couleur, déjà multipliée par la couleur (3 × `f32`) |
 | 11 | portée en mètres (`f32`) ; directionnelle : rayon angulaire en radians, tiré du diamètre de `CelestialLight` |
@@ -104,6 +104,20 @@ lointaine est dite (`lighting.light_units_clamped`). Unreal fixe une portée de 
 - **Les lumières d'un autre module.** Une lumière sans entité (l'éclair de `024`, R-OCI-8 ; une lumière
   d'effet) entre par `LightTable::add_transient` : un enregistrement, une durée en images et une courbe
   d'intensité (début, sommet, fin, 4 × f16) lue par la passe d'envoi. Elle a un `LightId` comme les autres.
+- **Les enregistrements écrits par la carte (R-PTC-3 (a) de `026`, accordée).** Un module dont les
+  lumières naissent sur la carte (les particules) réserve une plage de places par
+  `LightTable::reserve_gpu_written(n)`. Ces places portent le drapeau « écrit par la carte » (mot 6) :
+  `light_upload` ne les copie jamais ; la passe du module (`effects_lights_select`) écrit leurs
+  enregistrements dans la section `Scene`, et `light_tree_build` les lit **après** elle (usage déclaré au
+  graphe). Le module monte `light_version` à chaque image où il en écrit une : l'arbre se refait. Une
+  place sans lumière ce jour a une intensité nulle. La plage est rendue par `release_gpu_written` quand
+  le dernier effet lumineux meurt.
+- **Les lumières d'effets et le mode exact (DEC-354).** Les lumières d'effets **comptent** dans le seuil
+  du mode exact (`light_count`), comme toute ligne de la table. Leurs plafonds sont bas : 12 lumières
+  individuelles et 4 lumières de grappe par sortie (réglages de `026`, `effects.lights.max_individual` et
+  `max_fused`) ; leurs places ne sont **tenues que tant qu'un effet lumineux vit**, puis rendues. Ainsi
+  une scène sans effet lumineux garde le mode exact, et aucun passage d'éclairage à part n'existe pour
+  les effets : ils passent par `sample_lights` comme toutes les lumières.
 - **L'envoi** : la passe `light_upload` (section `Scene` de `014`, une fois par sortie, `splittable`),
   éteinte quand aucun bit n'est levé.
 - **Les lumières qui bougent.** Une lumière dont un pas publie une position différente garde l'état
@@ -168,7 +182,8 @@ descente, pour chaque pixel, sans liste :
 chaque pixel **évalue toute la table**, dans l'ordre de la table, sans aucun tri : aucun test contre le
 cône de vue, aucun test de recouvrement, aucune liste d'indices écrite. La fenêtre de portée (§3.25)
 donne zéro au-delà de R ; c'est un facteur du calcul, pas un rejet. Le nombre de lumières de la table
-est un fait du processeur (`light_count`), connu avant l'image : le mode est le même pour toutes les
+est un fait du processeur (`light_count`, places d'effets tenues comprises, DEC-354), connu avant
+l'image : le mode est le même pour toutes les
 vues d'un appareil. Aucun bruit dans ce cas courant (une pièce, une rue à quelques lampes). Le passage
 d'un mode à l'autre se fait avec un fondu sur `lighting.exact.blend_images` images (défaut 8) : aucun
 saut.
@@ -391,7 +406,10 @@ en-têtes de case et la réserve sont des historiques du graphe à deux couches 
 **L'enregistrement** (`DecalRecord`, 96 octets, généré d'une source Slang) : centre de la boîte en deux
 flottants (24 o) ; matrice 3 × 3 inverse de la boîte, échelle comprise (36 o) ; identifiant de la
 matière de décalcomanie (4 o) ; ordre (2 o) et canaux (2 o) ; fondus d'angle et de distance (4 × f16,
-8 o) ; calques (4 o) ; réservé (18 o). La table vit comme celle des lumières (§3.23) : places stables,
+8 o) ; calques (4 o) ; drapeau « écrit par la carte » (1 o) ; réservé (17 o). Les décalcomanies
+d'impact de `026` prennent des places écrites par la carte, par `DecalTable::reserve_gpu_written`, sur
+la même règle que les lumières (§3.23 ; R-PTC-3 (b), accordée) : `decal_upload` les saute, la grille les
+lit après la passe de `026`, qui monte `decal_version`. La table vit comme celle des lumières (§3.23) : places stables,
 quarantaine, copie processeur, bits sales, un envoi par image (`decal_upload`, section `Scene`),
 `decal_version`. Une décalcomanie posée sur une entité qui bouge suit son placement, par les mêmes voies
 que les lumières.

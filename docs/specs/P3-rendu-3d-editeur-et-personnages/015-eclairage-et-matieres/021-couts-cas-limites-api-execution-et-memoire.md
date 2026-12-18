@@ -172,13 +172,17 @@ pub enum DecalReceivers { Accepting, All }
 #[repr(C)] pub struct LightShapeRecord { /* 32 bytes */ }
 #[repr(C)] pub struct DecalRecord { /* 96 bytes (§3.30) */ }
 #[repr(C)] pub struct LightTreeNode { /* 32 bytes (§3.28) */ }
-use t3dd_shadows::{LightId, CelestialLight};   // both defined by 024 (DEC-349); this design imports them
+use t3dd_shadows::LightId;          // defined by 024 in t3dd_shadows (DEC-349)
+use t3dd_sky::CelestialLight;       // defined by 024 in t3dd_sky (its §4.2, DEC-349)
 
 pub struct LightTable { /* per device: ids, quarantine, entity → LightId, CPU copy, dirty bits, motion table, directional range, light_count, version */ }
 impl LightTable {
     pub fn add_transient(&mut self, light: &LightSource, at: WorldPosition, images: u32, curve: [f32; 4]) -> Result<LightId, LightingError>;  // no entity (R-OCI-8)
+    pub fn reserve_gpu_written(&mut self, count: u32) -> Result<GpuWrittenRange, LightingError>;  // R-PTC-3 (a): records written on the card
+    pub fn release_gpu_written(&mut self, range: GpuWrittenRange);
 }
-pub struct DecalTable { /* the same shape */ }
+pub struct DecalTable { /* the same shape, reserve_gpu_written included (R-PTC-3 (b)) */ }
+pub struct GpuWrittenRange { pub first: u32, pub count: u32 }   // contiguous ids; the owner raises light_version or decal_version each image it writes
 pub struct LightIntake { /* slot consumer (frame.md F-R3): LightDelta and DecalDelta channels, placement lanes; idempotent by step */ }
 
 // what a view of the lighting module gives to the other sections (024 reads it)
@@ -209,10 +213,11 @@ pub enum LightingError { /* each with its code, lighting.* */ }
 `define_handle!`, `NameKey` viennent de `core.md` ; `Component`, `Reflect`, `AssetRef` d'`ecs.md` ;
 `MaterialRef` est un `AssetRef` typé ; `PassSetBuilder`, `ViewFacts`, `ViewOutputId`, `SectionHook` de
 `012` et `014` ; `RecipeId`, `ShaderModuleRef` de `013` ; `RangeBuffer` de `gpu.md`.
-`SectionHook::facts` est la méthode demandée au texte de `014` (§3.13, §13.6). `LightId` et
-`CelestialLight` sont **définis par `024` dans `t3dd_shadows`** (son §4.1, DEC-349) ; `t3dd_lighting`
-les importe. `t3dd_shadows` ne dépend pas de `t3dd_lighting` : aucun cycle. Le module `shadows` peut ne
-pas être pris : seuls ses types sont lus, aucun de ses systèmes.
+`SectionHook::facts` est la méthode demandée au texte de `014` (§3.13, §13.6). `LightId` est
+**défini par `024` dans `t3dd_shadows`** (son §4.1) et `CelestialLight` **dans `t3dd_sky`** (son §4.2),
+DEC-349 ; `t3dd_lighting` les importe. Ni `t3dd_shadows` ni `t3dd_sky` ne dépendent de `t3dd_lighting` :
+aucun cycle. Les modules `shadows` et `sky` peuvent ne pas être pris : seuls leurs types sont lus, aucun
+de leurs systèmes.
 
 **Les bibliothèques Slang publiques** (une seule écriture chacune, importées par qui en a besoin) :
 
