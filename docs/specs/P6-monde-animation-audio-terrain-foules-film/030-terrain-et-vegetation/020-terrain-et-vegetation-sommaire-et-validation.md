@@ -256,7 +256,7 @@ graine 42, fondu tramé, grille de 256 m, branchement 16, mot « landscape », m
 | herbe sur le processeur, « manque » nommé par le mainteneur | dépassé : herbe sur la carte (DEC-299 (2)) | B-herbe-1 |
 | hauteurs en 32 bits flottants | dépassé : 16 bits par tuile, 32 bits pour la physique active | `bench/terrain-streaming` |
 | 44 octets par instance du document | dépassé : 16 octets | `instance_record_is_16_bytes` |
-| groupe de qualité sans végétation au niveau bas | dépassé : jamais zéro plante ; le niveau `minimal` garde imposteurs et estampe | `minimal_level_keeps_far_forest` |
+| groupe de qualité sans végétation au niveau le plus bas de Trillion3D | dépassé : jamais zéro plante ; le niveau `minimal` garde imposteurs et estampe | `minimal_level_keeps_far_forest` |
 | audit de l'herbe : semis répété, contre-jour par la caméra, relevé lié à la cadence, hauteurs 8 bits | dépassé : chaque défaut a son essai (EX-27 à EX-40, partie 021) | B-herbe-3, B-herbe-6, B-herbe-7 |
 
 ### Export web
