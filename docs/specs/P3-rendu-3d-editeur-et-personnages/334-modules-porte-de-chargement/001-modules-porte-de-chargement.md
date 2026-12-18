@@ -1,7 +1,7 @@
 # 334 — `porte-chargement-modules`
 
 - **Famille** : P3
-- **État** : EN COURS
+- **État** : FUSIONNÉ le 2026-12-18
 - **Ce que c'est** : la liste de chaque forme remise à shader, la porte attendue avant mark_loading_done
 
 ## La ligne du plan, telle qu'écrite
@@ -37,4 +37,18 @@ Ces précisions remplacent l'ancien amendement render-graph 5 (DEC-322). Aucune 
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+Le lot tient les points 1 à 11 ci-dessus. Ce qu'il change :
+
+| Crate | Ce qui change |
+|-------|---------------|
+| `t3dd_gpu` | le dépôt des formes et ses deux valeurs (`shape_list.rs`) ; `gpu` appelle `mark_loading_done` à la première fermeture de la fenêtre de chargement |
+| `t3dd_render_graph` | la fenêtre lue à chaque point de service ; `done` dit une fois ; une compilation interrompue relancée une fois par sortie et par fenêtre ; les formes lâchées déposées à l'arrêt |
+| `t3dd_shader` | les formes prises après le suivi de la fin du chargement ; le compteur `shapes_refused` et le code du dernier refus dans `shader.status` |
+| `t3dd_module` | les déposants d'un dépôt réveillés quand son preneur s'arrête |
+
+**Vérification.**
+- Relecture complète : deux tours.
+  - Le tour 1 a nettoyé le code (une aide d'essai, une expression de relance, `owed` vidé une fois, l'horloge lue seulement avec un compilateur). Il a trouvé deux défauts réels : une forme prise après la fin du chargement entrait dans la porte ; un déposant n'était pas réveillé quand son preneur s'arrêtait. Les deux sont corrigés, chacun avec un essai vu en échec d'abord.
+  - Le tour 2 n'a trouvé aucun défaut réel. Deux cas théoriques, liés au lot `gpu-L9` (plusieurs cartes), sont notés pour ce lot.
+- Conformité : aucun écart majeur ; quatre écarts mineurs (commentaires, longueur de phrases), tous corrigés.
+- `tools/check.sh` passé le 2026-12-18, essais scellés des shaders compris ; étapes `fmt`, `doc`, `conformity`, `hardcoded` repassées après les retouches de commentaires.
