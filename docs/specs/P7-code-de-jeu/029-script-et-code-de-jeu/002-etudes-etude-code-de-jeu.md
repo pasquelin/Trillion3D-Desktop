@@ -26,6 +26,7 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 |---|---|---|
 | [03-01-3-l-etat-de-l-art-partie-1-ecrire-et-r.md](003-etudes-etude-code-de-jeu-l-etat-de-l-art-partie-1-ecrire-et-r.md) | 273 | 3. L'état de l'art, partie 1 : écrire et recharger le code de jeu … 3.9 Ce qui se recharge sans code : les données |
 | [04-01-4-l-etat-de-l-art-partie-2-les-mecaniq.md](004-etudes-etude-code-de-jeu-l-etat-de-l-art-partie-2-les-mecaniq.md) | 334 | 4. L'état de l'art, partie 2 : les mécaniques que le moteur offre en systèmes … 4.9 L'IA de jeu |
+| [05-etudes-etude-code-de-jeu-mise-a-jour-du-2026-12-18.md](005-etudes-etude-code-de-jeu-mise-a-jour-du-2026-12-18.md) | 455 | **Mise à jour du 2026-12-18** : brevets relus (revendication 1), rechargement, mods WebAssembly (plafonds, déterminisme), sentinelle, sauvegarde, licences lues, questions neuves |
 
 ## 1. Ce qui est décidé, et la question que l'étude tranche
 
