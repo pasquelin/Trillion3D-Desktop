@@ -13,7 +13,7 @@ use t3dd_reflect::{
 };
 
 use crate::Outcome;
-use crate::reader::{feed, path, read_into, read_with};
+use crate::reader::{feed, path, read_into, read_with, the_only_refusal};
 use crate::types::{
     Aim, Cue, Item, Kinds, Limit, MIDNIGHT, Meters, Shape, Spawn, TRACK_FIELDS, Track,
 };
@@ -35,6 +35,16 @@ pub const NTSC_EVENTS: [E<'static>; 6] = [
     E::Bool(true),
     E::TableEnd,
 ];
+
+/// The events of the table `events` whose last event gives way to the field `key` at the
+/// drop-frame format of NTSC, then to `end`.
+pub fn with_format<'e>(mut events: Vec<E<'e>>, key: &'e str, end: E<'e>) -> Vec<E<'e>> {
+    events.pop();
+    events.push(E::Key(key));
+    events.extend_from_slice(&NTSC_EVENTS);
+    events.push(end);
+    events
+}
 
 #[test]
 fn a_refused_coordinate_leaves_the_position_as_it_was() -> Outcome {
@@ -93,8 +103,11 @@ fn a_refused_coordinate_leaves_the_position_as_it_was() -> Outcome {
             ..Track::default()
         };
         let errors = read_into(&mut track, &one_field("origin", value));
-        assert_eq!(errors.len(), 1, "{value:?}: {errors:?}");
-        assert_eq!((errors[0].error, errors[0].path), (refusal, path(&[8])?));
+        assert_eq!(
+            the_only_refusal(&errors),
+            Some((refusal, path(&[8])?)),
+            "{value:?}: {errors:?}"
+        );
         assert_eq!(track.origin, before, "{value:?}");
     }
     Ok(())
@@ -103,17 +116,17 @@ fn a_refused_coordinate_leaves_the_position_as_it_was() -> Outcome {
 #[test]
 fn a_time_code_is_written_once_its_format_is_known() -> Outcome {
     // 00:01:00;00 is a number the drop-frame rule skips; 00:01:00;02 is the next image.
-    let mut events = one_field("cue", &[E::Text("00:01:00;00")]);
-    events.pop();
-    events.push(E::Key("format"));
-    events.extend_from_slice(&NTSC_EVENTS);
-    events.push(E::TableEnd);
+    let mut events = with_format(
+        one_field("cue", &[E::Text("00:01:00;00")]),
+        "format",
+        E::TableEnd,
+    );
     let mut track = Track::default();
     let errors = read_into(&mut track, &events);
-    assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(
-        (errors[0].error, errors[0].path),
-        (ReflectError::TextInvalid, path(&[3])?)
+        the_only_refusal(&errors),
+        Some((ReflectError::TextInvalid, path(&[3])?)),
+        "{errors:?}"
     );
     // The optional value refused stays empty.
     assert_eq!(track.cue, None);
@@ -133,10 +146,10 @@ fn a_time_code_is_written_once_its_format_is_known() -> Outcome {
     tuple.push(E::ListEnd);
     let mut cue = Cue::default();
     let errors = read_into(&mut cue, &tuple);
-    assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(
-        (errors[0].error, errors[0].path),
-        (ReflectError::TextInvalid, path(&[0])?)
+        the_only_refusal(&errors),
+        Some((ReflectError::TextInvalid, path(&[0])?)),
+        "{errors:?}"
     );
     assert_eq!(cue.0, MIDNIGHT);
     tuple[1] = E::Text("00:01:00;02");
@@ -165,10 +178,10 @@ fn a_nested_list_takes_no_length_of_its_field() -> Outcome {
     // The length bounds the list of the field, not each point.
     value.drain(1..1 + point.len());
     let errors = read_into(&mut track, &one_field("points", &value));
-    assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(
-        (errors[0].error, errors[0].path),
-        (ReflectError::TooShort, path(&[0])?)
+        the_only_refusal(&errors),
+        Some((ReflectError::TooShort, path(&[0])?)),
+        "{errors:?}"
     );
     Ok(())
 }
@@ -286,8 +299,9 @@ fn floats_keep_their_infinities_and_are_checked_at_their_width() -> Outcome {
     assert_eq!(track.gain, 0.1);
     let errors = read_into(&mut track, &one_field("gain", &[E::Float(0.100_001)]));
     assert_eq!(
-        (errors[0].error, errors[0].path),
-        (ReflectError::OutOfRange, path(&[7])?)
+        the_only_refusal(&errors),
+        Some((ReflectError::OutOfRange, path(&[7])?)),
+        "{errors:?}"
     );
     assert_eq!(track.gain, 0.1);
     // By path: a float that is not finite is out of range too.
@@ -392,8 +406,9 @@ fn refinements_reach_inside_optional_values() -> Outcome {
     let mut track = Track::default();
     let errors = read_into(&mut track, &one_field("label", &[E::Text("Press start")]));
     assert_eq!(
-        (errors[0].error, errors[0].path),
-        (ReflectError::TextInvalid, path(&[1])?)
+        the_only_refusal(&errors),
+        Some((ReflectError::TextInvalid, path(&[1])?)),
+        "{errors:?}"
     );
     assert_eq!(track.label, None);
     assert_eq!(
@@ -466,8 +481,9 @@ fn names_follow_the_rule_of_the_caller() -> Outcome {
         NameRule::LookupOnly,
     );
     assert_eq!(
-        (errors[0].error, errors[0].path),
-        (ReflectError::TextInvalid, path(&[8])?)
+        the_only_refusal(&errors),
+        Some((ReflectError::TextInvalid, path(&[8])?)),
+        "{errors:?}"
     );
     assert_eq!((kinds.name, find_name(UNKNOWN)), (None, None));
     let known = intern("reflect_test_name_known")?;

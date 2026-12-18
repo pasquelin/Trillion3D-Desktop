@@ -39,6 +39,8 @@ use crate::thread::{PresentThreadParts, ThreadEnd, run};
 
 /// Fixed (test): the size of the windows of the tests, in pixels.
 pub(crate) const SIZE: [u32; crate::PAIR] = [64, 48];
+/// Fixed (test): the size the system gives a window of the tests at a resize: twice `SIZE`.
+const RESIZED: [u32; crate::PAIR] = [SIZE[0] * 2, SIZE[1] * 2];
 /// Fixed (test): the cadence of the display of the tests.
 pub(crate) const HZ: u32 = 60;
 /// Fixed (test): the most textures a test makes to fill the table of a device: past the table of
@@ -391,6 +393,51 @@ impl Rig {
         self.until(|| entry.loan.state() == LoanState::None)
     }
 
+    /// A window open, its entry, and an output on it no thread presents.
+    fn output(&self) -> (Arc<WindowEntry>, Arc<OutputShared>) {
+        let window = self.window();
+        (self.entry(window), Arc::new(OutputShared::new(window)))
+    }
+
+    /// As `output`, with what a thread of presentation on it is given.
+    fn output_parts(&self) -> (Arc<WindowEntry>, Arc<OutputShared>, PresentThreadParts) {
+        let (entry, shared) = self.output();
+        let parts = self.parts(&entry, &shared);
+        (entry, shared, parts)
+    }
+
+    /// The stage of the output `shared` on `entry`, at the period of the display of the tests, and
+    /// the case of the tapes it records into.
+    fn stage(
+        &self,
+        entry: &Arc<WindowEntry>,
+        shared: &Arc<OutputShared>,
+    ) -> (t3dd_gpu::ImageTapesSlot, PresentStage) {
+        let slot = t3dd_gpu::ImageTapesSlot::new(&self.access, 0)
+            .unwrap_or_else(|error| panic!("a case of the tapes: {error}"));
+        let stage = PresentStage::new(
+            Arc::clone(shared),
+            Arc::clone(entry),
+            self.access.clone(),
+            slot.clone(),
+        );
+        shared.set_period(period());
+        (slot, stage)
+    }
+
+    /// A surface of the reference made offscreen on `device` at the size of the windows of the
+    /// tests, as the main thread makes one.
+    fn offscreen_surface(&self, device: &GpuDevice) -> t3dd_gpu::GpuSurface {
+        device
+            .create_surface(
+                t3dd_gpu::SurfaceTarget::Offscreen,
+                &self
+                    .handoff
+                    .surface_desc(SIZE, crate::thread::SDR_PREFERENCE[0]),
+            )
+            .unwrap_or_else(|error| panic!("a surface: {error}"))
+    }
+
     /// What a thread of presentation on `entry` and `shared` is given.
     fn parts(&self, entry: &Arc<WindowEntry>, shared: &Arc<OutputShared>) -> PresentThreadParts {
         shared.set_period(period());
@@ -432,6 +479,16 @@ impl Rig {
             .ops()
             .iter()
             .any(|(op, _)| matches!(op, NativeOp::Destroyed(_)))
+    }
+
+    /// Gives the native window made last the size `RESIZED`, as the system does.
+    fn resize_doubled(&self) {
+        self.events
+            .send(OwnedEvent::Resized {
+                window: last_native(&self.log),
+                size_px: RESIZED,
+            })
+            .unwrap_or_else(|error| panic!("the size said: {error}"));
     }
 
     /// Asks the loop to leave and waits for it.
@@ -700,12 +757,11 @@ fn apple_surface_loan_round_trip() {
     let rig = Rig::new();
     let (window, entry, presenting) = rig.presenting();
     let shared = &presenting.shared;
-    let resized = [SIZE[0] * 2, SIZE[1] * 2];
-    resized_by_the_system(&entry, window, resized);
+    resized_by_the_system(&entry, window, RESIZED);
     shared.push_notice_for_tests(image_submitted(1));
     shared.wake();
     assert!(
-        rig.until(|| shared.output().is_some_and(|(_, size)| size == resized)
+        rig.until(|| shared.output().is_some_and(|(_, size)| size == RESIZED)
             && shared.in_flight.waiting() == 0),
         "the surface came back at its new size and the image went"
     );
@@ -778,10 +834,7 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
     };
 
     let rig = Rig::new();
-    let window = rig.window();
-    let entry = rig.entry(window);
-    let shared = Arc::new(OutputShared::new(window));
-    let parts = rig.parts(&entry, &shared);
+    let (entry, shared, parts) = rig.output_parts();
     let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
     let mut output = None;
     crate::thread::make_output_for_tests(&parts, &device, SIZE, &mut output);
@@ -790,15 +843,7 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
         .unwrap_or_else(|error| panic!("the image shown: {error}"));
     shared.show(Some((shown, SIZE, crate::test_support::SDR_FORMAT)));
     drop(device);
-    let slot = t3dd_gpu::ImageTapesSlot::new(&rig.access, 0)
-        .unwrap_or_else(|error| panic!("a case of the tapes: {error}"));
-    let mut stage = PresentStage::new(
-        Arc::clone(&shared),
-        Arc::clone(&entry),
-        rig.access.clone(),
-        slot.clone(),
-    );
-    shared.set_period(period());
+    let (slot, mut stage) = rig.stage(&entry, &shared);
     // No worker of frame, and the service never helping it: the thread of the test runs every
     // node of a graph as it waits for its run.
     let config = SchedulerConfig {
@@ -945,18 +990,9 @@ fn a_version_and_another_display_together_make_one_read() {
 #[test]
 fn following_the_displays_allocates_nothing() {
     let rig = Rig::new();
-    let window = rig.window();
-    let entry = rig.entry(window);
-    let shared = Arc::new(OutputShared::new(window));
-    let parts = rig.parts(&entry, &shared);
+    let (entry, _, parts) = rig.output_parts();
     let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
-    let mut surface = device
-        .create_surface(
-            t3dd_gpu::SurfaceTarget::Offscreen,
-            &rig.handoff
-                .surface_desc(SIZE, crate::thread::SDR_PREFERENCE[0]),
-        )
-        .unwrap_or_else(|error| panic!("a surface: {error}"));
+    let mut surface = rig.offscreen_surface(&device);
     drop(device);
     let mut displays = Vec::new();
     let range = crate::thread::hdr_of(&parts, &mut displays);
@@ -1013,19 +1049,10 @@ fn following_the_displays_allocates_nothing() {
 #[test]
 fn present_loop_allocates_nothing() {
     let rig = Rig::new();
-    let window = rig.window();
-    let entry = rig.entry(window);
-    let shared = Arc::new(OutputShared::new(window));
-    let parts = rig.parts(&entry, &shared);
+    let (_, shared, parts) = rig.output_parts();
     // A surface of the reference made on the thread of the test, as the main thread makes one.
     let device = rig.access.enter().unwrap_or_else(|| panic!("the device"));
-    let mut surface = device
-        .create_surface(
-            t3dd_gpu::SurfaceTarget::Offscreen,
-            &rig.handoff
-                .surface_desc(SIZE, crate::thread::SDR_PREFERENCE[0]),
-        )
-        .unwrap_or_else(|error| panic!("a surface: {error}"));
+    let mut surface = rig.offscreen_surface(&device);
     let mut output = None;
     crate::thread::make_output_for_tests(&parts, &device, SIZE, &mut output);
     drop(device);
@@ -1090,16 +1117,10 @@ fn present_loop_allocates_nothing() {
 fn a_notice_of_its_window_wakes_the_thread() {
     let rig = Rig::new();
     let (_, _entry, presenting) = rig.presenting_asleep();
-    let resized = [SIZE[0] * 2, SIZE[1] * 2];
-    rig.events
-        .send(OwnedEvent::Resized {
-            window: last_native(&rig.log),
-            size_px: resized,
-        })
-        .unwrap_or_else(|error| panic!("the size said: {error}"));
+    rig.resize_doubled();
     let shared = Arc::clone(&presenting.shared);
     assert!(
-        rig.until(|| shared.output().is_some_and(|(_, size)| size == resized)),
+        rig.until(|| shared.output().is_some_and(|(_, size)| size == RESIZED)),
         "the output at the size the system gave"
     );
     let _ = presenting.stopped();
@@ -1131,6 +1152,23 @@ fn lit(headroom: f32) -> DisplayInfo {
     }
 }
 
+/// Two displays side by side: the display of the tests in a high range, then one of the standard
+/// range beside it.
+fn high_then_plain_displays() -> [DisplayInfo; 2] {
+    let high = t3dd_platform::HdrCaps {
+        current_headroom: Some(2.0),
+        potential_headroom: Some(4.0),
+        peak_nits: Some(1_000.0),
+    };
+    [
+        DisplayInfo {
+            hdr: high,
+            ..one_display()
+        },
+        beside(t3dd_platform::HdrCaps::default()),
+    ]
+}
+
 /// A second display of the tests, beside the first on the desktop, of the range `hdr`.
 fn beside(hdr: t3dd_platform::HdrCaps) -> DisplayInfo {
     let first = one_display();
@@ -1158,6 +1196,16 @@ impl Rig {
             self.until(|| self.client.displays().version() != before),
             "the displays written"
         );
+    }
+
+    /// Moves the native window `window` to `position_px`, as the system does.
+    fn move_window(&self, window: t3dd_platform::NativeWindowId, position_px: [i32; crate::PAIR]) {
+        self.events
+            .send(OwnedEvent::Moved {
+                window,
+                position_px,
+            })
+            .unwrap_or_else(|error| panic!("the move: {error}"));
     }
 
     /// Waits until the thread of `shared` turned `turns` times more.
@@ -1248,17 +1296,8 @@ fn a_change_seen_while_the_window_is_busy_is_read_later() {
 #[test]
 fn a_window_moved_to_another_display_follows_its_range() {
     let rig = Rig::new();
-    let high = t3dd_platform::HdrCaps {
-        current_headroom: Some(2.0),
-        potential_headroom: Some(4.0),
-        peak_nits: Some(1_000.0),
-    };
-    let first = DisplayInfo {
-        hdr: high,
-        ..one_display()
-    };
-    let second = beside(t3dd_platform::HdrCaps::default());
-    rig.give_displays(vec![first, second]);
+    let displays = high_then_plain_displays();
+    rig.give_displays(displays.to_vec());
     assert!(
         rig.until(|| {
             let mut displays = Vec::new();
@@ -1270,12 +1309,7 @@ fn a_window_moved_to_another_display_follows_its_range() {
     let (_, _entry, presenting) = rig.presenting();
     let shared = &presenting.shared;
     let (_, _, changes_before) = shared.capabilities();
-    rig.events
-        .send(OwnedEvent::Moved {
-            window: last_native(&rig.log),
-            position_px: second.position_px,
-        })
-        .unwrap_or_else(|error| panic!("the move: {error}"));
+    rig.move_window(last_native(&rig.log), displays[1].position_px);
     rig.client.wake_loop();
     assert!(
         rig.until(|| shared.capabilities().2 > changes_before),
@@ -1372,17 +1406,8 @@ fn a_lasting_refusal_is_not_tried_at_each_turn() {
 #[test]
 fn a_change_of_display_beside_a_full_ring_is_followed() {
     let rig = Rig::new();
-    let high = t3dd_platform::HdrCaps {
-        current_headroom: Some(2.0),
-        potential_headroom: Some(4.0),
-        peak_nits: Some(1_000.0),
-    };
-    let first = DisplayInfo {
-        hdr: high,
-        ..one_display()
-    };
-    let second = beside(t3dd_platform::HdrCaps::default());
-    rig.give_displays(vec![first, second]);
+    let displays = high_then_plain_displays();
+    rig.give_displays(displays.to_vec());
     let (_, entry, presenting) = rig.presenting_asleep();
     let shared = &presenting.shared;
     let (_, _, changes_before) = shared.capabilities();
@@ -1396,12 +1421,7 @@ fn a_change_of_display_beside_a_full_ring_is_followed() {
             })
             .unwrap_or_else(|error| panic!("a focus: {error}"));
     }
-    rig.events
-        .send(OwnedEvent::Moved {
-            window: native,
-            position_px: second.position_px,
-        })
-        .unwrap_or_else(|error| panic!("the move: {error}"));
+    rig.move_window(native, displays[1].position_px);
     assert!(
         rig.until(|| entry.notices.get().is_some_and(|ring| ring.lost() > 0)),
         "the ring full"
@@ -1482,18 +1502,8 @@ fn the_images_in_flight_are_taken_while_the_output_runs() {
     use t3dd_frame::conductor::OutputStage;
 
     let rig = Rig::new();
-    let window = rig.window();
-    let entry = rig.entry(window);
-    let shared = Arc::new(OutputShared::new(window));
-    let slot = t3dd_gpu::ImageTapesSlot::new(&rig.access, 0)
-        .unwrap_or_else(|error| panic!("a case of the tapes: {error}"));
-    let mut stage = PresentStage::new(
-        Arc::clone(&shared),
-        Arc::clone(&entry),
-        rig.access.clone(),
-        slot,
-    );
-    shared.set_period(period());
+    let (entry, shared) = rig.output();
+    let (_, mut stage) = rig.stage(&entry, &shared);
     shared.push_notice_for_tests(image_submitted(1));
     let first = t3dd_base::Nanos(period().0);
     assert!(stage.image_due(first).is_none(), "one in flight, under one");
@@ -1655,16 +1665,10 @@ fn off_apple_a_thread_started_with_the_loop_at_rest_makes_its_surface() {
 fn off_apple_a_resize_makes_the_chain_again_on_its_thread() {
     let rig = Rig::on(crate::handoff::SurfaceThread::Presenter);
     let (_, entry, presenting) = rig.presenting();
-    let resized = [SIZE[0] * 2, SIZE[1] * 2];
-    rig.events
-        .send(OwnedEvent::Resized {
-            window: last_native(&rig.log),
-            size_px: resized,
-        })
-        .unwrap_or_else(|error| panic!("the size said: {error}"));
+    rig.resize_doubled();
     let shared = Arc::clone(&presenting.shared);
     assert!(
-        rig.until(|| shared.output().is_some_and(|(_, made)| made == resized)),
+        rig.until(|| shared.output().is_some_and(|(_, made)| made == RESIZED)),
         "the output at the size asked: {:?}",
         shared.output()
     );
@@ -1730,18 +1734,8 @@ fn an_image_given_to_show_asks_the_next_image() {
     use t3dd_frame::conductor::OutputStage;
 
     let rig = Rig::new();
-    let window = rig.window();
-    let entry = rig.entry(window);
-    let shared = Arc::new(OutputShared::new(window));
-    let slot = t3dd_gpu::ImageTapesSlot::new(&rig.access, 0)
-        .unwrap_or_else(|error| panic!("a case of the tapes: {error}"));
-    let mut stage = PresentStage::new(
-        Arc::clone(&shared),
-        Arc::clone(&entry),
-        rig.access.clone(),
-        slot,
-    );
-    shared.set_period(period());
+    let (entry, shared) = rig.output();
+    let (_, mut stage) = rig.stage(&entry, &shared);
     let mut now = t3dd_base::Nanos(period().0);
     let mut redraw = |stage: &mut PresentStage| {
         now = now.saturating_add(period());
