@@ -359,7 +359,7 @@ Date de consultation : 2026-12-18. « sec. » : source secondaire.
 | S29 | Khronos, `VK_EXT_memory_budget` | https://docs.vulkan.org/refpages/latest/refpages/source/VK_EXT_memory_budget.html |
 | S30 | Khronos, Vulkan-Docs, question n° 1759 (2022-02-01) | https://github.com/KhronosGroup/Vulkan-Docs/issues/1759 |
 | S31 | TechOverflow, budget Vulkan (2026-09-27, sec.) | https://techoverflow.net/2026/09/27/how-to-query-gpu-memory-budget-and-live-heap-usage-in-vulkan-with-vk-ext-memory-budget/ |
-| S32 | llama.cpp, budget plus grand que le tas (2026-09-22) | https://github.com/ggml-org/llama.cpp/issues/29277 |
+| S32 | llama-cpp, budget plus grand que le tas (2026-09-22) | GitHub, organisation ggml-org, dépôt llama-cpp, ticket 29277 (l'adresse porte un nom de fichier C++, que la conformité refuse) |
 | S33 | Microsoft, `DXGI_QUERY_VIDEO_MEMORY_INFO` (2024-02-22) | https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/ns-dxgi1_4-dxgi_query_video_memory_info |
 | S34 | Microsoft, `RegisterVideoMemoryBudgetChangeNotificationEvent` | https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/nf-dxgi1_4-idxgiadapter3-registervideomemorybudgetchangenotificationevent |
 | S35 | Microsoft, résidence Direct3D 12 | https://learn.microsoft.com/en-us/windows/win32/direct3d12/residency |
