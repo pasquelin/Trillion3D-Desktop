@@ -18,18 +18,18 @@ use t3dd_gpu::{
     AccessMask, BufferCopy, BufferId, BufferUsage, CommandTape, CompareOp, DepthState,
     DeviceOptions, GpuDevice, GpuError, MemoryKind, ObjectBackend as _, PassRegion, PipelineId,
     PipelineState, QueueRole, ReadSource, ReadTicket, RegionOutcome, ResourceState, SkipReason,
-    StageMask, SyncCut, TextureCopy, TextureRegion,
+    StageMask, SyncCut, TextureRegion,
 };
 
 use super::draw::{
-    AFTER_COMPUTE, BLACK, BOTH_PATHS, COLOUR, COPY_TO_COMPUTE, DEPTH, DISPATCH_BYTES, DrawCard,
-    ONE_DRAW_BYTES, ONE_TRIANGLE, TRIANGLE, TWO_TRIANGLES, cleared, compute_tape, copies_tape,
-    depth_cleared, float_bytes, kernel_bytes, lease_of, near_texels, range, render_tape,
-    sealed_shaders, submit_leased, upload_into, view_case, words_of,
+    AFTER_COMPUTE, BLACK, BOTH_PATHS, COLOUR, DEPTH, DISPATCH_BYTES, DrawCard, ONE_DRAW_BYTES,
+    ONE_TRIANGLE, TRIANGLE, TWO_TRIANGLES, cleared, compute_tape, copies_tape, depth_cleared,
+    float_bytes, kernel_bytes, lease_of, near_texels, range, render_tape, sealed_shaders,
+    submit_leased, upload_into, view_case, words_of,
 };
 use super::{
-    FIRST, FOLDED_ROUNDS, Folded, SECOND, account, all_texels, buffer_desc, metal, name, open,
-    reach, served_until,
+    AFTER_COLOUR, EXTENT, FIRST, FOLDED_ROUNDS, Folded, SECOND, account, all_texels, buffer_desc,
+    metal, name, open, reach, served_until,
 };
 
 /// Fixed (test): the texel of the nearer triangle of the pair, red.
@@ -365,13 +365,13 @@ fn drawing_cases_agree_under_both_paths() {
 /// that waits starts.
 const MARKED_SIDE: u32 = 1024;
 
-/// The indirect reads of a render pass ordered before the writes of the compute shaders that
-/// follow.
-const INDIRECT_TO_COMPUTE: SyncCut = SyncCut::Stages {
-    before: StageMask::INDIRECT,
-    after: StageMask::COMPUTE,
-    before_access: AccessMask::INDIRECT_READ,
-    after_access: AccessMask::SHADER_WRITE,
+/// The copies written made visible to the render pass that follows: its reading of indirect
+/// arguments and its writes of colour wait for them.
+const COPY_TO_DRAW: SyncCut = SyncCut::Stages {
+    before: StageMask::COPY,
+    after: StageMask::INDIRECT.with(StageMask::COLOR_OUTPUT),
+    before_access: AccessMask::COPY_WRITE,
+    after_access: AccessMask::INDIRECT_READ.with(AccessMask::COLOR_WRITE),
 };
 
 /// What the cases of compute of the folded queue add to its device: their pipelines, and the
@@ -467,10 +467,10 @@ impl FoldedCompute {
     }
 
     /// A pass of copies of the main queue that reads `words` words of `buffer` from `offset`
-    /// back, after `cut`; its ticket.
+    /// back, after `cuts`; its ticket.
     fn read_words(
         folded: &Folded,
-        cut: SyncCut,
+        cuts: &[SyncCut],
         (buffer, offset, words): (BufferId, u64, u64),
     ) -> (CommandTape, ReadTicket) {
         let mut ticket = None;
@@ -479,7 +479,7 @@ impl FoldedCompute {
             QueueRole::Main,
             PassRegion::without(),
             |pass| {
-                pass.cuts(&[cut]);
+                pass.cuts(cuts);
                 ticket = pass
                     .read_back(
                         &folded.ring,
@@ -540,8 +540,7 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
                 pass.dispatch([MARKED_SIDE, MARKED_SIDE, 1]);
             });
             let last = FoldedCompute::MARKS_BYTES - 4;
-            let (read, ticket) =
-                FoldedCompute::read_words(&folded, AFTER_COMPUTE, (marks, last, 1));
+            let (read, ticket) = FoldedCompute::read_words(&folded, &[], (marks, last, 1));
             let read = folded.image(vec![read], vec![marked], ticket);
             assert_eq!(
                 words_of(&read),
@@ -564,13 +563,13 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
                 });
             });
             let dispatched = compute_tape(&device, QueueRole::Main, image, |pass| {
-                pass.cuts(&[COPY_TO_COMPUTE]);
                 assert_eq!(pass.set_pipeline(compute.mark_groups), Ok(()));
                 let words = kernel_bytes([DISPATCH[0], 0, 0, 0], marks_case);
                 assert_eq!(pass.push_data(&words), Ok(()));
                 pass.dispatch_indirect(range(args, 0, DISPATCH_BYTES));
             });
-            let (read, ticket) = FoldedCompute::read_words(&folded, AFTER_COMPUTE, (marks, 0, 5));
+            let (read, ticket) =
+                FoldedCompute::read_words(&folded, &[AFTER_COMPUTE], (marks, 0, 5));
             let read = folded.image(vec![dispatched, read], vec![copied], ticket);
             assert_eq!(
                 words_of(&read),
@@ -581,33 +580,51 @@ fn folded_queue_wait_orders_the_tape_that_waits() {
             FoldedCompute::write(&device, args, &DRAW);
             folded.prepare(OTHER, OTHER);
             FoldedCompute::open_region(&device);
-            let (small, source) = (folded.small, folded.source);
-            let leading = copies_tape(&device, QueueRole::Main, image, |pass| {
-                pass.copy_texture(&TextureCopy::TextureToTexture {
-                    from: TextureRegion::corner(small),
-                    to: TextureRegion::corner(source),
-                    extent: [1, 1],
-                });
+            let (small, source) = (folded.small, compute.source);
+            let large = folded.source_copy();
+            let slow = copies_tape(&device, QueueRole::Compute, image, |pass| {
+                pass.copy_texture(&large);
             });
-            let overwritten = compute_tape(&device, QueueRole::Main, image, |pass| {
-                pass.cuts(&[INDIRECT_TO_COMPUTE]);
-                assert_eq!(pass.set_pipeline(compute.write_args), Ok(()));
-                assert_eq!(pass.push_data(&kernel_bytes([0; 4], args_case)), Ok(()));
-                pass.dispatch([1, 1, 1]);
-            });
-            let (read, ticket) = folded.read_shared();
             let drawn = render_tape(
                 &device,
                 QueueRole::Compute,
                 image,
-                (&[cleared(folded.shared, OTHER)], None),
+                (&[cleared(small, OTHER)], None),
                 |pass| {
+                    pass.cuts(&[COPY_TO_DRAW]);
                     assert_eq!(pass.set_pipeline(compute.triangle), Ok(()));
                     assert_eq!(pass.push_data(&float_bytes(FIRST.0)), Ok(()));
                     pass.draw_one_indirect(range(args, 0, ONE_DRAW_BYTES));
                 },
             );
-            let texels = folded.image(vec![leading, overwritten, read], vec![drawn], ticket);
+            let leading = copies_tape(&device, QueueRole::Main, image, |pass| {
+                pass.copy_buffer(&BufferCopy {
+                    from: range(source, 0, ONE_DRAW_BYTES),
+                    to: marks,
+                    to_offset: 0,
+                });
+            });
+            let overwritten = compute_tape(&device, QueueRole::Main, image, |pass| {
+                assert_eq!(pass.set_pipeline(compute.write_args), Ok(()));
+                assert_eq!(pass.push_data(&kernel_bytes([0; 4], args_case)), Ok(()));
+                pass.dispatch([1, 1, 1]);
+            });
+            let mut ticket = None;
+            let read = copies_tape(&device, QueueRole::Main, PassRegion::without(), |pass| {
+                pass.cuts(&[AFTER_COLOUR]);
+                ticket = pass
+                    .read_back(
+                        &folded.ring,
+                        ReadSource::Texture {
+                            from: TextureRegion::corner(small),
+                            extent: EXTENT,
+                            format: COLOUR,
+                        },
+                    )
+                    .ok();
+            });
+            let ticket = ticket.unwrap_or_else(|| panic!("a ticket"));
+            let texels = folded.image(vec![leading, overwritten, read], vec![slow, drawn], ticket);
             assert!(
                 all_texels(&texels, FIRST.1),
                 "{api:?} {round} (f): the compute after the leading copy waits for the render pass"

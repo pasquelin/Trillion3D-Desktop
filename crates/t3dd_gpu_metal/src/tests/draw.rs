@@ -87,17 +87,6 @@ pub(crate) const COMPUTE_TO_INDIRECT: SyncCut = SyncCut::Stages {
     after_access: AccessMask::INDIRECT_READ,
 };
 
-/// The copies written made visible to the compute shaders and to the reading of indirect
-/// arguments that follow.
-pub(crate) const COPY_TO_COMPUTE: SyncCut = SyncCut::Stages {
-    before: StageMask::COPY,
-    after: StageMask::COMPUTE.with(StageMask::INDIRECT),
-    before_access: AccessMask::COPY_WRITE,
-    after_access: AccessMask::SHADER_WRITE
-        .with(AccessMask::SHADER_READ)
-        .with(AccessMask::INDIRECT_READ),
-};
-
 /// The words of `floats`, as a block of pushed data lays them.
 pub(crate) fn float_bytes(floats: [f32; 4]) -> [u8; 16] {
     let mut bytes = [0; 16];
