@@ -30,7 +30,7 @@
 - [ ] [`rendu-L2`](P3-rendu-3d-editeur-et-personnages/346-rendu-de-base-deuxieme-partie) — le rendu de base, suite (`renderer.md`)
 
 ## Étape 3 — les scènes enregistrées par le moteur
-- [ ] [`scene-L6`](P1-coeur-du-moteur/118-scenes-enregistrement) — enregistrement ; troisième passe (demandes d'ecs.md, scene.md, commandes.md, reglages.md) — **en cours**
+- [x] [`scene-L6`](P1-coeur-du-moteur/118-scenes-enregistrement) — enregistrement ; troisième passe (demandes d'ecs.md, scene.md, commandes.md, reglages.md) — fusionné le 2026-12-18
 - [ ] [`scene-L7`](P1-coeur-du-moteur/119-scenes-commandes-et-module) — commandes (dont scene.get_fingerprint, DEC-136), réglages, module (dont la liste ModulesNo
 
 ## Étape 4 — l'éditeur sur le vrai moteur (vue provisoire retirée)

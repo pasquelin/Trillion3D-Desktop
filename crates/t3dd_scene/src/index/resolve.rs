@@ -37,7 +37,7 @@ pub mod codes {
 }
 
 /// The end of the name of a scene file in one piece.
-const SINGLE_FILE_END: &str = ".scene.toml";
+pub(crate) const SINGLE_FILE_END: &str = ".scene.toml";
 
 /// The end of the name of the folder of a scene in shards.
 const SHARDED_FOLDER_END: &str = ".scene";

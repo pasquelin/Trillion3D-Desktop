@@ -1,7 +1,7 @@
 # 118 — `scene-L6`
 
 - **Famille** : P1
-- **État** : EN COURS
+- **État** : FUSIONNÉ le 2026-12-18
 - **Ce que c'est** : enregistrement ; troisième passe (demandes d'ecs.md, scene.md, commandes.md, reglages.md) 
 
 ## La ligne du plan, telle qu'écrite

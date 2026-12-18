@@ -15,7 +15,7 @@
 //! `Detached` the step of an undo owns, and `Detached::revert` gives the document back its
 //! bytes (amendment 14 point 1, amendment 15 points 4 and 6).
 
-use t3dd_base::{HasErrorCode, IdSource, RawHandle, STABLE_ID_TEXT_BYTES, StableId};
+use t3dd_base::{HasErrorCode, IdSource, RawHandle, StableId};
 use t3dd_collections::{FastMap, FastSet};
 use t3dd_ecs::{ComponentKey, FrozenTypes};
 
@@ -702,37 +702,19 @@ impl Detached {
     }
 }
 
-/// The first identity copied that the text `text` contains, as the format writes one: 16
-/// hexadecimal digits, a dash, 16 more — even glued to other digits or dashes, every window
-/// of that length whose middle byte is a dash tried, nothing allocated (amendment 16
-/// point 15).
+/// The first identity copied that the text `text` contains, as the one reader of identities in
+/// a text finds it (`Document::identities_in`, amendment 16 point 15).
 fn named_identity(text: &str, copies: &FastMap<StableId, StableId>) -> Option<StableId> {
-    /// Fixed (format): the rank of the dash in the text of an identity, its middle.
-    const DASH_AT: usize = STABLE_ID_TEXT_BYTES / 2;
-    let is_part = |byte: u8| byte.is_ascii_hexdigit() || byte == b'-';
-    let bytes = text.as_bytes();
-    let mut start = 0;
-    while start < bytes.len() {
-        let end = bytes
-            .get(start..)
-            .and_then(|rest| rest.iter().position(|&byte| !is_part(byte)))
-            .map_or(bytes.len(), |length| start + length);
-        let mut at = start;
-        while at + STABLE_ID_TEXT_BYTES <= end {
-            let dash = bytes.get(at + DASH_AT) == Some(&b'-');
-            if dash
-                && let Some(id) = text
-                    .get(at..at + STABLE_ID_TEXT_BYTES)
-                    .and_then(|window| StableId::parse(window).ok())
-                && copies.contains_key(&id)
-            {
-                return Some(id);
-            }
-            at += 1;
-        }
-        start = end + 1;
-    }
-    None
+    let mut found = None;
+    Document::identities_in(
+        text,
+        |id| copies.contains_key(&id),
+        |_, id| {
+            found = Some(id);
+            false
+        },
+    );
+    found
 }
 
 /// What a detachment reads: the resolution of the document, its sources, the types of the

@@ -840,12 +840,7 @@ impl<'a> StorageCalls<'a> {
     /// The name of the batch of this handler: the token of the process and its number, so
     /// that two processes, or one relaunched after a cut, never take the same.
     pub(crate) fn batch_name(&mut self) -> String {
-        format!(
-            "b{:0width$x}-{}",
-            process_token(),
-            self.batch_number(),
-            width = TOKEN_DIGITS
-        )
+        batch_name_of(process_token(), self.batch_number())
     }
 }
 
@@ -984,6 +979,18 @@ const TEMP_SUFFIX: &str = "t3dd-writing";
 /// The suffix of a resume record.
 const RECORD_SUFFIX: &str = "record";
 
+/// The name of a batch: the token of its process and its number (`b<token>-<number>`).
+fn batch_name_of(token: u128, number: u64) -> String {
+    format!("b{token:0width$x}-{number}", width = TOKEN_DIGITS)
+}
+
+/// The name of the temporary of the file named `file` in the batch `batch`, written beside it
+/// (`.<file>.<batch>.t3dd-writing`): the one writing of that name, which
+/// `TEMPORARY_NAME_EXTRA_BYTES` measures.
+fn temporary_name(file: &str, batch: &str) -> String {
+    format!(".{file}.{batch}.{TEMP_SUFFIX}")
+}
+
 /// Whether `name` is the name of a temporary of a write (`.<file>.<batch>.t3dd-writing`).
 pub(crate) fn is_temporary(name: &str) -> bool {
     name.strip_suffix(TEMP_SUFFIX)
@@ -994,6 +1001,40 @@ pub(crate) fn is_temporary(name: &str) -> bool {
 const RECORD_FORMAT: &str = "t3dd.persist-record.v1";
 /// Fixed (format): the digits of the number of a kept copy, so that copies sort by name.
 const COPY_DIGITS: usize = 8;
+
+/// Fixed (format): the most decimal digits of the number of a batch (a `u64`).
+const BATCH_NUMBER_DIGITS_MOST: usize = u64::MAX.ilog10() as usize + 1;
+
+/// The most bytes a write adds to the name of a file for its temporary, written beside it
+/// (`.<file>.<batch>.t3dd-writing`, the batch `b<token>-<number>`): a caller that bounds the
+/// names of the files it writes leaves this room (a save of a scene, `scene.path_too_long`).
+pub const TEMPORARY_NAME_EXTRA_BYTES: usize = ".".len()
+    + ".b".len()
+    + TOKEN_DIGITS
+    + "-".len()
+    + BATCH_NUMBER_DIGITS_MOST
+    + ".".len()
+    + TEMP_SUFFIX.len();
+
+/// The longest text form of a root (`StorageRoot::as_str`).
+const fn longest_root() -> usize {
+    let roots = StorageRoot::ALL;
+    let mut rest: &[StorageRoot] = &roots;
+    let mut longest = 0;
+    while let [root, tail @ ..] = rest {
+        if root.as_str().len() > longest {
+            longest = root.as_str().len();
+        }
+        rest = tail;
+    }
+    longest
+}
+
+/// The most bytes the path of a kept copy of a file, under the root `Backup`, adds to the path
+/// of the file under its own root (`copies/<root>/<path>/<number>`): a caller that bounds the
+/// paths of the files it writes leaves this room too.
+pub const COPY_PATH_EXTRA_BYTES: usize =
+    COPIES_FOLDER.len() + "/".len() + longest_root() + "/".len() + "/".len() + COPY_DIGITS;
 
 /// The number drawn for the next batch of this process.
 static NEXT_BATCH: AtomicU64 = AtomicU64::new(1);
@@ -1687,7 +1728,7 @@ pub fn replace_files(
     // 1. Temporaries, locked until the end of the batch.
     let mut lines = Vec::with_capacity(files.len());
     for file in files {
-        let temp_name = format!(".{}.{batch}.{TEMP_SUFFIX}", file.path.file_name());
+        let temp_name = temporary_name(file.path.file_name(), &batch);
         let temp = file
             .path
             .sibling(&temp_name)
@@ -1811,11 +1852,7 @@ pub(crate) fn write_without_copy(
             return Err(io(error));
         }
     }
-    let temp_name = format!(
-        ".{}.{}.{TEMP_SUFFIX}",
-        file.path.file_name(),
-        storage.batch_name()
-    );
+    let temp_name = temporary_name(file.path.file_name(), &storage.batch_name());
     let temp = file
         .path
         .sibling(&temp_name)
@@ -2938,6 +2975,27 @@ mod tests {
 
     fn path(relative: &str) -> Outcome<StoragePath> {
         StoragePath::new(StorageRoot::Project, relative).ok_or_else(|| "bad path".into())
+    }
+
+    /// The room a write adds to a path, as the writes name their files: a temporary beside the
+    /// file, of the longest batch name, and a kept copy of the highest number, from every root.
+    #[test]
+    fn the_room_a_write_adds_to_a_path_is_its_longest() -> Outcome {
+        // The longest batch, the name of the file itself left out: what the temporary adds.
+        let batch = batch_name_of(u128::MAX, u64::MAX);
+        assert_eq!(temporary_name("", &batch).len(), TEMPORARY_NAME_EXTRA_BYTES);
+        let longest = StorageRoot::ALL
+            .into_iter()
+            .map(|root| -> Outcome<usize> {
+                let file = StoragePath::new(root, "scenes/a.scene.toml").ok_or("a path")?;
+                let copy = copies_folder(&file)
+                    .and_then(|folder| folder.join(&format!("{:0width$}", 1, width = COPY_DIGITS)))
+                    .ok_or("a copy")?;
+                Ok(copy.relative.len() - file.relative.len())
+            })
+            .try_fold(0, |most, extra| extra.map(|extra| most.max(extra)))?;
+        assert_eq!(longest, COPY_PATH_EXTRA_BYTES);
+        Ok(())
     }
 
     /// The bytes of `path`, read at once.

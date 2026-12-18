@@ -49,6 +49,7 @@ mod removed;
 mod revert;
 pub(crate) mod scratch;
 mod siblings;
+mod snapshot;
 mod splice;
 mod store;
 mod syntax_copy;
@@ -68,6 +69,8 @@ pub(crate) use identity::HELD_TWICE;
 pub use read::{DocumentLimits, DocumentRead, DocumentReading};
 pub use removed::{DanglingReference, Removed};
 pub use revert::{LooseReplaced, RevertDiff};
+pub(crate) use snapshot::Take;
+pub use snapshot::{Released, Renewed, SaveSnapshot, SnapshotRoom};
 #[cfg(test)]
 pub(crate) use store::StepCount;
 pub(crate) use store::id_text;

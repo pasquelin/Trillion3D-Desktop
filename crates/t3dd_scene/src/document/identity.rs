@@ -225,14 +225,16 @@ impl Document {
         }
         // Every object of `id` read only again, in one walk; the first is the one the indexes
         // name.
-        let revision = self.revision;
         let mut first = None;
-        for (rank, record) in self.records.iter_mut().enumerate() {
+        for rank in 0..self.records.len() {
+            let Some(record) = self.records.get_mut(rank) else {
+                continue;
+            };
             if record.has(flag::LIVE) && record.id == id {
                 first = first.or(Some(to_u32(rank)));
                 if !record.has(flag::DUPLICATE) {
                     record.flags |= flag::DUPLICATE;
-                    record.revision = revision;
+                    self.touch(to_u32(rank));
                 }
             }
         }
