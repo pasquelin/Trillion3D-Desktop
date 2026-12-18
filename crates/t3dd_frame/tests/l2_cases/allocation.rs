@@ -21,8 +21,8 @@ use t3dd_frame::track::TrackState;
 
 use super::lots::with_refused_track;
 use crate::l2_common::{
-    IMAGE_60, ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service,
-    image_graph, images_made, main_service, service_lots, settle_but_held, within,
+    IMAGE_60, Probe, Rig, STEP_120, ServiceScript, idle_service, images_made, main_service,
+    service_lots, settle_but_held, within,
 };
 
 #[test]
@@ -36,9 +36,7 @@ fn conductor_passages_allocate_nothing() {
         let service = idle_service(&rig.scheduler);
         let b = rig.add_track("l2.alloc_b", Rate::whole(60), false, &second, service);
         let start = rig.conductor.time();
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 90, start));
+        let (_, stage) = rig.add_image_stage(MAIN_OUTPUT, 90, start);
         let mut now = start.0;
         let mut paused = 0_u32;
         let mut play = |rig: &mut Rig, cycles: u64| {
@@ -111,9 +109,8 @@ fn many_tracks_and_stages_allocate_nothing() {
             (name_key("wall"), 60),
             (name_key("side"), 30),
         ] {
-            let images = Arc::new(ImageProbe::default());
-            let graph = image_graph(&rig.scheduler, &images);
-            stages.push(rig.add_stage(name, TestStage::new(graph, hz, start)));
+            let (_, stage) = rig.add_image_stage(name, hz, start);
+            stages.push(stage);
         }
         let mut now = start.0;
         let mut play = |rig: &mut Rig, cycles: u64| {
@@ -168,11 +165,9 @@ fn host_driven_images_allocate_nothing() {
         let (board, _reader) = StatusBoard::new();
         rig.conductor.set_status_board(Some(Box::new(board)));
         let probe = Arc::new(Probe::default());
-        let images = Arc::new(ImageProbe::default());
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.alloc_host", Rate::whole(120), false, &probe, service);
-        let graph = image_graph(&rig.scheduler, &images);
-        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, Nanos(0)));
+        let (images, _) = rig.add_image_stage(MAIN_OUTPUT, 60, Nanos(0));
         let mut image = 0_u64;
         let mut play = |rig: &mut Rig, count: u64| {
             for _ in 0..count {
@@ -248,12 +243,8 @@ fn two_stages_that_skip_allocate_nothing() {
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.alloc_skip", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
-        let master_images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &master_images);
-        let master = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
-        let wall_images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &wall_images);
-        let wall = rig.add_stage(name_key("wall"), TestStage::new(graph, 30, start));
+        let (_, master) = rig.add_image_stage(MAIN_OUTPUT, 120, start);
+        let (wall_images, wall) = rig.add_image_stage(name_key("wall"), 30, start);
         let mut now = start.0;
         // The images of the second stage held now and then: its slots wait, and are taken back.
         // A phase holds for 30 steps once an image of the second stage is out (it is held when
@@ -314,9 +305,7 @@ fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.alloc_added", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        let master = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+        let (images, master) = rig.add_image_stage(MAIN_OUTPUT, 120, start);
         let mut now = start.0;
         for _ in 0..50 {
             now += STEP_120;
@@ -334,9 +323,7 @@ fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
         assert!(rig.conductor.in_flight_of(track));
         let slots = rig.conductor.pipeline_slots(track).map(|(_, slots)| slots);
         // A second stage while they are out: one slot more in the ring.
-        let wall_images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &wall_images);
-        rig.add_stage(name_key("wall"), TestStage::new(graph, 60, start));
+        let (wall_images, _) = rig.add_image_stage(name_key("wall"), 60, start);
         let grown = rig.conductor.pipeline_slots(track).map(|(_, slots)| slots);
         assert_eq!(grown, slots.map(|slots| slots + 1));
         let mut paused = false;
@@ -456,9 +443,7 @@ fn a_service_lot_back_after_an_adding_allocates_nothing() {
         let service = main_service(&rig.scheduler, &script);
         let main = rig.add_track("l2.alloc_service", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+        let _ = rig.add_image_stage(MAIN_OUTPUT, 120, start);
         let mut now = start.0;
         for _ in 0..20 {
             now += STEP_120;
@@ -484,8 +469,7 @@ fn a_service_lot_back_after_an_adding_allocates_nothing() {
             "the state is out"
         );
         // A stage while it is out: one owner more.
-        let graph = image_graph(&rig.scheduler, &Arc::new(ImageProbe::default()));
-        rig.add_stage(name_key("wall"), TestStage::new(graph, 60, start));
+        let _ = rig.add_image_stage(name_key("wall"), 60, start);
         // The lot asked does nothing, which the conductor says once in the journal: the ring of
         // this thread in the journal is made before, as at the first write of any thread.
         t3dd_journal::journal!(
@@ -520,8 +504,7 @@ fn a_service_lot_back_with_its_lists_allocates_nothing() {
         let start = rig.conductor.time();
         // Three stages that take the settings of the outputs: each fills its list of returns.
         for name in ["main", "wall_a", "wall_b"] {
-            let graph = image_graph(&rig.scheduler, &Arc::new(ImageProbe::default()));
-            let output = rig.add_stage(name_key(name), TestStage::new(graph, 120, start));
+            let (_, output) = rig.add_image_stage(name_key(name), 120, start);
             let copies = script.settings.locked().output_born(name);
             if let Some(input) = rig.conductor.image_input(output) {
                 input.copies = copies;
@@ -551,8 +534,7 @@ fn a_service_lot_back_with_its_lists_allocates_nothing() {
         assert!(out, "no lot of service");
         // Stages while it is out, past the first room of the spare lists.
         for name in ["late_a", "late_b", "late_c", "late_d"] {
-            let graph = image_graph(&rig.scheduler, &Arc::new(ImageProbe::default()));
-            rig.add_stage(name_key(name), TestStage::new(graph, 60, start));
+            let _ = rig.add_image_stage(name_key(name), 60, start);
         }
         let given_back = script.given_back.load(Ordering::Acquire);
         let allocations = allocations_of!(|| {
@@ -592,9 +574,7 @@ fn the_gathered_returns_of_the_master_allocate_nothing() {
             service,
         );
         let start = rig.conductor.time();
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+        let (images, stage) = rig.add_image_stage(MAIN_OUTPUT, 120, start);
         let copies = script.settings.locked().output_born("main");
         if let Some(input) = rig.conductor.image_input(stage) {
             input.copies = copies;

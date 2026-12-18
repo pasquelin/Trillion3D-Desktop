@@ -76,6 +76,40 @@ impl ExternalClockSource for TestSource {
     }
 }
 
+/// What a test holds of a source it posed: the switches it beats by, the beats it gave.
+pub struct PosedSource {
+    /// Whether it beats.
+    pub beating: Arc<AtomicBool>,
+    /// The beats it gave.
+    pub given: Arc<AtomicU64>,
+    /// The beats it gives at most.
+    pub limit: Arc<AtomicU64>,
+}
+
+/// Poses on the conductor of `rig` a source of the tests, beating every `period` of real time
+/// up to `limit` beats: what the test holds of it.
+pub fn pose_source(rig: &mut Rig, period: Duration, limit: u64) -> PosedSource {
+    let posed = PosedSource {
+        beating: Arc::new(AtomicBool::new(true)),
+        given: Arc::new(AtomicU64::new(0)),
+        limit: Arc::new(AtomicU64::new(limit)),
+    };
+    let source = TestSource {
+        clock: rig.scheduler.clock(),
+        beating: Arc::clone(&posed.beating),
+        given: Arc::clone(&posed.given),
+        limit: Arc::clone(&posed.limit),
+        period,
+    };
+    if let Err(error) = rig
+        .conductor
+        .set_clock_source(&rig.scheduler, Box::new(source))
+    {
+        panic!("{error}");
+    }
+    posed
+}
+
 /// The settings of a loop driven by a source. The source of the tests beats far faster in
 /// real time than its cadence says: a lot may cover many beats, and no lag is dropped.
 pub fn external() -> FrameSettings {

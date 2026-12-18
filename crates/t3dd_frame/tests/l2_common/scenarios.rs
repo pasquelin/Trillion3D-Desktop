@@ -143,12 +143,8 @@ pub fn recorded(settings: &FrameSettings) -> Recorded {
     let service = idle_service(&rig.scheduler);
     let track = rig.add_track("l2.recorded", Rate::whole(120), false, &probe, service);
     let start = rig.conductor.time();
-    let quick = Arc::new(ImageProbe::default());
-    let graph = image_graph(&rig.scheduler, &quick);
-    rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 144, start));
-    let long = Arc::new(ImageProbe::default());
-    let graph = image_graph(&rig.scheduler, &long);
-    let mut recording = TestStage::new(graph, 60, start);
+    let _ = rig.add_image_stage(MAIN_OUTPUT, 144, start);
+    let (long, mut recording) = rig.image_stage(60, start);
     recording.every_step = true;
     let recorder = rig.add_stage(name_key("recording"), recording);
     let limit = rig.track_clock(track).limits().max_pending_ticks;
@@ -206,9 +202,7 @@ pub fn many_tracks(tracks: u16) -> ManyTracks {
         );
     }
     let start = rig.conductor.time();
-    let images = Arc::new(ImageProbe::default());
-    let graph = image_graph(&rig.scheduler, &images);
-    let mut stage = TestStage::new(graph, 240, start);
+    let (images, mut stage) = rig.image_stage(240, start);
     stage.catch_up = true;
     let output = rig.add_stage(MAIN_OUTPUT, stage);
     ManyTracks {

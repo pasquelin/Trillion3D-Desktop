@@ -2,7 +2,7 @@
 //! silent, the track falls back to real time and says so; it beats again, the track follows
 //! it again.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
@@ -11,10 +11,11 @@ use t3dd_frame::clock::ClockMode;
 use t3dd_frame::clock_source::ClockSourceKind;
 use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT};
 
-use crate::l2_common::source::{FILM, TestSource, cycle_until, external};
-use crate::l2_common::{
-    ImageProbe, Probe, Rig, TestStage, idle_service, image_graph, wait_for, within,
-};
+use crate::l2_common::source::{FILM, cycle_until, external, pose_source};
+use crate::l2_common::{Probe, Rig, idle_service, wait_for, within};
+
+/// The real time between two beats of the sources of these tests.
+const BEAT: Duration = Duration::from_millis(1);
 
 #[test]
 fn external_clock_drives_steps() {
@@ -23,21 +24,7 @@ fn external_clock_drives_steps() {
         let probe = Arc::new(Probe::default());
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.film", FILM, false, &probe, service);
-        let beating = Arc::new(AtomicBool::new(true));
-        let given = Arc::new(AtomicU64::new(0));
-        let source = TestSource {
-            clock: rig.scheduler.clock(),
-            beating: Arc::clone(&beating),
-            given: Arc::clone(&given),
-            limit: Arc::new(AtomicU64::new(48)),
-            period: Duration::from_millis(1),
-        };
-        if let Err(error) = rig
-            .conductor
-            .set_clock_source(&rig.scheduler, Box::new(source))
-        {
-            panic!("{error}");
-        }
+        let source = pose_source(&mut rig, BEAT, 48);
         // One step per beat: the track's rate is the source's.
         cycle_until(&mut rig, |rig| {
             rig.conductor
@@ -50,9 +37,9 @@ fn external_clock_drives_steps() {
         assert!(state.is_some_and(|state| !state.standing.lost
             && state.standing.kind == ClockSourceKind::Test
             && state.standing.cadence == FILM));
-        assert_eq!(given.load(Ordering::Acquire), 48);
+        assert_eq!(source.given.load(Ordering::Acquire), 48);
         assert_eq!(rig.track_clock(track).dropped().events, 0);
-        beating.store(false, Ordering::Release);
+        source.beating.store(false, Ordering::Release);
     });
 }
 
@@ -63,21 +50,7 @@ fn clock_source_loss_falls_back_visibly() {
         let probe = Arc::new(Probe::default());
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.film", FILM, false, &probe, service);
-        let beating = Arc::new(AtomicBool::new(true));
-        let given = Arc::new(AtomicU64::new(0));
-        let source = TestSource {
-            clock: rig.scheduler.clock(),
-            beating: Arc::clone(&beating),
-            given: Arc::clone(&given),
-            limit: Arc::new(AtomicU64::new(u64::MAX)),
-            period: Duration::from_millis(1),
-        };
-        if let Err(error) = rig
-            .conductor
-            .set_clock_source(&rig.scheduler, Box::new(source))
-        {
-            panic!("{error}");
-        }
+        let source = pose_source(&mut rig, BEAT, u64::MAX);
         let mode = |rig: &Rig| rig.track_clock(track).mode();
         cycle_until(&mut rig, |rig| {
             rig.conductor
@@ -86,7 +59,7 @@ fn clock_source_loss_falls_back_visibly() {
         });
         assert_eq!(mode(&rig), ClockMode::External);
         // Silent for more than four periods of the source: lost, the track runs in real time.
-        beating.store(false, Ordering::Release);
+        source.beating.store(false, Ordering::Release);
         cycle_until(&mut rig, |rig| {
             rig.conductor
                 .clock_source()
@@ -108,7 +81,7 @@ fn clock_source_loss_falls_back_visibly() {
             "the steps go on in real time"
         );
         // The source beats again: the track follows it again.
-        beating.store(true, Ordering::Release);
+        source.beating.store(true, Ordering::Release);
         cycle_until(&mut rig, |rig| {
             rig.conductor
                 .clock_source()
@@ -121,7 +94,7 @@ fn clock_source_loss_falls_back_visibly() {
             (0..played.len() as u64).collect::<Vec<_>>(),
             "no step lost nor doubled"
         );
-        beating.store(false, Ordering::Release);
+        source.beating.store(false, Ordering::Release);
     });
 }
 
@@ -139,20 +112,7 @@ fn clock_source_loss_counts_from_its_pose() {
         wait_for("300 ms since the last cycle", || {
             clock.now().saturating_since(last).0 > 300_000_000
         });
-        let beating = Arc::new(AtomicBool::new(true));
-        let source = TestSource {
-            clock,
-            beating: Arc::clone(&beating),
-            given: Arc::new(AtomicU64::new(0)),
-            limit: Arc::new(AtomicU64::new(u64::MAX)),
-            period: Duration::from_millis(1),
-        };
-        if let Err(error) = rig
-            .conductor
-            .set_clock_source(&rig.scheduler, Box::new(source))
-        {
-            panic!("{error}");
-        }
+        let source = pose_source(&mut rig, BEAT, u64::MAX);
         rig.settle(clock.now());
         cycle_until(&mut rig, |rig| {
             rig.conductor
@@ -165,7 +125,7 @@ fn clock_source_loss_counts_from_its_pose() {
                 .clock_source()
                 .is_some_and(|state| state.tally.losses == 0 && !state.standing.lost)
         );
-        beating.store(false, Ordering::Release);
+        source.beating.store(false, Ordering::Release);
     });
 }
 
@@ -180,32 +140,16 @@ fn external_beats_pace_the_images() {
         };
         let mut rig = Rig::new(2, &settings);
         let probe = Arc::new(Probe::default());
-        let images = Arc::new(ImageProbe::default());
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.film", FILM, false, &probe, service);
         // The stage's own schedule is an image a second: its images come from the beats.
         let start = rig.conductor.time();
-        let graph = image_graph(&rig.scheduler, &images);
-        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 1, start));
-        let beating = Arc::new(AtomicBool::new(true));
-        let limit = Arc::new(AtomicU64::new(0));
-        let source = TestSource {
-            clock: rig.scheduler.clock(),
-            beating: Arc::clone(&beating),
-            given: Arc::new(AtomicU64::new(0)),
-            limit: Arc::clone(&limit),
-            period: Duration::from_millis(1),
-        };
-        if let Err(error) = rig
-            .conductor
-            .set_clock_source(&rig.scheduler, Box::new(source))
-        {
-            panic!("{error}");
-        }
+        let (images, _) = rig.add_image_stage(MAIN_OUTPUT, 1, start);
+        let source = pose_source(&mut rig, BEAT, 0);
         // One beat at a time, each let go once the image of the one before came back: one
         // image a beat, whatever the load of the machine.
         for beat in 1..=48_u64 {
-            limit.store(beat, Ordering::Release);
+            source.limit.store(beat, Ordering::Release);
             cycle_until(&mut rig, |rig| {
                 rig.conductor
                     .clock_source()
@@ -222,7 +166,7 @@ fn external_beats_pace_the_images() {
                 .clock_source()
                 .is_some_and(|state| state.tally.losses == 0)
         );
-        beating.store(false, Ordering::Release);
+        source.beating.store(false, Ordering::Release);
     });
 }
 
@@ -231,12 +175,10 @@ fn external_track_without_a_source_keeps_its_images() {
     within(|| {
         let mut rig = Rig::new(2, &external());
         let probe = Arc::new(Probe::default());
-        let images = Arc::new(ImageProbe::default());
         let service = idle_service(&rig.scheduler);
         let _track = rig.add_track("l2.film", FILM, false, &probe, service);
         let start = rig.conductor.time();
-        let graph = image_graph(&rig.scheduler, &images);
-        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+        let (images, _) = rig.add_image_stage(MAIN_OUTPUT, 120, start);
         // No source posed: the stage keeps its own schedule (amendment 9, point 18).
         rig.play_steps(start, 0, 10);
         assert!(
@@ -252,32 +194,17 @@ fn track_added_during_a_loss_keeps_the_images() {
     within(|| {
         let mut rig = Rig::new(2, &external());
         let probe = Arc::new(Probe::default());
-        let images = Arc::new(ImageProbe::default());
         let service = idle_service(&rig.scheduler);
         let _first = rig.add_track("l2.film", FILM, false, &probe, service);
         let start = rig.conductor.time();
-        let graph = image_graph(&rig.scheduler, &images);
-        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
-        let beating = Arc::new(AtomicBool::new(true));
-        let source = TestSource {
-            clock: rig.scheduler.clock(),
-            beating: Arc::clone(&beating),
-            given: Arc::new(AtomicU64::new(0)),
-            limit: Arc::new(AtomicU64::new(u64::MAX)),
-            period: Duration::from_millis(1),
-        };
-        if let Err(error) = rig
-            .conductor
-            .set_clock_source(&rig.scheduler, Box::new(source))
-        {
-            panic!("{error}");
-        }
+        let (images, _) = rig.add_image_stage(MAIN_OUTPUT, 120, start);
+        let source = pose_source(&mut rig, BEAT, u64::MAX);
         cycle_until(&mut rig, |rig| {
             rig.conductor
                 .clock_source()
                 .is_some_and(|state| state.beats >= 3)
         });
-        beating.store(false, Ordering::Release);
+        source.beating.store(false, Ordering::Release);
         cycle_until(&mut rig, |rig| {
             rig.conductor
                 .clock_source()
@@ -292,13 +219,13 @@ fn track_added_during_a_loss_keeps_the_images() {
         let made = images.images_count();
         cycle_until(&mut rig, |_| images.images_count() >= made + 5);
         // The source beats again: the late track follows it too.
-        beating.store(true, Ordering::Release);
+        source.beating.store(true, Ordering::Release);
         cycle_until(&mut rig, |rig| {
             rig.conductor
                 .clock_source()
                 .is_some_and(|state| state.tally.restorations == 1)
         });
         assert_eq!(mode(&rig), ClockMode::External);
-        beating.store(false, Ordering::Release);
+        source.beating.store(false, Ordering::Release);
     });
 }
