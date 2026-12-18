@@ -818,13 +818,14 @@ impl Rig {
     /// What the cycle did.
     pub fn cycle_then_back(&mut self, now: Nanos) -> CycleReport {
         let report = self.cycle(now);
-        self.wait_lots_back();
+        self.wait_lots_back("the lots back");
         report
     }
 
     /// Waits until every lot in flight came back, without a cycle: none is taken back yet.
-    pub fn wait_lots_back(&self) {
-        wait_for("the lots back", || {
+    /// `what` names the wait in the message of a test that waits too long.
+    pub fn wait_lots_back(&self, what: &str) {
+        wait_for(what, || {
             self.conductor.lots_back() >= self.conductor.in_flight()
         });
     }

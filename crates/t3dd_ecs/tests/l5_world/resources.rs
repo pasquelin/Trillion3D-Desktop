@@ -14,6 +14,7 @@ use t3dd_settings::test_support::registry_of_sets;
 use t3dd_settings::{FactSet, FieldIndex, SettingValue, SettingsPublisher};
 use t3dd_tasks::NodeRank;
 
+use crate::apply::one_round;
 use crate::game_settings::{GameSettings, ViewSettings, track_delta};
 use crate::support::{Clock, Ping, Score, world};
 
@@ -144,11 +145,9 @@ fn a_step_that_only_emits_events_has_written() -> Outcome {
     // A system that only emits an event: its readers have something to read.
     world.open_step(step(15), crate::track::next(&world))?;
     world.enter_node(WorldVersion(16))?;
-    world.begin_writes(writer, 1)?;
-    world.write_deferred(writer, 0, 0, &mut |deferred| {
+    one_round(&mut world, writer, &mut |deferred| {
         deferred.emit(Ping { value: 1 });
     })?;
-    world.write_queued_now()?;
     assert!(world.written_in(step(15), &ran()));
     // An event ranged at node 1 (`world.event.add`) alone, too.
     world.open_step(step(20), crate::track::next(&world))?;
@@ -448,9 +447,7 @@ fn the_room_of_lanes_and_events_is_counted_and_given_back() -> Outcome {
             world.set_lanes(1)?;
             let writer = world.add_writer(SystemId(NodeRank(1)))?;
             world.add_event_reader::<Ping>("test.reader")?;
-            world.begin_writes(writer, 1)?;
-            world.write_deferred(writer, 0, 0, f)?;
-            world.write_queued_now()?;
+            one_round(&mut world, writer, f)?;
             let before = world.status()?.resident_bytes;
             let mut report = t3dd_alloc::TrimReport::new();
             world.trim(t3dd_alloc::TrimScope::All, &mut report)?;

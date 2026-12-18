@@ -1286,7 +1286,7 @@ pub(crate) fn run_retirement(shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::Ordering;
-    use t3dd_topology::CpuTopology;
+    use t3dd_topology::test_support::one_level_machine;
 
     use t3dd_base::NanoDuration;
 
@@ -1491,9 +1491,7 @@ mod tests {
     /// point 1 (e)).
     #[test]
     fn stop_here_frees_the_retired_graphs_on_its_thread() {
-        let Ok(topology) = CpuTopology::given_one_level(1) else {
-            panic!("no topology");
-        };
+        let topology = one_level_machine(1);
         let Ok(scheduler) =
             start_without_workers(&topology, Box::new(crate::threads::NativeThreads))
         else {
@@ -1523,9 +1521,7 @@ mod tests {
     ) {
         let mut config = SchedulerConfig::for_tests(0, 1);
         config.service_helps_frame = crate::participant::Choice::On;
-        let Ok(topology) = CpuTopology::given_one_level(2) else {
-            panic!("no topology");
-        };
+        let topology = one_level_machine(2);
         let Ok(scheduler) =
             Scheduler::start_with(&config, &topology, Box::new(crate::threads::NativeThreads))
         else {

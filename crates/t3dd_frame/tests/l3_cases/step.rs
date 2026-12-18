@@ -205,6 +205,7 @@ fn paused_run_never_opens_step() {
 
 /// Checks that the world of `track` came back out of its step, a binding of its storage free to
 /// take again, and the track paused: the end of a run that stopped inside its step.
+#[track_caller]
 fn assert_paused_out_of_step(rig: &mut Rig, track: t3dd_base::TrackId) {
     let lot = rig.home_lot(track);
     assert!(lot.world.step().is_none());

@@ -349,15 +349,11 @@ fn an_upload_reaches_the_reference_as_written() {
 
 /// A texture of 3 × 2 texels of four bytes on `device`, a source and a destination of copies.
 fn copied_texture(device: &GpuDevice) -> TextureId {
-    let desc = TextureDesc {
-        width: 3,
-        height: 2,
-        usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
-        ..texture_desc(4)
-    };
-    device
-        .create_texture(&desc, None)
-        .unwrap_or_else(|error| panic!("a texture: {error}"))
+    crate::commands::read::tests::texture_of(
+        device,
+        [3, 2],
+        TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+    )
 }
 
 /// The bytes of 3 × 2 texels of four bytes, rising from 1: each byte tells its place.

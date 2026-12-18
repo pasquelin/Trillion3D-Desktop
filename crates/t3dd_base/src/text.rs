@@ -412,37 +412,16 @@ pub fn read_signed_decimal(text: &str) -> Option<i64> {
     }
 }
 
-/// The length of the text a `write_text` of this crate put in its room: the one it returns, or
-/// the whole room for a text of fixed length.
-pub(crate) trait WrittenLen {
-    /// The bytes written, in a room of `room` bytes.
-    fn written(self, room: usize) -> usize;
-}
-
-impl WrittenLen for usize {
-    #[inline]
-    fn written(self, _room: usize) -> usize {
-        self
-    }
-}
-
-impl WrittenLen for () {
-    #[inline]
-    fn written(self, room: usize) -> usize {
-        room
-    }
-}
-
 /// Writes to a formatter the text (ASCII, written by this crate) that `write` puts in a room of
-/// `N` bytes on the stack: the `Display` of a type that writes its text form itself. No
-/// allocation.
+/// `N` bytes on the stack, `write` giving its length: the `Display` of a type that writes its
+/// text form itself. No allocation.
 #[inline]
-pub(crate) fn display_written<const N: usize, L: WrittenLen>(
+pub(crate) fn display_written<const N: usize>(
     f: &mut fmt::Formatter<'_>,
-    write: impl FnOnce(&mut [u8; N]) -> L,
+    write: impl FnOnce(&mut [u8; N]) -> usize,
 ) -> fmt::Result {
     let mut out = [0u8; N];
-    let len = write(&mut out).written(N);
+    let len = write(&mut out);
     f.write_str(core::str::from_utf8(&out[..len]).map_err(|_| fmt::Error)?)
 }
 

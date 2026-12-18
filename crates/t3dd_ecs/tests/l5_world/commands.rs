@@ -12,6 +12,7 @@ use t3dd_command::{Registry, command_args};
 use t3dd_ecs::{EcsError, SystemId, World, WriterId};
 use t3dd_tasks::NodeRank;
 
+use crate::apply::one_round;
 use crate::support::{Bundle, Score, world};
 
 /// The digit a system adds to the score.
@@ -223,7 +224,7 @@ fn a_sent_command_that_panics_leaves_the_writers_to_the_world() -> Outcome {
         deferred.send::<game::RunFaultCommand>(DigitArgs { digit: 0 });
         deferred.send::<game::AddDigitCommand>(DigitArgs { digit: 2 });
     })?;
-    crate::apply::one_round(&mut world, writers[1], &mut |deferred| {
+    one_round(&mut world, writers[1], &mut |deferred| {
         deferred.send::<game::AddDigitCommand>(DigitArgs { digit: 7 });
     })?;
     let caught = catch_unwind(AssertUnwindSafe(|| world.drain_sent_commands(&mut sink)));
@@ -254,7 +255,7 @@ fn a_sent_command_cannot_change_the_writers_while_they_drain() -> Outcome {
     let registry = registry()?;
     let mut sink = sink(&registry)?;
     let (mut world, writers) = scored()?;
-    crate::apply::one_round(&mut world, writers[0], &mut |deferred| {
+    one_round(&mut world, writers[0], &mut |deferred| {
         deferred.send::<game::AddWriterCommand>(DigitArgs { digit: 9 });
     })?;
     assert!(world.drain_sent_commands(&mut sink)?);

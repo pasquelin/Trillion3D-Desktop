@@ -9,8 +9,9 @@ use t3dd_base::test_support::{Outcome, allocations_of};
 use super::common::{
     Bench, Fault, Heard, Log, Step, WITNESS_SYSTEM, Witness, ask, behind, closed, command_settings,
     commands, head_of, history, host_facts, install_launch, prepared_host, present, present_now,
-    scheduler, scheduler_of_two_services, scheduler_refusing_preparations, serve, serve_with,
-    served_until, settings_service, switch_and_serve, switch_of, until, values, witness, world,
+    scheduler, scheduler_of_two_services, scheduler_refusing_preparations, serve,
+    serve_until_holds, serve_with, settings_service, switch_and_serve, switch_of, until, values,
+    witness, world,
 };
 use super::offers::{Keeps, Offerer, Seen, Taker};
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -580,7 +581,7 @@ fn a_failed_requirement_leaves_its_dependents_off() -> Outcome {
     let mut ctx = ServiceContext::main(&mut bench.world);
     ask(&bench.host, "child", true, 11)?;
     let off = |host: &ModuleHost, name| host.board().state_of(name) == Some(ModuleState::Off);
-    let both_off = served_until(&mut bench.host, &mut ctx, |host| {
+    let both_off = serve_until_holds(&mut bench.host, &mut ctx, |host| {
         off(host, "brittle") && off(host, "child")
     });
     if !both_off {

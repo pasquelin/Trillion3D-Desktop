@@ -10,8 +10,6 @@
 #![cfg(feature = "engine")]
 
 mod common;
-#[path = "common/documents.rs"]
-mod documents;
 #[path = "common/remarks.rs"]
 mod remarks;
 #[path = "common/written.rs"]
@@ -35,8 +33,8 @@ use t3dd_scene::identity::{
 };
 use t3dd_scene::index::{DocumentIndex, DocumentResolver};
 
-use documents::open_document;
 use remarks::{said, said_at};
+use t3dd_scene::test_support::open_document;
 use t3dd_scene::test_support::{MemoryFiles, tree_of};
 use written::written;
 

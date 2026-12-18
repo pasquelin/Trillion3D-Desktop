@@ -40,9 +40,7 @@ use super::trial::node_names;
 use super::trial::{TestSettings, add_track_in, idle};
 use crate::l2_common::facts::named_session_write;
 use crate::l2_common::settings::TrialTrack;
-use crate::l2_common::{
-    ImageProbe, Rig, STEP_120, TestStage, image_graph, step_lots, wait_for, within, world_of,
-};
+use crate::l2_common::{Rig, STEP_120, step_lots, within, world_of};
 
 /// A system of no work that runs at each step: it keeps the track of a test awake, so that its
 /// steps are played, without a lock nor a trace.
@@ -171,10 +169,7 @@ impl Bench {
     /// at a variable step plays one step per cycle without a stage, which `step` would never
     /// see end.
     fn turn(&mut self) {
-        self.rig.cycle(Nanos(self.now));
-        wait_for("the lots back", || {
-            self.rig.conductor.lots_back() >= self.rig.conductor.in_flight()
-        });
+        self.rig.cycle_then_back(Nanos(self.now));
         self.now += STEP_120;
     }
 
@@ -647,9 +642,7 @@ fn asleep_at_a_variable_step_a_call_is_played_and_the_track_sleeps_again() {
         // Its first step before the stage, one per cycle without one: it falls asleep without
         // a deadline, and a master that draws on demand has nothing to draw for it.
         bench.turn();
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&bench.rig.scheduler, &images);
-        let mut stage = TestStage::new(graph, VARIABLE_IMAGES_HZ, start);
+        let (_, mut stage) = bench.rig.image_stage(VARIABLE_IMAGES_HZ, start);
         stage.rule = OutputRedraw::OnDemand;
         bench.rig.add_stage(MAIN_OUTPUT, stage);
         for _ in 0..VARIABLE_TURNS {

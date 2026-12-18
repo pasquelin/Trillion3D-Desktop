@@ -267,9 +267,7 @@ pub(super) fn bound_task(
     let StageNode::Parallel(mut task) = node else {
         return Err(EcsError::WrongType);
     };
-    let mut binding = world.storage_binding()?;
-    task.bind_to(&mut binding)?;
-    drop(binding);
+    task.bind_to(&mut world.storage_binding()?)?;
     Ok(task)
 }
 

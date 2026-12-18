@@ -11,8 +11,8 @@ use t3dd_base::test_support::{Outcome, TEST_PAUSE};
 
 use super::common::{
     Bench, Heard, Inert, Log, Step, Witness, ask, call, closed, head_of, install_launch,
-    open_thread, place, present, put_facts, result, scheduler, serve, serve_until, serve_with,
-    settings_service, until, witness, world,
+    open_thread, place, present, put_facts, result, scheduler, serve, serve_until,
+    serve_until_with, serve_with, settings_service, until, witness, world,
 };
 use t3dd_base::EngineError;
 use t3dd_command::{CallRequest, EVENT_PAYLOAD_WORDS, Registry};
@@ -354,13 +354,15 @@ const NEEDY_INVOCATION: u64 = 331;
 fn needy_blocked(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> Outcome<SettingsService> {
     let mut service = settings_service(&[], &[], FactSet::new(), &[])?;
     ask(host, "needy", true, NEEDY_INVOCATION)?;
-    assert!(until(|| {
-        serve_with(host, ctx, &mut service);
-        host.board().state_of("needy")
-            == Some(ModuleState::Blocked {
-                capability: NEEDED_FACT,
-            })
-    }));
+    assert!(serve_until_with(
+        host,
+        ctx,
+        &mut service,
+        "needy",
+        ModuleState::Blocked {
+            capability: NEEDED_FACT,
+        }
+    ));
     Ok(service)
 }
 
@@ -477,10 +479,13 @@ fn a_fact_that_comes_during_the_preparation_wakes_its_module() -> Outcome {
     let mut service = settings_service(&[], &[], FactSet::new(), &[])?;
     ask(&bench.host, "needy", true, NEEDY_INVOCATION)?;
     // The preparation is posted on the facts of now, without the one it needs.
-    assert!(until(|| {
-        serve_with(&mut bench.host, &mut ctx, &mut service);
-        bench.host.board().state_of("needy") == Some(ModuleState::Starting)
-    }));
+    assert!(serve_until_with(
+        &mut bench.host,
+        &mut ctx,
+        &mut service,
+        "needy",
+        ModuleState::Starting
+    ));
     // The fact comes before the host takes the outcome of that preparation.
     fact_comes_then_on(&mut bench.host, &mut ctx, &mut service, &bench.commands);
     assert_eq!(LATE_LOG.of(Step::Install), ["needy"]);
@@ -745,10 +750,12 @@ fn the_gate_says_a_module_starting() -> Outcome {
     assert_eq!(state(&commands)?, Some(t3dd_command::codes::MODULE_OFF));
     let held = SLOW_LATCH.held();
     ask(&host, "pinged", true, NEEDY_INVOCATION)?;
-    assert!(until(|| {
-        serve(&mut host, &mut ctx);
-        host.board().state_of("pinged") == Some(ModuleState::Starting)
-    }));
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "pinged",
+        ModuleState::Starting
+    ));
     let starting = call(&commands, CallRequest::json("pinged.get_state", "{}"))?;
     assert_eq!(
         starting.error_code(),

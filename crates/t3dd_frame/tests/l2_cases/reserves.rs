@@ -178,7 +178,7 @@ fn lockstep_track_added_before_its_stage_follows_it() {
             rig.cycle(start);
             images.images_count() >= 20
         });
-        rig.wait_lots_back();
+        rig.wait_lots_back("the lots back");
         let seen = images.images.locked().clone();
         assert!(seen.iter().all(|image| image.ticks() == 2), "{seen:?}");
     });

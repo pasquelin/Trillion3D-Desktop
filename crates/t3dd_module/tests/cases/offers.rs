@@ -13,7 +13,7 @@ use t3dd_base::test_support::{Outcome, TEST_RUN_LIMIT};
 use super::common::{
     Bench, Heard, Inert, ask, behind, closed, commands, grace_service, head_of, install_launch,
     long_grace_ms, open_thread, past, place, points_with_work, prepared_host, present, scheduler,
-    serve, serve_until, serve_until_with, serve_with, served_until, short_grace_ms,
+    serve, serve_until, serve_until_holds, serve_until_with, serve_with, short_grace_ms,
     switch_and_serve, switch_and_serve_with, switch_of, until, values, world,
 };
 use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
@@ -495,10 +495,14 @@ fn a_taker_waiting_for_a_blocked_supplier_lets_the_node_rest() -> Outcome {
     let mut bench = Bench::prepared(&[&P_STUCK_OFFERER, &P_STUCK_TAKER], false)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     ask(&bench.host, "stuck_window", true, 7)?;
-    assert!(served_until(&mut bench.host, &mut ctx, |host| matches!(
-        host.board().state_of("stuck_ring"),
-        Some(ModuleState::Blocked { .. })
-    )));
+    assert!(serve_until_holds(
+        &mut bench.host,
+        &mut ctx,
+        |host| matches!(
+            host.board().state_of("stuck_ring"),
+            Some(ModuleState::Blocked { .. })
+        )
+    ));
     for _ in 0..SERVICE_POINTS_TO_SETTLE {
         if !bench.host.board().pending() {
             break;

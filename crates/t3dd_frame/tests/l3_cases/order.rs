@@ -211,11 +211,15 @@ fn system_splitting_a_family_is_refused() {
 #[test]
 fn order_cycle_in_a_phase_is_refused() {
     within(|| {
-        assert_refused_naming(
-            &[StepSystem::core(&P), StepSystem::core(&Q)],
-            codes::ORDER_CYCLE,
-            &["trial.p"],
-            "a cycle of order in a phase is refused",
+        // The search of the cycle may name either member: one of the two is enough.
+        let Err(error) = try_assemble(&[StepSystem::core(&P), StepSystem::core(&Q)]) else {
+            panic!("a cycle of order in a phase is refused");
+        };
+        assert_eq!(error.code, codes::ORDER_CYCLE);
+        let text = error.to_string();
+        assert!(
+            text.contains("trial.p") || text.contains("trial.q"),
+            "the refusal names a member of the cycle: {text}"
         );
     });
 }

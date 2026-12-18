@@ -10,8 +10,8 @@ use t3dd_command::{DocumentAccess, GestureId, StepGroup};
 use t3dd_scene::edit::Edit;
 use t3dd_scene::migrate::MigrationRegistry;
 
-use super::documents::open_document;
 use super::{BOUNDS, Bench, CRATE, CRATE_2, Crate, FLOOR, LAMP, MASS, ROOM, field, types};
+use t3dd_scene::test_support::open_document;
 
 /// The room with `from` written `to`, open for edition.
 fn room_with(from: &str, to: &str) -> Outcome<Bench> {

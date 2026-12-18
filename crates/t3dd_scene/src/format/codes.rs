@@ -44,18 +44,20 @@ t3dd_base::error_codes! {
     pub FILE_TOO_LARGE = "scene.file_too_large";
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "engine"))]
 mod tests {
-    /// Every code list of the crate, side by side: a new `error_codes!` list joins it.
-    const LISTS: [&[&t3dd_base::ErrorCode]; 8] = [
+    /// Every code list of the crate, side by side: a new list of codes joins it.
+    const LISTS: [&[&t3dd_base::ErrorCode]; 10] = [
         crate::compose::codes::ALL,
         crate::diff::codes::ALL,
         crate::document::codes::ALL,
+        crate::edit::codes::ALL,
         super::ALL,
         crate::identity::codes::ALL,
         crate::index::codes::ALL,
         crate::migrate::codes::ALL,
         crate::project::codes::ALL,
+        crate::save::codes::ALL,
     ];
 
     #[test]

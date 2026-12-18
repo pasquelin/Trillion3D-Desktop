@@ -2596,14 +2596,24 @@ mod tests {
         );
     }
 
-    /// The runs and the skips of node `name` of the graph of `slot`.
-    fn counts(scheduler: &Scheduler, slot: crate::graph::GraphSlot, name: &str) -> (u64, u64) {
+    /// The reading of node `name` of the graph of `slot`.
+    fn node_named(
+        scheduler: &Scheduler,
+        slot: crate::graph::GraphSlot,
+        name: &str,
+    ) -> crate::graph::NodeReading {
         let Ok(nodes) = scheduler.graph_nodes(slot) else {
             panic!("the graph is read");
         };
         let Some(node) = nodes.into_iter().find(|node| node.name == name) else {
             panic!("no node `{name}`");
         };
+        node
+    }
+
+    /// The runs and the skips of node `name` of the graph of `slot`.
+    fn counts(scheduler: &Scheduler, slot: crate::graph::GraphSlot, name: &str) -> (u64, u64) {
+        let node = node_named(scheduler, slot, name);
         (node.activity.runs, node.activity.skips)
     }
 
@@ -2670,12 +2680,7 @@ mod tests {
         );
         assert_eq!(counts(&scheduler, slot, "takes"), (1, 0));
         assert_eq!(counts(&scheduler, slot, "whole"), (0, 1));
-        let Ok(nodes) = scheduler.graph_nodes(slot) else {
-            panic!("the graph is read");
-        };
-        let Some(whole) = nodes.into_iter().find(|node| node.name == "whole") else {
-            panic!("no node `whole`");
-        };
+        let whole = node_named(&scheduler, slot, "whole");
         assert_eq!(
             (whole.activity.last_run_ns, whole.activity.total_ns),
             (Some(0), None),

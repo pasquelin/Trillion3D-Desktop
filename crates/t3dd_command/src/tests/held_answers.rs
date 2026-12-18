@@ -334,18 +334,6 @@ fn queued(registry: &Registry, source: &mut CallSource, name: &str) -> Outcome<I
     }
 }
 
-/// What a call of `name` answers at once, at the gate.
-fn answered_now(
-    registry: &Registry,
-    source: &mut CallSource,
-    name: &str,
-) -> Outcome<Box<Envelope>> {
-    match registry.call(source, CallRequest::json(name, "{}")) {
-        CallTicket::Ready(envelope) => Ok(envelope),
-        CallTicket::Queued(_) => Err("queued for a boundary".into()),
-    }
-}
-
 /// The value of the result of `envelope`.
 fn value_of(envelope: &Envelope) -> Outcome<i64> {
     Ok(envelope
@@ -468,13 +456,10 @@ fn a_dry_run_reads_the_owner_state() -> Outcome {
     let registry = holder_registry()?;
     let mut held = Held::open(&registry, 0)?;
     // Judged at the boundary that lends the cell: its plan reads it, and nothing is marked.
-    let call = match registry.call(
+    let call = crate::test_support::queued(registry.call(
         &mut held.source,
         CallRequest::json("holder.cell.set", "{}").dry_run(),
-    ) {
-        CallTicket::Queued(invocation) => invocation,
-        CallTicket::Ready(envelope) => return Err(format!("answered at once: {envelope:?}").into()),
-    };
+    ));
     held.step(&registry);
     let answer = held.final_answer(&registry, call)?;
     let plan = answer.result_as::<Plan>().ok_or("a plan")?;
@@ -489,7 +474,7 @@ fn owner_state_absent_off_the_boundary() -> Outcome {
     let jobs = held_jobs(&registry);
     let mut held = Held::open(&registry, LOOP_PLACES)?;
     // At the gate: nothing lent.
-    let read = answered_now(&registry, &mut held.source, "holder.cell.get")?;
+    let read = called_at_once(&registry, &mut held.source, "holder.cell.get", "{}")?;
     assert_eq!(value_of(&read)?, 0, "{read:?}");
     // At a boundary whose holder lends nothing: the command finds no cell.
     let call = queued(&registry, &mut held.source, "holder.cell.set")?;
@@ -497,7 +482,7 @@ fn owner_state_absent_off_the_boundary() -> Outcome {
     let answer = held.final_answer(&registry, call)?;
     assert_eq!(answer.error_code(), Some(codes::UNAVAILABLE), "{answer:?}");
     // No answer is held at the gate.
-    let refused = answered_now(&registry, &mut held.source, "holder.answer.wait_now")?;
+    let refused = called_at_once(&registry, &mut held.source, "holder.answer.wait_now", "{}")?;
     assert_eq!(
         refused.error_code(),
         Some(codes::UNAVAILABLE),
@@ -535,16 +520,13 @@ fn owner_state_absent_off_the_boundary() -> Outcome {
     let answer = held.final_answer(&registry, call)?;
     assert_eq!(answer.error_code(), Some(codes::UNAVAILABLE), "{answer:?}");
     // In a batch, at the boundary that lends the cell: its steps find none.
-    let call = match registry.call(
+    let call = crate::test_support::queued(registry.call(
         &mut held.source,
         CallRequest::json(
             crate::batch::RUN_BATCH,
             r#"{"return":[0],"steps":[{"name":"holder.cell.set","args":{}}]}"#,
         ),
-    ) {
-        CallTicket::Queued(invocation) => invocation,
-        CallTicket::Ready(envelope) => return Err(format!("answered at once: {envelope:?}").into()),
-    };
+    ));
     held.step(&registry);
     let answer = held.final_answer(&registry, call)?;
     let batch = answer

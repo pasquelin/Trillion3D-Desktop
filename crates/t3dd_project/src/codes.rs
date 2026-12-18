@@ -1,7 +1,9 @@
 //! The error codes of the domain `project`, owned by the `t3dd` tool, whose `project.*`
-//! commands this crate answers.
+//! commands this crate answers. No host registers them (no host links this crate): the
+//! codes alone are listed, in `ALL`, without the descriptions a registry would show.
 
 t3dd_base::error_codes! {
+    codes ALL;
     /// A file of the project could not be read or written.
     pub IO_FAILED = "project.io_failed";
     /// The manifest of the game cannot be read as a manifest, or a key has the wrong type.

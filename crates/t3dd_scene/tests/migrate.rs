@@ -7,8 +7,6 @@
 #![cfg(feature = "engine")]
 
 mod common;
-#[path = "common/documents.rs"]
-mod documents;
 #[path = "common/remarks.rs"]
 mod remarks;
 #[path = "common/written.rs"]
@@ -22,8 +20,8 @@ use t3dd_scene::migrate::{
     StepAction, ValueOp, codes as migrate_codes,
 };
 
-use documents::{open_document, read_document};
 use remarks::{said, said_at};
+use t3dd_scene::test_support::{open_document, read_document};
 
 use common::types::{
     Body, Crate, EffectInstance, Kind, Lamp, LampMode, Placement, Records, SECOND_OBJECT, STEPS,

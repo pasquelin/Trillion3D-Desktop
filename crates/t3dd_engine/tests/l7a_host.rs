@@ -506,7 +506,7 @@ fn foundation_settings_take_effect_at_the_next_lot() {
         &default,
     );
     // Journal: its file, at once.
-    let (file, _) = project.journal_file();
+    let file = project.root().join("journal.log");
     set_done(&mut host, JournalSettings::FILE_NAME, &text(&file));
     t3dd_journal::journal!(warn, t3dd_engine::CHANNEL, "a record of the test");
     // Drained by a task of the service the next lot posts.

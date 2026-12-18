@@ -27,13 +27,7 @@ fn play_stamp_set_by_gate() -> Outcome {
     track.step(&registry);
     let _ = drain(&registry);
     // The agent binds itself to the player 1, then moves; the interface moves as player 0.
-    let bound = registry
-        .call(
-            &mut agent,
-            CallRequest::json("play.binding.set", "{\"player\":1}"),
-        )
-        .ready()
-        .ok_or("now")?;
+    let bound = called_at_once(&registry, &mut agent, "play.binding.set", "{\"player\":1}")?;
     assert_eq!(bound.status, Status::Done, "{bound:?}");
     moved(&registry, &mut ui, 2)?;
     moved(&registry, &mut agent, 3)?;
@@ -57,13 +51,7 @@ fn play_stamp_set_by_gate() -> Outcome {
             .contains("\"state\":\"authoritative\"")
     }));
     // A binding to a player the world does not know is refused at once.
-    let refused = registry
-        .call(
-            &mut agent,
-            CallRequest::json("play.binding.set", "{\"player\":40}"),
-        )
-        .ready()
-        .ok_or("now")?;
+    let refused = called_at_once(&registry, &mut agent, "play.binding.set", "{\"player\":40}")?;
     assert_eq!(refused.error_code(), Some(codes::UNKNOWN_PLAYER));
     Ok(())
 }
@@ -280,10 +268,7 @@ fn play_unknown_player_refused() -> Outcome {
         drain(&registry)[0].error_code(),
         Some(codes::UNKNOWN_PLAYER)
     );
-    let said = registry
-        .call(&mut ui, CallRequest::json("play.binding.get", "{}"))
-        .ready()
-        .ok_or("now")?;
+    let said = called_at_once(&registry, &mut ui, "play.binding.get", "{}")?;
     assert!(said.to_json(&registry).contains("\"removed\":true"));
     Ok(())
 }
@@ -357,12 +342,14 @@ fn undeclared_time_base_refused() -> Outcome {
     Ok(())
 }
 
+/// A move of 1, dated by `date`.
+fn move_dated(date: DateTarget) -> CallRequest<'static> {
+    CallRequest::json("demo.move", "{\"dx\":1}").at(date)
+}
+
 /// Calls a move of 1 from `source`, dated by `date`.
 fn moved_at(registry: &Registry, source: &mut CallSource, date: DateTarget) -> CallTicket {
-    registry.call(
-        source,
-        CallRequest::json("demo.move", "{\"dx\":1}").at(date),
-    )
+    registry.call(source, move_dated(date))
 }
 
 /// Calls a move of 1 from `source`, dated by `date`, refused at once: the code of its error.
@@ -371,7 +358,7 @@ fn dated_refusal(
     source: &mut CallSource,
     date: DateTarget,
 ) -> Outcome<Option<t3dd_base::ErrorCode>> {
-    let refused = moved_at(registry, source, date).ready().ok_or("now")?;
+    let refused = request_at_once(registry, source, move_dated(date))?;
     Ok(refused.error_code())
 }
 
@@ -614,17 +601,11 @@ fn recorded_stamp_only_from_a_replay_and_never_the_world() -> Outcome {
     };
     // A live source never names the author of another.
     let mut ui = interface();
-    let refused = registry
-        .call(&mut ui, move_stamped(stamp(PLAYER_0)))
-        .ready()
-        .ok_or("now")?;
+    let refused = request_at_once(&registry, &mut ui, move_stamped(stamp(PLAYER_0)))?;
     assert_eq!(refused.error_code(), Some(codes::PERMISSION_DENIED));
     // A replay never plays as the world.
     let mut replay = CallSource::replay(1, SourceId::live(3), Grants::interface());
-    let refused = registry
-        .call(&mut replay, move_stamped(stamp(PlayerId::WORLD)))
-        .ready()
-        .ok_or("now")?;
+    let refused = request_at_once(&registry, &mut replay, move_stamped(stamp(PlayerId::WORLD)))?;
     assert_eq!(refused.error_code(), Some(codes::UNKNOWN_PLAYER));
     // A script that carries the world's number is refused at its reading.
     let script = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\
@@ -826,13 +807,7 @@ fn players_published_only_when_they_change() -> Outcome {
     );
     track.step(&registry);
     // The new player is known to the bindings at once.
-    let bound = registry
-        .call(
-            &mut ui,
-            CallRequest::json("play.binding.set", "{\"player\":1}"),
-        )
-        .ready()
-        .ok_or("now")?;
+    let bound = called_at_once(&registry, &mut ui, "play.binding.set", "{\"player\":1}")?;
     assert_eq!(bound.status, Status::Done, "{bound:?}");
     Ok(())
 }

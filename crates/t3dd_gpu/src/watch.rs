@@ -1991,16 +1991,20 @@ pub(crate) mod tests {
     }
 
     /// A thread that gives its wake handle, which `device` arms at `point`, then sleeps until
-    /// it is woken.
+    /// it is woken: a park that ends without a wake of the handle sleeps again.
     fn armed_sleeper(device: &GpuDevice, point: TimelinePoint) -> Outcome<Sleeper> {
         let woken = Arc::new(AtomicBool::new(false));
         let (handle_out, handle_in) = mpsc::channel();
         let thread = {
             let woken = Arc::clone(&woken);
             OwnThread::spawn("the sleeper panicked", move || {
-                let sent = handle_out.send(WakeHandle::of_current_thread());
-                thread::park();
-                woken.store(sent.is_ok(), Ordering::SeqCst);
+                let raised = Arc::new(AtomicBool::new(false));
+                let handle = t3dd_frame::test_support::flagged_wake_handle(Arc::clone(&raised));
+                let sent = handle_out.send(handle).is_ok();
+                while sent && !raised.load(Ordering::SeqCst) {
+                    thread::park();
+                }
+                woken.store(sent, Ordering::SeqCst);
             })
         };
         device.arm_wake(point, &handle_in.recv_timeout(TEST_DEVICE_WAIT_LIMIT)?);

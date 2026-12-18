@@ -426,12 +426,12 @@ mod tests {
     /// The web editor's window, in pixels: the zones are laid in it at one pixel to the point.
     const WEB_WINDOW: (u32, u32) = (1440, 900);
 
-    /// The zones of `editor` in the web editor's window, at one pixel to the point.
     /// A window of `size` logical points at `scale`, in pixels.
     fn scaled(size: (f64, f64), scale: f64) -> (u32, u32) {
         ((size.0 * scale) as u32, (size.1 * scale) as u32)
     }
 
+    /// The zones of `editor` in the web editor's window, at one pixel to the point.
     fn arranged(editor: &Editor, sizes: Sizes) -> Zones {
         arrange(WEB_WINDOW, 1.0, editor, sizes)
     }

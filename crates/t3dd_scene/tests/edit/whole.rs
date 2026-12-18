@@ -14,9 +14,9 @@ use t3dd_scene::document::{
 use t3dd_scene::edit::{ChangeKind, Edit, IdentityScope, codes};
 use t3dd_scene::migrate::MigrationRegistry;
 
-use super::documents::open_document;
 use super::written::written;
 use super::{BOUNDS, Bench, CRATE, CRATE_2, FLOOR, LAMP, ROOM, move_to, types};
+use t3dd_scene::test_support::open_document;
 
 /// Applies `edit`, then checks that its undo gives `before` back and its redo the bytes it
 /// made; those bytes.

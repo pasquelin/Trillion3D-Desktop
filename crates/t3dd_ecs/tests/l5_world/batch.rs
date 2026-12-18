@@ -12,6 +12,7 @@ use t3dd_ecs::{
     World,
 };
 
+use crate::apply::one_round;
 use crate::machine;
 use crate::support::{
     Aims, CHUNK_SIZES, Health, Heavy, PartOf, Position, Recorder, Velocity, type_key, types,
@@ -271,11 +272,9 @@ fn origins(origin: BatchOrigin, rows: u32) -> Result<Vec<(AppliedFrom, u32)>, Ec
     let mut batch = light_batch(&world, rows, 10)?;
     apply_all(&mut world, &mut batch, origin)?;
     let writer = world.add_writer(t3dd_ecs::SystemId(t3dd_tasks::NodeRank(1)))?;
-    world.begin_writes(writer, 1)?;
-    world.write_deferred(writer, 0, 0, &mut |deferred| {
+    one_round(&mut world, writer, &mut |deferred| {
         deferred.create(&mut crate::support::Bundle::at(1.0));
     })?;
-    world.write_queued_now()?;
     Ok(seen.applied())
 }
 

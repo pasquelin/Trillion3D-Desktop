@@ -800,7 +800,7 @@ pub fn place(host: &ModuleHost, name: &str) -> Outcome<u64> {
 
 /// Serves until nothing is pending: the rest of the host. Whether it came.
 pub fn rest(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) -> bool {
-    served_until(host, ctx, |host| !host.board().pending())
+    serve_until_holds(host, ctx, |host| !host.board().pending())
 }
 
 /// Serves until `name` is in `state`: whether it came.
@@ -1446,7 +1446,17 @@ impl Bench {
         scheduler: Scheduler,
         values: ModuleHostValues,
     ) -> Outcome<Self> {
-        Self::said_asking(present, true, scheduler, values)
+        Self::said_asking(present, true, scheduler, values, true)
+    }
+
+    /// The bench of `said_on`, its registry reading the deadlines of its commands on a clock of
+    /// its own, not on the clock of the host.
+    pub fn said_on_own_clock(
+        present: &[&'static PresentModule],
+        scheduler: Scheduler,
+        values: ModuleHostValues,
+    ) -> Outcome<Self> {
+        Self::said_asking(present, true, scheduler, values, false)
     }
 
     /// The bench of `present` on the scheduler of the tests, no module asked on: each waits for
@@ -1457,22 +1467,28 @@ impl Bench {
 
     /// The bench of `said_off`, on `scheduler`.
     pub fn said_off_on(present: &[&'static PresentModule], scheduler: Scheduler) -> Outcome<Self> {
-        Self::said_asking(present, false, scheduler, values())
+        Self::said_asking(present, false, scheduler, values(), true)
     }
 
     /// The bench of `present` on `scheduler`, running with `values`, its board published with a
     /// registry of the commands that holds the set `module.*`, so that its events are said: every
-    /// module asked on under `all_on`, none otherwise, the registry attached.
+    /// module asked on under `all_on`, none otherwise, the registry attached. The registry reads
+    /// its deadlines on the clock of the host under `host_clock`, as in the facade, on a clock of
+    /// its own otherwise.
     fn said_asking(
         present: &[&'static PresentModule],
         all_on: bool,
         scheduler: Scheduler,
         values: ModuleHostValues,
+        host_clock: bool,
     ) -> Outcome<Self> {
         let clock = MonotonicClock::start();
         let mut host = ModuleHost::declare(present, NO_MODULES, values, clock)?;
-        // The registry on the clock of the host, as in the facade.
-        let commands = Arc::new(registry_of_board(&host, NO_MODULES, Some(clock))?);
+        let commands = Arc::new(registry_of_board(
+            &host,
+            NO_MODULES,
+            host_clock.then_some(clock),
+        )?);
         prepare_and_attach(&mut host, all_on, &scheduler, &commands, clock)?;
         Ok(Self {
             scheduler,
@@ -1570,9 +1586,9 @@ impl Bench {
         Ok(bench)
     }
 
-    /// Ends the test: the registry let go, the host stopped, the openers `openers` kept by its
-    /// modules let go, the scheduler stopped; whether the board went with the host, nothing left
-    /// holding it.
+    /// Ends the test: the host stopped, the openers `openers` kept by its modules let go, the
+    /// scheduler stopped, then the registry let go; whether the board went with the host, nothing
+    /// left holding it.
     pub fn end(self, openers: &[&KeptOpener]) -> bool {
         let Self {
             scheduler,
@@ -1580,12 +1596,12 @@ impl Bench {
             mut world,
             commands,
         } = self;
-        drop(commands);
         host.stop_all(&mut ServiceContext::main(&mut world), ChangeCause::HostStop);
         for opener in openers {
             drop(opener.take());
         }
         scheduler.stop();
+        drop(commands);
         closed(host)
     }
 
@@ -1620,7 +1636,7 @@ impl Bench {
 }
 
 /// Serves `host` until `done`: whether it came.
-pub fn served_until(
+pub fn serve_until_holds(
     host: &mut ModuleHost,
     ctx: &mut ServiceContext<'_>,
     mut done: impl FnMut(&ModuleHost) -> bool,

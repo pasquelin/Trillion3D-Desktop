@@ -454,15 +454,15 @@ pub fn install_bound(scheduler: &Scheduler, slot: GraphSlot, graph: BoundGraph) 
 /// The names of the nodes of `graph`, already bound, in their ranks, as `scheduler` reads them
 /// once the graph is installed in a slot of its own, given back after; a failure of the test,
 /// said, when the slot, the installation, the reading or the return is refused.
+#[track_caller]
 pub fn installed_names(scheduler: &Scheduler, graph: BoundGraph) -> Vec<&'static str> {
     let slot = reserved_slot(scheduler);
     install_bound(scheduler, slot, graph);
-    let names = scheduler
-        .graph_nodes(slot)
-        .unwrap_or_else(|error| panic!("the nodes of the graph read: {error}"))
-        .iter()
-        .map(|node| node.name)
-        .collect();
+    // Not through a closure: the failure points at the line of the test.
+    let names = match scheduler.graph_nodes(slot) {
+        Ok(nodes) => nodes.iter().map(|node| node.name).collect(),
+        Err(error) => panic!("the nodes of the graph read: {error}"),
+    };
     if let Err(error) = scheduler.release_graph_slot(slot) {
         panic!("the slot of graph is given back: {error}");
     }

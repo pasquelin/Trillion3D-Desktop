@@ -4,8 +4,6 @@
 //! takes its steps per image and the order of the stages again as when a stage is added.
 //! `frame.status` says the name asked beside the stage in effect.
 
-use std::sync::Arc;
-
 use t3dd_base::test_support::name_key;
 use t3dd_command::Registry;
 use t3dd_command::test_support::result_at_once;
@@ -17,7 +15,7 @@ use t3dd_settings::SettingType;
 use super::home_settings::home_settings;
 use super::service::{served, status_registry, two_tracks_of};
 use crate::l2_common::facts::named_session_write;
-use crate::l2_common::{ImageProbe, Rig, TestStage, image_graph, within};
+use crate::l2_common::{Rig, within};
 
 /// Fixed (test): the steps played after each write, enough for a lot of service and a lot of
 /// steps of the main track to come back.
@@ -50,12 +48,9 @@ fn the_phase_master_follows_its_setting_in_play() {
         let (mut rig, main, _) =
             two_tracks_of(&[("frame", FrameOutputSettings::DECL)], |_| {}, None);
         let registry = status_registry(&mut rig);
-        let images = Arc::new(ImageProbe::default());
         let start = rig.conductor.time();
-        let graph = image_graph(&rig.scheduler, &images);
-        let first = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
-        let graph = image_graph(&rig.scheduler, &images);
-        let side = rig.add_stage(name_key("side_stage"), TestStage::new(graph, 30, start));
+        let (_, first) = rig.add_image_stage(MAIN_OUTPUT, 60, start);
+        let (_, side) = rig.add_image_stage(name_key("side_stage"), 30, start);
         assert_eq!(rig.conductor.phase_master(), Some((first, false)));
         name_master(&mut rig, "side_stage");
         served(&mut rig, &[main], start, 0..STEPS);

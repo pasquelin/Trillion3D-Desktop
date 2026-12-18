@@ -25,7 +25,7 @@ use t3dd_topology::test_support::energy_state;
 
 use super::common::{
     Bench, HeldPlaces, KeptOpener, SPENT_LOT, ask, call, present, rest, result, scheduler,
-    scheduler_of_two_services, serve, serve_in, serve_until, served_until, switch_of, until,
+    scheduler_of_two_services, serve, serve_in, serve_until, serve_until_holds, switch_of, until,
     values,
 };
 use t3dd_module::commands::{
@@ -290,12 +290,12 @@ fn handed_past(
     seen: &Seen,
     past: u32,
 ) -> bool {
-    served_until(host, ctx, |_| seen.handed() > past)
+    serve_until_holds(host, ctx, |_| seen.handed() > past)
 }
 
 /// Serves `host` until the module of `seen` was handed exactly `count` ends: whether it came.
 fn handed_to(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>, seen: &Seen, count: u32) -> bool {
-    served_until(host, ctx, |_| seen.handed() == count)
+    serve_until_holds(host, ctx, |_| seen.handed() == count)
 }
 
 /// Serves `host` until the module `name` holds no work posted and not taken back, as
@@ -306,7 +306,7 @@ fn none_in_flight(
     commands: &Registry,
     name: &str,
 ) -> bool {
-    served_until(host, ctx, |_| in_flight(commands, name) == 0)
+    serve_until_holds(host, ctx, |_| in_flight(commands, name) == 0)
 }
 
 static HANDED_SEEN: Seen = Seen::new();
@@ -568,7 +568,7 @@ static P_UNPLAYED: PresentModule = present("bg_unplayed", &[], &UNPLAYED);
 /// life is refused `module.background_busy`).
 #[test]
 fn a_work_cancelled_before_any_step_after_its_life_ended_gives_back_its_case() -> Outcome {
-    let mut bench = Bench::said_on(&[&P_UNPLAYED], scheduler()?, holding(1))?;
+    let mut bench = Bench::said_on_own_clock(&[&P_UNPLAYED], scheduler()?, holding(1))?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(rest(&mut bench.host, &mut ctx));
     let places = HeldPlaces::default();
@@ -691,7 +691,7 @@ static P_PAUSED: PresentModule = present("bg_paused", &[], &PAUSED);
 /// refused `module.background_busy`).
 #[test]
 fn stopping_cancels_the_works_of_the_life() -> Outcome {
-    let mut bench = Bench::said_on(&[&P_PAUSED], scheduler()?, holding(1))?;
+    let mut bench = Bench::said_on_own_clock(&[&P_PAUSED], scheduler()?, holding(1))?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(rest(&mut bench.host, &mut ctx));
     bench
@@ -869,7 +869,7 @@ static P_FALLS: PresentModule = present("bg_falls", &[], &FALLS);
 /// without `Done` that pushes nothing; the case is never given back).
 #[test]
 fn a_panicking_work_gives_interrupted() -> Outcome {
-    let mut bench = Bench::said_on(&[&P_FALLS], scheduler()?, holding(1))?;
+    let mut bench = Bench::said_on_own_clock(&[&P_FALLS], scheduler()?, holding(1))?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(rest(&mut bench.host, &mut ctx));
     let opener = FALLS_SEEN.opener.take()?;
@@ -900,7 +900,7 @@ const CAP: u32 = 3;
 /// as many again: its queue of the ends never full at the exact capacity.
 #[test]
 fn the_cap_per_module_refuses_with_busy() -> Outcome {
-    let mut bench = Bench::said_on(&[&P_CAPPED], scheduler()?, holding(CAP))?;
+    let mut bench = Bench::said_on_own_clock(&[&P_CAPPED], scheduler()?, holding(CAP))?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(rest(&mut bench.host, &mut ctx));
     let opener = CAPPED_SEEN.opener.take()?;

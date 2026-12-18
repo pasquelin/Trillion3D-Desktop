@@ -3,7 +3,7 @@
 //! event of the module named; past the wait asked, `pending`, which names the command that reads
 //! the outcome again.
 
-use super::common::{Bench, Fault, Log, Witness, result, serve, until, witness};
+use super::common::{Bench, Fault, Log, Witness, result, serve, serve_until, until, witness};
 use t3dd_base::NS_PER_MS;
 use t3dd_base::test_support::Outcome;
 use t3dd_command::{
@@ -179,10 +179,12 @@ fn enable_says_pending_past_its_wait() -> Outcome {
         answer.after_pending,
         Some(ModuleGetSwitchOutcomeCommand::NAME)
     );
-    assert!(until(|| {
-        serve(&mut bench.host, &mut ctx);
-        bench.host.board().state_of("end_root") == Some(ModuleState::On)
-    }));
+    assert!(serve_until(
+        &mut bench.host,
+        &mut ctx,
+        "end_root",
+        ModuleState::On
+    ));
     let invocation = first.invocation;
     let outcome: SwitchOutcomeEntry = result(
         &bench.commands,
@@ -230,10 +232,12 @@ fn an_undone_disable_ends_its_wait() -> Outcome {
     let mut bench = Bench::said(&[&P_ROOT])?;
     let mut sorter = bench.commands.event_sorter().ok_or("a sorter")?;
     let mut ctx = ServiceContext::main(&mut bench.world);
-    assert!(until(|| {
-        serve(&mut bench.host, &mut ctx);
-        bench.host.board().state_of("end_root") == Some(ModuleState::On)
-    }));
+    assert!(serve_until(
+        &mut bench.host,
+        &mut ctx,
+        "end_root",
+        ModuleState::On
+    ));
     let mut source = agent();
     let off = (
         ModuleDisableCommand::NAME,
@@ -311,10 +315,12 @@ fn disable_cascade_waits_for_the_named_module() -> Outcome {
     let mut bench = Bench::said(&[&P_ROOT, &P_LEAF])?;
     let mut sorter = bench.commands.event_sorter().ok_or("a sorter")?;
     let mut ctx = ServiceContext::main(&mut bench.world);
-    assert!(until(|| {
-        serve(&mut bench.host, &mut ctx);
-        bench.host.board().state_of("end_leaf") == Some(ModuleState::On)
-    }));
+    assert!(serve_until(
+        &mut bench.host,
+        &mut ctx,
+        "end_leaf",
+        ModuleState::On
+    ));
     let mut source = agent();
     let args = (
         ModuleDisableCommand::NAME,

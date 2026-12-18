@@ -29,7 +29,7 @@ use super::commands::project_write;
 use super::service::{served, status_registry, two_tracks_of, two_tracks_served};
 use super::trial::{SECOND, service_graph};
 use crate::l2_common::journal::journal_lines_after;
-use crate::l2_common::{ImageProbe, Rig, STEP_120, TestStage, image_graph, within};
+use crate::l2_common::{Rig, STEP_120, within};
 
 /// Fixed (test): the span written, the shortest the setting takes: 120 steps at 120 Hz.
 const SPAN_MS: u64 = 1_000;
@@ -99,10 +99,8 @@ fn rings_are_reserved_anew_when_their_span_changes() {
     within(|| {
         let (mut rig, main, _) = history_rig(write_spans);
         let status = status_registry(&mut rig);
-        let images = Arc::new(ImageProbe::default());
         let start = rig.conductor.time();
-        let graph = image_graph(&rig.scheduler, &images);
-        rig.add_stage(name_key("history_stage"), TestStage::new(graph, 60, start));
+        let _ = rig.add_image_stage(name_key("history_stage"), 60, start);
         // The values wait for the reload until every ring is of the new reserve.
         assert_eq!(
             running(&mut rig, FrameHistorySettings::SPAN_MS_NAME),
@@ -154,10 +152,8 @@ fn rings_are_reserved_anew_when_their_span_changes() {
 fn a_reload_of_the_rings_allocates_nothing_on_the_conductor_thread() {
     within(|| {
         let (mut rig, main, _) = history_rig(|_| {});
-        let images = Arc::new(ImageProbe::default());
         let start = rig.conductor.time();
-        let graph = image_graph(&rig.scheduler, &images);
-        rig.add_stage(name_key("history_stage"), TestStage::new(graph, 60, start));
+        let _ = rig.add_image_stage(name_key("history_stage"), 60, start);
         served(&mut rig, &[main], start, 0..WARM);
         write_spans(super::home_settings::home_settings(&mut rig));
         let counted = allocations_of!(|| served(&mut rig, &[main], start, WARM..WARM + STEPS));
@@ -223,10 +219,8 @@ fn rings_of_images_a_failed_lot_did_not_reserve_end_the_reload() {
         let fail = Arc::new(AtomicBool::new(false));
         let (mut rig, main, other) =
             failing_rig(&[("frame", FrameHistorySettings::DECL)], |_| {}, &fail);
-        let images = Arc::new(ImageProbe::default());
         let start = rig.conductor.time();
-        let graph = image_graph(&rig.scheduler, &images);
-        rig.add_stage(name_key("history_stage"), TestStage::new(graph, 60, start));
+        let _ = rig.add_image_stage(name_key("history_stage"), 60, start);
         served(&mut rig, &[main, other], start, 0..WARM);
         write_spans(super::home_settings::home_settings(&mut rig));
         let reserves = rig.conductor.history_reserves();

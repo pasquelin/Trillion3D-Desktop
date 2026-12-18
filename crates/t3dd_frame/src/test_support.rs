@@ -5,12 +5,12 @@
 //! tests of the crate alone, the one channel of a fresh registry they publish into.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use t3dd_base::{NameKey, Nanos, Rate};
 use t3dd_settings::PublishedCopies;
 
-use crate::conductor::{ImageReport, ImageRequest, OutputRedraw, OutputStage};
+use crate::conductor::{ImageReport, ImageRequest, OutputRedraw, OutputStage, WakeHandle};
 
 #[cfg(test)]
 use crate::publish::{ChannelRegistry, PublishChannel};
@@ -19,6 +19,12 @@ use crate::family::{
     FAMILY_BUDGET_DEFAULT_PERMILLE, Families, FamilyCadence, FamilyPasses, SystemFamily,
 };
 use crate::track::FrameError;
+
+/// The wake handle of the calling thread, which raises `woken` before it unparks the thread: a
+/// test that parks on it tells a wake of the handle from a park that ends without a cause.
+pub fn flagged_wake_handle(woken: Arc<AtomicBool>) -> WakeHandle {
+    WakeHandle::of_flagged_thread(woken)
+}
 
 /// Declares in `families` the family `name` of the tests, of `cadence` and `passes`, its budget by
 /// default that of a family of `module`: the declaration the tests of the crate and its programs

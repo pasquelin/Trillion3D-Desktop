@@ -442,7 +442,10 @@ fn parse_rfc3339(bytes: &[u8]) -> Option<i64> {
 
 impl fmt::Display for UtcTime {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        display_written(f, |out| self.write_text(out))
+        display_written(f, |out| {
+            self.write_text(out);
+            out.len()
+        })
     }
 }
 

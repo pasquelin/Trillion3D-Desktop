@@ -351,10 +351,11 @@ fn agent_gate_on(registry: &Arc<Registry>, threads: &dyn ServeThreads) -> io::Re
 /// said, when the approval is refused.
 fn approved_by_a_person(registry: &Registry, person: &mut CallSource, token: &str) -> Outcome {
     let approve = json!({"token": token}).to_string();
-    let approved = registry
-        .call(person, CallRequest::json("confirmation.approve", &approve))
-        .ready()
-        .ok_or("an answer now")?;
+    let approved = t3dd_command::test_support::answered_now(
+        registry,
+        person,
+        CallRequest::json("confirmation.approve", &approve),
+    )?;
     assert_eq!(approved.error_code(), None, "{approved:?}");
     Ok(())
 }

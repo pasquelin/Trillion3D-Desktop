@@ -526,7 +526,7 @@ pub(crate) fn spawn_child(
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use t3dd_topology::CpuTopology;
+    use t3dd_topology::test_support::one_level_machine;
 
     use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use t3dd_base::test_support::Lift;
@@ -634,9 +634,7 @@ mod tests {
             threadless_on_one_core(&config)
         } else {
             let cores = t3dd_base::saturated_u16_of_u32(frame + 1);
-            let Ok(topology) = CpuTopology::given_one_level(cores) else {
-                panic!("no topology");
-            };
+            let topology = one_level_machine(cores);
             let Ok(scheduler) = Scheduler::start(&config, &topology) else {
                 panic!("no scheduler");
             };
@@ -993,9 +991,7 @@ mod tests {
         let mut config = SchedulerConfig::for_tests(1, 0);
         config.global_queue_slots =
             Count::Set(*crate::commands::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start());
-        let Ok(topology) = CpuTopology::given_one_level(2) else {
-            panic!("no topology");
-        };
+        let topology = one_level_machine(2);
         let Ok(scheduler) = Scheduler::start(&config, &topology) else {
             panic!("no scheduler");
         };
@@ -1211,9 +1207,7 @@ mod tests {
     fn alone_on_the_frame() -> (Scheduler, AttachedThread) {
         let mut config = SchedulerConfig::for_tests(0, 1);
         config.service_helps_frame = crate::participant::Choice::Off;
-        let Ok(topology) = CpuTopology::given_one_level(2) else {
-            panic!("no topology");
-        };
+        let topology = one_level_machine(2);
         let Ok(scheduler) = Scheduler::start(&config, &topology) else {
             panic!("no scheduler");
         };

@@ -24,17 +24,17 @@ use t3dd_tasks::{
 /// Milliseconds in nanoseconds.
 const MS: u64 = 1_000_000;
 
-/// A timer of the test module that runs `kind`, named after it, with an empty payload: first
-/// due at `first_due`, of period `period_ns` (`None`: one due only) and tolerance
-/// `tolerance_ns`.
+/// A timer of the test module named `name` that runs `kind`, with an empty payload: first due
+/// at `first_due`, of period `period_ns` (`None`: one due only) and tolerance `tolerance_ns`.
 fn timer_spec(
+    name: &'static str,
     kind: &'static TaskKind,
     first_due: Nanos,
     period_ns: Option<u64>,
     tolerance_ns: Option<u64>,
 ) -> TimerSpec {
     TimerSpec {
-        name: kind.name,
+        name,
         module: t3dd_base::test_support::TEST_MODULE,
         kind,
         payload: TaskPayload::default(),
@@ -142,6 +142,7 @@ fn six_timers(fraction: f64) -> Result<(u64, bool), TaskError> {
         handles.push(scheduler.arm_timer(TimerSpec {
             payload: TaskPayload([u64::try_from(at).unwrap_or(0), 0, 0, 0]),
             ..timer_spec(
+                "test.six",
                 &NOTE_LEFT,
                 Nanos(start + period * MS),
                 Some(period * MS),
@@ -229,12 +230,14 @@ fn timer_never_fires_before_due_nor_after_window() {
         let wide_due = clock.now().0 + 30 * MS;
         let narrow_due = wide_due + 10 * MS;
         let wide = scheduler.arm_timer(timer_spec(
+            "test.wide",
             &ONE_SHOT_KIND,
             Nanos(wide_due),
             None,
             Some(200 * MS),
         ))?;
         scheduler.arm_timer(timer_spec(
+            "test.narrow",
             &ONE_SHOT_KIND,
             Nanos(narrow_due),
             None,
@@ -280,6 +283,7 @@ fn a_disarmed_timer_no_longer_leaves_and_a_retimed_one_follows() {
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
         let now = scheduler.clock().now().0;
         let handle = scheduler.arm_timer(timer_spec(
+            "test.periodic",
             &PERIODIC_KIND,
             Nanos(now + 10 * MS),
             Some(10 * MS),
@@ -324,6 +328,7 @@ fn wakes_of_a_timer(service: u32) -> Result<(u64, u64, u64), TaskError> {
     let rounds = scheduler.status().timers.rounds;
     let now = scheduler.clock().now().0;
     let handle = scheduler.arm_timer(timer_spec(
+        "test.counted",
         &DOES_NOTHING,
         Nanos(now + COUNTED_PERIOD),
         Some(COUNTED_PERIOD),
@@ -427,7 +432,7 @@ fn the_table_of_the_timers_refuses_when_full() {
         config.timers.max_timers = 2;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let far = far_due(&scheduler);
-        let spec = timer_spec(&PERIODIC_KIND, far, None, None);
+        let spec = timer_spec("test.full", &PERIODIC_KIND, far, None, None);
         let first = scheduler.arm_timer(spec)?;
         scheduler.arm_timer(spec)?;
         assert_eq!(
@@ -464,6 +469,7 @@ fn a_disarmed_timer_of_10_ms_leaves_no_more_and_costs_no_wake() {
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 2), &one_level(4))?;
         let now = scheduler.clock().now().0;
         let handle = scheduler.arm_timer(timer_spec(
+            "test.short",
             &SHORT_KIND,
             Nanos(now + 10 * MS),
             Some(10 * MS),
@@ -499,6 +505,7 @@ static AGAIN_REFUSED: AtomicU64 = AtomicU64::new(0);
 fn again(ctx: &TaskContext<'_>, _payload: TaskPayload) {
     AGAIN.fetch_add(1, Ordering::AcqRel);
     let armed = ctx.arm_timer(timer_spec(
+        "test.again",
         &AGAIN_KIND,
         Nanos(now_of(2) + COUNTED_PERIOD),
         None,
@@ -525,6 +532,7 @@ fn a_timer_armed_again_by_its_task_wakes_once_per_period() {
         let sleeps = scheduler.status().counter(Counter::Sleeps);
         let wakes = scheduler.status().counter(Counter::WakesReceived);
         scheduler.arm_timer(timer_spec(
+            "test.again",
             &AGAIN_KIND,
             clock.now().saturating_add(NanoDuration(COUNTED_PERIOD)),
             None,
@@ -581,6 +589,7 @@ fn a_periodic_timer_keeps_its_phase_over_a_second() {
         let period = MS;
         let first = scheduler.clock().now().0 + period;
         let handle = scheduler.arm_timer(timer_spec(
+            "test.phased",
             &PHASED_KIND,
             Nanos(first),
             Some(period),
@@ -608,7 +617,13 @@ fn a_periodic_timer_keeps_its_phase_over_a_second() {
 fn a_period_of_zero_is_refused() {
     within(|| {
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
-        let spec = timer_spec(&PHASED_KIND, far_due(&scheduler), Some(0), None);
+        let spec = timer_spec(
+            "test.zero",
+            &PHASED_KIND,
+            far_due(&scheduler),
+            Some(0),
+            None,
+        );
         assert_eq!(
             scheduler.arm_timer(spec).map(drop),
             Err(TaskError::TimerPeriodInvalid)

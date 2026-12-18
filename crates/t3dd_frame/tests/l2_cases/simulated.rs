@@ -17,8 +17,7 @@ use crate::l2_common::scenarios::{
     LongStages, ManyTracks, Recorded, Stages, long_stages, many_tracks, recorded, shown_steps,
 };
 use crate::l2_common::{
-    ImageProbe, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, images_made,
-    settle_but_held, wait_for, within,
+    ImageProbe, Probe, Rig, STEP_120, idle_service, images_made, settle_but_held, wait_for, within,
 };
 use t3dd_base::test_support::Lift;
 
@@ -251,9 +250,7 @@ fn wakes_in_simulated_time(tracks: u16) -> Waits {
         // cycle before are there already), so that this cycle takes it back.
         if image_back.is_some_and(|back| back <= now) {
             drop(held.take());
-            wait_for("the image", || {
-                rig.conductor.lots_back() >= rig.conductor.in_flight()
-            });
+            rig.wait_lots_back("the image");
             held = Some(Lift::holding(&images.hold));
             image_back = None;
         }
@@ -353,9 +350,7 @@ fn image_awaited_with_a_stage_at(hz: u32) -> bool {
     let service = idle_service(&rig.scheduler);
     let _track = rig.add_track("l2.slow", Rate::whole(30), false, &probe, service);
     let start = rig.conductor.time();
-    let images = Arc::new(ImageProbe::default());
-    let graph = image_graph(&rig.scheduler, &images);
-    let output = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, hz, start));
+    let (images, output) = rig.add_image_stage(MAIN_OUTPUT, hz, start);
     let _lift = Lift::holding(&images.hold);
     settle_but_held(&mut rig, start, output, &images);
     assert_eq!(images_made(&rig, output), 1, "the image out");

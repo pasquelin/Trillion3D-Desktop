@@ -32,9 +32,9 @@ use t3dd_scene::project::{
 };
 use t3dd_scene::settings::{SceneEditSettings, SceneLoadSettingSets};
 
-use super::documents::open_document;
 use super::prepared::prepared;
 use super::{CRATE, CRATE_2, Crate, EDIT_TYPES, Placement, ROOM};
+use t3dd_scene::test_support::open_document;
 
 thread_local! {
     /// The allocations of the last `edit_in_track` the command of the tests made on this

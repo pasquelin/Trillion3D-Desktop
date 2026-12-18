@@ -22,8 +22,8 @@ use crate::l2_common::scenarios::{
     LongStages, ManyTracks, Recorded, Stages, long_stages, many_tracks, recorded, shown_steps,
 };
 use crate::l2_common::{
-    ImageProbe, LotSeen, MS, Probe, Rig, ServiceScript, TestStage, config, idle_service,
-    image_graph, images_made, main_service, spec, wait_for, within, within_alone,
+    LotSeen, MS, Probe, Rig, ServiceScript, config, idle_service, images_made, main_service, spec,
+    within, within_alone,
 };
 
 /// How late a lot of steps may start past its step in these tests: the precision of a park
@@ -110,9 +110,7 @@ fn variable_step_track_with_a_stage_keeps_running() {
         let spec = spec("l2.variable", Rate::whole(120), StepMode::Variable, false);
         let track = rig.add_track_with(spec, &probe, service, Vec::new());
         let start = rig.conductor.time();
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+        let (images, _) = rig.add_image_stage(MAIN_OUTPUT, 120, start);
         // One step per image of the phase master: each image that comes back wakes the
         // loop, and the step leaves with the next image.
         let (counting, seen) = (Arc::clone(&probe), Arc::clone(&images));
@@ -140,16 +138,11 @@ fn a_variable_step_plays_once_per_image_of_the_master() {
         );
         let track = rig.add_track_with(spec, &probe, service, Vec::new());
         let start = rig.conductor.time();
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+        let (_, stage) = rig.add_image_stage(MAIN_OUTPUT, 60, start);
         let mut now = start.0;
         for image in 1..=4_u64 {
             for _ in 0..8 {
-                rig.cycle(Nanos(now));
-                wait_for("the lots back", || {
-                    rig.conductor.lots_back() >= rig.conductor.in_flight()
-                });
+                rig.cycle_then_back(Nanos(now));
             }
             assert_eq!(images_made(&rig, stage), image, "an image per period");
             assert_eq!(
@@ -173,10 +166,8 @@ fn stage_faster_than_steps_keeps_its_rate() {
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.slow", Rate::whole(30), false, &probe, service);
         let start = rig.conductor.time();
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
         // A late image is still asked for: the images count periods, whatever the load.
-        let mut stage = TestStage::new(graph, 240, start);
+        let (images, mut stage) = rig.image_stage(240, start);
         stage.catch_up = true;
         rig.add_stage(MAIN_OUTPUT, stage);
         let counting = Arc::clone(&probe);
@@ -197,9 +188,7 @@ fn paused_tracks_never_stop_a_redrawing_stage() {
         let service = idle_service(&rig.scheduler);
         let _track = rig.add_track("l2.paused", Rate::whole(120), true, &probe, service);
         let start = rig.conductor.time();
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        let mut stage = TestStage::new(graph, 120, start);
+        let (images, mut stage) = rig.image_stage(120, start);
         stage.redraw = true;
         rig.add_stage(MAIN_OUTPUT, stage);
         let seen = Arc::clone(&images);
@@ -548,10 +537,8 @@ fn the_returns_of_a_long_master_go_back() {
         let service = crate::l2_common::main_service(&rig.scheduler, &script);
         let main = rig.add_track("l2.main", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
-        let images = Arc::new(ImageProbe::default());
+        let (images, stage) = rig.add_image_stage(MAIN_OUTPUT, 144, start);
         images.spin_ns.store(30 * MS, Ordering::Release);
-        let graph = image_graph(&rig.scheduler, &images);
-        let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 144, start));
         let copies = script.settings.locked().output_born("main");
         if let Some(input) = rig.conductor.image_input(stage) {
             input.copies = copies;

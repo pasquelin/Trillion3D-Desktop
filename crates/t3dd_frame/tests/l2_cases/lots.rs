@@ -224,7 +224,7 @@ fn lockstep_alternates_steps_and_images() {
             images.images_count() >= 50
         });
         // Every lot in flight ends before anything is read; no cycle launches another.
-        rig.wait_lots_back();
+        rig.wait_lots_back("the lots back");
         let seen = images.images.locked().clone();
         assert!(seen.iter().all(|image| image.ticks() == 2), "{seen:?}");
         assert!(
@@ -902,7 +902,7 @@ fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
                 rig.conductor.lots_back() + 1 >= rig.conductor.in_flight()
             });
             drop(held);
-            rig.wait_lots_back();
+            rig.wait_lots_back("the image back");
         }
         let seen: Vec<u32> = images
             .images
@@ -1317,7 +1317,8 @@ fn refused_image_is_tried_again(
     start: Nanos,
     bound: u64,
 ) {
-    rig.cycle_then_back(start);
+    rig.cycle(start);
+    rig.wait_lots_back("the steps back");
     let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
     let lift = Lift::releasing(&release);
     jam(rig, &release, config, &[Band::Frame, Band::Urgent]);

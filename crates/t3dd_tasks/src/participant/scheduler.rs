@@ -2553,20 +2553,18 @@ mod tests {
     use crate::test_support::{threadless_on, threadless_on_one_core};
     use crate::threads::{DedicatedRole, NativeThreads, ThreadProvider};
     use crate::timer::TimerSpec;
-    use t3dd_topology::test_support::one_level_machine;
+    use t3dd_topology::test_support::{levels_machine, one_level_machine};
 
     /// The period of an image the tests give, at 120 Hz.
     const IMAGE_PERIOD: NanoDuration = NanoDuration(t3dd_base::NS_PER_SECOND / 120);
 
     /// A scheduler of `config` whose threads come from `provider`, on `TEST_CORES` cores of one
     /// level: the scheduler and its machine.
-    fn started_on_test_cores(
+    fn started_with_provider(
         config: &SchedulerConfig,
         provider: Box<dyn ThreadProvider>,
     ) -> (Scheduler, CpuTopology) {
-        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
-            panic!("no topology");
-        };
+        let topology = one_level_machine(TEST_CORES);
         let scheduler = match Scheduler::start_with(config, &topology, provider) {
             Ok(scheduler) => scheduler,
             Err(error) => panic!("no scheduler: {error}"),
@@ -2688,7 +2686,7 @@ mod tests {
     #[test]
     fn the_wake_is_calibrated_at_start_without_workers_of_the_frame() {
         let running = Arc::new(AtomicU32::new(0));
-        let (scheduler, _) = started_on_test_cores(
+        let (scheduler, _) = started_with_provider(
             &SchedulerConfig::for_tests(0, 0),
             Box::new(CountedThreads(Arc::clone(&running))),
         );
@@ -2972,7 +2970,7 @@ mod tests {
     #[test]
     fn a_new_policy_of_the_arenas_reaches_the_workers() {
         let mut config = SchedulerConfig::for_tests(2, 1);
-        let (scheduler, topology) = started_on_test_cores(&config, Box::new(NativeThreads));
+        let (scheduler, topology) = started_with_provider(&config, Box::new(NativeThreads));
         let shared = &scheduler.shared;
         let before = shared.arena_words.sequence();
         assert!(scheduler.apply(&config, &topology).is_ok());
@@ -3084,11 +3082,7 @@ mod tests {
         // its half that may block, pass their most.
         let level =
             t3dd_base::saturated_u16_of_u32(*TaskServiceSettings::MAX_BLOCKING_RANGE.end() * 3);
-        let Ok(topology) =
-            CpuTopology::given_levels(&[("Performance", level), ("Efficiency", level)])
-        else {
-            panic!("no topology");
-        };
+        let topology = levels_machine(&[("Performance", level), ("Efficiency", level)]);
         let config = SchedulerConfig::default();
         let resolved = super::resolve_all(&config, &config.worker_rules, &topology, 0, u32::MAX);
         assert!(resolved.plan.service > *TaskSettings::SERVICE_WORKERS_RANGE.end());
@@ -3113,9 +3107,7 @@ mod tests {
 
         let most = *TaskSettings::MAX_PARTICIPANTS_RANGE.end();
         for units in [5_000_u16, 8_192] {
-            let Ok(topology) = CpuTopology::given_one_level(units) else {
-                panic!("no topology");
-            };
+            let topology = one_level_machine(units);
             let config = SchedulerConfig::default();
             // As `start` judges them, with every thread the system may give.
             let judged =
@@ -3144,9 +3136,7 @@ mod tests {
         use crate::commands::TaskSettings;
 
         let most = *TaskSettings::MAX_PARTICIPANTS_RANGE.end();
-        let Ok(topology) = CpuTopology::given_one_level(8_192) else {
-            panic!("no topology");
-        };
+        let topology = one_level_machine(8_192);
         let written = 1_024;
         let config = SchedulerConfig {
             service_workers: Count::Set(written),
@@ -3174,9 +3164,7 @@ mod tests {
         use crate::participant::TaskError;
         use t3dd_topology::plan_workers;
 
-        let Ok(topology) = CpuTopology::given_one_level(8_192) else {
-            panic!("no topology");
-        };
+        let topology = one_level_machine(8_192);
         let written = 3_700;
         let config = SchedulerConfig {
             frame_workers: Count::Set(written),
@@ -3284,7 +3272,7 @@ mod tests {
         provider: Box<dyn ThreadProvider>,
     ) -> (Scheduler, usize) {
         config.service_workers = Count::Set(1);
-        let (scheduler, _) = started_on_test_cores(&config, provider);
+        let (scheduler, _) = started_with_provider(&config, provider);
         let shared = &scheduler.shared;
         let Some(place) = (0..shared.worker_places)
             .find(|place| shared.slots[*place].occupant() == Occupant::ServiceWorker)
@@ -3414,7 +3402,7 @@ mod tests {
     #[test]
     fn a_stop_behind_a_first_one_that_woke_nobody_wakes_the_workers() {
         let config = SchedulerConfig::for_tests(1, 0);
-        let (scheduler, _) = started_on_test_cores(&config, Box::new(NativeThreads));
+        let (scheduler, _) = started_with_provider(&config, Box::new(NativeThreads));
         let shared = &scheduler.shared;
         assert!(
             until(|| shared.sleep.sleepers[Family::Frame.rank()].count() == 1),
@@ -3655,7 +3643,7 @@ mod tests {
     fn grow_starts_no_worker_once_the_stop_is_written() {
         let config = SchedulerConfig::for_tests(0, 1);
         let (scheduler, topology) =
-            started_on_test_cores(&SchedulerConfig::for_tests(0, 0), Box::new(NativeThreads));
+            started_with_provider(&SchedulerConfig::for_tests(0, 0), Box::new(NativeThreads));
         let shared = &scheduler.shared;
         let resolved = match super::resolve_judged(
             &config,
@@ -3686,7 +3674,7 @@ mod tests {
     #[test]
     fn stop_here_waits_for_a_task_under_way() {
         let config = SchedulerConfig::for_tests(1, 0);
-        let (scheduler, _) = started_on_test_cores(&config, Box::new(NativeThreads));
+        let (scheduler, _) = started_with_provider(&config, Box::new(NativeThreads));
         let began = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
         let returned = AtomicBool::new(false);
@@ -3785,9 +3773,7 @@ mod tests {
     #[test]
     fn a_start_that_fails_to_grow_waits_for_the_workers_it_started() {
         let config = SchedulerConfig::for_tests(2, 0);
-        let Ok(topology) = CpuTopology::given_one_level(TEST_CORES) else {
-            panic!("no topology");
-        };
+        let topology = one_level_machine(TEST_CORES);
         let ended = Arc::new(AtomicU32::new(0));
         let provider = FirstThreadOnly {
             asked: AtomicU32::new(0),
@@ -3826,12 +3812,8 @@ mod tests {
             Some(HostKind::Tool),
             Some(HostKind::Server),
         ];
-        let Ok(one) = CpuTopology::given_one_level(TEST_CORES) else {
-            panic!("no topology");
-        };
-        let Ok(two) = CpuTopology::given_levels(&[("Performance", 4), ("Efficiency", 4)]) else {
-            panic!("no topology");
-        };
+        let one = one_level_machine(TEST_CORES);
+        let two = levels_machine(&[("Performance", 4), ("Efficiency", 4)]);
         assert_eq!(SchedulerConfig::default().service_class, None);
         for host_kind in kinds {
             let config = SchedulerConfig {
@@ -3861,8 +3843,7 @@ mod tests {
         // Fixed (test): the fast units of the plan of the test, and the workers past them.
         const FAST: u16 = 4;
         const WORKERS: usize = 6;
-        let topology =
-            t3dd_topology::test_support::levels_machine(&[("fast", FAST), ("slow", FAST)]);
+        let topology = levels_machine(&[("fast", FAST), ("slow", FAST)]);
         let plan = t3dd_topology::WorkerPlan {
             frame: 2,
             service: 1,

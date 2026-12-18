@@ -1051,16 +1051,14 @@ mod thread_bodies;
 
 /// The topology of the tests: one level of the cores of the tests.
 #[cfg(test)]
-fn test_cores() -> Result<t3dd_topology::CpuTopology, TaskError> {
-    Ok(t3dd_topology::CpuTopology::given_one_level(
-        t3dd_topology::test_support::TEST_CORES,
-    )?)
+fn test_cores() -> t3dd_topology::CpuTopology {
+    t3dd_topology::test_support::one_level_machine(t3dd_topology::test_support::TEST_CORES)
 }
 
 /// A scheduler of `config`, started on the topology of the tests.
 #[cfg(test)]
 fn started_on_test_cores(config: &crate::SchedulerConfig) -> Result<crate::Scheduler, TaskError> {
-    crate::Scheduler::start(config, &test_cores()?)
+    crate::Scheduler::start(config, &test_cores())
 }
 
 #[cfg(test)]
@@ -1246,7 +1244,7 @@ mod stop_tests {
             ..SchedulerConfig::for_tests(1, 1)
         };
         let scheduler =
-            Scheduler::start_with(&config, &super::test_cores()?, Box::new(DropsOneBody))?;
+            Scheduler::start_with(&config, &super::test_cores(), Box::new(DropsOneBody))?;
         let opener = scheduler.task_opener();
         let dropped =
             opener.spawn_dedicated(DedicatedSpec::sleeping_service(NEVER_RUN), Box::new(|_| {}))?;

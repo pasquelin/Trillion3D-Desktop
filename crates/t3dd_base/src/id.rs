@@ -112,7 +112,10 @@ impl StableId {
 
 impl fmt::Display for StableId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        display_written(f, |out| self.write_text(out))
+        display_written(f, |out| {
+            self.write_text(out);
+            out.len()
+        })
     }
 }
 
@@ -178,7 +181,10 @@ impl SessionSeed {
 
 impl fmt::Display for SessionSeed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        display_written(f, |out| self.write_text(out))
+        display_written(f, |out| {
+            self.write_text(out);
+            out.len()
+        })
     }
 }
 
@@ -352,7 +358,10 @@ impl AssetId {
 
 impl fmt::Display for AssetId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        display_written(f, |out| self.write_text(out))
+        display_written(f, |out| {
+            self.write_text(out);
+            out.len()
+        })
     }
 }
 

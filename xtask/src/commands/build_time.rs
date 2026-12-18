@@ -200,7 +200,6 @@ impl MeasureArgs {
             Measure::Incremental,
         )?;
         only_for(self.seed.is_some(), SEED_ARGUMENT, Measure::FreshTree)?;
-        let from_settings = settings.measure_options(measure)?;
         refuse_empty_or_home(PROFILE_ARGUMENT, &self.profile)?;
         match &self.modified_crate {
             Some(name) => refuse_empty_or_home(MODIFIED_CRATE_ARGUMENT, name)?,
@@ -256,6 +255,7 @@ impl MeasureArgs {
             .as_deref()
             .map(|directory| path_of(crate::build_time::BUILD_DIR_ARGUMENT, directory))
             .transpose()?;
+        let from_settings = settings.measure_options(measure)?;
         Ok(Options {
             profile: self.profile.clone(),
             modified_crate: self.modified_crate.clone(),

@@ -11,7 +11,7 @@ use super::common::{
     Bench, CAUSE_COMMAND, CAUSE_FAILURE, CAUSE_HOST_STOP, Heard, Held, HeldStep, Inert, KeptOpener,
     Latch, Latched, SPENT_LOT, StepHold, UNCHANGED, ask, closed, command_settings, head_of,
     history, host_facts, place, prepare_and_attach, present, rest, result, scheduler, serve,
-    serve_in, serve_until, served_until, switch_of, switch_when_entered, until, values, world,
+    serve_in, serve_until, serve_until_holds, switch_of, switch_when_entered, until, values, world,
 };
 use super::endings::{LONG_WAIT_MS, agent};
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -943,10 +943,14 @@ fn an_outcome_waited_behind_a_blocked_module_stays_whole() -> Outcome {
     let mut bench = Bench::said_off(&[&P_WHOLE_A, &P_WHOLE_B, &P_WHOLE_C])?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     ask(&bench.host, "whole_waiting", true, 151)?;
-    assert!(served_until(&mut bench.host, &mut ctx, |host| matches!(
-        host.board().state_of("whole_blocked"),
-        Some(ModuleState::Blocked { .. })
-    )));
+    assert!(serve_until_holds(
+        &mut bench.host,
+        &mut ctx,
+        |host| matches!(
+            host.board().state_of("whole_blocked"),
+            Some(ModuleState::Blocked { .. })
+        )
+    ));
     for at in 0..SWITCHES_WHILE_WAITING {
         ask(&bench.host, "whole_busy", at % 2 == 0, 10_000 + at)?;
         serve(&mut bench.host, &mut ctx);
@@ -1129,10 +1133,14 @@ fn joined_switches_are_bounded_per_module() -> Outcome {
     for invocation in 171..176 {
         ask(&bench.host, "bound_waiting", true, invocation)?;
     }
-    assert!(served_until(&mut bench.host, &mut ctx, |host| matches!(
-        host.board().state_of("bound_blocked"),
-        Some(ModuleState::Blocked { .. })
-    )));
+    assert!(serve_until_holds(
+        &mut bench.host,
+        &mut ctx,
+        |host| matches!(
+            host.board().state_of("bound_blocked"),
+            Some(ModuleState::Blocked { .. })
+        )
+    ));
     for invocation in 171..175 {
         assert_eq!(
             outcome(&bench.commands, invocation)?.status,
