@@ -45,9 +45,9 @@ pub struct DeltaTile { /* i32 per sample in DELTA_UNIT, material override u16, h
 pub struct GroundQuery { /* Send + Sync view of the processor copies, read without lock (published at the service point) */ }
 pub struct GroundSample { pub height_m: f64, pub normal: Vec3, pub slope_deg: f32, pub material: u16,
     pub second: Option<(u16, u8)>, pub physics_material: PhysicsMaterialId, pub hole: bool,
-    pub loaded: GroundLoad, pub level: u8, pub snow_cm: f32, pub trace_m: f32 }
+    pub loaded: GroundLoad, pub level: u8, pub trace_m: f32 }    // snow depth: 024's weather query (DEC-351)
 pub enum GroundLoad { Active, Resident, Absent }
-#[derive(Clone, Copy)] pub enum GroundField { Height, Normal, Material, Physics, Hole, Snow, Trace }
+#[derive(Clone, Copy)] pub enum GroundField { Height, Normal, Material, Physics, Hole, Trace }
 impl GroundQuery {
     pub fn sample(&self, points: &[WorldPosition], fields: GroundFields, out: &mut [GroundSample]); // batch, no allocation
 }
@@ -191,6 +191,7 @@ cuisson (C).
 | `terrain.palette.max_entries` | entier | 4 096 (table de la carte de 128 Ko) | 1 à 65 535 | — | projet | R | — |
 | `terrain.lod.node_quads` | entier | 32 (16 paquets par nœud, §3.21) | 16, 32, 64 | mailles | projet | R | — |
 | `terrain.lod.quad_px` | réel | à mesurer (`bench/terrain`) | 0,5 à 16 | px | utilisateur | I | 4 ; 4 ; 3 ; 3 ; 2 |
+| `terrain.lod.finest_level` | entier | 0 (le niveau le plus fin cuit) | 0 à 8 | niveau de pyramide | utilisateur | I | 1 ; 1 ; 0 ; 0 ; 0 |
 | `terrain.lod.theta_step` | réel | 0,05 (palier de l'angle d'un pixel contre la résolution dynamique, §3.21) | 0,01 à 0,5 | ratio | projet | I | — |
 | `terrain.lod.morph_fraction` | réel | 0,3 (CDLOD : 15 à 30 %) | 0,05 à 0,45 | ratio | projet | I | — |
 | `terrain.lod.min_range_nodes` | réel | 2 (condition de grain, CDLOD) | 1 à 8 | nœuds | projet | I | — |
@@ -223,8 +224,6 @@ cuisson (C).
 | `terrain.contact.texel_m` | réel | 0,15 (étude `010` §5.1) | 0,01 à 1 | m | projet | R | 0,30 ; 0,30 ; 0,15 ; 0,10 ; 0,05 |
 | `terrain.contact.relax_s` | réel | 1,5 (étude `010` §5.2) | 0,05 à 30 | s | projet | I | — |
 | `terrain.contact.max_pushers` | entier | 256 | 1 à 65 536 | — | projet | R | — |
-| `terrain.snow.melt_cm_per_h` | réel | à mesurer | 0 à 100 | cm/h | scène | I | — |
-| `terrain.snow.palette_index` | entier | aucun | 0 à 65 534 | — | scène | I | — |
 | `terrain.debug.view` | choix | `none` | modes du §9 | — | session | I | — |
 
 **Plantes (`vegetation.*`)**

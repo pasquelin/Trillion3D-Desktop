@@ -3,14 +3,14 @@
 | | |
 |---|---|
 | **Chantier** | P6 |
-| **Statut** | BROUILLON |
-| **Date** | 2026-12-18 (DEC-298, DEC-299, DEC-302, DEC-313, DEC-323 à DEC-349 appliquées ; DEC-348 : cinq niveaux de rendu ; DEC-349 : `024` possède le soleil et la météo, `026` lit le champ météo, `014` rend à une taille de rendu et une taille de sortie) |
+| **Statut** | RELUE |
+| **Date** | 2026-12-18 (DEC-298, DEC-299, DEC-302, DEC-313, DEC-323 à DEC-351 appliquées ; DEC-351 : les six réponses du mainteneur à ce design ; DEC-350 : origine des grands mondes par région ; DEC-348 : cinq niveaux de rendu ; DEC-349 : `024` possède le soleil et la météo, `026` lit le champ météo, `014` rend à une taille de rendu et une taille de sortie) |
 | **Specs d'entrée** | `001-etude-reference.md` de ce dossier (l'app de référence 5.8 lue dans son source, §1 à §16, relue en entier le 2026-12-18) ; études `002-` à `012-` (arbres, herbe, 2026-12-15) ; études de Trillion3D `013-` à `016-` (lues en entier) ; mises à jour du 2026-12-18 `017-` (terrain), `018-` (végétation), `019-` (réponses, brevets ; section 1 = choix prouvés pris par DEC-342) ; brief `../000-presentation-du-chantier/003-chantier-terrain-vegetation.md` |
 | **Crates concernées** | neuves, couche 4 : `t3dd_terrain`, `t3dd_terrain_render`, `t3dd_vegetation`, `t3dd_vegetation_render`, `t3dd_grass` ; touchées par des lignes nommées (coutures, §14) : `t3dd_editor`, `tools/crates.tsv`, `docs/regles/16-decoupage-en-crates.md` |
 | **Designs dont celui-ci dépend** | validés : `P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` (Philox `t3dd_math::draw`, `WorldPosition`, journal) ; `163-reglages-sommaire-et-validation.md` ; `002-boucle-d-image/` (pas fixe, horloge du monde, sommeil) ; `004-monde-entites-et-composants/` (`CellKey`, origine de lot `Cell`, `world.cell.base_size_m`) ; `005-ordonnanceur-de-taches/` ; `006-scenes-et-sauvegarde/` (`t3dd.cell_delta.v1`, `project_cell`, historique par tuiles) ; `007-commandes-et-pilotage/` (grammaire, domaines `terrain`, `vegetation`) ; `P3-…/012-graphe-de-rendu/`, `013-shaders-et-pipelines/`, `014-rendu-de-la-scene/` (VALIDÉ : sections, tampon de visibilité, deux phases, `surface.slang`, choix du niveau §3.12). Brouillons lus, sans recouvrement : `015-eclairage-et-matieres/` (`ShadingClassDecl`, programmes de matière), `024-ombres-ciel-et-image/` (`t3dd_weather`, `wind_at`, vues `Shadow`, tranche `far`), `032-image-temporelle-…`, `P4-…/017-…` (`ResidencyClient`, `RuntimeKind`), `018-…` (sortes de cuisson), `P5-physique/027-physique/` (`physics.heightfield.set`, `MATERIAL_HOLE`), `P6-…/026-particules/` (Philox sur la carte), `019-animation/` ; spec seule : `P10-rendu-avance/031-textures-virtuelles/` ; à écrire : `monde.md` (service de cellules, P6), `niveaux-de-rendu.md` (P3) |
 
 Sources de ce design, lues le 2026-12-18 : la spec et les études de ce dossier en entier ; les décisions
-DEC-141, DEC-142, DEC-148, DEC-298, DEC-299, DEC-302, DEC-313, DEC-323 à DEC-349 (`docs/regles/13-decisions.md`,
+DEC-141, DEC-142, DEC-148, DEC-298, DEC-299, DEC-302, DEC-313, DEC-323 à DEC-351 (`docs/regles/13-decisions.md`,
 texte dans `docs/regles/14-decisions-texte-complet.md`) ; les règles `docs/regles/02` à `05`, `07` à `11` ; les
 designs ci-dessus, aux sections citées ; le code de `crates/` cherché par nom (partie 021, §3.3). Chaque technique
 cite sa source (lien et date) ou la spec d'entrée. Ce qui n'est pas prouvé porte « à mesurer » et son banc.
@@ -205,7 +205,7 @@ design (CBT 2024, CDLOD 2009).
 |-------------------|----------------|----------------------------------------------------------|:---:|---------------------------------------------------|
 | Quadtree de terrain choisi sur la carte, occlusion | Far Cry 5, GDC 2018, https://media.gdcvault.com/gdc2018/presentations/TerrainRenderingFarCry5.pdf (≈ 0,1 ms de choix) | coût processeur nul ; triangles cachés écartés | oui | `bench/terrain` |
 | Fondu des sommets continu par la distance, sans bande de couture | Strugar, CDLOD, JGT 14(4), 2009, https://doi.org/10.1080/2151237X.2009.10129287 ; code https://github.com/fstrugar/CDLOD | aucune fissure, aucune bande ; une seule grille | oui, adapté au tampon de visibilité (§3.24) | `seams_bit_exact_all_level_pairs` |
-| Arbres binaires concurrents (bissection) sur la carte | Benyoub et Dupuy, HPG 2024, https://arxiv.org/abs/2407.02215 (< 0,1 ms de mise à jour, AMD 6800 XT ; double précision sur la carte) | maillage adaptatif du sol à l'espace | non pour la première version : demande la double précision sur la carte (absente des cartes Apple) et ne forme pas des paquets à cône ; au banc | `prep-monde-terrain` |
+| Arbres binaires concurrents (bissection) sur la carte | Benyoub et Dupuy, HPG 2024, https://arxiv.org/abs/2407.02215 (résumé : triangulation évaluée en moins de 0,2 ms sur un matériel de niveau console ; tableau 3 de l'article : mise à jour de 0,084 à 0,1 ms sur AMD 6800 XT ; double précision sur la carte, §4.2) | maillage adaptatif du sol à l'espace | non pour la première version : demande la double précision sur la carte (absente des cartes Apple) et ne forme pas des paquets à cône ; au banc | `prep-monde-terrain` |
 | Clipmaps de géométrie | Losasso et Hoppe 2004 ; brevet US 7,436,405 donné expiré (page, 2024-09-27, supposition) | moins de nœuds | non : dépend de l'altitude (Benyoub 2024, §1) ; au banc seulement | `prep-monde-terrain` |
 | 16 bits par tuile, copie 32 bits pour la physique | FC5 (R16 par tuile) ; Tsushima GDC 2021 ; Jolt (plage par bloc) ; étude `017` §2.2 | précision indépendante de la taille du monde | oui (DEC-342) | `step_follows_tile_range` |
 | Carte d'indices de matière + texture virtuelle | FC5 ; Call of Duty, Advances 2023 ; Tsushima ; étude `017` §2.3 | coût de pixel constant, sans permutation | oui (DEC-342) | `prep-terrain-matiere` |
@@ -355,9 +355,11 @@ constantes gardées sont dans la partie [028](028-api-publique-et-reglages.md), 
 ### Dans l'éditeur
 
 Décision : DEC-063. Les panneaux suivent la charte de Trillion3D (T3D-6) et n'emploient que les composants communs
-(DEC-265). Les libellés existants `ModuleTerrain` et `ModuleFoliage` de `crates/t3dd_editor/src/labels.rs` (données
-d'exemple) se relient aux modules réels ; le mot « Foliage », venu de l'app de référence par Trillion3D (`015` §8.2), est
-signalé à la porte du design, pas renommé d'office (T3D-6).
+(DEC-265). Les identifiants existants qui portent le mot « Foliage », venu de l'app de référence par Trillion3D (`015` §8.2) :
+`ModuleFoliage`, `QualityFoliage`, `QualityFoliageHelp`, `KindFoliageType`, `NewFoliageTypeTitle`, `GroupFoliage`
+(`crates/t3dd_editor/src/labels.rs`) et la teinte `Foliage` / `tint_foliage` (`crates/t3dd_editor/src/theme.rs`, ligne 500) sont
+**renommés** vers le module `vegetation` par le lot `terrain-editeur-plantes` (partie 029, §14) ; `ModuleTerrain` se relie au
+module `terrain`. Le texte affiché suit la charte de Trillion3D (T3D-6) et est montré à la porte.
 
 | Ce que le système montre | Forme | Crate où ce code vit | Lot qui le livre | Commandes appelées |
 |--------------------------|-------|----------------------|------------------|--------------------|
@@ -393,7 +395,7 @@ Partie [029](029-tests-bancs-risques-questions-et-lots.md), §10 : aucune dépen
 |-------------|----------------------------------|---------------------------|
 | Terrain en maillage de paquets cuit (comme le terrain virtualisé d'Unreal) | réutilise la géométrie dense | périmé après chaque retouche (TVG-F9) ; reconstruction ; aucun jeu livré ne le fait (étude `019`, Q-1) |
 | Clipmaps de géométrie | peu de nœuds, simple | niveau qui dépend de l'altitude (Benyoub 2024) ; gardé au banc |
-| Arbres binaires concurrents (CBT) | < 0,1 ms, du sol à l'espace | double précision sur la carte, absente des cartes Apple ; triangles hors du format de paquets de `014` ; gardé au banc |
+| Arbres binaires concurrents (CBT) | moins de 0,2 ms sur matériel de console (résumé ; tableau 3 : 0,084 à 0,1 ms sur AMD 6800 XT), du sol à l'espace | double précision sur la carte, absente des cartes Apple ; triangles hors du format de paquets de `014` ; gardé au banc |
 | Quantification de la hauteur sur une plage fixe pour tout le monde | plus simple | pas qui grandit avec le dénivelé (TVG-F11) ; DEC-342 tranche |
 | Raccord des niveaux par effondrement d'arête sur le voisin | Trillion3D le fait | établi comme venu de l'app de référence (`015` §8.2) ; le fondu de sommets fait aussi bien sans lire le voisin |
 | Masques de poids par couche (4 par texture) | liberté du mélange | mémoire et coût par couche ; 32 couches au plus chez Activision (étude `017` §2.3) |

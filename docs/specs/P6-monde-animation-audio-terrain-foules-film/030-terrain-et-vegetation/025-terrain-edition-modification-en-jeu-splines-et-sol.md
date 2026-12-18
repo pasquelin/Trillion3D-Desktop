@@ -224,10 +224,12 @@ profondeur de l'entrée de palette.
 doit durer (un chemin dans la neige, un sillon de roue que le jeu veut garder) est une opération `imprint` posée par le jeu
 (§3.32) : un état du monde, jamais un enregistrement rejoué (brevet US 11,534,688, voie du §3.32).
 
-**La neige au sol** (accumulation, donnée à P6 par `024` §3.4). Une valeur par cellule (`u8`, en 2 cm) évolue au pas
-météo : elle monte avec le taux de neige de la tuile météo et fond à `terrain.snow.melt_cm_per_h` (réglage à mesurer) ; elle
-est un état du monde, gardé dans l'écart de la cellule. La matière du sol (`terrain_ground`) la rend par l'entrée de palette
-`terrain.snow.palette_index`, selon l'orientation ; la trace du champ de contact la creuse. Elle ne touche pas la collision.
+**La neige au sol vit dans la météo de `024`** (DEC-351 : « dans la météo de 024, avec le sol mouillé ; le terrain la lit à sa
+résolution »). Ce design n'a ni état de neige, ni réglage de fonte, ni champ de neige dans l'écart d'une cellule. Il **lit**
+l'épaisseur de neige par la requête de `024` (demande `R-TV-19`, partie 029 §13.3 bis), comme il lit `wetness_at`, et la rend à la
+résolution du terrain : la matière de `015` blanchit selon l'épaisseur et l'orientation de la face, et la **trace du champ de
+contact** (ci-dessus, octets 4 à 5) creuse localement la neige lue. Seules les traces sont à ce design ; l'accumulation, la
+fonte et la persistance sont à `024`. La neige ne touche pas la collision.
 
 **Ce qui lit le champ** : l'herbe (§3.53), les buissons (§3.43), les particules si un effet le demande (`R-TV-11`), la matière
 du sol (profondeur de trace).
@@ -266,7 +268,7 @@ Chaque point rend un `GroundSample` :
 | `hole` | vrai si la maille est trouée |
 | `loaded` | `Active` (hauteurs 32 bits de la physique), `Resident` (tuile résidente, copie processeur), `Absent` |
 | `level` | niveau de la pyramide qui a répondu |
-| `snow_cm`, `trace_m` | neige de la cellule ; profondeur de trace (si le champ de contact couvre le point) |
+| `trace_m` | profondeur de trace (si le champ de contact couvre le point) ; l'épaisseur de neige se lit par la requête météo de `024` (`R-TV-19`) |
 
 **Ce que tient le processeur** : les hauteurs 32 bits des cellules actives de la physique (§6.2) ; une copie compacte
 (`q`, indices, trous) des tuiles résidentes de niveau ≤ `terrain.query.cpu_max_level` (2). Un point hors de tout rend

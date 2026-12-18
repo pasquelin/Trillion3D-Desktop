@@ -109,10 +109,11 @@ Rien n'est supposé : capacités de la carte (`gpu.md`), largeur d'onde, mémoir
 
 | Machine | Ce que la règle donne |
 |---|---|
-| carte intégrée modeste, mémoire partagée, 2 cœurs | niveau `minimal` : tuiles de 65 échantillons (1 m), mailles de 4 px à l'écran, une phase d'occlusion si la politique de `014` l'a choisie, herbe au chemin `reduced` (3 segments au plus près, portée 40 m, 100 000 brins au plus), imposteurs dès 40 m, estampe dès 120 m ; aucun horizon ; budget de résidence du sol = 1/32 de la mémoire allouée à la carte |
+| carte intégrée modeste, mémoire partagée, 2 cœurs | niveau `minimal` : le sol lu s'arrête au niveau 1 de la pyramide (pas de 1 m pour une source cuite à 0,5 m), mailles de 4 px à l'écran, une phase d'occlusion si la politique de `014` l'a choisie, herbe au chemin `reduced` (3 segments au plus près, portée 40 m, 100 000 brins au plus), imposteurs dès 40 m, estampe dès 120 m ; aucun horizon ; budget de résidence du sol = 1/32 de la mémoire allouée à la carte |
 | mobile à mémoire de tuile | même niveau ; aucune écriture de profondeur dans le fragment (élimination des surfaces cachées gardée, T-GPU-8) ; brins sans test d'alpha |
-| carte de bureau moyenne | niveau `haut` : tuiles de 129 échantillons (0,5 m), mailles de 3 px, herbe 600 000 brins, portée 150 m, arbres en maillage jusqu'à l'erreur d'un pixel, horizon actif |
-| grosse carte, écran à 240 Hz | niveau `sans plafond` : tuiles de 257 échantillons (0,25 m) là où la source les a, mailles de 2 px, herbe 2 000 000 brins, ombres de brins à 40 m ; la cadence haute rend l'extinction à l'arrêt encore plus rentable |
+| carte de bureau moyenne | niveau `haut` : le sol lu va jusqu'au niveau 0 (0,5 m pour une source cuite à 0,5 m), mailles de 3 px, herbe 600 000 brins, portée 150 m, arbres en maillage jusqu'à l'erreur d'un pixel, horizon actif |
+| grosse carte, écran à 240 Hz | niveau `sans plafond` : niveau 0 lu (0,25 m si le projet cuit ses tuiles à 257 échantillons), mailles de 2 px, herbe 2 000 000 brins, ombres de brins à 40 m ; la cadence haute rend l'extinction à l'arrêt encore plus rentable |
+| règle commune aux lignes ci-dessus | le nombre d'échantillons d'une tuile (`terrain.tile.samples_per_side`) est un réglage **du projet**, pris à la cuisson : le niveau de rendu ne le change pas. Le niveau de rendu choisit seulement **le niveau de pyramide le plus fin qui est lu** (`terrain.lod.finest_level` : 1, 1, 0, 0, 0 du niveau `minimal` au niveau `sans plafond`) ; les tuiles plus fines ne sont ni voulues ni chargées (§3.19) |
 | plusieurs cartes | chaque carte porte son atlas et son registre (`014` : une scène par appareil) ; les cellules sont peuplées une fois par carte, depuis les mêmes octets |
 | beaucoup de cœurs, plusieurs nœuds mémoire | rastérisation des opérations, pinceaux, cuisson et règles lourdes en tâches par tuile ; l'ordonnanceur répartit ; aucun nombre de cœurs supposé |
 | plusieurs vues (écran partagé, réalité virtuelle) | une sélection par vue ; les cellules et l'herbe sont semées par vue ; les vues d'un même œil (réalité virtuelle) partagent la liste de brins par le centre des deux yeux (réglage `grass.shared_eye_views`) |
@@ -132,7 +133,7 @@ Rien n'est supposé : capacités de la carte (`gpu.md`), largeur d'onde, mémoir
 
 | Module voisin absent | Ce que devient ce système |
 |---|---|
-| `weather` (`024`) | vent nul partout ; herbe et plantes au repos ; aucune neige au sol ; `foliage_animated` faux ; dit par `grass.status` et `vegetation.status` |
+| `weather` (`024`) | vent nul partout ; herbe et plantes au repos ; aucune neige au sol (la neige est à `024`, DEC-351) ; `foliage_animated` faux ; dit par `grass.status` et `vegetation.status` |
 | `sky` (`024`) | aucune date : la saison vient de `vegetation.season.value` ; soleil de la lumière simple de `014` (`render.plain_light.*`) |
 | `shadows` (`024`) | aucune vue `Shadow` : nos sources n'y jouent pas ; l'horizon n'est pas lu ; ombre de couvert seule |
 | `material` (`015`) | la lumière simple de `014` (`shade_plain`) éclaire le sol et les plantes avec leur couleur moyenne (`far_color`) ; la classe `thin_foliage` n'existe pas (dit) |

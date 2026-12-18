@@ -25,7 +25,7 @@ Index : [Sommaire et validation](020-terrain-et-vegetation-sommaire-et-validatio
 
 | Ce que ce design ne fait pas | Où |
 |---|---|
-| le champ de vent, la météo, l'humidité du sol, la neige qui tombe | `024` (`t3dd_weather`, §3.40 à §3.43) ; ce design lit `wind_at` et `wetness_at` |
+| le champ de vent, la météo, l'humidité du sol, la neige qui tombe et son accumulation au sol (DEC-351) | `024` (`t3dd_weather`, §3.40 à §3.43) ; ce design lit `wind_at` et `wetness_at` |
 | l'eau : rivières, lacs, océan, hauteur d'eau | module `water` (domaine réservé, P6) ; ce design donne le lit creusé et la spline marquée « eau » |
 | le service de cellules, la sauvegarde par écarts, la projection d'une cellule | `monde.md` (P6, à écrire) ; format `t3dd.cell_delta.v1` de `scene.md` §3.22.1 ; ce design donne ses fonctions pures |
 | le corps de collision, le réveil des corps, la flottaison | `027` (`physics.heightfield.set`) |
@@ -70,6 +70,8 @@ Index : [Sommaire et validation](020-terrain-et-vegetation-sommaire-et-validatio
 | DEC-342, ombre de l'herbe lointaine | texture d'ombre posée sur le sol au-delà de la portée des brins ; à accorder avec `024` | §3.52, demande `R-TV-4` |
 | DEC-345, DEC-346 | un seul historique (celui du monde) ; moteur physique présent sur toutes les plateformes (Jolt partagé, DEC-296) | §3.32 : l'écart est dérivé des opérations, aucun historique de tuile à part ; §3.33 : rien ne suppose une bibliothèque |
 | DEC-348 | cinq niveaux de rendu dans toutes les specs (`minimal`, `bas`, `moyen`, `haut`, `sans plafond`) | §3.54, partie 028 |
+| DEC-350 (027) | origine des grands mondes par région (plusieurs cellules simulées ensemble) | §3.33 : les hauteurs données à `027` restent dans le repère de leur cellule ; `027` les place dans le repère de sa région (décalage entier de cellules, exact en `f32` à l'échelle d'une région) |
+| DEC-351 | sources de paquets dans le tampon de visibilité de `014`, précision portée par le lot `terrain-precision-014` ; cratères = autorité prédite et rejouée ; Philox seul, densité de candidats baissée s'il coûte trop ; cinq niveaux, aucun profil de végétation ; outils de sculpture en module au choix, absents par défaut du jeu livré ; neige au sol dans la météo de `024`, lue à la résolution du terrain | décision 1 de la tête, partie 029 §14 ; §3.32 ; §3.47 ; §3.54 ; §3.5 (`terrain_edit`) ; §3.34 |
 | DEC-349 | `024` possède le soleil (direction, éclairement) et la météo ; `026` lit le champ météo ; `014` dessine chaque vue à une taille de rendu et une taille de sortie | §3.43, §3.50 (soleil et vent lus dans `024`) ; §3.21 (l'angle d'un pixel se prend sur la taille de rendu) |
 
 ### 2.2 Exigences de la spec `001` (EX-1 à EX-65)
@@ -236,7 +238,7 @@ Règle de DEC-323 : ce qui existe se référence et ne se réécrit pas.
 | `physics.heightfield.set`, `MATERIAL_HOLE` (0xFFFF), `MATERIAL_ID_BITS` (16) | `027` §9 (brouillon) | collision du sol, trou unique |
 | les identités de matière physique sur 16 bits | `027`, DEC-334 | champ de l'entrée de palette |
 | la grille et le panneau « Qualité » de l'éditeur (`QUALITY_SECTIONS`) | `crates/t3dd_editor/src/panels.rs` | une section « Sol et plantes » |
-| les libellés `ModuleTerrain`, `ModuleFoliage`, `QualityFoliage` | `crates/t3dd_editor/src/labels.rs` | reliés aux modules réels (lot éditeur) |
+| les libellés `ModuleTerrain`, `ModuleFoliage`, `QualityFoliage` | `crates/t3dd_editor/src/labels.rs` | renommés vers le module `vegetation` par le lot `terrain-editeur-plantes`, avec la teinte `Foliage` de `crates/t3dd_editor/src/theme.rs` (partie 029, §14) |
 
 ### 3.2 Noms neufs, cherchés dans le dépôt
 
@@ -276,8 +278,8 @@ Une ligne par chose ; une seule colonne « possède ».
 | réponse des plantes au vent (pivots, raideur, distance d'arrêt) | **ce design** | — |
 | le champ de vent (tuiles, rafales, tourbillons) | `024` (`t3dd_weather`, DEC-349) | lu par `wind_at` |
 | le soleil (direction, diamètre, éclairement), la date | `024` (DEC-349) | lu par la transmission (§3.50), l'horizon (§3.27), les saisons (§3.43) |
-| humidité du sol, flaques, neige qui tombe | `024` | `015` évalue la matière mouillée ; nous ne faisons rien de plus |
-| accumulation de neige au sol et traces dans la neige | **ce design** (champ de contact, palette « déformable ») | `024` §3.4 nous la donne |
+| humidité du sol, flaques, neige qui tombe, **accumulation de neige au sol** | `024` (DEC-351) | `015` évalue la matière mouillée ; nous lisons l'épaisseur de neige par la requête de `024` à la résolution du terrain (`R-TV-19`) |
+| traces dans la neige, la boue, le sable | **ce design** (champ de contact, palette « déformable ») | creusent la neige lue, sans état de neige ici |
 | corps de collision du sol et des troncs | `027` (`t3dd_physics_bodies`) | nous donnons les tuiles et les capsules |
 | tampon de visibilité, liste visible, deux phases, groupes, `surface.slang` | `014` | nos sources y écrivent |
 | table des matières, classes, programmes | `015` | nous déclarons une classe et trois programmes |
@@ -306,7 +308,7 @@ propriétaire. Aucune ne change une promesse.
 | `R-TV-7` | `027` | (1) un champ de hauteurs cuit par cellule active, en 32 bits, depuis nos tuiles ; (2) `physics.heightfield.set` appelé au pas de l'opération ; (3) une forme statique composée par cellule de plantes (capsules de troncs), refaite par commande datée ; (4) l'abattage : un arbre devient un corps | EX-11, EX-25, DEC-342 |
 | `R-TV-8` | `monde.md` (à écrire) | le service de cellules appelle `project_terrain_cell` et `project_vegetation_cell` (fonctions pures) ; l'écart d'une cellule porte nos opérations et nos retraits ; un seul découpage (DEC-302 (2)) | T-MON-5, T-MON-15 |
 | `R-TV-9` | `niveaux-de-rendu.md`, `reglages.md` | une couche de réglages par vue (EX-49, avant/après) ; nos réglages ont une valeur par niveau | EX-41, EX-49 |
-| `R-TV-10` | `core.md`, `026` | le miroir Slang de `t3dd_math::draw` vit en un seul endroit (bibliothèque Slang du socle) ; `026` et ce design l'appellent ; essai `gpu_draw_matches_cpu_draw` commun | un seul générateur (T-MON-7) |
+| `R-TV-10` | `core.md`, `026` | le miroir Slang de `t3dd_math::draw` a un seul propriétaire, la bibliothèque Slang du socle ; `026` (qui le prévoyait dans sa crate, lot `particules-noyaux-simulation`) et ce design le lisent ; essai commun `gpu_draw_matches_cpu_draw` au socle (partie 029, §13.3 bis) | un seul générateur (T-MON-7, DEC-351) |
 | `R-TV-11` | `026` | lire `terrain_height_at` et le champ de contact (Slang) si un effet le veut ; rien d'autre | particules posées sur le sol |
 | `R-TV-12` | `019` animation | lire le sol par `GroundQuery` en lot, un pas de retard (DEC-339) | pieds sur le sol |
 | `R-TV-13` | navigation (P6) | lire hauteurs, trous et matières marchables par `nav_geometry(cell)` | EX-12 |
@@ -315,3 +317,4 @@ propriétaire. Aucune ne change une promesse.
 | `R-TV-16` | `editeur.md`, `009-editeur` | héberger trois panneaux et leurs outils de vue ; l'annulation par différences de tuile de `scene.md` | DEC-063 |
 | `R-TV-17` | `031` (P10) | le sol est un producteur de pages : une fonction de composition par page (indices → couleur, normale, rugosité) | T-RND-8 |
 | `R-TV-18` | `022` (P10) | nos sources donnent des triangles aux structures de rayons (terrain oui, herbe non : Yōtei, GDC 2026) | Q-4 |
+| `R-TV-19` | `024` | l'accumulation de neige au sol dans sa météo dès P3, avec une requête et `snow_at` lisibles à la résolution du terrain (partie 029, §13.3 bis) | DEC-351 |

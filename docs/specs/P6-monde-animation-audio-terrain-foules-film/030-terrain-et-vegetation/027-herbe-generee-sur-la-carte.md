@@ -29,7 +29,7 @@ L'herbe est **générée sur la carte à partir des données du sol**, sans cart
 | densité maximale par bloc | calculée à l'installation de la tuile : par bloc de 4 × 4 m, la plus grande densité possible (palette × couches) | rejet d'une tuile d'herbe vide avant tout brin |
 | vent | `wind_at` de `024` | flexion |
 | contact | champ de `terrain_contact` | flexion, coupe |
-| neige et humidité | `024` (`wetness_at`), neige de la cellule (§3.34) | herbe couchée sous la neige, assombrie mouillée |
+| neige et humidité | `024` (`wetness_at`, épaisseur de neige par sa requête, DEC-351, `R-TV-19`) | herbe couchée sous la neige, assombrie mouillée |
 
 ### 3.47 Le semis : un tirage Philox par position (EX-27, EX-35, EX-64, TVG-F24)
 
@@ -47,7 +47,8 @@ Une case est un **candidat**.
 seraient un doublon (T-MON-7 : « un générateur à compteur, identique sur toutes les architectures »). Un bloc de Philox coûte
 dix tours de deux produits 32 × 32 bits : de l'ordre de 10⁷ opérations pour 4 × 10⁵ candidats, quelques dizaines de
 microsecondes sur une carte de bureau (calcul). Le banc `prep-herbe-seuil` le mesure ; s'il coûte plus que le seuil de son
-budget, la question va au mainteneur (partie 029, §13.3).
+budget, la densité de candidats baisse (moins de cases, brins plus larges) : réponse du mainteneur, DEC-351. Jamais un second
+générateur.
 
 **La garde** : la case garde un brin de l'espèce e si `seuil < densité(e, point) × amincissement(distance)`, où la densité
 vient du poids de l'espèce dans l'entrée de palette (bilinéaire sur les quatre indices), de la couche de densité peinte, des
@@ -195,8 +196,14 @@ illimitée pour un coût fixe par pixel de sol.
 | au-delà de la portée | la même ombre de couvert, avec la teinte de couvert (§3.51) | — |
 
 La dernière ligne est la réponse du mainteneur (DEC-342 : « texture d'ombre posée sur le sol au-delà de la portée des
-brins »), à accorder avec `024` (`R-TV-4` (7)) : ici, l'« imposteur d'ombre » de Yōtei (GDC 2026) devient un terme analytique
-de la matière du sol, sans texture à stocker. Banc B-herbe-5 (deux couches et couvert contre ombre complète : ms, pages
+brins »), à accorder avec `024` (`R-TV-4` (7)). **En quoi elle tient DEC-342** : l'ombre est bien **posée sur le sol**, au-delà
+de la portée des brins, et c'est la matière du sol qui la porte, comme une texture d'ombre. **En quoi elle fait mieux** : au
+lieu d'une texture cuite (l'« imposteur d'ombre » de Yōtei, GDC 2026), le programme du sol la **calcule** au pixel depuis les
+données qu'il lit déjà (espèces de la palette, densité peinte, hauteur des brins, élévation du soleil de `024`) ; (1) aucune
+mémoire en plus et aucune cuisson ; (2) elle suit le soleil qui bouge et une herbe coupée ou repeinte à l'image même, ce
+qu'une texture cuite ne fait pas sans recuire ; (3) elle se raccorde sans couture à l'ombre des brins proches, parce qu'elle
+part de la même densité. Si `024` préfère une texture (sa carte d'ombre lointaine), le même terme s'y écrit une fois par tuile :
+la forme exacte se tranche avec `024`, la promesse de DEC-342 tient dans les deux cas. Banc B-herbe-5 (deux couches et couvert contre ombre complète : ms, pages
 redessinées au vent).
 
 **Plusieurs vues.** Chaque vue sème son herbe (passes 7 et 8 par vue) : deux joueurs en écran partagé ont chacun leur
@@ -222,7 +229,7 @@ L'étude de l'herbe proposait six profils (`fast`, `game`, `high`, `cinema_live`
 profils à part des niveaux de rendu serait un **doublon** de REG-11 et de `t3dd_render_levels`. DEC-348 fixe **cinq niveaux dans
 toutes les specs** (T-RND-40) : `minimal`, `bas`, `moyen`, `haut`, `sans plafond` (le niveau du film reste sans plafond,
 DEC-146). Les valeurs de l'herbe sont donc des **valeurs par niveau** (partie 028) ; le rendu image par image d'un film
-(P6e) pose sa couche de réglages (accumulation, flou de mouvement) par le même registre. `custom` = un réglage surchargé.
+(chantier du séquenceur et du film, P6) pose sa couche de réglages (accumulation, flou de mouvement) par le même registre. `custom` = un réglage surchargé.
 
 | Réglage | `minimal` | `bas` | `moyen` (défaut) | `haut` | `sans plafond` |
 |---|---|---|---|---|---|
