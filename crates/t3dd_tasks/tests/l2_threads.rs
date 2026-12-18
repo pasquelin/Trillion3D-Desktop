@@ -10,6 +10,8 @@ mod attach_answer;
 mod held;
 mod image_period;
 mod l2_common;
+#[path = "l2_common/one_each.rs"]
+mod one_each;
 mod poll;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,6 +23,7 @@ use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, allocations_of, held_
 
 use attach_answer::AttachAnswer;
 use l2_common::{one_level, quiet_config, until, within};
+use one_each::one_each_config;
 use t3dd_base::NanoDuration;
 use t3dd_tasks::test_support::frame_family;
 use t3dd_tasks::test_support::{
@@ -802,9 +805,7 @@ const SHELF_STEPS: usize = 200;
 #[test]
 fn a_frame_shelf_post_while_an_attached_thread_waits_reaches_the_frame_worker() {
     within(|| {
-        let mut config = quiet_config();
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(1);
+        let config = one_each_config();
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let release = Arc::new(AtomicBool::new(false));
         let released = Lift::releasing(&release);
@@ -853,9 +854,7 @@ const FEW_WAKES_PER_POST: u64 = 3;
 #[test]
 fn two_attached_waiters_never_pass_a_wake_back_and_forth() {
     within(|| {
-        let mut config = quiet_config();
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(1);
+        let mut config = one_each_config();
         // The service never takes a task of a frame: each worker holds its own.
         config.service_helps_frame = t3dd_tasks::Choice::Off;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
@@ -1022,9 +1021,7 @@ fn settles(scheduler: &Scheduler, count: Counter) -> bool {
 /// service of the standard class: these tests watch the slow helper sleep and run, which the
 /// lowest class may keep off the cores of a loaded machine.
 fn tail_scheduler() -> Result<Scheduler, TaskError> {
-    let mut config = quiet_config();
-    config.frame_workers = Count::Set(1);
-    config.service_workers = Count::Set(1);
+    let mut config = one_each_config();
     config.service_helps_frame = t3dd_tasks::Choice::On;
     config.service_class = Some(t3dd_topology::ThreadClass::Standard);
     Scheduler::start(
@@ -1066,10 +1063,8 @@ fn a_slow_worker_does_not_turn_before_a_single_frame_task() {
 #[test]
 fn an_attached_thread_sleeps_before_blocking_tasks_it_does_not_take() {
     within(|| {
-        let mut config = quiet_config();
+        let mut config = one_each_config();
         let topology = one_level(4);
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(1);
         config.max_blocking = Count::Set(2);
         let scheduler = Scheduler::start(&config, &topology)?;
         let release = Arc::new(AtomicBool::new(false));
@@ -1114,10 +1109,8 @@ fn an_attached_thread_sleeps_before_blocking_tasks_it_does_not_take() {
 #[test]
 fn a_frame_family_gone_never_leaves_a_step_waiting() {
     within(|| {
-        let mut config = quiet_config();
+        let mut config = one_each_config();
         let topology = one_level(4);
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(1);
         let scheduler = Scheduler::start(&config, &topology)?;
         scheduler.open_frame_run();
         let release = Arc::new(AtomicBool::new(false));
@@ -1344,10 +1337,8 @@ const REDUCED_LATE: Duration = Duration::from_secs(5);
 #[test]
 fn a_keeper_that_leaves_on_a_reduction_gives_its_timer_back() {
     within(|| {
-        let mut config = quiet_config();
+        let mut config = one_each_config();
         let topology = one_level(4);
-        config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(1);
         let scheduler = Scheduler::start(&config, &topology)?;
         let service = Family::Service.rank();
         // The first worker of service busy; a second comes, at the higher place, and sleeps.
