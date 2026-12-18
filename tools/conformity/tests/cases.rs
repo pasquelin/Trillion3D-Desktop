@@ -307,6 +307,37 @@ fn the_refusals_of_the_gate_say_their_lines() -> Result<(), String> {
     Ok(())
 }
 
+/// A design still marked `AMENDÉ`, a status DEC-322 removed, is refused as any design that is
+/// not `Statut : VALIDÉ`: once, on the manifest of its crate.
+#[test]
+fn a_design_marked_amended_is_not_validated() -> Result<(), String> {
+    let table = "# name\tchantier\tcouche\tdesign\ttype\tdescription\n\
+                 t3dd_a\tP1\t1\tplans/a.md\tlib\tA.\n";
+    let manifest = "[package]\nname = \"t3dd_a\"\n\n[package.metadata.t3dd]\n\
+                    chantier = \"P1\"\ndesign = \"plans/a.md\"\n\n[lints]\nworkspace = true\n";
+    let design = "# Design\n\n| | |\n|---|---|\n| **Statut** | AMENDÉ |\n\n\
+                  ## 16. Validation\n\n- Statut : AMENDÉ\n";
+    let found = errors_of(
+        "gate-amended",
+        &[
+            ("tools/crates.tsv", table),
+            ("crates/t3dd_a/Cargo.toml", manifest),
+            ("crates/t3dd_a/src/lib.rs", "pub fn f() {}\n"),
+            ("plans/a.md", design),
+        ],
+        Section::Gate,
+    )?;
+    assert_eq!(
+        found,
+        [(
+            "design-not-validated",
+            "crates/t3dd_a/Cargo.toml".to_owned(),
+            0
+        )]
+    );
+    Ok(())
+}
+
 /// A code block of a spec is refused once, at its opening fence (review of LT4, F7).
 #[test]
 fn a_code_block_of_a_spec_is_refused_once() -> Result<(), String> {

@@ -645,8 +645,8 @@ fn the_conformity_check_answers_its_report() -> Result<()> {
     // The threads that read the files, as the program says them.
     assert_eq!(answer["result"]["threads"], 1, "{answer}");
     // Whether the repository conforms is the step `conformity`'s business, not this test's: a
-    // design amended while its crate has code fails there. Here, the answer is well formed and
-    // its status says its verdict.
+    // design not validated while its crate has code fails there. Here, the answer is well formed
+    // and its status says its verdict.
     let passed = answer["result"]["passed"].as_bool();
     assert!(passed.is_some(), "{answer}");
     assert_eq!(
