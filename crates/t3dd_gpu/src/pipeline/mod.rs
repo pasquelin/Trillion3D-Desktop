@@ -315,8 +315,9 @@ enum Poster {
     Unarmed,
     /// The module `gpu`, for the life that opened the device.
     Module(ModuleOpener),
-    /// The tests of the crate run each step themselves.
-    #[cfg(test)]
+    /// The tests of the crate, the conformance suite and the tests of a realization run each step
+    /// themselves (`create_pipeline_now`).
+    #[cfg(any(test, feature = "conformance"))]
     Manual,
     /// The tests of the crate: every post refused with this code, as the module refuses one (past
     /// `module.background_per_module`: `module.background_busy`), the work dropped in the post.
@@ -878,7 +879,7 @@ impl PipelineShared {
                     posting(|| drop(Box::new(CreationWork::new(self))));
                     refused_post(*code)
                 }
-                #[cfg(test)]
+                #[cfg(any(test, feature = "conformance"))]
                 Poster::Manual => {
                     self.leave();
                     return;
@@ -1303,13 +1304,35 @@ pub(crate) fn at_device_close(device: &GpuDevice) {
     }
 }
 
-#[cfg(test)]
+/// The creation by hand, for the tests of the crate, the conformance suite and the tests of a
+/// realization, which open their device outside the module `gpu` (`docs/design/gpu.md` amendment
+/// 81): under the option `conformance`, the third exception of the rule of the aids of tests, so
+/// that the tests of a realization make their pipelines under the profile `bridge-alloc` too.
+#[cfg(any(test, feature = "conformance"))]
 impl GpuDevice {
     /// For the tests: the creations are run by the test, step by step, as a work would.
     pub(crate) fn create_by_hand(&self) {
         *self.pipelines.shared.poster() = Poster::Manual;
     }
 
+    /// For the tests: one step of a work that creates.
+    pub(crate) fn creation_step(&self) -> CreationStep {
+        self.pipelines.shared.run_one(&mut None)
+    }
+
+    /// Asks the pipeline `desc` describes and makes it at once, on the calling thread, by the
+    /// step a work of the module would run: its handle, whose state says how its creation ended.
+    /// The creations of the device are made by hand from then on. Off the image.
+    pub fn create_pipeline_now(&self, desc: &PipelineDesc<'_>) -> PipelineId {
+        self.create_by_hand();
+        let id = self.create_pipeline(desc);
+        while self.creation_step() == CreationStep::Ran {}
+        id
+    }
+}
+
+#[cfg(test)]
+impl GpuDevice {
     /// For the tests: every post of a work refused as busy, the work dropped in its post.
     pub(crate) fn refuse_posts_as_busy(&self) {
         self.refuse_posts_with(t3dd_module::codes::BACKGROUND_BUSY);
@@ -1323,11 +1346,6 @@ impl GpuDevice {
     /// For the tests: nothing posts the works, as a device opened outside the module.
     pub(crate) fn unarm(&self) {
         *self.pipelines.shared.poster() = Poster::Unarmed;
-    }
-
-    /// For the tests: one step of a work that creates.
-    pub(crate) fn creation_step(&self) -> CreationStep {
-        self.pipelines.shared.run_one(&mut None)
     }
 
     /// For the tests: writes the cache now, as the work of the end of the loading does.

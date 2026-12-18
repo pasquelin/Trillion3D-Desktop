@@ -2,15 +2,19 @@
 //! execution, never past its most.
 
 use crate::backend::submit::SkipReason;
+use crate::conformance::copies::upload;
 use crate::conformance::cuts::{AFTER_COPY, layout};
-use crate::conformance::{CaseFailure, CaseOutcome, Stage, every_word_is, footprint, holds, whole};
+use crate::conformance::{
+    CaseFailure, CaseOutcome, NO_TEST_SHADERS, Stage, every_word_is, footprint, holds, whole,
+};
 use crate::memory::kinds::{BufferUsage, TextureFormat, TextureUsage};
 use crate::queue::QueueRole;
 use crate::readback::ReadSource;
 use crate::reference::ReferenceDevice;
 use crate::tape::cut::{AccessMask, Layout, StageMask, SyncCut};
 use crate::tape::format::{
-    ColorAttachment, IndirectBatch, LoadAction, RenderPassDesc, StoreAction, TextureRegion,
+    BufferCopy, BufferRange, BufferRef, ColorAttachment, IndirectBatch, LoadAction, RenderPassDesc,
+    StoreAction, TextureRegion,
 };
 use crate::tape::recorder::CommandTape;
 
@@ -136,6 +140,166 @@ pub(super) fn indirect_count(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseF
     })
 }
 
+/// Fixed (format): the arguments of the one draw that draws, as the card reads them: three
+/// vertices of one instance from the first vertex and the first instance; then, sixteen bytes on,
+/// a draw of no vertex.
+const ONE_DRAW: [u32; 8] = [3, 1, 0, 0, 0, 1, 0, 0];
+/// Fixed (format): the bytes of the arguments of one draw, four words.
+const ONE_DRAW_BYTES: u64 = 16;
+/// Fixed (format): an offset off the word of the arguments.
+const OFF_THE_WORD: u64 = 2;
+/// Fixed (format): arguments cut short, three words.
+const CUT_SHORT: u64 = 12;
+/// Fixed (format): the draws refused at their encoding: off their word, cut short, in a buffer
+/// without the use `INDIRECT`.
+const REFUSED_DRAWS: u32 = 3;
+
+/// `one_indirect_draw_reads_its_arguments` (`docs/design/gpu.md` amendment 62 line 8 (b)): the
+/// arguments of two draws uploaded and copied into a buffer of the use `INDIRECT`, then, after a
+/// cut, a render pass that poses the pipeline of the triangle of the sealed test shaders and draws
+/// each by `draw_one_indirect`, in one batch: every command encoded, the arguments read back as
+/// written; on the reference, one draw executed, the one of no vertex none. Then three draws
+/// refused at their encoding, each counted `Faulty`, nothing executed: off their word, cut short,
+/// in a buffer without the use `INDIRECT`. Unplayable, said, without the sealed test shaders.
+pub(super) fn one_indirect_draw(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
+    let Some(pipeline) = stage.drawing_pipeline(TextureFormat::Rgba8Unorm)? else {
+        return Ok(CaseOutcome::Unplayable {
+            why: NO_TEST_SHADERS,
+        });
+    };
+    let played = draw_one_indirect(stage, pipeline);
+    let given_back = stage.device.release_pipeline(pipeline);
+    let played = played?;
+    given_back.map_err(|error| {
+        CaseFailure::refused("the pipeline of the triangle is given back", error)
+    })?;
+    Ok(played)
+}
+
+/// The body of `one_indirect_draw`, its pipeline made.
+fn draw_one_indirect(
+    stage: &mut Stage<'_>,
+    pipeline: crate::model::handles::PipelineId,
+) -> Result<CaseOutcome, CaseFailure> {
+    stage.open_uploads()?;
+    let args_bytes = ONE_DRAW_BYTES * 2;
+    let usage = BufferUsage::COPY_SOURCE
+        .with(BufferUsage::COPY_DESTINATION)
+        .with(BufferUsage::INDIRECT);
+    let args = stage.buffer(args_bytes, usage)?;
+    let plain = stage.copy_buffer(ONE_DRAW_BYTES)?;
+    let target = stage.texture(
+        TARGET_EXTENT,
+        TextureFormat::Rgba8Unorm,
+        TextureUsage::RENDER_TARGET,
+    )?;
+    let colors = [ColorAttachment {
+        target: TextureRegion::corner(target),
+        load: LoadAction::Clear(CLEAR_COLOUR),
+        store: StoreAction::DontCare,
+    }];
+    let pass = RenderPassDesc {
+        colors: &colors,
+        depth: None,
+        resumes: false,
+        suspends: false,
+    };
+    let at = |buffer, offset, bytes| BufferRange {
+        buffer: BufferRef::Buffer(buffer),
+        offset,
+        bytes,
+    };
+    let draws = |stage: &Stage<'_>, ranges: &[BufferRange]| -> Result<CommandTape, CaseFailure> {
+        let mut posed = Ok(());
+        let tape = stage.render(&pass, |recorder| {
+            posed = recorder.set_pipeline(pipeline);
+            for range in ranges {
+                recorder.draw_one_indirect(*range);
+            }
+        })?;
+        posed.map_err(|error| CaseFailure::refused("the pipeline is posed", error))?;
+        Ok(tape)
+    };
+    let mut sent = Vec::with_capacity(ONE_DRAW.len() * size_of::<u32>());
+    for word in ONE_DRAW {
+        sent.extend_from_slice(&word.to_le_bytes());
+    }
+    let written = stage.copies(QueueRole::Main, |pass| {
+        let from = upload(pass, &sent)?;
+        pass.copy_buffer(&BufferCopy {
+            from,
+            to: args,
+            to_offset: 0,
+        });
+        // The target made undefined, brought to a target of colour before the draws.
+        pass.cuts(&[
+            BEFORE_INDIRECT,
+            layout(target, Layout::Undefined, Layout::ColorTarget),
+        ]);
+        Ok(())
+    })?;
+    let one = draws(
+        stage,
+        &[
+            at(args, 0, ONE_DRAW_BYTES),
+            at(args, ONE_DRAW_BYTES, ONE_DRAW_BYTES),
+        ],
+    )?;
+    let source = ReadSource::Buffer(whole(args, args_bytes));
+    let (read, ticket) = stage.copies_read(QueueRole::Main, source, |pass| {
+        pass.cuts(&[AFTER_INDIRECT]);
+        Ok(())
+    })?;
+    let before = draws_of(stage);
+    let (batch, report) = stage.encode(QueueRole::Main, &[&written, &one, &read])?;
+    holds(
+        report.skipped.iter().all(|skipped| *skipped == 0),
+        "every command is encoded",
+    )?;
+    let value = stage.submit(QueueRole::Main, batch, &[])?;
+    stage.reach(QueueRole::Main, value)?;
+    let bytes = stage.read(ticket, args_bytes)?;
+    holds(bytes == sent, "the arguments stay as written")?;
+    let executed = draws_of(stage);
+    if let (Some(before), Some(executed)) = (before, executed) {
+        holds(
+            executed - before == 1,
+            "the draw reads its arguments: one drawn, the one of no vertex none",
+        )?;
+    }
+    let refused = draws(
+        stage,
+        &[
+            at(args, OFF_THE_WORD, ONE_DRAW_BYTES),
+            at(args, 0, CUT_SHORT),
+            at(plain, 0, ONE_DRAW_BYTES),
+        ],
+    )?;
+    let (batch, report) = stage.encode(QueueRole::Main, &[&refused])?;
+    let value = stage.submit(QueueRole::Main, batch, &[])?;
+    stage.reach(QueueRole::Main, value)?;
+    holds(
+        report.skipped[SkipReason::Faulty.rank()] == REFUSED_DRAWS,
+        "each draw refused at its encoding is skipped and counted",
+    )?;
+    holds(draws_of(stage) == executed, "a draw skipped draws nothing")?;
+    let mut seen = bytes;
+    for skipped in report.skipped {
+        seen.extend_from_slice(&skipped.to_le_bytes());
+    }
+    Ok(CaseOutcome::Played {
+        footprint: footprint(&seen),
+    })
+}
+
+/// The arguments written by the card made visible to the reading of the copies that follow.
+const AFTER_INDIRECT: SyncCut = SyncCut::Stages {
+    before: StageMask::INDIRECT,
+    after: StageMask::COPY,
+    before_access: AccessMask::INDIRECT_READ,
+    after_access: AccessMask::COPY_READ,
+};
+
 #[cfg(test)]
 mod tests {
     use crate::conformance::ConformanceCase;
@@ -144,5 +308,12 @@ mod tests {
     #[test]
     fn indirect_batch_count_from_gpu() {
         played_on_the_reference(ConformanceCase::IndirectCount);
+    }
+
+    /// Played on the reference first, with the sealed test shaders; unplayable, said, without
+    /// them.
+    #[test]
+    fn one_indirect_draw_reads_its_arguments() {
+        played_on_the_reference(ConformanceCase::OneIndirectDraw);
     }
 }

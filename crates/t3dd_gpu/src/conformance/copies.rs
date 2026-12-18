@@ -80,7 +80,10 @@ fn pattern(bytes: u64) -> Vec<u8> {
 }
 
 /// Uploads `bytes` in the pass `pass`: the range of the ring they lie in.
-fn upload(pass: &mut PassRecorder<'_>, bytes: &[u8]) -> Result<BufferRange, CaseFailure> {
+pub(super) fn upload(
+    pass: &mut PassRecorder<'_>,
+    bytes: &[u8],
+) -> Result<BufferRange, CaseFailure> {
     pass.upload(bytes.len(), &mut |slice| {
         // The slice holds exactly the bytes asked: the write is never refused.
         let _ = slice.write(0, bytes);

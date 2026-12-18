@@ -25,7 +25,7 @@
 //! under the option `conformance`, which the tests of the realizations alone turn on, and for
 //! the tests of this crate.
 
-mod copies;
+pub(crate) mod copies;
 mod cuts;
 mod indirect;
 mod no_adapter;
@@ -47,7 +47,7 @@ use std::time::Instant;
 
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::Fnv;
-use t3dd_collections::{NameId, intern};
+use t3dd_collections::{ContentHash, NameId, intern};
 
 use crate::backend::BackendOptions;
 use crate::backend::DeviceOptions;
@@ -118,6 +118,11 @@ pub enum ConformanceCase {
     /// The count of an indirect batch written by the card before the batch: the batch reads it,
     /// never past its most; a batch whose records do not hold its most is skipped and counted.
     IndirectCount,
+    /// One draw whose four arguments the card wrote in the same batch, read at its execution; a
+    /// draw of no vertex draws nothing; arguments off their word, cut short, or in a buffer
+    /// without the use `INDIRECT` are skipped and counted (`docs/design/gpu.md` amendment 62
+    /// line 8 (b)).
+    OneIndirectDraw,
     /// A buffer destroyed while submissions naming it on two queues may still run: it is never
     /// given back before each queue reached its submission, and always after.
     RetiredOutlivesItsQueue,
@@ -151,7 +156,7 @@ pub enum ConformanceCase {
 
 impl ConformanceCase {
     /// Fixed (structure): every case, in the order the suite plays them.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::BufferCopy,
         Self::TextureCopy,
         Self::BufferFill,
@@ -168,6 +173,7 @@ impl ConformanceCase {
         Self::QueueValues,
         Self::WaitAcrossQueues,
         Self::IndirectCount,
+        Self::OneIndirectDraw,
         Self::RetiredOutlivesItsQueue,
         Self::UseAfterDestroy,
         Self::KeptFormAfterDestroy,
@@ -200,6 +206,7 @@ impl ConformanceCase {
             Self::QueueValues => "queue_values_follow_their_submissions",
             Self::WaitAcrossQueues => "a_wait_orders_two_queues",
             Self::IndirectCount => "indirect_batch_count_from_gpu",
+            Self::OneIndirectDraw => "one_indirect_draw_reads_its_arguments",
             Self::RetiredOutlivesItsQueue => "retired_resource_outlives_every_queue",
             Self::UseAfterDestroy => "use_after_destroy_is_skipped",
             Self::KeptFormAfterDestroy => "kept_tape_after_destroy_is_not_resubmitted",
@@ -252,6 +259,7 @@ impl ConformanceCase {
             Self::QueueValues => timelines::queue_values(stage),
             Self::WaitAcrossQueues => timelines::wait_across_queues(stage),
             Self::IndirectCount => indirect::indirect_count(stage),
+            Self::OneIndirectDraw => indirect::one_indirect_draw(stage),
             Self::RetiredOutlivesItsQueue => retire::retired_outlives_its_queue(stage),
             Self::UseAfterDestroy => retire::use_after_destroy(stage),
             Self::KeptFormAfterDestroy => retire::kept_form_after_destroy(stage),
@@ -309,6 +317,13 @@ pub enum CaseOutcome {
     },
     /// Failed.
     Failed(CaseFailure),
+    /// Not played on this build, for want of what it draws with (the sealed test shaders, or the
+    /// key of the build they are signed by), said; never a result (`docs/design/gpu.md` amendment
+    /// 81).
+    Unplayable {
+        /// What is missing.
+        why: &'static str,
+    },
 }
 
 /// A case played on a realization and on the reference backend.
@@ -336,6 +351,8 @@ impl CaseComparison {
             (CaseOutcome::SkippedAndCounted { reason }, CaseOutcome::Played { .. }) => {
                 self.case.may_be_skipped(reason)
             }
+            // Neither side drew: the build has nothing to draw with, said by both.
+            (CaseOutcome::Unplayable { .. }, CaseOutcome::Unplayable { .. }) => true,
             _ => false,
         }
     }
@@ -402,6 +419,19 @@ const RANGE_BUFFER_RANGES: u32 = 2;
 const ACCOUNT: &str = "gpu.conformance";
 /// Fixed (format): the name of the objects of the suite.
 const OBJECT_NAME: &str = "conformance";
+/// Fixed (format): the variable that names the folder of the sealed test shaders
+/// (`docs/design/workspace.md` amendment 49 point 5), which a case that draws reads.
+pub const TEST_SHADERS_VARIABLE: &str = "T3DD_TEST_SHADERS";
+/// Fixed (format): what a case that draws says without them.
+pub const NO_TEST_SHADERS: &str = "no sealed test shaders under the key of this build (run cargo xtask call \
+     dev.test_shaders.generate and export what it says)";
+/// Fixed (format): the files of the package of the sealed test shaders a case draws with: its
+/// signed table, its signature, the artifact of the triangle.
+const TEST_SHADER_FILES: [&str; 3] = ["table", "signature", "triangle.metallib"];
+/// Fixed (format): the functions of the triangle of the sealed test shaders.
+const TRIANGLE_ENTRIES: [&str; 2] = ["triangle_vertex", "triangle_fragment"];
+/// Fixed (format): the bytes of the block of pushed data the triangle reads, one colour.
+const TRIANGLE_PUSH_BYTES: u32 = 16;
 
 /// What a case plays on: its device, its deadline, its ring of reading back and the objects it
 /// made, destroyed when it ends.
@@ -509,6 +539,107 @@ impl<'d> Stage<'d> {
         self.made.push(DeviceObject::Texture(texture));
         self.unserved.set(true);
         Ok(texture)
+    }
+
+    /// A pipeline of render that draws the triangle of the sealed test shaders into one target of
+    /// `format`, made now on the calling thread (`GpuDevice::create_pipeline_now`); `None`, the
+    /// case then unplayable, without the folder of the package, a file of it, or under a key of
+    /// the build that is not its own. The case gives it back (`release_pipeline`).
+    fn drawing_pipeline(
+        &self,
+        format: TextureFormat,
+    ) -> Result<Option<crate::model::handles::PipelineId>, CaseFailure> {
+        use crate::pipeline::desc::{
+            FixedState, PipelineDesc, PipelineKind, SIGNATURE_BYTES, SealedArtifact, StageEntry,
+            TARGET_SHAPE_COLORS, TargetBlend, TargetShape,
+        };
+        let Some(folder) = std::env::var_os(TEST_SHADERS_VARIABLE) else {
+            return Ok(None);
+        };
+        let folder = std::path::PathBuf::from(folder);
+        let [table, signature, triangle] =
+            TEST_SHADER_FILES.map(|name| std::fs::read(folder.join(name)).ok());
+        let (Some(table), Some(signature), Some(triangle)) = (table, signature, triangle) else {
+            return Ok(None);
+        };
+        let Ok(signature) = <[u8; SIGNATURE_BYTES]>::try_from(signature) else {
+            return Ok(None);
+        };
+        let Ok(package) = self.device.verify_package(&table, &signature) else {
+            return Ok(None);
+        };
+        // The rank of the triangle in the table, by its hash.
+        let hash = ContentHash::of(&triangle);
+        let mut rank = None;
+        let mut at = 0_u32;
+        let read = t3dd_gpu_words::SealTable::open(&table).and_then(|head| {
+            head.read(&mut |entry| {
+                if entry.hash == hash {
+                    rank.get_or_insert(at);
+                }
+                at = at.saturating_add(1);
+            })
+        });
+        let (Some(()), Some(index)) = (read, rank) else {
+            return Ok(None);
+        };
+        let artifact = SealedArtifact {
+            bytes: &triangle,
+            package: &package,
+            index,
+        };
+        let entry = |name| {
+            intern(name).map_err(|_| CaseFailure::because("the name of a function is interned"))
+        };
+        let [vertex, fragment] = TRIANGLE_ENTRIES;
+        let mut colors = [None; TARGET_SHAPE_COLORS];
+        colors[0] = Some(format);
+        let desc = PipelineDesc {
+            name: self.name,
+            kind: PipelineKind::Render {
+                vertex: StageEntry {
+                    artifact,
+                    entry: entry(vertex)?,
+                },
+                fragment: Some(StageEntry {
+                    artifact,
+                    entry: entry(fragment)?,
+                }),
+            },
+            constants: &[],
+            fixed: FixedState {
+                raster: crate::pipeline::desc::RasterState::default(),
+                depth: None,
+                stencil: None,
+                blend: [TargetBlend {
+                    blend: None,
+                    write_mask: t3dd_gpu_words::WRITE_ALL,
+                }; TARGET_SHAPE_COLORS],
+                topology: t3dd_gpu_words::PrimitiveKind::Triangles,
+                samples: 1,
+                alpha_to_coverage: false,
+            },
+            targets: TargetShape::Fixed {
+                colors,
+                depth: None,
+            },
+            push_bytes: TRIANGLE_PUSH_BYTES,
+            reads: crate::pipeline::desc::PipelineReads::default(),
+            pieces: crate::pipeline::desc::PieceUse::Whole,
+            fallbacks: crate::pipeline::desc::PipelineFallbacks::default(),
+            account: self.account,
+        };
+        let id = self.device.create_pipeline_now(&desc);
+        match self.device.pipeline_state(id) {
+            crate::pipeline::state::PipelineState::Ready => Ok(Some(id)),
+            crate::pipeline::state::PipelineState::Failed { error } => Err(CaseFailure::refused(
+                "the pipeline of the triangle is made",
+                error,
+            )),
+            crate::pipeline::state::PipelineState::Pending => Err(CaseFailure::because(
+                "the pipeline of the triangle is made at once",
+            )),
+        }
     }
 
     /// Opens the region of the upload ring the tapes of the suite upload into.
@@ -855,12 +986,25 @@ mod tests {
     // every value at the end of its submission, so a wait lost fails the case, never holds it.
     use crate::test_support::TEST_DEVICE_WAIT_LIMIT;
 
+    /// Whether `outcome` of `case` on the reference is played, or a case that draws said
+    /// unplayable on a build without the sealed test shaders.
+    fn played_or_said(case: ConformanceCase, outcome: CaseOutcome) -> bool {
+        match outcome {
+            CaseOutcome::Played { .. } => true,
+            CaseOutcome::Unplayable { why } if case == ConformanceCase::OneIndirectDraw => {
+                eprintln!("skipped: {}: {why}", case.name());
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Plays `case` on a device of the reference backend: it is played.
     pub(crate) fn played_on_the_reference(case: ConformanceCase) {
         let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
         let outcome = play(&device, case, TEST_DEVICE_WAIT_LIMIT);
         assert!(
-            matches!(outcome, CaseOutcome::Played { .. }),
+            played_or_said(case, outcome),
             "{}: {outcome:?}",
             case.name()
         );
@@ -928,7 +1072,7 @@ mod tests {
         {
             let outcome = play(&device, case, TEST_DEVICE_WAIT_LIMIT);
             assert!(
-                matches!(outcome, CaseOutcome::Played { .. }),
+                played_or_said(case, outcome),
                 "{}: {outcome:?}",
                 case.name()
             );
@@ -944,7 +1088,7 @@ mod tests {
         for comparison in comparisons {
             // The reference plays every case: none is skipped on it.
             assert!(
-                matches!(comparison.reference, CaseOutcome::Played { .. }),
+                played_or_said(comparison.case, comparison.reference),
                 "{}: {:?}",
                 comparison.case.name(),
                 comparison.reference
