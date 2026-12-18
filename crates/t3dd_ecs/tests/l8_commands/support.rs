@@ -231,6 +231,17 @@ impl Bench {
         };
         Ok(entity)
     }
+
+    /// Two entities to link: a target of `Health(1)`, then a source of `Health(2)`.
+    pub fn target_and_source(&mut self) -> Outcome<(EntityHandle, EntityHandle)> {
+        let target = self
+            .world
+            .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(1))]))?;
+        let source = self
+            .world
+            .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(2))]))?;
+        Ok((target, source))
+    }
 }
 
 /// The text of `entity`, as the commands write it.

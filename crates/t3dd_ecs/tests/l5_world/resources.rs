@@ -10,15 +10,12 @@ use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::test_support::step_versions;
 use t3dd_ecs::{EcsError, EventOutbox, SystemId, World, WorldSeed};
 use t3dd_reflect::Reflect;
-use t3dd_settings::test_support::{registry_of_sets, session_write};
-use t3dd_settings::{
-    Address, FactSet, FieldIndex, PublishTarget, SettingRef, SettingValue, Settings, SettingsBatch,
-    SettingsPublisher, TrackName, VersionOut,
-};
+use t3dd_settings::test_support::registry_of_sets;
+use t3dd_settings::{FactSet, FieldIndex, SettingValue, SettingsPublisher};
 use t3dd_tasks::NodeRank;
 
+use crate::game_settings::{GameSettings, ViewSettings, track_delta};
 use crate::support::{Clock, Ping, Score, world};
-use crate::view_settings::ViewSettings;
 
 /// The versions of the step of base `base`: four nodes.
 fn step(base: u64) -> VersionRange {
@@ -333,24 +330,6 @@ fn events_keep_the_order_of_the_key_and_count_their_losses() -> Outcome {
     Ok(())
 }
 
-/// The settings of the module `game`.
-#[derive(Clone, Debug, PartialEq, Settings, t3dd_reflect::Reflect)]
-#[reflect(name = "game.settings", version = 1, default)]
-#[settings(domain = "game", group = none)]
-pub struct GameSettings {
-    /// A count of lanes.
-    #[reflect(range(1..=8), unit = "count(lanes)")]
-    #[setting(default = 4, machine = none, origin = "reasoning: a value of a test",
-              scope = track, sources = "project, session", writer = player)]
-    pub lanes: u8,
-    /// A banner: a text, whose copy moves the new text in and the old one out.
-    #[reflect(length(1..=32))]
-    #[setting(default = String::from("start"), machine = none,
-              origin = "reasoning: a value of a test", scope = track,
-              sources = "project, session", writer = player)]
-    pub banner: String,
-}
-
 #[test]
 fn settings_copies_are_applied_at_their_version() -> Outcome {
     let mut registry = registry_of_sets(
@@ -373,25 +352,11 @@ fn settings_copies_are_applied_at_their_version() -> Outcome {
         Ok(seen)
     };
     assert_eq!(read(&world)?, (SettingValue::Unsigned(4), false));
-    let mut batch = SettingsBatch::new();
-    let mut out = VersionOut::new();
-    batch.push(
-        1,
-        session_write(
-            SettingRef {
-                set: GameSettings::DECL,
-                field: FieldIndex(0),
-            },
-            Address::Track(TrackName::Id(track)),
-            SettingValue::Unsigned(6),
-        ),
-    );
-    let mut version = registry
-        .apply_batch(&mut batch, &mut out)
-        .ok_or("no version")?;
-    let mut delta = version
-        .take_delta(PublishTarget::Track(track))
-        .ok_or("no delta")?;
+    let mut delta = track_delta(
+        &mut registry,
+        track,
+        [(FieldIndex(0), SettingValue::Unsigned(6))],
+    )?;
     // A step that writes nothing but applies a version of the settings: written.
     world.open_step(step(10), crate::track::next(&world))?;
     world.enter_node(WorldVersion(11))?;
@@ -569,32 +534,15 @@ fn settings_copies_allocate_nothing() -> Outcome {
     )?;
     // A version of the settings for the track, a count and a text: made by the registry, off
     // the world.
-    let mut delta_of = |lanes: u64, banner: &str| -> Outcome<_> {
-        let mut batch = SettingsBatch::new();
-        let mut out = VersionOut::new();
-        let values = [
-            (FieldIndex(0), SettingValue::Unsigned(lanes)),
-            (FieldIndex(1), SettingValue::Text(Box::from(banner))),
-        ];
-        for (field, value) in values {
-            batch.push(
-                1,
-                session_write(
-                    SettingRef {
-                        set: GameSettings::DECL,
-                        field,
-                    },
-                    Address::Track(TrackName::Id(track)),
-                    value,
-                ),
-            );
-        }
-        let mut version = registry
-            .apply_batch(&mut batch, &mut out)
-            .ok_or("no version")?;
-        Ok(version
-            .take_delta(PublishTarget::Track(track))
-            .ok_or("no delta")?)
+    let mut delta_of = |lanes: u64, banner: &str| {
+        track_delta(
+            &mut registry,
+            track,
+            [
+                (FieldIndex(0), SettingValue::Unsigned(lanes)),
+                (FieldIndex(1), SettingValue::Text(Box::from(banner))),
+            ],
+        )
     };
     let mut base = 10;
     // Warm up, then the copy at step 1c, measured.

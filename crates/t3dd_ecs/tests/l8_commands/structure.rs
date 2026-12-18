@@ -471,12 +471,7 @@ fn prepare_then_apply_is_rekey() -> Outcome {
     let mut whole = Bench::new()?;
     let mut parted = Bench::new()?;
     for bench in [&mut whole, &mut parted] {
-        let target = bench
-            .world
-            .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(1))]))?;
-        let source = bench
-            .world
-            .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(2))]))?;
+        let (target, source) = bench.target_and_source()?;
         let follows = type_key::<Follows>(&bench.world)?;
         bench.world.relate_now(follows, source, target, &Follows)?;
     }
@@ -573,12 +568,7 @@ fn apply_judges_again_what_the_boundary_wrote() -> Outcome {
     held.declare(&TIED);
     let frozen = declared().freeze()?;
     let mut bench = Bench::holding(held, declared())?;
-    let target = bench
-        .world
-        .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(1))]))?;
-    let source = bench
-        .world
-        .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(2))]))?;
+    let (target, source) = bench.target_and_source()?;
     let stamp = bench.world.types().stamp();
     let prepared = bench.world.prepare_rekey(&frozen)?;
     bench
