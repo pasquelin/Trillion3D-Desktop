@@ -642,3 +642,17 @@ Questionnaire sur `docs/specs/P4-assets-et-chargement/018-registre-et-preparatio
 | Q-12 cache local | intégré au départ, derrière une interface qui permet de le séparer |
 | Q-17, Q-18 navigateur et vignettes | sources abstraites (dossiers virtuels possibles) ; vignettes dans un cache hors paquet, adressé par contenu |
 | Q-19, Q-20 import | un seul chemin ; graphe d'import neutre gardé avec l'asset pour réimporter sans relire la source |
+
+## DEC-329 — assets, suite : sept réponses (2026-12-18)
+
+Questionnaire sur `018-registre-et-preparation-des-assets/001-etude-reference.md` et sur la mise à jour de l'état de l'art de `017-chargement-des-assets-en-continu/`.
+
+| Question | Réponse |
+|---|---|
+| 018 Q-6 copie pour l'éditeur | aucune : notre format source se lit sans conversion |
+| 018 Q-23 début des sons | gardé dans le paquet par défaut ; aucune lecture du disque au premier son |
+| 018 Q-24 traductions | fichiers par langue et par morceau, sans identifiant de paquet ; seules les langues voulues sont cuites |
+| 017 Q1 décompression | processeur pendant le jeu, carte graphique pendant les chargements ; un microbanc au démarrage choisit sur chaque machine |
+| 017 Q2 taille des blocs | le bloc de 64 Kio reste l'unité d'adresse ; une trame zstd groupe 1 à 4 blocs ; le banc fixe la valeur |
+| 017 Q3 étage « froid » sur SSD | écrit dès P4 (le mainteneur choisit cette option contre la recommandation) ; le conseil en brevets lit d'abord les brevets du chargement en flux (DEC-214) |
+| 017 Q4 décodeur zstd | banc de `libzstd-rs-sys`, `ruzstd`, `rusty_zstd` et de la version C en crate-frontière ; le plus rapide à licence admise gagne |
