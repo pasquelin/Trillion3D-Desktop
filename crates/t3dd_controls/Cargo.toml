@@ -11,15 +11,15 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P3b"
 couche = 4
-design = "docs/design/editeur.md"
-# A module, which a project chooses (docs/design/editeur.md §3.2, §3.14, DEC-101): the editor
+design = "docs/specs/P3b/009-editeur/spec-technique/editeur.md"
+# A module, which a project chooses (docs/specs/P3b/009-editeur/spec-technique/editeur.md §3.2, §3.14, DEC-101): the editor
 # takes it; what is made with the engine may take it without the editor.
 kind = "module"
 # Shown by the interface: the declarations of the settings and their lists (t3dd_settings), the
 # reflection the sets derive (t3dd_reflect), the text on the stack `Small` is (t3dd_base).
 public-deps = ["t3dd_settings", "t3dd_reflect", "t3dd_base"]
 
-# The module "controls" (docs/design/editeur.md §3.2, « Ce que déclarent les crates »): on the
+# The module "controls" (docs/specs/P3b/009-editeur/spec-technique/editeur.md §3.2, « Ce que déclarent les crates »): on the
 # hosts « game » and « editor »; a new project does not take it while `t3dd_ui` does not serve it
 # (§3.14). Taken, it is on: while no control is shown it costs its settings in the registry, as any
 # module does, and nothing else (no thread, no memory but that of the controls made), which the
@@ -44,7 +44,7 @@ initial-state = { development = "on", shipped = "on" }
 [features]
 test-support = []
 # The aids the self-test of the editor reads (where the value of an axis of a vector lies), turned
-# on by the feature `self-test` of the editor alone (docs/design/editeur.md, amendment 21): never
+# on by the feature `self-test` of the editor alone (docs/specs/P3b/009-editeur/spec-technique/editeur.md, amendment 21): never
 # in a build shipped.
 self-test = []
 

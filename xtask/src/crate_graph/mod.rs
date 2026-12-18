@@ -22,7 +22,7 @@ mod games;
 mod justification;
 mod layers;
 /// The lists of the maintainer, written once, in the conformity package
-/// (docs/design/workspace.md, §15.12).
+/// (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, §15.12).
 pub use conformity_check::maintainer_rules;
 pub mod manifest;
 mod modules;
@@ -45,7 +45,7 @@ use self::read::Declarations;
 pub use self::violation::Violation;
 
 /// What the check is given beyond the workspace: the values of its settings, resolved by the
-/// registry of the settings of the tooling (`docs/design/workspace.md`, §15.12), or, for a
+/// registry of the settings of the tooling (`docs/specs/P1/008-modules-et-build/spec-technique/workspace.md`, §15.12), or, for a
 /// test, their defaults.
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -175,7 +175,7 @@ mod tests {
             "option\t*/test-support\tthe aids\n",
         );
         directory.write(
-            "docs/design/core.md",
+            "docs/specs/P1/001-core/spec-technique/core.md",
             "# Core\n\n| **Statut** | VALIDÉ |\n| **Chantier** | P1 |\n\n\
              ## 10. Stack et dépendances\n\n### 3.6 Modules\n",
         );
@@ -321,7 +321,7 @@ mod tests {
             "t3dd_sky",
             0,
             "kind = \"module\"\npublic-deps = [\"t3dd_rain\", \"absent\"]\n\
-             build-script = \"docs/design/core.md#3.6\"\n\
+             build-script = \"docs/specs/P1/001-core/spec-technique/core.md#3.6\"\n\
              [package.metadata.t3dd.module]\nname = \"sky\"\nextra-domains = [\"memory\"]\n\
              hosts = [\"game\"]\nrequires = [\"rain\", \"sea\", \"wind\"]\n\
              default-only-in = \"sometimes\"\nneeds = [\"gpu.compute\", \"GPU\"]\n\

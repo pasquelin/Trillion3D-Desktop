@@ -11,13 +11,13 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P2"
 couche = 2
-design = "docs/design/gpu.md"
-# A module a project chooses (docs/design/gpu.md §3.3): a dedicated server, which
+design = "docs/specs/P2/010-rhi/spec-technique/gpu.md"
+# A module a project chooses (docs/specs/P2/010-rhi/spec-technique/gpu.md §3.3): a dedicated server, which
 # makes no image, takes it out. `t3dd_gpu` stays the library of the model; this crate ties
 # it to the realizations of the platform it is built for.
 kind = "module"
 
-# The module "gpu" (docs/design/gpu.md §3.3). It owns the domain `gpu`.
+# The module "gpu" (docs/specs/P2/010-rhi/spec-technique/gpu.md §3.3). It owns the domain `gpu`.
 # It lives in the game, the editor and the tools, never on a dedicated server; on every
 # platform. A new project takes it, switched on.
 [package.metadata.t3dd.module]
@@ -47,7 +47,7 @@ t3dd_module = { path = "../t3dd_module" }
 t3dd_gpu_metal = { path = "../t3dd_gpu_metal" }
 
 [dev-dependencies]
-# The preparation of the module as a game takes it (`tests/platform.rs`, docs/design/gpu.md
+# The preparation of the module as a game takes it (`tests/platform.rs`, docs/specs/P2/010-rhi/spec-technique/gpu.md
 # amendment 25 line 5): its host, its scheduler, its registry and its facts.
 t3dd_base = { path = "../t3dd_base" }
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
@@ -56,7 +56,7 @@ t3dd_settings = { path = "../t3dd_settings" }
 t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 # What a test skipped without an adapter at the floor says, written once for every test of a
-# realization (`conformance::NO_ADAPTER_AT_THE_FLOOR`; docs/design/gpu.md amendment 55).
+# realization (`conformance::NO_ADAPTER_AT_THE_FLOOR`; docs/specs/P2/010-rhi/spec-technique/gpu.md amendment 55).
 t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance"] }
 
 [lints]

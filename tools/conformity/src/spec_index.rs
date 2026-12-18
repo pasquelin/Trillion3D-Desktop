@@ -90,10 +90,12 @@ pub fn generate(root: &Path) -> Result<[(&'static str, String); GENERATED_FILES]
     for (name, of_p1) in &order {
         let Some(folder) = spec_folder(root, name) else {
             return Err(GenerateError {
-                message: format!("spec absent: {SPECS_FOLDER}/<family>/<NNN>-{name}/{REFERENCE_STUDY}.md"),
+                message: format!(
+                    "spec absent: {SPECS_FOLDER}/<family>/<NNN>-{name}/{REFERENCE_STUDY}.md"
+                ),
             });
         };
-        let path = format!("{folder}/{REFERENCE_STUDY}.md");
+        let path = format!("{SPECS_FOLDER}/{folder}/{REFERENCE_STUDY}.md");
         specs.push((*name, *of_p1, read(root, &path)?, folder));
     }
     let read_specs: Vec<Spec<'_>> = specs
@@ -194,9 +196,16 @@ fn spec_folder(root: &Path, name: &str) -> Option<String> {
         for folder in folders {
             let folder_name = folder.file_name().to_string_lossy().into_owned();
             let named = folder_name.split_once('-').is_some_and(|(number, rest)| {
-                rest == name && !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+                rest == name
+                    && !number.is_empty()
+                    && number.bytes().all(|byte| byte.is_ascii_digit())
             });
-            if named && folder.path().join(format!("{REFERENCE_STUDY}.md")).is_file() {
+            if named
+                && folder
+                    .path()
+                    .join(format!("{REFERENCE_STUDY}.md"))
+                    .is_file()
+            {
                 return Some(format!(
                     "{}/{folder_name}",
                     family.file_name().to_string_lossy()

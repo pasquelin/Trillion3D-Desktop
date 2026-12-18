@@ -61,7 +61,8 @@ pub fn file(file: &File, text: Option<&str>, header_stem_chars: usize, found: &m
                 "spec-code-block",
                 &file.path,
                 number,
-                "a code block in a study of the reference app: a spec describes behaviours".to_owned(),
+                "a code block in a study of the reference app: a spec describes behaviours"
+                    .to_owned(),
             );
         }
         if identifiers_warned {

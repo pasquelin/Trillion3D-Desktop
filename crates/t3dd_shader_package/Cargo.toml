@@ -11,15 +11,15 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P2"
 couche = 2
-design = "docs/design/shaders-et-pipelines.md"
-# No `kind`: an ordinary library (docs/design/shaders-et-pipelines.md §3.1), taken by the module
+design = "docs/specs/P3/013-shaders-et-pipelines/spec-technique/shaders-et-pipelines.md"
+# No `kind`: an ordinary library (docs/specs/P3/013-shaders-et-pipelines/spec-technique/shaders-et-pipelines.md §3.1), taken by the module
 # `shader`, by the tool that writes packages and by the tooling, without the layer of the GPU.
 # The crates whose types its public signatures name: the codes of its refusals (`ErrorCode`,
 # `t3dd_base`), the hashes of the format (`ContentHash`, `t3dd_collections`) and the archived
 # types of the format (`rkyv`).
 public-deps = ["t3dd_base", "t3dd_collections", "rkyv"]
 
-# The format and its checked reading (docs/design/shaders-et-pipelines.md §3.1, §3.10): `rkyv`
+# The format and its checked reading (docs/specs/P3/013-shaders-et-pipelines/spec-technique/shaders-et-pipelines.md §3.1, §3.10): `rkyv`
 # with its byte check (its default options: `bytecheck`, `std`, `alloc`), the content hash of the
 # foundation (`ContentHash`), and its codes of refusals. No `t3dd_gpu`: the format names no type of
 # the layer.

@@ -1,5 +1,6 @@
 # Section 5, the validation gate: no code in a crate while its design is not validated. The
-# designs of these cases lie outside docs/design/, which the section of the structure reads.
+# designs of these cases lie outside the technical specs of docs/specs/, which the section of
+# the structure reads.
 # `=== crate <name> <work package> <design>` writes a crate whose manifest takes the lints of
 # the workspace and adds its row to tools/crates.tsv; `=== design <path> <status>` writes a
 # design whose validation block says `VALIDÉ` or `SOUMIS`, and whose head says `AMENDÉ` for

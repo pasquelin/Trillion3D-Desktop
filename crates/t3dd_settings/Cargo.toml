@@ -11,9 +11,9 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 1
-design = "docs/design/reglages.md"
+design = "docs/specs/P1/001-core/spec-technique/reglages.md"
 kind = "socle"
-# Compiled for the browser (docs/design/workspace.md §15.18): the registry runs in the web
+# Compiled for the browser (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.18): the registry runs in the web
 # export.
 web-target = true
 # t3dd_base is public: the worlds, steps, module names, hosts, rates, color spaces and keys
@@ -33,7 +33,7 @@ public-deps = ["t3dd_base", "t3dd_reflect", "t3dd_collections", "t3dd_math", "t3
 
 [features]
 default = ["author-files"]
-# The build setting `setting.author_files` (docs/design/reglages.md §3.11, §3.13): the reader
+# The build setting `setting.author_files` (docs/specs/P1/001-core/spec-technique/reglages.md §3.11, §3.13): the reader
 # and editor of the files of the author, and the checks of the author (the table of the
 # synthetic machines and `setting.machine.check`, amendment 19, point 42 (a)). On for the
 # editor, the tool and a game in development; the preparation of a shipped game builds the
@@ -46,13 +46,13 @@ author-files = ["dep:toml_edit"]
 # it (docs/regles/07-conventions-rust.md).
 test-support = []
 
-# The registry (docs/design/reglages.md §10, §14 lot L1): the foundation types, the one
+# The registry (docs/specs/P1/001-core/spec-technique/reglages.md §10, §14 lot L1): the foundation types, the one
 # reader and the descriptors of the reflection, the engine's tables, interned names and
 # content hashes, the small vectors of the maths a setting holds, and the journal, for the
 # derived defaults brought within their bounds and the slow freezes. The lots that read the
 # files and declare the commands add what they use (DEC-234).
 [dependencies]
-# The closed choices of the memory a setting holds (docs/design/reglages.md, amendment 57),
+# The closed choices of the memory a setting holds (docs/specs/P1/001-core/spec-technique/reglages.md, amendment 57),
 # whose `SettingType` this crate writes, since t3dd_alloc does not depend on the settings; it was
 # already built under this crate, through t3dd_command. The placement of the frame workers is a
 # type of t3dd_base.

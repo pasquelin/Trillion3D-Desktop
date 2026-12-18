@@ -1,5 +1,5 @@
-//! The seal of the test shaders, `dev.test_shaders.generate` (docs/design/workspace.md,
-//! amendments 49 and 50; docs/design/gpu.md §3.14 and amendment 62, lines 7 and 13).
+//! The seal of the test shaders, `dev.test_shaders.generate` (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md,
+//! amendments 49 and 50; docs/specs/P2/010-rhi/spec-technique/gpu.md §3.14 and amendment 62, lines 7 and 13).
 //!
 //! The boundary of a graphics API takes only sealed artifacts: a table of the BLAKE3 hashes of
 //! the artifacts of a package, signed with Ed25519 by a private key that never enters the
@@ -24,7 +24,7 @@
 //!   in its place whole: the old one set aside, the new one renamed, the old one removed.
 //!
 //! This file is the one writing of the signed table and the one aid of signing of the repository
-//! (docs/design/gpu.md, amendment 62, line 13 (b)): its one reader is the boundary of each API
+//! (docs/specs/P2/010-rhi/spec-technique/gpu.md, amendment 62, line 13 (b)): its one reader is the boundary of each API
 //! (`verify_package`).
 
 use std::collections::HashMap;
@@ -44,7 +44,7 @@ use crate::process;
 use crate::settings::TestShadersSettings;
 
 /// Fixed (structure): the folder of the key of development, under the folder of data of the
-/// person (docs/design/workspace.md, amendment 49, point 3).
+/// person (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 49, point 3).
 const KEY_FOLDER: &str =
     t3dd_base::joined_text!(t3dd_user_folders::ENGINE_USER_FOLDER, "/dev-shader-key");
 
@@ -53,7 +53,7 @@ const SEED_FILE: &str = "seed";
 
 /// The variable of the build setting `gpu.shader.trust_key`, which the readers of the seal read
 /// at compile time: the public key they trust, in lowercase hexadecimal (written once, in
-/// `t3dd_gpu_words`, docs/design/gpu.md amendment 72 line 1).
+/// `t3dd_gpu_words`, docs/specs/P2/010-rhi/spec-technique/gpu.md amendment 72 line 1).
 pub use t3dd_gpu_words::TRUST_KEY_VARIABLE;
 
 /// Fixed (format): the variable that gives the tests the folder of the sealed package.
@@ -104,7 +104,7 @@ const MADE_SUFFIX: &str = "new";
 const OLD_SUFFIX: &str = "old";
 
 /// Fixed (format): what starts a line of the head of a source that names the capabilities it
-/// needs of the device, separated by commas (docs/design/workspace.md, amendment 50, point 6).
+/// needs of the device, separated by commas (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 50, point 6).
 const NEEDS_MARK: &str =
     t3dd_base::joined_text!(crate::rust_text::LINE_COMMENT, " ", NEEDS_WORD, ":");
 
@@ -285,7 +285,7 @@ pub const fn host_has_metal() -> bool {
 }
 
 /// The text of the public key `key`, the one text of a key of the build
-/// (`t3dd_gpu_words::trust_key_text`, docs/design/gpu.md amendment 72 line 1).
+/// (`t3dd_gpu_words::trust_key_text`, docs/specs/P2/010-rhi/spec-technique/gpu.md amendment 72 line 1).
 fn key_text(key: &PublicKey) -> String {
     t3dd_gpu_words::trust_key_text(**key).to_string()
 }
@@ -481,7 +481,7 @@ fn publish_seed(path: &Path, seed: &Seed) -> Result<()> {
 }
 
 /// The key of development of the machine, drawn once, at the first call, by `getrandom`, and kept
-/// in the folder of data `data` (docs/design/workspace.md, amendment 49, point 3).
+/// in the folder of data `data` (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 49, point 3).
 pub fn machine_key(data: Option<&Path>) -> Result<KeyPair> {
     let path = seed_path(data)?;
     let key = match read_seed(&path, true)? {
@@ -595,7 +595,7 @@ pub fn version_numbers(version: &str) -> [u64; VERSION_NUMBERS] {
 /// kept once. A line that holds [`NEEDS_WORD`] and is not read as one, in the head or past it, is
 /// refused: a need never goes unseen. Whether the engine knows each name is the boundary's to
 /// judge: its list lives in `t3dd_gpu`, which the tooling does not take
-/// (docs/design/workspace.md, amendment 50, point 14).
+/// (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 50, point 14).
 fn needs_of(shown: &str, text: &str) -> Result<Vec<String>> {
     let text = text
         .strip_prefix(bench_runner::BYTE_ORDER_MARK)
@@ -689,7 +689,7 @@ fn sources_of(root: &Path, entries: &[String]) -> Result<Vec<Source>> {
         .collect()
 }
 
-/// The signed table of `entries` (docs/design/gpu.md, amendment 62, line 13 (b)), by the one
+/// The signed table of `entries` (docs/specs/P2/010-rhi/spec-technique/gpu.md, amendment 62, line 13 (b)), by the one
 /// writing of its form, `t3dd_gpu_words::write_seal_table` (amendment 72 line 1).
 fn table_bytes(entries: &[TableEntry]) -> Result<Vec<u8>> {
     let names: Vec<Vec<&str>> = entries
@@ -959,7 +959,7 @@ pub fn package_dir(target_directory: &Path, settings: &TestShadersSettings) -> R
     )
 }
 
-/// Seals the test shaders as `request` asks (docs/design/workspace.md, amendment 49, points 1 to
+/// Seals the test shaders as `request` asks (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 49, points 1 to
 /// 4; amendment 50): the key drawn if it is not there, even when the seal does nothing, so that
 /// the builds stay the same from one day to the next. Without Metal, nothing is compiled
 /// (`not_apple`), and a key that cannot be drawn is said in `key_failure`, its `trust_key` empty,
@@ -980,7 +980,7 @@ pub fn seal(request: &SealRequest<'_>) -> std::result::Result<Sealed, SealError>
         artifacts: Vec::new(),
     };
     // Without Metal nothing is signed: a key that cannot be drawn is said, never a failure
-    // (docs/design/workspace.md, amendment 50, point 10).
+    // (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 50, point 10).
     if !request.metal {
         return Ok(match machine_key(request.data_folder) {
             Ok(key) => skipped(Skipped::NotApple, key_text(&key.pk), None),
@@ -1225,7 +1225,7 @@ mod tests {
     /// The seal from end to end, on a system with Metal and the real `slangc` (`T3DD_SLANGC`, or
     /// the first of the `PATH`): a source of a triangle compiled into a `metallib` of Metal, the
     /// table holding its hash, signed by the key of the machine of the test. Elsewhere it says
-    /// `skipped:` and passes (docs/design/workspace.md, amendment 49, point 10, the criterion of
+    /// `skipped:` and passes (docs/specs/P1/008-modules-et-build/spec-technique/workspace.md, amendment 49, point 10, the criterion of
     /// the end of the lot).
     #[test]
     fn the_real_slangc_seals_a_triangle() -> Outcome {
@@ -1575,7 +1575,7 @@ mod tests {
     }
 
     /// The signed table has the form its reader reads (its bytes are held once, by the test
-    /// `signed_table_form_is_unchanged` of `t3dd_gpu_words`, docs/design/gpu.md amendment 72
+    /// `signed_table_form_is_unchanged` of `t3dd_gpu_words`, docs/specs/P2/010-rhi/spec-technique/gpu.md amendment 72
     /// line 1), and its signature verifies under the key that signed it only, for those bytes
     /// only.
     #[test]

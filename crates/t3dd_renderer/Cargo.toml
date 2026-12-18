@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P3"
 couche = 3
-design = "docs/design/renderer.md"
+design = "docs/specs/P3/014-renderer-scene-et-culling/spec-technique/renderer.md"
 
 [lints]
 workspace = true

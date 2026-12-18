@@ -4,7 +4,7 @@
 
 > Une spec décrit, en mots propres, ce que fait un système de l'app de référence, ce qu'il
 > coûte et ce qu'il fait mal. Elle ne contient ni code, ni nom de fichier, ni nom de
-> symbole de l'app de référence. Elle ne conçoit rien : la conception est dans `docs/design/`.
+> symbole de l'app de référence. Elle ne conçoit rien : la conception est dans les dossiers `spec-technique/` de `docs/specs/`.
 > Règles : `docs/regles/01-lire-specifier-concevoir.md`. Gabarit : `docs/gabarits/spec.md`.
 
 ## D'où viennent ces specs
@@ -49,7 +49,7 @@ Le 2026-12-05, pour le chantier P7, la spec `jeu-livre` a été écrite (empaque
 |------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 @@spec-rows@@
 
-`core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux
+`P1/001-core/etude-reference.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux
 specs du chantier et en rassemble les défauts graves.
 
 ## Défauts constatés, par référence D1–D16

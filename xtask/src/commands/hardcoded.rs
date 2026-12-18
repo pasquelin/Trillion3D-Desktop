@@ -1,5 +1,5 @@
 //! `dev.hardcoded.check`: no value of behaviour written in the code of the engine, of the
-//! tooling or of the benches (docs/design/reglages.md §3.15, docs/design/workspace.md §15.4).
+//! tooling or of the benches (docs/specs/P1/001-core/spec-technique/reglages.md §3.15, docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.4).
 //! The step `hardcoded` of `tools/check.sh` is its call, without an argument: it reads the
 //! values of the project.
 

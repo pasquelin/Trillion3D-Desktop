@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 1
-design = "docs/design/ecs.md"
+design = "docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md"
 kind = "socle"
 # A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
 web-target = true
@@ -26,11 +26,11 @@ web-target = true
 # world as the commands see it (`WorldRead`, `WorldAccess`). t3dd_settings through the copies of
 # the settings a world reads and their application (`SettingsPublisher`, lot L5).
 # t3dd_ecs_macros through the derivations and the attribute of the systems it re-exports, as
-# t3dd_reflect re-exports its own (docs/design/ecs.md, amendment 24 point 8).
+# t3dd_reflect re-exports its own (docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md, amendment 24 point 8).
 public-deps = ["t3dd_base", "t3dd_collections", "t3dd_reflect", "t3dd_alloc", "t3dd_tasks", "t3dd_command", "t3dd_settings", "t3dd_ecs_macros"]
 
 [features]
-# The mechanism of the photo of a step and of going back (docs/design/ecs.md §3.17.2, lot
+# The mechanism of the photo of a step and of going back (docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md §3.17.2, lot
 # L10): off by default, turned on by the network module; a solo game without it pays
 # nothing, not even the code. It turns on the full photo.
 rollback = ["full-photo"]
@@ -43,7 +43,7 @@ cell-key-128 = []
 # The full photo of the world (`capture_full`, `restore_full`, lot L10), also the photo of a
 # reload of the game code without the option `rollback` (§3.22.6): off by default.
 full-photo = []
-# The build setting `ecs.change.default_tracking` (docs/design/ecs.md §9, amendment 25 point
+# The build setting `ecs.change.default_tracking` (docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md §9, amendment 25 point
 # 21 (d)): a type that does not say its marks is marked row by row rather than per chunk. A
 # choice of the build, chosen by the project: off by default (`chunks`).
 row-tracking-default = []
@@ -53,7 +53,7 @@ row-tracking-default = []
 # it (docs/regles/07-conventions-rust.md).
 test-support = []
 
-# What the world is built of (docs/design/ecs.md §3.1): the foundation types, the engine's
+# What the world is built of (docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md §3.1): the foundation types, the engine's
 # memory (the trim of what the world keeps), its containers (tables, sets of bits, content
 # hashes, interned names), its log (the fallback of the chunk rule), its maths (the one
 # generator, for the identity of generated objects) and the reflection. One third-party
@@ -99,7 +99,7 @@ allocation-counter = { workspace = true }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 
 # The same fingerprints on every architecture: only the portable maths of `t3dd_math` give
-# the same bits from one architecture to the next (docs/design/ecs.md §3.16, point 2).
+# the same bits from one architecture to the next (docs/specs/P1/004-core-modele-objet/spec-technique/ecs.md §3.16, point 2).
 [[test]]
 name = "l5_architectures"
 required-features = ["t3dd_math/deterministic"]

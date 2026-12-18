@@ -31,8 +31,9 @@ use super::violation::Violation;
 /// The table of the root manifest that declares the dependencies of the workspace.
 const WORKSPACE_DEPENDENCIES_TABLE: &str = "workspace.dependencies";
 
-/// The directory of the designs, under the workspace root.
-const DESIGN_DIRECTORY: &str = "docs/design";
+/// The directory of the specs, under the workspace root: the designs are the files of the folder
+/// `spec-technique` of each spec, `<family>/<spec>/spec-technique/<design>.md`.
+const SPEC_DIRECTORY: &str = conformity_check::layout::SPECS_FOLDER;
 
 /// Extension of a design: a file of Markdown.
 const DESIGN_EXTENSION: &str = conformity_check::layout::MARKDOWN_EXTENSION;
@@ -195,16 +196,27 @@ fn cited_names(root: &Path) -> Result<BTreeSet<String>> {
 /// The names the section « 10. Stack et dépendances » of the designs cites, and the work
 /// packages of the validated designs. No design with that section is an error.
 fn design_citations(root: &Path) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
-    let directory = root.join(DESIGN_DIRECTORY);
-    let mut designs: Vec<PathBuf> = fs::read_dir(&directory)
-        .map_err(Error::io(action::READ, &directory))?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<std::io::Result<_>>()
-        .map_err(Error::io(action::READ, &directory))?;
-    designs.retain(|path| {
-        path.extension()
-            .is_some_and(|extension| extension == DESIGN_EXTENSION)
-    });
+    let directory = root.join(SPEC_DIRECTORY);
+    let mut designs = Vec::new();
+    for family in read_directories(&directory)? {
+        for spec in read_directories(&family)? {
+            let technical = spec.join(conformity_check::layout::TECHNICAL_SPEC);
+            if !technical.is_dir() {
+                continue;
+            }
+            let entries = fs::read_dir(&technical).map_err(Error::io(action::READ, &technical))?;
+            for entry in entries {
+                let path = entry.map_err(Error::io(action::READ, &technical))?.path();
+                if path.is_file()
+                    && path
+                        .extension()
+                        .is_some_and(|extension| extension == DESIGN_EXTENSION)
+                {
+                    designs.push(path);
+                }
+            }
+        }
+    }
     designs.sort();
 
     let mut cited = BTreeSet::new();
@@ -246,6 +258,19 @@ fn design_citations(root: &Path) -> Result<(BTreeSet<String>, BTreeSet<String>)>
         });
     }
     Ok((cited, validated_work_packages))
+}
+
+/// The sub-directories of `directory`, in no set order.
+fn read_directories(directory: &Path) -> Result<Vec<PathBuf>> {
+    let entries = fs::read_dir(directory).map_err(Error::io(action::READ, directory))?;
+    let mut found = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(Error::io(action::READ, directory))?.path();
+        if path.is_dir() {
+            found.push(path);
+        }
+    }
+    Ok(found)
 }
 
 /// Adds to `cited` the crates of the stack rule's rows that name a work package not in
@@ -404,9 +429,18 @@ mod tests {
     #[test]
     fn cites_by_designs_and_by_the_stack_of_open_work_packages() -> Result<()> {
         let directory = TemporaryDirectory::create("citations");
-        directory.write("docs/design/core.md", &design("VALIDÉ", "P1", "serde"));
-        directory.write("docs/design/gpu.md", &design("SOUMIS", "P2", "ash"));
-        directory.write("docs/design/notes.txt", "| `ignored` |\n");
+        directory.write(
+            "docs/specs/P1/001-core/spec-technique/core.md",
+            &design("VALIDÉ", "P1", "serde"),
+        );
+        directory.write(
+            "docs/specs/P2/010-rhi/spec-technique/gpu.md",
+            &design("SOUMIS", "P2", "ash"),
+        );
+        directory.write(
+            "docs/specs/P1/001-core/spec-technique/notes.txt",
+            "| `ignored` |\n",
+        );
         directory.write(STACK_RULE, STACK);
         directory.write(
             ROOT_MANIFEST,
@@ -432,7 +466,10 @@ mod tests {
     #[test]
     fn fails_loudly_when_no_design_has_the_section() -> Result<()> {
         let directory = TemporaryDirectory::create("citations-none");
-        directory.write("docs/design/core.md", "# Design\n\n## 10. Stack\n");
+        directory.write(
+            "docs/specs/P1/001-core/spec-technique/core.md",
+            "# Design\n\n## 10. Stack\n",
+        );
         directory.write(STACK_RULE, STACK);
         directory.write(ROOT_MANIFEST, "[workspace.dependencies]\nserde = \"1\"\n");
         let mut violations = Vec::new();

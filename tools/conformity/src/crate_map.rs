@@ -47,7 +47,6 @@ const LAYERS: &[&str] = &[
     "Applications et outils",
 ];
 
-
 /// What starts a comment line of the table.
 const TABLE_COMMENT: &str = "#";
 

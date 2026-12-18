@@ -36,7 +36,7 @@ pub const FACT_LONGEST_NAME: usize = t3dd_base::NAME_MAX_BYTES;
 /// `packages` are the members, as their manifests declare them; `sections` finds the sections
 /// the justifications name. The domains of the foundation, of the tool `t3dd` and of the
 /// tooling, and the domains reserved for a module, are those the command registry publishes
-/// (`t3dd_command::grammar`, request D4 of docs/design/workspace.md §15.16): one list, no
+/// (`t3dd_command::grammar`, request D4 of docs/specs/P1/008-modules-et-build/spec-technique/workspace.md §15.16): one list, no
 /// copy.
 pub fn check(
     workspace: &Workspace,

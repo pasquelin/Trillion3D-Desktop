@@ -11,8 +11,8 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 1
-design = "docs/design/core.md"
-# Always present: the contract of the modules is what assembles them (docs/design/core.md
+design = "docs/specs/P1/001-core/spec-technique/core.md"
+# Always present: the contract of the modules is what assembles them (docs/specs/P1/001-core/spec-technique/core.md
 # §3.2), so a project without any module still has it.
 kind = "socle"
 # Shown by the contract a module implements: names, hosts and errors (t3dd_base); the trim of

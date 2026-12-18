@@ -80,9 +80,11 @@ pub enum SpecDoc {
     DesignPart,
     /// The index of the designs.
     DesignIndex,
-    /// A study, in a folder `etudes/` or among the general studies; `direct` when the file lies
-    /// right in that folder.
-    Study { direct: bool },
+    /// A study, in a folder `etudes/` or among the general studies.
+    Study {
+        /// Whether the file lies right in that folder, and not in a folder of its parts.
+        direct: bool,
+    },
     /// Anything else, such as the `fiche.md` of a lot.
     Other,
 }

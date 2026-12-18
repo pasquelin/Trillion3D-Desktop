@@ -403,7 +403,7 @@ mod tests {
         }
     }
 
-    const DESIGN: &str = "docs/design/gpu.md#4.2";
+    const DESIGN: &str = "docs/specs/P2/010-rhi/spec-technique/gpu.md#4.2";
 
     /// `gpu` has a feature tied to macOS, `metal`, and three that turn it on: `fast`, tied
     /// to macOS as well, `wide`, tied to macOS and Linux, and `all`, tied to nothing.
@@ -467,7 +467,10 @@ mod tests {
     #[test]
     fn refuses_a_feature_that_leaks_a_feature_of_fewer_platforms() -> Result<()> {
         let directory = TemporaryDirectory::create("platform-features");
-        directory.write("docs/design/gpu.md", "# GPU\n\n### 4.2 Metal\n");
+        directory.write(
+            "docs/specs/P2/010-rhi/spec-technique/gpu.md",
+            "# GPU\n\n### 4.2 Metal\n",
+        );
         let mut sections = Sections::new(directory.path());
         let mut violations = Vec::new();
         check(&packages(), &mut sections, &mut violations);
@@ -506,12 +509,19 @@ mod tests {
     #[test]
     fn refuses_a_mark_that_names_what_does_not_exist() -> Result<()> {
         let directory = TemporaryDirectory::create("platform-marks");
-        directory.write("docs/design/gpu.md", "### 4.2 Metal\n");
+        directory.write(
+            "docs/specs/P2/010-rhi/spec-technique/gpu.md",
+            "### 4.2 Metal\n",
+        );
         let mut gpu = package("gpu", &[("metal", &[])]);
         gpu.platform_features = vec![
             mark("metal", &["macos", "beos"], Some(DESIGN)),
             mark("vulkan", &["linux"], Some(DESIGN)),
-            mark("metal", &["macos"], Some("docs/design/gpu.md#9")),
+            mark(
+                "metal",
+                &["macos"],
+                Some("docs/specs/P2/010-rhi/spec-technique/gpu.md#9"),
+            ),
             mark("metal", &["macos"], None),
         ];
         let mut sections = Sections::new(directory.path());
