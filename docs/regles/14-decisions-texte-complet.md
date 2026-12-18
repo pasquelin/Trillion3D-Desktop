@@ -673,3 +673,17 @@ Questionnaire sur `docs/specs/P5-physique/027-physique/001-etude-reference.md`, 
 | Q-10, Q-20 rejeu après correction | rejeu par groupe d'objets (îlot) dès P5 (contre la recommandation) |
 | Q-11 déplacement d'un corps simulé | seulement téléportation, correction réseau et outils de l'éditeur, par commande datée |
 | Q-13 matériaux | réponse du mainteneur : « trouver la meilleure solution, même avec plus de réglages ; des réglages par défaut ; tout sera piloté par IA ; une solution propre, même si un utilisateur gère les réglages dans l'éditeur » ; la recherche tranche |
+
+## DEC-331 — sept révisions après la contre-vérification (2026-12-18)
+
+Le mainteneur a demandé une contre-vérification sur internet de DEC-324 à DEC-329, chaque verdict justifié et prouvé. Un agent de recherche (Opus 5.5) a rendu 21 réponses confirmées, 3 à revoir, 4 douteuses et 15 non prouvées. Le mainteneur prend les sept révisions proposées.
+
+| Révision | Nouvelle réponse | Preuve |
+|---|---|---|
+| DEC-324 Q-4 profondeur de champ | après l'agrandissement par défaut ; le banc B7 compare les deux ordres | AMD, FSR 4.1.2, tableau « Post processing B » (gpuopen.com/manuals/fsr_sdk/techniques/super-resolution-ml/) |
+| DEC-324 Q-8 mémoire des agrandisseurs des fabricants | mesurée, affichée, libérée par commande ; un budget baisse la qualité ou éteint l'agrandisseur ; le moteur n'impose pas une taille | NVIDIA, DLSS Programming Guide 310.6, 2026-03, §3.14 |
+| DEC-325 Q-2 image des surfaces | tampon de visibilité de 64 bits par pixel (triangle et objet) ; une classe de matière par tuile ; s'accorde avec `014-rendu-de-la-scene` | id Software, « Visibility buffer and deferred rendering in DOOM The Dark Ages », GPC 2025 : 14,3 → 10,4 ms, RTX 5080, 4K |
+| DEC-326 Q-5 vues multiples | ombres du soleil par vue ; atmosphère et ombre des nuages partagées ; les vues très proches (réalité virtuelle) partagent aussi les ombres | Lauritzen, SDSM, I3D 2011 (inférence) ; Hillaire, EGSR 2020 |
+| 017 décodeurs zstd | lamelle-zstd, petunia-zstd et zstd-rs de shiguredo entrent au banc, licences lues d'abord | BENCH.md de lamelle-zstd (AMD EPYC 7R13) ; Trifecta Tech, 2026-06-01 |
+| 017 préparation des textures | une préparation avant zstd, au banc, avec un format à nous ; GACL 1.2 (MIT) sert d'étalon | Microsoft DirectX blog, 2026-12-01 |
+| DEC-326 Q-13 lumière du ciel | les tables du ciel se recalculent d'un coup au seuil ; seule la capture des reflets est répartie sur plusieurs images | Hillaire, EGSR 2020 : 0,31 ms en 720p sur GTX 1080 ; répartir les tables retarde les reflets |
