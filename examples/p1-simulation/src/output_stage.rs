@@ -274,6 +274,9 @@ fn fits(length_ns: u64, rate: Rate) -> bool {
 /// The output stage of trial: due at each period of its cadence.
 struct TrialStage {
     shared: Arc<TrialShared>,
+    /// Its cadence, as its last image read it, taken when the image came back: the conductor
+    /// sees it change only at a return it marks, never in the middle of an image.
+    cadence: Option<Rate>,
     /// When its next image is due; `None` before the first at its cadence.
     next: Option<u64>,
     /// Whether its first image, which reads its copies, left.
@@ -285,7 +288,7 @@ struct TrialStage {
 impl OutputStage for TrialStage {
     fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
         let asked = core::mem::take(&mut self.asked);
-        let Some(rate) = self.shared.cadence.load() else {
+        let Some(rate) = self.cadence else {
             // No cadence of its own: its first image, and those the system asks.
             if asked || !self.first_done {
                 self.first_done = true;
@@ -319,15 +322,16 @@ impl OutputStage for TrialStage {
         if !self.first_done {
             return Some(Nanos(0));
         }
-        self.shared.cadence.load()?;
+        self.cadence?;
         self.next.map(Nanos)
     }
 
     fn rate(&self) -> Option<Rate> {
-        self.shared.cadence.load()
+        self.cadence
     }
 
     fn image_done(&mut self, _report: &ImageReport, copies: &PublishedCopies) {
+        self.cadence = self.shared.cadence.load();
         // The root stored the cadence its image read: a new one is due from now, at its period.
         if FrameOutputRateSettings::rate_changed(copies).is_some() {
             self.next = None;
@@ -632,6 +636,7 @@ impl TrialOutput {
         };
         let stage = TrialStage {
             shared: Arc::clone(&shared),
+            cadence: None,
             next: None,
             first_done: false,
             asked: false,
