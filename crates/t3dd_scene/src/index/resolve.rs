@@ -13,31 +13,18 @@ use crate::format::syntax::{DocumentClass, SourceTree, SyntaxReader, cut_header}
 
 /// The codes of the index.
 pub mod codes {
-    use t3dd_base::ErrorCode;
-
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// Two files of the same identity (a file copied by hand): both paths given.
-        pub DOCUMENT_ID_DUPLICATE = "scene.document_id_duplicate"
-    );
-    t3dd_base::error_code!(
+        pub DOCUMENT_ID_DUPLICATE = "scene.document_id_duplicate";
         /// Two paths that differ only by case: one file on a system that ignores case.
-        pub DOCUMENT_PATH_CASE_CLASH = "scene.document_path_case_clash"
-    );
-    t3dd_base::error_code!(
+        pub DOCUMENT_PATH_CASE_CLASH = "scene.document_path_case_clash";
         /// No file of the project carries the identity looked for, and its hint does not.
-        pub DOCUMENT_NOT_FOUND = "scene.document_not_found"
-    );
-
-    /// Every code of the index.
-    pub static ALL: &[&ErrorCode] = &[
-        &DOCUMENT_ID_DUPLICATE,
-        &DOCUMENT_PATH_CASE_CLASH,
-        &DOCUMENT_NOT_FOUND,
-    ];
+        pub DOCUMENT_NOT_FOUND = "scene.document_not_found";
+    }
 }
 
 /// The end of the name of a scene file in one piece.
-const SINGLE_FILE_END: &str = ".scene.toml";
+pub(crate) const SINGLE_FILE_END: &str = ".scene.toml";
 
 /// The end of the name of the folder of a scene in shards.
 const SHARDED_FOLDER_END: &str = ".scene";

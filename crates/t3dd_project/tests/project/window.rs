@@ -2,14 +2,16 @@
 //! l'éditeur ») played through the command behind it, and the check that asks to generate
 //! the list again after a dependency added by hand.
 
+use std::path::Path;
+
 use t3dd_base::EngineError;
 use t3dd_base::test_support::Outcome;
 use t3dd_project::{
-    BuildMarkSettings, CommandClass, ListFilter, OnlyIn, ProjectSettings, Suggestion, codes,
-    command,
+    BuildMarkSettings, CommandClass, ListFilter, OnlyIn, Project, ProjectSettings, Suggestion,
+    codes, command,
 };
 
-use crate::support::{DiskWriter, Fixture, TypeLines};
+use crate::support::{DiskWriter, Fixture, TypeLines, facade_line};
 
 /// The settings of a project whose list holds one build mark.
 fn one_build_mark() -> ProjectSettings {
@@ -17,6 +19,19 @@ fn one_build_mark() -> ProjectSettings {
         build_mark: BuildMarkSettings { max_variants: 1 },
         ..ProjectSettings::default()
     }
+}
+
+/// The project of `game` under one build mark allowed, checked to refuse the adding of `sky`
+/// as too many build variants.
+#[track_caller]
+fn refusing_a_second_build_mark<'f>(fixture: &'f Fixture, game: &Path) -> Outcome<Project<'f>> {
+    let project = fixture.project_with(game, &one_build_mark())?;
+    let refused = project
+        .add_module("sky", None, false, &mut DiskWriter::default())
+        .err()
+        .ok_or("one build mark allowed")?;
+    assert_eq!(refused.code, codes::TOO_MANY_BUILD_VARIANTS);
+    Ok(project)
 }
 
 /// The action of the window is played by the command `name`, of class `class`.
@@ -480,12 +495,7 @@ fn a_failed_change_gives_back_the_manifest_and_the_lock_file() -> Outcome {
     let (manifest_before, lock_before) = (std::fs::read(&manifest)?, std::fs::read(&lock)?);
     // Cargo resolves the new manifest, and writes its lock file, before the list is
     // refused: one build mark allowed, three outputs.
-    let project = fixture.project_with(&game, &one_build_mark())?;
-    let refused = project
-        .add_module("sky", None, false, &mut DiskWriter::default())
-        .err()
-        .ok_or("one build mark allowed")?;
-    assert_eq!(refused.code, codes::TOO_MANY_BUILD_VARIANTS);
+    let project = refusing_a_second_build_mark(&fixture, &game)?;
     assert_eq!(std::fs::read(&manifest)?, manifest_before);
     assert_eq!(std::fs::read(&lock)?, lock_before);
     // When even the giving back fails, the error of the list is the one told, the other
@@ -659,12 +669,7 @@ fn a_failed_change_of_a_member_gives_back_the_lock_of_its_workspace() -> Outcome
         !game.join("Cargo.lock").exists(),
         "the lock is the workspace's"
     );
-    let project = fixture.project_with(&game, &one_build_mark())?;
-    let refused = project
-        .add_module("sky", None, false, &mut DiskWriter::default())
-        .err()
-        .ok_or("one build mark allowed")?;
-    assert_eq!(refused.code, codes::TOO_MANY_BUILD_VARIANTS);
+    refusing_a_second_build_mark(&fixture, &game)?;
     assert_eq!(std::fs::read(&lock)?, before);
     Ok(())
 }
@@ -682,13 +687,7 @@ fn a_dependency_the_workspace_renames_is_given_its_texts_by_generate() -> Outcom
         "\n[workspace.dependencies]\neng = { package = \"t3dd_engine\", path = \"engine/crates/t3dd_engine\" }\n",
     );
     std::fs::write(&workspace, listed)?;
-    let manifest = game.join("Cargo.toml");
-    let text = std::fs::read_to_string(&manifest)?;
-    let facade = text
-        .lines()
-        .find(|line| line.starts_with("t3dd_engine = "))
-        .ok_or("the dependency on the facade")?
-        .to_owned();
+    let (manifest, text, facade) = facade_line(&game)?;
     let edited = text
         .replace(&facade, "eng = { workspace = true }")
         .replace("\"t3dd_engine/descriptions\",", "");

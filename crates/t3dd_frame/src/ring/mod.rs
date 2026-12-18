@@ -36,7 +36,8 @@ use t3dd_base::{TickIndex, TrackId};
 use crate::clock::{RealAnchor, SimClock};
 use crate::conductor::{count_out_of_range, wide};
 use crate::publish::{
-    PublishCursor, PublishedSteps, SegmentEnds, SlotPublication, SlotSettings, TrimShare,
+    KeptLanes, PublishCursor, PublishedSteps, Reserved, SegmentEnds, SlotPublication, SlotSettings,
+    TrimShare,
 };
 use crate::settings::FramePipelineSettings;
 use crate::track::FrameError;
@@ -223,6 +224,72 @@ impl FrameSlot {
         self.steps.clear();
         self.last_changed = None;
         self.publication.release_capacity_keeping(share)
+    }
+
+    /// The trim of the slot at the lot of service when the track's publication keeps its lanes
+    /// ready (`frame.md` amendment 71), with what it keeps of each family the reserve brings
+    /// (`reserved`), for the trim of the reserve (`PublishReserves::trim`). A slot whose last lot
+    /// closed a step, at its first trim since: what that lot needed is read before the slot
+    /// starts again — the most lanes one step wrote, and the part `keep_permille` keeps of the
+    /// most values node 10 noted in a case it exchanged —; the lanes of the channels, and of a
+    /// family the reserve does not bring, give back their room above that part of their need;
+    /// those of a family the reserve brings are left to it, never shrunk here first. Otherwise —
+    /// a lot that closed no step (refused, or failed before its first step entered the index:
+    /// its room stands for its need), or a second trim at a lower share — the trim of the slot
+    /// is `release_capacity_keeping`'s for every family, and what the lanes of a family the
+    /// reserve brings kept is what the reserve comes down to. A second trim at a share as high,
+    /// or a slot without a step at the whole share, gives nothing and keeps nothing. The bytes
+    /// given back, and what each family the reserve brings keeps.
+    pub(crate) fn trim_measured(
+        &mut self,
+        keep_permille: u32,
+        reserved: Reserved,
+    ) -> (usize, Option<KeptLanes>, Option<KeptLanes>) {
+        if self.trimmed_at.is_some() || self.steps.is_empty() {
+            let had = (
+                self.publication.transforms().has_lanes(),
+                self.publication.sets().has_lanes(),
+            );
+            let trimmed_before = self.trimmed_at;
+            let given = self.release_capacity_keeping(keep_permille);
+            if self.trimmed_at == trimmed_before {
+                // Nothing applied: a second trim at a share as high, or the whole share.
+                return (given, None, None);
+            }
+            let kept = (
+                self.publication.transforms().kept_room(had.0),
+                self.publication.sets().kept_room(had.1),
+            );
+            return (
+                given,
+                kept.0.filter(|_| reserved.transforms),
+                kept.1.filter(|_| reserved.sets),
+            );
+        }
+        let share = TrimShare::OfNeed { keep_permille };
+        let (mut transforms, mut sets) = (0_u32, 0_u32);
+        let mut before = SegmentEnds::default();
+        for step in &self.steps {
+            transforms = transforms.max(step.ends.transforms.saturating_sub(before.transforms));
+            sets = sets.max(step.ends.sets.saturating_sub(before.sets));
+            before = step.ends;
+        }
+        let width = |lanes: u32| usize::try_from(lanes).unwrap_or(usize::MAX);
+        let needed = (
+            self.publication
+                .transforms()
+                .needed(width(transforms), share),
+            self.publication.sets().needed(width(sets), share),
+        );
+        self.trimmed_at = Some(keep_permille);
+        self.steps.clear();
+        self.last_changed = None;
+        let given = self.publication.release_unreserved_keeping(share, reserved);
+        (
+            given,
+            reserved.transforms.then_some(needed.0),
+            reserved.sets.then_some(needed.1),
+        )
     }
 
     /// Starts the slot again from step `first`, empty: when a lot of steps takes a free slot.
@@ -1415,15 +1482,7 @@ mod tests {
         };
         assert!(moved.close_tick(SimClock::default()).is_ok());
         // A step with neither a record nor a value changes nothing; a value in a channel does.
-        let account =
-            t3dd_alloc::declare_account("test.frame.ring").unwrap_or_else(|_| panic!("an account"));
-        let Ok(channel) = crate::publish::ChannelRegistry::new(1).declare::<u32>(
-            t3dd_base::test_support::name_key("test_channel"),
-            t3dd_base::ModuleName("frame_test"),
-            account,
-        ) else {
-            panic!("a channel");
-        };
+        let channel = crate::test_support::test_channel("test.frame.ring");
         if let Some(lane) = moved.publication_mut().channels_mut().lane_mut(channel) {
             lane.push(7);
         }
@@ -1446,15 +1505,7 @@ mod tests {
     fn a_slot_of_nothing_never_passes_an_older_one() {
         let mut ring = ring_of(4, KEPT);
         let news_only = [true, false];
-        let account = t3dd_alloc::declare_account("test.frame.ring_order")
-            .unwrap_or_else(|_| panic!("an account"));
-        let Ok(channel) = crate::publish::ChannelRegistry::new(1).declare::<u32>(
-            t3dd_base::test_support::name_key("test_channel"),
-            t3dd_base::ModuleName("frame_test"),
-            account,
-        ) else {
-            panic!("a channel");
-        };
+        let channel = crate::test_support::test_channel("test.frame.ring_order");
         let Some(mut moved) = ring.take_for_steps(TickIndex(0)) else {
             panic!("a slot for steps");
         };
@@ -1493,15 +1544,7 @@ mod tests {
             panic!("a slot for steps");
         };
         if moved {
-            let account = t3dd_alloc::declare_account("test.frame.ring_out")
-                .unwrap_or_else(|_| panic!("an account"));
-            let Ok(channel) = crate::publish::ChannelRegistry::new(1).declare::<u32>(
-                t3dd_base::test_support::name_key("test_channel"),
-                t3dd_base::ModuleName("frame_test"),
-                account,
-            ) else {
-                panic!("a channel");
-            };
+            let channel = crate::test_support::test_channel("test.frame.ring_out");
             if let Some(lane) = slot.publication_mut().channels_mut().lane_mut(channel) {
                 lane.push(1);
             }

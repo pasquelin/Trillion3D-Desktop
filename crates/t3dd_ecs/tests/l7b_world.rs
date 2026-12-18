@@ -14,6 +14,8 @@ mod changed_rows;
 mod machine;
 #[path = "common/page_rules.rs"]
 mod page_rules;
+#[path = "common/passes_refused.rs"]
+mod passes_refused;
 #[path = "common/track.rs"]
 #[expect(
     dead_code,
@@ -21,6 +23,7 @@ mod page_rules;
 )]
 mod track;
 
+use passes_refused::assert_passes_refused;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use t3dd_base::test_support::allocations_of;
@@ -1225,12 +1228,7 @@ fn a_system_in_passes_is_refused_where_it_cannot_be() -> Outcome {
         ),
         (&KEY_REFUSED, "the key of a setting is segments"),
     ] {
-        let refused = decl.build_for(&setup).err().ok_or("refused")?;
-        assert_eq!(
-            t3dd_base::HasErrorCode::code(&refused),
-            t3dd_ecs::codes::PASSES_REFUSED
-        );
-        assert!(refused.to_string().contains(said), "{said}: {refused}");
+        assert_passes_refused(&decl.build_for(&setup).err().ok_or("refused")?, said);
     }
     Ok(())
 }
@@ -1266,12 +1264,7 @@ fn the_setting_of_passes_is_judged_in_the_index() -> Outcome {
             "the count of passes is an integer with bounds",
         ),
     ] {
-        let refused = decl.passes_setting(index).err().ok_or("refused")?;
-        assert_eq!(
-            t3dd_base::HasErrorCode::code(&refused),
-            t3dd_ecs::codes::PASSES_REFUSED
-        );
-        assert!(refused.to_string().contains(said), "{said}: {refused}");
+        assert_passes_refused(&decl.passes_setting(index).err().ok_or("refused")?, said);
     }
     Ok(())
 }

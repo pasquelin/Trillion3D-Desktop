@@ -1,4 +1,4 @@
-# CI of the workspace, on GitHub Actions (DEC-043, docs/plan/decisions.md).
+# CI of the workspace, on GitHub Actions (DEC-043, docs/regles/13-decisions.md).
 #
 # When it runs (DEC-089): development happens on `develop`, and `main` is the branch of
 # the CI. The CI runs on a push to `main` and on a pull request, nowhere else. `main`
@@ -98,12 +98,12 @@ jobs:
       - name: Locks of the benches
         run: tools/check.sh bench-locks
       # Fails if a public signature of the maths crate names a library it wraps (glam,
-      # wide, ultraviolet): no other crate may depend on them (docs/design/core.md
+      # wide, ultraviolet): no other crate may depend on them (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md
       # §3.11.4).
       - name: Maths interface
         run: tools/check.sh math-api
       # Fails if the code of the engine holds a value of behaviour written as a literal
-      # (docs/design/reglages.md §3.15): blocking from its entry (DEC-108, DEC-224).
+      # (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md §3.15): blocking from its entry (DEC-108, DEC-224).
       - name: Hard-coded values
         run: tools/check.sh hardcoded
 
@@ -170,7 +170,7 @@ jobs:
       # The coverage of the settings (C-9): the test settings_coverage of t3dd_settings alone,
       # built as the step test-all-features builds the workspace, which reuses that build,
       # and the join of the constants of settings; it writes no report, its result holding what
-      # the report holds (docs/design/workspace.md §15.4, amendment 19, point 2).
+      # the report holds (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md §15.4, amendment 19, point 2).
       - name: Coverage of the settings
         run: tools/check.sh settings-coverage
       - name: Tests, all features
@@ -192,11 +192,11 @@ jobs:
       # on the path of an image.
       # The hosted machines have no graphics card, so the tests that need a device say
       # "skipped" and the step passes; the proof is held by the full check, before a merge,
-      # on a machine that has one (docs/design/workspace.md, amendment 20, point 5).
+      # on a machine that has one (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 20, point 5).
       - name: Allocation of the boundary crates and their realizations
         run: tools/check.sh bridge-alloc
       # The sealed tests of drawing, which read the package of the test shaders the tooling seals
-      # (docs/design/workspace.md, amendment 49, point 6): macOS only, the one system with Metal.
+      # (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, amendment 49, point 6): macOS only, the one system with Metal.
       # The hosted machines have no slangc nor graphics card: the step says why and passes; the
       # proof is held by the full check on the machine of measure.
       - name: Sealed tests of drawing
@@ -205,7 +205,7 @@ jobs:
       # With every feature on, the profiler records on demand: this step lints and tests
       # its full recording, through the `instrumentation` feature of the example, which
       # turns on the profiler's and runs the example's test of the exchange with a profiler
-      # (docs/design/workspace.md, §15.9).
+      # (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, §15.9).
       - name: Profiler, full recording
         run: tools/check.sh profiling-full
         env:

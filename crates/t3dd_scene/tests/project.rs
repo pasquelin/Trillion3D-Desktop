@@ -8,8 +8,6 @@
 
 #![cfg(feature = "engine")]
 
-#[path = "common/documents.rs"]
-mod documents;
 #[path = "common/prepared.rs"]
 mod prepared;
 
@@ -57,8 +55,8 @@ use t3dd_tasks::{
 };
 use t3dd_topology::CpuTopology;
 
-use documents::open_document;
 use prepared::prepared;
+use t3dd_scene::test_support::open_document;
 
 use t3dd_base::test_support::{Lift, Outcome, TEST_PAUSE, TEST_WAIT_LIMIT, held_until};
 

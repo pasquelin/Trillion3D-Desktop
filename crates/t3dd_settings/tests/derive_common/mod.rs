@@ -3,7 +3,7 @@
 
 use t3dd_base::{HostKind, HostProfile, ModuleName};
 pub use t3dd_settings::test_support::effective_value as value;
-use t3dd_settings::test_support::project_file;
+use t3dd_settings::test_support::{freeze, project_file};
 use t3dd_settings::{DeclaredKey, SettingSetDecl, SettingValue, SettingsBuilder, SettingsRegistry};
 
 /// A registry of a development host with the derived set `set` of `module`, each set of keys
@@ -23,8 +23,5 @@ pub fn registry_with_file(
     }
     let parsed = project_file(builder.decl_index(), values);
     builder.add_source_file(parsed);
-    match builder.freeze() {
-        Ok((registry, _)) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    }
+    freeze(builder)
 }

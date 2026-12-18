@@ -1,4 +1,4 @@
-//! The issues of a pair, over the paths read and the launches (docs/design/ordonnanceur.md,
+//! The issues of a pair, over the paths read and the launches (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/,
 //! amendment 34, point 30 (e), the rule every bench of two builds takes): issue 3 when a launch
 //! was not at rest or a path could not be read (a lot refused among them), whatever else; then,
 //! for the control itself, issue 3, « control passed » when no path reads a gap beyond the noise,

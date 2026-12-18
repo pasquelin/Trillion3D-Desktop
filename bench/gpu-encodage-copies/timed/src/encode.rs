@@ -12,7 +12,7 @@
 //!   rows of a texture (`PassRecorder::copy_texture`, `TextureCopy::BufferToTexture`).
 //!
 //! Each command names two resources, which the realization finds by its tables when it encodes
-//! the pass (docs/design/gpu.md amendment 34, line 1). The two nodes are the crate's own, wrapped
+//! the pass (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/ amendment 34, line 1). The two nodes are the crate's own, wrapped
 //! and timed as every measured program of `t3dd_gpu` wraps them (`bench/timed-gpu`); this shape
 //! reads the calls of the parts of the node that encodes alone (`FrameTask::run`, the encoding of
 //! the bands into the native batch), an instant before and one after, nothing between them but

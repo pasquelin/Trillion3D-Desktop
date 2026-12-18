@@ -409,7 +409,6 @@ pub(crate) fn current_class() -> ReadBack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::topology::CpuTopology;
 
     #[test]
     fn an_equal_description_rebuilds_nothing() {
@@ -441,9 +440,7 @@ mod tests {
     #[test]
     fn one_level_holds_every_unit_and_says_why() {
         let description = one_level(64, 4096, "a reason");
-        let Ok(topology) = CpuTopology::from_description(&description) else {
-            panic!("one level is a machine");
-        };
+        let topology = crate::fixture::machine(&description, "one level is a machine");
         assert_eq!(topology.levels().len(), 1);
         assert_eq!(topology.levels()[0].label.as_str(), "all");
         assert_eq!(

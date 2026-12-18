@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P2"
 couche = 2
-design = "docs/design/gpu.md"
+design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md"
 
 [lints]
 workspace = true

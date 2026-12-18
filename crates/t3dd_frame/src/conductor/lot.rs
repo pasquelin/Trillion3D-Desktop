@@ -126,6 +126,12 @@ pub struct TrackLot {
     /// The systems present that kept the track awake at the last decision of node 10, filled
     /// again only when they change (`docs/design/frame.md` amendment 14 point 137 (a)).
     pub(crate) awake_by: crate::idle::AwakeBy,
+    /// The lanes the publication of its steps keeps ready (`frame.md` amendment 71): marked by
+    /// node 10 of each step, brought down by the trim of its lot of service, off the steps.
+    pub(crate) reserves: crate::publish::PublishReserves,
+    /// The publication of the graph of steps the track last published by, held by node 10:
+    /// what the trim of its lot of service brings the cases of (`PublishFeed::bring_cases`).
+    pub(crate) publication: Option<std::sync::Arc<crate::publish::PublishFeed>>,
 }
 
 impl TrackLot {
@@ -166,6 +172,8 @@ impl TrackLot {
             control: TrackControl::default(),
             history: None,
             awake_by: crate::idle::AwakeBy::default(),
+            reserves: crate::publish::PublishReserves::default(),
+            publication: None,
         }
     }
 

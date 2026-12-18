@@ -428,6 +428,7 @@ pub(crate) mod test_support {
     }
 
     impl<T, E: core::fmt::Debug> Must<T> for Result<T, E> {
+        #[track_caller]
         fn must(self) -> T {
             match self {
                 Ok(value) => value,
@@ -437,6 +438,7 @@ pub(crate) mod test_support {
     }
 
     impl<T> Must<T> for Option<T> {
+        #[track_caller]
         fn must(self) -> T {
             match self {
                 Some(value) => value,

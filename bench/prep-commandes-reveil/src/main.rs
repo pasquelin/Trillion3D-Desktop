@@ -1,6 +1,6 @@
 //! The command of the preparatory bench `prep-commandes-reveil`: how the frame thread wakes the
 //! thread of the host's entry point, for each form (README.md of the bench; demand: bench 1 of
-//! `docs/plan/P1-bancs-preparatoires/commandes.md`).
+//! `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/006-bancs-preparatoires-commandes.md`).
 //!
 //! From the root of the repository, **from a terminal in the foreground** (README.md, « Pièges
 //! connus »):
@@ -1284,6 +1284,8 @@ fn forms_rule(candidates: &[Value], rest: &[Value], p: &Params) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
 
     #[test]
@@ -1347,6 +1349,22 @@ mod tests {
         ]
     }
 
+    /// The shares of blocks under one clock step of a read that measured none.
+    static NONE_UNDER_ONE_STEP: LazyLock<Map<String, Value>> = LazyLock::new(Map::new);
+
+    /// The read of `series` alone: nothing counted, no control series, no replay, no share of
+    /// blocks under one clock step, no clock.
+    fn read_alone(series: &[Value]) -> Read<'_> {
+        Read {
+            series,
+            counted: &[],
+            control: &[],
+            replays: &[],
+            under_one_step: &NONE_UNDER_ONE_STEP,
+            clock_ns: None,
+        }
+    }
+
     fn rule(series: &[Value], control: &[Value], p: &Params) -> Vec<Value> {
         rule_with_replays(series, control, &[], p)
     }
@@ -1358,12 +1376,10 @@ mod tests {
         p: &Params,
     ) -> Vec<Value> {
         let read = Read {
-            series,
             counted: &counted(),
             control,
             replays,
-            under_one_step: &Map::new(),
-            clock_ns: None,
+            ..read_alone(series)
         };
         candidates_rule(&read, p, common::step_ns(120))
     }
@@ -1609,14 +1625,7 @@ mod tests {
             s("idle/A1/60hz", 1.0, 1.0, 0),
             s("idle/C2/60hz", 1.0, 1.0, 0),
         ];
-        let read = Read {
-            series: &series,
-            counted: &[],
-            control: &[],
-            replays: &[],
-            under_one_step: &Map::new(),
-            clock_ns: None,
-        };
+        let read = read_alone(&series);
         let v = candidates_rule(&read, &p, common::step_ns(120));
         assert_eq!(v[0]["allocates"], Value::Null);
         assert_eq!(v[0]["allocations"], bench_runner::NOT_MEASURED);
@@ -1736,14 +1745,7 @@ mod tests {
         let series = vec![json!({ "id": "contention/A1/8threads",
             "info": { "calls_per_block": 32 },
             "metrics": { "block_ns": blocks, "refused_block_ns": { "count": 0 } } })];
-        let read = Read {
-            series: &series,
-            counted: &[],
-            control: &[],
-            replays: &[],
-            under_one_step: &Map::new(),
-            clock_ns: None,
-        };
+        let read = read_alone(&series);
         let c = contention_of(&read, &p, "A1");
         assert_eq!(c["block_ns_all_given"]["p99"], 320.0);
         assert_eq!(c["block_ns_all_given"]["max"], 10_000.0);
@@ -1761,12 +1763,8 @@ mod tests {
             "counters": { "allocations_all_threads": 0, "reallocations_all_threads": 1 } }),
         ];
         let read = Read {
-            series: &series,
             counted: &grown,
-            control: &[],
-            replays: &[],
-            under_one_step: &Map::new(),
-            clock_ns: None,
+            ..read_alone(&series)
         };
         let v = candidates_rule(&read, &p, common::step_ns(120));
         assert_eq!(v[0]["allocates"], true);

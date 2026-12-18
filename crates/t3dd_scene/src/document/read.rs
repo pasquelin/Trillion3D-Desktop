@@ -12,7 +12,7 @@ use t3dd_reflect::{Reflect, TypeDesc, ValueKind, is_text_key};
 
 use crate::document::error::codes;
 use crate::document::store::{
-    CommentEntry, Document, KeptEntry, Link, LooseBlock, NONE, ObjectRecord, TextRange,
+    AS_READ, CommentEntry, Document, KeptEntry, Link, LooseBlock, NONE, ObjectRecord, TextRange,
     UnknownEntry, flag, id_text,
 };
 use crate::document::syntax_copy::{copy_comments, copy_object, copy_table, says_more};
@@ -47,6 +47,8 @@ pub struct DocumentLimits {
     /// The longest key of source an object holds, in bytes (`scene.source_key.max_bytes`): a
     /// longer one is kept and said.
     source_key_max_bytes: u32,
+    /// Whether a migrated block keeps the text its file had (`scene.save.migrate = touched`).
+    keep_origins: bool,
 }
 
 impl DocumentLimits {
@@ -63,7 +65,18 @@ impl DocumentLimits {
         )?;
         Ok(Self {
             source_key_max_bytes,
+            keep_origins: true,
         })
+    }
+
+    /// The same bounds, a migrated block keeping the text its file had only when `keep`
+    /// (`scene.save.migrate = touched`; `all` writes every block at the version of the code):
+    /// given by `SaveLimits::reading`, the one reading of the setting.
+    pub fn keeping_origins(self, keep: bool) -> Self {
+        Self {
+            keep_origins: keep,
+            ..self
+        }
     }
 
     /// The longest key of source an object holds, in bytes.
@@ -80,6 +93,7 @@ impl DocumentLimits {
     fn of(source_key: &SceneSourceKeySettings) -> Self {
         Self {
             source_key_max_bytes: source_key.max_bytes,
+            keep_origins: true,
         }
     }
 }
@@ -114,6 +128,7 @@ impl Document {
     ) -> Result<DocumentFormat, SceneError> {
         let mut reading = DocumentReading::new();
         self.clear();
+        reader.keep_origins(context.limits.keep_origins);
         let format = self.with_builder(&mut reading, context, |builder, read_context| {
             reader.read(text, read_context, builder, report)
         })?;
@@ -143,6 +158,7 @@ impl Document {
         }
         reading.clear();
         self.clear();
+        reader.keep_origins(context.limits.keep_origins);
         self.with_builder(reading, context, |builder, read_context| {
             reader.read_head(text, blocks, read_context, builder, report)
         })
@@ -161,6 +177,7 @@ impl Document {
         context: &DocumentRead<'_>,
         (reader, report): (&mut RecordReader, &mut ReadReport),
     ) -> Result<(), SceneError> {
+        reader.keep_origins(context.limits.keep_origins);
         self.with_builder(reading, context, |builder, read_context| {
             reader.read_objects(text, blocks, format, read_context, builder, report)
         })
@@ -362,7 +379,7 @@ impl RecordSink for Builder<'_> {
         let links = to_u32(document.links.len());
         document.records.push(ObjectRecord {
             id: head.id,
-            revision: document.revision,
+            revision: AS_READ,
             name,
             order,
             parent: NONE,
@@ -520,6 +537,11 @@ impl RecordSink for Builder<'_> {
             name,
             text,
         });
+    }
+
+    fn migrated_from(&mut self, component: ComponentKey, version: u32, text: &str) {
+        let open = self.reading.open;
+        self.document.origins.keep(open, (component, version), text);
     }
 
     fn comment(&mut self, place: CommentPlace<'_>, text: &str) {

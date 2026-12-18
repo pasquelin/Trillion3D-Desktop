@@ -1,4 +1,4 @@
-//! The map of the crates, `docs/architecture/crates.md`, written from the table
+//! The map of the crates, `docs/regles/crates.md`, written from the table
 //! `tools/crates.tsv` (`dev.crate_map.generate`). Its fixed text is the template
 //! `templates/crate-map.md`, in French like the development documentation: change the
 //! template, never the file it produces.
@@ -6,7 +6,6 @@
 use std::fs;
 use std::path::Path;
 
-use crate::layout::{MARKDOWN_EXTENSION, has_extension};
 use crate::repository::followed_under;
 use crate::text::numbered_lines;
 
@@ -17,7 +16,7 @@ pub const NO_DESIGN: &str = "-";
 pub const CRATE_TABLE: &str = "tools/crates.tsv";
 
 /// The map, relative to the root of the repository.
-pub const CRATE_MAP: &str = "docs/architecture/crates.md";
+pub const CRATE_MAP: &str = "docs/regles/16-decoupage-en-crates.md";
 
 /// What starts, in the map, the heading of the section that lists the crates of a layer: the
 /// number of the layer follows. The check of the crate graph reads the map by it; it is written
@@ -27,8 +26,13 @@ pub const MAP_LAYER_HEADING: &str = "### Couche ";
 /// The fixed text of the map, with a line `@@<name>@@` where each generated part goes.
 const TEMPLATE: &str = include_str!("../templates/crate-map.md");
 
-/// The folder of the plan, which holds a brief per work package: `P<number><letters>-….md`.
-const PLAN: &str = "docs/plan";
+/// The folder of the specs, which holds a folder per work package, and in it its brief:
+/// `P<number>-<name>/000-presentation-du-chantier/<NNN>-chantier-<name>.md`.
+const PLAN: &str = "docs/specs";
+/// The folder of a work package that holds its brief.
+const BRIEF_FOLDER: &str = "000-presentation-du-chantier/";
+/// What the name of the brief of a work package holds, in that folder: `001-chantier-<name>.md`.
+const BRIEF_NAME: &str = "-chantier-";
 /// What starts the name of a brief, before the number of its work package; a brief is a file of
 /// Markdown.
 const BRIEF_PREFIX: &str = "P";
@@ -47,15 +51,12 @@ const LAYERS: &[&str] = &[
     "Applications et outils",
 ];
 
-/// The folder of the designs, left out of a design's path in the map.
-const DESIGN_FOLDER: &str = "docs/design/";
-
 /// What starts a comment line of the table.
 const TABLE_COMMENT: &str = "#";
 
 /// The work packages of the repository at `root`, in the order of the plan: those its briefs
-/// name, right in `docs/plan/` (`P3d-personnages.md` names `P3d`), by their number, then their
-/// letters. The briefs are the files git follows that lie on the disk: a draft not added names
+/// name, each in the folder of its work package under `docs/specs/` (`P3-…/000-presentation-du-chantier/001-chantier-editeur.md`
+/// names `P3`), by their number. The briefs are the files git follows that lie on the disk: a draft not added names
 /// no work package, nor does a brief removed from the disk whose removal git has not yet been
 /// given. Unlike the check, which also reads the files git would follow, a file git does not
 /// follow counts not. A work package the table names outside them is an error.
@@ -72,8 +73,13 @@ fn work_packages(root: &Path) -> Result<Vec<String>, GenerateError> {
         let name = path
             .strip_prefix(PLAN)
             .and_then(|rest| rest.strip_prefix('/'))
-            .filter(|name| !name.contains('/'));
-        if let Some((number, work_package)) = name.and_then(brief_work_package) {
+            .and_then(|rest| rest.split_once('/'))
+            .and_then(|(family, file)| {
+                file.strip_prefix(BRIEF_FOLDER)
+                    .filter(|file| !file.contains('/') && file.contains(BRIEF_NAME))
+                    .map(|_| family)
+            });
+        if let Some((number, work_package)) = name.and_then(family_work_package) {
             found.push((number, work_package.to_owned()));
         }
     }
@@ -85,17 +91,13 @@ fn work_packages(root: &Path) -> Result<Vec<String>, GenerateError> {
         .collect())
 }
 
-/// The work package a brief of the plan named `name` is for, with its number: `P`, digits,
-/// small letters, then `-` and the rest of a name ending in `.md`.
-fn brief_work_package(name: &str) -> Option<(u32, &str)> {
-    let (work_package, rest) = name.split_once('-')?;
-    let after = work_package.strip_prefix(BRIEF_PREFIX)?;
-    let count = after.bytes().take_while(u8::is_ascii_digit).count();
-    let number = after.get(..count)?.parse().ok()?;
-    let letters = after.get(count..)?;
-    (letters.bytes().all(|byte| byte.is_ascii_lowercase())
-        && has_extension(rest, MARKDOWN_EXTENSION))
-    .then_some((number, work_package))
+/// The work package of the family folder `family` (`P<number>-<what it holds>`), with its number:
+/// `P` then digits only, before the first `-`.
+fn family_work_package(family: &str) -> Option<(u32, &str)> {
+    let family = family.split_once('-').map_or(family, |(head, _)| head);
+    let number = family.strip_prefix(BRIEF_PREFIX)?;
+    (!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| number.parse().ok().map(|number| (number, family)))?
 }
 
 /// Why a file cannot be generated.
@@ -191,7 +193,7 @@ pub fn table_rows(text: &str) -> Vec<TableRow<'_>> {
         .collect()
 }
 
-/// The map of the repository at `root`, as `docs/architecture/crates.md` holds it.
+/// The map of the repository at `root`, as `docs/regles/crates.md` holds it.
 pub fn generate(root: &Path) -> Result<String, GenerateError> {
     let table = read(root, CRATE_TABLE)?;
     let rows = table_rows(&table);
@@ -229,7 +231,8 @@ pub fn generate(root: &Path) -> Result<String, GenerateError> {
                 .iter()
                 .filter(|row| row.layer == number && row.work_package == *work_package)
             {
-                let design = row.design.strip_prefix(DESIGN_FOLDER).unwrap_or(row.design);
+                // The map names a design by its file, not by the folders it lies in.
+                let design = row.design.rsplit('/').next().unwrap_or(row.design);
                 layers.push_str(&format!(
                     "| `{}` | {} | `{design}` | {} |\n",
                     row.name, row.work_package, row.description

@@ -1108,6 +1108,10 @@ pub(crate) fn calibrate_as_ponger(shared: &Shared, wake_pinger: &dyn Fn()) {
     }
 }
 
+/// A deadline far after any test: the last instant but one.
+#[cfg(test)]
+const FAR_AHEAD: t3dd_base::Nanos = t3dd_base::Nanos(u64::MAX - 1);
+
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::{AtomicBool, Ordering};
@@ -1115,7 +1119,7 @@ mod tests {
 
     use t3dd_base::Nanos;
 
-    use super::{Deadline, Sleep};
+    use super::{Deadline, FAR_AHEAD, Sleep};
     use crate::fixed::TaskPayload;
 
     /// Deadlines set on one thread, taken on another: a task is only ever taken with its
@@ -1128,11 +1132,7 @@ mod tests {
             let sleep = Arc::clone(&sleep);
             std::thread::spawn(move || {
                 for round in 0..ROUNDS {
-                    let at = if round % 2 == 0 {
-                        Nanos(0)
-                    } else {
-                        Nanos(u64::MAX - 1)
-                    };
+                    let at = if round % 2 == 0 { Nanos(0) } else { FAR_AHEAD };
                     sleep.store_deadline(Some((
                         at,
                         &crate::test_support::DOES_NOTHING,
@@ -1229,7 +1229,7 @@ mod tests {
                 for round in 0..ROUNDS {
                     // Past ones, of the same instant often; a far one from time to time.
                     let at = if round % 7 == 0 {
-                        Nanos(u64::MAX - 1)
+                        FAR_AHEAD
                     } else {
                         Nanos(round % 3)
                     };
@@ -1256,7 +1256,7 @@ mod tests {
         assert!(armed && taker.join().is_ok());
         assert!(sleep.in_accord(), "copy {:?}", sleep.deadline());
         // What is due is taken, then nothing is left set.
-        while sleep.take_due(Nanos(u64::MAX - 1)).is_some() {}
+        while sleep.take_due(FAR_AHEAD).is_some() {}
         assert!(sleep.in_accord());
         assert_eq!(sleep.deadline(), None);
     }
@@ -1391,8 +1391,8 @@ mod calibration_tests {
 mod rule_tests {
     use core::sync::atomic::Ordering;
 
-    use super::{Sleep, StopSearch, stop_searching, wake_worker};
-    use crate::fixed::{PooledTask, TaskPayload};
+    use super::{FAR_AHEAD, Sleep, StopSearch, stop_searching, wake_worker};
+    use crate::fixed::{PooledTask, TaskKind, TaskPayload};
     use crate::participant::{Family, Scheduler, SchedulerConfig, Shared, TaskError};
     use crate::queue::{Band, Shelf, TaskRef};
     use t3dd_topology::test_support::one_level_machine;
@@ -1407,6 +1407,22 @@ mod rule_tests {
             &one_level_machine(t3dd_topology::test_support::TEST_CORES),
         );
         scheduler.shared.tunables.wanted[Family::Frame.rank()].store(2, Ordering::Relaxed);
+        scheduler
+    }
+
+    /// A deadline at `FAR_AHEAD`, whose due task does nothing.
+    fn far_deadline() -> Option<(t3dd_base::Nanos, &'static TaskKind, TaskPayload)> {
+        Some((
+            FAR_AHEAD,
+            &crate::test_support::DOES_NOTHING,
+            TaskPayload::default(),
+        ))
+    }
+
+    /// The scheduler of `by_hand`, with a deadline set far ahead.
+    fn by_hand_with_far_deadline() -> Scheduler {
+        let scheduler = by_hand();
+        scheduler.shared.sleep.store_deadline(far_deadline());
         scheduler
     }
 
@@ -1598,13 +1614,8 @@ mod rule_tests {
     /// a worker of service asleep, to keep it.
     #[test]
     fn leaving_with_a_deadline_wakes_a_keeper() {
-        let scheduler = by_hand();
+        let scheduler = by_hand_with_far_deadline();
         let shared = &scheduler.shared;
-        shared.sleep.store_deadline(Some((
-            t3dd_base::Nanos(u64::MAX - 1),
-            &crate::test_support::DOES_NOTHING,
-            TaskPayload::default(),
-        )));
         assert!(
             last_searcher_wakes(shared, Family::Service, 1, 0, StopSearch::Leaving),
             "a worker of service woken"
@@ -1615,13 +1626,8 @@ mod rule_tests {
     /// work wakes nobody: the deadline is kept already.
     #[test]
     fn leaving_with_a_keeper_in_place_wakes_nobody() {
-        let scheduler = by_hand();
+        let scheduler = by_hand_with_far_deadline();
         let shared = &scheduler.shared;
-        shared.sleep.store_deadline(Some((
-            t3dd_base::Nanos(u64::MAX - 1),
-            &crate::test_support::DOES_NOTHING,
-            TaskPayload::default(),
-        )));
         assert!(shared.sleep.become_keeper(2).is_some());
         assert!(
             !last_searcher_wakes(shared, Family::Service, 1, 0, StopSearch::Leaving),
@@ -1635,20 +1641,13 @@ mod rule_tests {
     fn only_the_returning_keeper_poses_a_deadline_quietly() {
         let scheduler = by_hand();
         let shared = &scheduler.shared;
-        let at = Some((
-            t3dd_base::Nanos(u64::MAX - 1),
-            &crate::test_support::DOES_NOTHING,
-            TaskPayload::default(),
-        ));
+        let at = far_deadline();
         let sleepers = &shared.sleep.sleepers[Family::Service.rank()];
         sleepers.insert(1, Ordering::SeqCst);
         shared.sleep.mark_returning_keeper(Some(0));
         Sleep::set_deadline_from(shared, at, 0);
         shared.sleep.mark_returning_keeper(None);
-        assert_eq!(
-            shared.sleep.deadline(),
-            Some(t3dd_base::Nanos(u64::MAX - 1))
-        );
+        assert_eq!(shared.sleep.deadline(), Some(FAR_AHEAD));
         assert!(
             sleepers.remove(1, Ordering::SeqCst),
             "a worker woken by the keeper's own pose"

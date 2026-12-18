@@ -35,6 +35,18 @@ static NEVER: TaskKind = TaskKind {
     run: never,
 };
 
+/// A scheduler of one worker of frame and one of service, on one level of four cores.
+fn one_worker_scheduler() -> Result<Scheduler, TaskError> {
+    Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))
+}
+
+/// The scheduler of `one_worker_scheduler`, and its opener.
+fn started() -> Result<(Scheduler, TaskOpener), TaskError> {
+    let scheduler = one_worker_scheduler()?;
+    let opener = scheduler.task_opener();
+    Ok((scheduler, opener))
+}
+
 /// A timer of `module`, of one due far after the test.
 fn arm(
     scheduler: &Scheduler,
@@ -76,8 +88,7 @@ fn armed(scheduler: &Scheduler) -> Vec<&'static str> {
 #[test]
 fn owned_timers_and_threads_are_closed_by_module() {
     within(|| -> Result<(), TaskError> {
-        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
-        let opener = scheduler.task_opener();
+        let (scheduler, opener) = started()?;
         let alpha = life("alpha", 1);
         arm(&scheduler, &opener, "test.alpha.first", "alpha")?;
         arm(&scheduler, &opener, "test.alpha.second", "alpha")?;
@@ -119,8 +130,7 @@ fn owned_timers_and_threads_are_closed_by_module() {
 #[test]
 fn after_the_stop_the_close_still_disarms_and_asks() {
     within(|| -> Result<(), TaskError> {
-        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
-        let opener = scheduler.task_opener();
+        let (scheduler, opener) = started()?;
         let alpha = life("alpha", 1);
         let timer = arm(&scheduler, &opener, "test.alpha.after", "alpha")?;
         arm(&scheduler, &opener, "test.alpha.closed", "alpha")?;
@@ -164,8 +174,7 @@ fn after_the_stop_the_close_still_disarms_and_asks() {
 #[test]
 fn close_owned_watches_every_living_thread() {
     within(|| -> Result<(), TaskError> {
-        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
-        let opener = scheduler.task_opener();
+        let (scheduler, opener) = started()?;
         let alpha = life("alpha", 1);
         let (release_forgotten, body) = until_released();
         let forgotten = opener.spawn_dedicated_for(
@@ -222,8 +231,7 @@ fn close_owned_watches_every_living_thread() {
 #[test]
 fn close_owned_leaves_other_modules() {
     within(|| -> Result<(), TaskError> {
-        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
-        let opener = scheduler.task_opener();
+        let (scheduler, opener) = started()?;
         arm(&scheduler, &opener, "test.alpha.timer", "alpha")?;
         arm(&scheduler, &opener, "test.beta.timer", "beta")?;
         let beta = opener.spawn_dedicated_for(
@@ -269,8 +277,7 @@ fn close_owned_leaves_other_modules() {
 #[test]
 fn thread_watch_reads_the_same_thread() {
     within(|| -> Result<(), TaskError> {
-        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
-        let opener = scheduler.task_opener();
+        let (scheduler, opener) = started()?;
         let thread = opener.spawn_dedicated(
             DedicatedSpec::sleeping_service("test-watched"),
             until_asked(),
@@ -293,8 +300,7 @@ fn thread_watch_reads_the_same_thread() {
 #[test]
 fn a_panicking_dedicated_thread_frees_its_place() {
     within(|| -> Result<(), TaskError> {
-        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
-        let opener = scheduler.task_opener();
+        let (scheduler, opener) = started()?;
         let dedicated = |scheduler: &Scheduler| {
             scheduler
                 .thread_list()
@@ -326,8 +332,7 @@ fn a_panicking_dedicated_thread_frees_its_place() {
 #[test]
 fn indexed_threads_are_listed_by_index() {
     within(|| -> Result<(), TaskError> {
-        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
-        let opener = scheduler.task_opener();
+        let (scheduler, opener) = started()?;
         let (told, indexes) = mpsc::channel::<Option<u32>>();
         let mut threads = Vec::new();
         for index in [0, 3] {
@@ -377,8 +382,7 @@ fn indexed_threads_are_listed_by_index() {
 #[test]
 fn threads_of_earlier_lives_are_counted() {
     within(|| -> Result<(), TaskError> {
-        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
-        let opener = scheduler.task_opener();
+        let (scheduler, opener) = started()?;
         let earlier = opener.spawn_dedicated_for(
             life("pad", 1),
             DedicatedSpec::sleeping_service("test-pad-1"),
@@ -415,8 +419,7 @@ fn threads_of_earlier_lives_are_counted() {
 #[test]
 fn nothing_queued_outlives_scheduler_stop() {
     within(|| -> Result<(), TaskError> {
-        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
-        let opener = scheduler.task_opener();
+        let (scheduler, opener) = started()?;
         let began = Arc::new(AtomicBool::new(false));
         let holding = Arc::clone(&began);
         let holder = opener.clone();
@@ -496,7 +499,7 @@ fn refusal<T>(compiled: Result<T, GraphError>) -> Option<&'static str> {
 #[test]
 fn graph_compiler_compiles_like_the_scheduler() {
     within(|| -> Result<(), TaskError> {
-        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
+        let scheduler = one_worker_scheduler()?;
         let compiler = scheduler.graph_compiler();
         let held = compiler;
         let by_handle = std::thread::scope(|scope| {

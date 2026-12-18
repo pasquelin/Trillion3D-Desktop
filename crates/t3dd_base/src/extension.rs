@@ -5,7 +5,8 @@ use core::fmt;
 
 use crate::error::BaseError;
 use crate::text::{
-    LeadingZeros, decimal_digits, read_keyword, read_number, write_ascii, write_unsigned_decimal,
+    LeadingZeros, decimal_digits, display_written, read_keyword, read_number,
+    write_unsigned_decimal,
 };
 
 /// Fixed (format): the longest text of a version, `65535.65535`: two numbers of 16 bits and
@@ -71,9 +72,7 @@ fn parse_version(text: &str) -> Option<ExtensionApiVersion> {
 
 impl fmt::Display for ExtensionApiVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut out = [0u8; EXTENSION_API_VERSION_TEXT_BYTES];
-        let len = self.write_text(&mut out);
-        write_ascii(&out[..len], f)
+        display_written(f, |out| self.write_text(out))
     }
 }
 
@@ -144,9 +143,7 @@ impl ExtensionApiRange {
 
 impl fmt::Display for ExtensionApiRange {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut out = [0u8; EXTENSION_API_RANGE_TEXT_BYTES];
-        let len = self.write_text(&mut out);
-        write_ascii(&out[..len], f)
+        display_written(f, |out| self.write_text(out))
     }
 }
 

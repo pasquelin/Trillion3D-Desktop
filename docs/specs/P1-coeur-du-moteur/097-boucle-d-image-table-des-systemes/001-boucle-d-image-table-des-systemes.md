@@ -1,0 +1,20 @@
+# 097 — `frame-systemes`
+
+- **Famille** : P1
+- **État** : PAS FAIT
+- **Ce que c'est** : point 1 de frame.md amendement 40 : la table des systèmes d'une piste (StepSystems) et les
+
+## La ligne du plan, telle qu'écrite
+
+Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
+
+- **Id** : `frame-systemes` (créé par le conducteur le 2026-12-09, demandes de l'amendement 44 d'`ecs.md` ; `frame.md` amendement 40 point 5)
+- **Contenu** : point 1 de `frame.md` amendement 40 : la table des systèmes d'une piste (`StepSystems`) et les commandes `system.*` qui la lisent et l'écrivent ; page du manuel `docs/help/en/world/systems.md` ; les lots de `frame.md` amendement 40 partent dans cet ordre, jamais deux en même temps (ils partagent `FrameStatus`, `src/commands/declared.rs`, `src/commands/board.rs`, `src/conductor/cycle.rs` et `src/service/nodes.rs`)
+- **Fichiers possédés** : `crates/t3dd_frame/src/commands/systems.rs` (neuf), `crates/t3dd_frame/src/commands/mod.rs`, `crates/t3dd_frame/src/commands/declared.rs`, `crates/t3dd_frame/src/step/mod.rs` (les codes), `crates/t3dd_frame/src/step/resources.rs`, `crates/t3dd_frame/src/step/template.rs`, `crates/t3dd_frame/src/conductor/cycle.rs` (`install_step`), `crates/t3dd_frame/tests/systems.rs` (neuf)
+- **Dépend de** : `tasks-interrupteur-systemes` (`ordonnanceur.md` amendement 50), `ecs-L8b` (premier temps seul, `ecs.md` amendement 76, validé : la vue de `GraphSystems` et la marque de paire) ; et, vérifiées par `git diff --name-only develop...<branche>` le 2026-12-09 : `ecs-L7c` (`src/step/template.rs`), `doublons-10a` (`src/step/resources.rs`), `frame-suite-publication` (`src/commands/declared.rs`, `src/commands/mod.rs`, `src/conductor/cycle.rs`), `doublons-9-en-jeu` et `doublons-9-fiabilite` (`src/conductor/cycle.rs`)
+- **Critère de fin** : —
+- **Tests et bancs portés** : `system_list_reads_the_graphs_of_its_track` ; `a_system_switched_off_plans_nothing_from_the_next_step` ; `a_switch_survives_a_new_graph` ; `a_system_switched_on_sees_what_changed_while_off` ; `switching_a_predicted_system_in_a_running_pair_is_refused` ; `switching_allocates_nothing` ; `enable_and_disable_are_twins` ; **pas lancé**
+
+## Rapport
+
+(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)

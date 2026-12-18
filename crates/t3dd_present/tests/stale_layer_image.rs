@@ -21,6 +21,11 @@
 #[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
 mod one_test_on_main;
 
+/// What the programs of tests of a window share: the device of Metal, the name of what they make,
+/// and their outputs.
+#[cfg(all(debug_assertions, target_os = "macos"))]
+mod common;
+
 /// The name of the one test of the binary.
 const NAME: &str = "stale_layer_image_is_replaced_once";
 
@@ -29,22 +34,18 @@ mod apple {
     use std::sync::Arc;
 
     use t3dd_base::FrameIndex;
-    use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, open_auto_device};
-    use t3dd_gpu::test_support::{watched_device, window_surface};
-    use t3dd_gpu::{
-        DeviceOptions, GpuDevice, GpuSurface, MainThreadToken, TextureDesc, TextureFormat,
-        TextureId, TextureUsage,
-    };
+    use t3dd_gpu::conformance::NO_ADAPTER_AT_THE_FLOOR;
+    use t3dd_gpu::test_support::window_surface;
+    use t3dd_gpu::{GpuDevice, GpuSurface, MainThreadToken, TextureFormat, TextureId};
     use t3dd_platform::test_support::outcome::Ran;
     use t3dd_platform::test_support::run_once_on_main;
     use t3dd_present::test_support::{OutputPresenter, SDR_FORMAT};
-    use t3dd_tasks::SchedulerConfig;
-    use t3dd_topology::test_support::one_level_machine;
     use winit::dpi::PhysicalSize;
     use winit::event_loop::ActiveEventLoop;
     use winit::window::Window;
 
     use super::NAME;
+    use super::common::{output_texture, test_name, watched_metal_device};
     /// The side of the window, in pixels.
     const SIDE: u32 = 160;
     /// What the layer is resized by, on each side, in pixels.
@@ -54,24 +55,6 @@ mod apple {
     const FORMAT: TextureFormat = SDR_FORMAT;
     /// The images of the layer a turn lets go at most: the first, and its one replacement.
     const LET_GO_IN_A_TURN: u64 = 2;
-
-    /// An output of `extent`, as the thread of presentation makes it.
-    fn output(device: &GpuDevice, extent: [u32; 2]) -> Result<TextureId, String> {
-        device
-            .create_texture(
-                &TextureDesc::one_level(
-                    extent,
-                    FORMAT,
-                    TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
-                    t3dd_alloc::declare_account("present.test")
-                        .map_err(|error| format!("{error}"))?,
-                    t3dd_collections::intern("present.test")
-                        .map_err(|error| format!("{error:?}"))?,
-                ),
-                None,
-            )
-            .map_err(|error| format!("an output: {error:?}"))
-    }
 
     /// One image presented as the thread of presentation presents one, then a service point, as
     /// the module serves one.
@@ -95,13 +78,7 @@ mod apple {
 
     /// The test, on the main thread.
     fn run_on_main(event_loop: &ActiveEventLoop) -> Ran {
-        let Some((scheduler, device)) = watched_device(
-            &SchedulerConfig::for_tests(1, 1),
-            &one_level_machine(t3dd_topology::test_support::TEST_CORES),
-            &|| open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default()),
-        )
-        .map_err(|error| error.to_string())?
-        else {
+        let Some((scheduler, device)) = watched_metal_device()? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let window = Arc::new(
@@ -118,13 +95,13 @@ mod apple {
         let mut surface = window_surface(
             &device,
             Arc::<Window>::clone(&window),
-            t3dd_collections::intern("present.test").map_err(|error| format!("{error:?}"))?,
+            test_name()?,
             before,
             FORMAT,
         )
         .map_err(|error| format!("the surface: {error:?}"))?;
         let counters = OutputPresenter::default();
-        let first = output(&device, before)?;
+        let first = output_texture(&device, before, FORMAT)?;
         if present(&mut surface, &device, 1, first, &counters).is_none() {
             return Err("an image fitting its layer is presented".to_owned());
         }
@@ -157,7 +134,7 @@ mod apple {
         surface
             .recreate(&device, after)
             .map_err(|error| format!("the chain made again: {error:?}"))?;
-        let second = output(&device, surface.extent())?;
+        let second = output_texture(&device, surface.extent(), FORMAT)?;
         if present(&mut surface, &device, 3, second, &counters).is_none() {
             return Err("the next image presented once the chain fits the layer".to_owned());
         }

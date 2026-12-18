@@ -11,10 +11,10 @@ jusqu'à « Les parties » est d'abord écrit pour « tir », la première.
 ## Partie « tir »
 
 Elle naît du
-lot `ordonnanceur-banc-tir` (`docs/plan/P1-lots.md`), qui avance une partie
+lot `ordonnanceur-banc-tir` (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`), qui avance une partie
 d'`ordonnanceur-L6` par la décision du mainteneur du 2026-12-02, « Mesurer d'abord » — « On
 écrit d'abord une mesure d'un tir de minuteur, et on décide sur le chiffre. » Ce qu'il mesure et
-la règle qui décide sont arrêtés par `docs/design/ordonnanceur.md`, amendement 34, **point 30**
+la règle qui décide sont arrêtés par `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, amendement 34, **point 30**
 (qui précise le point 19 et reprend le cadre du point 10 (2)) ; la fiche n'y ajoute rien.
 
 | | |
@@ -413,7 +413,7 @@ lot `ordonnanceur-banc-reprise`.
 | `decision.head_faster_on` | chemins | à l'issue 1 seulement (vide sinon) : les chemins où la tête est plus rapide au-delà du bruit, au p50 ou au p99. Une partie neuve dit que son changement paie seulement si l'un des chemins qui le prouvent y est (`bound-nodes` ou `inbox-waiting` ; `fine-grain` ; `burst-frame` ; un `retake-<P>`) ; plus rapide ailleurs seulement, ses mots disent que cela ne dit pas s'il paie |
 | `contrasts[]` | ns par unité | deux chemins d'un même bâti (`first`, `second`, `build`), lus par la même règle du bruit au p50 et au p99, la plus grosse des deux résolutions par unité (résolution ÷ N) ; `first_slower` : le premier plus lent au-delà du bruit ; `below_the_clock` : l'écart sous le pas de l'horloge ; `not_read_because` (la liste des raisons) au lieu d'un verdict quand l'un des deux chemins ne se lit pas sur ce bâti : un lancement pas au repos (dit une fois pour la paire), un lot refusé, un chemin pas joué, aucun lot gardé, des N différents, une résolution non écrite |
 
-## Comparaison avec Unreal
+## Comparaison avec l'app de référence
 
 Sans objet : le banc compare deux états du code du moteur.
 
@@ -885,7 +885,7 @@ interquartile ; au p99, la médiane des p99 des exécutions et l'écart interqua
 deux fois le plus grand écart interquartile, au pas de l'horloge divisé par N ; aucun seuil
 relatif (DEC-130) ; un contrôle « A contre A » passé dans la même séance. **Ce que fait le
 chiffre** (point 34 (c)) : **issue 1** (dans le bruit, ou plus rapide, au p50 et au p99) :
-l'écart suivi dans `docs/plan/ETAT.md` depuis la fusion de `tasks-fin-sans-blocage` se ferme, et
+l'écart suivi dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md` depuis la fusion de `tasks-fin-sans-blocage` se ferme, et
 le rapport de P1 donne les deux médianes, les deux p99 et leurs écarts interquartiles
 (`paths[0]`) ; **issue 2** (plus lent au-delà du bruit, au p50 ou au p99) : une perte (DEC-080),
 qui rouvre `run_pooled` avant la porte de P1 : un lot de correction le restructure (une forme qui

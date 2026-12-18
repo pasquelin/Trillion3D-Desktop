@@ -347,22 +347,28 @@ fn an_upload_reaches_the_reference_as_written() {
     assert_eq!(read[4..], written);
 }
 
+/// A texture of 3 × 2 texels of four bytes on `device`, a source and a destination of copies.
+fn copied_texture(device: &GpuDevice) -> TextureId {
+    crate::commands::read::tests::texture_of(
+        device,
+        [3, 2],
+        TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+    )
+}
+
+/// The bytes of 3 × 2 texels of four bytes, rising from 1: each byte tells its place.
+fn rising_texels() -> [u8; 24] {
+    core::array::from_fn(|at| u8::try_from(at + 1).unwrap_or(0))
+}
+
 #[test]
 fn a_texture_copy_follows_the_shape_its_creation_gave() {
     let device = device(&DeviceOptions::default());
     assert!(device.begin_upload_region(0).is_ok());
-    let desc = TextureDesc {
-        width: 3,
-        height: 2,
-        usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
-        ..texture_desc(4)
-    };
-    let texture: TextureId = device
-        .create_texture(&desc, None)
-        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let texture = copied_texture(&device);
     // Rows of 16 bytes in the buffer read back, 12 of texels each.
     let target = buffer(&device, 32);
-    let texels: [u8; 24] = core::array::from_fn(|at| u8::try_from(at + 1).unwrap_or(0));
+    let texels = rising_texels();
     let at_origin = TextureRegion::corner(texture);
     let copy = tape(&device, |pass| {
         let from = pass
@@ -750,6 +756,30 @@ fn an_object_released_after_encoding_is_skipped_at_submit() {
     assert!(every_word_is(&content(&device, target), 3_u32));
 }
 
+/// A render pass on `device` that clears each of `targets` to red and stores it.
+fn cleared_pass(device: &GpuDevice, targets: &[TextureId]) -> CommandTape {
+    let colors: Vec<ColorAttachment> = targets
+        .iter()
+        .map(|&texture| ColorAttachment {
+            target: TextureRegion::corner(texture),
+            load: LoadAction::Clear([1.0, 0.0, 0.0, 1.0]),
+            store: StoreAction::Store,
+        })
+        .collect();
+    device
+        .begin_render(
+            &RenderPassDesc {
+                colors: &colors,
+                depth: None,
+                resumes: false,
+                suspends: false,
+            },
+            &HEADER,
+        )
+        .and_then(crate::tape::recorder::PassRecorder::finish)
+        .unwrap_or_else(|error| panic!("a render pass: {error}"))
+}
+
 #[test]
 fn a_pass_whose_target_is_released_after_encoding_clears_none() {
     let device = device(&DeviceOptions::default());
@@ -766,24 +796,7 @@ fn a_pass_whose_target_is_released_after_encoding_clears_none() {
             .unwrap_or_else(|error| panic!("a target: {error}"))
     };
     let (kept, released) = (target(), target());
-    let clear = |texture| ColorAttachment {
-        target: TextureRegion::corner(texture),
-        load: LoadAction::Clear([1.0, 0.0, 0.0, 1.0]),
-        store: StoreAction::Store,
-    };
-    let colors = [clear(kept), clear(released)];
-    let pass = device
-        .begin_render(
-            &RenderPassDesc {
-                colors: &colors,
-                depth: None,
-                resumes: false,
-                suspends: false,
-            },
-            &HEADER,
-        )
-        .and_then(crate::tape::recorder::PassRecorder::finish)
-        .unwrap_or_else(|error| panic!("a render pass: {error}"));
+    let pass = cleared_pass(&device, &[kept, released]);
     let (batch, report) = encoded(&device, &[&pass], BatchKind::Image);
     assert_eq!(report.commands, 1);
     // Its second target destroyed, then given back at a service point, before the submission.
@@ -799,14 +812,20 @@ fn a_pass_whose_target_is_released_after_encoding_clears_none() {
     );
 }
 
+/// A buffer of `bytes` bytes on `device`, filled with the word 5 by a tape run on it.
+fn filled_buffer(device: &GpuDevice, bytes: u64) -> BufferId {
+    let filled = buffer(device, bytes);
+    let fill = tape(device, |pass| pass.fill_buffer(whole(filled, bytes), 5));
+    run(device, &[&fill]);
+    filled
+}
+
 #[test]
 fn the_bytes_of_an_object_given_back_are_freed() {
     let device = device(&DeviceOptions::default());
     let reference = reference(&device);
     let bytes = 4096;
-    let source = buffer(&device, bytes);
-    let fill = tape(&device, |pass| pass.fill_buffer(whole(source, bytes), 5));
-    run(&device, &[&fill]);
+    let source = filled_buffer(&device, bytes);
     let rank = slot_of(&device, HandleWord::of(HandleKind::Buffer, source.raw())).rank();
     let held = |rank| {
         reference
@@ -825,9 +844,7 @@ fn a_release_keeps_the_bytes_a_later_occupant_wrote() {
     let device = device(&DeviceOptions::default());
     let reference = reference(&device);
     let bytes = 4096;
-    let source = buffer(&device, bytes);
-    let fill = tape(&device, |pass| pass.fill_buffer(whole(source, bytes), 5));
-    run(&device, &[&fill]);
+    let source = filled_buffer(&device, bytes);
     let slot = slot_of(&device, HandleWord::of(HandleKind::Buffer, source.raw()));
     // Its rank taken again and written by a later occupant before the release of the first
     // gives its bytes back: those bytes stay.
@@ -873,23 +890,7 @@ fn a_multisampled_target_is_a_path_the_reference_blocks() {
             None,
         )
         .unwrap_or_else(|error| panic!("a multisampled target: {error}"));
-    let colors = [ColorAttachment {
-        target: TextureRegion::corner(target),
-        load: LoadAction::Clear([1.0, 0.0, 0.0, 1.0]),
-        store: StoreAction::Store,
-    }];
-    let pass = device
-        .begin_render(
-            &RenderPassDesc {
-                colors: &colors,
-                depth: None,
-                resumes: false,
-                suspends: false,
-            },
-            &HEADER,
-        )
-        .and_then(crate::tape::recorder::PassRecorder::finish)
-        .unwrap_or_else(|error| panic!("a render pass: {error}"));
+    let pass = cleared_pass(&device, &[target]);
     let report = run(&device, &[&pass]);
     assert_eq!(report.skipped[SkipReason::PathBlocked.rank()], 1);
     assert_eq!(
@@ -1062,16 +1063,8 @@ fn a_copy_without_its_usages_is_skipped_and_counted() {
 fn a_texture_read_takes_its_format_from_its_caller() {
     let device = device(&DeviceOptions::default());
     assert!(device.begin_upload_region(0).is_ok());
-    let desc = TextureDesc {
-        width: 3,
-        height: 2,
-        usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
-        ..texture_desc(4)
-    };
-    let texture: TextureId = device
-        .create_texture(&desc, None)
-        .unwrap_or_else(|error| panic!("a texture: {error}"));
-    let texels: [u8; 24] = core::array::from_fn(|at| u8::try_from(at + 1).unwrap_or(0));
+    let texture = copied_texture(&device);
+    let texels = rising_texels();
     let from = TextureRegion::corner(texture);
     let step = device.read_row_step();
     let row = 12_u64.next_multiple_of(step);
@@ -1183,8 +1176,9 @@ fn resubmitted(device: &GpuDevice, kept: &KeptTape) -> Result<u64, KeptStale> {
 /// than the native ranks of a device of the smallest tables.
 const RANKS_TRIED: usize = 4_096;
 
-#[test]
-fn every_ring_has_its_native_object_once_the_tables_of_the_layer_are_full() {
+/// The options of a device whose tables, of the layer and of the handles of the buffers, the
+/// textures and the heaps, are the smallest the settings allow.
+fn smallest_tables() -> DeviceOptions {
     let mut options = DeviceOptions::default();
     options.objects.table.resource_slots = Some(RESOURCE_SLOTS_LOWEST);
     options.objects.table.sampler_slots = Some(SAMPLER_SLOTS_LOWEST);
@@ -1192,7 +1186,13 @@ fn every_ring_has_its_native_object_once_the_tables_of_the_layer_are_full() {
     handles.max_buffers = Some(OBJECTS_LOWEST);
     handles.max_textures = Some(OBJECTS_LOWEST);
     handles.max_heaps = Some(OBJECTS_LOWEST);
-    handles.max_pipelines = OBJECTS_LOWEST;
+    options
+}
+
+#[test]
+fn every_ring_has_its_native_object_once_the_tables_of_the_layer_are_full() {
+    let mut options = smallest_tables();
+    options.objects.objects.max_pipelines = OBJECTS_LOWEST;
     let device = device(&options);
     let reference = reference(&device);
     let objects = &device.objects;
@@ -1246,13 +1246,7 @@ fn every_ring_has_its_native_object_once_the_tables_of_the_layer_are_full() {
 #[test]
 fn kept_tape_after_destroy_is_not_resubmitted() {
     // The smallest tables, so that the native ranks, taken in turn, come round soon.
-    let mut options = DeviceOptions::default();
-    options.objects.table.resource_slots = Some(RESOURCE_SLOTS_LOWEST);
-    options.objects.table.sampler_slots = Some(SAMPLER_SLOTS_LOWEST);
-    let handles = &mut options.objects.objects;
-    handles.max_buffers = Some(OBJECTS_LOWEST);
-    handles.max_textures = Some(OBJECTS_LOWEST);
-    handles.max_heaps = Some(OBJECTS_LOWEST);
+    let options = smallest_tables();
     let device = device(&options);
     let source = buffer(&device, 16);
     let target = buffer(&device, 16);
@@ -2014,24 +2008,7 @@ fn usage_mismatch_is_refused() {
     };
     let attached = |usage| {
         let texture = texture(&device, usage);
-        let colors = [ColorAttachment {
-            target: TextureRegion::corner(texture),
-            load: LoadAction::Clear([1.0, 0.0, 0.0, 1.0]),
-            store: StoreAction::Store,
-        }];
-        let pass = device
-            .begin_render(
-                &RenderPassDesc {
-                    colors: &colors,
-                    depth: None,
-                    resumes: false,
-                    suspends: false,
-                },
-                &HEADER,
-            )
-            .and_then(crate::tape::recorder::PassRecorder::finish)
-            .unwrap_or_else(|error| panic!("a render pass: {error}"));
-        (texture, pass)
+        (texture, cleared_pass(&device, &[texture]))
     };
     // Each use, on a resource made without it: skipped, at fault, by `gpu.usage_mismatch`.
     let (unattachable, cleared_in_vain) = attached(TextureUsage::SHADER_READ);
@@ -2248,20 +2225,12 @@ fn a_read_back_row_follows_the_row_pitch() {
     const ROW: usize = 12;
     let device = device_with_texel_steps(STRICT_TEXEL_STEPS, &DeviceOptions::default());
     assert!(device.begin_upload_region(0).is_ok());
-    let desc = TextureDesc {
-        width: 3,
-        height: 2,
-        usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
-        ..texture_desc(4)
-    };
-    let texture: TextureId = device
-        .create_texture(&desc, None)
-        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let texture = copied_texture(&device);
     let ring = device
         .create_readback_ring(1, 2 * PITCH)
         .unwrap_or_else(|error| panic!("a ring: {error}"));
     let rows = buffer(&device, 2 * PITCH);
-    let texels: [u8; 2 * ROW] = core::array::from_fn(|at| u8::try_from(at + 1).unwrap_or(0));
+    let texels: [u8; 2 * ROW] = rising_texels();
     let mut ticket = None;
     let copied = tape(&device, |pass| {
         // Each row of texels at its place in the buffer of rows, on the pitch of the copies.

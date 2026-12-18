@@ -403,7 +403,7 @@ mod tests {
         }
     }
 
-    const DESIGN: &str = "docs/design/gpu.md#4.2";
+    const DESIGN: &str = "docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md#4.2";
 
     /// `gpu` has a feature tied to macOS, `metal`, and three that turn it on: `fast`, tied
     /// to macOS as well, `wide`, tied to macOS and Linux, and `all`, tied to nothing.
@@ -426,13 +426,10 @@ mod tests {
         ];
         let mut app = package("app", &[("render", &["graphics?/metal"]), ("default", &[])]);
         app.dependencies.push(Dependency {
-            name: "gpu".to_owned(),
             rename: Some("graphics".to_owned()),
-            kind: DependencyKind::Normal,
             optional: true,
-            features: Vec::new(),
             default_features: false,
-            target: None,
+            ..Dependency::of_test("gpu", DependencyKind::Normal, &[])
         });
         vec![gpu, app]
     }
@@ -467,7 +464,10 @@ mod tests {
     #[test]
     fn refuses_a_feature_that_leaks_a_feature_of_fewer_platforms() -> Result<()> {
         let directory = TemporaryDirectory::create("platform-features");
-        directory.write("docs/design/gpu.md", "# GPU\n\n### 4.2 Metal\n");
+        directory.write(
+            "docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md",
+            "# GPU\n\n### 4.2 Metal\n",
+        );
         let mut sections = Sections::new(directory.path());
         let mut violations = Vec::new();
         check(&packages(), &mut sections, &mut violations);
@@ -506,12 +506,21 @@ mod tests {
     #[test]
     fn refuses_a_mark_that_names_what_does_not_exist() -> Result<()> {
         let directory = TemporaryDirectory::create("platform-marks");
-        directory.write("docs/design/gpu.md", "### 4.2 Metal\n");
+        directory.write(
+            "docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md",
+            "### 4.2 Metal\n",
+        );
         let mut gpu = package("gpu", &[("metal", &[])]);
         gpu.platform_features = vec![
             mark("metal", &["macos", "beos"], Some(DESIGN)),
             mark("vulkan", &["linux"], Some(DESIGN)),
-            mark("metal", &["macos"], Some("docs/design/gpu.md#9")),
+            mark(
+                "metal",
+                &["macos"],
+                Some(
+                    "docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md#9",
+                ),
+            ),
             mark("metal", &["macos"], None),
         ];
         let mut sections = Sections::new(directory.path());
@@ -542,16 +551,9 @@ mod tests {
         );
         gpu.platform_features = vec![mark("metal", &["macos"], Some(DESIGN))];
         let declaration = |features: &[&str], default_features, target: Option<&str>| Dependency {
-            name: "gpu".to_owned(),
-            rename: None,
-            kind: DependencyKind::Normal,
-            optional: false,
-            features: features
-                .iter()
-                .map(|feature| (*feature).to_owned())
-                .collect(),
             default_features,
             target: target.map(str::to_owned),
+            ..Dependency::of_test("gpu", DependencyKind::Normal, features)
         };
         let leaks = |dependency: Dependency| {
             let mut app = package("app", &[]);

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use t3dd_base::{HasErrorCode, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::{
     BoundaryBudget, BoundaryHook, BoundaryInput, BoundaryReads, BoundaryReport, HeldCall, HeldEnd,
-    NoDocuments, PlayLimits, Registry, StepSink, TrackCommands, apply_surface_writes,
+    NoDocuments, PlayLimits, PlayerTable, Registry, StepSink, TrackCommands, apply_surface_writes,
     play_boundary_reads,
 };
 use t3dd_ecs::change::WorldVersion;
@@ -270,6 +270,39 @@ impl TrackBoundary {
             rate,
         });
         Ok(())
+    }
+
+    /// Gives `world` its table of players with player 0, local, at the bounds the table of the
+    /// commands read (`docs/design/commandes.md` §3.16): what every track that plays commands
+    /// holds from its opening, before its step 0, whether it is born in a lot of service or
+    /// added by the host. The one writing of it, for the birth of a track and for the opening of
+    /// the boundary of a track the host added (`docs/design/frame.md` amendment 72). A table
+    /// already in the world is kept as it is, its players and their numbers never handed out
+    /// again: a boundary opened again, or a world its host gave its players. Nothing for a
+    /// boundary not opened, a graph of steps that plays no command. Off the frame: it allocates.
+    ///
+    /// # Errors
+    ///
+    /// `play.too_many_players` when the table has no place for player 0; the refusals of the
+    /// world, by their code and their text.
+    pub(crate) fn seat_players(&self, world: &mut World) -> Result<(), FrameError> {
+        let Some(limits) = self.play_limits() else {
+            return Ok(());
+        };
+        match world.resource::<PlayerTable>() {
+            Ok(_) => return Ok(()),
+            Err(EcsError::NoComponent) => {}
+            Err(error) => return Err(errors::of_world(&error)),
+        }
+        let mut players = PlayerTable::new(&limits).map_err(|error| error.0)?;
+        // Player 0, local: a table without its place is refused, never a track without its
+        // first player.
+        if players.add(true).is_none() {
+            return Err(errors::no_player_zero());
+        }
+        world
+            .insert_resource(players)
+            .map_err(|error| errors::of_world(&error))
     }
 
     /// The calls the boundaries of step `tick` ranked so far, which the history of the step
@@ -570,15 +603,17 @@ impl TrackBoundary {
 impl FrameConductor {
     /// Opens the boundary of `track`, added by the host, at home: the table of its commands in
     /// the registry its graph of steps plays, the budget and the bounds of its node 1 read by
-    /// the reader of that graph in the copies of its world (`TrackBoundary::open`). Off the
-    /// frame, before its first lot or between two; a track born in a lot of service is opened
-    /// there, before its step 0.
+    /// the reader of that graph in the copies of its world (`TrackBoundary::open`); then its
+    /// table of players with player 0, as a track born has it, unless its world holds one
+    /// already (`TrackBoundary::seat_players`). Off the frame, before its first lot or between
+    /// two; a track born in a lot of service is opened there, before its step 0.
     ///
     /// # Errors
     ///
     /// `frame.unknown_track` for a track the table does not hold; `frame.track_lot_out` for one
     /// whose lot is out, tried again once it is back; `frame.track_without_commands` for one
-    /// whose graph of steps plays no command; the refusals of `TrackBoundary::open`.
+    /// whose graph of steps plays no command; the refusals of `TrackBoundary::open`; those of
+    /// `TrackBoundary::seat_players`, the boundary left open and the world without players.
     pub fn open_boundary(&mut self, track: TrackId) -> Result<(), FrameError> {
         self.tracks().find(track)?;
         // Opening a boundary touches no list of returns: no recount of them follows.
@@ -595,6 +630,7 @@ impl FrameConductor {
         boundary.open(track, world, rate)?;
         // The table before, closed, answered the calls it held: no end of theirs is given back.
         control.forget_receipts();
-        Ok(())
+        // Its players, as a track born has them: player 0 plays from its first step.
+        boundary.seat_players(world)
     }
 }

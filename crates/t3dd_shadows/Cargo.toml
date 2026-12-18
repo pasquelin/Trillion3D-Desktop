@@ -9,7 +9,7 @@ publish.workspace = true
 # Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
 # tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
 [package.metadata.t3dd]
-chantier = "P3c"
+chantier = "P3"
 couche = 3
 design = "docs/design/ombres.md"
 

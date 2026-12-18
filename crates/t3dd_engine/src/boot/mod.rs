@@ -35,6 +35,7 @@ use t3dd_command::{
     NoDocuments, PlayerTable, RegistryBuilder, ShippedOutput, StorageBackend, StoragePath,
     StorageRoot,
 };
+use t3dd_ecs::{FrozenTypes, TypeRegistry};
 use t3dd_journal::{IdleWakerHold, hold_idle_waker};
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{
@@ -519,7 +520,7 @@ fn facts_of_text(
 
 /// `read` with the facts `given` written over it: a fact given wins over every reading made
 /// after it, one rule for every reading of the start.
-fn over_given(mut read: FactSet, given: &FactSet) -> FactSet {
+pub(crate) fn over_given(mut read: FactSet, given: &FactSet) -> FactSet {
     for (name, value) in given.iter() {
         if !matches!(read.get(name), FactValue::Absent) {
             read.set(name, value.clone());
@@ -687,8 +688,21 @@ struct Frozen {
     given_device_class: bool,
     /// The host of the modules of a host with a conductor, born on the resolved values.
     modules: Option<ModuleHost>,
+    /// The declarations of the types of the world of a host with a conductor, and their freeze.
+    world_types: Option<DeclaredTypes>,
     /// What a host that only declares its modules keeps of them for its program.
     declared: crate::host::DeclaredSettings,
+}
+
+/// The declarations of the types of the world a host with a conductor publishes with the
+/// registry of the commands, and their freeze, made once at the start: what `world.types.reload`
+/// reads (`published::<TypeRegistry>`, `published::<FrozenTypes>`), and what the main world is
+/// made with (docs/design/core.md amendment 49 point 5).
+struct DeclaredTypes {
+    /// The declarations, not frozen.
+    declarations: TypeRegistry,
+    /// Their freeze.
+    frozen: FrozenTypes,
 }
 
 /// The start up to the freeze of the registry of settings, and the facts given or read again
@@ -740,9 +754,10 @@ fn freeze(
     }
     let directory = list.map_or(&[][..], |list| list.directory);
     let mut builder = SettingsBuilder::new(directory, launch.kind, launch.profile);
-    // The sets of components of the main world, its types not frozen yet: the keys of the
-    // setting of the links are its types of link.
-    let world_types = run::main_type_registry(declared.as_ref().map(DeclaredModules::host));
+    // The declarations of the types of the world, made once, not frozen yet: the keys of the
+    // setting of the links are its types of link; a host with a conductor publishes them, and
+    // freezes them for its main world, once its host of the modules is born.
+    let world_types = run::world_declarations(declared.as_ref().map(DeclaredModules::host));
     inscribe_every_set(
         &mut builder,
         launch.sets,
@@ -1001,13 +1016,23 @@ fn freeze(
     // After the freeze: the unit of each `stop_wait` of the modules only declared checked; those a
     // conductor runs check theirs, then are born again on the resolved values.
     run::check_stop_waits(declared_waits, &registry)?;
-    let modules = match to_run {
+    let (modules, world_types) = match to_run {
         Some((declared, conductor)) => {
             let host = run::born_on_resolved(declared, conductor.modules(), &registry, clock)?;
             steps.push(BootStep::ModuleHostBorn);
-            Some(host)
+            // Frozen once, off every frame, before any thread of the engine: the main world takes
+            // this freeze, and the dry run of `world.types.reload` compares to it
+            // (docs/design/core.md amendment 49 point 5).
+            let frozen = run::main_types(&world_types, &host)?;
+            (
+                Some(host),
+                Some(DeclaredTypes {
+                    declarations: world_types,
+                    frozen,
+                }),
+            )
         }
-        None => None,
+        None => (None, None),
     };
     Ok(Frozen {
         clock,
@@ -1020,6 +1045,7 @@ fn freeze(
         registry,
         given_device_class,
         modules,
+        world_types,
         declared: held,
     })
 }
@@ -1100,6 +1126,9 @@ pub(crate) struct StartParts {
     pub(crate) play: t3dd_command::PlayLimits,
     pub(crate) base: crate::settings::Foundation,
     pub(crate) topology: CpuTopology,
+    /// The facts the person gives (`--fact`, a file of facts): they win over every reading,
+    /// those of a rereading and the frame workers the facade counts included.
+    pub(crate) given: FactSet,
     pub(crate) resolution_ns: u64,
     pub(crate) reads: MachineReads,
     pub(crate) state: Arc<HostState>,
@@ -1160,6 +1189,7 @@ fn common_start(
         registry,
         given_device_class,
         modules,
+        world_types,
         declared,
     } = freeze(launch, with_modules, storage_of, &mut steps)?;
     let memory_facts = rule_facts(registry.facts(), &machine.memory);
@@ -1197,6 +1227,12 @@ fn common_start(
         config.initial_frame_period = Some(run::step_period(rate));
     }
     let scheduler = start_scheduler(&config, &machine.topology, clock)?;
+    // A topology given rather than read is never read again, as after the freeze
+    // (`topology_after_freeze`): `task.topology.reread` asks nothing and says so, so that the
+    // scheduler and the facts stay on the levels the person gives.
+    if machine.given_topology {
+        scheduler.close_rereads();
+    }
     steps.push(BootStep::SchedulerStarted);
     let base = foundation(&registry);
     // The seed the program gives, else `id.session_seed`, else the entropy.
@@ -1238,6 +1274,9 @@ fn common_start(
         modules.iter().flat_map(|host| {
             [
                 &t3dd_frame::commands::FRAME_SET,
+                // The commands of the world: only a host with a conductor lends worlds, by its
+                // tracks (docs/design/core.md amendment 49 point 1).
+                &t3dd_ecs::commands::SET,
                 &t3dd_module::commands::SET,
                 &crate::engine_commands::tracks::TRACK_SET,
             ]
@@ -1346,6 +1385,16 @@ fn common_start(
                 ),
             )));
             published.push(Box::new(conductor.mark));
+            // The declarations of the types of the world and their freeze, for
+            // `world.types.reload` (docs/design/core.md amendment 49 point 5).
+            if let Some(DeclaredTypes {
+                declarations,
+                frozen,
+            }) = world_types
+            {
+                published.push(Box::new(declarations));
+                published.push(Box::new(frozen));
+            }
             if let Some((door, wait)) =
                 crate::run::takes_the_main_thread(launch.profile, host, &registry)
             {
@@ -1440,6 +1489,7 @@ fn common_start(
         budget,
         play,
         base,
+        given: machine.given,
         topology: machine.topology,
         resolution_ns: machine.resolution_ns,
         reads: machine.reads,
@@ -1470,6 +1520,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         energy,
         pressure,
         memory_values: _,
+        given: _,
         next_pressure,
         record,
         global,

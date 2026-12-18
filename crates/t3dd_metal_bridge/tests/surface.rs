@@ -49,12 +49,12 @@ mod apple {
     use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WebWindowHandle, WindowHandle};
     use t3dd_metal_bridge::{
         ApiPath, BackgroundRefusal, BatchKind, BridgeDevice, BridgeError, BridgeSurface,
-        ClearColor, CommandPool, Cut, DisplayLinkDesc, DisplayLinkSink, FinalCopy, FrameRateRange,
-        HdrMetadata, LayerDesc, LayerExtent, MainThreadMarker, MemoryKind, NativeBatch,
-        NativeQueue, NativeSlot, OpenOptions, OpenedDevice, PassKinds, PoolSizes, PresentReserves,
-        PresentedKind, PresentedTime, PresentedTimesMode, SpentBatch, SurfaceColorSpace,
-        SurfaceImage, SurfaceTimes, TextureDesc, TextureFormat, TextureUsage, create_surface,
-        kept_at_close, main_thread, open, prime_this_thread,
+        ClearColor, CommandPool, Cut, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink,
+        FinalCopy, FrameRateRange, HdrMetadata, LayerDesc, LayerExtent, MainThreadMarker,
+        MemoryKind, NativeBatch, NativeQueue, NativeSlot, OpenOptions, OpenedDevice, PassKinds,
+        PoolSizes, PresentReserves, PresentedKind, PresentedTime, PresentedTimesMode, SpentBatch,
+        SurfaceColorSpace, SurfaceImage, SurfaceTimes, TextureDesc, TextureFormat, TextureUsage,
+        create_surface, kept_at_close, main_thread, open, prime_this_thread,
     };
 
     use super::common::{
@@ -596,6 +596,18 @@ mod apple {
         made_with(main, api, &COPY_LAYER)
     }
 
+    /// As [`made`], with a [`Presenter`] of its device for images of [`COPY_LAYER`] and [`EXTENT`].
+    fn made_presenting(
+        main: MainThreadMarker,
+        api: ApiPath,
+    ) -> Result<Option<(Made, Presenter)>, String> {
+        let Some(mut made) = made(main, api)? else {
+            return Ok(None);
+        };
+        let presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
+        Ok(Some((made, presenter)))
+    }
+
     /// As [`made`], the surface made with `desc`.
     fn made_with(
         main: MainThreadMarker,
@@ -605,19 +617,8 @@ mod apple {
         let Some(opened) = device(api)? else {
             return Ok(None);
         };
-        let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
-        let surface = must(
-            create_surface(
-                &opened.device,
-                &handle_of(&parent),
-                desc,
-                EXTENT,
-                TIMES,
-                one_reserve(&opened.device)?,
-                main,
-            ),
-            "the surface is made",
-        )?;
+        let (parent, surface) =
+            surface_on(main, &opened.device, desc, TIMES, "the surface is made")?;
         Ok(Some(Made {
             opened,
             parent,
@@ -635,20 +636,91 @@ mod apple {
             final_copy: FinalCopy::Compose,
             ..COPY_LAYER
         };
-        let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
-        let drawn = must(
-            create_surface(
-                device,
-                &handle_of(&parent),
-                &compose,
-                EXTENT,
-                TIMES,
-                one_reserve(device)?,
-                main,
-            ),
+        surface_on(
+            main,
+            device,
+            &compose,
+            TIMES,
             "the surface of the path compose",
-        )?;
-        Ok((parent, drawn))
+        )
+    }
+
+    /// A parent view of `device` and a surface on it made with [`COPY_LAYER`], set to estimate the
+    /// times of its images; the view is kept as long as the surface.
+    fn estimating(
+        main: MainThreadMarker,
+        device: &BridgeDevice,
+    ) -> Result<(Retained<NSView>, BridgeSurface), String> {
+        let estimate = SurfaceTimes {
+            mode: PresentedTimesMode::Estimate,
+            ..TIMES
+        };
+        surface_on(
+            main,
+            device,
+            &COPY_LAYER,
+            estimate,
+            "a surface set to estimate",
+        )
+    }
+
+    /// A new parent view and a surface of `device` on it, of [`EXTENT`], made with `desc` and
+    /// `times`, one reserve of presentation brought; `what` names the making in a failure.
+    fn surface_on(
+        main: MainThreadMarker,
+        device: &BridgeDevice,
+        desc: &LayerDesc,
+        times: SurfaceTimes,
+        what: &str,
+    ) -> Result<(Retained<NSView>, BridgeSurface), String> {
+        let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
+        let surface = surface_in(main, device, &parent, desc, times, what)?;
+        Ok((parent, surface))
+    }
+
+    /// A surface of `device` on `parent`, of [`EXTENT`], made with `desc` and `times`, one reserve
+    /// of presentation brought; `what` names the making in a failure.
+    fn surface_in(
+        main: MainThreadMarker,
+        device: &BridgeDevice,
+        parent: &NSView,
+        desc: &LayerDesc,
+        times: SurfaceTimes,
+        what: &str,
+    ) -> Result<BridgeSurface, String> {
+        must(
+            surface_of(device, parent, desc, times, one_reserve(device)?, main),
+            what,
+        )
+    }
+
+    /// The display link of `surface`, of [`LINK`], that wakes the calling thread.
+    fn linked(
+        surface: &mut BridgeSurface,
+        main: MainThreadMarker,
+    ) -> Result<DisplayLinkControl, String> {
+        linked_waking(surface, std::thread::current(), main)
+    }
+
+    /// The display link of `surface`, of [`LINK`], that wakes `wake`.
+    fn linked_waking(
+        surface: &mut BridgeSurface,
+        wake: std::thread::Thread,
+        main: MainThreadMarker,
+    ) -> Result<DisplayLinkControl, String> {
+        must(
+            surface.display_link(&LINK, DisplayLinkSink { wake }, main),
+            "the link",
+        )
+    }
+
+    /// Lets `surface` go on another thread, waited for.
+    fn dropped_off_main(surface: BridgeSurface) -> Result<(), String> {
+        let off = std::thread::spawn(move || drop(surface));
+        must(
+            off.join().map_err(|_| "the thread panicked"),
+            "the drop off the main thread",
+        )
     }
 
     /// Runs the main run loop until `done`, at most `FAULT_DELAY`.
@@ -834,6 +906,7 @@ mod apple {
         if made.opened.device.api() != ApiPath::Metal4 {
             return Ok(Some("Metal 3 has no return of its commits"));
         }
+        // Made after the check of the path: Metal 3 leaves the test before it makes anything.
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
         let queue = must(device.queue(0), "the queue")?;
@@ -1009,16 +1082,12 @@ mod apple {
         let quarter = SIDE / 4.0;
         let button = new_view(main, 0.0, 0.0, quarter, quarter);
         parent.addSubview(&button);
-        let surface = must(
-            create_surface(
-                &opened.device,
-                &handle_of(&parent),
-                &COPY_LAYER,
-                EXTENT,
-                TIMES,
-                one_reserve(&opened.device)?,
-                main,
-            ),
+        let surface = surface_in(
+            main,
+            &opened.device,
+            &parent,
+            &COPY_LAYER,
+            TIMES,
             "the surface is made",
         )?;
         let children = subviews(&parent);
@@ -1141,11 +1210,8 @@ mod apple {
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
-        let sink = DisplayLinkSink {
-            wake: std::thread::current(),
-        };
         let surface = some(made.surface.as_mut(), "the surface")?;
-        let control = must(surface.display_link(&LINK, sink, main), "the link")?;
+        let control = linked(surface, main)?;
         must(surface.resize_layer(LARGER, main), "the layer resized")?;
         surface.recreate();
         check!(surface.extent() == LARGER, "the chain takes the new size")?;
@@ -1157,16 +1223,9 @@ mod apple {
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
-        let sink = DisplayLinkSink {
-            wake: std::thread::current(),
-        };
         let mut surface = some(made.surface.take(), "the surface")?;
-        let control = must(surface.display_link(&LINK, sink, main), "the link")?;
-        let off = std::thread::spawn(move || drop(surface));
-        must(
-            off.join().map_err(|_| "the thread panicked"),
-            "the drop off the main thread",
-        )?;
+        let control = linked(&mut surface, main)?;
+        dropped_off_main(surface)?;
         check!(
             subviews(&made.parent).len() == 1,
             "the child view stays until the next call"
@@ -1190,16 +1249,9 @@ mod apple {
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
-        let sink = DisplayLinkSink {
-            wake: std::thread::current(),
-        };
         let mut surface = some(made.surface.take(), "the surface")?;
-        let control = must(surface.display_link(&LINK, sink, main), "the link")?;
-        let off = std::thread::spawn(move || drop(surface));
-        must(
-            off.join().map_err(|_| "the thread panicked"),
-            "the drop off the main thread",
-        )?;
+        let control = linked(&mut surface, main)?;
+        dropped_off_main(surface)?;
         let parent = Retained::clone(&made.parent);
         run_until(
             || subviews(&parent).is_empty(),
@@ -1289,10 +1341,7 @@ mod apple {
             ended.store(true, Ordering::Release);
             Some((surface, update))
         });
-        let sink = DisplayLinkSink {
-            wake: present.thread().clone(),
-        };
-        let control = must(surface.display_link(&LINK, sink, main), "the link")?;
+        let control = linked_waking(&mut surface, present.thread().clone(), main)?;
         must(
             give.send(surface).map_err(|_| "the thread is gone"),
             "the surface moves",
@@ -1320,10 +1369,9 @@ mod apple {
     }
 
     fn held_and_reused_on(main: MainThreadMarker, api: ApiPath) -> Ran {
-        let Some(mut made) = made(main, api)? else {
+        let Some((mut made, mut presenter)) = made_presenting(main, api)? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
-        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let surface = some(made.surface.as_mut(), "the surface")?;
         let image = some(surface.acquire(), "an image")?;
         let first = image.drawable_id();
@@ -1515,11 +1563,10 @@ mod apple {
                 images: Some(image_count(refused)?),
                 ..COPY_LAYER
             };
-            let made = create_surface(
+            let made = surface_of(
                 &opened.device,
-                &handle_of(&parent),
+                &parent,
                 &desc,
-                EXTENT,
                 TIMES,
                 one_reserve(&opened.device)?,
                 main,
@@ -1660,10 +1707,9 @@ mod apple {
     }
 
     fn no_new_chain_on(main: MainThreadMarker, api: ApiPath) -> Ran {
-        let Some(mut made) = made(main, api)? else {
+        let Some((mut made, mut presenter)) = made_presenting(main, api)? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
-        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
         let surface = some(made.surface.as_mut(), "the surface")?;
         let image = some(surface.acquire(), "an image")?;
@@ -1754,10 +1800,9 @@ mod apple {
     }
 
     fn present_output_on(main: MainThreadMarker, api: ApiPath) -> Ran {
-        let Some(mut made) = made(main, api)? else {
+        let Some((mut made, mut presenter)) = made_presenting(main, api)? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
-        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
         let surface = some(made.surface.as_mut(), "the surface")?;
         let image = some(surface.acquire(), "an image")?;
@@ -1863,10 +1908,9 @@ mod apple {
     }
 
     fn compose_inscribed_on(main: MainThreadMarker, api: ApiPath) -> Ran {
-        let Some(mut made) = made(main, api)? else {
+        let Some((mut made, mut presenter)) = made_presenting(main, api)? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
-        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
         let copied = some(
             made.surface.as_mut().and_then(BridgeSurface::acquire),
@@ -1914,10 +1958,9 @@ mod apple {
     }
 
     fn comes_back_on(main: MainThreadMarker, api: ApiPath) -> Ran {
-        let Some(mut made) = made(main, api)? else {
+        let Some((made, mut presenter)) = made_presenting(main, api)? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
-        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
         let (_parent, mut drawn) = compose_surface(main, device)?;
         primed(device, &mut drawn, &mut presenter)?;
@@ -1974,10 +2017,9 @@ mod apple {
 
     #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
     fn leaves_after_its_submission_on(main: MainThreadMarker, api: ApiPath) -> Ran {
-        let Some(mut made) = made(main, api)? else {
+        let Some((mut made, mut presenter)) = made_presenting(main, api)? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
-        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let (_parent, mut drawn) = compose_surface(main, &made.opened.device)?;
         // Primed, and the epochs moved on past the first by the service point, so that the epoch
         // of the retirement below is not the first one by chance.
@@ -2290,10 +2332,9 @@ mod apple {
     }
 
     fn place_retired_on(main: MainThreadMarker, api: ApiPath) -> Ran {
-        let Some(mut made) = made(main, api)? else {
+        let Some((made, mut presenter)) = made_presenting(main, api)? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
-        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
         let (_parent, mut drawn) = compose_surface(main, device)?;
         let compose = drawn.desc();
@@ -2385,10 +2426,9 @@ mod apple {
     }
 
     fn copy_then_compose_on(main: MainThreadMarker, api: ApiPath) -> Ran {
-        let Some(mut made) = made(main, api)? else {
+        let Some((mut made, mut presenter)) = made_presenting(main, api)? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
-        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
         let mut drawn = some(made.surface.take(), "the surface")?;
         let image = some(drawn.acquire(), "an image to copy into")?;
@@ -2450,10 +2490,9 @@ mod apple {
     }
 
     fn stale_layer_slot_on(main: MainThreadMarker, api: ApiPath) -> Ran {
-        let Some(mut made) = made(main, api)? else {
+        let Some((mut made, mut presenter)) = made_presenting(main, api)? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
-        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         // The output of the presenter is left alone: a texture of its own, retired and given
         // back, gives its rank to the next creation, the inscription below.
         let gone = must(
@@ -2589,12 +2628,25 @@ mod apple {
         reserves: PresentReserves,
         main: MainThreadMarker,
     ) -> Result<BridgeSurface, BridgeError> {
+        surface_of(device, parent, &COPY_LAYER, TIMES, reserves, main)
+    }
+
+    /// The making of a surface of `device` on `parent`, of [`EXTENT`], with `desc`, `times` and
+    /// `reserves`: the one call of [`create_surface`] on a view of these tests.
+    fn surface_of(
+        device: &BridgeDevice,
+        parent: &NSView,
+        desc: &LayerDesc,
+        times: SurfaceTimes,
+        reserves: PresentReserves,
+        main: MainThreadMarker,
+    ) -> Result<BridgeSurface, BridgeError> {
         create_surface(
             device,
             &handle_of(parent),
-            &COPY_LAYER,
+            desc,
             EXTENT,
-            TIMES,
+            times,
             reserves,
             main,
         )
@@ -2740,11 +2792,8 @@ mod apple {
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
-        let sink = DisplayLinkSink {
-            wake: std::thread::current(),
-        };
         let surface = some(made.surface.as_mut(), "the surface")?;
-        let control = must(surface.display_link(&LINK, sink, main), "the link")?;
+        let control = linked(surface, main)?;
         let mut first = None;
         run_until(
             || {
@@ -2791,30 +2840,8 @@ mod apple {
         };
         let mut presenter = Presenter::new(&mut opened, COPY_LAYER.format, EXTENT)?;
         let device = &opened.device;
-        let estimate = SurfaceTimes {
-            mode: PresentedTimesMode::Estimate,
-            ..TIMES
-        };
         // A surface set to estimate, on a view of its own.
-        let made = |parent: &NSView| {
-            must(
-                create_surface(
-                    device,
-                    &handle_of(parent),
-                    &COPY_LAYER,
-                    EXTENT,
-                    estimate,
-                    one_reserve(device)?,
-                    main,
-                ),
-                "a surface set to estimate",
-            )
-        };
-        let parents = [
-            new_view(main, 0.0, 0.0, SIDE, SIDE),
-            new_view(main, 0.0, 0.0, SIDE, SIDE),
-        ];
-        let mut surface = made(&parents[0])?;
+        let (_first_parent, mut surface) = estimating(main, device)?;
         let entries = |surface: &mut BridgeSurface| taken(surface).len();
         // Without a link: two images presented one after the other, the second while the time of
         // the first waits to be read.
@@ -2832,11 +2859,8 @@ mod apple {
         drop(surface.acquire());
         check!(entries(&mut surface) == 2, "acquire without a link reads")?;
         // With a link, on a layer no image was taken from without it.
-        let mut surface = made(&parents[1])?;
-        let sink = DisplayLinkSink {
-            wake: std::thread::current(),
-        };
-        let control = must(surface.display_link(&LINK, sink, main), "the link")?;
+        let (_second_parent, mut surface) = estimating(main, device)?;
+        let control = linked(&mut surface, main)?;
         run_until(|| surface.link_update().is_some(), "an update of the link")?;
         let kept = some(surface.acquire(), "the image of the update")?;
         run_until(|| surface.link_update().is_some(), "an update of the link")?;
@@ -2868,23 +2892,7 @@ mod apple {
         };
         let mut presenter = Presenter::new(&mut opened, COPY_LAYER.format, EXTENT)?;
         let device = &opened.device;
-        let estimate = SurfaceTimes {
-            mode: PresentedTimesMode::Estimate,
-            ..TIMES
-        };
-        let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
-        let mut surface = must(
-            create_surface(
-                device,
-                &handle_of(&parent),
-                &COPY_LAYER,
-                EXTENT,
-                estimate,
-                one_reserve(device)?,
-                main,
-            ),
-            "a surface set to estimate",
-        )?;
+        let (_parent, mut surface) = estimating(main, device)?;
         let images = [
             some(surface.acquire(), "an image")?,
             some(surface.acquire(), "a second image")?,
@@ -2921,11 +2929,8 @@ mod apple {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let images = layer_of(&made.parent)?.maximumDrawableCount();
-        let sink = DisplayLinkSink {
-            wake: std::thread::current(),
-        };
         let surface = some(made.surface.as_mut(), "the surface")?;
-        let control = must(surface.display_link(&LINK, sink, main), "the link")?;
+        let control = linked(surface, main)?;
         let unread = REPLACED_PER_IMAGE * images as u64;
         let replaced = |made: &Made| {
             made.surface
@@ -3183,10 +3188,9 @@ mod apple {
     }
 
     fn kept_until_its_time_on(main: MainThreadMarker, api: ApiPath) -> Ran {
-        let Some(mut made) = made(main, api)? else {
+        let Some((mut made, mut presenter)) = made_presenting(main, api)? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
-        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
         let mut presented = Vec::with_capacity(ROUNDS);
         for _ in 0..ROUNDS {
@@ -3213,23 +3217,7 @@ mod apple {
             "the times not taken full lose their oldest, counted"
         )?;
         // Set to estimate: nothing kept, the time aimed at given as it is.
-        let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
-        let estimate = SurfaceTimes {
-            mode: PresentedTimesMode::Estimate,
-            ..TIMES
-        };
-        let mut surface = must(
-            create_surface(
-                device,
-                &handle_of(&parent),
-                &COPY_LAYER,
-                EXTENT,
-                estimate,
-                one_reserve(device)?,
-                main,
-            ),
-            "the surface set to estimate",
-        )?;
+        let (_parent, mut surface) = estimating(main, device)?;
         // An image whose batch is thrown away enters nothing.
         let image = some(surface.acquire(), "an image")?;
         let mut thrown = presenter.open(device)?;
@@ -3278,11 +3266,8 @@ mod apple {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
         let mut presenter = Presenter::new(&mut made.opened, desc.format, extent)?;
-        let sink = DisplayLinkSink {
-            wake: std::thread::current(),
-        };
         let surface = some(made.surface.as_mut(), "the surface")?;
-        let control = must(surface.display_link(&LINK, sink, main), "the link")?;
+        let control = linked(surface, main)?;
         // An update replaced in the sink: an image of the layer as it was waits in it.
         run_until(
             || {
@@ -3320,10 +3305,9 @@ mod apple {
     /// A presentation at a time accepted in a batch keeps a link out until the batch is
     /// submitted; then the link is made.
     fn no_link_while_timed_on(main: MainThreadMarker, api: ApiPath) -> Ran {
-        let Some(mut made) = made(main, api)? else {
+        let Some((mut made, mut presenter)) = made_presenting(main, api)? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
-        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let image = some(
             made.surface.as_mut().and_then(BridgeSurface::acquire),
             "an image",
@@ -3366,10 +3350,9 @@ mod apple {
     /// submission; its batch thrown away, it is not; no time is kept, so a link is taken at once
     /// after it.
     fn past_time_on(main: MainThreadMarker, api: ApiPath) -> Ran {
-        let Some(mut made) = made(main, api)? else {
+        let Some((mut made, mut presenter)) = made_presenting(main, api)? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
-        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
         let surface = some(made.surface.as_mut(), "the surface")?;
         let image = some(surface.acquire(), "an image")?;
@@ -3414,15 +3397,11 @@ mod apple {
     }
 
     fn never_at_a_time_on(main: MainThreadMarker, api: ApiPath) -> Ran {
-        let Some(mut made) = made(main, api)? else {
+        let Some((mut made, mut presenter)) = made_presenting(main, api)? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
-        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
-        let sink = DisplayLinkSink {
-            wake: std::thread::current(),
-        };
         let surface = some(made.surface.as_mut(), "the surface")?;
-        let control = must(surface.display_link(&LINK, sink, main), "the link")?;
+        let control = linked(surface, main)?;
         let mut update = None;
         run_until(
             || {
@@ -3474,10 +3453,9 @@ mod apple {
     }
 
     fn let_go_held_on(main: MainThreadMarker, api: ApiPath) -> Ran {
-        let Some(mut made) = made(main, api)? else {
+        let Some((mut made, mut presenter)) = made_presenting(main, api)? else {
             return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
         };
-        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let surface = some(made.surface.as_mut(), "the surface")?;
         let kept = some(surface.acquire(), "an image kept out")?;
         drop(some(surface.acquire(), "an image let go")?);
@@ -3492,10 +3470,7 @@ mod apple {
                 delivered.store(true, Ordering::Release);
             })
         };
-        let sink = DisplayLinkSink {
-            wake: waiter.thread().clone(),
-        };
-        let control = must(surface.display_link(&LINK, sink, main), "the link")?;
+        let control = linked_waking(surface, waiter.thread().clone(), main)?;
         run_until(
             || delivered.load(Ordering::Acquire),
             "an update in the sink",
@@ -3627,11 +3602,8 @@ mod apple {
             handed > 0,
             "the times of the images presented were taken in the count"
         )?;
-        let sink = DisplayLinkSink {
-            wake: std::thread::current(),
-        };
         let surface = some(made.surface.as_mut(), "the surface")?;
-        let control = must(surface.display_link(&LINK, sink, main), "the link")?;
+        let control = linked(surface, main)?;
         // A link serves images only while few of them are out: a fresh link, and one image of
         // the sink, taken and presented, counted from the first update.
         let mut outcome: Result<(), String> = Ok(());
@@ -3720,11 +3692,8 @@ mod apple {
             presenter.present(device, surface, first, None)?,
             "a first presentation",
         )?;
-        let sink = DisplayLinkSink {
-            wake: std::thread::current(),
-        };
         let surface = some(made.surface.as_mut(), "the surface")?;
-        let control = must(surface.display_link(&LINK, sink, main), "the link")?;
+        let control = linked(surface, main)?;
         let replaced_more = |surface: &Option<BridgeSurface>, before: u64| {
             surface
                 .as_ref()

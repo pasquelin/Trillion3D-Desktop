@@ -65,9 +65,37 @@ struct Shared {
 }
 
 impl Shared {
+    /// The lines of a round: `issued` wakes already issued, the conductor ready for none yet, and
+    /// the clock started now.
+    fn issued(issued: u64) -> Self {
+        Shared {
+            issued: Line(AtomicU64::new(issued)),
+            ready: Line(AtomicU64::new(u64::MAX)),
+            sent_at: Line(AtomicU64::new(0)),
+            base: Instant::now(),
+        }
+    }
+
     fn now(&self) -> u64 {
         whole_nanos(self.base.elapsed())
     }
+}
+
+/// The ways a conductor is woken by, all made for each round whichever is used, in this order:
+/// the lock and its condition of B3, the flag of B1F, and the channel of B2, of `capacity`
+/// messages.
+fn ways(
+    capacity: usize,
+) -> (
+    (Mutex<bool>, Condvar),
+    AtomicBool,
+    SyncSender<()>,
+    Receiver<()>,
+) {
+    let pair = (Mutex::new(false), Condvar::new());
+    let flag = AtomicBool::new(false);
+    let (sender, receiver) = sync_channel::<()>(capacity);
+    (pair, flag, sender, receiver)
 }
 
 fn lock(m: &Mutex<bool>) -> MutexGuard<'_, bool> {
@@ -368,15 +396,8 @@ fn round(
     p: &Params,
     series: &mut Series,
 ) -> Result<(), String> {
-    let shared = Shared {
-        issued: Line(AtomicU64::new(0)),
-        ready: Line(AtomicU64::new(u64::MAX)),
-        sent_at: Line(AtomicU64::new(0)),
-        base: Instant::now(),
-    };
-    let pair = (Mutex::new(false), Condvar::new());
-    let flag = AtomicBool::new(false);
-    let (sender, receiver) = sync_channel::<()>(p.channel_capacity);
+    let shared = Shared::issued(0);
+    let (pair, flag, sender, receiver) = ways(p.channel_capacity);
     let total = count + p.warmup_wakes;
     for _ in 0..p.clock_pairs {
         let a = shared.now();
@@ -628,15 +649,8 @@ mod tests {
             Mechanism::FlaggedUnpark,
         ] {
             // The waker has announced wake 0 (as it does, asleep, before it calls), not given it.
-            let shared = Shared {
-                issued: Line(AtomicU64::new(1)),
-                ready: Line(AtomicU64::new(u64::MAX)),
-                sent_at: Line(AtomicU64::new(0)),
-                base: Instant::now(),
-            };
-            let pair = (Mutex::new(false), Condvar::new());
-            let flag = AtomicBool::new(false);
-            let (sender, receiver) = sync_channel::<()>(1);
+            let shared = Shared::issued(1);
+            let (pair, flag, sender, receiver) = ways(1);
             let (shared, pair, flag) = (&shared, &pair, &flag);
             let mut seen = Seen::default();
             let written = &mut seen;
@@ -672,15 +686,8 @@ mod tests {
     #[test]
     fn a_wake_found_issued_in_the_warm_up_is_not_counted() {
         // Two wakes issued and given before the conductor starts, the first in the warm-up.
-        let shared = Shared {
-            issued: Line(AtomicU64::new(2)),
-            ready: Line(AtomicU64::new(u64::MAX)),
-            sent_at: Line(AtomicU64::new(0)),
-            base: Instant::now(),
-        };
-        let pair = (Mutex::new(false), Condvar::new());
-        let flag = AtomicBool::new(false);
-        let (sender, receiver) = sync_channel::<()>(2);
+        let shared = Shared::issued(2);
+        let (pair, flag, sender, receiver) = ways(2);
         for _ in 0..2 {
             assert!(sender.try_send(()).is_ok());
         }

@@ -15,7 +15,7 @@ use crate::words::action;
 
 /// The folder that holds the homes of the users on macOS, put together at run time: no file of
 /// the repository writes a local path, which the conformity check refuses
-/// (docs/design/workspace.md, §15.7).
+/// (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, §15.7).
 pub fn users_folder() -> String {
     format!("/{}", "Users")
 }

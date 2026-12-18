@@ -31,24 +31,18 @@ use crate::format::syntax::position::{LineCursor, spot_at};
 use crate::format::syntax::value::{NodeKind, ROOT, ValueTree};
 use crate::format::syntax::{SourceTree, last_block_start};
 use crate::format::{ReadReport, RecordReader, Remark, Remarks, SceneError, SourceSpot};
+use crate::save::SaveLimits;
 
 /// The codes of the validation.
 pub mod codes {
-    use t3dd_base::ErrorCode;
-
-    t3dd_base::error_code!(
+    t3dd_base::error_codes! {
         /// The document keeps conflicts of a merge (`[[merge_conflict]]`): one per conflict,
         /// its kind named; `scene.conflict.list` lists them, `scene.conflict.set` settles one.
-        pub CONFLICTS_PRESENT = "scene.conflicts_present"
-    );
-    t3dd_base::error_code!(
+        pub CONFLICTS_PRESENT = "scene.conflicts_present";
         /// The file is not in the form the engine writes: read then written again, it would
         /// change from the byte named. A save, or `scene.migrate`, rewrites it.
-        pub NOT_CANONICAL = "scene.not_canonical"
-    );
-
-    /// Every code of the validation.
-    pub static ALL: &[&ErrorCode] = &[&CONFLICTS_PRESENT, &NOT_CANONICAL];
+        pub NOT_CANONICAL = "scene.not_canonical";
+    }
 }
 
 /// What a deny rule names that is not a code (docs/design/scene.md §9).
@@ -254,6 +248,10 @@ pub struct Validator {
     writer: DocumentWriter,
     rewritten: String,
     conflicts: ConflictPlaces,
+    /// The limits of the saves the check follows (`scene.save.migrate`): under `all`, the
+    /// reading keeps no text of a migrated block, the writer writes every block at the version
+    /// of the code.
+    save: SaveLimits,
 }
 
 /// Where the conflicts of a merge of a file lie, found by the reader of TOML: its buffers
@@ -306,6 +304,16 @@ impl Validator {
         Self::default()
     }
 
+    /// The limits of the saves `limits` (`scene.save.migrate`), for the check of the canonical
+    /// text: under `all`, a block at an old version is not canonical, as a save would write it
+    /// at the version of the code; under `touched` (the default) it is, as a save writes it
+    /// again as it is while its object is not touched. The reading follows, by
+    /// `SaveLimits::reading`: under `all`, it keeps no text of a migrated block.
+    pub fn follow_save(&mut self, limits: SaveLimits) {
+        self.save = limits;
+        self.writer.migrate_all(limits.migrate_all);
+    }
+
     /// Reads the scene file `text` into `out` (emptied first): the remarks of its reading,
     /// one per field filled, one per conflict of a merge it keeps, and, with
     /// `check_canonical`, whether a writing would change it. Nothing is projected. A file the
@@ -320,8 +328,13 @@ impl Validator {
     ) -> Result<(), SceneError> {
         out.clear();
         self.report.clear();
+        let context = DocumentRead {
+            types: context.types,
+            migrations: context.migrations,
+            limits: self.save.reading(context.limits),
+        };
         self.document
-            .read(text, context, &mut self.reader, &mut self.report)?;
+            .read(text, &context, &mut self.reader, &mut self.report)?;
         out.add_remarks(&self.report.remarks);
         for filled in &self.report.filled {
             out.subject.clear();

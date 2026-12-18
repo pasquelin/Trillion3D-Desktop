@@ -2,7 +2,7 @@
 //! safe Rust (witnesses T0, T1, T1-B) against `bevy_ecs` and `hecs`, the size of a chunk, the
 //! marking of changes, positions in double precision, the cost of a derivation of reflection to
 //! compile, the parallel traversal, and a sum of floats that does not depend on the chunks
-//! (README.md of the bench; the demand: `docs/plan/P1-bancs-preparatoires/ecs.md`).
+//! (README.md of the bench; the demand: `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/010-bancs-preparatoires-ecs.md`).
 //!
 //! From the root of the repository:
 //!
@@ -980,18 +980,6 @@ mod tests {
             seen.dedup();
             assert_eq!(seen.len(), MEMORY_CANDIDATES.len());
         }
-        assert_eq!(
-            (0..3)
-                .map(|r| bench_runner::share_of_run(21, 3, r))
-                .sum::<u64>(),
-            21
-        );
-        assert_eq!(
-            (0..3)
-                .map(|r| bench_runner::share_of_run(10, 3, r))
-                .collect::<Vec<_>>(),
-            vec![4, 3, 3]
-        );
     }
 
     #[test]

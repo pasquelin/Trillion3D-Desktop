@@ -3,7 +3,7 @@
 //! that encodes by blocks (`NativeEncodeTask`), then the node that submits (`SubmitTask`) — run
 //! from the thread of the program, image after image, each submitted and waited for: the round
 //! of every image is taken whole by its submission, the case the plan of the next one starts from
-//! (docs/design/gpu.md, amendment 34, line 7).
+//! (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/, amendment 34, line 7).
 //!
 //! The two nodes are the crate's own, wrapped: the plan of the node that encodes
 //! (`FrameTask::plan`, the plan of the image, `ImageWork::plan`), each call of its parts

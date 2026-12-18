@@ -4,7 +4,9 @@
 use core::fmt;
 
 use crate::error::BaseError;
-use crate::text::{HEX_DIGITS_64, HEX_DIGITS_128, halves, parse_hex_lower, write_ascii, write_hex};
+use crate::text::{
+    HEX_DIGITS_64, HEX_DIGITS_128, display_written, halves, parse_hex_lower, write_hex,
+};
 
 /// Fixed (format): the position of the dash in the text of a `StableId`, past the 16
 /// hexadecimal digits of its session part.
@@ -110,9 +112,10 @@ impl StableId {
 
 impl fmt::Display for StableId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut out = [0u8; STABLE_ID_TEXT_BYTES];
-        self.write_text(&mut out);
-        write_ascii(&out, f)
+        display_written(f, |out| {
+            self.write_text(out);
+            out.len()
+        })
     }
 }
 
@@ -178,9 +181,10 @@ impl SessionSeed {
 
 impl fmt::Display for SessionSeed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut out = [0u8; SESSION_SEED_TEXT_BYTES];
-        self.write_text(&mut out);
-        write_ascii(&out, f)
+        display_written(f, |out| {
+            self.write_text(out);
+            out.len()
+        })
     }
 }
 
@@ -354,9 +358,10 @@ impl AssetId {
 
 impl fmt::Display for AssetId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut out = [0u8; ASSET_ID_TEXT_BYTES];
-        self.write_text(&mut out);
-        write_ascii(&out, f)
+        display_written(f, |out| {
+            self.write_text(out);
+            out.len()
+        })
     }
 }
 

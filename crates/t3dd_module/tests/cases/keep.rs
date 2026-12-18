@@ -9,8 +9,8 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    Inert, Latch, ask, closed, commands, journal_lines_after, open_thread, prepared_host, present,
-    scheduler, serve, serve_until, switch_and_serve, until, world,
+    Bench, Inert, Latch, ask, journal_lines_after, open_thread, present, serve, serve_until,
+    switch_and_serve, until,
 };
 use t3dd_base::EngineError;
 use t3dd_command::Registry;
@@ -178,22 +178,17 @@ fn kept_after(
     first_ends: fn(&mut ModuleHost, &mut ServiceContext<'_>, &str, &Seen) -> Outcome,
 ) -> Outcome {
     let name = present.name.0;
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[present], false, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    first_ends(&mut host, &mut ctx, name, seen)?;
+    let mut bench = Bench::prepared(&[present], false)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    first_ends(&mut bench.host, &mut ctx, name, seen)?;
     assert!(
         seen.given_alive(),
         "the host let the value go with the preparation"
     );
-    switch_and_serve(&mut host, &mut ctx, name, true)?;
+    switch_and_serve(&mut bench.host, &mut ctx, name, true)?;
     assert_eq!(seen.read(), [None, Some(1)]);
     assert!(seen.given_alive(), "a preparation took the value");
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     assert!(!seen.given_alive(), "the value outlived the host");
     Ok(())
 }
@@ -288,17 +283,13 @@ static P_REPLACER: PresentModule = present("keeper_replacer", &[], &REPLACER);
 /// touches it.
 #[test]
 fn a_value_kept_in_the_same_preparation_is_read_back() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let host = prepared_host(&[&P_REPLACER], true, &scheduler, &commands)?;
+    let bench = Bench::prepared(&[&P_REPLACER], true)?;
     let seen = REPLACED
         .locked()
         .take()
         .ok_or("the replacer was never prepared")?;
     assert_eq!(seen, (vec![None, Some(1), Some(2), Some(2)], true, false));
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -333,13 +324,9 @@ static P_BOMB_KEEPER: PresentModule = present("keeper_bomb", &[], &BOMB_KEEPER);
 /// is said in the journal and never leaves the drop of the host.
 #[test]
 fn a_value_kept_for_the_host_drops_caught_at_its_end() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let host = prepared_host(&[&P_BOMB_KEEPER], true, &scheduler, &commands)?;
+    let bench = Bench::prepared(&[&P_BOMB_KEEPER], true)?;
     let after = t3dd_journal::newest_sequence();
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     let said = format!(
         "{}: a value the module keeper_bomb made",
         codes::DROP_PANICKED.as_str()
@@ -425,17 +412,8 @@ static P_ORDERED_SECOND: PresentModule =
 /// module it requires.
 #[test]
 fn the_values_kept_for_the_host_drop_with_their_module() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let host = prepared_host(
-        &[&P_ORDERED_SECOND, &P_ORDERED_FIRST],
-        true,
-        &scheduler,
-        &commands,
-    )?;
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    let bench = Bench::prepared(&[&P_ORDERED_SECOND, &P_ORDERED_FIRST], true)?;
+    assert!(bench.close_idle(), "the host kept its board");
     let dropped = core::mem::take(&mut *DROPPED.locked());
     assert_eq!(
         dropped,
@@ -478,9 +456,7 @@ static P_BOMB_REPLACER: PresentModule = present("keeper_replaced_bomb", &[], &BO
 #[test]
 fn a_replaced_value_drops_caught() -> Outcome {
     let after = t3dd_journal::newest_sequence();
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let host = prepared_host(&[&P_BOMB_REPLACER], true, &scheduler, &commands)?;
+    let bench = Bench::prepared(&[&P_BOMB_REPLACER], true)?;
     assert!(
         WENT_ON.load(Ordering::Acquire),
         "the preparation stopped at the drop"
@@ -490,9 +466,7 @@ fn a_replaced_value_drops_caught() -> Outcome {
         codes::DROP_PANICKED.as_str()
     );
     assert_eq!(journal_lines_after(after, &said)?, 1);
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -531,19 +505,16 @@ static P_LATE_KEEPER: PresentModule = present("keeper_late", &[], &LATE_KEEPER);
 #[test]
 fn a_value_kept_after_the_end_of_the_host_drops_caught() -> Outcome {
     let after = t3dd_journal::newest_sequence();
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_LATE_KEEPER], false, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::prepared(&[&P_LATE_KEEPER], false)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let latch = LATE_LATCH.held();
-    ask(&host, "keeper_late", true, 1)?;
-    serve(&mut host, &mut ctx);
+    ask(&bench.host, "keeper_late", true, 1)?;
+    serve(&mut bench.host, &mut ctx);
     if !until(|| LATE_BEGAN.load(Ordering::Acquire)) {
         return Err("the preparation never began".into());
     }
-    let board = Arc::downgrade(&host.board());
-    drop(host);
+    let board = Arc::downgrade(&bench.host.board());
+    drop(bench.host);
     // The host ended: the value is handed now, to the cell the preparation still holds.
     drop(latch);
     assert!(
@@ -559,8 +530,8 @@ fn a_value_kept_after_the_end_of_the_host_drops_caught() -> Outcome {
         codes::DROP_PANICKED.as_str()
     );
     assert_eq!(journal_lines_after(after, &said)?, 1);
-    scheduler.stop();
-    drop(commands);
+    bench.scheduler.stop();
+    drop(bench.commands);
     Ok(())
 }
 
@@ -602,10 +573,8 @@ static P_REGISTRY_HOLDER: PresentModule = present("registry_holder", &[], &REGIS
 /// of that preparation: the very registry the preparation read.
 #[test]
 fn a_prepared_module_holds_the_registry_on_its_thread() -> Outcome {
-    let scheduler = scheduler()?;
+    let bench = Bench::prepared(&[&P_REGISTRY_HOLDER], true)?;
     let latch = HOLDER_LATCH.held();
-    let commands = commands()?;
-    let host = prepared_host(&[&P_REGISTRY_HOLDER], true, &scheduler, &commands)?;
     // The preparation ended: what the thread reads now, it holds by itself.
     drop(latch);
     assert!(until(|| HELD_REGISTRY.locked().is_some()));
@@ -613,11 +582,9 @@ fn a_prepared_module_holds_the_registry_on_its_thread() -> Outcome {
         .locked()
         .take()
         .ok_or("the thread read no registry")?;
-    assert!(Arc::ptr_eq(&held, &commands));
-    let topics = commands.topic_decls().count();
-    scheduler.stop();
-    drop(commands);
-    assert!(closed(host), "the host kept its board");
+    assert!(Arc::ptr_eq(&held, &bench.commands));
+    let topics = bench.commands.topic_decls().count();
+    assert!(bench.close_idle(), "the host kept its board");
     // The preparation, the host and the test let it go: the copy of the thread alone holds the
     // registry, and reads it.
     assert!(

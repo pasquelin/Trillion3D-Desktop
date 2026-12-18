@@ -135,17 +135,24 @@ fn a_refusal_of_the_scheduler_keeps_the_reading_of_the_pressure() {
     assert!(host.service_loop().next_pressure_reading().is_some());
 }
 
+/// Marks the machine of `host` as read again with many slower cores, whose service workers do not
+/// fit, to be given to the scheduler at the next pass that changes a set; returns that machine.
+fn read_again_with_many_slow_cores(host: &mut RunningHost) -> CpuTopology {
+    let many = machine_of(&MANY_SLOW_CORES, &host.service_loop().upkeep.topology);
+    let service_loop = host.service_loop();
+    service_loop.upkeep.topology_read = Some(many.clone());
+    service_loop.upkeep.topology_waits = TopologyWait::Pass;
+    many
+}
+
 /// A topology read again that the scheduler refuses is kept, and given again at the next pass
 /// that changes a set.
 #[test]
 fn a_topology_read_again_survives_a_refusal_of_the_scheduler() {
     let mut test = host_with_written_workers();
     let host = &mut test.host;
-    // Read again, the machine has many slower cores: its service workers do not fit.
-    let many = machine_of(&MANY_SLOW_CORES, &host.service_loop().upkeep.topology);
+    let many = read_again_with_many_slow_cores(host);
     let service_loop = host.service_loop();
-    service_loop.upkeep.topology_read = Some(many.clone());
-    service_loop.upkeep.topology_waits = TopologyWait::Pass;
     service_loop.lot();
     assert_eq!(service_loop.upkeep.topology_waits, TopologyWait::Refused);
     assert!(service_loop.upkeep.topology_read.is_some());
@@ -191,10 +198,7 @@ fn refusals_said_after(after: u64) -> usize {
 fn a_topology_read_again_refused_is_not_given_again_in_the_same_lot() {
     let mut test = host_with_written_workers();
     let host = &mut test.host;
-    let many = machine_of(&MANY_SLOW_CORES, &host.service_loop().upkeep.topology);
-    let service_loop = host.service_loop();
-    service_loop.upkeep.topology_read = Some(many);
-    service_loop.upkeep.topology_waits = TopologyWait::Pass;
+    read_again_with_many_slow_cores(host);
     drain_journal();
     let before = t3dd_journal::newest_sequence();
     write_whole(
@@ -600,6 +604,16 @@ fn at_rest(service_loop: &mut ServiceOnlyLoop) {
     assert!(served, "the loop comes to rest");
 }
 
+/// The progress of the jobs of `test` watched, its registry of commands, and its loop served to
+/// rest.
+fn progress_watched_at_rest(test: &mut TestHost) -> (Watch, Arc<Registry>, &mut ServiceOnlyLoop) {
+    let watch = watched(test, "job.progress");
+    let commands = Arc::clone(test.host.commands());
+    let service_loop = test.host.service_loop();
+    at_rest(service_loop);
+    (watch, commands, service_loop)
+}
+
 /// An event emitted out of any lot, by another thread (a job that tells its progress, the gate
 /// that asks a confirmation), wakes the loop asleep, which numbers it and wakes the endpoint: a
 /// read that waits on its topic is served then, not at its deadline (`docs/design/core.md`
@@ -649,10 +663,7 @@ fn an_event_emitted_out_of_a_lot_wakes_the_loop_for_a_waiting_read() {
 #[test]
 fn a_burst_of_events_from_another_thread_runs_no_lot() {
     let mut test = host(&[]);
-    let watch = watched(&test, "job.progress");
-    let commands = Arc::clone(test.host.commands());
-    let service_loop = test.host.service_loop();
-    at_rest(service_loop);
+    let (watch, commands, service_loop) = progress_watched_at_rest(&mut test);
     let after = watch.count_past_now(&commands);
     let lots_before = service_loop.state.lots();
     let (wakes_before, sorts_before) = (
@@ -733,10 +744,7 @@ fn emitted_without_rest(
 fn an_emitter_faster_than_a_pass_keeps_its_passes_an_interval_apart() {
     let interval = format!("--set=event.sort_interval_us={SORT_INTERVAL_US}");
     let mut test = host(&[&interval]);
-    let watch = watched(&test, "job.progress");
-    let commands = Arc::clone(test.host.commands());
-    let service_loop = test.host.service_loop();
-    at_rest(service_loop);
+    let (watch, commands, service_loop) = progress_watched_at_rest(&mut test);
     let sorts_before = service_loop.state.event_sorts();
     let ended = Arc::new(AtomicBool::new(false));
     let emitter = emitted_without_rest(

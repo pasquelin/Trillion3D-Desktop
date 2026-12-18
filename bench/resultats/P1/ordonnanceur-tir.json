@@ -2364,7 +2364,7 @@
       {
         "machine": "x86-64",
         "status": "blocked here",
-        "why": "not this machine's architecture; the same bench, run on an x86-64 machine, measures it (docs/design/ordonnanceur.md, amendment 34, point 31)"
+        "why": "not this machine's architecture; the same bench, run on an x86-64 machine, measures it (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/, amendment 34, point 31)"
       }
     ]
   }

@@ -2,6 +2,7 @@
 //! facts changes a value, or when a fact that waited matures, and never otherwise.
 
 use t3dd_base::{HostKind, HostProfile, Nanos};
+use t3dd_settings::test_support::freeze;
 use t3dd_settings::{
     FactSet, FactValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry, VersionOut,
 };
@@ -29,10 +30,7 @@ fn allowed(bytes: u64) -> Option<FactSet> {
 fn facts_generation_moves_only_on_a_change() {
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
     builder.add_facts(FactSet::new().with(ALLOWED, FactValue::Unsigned(4 << 30)));
-    let mut registry = match builder.freeze() {
-        Ok((registry, _)) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    };
+    let mut registry = freeze(builder);
     let start = registry.facts_generation();
 
     apply(&mut registry, allowed(4 << 30), 0);

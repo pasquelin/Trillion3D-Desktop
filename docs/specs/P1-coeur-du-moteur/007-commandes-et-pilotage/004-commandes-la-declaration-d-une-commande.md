@@ -1,0 +1,345 @@
+# commandes — 3. Architecture … 3.4 Classes d'effet : le risque se déduit de ce que la commande peut toucher (partie 2/2)
+Index : [commandes.md](001-commandes-sommaire-et-validation.md)
+
+### 3.3 La déclaration d'une commande
+
+Une commande est une fonction Rust annotée, dans le module de commandes d'une crate. La
+macro en tire, **à la compilation**, une déclaration statique ; rien n'est construit par
+réflexion à l'exécution, appel par appel.
+
+| Champ de la déclaration | Rôle | Vérifié par |
+|-------------------------|------|-------------|
+| `name` | `domaine.verbe` ou `domaine.verbe_objet`, minuscules, chiffres et `_`, segments séparés par `.` ; 64 caractères au plus ; verbe d'une liste fermée (§9.3) | la macro (grammaire), le test `names_follow_grammar` (verbe), le registre (unicité) |
+| `title` | libellé court pour l'interface (clé de texte traduisible, P3b) | test de parité |
+| `summary` | une ligne, 100 caractères au plus (constante, §9.4), en anglais, écrite pour un agent | macro |
+| `details` | ce que fait la commande, unités, ce qu'elle rend, effets de bord, quoi appeler ensuite | test (non vide, sans répéter `summary`) |
+| `effect` | classe d'effet (§3.4) | le type du contexte que reçoit la fonction (§3.4) |
+| `phase` | `immediate`, `frame_boundary` (défaut), `background` | macro |
+| `scope` | `track` (défaut : agit sur le monde d'une piste) ou `global` (modules, réglages, moteur, point d'entrée : accepté à la frontière de la piste principale, exécuté dans le lot de service, §3.15) ; seules les commandes `track` peuvent être envoyées par un système (§4) | macro ; test de parité |
+| `args`, `result` | types Rust, décrits par la réflexion du moteur ; schémas JSON 2020-12 dérivés | §3.3.1 |
+| `examples` | au moins un appel d'exemple, avec son résultat attendu quand il est déterministe | test : chaque exemple se valide contre le schéma et s'exécute dans l'hôte de test |
+| `errors` | liste fermée des codes que la commande peut rendre, en plus des codes généraux | test `every_outcome_has_declared_code` ; assertion dans les builds de test |
+| `undo` | `none`, `step` (un pas par appel), `recoverable` (corbeille, copie) | cohérence avec `effect` (test) |
+| `destructive` | vrai si la commande peut retirer ou remplacer quelque chose qui existe (amendement 43, point 60 (a)) : admis sur toute classe sauf `observe`, toujours vrai pour `destroy` ; donne `destructiveHint` | `check_decl` ; essai `unmarked_commands_replace_nothing` |
+| `way_back` | **le retour d'une commande destructrice**, exigé dès qu'elle l'est (amendement 43, point 69, DEC-270) : `step` (un pas, `history.undo`) ; `undone_by = "<commande>"` (la commande qui remet ce qui a été retiré ou remplacé, ses arguments rendus par le résultat, champ `way_back` de l'enveloppe) ; `undone_by = result` (le résultat nomme la commande, par exemple un travail coupé que relance la commande qui l'a lancé) ; ou `no_way_back(reason = "…", loses_work?)`, **la marque « ne se défait pas »** de DEC-270, que l'essai à blanc, le résultat, `command.describe` et la description MCP affichent ; `loses_work` : elle fait perdre le travail d'une personne, et attend d'abord l'accord d'une personne (§3.9.2) | `check_decl` (une commande destructrice sans retour ni marque est refusée au gel ; `undone_by` doit nommer une commande du catalogue) ; l'aller-retour `destroy_with_way_back_round_trips` ; `no_way_back_is_shown_before_and_after` |
+| `requires` | capacités de l'hôte (`gpu`, `window`, `editor`, `document_open`…) | §3.13 |
+| `when_module_off` | `refuse` (défaut) ou `allow` | §3.2 |
+| `admin` | vrai si la commande touche le pilotage lui-même (allumer ou éteindre un transport, changer les portées d'une connexion en cours) : la portée `admin` est exigée en plus de la classe | §3.9.2 ; test de parité |
+| `idempotent` | vrai si rappeler avec les mêmes arguments ne change rien de plus | test : appel double dans l'hôte de test |
+| `connection_state` | (amendement 79 point 1) vrai pour une commande `observe` qui ouvre ou ferme un état de sa propre connexion (un abonnement), rien du jeu ni du projet : sa classe reste `observe`, mais elle n'est pas en lecture seule (`readOnlyHint: false`) et n'est idempotente que déclarée `idempotent` ; admis sur `observe` seule ; publié dans le catalogue | la macro et `check_decl` ; tests `the_marks_of_what_a_command_does_stand_in_their_class`, `the_hints_of_a_subscription_say_what_it_does`, `parity_mcp_schemas` |
+| `alloc_free` | vrai si le gestionnaire et son résultat n'allouent rien sur la frame | test `boundary_allocates_nothing` (§6) |
+| `play` | `none` (défaut : une commande d'outil, d'éditeur ou du moteur) ou `input` : une **action de jeu** (DEC-132, DEC-136), estampillée par la porte, rejouable, et la seule sorte qu'une origine distante pourra envoyer (§3.16). Une commande `input` est `scope = track`, `control`, `frame_boundary`, `alloc_free`, `undo = none`, ses arguments sont `Copy` et tiennent dans `PLAY_ARGS_MAX_BYTES` (§9.4, constantes) ; elle peut déclarer son quota (`rate = <n> per second`), sinon le quota par joueur de §9.4 vaut | la macro (chaque contrainte, avec un message qui nomme la règle) ; test `play_inputs_follow_their_rules` |
+| `since`, `deprecated` | niveau d'API d'apparition ; remplaçant et échéance | §3.5.3 |
+
+Esquisse d'usage (signatures seulement) :
+
+```rust
+#[command_set(module = "frame")]
+mod commands {
+    /// Advance the simulation by `steps` fixed steps, then stay paused.
+    #[command(name = "frame.step", effect = control, errors(frame.not_paused),
+              example(args = r#"{"steps": 1}"#))]
+    fn step(args: StepArgs, ctx: &mut ControlCtx<'_>) -> Result<StepDone, CommandError>;
+
+    #[plan] // required for every effect except `observe`
+    fn step_plan(args: &StepArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError>;
+}
+
+#[command_args]
+pub struct StepArgs {
+    /// Number of fixed steps to run.
+    #[range(1..=100_000)]
+    pub steps: u32,
+}
+```
+
+`#[command_set]` rassemble les commandes d'un module Rust en une liste statique
+(`commands::SET`) ; la crate l'expose, la façade de `core.md` l'inscrit **si le module de
+moteur est présent**. Aucune collecte par sections de l'éditeur de liens ni par
+constructeur avant `main` (§11) : l'inscription est un appel explicite, dans l'ordre de
+démarrage tiré du graphe des modules présents.
+
+#### 3.3.1 Une seule description, un seul lecteur : la réflexion pilote `serde_json`
+
+`#[command_args]` et `#[command_result]` n'ajoutent au type **qu'une** dérivation : celle de
+la réflexion de `t3dd_reflect` (`ecs.md` §3.14). Aucune dérivation `serde` sur nos types.
+Les attributs de la réflexion (`range`, `length`, `pattern`, `unit`, `default`, `rename`,
+documentation des champs) sont la seule source des noms et des bornes, pour :
+
+- le **schéma JSON 2020-12**, écrit par un seul rédacteur dans `t3dd_command`, qui lit les
+  descripteurs statiques (`TypeDesc`, `FieldDesc`) ; construit une fois au gel, mis en
+  cache avec le catalogue ; il accepte les mots-clés d'annotation `x-t3dd-*` que
+  `reglages.md` déclare pour ses réglages ;
+- la **lecture** des arguments : `serde_json` reste le lecteur (éprouvé, rapide), piloté
+  par la réflexion. Le lecteur de valeurs est **`ReflectReader`** de `t3dd_reflect`, un lecteur
+  à événements **sans `serde`**, le seul du moteur (`ecs.md` §3.14) : `t3dd_settings` (TOML par
+  `toml_edit`, JSON du joueur par notre lecteur) et `t3dd_scene` (TOML par `toml_parser`) lui
+  passent leurs événements directement, sans `serde` (`reglages.md` §3.11, `scene.md` §3.4).
+  La graine de lecture et l'écrivain `serde` (`ReflectSeed`, `ValueToSerde`) sont **les
+  adaptateurs `serde` des seules commandes** : écrits une fois dans `t3dd_reflect`, derrière son
+  option `serde` (sans aucune dérivation), ils traduisent le visiteur de `serde_json` en
+  événements pour `ReflectReader` et le parcours de la réflexion en `Serialize` ; seul
+  `t3dd_command` active cette option et les branche sur `serde_json`. Pour
+  « une valeur réfléchie d'un type donné », le lecteur parcourt les champs du
+  descripteur, refuse un champ inconnu (avec les noms proches), écrit chaque champ par
+  `field_mut` (rang, conversion vérifiée), **vérifie les bornes au moment où il lit la
+  valeur**, et tient un ensemble de bits des champs vus pour refuser un champ requis
+  absent. Une valeur non convertible est refusée, jamais convertie en zéro (`AUT-F21`) ;
+- l'**écriture** des résultats : le même `Serialize` réfléchi, sur le thread du point
+  d'entrée.
+
+Ce que cela change, par rapport au premier brouillon (dérivation `serde` à côté) :
+
+| | Effet |
+|--|-------|
+| schémas | aucun changement : ils venaient déjà de la réflexion |
+| validation | elle n'est plus générée par une macro à part : elle a lieu pendant la lecture, une seule passe, avec le chemin exact du champ (`/spawn/count`) et la plage admise ; le test `validator_agrees_with_schema` (validateur JSON Schema indépendant, `jsonschema`, test seulement) reste et compare son verdict à celui du lecteur |
+| messages d'erreur | même enveloppe ; les erreurs de syntaxe JSON gardent la ligne et la colonne de `serde_json`, les erreurs de forme et de bornes donnent le chemin du champ |
+| un type d'argument | doit offrir une valeur de départ, `TypeDesc::default_value` (`ecs.md` §3.14), dans laquelle le lecteur écrit ; un type d'argument qui n'en a pas est **refusé à l'enregistrement de la commande**, avec le champ fautif, avant tout démarrage, et `#[command_args]` le vérifie déjà à la compilation |
+| latence | une lecture par la réflexion fait, par champ, un appel par rang et une conversion vérifiée au lieu du code en ligne d'une dérivation : plus lente, sur le thread du point d'entrée seulement, jamais dans la frame. Budget proposé : ≤ 20 µs pour 1 Kio d'arguments et ≤ 2 µs de plus que le témoin `serde` dérivé pour un argument de 5 champs `[à mesurer : banc annoncé bench/commandes-latence, partie « lecture »]` — c'est du code du moteur (la réflexion), donc un banc annoncé, pas préparatoire |
+| compilation | une dérivation de moins par type (`bench/macros-expansion` d'`ecs.md` le lit) |
+
+C'est la forme tranchée au tour d'accord final (point 6) et accordée avec `ecs.md` §3.14 :
+la valeur de départ (`TypeDesc::default_value`) et `field_mut` par rang sont donnés par la
+réflexion pour tout type d'argument.
+
+**Les nombres de 64 bits** (seconde passe, T-PIL-8, `etude-p1-commandes-reglages-scene.md` R5). JSON
+ne garde un entier exact que jusqu'à 2⁵³ dans la plupart des clients ; une graine de partie, une
+identité réseau, un nombre d'octets passent au-delà et changeraient en silence. Règle du rédacteur
+de schémas, la même pour les trois surfaces et sans attribut à écrire : un champ entier de 64 bits
+**dont la plage déclarée tient dans ±2⁵³** (`range` de la réflexion) est un nombre JSON ; tout autre
+champ entier de 64 bits (sans plage, ou d'une plage plus large) est **toujours** un texte décimal
+(`{"type": "string", "pattern": "^-?[0-9]{1,20}$", "x-t3dd-int": "u64"}`), en entrée comme en
+sortie : son type ne change pas selon sa valeur. En entrée, un tel champ accepte aussi un nombre
+JSON s'il est exact (au plus 2⁵³), pour la commodité d'un appel à la main. Le terminal suit la même
+règle ; le manuel UTCP et le catalogue OpenAPI aussi (ils sortent du même rédacteur). Test
+`u64_roundtrip_on_all_surfaces` (L1 pour le rédacteur et la lecture ; L8 sur les trois surfaces de
+`p1-simulation`) : 2⁶⁴ − 1, 2⁵³ + 1 et une graine tirée font l'aller-retour à l'identique.
+
+**Le niveau « textes » d'un jeu livré.** Les explications suivent la sortie de la
+préparation (DEC-113, §3.2.3) : **incluses** en sortie « test », **retirées** en sortie
+« production », avec `link`. Sans la feature `descriptions` de `t3dd_reflect` (option
+`t3dd-test` du jeu absente), les schémas gardent noms, types, bornes, unités et valeurs
+par défaut — la validation en a besoin — mais **pas** les phrases de documentation des
+champs ; `summary` et `details` des commandes suivent le même niveau. Le catalogue le dit
+(`texts: "absent"`). Un jeu qui garde `link` sans textes n'arrive que si l'auteur l'a
+voulu : `link` gardé en « production » par la marque `only_in = all`. Ce que voit alors un agent : des commandes et des champs bien typés et bornés,
+sans explication. L'outil `t3dd` comble le manque s'il a le catalogue **avec textes** de la
+même version du moteur (fichier `t3dd.catalog.v1` produit au build, reconnu par
+l'empreinte du catalogue sans textes) ; sinon l'agent voit le catalogue nu.
+
+Pourquoi pas `schemars` dans les crates du moteur : une seule réflexion sert la scène,
+l'éditeur, les réglages et les commandes (D5) ; un type d'argument porte une seule
+dérivation de description ; les bornes et les unités des réglages et des commandes ont la
+même source. `schemars` reste dans l'arbre par `rmcp`, dans l'outil `t3dd` seulement. C'est
+un écart à la stack (§10, §13). Règle, lue avec DEC-130 : **tout surcoût de compilation au-delà
+du bruit** (DEC-103), au build à froid ou à l'incrémental d'une crate de 50 types, justifie aussi
+l'écart par la compilation ; dans le bruit, l'écart n'est justifié que par l'unicité de la
+réflexion. (La première écriture demandait au moins 1,0 s à froid ou 10 % à l'incrémental ;
+DEC-130 retire ces seuils.) **Mesuré** (`prep-commandes-compilation`, règle (a),
+`bench/resultats/P1/prep-commandes-compilation.json`, commit `4979a19`, 2026-11-18, profil `dev`,
+médianes de 5 essais, machine de mesure pas au repos) : sur la crate de 50 types, `schemars` ajoute
+**3,33 s au build à froid** (10,30 s contre 6,97 s) et **35 % au build incrémental** (0,410 s
+contre 0,303 s), au-delà du bruit dans les deux cas ; sur les feuilles vides, l'écart est dans le
+bruit. **L'écart est donc justifié aussi par la compilation** (`justified_by_the_build_too`).
+
+### 3.4 Classes d'effet : le risque se déduit de ce que la commande peut toucher
+
+Trillion3D déclare un risque par jugement, sans contrôle, et l'étude relève des
+incohérences (§1.3 de l'étude). Ici, la classe d'effet **détermine le type du contexte**
+que reçoit la fonction : une commande ne peut pas faire plus que sa classe, le compilateur
+le refuse.
+
+| Classe | Sens | Contexte reçu | Annulation | Indices MCP posés |
+|--------|------|---------------|------------|-------------------|
+| `observe` | ne change rien | `&ObserveCtx` : lecture seule | sans objet | `readOnlyHint: true`, `idempotentHint: true`, `destructiveHint: false`, `openWorldHint: false` ; une commande `observe` marquée `connection_state` : `readOnlyHint: false`, `idempotentHint` seulement déclarée `idempotent` (amendement 79 point 1) |
+| `control` | change un état de session qui ne s'enregistre pas : pause, pas, sélection, vue, niveau de journal, monde vivant en jeu | `&mut ControlCtx` | aucune : une autre commande le défait ou le refait à l'identique, nommée dans la colonne « Destructrice ? » du design (amendement 43, point 60 (b)) | `readOnlyHint: false`, `destructiveHint` selon la déclaration `destructive` (amendement 43, point 62), `idempotentHint` selon la déclaration, `openWorldHint: false` |
+| `edit` | change un document ouvert | `&mut EditCtx` : porte la portée du pas (§3.8) | un pas par appel | idem `control` : `destructiveHint: true` pour une édition déclarée `destructive`, qui peut retirer ou remplacer ce qui existe |
+| `persist` | écrit hors du processus (fichiers du projet), récupérable | `&mut PersistCtx` : seul contexte qui porte le jeton d'écriture de fichiers ; `replace_files`, `remove_files`, `keep_copies` (une copie d'origine `discarded` de ce qu'elle abandonne, amendement 43 point 68) ; ses lectures, jamais un effacement brut (point 71) | `recoverable` : corbeille ou copie | idem `control` : `destructiveHint: true` pour une écriture déclarée `destructive`, qui peut remplacer ou retirer un fichier qui existe |
+| `destroy` | retire ou remplace en bloc ce qu'une personne a fait ou gardé (changements non enregistrés abandonnés, contenu remplacé, rapports retirés), **en gardant de quoi revenir**, ou ce qui ne se défait pas par nature, sous la marque de DEC-270 (amendement 43, points 60, 61, 67 à 69) | sans travail de fond, `&mut DestroyCtx` : le monde vivant de la piste, les lectures de fichiers, un fichier retiré par `remove_files` (copie gardée) ; aucun pas, aucun effacement brut. **Avec un travail de fond** (relire, copier, appliquer en tranches) : `Entry::Background { effect: Destroy }`, son travail reçoit `&mut JobCtx` (`keep_copies`, `remove_files`), sa fin à la frontière `&mut EditCtx` (`record_step`, `again`) (point 68) | `step` (`history.undo`, `history.redo`), ou `recoverable` avec `undone_by` (la copie, et la commande qui la remet), ou la marque `no_way_back` | `destructiveHint: true` |
+| `external` | sort de la machine ou coûte (réseau, compte) ; aucune en P1 | `&mut ExternalCtx` | aucune ; une commande `external` déclarée `destructive` porte la marque `no_way_back` (point 69) | `openWorldHint: true`, `destructiveHint` selon la déclaration |
+
+Tous les indices MCP sont posés explicitement (la spécification MCP prend `destructiveHint`
+et `openWorldHint` vrais par défaut). Le jeton d'écriture de fichiers est un type que seuls
+`PersistCtx`, `DestroyCtx` et le `JobCtx` d'une commande marquée destructrice fournissent, et
+aucun contexte n'efface sans copie : `files()` ne rend plus que des lectures (amendement 43,
+points 61 (e) et 71) ; dès P1,
+une commande n'écrit un fichier que par `PersistCtx::replace_files` (§3.4.1), que la façade
+d'entrées-sorties de P4 reprendra. Le test `effect_matches_reach` exécute chaque
+commande `observe` dans l'hôte de test et vérifie que les empreintes du monde, des
+documents et des réglages n'ont pas bougé.
+
+**Le dossier de build n'est pas un fichier du projet.** Une commande qui lance `cargo`
+(`dev.check.run`, `dev.crate_graph.check`, `dev.build_time.measure`, `project.module.check`,
+`project.module.check_presence`, `project.module.suggest`) peut écrire le fichier de verrou
+et des produits régénérables dans le dossier de build : elle est `control`, jamais
+`observe` (elle change quelque chose) ni `persist` (rien du projet n'est perdu). Une
+commande qui écrit un fichier qu'on garde (les résultats d'un banc, un manuel, un script)
+est `persist`.
+
+#### 3.4.1 Ce que garantissent `persist` et `destroy`, dès P1
+
+**`persist` : une écriture en lot, durable selon une politique, une copie gardée, toujours.**
+Une commande n'écrit des fichiers que par `PersistCtx::replace_files(files)` de
+`t3dd_command` ; `PersistCtx::replace_file(path, bytes)` en est le cas à un fichier. Six
+temps, sur une tâche déclarée bloquante, jamais dans la frame. « Synchroniser » veut dire,
+ici et plus bas, avec `full` ; avec `none`, rien ne l'est.
+
+1. **temporaires** : chaque fichier s'écrit sous `.<nom>.<n>.t3dd-writing` dans son propre
+   dossier (`n` : un numéro tiré pour le lot), son empreinte (`ContentHash`) calculée en
+   l'écrivant ; l'écrivain tient un **verrou exclusif** sur chaque temporaire jusqu'à la fin
+   du lot (`File::try_lock` de la bibliothèque standard, stable dans la toolchain du dépôt
+   1.99.1 : essayé le 2026-11-17, un second `try_lock` sur le même fichier échoue) ; puis
+   les temporaires sont synchronisés selon `persist.sync` (ci-dessous) ;
+2. **copies gardées** : pour chaque fichier qui existe, sa version actuelle entre dans la
+   **réserve de copies** — par un **lien dur** quand la réserve est sur le même système de
+   fichiers et que celui-ci les admet (aucun octet copié, même pour un gros fichier : l'ancien
+   contenu reste sous le lien quand le renommage remplacera le nom), par une copie sinon, la
+   copie étant synchronisée ; jamais zéro copie gardée ;
+3. **fiche de reprise** : dans le sous-dossier `pending/` de la réserve, un fichier par lot :
+   pour chaque fichier, son chemin, son temporaire, sa copie gardée, l'empreinte de
+   l'ancienne version (ou « absent ») et celle de la nouvelle, et si les temporaires ont été
+   synchronisés ; la fiche est synchronisée à son tour ;
+4. **dossiers, avant le premier renommage** (macOS, Linux) : les dossiers des temporaires, la
+   réserve et `pending/` sont synchronisés. La page `fsync(2)` de Linux le demande : l'entrée
+   de dossier d'un fichier neuf n'est durable qu'après un `fsync` du dossier. Sans cela, une
+   coupure pourrait laisser des renommages faits et la fiche ou une copie gardée disparues ;
+5. **renommages**, fichier par fichier : le temporaire est renommé sur le nom ; puis les
+   dossiers d'arrivée sont synchronisés (macOS, Linux) ;
+6. **fin** : la fiche de reprise est retirée ; seulement alors l'écriture est réussie et la
+   commande répond.
+
+La réserve de copies et les fiches de reprise vivent dans un dossier de données de l'utilisateur, jamais dans un cache : `$XDG_DATA_HOME` sous Linux, `~/Library/Application Support` sous macOS, `%LOCALAPPDATA%` sous Windows, puis `t3dd/backup` (réglage `persist.backup_dir`). Le choix d'un dossier de données, et non d'un cache, est
+voulu : ce qui rend `persist` récupérable ne doit pas disparaître sous un nettoyeur. La
+spécification « XDG Base Directory » 0.8 réserve `$XDG_CACHE_HOME` aux « données non
+essentielles » et `$XDG_DATA_HOME` (défaut `$HOME/.local/share`) aux « fichiers de données »
+de l'utilisateur ; le guide d'Apple (« File System Programming Guide », table A-1,
+https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/FileSystemProgrammingGuide/MacOSXDirectories/MacOSXDirectories.html)
+dit de `Caches` que les applications ne doivent « jamais compter sur l'existence » de ses
+fichiers, et d'`Application Support` qu'il contient les fichiers que l'application crée et
+gère pour l'utilisateur ; sous Windows, `%LOCALAPPDATA%` est `FOLDERID_LocalAppData`
+(défaut `%USERPROFILE%\AppData\Local`, page « KNOWNFOLDERID » de Microsoft Learn), et
+qu'aucun nettoyage du système ne le vide est `[à vérifier]`. La réserve garde
+`persist.backups_kept` versions par chemin, au moins une. Le résultat nomme les copies
+gardées ; `backup.list {path?}` les liste, `backup.restore {path, copy?}` remet une copie
+(elle-même `persist` : la version qu'elle remplace est gardée à son tour).
+
+**Ce qui est promis après une coupure** — de courant, ou un arrêt du système ; un arrêt du
+seul processus laisse toujours l'ancienne ou la nouvelle version complète, le cache du
+système survivant. Ce que fait chaque appel de synchronisation sur chaque système est établi
+et sourcé dans `scene.md` (`67355ac`, §3.13 : `File::sync_all` fait `F_FULLFSYNC` sur une
+plateforme Apple, page `fcntl(2)` ; `fsync` et l'entrée de dossier sous Linux, page `fsync(2)` ;
+`FlushFileBuffers` et `MoveFileExW` sans `MOVEFILE_WRITE_THROUGH` sous Windows) ; ce design
+ne fait que s'en servir :
+
+| `persist.sync` | Ce qui est fait | macOS (APFS) | Linux | Windows |
+|----------------|-----------------|--------------|-------|---------|
+| `full` | `sync_all` sur chaque temporaire, chaque copie faite par copie, la fiche ; puis, avant le premier renommage, `sync_all` des dossiers des temporaires, de la réserve et de `pending/` ; après les renommages, des dossiers d'arrivée | chaque fichier est l'ancienne ou la nouvelle version, complète ; une écriture coupée se **termine** ou **revient** (reprise, ci-dessous) ; que `sync_all` d'un dossier rende ses entrées durables sous APFS, et donc la fiche, les copies et les renommages après une coupure : `[à vérifier : documentation d'Apple]` | les mêmes : la fiche, les copies gardées et les temporaires sont durables, entrées de dossier comprises, avant le premier renommage, et les renommages le sont quand la commande répond (`fsync` du fichier puis du dossier, `fsync(2)`) | chaque fichier est l'ancienne ou la nouvelle version `[à vérifier : remplacement atomique de MoveFileExW, documentation de Microsoft]` ; aucune synchronisation de dossier n'existe : les entrées de la fiche et des copies ne sont pas promises durables, donc ni la reprise après une coupure ni la durabilité des renommages ne sont promises ; après un arrêt du processus seul, la reprise vaut |
+| `none` | aucune synchronisation, ni de fichier ni de dossier | Avec `none`, après un arrêt du processus seul, une écriture coupée se termine ou revient ; après une coupure de courant ou un arrêt du système, rien n'est promis, ni le contenu ni la détection : si la fiche de reprise a survécu, l'écriture coupée est signalée, et ramenée à la version gardée si celle-ci est intacte. Réservé aux essais et aux bancs | idem | idem |
+
+**Le défaut est `full`, mesuré** (banc préparatoire `prep-scene-formats`, question **Q-SC6**,
+règle 6 de `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md` ; `bench/resultats/P1/prep-scene-formats.json`,
+commit `6515a8d`, DEC-124, machine de mesure au repos) : 16 fichiers de 1 Mio s'écrivent
+avec `full` en **77,2 ms** (médiane de 11 ; écart interquartile 6,6 ms ; p95 82,3 ms), sous le
+seuil de 200 ms. La règle retient donc `full`, et **`rustix` n'entre pas** dans les
+dépendances (§10). La mesure publiait aussi, pour mémoire, un `fsync` simple par fichier puis
+une seule vidange (12,1 ms, six fois plus rapide) : sans `rustix`, aucune interface sûre ne
+l'offre sur une plateforme Apple, où `sync_all` et `sync_data` font tous deux `F_FULLFSYNC` ;
+cette valeur (`once`) quitte donc le réglage (§11). Pour une grosse scène, 256 fichiers de
+1 Mio prennent 1,29 s avec `full`, en tâche de fond, jamais dans la frame.
+
+**Ce que coûte la synchronisation des dossiers**, mesurée par le même banc (`full` avec et
+sans `sync_all` du dossier, médianes) : **dans le bruit** pour 16 fichiers (1 Mio : 80,0 contre
+77,2 ms ; 64 Kio : 74,0 contre 72,3 ms) et pour 256 fichiers (1 292,8 contre 1 291,7 ms ;
+1 233,1 contre 1 233,3 ms) ; **+4,9 ms pour un seul fichier** (1 Mio : 9,9 contre 5,1 ms ;
+64 Kio : 9,9 contre 5,1 ms). Elle est faite avec `full`, sous macOS et Linux. Linux et Windows
+sont **conçus sans être mesurés**.
+
+**La reprise d'une écriture coupée.** Au premier usage du mécanisme dans un processus, le
+dossier `pending/` est listé une fois. Une fiche qui y reste est une écriture coupée ; elle
+est traitée **à la prochaine écriture** d'un de ses fichiers par le mécanisme, ou par
+`persist.pending.resume`, jamais en lisant. Pour chaque fichier de la fiche, la reprise
+regarde d'abord **le fichier d'arrivée** : s'il porte l'empreinte nouvelle, il est **déjà
+renommé** ; s'il porte encore l'empreinte ancienne (ou s'il est absent alors que la fiche dit
+« absent »), il **n'est pas renommé** et n'a jamais quitté sa version précédente. Seul un
+fichier déjà renommé a besoin de sa copie gardée pour revenir ; seul un fichier pas encore
+renommé a besoin de son temporaire pour se terminer :
+
+| Ce que la fiche et le disque disent | Ce qui est fait | Comment c'est dit |
+|-------------------------------------|-----------------|-------------------|
+| temporaires synchronisés (`full`), et chaque fichier pas encore renommé a son temporaire, présent avec l'empreinte nouvelle | l'écriture est **terminée** : pour chaque fichier pas encore renommé, sa copie gardée est faite d'abord si elle manque (elle est prise sur le fichier d'arrivée, intact), puis le renommage ; synchronisation des dossiers ; fiche retirée. Les copies des fichiers déjà renommés ne sont pas lues | sujet `persist.write_resumed {batch, files, outcome: "completed"}` ; avertissement `persist.write_interrupted` dans l'enveloppe de la commande qui l'a déclenchée |
+| un fichier pas encore renommé dont le temporaire est absent ou abîmé, ou temporaires non synchronisés (`none`) ; et chaque fichier **déjà renommé** a sa copie gardée, présente avec l'empreinte ancienne | l'écriture **revient** : chaque fichier déjà renommé reprend sa version précédente depuis sa copie (un fichier que la fiche dit « absent » avant le lot est retiré) ; un fichier pas encore renommé est déjà revenu, et sa copie, présente ou non, ne sert pas ; les temporaires restants et la fiche sont retirés. C'est le cas d'une coupure entre les temps 3 et 4 : fiche présente, un temporaire et une copie disparus, aucun renommage ; tout revient, rien n'est abîmé | `persist.write_resumed {…, outcome: "rolled_back"}` ; même avertissement |
+| un fichier qui n'a ni l'empreinte ancienne ni la nouvelle (changé par un autre outil depuis, ou abîmé par une coupure avec `none`) ; ou un fichier **déjà renommé** dont la copie gardée est **absente** ou **abîmée**, quand l'écriture ne peut pas se terminer | rien n'est touché ; la fiche reste | code `persist.write_torn` : la commande échoue, avec `backup.restore` et `persist.pending.resume {batch, accept: true}` (garder le disque tel qu'il est, explicitement) dans `hint_command` |
+
+**Lire n'écrit rien.** Un lecteur qui passe par le mécanisme (`persist::pending_write(path)`,
+une lecture du dossier `pending/`) apprend qu'une écriture coupée concerne son fichier, et
+quoi lire ; il le **signale** et ne réécrit rien. Ainsi l'ouverture d'un document reste une
+lecture (`scene.md` dit ce que la scène en montre).
+
+**Temporaires orphelins.** Un temporaire qu'aucune fiche ne cite (coupure avant la fin du
+temps 3 : les anciennes versions sont intactes) est retiré par la prochaine écriture du même
+fichier, **seulement si son verrou se prend** : un temporaire verrouillé appartient à une
+écriture en cours, peut-être d'un autre processus, et reste. Le système rend le verrou à la
+mort du processus, sans rien laisser. `persist.pending.list` les liste, avec les fiches.
+
+**Plusieurs fichiers.** Un lot n'est pas atomique sur le disque : une coupure pendant le temps
+5 laisse des fichiers nouveaux et des anciens, et c'est la fiche qui permet de terminer ou de
+revenir. Deux processus qui écrivent le même fichier en même temps ne sont pas protégés l'un
+de l'autre (la dernière écriture gagne, l'autre version est dans la réserve).
+
+C'est **le seul mécanisme d'écriture de fichier et de copie de secours du moteur** (DEC-072) :
+`reglages.md` et `scene.md` passent par lui, avec ces réglages et ces commandes communs, et ne
+gardent que ce qui leur est propre (ce que déclenche la remise d'un fichier de réglages ; pour
+la scène, qui enregistre un document en tranches comme un seul lot de `replace_files` et n'a
+plus de fiche à elle (`scene.md` `cc0070f`), ce que l'ouverture montre d'une écriture coupée et
+la remise d'une copie dans un document ouvert, `scene.reload {backup}`). L'outil `t3dd` lie `t3dd_command` : ses écritures
+(`utcp.export_manual`, `project.module.generate`, `session.export_script` avec `path`)
+suivent la même règle.
+
+Tests, par injection de faute (un point d'échec dans l'écrivain, compilé pour les seuls tests
+de la crate) : `persist_keeps_backup` ; `persist_cut_before_first_rename_keeps_old` (anciennes
+versions intactes, reprise : retour, temporaires retirés) ;
+`persist_cut_between_renames_completes` (`full` : l'écriture est terminée à la reprise) ;
+`persist_cut_between_renames_unsynced_rolls_back` (`none`, arrêt du processus seul : retour aux versions gardées) ;
+`persist_cut_after_last_rename_closes_record` (fiche retirée, rien d'autre) ;
+`persist_cut_between_record_and_folders_rolls_back` (coupure entre les temps 3 et 4 : fiche
+présente, un temporaire et une copie gardée absents, aucun renommage ; la reprise retire la
+fiche et les temporaires restants, aucun `persist.write_torn`) ;
+`persist_renamed_without_copy_is_torn` (un fichier déjà renommé sans copie intacte et un
+temporaire manquant : `persist.write_torn`, rien n'est touché) ;
+`persist_orphan_temp_removed` (retiré seulement si son verrou se prend ; un temporaire verrouillé reste) ;
+`persist_read_reports_without_writing` (une lecture signale et n'écrit rien) ;
+`persist_torn_file_untouched`.
+
+**`destroy` : une transaction qui dit comment on revient** (amendement 43, points 60 à 66 :
+PIL-9 fait foi). Une commande `destroy` suit le chemin de toutes : essai à blanc (son plan dit
+ce qui sera retiré, avec les tailles), confirmation d'une personne par défaut sur toute
+surface d'agent (§3.9.2), clé de requête contre un double effet, entrée au relevé. **Tout ou
+rien** : ce qu'elle change est validé en entier avant la première tranche, ce qu'elle touche
+est tenu de son acceptation à sa fin par le module qui le possède (aucune autre commande ne voit
+un état partiel ; amendement 43 point 68 (d)), et l'application va au bout. **Deux formes, celles
+que le registre a déjà** (point 68) : sans travail de fond, une `Entry::Destroy` s'applique en une
+fois (à la frontière de sa piste avec le monde vivant, ou seule dans un travail pour retirer des
+fichiers) ; avec un travail de fond (relire un fichier, garder une copie, appliquer en tranches),
+c'est un `Entry::Background { effect: Destroy }` avec `applied_at_boundary` (§3.7.1) : son travail
+reçoit un `JobCtx` (`keep_copies`, `remove_files`), sa fin à la frontière un `EditCtx`
+(`record_step`, et `again()` pour les tranches, comme une édition longue). **Elle dit son
+retour** (`way_back`, §3.3) : un pas dans l'historique de chaque document qu'elle change
+(`history.undo` la défait, `history.redo` la refait) ou `undone_by` (la commande qui remet ce
+qu'elle a retiré, ses arguments rendus par le résultat) ; ce qu'elle retire qui n'est écrit nulle
+part ailleurs part d'abord, en copie, dans la réserve commune ci-dessus (origine `discarded`, un
+groupe pour un lot de fichiers, groupe qui porte l'identité du lot et un ordre qui survit au
+redémarrage, point 70), et survit à la fermeture du document, au rognage de l'historique et au
+redémarrage, dans la borne de `persist.backups_kept`. L'aller-retour est vérifié par un essai
+(`destroy_with_way_back_round_trips`). **Ce qui ne se défait pas par nature** est permis
+(DEC-270, réponse du mainteneur à la question 11) sous trois conditions (point 67) : la marque
+`no_way_back`, que l'essai à blanc et le résultat affichent (« ne peut pas être annulée ») et que
+`check_decl` exige ; l'accord d'une personne d'abord, qu'une IA ne donne jamais, pour ce qui fait
+perdre le travail d'une personne (`loses_work`) ; un retour donné quand il coûte peu (le
+rembobinage d'une partie de test garde ce qu'il abandonne et le rejoue, `frame.md` amendement
+24). **Le recensement** de toutes les commandes destructrices sans retour, design par design, est
+à la fin du §15 (amendement 43, point 73). `history.clear` garde ce qu'il
+retire (§3.8.2, sujet `history.changed`), `journal.clear` ne fait que poser une marque de
+lecture (§9.2, `core.md`). Le chemin de confirmation est éprouvé par une commande `destroy`
+qui n'existe que dans l'hôte de test (`destroy_from_mcp_needs_confirmation`, §12).
+

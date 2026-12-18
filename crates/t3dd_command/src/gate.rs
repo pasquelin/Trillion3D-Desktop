@@ -977,24 +977,14 @@ impl Registry {
         };
         let mut warnings = Warnings::default();
         let ctx = ObserveCtx {
-            site: CallSite {
-                registry: self,
+            site: CallSite::plain(
+                self,
                 track,
-                tick: TickIndex(0),
-                warnings: &mut warnings,
-                source: None,
-                gestures: None,
-                steps: None,
-                files: None,
+                TickIndex(0),
+                &mut warnings,
                 invocation,
-                spawned: None,
-                dry_run: false,
-                prepared: None,
-                grants: crate::endpoint::Grants::NONE,
-                ending: crate::context::EndingSlot::Closed,
-                owner_state: None,
-                hold: None,
-            },
+                crate::endpoint::Grants::NONE,
+            ),
             world: None,
         };
         available(&ctx)
@@ -1449,7 +1439,18 @@ impl Registry {
             return Err(envelope);
         }
         let launch = envelope.launch.take();
-        match self.outbound.push(envelope) {
+        self.after_send(self.outbound.push(envelope), launch)
+    }
+
+    /// What follows a send of an answer whose job (`Envelope::launch`) was set aside: sent, the
+    /// job is spawned, after its `pending`; given back, the `pending` keeps it.
+    #[inline]
+    fn after_send(
+        &self,
+        sent: Result<(), Box<Envelope>>,
+        launch: Option<Box<crate::jobs::ContinuedJob>>,
+    ) -> Result<(), Box<Envelope>> {
+        match sent {
             Ok(()) => {
                 if let Some(job) = launch {
                     self.launch_continued(*job);
@@ -1502,18 +1503,7 @@ impl Registry {
             return Err(envelope);
         };
         let launch = envelope.launch.take();
-        match self.send_to_its_source(envelope, place) {
-            Ok(()) => {
-                if let Some(job) = launch {
-                    self.launch_continued(*job);
-                }
-                Ok(())
-            }
-            Err(mut envelope) => {
-                envelope.launch = launch;
-                Err(envelope)
-            }
-        }
+        self.after_send(self.send_to_its_source(envelope, place), launch)
     }
 
     /// `send_local`, for an answer of the local source at `place`, its job aside.
@@ -2112,22 +2102,9 @@ impl Registry {
         let outcome = {
             let mut ctx = ObserveCtx {
                 site: CallSite {
-                    registry: self,
-                    track,
-                    tick: TickIndex(0),
-                    warnings: &mut warnings,
-                    source: None,
-                    gestures: None,
-                    steps: None,
-                    files: None,
-                    invocation,
-                    spawned: None,
                     dry_run: true,
-                    prepared: None,
-                    grants,
-                    ending: crate::context::EndingSlot::Closed,
                     owner_state,
-                    hold: None,
+                    ..CallSite::plain(self, track, TickIndex(0), &mut warnings, invocation, grants)
                 },
                 world,
             };
@@ -2151,8 +2128,7 @@ impl Registry {
         mut source: Option<&mut CallSource>,
         wait_ms: u32,
     ) {
-        let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
-            envelope.fail(internal());
+        let Some((args, mut result)) = envelope.take_call_parts() else {
             return;
         };
         let mut warnings = Warnings::default();
@@ -2160,28 +2136,23 @@ impl Registry {
         // goes on as a job.
         let mut spawned = None;
         let site = CallSite {
-            registry: self,
-            track: envelope.track,
-            tick: TickIndex(0),
-            warnings: &mut warnings,
             // Lent to the handler: the source is the gate's again after it, for a call that
             // goes on as a job.
             source: source.as_deref_mut(),
-            gestures: None,
-            steps: None,
-            files: None,
-            invocation: envelope.invocation,
             spawned: Some(&mut spawned),
-            dry_run: false,
-            prepared: None,
-            grants: envelope.grants,
             ending: if decl.ending.is_some() {
                 crate::context::EndingSlot::Open
             } else {
                 crate::context::EndingSlot::Closed
             },
-            owner_state: None,
-            hold: None,
+            ..CallSite::plain(
+                self,
+                envelope.track,
+                TickIndex(0),
+                &mut warnings,
+                envelope.invocation,
+                envelope.grants,
+            )
         };
         // Whether the handler answered `pending` and left a wait that answers this call later
         // (`job.wait`, `event.read` with a duration): its `pending` then announces a second

@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use t3dd_base::NanoDuration;
 use t3dd_base::test_support::allocations_of;
+use t3dd_base::{NanoDuration, TrackId};
 use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::settings::FrameRunSettings;
 use t3dd_frame::step::StepSystem;
@@ -41,6 +41,17 @@ fn write(service: &mut SettingsService, name: &str, value: u64) {
     assert!(service.push(entry).is_ok());
 }
 
+/// Two tracks under the sets of `frame.run`, `name` written at `value` for the session: the rig
+/// and the main track.
+fn stopping_run(name: &str, value: u64) -> (Rig, TrackId) {
+    let (rig, main, _) = two_tracks_of(
+        &[("frame", FrameRunSettings::DECL)],
+        |service| write(service, name, value),
+        None,
+    );
+    (rig, main)
+}
+
 /// A run of the loop of `rig` that stops by itself, its allocations on the conductor's thread
 /// counted: the count. No stopper of the tests beside it (its thread would be counted): a run
 /// that never stops is cut by the bound of the test.
@@ -55,24 +66,14 @@ fn counted_run(rig: &mut Rig) -> u64 {
 }
 
 /// The steps the main track `main` of `rig` played.
-fn played(rig: &Rig, main: t3dd_base::TrackId) -> u64 {
+fn played(rig: &Rig, main: TrackId) -> u64 {
     rig.conductor.track_steps(main).unwrap_or_default()
 }
 
 #[test]
 fn a_loop_stops_after_its_steps() {
     within(|| {
-        let (mut rig, main, _) = two_tracks_of(
-            &[("frame", FrameRunSettings::DECL)],
-            |service| {
-                let entry = named_session_write(
-                    FrameRunSettings::STOP_AFTER_TICKS_NAME,
-                    SettingValue::Unsigned(STEPS),
-                );
-                assert!(service.push(entry).is_ok());
-            },
-            None,
-        );
+        let (mut rig, main) = stopping_run(FrameRunSettings::STOP_AFTER_TICKS_NAME, STEPS);
         // The write leaves with the next lot of service of the main track.
         rig.ask_service(main);
         let began = Instant::now();
@@ -92,17 +93,7 @@ fn a_loop_stops_after_its_steps() {
 #[test]
 fn a_loop_stops_after_its_time() {
     within(|| {
-        let (mut rig, main, _) = two_tracks_of(
-            &[("frame", FrameRunSettings::DECL)],
-            |service| {
-                let entry = named_session_write(
-                    FrameRunSettings::STOP_AFTER_MS_NAME,
-                    SettingValue::Unsigned(MS),
-                );
-                assert!(service.push(entry).is_ok());
-            },
-            None,
-        );
+        let (mut rig, main) = stopping_run(FrameRunSettings::STOP_AFTER_MS_NAME, MS);
         rig.ask_service(main);
         let began = Instant::now();
         rig.run_until(BOUND, || false);
@@ -135,11 +126,7 @@ fn a_loop_stops_after_its_time() {
 #[test]
 fn a_second_run_counts_its_own_steps() {
     within(|| {
-        let (mut rig, main, _) = two_tracks_of(
-            &[("frame", FrameRunSettings::DECL)],
-            |service| write(service, FrameRunSettings::STOP_AFTER_TICKS_NAME, STEPS),
-            None,
-        );
+        let (mut rig, main) = stopping_run(FrameRunSettings::STOP_AFTER_TICKS_NAME, STEPS);
         rig.ask_service(main);
         rig.run_until(BOUND, || false);
         let first = played(&rig, main);
@@ -201,11 +188,7 @@ fn a_run_counts_its_time_from_its_start() {
 #[test]
 fn cycles_outside_the_run_say_its_end_and_ask_no_stop() {
     within(|| {
-        let (mut rig, main, _) = two_tracks_of(
-            &[("frame", FrameRunSettings::DECL)],
-            |service| write(service, FrameRunSettings::STOP_AFTER_TICKS_NAME, STEPS),
-            None,
-        );
+        let (mut rig, main) = stopping_run(FrameRunSettings::STOP_AFTER_TICKS_NAME, STEPS);
         let start = rig.conductor.time();
         let mut ended = 0;
         for step in 0..3 * STEPS {
@@ -238,11 +221,7 @@ fn cycles_outside_the_run_say_its_end_and_ask_no_stop() {
 #[test]
 fn the_end_of_a_run_is_not_said_again_after_it() {
     within(|| {
-        let (mut rig, main, _) = two_tracks_of(
-            &[("frame", FrameRunSettings::DECL)],
-            |service| write(service, FrameRunSettings::STOP_AFTER_TICKS_NAME, STEPS),
-            None,
-        );
+        let (mut rig, main) = stopping_run(FrameRunSettings::STOP_AFTER_TICKS_NAME, STEPS);
         rig.ask_service(main);
         rig.run_until(BOUND, || false);
         assert!(played(&rig, main) >= STEPS);

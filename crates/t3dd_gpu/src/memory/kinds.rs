@@ -4,6 +4,7 @@
 //! formats are the words the layer shares with its boundaries (`t3dd_gpu_words`).
 
 use t3dd_alloc::MemoryAccount;
+use t3dd_base::RawHandle;
 use t3dd_collections::NameId;
 
 use crate::binding::{SamplerId, ViewId};
@@ -142,4 +143,35 @@ pub enum DeviceObject {
     View(ViewId),
     /// A sampler, by its handle.
     Sampler(SamplerId),
+}
+
+/// The kind of a `DeviceObject`, without its handle: what a cut of the tape packs, as its rank.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum DeviceObjectKind {
+    Buffer,
+    Texture,
+    Heap,
+    View,
+    Sampler,
+}
+
+t3dd_base::define_choice_table!(pub(crate) DeviceObjectKind {
+    Buffer,
+    Texture,
+    Heap,
+    View,
+    Sampler
+} read word);
+
+impl DeviceObject {
+    /// Its kind and its raw handle.
+    pub(crate) const fn kind_and_raw(self) -> (DeviceObjectKind, RawHandle) {
+        match self {
+            Self::Buffer(id) => (DeviceObjectKind::Buffer, id.raw()),
+            Self::Texture(id) => (DeviceObjectKind::Texture, id.raw()),
+            Self::Heap(id) => (DeviceObjectKind::Heap, id.raw()),
+            Self::View(id) => (DeviceObjectKind::View, id.raw()),
+            Self::Sampler(id) => (DeviceObjectKind::Sampler, id.raw()),
+        }
+    }
 }

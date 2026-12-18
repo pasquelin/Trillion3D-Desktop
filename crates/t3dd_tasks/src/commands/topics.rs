@@ -580,34 +580,65 @@ mod tests {
         state_words,
     };
     use crate::diagnostics::{HostWake, PanicSource, Signal};
-    use crate::participant::{Family, TaskError};
+    use crate::participant::{Family, Scheduler, TaskError};
     use crate::test_support::start_without_workers;
     use crate::threads::NativeThreads;
     use t3dd_collections::name_head;
     use t3dd_topology::CpuTopology;
 
-    /// Two panics caught on two places cross: the event of the first, its words read after the
-    /// second was counted, tells the head of its own message, never of the other's.
-    #[test]
-    fn a_panic_told_keeps_the_message_of_its_place() -> Result<(), TaskError> {
+    /// A scheduler without workers, on which the application panicked "the first panic" on
+    /// `place`, of `family`, stopping the engine when `stops`: the scheduler, the count of the
+    /// panics that stop the engine seen before that panic, and the word of
+    /// `task.worker_panicked` it raised.
+    fn first_panic(
+        place: usize,
+        family: Family,
+        stops: bool,
+    ) -> Result<(Scheduler, u64, u64), TaskError> {
         let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
+        let seen = scheduler.stopping_worker_panic_count();
         let signals = &scheduler.shared.signals;
         signals.worker_panicked(
-            0,
-            Some(Family::Frame),
+            place,
+            Some(family),
             PanicSource::Application,
             "the first panic",
-            false,
+            stops,
         );
         let (_, first) = signals.read(Signal::WorkerPanicked);
+        Ok((scheduler, seen, first))
+    }
+
+    /// The engine panics `message` on the place 1, of the service, without
+    /// stopping the engine: the word of `task.worker_panicked` it raised.
+    fn second_panic(scheduler: &Scheduler, message: &str) -> u64 {
+        let signals = &scheduler.shared.signals;
         signals.worker_panicked(
             1,
             Some(Family::Service),
             PanicSource::Engine,
-            "the second panic",
+            message,
             false,
         );
+        signals.read(Signal::WorkerPanicked).1
+    }
+
+    /// The second panic that stops the engine, `second` its word, on the place 1, between what
+    /// it keeps and the word it raises: kept with the head of "the second panic", not raised.
+    fn keep_second_stopping_panic(scheduler: &Scheduler, second: u64) {
+        scheduler
+            .shared
+            .signals
+            .keep_stopping_panic(1, second, name_head("the second panic"));
+    }
+
+    /// Two panics caught on two places cross: the event of the first, its words read after the
+    /// second was counted, tells the head of its own message, never of the other's.
+    #[test]
+    fn a_panic_told_keeps_the_message_of_its_place() -> Result<(), TaskError> {
+        let (scheduler, _, first) = first_panic(0, Family::Frame, false)?;
+        second_panic(&scheduler, "the second panic");
         let words = state_words(
             &scheduler,
             StateTopic::Signal(Signal::WorkerPanicked),
@@ -630,22 +661,11 @@ mod tests {
     /// second.
     #[test]
     fn a_stopping_panic_keeps_the_message_of_its_place() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(TEST_CORES)?;
-        let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
-        let signals = &scheduler.shared.signals;
-        let mut seen = scheduler.stopping_worker_panic_count();
-        signals.worker_panicked(
-            0,
-            Some(Family::Frame),
-            PanicSource::Application,
-            "the first panic",
-            true,
-        );
+        let (scheduler, mut seen, first) = first_panic(0, Family::Frame, true)?;
         // The second, on another place, between what it keeps and the word it raises: its word
         // names its own place, so that a read of the copy of the wrong place is caught too.
-        let (_, first) = signals.read(Signal::WorkerPanicked);
         let second = t3dd_base::word_of_pair([1, t3dd_base::low_half(first)]);
-        signals.keep_stopping_panic(1, second, name_head("the second panic"));
+        keep_second_stopping_panic(&scheduler, second);
         let Some(words) = scheduler.stopping_worker_panic_since(&mut seen) else {
             panic!("the first panic that stops the engine is read");
         };
@@ -670,25 +690,8 @@ mod tests {
     /// the second.
     #[test]
     fn a_panic_told_takes_its_origin_with_its_message() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(TEST_CORES)?;
-        let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
-        let signals = &scheduler.shared.signals;
-        signals.worker_panicked(
-            1,
-            Some(Family::Service),
-            PanicSource::Application,
-            "the first panic",
-            false,
-        );
-        let (_, first) = signals.read(Signal::WorkerPanicked);
-        signals.worker_panicked(
-            1,
-            Some(Family::Service),
-            PanicSource::Engine,
-            "the second panic",
-            false,
-        );
-        let (_, second) = signals.read(Signal::WorkerPanicked);
+        let (scheduler, _, first) = first_panic(1, Family::Service, false)?;
+        let second = second_panic(&scheduler, "the second panic");
         assert_ne!(origin_of(first), origin_of(second), "two origins");
         let words = state_words(
             &scheduler,
@@ -713,28 +716,11 @@ mod tests {
     /// the first with the message of the second.
     #[test]
     fn a_stopping_panic_takes_its_origin_with_its_message() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(TEST_CORES)?;
-        let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
-        let signals = &scheduler.shared.signals;
-        let mut seen = scheduler.stopping_worker_panic_count();
-        signals.worker_panicked(
-            1,
-            Some(Family::Service),
-            PanicSource::Application,
-            "the first panic",
-            true,
-        );
+        let (scheduler, mut seen, _) = first_panic(1, Family::Service, true)?;
         // The word of a panic of the same place from another origin, told under `suspend`.
-        signals.worker_panicked(
-            1,
-            Some(Family::Service),
-            PanicSource::Engine,
-            "a panic under suspend",
-            false,
-        );
-        let (_, second) = signals.read(Signal::WorkerPanicked);
+        let second = second_panic(&scheduler, "a panic under suspend");
         // The second that stops the engine, between what it keeps and the word it raises.
-        signals.keep_stopping_panic(1, second, name_head("the second panic"));
+        keep_second_stopping_panic(&scheduler, second);
         let Some(words) = scheduler.stopping_worker_panic_since(&mut seen) else {
             panic!("a panic that stops the engine is read");
         };
@@ -801,13 +787,7 @@ mod tests {
             "the panic published before the host is woken"
         );
         // A panic under `suspend` of the same place, before the host reads.
-        signals.worker_panicked(
-            1,
-            Some(Family::Service),
-            PanicSource::Engine,
-            "a panic under suspend",
-            false,
-        );
+        second_panic(&scheduler, "a panic under suspend");
         assert_eq!(
             wakes().len(),
             1,

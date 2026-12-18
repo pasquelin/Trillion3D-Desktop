@@ -1258,6 +1258,19 @@ mod measure_tests {
         scheduler
     }
 
+    /// The scheduler of [`two_levels`], whose measure of `window` is launched for its two
+    /// places — the start said to read it first when `read_by_the_start`.
+    fn measuring(window: NanoDuration, read_by_the_start: bool) -> Scheduler {
+        let scheduler = two_levels(window);
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        if read_by_the_start {
+            throttle.start_reads(true);
+        }
+        assert!(throttle.launch_measure(shared, 2));
+        scheduler
+    }
+
     /// A measure of no length, asked of real workers, ends at once and leaves none of them
     /// turning without work: once they settle, none searches in vain for a whole window. No
     /// setting admits a window of no length; it is given to the measure itself.
@@ -1306,10 +1319,9 @@ mod measure_tests {
     /// its deadline past, with an empty reading; past it, nobody keeps from sleeping for it.
     #[test]
     fn a_measure_nobody_joins_is_closed_past_its_deadline() {
-        let scheduler = two_levels(MEASURE_LENGTH);
+        let scheduler = measuring(MEASURE_LENGTH, false);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
-        assert!(throttle.launch_measure(shared, 2));
         assert!(throttle.measure_epoch().is_some());
         assert!(throttle.place_for(shared, 0).is_some());
         std::thread::sleep(PAST_THE_MEASURE);
@@ -1385,10 +1397,9 @@ mod measure_tests {
     /// the start or the stop, which nobody waits on now.
     #[test]
     fn a_cut_measure_closes_without_allocating_or_waiting() -> Result<(), TaskError> {
-        let scheduler = two_levels(NanoDuration(60_000_000_000));
+        let scheduler = measuring(NanoDuration(60_000_000_000), false);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
-        assert!(throttle.launch_measure(shared, 2));
         let epoch = throttle.measure_epoch().ok_or(TaskError::Stopping)?;
         throttle.level.cut.store(true, Ordering::Release);
         // Another thread holds the lock of the waiter: a close that took it would wait.
@@ -1424,11 +1435,9 @@ mod measure_tests {
     /// point 1).
     #[test]
     fn while_the_start_reads_no_worker_closes_the_measure() {
-        let scheduler = two_levels(MEASURE_LENGTH);
+        let scheduler = measuring(MEASURE_LENGTH, true);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
-        throttle.start_reads(true);
-        assert!(throttle.launch_measure(shared, 2));
         std::thread::sleep(PAST_THE_MEASURE);
         throttle.close_if_due(shared);
         assert!(
@@ -1444,11 +1453,9 @@ mod measure_tests {
     /// start one window past the deadline at most: the start closes the measure without it.
     #[test]
     fn a_participant_kept_off_the_cores_does_not_hold_the_start() {
-        let scheduler = two_levels(MEASURE_LENGTH);
+        let scheduler = measuring(MEASURE_LENGTH, true);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
-        throttle.start_reads(true);
-        assert!(throttle.launch_measure(shared, 2));
         let Some(epoch) = throttle.measure_epoch() else {
             panic!("no measure");
         };

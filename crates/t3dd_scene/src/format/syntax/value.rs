@@ -394,7 +394,6 @@ impl ValueTree {
     }
 
     /// Links the node `id`, out of any table, at the end of `parent`.
-    #[cfg(feature = "engine")]
     fn append(&mut self, parent: u32, id: u32) {
         let last = self.node(parent).map_or(NONE, |node| node.last);
         if let Some(previous) = self.node_mut(last) {
@@ -412,16 +411,7 @@ impl ValueTree {
     pub(crate) fn add(&mut self, parent: u32, key: (u32, u32), kind: NodeKind) -> u32 {
         let id = to_u32(self.nodes.len());
         self.nodes.push(Node::new(kind, key));
-        let last = self.node(parent).map_or(NONE, |node| node.last);
-        if let Some(previous) = self.node_mut(last) {
-            previous.next = id;
-        }
-        if let Some(parent) = self.node_mut(parent) {
-            if parent.first == NONE {
-                parent.first = id;
-            }
-            parent.last = id;
-        }
+        self.append(parent, id);
         id
     }
 

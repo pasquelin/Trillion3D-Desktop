@@ -3,12 +3,10 @@
 //! is done with every game action the replay gave, a mark of its end goes to each track that
 //! took one, and node 1 frees the places at the step it reads it.
 
-use super::lot::run_until_answered;
 use super::*;
 use crate::JOB_CANCEL;
 use crate::codes;
 use crate::envelope::Status;
-use crate::gate::CallRequest;
 use crate::scripts::ScriptReport;
 use t3dd_base::test_support::Outcome;
 
@@ -52,13 +50,7 @@ fn places(track: &Track) -> u64 {
 fn start(registry: &Registry, script: &str, args: serde_json::Value) -> Outcome<Box<Envelope>> {
     let mut args = args;
     args["script"] = serde_json::Value::from(script);
-    let pending = registry
-        .call(
-            &mut interface(),
-            CallRequest::json("script.run", &args.to_string()),
-        )
-        .ready()
-        .ok_or("now")?;
+    let pending = called_at_once(registry, &mut interface(), "script.run", &args.to_string())?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
     Ok(pending)
 }
@@ -66,13 +58,12 @@ fn start(registry: &Registry, script: &str, args: serde_json::Value) -> Outcome<
 /// Asks the stop of the job of `pending`.
 fn cancel(registry: &Registry, pending: &Envelope) -> Outcome {
     let job = pending.job.ok_or("a job")?;
-    let stopped = registry
-        .call(
-            &mut interface(),
-            CallRequest::json(JOB_CANCEL, &format!("{{\"id\":\"{job}\"}}")),
-        )
-        .ready()
-        .ok_or("now")?;
+    let stopped = called_at_once(
+        registry,
+        &mut interface(),
+        JOB_CANCEL,
+        &format!("{{\"id\":\"{job}\"}}"),
+    )?;
     assert_ne!(stopped.status, Status::Failed, "{stopped:?}");
     Ok(())
 }
@@ -106,7 +97,7 @@ fn replay_with(
     args: serde_json::Value,
 ) -> Outcome<ScriptReport> {
     let pending = start(registry, script, args)?;
-    let (report, _) = run_until_answered(registry, runner, track, pending.invocation, 16);
+    let report = run_until_answered(registry, runner, track, pending.invocation, 16);
     let report = report.ok_or("a report")?;
     Ok(report
         .result_as::<ScriptReport>()
@@ -290,13 +281,12 @@ fn answer(registry: &Registry, token: u64, approve: bool) -> Outcome {
     } else {
         "confirmation.reject"
     };
-    let answered = registry
-        .call(
-            &mut interface(),
-            CallRequest::json(name, &format!("{{\"token\":\"{token:x}\"}}")),
-        )
-        .ready()
-        .ok_or("now")?;
+    let answered = called_at_once(
+        registry,
+        &mut interface(),
+        name,
+        &format!("{{\"token\":\"{token:x}\"}}"),
+    )?;
     assert_eq!(answered.status, Status::Done, "{answered:?}");
     Ok(())
 }

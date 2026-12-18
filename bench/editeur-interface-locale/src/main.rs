@@ -1,5 +1,5 @@
 //! The bench `editeur-interface-locale`: what a change of the interface alone costs the editor in
-//! the full screen of the system, and the cadence of its images (`docs/design/editeur.md` §12:
+//! the full screen of the system, and the cadence of its images (`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/` §12:
 //! the cost of a local change, C-6, T-LAT-2). README.md of the bench.
 //!
 //! Four launches of the editor, each for the same time: `--sweep hover` (the pointer from a row of

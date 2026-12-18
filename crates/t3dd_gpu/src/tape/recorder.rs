@@ -1434,6 +1434,7 @@ impl<'t> Iterator for TapeReader<'t> {
 mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
+    use crate::commands::read::tests::texture_of;
     use crate::encode::tests::copy_tape;
     use crate::memory::kinds::DeviceObject;
     use crate::retire::tests::{buffer_desc, device};
@@ -2083,13 +2084,7 @@ mod tests {
             assert_eq!(held(), before);
         }
         // A render target alone, in device memory: made, and named transient.
-        let desc = TextureDesc {
-            usage: transient,
-            ..texture_desc(16)
-        };
-        let made = device
-            .create_texture(&desc, None)
-            .unwrap_or_else(|error| panic!("a transient target: {error}"));
+        let made = texture_of(&device, [16, 16], transient);
         assert_eq!(
             transient.words().collect::<Vec<_>>(),
             ["render_target", "transient"]
@@ -2151,17 +2146,10 @@ mod tests {
 
     #[test]
     fn a_command_longer_than_a_chunk_refuses_its_tape() {
-        use crate::memory::kinds::{TextureDesc, TextureUsage};
-        use crate::retire::tests::texture_desc;
+        use crate::memory::kinds::TextureUsage;
         use crate::tape::format::{ColorAttachment, LoadAction, StoreAction, TextureRegion};
         let device = device_of(CHUNKS_LOWEST);
-        let desc = TextureDesc {
-            usage: TextureUsage::RENDER_TARGET,
-            ..texture_desc(16)
-        };
-        let target = device
-            .create_texture(&desc, None)
-            .unwrap_or_else(|error| panic!("a target: {error}"));
+        let target = texture_of(&device, [16, 16], TextureUsage::RENDER_TARGET);
         let color = ColorAttachment {
             target: TextureRegion::corner(target),
             load: LoadAction::DontCare,
@@ -2289,15 +2277,11 @@ mod tests {
         assert_eq!(tape.commands(), fills_per_chunk());
         drop(holders);
         // A render pass: refused before any send.
-        let target = device
-            .create_texture(
-                &crate::memory::kinds::TextureDesc {
-                    usage: crate::memory::kinds::TextureUsage::RENDER_TARGET,
-                    ..crate::retire::tests::texture_desc(4)
-                },
-                None,
-            )
-            .unwrap_or_else(|error| panic!("a target: {error}"));
+        let target = texture_of(
+            &device,
+            [4, 4],
+            crate::memory::kinds::TextureUsage::RENDER_TARGET,
+        );
         let colors = [crate::tape::format::ColorAttachment {
             target: crate::tape::format::TextureRegion::corner(target),
             load: crate::tape::format::LoadAction::DontCare,
@@ -2327,20 +2311,12 @@ mod tests {
 
     #[test]
     fn declared_accesses_ride_the_tape() {
-        use crate::memory::kinds::{DeviceObject, TextureDesc, TextureUsage};
+        use crate::memory::kinds::{DeviceObject, TextureUsage};
         let device = device_of(CHUNKS_LOWEST);
         let buffer = device
             .create_buffer(&buffer_desc(64), None)
             .unwrap_or_else(|error| panic!("a buffer: {error}"));
-        let texture = device
-            .create_texture(
-                &TextureDesc {
-                    usage: TextureUsage::COPY_DESTINATION,
-                    ..crate::retire::tests::texture_desc(4)
-                },
-                None,
-            )
-            .unwrap_or_else(|error| panic!("a texture: {error}"));
+        let texture = texture_of(&device, [4, 4], TextureUsage::COPY_DESTINATION);
         let accesses = [
             DeclaredAccess {
                 resource: DeviceObject::Buffer(buffer),
@@ -2396,26 +2372,19 @@ mod tests {
 
     #[test]
     fn a_read_past_its_case_is_refused_at_the_recording() {
-        use crate::memory::kinds::{TextureDesc, TextureFormat, TextureUsage};
+        use crate::memory::kinds::{TextureFormat, TextureUsage};
         use crate::readback::ReadSource;
-        use crate::retire::tests::texture_desc;
         use crate::tape::format::TextureRegion;
 
         let device = device_of(CHUNKS_LOWEST);
+        // `texture_of` makes rgba8 textures.
         let format = TextureFormat::Rgba8Unorm;
         let [width, height] = [3, 2];
-        let texture = device
-            .create_texture(
-                &TextureDesc {
-                    width,
-                    height,
-                    format,
-                    usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
-                    ..texture_desc(1)
-                },
-                None,
-            )
-            .unwrap_or_else(|error| panic!("a texture: {error}"));
+        let texture = texture_of(
+            &device,
+            [width, height],
+            TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+        );
         let row = u64::from(width) * format.texel_bytes();
         let step = row.next_multiple_of(device.read_row_step());
         assert!(step > row, "a step past the row of texels");

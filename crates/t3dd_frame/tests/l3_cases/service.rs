@@ -6,7 +6,7 @@ use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::{NanoDuration, TickIndex, TrackId};
+use t3dd_base::{NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_frame::conductor::{FrameSettings, SettingsMailbox};
 use t3dd_frame::service::codes::MAIN_SERVICE_MISSING;
 use t3dd_frame::service::{ServiceGraph, ServiceTemplate};
@@ -80,6 +80,43 @@ fn weight(rig: &mut Rig, track: TrackId) -> Option<SettingValue> {
     world_value(&rig.home_lot(track).world, TrialTrack::WEIGHT)
 }
 
+/// The steps the buffers waiting in the mailbox of `track` are dated at, if the track is home.
+fn dated(rig: &mut Rig, track: TrackId) -> Option<Vec<TickIndex>> {
+    rig.conductor.track_lot(track).map(|lot| {
+        waiting(&mut lot.mailbox)
+            .into_iter()
+            .map(|(_, at)| at)
+            .collect()
+    })
+}
+
+/// The weight the tests write to the second track.
+const WEIGHT_WRITTEN: u64 = 7;
+
+/// The write of `WEIGHT_WRITTEN` to the second track.
+fn write_other() -> SettingsEntry {
+    write("trial.track.weight@other", WEIGHT_WRITTEN)
+}
+
+/// Asserts that the world of `track` holds `WEIGHT_WRITTEN`.
+#[track_caller]
+fn assert_weight_written(rig: &mut Rig, track: TrackId) {
+    assert_eq!(
+        weight(rig, track),
+        Some(SettingValue::Unsigned(WEIGHT_WRITTEN))
+    );
+}
+
+/// Asserts that one buffer waits for `track`, dated at `tick` and not yet applied, then that
+/// step `tick`, played from `start`, applies `WEIGHT_WRITTEN`: node 1 of the track's next lot.
+#[track_caller]
+fn assert_waits_until(rig: &mut Rig, track: TrackId, start: Nanos, tick: u64) {
+    assert_eq!(dated(rig, track), Some(vec![TickIndex(tick)]));
+    assert_eq!(weight(rig, track), Some(SettingValue::Unsigned(0)));
+    rig.settle(start.saturating_add(NanoDuration(tick * STEP_120)));
+    assert_weight_written(rig, track);
+}
+
 /// A rig with a main track and a second track, both born in a settings service that the
 /// conductor holds, with `entries` waiting in it.
 fn two_tracks(entries: Vec<SettingsEntry>) -> (Rig, TrackId, TrackId) {
@@ -128,10 +165,8 @@ fn two_tracks_of(
 #[test]
 fn one_version_per_service_lot_published_after_s2() {
     within(|| {
-        let (mut rig, main, other) = two_tracks(vec![
-            write("trial.track.weight@main", 5),
-            write("trial.track.weight@other", 7),
-        ]);
+        let (mut rig, main, other) =
+            two_tracks(vec![write("trial.track.weight@main", 5), write_other()]);
         rig.ask_service(main);
         let start = rig.conductor.time();
         rig.settle(start);
@@ -144,7 +179,7 @@ fn one_version_per_service_lot_published_after_s2() {
         assert_eq!(in_main, in_other, "one version for the lot");
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         assert_eq!(weight(&mut rig, main), Some(SettingValue::Unsigned(5)));
-        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(7)));
+        assert_weight_written(&mut rig, other);
         assert!(
             rig.conductor
                 .main_service_load()
@@ -156,38 +191,27 @@ fn one_version_per_service_lot_published_after_s2() {
 #[test]
 fn version_dated_at_first_unplanned_step() {
     within(|| {
-        let (mut rig, main, other) = two_tracks(vec![write("trial.track.weight@other", 7)]);
+        let (mut rig, main, other) = two_tracks(vec![write_other()]);
         let start = rig.conductor.time();
         // Three steps played first: the version is born when the track's step 3 is the first
-        // it has not planned.
+        // it has not planned, and step 3 applies it.
         rig.play_steps(start, 0, 3);
         rig.ask_service(main);
         rig.settle(start.saturating_add(NanoDuration(2 * STEP_120)));
-        let dated = rig
-            .conductor
-            .track_lot(other)
-            .map(|lot| waiting(&mut lot.mailbox));
-        assert_eq!(
-            dated.map(|seen| seen.iter().map(|(_, at)| *at).collect::<Vec<_>>()),
-            Some(vec![TickIndex(3)])
-        );
-        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(0)));
-        // Step 3 applies it: node 1 of the track's next lot.
-        rig.settle(start.saturating_add(NanoDuration(3 * STEP_120)));
-        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(7)));
+        assert_waits_until(&mut rig, other, start, 3);
     });
 }
 
 #[test]
 fn applied_settings_go_back_to_the_service() {
     within(|| {
-        let (mut rig, main, other) = two_tracks(vec![write("trial.track.weight@other", 7)]);
+        let (mut rig, main, other) = two_tracks(vec![write_other()]);
         let start = rig.conductor.time();
         rig.ask_service(main);
         rig.settle(start);
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         // Applied: the buffer is in the track's list of returns, until the next lot of service.
-        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(7)));
+        assert_weight_written(&mut rig, other);
         assert_eq!(
             rig.conductor.track_lot(other).map(|lot| lot.returns.len()),
             Some(1)
@@ -210,11 +234,8 @@ fn applied_settings_go_back_to_the_service() {
 #[test]
 fn version_dated_at_first_unplanned_step_of_a_track_in_flight() {
     within(|| {
-        let (mut rig, main, other) = two_tracks_of(
-            vec![write("trial.track.weight@other", 7)],
-            &[StepSystem::core(&HOLDER)],
-            false,
-        );
+        let (mut rig, main, other) =
+            two_tracks_of(vec![write_other()], &[StepSystem::core(&HOLDER)], false);
         let start = rig.conductor.time();
         rig.play_steps(start, 0, 3);
         // The second track takes a lot of three steps, 3 to 5, and is held in its first.
@@ -241,17 +262,7 @@ fn version_dated_at_first_unplanned_step_of_a_track_in_flight() {
         rig.settle(now);
         // Dated at the first step the lot in flight had not planned: 6, never 3.
         assert_eq!(rig.track_clock(other).next_tick(), TickIndex(6));
-        let dated = rig
-            .conductor
-            .track_lot(other)
-            .map(|lot| waiting(&mut lot.mailbox));
-        assert_eq!(
-            dated.map(|seen| seen.iter().map(|(_, at)| *at).collect::<Vec<_>>()),
-            Some(vec![TickIndex(6)])
-        );
-        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(0)));
-        rig.settle(start.saturating_add(NanoDuration(6 * STEP_120)));
-        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(7)));
+        assert_waits_until(&mut rig, other, start, 6);
     });
 }
 
@@ -299,11 +310,8 @@ fn default_main_track_is_the_first_main_one() {
 #[test]
 fn main_track_change_keeps_settings_served() {
     within(|| {
-        let (mut rig, _, other) = two_tracks_of(
-            vec![write("trial.track.weight@other", 7)],
-            &[StepSystem::core(&SECOND)],
-            true,
-        );
+        let (mut rig, _, other) =
+            two_tracks_of(vec![write_other()], &[StepSystem::core(&SECOND)], true);
         assert!(rig.conductor.set_main_track(other).is_ok());
         // The lot of service of the new main track carries the settings service: the write
         // waiting makes its version, applied by the next step of the track.
@@ -311,7 +319,7 @@ fn main_track_change_keeps_settings_served() {
         let start = rig.conductor.time();
         rig.settle(start);
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
-        assert_eq!(weight(&mut rig, other), Some(SettingValue::Unsigned(7)));
+        assert_weight_written(&mut rig, other);
     });
 }
 
@@ -333,13 +341,7 @@ fn global_version_dated_for_each_track() {
         // One buffer of the global version for each track, each dated at its own first step
         // not planned: the main track's waits for its next step; the paused track's, dated at
         // the step it is paused at, is applied by its lot of no step at once.
-        let in_main = rig
-            .conductor
-            .track_lot(main)
-            .map(|lot| waiting(&mut lot.mailbox))
-            .unwrap_or_default();
-        assert_eq!(in_main.len(), 1);
-        assert_eq!(in_main.first().map(|(_, at)| *at), Some(main_next));
+        assert_eq!(dated(&mut rig, main), Some(vec![main_next]));
         assert_ne!(main_next, TickIndex(1));
         assert_eq!(
             world_value(

@@ -20,8 +20,8 @@ use t3dd_module::{
 };
 
 /// Fixed (structure): the instant of a due of service already passed, which makes the host serve
-/// the module of the tests at each lot of service of the main track.
-const PASSED: Nanos = Nanos(0);
+/// a module of the tests at each lot of service of the main track.
+pub const PASSED: Nanos = Nanos(0);
 
 /// What the module of the tests does at each of its services: it reads the registry of commands
 /// its preparation was lent.

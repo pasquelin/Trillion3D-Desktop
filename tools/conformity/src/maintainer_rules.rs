@@ -3,7 +3,7 @@
 //! the conformity review of a lot refuses a change that cites none.
 //!
 //! They are not settings: a setting can be changed by a commit of a project file, and these
-//! lists would then let a lot weaken the rule they state (docs/design/workspace.md, §15.12).
+//! lists would then let a lot weaken the rule they state (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, §15.12).
 //! `xtask` reads the lists of the crate graph from here.
 
 /// Crates no member may depend on, whatever the kind of the dependency: the maths library
@@ -34,7 +34,7 @@ pub const EFFECT_CRATES: &[&str] = &["t3dd_effects", "t3dd_effects_render", "t3d
 
 /// The files that pin a compiler, relative to the root of the repository: the one of the
 /// root only (DEC-118). The web export tool, which may pin a nightly compiler of its own
-/// (DEC-212), adds its file here when its work package (P8b) places it.
+/// (DEC-212), adds its file here when its work package (P8) places it.
 pub const TOOLCHAIN_FILES: &[&str] = &["rust-toolchain.toml"];
 
 /// The dependencies the check of the licences of the projects of `bench/` leaves out: the maths

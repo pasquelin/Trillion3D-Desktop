@@ -1,5 +1,5 @@
 # The conformity check of the repository: provenance, languages, documentation, structure,
-# validation gate, vocabulary and clean code (docs/design/workspace.md, §15.7). A library, which
+# validation gate, vocabulary and clean code (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, §15.7). A library, which
 # `xtask` serves as the command `dev.conformity.check`, and a binary, `conformity-check`, which
 # the step `conformity` of tools/check.sh runs.
 #
@@ -16,11 +16,11 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
-# Tooling outside `crates/`: no layer, no design gate of its own (docs/design/workspace.md,
+# Tooling outside `crates/`: no layer, no design gate of its own (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md,
 # §15.7).
 [package.metadata.t3dd]
 chantier = "P1"
-design = "docs/design/workspace.md"
+design = "docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md"
 kind = "tool"
 
 [dependencies]
@@ -28,12 +28,12 @@ kind = "tool"
 # It depends on nothing of the engine either.
 bench-runner = { path = "../../bench/shared" }
 # The Rust of the repository read as tokens, comments and the text of literals left out, and
-# each attribute read as a meta item (docs/design/workspace.md, §15.7, §15.13). The option
+# each attribute read as a meta item (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, §15.7, §15.13). The option
 # `span-locations` keeps the line of each token, so that a refusal says it (amendment 15).
 syn = { workspace = true }
 proc-macro2 = { workspace = true, features = ["span-locations"] }
 # The manifests and the configurations of Cargo read as TOML: every form of a key is the same
-# key (docs/design/workspace.md, §15.7, §15.13).
+# key (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, §15.7, §15.13).
 toml_parser = { workspace = true }
 # The answer of the binary with `--json`.
 serde_json = { workspace = true }

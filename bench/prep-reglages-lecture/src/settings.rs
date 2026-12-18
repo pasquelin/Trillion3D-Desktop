@@ -9,7 +9,7 @@ use bench_runner::{
 use serde_json::{Value, json};
 
 /// The forms of the read, in the order of the demand
-/// (`docs/plan/P1-bancs-preparatoires/reglages.md`, « Seconde passe », « Formes »): the control
+/// (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/020-bancs-preparatoires-reglages.md`, « Seconde passe », « Formes »): the control
 /// first, the published copy second, then its rivals (`rules.rs` reads them by these places).
 pub const FORMS: [&str; 6] = [
     fields::R0,
@@ -31,7 +31,7 @@ const DEFAULT_RATE_HZ: u64 = 120;
 /// largest; pooled over the readers, more.
 const DEFAULT_PASSES: u64 = 100;
 /// The least kept passes of a series in a measure: the constraints of the second pass ask for a
-/// median of ten samples at least (`docs/plan/P1-bancs-preparatoires/core.md`, « Contraintes
+/// median of ten samples at least (`docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, « Contraintes
 /// communes de la seconde passe », which take those of « Contraintes communes »).
 const LEAST_PASSES: u64 = 10;
 /// The passes run and not kept at the start of each run of a series: they bring the column into

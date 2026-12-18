@@ -312,7 +312,7 @@ impl Component for Stance {
     // Marked per chunk unless the rollback is built, whatever the build gives a type that
     // says nothing.
     const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Stance>()
-        .predicted()
+        .predicted::<Stance>()
         .with_tracking(Tracking::Chunks);
 }
 

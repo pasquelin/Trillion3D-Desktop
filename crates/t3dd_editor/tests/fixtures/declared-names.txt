@@ -685,6 +685,7 @@ setting frame.pipeline.trim_keep_permille
 setting frame.publish.probe.bytes
 setting frame.publish.probe.min_gain_permille
 setting frame.publish.probe.rounds
+setting frame.publish.reserve_ticks
 setting frame.publish.threads
 setting frame.reload.max_pause_steps
 setting frame.reload.snapshot_max_permille
@@ -987,7 +988,10 @@ setting scene.documents.limit
 setting scene.edit.copy_kept_bytes
 setting scene.edit.projection_kept_rows
 setting scene.edit.step_arena_block_bytes
+setting scene.file.default_shard_count
+setting scene.file.shard_warn_bytes
 setting scene.index.roots
+setting scene.inline_array.max_values
 setting scene.load.max_reported_errors
 setting scene.load.memory_margin_fraction
 setting scene.load.on_error
@@ -997,6 +1001,9 @@ setting scene.load.resume
 setting scene.load.reveal
 setting scene.play.stable_ids
 setting scene.query.ancestor_window
+setting scene.save.migrate
+setting scene.save.snapshot_budget_fraction
+setting scene.save.snapshot_page_objects
 setting scene.source_key.max_bytes
 setting script.stop_on_error
 setting session.args_log_bytes

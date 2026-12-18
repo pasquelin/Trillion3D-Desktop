@@ -372,6 +372,20 @@ fn a_reserve_of_a_type_named_again_reserves_it_once() -> Outcome {
     Ok(())
 }
 
+/// Gives `entity` a `Spot` by a round of the deferred writer `writer`, applied at once.
+fn insert_spot_now(
+    world: &mut World,
+    writer: WriterId,
+    entity: EntityHandle,
+) -> Result<(), EcsError> {
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.insert(entity, Spot(9));
+    })?;
+    world.write_queued_now()?;
+    Ok(())
+}
+
 /// A type with a companion given by the deferred writer to an entity that has neither: one
 /// archetype, none between; a second time, none.
 #[test]
@@ -381,11 +395,7 @@ fn a_deferred_type_and_its_companion_make_one_archetype() -> Outcome {
     let (first, second) = (counted(&mut world)?, counted(&mut world)?);
     let before = archetypes(&world)?;
     for entity in [first, second] {
-        world.begin_writes(writer, 1)?;
-        world.write_deferred(writer, 0, 0, &mut |deferred| {
-            deferred.insert(entity, Spot(9));
-        })?;
-        world.write_queued_now()?;
+        insert_spot_now(&mut world, writer, entity)?;
         assert_eq!(archetypes(&world)?, before + 1);
     }
     assert!(world.has(second, type_key::<Mark>(&world)?)?);
@@ -405,11 +415,7 @@ fn a_deferred_type_and_its_companion_allocate_nothing() -> Outcome {
         &mut |world| counted(world).map(Some),
         &mut |world, entity| {
             let entity = entity.ok_or(EcsError::Stale)?;
-            world.begin_writes(writer, 1)?;
-            world.write_deferred(writer, 0, 0, &mut |deferred| {
-                deferred.insert(entity, Spot(9));
-            })?;
-            world.write_queued_now()?;
+            insert_spot_now(world, writer, entity)?;
             // The companion came with the type: the step measured is the one of both.
             if world.has(entity, mark)? {
                 Ok(())

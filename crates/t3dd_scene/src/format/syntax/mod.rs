@@ -23,6 +23,8 @@ pub use cut::{Blocks, cut_blocks};
 #[cfg(feature = "engine")]
 pub(crate) use cut::{cut_header, last_block_start};
 pub use events::SyntaxEvent;
+#[cfg(feature = "engine")]
+pub(crate) use read::SHARDS_KEY;
 pub use read::{
     KNOWN_CURVE_EDGES, KNOWN_CURVE_KINDS, RESERVED_HEAD_KEYS, RESERVED_INSTANCE_KEYS, SyntaxReader,
     read_source_tree,
@@ -30,4 +32,6 @@ pub use read::{
 pub use scan::{TypesUsed, scan_types};
 pub use tree::{Entry, LoadMode, ObjectNode, SourceTree, Table, TableKind, ValueShape};
 pub(crate) use write::SHARD_COUNT_REASON;
+#[cfg(feature = "engine")]
+pub(crate) use write::{SHARD_COUNT_MAX, SHARD_COUNT_MIN, is_shard_count};
 pub use write::{TreeWriter, shard_of, write_source_tree};

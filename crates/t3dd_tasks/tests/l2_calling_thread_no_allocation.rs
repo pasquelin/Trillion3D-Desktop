@@ -5,6 +5,8 @@
 //! allocator of t3dd_alloc sees every allocation of the process; one test in this program, so
 //! that no other test allocates while its window is open.
 
+#[path = "l2_common/frame_runners.rs"]
+mod frame_runners;
 #[path = "l2_common/machine.rs"]
 mod machine;
 
@@ -12,12 +14,13 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 use t3dd_base::test_support::{TEST_RUN_LIMIT, until_within};
 
+use frame_runners::{one_frame_worker_alone, service_runs_the_frame};
 use machine::{one_level, quiet_config};
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
-    AttachedRole, Band, CallingThread, Choice, CoreOccupancy, Count, Scheduler, SchedulerConfig,
-    TaskContext, TaskError, TaskKind, TaskPayload, calling_thread,
+    AttachedRole, Band, CallingThread, CoreOccupancy, Scheduler, TaskContext, TaskError, TaskKind,
+    TaskPayload, calling_thread,
 };
 
 t3dd_alloc::install_counting_allocator!();
@@ -124,16 +127,11 @@ fn calling_thread_allocates_nothing() {
 fn run() -> Result<[(&'static str, Readings); 4], TaskError> {
     let started = Instant::now();
     // A frame worker; the service never helps it.
-    let mut config = quiet_config();
-    config.frame_workers = Count::Set(1);
-    config.service_helps_frame = Choice::Off;
-    let scheduler = Scheduler::start(&config, &one_level(4))?;
+    let scheduler = Scheduler::start(&one_frame_worker_alone(), &one_level(4))?;
     read_on_a_worker(&scheduler, ON_FRAME_WORKER, started)?;
     drop(scheduler);
     // No frame worker: the worker of service runs the frame bands.
-    let mut config = SchedulerConfig::for_tests(0, 1);
-    config.service_helps_frame = Choice::On;
-    let scheduler = Scheduler::start(&config, &one_level(4))?;
+    let scheduler = Scheduler::start(&service_runs_the_frame(), &one_level(4))?;
     read_on_a_worker(&scheduler, ON_HELPING_SERVICE, started)?;
     // A task of the frame bound to this thread, attached as a participant, run at its pump.
     let mut me = scheduler

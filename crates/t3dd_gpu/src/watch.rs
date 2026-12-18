@@ -1868,6 +1868,149 @@ pub(crate) mod tests {
         t3dd_base::test_support::until_within(TEST_DEVICE_WAIT_LIMIT, TEST_PAUSE, &mut done)
     }
 
+    /// A thread of a test and the failure it names if it panicked.
+    struct OwnThread<T> {
+        /// The thread.
+        thread: thread::JoinHandle<T>,
+        /// The failure of the thread that panicked.
+        panicked: &'static str,
+    }
+
+    impl<T: Send + 'static> OwnThread<T> {
+        /// `body` on a thread of its own, that fails with `panicked` if it panics.
+        fn spawn(panicked: &'static str, body: impl FnOnce() -> T + Send + 'static) -> Self {
+            Self {
+                thread: thread::spawn(body),
+                panicked,
+            }
+        }
+
+        /// Whether the thread has ended.
+        fn is_finished(&self) -> bool {
+            self.thread.is_finished()
+        }
+
+        /// What the thread answered, or the failure of a thread that panicked.
+        fn join(self) -> Outcome<T> {
+            let panicked = self.panicked;
+            Ok(self.thread.join().map_err(|_| panicked)?)
+        }
+    }
+
+    /// `call` on `device`, on a thread of its own, that fails with `panicked` if it panics.
+    fn spawned_on<T: Send + 'static>(
+        device: &Arc<GpuDevice>,
+        panicked: &'static str,
+        call: impl FnOnce(&GpuDevice) -> T + Send + 'static,
+    ) -> OwnThread<T> {
+        let device = Arc::clone(device);
+        OwnThread::spawn(panicked, move || call(&device))
+    }
+
+    /// `call` on `device`, as a tool on a thread of its own.
+    fn on_own_thread<T: Send + 'static>(
+        device: &Arc<GpuDevice>,
+        call: impl FnOnce(&GpuDevice) -> T + Send + 'static,
+    ) -> OwnThread<T> {
+        spawned_on(device, "the tool panicked", call)
+    }
+
+    /// What `call` answers on `device` on a thread of the standard library of its own, or the
+    /// failure of a thread that panicked.
+    fn on_plain_thread<T: Send + 'static>(
+        device: &Arc<GpuDevice>,
+        call: impl FnOnce(&GpuDevice) -> T + Send + 'static,
+    ) -> Outcome<T> {
+        spawned_on(device, "the thread of the standard library panicked", call).join()
+    }
+
+    /// What `call` answers on `device` in a task of the frame band of `scheduler`, played by a
+    /// frame worker, within the bound of a wait of the tests.
+    fn on_frame_worker<T: Send + 'static>(
+        scheduler: &Scheduler,
+        device: &Arc<GpuDevice>,
+        call: impl FnOnce(&GpuDevice) -> T + Send + 'static,
+    ) -> Outcome<T> {
+        let (sender, receiver) = mpsc::channel();
+        let on_worker = Arc::clone(device);
+        scheduler.spawn_boxed(
+            Band::Frame,
+            TaskTraits::default(),
+            Box::new(move |_ctx| {
+                let _ = sender.send(call(&on_worker));
+            }),
+        )?;
+        Ok(receiver.recv_timeout(TEST_DEVICE_WAIT_LIMIT)?)
+    }
+
+    /// `call` on `device`, on a thread of its own, and the time it took.
+    fn timed_on_own_thread<T: Send + 'static>(
+        device: &Arc<GpuDevice>,
+        call: impl FnOnce(&GpuDevice) -> T + Send + 'static,
+    ) -> OwnThread<(T, Duration)> {
+        on_own_thread(device, |device| {
+            let start = Instant::now();
+            (call(device), start.elapsed())
+        })
+    }
+
+    /// An end of a service point on a thread of its own, held at `hold` while the guard lives:
+    /// the guard and the thread, once the end says in `held` that it stops there, or the failure
+    /// `stops` names.
+    #[track_caller]
+    fn end_held<'a>(
+        device: &Arc<GpuDevice>,
+        hold: &'a AtomicBool,
+        held: &AtomicBool,
+        stops: &str,
+    ) -> (Lift<'a>, OwnThread<()>) {
+        let holding = Lift::holding(hold);
+        let end = spawned_on(device, "the end panicked", GpuDevice::end_service_point);
+        assert!(until(|| held.load(Ordering::SeqCst)), "{stops}");
+        (holding, end)
+    }
+
+    /// A thread asleep until its wake handle is woken.
+    struct Sleeper {
+        /// Raised once the thread is woken.
+        woken: Arc<AtomicBool>,
+        /// The thread.
+        thread: OwnThread<()>,
+    }
+
+    impl Sleeper {
+        /// Whether the thread is woken within the bound of a step.
+        fn is_woken(&self) -> bool {
+            until(|| self.woken.load(Ordering::SeqCst))
+        }
+
+        /// The end of the thread, or the failure of a thread that panicked.
+        fn join(self) -> Outcome {
+            self.thread.join()
+        }
+    }
+
+    /// A thread that gives its wake handle, which `device` arms at `point`, then sleeps until
+    /// it is woken: a park that ends without a wake of the handle sleeps again.
+    fn armed_sleeper(device: &GpuDevice, point: TimelinePoint) -> Outcome<Sleeper> {
+        let woken = Arc::new(AtomicBool::new(false));
+        let (handle_out, handle_in) = mpsc::channel();
+        let thread = {
+            let woken = Arc::clone(&woken);
+            OwnThread::spawn("the sleeper panicked", move || {
+                let raised = Arc::new(AtomicBool::new(false));
+                let handle = t3dd_frame::test_support::flagged_wake_handle(Arc::clone(&raised));
+                let sent = handle_out.send(handle).is_ok();
+                while sent && !raised.load(Ordering::SeqCst) {
+                    thread::park();
+                }
+                woken.store(sent, Ordering::SeqCst);
+            })
+        };
+        device.arm_wake(point, &handle_in.recv_timeout(TEST_DEVICE_WAIT_LIMIT)?);
+        Ok(Sleeper { woken, thread })
+    }
+
     /// The waits for a value admitted now.
     fn admitted(device: &GpuDevice) -> u32 {
         device.watch.shared.tools.admitted.load(Ordering::SeqCst)
@@ -1918,18 +2061,9 @@ pub(crate) mod tests {
         let point = submitted(&device);
         let mut readings = Vec::new();
         // A frame worker.
-        let (sender, receiver) = mpsc::channel();
-        let on_worker = Arc::clone(&device);
-        scheduler.spawn_boxed(
-            Band::Frame,
-            TaskTraits::default(),
-            Box::new(move |_ctx| {
-                let _ = sender.send(both_waits(&on_worker));
-            }),
-        )?;
         readings.push((
             "a frame worker",
-            receiver.recv_timeout(TEST_DEVICE_WAIT_LIMIT)?,
+            on_frame_worker(&scheduler, &device, both_waits)?,
         ));
         // The conductor.
         let conductor =
@@ -1974,10 +2108,9 @@ pub(crate) mod tests {
         }
         // On a thread of the standard library, a value reached returns at once.
         reach(&device, point);
-        let on_plain = Arc::clone(&device);
-        let plain = thread::spawn(move || on_plain.wait_until(point, TEST_DEVICE_WAIT))
-            .join()
-            .map_err(|_| "the thread of the standard library panicked")?;
+        let plain = on_plain_thread(&device, move |device| {
+            device.wait_until(point, TEST_DEVICE_WAIT)
+        })?;
         assert_eq!(plain, Ok(()));
         drop(device);
         scheduler.stop();
@@ -2008,16 +2141,7 @@ pub(crate) mod tests {
         // The background region opened: a lease passes outside the threads of the image.
         let _ = device.serve_upload_ring(false);
         let before = device.last_submitted(device.queues().native(QueueRole::Main));
-        let (sender, receiver) = mpsc::channel();
-        let on_worker = Arc::clone(&device);
-        scheduler.spawn_boxed(
-            Band::Frame,
-            TaskTraits::default(),
-            Box::new(move |_ctx| {
-                let _ = sender.send(background_work(&on_worker));
-            }),
-        )?;
-        let in_frame = receiver.recv_timeout(TEST_DEVICE_WAIT_LIMIT)?;
+        let in_frame = on_frame_worker(&scheduler, &device, background_work)?;
         let refused = Some(codes::BACKGROUND_IN_FRAME);
         assert_eq!(
             in_frame,
@@ -2028,10 +2152,7 @@ pub(crate) mod tests {
         assert_eq!(device.last_submitted(main), before, "nothing encoded");
         // On a thread of the standard library, each passes; the wait for a service point ends
         // at its deadline, which is not a failure.
-        let on_plain = Arc::clone(&device);
-        let plain = thread::spawn(move || background_work(&on_plain))
-            .join()
-            .map_err(|_| "the thread of the standard library panicked")?;
+        let plain = on_plain_thread(&device, background_work)?;
         assert_eq!(plain, [None; 4]);
         drop(device);
         scheduler.stop();
@@ -2128,16 +2249,12 @@ pub(crate) mod tests {
         let device = watched(&DeviceOptions::default(), &scheduler)?;
         // Reached on another thread before its deadline: it returns then.
         let point = submitted(&device);
-        let tool = {
-            let device = Arc::clone(&device);
-            thread::spawn(move || {
-                let start = Instant::now();
-                (device.wait_until(point, TEST_DEVICE_WAIT), start.elapsed())
-            })
-        };
+        let tool = timed_on_own_thread(&device, move |device| {
+            device.wait_until(point, TEST_DEVICE_WAIT)
+        });
         assert!(until(|| admitted(&device) == 1), "the wait is admitted");
         reach(&device, point);
-        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        let (result, took) = tool.join()?;
         assert_eq!(result, Ok(()));
         assert!(
             took < TEST_DEVICE_WAIT_LIMIT,
@@ -2184,13 +2301,9 @@ pub(crate) mod tests {
         let scheduler = scheduler()?;
         let device = watched(&options(1, GpuWatchSettings::HANG_MS_DEFAULT), &scheduler)?;
         let first = submitted(&device);
-        let tool = {
-            let device = Arc::clone(&device);
-            thread::spawn(move || {
-                let start = Instant::now();
-                (device.wait_until(first, TEST_DEVICE_WAIT), start.elapsed())
-            })
-        };
+        let tool = timed_on_own_thread(&device, move |device| {
+            device.wait_until(first, TEST_DEVICE_WAIT)
+        });
         assert!(
             until(|| admitted(&device) == 1),
             "the first wait is admitted"
@@ -2211,29 +2324,16 @@ pub(crate) mod tests {
         assert_eq!(device.value_waits_refused(), 1);
         // An arm of the image takes no place of the box.
         let armed = submitted(&device);
-        let woken = Arc::new(AtomicBool::new(false));
-        let (handle_out, handle_in) = mpsc::channel();
-        let sleeper = {
-            let woken = Arc::clone(&woken);
-            thread::spawn(move || {
-                let sent = handle_out.send(WakeHandle::of_current_thread());
-                thread::park();
-                woken.store(sent.is_ok(), Ordering::SeqCst);
-            })
-        };
-        device.arm_wake(armed, &handle_in.recv_timeout(TEST_DEVICE_WAIT_LIMIT)?);
+        let sleeper = armed_sleeper(&device, armed)?;
         reach(&device, armed);
-        assert!(
-            until(|| woken.load(Ordering::SeqCst)),
-            "the handle is woken"
-        );
-        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        assert!(sleeper.is_woken(), "the handle is woken");
+        let (result, took) = tool.join()?;
         assert_eq!(result, Ok(()));
         assert!(
             took < TEST_DEVICE_WAIT_LIMIT,
             "woken before its deadline: {took:?}"
         );
-        sleeper.join().map_err(|_| "the sleeper panicked")?;
+        sleeper.join()?;
         // Its place given back: a third wait is admitted, and lapses at its deadline.
         let third = submitted(&device);
         let admitted_again = until(|| {
@@ -2282,10 +2382,9 @@ pub(crate) mod tests {
         let scheduler = scheduler()?;
         let device = watched(&options(1, HANG_MS_LOWEST), &scheduler)?;
         let point = submitted(&device);
-        let tool = {
-            let device = Arc::clone(&device);
-            thread::spawn(move || device.wait_until(point, TEST_DEVICE_WAIT))
-        };
+        let tool = on_own_thread(&device, move |device| {
+            device.wait_until(point, TEST_DEVICE_WAIT)
+        });
         assert!(until(|| admitted(&device) == 1), "the wait is admitted");
         // The watcher ends, cut, its value not reached: it wakes the tool and gives its place
         // back, which no one would serve any more. Held before it writes its end, as when it
@@ -2304,7 +2403,7 @@ pub(crate) mod tests {
             "the place of the wait is given back as the watcher ends"
         );
         assert!(held, "the watcher stops before its end");
-        assert_eq!(joined.map_err(|_| "the tool panicked")?, Ok(()));
+        assert_eq!(joined?, Ok(()));
         assert!(
             took < TEST_DEVICE_WAIT_LIMIT / 2,
             "seen within a hang: {took:?}"
@@ -2320,16 +2419,12 @@ pub(crate) mod tests {
         // its value reached long before its deadline.
         let device = Arc::new(device(&options(1, HANG_MS_LOWEST)));
         let point = submitted(&device);
-        let tool = {
-            let device = Arc::clone(&device);
-            thread::spawn(move || {
-                let start = Instant::now();
-                (device.wait_until(point, TEST_DEVICE_WAIT), start.elapsed())
-            })
-        };
+        let tool = timed_on_own_thread(&device, move |device| {
+            device.wait_until(point, TEST_DEVICE_WAIT)
+        });
         thread::sleep(SHORT);
         reach(&device, point);
-        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        let (result, took) = tool.join()?;
         assert_eq!(result, Ok(()));
         assert!(
             took < TEST_DEVICE_WAIT_LIMIT / 2,
@@ -2342,17 +2437,13 @@ pub(crate) mod tests {
     fn a_tool_wakes_at_the_next_service_point() -> Outcome {
         let device = Arc::new(device(&DeviceOptions::default()));
         // A service point ends: the thread that waits for it returns `true` before its deadline.
-        let tool = {
-            let device = Arc::clone(&device);
-            thread::spawn(move || {
-                let start = Instant::now();
-                (device.wait_service_point(TEST_DEVICE_WAIT), start.elapsed())
-            })
-        };
+        let tool = timed_on_own_thread(&device, move |device| {
+            device.wait_service_point(TEST_DEVICE_WAIT)
+        });
         let services = || !device.watch.shared.tools.services.is_empty();
         assert!(until(services), "the wait is in the box");
         device.end_service_point();
-        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        let (result, took) = tool.join()?;
         assert_eq!(result, Ok(true));
         assert!(
             took < TEST_DEVICE_WAIT_LIMIT,
@@ -2381,35 +2472,28 @@ pub(crate) mod tests {
     fn a_tool_woken_by_the_end_it_counted_waits_for_the_next() -> Outcome {
         let device = Arc::new(device(&DeviceOptions::default()));
         let tools = &device.watch.shared.tools;
-        let holding = Lift::holding(&tools.hold_before_wakes);
-        let first = {
-            let device = Arc::clone(&device);
-            thread::spawn(move || device.end_service_point())
-        };
-        assert!(
-            until(|| tools.held_before_wakes.load(Ordering::SeqCst)),
-            "the end stops with its count raised"
+        let (holding, first) = end_held(
+            &device,
+            &tools.hold_before_wakes,
+            &tools.held_before_wakes,
+            "the end stops with its count raised",
         );
-        let tool = {
-            let device = Arc::clone(&device);
-            thread::spawn(move || {
-                let start = Instant::now();
-                (device.wait_service_point(TEST_DEVICE_WAIT), start.elapsed())
-            })
-        };
+        let tool = timed_on_own_thread(&device, move |device| {
+            device.wait_service_point(TEST_DEVICE_WAIT)
+        });
         assert!(
             until(|| !tools.services.is_empty()),
             "the wait is in the box"
         );
         drop(holding);
         // The end emptied the box: a thread in it now went back after its wake.
-        first.join().map_err(|_| "the end panicked")?;
+        first.join()?;
         assert!(
             until(|| !tools.services.is_empty()),
             "the wait woken by the end it counted goes back into the box"
         );
         device.end_service_point();
-        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        let (result, took) = tool.join()?;
         assert_eq!(result, Ok(true));
         assert!(
             took < TEST_DEVICE_WAIT_LIMIT,
@@ -2448,20 +2532,17 @@ pub(crate) mod tests {
     fn an_end_takes_out_only_the_threads_it_found() -> Outcome {
         let device = Arc::new(device(&DeviceOptions::default()));
         let tools = &device.watch.shared.tools;
-        let holding = Lift::holding(&tools.hold_in_wakes);
-        let end = {
-            let device = Arc::clone(&device);
-            thread::spawn(move || device.end_service_point())
-        };
-        assert!(
-            until(|| tools.held_in_wakes.load(Ordering::SeqCst)),
-            "the end stops with an empty box found"
+        let (holding, end) = end_held(
+            &device,
+            &tools.hold_in_wakes,
+            &tools.held_in_wakes,
+            "the end stops with an empty box found",
         );
         for _ in 0..2 {
             assert!(tools.services.push(thread::current()).is_ok());
         }
         drop(holding);
-        end.join().map_err(|_| "the end panicked")?;
+        end.join()?;
         assert_eq!(
             tools.services.len(),
             2,
@@ -2477,35 +2558,25 @@ pub(crate) mod tests {
     fn a_tool_wait_ends_at_its_deadline_during_an_emptying() -> Outcome {
         let device = Arc::new(device(&DeviceOptions::default()));
         let tools = &device.watch.shared.tools;
-        let holding = Lift::holding(&tools.hold_in_wakes);
-        let end = {
-            let device = Arc::clone(&device);
-            thread::spawn(move || device.end_service_point())
-        };
-        assert!(
-            until(|| tools.held_in_wakes.load(Ordering::SeqCst)),
-            "the end stops as it empties the box"
+        let (holding, end) = end_held(
+            &device,
+            &tools.hold_in_wakes,
+            &tools.held_in_wakes,
+            "the end stops as it empties the box",
         );
-        let tool = {
-            let device = Arc::clone(&device);
-            thread::spawn(move || {
-                let start = Instant::now();
-                (
-                    device.wait_service_point(NanoDuration::from_duration(SHORT)),
-                    start.elapsed(),
-                )
-            })
-        };
+        let tool = timed_on_own_thread(&device, |device| {
+            device.wait_service_point(NanoDuration::from_duration(SHORT))
+        });
         assert!(
             until(|| tool.is_finished()),
             "the wait ends with the emptying held"
         );
-        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        let (result, took) = tool.join()?;
         assert_eq!(result, Ok(false));
         assert!(took >= SHORT, "{took:?} before its deadline");
         assert!(tools.services.is_empty(), "no place taken at the deadline");
         drop(holding);
-        end.join().map_err(|_| "the end panicked")?;
+        end.join()?;
         Ok(())
     }
 
@@ -2513,10 +2584,9 @@ pub(crate) mod tests {
     fn a_full_service_wait_box_refuses() -> Outcome {
         // The box full: refused at once, never the answer of a deadline passed, counted.
         let device = Arc::new(device_of_one_waiter());
-        let tool = {
-            let device = Arc::clone(&device);
-            thread::spawn(move || device.wait_service_point(TEST_DEVICE_WAIT))
-        };
+        let tool = on_own_thread(&device, |device| {
+            device.wait_service_point(TEST_DEVICE_WAIT)
+        });
         assert!(until(|| !device.watch.shared.tools.services.is_empty()));
         let start = Instant::now();
         let refused = refusal(device.wait_service_point(TEST_DEVICE_WAIT));
@@ -2541,7 +2611,7 @@ pub(crate) mod tests {
         );
         assert_eq!(ended.map_err(|error| error.code()), Err(codes::TABLE_FULL));
         device.end_service_point();
-        assert_eq!(tool.join().map_err(|_| "the tool panicked")?, Ok(true));
+        assert_eq!(tool.join()?, Ok(true));
         Ok(())
     }
 
@@ -2579,27 +2649,17 @@ pub(crate) mod tests {
         let scheduler = scheduler()?;
         let device = watched(&options(1, HANG_MS_HIGHEST), &scheduler)?;
         let [first, second, _] = three_held(&device);
-        let woken = Arc::new(AtomicBool::new(false));
-        let (handle_out, handle_in) = mpsc::channel();
-        let sleeper = {
-            let woken = Arc::clone(&woken);
-            thread::spawn(move || {
-                let sent = handle_out.send(WakeHandle::of_current_thread());
-                thread::park();
-                woken.store(sent.is_ok(), Ordering::SeqCst);
-            })
-        };
-        device.arm_wake(first, &handle_in.recv_timeout(TEST_DEVICE_WAIT_LIMIT)?);
+        let sleeper = armed_sleeper(&device, first)?;
         // The arm wakes the wait: the watcher takes the first value, long before a hang.
         let takes_the_first = until(|| publishes(&device, first));
         assert!(takes_the_first, "the watcher waits for the value armed");
         reach(&device, first);
         assert!(
-            until(|| woken.load(Ordering::SeqCst)),
+            sleeper.is_woken(),
             "the handle is woken at its value, before the second and before a hang"
         );
         assert!(!device.reached(second), "the second is not reached");
-        sleeper.join().map_err(|_| "the sleeper panicked")?;
+        sleeper.join()?;
         drop(device);
         scheduler.stop();
         Ok(())
@@ -2611,16 +2671,12 @@ pub(crate) mod tests {
         let device = watched(&options(2, HANG_MS_HIGHEST), &scheduler)?;
         let [first, _, held] = three_held(&device);
         // A wait of a tool for a lower value: served at its value, long before a hang.
-        let tool = {
-            let device = Arc::clone(&device);
-            thread::spawn(move || {
-                let start = Instant::now();
-                (device.wait_until(first, TEST_DEVICE_WAIT), start.elapsed())
-            })
-        };
+        let tool = timed_on_own_thread(&device, move |device| {
+            device.wait_until(first, TEST_DEVICE_WAIT)
+        });
         assert!(until(|| admitted(&device) == 1), "the wait is admitted");
         reach(&device, first);
-        let (result, took) = tool.join().map_err(|_| "the tool panicked")?;
+        let (result, took) = tool.join()?;
         assert_eq!(result, Ok(()));
         assert!(
             took < TEST_DEVICE_WAIT_LIMIT,
@@ -2665,24 +2721,14 @@ pub(crate) mod tests {
             role: QueueRole::Main,
             value: held.value + 1,
         };
-        let woken = Arc::new(AtomicBool::new(false));
-        let (handle_out, handle_in) = mpsc::channel();
-        let sleeper = {
-            let woken = Arc::clone(&woken);
-            thread::spawn(move || {
-                let sent = handle_out.send(WakeHandle::of_current_thread());
-                thread::park();
-                woken.store(sent.is_ok(), Ordering::SeqCst);
-            })
-        };
-        device.arm_wake(beyond, &handle_in.recv_timeout(TEST_DEVICE_WAIT_LIMIT)?);
+        let sleeper = armed_sleeper(&device, beyond)?;
         assert!(
-            until(|| woken.load(Ordering::SeqCst)),
+            sleeper.is_woken(),
             "the handle is woken at once, before its value is even submitted"
         );
         assert!(device.watch.served(), "the watcher still watches");
         assert!(!device.reached(held), "the card still holds the value");
-        sleeper.join().map_err(|_| "the sleeper panicked")?;
+        sleeper.join()?;
         reach(&device, held);
         drop(device);
         scheduler.stop();

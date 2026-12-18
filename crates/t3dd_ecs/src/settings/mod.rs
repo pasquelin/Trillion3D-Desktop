@@ -37,11 +37,15 @@ pub(crate) use world::{CACHED_TYPES_MOST, REFERENCE_DEPTH_MOST};
 
 /// The sets of the domain `ecs` a host inscribes, the one list the facade and the editor read
 /// (DEC-265): the world's (`EcsSettings::SETS`, in the order of its fields), then the
-/// placement's, which every world reads (docs/design/ecs.md amendment 46 point 2).
+/// placement's, which every world reads (docs/design/ecs.md amendment 46 point 2), then, with
+/// the option `rollback`, the going back's (amendment 75 point 6).
 pub fn inscribed_sets() -> impl Iterator<Item = &'static SettingSetDecl> {
-    EcsSettings::SETS
+    let sets = EcsSettings::SETS
         .iter()
         .copied()
-        .chain([EcsSpatialSettings::DECL])
+        .chain([EcsSpatialSettings::DECL]);
+    #[cfg(feature = "rollback")]
+    let sets = sets.chain([crate::rollback::EcsRollbackSettings::DECL]);
+    sets
 }
 pub(crate) use world::{CACHED_TYPES_SETTING, JUDGED_ROOM_SETTING};

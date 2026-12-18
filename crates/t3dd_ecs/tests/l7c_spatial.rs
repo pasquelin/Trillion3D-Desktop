@@ -4,6 +4,9 @@
 //! declaration says; the setting of the passes taken at a reload; the rules of `ecs.spatial.*`
 //! taken from the copies of the settings.
 
+#[path = "common/passes_refused.rs"]
+mod passes_refused;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -24,6 +27,7 @@ use t3dd_settings::{
     FactSet, PublishTarget, SettingValue, SettingsBatch, SettingsBuilder, VersionOut,
 };
 
+use passes_refused::assert_passes_refused;
 use t3dd_base::test_support::Outcome;
 
 /// A placement at `x` on the first axis, turned by `turn` radians.
@@ -342,14 +346,7 @@ fn a_passes_setting_takes_effect_at_a_reload() -> Outcome {
         .passes_setting(index)
         .err()
         .ok_or("refused")?;
-    assert_eq!(
-        t3dd_base::HasErrorCode::code(&refused),
-        t3dd_ecs::codes::PASSES_REFUSED
-    );
-    assert!(
-        refused.to_string().contains("takes effect at a reload"),
-        "{refused}"
-    );
+    assert_passes_refused(&refused, "takes effect at a reload");
     assert!(SPREAD_AT_A_RELOAD.passes_setting(index)?.is_some());
     Ok(())
 }

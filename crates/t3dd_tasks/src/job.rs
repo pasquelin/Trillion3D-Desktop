@@ -1187,8 +1187,14 @@ fn post_token(shared: &Shared, place: u32, generation: u64, by: PostedBy) {
     post_background(shared, shelf, token, place as usize, by.tells(shelf));
 }
 
-/// Takes a free place of `free` and gives it the traits of its job; the reserve full, `None`.
-fn claim(shared: &Shared, free: &BoundedQueue<u32>, traits: JobTraits) -> Option<(u32, u64)> {
+/// Takes a free place of `free` and gives it the traits of its job: the place, its number and
+/// the generation of its job, the one lookup of the place its caller starts from; the reserve
+/// full, `None`.
+fn claim<'a>(
+    shared: &'a Shared,
+    free: &BoundedQueue<u32>,
+    traits: JobTraits,
+) -> Option<(&'a JobPlace, u32, u64)> {
     let JobTraits {
         priority,
         blocking,
@@ -1217,7 +1223,7 @@ fn claim(shared: &Shared, free: &BoundedQueue<u32>, traits: JobTraits) -> Option
     held.indivisible.store(indivisible, Ordering::Relaxed);
     held.preparation
         .store(preparation && indivisible && !blocking, Ordering::Relaxed);
-    Some((place, generation))
+    Some((held, place, generation))
 }
 
 /// Drops every job in steps still in the table: the stop of the scheduler, once its workers
@@ -1285,6 +1291,24 @@ fn put_work(held: &JobPlace, work: Work) {
 fn start(shared: &Shared, held: &JobPlace, place: u32, generation: u64, work: Work) {
     put_work(held, work);
     requeue(shared, held, place, generation, PostedBy::Other);
+}
+
+/// Takes a free place of `free` for `job`, a job in steps with `traits`, and posts its first
+/// step: the one writing of the start of a job in steps (`spawn_stepped`, and the place of the
+/// jobs of the commands the tests start one in).
+///
+/// # Errors
+///
+/// `task.job_table_full`.
+fn claim_and_start(
+    shared: &Shared,
+    free: &BoundedQueue<u32>,
+    traits: JobTraits,
+    job: Box<dyn SteppedJob>,
+) -> Result<JobHandle, TaskError> {
+    let (held, place, generation) = claim(shared, free, traits).ok_or(TaskError::JobTableFull)?;
+    start(shared, held, place, generation, Work::Stepped(job));
+    Ok(JobHandle { place, generation })
 }
 
 /// Ends the job of `place` as `ending`: its place is free again, its end kept for its handle
@@ -1761,10 +1785,8 @@ impl BackgroundRunner for JobRunner {
             indivisible: false,
             preparation: false,
         };
-        let Some((place, generation)) = claim(shared, &shared.jobs.free_command, traits) else {
-            return Err(refuse(job, TaskError::JobTableFull));
-        };
-        let Some(held) = shared.jobs.place(place) else {
+        let Some((held, place, generation)) = claim(shared, &shared.jobs.free_command, traits)
+        else {
             return Err(refuse(job, TaskError::JobTableFull));
         };
         held.command_job
@@ -1819,11 +1841,7 @@ pub(crate) fn spawn_in_command_place(
         indivisible: false,
         preparation: false,
     };
-    let (place, generation) =
-        claim(shared, &shared.jobs.free_command, traits).ok_or(TaskError::JobTableFull)?;
-    let held = shared.jobs.place(place).ok_or(TaskError::JobTableFull)?;
-    start(shared, held, place, generation, Work::Stepped(job));
-    Ok(JobHandle { place, generation })
+    claim_and_start(shared, &shared.jobs.free_command, traits, job)
 }
 
 /// What starts the jobs in steps of the engine (amendment 21 point 6): clonable, it holds the
@@ -1890,11 +1908,7 @@ pub(crate) fn spawn_stepped(
     if traits.blocking && shared.family_size(Family::Service) == 0 {
         return Err(TaskError::BlockingWithoutWorker);
     }
-    let (place, generation) =
-        claim(shared, &shared.jobs.free_stepped, traits).ok_or(TaskError::JobTableFull)?;
-    let held = shared.jobs.place(place).ok_or(TaskError::JobTableFull)?;
-    start(shared, held, place, generation, Work::Stepped(job));
-    Ok(JobHandle { place, generation })
+    claim_and_start(shared, &shared.jobs.free_stepped, traits, job)
 }
 
 /// Cancels the job of `handle` on `shared` (`JobSpawner::cancel_job`, `TaskOpener::cancel_job`):

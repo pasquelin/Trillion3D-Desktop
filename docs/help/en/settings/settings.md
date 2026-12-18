@@ -218,8 +218,13 @@ filled in with the key. A default that follows a rule reads a family by its pref
 - `--fact name=value` replaces a fact of the machine, to try another kind of machine;
   `name=null` takes it away. The levels of the cores, `cpu.levels`, are written as an array of
   objects, each with `name`, `available`, `max`, `l1d_bytes`, `l2_bytes` and `cores_per_l2`,
-  and optionally `frame_workers`, the workers of the frame loop on that level (0 when left out,
-  at most `max`):
+  and optionally `frame_workers`, the workers of the frame loop on that level (at most `max`).
+  In a host that runs the frame loop, the engine writes `frame_workers` itself, from the workers
+  its scheduler placed on each level, at the start and whenever they change; levels given
+  without `frame_workers` (or with 0 on every level) are filled this way, on the levels given.
+  Give `frame_workers` above 0 on one level at least and the counts given win: the engine never
+  writes them over. Two levels given under one name are refused (`engine.fact_invalid`). Levels
+  given are never read again from the machine (`task.topology.reread` answers `asked: false`):
   `--fact 'cpu.levels=[{"name": "big", "available": 4, "max": 4, "l1d_bytes": 65536,
   "l2_bytes": 4194304, "cores_per_l2": 4, "frame_workers": 3}]'`. `setting.fact.list` gives
   each fact in the form `--fact` reads, `frame_workers` included: given back to `--fact`, it

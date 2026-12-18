@@ -10,7 +10,7 @@ use t3dd_command::{Status, codes};
 
 use super::*;
 use crate::build_time::series::{SeriesOptions, replay_arguments as series_replay};
-use crate::build_time::{CargoColor, DEFAULT_PROFILE, Measure, Options, Seed, replay_arguments};
+use crate::build_time::{CargoColor, Measure, Options, replay_arguments};
 use crate::error::{Error, Result};
 use crate::settings::{MachineWaitArgs, MachineWatchArgs};
 use crate::words::action;
@@ -181,7 +181,7 @@ fn parity_faults(registry: &Registry, catalog: &Value, help_text: &str) -> Vec<S
 
 /// Every command of the tool reaches every surface of the tool: its catalogue, its help, its
 /// gate; and the check of parity refuses a catalogue that lacks one. Run by the
-/// `command-parity` step (docs/design/workspace.md §15.8, request D2).
+/// `command-parity` step (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md §15.8, request D2).
 #[test]
 #[ignore = "run by the command-parity step"]
 fn parity_dev_commands_reach_every_surface_of_the_tool() -> Result<()> {
@@ -231,7 +231,6 @@ fn a_persist_command_runs_as_a_job_to_its_end() -> Result<()> {
         "dev.build_time.run_series",
         "dev.crate_skeleton.create",
         "dev.crate_map.generate",
-        "dev.spec_index.generate",
     ] {
         let effect = tool
             .registry
@@ -297,7 +296,6 @@ fn the_catalogue_holds_every_command_of_the_domain_dev() -> Result<()> {
         "dev.math_api.check",
         "dev.math_usage.measure",
         "dev.settings_coverage.check",
-        "dev.spec_index.generate",
         "dev.target.check",
     ] {
         assert!(names.contains(&name), "{name}");
@@ -647,8 +645,8 @@ fn the_conformity_check_answers_its_report() -> Result<()> {
     // The threads that read the files, as the program says them.
     assert_eq!(answer["result"]["threads"], 1, "{answer}");
     // Whether the repository conforms is the step `conformity`'s business, not this test's: a
-    // design amended while its crate has code fails there. Here, the answer is well formed and
-    // its status says its verdict.
+    // design not validated while its crate has code fails there. Here, the answer is well formed
+    // and its status says its verdict.
     let passed = answer["result"]["passed"].as_bool();
     assert!(passed.is_some(), "{answer}");
     assert_eq!(
@@ -1075,25 +1073,14 @@ fn an_error_of_the_tool_is_answered_with_its_status_and_its_reason() {
 #[test]
 fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
     let options = Options {
-        measure: Measure::Incremental,
         trials: std::num::NonZeroUsize::MIN,
-        profile: DEFAULT_PROFILE.to_owned(),
         // The measure reads the leaf: the replay spells out the crate it planned.
         modified_crate: None,
         allow_dependents: true,
-        build_directory: None,
-        keep_build_directory: false,
         cargo_color: CargoColor::Always,
         trial_timeout: std::num::NonZeroU64::new(30),
-        seed: Seed::None,
         cargo_arguments: vec!["--package".to_owned(), "leaf".to_owned()],
-        failed_log_lines: crate::settings::BuildTimeSettings::default().shown_log_lines(),
-        log_read_chunk_bytes: crate::settings::BuildTimeSettings::default().log_chunk()?,
-        stop_reads: crate::settings::BuildTimeSettings::default().stop_tries()?,
-        stop_read_pause: crate::settings::BuildTimeSettings::default().stop_read_pause(),
-        stop_rounds: crate::settings::BuildTimeSettings::default().stop_round_count()?,
-        #[cfg(unix)]
-        frozen_poll: crate::settings::BuildTimeSettings::default().frozen_poll()?,
+        ..crate::settings::BuildTimeSettings::default().measure_options(Measure::Incremental)?
     };
     let arguments = replay_arguments(&options, Some("leaf"), "target/b", None);
     assert_eq!(arguments["mode"], "incremental");
@@ -1241,7 +1228,7 @@ fn load_limit(text: &str) -> MachineWaitArgs {
 
 /// The replay of a series spells out its name, its folder, whether it is a trial, and every
 /// setting of the machine side it read: the load limit as the rule `auto` when it took its
-/// default, derived on the machine that runs it (docs/design/workspace.md §15.12, §15.19).
+/// default, derived on the machine that runs it (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md §15.12, §15.19).
 #[test]
 fn the_replay_of_a_series_spells_out_its_machine_side() -> Result<()> {
     let args = build_time::SeriesArgs {

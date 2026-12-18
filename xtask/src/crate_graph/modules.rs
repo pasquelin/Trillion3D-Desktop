@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use t3dd_command::grammar;
 
-use crate::workspace::{DependencyKind, Workspace};
+use crate::workspace::{DependencyKind, Workspace, reached};
 
 use super::justification::Sections;
 use super::maintainer_rules::MECHANIC_CRATES;
@@ -36,7 +36,7 @@ pub const FACT_LONGEST_NAME: usize = t3dd_base::NAME_MAX_BYTES;
 /// `packages` are the members, as their manifests declare them; `sections` finds the sections
 /// the justifications name. The domains of the foundation, of the tool `t3dd` and of the
 /// tooling, and the domains reserved for a module, are those the command registry publishes
-/// (`t3dd_command::grammar`, request D4 of docs/design/workspace.md §15.16): one list, no
+/// (`t3dd_command::grammar`, request D4 of docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md §15.16): one list, no
 /// copy.
 pub fn check(
     workspace: &Workspace,
@@ -232,17 +232,7 @@ fn check_socle(workspace: &Workspace, packages: &[Package], violations: &mut Vec
         }
     }
     for start in (0..members.len()).filter(|&index| kind_of(index, KIND_SOCLE)) {
-        let mut reached = vec![false; members.len()];
-        reached[start] = true;
-        let mut pending = vec![start];
-        while let Some(member) = pending.pop() {
-            for &following in &next[member] {
-                if !reached[following] {
-                    reached[following] = true;
-                    pending.push(following);
-                }
-            }
-        }
+        let reached = reached(&next, &[start]);
         for (index, module) in members.iter().enumerate() {
             if reached[index] && kind_of(index, KIND_MODULE) {
                 violations.push(Violation::SocleDependsOnModule {

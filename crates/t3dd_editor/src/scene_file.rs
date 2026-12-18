@@ -554,7 +554,7 @@ fn parse(
     let context = DocumentRead {
         types,
         migrations,
-        limits: DocumentLimits::default(),
+        limits: t3dd_scene::save::SaveLimits::default().reading(DocumentLimits::default()),
     };
     document
         .read(text, &context, reader, &mut report)

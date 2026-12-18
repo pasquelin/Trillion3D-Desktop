@@ -1,9 +1,9 @@
 # Trillion3D Desktop
 
 Moteur de jeu en Rust, conçu pour être plus rapide, plus fluide et à plus faible latence
-qu'Unreal Engine. Le source d'Unreal 5.8 est une base d'étude et un point de comparaison :
+que l'app de référence. Le source de l'app de référence est une base d'étude et un point de comparaison :
 on le lit pour comprendre comment mieux faire, on ne fait jamais pareil, et rien dans le
-moteur ne porte un de ses noms. Ce qu'Unreal atteint est le minimum : le moteur doit
+moteur ne porte un de ses noms. Ce que l'app de référence atteint est le minimum : le moteur doit
 rendre plus d'images par seconde que lui, pour une image plus belle. Trillion3D, le moteur
 web du mainteneur, est la cible de l'export web, comme le serait une autre plateforme, et
 une source de notions : le moteur natif vise bien plus haut et garde ses propres noms.
@@ -11,14 +11,14 @@ une source de notions : le moteur natif vise bien plus haut et garde ses propres
 ## État
 
 **Préparation terminée et relue, aucun chantier commencé.** Le dépôt contient les règles,
-le plan en quinze chantiers, 27 specs de lecture d'Unreal, 9 études de Trillion3D et un
-workspace de 62 crates vides. Il ne contient encore aucune logique. Détail : [`docs/plan/ETAT.md`](docs/plan/ETAT.md).
+le plan en quinze chantiers, 27 specs de lecture de l'app de référence, 9 études de Trillion3D et un
+workspace de 62 crates vides. Il ne contient encore aucune logique. Détail : [`docs/specs/A-FAIRE-DANS-L-ORDRE.md`](docs/specs/A-FAIRE-DANS-L-ORDRE.md).
 
 ## Quatre règles
 
 1. **Lire, spécifier, concevoir — jamais traduire, jamais pareil.** Lecture → spec →
    design → STOP → code → mesures → rapport.
-2. **Toujours mieux qu'Unreal** : les seize défauts D1 à D16 évités, et une mesure qui
+2. **Toujours mieux que l'app de référence** : les seize défauts D1 à D16 évités, et une mesure qui
    le montre.
 3. **Tout est pilotable** : terminal, MCP, UTCP.
 4. **Tout est réglable** : rien n'est en dur, toute valeur a un défaut et se modifie.
@@ -33,9 +33,9 @@ privé. L'éditeur naît dès que le renderer existe, et grandit avec le moteur.
 
 | Tu es… | Lis |
 |--------|-----|
-| le mainteneur | [`docs/plan/plan-action.md`](docs/plan/plan-action.md), puis [`docs/plan/decisions.md`](docs/plan/decisions.md) |
-| un agent | [`AGENTS.md`](AGENTS.md), puis [`docs/plan/ETAT.md`](docs/plan/ETAT.md) |
-| curieux du projet | [`docs/00-brief.md`](docs/00-brief.md) |
+| le mainteneur | [`docs/regles/15-plan-d-action.md`](docs/regles/15-plan-d-action.md), puis [`docs/regles/13-decisions.md`](docs/regles/13-decisions.md) |
+| un agent | [`AGENTS.md`](AGENTS.md), puis [`docs/specs/A-FAIRE-DANS-L-ORDRE.md`](docs/specs/A-FAIRE-DANS-L-ORDRE.md) |
+| curieux du projet | [`docs/regles/00-brief.md`](docs/regles/00-brief.md) |
 
 ## Arborescence
 
@@ -49,7 +49,7 @@ docs/
   plan/                  plan d'action, état, décisions, risques, un brief par chantier
   agents/                un brief par rôle d'agent
   gabarits/              spec, design, rapport, banc
-  specs/                 ce que fait Unreal, système par système
+  specs/                 ce que fait l'app de référence, système par système
   references/            ce que fait Trillion3D : la cible web, et des notions
   help/                  la documentation technique, rangée par langue (en/ d'abord)
   design/                l'architecture Rust — à écrire, chantier par chantier

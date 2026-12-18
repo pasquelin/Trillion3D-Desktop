@@ -211,6 +211,19 @@ fn write_crate(root: &Path, fixture: &FixtureCrate) -> std::io::Result<()> {
     std::fs::write(directory.join("src/lib.rs"), fixture.library)
 }
 
+/// The manifest of the game at `game`, its text, and its line of the dependency on the facade,
+/// for a test that edits it by hand.
+pub fn facade_line(game: &Path) -> Outcome<(PathBuf, String, String)> {
+    let manifest = game.join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest)?;
+    let facade = text
+        .lines()
+        .find(|line| line.starts_with("t3dd_engine = "))
+        .ok_or("the dependency on the facade")?
+        .to_owned();
+    Ok((manifest, text, facade))
+}
+
 /// A test directory with the engine of the tests in `engine/` and its catalogue.
 pub struct Fixture {
     /// The test directory.

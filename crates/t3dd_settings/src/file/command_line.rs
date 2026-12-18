@@ -485,13 +485,9 @@ fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String>
     let (mut name, mut available, mut max) = (None, None, None);
     let (mut l1d_bytes, mut l2_bytes, mut cores_per_l2) = (None, None, None);
     let mut frame_workers = None;
-    for key in document.members(index) {
-        let (Some(key_token), Some(value)) =
-            (document.tokens.get(key), document.tokens.get(key + 1))
-        else {
-            return Err(format!("a level is an object with {}", level_keys_text()));
-        };
-        let written = document.text(key_token);
+    for member in document.entries(index) {
+        let value = member.value;
+        let written = document.text(member.key);
         let count = || match value.kind {
             JsonKind::Int(number) => u64::try_from(number).ok(),
             JsonKind::Unsigned(number) => Some(number),

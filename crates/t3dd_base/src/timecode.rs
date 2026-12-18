@@ -363,6 +363,22 @@ mod tests {
     /// `fixture_values_hold_by_counting_minutes`.
     const FIXTURE: &str = include_str!("../tests/fixtures/timecode.txt");
 
+    /// The rows of the public reference values, comments and blank lines left out: each line
+    /// with its five fields (rate, mode, index, days, text).
+    fn fixture_rows() -> Outcome<Vec<(&'static str, [&'static str; 5])>> {
+        FIXTURE
+            .lines()
+            .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+            .map(|line| {
+                let fields: Vec<&str> = line.split_whitespace().collect();
+                let &[rate, mode, index, days, written] = fields.as_slice() else {
+                    return Err(format!("a fixture line has five fields: {line}").into());
+                };
+                Ok((line, [rate, mode, index, days, written]))
+            })
+            .collect()
+    }
+
     fn time_format(num: u32, den: u32, drop_frame: bool) -> Result<TimecodeFormat, BaseError> {
         Ok(TimecodeFormat {
             rate: Rate::new(num, den)?,
@@ -448,14 +464,7 @@ mod tests {
         }
         // The public reference values.
         let mut lines = 0;
-        for line in FIXTURE
-            .lines()
-            .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
-        {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            let &[rate, mode, index, days, written] = fields.as_slice() else {
-                return Err(format!("a fixture line has five fields: {line}").into());
-            };
+        for (line, [rate, mode, index, days, written]) in fixture_rows()? {
             let drop_frame = mode == "drop";
             let format = TimecodeFormat {
                 rate: Rate::parse(rate)?,
@@ -522,14 +531,7 @@ mod tests {
         // minute holds 1800 images, and each of the next nine 1798.
         assert_eq!(index_by_counting_minutes("00:01:00;02", 0, 30, 2)?, 1800);
         assert_eq!(index_by_counting_minutes("00:10:00;00", 0, 30, 2)?, 17_982);
-        for line in FIXTURE
-            .lines()
-            .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
-        {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            let &[rate, mode, index, days, written] = fields.as_slice() else {
-                return Err(format!("a fixture line has five fields: {line}").into());
-            };
+        for (line, [rate, mode, index, days, written]) in fixture_rows()? {
             // Images per time code second, and numbers skipped per minute, by hand.
             let (per_second, skipped) = match (rate, mode) {
                 ("30000/1001", "drop") => (30, 2),

@@ -9,7 +9,7 @@ use t3dd_base::RawHandle;
 pub use t3dd_gpu_words::{AccessMask, PassKinds, StageMask};
 
 use crate::binding::{SamplerId, ViewId};
-use crate::memory::kinds::DeviceObject;
+use crate::memory::kinds::{DeviceObject, DeviceObjectKind};
 use crate::model::handles::{BufferId, HeapId, TextureId};
 use crate::queue::QueueRole;
 use crate::tape::format::{
@@ -275,45 +275,21 @@ const fn cut_words(cut: &SyncCut) -> u32 {
     }
 }
 
-/// The kinds of object a cut names, as their packed field, their rank, says them.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum ObjectKind {
-    Buffer,
-    Texture,
-    Heap,
-    View,
-    Sampler,
-}
-
-t3dd_base::define_choice_table!(pub(crate) ObjectKind {
-    Buffer,
-    Texture,
-    Heap,
-    View,
-    Sampler
-} read word);
-
 /// The kind of `object` as a word, and its handle.
 pub(crate) const fn object_word(object: DeviceObject) -> (u32, RawHandle) {
-    let (kind, raw) = match object {
-        DeviceObject::Buffer(id) => (ObjectKind::Buffer, id.raw()),
-        DeviceObject::Texture(id) => (ObjectKind::Texture, id.raw()),
-        DeviceObject::Heap(id) => (ObjectKind::Heap, id.raw()),
-        DeviceObject::View(id) => (ObjectKind::View, id.raw()),
-        DeviceObject::Sampler(id) => (ObjectKind::Sampler, id.raw()),
-    };
+    let (kind, raw) = object.kind_and_raw();
     (kind.word(), raw)
 }
 
 /// The object of kind `kind` and handle `raw`.
 pub(crate) fn object_of(kind: u32, raw: RawHandle) -> Option<DeviceObject> {
-    let kind = ObjectKind::from_word(kind)?;
+    let kind = DeviceObjectKind::from_word(kind)?;
     Some(match kind {
-        ObjectKind::Buffer => DeviceObject::Buffer(BufferId::from_raw(raw)),
-        ObjectKind::Texture => DeviceObject::Texture(TextureId::from_raw(raw)),
-        ObjectKind::Heap => DeviceObject::Heap(HeapId::from_raw(raw)),
-        ObjectKind::View => DeviceObject::View(ViewId::from_raw(raw)),
-        ObjectKind::Sampler => DeviceObject::Sampler(SamplerId::from_raw(raw)),
+        DeviceObjectKind::Buffer => DeviceObject::Buffer(BufferId::from_raw(raw)),
+        DeviceObjectKind::Texture => DeviceObject::Texture(TextureId::from_raw(raw)),
+        DeviceObjectKind::Heap => DeviceObject::Heap(HeapId::from_raw(raw)),
+        DeviceObjectKind::View => DeviceObject::View(ViewId::from_raw(raw)),
+        DeviceObjectKind::Sampler => DeviceObject::Sampler(SamplerId::from_raw(raw)),
     })
 }
 

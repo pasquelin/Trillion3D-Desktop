@@ -1,5 +1,5 @@
 //! The reading of one file of Rust: every numeric literal in the position of an expression that
-//! the rule of the hard-coded values refuses (docs/design/reglages.md §3.15, amendment 19), the
+//! the rule of the hard-coded values refuses (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md §3.15, amendment 19), the
 //! constants of a default or a bound of a setting it holds, the numeric build settings it
 //! declares (each call of `build_setting!`, its key and its variable), the modules of tests the
 //! file declares in other files, which the check leaves out, and, when it is asked, the sets
@@ -45,8 +45,8 @@ use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, BinOp, Expr, ExprLit, ImplItem, Item, ItemMod, Lit, Macro, Meta, Pat, Token,
-    TraitItem, Type, TypeArray, UnOp,
+    Attribute, BinOp, Expr, ExprLit, ImplItem, Item, ItemConst, ItemMod, ItemStatic, Lit, Macro,
+    Meta, Pat, Token, TraitItem, Type, TypeArray, UnOp,
 };
 
 use crate::crate_graph::test_support::TEST_SUPPORT;
@@ -1104,21 +1104,28 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                 visit::visit_item(self, item);
                 self.within.pop();
             }
-            Item::Const(constant) if !test_only(&constant.attrs) => {
+            // A constant and a static are read alike.
+            Item::Const(ItemConst {
+                attrs,
+                vis,
+                ident,
+                ty,
+                expr,
+                ..
+            })
+            | Item::Static(ItemStatic {
+                attrs,
+                vis,
+                ident,
+                ty,
+                expr,
+                ..
+            }) if !test_only(attrs) => {
                 let described = ConstantItem {
-                    attrs: &constant.attrs,
-                    seen: seen(&constant.vis),
-                    name: &constant.ident,
-                    single: single_literal(&constant.ty, Some(&constant.expr)),
-                };
-                self.in_constant(&described, |reader| visit::visit_item(reader, item));
-            }
-            Item::Static(constant) if !test_only(&constant.attrs) => {
-                let described = ConstantItem {
-                    attrs: &constant.attrs,
-                    seen: seen(&constant.vis),
-                    name: &constant.ident,
-                    single: single_literal(&constant.ty, Some(&constant.expr)),
+                    attrs,
+                    seen: seen(vis),
+                    name: ident,
+                    single: single_literal(ty, Some(expr)),
                 };
                 self.in_constant(&described, |reader| visit::visit_item(reader, item));
             }

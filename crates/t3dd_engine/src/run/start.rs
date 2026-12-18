@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 
 use t3dd_base::{EngineError, ModuleName, NameKey};
 use t3dd_command::ServiceWaker;
-use t3dd_ecs::AuthorityCheck;
+use t3dd_ecs::{AuthorityCheck, FrozenTypes};
 use t3dd_frame::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, NoServices, TrackGraphs, WaitChange, WakeHandle,
 };
@@ -40,8 +40,9 @@ use super::pressure::PressureTimer;
 use super::role::{self, RoleMeans};
 use super::sink::{CoreSink, TaskValues, WaitFollow, WaitOut, post_retry_ns};
 use super::source::{ConductorRest, FacadeServices, FacadeSorter, RecipeCompiler};
-use super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
+use super::world::{WorldFacts, main_rate, main_rules, main_world};
 use super::{ExitCause, LocalEngine, Running};
+use crate::boot::facts::{LevelsGiven, frame_worker_facts};
 use crate::boot::{StartParts, apply_facts, error};
 use crate::engine_commands::StopAsk;
 use crate::engine_commands::tracks::TrackAsks;
@@ -279,6 +280,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         record,
         global,
         topology,
+        given,
         resolution_ns,
         memory_values,
         journal_wake,
@@ -301,6 +303,23 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
             &"a host with a conductor starts without it",
         )
     })?;
+    // The frame workers of each level, from the plan the scheduler applied, in `cpu.levels` before
+    // any module reads the facts or the main world is made (docs/design/core.md amendment 49
+    // point 3). Frame workers the person gives in `cpu.levels` (one level at least with
+    // `frame_workers` above 0) win: none is written; levels given without them are filled, on
+    // those levels (`LevelsGiven`, core.md amendment 118 point 2 (d)).
+    let levels_given = LevelsGiven::of(&given);
+    let frame_units = match levels_given {
+        LevelsGiven::WithFrameWorkers => None,
+        LevelsGiven::None | LevelsGiven::Levels(_) => {
+            Some(scheduler.control().frame_worker_units())
+        }
+    };
+    if let Some(units) = &frame_units {
+        let mut workers = FactSet::new();
+        frame_worker_facts(&mut workers, &topology, units, levels_given.to_fill());
+        apply_facts(service.registry_mut(), workers);
+    }
     let registry = service.registry();
     // The role first: a role the program cannot play makes nothing of the conductor.
     let role = resolved::<EngineSettings>(registry, EngineSettings::DECL).role;
@@ -389,6 +408,8 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         resolution_ns,
         board: Arc::clone(&board),
         wake: conductor.wake_handle(),
+        frame_units,
+        given,
     });
     // Until the facade holds the pump: a start refused from here takes it from its cell, with its
     // holds of the scheduler and of the registry.
@@ -415,7 +436,17 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     // The main world, and the recipe of generation 1 for it, compiled and bound off the frame.
     let registry = service.registry();
     let rate = main_rate(registry);
-    let types = main_types(&host)?;
+    // The freeze the facade published with the declarations of the types of the world, made once
+    // at the start: the main world and `world.types.reload` start from the same list
+    // (docs/design/core.md amendment 49 point 5).
+    let types = t3dd_command::published::<FrozenTypes>(&commands)
+        .cloned()
+        .ok_or_else(|| {
+            error::part(
+                "the main world",
+                &"the facade published no freeze of the types of the world",
+            )
+        })?;
     let rules = main_rules(
         registry,
         &WorldFacts {
@@ -569,11 +600,8 @@ mod tests {
     use t3dd_base::test_support::TestFolder;
     use t3dd_settings::Lookup;
 
-    use super::super::NO_MARK;
-    use super::super::tests::launch_in;
+    use super::super::tests::{launch_in, started_parts};
     use super::{pass_counts, with_conductor};
-    use crate::boot::files::host_storage;
-    use crate::boot::{ConductorLaunch, start_parts};
     use crate::service_only::test_host::ONE_AT_A_TIME;
 
     /// Fixed (test): a count of passes of the propagation other than its declared default.
@@ -592,15 +620,7 @@ mod tests {
             "format = \"t3dd.settings.v1\"\n[values]\n\"ecs.spatial.depth_passes\" = {PASSES}\n"
         );
         let launch = launch_in(folder.path(), Some(&project));
-        let conductor = ConductorLaunch {
-            present: &[],
-            directory: t3dd_base::NO_MODULES,
-            mark: NO_MARK,
-            seed: None,
-            host_offers: Vec::new(),
-        };
-        let parts = start_parts(&launch, &conductor, host_storage)
-            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+        let parts = started_parts(&launch, &super::super::conductor_without_modules());
         let registry = parts.service.registry();
         let Lookup::Found { key, .. } = registry
             .decl_index()

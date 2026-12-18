@@ -1409,10 +1409,8 @@ mod tests {
     #[test]
     fn the_first_item_of_each_rail_is_level_with_the_top_of_the_panels_and_the_last_with_their_foot()
      {
-        let editor = crate::session::Editor::new(crate::history::DEPTH);
         for scale in [1.0, 2.0] {
-            let size = ((1440.0 * scale) as u32, (900.0 * scale) as u32);
-            let zones = crate::editor::arrange(size, scale, &editor, editor.kept().layout.sizes);
+            let (editor, _, zones) = crate::test_kit::opening_layout(scale);
             let (Some(palette), Some(tree), Some(files)) =
                 (zones.left, zones.right_top, zones.low_start)
             else {

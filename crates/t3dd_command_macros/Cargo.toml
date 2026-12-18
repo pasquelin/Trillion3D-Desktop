@@ -14,10 +14,10 @@ proc-macro = true
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 1
-design = "docs/design/commandes.md"
+design = "docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md"
 
 # The analysis of the syntax, with the helpers the crates of macros share (`t3dd_macro_support`,
-# docs/design/workspace.md amendment 33), and nothing of the engine (docs/design/commandes.md
+# docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md amendment 33), and nothing of the engine (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md
 # §10, §14 lot L2): the expansion names `t3dd_command` alone, which re-exports these macros. No dependency
 # for the tests either: `t3dd_command` depends on this crate, and the graph of the workspace
 # refuses any cycle, development edges included; the tests that compile the expansion live in
