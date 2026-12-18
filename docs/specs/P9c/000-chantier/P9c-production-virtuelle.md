@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **But** | Faire tourner le moteur sur un plateau de tournage et à l'antenne : des grappes de machines synchronisées pour les murs d'écrans LED, le suivi d'une caméra réelle, le code temporel, la synchronisation des images (genlock), les entrées et sorties vidéo professionnelles et l'incrustation en direct. |
-| **Spec d'entrée** | aucune spec de l'app de référence nouvelle ; la référence est l'étude `docs/specs/P7/023-jeu-livre/etudes/etude-usages-hors-jeu.md` |
-| **Études d'entrée** | `docs/specs/P7/023-jeu-livre/etudes/etude-usages-hors-jeu.md` (DEC-177, DEC-181 à DEC-184) ; à connaître : `etude-affichage-latence.md`, `etude-multijoueur.md` |
+| **Spec d'entrée** | aucune spec de l'app de référence nouvelle ; la référence est l'étude `docs/specs/000-etudes/023-jeu-livre/etudes/etude-usages-hors-jeu.md` |
+| **Études d'entrée** | `docs/specs/000-etudes/023-jeu-livre/etudes/etude-usages-hors-jeu.md` (DEC-177, DEC-181 à DEC-184) ; à connaître : `etude-affichage-latence.md`, `etude-multijoueur.md` |
 | **Designs à produire** | `grappes.md`, `suivi-et-temps.md`, `video-professionnelle.md` |
 | **Porte** | **STOP-design** après chaque design, et un **conseil en brevets de la production virtuelle avant le premier design** (DEC-184). |
 | **Dépend de** | P9b validé ; s'appuie sur P1 (temps rationnel, code temporel, source d'horloge extérieure, plusieurs étages de sortie), P2 (présentation, synchronisation, entrées), P3 (plusieurs vues, projection hors axe), P3c (couleurs, incrustation), P6e (séquences, couleurs), P9 (transport), P9b (serveurs sans fenêtre) |

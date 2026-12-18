@@ -131,7 +131,7 @@ P6b, qui relira le texte de Sony.
 Décision du mainteneur (DEC-136, DEC-137) et sa précision du 2026-11-18 : tout est pensé pour
 le multijoueur dès P1 ; un jeu solo peut retirer les modules du réseau et du serveur et ne
 paie rien pour eux. Sources : `docs/specs/P9/000-chantier/P9-reseau.md`, `docs/specs/P9b/000-chantier/P9b-serveurs.md`, l'étude
-`docs/specs/P9/028-reseau/etudes/etude-multijoueur.md`. Le design reste `SOUMIS`.
+`docs/specs/000-etudes/028-reseau/etudes/etude-multijoueur.md`. Le design reste `SOUMIS`.
 
 | Point | Ce qui a changé | Sections touchées |
 |-------|-----------------|-------------------|

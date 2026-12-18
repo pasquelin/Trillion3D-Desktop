@@ -85,7 +85,7 @@ pub enum SpecDoc {
         /// Whether the file lies right in that folder, and not in a folder of its parts.
         direct: bool,
     },
-    /// Anything else, such as the `fiche.md` of a lot.
+    /// Anything else, such as the le fichier de la spec du lot of a lot.
     Other,
 }
 

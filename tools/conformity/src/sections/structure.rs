@@ -48,7 +48,7 @@ enum Kind {
     Study,
 }
 
-/// What `file` is to the section, if it is anything: the `fiche.md` of a lot, the indexes and
+/// What `file` is to the section, if it is anything: the le fichier de la spec du lot of a lot, the indexes and
 /// the parts of a spec or of a design are nothing to it.
 fn kind(file: &File) -> Option<Kind> {
     match spec_doc(&file.path)? {

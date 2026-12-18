@@ -139,7 +139,7 @@ une règle : ces deux propositions attendent le mainteneur.
 prend en entrée ni `modules-et-build.md` ni ce design, et ne confie à `core.md` aucun des
 points suivants :
 
-- prendre `docs/specs/P1/008-modules-et-build/etude-reference.md` et ce design en entrée ;
+- prendre `docs/specs/000-etudes/008-modules-et-build/etude-reference.md` et ce design en entrée ;
 - l'ordre de démarrage tiré du graphe et l'arrêt inverse (EX-4, `BLD-F10`) ; l'hôte, la
   phase et les plateformes déclarés par données (EX-3) ; les dépendances publiques et
   privées (EX-2) ;

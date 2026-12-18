@@ -140,7 +140,7 @@ le multijoueur dès P1 ; un jeu solo peut retirer les modules du réseau et du s
 paie rien pour eux ; la marche à deux pistes appariées sert l'hébergement par un joueur, le
 test local à plusieurs et les tests qui prouvent que solo et multijoueur s'accordent, pas le
 jeu solo livré. Sources : `docs/specs/P9/000-chantier/P9-reseau.md`, `docs/specs/P9b/000-chantier/P9b-serveurs.md` (« Un seul
-serveur, trois tailles »), l'étude `docs/specs/P9/028-reseau/etudes/etude-multijoueur.md` (techniques, et
+serveur, trois tailles »), l'étude `docs/specs/000-etudes/028-reseau/etudes/etude-multijoueur.md` (techniques, et
 bibliothèques Rust). Le design reste `SOUMIS`.
 
 | Point | Ce qui a changé | Sections touchées |

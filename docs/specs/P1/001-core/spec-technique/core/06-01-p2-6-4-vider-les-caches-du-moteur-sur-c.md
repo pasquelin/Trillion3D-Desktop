@@ -200,7 +200,7 @@ processus que 0,1 fois par seconde (la lecture de la pression, §6.4) (D16).
 
 ### 6.7 Seconde passe : allocateur par cible, gros blocs directs, pré-chauffage, grandes pages (DEC-153, DEC-154)
 
-L'étude `docs/specs/P1/003-core-memoire-conteneurs/etudes/etude-p1-socle-memoire.md` (§2, §4, recommandations 1 à 4 et 10) et les
+L'étude `docs/specs/000-etudes/003-core-memoire-conteneurs/etudes/etude-p1-socle-memoire.md` (§2, §4, recommandations 1 à 4 et 10) et les
 décisions DEC-153 et DEC-154 ajoutent quatre choses à la mémoire. Aucune ne touche le chemin chaud ;
 chacune a sa mesure.
 

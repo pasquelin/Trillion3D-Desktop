@@ -3,7 +3,7 @@ Index : [trillion3d-terrain-et-vegetation.md](../trillion3d-terrain-et-vegetatio
 
 ## 12. Audit de l'herbe du 2026-12-15 : l'herbe de Trillion3D et la démo étudiée
 
-> **Notion, ni modèle ni plafond (DEC-060).** Cette partie rapporte un audit fait par une session de Trillion3D le 2026-12-15, que le mainteneur a transmis. Elle décrit ce que Trillion3D a et prévoit pour l'herbe, comme cible de l'export web. Le natif n'est pas tenu par ces choix. Rien n'a été mesuré : ni sur la démo, ni sur Trillion3D. Chaque point de lecture de la démo porte **SÛR** (lu dans son code) ou **DÉDUIT** (interprétation de l'audit). Le nom et le code de la démo n'entrent pas dans le dépôt : elle est citée comme « une démo commerciale d'herbe WebGPU étudiée le 2026-12-15 ». L'état de l'art général est dans `docs/specs/P6c/030-terrain-et-vegetation/etudes/etude-herbe.md`.
+> **Notion, ni modèle ni plafond (DEC-060).** Cette partie rapporte un audit fait par une session de Trillion3D le 2026-12-15, que le mainteneur a transmis. Elle décrit ce que Trillion3D a et prévoit pour l'herbe, comme cible de l'export web. Le natif n'est pas tenu par ces choix. Rien n'a été mesuré : ni sur la démo, ni sur Trillion3D. Chaque point de lecture de la démo porte **SÛR** (lu dans son code) ou **DÉDUIT** (interprétation de l'audit). Le nom et le code de la démo n'entrent pas dans le dépôt : elle est citée comme « une démo commerciale d'herbe WebGPU étudiée le 2026-12-15 ». L'état de l'art général est dans `docs/specs/000-etudes/030-terrain-et-vegetation/etudes/etude-herbe.md`.
 
 ### 12.1 L'herbe existante dans Trillion3D
 

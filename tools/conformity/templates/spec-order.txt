@@ -1,6 +1,6 @@
 # The specs of the index of the specs, in their order: by work package; each is the folder
 # docs/specs/<family>/<NNN>-<name>/, found by its name. A spec marked `*`
-# is one of P1, whose head (docs/specs/P1/001-core/etude-reference.md) gathers the serious defects.
+# is one of P1, whose head (docs/specs/000-etudes/001-core/etude-reference.md) gathers the serious defects.
 modules-et-build
 *core-memoire-conteneurs
 *core-taches-threads

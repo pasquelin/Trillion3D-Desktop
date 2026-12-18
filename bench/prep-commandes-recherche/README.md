@@ -198,7 +198,7 @@ réel) :
 La grammaire est une donnée du banc ; le catalogue se regénère par sa graine et n'est pas gardé ;
 son empreinte est dans le résultat. **Ses domaines ont changé après les essais à blanc**, avant
 toute mesure, à la demande de la conformité : un domaine reprenait un mot que
-`docs/specs/P1/007-pilotage-et-automatisation/etudes/trillion3d-actions-et-mcp.md` range parmi les noms qui ne se reprennent pas ;
+`docs/specs/000-etudes/007-pilotage-et-automatisation/etudes/trillion3d-actions-et-mcp.md` range parmi les noms qui ne se reprennent pas ;
 il est devenu `vegetation`, et les domaines réservés de §9.3 ont remplacé leurs formes longues
 (`animation`, `navigation`, `network`, `interface` devenus `anim`, `nav`, `net`, `ui` ; un nom
 de classe trop proche d'un moteur existant devenu `npc` ; trois domaines remplacés par `debug`,

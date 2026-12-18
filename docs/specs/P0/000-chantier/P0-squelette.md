@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **But** | Un workspace où l'on itère vite, instrumenté dès le premier commit, dont le temps de build est mesuré. |
-| **Spec d'entrée** | `docs/specs/P1/008-modules-et-build/etude-reference.md` |
+| **Spec d'entrée** | `docs/specs/000-etudes/008-modules-et-build/etude-reference.md` |
 | **Design à produire** | `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` (léger : il consigne les choix, il est remis avec le rapport) |
 | **Crates** | `t3dd_profiling`, une crate d'outillage `xtask` à créer |
 | **Porte** | **STOP-P0** : rapport déposé, puis arrêt. P1 ne démarre qu'après accord. |
@@ -77,7 +77,7 @@ en P1.
 
 ## Déroulé
 
-1. Lire `docs/specs/P1/008-modules-et-build/etude-reference.md` et ce brief.
+1. Lire `docs/specs/000-etudes/008-modules-et-build/etude-reference.md` et ce brief.
 2. Faire les tâches 1 à 11, dans l'ordre du tableau « Ordre et fichiers » ci-dessous.
    P0 n'a pas de porte « design validé » : l'implémenteur suit ce brief
    (`docs/regles/agents/implementeur.md`, « Exception : le chantier P0 »).

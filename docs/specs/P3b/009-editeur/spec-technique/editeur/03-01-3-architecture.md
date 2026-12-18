@@ -261,7 +261,7 @@ moteur (`swarm.rs` : cinq entités au départ, une nuée de boîtes en option), 
 scène. Les maths sont celles de `t3dd_math`.
 
 **La grille du sol, sans bruit** (amendement 26, validé le 2026-12-15 ;
-`docs/specs/P3b/009-editeur/etudes/editeur-grille-sans-bruit.md`) : chaque ligne est filtrée par un noyau doux (une boîte
+`docs/specs/000-etudes/009-editeur/etudes/editeur-grille-sans-bruit.md`) : chaque ligne est filtrée par un noyau doux (une boîte
 d'un pixel élargie par une boîte de `editor.chart.floor_line_softness` pixels, le triangle de deux pixels
 par défaut) calculé en forme fermée, au lieu de la boîte d'un pixel ; l'opacité `editor.chart.floor_faintest`
 est ôtée de chaque ligne au lieu d'en être un seuil, pour qu'une ligne s'éteigne sans marche ; les lignes

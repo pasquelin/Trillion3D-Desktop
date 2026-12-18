@@ -21,7 +21,7 @@
 ### case the-index-and-the-head-of-the-specs-are-no-specs | tool: -
 === docs/specs/000-etudes/index-des-etudes.md
 # Index
-=== docs/specs/P1/001-core/etude-reference.md
+=== docs/specs/000-etudes/001-core/etude-reference.md
 # Head
 
 ### case a-spec-in-a-folder-below | tool: -

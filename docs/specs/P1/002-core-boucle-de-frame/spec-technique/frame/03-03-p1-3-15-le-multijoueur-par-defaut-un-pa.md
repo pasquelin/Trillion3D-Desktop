@@ -164,7 +164,7 @@ constante de format ; P9 lèvera la limite avec les pistes `predicting`, pas ave
   autant de clients que voulu. DEC-168 en fixe l'exigence : deux ordinateurs jouent ensemble
   sans serveur externe, en réseau local ou en connexion directe — l'un héberge (rôle `host`,
   `core.md` §3.12 : l'autorité de cette paire, et son transport ouvert à l'autre). L'étude conseille que la boucle locale passe par la même
-  sérialisation que le réseau (`docs/specs/P9/028-reseau/etudes/etude-multijoueur.md`, « Le serveur : le
+  sérialisation que le réseau (`docs/specs/000-etudes/028-reseau/etudes/etude-multijoueur.md`, « Le serveur : le
   créer ») : ce format est celui de P9 ; P1 n'en écrit pas un second (D12).
 
 **La resimulation par rafales** (option `rollback`, lot `frame-L9`, pour une piste `predicting`).

@@ -222,7 +222,7 @@ fn an_identifier_of_the_studied_form_is_a_warning_in_specs_and_designs() -> Resu
         ("docs/specs/P1/001-more/spec-technique/b.md", text.as_str()),
         // A study and the file of a lot, among the specs, are warned of nothing.
         ("docs/specs/P1/001-more/etudes/d.md", text.as_str()),
-        ("docs/specs/P1/002-lot/fiche.md", text.as_str()),
+        ("docs/specs/P1/002-lot/", text.as_str()),
         ("docs/notes/c.md", text.as_str()),
     ];
     let warnings = findings_of(

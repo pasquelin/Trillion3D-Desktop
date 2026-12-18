@@ -12,8 +12,8 @@
 Étude de référence pour le terrain, la végétation et le monde découpé de Trillion3D Desktop. Source : le moteur
 (`Trillion3D-Motor`, dernier commit lu `4fa3b9d2d8`) et son éditeur (`Trillion3D-Editor`, dernier commit lu
 `c44c2e38`, épinglé sur le moteur au commit `ddd6f045a0`), tous deux au 2026-11-16. Le LOD et le HLOD des
-maillages sont dans `docs/specs/P10/021-geometrie-virtualisee/etudes/trillion3d-geometrie-et-lod.md`, les niveaux de rendu et le groupe
-`foliage` dans `docs/specs/P3/014-renderer-scene-et-culling/etudes/trillion3d-niveaux-de-rendu.md` : cette étude y renvoie et ne les refait pas.
+maillages sont dans `docs/specs/000-etudes/021-geometrie-virtualisee/etudes/trillion3d-geometrie-et-lod.md`, les niveaux de rendu et le groupe
+`foliage` dans `docs/specs/000-etudes/014-renderer-scene-et-culling/etudes/trillion3d-niveaux-de-rendu.md` : cette étude y renvoie et ne les refait pas.
 Elle décrit ce qui existe, avec ses valeurs, sans proposer d'architecture.
 
 **Fait qui change tout : le terrain du moteur a une semaine.** Il est entré le 2026-11-10 (`d206c63ef0`), sa

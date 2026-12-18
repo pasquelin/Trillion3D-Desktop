@@ -52,7 +52,7 @@ accord du mainteneur, DEC-091). Chaque point nomme le design de P1 qui le porte.
 
 | Reçu de P0 | Design de P1 |
 |------------|--------------|
-| Prendre en entrée la spec `docs/specs/P1/008-modules-et-build/etude-reference.md` et le design `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` | tous, d'abord `core.md` |
+| Prendre en entrée la spec `docs/specs/000-etudes/008-modules-et-build/etude-reference.md` et le design `docs/specs/P1/008-modules-et-build/spec-technique/workspace.md` | tous, d'abord `core.md` |
 | L'ordre de démarrage tiré du graphe de crates et l'arrêt inverse (EX-4, `BLD-F10`) ; l'hôte, la phase et les plateformes déclarés par données (EX-3) ; les dépendances publiques et privées (EX-2) | `core.md` (façade du moteur) |
 | La première mesure « socle » et les seuils du build à froid, du socle et du « sans changement » (EX-10) | `core.md`, section des mesures ; rapport de P1 |
 | Une charge de mesure qui relie un exécutable du moteur : C-1 ne voit pas l'éditeur de liens aujourd'hui | rapport de P1, avec l'exemple `p1-simulation` |
@@ -125,7 +125,7 @@ Mesures : la taille d'un jeu livré avec et sans un module se publie en P7
 choisi n'est pas lié, et qu'un module éteint ne coûte rien (C-5, scène immobile).
 
 Le moteur web de Trillion3D a des modules qu'on éteint
-(`docs/specs/P3/014-renderer-scene-et-culling/etudes/trillion3d-niveaux-de-rendu.md`, « Modules ») : une notion à connaître,
+(`docs/specs/000-etudes/014-renderer-scene-et-culling/etudes/trillion3d-niveaux-de-rendu.md`, « Modules ») : une notion à connaître,
 pas un mécanisme à reprendre.
 
 ## Le document de scène (DEC-066)
@@ -155,7 +155,7 @@ Ce que `scene.md` doit établir :
 ## Commandes et réglages : partir de Trillion3D
 
 L'éditeur de Trillion3D a déjà un registre d'actions dont dérivent les boutons, les menus
-et les outils MCP (`docs/specs/P1/007-pilotage-et-automatisation/etudes/trillion3d-actions-et-mcp.md`). `commandes.md` en
+et les outils MCP (`docs/specs/000-etudes/007-pilotage-et-automatisation/etudes/trillion3d-actions-et-mcp.md`). `commandes.md` en
 reprend les idées qui ont fait leurs preuves, et corrige ses manques relevés par l'étude :
 
 - à reprendre : une porte d'exécution unique qui ne lève jamais et rend soit un résultat,
@@ -249,7 +249,7 @@ document de scène, lancée, pilotée et interrogée entièrement par commandes.
 ## Machine de mesure du moment
 
 Faits de la machine de mesure (un MacBook Pro M2 Max), relus sur elle le 2026-11-17
-(`docs/specs/P1/005-core-taches-threads/etude-reference.md`, 6.9, où chaque fait porte sa source : en-tête du SDK,
+(`docs/specs/000-etudes/005-core-taches-threads/etude-reference.md`, 6.9, où chaque fait porte sa source : en-tête du SDK,
 page de manuel, ou constaté). Ce sont des faits de cette machine, pas des hypothèses du
 moteur : les designs les lisent au démarrage et ne supposent aucune machine (DEC-105), le
 moteur visant toutes les plateformes et tous les matériels à égalité (DEC-148) :
@@ -347,13 +347,13 @@ Constats de lecture de l'app de référence que le design doit dépasser, pas co
   partie partagent un repère d'origine zéro).
 - La détection de ce qui a changé dans un objet répliqué se fait par marquage explicite ou
   par sondage, avec un masque par membre. La détection de changement de l'ECS doit
-  servir aussi la réplication, sans second mécanisme (`docs/specs/P9/028-reseau/etude-reference.md`, flux 6,
+  servir aussi la réplication, sans second mécanisme (`docs/specs/000-etudes/028-reseau/etude-reference.md`, flux 6,
   EX-22 à EX-28).
 
 **Modules, pour `core.md`**
 - l'app de référence n'a aucun graphe d'ordre de démarrage : neuf phases jouées, à gros grain, et dans une
   phase l'ordre vient de l'écriture d'un descripteur ou d'une table de hachage. Un module
-  qui a besoin d'un autre le charge lui-même (`docs/specs/P1/008-modules-et-build/etude-reference.md`, §4.2).
+  qui a besoin d'un autre le charge lui-même (`docs/specs/000-etudes/008-modules-et-build/etude-reference.md`, §4.2).
 
 ## Déroulé
 

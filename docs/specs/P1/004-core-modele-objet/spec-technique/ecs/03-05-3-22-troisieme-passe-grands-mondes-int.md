@@ -4,7 +4,7 @@ Index : [ecs.md](../ecs.md)
 ### 3.22 Troisième passe : grands mondes, interface, effets, son et code de jeu (DEC-185 à DEC-206)
 
 Les études de l'audio, de l'interface en jeu, des grands mondes, des effets visuels et du code de
-jeu (`docs/specs/P6b/020-audio/etudes/etude-audio.md`, `etude-interface-jeu.md`, `etude-monde-ouvert.md`,
+jeu (`docs/specs/000-etudes/020-audio/etudes/etude-audio.md`, `etude-interface-jeu.md`, `etude-monde-ouvert.md`,
 `etude-effets-visuels.md`, `etude-code-de-jeu.md`) demandent au monde des **places** : un type, une
 origine de lot, un attribut, une forme de photo. P1 les pose pour que P6, P6b, P6c, P3b, P7 et P9
 n'aient rien à casser ; le reste est nommé avec son chantier. Chaque ligne dit ce qu'elle coûte à

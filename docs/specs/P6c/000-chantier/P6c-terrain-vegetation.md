@@ -49,7 +49,7 @@ provisoire (DEC-015).
 
 ## La spec à écrire
 
-Première étape du chantier, par un agent lecteur-spec : `docs/specs/P6c/030-terrain-et-vegetation/etude-reference.md`,
+Première étape du chantier, par un agent lecteur-spec : `docs/specs/000-etudes/030-terrain-et-vegetation/etude-reference.md`,
 selon le gabarit. Modules à lire : voir `docs/regles/carte-lecture-reference.md`. Lancer de l'app de référence est
 permis pour observer un comportement visible (DEC-068). Aucune spec de l'app de référence n'existe encore
 pour ces sujets (`docs/specs/000-etudes/trillion3d-terrain-et-vegetation.md`, section 11).

@@ -44,7 +44,7 @@ Après recherche dans `docs/design/` et `docs/specs/000-etudes/suivi/` : **infé
 - une **règle de coût pour ce qui est allumé** (le dépôt n'en a que pour ce qui est éteint) ;
 - des **outils de désynchronisation** côté interface (les empreintes existent, pas l'outil qui les compare dans le temps).
 
-Côté de l'app de référence, `docs/specs/P1/007-pilotage-et-automatisation/etude-reference.md` cite Trace / l'app de référence Insights ; aucune spec du dépôt ne couvre le Gameplay Debugger, le Visual Logger ni le Rewind Debugger. Les specs disent que le rewind de la physique de l'app de référence a été « greffé après coup » (`physique.md`, PHY-F13) : un défaut à éviter, pas un modèle. **source**
+Côté de l'app de référence, `docs/specs/000-etudes/007-pilotage-et-automatisation/etude-reference.md` cite Trace / l'app de référence Insights ; aucune spec du dépôt ne couvre le Gameplay Debugger, le Visual Logger ni le Rewind Debugger. Les specs disent que le rewind de la physique de l'app de référence a été « greffé après coup » (`physique.md`, PHY-F13) : un défaut à éviter, pas un modèle. **source**
 
 ---
 

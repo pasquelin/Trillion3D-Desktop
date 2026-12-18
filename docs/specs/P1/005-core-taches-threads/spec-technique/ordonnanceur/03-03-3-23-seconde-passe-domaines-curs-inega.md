@@ -4,7 +4,7 @@ Index : [ordonnanceur.md](../ordonnanceur.md)
 ### 3.23 Seconde passe : domaines, cœurs inégaux, énergie, conseils au système, fils de périphérique et du son, versions GPU
 
 Ce que la seconde passe d'amendement (2026-11-18) ajoute, sur l'étude verrouillée
-`docs/specs/P1/002-core-boucle-de-frame/etudes/etude-p1-ordonnanceur-frame.md` (§4, lots de l'ordonnanceur), DEC-154, la règle
+`docs/specs/000-etudes/002-core-boucle-de-frame/etudes/etude-p1-ordonnanceur-frame.md` (§4, lots de l'ordonnanceur), DEC-154, la règle
 d'or (DEC-142, DEC-148), DEC-173, DEC-181 et ce que demandent les études du son, des PNJ, de la
 physique, de l'animation et des usages hors jeu. Ce qui est déjà au meilleur niveau ne change
 pas (étude, §3 : files de Chase et Lev, plage coupée, pas de fibres, pas de files à blocs ni de
@@ -130,7 +130,7 @@ et, pour une horloge extérieure qui dirige la boucle (`clock: true`, `frame.md`
 `task.dedicated_class.peripheral_clock` (`critical`) : un retard de ce fil est un retard de chaque
 image. Test : `peripheral_thread_declared_and_listed`.
 
-**7. Le fil temps réel du son (étude `docs/specs/P6b/020-audio/etudes/etude-audio.md` §2.1 et §4).** Le son demande
+**7. Le fil temps réel du son (étude `docs/specs/000-etudes/020-audio/etudes/etude-audio.md` §2.1 et §4).** Le son demande
 un bloc toutes les quelques millisecondes (128 échantillons à 48 kHz : 2,67 ms) ; un seul retard
 s'entend. Une classe de plus, **`ThreadClass::RealtimeAudio`**, que pose le module du son (P6b) sur
 le thread que lui donne la bibliothèque de l'appareil (le rappel de l'appareil tourne sur un thread

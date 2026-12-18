@@ -115,7 +115,7 @@ mesure ») et les fichiers `bench/resultats/P1/prep-ordonnanceur.json` et
 
 ### Seconde passe d'amendement (2026-11-18) : ce qui a changé, et où
 
-Sources : l'étude verrouillée `docs/specs/P1/002-core-boucle-de-frame/etudes/etude-p1-ordonnanceur-frame.md` (§4, lots de
+Sources : l'étude verrouillée `docs/specs/000-etudes/002-core-boucle-de-frame/etudes/etude-p1-ordonnanceur-frame.md` (§4, lots de
 l'ordonnanceur ; §8 ; §9, questions tranchées par DEC-154), les lignes T-CPU-17 à T-CPU-24 et
 T-NON-11 de `docs/regles/03-techniques-de-pointe.md`, DEC-142, DEC-148, DEC-173, DEC-181, et les
 études du son, des PNJ, de la physique, de l'animation et des usages hors jeu. Le design reste
@@ -142,7 +142,7 @@ T-NON-11 de `docs/regles/03-techniques-de-pointe.md`, DEC-142, DEC-148, DEC-173,
 Décision du mainteneur (DEC-136, DEC-137) et sa précision du 2026-11-18 : tout est pensé pour
 le multijoueur dès P1 ; un jeu solo peut retirer les modules du réseau et du serveur et ne
 paie rien pour eux. Sources : `docs/specs/P9/000-chantier/P9-reseau.md`, `docs/specs/P9b/000-chantier/P9b-serveurs.md`, l'étude
-`docs/specs/P9/028-reseau/etudes/etude-multijoueur.md`. Le design reste `SOUMIS`.
+`docs/specs/000-etudes/028-reseau/etudes/etude-multijoueur.md`. Le design reste `SOUMIS`.
 
 | Point | Ce qui a changé | Sections touchées |
 |-------|-----------------|-------------------|

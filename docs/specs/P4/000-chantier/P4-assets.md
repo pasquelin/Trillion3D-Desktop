@@ -142,7 +142,7 @@ un asset, le tout par commandes.
   qu'à la mise en conteneur.
 
 **Chargement et streaming**
-- Voir `docs/specs/P4/017-assets-chargement-et-streaming/etude-reference.md` : cas de chargement bloquant forcé,
+- Voir `docs/specs/000-etudes/017-assets-chargement-et-streaming/etude-reference.md` : cas de chargement bloquant forcé,
   étapes de finalisation sur le thread de jeu, rôle du ramasse-miettes au déchargement.
 
 ## Déroulé
