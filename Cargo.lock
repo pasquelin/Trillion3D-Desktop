@@ -2281,6 +2281,7 @@ dependencies = [
  "serde_json",
  "t3dd_alloc",
  "t3dd_base",
+ "t3dd_collections",
  "t3dd_command",
  "t3dd_ecs",
  "t3dd_engine",
