@@ -322,6 +322,9 @@ in_words! {
         pub max_step_ticks_asked: Option<u32>,
         /// `frame.lockstep.substeps` as asked; none: the rule `auto`.
         pub lockstep_substeps_asked: Option<u32>,
+        /// `frame.sim.step_mode` as asked, beside the step mode in effect, which is fixed in
+        /// `lockstep`; none: the step mode the track was added with.
+        pub step_mode_asked: Option<StepMode>,
     }
 }
 
@@ -334,6 +337,7 @@ impl TrackAsked {
             max_pending_ticks_asked: clock.max_pending_ticks,
             max_step_ticks_asked: clock.max_step_ticks,
             lockstep_substeps_asked: clock.lockstep_substeps,
+            step_mode_asked: clock.step_mode,
         }
     }
 }

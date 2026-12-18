@@ -41,8 +41,10 @@ step not yet played is the first at the new rate; no time is lost or played twic
 runs, and `setting.get` says it, once the clock is reloaded. `frame.sim.step_mode` (`fixed` or
 `variable`) takes effect at the next boundary of each track. `lockstep` runs at a fixed step: a
 track that asks a variable step plays fixed steps there, and its variable step comes back when
-it leaves `lockstep`. `frame.status` shows the step mode in effect beside the one asked, and the
-journal says it with the code `frame.variable_step_in_lockstep`.
+it leaves `lockstep`. `frame.status` shows the step mode in effect (`step_mode`) beside the one
+asked (`step_mode_asked`), and the journal says it once with the code
+`frame.variable_step_in_lockstep`. A reread of the clock that asks the same step mode changes
+nothing.
 
 ```
 t3dd call setting.set --args '{"name": "frame.sim.rate_hz", "value": "60"}'

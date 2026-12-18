@@ -1,6 +1,6 @@
 {
   "name": "frame.track_entry",
-  "fingerprint": 17284086530351548575,
+  "fingerprint": 7388709397016800264,
   "schema": {
     "type": "object",
     "properties": {
@@ -290,6 +290,19 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "step_mode_asked": {
+        "anyOf": [
+          {
+            "enum": [
+              "fixed",
+              "variable"
+            ]
           },
           {
             "type": "null"
@@ -658,6 +671,20 @@
         ],
         "description": "`frame.lockstep.substeps` as asked; none: the rule `auto`."
       },
+      "step_mode_asked": {
+        "anyOf": [
+          {
+            "enum": [
+              "fixed",
+              "variable"
+            ]
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "`frame.sim.step_mode` as asked, beside the step mode in effect, which is fixed in\n`lockstep`; none: the step mode the track was added with."
+      },
       "awake_systems": {
         "type": "array",
         "items": {
@@ -730,6 +757,7 @@
       "max_pending_ticks_asked": 29,
       "max_step_ticks_asked": null,
       "lockstep_substeps_asked": 30,
+      "step_mode_asked": "variable",
       "awake_systems": [
         "spin"
       ],
@@ -782,6 +810,7 @@
       "max_pending_ticks_asked": null,
       "max_step_ticks_asked": null,
       "lockstep_substeps_asked": null,
+      "step_mode_asked": null,
       "awake_systems": [],
       "awake_system_count": 0,
       "service_failures": 0

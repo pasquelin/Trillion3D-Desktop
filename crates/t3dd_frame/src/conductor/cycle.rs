@@ -2745,7 +2745,7 @@ impl FrameConductor {
                 fell_back = true;
             }
         }
-        say_step_mode_refused(&sim);
+        let _said = say_step_mode_refused(&sim);
         let anchor = sim.clock.anchor();
         let step = sim.clock.step();
         let pending = usize::try_from(settings.limits.max_pending_ticks).unwrap_or(usize::MAX);
@@ -8813,14 +8813,15 @@ fn take_clock_mode(
     rest.wake(sim, now);
     sim.clock.set_mode(mode, now);
     entry.lockstep_done = false;
-    say_step_mode_refused(sim);
+    let _said = say_step_mode_refused(sim);
     true
 }
 
 /// The journal says, with its code, that the clock of `sim` refuses its variable step in
 /// `lockstep`: it plays fixed steps there. Nothing for a combination the clock takes.
-fn say_step_mode_refused(sim: &SimTrack) {
-    if sim.clock.step_mode_refused() {
+fn say_step_mode_refused(sim: &SimTrack) -> bool {
+    let refused = sim.clock.step_mode_refused();
+    if refused {
         t3dd_journal::journal!(
             warn,
             crate::CHANNEL,
@@ -8829,6 +8830,20 @@ fn say_step_mode_refused(sim: &SimTrack) {
             super::codes::VARIABLE_STEP_IN_LOCKSTEP.as_str()
         );
     }
+    refused
+}
+
+/// `frame.sim.step_mode` at `asked`, as the copies of `sim` say it: taken only when it differs
+/// from the step mode the track asks, so that a reread of the clock that leaves it as it was
+/// neither wakes the track, nor moves its anchor, nor says the refusal again. Whether the journal
+/// said a refusal; no allocation.
+fn take_step_mode(sim: &mut SimTrack, rest: &mut Rest, asked: StepMode, now: Nanos) -> bool {
+    if asked == sim.clock.step_mode_asked() {
+        return false;
+    }
+    rest.wake(sim, now);
+    sim.clock.set_step_mode(asked, now);
+    say_step_mode_refused(sim)
 }
 
 /// A ring or a clock said reloaded (`reloaded` not empty) waits for node S1 of the main track:
@@ -8893,12 +8908,8 @@ fn follow_clock(
     entry.asked = TrackAsked::of(&clock);
     // The step mode at the boundary; the rate with a reload of the clock, at the service point
     // (`frame.md` amendment 14 point 134).
-    if let Some(step_mode) = clock.step_mode
-        && step_mode != sim.clock.step_mode()
-    {
-        rest.wake(sim, now);
-        sim.clock.set_step_mode(step_mode, now);
-        say_step_mode_refused(sim);
+    if let Some(step_mode) = clock.step_mode {
+        let _said = take_step_mode(sim, rest, step_mode, now);
     }
     let rate = clock.rate_hz.unwrap_or_else(|| sim.clock.rate());
     let wanted = clock.clock_settings(mode, rate, master);
@@ -8992,6 +9003,54 @@ mod tests {
     use crate::track::TrackRole;
     use std::sync::atomic::AtomicBool;
     use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
+
+    /// The step mode asked follows its setting in lockstep too: a variable step asked again is
+    /// taken once and said once; a fixed step asked there holds when the track leaves lockstep.
+    #[test]
+    fn the_step_mode_asked_in_lockstep_is_taken_once_and_kept() -> Outcome {
+        let rate = Rate::whole(120);
+        let spec = TrackSpec {
+            name: t3dd_collections::intern("frame_test.step_mode")?,
+            rate,
+            step_mode: StepMode::Variable,
+            paused: false,
+            role: TrackRole::Authority,
+        };
+        let clock = FrameSettings::default().track_clock;
+        let settings = clock.clock_settings(ClockMode::Realtime, rate, None);
+        let mut sim = SimTrack::new(spec, settings, Nanos(0));
+        let mut rest = Rest::new();
+        sim.clock.set_mode(ClockMode::Lockstep, Nanos(1));
+        // Each reread of the clock asks the same variable step: nothing taken, nothing said.
+        for at in 2..5 {
+            assert!(!take_step_mode(
+                &mut sim,
+                &mut rest,
+                StepMode::Variable,
+                Nanos(at)
+            ));
+        }
+        assert_eq!(sim.clock.step_mode_asked(), StepMode::Variable);
+        // A fixed step asked in lockstep is taken, and holds once out of it.
+        let _ = take_step_mode(&mut sim, &mut rest, StepMode::Fixed, Nanos(5));
+        sim.clock.set_mode(ClockMode::Realtime, Nanos(6));
+        assert_eq!(sim.clock.step_mode(), StepMode::Fixed);
+        // A variable step asked again in lockstep is said once.
+        sim.clock.set_mode(ClockMode::Lockstep, Nanos(7));
+        assert!(take_step_mode(
+            &mut sim,
+            &mut rest,
+            StepMode::Variable,
+            Nanos(8)
+        ));
+        assert!(!take_step_mode(
+            &mut sim,
+            &mut rest,
+            StepMode::Variable,
+            Nanos(9)
+        ));
+        Ok(())
+    }
 
     /// An open view that owes nothing and reads on computes nothing again for its track; a run
     /// that changes state, or comes to owe, or pays, does (`run_moved`, `frame.md` amendment 38

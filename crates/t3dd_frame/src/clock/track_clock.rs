@@ -287,6 +287,12 @@ impl TrackClock {
         }
     }
 
+    /// The step mode `frame.sim.step_mode` asks, whatever the clock mode refuses.
+    #[inline]
+    pub fn step_mode_asked(&self) -> StepMode {
+        self.step_mode
+    }
+
     /// Whether the step mode asked is refused by the clock mode: a variable step in `lockstep`.
     #[inline]
     pub fn step_mode_refused(&self) -> bool {
