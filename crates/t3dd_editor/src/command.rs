@@ -988,6 +988,26 @@ pub mod commands {
         Ok(())
     }
 
+    /// The entity `entity` names and the session, for an edit: refused for a handle that names no
+    /// entity, then while a world is made.
+    fn editable<'a>(
+        entity: &EntityArgs,
+        ctx: &'a mut ControlCtx<'_>,
+    ) -> Result<(EntityHandle, &'a mut Session), CommandError> {
+        let entity = handle(entity)?;
+        let session = session(ctx)?;
+        not_making(&session.editor)?;
+        Ok((entity, session))
+    }
+
+    /// The entity chosen: refused (`editor.none_chosen`) when none is.
+    fn chosen_or_refused(editor: &crate::session::Editor) -> Result<EntityHandle, CommandError> {
+        editor
+            .kept()
+            .chosen
+            .ok_or_else(|| refuse(&codes::NONE_CHOSEN, t3dd_base::message!("no entity chosen")))
+    }
+
     /// The entity `args` names, its colour now and the colour `args` gives it: refused while a
     /// world is made, for an entity gone, or for one without a shape.
     fn recolouring(
@@ -1362,10 +1382,7 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        let entity =
-            session.editor.kept().chosen.ok_or_else(|| {
-                refuse(&codes::NONE_CHOSEN, t3dd_base::message!("no entity chosen"))
-            })?;
+        let entity = chosen_or_refused(&session.editor)?;
         frame_entity(session, entity)?;
         Ok(NoResult::default())
     }
@@ -1408,6 +1425,25 @@ pub mod commands {
             .documents
             .document(usize::try_from(tab).unwrap_or(usize::MAX))
             == Some(crate::documents::SCENE)
+    }
+
+    /// Whether closing the tab `args` names forgets the changes of the scene not saved, its file
+    /// then read again: refused when it closes the scene with changes not saved and no `discard`
+    /// (`editor.unsaved`), or with `discard` while a world is made (`editor.making`). The one
+    /// check of the command and of its plan.
+    fn forgets_the_scene(
+        editor: &crate::session::Editor,
+        args: &TabCloseArgs,
+    ) -> Result<bool, CommandError> {
+        if !closes_scene(editor, args.tab) {
+            return Ok(false);
+        }
+        kept_or_forgotten(editor, args.discard)?;
+        if !editor.history.unsaved() {
+            return Ok(false);
+        }
+        not_making(editor)?;
+        Ok(true)
     }
 
     /// The scene has no change not saved, or `discard` forgets them: the one check of what
@@ -1874,10 +1910,7 @@ pub mod commands {
     ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         not_making(&session.editor)?;
-        let entity =
-            session.editor.kept().chosen.ok_or_else(|| {
-                refuse(&codes::NONE_CHOSEN, t3dd_base::message!("no entity chosen"))
-            })?;
+        let entity = chosen_or_refused(&session.editor)?;
         let values = session
             .swarm
             .remove(entity)
@@ -2019,9 +2052,7 @@ pub mod commands {
         args: &PlaceArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let entity = handle(&args.entity)?;
-        let session = session(ctx)?;
-        not_making(&session.editor)?;
+        let (entity, session) = editable(&args.entity, ctx)?;
         if !session
             .swarm
             .place(entity, Vec3::new(args.x, args.y, args.z))
@@ -2043,9 +2074,7 @@ pub mod commands {
         args: &MoveArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let entity = handle(&args.entity)?;
-        let session = session(ctx)?;
-        not_making(&session.editor)?;
+        let (entity, session) = editable(&args.entity, ctx)?;
         let from = Vec3::new(args.from_x, args.from_y, args.from_z);
         if !session
             .swarm
@@ -2076,9 +2105,7 @@ pub mod commands {
         args: &ShowArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let entity = handle(&args.entity)?;
-        let session = session(ctx)?;
-        not_making(&session.editor)?;
+        let (entity, session) = editable(&args.entity, ctx)?;
         let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
         // As it stands already: no step, so that undoing never gives it the other state; hidden,
         // it is chosen no more all the same.
@@ -2116,10 +2143,7 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        let entity =
-            session.editor.kept().chosen.ok_or_else(|| {
-                refuse(&codes::NONE_CHOSEN, t3dd_base::message!("no entity chosen"))
-            })?;
+        let entity = chosen_or_refused(&session.editor)?;
         let args = ShowArgs {
             entity: super::entity_args(entity),
             shown: args.on,
@@ -2145,9 +2169,7 @@ pub mod commands {
         args: &NameArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let entity = handle(&args.entity)?;
-        let session = session(ctx)?;
-        not_making(&session.editor)?;
+        let (entity, session) = editable(&args.entity, ctx)?;
         let words = cut_name(args.name.trim());
         if words.is_empty() {
             return Err(refuse(
@@ -2484,14 +2506,10 @@ pub mod commands {
     ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         let tab = usize::try_from(args.tab).unwrap_or(usize::MAX);
-        if closes_scene(&session.editor, args.tab) {
-            kept_or_forgotten(&session.editor, args.discard)?;
-            if session.editor.history.unsaved() {
-                not_making(&session.editor)?;
-                let scene = &mut session.editor.scene;
-                scene.open_asked = Some(scene.file.clone());
-                scene.forgetting = true;
-            }
+        if forgets_the_scene(&session.editor, args)? {
+            let scene = &mut session.editor.scene;
+            scene.open_asked = Some(scene.file.clone());
+            scene.forgetting = true;
         }
         let kept = session.editor.kept_mut(writ());
         let calibrator =
@@ -2519,12 +2537,7 @@ pub mod commands {
     ) -> Result<Plan, CommandError> {
         if let Some(session) = observed(ctx) {
             tab_of(&session.editor.kept().documents, args.tab)?;
-            if closes_scene(&session.editor, args.tab) {
-                kept_or_forgotten(&session.editor, args.discard)?;
-                if session.editor.history.unsaved() {
-                    not_making(&session.editor)?;
-                }
-            }
+            forgets_the_scene(&session.editor, args)?;
         }
         Ok(plan_of(format!("the tab {} closes", args.tab)))
     }
