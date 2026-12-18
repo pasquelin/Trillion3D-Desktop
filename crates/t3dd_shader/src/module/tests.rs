@@ -233,9 +233,10 @@ fn pacing() -> Pacing<u32> {
 const NOW: u64 = 7_000_000_000;
 
 /// The due of service is a moment of the clock, set only to say a gate closed too long: never a
-/// period, a creation in flight or not (its end asks the service itself, `gpu.md` amendment 78
-/// line 1). Fault seen failing: a due at every point of service while a creation runs, which
-/// polled the creations.
+/// period, a creation in flight or not (its end asks the service itself, row 1 of
+/// `010-carte-graphique/167-gpu-decision-078-validation.md`).
+/// Fault seen failing: a due at every point of service while a creation runs, which polled
+/// the creations.
 #[test]
 fn the_due_follows_the_clock() {
     let mut pacing = pacing();
@@ -311,10 +312,11 @@ fn a_giving_back_owed_is_tried_again() {
     assert_eq!(pacing.due, None);
 }
 
-/// `the_loading_ends_without_a_package`, by the layer (`gpu.md` amendment 78 line 3): with no
-/// package, the module stays in its loading until the host says the loading done on the device
-/// (`mark_loading_done`), and follows it at its next point of service, once. Fault seen failing:
-/// a module that holds a loading of its own, or never ends it.
+/// `the_loading_ends_without_a_package`, by the layer (row 3 of
+/// `010-carte-graphique/167-gpu-decision-078-validation.md`): with no
+/// package, the module stays in its loading until the module `gpu` says the loading done on the
+/// device (`mark_loading_done`), and follows it at its next point of service, once. Fault seen
+/// failing: a module that holds a loading of its own, or never ends it.
 #[test]
 fn the_loading_ends_without_a_package() {
     let Ok(device) = open_reference() else {

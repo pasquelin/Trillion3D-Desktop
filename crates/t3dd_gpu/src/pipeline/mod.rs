@@ -1122,7 +1122,8 @@ impl GpuDevice {
         self.pipelines.shared.table.state(id)
     }
 
-    /// Whether the host said the loading ended (`mark_loading_done`, C-3): one acquire load, what
+    /// Whether the module `gpu`, at the first closing of the window of loading, said the
+    /// loading ended (`mark_loading_done`, C-3): one acquire load, what
     /// a module reads so that its end of the loading is the layer's (amendment 78 line 3).
     pub fn loading_done(&self) -> bool {
         self.pipelines
@@ -1218,7 +1219,8 @@ impl GpuDevice {
     }
 
     /// Says the loading ended (C-3): every pipeline asked from now on counts in
-    /// `created_after_load`. Called by the host once the scene is ready; the watchers of the ends
+    /// `created_after_load`. Called by the module `gpu` at the first closing of the
+    /// window of loading; the watchers of the ends
     /// are woken, so that a module reads it at once (`loading_done`); the cache of the driver is
     /// written then, by a work of the background. Once: a second call does nothing.
     pub fn mark_loading_done(&self) {

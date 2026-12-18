@@ -790,8 +790,9 @@ impl ShaderSystem {
         self.gate.clone()
     }
 
-    /// Whether `device` is the device the module serves, by its number (`gpu.md` amendment 78
-    /// line 4): set by the first point of service or the first request that reaches one; one
+    /// Whether `device` is the device the module serves, by its number (row 4 of
+    /// `010-carte-graphique/167-gpu-decision-078-validation.md`):
+    /// set by the first point of service or the first request that reaches one; one
     /// device at a time until several GPUs are served (lot `gpu-L9`).
     pub(crate) fn serves(&self, device: DeviceId) -> bool {
         self.served == Some(device)
@@ -1804,9 +1805,10 @@ impl ShaderSystem {
         })
     }
 
-    /// Takes the end of the loading of the layer (`gpu.md` amendment 78 line 3), said by the host
-    /// (`GpuDevice::mark_loading_done`): the module holds none of its own, so that the two never
-    /// differ. At the point of service.
+    /// Takes the end of the loading of the layer (row 3 of
+    /// `010-carte-graphique/167-gpu-decision-078-validation.md`), said by the module `gpu`
+    /// at the first closing of the window of loading (`GpuDevice::mark_loading_done`): the module
+    /// holds none of its own, so that the two never differ. At the point of service.
     pub(crate) fn follow_loading(&mut self, device: &GpuDevice) {
         if device.loading_done() && !self.loading_done {
             self.mark_loading_done();
@@ -2607,7 +2609,9 @@ impl ShaderSystem {
     }
 
     /// One point of service: reads the ends of the creations that `ended` names (the layer gives
-    /// them at each end, `gpu.md` amendment 78 line 1), or of every creation in flight when
+    /// them at each end, row 1 of
+    /// `010-carte-graphique/167-gpu-decision-078-validation.md`), or of every creation in flight
+    /// when
     /// `reread` (ends lost to a full ring, or the first watch of the device); gives back to the
     /// layer the pipelines forgotten that wait to be; hands the gate as many creations from its
     /// queue as `shader.prepare.in_flight` allows, and empties the deposits of unforeseen cases
