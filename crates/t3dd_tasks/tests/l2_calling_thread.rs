@@ -5,18 +5,20 @@
 //! reads as another thread, and every other thread reads as another thread, which holds no
 //! image. Every test waits for a fact, within a bound of time, or fails.
 
+#[path = "l2_common/frame_runners.rs"]
+mod frame_runners;
 mod l2_common;
 mod poll;
 
 use std::sync::{Mutex, mpsc};
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
+use frame_runners::{one_frame_worker_alone, service_runs_the_frame};
 use l2_common::{one_level, quiet_config, until, within};
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
-    AttachedRole, Band, CallingThread, Choice, CoreOccupancy, Count, DedicatedSpec, Scheduler,
-    SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits, calling_thread,
-    on_conductor_thread,
+    AttachedRole, Band, CallingThread, CoreOccupancy, DedicatedSpec, Scheduler, SchedulerConfig,
+    TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits, calling_thread, on_conductor_thread,
 };
 
 /// The time a turn of `pump` may take.
@@ -86,10 +88,7 @@ fn received(receiver: &mpsc::Receiver<CallingThread>) -> CallingThread {
 #[test]
 fn a_frame_worker_reads_as_a_frame_worker() {
     within(|| {
-        let mut config = quiet_config();
-        config.frame_workers = Count::Set(1);
-        config.service_helps_frame = Choice::Off;
-        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let scheduler = Scheduler::start(&one_frame_worker_alone(), &one_level(4))?;
         let reading = read_in_task(&scheduler, Band::Frame)?;
         assert_eq!(reading, CallingThread::FrameWorker);
         assert!(reading.holds_an_image());
@@ -135,9 +134,7 @@ fn the_conductor_reads_as_the_conductor() {
 #[test]
 fn a_frame_task_elsewhere_reads_as_a_frame_task() {
     within(|| {
-        let mut config = SchedulerConfig::for_tests(0, 1);
-        config.service_helps_frame = Choice::On;
-        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let scheduler = Scheduler::start(&service_runs_the_frame(), &one_level(4))?;
         // The worker of service runs what is posted from outside.
         let frame = read_in_task(&scheduler, Band::Frame)?;
         assert_eq!(

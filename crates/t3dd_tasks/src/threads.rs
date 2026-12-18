@@ -1049,12 +1049,26 @@ use crate::participant::until;
 #[path = "../tests/thread_bodies/mod.rs"]
 mod thread_bodies;
 
+/// The topology of the tests: one level of the cores of the tests.
+#[cfg(test)]
+fn test_cores() -> Result<t3dd_topology::CpuTopology, TaskError> {
+    Ok(t3dd_topology::CpuTopology::given_one_level(
+        t3dd_topology::test_support::TEST_CORES,
+    )?)
+}
+
+/// A scheduler of `config`, started on the topology of the tests.
+#[cfg(test)]
+fn started_on_test_cores(config: &crate::SchedulerConfig) -> Result<crate::Scheduler, TaskError> {
+    crate::Scheduler::start(config, &test_cores()?)
+}
+
 #[cfg(test)]
 mod stop_tests {
     use super::DedicatedSpec;
     use super::thread_bodies::{ended, until_asked, until_released};
     use crate::{Scheduler, SchedulerConfig, TaskError};
-    use t3dd_topology::{CpuTopology, ThreadClass};
+    use t3dd_topology::ThreadClass;
 
     /// A dedicated thread poses another class on itself in its body (amendment 61): its line of
     /// `task.thread.list` says the class asked then, never the class of its opening. Fault seen
@@ -1062,10 +1076,7 @@ mod stop_tests {
     #[test]
     fn a_dedicated_thread_poses_another_class_in_its_body() -> Result<(), TaskError> {
         let config = SchedulerConfig::for_tests(1, 1);
-        let scheduler = Scheduler::start(
-            &config,
-            &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
-        )?;
+        let scheduler = super::started_on_test_cores(&config)?;
         let checked = (|| {
             let opener = scheduler.task_opener();
             let posed = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
@@ -1108,10 +1119,7 @@ mod stop_tests {
     #[test]
     fn stop_requests_in_every_order_reach_only_their_thread() -> Result<(), TaskError> {
         let config = SchedulerConfig::for_tests(1, 1);
-        let scheduler = Scheduler::start(
-            &config,
-            &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
-        )?;
+        let scheduler = super::started_on_test_cores(&config)?;
         let opener = scheduler.task_opener();
         let (release, body) = until_released();
         let first = opener.spawn_dedicated(DedicatedSpec::sleeping_service("test-first"), body)?;
@@ -1176,10 +1184,7 @@ mod stop_tests {
             max_dedicated_threads: 1,
             ..SchedulerConfig::for_tests(1, 1)
         };
-        let scheduler = Scheduler::start(
-            &config,
-            &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
-        )?;
+        let scheduler = super::started_on_test_cores(&config)?;
         let opener = scheduler.task_opener();
         let (release, body) = until_released();
         let held = opener.spawn_dedicated(DedicatedSpec::sleeping_service("test-held"), body)?;
@@ -1240,11 +1245,8 @@ mod stop_tests {
             max_dedicated_threads: 1,
             ..SchedulerConfig::for_tests(1, 1)
         };
-        let scheduler = Scheduler::start_with(
-            &config,
-            &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
-            Box::new(DropsOneBody),
-        )?;
+        let scheduler =
+            Scheduler::start_with(&config, &super::test_cores()?, Box::new(DropsOneBody))?;
         let opener = scheduler.task_opener();
         let dropped =
             opener.spawn_dedicated(DedicatedSpec::sleeping_service(NEVER_RUN), Box::new(|_| {}))?;
@@ -1282,10 +1284,7 @@ mod stop_tests {
             waited_class: ThreadClass::Prompt,
             ..SchedulerConfig::for_tests(1, 1)
         };
-        let scheduler = Scheduler::start(
-            &config,
-            &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
-        )?;
+        let scheduler = super::started_on_test_cores(&config)?;
         let checked = (|| {
             for (maker, expected) in [
                 (ThreadClass::Economy, ThreadClass::Prompt),
@@ -1334,7 +1333,6 @@ mod stop_tests {
 pub(crate) mod priming_tests {
     use core::sync::atomic::{AtomicU32, Ordering};
     use std::sync::mpsc;
-    use t3dd_topology::CpuTopology;
 
     use t3dd_base::{ErrorCode, ModuleName};
 
@@ -1417,10 +1415,7 @@ pub(crate) mod priming_tests {
     #[test]
     fn a_module_thread_enlists_a_priming() -> Result<(), TaskError> {
         let config = SchedulerConfig::for_tests(FRAME_WORKERS, SERVICE_WORKERS);
-        let scheduler = Scheduler::start(
-            &config,
-            &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
-        )?;
+        let scheduler = super::started_on_test_cores(&config)?;
         let owner = TaskOwner {
             module: ModuleName("test.thread_module"),
             instance: 1,
