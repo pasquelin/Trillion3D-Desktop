@@ -56,6 +56,15 @@ pub const LIFESPAN_STEPS_LEAST: u32 = 1;
 /// second, longer than a mover stays in view.
 pub const LIFESPAN_STEPS_MOST: u32 = 3600;
 
+/// Setting bound (demo.output_records_most): the fewest records of the steps queued the
+/// interpolation of the stage of trial reserves.
+pub const OUTPUT_RECORDS_LEAST: u32 = 1;
+
+/// Setting bound (demo.output_records_most): the most records of the steps queued the
+/// interpolation of the stage of trial reserves: 64 million records of 64 bytes, 4 GiB, which a
+/// mistyped value never passes.
+pub const OUTPUT_RECORDS_MOST: u32 = 1 << 26;
+
 /// Setting bound (demo.speed_m_per_s): the fastest a mover is born, on each axis; and the bound of
 /// each axis of the velocity `demo.move` gives.
 pub const SPEED_MOST: f32 = 1000.0;
@@ -102,6 +111,17 @@ pub struct DemoSettings {
               scope = track, simulation, sources = "project, scene, session", writer = author,
               takes_effect = next_boundary)]
     pub speed_m_per_s: f32,
+
+    /// The most records of the steps queued the interpolation of the stage of trial reserves:
+    /// the movers it holds times the steps pending, bounded by this. The reserve follows the
+    /// swarm the stage shows, at the service of the module, off the image; a catch-up deeper than
+    /// the bound grows the queue when it comes.
+    #[reflect(range(OUTPUT_RECORDS_LEAST..=OUTPUT_RECORDS_MOST), unit = "count(records)")]
+    #[setting(default = 262_144, machine = none,
+              origin = "reasoning: 16 MiB of records of 64 bytes hold 64 steps pending of the default swarm (3 840 movers), whatever the bounds of the rules allow",
+              scope = track, sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub output_records_most: u32,
 }
 
 /// The velocity of a mover, in metres per second, in the axes of the world.

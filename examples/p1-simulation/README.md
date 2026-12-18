@@ -50,3 +50,13 @@ cargo test -p p1-simulation
 - `tests/commands_end_to_end.rs` and `tests/shipped_outputs.rs`: empty until the lot
   `commandes-L8` writes them (the commands from end to end by the terminal, MCP and UTCP; what
   each output ships of the commands).
+
+The module of the game, `demo`, deposits a stage of trial on the board of the outputs
+(`src/output_stage.rs`): its image interpolates the movers on the processor and keeps a
+fingerprint of the transforms it showed. Its reserve follows the swarm it shows: when the movers
+near it, the service of the module makes a larger one, off the image. `demo.output_records_most`
+(262 144 by default) bounds the records of the steps queued it reserves:
+
+```sh
+t3dd call setting.set --args '{"name": "demo.output_records_most", "value": 1048576}'
+```

@@ -20,14 +20,18 @@
 //!
 //! What the nodes change from one image to the next (the cadence, the interpolation, the
 //! transforms shown) lives in one box, taken by each node from a queue of one place and given back
-//! at its end: no lock and no allocation in an image once the box is made.
+//! at its end: no lock and no allocation in an image once the box is made. The box is reserved for
+//! the swarm the stage shows: when the movers near its reserve, the root asks the service of the
+//! module, which makes a larger box off the image (`demo.output_records_most` bounds the records
+//! of the steps queued); the root takes it at its next image and hands the old one back to the
+//! service, which drops it.
 //!
 //! The rate of the steps of the main track is a setting of the track, out of the copies of a
 //! stage: the module of the game reads it in the copies of the world at its service. The root asks
 //! that service again when the newest step it takes does not last a period of the rate it holds.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use t3dd_alloc::{FrameBuffer, MemoryAccount};
@@ -78,6 +82,17 @@ const ROOT_RANK: usize = 0;
 /// never overlap, so the box is in one node at a time.
 const ONE_BOX: NonZeroUsize = NonZeroUsize::MIN;
 
+/// Fixed (algorithm): a larger box reserves this many times the swarm seen, so that a swarm that
+/// grows asks a box a number of times that grows with the logarithm of its size.
+const GROWTH: usize = 2;
+
+/// Fixed (algorithm): the root asks a larger box once the movers it follows reach this many
+/// quarters of the reserve, so that the box comes before the reserve is full.
+const ASK_AT_QUARTERS: usize = 3;
+
+/// Fixed (math): the quarters of a whole.
+const QUARTERS: usize = 4;
+
 /// Fixed (format): the bytes of one transform shown in its fingerprint, little-endian: the
 /// instance (one `u32`), the position (three `f64`), the rotation (four `f32`) and the scale
 /// (three `f32`).
@@ -94,30 +109,23 @@ pub struct ShownPrint {
     pub hash: ContentHash,
 }
 
-/// What the stage, its nodes, the module that serves it and a reader share.
+/// What a reader of the stage sees: its fingerprints, its cadence, the images it showed. Kept
+/// apart from the box of the image, so that a reader holds no reserve of the image.
 #[derive(Debug)]
-pub struct TrialShared {
+pub struct TrialReadout {
     /// The cadence of the stage, as its last image read it; empty: no cadence of its own.
     cadence: AtomicRate,
-    /// The rate of the steps of the main track, as the module of the game last read it.
-    steps: AtomicRate,
-    /// What asks the service of the module of the game.
-    service: ServiceRequester,
-    /// The length of the step the root asked the service for last; 0 before any.
-    asked_for_length: AtomicU64,
     /// The fingerprints of the images, the oldest first.
     prints: BoundedQueue<ShownPrint>,
     /// The fingerprints that left the full ring for a newer one.
     prints_lost: AtomicU64,
     /// The images whose fingerprint was taken.
     shown: AtomicU64,
-    /// The box of what the nodes change from one image to the next.
-    image_box: BoundedQueue<Box<ImageState>>,
     /// The nodes that found no box: a fault, never an ordinary image.
     box_missing: AtomicU64,
 }
 
-impl TrialShared {
+impl TrialReadout {
     /// The next fingerprint kept, the oldest first.
     pub fn next_print(&self) -> Option<ShownPrint> {
         self.prints.pop()
@@ -142,12 +150,66 @@ impl TrialShared {
     pub fn cadence(&self) -> Option<Rate> {
         self.cadence.load()
     }
+}
+
+/// What the stage, its nodes and the module that serves it share.
+#[derive(Debug)]
+struct TrialShared {
+    /// What a reader sees.
+    readout: Arc<TrialReadout>,
+    /// The rate of the steps of the main track, as the module of the game last read it.
+    steps: AtomicRate,
+    /// `frame.interpolation.snap_distance_m` of the main track, as the module of the game last
+    /// read it: the bits of an `f64`.
+    snap_distance_m: AtomicU64,
+    /// The length of the step the root asked the service for last; 0 before any, and again
+    /// each time the module reads another rate.
+    asked_for_length: AtomicU64,
+    /// The box of what the nodes change from one image to the next.
+    image_box: BoundedQueue<Box<ImageState>>,
+    /// A larger box the service made, which the root takes at its next image.
+    next_box: BoundedQueue<Box<ImageState>>,
+    /// The box the root left for a larger one, which the service drops off the image.
+    retired_box: BoundedQueue<Box<ImageState>>,
+    /// The movers the root followed at its last image.
+    members_seen: AtomicUsize,
+    /// The reserve of movers for which the root asked a larger box last; 0 before any.
+    room_asked: AtomicUsize,
+    /// The reserve of the box in force, or of the one made and not yet taken.
+    reserved: [AtomicUsize; 2],
+}
+
+impl TrialShared {
+    /// What the stage of `sizes`, reserved for `reserve`, shares, its box not given yet.
+    fn new(sizes: &TrialSizes, reserve: Reserve) -> Self {
+        Self {
+            readout: Arc::new(TrialReadout {
+                cadence: AtomicRate::empty(),
+                prints: BoundedQueue::new(sizes.prints),
+                prints_lost: AtomicU64::new(0),
+                shown: AtomicU64::new(0),
+                box_missing: AtomicU64::new(0),
+            }),
+            steps: AtomicRate::empty(),
+            snap_distance_m: AtomicU64::new(sizes.snap_distance_m.to_bits()),
+            asked_for_length: AtomicU64::new(0),
+            image_box: BoundedQueue::new(ONE_BOX),
+            next_box: BoundedQueue::new(ONE_BOX),
+            retired_box: BoundedQueue::new(ONE_BOX),
+            members_seen: AtomicUsize::new(0),
+            room_asked: AtomicUsize::new(0),
+            reserved: [
+                AtomicUsize::new(reserve.movers),
+                AtomicUsize::new(reserve.records),
+            ],
+        }
+    }
 
     /// Takes the box of the image, counting a node that found none.
     fn take_box(&self) -> Option<Box<ImageState>> {
         let taken = self.image_box.pop();
         if taken.is_none() {
-            self.box_missing.fetch_add(1, Ordering::AcqRel);
+            self.readout.box_missing.fetch_add(1, Ordering::AcqRel);
         }
         taken
     }
@@ -155,25 +217,84 @@ impl TrialShared {
     /// Gives the box back. The queue holds its one place: it never refuses, but for a fault.
     fn give_box(&self, state: Box<ImageState>) {
         if self.image_box.push(state).is_err() {
-            self.box_missing.fetch_add(1, Ordering::AcqRel);
+            self.readout.box_missing.fetch_add(1, Ordering::AcqRel);
         }
     }
 
-    /// Asks the module of the game to read the rate of the steps again, once per length of step
-    /// that does not fit the rate held.
-    fn ask_steps_again(&self, length_ns: u64) {
-        if self.asked_for_length.swap(length_ns, Ordering::AcqRel) != length_ns {
-            self.service.request();
+    /// The reserve in force, or the one made and not yet taken.
+    fn reserved(&self) -> Reserve {
+        let [movers, records] = &self.reserved;
+        Reserve {
+            movers: movers.load(Ordering::Acquire),
+            records: records.load(Ordering::Acquire),
         }
+    }
+
+    /// The values the module of the game read in the copies of the world at its service: the
+    /// rate of the steps (a new one lets the root ask again for a length it asked before) and the
+    /// distance that cuts the interpolation.
+    fn follow(&self, sizes: &TrialSizes) {
+        if self.steps.load() != Some(sizes.steps) {
+            self.steps.store(sizes.steps);
+            self.asked_for_length.store(0, Ordering::Release);
+        }
+        self.snap_distance_m
+            .store(sizes.snap_distance_m.to_bits(), Ordering::Release);
+    }
+
+    /// At a service, off the image: the box the root left dropped here; a larger box made for
+    /// `sizes` when the swarm the root saw asks more than the reserve, `make` making it. Nothing
+    /// while a box made waits for the root.
+    fn follow_reserve(
+        &self,
+        sizes: &TrialSizes,
+        make: impl FnOnce(Reserve) -> Result<ImageState, ErrorCode>,
+    ) {
+        while let Some(retired) = self.retired_box.pop() {
+            drop(retired);
+        }
+        if !self.next_box.is_empty() {
+            return;
+        }
+        let held = self.reserved();
+        let wanted = sizes.reserve(self.members_seen.load(Ordering::Acquire));
+        if wanted.movers <= held.movers && wanted.records <= held.records {
+            return;
+        }
+        let wanted = Reserve {
+            movers: wanted.movers.max(held.movers),
+            records: wanted.records.max(held.records),
+        };
+        if let Ok(state) = make(wanted)
+            && self.next_box.push(Box::new(state)).is_ok()
+        {
+            let [movers, records] = &self.reserved;
+            movers.store(wanted.movers, Ordering::Release);
+            records.store(wanted.records, Ordering::Release);
+        }
+    }
+
+    /// At the start of an image: the larger box the service made, if one waits, takes the place
+    /// of `state`, which goes back to the service. No allocation.
+    fn take_larger(&self, mut state: Box<ImageState>) -> Box<ImageState> {
+        let Some(mut larger) = self.next_box.pop() else {
+            return state;
+        };
+        larger.carry_on_from(&mut state);
+        // The service empties this place before it makes a box: it has room, but for a fault,
+        // where the old box falls here.
+        let _full = self.retired_box.push(state);
+        larger
     }
 }
 
-/// The stage the module of the game of this process deposited last, once it did.
-static LAST_SERVED: Mutex<Option<Arc<TrialShared>>> = Mutex::new(None);
+/// What a reader sees of the stage the module of the game of this process deposited last, once
+/// it did: never its box.
+static LAST_SERVED: Mutex<Option<Arc<TrialReadout>>> = Mutex::new(None);
 
-/// What the stage the module of the game deposited last shares: its fingerprints, its cadence,
-/// the images it showed. Read off the image, by whoever follows the output.
-pub fn last_served() -> Option<Arc<TrialShared>> {
+/// What a reader sees of the stage the module of the game deposited last: its fingerprints, its
+/// cadence, the images it showed. Read off the image, by whoever follows the output.
+pub fn last_served() -> Option<Arc<TrialReadout>> {
     LAST_SERVED.locked().clone()
 }
 
@@ -199,6 +320,35 @@ struct ImageState {
     newest: Option<(SimClock, RealAnchor)>,
     /// The images starved, as counted after the image before.
     starved_before: u64,
+    /// The distance that cuts the interpolation, as given it last.
+    snap_distance_m: f64,
+    /// What the box was reserved for.
+    reserve: Reserve,
+}
+
+impl ImageState {
+    /// What a larger box takes from `before`, the box it replaces: the case and the rules of the
+    /// cadence, what the copies said, the newest step; its interpolation follows the same rules
+    /// and starts from the steps of this image. No allocation.
+    fn carry_on_from(&mut self, before: &mut ImageState) {
+        core::mem::swap(&mut self.cadence, &mut before.cadence);
+        self.rules = before.rules;
+        self.copies_read = before.copies_read;
+        self.chosen_for = before.chosen_for;
+        self.newest = before.newest;
+        self.interpolation
+            .set_extrapolate_max_ticks(before.rules.extrapolate_max_ticks);
+        self.interpolation.set_snap_distance(before.snap_distance_m);
+        self.snap_distance_m = before.snap_distance_m;
+    }
+}
+
+/// What the box of the image is reserved for: the movers its interpolation follows, the records
+/// of the steps it queues.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Reserve {
+    movers: usize,
+    records: usize,
 }
 
 /// What the stage is made for, read by the module of the game in the copies of the main track at
@@ -216,6 +366,12 @@ pub struct TrialSizes {
     /// The fingerprints the ring keeps: the images of `frame.history.span_ms` at
     /// `frame.history.image_rate_ceiling_hz`.
     pub prints: NonZeroUsize,
+    /// The most records of the steps queued the interpolation reserves
+    /// (`demo.output_records_most`).
+    pub records_most: usize,
+    /// The distance that cuts the interpolation (`frame.interpolation.snap_distance_m` of the
+    /// main track).
+    pub snap_distance_m: f64,
 }
 
 impl TrialSizes {
@@ -238,12 +394,30 @@ impl TrialSizes {
             ..FrameSettings::default().track_clock
         };
         let pending = clock.catchup_limits(sim.rate_hz).max_pending_ticks;
+        let interpolation =
+            world_copy::<FrameInterpolationSettings>(world, FrameInterpolationSettings::DECL);
         Self {
             steps: sim.rate_hz,
             movers: usize::try_from(movers).unwrap_or(usize::MAX),
             pending_steps: usize::try_from(pending).unwrap_or(usize::MAX),
             prints: NonZeroUsize::new(usize::try_from(images).unwrap_or(usize::MAX))
                 .unwrap_or(NonZeroUsize::MIN),
+            records_most: usize::try_from(demo.output_records_most).unwrap_or(usize::MAX),
+            snap_distance_m: interpolation.snap_distance_m,
+        }
+    }
+
+    /// The reserve of the box for a swarm of `seen` movers: twice the swarm, at least the movers
+    /// whose steps pending fit `records_most`, never more than the rules of the game let live;
+    /// the records of their steps pending, never more than `records_most`.
+    fn reserve(&self, seen: usize) -> Reserve {
+        let pending = self.pending_steps.max(1);
+        let movers = (self.records_most / pending)
+            .max(seen.saturating_mul(GROWTH))
+            .min(self.movers);
+        Reserve {
+            movers,
+            records: movers.saturating_mul(pending).min(self.records_most),
         }
     }
 }
@@ -274,9 +448,10 @@ fn fits(length_ns: u64, rate: Rate) -> bool {
     length.abs_diff(period) < u128::from(rate.num())
 }
 
-/// The output stage of trial: due at each period of its cadence.
-struct TrialStage {
-    shared: Arc<TrialShared>,
+/// When the images of the stage are due: at each period of its cadence, the first, and those
+/// the system asks.
+#[derive(Debug, Default)]
+struct ImageClock {
     /// Its cadence, as its last image read it, taken when the image came back: the conductor
     /// sees it change only at a return it marks, never in the middle of an image.
     cadence: Option<Rate>,
@@ -288,22 +463,27 @@ struct TrialStage {
     asked: bool,
 }
 
-impl OutputStage for TrialStage {
+impl ImageClock {
+    /// The image due at `now`, if one is.
     fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
         let asked = core::mem::take(&mut self.asked);
         if let Some(rate) = self.cadence {
             let next = *self.next.get_or_insert(now.0);
-            if now.0 < next && !asked {
-                return None;
-            }
-            // One period on, never in the past: a late image skips the periods it missed.
-            let period = period_ns(rate);
-            let following = next.saturating_add(period);
-            self.next = Some(if following <= now.0 {
-                now.0.saturating_add(period)
+            if now.0 < next {
+                if !asked {
+                    return None;
+                }
+                // An image the system asks before the period: the period stays as it was.
             } else {
-                following
-            });
+                // One period on, never in the past: a late image skips the periods it missed.
+                let period = period_ns(rate);
+                let following = next.saturating_add(period);
+                self.next = Some(if following <= now.0 {
+                    now.0.saturating_add(period)
+                } else {
+                    following
+                });
+            }
         } else if !asked && self.first_done {
             // No cadence of its own: its first image, and those the system asks.
             return None;
@@ -315,6 +495,7 @@ impl OutputStage for TrialStage {
         })
     }
 
+    /// When its next image is due.
     fn next_due(&self) -> Option<Nanos> {
         if !self.first_done {
             return Some(Nanos(0));
@@ -322,21 +503,38 @@ impl OutputStage for TrialStage {
         self.cadence?;
         self.next.map(Nanos)
     }
+}
+
+/// The output stage of trial: due at each period of its cadence.
+struct TrialStage {
+    shared: Arc<TrialShared>,
+    /// When its images are due.
+    clock: ImageClock,
+}
+
+impl OutputStage for TrialStage {
+    fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
+        self.clock.image_due(now)
+    }
+
+    fn next_due(&self) -> Option<Nanos> {
+        self.clock.next_due()
+    }
 
     fn rate(&self) -> Option<Rate> {
-        self.cadence
+        self.clock.cadence
     }
 
     fn image_done(&mut self, _report: &ImageReport, copies: &PublishedCopies) {
-        self.cadence = self.shared.cadence.load();
+        self.clock.cadence = self.shared.readout.cadence.load();
         // The root stored the cadence its image read: a new one is due from now, at its period.
         if FrameOutputRateSettings::rate_changed(copies).is_some() {
-            self.next = None;
+            self.clock.next = None;
         }
     }
 
     fn system_image_requested(&mut self) {
-        self.asked = true;
+        self.clock.asked = true;
     }
 }
 
@@ -385,17 +583,25 @@ fn cadence_inputs(cadence: Rate, steps: Rate, rules: &StageRules) -> CadenceInpu
 /// The root of the image: settings, cadence, interpolation.
 struct RootNode {
     shared: Arc<TrialShared>,
+    /// What asks the service of the module of the game.
+    service: ServiceRequester,
 }
 
 impl RootNode {
     /// What the root does for `input`.
     fn root(&self, input: &mut ImageInput) {
         input.apply_settings();
-        let Some(mut state) = self.shared.take_box() else {
+        let Some(state) = self.shared.take_box() else {
             return;
         };
+        let mut state = self.shared.take_larger(state);
         let now = input.request.at;
         self.read_copies(&mut state, &input.copies);
+        let snap = f64::from_bits(self.shared.snap_distance_m.load(Ordering::Acquire));
+        if snap.to_bits() != state.snap_distance_m.to_bits() {
+            state.interpolation.set_snap_distance(snap);
+            state.snap_distance_m = snap;
+        }
         for slot in &input.taken {
             state.cadence.take_slot(slot, now);
             state.interpolation.apply(slot);
@@ -405,14 +611,15 @@ impl RootNode {
                 state.newest = Some((step.clock, real));
             }
         }
+        self.follow_swarm(&state);
         let steps = self.shared.steps.load();
         if let (Some((newest, _)), Some(steps)) = (state.newest, steps) {
             let length = newest.end.0.saturating_sub(newest.start.0);
             if !fits(length, steps) {
-                self.shared.ask_steps_again(length);
+                self.ask_steps_again(length);
             }
         }
-        if let (Some(cadence), Some(steps)) = (self.shared.cadence.load(), steps)
+        if let (Some(cadence), Some(steps)) = (self.shared.readout.cadence.load(), steps)
             && state.chosen_for != Some((cadence, steps))
         {
             if state.chosen_for.is_none_or(|(_, before)| before != steps) {
@@ -441,18 +648,44 @@ impl RootNode {
         self.shared.give_box(state);
     }
 
+    /// Asks the module of the game to read the rate of the steps again, once per length of step
+    /// that does not fit the rate held.
+    fn ask_steps_again(&self, length_ns: u64) {
+        if self
+            .shared
+            .asked_for_length
+            .swap(length_ns, Ordering::AcqRel)
+            != length_ns
+        {
+            self.service.request();
+        }
+    }
+
+    /// The movers the interpolation follows, said to the service; a larger box asked once per
+    /// reserve when they near it.
+    fn follow_swarm(&self, state: &ImageState) {
+        let members = state.interpolation.members();
+        self.shared.members_seen.store(members, Ordering::Release);
+        let reserve = state.reserve.movers;
+        if members.saturating_mul(QUARTERS) >= reserve.saturating_mul(ASK_AT_QUARTERS)
+            && self.shared.room_asked.swap(reserve, Ordering::AcqRel) != reserve
+        {
+            self.service.request();
+        }
+    }
+
     /// Reads the copies of the stage: whole at the first image, what changed at the others. A
     /// rule out of its range keeps the rules before.
     fn read_copies(&self, state: &mut ImageState, copies: &PublishedCopies) {
         let rules = if state.copies_read {
             if let Some(rate) = FrameOutputRateSettings::rate_changed(copies) {
-                store_rate(&self.shared.cadence, rate);
+                store_rate(&self.shared.readout.cadence, rate);
             }
             state.rules.read_changed(copies)
         } else {
             state.copies_read = true;
             store_rate(
-                &self.shared.cadence,
+                &self.shared.readout.cadence,
                 FrameOutputRateSettings::rate_in(copies),
             );
             let interpolation =
@@ -537,14 +770,15 @@ impl PrintNode {
             hash: hasher.finish(),
         };
         // A ring: full, the oldest leaves for the newest, counted.
-        if let Err(print) = self.shared.prints.push(print) {
-            let _oldest = self.shared.prints.pop();
-            self.shared.prints_lost.fetch_add(1, Ordering::AcqRel);
-            if self.shared.prints.push(print).is_err() {
-                self.shared.prints_lost.fetch_add(1, Ordering::AcqRel);
+        let readout = &self.shared.readout;
+        if let Err(print) = readout.prints.push(print) {
+            let _oldest = readout.prints.pop();
+            readout.prints_lost.fetch_add(1, Ordering::AcqRel);
+            if readout.prints.push(print).is_err() {
+                readout.prints_lost.fetch_add(1, Ordering::AcqRel);
             }
         }
-        self.shared.shown.fetch_add(1, Ordering::AcqRel);
+        readout.shown.fetch_add(1, Ordering::AcqRel);
         self.shared.give_box(state);
     }
 }
@@ -572,6 +806,8 @@ pub struct TrialOutput {
     lease: Option<StageLease>,
     /// What the stage shares, once made.
     shared: Option<Arc<TrialShared>>,
+    /// The request the board gave back full, deposited again at the next service as it is.
+    waiting: Option<StageRequest>,
     /// The code the stage was refused or failed with, said once.
     failed: Option<ErrorCode>,
 }
@@ -585,13 +821,15 @@ impl TrialOutput {
             service,
             lease: None,
             shared: None,
+            waiting: None,
             failed: None,
         }
     }
 
-    /// Deposits the stage once on `board`, made for `sizes`, then follows the rate of the steps:
-    /// at a service of the module of the game, off the image. Asks the service of the module
-    /// again while the board is full, its compiler not lent yet, or its answer not come.
+    /// Deposits the stage once on `board`, made for `sizes`, then follows the rate of the steps,
+    /// the distance that cuts the interpolation and the swarm it shows: at a service of the module
+    /// of the game, off the image. Asks the service of the module again while the board is full,
+    /// its compiler not lent yet, or its answer not come.
     pub fn serve(&mut self, board: &OutputBoard, sizes: &TrialSizes) {
         if self.deposit(board, sizes) {
             self.service.request();
@@ -601,7 +839,7 @@ impl TrialOutput {
     /// `serve` without the request: whether the module asks to be served again.
     fn deposit(&mut self, board: &OutputBoard, sizes: &TrialSizes) -> bool {
         if let Some(shared) = &self.shared {
-            shared.steps.store(sizes.steps);
+            shared.follow(sizes);
         }
         if self.failed.is_some() {
             return false;
@@ -609,60 +847,75 @@ impl TrialOutput {
         if let Some(lease) = self.lease.as_mut() {
             return match lease.state() {
                 StageState::Waiting => true,
-                StageState::Added { .. } => false,
+                StageState::Added { .. } => {
+                    if let Some(shared) = &self.shared {
+                        let account = self.account;
+                        shared
+                            .follow_reserve(sizes, |reserve| image_state(account, sizes, reserve));
+                    }
+                    false
+                }
                 StageState::Refused(code) => {
                     self.fail(code);
                     false
                 }
             };
         }
-        let Some(compiler) = board.graph_compiler() else {
-            return true;
+        let request = match self.waiting.take() {
+            Some(request) => request,
+            None => match self.make(board, sizes) {
+                Some(Ok(request)) => request,
+                Some(Err(code)) => {
+                    self.fail(code);
+                    return false;
+                }
+                // The compiler not lent yet: asked again at the next service.
+                None => return true,
+            },
         };
-        let made = image_state(self.account, sizes).and_then(|state| {
-            let shared = Arc::new(TrialShared {
-                cadence: AtomicRate::empty(),
-                steps: AtomicRate::empty(),
-                service: self.service.clone(),
-                asked_for_length: AtomicU64::new(0),
-                prints: BoundedQueue::new(sizes.prints),
-                prints_lost: AtomicU64::new(0),
-                shown: AtomicU64::new(0),
-                image_box: BoundedQueue::new(ONE_BOX),
-                box_missing: AtomicU64::new(0),
-            });
-            shared.steps.store(sizes.steps);
-            shared.give_box(Box::new(state));
-            image_graph(compiler, &shared).map(|graph| (shared, graph))
-        });
-        let (shared, graph) = match made {
-            Ok(made) => made,
-            Err(code) => {
-                self.fail(code);
-                return false;
-            }
-        };
-        let stage = TrialStage {
-            shared: Arc::clone(&shared),
-            cadence: None,
-            next: None,
-            first_done: false,
-            asked: false,
-        };
-        match board.add_stage(StageRequest {
-            name: MAIN_OUTPUT,
-            stage: Box::new(stage),
-            graph,
-        }) {
+        match board.add_stage(request) {
             Ok(lease) => {
-                *LAST_SERVED.locked() = Some(Arc::clone(&shared));
+                if let Some(shared) = &self.shared {
+                    *LAST_SERVED.locked() = Some(Arc::clone(&shared.readout));
+                }
                 self.lease = Some(lease);
-                self.shared = Some(shared);
                 true
             }
-            // The board full: asked again at the next service.
-            Err(_) => true,
+            // The board full: the same request deposited again at the next service.
+            Err(request) => {
+                self.waiting = Some(request);
+                true
+            }
         }
+    }
+
+    /// The request of the stage made for `sizes`, what it shares kept; none while the board lends
+    /// no compiler.
+    fn make(
+        &mut self,
+        board: &OutputBoard,
+        sizes: &TrialSizes,
+    ) -> Option<Result<StageRequest, ErrorCode>> {
+        let compiler = board.graph_compiler()?;
+        let reserve = sizes.reserve(0);
+        let made = image_state(self.account, sizes, reserve).and_then(|state| {
+            let shared = Arc::new(TrialShared::new(sizes, reserve));
+            shared.follow(sizes);
+            shared.give_box(Box::new(state));
+            image_graph(compiler, &shared, &self.service).map(|graph| (shared, graph))
+        });
+        Some(made.map(|(shared, graph)| {
+            let stage = TrialStage {
+                shared: Arc::clone(&shared),
+                clock: ImageClock::default(),
+            };
+            self.shared = Some(shared);
+            StageRequest {
+                name: MAIN_OUTPUT,
+                stage: Box::new(stage),
+                graph,
+            }
+        }))
     }
 
     /// The stage failed or was refused by `code`: said once, never asked again.
@@ -677,29 +930,37 @@ impl TrialOutput {
     }
 }
 
-/// The box of the image, reserved for `sizes`: its first case chosen for a display at the rate
-/// of the steps, chosen again at its first image with a cadence.
-fn image_state(account: MemoryAccount, sizes: &TrialSizes) -> Result<ImageState, ErrorCode> {
+/// The box of the image, reserved for `reserve` of the swarm of `sizes`: its first case chosen
+/// for a display at the rate of the steps, chosen again at its first image with a cadence.
+fn image_state(
+    account: MemoryAccount,
+    sizes: &TrialSizes,
+    reserve: Reserve,
+) -> Result<ImageState, ErrorCode> {
     let rules = StageRules::default();
     let first = cadence_inputs(sizes.steps, sizes.steps, &rules);
     let choice = choose_cadence(&first).map_err(|error| error.code)?;
     let cadence = OutputCadence::new(choice, rules.delay, period_ns(sizes.steps))
         .map_err(|error| error.code)?;
+    let mut interpolation = CpuInterpolation::with_records(
+        TrackId::MAIN,
+        account,
+        (reserve.movers, sizes.pending_steps),
+        reserve.records,
+    );
+    interpolation.set_snap_distance(sizes.snap_distance_m);
     Ok(ImageState {
         cadence,
         rules,
         copies_read: false,
         chosen_for: None,
-        interpolation: CpuInterpolation::new(
-            TrackId::MAIN,
-            account,
-            sizes.movers,
-            sizes.pending_steps,
-        ),
-        shown: FrameBuffer::new(account, sizes.movers),
-        print_bytes: FrameBuffer::new(account, sizes.movers),
+        interpolation,
+        shown: FrameBuffer::new(account, reserve.movers),
+        print_bytes: FrameBuffer::new(account, reserve.movers),
         newest: None,
         starved_before: 0,
+        snap_distance_m: sizes.snap_distance_m,
+        reserve,
     })
 }
 
@@ -708,12 +969,14 @@ fn image_state(account: MemoryAccount, sizes: &TrialSizes) -> Result<ImageState,
 fn image_graph(
     compiler: GraphCompiler,
     shared: &Arc<TrialShared>,
+    service: &ServiceRequester,
 ) -> Result<BoundGraph, ErrorCode> {
     let root = NodeSpec::new(
         ROOT_NODE,
         MODULE_NAME,
         NodeKind::Exclusive(Box::new(RootNode {
             shared: Arc::clone(shared),
+            service: service.clone(),
         })),
     );
     let mut print = NodeSpec::new(
@@ -728,4 +991,143 @@ fn image_graph(
         .compile_graph(GraphSpec::new(GRAPH, vec![root, print]))
         .map_err(|error| error.code())?;
     compiled.bind(&mut ()).map_err(|error| error.error.code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fixed (test): a millisecond, in nanoseconds.
+    const MS: u64 = 1_000_000;
+
+    /// Fixed (test): the sizes of a stage whose rules let 15 360 movers live, 64 steps pending,
+    /// the default bound of the records.
+    fn sizes() -> TrialSizes {
+        TrialSizes {
+            steps: Rate::whole(120),
+            movers: 15_360,
+            pending_steps: 64,
+            prints: NonZeroUsize::MIN,
+            records_most: 262_144,
+            snap_distance_m: 0.0,
+        }
+    }
+
+    /// Fixed (test): the code of a box the test does not make.
+    const NO_BOX: ErrorCode = ErrorCode::declare("test.no_box");
+
+    /// The box of `sizes` reserved for `reserve`.
+    fn image_box(sizes: &TrialSizes, reserve: Reserve) -> Result<ImageState, String> {
+        let account = t3dd_alloc::declare_account(ACCOUNT).map_err(|_| "an account")?;
+        image_state(account, sizes, reserve).map_err(|code| code.as_str().to_owned())
+    }
+
+    #[test]
+    fn the_reserve_follows_the_swarm_within_its_bounds() {
+        let sizes = sizes();
+        // No swarm seen: the movers whose steps pending fill the bound of the records.
+        let first = sizes.reserve(0);
+        assert_eq!(
+            first,
+            Reserve {
+                movers: 4_096,
+                records: 262_144
+            }
+        );
+        // A swarm near it: twice the swarm, the records still bounded.
+        let grown = sizes.reserve(3_500);
+        assert_eq!(
+            grown,
+            Reserve {
+                movers: 7_000,
+                records: 262_144
+            }
+        );
+        // Never more movers than the rules let live.
+        assert_eq!(sizes.reserve(10_000).movers, 15_360);
+        // The bounds of the rules at their most: the records stay bounded (no 3.8 GB reserve).
+        let most = TrialSizes {
+            movers: 1024 * 3600,
+            ..sizes
+        };
+        assert!(most.reserve(1024 * 3600).records <= most.records_most);
+    }
+
+    #[test]
+    fn a_larger_box_is_made_at_the_service_and_taken_by_the_root() -> Result<(), String> {
+        let sizes = sizes();
+        let reserve = sizes.reserve(0);
+        let shared = TrialShared::new(&sizes, reserve);
+        shared.give_box(Box::new(image_box(&sizes, reserve)?));
+        let mut made = 0;
+        // A swarm far from the reserve: no box made.
+        shared.members_seen.store(1_000, Ordering::Release);
+        shared.follow_reserve(&sizes, |reserve| {
+            made += 1;
+            image_box(&sizes, reserve).map_err(|_| NO_BOX)
+        });
+        assert_eq!(made, 0);
+        // The swarm grew past the reserve (`demo.spawn_per_step` raised in play): a larger box,
+        // made at the service, waits for the root.
+        shared.members_seen.store(4_000, Ordering::Release);
+        shared.follow_reserve(&sizes, |reserve| {
+            made += 1;
+            image_box(&sizes, reserve).map_err(|_| NO_BOX)
+        });
+        assert_eq!(made, 1);
+        assert_eq!(shared.reserved().movers, 8_000);
+        // The root takes it at its next image, the old box handed back to the service.
+        let state = shared.take_box().ok_or("the box")?;
+        let state = shared.take_larger(state);
+        assert_eq!(state.reserve.movers, 8_000);
+        shared.give_box(state);
+        assert!(!shared.retired_box.is_empty());
+        // The next service drops the old box, and makes nothing more for the same swarm.
+        shared.follow_reserve(&sizes, |_| Err(NO_BOX));
+        assert!(shared.retired_box.is_empty());
+        assert!(shared.next_box.is_empty());
+        assert_eq!(shared.readout.boxes_missing(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn the_service_gives_the_snap_distance_and_a_new_rate_lets_the_root_ask_again() {
+        let mut sizes = sizes();
+        let shared = TrialShared::new(&sizes, sizes.reserve(0));
+        shared.follow(&sizes);
+        shared.asked_for_length.store(7, Ordering::Release);
+        sizes.snap_distance_m = 2.5;
+        shared.follow(&sizes);
+        assert_eq!(
+            f64::from_bits(shared.snap_distance_m.load(Ordering::Acquire)),
+            2.5
+        );
+        // The same rate: the length asked stays asked.
+        assert_eq!(shared.asked_for_length.load(Ordering::Acquire), 7);
+        // Another rate: the root may ask again.
+        sizes.steps = Rate::whole(60);
+        shared.follow(&sizes);
+        assert_eq!(shared.asked_for_length.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn an_image_the_system_asks_early_never_skips_the_next_regular_one() {
+        let mut clock = ImageClock {
+            cadence: Some(Rate::whole(100)),
+            ..ImageClock::default()
+        };
+        assert!(clock.image_due(Nanos(0)).is_some(), "the first image");
+        assert_eq!(clock.next_due(), Some(Nanos(10 * MS)));
+        // The system asks an image before the next period: it leaves, the period stays.
+        clock.asked = true;
+        let asked = clock.image_due(Nanos(3 * MS));
+        assert!(asked.is_some_and(|request| request.redraw));
+        assert_eq!(clock.next_due(), Some(Nanos(10 * MS)));
+        assert!(clock.image_due(Nanos(5 * MS)).is_none());
+        assert!(
+            clock.image_due(Nanos(10 * MS)).is_some(),
+            "the regular image"
+        );
+        assert_eq!(clock.next_due(), Some(Nanos(20 * MS)));
+    }
 }

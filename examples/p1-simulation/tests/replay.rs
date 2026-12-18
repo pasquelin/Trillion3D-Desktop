@@ -904,6 +904,19 @@ struct LockstepRun {
     track: serde_json::Value,
 }
 
+/// What a run in lockstep leaves turning, ended when it drops, a failure included: the reader of
+/// the fingerprints and the durations drawn for the steps.
+struct LockstepGuard {
+    running: Arc<AtomicBool>,
+}
+
+impl Drop for LockstepGuard {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::Release);
+        JITTER.store(0, Ordering::Release);
+    }
+}
+
 /// A run of the script image by image, in real time until it passes to lockstep (a clock mode
 /// given on the command line would hold over the script), then `images` images in lockstep, on
 /// `workers`, its steps turning for times drawn from `seed`. One step per image: the run stops
@@ -956,6 +969,10 @@ fn lockstep_run(images: u64, workers: &str, seed: u64) -> LockstepRun {
     // The reader of the fingerprints, a thread of the test: it empties the ring of the stage
     // while the run lasts, then once more after it.
     let running = Arc::new(AtomicBool::new(true));
+    // A failure below ends the reader and the drawn durations too, never left turning.
+    let guard = LockstepGuard {
+        running: Arc::clone(&running),
+    };
     let reader = {
         let running = Arc::clone(&running);
         let before = before.clone();
@@ -976,7 +993,6 @@ fn lockstep_run(images: u64, workers: &str, seed: u64) -> LockstepRun {
         })
     };
     run_to_its_stop(engine);
-    JITTER.store(0, Ordering::Release);
     let drive = DRIVE
         .locked()
         .take()
@@ -991,7 +1007,7 @@ fn lockstep_run(images: u64, workers: &str, seed: u64) -> LockstepRun {
         "the main track was asked to pass to lockstep"
     );
     assert!(drive.gaps.is_empty(), "no step skipped: {:?}", drive.gaps);
-    running.store(false, Ordering::Release);
+    drop(guard);
     let prints = reader
         .join()
         .unwrap_or_else(|_| panic!("the reader of the fingerprints ends"));
@@ -1013,8 +1029,8 @@ fn lockstep_run(images: u64, workers: &str, seed: u64) -> LockstepRun {
 /// The stage the module of the game deposited last, unless it is `before`, the stage of a run
 /// before this one.
 fn served_since(
-    before: Option<&Arc<p1_simulation::output_stage::TrialShared>>,
-) -> Option<Arc<p1_simulation::output_stage::TrialShared>> {
+    before: Option<&Arc<p1_simulation::output_stage::TrialReadout>>,
+) -> Option<Arc<p1_simulation::output_stage::TrialReadout>> {
     p1_simulation::output_stage::last_served()
         .filter(|shared| before.is_none_or(|before| !Arc::ptr_eq(shared, before)))
 }
@@ -1054,7 +1070,8 @@ fn in_lockstep(run: &LockstepRun) -> Vec<(u64, u64, String)> {
 /// The script image by image played twice, `images` images in lockstep each, on one worker of
 /// frame then on eight, the durations of the steps drawn at random from another seed: the
 /// fingerprints of the images shown are the same to the bit, no image is skipped, each shows
-/// the end of its own steps, and no time is dropped (plan of tests, line 84).
+/// the end of its own steps, and no time is dropped (plan of tests, line 84). At 10⁵ images, each
+/// run takes some 55 seconds in a build for development, two runs: about two minutes.
 fn lockstep_output_is_a_function_of(images: u64) {
     let _alone = ENGINES.locked();
     let runs = [

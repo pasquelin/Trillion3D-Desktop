@@ -134,6 +134,23 @@ impl CpuInterpolation {
     /// reserved for `members` entities and `steps` steps queued; the steps extrapolated and the
     /// distance that cuts are the defaults of their settings until the settings say otherwise.
     pub fn new(track: TrackId, account: MemoryAccount, members: usize, steps: usize) -> Self {
+        Self::with_records(
+            track,
+            account,
+            (members, steps),
+            members.saturating_mul(steps),
+        )
+    }
+
+    /// `new` for `members` entities and `steps` steps queued, the records of the steps queued
+    /// reserved for `records` only: a bound below `members × steps` keeps the reserve of a large
+    /// set within what its owner chose; a deeper queue grows it when it comes.
+    pub fn with_records(
+        track: TrackId,
+        account: MemoryAccount,
+        (members, steps): (usize, usize),
+        records: usize,
+    ) -> Self {
         let mut interpolation = Self {
             track,
             ranks: FastMap::with_capacity_and_hasher(members, FastHash::default()),
@@ -144,7 +161,7 @@ impl CpuInterpolation {
             moved: FrameBuffer::new(account, members),
             free: Vec::with_capacity(members),
             queued: VecDeque::with_capacity(steps),
-            records: VecDeque::with_capacity(members.saturating_mul(steps)),
+            records: VecDeque::with_capacity(records),
             pending: FastMap::with_capacity_and_hasher(members, FastHash::default()),
             complete_queued: 0,
             account,
