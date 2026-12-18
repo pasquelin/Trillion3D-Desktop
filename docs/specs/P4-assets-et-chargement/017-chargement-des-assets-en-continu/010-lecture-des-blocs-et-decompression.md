@@ -4,7 +4,7 @@ Index : [chargement](007-chargement-sommaire-et-validation.md)
 ### 3.7 Étendues, blocs et trames
 
 - **Bloc logique** : 64 Kio décodés. C'est l'unité d'**adresse** et de **résidence** (T-IO-6, DEC-329 Q2).
-  Une tuile éparse de 64 Kio (Vulkan, Metal 64 Kio) coïncide avec lui (`003-…` §2.3).
+  Une tuile éparse de 64 Kio (Vulkan ; Metal quand le tas éparse prend `sparsePageSize = .size64`, partie 012 §3.29) coïncide avec lui (`003-…` §2.3).
 - **Étendue** : la plus petite chose que `t3dd_io` lit seule : une suite d'octets sur le disque
   (décalage, taille), un codec, une taille décodée, une empreinte. Une étendue compte 1 à 4 blocs
   logiques pour zstd (trame ≤ 256 Kio décodés, F-6), un bloc pour LZ4 et GDeflate (GDeflate décode par
@@ -270,7 +270,23 @@ préparation des textures si l'étendue en porte une (§3.13, F-16) ; (5) livrai
   `io.dev_table.max_open_files` (défaut 256, éviction du moins récemment lu). Quand `cook.package_written`
   annonce une génération neuve, le module `streaming` remonte la table : la neuve est lue à côté,
   **permutée au point de service** ; les lectures en vol finissent sur l'ancienne, qui se ferme ensuite.
-  Un `file` hors de la liste : `io.read_past_end`. Dans un jeu livré, `file` vaut toujours 0.
+  Un `file` hors de la liste : `io.read_past_end`. Dans un jeu livré, `file` vaut 0, **sauf dans un conteneur de correctif** (`patch`, DEC-360) : ci-dessous.
+- **Conteneur de correctif** (demande D-8 de 023, DEC-360) : seul un conteneur de drapeau `patch` peut
+  avoir plusieurs fichiers dans un jeu livré. Son fichier 0 est lui-même ; ses fichiers 1 à n nomment des
+  conteneurs de base (nom et `content_root`). Au montage, chaque base nommée doit être montée et son
+  `content_root` égal, sinon `io.patch_base_mismatch`. Une étendue de drapeau `by_identity` porte le rang de
+  la base, son empreinte et un décalage nul : elle se trouve dans la table de la base par un **index trié
+  des préfixes d'empreinte** (8 octets, recherche dichotomique), bâti au montage de la base, hors image.
+  Tout autre conteneur livré à `file ≠ 0` est refusé (`io.multi_file_not_patch`).
+- **Montage paresseux et parallèle** (demande D-3 de 023) : au démarrage, seuls le manifeste et le conteneur
+  de démarrage se montent ; un autre conteneur se monte au premier paquet demandé qu'il porte (son rang
+  vient du registre embarqué de 018, demande D-5), en tâche de fond, en parallèle avec les autres montages
+  (`io.mount.max_parallel`, défaut 4) ; la demande attend le montage sans bloquer (état `Queued`).
+- **Clé ajoutée plus tard** (demande D-4 de 023) : un conteneur chiffré dont la clé manque reste monté en
+  attente (état `waiting_key`, lu par `io.status`) au lieu d'être refusé ; `io.key.add {key_id, key}` le
+  reprend ; la clé n'est jamais écrite au journal ni dans le relevé des appels.
+- **Montage à un décalage** (demande D-14 de 023) : `MountLocation::PathAt { path, base_offset }` ; chaque
+  décalage de la table s'ajoute à `base_offset` (conteneur rangé sans compression dans un APK, lu sans copie).
 - **Erreurs d'une lecture** : passagère (interruption, `EAGAIN`) → nouvel essai, jusqu'à
   `io.read.retry_count` (défaut 3) ; disque (`EIO`) → échec `io.read_failed {errno}` ; fin de fichier →
   `io.read_past_end` (table fausse) ; chaque échec a son code, nommé dans l'événement de la demande.

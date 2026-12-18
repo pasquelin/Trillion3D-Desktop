@@ -20,6 +20,7 @@ pub enum BlockCodec { None, Lz4, Zstd { dict: Option<u16> }, Gdeflate, ReservedN
 pub enum Conditioning { None, BcnV1, AstcV1, Gacl }          // DEC-331, DEC-338: the one type; 018 reuses it in t3dd_asset (lower layer here)
 pub enum SourceKind { LocalFile, Download, ColdStore }
 pub mod paths;                                                // public: ReadPath and ReadPathKind
+pub mod net { pub struct HttpsClient { /* hyper client + rustls connector, shared */ } pub fn https_client(settings: &NetSettings) -> HttpsClient; }   // D-2 of 023, option io-https
 pub struct SubmitFull { pub capacity: u32 }                  // the bounded queue was full: the caller keeps its request
 pub struct IoStatus { /* path, BypassIO, calibration, in-flight reads, wait percentiles per class, rates, promotions, failures */ }
 pub enum ReadPathKind { ThreadPool, MetalQueue, Uring, WindowsRing, DirectStorage, ConsoleKit, BrowserFetch }
@@ -53,7 +54,7 @@ impl BufferLease { pub fn bytes(&self, service: &ReadService) -> &[u8]; }      /
 pub struct SealRef { pub key_id: u16, pub algorithm: SealAlgorithm, pub nonce: [u8; 12], pub tag: [u8; 16] }  // F-8
 pub enum SealAlgorithm { Aes256Gcm, ChaCha20Poly1305 }
 pub struct MountSpec { pub location: MountLocation, pub kind: SourceKind, pub priority: i16, pub expected_signer: Option<[u8; 32]> } // Ed25519 public key
-pub enum MountLocation { Path(PathBuf), Url { hosts: Vec<String> } }           // built outside a frame
+pub enum MountLocation { Path(PathBuf), PathAt { path: PathBuf, base_offset: u64 }, Url { hosts: Vec<String> } }   // PathAt: D-14 of 023           // built outside a frame
 pub struct RawReadId(u32);
 pub struct RawRead { pub id: RawReadId, pub file: PathFile, pub offset: u64, pub len: u32, pub into: RawTarget }  // aligned on F_ALIGN
 pub enum RawTarget { Pool(BufferLease), Gpu(Destination) }                    // Gpu only when can_write_gpu
@@ -193,6 +194,7 @@ viennent pas de l'app de référence.
 | `io.request.get` | `ticket` | état, chemin, durées | `observe` | non | — |
 | `io.request.set_priority` | `ticket`, `class`, `deadline_ms?` | ancienne et nouvelle clé | `control` | non | — |
 | `io.request.cancel` | `ticket` | annulée ou déjà finie | `control` | non | — |
+| `io.key.add` | `key_id`, `key` (jamais journalisée ni relevée) | conteneurs repris | `control` (demande D-4 de 023) | non | `io.source_mounted` |
 | `io.download.status` | — | hôtes et scores, débit, délai, trou admis, cache (taille, quota), plans | `observe` | non | — |
 | `io.download.plan.set` | `packages[]`, `class?` | plan | `control` | non | `io.download.progress` |
 | `io.download.plan.pause` / `.resume` | `plan` | état | `control` | non | — |
@@ -212,6 +214,7 @@ viennent pas de l'app de référence.
 | `stream.force_resident` | `assets[]`, `level?` (`max`), `until?` (`release` ou `ms`) | unités forcées | `control` | non | — |
 | `stream.pause` / `stream.resume` | — | état | `control` ; plus aucune demande de niveau (le chargement de paquets continue) | non | `stream.paused`, `stream.resumed` |
 | `stream.loading.begin` / `.end` | — | état « chargement » | `control` ; budgets de chargement, carte permise | non | `stream.loading_changed` |
+| `stream.view.settled` | `view` | vrai si toutes les unités voulues par la vue sont résidentes à leur niveau voulu, sinon le nombre manquant (demande de 367, hors temps réel) | `observe` | non | — |
 | `stream.paths.get` | — | chemins de texture disponibles (éparse, recréation placée), bloqués avec leur raison, choisi, forcé | `observe` | non | — |
 | `stream.path.force` | `texture_path` (`auto`, `sparse`, `placed`) | chemin pris | `control` | non | — |
 | `stream.trace.record.start` / `.stop` | `name` | trace écrite (source d'asset) | `control` ; sortie de développement | non | `stream.trace_written` |
@@ -263,6 +266,7 @@ banc nommé), `derived(...)`, `fact:`. Portée : moteur, projet, plateforme, uti
 | `io.decode.zstd_decoder` | choix | `auto` (banc, DEC-329, DEC-331 ; la version C livrée si elle gagne, aucune préversion, DEC-336) ; avant banc : `ruzstd` | décodeurs admis | — | moteur | `build` | — |
 | `io.decode.conditioning_on` | choix | `auto` : inversion sur le processeur en jeu, sur la carte en chargement si la calibration le permet | `auto`, `cpu`, `gpu` | — | plateforme | `next_boundary` | — |
 | `io.calibration.depth_target_fraction` | réel | 0,95 ; `reasoning:` au-delà, un fil de plus gagne moins qu'il ne coûte en mémoire de tampons ; `to_measure: bench/io-lecture` | 0,5 à 1 | — | plateforme | à la calibration suivante | — |
+| `io.mount.max_parallel` | entier | 4 | 1 à 64 | montages | moteur | `next_boundary` | — |
 | `io.dev_table.max_open_files` | entier | 256 ; `reasoning:` bien sous la limite de descripteurs des systèmes de bureau | 8 à 65 536 | fichiers | moteur | `next_boundary` | — |
 | `io.calibration.start_depth` | entier | 4 ; `reasoning:` [S76] : un SSD rapide sature dès 4 lectures en vol | 1 à 64 | lectures | plateforme | au démarrage suivant | — |
 | `io.calibration.start_order` | choix | `priority_only` ; `reasoning:` sur SSD la place compte peu dès 4 lectures en vol ([S76]) | `priority_only`, `by_offset` | — | plateforme | au démarrage suivant | — |

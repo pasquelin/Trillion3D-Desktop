@@ -121,7 +121,7 @@ nécessaire), contre au moins sept chez l'app de référence (`STR-F12`). Mesure
 **Chemin éparse** (capacité `[sparse]` de `gpu.md`, lue ; **son code vit dans `t3dd_streaming`, livré dès P4** (DEC-336, DEC-167) ; `tools/crates.tsv` ligne 83 le
 donne encore à `t3dd_virtual_texture` : précision à porter par l'agent qui conduit, §13.3 de la partie 015) : la texture est créée **une fois**, à son nombre
 complet de mips, comme ressource éparse ; ses mips sont adossés à des **tuiles** prises dans les tas de
-streaming (bloc de 64 Kio = une tuile Vulkan et Metal ; palier Direct3D lu) ; la queue de mips (les petits
+streaming (bloc de 64 Kio = une tuile Vulkan ; sous Metal, la page éparse vaut **16 Kio par défaut** : le tas éparse est créé avec `sparsePageSize = .size64` (Metal 3, `MTLSparsePageSize` ; WWDC22 10104), et là où l'appareil refuse cette taille, la page lue au démarrage (16 Kio) sert, un bloc couvrant alors 4 pages ; palier Direct3D lu) ; la queue de mips (les petits
 mips groupés que le matériel ne découpe pas) est toujours adossée. Monter le mip k : lire ses étendues
 (F-5) droit dans les tuiles (décodage dans une tranche de l'anneau d'envoi puis copie, ou lecture droit
 dans la tuile par Metal IO ou DirectStorage quand l'étendue n'a pas de codec), lier les tuiles (Metal :
