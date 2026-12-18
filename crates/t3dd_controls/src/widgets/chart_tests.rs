@@ -360,9 +360,7 @@ fn a_vector_in_a_line_links_its_proportions_and_puts_back_its_defaults_from_its_
         Rect::middle(line.action(&look, 1)),
     );
     // The values take the control, the link and the button of the defaults the column at the end.
-    let mut canvas = canvas(460, look.control as u32);
-    canvas.fill(0, 0, 460, look.control, look.panel);
-    vector.draw_line(&mut canvas, (&text, &look), ("Position", &spec), &line);
+    let canvas = vector_line_canvas(&mut vector, (&text, &look), &spec, &line);
     let first = line.control.x + look.letter_slot.0 + look.gap;
     assert_ne!(
         canvas.pixel(first + look.edge, look.control / 2),
@@ -378,9 +376,7 @@ fn a_vector_in_a_line_links_its_proportions_and_puts_back_its_defaults_from_its_
     // Nothing differs now: the button is not played.
     assert_eq!(over(&vector, reset), Cursor::NotAllowed);
     assert_eq!(play(&mut vector, reset), VectorIntent::None);
-    let mut after = super::test_kit::canvas(460, look.control as u32);
-    after.fill(0, 0, 460, look.control, look.panel);
-    vector.draw_line(&mut after, (&text, &look), ("Position", &spec), &line);
+    let after = vector_line_canvas(&mut vector, (&text, &look), &spec, &line);
     let button = line.action(&look, 1);
     let seen = |canvas: &Canvas| canvas.pixels_of((button.x, button.y, button.w, button.h));
     assert!(
@@ -462,12 +458,8 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
     let rect = Rect::new(10, 10, 220, look.control);
     let default = rgb(0x33, 0x36, 0x3b);
     let mut field = ColorField::new(default, Some(default));
-    let play = |field: &mut ColorField, events: &[Event<'_>]| -> Vec<ColorIntent> {
-        events
-            .iter()
-            .map(|event| field.event_field(*event, rect, &look, &text))
-            .filter(|intent| *intent != ColorIntent::None)
-            .collect()
+    let play = |field: &mut ColorField, events: &[Event<'_>]| {
+        color_intents(field, events, rect, (&text, &look))
     };
     let window = picker_window(&look);
     let in_picker = |field: &mut ColorField, events: &[Event<'_>]| -> Vec<ColorIntent> {
