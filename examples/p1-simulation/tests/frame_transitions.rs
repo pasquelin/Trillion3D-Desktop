@@ -39,13 +39,12 @@ t3dd_alloc::install_counting_allocator!();
 /// a few dozen steps at the rate of the track, many boundaries alone in a pause.
 const PHASE: Duration = Duration::from_millis(250);
 
-/// Fixed (test): the watch of the memory pressure off, a service of the background turned off
-/// as the guards of C-2 turn it off.
-const MEMORY_PRESSURE_OFF: &str = "--set=memory.pressure.poll_interval_ms=0";
-
-/// Fixed (test): the probe of the throttle off, a service of the background turned off as the
-/// guards of C-2 turn it off.
-const THROTTLE_PROBE_OFF: &str = "--set=task.throttle.probe=off";
+/// Fixed (test): the services of the background off (the watch of the memory pressure, the probe
+/// of the throttle), as the guards of C-2 turn them off.
+const BACKGROUND_OFF: [&str; 2] = [
+    "--set=memory.pressure.poll_interval_ms=0",
+    "--set=task.throttle.probe=off",
+];
 
 /// Fixed (test): how long the hitch holds the lot of service of the main track: more than a few
 /// steps, less than the delay the loop catches up without dropping time (design
@@ -178,11 +177,7 @@ impl Drop for StopAtEnd {
 #[test]
 fn frame_transitions_allocate_nothing() {
     let folder = Folder::new();
-    let (engine, commands) = started(
-        &folder,
-        &PRESENT,
-        &[MEMORY_PRESSURE_OFF, THROTTLE_PROBE_OFF],
-    );
+    let (engine, commands) = started(&folder, &PRESENT, &BACKGROUND_OFF);
     let hand = {
         let commands = Arc::clone(&commands);
         std::thread::spawn(move || {
