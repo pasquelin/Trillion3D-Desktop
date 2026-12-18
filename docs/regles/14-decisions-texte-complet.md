@@ -789,3 +789,18 @@ Questions du §13.4 de `017-chargement-des-assets-en-continu/015-…`.
 | Place de la poignée d'asset | `AssetHandle` dans `t3dd_asset` (018) ; la table des résidents et la moitié d'exécution du contrat par type dans `t3dd_streaming` (017) |
 | petunia-zstd au banc | non : MPL-2.0, hors de la liste blanche (DEC-061), même pour un banc |
 | Format de GACL | si GACL bat nettement notre format au banc, on prend le format de GACL (MIT) (contre la recommandation) |
+
+## DEC-339 — animation, suite : huit réponses (2026-12-18)
+
+Questionnaire sur la mise à jour de l'état de l'art de `019-animation/` (parties 006 à 008) et sur DEC-335.
+
+| Question | Réponse |
+|---|---|
+| Q-7 courbes | trois niveaux d'identité : nom pour les outils, identifiant de 32 bits vérifié à la cuisson, case dense de 16 bits par squelette ; le banc `prep-anim-courbes` prouve le gain |
+| Q-8 événements | messages triés, émis par intervalle de pas ; aucun événement manqué |
+| Q-14, Q-16, Q-17, Q-29 solveurs | modèle d'objectifs cuit, solveurs sans état par lots SIMD ; visage en module creux séparé ; tolérance d'un pixel par défaut ; sol lu avant le calcul, un pas de retard |
+| Codec | deux niveaux : format d'exécution, plus un niveau codé par entropie pour le disque, à reproduire au banc |
+| Contrôleurs appris | interface d'inférence par lots dès P6, repli sur le processeur ; modèles avec P8 |
+| OpenRigLogic | importeur facultatif (contre la recommandation « comparateur seulement ») ; licence MIT relue avant import |
+| Cadence des personnages secondaires | 30 ou 60 Hz, interpolés à 120 Hz |
+| Bases CMU et ACCAD | question réexpliquée au mainteneur ; réponse attendue |
