@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P6 |
-| **Statut** | BROUILLON |
+| **Statut** | RELUE |
 | **Date** | 2026-12-18 |
 | **Specs d'entrée** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/001-etude-reference.md` (en entier, §14 à §16 compris) ; études `002-…` à `009-…` du même dossier (état de l'art du 2026-11-18, mis à jour le 2026-12-18) ; brief `docs/specs/P6-monde-animation-audio-terrain-foules-film/000-presentation-du-chantier/002-chantier-animation-audio-interface.md` |
 | **Crates concernées** | `t3dd_audio` (couche 4, existe, vide) ; neuves : `t3dd_audio_dsp` (couche 4), `t3dd_audio_codecs` (couche 3), `t3dd_audio_cook` (couche 5, outil), `t3dd_audio_bridge` (couche 2, crate-frontière demandée), `t3dd_opus_encode_bridge` (couche 5, crate-frontière demandée seulement si le banc la prend) ; raccords dans `t3dd_editor` |
@@ -19,7 +19,7 @@ designs validés listés ci-dessus, aux sections citées dans la partie 011 ; le
 (page de réglages `audio`, objet placé « Volume audio ») ; le manifeste de l'espace de travail
 (`Cargo.toml`, clés `rtrb`, `wide`, `allocation-counter`) et `deny.toml`. Vérifié sur internet le
 2026-12-18 (DEC-313) : versions et licences par l'interface de crates.io ; le source de `cpal` 0.18.2
-(priorité des fils de Windows et de Linux) ; la documentation de FMOD 2.04.01 et d'Unity 6 ; la RFC 7845 ;
+(priorité des fils de Windows et de Linux) ; la documentation d'Unity 6 ; FMOD 2.04.01 : page non ouverte (JavaScript), chiffres pris par une source secondaire d'après la page 2.03 ; la RFC 7845 ;
 les pages de `opus-pure` et `opus1`. **Rien ici ne vient du source de l'app de référence** : les constats
 sur elle sont ceux de la spec (`AUD-F#`, `CL-#`, §4 à §13 de `001-…`).
 

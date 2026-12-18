@@ -36,7 +36,7 @@ pub struct PlayRequest {
 pub enum PlayDate {
     Earliest,
     Date(t3dd_command::DateTarget),      // crates/t3dd_command/src/play.rs: Tick, SequenceTime, AudioSample, Timecode; not redefined
-    NextBoundary { clock: MusicClockId, boundary: Boundary },   // the only form of our own: a musical boundary
+    NextMusicBoundary { clock: MusicClockId, boundary: Boundary },   // the only form of our own: a musical boundary
 }
 pub enum SoundPlace { World(Vec3d), Attached(EntityId), Head, Screen }
 

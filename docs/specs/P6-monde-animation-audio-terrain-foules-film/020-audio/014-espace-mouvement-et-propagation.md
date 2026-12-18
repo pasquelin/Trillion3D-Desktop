@@ -244,7 +244,7 @@ code :
 
 Steam Audio reste un comparateur hors du moteur livré (DEC-187) ; seules ces valeurs de données entrent,
 avec leur mention dans le manuel. Un composant `AcousticSurface` force un matériau sur une entité. **Lien au matériau
-physique** (`009-…` §28) : aucun champ de plus dans la physique, la table vit ici.
+physique** (`020-audio/009-etudes-etude-audio-mise-a-jour-2026-12-18-synthese-bancs-questions.md` §28) : aucun champ de plus dans la physique, la table vit ici.
 
 ### 3.33 La réverbération à réseau de retards (DEC-337)
 

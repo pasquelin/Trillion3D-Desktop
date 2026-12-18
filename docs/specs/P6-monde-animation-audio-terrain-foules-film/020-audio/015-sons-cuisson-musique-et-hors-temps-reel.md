@@ -241,7 +241,7 @@ Essai `quantized_start_on_sample` (10⁴ transitions, écart nul) ; essai `music
   à nous en double : `audio.impact.min_speed_mps` vaut par défaut ce même réglage. La variante suit la paire
   `material_a`, `material_b` (`surface_map`) ; le gain suit la vitesse d'approche par la courbe de
   l'événement (plate si l'événement n'en donne pas) ; le point vient du champ `point`.
-- **Pas de l'animation** (spec brouillon 019, partie 012) : `AnimEventRecord` (32 octets, trié par pas,
+- **Pas de l'animation** (spec brouillon 019, partie 012) : `AnimEventRecord` (48 octets, trié par pas,
   entité, événement, lecteur), suivi pour un pied posé d'un `AnimContactRecord` qui porte le matériau du sol
   (`u16`, lu avant le calcul, DEC-339) et le point relatif à la racine ; le son se place par la racine du même
   pas. DEC-349 : les pas des figurants lointains sont remplacés par une **ambiance de foule** (un bus de zone,

@@ -200,8 +200,8 @@ dedans ; ce qu'elle lit lui est passé. Elle est donc rejouable et testable sans
 **Ce que les autres designs appellent.** `014` : `UpscaleModule::view_facts` (avant `PlanImageTask`,
 pour le bloc de caméra et l'interrupteur de vue) et le `SectionHook` de la section `Resolve`. `024` :
 le transitoire `dilated_motion` (flou de mouvement), l'ancre `before_upscale` (B7), et l'entrée de la
-vitesse de la couche transparente (R-OCI-12). `015` (`shading_rate`) et `lumiere-indirecte` (P10,
-reflets d'écran) : la poignée `previous_resolved`. Le
+vitesse de la couche transparente (R-OCI-12). `lumiere-indirecte` (P10, reflets d'écran), seul lecteur : la poignée
+`previous_resolved` (la passe `shading_rate` de `015` ne lit jamais l'image d'avant). Le
 module de T-RND-11 : `frame_gen_inputs`. `niveaux-de-rendu` : le compteur `fraction_pinned_low_ms`
 par `upscale.status`.
 

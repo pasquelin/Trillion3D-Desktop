@@ -125,7 +125,7 @@ les écrivains sont sautés (demande R-R1 de `014`, reprise par ce design pour l
 | `upscale.nearest_depth` | R32 flottant | rendu (capacité) | 4 | profondeur la plus proche du voisinage 3×3, pour la désocclusion de l'image suivante |
 
 **Lisible par d'autres.** La couche d'avant de `accum_color` est donnée aux autres modules par la
-poignée `previous_resolved`, lue à l'image suivante par les reflets d'écran de `lumiere-indirecte` (P10) et la passe facultative `shading_rate` de `015` (`015-…/018-structure-de-l-image-apres-la-geometrie.md`, passe 6) (EX-13). Elle porte la couleur
+poignée `previous_resolved`, lue à l'image suivante par les reflets d'écran de `lumiere-indirecte` (P10), seul lecteur (la passe `shading_rate` de `015` ne lit jamais l'image d'avant) (EX-13). Elle porte la couleur
 **opaque** pré-exposée ; la pré-exposition d'avant est dans l'état d'exposition. Un agrandisseur de
 fabricant écrit sa sortie dans une couleur gardée de même nom (§3.45) : le lecteur ne voit aucune
 différence de forme.

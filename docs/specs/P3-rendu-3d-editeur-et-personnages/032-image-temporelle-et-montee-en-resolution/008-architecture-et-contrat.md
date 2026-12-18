@@ -176,7 +176,7 @@ l'ignore ; le renderer ne casse pas (EX-3). Les entrées sont à la **définitio
 | profondeur | D32F inversée, plan lointain infini (`014` §3.8) | `014` | tramée **avec** la gigue ; un point se reconstruit avec l'inverse de la projection **avec** gigue (test 3 de §3.13) |
 | mouvement | deux demi-flottants (`014` §3.15) | `014`, passe `velocity` | en unités de la vue (UV dans [0, 1]), **vers la position d'avant** (uv d'avant − uv courante), **sans gigue** : les deux gigues sont retirées (tests 1 et 2 de §3.13) |
 | delta de profondeur | un demi-flottant (`014` §3.15) | `014` | profondeur inversée de ce point dans l'image d'avant, moins sa profondeur courante |
-| masques | un octet par pixel (`014` §3.15) | **un seul écrivain** : la passe `material_classify` de `015`, qui lit la table des matières (`015-…/018-…` §3.8) | bits 0 à 3 : réactivité de la matière (0 à 15, lue `/15`) ; bit 4 : animation de pixel ; bit 5 : mouvement inconnu (« pas de vitesse », INV-10), écrit par la même passe dès la précision R-U5 de `015`, à zéro d'ici là ; bits 6 et 7 : réservés, à zéro ; ce design ne fait que lire |
+| masques | un octet par pixel (`014` §3.15) | **un seul écrivain** : la passe `material_classify` de `015`, qui lit la table des matières (`015-…/018-…` §3.8) | bits 0 à 3 : réactivité de la matière (0 à 15, lue `/15`) ; bit 4 : animation de pixel ; bit 5 : mouvement inconnu (« pas de vitesse », INV-10), demande **ouverte** à `015` (R-U5, non prise à ce jour) : à zéro tant que `015` ne l'a pas accordée ; bits 6 et 7 : réservés, à zéro ; ce design ne fait que lire |
 | tampon de visibilité | deux plans (`014` §3.14) | `014` | lu seulement pour le masque des objets fins (§3.25), aux niveaux moyens et hauts (DEC-324 Q-1) |
 | état d'exposition | 16 octets : pré-exposition courante, pré-exposition d'avant, exposition, version | `024` | absent : une constante (1, 1, 1, 0) que ce design lie lui-même (§3.18) |
 | constantes de vue | bloc de `view_setup` (`014` §3.8) | `014` | portent la gigue (pixels de rendu), les matrices courantes et d'avant, avec et sans gigue |
@@ -189,7 +189,7 @@ l'ignore ; le renderer ne casse pas (EX-3). Les entrées sont à la **définitio
 | Sortie | Format | Règle |
 |--------|--------|-------|
 | couleur de la vue | RGBA16F, linéaire, pré-exposée, **à l'étendue de la sortie** | écrite dans la couleur de vue que lisent `Helpers` et `Export` (`014` §3.18, §3.20) ; une sortie d'une autre étendue est un **refus** (`upscale.vendor_contract_broken`), jamais une image fausse |
-| historique de couleur (lisible à l'image suivante) | celui de l'agrandisseur | lu à l'image suivante par les reflets d'écran de `lumiere-indirecte` (P10) et la passe facultative `shading_rate` de `015` (`015-…/018-structure-de-l-image-apres-la-geometrie.md`, passe 6) (EX-13) par une poignée `previous_resolved` (§3.14) |
+| historique de couleur (lisible à l'image suivante) | celui de l'agrandisseur | lu à l'image suivante par les reflets d'écran de `lumiere-indirecte` (P10), seul lecteur (la passe `shading_rate` de `015` ne lit jamais l'image d'avant) (EX-13) par une poignée `previous_resolved` (§3.14) |
 | compteurs | part de pixels rejetés, part sans historique | lus par le gel et la détection de coupure (§3.15, §3.19) |
 
 **Bornes publiées.** Chaque agrandisseur déclare sa plage de fraction (`f_min`, `f_max`), lue sur
@@ -333,7 +333,7 @@ Ce design ne déclare aucune passe hors de `Resolve`. Il donne des **valeurs**, 
 | fraction de rendu, étendues de rendu et de sortie | deux étendues par vue | ce design, au point de service | `014` (étendue des ressources d'avant `Resolve`, demande R-U2), `024` (définition de ses passes) | chaque image |
 | fait `jitter_frozen` | booléen par vue | ce design | interrupteur de vue de `014` §3.17 | avant `PlanImageTask` |
 | événement et compteur de coupure | `upscale.history_cut`, `cut_serial` par vue | ce design | nuages, brouillard, lumière indirecte, flou de mouvement (`024`, P10) | événement ; compteur lu au point de service |
-| couleur résolue d'avant | poignée `previous_resolved` (historique du graphe) | ce design, ou l'adaptateur d'un fabricant | les reflets d'écran de `lumiere-indirecte` (P10) et la passe facultative `shading_rate` de `015` (`015-…/018-structure-de-l-image-apres-la-geometrie.md`, passe 6) | dans l'image suivante |
+| couleur résolue d'avant | poignée `previous_resolved` (historique du graphe) | ce design, ou l'adaptateur d'un fabricant | les reflets d'écran de `lumiere-indirecte` (P10), seul lecteur (la passe `shading_rate` de `015` ne lit jamais l'image d'avant) | dans l'image suivante |
 | vitesse dilatée (mouvement de l'avant-plan, 3×3) | transitoire RG16F, définition de rendu | passe `upscale_prepare` | flou de mouvement (`024`, facultatif) | dans la même image |
 | fait de saturation de la résolution dynamique | `fraction_pinned_low_ms` par vue | ce design | `niveaux-de-rendu` | au point de service |
 | entrées de la génération d'images | `FrameGenInputs` (§3.51) | ce design | module de T-RND-11, `presentation` | dans la même image |
@@ -343,9 +343,9 @@ Ce design ne déclare aucune passe hors de `Resolve`. Il donne des **valeurs**, 
 | Demande | À qui | Pourquoi | Sans elle |
 |---------|-------|----------|-----------|
 | R-U1 : une étendue de ressource mise à l'échelle par une cellule lue à chaque image | `012` | la résolution dynamique sans recompiler | la fraction ne change qu'aux changements de réglage, hors de l'image ; la résolution dynamique est bloquée et dite |
-| R-U2 : deux étendues dans une vue (rendu avant `Resolve`, sortie après) et deux couleurs (`scene_colour`, `view_colour`) ; **accordée par DEC-349**, précision écrite au texte de `014` par le lot L1 | `014` | l'agrandissement lui-même | aucune fraction < 1 |
+| R-U2 : deux étendues dans une vue (rendu avant `Resolve`, sortie après) et deux couleurs (`scene_colour`, `view_colour`) ; **accordée par DEC-349**, code et précision au texte de `014` par le lot `rendu-deux-tailles` de `014` | `014` | l'agrandissement lui-même | aucune fraction < 1 |
 | R-U3 : les conventions du mouvement et la disposition des bits du masque écrites dans le texte de `014` §3.15 (l'écrivain des bits reste `material_classify` de `015`) | `014` | un contrat écrit une fois | ce design les tient seul ; risque d'écart |
 | R-U4 : `mip_bias_scale` lu par la bibliothèque de reconstruction | `014` | biais de détail sans état | textures floues aux fractions < 1 |
-| R-U5 : fait `animated_materials_present` ; bit 5 « mouvement inconnu » écrit par `material_classify` | `015` | le gel ne fige pas une matière animée ; un seul écrivain du masque | le gel est éteint quand le module de lumière est pris (juste, plus coûteux, compté) ; bit 5 à zéro |
+| R-U5 (accordée par `015`, DEC-350 : bit 5 écrit par `material_classify`) : fait `animated_materials_present` ; bit 5 « mouvement inconnu » écrit par `material_classify` | `015` | le gel ne fige pas une matière animée ; un seul écrivain du masque | le gel est éteint quand le module de lumière est pris (juste, plus coûteux, compté) ; bit 5 à zéro |
 | R-U6 : fait `exposure_settle_images` et l'état d'exposition dans l'image | `024` | le gel attend la pose de l'exposition | gel après la règle du §3.19 seule ; état d'exposition constant |
 | G-U1 : capacités `wave_ops`, `float16`, `int8_dot` | `gpu.md` | chemins de l'étage 2 et des réductions | calcul ordinaire en 32 bits, dit |
