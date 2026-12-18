@@ -176,6 +176,15 @@ impl<'a> LevelsGiven<'a> {
             _ => Self::None,
         }
     }
+
+    /// The levels the frame workers are said on (`frame_worker_facts`): those given without
+    /// their frame workers, else `None`, the levels of the topology read.
+    pub const fn to_fill(self) -> Option<&'a [CpuLevel]> {
+        match self {
+            Self::Levels(levels) => Some(levels),
+            Self::None | Self::WithFrameWorkers => None,
+        }
+    }
 }
 
 /// What the host is, as facts.

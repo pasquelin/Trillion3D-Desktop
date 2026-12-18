@@ -315,11 +315,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     };
     if let Some(units) = &frame_units {
         let mut workers = FactSet::new();
-        let levels = match levels_given {
-            LevelsGiven::Levels(levels) => Some(levels),
-            LevelsGiven::None | LevelsGiven::WithFrameWorkers => None,
-        };
-        frame_worker_facts(&mut workers, &topology, units, levels);
+        frame_worker_facts(&mut workers, &topology, units, levels_given.to_fill());
         apply_facts(service.registry_mut(), workers);
     }
     let registry = service.registry();

@@ -790,15 +790,6 @@ fn pump(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
     }
 }
 
-/// The levels the person gives without their frame workers, among `given`: the frame workers
-/// are said on them.
-fn given_levels(given: &FactSet) -> Option<&[t3dd_settings::CpuLevel]> {
-    match LevelsGiven::of(given) {
-        LevelsGiven::Levels(levels) => Some(levels),
-        LevelsGiven::None | LevelsGiven::WithFrameWorkers => None,
-    }
-}
-
 impl Pump {
     /// The frame workers of each level told again in `cpu.levels` (docs/design/core.md amendment
     /// 49 point 3), once the scheduler took a plan, on the units `units` it gives them: when it
@@ -826,7 +817,7 @@ impl Pump {
             self.pending.get_or_insert_with(FactSet::new),
             &self.upkeep.topology,
             &units,
-            given_levels(&self.given),
+            LevelsGiven::of(&self.given).to_fill(),
         );
         *said = units;
         self.out.wants_the_pump();
@@ -889,7 +880,7 @@ impl Pump {
                         self.pending.get_or_insert_with(FactSet::new),
                         read,
                         &units,
-                        given_levels(&self.given),
+                        LevelsGiven::of(&self.given).to_fill(),
                     );
                     *said = units;
                 } else {

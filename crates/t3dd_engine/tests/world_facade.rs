@@ -260,21 +260,7 @@ fn types_reload_finds_the_published_declarations() {
 /// The frame workers `cpu.levels` says, all levels together, in the answer of
 /// `setting.fact.list` `facts`.
 fn frame_workers_said(facts: &serde_json::Value) -> u64 {
-    let levels = facts["result"]["facts"]
-        .as_array()
-        .and_then(|facts| facts.iter().find(|fact| fact["name"] == "cpu.levels"))
-        .unwrap_or_else(|| panic!("cpu.levels is listed: {facts}"));
-    serde_json::from_str::<serde_json::Value>(
-        levels["value"]
-            .as_str()
-            .unwrap_or_else(|| panic!("cpu.levels has a value: {levels}")),
-    )
-    .ok()
-    .and_then(|value| value.as_array().cloned())
-    .unwrap_or_else(|| panic!("cpu.levels is a list: {levels}"))
-    .iter()
-    .filter_map(|level| level["frame_workers"].as_u64())
-    .sum()
+    levels_said(facts).iter().map(|(_, workers)| workers).sum()
 }
 
 /// The frame workers that run and do not leave, in the answer of `task.worker.list` `workers`.
@@ -333,18 +319,22 @@ fn levels_said(facts: &serde_json::Value) -> Vec<(String, u64)> {
         .as_array()
         .and_then(|facts| facts.iter().find(|fact| fact["name"] == "cpu.levels"))
         .unwrap_or_else(|| panic!("cpu.levels is listed: {facts}"));
-    serde_json::from_str::<serde_json::Value>(levels["value"].as_str().unwrap_or_default())
-        .ok()
-        .and_then(|value| value.as_array().cloned())
-        .unwrap_or_else(|| panic!("cpu.levels is a list: {levels}"))
-        .iter()
-        .map(|level| {
-            (
-                level["name"].as_str().unwrap_or_default().to_owned(),
-                level["frame_workers"].as_u64().unwrap_or(0),
-            )
-        })
-        .collect()
+    serde_json::from_str::<serde_json::Value>(
+        levels["value"]
+            .as_str()
+            .unwrap_or_else(|| panic!("cpu.levels has a value: {levels}")),
+    )
+    .ok()
+    .and_then(|value| value.as_array().cloned())
+    .unwrap_or_else(|| panic!("cpu.levels is a list: {levels}"))
+    .iter()
+    .map(|level| {
+        (
+            level["name"].as_str().unwrap_or_default().to_owned(),
+            level["frame_workers"].as_u64().unwrap_or(0),
+        )
+    })
+    .collect()
 }
 
 /// Writes `task.frame_workers` to `count` in the host of `registry`, and waits until the pump
