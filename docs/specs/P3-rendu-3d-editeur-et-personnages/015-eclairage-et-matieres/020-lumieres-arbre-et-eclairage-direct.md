@@ -28,19 +28,20 @@ Trillion3D) ; le terme indirect vient de `lumiere-indirecte.md` (§3.29).
 table (§3.23) suit seulement la présence de `LightShadow`, pour que `shadow_visibility` saute vite une
 lumière sans ombre.
 
-**Le soleil, la lune et les autres astres appartiennent à `024`** (son §3.27, §3.28 et `AtmosphereLight`,
-« on a directional light of 015 »). Ce design ne connaît qu'une forme `Directional`, sans paramètre :
+**Le soleil, la lune et les autres astres appartiennent à `024`** (DEC-349 : direction, diamètre,
+éclairement, nombre de soleils ; son §3.27, §3.28 ; composant `CelestialLight`, posé sur une entité
+directionnelle de ce design). Ce design ne connaît qu'une forme `Directional`, sans paramètre, et
+**lit** les valeurs de `024` ; il n'en pose aucune.
 
-| Ce qui est posé | Par qui | Comment |
-|-----------------|---------|---------|
-| l'entité directionnelle et son `LightSource` (forme `Directional`, unité `Lux`) | l'auteur ou `024` | comme toute lumière |
-| la direction | `024`, par l'horloge céleste (`CelestialClock`) | `024` écrit le placement (rotation) de l'entité ; la lumière bouge par les voies de placement, comme une lampe qui bouge (§3.23) |
-| l'éclairement au sol (lux, RVB, transmittance de l'air comprise) et le rayon angulaire du disque | `024`, quand l'astre a bougé de plus de `sky.recompute.sun_step_deg` | `LightTable::set_sky_light(id, illuminance_rgb_lux, angular_radius_rad)` (§4) : une écriture dans la table, montée de `light_version` ; rien par image |
-| l'ombre des nuages et du relief sur l'astre | `024` | par `shadow_visibility`, comme toute ombre |
+| Valeur | Qui la pose | Comment ce design la lit |
+|--------|-------------|--------------------------|
+| la direction | `024`, par l'horloge céleste, dans le placement de l'entité | par les voies de placement, comme une lampe qui bouge (§3.23) |
+| l'éclairement **hors atmosphère** (`illuminance_lux`), sa couleur (`colour`) et le diamètre angulaire | `024`, champs de `CelestialLight` | `LightIntake` lit le composant quand il change (une ligne du canal, sorte `Changed`) et l'écrit dans l'enregistrement (mots 8 à 11) ; aucune autre voie |
+| la transmittance de l'air, l'ombre des nuages et du relief | `024`, **par pixel**, dans `shadow_visibility` (son §3.27, `atmosphere_light_transmittance`) | rien : ce design **n'applique jamais** de transmittance ; il multiplie l'éclairement hors atmosphère par le résultat de `shadow_visibility`, comme pour toute lumière |
 
-Sans `024`, une directionnelle garde son intensité de composant et un rayon angulaire nul (disque
-ponctuel), dit par `lighting.status`. Le nombre de directionnelles n'a pas de capacité à part : elles
-sont des lignes de la table, rangées dans une petite liste de la vue (§3.25).
+Une directionnelle sans `CelestialLight` (scène sans `024`, ou lumière d'auteur) garde l'intensité de
+son `LightSource` et un disque ponctuel, dit par `lighting.status`. Les directionnelles occupent une
+plage contiguë au début de la table, lue en entier par chaque pixel : aucune liste d'indices.
 
 **Les unités, toutes physiques.** La table de la carte porte l'intensité lumineuse en candela pour une
 lumière ponctuelle ou un projecteur, la luminance en nits pour une forme à surface, l'éclairement en lux
@@ -52,7 +53,7 @@ pour une directionnelle. Les conversions se font **au point de service**, une fo
 | projecteur | I = Φ / (2π (1 − cos θₑ)), θₑ le demi-angle extérieur (cd) | angle solide du cône |
 | rectangle, disque (une face, émetteur lambertien) | L = Φ / (π A) (nit) | luminance d'un émetteur lambertien |
 | tube (cylindre, deux calottes) | L = Φ / (π · (2π r ℓ + 4π r²)) (nit) | idem, surface du tube |
-| directionnelle | E en lux, donné ; luminance du disque L = E / Ω, Ω l'angle solide posé par `024` | définition de l'éclairement |
+| directionnelle | E en lux hors atmosphère, lu dans `CelestialLight` ou donné par l'auteur ; luminance du disque L = E / Ω, Ω l'angle solide du diamètre de `024` | définition de l'éclairement |
 
 La température de couleur se convertit en `LinearSrgb` par le lieu de Planck et les fonctions colorimétriques
 CIE 1931 à 2°, normalisée à une luminance de 1 (table de 391 valeurs de 1 000 à 40 000 K par pas de
@@ -73,8 +74,8 @@ lointaine est dite (`lighting.light_units_clamped`). Unreal fixe une portée de 
 - **Indices.** Une lumière vivante a un indice, `LightId` (`u32`, stable de l'ajout au retrait), le nom
   que `024` emploie déjà pour indexer sa table des ombres (son §4, DEC-325 Q-5). Un retrait passe par
   une quarantaine jusqu'au compteur des images en vol (`gpu.md` §3.12).
-- **Les directionnelles** sont des lignes comme les autres ; la table tient en plus la liste de leurs
-  indices (au plus quelques-unes ; rien n'en fixe la capacité, la liste suit la table).
+- **Les directionnelles** sont des lignes comme les autres, rangées dans une plage contiguë au début de
+  la table (leur nombre vient de `024` et des auteurs ; rien n'en fixe la capacité ici).
 - **L'enregistrement** (`LightRecord`, 64 octets, généré d'une source Slang) :
 
 | Mots | Contenu |
@@ -84,7 +85,7 @@ lointaine est dite (`lighting.light_units_clamped`). Unreal fixe une portée de 
 | 6 | forme (4 bits) ; drapeaux (12 : deux faces, profil, texture, motif, éclaire le translucide, éclaire le brouillard, mobile, ombre demandée, réservés) ; canaux (8) ; réservé (8) |
 | 7 | direction (octaédrique 2 × 16 bits) |
 | 8–10 | intensité (cd), luminance (nit) ou éclairement (lux), par canal de couleur, déjà multipliée par la couleur (3 × `f32`) |
-| 11 | portée en mètres (`f32`) ; directionnelle : rayon angulaire en radians |
+| 11 | portée en mètres (`f32`) ; directionnelle : rayon angulaire en radians, tiré du diamètre de `CelestialLight` |
 | 12 | cosinus extérieur, cosinus intérieur (2 × f16 ; projecteur) |
 | 13 | rayon de la source (f16) ; échelles diffuse et spéculaire (2 × 8 bits, unorm sur [0 ; 4]) |
 | 14 | indice de la fiche de forme (`u32`, `u32::MAX` : aucune) |
@@ -95,7 +96,7 @@ lointaine est dite (`lighting.light_units_clamped`). Unreal fixe une portée de 
   volets (2 × f16) ; indice de texture (`u32`) ; réservé.
 - **La prise des changements** (`LightIntake`) est un **consommateur des emplacements** (le mécanisme
   F-R3 de `frame.md`, déjà demandé par `014`) : il prend par échange le canal `LightDelta` du module
-  (64 octets : entité, sorte `Add`, `Changed`, `Remove`, `Header`, `SkyLight` ; le composant entier ;
+  (64 octets : entité, sorte `Add`, `Changed`, `Remove`, `Header` ; les changements de `CelestialLight` y entrent en `Changed` ; le composant entier ;
   règle « une valeur par ligne » de `014` R2.1) et les voies de placement des pas non appliqués. Il
   traduit l'entité par **sa** table entité → `LightId` (4 octets par entité de la capacité du monde),
   écrit les enregistrements changés dans la copie processeur (`RangeBuffer`), lève leurs bits sales,
@@ -117,7 +118,7 @@ lointaine est dite (`lighting.light_units_clamped`). Unreal fixe une portée de 
 **Coût** : zéro quand rien ne change ; 64 octets par lumière changée ; 32 octets de plus pour une forme
 changée.
 
-### 3.24 Le chemin des lumières : aucune liste, un arbre (DEC-332, DEC-346, T-RND-4, Q-4)
+### 3.24 Le chemin des lumières : aucune liste, un arbre (DEC-332, DEC-346, DEC-350, T-RND-4, Q-4)
 
 **La lecture des brevets d'AMD** (US 10,803,655 B2, revendications lues en entier sur Google Patents le
 2026-12-18 ; actif jusqu'au 2036-01-11). Lecture publique, pas un avis juridique.
@@ -126,6 +127,8 @@ changée.
 |---------------|------------------|----------------------------------------|
 | 1 (méthode), 18 (processeur), 26 (support) | culling **par tuile** d'une liste de lumières en une liste d'indices qui recouvrent chaque pixel ; ombrage des matières avec chaque indice ; le tout dans un « graphics rendering pipeline » sur la carte (aucune exigence de « forward ») | une liste par case (tuile × tranche) est une liste par tuile : **couverte** |
 | 3, 20 | un tronc par tuile, coupé par les profondeurs minimale et maximale des pixels de la tuile | des cases bornées par la profondeur de la tuile : **proche** |
+| 6 (sur 3) | la profondeur du tronc de la tuile coupée en cellules ; un indice de cellule par pixel de la tuile, tiré de sa profondeur | des grappes en profondeur par tuile : **couverte** si la revendication 3 l'est |
+| 15 (sur 12, sans tuile en 11) | l'écran coupé en tuiles ; la profondeur du tronc coupée en cellules ; un indice de cellule par pixel | idem |
 | 7 à 9, 16, 23 | masque de profondeur de la tuile comparé au masque de profondeur de chaque lumière | aucun masque : non couverte, mais sans effet sur la revendication 1 |
 | 11 | profondeur de chaque pixel ; culling d'une liste de lumières en une liste d'indices qui **affectent un pixel** ; ombrage avec chaque indice ; **aucune tuile exigée** | toute liste par pixel, par case, par cellule du monde que lit un pixel : **couverte** |
 
@@ -160,17 +163,33 @@ descente, pour chaque pixel, sans liste :
   (US 11,948,246, DEC-149), **aucun sous-ensemble taillé pour un cache** (US 12,361,633, US 11,663,773),
   **aucun critère d'entropie** (US 8,131,770).
 
-**Le mode exact, sous un seuil.** Quand la vue a au plus `lighting.exact.max_lights` lumières locales
-(non directionnelles) dont la sphère de portée touche son tronc (défaut 16, à mesurer par B-lum-2),
-chaque pixel **évalue toutes** ces lumières, sans en écarter aucune : la fenêtre de portée (§3.25) donne
-zéro au-delà de R. Aucune liste par pixel ni par tuile ; la liste de la vue est la même pour tous ses
-pixels. Aucun bruit dans ce cas courant (une pièce, une rue à quelques lampes). Le passage d'un mode à
-l'autre se fait par vue, avec un fondu sur `lighting.exact.blend_images` images (défaut 8) : aucun saut.
+**Le mode exact, sous un seuil (DEC-350).** Quand la **table de la scène** a au plus
+`lighting.exact.max_lights` lumières locales (non directionnelles ; défaut 16, à mesurer par B-lum-2),
+chaque pixel **évalue toute la table**, dans l'ordre de la table, sans aucun tri : aucun test contre le
+cône de vue, aucun test de recouvrement, aucune liste d'indices écrite. La fenêtre de portée (§3.25)
+donne zéro au-delà de R ; c'est un facteur du calcul, pas un rejet. Le nombre de lumières de la table
+est un fait du processeur (`light_count`), connu avant l'image : le mode est le même pour toutes les
+vues d'un appareil. Aucun bruit dans ce cas courant (une pièce, une rue à quelques lampes). Le passage
+d'un mode à l'autre se fait avec un fondu sur `lighting.exact.blend_images` images (défaut 8) : aucun
+saut.
 
-**Ce que le conseil lit encore.** La revendication 11 parle de « culling a light list to a list of light
-indices affecting a pixel ». Ce design n'en forme aucune ; l'arbre donne à une lumière lointaine une
-importance nulle hors de sa portée, ce qui est un poids de tirage, pas une liste. Le conseil relit cette
-lecture avant toute vente (question 1 du §13.4) ; le code avance (DEC-346).
+**L'analyse, élément par élément** (US 10,803,655 ; lecture publique, pas un avis juridique) :
+
+| Élément de la revendication | Mode exact | Mode arbre |
+|-----------------------------|------------|------------|
+| rev. 1, 18, 26 : « culling, on a per tile basis, a light list » | aucun culling, aucune tuile : toute la table est lue par chaque pixel | aucun culling, aucune tuile : une descente par tirage, depuis la racine |
+| rev. 1 : « to generate a list of light indices overlapping each pixel » | aucune liste générée ; l'indice est le compteur de la boucle sur la table entière | aucune liste ; l'indice tiré est consommé tout de suite, jamais écrit |
+| rev. 1 : « performing surface shading […] using information related to each light index » | oui, mais sur toutes les lumières, sans liste qui les sélectionne | oui, sur les lumières tirées, sans liste |
+| rev. 3, 6, 20 : tronc par tuile, profondeurs min et max, cellules de profondeur, indice de cellule par pixel | aucun : ni tronc, ni cellule, ni indice de cellule | aucun |
+| rev. 11 : « generating depth values for each pixel » | la profondeur vient du tampon de visibilité de `014` | idem |
+| rev. 11 : « culling a light list to a list of light indices affecting a pixel » | aucune réduction de la liste : toutes les lumières de la scène, qu'elles touchent le pixel ou non | aucune réduction : un tirage pondéré peut choisir une lumière qui ne touche pas le pixel ; rien n'est écrit |
+| rev. 12, 15 : écran en tuiles ; cellules de profondeur ; indice de cellule par pixel | aucun | aucun |
+| rev. 7 à 9, 16, 23 : masques de profondeur | aucun | aucun |
+
+**Ce que le conseil relit.** Le mainteneur a tranché (DEC-350) : l'arbre est codé dès maintenant, seul
+chemin, hors des revendications 1 et 11 parce qu'il ne forme aucune liste ; un conseil relit avant
+toute vente. Un essai de structure (`lighting_builds_no_light_list`) vérifie qu'aucune passe n'écrit
+de liste d'indices de lumières, ni par tuile, ni par case, ni par pixel, ni par vue.
 
 **Ce que fait Unreal.** Sa grille liste les lumières par case (spec §4.2) ; son mode stochastique tire
 des lumières selon un historique et exige les rayons matériels (étude `013` §2.1). **Nous faisons** un
@@ -183,10 +202,9 @@ du nombre de lumières par case ; tourne sur toutes les plateformes. **Banc** : 
 Dans la passe `shade` (ou `light_apply` en chemin `split`), pour chaque pixel :
 
 1. **Surface** : reconstruction par `surface.slang` de `014`, matière (§3.20), décalcomanies (§3.30).
-2. **Directionnelles** : boucle sur la liste des directionnelles de la vue ; disque par LTC (§3.26) ;
-   aucune n'est tirée.
-3. **Lumières locales, mode exact** (la vue est sous le seuil) : boucle sur toutes les lumières locales
-   de la vue. **Mode arbre** (au-dessus) : S = `lighting.tree.samples_per_pixel` descentes (§3.28).
+2. **Directionnelles** : boucle sur leur plage de la table ; disque par LTC (§3.26) ; aucune n'est
+   tirée.
+3. **Lumières locales, mode exact** (la table est sous le seuil) : boucle sur toute la table, sans tri. **Mode arbre** (au-dessus) : S = `lighting.tree.samples_per_pixel` descentes (§3.28).
 4. **Pour chaque lumière évaluée** : canaux, côté (face émettrice, volets), puis les lobes de la classe :
    - ponctuelle et projecteur de rayon nul : lobes évalués en un point ;
    - forme à surface ou rayon non nul : LTC (§3.26) ;
@@ -204,7 +222,7 @@ Dans la passe `shade` (ou `light_apply` en chemin `split`), pour chaque pixel :
 Diffus et spéculaire des lumières tirées sont gardés **démodulés** (divisés par les albédos) jusqu'à la
 reconstruction (§3.27), puis remodulés par la matière de chaque pixel : la texture reste nette.
 
-**Coût (EX-2).** Par pixel : en mode exact, les lumières locales de la vue (au plus le seuil) ; en mode
+**Coût (EX-2).** Par pixel : en mode exact, les lumières locales de la table (au plus le seuil) ; en mode
 arbre, S × (log₂ N nœuds + une lumière). Par image, sur le processeur : rien de plus que les
 lancements fixes du §3.9. **Aucune passe par lumière, aucune géométrie englobante, aucun test de
 bornes de profondeur** : une lumière à surface n'élargit pas son empreinte (EX-17), sur toutes les
@@ -311,19 +329,19 @@ actif dès que le module est pris.
 ### 3.29 Ombres, ciel, exposition et brouillard : les interfaces avec `024`
 
 `024` écrit son design le même jour (brouillon) ; ce design reprend ses noms (`shadow_visibility`,
-`LightId`, `LightShadow`, `AtmosphereLight`, `wetness_at`, bits R-OCI-6) et fixe ce qu'il lit et ce
+`LightId`, `LightShadow`, `CelestialLight`, `wetness_at`, bits R-OCI-6) et fixe ce qu'il lit et ce
 qu'il donne (§13.6).
 
 | Interface | Sens | Forme | Sans le module de `024` |
 |-----------|------|-------|-------------------------|
 | visibilité d'une lumière en un point | lue ici | la fonction unique de `024` (§3.10 de son design) : `shadow_visibility(query: ShadowQuery) -> float3`, transmittance RGB, `ShadowQuery { position_rel_camera, normal, light, pixel, flags }` avec `light` = le `LightId` et le drapeau `SCREEN_PIXEL` ; l'interface et sa variante neutre sont réservées par `014` (R-OCI-1 de `024`), choisies au chargement (axe `constant` de `013`) | la variante neutre rend (1, 1, 1) ; dit (`lighting.status`, « ombres : module absent ») |
 | ombre de contact | lue ici, dans la même fonction | `024` (EX-8 de sa spec) | aucune |
-| direction, éclairement et rayon angulaire des astres | donnés à ce design | `LightTable::set_sky_light` (§3.22) | intensité du composant, disque ponctuel |
+| direction, éclairement hors atmosphère, couleur et diamètre des astres | lus ici | placement de l'entité et `CelestialLight` de `024` (§3.22) ; la transmittance reste dans `shadow_visibility` | intensité du `LightSource`, disque ponctuel |
 | état d'exposition | lu ici | 16 octets (pré-exposition courante, d'avant, exposition, version), la forme fixée par `032` §3.5 | constante (1, 1, 1, 0) |
 | mouillé, flaque, ondes | lus ici | `wetness_at(position, normale, matière) -> Wetness { mouillé, flaque, normale_ondes }` du module météo de `024` (R-OCI-5, DEC-334) | sec |
 | lumières d'un autre module (éclair, lumières d'effets) | données | une entité `LightSource`, ou `LightTable::add_transient` (§3.23 ; R-OCI-8 de `024`, T-EFX des effets) | — |
-| tables des lumières, arbre, liste des directionnelles | données | ressources de l'appareil et de la vue (`LightingResources`, §4) | — |
-| bibliothèque d'éclairage | donnée | `shaders/lighting_sample.slang` : `sample_lights(p, n, …)` (les deux modes du §3.25) et l'évaluation d'une lumière ; le translucide et le brouillard de `024` l'importent | — |
+| table des lumières (directionnelles en tête), arbre | données | ressources de l'appareil et de la vue (`LightingResources`, §4) | — |
+| bibliothèque d'éclairage | donnée | `shaders/lighting_sample.slang` : `sample_lights(p, n, …)` (les deux modes du §3.25, aucune liste) et l'évaluation d'une lumière ; le translucide et le brouillard de `024` l'importent | — |
 | bits d'ombre, de voile, de transparence de la matière | donnés | mot 2 de `MaterialRecord`, sens fixé par `024` (R-OCI-6) | — |
 
 **La lumière indirecte, une seule source.** Le terme indirect (diffus et spéculaire) vient d'un seul
@@ -348,7 +366,7 @@ matière** du pixel, avant la lumière (DEC-325 Q-6).
 
 **La grille, pour les décalcomanies seulement.** Les lumières n'ont pas de grille (§3.24). Les
 revendications d'AMD relevées parlent de listes de **lumières** ; une liste de décalcomanies n'en est
-pas une, et le conseil relit cette lecture avec la question 1 du §13.4. Colonnes : les tuiles de
+pas une, et le conseil relit cette lecture avant toute vente (DEC-350). Colonnes : les tuiles de
 `lighting.tile_px` (§3.8). Profondeur : `lighting.decals.grid.slices` tranches (défaut 32),
 **exponentielles** entre z₀ = le plan proche de la vue et z₁ = `lighting.decals.grid.far_m` (défaut
 1 km : une décalcomanie plus lointaine est sous le pixel) ; la même partition pour toute la vue, **sans

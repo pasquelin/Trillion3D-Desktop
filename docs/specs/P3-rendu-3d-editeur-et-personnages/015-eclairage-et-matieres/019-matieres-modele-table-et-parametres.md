@@ -95,7 +95,7 @@ service. L'enregistrement 0 est la **matière neutre** (gris 0,5, `standard`), j
 |------|---------|
 | 0 | traits (32 bits) |
 | 1 | classe (8) ; programme (16) ; masques de l'agrandisseur : réactivité (4), animation de pixel (1) ; deux faces (1) ; découpe (1) ; reçoit les décalcomanies (1) |
-| 2 | bits de `024` (R-OCI-6, sens fixé par `024` §3.19) : sorte d'ombre (2 : complète, simplifiée, aucune, réservé), transmet en couleur (1), reçoit le voile (1), classe de transparence (2 : défaut, verre « héros », effet) ; canaux de lumière (8) ; seuil de découpe (8, unorm) ; réservé (10) |
+| 2 | bits de `024` (R-OCI-6, sens fixé par `024` §3.19) : sorte d'ombre (2 : complète, simplifiée, aucune, réservé), transmet en couleur (1), reçoit le voile (1), classe de transparence (2 : défaut, verre « héros », effet) ; canaux de lumière (8) ; seuil de découpe (8, unorm) ; mouvement inconnu (1 : la matière n'a pas de vitesse juste, par exemple une texture qui défile ou un programme qui déplace ses sommets ; masque de l'agrandisseur, R-U5 de `032`) ; réservé (9) |
 | 3–4 | `base_color` (3 × f16), `base_weight` (f16) |
 | 5 | `metalness`, `specular_weight` (f16) |
 | 6 | `specular_roughness`, `anisotropy` (f16) |
@@ -113,9 +113,10 @@ service. L'enregistrement 0 est la **matière neutre** (gris 0,5, `standard`), j
 | 30 | indice de la fiche d'extension (`u32`, `u32::MAX` : aucune) : table à part de 64 octets par fiche, pour les classes déclarées par d'autres modules |
 | 31 | numéro de version de l'enregistrement (`u32`) |
 
-**Les masques pour l'agrandisseur** (`032` §3.5). La réactivité (0 à 15) et le bit d'animation de pixel
-sont lus par `material_classify` et écrits dans l'octet de masques de la vue (bits 0 à 4), à la règle
-de `014` §3.15 (« écrits par les sections qui les connaissent »).
+**Les masques pour l'agrandisseur** (`032` §3.5). La réactivité (0 à 15), le bit d'animation de pixel et
+le bit « mouvement inconnu » sont lus par `material_classify` et écrits dans l'octet de masques de la vue
+(bits 0 à 5), à la règle de `014` §3.15 (« écrits par les sections qui les connaissent ») ;
+`material_classify` est le seul écrivain de l'octet (`032` §3.5, R-U5 accordée).
 
 **La découpe pour `014`** (`rendu-decoupe`, §3.13 de `014`). La bibliothèque `shaders/material.slang`
 de ce design donne `material_alpha_test(material: u32, uv: float2, grads: float4) -> bool` : elle lit le
@@ -135,7 +136,7 @@ pour ne pas figer la syntaxe avant `013` ; une seule écriture de chacune) :
 | `pixel_material(payload)` | charge du tampon de visibilité (`014` §3.14) | identifiant de matière (`u32`) | paquet visible, instance, en-tête de paquet, en-tête de jeu, emplacement : cinq lectures, toutes dans des tampons petits et chauds |
 | `material_record(id)` | identifiant | `MaterialRecord` | 128 octets, alignés sur la ligne de cache de 128 octets d'Apple et deux lignes de 64 ailleurs |
 | `material_traits(id)` | identifiant | traits (`u32`) | un mot |
-| `material_masks(id)` | identifiant | réactivité, animation de pixel (5 bits) | un mot |
+| `material_masks(id)` | identifiant | réactivité, animation de pixel, mouvement inconnu (6 bits) | deux mots |
 | `material_alpha_test(id, uv, grads)` | identifiant, coordonnées, dérivées | vrai si le pixel est gardé | un mot, une texture |
 | `evaluate_surface(input, id)` | `SurfaceInput` | `SurfaceSample` | l'enregistrement, ses textures, le programme |
 

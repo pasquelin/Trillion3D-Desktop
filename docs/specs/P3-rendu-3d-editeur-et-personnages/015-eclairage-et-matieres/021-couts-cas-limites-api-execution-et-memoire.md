@@ -13,12 +13,12 @@ différé par l'anneau de lecture de `gpu.md` §3.13 (jamais attendus), gardés 
 | Compteur | Unité | Grain | Commande |
 |----------|-------|-------|----------|
 | temps de la carte de chaque passe de ce design | µs | par vue, par image | `lighting.cost.read`, `material.cost.read` |
-| tuiles par classe et par clé ; mode de lumière de la vue (exact, arbre) et tirages par pixel | tuiles, tirages | par vue | `material.cost.read`, `lighting.cost.read` |
+| tuiles par classe et par clé ; mode de lumière (exact, arbre) et tirages par pixel | tuiles, tirages | par vue | `material.cost.read`, `lighting.cost.read` |
 | pixels ombrés par classe et par programme | pixels | par vue | `material.cost.read` |
 | tuiles mixtes, pixels en repli de programme | tuiles, pixels | par vue | `material.cost.read` |
 | entrées de la grille des décalcomanies, maximum et moyenne par case, cases pleines | entrées, cases | par vue | `lighting.decals.grid.stats` |
 | arbre : lumières, profondeur, temps de construction, constructions et recalages par seconde | lumières, niveaux, µs | par appareil | `lighting.tree.stats` |
-| par lumière : tirages reçus (mode arbre, compte échantillonné sur une image à la demande) ou pixels de la vue (mode exact), coût estimé | tirages, pixels, « unités d'évaluation » | par lumière, par vue | `lighting.cost.read {top}` (module `lighting_diag`) |
+| par lumière : tirages reçus (mode arbre, compte échantillonné sur une image à la demande) ou pixels de la vue (mode exact, toute la table), coût estimé | tirages, pixels, « unités d'évaluation » | par lumière, par vue | `lighting.cost.read {top}` (module `lighting_diag`) |
 | par matière : pixels ombrés | pixels | par matière, à la demande | `material.cost.read {top}` (module `lighting_diag`) |
 | octets envoyés (matières, lumières, décalcomanies) | octets | par image | `material.status`, `lighting.status` |
 | mémoire de la carte par ressource | octets | par vue et par appareil | `material.status`, `lighting.status` |
@@ -172,11 +172,10 @@ pub enum DecalReceivers { Accepting, All }
 #[repr(C)] pub struct LightShapeRecord { /* 32 bytes */ }
 #[repr(C)] pub struct DecalRecord { /* 96 bytes (§3.30) */ }
 #[repr(C)] pub struct LightTreeNode { /* 32 bytes (§3.28) */ }
-pub struct LightId(pub u32);   // name and meaning fixed by 024 (DEC-349); declared in this lower crate so t3dd_shadows imports it without a cycle
+use t3dd_shadows::{LightId, CelestialLight};   // both defined by 024 (DEC-349); this design imports them
 
-pub struct LightTable { /* per device: ids, quarantine, entity → LightId, CPU copy, dirty bits, motion table, directional list, version */ }
+pub struct LightTable { /* per device: ids, quarantine, entity → LightId, CPU copy, dirty bits, motion table, directional range, light_count, version */ }
 impl LightTable {
-    pub fn set_sky_light(&mut self, id: LightId, illuminance_rgb_lux: [f32; 3], angular_radius_rad: f32) -> Result<(), LightingError>;  // 024 only
     pub fn add_transient(&mut self, light: &LightSource, at: WorldPosition, images: u32, curve: [f32; 4]) -> Result<LightId, LightingError>;  // no entity (R-OCI-8)
 }
 pub struct DecalTable { /* the same shape */ }
@@ -210,9 +209,10 @@ pub enum LightingError { /* each with its code, lighting.* */ }
 `define_handle!`, `NameKey` viennent de `core.md` ; `Component`, `Reflect`, `AssetRef` d'`ecs.md` ;
 `MaterialRef` est un `AssetRef` typé ; `PassSetBuilder`, `ViewFacts`, `ViewOutputId`, `SectionHook` de
 `012` et `014` ; `RecipeId`, `ShaderModuleRef` de `013` ; `RangeBuffer` de `gpu.md`.
-`SectionHook::facts` est la méthode demandée au texte de `014` (§3.13, §13.6). `LightId` : le nom et le
-sens sont ceux de `024` (DEC-349) ; le type est déclaré dans `t3dd_lighting`, la crate du bas, pour que
-`t3dd_shadows` l'importe sans cycle (demande E-R7, §13.6).
+`SectionHook::facts` est la méthode demandée au texte de `014` (§3.13, §13.6). `LightId` et
+`CelestialLight` sont **définis par `024` dans `t3dd_shadows`** (son §4.1, DEC-349) ; `t3dd_lighting`
+les importe. `t3dd_shadows` ne dépend pas de `t3dd_lighting` : aucun cycle. Le module `shadows` peut ne
+pas être pris : seuls ses types sont lus, aucun de ses systèmes.
 
 **Les bibliothèques Slang publiques** (une seule écriture chacune, importées par qui en a besoin) :
 
@@ -277,14 +277,13 @@ partagent leurs envois.
 | table des lumières, fiches de forme, table de mouvement | carte et copie processeur | celle des lumières | 64 o par lumière, 32 o par forme, 32 o par lumière mobile ; 10⁴ lumières : 640 Kio |
 | table entité → `LightId`, entité → décalcomanie | processeur et carte | celle du monde | 4 o par entité de la capacité du monde, chacune |
 | table des décalcomanies | carte et copie processeur | celle des décalcomanies | 96 o par décalcomanie |
-| liste des lumières de la vue (mode exact) | transitoire de la vue | une image (ou gardée) | 4 o par lumière gardée, au plus le seuil |
 | grille des décalcomanies : en-têtes | historique de la vue, deux couches | celle de la vue | 4 o par case (début, nombre) ; 2 560 × 1 440 en tuiles de 32 et 32 tranches : 115 200 cases, 0,45 Mio par couche ; rien sans décalcomanie |
 | grille des décalcomanies : réserve | historique de la vue, deux couches | celle de la vue | 2 o par entrée ; règle : cases × 4 ; l'exemple : 0,9 Mio par couche |
 | enregistrements de tuile | transitoire de la vue | une image | 16 o par tuile ; l'exemple : 3 600 tuiles, 56 Kio |
 | listes de tuiles, paquets de pixels, arguments | transitoires de la vue | une image | 4 o par tuile par clé ; paquets : 4 o par pixel des tuiles à programme, au plus |
 | image intermédiaire (chemin `split` seulement) | transitoire de la vue, aliasée (`012`) | une image | 16 o par pixel ; 2 560 × 1 440 : 56 Mio ; 0 en `fused` et en `tile_split` |
 | réserve d'extension par tuile | transitoire de la vue | une image | 16 Kio par tuile de classe étendue ; capacité : 250 ‰ des tuiles (défaut) |
-| lumière démodulée du mode arbre | transitoire de la vue | une image | 16 o par pixel, seulement quand la vue est en mode arbre ; 2 560 × 1 440 : 56 Mio |
+| lumière démodulée du mode arbre | transitoire de la vue | une image | 16 o par pixel, seulement quand l'appareil est en mode arbre ; 2 560 × 1 440 : 56 Mio |
 | arbre de lumières | carte, avec ses tampons de tri | celle des lumières | 32 o par nœud, deux nœuds par feuille ; 10⁴ lumières (16 384 feuilles) : 1 Mio |
 | profils | tableau de textures | celle des profils | 256 × 64 × 2 o = 32 Kio par profil au défaut |
 | atlas des motifs | texture | celle du module | 128² × 4 o = 64 Kio par case au défaut ; 64 cases : 4 Mio |

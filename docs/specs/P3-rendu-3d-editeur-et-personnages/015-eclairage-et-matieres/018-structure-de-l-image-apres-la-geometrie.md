@@ -14,32 +14,31 @@ eux qui ordonnent, avec les ancres des sections.
 
 | # | Passe | Section | Module | Lit | Écrit | Quand elle tourne |
 |---|-------|---------|--------|-----|-------|-------------------|
-| 0 | `light_upload`, `light_tree_build` (ou `light_tree_refit`) | `Scene` | `lighting` | table des lumières, table de mouvement | table de la carte, arbre (§3.28) | une fois par sortie, et seulement si `light_version` a bougé |
-| 1 | `material_classify` | `AfterGeometry` | `material` | tampon de visibilité, paquets visibles, instances visibles (`014`), table des jeux, table des matières ; cible de vitesse | enregistrement de tuile (`TileRecord`, 16 o) ; bits 0 à 4 de l'octet de masques de la cible de vitesse de `014`, après la passe `velocity` (règle de `014` §3.15) | la vue tourne et (la visibilité ou une classe de matière a changé) |
-| 2 | `lights_view_cull` | `Lighting` | `lighting` | table des lumières, constantes de vue | liste des lumières locales de la vue (mode exact), leur nombre, mode de la vue | la vue tourne et (caméra ou lumières ont changé) ; sinon historique gardé |
-| 3 | `decal_view_cull`, `decal_grid_count`, `decal_grid_scan`, `decal_grid_fill`, `decal_sort` | `Lighting` | `lighting_decals` | table des décalcomanies, constantes de vue | grille des décalcomanies ; bit « décalcomanies » de `TileRecord` | la vue a des décalcomanies et (caméra ou décalcomanies ont changé) |
-| 5 | `tile_lists` | `Lighting` | `material` | `TileRecord`, visibilité (programmes) | listes de tuiles par clé, paquets de pixels par programme, arguments indirects | la vue tourne |
-| 6 | `shading_rate` (facultative, §3.12) | `Lighting` | `lighting` | visibilité, `TileRecord`, table des matières, dérivées de `surface.slang` (image courante seule) | image de taux (1 bit par carré de 2 × 2) | `lighting.shading_rate.enabled` |
-| 7 | `shade` (une par clé et par programme) | `Lighting` | `lighting` | tout ce qui précède ; `shadow_visibility` de `024` ; terme indirect de `AmbientProvider` ; état d'exposition | couleur de scène pré-exposée ; image intermédiaire si un lecteur la demande | la vue tourne |
-| 7 bis | `surface_write` puis `light_apply` | `Lighting` | `material`, `lighting` | idem | image intermédiaire, puis couleur de scène | à la place de 7 pour les clés en chemin `split` (§3.10) |
-| 8 | `light_resolve` | `Lighting` | `lighting` | lumière démodulée du mode arbre | couleur de scène | la vue est en mode arbre |
-| 9 | `lighting_debug` (`lighting_diag`) | `Lighting` | `lighting` | selon le mode | couleur de la vue | un mode de débogage est choisi |
+| 0 | `light_upload`, `light_tree_build` (ou `light_tree_refit`) | `Scene` | `lighting` | table des lumières, table de mouvement | table de la carte, arbre (§3.28) ; le mode (exact ou arbre) vient du fait `light_count`, sans passe | une fois par sortie, et seulement si `light_version` a bougé |
+| 1 | `material_classify` | `AfterGeometry` | `material` | tampon de visibilité, paquets visibles, instances visibles (`014`), table des jeux, table des matières | enregistrement de tuile (`TileRecord`, 16 o) ; l'octet de masques de la cible de vitesse de `014` (bits 0 à 5), seul écrivain (règle de `014` §3.15, `032` §3.5) | la vue tourne et (la visibilité ou une classe de matière a changé) |
+| 2 | `decal_view_cull`, `decal_grid_count`, `decal_grid_scan`, `decal_grid_fill`, `decal_sort` | `Lighting` | `lighting_decals` | table des décalcomanies, constantes de vue | grille des décalcomanies ; bit « décalcomanies » de `TileRecord` | la vue a des décalcomanies et (caméra ou décalcomanies ont changé) |
+| 3 | `tile_lists` | `Lighting` | `material` | `TileRecord`, visibilité (programmes) | listes de tuiles par clé, paquets de pixels par programme, arguments indirects | la vue tourne |
+| 4 | `shading_rate` (facultative, §3.12) | `Lighting` | `lighting` | visibilité, `TileRecord`, table des matières, dérivées de `surface.slang` (image courante seule) | image de taux (1 bit par carré de 2 × 2) | `lighting.shading_rate.enabled` |
+| 5 | `shade` (une par clé et par programme) | `Lighting` | `lighting` | tout ce qui précède ; `shadow_visibility` de `024` ; terme indirect de `AmbientProvider` ; état d'exposition | couleur de scène pré-exposée ; image intermédiaire si un lecteur la demande | pour les clés que la table mesurée met en chemin `fused` |
+| 5 bis | `surface_write` puis `light_apply` | `Lighting` | `material`, `lighting` | idem | image intermédiaire, puis couleur de scène | pour les clés en chemin `split`, le défaut (§3.10) |
+| 6 | `light_resolve` | `Lighting` | `lighting` | lumière démodulée du mode arbre | couleur de scène | l'appareil est en mode arbre |
+| 7 | `lighting_debug` (`lighting_diag`) | `Lighting` | `lighting` | selon le mode | couleur de la vue | un mode de débogage est choisi |
 
 **La place des ombres.** Les passes de `024` qui produisent la visibilité des lumières (marquage des
-pages depuis la profondeur, dessin, masques) doivent précéder la passe 7. `014` §3.9 range la section
+pages depuis la profondeur, dessin, masques) doivent précéder les passes 5 et 5 bis. `014` §3.9 range la section
 `Shadows` **après** `Lighting` dans sa table. La précision du texte de `014` qui place `Shadows` entre
-`AfterGeometry` et `Lighting` est la demande `R-OCI-2` de `024`, portée par **un seul** lot, celui que
-`024` nomme (`ombres-ciel-image-L1-visibilite`) ; ce design n'en écrit pas une seconde. Rien n'en dépend
+`AfterGeometry` et `Lighting` est la demande `R-OCI-2` de `024`, portée par ses lots L1 et L5
+(`024` §13.2) ; ce design l'accorde et n'en écrit pas une seconde. Rien n'en dépend
 avant `024` : sans ses passes, la visibilité vaut 1, dite (§3.29).
 
-**Calcul asynchrone (Q-9).** Les passes 0, 2 et 3 sont déclarées `async_candidate` : elles ne lisent que
+**Calcul asynchrone (Q-9).** Les passes 0 et 2 sont déclarées `async_candidate` : elles ne lisent que
 des tables et des constantes. Le graphe (`012`, `MeasuredPolicy`) les met sur la seconde file seulement si
 la mesure de la paire le montre plus rapide. Sous Metal, la seconde file est `second_queue` ; jamais
 présumé (`gpu.md` ; table des chemins de `032` §3.9).
 
 **Les options ne déplacent rien (Q-10, SHG-F8).** Une option allume ou éteint une passe ; elle ne la
-déplace jamais. Le chemin `split` remplace la passe 7 par deux passes à la même place ; le taux
-d'ombrage ajoute la passe 6 à sa place. L'essai `frame_order_is_the_same_for_every_option` compile la
+déplace jamais. Le chemin `split` (défaut) tient la place 5 bis ; le chemin `fused`
+la place 5, à la même position ; le taux d'ombrage ajoute la passe 4 à sa place. L'essai `frame_order_is_the_same_for_every_option` compile la
 contribution sous chaque combinaison d'options et vérifie que l'ordre relatif des passes communes ne
 change pas.
 
@@ -56,7 +55,7 @@ rectangles ; 300 matières dont deux programmes de graphe ; 150 décalcomanies.
 |-------|---------------|------------------------------|
 | `material_classify` | 3 600 tuiles de 32 × 32 | 3,7 × 10⁶ pixels, quatre lectures dépendantes chacun |
 | `light_tree_build` | 1 000 lumières, seulement si l'une a bougé | tri de 1 024 clés, 11 niveaux de réduction (Lin et Yuksel publient 0,15 ms pour 12 146 lumières sur RTX 2080, §3.24) |
-| `lights_view_cull` | 1 000 lumières | 1 000 tests ; au-delà du seuil, la vue passe en mode arbre |
+| mode de lumière | 1 000 lumières dans la table, au-dessus du seuil | aucun test : le fait `light_count` choisit le mode arbre |
 | décalcomanies | 150 décalcomanies, 115 200 cases | somme des cases couvertes par leurs boîtes |
 | `tile_lists` | 3 600 tuiles | 30 clés au plus ; paquets de pixels pour les seules tuiles à programme |
 | `surface_write`, `light_apply` (chemin `split`) ou `shade` (fusion) | 30 lancements de clé + 2 × 30 de programme, gardés | par pixel : la matière une fois ; S descentes de 10 niveaux et S lumières évaluées (mode arbre) |
@@ -116,13 +115,13 @@ quand la tuile dépasse le nombre de fils par groupe **lu sur l'appareil** au d�
 Aucune taille de groupe n'est écrite en dur. Chaque fil lit son pixel dans
 le tampon de visibilité (`014` §3.14), retrouve l'instance par la liste des paquets visibles, puis
 l'identifiant de matière (§3.17), puis les traits et les bits de masques de cette matière (§3.16). Il
-écrit les bits 0 à 4 de l'octet de masques de la cible de vitesse de `014` (réactivité, animation de
-pixel ; conventions de `032` §3.5). **Une seule source** : `014` §3.15 dit que les canaux de masque
-« sont écrits par les sections qui les connaissent » ; la section des matières les connaît, donc
-`material_classify` les écrit, **après** la passe `velocity` (usage déclaré au graphe), par une
-lecture-écriture de l'octet qui garde les bits 5 à 7. Le format de la cible ne change pas : aucune
-précision n'est demandée à `014` ; `032` reçoit la précision « écrits par la section des matières »
-(E-R6, §13.6). Il
+écrit l'octet de masques de la cible de vitesse de `014` (conventions de `032` §3.5) : bits 0 à 3, la
+réactivité ; bit 4, l'animation de pixel ; bit 5, « mouvement inconnu », tiré du drapeau de la matière
+(§3.16, mot 2 ; R-U5 de `032`, accordée) ; bits 6 et 7 à zéro. **Une seule source, un seul écrivain** :
+`014` §3.15 dit que les canaux de masque « sont écrits par les sections qui les connaissent » ; la
+section des matières les connaît ; `032` §3.5 nomme `material_classify` seul écrivain. L'ordre avec
+`velocity` est un usage déclaré au graphe. Le format de la cible ne change pas : aucune précision
+n'est demandée à `014`. Il
 réduit en mémoire partagée le « ou » des traits, le minimum et le maximum de la profondeur, et le bit
 « programme autre que le standard ». Le dernier fil écrit `TileRecord`. Coût : un passage sur les
 pixels, quatre lectures dépendantes par pixel, aucune écriture par pixel hors du masque.
@@ -174,7 +173,7 @@ bac de matière visible, après une requête de visibilité des bacs (SHG-F6, sp
 liste est fixe et gardée : **temps processeur constant de 10 à 10³ matières visibles** ; B-cmd le
 mesure (10, 100, 1 000 matières ; un et dix programmes).
 
-### 3.10 Fusion texture et lumière, image intermédiaire en repli (DEC-332, DEC-293 (3), Q-11)
+### 3.10 Image intermédiaire par défaut, fusion mesurée (DEC-332, DEC-346, DEC-350, DEC-293 (3), Q-11)
 
 **Trois chemins pour une clé**, une seule écriture de chaque fonction (les mêmes bibliothèques Slang) :
 
@@ -187,7 +186,7 @@ mesure (10, 100, 1 000 matières ; un et dix programmes).
 **Pourquoi le défaut sans mesure est `split`.** id Software rapporte que séparer la mise à jour du
 G-buffer de l'éclairage est « sur la plupart des plateformes un gain net », et range la fusion complète
 dans ses travaux futurs, à cause des registres (étude `013` §2.2, [E7]). La fusion est donc un **pari à
-mesurer** (DEC-332). Le mainteneur tranche le défaut (question 3 du §13.4) ; B-fusion le mesure par
+mesurer** (DEC-332). Le mainteneur a tranché le défaut : `split` (DEC-346, DEC-350) ; B-fusion mesure la fusion par
 clé, et la table (`lighting.policy`, clé `surface_path`) prend le plus rapide au-delà du bruit
 (DEC-130). Sur Apple9 et plus, la mise en cache dynamique des registres allège la fusion (étude `014`
 §2.7) : la mesure se fait par appareil, jamais présumée (DEC-148).
@@ -208,7 +207,7 @@ elle grandit au point de service. Une tuile qui ne trouve pas de case dans l'ima
 
 **Pourquoi c'est mieux qu'Unreal.** Unreal écrit pour tout l'écran un G-buffer de 20 octets par pixel
 (format « blendable » des projets neufs) ou de 80 (format adaptatif), puis le relit pour chaque lumière
-non groupée (spec §7, §18.3, SHG-F10). Ici : 0 octet sur les tuiles fusionnées ; 16 octets en repli ;
+non groupée (spec §7, §18.3, SHG-F10). Ici : 16 octets par défaut ; 0 octet sur les tuiles où la fusion gagne au banc ;
 16 de plus seulement sur les tuiles qui en ont besoin ; une seule relecture pour toutes les lumières.
 
 ### 3.11 Le contrat de l'image intermédiaire (EX-11, SHG-F14)
@@ -266,7 +265,7 @@ avis juridique) :
 | US 2023/0086288 A1 (Qualcomm, demande) | carte de fréquence tirée d'une analyse de couleur d'une image précédente | idem |
 | US 10,930,022 B2, US 11,308,658 B2 (NVIDIA) | taux tiré du mouvement (amorti sur deux images ; seuils de vitesse par axe) | **aucun mouvement lu** |
 | US 9,934,606 B2 (Intel, déposé 2014-09-16) | régularité lue dans le G-buffer : d'abord dans le pixel (échantillons), puis par groupe ; ombrage du taux bas d'abord, réutilisé aux taux hauts | un seul niveau, le carré 2 × 2 ; aucune analyse dans le pixel ; aucune réutilisation d'un taux à l'autre |
-| US 10,235,799 B2 (Microsoft) | passes différées à taux variable par tuile | revendications non lues : **à lire** |
+| US 10,235,799 B2 (Microsoft, actif jusqu'au 2037-06-30 ; revendications lues sur Google Patents le 2026-12-18) | rev. 1 : ombrer les primitives à taux variable ; pour chaque tuile d'écran, un **tampon de coordonnées** des échantillons ombrés et un **tampon de contrôle d'exécution** (leur nombre, un indice par échantillon) ; puis des passes différées (rev. 6 : éclairage, décalques…) sur ce seul sous-ensemble | le tramage de `014` est à plein taux, aucune primitive n'est ombrée à taux variable ; **aucun tampon de coordonnées ni de contrôle** : dans `shade`, le fil du premier pixel d'un carré marqué évalue, les trois autres copient ; aucune liste de pixels par tuile |
 
 **La voie retenue : la décision vient de l'image courante seule, avant l'ombrage.** Dans la passe
 `shading_rate` (après `material_classify`), un carré est marqué « un sur quatre » si ses quatre pixels
@@ -306,7 +305,6 @@ publié d'id, à mesurer par B-VRCS.
 | toutes les passes de ce design dans une vue | la vue est éteinte par `014` **et** aucun de nos faits n'a bougé depuis la dernière image de la vue, **et** `animated_materials_present` est faux |
 | `material_classify` | la visibilité de la vue n'a pas été retramée et `material_class_version` n'a pas bougé |
 | `light_tree_build`, `light_tree_refit` | `light_version` n'a pas bougé : l'arbre d'avant sert (ressource de l'appareil) |
-| `lights_view_cull` | caméra et `light_version` n'ont pas bougé : la liste d'avant est gardée (historique à deux couches de `012`, qui n'avance pas quand ses écrivains sont sautés, R-R1 de `014`) |
 | passes de la grille des décalcomanies | caméra, `decal_version` et les réglages de la grille n'ont pas bougé (même règle) |
 | `tile_lists` | rien de ce qu'elle lit n'a changé |
 | `shade`, `surface_write`, `light_apply`, `light_resolve` | rien de ce qu'elles lisent n'a changé |

@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **Chantier** | P3 |
-| **Statut** | BROUILLON |
-| **Date** | 2026-12-18 (DEC-149, DEC-293, DEC-303, DEC-313, DEC-323, DEC-325, DEC-331, DEC-332, DEC-334, DEC-346, DEC-349 appliquées) |
+| **Statut** | RELUE |
+| **Date** | 2026-12-18 (DEC-149, DEC-293, DEC-303, DEC-313, DEC-323, DEC-325, DEC-331, DEC-332, DEC-334, DEC-346, DEC-349, DEC-350 appliquées) |
 | **Specs d'entrée** | `001-etude-reference.md` de ce dossier (Unreal 5.8 lu dans son source, §1 à §18) ; brief `../000-presentation-du-chantier/001-chantier-renderer.md` ; à connaître : `../000-presentation-du-chantier/003-chantier-image-complete.md`, `../000-presentation-du-chantier/004-chantier-personnages.md` |
 | **Études d'entrée** | `002-` à `004-` (brevets, 2026-11-18), `005-` à `008-` (matières et éclairage, 2026-11-18), `009-` à `012-` (Trillion3D, lumière et reflets, lues en entier), `013-` et `014-` (mise à jour du 2026-12-18), `015-` (brevets, mise à jour du 2026-12-18) |
 | **Crates concernées** | `t3dd_material` et `t3dd_lighting` (existantes, vides, couche 3) ; touchée : `t3dd_editor` (panneau « Éclairage », lignes d'inspecteur), par le lot de l'éditeur |
@@ -30,7 +30,7 @@ et « Dans l'éditeur », §11, §16) et le lien vers chaque partie.
 | Partie | Contenu |
 |---|---|
 | [017-exigences-existant-et-frontieres.md](017-exigences-existant-et-frontieres.md) | 2. Exigences reprises (EX-1 à EX-17, Q-1 à Q-12, DEC-325 à DEC-334) ; 3.1 ce qui existe déjà et que ce design réutilise ; 3.2 qui possède quoi ; 3.3 modules ; 3.4 machines ; 3.5 table des chemins ; 3.6 face à Unreal |
-| [018-structure-de-l-image-apres-la-geometrie.md](018-structure-de-l-image-apres-la-geometrie.md) | 3.7 l'ordre des passes ; 3.8 tuiles et classes ; 3.9 commandes de pixels ; 3.10 fusion texture et lumière, image intermédiaire en repli ; 3.11 le contrat de l'image intermédiaire ; 3.12 taux d'ombrage en calcul ; 3.13 ce qui ne coûte rien quand rien ne change |
+| [018-structure-de-l-image-apres-la-geometrie.md](018-structure-de-l-image-apres-la-geometrie.md) | 3.7 l'ordre des passes ; 3.8 tuiles et classes ; 3.9 commandes de pixels ; 3.10 image intermédiaire par défaut, fusion mesurée ; 3.11 le contrat de l'image intermédiaire ; 3.12 taux d'ombrage en calcul ; 3.13 ce qui ne coûte rien quand rien ne change |
 | [019-matieres-modele-table-et-parametres.md](019-matieres-modele-table-et-parametres.md) | 3.14 le modèle de surface ; 3.15 les formules et l'énergie ; 3.16 la table GPU des matières ; 3.17 jeux de matières ; 3.18 changer un paramètre ; 3.19 textures ; 3.20 programmes de matière et repli ; 3.21 contrat d'import OpenPBR |
 | [020-lumieres-arbre-et-eclairage-direct.md](020-lumieres-arbre-et-eclairage-direct.md) | 3.22 la lumière dans le monde ; 3.23 la table des lumières ; 3.24 le chemin des lumières : aucune liste, un arbre (lecture des brevets d'AMD) ; 3.25 l'éclairage d'un pixel ; 3.26 lumières à surface ; 3.27 la reconstruction du bruit ; 3.28 l'arbre de lumières ; 3.29 ombres, ciel et exposition lus chez `024` ; 3.30 décalcomanies dans leur grille ; 3.31 profils de lumière ; 3.32 textures et motifs de lumière |
 | [021-couts-cas-limites-api-execution-et-memoire.md](021-couts-cas-limites-api-execution-et-memoire.md) | 3.33 coûts lisibles et vues de débogage ; 3.34 cas limites ; 4. API publique ; 5. Modèle d'exécution ; 6. Mémoire |
@@ -47,13 +47,14 @@ décalcomanies posées dessus, et la lumière de chaque lampe qui le touche.
 
 1. Unreal dessine **une passe par lumière** dans son chemin par défaut (une sphère, même pour un
    rectangle). Ici, **aucune passe par lumière** : un seul calcul par classe de tuile évalue toutes les
-   lumières de la vue sous un seuil, ou tire quelques lumières dans un arbre au-dessus. Aucune liste de
+   lumières de la scène sous un seuil, sans tri, ou tire quelques lumières dans un arbre au-dessus. Aucune liste de
    lumières n'existe : les listes par tuile ou par pixel sont brevetées par AMD jusqu'en 2036 (§3.24).
 2. Unreal **refait tout à chaque image** : tri, empaquetage, envoi, grille. Ici, la table des lumières
    et l'arbre vivent sur la carte avec un numéro de version. Rien ne repart quand rien ne change.
-3. Unreal écrit un G-buffer de 20 à 80 octets par pixel, puis le relit pour chaque lumière. Ici, la
-   matière et la lumière se calculent **dans le même passage**, sans image intermédiaire, là où le banc
-   le montre plus rapide ; une image intermédiaire de 16 octets reste en repli.
+3. Unreal écrit un G-buffer de 20 à 80 octets par pixel, puis le relit pour chaque lumière. Ici, une
+   image intermédiaire de **16 octets** par défaut (DEC-350), relue une seule fois pour toutes les
+   lumières ; la matière et la lumière se calculent dans le même passage, sans image, là où le banc le
+   montre plus rapide.
 4. Unreal dessine **un cube par décalcomanie**. Ici, les décalcomanies sont rangées dans une grille
    d'écran et appliquées pendant le calcul de la matière : **zéro dessin**.
 5. Unreal **perd des lumières** quand une case déborde, et le dit une fois. Ici, l'arbre tient toute la
@@ -62,13 +63,12 @@ décalcomanies posées dessus, et la lumière de chaque lampe qui le touche.
 **Ce qui est tranché par vos réponses.** Pas de réservoirs (DEC-149, DEC-325) ; tampon de visibilité
 de 64 bits, une classe de matière par tuile (DEC-331) ; décalcomanies dans la grille ; rien de couvert
 par les brevets d'AMD n'est codé (DEC-346) ; soleil, `LightShadow` et `LightId` à `024` (DEC-349) ; table GPU unique
-des matières ; coûts lisibles par commande et en vues de débogage ; fusion mesurée d'abord, image
-intermédiaire en repli (DEC-332) ; textures en formats ouverts avec RDO (DEC-334) ; aucune technique
+des matières ; coûts lisibles par commande et en vues de débogage ; image intermédiaire de 16 octets par
+défaut, fusion mesurée par clé (DEC-332, DEC-346, DEC-350) ; arbre de lumières seul chemin, mode exact
+sous 16 lumières (DEC-350) ; textures en formats ouverts avec RDO (DEC-334) ; aucune technique
 brevetée, une autre voie (DEC-332).
 
-**Ce qui reste à vous** (§13.4) : trois questions. (1) Coder l'arbre avant l'avis du conseil sur la
-revendication 11 d'AMD. (2) Le défaut de l'image des surfaces avant le banc. (3) Garder le mode exact
-sans bruit sous un seuil.
+**Ce qui reste à vous** (§13.4) : aucune question ; DEC-350 a tranché les trois dernières.
 
 ## 1. Objectifs et non-objectifs
 
@@ -111,7 +111,7 @@ modèle (DEC-323). Chaque ligne a sa table « Unreal fait, nous faisons, gain, b
 |------------------------------|-------------------------------------|------------------------|
 | **Aucune passe par lumière, aucune liste** : temps processeur de l'éclairage constant de 1 à 10⁴ lumières ; temps de la carte en S × log₂ N par pixel au-delà du seuil | SHG-F1, SHG-F2, SHG-F10 | `bench/eclairage-lumieres` (B-lum-2) ; `bench/cmp-eclairage` ; **C-10** |
 | **Rien n'est refait quand rien ne change** : lumières, matières et arbre immobiles coûtent zéro octet envoyé et zéro passe | SHG-F3, SHG-F16 | `lights_still_send_nothing` ; `still_view_submits_none_of_its_passes` étendu ; **C-5** |
-| **Aucune image intermédiaire** sur les tuiles où la fusion gagne ; 16 octets par pixel en repli, contre 20 (format « blendable ») à 80 (format adaptatif) chez Unreal | SHG-F10, SHG-F14 | `bench/matieres-fusion` (B-fusion) ; mémoire relevée par `material.status` |
+| **Image intermédiaire de 16 octets par pixel** par défaut, 0 sur les tuiles où la fusion gagne au banc, contre 20 (format « blendable ») à 80 (format adaptatif) chez Unreal | SHG-F10, SHG-F14 | `bench/matieres-fusion` (B-fusion) ; mémoire relevée par `material.status` |
 | **Zéro dessin par décalcomanie** ; coût sur la carte proportionnel aux tuiles marquées | SHG-F9 | `bench/decalcomanies` (B9) |
 | **Aucune lumière perdue** : l'arbre tient toute la table ; le budget baisse les tirages, jamais les lumières, et le dit | SHG-F4, CL-4 | `tree_holds_every_light` |
 | **Énergie conservée partout**, un seul jeu de formules, four blanc automatique par lobe | SHG-F15, CL-15 | `bench/matieres-calibration` (B4) ; **C-11** |
@@ -213,7 +213,7 @@ Le chemin de chaque plateforme et son état viennent de la table du §3.5
 | T-RND-29, T-RND-30, T-RND-35 ombres | MUST, SHOULD | non ici | `024` ; ce design lit sa fonction de visibilité (§3.29) | — |
 | T-RND-43 masques pour l'agrandisseur | MUST | pour sa part | réactivité et animation de pixel dans la table des matières (§3.16) | — |
 | T-RND-50 scène immobile | MUST | pour sa part | §3.13 | à mesurer ici (`bench/scene-immobile-gpu`) |
-| T-GPU-8 tuiles d'Apple | MUST (tuiles) | oui | image intermédiaire du repli en mémoire de tuile quand la fusion n'est pas prise (DEC-293 (3), §3.10) | à mesurer ici (B2) |
+| T-GPU-8 tuiles d'Apple | MUST (tuiles) | oui | image intermédiaire (le défaut) en mémoire de tuile quand la capacité est lue (DEC-293 (3), §3.10) | à mesurer ici (B2) |
 | T-GPU-10, T-GPU-11 graphe compilé, pilotage niveau 1 | MUST | oui | lancements indirects à compte écrit par la carte (§3.9) | à mesurer ici |
 | T-GPU-12 niveau 2 | SHOULD | oui, mesuré | commandes de calcul encodées par la carte sous Metal et sous Vulkan (`VK_EXT_device_generated_commands`), choisies par la table mesurée (§3.9) | Metal : à mesurer ici ; Vulkan : conçu sans être mesuré |
 | T-IO-7 textures natives avec RDO | MUST (P4) | contrat | BC7, BC5, BC4 ; ASTC ; aucune compression neuronale (DEC-334, §3.19) | — |
@@ -238,6 +238,7 @@ Recherche faite le 2026-12-18 (DEC-313), en plus de la mise à jour `013`, `014`
 | Diffus rugueux qui conserve l'énergie (EON) | Portsmouth, Kutz, Hill, JCGT 14(1), 2025, révisé le 2026-02-04, https://jcgt.org/published/0014/01/06/ ; article sous CC BY-ND 3.0 ; « chosen as the rough diffuse model used in [...] OpenPBR » | C-11 : diffus juste aux fortes rugosités, four blanc tenu | oui, écrit d'après les formules publiées (§3.15) | B4 contre Lambert et Chan |
 | LTC pour GGX anisotrope | « Bringing Linearly Transformed Cosines to Anisotropic GGX », PACMCGIT 2022, https://dl.acm.org/doi/10.1145/3522612 (« a small 8⁴ look-up table », lu le 2026-12-18) | C-11 : lumières à surface sur métaux brossés | plus tard (avec la classe anisotrope) | B4 |
 | Commandes de calcul encodées par la carte, pipeline choisi par commande | Apple, `MTLIndirectComputeCommand.setComputePipelineState`, macOS 11+, https://developer.apple.com/documentation/metal/mtlindirectcomputecommand/setcomputepipelinestate(_:) ; Khronos, `VK_EXT_device_generated_commands`, ensembles d'exécution indirects, https://docs.vulkan.org/spec/latest/chapters/device_generated_commands/generatedcommands.html (lus le 2026-12-18) | C-10 : aucun lancement vide pour un programme absent de l'image | oui, mesuré (§3.9) | B-cmd |
+| Taux d'ombrage choisi par l'analyse de couleur d'une image précédente | Qualcomm, US 2023/0086288 A1 (demande, lue le 2026-12-18) | — | **non** : décision sur l'image courante seule (§3.12) | — |
 | Taux d'ombrage variable en calcul | Fuller, Hammer, Graphics Programming Conference 2025 ; Microsoft, avril 2026, https://developer.microsoft.com/en-us/games/articles/2026/04/variable-rate-compute-shaders-doom-the-dark-ages/ : 1 à 2 ms ; brevets Microsoft US 10,388,063, Intel US 9,934,606, NVIDIA US 10,930,022 (lus le 2026-12-18) | C-10 | oui, décidé sur l'image courante seule ; éteint jusqu'au banc et au conseil (§3.12) | B-VRCS |
 | Listes de lumières par tuile ou par grappe (tiled, clustered), culling 2,5D | Harada, SIGGRAPH Asia 2012, https://dl.acm.org/doi/10.1145/2407746.2407764 ; Olsson et al., HPG 2012 ; **brevets AMD US 10,803,655 (rev. 1 et 11, actif jusqu'au 2036-01-11, lu le 2026-12-18) et US 12,136,165** | moins de travail par pixel aux bords d'objets | **non** : couvert ; notre voie : l'arbre sans liste (§3.24) | — |
 | Compression neuronale des textures | NVIDIA RTX NTC 0.10.1-beta ; brevets US 12,802,279 et US 12,810,486 (étude `015`) | mémoire | **non** (DEC-332, DEC-334) | — |
@@ -344,7 +345,7 @@ Rien n'est accessible seulement par ces panneaux : ils n'appellent que des comma
 | Alternative | Pourquoi elle était envisageable | Pourquoi elle est rejetée |
 |-------------|----------------------------------|---------------------------|
 | Une passe de tramage par lumière (le défaut d'Unreal) | simple, chaque lumière a son état | coût processeur et relectures linéaires en lumières (SHG-F1) ; aucun test de bornes de profondeur sur Apple8 (spec §17.3) |
-| Grille de lumières en grappes, listes exactes par case (Olsson 2012), même sans masque de profondeur | coût par case, sans bruit, éprouvée | toute liste d'indices de lumières qui affectent un pixel est dans les revendications 1 et 11 de US 10,803,655 (AMD, jusqu'en 2036) ; DEC-332, DEC-346 (§3.24) |
+| Grille de lumières en grappes, listes exactes par case (Olsson 2012), même sans masque de profondeur ; liste des lumières de la vue triée contre le cône | coût par case, sans bruit, éprouvée | toute liste d'indices de lumières qui affectent un pixel est dans les revendications 1 et 11 de US 10,803,655 (AMD, jusqu'en 2036) ; DEC-332, DEC-346 (§3.24) |
 | Sous-tuiles brouillées sur une liste par tuile (DFTS) | divise le coût par pixel | repose sur une liste par tuile (même brevet) ; ensembles par subdivision proches de US 12,299,801 |
 | Rééchantillonnage par réservoirs (DEC-303 (1)) | qualité par échantillon | brevets ; DEC-149 prime (DEC-325) |
 | Liste de lumières visibles reprojetée d'une image à l'autre (la forme publiée d'Unreal) | bon guidage | proche de US 11,948,246 (étude `015` §3) ; DEC-149 |
@@ -353,7 +354,7 @@ Rien n'est accessible seulement par ces panneaux : ils n'appellent que des comma
 | Culling 2,5D par masque de profondeur de tuile | moins de lumières aux bords d'objets | brevets AMD US 10,803,655 et US 12,136,165 |
 | Taux d'ombrage tiré de l'image d'avant (luminance reprojetée) | la forme publiée par id et Xbox | US 10,388,063 (Microsoft, jusqu'en 2037) ; décision sur l'image courante à la place (§3.12) |
 | Grille hiérarchique pour les décalcomanies | construction plus rapide | US 12,064,688 (Activision), T-NON-33 ; un seul niveau (§3.30) |
-| G-buffer large toujours écrit (format de matière en couches d'Unreal) | un seul chemin, simple à déboguer | 20 à 80 octets par pixel ; DEC-332 demande la fusion mesurée, l'image intermédiaire en repli |
+| G-buffer large toujours écrit (format de matière en couches d'Unreal) | un seul chemin, simple à déboguer | 20 à 80 octets par pixel ; ici 16 octets par défaut, la fusion par clé quand le banc la montre plus rapide (DEC-350) |
 | Un pipeline par matière | matière uniforme par vague, aucun branchement | lancements et pipelines croissants avec les matières (SHG-F6) ; un programme ne change que pour un graphe compilé (§3.9) |
 | Pointeurs de tampons de constantes copiés dans des tables | modèle de liaison classique | état périmé (CL-9) ; ici, des indices dans une table unique |
 | Compression neuronale des textures | mémoire divisée | brevets NVIDIA, AMD ; DEC-334 |

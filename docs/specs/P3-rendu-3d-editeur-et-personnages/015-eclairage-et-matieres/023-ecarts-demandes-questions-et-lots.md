@@ -7,11 +7,11 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
 
 | Écart | Coût | Quand il se ferme |
 |-------|------|-------------------|
-| T-RND-4 demande une « grille de lumières unique » ; DEC-346 la gardait « décrite hors des revendications ». La lecture entière de US 10,803,655 (rev. 1 et 11) montre qu'aucune grille de lumières n'y échappe : **aucune grille de lumières n'est écrite** ; l'arbre est le chemin unique (§3.24). DEC-293 (4) (groupé par grille optionnel) est tenu : le groupé par grille est absent | du bruit au-delà de `lighting.exact.max_lights` lumières de vue, filtré (§3.27) ; aucune lumière perdue | à B-lum-2 (seuil et tirages) ; à l'avis du conseil (question 1) |
+| T-RND-4 demande une « grille de lumières unique » ; DEC-346 la gardait « décrite hors des revendications ». La lecture entière de US 10,803,655 (rev. 1 et 11) montre qu'aucune grille de lumières n'y échappe : **aucune grille de lumières n'est écrite** ; l'arbre est le chemin unique (§3.24). DEC-293 (4) (groupé par grille optionnel) est tenu : le groupé par grille est absent | du bruit au-delà de `lighting.exact.max_lights` lumières de vue, filtré (§3.27) ; aucune lumière perdue | à B-lum-2 (seuil et tirages) ; relecture du conseil avant toute vente (DEC-350) |
 | La grille sert aux décalcomanies seules (DEC-325 Q-6 « dans la grille ») | aucun : ni coût ni perte pour les lumières | — |
 | Le taux d'ombrage en calcul (T-RND-10) est écrit et éteint | 1 à 2 ms possibles non pris (chiffre d'id Software, pas le nôtre) | à B-VRCS et à la lecture de US 9,934,606 et US 10,235,799 par le conseil (§3.12) |
 | Le chemin `tile_split` (DEC-293 (3)) reste éteint hors banc jusqu'à l'avis sur US 2024/0412442 | le gain éventuel des GPU à tuiles attend | à l'avis du conseil |
-| Le défaut sans mesure de l'image des surfaces est `split` (16 o par pixel), pas la fusion | 56 Mio à 2 560 × 1 440 jusqu'au banc | à B-fusion (question 3) |
+| L'image des surfaces est `split` (16 o par pixel) par défaut (DEC-346, DEC-350) | 56 Mio à 2 560 × 1 440 ; la fusion n'est prise que par clé, si B-fusion la montre plus rapide | — (décidé) |
 | T-RND-22 à T-RND-25 (peau, cheveux, yeux, tissu) ne sont pas écrits ici | aucun : le brief les range au chantier des personnages (DEC-159) | à ses designs ; les classes sont réservées |
 | C-11 n'est pas mesuré en P3 (DEC-074) | captures côte à côte et B4 contre notre intégrateur | avec l'image complète |
 | Les manifestes de `t3dd_material` et `t3dd_lighting` portent `design = "docs/design/eclairage.md"` | le contrôle de la porte lit un chemin ancien | au lot L1 (matières) et L3 (lumières), qui les repointent vers la tête de ce design |
@@ -27,7 +27,7 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
 | Le mode arbre ne tient pas la cible C-10 (la moitié du temps d'Unreal) : Moreau et al. publient 2,0 à 2,6 ms par tirage à 1920 × 1080 sur RTX 2080 Ti (rayons compris) | seuil exact relevé, tirages baissés par le budget, premiers niveaux en mémoire de groupe ; B-lum-2 et `bench/cmp-eclairage` le disent ; aucune grille de lumières en recours (DEC-346) |
 | Une décalcomanie immense charge un seul fil du comptage | travail réparti par somme préfixe sur la taille des boîtes (§3.30) ; B9 |
 | Les commandes de calcul encodées par la carte demandent des pipelines créés « pour les tampons de commandes indirects » | demande G-E1 à `gpu.md` ; sans elle, niveau 1 |
-| La revendication 11 de US 10,803,655 est large (« liste d'indices qui affectent un pixel », sans tuile) | aucune liste formée, essai de structure `lighting_builds_no_light_list` ; conseil (question 1) |
+| La revendication 11 de US 10,803,655 est large (« liste d'indices qui affectent un pixel », sans tuile) | aucune liste formée, aucun tri, essai de structure `lighting_builds_no_light_list` ; analyse élément par élément au §3.24 ; conseil avant toute vente (DEC-350) |
 | Les tables d'énergie à 32 × 32 laissent une erreur aux rugosités extrêmes | four blanc par lobe sur une grille fine ; `material.tables.rebuild` à une taille plus haute si B4 le demande (un format neuf, dit) |
 | Une classe déclarée par un autre module dépasse 16 octets d'extension | la déclaration est refusée ; la classe doit être `fused` seulement, dit (`material.class_unknown`) |
 | Les faits de ce design n'entrent pas dans l'interrupteur de vue de `014` avant la précision de son texte | nos faits montent la version de nos réglages de section, comptée par `settings_version` de `014` ; présent dans le jeu livré (§3.13) ; juste, compté |
@@ -40,6 +40,9 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
   dossier. **US 12,136,165**, **US 10,235,799** : revendications lues par extrait ou non lues. Aucun
   brevet trouvé sur les arbres de lumières de Conty Estevez et Kulla ni de Lin et Yuksel : une absence de
   résultat n'est pas une preuve. Pas un avis juridique.
+- **La lecture des revendications 1, 6, 11 et 15 d'AMD** (§3.24) est la nôtre, élément par élément ;
+  elle ne remplace pas l'avis du conseil, que DEC-350 place avant toute vente.
+- **US 10,235,799** (Microsoft) : revendications 1 à 7 lues ; les suivantes, non.
 - **Les coûts de l'arbre** : publiés sur RTX 2080 et 2080 Ti avec rayons d'ombre ; notre cas (ombres
   par cartes de `024`, Apple8) n'est pas publié ; B-lum-2.
 - **Le défaut de `coat_ior` d'OpenPBR** : lu par un guide tiers qui cite la spécification ; à relire dans
@@ -56,20 +59,11 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
 - **Les interfaces de `024`** : reprises de son design brouillon du 2026-12-18 et de DEC-349 (soleil,
   `LightShadow`, `LightId` à `024`) ; à confirmer à sa validation. **`lumiere-indirecte.md`** : pas encore écrit.
 
-### 13.4 Questions pour le mainteneur (recommandation en premier)
+### 13.4 Questions pour le mainteneur
 
-1. **Le conseil relit-il la revendication 11 de US 10,803,655 avant que l'arbre soit codé ?** L'arbre ne
-   forme aucune liste de lumières (§3.24) ; la revendication parle d'une liste d'indices qui affectent un
-   pixel.
-   Q — Coder l'arbre avant l'avis du conseil ? ; A (recommandé) : oui, le code avance, le conseil lit
-   avant toute vente (DEC-346) ; B : attendre l'avis avant le lot L3.
-2. **Le défaut de l'image des surfaces avant le banc B-fusion.**
-   Q — Quel chemin par défaut avant la mesure ? ; A (recommandé) : `split` (16 octets par pixel, la forme
-   qu'id Software dit gagnante sur la plupart des plateformes), la fusion prise par clé dès que B-fusion
-   la montre plus rapide ; B : `fused` d'abord, `split` en repli.
-3. **Le seuil du mode exact.**
-   Q — Garder un mode exact sans bruit sous un seuil de lumières de vue ? ; A (recommandé) : oui, 16 par
-   défaut au niveau haut, fixé par B-lum-2 ; B : l'arbre partout, même pour trois lumières.
+Aucune. DEC-350 a tranché les trois dernières : l'arbre est codé dès maintenant, seul chemin, sans liste,
+et un conseil relit avant toute vente ; le mode exact évalue toutes les lumières sous 16, seuil fixé par
+B-lum-2 ; l'image intermédiaire de 16 octets (`split`) est le défaut.
 
 ### 13.5 Questions pour le lecteur de specs
 
@@ -89,8 +83,8 @@ Chaque précision d'un texte validé s'écrit dans ce texte, sur la branche du l
 | `014` | **E-R3** : le champ « jeu de matières » de la fiche fixe porte l'indice de la poignée de session du jeu, que la table des jeux de ce design indexe | `003-architecture.md` §3.5 (table des tableaux) | `eclairage-matieres-L1-table-des-matieres` |
 | `014` | **E-R4** : retirée. `material_classify` écrit les bits 0 à 4 dans l'octet de masques existant, après `velocity`, comme `014` §3.15 le permet (« écrits par les sections qui les connaissent ») ; le format validé ne change pas | — | — |
 | `014` | **E-R5** : le nom `eclairage.md` désigne ce design (`015-eclairage-et-matieres/016-…`) ; la ligne `rendu-decoupe` dépend de `eclairage-matieres-L1-table-des-matieres` et importe `material_alpha_test` | `011-decoupage-en-lots.md` (ligne `rendu-decoupe`) ; `001-…` (non-objectifs) | `eclairage-matieres-L1-table-des-matieres` |
-| `032` | **E-R6** : les bits 0 à 4 des masques sont écrits par la section des matières (`material_classify`), pas recopiés par `velocity` (règle de `014` §3.15) ; la couleur résolue d'avant est lue par les reflets de `lumiere-indirecte` (puis `P10/022`), **pas** par ce design ; R-U5 : le fait `animated_materials_present` existe (§3.13) | `008-architecture-et-contrat.md` §3.3, §3.5, §3.10 bis | à l'agent qui conduit `032` (brouillon, pas de lot ici) |
-| `024` | **E-R7** : ses demandes R-OCI-5 à R-OCI-8 sont accordées sous ses noms (`wetness_at`, bits du mot 2, `shadow_visibility`, lumières sans entité datées) ; R-OCI-7 « grille lisible par les froxels et les translucides » devient « arbre et `sample_lights` lisibles » (aucune grille de lumières, §3.24). En retour : importer `lighting_sample.slang` pour le translucide et le brouillard ; poser direction, éclairement et rayon angulaire des astres par `LightTable::set_sky_light` et le placement de l'entité (DEC-349) ; garder `LightId` déclaré dans `t3dd_lighting` (crate du bas) sous son nom et son sens ; l'état d'exposition dans la forme de `032` | son design brouillon (`010`, `011`, `013`, `016`) | — |
+| `032` | **E-R6** : R-U5 **accordée** : `material_classify` est le seul écrivain de l'octet de masques (règle de `014` §3.15) ; il écrit les bits 0 à 4 et le bit 5 « mouvement inconnu », tiré du drapeau de la matière (§3.16, mot 2) ; la couleur résolue d'avant est lue par les reflets de `lumiere-indirecte` (puis `P10/022`), **pas** par ce design ; R-U5 : le fait `animated_materials_present` existe (§3.13) | `008-architecture-et-contrat.md` §3.3, §3.5, §3.10 bis | à l'agent qui conduit `032` (brouillon, pas de lot ici) |
+| `024` | **E-R7** : ses demandes R-OCI-5 à R-OCI-8 sont accordées sous ses noms (`wetness_at`, bits du mot 2, `shadow_visibility`, lumières sans entité datées) ; R-OCI-7 « grille lisible par les froxels et les translucides » devient « arbre et `sample_lights` lisibles » (aucune grille de lumières, §3.24). En retour : importer `lighting_sample.slang` pour le translucide et le brouillard ; poser la direction des astres dans le placement de l'entité et leurs valeurs dans `CelestialLight` (éclairement hors atmosphère, DEC-349) ; appliquer la transmittance de l'air par pixel dans `shadow_visibility`, une seule fois ; garder `LightId` et `CelestialLight` dans `t3dd_shadows` sans dépendance vers `t3dd_lighting` ; l'état d'exposition dans la forme de `032` | son design brouillon (`010`, `011`, `013`, `016`) | — |
 | `lumiere-indirecte.md` | **E-R8** : fournir `indirect_light` par `AmbientProvider` (il lit la lumière du ciel de `024`) ; demander l'image des surfaces par `SurfaceNeed` s'il en a besoin ; porter les reflets d'écran | son design, à écrire | — |
 | `gpu.md` | **G-E1** : commandes de calcul encodées par la carte, pipeline par commande (Metal : tampon de commandes indirect de calcul ; Vulkan : `VK_EXT_device_generated_commands` avec ensemble d'exécution indirect), capacité `gpu_encoded_dispatch` lue | sa table des chemins et sa frontière | lot de `gpu.md` à nommer par lui ; d'ici là, niveau 1 |
 | `gpu.md` | rappels : G-R1 (`subgroup`, demandé par `014`) ; G-U1 (`float16`, demandé par `032`) | — | leurs lots |
@@ -117,7 +111,7 @@ Les deux sont des brouillons ou des specs. S'ils changent :
 | `024` refuse d'importer `lighting_sample.slang` | son translucide et son brouillard écrivent une seconde boucle : un doublon, refusé par ce design ; la question remonte au mainteneur |
 | `032` garde « recopiés par `velocity` » pour les masques | la règle validée de `014` §3.15 passe avant un brouillon ; la question remonte à l'agent qui conduit |
 | `032` retire `previous_resolved` | aucun effet ici : le taux d'ombrage ne lit pas l'image d'avant (§3.12) |
-| `024` refuse `set_sky_light` | il écrit l'intensité du composant de l'entité directionnelle par le canal de la scène ; une écriture par changement, même coût |
+| `024` change les champs de `CelestialLight` | `LightIntake` lit les nouveaux champs ; une ligne à changer dans `L/src/intake.rs` |
 
 ## 14. Découpage en lots
 
@@ -147,7 +141,7 @@ en français, préfixés `eclairage-matieres-`.
 |-----|---------|-------------------|----------------------------------------------------|-----------|----------------|
 | `eclairage-matieres-L1-table-des-matieres` | module `material` (manifeste, installation, point de service) ; `MaterialStore`, `MaterialRecord`, jeux, globaux, `MaterialParams` et son extraction, prise des changements, `material_upload` ; `material_from_openpbr` ; commandes `material.status`, `list`, `get`, `create`, `destroy`, `param.*`, `set.*`, `globals.*`, `import.openpbr` ; `material_alpha_test` | `M/Cargo.toml` (champ `design` repointé, bloc du module), `M/src/**` **sauf les fichiers neufs des autres lots**, `M/shaders/manifest.toml`, `M/shaders/material_record.slang`, `M/shaders/material.slang`, `M/tests/table.rs`, `M/tests/openpbr.rs`, `docs/manual/material.md`, `docs/help/en/rendering/materials.md` | E-R3, E-R5 (textes de `014`) ; lignes de `tools/crates.tsv`, `docs/regles/16-…`, table des modules de `core.md`, annuaire des domaines | ce design validé ; `rendu-L1` ; `shader-L1`, `shader-build-L1` ; `frame-consommateurs` | essais L1 du §12.2 ; `tools/check.sh` |
 | `eclairage-matieres-L2-classes-et-commandes` | classes et traits, `ShadingClassDecl`, `material_classify`, `TileRecord`, `tile_lists`, programmes et paquets de pixels, lancements indirects de niveau 1, bits de masques dans l'octet de la cible de vitesse | `M/src/classes.rs`, `M/src/classify.rs`, `M/src/tile_lists.rs`, `M/src/programs.rs`, `M/shaders/tile.slang`, `M/shaders/classify.slang`, `M/shaders/tile_lists.slang`, `M/shaders/material_program.slang`, `M/tests/classes.rs` | E-R2 (texte de `014`) ; `M/src/lib.rs` ; manifeste | L1 ; `rendu-L2` ; `noyaux-L1` | essais L2 |
-| `eclairage-matieres-L3-lumieres-et-arbre` | module `lighting` ; `LightSource` (forme `Directional` sans paramètre), unités, couleurs, portée ; table, quarantaine, `LightId`, `LightIntake`, `light_upload`, mouvement, `set_sky_light`, `add_transient` ; arbre parfait (`light_tree_build`, `light_tree_refit`) ; `lights_view_cull` et mode de la vue ; `sections.rs` et sa table `LIGHTING_PASSES` (sections `Scene` et `Lighting`), `switches.rs` ; politique ; commandes `lighting.status`, `light.*`, `tree.stats`, `policy.*` | `L/Cargo.toml` (champ `design` repointé), `L/src/**` **sauf les fichiers neufs des autres lots**, `L/shaders/manifest.toml`, `L/shaders/light_record.slang`, `L/shaders/lights_view_cull.slang`, `L/shaders/light_tree.slang`, `L/shaders/light_tree_build.slang`, `L/tests/lights.rs`, `L/tests/tree.rs`, `docs/manual/lighting.md`, `docs/help/en/rendering/lighting.md` | lignes de `tools/crates.tsv`, `docs/regles/16-…`, `core.md`, annuaire | L2 ; `noyaux-L1` (tri par base) ; `rendu-mobiles` pour l'interpolation des lumières (avant lui, la dernière position) | essais L3 |
+| `eclairage-matieres-L3-lumieres-et-arbre` | module `lighting` ; `LightSource` (forme `Directional` sans paramètre), unités, couleurs, portée ; table, quarantaine, `LightId`, `LightIntake`, `light_upload`, mouvement, lecture de `CelestialLight`, `add_transient` ; arbre parfait (`light_tree_build`, `light_tree_refit`) ; fait `light_count` et mode de l'appareil ; `sections.rs` et sa table `LIGHTING_PASSES` (sections `Scene` et `Lighting`), `switches.rs` ; politique ; commandes `lighting.status`, `light.*`, `tree.stats`, `policy.*` | `L/Cargo.toml` (champ `design` repointé), `L/src/**` **sauf les fichiers neufs des autres lots**, `L/shaders/manifest.toml`, `L/shaders/light_record.slang`, `L/shaders/light_tree.slang`, `L/shaders/light_tree_build.slang`, `L/tests/lights.rs`, `L/tests/tree.rs`, `docs/manual/lighting.md`, `docs/help/en/rendering/lighting.md` | lignes de `tools/crates.tsv`, `docs/regles/16-…`, `core.md`, annuaire | L2 ; `noyaux-L1` (tri par base) ; `rendu-mobiles` pour l'interpolation des lumières (avant lui, la dernière position) | essais L3 |
 | `eclairage-matieres-L4-eclairage-direct` | lobes et tables (EON, GGX, F82, compensation, LTC) ; `fit_tables` ; `sample_lights` (mode exact et descente de l'arbre, nombres brouillés) ; chemin `split` (`surface_write`, `light_apply`) ; image intermédiaire et réserve d'extension ; interfaces de `024` et leurs replis ; pré-exposition ; ligne `shading_passes::declare` à la couture de L3 ; `shade_plain` retirée de la section quand le module est pris ; l'exemple `examples/p3-eclairage` | `L/src/shading_passes.rs`, `L/src/surface_path.rs`, `L/src/providers.rs`, `L/shaders/lighting_sample.slang`, `L/shaders/ltc.slang`, `L/shaders/shade_split.slang`, `M/shaders/surface_model.slang`, `M/shaders/surface_image.slang`, `M/shaders/surface_write.slang`, `M/src/surface.rs`, `M/examples/fit_tables.rs`, `M/tables/**`, `M/tests/furnace.rs`, `L/tests/shading.rs`, `examples/p3-eclairage/**` | `M/src/lib.rs`, `L/src/lib.rs`, `L/src/sections.rs`, `L/src/switches.rs` (une ligne chacun) ; ligne `t3dd_indirect` de `tools/crates.tsv` et `16-…` (écrite par l'agent qui conduit) ; manifestes ; membre de l'exemple au `Cargo.toml` racine | L3 | essais L4 ; **l'exemple montre sur la machine de mesure les lumières de la rue, sa capture égale l'ombrage de référence du processeur sur cent pixels tirés** |
 | `eclairage-matieres-L5-fusion` | chemin `fused` et `fused_with_surface` ; chemin `tile_split` (Metal ; éteint hors banc) ; ligne `surface_path` ; `bench/matieres-fusion` | `L/src/fused.rs`, `L/src/tile_split.rs`, `L/shaders/shade_fused.slang`, `L/shaders/tile_split.slang`, `L/tests/fusion.rs`, `bench/matieres-fusion/**` | `L/src/sections.rs`, `L/src/policy.rs` ; manifeste | L4 | essais L5 ; table écrite sur la machine de mesure |
 | `eclairage-matieres-L6-decalcomanies` | sous-module `lighting_decals` : `ProjectedDecal`, table, grille des décalcomanies sur un seul niveau (`decal_view_cull`, comptage, somme, remplissage, repli des cases pleines), tri, application, commandes `decal.*`, `lighting.decals.grid.stats` ; `bench/decalcomanies` | `L/src/decals/**`, `L/shaders/decals.slang`, `L/shaders/decal_grid.slang`, `L/shaders/decal_sort.slang`, `L/tests/decals.rs`, `bench/decalcomanies/**` | `L/src/intake.rs`, `L/src/sections.rs`, `M/shaders/surface_write.slang`, `L/shaders/shade_split.slang` (une ligne chacun) ; bloc du sous-module ; manifeste | L4 | essais L6 ; B9 lancé |
@@ -190,9 +184,9 @@ module ou sous-module, le nombre de pipelines ajoutés à l'inventaire et sa mé
 | `M/tests/furnace.rs` | L4 |
 | `M/src/commands/cost.rs` | L11 |
 | `L/Cargo.toml` | L3 |
-| `L/src/lib.rs`, `L/src/module.rs`, `L/src/light.rs`, `L/src/units.rs`, `L/src/table.rs`, `L/src/intake.rs`, `L/src/motion.rs`, `L/src/directionals.rs`, `L/src/tree.rs`, `L/src/view.rs`, `L/src/policy.rs`, `L/src/sections.rs`, `L/src/switches.rs`, `L/src/errors.rs` | L3 |
+| `L/src/lib.rs`, `L/src/module.rs`, `L/src/light.rs`, `L/src/units.rs`, `L/src/table.rs`, `L/src/intake.rs`, `L/src/motion.rs`, `L/src/directionals.rs`, `L/src/tree.rs`, `L/src/mode.rs`, `L/src/policy.rs`, `L/src/sections.rs`, `L/src/switches.rs`, `L/src/errors.rs` | L3 |
 | `L/src/settings/mod.rs`, `L/src/commands/mod.rs`, `L/src/commands/lights.rs`, `L/src/commands/tree.rs` | L3 |
-| `L/shaders/manifest.toml`, `L/shaders/light_record.slang`, `L/shaders/lights_view_cull.slang`, `L/shaders/light_tree.slang`, `L/shaders/light_tree_build.slang` | L3 |
+| `L/shaders/manifest.toml`, `L/shaders/light_record.slang`, `L/shaders/light_tree.slang`, `L/shaders/light_tree_build.slang` | L3 |
 | `L/tests/lights.rs`, `L/tests/tree.rs` | L3 |
 | `L/src/shading_passes.rs`, `L/src/surface_path.rs`, `L/src/providers.rs` | L4 |
 | `L/shaders/lighting_sample.slang`, `L/shaders/ltc.slang`, `L/shaders/shade_split.slang` | L4 |
@@ -276,10 +270,10 @@ Pour qu'un implémenteur code sans question. Chaque point renvoie à sa section.
 2. `LightSource` (forme `Directional` sans paramètre, aucun champ d'ombre), conversions d'unités et de
    températures, portée automatique (§3.22).
 3. `LightRecord`, `LightShapeRecord`, `LightId`, table, quarantaine, `LightIntake`, `light_upload`, table
-   de mouvement, liste des directionnelles, `set_sky_light`, `add_transient` (§3.22, §3.23).
+   de mouvement, plage des directionnelles, lecture de `CelestialLight`, `add_transient` (§3.22, §3.23).
 4. L'arbre : `LightTreeNode`, codes de Morton, tri par base, réduction par niveau, `light_tree_refit` ;
    importance de Conty Estevez et Kulla (§3.28).
-5. `lights_view_cull` : liste et nombre des lumières locales de la vue, mode de la vue (§3.24).
+5. Fait `light_count` et mode de l'appareil (exact ou arbre), fondu ; aucune passe de tri (§3.24).
 6. `sections.rs` (crochets `Scene` et `Lighting`, table `LIGHTING_PASSES`) et `switches.rs` (§3.13) ;
    repli par la version des réglages de section.
 7. Politique mesurée ; commandes `lighting.status`, `light.*`, `tree.stats`, `policy.*` ; essais L3,
@@ -291,8 +285,8 @@ Pour qu'un implémenteur code sans question. Chaque point renvoie à sa section.
    vernis, mouillé ; tables et `fit_tables` (§3.15).
 2. `ltc.slang` : rectangle, disque, sphère, tube, directionnelle à disque, rectangle texturé ; volets
    (§3.26).
-3. `lighting_sample.slang` : `sample_lights` ; directionnelles ; mode exact sur toutes les lumières de
-   la vue ; descente de l'arbre avec un nombre brouillé ; fenêtre, canal, côté, projecteur ; lumière
+3. `lighting_sample.slang` : `sample_lights` ; directionnelles ; mode exact sur toute la table, sans
+   tri ; descente de l'arbre avec un nombre brouillé ; fenêtre, canal, côté, projecteur ; lumière
    démodulée (§3.25, §3.27, §3.28).
 4. `surface_image.slang`, `surface_write`, `light_apply` (chemin `split`) ; réserve d'extension (§3.10,
    §3.11).

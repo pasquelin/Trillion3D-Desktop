@@ -8,7 +8,7 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
 | Exigence | Ce qu'elle demande | Prise en compte |
 |----------|--------------------|-----------------|
 | EX-1 | dépendances entre étapes explicites, vérifiables ; une étape ajoutée ne change pas l'ordre des autres | §3.7 : passes déclarées dans les sections de `014` §3.9, ancres et usages ; essai `frame_order_is_the_same_for_every_option` |
-| EX-2 | coût de l'éclairage direct borné par pixel et par case, pas par lumière | §3.25 : mode exact sous un seuil de lumières de vue ; au-dessus, S descentes de l'arbre, en log₂ N chacune (§3.28) |
+| EX-2 | coût de l'éclairage direct borné par pixel et par case, pas par lumière | §3.25 : mode exact sous un seuil de lumières de la scène ; au-dessus, S descentes de l'arbre, en log₂ N chacune (§3.28) |
 | EX-3 | ombre, fonction ou canal d'éclairage ne multiplient pas les passes | §3.25 (canaux : un masque dans la boucle) ; §3.29 (ombre : une lecture de la fonction de `024`) ; §3.32 (fonction : une lecture de l'atlas) |
 | EX-4 | limites documentées, mesurables, dépassement signalé de façon répétée, dégradation définie | lumières : aucune capacité par case, l'arbre tient toute la table ; budget qui baisse les tirages, dit (§3.28) ; décalcomanies : repli sur la liste de la vue, événement à chaque point de service (§3.30) |
 | EX-5 | scène et lumières immobiles : ni tri, ni empaquetage, ni envoi, ni grille refaite | §3.13, §3.23, §3.28 : arbre gardé tant que `light_version` ne bouge pas |
@@ -31,15 +31,15 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
 |----------|---------|---------|
 | Q-1 tout l'opaque par le tampon de visibilité ? | **oui.** Aucun chemin classique à G-buffer tramé. Cheveux, eau et verre ont leurs passes chez leurs designs (personnages, `024`) ; ils lisent l'arbre et `lighting_sample.slang` d'ici | §3.7 |
 | Q-2 contenu minimal de l'image des surfaces, extension sans casser | aucune image sur une tuile fusionnée ; sinon 16 octets par pixel, plus 16 octets dans une réserve par tuile pour les classes étendues ; un modèle neuf ajoute une classe (DEC-325 Q-2) | §3.10, §3.11 |
-| Q-3 qui décide des ombres, du mode stochastique, du groupé | ombres : `024` (`LightShadow`, DEC-349) ; mode de lumière : par vue, par le nombre de lumières locales de la vue contre un seuil réglable par niveau ; aucun choix par lumière ; aucun groupé par grille | §3.24, §3.25, §3.29 |
+| Q-3 qui décide des ombres, du mode stochastique, du groupé | ombres : `024` (`LightShadow`, DEC-349) ; mode de lumière : par appareil, par le nombre de lumières locales de la table de la scène contre un seuil réglable par niveau (DEC-350) ; aucun choix par lumière ; aucun groupé par grille | §3.24, §3.25, §3.29 |
 | Q-4 structure spatiale, résolution, dégradation | un arbre binaire parfait des lumières, construit sur la carte (§3.28) ; aucune grille de lumières (brevet AMD, §3.24) ; dégradation par le nombre de tirages, sous budget | §3.24, §3.28 |
-| Q-5 que garder d'une image à l'autre | la table des lumières, l'arbre et leurs versions ; la liste de la vue en historique ; **rien sur le choix d'une lumière par pixel** | §3.23, §3.28 |
+| Q-5 que garder d'une image à l'autre | la table des lumières, l'arbre et leurs versions ; **rien sur le choix d'une lumière par pixel** | §3.23, §3.28 |
 | Q-6 décalcomanies : où, sur quelle structure | dans leur grille, sur un seul niveau, pendant l'évaluation de la matière (DEC-325 Q-6) | §3.30 |
 | Q-7 mise à jour des paramètres, sans état périmé | table GPU unique par identifiant, bits sales, un envoi par image (DEC-325 Q-7) ; aucun pointeur copié | §3.16, §3.18 |
 | Q-8 coût par matière, par lumière, exposé aux outils | compteurs lisibles par commande et vues de débogage (DEC-325 Q-8) | §3.33 |
 | Q-9 calcul asynchrone sur Metal, ordre sans sérialiser | passes candidates (`async_candidate`, `012`) ; la politique mesurée de `012` décide, jamais présumé | §3.7 |
 | Q-10 ordre de frame sans variantes non testées | ordre fixé par les sections ; une option allume ou éteint une passe, elle ne la déplace pas | §3.7 |
-| Q-11 un seul format pour tous, ou une variante pour GPU à tuiles | un seul contrat ; sur GPU à tuiles, l'image intermédiaire du repli vit dans la mémoire de tuile quand la carte le permet (DEC-293 (3)) | §3.10, §3.11 |
+| Q-11 un seul format pour tous, ou une variante pour GPU à tuiles | un seul contrat ; sur GPU à tuiles, l'image intermédiaire (le défaut) vit dans la mémoire de tuile quand la carte le permet (DEC-293 (3)) | §3.10, §3.11 |
 | Q-12 le groupé par grille doit-il subsister ? | **non** : aucune grille de lumières (US 10,803,655, §3.24) ; aucune passe par lumière ; l'arbre est le chemin unique | §3.24 |
 
 ### 2.3 Les réponses du mainteneur, appliquées à la lettre
@@ -52,7 +52,8 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
 | DEC-325 Q-7 | une table GPU unique indexée par identifiant ; un seul envoi par image | §3.16, §3.18 |
 | DEC-325 Q-8 | compteurs lisibles par commande, et vues de débogage | §3.33 |
 | DEC-325, DEC-149 | aucun rééchantillonnage par réservoirs ; arbre et tirage par pixel | §3.27, §3.28 |
-| DEC-332 (rendu) | fusion texture et lumière mesurée au banc d'abord ; image intermédiaire en repli | §3.10 |
+| DEC-332, DEC-346, DEC-350 (rendu) | image intermédiaire de 16 octets par défaut (`split`) ; fusion texture et lumière mesurée au banc, prise par clé si elle gagne | §3.10 |
+| DEC-350 (éclairage) | arbre codé dès maintenant, seul chemin, sans liste ; mode exact sous 16 lumières ; conseil avant toute vente | §3.24, §3.28 |
 | DEC-332 (brevets) | jamais une technique brevetée ; une autre voie, dite par brevet | partie 022, « Brevets et autres voies » |
 | DEC-334 (textures) | BC7, BC5, BC4 sur PC et consoles ; ASTC sur Apple et mobiles ; RDO ; textures virtuelles ; aucune compression neuronale | §3.19 |
 | DEC-334 (météo) | le champ météo du ciel est lu par le sol mouillé | §3.15 (vernis d'eau) ; propriété : `024` |
@@ -91,7 +92,7 @@ Index : [Sommaire et validation](016-eclairage-et-matieres-sommaire-et-validatio
 | `014` §3.4 | la forme de `MaterialSetRef` | §3.17 |
 | `014` §3.20 | changer le fait `render.working_color_space` seulement par une précision du texte de `014` | aucun changement : les matières travaillent en `LinearSrgb` (§3.19) |
 | `032` §3.3, §3.5 | réactivité (4 bits) et animation de pixel (1 bit) par matière, recopiées par la passe `velocity` | §3.16 |
-| `032` R-U5 | fait `animated_materials_present` | §3.13 |
+| `032` R-U5 | fait `animated_materials_present` ; bit 5 « mouvement inconnu » écrit par `material_classify` depuis le drapeau de la matière | accordée : §3.13, §3.8, §3.16 (mot 2) |
 | `024` R-OCI-5 | la réponse au mouillé (vernis d'eau) lit `wetness_at(position, normale, matière) -> Wetness { mouillé, flaque, normale_ondes }` | §3.15 |
 | `024` R-OCI-6 | quatre bits de la table des matières (sorte d'ombre, transmet en couleur, reçoit le voile) et la classe de transparence | §3.16, mot 2 |
 | `024` R-OCI-7 | l'éclairage des opaques appelle `shadow_visibility` | §3.25, §3.29 |
@@ -225,7 +226,7 @@ Une ligne par chose ; une seule colonne « possède ».
 | Décalcomanies (composant, table, leur grille, application) | **ce design** (`t3dd_lighting`, sous-module `lighting_decals`) | §3.30 |
 | Profils de lumière, textures et motifs de lumière | **ce design** (`lighting_profiles`) | §3.31, §3.32 |
 | Ombres (cartes, pages, masques, contact, budget), fonction de visibilité, demande d'ombre d'une lumière (`LightShadow`), nom de l'indice de lumière (`LightId`) | `024` (DEC-349 ; et `P10-rendu-avance/025-ombres-detaillees`) | lit sa fonction (§3.29) ; emploie `LightId` sous son nom |
-| Ciel, soleil et astres (direction, diamètre, éclairement, nombre), lumière du ciel (`024` §3.30), atmosphère, champ météo | `024` (DEC-334, DEC-349) | reçoit les astres par `set_sky_light` (§3.22) ; lit l'humidité (`wetness_at`) ; la lumière du ciel arrive par `lumiere-indirecte` |
+| Ciel, soleil et astres (direction, diamètre, éclairement hors atmosphère, nombre ; `CelestialLight`), transmittance de l'air par pixel, lumière du ciel (`024` §3.30), atmosphère, champ météo | `024` (DEC-334, DEC-349) | lit `CelestialLight` et le placement de l'entité (§3.22) ; n'applique jamais la transmittance ; lit l'humidité (`wetness_at`) ; la lumière du ciel arrive par `lumiere-indirecte` |
 | Brouillard et volume de cases (froxels), transparence, ordre de la transparence | `024` | lui donne l'arbre et `lighting_sample.slang` (§3.29) |
 | Exposition, pré-exposition dans l'image | `024` (EX-15 de sa spec) ; forme de l'état : `032` §3.5 | lit l'état (§3.29) |
 | Agrandissement, historique, gigue, biais de détail | `032` | donne les masques par matière et un fait ; lit le biais par les dérivées de `014` |
@@ -271,7 +272,7 @@ Rien n'est supposé ; tout se lit au démarrage.
 | Ce qui dépend du matériel | Très petite machine | Très grosse machine | Comment le système monte |
 |---------------------------|---------------------|---------------------|--------------------------|
 | Mémoire de la carte | carte intégrée de 2 Gio : table des matières (128 o par matière), table des lumières (64 o par lumière), arbre de 64 o par lumière environ ; image intermédiaire seulement sur les tuiles non fusionnées | carte de 48 Gio : la règle est la même ; capacités plus hautes | capacités déduites du budget lu (`gpu.memory.budget_bytes`) |
-| Mémoire de tuile | GPU à tuiles (Apple, Adreno, Mali) : l'image intermédiaire du repli reste dans la tuile quand la capacité `tile_memory` est lue | carte séparée : image intermédiaire en mémoire vidéo, aliasée avec les transitoires (`012`) | chemin choisi par capacité, puis par la table mesurée |
+| Mémoire de tuile | GPU à tuiles (Apple, Adreno, Mali) : l'image intermédiaire (le défaut) reste dans la tuile quand la capacité `tile_memory` est lue | carte séparée : image intermédiaire en mémoire vidéo, aliasée avec les transitoires (`012`) | chemin choisi par capacité, puis par la table mesurée |
 | Opérations de groupe | absentes : réductions en mémoire partagée de groupe | présentes : réductions par vague, lecture uniforme des lumières en mode exact (`subgroup`, G-R1 de `014`) | capacité lue |
 | Arithmétique 16 bits | absente : 32 bits | présente : évaluation des lobes en 16 bits là où l'erreur reste sous le seuil de B4 | capacité `float16` (G-U1 de `032`) |
 | Encodage des lancements par la carte | absent : un lancement indirect par classe et programme, comptes à zéro pour les vides | présent : seuls les lancements non vides sont encodés | capacité lue, table mesurée (§3.9) |
@@ -313,7 +314,7 @@ raisonnable, jamais bridé (`docs/regles/05`).
 | liste, tri, empaquetage et grille refaits chaque image (SHG-F3) | table persistante par différences ; arbre refait seulement quand une lumière change | zéro envoi et zéro construction quand rien ne bouge | `lights_still_send_nothing` ; C-5 |
 | une grille de lumières par case, index de 32 bits sur Metal (spec §17.2) | aucune liste de lumières ; un arbre de 32 o par nœud, indépendant de l'écran | mémoire de l'éclairage indépendante de la définition | `lighting.tree.stats` (octets) |
 | budget de liens global, avertissement unique, lumières perdues (CL-4) | l'arbre tient toute la table ; budget de temps sur les tirages, dit | aucune lumière perdue | `tree_holds_every_light` |
-| G-buffer de 20 octets (format « blendable ») ou 80 (adaptatif), écrit puis relu (spec §7) | aucun G-buffer sur les tuiles fusionnées ; 16 octets en repli | bande passante ; mémoire | B-fusion |
+| G-buffer de 20 octets (format « blendable ») ou 80 (adaptatif), écrit puis relu (spec §7) | 16 octets par défaut, relus une fois pour toutes les lumières ; 0 sur les tuiles où la fusion gagne au banc | bande passante ; mémoire | B-fusion |
 | un lancement processeur par bac de matière visible, enregistré à chaque image (SHG-F6) | lancements fixes par classe et programme, remplis par la carte, gardés | processeur indépendant du nombre de matières | B-cmd |
 | treize formules fixes dépréciées et un modèle en couches éteint par défaut ; énergie conservée selon le réglage (SHG-F15) | un seul modèle, énergie toujours conservée, F82-tint, EON | image plus juste, un seul chemin à tester | B4 ; C-11 |
 | un cube par décalcomanie, DBuffer qui force la prépasse complète (SHG-F9, CL-1) | décalcomanies dans leur grille, appliquées pendant la matière | zéro dessin ; aucune prépasse | B9 |
