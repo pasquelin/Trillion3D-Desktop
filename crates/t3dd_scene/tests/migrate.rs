@@ -9,6 +9,8 @@
 mod common;
 #[path = "common/documents.rs"]
 mod documents;
+#[path = "common/remarks.rs"]
+mod remarks;
 #[path = "common/written.rs"]
 mod written;
 
@@ -17,17 +19,28 @@ use t3dd_scene::document::{Document, Replaced};
 use t3dd_scene::format::{KeptReason, ReadReport, SceneError, codes};
 use t3dd_scene::migrate::{
     BlockValue, FixtureProblem, MigrationError, MigrationRegistry, MigrationStep, ObjectValue,
-    StepAction, ValueOp,
+    StepAction, ValueOp, codes as migrate_codes,
 };
 
 use documents::{open_document, read_document};
+use remarks::{said, said_at};
 
 use common::types::{
-    Body, Crate, EffectInstance, Kind, Lamp, LampMode, Placement, SECOND_OBJECT, STEPS, Surface,
-    migrations, one_object, read, read_with, types,
+    Body, Crate, EffectInstance, Kind, Lamp, LampMode, Placement, Records, SECOND_OBJECT, STEPS,
+    Surface, migrations, one_object, read, read_with, types,
 };
 
 use t3dd_base::test_support::Outcome;
+
+/// Asserts that the reading kept its one block as failed to migrate, the failure said once,
+/// with `reason`; `case` says the case.
+#[track_caller]
+fn assert_migration_failed(records: &Records, report: &ReadReport, reason: &str, case: &str) {
+    let reasons: Vec<KeptReason> = records.kept.iter().map(|kept| kept.0).collect();
+    assert_eq!(reasons, vec![KeptReason::MigrationFailed], "{case}");
+    let failed = said(&report.remarks, migrate_codes::MIGRATION_FAILED);
+    assert_eq!(failed, vec![reason], "{case}");
+}
 
 /// The problems the check of the examples of `steps` finds, in the order of the steps.
 fn fixture_problems(
@@ -242,15 +255,6 @@ fn a_value_a_step_writes_is_said_at_its_block() -> Outcome {
     Ok(())
 }
 
-/// The remarks of `code` in `report`: the subject of each and its line.
-fn said_at(report: &ReadReport, code: t3dd_base::ErrorCode) -> Vec<(&str, u32)> {
-    report
-        .remarks
-        .of(code)
-        .map(|remark| (report.remarks.subject(remark), remark.spot.line))
-        .collect()
-}
-
 #[test]
 fn newer_block_opens_rest() -> Outcome {
     let newer = "[object.\"test.crate@3\"]\nlabel = \"from a newer engine\"\nvolume = 2.0";
@@ -270,7 +274,7 @@ fn newer_block_opens_rest() -> Outcome {
     );
     assert_eq!(records.kept_versions, vec![("test.crate".to_owned(), 3)]);
     assert_eq!(
-        said_at(&report, codes::TYPE_VERSION_TOO_NEW),
+        said_at(&report.remarks, codes::TYPE_VERSION_TOO_NEW),
         vec![("test.crate", 6)]
     );
     // The rest opens: the other block of the object, and the other object.
@@ -285,7 +289,7 @@ fn newer_block_opens_rest() -> Outcome {
     let types = types()?;
     let (mut document, report) = open_document(&text, &types, &migrations()?)?;
     assert_eq!(
-        said_at(&report, codes::TYPE_VERSION_TOO_NEW),
+        said_at(&report.remarks, codes::TYPE_VERSION_TOO_NEW),
         vec![("test.crate", 6)]
     );
     // The object that holds the block is edited: the block kept is written back as it is, and
@@ -332,14 +336,7 @@ fn a_failed_migration_is_kept_as_such_and_said_once() -> Outcome {
         let (records, report) = read(&one_object(&format!(
             "\n[object.\"test.lamp@2\"]\npower = \"bright\"\nmode = \"steady\"\n{extra}"
         )))?;
-        let reasons: Vec<KeptReason> = records.kept.iter().map(|kept| kept.0).collect();
-        assert_eq!(reasons, vec![KeptReason::MigrationFailed], "{extra}");
-        let failed: Vec<&str> = report
-            .remarks
-            .of(t3dd_scene::migrate::codes::MIGRATION_FAILED)
-            .map(|remark| report.remarks.subject(remark))
-            .collect();
-        assert_eq!(failed, vec!["a lamp with its power"], "{extra}");
+        assert_migration_failed(&records, &report, "a lamp with its power", extra);
         assert_eq!(report.remarks.list().len(), 1, "{extra}");
     }
     Ok(())
@@ -811,14 +808,12 @@ fn a_table_renamed_onto_its_own_field_set_aside_fails_the_migration() -> Outcome
         &one_object("\n[object.\"test.lamp@1\"]\npower = 5.0\nmode = \"steady\"\na = { b = 9 }\n"),
         &registry,
     )?;
-    let reasons: Vec<KeptReason> = records.kept.iter().map(|kept| kept.0).collect();
-    assert_eq!(reasons, vec![KeptReason::MigrationFailed]);
-    let said: Vec<&str> = report
-        .remarks
-        .of(t3dd_scene::migrate::codes::MIGRATION_FAILED)
-        .map(|remark| report.remarks.subject(remark))
-        .collect();
-    assert_eq!(said, vec![MigrationError::NameSetAside.reason()]);
+    assert_migration_failed(
+        &records,
+        &report,
+        MigrationError::NameSetAside.reason(),
+        "a renamed b",
+    );
     Ok(())
 }
 
@@ -883,14 +878,12 @@ fn a_field_set_aside_brought_up_onto_a_name_of_the_block_fails_the_migration() -
         ),
         &registry,
     )?;
-    let reasons: Vec<KeptReason> = records.kept.iter().map(|kept| kept.0).collect();
-    assert_eq!(reasons, vec![KeptReason::MigrationFailed]);
-    let said: Vec<&str> = report
-        .remarks
-        .of(t3dd_scene::migrate::codes::MIGRATION_FAILED)
-        .map(|remark| report.remarks.subject(remark))
-        .collect();
-    assert_eq!(said, vec![MigrationError::NameSetAside.reason()]);
+    assert_migration_failed(
+        &records,
+        &report,
+        MigrationError::NameSetAside.reason(),
+        "the information removed",
+    );
     Ok(())
 }
 
@@ -987,14 +980,12 @@ fn a_field_named_as_a_field_set_aside_fails_the_migration() -> Outcome {
             &one_object("\n[object.\"test.lamp@1\"]\npower = 5.0\nmode = \"steady\"\nlegacy = 7\n"),
             &registry,
         )?;
-        let reasons: Vec<KeptReason> = records.kept.iter().map(|kept| kept.0).collect();
-        assert_eq!(reasons, vec![KeptReason::MigrationFailed]);
-        let said: Vec<&str> = report
-            .remarks
-            .of(t3dd_scene::migrate::codes::MIGRATION_FAILED)
-            .map(|remark| report.remarks.subject(remark))
-            .collect();
-        assert_eq!(said, vec![MigrationError::NameSetAside.reason()]);
+        assert_migration_failed(
+            &records,
+            &report,
+            MigrationError::NameSetAside.reason(),
+            steps.last().map_or("", |step| step.summary),
+        );
     }
     Ok(())
 }

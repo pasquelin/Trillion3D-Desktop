@@ -108,9 +108,31 @@ fn main_rig() -> (Rig, TrackId, t3dd_ecs::WorldId, TestSettings) {
 
 /// The swaps of the main service, and those past a cap.
 fn swaps(rig: &mut Rig) -> (u64, u64) {
-    rig.conductor.main_service_load().map_or((0, 0), |load| {
-        (load.counts.swaps, load.counts.swaps_overran)
-    })
+    let (made, _, overran) = counts(rig);
+    (made, overran)
+}
+
+/// Asserts that a lot of service asked of `main` swaps within its caps, that `value` is then
+/// written to the cap `name`, applied to the world at its next boundary, and that the next lot
+/// of service swaps past it.
+#[track_caller]
+fn swapped_around_a_write(
+    rig: &mut Rig,
+    settings: &mut TestSettings,
+    main: TrackId,
+    name: &str,
+    value: u64,
+) {
+    let start = rig.conductor.time();
+    rig.settle(start);
+    rig.ask_service(main);
+    rig.settle(start);
+    assert_eq!(swaps(rig), (1, 0), "before {name} = {value}");
+    settings.write(rig, main, name, SettingValue::Unsigned(value));
+    rig.settle(start.saturating_add(NanoDuration(STEP_120)));
+    rig.ask_service(main);
+    rig.settle(start.saturating_add(NanoDuration(STEP_120)));
+    assert_eq!(swaps(rig), (2, 1), "after {name} = {value}");
 }
 
 #[test]
@@ -159,23 +181,15 @@ fn reload_caps_read_at_each_swap() {
             FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
             SettingValue::Unsigned(10_000),
         );
-        let start = rig.conductor.time();
-        rig.settle(start);
-        // A pause of about two steps under the cap.
-        rig.ask_service(main);
-        rig.settle(start);
-        assert_eq!(swaps(&mut rig), (1, 0));
-        // The cap set to one step, applied to the world at its next boundary, read at the swap.
-        settings.write(
+        // A pause of about two steps under the cap; then the cap set to one step, read at the
+        // swap.
+        swapped_around_a_write(
             &mut rig,
+            &mut settings,
             main,
             FrameReloadSettings::MAX_PAUSE_STEPS_NAME,
-            SettingValue::Unsigned(1),
+            1,
         );
-        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
-        rig.ask_service(main);
-        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
-        assert_eq!(swaps(&mut rig), (2, 1));
     });
 }
 
@@ -189,22 +203,14 @@ fn snapshot_over_its_cap_is_told() {
         reloader.snapshot_ns = STEP_120 / 2;
         rig.conductor
             .set_service_hook(Some(ServiceHook::CodeSwap(Box::new(reloader))));
-        let start = rig.conductor.time();
-        rig.settle(start);
-        rig.ask_service(main);
-        rig.settle(start);
-        assert_eq!(swaps(&mut rig), (1, 0));
-        // The cap set to a tenth of a step: the same photo passes it, and is told.
-        settings.write(
+        // Then the cap set to a tenth of a step: the same photo passes it, and is told.
+        swapped_around_a_write(
             &mut rig,
+            &mut settings,
             main,
             FrameReloadSettings::SNAPSHOT_MAX_PERMILLE_NAME,
-            SettingValue::Unsigned(100),
+            100,
         );
-        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
-        rig.ask_service(main);
-        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
-        assert_eq!(swaps(&mut rig), (2, 1));
     });
 }
 
