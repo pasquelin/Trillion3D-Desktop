@@ -26,7 +26,7 @@ files par pas. Aucun canal à nous.
 | `ContactHit` | comme `ContactBegan`, vitesse d'approche | quand la vitesse d'approche dépasse `physics.events.hit_speed_mps` et que la forme le demande (sons, éclats) |
 | `SensorEntered`, `SensorLeft` | capteur, visiteur, sous-formes, drapeau `swept` | entrée et sortie d'un capteur (§3.10.3) |
 | `BodySlept`, `BodyWoke` | corps | changement d'état de sommeil |
-| `JointBroken` | liaison, corps, impulsion au moment de la rupture | rupture décidée par le module Jolt partagé, lue dans le lot de sortie (§3.7.12) |
+| `JointBroken` | liaison, corps, impulsion au moment de la rupture | rupture décidée par la bibliothèque (`jolt_broken`), lue après le pas (§3.7.12) |
 | `RegionRebased` | région, ancienne et nouvelle origine | déplacement d'une région (§3.5) |
 | `CapacityExceeded` | région, sorte, valeur, besoin | débordement (§3.7.9) |
 

@@ -54,7 +54,7 @@ spec, sections 11 et 13. Trois gains portent l'essentiel :
 
 | Exigence | Prise en compte | Où |
 |----------|-----------------|-----|
-| `EX-1` écrire sans attendre, modifications datées | toute écriture passe par une commande datée ou une écriture de composant ; le lot d'entrée du pas les applique au pas visé | §3.4, §3.7.2 |
+| `EX-1` écrire sans attendre, modifications datées | toute écriture passe par une commande datée ou une écriture de composant ; `physics.intake` les écrit en mots de commande au pas visé | §3.4, §3.7.2 |
 | `EX-2` résultats datés, jamais plus vieux qu'une écriture du jeu | la sortie du pas écrit l'ECS **après** l'entrée du même pas ; une écriture datée d'un pas futur n'est pas écrasée : elle reste en file jusqu'à son pas | §3.7.2, §3.7.6 |
 | `EX-3` pas fixe découplé, interpolation | pas fixe de P1 ; interpolation de `frame.md` §3.9 | §3.7 |
 | `EX-4` monde au repos quasi gratuit | sommeil à coût nul à chaque étage ; systèmes non planifiés | §3.7.8 |
@@ -304,7 +304,7 @@ la remplace sinon.
 | `INV-10` rappel avec entrée par défaut | rendu sans objet : aucun rappel |
 | `INV-11` sous-pas qui partagent les modifications | gardé : l'entrée s'applique au premier sous-pas, les forces valent pour tout le pas |
 | `INV-12` requête jamais à moitié | gardé : aucune requête pendant `jolt_step` |
-| `INV-13` pas d'ajout pendant le pas du solveur | gardé : créations et destructions au lot d'entrée seulement |
+| `INV-13` pas d'ajout pendant le pas du solveur | gardé : créations et destructions par mots de commande, exécutés au début de `jolt_step` seulement |
 | `INV-14` filtre de couches symétrique | gardé |
 | `INV-15` déterminisme sous conditions | élargi : ordre canonique de tout ce que la physique produit (§3.12) |
 | `INV-16` restauration avec les mêmes corps et identifiants | gardé et outillé : identifiants canoniques, corps réservés dans la fenêtre |

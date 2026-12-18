@@ -5,9 +5,9 @@
 | **Chantier** | P5 |
 | **Statut** | RELUE |
 | **Date** | 2026-12-18 |
-| **Décisions du mainteneur appliquées** | DEC-116, DEC-136, DEC-154, DEC-173 à DEC-176, DEC-296, DEC-298, DEC-313, DEC-323 à DEC-337, **DEC-345** (ragdolls par sous-pas par îlot sans correction après le calcul ; lecture « au pas k » du monde avancée en P5, un seul historique ; véhicules appelés à chaque sous-pas ; contact entre corps rejoué et non rejoué compté et surveillé), **DEC-346** (seul un moteur qui tourne déjà sur PC, consoles, mobiles et web entre au choix ; DEC-296 reste : le module Jolt partagé avec le web, rupture, déformation et mélange dans ce dépôt partagé ; le banc donne les chiffres ; Box3D hors du choix ; retrait de la projection accordé, DEC-264), **DEC-350** (origine des grands mondes par région, écart à la lettre de DEC-330 accordé) |
+| **Décisions du mainteneur appliquées** | DEC-116, DEC-136, DEC-154, DEC-173 à DEC-176, DEC-296, DEC-298, DEC-313, DEC-323 à DEC-337, **DEC-345** (ragdolls par sous-pas par îlot sans correction après le calcul ; lecture « au pas k » du monde avancée en P5, un seul historique ; véhicules appelés à chaque sous-pas ; contact entre corps rejoué et non rejoué compté et surveillé), **DEC-346** (seul un moteur qui tourne déjà sur PC, consoles, mobiles et web entre au choix ; DEC-296 reste : le module Jolt partagé avec le web, rupture, déformation et mélange dans ce dépôt partagé ; le banc donne les chiffres ; Box3D hors du choix ; retrait de la projection accordé, DEC-264), **DEC-350** (origine des grands mondes par région, écart à la lettre de DEC-330 accordé), **DEC-355** (quatre modes réseau des corps, un par îlot), **DEC-360** (`CombatBones` défini dans `t3dd_physics`) ; demande du mainteneur du 2026-12-18 : aligner sur la bibliothèque Trillion3D-Physics, sans doublon |
 | **Specs d'entrée** | `docs/specs/P5-physique/027-physique/001-etude-reference.md` (spec, relue le 2026-12-18) ; études `002-…` à `008-…` du même dossier (dont `007-…` et `008-…` du 2026-12-18) ; brief `docs/specs/P5-physique/000-presentation-du-chantier/001-chantier-physique.md` |
-| **Crates concernées** | `t3dd_physics_solver`, `t3dd_physics_backend`, `t3dd_physics_rules`, `t3dd_physics_query`, `t3dd_physics_events`, `t3dd_physics_bodies`, `t3dd_physics_replay`, `t3dd_physics_character`, `t3dd_physics_ragdoll`, `t3dd_physics` (le module `physics`), `t3dd_physics_cook`, `t3dd_physics_vehicle` (module `vehicle`), `t3dd_physics_destruction` (module `destruction`) ; une partie de `t3dd_editor_tools` |
+| **Crates concernées** | `t3dd_physics_backend` (seule crate-frontière, liée à la bibliothèque Trillion3D-Physics), `t3dd_physics_rules`, `t3dd_physics_query`, `t3dd_physics_events`, `t3dd_physics_bodies`, `t3dd_physics_replay`, `t3dd_physics_character`, `t3dd_physics_ragdoll`, `t3dd_physics` (le module `physics`), `t3dd_physics_cook`, `t3dd_physics_vehicle` (module `vehicle`), `t3dd_physics_destruction` (module `destruction`) ; une partie de `t3dd_editor_tools` |
 | **Designs dont celui-ci dépend** | validés : `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/` (pas fixe, familles à budget, publication, interpolation, présentation tardive, rejeu, rafales), `004-monde-entites-et-composants/` (composants, classes `predicted`, `cosmetic`, `derived`, photo, anneau d'événements, commutateurs), `005-ordonnanceur-de-taches/` (tâches, enfants d'un nœud, bandes, domaines), `001-socle-du-moteur-et-reglages/` (`t3dd_math`, modules, réglages), `007-commandes-et-pilotage/` (commandes datées, grammaire) ; en aval : terrain et eau (P6), animation (P6), foules (P6), réseau (P9), éditeur (P8) |
 
 Sources lues pour ce design, le 2026-12-18 : la spec `001-etude-reference.md` en entier (sections 1 à 16) ;
@@ -216,7 +216,7 @@ Le chemin de chaque plateforme vient de la table des chemins (§3.6, partie 011)
 | `T-MON-5` cellule datée | MUST | oui (usage) | les corps fixes d'une cellule entrent par `BatchOrigin::Cell` de P1 | à mesurer |
 | `T-MON-12` eau : un champ de hauteur | MUST | oui (lecture) | §3.18 | à mesurer |
 | `T-EFX-19`, `T-EFX-3` liste d'éclats écrite une fois, champ de vent lu | MUST | oui | §3.16, §3.17 | à mesurer |
-| `T-JEU-14`, `T-JEU-16` caméra sur l'instantané du pas précédent, contrôleur cinématique piloté par le jeu | MUST | oui | §3.8, §3.13 | à mesurer |
+| `T-JEU-14`, `T-JEU-16` caméra sur l'état de la fin du pas (fenêtre W2), contrôleur cinématique piloté par le jeu | MUST | oui | §3.8, §3.13 | à mesurer |
 | `T-WEB-3`, `T-WEB-6` export web | MUST | oui (le contrat) | « Export web » ci-dessous | conçu sans être mesuré |
 
 Aucune technique MUST du chantier n'est en écart dans la première version (§13, partie 018).
@@ -289,7 +289,7 @@ Patents le 2026-12-18 (statut et échéance tels que la page les affiche ; ce n'
 | Le moteur web fait tourner Jolt en WebAssembly dans un fil de travail (`11-trillion3d.md`) | **retenu** : le même module Jolt, partagé, en natif et au web : même conduite avec les mêmes valeurs (DEC-296, DEC-346) | `prep-physique-moteurs` publie les chiffres du natif |
 | La page lit la physique avec plusieurs pas de retard (`frame.md`, « Notions ») | **dépassé** : un pas de retard, présentation tardive du joueur | C-7 |
 | Pas de 1/60 s et rattrapage de quatre pas (`frame.md`, « Notions ») | **dépassé** : 120 pas par seconde, rattrapage de la boucle de P1 | `bench/frame-pipeline` |
-| Le module Jolt du moteur web devient un dépôt partagé avec rupture, déformation et mélange (DEC-296) | **retenu** : le pont lie ce dépôt, sans le modifier depuis ce dépôt (T3D-12) ; la rupture, la déformation et le mélange y vivent (DEC-346) | lot `physique-pont-solveur` |
+| Le module Jolt du moteur web devient un dépôt partagé avec rupture, déformation et mélange (DEC-296) | **retenu** : le pont lie ce dépôt (Trillion3D-Physics), sans le modifier depuis ce dépôt (T3D-12) ; la rupture et le mélange y vivent déjà, la plasticité y est demandée (D-13) | lot `physique-pont-bibliotheque` |
 
 ### Export web
 
@@ -377,7 +377,8 @@ Codes d'erreur (domaine `physics`) : `physics.disabled` (requête refusée, phys
 `physics.body_unknown`, `physics.write_not_dated`,
 `physics.capacity_exceeded`, `physics.uncooked_shape`, `physics.profile_unknown`,
 `physics.material_unknown`, `physics.region_out_of_range`, `physics.backend_refused`,
-`physics.query_budget_exceeded` (non prédit seulement). Aucun de ces codes n'est aussi un événement. Rien n'est accessible par la seule interface
+`physics.layout_mismatch`, `physics.body_refused`, `physics.body_diverged`, `physics.query_invalid`,
+`physics.query_too_old`, `physics.query_budget_exceeded` (non prédit seulement). Aucun de ces codes n'est aussi un événement. Rien n'est accessible par la seule interface
 graphique.
 
 ### Réglages

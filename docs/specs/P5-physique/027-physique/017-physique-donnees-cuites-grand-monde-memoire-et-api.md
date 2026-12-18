@@ -215,27 +215,29 @@ pub static MODULE: ModuleDecl;            // name "physics", systems of §3.7.1,
 pub fn physics_module() -> &'static ModuleDecl;
 
 // ---------------- t3dd_physics_cook ----------------
-pub struct PhysicsCookKind;              // implements t3dd_asset::CookKind (spec 018 §4.2): steps shape, cell_leaves, ragdoll, support_graph
+pub struct PhysicsCookKind;              // implements t3dd_asset::CookKind (spec 018 §4.2): steps shape (via joltCook), ragdoll, support_graph
 pub static PHYSICS_COOK_KIND: PhysicsCookKind; // registered in the KindTable of the cook service; its key is the service's ActionKey
 ```
 
 Toutes les commandes de §9 sont déclarées par la macro de `commandes.md` dans les crates qui
 possèdent leur état ; `t3dd_physics` les rassemble dans la déclaration du module.
 
-**Les erreurs du solveur et leurs codes.**
+**Les erreurs du pont et leurs codes.**
 
-| Variante de `SolverError` | Code rendu par la commande ou le journal | Quand |
+| Variante de `BridgeError` | Code rendu par la commande ou le journal | Quand |
 |---------------------------|------------------------------------------|-------|
 | `UnknownBody` | `physics.body_unknown` | `BodyKey` périmé ou d'une autre région |
 | `CapacityExceeded { kind, need }` | `physics.capacity_exceeded` | création au-delà du plafond ; débordement d'un pas |
 | `InvalidShape { reason }` | `physics.uncooked_shape` ou `physics.backend_refused` | données cuites absentes, d'une autre clé, ou refusées |
 | `InvalidInput { field }` | `physics.backend_refused` | valeur non finie, masse nulle d'un dynamique, échelle invalide |
 | `RegionUnknown` | `physics.region_out_of_range` | région détruite ou jamais créée |
-| `Unsupported { what }` | `physics.backend_refused` | sorte de liaison ou opération que le moteur d'essai n'offre pas ; la raison est dite |
+| `Unsupported { what }` | `physics.backend_refused` | sorte de liaison ou opération que la bibliothèque n'offre pas encore (demande en cours) ; la raison est dite |
+| `LayoutMismatch` | `physics.layout_mismatch` | `jolt_layout_digest` n'est pas celui du pont |
+| `Refused`, `Diverged` | `physics.body_refused`, `physics.body_diverged` | corps rendu par `jolt_refused` ou `jolt_diverged` |
 
 **Ce que l'API garantit.**
 - Une fonction qui rend `Err` n'a rien changé (contrat d'erreur classique d'une API Rust).
-- Les valeurs non finies sont refusées **avant** le solveur, par le pont, quelle que soit la
+- Les valeurs non finies sont refusées **avant** la bibliothèque, par le pont, quelle que soit la
   bibliothèque (Rapier 0.35 met en quarantaine les corps non finis, journal du 2026-08-02 ; nous les
   refusons à l'entrée).
 - Aucun type de l'API ne nomme la bibliothèque du moteur, hors de `t3dd_physics_backend`.
