@@ -90,7 +90,7 @@
 - [ ] [`xarch-identity`](P1-coeur-du-moteur/254-outillage-identite-entre-architectures) — étape de CI xarch-identity (demande d'ecs.md, B5) à core-LT7 : arm64, x86-64, wasm32-wasip
 - [ ] [`cell-key-128`](P1-coeur-du-moteur/255-monde-cle-de-cellule-sur-128-bits) — table de l'autre moitié reprise (tests de ecs, scene, commandes, reglages) ; options cell-
 - [ ] [`ecs-L6`](P1-coeur-du-moteur/256-monde-systemes-et-acces) — §1.4, §1.5, §2.2, §2.3, §3.1, §5.4
-- [ ] [`statut-amende-retire`](P1-coeur-du-moteur/368-outillage-statut-amende-retire) — retirer le statut `AMENDÉ` de l'outil de contrôle (DEC-322)
+- [x] [`statut-amende-retire`](P1-coeur-du-moteur/368-outillage-statut-amende-retire) — retirer le statut `AMENDÉ` de l'outil de contrôle (DEC-322)
 ### P2 fenêtre (GPU, présentation)
 - [ ] [`affichage-a-l-ecran-et-latence`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence) — design (mires, affichage, latence) en brouillon, à finir puis à valider ; ses lots (mires-L1a…) en dépendent
 - [ ] [`metal-pont-memoire`](P2-fenetre-carte-graphique-et-affichage/262-carte-graphique-pont-metal-memoire-gpu) — P2
