@@ -45,6 +45,19 @@ runs, and `setting.get` says it, once the clock is reloaded. `frame.sim.step_mod
 t3dd call setting.set --args '{"name": "frame.sim.rate_hz", "value": "60"}'
 ```
 
+**The cadence of an output.** `frame.output.rate_hz` is the images per second of an output
+stage, a value per stage: written without an address it holds for every stage,
+`frame.output.rate_hz@output:<stage>` for one. Empty by default (`{}` in a file, `null` in
+JSON): a host without a window has no output. It is a fraction like the rate of the steps,
+from 1 to 4 000 images per second (the highest bound of
+`frame.history.image_rate_ceiling_hz`); past the ceiling written, the history of the images of
+the stage only reaches back a little less. A stage reads it in the copies of its scope at the
+start of each of its images, so a change takes effect at its next image.
+
+```
+t3dd call setting.set --args '{"name": "frame.output.rate_hz", "value": "240"}'
+```
+
 ## When the machine falls behind
 
 A step is due at the start of its interval. When steps take longer than real time gives

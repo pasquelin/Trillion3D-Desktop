@@ -11,11 +11,12 @@ use t3dd_frame::settings::{
     FAMILY_KEYS, FrameCadenceSettings, FrameChannelSettings, FrameClockSourceSettings,
     FrameCommandSettings, FrameConsumerSettings, FrameFamilyBudgets, FrameFamilySettings,
     FrameHistorySettings, FrameIdleSettings, FrameInterpolationBlendSettings,
-    FrameInterpolationSettings, FrameLockstepSettings, FrameMailboxSettings, FrameOutputSettings,
-    FramePacingSettings, FramePipelineSettings, FramePublishProbeSettings, FramePublishSettings,
-    FrameReloadSettings, FrameRunSettings, FrameServiceSettings, FrameSimSettings,
-    FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings, FrameWaitHelperSettings,
-    FrameWaitSettings, OutputBoardSettings, SETS_TO_RUN, SETTING_SETS, declare_sets_to_show,
+    FrameInterpolationSettings, FrameLockstepSettings, FrameMailboxSettings,
+    FrameOutputRateSettings, FrameOutputSettings, FramePacingSettings, FramePipelineSettings,
+    FramePublishProbeSettings, FramePublishSettings, FrameReloadSettings, FrameRunSettings,
+    FrameServiceSettings, FrameSimSettings, FrameTimeSettings, FrameTracksSettings,
+    FrameVariableStepSettings, FrameWaitHelperSettings, FrameWaitSettings, OutputBoardSettings,
+    SETS_TO_RUN, SETTING_SETS, declare_sets_to_show,
 };
 use t3dd_settings::SettingSetDecl;
 use t3dd_settings::{Address, Lookup, Scope, SettingValue, SettingsBuilder, SettingsRegistry};
@@ -223,7 +224,7 @@ macro_rules! typed {
 }
 
 /// Every set the crate declares, with the name of its type.
-const TYPED: [(&SettingSetDecl, &str); 28] = typed!(
+const TYPED: [(&SettingSetDecl, &str); 29] = typed!(
     FrameTimeSettings,
     FrameTracksSettings,
     FramePipelineSettings,
@@ -246,6 +247,7 @@ const TYPED: [(&SettingSetDecl, &str); 28] = typed!(
     FrameInterpolationSettings,
     FrameInterpolationBlendSettings,
     FrameCadenceSettings,
+    FrameOutputRateSettings,
     FrameWaitHelperSettings,
     FrameConsumerSettings,
     FrameChannelSettings,
@@ -319,7 +321,8 @@ fn shipped_code(text: &str) -> String {
 }
 
 /// The code the build runs of every reader of the settings `frame.*`: this crate, but for where
-/// its sets are declared, and the facade, which reads the sets of its host.
+/// its sets are declared; the facade, which reads the sets of its host; and the example of P1,
+/// whose stage of trial reads the cadence of its scope (`frame.output.rate_hz`, spec 343).
 fn readers_code() -> Result<Vec<(PathBuf, String)>, std::io::Error> {
     let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let declared = crate_root.join("src").join("settings");
@@ -327,6 +330,12 @@ fn readers_code() -> Result<Vec<(PathBuf, String)>, std::io::Error> {
     for folder in [
         crate_root.join("src"),
         crate_root.join("..").join("t3dd_engine").join("src"),
+        crate_root
+            .join("..")
+            .join("..")
+            .join("examples")
+            .join("p1-simulation")
+            .join("src"),
     ] {
         for path in rust_files(&folder)? {
             if path.starts_with(&declared) || test_file(&path, &folder) {

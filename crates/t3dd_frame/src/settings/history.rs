@@ -16,10 +16,10 @@ use t3dd_settings::{
 use super::{
     FrameCadenceSettings, FrameChannelSettings, FrameClockSourceSettings, FrameConsumerSettings,
     FrameFamilyBudgets, FrameFamilySettings, FrameIdleSettings, FrameInterpolationSettings,
-    FrameLockstepSettings, FrameMailboxSettings, FrameOutputSettings, FramePacingSettings,
-    FramePipelineSettings, FramePublishProbeSettings, FramePublishSettings, FrameReloadSettings,
-    FrameServiceSettings, FrameSimSettings, FrameTimeSettings, FrameTracksSettings,
-    FrameVariableStepSettings, FrameWaitSettings, OutputBoardSettings,
+    FrameLockstepSettings, FrameMailboxSettings, FrameOutputRateSettings, FrameOutputSettings,
+    FramePacingSettings, FramePipelineSettings, FramePublishProbeSettings, FramePublishSettings,
+    FrameReloadSettings, FrameServiceSettings, FrameSimSettings, FrameTimeSettings,
+    FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings, OutputBoardSettings,
 };
 use crate::step::FRAME_MODULE;
 
@@ -54,6 +54,7 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
     FrameInterpolationSettings::DECL,
     FrameInterpolationBlendSettings::DECL,
     FrameCadenceSettings::DECL,
+    FrameOutputRateSettings::DECL,
     FrameWaitHelperSettings::DECL,
     FrameConsumerSettings::DECL,
     FrameChannelSettings::DECL,
@@ -238,7 +239,7 @@ pub struct FrameHistorySettings {
     /// holds `span_ms` of images at this rate, reserved once when the stage is added, so that
     /// no change of the rate of a display grows it. At a lower rate it reaches back further,
     /// past the ceiling a little less.
-    #[reflect(range(30..=4_000), unit = "Hz")]
+    #[reflect(range(30..=IMAGE_RATE_MOST_HZ), unit = "Hz")]
     #[setting(default = 1_000, machine = none,
               origin = "reasoning: the highest bound of frame.output.rate_hz; the ring of the images is reserved for it once, so that no change of the rate of a display allocates",
               sources = "project", writer = author,
@@ -300,6 +301,10 @@ pub struct FrameRunSettings {
               takes_effect = next_boundary)]
     pub stop_after_ms: u64,
 }
+
+/// Setting bound (frame.history.image_rate_ceiling_hz, frame.output.rate_hz): the most images a
+/// second the history of a stage is reserved for, and so the fastest cadence of a stage.
+pub const IMAGE_RATE_MOST_HZ: u32 = 4_000;
 
 /// Setting bound (frame.history.read_limit_max): the longest read, the most of
 /// `frame.history.read_limit` too.
