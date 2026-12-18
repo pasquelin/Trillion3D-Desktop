@@ -663,6 +663,46 @@ fn publish_cases_follow_the_participant_places() -> Outcome {
     Ok(())
 }
 
+/// The trim brings only the cases the last plan wrote to the room of the reserve; the cases past
+/// them, which a plan of this many parts never writes, only give back their room past twice it,
+/// never made (`frame.md` amendment 71).
+#[test]
+fn the_trim_raises_only_the_cases_a_plan_writes() -> Outcome {
+    let world = world(64)?;
+    let (_node, feed) = bound_node(&world, 4)?;
+    let account = t3dd_alloc::declare_account("test.frame.cases_trim").map_err(|_| "an account")?;
+    // The cases of a peak: the first one written, two past it swollen, the last empty.
+    feed.output.begin(4).map_err(|_| "a round")?;
+    for (part, room) in [(0, 16), (1, 4_096), (2, 4_096), (3, 0)] {
+        feed.output
+            .write(part, |case| {
+                case.transforms = t3dd_alloc::FrameBuffer::new(account, room)
+            })
+            .map_err(|_| "a case")?;
+    }
+    feed.close_round();
+    feed.last_parts.store(1, Ordering::Relaxed);
+    let mut reserves = crate::publish::PublishReserves::default();
+    reserves.transforms.note_step(1, 100, account);
+    let bytes = feed.bring_cases(&reserves, true, false);
+    feed.output.begin(4).map_err(|_| "a round")?;
+    let mut rooms = Vec::new();
+    for part in 0..4 {
+        feed.output
+            .write(part, |case| rooms.push(case.transforms.capacity()))
+            .map_err(|_| "a case")?;
+    }
+    feed.close_round();
+    assert_eq!(rooms[0], 128, "the case written raised to the room");
+    assert!(
+        rooms[1] <= 128 && rooms[2] <= 128,
+        "the cases past it given back: {rooms:?}"
+    );
+    assert_eq!(rooms[3], 0, "a case never written is never made");
+    assert_eq!(bytes.made, 128 * size_of::<TransformRecord>() as u64);
+    Ok(())
+}
+
 /// Node 9 of `world`, made and bound as the template and the binding make it, and its feed.
 fn bound_node(world: &World, cases: u32) -> Outcome<(PublishNode, Arc<PublishFeed>)> {
     let cases = core::num::NonZeroU32::new(cases).ok_or("one case at least")?;
@@ -849,7 +889,11 @@ fn a_failed_step_hands_over_nothing() -> Outcome {
             })?;
             let version = written?;
             let step = VersionRange::starting(WorldVersion(version + later), 2);
-            let sheared = feed.hand_over(Some(slot), Some(step))?;
+            let sheared = feed.hand_over(
+                Some(slot),
+                Some(step),
+                &mut crate::publish::PublishReserves::default(),
+            )?;
             Ok((version, sheared))
         };
     // A step whose node 9 wrote its round, then failed: the node 10 of a later step, whose node
@@ -933,7 +977,11 @@ fn a_jump_of_a_failed_step_is_published_again() -> Outcome {
             };
             let mut slot = FrameSlot::new(TrackId::MAIN, 4);
             let step = VersionRange::starting(WorldVersion(version + later), 2);
-            let _ = feed.hand_over(Some(&mut slot), Some(step))?;
+            let _ = feed.hand_over(
+                Some(&mut slot),
+                Some(step),
+                &mut crate::publish::PublishReserves::default(),
+            )?;
             slot.close_tick(crate::clock::SimClock::default())
                 .map_err(|_| "the index of the slot")?;
             // The record of the row at its index, never the disappearance of the one before.
@@ -1075,7 +1123,11 @@ fn a_publication_refused_its_room_moves_its_cursor_without_work() -> Outcome {
         start: version,
         end: WorldVersion(version.0 + 2),
     };
-    let _ = node.feed.hand_over(Some(&mut slot), Some(step))?;
+    let _ = node.feed.hand_over(
+        Some(&mut slot),
+        Some(step),
+        &mut crate::publish::PublishReserves::default(),
+    )?;
     slot.close_tick(crate::clock::SimClock::default())
         .map_err(|_| "the index of the slot")?;
     let index = row.raw().index();

@@ -685,6 +685,7 @@ setting frame.pipeline.trim_keep_permille
 setting frame.publish.probe.bytes
 setting frame.publish.probe.min_gain_permille
 setting frame.publish.probe.rounds
+setting frame.publish.reserve_ticks
 setting frame.publish.threads
 setting frame.reload.max_pause_steps
 setting frame.reload.snapshot_max_permille

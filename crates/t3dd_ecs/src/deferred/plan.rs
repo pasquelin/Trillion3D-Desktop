@@ -892,13 +892,23 @@ impl World {
                     continue;
                 };
                 let sent = writer.sent.load(Ordering::Acquire);
+                // The room each lane reached, noted before it is emptied: the lanes are evened
+                // when a mark rose (docs/design/ecs.md amendment 84).
+                let mut marks = writer.marks();
+                let mut rose = marks.as_ref().is_some_and(|(_, uneven)| *uneven);
                 for lane in &writer.lanes {
                     if let Ok(mut log) = lane.log.try_borrow_mut() {
+                        if let Some((marks, _)) = marks.as_mut() {
+                            rose |= marks.note_lane(lane, &log);
+                        }
                         lane.clear_filled(&mut log);
                         if !sent {
                             log.clear();
                         }
                     }
+                }
+                if rose && let Some((marks, _)) = &marks {
+                    writer.raise_lanes(marks, self.types());
                 }
                 if !sent {
                     writer.state.store(round::IDLE, Ordering::Release);

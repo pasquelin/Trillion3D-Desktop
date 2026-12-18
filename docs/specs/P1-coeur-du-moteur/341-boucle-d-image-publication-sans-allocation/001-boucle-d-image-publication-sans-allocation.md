@@ -1,7 +1,7 @@
 # 341 — `frame-publication-sans-allocation`
 
 - **Famille** : P1
-- **État** : EN COURS
+- **État** : FUSIONNÉ le 2026-12-18
 - **Ce que c'est** : zéro allocation pendant l'image sous naissances et morts
 
 
