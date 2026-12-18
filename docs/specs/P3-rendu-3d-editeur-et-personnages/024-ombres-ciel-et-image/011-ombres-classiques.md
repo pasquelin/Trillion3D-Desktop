@@ -145,10 +145,18 @@ rang, le barreau, la raison et l'octet compté.
 (0,8 par défaut, à mesurer `B-oci-2`). **source** : GPU Gems 3, chapitre 10, « Parallel-Split Shadow
 Maps » (2007), cité par `025` §2.2.
 
-**La forme stable.** Chaque tranche est entourée d'une sphère (centre et rayon `r_i` de la tranche du
-tronc), indépendante de l'orientation de la caméra ; son centre est calé sur la grille des texels dans
-l'espace de la lumière (cascade stable : billet de MJP, cité par `025` §2.2). Tourner la caméra ne
-change donc **aucune** tranche : aucun redessin.
+**La forme stable.** Chaque tranche est entourée d'une sphère de rayon `r_i` ; son centre est calé sur
+la grille des texels dans l'espace de la lumière (cascade stable : billet de MJP, cité par `025` §2.2). Le
+rayon ne dépend pas de l'orientation de la caméra : la taille de la tranche ne change jamais quand la
+caméra tourne. Le **centre**, lui, se choisit par `shadows.sun.centering` :
+
+| Choix | Centre de la sphère | Quand la caméra tourne | Prix |
+|-------|---------------------|------------------------|------|
+| `slice` (défaut) | centre de la tranche du tronc | le centre se déplace : seules les **bandes neuves** se redessinent (§3.14) | aucun texel perdu derrière la caméra |
+| `camera` | position de la caméra, rayon `d_i` | **aucun** redessin | la tranche couvre aussi l'arrière : environ deux fois plus de texels pour la même densité (inférence géométrique, à mesurer) |
+
+`B-oci-2` choisit le défaut par niveau : `camera` peut gagner pour les tranches lointaines, où une bande
+neuve coûte cher, et `slice` pour les proches.
 
 **La taille.** Le texel visé à la distance `d_{i−1}` (début de la tranche) vaut
 `t_i = 2 · d_{i−1} · tan(φ/2) / (H · τ)`, avec `φ` le champ vertical, `H` la hauteur de la vue en
@@ -185,7 +193,7 @@ profondeur de `014` §3.11).
 | Unreal fait | Nous faisons | Gain attendu | Banc |
 |-------------|--------------|--------------|------|
 | quatre tranches de même taille (2 048 au niveau 3), loi d'exposant 3 (`001` §4.2) | taille par tranche, densité cible | à mémoire égale, plus de texels là où l'écran en demande (inférence, calcul `B-oci-2`) | `B-oci-2` : texels par pixel atteints par tranche |
-| tranches qui suivent la caméra, cache éteint (`001` §4.3) | tranches stables à la rotation, cache défilant | tourner la caméra ne redessine rien | `B-oci-1`, `B-oci-2` |
+| tranches qui suivent la caméra, cache éteint (`001` §4.3) | tranches de taille stable, centre calé, cache défilant | tourner la caméra ne redessine que des bandes neuves, ou rien avec `camera` | `B-oci-1`, `B-oci-2` |
 
 ### 3.14 Le cache défilant, le gel et la région sale (EX-3, Q-4, D16)
 

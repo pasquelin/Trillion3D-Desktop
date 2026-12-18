@@ -194,3 +194,113 @@ https://diglib.eg.org/server/api/core/bitstreams/f17c98cb-60c8-4a58-b459-181dd00
 lu par extrait le 2026-12-18 ; diapositives du cours de 2020,
 https://blog.selfshadow.com/publications/s2020-shading-course/hillaire/s2020_pbs_hillaire_slides.pdf,
 diapositive 16). Ces deux faits fondent l'indexation en azimut du monde de §3.25.
+
+### 2.9 Ce que deviennent les recommandations de l'étude du 2026-12-18
+
+L'étude (`002-etudes-…` §2 et §5) propose huit techniques et une liste de points pour chaque design. Ce
+design en fait ceci :
+
+| Recommandation de l'étude | Ce que le design en fait | Section |
+|---------------------------|--------------------------|---------|
+| 1. gel total à l'arrêt (cache de cascade d'office, région sale, grille de lumière des nuages, froxels convergés, exposition) | **retenue**, étendue à la météo et à la transparence | §3.14, §3.37, §3.50, §3.61, §3.40 |
+| 2. nuages : grille de lumière, saut du vide, profils 2,5D | **retenue** ; 2,5D par défaut, volume aux niveaux hauts (DEC-334) | §3.34 à §3.39 |
+| 3. ciel : transmittance par pixel en couleur, tables étalées, Mie, voile non linéaire, un seul milieu | **retenue**, sauf « tables étalées » : DEC-331 les veut refaites d'un coup ; seule la capture est répartie | §3.23 à §3.30 |
+| 4. ombres : budget par priorité, pénombre en mètres, contact de Bend | **retenue** ; contact écrit d'après la présentation, code d'origine en étalon | §3.12, §3.16, §3.17 |
+| 5. HDR : crête lue, courbe à crête, exposition dans un tampon | **retenue** ; la crête passe par `present` | §3.58, §3.64 |
+| 6. brouillard : un seul volume, grille de l'ordre de 160 × 90 × 64 | **retenue** au niveau `haut`, autres tailles par niveau | §3.48 |
+| 7. transparence : mémoire de tuile exacte, WBOIT ailleurs, voile et ombres par pixel | **retenue** ; le tri reste pour le verre « héros » | §3.52 à §3.55 |
+| 8. bloom pyramidal normalisé, bruit bleu CC0 | **retenue** | §3.65, §3.69 |
+| ombres à moments pour le lointain | **candidate** seulement, départagée par `B-oci-3` | §3.17 |
+| ombres colorées des translucides | **retenue** | §3.18 |
+| table de vue indépendante de l'orientation (« inférence, non vérifié ») | **vérifiée** dans l'article (§5.3, figure 4) et **retenue** | §3.25 |
+| harmoniques calculées directement depuis les tables (aucune source trouvée) | **non retenue** : la capture au seuil suffit, sans coût à l'arrêt | §3.30 |
+| lune, étoiles, Voie lactée derrière l'atmosphère, licence des données d'abord | **retenue** ; données refusées tant que la licence n'est pas lue (DEC-335) | §3.28 |
+| écart avec DEC-294 (6) sur Mac (blanc du papier du système, crête relative) | **retenu** dans la courbe : `peak_ratio` | §3.64 |
+| écart avec `EX-15` (une image de retard sur la marge) | **accepté et dit** : l'image affichée n'a aucun retard ; la marge en a une | §3.58 |
+| demande à `presentation` : crête et blanc par écran, avec notification | `HdrCaps` l'offre déjà ; ce design demande seulement la valeur par image dans la passe finale (`R-OCI-9`) | §3.64 |
+
+### 2.10 Ce que deviennent les techniques « à la mode » écartées par l'étude
+
+| Technique | Verdict de l'étude | Verdict de ce design |
+|-----------|--------------------|----------------------|
+| nuages relumés par un réseau (PSNR de 22 dB, 3,7 ms, [S16]) | ne convient pas | écartée : qualité faible, lien avec l'édition coupé |
+| inférence neuronale du transport de lumière (RTX 5090, [S17]) | ne convient pas | écartée : DEC-148, toutes les plateformes à égalité |
+| cartes d'ombre échantillonnées par réservoirs ([S29]) | interdite (DEC-149) | écartée |
+| RTX HDR (SDR converti après coup, [S42]) | ne convient pas | écartée : la chaîne est en grande plage de bout en bout |
+| marche uniforme à travers brouillard et nuages (Snowdrop, [S45]) | ne convient pas | écartée : le gel et les colonnes sales deviennent impossibles |
+| transparence neuronale ou stochastique pour les nuages de gaussiennes | ne convient pas | écartée : nous rendons des triangles |
+| agrandissement du volume de froxels par réseau ([P7]) | couvert par un brevet | écarté |
+| débruiteur d'ombre du fabricant | licence fermée | écarté (P10 écrit le sien, T-RND-37) |
+
+### 2.11 Ce que ce design a tranché seul (DEC-090)
+
+Le mainteneur n'était pas joignable pour ces points de détail. Chaque choix suit les specs, puis ce que
+font les autres moteurs, et reste un réglage :
+
+| Point | Choix | Pourquoi | Réversible par |
+|-------|-------|----------|----------------|
+| taille de tuile météo | 500 m | une averse de quelques kilomètres couvre plusieurs tuiles ; *RDR2* couvre 32 km de carte de nuages en 512 texels, soit 62,5 m par texel pour la forme ([W4]) : la forme fine vient du bruit de détail, pas de la tuile | `weather.tile_m` |
+| pas de la météo | 1 s de temps du monde | assez fin pour une averse qui avance à 10 m/s (10 m par pas) | `weather.step_s` |
+| part mobile des tranches | 25 % des carreaux | inférence ; à mesurer | `shadows.sun.dynamic_tile_share` |
+| bascule de méthode | fondu de 8 images | inférence ; `B-oci-15` | `shadows.method.blend_images` |
+| nombre de couches de nuages | 4 au plus | une couche basse, une moyenne, un cirrus, une de réserve | `sky.clouds.max_layers` |
+| capteur de la caméra | 36 × 24 mm | le plein format est la convention du cinéma et de la photographie ; un auteur la change | `CameraLens::sensor_mm` |
+
+### 2.12 Les études d'entrée obligatoires du brief (DEC-150)
+
+| Étude | Ce qu'elle impose | Prise en compte |
+|-------|-------------------|-----------------|
+| `etude-ombres.md` | toutes les lumières portent une ombre à coût plafonné, atlas à cache, soleil mobile, visibilité en trois segments (T-RND-29 à T-RND-31, T-RND-34, T-RND-35, T-RND-38, T-RND-40, DEC-160) | §3.10 à §3.21 ; le segment « rayon » est à P10 |
+| `etude-image-temporelle.md` | chaîne finale, flou, profondeur de champ, grain, éclats (T-RND-46 à T-RND-48, DEC-163) | §3.58 à §3.69 ; le réseau (T-RND-42, T-RND-46) est à `032` |
+| `etude-matieres-eclairage.md` | transparence sans ordre à voxels adaptatifs, vernis d'eau, décalques, brouillard local (T-RND-17, T-RND-26, T-RND-27) | §3.49, §3.52 ; voxels adaptatifs bloqués (T-NON-34) ; vernis d'eau à `015` (`R-OCI-5`) ; décalques à `015` |
+| `etude-gpu-shaders.md` | structures d'accélération comme ressource du graphe (T-GPU-17) | sans objet ici : aucun rayon matériel en P3 |
+| `etude-affichage-latence.md` | sortie HDR par profil (T-LAT-12) | §3.64 ; profils et transfert à `present` |
+| `etude-brevets-rendu.md` | règles « à ne pas faire » de la transparence, du tirage de lumières, de l'agrandissement (T-NON-5, T-NON-6) | §13.3 (partie 019) |
+| `etude-animation.md` | vecteurs de mouvement par os et passes de skinning dans l'image finale (T-ANI-11) | le flou de mouvement lit la vitesse dilatée de `032`, qui lit celle de `014`, qui porte les os |
+| `etude-usages-hors-jeu.md` | accumulation (obturateur, ouverture), couleurs et HDR, incrustation, unités photométriques, IES (T-FILM-2, T-FILM-5, T-FILM-10, T-PV-9, T-CAO-9) | §3.66, §3.67 (accumulation) ; §3.63 (couleurs, OpenColorIO plus tard) ; incrustation : la couleur de vue garde son alpha jusqu'à `present` (sans objet ici) ; unités : l'exposition est en VE100 et les lumières en unités de `015` |
+| `etude-monde-ouvert.md` | précision en double pour la reprojection, ombres lointaines relatives à la caméra, vernis d'humidité par cellule, météo déterministe (T-MON-2, T-MON-13) | §3.13 (tranches relatives à la caméra), §3.40 (tuiles en entiers de 64 bits, déterminisme), §3.43 (humidité par tuile) |
+| `etude-effets-visuels.md` | transparence avec WBOIT prêt, masque de réactivité et vecteurs des effets, carte du dessus pour la collision, ombre des effets par les froxels (T-EFX-4, T-EFX-6, T-EFX-7, T-EFX-8, DEC-199) | §3.42, §3.48, §3.52, §3.54, §3.56 |
+
+### 2.13 Les actions et états de la spec (§16) : où ils se trouvent ici
+
+La spec relève ce que l'app de référence expose (§16). Chaque ligne a ici sa commande ou son réglage
+(détail : partie 017).
+
+| Action ou état de la spec | Ici |
+|---------------------------|-----|
+| méthode d'ombre du projet | `LightShadow::ladder` par lumière ; aucun choix global |
+| distance, nombre de tranches, exposant, fondu du soleil | `shadows.sun.distance_m`, `.cascades.count`, `.split_blend`, `.fade_fraction` |
+| niveau de qualité d'ombre | réglages par niveau (partie 017) |
+| biais, pente, netteté, échelle de résolution | `LightShadow::bias`, `penumbra_m`, `shadows.atlas.texels_per_pixel` |
+| longueur et intensité du contact | `LightShadow::contact_length_m`, `shadows.contact.*` |
+| activer le cache des tranches | `shadows.cache.enabled` (vrai) |
+| plafond mémoire et budget de mises à jour | `shadows.budget.memory_mib`, `.gpu_ms`, `shadows.atlas.redraw_tiles_max` |
+| visualiser les ombres | `shadows.debug.view` |
+| position, couleur, disque du soleil et de la lune | `sky.time.set`, `sky.sun.set`, `AtmosphereLight` |
+| paramètres de l'atmosphère | `sky.medium.set`, `sky.medium.get` |
+| résolution et échantillons des tables | `sky.tables.*`, `sky.aerial.*` |
+| teinte du soleil par scène ou par pixel | toujours par pixel (§3.27) ; aucun réglage nécessaire |
+| angle minimal d'élévation du soleil | sans objet : la transmittance par pixel couvre l'horizon |
+| méthode de contact | une seule méthode, stable (§3.16) |
+| version d'ACES | sans objet : courbes `neutral` et `peak_adaptive`, ACES 2.0 plus tard par OpenColorIO |
+| plage de luminance étendue | `image.exposure.ev_min`, `.ev_max` (une seule plage, sans aide contradictoire) |
+| désactiver le versionnement des tables | sans objet : la version vient de la détection de changement |
+| capture du ciel en temps réel, faces par image | `sky.light.spread_images`, `sky.light.capture` |
+| couche, hauteur, distance, échantillons des nuages | `CloudLayer`, `sky.clouds.*`, `sky.cloud_layer.set` |
+| mode de la cible des nuages, remontée | `sky.clouds.trace.scale`, `.pixel_share` |
+| cartes d'ombre et d'occlusion des nuages | sans carte : `cloud_transmittance` (§3.36) ; diagnostic `sky.debug.view cloud_shadow` |
+| brouillard de hauteur | couches `height_fog` de `SkyMedium` |
+| brouillard volumétrique | `fog.volume.*`, `fog.status` |
+| volumes locaux | composant `FogVolume` |
+| rayons de lumière | sans réglage à part : diffusion du volume |
+| tri des translucides, priorité, résolution séparée | `transparency.method`, classe de la matière |
+| transparence sans ordre | `transparency.method`, `transparency.methods.list` |
+| exposition (méthode, bornes, vitesses, biais) | `image.exposure.*` |
+| exposition locale, bloom, éclats, vignette, grain, franges | `image.local_exposure.*`, `image.bloom.*`, `camera.flare.*`, `camera.grain.*`, `camera.vignette.*`, `camera.fringe.*` (module `camera_effects`, éteints) |
+| profondeur de champ | `CameraLens`, `camera.dof.*` |
+| flou de mouvement | `camera.motion_blur.*`, `camera.shutter_angle_deg` |
+| table de couleurs | `ImageGrading`, `image.grading.set` |
+| périphérique de sortie | `present.hdr.profile` (P2) ; la crête est lue |
+| lire l'exposition mesurée | `image.exposure.measured` (relue en différé, jamais attendue) |
+| capturer l'image avant et après la chaîne | `image.capture` |
+| passes de visualisation | `shadows.debug.view`, `sky.debug.view`, `weather.debug.view`, `transparency.debug.view`, `image.debug.view` |

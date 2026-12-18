@@ -121,6 +121,7 @@ perdue).
 | `shadows.sun.cascades.count` | u8 | à mesurer `B-oci-2` | 1 à 8 | — | n, p, s | r | 1 / 2 / 3 / 4 / 6 |
 | `shadows.sun.near_m` | f32 | 0,1, inférence | 0,01 à 10 | m | p, s | i | — |
 | `shadows.sun.distance_m` | f32 | à mesurer `B-oci-2` | 10 à 5 000 | m | n, p, s | i | 60 / 120 / 200 / 300 / 600 |
+| `shadows.sun.centering` | enum `slice`, `camera` | `slice`, à mesurer `B-oci-2` (§3.13) | — | — | n, p | r | — |
 | `shadows.sun.split_blend` | f32 | 0,8, à mesurer (PSSM) | 0 à 1 | — | n, p, s | i | — |
 | `shadows.sun.texels_per_pixel` | f32 | à mesurer `B-oci-2` (DEC-326 Q-3) | 0,1 à 8 | texels par pixel | n, p, pf | i | 0,5 / 0,75 / 1,0 / 1,25 / 2,0 |
 | `shadows.sun.resolution.min` | u32 | 256 | 64 à 8 192 | texels | n | r | 256 / 256 / 512 / 512 / 1 024 |
@@ -176,6 +177,7 @@ perdue).
 | `sky.tables.transmittance_size` | [u16; 2] | 256 × 64 (Hillaire 2020) | 32 à 1 024 | texels | n | r | 128×32 / 256×64 / 256×64 / 256×64 / 512×128 |
 | `sky.tables.multiscatter_size` | u16 | 32 (Hillaire 2020) | 8 à 128 | texels | n | r | — |
 | `sky.tables.sky_view_size` | [u16; 2] | 256 × 128 (§3.25) | 64 à 1 024 | texels | n | r | 192×96 / 256×128 / 256×128 / 256×128 / 512×256 |
+| `sky.tables.sky_view_mode` | enum `auto`, `sun_relative`, `world` | `auto` : `sun_relative` avec une seule lumière d'atmosphère levée, `world` sinon (§3.25) | — | — | p | r | — |
 | `sky.tables.samples` | [u8; 2] | min et max par rayon, à mesurer `B-oci-5` | 2 à 256 | échantillons | n | r | 4–16 / 4–32 / 8–32 / 8–64 / 16–128 |
 | `sky.aerial.size` | [u16; 3] | 64 × 32 × 32 (§3.26) | 8 à 256 | texels | n | r | 32×16×16 / 64×32×32 / 64×32×32 / 64×32×32 / 128×64×64 |
 | `sky.aerial.max_distance_m` | f32 | 200 000, inférence | 100 à 10⁷ | m | p, s | i | — |
@@ -247,6 +249,7 @@ perdue).
 | `transparency.tile_exact.layers` | u8 | 4, à mesurer `B-oci-9` | 2 à 8 | couches | n, pf | r | 2 / 4 / 4 / 4 / 8 |
 | `transparency.weighted.depth_scale` | f32 | à mesurer | 0,01 à 1 000 | m | p | i | — |
 | `transparency.sort.triangles` | bool | faux | — | — | p | r | — |
+| `transparency.effects.prefer_weighted` | bool | faux, à mesurer `B-oci-9` | — | — | p, pf | r | — |
 | `transparency.velocity_alpha_min` | f32 | 0,5 | 0 à 1 | — | p | i | — |
 | `transparency.refraction.copy_scale` | f32 | ½ | ¼ à 1 | part | n | r | ¼ / ½ / ½ / ½ / 1 |
 
@@ -284,6 +287,7 @@ perdue).
 | `camera.dof.scatter` | bool | niveaux haut et plus | — | — | n | r | non / non / non / oui / oui |
 | `camera.dof.bench_order` | enum `after`, `before` | `after` (DEC-331) ; `before` dans un build de développement | — | — | m | r | — |
 | `camera.grain.enabled`, `camera.flare.enabled` | bool | faux (DEC-163) | — | — | p, s, u | r | — |
+| `camera.vignette.strength`, `camera.fringe.strength` | f32 | 0 (éteints) | 0 à 1 | — | p, s, u | i | — |
 
 **L'essai des descriptions (EX-18, `CL-12`).** `every_setting_description_matches_its_effect` lit chaque
 description et vérifie, pour les booléens et les choix, que la description dit la valeur par défaut

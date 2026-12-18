@@ -97,7 +97,7 @@ Un banc à la fois, sur la machine de mesure du moment, qui n'est pas une réfé
 | Banc | Scène | Mesure | Compare | Seuil proposé (validé par le mainteneur) |
 |------|-------|--------|---------|-------------------------------------------|
 | `B-oci-1` gel | ville de mesure, soleil, ciel, deux couches, brouillard, verre ; puis un soleil lent ; puis une lampe qui bouge | passes enregistrées et ms par domaine | l'état d'Unreal de `001` §4.10 (calculé) et sa mesure sur `cmp-*` | immobile : 0 passe ; soleil lent : une table du ciel par pas de 0,1°, une tranche par image |
-| `B-oci-2` tranches | caméra qui tourne, qui avance à 5, 50, 500 m/s ; un décor qui change | ms par image ; texels par pixel atteints par tranche ; octets redessinés | cache défilant contre redessin complet | rotation : 0 redessin ; densité atteinte ≥ 90 % de la cible pour toute tranche non bornée |
+| `B-oci-2` tranches | caméra qui tourne, qui avance à 5, 50, 500 m/s ; un décor qui change | ms par image ; texels par pixel atteints par tranche ; octets redessinés | cache défilant contre redessin complet | rotation : bandes neuves seules (`slice`) ou 0 redessin (`camera`) ; densité atteinte ≥ 90 % de la cible pour toute tranche non bornée |
 | `B-oci-3` filtrage | mire `shadow-acne-grazing`, mire de pénombre, contact | FLIP du masque contre le mode de référence de `014` ; ms ; part qui scintille | PCF en mètres, ombres à moments (lointain), contact de Bend (étalon), filtre 5 × 5 d'Unreal | contact à l'arrêt : part qui scintille = 0 |
 | `B-oci-4` exposition | tunnel, entrée et sortie | images jusqu'à 0,25 VE ; dépassement ; pompage ; pixels bornés | tampon sur la carte, avec et sans estimation a priori | aucune image hors de 2 VE de la cible après 0,5 s (à valider) |
 | `B-oci-5` ciel | coucher de soleil, vallée et sommet, nuit, deux soleils | erreur contre le modèle de Prague (étalon) ; ms par table ; recalculs par seuil | tables de l'article, phase HG contre table de Mie | rotation : 0 recalcul |
@@ -124,7 +124,7 @@ Un banc à la fois, sur la machine de mesure du moment, qui n'est pas une réfé
 | `rung_switch_blends_without_jump` | EX-7 : fondu borné |
 | `budget_never_scales_all_maps_together` | voie de [P1] : une baisse ne touche qu'une lumière à la fois |
 | `cascade_size_follows_density` | EX-5 : taille de chaque tranche pour une densité donnée |
-| `cascades_are_rotation_stable` | rotation de 360° : 0 tranche redessinée |
+| `cascades_are_rotation_stable` | rotation de 360° : taille des tranches inchangée ; seules les bandes neuves redessinées (`slice`), aucune (`camera`) |
 | `dirty_tiles_cover_changed_boxes` | région sale exacte |
 | `octahedral_tile_has_no_seam` | bordure (leçon D-3 de Trillion3D) |
 | `contact_mask_is_stable_when_still` | bruit fixe |
@@ -179,3 +179,124 @@ Mesuré par chaque lot : taille du binaire du jeu d'exemple avec et sans le modu
 module, à mesurer), pipelines ajoutés à l'inventaire de `013`, mémoire de carte par niveau (§6.2). Pour
 chaque module, l'essai « éteint ne coûte rien » : aucune passe, aucune mémoire de carte, aucun système
 ordonnancé.
+
+### 12.7 Les scènes de mesure à fabriquer
+
+Chaque scène est fabriquée par un générateur à graine fixe (comme `scale-render` de `014`), sans asset
+d'autrui ; la même scène est reproduite dans l'app de référence pour les bancs `cmp-*` (DEC-050).
+
+| Scène | Contenu | Bancs |
+|-------|---------|-------|
+| `ville-de-mesure` | 2 km², 50 000 instances, rues, toits, vitrines, 500 lumières locales dont 64 rangées, un soleil | `B-oci-1`, `B-oci-2`, `B-oci-9`, `B-oci-12`, `B-oci-13`, `cmp-*` |
+| `vallee-et-sommet` | relief de 3 km de dénivelé, deux caméras (vallée, sommet), coucher de soleil | `B-oci-5`, mire `sunset-altitude` |
+| `plaine-200-km` | plaine plate de 200 km, balises tous les 10 km | `B-oci-6`, `B-oci-14` |
+| `monde-maquette` | même plaine à l'échelle de 2 km | `B-oci-6` |
+| `tunnel` | tunnel de 200 m, entrée et sortie en plein soleil | `B-oci-4` |
+| `vallee-brumeuse` | brouillard de hauteur dense, 40 lampes, 12 volumes locaux | `B-oci-8` |
+| `ciel-d-orage` | deux couches, trois cellules dont un cumulonimbus, vent de 15 m/s | `B-oci-7`, `B-oci-13` |
+| `verre-sur-verre` | 6 vitres colorées qui se croisent, fumée, feuillage | `B-oci-9`, mire `colored-glass-shadow` |
+| `foule-de-lumieres` | 100, 500, 2 000 lumières locales qui bougent | `B-oci-12`, `bench/ombres-foule` |
+
+### 12.8 Ce que chaque banc décide
+
+Un banc fixe un défaut ; il ne change jamais une promesse. La règle du bruit (DEC-103) et « tout gain
+compte » (DEC-130) s'appliquent.
+
+| Banc | Réglages dont il fixe le défaut | Défaut provisoire, d'ici le banc |
+|------|---------------------------------|----------------------------------|
+| `B-oci-2` | `shadows.sun.texels_per_pixel`, `.cascades.count`, `.split_blend`, `.direction_step_deg`, `.distance_m` | valeurs de la partie 017 |
+| `B-oci-3` | `shadows.filter.taps`, `.penumbra_m`, biais, `shadows.contact.*` ; ombres à moments pour `far` ou non | PCF, biais de Trillion3D (leçon D-2) |
+| `B-oci-4` | centiles, cases, temps d'adaptation, poids de l'estimation a priori | estimation éteinte |
+| `B-oci-5` | `sky.recompute.*`, `sky.tables.samples`, `sky.light.threshold`, phase par table ou non | phase HG aux niveaux bas |
+| `B-oci-6`, `B-oci-14` | tailles et répartition du voile lointain | 64 × 32 × 32, répartition au carré |
+| `B-oci-7` | `sky.clouds.steps.max`, `.trace.*`, `.octaves`, `.history.max_speed_px`, voxel du volume | valeurs de la partie 017 |
+| `B-oci-8` | `fog.volume.grid`, `.distribution`, `.history_weight`, `.freeze_after_images`, fusion des passes | 160 × 90 × 64 au niveau `haut` |
+| `B-oci-9` | `auto` de `transparency.method`, `tile_exact.layers`, `effects.prefer_weighted` | `tile_exact` là où la capacité est lue |
+| `B-oci-10` | `image.bloom.*`, courbe par défaut, exposition locale | `neutral` d'ici le banc (question Q4) |
+| `B-oci-12` | `shadows.budget.*`, `shadows.atlas.redraw_tiles_max` | valeurs de la partie 017 |
+| `B-oci-13` | constantes de mouillage, de séchage, de flaques, de brume de pluie ; arc-en-ciel par niveau | valeurs de la mire `drying-street` |
+| `B-oci-15` | `shadows.method.blend_images` | 8 |
+
+### 12.9 Les réglages équitables face à Unreal
+
+| Domaine | Réglage de l'app de référence, écrit dans la fiche | Notre réglage |
+|---------|----------------------------------------------------|---------------|
+| ombres du soleil | ombres classiques en cascades, au niveau de qualité le plus proche, **et** une seconde mesure avec son cache de cascades allumé par la console (son meilleur réglage raisonnable) | niveau `haut` |
+| lumières locales | son cache de lumières locales par défaut ; même nombre de lumières à ombre | budget du niveau `haut` |
+| ciel | atmosphère physique, mêmes coefficients ; capture de la lumière du ciel en temps réel allumée (pour suivre le soleil) | mêmes coefficients |
+| nuages | son composant de nuages, couche équivalente à notre couche basse ; nos deux couches comptées à part | niveau `haut` |
+| brouillard | §3.57 ter | §3.57 ter |
+| fin d'image | exposition par histogramme, bloom par défaut, courbe filmique ; même définition de sortie, même agrandisseur ou aucun des deux | `final_image` par défaut |
+
+### 12.10 Le résultat d'un banc de ce design
+
+Chaque banc écrit un fichier JSON (règle 1 de `05-criteres-chiffres.md`) avec : la machine, la commande,
+le commit, les réglages effectifs qui diffèrent des défauts (REG-10), la scène et sa graine, puis, par
+passe : temps de carte médian et dispersion, passes enregistrées par image, octets lus et écrits quand le
+compteur existe, mémoire de carte du module ; enfin les mesures d'image (FLIP, part qui scintille, traînée)
+avec l'image de référence nommée. Un chiffre sans ces trois repères (machine, commande, commit) n'est pas
+publié.
+
+### 12.11 Les mires, une par une
+
+| Mire | Ce qu'elle vérifie | Image de référence | Seuil |
+|------|--------------------|--------------------|-------|
+| `shadow-acne-grazing` | aucune acné ni décollement sous un soleil rasant (2° à 10°) | mode de référence de `014` | FLIP du masque < 0,05 (à valider) |
+| `colored-glass-shadow` | l'ombre d'un vitrail est colorée, un récepteur devant la vitre ne l'est pas | rendu hors temps réel décrit dans la fiche | FLIP < 0,05 |
+| `sunset-altitude` | la couleur du soleil change entre vallée et sommet | intégration par pixel de notre ciel (étalon interne) et modèle de Prague | écart de teinte publié |
+| `moonrise` | la lune et les étoiles rougissent près de l'horizon | idem | publié |
+| `two-layers` | deux couches se recouvrent, l'ombre de la haute tombe sur la basse | marche dense | FLIP < 0,05 |
+| `cloud-kinds` | quatre sortes de nuages reconnaissables | marche dense | revue par le mainteneur |
+| `fast-clouds` | aucune traînée quand le vent et la caméra vont vite | marche dense sans historique | traînée < seuil de `mires` |
+| `sun-behind-camera` | des rayons de lumière quand le soleil est derrière la caméra | intégration par pixel | FLIP < 0,05 |
+| `glass-in-fog` | le verre lit le brouillard par pixel | intégration par pixel | FLIP < 0,05 |
+| `drying-street` | une rue sèche en un temps fixé par la fiche, les creux gardent l'eau plus longtemps | courbe de séchage écrite dans la fiche | écart < 10 % |
+| `rainbow` | l'arc à 42° de l'opposé du soleil, l'arc secondaire plus pâle | angle mesuré dans l'image | ± 1° |
+| `bloom-energy` | la somme de la lumière avant et après le bloom | calcul | 0,1 % |
+| `planet-from-orbit` | terminateur et ombre de la planète vus de l'espace | intégration par pixel | FLIP < 0,05 |
+
+### 12.12 Les cas de non-régression tirés de Trillion3D (T3D-4)
+
+Le journal des difficultés de Trillion3D (`015-…/011-etudes-trillion3d-lumiere-et-reflets-journal-des-difficultes.md`)
+porte des difficultés qui concernent aussi le natif. Chacune reçoit ici son cas.
+
+| Difficulté de Trillion3D | Cas de non-régression ici |
+|--------------------------|---------------------------|
+| D-2 aucune ombre visible (biais en profondeur normalisée) | biais en mètres (§3.17) ; mire `shadow-acne-grazing` |
+| D-3 coutures entre faces d'un cube, acné rasante | bordure de l'octaèdre ; `octahedral_tile_has_no_seam` |
+| D-4 bandes dans les ombres | disque de Poisson à rotation par bruit bleu fixe ; mire de pénombre de `B-oci-3` |
+| D-5 dents le long d'un soleil rasant | densité par tranche (§3.13) ; mire `shadow-acne-grazing` à 2° |
+| D-6 cascade qui glisse redessinée en entier | défilement en anneau ; `cascades_are_rotation_stable`, `B-oci-2` |
+| D-7 ombre qui change avec la distance de la caméra (ouvert chez Trillion3D) | essai `shadow_does_not_depend_on_camera_distance` : un objet seul, caméra de 2 à 200 m, masque comparé à la référence |
+| D-33 débordement des demi-flottants | borne `image.exposure.clip` ; `B-oci-4` compte les pixels bornés |
+| D-35 image fixe jamais calme | gel exact (`032` §3.19) et bruit fixe du contact et du filtre ; part qui scintille = 0 à l'arrêt |
+| D-37 changement de résolution dynamique : quelques images de grain | nuages et brouillard reprojettent à travers un changement de fraction (§3.38, §3.50) |
+| D-38 boucle d'images bloquée par une capture de ciel | capture répartie, jamais dans l'image (§3.30) ; `sky_capture_is_spread_and_double_buffered` |
+
+### 12.13 Les essais et bancs, par lot
+
+| Lot | Essais | Bancs |
+|-----|--------|-------|
+| L1 | `same_visibility_for_all_callers`, `pages_slot_is_reserved`, `module_absent_scene_still_loads` | — |
+| L2 | `every_degradation_is_said`, `budget_never_scales_all_maps_together` | `B-oci-12` |
+| L3 | `still_scene_records_no_shadow_pass`, `cascade_size_follows_density`, `cascades_are_rotation_stable`, `dirty_tiles_cover_changed_boxes`, `shadow_does_not_depend_on_camera_distance` | `B-oci-1` (ombres), `B-oci-2` |
+| L4 | `atlas_tiles_are_powers_of_two`, `octahedral_tile_has_no_seam` | `bench/ombres-foule` |
+| L5 | `contact_mask_is_stable_when_still` | `B-oci-3` (contact) |
+| L6 | `colored_glass_tints_shadow` | `B-oci-3` |
+| L7 | `sky_view_table_is_rotation_free`, `veil_is_counted_once` | `B-oci-5`, `B-oci-6`, `B-oci-14` |
+| L8 | `ephemeris_matches_published_positions`, `three_suns_are_drawn`, `night_sky_has_moon_and_stars` | — |
+| L9 | `sky_capture_is_spread_and_double_buffered` | `B-oci-5` (capture) |
+| L10 | `still_clouds_trace_nothing`, `fast_clouds_reject_history`, `cloud_layer_overflow_is_refused` | `B-oci-7` |
+| L11 | `idle_weather_costs_nothing`, `weather_is_deterministic_across_machines`, `weather_persists_through_save_and_load` | `B-oci-13` (champ) |
+| L12 | `ground_dries_over_time`, `top_down_map_holds_depth_only`, `standing_water_never_flows_between_tiles` | `B-oci-13` (sol) |
+| L13 | déterminisme des éclairs ; mire `rainbow` | `B-oci-13` (orage) |
+| L14 | `fog_freezes_after_convergence`, `fog_dirty_columns_only`, `fog_grid_is_never_upsampled` | `B-oci-8` |
+| L15 | `clouds_volume_off_costs_nothing` | `B-oci-7` (volume) |
+| L16 | `no_transparent_no_pass`, `tile_exact_matches_sorted_reference`, `translucent_reads_fog_per_pixel`, `adaptive_voxels_is_blocked` | `B-oci-9` |
+| L17 | `exposure_never_reads_back`, `frozen_view_keeps_its_exposure` | `B-oci-4` |
+| L18 | `bloom_conserves_energy`, `peak_change_keeps_the_grading_table` | `B-oci-10` |
+| L19 | `motion_blur_follows_shutter_time`, `camera_effects_off_costs_nothing` | B7 de `032` |
+| L20 | parité du panneau, `every_setting_description_matches_its_effect` (partie de l'éditeur) | — |
+| L21 | exemple piloté sans fenêtre | `bench/image-complete`, `bench/scene-immobile-gpu`, `cmp-*` |
+
+Chaque lot ajoute ses essais `*_allocates_nothing` (C-2) pour ses systèmes et ses enregistrements de passe.

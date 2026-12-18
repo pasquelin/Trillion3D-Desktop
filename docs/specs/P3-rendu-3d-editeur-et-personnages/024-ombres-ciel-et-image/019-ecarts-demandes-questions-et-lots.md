@@ -124,6 +124,33 @@ B : en P6, avec les particules et l'océan.
 - L'éphéméride : formules non relues (§3.29).
 - Les revendications 2 et suivantes des brevets, et leur état juridique.
 - Le rendu de l'app de référence lors d'un changement de méthode d'ombre (aucun lancement).
+- Le mélange `min` sur une cible R16F et le mélange multiplicatif sur RGBA8, sur les trois API (§3.18) :
+  à vérifier dans la table des capacités de `gpu.md` par le lot L6.
+- Les distances de découpe dans un dessin indirect de vue d'ombre, sur Metal, Vulkan et Direct3D 12 (§3.14,
+  §3.15) : à vérifier par le lot L3.
+- Le coût de 0,31 ms des tables de Hillaire (2020) est celui que cite DEC-331 ; il n'a pas été relu dans
+  l'article.
+- La taille de la grille de froxels de *RDR2* (160 × 88 × 64) vient de notes de tiers.
+- La résolution utile de la table de vue en mode `world` (1,4° par texel) près du soleil : à mesurer
+  (`B-oci-5`) ; le mode `sun_relative` reste le défaut de jour.
+
+### 13.7 La cible de C-10, domaine par domaine
+
+C-10 se mesure sur l'image entière (`cmp-*`). Ce design se donne une cible par domaine, au même niveau de
+qualité, pour savoir où chercher si la cible globale manque. Ce sont des **cibles**, pas des mesures ; le
+temps d'Unreal se mesure sur la même scène et la même machine (`bench/image-complete`, `cmp-*`).
+
+| Domaine | Scène qui bouge | Scène immobile |
+|---------|-----------------|----------------|
+| ombres (soleil et locales) | ≤ ½ du temps d'Unreal (aucune projection plein écran par lumière, tranches stables, redessin des seules régions sales) | 0 passe ; Unreal redessine ses cascades |
+| ciel et tables | ≤ ½ (tables refaites au seuil seulement) | 0 passe ; Unreal refait trois tables par vue |
+| nuages | ≤ ½ (grille de lumière au lieu de 80 échantillons d'ombre par pas, ciel lointain en table) | 0 passe sans vent ; Unreal trace 1/16 des pixels |
+| brouillard | ≤ ½ (grille de 4,5 fois moins de cellules au niveau `haut`, calcul §3.48) | 0 passe après convergence |
+| transparence | à mesurer (`tile_exact` contre tri par objet) | 0 passe sans transparent visible |
+| fin d'image | ≤ ½ (pyramide depuis la demi-définition, aucune copie vers le processeur) | 0 passe quand la vue est figée |
+
+Si une cible manque, le rapport dit laquelle et ce qui manque (règle de C-10). Une cible tenue en rendant
+moins bien n'est pas tenue (DEC-069) : chaque domaine se lit avec sa mire et C-11.
 
 ## 14. Découpage en lots
 
@@ -164,3 +191,113 @@ algorithme refait sa recherche d'état de l'art (DEC-313) et passe par une relec
 
 **Ce que les lots ne touchent pas.** Aucun lot ne touche `docs/specs/A-FAIRE-DANS-L-ORDRE.md`. La table de
 `docs/regles/16-decoupage-en-crates.md` est mise à jour par l'agent qui conduit, à la fusion de L0.
+
+### 14.1 Les vagues de départ et le chemin critique
+
+Les lots d'une même vague partent ensemble, chacun dans son arbre. Une vague attend la fusion des lots
+qu'elle nomme dans « Dépend de ».
+
+| Vague | Lots | Ce qu'elle rend visible |
+|-------|------|-------------------------|
+| 0 | L0 | les crates existent, les manifestes pointent ce design |
+| 1 | L1, L7, L11, L17 | une ombre de soleil sur `shade_plain` (sans cache) ; un ciel physique et son voile ; un champ météo qui avance ; une exposition automatique |
+| 2 | L2, L3, L5, L8, L9, L18 | le budget et le gel des ombres du soleil ; le contact ; l'heure, la lune, les étoiles ; la lumière du ciel ; le bloom et la courbe |
+| 3 | L4, L10, L14, L16 | les lumières locales ; les nuages en couches ; le brouillard en volume ; la transparence |
+| 4 | L6, L12, L15, L19 | ombres colorées, biais en mètres ; sol mouillé et flaques ; nuages en volume ; effets de caméra |
+| 5 | L13, L20 | orages et arc-en-ciel ; panneaux de l'éditeur |
+| 6 | L21 | exemple, comparaison avec l'app de référence, C-10 et C-11 |
+
+**Chemin critique** : L0 → L1 → L2 → L3 → L4 → L12 → L13 → L21. L3 dépend des demandes `R-OCI-2`,
+`R-OCI-4` et `R-OCI-11` à `014` : elles partent dès la validation de ce design, pour que `014` les écrive
+dans son texte avant la vague 2.
+
+### 14.2 Règles de réalisation, lot par lot
+
+Chaque lot refait sa recherche d'état de l'art sur le sujet de son algorithme (DEC-313) et écrit ce qu'il a
+trouvé dans le texte de ce design, à sa section, sur sa branche (DEC-322). Chaque lot dit, section par
+section, ce qu'il suit et ce qu'il ne suit pas (DEC-260).
+
+**L0 crates.** Les manifestes déclarent le module (`[package.metadata.t3dd.module]`), la couche 3, le
+chantier P3 et le chemin de ce design. Les dépendances internes sont celles du §3.2. Aucun script de build.
+
+**L1 visibilité.** L'empreinte de `ShadowRecord` est vérifiée au chargement contre son miroir Slang. La
+variante neutre est choisie par un axe `Constant` de la recette, jamais par une branche dans l'image. Le
+lot lit le guide de Slang sur la spécialisation à l'édition de liens avant d'écrire (§3.10).
+
+**L2 budget et rangs.** Le tri des lumières se fait dans une mémoire réservée à la naissance du module
+(capacité `shadows.lights.max_shadowed`), sans allocation. La descente ne touche qu'une lumière par pas de
+la boucle, et l'essai `budget_never_scales_all_maps_together` le vérifie sur 2 000 lumières.
+
+**L3 tranches du soleil.** Le décalage de l'anneau est en texels entiers ; le centre est calé dans
+l'espace de la lumière ; chaque tranche garde la matrice de son contenu. Le masque de carreaux passe par la
+vue `Shadow` de `014` (`R-OCI-11`) ; sans elle, le lot écrit le repli « tranche entière » et le dit dans
+`shadows.status`.
+
+**L4 atlas.** Le tramage en huit projections est essayé contre un repli en six faces dans une case ; le
+banc choisit ; la bordure est recopiée par une passe de calcul après chaque redessin d'octants.
+
+**L5 contact.** Variantes de largeur d'onde 16, 32, 64 ; le bruit bleu est fixe ; le code de Bend
+(Apache-2.0) n'entre que dans `bench/ombres-contact/`, avec son avis de licence, comme étalon.
+
+**L6 ombres colorées.** Le mélange `min` sur R16F et le mélange multiplicatif sur RGBA8 sont vérifiés sur
+les trois API (capacités de mélange lues) ; repli : niveaux de gris, dit.
+
+**L7 milieu et tables.** Les coefficients de la Terre sont recopiés de l'article de Hillaire (2020) ou de
+Bruneton (2008), source citée dans le fichier de préréglage. Le code d'exemple d'Epic n'est pas ouvert
+(DEC-071). Le raccord du voile proche et lointain est écrit une fois, dans `compose_veil`.
+
+**L8 astres et heure.** Les formules de position viennent de références publiques, citées en tête du
+module ; l'essai compare à des positions publiées pour dix dates et trois lieux. Aucune donnée d'étoiles
+n'entre (DEC-335).
+
+**L9 lumière du ciel.** La capture n'arrête jamais l'image (leçon D-38 de Trillion3D) ; le premier
+chargement la fait pendant la porte de chargement.
+
+**L10 nuages en couches.** Les bruits sont générés au chargement et gardés ; aucun asset de Nubis³. Le
+rejet de l'historique n'utilise jamais l'écart-type (DEC-163).
+
+**L11 météo, champ.** Les systèmes tournent au pas du monde, dans la piste, en parallèle par tuiles ; le
+tirage des cellules ne dépend que de la graine et du temps daté. La table creuse des tuiles a sa capacité
+réservée. L'état se sauve avec la scène.
+
+**L12 météo, sol.** Aucune simulation d'écoulement entre tuiles ; la carte du dessus ne porte que de la
+profondeur (voies des brevets Take-Two, §13.3). `wetness_at` est la seule entrée de `015`.
+
+**L13 orages et arc-en-ciel.** L'outil de table de phase est un programme Rust de `tools/`, hors du jeu ; sa
+sortie est un asset versionné. Les éclairs sont rejoués à l'identique par le rejeu (T-FILM-2).
+
+**L14 brouillard en volume.** Aucune grille agrandie vers une grille plus fine ([P6]) ; la lecture est
+trilinéaire au pixel. Les colonnes sales passent par un dispatch indirect.
+
+**L15 nuages en volume.** La réserve de briques est fixée à l'allumage du module ; une cellule qui ne
+trouve pas de place reste en couche 2,5D, dite.
+
+**L16 transparence.** `adaptive_voxels` existe dans l'énumération, bloqué, avec sa raison ; aucun code de
+cette méthode n'est écrit avant l'avis du conseil (T-NON-34). La capacité d'ordre de tramage vient de
+`gpu.md` (`R-OCI-17`).
+
+**L17 exposition.** Aucune relecture sur le chemin de l'image ; la lecture par commande passe par un
+emplacement en différé. Le format de l'état est celui de `032`, vérifié par empreinte.
+
+**L18 bloom, étalonnage, courbe.** Le lot fait lire par le conseil les familles de Dolby sur la gestion des
+écrans avant d'écrire la courbe (DEC-332) ; la courbe est continue en `peak_ratio`.
+
+**L19 effets de caméra.** Le lot fait lire les brevets du flou par tuiles avant d'écrire (DEC-332). L'ordre
+« avant » de la profondeur de champ n'existe que dans un build de développement.
+
+**L20 éditeur.** Aucun champ dessiné à la main (DEC-265) : les lignes viennent du schéma des réglages et des
+composants ; chaque bouton appelle une commande.
+
+**L21 exemple et comparaison.** Les scènes `cmp-*` sont reproduites dans l'app de référence avec ses
+meilleurs réglages raisonnables, écrits dans la fiche (§12.9) ; C-10 se lit avec C-11 (DEC-069).
+
+### 14.3 Ce qui se passe si une demande n'est pas accordée
+
+| Demande | Repli écrit par le lot | Coût du repli |
+|---------|------------------------|---------------|
+| `R-OCI-1` | L1 branche la visibilité sur l'éclairage de `015` quand il existe | les ombres se voient plus tard |
+| `R-OCI-2` | contact et vues d'ombre dans `AfterGeometry` par une ligne de déclaration | aucun, si `014` l'accorde |
+| `R-OCI-3` | fin d'image au début de `Helpers` par une ancre | les aides passent dans l'exposition |
+| `R-OCI-4` | caches et tables en historiques à deux couches | mémoire des ombres doublée |
+| `R-OCI-11` | redessin d'une tranche ou d'une case entière | coût d'un changement statique plus haut, mais toujours nul à l'arrêt |
+| `R-OCI-17` | `weighted` partout | ordre approché sur les cartes à tuiles |

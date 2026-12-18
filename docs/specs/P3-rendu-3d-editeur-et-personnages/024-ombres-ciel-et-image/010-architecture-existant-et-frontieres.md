@@ -94,6 +94,8 @@ quelle ; ce design n'en écrit aucune autre version.
 | Le pas fixe, l'horloge du monde, le sommeil des pistes | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/` | la météo avance au pas du monde, s'endort quand rien n'évolue |
 | Le panneau « Qualité » et le panneau des propriétés de l'éditeur | `crates/t3dd_editor/src/panels.rs` (`QUALITY_SECTIONS`), `session.rs` (`PanelId`) | lignes et sections ajoutées, aucun panneau écrit à la main (DEC-265) |
 | Les mesures d'image (FLIP en Rust, scintillement, traînée) | `P2-…/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` (`mires-L2`) | juges des bancs |
+| Les demi-flottants et le code octaédrique d'une direction | `crates/t3dd_math/src/half.rs`, `crates/t3dd_math/src/octahedral.rs` | conversions des champs de `ShadowRecord` et de `WeatherTile` ; essais de l'atlas octaédrique |
+| Les positions en `f64` et la réduction relative à la caméra | `crates/t3dd_math/src/double.rs`, `world.rs` ; `014` §3.5 | tuiles météo, cellules, centres des tranches |
 | Les crates vides `t3dd_shadows`, `t3dd_sky`, `t3dd_final_image` | `crates/*/Cargo.toml` | le lot L0 repointe leur champ `design` vers ce fichier |
 
 ### 3.4 Qui possède quoi : les frontières avec les sujets voisins
@@ -239,3 +241,71 @@ capacités et reste bloqué et visible tant qu'aucune lecture ne le confirme (DE
   choix global, reconstruction complète, `001` §4.11). Une lumière déclare son échelle ; P10 y insère
   `pages` devant `atlas` ou `cascades`. La distance de raccord est un champ de la table des ombres, lu
   par les deux chemins : aucune zone ombrée deux fois, aucun trou.
+
+### 3.10 bis Les compteurs de version : qui les monte, qui les lit
+
+Tout le gel de ce design tient à ces compteurs. Chacun est monté par un seul propriétaire, au point de
+service ou au pas du monde, et lu par le processeur avant l'image. Aucun ne dépend d'un compte que seule
+la carte connaît.
+
+| Compteur | Propriétaire | Monté quand | Lu par |
+|----------|--------------|-------------|--------|
+| version de contenu d'une lumière | `shadows` | la lumière bouge, change de forme, de portée ou de réglage d'ombre ; son barreau change | table des ombres, vues d'ombre de la lumière |
+| version d'une tranche du soleil | `shadows` | centre calé déplacé, pas du soleil, région de scène changée dans sa portée, réglage | vue d'ombre de la tranche, éclairage de la vue |
+| version d'une case d'atlas | `shadows` | région de scène changée dans la portée de la lumière, taille de case, mobile présent | vue d'ombre de la case |
+| `scene_version` par région | `014` (`SceneChangeLog`) | instance ajoutée, retirée, déplacée dans la région | `shadows` (régions sales), carte du dessus |
+| `medium_version` | `sky` | écriture de `SkyMedium` | tables du milieu, table de vue, voile lointain, brouillard |
+| `sun_step`, `moon_step` | `sky` | la direction passe un pas de `sky.recompute.sun_step_deg` | table de vue, voile lointain, capture, grille de lumière des nuages |
+| `shadow_sun_step` | `shadows` | la direction passe un pas de `shadows.sun.direction_step_deg` | tranches du soleil, tranche `far` |
+| `altitude_step` (par vue) | `sky` | la caméra passe un palier de `sky.recompute.altitude_step_m` | table de vue et voile lointain du palier |
+| `clouds_version` (par couche) | `sky` | écriture de `CloudLayer`, couverture des tuiles visibles changée | grille de lumière, table lointaine, tracé |
+| `weather_window_version` | `weather` | une tuile de la fenêtre a changé au pas | envoi des tuiles, sol mouillé, brume, couverture |
+| `fog_inputs_version` (par vue) | `fog_volume` | une lumière, un volume local, le milieu ou la fenêtre météo change dans la portée du volume | gel du volume, colonnes sales |
+| `grading_version` | `final_image` | écriture de `ImageGrading` ou d'un réglage d'étalonnage | table d'étalonnage |
+| `exposure_settled` (par vue) | `final_image` | aucun fait de vue n'a bougé depuis `exposure_settle_images` | gel de la vue (`032`), passes de `Finish` |
+
+### 3.10 ter Trois scènes : ce qui tourne, ce qui dort
+
+| Scène | Ce qui tourne sur la carte | Ce qui dort |
+|-------|----------------------------|-------------|
+| **ville au repos** : caméra immobile, soleil fixe, aucun vent, aucun mobile | rien, après convergence du brouillard et pose de l'exposition ; la vue garde son image | tout ; la piste météo dort (aucune cellule, aucune tuile humide) |
+| **coucher de soleil accéléré** : la caméra tourne, le soleil avance de 0,1° par seconde | une table de vue et un voile lointain par seconde ; une tranche de soleil par image en roulement tant que le pas d'ombre change, et les bandes neuves des tranches quand leur centre se déplace (`shadows.sun.centering = slice`) ; capture du ciel répartie au seuil ; tracé des nuages et volume de brouillard (la vue tourne) ; fin d'image | tables du milieu ; atlas des lumières locales (rien n'a bougé dans leur portée) ; météo |
+| **averse qui traverse la rue** : caméra qui marche, vent | pas météo sur les tuiles de la cellule ; envoi des tuiles changées ; carte du dessus (bandes neuves) ; tracé des nuages et du rideau de pluie ; volume de brouillard (brume de pluie) ; tranches du soleil sur leurs bandes neuves ; contact ; fin d'image | tables du milieu ; table de vue tant que le soleil et l'altitude ne passent pas de pas ; atlas hors des mobiles |
+
+Ces trois scènes sont les cas du banc `B-oci-1` et de l'exemple `examples/p3-image`.
+
+### 3.10 quater Les ressources de la carte, et leur durée de vie
+
+« Importation » : texture ou tampon du module, gardé d'une image à l'autre, entré dans le graphe avec sa
+version (`VersionCell`). « Historique » : possédé par le graphe, deux couches (`012` §3.6).
+« Transitoire » : vit dans l'image, recouvert par d'autres (`012` §3.8). Tailles : §6.2.
+
+| Ressource | Module | Format | Durée de vie |
+|-----------|--------|--------|--------------|
+| table des ombres | `shadows` | tampon de `ShadowRecord` (32 o par lumière) | importation |
+| matrices des lumières | `shadows` | tampon de matrices 4 × 4 en `f32`, relatives à la caméra | importation, réécrite quand une lumière ou la caméra passe son pas |
+| couche statique d'une tranche | `shadows` | D16 ou D32F | importation |
+| réserve mobile des tranches, table des carreaux | `shadows` | D16 ou D32F ; R16Uint | importation |
+| tranche `far` | `shadows` | D16 ou D32F | importation |
+| atlas, cases de transmittance | `shadows` | D16 ou D32F ; RGBA8 et R16F | importation |
+| masque de contact | `shadows` | RGBA8 (quatre lumières par texel) | transitoire |
+| tables du milieu, table de vue, voile lointain | `sky` | RGBA16F, RGB10A2 | importation |
+| cube et harmoniques de la lumière du ciel | `sky` | RGBA16F à niveaux ; tampon de 27 `f32` | importation, double tampon |
+| bruits et profils des nuages | `sky` | RGBA8 3D, R8 2D, RGBA8 | importation, faite au chargement |
+| grille de lumière, table lointaine des nuages | `sky` | R16F 3D ; RGBA16F + R16F | importation |
+| trace des nuages | `sky` | RGBA16F + R16F | transitoire |
+| reconstruction des nuages | `sky` | RGBA16F + R16F | historique |
+| briques et grilles du volume de nuages | `clouds_volume` | R8 3D, R16F 3D | importation |
+| fenêtre météo, anneaux | `weather` | RGBA32Uint 64 × 64 ; RG8 | importation |
+| carte du dessus | `shadows` pour `weather` | D16 | importation |
+| volume milieu | `fog_volume` | RGBA16F 3D | transitoire |
+| volume intégré | `fog_volume` | RGBA16F 3D | importation : la composition le relit pendant le gel |
+| volume de lumière | `fog_volume` | RGBA16F 3D | historique |
+| cibles de WBOIT | `transparency` | RGBA16F + R16F | transitoire |
+| couche transparente et sa vitesse | `transparency` | RGBA16F ; RG16F | transitoire, lue par `032` dans l'image |
+| copie de la scène | `transparency` | RGBA16F à niveaux | transitoire |
+| état d'exposition | `final_image` | 16 o | importation, une par vue |
+| histogramme, travail d'exposition | `final_image` | 128 × `u32` ; 64 o | transitoire ; importation |
+| pyramide du bloom | `final_image` | RGBA16F | transitoire |
+| table d'étalonnage | `final_image` | RGBA16F 3D | importation |
+| bruit bleu | `final_image` | R8 64 × 64 | importation, faite au chargement |

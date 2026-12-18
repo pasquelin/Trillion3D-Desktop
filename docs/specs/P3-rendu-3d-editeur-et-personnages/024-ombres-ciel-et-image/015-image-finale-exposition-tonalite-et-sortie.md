@@ -212,9 +212,9 @@ est celui de l'étude de `032` (`004-…` §4) ; ce design n'y ajoute rien.
 **En accumulation (T-FILM-5).** Chaque sous-image prend un point de la pupille : la profondeur de champ est
 exacte (demande `R-OCI-16`).
 
-### 3.68 Le grain et les éclats d'objectif (module `camera_effects`, T-RND-48)
+### 3.68 Le grain, les éclats d'objectif, la vignette, les franges (module `camera_effects`, T-RND-48)
 
-Les deux sont éteints par défaut (DEC-163). Le grain est procédural, après l'agrandissement, réglé par zone
+Tous sont éteints par défaut (DEC-163). La vignette et les franges chromatiques sont deux effets d'objectif de plus, dans la même passe que le grain, à force nulle par défaut. Le grain est procédural, après l'agrandissement, réglé par zone
 de luminance, jamais dans l'historique. Les éclats d'objectif se tirent de la pyramide du bloom (reflets de
 l'image des points brillants autour du centre optique), à coût borné par le nombre de niveaux lus. Les deux
 se mesurent au banc `B-oci-10` avant d'être offerts à un niveau.
@@ -235,6 +235,47 @@ intensité de 0,675 (`001` §4.9) : l'énergie n'est conservée que sans seuil (
 **Ce qu'elle coûte de moins.** Unreal part d'une copie à 25 à 100 % de l'écran et floute six étages ; nous
 partons de la moitié et ne lisons que des niveaux réduits. Gain en bande passante à mesurer (`B-oci-10`).
 
+### 3.69 bis Le déroulé de la section `Finish`
+
+| Ordre | Passe | Module | Lancement | Lit | Écrit |
+|-------|-------|--------|-----------|-----|-------|
+| 1 | `dof_prepare`, `dof_gather`, `dof_combine` | `camera_effects` (pris et actif) | calcul, demi-définition puis pleine | couleur de vue, profondeur, `CameraLens` | couleur de vue |
+| 2 | `motion_blur_tiles`, `motion_blur_gather` | `camera_effects` | calcul, tuiles puis plein écran | couleur, profondeur, vitesse dilatée de `032` | couleur de vue |
+| 3 | `finish_reduce0` | `final_image` | calcul, demi-définition ; histogramme en mémoire partagée puis atomiques | couleur de vue | premier niveau du bloom (pondéré contre les points isolés), histogramme |
+| 4 | `bloom_down` | `final_image` | calcul, un lancement par niveau, 13 lectures | niveau précédent | niveaux réduits |
+| 5 | `bloom_up` | `final_image` | calcul, un lancement par niveau, tente 3 × 3 | niveaux réduits | niveaux remontés, poids normalisés |
+| 6 | `exposure_update` | `final_image` | calcul, un groupe | histogramme, travail d'exposition, courbe de clé, temps de l'image | état d'exposition (§3.58) |
+| 7 | `finish_apply` | `final_image` | calcul plein écran | couleur, bloom, état d'exposition, grain, vignette et franges (si `camera_effects`) | couleur de vue exposée |
+
+Puis `Helpers` et `Export` (`014`), puis la passe finale de `present` : table d'étalonnage, courbe de
+sortie à crête, passage de gamut, fonction de transfert, bruit de lissage, interface au blanc du papier.
+
+**Fusion sur une carte à tuiles.** Les passes 6 et 7 ne lisent qu'un tampon de 16 octets et la couleur :
+le graphe peut fondre 7 avec les dessins d'aide de la même tuile (T-GPU-8). Décidé par la politique mesurée
+de `012`, jamais supposé.
+
+### 3.69 ter Cas limites de la sortie
+
+| Cas | Ce qui se passe |
+|-----|-----------------|
+| la fenêtre passe sur un écran sans EDR | `present` change de profil hors de l'image ; `peak_ratio` passe à 1 ; la table d'étalonnage ne change pas |
+| la marge EDR tombe à 1,0 (économie d'énergie, luminosité au maximum) | `peak_ratio = 1` à l'image suivante : la courbe compresse comme en SDR, sans saut visible (la courbe est continue en `peak_ratio`) |
+| la luminosité de l'écran change pendant le jeu | la crête change à l'image ; aucun recalcul ; essai `peak_change_keeps_the_grading_table` |
+| capture d'une étape (`image.capture`) | relecture en différé, écrite hors de l'image dans un format brut à nous (en-tête et RGBA16F) ; OpenEXR après la lecture de sa licence (`P2-…/010-carte-graphique/036-…`) |
+| deux sorties, deux crêtes | une courbe par sortie, une table pour toutes |
+| exposition manuelle | aucun histogramme ; l'état d'exposition est posé par le processeur une fois, puis plus rien ne tourne |
+| mode de référence de `014` (accumulation) | exposition manuelle imposée pendant l'accumulation, pour que la référence ne dépende pas de l'historique |
+
+### 3.69 quater Les vues de diagnostic de la fin d'image
+
+| Mode de `image.debug.view` | Ce qu'il montre |
+|----------------------------|-----------------|
+| `histogram` | l'histogramme de la dernière image et les centiles retenus, en surimpression |
+| `ev_map` | la VE de chaque pixel en fausses couleurs |
+| `bloom_only` | la lumière du bloom seule |
+| `clipped` | les pixels bornés par `image.exposure.clip` |
+| `false_colour_ev` | des plages de VE autour du gris moyen, pour régler une scène |
+
 ### 3.70 La mesure de C-11 (question O-18 du brief)
 
 Le brief de l'image complète confie à ce design la mesure d'écart et la mesure de stabilité de C-11. Choix :
@@ -246,3 +287,14 @@ Le brief de l'image complète confie à ce design la mesure d'écart et la mesur
 
 Comparer avant la courbe de sortie retire de l'écart ce qui n'est qu'un goût d'étalonnage. Les captures côte
 à côte, après courbe, sont publiées à côté (brief).
+
+### 3.71 Ce que la fin d'image fait mieux, en résumé
+
+| Unreal fait (`001` §4.9, §4.10) | Nous faisons | Gain attendu | Banc |
+|--------------------------------|--------------|--------------|------|
+| pré-exposition relue par le processeur, jusqu'à quatre copies en attente | état sur la carte, lu par l'éclairage de l'image suivante | aucune synchronisation avec le processeur ; une image de retard sur la marge au plus | `B-oci-4` |
+| histogramme et exposition à chaque image, même immobile | coupés quand l'exposition est posée et la vue figée | zéro passe à l'arrêt | `B-oci-1` |
+| courbe et transformation de sortie dans la table de couleurs ; deux crêtes figées | table créative stable, courbe de sortie à crête lue à chaque image | image juste sur tout écran ; aucun recalcul au changement de luminosité | `B-oci-10`, mire de T-LAT-12 |
+| bloom de six gaussiennes, additif, copie de 25 à 100 % de l'écran | pyramide à poids normalisés depuis la demi-définition, mélange qui conserve l'énergie | moins de bande passante ; aucune lumière ajoutée | `B-oci-10` |
+| flou de mouvement ramené à 30 Hz | obturateur physique sur la durée réelle | même flou à 60 et à 240 Hz pour le même obturateur | `motion_blur_follows_shutter_time` |
+| profondeur de champ avec un capteur APS-C par défaut | capteur plein format par défaut, après l'agrandisseur (DEC-331) | réglages de cinéma sans conversion | B7 de `032` |

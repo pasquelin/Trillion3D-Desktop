@@ -74,6 +74,20 @@ modèle appris) vers une résolution plus haute, puis produit l'image. Notre voi
 intermédiaire plus fine ; la lecture filtrée d'une texture 3D au pixel, usage ordinaire, reste la seule
 lecture (étude `005` §3.7). Le conseil relit (DEC-199).
 
+### 3.48 bis Le déroulé des passes du volume
+
+| Passe | Lancement | Ce qu'elle calcule |
+|-------|-----------|--------------------|
+| `fog_bin` | calcul, un fil par colonne de froxels (160 × 90 au niveau `haut`) | la liste des volumes locaux qui touchent la colonne (au plus `fog.local.max_per_column`) |
+| `fog_inject` | calcul, un fil par froxel, colonnes sales ou toutes | au centre décalé du froxel (décalage de Halton en profondeur tant que le volume converge) : diffusion et extinction des couches du milieu, de la brume de pluie de la tuile météo, des volumes de la colonne, des particules injectées par `026` |
+| `fog_scatter` | calcul, un fil par froxel | `L = Σ_lumières φ(θ) · V(x) · E · σ_s + ambiance · σ_s` : `V` = visibilité unique (drapeau `VOLUME`, nuages compris pour le soleil et la lune), `E` = éclairement de la lumière (grille de `015` pour les locales), `φ` = phase du milieu ; puis mélange avec l'historique reprojeté (poids `fog.volume.history_weight`, borné par la boîte min et max) |
+| `fog_integrate` | calcul, un fil par colonne, boucle avant-arrière sur les tranches | intégration qui conserve l'énergie par tranche : `S_int = (S − S · e^(−σ_t · d)) / σ_t`, transmittance cumulée ; **source** : Hillaire, Frostbite 2015 ([S44], titre seulement ; formule à vérifier par le lot L14 sur les diapositives) |
+| lecture dans `atmosphere_compose` | une lecture trilinéaire par pixel | voile proche, puis raccord avec le voile lointain (§3.26) |
+
+La passe d'injection et la diffusion peuvent se fondre en une seule si le banc le montre plus rapide (la
+mémoire du volume milieu disparaît alors) : choix du lot L14 au banc `B-oci-8`, l'autre forme gardée en
+repli.
+
 ### 3.49 Les volumes locaux
 
 Un volume local est un composant `FogVolume` : forme (`box`, `ellipsoid`, `density_texture`), densité,
@@ -83,6 +97,22 @@ liste de sa colonne. Le volume local vit dans le même milieu que le reste : il 
 traverse, il reçoit la lumière des lampes. Unreal plafonne la densité d'un volume local à 0,01 dans son
 brouillard volumétrique et le place soit dans le volume, soit dans la passe de hauteur (`001` §4.7) :
 ici, un seul chemin.
+
+### 3.49 bis Le composant `FogVolume`, champ par champ
+
+| Champ | Rôle | Défaut | Bornes |
+|-------|------|--------|--------|
+| `shape` | `Box { half_extent }`, `Ellipsoid { radii }`, `DensityTexture { texture, half_extent }` | boîte de 5 m | demi-étendue de 0,1 à 10 000 m |
+| `density` | extinction au cœur, par mètre | 0,05 | 0 à 10 |
+| `albedo` | part diffusée de l'extinction, RGB | (0,9 ; 0,9 ; 0,9) | 0 à 1 |
+| `g` | anisotropie de la phase (Henyey-Greenstein) | 0,2 | −0,95 à 0,95 |
+| `edge_fade_m` | largeur du fondu des bords | 1 m | 0 à 1 000 |
+| `emission` | lumière émise par mètre (feu, néon dans la brume) | noir | 0 à 10⁴, unités de luminance de `015` |
+| placement | celui de l'entité (`014`), relatif à la caméra | — | — |
+
+Un volume à `density_texture` lit une texture 3D d'asset (R8 ou R16F), cuite comme toute texture (P4).
+Un volume se déplace comme toute entité : sa boîte salit les colonnes qu'elle quitte et celles qu'elle
+touche (§3.50).
 
 ### 3.50 Le gel, les colonnes sales et l'historique (D16, DEC-163)
 
@@ -105,6 +135,18 @@ que le conseil n'a pas dit si le brevet US 10,116,916 s'y étend (étude `005` �
 
 **Les coupures de `032`** (R-U7). Un changement de fraction de rendu ne touche pas la grille (elle ne
 dépend pas de la définition). `upscale.history_cut` coupe l'historique de lumière.
+
+### 3.50 bis Cas limites du brouillard
+
+| Cas | Ce qui se passe |
+|-----|-----------------|
+| téléportation, coupe de caméra | `upscale.history_cut` (ou le signal du jeu) coupe l'historique de lumière ; le volume repart en convergence ; aucune traînée |
+| caméra très rapide (véhicule) | reprojection à chaque image ; la part reprise de l'historique baisse avec la vitesse apparente (même règle que les nuages, §3.38) |
+| caméra dans un volume local | le froxel le plus proche porte la densité du volume ; le plan proche du volume suit celui de la vue |
+| brouillard très dense (moins de 2 m de visibilité) | octaves de diffusion multiple aux niveaux hauts ; la portée `D_f` se réduit d'elle-même à la distance où la transmittance passe sous 1/256 (aucun froxel inutile au-delà) |
+| aucune lumière dans la portée, ciel de nuit | le volume ne porte que l'ambiance et la lune ; il se fige comme le reste |
+| très nombreuses lumières locales | la grille de `015` borne le nombre par cellule ; le budget de `015` s'applique (T-RND-4) |
+| mode de référence de `014` (accumulation) | volume recalculé à chaque sous-image, sans historique, décalages de Halton complets |
 
 ### 3.51 Les rayons de lumière et les vues multiples (EX-12, IMG-F18)
 
@@ -142,6 +184,26 @@ réglable ; une surface proche doit peser lourd (`015` §2.11).
 **Autres voies écartées.** Transparence en trame par pointillés (brevet US 8,633,948, T-NON-6) ;
 transparence stochastique accélérée ([S38], affiche sans chiffres lus) : non retenue sans banc.
 
+### 3.52 bis Le déroulé de chaque méthode
+
+| Méthode | Passes, dans l'ordre | Formats et mémoire |
+|---------|----------------------|--------------------|
+| `tile_exact` | `translucent_draw` : chaque fragment s'insère, dans la mémoire de la tuile, parmi les `K` couches les plus proches (profondeur et couleur prémultipliée), sous l'ordre de tramage ; `translucent_resolve` (phase de tuile, `tile_dispatch` de `012`) : composition des `K` couches d'avant en arrière, la couche de trop fondue dans la plus lointaine | `K × 8` octets par pixel en mémoire de tuile seulement ; rien en mémoire globale sauf la couche transparente |
+| `weighted` | `translucent_draw` : somme pondérée (couleur × poids dans RGBA16F, produit des transmittances dans R16F par mélange multiplicatif) ; `translucent_resolve` : division et couche transparente | 10 octets par pixel, transitoires (environ 21 Mio en 1 920 × 1 080, calcul) |
+| `sorted` | `translucent_sort` : clés de profondeur des instances visibles transparentes, tri par base sur la carte (`333`), arguments de dessin indirects ; `scene_copy` si une réfraction est visible ; `translucent_draw` dans l'ordre, mélange classique | tampons de clés : 8 octets par instance visible |
+
+Toutes les méthodes écrivent la même couche transparente (§3.54) ; la suite de l'image ne sait pas quelle
+méthode a servi.
+
+### 3.52 ter La classe de transparence d'une matière
+
+| Classe (2 bits de la table de `015`, `R-OCI-6`) | Méthode prise | Exemples |
+|-------------------------------------------------|---------------|----------|
+| `default` | `transparency.method` (`auto`) | vitres ordinaires, plastiques, feuilles translucides |
+| `hero_glass` | `sorted`, avec réfraction | pare-brise, vitrine, verre à boire en gros plan |
+| `effect` | `auto`, ou `weighted` si `transparency.effects.prefer_weighted` | fumée, étincelles, pluie proche (`026`) |
+| réservé | — | — |
+
 ### 3.53 Coût nul sans transparent (EX-13)
 
 La section `Translucent` ne déclare **aucune** passe si la scène n'a aucune instance transparente (compte
@@ -149,6 +211,19 @@ connu de `SceneIntake`). Si la scène en a mais que la dernière liste visible r
 était vide et que ni la caméra ni la scène n'ont bougé, la section reste éteinte ; sinon elle tourne
 (règle prudente du fait `transparent_visible`, §3.6). Les cibles de WBOIT sont des transitoires du graphe,
 recouvertes par d'autres quand la section ne tourne pas. Essai `no_transparent_no_pass`.
+
+### 3.53 bis Cas limites de la transparence
+
+| Cas | Ce qui se passe |
+|-----|-----------------|
+| plus de `K` surfaces sur un pixel en `tile_exact` | les plus lointaines se fondent en une couche ; compté par la vue de diagnostic `layers_used` ; `B-oci-9` fixe `K` |
+| particules par milliers (`026`) | même méthode ; la classe `effect` peut prendre `weighted` même où `tile_exact` existe, si le banc le montre moins cher |
+| verre héros qui croise un autre verre héros | ordre par objet : l'erreur reste possible, dite par la vue `overdraw` ; l'auteur peut passer la matière en `default` |
+| transparent vu dans un reflet (lumière indirecte) | la lumière indirecte lit ce qu'elle sait lire ; ce design ne trace aucun reflet |
+| capacité d'ordre de tramage absente | `tile_exact` bloqué et dit (`transparency.method_refused`, raison `capability_missing`) ; `weighted` prend la place |
+| aucune transparence dans le projet | le module peut ne pas être pris : aucune passe, aucune ligne de réglage |
+| transparent devant le ciel lointain | le ciel et les nuages sont composés avant ; le transparent les voit à travers lui, voilés par sa propre distance |
+| transparent au-delà de la portée du volume de froxels | il lit le voile lointain seul (§3.26) |
 
 ### 3.54 La couche transparente pour l'agrandisseur (EX-13, `032` §3.5)
 
@@ -195,3 +270,31 @@ aucune copie.
 | fumée et feu en volume | `026` | la fumée s'injecte dans le volume milieu (`R-OCI-15`) ; elle reçoit ombres et lumières comme le brouillard |
 | eau à couche unique, océan, rivières | P6 (T-RND-26) | la surface d'eau est un translucide `sorted` qui lit le voile par pixel |
 | cheveux translucides | P3, chantier des personnages | lisent la visibilité unique |
+
+### 3.57 bis Les vues de diagnostic et les comptes
+
+| Vue (`fog.status`, `transparency.debug.view`, `sky.debug.view`) | Ce qu'elle montre |
+|------------------------------------------------------------------|-------------------|
+| `near_veil` | la lumière et la transmittance du volume de froxels seul |
+| `far_veil` | le voile de la table seule |
+| `layers_used` | le nombre de couches occupées par pixel (`tile_exact`) |
+| `overdraw` | le nombre de surfaces transparentes par pixel |
+| `transmittance` | la transmittance de la couche transparente |
+| `velocity` | la vitesse de la couche transparente |
+
+`fog.status` dit aussi, pour la dernière image : volume figé ou non, colonnes sales, volumes locaux visibles,
+temps de carte par passe. `transparency.status` dit la méthode voulue et effective, la raison d'un refus,
+les instances transparentes de la scène et la dernière liste visible relue.
+
+### 3.57 ter Face à Unreal, réglages de la comparaison
+
+Les bancs `cmp-*` comparent à réglages équitables (règle de `05-criteres-chiffres.md`) :
+
+| Sujet | Réglage de l'app de référence pour la comparaison | Notre réglage |
+|-------|---------------------------------------------------|---------------|
+| brouillard volumétrique | activé, grille de son niveau de qualité le plus proche du nôtre, distance égale à `fog.volume.far_m` | niveau `haut` |
+| brouillard de hauteur | même densité et même chute | même milieu |
+| transparence | tri par objet (son défaut) et, à part, transparence sans ordre par pixels activée au niveau du projet | `auto` |
+| éclairage des translucides | son mode par défaut, puis le mode « surface en rendu direct » | par pixel |
+
+Le meilleur réglage raisonnable de l'app de référence est écrit dans la fiche du banc, jamais bridé.

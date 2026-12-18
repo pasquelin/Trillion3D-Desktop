@@ -79,14 +79,21 @@ verticale locale de la caméra », l'horizon restant une ligne horizontale ; lat
 serrer les texels près de l'horizon ; contribution de plusieurs soleils possible ; diapositive 16 du
 cours de 2020.
 
-**Notre indexation.** Longitude = **azimut du monde** sur 360° (et non l'avant de la caméra) ; latitude
-pliée à l'horizon en racine carrée, comme l'article. Taille `sky.tables.sky_view_size` (256 × 128 par
-défaut, 192 × 96 au niveau `minimal`). Avec plusieurs lumières (soleil, lune, autres), une
-paramétrisation uniforme en azimut est conseillée par une implémentation ouverte de l'article
-(**source** : JolifantoBambla, *webgpu-sky-atmosphere*, README,
-https://github.com/JolifantoBambla/webgpu-sky-atmosphere, lu le 2026-12-18, [W2]). Conséquence
-(**inférence**) : la table ne dépend ni de l'orientation ni de la position horizontale de la caméra ;
-seulement de son **altitude**, des **directions** des lumières d'atmosphère et du **milieu**.
+**Notre indexation.** Deux modes, tous deux **indépendants de l'orientation de la caméra** :
+
+| Mode (`sky.tables.sky_view_mode`) | Longitude | Quand | Source |
+|-----------------------------------|-----------|-------|--------|
+| `sun_relative` | écart d'azimut au soleil, plié par symétrie sur 180° | une seule lumière d'atmosphère au-dessus de l'horizon (le jour, sans lune visible) | la figure 4 de l'article montre la direction du soleil sur un bord de la table : le ciel est symétrique autour du plan vertical du soleil ([W1]) |
+| `world` | azimut du monde sur 360° | plusieurs lumières d'atmosphère au-dessus de l'horizon (lune visible, plusieurs soleils) | une implémentation ouverte de l'article conseille une paramétrisation uniforme en azimut pour plusieurs lumières (JolifantoBambla, *webgpu-sky-atmosphere*, README, https://github.com/JolifantoBambla/webgpu-sky-atmosphere, lu le 2026-12-18, [W2]) |
+
+Le passage d'un mode à l'autre se fait à la recompilation de la table, au seuil, sans fondu visible : les
+deux modes donnent la même luminance à la résolution près. La latitude est pliée à l'horizon en racine
+carrée, comme l'article. Taille `sky.tables.sky_view_size` : 256 × 128 par défaut ; en mode
+`sun_relative`, la largeur couvre 180° (0,7° par texel, plus fin que les 192 texels sur 180° de
+l'article) ; en mode `world`, 360° (1,4° par texel). Conséquence (**inférence**) : la table ne dépend ni
+de l'orientation ni de la position horizontale de la caméra ; seulement de son **altitude**, des
+**directions** des lumières d'atmosphère et du **milieu**. Unreal, lui, tourne sa table selon l'avant de
+la caméra et la refait à chaque image (`001` §4.5).
 
 **Les seuils (DEC-294 (3), Q-6).** La table se refait, d'un coup, quand :
 
@@ -218,6 +225,18 @@ dans l'image, hors de la frame, pendant la porte de chargement.
 plus. DEC-294 (7) range l'éclairage précalculé derrière l'interface de la lumière indirecte ; ce mode
 donne à cette interface les mêmes sorties, sans aucune passe.
 
+### 3.30 bis Ce que la lumière indirecte reçoit, et ce qu'elle ne reçoit pas
+
+| Elle reçoit | Elle ne reçoit pas |
+|-------------|--------------------|
+| la lumière du ciel (harmoniques, cube filtré) avec sa version, et l'événement `sky.light_captured` | une capture à chaque image : seulement au seuil |
+| l'occlusion du ciel par les nuages, comprise dans la capture | une carte d'occlusion des nuages à part (Unreal en fait une de 2 048 texels, `001` §4.6) |
+| la visibilité unique des lumières (§3.10), pour ses propres rayons d'ombre si elle en a | une carte vue d'en haut de la lumière réfléchie par le sol (brevet US 12,263,404, `R-OCI-13`) |
+| l'état d'exposition (§3.58), pour pré-exposer ce qu'elle écrit | une exposition relue par le processeur |
+
+Le précalcul de la lumière (DEC-294 (7)) passe par l'interface de `lumiere-indirecte` ; le mode `baked`
+du ciel (§3.30) lui donne des sorties stables, sans passe.
+
 ### 3.31 Les vues multiples et les sorties multiples (Q-5)
 
 | Chose | Partagée ou par vue | Règle |
@@ -235,3 +254,48 @@ section `Scene` n'est pas une section de vue. `R-OCI-4` demande à `014` de l'é
 
 **Coût par vue, à l'arrêt.** Zéro pour les tables. La composition de la vue s'éteint avec l'interrupteur
 de vue (`014` §3.17) quand ses faits n'ont pas bougé.
+
+### 3.31 bis Les passes du ciel, une par une
+
+| Passe | Lancement | Lit | Écrit | Coût visé (à mesurer `B-oci-5`) |
+|-------|-----------|-----|-------|---------------------------------|
+| `sky_transmittance` | calcul, un fil par texel de la table (256 × 64) ; `sky.tables.samples` pas par rayon | milieu (constantes) | table de transmittance | une fois par version du milieu |
+| `sky_multiscatter` | calcul, un groupe par texel (32 × 32), 64 directions réparties sur la sphère par groupe, réduction en mémoire partagée | transmittance, milieu | table de diffusion multiple | une fois par version du milieu |
+| `sky_view` | calcul, un fil par texel (256 × 128) | transmittance, diffusion multiple, directions des lumières, altitude | table de vue du palier | au seuil |
+| `sky_far_veil` | calcul, un fil par colonne (64 × 32), marche le long des 32 tranches en accumulant | idem | lumière diffusée et transmittance du voile lointain | au seuil |
+| `atmosphere_compose` | plein écran, un fil par pixel de rendu | profondeur, tables, voile proche, nuages, astres | couleur de scène (ciel sur les pixels lointains, voile sur les opaques) | à chaque image où la vue tourne |
+| `sky_light_capture_face` | rendu d'une face du cube (64 à 256 de côté) | tables, table lointaine des nuages, astres | une face du cube neuf | une face par image pendant une capture |
+| `sky_light_filter` | calcul, un niveau de réduction par lancement, filtrage par rugosité | cube neuf | cube filtré neuf | fin de capture |
+| `sky_light_sh` | calcul, un groupe, réduction | cube neuf | 27 coefficients | fin de capture |
+
+**L'ordre dans `atmosphere_compose`, pour un pixel.** (1) Pixel lointain (profondeur du plan infini) :
+étoiles, Voie lactée et lune multipliées par la transmittance RGB de la direction ; puis la table de vue ;
+puis le disque du soleil multiplié par sa transmittance ; puis les nuages (lumière et transmittance du
+nuage) ; puis le voile des nuages lointains. (2) Pixel opaque : couleur de la surface × transmittance du
+voile + lumière du voile (proche et lointain, §3.26), les nuages devant la surface en premier si leur
+profondeur moyenne est plus proche. Tout est pré-exposé par `pre_current` (§3.58).
+
+### 3.31 ter Ce que le ciel publie aux autres
+
+| Publication | Forme | Lecteurs |
+|-------------|-------|----------|
+| directions et éclairements hors atmosphère du soleil, de la lune, des autres lumières d'atmosphère | constantes de l'image | `015` (lumière directe), `shadows` (direction des tranches), `clouds`, `fog_volume` |
+| `atmosphere_light_transmittance`, `cloud_transmittance` | fonctions Slang | fonction de visibilité (§3.10) |
+| table de vue, voile lointain, `compose_veil` | fonctions Slang et liaisons | `transparency`, `fog_volume`, `clouds` |
+| lumière du ciel (harmoniques, cube) | tampon et texture, avec leur version | `lumiere-indirecte`, `fog_volume`, `transparency` |
+| heure, date, lieu | requête et événement `sky.time_changed` | jeu, `weather` (élévation du soleil pour le séchage), éclairage public d'une ville (jeu) |
+
+### 3.31 quater Cas limites du ciel
+
+| Cas | Ce qui se passe |
+|-----|-----------------|
+| caméra sous le sol de la planète (souterrain) | le ciel n'est pas vu ; les tables ne sont pas refaites ; le voile suit le milieu à l'altitude de la caméra, bornée au sol |
+| caméra au-dessus du sommet du milieu | intégration par pixel, fondu sur `sky.space.blend_m` (§3.25) |
+| soleil sous l'horizon | la lune devient la lumière principale si elle est levée ; la table passe en mode `world` si les deux sont levés ; la nuit garde la lueur de l'air |
+| milieu `none` | aucune table ; ciel noir ; seules les étoiles et le disque du soleil sont dessinés |
+| changement de milieu par commande pendant une capture | la capture en cours se termine sur l'ancien milieu, puis repart ; aucune image figée |
+| un monde à l'échelle d'une maquette (1 m = 1 km) | l'échelle du milieu est un champ du préréglage ; la portée du voile lointain suit (§3.26) |
+| éclipse de soleil ou de lune | non traitée en P3 : la lune passe devant le disque sans assombrir le milieu ; la méthode publiée (Schneegans et coll., Eurographics 2025, [S7] : 0,048 à 0,33 ms selon la carte) entre plus tard, sans changer les tables |
+| réfraction de l'air à l'horizon (soleil aplati au coucher) | non traitée en P3 ; même source ([S7]) ; l'option se pose dans la table de transmittance, sans passe de plus |
+| planète vue de l'espace avec son terminateur | intégration par pixel (§3.25) et ombre de la planète dans la marche ; à vérifier sur la mire `planet-from-orbit` (`B-oci-5`) |
+| deux sorties à deux altitudes très différentes (avion et sol, écran partagé) | deux paliers d'altitude vivants ; au-delà de `sky.views.max_altitude_buckets`, le palier le plus proche sert, dit |
