@@ -115,7 +115,7 @@ impl ShapeLedger {
                 pipelines: pipelines.collect(),
             }));
             if let Some(replaced) = replaced {
-                self.owed.push_back(released(replaced));
+                self.owed.push_back(release_of(replaced));
             }
         }
     }
@@ -125,7 +125,7 @@ impl ShapeLedger {
         if let Some(live) = self.live.get_mut(slot).and_then(Option::take)
             && self.taken
         {
-            self.owed.push_back(released(live));
+            self.owed.push_back(release_of(live));
         }
     }
 
@@ -151,13 +151,17 @@ impl ShapeLedger {
 
     /// Owes the release of every form in place: the module stops.
     fn owe_every_release(&mut self) {
-        self.owed
-            .extend(self.live.iter_mut().filter_map(Option::take).map(released));
+        self.owed.extend(
+            self.live
+                .iter_mut()
+                .filter_map(Option::take)
+                .map(release_of),
+        );
     }
 }
 
 /// The release of the form `live`, as it is owed to the depot.
-fn released(live: LiveShape) -> Owed {
+fn release_of(live: LiveShape) -> Owed {
     Owed::Released(ShapeReleased {
         device: live.device,
         owner: live.owner,
