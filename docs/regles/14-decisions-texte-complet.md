@@ -584,3 +584,44 @@ Questionnaire sur `docs/specs/P3-rendu-3d-editeur-et-personnages/032-image-tempo
 | Q-9 agrandissement simple | un agrandisseur comme les autres, derrière le même contrat |
 | Q-11 écran partagé | une mémoire d'image par joueur |
 | Q-12 téléportation | signal explicite du jeu, plus détection quand une grande part des pixels est rejetée |
+
+## DEC-325 — éclairage et matières : six réponses (2026-12-18)
+
+Questionnaire sur `docs/specs/P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/001-etude-reference.md`, section 14.
+
+| Question | Réponse |
+|---|---|
+| Q-2 image des surfaces | un seul format compact, fixé une fois : identifiant de matière sur 32 bits et classe de complexité ; un modèle neuf ajoute une classe |
+| Q-5 lumières d'une image à l'autre | liste, tri et grille gardés, avec un numéro de version ; rien n'est refait si rien ne change |
+| Q-6 décalcomanies | appliquées dans la grille de lumières, pendant le calcul de la matière ; aucun dessin par décalcomanie |
+| Q-7 valeurs des matières | une table GPU unique indexée par identifiant de matière ; les changements d'une image partent en un seul envoi |
+| Q-8 coûts visibles | réponse du mainteneur : « 1 et 2 » — compteurs lisibles par commande à tout moment, et vues de débogage en plus |
+| Réservoirs | DEC-149 prime sur DEC-303 (1) : aucun rééchantillonnage par réservoirs ; arbre de lumières et tirage par pixel |
+
+## DEC-326 — ombres, ciel et image : six réponses (2026-12-18)
+
+Questionnaire sur `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/001-etude-reference.md`, section 14 ; les six recommandations sont prises.
+
+| Question | Réponse |
+|---|---|
+| Q-3 ombre du soleil | une densité cible par niveau de rendu ; chaque tranche adapte sa taille ; netteté égale de près et de loin |
+| Q-5 plusieurs vues | ombres du soleil, tables d'atmosphère et ombre des nuages partagées ; ciel, brouillard et exposition par vue |
+| Q-7 nuages | couches 2,5D par défaut ; nuages en volume dans un module éteint par défaut |
+| Q-8 voile lointain | un seul calcul : le brouillard de hauteur lit couleur et densité dans l'atmosphère |
+| Q-11 flous | profondeur de champ avant l'agrandissement (DEC-324), flou de mouvement après, en pleine résolution |
+| Q-13 lumière du ciel | recalculée seulement quand le soleil ou le ciel dépasse le seuil de DEC-294, répartie sur plusieurs images |
+
+## DEC-327 — image temporelle (suite) et chargement : neuf réponses (2026-12-18)
+
+Questionnaire sur la mise à jour de l'état de l'art de `032-image-temporelle-et-montee-en-resolution/` et sur `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/001-etude-reference.md`.
+
+| Question | Réponse |
+|---|---|
+| 032 mémoire cachée du réseau | réponse du mainteneur : « trouver une autre solution pour faire mieux » ; la variante couverte par le brevet d'Arm US 12,211,183 est écartée |
+| 032 rendu génératif | aucun module qui invente du contenu en P3 ; un adaptateur éteint reste possible plus tard |
+| 032 images ajoutées sans réseau | essayées au banc B16 seulement, après lecture du brevet de Sony |
+| 032 code fuité de FSR 4 | réponse du mainteneur : « on peut le lire sans le copier pour comprendre des principes et des techniques et trouver comment mieux faire » ; jamais copié, comme le source de l'app de référence |
+| 017 Q-2 référence imprévue | chargée en arrière-plan ; l'image ne s'arrête jamais |
+| 017 Q-9 chargement bloquant | permis mais journalisé comme erreur, avec le nom du demandeur |
+| 017 Q-11 tri par place sur le disque | un réglage déclaré, sa valeur choisie par banc |
+| 017 Q-13 contenu téléchargé | entre complet dans P4 : cache disque, installation d'avance, lecture par bloc avec priorité et annulation |
