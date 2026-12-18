@@ -970,3 +970,17 @@ Questionnaire sur `docs/specs/P7-code-de-jeu/029-script-et-code-de-jeu/001-etude
 | Q-13 entrées | un seul module ; le remappage est un réglage du même système |
 | Q-14 sauvegarde | seulement les composants et champs marqués |
 | Q-15 système qui ne rend plus la main | une sentinelle de fond : elle signale, suspend le système au pas suivant, puis arrête le processus avec un rapport s'il ne rend jamais la main (complète DEC-204) |
+
+## DEC-353 — code de jeu, suite : sept réponses (2026-12-18)
+
+Questionnaire sur `029-script-et-code-de-jeu/005-etudes-etude-code-de-jeu-mise-a-jour-du-2026-12-18.md`, §14.
+
+| Question | Réponse |
+|---|---|
+| Plafond de temps d'un mod | compté en instructions (carburant de Wasmtime), identique sur serveur et clients ; un minuteur à époques en filet |
+| État d'un mod | aucun état propre en mémoire WebAssembly ; l'état vit dans des composants du monde ; instance neuve par appel |
+| Caméra | aucune zone d'écran, douce ou dure ; ressort amorti continu (DEC-206), hors de Unity US 11,508,116 B2 |
+| Interpréteur sous Apple et consoles | choisi par banc (Pulley, Wasmi) ; Pulley par défaut d'ici là |
+| Interface des mods | composants WebAssembly (WIT), liaisons générées, un appel par mod et par pas |
+| Migrations de sauvegarde | squelette généré, corps écrit à la main ; migration pas à pas à la lecture |
+| Code sur iPhone en développement | systèmes en WebAssembly interprété sur l'appareil, en essai ; le jeu livré reste natif |
