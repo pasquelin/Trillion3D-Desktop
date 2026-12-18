@@ -68,16 +68,16 @@ Voir la section 9 : chaque changement y est rangé dans son chantier.
 
 | # | Recommandation | Chantier | Mesure |
 |---|----------------|----------|--------|
-| **R1** | Codec de clips à nous en Rust, erreur en distance de sommet, ACL (MIT) comme étalon de banc | P4, P6b | `prep-anim-codec` : rapport, erreur au 99e centile, µs par pose |
-| **R2** | Évaluation par lots SoA en SIMD ; graphe compilé en tableaux ; inertialisation par défaut | P6b | `prep-anim-eval-lots`, `prep-anim-melange` |
-| **R3** | Motion matching classique en module, recherche étalée à 5-20 Hz ; pas de variété de phases avant avis | P6b | `prep-mm-recherche` : µs par personnage, coût mémoire |
+| **R1** | Codec de clips à nous en Rust, erreur en distance de sommet, ACL (MIT) comme étalon de banc | P4, P6 | `prep-anim-codec` : rapport, erreur au 99e centile, µs par pose |
+| **R2** | Évaluation par lots SoA en SIMD ; graphe compilé en tableaux ; inertialisation par défaut | P6 | `prep-anim-eval-lots`, `prep-anim-melange` |
+| **R3** | Motion matching classique en module, recherche étalée à 5-20 Hz ; pas de variété de phases avant avis | P6 | `prep-mm-recherche` : µs par personnage, coût mémoire |
 | **R4** | Modèles appris : modules éteints, après P8c ; données à nous ou CC BY ; jamais MotionBricks comme dépendance | P8c | `prep-anim-appris` (comparateur) |
-| **R5** | Solveurs IK à nous, verrouillage d'orteil à contacts annotés au cook ; ragdoll actif par moteurs et blend par os, contrôle appris en pari | P5, P6b | `prep-anim-ik` ; `prep-physique-moteurs` (étude de physique) |
-| **R6** | Visage : contrôles creux (FACS), correspondance ARKit/MediaPipe à l'import, visèmes cuits, audio vers visage en module éteint | P6b, P3d | `prep-face-morphs` |
-| **R7** | Déformation : LBS + DQS par région + os correctifs, déformeur appris éteint ; un seul chemin de skinning GPU en calcul, tampon persistant, pose inchangée détectée, chemin CPU écrit | P2, P3, P6b | `prep-skin-qualite`, `prep-skin-gpu` |
-| **R8** | Foules : évaluation GPU du même format que les héros, quatre niveaux alignés sur l'IA, déphasage par graine ; reciblage au cook | P6b, P6d | `bench/animation-foule` |
-| **R9** | Classes A et B d'état d'animation ; test d'identité x86-64 / ARM64 | P1, P6b, P9 | `prep-anim-identite` |
-| **R10** | Outils de débogage d'animation dès le design (trace, diagnostic du motion matching, tampon de poses de classe A) | P6b, P8 | commandes et test de rejeu |
+| **R5** | Solveurs IK à nous, verrouillage d'orteil à contacts annotés au cook ; ragdoll actif par moteurs et blend par os, contrôle appris en pari | P5, P6 | `prep-anim-ik` ; `prep-physique-moteurs` (étude de physique) |
+| **R6** | Visage : contrôles creux (FACS), correspondance ARKit/MediaPipe à l'import, visèmes cuits, audio vers visage en module éteint | P6, P3d | `prep-face-morphs` |
+| **R7** | Déformation : LBS + DQS par région + os correctifs, déformeur appris éteint ; un seul chemin de skinning GPU en calcul, tampon persistant, pose inchangée détectée, chemin CPU écrit | P2, P3, P6 | `prep-skin-qualite`, `prep-skin-gpu` |
+| **R8** | Foules : évaluation GPU du même format que les héros, quatre niveaux alignés sur l'IA, déphasage par graine ; reciblage au cook | P6, P6 | `bench/animation-foule` |
+| **R9** | Classes A et B d'état d'animation ; test d'identité x86-64 / ARM64 | P1, P6, P9 | `prep-anim-identite` |
+| **R10** | Outils de débogage d'animation dès le design (trace, diagnostic du motion matching, tampon de poses de classe A) | P6, P8 | commandes et test de rejeu |
 
 La plus grave si on l'oublie est R9 : sans elle, le tir rembobiné peut diverger entre machines.
 
@@ -87,11 +87,11 @@ La plus grave si on l'oublie est R9 : sans elle, le tir rembobiné peut diverger
   et domaine `anim`.
 - **P2** : file de calcul de fond et tampons persistants par plages.
 - **P3 / P3c** : une passe de skinning pour toutes les passes ; vecteurs de mouvement par os.
-- **P3d** : arrêter avec P6b l'interface de l'animation de l'œil et du visage.
+- **P3d** : arrêter avec P6 l'interface de l'animation de l'œil et du visage.
 - **P4** : cuire le codec, les os correctifs, les visèmes et les contacts de pied.
 - **P5** : boîtes de combat animées déterministes ; requêtes de sol en lots ; interface de pose cible.
-- **P6b** : design `animation.md` à trois étages (autorité, héros, foule) ; modules séparés.
-- **P6d** : lier les quatre niveaux d'animation à T-IA-1 ; phase par graine.
+- **P6** : design `animation.md` à trois étages (autorité, héros, foule) ; modules séparés.
+- **P6** : lier les quatre niveaux d'animation à T-IA-1 ; phase par graine.
 - **P8 / P8c** : panneaux de coût et de motion matching ; modèles appris en modules éteints.
 - **P9 / P9b** : répliquer la classe A ; foule par graine.
 - **`docs/regles/03-techniques-de-pointe/00-sommaire.md`** : ajouter, après décision, des lignes T-ANI-* et des
@@ -122,10 +122,10 @@ sa commande et son commit.
 1. **Le codec de clips.** (a) **Recommandé : l'écrire en Rust à nous, ACL en étalon de banc.**
    (b) Lier ACL en C++ (frontière à autoriser, DEC-083). (c) Reprendre un portage tiers : écarté,
    MPL-2.0.
-2. **Le motion matching.** (a) **Recommandé : module classique dans P6b pour les héros, sans variété
-   de phases.** (b) Seulement un graphe d'états en P6b, le motion matching plus tard.
+2. **Le motion matching.** (a) **Recommandé : module classique dans P6 pour les héros, sans variété
+   de phases.** (b) Seulement un graphe d'états en P6, le motion matching plus tard.
 3. **Les modèles appris d'animation.** (a) **Recommandé : modules éteints, après P8c, sur nos données
-   seulement.** (b) Jamais. (c) Dès P6b avec un modèle du commerce : non, licences et matériel.
+   seulement.** (b) Jamais. (c) Dès P6 avec un modèle du commerce : non, licences et matériel.
 4. **Les données de mouvement.** (a) **Recommandé : constituer une base de captures à nous (ou sous
    licence commerciale lue par un conseil) ; 100STYLE (CC BY 4.0) seulement pour prototyper.**
    (b) N'utiliser que des jeux ouverts : non, les meilleurs sont non commerciaux.
@@ -133,7 +133,7 @@ sa commande et son commit.
    12,403,400 (phases), les brevets de synchronisation des lèvres relevés, et tout brevet de
    déformation ou de foule à chercher.** (b) Ne pas les relire : risque.
 6. **Les deux classes d'état d'animation (A et B).** (a) **Recommandé : oui, inscrites dès le design de
-   P1 (colonne) et de P6b.** (b) Laisser tout l'animation hors photo : le tir rembobiné peut diverger.
+   P1 (colonne) et de P6.** (b) Laisser tout l'animation hors photo : le tir rembobiné peut diverger.
 7. **L'audio vers visage appris.** (a) **Recommandé : module facultatif éteint ; défaut = visèmes
    cuits.** (b) Défaut = Audio2Face de NVIDIA : écarté, un seul fabricant, licence propre.
 8. **Les foules sur matériel faible.** (a) **Recommandé : évaluation GPU du format de clip, avec textures

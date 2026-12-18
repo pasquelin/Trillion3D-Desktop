@@ -99,7 +99,7 @@ dessus et on joue. Pas de graphe de transitions à tracer à la main.
 
 **Pour nous.** Chemin des **héros** et PNJ proches, jamais de la foule. À 120 Hz : recherche à 5-20 Hz étalée en créneaux, arbre kd ou recherche exhaustive SIMD, traits en demi-flottants, inertialisation à chaque saut, trajectoire future partagée avec l'évitement (étude PNJ §3.8) **[inférence]**. Une recherche exhaustive est parallèle et sans branche, donc naturelle sur GPU ; mais son résultat arrive une image plus tard, ce que DEC-173 interdit dans la même image : seulement pour le niveau 1 **[inférence ; à mesurer]**.
 
-**Recommandation (R3).** Module `motion_matching` en P6b : traits réglables, base de captures
+**Recommandation (R3).** Module `motion_matching` en P6 : traits réglables, base de captures
 cuite par P4, recherche par lots à créneaux étalés, **pas de variété de phases** tant que le
 conseil n'a pas lu US 12,403,400 (T-NON à ajouter), mesure par banc `prep-mm-recherche`.
 
@@ -202,7 +202,7 @@ temps. Chaque solveur déclare son coût, son seuil de niveau de détail, son al
 - **Piège** : entraîner une politique par morphologie est un pipeline lourd, hors du chemin critique **[inférence ; même verdict que l'étude de physique]**.
 
 **Recommandation (R5, suite).** Ragdoll actif par moteurs à ressort amorti et blend par os
-(niveaux de détail, budget de ragdolls actifs) en P6b ; contrôle appris en **pari de recherche** après
+(niveaux de détail, budget de ragdolls actifs) en P6 ; contrôle appris en **pari de recherche** après
 P8c, sur nos données, jamais au chemin critique ; l'interface « pose cible par articulation »
 sans copie par os que demande l'étude de physique est l'entrée du design.
 
@@ -350,7 +350,7 @@ calcul suffisant (très bas de gamme, mobile ancien) **[inférence ; DEC-142]**.
 **Recommandation (R8).** Foules en évaluation GPU du **même format de clip** que les héros
 (le clip est cuit en un format lisible par le GPU), quatre niveaux alignés sur l'IA, déphasage par
 graine, niveaux de détail d'os, partage de pose, étalement des mises à jour ; le banc
-`bench/animation-foule` du brief P6b sert de juge.
+`bench/animation-foule` du brief P6 sert de juge.
 
 ### 3.11 Reciblage entre squelettes
 
@@ -414,7 +414,7 @@ de lire ou d'écrire l'état d'autorité autrement que par les événements de c
 
 **Ce qui se fait.** Un rembobinage d'animation existe dans le moteur le plus répandu (`etude-debug.md` §80) ; T-IA-10 prévoit trace et défilement pour l'IA ; O3DE affiche les coûts de traits du motion matching **[source : blog d'O3DE]**.
 
-**Pour nous.** Les commandes minimales du brief P6b sont déjà bonnes (lister, jouer, forcer une
+**Pour nous.** Les commandes minimales du brief P6 sont déjà bonnes (lister, jouer, forcer une
 transition, lire un os). À ajouter **[inférence]** : trace par personnage (états, poids de clips,
 coût en µs par étage), diagnostic du motion matching (coût de chaque trait, image choisie,
 raison du saut), tampon circulaire de poses de classe A (rejeu), vue d'erreur de compression,
