@@ -9320,20 +9320,7 @@ mod tests {
         copies: impl FnOnce(TrackId) -> (PublishedCopies, t3dd_settings::DeclIndex),
     ) -> Outcome<(Option<(u32, NonZeroUsize)>, bool)> {
         use crate::step::tests::{facts, tally};
-        let (scheduler, attached, _, _) = crate::step::tests::scheduler()?;
-        let waiter = Box::new(ParkWaiter::new(
-            scheduler.clock(),
-            NanoDuration(0),
-            NonZeroUsize::MIN,
-        ));
-        let settings = FrameSettings::default();
-        let mut conductor = FrameConductor::new(
-            &settings,
-            waiter,
-            attached,
-            &scheduler,
-            ConductorDrive::Owned,
-        )?;
+        let (scheduler, mut conductor) = conductor_alone()?;
         // A world without copies, as the host's is at the birth of its track; its graph of
         // steps plays the commands of the tally.
         let types = tally::tally_registry().freeze()?;
