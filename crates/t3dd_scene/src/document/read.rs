@@ -343,6 +343,13 @@ impl Builder<'_> {
     }
 }
 
+/// Stores `text` in the texts of `document`; a text with no room left refuses the reading.
+fn stored(document: &mut Document, text: &str) -> Result<TextRange, SceneError> {
+    document
+        .store_text(text)
+        .map_err(|_| SceneError::FileTooLarge)
+}
+
 impl RecordSink for Builder<'_> {
     fn header(&mut self, head: &SourceTree) -> Result<(), SceneError> {
         let to = &mut self.document.head;
@@ -401,18 +408,17 @@ impl RecordSink for Builder<'_> {
             .and_then(|object| tree.tables(object).first());
         // An empty name is a name: the reader gives none, the keys of the object hold it. A
         // name that is not a text is none: its key is kept as written, by syntax.
-        let name_entry = keys.and_then(|keys| tree.entry(keys, "name"));
-        let name_not_text =
-            head.name.is_none() && name_entry.is_some_and(|entry| tree.text(entry).is_none());
-        let name = head
-            .name
-            .or_else(|| name_entry.filter(|_| !name_not_text).map(|_| ""));
+        let (name, name_not_text) = match head.name {
+            Some(name) => (Some(name), false),
+            None => match keys.and_then(|keys| tree.entry(keys, "name")) {
+                Some(entry) if tree.text(entry).is_none() => (None, true),
+                entry => (entry.map(|_| ""), false),
+            },
+        };
         let name = match name {
             Some(name) => {
                 flags |= flag::NAMED;
-                document
-                    .store_text(name)
-                    .map_err(|_| SceneError::FileTooLarge)?
+                stored(document, name)?
             }
             None => TextRange::default(),
         };
@@ -422,9 +428,7 @@ impl RecordSink for Builder<'_> {
                 .remarks
                 .add(codes::ORDER_KEY_UNUSUAL, head.spot, "order");
         }
-        let order = document
-            .store_text(head.order)
-            .map_err(|_| SceneError::FileTooLarge)?;
+        let order = stored(document, head.order)?;
         let links = to_u32(document.links.len());
         document.records.push(ObjectRecord {
             id: head.id,
@@ -444,9 +448,7 @@ impl RecordSink for Builder<'_> {
         self.reading.parents.push(head.parent);
         self.reading.spots.push(head.spot);
         if let Some(key) = head.source_key {
-            let range = document
-                .store_text(key)
-                .map_err(|_| SceneError::FileTooLarge)?;
+            let range = stored(document, key)?;
             if let Some(aux) = document.aux_mut(at) {
                 aux.source_key = Some(range);
             }
@@ -474,9 +476,7 @@ impl RecordSink for Builder<'_> {
             }
         }
         for comment in tree.tail_comments() {
-            let range = document
-                .store_text(comment)
-                .map_err(|_| SceneError::FileTooLarge)?;
+            let range = stored(document, comment)?;
             document.tail.push(range);
         }
         self.reading.last_object = Some(head.id);

@@ -174,9 +174,10 @@ fn write_link(document: &mut Document, (node, at): (usize, usize), hint: &PathHi
 }
 
 /// Writes, in `document`, the path `index` finds for each instance link whose hint names
-/// another file, or none (two forms of one accented name are one file); a link to a document the index does not hold keeps its hint, and a
-/// read-only object (a duplicate of an identity) is left as read. Each hint written goes to
-/// `refreshed` (emptied first): only those written. The count of links brought up to date.
+/// another file, or none (two forms of one accented name are one file); a link to a document the
+/// index does not hold keeps its hint, and a read-only object (a duplicate of an identity) is
+/// left as read. Each hint written goes to `refreshed` (emptied first): only those written. The
+/// count of links brought up to date.
 pub(crate) fn refresh_path_hints(
     document: &mut Document,
     index: &DocumentIndex,

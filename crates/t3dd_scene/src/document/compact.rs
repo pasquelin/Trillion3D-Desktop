@@ -66,15 +66,22 @@ impl WithTexts for CommentEntry {
     }
 }
 
-/// The bytes of the texts of `entries`: what a copy of them adds to a buffer of texts.
-pub(crate) fn texts_of<T: WithTexts>(entries: &[T]) -> usize {
-    let mut bytes = 0_usize;
+/// Calls `each` with each text of `entries`.
+pub(crate) fn each_text<T: WithTexts>(entries: &[T], mut each: impl FnMut(TextRange)) {
     for entry in entries {
         entry.with_texts(|range| {
-            bytes = bytes.saturating_add(range.len as usize);
+            each(range);
             range
         });
     }
+}
+
+/// The bytes of the texts of `entries`: what a copy of them adds to a buffer of texts.
+pub(crate) fn texts_of<T: WithTexts>(entries: &[T]) -> usize {
+    let mut bytes = 0_usize;
+    each_text(entries, |range| {
+        bytes = bytes.saturating_add(range.len as usize);
+    });
     bytes
 }
 

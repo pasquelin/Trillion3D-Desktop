@@ -61,8 +61,8 @@ pub fn cut_blocks(text: &str, out: &mut Blocks) {
     }
 }
 
-/// The end of the header of the text `bytes`, its schema directive included: the start of its first
-/// block, or the end of the text. The search stops there: no block after it is looked for.
+/// The end of the header of the text `bytes`, its schema directive included: the start of its
+/// first block, or the end of the text. The search stops there: no block after it is looked for.
 #[cfg(feature = "engine")]
 pub(crate) fn cut_header(bytes: &[u8]) -> usize {
     let (_, header_start) = schema_line(bytes);
@@ -106,8 +106,8 @@ pub(crate) fn last_block_start(text: &str) -> usize {
     last
 }
 
-/// The schema directive of the text `bytes`, its line break excluded, when it has one; and where the
-/// header starts, after it.
+/// The schema directive of the text `bytes`, its line break excluded, when it has one; and where
+/// the header starts, after it.
 fn schema_line(bytes: &[u8]) -> (Option<Range<usize>>, usize) {
     if !bytes.starts_with(SCHEMA_PREFIX.as_bytes()) {
         return (None, 0);
@@ -167,8 +167,10 @@ struct Texts<'b> {
     clear: usize,
     /// Where the last text of several lines ended, or where the walk began.
     last_end: usize,
-    /// Whether a basic, a literal text was met that never ends: none after it ends either.
-    endless: [bool; 2],
+    /// Whether a basic text was met that never ends: none after it ends either.
+    basic_endless: bool,
+    /// The same of a literal text.
+    literal_endless: bool,
 }
 
 impl<'b> Texts<'b> {
@@ -181,7 +183,8 @@ impl<'b> Texts<'b> {
             plain: start,
             clear: start,
             last_end: start,
-            endless: [false; 2],
+            basic_endless: false,
+            literal_endless: false,
         }
     }
 
@@ -262,12 +265,10 @@ impl<'b> Texts<'b> {
     fn text_end(&mut self, at: usize, quote: u8) -> usize {
         let basic = quote == b'"';
         let start = at + BASIC_TEXT.len();
-        let finder = if basic { &self.basic } else { &self.literal };
-        let [basic_endless, literal_endless] = &mut self.endless;
-        let endless = if basic {
-            basic_endless
+        let (finder, endless) = if basic {
+            (&self.basic, &mut self.basic_endless)
         } else {
-            literal_endless
+            (&self.literal, &mut self.literal_endless)
         };
         if *endless {
             return start;

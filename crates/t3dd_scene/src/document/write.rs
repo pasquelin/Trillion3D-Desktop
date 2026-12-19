@@ -48,10 +48,12 @@ pub struct DocumentWriter {
     spliced: String,
     /// The entry each comment of a component goes to (`NONE`: its header).
     places: Vec<u32>,
-    /// The blocks kept outside any object, by the object they follow, and whether written.
+    /// The blocks kept outside any object, by the object they follow: its identity, its rank
+    /// among its twins, the rank of the block.
     loose: Vec<(StableId, u32, u32)>,
     /// The objects of each identity written twice, met so far: the rank of the next twin.
     twins: FastMap<StableId, u32>,
+    /// Whether each of these blocks is written, by its rank.
     loose_written: Vec<bool>,
     /// Writes every block at the version of the code (`scene.save.migrate = all`); otherwise,
     /// a migrated block of an object not touched since the reading as the file had it.
@@ -140,8 +142,7 @@ impl DocumentWriter {
             }
             let left_out = only.is_some_and(|only| !only.get(at).copied().unwrap_or(true));
             if left_out {
-                let twin = self.twin_of(record);
-                self.loose_after(document, (record.id, twin), None);
+                self.loose_after(document, record, None);
             } else {
                 self.object(document, at, record, out, &mut written)?;
             }
@@ -272,8 +273,7 @@ impl DocumentWriter {
         }
         out.end_object();
         self.order_kept(document, kept, out);
-        let twin = self.twin_of(record);
-        self.loose_after(document, (record.id, twin), Some(out));
+        self.loose_after(document, record, Some(out));
         Ok(())
     }
 
@@ -289,16 +289,16 @@ impl DocumentWriter {
         twin
     }
 
-    /// Writes, after the tables of the object just written — its identity and its rank among
-    /// its twins, `place` —, the blocks kept outside any object that followed it in its file:
-    /// in the order they came; with no tree (`None`, an
-    /// object left out of the writing), marks them done, unwritten.
+    /// Writes, after the tables of the object just written, `record`, the blocks kept outside
+    /// any object that followed it in its file: in the order they came; with no tree (`None`,
+    /// an object left out of the writing), marks them done, unwritten.
     fn loose_after(
         &mut self,
         document: &Document,
-        place: (StableId, u32),
+        record: &ObjectRecord,
         mut out: Option<&mut SourceTree>,
     ) {
+        let place = (record.id, self.twin_of(record));
         let first = self
             .loose
             .partition_point(|&(after, twin, _)| (after, twin) < place);

@@ -770,9 +770,7 @@ impl Document {
 
     /// The key of `slot` in its file of origin.
     pub fn source_key(&self, slot: ObjectSlot) -> Option<&str> {
-        let record = self.record(slot)?;
-        let key = self.aux_of(record)?.source_key?;
-        Some(self.text(key))
+        self.source_key_at(self.at(slot)?)
     }
 
     /// The key of source of the live record `at`.
@@ -813,14 +811,8 @@ impl Document {
     pub(crate) fn hold_source_keys(&mut self) {
         self.source_keys.clear();
         for index in 0..self.aux.len() {
-            let Some(owner) = self.aux.get(index).map(|aux| aux.owner) else {
-                continue;
-            };
-            let held = self
-                .records
-                .get(owner as usize)
-                .is_some_and(|record| record.aux as usize == index);
-            if held {
+            // An entry without an object holds nothing.
+            if let Some(owner) = self.aux.get(index).map(|aux| aux.owner) {
                 self.hold_source_key(owner);
             }
         }

@@ -9,7 +9,7 @@ use core::fmt::Write as _;
 use t3dd_base::{BaseError, DECIMAL_64_BYTES, STABLE_ID_TEXT_BYTES};
 
 use crate::document::store::{
-    Document, KeyHolder, NONE, ObjectSlot, flag, id_text, source_key_hash,
+    Document, KeyHolder, NONE, ObjectAux, ObjectSlot, flag, id_text, source_key_hash,
 };
 use crate::identity::{
     LookupError, ObjectRef, PathSegments, path_segments, segment_is, write_segment,
@@ -149,30 +149,19 @@ impl Document {
     /// The objects whose key of source is `key`: one lookup by the hash of the key, and a walk
     /// of the auxiliary records only when several objects hold that hash.
     pub fn find_source_key<'d>(&'d self, key: &'d str) -> impl Iterator<Item = ObjectSlot> + 'd {
-        let holder = self.source_keys.get(&source_key_hash(key)).copied();
-        let one = match holder {
-            Some(KeyHolder::One(at)) => Some(at),
-            _ => None,
-        }
-        .filter(|&at| self.source_key_at(at) == Some(key))
-        .and_then(|at| self.slot_at(at));
-        let several = (holder == Some(KeyHolder::Several))
-            .then(|| {
-                self.aux.iter().enumerate().filter_map(move |(index, aux)| {
-                    self.step();
-                    let at = aux.owner;
-                    let own = self
-                        .records
-                        .get(at as usize)
-                        .is_some_and(|record| record.aux as usize == index);
-                    (own && self.source_key_at(at) == Some(key))
-                        .then(|| self.slot_at(at))
-                        .flatten()
-                })
-            })
-            .into_iter()
-            .flatten();
-        one.into_iter().chain(several)
+        let (one, several): (Option<ObjectSlot>, &[ObjectAux]) =
+            match self.source_keys.get(&source_key_hash(key)) {
+                Some(&KeyHolder::One(at)) => (self.slot_at(at), &[]),
+                Some(KeyHolder::Several) => (None, &self.aux),
+                None => (None, &[]),
+            };
+        let several = several.iter().filter_map(move |aux| {
+            self.step();
+            self.slot_at(aux.owner)
+        });
+        one.into_iter()
+            .chain(several)
+            .filter(move |&slot| self.source_key(slot) == Some(key))
     }
 
     /// Calls `each` with each record the path of `segments` names, by a walk of the hierarchy
@@ -327,12 +316,16 @@ const MAX_NUMBER_DIGITS: usize = DECIMAL_64_BYTES;
 mod tests {
     use t3dd_base::StableId;
 
+    use super::PATH_WINDOW;
+    use crate::document::{Document, DocumentError, DocumentKey, ObjectSlot};
+    use crate::identity::{LookupError, ObjectRef};
+
     #[test]
     fn a_path_of_another_document_finds_nothing_here() -> Result<(), DocumentError> {
         let own = DocumentKey(StableId::from_parts(1, 1));
         let mut document = Document::create(own);
         let slot = document.insert_object(StableId::from_parts(1, 2), None, None, Some("A"), "")?;
-        let path = |document| crate::identity::ObjectRef::Path {
+        let path = |document| ObjectRef::Path {
             document,
             path: "/A".to_owned(),
         };
@@ -341,13 +334,10 @@ mod tests {
         let other = DocumentKey(StableId::from_parts(1, 9));
         assert_eq!(
             document.resolve(&path(Some(other))),
-            Err(crate::identity::LookupError::NotFound)
+            Err(LookupError::NotFound)
         );
         Ok(())
     }
-
-    use super::PATH_WINDOW;
-    use crate::document::{Document, DocumentError, DocumentKey, ObjectSlot};
 
     /// A chain of `depth` objects named `n0` from the root down, its leaf, and its path.
     fn chain(depth: usize) -> Result<(Document, ObjectSlot, String), DocumentError> {

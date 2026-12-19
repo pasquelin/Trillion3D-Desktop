@@ -7,6 +7,7 @@
 
 use core::cmp::Reverse;
 use core::fmt::Write as _;
+use core::ops::Range;
 
 use t3dd_base::{ErrorCode, StableId};
 use t3dd_collections::{FastMap, FastSet};
@@ -611,11 +612,11 @@ impl Resolver {
         self.give_decoded(out);
         if !self.misses.is_empty() {
             out.decoded.reads += u64::try_from(self.misses.len()).unwrap_or(u64::MAX);
-            let read_whole = self.read_misses(context, out, None);
-            if !read_whole {
+            let count = self.misses.len();
+            if !self.read_misses(context, out, 0..count) && count > 1 {
                 // One text breaks the reading of all of them: each is read alone, so that only
                 // the one at fault is unreadable, and every one is kept, never read again.
-                for rank in 0..self.misses.len() {
+                for rank in 0..count {
                     let Some(&at) = self.misses.get(rank) else {
                         continue;
                     };
@@ -623,7 +624,7 @@ impl Resolver {
                         entry.key = None;
                         entry.state = OverrideState::Applied;
                     }
-                    self.read_misses(context, out, Some(at));
+                    self.read_misses(context, out, rank..rank + 1);
                 }
             }
         }
@@ -684,28 +685,22 @@ impl Resolver {
         }
     }
 
-    /// Reads the values of the overrides `misses` holds — only the one at `alone` when one is
-    /// given — through the reader of the format, in one text; whether the reader read it whole.
-    /// A text that cannot be read at all leaves its values undecoded, said by
-    /// `settle_decoded`.
+    /// Reads the values of the overrides `misses` holds at `ranks` through the reader of the
+    /// format, in one text; whether the reader read it whole. A text that cannot be read at all
+    /// leaves its values undecoded, said by `settle_decoded`.
     fn read_misses(
         &mut self,
         context: &ResolveContext<'_>,
         out: &mut Resolution,
-        alone: Option<u32>,
+        ranks: Range<usize>,
     ) -> bool {
         self.text.clear();
         self.text.push_str("format = \"");
         DocumentFormat::current(DocumentClass::Scene).write_text(&mut self.text);
         self.text.push_str("\"\nobject = [\n");
-        match alone {
-            Some(rank) => self.write_miss(context, out, rank),
-            None => {
-                for index in 0..self.misses.len() {
-                    if let Some(&rank) = self.misses.get(index) {
-                        self.write_miss(context, out, rank);
-                    }
-                }
+        for rank in ranks {
+            if let Some(&at) = self.misses.get(rank) {
+                self.write_miss(context, out, at);
             }
         }
         self.text.push_str("]\n");

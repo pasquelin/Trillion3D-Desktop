@@ -50,23 +50,19 @@ pub fn path_segments(path: &str) -> Result<PathSegments<'_>, BaseError> {
         expected: PATH_FORM,
     };
     let rest = path.strip_prefix(char::from(SEPARATOR)).ok_or(invalid)?;
-    let mut check = PathSegments {
+    let mut segments = PathSegments {
         rest,
         done: false,
         count: 0,
     };
-    let mut count = 0;
+    let mut check = segments.clone();
     while let Some(segment) = check.next_checked() {
         if segment?.is_empty() {
             return Err(invalid);
         }
-        count += 1;
+        segments.count += 1;
     }
-    Ok(PathSegments {
-        rest,
-        done: false,
-        count,
-    })
+    Ok(segments)
 }
 
 impl<'p> PathSegments<'p> {

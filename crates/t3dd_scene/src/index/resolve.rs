@@ -5,7 +5,7 @@ use core::fmt;
 use std::borrow::Cow;
 
 use t3dd_base::{ErrorCode, HasErrorCode, StableId};
-use t3dd_collections::FastMap;
+use t3dd_collections::{FastMap, FastSet};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::document::DocumentKey;
@@ -204,7 +204,7 @@ pub struct DocumentIndex {
     fold: String,
     /// The identities looked for by a hint whose file does not carry them: not read again
     /// until the next build.
-    missed: t3dd_collections::FastSet<(StableId, String)>,
+    missed: FastSet<(StableId, String)>,
 }
 
 impl DocumentIndex {
@@ -263,8 +263,9 @@ impl DocumentIndex {
     /// Records that the file `path` carries the identity `key`. A file recorded already, of
     /// the same identity, is not recorded twice.
     pub fn add(&mut self, path: &str, key: DocumentKey) {
+        let folded = self.first_folded(path);
         if self
-            .indexed_at(path)
+            .indexed_at(folded, path)
             .is_some_and(|at| self.key_at(at) == Some(key))
         {
             return;
@@ -280,17 +281,14 @@ impl DocumentIndex {
                 self.by_key.insert(key.0, at);
             }
         }
-        let mut fold = core::mem::take(&mut self.fold);
-        fold_path(path, &mut fold);
-        match self.folded.get(fold.as_str()).copied() {
+        match folded {
             Some(first) if self.path(first) != Some(path) => self.clashes.push((first, at)),
             Some(_) => {}
             None => {
-                // Copied only for a path not met before.
-                self.folded.insert(fold.clone(), at);
+                // Copied only for a path not met before: `first_folded` left it in `fold`.
+                self.folded.insert(self.fold.clone(), at);
             }
         }
-        self.fold = fold;
     }
 
     /// The count of files indexed.
@@ -407,9 +405,14 @@ impl DocumentIndex {
         let roots = core::mem::take(&mut self.roots);
         let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
         self.build(&roots, files);
+        let listed = to_u32(self.entries.len());
         for (_, (start, end)) in entries {
             let path = paths.get(start as usize..end as usize).unwrap_or_default();
-            if self.indexed_at(path).is_none()
+            // A path that folds as one the folders gave is that file, under a name a hint wrote
+            // otherwise: recorded again, it would be a duplicate of itself.
+            let folded = self.first_folded(path);
+            if folded.is_none_or(|first| first >= listed)
+                && self.indexed_at(folded, path).is_none()
                 && let Some(key) = self.key_of_file(files, path)
             {
                 self.add(path, key);
@@ -417,10 +420,10 @@ impl DocumentIndex {
         }
     }
 
-    /// The entries whose path folds as `path` does: the first, then those it clashes with.
-    fn folded_as(&mut self, path: &str) -> (Option<u32>, &Self) {
+    /// The first entry whose path folds as `path` does; the folded path is left in `fold`.
+    fn first_folded(&mut self, path: &str) -> Option<u32> {
         fold_path(path, &mut self.fold);
-        (self.folded.get(self.fold.as_str()).copied(), self)
+        self.folded.get(self.fold.as_str()).copied()
     }
 
     /// The entry `first` of a folded path, then those that clash with it.
@@ -433,18 +436,17 @@ impl DocumentIndex {
         first.into_iter().chain(others)
     }
 
-    /// The entry of the file `path`, written exactly so, when it is recorded.
-    fn indexed_at(&mut self, path: &str) -> Option<u32> {
-        let (first, index) = self.folded_as(path);
-        index
-            .with_clashes(first)
-            .find(|&at| index.path(at) == Some(path))
+    /// The entry of the file `path`, written exactly so, when it is recorded; `first` is the
+    /// one `first_folded` gives for it.
+    fn indexed_at(&self, first: Option<u32>, path: &str) -> Option<u32> {
+        self.with_clashes(first)
+            .find(|&at| self.path(at) == Some(path))
     }
 
     /// The entry of the file `path`, whatever the form of its accents, when it is recorded.
     fn indexed_as(&mut self, path: &str) -> Option<u32> {
-        let (first, index) = self.folded_as(path);
-        index.named(index.with_clashes(first), path)
+        let first = self.first_folded(path);
+        self.named(self.with_clashes(first), path)
     }
 
     /// The entry among `entries` whose path is `path`: the one written exactly so, else the
@@ -673,6 +675,38 @@ mod tests {
             Ok(DECOMPOSED)
         );
         assert_eq!((index.len(), index.duplicates().count()), (1, 0));
+    }
+
+    #[test]
+    fn a_file_known_by_another_case_of_its_name_is_one_file_once_read_again() {
+        // A system that ignores the case: the one file answers to both names.
+        let lower = "a.scene.toml";
+        let upper = "A.scene.toml";
+        let mut index = DocumentIndex::new();
+        let mut files = OneCase(scene(1));
+        index.build(&[""], &mut files);
+        files.0 = scene(2);
+        assert!(index.resolve(key(2), Some(upper), &mut files).is_ok());
+        // The old identity looked for reads the folders again: the file is there once.
+        assert!(index.resolve(key(1), None, &mut files).is_err());
+        assert_eq!(index.path_of(key(2)), Some(lower));
+        assert_eq!((index.len(), index.duplicates().count()), (1, 0));
+        assert_eq!(index.case_clashes().count(), 0);
+    }
+
+    /// The one file `a.scene.toml`, its text given, on a system that ignores the case.
+    struct OneCase(String);
+
+    impl DocumentFiles for OneCase {
+        fn list(&mut self, _root: &str, found: &mut dyn FnMut(&str)) {
+            found("a.scene.toml");
+        }
+
+        fn read_head(&mut self, path: &str, out: &mut String) -> bool {
+            out.clear();
+            out.push_str(&self.0);
+            path.eq_ignore_ascii_case("a.scene.toml")
+        }
     }
 
     #[test]

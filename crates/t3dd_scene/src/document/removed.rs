@@ -202,14 +202,11 @@ impl Removed {
     ) -> Result<usize, DocumentError> {
         let decl = types.decl(key)?;
         if let Some(index) = self.values.iter().position(|(known, _)| *known == key) {
-            let other = |column: &dyn DetachedColumn| {
+            if let Some((_, column)) = self.values.get_mut(index) {
                 let held = column.desc();
-                held.stable_name != decl.desc.stable_name || held.version != decl.desc.version
-            };
-            if let Some((_, column)) = self.values.get_mut(index)
-                && other(&**column)
-            {
-                *column = decl.detached();
+                if held.stable_name != decl.desc.stable_name || held.version != decl.desc.version {
+                    *column = decl.detached();
+                }
             }
             return Ok(index);
         }
@@ -309,8 +306,8 @@ impl Document {
     }
 
     /// Gives back to `slot` what a change of a component took away into `replaced`: kept
-    /// blocks, unknown fields, comments. An entry `slot` holds already — the same given back
-    /// twice — is not given again: a change took every entry of its kind away.
+    /// blocks, unknown fields, comments. The same given back twice changes nothing: `slot`
+    /// holds every entry of it already.
     pub fn restore_component(
         &mut self,
         slot: ObjectSlot,
@@ -318,16 +315,13 @@ impl Document {
     ) -> Result<(), DocumentError> {
         let at = self.writable(slot)?;
         let from = replaced.texts();
-        let aux = self
-            .records
-            .get(at as usize)
-            .and_then(|record| self.aux_of(record))
-            .copied()
-            .unwrap_or(ObjectAux::EMPTY);
+        let kept = slice(&self.kept, self.aux_range(slot, |aux| aux.kept));
+        let unknown = slice(&self.unknown, self.aux_range(slot, |aux| aux.unknown));
+        let comments = slice(&self.comments, self.aux_range(slot, |aux| aux.comments));
         let text = |range| text_in(&self.texts, range);
         let given = |range| text_in(from, range);
         let held_kept = |entry: &KeptEntry| {
-            slice(&self.kept, aux.kept).iter().any(|held| {
+            kept.iter().any(|held| {
                 held.reason == entry.reason
                     && held.version == entry.version
                     && text(held.type_name) == given(entry.type_name)
@@ -335,7 +329,7 @@ impl Document {
             })
         };
         let held_unknown = |entry: &UnknownEntry| {
-            slice(&self.unknown, aux.unknown).iter().any(|held| {
+            unknown.iter().any(|held| {
                 held.key == entry.key
                     && held.path == entry.path
                     && text(held.name) == given(entry.name)
@@ -343,16 +337,22 @@ impl Document {
             })
         };
         let held_comment = |entry: &CommentEntry| {
-            slice(&self.comments, aux.comments).iter().any(|held| {
+            comments.iter().any(|held| {
                 held.key == entry.key
                     && held.trailing == entry.trailing
                     && held.field.map(text) == entry.field.map(given)
                     && text(held.text) == given(entry.text)
             })
         };
-        let again = replaced.kept().iter().any(held_kept)
-            || replaced.unknown().iter().any(held_unknown)
-            || replaced.comments().iter().any(held_comment);
+        // Given back already only when every entry is there: one found alike by chance never
+        // loses the others.
+        let gives_some = !(replaced.kept().is_empty()
+            && replaced.unknown().is_empty()
+            && replaced.comments().is_empty());
+        let again = gives_some
+            && replaced.kept().iter().all(held_kept)
+            && replaced.unknown().iter().all(held_unknown)
+            && replaced.comments().iter().all(held_comment);
         if again {
             return Ok(());
         }

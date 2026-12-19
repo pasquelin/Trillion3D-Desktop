@@ -305,15 +305,15 @@ pub(crate) fn write_date_time(raw: &str, out: &mut String) {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "engine")]
+    use t3dd_base::test_support::Draws;
+
     #[test]
     fn a_date_starts_with_the_four_digits_of_its_year() {
         assert!(starts_as_date("1979-05-27"));
         assert!(!starts_as_date("abcd-ef"));
         assert!(!starts_as_date("-100-"));
     }
-
-    #[cfg(feature = "engine")]
-    use t3dd_base::test_support::Draws;
 
     #[cfg(feature = "engine")]
     fn shaped(formatted: &str) -> String {

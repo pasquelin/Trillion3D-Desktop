@@ -18,7 +18,7 @@ use t3dd_reflect::{
 };
 
 use crate::document::Document;
-use crate::document::compact::{WithTexts, moved};
+use crate::document::compact::{WithTexts, each_text, moved};
 use crate::document::error::DocumentError;
 use crate::document::referrers::refer_in;
 use crate::document::scratch::copy_over;
@@ -977,42 +977,9 @@ impl Document {
         });
         let outcome = if read_only {
             Err(DocumentError::ReadOnly)
-        } else if fits && let Err(error) = self.texts_fit(text.len()) {
-            // Every new key holds in the texts, checked once: none is refused half way.
-            Err(error)
         } else if fits {
-            'keys: {
-                // The new key takes the rank `place`; each sibling of the run keeps its rank.
-                for rank in 0..=sorted.len() {
-                    let range = keys.get(rank + 1).copied().unwrap_or_default();
-                    let new = text
-                        .get(range.0 as usize..range.1 as usize)
-                        .unwrap_or_default();
-                    if rank == place {
-                        out.clear();
-                        out.push_str(new);
-                        continue;
-                    }
-                    let sibling = if rank > place { rank - 1 } else { rank };
-                    let Some(&at) = sorted.get(sibling) else {
-                        continue;
-                    };
-                    if let Some(record) = self.records.get(at as usize).copied() {
-                        let start = to_u32(self.work.renewed_text.len());
-                        // The texts and the work buffers are apart: no copy of the key between.
-                        self.work
-                            .renewed_text
-                            .push_str(text_in(&self.texts, record.order));
-                        let end = to_u32(self.work.renewed_text.len());
-                        self.work.renewed.push((at, record.generation, start, end));
-                    }
-                    // Checked above: the texts hold every new key.
-                    if let Err(error) = self.put_order(at, new) {
-                        break 'keys Err(error);
-                    }
-                }
-                Ok(true)
-            }
+            self.put_spread(&sorted, place, (&text, &keys), out)
+                .map(|()| true)
         } else {
             Ok(false)
         };
@@ -1022,6 +989,48 @@ impl Document {
         self.work.spans = spans;
         self.work.spread_key = key;
         outcome
+    }
+
+    /// Gives each record of the run `sorted` its new key among those `keys` cuts in `text`, the
+    /// old one recorded for `renewed_order_keys`; the key of the rank `place`, a new child's,
+    /// written into `out`. Refused (`TextsFull`) before any change when the texts have no room
+    /// for the new keys.
+    fn put_spread(
+        &mut self,
+        sorted: &[u32],
+        place: usize,
+        (text, keys): (&str, &[(u32, u32)]),
+        out: &mut String,
+    ) -> Result<(), DocumentError> {
+        // Every new key holds in the texts, checked once: none is refused half way.
+        self.texts_fit(text.len())?;
+        // The new key takes the rank `place`; each sibling of the run keeps its rank.
+        for rank in 0..=sorted.len() {
+            let range = keys.get(rank + 1).copied().unwrap_or_default();
+            let new = text
+                .get(range.0 as usize..range.1 as usize)
+                .unwrap_or_default();
+            if rank == place {
+                out.clear();
+                out.push_str(new);
+                continue;
+            }
+            let sibling = if rank > place { rank - 1 } else { rank };
+            let Some(&at) = sorted.get(sibling) else {
+                continue;
+            };
+            if let Some(record) = self.records.get(at as usize).copied() {
+                let start = to_u32(self.work.renewed_text.len());
+                // The texts and the work buffers are apart: no copy of the key between.
+                self.work
+                    .renewed_text
+                    .push_str(text_in(&self.texts, record.order));
+                let end = to_u32(self.work.renewed_text.len());
+                self.work.renewed.push((at, record.generation, start, end));
+            }
+            self.put_order(at, new)?;
+        }
+        Ok(())
     }
 
     /// Whether `count` more objects fit in the table: the free slots, and the indices never
@@ -1277,17 +1286,14 @@ impl Document {
     /// Takes off the record `at` the blocks kept of the stable type name `name`, into
     /// `replaced`.
     pub(crate) fn drop_kept(&mut self, at: u32, name: &str, replaced: &mut Replaced) {
-        self.drop_entries(
+        let dropped = self.drop_entries(
             at,
             |texts, entry: &KeptEntry| text_in(texts, entry.type_name) == name,
-            |doc| {
-                (&mut doc.kept, doc.texts.as_str(), &mut doc.waste, |waste| {
-                    &mut waste.kept
-                })
-            },
+            |doc| (&mut doc.kept, doc.texts.as_str(), &mut doc.waste),
             (&mut replaced.kept, &mut replaced.texts),
             |aux| &mut aux.kept,
         );
+        self.waste.kept += dropped;
     }
 
     /// Takes off the record `at` the unknown fields of `key` — those inside its value, or
@@ -1299,59 +1305,47 @@ impl Document {
         within: Within,
         replaced: &mut Replaced,
     ) {
-        self.drop_entries(
+        let dropped = self.drop_entries(
             at,
             |_, entry: &UnknownEntry| {
                 entry.key == key && (within == Within::Block || !entry.path.is_empty())
             },
-            |doc| {
-                (
-                    &mut doc.unknown,
-                    doc.texts.as_str(),
-                    &mut doc.waste,
-                    |waste| &mut waste.unknown,
-                )
-            },
+            |doc| (&mut doc.unknown, doc.texts.as_str(), &mut doc.waste),
             (&mut replaced.unknown, &mut replaced.texts),
             |aux| &mut aux.unknown,
         );
+        self.waste.unknown += dropped;
     }
 
     /// Takes off the record `at` the comments of the block of `key`, into `replaced`.
     fn drop_comments(&mut self, at: u32, key: ComponentKey, replaced: &mut Replaced) {
-        self.drop_entries(
+        let dropped = self.drop_entries(
             at,
             |_, entry: &CommentEntry| entry.key == key,
-            |doc| {
-                (
-                    &mut doc.comments,
-                    doc.texts.as_str(),
-                    &mut doc.waste,
-                    |waste| &mut waste.comments,
-                )
-            },
+            |doc| (&mut doc.comments, doc.texts.as_str(), &mut doc.waste),
             (&mut replaced.comments, &mut replaced.texts),
             |aux| &mut aux.comments,
         );
+        self.waste.comments += dropped;
     }
 
     /// Takes off a list of the record `at` the entries `take` chooses (given the texts of the
-    /// document), into `out`: the list, the texts, the waste and its count of the list `list`
-    /// gives, its range in the record `range` gives.
+    /// document), into `out`: the list, the texts and the waste `list` gives, its range in the
+    /// record `range` gives. The count of entries taken off, dead room of that list.
     fn drop_entries<T: WithTexts>(
         &mut self,
         at: u32,
         take: impl Fn(&str, &T) -> bool,
-        list: impl FnOnce(&mut Self) -> (&mut Vec<T>, &str, &mut Waste, fn(&mut Waste) -> &mut usize),
+        list: impl FnOnce(&mut Self) -> (&mut Vec<T>, &str, &mut Waste),
         out: (&mut Vec<T>, &mut String),
         range: fn(&mut ObjectAux) -> &mut (u32, u32),
-    ) {
+    ) -> usize {
         let shared = self.shares_texts(at);
         let aux_at = self.records.get(at as usize).map_or(NONE, |r| r.aux);
         let Some(held) = self.aux.get_mut(aux_at as usize).map(|aux| *range(aux)) else {
-            return;
+            return 0;
         };
-        let (entries, texts, waste, dead) = list(self);
+        let (entries, texts, waste) = list(self);
         let end = take_entries(
             (entries, held),
             texts,
@@ -1359,10 +1353,10 @@ impl Document {
             out,
             |range| waste.let_go(shared, range),
         );
-        *dead(waste) += (held.1 - end) as usize;
         if let Some(aux) = self.aux.get_mut(aux_at as usize) {
             range(aux).1 = end;
         }
+        (held.1 - end) as usize
     }
 
     /// Frees the record `at`: its identity forgotten, its room dead, its slot given again with
@@ -1415,32 +1409,15 @@ impl Document {
             self.waste.texts += aux.source_key.map_or(0, |key| key.len as usize);
             // Its kept blocks, unknown fields and comments die with it, and their texts.
             let shared = record.has(flag::SHARED_TEXTS);
-            let Self {
-                kept: kept_list,
-                unknown: unknown_list,
-                comments: comments_list,
-                waste,
-                ..
-            } = self;
-            let kept = slice(kept_list, aux.kept);
-            let unknown = slice(unknown_list, aux.unknown);
-            let comments = slice(comments_list, aux.comments);
-            waste.kept += kept.len();
-            waste.unknown += unknown.len();
-            waste.comments += comments.len();
-            let mut let_go = |range| {
-                waste.let_go(shared, range);
-                range
-            };
-            for entry in kept {
-                entry.with_texts(&mut let_go);
-            }
-            for entry in unknown {
-                entry.with_texts(&mut let_go);
-            }
-            for entry in comments {
-                entry.with_texts(&mut let_go);
-            }
+            let kept = slice(&self.kept, aux.kept);
+            let unknown = slice(&self.unknown, aux.unknown);
+            let comments = slice(&self.comments, aux.comments);
+            self.waste.kept += kept.len();
+            self.waste.unknown += unknown.len();
+            self.waste.comments += comments.len();
+            each_text(kept, |range| self.waste.let_go(shared, range));
+            each_text(unknown, |range| self.waste.let_go(shared, range));
+            each_text(comments, |range| self.waste.let_go(shared, range));
             // The entry is emptied: a compaction walks the entries, and skips a dead one.
             if let Some(entry) = self.aux.get_mut(record.aux as usize) {
                 *entry = ObjectAux::EMPTY;
@@ -1647,26 +1624,13 @@ impl Document {
         let Some(aux) = self.aux.get(record.aux as usize).copied() else {
             return;
         };
-        let Self {
-            kept,
-            unknown,
-            comments,
-            waste,
-            ..
-        } = self;
-        let mut hold = |range| {
-            Waste::hold(waste, range);
-            range
-        };
-        for entry in slice(kept, aux.kept) {
-            entry.with_texts(&mut hold);
-        }
-        for entry in slice(unknown, aux.unknown) {
-            entry.with_texts(&mut hold);
-        }
-        for entry in slice(comments, aux.comments) {
-            entry.with_texts(&mut hold);
-        }
+        each_text(slice(&self.kept, aux.kept), |range| self.waste.hold(range));
+        each_text(slice(&self.unknown, aux.unknown), |range| {
+            self.waste.hold(range);
+        });
+        each_text(slice(&self.comments, aux.comments), |range| {
+            self.waste.hold(range);
+        });
     }
 
     /// Refused when the values of the type of `link` do not copy: tried once per type.
@@ -2159,24 +2123,16 @@ pub(crate) mod tests {
 
     #[test]
     fn a_text_that_would_end_past_4_gib_is_refused() {
+        use crate::document::store::range_after;
         let last = u32::MAX as usize;
-        let held = crate::document::store::range_after(last - 1, 1);
+        let held = range_after(last - 1, 1);
         assert_eq!(
             held.map(|range| (range.start, range.len)),
             Some((u32::MAX - 1, 1))
         );
-        assert!(
-            crate::document::store::range_after(last, 1).is_none(),
-            "one byte past"
-        );
-        assert!(
-            crate::document::store::range_after(1, last).is_none(),
-            "a long text past"
-        );
-        assert!(
-            crate::document::store::range_after(usize::MAX, 1).is_none(),
-            "no overflow"
-        );
+        assert!(range_after(last, 1).is_none(), "one byte past");
+        assert!(range_after(1, last).is_none(), "a long text past");
+        assert!(range_after(usize::MAX, 1).is_none(), "no overflow");
         assert_eq!(
             t3dd_base::HasErrorCode::code(&DocumentError::TextsFull),
             crate::format::codes::FILE_TOO_LARGE
@@ -2199,6 +2155,27 @@ pub(crate) mod tests {
             .copied()
             .ok_or("its room")?;
         assert_eq!(aux.kept.1 - aux.kept.0, 1, "the block once");
+        Ok(())
+    }
+
+    #[test]
+    fn an_entry_found_alike_never_loses_the_others_given_back() -> Outcome {
+        let (mut document, types, copy) = copied()?;
+        let mut replaced = Replaced::default();
+        document.set_component(copy, &types, &Thing { level: 1 }, &mut replaced)?;
+        // Another block taken away with it, its text its own.
+        let mut other = *replaced.kept.first().ok_or("the block taken")?;
+        other.text = TextRange {
+            start: to_u32(replaced.texts.len()),
+            len: 5,
+        };
+        replaced.texts.push_str("other");
+        document.restore_component(copy, &replaced)?;
+        replaced.kept.push(other);
+        document.restore_component(copy, &replaced)?;
+        let mut written = String::new();
+        crate::document::DocumentWriter::new().write_text(&document, &mut written)?;
+        assert!(written.contains("other"), "the other block is there");
         Ok(())
     }
 
