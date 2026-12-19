@@ -57,6 +57,8 @@ A script without a job is written exactly as before: older scripts read and writ
 - At its recorded steps (the default timing), each line is dated at its step. A game action
   (a command of play, such as a move of a player) waits on its track until that step, and
   applies there.
+- The steps of a script are those of the main track. A line of another track carries no
+  date: its game action applies at the next step of its own track.
 - The replay wakes one step before a line, so that the line reaches its track before its step
   begins. A game action that still comes late follows `command.play.late_policy`: by default
   it applies at the first step it can, and its answer says by how many steps (`late_by` in its
@@ -64,6 +66,8 @@ A script without a job is written exactly as before: older scripts read and writ
 - A call that the engine holds until its end (`frame.step`, which plays steps of a paused
   track) answers twice: first `pending`, then its end. The line of that call answers with the
   **end**, as the line of a job does.
+- A call that waits for an event (`event.read` or `job.wait` with `wait_ms`) answers
+  `pending` in a replay: the replay does not wait for it.
 - With `"timing":"asap"`, the lines carry no step: each one is given once the one before it
   answered.
 

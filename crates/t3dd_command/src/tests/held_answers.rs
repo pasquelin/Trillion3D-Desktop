@@ -1125,3 +1125,27 @@ fn a_replay_takes_the_final_answer_of_a_call_held() -> Outcome {
     run.end(&registry);
     Ok(())
 }
+
+/// Fixed (test): how long a line of the replay asks to wait for an event that never comes.
+const EVENT_WAIT_MS: u64 = 1_000;
+
+#[test]
+fn a_replay_never_waits_for_a_wait_of_its_own_source() -> Outcome {
+    let registry = registry()?;
+    // A read of events that waits for one: the gate leaves the wait on the source of the
+    // replay, which never serves it.
+    let script = crate::Script::parse(&format!(
+        "{SCRIPT_HEADER}\n{{\"call\":\"event.read\",\"args\":{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{EVENT_WAIT_MS}}},\"track\":0,\"tick\":0}}"
+    ))?;
+    let grants = crate::Grants::interface().grant_all();
+    let mut run = crate::ScriptRun::new(script, REPLAY_RUN, grants, true);
+    let _ = run.submit_due(&registry, TickIndex(0));
+    // Its `pending` is the result of its line: the replay ends, never waits for ever.
+    assert!(run.is_done());
+    assert!(!run.answers_awaited());
+    let results = run.results();
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(results[0].status, Status::Pending, "{:?}", results[0]);
+    run.end(&registry);
+    Ok(())
+}

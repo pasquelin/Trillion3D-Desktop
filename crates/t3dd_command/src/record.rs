@@ -1506,9 +1506,9 @@ impl ScriptRun {
     }
 
     /// Gives the calls due at `tick`, the step the main track plays next, to the queues of
-    /// their tracks: a game action is dated at its step, so a step already played gives it
-    /// late. Stops at a checkpoint due, which the host checks with `check`. Nothing while a line waits for a person, or a
-    /// line of end for the end of its job; the steps that pause lasted do not count, the lines
+    /// their tracks: a game action of the main track is dated at its step, so a step already
+    /// played gives it late. Stops at a checkpoint due, which the host checks with `check`.
+    /// Nothing while a line waits for a person, or a line of end for the end of its job; the steps that pause lasted do not count, the lines
     /// after it keep their recorded spacing.
     pub fn submit_due(
         &mut self,
@@ -1602,10 +1602,14 @@ impl ScriptRun {
                         continue;
                     }
                     let mut request = CallRequest::json(&call.name, &call.args).on(track);
-                    // At its recorded steps, a line is dated at its step (docs/design/
-                    // commandes.md §3.8.3, §3.16): a game action aims there whatever the step
-                    // the track plays when it is given. As soon as possible, it has no step.
+                    // At its recorded steps, a line of the main track is dated at its step
+                    // (docs/design/commandes.md §3.8.3, §3.16): a game action aims there
+                    // whatever the step the track plays when it is given. The steps of the
+                    // script are those of the main track: a line of another track, whose steps
+                    // count apart, takes the next step of its own track. As soon as possible, a
+                    // line has no step.
                     if !self.asap
+                        && track == TrackId::MAIN
                         && let Some(at) = call.tick
                     {
                         request = request.at(DateTarget::Tick(TickIndex(start.saturating_add(at))));
@@ -1623,7 +1627,9 @@ impl ScriptRun {
                         CallTicket::Queued(invocation) => {
                             self.await_call(invocation, rank, plays, None);
                         }
-                        CallTicket::Ready(envelope) if answer_to_come(&envelope) => {
+                        CallTicket::Ready(envelope)
+                            if answer_to_come(&mut self.source, &envelope) =>
+                        {
                             // A job started, or a call its handler holds: its final answer is
                             // the result of the line.
                             self.await_call(envelope.invocation, rank, plays, envelope.job);
@@ -1714,7 +1720,7 @@ impl ScriptRun {
         {
             self.end_pause();
         }
-        if answer_to_come(envelope) {
+        if answer_to_come(&mut self.source, envelope) {
             if let Some(job) = envelope.job {
                 self.waiting[at].job = Some(job);
             }
@@ -1974,9 +1980,24 @@ pub(crate) fn started_job(envelope: &Envelope) -> Option<JobId> {
 
 /// Whether `envelope` is a `pending` whose call answers again, finally: the first answer of a
 /// job, or that of a call its handler holds until its end (`answer_follows`). Neither is the
-/// result of a line of a replay.
-fn answer_to_come(envelope: &Envelope) -> bool {
-    envelope.status == Status::Pending && (envelope.job.is_some() || envelope.answer_follows)
+/// result of a line of a replay. A wait the gate left on `source`, the source of the replay
+/// (`CallSource::answers_later`), answers only through `Registry::service_waits`, which the
+/// replay never runs: its `pending` is the result of its line, and the wait is let go.
+fn answer_to_come(source: &mut CallSource, envelope: &Envelope) -> bool {
+    if envelope.status != Status::Pending {
+        return false;
+    }
+    if envelope.job.is_some() {
+        return true;
+    }
+    if !envelope.answer_follows {
+        return false;
+    }
+    if source.answers_later(envelope.invocation) {
+        source.drop_wait(envelope.invocation);
+        return false;
+    }
+    true
 }
 
 /// The token of the request of `envelope`, when it answers that its call waits for a person:

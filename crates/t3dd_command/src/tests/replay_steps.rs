@@ -60,3 +60,52 @@ fn a_replay_applies_each_line_at_its_recorded_step() -> Outcome {
     );
     Ok(())
 }
+
+/// Fixed (test): the steps the main track played before the replay, past those of the other.
+const MAIN_AHEAD: u64 = 64;
+
+#[test]
+fn a_line_of_another_track_takes_the_next_step_of_its_track() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let mut other = Track::open(&registry, TrackId::from_raw(1))?;
+    for _ in 0..MAIN_AHEAD {
+        main.step(&registry);
+    }
+    let script = format!(
+        "{SCRIPT_HEADER}\n\
+         {{\"call\":\"demo.move\",\"args\":{{\"dx\":1}},\"track\":1,\"tick\":{MOVE_AT}}}"
+    );
+    let args = serde_json::json!({ "script": script }).to_string();
+    let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
+    assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    // The steps of the script are those of the main track: the line is given at its step of
+    // the main track, never dated on the other, whose steps count apart.
+    let other_start = other.tick;
+    let mut answers = KeptAnswers::default();
+    let mut report = None;
+    for _ in 0..ROUNDS {
+        runner.run_once(&registry);
+        main.step(&registry);
+        other.step(&registry);
+        if let Some(envelope) = answers.take_final(&registry, pending.invocation) {
+            report = Some(envelope);
+            break;
+        }
+    }
+    let report = report.ok_or("a report")?;
+    let report = report
+        .result_as::<ScriptReport>()
+        .ok_or("the report")?
+        .clone();
+    assert_eq!(report.status, "done", "{report:?}");
+    let [applied] = applied_steps(&report)?[..] else {
+        return Err(format!("one line: {report:?}").into());
+    };
+    assert!(
+        applied <= other_start + MOVE_AT + 1,
+        "dated on the steps of the main track: {applied}, {report:?}"
+    );
+    Ok(())
+}
