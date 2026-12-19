@@ -441,6 +441,6 @@ promesse repasse par le mainteneur : statut `SOUMIS`, puis `VALIDÉ` (DEC-264).
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
 
-- Statut :
-- Date :
-- Décision et remarques :
+- Statut : VALIDÉ
+- Date : 2026-12-19
+- Décision et remarques : validé par délégation du mainteneur (« je te laisse les relire et confirmer qu'elles feront une app plus rapide et optimisée qu'Unreal avec les mêmes fonctionnalités », 2026-12-19). Relecture : fonctions face à Unreal, défauts D1 à D16, état de l'art vérifié sur internet ; aucun point grave.

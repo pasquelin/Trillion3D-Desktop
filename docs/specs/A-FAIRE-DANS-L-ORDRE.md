@@ -200,7 +200,7 @@
 ### P3
 - [ ] [`eclairage-et-matieres`](P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres) — spec `016-…` **RELUE** ; écarts du validateur global corrigés
 - [ ] [`ombres-ciel-et-image`](P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image) — spec `008-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`image-temporelle`](P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution) — spec `007-…` **RELUE** ; écarts du validateur global corrigés
+- [x] [`image-temporelle`](P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution) — spec `007-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 - [ ] [`niveaux-de-rendu`](P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu) — étude d'Unreal faite, réponses DEC-363 ; recherche en cours
 - [ ] [`lumiere-indirecte`](P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte) — étude d'Unreal faite, réponses DEC-364 ; recherche à faire
 ### P4
@@ -210,8 +210,8 @@
 - [ ] [`physique`](P5-physique/027-physique) — spec `009-…` **RELUE**, alignée sur `../Trillion3D-Physics` (DEC-362) ; seconde passe du validateur en cours
 ### P6
 - [ ] [`interface-en-jeu`](P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu) — spec réécrite `039-…` (DEC-356) **RELUE** ; l'ancien brouillon `001-…` à `023-…` est retiré par le lot qui repointe `tools/crates.tsv`, `16-decoupage-en-crates.md` et `crates/t3dd_ui/Cargo.toml` vers `039-…`
-- [ ] [`animation`](P6-monde-animation-audio-terrain-foules-film/019-animation) — spec `009-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`audio`](P6-monde-animation-audio-terrain-foules-film/020-audio) — spec `010-…` **RELUE** ; écarts du validateur global corrigés
+- [x] [`animation`](P6-monde-animation-audio-terrain-foules-film/019-animation) — spec `009-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
+- [x] [`audio`](P6-monde-animation-audio-terrain-foules-film/020-audio) — spec `010-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 - [ ] [`particules`](P6-monde-animation-audio-terrain-foules-film/026-particules) — spec `011-…` **RELUE** ; écarts du validateur global corrigés
 - [ ] [`terrain-et-vegetation`](P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation) — spec `020-…` **RELUE** ; écarts du validateur global corrigés
 - [x] [`sequenceur-et-film`](P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation) — spec `006-…` **RELUE** ; la navigation en sort (DEC-357), dossier à renommer — **VALIDÉE le 2026-12-19** par délégation du mainteneur
