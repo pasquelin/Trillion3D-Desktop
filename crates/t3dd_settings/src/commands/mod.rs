@@ -7,8 +7,9 @@
 //!   output of the pass, the compiler of the profiles, the files of the player to write and a
 //!   local source of calls. One pass of settings per service batch, one version at most.
 //! - **`SettingsCatalog`**, made once at the freeze: a copy of the index of the names and the
-//!   schema of every setting, in two forms. It holds no live value: what changes after the
-//!   freeze is read at S2.
+//!   schema of every setting, in two forms, drawn again when asked for after a change of a cap
+//!   (`setting.max_text_bytes`, `setting.max_list_items`). It holds no other live value: what
+//!   changes after the freeze is read at S2.
 //! - **The settings** `setting.*` the files and the profiles read (`FileSettings`,
 //!   `UserSettings`), declared by `declare_sets`.
 //! - **The topics** `setting.changed`, `setting.pending.changed`, `setting.file.changed`,

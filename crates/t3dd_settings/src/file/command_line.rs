@@ -763,6 +763,8 @@ mod tests {
                 fact_names::CPU_ALLOWED_UNITS,
                 FactValue::Unsigned(9_007_199_254_740_992),
             ),
+            // Past the exact floats: still a number, never the text of a file of the player.
+            (fact_names::CPU_ALLOWED_UNITS, FactValue::Unsigned(u64::MAX)),
             (fact_names::CPU_QUOTA, FactValue::Float(1.0)),
             (fact_names::CPU_QUOTA, FactValue::Float(0.1)),
             (fact_names::OS, FactValue::Text(Box::from("8"))),
