@@ -39,7 +39,12 @@ pub trait Reflect: std::any::Any + Send + Sync {
     fn type_desc(&self) -> &'static TypeDesc;
     fn field(&self, index: usize) -> Option<&dyn Reflect>;
     fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect>;
+    /// Une liste, un tableau ou une valeur optionnelle refusée reste comme elle était, à toute profondeur :
+    /// la valeur entière est vérifiée (`check_copy`) avant la première écriture.
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError>;
+    /// Dit si la copie serait acceptée, sans rien écrire. N'alloue rien, sauf pour essayer un élément
+    /// qui peut ne pas pouvoir être créé à neuf : l'essai se fait alors sur une valeur temporaire.
+    fn check_copy(&self, onto: Option<&dyn Reflect>) -> Result<(), ReflectError>;   // `None` : une valeur faite à neuf
     fn visit(&self, visitor: &mut dyn ValueVisitor);
 }
 pub trait ValueVisitor { /* begin/end composite, one method per scalar ValueKind, list items */ }
