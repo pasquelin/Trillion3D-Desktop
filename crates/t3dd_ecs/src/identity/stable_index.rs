@@ -68,3 +68,31 @@ impl StableIndex {
         crate::held::held_by_table(&self.entities)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A trim of the index takes, for the time of its move, a block no larger than what it gives
+    /// back, and moves nothing once no smaller block holds the identities.
+    #[test]
+    fn a_trim_takes_no_more_than_it_gives_back() -> Result<(), EcsError> {
+        let mut index = StableIndex::default();
+        let entity = |at: u32| EntityHandle::first_of(at);
+        let id = |at: u32| StableId::from_bits(u128::from(at) + 1);
+        for at in 0..5000 {
+            index.insert(id(at), entity(at))?;
+        }
+        for at in 700..5000 {
+            index.remove(id(at), entity(at));
+        }
+        let given = index.trim();
+        assert!(given > 0);
+        assert!(index.bytes() <= given, "{} for {given}", index.bytes());
+        let moved = t3dd_base::test_support::allocations_of!(|| assert_eq!(index.trim(), 0));
+        assert_eq!(moved, 0);
+        assert_eq!(index.len(), 700);
+        assert_eq!(index.find(id(699)), Some(entity(699)));
+        Ok(())
+    }
+}

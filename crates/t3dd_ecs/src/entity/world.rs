@@ -5708,12 +5708,17 @@ mod tests {
         let mut seed = 7;
         let mut draw = |most: u64| t3dd_base::mix::next(&mut seed) % most;
         let mut world = move_world()?;
+        let mut rules = *world.rules();
+        rules.facts.returns_to_system = true;
+        world.apply_rules(&rules)?;
+        assert!(world.rules().facts.returns_to_system);
         let keys: Vec<_> = [Spot::DECL, Weight::DECL]
             .iter()
             .filter_map(|decl| world.types().key_of_decl(decl))
             .collect();
         let walks = |world: &World| world.cells.stores.trim_walks.load(Ordering::Relaxed);
         let mut skipped = 0_u32;
+        let mut given = 0_u64;
         for _ in 0..ROUNDS {
             for _ in 0..draw(OPERATIONS) {
                 let keep = world.rules().chunk_spare_per_column;
@@ -5757,8 +5762,10 @@ mod tests {
             let mut report = t3dd_alloc::TrimReport::new();
             world.trim_after_store_nodes(t3dd_alloc::TrimScope::Pools, &mut report)?;
             skipped += u32::from(walks(&world) == before);
+            given += report.total_bytes();
             assert_eq!(given_by_a_walk(&mut world)?, 0, "a chunk kept");
         }
+        assert!(given > 0, "S5 gave chunks back at least once");
         assert!(
             skipped > 0,
             "S5 left the columns to the nodes at least once"
