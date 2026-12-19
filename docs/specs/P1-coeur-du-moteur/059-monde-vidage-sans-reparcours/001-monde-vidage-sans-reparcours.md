@@ -1,7 +1,7 @@
 # 059 — `ecs-vidage-sans-colonnes`
 
 - **Famille** : P1
-- **État** : PAS FAIT
+- **État** : FAIT
 - **Ce que c'est** : le vidage de S5 ne reparcourt pas ce que les nœuds des magasins ont vidé : World::trim gag
 
 ## La ligne du plan, telle qu'écrite
@@ -17,4 +17,4 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+`rapport.md`, dans ce dossier.

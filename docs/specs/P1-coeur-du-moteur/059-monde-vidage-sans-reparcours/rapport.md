@@ -4,7 +4,7 @@
 |---|---|
 | **Spec** | 059 (`001-monde-vidage-sans-reparcours.md`) |
 | **Date** | 2026-12-19 |
-| **Commit** | c5c49a33a (branche `lot/ecs-vidage-sans-colonnes`) |
+| **Commit** | 11a92f8bf, fusionné dans `develop` par 83fa518a1 (branche `lot/ecs-vidage-sans-colonnes`) |
 | **Machine de mesure** | aucune : aucun banc n'a tourné |
 
 ## 1. Résumé
@@ -14,7 +14,7 @@
 - S5 lit le nombre de magasins finis par les nœuds, pas la demande seule.
 - Si un nœud n'a pas fini son magasin dans ce lot, le vidage parcourt lui-même chaque magasin, une fois.
 - Aucun chiffre mesuré n'est publié.
-- Le contrôle complet (`tools/check.sh`) tourne à la fin du lot.
+- Le contrôle complet (`tools/check.sh`) passe, toutes étapes, le 2026-12-19, sur l'assemblage des cinq lots de la boucle d'image (e72a7aae2).
 
 ## 2. Ce que la spec demande et ce que le lot fait
 
@@ -52,7 +52,7 @@ Fichiers du lot : `crates/t3dd_ecs/src/entity/world.rs`, `deferred/nodes.rs`, `s
 |---|---|
 | Ses tests | écrits ; passent dans l'arbre du lot |
 | Aucun magasin parcouru deux fois | prouvé par les essais du compteur ; non mesuré en temps |
-| `tools/check.sh` | tourne à la fin du lot ; le résultat n'est pas écrit ici |
+| `tools/check.sh` | passe, toutes étapes, le 2026-12-19 (e72a7aae2) |
 
 Aucun banc n'a tourné. Le rapport ne donne aucun gain en millisecondes.
 
@@ -64,8 +64,8 @@ Aucun banc n'a tourné. Le rapport ne donne aucun gain en millisecondes.
 ## 6. Relectures complètes
 
 - Deux relectures sont dans l'historique (`9ac8fedd1`, `04b2129a7`). Elles ont corrigé la lecture des deux drapeaux, le contrat d'appel et un essai manquant.
-- La conformité relit le code final après ce rapport.
+- La conformité a relu le code final.
 
 ## 7. Prochaine étape proposée
 
-Le conducteur fusionne le lot dans `develop` après la conformité et le contrôle complet.
+Aucune pour ce lot : il est fusionné.
