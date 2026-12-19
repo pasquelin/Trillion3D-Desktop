@@ -5,10 +5,10 @@
 //! variable `T3DD_OPENING_SERIES` and its own process number in `T3DD_OPENING_PARENT` (a series
 //! left exported in a terminal makes no child): the child opens and closes once and says on its
 //! output its time, and the time the places of the boundary's table of the native objects took
-//! inside it to be written and closed (`t3dd_metal_bridge::take_table_time`, under the option `table-measure`
-//! of the dev-dependency): the allowance of `docs/design/gpu.md` amendment 33 line 6 (DEC-306),
-//! measured in the opening it is counted against, and bounded to the one part of the table that
-//! follows the capacity and is written; the rest of the table is not excused.
+//! inside it to be written and closed (`t3dd_metal_bridge::take_table_time`, under the option
+//! `table-measure` of the dev-dependency): the allowance of `docs/design/gpu.md` amendment 33
+//! line 6 (DEC-306), measured in the opening it is counted against, and bounded to the one part of
+//! the table that follows the capacity and is written; the rest of the table is not excused.
 
 use core::time::Duration;
 use std::process::Command;
