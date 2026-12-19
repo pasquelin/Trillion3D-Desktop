@@ -16,6 +16,8 @@
 //! `scene.reload`, docs/design/scene.md, lots L6 and L7): the editor then calls them.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 
@@ -245,8 +247,13 @@ impl SceneKeeper {
 
     /// A new document of identity `key`, no object in it, no file: the scene of example.
     pub(crate) fn begin(&mut self, key: StableId) {
+        self.forget();
         self.document = Some(Document::create(DocumentKey(key)));
-        self.file = None;
+    }
+
+    /// Forgets the document held, and what was read of it, as before the first opening.
+    fn forget(&mut self) {
+        (self.document, self.file) = (None, None);
         self.shown.clear();
         self.unnamed.clear();
     }
@@ -647,6 +654,38 @@ pub(crate) enum Job {
         /// The folder of the project the file must lie in, its links followed; none: any path.
         project: Option<PathBuf>,
     },
+    /// Forget the document held, that of a scene read and never shown: the next saving reads its
+    /// file first (`opened_from`). Nothing is answered.
+    Forget,
+}
+
+impl Job {
+    /// The number of the saving this job writes and its file; none for another job.
+    pub(crate) fn saving(&self) -> Option<(u64, &Path)> {
+        match self {
+            Self::Save { id, path, .. } => Some((*id, path)),
+            Self::Open { .. } | Self::Forget => None,
+        }
+    }
+
+    /// The file this job opens (none: the scene of example), and whether the opening forgets the
+    /// changes of the scene; none for another job.
+    pub(crate) fn opening(&self) -> Option<(Option<PathBuf>, bool)> {
+        match self {
+            Self::Open {
+                path, forgetting, ..
+            } => Some((path.clone(), *forgetting)),
+            Self::Save { .. } | Self::Forget => None,
+        }
+    }
+
+    /// The file the keeper of a new thread reads before this saving (`opened_from`); an opening
+    /// reads its own.
+    pub(crate) fn reads_first(&mut self, file: Option<(PathBuf, u64)>) {
+        if let Self::Save { opened_from, .. } = self {
+            *opened_from = file;
+        }
+    }
 }
 
 /// What the thread of the files of the scenes answers.
@@ -667,12 +706,25 @@ pub(crate) enum Answer {
 }
 
 /// The thread that reads and writes the files of the scenes, off the images, one job after the
-/// other in the order asked; `wake` wakes the loop of the window at each answer. It ends once
-/// what it was given is done, when this is let go: a saving asked is never cut.
+/// other in the order asked; `wake` wakes the loop of the window at each answer. When this is let
+/// go, it does the savings it was given, then ends: a saving asked is never cut; an opening that
+/// is not begun yet is given up, since no window reads its answer.
 pub(crate) struct SceneFiles {
     jobs: Option<Sender<Job>>,
     answers: Receiver<Answer>,
     thread: Option<JoinHandle<()>>,
+    /// What the thread and the window share: whether the window let go of it, and the savings
+    /// given and not yet written.
+    shared: Arc<FilesShared>,
+}
+
+/// What the thread of the files and the window share.
+#[derive(Debug, Default)]
+struct FilesShared {
+    /// Raised when the window lets go of the thread: an opening not begun is given up.
+    closing: AtomicBool,
+    /// The savings given to the thread and not yet written: the close waits for them alone.
+    savings: AtomicUsize,
 }
 
 impl SceneFiles {
@@ -680,56 +732,132 @@ impl SceneFiles {
     pub(crate) fn start(wake: impl Fn() + Send + 'static) -> std::io::Result<Self> {
         let (jobs, taken) = channel::<Job>();
         let (answer, answers) = channel::<Answer>();
+        let shared = Arc::new(FilesShared::default());
+        let ends = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
             .name(SCENE_FILES_THREAD.to_owned())
             .spawn(move || {
+                // The loop woken by a panic, after the way of the answers is let go (dropped in
+                // the reverse order): it reads the end of the thread ([`SceneFiles::take`]).
+                let _woken = WakeOnPanic(&wake);
+                let answer = answer;
                 let mut keeper = SceneKeeper::new();
                 while let Ok(job) = taken.recv() {
+                    let saving = job.saving().is_some();
+                    // The window gone: an opening is read by nobody, a saving still reaches the
+                    // disk.
+                    if !saving && ends.closing.load(Ordering::SeqCst) {
+                        continue;
+                    }
                     let answered = match keeper.as_mut() {
                         Ok(keeper) => run(keeper, job),
                         Err(why) => refused(job, why.clone()),
                     };
-                    if answer.send(answered).is_err() {
-                        return;
+                    let Some(answered) = answered else {
+                        continue;
+                    };
+                    // A window gone reads no answer: the savings after it are written all the same.
+                    let read = answer.send(answered).is_ok();
+                    // Counted down once its answer is given: none left, the close reads them all.
+                    if saving {
+                        ends.savings.fetch_sub(1, Ordering::SeqCst);
                     }
-                    wake();
+                    if read {
+                        wake();
+                    }
                 }
             })?;
         Ok(Self {
             jobs: Some(jobs),
             answers,
             thread: Some(thread),
+            shared,
         })
     }
 
-    /// Gives `job` to the thread; whether it took it.
-    pub(crate) fn give(&self, job: Job) -> bool {
-        self.jobs
-            .as_ref()
-            .is_some_and(|jobs| jobs.send(job).is_ok())
+    /// Gives `job` to the thread; given back when the thread is gone (a panic), so that it may
+    /// be given to another.
+    pub(crate) fn give(&self, job: Job) -> Result<(), Box<Job>> {
+        let Some(jobs) = self.jobs.as_ref() else {
+            return Err(Box::new(job));
+        };
+        let saving = job.saving().is_some();
+        // Counted before it is given: the thread counts it down once written.
+        if saving {
+            self.shared.savings.fetch_add(1, Ordering::SeqCst);
+        }
+        jobs.send(job).map_err(|refused| {
+            if saving {
+                self.shared.savings.fetch_sub(1, Ordering::SeqCst);
+            }
+            Box::new(refused.0)
+        })
     }
 
-    /// An answer of the thread, if one came.
-    pub(crate) fn take(&self) -> Option<Answer> {
-        self.answers.try_recv().ok()
+    /// An answer of the thread, if one came; `Err` once the thread ended on a panic and every
+    /// answer it gave is read (it ends otherwise only when this is let go).
+    pub(crate) fn take(&self) -> Option<Result<Answer, ()>> {
+        crate::answering::answer_of(&self.answers)
+    }
+
+    /// Lets go of the thread, once the savings it was given are written or refused, or at once when
+    /// the close `waits` for none: the answers it gave, in their order. A saving given and not
+    /// answered is lost (a panic), or not waited for.
+    pub(crate) fn end(mut self, waits: bool) -> Vec<Answer> {
+        self.let_go(waits);
+        self.answers.try_iter().collect()
+    }
+
+    /// The thread writes the savings it was given, gives up the openings not begun, then ends.
+    /// It is joined while a saving waits or is under way, so that it reaches the disk, unless the
+    /// close `waits` for none; else it is let go: a reading of a large scene under way never holds
+    /// the close.
+    fn let_go(&mut self, waits: bool) {
+        self.shared.closing.store(true, Ordering::SeqCst);
+        self.jobs = None;
+        let thread = self.thread.take();
+        if waits
+            && self.shared.savings.load(Ordering::SeqCst) > 0
+            && let Some(thread) = thread
+        {
+            let _ = thread.join();
+        }
+    }
+
+    /// Whether the thread ended, the way of its jobs gone.
+    #[cfg(test)]
+    pub(crate) fn ended(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
     }
 }
 
-impl Drop for SceneFiles {
-    /// The thread finishes what it was given, then ends; it is joined: a saving under way when
-    /// the editor closes reaches the disk.
+/// Wakes the loop with its `wake` as the thread of the files ends on a panic, never at its end
+/// otherwise: the loop reads that end at once, never at its next wake.
+struct WakeOnPanic<'w, W: Fn()>(&'w W);
+
+impl<W: Fn()> Drop for WakeOnPanic<'_, W> {
     fn drop(&mut self) {
-        self.jobs = None;
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        if std::thread::panicking() {
+            (self.0)();
         }
     }
 }
 
+impl Drop for SceneFiles {
+    fn drop(&mut self) {
+        self.let_go(true);
+    }
+}
+
 /// Plays `job` with `keeper`. A scene opened becomes the keeper's only once its world is made:
-/// an opening that fails leaves the document of the scene shown as it was.
-fn run(keeper: &mut SceneKeeper, job: Job) -> Answer {
-    match job {
+/// an opening that fails leaves the document of the scene shown as it was. None for a job that is
+/// not answered.
+fn run(keeper: &mut SceneKeeper, job: Job) -> Option<Answer> {
+    Some(match job {
+        Job::Forget => {
+            keeper.forget();
+            return None;
+        }
         Job::Open {
             path,
             key,
@@ -797,12 +925,14 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Answer {
                 written,
             }
         }
-    }
+    })
 }
 
-/// The answer to `job` when the thread could not make its keeper: `why`.
-fn refused(job: Job, why: String) -> Answer {
-    match job {
+/// The answer to `job` when the thread could not make its keeper: `why`. None for a job that is
+/// not answered.
+fn refused(job: Job, why: String) -> Option<Answer> {
+    Some(match job {
+        Job::Forget => return None,
         Job::Open {
             path, forgetting, ..
         } => Answer::Opened {
@@ -818,7 +948,7 @@ fn refused(job: Job, why: String) -> Answer {
             point,
             written: Err(why),
         },
-    }
+    })
 }
 
 #[cfg(test)]

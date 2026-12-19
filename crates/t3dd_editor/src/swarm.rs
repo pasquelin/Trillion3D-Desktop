@@ -477,6 +477,9 @@ type Reading = (
     &'static Identity,
 );
 
+/// The worlds made so far: the rank the next one is given ([`Swarm::birth`]).
+static BIRTHS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The world of the scene: its entities, the walks it runs at each step, and the count of its
 /// steps.
 pub(crate) struct Swarm {
@@ -514,6 +517,9 @@ pub(crate) struct Swarm {
     changes: u64,
     /// The names given, counted: what lists the entities by their names reads them again.
     renames: u64,
+    /// The rank of this world among those the editor made: a world made again is told apart from
+    /// the one before, whatever it holds and however it was edited.
+    birth: u64,
     /// The direction of the sun last sought (none: to seek again, after an edit of a sun).
     sun: Option<Option<Vec3>>,
     /// For the tests: the walks that sought the sun.
@@ -625,6 +631,7 @@ impl Swarm {
                 anchor: RateAnchor::at_birth(Rate::whole(rate_hz)),
                 steps: 0,
                 changes: 0,
+                birth: BIRTHS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 renames: 0,
                 sun: None,
                 #[cfg(test)]
@@ -690,6 +697,18 @@ impl Swarm {
         Ok(())
     }
 
+    /// Opens a step and never ends it: the world then refuses the next one, and a rate.
+    #[cfg(test)]
+    pub(crate) fn leave_step_open(&mut self) {
+        let step = VersionRange::after(self.world.version(), 1);
+        let time = StepTime {
+            tick: TickIndex(self.steps),
+            anchor: self.anchor,
+            variable_step: false,
+        };
+        assert!(self.world.open_step(step, time).is_ok());
+    }
+
     /// The length of a step of the world, in nanoseconds, and the rate the next step is
     /// numbered at.
     #[cfg(test)]
@@ -746,17 +765,20 @@ impl Swarm {
     /// (the view in space), whose time it counts.
     ///
     /// Cost: one step of the world, one walk that writes over every row that moves; the
-    /// drawing; four reads of the clock. No allocation once the walks have run once.
+    /// drawing; four reads of the clock. No allocation once the walks have run once. A step that
+    /// fails pauses the world, which is drawn all the same: what it holds can still be saved.
     pub(crate) fn step_and_draw(
         &mut self,
         draw: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
         let began = Instant::now();
-        if self.moving() {
-            self.step()?;
+        let played = if self.moving() { self.step() } else { Ok(()) };
+        if played.is_err() {
+            self.paused = true;
         }
         let stepped = Instant::now();
-        draw(self)?;
+        let drawn = draw(self);
+        played.and(drawn)?;
         let (step_time, draw_time) = (stepped - began, stepped.elapsed());
         self.all_step_time += step_time;
         self.all_draw_time += draw_time;
@@ -994,6 +1016,12 @@ impl Swarm {
         self.renames
     }
 
+    /// The rank of this world among those the editor made: another world, made again, has
+    /// another, whatever it holds.
+    pub(crate) fn birth(&self) -> u64 {
+        self.birth
+    }
+
     /// Makes an entity of `values`, at once; its handle.
     pub(crate) fn create(&mut self, values: &EntityValues) -> Result<EntityHandle, String> {
         let entity = create(&mut self.world, values)
@@ -1095,6 +1123,29 @@ pub(crate) fn test_id(rank: u64) -> StableId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A step that fails pauses the world, draws it all the same and says why; nothing it holds is
+    /// lost. The fault: the failure closed the editor, and the changes not saved were lost.
+    #[test]
+    fn a_step_that_fails_pauses_the_world_and_draws_it() {
+        let Ok(mut swarm) = Swarm::new(3, None) else {
+            panic!("a world of the test");
+        };
+        let entities = swarm.entities();
+        swarm.leave_step_open();
+        let mut drawn = 0;
+        let mut image = |swarm: &mut Swarm| {
+            swarm.step_and_draw(|_| {
+                drawn += 1;
+                Ok(())
+            })
+        };
+        assert!(image(&mut swarm).is_err(), "said");
+        assert!(swarm.paused(), "no step is tried at each image");
+        assert_eq!(image(&mut swarm), Ok(()));
+        assert_eq!(drawn, 2, "the view is drawn all the same");
+        assert_eq!(swarm.entities(), entities);
+    }
 
     #[test]
     fn the_swarm_moves_unless_paused() -> Result<(), String> {

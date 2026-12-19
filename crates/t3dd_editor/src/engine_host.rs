@@ -864,6 +864,12 @@ impl EngineHostLink {
         Self::open(Arc::clone(&self.commands), Arc::clone(&self.wake), None)
     }
 
+    /// The link of a window on `commands`, the registry of a host a test runs itself.
+    #[cfg(test)]
+    pub(crate) fn on(commands: Arc<Registry>) -> Result<Self, String> {
+        Self::open(commands, HostWake::new(), None)
+    }
+
     /// Calls `name` with the JSON `args`, never waiting: an answer ready now is given back, else
     /// it comes in the queue of the source of the window ([`Self::next_answer`]).
     pub(crate) fn call(&mut self, name: &str, args: &str) -> CallTicket {

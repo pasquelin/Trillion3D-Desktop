@@ -530,8 +530,8 @@ pub(crate) enum SettingsAsk {
     /// The technical name of a line put on the clipboard of the system, for a terminal (§3.5):
     /// the editor's own, asked of no host.
     CopyName(String),
-    /// The module of a line switched: reloaded, for a value that waits for it (`module.disable`,
-    /// then `module.enable`), or turned on (`module.enable`).
+    /// The module of a line switched: reloaded with those that require it, for a value that waits
+    /// for it (`module.disable`, then `module.enable` of each), or turned on (`module.enable`).
     Module(String, StateAct),
     /// What a dry run foresaw of a value that waited for Apply, forgotten with it: of a line, or
     /// of every line (Cancel).
@@ -1427,7 +1427,7 @@ impl Config {
                     };
                     (Control::Number(NumberField::new(0.0), spec), false)
                 }
-                Some(LineKind::Text) => (
+                Some(LineKind::Text | LineKind::WideWhole { .. }) => (
                     Control::Text(TextField::new(FieldKind::Text, "", TEXT_BYTES)),
                     false,
                 ),
@@ -8068,7 +8068,7 @@ mod tests {
                 (Some(LineKind::Bool), Control::Toggle(..))
                 | (Some(LineKind::Choice), Control::Choice(..))
                 | (Some(LineKind::Whole { .. }), Control::Number(..) | Control::SliderField(..))
-                | (Some(LineKind::Text), Control::Text(_))
+                | (Some(LineKind::Text | LineKind::WideWhole { .. }), Control::Text(_))
                 | (Some(LineKind::Other), Control::Readout(_)) => true,
                 (Some(LineKind::Decimal), Control::SliderField(..)) => bounded,
                 (Some(LineKind::Decimal), Control::Number(..)) => !bounded,

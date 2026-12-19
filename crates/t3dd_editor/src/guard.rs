@@ -760,7 +760,7 @@ const TEST_MODULES: [&str; 2] = ["#[cfg(test)]\nmod ", "#[cfg(all(test"];
 
 /// The texts that go to the terminal or to the journal of the events by a name a function gives
 /// them, never to the window, each with where it goes.
-const TEXTS_NOT_SHOWN: [(&str, &str); 20] = [
+const TEXTS_NOT_SHOWN: [(&str, &str); 21] = [
     (
         "trillion3d-editor-recent-projects 1",
         "a file: the first line of the file of the projects opened, what it is and its version",
@@ -834,6 +834,10 @@ const TEXTS_NOT_SHOWN: [(&str, &str); 20] = [
     (
         "Metal 4",
         "the terminal: the path of Metal of the last line of a measured run",
+    ),
+    (
+        "closed without waiting for it",
+        "the terminal and the journal: a saving not written as the editor closes",
     ),
 ];
 

@@ -63,11 +63,11 @@ pub(crate) trait Screen: Send + 'static {
     /// Presents `image`, of its size, into the image of the update; notes on `image` what the
     /// main thread needs to write there again. The queue busy ([`Shown::Busy`]), what it made is
     /// kept for [`Self::send_again`] or [`Self::put_off`].
-    fn show(&mut self, image: &mut Self::Image) -> Result<Shown, String>;
+    fn show(&mut self, image: &mut Self::Image) -> Result<Shown, Failure>;
 
     /// Sends again what [`Self::show`] made and the busy queue refused: the same commands, into
     /// the same image of the update, nothing made again.
-    fn send_again(&mut self, image: &mut Self::Image) -> Result<Shown, String>;
+    fn send_again(&mut self, image: &mut Self::Image) -> Result<Shown, Failure>;
 
     /// Gives up what the busy queue refused: the commands thrown away, and the images of the
     /// screen it holds let go, so that the next update presents into its own image, never into
@@ -81,6 +81,33 @@ pub(crate) trait Screen: Send + 'static {
     /// Takes back what it lent, as the main thread changed it; true when the image of the last
     /// update was let go with it (the surface made at a new size).
     fn take_back(&mut self, lent: Self::Lent) -> Result<bool, String>;
+}
+
+/// Why a screen could not present an image, a fault that ends its thread: what failed, and
+/// whether it failed in a submission, which may have taken and given back the token of the queue.
+/// A failure before any submission touched no token: the threads that wait for it are not woken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Failure {
+    message: String,
+    submitted: bool,
+}
+
+impl Failure {
+    /// A fault before the queue was asked anything: no token taken.
+    pub(crate) fn before_sending(message: String) -> Self {
+        Self {
+            message,
+            submitted: false,
+        }
+    }
+
+    /// A fault in or after a submission: the token may have been taken and given back.
+    pub(crate) fn in_sending(message: String) -> Self {
+        Self {
+            message,
+            submitted: true,
+        }
+    }
 }
 
 /// What became of an image the thread presented.
@@ -610,10 +637,13 @@ impl<I: Send + 'static> Turns<I> {
         let queue = &*ends.queue;
         let mut seen = queue.word();
         // A submission that failed may have taken and given back the token (a submission accepted,
-        // then a fault): the word is raised, so that no thread waits on it until its bound.
-        let given_back = |error: String| {
-            queue.give_back();
-            error
+        // then a fault): the word is raised, so that no thread waits on it until its bound. A
+        // fault before any submission gave no token back: no thread is woken to be refused again.
+        let given_back = |failure: Failure| {
+            if failure.submitted {
+                queue.give_back();
+            }
+            failure.message
         };
         let mut shown = screen.show(&mut frame.image).map_err(given_back)?;
         let give_way =
@@ -797,6 +827,8 @@ mod tests {
         panics: bool,
         /// Whether its submissions fail, a fault of the bridge.
         fails: bool,
+        /// Whether it fails before any submission, its device gone.
+        fails_before: bool,
         display_in: Duration,
         /// The image of the newest update, not taken; one taken and given back, held; one in
         /// commands the queue refused, kept.
@@ -832,6 +864,7 @@ mod tests {
                 slow: false,
                 panics: false,
                 fails: false,
+                fails_before: false,
                 display_in: TEST_WAIT_LIMIT,
                 link: None,
                 held: None,
@@ -916,7 +949,7 @@ mod tests {
             (!self.lent).then_some(self.extent)
         }
 
-        fn show(&mut self, image: &mut u8) -> Result<Shown, String> {
+        fn show(&mut self, image: &mut u8) -> Result<Shown, Failure> {
             let began = Instant::now();
             // Commands neither sent nor put off are thrown away: their image back, held.
             if let Some(kept) = self.kept.take() {
@@ -934,16 +967,26 @@ mod tests {
                 !self.panics,
                 "the screen of the test ends its thread on a panic"
             );
+            if self.fails_before {
+                return Err(Failure::before_sending(
+                    "the device of the test is gone".to_owned(),
+                ));
+            }
             if self.fails {
-                return Err("the submission of the test fails".to_owned());
+                return Err(Failure::in_sending(
+                    "the submission of the test fails".to_owned(),
+                ));
             }
             self.acquired_in = began.elapsed();
             self.made += 1;
             Ok(self.submit(*image, taken))
         }
 
-        fn send_again(&mut self, image: &mut u8) -> Result<Shown, String> {
-            let taken = self.kept.take().ok_or("nothing kept to send again")?;
+        fn send_again(&mut self, image: &mut u8) -> Result<Shown, Failure> {
+            let taken = self
+                .kept
+                .take()
+                .ok_or_else(|| Failure::before_sending("nothing kept to send again".to_owned()))?;
             Ok(self.submit(*image, taken))
         }
 
@@ -1787,6 +1830,29 @@ mod tests {
         };
         assert_eq!(waited, Waited::GivenBack);
         assert!(took < WOKEN_WITHIN, "it waited {took:?}");
+    }
+
+    /// The fault: a screen that failed before any submission (its device gone) raised the word as
+    /// a submission does: a thread that waited was woken to send again, refused once more by the
+    /// holder. The word stays; the thread that waits sleeps on.
+    #[test]
+    fn a_failure_before_any_sending_wakes_no_thread_for_the_token() {
+        let wait = Arc::new(TokenWait::new(TEST_WAIT_LIMIT));
+        let aside = waiting_aside(&wait);
+        assert!(until(|| wait.raised() == [true]), "a thread waits");
+        let seen = wait.word();
+        let mut bench = Bench::made(SMALL, Arc::clone(&wait), |screen| {
+            screen.fails_before = true;
+        });
+        assert_eq!(bench.handoff.post(1, SMALL), Ok(()));
+        bench.update();
+        assert!(
+            until(|| bench.handoff.follow(|_| Ok(())).is_err()),
+            "the thread failed"
+        );
+        assert_eq!(wait.word(), seen, "a token given back that nobody took");
+        wait.give_back();
+        assert!(matches!(aside.join(), Ok((Waited::GivenBack, _))));
     }
 
     /// A thread told to end while it waits for the token is woken, and ends at once.

@@ -1,0 +1,528 @@
+//! The thread of the files as the window follows it, found gone on a panic: each test plays the
+//! real thread, whose first wake panics once released, and says the fault it catches.
+
+use super::*;
+use crate::history::Point;
+use crate::swarm::{EntityValues, test_id};
+use crate::test_kit::{HostTestFolder, until};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+
+/// An opening of the scene of `path` (none: the example), `forgetting` the changes or not.
+fn opening(path: Option<&Path>, forgetting: bool) -> Job {
+    Job::Open {
+        path: path.map(Path::to_path_buf),
+        key: test_id(5),
+        most_bytes: u64::MAX,
+        boxes: 0,
+        rate_hz: 60,
+        forgetting,
+        project: None,
+    }
+}
+
+/// The saving `id` of the scene of example into `path`.
+fn saving(id: u64, path: &Path) -> Job {
+    Job::Save {
+        id,
+        path: path.to_path_buf(),
+        values: EntityValues::example(),
+        given: Vec::new(),
+        point: Point::Empty(0),
+        durable: false,
+        key: test_id(6),
+        opened_from: None,
+        project: None,
+    }
+}
+
+/// A thread that panics at its first wake, its first answer given, once `released` says so.
+fn failing(released: Receiver<()>) -> std::io::Result<SceneFiles> {
+    let wakes = AtomicU32::new(0);
+    SceneFiles::start(move || {
+        if wakes.fetch_add(1, Ordering::SeqCst) == 0 {
+            let _ = released.recv();
+            panic!("the thread of the test panics");
+        }
+    })
+}
+
+/// A thread that fails ([`failing`]) given `jobs`, and what releases it.
+fn given(jobs: Vec<Job>) -> (SceneThread, Sender<()>) {
+    let (release, released) = channel();
+    let mut thread = SceneThread::default();
+    let mut released = Some(released);
+    for job in jobs {
+        let start = || match released.take() {
+            Some(released) => failing(released),
+            None => panic!("the thread of the test is started once"),
+        };
+        assert!(thread.give(job, start).is_ok());
+    }
+    (thread, release)
+}
+
+/// Releases the thread and waits for its end, which nothing has found yet.
+fn ended(thread: &SceneThread, release: &Sender<()>) {
+    assert!(release.send(()).is_ok());
+    assert!(until(|| thread
+        .files
+        .as_ref()
+        .is_some_and(SceneFiles::ended)));
+}
+
+/// Releases the thread, and gives it an opening once it ended: it comes back.
+fn found_gone(thread: &mut SceneThread, release: &Sender<()>) {
+    ended(thread, release);
+    let start = || -> std::io::Result<SceneFiles> { panic!("no thread is started") };
+    assert!(matches!(
+        thread.give(opening(None, false), start),
+        Err(NotGiven::Gone(_))
+    ));
+}
+
+/// The answers until `count` came.
+fn answers(thread: &mut SceneThread, count: usize) -> Vec<Answer> {
+    let mut came = Vec::new();
+    assert!(until(|| {
+        while let Some(Ok(answer)) = thread.take() {
+            came.push(answer);
+        }
+        came.len() >= count
+    }));
+    came
+}
+
+/// A scene read, its answer not read yet, as the thread is found gone by the next job: the scene
+/// is still given to the window, before the answer of the next thread. The fault: it was dropped,
+/// its opening said refused.
+#[test]
+fn a_scene_read_before_the_thread_is_gone_is_still_opened() {
+    let folder = HostTestFolder::new(None);
+    let path = folder.project().join("Hall.scene.toml");
+    let (mut thread, release) = given(vec![opening(None, false)]);
+    found_gone(&mut thread, &release);
+    assert!(
+        thread
+            .give(saving(1, &path), || SceneFiles::start(|| {}))
+            .is_ok()
+    );
+    let came = answers(&mut thread, 2);
+    assert!(matches!(
+        came.as_slice(),
+        [
+            Answer::Opened { opened: Ok(_), .. },
+            Answer::Saved {
+                id: 1,
+                written: Ok(()),
+                ..
+            }
+        ]
+    ));
+}
+
+/// A scene saved under another name, its answer not read yet, as the thread is found gone: the next
+/// thread reads the file just written, and what waits for that saving still waits for it. The
+/// fault: the next thread read the file the scene had before.
+#[test]
+fn the_next_thread_reads_the_file_last_written() {
+    let folder = HostTestFolder::new(None);
+    let before = folder.project().join("Before.scene.toml");
+    let path = folder.project().join("Hall.scene.toml");
+    let (mut thread, release) = given(vec![saving(1, &path)]);
+    assert_eq!(thread.opened_from(Some(&before)), Some(before.clone()));
+    found_gone(&mut thread, &release);
+    assert_eq!(thread.opened_from(Some(&before)), Some(path.clone()));
+    let (mut count, mut last, mut after) = (1, Some((1, ())), Some((1, ())));
+    assert!(!thread.forget_lost(&mut count, &mut last, &mut after));
+    assert_eq!(count, 1, "its answer is still to be read");
+    assert!(last.is_some() && after.is_some());
+    assert!(matches!(
+        answers(&mut thread, 1).as_slice(),
+        [Answer::Saved { id: 1, .. }]
+    ));
+    assert_eq!(thread.opened_from(Some(&before)), Some(before));
+}
+
+/// Two savings held by a thread gone: what waits for them is forgotten and their loss is said; the
+/// saving asked since, given to the next thread, keeps what waits for it. The fault: everything
+/// that waited was forgotten, the scene left unsaved and open.
+#[test]
+fn a_thread_gone_forgets_only_the_savings_it_held() {
+    let folder = HostTestFolder::new(None);
+    let path = folder.project().join("Hall.scene.toml");
+    let (mut thread, release) = given(vec![
+        opening(None, false),
+        saving(1, &path),
+        saving(2, &path),
+    ]);
+    found_gone(&mut thread, &release);
+    let (mut count, mut last, mut after) = (2, Some((3, ())), Some((2, ())));
+    assert!(thread.forget_lost(&mut count, &mut last, &mut after));
+    assert_eq!(count, 0);
+    assert!(last.is_some(), "a saving asked after those it held");
+    assert!(after.is_none(), "a saving it held");
+}
+
+/// An opening held by a thread gone, never answered: the window is told it is refused, with what it
+/// was asked, however the end of the thread is found. The fault: nothing was said, and the changes
+/// asked to be forgotten stayed in the scene.
+#[test]
+fn an_opening_lost_with_its_thread_is_answered_refused() {
+    let folder = HostTestFolder::new(None);
+    let saved = folder.project().join("Hall.scene.toml");
+    let asked = folder.project().join("Attic.scene.toml");
+    for by_a_job in [true, false] {
+        let (mut thread, release) = given(vec![saving(1, &saved), opening(Some(&asked), true)]);
+        if by_a_job {
+            found_gone(&mut thread, &release);
+        } else {
+            assert!(release.send(()).is_ok());
+            assert!(until(|| thread
+                .files
+                .as_ref()
+                .is_some_and(SceneFiles::ended)));
+        }
+        assert!(matches!(
+            thread.take(),
+            Some(Ok(Answer::Saved { id: 1, .. }))
+        ));
+        if !by_a_job {
+            assert!(matches!(thread.take(), Some(Err(()))));
+        }
+        let Some(Ok(Answer::Opened {
+            path,
+            forgetting: true,
+            opened: Err(_),
+        })) = thread.take()
+        else {
+            panic!("the opening lost is refused");
+        };
+        assert_eq!(path.as_ref(), Some(&asked));
+        assert!(thread.take().is_none(), "said once");
+    }
+}
+
+/// A saving asked by a command the last boundary of the close plays, an opening asked with it: the
+/// saving is on the disk once the thread is let go, on a thread never started, and on one that
+/// ended on a panic. The fault: the window went with the saving asked and given to no thread.
+#[test]
+fn a_saving_asked_as_the_editor_closes_is_written() {
+    let folder = HostTestFolder::new(None);
+    let (gone, release) = given(vec![opening(None, false)]);
+    // Not found gone yet: the saving given comes back from it.
+    ended(&gone, &release);
+    for (name, thread) in [("Hall", SceneThread::default()), ("Attic", gone)] {
+        let path = folder.project().join(format!("{name}.scene.toml"));
+        let (mut host, mut session) = crate::test_kit::opened(0);
+        let args = serde_json::json!({ "path": path }).to_string();
+        let _answer = host.call_json("editor.scene.save_as", &args);
+        assert!(until(|| {
+            host.boundary(&mut session);
+            !session.editor.scene.save_asked.is_empty()
+        }));
+        session.editor.scene.open_asked = Some(None);
+        ClosingFiles::begin(&mut session, thread, || SceneFiles::start(|| {}));
+        assert_eq!(ClosingFiles::finish(&mut session), []);
+        assert!(session.editor.scene.open_asked.is_none());
+        assert!(path.is_file(), "{name}: the saving is lost");
+    }
+}
+
+/// A path no disk writes: its folder is a file.
+fn unwritable(folder: &HostTestFolder) -> PathBuf {
+    let file = folder.project().join("a-file");
+    assert!(std::fs::write(&file, b"").is_ok());
+    file.join("Hall.scene.toml")
+}
+
+/// A terminal saves the scene while the editor closes: it is answered once the file is written, or
+/// by why it could not be; the refusal is told at the end too. The fault: the terminal was told of
+/// a saving asked, and its refusal was read by nobody.
+#[test]
+fn a_saving_asked_as_the_editor_closes_is_answered_by_what_came_of_it() {
+    let folder = HostTestFolder::new(None);
+    let written = folder.project().join("Hall.scene.toml");
+    let refused = unwritable(&folder);
+    let (mut host, mut session) = crate::test_kit::opened(0);
+    ClosingFiles::begin(&mut session, SceneThread::default(), || {
+        SceneFiles::start(|| {})
+    });
+    let mut saved = |path: &Path| {
+        let args = serde_json::json!({ "path": path }).to_string();
+        let mut answer = host.call_json("editor.scene.save_as", &args);
+        assert!(until(|| {
+            host.boundary(&mut session);
+            answer = answer.take().or_else(|| host.answer());
+            answer.is_some()
+        }));
+        let Some(answer) = answer else {
+            panic!("the saving is answered");
+        };
+        answer.error.as_ref().map(|error| error.to_string())
+    };
+    assert_eq!(saved(&written), None);
+    assert!(written.is_file(), "answered before it is written");
+    let Some(error) = saved(&refused) else {
+        panic!("a saving refused by the disk is answered as done");
+    };
+    assert!(error.contains("not written"), "{error}");
+    assert_eq!(
+        session.editor.scene.save_file(),
+        Some(written.as_path()),
+        "the next saving aims at the file refused"
+    );
+    assert_eq!(session.editor.scene.file, Some(written), "the last written");
+    let told = ClosingFiles::finish(&mut session);
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].path, refused);
+    assert!(!told[0].why.is_empty(), "why");
+}
+
+/// The savings given before a close nothing can hold, one refused by the disk, one lost with its
+/// thread: each is told at the end. The fault: the answers of the thread were dropped unread.
+#[test]
+fn a_saving_given_before_the_close_and_refused_is_told() {
+    let folder = HostTestFolder::new(None);
+    let path = unwritable(&folder);
+    let (_host, mut session) = crate::test_kit::opened(0);
+    let mut thread = SceneThread::default();
+    assert!(
+        thread
+            .give(saving(1, &path), || SceneFiles::start(|| {}))
+            .is_ok()
+    );
+    session.editor.scene.saving = 1;
+    ClosingFiles::begin(&mut session, thread, || SceneFiles::start(|| {}));
+    let told = ClosingFiles::finish(&mut session);
+    assert_eq!(told.len(), 1);
+    assert_eq!((told[0].id, &told[0].path), (1, &path));
+    assert!(!told[0].why.is_empty(), "why");
+    let (gone, release) = given(vec![opening(None, false), saving(1, &path)]);
+    ended(&gone, &release);
+    session.editor.scene.saving = 1;
+    ClosingFiles::begin(&mut session, gone, || SceneFiles::start(|| {}));
+    let told = ClosingFiles::finish(&mut session);
+    assert_eq!(told.len(), 1, "a saving lost with its thread");
+    assert_eq!(session.editor.scene.saving, 0);
+}
+
+/// The window asked to close waits for the saving not answered: refused, it stays open with its
+/// changes; written, it closes; the scene changed meanwhile, it asks first, unless its call forgets
+/// the changes. The fault: the editor closed at once, and the refusal was lost with the changes.
+#[test]
+fn a_close_waits_for_the_savings_and_a_refusal_keeps_the_editor_open() {
+    use crate::closing::{CloseCall, CloseStep};
+    let by = t3dd_command::InvocationId::NONE;
+    let (forgets, unwaited) = (None, false);
+    let asked = Some(CloseCall {
+        by,
+        forgets,
+        unwaited,
+    });
+    let (mut host, mut session) = crate::test_kit::opened(0);
+    let editor = &mut session.editor;
+    assert_eq!(editor.close_step(), CloseStep::Stay, "not asked");
+    editor.close = asked;
+    editor.scene.saving = 1;
+    assert_eq!(editor.close_step(), CloseStep::Stay, "a saving waits");
+    editor.scene.saving = 0;
+    editor.save_refused();
+    assert_eq!(editor.close_step(), CloseStep::Stay, "a saving refused");
+    editor.close = asked;
+    assert_eq!(editor.close_step(), CloseStep::Exit, "every saving written");
+    let _answer = host.call_json("editor.entity.create", "{}");
+    assert!(until(|| {
+        host.boundary(&mut session);
+        session.editor.history.unsaved()
+    }));
+    let editor = &mut session.editor;
+    assert_eq!(editor.close_step(), CloseStep::Ask, "changed meanwhile");
+    assert_eq!(editor.close_step(), CloseStep::Stay, "asked once");
+    editor.close = Some(CloseCall {
+        by,
+        forgets: Some(editor.history.point()),
+        unwaited: true,
+    });
+    editor.scene.saving = 1;
+    assert_eq!(
+        editor.close_step(),
+        CloseStep::Exit,
+        "its changes forgotten"
+    );
+    // The person goes on working while the disk is waited for.
+    let forgotten = session.editor.history.point();
+    let _answer = host.call_json("editor.entity.create", "{}");
+    assert!(until(|| {
+        host.boundary(&mut session);
+        session.editor.history.point() != forgotten
+    }));
+    assert_eq!(
+        session.editor.close_step(),
+        CloseStep::Ask,
+        "a change made since the call is not one it forgets, a saving waited for or not"
+    );
+}
+
+/// The person closes without waiting for a disk that answers no more: the editor closes, and every
+/// saving not written is told. The fault: no way to close but to kill the editor.
+#[test]
+fn a_close_that_waits_for_none_ends_and_tells_what_is_not_written() {
+    let folder = HostTestFolder::new(None);
+    let path = folder.project().join("Hall.scene.toml");
+    // Held in the opening, the saving behind it, as by a disk.
+    let other = folder.project().join("Attic.scene.toml");
+    let (held, release) = given(vec![
+        opening(None, false),
+        saving(0, &other),
+        saving(2, &path),
+    ]);
+    let (_host, mut session) = crate::test_kit::opened(0);
+    session.editor.scene.saving = 2;
+    session.editor.scene.save_asked.push(SaveAsk {
+        id: 1,
+        path: path.clone(),
+        values: Vec::new(),
+        given: Vec::new(),
+        point: Point::Empty(0),
+    });
+    session.editor.close = Some(crate::closing::CloseCall {
+        by: t3dd_command::InvocationId::NONE,
+        forgets: None,
+        unwaited: true,
+    });
+    // Released in the end, so that a close that waits fails the test and never hangs it.
+    let (closed, wait) = channel::<()>();
+    let releaser = std::thread::spawn(move || {
+        let waited = wait.recv_timeout(std::time::Duration::from_secs(2));
+        let _ = release.send(());
+        waited
+    });
+    ClosingFiles::begin(&mut session, held, || panic!("no thread is started"));
+    let told = ClosingFiles::finish(&mut session);
+    drop(closed);
+    assert!(
+        matches!(releaser.join(), Ok(Err(RecvTimeoutError::Disconnected))),
+        "the close waited for the thread"
+    );
+    let named = told.iter().map(|refused| (refused.id, &refused.path));
+    let each = [(1, &path), (0, &other), (2, &path)];
+    assert!(named.eq(each), "each by its number and its file: {told:?}");
+    assert!(
+        told.iter().all(|refused| refused.why == UNWAITED),
+        "{told:?}"
+    );
+    assert!(!session.editor.scene.writing());
+}
+
+/// A saving lost with its thread as the editor closes: its caller is told. The fault: it was
+/// answered as written.
+#[test]
+fn a_saving_lost_with_its_thread_at_the_close_is_told_to_its_caller() {
+    let folder = HostTestFolder::new(None);
+    let path = folder.project().join("Hall.scene.toml");
+    let (gone, release) = given(vec![opening(None, false), saving(7, &path)]);
+    ended(&gone, &release);
+    let (_host, mut session) = crate::test_kit::opened(0);
+    session.editor.scene.saving = 1;
+    session.editor.scene.last_save = Some((7, path.clone()));
+    ClosingFiles::begin(&mut session, gone, || SceneFiles::start(|| {}));
+    assert!(ClosingFiles::write_now(&mut session, 7).is_some());
+    let told = ClosingFiles::finish(&mut session);
+    assert_eq!(told.len(), 1, "said once");
+    assert_eq!(told[0].path, path);
+}
+
+/// A scene read and never shown, its world refused: the next saving of the scene shown keeps what
+/// its own file holds. The fault: the thread kept the document of the other scene, and wrote it
+/// over the file of the one shown.
+#[test]
+fn a_scene_never_shown_is_not_written_over_the_one_shown() {
+    let folder = HostTestFolder::new(None);
+    let (mut _host, mut session) = crate::test_kit::opened(0);
+    let start = || SceneFiles::start(|| {});
+    let mut thread = SceneThread::default();
+    let [hall, attic] = ["Hall", "Attic"].map(|name| {
+        let path = folder.project().join(format!("{name}.scene.toml"));
+        assert!(thread.give(saving(1, &path), start).is_ok());
+        assert_eq!(answers(&mut thread, 1).len(), 1);
+        let text = crate::test_kit::text_of(&path);
+        assert!(std::fs::write(&path, format!("{text}\n# Of the {name}\n")).is_ok());
+        path
+    });
+    let rate = crate::test_kit::TEST_RATE_HZ;
+    for (path, shown) in [(&hall, true), (&attic, false)] {
+        assert!(thread.give(opening(Some(path), false), start).is_ok());
+        let Some(Answer::Opened {
+            opened: Ok(mut opened),
+            ..
+        }) = answers(&mut thread, 1).pop()
+        else {
+            panic!("the scene is read");
+        };
+        if !shown {
+            opened.swarm.leave_step_open();
+        }
+        let path = Some(path.clone());
+        let taken = crate::world_swap::scene_opened(&mut session, &mut thread, path, *opened, rate);
+        assert_eq!(taken.is_ok(), shown);
+    }
+    let mut values = Vec::new();
+    assert!(session.swarm.still_values(&mut values).is_ok());
+    let ask = SaveAsk {
+        id: 2,
+        path: hall.clone(),
+        values,
+        given: Vec::new(),
+        point: session.editor.history.point(),
+    };
+    let job = thread.save_job(&mut session, ask);
+    assert!(thread.give(job, start).is_ok());
+    assert!(matches!(
+        answers(&mut thread, 1).pop(),
+        Some(Answer::Saved {
+            written: Ok(()),
+            ..
+        })
+    ));
+    let text = crate::test_kit::text_of(&hall);
+    assert!(text.contains("# Of the Hall"), "{text}");
+    assert!(!text.contains("# Of the Attic"), "{text}");
+}
+
+/// A scene read and never shown while a saving given is not answered: the window waits for nothing,
+/// and reads the answer of that saving still. The fault: the thread was let go, waited for on the
+/// thread of the window, and its answers lost, the editor waiting for them for ever.
+#[test]
+fn a_document_forgotten_keeps_the_savings_and_their_answers() {
+    let folder = HostTestFolder::new(None);
+    let path = folder.project().join("Hall.scene.toml");
+    // Held after the opening, the saving behind it, as by a disk.
+    let (release, released) = channel::<()>();
+    let held = AtomicU32::new(0);
+    let start = move || {
+        SceneFiles::start(move || {
+            if held.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = released.recv_timeout(std::time::Duration::from_secs(2));
+            }
+        })
+    };
+    let mut thread = SceneThread::default();
+    assert!(thread.give(opening(None, false), start).is_ok());
+    let never = || -> std::io::Result<SceneFiles> { panic!("no thread is started") };
+    assert!(thread.give(saving(1, &path), never).is_ok());
+    thread.forget_document();
+    assert!(release.send(()).is_ok(), "the window waited for the thread");
+    assert!(matches!(
+        answers(&mut thread, 2).as_slice(),
+        [
+            Answer::Opened { .. },
+            Answer::Saved {
+                id: 1,
+                written: Ok(()),
+                ..
+            }
+        ]
+    ));
+    assert!(thread.given.is_empty());
+}

@@ -66,11 +66,14 @@ fn a_camera_drag_allocates_nothing_per_image() -> Result<(), String> {
                     );
                     assert!(moves.moved(at, Some(played)), "an image asked");
                 }
-                let Some(at) = moves.take() else {
+                let Some((at, folded)) = moves.take() else {
                     panic!("the last move of the image is played");
                 };
-                let action =
-                    super::camera_step(gesture, (played, at), SIZES, &session).now(&session.editor);
+                assert_eq!(folded, MOVES_AN_IMAGE, "every move is counted");
+                let (step, times) =
+                    super::camera_step(gesture, (played, at, folded), SIZES, &session);
+                assert_eq!(times, 1, "{gesture:?}: one call an image");
+                let action = step.now(&session.editor);
                 played = at;
                 let (name, waits) = super::send_action(
                     (&mut host, &mut log, &mut events),

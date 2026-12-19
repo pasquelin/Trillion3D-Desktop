@@ -429,7 +429,8 @@ pub(crate) enum StateNote {
 /// What the button of a note of the state of a value does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StateAct {
-    /// Reloads the module of the setting (`module.disable`, then `module.enable`).
+    /// Reloads the module of the setting with those that require it (`module.disable`, then
+    /// `module.enable` of each).
     ReloadModule,
     /// Turns the module of the setting on (`module.enable`).
     TurnOn,

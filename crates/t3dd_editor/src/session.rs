@@ -23,6 +23,7 @@ use t3dd_ecs::EntityHandle;
 use t3dd_engine::ProgramStep;
 use t3dd_reflect::Reflect;
 
+use crate::closing::{CloseCall, CloseStep};
 use crate::command;
 use crate::engine_host::HeldTrack;
 use crate::engine_settings::{EngineSettings, Refusal};
@@ -300,8 +301,10 @@ pub(crate) struct Editor {
     /// gives it its part, a press in a panel too, a press in the document takes it away. The
     /// buttons of the rails of its panels open show in the accent. The focus is no action.
     pub(crate) focused: Option<u8>,
-    /// Whether the window is asked to close.
-    pub(crate) closing: bool,
+    /// The call that asked the window to close, none while it stays open.
+    pub(crate) close: Option<CloseCall>,
+    /// The close asked is given up (`editor.app.cancel_close`): the window forgets what it held for it.
+    pub(crate) close_given_up: bool,
     /// A world of this many boxes in its swarm, asked of the window (which makes it on a thread
     /// of its own), and the one being made, if any.
     pub(crate) asked_world: Option<u64>,
@@ -372,6 +375,9 @@ pub(crate) struct SceneDocument {
     pub(crate) last_save: Option<(u64, std::path::PathBuf)>,
     /// The number the next saving asked is given: never twice, whatever was answered meanwhile.
     pub(crate) next_save: u64,
+    /// What writes the savings while the editor closes and nothing can keep it open, none before;
+    /// in a cell that lets the session be shared, taken out whole, never waited for.
+    pub(crate) at_close: Option<std::sync::Mutex<crate::scene_thread::ClosingFiles>>,
 }
 
 /// A saving asked by `editor.scene.save` or `editor.scene.save_as`, by its number: where, the
@@ -400,7 +406,13 @@ impl SceneDocument {
             saving: 0,
             last_save: None,
             next_save: 0,
+            at_close: None,
         }
+    }
+
+    /// Whether a saving is asked or given, and not answered yet.
+    pub(crate) fn writing(&self) -> bool {
+        self.saving > 0 || !self.save_asked.is_empty()
     }
 
     /// The file `editor.scene.save` writes into: that of the last saving asked while it waits,
@@ -703,7 +715,8 @@ impl Editor {
             history: History::new(depth),
             made: 0,
             focused: None,
-            closing: false,
+            close: None,
+            close_given_up: false,
             asked_world: None,
             making: None,
             settings_front: false,
@@ -769,6 +782,37 @@ impl Editor {
             "what is kept is given back at the opening only"
         );
         &mut self.kept
+    }
+
+    /// The saving `id` is written at `path`, as the scene stood at `point`: the last saving asked
+    /// alone makes the scene saved and `path` its file. Whether the scene shows another file.
+    pub(crate) fn saved(
+        &mut self,
+        id: u64,
+        path: &std::path::Path,
+        point: crate::history::Point,
+    ) -> bool {
+        let scene = &mut self.scene;
+        if scene.last_save.take_if(|(last, _)| *last == id).is_none() {
+            return false;
+        }
+        self.history.mark_saved(point);
+        let other = scene.file.as_deref() != Some(path);
+        if other {
+            scene.shows(Some(path.to_path_buf()));
+        }
+        other
+    }
+
+    /// A saving is refused or lost: the window asked to close stays open, with what it shows.
+    pub(crate) fn save_refused(&mut self) {
+        self.close = None;
+    }
+
+    /// What the window asked to close does now ([`crate::closing::close_step`]).
+    pub(crate) fn close_step(&mut self) -> CloseStep {
+        let unsaved = self.history.unsaved().then(|| self.history.point());
+        crate::closing::close_step(&mut self.close, self.scene.writing(), unsaved)
     }
 
     /// The entity chosen follows its new handle when a world made again carries its entities

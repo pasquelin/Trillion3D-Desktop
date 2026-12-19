@@ -446,12 +446,14 @@ pub struct TabCloseArgs {
     pub discard: bool,
 }
 
-/// The editor closed; `discard`, with the scene's changes not saved forgotten.
+/// The editor closed; `discard`, with the scene's changes not saved forgotten; `unwaited`, without
+/// waiting for the savings under way, which may then be lost.
 #[t3dd_command::command_args]
 #[reflect(name = "editor.close_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CloseArgs {
     pub discard: bool,
+    pub unwaited: bool,
 }
 
 /// A file of a scene, by its path (in the folder of the project when it is not absolute);
@@ -823,6 +825,9 @@ pub(crate) mod codes {
         /// A file of a scene out of the folder of the project open (`..` resolved; the thread of
         /// the files follows the links too).
         pub OUTSIDE_PROJECT = "editor.outside_project";
+        /// The scene could not be written, asked while the editor closes: told to the caller, who
+        /// has no log left to read.
+        pub NOT_WRITTEN = "editor.not_written";
     }
 
     /// The codes a write of a line of example answers with: no such line (or a setting of the
@@ -858,6 +863,7 @@ static REFUSALS: &[(&t3dd_base::ErrorCode, Label)] = &[
     (&codes::NO_FILE, Label::RefusedNoFile),
     (&codes::UNSAVED, Label::RefusedUnsaved),
     (&codes::OUTSIDE_PROJECT, Label::RefusedOutsideProject),
+    (&codes::NOT_WRITTEN, Label::RefusedNotWritten),
 ];
 
 /// The commands of the editor.
@@ -1397,16 +1403,24 @@ pub mod commands {
     /// Close the editor.
     ///
     /// Refused while the scene has changes not saved (`editor.unsaved`), unless `discard` asks to
-    /// forget them: the window asks the person first.
+    /// forget them: the window asks the person first. A saving asked before is waited for: refused
+    /// by the disk, the editor stays open and its log says why. `unwaited` closes without waiting
+    /// for it, for a disk that answers no more: the saving may be lost, and its changes, not saved
+    /// yet, ask for `discard` too. `editor.app.cancel_close` gives up a close that waits.
     #[command(name = "editor.app.close", effect = control, errors(codes::UNSAVED),
               example(args = "{}"))]
     pub(crate) fn app_close(
         args: &CloseArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let session = session(ctx)?;
-        kept_or_forgotten(&session.editor, args.discard)?;
-        session.editor.closing = true;
+        let by = ctx.site().invocation();
+        let editor = &mut session(ctx)?.editor;
+        kept_or_forgotten(editor, args.discard)?;
+        editor.close = Some(crate::closing::CloseCall {
+            by,
+            forgets: args.discard.then(|| editor.history.point()),
+            unwaited: args.unwaited,
+        });
         Ok(NoResult::default())
     }
     #[plan]
@@ -1415,6 +1429,24 @@ pub mod commands {
             kept_or_forgotten(&session.editor, args.discard)?;
         }
         Ok(Plan::default())
+    }
+
+    /// Give up the close of the editor.
+    ///
+    /// A close asked waits for the savings under way: the editor stays open, they go on.
+    #[command(name = "editor.app.cancel_close", effect = control, example(args = "{}"))]
+    pub(crate) fn app_cancel_close(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let editor = &mut session(ctx)?.editor;
+        editor.close = None;
+        editor.close_given_up = true;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn app_cancel_close_plan(args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        nothing(args)
     }
 
     /// Whether closing the tab `tab` closes the scene: the one rule the window asks by before it
@@ -1614,7 +1646,8 @@ pub mod commands {
     /// Asks the window to write the scene as it stands into `path`: the components of its
     /// entities that stay still (the boxes of the swarm, which move, are never written), read in
     /// one walk of the world, and the names given; their names are written in words by the thread
-    /// of the files, off the images.
+    /// of the files, off the images. While the editor closes, it is written before the answer,
+    /// which says why when it could not be (`editor.not_written`).
     fn save_into(
         session: &mut Session,
         path: std::path::PathBuf,
@@ -1639,6 +1672,12 @@ pub mod commands {
             given,
             point,
         });
+        if let Some(why) = crate::scene_thread::ClosingFiles::write_now(session, id) {
+            return Err(refuse(
+                &codes::NOT_WRITTEN,
+                t3dd_base::message!("the scene is not written: {why}", why = why),
+            ));
+        }
         Ok(SceneSaving { save: id })
     }
 
@@ -1648,7 +1687,8 @@ pub mod commands {
     /// all; once written, the scene shows no change not saved. Refused for a scene that has no
     /// file yet (`editor.no_file`): `editor.scene.save_as` names one.
     #[command(name = "editor.scene.save", effect = control,
-              errors(codes::NO_FILE, codes::MAKING), example(args = "{}"))]
+              errors(codes::NO_FILE, codes::MAKING, codes::NOT_WRITTEN),
+              example(args = "{}"))]
     pub(crate) fn scene_save(
         _args: &NoArgs,
         ctx: &mut ControlCtx<'_>,
@@ -1691,7 +1731,8 @@ pub mod commands {
     /// (`.scene.toml`) is added when it lacks. A file already there is replaced, whole or not at
     /// all.
     #[command(name = "editor.scene.save_as", effect = control,
-              errors(codes::NO_NAME, codes::MAKING, codes::OUTSIDE_PROJECT),
+              errors(codes::NO_NAME, codes::MAKING, codes::OUTSIDE_PROJECT,
+                     codes::NOT_WRITTEN),
               example(args = r#"{"path": "Scenes/Hall.scene.toml"}"#))]
     pub(crate) fn scene_save_as(
         args: &ScenePathArgs,
@@ -4478,10 +4519,7 @@ impl Action {
                 commands::CameraSpeedSetCommand::REF.name,
                 &SpeedArgs { speed },
             ),
-            Self::Quit => visit(
-                commands::AppCloseCommand::REF.name,
-                &CloseArgs { discard: false },
-            ),
+            Self::Quit => visit(commands::AppCloseCommand::REF.name, &CloseArgs::default()),
             Self::Undo => visit(commands::EditUndoCommand::REF.name, &none),
             Self::Redo => visit(commands::EditRedoCommand::REF.name, &none),
             Self::CreateBox => visit(commands::EntityCreateCommand::REF.name, &none),
@@ -4860,6 +4898,27 @@ impl Action {
             Self::Slide(right, up) => Self::Slide(cut(right), cut(up)),
             other => other,
         }
+    }
+
+    /// The step a gesture plays for `moves` moves of the pointer folded into it, and how many times:
+    /// once, unless a distance is past `most` metres ([`Self::within_travel`]); then in as many
+    /// equal steps as it takes, one for each move at most, as the moves played one by one would go:
+    /// a slow image goes as far as a fast one.
+    pub(crate) fn in_steps(self, most: f64, moves: u32) -> (Self, u32) {
+        let farthest = match self {
+            Self::Look(.., forward) => forward.abs(),
+            Self::Slide(right, up) => right.abs().max(up.abs()),
+            _ => 0.0,
+        };
+        let needed = (f64::from(farthest) / most).ceil();
+        let steps = needed.clamp(1.0, f64::from(moves.max(1)));
+        let part = |whole: f32| (f64::from(whole) / steps) as f32;
+        let step = match self {
+            Self::Look(across, up, forward) => Self::Look(part(across), part(up), part(forward)),
+            Self::Slide(right, up) => Self::Slide(part(right), part(up)),
+            other => other,
+        };
+        (step.within_travel(most), steps as u32)
     }
 
     /// The action as a key plays it: a step of the camera turned by `editor.key_turn` and
@@ -7096,6 +7155,12 @@ mod tests {
             let (name, refused) = host.play(action, false);
             assert!(refused.is_none(), "{name} taken");
         }
+        // Without limit of time: an interruption of a loaded machine never puts a call off to
+        // the next image.
+        host.set_budget(t3dd_command::BoundaryBudget {
+            budget_permille: 0,
+            ..host.budget()
+        });
         assert_eq!(host.boundary(&mut session), 4, "one image applies them all");
         let codes: Vec<_> = std::iter::from_fn(|| host.answer())
             .map(|envelope| envelope.error_code())
@@ -7133,6 +7198,12 @@ mod tests {
         for name in calls {
             assert!(host.call_json(name, "{}").is_none(), "{name} taken");
         }
+        // Without limit of time: an interruption of a loaded machine never puts a call off to
+        // the next image.
+        host.set_budget(t3dd_command::BoundaryBudget {
+            budget_permille: 0,
+            ..host.budget()
+        });
         assert_eq!(host.boundary(&mut session), 4, "one image applies them all");
         let codes: Vec<_> = std::iter::from_fn(|| host.answer())
             .map(|envelope| envelope.error_code())
@@ -8889,7 +8960,7 @@ mod tests {
                 );
             }
             session.editor.making = Some(1);
-            session.editor.closing = false;
+            session.editor.close = None;
         }
     }
 
@@ -10052,6 +10123,21 @@ mod capture_tests {
             PhysicalKey::Code(KeyCode::KeyQ),
         );
         assert_eq!(shortcuts.action_of(&marked_a.0, marked_a.1, command), None);
+    }
+
+    /// The moves of the pointer folded into one image go as far as played one by one, the farthest
+    /// the camera goes at once set low: none lost, none refused, never more calls than moves. The
+    /// fault: the moves of a slow image were cut to one step.
+    #[test]
+    fn the_moves_of_an_image_go_as_far_as_one_by_one() {
+        let slide = Action::Slide(-9.0, 3.0);
+        assert_eq!(slide.in_steps(10.0, 5), (slide, 1), "within it: one call");
+        assert_eq!(slide.in_steps(3.0, 5), (Action::Slide(-3.0, 1.0), 3));
+        assert_eq!(slide.in_steps(1.0, 5), (Action::Slide(-1.0, 0.6), 5));
+        let walk = Action::Look(0.4, 0.2, 4.0);
+        assert_eq!(walk.in_steps(2.0, 9), (Action::Look(0.2, 0.1, 2.0), 2));
+        let turn = Action::Camera(1.0, 2.0, 3.0);
+        assert_eq!(turn.in_steps(0.1, 5), (turn, 1), "no distance: whole");
     }
 
     /// A step of a gesture longer than the farthest the camera goes at once is cut there, so that

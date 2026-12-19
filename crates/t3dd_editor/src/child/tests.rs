@@ -505,3 +505,137 @@ fn a_program_that_said_nothing_is_quoted_by_its_status_alone() {
         "le programme s’est terminé en échec (exit status: 1 : the device would not open)"
     );
 }
+
+/// The fault: an editor killed while it made a test image left the folder of its images, a PNG and
+/// a journal, in the temporary folder for ever; nothing swept it. The first launch of the next
+/// editor takes the lock of its own folder, then removes the folders and locks left by editors no
+/// longer alive, never those of an editor that lives; its lock goes as it closes.
+#[test]
+fn the_first_launch_sweeps_the_folders_dead_editors_left() {
+    let folder = TestFolder::new("calibrator-sweep");
+    let named = |rest: &str| folder.path().join(format!("{FOLDER_PREFIX}{rest}"));
+    let make = |path: &Path| {
+        if let Err(error) = std::fs::create_dir_all(path) {
+            panic!("a folder of the test: {error}");
+        }
+        if let Err(error) = std::fs::write(path.join(IMAGE_FILE), b"left") {
+            panic!("a file of the test: {error}");
+        }
+    };
+    // An editor killed: its folder, its lock let go.
+    let dead = named("101");
+    make(&dead);
+    let dead_lock = lock_beside(&dead);
+    if let Err(error) = std::fs::write(&dead_lock, b"") {
+        panic!("a lock of the test: {error}");
+    }
+    // An editor killed before the lock was written beside its folder: the folder alone.
+    let older = named("102");
+    make(&older);
+    // An editor that lives: its lock held.
+    let alive = named("103");
+    make(&alive);
+    let Some(alive_held) = take_lock(&lock_beside(&alive)) else {
+        panic!("the lock of the editor that lives is taken");
+    };
+    // An editor killed once its lock was made, its folder not: the lock alone, older than the
+    // editor that sweeps. Never taken here: a program another test spawns at that moment would
+    // hold it an instant more.
+    let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+    let alone = lock_beside(&named("105"));
+    let aged = std::fs::File::create(&alone).and_then(|lock| lock.set_modified(an_hour_ago));
+    assert!(aged.is_ok(), "a lock of the test: {aged:?}");
+    // The same, held by an editor that lives.
+    let alone_held = lock_beside(&named("106"));
+    let Some(alone_alive) = take_lock(&alone_held) else {
+        panic!("a lock of the test is taken");
+    };
+    assert!(alone_alive.set_modified(an_hour_ago).is_ok());
+    let program = script(folder.path(), "image", "exit 1");
+    let (mut children, _) = children(program, folder.path());
+    // An editor at its first launch: its lock made, not taken yet, its folder not made.
+    let starting_lock = lock_beside(&named("104"));
+    // Dated past the opening by hand: the clock of the files of a system may lag behind the one
+    // the editor reads.
+    let in_an_hour = std::time::SystemTime::now() + Duration::from_secs(3600);
+    let started =
+        std::fs::File::create(&starting_lock).and_then(|lock| lock.set_modified(in_an_hour));
+    assert!(started.is_ok(), "a lock of the test: {started:?}");
+    launch_at(&mut children, (1, 1), BackendChoice::Reference);
+    let _came = delivered(&mut children);
+    assert!(!alone.exists(), "a lock left alone by a dead editor stays");
+    assert!(
+        alone_held.exists(),
+        "the lock of an editor that lives is removed"
+    );
+    let own_lock = lock_beside(&folder.path().join("images"));
+    assert!(own_lock.exists(), "the lock of its own folder is held");
+    assert!(
+        !dead.exists() && !dead_lock.exists(),
+        "the folder of a dead editor is left"
+    );
+    assert!(!older.exists(), "a folder without its lock is left");
+    assert!(
+        alive.exists(),
+        "the folder of an editor that lives is removed"
+    );
+    assert!(lock_beside(&alive).exists());
+    assert!(
+        starting_lock.exists(),
+        "the lock of an editor that starts is removed"
+    );
+    drop(children);
+    assert!(!own_lock.exists(), "its lock outlives the editor");
+    drop((alive_held, alone_alive));
+}
+
+/// The fault: a lock removed by a sweep then made again by another editor within one tick of the
+/// clock bore the same dates, and was taken for the one held: two editors each believed they held
+/// it.
+#[test]
+fn a_lock_made_again_with_the_same_dates_is_another() {
+    let folder = TestFolder::new("calibrator-lock-dates");
+    let path = folder.path().join("held");
+    let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+    // The date of the making follows, on macOS, a date of writing set before it.
+    let made = || match std::fs::File::create(&path)
+        .and_then(|lock| lock.set_modified(an_hour_ago).map(|()| lock))
+    {
+        Ok(lock) => lock,
+        Err(error) => panic!("a lock of the test: {error}"),
+    };
+    let held = made();
+    assert!(still_named(&held, &path));
+    assert!(std::fs::remove_file(&path).is_ok());
+    assert!(!still_named(&held, &path), "removed");
+    let again = made();
+    assert!(!still_named(&held, &path), "made again by another editor");
+    assert!(still_named(&again, &path));
+}
+
+/// The fault: the first launch could not make the lock of the folder of its images, and the editor
+/// kept that failure for its whole life: its folder stood without a lock, for the next editor to
+/// sweep while it worked. The next launch takes the lock again, then sweeps.
+#[test]
+fn a_lock_not_taken_by_the_first_launch_is_taken_by_the_next() {
+    let folder = TestFolder::new("calibrator-lock-again");
+    let own_lock = lock_beside(&folder.path().join("images"));
+    let dead = folder.path().join(format!("{FOLDER_PREFIX}101"));
+    // A folder stands where the lock goes: it cannot be made.
+    for made in [&own_lock, &dead] {
+        if let Err(error) = std::fs::create_dir_all(made) {
+            panic!("a folder of the test: {error}");
+        }
+    }
+    let program = script(folder.path(), "image", "exit 1");
+    let (mut children, _) = launched_once(program, folder.path());
+    let _came = delivered(&mut children);
+    assert!(dead.exists(), "swept without its lock");
+    if let Err(error) = std::fs::remove_dir(&own_lock) {
+        panic!("the folder in the way of the lock: {error}");
+    }
+    launch_at(&mut children, (1, 2), BackendChoice::Reference);
+    let _came = delivered(&mut children);
+    assert!(!dead.exists(), "the next launch took the lock and swept");
+    assert!(own_lock.is_file(), "the lock of its own folder is held");
+}

@@ -565,6 +565,7 @@ setting editor.engine_host.events_per_read
 setting editor.engine_host.restart_wait_factor
 setting editor.engine_host.start_wait_ms
 setting editor.engine_host.stop_margin_ms
+setting editor.engine_host.switch_poll_ms
 setting editor.font.path
 setting editor.growth
 setting editor.history.depth
@@ -599,6 +600,7 @@ setting editor.readout.per_image
 setting editor.readout.period_ms
 setting editor.recent_projects_most
 setting editor.scene_file.ask_on_close
+setting editor.scene_file.close_notice_ms
 setting editor.scene_file.durable
 setting editor.scene_file.most_bytes
 setting editor.scene_file.most_listed

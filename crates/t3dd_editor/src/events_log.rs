@@ -256,8 +256,9 @@ fn end_moves(open: &mut Open, wait: RoomWait) {
 /// Writes `fact` into a free room of the ring of `open`, the milliseconds since the opening first,
 /// and hands it to the thread of the journal. Every room out, the line is counted lost, and the
 /// next line written says how many were; waiting `UntilFree`, it waits for a room instead, and
-/// the line is lost with the thread of the journal gone (its disk failed). The
-/// hand-over to the thread never waits ([`write_into`]): a line it cannot take is kept spare.
+/// the line is lost with the thread of the journal gone (its disk failed). While the editor runs,
+/// the hand-over to the thread never waits ([`write_into`]): a line it cannot take is kept spare;
+/// at the closing, it waits for a place, so that the last lines are written.
 ///
 /// Cost: one receive, the line written into its room, one send. No allocation; no wait unless
 /// `UntilFree`.
@@ -268,16 +269,17 @@ fn send(open: &mut Open, fact: fmt::Arguments<'_>, wait: RoomWait) {
         RoomWait::UntilFree => open.free.recv().ok(),
     });
     match room {
-        Some(room) => write_into(open, room, fact),
+        Some(room) => write_into(open, room, fact, wait),
         None => open.lost += 1,
     }
 }
 
 /// Writes `fact` into `room`, after the count of the lines lost if some were, and hands it to the
-/// thread of the journal.
+/// thread of the journal; the way of the lines full, it waits for a place as `wait` says (at the
+/// closing only).
 ///
-/// Cost: the line written into its room, one send. No allocation, no wait.
-fn write_into(open: &mut Open, mut room: Room, fact: fmt::Arguments<'_>) {
+/// Cost: the line written into its room, one send. No allocation; no wait unless `UntilFree`.
+fn write_into(open: &mut Open, mut room: Room, fact: fmt::Arguments<'_>, wait: RoomWait) {
     *room = StackText::new();
     let ms = since(open.started);
     if open.lost > 0 {
@@ -299,10 +301,18 @@ fn write_into(open: &mut Open, mut room: Room, fact: fmt::Arguments<'_>) {
     let left = (LINE_BYTES - 1).saturating_sub(room.as_str().len());
     let _ = write!(Within(&mut room, left), "{ms:>10.1} {fact}");
     let _ = room.write_str("\n");
-    if let Err(
-        TrySendError::Full(Message::Line(room)) | TrySendError::Disconnected(Message::Line(room)),
-    ) = open.out.try_send(Message::Line(room))
-    {
+    let refused = match wait {
+        RoomWait::Never => match open.out.try_send(Message::Line(room)) {
+            Err(TrySendError::Full(message) | TrySendError::Disconnected(message)) => Some(message),
+            Ok(()) => None,
+        },
+        RoomWait::UntilFree => open
+            .out
+            .send(Message::Line(room))
+            .err()
+            .map(|error| error.0),
+    };
+    if let Some(Message::Line(room)) = refused {
         // The way of the lines full, or its thread ended (its disk failed): the line is lost, its
         // room kept, and what it said was lost is counted again for the next line.
         open.spare = Some(room);
@@ -502,6 +512,53 @@ mod tests {
             "{text}"
         );
         assert_eq!(open.lost, 0);
+    }
+
+    /// The fault: at the closing, the way of the lines full (the rows of the menu, a slow disk),
+    /// the last lines were kept spare and never handed over: the end of the journal was missing.
+    /// At the closing, a line waits for a place on the way.
+    #[test]
+    fn a_line_at_the_closing_waits_for_a_place_on_the_way() {
+        let (out, lines) = sync_channel::<Message>(1);
+        let (given_back, free) = sync_channel::<Room>(1);
+        let mut open = Open {
+            started: Instant::now(),
+            out,
+            free,
+            writer: None,
+            moves: None,
+            lost: 0,
+            spare: None,
+            rows_lost: Arc::new(AtomicU64::new(0)),
+        };
+        assert!(given_back.try_send(Box::new(StackText::new())).is_ok());
+        // The way full: a row of the menu waits on it.
+        assert!(
+            open.out
+                .try_send(Message::Row(0.0, StackText::of(&"0.1")))
+                .is_ok()
+        );
+        // The thread of the journal takes the row a moment later, then the line.
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(t3dd_base::test_support::TEST_PAUSE * 10);
+            let row = lines.recv();
+            let line = lines.recv();
+            (row.is_ok(), line)
+        });
+        send(
+            &mut open,
+            format_args!("journal closed"),
+            RoomWait::UntilFree,
+        );
+        assert!(open.spare.is_none() && open.lost == 0, "{open:?}");
+        let Ok((true, Ok(Message::Line(room)))) = reader.join() else {
+            panic!("the line at the closing was handed over");
+        };
+        assert!(
+            room.as_str().contains("journal closed"),
+            "{}",
+            room.as_str()
+        );
     }
 
     /// The fault: a line its thread could not take threw its room away, and the ring shrank. The

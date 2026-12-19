@@ -409,6 +409,14 @@ pub(crate) struct SceneFileSettings {
               scope = user, sources = "user, session", writer = player)]
     pub(crate) ask_on_close: bool,
 
+    /// How long the editor asked to close waits for a saving under way before it says so, and
+    /// offers to wait on, to close without waiting, or to stay open.
+    #[reflect(range(0..=600_000), unit = "ms", editor(title = "Wait before telling a slow close", category = "general"))]
+    #[setting(default = 2000, machine = none,
+              origin = "reasoning: longer than a saving on a disk that answers, short enough that a close never seems ignored",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) close_notice_ms: u32,
+
     /// The most files of scenes the file browser lists in a project: the walk of its folders
     /// stops there.
     #[reflect(range(1..=1_000_000), unit = "count(files)", editor(title = "Scenes listed at most", category = "general"))]
@@ -529,6 +537,14 @@ pub(crate) struct EngineHostSettings {
               origin = "reasoning: a burst that fills the queue of the main track is played in a few boundaries; sixty-four leave room for a slow machine and keep the close under a second at the assumed rate",
               scope = global, sources = "user, session", writer = author)]
     pub(crate) close_boundaries: u32,
+
+    /// How often the window reads what came of a module it turns on or off, until the host
+    /// answers: a module that takes long to start is followed to its end, never waited for.
+    #[reflect(range(10..=10_000), unit = "ms", editor(title = "Follow a module turned on or off every", category = "general"))]
+    #[setting(default = 100, machine = none,
+              origin = "reasoning: a tenth of a second, the delay a person takes for at once; ten reads a second of one answer cost nothing",
+              scope = global, sources = "user, session", writer = author)]
+    pub(crate) switch_poll_ms: u32,
 
     /// The events of the topics the window of settings follows read at most at once: a burst
     /// longer is read in several reads of the same wake.
