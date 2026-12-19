@@ -125,6 +125,21 @@ pub(crate) fn parse_list(text: &str) -> Option<Vec<u16>> {
     Some(units)
 }
 
+/// Fixed (format): the line of `/proc/<pid>/status` that lists the units its main thread may
+/// run on.
+const ALLOWED_LIST_KEY: &str = "Cpus_allowed_list:";
+
+/// The units the status of a process (`/proc/self/status`) lists as permitted to its main
+/// thread, at any count of processors: the reading when the mask of the system call, of a
+/// fixed size, cannot hold the processors of the machine. `None` when the line is missing or
+/// cannot be read.
+pub(crate) fn allowed_units_of_status(text: &str) -> Option<UnitSet> {
+    let list = text
+        .lines()
+        .find_map(|line| line.strip_prefix(ALLOWED_LIST_KEY))?;
+    Some(parse_list(list)?.into_iter().collect())
+}
+
 /// A size the kernel writes (`32768K`, `8M`, `512`), in bytes.
 fn parse_size(text: &str) -> Option<u64> {
     let text = text.trim();
@@ -568,6 +583,11 @@ pub(crate) struct GroupRoots<'a> {
 /// takes the first candidate whose file reads; here the first whose mount exists, and the
 /// folders are visited even when the group's own is missing: a limit put on a group above it
 /// still holds. Nothing when no mount exists.
+///
+/// One exception: the group's own folder missing, a mount whose own folder lists the process
+/// among its processes (`cgroup.procs`) is the process's group, seen as the root of the mount
+/// from a container that reads the names of the host: that folder alone is visited, never a
+/// group of the container that bears the name of a group of the host.
 fn each_upwards(
     mounts: &[GroupMount],
     hierarchy: GroupHierarchy,
@@ -581,6 +601,10 @@ fn each_upwards(
     else {
         return;
     };
+    if !found.folder.exists() && holds_this_process(&found.mount) {
+        visit(&found.mount);
+        return;
+    }
     let mut folder = Some(found.folder.as_path());
     while let Some(at) = folder {
         if !at.starts_with(&found.mount) {
@@ -589,6 +613,20 @@ fn each_upwards(
         visit(at);
         folder = at.parent();
     }
+}
+
+/// Fixed (format): the file of a group of either hierarchy that lists its processes, one
+/// number a line.
+const GROUP_PROCESSES: &str = "cgroup.procs";
+
+/// Whether the group of the folder `group` lists this process among its own.
+fn holds_this_process(group: &Path) -> bool {
+    let this = std::process::id();
+    read_file(&group.join(GROUP_PROCESSES)).is_some_and(|listed| {
+        listed
+            .lines()
+            .any(|line| line.trim().parse::<u32>() == Ok(this))
+    })
 }
 
 /// The quota of the process's control groups `groups`: the tightest of its group and of
@@ -1024,8 +1062,8 @@ pub(crate) mod live {
     use t3dd_alloc::system_reads::{group_mounts, process_groups};
 
     use super::{
-        GroupRoots, KernelFiles, SysfsSample, TurboState, cpuset_under, online_under,
-        permitted_mask, quota_under, read_file, sample_under, turbo_under,
+        GroupRoots, KernelFiles, SysfsSample, TurboState, allowed_units_of_status, cpuset_under,
+        online_under, permitted_mask, quota_under, read_file, sample_under, turbo_under,
     };
     use crate::description::CpuQuota;
     use crate::units::UnitSet;
@@ -1036,6 +1074,8 @@ pub(crate) mod live {
     const PROCESS_CGROUPS: &str = "/proc/self/cgroup";
     /// The mounts the process sees.
     const PROCESS_MOUNTS: &str = "/proc/self/mountinfo";
+    /// The status of the process, read for its main thread.
+    const PROCESS_STATUS: &str = "/proc/self/status";
     /// Fixed (format): where the control groups are usually mounted: the unified hierarchy;
     /// the processor controller of version 1 under either of its two names, the first that
     /// exists read; the cpuset controller of version 1.
@@ -1069,7 +1109,9 @@ pub(crate) mod live {
 
         /// The mask of the main thread (the thread whose number is the process's, which no
         /// placement of the engine touches) crossed with the cpuset of the control groups,
-        /// and the quota of those groups: `/proc/self/cgroup` and the mounts read once.
+        /// and the quota of those groups: `/proc/self/cgroup` and the mounts read once. The
+        /// mask of the system call holds `CpuSet::MAX_CPU` processors; a machine with more
+        /// refuses it, and the mask is read from the status of the process instead.
         fn bounds(&self) -> (Option<UnitSet>, Result<Option<CpuQuota>, ()>) {
             let main_thread = rustix::thread::sched_getaffinity(Some(rustix::process::getpid()))
                 .ok()
@@ -1078,6 +1120,10 @@ pub(crate) mod live {
                         .filter(|&unit| mask.is_set(unit))
                         .filter_map(|unit| u16::try_from(unit).ok())
                         .collect::<UnitSet>()
+                })
+                .or_else(|| {
+                    read_file(Path::new(PROCESS_STATUS))
+                        .and_then(|status| allowed_units_of_status(&status))
                 });
             let Some(text) = read_file(Path::new(PROCESS_CGROUPS)) else {
                 return (main_thread, Err(()));
@@ -1106,6 +1152,18 @@ mod tests {
     use super::*;
     use crate::fixture::machine;
     use t3dd_alloc::system_reads::{group_mounts, process_groups};
+
+    #[test]
+    fn the_status_of_the_process_gives_its_mask_past_a_thousand_processors() {
+        let status = "Name:\tgame\nCpus_allowed:\tff\nCpus_allowed_list:\t0-1499,2000\nMems_allowed_list:\t0-3\n";
+        let allowed = allowed_units_of_status(status);
+        assert_eq!(
+            allowed,
+            Some((0..1500_u16).chain([2000]).collect::<UnitSet>())
+        );
+        assert_eq!(allowed_units_of_status("Name:\tgame\n"), None);
+        assert_eq!(allowed_units_of_status("Cpus_allowed_list:\t3-1\n"), None);
+    }
 
     /// The ratio of one level, the value of the tests (`fixture::values`).
     const SAME_LEVEL: f64 = crate::fixture::values::levels::SAME_LEVEL_RATIO;
@@ -1492,6 +1550,52 @@ mod tests {
         let quota = quota_under(groups, &[], roots);
         assert_eq!(quota.map(CpuQuota::whole_processors), Some(1));
         assert_eq!(cpuset_under(groups, &[], roots), Some(UnitSet::range(2, 2)));
+    }
+
+    /// A container that reads the names of the host's groups, its mounts unknown: its own
+    /// group is the root of the mount, which lists the process. A group of the container named
+    /// as a group of the host above the process's, with a tighter limit, is not read.
+    #[test]
+    fn a_group_of_the_container_named_as_one_of_the_host_is_not_read() {
+        let tree = crate::fixture::Tree::new("host_names");
+        tree.write(
+            "unified/cpu.max",
+            "400000 100000
+",
+        );
+        tree.write(
+            "unified/cpuset.cpus.effective",
+            "0-7
+",
+        );
+        tree.write(
+            "unified/cgroup.procs",
+            &format!("1\n{}\n", std::process::id()),
+        );
+        // A group of the container that bears the name of the host's group above it.
+        tree.write(
+            "unified/docker/cpu.max",
+            "100000 100000
+",
+        );
+        tree.write(
+            "unified/docker/cpuset.cpus.effective",
+            "0
+",
+        );
+        let unified = tree.root().join("unified");
+        let roots = GroupRoots {
+            unified: text_of(&unified),
+            processor: &[],
+            cpuset: text_of(tree.root()),
+        };
+        let groups = process_groups(
+            "0::/docker/abc
+",
+        );
+        let quota = quota_under(groups, &[], roots);
+        assert_eq!(quota.map(CpuQuota::whole_processors), Some(4));
+        assert_eq!(cpuset_under(groups, &[], roots), Some(UnitSet::range(0, 8)));
     }
 
     /// A container of the first hierarchy whose own group is the root of its mounts: its quota
