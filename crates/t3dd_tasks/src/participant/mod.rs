@@ -482,6 +482,10 @@ pub(crate) struct ParticipantSlot {
     pub(crate) queues: [StealQueue<Hardware>; Band::COUNT],
     /// The inbox of an attached thread, one queue per band.
     pub(crate) inbox: AtomicRefCell<Option<Box<[BoundedQueue<u64>]>>>,
+    /// The number of the attachment whose inbox the place holds (`Shared::attachments`): written
+    /// before the inbox is put, read under a borrow of the inbox, so that a task bound to a
+    /// thread that left never reaches the thread attached to the place after it.
+    pub(crate) attachment: AtomicU64,
     /// What others read of it.
     pub(crate) state: CacheAligned<SlotState>,
     /// Its thread, to wake it.
@@ -514,6 +518,7 @@ impl ParticipantSlot {
         Self {
             queues: core::array::from_fn(|_| StealQueue::new(local_slots)),
             inbox: AtomicRefCell::new(None),
+            attachment: AtomicU64::new(0),
             state: CacheAligned(SlotState {
                 occupant: AtomicU8::new(Occupant::Free.byte()),
                 departure: AtomicU32::new(STAYING),
@@ -938,6 +943,8 @@ pub(crate) struct Shared {
     /// applications led at once, from two clones of `SchedulerControl`, run one after the other
     /// and never leave the settings of one with the workers of the other. Off the frame.
     pub(crate) applying: Mutex<()>,
+    /// The attachments of threads made, each numbered by it (`ParticipantSlot::attachment`).
+    pub(crate) attachments: AtomicU64,
     /// The latest application whose classes a waited worker refused (`waited_class_refused`,
     /// `WaitedClasses::application`); 0: none. That application grows no waited worker: the one
     /// that refused still holds its place, and a new one is born at the next application; a

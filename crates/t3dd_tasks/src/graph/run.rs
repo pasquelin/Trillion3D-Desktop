@@ -34,8 +34,8 @@ use super::table::{
 use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware};
 use crate::fixed::WaitFor;
 use crate::participant::{
-    Family, Inboxed, NodeRank, Occupant, Poster, Route, Shared, TaskContext, close_frame_run,
-    post_ref, push_to_inbox, put_cell, run_pooled, unpark_participant,
+    AttachedId, Family, Inboxed, NodeRank, Occupant, Poster, Route, Shared, TaskContext,
+    close_frame_run, post_ref, push_to_inbox, put_cell, run_pooled, unpark_participant,
 };
 use crate::queue::{Band, HALF_WORD, Shelf, TaskRef};
 
@@ -1222,8 +1222,8 @@ impl<'a> Exec<'a> {
                 )
             }
         };
-        if let Some(place) = spec.affinity {
-            self.post_bound(node, place, task, spec.band);
+        if let Some(thread) = spec.affinity {
+            self.post_bound(node, thread, task, spec.band);
             return;
         }
         if cont.is_none() && self.chain {
@@ -1264,12 +1264,20 @@ impl<'a> Exec<'a> {
         size.clamp(1, blocks.max(1))
     }
 
-    /// Posts the task of a node bound to the attached thread of `place`, in its inbox, where
-    /// its place was kept at the installation.
-    fn post_bound(&mut self, node: u32, place: usize, task: GraphWork, band: Band) {
-        let code = match push_to_inbox(self.shared, place, TaskRef::graph(task).to_bits(), band) {
+    /// Posts the task of a node bound to the attached thread `thread`, in its inbox, where its
+    /// place was kept at the installation; a thread attached to the place after it left never
+    /// gets it.
+    fn post_bound(&mut self, node: u32, thread: AttachedId, task: GraphWork, band: Band) {
+        let bits = TaskRef::graph(task).to_bits();
+        let code = match push_to_inbox(
+            self.shared,
+            thread.place,
+            Some(thread.attachment),
+            bits,
+            band,
+        ) {
             Inboxed::Pushed => {
-                unpark_participant(self.shared, place);
+                unpark_participant(self.shared, thread.place);
                 return;
             }
             Inboxed::Full => crate::participant::codes::INBOX_FULL,

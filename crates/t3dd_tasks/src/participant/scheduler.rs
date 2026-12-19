@@ -1647,6 +1647,7 @@ impl Scheduler {
             waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked.byte()),
             applications: AtomicU64::new(0),
             applying: Mutex::new(()),
+            attachments: AtomicU64::new(0),
             waited_refused_in: AtomicU64::new(0),
             waited_growth_waits: AtomicBool::new(false),
             waited_growth_said: AtomicBool::new(false),
@@ -2046,7 +2047,8 @@ impl Scheduler {
     ) -> Result<(), TaskError> {
         post_to_inbox(
             &self.shared,
-            to.0,
+            to.place,
+            Some(to.attachment),
             PooledTask::Fixed { kind, payload },
             band,
         )

@@ -1859,7 +1859,7 @@ mod tests {
             panic!("the test thread holds a place");
         };
         let shared = &scheduler.shared;
-        let room = shared.slots[place.0]
+        let room = shared.slots[place.place]
             .inbox
             .try_borrow()
             .ok()
@@ -1871,7 +1871,7 @@ mod tests {
         let Some(room) = room.and_then(|room| u32::try_from(room).ok()) else {
             panic!("the attached thread has an inbox");
         };
-        let asked = [(place.0, Band::Frame, room / 2 + 1)];
+        let asked = [(place.place, Band::Frame, room / 2 + 1)];
         let graphs = &shared.graphs;
         /// Fixed (test): the rounds of the two askings.
         const ROUNDS: usize = 20_000;

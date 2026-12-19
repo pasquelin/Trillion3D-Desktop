@@ -1333,7 +1333,7 @@ mod calibration_tests {
         let scheduler = threadless_on(&config, &one_level_machine(2));
         let pinger = scheduler
             .attach_current_thread(AttachedRole::Participant("pinger"), CoreOccupancy::Sleeping)?;
-        let pinger_place = pinger.id().map_or(usize::MAX, |id| id.0);
+        let pinger_place = pinger.id().map_or(usize::MAX, |id| id.place);
         let (scheduler, shared) = (&scheduler, &scheduler.shared);
         std::thread::scope(|scope| {
             for _ in 0..ROUNDS {
@@ -1349,7 +1349,7 @@ mod calibration_tests {
                         .as_ref()
                         .ok()
                         .and_then(|ponger| ponger.id())
-                        .map(|id| id.0);
+                        .map(|id| id.place);
                     let _ = place_sender.send(place);
                     // Not attached, it does not play: the test fails, it does not hang.
                     if place.is_some() {

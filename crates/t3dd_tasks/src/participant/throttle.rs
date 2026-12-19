@@ -688,7 +688,7 @@ impl Throttle {
             payload: TaskPayload::default(),
         };
         // A full inbox drops this reread: the next probe posts another.
-        let _ = post_to_inbox(shared, place, task, Band::Service);
+        let _ = post_to_inbox(shared, place, None, task, Band::Service);
     }
 
     /// Takes what the class of the main thread says (at its attach, then at each reread).
