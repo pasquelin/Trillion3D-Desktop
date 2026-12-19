@@ -9,8 +9,8 @@ use t3dd_base::Rate;
 use t3dd_base::test_support::name_key;
 use t3dd_settings::fact_names;
 use t3dd_settings::file::{
-    FileEdit, FileSection, edit_settings_file, merge_conflicts, merge3, new_settings_file,
-    schema_directive,
+    FileEdit, FileSection, SettingsFileError, edit_settings_file, merge_conflicts, merge3,
+    new_settings_file, schema_directive,
 };
 use t3dd_settings::test_support::{interned, setting_key};
 use t3dd_settings::{ConditionTest, DeclIndex, EntryValue, FactValue, SettingValue};
@@ -714,6 +714,12 @@ fn a_section_written_as_a_value_is_not_called_inline() {
             value: EntryValue::Value(SettingValue::Float(2.0)),
         }],
         &index,
+    );
+    // Its place, line 2: the key of the section.
+    assert!(
+        matches!(&refused, Err(SettingsFileError::Invalid(error))
+            if (error.at.line, error.at.column) == (2, 1)),
+        "{refused:?}"
     );
     let message = refused.map_err(|error| error.to_string());
     assert!(

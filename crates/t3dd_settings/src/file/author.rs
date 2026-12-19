@@ -1009,6 +1009,7 @@ impl ProfileTables {
         root: &Table,
         edits: &[FileEdit],
         index: &DeclIndex,
+        lines: &LineIndex<'_>,
     ) -> Result<Self, SettingsFileError> {
         let mut tables = Self {
             kept: Vec::new(),
@@ -1036,7 +1037,7 @@ impl ProfileTables {
             if let Some(key) = kept_writing(root, (index, &tables.by_group), selector, name) {
                 tables.kept.push((selector, name, key));
             }
-            refuse_inline(root, &tables.path(index, selector, &name))?;
+            refuse_inline(root, &tables.path(index, selector, &name), lines)?;
         }
         Ok(tables)
     }
@@ -1274,20 +1275,15 @@ fn remove_held(table: &mut Table, index: &DeclIndex, key: SettingKey) -> Vec<Str
     former
 }
 
-/// The table of the section `path`, created when `create`. A section written as an inline
-/// table (`values = { … }`) is refused by name: it reads, but an edit keeps a table.
-fn section_table<'d, S: Borrow<str>>(
-    document: &'d mut DocumentMut,
-    path: &[S],
-    create: bool,
-) -> Result<Option<&'d mut Table>, SettingsFileError> {
-    refuse_inline(document.as_table(), path)?;
-    Ok(table_at(document.as_table_mut(), path, create))
-}
-
 /// Refuses a section `path` of `root` written inline (`values = { … }`), or under a table
 /// written inline: it reads, but an edit keeps a table.
-fn refuse_inline<S: Borrow<str>>(root: &Table, path: &[S]) -> Result<(), SettingsFileError> {
+/// `root` is the text as read, its places kept: the refusal says where the section is, in
+/// `lines`.
+fn refuse_inline<S: Borrow<str>>(
+    root: &Table,
+    path: &[S],
+    lines: &LineIndex<'_>,
+) -> Result<(), SettingsFileError> {
     let mut at = root;
     for (rank, part) in path.iter().enumerate() {
         let part = part.borrow();
@@ -1296,22 +1292,21 @@ fn refuse_inline<S: Borrow<str>>(root: &Table, path: &[S]) -> Result<(), Setting
             Some(Item::Table(inner)) => at = inner,
             Some(item) => {
                 let section = path[..=rank].join(".");
-                return Err(match item {
-                    Item::ArrayOfTables(_) => SettingsFileError::Invalid(FileError::unplaced(
-                        codes::FILE_INVALID,
-                        format!(
-                            "the section `{section}` is written as an array of tables ([[{section}]]): write it as one table [{section}] to edit it"
-                        ),
-                    )),
-                    Item::Value(Value::InlineTable(_)) => written_inline(&section, part),
+                let message = match item {
+                    Item::ArrayOfTables(_) => format!(
+                        "the section `{section}` is written as an array of tables ([[{section}]]): write it as one table [{section}] to edit it"
+                    ),
+                    Item::Value(Value::InlineTable(_)) => inline_text(&section, part),
                     // A value where a table is due (`values = 3`): no section at all.
-                    _ => SettingsFileError::Invalid(FileError::unplaced(
-                        codes::FILE_INVALID,
-                        format!(
-                            "`{part}` is written as a value where the section `{section}` is due: write it as a table [{section}]"
-                        ),
-                    )),
-                });
+                    _ => format!(
+                        "`{part}` is written as a value where the section `{section}` is due: write it as a table [{section}]"
+                    ),
+                };
+                return Err(SettingsFileError::Invalid(lines.error(
+                    codes::FILE_INVALID,
+                    key_place(at, part, span_of(item.span())),
+                    message,
+                )));
             }
         }
     }
@@ -1323,10 +1318,15 @@ fn refuse_inline<S: Borrow<str>>(root: &Table, path: &[S]) -> Result<(), Setting
 pub(crate) fn written_inline(section: &str, part: &str) -> SettingsFileError {
     SettingsFileError::Invalid(FileError::unplaced(
         codes::FILE_INVALID,
-        format!(
-            "the section `{section}` is written inline (`{part} = {{ … }}`): write it as a table [{section}] to edit it"
-        ),
+        inline_text(section, part),
     ))
+}
+
+/// What the refusal of a section written inline says.
+fn inline_text(section: &str, part: &str) -> String {
+    format!(
+        "the section `{section}` is written inline (`{part} = {{ … }}`): write it as a table [{section}] to edit it"
+    )
 }
 
 /// Puts `value` under `name` in `table`, keeping the place, the spaces and the comment of the
@@ -1374,7 +1374,8 @@ fn set_entry<S: Borrow<str>>(
     path: &[S],
     value: Value,
 ) -> Result<(), SettingsFileError> {
-    let table = section_table(document, path, true)?.ok_or_else(|| value_error(index, key))?;
+    let table =
+        table_at(document.as_table_mut(), path, true).ok_or_else(|| value_error(index, key))?;
     let name = held_name(table, index, key).unwrap_or_else(|| String::from(index.name(key)));
     put_value(table, &name, value);
     settle_conflicts(
@@ -1393,7 +1394,7 @@ fn remove_entry<S: Borrow<str>>(
     key: SettingKey,
     path: &[S],
 ) -> Result<(), SettingsFileError> {
-    let former = match section_table(document, path, false)? {
+    let former = match table_at(document.as_table_mut(), path, false) {
         Some(table) => remove_held(table, index, key),
         None => Vec::new(),
     };
@@ -1424,7 +1425,34 @@ fn edit_value<S: Borrow<str>>(
     }
 }
 
-/// Applies `edit` to `document`, and settles the conflicts kept on what it writes
+/// Refuses `edit` when the section it writes in is no table of `root`, the text as read
+/// ([`refuse_inline`]). The removal of a profile takes any form away.
+fn refuse_section(
+    root: &Table,
+    edit: &FileEdit,
+    (tables, index): (&ProfileTables, &DeclIndex),
+    lines: &LineIndex<'_>,
+) -> Result<(), SettingsFileError> {
+    match edit {
+        FileEdit::Set { section, .. } | FileEdit::Remove { section, .. } => section
+            .with_path((Some(tables), index), |path| {
+                refuse_inline(root, path, lines)
+            }),
+        FileEdit::SetLimit { .. } | FileEdit::RemoveLimit { .. } => {
+            refuse_inline(root, &[LIMITS], lines)
+        }
+        FileEdit::SetCondition { .. } | FileEdit::RemoveCondition { .. } => {
+            refuse_inline(root, &[MATCH], lines)
+        }
+        FileEdit::SetOrder { .. } => refuse_inline(root, &[PLATFORMS], lines),
+        FileEdit::SetProfileLinks { selector, name, .. } => {
+            refuse_inline(root, &tables.path(index, *selector, name), lines)
+        }
+        FileEdit::RemoveProfile { .. } => Ok(()),
+    }
+}
+
+/// Applies `edit` to `document`, its section checked ([`refuse_section`]), and settles the conflicts kept on what it writes
 /// (amendment 14, point 3).
 fn apply(
     document: &mut DocumentMut,
@@ -1475,20 +1503,20 @@ fn apply(
                     Value::InlineTable(bounds)
                 }
             };
-            let table = section_table(document, &[MATCH], true)?
+            let table = table_at(document.as_table_mut(), &[MATCH], true)
                 .ok_or_else(|| SettingsFileError::Value { name: fact.clone() })?;
             put_value(table, fact, value);
             settle_conflicts(document, MATCH, Some(&[fact]));
         }
         FileEdit::RemoveCondition { fact } => {
-            if let Some(table) = section_table(document, &[MATCH], false)? {
+            if let Some(table) = table_at(document.as_table_mut(), &[MATCH], false) {
                 table.remove(fact);
             }
             settle_conflicts(document, MATCH, Some(&[fact]));
         }
         FileEdit::SetOrder { order } => {
             let list: toml_edit::Array = order.iter().map(|name| name.as_str()).collect();
-            let table = section_table(document, &[PLATFORMS], true)?.ok_or_else(|| {
+            let table = table_at(document.as_table_mut(), &[PLATFORMS], true).ok_or_else(|| {
                 SettingsFileError::Value {
                     name: Box::from(PLATFORMS),
                 }
@@ -1503,10 +1531,11 @@ fn apply(
             after,
         } => {
             let path = tables.path(index, *selector, name);
-            let table =
-                section_table(document, &path, true)?.ok_or_else(|| SettingsFileError::Value {
+            let table = table_at(document.as_table_mut(), &path, true).ok_or_else(|| {
+                SettingsFileError::Value {
                     name: Box::from(index.name(*selector)),
-                })?;
+                }
+            })?;
             match extends {
                 Some(parent) => put_value(table, EXTENDS, Value::from(parent.as_str())),
                 None => {
@@ -1604,7 +1633,11 @@ pub fn edit_settings_file(
     index: &DeclIndex,
 ) -> Result<String, SettingsFileError> {
     let read = parsed(text)?;
-    let tables = ProfileTables::resolve(read.as_table(), edits, index)?;
+    let lines = LineIndex::new(text);
+    let tables = ProfileTables::resolve(read.as_table(), edits, index, &lines)?;
+    for edit in edits {
+        refuse_section(read.as_table(), edit, (&tables, index), &lines)?;
+    }
     let mut document = read.into_mut();
     let mut values = ValueReader::new(index);
     for edit in edits {
@@ -1624,7 +1657,7 @@ pub fn new_settings_file(
     let mut document = new_document(directive);
     let mut sorted: Vec<&FileEdit> = edits.iter().collect();
     sorted.sort_by(|a, b| sort_name(index, a).cmp(sort_name(index, b)));
-    let tables = ProfileTables::resolve(document.as_table(), edits, index)?;
+    let tables = ProfileTables::resolve(document.as_table(), edits, index, &LineIndex::new(""))?;
     let mut values = ValueReader::new(index);
     for edit in sorted {
         apply(&mut document, edit, &mut values, &tables)?;
@@ -1708,7 +1741,14 @@ pub fn author_values_text(
     };
     match (read, new_file) {
         (Some(read), _) => {
-            let mut document = parsed(read)?.into_mut();
+            let document = parsed(read)?;
+            let lines = LineIndex::new(read);
+            for value in values {
+                FileSection::of_value(index, value.key).with_path((None, index), |path| {
+                    refuse_inline(document.as_table(), path, &lines)
+                })?;
+            }
+            let mut document = document.into_mut();
             for value in values {
                 edit(&mut document, &mut reader, value)?;
             }
