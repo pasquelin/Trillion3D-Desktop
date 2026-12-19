@@ -109,7 +109,11 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_streaming` | P4 | `io-et-streaming.md` | Priority streaming by distance and visibility. |
 | `t3dd_virtual_geometry` | P10 | `geometrie-virtualisee.md` | Virtualized geometry: cluster hierarchy, continuous LOD, software rasterization. |
 | `t3dd_virtual_shadows` | P10 | `ombres-virtuelles.md` | Virtual shadow maps with cached pages. |
-| `t3dd_gi` | P10 | `illumination-globale.md` | Real-time global illumination and reflections. |
+| `t3dd_gi` | P10 | `004-eclairage-global-sommaire-et-validation.md` | Real-time global illumination and reflections. |
+| `t3dd_denoise` | P10 | `004-eclairage-global-sommaire-et-validation.md` | Shared denoising framework: temporal reprojection, history, spatial filters and modes for global illumination, shadows and path tracing preview. |
+| `t3dd_test_scenes_gi` | P10 | `004-eclairage-global-sommaire-et-validation.md` | Test scenes of the global illumination family. |
+| `t3dd_path_tracer` | P10 | `003-trace-de-chemins-sommaire-et-validation.md` | Path tracer for film and reference images, spatial network denoiser and film temporal filter. |
+| `t3dd_oidn` | P10 | `003-trace-de-chemins-sommaire-et-validation.md` | Optional boundary crate for the external denoising library. |
 | `t3dd_virtual_texture` | P10 | `003-textures-virtuelles-sommaire-et-validation.md` | Virtual texturing and sparse texture streaming. |
 
 ### Couche 4 — Simulation et monde

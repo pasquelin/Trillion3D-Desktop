@@ -231,10 +231,10 @@
 - [x] [`reseau`](P9-reseau-serveurs-et-production-virtuelle/028-reseau) — spec `010-…` **RELUE** — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 ### P10
 - [ ] [`geometrie-a-detail-infini`](P10-rendu-avance/021-geometrie-a-detail-infini) — étude d'Unreal en brouillon ; à faire
-- [ ] [`eclairage-global`](P10-rendu-avance/022-eclairage-global) — étude d'Unreal en brouillon ; à faire
+- [x] [`eclairage-global`](P10-rendu-avance/022-eclairage-global) — étude d'Unreal en brouillon ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 - [ ] [`ombres-virtuelles`](P10-rendu-avance/025-ombres-detaillees) — étude d'Unreal en brouillon ; à faire
 - [x] [`textures-virtuelles`](P10-rendu-avance/031-textures-virtuelles) — étude d'Unreal en brouillon ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
-- [ ] `trace-de-chemins` — neuf (vu à la relecture de la spec 367, 2026-12-19) : rendu par tracé de chemins pour le film et la référence, avec débruiteurs spatial et temporel ; aucune spec ne le porte ; Unreal l'a ; à faire
+- [x] [`trace-de-chemins`](P10-rendu-avance/375-trace-de-chemins) — neuf (vu à la relecture de la spec 367, 2026-12-19) : rendu par tracé de chemins pour le film et la référence, avec débruiteurs spatial et temporel ; aucune spec ne le porte ; Unreal l'a ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 ### Lots de raccord demandés par ces specs (à placer avant les lots qui en dépendent)
 - [ ] `socle-philox-slang` — miroir Slang de Philox et fonctions transcendantes déterministes (DEC-360) ; avant 024 L10, L11, L13, 026, 030
 - [ ] `rendu-deux-tailles` — précision R-U2 au texte de 014 et son code (DEC-349) ; avant 032 L1

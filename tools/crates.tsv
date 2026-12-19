@@ -79,5 +79,5 @@ t3dd_net	P9	4	docs/design/reseau.md	lib	Network transport.
 t3dd_replication	P9	4	docs/design/reseau.md	lib	ECS state replication, interest management, prediction and reconciliation.
 t3dd_virtual_geometry	P10	3	docs/design/geometrie-virtualisee.md	lib	Virtualized geometry: cluster hierarchy, continuous LOD, software rasterization.
 t3dd_virtual_shadows	P10	3	docs/design/ombres-virtuelles.md	lib	Virtual shadow maps with cached pages.
-t3dd_gi	P10	3	docs/design/illumination-globale.md	lib	Real-time global illumination and reflections.
+t3dd_gi	P10	3	docs/specs/P10-rendu-avance/022-eclairage-global/004-eclairage-global-sommaire-et-validation.md	lib	Real-time global illumination and reflections.
 t3dd_virtual_texture	P10	3	docs/specs/P10-rendu-avance/031-textures-virtuelles/003-textures-virtuelles-sommaire-et-validation.md	lib	Virtual texturing and sparse texture streaming.

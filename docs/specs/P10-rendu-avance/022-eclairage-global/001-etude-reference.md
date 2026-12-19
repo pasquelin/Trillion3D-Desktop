@@ -397,3 +397,29 @@ Règle : `docs/regles/09-tout-pilotable.md`. Les actions sont décrites par ce q
 | Fixer l'indice d'état de frame pour reproduire du bruit | réglage | console | oui | |
 
 Trous à ne pas reproduire : l'invalidation par primitive n'existe que dans le code ; les avertissements et les statistiques ne s'affichent qu'à l'écran, sans sortie structurée ; la génération des cartes et des champs de distance dépend de l'éditeur ou de la cuisson ; certains modes de visualisation passent par la fenêtre d'éditeur.
+
+## 17. Ce que change la version 5.8 (notes de version, lues le 2026-12-19)
+
+Source : notes de version publiques de l'app de référence 5.8,
+https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-engine-5-8-release-notes (section
+« Rendering », parties sur l'éclairage global, le tracé de rayons et le tracé de chemins). Aucun
+chemin de fichier n'est repris ici.
+
+| Changement | Ce que disent les notes | Effet sur cette spec |
+|------------|-------------------------|----------------------|
+| **cache du monde piloté par la carte** | la mise à jour de la carte de surface pilotée par la carte est **retirée** : son délai de lecture de retour n'a jamais été résolu ; un nouveau **cache du monde**, entièrement piloté par la carte, la remplace comme « approche plus prometteuse » | LUM-F3 change : la gestion pilotée par le processeur reste le chemin livré, mais un cache du monde sans processeur arrive. Le gain de `022` sur LUM-F3 ne tient plus à « nous pilotons par la carte » seul : il tient à l'**absence de toute carte de surface** et de toute lecture de retour (spec `006` §3.11, §3.14). B-eg-2 et `bench/cmp-eclairage-global` comparent aussi au cache du monde quand la version mesurée le porte |
+| tri des lumières commun | le tri des lumières par énergie de l'éclairage à lumières nombreuses devient commun ; le cache du monde, l'éclairage aux impacts et le **tracé de chemins de l'éclairage global** s'en servent | même idée que notre arbre de lumières unique de `015`, lu à chaque impact (spec `006` §3.17) ; aucun écart à combler |
+| **tracé « inline » seul** | les tracés de la variante minimale passent du lancement par table de shaders au tracé inline ; le tracé de rayons exige désormais le tracé inline (DXR 1.1) ; cela retire environ un tiers du coût processeur des liaisons de shaders de l'éclairage aux impacts | notre bibliothèque ne trace qu'en requête de rayons dans un shader (spec `006` §3.18), aucune table de shaders par matière : ce gain est le nôtre dès le départ. Les autres tracés de la référence gardent la table de shaders |
+| tracé dans le champ de distance global retiré pour les ombres | le champ global « n'a pas assez de résolution » pour des ombres justes | confirme le choix d'un champ épars fin près de la caméra (0,1 m) et de l'ombre par les cartes puis par rayons (spec `006` §3.13, §3.17) |
+| passes de rayons anciennes dépréciées | occlusion ambiante, translucide et lumière du ciel tracées : à remplacer par les passes de l'éclairage global | aucun effet : `022` n'a pas ces passes à part |
+| tracé de chemins | corrections seulement (mémoire, tuiles, réordonnancement honoré à la précompilation) | aucun effet sur `022` ; `375` le lit |
+
+**LUM-F1 face à la 5.8.** Les notes ne disent pas si le cache du monde s'arrête sur une scène
+immobile. Le coût de fond constant (LUM-F1) reste donc vrai pour le chemin livré par défaut, et
+**non vérifié** pour le cache du monde. B-eg-2 mesure la scène immobile dans les deux moteurs, cache
+du monde allumé là où il existe ; le gain « zéro passe, zéro rayon » se publie seulement par cette
+mesure.
+
+**LUM-F3 face à la 5.8.** Le défaut « gestion pilotée par le processeur » reste vrai pour le chemin
+livré. Il deviendra faux si le cache du monde devient le défaut. La barre à battre devient alors :
+aucune carte de surface, aucune lecture de retour, coût processeur nul quand rien ne bouge.
