@@ -574,12 +574,13 @@ impl SettingsRegistry {
         for &member in &state.members {
             if let Some((posed, tried)) = tried.as_mut()
                 && let Some((_, after)) = tried.iter_mut().find(|(key, _)| *key == member)
+                && same_place(after.position, *posed)
             {
-                if same_place(after.position, *posed) {
-                    pose(member, DryValue::Tried(&mut after.value));
-                }
+                pose(member, DryValue::Tried(&mut after.value));
                 continue;
             }
+            // A setting tried that a stronger position masks keeps its resolved value, as any
+            // other member: one that waits for a reload is posed, as the series reads it.
             if derived.iter().any(|(key, _)| *key == member) {
                 continue;
             }
@@ -5973,6 +5974,39 @@ mod tests {
             ]
         );
         assert!(places.is_sorted(), "{places:?}");
+    }
+
+    /// Values a file would write together, `ap.low` in force and `ap.high` masked by the
+    /// session, whose 3 waits for a reload (2 runs): the check sees the high value resolved, 3,
+    /// as the series reads it, and admits a low value of 2. Fault posed: the masked value left
+    /// out, the check read the running 2, equal to the low one, and refused.
+    #[cfg(feature = "author-files")]
+    #[test]
+    fn a_masked_value_tried_is_checked_at_its_resolved_value() {
+        let mut registry = frozen_sets(
+            HostKind::Game,
+            &[("ap", crate::test_support::ApartSettings::DECL)],
+        );
+        let named = |name: &str| match registry.decl_index().lookup(name) {
+            Lookup::Found { key, .. } => key,
+            _ => panic!("{name} is declared"),
+        };
+        let (low, high) = (named("ap.low"), named("ap.high"));
+        let mut batch = SettingsBatch::new();
+        let mut out = VersionOut::new();
+        batch.push(1, write("ap.high", Source::Session, 3));
+        registry.apply_batch(&mut batch, &mut out);
+        assert_eq!(
+            registry.running(high, Address::Common),
+            Some(&SettingValue::Unsigned(2)),
+            "the high value waits for its reload"
+        );
+        let posed = registry.posed_in(Source::Project, None);
+        let mut entries = vec![
+            (low, EntryValue::Value(SettingValue::Unsigned(2))),
+            (high, EntryValue::Value(SettingValue::Unsigned(7))),
+        ];
+        assert_eq!(registry.check_for_file(posed, &mut entries), Ok(()));
     }
 
     /// Values a file would write together, `cx.top` lowered and `cx.half` given back to its

@@ -402,6 +402,39 @@ fn chain_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     }
 }
 
+/// Two values that must differ, the high one read when the host starts: for the check of a
+/// value a stronger source masks while its resolved value waits for a reload.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "ap.settings", version = 1, default)]
+#[settings(domain = "ap", group = none, check = apart_valid)]
+pub struct ApartSettings {
+    /// The low value.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub low: u32,
+    /// The high value, read when the host starts.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 2, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player,
+              takes_effect = reload(host, reason = "read when the host starts"))]
+    pub high: u32,
+}
+
+/// The check of the pair: its two values differ.
+fn apart_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    match (
+        set.read(ApartSettings::LOW.field).as_unsigned(),
+        set.read(ApartSettings::HIGH.field).as_unsigned(),
+    ) {
+        (Some(low), Some(high)) if low == high => Err(CombinationError {
+            settings: &["ap.low", "ap.high"],
+            reason: "the two values differ",
+        }),
+        _ => Ok(()),
+    }
+}
+
 /// Half of `cx.top`.
 fn half_of_top(view: &FactView<'_>) -> SettingValue {
     let top = view
