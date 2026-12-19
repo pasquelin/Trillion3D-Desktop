@@ -5,8 +5,9 @@
 //! a time; another is refused at once by `gpu.queue_busy` (`docs/design/gpu.md` §10, invariant 6).
 //! A thread refused does not turn in place: it waits on a word, the count of the submissions
 //! accepted, parked, and the thread whose submission was accepted, the token given back, raises
-//! the word and wakes **one** thread that waits, each in turn: the token serves one at a time, and waking them
-//! all would have all but one refused again, as many sendings as the square of the windows. A
+//! the word and wakes **one** thread that waits, each in turn: the token serves one at a time,
+//! and waking them all would have all but one refused again, as many sendings as the square of
+//! the windows. A
 //! wait that ends on the token given back or at its bound is always followed by a sending, which
 //! serves any wake the thread took; a thread woken that gives way instead passes the wake on.
 //! Each wait is bounded (`editor.present.busy_wait_most_us`, and the deadline of the image): a wake

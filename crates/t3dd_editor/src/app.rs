@@ -4095,10 +4095,7 @@ impl Running {
                 }
             }
         }
-        let saving = match &job {
-            crate::scene_file::Job::Save { id, .. } => Some(*id),
-            crate::scene_file::Job::Open { .. } => None,
-        };
+        let saving = job.saving();
         let given = self.scene_files.as_ref()?.give(job);
         if given.is_ok() && saving.is_some() {
             self.save_given = saving;

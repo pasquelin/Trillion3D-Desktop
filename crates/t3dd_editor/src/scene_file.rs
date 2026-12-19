@@ -651,6 +651,16 @@ pub(crate) enum Job {
     },
 }
 
+impl Job {
+    /// The number of the saving this job writes; none for an opening.
+    pub(crate) fn saving(&self) -> Option<u64> {
+        match self {
+            Self::Save { id, .. } => Some(*id),
+            Self::Open { .. } => None,
+        }
+    }
+}
+
 /// What the thread of the files of the scenes answers.
 pub(crate) enum Answer {
     /// The scene of `path` opened, or why not; whether the opening forgot the changes.
@@ -702,8 +712,9 @@ impl SceneFiles {
             .spawn(move || {
                 let mut keeper = SceneKeeper::new();
                 while let Ok(job) = taken.recv() {
-                    let saving = matches!(job, Job::Save { .. });
-                    // The window gone: an opening is read by nobody, a saving still reaches the disk.
+                    let saving = job.saving().is_some();
+                    // The window gone: an opening is read by nobody, a saving still reaches the
+                    // disk.
                     if !saving && ends.closing.load(Ordering::SeqCst) {
                         continue;
                     }
@@ -734,7 +745,7 @@ impl SceneFiles {
         let Some(jobs) = self.jobs.as_ref() else {
             return Err(Box::new(job));
         };
-        let saving = matches!(job, Job::Save { .. });
+        let saving = job.saving().is_some();
         // Counted before it is given: the thread counts it down once written.
         if saving {
             self.shared.savings.fetch_add(1, Ordering::SeqCst);
