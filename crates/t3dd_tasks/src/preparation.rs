@@ -337,8 +337,7 @@ pub(crate) struct PreparationState {
     /// What the close of a run of a frame band has to do, in one word, so that a close with
     /// nothing to do reads one word (amendment 81 point 3): `BIRTH_DUE`, a birth of the set of
     /// the rule asked and not posted yet (`ask_birth`); `SERVICE_DUE`, a step of preparation
-    /// posted during a run that woke only a helper below the service (`wake_for_shelf`);
-    /// `STACKS_DUE`, stacks of panics that wait for the runs to close (`stack_wait`).
+    /// posted during a run that woke only a helper below the service (`wake_for_shelf`).
     due: AtomicU8,
     /// A `BIRTH` posted and not begun: the helpers of a renewed set that leave meanwhile post no
     /// other (amendment 81 point 1).
@@ -911,17 +910,8 @@ const BIRTH_DUE: u8 = 1;
 /// Fixed (structure): the bit of `PreparationState::due` that gives the close of a run a step left
 /// to a helper below the service.
 const SERVICE_DUE: u8 = 2;
-/// Fixed (structure): the bit of `PreparationState::due` that asks the close of a run to look
-/// whether the stacks of panics that wait may be written (`stack_wait`): in this word, the close
-/// of a run reads nothing more for them.
-const STACKS_DUE: u8 = 4;
 
 impl PreparationState {
-    /// The scheduler's own shared state, weakly, once its start set it.
-    pub(crate) fn this(&self) -> Option<Weak<Shared>> {
-        self.this.get().cloned()
-    }
-
     /// Tests only: whether a birth asked is kept, not posted yet.
     #[cfg(test)]
     pub(crate) fn birth_due(&self) -> bool {
@@ -991,18 +981,6 @@ fn service_now_or_at_run_end(shared: &Shared) -> bool {
     shared.runs_open.load(Ordering::SeqCst) == 0
 }
 
-/// Asks the close of a run of a frame band to look at the stacks of panics that wait: whether one
-/// is still open, whose close will. The same order as `service_now_or_at_run_end`: one of the two
-/// sees the other.
-pub(crate) fn stacks_at_run_end(shared: &Shared) -> bool {
-    shared
-        .preparation
-        .due
-        .fetch_or(STACKS_DUE, Ordering::SeqCst);
-    fence(Ordering::SeqCst);
-    shared.runs_open.load(Ordering::SeqCst) > 0
-}
-
 /// The close of a run of a frame band, each one, not only the last — the runs of images that
 /// overlap may never bring the count to zero: a birth asked and never posted is asked again
 /// (`birth_if_due`), and a step of preparation posted during a run for a helper below the service
@@ -1017,11 +995,6 @@ pub(crate) fn at_run_end(shared: &Shared) {
     let word = state.due.load(Ordering::SeqCst);
     if word == 0 {
         return;
-    }
-    if word & STACKS_DUE != 0 {
-        state.due.fetch_and(!STACKS_DUE, Ordering::SeqCst);
-        fence(Ordering::SeqCst);
-        crate::stack_wait::look(shared);
     }
     birth_if_due(shared, word);
     if word & SERVICE_DUE == 0

@@ -443,8 +443,7 @@ impl UpkeepOut {
         self.reread_waits.load(Ordering::Acquire)
     }
 
-    /// A rereading was asked, or ended, or facts wait in the pump, or stacks of panics a pass left
-    /// may be written: the conductor woken, the facade
+    /// A rereading was asked, or ended, or facts wait in the pump: the conductor woken, the facade
     /// asks a lot, whose return posts the pump.
     fn wants_the_pump(&self) {
         self.reread_waits.store(true, Ordering::Release);
@@ -593,11 +592,10 @@ pub(crate) fn start_pump(parts: PumpParts<'_>) -> Arc<UpkeepOut> {
     let ratio = task_sets(settings).topology.same_level_ratio;
     let out = Arc::new(UpkeepOut::new(wake, ratio, board));
     // `task.topology.reread` asks the pump, at rest too; a panic of a worker that stops the
-    // engine wakes the conductor, whose next cycle reads it (`WorkerPanicWatch`); the stacks of
-    // panics a pass left ask the pump again once what held them ended.
+    // engine wakes the conductor, whose next cycle reads it (`WorkerPanicWatch`).
     let asked = Arc::clone(&out);
     let _taken = scheduler.set_host_waker(Box::new(move |why| match why {
-        HostWake::RereadAsked | HostWake::StacksFreed => asked.wants_the_pump(),
+        HostWake::RereadAsked => asked.wants_the_pump(),
         HostWake::WorkerPanicked => asked.wake.wake(),
     }));
     let upkeep = SchedulerUpkeep::new(commands, scheduler, topology);

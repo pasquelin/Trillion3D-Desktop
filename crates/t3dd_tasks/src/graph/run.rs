@@ -2700,6 +2700,29 @@ mod tests {
         }
     }
 
+    /// `ends_and_gives_its_input_back` on a thread of its own, its end waited for within the limit
+    /// of the tests: a payload that escapes is left in memory there — falling, it would end the
+    /// thread of the test without a word —, and a run stuck fails the test, never holds it.
+    fn ends_in_time(failing: Box<dyn FrameTask>, input: Box<dyn crate::graph::RunInput>) {
+        let (says, ended) = std::sync::mpsc::channel();
+        let _detached = std::thread::spawn(move || {
+            let run = core::panic::AssertUnwindSafe(|| {
+                ends_and_gives_its_input_back(failing, input);
+            });
+            let passed = std::panic::catch_unwind(run)
+                .map_err(|payload| {
+                    let _left = Box::leak(payload);
+                })
+                .is_ok();
+            let _said = says.send(passed);
+        });
+        assert_eq!(
+            ended.recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT),
+            Ok(true),
+            "the run does not end, or a payload escapes"
+        );
+    }
+
     /// `failing`, then the end of the step, on the input `input`: the run ends, the input comes
     /// back to its port, the turn of the readers is given.
     fn ends_and_gives_its_input_back(
@@ -2734,14 +2757,14 @@ mod tests {
     /// place first. Fault posed: the payload let go before → the input lost, the run stuck.
     #[test]
     fn a_step_mark_that_panics_twice_keeps_the_input() {
-        ends_and_gives_its_input_back(Box::new(AlwaysPanics), Box::new(BrittleTwice));
+        ends_in_time(Box::new(AlwaysPanics), Box::new(BrittleTwice));
     }
 
     /// A system panics with a payload whose destructor panics: its node still ends, and its run.
     /// Fault posed: the payload let go without a catch → the node never ends.
     #[test]
     fn a_system_that_panics_twice_still_ends() {
-        ends_and_gives_its_input_back(Box::new(PanicsTwice), Box::new(crate::graph::NoInput));
+        ends_in_time(Box::new(PanicsTwice), Box::new(crate::graph::NoInput));
     }
 
     /// A stack that leaves the body replaced for the table is counted again: a pump that read the

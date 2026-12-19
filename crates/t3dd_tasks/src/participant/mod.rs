@@ -55,7 +55,7 @@ pub(crate) use caller::refuse_wait;
 pub(crate) use perf_hint::{PerfHintMessage, PerfHintSession};
 pub(crate) use post::{
     Inboxed, Poster, Route, notify_shelf, post_fixed_outside, post_ref, push_to_inbox,
-    serves_frame, waited_posted, waited_shelf,
+    waited_posted, waited_shelf,
 };
 pub(crate) use scheduler::{CALIBRATION_WORKERS_LEAST, close_frame_run, timekeeper_ended};
 pub(crate) use take::Seeker;
@@ -346,9 +346,6 @@ pub(crate) const DEPARTURE_BITS: u32 = 0b11;
 /// Fixed (structure): the bit of the word of its departure that asks it to play the priming
 /// tasks published since it last played.
 pub(crate) const PRIMING_ASKED: u32 = 0b100;
-/// Fixed (structure): the bit of the word of its departure that asks a worker to look, once the
-/// task it runs ended, whether the stacks of panics that wait may be written (`stack_wait`).
-pub(crate) const STACKS_ASKED: u32 = 0b1000;
 
 /// The departure the word `word` holds, the request of priming left out.
 #[inline]
@@ -428,32 +425,6 @@ pub(crate) fn leave_at_once_in<A: Atomics>(word: &A::U32) -> u32 {
 /// participant that takes the request off reads the number published before it.
 pub(crate) fn ask_priming_in<A: Atomics>(word: &A::U32) {
     let _held = change_word::<A>(word, Ordering::SeqCst, |now| Some(now | PRIMING_ASKED));
-}
-
-/// Asks the participant of `state` to look at the stacks of panics that wait (`STACKS_ASKED`).
-pub(crate) fn ask_stacks(state: &SlotState) {
-    let _held = change_word::<Hardware>(&state.departure, Ordering::SeqCst, |now| {
-        Some(now | STACKS_ASKED)
-    });
-}
-
-/// The participant of `state` looks at the stacks of panics that wait, when it was asked; the
-/// request taken off first, so that one posed after stays. One load when it was not.
-pub(crate) fn look_at_stacks_if_asked(shared: &Shared, state: &SlotState) {
-    let asked = change_word::<Hardware>(&state.departure, Ordering::SeqCst, |now| {
-        (now & STACKS_ASKED != 0).then_some(now & !STACKS_ASKED)
-    });
-    if asked.is_ok() {
-        crate::stack_wait::look(shared);
-    }
-}
-
-/// The participant of `state` looks after the tasks it ran: their marks down, a barrier, then its
-/// word. Who asked it during one of them (`stack_wait`) wrote the word, a barrier, then read the
-/// mark: one of the two sees the other. Never between two tasks of an image.
-pub(crate) fn looks_after_its_tasks(shared: &Shared, state: &SlotState) {
-    core::sync::atomic::fence(Ordering::SeqCst);
-    look_at_stacks_if_asked(shared, state);
 }
 
 /// The participant of `word` takes the request of priming off, before it reads the number

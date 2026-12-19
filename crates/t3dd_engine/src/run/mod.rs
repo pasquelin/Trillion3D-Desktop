@@ -761,12 +761,11 @@ mod tests {
         );
     }
 
-    /// A host with a conductor: an image holds the stack of a panic at a pass of the pump, then
-    /// its end asks the pump again; the stack of a panic no pass comes for is written by the stop.
-    /// Faults posed: the end of the image tells nobody → the pump never asked; no last writing at
+    /// A host with a conductor: an image holds the stack of a panic at a pass of the pump, and
+    /// nothing asks the pump again; the stop writes the stack. Fault posed: no last writing at
     /// the stop → no stack told.
     #[test]
-    fn the_stacks_left_ask_the_pump_again_and_the_stop_writes_the_last() {
+    fn the_stop_writes_a_stack_an_image_held() {
         use crate::engine_commands::{a_worker_panics, wait_until};
         use crate::tasks::upkeep::{post_pump, pump_posted};
         use t3dd_journal::test_support::{messages_after, settle};
@@ -791,32 +790,16 @@ mod tests {
             panic!("the engine runs");
         };
         let scheduler = std::sync::Arc::clone(&running.scheduler);
-        let Some(upkeep) = running.services.upkeep.clone() else {
-            panic!("the pump is in place");
-        };
-        let pass = || {
-            wait_until(|| !pump_posted(), "the pump is free", BOUND);
-            let _waited = upkeep.take_reread_wait();
-            assert!(post_pump(&scheduler), "the pump is posted");
-            wait_until(|| !pump_posted(), "the pump passes", BOUND);
-        };
         scheduler.open_frame_run();
         a_worker_panics(&scheduler, BOUND);
-        pass();
-        assert!(
-            !upkeep.reread_waits(),
-            "the pump asked while the image runs"
-        );
+        wait_until(|| !pump_posted(), "the pump is free", BOUND);
+        assert!(post_pump(&scheduler), "the pump is posted");
+        wait_until(|| !pump_posted(), "the pump passes", BOUND);
         assert_eq!(stacks(), 0, "written while the image runs");
         scheduler.close_frame_run();
-        wait_until(|| upkeep.reread_waits(), "the pump is asked again", BOUND);
-        pass();
-        let written = stacks();
-        assert!(written > 0, "the stack waits still");
-        a_worker_panics(&scheduler, BOUND);
-        drop((upkeep, scheduler));
+        drop(scheduler);
         let _report = engine.stop();
-        assert!(stacks() > written, "the stack of the last panic is lost");
+        assert!(stacks() > 0, "the stack is lost");
     }
 
     /// Fixed (test): the cycles of the conductor played before the stop is asked.

@@ -443,11 +443,11 @@ mod tests {
         );
     }
 
-    /// An image in flight holds the stack of a panic at a lot of the loop: nothing wakes the loop
-    /// while the image runs, its end does, and the next lot writes the stack. Fault posed: the
-    /// end of the image tells nobody → the loop is never woken.
+    /// An image in flight holds the stack of a panic at a lot of the loop: neither the image nor
+    /// its end wakes the loop, and its next lot writes the stack. Fault posed: the stacks said
+    /// seen once refused → never written.
     #[test]
-    fn the_end_of_an_image_wakes_the_loop_for_the_stacks() {
+    fn a_stack_an_image_held_is_written_at_the_next_lot() {
         let mut test = host(&["--set=task.panic.on_system=stop"]);
         let service_loop = test.host.service_loop();
         service_loop.lot();
@@ -457,13 +457,18 @@ mod tests {
         service_loop.lot();
         let _taken = service_loop.waker().take();
         service_loop.lot();
-        assert!(!service_loop.waker().take(), "woken while the image runs");
         assert_eq!(stacks_told(before), 0, "written while the image runs");
         service_loop.scheduler.close_frame_run();
-        let waker = Arc::clone(service_loop.waker());
-        wait_until(|| waker.take(), "the loop is woken", TEST_WAIT_LIMIT);
-        service_loop.lot();
-        assert!(stacks_told(before) > 0, "the stack waits still");
+        assert!(!service_loop.waker().take(), "woken for a stack");
+        // Another test of the program may be inside the hook of panics at this moment.
+        wait_until(
+            || {
+                service_loop.lot();
+                stacks_told(before) > 0
+            },
+            "the stack is written",
+            TEST_WAIT_LIMIT,
+        );
     }
 
     /// A panic of a worker that comes while the scheduler of a host without a track waits for

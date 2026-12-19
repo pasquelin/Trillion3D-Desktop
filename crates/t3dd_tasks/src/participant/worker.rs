@@ -399,7 +399,6 @@ pub(crate) fn run_found(
                 crate::lane::run_drain(shared, place, found.band, &scratch, case, generation);
             }
             Token::Retire => crate::graph::run_retirement(shared),
-            Token::StacksLook => crate::stack_wait::look_at_end_of(shared, place),
         }
     }
     drop(running);
@@ -963,8 +962,6 @@ fn gives_back_and_leaves(
     life: &mut Life<'_>,
 ) {
     let (place, family) = (start.place, start.family);
-    // Asked during its last task, it looks before it leaves: nobody else was asked.
-    super::looks_after_its_tasks(shared, &shared.slots[place].state);
     if start.waited {
         waited_leaves(shared, waited_free, waited_entered);
         shared.graphs.at_rest(shared, place, graphs, true);
@@ -1368,21 +1365,15 @@ fn takes_changes_at_rest(
 }
 
 /// A request of priming read at the rest of the worker of `place`, its word read here once:
-/// played; a request to look at the stacks of panics that wait, in the same word, answered.
-/// A worker of service goes back to work first — one the stop left leaves — then to rest again.
-/// Whether it leaves instead.
+/// played. A worker of service goes back to work first — one the stop left leaves — then to
+/// rest again. Whether it leaves instead.
 fn plays_priming_at_rest(
     shared: &Shared,
     slot: &super::ParticipantSlot,
     (place, family): (usize, Family),
     life: &mut Life<'_>,
 ) -> bool {
-    let word = slot.state.departure.load(Ordering::Relaxed);
-    if word & (super::PRIMING_ASKED | super::STACKS_ASKED) == 0 {
-        return false;
-    }
-    super::look_at_stacks_if_asked(shared, &slot.state);
-    if !super::priming_asked(word) {
+    if !super::priming_asked(slot.state.departure.load(Ordering::Relaxed)) {
         return false;
     }
     if family == Family::Service && leaves_rest_into_stop(shared, slot) {
@@ -1557,8 +1548,7 @@ fn decides_to_leave(slot: &super::ParticipantSlot, word: u32) -> bool {
 /// to leave, it decides here; kept by a growth meanwhile, it stays. A request of priming is played
 /// now when the task it just ran was of no band of an image (`off_image`) — a step of the
 /// background, a task of service — and otherwise at its rest, which reads the bit: never between
-/// two tasks of an image. Asked to look at the stacks of panics that wait, it does, the mark of
-/// its task down: after a panic only. Whether it leaves.
+/// two tasks of an image. Whether it leaves.
 #[cold]
 #[inline(never)]
 fn asked_at_turn(
@@ -1572,7 +1562,6 @@ fn asked_at_turn(
     if super::priming_asked(word) {
         shared.priming.asked_calls.fetch_add(1, Ordering::Relaxed);
     }
-    super::look_at_stacks_if_asked(shared, &slot.state);
     if decides_to_leave(slot, word) {
         return true;
     }
