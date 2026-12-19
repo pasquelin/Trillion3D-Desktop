@@ -33,9 +33,9 @@ partie.
 | Partie | Contenu |
 |---|---|
 | [012-exigences-existant-et-frontieres.md](012-exigences-existant-et-frontieres.md) | 2. Exigences (EX-1 à EX-28, Q-1 à Q-16, propositions de Trillion3D, décisions) ; 3.1 ce qui existe et que ce design réutilise ; 3.2 qui possède quoi ; 3.3 modules et crates ; 3.4 machines ; 3.5 table des chemins ; 3.6 face à Unreal |
-| [013-langage-d-effet-et-compilation.md](013-langage-d-effet-et-compilation.md) | 3.7 le modèle d'auteur ; 3.8 modules et graphe de valeurs ; 3.9 compilation en tables ; 3.10 programmes par famille ; 3.11 sans état et avec état ; 3.12 format de l'asset, validation, repli |
+| [013-langage-d-effet-et-compilation.md](013-langage-d-effet-et-compilation.md) | 3.7 le modèle d'auteur ; 3.8 modules et graphe de valeurs ; 3.9 compilation en tables ; 3.10 programmes par famille ; 3.10 bis étapes de l'auteur et grilles de voisinage ; 3.11 sans état et avec état ; 3.12 format de l'asset, validation, repli |
 | [014-simulation-memoire-et-ordre.md](014-simulation-memoire-et-ordre.md) | 3.13 état de 28 octets ; 3.14 réserve et capacité calculée ; 3.15 naissance ; 3.16 pas de temps ; 3.17 compactage stable ; 3.18 bornes et comptes ; 3.19 version processeur par tranches ; 3.20 répartiteur ; 3.21 déterminisme |
-| [015-evenements-collision-et-champs-du-monde.md](015-evenements-collision-et-champs-du-monde.md) | 3.22 événements sur la carte ; 3.23 retours vers le jeu et le son ; 3.24 contrat de collision ; 3.25 forces et champs du monde ; 3.26 éclats de la physique ; 3.27 météo proche et éclairs |
+| [015-evenements-collision-et-champs-du-monde.md](015-evenements-collision-et-champs-du-monde.md) | 3.22 événements sur la carte ; 3.23 retours vers le jeu et le son ; 3.23 bis canaux de données ; 3.24 contrat de collision ; 3.25 forces et champs du monde ; 3.26 éclats de la physique ; 3.27 météo proche et éclairs |
 | [016-rendu-transparence-et-lumiere.md](016-rendu-transparence-et-lumiere.md) | 3.28 rendeurs ; 3.29 place dans l'image ; 3.30 transparence par grille d'extinction ; 3.31 tri seulement si demandé ; 3.32 moins de pixels ; 3.33 mouvement ; 3.34 éclairage des particules ; 3.35 lumières de particules ; 3.36 distorsion et décalques d'impact |
 | [017-fumee-feu-fluides-et-caches.md](017-fumee-feu-fluides-et-caches.md) | 3.37 trois paliers de fumée ; 3.38 grilles emboîtées ; 3.39 briques décidées par la carte ; 3.40 combustion ; 3.41 rendu des volumes ; 3.42 version processeur ; 3.43 fluides d'effet ; 3.44 caches de simulation ; 3.45 planches cuites et import de volumes |
 | [018-budgets-api-execution-et-memoire.md](018-budgets-api-execution-et-memoire.md) | 3.46 budget en millisecondes ; 3.47 échelle de dégradation ; 3.48 profils de mise à l'échelle ; 3.49 coût nul ; 3.50 plafonds dits ; 3.51 pas de réserve de composants ; 4. API publique ; 5. Modèle d'exécution ; 6. Mémoire |
@@ -165,7 +165,7 @@ gain : chaque banc de vitesse se lit avec son erreur FLIP-image.
 | D3 | oui | Simulation de l'image N dans la contribution de l'image N, sur la file asynchrone quand la politique mesurée le dit ; le processeur ne prépare que des fiches de naissance ; aucune relecture de la carte dans la même image (DEC-173) | `effects_never_read_gpu_same_image` ; capture du profileur (`bench/particules`) |
 | D4 | oui | Capacité calculée à la déclaration, réserve prise au chargement, aucune croissance en jeu, aucune estimation apprise (§3.14) ; arènes de tâche pour le processeur | `effects_step_allocates_nothing` (allocateur qui compte, `core`) ; `capacity_is_known_before_first_step` |
 | D5 | oui | Description d'effet lue par `t3dd_reflect` à la compilation ; aucune réflexion à l'exécution sur le chemin chaud | revue ; `effect_tables_are_plain_data` |
-| D6 | oui | Un effet est une donnée : noyaux par famille, préparés au chargement (`Need::ForLoad`) ; un effet neuf n'ajoute aucun pipeline (§3.10) | C-3 ; `new_effect_adds_no_pipeline` ; `prep-effets-pipelines` |
+| D6 | oui | Un effet est une donnée : noyaux par famille, préparés au chargement (`Need::ForLoad`) ; un effet neuf n'ajoute aucun pipeline (§3.10) ; les étapes de l'auteur aussi : tables jouées par deux noyaux fixes, variantes chaudes préparées au chargement (§3.10 bis) | C-3 ; `new_effect_adds_no_pipeline` ; `prep-effets-pipelines` |
 | D7 | oui | Tout est piloté par la carte : naissance, simulation, compaction, arguments de dessin écrits par la carte ; un lancement par famille et par pas pour toutes les instances ; lumières et décalcomanies sans objet de scène | `draws_do_not_follow_instance_count` ; `bench/particules` (1 contre 1 000 instances) |
 | D8 | oui | Toutes les passes déclarées au graphe de `012` par des crochets de section ; aucune barrière écrite à la main | revue des déclarations ; vérificateur strict de `010` en essai |
 | D9 | oui | Aucun script interprété de jeu : le petit programme à pile d'une expression est une donnée d'apparence, borné et sans branche arbitraire ; aucune logique de jeu dans un effet (T-NON-40) | `expression_program_is_bounded` ; revue du jeu d'instructions (§3.9) |
@@ -347,13 +347,17 @@ Détail, arguments, codes et événements : [019-commandes-reglages-stack-tests-
 | `effects.determinism.check` | instance, pas | empreintes par pas | lecture | non | — |
 | `effects.export.report` | asset ou projet | gardé, réduit, perdu par effet | lecture | non | — |
 | `effects.offload.status` | — | version prise par groupe d'effets | lecture | non | `effects.offload_moved` |
+| `effects.channel.list`, `effects.channel.status` | — ; canal | canaux ; fiches écrites, éliminées, perdues | lecture | non | — |
+| `effects.channel.write`, `effects.channel.clear` | canal, fiches ; canal | acceptées, perdues | écrit ou vide les fiches de l'image (§3.23 bis) | oui (`clear`) | `effects.channel_overflow` |
+| `effects.channel.reader` | canal, asset | instance | crée l'effet lecteur d'un canal | non | `effects.instance_born` |
+| `effects.stages.status` | instance | étapes, coût, voisins ignorés, octets des grilles | lecture | non | `effects.neighbors_capped` |
 
 Rien n'est accessible seulement par le panneau. Les événements typés d'un effet vers le jeu
 (`effects.event`) passent par l'abonnement de PIL-12.
 
 ### Réglages
 
-[019-commandes-reglages-stack-tests-et-lots.md](019-commandes-reglages-stack-tests-et-lots.md) : environ soixante
+[019-commandes-reglages-stack-tests-et-lots.md](019-commandes-reglages-stack-tests-et-lots.md) : environ cent
 réglages `effects.*`, `transparency.extinction.*`, défauts et provenance, bornes, portée, prise d'effet
 et valeur par niveau ; constantes gardées en dur et leur raison.
 
@@ -365,6 +369,8 @@ et valeur par niveau ; constantes gardées en dur et leur raison.
 | L'aperçu en direct : monde d'aperçu, relancer, rafale, pause, avance, graine | outil de la vue 3D | `t3dd_effects_tools` | même lot | `effects.spawn`, `effects.restart`, `effects.burst`, `effects.advance` |
 | Le coût en direct par émetteur et par famille, la mémoire, le niveau, le retard des comptes | lignes d'inspecteur | `t3dd_editor` | même lot | `effects.cost.read`, `effects.get` |
 | Vues de diagnostic : boîtes, comptes, niveau, source de collision, cadence d'éclairage, transmittance | vue de diagnostic | `t3dd_effects_render` | `particules-rendu` | `effects.debug.view` |
+| Les canaux de données : fiches écrites, éliminées, perdues, lecteurs ; écriture d'essai | lignes d'inspecteur | `t3dd_editor` | `particules-outils-et-editeur` | `effects.channel.*` |
+| Les étapes de l'auteur : domaine, itérations, corps, rayon ; coût et voisins ignorés en direct | onglet du document d'effet | `t3dd_editor` | `particules-outils-et-editeur` | commandes d'édition de `018`, `effects.stages.status` |
 | Captures de cache et cuisson de planches | panneau (travaux) | `t3dd_effects_tools` | `particules-outils-et-editeur` | `effects.cache.capture`, `effects.bake.flipbook` |
 | Rapport d'export web d'un effet | lignes d'inspecteur | `t3dd_editor` | `particules-export-web` | `effects.export.report` |
 
@@ -393,6 +399,9 @@ Le panneau ne dessine aucun champ à la main : il prend les composants de `t3dd_
 | Lumière individuelle par particule sans plafond | simple | coût linéaire en nombre et en rayon (CL-16) ; fusion au-delà du plafond (DEC-341) |
 | NanoVDB à l'exécution | format connu | pression de registres trop forte selon Smolder (SIGGRAPH 2026) ; lecteur en Rust sous MPL-2.0 refusé ; notre format est plus compact |
 | Compression neuronale des caches | 140 fois | entraînement par image ; DEC-341 demande un format sans réseau |
+| Une instance d'effet par îlot du monde pour lire un canal (forme d'Unreal) | lecture locale | instances créées et jetées en jeu ; un lecteur unique avec élimination par les vues coûte un test par fiche (§3.23 bis) |
+| Listes de voisins stockées par particule | lecture plus rapide au second passage | mémoire par particule et par voisin ; la grille refaite à chaque pas suffit (§3.10 bis) |
+| Étape de l'auteur compilée en programme de calcul par effet | code le plus rapide par étape | un pipeline par effet : contraire à D6 et DEC-341 ; les variantes chaudes donnent ce gain sans explosion (§3.10 bis) |
 | Garder `t3dd_particles` (nom du brief) | nom du brief | le socle réserve déjà les modules `effects`, `effects_render`, `effects_tools` (`core` §3.16 point 3) ; DEC-349 retient `t3dd_effects*` |
 
 ## 12. Plan de tests et de mesures
@@ -416,6 +425,6 @@ par le mainteneur (DEC-264).
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
 
-- Statut :
-- Date :
-- Décision et remarques :
+- Statut : VALIDÉ
+- Date : 2026-12-19
+- Décision et remarques : validé par délégation du mainteneur (« je te laisse les relire et confirmer qu'elles feront une app plus rapide et optimisée qu'Unreal avec les mêmes fonctionnalités », 2026-12-19). Relecture : fonctions face à Unreal, défauts D1 à D16, état de l'art vérifié sur internet. Manques vus à la relecture écrits avant validation.

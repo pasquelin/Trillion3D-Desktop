@@ -39,6 +39,12 @@ l'éditeur quand elle est appelée en édition (PIL-9).
 | `effects.export.report` | `{ asset? }` (sinon le projet) | `[{ asset, kept, reduced, lost, reasons }]` | lecture | non | — |
 | `effects.offload.status` | — | `[{ group, side, pinned, last_move }]` | lecture | non | — |
 | `effects.pool.status` | — | `{ blocks_free, largest_free, fragmentation }` | lecture | non | — |
+| `effects.channel.list` | — | `[{ channel, fields, capacity, readers }]` | lecture | non | — |
+| `effects.channel.status` | `{ channel }` | `ChannelStatus` (partie 018 §4.2) : écrites, éliminées, perdues, naissances, lecteurs | lecture | non | `effects.channel_unknown` |
+| `effects.channel.write` | `{ channel, records: [{ at: WorldPosition, time_in_step?: f32, fields?: {name: value} }] }` (au plus `effects.channel.default_capacity` par appel) | `{ accepted, dropped }` | écrit des fiches au point de service (§3.23 bis) | non | `effects.channel_unknown`, `effects.channel_field_unknown` |
+| `effects.channel.clear` | `{ channel, dry_run? }` | `{ cleared }` | vide les fiches de l'image en cours | oui | `effects.channel_unknown` |
+| `effects.channel.reader` | `{ channel, asset, seed? }` | `{ instance }` | crée l'instance lectrice d'un canal (une par canal et par effet) | non | `effects.channel_unknown`, `effects.asset_not_effect` |
+| `effects.stages.status` | `{ instance }` | `[{ emitter, stage, domain, iterations, us, neighbors_capped, grid_bytes }]` | lecture | non | `effects.unknown_instance` |
 
 Les commandes de l'éditeur sur le document d'effet (ajouter un émetteur, un module, changer un champ)
 sont les commandes d'édition génériques d'un document réfléchi (`018`, `scene`) : aucune commande
@@ -53,7 +59,8 @@ création, émetteurs, modules, paramètres, aperçu) appartient à l'export (T3
 | `effects.instance_finished` | instance | à la fin |
 | `effects.instance_restarted` | instance, raison (rechargement, réveil) | à chaque remise à zéro non demandée |
 | `effects.event` | §3.23 | par élément retourné |
-| `effects.capacity_reached`, `effects.pool_full`, `effects.profile_full`, `effects.events_dropped`, `effects.feedback_lost`, `effects.sounds_dropped`, `effects.lights_dropped`, `effects.grid_truncated` | instance, compte | au plus une fois par instance et par seconde |
+| `effects.capacity_reached`, `effects.pool_full`, `effects.profile_full`, `effects.events_dropped`, `effects.feedback_lost`, `effects.sounds_dropped`, `effects.lights_dropped`, `effects.grid_truncated`, `effects.neighbors_capped` | instance, compte | au plus une fois par instance et par seconde |
+| `effects.channel_overflow` | canal, fiches perdues | au plus une fois par canal et par seconde |
 | `effects.budget_degraded` | instance, de, vers, raison | à chaque changement |
 | `effects.offload_moved` | groupe, vers | à chaque bascule |
 | `effects.asset_compiled` | asset, rapport court | à chaque compilation |
@@ -152,6 +159,18 @@ immédiat (I, à la frontière d'image), rechargement (R), build (B).
 | `effects.bake.frames` | entier | 64 ; à mesurer (`prep-flipbook-mouvement`) | 1 à 1 024 | images | P | I (à la cuisson) | — |
 | `effects.bake.frame_px` | entier | 256 ; à mesurer | 16 à 4 096 | pixels | P | I | — |
 | `effects.bake.rate_hz` | décimal | 30 ; à mesurer | 1 à 240 | images/s | P | I | — |
+| `effects.channel.max_fields` | entier | 8 ; règle : 24 o d'en-tête + 32 o de champs tiennent dans 64 o | 0 à 16 | mots de 32 bits | P | R | — |
+| `effects.channel.default_capacity` | entier | 4 096 ; à mesurer (`bench/particules`, série « canal ») | 16 à 1 048 576 | fiches par image | P, Pl | R | 1 024, 2 048, 4 096, 8 192, 32 768 |
+| `effects.channel.ring_images` | entier | 3 ; règle : images en vol de `010` | 2 à 8 | images | P | R | — |
+| `effects.channel.default_cull_m` | décimal | 150 ; à mesurer (`bench/particules`, série « canal ») | 1 à 10⁵ | m | P | I | 50, 80, 150, 200, 500 |
+| `effects.stages.max_per_emitter` | entier | 8 ; à mesurer (`prep-etapes-voisinage`) | 0 à 32 | étapes | P | R | — |
+| `effects.stages.max_iterations` | entier | 16 ; à mesurer | 1 à 128 | passes | P | R | — |
+| `effects.stages.max_ops` | entier | 128 ; règle : deux fois `effects.expr.max_ops`, à mesurer | 8 à 2 048 | mots | P | R | — |
+| `effects.stages.max_neighbors` | entier | 64 ; à mesurer (`prep-etapes-voisinage`) | 1 à 1 024 | voisins par particule | P, Pl | I | 16, 32, 64, 64, 128 |
+| `effects.stages.grid_max_cells` | entier | 262 144 (64³) ; à mesurer | 64 à 16 777 216 | cellules | P, Pl | R | 32³, 48³, 64³, 96³, 128³ |
+| `effects.stages.hash_cells` | entier ou `auto` | `auto` : deux fois la capacité de l'émetteur, arrondie à la puissance de deux ; règle | 64 à 16 777 216 | cellules | P | R | — |
+| `effects.stages.fixed_point_scale` | entier | 2¹⁶ ; à mesurer (même banc que `prep-mpm-virgule-fixe`) | 2⁸ à 2²⁴ | — | P | R | — |
+| `effects.stages.cpu_max_particles` | entier | 16 384 ; à mesurer (`prep-effets-cpu-gpu`) | 0 à 10⁶ | particules | P, Pl | I | — |
 | `effects.test.cpu_gpu_ulps` | entier | 4 ; à mesurer (`cpu_gpu_same_within_ulps`) ; marque « développement seulement » | 0 à 1 024 | ulps par pas | M | I | — |
 
 **Niveaux de rendu.** Les cinq colonnes de la dernière colonne suivent l'ordre des niveaux de
@@ -171,7 +190,7 @@ valeurs par niveau sont **à mesurer** par `bench/particules` à chaque niveau.
 | `EFFECT_FORMAT_VERSION`, `EFFECT_CACHE_VERSION` | 1, 1 | identifiants de format |
 | `QUANT16_MAX` | 65 535 | largeur d'un `unorm16` |
 | pesanteur normale | 9,80665 m/s² | constante physique (CGPM, 1901), utilisée seulement sans module physique |
-| `EVENT_BYTES`, `FEEDBACK_BYTES`, `SPAWN_RECORD_BYTES`, `INSTANCE_RECORD_BYTES`, `INSTANCE_STATE_BYTES` | 16, 32, 48, 64, 32 | invariants de format, générés depuis `effects_records.slang` |
+| `EVENT_BYTES`, `FEEDBACK_BYTES`, `SPAWN_RECORD_BYTES`, `INSTANCE_RECORD_BYTES`, `INSTANCE_STATE_BYTES`, `CHANNEL_HEADER_BYTES` | 16, 32, 48, 64, 32, 24 | invariants de format, générés depuis `effects_records.slang` |
 | `K_THIN` | rang de tirage réservé | invariant de format du tirage (§3.47) |
 | tables du corps noir | calculées au chargement | aucune valeur à la main ; les fonctions colorimétriques CIE 1931 sont une norme |
 
@@ -250,6 +269,8 @@ brevets avant P3. Revendications lues : `008` §14 (2026-12-18).
 | US 6,989,840 (NVIDIA, expiré vers 2021 selon `008`) | pelage de profondeur | — | non employé | — |
 | AVBOIT (Activision) | aucun brevet trouvé (**pas une preuve**) | transparence | voie à nous, au conseil | §3.30 |
 | US 11,534,688 (Take-Two, DEC-334) | traces hors de la vue | traces au sol | aucune trace écrite ici | §3.27 |
+| grille uniforme de voisinage par tri par comptage | aucun brevet trouvé le 2026-12-19 (**pas une preuve**) ; méthode publiée depuis 2010 (Green, « Particle Simulation using CUDA ») et 2014 (Hoetzlein, GTC) | étapes de l'auteur | grille plate refaite à chaque pas, sans liste de voisins ; au conseil | §3.10 bis |
+| canaux de données d'Unreal | aucun brevet de l'éditeur d'Unreal trouvé le 2026-12-19 (**pas une preuve**) | canaux de données | voie à nous (lecteur unique, élimination par les vues, ordre stable) ; au conseil | §3.23 bis |
 
 Ce design demande que ces voies soient relues par le conseil avec la liste de DEC-199 (question à
 l'agent qui conduit, §13.3).
@@ -296,6 +317,7 @@ précède la porte (règle « Mesurer avant la porte ») ; les autres se jouent 
 | `prep-effets-determinisme` | identité entre deux exécutions et deux cartes | écart FLIP-image, temps de saut | nul sur une machine ; borne publiée entre cartes |
 | `prep-budget-effets` | budgets et constantes du régulateur | stabilité du temps d'image, bascules par seconde | C-6 tenu avec le moins de bascules |
 | `prep-effets-cpu-gpu` | critère de bascule (§3.20) | ms des deux côtés, transfert | seuils au point d'égalité mesuré |
+| `prep-etapes-voisinage` | défauts de `effects.stages.*` ; grille de voisinage `stable` contre `fast` (§3.10 bis) | ms par pas, ms de la grille, voisins ignorés, de 10⁴ à 10⁶ particules (SPH et essaim) | `fast` en jeu seulement s'il gagne au-delà du bruit (DEC-130) ; jamais en film |
 
 Tous les bancs publient la machine, la commande et le commit, et ne valent que pour leur plateforme
 (DEC-148). Ce que la machine de mesure ne lance pas (Vulkan, D3D12, consoles) est écrit et marqué
@@ -320,6 +342,8 @@ Tous les bancs publient la machine, la commande et le commit, et ne valent que p
 | `particle_lights_draw_nothing`, `particle_decals_draw_nothing` | `particules-lumiere` |
 | `absent_module_costs_nothing`, `effects_off_holds_no_gpu_memory` | `particules-instances-et-horloge` |
 | `export_report_lists_every_loss` | `particules-export-web` |
+| `channel_one_reader_many_records`, `channel_record_seen_same_image`, `channel_same_order_any_workers`, `channel_overflow_is_counted`, `channel_far_records_cost_nothing`, `channel_one_upload_per_image`, `empty_channel_submits_nothing` | `particules-canaux` |
+| `stage_adds_no_pipeline`, `stage_iterations_are_bounded`, `neighbors_same_bits_stable_order`, `neighbors_capped_are_counted`, `grid_add_order_free`, `stage_cpu_gpu_same_within_ulps`, `boids_reference_image` | `particules-etapes` |
 
 **Exemple exécutable** : `examples/p6-effets` (lot `particules-exemple`) : une scène avec feu, fumée,
 étincelles d'impact, pluie proche et éclair, pilotée par les commandes `effects.*` depuis le terminal ;
@@ -373,7 +397,7 @@ Chaque demande est une précision à écrire dans le texte du design visé, sur 
 | R-PTC-5 | `010-carte-graphique` | (a) dans `t3dd_gpu_kernels`, une somme préfixe **sans attente active** entre groupes (une passe à repli, SPAA 2025, ou « réduire puis sommer »), segmentée ; (b) dire que le tri par base stable se fait sans attente active | à écrire | portabilité sur Apple, Mali, Adreno, web (`009` §16.2) |
 | R-PTC-6 | `core` | réserver les sous-modules `effects_grid` et `effects_fluid` | à écrire | noms de modules du socle |
 | R-PTC-7 | `027-physique` | écrire la liste d'éclats de `destruction.fracture` dans la disposition du §3.26 (32 octets) ; la liste `physics.effects_colliders` est prise telle que `027` §3.17 la décrit | **réponse en cours** chez `027` ; la liste des collisionneurs existe déjà (`027/012` nœud 11) | un seul format d'éclat |
-| R-PTC-8 | `018-registre-et-preparation-des-assets` | enregistrer les sortes `effect`, `effect_scaling`, `effect_cache`, `effect_screen` et les métadonnées de planche ; importer `.particles.json` de Trillion3D et VDB dans l'importeur | **accordée** (`018/009` ligne 123 ; `018/016` ligne 233) : `KindTable::register_cook` ; traducteurs `I/src/translators/particles_json.rs` et `vdb.rs` à notre lot `particules-caches` ; lecteur `vdb-rs` ; OpenVDB en C++ exclu | contrat par sorte |
+| R-PTC-8 | `018-registre-et-preparation-des-assets` | enregistrer les sortes `effect`, `effect_scaling`, `effect_cache`, `effect_screen` et les métadonnées de planche ; **extension à écrire** : la sorte `effect_channel` (§3.23 bis) ; importer `.particles.json` de Trillion3D et VDB dans l'importeur | **accordée** (`018/009` ligne 123 ; `018/016` ligne 233) : `KindTable::register_cook` ; traducteurs `I/src/translators/particles_json.rs` et `vdb.rs` à notre lot `particules-caches` ; lecteur `vdb-rs` ; OpenVDB en C++ exclu | contrat par sorte |
 | R-PTC-9 | `019-animation` | (a) décalques en espace UV par `DecalRequest`, `anim.decal.add` ; (b) sommets déformés et UV lus sur la carte ; (c) la version Slang de `evaluate_curve`, dans `t3dd_scene`, par le lot qui écrit l'évaluateur | (a), (b) **accordées** (`019/016` §3.35, §3.35.7 ; `019/020` ligne 141) ; (c) à écrire | DEC-349 ; un seul évaluateur de courbes, un seul propriétaire de sa version Slang |
 | R-PTC-10 | `020-audio` | sons nommés par lot, dans l'ordre donné ; mesure d'écoute de `effects.audio.max_per_image` | **accordée** (`AudioPlay::play_batch`, `020/016` ligne 49 ; banc B-AUD-24, `020/017` ligne 37) | EX-26 |
 | R-PTC-11 | `niveaux-de-rendu.md` | reprendre les valeurs par niveau de la partie 019 (cinq niveaux, DEC-348) | à écrire | une table unique des niveaux |
@@ -438,7 +462,7 @@ sont au lot `particules-crates` ; les essais d'un lot sont dans `*/tests/<nom co
 | Lot | Contenu | Fichiers possédés | Lignes partagées (fichier d'un autre, lignes nommées) | Dépend de | Critère de fin |
 |-----|---------|-------------------|--------------------------------------------------------|-----------|----------------|
 | `particules-crates` | les sept coquilles ; manifestes (`[package.metadata.t3dd]` vers ce design) ; modules déclarés vides | `crates/t3dd_effects*/Cargo.toml`, `crates/t3dd_effects*/src/lib.rs` | `tools/crates.tsv` (sept lignes) ; `Cargo.toml` racine (membres) ; `docs/regles/16-decoupage-en-crates.md` régénéré par la commande | design validé ; R-PTC-6 | `tools/check.sh` ; `dev.crate_graph.check` (couches sans cycle) |
-| `particules-langage` | modèle d'auteur, validation, compilation en tables, jeu d'instructions, interprète de référence ; courbes par `t3dd_scene::evaluate_curve` | `L/src/**` sauf `L/src/lib.rs` et `L/src/modules/lightning.rs` ; `L/tests/langage_*.rs` | — | `particules-crates` ; le lot de `019` qui écrit `evaluate_curve` | essais de §12.3 du lot ; `compile_same_bytes_anywhere` |
+| `particules-langage` | modèle d'auteur, validation, compilation en tables, jeu d'instructions, interprète de référence ; courbes par `t3dd_scene::evaluate_curve` | `L/src/**` sauf `L/src/lib.rs`, `L/src/modules/lightning.rs`, `L/src/modules/channel.rs` et `L/src/stages/**` ; `L/tests/langage_*.rs` | — | `particules-crates` ; le lot de `019` qui écrit `evaluate_curve` | essais de §12.3 du lot ; `compile_same_bytes_anywhere` |
 | `particules-noyaux-simulation` | formats de la carte ; noyaux `effects_spawn`, `effects_update`, `effects_compact`, `effects_events`, `effects_requantize` ; passes de `Scene` et d'`Atmosphere` ; **lit** le miroir Slang de Philox et des fonctions transcendantes du socle (R-TV-10, R-PTC-13), ne l'écrit pas | `E/shaders/core/**`, `E/shaders/manifest.toml`, `E/src/gpu/**`, `E/tests/noyaux_*.rs` | — | `particules-langage` ; `noyaux-L1` (`010`) ; R-PTC-5 ; le lot neuf du socle « miroir Slang de Philox » (DEC-360) (R-TV-10, R-PTC-13) | `hot_and_generic_same_bits`, `cpu_gpu_same_within_ulps` (côté carte), `prep-particules-gpu` lancé ; `gpu_draw_matches_cpu_draw` reste au socle |
 | `particules-processeur` | tranches, tâches, version processeur, envoi des tranches écrites | `E/src/cpu/**`, `E/tests/processeur_*.rs` | — | `particules-langage` | `cpu_gpu_same_within_ulps`, `cpu_slices_scale`, `cpu_step_allocates_nothing` |
 | `particules-instances-et-horloge` | module `effects` : instances, réserve et pages, naissances, horloge, comptes et bornes, registre des clés, commandes et réglages de base, événements de module | `E/src/{module,instances,pool,spawn,bounds,ledger,status}.rs`, `E/src/settings/**`, `E/src/commands/**`, `E/tests/instances_*.rs` | — | `particules-noyaux-simulation` | `capacity_is_known_before_first_step`, `count_lag_is_bounded_and_shown`, `film_run_twice_same_bits`, `absent_module_costs_nothing`, C-2 |
@@ -454,15 +478,19 @@ sont au lot `particules-crates` ; les essais d'un lot sont dans `*/tests/<nom co
 | `particules-fluides` | sous-module `effects_fluid` | `F/src/**` sauf `F/src/lib.rs` ; `F/shaders/**` ; `F/tests/**` | — | `particules-rendu` ; le lot neuf du socle « miroir Slang de Philox » (DEC-360) | `mpm_fixed_point_same_bits`, `prep-fluide-mpm` |
 | `particules-caches` | formats, décodeur, écrivain d'outil, import de `.particles.json` et de VDB | `C/src/**` sauf `C/src/lib.rs` ; `C/tests/**` ; `I/src/translators/particles_json.rs`, `I/src/translators/vdb.rs` (dans `t3dd-import` de `018`) | `I/Cargo.toml` (la ligne `vdb-rs`) et `I/src/translators/mod.rs` (`mod particles_json;`, `mod vdb;` et leur enregistrement), lignes partagées nommées par `018/016` ligne 233 | `particules-instances-et-horloge` ; R-PTC-8 (accordée) ; lot `registre-cuisson-import` de `018` | essais du §3.44 ter (cache), `prep-cache-volume` |
 | `particules-outils-et-editeur` | module `effects_tools` (aperçu, cuisson, capture) ; panneau « Effets » de l'éditeur | `T/src/**` sauf `T/src/lib.rs` ; `T/tests/**` ; `crates/t3dd_editor/src/effects/**` | `crates/t3dd_editor/src/session.rs` (une ligne `PanelId`) ; `crates/t3dd_editor/src/shell.rs` (les deux entrées grisées deviennent actives) | `particules-budget`, `particules-caches` | essais du panneau ; `bake_same_bytes_twice` |
-| `particules-meteo-et-eclairs` | effets fournis (§3.27 bis), module `lightning_path` | `E/assets/**`, `L/src/modules/lightning.rs`, `E/tests/meteo_*.rs` | `L/src/modules/mod.rs` (sa ligne) | `particules-collision`, `particules-evenements-et-retours` ; le lot neuf du socle « miroir Slang de Philox » (DEC-360) | `lightning_same_shape_from_seed`, `prep-meteo` |
+| `particules-meteo-et-eclairs` | effets fournis (§3.27 bis), module `lightning_path` | `E/assets/**` sauf `E/assets/stages/**`, `L/src/modules/lightning.rs`, `E/tests/meteo_*.rs` | `L/src/modules/mod.rs` (sa ligne) | `particules-collision`, `particules-evenements-et-retours` ; le lot neuf du socle « miroir Slang de Philox » (DEC-360) | `lightning_same_shape_from_seed`, `prep-meteo` |
 | `particules-export-web` | correspondance vers Trillion3D, `effects.export.report` | `crates/t3dd_export_web/src/effects/**` | `crates/t3dd_export_web/src/lib.rs` (sa ligne `mod`) | `particules-langage` ; R-PTC-12 | `export_report_lists_every_loss` |
+| `particules-canaux` | canaux de données (§3.23 bis) : sorte `effect_channel`, écrivains par worker, fusion stable, envoi, élimination par les vues, modules `channel_spawn` et `to_channel`, opération `chan k`, commandes `effects.channel.*` | `E/src/channels/**`, `E/shaders/channels/**`, `L/src/modules/channel.rs`, `E/tests/canaux_*.rs` | `L/src/modules/mod.rs` (sa ligne) ; `E/shaders/manifest.toml` (ses entrées) ; `E/src/commands/mod.rs`, `E/src/settings/mod.rs` (sa ligne `mod`) | `particules-evenements-et-retours` ; R-PTC-8 (extension) | essais de §12.3 du lot ; `bench/particules` série « canal » lancée une fois |
+| `particules-etapes` | étapes de l'auteur (§3.10 bis) : `StageDoc`, compilation, grilles de l'auteur, grille de voisinage, noyaux `effects_stage` et `effects_neighbor_build`, version processeur des étapes, `effects.stages.status`, trois effets d'exemple | `L/src/stages/**`, `E/src/stages/**`, `E/shaders/stages/**`, `E/tests/etapes_*.rs`, `E/assets/stages/**` | `E/shaders/manifest.toml` (ses entrées) ; `E/src/commands/mod.rs`, `E/src/settings/mod.rs` (sa ligne `mod`) | `particules-noyaux-simulation`, `particules-processeur` ; R-PTC-5 (somme préfixe et tri par base sans attente active) | essais de §12.3 du lot ; `prep-etapes-voisinage` lancé |
 | `particules-bancs` | bancs de §12.2 qui touchent le code du moteur ; `bench/particules`, `bench/cmp-effets` | `bench/particules/**`, `bench/cmp-effets/**`, `bench/prep-*` de ce design | — | les lots qu'ils mesurent | fiches et résultats publiés (machine, commande, commit) |
 | `particules-exemple` | `examples/p6-effets` | `examples/p6-effets/**` | — | `particules-budget`, `particules-meteo-et-eclairs` | l'exemple se lance et se pilote depuis le terminal |
 
 **Contrôle de disjonction** (fait sur ce tableau) : `E/shaders/core/**`, `E/shaders/collision/**`,
 `E/shaders/events/**` sont trois répertoires distincts ; `R/src/lighting/**` et `R/src/screen/**` sont
 exclus de `particules-rendu` ; `G/src/bricks/**` et `G/shaders/bricks/**` sont exclus de
-`particules-grille-fumee` ; `L/src/modules/lightning.rs` est exclu de `particules-langage` ; les têtes de
+`particules-grille-fumee` ; `L/src/modules/lightning.rs`, `L/src/modules/channel.rs` et `L/src/stages/**` sont exclus de
+`particules-langage` ; `E/assets/stages/**` est exclu de `particules-meteo-et-eclairs` ; `E/src/channels/**`
+et `E/src/stages/**` sont deux répertoires distincts, et leurs commandes y vivent ; les têtes de
 crate sont à `particules-crates` seul.
 
 **Les bancs préparatoires** qui ne touchent que des appels de plateforme ou des bibliothèques tierces

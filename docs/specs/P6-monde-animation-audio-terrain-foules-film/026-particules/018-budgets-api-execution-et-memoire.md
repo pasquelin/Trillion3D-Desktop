@@ -260,6 +260,14 @@ Esquisses de signatures, en anglais comme le code. Aucun générique dans une AP
 #[derive(Reflect)] pub struct EmitterDoc { pub name: NameKey, pub modules: Vec<ModuleDoc>, pub renderers: Vec<RendererDoc>,
                                            pub events: Vec<EventDecl>, pub capacity: CapacityRule, pub feedback: FeedbackDecl }
 #[derive(Reflect)] pub struct ModuleDoc { pub kind: ModuleKind, pub enabled: bool, pub fields: Vec<FieldValue> }
+// author stages (§3.10 bis): data, compiled to tables, played by the fixed kernels effects_stage and effects_neighbor_build
+#[derive(Reflect)] pub struct StageDoc { pub name: NameKey, pub domain: StageDomain, pub place: StagePlace, pub iterations: u8,
+                                        pub body: Vec<StageAssign>, pub neighbor_radius_m: Option<f32> }
+pub enum StageDomain { Particles, Grid2d(AuthorGridDecl), Grid3d(AuthorGridDecl) }
+pub struct AuthorGridDecl { pub cells: [u16; 3], pub cell_m: f32, pub channels: Vec<GridChannelDecl>, pub follow_anchor: bool }
+pub enum StagePlace { BeforeForces, AfterIntegrate }
+pub struct StageAssign { pub target: StageTarget, pub value: ExprDoc }   // target: particle attribute or grid channel
+// EmitterDoc gains `pub stages: Vec<StageDoc>` (at most effects.stages.max_per_emitter)
 pub enum ModuleKind { /* §3.8 table: SteadyRate, RateCurve, Burst, DistanceRate, OnEventSpawn, AtPoint, InBox, ..., Distortion */ }
 pub enum FieldValue { Const(f32x4), Range(f32x4, f32x4), Curve(SceneCurveRef), Expr(ExprDoc) }
 // SceneCurveRef: a keyed curve of t3dd_scene (DEC-349), evaluated by t3dd_scene::evaluate_curve; no curve type here
@@ -322,6 +330,23 @@ pub enum LodLevel { Full, HalfRate, HalfRes, Flipbook, Asleep }
 #[derive(Event)] pub struct EffectEvent { pub instance: InstanceId, pub kind: NameKey, pub birth_index: u32,
                                           pub position: WorldPosition, pub payload: f32, pub step: u64 }
 
+// data channels (§3.23 bis): the game writes thousands of dated points; one reader effect spawns on the card
+define_handle! { pub struct ChannelId; }
+#[derive(Reflect)] pub struct ChannelDecl { pub name: NameKey, pub fields: Vec<ChannelField>, pub capacity: Option<u32> } // asset `effect_channel`
+pub struct ChannelField { pub name: NameKey, pub kind: ChannelFieldKind }
+pub enum ChannelFieldKind { F32, U32, Vec3F16, ColorUnorm8 }
+pub struct ChannelRecord<'a> { pub at: WorldPosition, pub time_in_step: f32, pub words: &'a [u32] }
+pub struct ChannelWriter { /* per worker, append-only in the image arena, no lock; handed out by the task context */ }
+impl ChannelWriter {
+    pub fn write(&mut self, channel: ChannelId, records: &[ChannelRecord<'_>]) -> Result<u32 /* accepted */, EffectsError>;
+}
+impl EffectsModule {
+    pub fn channel(&self, name: NameKey) -> Result<ChannelId, EffectsError>;          // effects.channel_unknown
+    pub fn channel_status(&self, id: ChannelId) -> Result<ChannelStatus, EffectsError>;
+    pub fn channel_clear(&mut self, id: ChannelId) -> Result<(), EffectsError>;       // at the service point
+}
+pub struct ChannelStatus { pub written: u32, pub culled: u32, pub dropped: u32, pub spawned: u32, pub readers: u16, pub capacity: u32 }
+
 // the two-version node (§3.20): ordonnanceur gpu_variant; the GPU side records into the image contribution
 pub struct EffectsSimNode;     // family effects_sim; Determinism::Free
 
@@ -329,7 +354,8 @@ pub struct EffectsSimNode;     // family effects_sim; Determinism::Free
 pub struct EffectsFilmCheckpoint;      // effects: live pool pages, instance records and state, clocks, played-key ledger, GPU-written decals
 // t3dd_effects_grid: EffectsGridFilmCheckpoint; t3dd_effects_fluid: EffectsFluidFilmCheckpoint
 pub struct ParticlePool { /* per device: buffers, buddy allocator over 64-place pages, fragmentation */ }
-pub enum EffectsError { /* effects.unknown_instance, effects.pool_full, effects.asset_not_effect, effects.param_unknown, … */ }
+pub enum EffectsError { /* effects.unknown_instance, effects.pool_full, effects.asset_not_effect, effects.param_unknown,
+                           effects.channel_unknown, effects.channel_field_unknown, … */ }
 ```
 
 ### 4.3 `t3dd_effects_render` (couche 4, module `effects_render`)
@@ -490,6 +516,9 @@ en compte 4 par arène et par ensemble de modules (`006` §3.2) ; Unreal un shad
 | grille d'auto-ombrage | historique du graphe, 3 × 512 Kio | celle du module | 0 |
 | domaines de fumée | 6 Mio par domaine (voie A) ; réserve de briques (voie B) | celle du domaine | 0 |
 | caches | anneau de 4 images décodées | celle de la lecture | 0 |
+| canaux de données (24 o + 4 o par champ) | zones par worker dans l'arène de l'image ; anneau de `effects.channel.ring_images` images sur la carte (§3.23 bis) | une image ; l'anneau, celle du module | une plage par canal non vide |
+| grilles de l'auteur | denses, déclarées par l'étape, au plus `effects.stages.grid_max_cells` cellules (§3.10 bis) | celle de l'instance | 0 |
+| grille de voisinage | passagère du graphe : une clé et un indice par particule, une table de `effects.stages.hash_cells` comptes | un pas | 0 |
 | processeur : arènes de tâche | arènes du socle | une tâche | remises à zéro |
 
 **Allocation sur le chemin chaud : zéro**, prouvée par `effects_step_allocates_nothing`,
