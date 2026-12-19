@@ -204,7 +204,7 @@
 - [ ] [`niveaux-de-rendu`](P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu) — étude d'Unreal faite, réponses DEC-363 ; recherche en cours
 - [ ] [`lumiere-indirecte`](P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte) — étude d'Unreal faite, réponses DEC-364 ; recherche à faire
 ### P4
-- [ ] [`chargement-des-assets`](P4-assets-et-chargement/017-chargement-des-assets-en-continu) — spec `007-…` **RELUE** ; écarts du validateur global corrigés
+- [x] [`chargement-des-assets`](P4-assets-et-chargement/017-chargement-des-assets-en-continu) — spec `007-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 - [ ] [`registre-et-cuisson`](P4-assets-et-chargement/018-registre-et-preparation-des-assets) — spec `008-…` **RELUE** ; écarts du validateur global corrigés
 ### P5
 - [ ] [`physique`](P5-physique/027-physique) — spec `009-…` **RELUE**, alignée sur `../Trillion3D-Physics` (DEC-362) ; seconde passe du validateur en cours
@@ -225,7 +225,7 @@
 - [ ] [`travail-en-equipe`](P8-editeur-complet-export-web-et-ia/366-travail-en-equipe) — étude seulement ; avant P10 (DEC-355)
 - [ ] `export-web` — neuf (DEC-360) ; à faire
 ### P9
-- [ ] [`reseau`](P9-reseau-serveurs-et-production-virtuelle/028-reseau) — spec `010-…` **RELUE**
+- [x] [`reseau`](P9-reseau-serveurs-et-production-virtuelle/028-reseau) — spec `010-…` **RELUE** — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 ### P10
 - [ ] [`geometrie-a-detail-infini`](P10-rendu-avance/021-geometrie-a-detail-infini) — étude d'Unreal en brouillon ; à faire
 - [ ] [`eclairage-global`](P10-rendu-avance/022-eclairage-global) — étude d'Unreal en brouillon ; à faire
