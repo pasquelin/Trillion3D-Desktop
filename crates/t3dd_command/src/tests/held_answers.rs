@@ -1146,6 +1146,9 @@ fn a_replay_never_waits_for_a_wait_of_its_own_source() -> Outcome {
     let results = run.results();
     assert_eq!(results.len(), 1, "{results:?}");
     assert_eq!(results[0].status, Status::Pending, "{:?}", results[0]);
+    // It announces no other answer.
+    let envelope: serde_json::Value = serde_json::from_str(&results[0].envelope)?;
+    assert!(envelope.get("answer_follows").is_none(), "{envelope}");
     run.end(&registry);
     Ok(())
 }

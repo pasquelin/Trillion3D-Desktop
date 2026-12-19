@@ -1397,6 +1397,11 @@ pub struct ScriptRun {
     script: Script,
     next: usize,
     start: Option<u64>,
+    /// The step each track other than the main one played next at the start, read once at the
+    /// first `submit_due` at its recorded steps: a line of that track is dated from it, its
+    /// steps counting apart from those of the main track. Moved with `start` by a pause.
+    /// Empty, and never allocated, for a replay on the main track only.
+    track_starts: Vec<(TrackId, u64)>,
     /// The calls given and not answered; the line that waits for a person among them.
     waiting: Vec<Awaited>,
     /// The tracks it gave a game action to, each once: those its end marks (§3.16). Empty,
@@ -1444,6 +1449,7 @@ impl ScriptRun {
             script,
             next: 0,
             start: None,
+            track_starts: Vec::new(),
             waiting: Vec::new(),
             played_on: Vec::new(),
             person: None,
@@ -1523,11 +1529,16 @@ impl ScriptRun {
             // Its first step, at its recorded steps: the lines of end it will read. As soon as
             // possible, it reads none.
             self.ended = ended_named(&self.script);
+            self.track_starts = tracks_started(registry, &self.script);
         }
         let mut start = *self.start.get_or_insert(tick.0);
         if let Some(since) = self.pause_ended.take() {
-            start = start.saturating_add(tick.0.saturating_sub(since));
+            let lasted = tick.0.saturating_sub(since);
+            start = start.saturating_add(lasted);
             self.start = Some(start);
+            for (_, track_start) in &mut self.track_starts {
+                *track_start = track_start.saturating_add(lasted);
+            }
         }
         let elapsed = tick.0.saturating_sub(start);
         while let Some(line) = self.script.lines.get(self.next) {
@@ -1602,17 +1613,20 @@ impl ScriptRun {
                         continue;
                     }
                     let mut request = CallRequest::json(&call.name, &call.args).on(track);
-                    // At its recorded steps, a line of the main track is dated at its step
+                    // At its recorded steps, a line is dated at its step on its own track
                     // (docs/design/commandes.md §3.8.3, §3.16): a game action aims there
-                    // whatever the step the track plays when it is given. The steps of the
-                    // script are those of the main track: a line of another track, whose steps
-                    // count apart, takes the next step of its own track. As soon as possible, a
-                    // line has no step.
+                    // whatever the step the track plays when it is given. The main track paces
+                    // the script; another track counts its steps from its own start. As soon
+                    // as possible, a line has no step.
                     if !self.asap
-                        && track == TrackId::MAIN
                         && let Some(at) = call.tick
                     {
-                        request = request.at(DateTarget::Tick(TickIndex(start.saturating_add(at))));
+                        let from = self
+                            .track_starts
+                            .iter()
+                            .find(|(on, _)| *on == track)
+                            .map_or(start, |&(_, from)| from);
+                        request = request.at(DateTarget::Tick(TickIndex(from.saturating_add(at))));
                     }
                     request.recorded = call.stamp.map(|stamp| RecordedStamp {
                         source: SourceId::replay(self.source.id().run, stamp.source),
@@ -1621,15 +1635,16 @@ impl ScriptRun {
                     // A game action, the gate says as it stamps it: never a call joined to
                     // another of the same key, which it does not stamp.
                     self.source.stamped_play = false;
-                    let ticket = registry.call(&mut self.source, request);
+                    let mut ticket = registry.call(&mut self.source, request);
+                    if let CallTicket::Ready(envelope) = &mut ticket {
+                        let_go_own_wait(&mut self.source, envelope);
+                    }
                     let plays = core::mem::take(&mut self.source.stamped_play).then_some(track);
                     match ticket {
                         CallTicket::Queued(invocation) => {
                             self.await_call(invocation, rank, plays, None);
                         }
-                        CallTicket::Ready(envelope)
-                            if answer_to_come(&mut self.source, &envelope) =>
-                        {
+                        CallTicket::Ready(envelope) if answer_to_come(&envelope) => {
                             // A job started, or a call its handler holds: its final answer is
                             // the result of the line.
                             self.await_call(envelope.invocation, rank, plays, envelope.job);
@@ -1720,7 +1735,7 @@ impl ScriptRun {
         {
             self.end_pause();
         }
-        if answer_to_come(&mut self.source, envelope) {
+        if answer_to_come(envelope) {
             if let Some(job) = envelope.job {
                 self.waiting[at].job = Some(job);
             }
@@ -1980,24 +1995,45 @@ pub(crate) fn started_job(envelope: &Envelope) -> Option<JobId> {
 
 /// Whether `envelope` is a `pending` whose call answers again, finally: the first answer of a
 /// job, or that of a call its handler holds until its end (`answer_follows`). Neither is the
-/// result of a line of a replay. A wait the gate left on `source`, the source of the replay
-/// (`CallSource::answers_later`), answers only through `Registry::service_waits`, which the
-/// replay never runs: its `pending` is the result of its line, and the wait is let go.
-fn answer_to_come(source: &mut CallSource, envelope: &Envelope) -> bool {
-    if envelope.status != Status::Pending {
-        return false;
-    }
-    if envelope.job.is_some() {
-        return true;
-    }
-    if !envelope.answer_follows {
-        return false;
-    }
-    if source.answers_later(envelope.invocation) {
+/// result of a line of a replay.
+fn answer_to_come(envelope: &Envelope) -> bool {
+    envelope.status == Status::Pending && (envelope.job.is_some() || envelope.answer_follows)
+}
+
+/// A wait the gate left on `source`, the source of a replay (`CallSource::answers_later`),
+/// answers only through `Registry::service_waits`, which the replay never runs: the wait is let
+/// go, and its `pending`, which announces no other answer, is the result of its line.
+fn let_go_own_wait(source: &mut CallSource, envelope: &mut Envelope) {
+    if envelope.status == Status::Pending
+        && envelope.answer_follows
+        && envelope.job.is_none()
+        && source.answers_later(envelope.invocation)
+    {
         source.drop_wait(envelope.invocation);
-        return false;
+        envelope.answer_follows = false;
     }
-    true
+}
+
+/// The step each track of the lines of `script` other than the main one plays next, each
+/// once: the start its lines are dated from. A track not open yet starts at its first step.
+fn tracks_started(registry: &Registry, script: &Script) -> Vec<(TrackId, u64)> {
+    let mut starts: Vec<(TrackId, u64)> = Vec::new();
+    for line in &script.lines {
+        let ScriptLine::Call(call) = line else {
+            continue;
+        };
+        let track = TrackId::from_raw(call.track);
+        if track == TrackId::MAIN || starts.iter().any(|(on, _)| *on == track) {
+            continue;
+        }
+        let next = registry.track(track).map_or(0, |inbound| {
+            inbound
+                .next_tick
+                .load(core::sync::atomic::Ordering::Acquire)
+        });
+        starts.push((track, next));
+    }
+    starts
 }
 
 /// The token of the request of `envelope`, when it answers that its call waits for a person:

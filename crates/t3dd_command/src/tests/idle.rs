@@ -1287,14 +1287,25 @@ fn a_lot_without_a_step_never_wakes_a_job_asleep_until_the_step_to_open() -> Out
     let mut main = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
     let job = paused_job(&registry, &runner, &mut source)?;
+    // Before the first step too.
+    registry.sleep_until(job, TrackId::MAIN, TickIndex(main.tick));
+    main.lot_without_step(&registry);
+    assert_eq!(
+        runner.held(),
+        0,
+        "woken by a lot without a step before the first"
+    );
     main.step(&registry);
+    assert_eq!(runner.held(), 1, "woken at the opening of the first step");
+    let job = paused_job(&registry, &runner, &mut source)?;
+    let held = runner.held();
     registry.sleep_until(job, TrackId::MAIN, TickIndex(main.tick));
     // A lot without a step reaches only the step before: nothing due, no turn for nothing.
     main.lot_without_step(&registry);
     main.lot_without_step(&registry);
-    assert_eq!(runner.held(), 0, "woken by a lot without a step");
+    assert_eq!(runner.held(), held, "woken by a lot without a step");
     // The lot that opens the step wakes it, once.
     main.step(&registry);
-    assert_eq!(runner.held(), 1, "woken at the opening of its step");
+    assert_eq!(runner.held(), held + 1, "woken at the opening of its step");
     Ok(())
 }
