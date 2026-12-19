@@ -51,9 +51,6 @@ pub struct FileMerge {
     /// The conflicts: name, base, ours, theirs.
     #[cfg(feature = "author-files")]
     pub conflicts: Vec<MergeConflict>,
-    /// The hash of each version as read, the base, ours and theirs: what a write into one of them
-    /// checks it still is.
-    pub contents: [ContentHash; MERGE_VERSIONS],
 }
 
 /// Fixed (structure): the versions of a merge of three: the base, ours and theirs.
@@ -76,7 +73,6 @@ pub fn merge_files(
         Ok(FileMerge {
             text: merged.text,
             conflicts: merged.conflicts,
-            contents: [base.content, ours.content, theirs.content],
         })
     }
     #[cfg(not(feature = "author-files"))]

@@ -1568,6 +1568,25 @@ fn a_text_the_disk_refused_never_comes_in_with_another_file() -> Outcome {
     })
 }
 
+/// The disk refuses the removal of the file of a platform: the file of the project, written
+/// before by the same call, goes back too, and still lists the platform. Fault seen failing: the
+/// platform was out of the order, its file still there.
+#[test]
+fn a_removal_the_disk_refuses_leaves_the_project_as_it_was() {
+    let path = project_path(crate::host::settings_file!(platform "small"));
+    let mut host = shaped();
+    let project = host.file(&project_path(PROJECT_FILE));
+    host.storage.fail_removes_ending(Some(path.file_name()));
+    let answer = host.run(
+        t3dd_settings::commands::commands::PlatformRemoveCommand::NAME,
+        r#"{"platform":"small"}"#,
+    );
+    host.storage.fail_removes_ending(None);
+    assert_eq!(answer.status, Status::Failed, "{answer:?}");
+    assert_eq!(host.file(&path).as_deref(), Some(SMALL));
+    assert_eq!(host.file(&project_path(PROJECT_FILE)), project);
+}
+
 /// Another program writes the file of a platform while it is removed: its text stays, with the
 /// order that lists the platform, under `command.conflict`; or it was read, and goes with its
 /// copy kept. Fault seen failing: the text was removed, and the answer was `Done`.

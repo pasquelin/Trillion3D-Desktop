@@ -197,11 +197,12 @@ nor written.
 
 Each time a file is written, the previous version is kept: a removed line can always be
 restored. If another program writes the file while a command edits it, the command answers
-`command.conflict` and the text of that program stays: call the command again. If that text
-cannot be put back, the answer is the error of the storage, and it names the kept copy that holds
-it. The same rule holds for a file that a command removes (`setting.platform.remove`), and for a
-merge written into one of its three versions (`setting.file.merge` with `out` equal to `base`,
-`ours` or `theirs`).
+`command.conflict` and the text of that program stays: call the command again. If a file
+cannot be put back, the others still are. The answer is then the error of the storage, and it names
+each file not put back and the kept copy that holds its text. The same rule holds for a file that a
+command removes (`setting.platform.remove`), and for the file a merge writes (`setting.file.merge`
+with `out`): one of its three versions (`base`, `ours` or `theirs`), under any name of that file,
+or another file.
 
 A setting per key has one name per key: the key takes the place of the `*` of its declared
 name, at the end (`journal.level.*` gives `"journal.level.render"`) or in the

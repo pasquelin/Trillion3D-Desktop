@@ -200,9 +200,12 @@ disque depuis sa lecture (empreinte de contenu), l'écriture est refusée par
 `command.conflict`, avec la commande qui le relit. L'empreinte de la version gardée, lue après
 l'écriture, dit si un autre programme a écrit entre-temps : son texte est alors remis en place,
 d'un bloc, pour chaque fichier de l'appel. Un texte écrit encore après reste, lui, à sa place.
-Un texte que l'on ne peut pas remettre est nommé par la réponse, avec sa copie gardée.
+Chaque fichier de l'appel est tenté, même si une copie gardée est illisible ou si un autre échoue.
+La réponse nomme chaque fichier qui n'est pas remis, avec sa copie gardée.
 Un fichier que l'appel retire suit la même règle, avec les fichiers écrits par le même appel.
 Une fusion écrite dans une de ses trois versions (`out` égal à `base`, `ours` ou `theirs`) aussi.
+La fusion lit `out` avant les trois versions, et l'écriture attend ce texte. Elle ne compare aucun
+chemin : la règle tient pour un autre nom du même fichier (autre casse, lien), et pour tout `out`.
 Un texte refusé n'entre jamais dans le registre, même par l'édition d'un autre fichier.
 Deux moments très courts restent hors de vue. Le premier va de la copie gardée au renommage.
 Le second va de la relecture du fichier à sa remise en place. Aucun système ne remplace un
