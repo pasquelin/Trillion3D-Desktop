@@ -1,5 +1,0 @@
-# Les évènements entendus par rang de sujet, lus une fois par les essais
-
-Spec : [`001-commandes-sommaire-et-validation.md`](../001-commandes-sommaire-et-validation.md) · amendement 58 de cette spec.
-
-**Précision, « Les évènements entendus par rang de sujet, lus une fois par les essais » (2026-12-08 ; **validé par le mainteneur le 2026-12-08, par questionnaire**, la session des doublons menant désormais ses lots seule ; aucune promesse retirée, DEC-264)** : les aides d'essai de la crate (`test_support`, derrière l'option `test-support` et les assertions de débogage) gagnent `ranked_events(topics, read)`, les évènements d'une lecture sur une liste de sujets, chacun avec le rang de son sujet dans la liste et ses mots, ceux d'un autre sujet laissés de côté. Elle remplace les deux écritures du même classement, dans les essais des modules (`t3dd_module`, `tests/cases/common.rs`) et dans ceux du module de l'entrée (`t3dd_input`, `src/module/tests.rs`). Rien ne change hors des essais. Le statut et le bloc « Validation » ne changent pas.

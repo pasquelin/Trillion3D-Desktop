@@ -387,7 +387,7 @@ des tâches bloquantes permises (règle de §3.3).
 **Un pas qui panique** (accordé par le amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md) point 27) : le worker survit et le travail
 est rendu en faute à celui qui l'a lancé. Un travail par étapes du moteur se lit
 `SteppedJobState::Failed { code: task.job_panicked }` ; un travail de commande est fermé en
-échec par le registre, qui répond à l'appelant (`commandes.md` amendement [`043-ce-que-l-hote-des-modules-demande-au-registre`](../007-commandes-et-pilotage/amendements/043-ce-que-l-hote-des-modules-demande-au-registre.md) point 8).
+échec par le registre, qui répond à l'appelant (`commandes.md` [`005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.3](../007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md)).
 
 ### 3.14 Voies : séquenceur et limiteur, un seul mécanisme
 

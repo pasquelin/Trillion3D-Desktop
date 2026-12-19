@@ -6,7 +6,7 @@ Index : [commandes.md](001-commandes-sommaire-et-validation.md)
 Formulées comme des choix, la recommandation en premier, avec ce que le choix change pour
 l'auteur d'un jeu.
 
-**Ce qui reste au mainteneur** : rien (la question 11 est tranchée par DEC-270, la question 12
+**Ce qui reste au mainteneur** : les questions B et C ci-dessous (la question 11 est tranchée par DEC-270, la question 12
 par DEC-274, le 2026-11-30). Depuis DEC-224, la question A, la seule confirmation qui
 restait depuis DEC-223, est **tranchée le 2026-11-19 par DEC-224, option (a)** (recommandation
 suivie) ; son texte reste ci-dessous pour mémoire. Les questions 1 à 6 sont **tranchées** (DEC-108, DEC-113) : leur réponse est écrite sous chacune,
@@ -24,6 +24,10 @@ A. **« Ajuster module par module » (DEC-113) : comment l'auteur garde ou retir
    *Pour l'auteur d'un jeu :* avec (a), son choix est écrit une fois dans le projet et vaut pour
    toutes ses préparations ; avec (b), il le redit à chaque fois, et deux personnes de l'équipe
    peuvent préparer deux jeux différents sans le voir.
+
+B. **Retirer la branche « piste jamais ouverte réveille tel quel » ?** `Registry::wake_service_on` (piste `None`, vers `wake_service_now`) n'a plus de chemin réel : la fin d'un travail de piste exige une piste ouverte. La branche reste, avec son essai, tant que le mainteneur ne décide pas (DEC-264).
+
+C. **Windows : comment faire entrer la prise de domaine Unix (`uds_windows`) dans la boucle de l'hôte ?** `mio` n'offre aucune source pour une prise étrangère sous Windows ; l'entrée sans `unsafe` est impossible. Trois voies : (a) **recommandé** — garder la boucle locale TCP seule jusqu'à une mesure (banc `prep-commandes-socket-windows`) ; (b) une crate-frontière avec `unsafe` et son dossier (DEC-083) ; (c) un fil par connexion à prise bloquante. Tant que le mainteneur n'a pas décidé, TCP sert seul sous Windows (§3.1.1, §3.9.1).
 
 **Les questions déjà tranchées, avec leur réponse** (1 à 6 tranchées, 7 à 10 devenues M1 à M4).
 Deux réponses attendues par ce design étaient posées ailleurs : le module `scene` (question
