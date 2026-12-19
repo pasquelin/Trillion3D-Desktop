@@ -903,7 +903,7 @@ fn a_call_between_two_held_allocates_nothing() -> Outcome {
 }
 
 /// Calls held from a local source that gives back, each followed by a `holder.cell.set` when
-/// `mixed`, each with a key of request of its own when `keyed`: nothing allocated once warmed.
+/// `mixed`, each with a key of request of its own when `keyed`: nothing allocated nor freed once warmed.
 fn holds_without_allocating(mixed: bool, keyed: bool) -> Outcome {
     let registry = holder_registry()?;
     let mut held = Held::open(&registry, LOOP_PLACES)?;
@@ -959,11 +959,14 @@ fn holds_without_allocating(mixed: bool, keyed: bool) -> Outcome {
                 }
                 Ok(())
             })();
-        })
-        .count_total;
+        });
         outcome?;
         if round >= WARMING_ROUNDS {
-            assert_eq!(counted, 0, "round {round}");
+            assert_eq!(
+                (counted.count_total, counted.count_current),
+                (0, 0),
+                "round {round}"
+            );
         }
     }
     local.close(&registry)?;

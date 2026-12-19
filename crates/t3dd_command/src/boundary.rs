@@ -574,7 +574,7 @@ impl TrackInbound {
     }
 }
 
-/// The spare envelopes of a track (`TrackInbound::spare_envelopes`, commandes.md §3.7.1): a
+/// The spare envelopes of a track (`TrackInbound::spare_envelopes`): a
 /// queue without a lock, and the count of the spares it holds or a gate makes for it. A gate
 /// counts a place before it makes a spare, and makes none when the count is at the number
 /// wanted: two gates that top up at once never make more than that. The boundary uncounts a
@@ -594,8 +594,8 @@ pub(crate) struct SpareEnvelopes {
     pub(crate) in_take: std::sync::OnceLock<fn(&SpareEnvelopes)>,
 }
 
-/// The takes of spares that run at once (`SpareEnvelopes::take`): the boundary of the track, or
-/// its opening, never both. Each may stand between its uncount and its pop while a gate pushes
+/// Fixed (structure): the takes of spares that run at once (`SpareEnvelopes::take`), the
+/// boundary of the track or its opening, never both. Each may stand between its uncount and its pop while a gate pushes
 /// the spare of the place it freed: the queue keeps a place for each.
 const SPARE_TAKES_AT_ONCE: usize = 1;
 
@@ -1294,9 +1294,9 @@ impl TrackCommands {
     /// place of answer for that end (`Registry::one_more_answer_place`). The envelope handed
     /// over is a spare of the track, made off the frame (`TrackInbound::take_spare`): the path
     /// allocates nothing, the copy of a key of request the call carries written into the room
-    /// of a key of the spare (`Envelope::hand_over_into`). Only when no
-    /// spare is left (a call that entered the queue without the gate topping up) is a box made
-    /// here, so that no call ever fails for want of one.
+    /// of a key of the spare (`Envelope::hand_over_into`). Only when no spare is left (a call
+    /// that entered the queue without the gate topping up, or more calls held from the queue
+    /// than places) is a box made here, so that no call ever fails for want of one.
     fn hold_its_answer(&mut self, registry: &Registry, envelope: &mut Envelope, held: HeldCall) {
         let track = self.track;
         let held_here = self.held_answers.hold(held, || {
