@@ -381,4 +381,26 @@ mod tests {
             seen(&[HELD, 0]),
         );
     }
+
+    /// A realization that leaves one image at a time to the application, and says a time a turn
+    /// later than the reference, holds the contract: the two cases pass on it as on the
+    /// reference. Faults seen failing: every case of the chain asked at once; a time asked at the
+    /// first turn after its present.
+    #[test]
+    fn a_chain_that_spares_its_images_and_its_times_passes() {
+        let (device, _calls) =
+            device_probing_surfaces(SurfaceProbe::Sparing, &DeviceOptions::default());
+        for case in [
+            ConformanceCase::SurfaceImageLetGoComesBack,
+            ConformanceCase::SurfacePresentsWithItsTimes,
+        ] {
+            let reference = play(
+                &self::device(&DeviceOptions::default()),
+                case,
+                TEST_DEVICE_WAIT_LIMIT,
+            );
+            let spared = play(&device, case, TEST_DEVICE_WAIT_LIMIT);
+            assert_eq!(spared, reference, "{}", case.name());
+        }
+    }
 }
