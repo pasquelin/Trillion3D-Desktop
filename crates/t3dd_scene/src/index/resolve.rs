@@ -119,6 +119,14 @@ pub struct IndexReport {
     pub unreadable: Vec<String>,
 }
 
+/// A file of the folders that gave no identity.
+struct UnreadableFile {
+    path: String,
+    /// Whether it may give one later: it could not be read, or its header could not — another
+    /// tool may be writing it. One read whole, of another class, gives none.
+    may_change: bool,
+}
+
 /// The reading of the headers, its buffers kept.
 struct HeaderReader {
     syntax: SyntaxReader,
@@ -193,6 +201,8 @@ pub struct DocumentIndex {
     duplicates: Vec<(u32, u32)>,
     /// Two paths that differ only by case or by the form of their accents.
     clashes: Vec<(u32, u32)>,
+    /// The files of the folders that gave no identity when they were read last.
+    unreadable: Vec<UnreadableFile>,
     reader: HeaderReader,
     head: String,
     /// The paths listed by a build, end to end, and each as a range of them.
@@ -222,6 +232,7 @@ impl DocumentIndex {
         self.folded.clear();
         self.duplicates.clear();
         self.clashes.clear();
+        self.unreadable.clear();
         self.missed.clear();
     }
 
@@ -250,9 +261,15 @@ impl DocumentIndex {
         for range in &listed {
             let path = of(range);
             report.files += 1;
-            match self.key_of_file(files, path) {
-                Some(key) => self.add(path, key),
-                None => report.unreadable.push(path.to_owned()),
+            match self.read_key(files, path) {
+                Some(Ok(Some(key))) => self.add(path, key),
+                said => {
+                    report.unreadable.push(path.to_owned());
+                    self.unreadable.push(UnreadableFile {
+                        path: path.to_owned(),
+                        may_change: !matches!(said, Some(Ok(None))),
+                    });
+                }
             }
         }
         self.listed_text = text;
@@ -325,6 +342,13 @@ impl DocumentIndex {
             .filter_map(|&(first, other)| Some((self.path(first)?, self.path(other)?)))
     }
 
+    /// The scene files of the folders that gave no identity when they were read last — at the
+    /// build, or since, when a resolution read the folders again —, in the order of their paths:
+    /// a document they hold is not found until they read.
+    pub fn unreadable(&self) -> impl Iterator<Item = &str> + '_ {
+        self.unreadable.iter().map(|file| file.path.as_str())
+    }
+
     /// The path of the document `key`: by the index — between files of the same identity (a
     /// file copied by hand), the one `hint` names when it is one of them, else the first — or
     /// else by `hint`, whose header must carry `key` (the file is then indexed).
@@ -332,7 +356,8 @@ impl DocumentIndex {
     /// The index gives a hint, never a proof: the header of the file found is read, and must
     /// carry `key`. When it does not (a file moved, removed or replaced since the build), the
     /// folders of the build are read again, once, and the document looked for again. Two forms
-    /// of one accented name are one name.
+    /// of one accented name are one name. A file of the folders that could not be read is asked
+    /// again before the document is said not found; `unreadable` names those that still cannot.
     pub fn resolve(
         &mut self,
         key: DocumentKey,
@@ -381,6 +406,9 @@ impl DocumentIndex {
                 Some(Err(_)) | None => {}
             }
         }
+        if !self.by_key.contains_key(&key.0) {
+            self.ask_unreadable_again(files);
+        }
         let first = *self.by_key.get(&key.0)?;
         let Some(hint) = hint else {
             return Some(first);
@@ -394,6 +422,29 @@ impl DocumentIndex {
             self.named(core::iter::once(first).chain(twins), hint)
                 .unwrap_or(first),
         )
+    }
+
+    /// Reads again the files of the folders that could not be read: those that can be now are
+    /// indexed, the others stay said.
+    fn ask_unreadable_again(&mut self, files: &mut dyn DocumentFiles) {
+        let mut unreadable = core::mem::take(&mut self.unreadable);
+        unreadable.retain_mut(|file| {
+            if !file.may_change {
+                return true;
+            }
+            match self.read_key(files, &file.path) {
+                Some(Ok(Some(key))) => {
+                    self.add(&file.path, key);
+                    false
+                }
+                Some(Ok(None)) => {
+                    file.may_change = false;
+                    true
+                }
+                Some(Err(_)) | None => true,
+            }
+        });
+        self.unreadable = unreadable;
     }
 
     /// Whether the header of the file of the entry `at` carries `key` now.
@@ -639,6 +690,107 @@ mod tests {
             );
         }
         assert_eq!(files.reads, reads + 1, "read once");
+    }
+
+    /// Files read by their path; the folders give only the first `listed` of them.
+    struct Listed {
+        files: Files,
+        listed: usize,
+    }
+
+    impl DocumentFiles for Listed {
+        fn list(&mut self, _root: &str, found: &mut dyn FnMut(&str)) {
+            for (path, _) in self.files.files.iter().take(self.listed) {
+                found(path);
+            }
+        }
+
+        fn read_head(&mut self, path: &str, out: &mut String) -> bool {
+            self.files.read_head(path, out)
+        }
+    }
+
+    /// The start of a header another tool is still writing.
+    const HALF_WRITTEN: &str = "format = \"t3dd.sc";
+
+    #[test]
+    fn a_hint_whose_file_cannot_be_read_yet_is_asked_again() {
+        let mut files = Files {
+            files: Vec::new(),
+            reads: 0,
+        };
+        let mut index = DocumentIndex::new();
+        index.build(&[""], &mut files);
+        let hint = "a.scene.toml";
+        assert!(index.resolve(key(1), Some(hint), &mut files).is_err());
+        files.files = vec![(hint, HALF_WRITTEN.to_owned())];
+        assert!(index.resolve(key(1), Some(hint), &mut files).is_err());
+        files.files = vec![(hint, scene(1))];
+        assert_eq!(index.resolve(key(1), Some(hint), &mut files), Ok(hint));
+    }
+
+    #[test]
+    fn a_file_of_the_folders_unreadable_for_a_moment_is_said_then_found() {
+        let (one, two) = ("a.scene.toml", "b.scene.toml");
+        let mut files = Files {
+            files: vec![(one, scene(1)), (two, scene(2))],
+            reads: 0,
+        };
+        let mut index = DocumentIndex::new();
+        index.build(&[""], &mut files);
+        assert_eq!(index.unreadable().count(), 0);
+        // The second moved away: the folders are read again, while the first is being written.
+        files.files = vec![(one, HALF_WRITTEN.to_owned())];
+        assert!(index.resolve(key(2), None, &mut files).is_err());
+        assert_eq!(index.unreadable().collect::<Vec<_>>(), [one], "said");
+        assert!(index.resolve(key(1), None, &mut files).is_err());
+        assert_eq!(index.unreadable().count(), 1, "still said");
+        // Written whole: found, with no hint and no build.
+        files.files = vec![(one, scene(1))];
+        assert_eq!(index.resolve(key(1), None, &mut files), Ok(one));
+        assert_eq!(index.unreadable().count(), 0);
+    }
+
+    #[test]
+    fn two_files_whose_accents_alone_differ_stay_two() {
+        let (one, two) = ("\u{e9}.scene.toml", "e\u{301}.scene.toml");
+        // Out of the folders of the build: known by their hints alone.
+        let mut files = Listed {
+            files: Files {
+                files: vec![(one, scene(1)), (two, scene(2))],
+                reads: 0,
+            },
+            listed: 0,
+        };
+        let mut index = DocumentIndex::new();
+        index.build(&[""], &mut files);
+        for _ in 0..2 {
+            assert_eq!(index.resolve(key(1), Some(one), &mut files), Ok(one));
+            assert_eq!(index.resolve(key(2), Some(two), &mut files), Ok(two));
+        }
+        assert_eq!(index.case_clashes().count(), 1, "said");
+    }
+
+    #[test]
+    fn a_file_out_of_the_folders_that_clashes_is_still_said() {
+        let (listed, outside) = ("a.scene.toml", "A.scene.toml");
+        let mut files = Listed {
+            files: Files {
+                files: vec![(listed, scene(1)), (outside, scene(2))],
+                reads: 0,
+            },
+            listed: 1,
+        };
+        let mut index = DocumentIndex::new();
+        index.build(&[""], &mut files);
+        assert_eq!(
+            index.resolve(key(2), Some(outside), &mut files),
+            Ok(outside)
+        );
+        index.refresh(&mut files);
+        assert_eq!(index.len(), 2);
+        assert_eq!(index.case_clashes().count(), 1);
+        assert_eq!(index.resolve(key(2), None, &mut files), Ok(outside));
     }
 
     #[test]
