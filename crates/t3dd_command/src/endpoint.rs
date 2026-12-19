@@ -425,22 +425,34 @@ impl EnvelopeReserve {
             self.misses = self.misses.saturating_add(1);
             return None;
         };
-        if let Some(at) = self
-            .kept
-            .iter()
-            .position(|envelope| envelope.command == Some(command))
-        {
+        if let Some(envelope) = self.take_of(command) {
             self.hits = self.hits.saturating_add(1);
-            // In order: the oldest stays first.
-            return Some(self.kept.remove(at));
+            return Some(envelope);
         }
         self.misses = self.misses.saturating_add(1);
-        if self.kept.is_empty() || !self.is_full() {
+        if !self.is_full() {
+            return None;
+        }
+        // The boxes of another command go: the next call makes its own.
+        self.take_oldest_emptied()
+    }
+
+    /// The envelope of `command` kept, taken out in order: the oldest stays first.
+    fn take_of(&mut self, command: crate::decl::CommandId) -> Option<Box<Envelope>> {
+        let at = self
+            .kept
+            .iter()
+            .position(|envelope| envelope.command == Some(command))?;
+        Some(self.kept.remove(at))
+    }
+
+    /// The envelope kept the longest, its boxes emptied but kept; none from an empty reserve.
+    fn take_oldest_emptied(&mut self) -> Option<Box<Envelope>> {
+        if self.kept.is_empty() {
             return None;
         }
         let mut oldest = self.kept.remove(0);
         if let Some(boxes) = oldest.kept.as_deref_mut() {
-            // The boxes of another command go: the next call makes its own.
             *boxes = crate::envelope::KeptBoxes::default();
         }
         Some(oldest)
@@ -455,20 +467,10 @@ impl EnvelopeReserve {
         &mut self,
         command: Option<crate::decl::CommandId>,
     ) -> Option<Box<Envelope>> {
-        if let Some(at) = self
-            .kept
-            .iter()
-            .position(|envelope| command.is_some() && envelope.command == command)
-        {
-            return Some(self.kept.remove(at));
+        if let Some(envelope) = command.and_then(|command| self.take_of(command)) {
+            return Some(envelope);
         }
-        if self.kept.is_empty() {
-            return None;
-        }
-        let mut oldest = self.kept.remove(0);
-        if let Some(boxes) = oldest.kept.as_deref_mut() {
-            *boxes = crate::envelope::KeptBoxes::default();
-        }
+        let mut oldest = self.take_oldest_emptied()?;
         // Its boxes are of no command now.
         oldest.command = None;
         Some(oldest)
