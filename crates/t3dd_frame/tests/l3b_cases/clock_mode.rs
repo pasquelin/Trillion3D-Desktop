@@ -4,7 +4,7 @@
 //! track that passes to lockstep plays its steps per image under the phase master. With no stage
 //! held, the switch is refused (`frame.lockstep_needs_output` said by the journal): the track
 //! keeps its mode, every cycle goes on, and the track takes lockstep once a stage is added. A
-//! track added after the refusal is born in the mode the others keep, refused as they are.
+//! track added after the refusal is born in the mode asked before lockstep, refused as the others.
 //! Neither switch allocates on the thread of the conductor.
 
 use t3dd_base::sync::MutexThroughPoison;
@@ -206,12 +206,18 @@ fn a_switch_to_lockstep_with_no_stage_is_refused_then_taken_with_a_stage() {
 }
 
 #[test]
-fn a_track_added_after_a_refused_lockstep_keeps_the_mode_of_the_others() {
+fn a_track_added_after_a_refused_lockstep_takes_the_mode_asked_before() {
     within(|| {
         let (mut rig, main, other) =
             two_tracks_of(&[("frame", FrameTimeSettings::DECL)], |_| {}, None);
         let start = rig.conductor.time();
         served(&mut rig, &[main, other], start, 0..STEPS);
+        // The host runs the main track in a mode of its own: the two tracks refused then keep
+        // two modes, and the track born takes neither of theirs but the mode asked before.
+        let now = start.saturating_add(NanoDuration(STEPS * STEP_120));
+        rig.sim_mut(main)
+            .clock
+            .set_mode(ClockMode::AsFastAsPossible, now);
         set_mode(&mut rig, ClockMode::Lockstep);
         let refused = |rig: &mut Rig, tracks: &[TrackId], from: u64| {
             for step in from..from + SWITCH_CYCLES {
@@ -225,7 +231,7 @@ fn a_track_added_after_a_refused_lockstep_keeps_the_mode_of_the_others() {
             }
         };
         refused(&mut rig, &[main, other], STEPS);
-        // A track born now: in the mode the others keep, never in the lockstep refused.
+        // A track born now: in the mode asked before lockstep, never in the lockstep refused.
         let service = service_graph(&rig, ServiceTemplate::track());
         let (late, _) = add_served_track(
             &mut rig,
@@ -236,11 +242,16 @@ fn a_track_added_after_a_refused_lockstep_keeps_the_mode_of_the_others() {
         );
         let tracks = [main, other, late];
         refused(&mut rig, &tracks, STEPS + SWITCH_CYCLES);
-        for track in tracks {
+        assert_eq!(
+            rig.track_clock(main).mode(),
+            ClockMode::AsFastAsPossible,
+            "the main track keeps its mode without a stage"
+        );
+        for track in [other, late] {
             assert_eq!(
                 rig.track_clock(track).mode(),
                 ClockMode::Realtime,
-                "{track} keeps the mode of the others without a stage"
+                "{track} in the mode asked before lockstep"
             );
         }
         // A stage added: the three take the lockstep asked.
