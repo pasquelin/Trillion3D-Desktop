@@ -224,3 +224,63 @@ fn a_text_written_by_another_program_meanwhile_is_never_lost() {
         "{edited} edited, {refused} refused"
     );
 }
+
+/// A merge written into our own version, which another program writes while it is merged: the
+/// text of that program is merged, or stays in place under `command.conflict`. Fault seen
+/// failing: the merge went over it and answered `Done`.
+#[cfg(feature = "author-files")]
+#[test]
+fn a_merge_into_our_version_never_loses_a_text_written_meanwhile() {
+    use t3dd_command::CallTicket;
+    use t3dd_settings::commands::commands::FileMergeCommand;
+
+    let count = |count: u32| {
+        format!("format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = {count}\n")
+    };
+    let ours = crate::host::project_path("settings/ours.toml");
+    let (mut merged, mut refused) = (0, 0);
+    for rounds in 0.. {
+        let mut host = Host::new(Start::default());
+        for (name, text) in [("base", count(3)), ("ours", count(3)), ("theirs", count(3))] {
+            host.put(
+                &crate::host::project_path(&format!("settings/{name}.toml")),
+                &text,
+            );
+        }
+        let copies = host.kept_copies();
+        host.storage.answer_later(true);
+        let CallTicket::Queued(invocation) = host.call(
+            FileMergeCommand::NAME,
+            r#"{"base":"project:settings/base.toml","ours":"project:settings/ours.toml","theirs":"project:settings/theirs.toml","out":"project:settings/ours.toml"}"#,
+        ) else {
+            panic!("a merge is never answered at once");
+        };
+        for _ in 0..rounds {
+            host.lot();
+            host.storage.release();
+            host.commands.service_storage();
+            host.run_jobs();
+        }
+        if host.kept_copies() > copies {
+            break;
+        }
+        host.put(&ours, &count(7));
+        host.settle();
+        let answer = host.answer(invocation);
+        assert_eq!(host.file(&ours), Some(count(7)), "{rounds}: {answer:?}");
+        if answer.status == Status::Done {
+            merged += 1;
+        } else {
+            refused += 1;
+            assert_eq!(
+                answer.error.as_ref().map(|error| error.code()),
+                Some(t3dd_command::codes::CONFLICT),
+                "{rounds}: {answer:?}"
+            );
+        }
+    }
+    assert!(
+        merged > 0 && refused > 0,
+        "{merged} merged, {refused} refused"
+    );
+}

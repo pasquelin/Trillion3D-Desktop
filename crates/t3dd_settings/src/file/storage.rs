@@ -154,7 +154,7 @@ pub fn unread_file(
 /// What it guarantees: at the moment of its own reading, the content was the one read before.
 /// What it does not: nothing holds the file after that. A change another program makes between
 /// this check and the write of the caller is not seen, and that write replaces it. Call it
-/// right before the write, and write with `t3dd_command::replace_files` with its copies kept:
+/// right before the write, and write with `t3dd_command::persist::replace_files` with its copies kept:
 /// the copy is the version replaced, whose hash says whether it was the one read. The commands
 /// `setting.*` that edit a file judge their write that way, after it, and put the other text
 /// back.

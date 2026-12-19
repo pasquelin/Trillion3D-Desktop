@@ -21,7 +21,9 @@ use crate::commands::answer::{
     ValueTexts, argument_failure, catalog, failure, no_service, position_text, read_value,
     settings_file_error,
 };
-use crate::commands::edit::{AuthorWork, FileChange, FileWork, project_path_fits, storage_path};
+use crate::commands::edit::{
+    AuthorWork, FileChange, FileWork, project_path_fits, replace_unchanged, storage_path,
+};
 use crate::commands::forms::{
     CheckResult, ConflictRow, DiffArgs, DiffResult, DiffSide, ExportArgs, ExportInclude,
     ExportResult, Exported, FileWritten, Finding, GetArgs, GetResult, ImportArgs, ImportResult,
@@ -1103,10 +1105,17 @@ pub(crate) fn merge_run(
         .map_err(|error| settings_file_error(&error))?;
     result.conflicts = conflict_rows(&merged);
     if let Some(out) = out {
-        let written = ctx.replace_files(&[FileWrite {
+        let file = [FileWrite {
             path: &out,
             bytes: merged.text.as_bytes(),
-        }])?;
+        }];
+        // Merged into our own version, as a merge driver does: never over a text of another
+        // program the merge has not read.
+        let written = if out == *ours {
+            replace_unchanged(ctx, &file, &[Some(merged.ours_content)])?
+        } else {
+            ctx.replace_files(&file)?
+        };
         result.written = (!written.dry_run).then(|| out.to_text());
     }
     Ok(JobStep::Done)

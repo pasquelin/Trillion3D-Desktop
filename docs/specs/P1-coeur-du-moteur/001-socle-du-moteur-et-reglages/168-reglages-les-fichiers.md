@@ -198,7 +198,9 @@ lien dur ou copie, jamais zéro ; `backup.list`, `backup.restore`). Les fichiers
 `toml_edit`, qui garde ses commentaires et son ordre ; si le fichier a changé sur le
 disque depuis sa lecture (empreinte de contenu), l'écriture est refusée par
 `command.conflict`, avec la commande qui le relit. L'empreinte de la version gardée, lue après
-l'écriture, dit si un autre programme a écrit entre-temps : son texte est alors remis en place.
+l'écriture, dit si un autre programme a écrit entre-temps : son texte est alors remis en place,
+d'un bloc, pour chaque fichier de l'appel. Un texte écrit encore après reste, lui, à sa place.
+Une fusion écrite dans notre propre version (`out` égal à `ours`) suit la même règle.
 Reste hors de vue un fichier mis sous ce nom entre la copie gardée et le renommage : aucun
 système ne remplace un fichier à condition de son contenu. Le fichier du joueur est réécrit en entier
 par notre écrivain JSON (ci-dessus), avec la même copie de la version précédente et le même
