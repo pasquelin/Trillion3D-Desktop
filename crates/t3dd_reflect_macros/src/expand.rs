@@ -390,8 +390,8 @@ fn field_code(
         });
         let refusal = panic_text(&format!(
             "the range of {label} is refused: a field of numbers or a wrapper of one number, \
-             integer bounds within what its integer holds, finite bounds for a float, the least \
-             first"
+             integer bounds within what its integer holds, finite bounds for a float, not both \
+             past what it holds, the least first"
         ));
         let r_at = reflect_crate_at(r, span);
         desc.extend(

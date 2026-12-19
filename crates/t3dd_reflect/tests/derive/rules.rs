@@ -39,6 +39,8 @@ pub struct Held {
     pub heights: Vec<Meters>,
     #[reflect(length(1..=2))]
     pub counts: Option<Vec<u32>>,
+    #[reflect(range(0..=10))]
+    pub ends: [Meters; 2],
 }
 
 /// Reads `events` into `target`: the first error, if any.
@@ -418,6 +420,10 @@ fn values_given_typed_meet_the_bounds_through_lists_and_optional_values() {
     );
     assert_eq!(
         refused(1, &vec![Meters(1.0), Meters(50.0)]),
+        Some(ReflectError::OutOfRange)
+    );
+    assert_eq!(
+        refused(3, &[Meters(1.0), Meters(50.0)]),
         Some(ReflectError::OutOfRange)
     );
     assert_eq!(refused(2, &None::<Vec<u32>>), None);

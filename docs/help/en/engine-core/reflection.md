@@ -53,7 +53,7 @@ Beside `name`, `version` and `alias(…)`, the type takes:
 
 | Attribute | Effect |
 |-----------|--------|
-| `range(a..=b)` | bounds of a number (or of the numbers of a list or a position), both included, checked against the width of the field; on a type that wraps one number, or a list or an optional value of one, in the kind of that number, and within its own bounds |
+| `range(a..=b)` | bounds of a number (or of the numbers of a list or a position), both included, checked against the width of the field; on a type that wraps one number, or a list or an optional value of one, in the kind of that number, and within its own bounds; on a 32-bit float, refused when both bounds lie past what it holds |
 | `length(a..=b)` | bounds of the length of a text or a list, optional or not; not on a wrapper |
 | `pattern = "…"` | a pattern a text (or each text of a list) must match, a documented subset of JSON Schema patterns; not on a wrapper |
 | `unit = "…"` | a unit of the closed list (`m`, `m/s`, `kg`, `lm`, `dB`, `samples`…); a count is `count(<noun>)`, for example `count(workers)` |

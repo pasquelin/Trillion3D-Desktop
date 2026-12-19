@@ -15,6 +15,7 @@ pub use t3dd_reflect_macros::compiled_text_pattern;
 
 use crate::desc::{FieldDesc, NumericRange, TypeDesc, TypeKind, ValueKind};
 use crate::error::ReflectError;
+use crate::provided::BITS_32;
 use crate::reflect::{Reflect, Reflected, boxed_default};
 use crate::unit::Unit;
 
@@ -139,13 +140,20 @@ const fn is_number(kind: ValueKind) -> bool {
 /// The bounds `range(min..=max)` give numbers of `kind` (`number_kind`): bounds of an
 /// integer for an integer, within what its width holds; finite bounds for a float or a
 /// position. `None` when the field holds no number, when the bounds do not fit its kind, when
-/// a bound of a float is not finite (a named one may be), or when `min` is above `max`. On a
+/// a bound of a float is not finite (a named one may be), when `min` is above `max`, or when
+/// both lie past the floats of 32 bits of the field, on one side: no value is within. On a
 /// wrapper, the reader crosses them with the bounds of the field inside.
 const fn number_range(kind: ValueKind, min: Bound, max: Bound) -> Option<NumericRange> {
     let range = match kind {
         ValueKind::Int { bits, signed } => match (min, max) {
             (Bound::Int(min), Bound::Int(max)) => integer_range(bits, signed, min, max),
             _ => None,
+        },
+        ValueKind::Float { bits: BITS_32 } => match float_range(min, max) {
+            NumericRange::Float { min, max } if min > f32::MAX as f64 || max < f32::MIN as f64 => {
+                None
+            }
+            range => Some(range),
         },
         ValueKind::Float { .. } | ValueKind::WorldPosition => Some(float_range(min, max)),
         _ => None,
@@ -493,6 +501,14 @@ mod tests {
             number_range(float, Bound::Int(0), Bound::Float(1.5)),
             Some(NumericRange::Float { min: 0.0, max: 1.5 })
         );
+        // Bounds past every float of 32 bits, on one side: no value of the field within.
+        let (far, farther) = (Bound::Float(1e300), Bound::Float(f64::MAX));
+        assert_eq!(number_range(float, far, farther), None);
+        let (low, lower) = (Bound::Float(-1e300), Bound::Float(f64::MIN));
+        assert_eq!(number_range(float, lower, low), None);
+        let wide = ValueKind::Float { bits: 64 };
+        assert!(number_range(wide, far, farther).is_some());
+        assert!(number_range(float, lower, farther).is_some());
         // Not a number: no bounds.
         assert_eq!(
             number_range(ValueKind::Composite, Bound::Int(0), Bound::Int(9)),
