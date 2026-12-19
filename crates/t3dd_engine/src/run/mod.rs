@@ -556,12 +556,13 @@ impl LocalEngine {
         // A stop on a panic asked during this stop, after the end of the last run — a panic of a
         // worker read by the last look of the common end, once the scheduler stopped —: told by
         // `engine.stopped_on_panic` already, the exit fails for it too.
+        let limit = t3dd_base::NanoDuration(self.stop_limit.load(Ordering::Relaxed));
         if finish(
             scheduler,
             commands,
             &panics,
             sorter.as_mut(),
-            t3dd_base::NanoDuration(self.stop_limit.load(Ordering::Relaxed)),
+            || limit,
             close_here,
             &mut report,
         ) {
