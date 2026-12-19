@@ -1971,10 +1971,11 @@ fn depots_of(entries: &[BoardEntry]) -> Box<[Depot]> {
 }
 
 impl ModuleBoard {
-    /// Opens a window of loading of `kind`, for `reason`, which the journal says
-    /// (`docs/design/core.md` amendment 90 point 2 (a)): its number. Every module that watches or
-    /// holds the window is woken, and so is the service point of the host, which says the window
-    /// open. From any thread; a few atomic operations and a walk of the modules present.
+    /// Opens a window of loading of `kind`, for `reason`, which the journal says (core decision
+    /// 090, `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/088-la-fenetre-de-chargement-de-la-facade-toolruns-et-programs.md`
+    /// point 2 (a)): its number. Every module that watches or holds the window is woken, and so is
+    /// the service point of the host, which says the window open. From any thread; a few atomic
+    /// operations and a walk of the modules present.
     ///
     /// # Errors
     ///
@@ -1984,19 +1985,20 @@ impl ModuleBoard {
         reason: &str,
         kind: t3dd_tasks::WindowKind,
     ) -> Result<u64, EngineError> {
-        let epoch = self.open_loading_here(reason, kind)?;
+        let epoch = self.open_loading_without_service_wake(reason, kind)?;
         self.wake();
         Ok(epoch)
     }
 
-    /// `open_loading` by the service point of the host itself, which says the window open in
-    /// the same pass (`ModuleHost::serve_loading`): every module that watches or holds the
-    /// window is woken, never the service point, so that no lot of service follows for nothing.
+    /// `open_loading` without waking the service point of the host, for the service point
+    /// itself, which says the window open in the same pass (`ModuleHost::serve_loading`): every
+    /// module that watches or holds the window is woken, never the service point, so that no lot
+    /// of service follows for nothing.
     ///
     /// # Errors
     ///
     /// `engine.loading_already_open` while a window is open.
-    pub(crate) fn open_loading_here(
+    pub(crate) fn open_loading_without_service_wake(
         &self,
         reason: &str,
         kind: t3dd_tasks::WindowKind,
@@ -2865,7 +2867,8 @@ mod tests {
     #[test]
     fn a_window_opened_by_the_service_point_asks_no_lot() -> Outcome {
         let board = counted_board();
-        let first = board.open_loading_here("a test", t3dd_tasks::WindowKind::LoadingScreen)?;
+        let first = board
+            .open_loading_without_service_wake("a test", t3dd_tasks::WindowKind::LoadingScreen)?;
         assert!(
             !board.take(ModuleDemand::WORK),
             "the service point asked itself"

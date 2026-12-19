@@ -2968,7 +2968,8 @@ impl ModuleHost {
 }
 
 impl ModuleHost {
-    /// The window of loading at a pass that worked, at `now` (`docs/design/core.md` amendment 90
+    /// The window of loading at a pass that worked, at `now` (core decision 090,
+    /// `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/088-la-fenetre-de-chargement-de-la-facade-toolruns-et-programs.md`
     /// point 2): the first window opened once every module asked on runs, or failed and is asked
     /// no more — a module that prepares, waits for its installation, waits to start or waits
     /// blocked keeps it shut —; then, when something moved, the window open said to the relay once, its
@@ -2988,7 +2989,7 @@ impl ModuleHost {
             // opening below is then refused, and nothing more is needed. This pass says it open
             // just below: its opening asks no other pass.
             if self.board.loading.never_opened() {
-                let _first = self.board.open_loading_here(
+                let _first = self.board.open_loading_without_service_wake(
                     "the start of the engine",
                     t3dd_tasks::WindowKind::LoadingScreen,
                 );
