@@ -1585,6 +1585,100 @@ fn refused_set_says_only_its_refusals() -> Result<(), String> {
 }
 
 #[test]
+fn a_helper_of_a_derivation_is_no_mark() -> Result<(), String> {
+    // A parser of command lines derived on a type of the set reads its own `#[command(…)]`.
+    let code = written(
+        quote!(module = "demo"),
+        quote! {
+            mod commands {
+                #[derive(Parser)]
+                #[command(version, about)]
+                pub struct Cli {
+                    #[command(subcommand)]
+                    pub verb: Verb,
+                }
+            }
+        },
+    )?;
+    holds(&code, "# [command (version , about)] pub struct Cli")?;
+    // Posed by a condition, the same.
+    let code = written(
+        quote!(module = "demo"),
+        quote! {
+            mod commands {
+                #[derive(Parser)]
+                #[cfg_attr(feature = "cli", command(version))]
+                pub struct Cli;
+            }
+        },
+    )?;
+    holds(
+        &code,
+        "# [cfg_attr (feature = \"cli\" , command (version))]",
+    )?;
+    // Written with its path, it is a mark, on any type, and refused there.
+    let text = refused(
+        quote!(module = "demo"),
+        quote! {
+            mod commands {
+                #[derive(Parser)]
+                #[t3dd_command::command(name = "demo.sim.step")]
+                pub struct Cli;
+            }
+        },
+    )?;
+    holds(&text, "`#[command]` marks a function of the set")?;
+    Ok(())
+}
+
+#[test]
+fn a_condition_that_poses_a_mark_after_a_condition_is_refused() -> Result<(), String> {
+    let text = refused(
+        quote!(module = "demo"),
+        quote! {
+            mod commands {
+                #[cfg_attr(test, cfg(test), command(name = "demo.sim.step"))]
+                fn step(args: &StepArgs, ctx: &mut ControlCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+            }
+        },
+    )?;
+    holds(&text, "is not posed by `#[cfg_attr(…)]`")?;
+    Ok(())
+}
+
+#[test]
+fn a_mark_on_any_item_of_a_set_names_the_rule_of_the_set() -> Result<(), String> {
+    for item in [
+        quote! {
+            #[command(name = "demo.sim.step")]
+            pub trait Step {}
+        },
+        quote! {
+            #[command(name = "demo.sim.step")]
+            pub union Step { a: u32 }
+        },
+        quote! {
+            #[plan]
+            step_macro! {}
+        },
+        quote! {
+            #[command(name = "demo.sim.step")]
+            extern crate alloc;
+        },
+        quote! {
+            #[command(name = "demo.sim.step")]
+            extern "C" {}
+        },
+    ] {
+        let text = refused(quote!(module = "demo"), quote!(mod commands { #item }))?;
+        assert!(text.contains("marks a function of the set"), "{text}");
+    }
+    Ok(())
+}
+
+#[test]
 fn marks_stand_on_their_items() -> Result<(), String> {
     for (item, rule) in [
         (
