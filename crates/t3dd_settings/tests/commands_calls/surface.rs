@@ -1076,3 +1076,29 @@ fn describe_reads_the_schema_of_each_setting() -> Outcome {
     }
     Ok(())
 }
+
+/// A clear by a prefix speaks of each place that held an entry, by its own address: an entry of
+/// the session held on one world alone is read back on the row of that world. Fault seen
+/// failing: the common row was read, and the world, whose value changed, was not.
+#[test]
+fn a_clear_by_a_prefix_reads_back_the_world_that_held_the_entry() -> Outcome {
+    let mut host = Host::new(Start::default());
+    host.main_world_born();
+    let set = host.run(SetCommand::NAME, r#"{"name":"ridge.high@0","value":"7"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let cleared = host.run(ClearCommand::NAME, r#"{"prefix":"ridge."}"#);
+    assert_eq!(cleared.status, Status::Done, "{cleared:?}");
+    let cleared = cleared
+        .result_as::<t3dd_settings::commands::forms::Cleared>()
+        .ok_or("the clear")?;
+    assert_eq!(cleared.removed, 1, "{cleared:?}");
+    let places: Vec<(&str, &str)> = cleared
+        .states
+        .iter()
+        .map(|state| (state.name.as_str(), state.target.as_str()))
+        .collect();
+    assert_eq!(places.len(), 1, "{places:?}");
+    assert_eq!(places[0].0, "ridge.high", "{places:?}");
+    assert!(!places[0].1.is_empty(), "{places:?}");
+    Ok(())
+}

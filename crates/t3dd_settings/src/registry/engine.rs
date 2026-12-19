@@ -2292,12 +2292,28 @@ impl SettingsRegistry {
                 })
                 .into_iter()
                 .collect(),
+            // Each place that holds an entry, by its own address: an entry held on one track
+            // alone is judged on the row of that track, never on the common row.
             ClearWhat::Prefix(_) | ClearWhat::All => self
                 .keys_reached(&request.what)
-                .filter(|&key| self.contexts_holding(key, request.source).next().is_some())
-                .map(|key| (key, Address::Common))
+                .flat_map(|key| {
+                    self.contexts_holding(key, request.source)
+                        .filter_map(move |ctx| Some((key, self.address_of(ctx)?)))
+                })
                 .collect(),
         }
+    }
+
+    /// The address that names the place `ctx`; none for a context that is gone.
+    fn address_of(&self, ctx: Ctx) -> Option<Address> {
+        if ctx == Ctx::Common {
+            return Some(Address::Common);
+        }
+        Some(match self.context(ctx)?.name {
+            ContextName::Track(id, _) => Address::Track(crate::address::TrackName::Id(id)),
+            ContextName::Output(name) => Address::Output(name),
+            ContextName::User(id) => Address::User(id),
+        })
     }
 
     /// The settings a clear by a prefix, or of every entry, reaches; every setting for a name,
