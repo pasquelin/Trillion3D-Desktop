@@ -379,6 +379,8 @@ pub struct SurfaceCounters {
     pub lost: u64,
     /// Target times already passed when presented.
     pub past_target_times: u64,
+    /// Updates the display link deposited, those that replaced one not taken included.
+    pub link_deposits: u64,
     /// Updates of the display link replaced, in the sink or held.
     pub link_replaced: u64,
     /// Calls of the delegate off the main thread.

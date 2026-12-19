@@ -109,7 +109,7 @@ struct SurfaceRecord {
 
 /// Fixed (structure): the words of the counts of a surface, one per field of
 /// `SurfaceCounters`.
-const COUNTER_WORDS: usize = 15;
+const COUNTER_WORDS: usize = 16;
 
 /// The counts as words, in the order of the fields.
 fn counter_words(counters: &SurfaceCounters) -> [u64; COUNTER_WORDS] {
@@ -121,6 +121,7 @@ fn counter_words(counters: &SurfaceCounters) -> [u64; COUNTER_WORDS] {
         counters.skipped_presents,
         counters.lost,
         counters.past_target_times,
+        counters.link_deposits,
         counters.link_replaced,
         counters.delegate_off_main,
         counters.replaced_images,
@@ -142,6 +143,7 @@ fn counters_of(words: [u64; COUNTER_WORDS]) -> SurfaceCounters {
         skipped_presents,
         lost,
         past_target_times,
+        link_deposits,
         link_replaced,
         delegate_off_main,
         replaced_images,
@@ -159,6 +161,7 @@ fn counters_of(words: [u64; COUNTER_WORDS]) -> SurfaceCounters {
         skipped_presents,
         lost,
         past_target_times,
+        link_deposits,
         link_replaced,
         delegate_off_main,
         replaced_images,

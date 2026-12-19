@@ -168,6 +168,8 @@ mod set {
         pub(crate) lost: u64,
         /// Target times already passed when presented.
         pub(crate) past_target_times: u64,
+        /// Updates the display link deposited.
+        pub(crate) link_deposits: u64,
         /// Updates of the display link replaced.
         pub(crate) link_replaced: u64,
         /// Calls of the delegate off the main thread.
@@ -259,6 +261,7 @@ mod set {
             skipped_presents: counters.skipped_presents,
             lost: counters.lost,
             past_target_times: counters.past_target_times,
+            link_deposits: counters.link_deposits,
             link_replaced: counters.link_replaced,
             delegate_off_main: counters.delegate_off_main,
             replaced_images: counters.replaced_images,

@@ -60,7 +60,9 @@ mod apple {
     use super::common::{
         FAULT_DELAY, NO_ADAPTER_AT_THE_FLOOR, allocations, floor_adapter, options, paths,
     };
-    use super::main_thread_aids::{NO_SCREEN, refused, sees_no_screen};
+    use super::main_thread_aids::{
+        NO_SCREEN, a_child_ends_with_its_parent, refused, sees_no_screen,
+    };
     use super::main_thread_runner::outcome::Ran;
     use super::main_thread_runner::{self, Test};
 
@@ -179,7 +181,12 @@ mod apple {
     type Body = fn(MainThreadMarker) -> Ran;
 
     /// Every test of the binary.
-    const TESTS: [Test<Body>; 54] = [
+    const TESTS: [Test<Body>; 55] = [
+        Test {
+            name: "a_child_run_again_ends_with_its_parent",
+            allocation: false,
+            body: a_child_run_again_ends_with_its_parent,
+        },
         Test {
             name: "a_default_of_the_system_is_refused_without_own_flags",
             allocation: false,
@@ -880,6 +887,12 @@ mod apple {
     /// `gpu.watch.hang_ms`, the delay of the watcher of the layer, which this crate does not
     /// depend on (`docs/design/gpu.md` amendment 28 line 5 (b)).
     const RETURN_BOUND: core::time::Duration = core::time::Duration::from_secs(2);
+
+    /// A child of this program ends with the process that launched it, killed alone included.
+    fn a_child_run_again_ends_with_its_parent(_: MainThreadMarker) -> Ran {
+        a_child_ends_with_its_parent()?;
+        Ok(None)
+    }
 
     /// A program that declares no own flag, as this one and every program of one test of a window,
     /// refuses a default of the system (`-AppleTextDirection YES`): the reading of the arguments
@@ -3459,25 +3472,13 @@ mod apple {
         let surface = some(made.surface.as_mut(), "the surface")?;
         let kept = some(surface.acquire(), "an image kept out")?;
         drop(some(surface.acquire(), "an image let go")?);
-        // The thread the link wakes after its deposit: the thread of the test reads nothing of
-        // the sink until `let_go_held`. A wake of `park` without a deposit fails the test below,
-        // never passes it.
-        let delivered = Arc::new(AtomicBool::new(false));
-        let waiter = {
-            let delivered = Arc::clone(&delivered);
-            std::thread::spawn(move || {
-                std::thread::park();
-                delivered.store(true, Ordering::Release);
-            })
-        };
-        let control = linked_waking(surface, waiter.thread().clone(), main)?;
+        // The count of the deposits, never a wake, which may come without a deposit: the thread of
+        // the test takes nothing of the sink until `let_go_held`.
+        let control = linked(surface, main)?;
         run_until(
-            || delivered.load(Ordering::Acquire),
+            || surface.counters().link_deposits > 0,
             "an update in the sink",
         )?;
-        if waiter.join().is_err() {
-            return Err("the thread the link wakes panicked".to_owned());
-        }
         let surface = some(made.surface.as_mut(), "the surface")?;
         check!(
             surface.let_go_held() == 1,
@@ -3735,6 +3736,7 @@ mod apple {
 
 #[cfg(target_os = "macos")]
 fn main() -> std::process::ExitCode {
+    main_thread_aids::end_with_parent();
     apple::run()
 }
 

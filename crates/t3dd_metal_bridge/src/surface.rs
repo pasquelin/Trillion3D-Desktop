@@ -249,6 +249,8 @@ pub struct SurfaceCounters {
     pub last_acquire_wait_ns: u64,
     /// Presentations aimed at a time already past, presented at once (P158).
     pub past_times: u64,
+    /// Updates the link deposited in the sink, those that replaced one not taken included.
+    pub link_deposits: u64,
     /// Images of the link let go without presentation, each replaced by a newer one: in the sink,
     /// or held after `link_update` (P157).
     pub link_replaced: u64,
@@ -365,6 +367,8 @@ pub(crate) struct SurfaceShared {
     /// nothing more, and the end asked of the main queue, or a call of the boundary on the main
     /// thread before it, ends the entry (`Acquire`).
     finished: AtomicBool,
+    /// Updates the delegate deposited in the sink, raised after each deposit, before its wake.
+    deposits: AtomicU64,
     /// Images of the link let go without presentation, replaced by newer ones.
     replaced: AtomicU64,
     /// Raised by `display_link`, never lowered while the surface lives (P158).
@@ -407,6 +411,7 @@ impl SurfaceShared {
     fn new(returns: usize, keep_presented: bool) -> Self {
         Self {
             finished: AtomicBool::new(false),
+            deposits: AtomicU64::new(0),
             replaced: AtomicU64::new(0),
             linked: AtomicBool::new(false),
             timed: AtomicU64::new(0),
@@ -747,7 +752,7 @@ impl LinkDelegate {
     /// One update of the link (§3.20, the delegate): in a pool of its own (P181), the flag
     /// "finished" read (raised: nothing more); the image and its two times put in the sink, where
     /// they replace an update not taken, whose image is let go here, in the pool, and counted;
-    /// then the thread of presentation woken (§3.20). No allocation (the place of the sink is
+    /// the deposit counted; then the thread of presentation woken (§3.20). No allocation (the place of the sink is
     /// reserved at its making), no lock (`force_push` is compare-and-swaps, read in the source of
     /// `crossbeam-queue` 0.3.14, not a contract; `unpark` is an atomic swap, and a signal of a
     /// semaphore when the thread sleeps: read in the source of the standard library, not a
@@ -778,6 +783,8 @@ impl LinkDelegate {
                 drop(older);
                 ivars.shared.replaced.fetch_add(1, Ordering::Relaxed);
             }
+            // `Release`: a thread that reads the count raised sees the deposit in the sink.
+            ivars.shared.deposits.fetch_add(1, Ordering::Release);
             // After the deposit: what `force_push` wrote is seen after the `park` this ends.
             ivars.wake.unpark();
         });
@@ -1519,6 +1526,8 @@ impl BridgeSurface {
             acquire_expired: self.acquisitions.expired,
             last_acquire_wait_ns: self.acquisitions.last_wait_ns,
             past_times: self.shared.past_times.load(Ordering::Relaxed),
+            // `Acquire`: pairs with the `Release` of the deposit it counts.
+            link_deposits: self.shared.deposits.load(Ordering::Acquire),
             link_replaced: self.shared.replaced.load(Ordering::Relaxed),
             delegate_off_main: self.shared.delegate_off_main.load(Ordering::Relaxed),
             skipped: times.skipped,
