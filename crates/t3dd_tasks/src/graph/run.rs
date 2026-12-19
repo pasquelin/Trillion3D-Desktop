@@ -1545,8 +1545,8 @@ impl<'a> Exec<'a> {
             return 0;
         }
         let input = &self.state.input;
-        // Readers in the low half, their leaves in the high half: a reader leaves after it put
-        // the input back, so the word changes whenever one comes, takes or gives back.
+        // Readers in the low half, their leaves in the high half: the word changes at each coming
+        // and at each leave, and a reader leaves after it put the input back.
         const ONE_READER: u64 = 1;
         const ONE_LEAVE: u64 = 1 << u32::BITS;
         let readers = |word: u64| word & u64::from(u32::MAX);
@@ -2667,8 +2667,9 @@ mod tests {
         }
 
         fn step_mark(&self) -> u64 {
-            self.0.marking.store(true, Ordering::Release);
-            if crate::participant::until(|| self.0.second_panics.load(Ordering::Acquire)) {
+            // The first reading alone waits and holds: the second finds the input in its place.
+            let first = !self.0.marking.swap(true, Ordering::AcqRel);
+            if first && crate::participant::until(|| self.0.second_panics.load(Ordering::Acquire)) {
                 self.0.crossed.store(true, Ordering::Release);
                 std::thread::sleep(CROSSING_HOLD);
             }
