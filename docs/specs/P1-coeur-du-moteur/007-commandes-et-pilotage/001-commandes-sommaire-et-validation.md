@@ -441,7 +441,7 @@ LGPL-2.1-or-later, déjà cité par `deny.toml`).
 | `jsonschema` | 0.61.2 | **sans défaut** (les options par défaut tirent la résolution HTTP et `rustls`) | MIT | idem | admise, **dépendance de test seulement** | tests de `t3dd_command`, `t3dd_mcp`, `t3dd_utcp` |
 | `schemars` | 1.2.3 | — | MIT | — | **non utilisée par nos crates** (écart, ci-dessous) ; présente par `rmcp` | — |
 
-*[Note d'un amendement brouillon, le tableau validé ci-dessus inchangé : `commandes.md` amendement [`082-la-source-locale-telle-que-son-lot-l-ecrit`](amendements/082-la-source-locale-telle-que-son-lot-l-ecrit.md) (brouillon, à valider), points 1 et 16 : **`arc-swap`** (version et options du workspace, MIT OR Apache-2.0, déjà dans l'arbre par `t3dd_editor`, `t3dd_frame` et `t3dd_gpu_metal`) entre aussi dans les dépendances de **`t3dd_command`**, pour les files et le réveil d'une place de source locale, lus sur le chemin de chaque réponse locale, refaits seulement à une ouverture.]*
+*`arc-swap` (MIT OR Apache-2.0, déjà dans l'arbre par `t3dd_editor`, `t3dd_frame` et `t3dd_gpu_metal`) entre aussi dans les dépendances de `t3dd_command` : les files et le réveil d'une place de source locale, lus à chaque réponse locale (`005-commandes-la-porte-unique-et-l-enveloppe.md` §3.5.1).*
 
 **Écart à la stack : `schemars` non retenue pour nos crates.** La stack la propose « à
 confirmer » (`04-stack-imposee.md`). Raisons : une seule réflexion du moteur décrit les
@@ -577,13 +577,6 @@ Les précisions sont rangées en sections `005-commandes-la-porte-unique-et-l-en
 
 Précisions écrites par les lots (`005-commandes-la-porte-unique-et-l-enveloppe.md` §3.5.3 à amendement [`114-ce-que-la-boucle-de-frame-lit-du-socle-arguments-d-attente`](amendements/114-ce-que-la-boucle-de-frame-lit-du-socle-arguments-d-attente.md)). Une ligne par validation, recopiée de l'en-tête de l'ancien texte ; « ancien amendement » donne la correspondance avec les anciens renvois.
 
-- 2026-12-13 : amendement [`081-les-mots-de-l-appel-de-l-outillage-son-essai-a-blanc`](amendements/081-les-mots-de-l-appel-de-l-outillage-son-essai-a-blanc.md) (ancien amendement 87) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après deux lectures de conformité et la relecture par le conducteur des trois derniers points (ratio tiré des paires de l'outillage, bornes chiffrées).
-- 2026-12-13 : amendement [`082-la-source-locale-telle-que-son-lot-l-ecrit`](amendements/082-la-source-locale-telle-que-son-lot-l-ecrit.md) (ancien amendement 88) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après cinq tours de la relecture complète, deux lectures de conformité et la relecture par le conducteur des dernières retouches.
-- 2026-12-13 : amendement [`083-les-copies-gardees-et-les-fiches-de-reprise-rangees-sous`](amendements/083-les-copies-gardees-et-les-fiches-de-reprise-rangees-sous.md) (ancien amendement 89) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après deux lectures de conformité et la relecture par le conducteur des dernières retouches ; DEC-264.
-- 2026-12-13 : amendement [`084-l-appel-de-l-outillage-tel-que-son-lot-l-ecrit-description`](amendements/084-l-appel-de-l-outillage-tel-que-son-lot-l-ecrit-description.md) (ancien amendement 90) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après deux tours de la relecture complète et deux lectures de conformité.
-- 2026-12-13 : amendement [`085-les-trois-choix-des-commandes-qu-un-reglage-tient-reflechis`](amendements/085-les-trois-choix-des-commandes-qu-un-reglage-tient-reflechis.md) (ancien amendement 91) : Validé par la session des doublons le 2026-12-13, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en quatre tours, conformité ; à confirmer par le mainteneur à son retour.
-- 2026-12-13 : amendement [`086-la-federation-telle-que-son-lot-l-ecrit`](amendements/086-la-federation-telle-que-son-lot-l-ecrit.md) (ancien amendement 92) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après trois tours de la relecture complète, deux lectures de conformité et la relecture par le conducteur des dernières corrections ; DEC-264.
-- 2026-12-13 : amendement [`087-la-forme-d-une-reponse-comparee-a-sa-forme-d-avant-une-aide`](amendements/087-la-forme-d-une-reponse-comparee-a-sa-forme-d-avant-une-aide.md) (ancien amendement 93) : Validé par la session des doublons le 2026-12-13, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en six tours et relecture de conformité, conformité ; à confirmer par le mainteneur à son retour.
 - 2026-12-13 : amendement [`088-le-releve-garde-les-travaux-partis-de-la-porte-et-les-rejoue`](amendements/088-le-releve-garde-les-travaux-partis-de-la-porte-et-les-rejoue.md) (ancien amendement 94) : validé par l'agent qui conduit le 2026-12-13 (DEC-233), après deux lectures de conformité et la relecture par le conducteur des dernières reprises.
 - 2026-12-14 : amendement [`089-le-releve-des-travaux-tel-que-son-lot-l-ecrit`](amendements/089-le-releve-des-travaux-tel-que-son-lot-l-ecrit.md) (ancien amendement 95) : validé par l'agent qui conduit le 2026-12-14 (DEC-233), après la relecture complète du lot (trois tours), sa conformité et la relecture par le conducteur de ses corrections et de la déclaration de `session.starts_capacity` ; DEC-264.
 - 2026-12-13 : amendement [`090-les-noms-des-reglages-des-commandes-pour-les-crates-sous`](amendements/090-les-noms-des-reglages-des-commandes-pour-les-crates-sous.md) (ancien amendement 96) : Validé par la session des doublons le 2026-12-13, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en cinq tours et deux relectures de conformité, conformité ; à confirmer par le mainteneur à son retour.
@@ -616,13 +609,6 @@ Précisions écrites par les lots (`005-commandes-la-porte-unique-et-l-enveloppe
 
 Les anciens amendements de cette spec, un fichier par sujet, dans `amendements/` (DEC-365).
 
-- [`081-les-mots-de-l-appel-de-l-outillage-son-essai-a-blanc`](amendements/081-les-mots-de-l-appel-de-l-outillage-son-essai-a-blanc.md)
-- [`082-la-source-locale-telle-que-son-lot-l-ecrit`](amendements/082-la-source-locale-telle-que-son-lot-l-ecrit.md)
-- [`083-les-copies-gardees-et-les-fiches-de-reprise-rangees-sous`](amendements/083-les-copies-gardees-et-les-fiches-de-reprise-rangees-sous.md)
-- [`084-l-appel-de-l-outillage-tel-que-son-lot-l-ecrit-description`](amendements/084-l-appel-de-l-outillage-tel-que-son-lot-l-ecrit-description.md)
-- [`085-les-trois-choix-des-commandes-qu-un-reglage-tient-reflechis`](amendements/085-les-trois-choix-des-commandes-qu-un-reglage-tient-reflechis.md)
-- [`086-la-federation-telle-que-son-lot-l-ecrit`](amendements/086-la-federation-telle-que-son-lot-l-ecrit.md)
-- [`087-la-forme-d-une-reponse-comparee-a-sa-forme-d-avant-une-aide`](amendements/087-la-forme-d-une-reponse-comparee-a-sa-forme-d-avant-une-aide.md)
 - [`088-le-releve-garde-les-travaux-partis-de-la-porte-et-les-rejoue`](amendements/088-le-releve-garde-les-travaux-partis-de-la-porte-et-les-rejoue.md)
 - [`089-le-releve-des-travaux-tel-que-son-lot-l-ecrit`](amendements/089-le-releve-des-travaux-tel-que-son-lot-l-ecrit.md)
 - [`090-les-noms-des-reglages-des-commandes-pour-les-crates-sous`](amendements/090-les-noms-des-reglages-des-commandes-pour-les-crates-sous.md)
