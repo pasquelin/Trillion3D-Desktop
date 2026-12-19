@@ -598,10 +598,11 @@ impl StepHistory {
         self.quotas.as_mut()
     }
 
-    /// The settings `frame.history.*` as the copies of `world` say them now, after a version
-    /// was applied or when a boundary opens: whether the hours are noted, and the limits of a
-    /// read. A value the copies do not hold stays as it was. Off the steps: at a version applied
-    /// (node 1, in a lot) or at the opening of a boundary (off the frame). Whether the ring of
+    /// The settings `frame.history.*` as the copies of `world` say them now, at the birth of the
+    /// track, after a version was applied or when a boundary opens: whether the hours are noted,
+    /// and the limits of a read. A value the copies do not hold stays as it was. Off the steps:
+    /// at the birth of the track, at a version applied (node 1, in a lot) or at the opening of a
+    /// boundary (off the frame). Whether the ring of
     /// the fingerprints asks a reserve anew, which the opening of a boundary or the next lot of
     /// service makes (`reserve_short`).
     pub(crate) fn follow(&mut self, world: &World) -> bool {

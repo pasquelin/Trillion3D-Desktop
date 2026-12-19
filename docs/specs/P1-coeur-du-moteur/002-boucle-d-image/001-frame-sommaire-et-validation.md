@@ -668,7 +668,7 @@ Ce design dit la règle actuelle, sans récit : chaque ancien amendement est éc
 | A69 | lot L6b, quatrième temps : anneaux, demandes, réglages, essais | 002, 005, 009, 010, 011, 014 |
 | A70 | brouillon : lot L7, étage d'essai, monde vide, dépendances | 012 |
 | A71 | brouillon : publication sans allocation sous naissances, réserve de voies | 012 |
-| A72 | brouillon : joueur 0 de la piste principale dès l'ouverture | 012 |
+| A72 | brouillon : joueur 0 de la piste principale dès l'ouverture ; à l'ouverture, réserve de l'anneau des empreintes (A72.7) | 012 |
 
 ## 16. Validation
 
