@@ -4063,6 +4063,7 @@ impl Running {
             None => return false,
             Some(Err(job)) => *job,
         };
+        self.read_last_scene_answers();
         self.scene_files_gone();
         match self.give_to_scene_files(job, heading) {
             Some(Ok(())) => true,
@@ -4101,6 +4102,29 @@ impl Running {
             self.save_given = saving;
         }
         Some(given)
+    }
+
+    /// Reads the answers a thread of the files found gone gave before its end, not read yet: a
+    /// saving written is never said lost. A scene it read is not opened (its opening is said
+    /// refused in the log): the job under way is given first.
+    fn read_last_scene_answers(&mut self) {
+        while let Some(Ok(answer)) = self
+            .scene_files
+            .as_ref()
+            .and_then(crate::scene_file::SceneFiles::take)
+        {
+            match answer {
+                crate::scene_file::Answer::Saved {
+                    id,
+                    path,
+                    point,
+                    written,
+                } => self.scene_saved(id, (path, point), written),
+                crate::scene_file::Answer::Opened { .. } => {
+                    self.log_scene_refused(Label::SceneOpenLog, "");
+                }
+            }
+        }
     }
 
     /// The thread of the files of the scenes is gone, with what it held: nothing it held is

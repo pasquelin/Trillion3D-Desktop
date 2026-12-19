@@ -61,11 +61,6 @@ const FOLDER_PREFIX: &str = "t3dd-editor-test-images-";
 /// beside it, before the name of the folder past the prefix.
 const LOCK_MARK: &str = "held-";
 
-/// Fixed (count): the tries in a row to make and take the lock of a folder of images. The sweep
-/// of another editor holds or removes a lock only a moment, once per sweep: a few tries see it
-/// let go.
-const LOCK_TRIES: usize = 64;
-
 /// Fixed (format): the most bytes the compression of a PNG file (deflate) makes of one of its
 /// bytes. An image that says it holds more than its file times this is refused before anything
 /// is allocated for it: a file tampered with or cut never asks the memory for sides it cannot
@@ -103,25 +98,19 @@ fn lock_beside(folder: &Path) -> PathBuf {
 }
 
 /// The lock at `path`, made and taken, if no other program holds it; taken, it is still the file
-/// the path names, as a sweep removes a lock only while it holds it ([`remove_if_free`]). Tried
-/// [`LOCK_TRIES`] times in a row: the sweep of another editor may hold it, or remove it, between
-/// its making and its taking. A file already there is never emptied: the path, known in advance,
-/// may name another's file through a link.
+/// the path names, as a sweep removes a lock only while it holds it ([`remove_if_free`]). Never
+/// waits. A file already there is never emptied: the path, known in advance, may name another's
+/// file through a link.
 pub(crate) fn take_lock(path: &Path) -> Option<std::fs::File> {
-    (0..LOCK_TRIES).find_map(|_| {
-        let held = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)
-            .ok()
-            .filter(|held| held.try_lock().is_ok() && path.exists());
-        if held.is_none() {
-            std::thread::yield_now();
-        }
-        held
-    })
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .ok()?;
+    held.try_lock().ok()?;
+    path.exists().then_some(held)
 }
 
 /// Removes `folder` and its lock `lock` if no living program holds the lock, the lock removed
@@ -141,9 +130,10 @@ pub(crate) fn remove_if_free(folder: &Path, lock: &Path) {
     drop(held);
 }
 
-/// Removes, beside `own` (the folder of images of this editor), the folders of images and their
-/// locks that editors killed or crashed left: those whose lock no living editor holds. Off the
-/// images, on the thread of a launch.
+/// Removes, beside `own` (the folder of images of this editor), the folders of images that editors
+/// killed or crashed left, with their locks: those whose lock no living editor holds. A lock
+/// without its folder is left alone: an editor at its first launch may have made it and not taken
+/// it yet, its folder made only after. Off the images, on the thread of a launch.
 fn sweep_left(own: &Path) {
     let Some(temp) = own.parent() else {
         return;
@@ -151,28 +141,16 @@ fn sweep_left(own: &Path) {
     let Ok(entries) = std::fs::read_dir(temp) else {
         return;
     };
-    let own_lock = lock_beside(own);
     for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name();
-        let Some(past) = name
+        let folder = entry.path();
+        let of_images = entry
+            .file_name()
             .to_string_lossy()
             .strip_prefix(FOLDER_PREFIX)
-            .map(str::to_owned)
-        else {
-            continue;
-        };
-        let (folder, lock) = match past.strip_prefix(LOCK_MARK) {
-            Some(of) => (temp.join(format!("{FOLDER_PREFIX}{of}")), path),
-            None => {
-                let lock = lock_beside(&path);
-                (path, lock)
-            }
-        };
-        if folder == own || lock == own_lock {
-            continue;
+            .is_some_and(|past| !past.starts_with(LOCK_MARK));
+        if of_images && folder != own {
+            remove_if_free(&folder, &lock_beside(&folder));
         }
-        remove_if_free(&folder, &lock);
     }
 }
 

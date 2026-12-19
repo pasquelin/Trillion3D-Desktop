@@ -829,9 +829,9 @@ fn the_end_of_the_thread_of_the_files_on_a_panic_is_read() {
         ended
     }));
     assert!(opened, "the answer given before the panic is read first");
-    assert_eq!(
-        woken.load(std::sync::atomic::Ordering::SeqCst),
-        2,
+    // The way of the answers is let go just before the wake.
+    assert!(
+        crate::test_kit::until(|| woken.load(std::sync::atomic::Ordering::SeqCst) == 2),
         "the loop is woken by the panic"
     );
 }
