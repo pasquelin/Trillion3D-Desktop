@@ -28,6 +28,7 @@ mod lot;
 mod play;
 mod replay_confirmation;
 mod replay_ends;
+mod replay_steps;
 pub(crate) mod spied_storage;
 mod started_record;
 mod topic_waits;
@@ -51,7 +52,7 @@ use crate::decl::{
     Applied, Capabilities, CommandDecl, CommandSet, Entry, Example, HandlerResult, JobPriority,
     JobStep, Phase, Plan, Resumable,
 };
-use crate::endpoint::CallSource;
+use crate::endpoint::{CallSource, Grants};
 use crate::envelope::{Envelope, UndoRef};
 use crate::error::CommandError;
 use crate::history::{
@@ -61,6 +62,7 @@ use crate::history::{
 use crate::ids::{DocumentId, Revision};
 use crate::jobs::{BackgroundRunner, JobPoll, JobTask};
 use crate::play::{PlayLimits, PlayerTable, TimeBase, TimeBaseName};
+use crate::record::{Script, ScriptRun};
 use crate::registry::{HostFacts, Registry, RegistryBuilder};
 use crate::settings::{BoundaryBudget, CommandSettingsValues};
 use crate::test_support::{HeldJobs, KeptAnswers, ResourceList};
@@ -1153,6 +1155,48 @@ pub(crate) fn count_service_wakes(
 
 /// The arguments of `event.subscribe` for the topic `job.finished` alone.
 pub(crate) const FINISHED_TOPICS: &str = r#"{"topics":["job.finished"]}"#;
+
+/// The header of a script of the tests.
+pub(crate) const SCRIPT_HEADER: &str = r#"{"format":"t3dd.script.v1","seed":"00000000000000a1"}"#;
+
+/// The text of a script of the tests: its header, then `lines`, one a line.
+pub(crate) fn script_text(lines: &[&str]) -> String {
+    let mut text = SCRIPT_HEADER.to_owned();
+    for line in lines {
+        text.push('\n');
+        text.push_str(line);
+    }
+    text
+}
+
+/// Fixed (test): the number of the replay of a host, never 0.
+pub(crate) const REPLAY_RUN: u32 = 1;
+
+/// The replay of `lines` under `grants`, driven by its host, as the run `run`.
+pub(crate) fn replay_of(
+    run: u32,
+    lines: &[&str],
+    grants: Grants,
+) -> Result<ScriptRun, CommandError> {
+    Ok(ScriptRun::new(
+        Script::parse(&script_text(lines))?,
+        run,
+        grants,
+        true,
+    ))
+}
+
+/// Fixed (test): how long a line of a replay asks to wait for an event that never comes.
+pub(crate) const EVENT_WAIT_MS: u64 = 1_000;
+
+/// A line of a script, on the main track at its first step, that reads the events
+/// `job.finished` and waits `EVENT_WAIT_MS` for one.
+pub(crate) fn event_wait_line() -> String {
+    format!(
+        r#"{{"call":"{read}","args":{{"topics":["job.finished"],"after":0,"wait_ms":{EVENT_WAIT_MS}}},"track":0,"tick":0}}"#,
+        read = crate::EVENT_READ
+    )
+}
 
 /// The answer of `request`, called by `source` and answered at once.
 pub(crate) fn request_at_once(

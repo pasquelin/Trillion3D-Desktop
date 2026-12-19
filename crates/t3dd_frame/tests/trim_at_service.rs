@@ -21,6 +21,7 @@ use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 use t3dd_alloc::{FrameBuffer, TrimScope};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
+use t3dd_ecs::test_support::trim_store_walks;
 use t3dd_ecs::{AuthorityCheck, TypeRegistry, World};
 use t3dd_frame::clock::{SimClock, StepMode};
 use t3dd_frame::conductor::{
@@ -109,13 +110,16 @@ fn family_room(slot: &mut FrameSlot, family: impl Fn(&mut FrameSlot) -> &mut Lan
 }
 
 /// A world of the types of the tests and of the step, under rules where memory given back
-/// returns to the system or not.
-fn trial_world(returns_to_system: bool) -> World {
+/// returns to the system or not, of a memory budget of `budget` bytes, or the default one.
+fn trial_world(returns_to_system: bool, budget: Option<u64>) -> World {
     let mut types = TypeRegistry::new();
     types.declare(&TRIM_TYPES);
     types.declare_resources(&STEP_RESOURCES);
     let mut rules = test_rules();
     rules.facts.returns_to_system = returns_to_system;
+    if let Some(budget) = budget {
+        rules.facts.memory_budget_bytes = budget;
+    }
     world_of(&types, &rules)
 }
 
@@ -162,9 +166,14 @@ fn trimmed_service(rig: &Rig, world: &mut World, seen: &Arc<Seen>) -> ServiceGra
 /// S5 see, the track, and the time of the conductor once it is added.
 #[track_caller]
 fn trimmed_rig(name: &str, returns_to_system: bool) -> (Rig, Arc<Seen>, TrackId, Nanos) {
+    trimmed_rig_of(name, trial_world(returns_to_system, None))
+}
+
+/// The rig of `trimmed_rig`, whose track holds `world`.
+#[track_caller]
+fn trimmed_rig_of(name: &str, mut world: World) -> (Rig, Arc<Seen>, TrackId, Nanos) {
     let mut rig = Rig::new(2, &FrameSettings::default());
     let seen = Arc::new(Seen::default());
-    let mut world = trial_world(returns_to_system);
     let service = trimmed_service(&rig, &mut world, &seen);
     let graphs = TrackGraphs {
         step: step_graph(&rig.scheduler, &Arc::new(Probe::default())),
@@ -293,6 +302,58 @@ fn trim_nodes_plan_nothing_without_trim() {
             "the nodes of the stores gave something back"
         );
         assert_eq!(stores_given_back(&mut rig, track), 0);
+    });
+}
+
+/// The stores of columns walked by one lot of service that trims `track`, emptied before it: by
+/// the nodes of the trim of the stores (the batches they ran, one per store with spare chunks),
+/// and by the trims in all, nodes and node S5, read from the world. Then checks that nothing is
+/// left to give back.
+#[track_caller]
+fn walks_of_one_trim(rig: &mut Rig, track: TrackId, now: Nanos) -> (u64, u64) {
+    empty_chunks(rig, track);
+    let before = trim_store_walks(&rig.home_lot(track).world);
+    trim_once(rig, track, now);
+    let by_nodes = store_batches(rig, track)
+        .iter()
+        .copied()
+        .map(u64::from)
+        .sum();
+    let in_all = trim_store_walks(&rig.home_lot(track).world) - before;
+    assert_eq!(
+        stores_given_back(rig, track),
+        0,
+        "the trim at node S5 gave everything back"
+    );
+    (by_nodes, in_all)
+}
+
+/// A trim asked to node S5 walks each store of columns once: the nodes of the trim of the
+/// stores walk theirs, and the trim of the world after them walks none of them again, while it
+/// still gives back the rest of what the stores keep.
+#[test]
+fn a_trim_at_service_walks_each_store_once() {
+    within_alone(|| {
+        let (mut rig, _, track, start) = trimmed_rig("trim_test.once", true);
+        let (by_nodes, in_all) = walks_of_one_trim(&mut rig, track, start);
+        assert!(by_nodes > 0, "the nodes of the stores walked");
+        assert_eq!(in_all, by_nodes, "no store walked twice");
+    });
+}
+
+/// Where memory given back never returns to the system, the nodes of the trim of the stores do
+/// not run: the trim of the world at node S5 walks the stores of columns itself, each once, and
+/// gives back what passes the memory budget (all of it past the reserve, at a budget of zero).
+#[test]
+fn a_trim_at_service_walks_the_columns_where_memory_never_returns() {
+    within_alone(|| {
+        let (mut rig, _, track, start) =
+            trimmed_rig_of("trim_test.walked", trial_world(false, Some(0)));
+        let (by_nodes, in_all) = walks_of_one_trim(&mut rig, track, start);
+        assert_eq!(by_nodes, 0, "the nodes of the stores did not run");
+        let stores = u64::try_from(store_batches(&rig, track).len()).unwrap_or(u64::MAX);
+        assert!(in_all > 0, "the world walked the columns");
+        assert!(in_all <= stores, "each store once: {in_all} of {stores}");
     });
 }
 

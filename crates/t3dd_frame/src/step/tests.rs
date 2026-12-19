@@ -6,7 +6,10 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, allocations_of, name_key};
-use t3dd_base::{HostKind, HostProfile, ModuleName, MonotonicClock, Rate, TickIndex, TrackId};
+use t3dd_base::{
+    HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, Rate, TickIndex,
+    TrackId,
+};
 use t3dd_command::{CallRequest, CallSource, CallTicket};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
@@ -183,15 +186,30 @@ pub(crate) type AroundLot<'a> = dyn FnMut(&mut TrackLot, u32) -> Outcome + 'a;
 
 /// Plays `rounds` lots of `graph` on `input`, the test thread taking part, and asserts that the
 /// lots after the first two allocate nothing; `before` runs before each lot and `after` after
-/// it, both off the count. The lot comes back. Written once for the lots of steps and of
-/// service.
+/// it, both off the count. Each lot runs to its end (`RunOutcome::Done`). The lot comes back.
+/// Written once for the lots of steps and of service.
 pub(crate) fn counted_rounds(
+    test: &mut TestScheduler,
+    graph: t3dd_tasks::BoundGraph,
+    input: Box<dyn RunInput>,
+    rounds: u32,
+    before: &mut AroundLot<'_>,
+    after: &mut AroundLot<'_>,
+) -> Outcome<Box<dyn RunInput>> {
+    counted_rounds_ending(test, graph, input, rounds, before, after, |outcome| {
+        matches!(outcome, RunOutcome::Done)
+    })
+}
+
+/// `counted_rounds`, each lot ending as `ends` says.
+fn counted_rounds_ending(
     test: &mut TestScheduler,
     graph: t3dd_tasks::BoundGraph,
     mut input: Box<dyn RunInput>,
     rounds: u32,
     before: &mut AroundLot<'_>,
     after: &mut AroundLot<'_>,
+    ends: fn(&RunOutcome) -> bool,
 ) -> Outcome<Box<dyn RunInput>> {
     let (scheduler, me, port, keep) = test;
     let slot = scheduler.reserve_graph_slot()?;
@@ -206,11 +224,7 @@ pub(crate) fn counted_rounds(
             back = Some(play(me, *port, keep, slot, base, input));
         });
         let back = back.ok_or("the lot came back")??;
-        assert!(
-            matches!(back.outcome, RunOutcome::Done),
-            "{:?}",
-            back.outcome
-        );
+        assert!(ends(&back.outcome), "{:?}", back.outcome);
         base = back.report.version_base_end;
         input = back.input;
         after(lot_in(&mut *input)?, round)?;
@@ -648,6 +662,116 @@ fn boundary_steps_cut_by_the_budget_allocate_nothing() -> Outcome {
         .resource::<t3dd_command::BoundaryReads>()?
         .pending_len();
     assert!(left > 0, "the reads left by the budget");
+    Ok(())
+}
+
+/// The modules a registry of the commands of the tally and of `frame.*` knows.
+static CONTROL_DIRECTORY: &[KnownModule] = &[
+    KnownModule {
+        name: ModuleName("tally"),
+        extra_domains: &[],
+        hosts: HostSet::ALL,
+    },
+    KnownModule {
+        name: FRAME_MODULE,
+        extra_domains: &[],
+        hosts: HostSet::ALL,
+    },
+];
+
+/// Fixed (test): the lots without a step of `held_steps_allocate_nothing`, each giving the end
+/// of the `frame.step` held by the lot before and holding the next.
+const HELD_STEP_LOTS: u32 = 6;
+
+/// Node 1 of a lot without a step, as the conductor launches one for the end of a
+/// `frame.step`, allocates nothing: the end of the call held by the lot before goes out
+/// (`TrackCommands::answer_held`), and the next `frame.step` is held, handed over to a spare
+/// envelope the gate made off the frame. The conductor's part — the order taken, the end
+/// posted — is played by the test, off the count.
+#[test]
+fn held_steps_allocate_nothing() -> Outcome {
+    use crate::commands::{ControlFinish, ControlState, ControlView, MemberSteps, stepped};
+    let registry = Arc::new(commands::commands_on(
+        None,
+        CONTROL_DIRECTORY,
+        &[&tally::calls::SET, &crate::commands::FRAME_SET],
+    ));
+    let template =
+        StepTemplate::ordinary().with_commands(Arc::clone(&registry), tally::TALLY_READER);
+    let mut world = tally_world()?;
+    let mut test = scheduler()?;
+    let compiled = template
+        .assemble(&StepTarget::of(&world), &[])?
+        .compile(&test.0, None)?;
+    let bound = compiled
+        .bind(&mut world)
+        .map_err(|refused| refused.error.to_string())?;
+    let mut source = CallSource::interface(9);
+    // The track is paused at this step, which no lot opens.
+    let at = TickIndex(0);
+    let mut before = |lot: &mut TrackLot, round: u32| -> Outcome {
+        arm(lot, at, 0);
+        if round == 0 {
+            let (track, rate) = (lot.track(), lot.plan.anchor.rate);
+            lot.boundary.open(track, &mut lot.world, rate)?;
+        }
+        lot.control.set_view(ControlView {
+            state: ControlState::Paused { at },
+            grouped: false,
+            idle_check: false,
+        });
+        let request = CallRequest {
+            track: Some(lot.track()),
+            ..CallRequest::json("frame.step", r#"{"steps": 1}"#)
+        };
+        if !matches!(registry.call(&mut source, request), CallTicket::Queued(_)) {
+            return Err("a frame.step queued for the boundary".into());
+        }
+        Ok(())
+    };
+    let mut after = |lot: &mut TrackLot, round: u32| -> Outcome {
+        // The conductor's part: the order of the step taken, its end posted for the next lot.
+        let order = lot
+            .control
+            .take_order()
+            .ok_or("the order of the frame.step")?;
+        let held = order.held.ok_or("the receipt of the frame.step")?;
+        let posted = lot.control.post(ControlFinish {
+            held,
+            end: stepped(at, TickIndex(at.0 + 1), false, MemberSteps::default()),
+        });
+        assert!(posted, "the end of the frame.step posted");
+        let mut statuses = Vec::new();
+        while let Some(answer) = registry.take_outbound() {
+            statuses.push(answer.status);
+        }
+        // The `pending` of the call held now, after the end of the one held before.
+        let expected: &[t3dd_command::Status] = if round == 0 {
+            &[t3dd_command::Status::Pending]
+        } else {
+            &[t3dd_command::Status::Done, t3dd_command::Status::Pending]
+        };
+        assert_eq!(statuses, expected, "round {round}");
+        Ok(())
+    };
+    // The order of control cuts each lot at its boundary.
+    counted_rounds_ending(
+        &mut test,
+        bound,
+        Box::new(step_lot(world)),
+        HELD_STEP_LOTS,
+        &mut before,
+        &mut after,
+        |outcome| {
+            matches!(
+                outcome,
+                RunOutcome::Ended {
+                    node: "frame.step.boundary",
+                    ..
+                }
+            )
+        },
+    )?;
     Ok(())
 }
 

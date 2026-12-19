@@ -206,6 +206,18 @@ static HOLDER_HOLD: CommandDecl = CommandDecl::new(
 .examples(ONE)
 .plan(plan);
 
+/// A second command that holds its answer as `holder.answer.wait` does: calls of both, held in
+/// turn, take spares of each other.
+static HOLDER_HOLD_OTHER: CommandDecl = CommandDecl::new(
+    "holder.reply.wait",
+    "Hold the answer of the call until the test gives it, a second command.",
+    desc!(crate::commands::NoArgs),
+    desc!(ValueResult),
+    Entry::Control(holder_hold),
+)
+.examples(ONE)
+.plan(plan);
+
 static HOLDER_HOLD_NOW: CommandDecl = CommandDecl::new(
     "holder.answer.wait_now",
     "Hold the answer of the call at the gate.",
@@ -300,6 +312,7 @@ static HOLDER_SET: CommandSet = CommandSet {
         &HOLDER_SEEN_AT_TWO,
         &HOLDER_SEEN,
         &HOLDER_HOLD,
+        &HOLDER_HOLD_OTHER,
         &HOLDER_HOLD_NOW,
         &HOLDER_HOLD_TWICE,
         &HOLDER_HOLD_THEN_FAIL,
@@ -683,8 +696,12 @@ fn held_places_follow_the_opener() -> Outcome {
     Ok(())
 }
 
+/// Fixed (test): the calls held and given, one after the other, that the count of the
+/// boundary watches past the first.
+const HELD_ROUNDS: usize = 8;
+
 #[test]
-fn held_answer_allocates_one_envelope() -> Outcome {
+fn held_answer_allocates_nothing() -> Outcome {
     let registry = holder_registry()?;
     let mut held = Held::open(&registry, LOOP_PLACES)?;
     // Warmed: a call held and given once, so that the rings and queues are made.
@@ -695,21 +712,350 @@ fn held_answer_allocates_one_envelope() -> Outcome {
     // A boundary without an answer held: nothing.
     let idle = allocation_counter::measure(|| held.step(&registry)).count_total;
     assert_eq!(idle, 0);
-    // The boundary that holds a call: the one envelope handed over.
+    for round in 0..HELD_ROUNDS {
+        // The gate makes the spare of the call, off the count, as a caller does off the frame.
+        let invocation = queued(&registry, &mut held.source, "holder.answer.wait")?;
+        // The boundary that holds the call hands it over to that spare: nothing.
+        let holding = allocation_counter::measure(|| held.step(&registry)).count_total;
+        assert_eq!(holding, 0, "round {round}");
+        // Its end: nothing.
+        let receipt = *held.cell.receipts().first().ok_or("the receipt")?;
+        let mut given = Ok(());
+        let ending = allocation_counter::measure(|| {
+            given = held.give(&registry, receipt, HeldOutcome::Done);
+        })
+        .count_total;
+        given?;
+        assert_eq!(ending, 0, "round {round}");
+        let done = held.final_answer(&registry, invocation)?;
+        assert_eq!(done.status, Status::Done, "{done:?}");
+        assert_eq!(value_of(&done)?, WRITTEN_AT_THE_END);
+        held.answers.take_all(&registry);
+        held.cell.held = [None; RECEIPTS];
+    }
+    Ok(())
+}
+
+/// A call held with a key of request: the boundary that holds it copies its key into the room
+/// of a key of its spare, and its end goes, neither allocating nor freeing, at every round.
+/// Both answers carry the key.
+#[test]
+fn a_held_call_with_a_key_neither_allocates_nor_frees_at_the_boundary() -> Outcome {
+    let registry = holder_registry()?;
+    let mut held = Held::open(&registry, LOOP_PLACES)?;
+    // Warmed: a call held and given once, so that the rings and queues are made.
+    let (_, receipt) = held.held_call(&registry)?;
+    held.give(&registry, receipt, HeldOutcome::Done)?;
+    held.answers.take_all(&registry);
+    held.cell.held = [None; RECEIPTS];
+    // A key a round, made before: a key of request names one call.
+    let keys: Vec<String> = (0..HELD_ROUNDS)
+        .map(|round| format!("held-call-{round}"))
+        .collect();
+    for (round, key) in keys.iter().enumerate() {
+        // The gate makes the spare of the call, off the count, as a caller does off the frame.
+        let request = CallRequest::json("holder.answer.wait", "{}").key(key);
+        let invocation = crate::test_support::queued(registry.call(&mut held.source, request));
+        let holding = allocation_counter::measure(|| held.step(&registry));
+        let pending = held.answers.take(&registry, invocation).ok_or(NO_ANSWER)?;
+        let receipt = *held.cell.receipts().first().ok_or("the receipt")?;
+        let mut given = Ok(());
+        let ending = allocation_counter::measure(|| {
+            given = held.give(&registry, receipt, HeldOutcome::Done);
+        });
+        given?;
+        // A free shows as a count of allocations still held below zero.
+        for (at, counted) in [("holding", holding), ("ending", ending)] {
+            assert_eq!(
+                (counted.count_total, counted.count_current),
+                (0, 0),
+                "{at}, round {round}"
+            );
+        }
+        let done = held.final_answer(&registry, invocation)?;
+        assert_eq!(pending.status, Status::Pending, "{pending:?}");
+        assert_eq!(done.status, Status::Done, "{done:?}");
+        assert_eq!(pending.request_key.as_deref(), Some(key.as_str()));
+        assert_eq!(done.request_key.as_deref(), Some(key.as_str()));
+        held.answers.take_all(&registry);
+        held.cell.held = [None; RECEIPTS];
+    }
+    Ok(())
+}
+
+/// Two gates that top up the spares of a track at once: the second tops up whole while the
+/// first makes its spare. No spare made is let go, and the queue holds those wanted.
+#[test]
+fn two_gates_that_top_up_at_once_let_no_spare_go() -> Outcome {
+    let places = core::num::NonZeroUsize::new(LOOP_PLACES).ok_or("places")?;
+    let spares = crate::boundary::SpareEnvelopes::new(places);
+    let made = core::cell::Cell::new(0_usize);
+    let make = || {
+        made.set(made.get() + 1);
+        Box::new(Envelope::spare())
+    };
+    let mut first = true;
+    spares.fill(LOOP_PLACES, || {
+        if core::mem::take(&mut first) {
+            spares.fill(LOOP_PLACES, make);
+        }
+        make()
+    });
+    assert_eq!(spares.len(), LOOP_PLACES);
+    assert_eq!(made.get(), LOOP_PLACES);
+    Ok(())
+}
+
+/// A gate that tops up while the boundary takes the one spare of a track: it finds the place
+/// free, so the next call held finds a spare too; nothing made is let go, nothing is counted
+/// twice.
+#[test]
+fn a_gate_that_tops_up_within_a_take_leaves_a_spare() -> Outcome {
+    let spares = crate::boundary::SpareEnvelopes::new(core::num::NonZeroUsize::MIN);
+    let wanted = core::num::NonZeroUsize::MIN.get();
+    spares.fill(wanted, || Box::new(Envelope::spare()));
+    spares
+        .in_take
+        .set(|spares| {
+            spares.fill(core::num::NonZeroUsize::MIN.get(), || {
+                Box::new(Envelope::spare())
+            });
+        })
+        .map_err(|_| "the hook")?;
+    assert!(spares.take().is_some(), "the spare filled first");
+    assert_eq!(
+        spares.len(),
+        wanted,
+        "the spare of the gate within the take"
+    );
+    assert!(
+        spares.take().is_some(),
+        "the next take finds the spare of the gate"
+    );
+    // The gate tops up again within this take: its spare waits for the take after.
+    assert_eq!(spares.len(), wanted);
+    // Nothing counted more than the queue holds: the gates fill nothing past it.
+    spares.fill(wanted, || Box::new(Envelope::spare()));
+    assert_eq!(spares.len(), wanted);
+    Ok(())
+}
+
+/// A take while a gate counted a spare it has not pushed yet: the take finds nothing and leaves
+/// the place counted, so the gate's spare enters the queue and no gate makes one more.
+#[test]
+fn a_take_before_the_push_keeps_the_place_counted() -> Outcome {
+    let spares = crate::boundary::SpareEnvelopes::new(core::num::NonZeroUsize::MIN);
+    let wanted = core::num::NonZeroUsize::MIN.get();
+    let made = core::cell::Cell::new(0_usize);
+    let make = || {
+        made.set(made.get() + 1);
+        Box::new(Envelope::spare())
+    };
+    spares.fill(wanted, || {
+        assert!(spares.take().is_none(), "no spare in the queue yet");
+        make()
+    });
+    assert_eq!(spares.len(), wanted);
+    spares.fill(wanted, make);
+    assert_eq!(made.get(), wanted, "the place stayed counted");
+    assert!(spares.take().is_some());
+    assert!(spares.take().is_none());
+    Ok(())
+}
+
+#[test]
+fn held_places_have_their_spares_from_the_opening() -> Outcome {
+    let registry = holder_registry()?;
+    let _held = Held::open(&registry, LOOP_PLACES)?;
+    let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
+    let spares = inbound.spare_envelopes.get().ok_or("the spares")?;
+    assert_eq!(spares.len(), LOOP_PLACES);
+    Ok(())
+}
+
+/// The rounds of `holds_without_allocating` before its count: the reserve of the source
+/// fills, one envelope a round; each envelope made meanwhile passes once more and takes its
+/// boxes; the spares of the opening go.
+const WARMING_ROUNDS: usize =
+    2 * crate::settings::defaults::LOCAL_ENVELOPE_RESERVE as usize + LOOP_PLACES + 2;
+
+/// The whole path of a call held, for a local source that gives its envelopes back as a
+/// window does: the gate, which tops up the spare from the reserve of the source; the
+/// boundary that holds the call; its end; the give back of its `pending` and of its end.
+/// Nothing, once warmed.
+#[test]
+fn a_source_that_gives_back_holds_without_allocating() -> Outcome {
+    holds_without_allocating(false, false)
+}
+
+/// The same, each call with a key of request of its own: the gate copies the key into the room
+/// of a key of the envelope the source gave back, and the give back brings that room back.
+#[test]
+fn a_source_that_gives_back_copies_its_keys_without_allocating() -> Outcome {
+    holds_without_allocating(false, true)
+}
+
+/// The same, a call that holds nothing after each call held, as a window sends a setting
+/// between two steps: the spare never costs that call its envelope.
+#[test]
+fn a_call_between_two_held_allocates_nothing() -> Outcome {
+    holds_without_allocating(true, false)
+}
+
+/// Calls held from a local source that gives back, each followed by a `holder.cell.set` when
+/// `mixed`, each with a key of request of its own when `keyed`: nothing allocated nor freed once warmed.
+fn holds_without_allocating(mixed: bool, keyed: bool) -> Outcome {
+    let registry = holder_registry()?;
+    let mut held = Held::open(&registry, LOOP_PLACES)?;
+    let (mut local, _) = super::local_source::open_local(&registry)?;
+    local.reserve_envelopes(&registry)?;
+    // Its first read says which thread reads it.
+    assert!(local.next_answer(&registry).is_none());
+    let args = crate::commands::NoArgs {};
+    // A key a round, made before: a key of request names one call. The source keeps none.
+    let keys: Vec<String> = (0..WARMING_ROUNDS + HELD_ROUNDS)
+        .map(|round| format!("held-call-{round}"))
+        .collect();
+    for (round, key) in keys.iter().enumerate() {
+        let mut outcome: Outcome = Ok(());
+        let counted = allocation_counter::measure(|| {
+            outcome = (|| {
+                let mut request = CallRequest::lent("holder.answer.wait", &args);
+                if keyed {
+                    request = request.key(key);
+                }
+                let ticket = local.call(&registry, request);
+                let crate::gate::CallTicket::Queued(invocation) = ticket else {
+                    return Err("the call queued".into());
+                };
+                held.step(&registry);
+                let pending = local.next_answer(&registry).ok_or(NO_ANSWER)?;
+                // The receipt read in place: `receipts` collects.
+                let receipt = held.cell.held.iter().flatten().next().copied();
+                let receipt = receipt.ok_or("the receipt")?;
+                held.give(&registry, receipt, HeldOutcome::Done)?;
+                let done = local.next_answer(&registry).ok_or(NO_ANSWER)?;
+                if pending.status != Status::Pending
+                    || done.status != Status::Done
+                    || done.invocation != invocation
+                {
+                    return Err("the pending, then the end of the call".into());
+                }
+                let key = keyed.then_some(key.as_str());
+                if pending.request_key.as_deref() != key || done.request_key.as_deref() != key {
+                    return Err("both answers carry the key of the call".into());
+                }
+                local.give_back(pending);
+                local.give_back(done);
+                held.cell.held = [None; RECEIPTS];
+                if mixed {
+                    let ticket = local.call(&registry, CallRequest::lent("holder.cell.set", &args));
+                    if !matches!(ticket, crate::gate::CallTicket::Queued(_)) {
+                        return Err("the call between queued".into());
+                    }
+                    held.step(&registry);
+                    let between = local.next_answer(&registry).ok_or(NO_ANSWER)?;
+                    local.give_back(between);
+                }
+                Ok(())
+            })();
+        });
+        outcome?;
+        if round >= WARMING_ROUNDS {
+            assert_eq!(
+                (counted.count_total, counted.count_current),
+                (0, 0),
+                "round {round}"
+            );
+        }
+    }
+    local.close(&registry)?;
+    Ok(())
+}
+
+/// Calls of two commands held in turn, from a local source that gives back: the spare of each
+/// is one of the other command, the one the track held last (`EnvelopeReserve::spare`). The
+/// boundary that holds each, and the end it gives, neither allocate nor free, once warmed.
+#[test]
+fn two_commands_held_in_turn_neither_allocate_nor_free_at_the_boundary() -> Outcome {
+    let registry = holder_registry()?;
+    // One place: the spare the boundary takes is the one the gate of the call made.
+    let mut held = Held::open(&registry, 1)?;
+    let (mut local, _) = super::local_source::open_local(&registry)?;
+    local.reserve_envelopes(&registry)?;
+    // Its first read says which thread reads it.
+    assert!(local.next_answer(&registry).is_none());
+    let args = crate::commands::NoArgs {};
+    for round in 0..WARMING_ROUNDS + HELD_ROUNDS {
+        let name = if round % 2 == 0 {
+            "holder.answer.wait"
+        } else {
+            "holder.reply.wait"
+        };
+        let ticket = local.call(&registry, CallRequest::lent(name, &args));
+        let crate::gate::CallTicket::Queued(invocation) = ticket else {
+            return Err("the call queued".into());
+        };
+        let holding = allocation_counter::measure(|| held.step(&registry));
+        let pending = local.next_answer(&registry).ok_or(NO_ANSWER)?;
+        let receipt = held.cell.held.iter().flatten().next().copied();
+        let receipt = receipt.ok_or("the receipt")?;
+        let mut given = Ok(());
+        let ending = allocation_counter::measure(|| {
+            given = held.give(&registry, receipt, HeldOutcome::Done);
+        });
+        given?;
+        let done = local.next_answer(&registry).ok_or(NO_ANSWER)?;
+        if pending.status != Status::Pending
+            || done.status != Status::Done
+            || done.invocation != invocation
+        {
+            return Err("the pending, then the end of the call".into());
+        }
+        local.give_back(pending);
+        local.give_back(done);
+        held.cell.held = [None; RECEIPTS];
+        if round >= WARMING_ROUNDS {
+            // A free shows as a count of allocations still held below zero.
+            for (at, counted) in [("holding", holding), ("ending", ending)] {
+                assert_eq!(
+                    (counted.count_total, counted.count_current),
+                    (0, 0),
+                    "{at}, round {round}"
+                );
+            }
+        }
+    }
+    local.close(&registry)?;
+    Ok(())
+}
+
+#[test]
+fn a_track_without_places_makes_no_spare() -> Outcome {
+    let registry = holder_registry()?;
+    let _held = Held::open(&registry, 0)?;
+    let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
+    assert!(inbound.spare_envelopes.get().is_none());
+    inbound.top_up_spares(None, None);
+    assert!(inbound.spare_envelopes.get().is_none());
+    Ok(())
+}
+
+#[test]
+fn a_held_answer_without_a_spare_still_holds() -> Outcome {
+    let registry = holder_registry()?;
+    let mut held = Held::open(&registry, LOOP_PLACES)?;
     let invocation = queued(&registry, &mut held.source, "holder.answer.wait")?;
-    let holding = allocation_counter::measure(|| held.step(&registry)).count_total;
-    assert_eq!(holding, 1);
-    // Its end: nothing.
+    // Every spare taken, as calls held past those the gate topped up for would leave them.
+    let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
+    while inbound.take_spare().is_some() {}
+    held.step(&registry);
+    let pending = held.answers.take(&registry, invocation).ok_or(NO_ANSWER)?;
+    assert_eq!(pending.status, Status::Pending, "{pending:?}");
     let receipt = *held.cell.receipts().first().ok_or("the receipt")?;
-    let mut given = Ok(());
-    let ending = allocation_counter::measure(|| {
-        given = held.give(&registry, receipt, HeldOutcome::Done);
-    })
-    .count_total;
-    given?;
-    assert_eq!(ending, 0);
+    held.give(&registry, receipt, HeldOutcome::Done)?;
     let done = held.final_answer(&registry, invocation)?;
-    assert_eq!(done.status, Status::Done, "{done:?}");
+    assert_eq!(value_of(&done)?, WRITTEN_AT_THE_END);
     Ok(())
 }
 
@@ -1078,4 +1424,85 @@ fn room_come_for_an_end_raises_the_mark_on_the_thread_of_its_track() -> Outcome 
     );
     assert_eq!(own.load(core::sync::atomic::Ordering::SeqCst), 0);
     Ok(())
+}
+
+#[test]
+fn a_replay_takes_the_final_answer_of_a_call_held() -> Outcome {
+    let registry = holder_registry()?;
+    let mut held = Held::open(&registry, LOOP_PLACES)?;
+    let grants = crate::Grants::interface().grant_all();
+    let line = r#"{"call":"holder.answer.wait","args":{},"track":0,"tick":0}"#;
+    let mut run = replay_of(REPLAY_RUN, &[line], grants)?;
+    let _ = run.submit_due(&registry, TickIndex(held.track.tick));
+    // The boundary holds the call: its `pending`, whose answer follows, is not the result of the
+    // line, which still waits.
+    held.step(&registry);
+    for envelope in drain(&registry) {
+        assert!(run.collect(&registry, &envelope), "{envelope:?}");
+    }
+    assert!(run.results().is_empty(), "{:?}", run.results());
+    assert!(run.answers_awaited());
+    assert!(!run.is_done());
+    // Its holder gives its end: the final answer is the result of the line.
+    let receipt = *held
+        .cell
+        .receipts()
+        .first()
+        .ok_or("the receipt of the call")?;
+    held.give(&registry, receipt, HeldOutcome::Done)?;
+    for envelope in drain(&registry) {
+        assert!(run.collect(&registry, &envelope), "{envelope:?}");
+    }
+    assert!(run.is_done());
+    let results = run.results();
+    assert_eq!(results.len(), 1, "{results:?}");
+    let line = &results[0];
+    assert_eq!(line.status, Status::Done, "{line:?}");
+    let envelope: serde_json::Value = serde_json::from_str(&line.envelope)?;
+    assert_eq!(
+        envelope["result"]["value"], WRITTEN_AT_THE_END,
+        "{envelope}"
+    );
+    run.end(&registry);
+    Ok(())
+}
+
+/// Replays `line`, a wait the gate leaves on the source of the replay, which never serves it:
+/// the replay lets the wait go, its `pending` is the result of the line, and the replay ends.
+fn assert_replay_lets_go_of_its_wait(registry: &Registry, line: &str) -> Outcome {
+    let grants = crate::Grants::interface().grant_all();
+    let mut run = replay_of(REPLAY_RUN, &[line], grants)?;
+    let _ = run.submit_due(registry, TickIndex(0));
+    assert!(run.is_done());
+    assert!(!run.answers_awaited());
+    let results = run.results();
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(results[0].status, Status::Pending, "{:?}", results[0]);
+    // It announces no other answer.
+    let envelope: serde_json::Value = serde_json::from_str(&results[0].envelope)?;
+    assert!(envelope.get("answer_follows").is_none(), "{envelope}");
+    run.end(registry);
+    Ok(())
+}
+
+#[test]
+fn a_replay_never_waits_for_a_wait_of_its_own_source() -> Outcome {
+    let registry = registry()?;
+    // A read of events that waits for one.
+    assert_replay_lets_go_of_its_wait(&registry, &event_wait_line())
+}
+
+#[test]
+fn a_replay_never_waits_for_a_job_wait_of_its_own_source() -> Outcome {
+    let registry = registry()?;
+    // A job that never ends here: its runner is held.
+    let _runner = held_jobs(&registry);
+    let started = super::called_at_once(&registry, &mut interface(), "demo.run", "{}")?;
+    let job = started.job.ok_or("a job")?;
+    // A wait for that job.
+    let line = format!(
+        r#"{{"call":"{wait}","args":{{"id":"{job}","wait_ms":{EVENT_WAIT_MS}}},"track":0,"tick":0}}"#,
+        wait = crate::JOB_WAIT
+    );
+    assert_replay_lets_go_of_its_wait(&registry, &line)
 }
