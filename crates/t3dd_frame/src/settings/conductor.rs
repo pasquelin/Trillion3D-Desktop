@@ -82,7 +82,7 @@ pub struct FrameTimeSettings {
     #[setting(default = ClockMode::Realtime, machine = none,
               origin = "reasoning: a host follows real time; a script run without recorded time passes to as_fast_as_possible",
               sources = "session", writer = author,
-              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+              takes_effect = next_boundary)]
     pub clock_mode: ClockMode,
 
     /// How fast simulated time runs against real time: it spaces the steps out or brings
@@ -258,11 +258,16 @@ fn sim_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 /// declaration of `frame.sim.rate_hz` gives, by exact products: what a track asked at another rate
 /// than the main track's is held to (`docs/design/core.md` amendment 59).
 pub fn rate_within_bounds(rate: Rate) -> bool {
+    rate_between(rate, SIM_RATE_LOWEST, SIM_RATE_HIGHEST)
+}
+
+/// Whether `rate` lies within `lowest` and `highest`, by exact products: the bounds of a rate
+/// setting, which a `Rate` holds in the check of its set.
+pub(crate) fn rate_between(rate: Rate, lowest: Rate, highest: Rate) -> bool {
     // `a.num × b.den`: `a ≤ b` exactly when `cross(a, b) ≤ cross(b, a)`, the denominators
     // positive.
     let cross = |a: Rate, b: Rate| u64::from(a.num()) * u64::from(b.den());
-    cross(SIM_RATE_LOWEST, rate) <= cross(rate, SIM_RATE_LOWEST)
-        && cross(rate, SIM_RATE_HIGHEST) <= cross(SIM_RATE_HIGHEST, rate)
+    cross(lowest, rate) <= cross(rate, lowest) && cross(rate, highest) <= cross(highest, rate)
 }
 
 /// The settings `frame.sim.variable.*`: the bounds of a variable step.
@@ -549,9 +554,9 @@ mod tests {
     ];
 
     /// The eleven settings of the clock of a track, the four of the wait, the one of the trim of
-    /// the ring and the phase master, and when each takes effect (§9): ten at the next boundary,
-    /// five with the ring of the track, two with a new anchor of its clock.
-    const OF_THE_CLOCK: [(&str, TakesEffectAt); 17] = [
+    /// the ring, the phase master and the clock mode, and when each takes effect (§9): eleven at
+    /// the next boundary, five with the ring of the track, two with a new anchor of its clock.
+    const OF_THE_CLOCK: [(&str, TakesEffectAt); 18] = [
         (
             FrameSimSettings::RATE_HZ_NAME,
             TakesEffectAt::Reload(TRACK_CLOCK),
@@ -575,6 +580,8 @@ mod tests {
             FrameOutputSettings::PHASE_MASTER_NAME,
             TakesEffectAt::Boundary,
         ),
+        // Read in the copies of the main track, taken by each track at its next boundary (§9).
+        (FrameTimeSettings::CLOCK_MODE_NAME, TakesEffectAt::Boundary),
         (FrameTimeSettings::TIME_SCALE_NAME, TakesEffectAt::Boundary),
         (
             FrameVariableStepSettings::MIN_STEP_FRACTION_NAME,
@@ -622,10 +629,10 @@ mod tests {
         Reload(ReloadTarget),
     }
 
-    /// The eleven settings the conductor reads when it is made take effect when the host starts,
+    /// The ten settings the conductor reads when it is made take effect when the host starts,
     /// none promising an effect it does not have; the nine of the
-    /// clock of a track take effect as the §9 says, by the resources the loop reloads, and the
-    /// share a trim keeps at the next trim.
+    /// clock of a track and the clock mode take effect as the §9 says, by the resources the loop
+    /// reloads, and the share a trim keeps at the next trim.
     #[test]
     fn each_setting_takes_effect_when_the_conductor_is_made() {
         let (mut at_start, mut of_the_clock) = (0, 0);
@@ -660,12 +667,12 @@ mod tests {
             }
         }
         assert_eq!(
-            at_start, 11,
+            at_start, 10,
             "the settings the conductor reads when it is made"
         );
         assert_eq!(
-            of_the_clock, 17,
-            "the settings of the clock of a track, of the wait, of the trim of the ring and the phase master"
+            of_the_clock, 18,
+            "the settings of the clock of a track, of the wait, of the trim of the ring, the phase master and the clock mode"
         );
     }
 }

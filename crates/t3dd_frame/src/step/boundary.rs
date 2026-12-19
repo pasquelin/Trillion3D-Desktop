@@ -31,7 +31,7 @@ use t3dd_base::TickIndex;
 use t3dd_command::{HeldEnd, HeldOutcome, Registry};
 use t3dd_reflect::{Reflect, value_as_mut};
 
-use crate::clock::{LotPlan, SimClock};
+use crate::clock::{LotPlan, SimClock, SimStep};
 use crate::commands::{
     ControlEnd, ControlFinish, IdleCheckResult, IdleRecord, IdleWriter, IdleWriterEntry,
     MemberStep, MemberSteps, PauseResult, ResumeResult, StepResult,
@@ -39,7 +39,7 @@ use crate::commands::{
 use crate::family::FamilyReads;
 use crate::history::StepHistory;
 use crate::publish::PublishFeed;
-use crate::track::DatedItem;
+use crate::track::{DatedItem, ReplayedValues, StepValue};
 
 /// Node 1 of the graph of a step of the world `world`, whose graph has `nodes` nodes.
 pub(crate) struct BoundaryNode {
@@ -53,12 +53,21 @@ pub(crate) struct BoundaryNode {
     /// The key of the clock of the step in the frozen types of the world, found at the
     /// assembly; none for a world that does not declare it.
     pub(crate) clock: Option<ResourceKey>,
+    /// The key of the values of steps a replay gives, found at the assembly; none for a world
+    /// that does not declare it.
+    pub(crate) replayed: Option<ResourceKey>,
     /// What node 1 reads of the settings of the families, when the graph holds a system of a
     /// family: node 1 opens their step.
     pub(crate) families: Option<FamilyReads>,
     /// What node 1 hands the publication, for a world that publishes.
     pub(crate) publication: Option<Arc<PublishFeed>>,
     pub(crate) nodes: u32,
+}
+
+/// The earliest value of steps a replay gave `world`, if it holds any.
+#[inline]
+fn replayed_front(world: &World, key: ResourceKey) -> Option<(TickIndex, StepValue)> {
+    world.resource_at::<ReplayedValues>(key).ok()?.front()
 }
 
 /// The fault of an error of the world.
@@ -171,32 +180,78 @@ impl ExclusiveTask for BoundaryNode {
         // command, on the flag the sleep reads already.
         let cut = played && lot.control.cut_here(tick);
         lot.boundary.note_played(played);
-        // Step 1c: what is due at this step, in the order it was dated; each buffer applied
-        // goes back with the lot. The list of returns holds twice the mailbox, so it has room:
-        // a full one is a fault, never a version put off in silence. A version applied here
-        // changes copies at the version the boundary compared them at: the next boundary
-        // compares them again.
+        // Step 1c: what is due at this step, in the order it was dated, the values of steps a
+        // replay gave the world taken among the entries of the dated queue by their step (an
+        // entry of the queue first at the same step); each buffer applied goes back with the
+        // lot. The list of returns holds twice the mailbox, so it has room: a full one is a
+        // fault, never a version put off in silence. A version applied here changes copies at
+        // the version the boundary compared them at: the next boundary compares them again.
         let mut applied = false;
         let mut clock_moved = false;
-        while lot.queue.next_at().is_some_and(|at| at <= tick) {
-            if lot.returns.free() == 0 {
-                return Err(TaskFault {
-                    code: codes::RETURNS_FULL,
-                });
+        // Whether the step of this boundary plays: the duration of a variable step applies only
+        // then, and waits otherwise for the lot that opens its step.
+        let plays_step = opens_step && !cut;
+        let mut value = self
+            .replayed
+            .and_then(|key| replayed_front(&lot.world, key));
+        loop {
+            let queue_at = lot.queue.next_at().filter(|at| *at <= tick);
+            let value_due = value.filter(|(at, _)| *at <= tick);
+            let from_queue = match (queue_at, value_due) {
+                (None, None) => break,
+                (Some(queue_at), Some((value_at, _))) => queue_at <= value_at,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+            };
+            if from_queue {
+                if lot.returns.free() == 0 {
+                    return Err(TaskFault {
+                        code: codes::RETURNS_FULL,
+                    });
+                }
+                let Some(entry) = lot.queue.pop_due(tick) else {
+                    break;
+                };
+                let DatedItem::Settings(mut delta) = entry.item;
+                lot.world.apply_delta(&mut delta);
+                // The copies mark what this version changed: a set of the clock moved?
+                clock_moved = clock_moved || super::clock::clock_moved(&lot.world);
+                // A free place was read just above: the push holds.
+                let _ = lot.returns.push(delta);
+                applied = true;
+                continue;
             }
-            let Some(entry) = lot.queue.pop_due(tick) else {
+            let (Some(key), Some((at, given))) = (self.replayed, value_due) else {
                 break;
             };
-            match entry.item {
-                DatedItem::Settings(mut delta) => {
-                    lot.world.apply_delta(&mut delta);
-                    // The copies mark what this version changed: a set of the clock moved?
-                    clock_moved = clock_moved || super::clock::clock_moved(&lot.world);
-                    // A free place was read just above: the push holds.
-                    let _ = lot.returns.push(delta);
-                    applied = true;
+            match given {
+                // The quota of a family, kept until another value of it: late, it still holds
+                // from the first step it can.
+                StepValue::Quota { family, quota } => {
+                    if let Some(families) = &self.families {
+                        families.impose(&mut lot.world, usize::from(family), quota);
+                    }
+                }
+                // The duration of a variable step, which the plan of the lot carries back to
+                // the clock of the track: only for its own step, once that step plays. A step
+                // that does not play here keeps it, and the values after it, for the lot that
+                // opens it; a value dated at a step already played is dropped, never given to
+                // another step.
+                StepValue::Duration(duration) => {
+                    if at == tick && !plays_step {
+                        value = None;
+                        continue;
+                    }
+                    if at == tick && lot.plan.variable_ns.is_some() {
+                        lot.plan.variable_ns = Some(duration);
+                        lot.plan.step = SimStep::of_duration(duration);
+                    }
                 }
             }
+            if let Ok(mut values) = lot.world.resource_mut_at::<ReplayedValues>(key) {
+                values.drop_front();
+            }
+            value = replayed_front(&lot.world, key);
         }
         if applied {
             lot.boundary.note_settings_applied();
@@ -211,8 +266,13 @@ impl ExclusiveTask for BoundaryNode {
         }
         // The settings of the history, read again only when a version was applied, in a lot
         // without a step too: a track that plays no step still says the limits of the reads.
-        if applied && let Some(history) = lot.history.as_mut() {
-            history.follow(&lot.world);
+        // A ring of fingerprints too short for the interval asks the lot of service of the
+        // track, which reserves it anew off the steps.
+        if applied
+            && let Some(history) = lot.history.as_mut()
+            && history.follow(&lot.world)
+        {
+            lot.wants_service = true;
         }
         // The history of the step: the calls its boundaries applied, whether a version was
         // applied, and the step a pause cut, written here since no node 10 closes it.

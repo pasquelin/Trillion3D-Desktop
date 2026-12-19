@@ -19,13 +19,14 @@ use t3dd_ecs::{
     AuthorityCheck, Component, ComponentSet, FrozenTypes, OnTargetDestroyed, ReflectedValues,
     TypeRegistry, WorldId, component_set,
 };
-use t3dd_frame::clock::StepMode;
+use t3dd_frame::clock::{ClockMode, StepMode};
 use t3dd_frame::commands::{FRAME_SET, FramePauseCommand, FrameStepCommand};
 use t3dd_frame::conductor::{
     FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackRemoval,
     codes as conductor_codes,
 };
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate, TrackBirth, codes};
+use t3dd_frame::settings::FrameTimeSettings;
 use t3dd_frame::step::{StepGraph, StepSystem, StepTarget, StepTemplate};
 use t3dd_frame::track::FrameError;
 use t3dd_reflect::Reflect;
@@ -33,6 +34,7 @@ use t3dd_settings::{SettingSetDecl, SettingType, SettingValue, SettingsBuilder, 
 
 use super::boundary::AWAKE;
 use super::commands::test_settings_service;
+use super::home_settings::home_settings;
 use super::tally::calls::AddDigitCommand;
 use super::tally::{
     TALLY_READER, TallyBoundarySettings, TallyPlaySettings, tally_commands_on, tally_registry,
@@ -46,6 +48,9 @@ use crate::l2_common::facts::{named_session_write, registry_of, test_rules};
 use crate::l2_common::{
     Rig, STEP_120, cycle_with, service_lots, spec, wait_for, within, within_alone,
 };
+
+/// Fixed (test): the lots of service, each bringing a birth, after the switch to lockstep.
+const BIRTHS_AFTER: u64 = 8;
 
 /// The sets of the settings the tracks of these tests read.
 const SETS: [(&str, &SettingSetDecl); 2] = [
@@ -1105,3 +1110,44 @@ fn a_closed_table_answers_its_receipts_once() {
 
 /// Fixed (test): the steps of time a test of control plays between two looks.
 const PLAYED_BEFORE: u64 = 6;
+
+/// Tracks born at the lots of service that follow `frame.clock_mode = lockstep`, no stage ever
+/// kept (`007-temps-du-film-et-horloges.md`, the precision beside A42.8): the conductor refuses
+/// the switch when it reads it, and a track born after is born in the mode asked before
+/// lockstep, even before any track came home to be refused itself. Every cycle goes on. Fault
+/// caught: a track born in lockstep, the cycle failed with `frame.lockstep_needs_output`.
+#[test]
+fn a_track_born_after_a_refused_lockstep_takes_the_mode_asked_before() {
+    within(|| {
+        let [tally_boundary, tally_play] = SETS;
+        let sets = [
+            tally_boundary,
+            tally_play,
+            ("frame", FrameTimeSettings::DECL),
+        ];
+        let (mut rig, mut facade, registry) = main_rig_of(tally_commands_on, registry_of(&sets));
+        let lockstep = named_session_write(
+            FrameTimeSettings::CLOCK_MODE_NAME,
+            ClockMode::Lockstep.to_value(),
+        );
+        assert!(home_settings(&mut rig).push(lockstep).is_ok());
+        let start = rig.conductor.time();
+        for step in 0..BIRTHS_AFTER {
+            facade.births.push(birth(&rig, &registry, None));
+            rig.ask_service(facade.main);
+            let now = start.saturating_add(NanoDuration(step * STEP_120));
+            let cycled = rig.conductor.cycle(&rig.scheduler, &mut facade, now);
+            assert!(cycled.is_ok(), "a birth fails no cycle: {cycled:?}");
+            rig.wait_lots_back("the lots back");
+        }
+        let tracks: Vec<TrackId> = rig.conductor.tracks().iter().map(|(id, _)| id).collect();
+        assert!(tracks.len() > 2, "tracks were born");
+        for track in tracks {
+            assert_eq!(
+                rig.track_clock(track).mode(),
+                ClockMode::Realtime,
+                "{track} in the mode asked before lockstep"
+            );
+        }
+    });
+}

@@ -5,11 +5,16 @@
 //! stage; the distance of a cut is the track's; `frame.publish.threads` and
 //! `frame.publish.reserve_ticks` are read by the publication, at its next step.
 
+use t3dd_base::Rate;
 use t3dd_reflect::Reflect;
-use t3dd_settings::{CpuLevel, FactView, SettingValue, Settings, fact_names};
+use t3dd_settings::{
+    CombinationError, CpuLevel, FactView, PublishedCopies, SettingSetValue, SettingValue, Settings,
+    fact_names,
+};
 use t3dd_tasks::TaskSettings;
 
-use super::conductor::MAX_BACKLOG_TICKS_MOST;
+use super::conductor::{MAX_BACKLOG_TICKS_MOST, rate_between};
+use super::history::IMAGE_RATE_MOST_HZ;
 use crate::cadence::CadenceLock;
 use crate::interp::InterpolationMode;
 
@@ -95,6 +100,85 @@ pub struct FrameCadenceSettings {
               origin = "reasoning: covers a display at 119.88 Hz against 120 steps a second, and one at 59.94 Hz against two steps an image (1 000 millionths)",
               scope = output, sources = "project", writer = author)]
     pub lock_tolerance_ppm: u32,
+}
+
+/// Setting bound (frame.output.rate_hz): the fewest images per second of a stage, one.
+pub const OUTPUT_RATE_LOWEST: Rate = Rate::whole(1);
+
+/// The settings `frame.output.rate_*` of a stage: its cadence, a value per stage (scope `output`),
+/// read by the stage in the copies of its scope at the start of each of its images
+/// (`docs/design/frame.md` §9).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.output_rate_settings", version = 1, default)]
+#[settings(domain = "frame.output", group = none, check = output_rate_valid)]
+pub struct FrameOutputRateSettings {
+    /// The images per second of the stage: a whole number or an exact fraction (`60`,
+    /// `30000/1001`), from 1 to the highest bound of `frame.history.image_rate_ceiling_hz`.
+    /// Empty (`{}` in a file, `null` in JSON): no output, the stage draws no image of its own
+    /// cadence. Past `frame.history.image_rate_ceiling_hz`, the history of the images of the stage
+    /// only reaches back a little less.
+    #[reflect(unit = "Hz")]
+    #[setting(default = None, machine = none,
+              origin = "reasoning: a host without a window has no output; in P2 the cadence comes from the display",
+              scope = output, sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub rate_hz: Option<Rate>,
+}
+
+impl FrameOutputRateSettings {
+    /// The cadence `copies`, the copies of the scope of a stage, hold: the value of their copy of
+    /// this set, the declared default when they hold none. What a stage reads when it is added.
+    pub fn rate_in(copies: &PublishedCopies) -> Option<Rate> {
+        copies
+            .get(Self::DECL)
+            .map_or(Self::RATE_HZ_DEFAULT, |copy| {
+                rate_of(&copy.read(Self::RATE_HZ.field))
+            })
+    }
+
+    /// The cadence `copies` hold, when the buffers applied at the start of the image changed it:
+    /// `None` when nothing changed, so that an image where nothing changed reads nothing. What a
+    /// stage reads at each image, after `ImageInput::apply_settings`.
+    pub fn rate_changed(copies: &PublishedCopies) -> Option<Option<Rate>> {
+        let moved = copies
+            .changed(Self::DECL)
+            .is_some_and(|bits| bits.contains(Self::RATE_HZ.field));
+        moved.then(|| Self::rate_in(copies))
+    }
+}
+
+/// The cadence `value` holds: a rate, or none for the empty value.
+#[inline]
+fn rate_of(value: &SettingValue) -> Option<Rate> {
+    match value {
+        SettingValue::Rate(rate) => Some(*rate),
+        _ => None,
+    }
+}
+
+/// The settings a cadence outside its bounds puts in cause.
+const OUTPUT_RATE_IN_CAUSE: &[&str] = &[FrameOutputRateSettings::RATE_HZ_NAME];
+
+/// The check of the set `frame.output.rate_*`: a cadence written lies within its bounds, which a
+/// `Rate` holds in the check of its set.
+fn output_rate_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    match set.read(FrameOutputRateSettings::RATE_HZ.field) {
+        SettingValue::Rate(rate) if !output_rate_within_bounds(rate) => Err(CombinationError {
+            settings: OUTPUT_RATE_IN_CAUSE,
+            reason: t3dd_base::joined_text!(
+                "the images per second of a stage lie outside the bounds `setting.describe ",
+                FrameOutputRateSettings::RATE_HZ_NAME,
+                "` gives"
+            ),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `rate` lies within `OUTPUT_RATE_LOWEST` and the highest bound of
+/// `frame.history.image_rate_ceiling_hz`, by exact products.
+fn output_rate_within_bounds(rate: Rate) -> bool {
+    rate_between(rate, OUTPUT_RATE_LOWEST, Rate::whole(IMAGE_RATE_MOST_HZ))
 }
 
 /// The settings `frame.publish.*`: the publication of the steps.

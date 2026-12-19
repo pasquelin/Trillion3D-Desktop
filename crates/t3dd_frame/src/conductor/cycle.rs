@@ -54,7 +54,8 @@ use crate::commands::{
 use crate::commands::{StepHold, apply_order, view_of};
 use crate::history::{
     FRAME_HISTORY, HistoryLimits, HistoryPost, HistoryWaits, ImageHistory, ImageRecord,
-    QuotaHistory, QuotaRecord, StepHistory, case_rank, images_for, steps_for,
+    PrintHistory, PrintRecord, QuotaHistory, QuotaRecord, StepHistory, case_rank, every_ticks,
+    images_for, steps_for,
 };
 use crate::idle::{
     AwakeBy, ImagesWanted, Rest, due_to_wake, skip_turn, sleeps_until, source_wakes,
@@ -66,7 +67,7 @@ use crate::ring::{FrameRing, FrameSlot, RingOrder, SkippedRun};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
 use crate::settings::{
     FrameHistorySettings, FrameOutputSettings, FrameRunSettings, FrameServiceSettings,
-    OutputBoardSettings, read_copy,
+    FrameTimeSettings, OutputBoardSettings, read_copy,
 };
 use crate::step::{CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
 use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
@@ -243,6 +244,12 @@ struct TrackEntry {
     /// In lockstep, the rate of the phase master (none: a master without a cadence) a stage
     /// added while its lot was out gave: its steps per image follow it when the lot comes back.
     master_moved: Option<Option<Rate>>,
+    /// Whether `frame.clock_mode` changed since its clock took it: it takes the mode at its next
+    /// cycle at home, before its next lot of steps, which is its next boundary (§9).
+    mode_moved: bool,
+    /// Whether `frame.clock_mode` asked lockstep while no stage was held: refused, the track kept
+    /// its mode (`frame.lockstep_needs_output`); asked again when a stage is added.
+    lockstep_refused: bool,
     /// Asleep until a step, the instant it wakes, as its lot of steps found it: the cycle
     /// (`ConductorStatus::cycles`), the step, the instant. Read again by the deadline of that
     /// cycle only.
@@ -929,6 +936,8 @@ pub struct FrameConductor {
     /// The boxes of the history of the quotas of the families of the tracks, one per number,
     /// set at the first birth there of a track with families.
     quota_history: Arc<OnceTable<Arc<HistoryPost<QuotaRecord>>>>,
+    /// The box of the history of the fingerprints of each track, by its number.
+    print_history: Arc<OnceTable<Arc<HistoryPost<PrintRecord>>>>,
     /// `frame.history.span_ms` and `frame.history.image_rate_ceiling_hz` in force, as the
     /// copies of the last track born or of the main track last said them: what the ring of the
     /// images of a stage added is reserved for.
@@ -989,6 +998,19 @@ pub struct FrameConductor {
     free_places: FreePlaces,
     /// Whether a stage was ever kept: until then, a track in lockstep refuses the start.
     stage_added: bool,
+    /// The mode `frame.clock_mode` asked just before its last switch to lockstep; `None` before
+    /// any switch (a start in lockstep). A track born while that switch is refused takes it.
+    mode_before_lockstep: Option<ClockMode>,
+    /// Whether lockstep is in force: asked, and taken. True at a start in lockstep, and when
+    /// lockstep is asked with a stage held, at the switch or at a stage added while the switch is
+    /// refused; false when lockstep is asked with no stage held (the switch refused), or left.
+    /// A stage that leaves never changes it: the tracks in lockstep then wait as paused
+    /// (A42.8). Written only by the switch of mode and the stage added, never by the return of a
+    /// track.
+    lockstep_in_force: bool,
+    /// Whether the journal said, since the last stage added, that tracks in lockstep wait for a
+    /// stage: said once per wait, by the stage that leaves or by the tracks that enter.
+    lockstep_wait_said: bool,
     /// The lists `order_stages` exchanges with the order in force, kept with room for every
     /// place: the order, the ranks by place, the ranks moved.
     order_spare: Vec<u16>,
@@ -996,8 +1018,8 @@ pub struct FrameConductor {
     moved_spare: Vec<u16>,
     /// The tracks in lockstep: read while no stage was ever kept.
     lockstep_tracks: u32,
-    /// A track was added or the table of tracks lent (`tracks_mut`): `lockstep_tracks` is counted
-    /// again, while no stage was ever kept.
+    /// A track was added, the table of tracks lent (`tracks_mut`), or a track took a new clock
+    /// mode: `lockstep_tracks` is counted again, while no stage was ever kept.
     lockstep_recount: bool,
     /// The lists of returns a stage removed took with it while its spares were out in a lot:
     /// paid by the lists that come back (`spare_back`).
@@ -1545,6 +1567,7 @@ impl FrameConductor {
             history_limits: Arc::new(HistoryLimits::new()),
             image_history: Arc::new(OnceTable::new()),
             quota_history: Arc::new(OnceTable::new()),
+            print_history: Arc::new(OnceTable::new()),
             history_spans: {
                 let defaults = FrameHistorySettings::default();
                 (defaults.span_ms, defaults.image_rate_ceiling_hz)
@@ -1570,6 +1593,9 @@ impl FrameConductor {
             graphs_to_release: Vec::new(),
             free_places: FreePlaces::default(),
             stage_added: false,
+            mode_before_lockstep: None,
+            lockstep_in_force: settings.clock_mode == ClockMode::Lockstep,
+            lockstep_wait_said: false,
             order_spare: Vec::new(),
             rank_spare: Vec::new(),
             moved_spare: Vec::new(),
@@ -1682,6 +1708,7 @@ impl FrameConductor {
                 Arc::clone(&self.history),
                 Arc::clone(&self.image_history),
                 Arc::clone(&self.quota_history),
+                Arc::clone(&self.print_history),
                 Arc::clone(&self.history_limits),
             );
             self.touched.every_track(&self.tracks);
@@ -1868,6 +1895,36 @@ impl FrameConductor {
         {
             self.settings.phase_master = name;
             self.master_named_anew = true;
+        }
+    }
+
+    /// `frame.clock_mode` as the copies of `world`, the main track's, say it, after a version was
+    /// applied there: another mode than the one in force is taken, by the tracks added from now
+    /// on, and by each track at its next cycle at home, before its next lot of steps
+    /// (`follow_clock_waits`): the next boundary of each track (§9). A value the copies do not
+    /// hold stays. No allocation: a word per track.
+    fn follow_clock_mode(&mut self, world: &World) {
+        let read = read_copy(world, FrameTimeSettings::DECL, |copy| {
+            <ClockMode as t3dd_settings::SettingType>::from_value(
+                &copy.read(FrameTimeSettings::CLOCK_MODE.field),
+            )
+            .ok()
+        });
+        let Some(mode) = read else {
+            return;
+        };
+        if mode == self.settings.clock_mode {
+            return;
+        }
+        if mode == ClockMode::Lockstep {
+            // What a track born while the switch is refused takes (`insert_track`).
+            self.mode_before_lockstep = Some(self.settings.clock_mode);
+        }
+        self.lockstep_in_force = mode == ClockMode::Lockstep && self.held_stages != 0;
+        self.settings.clock_mode = mode;
+        for entry in self.entries.iter_mut().flatten() {
+            entry.mode_moved = true;
+            mark_clock_fresh(entry, &mut self.clock_fresh);
         }
     }
 
@@ -2541,9 +2598,9 @@ impl FrameConductor {
 
     /// The mode in lockstep asks an output stage to start (§3.16): with a track in lockstep and no
     /// stage ever kept, the start is refused. Once a stage was kept, a track in lockstep without
-    /// a stage waits for the next one, as a paused track (`frame.md` amendment 42 point 8): one
-    /// flag read. Before, the tracks in lockstep are counted again only after a track was added or
-    /// the table lent.
+    /// a stage waits for the next one, as a paused track (`007-temps-du-film-et-horloges.md`,
+    /// A42.8): one flag read. Before, the tracks in lockstep are counted again only after a
+    /// track was added, the table lent, or a track took a new clock mode (`follow_clock_waits`).
     ///
     /// # Errors
     ///
@@ -2648,6 +2705,16 @@ impl FrameConductor {
         {
             history.with_quotas(QuotaHistory::new(steps, families, Arc::clone(post)));
         }
+        // The history of the fingerprints of its world, reserved with it for the interval its
+        // copies say: one record, never written, at 0. Copies that do not hold the interval
+        // take 0, the value of a game shipped: no fingerprint, never the value of development.
+        if let Some(post) = self
+            .print_history
+            .get_or_set(usize::from(id.to_raw()), || Arc::new(HistoryPost::new()))
+        {
+            let every = every_ticks(world).unwrap_or_default();
+            history.with_prints(PrintHistory::new(steps, every, Arc::clone(post)));
+        }
         Some((history, steps))
     }
 
@@ -2668,7 +2735,11 @@ impl FrameConductor {
     }
 
     /// Adds a track at `place`, reserved for it, or at the first free place: its clock reads
-    /// the settings of the clock of its boundary.
+    /// the settings of the clock of its boundary. Born while a switch to lockstep is refused
+    /// (lockstep asked, not in force), it takes the mode asked before lockstep, refused, and
+    /// takes lockstep with the others at the next stage. Born while lockstep is in force, it is
+    /// born in lockstep, and waits as paused while no stage is held. A start in lockstep is no
+    /// refusal: it fails the cycle while no stage was ever kept.
     fn insert_track(
         &mut self,
         scheduler: &Scheduler,
@@ -2680,7 +2751,11 @@ impl FrameConductor {
     ) -> Result<TrackId, FrameError> {
         let master = self.master_rate();
         let clock = boundary.clock_settings();
-        let mode = self.settings.clock_mode;
+        // Lockstep asked and not in force: the switch refused, the mode before it taken.
+        let refused_mode = self
+            .mode_before_lockstep
+            .filter(|_| self.settings.clock_mode == ClockMode::Lockstep && !self.lockstep_in_force);
+        let mode = refused_mode.unwrap_or(self.settings.clock_mode);
         let settings = clock.clock_settings(mode, spec.rate, master);
         let raise = clock.lockstep_raise(mode, spec.rate, master);
         let spec_rate = spec.rate;
@@ -2702,6 +2777,7 @@ impl FrameConductor {
                 fell_back = true;
             }
         }
+        say_step_mode_refused(&sim);
         let anchor = sim.clock.anchor();
         let step = sim.clock.step();
         let pending = usize::try_from(settings.limits.max_pending_ticks).unwrap_or(usize::MAX);
@@ -2800,6 +2876,8 @@ impl FrameConductor {
             clock_waits: ClockWaits::default(),
             clock_fresh: false,
             master_moved: None,
+            mode_moved: false,
+            lockstep_refused: refused_mode.is_some(),
             wake_seen: None,
             changed_until: None,
             read_back: false,
@@ -3182,6 +3260,17 @@ impl FrameConductor {
         self.open_runs_for_a_stage(at);
         self.status.events.stages_added += 1;
         self.stage_added = true;
+        self.lockstep_wait_said = false;
+        if self.settings.clock_mode == ClockMode::Lockstep {
+            self.lockstep_in_force = true;
+        }
+        // The tracks that asked lockstep without a stage take it now, at their next cycle.
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.lockstep_refused {
+                entry.mode_moved = true;
+                mark_clock_fresh(entry, &mut self.clock_fresh);
+            }
+        }
         self.board.emit(
             crate::commands::OUTPUT_ADDED.name,
             [
@@ -3626,6 +3715,26 @@ impl FrameConductor {
             self.history_owed.1 = self.history_owed.1.saturating_sub(1);
         }
         self.held_stages = self.held_stages.saturating_sub(1);
+        // A stage refused as it was added (`end` none) never was, and a conductor that closes
+        // leaves no track to wait: nothing to say then; a wait already said is not said again.
+        if self.held_stages == 0
+            && end == Some(StageEnd::LeaseDropped)
+            && !self.lockstep_wait_said
+            && self
+                .tracks
+                .iter()
+                .any(|(_, track)| track.clock.mode() == ClockMode::Lockstep)
+        {
+            // The last stage left: a track in lockstep waits as a paused track until the next
+            // one (`007-temps-du-film-et-horloges.md`, A42.8), and the journal says why, once.
+            self.lockstep_wait_said = true;
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "the last output stage left: the tracks in lockstep wait, as paused, for the next one ({})",
+                super::codes::LOCKSTEP_NEEDS_OUTPUT.as_str()
+            );
+        }
         if rested_at.is_some() {
             self.resting = self.resting.saturating_sub(1);
         }
@@ -5113,18 +5222,19 @@ impl FrameConductor {
         let stages = self.held_stages;
         let markers = self.settings.pacing_markers;
         let is_main = self.main_track == Some(track);
-        let (mode, order, now) = (self.settings.clock_mode, self.ring_order, self.last_now);
+        let (order, now) = (self.ring_order, self.last_now);
         let Some(lot) = back.input.as_any_mut().downcast_mut::<TrackLot>() else {
             return;
         };
         // The settings of the clock node 1 read again, at the boundary of a version that moved
         // them; the rate of the phase master is looked for only then.
         let clock = lot.boundary.take_clock();
-        // `frame.run.*` and the phase master, read in the copies of the main track only after a
-        // version.
+        // `frame.run.*`, the phase master and the clock mode, read in the copies of the main
+        // track only after a version.
         if is_main && lot.boundary.take_globals_moved() {
             self.follow_run(&lot.world);
             self.follow_phase_master(&lot.world);
+            self.follow_clock_mode(&lot.world);
         }
         let master = if clock.is_some() {
             self.master_rate()
@@ -5155,8 +5265,14 @@ impl FrameConductor {
         // Back: counted out by what it left with.
         count_change(&mut self.out_over_half, entry.left_over_half, false);
         self.touched.track(track);
-        let played = steps_played(&flight.plan, &back.report, back.outcome);
-        sim.clock.complete_lot(&flight.plan, played);
+        // At a variable step, the duration node 1 played: the one a replay gave in place of the
+        // one planned, carried back by the plan of the lot.
+        let mut plan = flight.plan;
+        if plan.variable_ns.is_some() {
+            plan.variable_ns = lot.plan.variable_ns;
+        }
+        let played = steps_played(&plan, &back.report, back.outcome);
+        sim.clock.complete_lot(&plan, played);
         if let Some(moved) = entry.master_moved.take() {
             // A stage added while the lot was out: its steps per image now, as a track at home
             // took them; its clock is already marked to be read again, for its ring.
@@ -5172,7 +5288,7 @@ impl FrameConductor {
             if follow_clock(
                 (sim, entry, &mut self.rest),
                 waits.over(clock),
-                (mode, master, order),
+                (master, order),
                 now,
             ) {
                 lot.wants_service = true;
@@ -6026,14 +6142,17 @@ impl FrameConductor {
     /// The values of the settings of a clock that wait for its reload, back with the last lot of
     /// service of the main track, for each track at home: a reload of its clock asked for its
     /// next lot of service, or, when they change nothing the clock runs, said reloaded at once.
-    /// A track in flight is looked at again at the next cycle. Off the steady state.
+    /// A track in flight is looked at again at the next cycle. A track whose clock mode changed
+    /// takes it first (`take_clock_mode`); one that enters lockstep takes its steps per image
+    /// under the phase master, and its ring, as when a stage is added, and its other values at
+    /// the next cycle. Off the steady state.
     fn follow_clock_waits(&mut self, now: Nanos) {
-        let how = (
-            self.settings.clock_mode,
-            self.master_rate(),
-            self.ring_order,
-        );
+        let how = (self.master_rate(), self.ring_order);
+        let mode = self.settings.clock_mode;
+        let source_lost = self.source.as_ref().map(|feed| feed.state().standing.lost);
+        let in_force = (self.lockstep_in_force, self.mode_before_lockstep);
         let mut fresh = 0_u32;
+        let (mut switched, mut entered) = (false, false);
         let mut place = 0;
         while let Some(track) = next_track(&mut place, self.entries.len()) {
             let (Some(sim), Some(entry)) = (
@@ -6051,9 +6170,26 @@ impl FrameConductor {
                 fresh += 1;
                 continue;
             };
-            entry.clock_fresh = false;
-            // Its speed, its bounds and its sleep may change.
+            // Its speed, its bounds, its mode and its sleep may change.
             self.touched.track(track);
+            if core::mem::take(&mut entry.mode_moved)
+                && take_clock_mode(
+                    (sim, entry, &mut self.rest),
+                    mode,
+                    (source_lost, in_force),
+                    now,
+                )
+            {
+                switched = true;
+                if sim.clock.mode() == ClockMode::Lockstep {
+                    // Its steps per image and its ring first, with the others in lockstep; its
+                    // clock read again at the next cycle, over them.
+                    entered = true;
+                    fresh += 1;
+                    continue;
+                }
+            }
+            entry.clock_fresh = false;
             let waits = entry.clock_waits;
             if follow_clock((sim, entry, &mut self.rest), waits.over(clock), how, now) {
                 if let Some(lot) = track_lot(&mut entry.carrier) {
@@ -6064,6 +6200,30 @@ impl FrameConductor {
             }
         }
         self.clock_fresh = fresh;
+        if switched {
+            // The tracks in lockstep counted again, as after a loan of the table: a track in
+            // lockstep with no stage ever kept fails the cycle, at its end. The tracks awake are
+            // kept counted: a track is woken before its mode changes.
+            self.lockstep_recount = true;
+        }
+        if entered && self.held_stages == 0 && !self.lockstep_wait_said {
+            // Lockstep in force, its stage gone before the tracks took it: they wait, said once.
+            self.lockstep_wait_said = true;
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "tracks entered lockstep with no output stage: they wait, as paused, for the next one ({})",
+                super::codes::LOCKSTEP_NEEDS_OUTPUT.as_str()
+            );
+        }
+        if entered && let Err(error) = self.follow_master_in_lockstep() {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "the steps per image of the tracks passed to lockstep could not follow the phase master ({}): their ring stays as it was",
+                error.code.as_str()
+            );
+        }
         reloaded_due(&self.reloaded, &mut self.service_due, self.last_now);
     }
 
@@ -7092,7 +7252,7 @@ impl FrameConductor {
         let mut calls = false;
         // In lockstep, a track plays in its turn only, never after the image of the turn left;
         // without a stage it waits, as a paused track, its game time still, until a stage is
-        // added (`frame.md` amendment 42 point 8).
+        // added (`007-temps-du-film-et-horloges.md`, A42.8).
         let in_turn = lockstep_phase == LockstepPhase::Steps && !entry.lockstep_done && stages_held;
         // What the track would play: steps due, or a lot of no step to apply its settings.
         let due = match sim.state {
@@ -8710,6 +8870,89 @@ fn follow_master(
     (substeps, dropped)
 }
 
+/// `frame.clock_mode` at `mode`, taken by `sim` at its next cycle at home, before its next lot
+/// of steps: woken first, in the mode it slept in; under an external source lost
+/// (`source_lost`), in real time until the source comes back, as a track added then. A track
+/// that enters or leaves lockstep starts no turn half played. Lockstep asks an output stage: not
+/// in force (`in_force`, the switch read with no stage held), the switch is refused: the track
+/// keeps its mode, or, still in lockstep from before, takes the mode asked before the switch
+/// (`before`); the journal says the refusal with its code, and the mode is asked again when a
+/// stage is added. Whether its mode changed; no allocation.
+fn take_clock_mode(
+    (sim, entry, rest): (&mut SimTrack, &mut TrackEntry, &mut Rest),
+    mode: ClockMode,
+    (source_lost, (in_force, before)): (Option<bool>, (bool, Option<ClockMode>)),
+    now: Nanos,
+) -> bool {
+    let refused = mode == ClockMode::Lockstep && !in_force;
+    // Still in lockstep from before: the mode asked before the switch.
+    let before = before.filter(|_| refused && sim.clock.mode() == ClockMode::Lockstep);
+    let mode = before.unwrap_or(mode);
+    entry.fell_back = mode == ClockMode::External && source_lost == Some(true);
+    let mode = if entry.fell_back {
+        ClockMode::Realtime
+    } else {
+        mode
+    };
+    if refused && !entry.lockstep_refused {
+        if before.is_some() {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "the track {} asks lockstep without an output stage ({}): it takes the mode asked before until a stage is added",
+                sim.name,
+                super::codes::LOCKSTEP_NEEDS_OUTPUT.as_str()
+            );
+        } else {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "the track {} asks lockstep without an output stage ({}): it keeps its mode until a stage is added",
+                sim.name,
+                super::codes::LOCKSTEP_NEEDS_OUTPUT.as_str()
+            );
+        }
+    }
+    entry.lockstep_refused = refused;
+    if (refused && mode == ClockMode::Lockstep) || mode == sim.clock.mode() {
+        return false;
+    }
+    rest.wake(sim, now);
+    sim.clock.set_mode(mode, now);
+    entry.lockstep_done = false;
+    say_step_mode_refused(sim);
+    true
+}
+
+/// The journal says, with its code, that the clock of `sim` refuses its variable step in
+/// `lockstep`: it plays fixed steps there. Nothing for a combination the clock takes.
+fn say_step_mode_refused(sim: &SimTrack) -> bool {
+    let refused = sim.clock.step_mode_refused();
+    if refused {
+        t3dd_journal::journal!(
+            warn,
+            crate::CHANNEL,
+            "the track {} asks a variable step in lockstep, which runs at a fixed step ({}): it plays fixed steps until it leaves lockstep",
+            sim.name,
+            super::codes::VARIABLE_STEP_IN_LOCKSTEP.as_str()
+        );
+    }
+    refused
+}
+
+/// `frame.sim.step_mode` at `asked`, as the copies of `sim` say it: taken only when it differs
+/// from the step mode the track asks, so that a reread of the clock that leaves it as it was
+/// neither wakes the track, nor moves its anchor, nor says the refusal again. Whether the journal
+/// said a refusal; no allocation.
+fn take_step_mode(sim: &mut SimTrack, rest: &mut Rest, asked: StepMode, now: Nanos) -> bool {
+    if asked == sim.clock.step_mode_asked() {
+        return false;
+    }
+    rest.wake(sim, now);
+    sim.clock.set_step_mode(asked, now);
+    say_step_mode_refused(sim)
+}
+
 /// A ring or a clock said reloaded (`reloaded` not empty) waits for node S1 of the main track:
 /// its next lot of service (`due`) is due at `now`.
 fn reloaded_due(reloaded: &[SettingsEntry], due: &mut Option<Nanos>, now: Nanos) {
@@ -8752,8 +8995,8 @@ fn is_said(said: &SettingsEntry, track: TrackId, target: ReloadTarget) -> bool {
 }
 
 /// The settings of the clock of a track, as node 1 read them in its copies, on the return of
-/// its lot of steps, for the mode, the rate of the phase master and the
-/// order of the rings of `how`: what takes effect at the next boundary is set now (the speed,
+/// its lot of steps, in the mode the track runs, for the rate of the phase master and the order
+/// of the rings of `how`: what takes effect at the next boundary is set now (the speed,
 /// a new real anchor at `now`; the bounds of a variable step); the bounds of catching up and
 /// the steps per image wait in a reload (`ClockReload`) for the next lot of service of the
 /// track. A change of the speed wakes an asleep track first, at `now` and at the speed it
@@ -8762,19 +9005,18 @@ fn is_said(said: &SettingsEntry, track: TrackId, target: ReloadTarget) -> bool {
 fn follow_clock(
     (sim, entry, rest): (&mut SimTrack, &mut TrackEntry, &mut Rest),
     clock: TrackClockSettings,
-    how: (ClockMode, Option<Rate>, RingOrder),
+    how: (Option<Rate>, RingOrder),
     now: Nanos,
 ) -> bool {
-    let (mode, master, order) = how;
+    let (master, order) = how;
+    // The mode the track runs: it takes a new one at its next cycle at home, before this.
+    let mode = sim.clock.mode();
     // The values asked, said beside those in effect (`frame.md` amendment 14 point 137 (b)).
     entry.asked = TrackAsked::of(&clock);
     // The step mode at the boundary; the rate with a reload of the clock, at the service point
     // (`frame.md` amendment 14 point 134).
-    if let Some(step_mode) = clock.step_mode
-        && step_mode != sim.clock.step_mode()
-    {
-        rest.wake(sim, now);
-        sim.clock.set_step_mode(step_mode, now);
+    if let Some(step_mode) = clock.step_mode {
+        take_step_mode(sim, rest, step_mode, now);
     }
     let rate = clock.rate_hz.unwrap_or_else(|| sim.clock.rate());
     let wanted = clock.clock_settings(mode, rate, master);
@@ -8868,6 +9110,54 @@ mod tests {
     use crate::track::TrackRole;
     use std::sync::atomic::AtomicBool;
     use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
+
+    /// The step mode asked follows its setting in lockstep too: a variable step asked again is
+    /// taken once and said once; a fixed step asked there holds when the track leaves lockstep.
+    #[test]
+    fn the_step_mode_asked_in_lockstep_is_taken_once_and_kept() -> Outcome {
+        let rate = Rate::whole(120);
+        let spec = TrackSpec {
+            name: t3dd_collections::intern("frame_test.step_mode")?,
+            rate,
+            step_mode: StepMode::Variable,
+            paused: false,
+            role: TrackRole::Authority,
+        };
+        let clock = FrameSettings::default().track_clock;
+        let settings = clock.clock_settings(ClockMode::Realtime, rate, None);
+        let mut sim = SimTrack::new(spec, settings, Nanos(0));
+        let mut rest = Rest::new();
+        sim.clock.set_mode(ClockMode::Lockstep, Nanos(1));
+        // Each reread of the clock asks the same variable step: nothing taken, nothing said.
+        for at in 2..5 {
+            assert!(!take_step_mode(
+                &mut sim,
+                &mut rest,
+                StepMode::Variable,
+                Nanos(at)
+            ));
+        }
+        assert_eq!(sim.clock.step_mode_asked(), StepMode::Variable);
+        // A fixed step asked in lockstep is taken, and holds once out of it.
+        let _ = take_step_mode(&mut sim, &mut rest, StepMode::Fixed, Nanos(5));
+        sim.clock.set_mode(ClockMode::Realtime, Nanos(6));
+        assert_eq!(sim.clock.step_mode(), StepMode::Fixed);
+        // A variable step asked again in lockstep is said once.
+        sim.clock.set_mode(ClockMode::Lockstep, Nanos(7));
+        assert!(take_step_mode(
+            &mut sim,
+            &mut rest,
+            StepMode::Variable,
+            Nanos(8)
+        ));
+        assert!(!take_step_mode(
+            &mut sim,
+            &mut rest,
+            StepMode::Variable,
+            Nanos(9)
+        ));
+        Ok(())
+    }
 
     /// An open view that owes nothing and reads on computes nothing again for its track; a run
     /// that changes state, or comes to owe, or pays, does (`run_moved`, `frame.md` amendment 38
@@ -9019,6 +9309,86 @@ mod tests {
         );
         let mut services = NoServices;
         conductor.close(&scheduler, &mut services)?;
+        Ok(())
+    }
+
+    /// The interval of the fingerprints and the records of their ring once the host, which
+    /// gives a track born its copies only after its birth, installs `copies` in its world and
+    /// opens its boundary; then whether the history, reading those copies again as a version
+    /// applied does, would ask a lot of service. The registry of `copies` comes with them.
+    fn prints_after_the_opening(
+        copies: impl FnOnce(TrackId) -> (PublishedCopies, t3dd_settings::DeclIndex),
+    ) -> Outcome<(Option<(u32, NonZeroUsize)>, bool)> {
+        use crate::step::tests::{facts, tally};
+        let (scheduler, mut conductor) = conductor_alone()?;
+        // A world without copies, as the host's is at the birth of its track; its graph of
+        // steps plays the commands of the tally.
+        let types = tally::tally_registry().freeze()?;
+        let mut world = World::new(&types, &facts::test_rules())?;
+        world.insert_resource(crate::step::BoundaryCommands {
+            registry: Arc::new(tally::tally_commands()),
+            reader: tally::TALLY_READER,
+        })?;
+        let spec = TrackSpec {
+            name: t3dd_collections::intern("frame_test.prints")?,
+            rate: Rate::whole(120),
+            step_mode: StepMode::Fixed,
+            paused: false,
+            role: TrackRole::Authority,
+        };
+        let track = conductor.add_track(&scheduler, spec, world, idle_graphs(&scheduler))?;
+        let (copies, index) = copies(track);
+        let lot = conductor.lot_home(track).ok_or("the lot of the track")?;
+        lot.world.install_settings(copies, &index)?;
+        conductor.open_boundary(track)?;
+        let lot = conductor.lot_home(track).ok_or("the lot of the track")?;
+        let history = lot.history.as_mut().ok_or("the history of the track")?;
+        let shape = history.print_shape();
+        let asks = history.follow(&lot.world);
+        let mut services = NoServices;
+        conductor.close(&scheduler, &mut services)?;
+        Ok((shape, asks))
+    }
+
+    /// Copies installed after the birth of the main track, whose interval of the fingerprints
+    /// asks a longer ring than the one its birth reserved: the opening of its boundary reserves
+    /// it, off the frame, and the first version applied asks no lot of service for it.
+    #[test]
+    fn opening_a_boundary_reserves_the_ring_its_copies_ask() -> Outcome {
+        let (shape, asks) = prints_after_the_opening(|track| {
+            let mut registry = crate::step::tests::settings::TrialSettings::of(&[(
+                "frame",
+                crate::settings::FrameFingerprintSettings::DECL,
+            )]);
+            let _ = registry.written("frame.fingerprint.every_ticks", 1);
+            let copies = registry.track_born(track, "prints");
+            (copies, registry.decl_index().clone())
+        })?;
+        let (every, room) = shape.ok_or("the ring of the fingerprints")?;
+        assert_eq!(every, 1, "the interval of the copies");
+        assert!(
+            room > NonZeroUsize::MIN,
+            "a ring of one record, as at birth"
+        );
+        assert!(!asks, "the first version applied asks a lot of service");
+        Ok(())
+    }
+
+    /// Copies without the interval of the fingerprints: the ring keeps the interval 0, the value
+    /// of a game shipped, and its one record; no lot of service is asked.
+    #[test]
+    fn opening_a_boundary_without_the_interval_keeps_zero() -> Outcome {
+        let (shape, asks) = prints_after_the_opening(|track| {
+            let mut registry = crate::step::tests::settings::TrialSettings::new();
+            let copies = registry.track_born(track, "prints");
+            (copies, registry.decl_index().clone())
+        })?;
+        assert_eq!(
+            shape,
+            Some((0, NonZeroUsize::MIN)),
+            "the interval 0, one record"
+        );
+        assert!(!asks, "copies without the interval ask a lot of service");
         Ok(())
     }
 
@@ -9275,6 +9645,65 @@ mod tests {
         let _ = conductor.close(&scheduler, &mut NoServices)?;
         Ok(())
     }
+
+    /// The lines of the channel of the frame the journal holds with `text`, once drained.
+    fn frame_lines(text: &str) -> usize {
+        assert!(
+            t3dd_journal::test_support::settle_within(t3dd_base::test_support::TEST_WAIT_LIMIT),
+            "the journal was never drained"
+        );
+        t3dd_journal::test_support::count_after(0, Some(crate::CHANNEL), text).0
+    }
+
+    /// In lockstep, the last stage gone: the wait is said once. A stage the lockstep then
+    /// refuses is taken out again without a word: the wait goes on, and no stage left.
+    #[test]
+    fn a_stage_refused_during_a_wait_says_nothing_more() -> Outcome {
+        let settings = FrameSettings {
+            clock_mode: ClockMode::Lockstep,
+            ..FrameSettings::default()
+        };
+        let (scheduler, mut conductor, board) = board_conductor(&settings)?;
+        let spec = TrackSpec {
+            name: t3dd_collections::intern("frame_test.lockstep_wait")?,
+            rate: Rate::whole(120),
+            step_mode: StepMode::Fixed,
+            paused: false,
+            role: TrackRole::Authority,
+        };
+        let graphs = idle_graphs(&scheduler);
+        let world = crate::step::tests::world(0)?;
+        let _ = conductor.add_track(&scheduler, spec, world, graphs)?;
+        let Ok(lease) = board.add_stage(unseen_request(&scheduler, "waited")?) else {
+            return Err("the request came back".into());
+        };
+        let now = conductor.time();
+        let _ = conductor.cycle(&scheduler, &mut NoServices, now)?;
+        assert_eq!(conductor.stage_count(), 1, "the stage kept");
+        let said = frame_lines(LAST_STAGE_LEFT);
+        drop(lease);
+        let _ = conductor.cycle(&scheduler, &mut NoServices, now)?;
+        assert_eq!(conductor.stage_count(), 0, "the stage left");
+        assert_eq!(frame_lines(LAST_STAGE_LEFT), said + 1, "the wait said");
+        conductor.refuse_next_ring = true;
+        let refused = conductor.add_output_stage(
+            &scheduler,
+            NameKey::new("refused")?,
+            Box::new(UNSEEN),
+            idle_graph(&scheduler, "frame_test.unseen"),
+        );
+        assert!(refused.is_err_and(|error| error.code == t3dd_settings::codes::OUT_OF_RANGE));
+        assert_eq!(
+            frame_lines(LAST_STAGE_LEFT),
+            said + 1,
+            "the refused stage says nothing"
+        );
+        let _ = conductor.close(&scheduler, &mut NoServices)?;
+        Ok(())
+    }
+
+    /// What the journal says when the last stage leaves a lockstep.
+    const LAST_STAGE_LEFT: &str = "the last output stage left";
 
     /// A read of the images of a stage takes the limits of the reads kept once for the whole
     /// history, as the copies said them last, even without a main track.

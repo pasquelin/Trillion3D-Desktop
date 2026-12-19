@@ -87,6 +87,9 @@ impl ExclusiveTask for ClosingNode {
             if let Some(history) = lot.history.as_mut() {
                 let duration = lot.plan.variable_ns.unwrap_or(lot.plan.step.duration_ns);
                 history.close_step(lot.plan.first, wrote, false, duration);
+                // The fingerprint of the world at the end of the step, at the steps
+                // `frame.fingerprint.every_ticks` falls on.
+                history.note_print(lot.plan.first, &lot.world);
             }
             let graph = self.executed.graph();
             let last = lot.plan.ticks <= 1;

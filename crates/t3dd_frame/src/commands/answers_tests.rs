@@ -6,7 +6,8 @@
 //! branch, for the values below and the default value. The form of a track gained since the four
 //! fields of its control (`hold`, `hold_until`, `held_answers`, `aligned`, `frame.md` amendment 14
 //! point 137 (e), amendment 19 point 177), written once more, then the values asked of its clock
-//! and the systems that keep it awake (amendment 14 point 137 (a) and (b)), written once more; the
+//! and the systems that keep it awake (spec 343), written once more,
+//! then the step mode asked (spec 343, precision 21), written once more; the
 //! form of the conductor gained the time of its last cycle (`cycle_ns`, amendment 14 point 137
 //! (d)), written once more, then the name of the phase master asked (point 135, amendment 69
 //! point 11), written once more; the form of a stage gained its name (point 137 (c)), written
@@ -163,6 +164,7 @@ fn a_track_is_answered_as_before() -> Result<(), String> {
             max_pending_ticks_asked: Some(29),
             max_step_ticks_asked: None,
             lockstep_substeps_asked: Some(30),
+            step_mode_asked: Some(crate::clock::StepMode::Variable),
         },
         awake_systems: vec!["spin".to_owned()],
         awake_system_count: 31,

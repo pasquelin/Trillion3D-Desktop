@@ -20,6 +20,7 @@ mod trial;
 mod birth;
 mod boundary;
 mod clock;
+mod clock_mode;
 mod foundation;
 mod global;
 mod history_reload;

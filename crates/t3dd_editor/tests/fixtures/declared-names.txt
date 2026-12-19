@@ -655,6 +655,7 @@ setting frame.consumers.reserve_growth_max_images
 setting frame.consumers.reserve_margin_images
 setting frame.family.*.budget_permille
 setting frame.family.quota_weight
+setting frame.fingerprint.every_ticks
 setting frame.history.image_rate_ceiling_hz
 setting frame.history.read_limit
 setting frame.history.read_limit_max
@@ -677,6 +678,7 @@ setting frame.output.activity_holders_max
 setting frame.output.hidden_after_ms
 setting frame.output.hidden_after_periods
 setting frame.output.phase_master
+setting frame.output.rate_hz
 setting frame.output.stage_requests_max
 setting frame.pacing.markers
 setting frame.pipeline.max_pending_ticks

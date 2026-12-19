@@ -21,13 +21,17 @@ use t3dd_ecs::{
     ResourceRead, ResourceSet, SystemDecl, World, component_set, system,
 };
 use t3dd_frame::clock::SimClock;
+use t3dd_frame::publish::CpuInterpolated;
+use t3dd_frame::settings::{FrameInterpolationSettings, FrameOutputRateSettings};
 use t3dd_math::{Vec3, WorldPosition};
 use t3dd_module::{
     HeldResource, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
-    RunningModule, ServiceContext, StartOutput, StopContext,
+    RunningModule, ServiceContext, ServiceRequester, StartOutput, StopContext,
 };
 use t3dd_reflect::Reflect;
-use t3dd_settings::Settings;
+use t3dd_settings::{SettingSetDecl, Settings};
+
+use crate::output_stage::{TrialOutput, TrialSizes};
 
 /// Fixed (format): the name of the module of the game, the domain of its commands and of its
 /// settings.
@@ -52,6 +56,32 @@ pub const LIFESPAN_STEPS_LEAST: u32 = 1;
 /// Setting bound (demo.lifespan_steps): the most steps a mover lives: half a minute at 120 steps a
 /// second, longer than a mover stays in view.
 pub const LIFESPAN_STEPS_MOST: u32 = 3600;
+
+/// Setting bound (demo.output_records_most): the fewest records of the steps queued the
+/// interpolation of the stage of trial reserves.
+pub const OUTPUT_RECORDS_LEAST: u32 = 1;
+
+/// Setting bound (demo.output_records_most): the most records of the steps queued the
+/// interpolation of the stage of trial reserves: 64 million records of 64 bytes, 4 GiB, which a
+/// mistyped value never passes.
+pub const OUTPUT_RECORDS_MOST: u32 = 1 << 26;
+
+/// Setting bound (demo.output_growth): the least growth of a larger box, twice the swarm seen,
+/// so that a swarm that grows asks a box a number of times that grows with the logarithm of its
+/// size.
+pub const OUTPUT_GROWTH_LEAST: u32 = 2;
+
+/// Setting bound (demo.output_growth): the most growth of a larger box, sixteen times the swarm
+/// seen, past which a box holds more than a swarm that doubles at each service needs.
+pub const OUTPUT_GROWTH_MOST: u32 = 16;
+
+/// Setting bound (demo.output_ask_at_percent): the least share of the reserve at which the root
+/// asks a larger box, one hundredth, the first mover of a large reserve.
+pub const OUTPUT_ASK_AT_LEAST: u32 = 1;
+
+/// Setting bound (demo.output_ask_at_percent): the most share of the reserve at which the root
+/// asks a larger box, the whole reserve.
+pub const OUTPUT_ASK_AT_MOST: u32 = 100;
 
 /// Setting bound (demo.speed_m_per_s): the fastest a mover is born, on each axis; and the bound of
 /// each axis of the velocity `demo.move` gives.
@@ -99,6 +129,36 @@ pub struct DemoSettings {
               scope = track, simulation, sources = "project, scene, session", writer = author,
               takes_effect = next_boundary)]
     pub speed_m_per_s: f32,
+
+    /// The most records of the steps queued the interpolation of the stage of trial reserves:
+    /// the movers it holds times the steps pending, bounded by this. The reserve follows the
+    /// swarm the stage shows, at the service of the module, off the image; a catch-up deeper than
+    /// the bound grows the queue when it comes. The world takes a new value at the next step
+    /// boundary, but the module serves the stage with it at once, at node S3 (`settings_changed`):
+    /// the larger box comes at the next image.
+    #[reflect(range(OUTPUT_RECORDS_LEAST..=OUTPUT_RECORDS_MOST), unit = "count(records)")]
+    #[setting(default = 262_144, machine = none,
+              origin = "reasoning: 16 MiB of records of 64 bytes hold 64 steps pending of the default swarm (3 840 movers), whatever the bounds of the rules allow",
+              scope = track, sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub output_records_most: u32,
+
+    /// How many times the swarm seen a larger box of the stage of trial reserves.
+    #[reflect(range(OUTPUT_GROWTH_LEAST..=OUTPUT_GROWTH_MOST), unit = "count(times)")]
+    #[setting(default = 2, machine = none,
+              origin = "reasoning: twice the swarm seen, so that a swarm that grows asks a box a number of times that grows with the logarithm of its size, and a box never holds more than twice what it shows",
+              scope = track, sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub output_growth: u32,
+
+    /// The share of the reserve, in hundredths, the movers the root follows reach before it asks
+    /// a larger box of the stage of trial.
+    #[reflect(range(OUTPUT_ASK_AT_LEAST..=OUTPUT_ASK_AT_MOST), unit = "percent")]
+    #[setting(default = 75, machine = none,
+              origin = "reasoning: three quarters, so that the service makes the larger box, off the image, before the last quarter of the reserve fills",
+              scope = track, sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub output_ask_at_percent: u32,
 }
 
 /// The velocity of a mover, in metres per second, in the axes of the world.
@@ -153,6 +213,62 @@ pub struct RulesLook {
     pub rules_taken_at: Option<u64>,
 }
 
+/// Where `demo.take_rules` last saw the copies the stage of trial follows: the versions of the
+/// copies of `frame.output.*` and of `frame.interpolation.*` of the world, and what asks the
+/// service of the module. The service adds the stage while a cadence holds, removes it when none
+/// is left (no cadence, no output), and gives it the distance that cuts its interpolation. It is
+/// asked, and the look written, only when one of those versions moves. Not predicted: a step
+/// played again finds the versions already seen.
+#[derive(Debug, Reflect, Resource)]
+#[reflect(name = "demo.output_look", version = 2)]
+pub struct OutputLook {
+    /// The versions of the copies of `frame.output.*` and `frame.interpolation.*` at the last
+    /// look; `None` for a copy the world does not hold.
+    #[reflect(read_only)]
+    pub seen: [Option<u64>; FOLLOWED_SETS],
+    /// What asks the service of the module.
+    #[reflect(skip)]
+    service: ServiceRequester,
+}
+
+/// Fixed (structure): the sets the look follows, `frame.output.*` and `frame.interpolation.*`.
+const FOLLOWED_SETS: usize = 2;
+
+/// The sets whose copies the look follows, in the order of `OutputLook::seen`.
+const LOOKED_AT: [&SettingSetDecl; FOLLOWED_SETS] = [
+    FrameOutputRateSettings::DECL,
+    FrameInterpolationSettings::DECL,
+];
+
+/// The versions of the copies of `LOOKED_AT` that `world` holds now.
+///
+/// # Errors
+///
+/// The copies are being written (`Busy`).
+fn followed_versions(world: &World) -> Result<[Option<u64>; FOLLOWED_SETS], EcsError> {
+    let [output, interpolation] = LOOKED_AT;
+    Ok([
+        world.settings_version(output)?.map(|version| version.0),
+        world
+            .settings_version(interpolation)?
+            .map(|version| version.0),
+    ])
+}
+
+impl OutputLook {
+    /// The look of `world` now, the service asked by `service`.
+    ///
+    /// # Errors
+    ///
+    /// The copies are being written (`Busy`).
+    pub fn of_world(world: &World, service: ServiceRequester) -> Result<Self, EcsError> {
+        Ok(Self {
+            seen: followed_versions(world)?,
+            service,
+        })
+    }
+}
+
 impl DemoRules {
     /// The rules of `settings`, taken at the version `taken_at` of their copy.
     pub fn of(settings: &DemoSettings, taken_at: Option<u64>) -> Self {
@@ -189,7 +305,7 @@ pub(crate) static DEMO_COMPONENTS: ComponentSet = component_set!(demo: Velocity,
 /// The resources of the module.
 pub(crate) static DEMO_RESOURCES: ResourceSet = ResourceSet {
     module: MODULE_NAME.0,
-    resources: &[DemoRules::DECL, RulesLook::DECL],
+    resources: &[DemoRules::DECL, RulesLook::DECL, OutputLook::DECL],
     events: &[],
 };
 
@@ -198,6 +314,9 @@ const RULES_RESOURCE: &str = <DemoRules as Resource>::DECL.desc.stable_name;
 
 /// The name of the look at the copies, as the installation registers it.
 const LOOK_RESOURCE: &str = <RulesLook as Resource>::DECL.desc.stable_name;
+
+/// The name of the look at the cadence of the output, as the installation registers it.
+const OUTPUT_LOOK_RESOURCE: &str = <OutputLook as Resource>::DECL.desc.stable_name;
 
 /// Takes the rules from the copy of the settings of the world when its version moved: one atomic
 /// read of the version of every copy at each step; the copies borrowed only when it moved, the
@@ -219,6 +338,19 @@ pub fn take_rules(world: &mut World) -> Result<(), EcsError> {
         taken_at = rules.taken_at;
         *world.resource_mut::<DemoRules>()? = rules;
     }
+    // A copy the stage follows moved: the module is asked, and the look written, then only. A
+    // world the module placed no look in (a world of the tests of its systems) asks nothing.
+    let now = followed_versions(world)?;
+    let moved = match world.resource::<OutputLook>() {
+        Ok(output) => output.seen != now,
+        Err(EcsError::NoComponent) => false,
+        Err(error) => return Err(error),
+    };
+    if moved {
+        let mut output = world.resource_mut::<OutputLook>()?;
+        output.seen = now;
+        output.service.request();
+    }
     // Noted once the copy is read: a read refused looks again at the next step.
     *world.resource_mut::<RulesLook>()? = RulesLook {
         looked_at,
@@ -228,13 +360,14 @@ pub fn take_rules(world: &mut World) -> Result<(), EcsError> {
 }
 
 /// The births of the step: `spawn_per_step` movers at the origin of the world, each with a
-/// velocity drawn on each axis and the step it ends at. The draws are those of the world's
+/// velocity drawn on each axis and the step it ends at, in the set the processor interpolates
+/// (`CpuInterpolated`), which the output stage of trial shows. The draws are those of the world's
 /// generator for the step and the rank of the birth: the same in a step played again.
 #[system(
     module = "demo",
     predicted,
     after = "demo.take_rules",
-    touches(Placement, GlobalPlacement, Velocity, Lifespan),
+    touches(Placement, GlobalPlacement, Velocity, Lifespan, CpuInterpolated),
     destroys_with()
 )]
 pub fn spawn(
@@ -253,6 +386,7 @@ pub fn spawn(
             (Placement::DECL, &Placement::default()),
             (Velocity::DECL, &velocity),
             (Lifespan::DECL, &Lifespan { ends_at_tick }),
+            (CpuInterpolated::DECL, &CpuInterpolated),
         ]));
     }
 }
@@ -308,7 +442,7 @@ fn moved(placed: &Placement, velocity: &Velocity, seconds: f64) -> Placement {
     module = "demo",
     predicted,
     touches(),
-    destroys_with(Placement, GlobalPlacement, Velocity, Lifespan)
+    destroys_with(Placement, GlobalPlacement, Velocity, Lifespan, CpuInterpolated)
 )]
 pub fn expire(
     mut movers: Query<'_, &Lifespan>,
@@ -472,6 +606,7 @@ impl ModuleDefinition for DemoModule {
         declared.resources(&DEMO_RESOURCES);
         declared.commands(&commands::SET);
         declared.error_codes(&codes::LIST);
+        let _ = declared.memory_account(crate::output_stage::ACCOUNT)?;
         declared.journal_channel(
             DEMO_CHANNEL,
             t3dd_module::channel_level!(DEMO_CHANNEL_LEVEL),
@@ -487,15 +622,27 @@ impl ModuleDefinition for DemoModule {
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         let settings = context.settings_or_default::<DemoSettings>(DemoSettings::DECL);
+        let account = t3dd_alloc::declare_account(crate::output_stage::ACCOUNT).map_err(|_| {
+            EngineError::new(
+                t3dd_alloc::codes::ACCOUNTS_FULL,
+                t3dd_base::message!("every memory tag is taken: the stage of trial has no account"),
+            )
+        })?;
+        let opener = context.opener();
+        // Served once installed: the service deposits the stage of trial.
+        opener.request_service();
         Ok(Box::new(Prepared {
             rules: DemoRules::of(&settings, None),
+            output: TrialOutput::new(account, opener.service_requester()),
         }))
     }
 }
 
-/// The module prepared: its rules, placed in the world at its installation.
+/// The module prepared: its rules, placed in the world at its installation, and the stage of
+/// trial its service deposits.
 struct Prepared {
     rules: DemoRules,
+    output: TrialOutput,
 }
 
 /// What refuses an installation, the world's refusal named.
@@ -532,15 +679,56 @@ impl PreparedModule for Prepared {
             })
             .map_err(|error| refused("place its look at the settings", &error))?;
         output.resource(HeldResource::of::<RulesLook>(LOOK_RESOURCE));
-        Ok(Box::new(Running))
+        let look = OutputLook::of_world(ctx.world, self.output.service())
+            .map_err(|error| refused("read its settings", &error))?;
+        ctx.world
+            .insert_resource(look)
+            .map_err(|error| refused("place its look at the output", &error))?;
+        output.resource(HeldResource::of::<OutputLook>(OUTPUT_LOOK_RESOURCE));
+        Ok(Box::new(Running {
+            output: self.output,
+        }))
     }
 }
 
-/// The module running: its state is in the world.
-struct Running;
+/// The module running: its state is in the world, but the stage of trial, which asks its
+/// service.
+struct Running {
+    output: TrialOutput,
+}
 
 impl RunningModule for Running {
     t3dd_module::trims_nothing!();
+
+    /// Deposits the stage of trial once, then gives it the rate of the steps of the main track,
+    /// read in the copies of the world; asks the service again while the board has not answered.
+    /// A host without a conductor has no board: no stage.
+    fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
+        let Some(board) = ctx.output else {
+            return;
+        };
+        self.output.serve(board, &TrialSizes::of_world(ctx.world));
+    }
+
+    /// A setting of `demo.*` changed (`demo.output_records_most` among them): the stage of trial
+    /// follows it at once, as at a service, without waiting for one. The new values come in
+    /// `values`: the world still holds the old ones until node 1 of the next step writes them.
+    fn settings_changed(
+        &mut self,
+        _set: &'static t3dd_settings::SettingSetDecl,
+        _changed: &t3dd_settings::FieldBits,
+        values: &dyn t3dd_settings::SettingSetValue,
+        ctx: &mut ServiceContext<'_>,
+    ) {
+        let Some(board) = ctx.output else {
+            return;
+        };
+        let sizes = match t3dd_reflect::value_as::<DemoSettings>(values) {
+            Some(demo) => TrialSizes::of_world_with(ctx.world, demo),
+            None => TrialSizes::of_world(ctx.world),
+        };
+        self.output.serve(board, &sizes);
+    }
 
     /// Ends the movers, so that a module switched off leaves no swarm frozen in the world, then
     /// takes its rules out.
@@ -556,6 +744,7 @@ impl RunningModule for Running {
         }
         let _removed = context.remove_resource(RULES_RESOURCE);
         let _removed = context.remove_resource(LOOK_RESOURCE);
+        let _removed = context.remove_resource(OUTPUT_LOOK_RESOURCE);
     }
 }
 
@@ -582,7 +771,7 @@ mod tests {
     /// A world of the module's types, and of the clock of a track.
     fn world() -> Outcome<TestWorld> {
         Ok(TestWorld::new(
-            &[&DEMO_COMPONENTS],
+            &[&DEMO_COMPONENTS, &t3dd_frame::publish::DISPLAY_SET_TYPES],
             &[&DEMO_RESOURCES, &STEP_RESOURCES],
             &test_rules(),
         )?)
@@ -735,7 +924,11 @@ mod tests {
     #[test]
     fn the_end_of_the_swarm_skips_a_mover_already_gone() -> Outcome {
         let mut world = TestWorld::new(
-            &[&DEMO_COMPONENTS, &TETHERS],
+            &[
+                &DEMO_COMPONENTS,
+                &TETHERS,
+                &t3dd_frame::publish::DISPLAY_SET_TYPES,
+            ],
             &[&DEMO_RESOURCES, &STEP_RESOURCES],
             &test_rules(),
         )?;
@@ -911,6 +1104,40 @@ mod tests {
         assert_eq!(
             world.resource::<RulesLook>()?.rules_taken_at,
             rules.taken_at
+        );
+        Ok(())
+    }
+
+    /// At node S3 the world still holds the old copy of `demo.*`: the sizes of the stage take the
+    /// new values the change brings, not those of the world.
+    #[test]
+    fn the_sizes_of_the_stage_take_the_values_of_the_change() -> Outcome {
+        let mut registry = registry_of_sets(
+            HostKind::Game,
+            &[(MODULE_NAME.0, DemoSettings::DECL)],
+            FactSet::new(),
+            None,
+        )?;
+        let mut world = swarm(0, 1, 0.0)?;
+        world.install_settings(
+            registry.track_born(TrackId::MAIN, None, None),
+            registry.decl_index(),
+        )?;
+        let held = TrialSizes::of_world(&world).records_most;
+        let changed = DemoSettings {
+            output_records_most: DemoSettings::default().output_records_most * 4,
+            ..DemoSettings::default()
+        };
+        assert_ne!(u64::from(changed.output_records_most), held as u64);
+        let sizes = TrialSizes::of_world_with(&world, &changed);
+        assert_eq!(
+            sizes.records_most as u64,
+            u64::from(changed.output_records_most)
+        );
+        assert_eq!(
+            TrialSizes::of_world(&world).records_most,
+            held,
+            "the world kept the old copy"
         );
         Ok(())
     }

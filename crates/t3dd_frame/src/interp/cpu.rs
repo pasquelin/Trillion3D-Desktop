@@ -134,6 +134,23 @@ impl CpuInterpolation {
     /// reserved for `members` entities and `steps` steps queued; the steps extrapolated and the
     /// distance that cuts are the defaults of their settings until the settings say otherwise.
     pub fn new(track: TrackId, account: MemoryAccount, members: usize, steps: usize) -> Self {
+        Self::with_records(
+            track,
+            account,
+            (members, steps),
+            members.saturating_mul(steps),
+        )
+    }
+
+    /// `new` for `members` entities and `steps` steps queued, the records of the steps queued
+    /// reserved for `records` only: a bound below `members × steps` keeps the reserve of a large
+    /// set within what its owner chose; a deeper queue grows it when it comes.
+    pub fn with_records(
+        track: TrackId,
+        account: MemoryAccount,
+        (members, steps): (usize, usize),
+        records: usize,
+    ) -> Self {
         let mut interpolation = Self {
             track,
             ranks: FastMap::with_capacity_and_hasher(members, FastHash::default()),
@@ -144,7 +161,7 @@ impl CpuInterpolation {
             moved: FrameBuffer::new(account, members),
             free: Vec::with_capacity(members),
             queued: VecDeque::with_capacity(steps),
-            records: VecDeque::with_capacity(members.saturating_mul(steps)),
+            records: VecDeque::with_capacity(records),
             pending: FastMap::with_capacity_and_hasher(members, FastHash::default()),
             complete_queued: 0,
             account,
@@ -203,6 +220,52 @@ impl CpuInterpolation {
         if let Some(metres) = copy.read(field).as_float() {
             self.snap_distance_m = metres;
         }
+    }
+
+    /// Takes on the state of `before`, an interpolation of the same track it replaces: the
+    /// entities followed, their states, the steps queued and their records, what is shown, the
+    /// settings it follows. The steps queued, their records and the entities counted on the
+    /// way are exchanged, never copied: `before` leaves with the containers of this one. The
+    /// records are copied only when this one reserves more of them, the bound raised. The table
+    /// of the entities and the columns are copied, the columns in blocks. Reserved for
+    /// `before.held_slots()` at least, it allocates nothing.
+    pub fn carry_on_from(&mut self, before: &mut Self) {
+        self.ranks.clear();
+        self.ranks.extend(&before.ranks);
+        self.instances.recycle();
+        self.instances.extend_from_slice(&before.instances);
+        self.alive.recycle();
+        self.alive.extend_from_slice(&before.alive);
+        self.previous.recycle();
+        self.previous.extend_from_slice(&before.previous);
+        self.last.recycle();
+        self.last.extend_from_slice(&before.last);
+        self.moved.recycle();
+        self.moved.extend_from_slice(&before.moved);
+        self.free.clear();
+        self.free.extend_from_slice(&before.free);
+        core::mem::swap(&mut self.queued, &mut before.queued);
+        core::mem::swap(&mut self.pending, &mut before.pending);
+        if self.records.capacity() > before.records.capacity() {
+            self.records.clear();
+            self.records.extend(&before.records);
+        } else {
+            core::mem::swap(&mut self.records, &mut before.records);
+        }
+        self.complete_queued = before.complete_queued;
+        self.last_queued = before.last_queued;
+        self.shown = before.shown;
+        self.extrapolate_max_ticks = before.extrapolate_max_ticks;
+        self.snap_distance_m = before.snap_distance_m;
+        self.starved = before.starved;
+        self.recount();
+        before.recount();
+    }
+
+    /// The places of its columns in use, those of the entities followed and those left free: what
+    /// an interpolation that carries on from it must hold to allocate nothing.
+    pub fn held_slots(&self) -> usize {
+        self.instances.len().max(self.ranks.len())
     }
 
     /// The entities followed.
@@ -739,6 +802,56 @@ mod tests {
         consumer.sample(LATEST, InterpolationMode::Latest, &mut out);
         assert_eq!(consumer.members(), 0);
         assert!(out.is_empty());
+        Ok(())
+    }
+
+    /// Fixed (test): the steps and the entities the carried interpolation queues: more than
+    /// the reserve of `consumer` (8 entities, 4 steps), so that it grew past it.
+    const CARRIED_STEPS: u64 = 6;
+    const CARRIED_MEMBERS: u32 = 12;
+
+    /// An interpolation of `consumer` that queued `CARRIED_STEPS` steps of `CARRIED_MEMBERS`
+    /// entities, none shown yet: grown past its reserve.
+    fn grown(
+        name: &'static str,
+    ) -> Outcome<(CpuInterpolation, FrameBuffer<InterpolatedTransform>)> {
+        let (mut interpolation, out) = consumer(name)?;
+        for tick in 0..CARRIED_STEPS {
+            let moved = (0..CARRIED_MEMBERS).map(|instance| {
+                let flags = if tick == 0 { flags::CPU_IN } else { 0 };
+                member_at(instance, flags, f64::from(instance) + tick as f64)
+            });
+            interpolation.apply(&slot_of(tick, moved)?);
+        }
+        Ok((interpolation, out))
+    }
+
+    /// A larger interpolation, reserved for what an interpolation grown past its reserve holds,
+    /// carries on from it without an allocation and shows the same images as it would.
+    #[test]
+    fn a_larger_interpolation_carries_on_the_same_images() -> Outcome {
+        let (mut reference, mut out_reference) = grown("test.frame.interp.reference")?;
+        let (mut before, _) = grown("test.frame.interp.carried")?;
+        assert!(before.records.len() > 8 * 4 && before.queued.len() > 4);
+        let account = t3dd_alloc::declare_account("test.frame.interp.carried")?;
+        let mut larger = CpuInterpolation::new(TrackId::MAIN, account, before.held_slots(), 4);
+        let mut out_larger = FrameBuffer::new(account, before.held_slots());
+        let mut carried = 0;
+        let counted = t3dd_base::test_support::allocations_of!(|| {
+            larger.carry_on_from(&mut before);
+            carried = larger.members();
+        });
+        assert_eq!(counted, 0, "the carry allocates nothing");
+        assert_eq!(carried, reference.members());
+        for step in 0..CARRIED_STEPS {
+            let at = DisplayInstant {
+                tau: SimInstant(step * STEP_NS + STEP_NS / 2),
+                fraction: 0.5,
+            };
+            reference.sample(at, InterpolationMode::Interpolate, &mut out_reference);
+            larger.sample(at, InterpolationMode::Interpolate, &mut out_larger);
+            assert_eq!(&*out_larger, &*out_reference, "step {step}");
+        }
         Ok(())
     }
 

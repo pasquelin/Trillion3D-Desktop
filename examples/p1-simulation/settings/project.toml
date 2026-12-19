@@ -2,3 +2,6 @@
 format = "t3dd.settings.v1"
 
 [values]
+# The cadence of the output stage of trial (`main`), served by the module of the game: a host
+# without a window has no output by default; the example draws its images at the rate of its steps.
+"frame.output.rate_hz" = 120

@@ -38,6 +38,30 @@ cargo test -p p1-simulation
   its process number, stops in order and ends in success; a signal during a stop that hangs
   ends it with the code 143, `engine.stop.second_signal_exit_ms` after it, its standard error
   gone or not; under `nohup`, `SIGHUP` stays ignored and asks no stop.
+- `tests/replay.rs`: the script `scripts/frame-replay.jsonl` replayed in real time and as fast
+  as possible gives the same world; a pause posed by hand during a replay changes nothing of it;
+  the mode « rest then resume » (`scripts/frame-rest-then-resume.jsonl`: the main track paused at
+  step 120, held at rest by its host, then 120 steps played at once and resumed) plays every
+  step, the mode the bench of the first step after a rest drives; the script image by image
+  (`scripts/frame-lockstep.jsonl`: the main track passed to `lockstep` at step 120, once the
+  stage of trial is there) played on one worker then on eight, the duration of each step drawn
+  at random, shows the same fingerprint for each image, skips none and drops no time. The test
+  plays the 10⁵ images of the design at each run.
 - `tests/commands_end_to_end.rs` and `tests/shipped_outputs.rs`: empty until the lot
   `commandes-L8` writes them (the commands from end to end by the terminal, MCP and UTCP; what
   each output ships of the commands).
+
+The module of the game, `demo`, deposits a stage of trial on the board of the outputs
+(`src/output_stage.rs`): its image interpolates the movers on the processor and keeps a
+fingerprint of the transforms it showed. Its reserve follows the swarm it shows: when the movers
+near it, the service of the module makes a larger one, off the image, which takes on the steps
+queued of the old one, so that no image is lost. `demo.output_records_most` (262 144 by default)
+bounds the records of the steps queued it reserves. A change takes effect at the same step: the
+module reads the new value in the change itself, before the world holds it.
+`demo.output_growth` (2 by default) sets how many times the swarm seen a larger box reserves;
+`demo.output_ask_at_percent` (75 by default) sets the share of the reserve at which the image
+asks for it:
+
+```sh
+t3dd call setting.set --args '{"name": "demo.output_records_most", "value": 1048576}'
+```

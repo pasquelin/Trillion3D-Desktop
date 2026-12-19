@@ -16,6 +16,7 @@ use t3dd_base::test_support::allocations_of;
 
 use t3dd_alloc::FrameBuffer;
 use t3dd_base::test_support::name_key;
+use t3dd_base::{HostKind, HostProfile};
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex};
 use t3dd_frame::cadence::{
     CadenceCase, CadenceInputs, CadenceLock, DelayMeter, DelayRules, OutputCadence, StageRules,
@@ -26,10 +27,14 @@ use t3dd_frame::interp::{CpuInterpolation, InterpolatedTransform, InterpolationM
 use t3dd_frame::pacing::DisplayCadence;
 use t3dd_frame::publish::TransformRecord;
 use t3dd_frame::ring::FrameSlot;
-use t3dd_frame::settings::{FrameCadenceSettings, FrameInterpolationSettings};
+use t3dd_frame::settings::{
+    FrameCadenceSettings, FrameInterpolationSettings, FrameOutputRateSettings, IMAGE_RATE_MOST_HZ,
+};
+use t3dd_frame::step::FRAME_MODULE;
 use t3dd_math::Quat;
 use t3dd_settings::{
-    PublishTarget, PublishedCopies, SettingValue, SettingsPublisher, SettingsVersion,
+    CommandLineSetting, EntryValue, PublishTarget, PublishedCopies, SettingValue, SettingsBuilder,
+    SettingsPublisher, SettingsVersion,
 };
 
 use l2_common::facts::named_session_write;
@@ -796,4 +801,80 @@ fn stage_rules_read_their_output_copies() {
     // The image after: nothing read again.
     wall.clear_changed();
     assert!(rules.read_changed(&wall).is_none());
+}
+
+/// The cadence of a stage (`frame.output.rate_hz`, spec 343 point 1), read by each stage in the
+/// copies of its scope: empty by default, a value per stage, read again only at an image whose
+/// buffers changed it, refused past its bounds.
+#[test]
+fn output_rate_is_read_in_the_copies_of_each_stage() {
+    let mut registry = TrialSettings::of(&[("frame", FrameOutputRateSettings::DECL)]);
+    let mut wall = registry.output_born("wall");
+    let mut hall = registry.output_born("hall");
+    // Empty by default: no output of its own.
+    assert_eq!(FrameOutputRateSettings::rate_in(&wall), None);
+    wall.clear_changed();
+    assert_eq!(FrameOutputRateSettings::rate_changed(&wall), None);
+    // A write without an address, in the file of the project: every stage reads it.
+    let sixty = Rate::whole(60);
+    let mut every = project(
+        &mut registry,
+        &[(
+            FrameOutputRateSettings::RATE_HZ_NAME,
+            SettingValue::Rate(sixty),
+        )],
+    );
+    for (name, copies) in [("wall", &mut wall), ("hall", &mut hall)] {
+        assert!(image_start(copies, &mut every, name), "{name}");
+        assert_eq!(
+            FrameOutputRateSettings::rate_changed(copies),
+            Some(Some(sixty)),
+            "{name}"
+        );
+    }
+    // A write to one stage: only its cadence changes.
+    let film = Rate::new_const(24_000, 1_001);
+    let written = registry.apply_with(|_, _| {
+        named_session_write("frame.output.rate_hz@output:wall", SettingValue::Rate(film))
+    });
+    let mut one = match written {
+        Ok(version) => version,
+        Err(replies) => panic!("a version for the wall: {replies}"),
+    };
+    assert!(image_start(&mut wall, &mut one, "wall"));
+    assert!(!image_start(&mut hall, &mut one, "hall"));
+    assert_eq!(
+        FrameOutputRateSettings::rate_changed(&wall),
+        Some(Some(film))
+    );
+    assert_eq!(FrameOutputRateSettings::rate_changed(&hall), None);
+    assert_eq!(FrameOutputRateSettings::rate_in(&hall), Some(sixty));
+    // Both bounds taken, past them refused, the name of the setting said.
+    for (rate, taken) in [
+        (Rate::whole(1), true),
+        (Rate::whole(IMAGE_RATE_MOST_HZ), true),
+        (Rate::new_const(1, 2), false),
+        (Rate::whole(IMAGE_RATE_MOST_HZ + 1), false),
+    ] {
+        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        if let Err(error) = builder.add_set(FRAME_MODULE, FrameOutputRateSettings::DECL) {
+            panic!("the set is declared: {error}");
+        }
+        builder.add_command_line(&[CommandLineSetting {
+            target: Box::from(FrameOutputRateSettings::RATE_HZ_NAME),
+            value: EntryValue::Value(SettingValue::Rate(rate)),
+            argument: 0,
+        }]);
+        match builder.freeze() {
+            Ok(_) => assert!(taken, "{rate} is outside the bounds, and refused"),
+            Err(error) => {
+                assert!(!taken, "{rate} is within the bounds: {error}");
+                let said = error.to_string();
+                assert!(
+                    said.contains(FrameOutputRateSettings::RATE_HZ_NAME),
+                    "{said}"
+                );
+            }
+        }
+    }
 }

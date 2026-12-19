@@ -24,7 +24,7 @@ use t3dd_base::test_support::name_key;
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::test_support::{listen, result_at_once, test_registry};
 use t3dd_command::{EventSorter, Registry, SourceId, TopicId};
-use t3dd_frame::clock::StepMode;
+use t3dd_frame::clock::{ClockMode, StepMode};
 use t3dd_frame::commands::{FRAME_SET, FrameStatus, StatusBoard};
 use t3dd_frame::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, ImageGroup, ImageOutcome, ImageReport,
@@ -1731,6 +1731,42 @@ fn a_track_in_lockstep_led_by_its_host_waits_without_a_stage() {
         });
         let _ = added(&mut second);
         assert!(probe.steps_of(track).len() > steps, "the track plays again");
+    });
+}
+
+/// A conductor started in lockstep, its stage come and gone: lockstep stays in force (A42.8), so
+/// a track added then is born in lockstep and waits as the other, every image of the host `Ok`
+/// (`007-temps-du-film-et-horloges.md`, the precision beside A42.8).
+#[test]
+fn a_track_born_in_a_lockstep_started_whose_stage_left_waits_as_the_others() {
+    within(|| {
+        let (mut rig, board, _, _) = lockstep_rig(ConductorDrive::Host);
+        let shots = Arc::new(Shots::default());
+        let mut at = rig.conductor.time().0;
+        let mut first = deposit(&board, drawing(&rig.scheduler, &shots, "main", 1));
+        wait_for("images of the stage", || {
+            let _ = host_image(&mut rig, &mut at);
+            shots.of(1) >= 3
+        });
+        let (output, generation) = added(&mut first);
+        drop(first);
+        wait_for("the stage gone", || {
+            let _ = host_image(&mut rig, &mut at);
+            gone(&board, output, generation) && rig.conductor.in_flight() == 0
+        });
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let born = rig.add_track("stages.born", Rate::whole(120), false, &probe, service);
+        assert_eq!(
+            rig.track_clock(born).mode(),
+            ClockMode::Lockstep,
+            "born in lockstep in force"
+        );
+        for _ in 0..6 {
+            // An image of the host fails the test on an error of the cycle.
+            let _ = host_image(&mut rig, &mut at);
+        }
+        assert!(probe.steps_of(born).is_empty(), "it waits without a stage");
     });
 }
 

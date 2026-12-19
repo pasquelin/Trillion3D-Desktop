@@ -39,11 +39,40 @@ images onward, and until then a value written changes nothing on screen.
 all, waits for the next service point of each track: there its clock is reloaded, and the first
 step not yet played is the first at the new rate; no time is lost or played twice. The value
 runs, and `setting.get` says it, once the clock is reloaded. `frame.sim.step_mode` (`fixed` or
-`variable`) takes effect at the next boundary of each track.
+`variable`) takes effect at the next boundary of each track. `lockstep` runs at a fixed step: a
+track that asks a variable step plays fixed steps there, and its variable step comes back when
+it leaves `lockstep`. `frame.status` shows the step mode in effect (`step_mode`) beside the one
+asked (`step_mode_asked`), and the journal says it with the code
+`frame.variable_step_in_lockstep` when the track is born in `lockstep` and each time it enters
+`lockstep`. A reread of the clock that asks the same step mode changes
+nothing.
 
 ```
 t3dd call setting.set --args '{"name": "frame.sim.rate_hz", "value": "60"}'
 ```
+
+**The cadence of an output.** `frame.output.rate_hz` is the images per second of an output
+stage, a value per stage: written without an address it holds for every stage,
+`frame.output.rate_hz@output:<stage>` for one. Empty by default (`{}` in a file, `null` in
+JSON): a host without a window has no output. It is a fraction like the rate of the steps,
+from 1 to 4 000 images per second (the highest bound of
+`frame.history.image_rate_ceiling_hz`); past the ceiling written, the history of the images of
+the stage only reaches back a little less. A stage reads it in the copies of its scope at the
+start of each of its images, so a change takes effect at its next image.
+
+```
+t3dd call setting.set --args '{"name": "frame.output.rate_hz", "value": "240"}'
+```
+
+The example `p1-simulation` has an output stage without a window, `main`, served by its game
+module. Its project sets `frame.output.rate_hz` to 120. Left empty, there is no output: the
+module keeps the stage only while a cadence holds for `main`. It adds no stage without one,
+removes the stage when its cadence is emptied (for `main` alone, or for every stage), and adds
+it back when a cadence is written again. After a value of `main` of its own was emptied, only
+the common cadence brings the stage back: with no stage, `frame.output.rate_hz@output:main` is
+refused. Each image of the stage interpolates the movers on the processor at the instant it
+shows, then keeps a fingerprint of the transforms it showed, in a ring reserved when the stage
+is added. Its tests compare these fingerprints.
 
 ## When the machine falls behind
 
@@ -70,6 +99,26 @@ step computes.
 An external source that stops beating for `frame.clock.external_timeout_periods` beats is
 **lost**: the tracks it drove go on in real time, and `frame.status` says so. When it beats
 again, they follow it again.
+
+**Changing the mode while the simulation plays.** Set `frame.clock_mode` at any time, for
+example `setting.set frame.clock_mode lockstep`, or a dated line of a script. Each simulation
+takes the new mode at the boundary before its next group of steps: the steps of the group under
+way, `frame.sim.max_ticks_per_job` at most, end in the old mode. Nothing restarts. A
+simulation that passes to `lockstep` takes its steps per image from the phase master at once,
+and its first whole image comes one image later. A switch to `lockstep` while no output stage
+is held is refused: the simulation keeps its mode, the journal says why
+(`frame.lockstep_needs_output`), and the run goes on. The simulation takes `lockstep` when an
+output stage is added. `lockstep` is then in force: a stage leaving does not change that. A
+simulation added while `lockstep` is asked follows this state. With `lockstep` in force, it
+starts in `lockstep`, and waits like the others while no stage is held. While the switch is
+refused, it starts in the mode asked before `lockstep`, and passes to `lockstep` with the
+others at the next stage. A start in `lockstep` with no stage ever kept still fails. When the
+last stage leaves during `lockstep`, the simulation waits as if paused until the next one. The
+journal says it once, with `frame.lockstep_needs_output`, even when the stage left before the
+simulations took `lockstep`. A simulation still in `lockstep` when a switch is refused takes
+the mode asked before that switch. Under a lost
+external source, a switch to `external` goes on in real time until the source beats again.
+`frame.status` says the mode each simulation runs (`clock_mode`).
 
 ## Sleep
 
@@ -824,6 +873,35 @@ t3dd call frame.step --args '{"steps":10}'
 t3dd call frame.resume
 ```
 
+## Replaying the values of a step
+
+Two values of a step depend on the machine: the quota of a family of systems (how many units
+its budget holds, from the time a unit took) and the duration of a variable step (the real time
+since the step before). Both are recorded in the history of the track (`frame.history.read`,
+kinds `quota` and `tick`). A replay gives them back, so that the world is the same on any
+machine, through the resource `ReplayedValues` of the world of the track: `StepValue`
+entries, each dated at its step (`StepValue::Quota { family, quota }`, `StepValue::Duration`).
+At each boundary, node 1 applies the values due in place of computing them, in the order of
+their steps among the versions of the settings dated for the track; they take no room in its
+dated queue, so a full queue never puts one off. A quota stays in force until another value of
+its family; given late, it holds from the first step it can. A duration replaces that of the
+variable step it is dated at, and only that one: it waits while its step does not play (a lot
+without a step, a step a pause cuts), and a duration given after its step has played is
+dropped. The clock of the track goes on from the end of that step. A track at a fixed step
+ignores a duration. A quota of `None` (`StepValue::Quota` with no quota) gives the family back
+to its regulator.
+The list is reserved once (`ReplayedValues::with_capacity`) and never grows: `push` gives a value
+back when it is full. Nothing is allocated on the thread of the loop. For now, only the tests
+fill `ReplayedValues`: the replay of a record by a script, which will fill it, does not exist
+yet.
+
+**Fingerprints of the world.** `frame.fingerprint.every_ticks` (per track; 120 in development, 0
+in a shipped game) keeps a fingerprint of the world every that many steps, which
+`frame.history.read` gives with `kind: "fingerprint"`. A world whose settings do not hold it
+takes 0: no fingerprint. An interval that asks more fingerprints than the ring holds (a shorter
+one, or one that leaves 0) asks the next service of the track, which reserves the ring anew off
+the steps; until then the ring reaches back less far.
+
 ## Looking at it
 
 Every reading is a command of the domain `frame`. They answer at once, on the caller's
@@ -836,7 +914,7 @@ the centiles of the precision of the wait — is computed by the reading, not by
 | `frame.status` | every track, the main one marked `main`; with `track`, that track alone. Per track: its role (`authority`, `mirror`, `predicting`, `view`) and its group, whether it plays (`awake`, `asleep`, `paused`) and since which step, its next step and its simulated time, its rate, step mode, clock mode and speed, the limits of its catching up in effect, the time it dropped, the steps it played and slept, the sleeps its clock mode held, the slots of its ring asked (`frame.pipeline.slots`) and in effect, its lots, how many entries wait in its dated queue, when its next step is due, and, in lockstep, whether it waits for an output stage (`waits_for_output`: none is held, it plays no step); the control that holds it (`hold`: `none`, `stepping` or `idle_checking` for a track alone, `group_stopping`, `group_stepping`, `group_checking` or `group_failing` for its group), the step it pauses or stops at under it (`hold_until`) and the answers it holds for the calls the track received (`held_answers`); for a track of a group wholly paused, whether its tracks are paused at the same step (`aligned`: not after a control that failed or stalled, or a fault; the next step or resume realigns them); the values asked of the settings of its clock that may be `auto` (`max_ticks_per_job_asked`, `max_backlog_ticks_asked`, `max_pending_ticks_asked`, `max_step_ticks_asked`, `lockstep_substeps_asked`: none is the rule `auto`), beside the values in effect; the systems that kept it awake at the end of its last lot of steps (`awake_systems`: those present that run at each step, in the order they were placed, at most 16 named) and how many there were (`awake_system_count`); its lots of service that failed in a row, its next one held back by a wait while not 0 (`service_failures`). Per output stage: its name, the generation of its place, whether it leaves (its lease dropped, it goes once its image is home), its group of images, its images, the steps it skipped to show newer ones, the load of its last image on the processor and the graphics card; for a stage that may skip, whether it counts as hidden now (`hidden`), and, per track, its run of publications (`runs`: `open`, it holds every change; `owing`, it lost something every step of the track publishes again until it reads it; `awaiting`, a complete publication is on its way to it; `closed`, hidden, it holds nothing sure and asks the whole scene when it draws again) with the complete publications that run opened on (`complete_publications`: one when the display is added, one more each time it comes back from hidden). The conductor: its cycles and wakes, the time its last cycle took (`cycle_ns`, when `frame.history.step_times` is on), the sleeps it skipped, the lots the scheduler refused or that failed, the times a mailbox held its service back, the main track, the stage that sets the phase and whether `frame.output.phase_master` fell back to `main`, or to the first stage, beside the name that setting asks (`phase_master_asked`, which may name no stage), the precision of its wait (the 99th and 99.9th centiles of the lateness of its wakes, computed when read) and how it waits, the external source, the swaps of the game code, the lots of service of the main track that overran their budget and what the last one took, the tracks born and the births refused, the graphs of steps refused, the reloads of the clocks of the tracks put in place and refused, the cycles that found an image asked for by the system, the requests of the system that woke it at rest, the lots of service of the main track that did nothing (`service_lots_idle`: a source of lots for nothing, the first of each series said in the journal with why the lot ran), the stages added and removed, the requests of stages refused, cancelled and in flight with their bound (`stage_requests_max`), and the cycles a stage waited for its group (`group_waits`). A stage removed is no longer listed. |
 | `frame.track.list` | one line per track: number, name, role, group, state, next step, rate |
 | `frame.track.describe` | one track, by its name or its number: what `frame.status` says of it. The track of that exact name comes first, then the track of that number, so a track named `7` is reached by its name even when track 7 exists; the same holds for the `track` of `frame.status` |
-| `frame.history.read` | the history of the steps of a track (`track`, the main track by default), after a number (`after`, by default the oldest still kept), at most `limit` records (`frame.history.read_limit`, 240 by default; at most `frame.history.read_limit_max`, 16 000 by default). Each record: its `number`, the step, the instant it was due at (in real time), the instants it began and ended (when `frame.history.step_times` is on: by default in a development build, off in a game shipped), whether it wrote the world, whether settings were applied at it, the calls applied at its boundary, its lot and its rank there, the steps slept just before it, and its duration; a step a pause cut before it was played says `cut`; on the main track, each pass of the global commands is a record of its own (`service`). The answer gives `last`, the number to read after next time, and `lost`, the records the history no longer held: read again from `last` to follow it, nothing is ever skipped in silence. The history keeps `frame.history.span_ms` of steps (16 s by default), reserved when the track is born. A new `frame.history.span_ms` or `frame.history.image_rate_ceiling_hz` waits until every ring is reserved again for it: each track at its next point of service, the rings of the images of the stages with the point of service of the main track, never on the thread of the loop; then the value is in force. A new `frame.sim.rate_hz` reserves again the ring of that track alone, at the point of service where its clock takes the rate. The limits of a read are the same for every read, of a track, of its quotas or of a stage, whether or not a main track is there; the copies of the main track say them. The numbers go on from one ring to the next: a read that spans the change reads on, and what the smaller ring no longer holds is said `lost`. With `kind: "image"`, the history of the images of a stage (`output`, by its name or its number; the stage that sets the phase by default): each image that came back, with its `number`, the number of the image, the instant it started at, the steps it took (`first_tick`, `last_tick`, `slots`; `starved` when it took none) and those the stage skipped at it, its load (`cpu_ns`, `gpu_ns`, `period_ns`), and, when the head node of the image said them (`ImageInput::note_shown`), the delay of display it was placed by, where its instant fell in its step (`fraction`) and the case of its cadences (`case`). The ring of a stage is reserved once when the stage is added, for `frame.history.span_ms` of images at `frame.history.image_rate_ceiling_hz` (1 000 by default), so that no change of the rate of a display grows it: at a lower rate it reaches back further. With `kind: "quota"`, the quotas of the families of a track (`track`): a record each time the quota of a family changes, at its first step and after (`tick`, the rank of the `family` in the graph of the steps, `quota`), so that the quota in force at a step is the last one written before it. Every family is written again once each `frame.history.span_ms`, so that a family whose quota never changes stays in the history; a track without a family keeps an empty history, which grows when a graph of steps with families is bound, at most 65 535 families (a record names its family in 16 bits; the journal says when more are left out). `track` with `kind: "image"`, or `output` without it, is refused. |
+| `frame.history.read` | the history of the steps of a track (`track`, the main track by default), after a number (`after`, by default the oldest still kept), at most `limit` records (`frame.history.read_limit`, 240 by default; at most `frame.history.read_limit_max`, 16 000 by default). Each record: its `number`, the step, the instant it was due at (in real time), the instants it began and ended (when `frame.history.step_times` is on: by default in a development build, off in a game shipped), whether it wrote the world, whether settings were applied at it, the calls applied at its boundary, its lot and its rank there, the steps slept just before it, and its duration; a step a pause cut before it was played says `cut`; on the main track, each pass of the global commands is a record of its own (`service`). The answer gives `last`, the number to read after next time, and `lost`, the records the history no longer held: read again from `last` to follow it, nothing is ever skipped in silence. The history keeps `frame.history.span_ms` of steps (16 s by default), reserved when the track is born. A new `frame.history.span_ms` or `frame.history.image_rate_ceiling_hz` waits until every ring is reserved again for it: each track at its next point of service, the rings of the images of the stages with the point of service of the main track, never on the thread of the loop; then the value is in force. A new `frame.sim.rate_hz` reserves again the ring of that track alone, at the point of service where its clock takes the rate. The limits of a read are the same for every read, of a track, of its quotas or of a stage, whether or not a main track is there; the copies of the main track say them. The numbers go on from one ring to the next: a read that spans the change reads on, and what the smaller ring no longer holds is said `lost`. With `kind: "image"`, the history of the images of a stage (`output`, by its name or its number; the stage that sets the phase by default): each image that came back, with its `number`, the number of the image, the instant it started at, the steps it took (`first_tick`, `last_tick`, `slots`; `starved` when it took none) and those the stage skipped at it, its load (`cpu_ns`, `gpu_ns`, `period_ns`), and, when the head node of the image said them (`ImageInput::note_shown`), the delay of display it was placed by, where its instant fell in its step (`fraction`) and the case of its cadences (`case`). The ring of a stage is reserved once when the stage is added, for `frame.history.span_ms` of images at `frame.history.image_rate_ceiling_hz` (1 000 by default), so that no change of the rate of a display grows it: at a lower rate it reaches back further. With `kind: "quota"`, the quotas of the families of a track (`track`): a record each time the quota of a family changes, at its first step and after (`tick`, the rank of the `family` in the graph of the steps, `quota`), so that the quota in force at a step is the last one written before it. Every family is written again once each `frame.history.span_ms`, so that a family whose quota never changes stays in the history; a track without a family keeps an empty history, which grows when a graph of steps with families is bound, at most 65 535 families (a record names its family in 16 bits; the journal says when more are left out). With `kind: "fingerprint"`, the fingerprints of the world of a track (`track`): the fingerprint `layout` of its world (every entity, its generation and its values) at the end of each step whose number `frame.fingerprint.every_ticks` divides (120 by default in a development build, 0 in a game shipped: none), with its step (`tick`) and in hexadecimal (`fingerprint`). Two runs of the same replay give the same fingerprints at the same steps; the first that differs says where they parted. Its ring holds the fingerprints of `frame.history.span_ms` at the interval in force when the track is born or its history reserved again; a shorter interval set later reaches back less far until then. `track` with `kind: "image"`, or `output` without it, is refused. |
 
 From a terminal:
 
@@ -867,6 +945,7 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 | `world.track_name_taken` | `world.track.open` asked a name a living track holds: said by `world.track.opened` |
 | `world.track_asks_full` | as many births wait as `frame.tracks.limit`: ask again once `world.track.opened` said the births before |
 | `frame.main_track_removed` | `world.track.close` named the main track: it carries the service of the settings and the global commands, and is never removed |
+| `frame.variable_step_in_lockstep` | said in the journal, never an error of a call: a track asks a variable step in `lockstep`, which runs at a fixed step; it plays fixed steps until it leaves `lockstep` |
 | `frame.main_service_missing` | a track was made the main track, but its graph of service is not the main one: the main track carries the service of the settings, so it needs that graph |
 | `frame.returns_full` | the first node of a step found the list of the settings it gives back full: a fault of the loop, never a version of the settings put off; the track pauses |
 | `frame.node_input_not_lot` | a node of a step received something that is not the work of a track: a fault of the loop; the track pauses |

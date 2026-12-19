@@ -189,6 +189,9 @@ struct FamilyState {
     due: Option<DueRule>,
     rate: Option<RateOpening>,
     mean_ns: f64,
+    /// The quota a replay gives, taken in place of the one the regulator computes, until
+    /// another value of it.
+    imposed: Option<u32>,
     reports: CacheAligned<Reports>,
 }
 
@@ -228,10 +231,13 @@ impl FamilyState {
             self.active = self.members.saturating_mul(self.passes.get());
             self.stale = false;
         }
-        if quota_stale {
-            // One unit at least for each node that plays: a pass is never left out.
-            let quota = next_quota(self.budget_ns, self.mean_ns)
-                .max(self.active.saturating_mul(LEAST_QUOTA));
+        if quota_stale || self.imposed.is_some_and(|imposed| imposed != self.quota) {
+            // The quota a replay gives, as it was recorded; otherwise one unit at least for
+            // each node that plays: a pass is never left out.
+            let quota = self.imposed.unwrap_or_else(|| {
+                next_quota(self.budget_ns, self.mean_ns)
+                    .max(self.active.saturating_mul(LEAST_QUOTA))
+            });
             // The share follows the quota and the nodes that play: a change of the passes
             // shares it again even when the quota stays.
             if quota != self.quota || self.active != active_before || served == 0 {
@@ -361,6 +367,7 @@ impl FamilySteps {
                         | FamilyCadence::SubSteps(_) => None,
                     },
                     mean_ns: 0.0,
+                    imposed: None,
                     reports: CacheAligned::default(),
                 })
                 .collect(),
@@ -590,6 +597,22 @@ impl FamilyReads {
         if let Ok(mut steps) = world.resource_mut_at::<FamilySteps>(self.key) {
             steps.begin_step(clock, step_ns);
             note_quotas(&steps, clock.tick, quotas);
+        }
+    }
+
+    /// A replay gives the family of rank `family` the quota `quota`, from the step node 1 opens
+    /// next: taken in place of the one its regulator computes, until another value of it; none
+    /// gives the family back to its regulator. A rank past the families of the graph changes
+    /// nothing. No allocation.
+    pub(crate) fn impose(&self, world: &mut World, family: usize, quota: Option<u32>) {
+        if let Ok(mut steps) = world.resource_mut_at::<FamilySteps>(self.key)
+            && let Some(state) = steps.families.get_mut(family)
+        {
+            // Given back, the regulator computes the quota again at the next step it opens.
+            if quota.is_none() && state.imposed.is_some() {
+                state.stale = true;
+            }
+            state.imposed = quota;
         }
     }
 

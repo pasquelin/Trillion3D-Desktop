@@ -115,6 +115,9 @@ pub mod codes {
         /// The main track is never removed: it carries the service of the settings and the
         /// global commands.
         pub MAIN_TRACK_REMOVED = "frame.main_track_removed";
+        /// `frame.sim.step_mode = variable` is refused in `lockstep`, which runs at a fixed
+        /// step: the track plays fixed steps there, and its variable step comes back out of it.
+        pub VARIABLE_STEP_IN_LOCKSTEP = "frame.variable_step_in_lockstep";
     }
 }
 

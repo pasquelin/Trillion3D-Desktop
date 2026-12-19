@@ -1,6 +1,7 @@
 //! The resources the graph of a step writes in the world of its track (`docs/design/frame.md`
 //! §3.7, §3.16): the clock of the step, written by node 1 at the opening of each step,
-//! the state of the families of systems, written by node 1 before the systems run, and the
+//! the state of the families of systems, written by node 1 before the systems run, the values
+//! of steps a replay gives, which node 1 applies at their steps, and the
 //! commands the graph plays, placed when it is bound, and the deadline of the reads of the
 //! boundary, placed when the table of the commands opens. A world
 //! a track plays declares them (`TypeRegistry::declare_resources(&STEP_RESOURCES)`); a world
@@ -14,6 +15,7 @@ use super::reads::BoundaryDeadline;
 use super::state::BoundaryCommands;
 use crate::clock::SimClock;
 use crate::family::FamilySteps;
+use crate::track::ReplayedValues;
 
 /// Fixed (format): the description of the clock of the step as a resource.
 static SIM_CLOCK_DESC: TypeDesc = TypeDesc::opaque(
@@ -46,6 +48,22 @@ static BOUNDARY_DEADLINE_DESC: TypeDesc = TypeDesc::opaque(
     ValueKind::Composite,
     None,
 );
+
+/// Fixed (format): the description of the values of steps a replay gives, as a resource.
+static REPLAYED_VALUES_DESC: TypeDesc = TypeDesc::opaque(
+    core::any::TypeId::of::<ReplayedValues>(),
+    "frame.replayed_values",
+    ValueKind::Composite,
+    None,
+);
+
+/// The values of steps a replay gives: node 1 applies them at the boundary of their step, in
+/// place of computing them, and drops them; they take no place in the dated queue. No shipped
+/// code fills them yet (spec 343, precision 10); never a write of the game.
+impl Resource for ReplayedValues {
+    const DECL: &'static ResourceDecl =
+        &ResourceDecl::opaque::<Self>(&REPLAYED_VALUES_DESC).every_step();
+}
 
 /// The deadline of the reads of the boundary: written by node 1 when reads wait, read by node 2,
 /// never a write of the game.
@@ -81,6 +99,7 @@ pub static STEP_RESOURCES: ResourceSet = ResourceSet {
         <FamilySteps as Resource>::DECL,
         <BoundaryCommands as Resource>::DECL,
         <BoundaryDeadline as Resource>::DECL,
+        <ReplayedValues as Resource>::DECL,
     ],
     events: &[],
 };

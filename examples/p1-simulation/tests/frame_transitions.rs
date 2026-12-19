@@ -8,16 +8,16 @@
 //! read, the envelope of its answer made — measured without the loop, in short windows around
 //! the call alone where it changes nothing (a pause of a paused track, a resume of a running
 //! one); a window without a call, nothing. The whole sequence is played
-//! once to warm up — each transition meets its first use there — then again, measured. The
+//! a few times to warm up (`WARM_UP_PLAYS`) — each transition meets its first use there — then
+//! again, measured. The
 //! services of the background are turned off by setting, as the guards of C-2 turn them off.
 //!
-//! Not here yet, each named in spec 343 (points 1, 2 and 5) with the lot that adds it back: the
-//! change of the rate of the output (60, 240, then 60 images a second), which waits for the
-//! declaration of `frame.output.rate_hz` and the stage of trial; `frame.step` and the change of
-//! the time scale, which allocate now (the probe of the scheduler names `frame.step.boundary`, 640
-//! bytes for the end of the steps of the call, and `frame.service.settings_publication`, about
-//! 2 000 bytes for each change of a setting); the module of the game, whose births and ends make
-//! `frame.step.close` and `frame.step.publish` allocate now and then (spec 343, point 5).
+//! The transitions also step the paused track (`frame.step`), halve the time scale and bring it
+//! back, and move the cadence of the output stage of trial from 60 to 240 then back to 60 images
+//! a second; the module of the game runs throughout, its movers born and ended at each step and
+//! shown by the stage. The window of `frame.step` may hold, besides the surface of its call, the
+//! envelope the boundary hands over to hold its answer until the steps end: the one allocation of
+//! that path of the commands, the size of an `Envelope` (spec 343, point 5).
 
 mod common;
 
@@ -25,8 +25,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use p1_simulation::world_demo;
 use t3dd_alloc::counting::AllocationWindow;
-use t3dd_command::Registry;
+use t3dd_base::{HostKind, HostSet};
+use t3dd_command::{Envelope, Registry};
 use t3dd_module::PresentModule;
 
 use self::common::{
@@ -39,9 +41,13 @@ t3dd_alloc::install_counting_allocator!();
 /// a few dozen steps at the rate of the track, many boundaries alone in a pause.
 const PHASE: Duration = Duration::from_millis(250);
 
-/// Fixed (test): the services of the background off (the watch of the memory pressure, the probe
-/// of the throttle), as the guards of C-2 turn them off.
-const BACKGROUND_OFF: [&str; 2] = [
+/// Fixed (test): the arguments of the launch. The services of the background off (the watch of
+/// the memory pressure, the probe of the throttle), as the guards of C-2 turn them off; and the
+/// cadence the output starts at and comes back to, so that the warm-up and the measured play draw
+/// the same images and no lane of the slots meets its first steps of a slower output in the
+/// measured play.
+const LAUNCH: [&str; 3] = [
+    "--set=frame.output.rate_hz=60",
     "--set=memory.pressure.poll_interval_ms=0",
     "--set=task.throttle.probe=off",
 ];
@@ -71,7 +77,7 @@ type Transition = (&'static str, Call, Option<&'static str>);
 /// same call where it changes nothing, in short windows around that call alone, without the loop
 /// (`SURFACE_SAMPLES`): a window may hold that cost, and no more, whether its call changes the
 /// loop or not.
-const TRANSITIONS: [Transition; 9] = [
+const TRANSITIONS: [Transition; 18] = [
     ("steady", None, None),
     (
         "pause",
@@ -80,6 +86,8 @@ const TRANSITIONS: [Transition; 9] = [
     ),
     ("pause, paused already", Some(("frame.pause", "{}")), None),
     ("boundaries alone", None, None),
+    (STEP_NAME, Some(STEP_CALL), None),
+    ("step, then boundaries alone", None, None),
     (
         "resume",
         Some(("frame.resume", "{}")),
@@ -93,11 +101,77 @@ const TRANSITIONS: [Transition; 9] = [
     (HITCH_NAME, None, None),
     ("catching up", None, None),
     ("steady again", None, None),
+    (
+        "time scale halved",
+        Some((
+            "setting.set",
+            r#"{"name": "frame.time_scale", "value": 0.5}"#,
+        )),
+        Some("time scale halved already"),
+    ),
+    (
+        "time scale halved already",
+        Some((
+            "setting.set",
+            r#"{"name": "frame.time_scale", "value": 0.5}"#,
+        )),
+        None,
+    ),
+    (
+        "time scale back",
+        Some((
+            "setting.set",
+            r#"{"name": "frame.time_scale", "value": 1.0}"#,
+        )),
+        Some("time scale halved already"),
+    ),
+    (
+        "output at 60 already",
+        Some((
+            "setting.set",
+            r#"{"name": "frame.output.rate_hz", "value": 60}"#,
+        )),
+        None,
+    ),
+    (
+        "output at 240",
+        Some((
+            "setting.set",
+            r#"{"name": "frame.output.rate_hz", "value": 240}"#,
+        )),
+        Some("output at 60 already"),
+    ),
+    (
+        "output back at 60",
+        Some((
+            "setting.set",
+            r#"{"name": "frame.output.rate_hz", "value": 60}"#,
+        )),
+        Some("output at 60 already"),
+    ),
+    ("output steady", None, None),
 ];
+
+/// Fixed (test): the plays of the whole sequence before the one measured. The lanes of the slots
+/// grow to the most a step of the swarm writes, and the spares to the most a lot holds in flight:
+/// the steps of a `frame.step` and of a catch-up fall in lots whose sizes follow the timing of the
+/// machine, so a few plays reach those marks where one may miss them.
+const WARM_UP_PLAYS: usize = 3;
 
 /// Fixed (test): the name of the transition that holds the service once, so that the steps fall
 /// behind and are caught up.
 const HITCH_NAME: &str = "hitch";
+
+/// Fixed (test): the name of the transition that plays steps of the paused track.
+const STEP_NAME: &str = "step";
+
+/// Fixed (test): what it calls: a second of steps at 120 a second, in a few lots.
+const STEP_CALL: (&str, &str) = ("frame.step", r#"{"steps": 30}"#);
+
+/// Fixed (test): the name of the transition before which the surface of `STEP_CALL` is measured,
+/// on the running track: there the call is refused at the next boundary, after its windows, and
+/// no step is played.
+const STEP_SURFACE_AT: &str = "steady";
 
 /// Whether the next lot of service of the main track holds for `HITCH`.
 static HITCH_ASKED: AtomicBool = AtomicBool::new(false);
@@ -117,8 +191,17 @@ static SERVED: Served = Served(serve, nothing_at_stop);
 /// Its entry.
 static ENTRY: PresentModule = present(&SERVED);
 
+/// The module of the game, whose movers are born and end at each step, and which serves the
+/// output stage of trial.
+static GAME: PresentModule = PresentModule::new(
+    world_demo::MODULE_NAME,
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &world_demo::MODULE,
+);
+
 /// The modules of the engine of the test.
-static PRESENT: [&PresentModule; 1] = [&ENTRY];
+static PRESENT: [&PresentModule; 2] = [&GAME, &ENTRY];
 
 /// What a measured play gave, in the order of `TRANSITIONS`: the bytes of each window, and, for
 /// a call that changes nothing, the cost of its surface (0 for the others).
@@ -130,24 +213,29 @@ type Measures = ([usize; TRANSITIONS.len()], [usize; TRANSITIONS.len()]);
 fn play(commands: &Registry, measured: bool) -> Measures {
     let mut allocated = [0; TRANSITIONS.len()];
     let mut surfaces = [0; TRANSITIONS.len()];
+    let mut step_surface = 0;
     for (rank, (name, call, partner)) in TRANSITIONS.iter().enumerate() {
         if *name == HITCH_NAME {
             HITCH_ASKED.store(true, Ordering::Release);
         }
+        if measured && *name == STEP_SURFACE_AT {
+            step_surface = surface(commands, STEP_CALL);
+            // The calls of the measure refused before the window of the transition opens.
+            std::thread::sleep(PHASE);
+        }
         if measured
             && partner.is_none()
-            && let Some((command, args)) = call
+            && let Some(call) = call
         {
-            let surface = (0..SURFACE_SAMPLES)
-                .map(|_| {
-                    let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
-                    let _answered = answer(commands, command, args);
-                    window.allocated_bytes()
-                })
-                .min()
-                .unwrap_or(0);
+            let measure = if *name == STEP_NAME {
+                // The call of the steps, and the envelope its boundary hands over to hold its
+                // answer until the steps end (`t3dd_command`, the one allocation of the path).
+                step_surface + size_of::<Envelope>()
+            } else {
+                surface(commands, *call)
+            };
             if let Some(place) = surfaces.get_mut(rank) {
-                *place = surface;
+                *place = measure;
             }
             // The calls of the measure applied before the window of the transition opens.
             std::thread::sleep(PHASE);
@@ -164,6 +252,19 @@ fn play(commands: &Registry, measured: bool) -> Measures {
     (allocated, surfaces)
 }
 
+/// The cost of the surface of `call`: the least of the windows around the call alone, without the
+/// loop.
+fn surface(commands: &Registry, (command, args): (&str, &str)) -> usize {
+    (0..SURFACE_SAMPLES)
+        .map(|_| {
+            let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+            let _answered = answer(commands, command, args);
+            window.allocated_bytes()
+        })
+        .min()
+        .unwrap_or(0)
+}
+
 /// Asks the stop of the engine when dropped: the hand that panics does not leave the run waiting
 /// for a stop nobody asks.
 struct StopAtEnd(Arc<Registry>);
@@ -177,12 +278,14 @@ impl Drop for StopAtEnd {
 #[test]
 fn frame_transitions_allocate_nothing() {
     let folder = Folder::new();
-    let (engine, commands) = started(&folder, &PRESENT, &BACKGROUND_OFF);
+    let (engine, commands) = started(&folder, &PRESENT, &LAUNCH);
     let hand = {
         let commands = Arc::clone(&commands);
         std::thread::spawn(move || {
             let stop = StopAtEnd(commands);
-            let _warm_up = play(&stop.0, false);
+            for _ in 0..WARM_UP_PLAYS {
+                let _warm_up = play(&stop.0, false);
+            }
             play(&stop.0, true)
         })
     };

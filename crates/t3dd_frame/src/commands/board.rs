@@ -29,7 +29,7 @@ use crate::conductor::{
     ConductorStatus, FrameConductor, FrameLoad, LatenessReader, LotKind, OutputId, PublishRequest,
     ViewRunState, WaitMethod, WaitPrecision,
 };
-use crate::history::{HistoryLimits, HistoryPost, ImageRecord, QuotaRecord};
+use crate::history::{HistoryLimits, HistoryPost, ImageRecord, PrintRecord, QuotaRecord};
 use crate::idle::{AWAKE_NAMES_SAID, AwakeBy};
 use crate::track::{SimTrack, TrackRole, TrackState, TrackTable};
 use t3dd_base::TickIndex;
@@ -322,6 +322,9 @@ in_words! {
         pub max_step_ticks_asked: Option<u32>,
         /// `frame.lockstep.substeps` as asked; none: the rule `auto`.
         pub lockstep_substeps_asked: Option<u32>,
+        /// `frame.sim.step_mode` as asked, beside the step mode in effect, which is fixed in
+        /// `lockstep`; none: the step mode the track was added with.
+        pub step_mode_asked: Option<StepMode>,
     }
 }
 
@@ -334,6 +337,7 @@ impl TrackAsked {
             max_pending_ticks_asked: clock.max_pending_ticks,
             max_step_ticks_asked: clock.max_step_ticks,
             lockstep_substeps_asked: clock.lockstep_substeps,
+            step_mode_asked: clock.step_mode,
         }
     }
 }
@@ -1021,6 +1025,9 @@ struct BoardShared {
     image_history: OnceLock<Arc<OnceTable<Arc<HistoryPost<ImageRecord>>>>>,
     /// The boxes of the history of the quotas of the tracks, given with those of the tracks.
     quota_history: OnceLock<Arc<OnceTable<Arc<HistoryPost<QuotaRecord>>>>>,
+    /// The boxes of the history of the fingerprints of the tracks, given with those of the
+    /// tracks.
+    print_history: OnceLock<Arc<OnceTable<Arc<HistoryPost<PrintRecord>>>>>,
     /// The limits of every read of the history, given with the boxes.
     history_limits: OnceLock<Arc<HistoryLimits>>,
     /// The records of tracks the board built: what proves a track not touched costs no record.
@@ -1114,6 +1121,16 @@ impl StatusReader {
     pub(crate) fn quota_history(&self, track: TrackId) -> Option<&HistoryPost<QuotaRecord>> {
         self.shared
             .quota_history
+            .get()?
+            .get(usize::from(track.to_raw()))
+            .map(|post| &**post)
+    }
+
+    /// The box of the history of the fingerprints of the track numbered `track`, once a track
+    /// was born there.
+    pub(crate) fn print_history(&self, track: TrackId) -> Option<&HistoryPost<PrintRecord>> {
+        self.shared
+            .print_history
             .get()?
             .get(usize::from(track.to_raw()))
             .map(|post| &**post)
@@ -1453,6 +1470,7 @@ impl StatusBoard {
             history: OnceLock::new(),
             image_history: OnceLock::new(),
             quota_history: OnceLock::new(),
+            print_history: OnceLock::new(),
             history_limits: OnceLock::new(),
             #[cfg(test)]
             built: AtomicU64::new(0),
@@ -1578,19 +1596,22 @@ impl StatusBoard {
     }
 
     /// Reads the history of the tracks of the conductor through `history`, that of the images
-    /// of its stages through `images` and that of the quotas of its tracks through `quotas`,
-    /// each read taking `limits`, when the board is set on it, off the frame.
+    /// of its stages through `images`, that of the quotas of its tracks through `quotas` and that
+    /// of the fingerprints of their worlds through `prints`, each read taking `limits`, when the
+    /// board is set on it, off the frame.
     pub(crate) fn read_history(
         &mut self,
         history: Arc<OnceTable<Arc<HistoryPost>>>,
         images: Arc<OnceTable<Arc<HistoryPost<ImageRecord>>>>,
         quotas: Arc<OnceTable<Arc<HistoryPost<QuotaRecord>>>>,
+        prints: Arc<OnceTable<Arc<HistoryPost<PrintRecord>>>>,
         limits: Arc<HistoryLimits>,
     ) {
         // Set once: the board is set on one conductor, once, and never given back.
         let _ = self.shared.history.set(history);
         let _ = self.shared.image_history.set(images);
         let _ = self.shared.quota_history.set(quotas);
+        let _ = self.shared.print_history.set(prints);
         let _ = self.shared.history_limits.set(limits);
     }
 

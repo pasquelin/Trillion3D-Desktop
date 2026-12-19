@@ -10,12 +10,13 @@ use t3dd_base::{HostKind, HostProfile, Rate};
 use t3dd_frame::settings::{
     FAMILY_KEYS, FrameCadenceSettings, FrameChannelSettings, FrameClockSourceSettings,
     FrameCommandSettings, FrameConsumerSettings, FrameFamilyBudgets, FrameFamilySettings,
-    FrameHistorySettings, FrameIdleSettings, FrameInterpolationBlendSettings,
-    FrameInterpolationSettings, FrameLockstepSettings, FrameMailboxSettings, FrameOutputSettings,
-    FramePacingSettings, FramePipelineSettings, FramePublishProbeSettings, FramePublishSettings,
-    FrameReloadSettings, FrameRunSettings, FrameServiceSettings, FrameSimSettings,
-    FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings, FrameWaitHelperSettings,
-    FrameWaitSettings, OutputBoardSettings, SETS_TO_RUN, SETTING_SETS, declare_sets_to_show,
+    FrameFingerprintSettings, FrameHistorySettings, FrameIdleSettings,
+    FrameInterpolationBlendSettings, FrameInterpolationSettings, FrameLockstepSettings,
+    FrameMailboxSettings, FrameOutputRateSettings, FrameOutputSettings, FramePacingSettings,
+    FramePipelineSettings, FramePublishProbeSettings, FramePublishSettings, FrameReloadSettings,
+    FrameRunSettings, FrameServiceSettings, FrameSimSettings, FrameTimeSettings,
+    FrameTracksSettings, FrameVariableStepSettings, FrameWaitHelperSettings, FrameWaitSettings,
+    OutputBoardSettings, SETS_TO_RUN, SETTING_SETS, declare_sets_to_show,
 };
 use t3dd_settings::SettingSetDecl;
 use t3dd_settings::{Address, Lookup, Scope, SettingValue, SettingsBuilder, SettingsRegistry};
@@ -223,7 +224,7 @@ macro_rules! typed {
 }
 
 /// Every set the crate declares, with the name of its type.
-const TYPED: [(&SettingSetDecl, &str); 28] = typed!(
+const TYPED: [(&SettingSetDecl, &str); 30] = typed!(
     FrameTimeSettings,
     FrameTracksSettings,
     FramePipelineSettings,
@@ -246,27 +247,23 @@ const TYPED: [(&SettingSetDecl, &str); 28] = typed!(
     FrameInterpolationSettings,
     FrameInterpolationBlendSettings,
     FrameCadenceSettings,
+    FrameOutputRateSettings,
     FrameWaitHelperSettings,
     FrameConsumerSettings,
     FrameChannelSettings,
     FrameCommandSettings,
     FrameHistorySettings,
+    FrameFingerprintSettings,
     FrameRunSettings,
 );
 
 /// The sets that stay in `SETS_TO_RUN` before code reads them, each with the work that will
 /// read it (`docs/design/frame.md` amendment 69 point 6, option (a) decided by the driving agent
 /// on 2026-12-17: the window of settings of the editor shows them through its host until then).
-const READ_LATER: [(&SettingSetDecl, &str); 2] = [
-    (
-        FrameInterpolationBlendSettings::DECL,
-        "frame-calage-images, which wires the blend of a stage",
-    ),
-    (
-        FramePublishProbeSettings::DECL,
-        "demarrage-etalonnage, which runs the probe of the copies at start",
-    ),
-];
+const READ_LATER: [(&SettingSetDecl, &str); 1] = [(
+    FramePublishProbeSettings::DECL,
+    "demarrage-etalonnage, which runs the probe of the copies at start",
+)];
 
 /// The name of the type of `set`, as its readers write it.
 fn type_word(set: &SettingSetDecl) -> &'static str {
@@ -319,7 +316,8 @@ fn shipped_code(text: &str) -> String {
 }
 
 /// The code the build runs of every reader of the settings `frame.*`: this crate, but for where
-/// its sets are declared, and the facade, which reads the sets of its host.
+/// its sets are declared; the facade, which reads the sets of its host; and the example of P1,
+/// whose stage of trial reads the cadence of its scope (`frame.output.rate_hz`, spec 343).
 fn readers_code() -> Result<Vec<(PathBuf, String)>, std::io::Error> {
     let crate_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let declared = crate_root.join("src").join("settings");
@@ -327,6 +325,12 @@ fn readers_code() -> Result<Vec<(PathBuf, String)>, std::io::Error> {
     for folder in [
         crate_root.join("src"),
         crate_root.join("..").join("t3dd_engine").join("src"),
+        crate_root
+            .join("..")
+            .join("..")
+            .join("examples")
+            .join("p1-simulation")
+            .join("src"),
     ] {
         for path in rust_files(&folder)? {
             if path.starts_with(&declared) || test_file(&path, &folder) {

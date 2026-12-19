@@ -482,6 +482,7 @@ fn records_read_back_as_written() {
             max_pending_ticks_asked: Some(134),
             max_step_ticks_asked: Some(135),
             lockstep_substeps_asked: Some(136),
+            step_mode_asked: Some(crate::clock::StepMode::Variable),
         },
         awake: TrackAwake::of(&awake_by(17, &[137, 138, 139])),
         failed: [140, 141],
@@ -697,7 +698,7 @@ fn records_read_back_as_written() {
         ..conductor
     }]);
     // Each record keeps as many words as when its words were written field by field; a track,
-    // three more since, those of its hold, then five for the values asked of its clock, nine
+    // three more since, those of its hold, then six for the values asked of its clock, nine
     // for the systems that keep it awake, one for the step its control began at, two for
     // its lots that failed, one for the step the steps of its last control ended at and one for
     // its lots of service that failed in a row; a stage, one more since, its name, then one for its images that
@@ -710,7 +711,7 @@ fn records_read_back_as_written() {
             ViewRecord::WORDS,
             ConductorRecord::WORDS
         ],
-        [59, 22, 4, 49]
+        [60, 22, 4, 49]
     );
 }
 

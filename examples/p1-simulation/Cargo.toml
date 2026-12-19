@@ -24,11 +24,14 @@ definition = "world_demo::MODULE"
 # P1-lots.md §3.3): the facade and the contract of the modules, the allocator its generated list
 # installs, the world (`world_demo`), the loop and its output stages (`output_stage`), the
 # commands, the settings, the reflection, the maths of the moves of the world and the journal
-# (what the stop of the module of the game says). The module `link` is taken with the mark `test`:
+# (what the stop of the module of the game says); the graph of the image of the stage of trial
+# (`t3dd_tasks`) and the lock-free queues and the content hash of its fingerprints
+# (`t3dd_collections`). The module `link` is taken with the mark `test`:
 # present in a build for development and in the output "test", absent from "production".
 [dependencies]
 t3dd_alloc = { path = "../../crates/t3dd_alloc" }
 t3dd_base = { path = "../../crates/t3dd_base" }
+t3dd_collections = { path = "../../crates/t3dd_collections" }
 t3dd_command = { path = "../../crates/t3dd_command" }
 t3dd_ecs = { path = "../../crates/t3dd_ecs" }
 t3dd_engine = { path = "../../crates/t3dd_engine" }
@@ -39,6 +42,7 @@ t3dd_math = { path = "../../crates/t3dd_math" }
 t3dd_module = { path = "../../crates/t3dd_module" }
 t3dd_reflect = { path = "../../crates/t3dd_reflect" }
 t3dd_settings = { path = "../../crates/t3dd_settings" }
+t3dd_tasks = { path = "../../crates/t3dd_tasks" }
 
 # For the tests only: the allocator that counts every allocation of the process (criterion C-2,
 # `tests/alloc_frame.rs`), the probe that names a task that allocates (`tests/alloc_per_task.rs`),
