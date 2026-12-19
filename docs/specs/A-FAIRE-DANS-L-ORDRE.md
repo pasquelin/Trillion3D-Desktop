@@ -214,12 +214,12 @@
 - [ ] [`audio`](P6-monde-animation-audio-terrain-foules-film/020-audio) — spec `010-…` **RELUE** ; écarts du validateur global corrigés
 - [ ] [`particules`](P6-monde-animation-audio-terrain-foules-film/026-particules) — spec `011-…` **RELUE** ; écarts du validateur global corrigés
 - [ ] [`terrain-et-vegetation`](P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation) — spec `020-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`sequenceur-et-film`](P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation) — spec `006-…` **RELUE** ; la navigation en sort (DEC-357), dossier à renommer
+- [x] [`sequenceur-et-film`](P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation) — spec `006-…` **RELUE** ; la navigation en sort (DEC-357), dossier à renommer — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 - [ ] `monde-ouvert` — neuf (DEC-360) ; crate `t3dd_world` ; à faire
 - [ ] `pnj-navigation-et-foules` — neuf (DEC-357, DEC-360) ; à faire
 ### P7
 - [ ] [`jeu-livre`](P7-code-de-jeu/023-jeu-livre-au-joueur) — spec `025-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`code-de-jeu`](P7-code-de-jeu/029-script-et-code-de-jeu) — spec `006-…` **RELUE**
+- [x] [`code-de-jeu`](P7-code-de-jeu/029-script-et-code-de-jeu) — spec `006-…` **RELUE** — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 ### P8
 - [ ] [`outils-de-debogage`](P8-editeur-complet-export-web-et-ia/365-outils-de-debogage) — étude d'Unreal faite (`004-…`), réponses DEC-364 ; recherche à faire
 - [ ] [`travail-en-equipe`](P8-editeur-complet-export-web-et-ia/366-travail-en-equipe) — étude seulement ; avant P10 (DEC-355)
