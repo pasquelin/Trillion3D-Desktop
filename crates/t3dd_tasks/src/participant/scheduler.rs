@@ -2064,7 +2064,7 @@ impl Scheduler {
         post_to_inbox(
             &self.shared,
             to.place,
-            Some(to.attachment),
+            Some(to.attachment.get()),
             PooledTask::Fixed { kind, payload },
             band,
         )

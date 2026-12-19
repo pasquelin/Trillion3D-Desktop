@@ -72,6 +72,9 @@ const NOT_CANCELLED: u64 = 0;
 /// bits above hold the low bits of the generation waited for.
 const WAITER_PARTICIPANT_BITS: u32 = 32;
 
+/// The low bits of a mark of a waiter: its participant, plus one.
+const WAITER_PARTICIPANT_MASK: u64 = (1_u64 << WAITER_PARTICIPANT_BITS) - 1;
+
 /// The mark a participant writes to wait for the task of `generation`: its generation tells a
 /// mark left by a waiter of an older task of the slot from the mark of a true waiter.
 #[inline]
@@ -83,14 +86,13 @@ fn waiter_mark(generation: u64, participant: usize) -> u64 {
 /// Whether the mark `mark` waits for the task of `generation`.
 #[inline]
 fn waits_for(mark: u64, generation: u64) -> bool {
-    mark >> WAITER_PARTICIPANT_BITS
-        == (generation << WAITER_PARTICIPANT_BITS) >> WAITER_PARTICIPANT_BITS
+    mark >> WAITER_PARTICIPANT_BITS == generation & WAITER_PARTICIPANT_MASK
 }
 
 /// The participant a mark names, if the mark names one.
 #[inline]
 fn waiter_participant(mark: u64) -> Option<usize> {
-    let participant = mark & ((1_u64 << WAITER_PARTICIPANT_BITS) - 1);
+    let participant = mark & WAITER_PARTICIPANT_MASK;
     usize::try_from(participant.checked_sub(1)?).ok()
 }
 

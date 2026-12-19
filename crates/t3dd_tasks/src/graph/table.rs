@@ -624,7 +624,7 @@ impl GraphRuntime {
         let Some(old) = old else {
             return Ok(None);
         };
-        self.unkeep_inbox(&old);
+        self.unkeep_bound(&old.bound);
         self.keep_stacks(&old);
         if gives_back {
             // Given back, the slot keeps nothing of it: the body goes to the retired ones whole.
@@ -678,7 +678,7 @@ impl GraphRuntime {
         if replaces && !self.reserve_retirement() {
             return Err((GraphError::RetiredFull, body));
         }
-        if !self.keep_inbox(shared, &body, cell.as_deref()) {
+        if !self.keep_bound(shared, &body.bound, cell.as_deref().map(|old| &*old.bound)) {
             if replaces {
                 self.retired_taken.fetch_sub(1, Ordering::AcqRel);
             }
@@ -691,7 +691,7 @@ impl GraphRuntime {
         drop(cell);
         state.version.fetch_add(1, Ordering::AcqRel);
         if let Some(old) = old {
-            self.unkeep_inbox(&old);
+            self.unkeep_bound(&old.bound);
             self.keep_stacks(&old);
             self.retire(shared, old);
         }
@@ -723,16 +723,12 @@ impl GraphRuntime {
         busy
     }
 
-    /// Keeps the places of the inboxes the bound nodes of `new` need, net of `old`: refused
-    /// when an inbox is too small or missing (`task.inbox_too_small`).
-    fn keep_inbox(&self, shared: &Shared, new: &GraphBody, old: Option<&GraphBody>) -> bool {
-        self.keep_bound(shared, &new.bound, old.map(|old| &*old.bound))
-    }
-
-    /// Keeps, for each `(place, band, count)` of `bound`, `count` places of the inbox of that
-    /// place and band, net of what `old` kept there: each by one exchange that reads and adds
-    /// at once, so that two installations led at once never promise the same places. Refused,
-    /// the places kept by this call are given back.
+    /// Keeps the places of the inboxes the bound nodes of a body need: for each
+    /// `(place, band, count)` of `bound`, `count` places of the inbox of that place and band,
+    /// net of what `old` kept there, each by one exchange that reads and adds at once, so that
+    /// two installations led at once never promise the same places. Refused when an inbox is
+    /// too small or missing (`task.inbox_too_small`): the places kept by this call are given
+    /// back.
     fn keep_bound(
         &self,
         shared: &Shared,
@@ -775,12 +771,7 @@ impl GraphRuntime {
         true
     }
 
-    /// Gives back the places the bound nodes of `old` kept.
-    fn unkeep_inbox(&self, old: &GraphBody) {
-        self.unkeep_bound(&old.bound);
-    }
-
-    /// Gives back the places `bound` kept.
+    /// Gives back the places `bound` kept (the bound nodes of a body replaced or given back).
     fn unkeep_bound(&self, bound: &[(usize, Band, u32)]) {
         for &(place, band, count) in bound {
             if let Some(kept) = self.kept_inbox.get(place * Band::COUNT + band.rank()) {

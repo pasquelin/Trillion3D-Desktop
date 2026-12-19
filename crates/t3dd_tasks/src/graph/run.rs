@@ -1272,7 +1272,7 @@ impl<'a> Exec<'a> {
         let code = match push_to_inbox(
             self.shared,
             thread.place,
-            Some(thread.attachment),
+            Some(thread.attachment.get()),
             bits,
             band,
         ) {
@@ -1546,6 +1546,7 @@ impl<'a> Exec<'a> {
         }
         let input = &self.state.input;
         run.input_readers.fetch_add(1, Ordering::AcqRel);
+        let mut wait = crate::atomics::Backoff::default();
         let taken = loop {
             if let Some(taken) = input.pop() {
                 break Some(taken);
@@ -1555,21 +1556,20 @@ impl<'a> Exec<'a> {
             if run.input_readers.load(Ordering::Acquire) <= 1 {
                 break input.pop();
             }
-            core::hint::spin_loop();
+            wait.snooze();
         };
-        let Some(taken) = taken else {
-            run.input_readers.fetch_sub(1, Ordering::AcqRel);
-            return 0;
-        };
-        // A mark that panics reads 0; its stack, not reported, is let go.
-        let step =
-            std::panic::catch_unwind(AssertUnwindSafe(|| taken.step_mark())).unwrap_or_else(|_| {
-                drop(crate::diagnostics::take_panic_stack());
-                0
-            });
-        if let Err(back) = input.push(taken) {
-            drop(back);
-        }
+        let step = taken.map_or(0, |taken| {
+            // A mark that panics reads 0; its stack, not reported, is let go.
+            let step = std::panic::catch_unwind(AssertUnwindSafe(|| taken.step_mark()))
+                .unwrap_or_else(|_| {
+                    drop(crate::diagnostics::take_panic_stack());
+                    0
+                });
+            if let Err(back) = input.push(taken) {
+                drop(back);
+            }
+            step
+        });
         run.input_readers.fetch_sub(1, Ordering::AcqRel);
         step
     }

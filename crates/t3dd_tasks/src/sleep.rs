@@ -1053,23 +1053,23 @@ pub(crate) fn calibrate_on_threads_of_its_own(shared: &std::sync::Arc<Shared>) {
     }
     if let Ok(ponger) = ponger_thread.recv() {
         let pinger = {
-            let shared = std::sync::Arc::clone(shared);
             let end = ended.clone();
             // Falls with the body, run to its end, unwound by a panic, or dropped unrun by the
             // provider: the ponger is told the calibration is done, and ends.
             let release = PongerRelease {
-                shared: std::sync::Arc::clone(&shared),
-                ponger: ponger.clone(),
+                shared: std::sync::Arc::clone(shared),
+                ponger,
             };
             Box::new(move || {
                 let _end = end;
-                let _release = release;
+                // Taken whole into the body: it falls there, before `_end`.
+                let release = release;
                 let _class = t3dd_topology::apply_class_to_current_thread(class);
                 let _set = pinger_thread.set(std::thread::current());
-                let rules = &shared.rules;
+                let rules = &release.shared.rules;
                 calibrate_as_pinger(
-                    &shared,
-                    &|| ponger.unpark(),
+                    &release.shared,
+                    &|| release.ponger.unpark(),
                     rules.round_trips,
                     rules.max_dispersion,
                     rules.fallback_percentile,

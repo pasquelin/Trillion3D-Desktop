@@ -56,8 +56,9 @@ pub enum AttachedRole {
 pub struct AttachedId {
     /// Its place among the participants.
     pub(crate) place: usize,
-    /// The number of its attachment (`Shared::attachments`).
-    pub(crate) attachment: u64,
+    /// The number of its attachment (`Shared::attachments`), never 0: an `Option` of it takes
+    /// no more room.
+    pub(crate) attachment: NonZeroU64,
 }
 
 impl AttachedId {
@@ -569,10 +570,9 @@ impl AttachedThread {
 
     /// Its place of participant, when it runs tasks.
     pub fn id(&self) -> Option<AttachedId> {
-        self.place.map(|place| AttachedId {
-            place,
-            attachment: self.attachment,
-        })
+        self.place
+            .zip(NonZeroU64::new(self.attachment))
+            .map(|(place, attachment)| AttachedId { place, attachment })
     }
 
     /// Takes the turns of spinning of its scheduler again when they moved since it took them
