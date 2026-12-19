@@ -5688,72 +5688,74 @@ mod tests {
         Ok(())
     }
 
-    /// The bytes a trim that walks every store of columns gives back.
-    fn given_by_a_walk(world: &mut World) -> Result<u64, EcsError> {
-        let mut report = t3dd_alloc::TrimReport::new();
-        world.trim(t3dd_alloc::TrimScope::Pools, &mut report)?;
-        Ok(report.total_bytes())
-    }
-
     /// The trim of node S5 after any run of the nodes of the step `trim`, drawn: one node or
     /// another, some twice, some never, the reserve changed, rows made and destroyed, in any
-    /// order. The model is a trim that walks every store: after S5 it finds nothing, so no chunk
-    /// is ever kept. And S5 walks no store again once every node ended its own with nothing
-    /// changed since.
+    /// order. The model is a twin of the world that plays the same changes and no node, trimmed
+    /// by a walk of every store: the world never holds more than it after S5, so no chunk is kept
+    /// (it may hold less: a node gave back what a reserve raised since would have kept).
+    /// And S5 walks no store again once every node ended its own with nothing changed since.
     #[test]
     fn the_trim_after_the_nodes_keeps_no_chunk_whatever_came_before() -> Result<(), EcsError> {
-        // Fixed (structure): the rounds drawn, and the operations of each.
-        const ROUNDS: usize = 200;
+        // Fixed (structure): the rounds drawn, and the most operations of each.
+        const ROUNDS: usize = 300;
         const OPERATIONS: u64 = 8;
+        // Rows of two chunks and more, so that a reserve of one leaves some to give back.
+        const ROWS: u64 = 12_000;
         let mut seed = 7;
         let mut draw = |most: u64| t3dd_base::mix::next(&mut seed) % most;
-        let mut world = move_world()?;
-        let mut rules = *world.rules();
-        rules.facts.returns_to_system = true;
-        world.apply_rules(&rules)?;
-        assert!(world.rules().facts.returns_to_system);
-        let keys: Vec<_> = [Spot::DECL, Weight::DECL]
-            .iter()
-            .filter_map(|decl| world.types().key_of_decl(decl))
-            .collect();
+        let set_reserve = |world: &mut World, reserve: u32| {
+            let mut rules = *world.rules();
+            rules.facts.returns_to_system = true;
+            rules.chunk_spare_per_column = reserve;
+            world.apply_rules(&rules).map(drop)
+        };
+        let (mut world, mut twin) = (move_world()?, move_world()?);
+        let mut alive: Vec<(EntityHandle, EntityHandle)> = Vec::new();
         let walks = |world: &World| world.cells.stores.trim_walks.load(Ordering::Relaxed);
-        let mut skipped = 0_u32;
-        let mut given = 0_u64;
-        for _ in 0..ROUNDS {
+        let (mut left, mut given) = (0_u32, 0_u64);
+        for world in [&mut world, &mut twin] {
+            set_reserve(world, 0)?;
+        }
+        for round in 0..ROUNDS {
             for _ in 0..draw(OPERATIONS) {
                 let keep = world.rules().chunk_spare_per_column;
-                match draw(5) {
+                let keys: Vec<_> = world
+                    .types()
+                    .keys()
+                    .filter(|&key| world.cells.stores.has_store(key))
+                    .collect();
+                match draw(6) {
                     0 => {
-                        let rows = draw(3000);
-                        let made = (0..rows)
-                            .map(|_| {
-                                world.create_now(&mut ReflectedValues(&[
-                                    (Spot::DECL, &Spot(1.0)),
-                                    (Weight::DECL, &Weight(1)),
-                                ]))
-                            })
-                            .collect::<Result<Vec<_>, _>>()?;
-                        for entity in made {
-                            world.destroy_now(entity)?;
+                        for _ in 0..draw(ROWS) {
+                            let make = |world: &mut World| {
+                                world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(1.0))]))
+                            };
+                            alive.push((make(&mut world)?, make(&mut twin)?));
                         }
                     }
                     1 => {
-                        let mut rules = *world.rules();
-                        rules.chunk_spare_per_column = u32::from(draw(2) == 0);
-                        world.apply_rules(&rules)?;
-                    }
-                    2 => {
-                        for key in world.types().keys().collect::<Vec<_>>() {
-                            if world.cells.stores.has_store(key) {
-                                world.cells.stores.trim_store(key, keep)?;
-                            }
+                        for (here, there) in alive.drain(..) {
+                            world.destroy_now(here)?;
+                            twin.destroy_now(there)?;
                         }
                     }
-                    at => {
-                        // The same node again and again: it ends its own store, no other.
-                        let key = keys[if at == 3 { 0 } else { 1 }];
+                    2 => {
+                        let reserve = u32::from(draw(2) == 0);
+                        set_reserve(&mut world, reserve)?;
+                        set_reserve(&mut twin, reserve)?;
+                    }
+                    3 => {
+                        // One node alone, as a lot cut or played again runs it.
+                        let key = keys[usize::try_from(draw(64)).unwrap_or(0) % keys.len()];
                         if world.cells.stores.spare_or_ended(key, keep)? {
                             world.cells.stores.trim_store(key, keep)?;
+                        }
+                    }
+                    _ => {
+                        for key in keys {
+                            if world.cells.stores.spare_or_ended(key, keep)? {
+                                world.cells.stores.trim_store(key, keep)?;
+                            }
                         }
                     }
                 }
@@ -5761,15 +5763,18 @@ mod tests {
             let before = walks(&world);
             let mut report = t3dd_alloc::TrimReport::new();
             world.trim_after_store_nodes(t3dd_alloc::TrimScope::Pools, &mut report)?;
-            skipped += u32::from(walks(&world) == before);
-            given += report.total_bytes();
-            assert_eq!(given_by_a_walk(&mut world)?, 0, "a chunk kept");
+            left += u32::from(walks(&world) == before);
+            let mut walked = t3dd_alloc::TrimReport::new();
+            twin.trim(t3dd_alloc::TrimScope::Pools, &mut walked)?;
+            given += walked.total_bytes();
+            let held = [&world, &twin].map(|world| world.cells.stores.resident_bytes());
+            assert!(
+                held[0] <= held[1],
+                "chunks kept after the round {round}: {held:?}"
+            );
         }
-        assert!(given > 0, "S5 gave chunks back at least once");
-        assert!(
-            skipped > 0,
-            "S5 left the columns to the nodes at least once"
-        );
+        assert!(given > 0, "a walk gave chunks back at least once");
+        assert!(left > 0, "S5 left the columns to the nodes at least once");
         Ok(())
     }
 
