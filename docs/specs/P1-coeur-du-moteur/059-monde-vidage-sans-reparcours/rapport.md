@@ -26,6 +26,7 @@
 | Les docs de `t3dd_ecs` disent le drapeau que pose le conducteur. | Les commentaires de `entity/world.rs` et de `deferred/nodes.rs` sont corrigés. | Relecture de la conformité. |
 | Le point 31.19 de la spec du monde renvoie à la spec de la boucle. | Le renvoi est écrit. Le texte du point dit la règle du nombre de vidages finis (accord du mainteneur). | Relecture de la conformité. |
 | Aucun magasin parcouru deux fois par un vidage. | Un compteur d'essai (`trim_walks`) compte les parcours de colonnes. | `the_trim_after_the_nodes_walks_no_store_again` |
+| Un lot où une partie des nœuds seulement finit ne laisse aucun bloc gardé. | S5 compte les magasins finis ; le compte est incomplet, il parcourt chaque magasin. | `the_trim_after_a_lot_with_part_of_the_nodes_walks_the_columns` |
 | Un essai compte les magasins parcourus par un vidage demandé à S5. | Le banc d'essai de `t3dd_frame` lance un vidage de S5 et lit le compteur. | `a_trim_at_service_walks_each_store_once` |
 
 Fichiers du lot : `crates/t3dd_ecs/src/entity/world.rs`, `deferred/nodes.rs`, `storage/mod.rs`, `test_support.rs`, `tests/l5_world/graph.rs`, `crates/t3dd_frame/src/service/nodes.rs`, `tests/trim_at_service.rs`, les deux pages d'aide `docs/help/en/` et les renvois des specs de la boucle et du monde.
@@ -42,7 +43,8 @@ Fichiers du lot : `crates/t3dd_ecs/src/entity/world.rs`, `deferred/nodes.rs`, `s
   - `the_trim_after_a_lot_without_the_nodes_walks_the_columns` : un lot sans les nœuds donne un parcours entier.
   - `the_count_of_the_nodes_serves_one_trim` : un second vidage ne réutilise pas le nombre.
   - `the_trim_after_the_nodes_walks_the_columns_without_the_request` : sans demande, le vidage parcourt les colonnes.
-  - Un lot en échec et un second vidage ont aussi leurs essais (`d4f827317`).
+  - `the_trim_after_a_lot_without_the_nodes_walks_the_columns` (`LotBefore::Failed`) : un lot en échec donne un parcours entier.
+  - `the_trim_after_a_lot_with_part_of_the_nodes_walks_the_columns` : un lot où un seul nœud tourne donne un parcours entier.
 
 ## 4. Mesures face aux critères
 

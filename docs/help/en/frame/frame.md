@@ -599,10 +599,10 @@ step or an image, and never on the thread of the loop: everything below runs on 
   world still changes while it is bound.
 - **The rest of the world** (queues, lists, the log, the resources, the pages of the keyed
   stores and of the links, the index), by `World::trim_after_store_nodes`. It does not walk
-  the stores of columns again when their nodes just ran in the same lot: each store is walked
-  once per trim. Where the nodes do not run (memory given back never returns to the system, or
-  a graph of service without them), it walks the stores of columns itself and gives back what
-  passes the memory budget.
+  the stores of columns again when each of their nodes ended its store in the same lot: each
+  store is walked once per trim. Where the nodes do not run (memory given back never returns to
+  the system, a graph of service without them, or a lot that failed before every node ended its
+  store), it walks the stores of columns itself and gives back what passes the memory budget.
 - **The free slots of its ring.** The lanes of a slot keep the room of the largest lot they
   held. A trim keeps `frame.pipeline.trim_keep_permille` thousandths of the need of the last lot
   of each free slot and gives the rest back (1 000 by default: a lot of the same size allocates
