@@ -63,6 +63,8 @@ struct Drained {
     /// The drain read the end of the thread with the clearing of its mark: no record and no
     /// loss can come any more.
     ended: bool,
+    /// The records the ring was cut down by and that no drain gave it yet, 0 for a whole ring.
+    missing: u32,
 }
 
 /// The next record of a ring, for the merge: ordered by instant, then by ring.
@@ -217,7 +219,8 @@ pub(crate) fn file_request_waits() -> bool {
 /// each ring that lost records. A task of the service band, never in a frame; returns at once
 /// when another drain is at work, and waits only for the rings a thread being registered gives
 /// back. Allocates nothing in steady state: the history is made at
-/// the first drain, a site enters its table at its first record, a ring at its first drain.
+/// the first drain, a site enters its table at its first record, a ring at its first drain,
+/// and the rest of a ring cut down once, when the budget has room.
 pub fn drain() -> DrainReport {
     let Some((mut state, _turn)) = take_drain_turn(&DRAIN_TURN, &SERVICE) else {
         return DrainReport {
@@ -242,7 +245,8 @@ fn take_drain_turn<'a, S>(
 
 /// Gives back the rings of ended threads that are empty, their losses said: a thread being
 /// registered asks it when the budget of the rings is reached. Moves no record, so calls no
-/// observer and writes no file; never waits: with a drain at work, that drain gives them back.
+/// observer and writes no file; never waits: with a drain at work, that drain gives them back,
+/// and the next makes whole the ring cut down meanwhile.
 pub(crate) fn give_back_ended_rings() {
     if let Some(mut state) = SERVICE.try_locked() {
         state.give_back_ended_rings();
@@ -343,6 +347,17 @@ impl ServiceState {
                 report.rings_released += 1;
             }
         }
+        // The bytes of the rings given back make whole the rings cut down at the birth of their
+        // threads, each when all that it misses fits in the budget.
+        for (at, slot) in rings.iter_mut().enumerate() {
+            if let (Some(ring), Some(entry)) = (slot.as_mut(), RINGS.get(at))
+                && ring.missing != 0
+                && !ring.ended
+                && entry.complete(ring.missing)
+            {
+                ring.missing = 0;
+            }
+        }
         if out.store_gap(NO_THREAD, take_unattributed_lost(), cut) {
             report.gaps += 1;
         }
@@ -366,6 +381,7 @@ impl ServiceState {
                     consumer,
                     thread: entry.thread(),
                     ended: false,
+                    missing: entry.missing(),
                 });
             }
         }
