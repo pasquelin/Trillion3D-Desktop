@@ -382,8 +382,10 @@ enum Shape {
         item_kind: ValueKind,
         /// The items the document gave.
         next: usize,
-        /// The items the list holds: those accepted.
+        /// The items the list holds: those accepted, and the one under way.
         written: usize,
+        /// Whether the item under way is one of them: refused, it leaves the list.
+        counted: bool,
         fixed: Option<usize>,
         /// Whether an item past the count was refused already.
         overflowed: bool,
@@ -466,40 +468,57 @@ enum Undo {
     },
 }
 
-/// Where a held value goes: assigned at a path, or added at the end of a list.
-#[derive(Clone, Copy)]
+/// Where a held time code is.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
-    Set(FieldPath, u32),
-    Push(FieldPath, u32),
+    /// Not written yet: assigned at its path, `peel` optional values entered; refused, the
+    /// optional value filled for it, `filled` entered to reach it, is emptied again.
+    Field { peel: u32, filled: Option<u32> },
+    /// Already an item of a list, so that the places of the items after it are known: taken
+    /// out again if it does not fit.
+    Item,
 }
 
-/// A time code whose format is a neighbor field, a field or an item of a list field of the
-/// composite at `frame`, kept until that composite ends: checked and written then.
+/// A time code whose format is a neighbor field, in the field `rank` of the composite at
+/// `frame`, alone or in lists, arrays and optional values at any depth: checked when that
+/// composite ends, its format then known.
 #[derive(Clone, Copy)]
 struct HeldTimecode {
     frame: usize,
     rank: usize,
     place: Place,
-    /// The path its error names.
+    /// Where it is, which its error names.
     path: FieldPath,
     timecode: Timecode,
     drop_frame: bool,
     span: TextSpan,
 }
 
-/// An array or a list of time codes accepted but for them: its items wait for the end of the
-/// composite at `frame`. An array one of whose time codes does not fit its format then, or a
-/// list that those that fit leave below its minimum, is put back as it was.
+impl HeldTimecode {
+    /// Whether it names an image of `format`; any does of a field without one.
+    fn fits(&self, format: Option<TimecodeFormat>) -> bool {
+        format.is_none_or(|format| timecode_fits(self.timecode, self.drop_frame, format))
+    }
+}
+
+/// An array or a list, the value of a field of the composite at `frame`, accepted but for the
+/// time codes it holds at any depth. At the end of that composite, each that does not fit is
+/// refused as any item is: it leaves the list that holds it, and an array that holds it is
+/// refused with it.
 struct HeldList {
     frame: usize,
     /// Its time codes, by rank among those held: those held before them outlive them.
     held: Range<usize>,
-    /// Its least count of time codes that fit, and the length it fails below it; an array
-    /// needs them all, and the error of the time code refused says it alone.
-    least: usize,
+    /// The steps of its path, and those of the innermost list that grows around the time
+    /// codes: an item of that list is what leaves. `None` when all are arrays: the value is
+    /// then put back whole.
+    steps: usize,
+    leaves: Option<usize>,
+    /// Its count of items, and the length it fails when those that leave make it too short.
+    count: usize,
     length: Option<LengthRange>,
-    /// The path its error names, and the span of the list.
-    error_path: FieldPath,
+    /// Its path and its span.
+    path: FieldPath,
     span: TextSpan,
     undo: Undo,
 }
@@ -782,13 +801,41 @@ impl ReaderStacks {
         }
     }
 
-    /// Whether the time codes of `list` that fit `format` are too few: it is put back.
+    /// The items that leave `list` under `format`, one per item whatever the time codes it
+    /// holds that do not fit; the whole list is one when none of them can leave.
+    fn leaving(&self, list: &HeldList, format: Option<TimecodeFormat>) -> usize {
+        let kept = list.leaves.unwrap_or(list.steps);
+        let mut last: Option<FieldPath> = None;
+        let mut count = 0;
+        for held in self.held_of(list) {
+            if !held.fits(format) && last.is_none_or(|last| !same_steps(&last, &held.path, kept)) {
+                last = Some(held.path);
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// The time codes of `list`.
+    fn held_of(&self, list: &HeldList) -> &[HeldTimecode] {
+        self.held_timecodes
+            .get(list.held.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether `list` is refused whole under `format`: an array that holds a time code that
+    /// does not fit, or a list left too short.
     fn is_put_back(&self, list: &HeldList, format: Option<TimecodeFormat>) -> bool {
-        let held = self.held_timecodes.get(list.held.clone());
-        let fitting = held.unwrap_or_default().iter().filter(|held| {
-            format.is_none_or(|format| timecode_fits(held.timecode, held.drop_frame, format))
+        let leaving = match list.leaves {
+            None => return self.leaving(list, format) > 0,
+            // The items of a list further in leave the count of this one as it is.
+            Some(steps) if steps > list.steps + 1 => 0,
+            Some(_) => self.leaving(list, format),
+        };
+        let least = list.length.map_or(0, |length| {
+            usize::try_from(length.min).unwrap_or(usize::MAX)
         });
-        fitting.count() < list.least
+        leaving > 0 && list.count - leaving < least
     }
 
     /// Drops the held lists from the `from`-th on, their copies kept for the next values.
@@ -1296,34 +1343,78 @@ impl<'a> ReflectReader<'a> {
         }
     }
 
-    /// The frame at `top` ends refused: its value is put back as it was, and the names held
-    /// inside it, which no longer have a place, go.
+    /// The frame at `top` ends refused: its value is put back as it was, and what was held
+    /// inside it, which no longer has a place, goes.
     fn undo_frame(&mut self, top: usize) {
         let undo = core::mem::replace(&mut self.stacks.frames[top].undo, Undo::Nothing);
         if !matches!(undo, Undo::Nothing) {
-            let marks = self.stacks.frames[top].marks;
-            self.stacks.held_names.truncate(marks.names);
-            self.stacks.held_name_texts.truncate(marks.texts);
-            self.stacks.held_timecodes.truncate(marks.timecodes);
-            self.stacks.drop_held_lists(marks.lists);
+            self.drop_held_since(self.stacks.frames[top].marks);
         }
         self.undo(undo);
         self.refuse_item(top);
     }
 
+    /// Drops what was held since `marks`.
+    fn drop_held_since(&mut self, marks: Marks) {
+        self.stacks.held_names.truncate(marks.names);
+        self.stacks.held_name_texts.truncate(marks.texts);
+        self.stacks.held_timecodes.truncate(marks.timecodes);
+        self.stacks.drop_held_lists(marks.lists);
+    }
+
+    /// The frame of the list or of the array of which the value whose frame is, or would be,
+    /// at `at` is an item, itself or as the value of an enumeration.
+    fn holder_of(&self, at: usize) -> Option<usize> {
+        let frames = self.stacks.frames.get(..at)?;
+        let holder = frames
+            .iter()
+            .rposition(|frame| !matches!(frame.shape, Shape::Variant { .. }))?;
+        matches!(frames[holder].shape, Shape::Items { .. }).then_some(holder)
+    }
+
     /// The value whose frame is, or would be, at `at` is refused: so is the enumeration it is
-    /// the value of, and the array that holds them, as an item of it.
+    /// the value of, and the item of a list or of an array they are. The array is then refused
+    /// whole; the item leaves the list, with what was held inside it.
     fn refuse_item(&mut self, at: usize) {
-        for frame in self.stacks.frames.iter_mut().take(at).rev() {
-            match &mut frame.shape {
-                Shape::Variant { .. } => {}
-                Shape::Items { fixed, refused, .. } => {
-                    *refused |= fixed.is_some();
-                    return;
-                }
-                _ => return,
-            }
+        let Some(holder) = self.holder_of(at) else {
+            return;
+        };
+        let Shape::Items {
+            fixed,
+            refused,
+            written,
+            counted,
+            peel,
+            ..
+        } = &mut self.stacks.frames[holder].shape
+        else {
+            return;
+        };
+        if fixed.is_some() {
+            *refused = true;
+            return;
         }
+        if !core::mem::take(counted) {
+            return;
+        }
+        *written -= 1;
+        let (left, peel) = (*written, *peel);
+        if let Some(item) = self.stacks.frames.get(holder + 1) {
+            self.drop_held_since(item.marks);
+        }
+        // The path of the list: that of the reader, without the steps of the frames inside.
+        let mut list = self.path;
+        let inside: u32 = self.stacks.frames[holder + 1..]
+            .iter()
+            .map(|frame| frame.steps)
+            .sum();
+        for _ in self.overflow..inside {
+            list.pop();
+        }
+        // It did not exist: taking it out again cannot be refused.
+        self.target_at(&list, peel)
+            .and_then(|list| list.resize_items(left))
+            .ok();
     }
 
     /// The frame of a table of `fields`, with no field seen.
@@ -1379,6 +1470,10 @@ impl<'a> ReflectReader<'a> {
             if let Err(checked) = self.check_timecodes(top, fields, peel) {
                 self.stacks.further_errors.insert(queued, checked);
             }
+        }
+        // A list without a bound keeps the items read before the event: its time codes wait.
+        if matches!(self.stacks.frames[top].undo, Undo::Nothing) {
+            self.hold_list(top, span);
         }
         self.undo_frame(top);
         if event.closes() {
@@ -1497,6 +1592,14 @@ impl<'a> ReflectReader<'a> {
                 Ok(())
             }
             Ok(None) => {
+                // A time code that waits for its format may be refused yet.
+                if let Undo::Empty { peel: empty, .. } = undo
+                    && let Some(held) = self.stacks.held_timecodes.last_mut()
+                    && held.path == self.path
+                    && let Place::Field { filled, .. } = &mut held.place
+                {
+                    *filled = Some(empty);
+                }
                 self.stacks.discard(undo);
                 self.pop_steps(steps);
                 Ok(())
@@ -1621,9 +1724,11 @@ impl<'a> ReflectReader<'a> {
                 // An array, or a list whose length is bounded (by its field, or by the cap of
                 // the reader), may be refused whole: a copy of it puts it back; a list that
                 // grows and holds nothing yet is emptied again, without a copy. Any other list
-                // costs no copy.
+                // costs no copy; nor does an item, which leaves its list when refused, or is
+                // put back with its array.
                 if (fixed.is_some() || slot.length().is_some() || self.list_cap.is_some())
                     && matches!(undo, Undo::Nothing)
+                    && self.holder_of(self.stacks.frames.len()).is_none()
                 {
                     let holds_nothing = fixed.is_none()
                         && self
@@ -1654,6 +1759,7 @@ impl<'a> ReflectReader<'a> {
                     item_kind: slot.item_kind,
                     next: 0,
                     written: 0,
+                    counted: false,
                     fixed,
                     overflowed: false,
                     refused: false,
@@ -1828,34 +1934,47 @@ impl<'a> ReflectReader<'a> {
                 if held.frame != top {
                     continue;
                 }
+                // One already an item is only checked here: refused, it leaves its list below.
                 let format = self.format_of_held(at - 1, fields, peel);
                 let checked = format.map_or(Ok(()), |format| {
                     check_timecode(held.timecode, held.drop_frame, format)
                 });
                 let written = match checked {
                     Ok(()) => self.write_held(&held),
-                    Err(refusal) => Err(ReadError {
-                        error: refusal.error,
-                        path: held.path,
-                        span: held.span,
-                        admitted: refusal.admitted,
-                    }),
+                    Err(refusal) => {
+                        if let Place::Field {
+                            filled: Some(filled),
+                            ..
+                        } = held.place
+                        {
+                            let path = held.path;
+                            self.undo(Undo::Empty { path, peel: filled });
+                        }
+                        Err(ReadError {
+                            error: refusal.error,
+                            path: held.path,
+                            span: held.span,
+                            admitted: refusal.admitted,
+                        })
+                    }
                 };
                 self.note(&mut first, written);
             }
         }
-        // The arrays and the lists whose time codes were just written.
+        // The arrays and the lists whose time codes were just checked.
         while let Some(list) = self.stacks.held_lists.pop_if(|list| list.frame == top) {
             let format = self.format_of_held(list.held.start, fields, peel);
             if !self.stacks.is_put_back(&list, format) {
+                self.take_out(&list, format);
                 self.stacks.discard(list.undo);
                 continue;
             }
             self.undo(list.undo);
-            if let Some(length) = list.length {
+            // An array is refused by the error of its time code alone.
+            if let Some(length) = list.length.filter(|_| list.leaves.is_some()) {
                 let refused = Err(ReadError {
                     error: ReflectError::TooShort,
-                    path: list.error_path,
+                    path: list.path,
                     span: list.span,
                     admitted: Admitted::Length(length),
                 });
@@ -1863,6 +1982,102 @@ impl<'a> ReflectReader<'a> {
             }
         }
         first
+    }
+
+    /// Takes out of `list` the items that hold a time code that does not fit `format`. Those
+    /// after them move up, each copied once through one value of their type: linear in the
+    /// items, and nothing when every time code fits.
+    fn take_out(&mut self, list: &HeldList, format: Option<TimecodeFormat>) {
+        let Some(steps) = list.leaves else {
+            return;
+        };
+        let mut at = list.held.start;
+        while at < list.held.end {
+            let Some(&first) = self.stacks.held_timecodes.get(at) else {
+                return;
+            };
+            if first.fits(format) {
+                at += 1;
+                continue;
+            }
+            // Every time code of the same innermost list, up to the end of those of `list`.
+            let mut inner = first.path;
+            while inner.steps().count() >= steps {
+                inner.pop();
+            }
+            let rank_at = |path: &FieldPath| {
+                let step = path.steps().nth(steps - 1)?;
+                usize::try_from(step).ok()
+            };
+            let Some(left) = rank_at(&first.path) else {
+                return;
+            };
+            let count = match self.target_at(&inner, 0).and_then(innermost) {
+                Ok(target) => target.item_count(),
+                Err(_) => return,
+            };
+            let mut spare: Option<Box<dyn Reflect>> = None;
+            let mut write = left;
+            for read in left..count {
+                let mut leaves = false;
+                while let Some(held) = self.stacks.held_timecodes[..list.held.end].get(at)
+                    && same_steps(&held.path, &first.path, steps - 1)
+                    && rank_at(&held.path) == Some(read)
+                {
+                    leaves |= !held.fits(format);
+                    at += 1;
+                }
+                if leaves {
+                    continue;
+                }
+                if self.move_item(&inner, (read, write), &mut spare).is_err() {
+                    // Items without a starting value do not move: the list ends here.
+                    break;
+                }
+                write += 1;
+            }
+            if let Some(spare) = spare {
+                self.stacks.keep_spare(spare);
+            }
+            self.target_at(&inner, 0)
+                .and_then(innermost)
+                .and_then(|target| target.resize_items(write))
+                .ok();
+            // Past the time codes of this list a break left.
+            while let Some(held) = self.stacks.held_timecodes[..list.held.end].get(at)
+                && same_steps(&held.path, &first.path, steps - 1)
+            {
+                at += 1;
+            }
+        }
+    }
+
+    /// Copies the item `from` of the list at `path` over its item `to`, through `spare`.
+    fn move_item(
+        &mut self,
+        path: &FieldPath,
+        (from, to): (usize, usize),
+        spare: &mut Option<Box<dyn Reflect>>,
+    ) -> Result<(), ReflectError> {
+        if spare.is_none() {
+            let list = innermost(self.target_at(path, 0)?)?;
+            let desc = list
+                .field(from)
+                .ok_or(ReflectError::NoSuchField)?
+                .type_desc();
+            let make = desc.default_value.ok_or(ReflectError::NoDefault)?;
+            *spare = Some(self.stacks.spare_or_make(desc, make));
+        }
+        let spare = spare.as_mut().ok_or(ReflectError::NoDefault)?;
+        let list = innermost(self.target_at(path, 0)?)?;
+        copy_value(
+            &mut **spare,
+            list.field(from).ok_or(ReflectError::NoSuchField)?,
+        )?;
+        copy_value(
+            list.field_mut(to).ok_or(ReflectError::NoSuchField)?,
+            &**spare,
+        )
     }
 
     /// The format of the held time code `at`, a neighbor field of the composite of `fields` at
@@ -1917,33 +2132,28 @@ impl<'a> ReflectReader<'a> {
             if !matches!(neighbor_format(fields, field), Some((_, Some(at))) if at == saved.rank) {
                 return true;
             }
-            let held = self
-                .stacks
-                .held_timecodes
-                .iter()
-                .position(|held| held.frame == top && held.rank == rank);
             let list = self.stacks.held_lists.iter().find(|list| {
-                list.frame == top && held.is_some_and(|held| list.held.contains(&held))
+                let rank_of = |held: &HeldTimecode| held.rank;
+                list.frame == top && self.stacks.held_of(list).first().map(rank_of) == Some(rank)
             });
-            if let Some(list) = list
-                && self.stacks.is_put_back(list, Some(format))
-            {
+            if let Some(list) = list {
+                // Kept, it holds only time codes of the format.
                 return match &list.undo {
-                    Undo::Restore { copy, .. } => holds_timecodes_of(&**copy, format),
-                    // It comes back empty.
+                    Undo::Restore { copy, .. } if self.stacks.is_put_back(list, Some(format)) => {
+                        holds_timecodes_of(&**copy, format)
+                    }
                     _ => true,
                 };
             }
-            // Taken if it fits; the items of a list, those that fit.
-            held.and_then(|held| self.stacks.held_timecodes.get(held))
-                .is_some_and(|held| {
-                    list.is_some()
-                        || matches!(held.place, Place::Push(..))
-                        || timecode_fits(held.timecode, held.drop_frame, format)
-                })
-                || owner
-                    .field(rank)
-                    .is_none_or(|value| holds_timecodes_of(value, format))
+            // Taken if it fits.
+            self.stacks.held_timecodes.iter().any(|held| {
+                held.frame == top
+                    && held.rank == rank
+                    && held.place != Place::Item
+                    && held.fits(Some(format))
+            }) || owner
+                .field(rank)
+                .is_none_or(|value| holds_timecodes_of(value, format))
         })
     }
 
@@ -1961,22 +2171,19 @@ impl<'a> ReflectReader<'a> {
         Some(value)
     }
 
-    /// Writes a time code held until the end of its composite.
+    /// Writes a time code held until the end of its composite, unless it is an item already.
     fn write_held(&mut self, held: &HeldTimecode) -> Result<(), ReadError> {
-        let written = match held.place {
-            Place::Set(path, peel) => self
-                .target_at(&path, peel)
-                .and_then(|target| target.set_from(&held.timecode)),
-            Place::Push(list, peel) => self
-                .target_at(&list, peel)
-                .and_then(|list| list.push_item(&held.timecode)),
+        let Place::Field { peel, .. } = held.place else {
+            return Ok(());
         };
-        written.map_err(|error| ReadError {
-            error,
-            path: held.path,
-            span: held.span,
-            admitted: Admitted::Nothing,
-        })
+        self.target_at(&held.path, peel)
+            .and_then(|target| target.set_from(&held.timecode))
+            .map_err(|error| ReadError {
+                error,
+                path: held.path,
+                span: held.span,
+                admitted: Admitted::Nothing,
+            })
     }
 
     /// Refuses the format at `format_rank` of the composite at `top`, and puts back the value
@@ -2268,6 +2475,7 @@ impl<'a> ReflectReader<'a> {
             item_kind,
             next,
             written,
+            counted: _,
             fixed,
             overflowed,
             refused,
@@ -2292,7 +2500,7 @@ impl<'a> ReflectReader<'a> {
             if result.is_err() || overflowed || refused {
                 self.undo_frame(top);
             } else {
-                self.hold_list(top, (fixed, length), start.through(span));
+                self.hold_list(top, start.through(span));
             }
             self.close(top);
             return result;
@@ -2309,10 +2517,14 @@ impl<'a> ReflectReader<'a> {
             .list_cap
             .filter(|&cap| fixed.is_none() && usize::try_from(cap).is_ok_and(|cap| next >= cap));
         if let Shape::Items {
-            next, overflowed, ..
+            next,
+            overflowed,
+            counted,
+            ..
         } = &mut self.stacks.frames[top].shape
         {
             *next += 1;
+            *counted = false;
             *overflowed |= past_fixed || past_length || cap.is_some();
         }
         if past_fixed || past_length || cap.is_some() {
@@ -2351,7 +2563,7 @@ impl<'a> ReflectReader<'a> {
         }
         // An item read whole (a scalar, a world position, a variant named by a text) is made
         // from the value read and added once accepted; any other is made from its starting
-        // value, and removed again when refused.
+        // value, and removed again when refused, at once or at the end of its frame.
         let made = if slot.reads_whole(event) {
             slot.append = Some(self.path);
             slot.peel = peel;
@@ -2376,8 +2588,13 @@ impl<'a> ReflectReader<'a> {
         match result {
             Ok(()) if added_later => {}
             Ok(()) => {
-                if let Shape::Items { written, .. } = &mut self.stacks.frames[top].shape {
+                let under_way = self.stacks.frames.len() > top + 1;
+                if let Shape::Items {
+                    written, counted, ..
+                } = &mut self.stacks.frames[top].shape
+                {
                     *written += 1;
+                    *counted = under_way;
                 }
             }
             Err(_) if made => {
@@ -2389,40 +2606,37 @@ impl<'a> ReflectReader<'a> {
         result
     }
 
-    /// Holds the array (of a `fixed` count) or the list (of a `length`) at `top`, accepted,
-    /// while its time codes wait for their format: what puts it back goes with it, to the end
-    /// of its composite. A list without a minimum is never put back.
-    fn hold_list(
-        &mut self,
-        top: usize,
-        (fixed, length): (Option<usize>, Option<LengthRange>),
-        span: TextSpan,
-    ) {
-        let held = self.stacks.frames[top].marks.timecodes..self.stacks.held_timecodes.len();
-        let Some(frame) = self
-            .stacks
-            .held_timecodes
-            .get(held.start)
-            .map(|held| held.frame)
+    /// Holds the array or the list at `top`, accepted, when it is the value of a field and the
+    /// time codes it holds wait for their format: what puts it back goes with it, to the end
+    /// of its composite.
+    fn hold_list(&mut self, top: usize, span: TextSpan) {
+        let Shape::Items {
+            item,
+            length,
+            written,
+            fixed,
+            ..
+        } = self.stacks.frames[top].shape
         else {
             return;
         };
-        let (least, length) = match (fixed, length) {
-            (Some(_), _) => (held.len(), None),
-            (None, Some(length)) if length.min > 0 => (
-                usize::try_from(length.min).unwrap_or(usize::MAX),
-                Some(length),
-            ),
-            (None, _) => return,
+        let held = self.stacks.frames[top].marks.timecodes..self.stacks.held_timecodes.len();
+        // An item of another list or array waits with it.
+        let frame = match self.stacks.held_timecodes.get(held.start) {
+            Some(held) if held.frame + 1 == top => held.frame,
+            _ => return,
         };
+        let path = self.path;
+        let steps = path.steps().count();
         let undo = core::mem::replace(&mut self.stacks.frames[top].undo, Undo::Nothing);
-        let error_path = self.error_path();
         self.stacks.held_lists.push(HeldList {
             frame,
             held,
-            least,
+            steps,
+            leaves: innermost_growing(fixed.is_none(), item).map(|depth| steps + depth),
+            count: written,
             length,
-            error_path,
+            path,
             span,
             undo,
         });
@@ -2654,30 +2868,33 @@ impl<'a> ReflectReader<'a> {
                     }
                 ) =>
             {
-                // Held until the end of the composite that holds the field, or the list
-                // field the time code is an item of.
-                let top = self.stacks.frames.len().checked_sub(1);
-                let owner = top.and_then(|top| match self.stacks.frames[top].shape {
-                    Shape::Items { .. } => top.checked_sub(1),
-                    _ => Some(top),
-                });
-                let owner = owner.filter(|&owner| {
-                    matches!(
-                        self.stacks.frames[owner].shape,
-                        Shape::Table { .. } | Shape::Ranked { .. }
-                    )
-                });
+                // Held until the end of the composite that holds the field, through the lists and
+                // the arrays the time code is in.
+                let frames = &self.stacks.frames;
+                let owner = frames
+                    .iter()
+                    .rposition(|frame| !matches!(frame.shape, Shape::Items { .. }))
+                    .filter(|&owner| {
+                        matches!(
+                            frames[owner].shape,
+                            Shape::Table { .. } | Shape::Ranked { .. }
+                        )
+                    });
                 if let (Some(rank), Some(frame)) = (slot.rank, owner) {
-                    let place = match slot.append {
-                        Some(list) => Place::Push(list, slot.peel),
-                        None => Place::Set(self.path, slot.peel),
+                    let place = if frame + 1 == frames.len() {
+                        Place::Field {
+                            peel: slot.peel,
+                            filled: None,
+                        }
+                    } else {
+                        self.write_carrier(slot, carrier)?;
+                        Place::Item
                     };
-                    let path = self.error_path();
                     self.stacks.held_timecodes.push(HeldTimecode {
                         frame,
                         rank,
                         place,
-                        path,
+                        path: self.path,
                         timecode,
                         drop_frame,
                         span,
@@ -2877,6 +3094,40 @@ fn enter_optional(value: &mut dyn Reflect) -> Result<&mut dyn Reflect, ReflectEr
         return Ok(value);
     }
     value.field_mut(0).ok_or(ReflectError::NoSuchField)
+}
+
+/// The list inside `value`, every optional value around it entered.
+fn innermost(mut value: &mut dyn Reflect) -> Result<&mut dyn Reflect, ReflectError> {
+    while matches!(value.type_desc().value_kind, ValueKind::Optional) {
+        value = enter_optional(value)?;
+    }
+    Ok(value)
+}
+
+/// How deep the innermost list that grows is, from a list that `grows` or an array of `item`,
+/// at 1, through the lists, the arrays and the optional values of its items. `None` without
+/// one.
+fn innermost_growing(grows: bool, item: &'static FieldDesc) -> Option<usize> {
+    let mut depth = 1;
+    let mut growing = grows.then_some(depth);
+    let mut desc = item.type_desc();
+    while let (ValueKind::Optional | ValueKind::List { .. }, Some(item)) =
+        (desc.value_kind, desc.item())
+    {
+        if let ValueKind::List { fixed } = desc.value_kind {
+            depth += 1;
+            if fixed.is_none() {
+                growing = Some(depth);
+            }
+        }
+        desc = item.type_desc();
+    }
+    growing
+}
+
+/// Whether `a` and `b` share their first `count` steps.
+fn same_steps(a: &FieldPath, b: &FieldPath, count: usize) -> bool {
+    a.steps().take(count).eq(b.steps().take(count))
 }
 
 /// Whether every time code of `value` (a time code, or a list or optional value of them)

@@ -82,6 +82,10 @@ world; a `range`, whose bounds are always finite, refuses them; `nan` is always 
 so is an infinity in a position in the world. A command, which speaks JSON, can neither give
 nor return an infinity.
 
+A value of a document that is refused leaves its field as it was. An array (`[T; N]`) with one
+refused item is refused whole and keeps the values it had; a list leaves out the refused item
+and keeps the others. A refused field of a structure does not refuse the structure.
+
 The `editor(…)` attributes, like the documentation, belong to the level "texts": a build
 without the `descriptions` option of `t3dd_reflect` keeps none of them, and its exported
 catalog has no `editor` block.

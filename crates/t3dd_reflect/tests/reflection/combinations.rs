@@ -1,0 +1,488 @@
+//! The reader against a plain model of its rule of refusal, on every combination of lists,
+//! arrays and optional values up to three deep, of time codes and of names, a wrong item at
+//! any place: a refused item leaves its list, refuses its array whole, and a value refused
+//! whole stays as it was. The model reads a whole document at once, its format known: what
+//! the reader, which meets the format last, must come to.
+
+use core::any::TypeId;
+use t3dd_base::{Timecode, TimecodeFormat};
+use t3dd_collections::{NameId, name_text};
+use t3dd_reflect::{
+    FieldDesc, LengthRange, Reflect, ReflectError, Reflected, TimecodeFormatSource, TypeDesc,
+    ValueEvent as E, ValueKind, ValueVisitor, boxed_default, copy_value, value_as, visit_composite,
+};
+
+use crate::Outcome;
+use crate::frames::ntsc;
+use crate::reader::{path, read_into};
+use crate::refusals::NTSC_EVENTS;
+use crate::types::{FILM, TimecodePair};
+
+/// The length of a bounded value.
+const LENGTH: LengthRange = LengthRange { min: 2, max: 3 };
+/// The documents read into each type.
+const DOCUMENTS: u32 = 300;
+
+/// A value `T`, of time codes in the format beside it (`CODES`) or not, its length bounded
+/// (`BOUNDED`) or not.
+struct Held<T, const CODES: bool, const BOUNDED: bool> {
+    format: TimecodeFormat,
+    value: T,
+}
+
+impl<T: Reflected, const CODES: bool, const BOUNDED: bool> Held<T, CODES, BOUNDED> {
+    const FIELDS: &'static [FieldDesc] = &[
+        FieldDesc::of::<TimecodeFormat>("format"),
+        Self::value_field(),
+    ];
+
+    const fn value_field() -> FieldDesc {
+        let mut field = FieldDesc::of::<T>("value");
+        if CODES {
+            field = field.with_value_kind(ValueKind::Timecode {
+                format: TimecodeFormatSource::Field("format"),
+            });
+        }
+        if BOUNDED {
+            field = field.with_length(LENGTH.min, LENGTH.max);
+        }
+        field
+    }
+}
+
+impl<T: Reflected, const CODES: bool, const BOUNDED: bool> Default for Held<T, CODES, BOUNDED> {
+    fn default() -> Self {
+        let Some(value) = T::starting() else {
+            panic!("{} starts at a value", T::TYPE_DESC.stable_name);
+        };
+        Self {
+            format: FILM,
+            value,
+        }
+    }
+}
+
+impl<T: Reflected, const CODES: bool, const BOUNDED: bool> Reflected for Held<T, CODES, BOUNDED> {
+    const VALUE_KIND: ValueKind = ValueKind::Composite;
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
+        TypeId::of::<Self>(),
+        "test.held",
+        1,
+        Self::FIELDS,
+        Some(boxed_default::<Self>),
+    );
+}
+
+impl<T: Reflected, const CODES: bool, const BOUNDED: bool> Reflect for Held<T, CODES, BOUNDED> {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, index: usize) -> Option<&dyn Reflect> {
+        match index {
+            0 => Some(&self.format),
+            1 => Some(&self.value),
+            _ => None,
+        }
+    }
+
+    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+        match index {
+            0 => Some(&mut self.format),
+            1 => Some(&mut self.value),
+            _ => None,
+        }
+    }
+
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+        copy_value(self, other)
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        visit_composite(self, visitor);
+    }
+}
+
+/// A document, and the value read from one: a leaf is its text.
+#[derive(Clone, Debug, PartialEq)]
+enum Tree {
+    Null,
+    Number,
+    Text(&'static str),
+    List(Vec<Tree>),
+}
+
+/// Time codes, whole, past a dropped image or malformed: no two formats admit the same.
+const TEXTS: [&str; 5] = [
+    "00:01:00;02",
+    "00:01:00:00",
+    "00:01:00:02",
+    "00:01:00;00",
+    "late",
+];
+
+/// The time code of a text of `TEXTS` as a value tells it, without its separator, and
+/// whether each format takes the text: 24 images per second, then the drop-frame NTSC.
+fn code_of(text: &str) -> Option<(&'static str, [bool; 2])> {
+    match text {
+        "00:01:00;02" => Some(("two", [false, true])),
+        "00:01:00:00" => Some(("zero", [true, false])),
+        "00:01:00:02" => Some(("two", [true, false])),
+        "00:01:00;00" => Some(("zero", [false, false])),
+        _ => None,
+    }
+}
+
+/// Whether every time code of `value` names an image of the drop-frame NTSC.
+fn all_in_ntsc(value: &Tree) -> bool {
+    match value {
+        Tree::List(items) => items.iter().all(all_in_ntsc),
+        value => *value != Tree::Text("zero"),
+    }
+}
+
+/// How the model reads: the leaves are time codes in the format of this rank, or names.
+#[derive(Clone, Copy)]
+struct Model {
+    codes: bool,
+    format: usize,
+}
+
+impl Model {
+    /// The value `document` gives a fresh value of `desc`; `None` when it is refused. Its
+    /// time codes are all taken as of the format when `early`, as before it is known.
+    fn read(self, desc: &TypeDesc, document: &Tree, early: bool) -> Option<Tree> {
+        match (desc.value_kind, document, desc.item()) {
+            (ValueKind::Optional, Tree::Null, _) => Some(Tree::Null),
+            // A full optional value reads as a list of its one value.
+            (ValueKind::Optional, _, Some(item)) => self
+                .read(item.type_desc(), document, early)
+                .map(|value| Tree::List(vec![value])),
+            (ValueKind::List { fixed }, Tree::List(items), Some(item)) => {
+                let read: Vec<Tree> = items
+                    .iter()
+                    .filter_map(|given| self.read(item.type_desc(), given, early))
+                    .collect();
+                let whole = fixed.is_none_or(|count| {
+                    read.len() == items.len() && u32::try_from(items.len()) == Ok(count)
+                });
+                whole.then_some(Tree::List(read))
+            }
+            (ValueKind::Timecode { .. }, Tree::Text(text), _) if self.codes => code_of(text)
+                .filter(|(_, fits)| early || fits[self.format])
+                .map(|(code, _)| Tree::Text(code)),
+            (ValueKind::Name, Tree::Text(text), _) => Some(Tree::Text(text)),
+            _ => None,
+        }
+    }
+
+    /// Whether a list that grows, bounded and inside optional values at most, takes
+    /// `document`: an item past its most refuses it, whatever it is; those taken before their
+    /// format is known count, and those left after it are enough. A name alone has a length too,
+    /// that of its text, and every text of `TEXTS` is too long.
+    fn length_holds(self, desc: &TypeDesc, document: &Tree) -> bool {
+        match (desc.value_kind, document, desc.item()) {
+            (ValueKind::Optional, Tree::List(_), Some(item)) => {
+                self.length_holds(item.type_desc(), document)
+            }
+            (ValueKind::List { fixed: None }, Tree::List(items), Some(item)) => {
+                let taken = |given: &&Tree, early| self.read(item.type_desc(), given, early);
+                let mut count = 0;
+                for given in items {
+                    if count == LENGTH.max {
+                        return false;
+                    }
+                    count += u32::from(taken(&given, true).is_some());
+                }
+                let left = items.iter().filter(|given| taken(given, false).is_some());
+                left.count() >= LENGTH.min as usize
+            }
+            (ValueKind::Name, Tree::Text(_), _) => false,
+            (ValueKind::Optional, Tree::Text(_), Some(item)) => {
+                self.length_holds(item.type_desc(), document)
+            }
+            _ => true,
+        }
+    }
+
+    /// What `before`, of `desc`, becomes.
+    fn after(self, desc: &TypeDesc, bounded: bool, document: &Tree, before: &Tree) -> Tree {
+        self.read(desc, document, false)
+            .filter(|_| !bounded || self.length_holds(desc, document))
+            .unwrap_or_else(|| before.clone())
+    }
+}
+
+/// The value the reflection holds.
+fn tree_of(value: &dyn Reflect) -> Tree {
+    match value.type_desc().value_kind {
+        ValueKind::Optional if value.item_count() == 0 => Tree::Null,
+        ValueKind::Optional | ValueKind::List { .. } => Tree::List(
+            (0..value.item_count())
+                .filter_map(|rank| value.field(rank))
+                .map(tree_of)
+                .collect(),
+        ),
+        _ => {
+            if let Some(name) = value_as::<NameId>(value) {
+                let text = name_text(*name);
+                return Tree::Text(
+                    TEXTS
+                        .into_iter()
+                        .find(|known| *known == &*text)
+                        .unwrap_or("another name"),
+                );
+            }
+            match value_as::<Timecode>(value).map(|code| (code.minutes, code.frames)) {
+                Some((1, 2)) => Tree::Text("two"),
+                Some((1, 0)) => Tree::Text("zero"),
+                // The starting value of an array.
+                _ => Tree::Text("start"),
+            }
+        }
+    }
+}
+
+/// Draws the same documents at each run.
+struct Draw(u64);
+
+impl Draw {
+    /// A number below `count`.
+    fn below(&mut self, count: u64) -> u64 {
+        // SplitMix64.
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (mixed ^ (mixed >> 31)) % count
+    }
+
+    fn text(&mut self) -> Tree {
+        let rank = usize::try_from(self.below(8)).unwrap_or_default();
+        // The first, which the new format takes, the most often.
+        Tree::Text(TEXTS.get(rank).copied().unwrap_or(TEXTS[0]))
+    }
+
+    /// A document for `desc`, wrong now and then at any place.
+    fn document(&mut self, desc: &TypeDesc) -> Tree {
+        match self.below(24) {
+            0 => return Tree::Null,
+            1 => return Tree::Number,
+            2 => return self.text(),
+            3 => return Tree::List(vec![self.text()]),
+            _ => {}
+        }
+        match (desc.value_kind, desc.item()) {
+            (ValueKind::Optional, Some(item)) => self.document(item.type_desc()),
+            (ValueKind::List { fixed }, Some(item)) => {
+                let count = match fixed {
+                    Some(count) if self.below(12) > 0 => u64::from(count),
+                    _ => self.below(5),
+                };
+                Tree::List(
+                    (0..count)
+                        .map(|_| self.document(item.type_desc()))
+                        .collect(),
+                )
+            }
+            _ => self.text(),
+        }
+    }
+}
+
+fn push_events(document: &Tree, events: &mut Vec<E<'static>>) {
+    match document {
+        Tree::Null => events.push(E::Null),
+        Tree::Number => events.push(E::Int(5)),
+        Tree::Text(text) => events.push(E::Text(text)),
+        Tree::List(items) => {
+            events.push(E::ListStart);
+            for item in items {
+                push_events(item, events);
+            }
+            events.push(E::ListEnd);
+        }
+    }
+}
+
+/// Reads documents drawn into a `T`, in the two orders of the format and the value, then
+/// without a format, and compares each with the model.
+fn check<T: Reflected, const CODES: bool, const BOUNDED: bool>(draw: &mut Draw) -> Outcome {
+    let desc = T::TYPE_DESC;
+    let ntsc = ntsc()?;
+    for round in 0..DOCUMENTS {
+        let mut held = Held::<T, CODES, BOUNDED>::default();
+        // The value there before: what a first document gave, in the first format.
+        let mut first = vec![E::TableStart, E::Key("value")];
+        push_events(&draw.document(desc), &mut first);
+        first.push(E::TableEnd);
+        read_into(&mut held, &first);
+        let before = tree_of(&held.value);
+
+        let document = draw.document(desc);
+        let mut value = vec![E::Key("value")];
+        push_events(&document, &mut value);
+        let mut format = vec![E::Key("format")];
+        format.extend_from_slice(&NTSC_EVENTS);
+        let parts = match round % 3 {
+            0 => [&value[..], &format],
+            1 => [&format[..], &value],
+            _ => [&value[..], &[]],
+        };
+        let events = [&[E::TableStart], parts[0], parts[1], &[E::TableEnd]].concat();
+        let errors = read_into(&mut held, &events);
+
+        let after = |format| {
+            let model = Model {
+                codes: CODES,
+                format,
+            };
+            model.after(desc, BOUNDED, &document, &before)
+        };
+        // The new format is taken when every time code, as it will stand, is in it.
+        let taken = round % 3 != 2 && (!CODES || all_in_ntsc(&after(1)));
+        let expected = after(usize::from(taken));
+        let context = || {
+            format!(
+                "{desc:?} (bounded: {BOUNDED}), {before:?} then {document:?}: {errors:?}",
+                desc = desc.value_kind
+            )
+        };
+        assert_eq!(tree_of(&held.value), expected, "{}", context());
+        assert_eq!(held.format == ntsc, taken, "{}", context());
+        if expected != before {
+            continue;
+        }
+        // Kept as it was: refused, unless the document gives that value.
+        let model = Model {
+            codes: CODES,
+            format: usize::from(taken),
+        };
+        let given = model.read(desc, &document, false);
+        assert!(
+            !errors.is_empty() || given.as_ref() == Some(&before),
+            "{}",
+            context()
+        );
+    }
+    Ok(())
+}
+
+/// The three containers of a `T`, bounded or not.
+fn around<T: Reflected + Default, const CODES: bool>(draw: &mut Draw) -> Outcome {
+    check::<Option<T>, CODES, false>(draw)?;
+    check::<Option<T>, CODES, true>(draw)?;
+    check::<Vec<T>, CODES, false>(draw)?;
+    check::<Vec<T>, CODES, true>(draw)?;
+    check::<[T; 2], CODES, false>(draw)?;
+    check::<[T; 2], CODES, true>(draw)
+}
+
+/// Two containers around a `T`.
+fn twice_around<T: Reflected + Default, const CODES: bool>(draw: &mut Draw) -> Outcome {
+    around::<Option<T>, CODES>(draw)?;
+    around::<Vec<T>, CODES>(draw)?;
+    around::<[T; 2], CODES>(draw)
+}
+
+#[test]
+fn time_codes_in_every_combination_read_as_the_model() -> Outcome {
+    // A time code has no `Default`: `TimecodePair` is the array of them.
+    let mut draw = Draw(1);
+    check::<Option<Timecode>, true, true>(&mut draw)?;
+    check::<Vec<Timecode>, true, false>(&mut draw)?;
+    check::<Vec<Timecode>, true, true>(&mut draw)?;
+    check::<TimecodePair, true, true>(&mut draw)?;
+    around::<Option<Timecode>, true>(&mut draw)?;
+    around::<Vec<Timecode>, true>(&mut draw)?;
+    around::<TimecodePair, true>(&mut draw)?;
+    twice_around::<Option<Timecode>, true>(&mut draw)?;
+    twice_around::<Vec<Timecode>, true>(&mut draw)?;
+    twice_around::<TimecodePair, true>(&mut draw)
+}
+
+#[test]
+fn names_in_every_combination_read_as_the_model() -> Outcome {
+    // A name has no starting value: an array of them is made of optional ones.
+    let mut draw = Draw(2);
+    check::<Vec<NameId>, false, true>(&mut draw)?;
+    around::<Option<NameId>, false>(&mut draw)?;
+    around::<Vec<NameId>, false>(&mut draw)?;
+    twice_around::<Option<NameId>, false>(&mut draw)?;
+    twice_around::<Vec<NameId>, false>(&mut draw)
+}
+
+/// What reading `value` then the NTSC format leaves, with the errors.
+fn read_codes<T: Reflected, const BOUNDED: bool>(
+    value: &[E<'static>],
+) -> (Tree, Vec<t3dd_reflect::ReadError>) {
+    let mut held = Held::<T, true, BOUNDED>::default();
+    let events = [
+        &[E::TableStart, E::Key("value")],
+        value,
+        &[E::Key("format")],
+        &NTSC_EVENTS,
+        &[E::TableEnd],
+    ]
+    .concat();
+    let errors = read_into(&mut held, &events);
+    (tree_of(&held.value), errors)
+}
+
+#[test]
+fn the_minimum_of_a_list_counts_the_items_already_there() {
+    let (value, errors) = read_codes::<Vec<Option<Timecode>>, true>(&[
+        E::ListStart,
+        E::Null,
+        E::Text("00:01:00;02"),
+        E::ListEnd,
+    ]);
+    assert!(errors.is_empty(), "{errors:?}");
+    let full = Tree::List(vec![Tree::Text("two")]);
+    assert_eq!(value, Tree::List(vec![Tree::Null, full]));
+}
+
+#[test]
+fn a_time_code_meets_its_format_at_any_depth() -> Outcome {
+    let (value, errors) = read_codes::<Vec<Vec<Timecode>>, false>(&[
+        E::ListStart,
+        E::ListStart,
+        E::Text("00:01:00;00"),
+        E::Text("00:01:00;02"),
+        E::ListEnd,
+        E::ListEnd,
+    ]);
+    assert_eq!(
+        errors
+            .iter()
+            .map(|error| (error.error, error.path))
+            .collect::<Vec<_>>(),
+        [(ReflectError::TextInvalid, path(&[1, 0, 0])?)]
+    );
+    assert_eq!(value, Tree::List(vec![Tree::List(vec![Tree::Text("two")])]));
+    Ok(())
+}
+
+#[test]
+fn a_refused_item_leaves_its_list() {
+    let pair = |items: &[i64]| {
+        let mut events = vec![E::ListStart];
+        events.extend(items.iter().map(|&item| E::Int(item)));
+        events.push(E::ListEnd);
+        events
+    };
+    let list = |items: &[&[i64]]| {
+        let mut events = vec![E::ListStart];
+        events.extend(items.iter().flat_map(|items| pair(items)));
+        events.push(E::ListEnd);
+        events
+    };
+    let mut pairs: Vec<[u8; 2]> = Vec::new();
+    let errors = read_into(&mut pairs, &list(&[&[1, 2], &[3, 300], &[5, 6]]));
+    assert_eq!((errors.len(), &pairs[..]), (1, &[[1, 2], [5, 6]][..]));
+    let errors = read_into(&mut pairs, &list(&[&[1]]));
+    assert_eq!((errors.len(), pairs.len()), (1, 0));
+    let mut optional: Vec<Option<[u8; 2]>> = Vec::new();
+    let errors = read_into(&mut optional, &list(&[&[1, 300]]));
+    assert_eq!((errors.len(), optional.len()), (1, 0));
+}
