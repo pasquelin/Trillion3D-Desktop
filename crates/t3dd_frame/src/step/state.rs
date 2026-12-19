@@ -603,7 +603,8 @@ impl TrackBoundary {
 impl FrameConductor {
     /// Opens the boundary of `track`, added by the host, at home: the table of its commands in
     /// the registry its graph of steps plays, the budget and the bounds of its node 1 read by
-    /// the reader of that graph in the copies of its world (`TrackBoundary::open`); then its
+    /// the reader of that graph in the copies of its world (`TrackBoundary::open`); its history
+    /// reads those copies too, born before them (`StepHistory::follow`); then its
     /// table of players with player 0, as a track born has it, unless its world holds one
     /// already (`TrackBoundary::seat_players`). Off the frame, before its first lot or between
     /// two; a track born in a lot of service is opened there, before its step 0.
@@ -625,9 +626,18 @@ impl FrameConductor {
             world,
             boundary,
             control,
+            history,
             ..
         } = lot;
         boundary.open(track, world, rate)?;
+        // Its history, reserved at its birth before the host gave its world its copies, reads
+        // them now; a ring of fingerprints too short for their interval is reserved anew here,
+        // off the frame, never by a lot of service its first version would ask.
+        if let Some(history) = history.as_mut()
+            && history.follow(world)
+        {
+            history.reserve_short();
+        }
         // The table before, closed, answered the calls it held: no end of theirs is given back.
         control.forget_receipts();
         // Its players, as a track born has them: player 0 plays from its first step.
