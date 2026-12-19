@@ -15,6 +15,25 @@
 - [ ] Écart vu par `frame-L7-suite` : l'essai `a_due_at_rest_is_served_on_time` (`t3dd_engine/tests/l7b_host.rs:2121`) échoue sous la charge du contrôle complet (87 ms de retard) et passe seul ; à rendre sûr sans relâcher sa borne (ajouté le 2026-12-19)
 - [ ] Écart vu par `frame-L7-suite` (spec 343, point 5) : les 640 octets de `frame.step.boundary` viennent de l'enveloppe de `hold_its_answer` (`t3dd_command/src/boundary.rs:1133`) ; une réserve d'enveloppes dans `t3dd_command` les retire (ajouté le 2026-12-18)
 - [ ] `commandes-rejeu-sans-blocage` (inscrit le 2026-12-19, bug vu par la relecture de `commandes-script-exact-au-pas`, prioritaire : choix du mainteneur) — (1) une pause posée par une passe de la boucle qui ne joue pas de pas peut laisser une ligne de reprise jamais due : le rejeu bloque ; corriger, avec un essai qui bloque sans la correction ; (2) l'hôte d'essai de `examples/p1-simulation/tests/replay.rs` calcule le pas suivant à la main (`+2` après une pause) : il doit lire le pas de la boucle, pas recopier son détail interne. Part de `develop` après la fusion de `commandes-script-exact-au-pas`.
+
+### Bugs vus par les relectures (inscrit le 2026-12-19, choix du mainteneur : « bugs d'abord »)
+
+Les relectures complètes notaient depuis le 2026-12-10 des « cas rares » sans les corriger (1 513). Une passe a relu le code de chacun : 436 bugs réels, listés par crate dans `.claude/bugs-a-corriger/` (hors de git). Règle du mainteneur : un bug vu passe en priorité, jamais de côté. Chaque lot corrige tous les bugs de sa liste, chacun avec un essai qui échoue sans la correction ; une fonction publique sans appelant qu'un module pourrait mal appeler devient privée, ou part si c'est du code mort. Jusqu'à 6 lots à la fois ; l'étape 1 reprend après.
+
+- [ ] `reglages-bugs-vus` — `t3dd_settings` (38) et `t3dd_settings_macros` (5) ; liste : `.claude/bugs-a-corriger/crates_t3dd_settings.md`, `crates_t3dd_settings_macros.md`.
+- [ ] `taches-bugs-vus` — `t3dd_tasks` (18) ; liste : `.claude/bugs-a-corriger/crates_t3dd_tasks.md`.
+- [ ] `scene-bugs-vus` — `t3dd_scene` (47) ; liste : `.claude/bugs-a-corriger/crates_t3dd_scene.md`.
+- [ ] `editeur-bugs-vus` — `t3dd_editor` (16), `t3dd_controls` (1), `t3dd_platform` (1) ; liste : `.claude/bugs-a-corriger/crates_t3dd_editor.md`, `crates_t3dd_controls.md`, `crates_t3dd_platform.md`.
+- [ ] `gpu-bugs-vus` — `t3dd_gpu` (13), `t3dd_metal_bridge` (8), `t3dd_gpu_metal` (1), `t3dd_render_graph` (1) ; liste : `.claude/bugs-a-corriger/crates_t3dd_gpu.md`, `crates_t3dd_metal_bridge.md`, `crates_t3dd_gpu_metal.md`, `crates_t3dd_render_graph.md`.
+- [ ] `reflexion-bugs-vus` — `t3dd_reflect` (14), `t3dd_command_macros` (7) ; liste : `.claude/bugs-a-corriger/crates_t3dd_reflect.md`, `crates_t3dd_command_macros.md`.
+- [ ] `socle-bugs-vus` — `t3dd_base` (9), `t3dd_alloc` (5), `t3dd_math` (3), `t3dd_topology` (3), `t3dd_journal` (2), `t3dd_process_transport` (2), `t3dd_collections`, `t3dd_link`, `t3dd_utcp` (1 chacun) ; liste : `.claude/bugs-a-corriger/crates_t3dd_base.md` et les fichiers de ces crates.
+- [ ] `moteur-bugs-vus` — `t3dd_engine` (7), `t3dd_project` (5), `t3dd_mcp` (4), `t3dd_module` (2) ; liste : `.claude/bugs-a-corriger/crates_t3dd_engine.md`, `crates_t3dd_project.md`, `crates_t3dd_mcp.md`, `crates_t3dd_module.md`.
+- [ ] `commandes-bugs-vus` — `t3dd_command` (58), après la fusion des lots de l'étape 1 en cours ; liste : `.claude/bugs-a-corriger/crates_t3dd_command.md`.
+- [ ] `ecs-bugs-vus` — `t3dd_ecs` (30), après la fusion de `ecs-vidage-sans-colonnes` ; liste : `.claude/bugs-a-corriger/crates_t3dd_ecs.md`.
+- [ ] `frame-bugs-vus` — `t3dd_frame` (20), après la fusion des lots de l'étape 1 en cours ; liste : `.claude/bugs-a-corriger/crates_t3dd_frame.md`.
+- [ ] `outils-bugs-vus` — `xtask` (43), `tools/conformity` (7), `tools/check.sh` (4), `docs` (1) ; liste : `.claude/bugs-a-corriger/xtask.md`, `tools_conformity.md`, `tools_check.sh.md`, `docs.md`.
+- [ ] `bancs-bugs-vus` — `bench/` (54) et `examples/p0-profilage` (4) ; liste : `.claude/bugs-a-corriger/bench_*.md`, `examples_p0-profilage.md`.
+
 - [ ] `frame-rejeu-attend-son-action` (créé le 2026-12-19, choix du mainteneur) — pendant un rejeu, la piste principale ne joue pas un pas tant que la ligne datée de ce pas n'est pas arrivée : rejeu exact même au plus vite, même machine en retard ; reste vu par `commandes-script-exact-au-pas`. Spec : précision à écrire dans la spec de la boucle d'image (`002-boucle-d-image`) et dans celle des commandes (`007-commandes-et-pilotage`), avant le code
 - [ ] [`frame-attente-mesure`](P1-coeur-du-moteur/002-boucle-d-image) (inscrit le 2026-12-19, choix du mainteneur) — mesurer le retard du réveil du conducteur (A22.6, `014-decoupage-en-lots.md`) ; vu par `frame-echeance-au-repos-sure` : jusqu'à 100 ms de retard sous la charge de fils de même classe
 - [ ] [`frame-attente-precise`](P1-coeur-du-moteur/002-boucle-d-image) (inscrit le 2026-12-19, choix du mainteneur) — le réveil précis du conducteur (A22.7, `014-decoupage-en-lots.md`), après `frame-attente-mesure`
