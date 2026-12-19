@@ -3836,6 +3836,53 @@ mod tests {
         }
     }
 
+    /// A provider that runs every thread but drops the body of the pinger of the calibration
+    /// of the wake without running it.
+    struct DropsThePinger;
+
+    impl ThreadProvider for DropsThePinger {
+        fn spawn(
+            &self,
+            name: &str,
+            stack_bytes: usize,
+            body: Box<dyn FnOnce() + Send>,
+        ) -> Result<(), TaskError> {
+            if name == crate::sleep::WAKE_CALIBRATION_THREADS[0] {
+                drop(body);
+                return Ok(());
+            }
+            NativeThreads.spawn(name, stack_bytes, body)
+        }
+
+        fn max_threads(&self) -> u32 {
+            NativeThreads.max_threads()
+        }
+
+        fn caller_may_block(&self) -> bool {
+            true
+        }
+    }
+
+    /// A provider that accepts the body of the pinger of the calibration of the wake, then drops
+    /// it unrun: the ponger is told the calibration is done, ends, and the start returns.
+    #[test]
+    fn a_pinger_dropped_unrun_never_holds_the_start() {
+        let mut config = SchedulerConfig::for_tests(0, 0);
+        config.spin_round_trips = config.spin_round_trips.max(1);
+        let topology = one_level_machine(TEST_CORES);
+        let started = Arc::new(AtomicBool::new(false));
+        let done = Arc::clone(&started);
+        let _starting = std::thread::spawn(move || {
+            let scheduler = Scheduler::start_with(&config, &topology, Box::new(DropsThePinger));
+            done.store(true, Ordering::Release);
+            drop(scheduler);
+        });
+        assert!(
+            until(|| started.load(Ordering::Acquire)),
+            "the start waits for a ponger nobody ends"
+        );
+    }
+
     /// A stop asked from a task waits for nobody; the drop of the scheduler after it, on a
     /// thread that may block, stops it again and waits: a host that asked the stop from a task
     /// never drops a scheduler whose workers still run.
