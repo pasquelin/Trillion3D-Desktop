@@ -21,14 +21,17 @@
 //! spawn and the reaping take in turn: a program spawned after its stop is killed at once, and the
 //! number of a process reaped, which the system may give again, is never signalled); the editor
 //! does not wait for its end. A program left by an editor that crashed ends by itself at the end
-//! of its one image: it is never launched with a window.
+//! of its one image: it is never launched with a window. The folder an editor killed or crashed
+//! left is removed by the next editor, at its first launch: each editor holds a lock beside its
+//! folder while it lives, made before the folder, and a folder whose lock no editor holds is
+//! removed with its lock ([`sweep_left`]).
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_controls::widgets::{ImagePane, Look, Rect};
@@ -54,6 +57,10 @@ const THREAD: &str = "t3dd-test-image";
 /// system, followed by the number of its process: two editors never share one.
 const FOLDER_PREFIX: &str = "t3dd-editor-test-images-";
 
+/// Fixed (format): what follows [`FOLDER_PREFIX`] in the name of the lock of a folder of images,
+/// beside it, before the name of the folder past the prefix.
+const LOCK_MARK: &str = "held-";
+
 /// Fixed (format): the most bytes the compression of a PNG file (deflate) makes of one of its
 /// bytes. An image that says it holds more than its file times this is refused before anything
 /// is allocated for it: a file tampered with or cut never asks the memory for sides it cannot
@@ -76,6 +83,77 @@ impl ChildSetup {
             .unwrap_or_else(|| PathBuf::from(PROGRAM));
         let folder = std::env::temp_dir().join(format!("{FOLDER_PREFIX}{}", std::process::id()));
         Self { program, folder }
+    }
+}
+
+/// The lock of the folder of images `folder`, beside it: the prefix, the mark and the name of
+/// the folder past the prefix (its whole name when it has none).
+fn lock_beside(folder: &Path) -> PathBuf {
+    let name = folder
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let past = name.strip_prefix(FOLDER_PREFIX).unwrap_or(&name);
+    folder.with_file_name(format!("{FOLDER_PREFIX}{LOCK_MARK}{past}"))
+}
+
+/// The lock at `path`, made and taken, if no other program holds it; taken, it is still the file
+/// the path names, as a sweep removes a lock only while it holds it ([`remove_if_free`]).
+pub(crate) fn take_lock(path: &Path) -> Option<std::fs::File> {
+    let held = std::fs::File::create(path).ok()?;
+    held.try_lock().ok()?;
+    path.exists().then_some(held)
+}
+
+/// Removes `folder` and its lock `lock` if no living program holds the lock, the lock removed
+/// while it is held: a program that made it again and holds it keeps its own ([`take_lock`]). A
+/// folder without its lock is no living program's: its lock is made before it. `folder` the lock
+/// itself, only the lock goes. The standard library opens files sharing their removal, which
+/// Windows then allows.
+pub(crate) fn remove_if_free(folder: &Path, lock: &Path) {
+    let held = std::fs::File::open(lock).ok();
+    if held.as_ref().is_some_and(|held| held.try_lock().is_err()) {
+        return;
+    }
+    if folder != lock {
+        let _removed = std::fs::remove_dir_all(folder);
+    }
+    let _unlocked = std::fs::remove_file(lock);
+    drop(held);
+}
+
+/// Removes, beside `own` (the folder of images of this editor), the folders of images and their
+/// locks that editors killed or crashed left: those whose lock no living editor holds. Off the
+/// images, on the thread of a launch.
+fn sweep_left(own: &Path) {
+    let Some(temp) = own.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(temp) else {
+        return;
+    };
+    let own_lock = lock_beside(own);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let Some(past) = name
+            .to_string_lossy()
+            .strip_prefix(FOLDER_PREFIX)
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let (folder, lock) = match past.strip_prefix(LOCK_MARK) {
+            Some(of) => (temp.join(format!("{FOLDER_PREFIX}{of}")), path),
+            None => {
+                let lock = lock_beside(&path);
+                (path, lock)
+            }
+        };
+        if folder == own || lock == own_lock {
+            continue;
+        }
+        remove_if_free(&folder, &lock);
     }
 }
 
@@ -231,6 +309,9 @@ pub(crate) struct Children {
     /// Whether the editor closed: the folder of its images is then removed by the last thread
     /// too, which a launch stopped as the editor closed may have made again.
     closed: Arc<AtomicBool>,
+    /// The lock of the folder of its images, held while the editor lives: taken by the first
+    /// launch, before any folder is made, then the folders other editors left swept.
+    held: Arc<OnceLock<Option<std::fs::File>>>,
 }
 
 impl Children {
@@ -244,6 +325,7 @@ impl Children {
             came,
             wake,
             closed: Arc::new(AtomicBool::new(false)),
+            held: Arc::new(OnceLock::new()),
         }
     }
 
@@ -292,6 +374,8 @@ impl Children {
             sent: self.sent.clone(),
             wake: Arc::clone(&self.wake),
             closed: Arc::clone(&self.closed),
+            held: Arc::clone(&self.held),
+            images: self.setup.folder.clone(),
         };
         // The thread is never joined: it ends with its program, the editor never waits for it.
         let thread = std::thread::Builder::new()
@@ -343,6 +427,10 @@ impl Drop for Children {
             run.shared.stop();
         }
         let _ = std::fs::remove_dir_all(&self.setup.folder);
+        // Its lock, removed while held: let go with the last thread of a launch.
+        if self.held.get().is_some_and(Option::is_some) {
+            let _unlocked = std::fs::remove_file(lock_beside(&self.setup.folder));
+        }
     }
 }
 
@@ -358,6 +446,9 @@ struct Waited {
     sent: Sender<Delivered>,
     wake: Arc<dyn Fn() + Send + Sync>,
     closed: Arc<AtomicBool>,
+    held: Arc<OnceLock<Option<std::fs::File>>>,
+    /// The folder of the images of the editor, which holds the folder of the launch.
+    images: PathBuf,
 }
 
 impl Waited {
@@ -434,6 +525,15 @@ impl Waited {
         if self.shared.stopped.load(Ordering::Acquire) {
             return Ok(None);
         }
+        // The lock of the folder of the images first, once for the editor (a launch that comes
+        // meanwhile waits for it): no moment where a folder of its own is seen without it.
+        self.held.get_or_init(|| {
+            let held = take_lock(&lock_beside(&self.images));
+            if held.is_some() {
+                sweep_left(&self.images);
+            }
+            held
+        });
         let folder = &self.folder;
         std::fs::create_dir_all(folder)
             .map_err(|error| Failure::about(Failed::Folder, folder.display(), error))?;

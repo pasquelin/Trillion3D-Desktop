@@ -505,3 +505,55 @@ fn a_program_that_said_nothing_is_quoted_by_its_status_alone() {
         "le programme s’est terminé en échec (exit status: 1 : the device would not open)"
     );
 }
+
+/// The fault: an editor killed while it made a test image left the folder of its images, a PNG and
+/// a journal, in the temporary folder for ever; nothing swept it. The first launch of the next
+/// editor takes the lock of its own folder, then removes the folders and locks left by editors no
+/// longer alive, never those of an editor that lives; its lock goes as it closes.
+#[test]
+fn the_first_launch_sweeps_the_folders_dead_editors_left() {
+    let folder = TestFolder::new("calibrator-sweep");
+    let named = |rest: &str| folder.path().join(format!("{FOLDER_PREFIX}{rest}"));
+    let make = |path: &Path| {
+        if let Err(error) = std::fs::create_dir_all(path) {
+            panic!("a folder of the test: {error}");
+        }
+        if let Err(error) = std::fs::write(path.join(IMAGE_FILE), b"left") {
+            panic!("a file of the test: {error}");
+        }
+    };
+    // An editor killed: its folder, its lock let go.
+    let dead = named("101");
+    make(&dead);
+    let dead_lock = lock_beside(&dead);
+    if let Err(error) = std::fs::write(&dead_lock, b"") {
+        panic!("a lock of the test: {error}");
+    }
+    // An editor killed before the lock was written beside its folder: the folder alone.
+    let older = named("102");
+    make(&older);
+    // An editor that lives: its lock held.
+    let alive = named("103");
+    make(&alive);
+    let Some(alive_held) = take_lock(&lock_beside(&alive)) else {
+        panic!("the lock of the editor that lives is taken");
+    };
+    let program = script(folder.path(), "image", "exit 1");
+    let (mut children, _) = launched_once(program, folder.path());
+    let _came = delivered(&mut children);
+    let own_lock = lock_beside(&folder.path().join("images"));
+    assert!(own_lock.exists(), "the lock of its own folder is held");
+    assert!(
+        !dead.exists() && !dead_lock.exists(),
+        "the folder of a dead editor is left"
+    );
+    assert!(!older.exists(), "a folder without its lock is left");
+    assert!(
+        alive.exists(),
+        "the folder of an editor that lives is removed"
+    );
+    assert!(lock_beside(&alive).exists());
+    drop(children);
+    assert!(!own_lock.exists(), "its lock outlives the editor");
+    drop(alive_held);
+}
