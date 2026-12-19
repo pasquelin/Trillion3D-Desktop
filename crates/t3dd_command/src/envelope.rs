@@ -288,10 +288,21 @@ pub(crate) struct KeptBoxes {
     pub(crate) result: Option<Box<dyn Reflect>>,
     /// The default of the result of the command of the envelope.
     pub(crate) result_default: Option<Box<dyn Reflect>>,
-    /// The command the boxes are of, set at a give back (`EnvelopeReserve::keep`), which
-    /// empties boxes of another command: those a spare of a track brought to a call held of
-    /// another command (`Envelope::hand_over_into`).
+    /// The command the boxes are of: set when a reserve gives an envelope to a call of another
+    /// command, its boxes emptied (`EnvelopeReserve::take`), and at a give back
+    /// (`EnvelopeReserve::keep`), which empties boxes of another command: those a spare of a
+    /// track brought to a call held of another command (`Envelope::hand_over_into`).
     pub(crate) of: Option<crate::decl::CommandId>,
+}
+
+impl KeptBoxes {
+    /// Boxes emptied, of `command`: what its next call fills.
+    pub(crate) fn emptied_of(command: Option<crate::decl::CommandId>) -> Self {
+        Self {
+            of: command,
+            ..Self::default()
+        }
+    }
 }
 
 /// What a prepared command carries from its preparation to its job, then to the end applied

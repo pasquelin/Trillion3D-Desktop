@@ -433,8 +433,8 @@ impl EnvelopeReserve {
         if !self.is_full() {
             return None;
         }
-        // The boxes of another command go: the next call makes its own.
-        self.take_oldest_emptied()
+        // The boxes of another command go: the call makes its own, which stay its command's.
+        self.take_oldest_emptied(Some(command))
     }
 
     /// The envelope of `command` kept, taken out in order: the oldest stays first.
@@ -446,14 +446,15 @@ impl EnvelopeReserve {
         Some(self.kept.remove(at))
     }
 
-    /// The envelope kept the longest, its boxes emptied but kept; none from an empty reserve.
-    fn take_oldest_emptied(&mut self) -> Option<Box<Envelope>> {
+    /// The envelope kept the longest, its boxes emptied but kept, made boxes of `of`: what its
+    /// next call fills, kept at its give back (`keep`); none from an empty reserve.
+    fn take_oldest_emptied(&mut self, of: Option<crate::decl::CommandId>) -> Option<Box<Envelope>> {
         if self.kept.is_empty() {
             return None;
         }
         let mut oldest = self.kept.remove(0);
         if let Some(boxes) = oldest.kept.as_deref_mut() {
-            *boxes = crate::envelope::KeptBoxes::default();
+            *boxes = crate::envelope::KeptBoxes::emptied_of(of);
         }
         Some(oldest)
     }
@@ -476,7 +477,7 @@ impl EnvelopeReserve {
         let (mut spare, of) = match command.and_then(|command| self.take_of(command)) {
             Some(whole) => (whole, command),
             // Its boxes are of no command now.
-            None => (self.take_oldest_emptied()?, None),
+            None => (self.take_oldest_emptied(None)?, None),
         };
         spare.make_spare(of);
         Some(spare)
@@ -516,10 +517,7 @@ impl EnvelopeReserve {
         let boxes = envelope.kept.get_or_insert_with(Box::default);
         if boxes.of != command {
             // Boxes of another command, or new: emptied here, never at a boundary.
-            **boxes = crate::envelope::KeptBoxes {
-                of: command,
-                ..crate::envelope::KeptBoxes::default()
-            };
+            **boxes = crate::envelope::KeptBoxes::emptied_of(command);
         }
         if let Some(args) = envelope.args.take() {
             boxes.args = Some(args);

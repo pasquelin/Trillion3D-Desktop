@@ -206,6 +206,18 @@ static HOLDER_HOLD: CommandDecl = CommandDecl::new(
 .examples(ONE)
 .plan(plan);
 
+/// A second command that holds its answer as `holder.answer.wait` does: calls of both, held in
+/// turn, take spares of each other.
+static HOLDER_HOLD_OTHER: CommandDecl = CommandDecl::new(
+    "holder.reply.wait",
+    "Hold the answer of the call until the test gives it, a second command.",
+    desc!(crate::commands::NoArgs),
+    desc!(ValueResult),
+    Entry::Control(holder_hold),
+)
+.examples(ONE)
+.plan(plan);
+
 static HOLDER_HOLD_NOW: CommandDecl = CommandDecl::new(
     "holder.answer.wait_now",
     "Hold the answer of the call at the gate.",
@@ -300,6 +312,7 @@ static HOLDER_SET: CommandSet = CommandSet {
         &HOLDER_SEEN_AT_TWO,
         &HOLDER_SEEN,
         &HOLDER_HOLD,
+        &HOLDER_HOLD_OTHER,
         &HOLDER_HOLD_NOW,
         &HOLDER_HOLD_TWICE,
         &HOLDER_HOLD_THEN_FAIL,
@@ -805,6 +818,63 @@ fn holds_without_allocating(mixed: bool) -> Outcome {
         outcome?;
         if round >= WARMING_ROUNDS {
             assert_eq!(counted, 0, "round {round}");
+        }
+    }
+    local.close(&registry)?;
+    Ok(())
+}
+
+/// Calls of two commands held in turn, from a local source that gives back: the spare of each
+/// is one of the other command, the one the track held last (`EnvelopeReserve::spare`). The
+/// boundary that holds each, and the end it gives, neither allocate nor free, once warmed.
+#[test]
+fn two_commands_held_in_turn_neither_allocate_nor_free_at_the_boundary() -> Outcome {
+    let registry = holder_registry()?;
+    // One place: the spare the boundary takes is the one the gate of the call made.
+    let mut held = Held::open(&registry, 1)?;
+    let (mut local, _) = super::local_source::open_local(&registry)?;
+    local.reserve_envelopes(&registry)?;
+    // Its first read says which thread reads it.
+    assert!(local.next_answer(&registry).is_none());
+    let args = crate::commands::NoArgs {};
+    for round in 0..WARMING_ROUNDS + HELD_ROUNDS {
+        let name = if round % 2 == 0 {
+            "holder.answer.wait"
+        } else {
+            "holder.reply.wait"
+        };
+        let ticket = local.call(&registry, CallRequest::lent(name, &args));
+        let crate::gate::CallTicket::Queued(invocation) = ticket else {
+            return Err("the call queued".into());
+        };
+        let holding = allocation_counter::measure(|| held.step(&registry));
+        let pending = local.next_answer(&registry).ok_or(NO_ANSWER)?;
+        let receipt = held.cell.held.iter().flatten().next().copied();
+        let receipt = receipt.ok_or("the receipt")?;
+        let mut given = Ok(());
+        let ending = allocation_counter::measure(|| {
+            given = held.give(&registry, receipt, HeldOutcome::Done);
+        });
+        given?;
+        let done = local.next_answer(&registry).ok_or(NO_ANSWER)?;
+        if pending.status != Status::Pending
+            || done.status != Status::Done
+            || done.invocation != invocation
+        {
+            return Err("the pending, then the end of the call".into());
+        }
+        local.give_back(pending);
+        local.give_back(done);
+        held.cell.held = [None; RECEIPTS];
+        if round >= WARMING_ROUNDS {
+            // A free shows as a count of allocations still held below zero.
+            for (at, counted) in [("holding", holding), ("ending", ending)] {
+                assert_eq!(
+                    (counted.count_total, counted.count_current),
+                    (0, 0),
+                    "{at}, round {round}"
+                );
+            }
         }
     }
     local.close(&registry)?;
