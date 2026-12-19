@@ -29,6 +29,7 @@ use crate::channels::JOURNAL_CHANNEL;
 use crate::error::JournalError;
 use crate::level::{JournalLevel, LEVEL_COUNT};
 use crate::record::{Marks, RECORD_BYTES, RingSlot, WriterRecord};
+use crate::service;
 use crate::settings;
 use crate::site::JournalSite;
 
@@ -113,6 +114,16 @@ impl RingEntry {
             .try_lock()
             .ok()
             .and_then(|mut handoff| handoff.take())
+    }
+
+    /// Whether the thread ended with every loss of its ring said. Acquire: an end read here comes
+    /// with the ring's last records and losses.
+    pub(crate) fn ended_without_loss(&self) -> bool {
+        self.marks.load(Ordering::Acquire) & ENDED != 0
+            && self
+                .lost
+                .iter()
+                .all(|count| count.load(Ordering::Relaxed) == 0)
     }
 
     /// The number of the thread.
@@ -390,30 +401,17 @@ fn take_armed<P: IdleWakeParts>(parts: &P, mut word: u8) -> bool {
 }
 
 /// Wakes the loop as the writer that holds the waker (`take_wake` said so): takes the waker out
-/// of its place, wakes the loop, puts it back unless its hold was let go meanwhile (a hold let
-/// go between the look at the generation and the put is seen after it, and the waker taken
-/// out again), then gives the waker back by an exchange of the word. A `WAKE_MISSED` read by that exchange is a rest
-/// another writer found while the waker was out: it is cleared, and the loop woken once more.
+/// of its place, wakes the loop, puts it back unless its hold was let go meanwhile (`put_back`),
+/// then gives the waker back by an exchange of the word. A `WAKE_MISSED` read by that exchange
+/// is a rest another writer found while the waker was out: it is cleared, and the loop woken
+/// once more.
 /// Each turn answers a rest of its own: the loop is never woken more often than it rested, a
 /// writer wakes it at most twice in one rest, and no writer waits for another.
 pub(crate) fn wake_taken<P: IdleWakeParts>(parts: &P) {
     loop {
-        if let Some((generation, waker)) = parts.take_waker() {
-            waker.wake_by_ref();
-            // Acquire: pairs with the release of the generation when the hold is let go; a
-            // waker of a hold let go is dropped here, never put back. Full, the place holds the
-            // waker of a later hold: this one is dropped too.
-            if parts.generation(Ordering::Acquire) == generation
-                && parts.put_waker((generation, waker)).is_ok()
-            {
-                // A full barrier between the put and the second look, as `let_go` has one
-                // between its move of the generation and its take: either its take finds
-                // this waker, or this look finds its generation.
-                parts.full_fence();
-                if parts.generation(Ordering::Acquire) != generation {
-                    drop_waker_of_past_hold(parts);
-                }
-            }
+        if let Some(placed) = parts.take_waker() {
+            placed.1.wake_by_ref();
+            put_back(parts, placed);
         }
         // Relaxed: the first guess of the exchange.
         let mut word = parts.load_word(Ordering::Relaxed);
@@ -439,7 +437,7 @@ pub(crate) fn wake_taken<P: IdleWakeParts>(parts: &P) {
 
 /// Lets go of the hold whose waker is in `parts`: the generation moves on, then the waker
 /// leaves its place. A writer that holds it at that moment drops it instead of putting it
-/// back, or, past its look at the generation, puts it back: the next hold drops it then.
+/// back, or, past its first look at the generation, takes it out again (`put_back`).
 pub(crate) fn let_go<P: IdleWakeParts>(parts: &P) {
     // Release: a writer that reads the new generation (in acquire) drops the waker it holds.
     parts.advance_generation(Ordering::Release);
@@ -450,15 +448,30 @@ pub(crate) fn let_go<P: IdleWakeParts>(parts: &P) {
     drop(parts.take_waker());
 }
 
-/// Takes out of its place the waker a writer put back while its hold was let go: dropped. A
-/// waker found there of the hold of now, given meanwhile, goes back to its place.
-#[cold]
-fn drop_waker_of_past_hold<P: IdleWakeParts>(parts: &P) {
-    if let Some((generation, waker)) = parts.take_waker()
-        && generation == parts.generation(Ordering::Acquire)
-    {
-        // Full, the place holds a waker of the hold of now already: this one is dropped.
-        let _kept_or_dropped = parts.put_waker((generation, waker));
+/// Puts back in its place the waker a writer took out, unless its hold was let go: no waker of a
+/// hold let go stays there. After each put, a second look at the generation: moved on, the
+/// waker in the place is taken out again, and dropped, or put back by the same rule when it is of
+/// the hold of now, which may be let go in its turn. One more turn only for one more hold let go
+/// meanwhile.
+pub(crate) fn put_back<P: IdleWakeParts>(parts: &P, mut placed: PlacedWaker) {
+    loop {
+        let generation = placed.0;
+        // Acquire: pairs with the release of the generation when the hold is let go. Full, the
+        // place holds the waker of a later hold: this one is dropped too.
+        if parts.generation(Ordering::Acquire) != generation || parts.put_waker(placed).is_err() {
+            return;
+        }
+        // A full barrier between the put and the second look, as `let_go` has one between its
+        // move of the generation and its take: either its take finds this waker, or this look
+        // finds its generation.
+        parts.full_fence();
+        if parts.generation(Ordering::Acquire) == generation {
+            return;
+        }
+        match parts.take_waker() {
+            Some(found) => placed = found,
+            None => return,
+        }
     }
 }
 
@@ -669,7 +682,8 @@ impl Drop for EndOfThread {
     /// the other. The idle loop is not woken: an end says nothing to drain — the records the
     /// thread wrote woke the loop already, when they marked its ring —, and an empty journal
     /// wakes nothing at rest. The ring and its bytes come back at the next drain that finds the
-    /// ring empty, whatever wakes it (`core.md` amendment 35 point 13); a thread of a host
+    /// ring empty, whatever wakes it, or before, empty, at the birth of a ring they would cut
+    /// down (`core.md` amendment 35 point 13); a thread of a host
     /// stopped earlier, ending late, no longer wakes the host that runs now.
     fn drop(&mut self) {
         self.0.marks.fetch_or(PENDING | ENDED, Ordering::Release);
@@ -708,6 +722,15 @@ impl ThreadWriter {
         };
         let least = settings::min_ring_records().min(wanted);
         let budget = settings::rings_max_bytes();
+        // Past the budget, the empty rings of ended threads come back first: their bytes cut no
+        // ring down for the life of its thread. Relaxed: a guess, the reservation counts.
+        if RINGS_BYTES
+            .load(Ordering::Relaxed)
+            .saturating_add(ring_bytes(wanted))
+            > budget
+        {
+            service::give_back_ended_rings();
+        }
         let (records, past_budget) = reserve_ring(wanted, least, budget);
         let capacity = NonZeroUsize::new(usize::try_from(records).unwrap_or(usize::MAX))
             .unwrap_or(NonZeroUsize::MIN);
@@ -750,8 +773,8 @@ impl ThreadWriter {
                 args,
             }),
             // Unsaid, its level turned off: the ring wakes the loop all the same, so that the
-            // drain gives back the rings of threads ended at rest, whose bytes cut this one
-            // down, before the next thread is born.
+            // drain empties the rings of ended threads that still hold records, whose bytes cut
+            // this one down, before the next thread is born.
             Some(_) => take_idle_wake(),
             None => false,
         };

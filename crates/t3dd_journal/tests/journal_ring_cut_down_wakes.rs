@@ -1,11 +1,12 @@
-//! A ring cut down by the bytes of rings of threads ended at rest wakes the idle loop, so that
-//! its drain gives those bytes back, even when the level of its note is turned off.
+//! The empty rings of threads ended at rest cut no new ring down: their bytes come back at its
+//! birth. A ring cut down by threads that live wakes the idle loop, even when the level of its
+//! note is turned off.
 //!
 //! One test in its own process: it sets the sizes of the rings before any ring exists, and
 //! holds the waker of the journal, the process's.
 
 use core::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Barrier};
 use std::task::{Wake, Waker};
 
 use t3dd_base::HostProfile;
@@ -34,7 +35,7 @@ fn a_thread_registered_then_ended() {
 }
 
 #[test]
-fn a_ring_cut_down_unsaid_wakes_the_idle_loop() {
+fn ended_rings_cut_no_ring_down_and_a_ring_cut_down_wakes_the_loop() {
     // Room for two whole rings; the notes of the journal, warnings, turned off.
     let wanted = 64_u32;
     let least = 16_u32;
@@ -58,8 +59,31 @@ fn a_ring_cut_down_unsaid_wakes_the_idle_loop() {
     a_thread_registered_then_ended();
     assert_eq!(woken(), 0);
 
-    // The third ring is cut down; its note is not written, and it wakes the loop all the same.
+    // The third ring is whole: cut down, it would wake the loop.
     a_thread_registered_then_ended();
-    assert_eq!(woken(), 1);
+    assert_eq!(woken(), 0);
+
+    // Two threads that live hold the whole budget. The next ring is cut down; its note is not
+    // written, and it wakes the loop all the same.
+    let both_registered = Barrier::new(3);
+    let let_end = Barrier::new(3);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                let registered = register_current_thread();
+                both_registered.wait();
+                let_end.wait();
+                assert!(registered.is_ok());
+            });
+        }
+        both_registered.wait();
+        let before = woken();
+        let ended = std::thread::spawn(register_current_thread).join();
+        let after = woken();
+        let_end.wait();
+        assert_eq!(before, 0);
+        assert!(matches!(ended, Ok(Ok(()))));
+        assert_eq!(after, 1);
+    });
     disarm_idle_wake();
 }

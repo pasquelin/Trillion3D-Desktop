@@ -21,13 +21,16 @@ use loom::sync::{Arc, Mutex};
 
 use super::{
     IdleWakeParts, PlacedWaker, WAKE_ARMED, WAKE_MISSED, WAKER_OUT, arm, disarm, let_go,
-    place_waker, take_wake, wake_taken,
+    place_waker, put_back, take_wake, wake_taken,
 };
 
 /// The switches where a thread could have gone on that the checker tries, at the least: the
 /// race of a wake against the end of a hold takes three (the writer between its look at the
 /// generation and its put, the stop between its take and the next hold's put).
 const PREEMPTIONS: usize = 3;
+
+/// The switches the race of one put back against two ends of holds takes.
+const PREEMPTIONS_OF_TWO_STOPS: usize = 5;
 
 /// The checker: `PREEMPTIONS` switches where a thread could have gone on, or more when
 /// `LOOM_MAX_PREEMPTIONS` asks it.
@@ -337,6 +340,34 @@ fn a_wake_racing_the_stop_leaves_no_waker_of_the_hold_let_go() {
         assert!(
             parts.take_waker().is_none(),
             "a waker of the hold let go is kept in its place"
+        );
+    });
+}
+
+/// A writer puts a waker back while its hold is let go, and the next hold, its waker given, is
+/// let go in its turn: whatever the interleaving, no waker stays in the place. The race takes
+/// more switches than the others: the writer is crossed at each of its two puts.
+#[test]
+fn two_stops_racing_a_put_back_leave_no_waker() {
+    let mut model = checker();
+    model.preemption_bound = model
+        .preemption_bound
+        .map(|asked| asked.max(PREEMPTIONS_OF_TWO_STOPS));
+    model.check(|| {
+        let parts = Arc::new(ModelParts::new());
+        let first = Waker::from(ModelLoop::new());
+        let racing = {
+            let parts = Arc::clone(&parts);
+            loom::thread::spawn(move || put_back(&*parts, (0, first)))
+        };
+        let_go(&*parts);
+        let generation = parts.generation(Ordering::SeqCst);
+        place_waker(&*parts, generation, Waker::from(ModelLoop::new()));
+        let_go(&*parts);
+        assert!(racing.join().is_ok());
+        assert!(
+            parts.take_waker().is_none(),
+            "a waker of a hold let go is kept in its place"
         );
     });
 }

@@ -221,7 +221,31 @@ pub fn drain() -> DrainReport {
     state.drain()
 }
 
+/// Gives back the rings of ended threads that are empty, their losses said: a thread being
+/// registered asks it when the budget of the rings is reached. Moves no record, so calls no
+/// observer and writes no file; never waits: with a drain at work, that drain gives them back.
+pub(crate) fn give_back_ended_rings() {
+    if let Some(mut state) = SERVICE.try_locked() {
+        state.give_back_ended_rings();
+    }
+}
+
 impl ServiceState {
+    fn give_back_ended_rings(&mut self) {
+        self.adopt_new_rings();
+        for (at, slot) in self.rings.iter_mut().enumerate() {
+            // The end is read first: an ended thread writes no more, so a ring seen empty after
+            // it stays empty.
+            if let (Some(ring), Some(entry)) = (slot.as_ref(), RINGS.get(at))
+                && entry.ended_without_loss()
+                && ring.consumer.is_empty()
+            {
+                entry.release(t3dd_base::saturated_u32(ring.consumer.capacity()));
+                *slot = None;
+            }
+        }
+    }
+
     fn drain(&mut self) -> DrainReport {
         let mut report = DrainReport::default();
         self.follow_file_request();
