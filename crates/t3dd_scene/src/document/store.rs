@@ -11,7 +11,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use t3dd_base::{FieldPath, RawHandle, STABLE_ID_TEXT_BYTES, StableId};
-use t3dd_collections::{BitSet, FastMap};
+use t3dd_collections::{BitSet, FastMap, FastSet};
 use t3dd_command::Revision;
 use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
 use t3dd_reflect::Reflect;
@@ -511,6 +511,9 @@ pub struct Document {
     pub(crate) loose: Vec<LooseBlock>,
     /// The comments that end the file, or a shard file.
     pub(crate) tail: Vec<TailComment>,
+    /// The shard files (`NONE`: the file of the document) whose objects or tables the reading
+    /// found in another file than theirs: no save may hold them written already.
+    pub(crate) misplaced: FastSet<u32>,
     pub(crate) references: References,
     /// For each identity a value names, the values that name it.
     pub(crate) referrers: Referrers,
@@ -566,6 +569,7 @@ impl Document {
             syntax: SourceTree::new(),
             loose: Vec::new(),
             tail: Vec::new(),
+            misplaced: FastSet::default(),
             references: References::default(),
             referrers: Referrers::default(),
             revision: FIRST_REVISION,
@@ -610,6 +614,7 @@ impl Document {
         self.syntax.clear();
         self.loose.clear();
         self.tail.clear();
+        self.misplaced.clear();
         self.references.clear();
         self.referrers.clear();
         self.revision = FIRST_REVISION;

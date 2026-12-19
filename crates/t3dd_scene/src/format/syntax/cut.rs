@@ -9,14 +9,16 @@
 //! the same vectorised search, in the same walk forward; only a line that holds one is read byte
 //! by byte. A text that never ends hides nothing: the file is cut as if it were not there, so
 //! that its block alone is faulty. A document in shards is cut file by file (`SceneText`): a text
-//! left open in one never takes the objects of the next.
+//! left open in one never takes the objects of the next, and what a shard file holds before its
+//! first object, or without any, is a block of its own.
 
 use core::ops::Range;
 
 use memchr::memmem;
 
 /// The line that opens the block of an object.
-pub(crate) const OBJECT_LINE: &[u8] = b"[[object]]";
+pub(crate) const OBJECT_LINE: &[u8] = OBJECT_LINE_TEXT.as_bytes();
+pub(crate) const OBJECT_LINE_TEXT: &str = "[[object]]";
 
 /// What the search looks for: the line of an object after a line break.
 const OBJECT_SEARCH: &[u8] = b"\n[[object]]";
@@ -31,7 +33,8 @@ pub struct Blocks {
     pub schema: Option<Range<usize>>,
     /// The header: from after the directive to the first block.
     pub header: Range<usize>,
-    /// The blocks of the objects, in the order of the file.
+    /// The blocks of the objects, in the order of the file. In a document in shards, the text a
+    /// shard file holds before its first object — all of it without one — is a block too.
     pub objects: Vec<Range<usize>>,
 }
 
@@ -100,17 +103,76 @@ fn cut_files(text: &str, shards: &[usize], out: &mut Blocks) {
     let (schema, header_start) = schema_line(bytes);
     out.schema = schema;
     // The starts first, each as an empty range; the ends once the next start is known.
+    let mut files = shards;
     each_block_start((bytes, shards), header_start, |start| {
+        files = starts_outside_objects(bytes, files, start, &mut out.objects);
         out.objects.push(start..start);
         true
     });
+    starts_outside_objects(bytes, files, bytes.len(), &mut out.objects);
     let first = out.objects.first().map_or(bytes.len(), |block| block.start);
-    out.header = header_start..first;
+    let file_end = shards.first().map_or(first, |&start| start.min(first));
+    out.header = header_start..file_end.max(header_start);
+    // No block goes past the end of its file.
+    let mut files = shards;
     let mut end = bytes.len();
     for block in out.objects.iter_mut().rev() {
+        while let Some((&file, before)) = files.split_last()
+            && file > block.start
+        {
+            end = end.min(file);
+            files = before;
+        }
         block.end = end;
         end = block.start;
     }
+}
+
+/// Adds to `out` the start of each shard file of `files` that begins up to `next`, the start of
+/// the next object, when it holds more than blanks before it; the files that begin after.
+fn starts_outside_objects<'f>(
+    bytes: &[u8],
+    mut files: &'f [usize],
+    next: usize,
+    out: &mut Vec<Range<usize>>,
+) -> &'f [usize] {
+    while let Some((&file, after)) = files.split_first()
+        && file <= next
+    {
+        let end = after.first().map_or(next, |&end| end.min(next));
+        if bytes
+            .get(file..end)
+            .is_some_and(|text| text.iter().any(|byte| !byte.is_ascii_whitespace()))
+        {
+            out.push(file..file);
+        }
+        files = after;
+    }
+    files
+}
+
+/// Where the first line of `text` that is neither blank nor a comment starts; `None` when it has
+/// none.
+#[cfg(feature = "engine")]
+pub(crate) fn first_content(text: &str) -> Option<usize> {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if !line.trim().is_empty() && !line.trim_start().starts_with('#') {
+            return Some(at);
+        }
+        at += line.len();
+    }
+    None
+}
+
+/// Whether `text`, a block, opens an object: its first line but blanks and comments is the one of
+/// an object. What a shard file holds before its first object does not.
+#[cfg(feature = "engine")]
+pub(crate) fn opens_object(text: &str) -> bool {
+    first_content(text).is_some_and(|at| {
+        let rest = text.as_bytes().get(at..).unwrap_or_default();
+        rest.starts_with(OBJECT_LINE) && line_ends_after_object(rest, 0)
+    })
 }
 
 /// The end of the header of the text `bytes`, its schema directive included: the start of its
@@ -164,8 +226,18 @@ pub(crate) fn last_block_start(text: &str) -> usize {
 pub(crate) fn leaves_text_open(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut texts = Texts::new(bytes, 0);
-    while let Some(found) = texts.delimiter(texts.plain, bytes.len()) {
-        texts.plain = texts.after(found);
+    // Looked for a window at a time: a delimiter the text lacks never costs it whole each time.
+    let mut from = 0;
+    while from < bytes.len() {
+        let reach = from.saturating_add(SEARCH_AHEAD);
+        let to = reach.saturating_add(BASIC_TEXT.len()).min(bytes.len());
+        match texts.delimiter(from, to) {
+            None => from = reach,
+            Some(found) => {
+                texts.plain = texts.after(found);
+                from = texts.plain;
+            }
+        }
     }
     texts.basic_endless || texts.literal_endless
 }

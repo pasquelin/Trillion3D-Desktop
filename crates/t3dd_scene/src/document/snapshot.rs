@@ -1303,9 +1303,6 @@ fn copy_record(
         to.index.entry(record.id).or_insert(at);
     }
     to.records.push(record);
-    if live {
-        to.hold_source_key(at);
-    }
     Ok(())
 }
 

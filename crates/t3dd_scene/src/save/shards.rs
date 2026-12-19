@@ -10,6 +10,7 @@
 //! the order of the records, say whether its set of objects changed. The shard of each object
 //! is computed once per save (`ShardLayout`), for both, and for the writer.
 
+use t3dd_base::saturated_u32;
 use t3dd_collections::{ContentHash, ContentHasher};
 use t3dd_command::Revision;
 use t3dd_command::persist::{StorageCalls, StoragePath};
@@ -99,8 +100,9 @@ pub(crate) fn shard_paths(
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ShardStamp {
     /// The hash of the identities of its objects, in the order of the records, then of the texts
-    /// it holds outside any object.
-    pub members: ContentHash,
+    /// it holds outside any object; `None` when its file is not what a save writes: an object or
+    /// a table was read in the file of another shard.
+    pub members: Option<ContentHash>,
     /// The hash of its file as read or written last; `None` before the file exists.
     pub file: Option<ContentHash>,
 }
@@ -121,7 +123,8 @@ impl ShardStamp {
                 .iter()
                 .enumerate()
                 .map(|(shard, &members)| Self {
-                    members,
+                    members: (!document.misplaced.contains(&saturated_u32(shard)))
+                        .then_some(members),
                     file: files.get(shard).copied().flatten(),
                 }),
         );
@@ -160,7 +163,7 @@ impl ShardLayout {
         // makes its shard dirty. Nothing is added for a shard that holds none.
         for (shard, text) in document.texts_of_shards() {
             if let Some(hasher) = hashers.get_mut(shard as usize) {
-                hasher.update(&t3dd_base::saturated_u32(text.len()).to_le_bytes());
+                hasher.update(&saturated_u32(text.len()).to_le_bytes());
                 hasher.update(text.as_bytes());
             }
         }
@@ -185,7 +188,7 @@ impl ShardLayout {
     ) {
         out.clear();
         out.extend(self.members.iter().enumerate().map(|(shard, &members)| {
-            saved.is_none() || stamps.get(shard).map(|stamp| stamp.members) != Some(members)
+            saved.is_none() || stamps.get(shard).and_then(|stamp| stamp.members) != Some(members)
         }));
         if let Some(saved) = saved {
             for (at, &shard) in self.of_record.iter().enumerate() {

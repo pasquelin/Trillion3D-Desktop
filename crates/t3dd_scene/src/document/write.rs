@@ -6,6 +6,8 @@
 //! the canonical writer. A document opened and written without a change gives the bytes it
 //! was read from, when they were canonical.
 
+use std::borrow::Cow;
+
 use t3dd_base::{STABLE_ID_TEXT_BYTES, StableId};
 use t3dd_collections::FastMap;
 
@@ -21,7 +23,9 @@ use crate::document::syntax_copy::{
 use crate::document::values::{Level, ValueReader};
 use crate::format::syntax::tree::Table;
 use crate::format::syntax::value::to_u32;
-use crate::format::syntax::{SourceTree, TableKind, TreeWriter, leaves_text_open, shard_of};
+use crate::format::syntax::{
+    OBJECT_LINE_TEXT, SourceTree, TableKind, TreeWriter, leaves_text_open, opens_object, shard_of,
+};
 use crate::format::{ComponentWriter, SceneError, WriteReport};
 
 /// What a writing of a document reports.
@@ -93,6 +97,18 @@ enum LoosePlace {
     EndOfShard,
 }
 
+/// The text of the block `loose` of `document`, written anywhere but first in its shard file:
+/// what opens no object — the text a shard file held before its first one — would be read there
+/// as a part of what is above it, so that the line of an object opens it.
+fn text_among_objects<'d>(document: &'d Document, loose: &LooseBlock) -> Cow<'d, str> {
+    let text = document.text(loose.block.text);
+    if opens_object(text) {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(format!("{OBJECT_LINE_TEXT}\n{text}"))
+    }
+}
+
 impl Document {
     /// Where the block `loose` is written, in one file or in `shards`.
     fn place_of(&self, loose: &LooseBlock, shards: Option<ShardsWritten<'_>>) -> LoosePlace {
@@ -154,8 +170,15 @@ impl Document {
             }
         }
         for loose in &self.loose {
-            if self.place_of(loose, Some(shards)) == place {
+            if dirty.get(loose.shard as usize) != Some(&true)
+                || self.place_of(loose, Some(shards)) != place
+            {
+                continue;
+            }
+            if start {
                 add(loose.shard, self.text(loose.block.text), true);
+            } else {
+                add(loose.shard, &text_among_objects(self, loose), true);
             }
         }
     }
@@ -235,7 +258,7 @@ impl DocumentWriter {
             match loose.after {
                 Some(after) => self.loose.push((after, loose.twin, to_u32(rank))),
                 None => {
-                    out.begin_table(TableKind::Kept, document.text(loose.block.text), 0);
+                    out.begin_table(TableKind::Kept, &text_among_objects(document, loose), 0);
                     if let Some(written) = self.loose_written.last_mut() {
                         *written = true;
                     }
@@ -260,7 +283,7 @@ impl DocumentWriter {
         // A block whose object is gone: at the end of the objects.
         for (loose, &done) in document.loose.iter().zip(&self.loose_written) {
             if !done {
-                out.begin_table(TableKind::Kept, document.text(loose.block.text), 0);
+                out.begin_table(TableKind::Kept, &text_among_objects(document, loose), 0);
             }
         }
         for table in head.trailer_tables() {
@@ -278,7 +301,7 @@ impl DocumentWriter {
         if self.ends_file {
             for loose in &document.loose {
                 if document.place_of(loose, shards) == LoosePlace::EndOfFile {
-                    out.store_comment(document.text(loose.block.text));
+                    out.store_comment(&text_among_objects(document, loose));
                 }
             }
         }
@@ -440,7 +463,7 @@ impl DocumentWriter {
             let Some(out) = out.as_deref_mut() else {
                 continue;
             };
-            out.begin_table(TableKind::Kept, document.text(loose.block.text), 0);
+            out.begin_table(TableKind::Kept, &text_among_objects(document, loose), 0);
             // The object is closed: its range of tables takes the block.
             let end = to_u32(out.tables.len());
             if let Some(object) = out.objects.last_mut() {

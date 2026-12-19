@@ -3177,6 +3177,19 @@ fn read_in_shards(
     Ok((document, report))
 }
 
+/// Reads again the files another tool changed.
+fn reload(
+    (document, state): (&mut Document, &mut SavedState),
+    storage: &MemoryStorage,
+    types: &FrozenTypes,
+) -> Outcome {
+    assert_eq!(
+        reload_all(document, state, ReloadOptions::default(), storage, types),
+        Ok(true)
+    );
+    Ok(())
+}
+
 /// Renames an object of the shard `shard`, then saves.
 fn save_a_change_in(
     (document, state): (&mut Document, &mut SavedState),
@@ -3212,16 +3225,7 @@ fn a_text_left_open_in_a_shard_takes_no_object_of_the_next() -> Outcome {
         put(&storage, &shard_path(&header, shard, 4)?, text.as_bytes())?;
     }
     for shard in [1, 0] {
-        assert_eq!(
-            reload_all(
-                &mut document,
-                &mut state,
-                ReloadOptions::default(),
-                &storage,
-                &types
-            ),
-            Ok(true)
-        );
+        reload((&mut document, &mut state), &storage, &types)?;
         assert_eq!(document.slots().count(), 40, "every object read");
         assert_eq!(document.loose_blocks().count(), 1);
         let saved = save_a_change_in((&mut document, &mut state), shard, &storage, &types)?;
@@ -3259,16 +3263,7 @@ fn a_broken_block_first_in_its_shard_stays_there() -> Outcome {
     let broken = "[[object]]\nid = = 1\n";
     let second = format!("{broken}{}", shard_text(&storage, &header, 1)?);
     put(&storage, &shard_path(&header, 1, 4)?, second.as_bytes())?;
-    assert_eq!(
-        reload_all(
-            &mut document,
-            &mut state,
-            ReloadOptions::default(),
-            &storage,
-            &types
-        ),
-        Ok(true)
-    );
+    reload((&mut document, &mut state), &storage, &types)?;
     for changed in [1, 0] {
         save_a_change_in((&mut document, &mut state), changed, &storage, &types)?;
         for shard in 0..4 {
@@ -3334,6 +3329,145 @@ fn a_text_outside_any_object_changed_alone_makes_its_shard_dirty() -> Outcome {
         }
         stamps.push(members);
     }
+    Ok(())
+}
+
+/// What a shard file holds before its first object is kept in it, first, and said at its line:
+/// the mark of a text merge left there, a line an editor broke; comments alone are kept too.
+#[test]
+fn a_text_before_the_first_object_of_a_shard_stays_in_it() -> Outcome {
+    let types = types()?;
+    for (added, said) in [
+        ("<<<<<<< HEAD\n", 1),
+        ("# kept\n\n[[objet]]\nid = 4\n", 3),
+        ("note = 1\n", 1),
+    ] {
+        for shard in [0, 1] {
+            let storage = MemoryStorage::new();
+            let header = project_path("scenes/city.scene/scene.toml")?;
+            let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+            let head = bytes_at(&storage, &header)?;
+            let text = format!("{added}{}", shard_text(&storage, &header, shard)?);
+            put(&storage, &shard_path(&header, shard, 4)?, text.as_bytes())?;
+            let (_, report) = read_in_shards(&storage, &header, &types)?;
+            let spot = report
+                .remarks
+                .of(t3dd_scene::format::codes::PARSE_FAILED)
+                .map(|remark| remark.spot)
+                .next()
+                .ok_or("said")?;
+            assert_eq!((spot.shard, spot.line), (Some(shard), said), "{added}");
+            reload((&mut document, &mut state), &storage, &types)?;
+            assert_eq!(document.slots().count(), 40);
+            for changed in [shard, 2] {
+                save_a_change_in((&mut document, &mut state), changed, &storage, &types)?;
+                let text = shard_text(&storage, &header, shard)?;
+                assert!(text.starts_with(added.trim_end()), "{text}");
+                assert_eq!(text.matches(added.trim_end()).count(), 1);
+                assert_eq!(bytes_at(&storage, &header)?, head, "the header as it was");
+            }
+            // Written in one file, it stays a block of its own, and spoils no object.
+            let whole = written(&document)?;
+            assert_eq!(whole.matches(added.trim_end()).count(), 1);
+            let again = open(&whole, &types)?;
+            assert_eq!(again.slots().count(), 40);
+            assert_eq!(again.loose_blocks().count(), 1);
+            assert_eq!(written(&again)?, whole);
+        }
+    }
+    Ok(())
+}
+
+/// A shard file that holds comments alone, its last object removed, keeps them; none goes to
+/// the file of the document, whatever the count of openings and saves.
+#[test]
+fn a_shard_of_comments_alone_keeps_them() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+    let head = bytes_at(&storage, &header)?;
+    for shard in [0, 2] {
+        put(&storage, &shard_path(&header, shard, 4)?, b"# a note\n")?;
+    }
+    for _ in 0..2 {
+        reload((&mut document, &mut state), &storage, &types)?;
+        save_a_change_in((&mut document, &mut state), 1, &storage, &types)?;
+        let mut last = shard_text(&storage, &header, 1)?;
+        last.push_str("# touched\n");
+        put(&storage, &shard_path(&header, 1, 4)?, last.as_bytes())?;
+        for shard in [0, 2] {
+            assert_eq!(shard_text(&storage, &header, shard)?, "# a note\n");
+        }
+        assert_eq!(bytes_at(&storage, &header)?, head);
+        let (read, report) = read_in_shards(&storage, &header, &types)?;
+        assert_eq!(written(&read)?.matches("# a note").count(), 2);
+        assert_eq!(
+            report
+                .remarks
+                .of(t3dd_scene::format::codes::PARSE_FAILED)
+                .count(),
+            0
+        );
+    }
+    Ok(())
+}
+
+/// An object a person wrote in the file of another shard, or in the one of the document, is on
+/// the disk once after any save: in its own.
+#[test]
+fn an_object_written_in_another_file_is_never_lost() -> Outcome {
+    let types = types()?;
+    for (into, changed) in [(Some(0), 0), (Some(0), 3), (None, 0)] {
+        let storage = MemoryStorage::new();
+        let header = project_path("scenes/city.scene/scene.toml")?;
+        let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+        // The first object of the shard 2 cut from it, and pasted in the other file.
+        let from = shard_text(&storage, &header, 2)?;
+        let at = from.rfind("[[object]]").ok_or("an object")?;
+        let moved = from.get(at..).ok_or("its text")?;
+        let id = moved.lines().nth(1).ok_or("its identity")?;
+        put(
+            &storage,
+            &shard_path(&header, 2, 4)?,
+            from.get(..at).ok_or("the others")?.as_bytes(),
+        )?;
+        let path = match into {
+            Some(shard) => shard_path(&header, shard, 4)?,
+            None => header.clone(),
+        };
+        let mut text = String::from_utf8(bytes_at(&storage, &path)?)?;
+        text.push('\n');
+        text.push_str(moved);
+        put(&storage, &path, text.as_bytes())?;
+        reload((&mut document, &mut state), &storage, &types)?;
+        assert_eq!(document.slots().count(), 40);
+        save_a_change_in((&mut document, &mut state), changed, &storage, &types)?;
+        assert_eq!(
+            shard_text(&storage, &header, 2)?.matches(id).count(),
+            1,
+            "in its own file"
+        );
+        let (read, _) = read_in_shards(&storage, &header, &types)?;
+        assert_eq!(read.slots().count(), 40, "once on the disk");
+    }
+    Ok(())
+}
+
+/// The tables that end a shard file go to the file of the document at the next save, once.
+#[test]
+fn the_tables_that_end_a_shard_file_are_written_once() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+    let table = "[[merge_conflict]]\nkind = \"name\"\n";
+    let text = format!("{}\n{table}", shard_text(&storage, &header, 1)?);
+    put(&storage, &shard_path(&header, 1, 4)?, text.as_bytes())?;
+    reload((&mut document, &mut state), &storage, &types)?;
+    save_a_change_in((&mut document, &mut state), 0, &storage, &types)?;
+    let (read, _) = read_in_shards(&storage, &header, &types)?;
+    assert_eq!(written(&read)?.matches("merge_conflict").count(), 1);
     Ok(())
 }
 

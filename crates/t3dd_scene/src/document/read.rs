@@ -23,7 +23,8 @@ use crate::format::codes as format_codes;
 use crate::format::syntax::read::is_a_path;
 use crate::format::syntax::value::{ROOT, check_text_length, to_u32};
 use crate::format::syntax::{
-    Blocks, DocumentFormat, SceneText, SourceTree, TreeWriter, cut_scene_text,
+    Blocks, DocumentFormat, SceneText, SourceTree, TreeWriter, cut_scene_text, first_content,
+    opens_object, shard_of,
 };
 use crate::format::{
     CommentPlace, ComponentWriter, EntityIds, KeptBlock, KeptReason, NoEntities, ObjectHead,
@@ -228,6 +229,7 @@ impl Document {
         (reader, report): (&mut RecordReader, &mut ReadReport),
     ) -> Result<(), SceneError> {
         reader.keep_origins(context.limits.keep_origins);
+        reading.shard_count = to_u32(text.shards.len());
         reading.shard = blocks
             .first()
             .and_then(|block| text.shard_at(block.start))
@@ -248,21 +250,45 @@ impl Document {
                 .map(|block| block.start - file.start..block.end.min(file.end) - file.start),
         );
         let file_text = text.text.get(file).unwrap_or_default();
+        let mut objects = file_blocks.as_slice();
+        // The file begins: no object of another is followed, and what it holds before its first
+        // object is kept as its own.
+        let mut outside = None;
+        if let Some((first, others)) = objects.split_first()
+            && first.start == 0
+        {
+            (reading.last_object, reading.last_twin) = (None, 0);
+            let piece = file_text.get(first.clone()).unwrap_or_default();
+            if !opens_object(piece) {
+                objects = others;
+                if first_content(piece).is_some() {
+                    outside = Some(first);
+                } else {
+                    self.keep_tail(piece, reading.shard)?;
+                }
+            }
+        }
         let said = report.remarks.list().len();
         let read = self.with_builder(reading, context, |builder, read_context| {
-            reader.read_objects(
-                file_text,
-                &file_blocks,
-                format,
-                read_context,
-                builder,
-                report,
-            )
+            if let Some(block) = outside {
+                reader.keep_outside(file_text, block, builder, report);
+            }
+            reader.read_objects(file_text, objects, format, read_context, builder, report)
         });
         report.remarks.place_in_shard(said, reading.shard);
         reading.file_blocks = file_blocks;
-        read?;
+        read.map_err(|error| error.in_shard(reading.shard))?;
         reading.texts_held()
+    }
+
+    /// Keeps the comments of `text`, which holds nothing else, as those that end the shard file
+    /// `shard`.
+    fn keep_tail(&mut self, text: &str, shard: u32) -> Result<(), SceneError> {
+        for comment in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            let text = stored(self, comment)?;
+            self.tail.push(TailComment { text, shard });
+        }
+        Ok(())
     }
 
     /// Ends a reading in pieces once every block is read: the values a column refused kept
@@ -358,6 +384,8 @@ pub struct DocumentReading {
     file_blocks: Vec<Range<usize>>,
     /// The shard file being read; `NONE` for the file of the document.
     shard: u32,
+    /// The count of shards of the document; 0 for one file.
+    shard_count: u32,
     /// The values a column refused, each with its record and where it started: kept as
     /// blocks once the references of the reading are known.
     refused: Vec<(u32, Box<dyn Reflect>, SourceSpot)>,
@@ -380,6 +408,7 @@ impl DocumentReading {
             twins: FastMap::default(),
             file_blocks: Vec::new(),
             shard: NONE,
+            shard_count: 0,
             refused: Vec::new(),
             remarks: Remarks::new(),
             texts_full: false,
@@ -396,6 +425,7 @@ impl DocumentReading {
         self.last_twin = 0;
         empty_map(&mut self.twins);
         self.shard = NONE;
+        self.shard_count = 0;
         self.refused.clear();
         self.remarks.clear();
         self.texts_full = false;
@@ -562,7 +592,6 @@ impl RecordSink for Builder<'_> {
             if let Some(aux) = document.aux_mut(at) {
                 aux.source_key = Some(range);
             }
-            document.hold_source_key(at);
             if key.len() > self.limits.source_key_max_bytes as usize {
                 self.reading
                     .remarks
@@ -578,8 +607,19 @@ impl RecordSink for Builder<'_> {
                 aux.syntax = kept;
             }
         }
+        // Its own shard file is not the one it was read from: the next save writes both, or it
+        // would be lost by the one, or twice in the two.
+        if self.reading.shard_count > 0 {
+            let own = shard_of(head.id, self.reading.shard_count);
+            if own != self.reading.shard {
+                document.misplaced.insert(own);
+                document.misplaced.insert(self.reading.shard);
+            }
+        }
         // The last block of the file gives the tables that end it, then its last comments.
         if !tree.trailer_tables().is_empty() {
+            // They are written in the file of the document.
+            document.misplaced.insert(self.reading.shard);
             document.head.begin_trailer();
             for table in tree.trailer_tables() {
                 copy_table(tree, table, &mut document.head);

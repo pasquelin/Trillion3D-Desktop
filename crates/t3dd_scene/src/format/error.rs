@@ -130,6 +130,20 @@ impl HasErrorCode for SceneError {
 }
 
 impl SceneError {
+    /// The error, in the shard file `shard`.
+    #[cfg(feature = "engine")]
+    pub(crate) fn in_shard(mut self, shard: u32) -> Self {
+        match &mut self {
+            Self::FormatUnknown(spot)
+            | Self::ParseFailed(spot, _)
+            | Self::TypeVersionTooNew(spot)
+            | Self::MigrationMissing(spot)
+            | Self::SaveNewerThanGame { spot, .. } => spot.shard = Some(shard),
+            Self::FormatTooNew { .. } | Self::ValueUnwritable(_) | Self::FileTooLarge => {}
+        }
+        self
+    }
+
     /// Where the error lies, when it lies somewhere in a file.
     pub const fn spot(&self) -> Option<SourceSpot> {
         match self {

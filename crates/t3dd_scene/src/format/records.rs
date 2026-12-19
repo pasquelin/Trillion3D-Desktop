@@ -31,6 +31,8 @@ use crate::format::codes;
 use crate::format::error::{ParseProblem, SceneError, SourceSpot};
 use crate::format::remarks::Remarks;
 use crate::format::syntax::events::{DriveMode, KeyPath, Piece, PieceSink};
+#[cfg(feature = "engine")]
+use crate::format::syntax::first_content;
 use crate::format::syntax::position::spot_at;
 use crate::format::syntax::read::{
     COMPONENT_PATH_KEYS, Flush, Part, SyntaxReader, component_key, copy_comment_list, parse_failure,
@@ -1385,6 +1387,41 @@ impl RecordReader {
         Ok(())
     }
 
+    /// Keeps the block `block` of `text`, what a shard file holds before its first object, and
+    /// says it: at what is not TOML in it, or at its first line.
+    #[cfg(feature = "engine")]
+    pub(crate) fn keep_outside(
+        &mut self,
+        text: &str,
+        block: &Range<usize>,
+        sink: &mut dyn RecordSink,
+        report: &mut ReadReport,
+    ) {
+        let piece = text.get(block.clone()).unwrap_or_default();
+        self.store.clear();
+        let mut collect = Collect {
+            block: piece,
+            base: block.start,
+            store: &mut self.store,
+        };
+        let lines = &mut self.syntax.lines;
+        let error = match self
+            .syntax
+            .driver
+            .run(piece, block.start, DriveMode::Full, &mut collect)
+        {
+            Some(at) => parse_failure(text, block, at, lines),
+            None => {
+                let at = block.start + first_content(piece).unwrap_or_default();
+                SceneError::ParseFailed(
+                    lines.spot(text, at, None),
+                    ParseProblem::Grammar(OUTSIDE_OBJECTS),
+                )
+            }
+        };
+        keep_unreadable(text, block, error, sink, report);
+    }
+
     fn read_block(
         &mut self,
         text: &str,
@@ -2588,6 +2625,10 @@ fn object_text(values: &ValueTree, item: u32, walk: &mut Vec<WalkFrame>, out: &m
         out.pop();
     }
 }
+
+/// What the text a shard file holds before its first object says.
+#[cfg(feature = "engine")]
+const OUTSIDE_OBJECTS: &str = "a shard file holds objects only: this text is in none";
 
 /// What an object written inline and kept says when its comments cannot follow it.
 const INLINE_COMMENTS_LOST: &str = "the comments of an object written inline in the header are \
