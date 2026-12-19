@@ -104,7 +104,7 @@ le graphe. `render_graph.async.min_gain_permille` n'existe pas : un gain au-del�
 ### Dans l'éditeur
 
 Le premier éditeur existe (DEC-063) ; chaque réglage de l'ensemble `render_graph` y a sa ligne par la
-règle « l'éditeur suit les réglages du moteur » (`editeur.md` amendement 9).
+règle « l'éditeur suit les réglages du moteur » (`009-editeur`).
 
 | Ce que le système montre | Forme | Crate où ce code vit | Lot qui le livre | Commandes appelées |
 |--------------------------|-------|----------------------|------------------|--------------------|

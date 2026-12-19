@@ -403,7 +403,7 @@ impl Options {
     }
 
     /// The folder of the project the host of the engine starts on: the one the command line gives,
-    /// else the sample (docs/design/editeur-reglages.md, amendment 1 point 6).
+    /// else the sample (`009-editeur`).
     pub(crate) fn launch_project(&self) -> PathBuf {
         self.given_paths
             .0
@@ -832,7 +832,7 @@ mod tests {
     #[test]
     fn the_help_joined_from_the_declarations_is_the_help_written_before() {
         // The bytes of the help as written, the build of the self-test naming it, the editor
-        // shipped not (docs/design/editeur.md, amendment 21): its length and their hash, so that
+        // shipped not (`009-editeur`): its length and their hash, so that
         // the text is not written twice. A default changed changes the help, and this test with it.
         #[cfg(not(feature = "self-test"))]
         const LEN_BEFORE: usize = 10_494;

@@ -207,8 +207,7 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
   `self_test_loop`, et les aides des composants qu'il lit), sous `cfg(feature = "self-test")` sans
   `debug_assertions`, parce que l'auto-essai se joue sur une construction `--release` en plein écran,
   comme la personne voit l'éditeur ; jamais dans le livré, l'option n'étant allumée que par la ligne de
-  commande de qui le lance, et la liste `tools/hors-livre.tsv` les nommant (`editeur.md`
-  amendement 21, validé par l'agent qui conduit le 2026-12-14). Toute autre exception se demande par un amendement qui dit pourquoi les
+  commande de qui le lance, et la liste `tools/hors-livre.tsv` les nommant (`009-editeur`, validé par l'agent qui conduit le 2026-12-14). Toute autre exception se demande par un amendement qui dit pourquoi les
   deux barrières ne peuvent pas tenir.
 
 ## Lints et format

@@ -8,7 +8,7 @@
 
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
-- **Id** : `ecs-premiere-lecture` (`ecs.md` amendement 31 point 44, 2026-11-29)
+- **Id** : `ecs-premiere-lecture` (`004-monde-entites-et-composants`-11-29)
 - **Contenu** : un passage de requête à `since` = 0 ne filtre pas par changement (la première passe voit les lignes nées à la version 0)
 - **Fichiers possédés** : `crates/t3dd_ecs/src/query/walk.rs` (et `filter.rs` s'il le faut), `tests/first_read_walk.rs`
 - **Dépend de** : aucun lot en vol connu (à vérifier au lancement : `ecs-L6c` tient `query/state.rs`, pas `walk.rs`)

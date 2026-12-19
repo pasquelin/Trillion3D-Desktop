@@ -13,7 +13,7 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 - **Fichiers possédés** : `bench/resimulation/**`, `bench/session-solo/**`
 - **Dépend de** : `frame-L9` ; `frame-L7` ; `core-L7b` ; `ecs-L8` ; `scene-L7`
 - **Critère de fin** : cibles de `frame.md` §3.15 publiées ; accord tenu ; coût du solo dans le bruit ; aucun symbole témoin des options dans le build solo
-- **Tests et bancs portés** : bancs, agent de mesures ; **question ouverte, à faire trancher par un architecte avant ce lot** (`frame.md` amendement 16 point 144) : un module n'est installé que dans le monde de la piste principale ; dire comment une piste appariée reçoit ses ressources
+- **Tests et bancs portés** : bancs, agent de mesures ; **question ouverte, à faire trancher par un architecte avant ce lot** (`002-boucle-d-image`) : un module n'est installé que dans le monde de la piste principale ; dire comment une piste appariée reçoit ses ressources
 
 ## Rapport
 

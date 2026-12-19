@@ -1006,7 +1006,7 @@ mod tests {
         assert!(!words.bubble.contains("8,3"), "{}", words.bubble);
     }
 
-    /// What a busy queue cost the windows (editeur.md, amendment 5) is said in the bubble once it
+    /// What a busy queue cost the windows (`009-editeur`) is said in the bubble once it
     /// was busy, and never before.
     #[test]
     fn the_bubble_says_what_the_busy_queue_cost() {

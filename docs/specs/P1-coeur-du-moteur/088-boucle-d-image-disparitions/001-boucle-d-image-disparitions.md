@@ -8,7 +8,7 @@
 
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
-- **Id** : `frame-disparitions` (`frame.md` amendement 21 point 23, 2026-11-30)
+- **Id** : `frame-disparitions` (`002-boucle-d-image`-11-30)
 - **Contenu** : tout le point 2 de `002-boucle-d-image` A21 tel que les points 13 et 14 le précisent : les disparitions et les sorties par retrait lues par `removals_since`, la voie de tête remise la première par le nœud 10, le trou du journal qui rend la publication complète, un emprunt refusé du journal traité comme une faute, le consommateur qui lâche une entité disparue ; aucun nombre en dur
 - **Fichiers possédés** : `crates/t3dd_frame/src/publish/**`, `src/interp/cpu.rs`, `crates/t3dd_frame/src/publish/node/tests/disappearances.rs`
 - **Dépend de** : `frame-L4`, `ecs-journal-sorties`

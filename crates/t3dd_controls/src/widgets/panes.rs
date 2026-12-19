@@ -1,7 +1,7 @@
 //! A tab split in panes: one; two side by side; two one over the other; three (a large one at the
 //! start, two one over the other at the end); four (two by two). The layouts of the views of the
 //! scene of the web editor, which the panes of the calibrator take (docs/design/mires.md,
-//! `009-editeur` A1, A1.2 C; docs/design/editeur.md, amendment 15). The panes and the gutters between
+//! `009-editeur` A1, A1.2 C; `009-editeur`). The panes and the gutters between
 //! them tile the room of the tab exactly, at every size: no pixel left, none shared. A handle in
 //! each gutter ([`Sash`]) moves its boundary, never leaving a pane narrower than its least side
 //! (`controls.look.pane_least`); the split keeps each boundary as a share of its room, so that a

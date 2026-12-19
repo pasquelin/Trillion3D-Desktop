@@ -102,8 +102,7 @@ A20, point 6 (e)).
 Tout le reste (créer, retirer, changer, surcharger, instancier, inclure, réglages de scène,
 identités) est `edit` : un pas par appel.
 
-**`scene.changes.clear` : abandonner, et pouvoir revenir** (A20 ; `commandes.md`
-amendement 43 points 60 et 61 : PIL-9 fait foi). C'est la seule commande `destroy` de ce design. Elle ne
+**`scene.changes.clear` : abandonner, et pouvoir revenir** (A20 ; `007-commandes-et-pilotage` : PIL-9 fait foi). C'est la seule commande `destroy` de ce design. Elle ne
 vide plus l'historique et ne remplace plus le document d'un bloc : elle **pousse un pas**, calculé
 en comparant **enregistrement par enregistrement**, sur tout ce que l'écrivain écrit (commentaires,
 blocs gardés, champs inconnus, table des conflits, disposition et clés d'ordre compris), le document

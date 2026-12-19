@@ -524,7 +524,7 @@ enum Expect {
     Quit,
 }
 
-/// What the essay of the calls log reads at an image (docs/design/editeur.md, amendment 16,
+/// What the essay of the calls log reads at an image (`009-editeur`,
 /// point 2): whether what the editor keeps, or the edits of the world, changed since the image
 /// before; how many calls the boundaries applied meanwhile, which the calls log of the session
 /// holds; whether a gesture given up at the start of the making of a world was put back; and
@@ -984,7 +984,7 @@ impl SelfTest {
             // The window of settings: opened by Cmd+, and by the gear of the header, closed by
             // Escape. While it is open, the screen put to sleep and woken: every window hidden,
             // then shown again at once; they all send at the same update of the screen, and the
-            // test goes on (editeur.md, amendment 5).
+            // test goes on (`009-editeur`).
             step(command(KeyCode::Comma), Expect::Settings(true)),
             Step {
                 order: Order::Window(WindowOrder::ShowAll(false)),
@@ -1987,7 +1987,7 @@ mod tests {
         (test, now)
     }
 
-    /// Every gesture of the self-test is a command (docs/design/editeur.md, amendment 16, point
+    /// Every gesture of the self-test is a command (`009-editeur`, point
     /// 2): at each image the self-test composes, what the editor keeps, or the edits of the world,
     /// changed with no call applied since the image before fails it, naming the step; a change
     /// that came with a call, a world made by its command coming from its thread, and the one

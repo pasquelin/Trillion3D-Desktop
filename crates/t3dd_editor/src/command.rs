@@ -33,7 +33,7 @@ const LAST_WINDOW: u64 = crate::session::WINDOW_KINDS as u64 - 1;
 const DETACHED: u64 = crate::session::ZONE_COUNT as u64;
 
 /// The proof that a write of what the editor keeps ([`crate::session::Kept`]) is the application
-/// of a command (docs/design/editeur.md, amendment 16, point 2): its one field is private to this
+/// of a command (`009-editeur`): its one field is private to this
 /// module, so that only the handlers of the commands, in [`commands`], make one; the loop of the
 /// window cannot, and a write of what is kept outside a command does not build.
 #[derive(Debug, Clone, Copy)]
@@ -7831,7 +7831,7 @@ mod tests {
         assert_eq!(view(&session), asked, "nothing asked");
     }
 
-    /// The interior parity (`commandes.md` §3.10, docs/design/editeur.md amendment 16 point 4):
+    /// The interior parity (`commandes.md` §3.10, `009-editeur`):
     /// every binding of the interface names a command the registry holds, by the constant of
     /// its command (`REF`): each row of the menus of the system, each key and each action a key
     /// plays, each kind of action (the buttons, the bars of the view, the menus of a right click,

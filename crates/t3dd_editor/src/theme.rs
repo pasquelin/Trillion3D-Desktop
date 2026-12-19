@@ -603,7 +603,7 @@ mod tests {
 
     /// The accent's ink and the warning are the web editor's tokens (`--color-accent-ink`,
     /// `--color-warning`), one each: the player and the light of the tree wear them, the warning
-    /// as the controls draw it (lot E1b, editeur.md amendment 2, point 3.4).
+    /// as the controls draw it (lot E1b, `009-editeur`.4).
     #[test]
     fn the_ink_of_the_accent_and_the_warning_are_the_web_s_tokens_worn_by_the_player_and_the_light()
     {

@@ -10,7 +10,7 @@ Source : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/01
 
 - **Ordre** : 5
 - **Lot** : `porte-chargement-modules`
-- **Design** : `core.md` (§15.88, point 5) ; `render-graph.md` (amendement 2)
+- **Design** : `core.md` (§15.88, point 5) ; `012-graphe-de-rendu`)
 - **Ce qu'il apporte à l'image** : la liste de chaque forme remise à `shader`, la porte attendue avant `mark_loading_done`
 - **Attend** : `core-porte-de-chargement`, `gpu-L6`, `graphe-L1`, `graphe-compilation-de-fond`, `shader-L1`
 - **Sans le mainteneur ?** : oui

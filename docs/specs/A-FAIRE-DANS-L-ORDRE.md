@@ -210,7 +210,7 @@
 - [x] `010-carte-graphique` (gpu, 125 décisions) — rangé en §15.1 à §15.79, fusion fine à faire
 - [x] `007-commandes-et-pilotage` (143 décisions) — rangé en §15.1 à §15.114, fusion fine à faire
 - [x] `001-socle-du-moteur-et-reglages` (core, 216 décisions) — rangé en §15.1 à §15.114, fusion fine à faire
-- [ ] les renvois « amendement N » des autres specs, de la liste et des règles — script `repointer.py` passé ; reste : 140 renvois sans cible (`editeur.md` 59, `mires.md` 27, `frame.md` 23, `ecs.md` 16, `renderer.md`, `render-graph.md`, `shaders-et-pipelines.md`, `commandes.md` 15), les renvois nus (sans nom de fichier) des fichiers à plusieurs documents, et les plages
+- [ ] les renvois « amendement N » des autres specs, de la liste et des règles — script `repointer.py` passé (les renvois sans étiquette pointent vers la spec entière) ; reste : les renvois nus (sans nom de fichier) des fichiers à plusieurs documents, et les plages
 - [ ] les renvois « amendment N » des commentaires du code (après la fusion de `metal-dessin` et de `frame-L7-suite`) — reste t3dd_ecs, t3dd_frame, t3dd_command, t3dd_engine, après l'étape 1
 
 ## Specs restantes (DEC-323) — toutes VALIDÉES le 2026-12-19

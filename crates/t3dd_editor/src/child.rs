@@ -1,5 +1,5 @@
 //! The program of a test image of the calibrator, launched beside the editor
-//! (docs/design/mires.md, amendment 1, A1.2 D, A1.7; docs/design/editeur.md §3.12, step 7).
+//! (`011-affichage-a-l-ecran-et-latence`, A1.2 D, A1.7; docs/design/editeur.md §3.12, step 7).
 //!
 //! A view of a test image runs the engine's example `p2-image-d-essai` as a child of the editor,
 //! one program per launch: a crash costs that view alone (D11). The program makes one image,

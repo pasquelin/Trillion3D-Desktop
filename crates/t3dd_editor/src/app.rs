@@ -216,7 +216,7 @@ fn closing_of(unsaved: bool, ask: bool) -> Closing {
 
 /// What closes a scene with changes not saved, held while the person is asked (and, once she
 /// asked to save, until the saving is written): the editor quits, a tab closes, another scene
-/// opens (docs/design/editeur.md, amendment 27 point 7).
+/// opens (`009-editeur`).
 enum Leaving {
     Quit,
     CloseScene,
@@ -411,7 +411,7 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
     };
     // The host of the engine, started first, on its thread: it reads the machine and the files of
     // the project while the loop, the journal and the window open; joined before the first image
-    // (docs/design/editeur-reglages.md, amendment 1 point 5). The command line is one of the
+    // (`009-editeur`). The command line is one of the
     // sources of its settings (`--set`).
     let wake = crate::engine_host::HostWake::new();
     // The self-test never reads nor writes the files of the person: the folders of the person given
@@ -1213,7 +1213,7 @@ struct Running {
     project_seen: u64,
     project_reading: Option<ProjectReading>,
     /// The thread that reads and writes the files of the scenes, started at the first file asked
-    /// (docs/design/editeur.md, amendment 27).
+    /// (`009-editeur`).
     scene_files: Option<crate::scene_file::SceneFiles>,
     /// What closes the scene once the saving of this number is written: the person asked to save
     /// before.
@@ -3565,7 +3565,7 @@ impl Running {
 
     /// What the thread that reads the folder of a project answered, if it did: the file browser
     /// shows the project, and `editor.project.path` is written for it (the host starts on it at
-    /// the next opening, docs/design/editeur-reglages.md amendment 2 point 13); or the log says
+    /// the next opening, `009-editeur`); or the log says
     /// why it is refused; a folder no longer there leaves the projects opened, by its command, as
     /// the menus « Open Recent » of the systems forget it. The thread, ended, is joined.
     fn take_project_read(&mut self) {
@@ -9032,7 +9032,7 @@ impl App {
         // The window of the system and the device, opened hidden while the host of the engine
         // starts, at the size the command line gives (else the declared one); its size, its state
         // and its title as the host gives them are put once it is joined, before it shows: nothing
-        // moves on the screen (docs/design/editeur-reglages.md, amendment 2 point 4).
+        // moves on the screen (`009-editeur`).
         let attributes = opening_size(Window::default_attributes(), &self.options)
             .with_title(TITLE.text(self.options.language.unwrap_or_else(Language::of_system)))
             .with_resizable(true)

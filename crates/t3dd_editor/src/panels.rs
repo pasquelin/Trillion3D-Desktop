@@ -64,7 +64,7 @@ impl LibraryChoice {
 /// The values the fields of the panels keep that carry no setting of the engine (data of example
 /// until the engine has them): the lists, the fields of a file, the model of the generation, the
 /// category of the palette, the libraries, the fields of the forms validated, the axes held by
-/// entity. What the editor keeps (docs/design/editeur.md, amendment 16, point 1, lines 9 to 14),
+/// entity. What the editor keeps (`009-editeur`, lines 9 to 14),
 /// written by `editor.field.set` alone; the panels show a copy.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FieldValues {
@@ -3823,7 +3823,7 @@ const STILL_SCALE: [f64; 3] = [1.0; 3];
 const TEST_SCENE_SECTION: u8 = SCENE_SECTIONS.len() as u8;
 
 /// The details of the test scene `subject` of the view chosen in the calibrator
-/// (docs/design/mires.md, amendment 1, A1.3, time 0): its name, its family, what it waits for,
+/// (`011-affichage-a-l-ecran-et-latence`, A1.3, time 0): its name, its family, what it waits for,
 /// its two sentences and what it measures, then a line per domain of settings it judges and one
 /// for its own settings, each opening the window of settings on its page. Nothing allocated: the
 /// words are the catalogue's and the labels'.
@@ -4502,7 +4502,7 @@ impl Lines<'_> {
 
 /// The folders of the project the files show: its name, where it lies, the names of its folders,
 /// and its files of scenes (their paths in it, `/` between folders), read once at the opening from
-/// the disk (docs/design/editeur.md, amendment 27 point 3).
+/// the disk (`009-editeur`).
 pub(crate) struct Project {
     pub(crate) name: String,
     pub(crate) root: std::path::PathBuf,
@@ -7982,7 +7982,7 @@ mod tests {
 
     /// A field that writes its unit after its value (`sample_data::measured`, a span, a line of
     /// example of a unit) has no unit in its name, in any language: the unit is said at one place,
-    /// the field (editeur.md amendment 18). A name that ends between brackets is refused, but for
+    /// the field (`009-editeur`). A name that ends between brackets is refused, but for
     /// the words that say what the line is about, not its unit (« Erreur à l’écran (LOD) »).
     /// Fault caught: « Walk (m/s) » beside a field that writes « m/s », « RAM Budget (MB) »
     /// beside one that writes « MiB ».

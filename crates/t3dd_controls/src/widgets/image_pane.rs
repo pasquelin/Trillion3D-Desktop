@@ -62,7 +62,7 @@ const ENCODE_SHIFT: u32 = u16::BITS - ENCODE_BITS;
 /// than a setting: the triangle is the filter of the second order with no lobe below zero, which
 /// rings on none of the sharp edges a test image is made of, and its reach of one step is what
 /// makes it that filter (a wider one blurs, a narrower one leaves pixels of the image out); the
-/// filters with lobes were turned down for the ringing (docs/design/editeur.md, amendment 15,
+/// filters with lobes were turned down for the ringing (`009-editeur`,
 /// point 5).
 const TENT_REACH: f64 = 1.0;
 
@@ -452,7 +452,7 @@ impl ImagePane {
     /// rectangle, the pixels of an enlarged image kept or smoothed, or another ground, since it
     /// was last drawn. The rest of the look (the text, the scale, the colours and measures of the
     /// empty state) and the words of its empty state are the caller's to know: a change of them
-    /// repaints the whole window (docs/design/editeur.md, amendment 11, point 2), this pane with
+    /// repaints the whole window (`009-editeur`), this pane with
     /// it.
     pub fn stale(&self, look: &Look, rect: Rect) -> bool {
         self.drawn != Some(self.key(look, rect))

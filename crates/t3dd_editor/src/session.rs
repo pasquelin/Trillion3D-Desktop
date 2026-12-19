@@ -330,7 +330,7 @@ pub(crate) struct Editor {
     /// by the window alone, read by `editor.calibrator.status`.
     pub(crate) calibrator_states: Vec<(u32, crate::calibrator::ViewState)>,
     /// The document of the scene the view shows: its file, what its commands asked of the window
-    /// (docs/design/editeur.md, amendment 27).
+    /// (`009-editeur`).
     pub(crate) scene: SceneDocument,
     /// How many times what is kept was written (a command, a world carried over): none, nothing
     /// was written and a file may give it back ([`Self::restore_kept`]); what follows it
@@ -338,7 +338,7 @@ pub(crate) struct Editor {
     version: u64,
 }
 
-/// The document of the scene the view shows (docs/design/editeur.md, amendment 27): the file it
+/// The document of the scene the view shows (`009-editeur`): the file it
 /// was opened from or last saved to, and what its commands asked of the window, which reads and
 /// writes the files off the images. Written by the commands, and by the window once a file is
 /// read or written.
@@ -451,7 +451,7 @@ impl SceneDocument {
     }
 }
 
-/// What the editor keeps for the person beyond a gesture (docs/design/editeur.md, amendment 16,
+/// What the editor keeps for the person beyond a gesture (`009-editeur`,
 /// point 2): **written in the application of a command alone**, through
 /// [`Editor::kept_mut`], which wants a [`crate::command::Writ`] that only the handlers of the
 /// commands make. The compiler keeps the rule: a write anywhere else does not build.
@@ -923,7 +923,7 @@ pub(crate) struct Session {
     pub(crate) names: crate::swarm::GivenNames,
     pub(crate) editor: Editor,
     /// The source of the identities of the objects made in the scene, its seed drawn at the
-    /// launch (docs/design/editeur.md, amendment 27 point 2).
+    /// launch (`009-editeur`).
     pub(crate) ids: t3dd_base::IdSource,
     pub(crate) settings: EngineSettings,
     /// The values of the lines of example of the window of settings.

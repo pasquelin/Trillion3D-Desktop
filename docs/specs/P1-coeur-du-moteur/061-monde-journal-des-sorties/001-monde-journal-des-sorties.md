@@ -8,7 +8,7 @@
 
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
-- **Id** : `ecs-journal-sorties` (`ecs.md` amendement 31 point 45, 2026-11-30)
+- **Id** : `ecs-journal-sorties` (`004-monde-entites-et-composants`-11-30)
 - **Contenu** : la seconde suite du journal (les sorties), la version de la dernière sortie, `removals_since` ; aucun nombre en dur
 - **Fichiers possédés** : `crates/t3dd_ecs/src/change/log.rs`, `src/change/step.rs`, `tests/journal_sorties_*.rs`, une ligne du manuel
 - **Dépend de** : aucun lot en vol connu (à vérifier au lancement)

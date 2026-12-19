@@ -86,7 +86,7 @@ construction de l'hôte ; il se lit dans `frame.status`.
 
 - (A53.4) **Ce qui change de visible** : rien. `frame.status` garde, pour le conducteur, ses champs dans le même ordre, leurs sortes, leurs textes (ceux de la réponse, devenus ceux des parts), leur empreinte de forme et leur JSON : l'essai `crates/t3dd_frame/src/commands/answers_tests.rs` les compare, pour le conducteur, une piste et un étage de sortie, à la forme gardée dans (`src/commands/forms/frame.conductor_entry.json`, `frame.track_entry.json`, `frame.output_entry.json`), par `t3dd_command::test_support::written_as_kept` (`010-commandes-api-publique.md` §4). Les documentations plus courtes de l'enregistrement laissent place à celles de la réponse.
 
-- (A53.5) **Coût** : aucun ; les mêmes valeurs aux mêmes places, bâties et comparées de même dans l'enregistrement lent (écrit seulement quand il change), une copie `Copy` de deux parts au lieu de vingt-huit champs dans la réponse, lue hors frame. Le descripteur est joint à la compilation (`ecs.md` amendement 66 point 3).
+- (A53.5) **Coût** : aucun ; les mêmes valeurs aux mêmes places, bâties et comparées de même dans l'enregistrement lent (écrit seulement quand il change), une copie `Copy` de deux parts au lieu de vingt-huit champs dans la réponse, lue hors frame. Le descripteur est joint à la compilation (`004-monde-entites-et-composants`).
 
 - (A53.6) **Appelants suivis** : `src/commands/board/tests.rs` (l'enregistrement écrit par parts) ; `tests/stages_in_play.rs` et `tests/l6_status.rs`, qui lisaient `conductor.<compte>`, lisent `conductor.holds.<compte>`, `conductor.tallies.<compte>`, `conductor.tallies.events.<compte>` ou `conductor.tallies.main_service.<compte>`.
 

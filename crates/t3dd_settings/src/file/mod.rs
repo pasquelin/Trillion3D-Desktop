@@ -84,7 +84,7 @@ pub(crate) use command_line::fact_text;
 pub(crate) use meaning::{ListCapText, ValueReader};
 pub(crate) use text::json_value;
 // The one writer of a text quoted in JSON, which a window of settings that writes a value as the
-// command line gives it reads too (docs/design/editeur.md, amendment 19).
+// command line gives it reads too (`009-editeur`).
 pub use text::json_string;
 
 /// The identifier of the format of every file of settings, in its first key `format`.
