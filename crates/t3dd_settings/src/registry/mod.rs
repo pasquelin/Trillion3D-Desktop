@@ -409,6 +409,9 @@ impl SettingsRegistry {
 
     /// The running values of `set`: the common ones, or those of `track` for a set that has
     /// fields per world. What a module receives at its start, and what a command reads.
+    /// `None` for the copy of a world while a pass is open and holds common values of the set
+    /// that copy has not taken yet: never values the pass has replaced; read it once the pass
+    /// is closed.
     pub fn current(
         &self,
         set: &'static SettingSetDecl,
@@ -422,7 +425,14 @@ impl SettingsRegistry {
                 .find(|context| matches!(context.name, ContextName::Track(id, _) if id == track))
             && let Some((_, reference)) = context.references.iter().find(|(held, _)| *held == rank)
         {
-            return Some(&**reference);
+            let behind = self
+                .touched
+                .get(context.caught..)
+                .unwrap_or_default()
+                .iter()
+                .flatten()
+                .any(|(key, _)| self.info(*key).is_some_and(|info| info.set == rank));
+            return (!behind).then_some(&**reference);
         }
         self.sets.get(rank).map(|state| &*state.reference)
     }

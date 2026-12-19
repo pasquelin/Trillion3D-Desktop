@@ -170,7 +170,14 @@ impl SettingsRegistry {
         batch: &mut SettingsBatch,
         out: &mut VersionOut,
     ) -> Option<SettingsVersion> {
-        self.open_pass(batch.now, batch.subscribed, out);
+        if self.pass.open {
+            // A pass opened entry by entry takes the batch in: from now on at the instant of
+            // the batch, and with its subscriber, as a pass the batch opened would be.
+            self.pass.now = self.pass.now.max(batch.now);
+            self.pass.subscribed |= batch.subscribed;
+        } else {
+            self.open_pass(batch.now, batch.subscribed, out);
+        }
         self.recycle(batch, out);
         for (invocation, entry) in batch.entries.drain(..) {
             let outcome = self.apply_entry(invocation, entry, out);
