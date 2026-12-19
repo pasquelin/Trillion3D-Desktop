@@ -3715,10 +3715,10 @@ impl FrameConductor {
             self.history_owed.1 = self.history_owed.1.saturating_sub(1);
         }
         self.held_stages = self.held_stages.saturating_sub(1);
-        // A stage refused as it was added (`end` none) never was: it leaves nothing to say, and a
-        // wait already said is not said again.
+        // A stage refused as it was added (`end` none) never was, and a conductor that closes
+        // leaves no track to wait: nothing to say then; a wait already said is not said again.
         if self.held_stages == 0
-            && end.is_some()
+            && end == Some(StageEnd::LeaseDropped)
             && !self.lockstep_wait_said
             && self
                 .tracks
