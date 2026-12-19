@@ -19,10 +19,10 @@
 //! `Unwritable` and the comparison goes on; a reference, in the world, to an entity without
 //! identity makes only its field `Unwritable`, the other fields of the component compared.
 
-use core::cell::Cell;
+use core::cell::RefCell;
 
 use t3dd_base::{RawHandle, StableId};
-use t3dd_collections::FastMap;
+use t3dd_collections::{FastMap, FastSet};
 use t3dd_ecs::{ComponentKey, EntityHandle, Name, ReferenceJudgments, Role, StableIdentity, World};
 use t3dd_reflect::{Reflect, value_as};
 
@@ -120,6 +120,8 @@ pub struct ProjectionDiff {
     /// The fields of the object whose value, in the world, names an entity without identity:
     /// by stable type name and field.
     unidentified: Vec<(&'static str, &'static str)>,
+    /// The entities without identity one value of the world names, met as it was written.
+    missing: FastSet<RawHandle>,
     /// The buffer of the walk of the references of a value.
     path: String,
 }
@@ -294,37 +296,49 @@ impl ProjectionDiff {
             )
             .ok()?;
         }
-        // A value the writer refuses leaves its tree as it was. The world side resolves each
-        // reference once, while it is written, an entity without identity by a stand-in, which
-        // `used` reports.
+        // A value the writer refuses leaves its tree as it was.
         self.writer
             .write_component(&**value, ids, &mut self.document)
             .ok()?;
+        self.write_world_side(&*held, ids)
+    }
+
+    /// Writes `held`, a value of the world, into the tree of the world; `None` when the writer
+    /// refuses it, which leaves the tree as it was. Each reference is resolved once, by `ids`,
+    /// while it is written: an entity without identity is written by a stand-in and kept in
+    /// `missing`, and the fields that hold one go to `unidentified`, said `Unwritable`, never
+    /// compared.
+    fn write_world_side(&mut self, held: &dyn Reflect, ids: &dyn EntityIds) -> Option<()> {
+        self.missing.clear();
         let stand_in = WithStandIn {
             ids,
-            used: Cell::new(false),
+            missing: RefCell::new(core::mem::take(&mut self.missing)),
         };
-        self.writer
-            .write_component(&*held, &stand_in, &mut self.world)
-            .ok()?;
-        // Only when a stand-in served, the fields that hold one: said `Unwritable`, never
-        // compared. A component the writer gave is a structure
-        // (`ComponentWriter::write_component` refuses any other kind, the whole component then
-        // said `Unwritable` above): the first piece of a path is one of its own fields.
-        if stand_in.used.get() {
+        let written = self
+            .writer
+            .write_component(held, &stand_in, &mut self.world);
+        self.missing = stand_in.missing.into_inner();
+        written.ok()?;
+        // A component the writer gave is a structure (`ComponentWriter::write_component` refuses
+        // any other kind, the whole component then said `Unwritable`): the first piece of a path
+        // is one of its own fields. A field the writer skips has no entry in the tree: what is
+        // said of it is never read.
+        if !self.missing.is_empty() {
             let desc = held.type_desc();
-            let unidentified = &mut self.unidentified;
-            // Read above with fresh verdicts, which refuse exactly what this walk refuses:
+            let (missing, unidentified) = (&self.missing, &mut self.unidentified);
+            // Read before with fresh verdicts, which refuse exactly what this walk refuses:
             // never refused here.
             unexpected_refusal(each_handle_at(
-                &*held,
+                held,
                 (&mut ReferenceJudgments::new(), &mut self.path),
                 &mut |handle, path| {
+                    if !missing.contains(&handle) {
+                        return;
+                    }
                     let top = path.split('.').next().unwrap_or(path);
                     let field = desc.fields.iter().find(|field| field.name == top);
                     if let Some(field) = field
                         && !unidentified.contains(&(desc.stable_name, field.name))
-                        && ids.id_of(handle).is_none()
                     {
                         unidentified.push((desc.stable_name, field.name));
                     }
@@ -387,21 +401,22 @@ impl EntityIds for WorldIds<'_> {
     }
 }
 
-/// The handles of a world, for its side of a comparison: an entity without identity is
-/// written as `STAND_IN` rather than refused, and `used` says that it happened.
-struct WithStandIn<'i, 'w> {
-    ids: &'i WorldIds<'w>,
-    used: Cell<bool>,
+/// The identities of a world, for its side of a comparison: an entity without identity is
+/// written as `STAND_IN` rather than refused, and kept in `missing`.
+struct WithStandIn<'i> {
+    ids: &'i dyn EntityIds,
+    missing: RefCell<FastSet<RawHandle>>,
 }
 
-impl EntityIds for WithStandIn<'_, '_> {
-    fn handle_of(&mut self, id: StableId) -> Option<RawHandle> {
-        self.ids.handle(id)
+impl EntityIds for WithStandIn<'_> {
+    /// Never asked: a writer only turns handles into identities.
+    fn handle_of(&mut self, _id: StableId) -> Option<RawHandle> {
+        None
     }
 
     fn id_of(&self, handle: RawHandle) -> Option<StableId> {
         self.ids.id_of(handle).or_else(|| {
-            self.used.set(true);
+            self.missing.borrow_mut().insert(handle);
             Some(STAND_IN)
         })
     }
@@ -462,5 +477,52 @@ impl<'t> TreeVisitor<'t> for Fields<'_, '_> {
             document,
             world: world.filter(|_| !unidentified),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::cell::Cell;
+
+    use super::*;
+
+    /// A component of three references, in two fields.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.links")]
+    struct Links {
+        near: Option<RawHandle>,
+        others: Vec<Option<RawHandle>>,
+    }
+
+    /// Identities of which only the entity 1 has one, the questions counted.
+    struct Counted(Cell<u32>);
+
+    impl EntityIds for Counted {
+        fn handle_of(&mut self, _id: StableId) -> Option<RawHandle> {
+            None
+        }
+
+        fn id_of(&self, handle: RawHandle) -> Option<StableId> {
+            self.0.set(self.0.get() + 1);
+            (handle.index() == 1).then_some(StableId::from_parts(1, 1))
+        }
+    }
+
+    #[test]
+    fn each_reference_is_resolved_once_even_when_a_stand_in_serves() {
+        let generation = core::num::NonZeroU32::MIN;
+        let links = Links {
+            near: Some(RawHandle::new(1, generation)),
+            others: vec![
+                Some(RawHandle::new(2, generation)),
+                Some(RawHandle::new(3, generation)),
+            ],
+        };
+        let ids = Counted(Cell::new(0));
+        let mut diff = ProjectionDiff::new();
+        diff.world.begin_object(StableId::from_parts(1, 9));
+        assert!(diff.write_world_side(&links, &ids).is_some());
+        assert_eq!(ids.0.get(), 3, "one resolution per reference");
+        assert_eq!(diff.unidentified, [("test.links", "others")]);
     }
 }
