@@ -710,9 +710,13 @@ static RING_CUT_DOWN: JournalSite = JournalSite::new(
 
 /// What a thread that writes keeps in its local storage: its ring, and the rest of it when it was
 /// cut down and the budget has room since. Each is a ring in the order of its instants: the
-/// drain merges the two as it merges those of two threads.
+/// drain merges the two as it merges those of two threads. The thread writes into one until it is
+/// full, then goes to the other: the first record there says so (`Marks::changing_ring`), so that
+/// the drain keeps the order of two records of one instant, one in each ring.
 struct ThreadWriter {
+    /// The ring it writes into.
     end: WritingEnd,
+    /// The other: the rest of a ring cut down, then whichever it left full.
     more: Option<WritingEnd>,
 }
 
@@ -873,8 +877,8 @@ impl ThreadWriter {
         }
     }
 
-    /// The ring full: publishes `record` in the rest of the ring, when it was cut down and the
-    /// service made that rest since, or counts it lost. Neither makes a ring nor waits. Says
+    /// The ring full: goes to the other, when it was cut down and the service made its rest since,
+    /// and publishes `record` there, or counts it lost. Neither makes a ring nor waits. Says
     /// whether the idle loop is to be woken.
     #[cold]
     fn push_past_full(&mut self, mut record: RingSlot) -> bool {
@@ -883,8 +887,12 @@ impl ThreadWriter {
             self.more = entry.more.try_locked().and_then(|mut more| more.take());
         }
         if let Some(more) = &mut self.more {
+            record.marks = record.marks.changing_ring();
             match more.ring.push(record) {
-                Ok(()) => return more.mark_written(),
+                Ok(()) => {
+                    core::mem::swap(&mut self.end, more);
+                    return self.end.mark_written();
+                }
                 Err(back) => record = back,
             }
         }
@@ -1042,3 +1050,71 @@ fn publish(record: WriterRecord) {
 
 #[cfg(test)]
 mod idle_wake_model;
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::test_support::TEST_WAIT_LIMIT;
+
+    use super::*;
+    use crate::test_support::{messages_after, settle};
+
+    /// Fixed (test): how far ahead the instant several records share is: a drain before it takes
+    /// none of them.
+    const AHEAD: t3dd_base::NanoDuration = t3dd_base::NanoDuration::from_millis(200);
+
+    static NUMBERED: JournalSite =
+        JournalSite::new(JournalLevel::Info, "test.two_rings", "{}", file!(), line!());
+
+    /// The two rings of one thread, two records each, hold records of one instant: they come out
+    /// in the order the thread wrote them, whichever entry each ring has, when it goes from the
+    /// first to the second and when the first has room again.
+    #[test]
+    fn records_of_one_instant_in_the_two_rings_of_a_thread_keep_their_order() {
+        let ring = |thread| {
+            RINGS_BYTES.fetch_add(ring_bytes(2), Ordering::Relaxed);
+            WritingEnd::of_bytes_reserved(2, 0, thread)
+        };
+        for rest_first in [true, false] {
+            let (one, other) = (ring(u32::MAX), ring(u32::MAX));
+            let (Some(one), Some(other)) = (one, other) else {
+                panic!("two entries are had");
+            };
+            let (end, more) = if rest_first {
+                (other, one)
+            } else {
+                (one, other)
+            };
+            let mut writer = ThreadWriter {
+                end,
+                more: Some(more),
+            };
+            let mut write = |number: u32, instant| {
+                let mut args = EncodedArgs::EMPTY;
+                args.writer().write_all(&[&number]);
+                writer.push(WriterRecord {
+                    site: &NUMBERED,
+                    instant,
+                    marks: Marks::of(JournalLevel::Info),
+                    args,
+                });
+            };
+            let before = crate::newest_sequence();
+            let now = clock().now();
+            let shared = now.saturating_add(AHEAD);
+            write(0, now);
+            write(1, shared);
+            write(2, shared);
+            // The first is taken: the ring it was in has room again.
+            settle();
+            write(3, shared);
+            let waited = std::time::Instant::now();
+            while clock().now() <= shared {
+                assert!(waited.elapsed() < TEST_WAIT_LIMIT);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            settle();
+            let (said, _) = messages_after(before, Some("test.two_rings"));
+            assert_eq!(said, ["0", "1", "2", "3"], "{rest_first}");
+        }
+    }
+}

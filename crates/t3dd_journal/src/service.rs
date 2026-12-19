@@ -67,11 +67,30 @@ struct Drained {
     missing: u32,
 }
 
-/// The next record of a ring, for the merge: ordered by instant, then by ring.
+/// The next record of a ring, for the merge: ordered by instant, then, of the two rings of one
+/// thread, the one it left first, then by ring.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Head {
     instant: Nanos,
+    /// Its thread went to this ring to write it: the other holds what it wrote before.
+    changes_ring: bool,
     ring: usize,
+}
+
+impl Head {
+    fn of(record: &WriterRecord, ring: usize) -> Self {
+        Self {
+            instant: record.instant,
+            changes_ring: record.marks.changes_ring(),
+            ring,
+        }
+    }
+
+    /// Whether its record is to be stored before that of `next`, the ring that runs: the order
+    /// of the heads but for the rings, so that a tie between two threads changes no ring.
+    fn is_before(&self, next: &Self) -> bool {
+        (self.instant, self.changes_ring) < (next.instant, next.changes_ring)
+    }
 }
 
 /// The file of the journal, open.
@@ -295,10 +314,7 @@ impl ServiceState {
             if let Some(next) = ring.consumer.peek()
                 && next.instant < cut
             {
-                heads.push(Reverse(Head {
-                    instant: next.instant,
-                    ring: at,
-                }));
+                heads.push(Reverse(Head::of(next, at)));
             }
         }
         // The merge: the ring of the oldest head gives its records in a run, up to the oldest
@@ -317,14 +333,12 @@ impl ServiceState {
                 if next.instant >= cut {
                     break;
                 }
+                let next = Head::of(next, head.ring);
                 if heads
                     .peek()
-                    .is_some_and(|Reverse(other)| other.instant < next.instant)
+                    .is_some_and(|Reverse(other)| other.is_before(&next))
                 {
-                    heads.push(Reverse(Head {
-                        instant: next.instant,
-                        ring: head.ring,
-                    }));
+                    heads.push(Reverse(next));
                     break;
                 }
             }
@@ -451,7 +465,7 @@ impl Output<'_> {
             instant: record.instant,
             rank,
             thread,
-            marks: record.marks,
+            marks: record.marks.for_the_history(),
             args: record.args,
         };
         let sequence = self.history.push(stored);
