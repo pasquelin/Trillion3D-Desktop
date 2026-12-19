@@ -123,11 +123,11 @@ dossiers. Le conducteur leur transmet ces demandes.
 
 ### 13.5 Questions pour le mainteneur
 
-| Id | Question | Options | Recommandation |
-|----|----------|---------|----------------|
-| Q-A | Quel débruiteur spatial par défaut ? | (1) réseau d'Open Image Denoise exécuté par nos shaders, poids Apache-2.0 ; (2) bibliothèque d'Intel en crate-frontière ; (3) réseau entraîné par nous | **(1)** : tout en Rust et Slang, aucun `unsafe`, toutes les cartes et le web ; (2) en option pour comparer |
-| Q-B | Le mode spectral : dans les premiers lots ou après ? | (1) après le noyau et le film ; (2) dès le noyau | **(1)** : il ne sert pas la comparaison au temps réel ; il sert le film |
-| Q-C | Entraîner nos propres poids plus tard ? | (1) oui, dans un sujet neuf, à partir de nos références ; (2) non | **(1)**, après mesure de `bench/trace-debruitage` |
+| Id | Question | Options | Recommandation | Tranché le 2026-12-19 (DEC-367) |
+|----|----------|---------|----------------|---|
+| Q-A | Quel débruiteur spatial par défaut ? | (1) réseau d'Open Image Denoise exécuté par nos shaders, poids Apache-2.0 ; (2) bibliothèque d'Intel en crate-frontière ; (3) réseau entraîné par nous | **(1)** : tout en Rust et Slang, aucun `unsafe`, toutes les cartes et le web ; (2) en option pour comparer | option 1, réseau d'Open Image Denoise exécuté par nos shaders |
+| Q-B | Le mode spectral : dans les premiers lots ou après ? | (1) après le noyau et le film ; (2) dès le noyau | **(1)** : il ne sert pas la comparaison au temps réel ; il sert le film | option 1, après le noyau et le film |
+| Q-C | Entraîner nos propres poids plus tard ? | (1) oui, dans un sujet neuf, à partir de nos références ; (2) non | **(1)**, après mesure de `bench/trace-debruitage` | option 1, oui, plus tard |
 
 ## 14. Découpage en lots
 

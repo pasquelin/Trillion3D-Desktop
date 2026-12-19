@@ -314,14 +314,14 @@ Toutes en partie `004` (§2.3) : Q-1 à Q-23.
 
 ### 13.6 Questions pour le mainteneur
 
-| # | Question | Options | Recommandation |
-|---|---|---|---|
-| A | Licence de Trillion3D (PolyForm Noncommercial) pour un jeu commercial exporté, qui emporte le lecteur | (1) une licence écrite du mainteneur pour tout jeu fait avec Trillion3D Desktop, mise dans `LICENSES/` ; (2) au cas par cas | **(1)** ; d'ici là, la vérification avertit « usage commercial : licence à obtenir » |
-| B | Transcodeur des textures universelles | (1) le nôtre en Rust, UASTC seulement ; (2) celui de Basis, C++ compilé en WebAssembly | **(1)** : tout en Rust, format fait pour un transcodage simple ; (2) en repli mesuré |
-| C | Fichiers non Rust du jeu web | (1) seulement le code généré et trois gabarits générés, aucune logique écrite à la main ; (2) aucun | **(1)** : le navigateur exige une page, un module pour l'`AudioWorklet` et un chargeur du service hors ligne ; toute la logique du cache est en Rust compilé en WebAssembly (§3.21) ; aucune exception de logique ; comme l'exception des shaders |
-| D | Bibliothèque de physique C++ dans notre module web | (1) oui, sous DEC-296, avec `wasi-libc` et `libc++` de `wasi-sdk` liés en statique, et les tâches de Jolt dans notre ordonnanceur (§3.10) ; (2) physique de Trillion3D au chemin 1 | **(1)** : mêmes règles du jeu, réponse immédiate, aucune table de réglages ; l'essai de construction du lot L3 le prouve, sinon repli écrit (§3.10) |
-| E | Partage du chemin 1 : notre simulation, sa présentation | (1) oui, demandes T3D-D1 à D9 ; (2) tout chez Trillion3D | **(1)** : moins de demandes, mêmes règles du jeu, réseau et prédiction gardés |
-| F | Un seul design pour les deux chemins | (1) oui, lots séparés ; (2) deux designs | **(1)** |
+| # | Question | Options | Recommandation | Tranché le 2026-12-19 (DEC-367) |
+|---|---|---|---|---|
+| A | Licence de Trillion3D (PolyForm Noncommercial) pour un jeu commercial exporté, qui emporte le lecteur | (1) une licence écrite du mainteneur pour tout jeu fait avec Trillion3D Desktop, mise dans `LICENSES/` ; (2) au cas par cas | **(1)** ; d'ici là, la vérification avertit « usage commercial : licence à obtenir » | licence écrite de Trillion3D, une fois, mise dans chaque jeu exporté ; termes écrits plus tard |
+| B | Transcodeur des textures universelles | (1) le nôtre en Rust, UASTC seulement ; (2) celui de Basis, C++ compilé en WebAssembly | **(1)** : tout en Rust, format fait pour un transcodage simple ; (2) en repli mesuré | option 1, transcodeur en Rust |
+| C | Fichiers non Rust du jeu web | (1) seulement le code généré et trois gabarits générés, aucune logique écrite à la main ; (2) aucun | **(1)** : le navigateur exige une page, un module pour l'`AudioWorklet` et un chargeur du service hors ligne ; toute la logique du cache est en Rust compilé en WebAssembly (§3.21) ; aucune exception de logique ; comme l'exception des shaders | option 1, seulement le code généré par le moteur et 3 petits fichiers de gabarit, aucune logique écrite à la main ; exception acceptée à « tout en Rust » |
+| D | Bibliothèque de physique C++ dans notre module web | (1) oui, sous DEC-296, avec `wasi-libc` et `libc++` de `wasi-sdk` liés en statique, et les tâches de Jolt dans notre ordonnanceur (§3.10) ; (2) physique de Trillion3D au chemin 1 | **(1)** : mêmes règles du jeu, réponse immédiate, aucune table de réglages ; l'essai de construction du lot L3 le prouve, sinon repli écrit (§3.10) | option 1, oui |
+| E | Partage du chemin 1 : notre simulation, sa présentation | (1) oui, demandes T3D-D1 à D9 ; (2) tout chez Trillion3D | **(1)** : moins de demandes, mêmes règles du jeu, réseau et prédiction gardés | option 1, oui |
+| F | Un seul design pour les deux chemins | (1) oui, lots séparés ; (2) deux designs | **(1)** | option 1, oui, lots séparés |
 
 ## 14. Découpage en lots
 

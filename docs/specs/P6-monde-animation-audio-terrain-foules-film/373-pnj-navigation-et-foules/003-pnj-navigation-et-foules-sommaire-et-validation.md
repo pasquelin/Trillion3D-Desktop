@@ -355,11 +355,11 @@ Rien n'est accessible uniquement par ce panneau : il n'appelle que des commandes
 
 Questions au mainteneur (détail au §13.4 de la partie 6) :
 
-| # | Question | Recommandation (en premier) | Autres choix |
-|---|----------|-----------------------------|--------------|
-| Q-PNJ-1 | Le planificateur hiérarchique dans la première version ? | **Oui, en module éteint** (lot L13) | le reporter après P8 |
-| Q-PNJ-2 | Cible de foule des bancs sur la machine de mesure ? | **≥ 10 000 au niveau 2, ≥ 200 aux niveaux 0-1, à 120 Hz** | 50 000 au niveau 2 ; aucune cible, chiffres publiés seulement |
-| Q-PNJ-3 | La circulation des véhicules : ici ou dans 372 ? | **Ici** (lot L12) : voies, carrefours, graines et marché partagés avec les piétons | dans 372 ; une spec « véhicules » à part |
+| # | Question | Recommandation (en premier) | Autres choix | Tranché le 2026-12-19 (DEC-367) |
+|---|----------|-----------------------------|--------------|---|
+| Q-PNJ-1 | Le planificateur hiérarchique dans la première version ? | **Oui, en module éteint** (lot L13) | le reporter après P8 | oui, dans un module éteint |
+| Q-PNJ-2 | Cible de foule des bancs sur la machine de mesure ? | **≥ 10 000 au niveau 2, ≥ 200 aux niveaux 0-1, à 120 Hz** | 50 000 au niveau 2 ; aucune cible, chiffres publiés seulement | 10 000 personnages en foule et 200 de près, à 120 images par seconde |
+| Q-PNJ-3 | La circulation des véhicules : ici ou dans 372 ? | **Ici** (lot L12) : voies, carrefours, graines et marché partagés avec les piétons | dans 372 ; une spec « véhicules » à part | dans la spec 373 |
 
 ## 14. Découpage en lots
 [009-tests-bancs-stack-ecarts-questions-et-lots.md](009-tests-bancs-stack-ecarts-questions-et-lots.md)

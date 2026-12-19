@@ -147,12 +147,12 @@ drapé. Corpus nommé au lot des bancs.
 
 ### 13.5 Questions pour le mainteneur
 
-| # | Question | Options | Recommandation |
-|---|---|---|---|
-| A | Un **déformeur appris** pour le tissu | (1) aucun ici : la foule prend les os cuits ; le déformeur appris reste le module éteint de `019` (T-ANI-10, après P8) ; (2) un module de déformeur appris de tissu dès ce chantier | **(1)** : entraînement de 2 à 20 h par vêtement, robes et capes mal servies, brevet US 11,957,976 ; les os cuits donnent la foule sans entraînement |
-| B | **Contact sans interpénétration** : à quels niveaux par défaut | (1) `high` et `unbounded` ; (2) tous les niveaux à partir de `medium` | **(1)** : premier poste de coût ; capsules et arrière-butée suffisent de loin ; `bench/tissu-contact` confirmera |
-| C | **Tailles continues** par défaut quand le corps a des poids de morphologie | (1) oui, à la cuisson ; (2) tailles nommées seulement | **(1)** : une tenue pour toute morphologie, coût en jeu d'un morph |
-| D | **Contraintes dures** (coutures, épinglage, tissu quasi inextensible) | (1) pénalité raide, départ multirésolution et sous-pas d'abord ; AVBD dès l'avis favorable du conseil, demandé avant le lot `-solveur` (R-TIS-14), puis tranché par `bench/tissu-solveur` (avec JGS2) ; (2) AVBD tout de suite | **(1)** : la pénalité raide dérive sur un tissu quasi inextensible, donc AVBD sera sans doute utile ; mais il ajoute des variables duales proches du brevet XPBD, et la licence de brevet d'Apache-2.0 ne couvre peut-être pas notre code réécrit (la démonstration d'AVBD est sous MIT, sans licence de brevet) |
+| # | Question | Options | Recommandation | Tranché le 2026-12-19 (DEC-367) |
+|---|---|---|---|---|
+| A | Un **déformeur appris** pour le tissu | (1) aucun ici : la foule prend les os cuits ; le déformeur appris reste le module éteint de `019` (T-ANI-10, après P8) ; (2) un module de déformeur appris de tissu dès ce chantier | **(1)** : entraînement de 2 à 20 h par vêtement, robes et capes mal servies, brevet US 11,957,976 ; les os cuits donnent la foule sans entraînement | option 1, aucun déformeur appris ici |
+| B | **Contact sans interpénétration** : à quels niveaux par défaut | (1) `high` et `unbounded` ; (2) tous les niveaux à partir de `medium` | **(1)** : premier poste de coût ; capsules et arrière-butée suffisent de loin ; `bench/tissu-contact` confirmera | option 1, `high` et `unbounded` |
+| C | **Tailles continues** par défaut quand le corps a des poids de morphologie | (1) oui, à la cuisson ; (2) tailles nommées seulement | **(1)** : une tenue pour toute morphologie, coût en jeu d'un morph | option 1, tailles continues à la cuisson |
+| D | **Contraintes dures** (coutures, épinglage, tissu quasi inextensible) | (1) pénalité raide, départ multirésolution et sous-pas d'abord ; AVBD dès l'avis favorable du conseil, demandé avant le lot `-solveur` (R-TIS-14), puis tranché par `bench/tissu-solveur` (avec JGS2) ; (2) AVBD tout de suite | **(1)** : la pénalité raide dérive sur un tissu quasi inextensible, donc AVBD sera sans doute utile ; mais il ajoute des variables duales proches du brevet XPBD, et la licence de brevet d'Apache-2.0 ne couvre peut-être pas notre code réécrit (la démonstration d'AVBD est sous MIT, sans licence de brevet) | option 1, pénalité raide d'abord ; AVBD après l'avis du conseil en brevets |
 
 ## 14. Découpage en lots
 

@@ -161,13 +161,13 @@ Toutes reçoivent leur réponse dans la partie 005 (§2.2). Aucune ne reste ouve
 
 Formulées comme des choix, la recommandation en premier. Le travail qui n'en dépend pas continue.
 
-| Question | Recommandation | Autre choix | Ce que cela change pour l'auteur d'un jeu |
-|---|---|---|---|
-| **A.** L'étage 2 (petits pas dans la bande sous le niveau) est-il actif par défaut en jeu ? | **oui**, avec une option du joueur pour le couper (`003` R4) ; T-REG-2 le demande | non : seules la résolution et la mémoire s'adaptent (phrase du brief de P3, qui décrit Trillion3D) | avec : moins d'images hors budget sous charge, sans changer le niveau ; sans : la cadence repose sur la seule résolution |
-| **B.** Le départ automatique s'arrête-t-il à `haut` ? | **oui** ; le projet peut monter le plafond pour une machine connue | la table peut donner `sans plafond` à une classe très forte | avec : jamais un budget de film au premier lancement |
-| **C.** Les brevets US 11,413,542 et US 9,811,874 se font-ils lire par une personne qualifiée avant le lot L5 ? | **oui** : L0 à L4 avancent, L5 attend la lecture | lancer L5 sur la voie écrite (§2.9) | avec : aucun risque pris sur l'adaptation |
-| **D.** Les libellés `minimal`, `bas`, `moyen`, `haut`, `sans plafond` sont-ils définitifs ? | **oui** (déjà dans `024` et `030`) | d'autres libellés : seuls les textes de l'écran changent | aucun pour le code |
-| **E.** Une mesure anonyme et facultative chez les joueurs affinerait-elle la table après la livraison ? | **non pour l'instant** : DEC-363 ferme le banc chez le joueur ; une télémétrie pose une question de vie privée | oui, sur accord explicite du joueur | sans : la table ne s'affine que par nos mesures |
+| Question | Recommandation | Autre choix | Ce que cela change pour l'auteur d'un jeu | Tranché le 2026-12-19 (DEC-367) |
+|---|---|---|---|---|
+| **A.** L'étage 2 (petits pas dans la bande sous le niveau) est-il actif par défaut en jeu ? | **oui**, avec une option du joueur pour le couper (`003` R4) ; T-REG-2 le demande | non : seules la résolution et la mémoire s'adaptent (phrase du brief de P3, qui décrit Trillion3D) | avec : moins d'images hors budget sous charge, sans changer le niveau ; sans : la cadence repose sur la seule résolution | oui, étage 2 actif par défaut |
+| **B.** Le départ automatique s'arrête-t-il à `haut` ? | **oui** ; le projet peut monter le plafond pour une machine connue | la table peut donner `sans plafond` à une classe très forte | avec : jamais un budget de film au premier lancement | oui, plafonné à `haut` |
+| **C.** Les brevets US 11,413,542 et US 9,811,874 se font-ils lire par une personne qualifiée avant le lot L5 ? | **oui** : L0 à L4 avancent, L5 attend la lecture | lancer L5 sur la voie écrite (§2.9) | avec : aucun risque pris sur l'adaptation | oui, relecture avant L5 |
+| **D.** Les libellés `minimal`, `bas`, `moyen`, `haut`, `sans plafond` sont-ils définitifs ? | **oui** (déjà dans `024` et `030`) | d'autres libellés : seuls les textes de l'écran changent | aucun pour le code | oui, noms de la spec |
+| **E.** Une mesure anonyme et facultative chez les joueurs affinerait-elle la table après la livraison ? | **non pour l'instant** : DEC-363 ferme le banc chez le joueur ; une télémétrie pose une question de vie privée | oui, sur accord explicite du joueur | sans : la table ne s'affine que par nos mesures | non |
 
 ## 14. Découpage en lots
 

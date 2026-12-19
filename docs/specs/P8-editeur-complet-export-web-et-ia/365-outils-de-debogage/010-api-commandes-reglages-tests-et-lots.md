@@ -407,9 +407,11 @@ Elles ne bloquent pas : chaque recommandation est prise par défaut jusqu'à sa 
 1. **La branche abandonnée par une reprise se garde-t-elle par défaut ?** Recommandation : **oui**, dans
    la borne de la capture (`keep_branch` vrai, 8 branches au plus). Autre choix : non, la reprise efface
    le futur (moins de mémoire, mais une erreur ne se défait plus).
+   Tranché le 2026-12-19 (DEC-367) : oui, la branche abandonnée se garde par défaut.
 2. **La capture s'écrit-elle seule sur disque quand le jeu plante, en développement ?** Recommandation :
    **oui** (`replay.capture.save_on_crash` vrai en développement). Autre choix : non, l'écriture reste
    un geste (aucune écriture sans accord).
+   Tranché le 2026-12-19 (DEC-367) : oui, la capture s'écrit seule sur le disque au plantage, en développement.
 
 ### 13.5 Demandes aux autres designs
 

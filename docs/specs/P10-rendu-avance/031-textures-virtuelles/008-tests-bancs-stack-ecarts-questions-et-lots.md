@@ -97,7 +97,7 @@ de poids de 023, avec et sans lui.
 | Écart | Raison | Coût |
 |---|---|---|
 | le brief nomme le design `texturing-virtuel.md` et la crate pointe `docs/design/texturing-virtuel.md` | les specs vivent dans `docs/specs/` | précision de la ligne de `tools/crates.tsv`, `docs/regles/16-decoupage-en-crates.md` et `crates/t3dd_virtual_texture/Cargo.toml` (§14.3) |
-| au chemin à table, niveaux `haut` et `sans plafond`, les pixels de la bande trilinéaire lisent 4 texels de sol, au-delà des « deux à trois lectures » de 030 | filtrage exact demandé à ces niveaux (§3.8.2) | promesse de 030 gardée (DEC-264) ; part mesurée par `prep-terrain-matiere` ; question Q-VT-6 |
+| au chemin à table, niveaux `haut` et `sans plafond`, les pixels de la bande trilinéaire lisent 4 texels de sol, au-delà des « deux à trois lectures » de 030 | filtrage exact demandé à ces niveaux (§3.8.2) | promesse de 030 gardée (DEC-264) ; part mesurée par `prep-terrain-matiere` ; question Q-VT-6 ; écart borné accepté par le mainteneur le 2026-12-19 (DEC-367, Q-VT-6) : 4 lectures sur la bande de transition du filtrage trilinéaire, niveaux `haut` et `sans plafond`, chemin à table ; la promesse de 030 reste partout ailleurs |
 | la description de la crate dit encore « and sparse texture streaming » | le chemin éparse des mips entiers vit dans `t3dd_streaming` (DEC-336) ; 017 a déjà demandé ce retrait | même lot (§14.3) |
 
 ### 13.2 Risques
@@ -149,14 +149,14 @@ Chaque demande se porte dans le texte du design visé, sur la branche du lot nom
 
 Chaque question a une recommandation, en premier. Le travail qui n'en dépend pas continue.
 
-| N° | Question | Recommandation | Autres options |
-|---|---|---|---|
-| Q-VT-1 | Une page qui arrive doit-elle se **fondre** visiblement dans l'image, sachant qu'un brevet de Microsoft (US 10 388 058, actif jusqu'en 2037) couvre le fondu porté par une carte de résidence ? | **Pas de fondu par la carte** ; l'image temporelle (032) adoucit déjà l'arrivée ; le conseil en brevets relit avant la sortie | fondu par une autre voie (horodatage d'arrivée lu par la matière), après avis du conseil |
-| Q-VT-2 | Au chemin à table, quel **filtrage par défaut** aux niveaux bas ? | **stochastique avec réemploi** aux niveaux `minimal`, `bas`, `moyen` (une lecture de moins) ; trilinéaire exact au-dessus et en capture | trilinéaire exact partout (image plus stable, plus coûteux) |
-| Q-VT-3 | Sous Metal, employer les **compteurs d'accès** du matériel comme source du besoin ? | **non par défaut** ; le banc `prep-retroaction` décide par plateforme | oui dès qu'ils sont présents |
-| Q-VT-4 | Le module `virtual_texture` est-il **actif par défaut** dans un nouveau projet ? | **oui** : sans texture virtuelle il ne coûte rien ; avec, le sol lit trois fois moins | non : le projet le choisit |
-| Q-VT-5 | L'encodeur des pages produites : **le nôtre** ou un encodeur tiers après lecture de sa licence ? | **le nôtre** (quatre noyaux Slang), mesuré contre l'encodeur hors ligne | reprendre Betsy ou un autre, licence lue, comme crate tierce |
-| Q-VT-6 | Au chemin à table, niveaux `haut` et `sans plafond`, les pixels de sol de la bande trilinéaire lisent 4 texels, pas 2 à 3 (promesse de 030, §3.8.5). Que faire ? | **Garder la bande trilinéaire étroite** (`vt.filter.trilinear_band` = 0,25) : 2 lectures hors bande, 4 dans la bande ; la moyenne de l'image se mesure par `prep-terrain-matiere` et se publie ; la promesse se lit « en moyenne par pixel » | (a) mode `stochastic` au sol à tous les niveaux : 2 lectures partout, un léger bruit en mouvement ; (b) trilinéaire entier : 4 lectures, image la plus stable, promesse non tenue à ces niveaux |
+| N° | Question | Recommandation | Autres options | Tranché le 2026-12-19 (DEC-367) |
+|---|---|---|---|---|
+| Q-VT-1 | Une page qui arrive doit-elle se **fondre** visiblement dans l'image, sachant qu'un brevet de Microsoft (US 10 388 058, actif jusqu'en 2037) couvre le fondu porté par une carte de résidence ? | **Pas de fondu par la carte** ; l'image temporelle (032) adoucit déjà l'arrivée ; le conseil en brevets relit avant la sortie | fondu par une autre voie (horodatage d'arrivée lu par la matière), après avis du conseil | non, pas de fondu à l'arrivée d'une page |
+| Q-VT-2 | Au chemin à table, quel **filtrage par défaut** aux niveaux bas ? | **stochastique avec réemploi** aux niveaux `minimal`, `bas`, `moyen` (une lecture de moins) ; trilinéaire exact au-dessus et en capture | trilinéaire exact partout (image plus stable, plus coûteux) | stochastique avec réemploi aux niveaux bas |
+| Q-VT-3 | Sous Metal, employer les **compteurs d'accès** du matériel comme source du besoin ? | **non par défaut** ; le banc `prep-retroaction` décide par plateforme | oui dès qu'ils sont présents | non par défaut ; le banc décide |
+| Q-VT-4 | Le module `virtual_texture` est-il **actif par défaut** dans un nouveau projet ? | **oui** : sans texture virtuelle il ne coûte rien ; avec, le sol lit trois fois moins | non : le projet le choisit | oui, module actif par défaut |
+| Q-VT-5 | L'encodeur des pages produites : **le nôtre** ou un encodeur tiers après lecture de sa licence ? | **le nôtre** (quatre noyaux Slang), mesuré contre l'encodeur hors ligne | reprendre Betsy ou un autre, licence lue, comme crate tierce | l'encodeur est le nôtre, en Slang |
+| Q-VT-6 | Au chemin à table, niveaux `haut` et `sans plafond`, les pixels de sol de la bande trilinéaire lisent 4 texels, pas 2 à 3 (promesse de 030, §3.8.5). Que faire ? | **Garder la bande trilinéaire étroite** (`vt.filter.trilinear_band` = 0,25) : 2 lectures hors bande, 4 dans la bande ; la moyenne de l'image se mesure par `prep-terrain-matiere` et se publie ; la promesse se lit « en moyenne par pixel » | (a) mode `stochastic` au sol à tous les niveaux : 2 lectures partout, un léger bruit en mouvement ; (b) trilinéaire entier : 4 lectures, image la plus stable, promesse non tenue à ces niveaux | écart borné accepté : 4 lectures sur la bande de transition du filtrage trilinéaire, niveaux haut et sans plafond, chemin à table ; la promesse de 030 reste partout ailleurs |
 
 ### 13.6 Décisions prises en l'absence du mainteneur (DEC-090)
 

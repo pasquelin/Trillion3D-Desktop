@@ -115,11 +115,11 @@ longue et lisse, bouclée, crépue, barbe, fourrure d'un animal. Corpus nommé a
 
 ### 13.5 Questions pour le mainteneur
 
-| # | Question | Options | Recommandation |
-|---|---|---|---|
-| A | Défaut de la fourrure pour une **foule** d'animaux | (1) brins courts jusqu'au loin, coques au très loin ; (2) coques seules pour la foule, brins pour l'animal proche | **(1)** : le préfixe rend les brins peu coûteux au loin ; le banc `bench/cheveux-fourrure` confirmera |
-| B | Cartes **générées par défaut** pour toute chevelure sans cartes | (1) oui, à la cuisson ; (2) seulement sur demande | **(1)** : le repli `minimal` et le proxy d'ombre en ont besoin ; coût de cuisson seulement |
-| C | Tissu (duvet et simulation) | (1) spec à part, neuve ; (2) l'ajouter ici | **(1)** : autre solveur, autres bancs. **Inscrite** par le conducteur : `tissu-et-vetements` |
+| # | Question | Options | Recommandation | Tranché le 2026-12-19 (DEC-367) |
+|---|---|---|---|---|
+| A | Défaut de la fourrure pour une **foule** d'animaux | (1) brins courts jusqu'au loin, coques au très loin ; (2) coques seules pour la foule, brins pour l'animal proche | **(1)** : le préfixe rend les brins peu coûteux au loin ; le banc `bench/cheveux-fourrure` confirmera | option 1, brins courts jusqu'au loin, coques au très loin |
+| B | Cartes **générées par défaut** pour toute chevelure sans cartes | (1) oui, à la cuisson ; (2) seulement sur demande | **(1)** : le repli `minimal` et le proxy d'ombre en ont besoin ; coût de cuisson seulement | option 1, cartes faites à la cuisson |
+| C | Tissu (duvet et simulation) | (1) spec à part, neuve ; (2) l'ajouter ici | **(1)** : autre solveur, autres bancs. **Inscrite** par le conducteur : `tissu-et-vetements` | option 1, spec à part (376) |
 
 ## 14. Découpage en lots
 

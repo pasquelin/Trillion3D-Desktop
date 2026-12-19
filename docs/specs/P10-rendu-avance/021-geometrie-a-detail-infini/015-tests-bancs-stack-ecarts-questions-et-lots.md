@@ -124,13 +124,13 @@ livré, pris et non pris.
 
 Le travail continue sans réponse : chaque question a un défaut, la recommandation.
 
-| N° | Question | Options | Recommandation |
-|---|---|---|---|
-| 1 | Briques de voxels : attendre l'avis du conseil en brevets ? | (a) attendre, l'aire gardée d'ici là ; (b) écrire sans avis | **(a)** : même prudence que 030 et `T-NON-34` ; aucune fonction ne manque, la couverture est tenue par l'aire |
-| 2 | Structures de rayons par paquet de Direct3D 12 : chemin écrit pendant l'aperçu ? | (a) écrire maintenant, éteint dans `auto` jusqu'à la sortie ; (b) attendre la sortie | **(a)** : DEC-142, aucun chemin remis à plus tard ; aucun risque pour le joueur |
-| 3 | Rayons sous Metal sans structure par paquet : la coupe par instance sous budget suffit-elle ? | (a) oui, mesurée ; (b) repli seul sous Metal | **(a)** : C-11 sur les reflets et ombres ; (b) reste le repli |
-| 4 | Plusieurs cartes : une carte par rôle ? | (a) une par rôle, aucune par défaut ; (b) partage de l'image | **(a)** : pas de latence ajoutée |
-| 5 | Formes de visage : écart par sommet représentant, erreur comptée ? | (a) oui ; (b) formes cuites par niveau (plus juste, plus de mémoire) | **(a)** : réemploie la passe de 019 ; (b) reste l'option si le banc montre l'écart visible |
+| N° | Question | Options | Recommandation | Tranché le 2026-12-19 (DEC-367) |
+|---|---|---|---|---|
+| 1 | Briques de voxels : attendre l'avis du conseil en brevets ? | (a) attendre, l'aire gardée d'ici là ; (b) écrire sans avis | **(a)** : même prudence que 030 et `T-NON-34` ; aucune fonction ne manque, la couverture est tenue par l'aire | (a), attendre l'avis du conseil en brevets |
+| 2 | Structures de rayons par paquet de Direct3D 12 : chemin écrit pendant l'aperçu ? | (a) écrire maintenant, éteint dans `auto` jusqu'à la sortie ; (b) attendre la sortie | **(a)** : DEC-142, aucun chemin remis à plus tard ; aucun risque pour le joueur | (a), chemin écrit pendant l'aperçu, éteint en automatique |
+| 3 | Rayons sous Metal sans structure par paquet : la coupe par instance sous budget suffit-elle ? | (a) oui, mesurée ; (b) repli seul sous Metal | **(a)** : C-11 sur les reflets et ombres ; (b) reste le repli | (a), la coupe par instance suffit, mesurée |
+| 4 | Plusieurs cartes : une carte par rôle ? | (a) une par rôle, aucune par défaut ; (b) partage de l'image | **(a)** : pas de latence ajoutée | (a), une carte par rôle, aucune par défaut |
+| 5 | Formes de visage : écart par sommet représentant, erreur comptée ? | (a) oui ; (b) formes cuites par niveau (plus juste, plus de mémoire) | **(a)** : réemploie la passe de 019 ; (b) reste l'option si le banc montre l'écart visible | (a), écart par sommet représentant |
 
 ## 14. Découpage en lots
 

@@ -125,11 +125,11 @@ contrôles du dépôt.
 
 ### 13.4 Questions au mainteneur
 
-| # | Question | Recommandation (en premier) | Autres choix |
-|---|----------|-----------------------------|--------------|
-| Q-PNJ-1 | Le planificateur hiérarchique dans la première version ? | **Oui, en module éteint** (lot L13) : il sert les jeux d'infiltration et de stratégie, il ne coûte rien éteint | le reporter après P8 |
-| Q-PNJ-2 | Cible de foule des bancs sur la machine de mesure ? | **≥ 10 000 au niveau 2, ≥ 200 aux niveaux 0-1, à 120 Hz** : mieux que Hitman 2 et à hauteur d'AC Unity, avec le budget | viser 50 000 au niveau 2 ; ne fixer aucune cible et publier seulement |
-| Q-PNJ-3 | La circulation des véhicules (flux, agrégé, simulé) : ici ou dans 372 ? | **Ici** (lot L12) : elle partage voies, carrefours, graines et marché avec les piétons ; 372 fournit les routes | dans 372 ; dans une spec « véhicules » à part |
+| # | Question | Recommandation (en premier) | Autres choix | Tranché le 2026-12-19 (DEC-367) |
+|---|----------|-----------------------------|--------------|---|
+| Q-PNJ-1 | Le planificateur hiérarchique dans la première version ? | **Oui, en module éteint** (lot L13) : il sert les jeux d'infiltration et de stratégie, il ne coûte rien éteint | le reporter après P8 | oui, dans un module éteint |
+| Q-PNJ-2 | Cible de foule des bancs sur la machine de mesure ? | **≥ 10 000 au niveau 2, ≥ 200 aux niveaux 0-1, à 120 Hz** : mieux que Hitman 2 et à hauteur d'AC Unity, avec le budget | viser 50 000 au niveau 2 ; ne fixer aucune cible et publier seulement | 10 000 personnages en foule et 200 de près, à 120 images par seconde |
+| Q-PNJ-3 | La circulation des véhicules (flux, agrégé, simulé) : ici ou dans 372 ? | **Ici** (lot L12) : elle partage voies, carrefours, graines et marché avec les piétons ; 372 fournit les routes | dans 372 ; dans une spec « véhicules » à part | dans la spec 373 |
 
 Choix faits sans le mainteneur (DEC-090), à confirmer : un seul design pour quatre sujets (DEC-357,
 DEC-360) ; `nav.rebuild.enabled` vrai par défaut sous réserve du conseil (DEC-357 contre DEC-172 :

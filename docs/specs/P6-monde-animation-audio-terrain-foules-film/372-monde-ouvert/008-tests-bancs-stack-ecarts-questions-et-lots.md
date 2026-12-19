@@ -171,12 +171,12 @@ modeste n'est pas sur le banc ; serveur Linux (machine de mesure : macOS).
 
 ### 13.5 Questions pour le mainteneur (la recommandation en premier, DEC-088)
 
-| Question | Recommandation | Autres choix |
-|---|---|---|
-| Q-MO-1 Taille de cellule par défaut | **64 m**, alignée sur le terrain ; le banc confirme | 128 m (comme Trillion3D) ; 32 m |
-| Q-MO-2 Que voit le joueur quand une cellule est en retard sous lui ? | **Le lointain et sa collision grossière, jamais de gel** ; `slow` et `block` en options du jeu | geler comme Unreal ; ralentir par défaut |
-| Q-MO-3 Le module `world` actif dans un nouveau projet ? | **Non** : un petit monde n'en a pas besoin ; un modèle de projet « monde ouvert » l'active | actif partout |
-| Q-MO-4 Imposteurs ré-éclairables (`image`) | **SHOULD, après mesure de mémoire** | MUST tout de suite ; abandon |
+| Question | Recommandation | Autres choix | Tranché le 2026-12-19 (DEC-367) |
+|---|---|---|---|
+| Q-MO-1 Taille de cellule par défaut | **64 m**, alignée sur le terrain ; le banc confirme | 128 m (comme Trillion3D) ; 32 m | 64 m |
+| Q-MO-2 Que voit le joueur quand une cellule est en retard sous lui ? | **Le lointain et sa collision grossière, jamais de gel** ; `slow` et `block` en options du jeu | geler comme Unreal ; ralentir par défaut | le lointain et sa collision grossière, jamais de gel |
+| Q-MO-3 Le module `world` actif dans un nouveau projet ? | **Non** : un petit monde n'en a pas besoin ; un modèle de projet « monde ouvert » l'active | actif partout | non, module non actif par défaut |
+| Q-MO-4 Imposteurs ré-éclairables (`image`) | **SHOULD, après mesure de mémoire** | MUST tout de suite ; abandon | imposteurs en option (SHOULD, après mesure de mémoire) |
 
 ### 13.6 Ce qui se tranche par la mesure
 

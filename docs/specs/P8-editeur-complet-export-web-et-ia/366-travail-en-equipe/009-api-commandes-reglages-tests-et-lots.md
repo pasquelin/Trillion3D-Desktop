@@ -345,13 +345,13 @@ modules `team` et `team_session` dans `core.md` §3.2 (§9.10).
 
 À poser par questionnaire (DEC-088). La recommandation est en premier.
 
-| # | Question | Recommandation | Autres options |
-|---|----------|----------------|----------------|
-| Q-1 | Le conseil en brevets lit-il US 10,063,603, US 10,171,581, US 10,325,014, US 12,038,897 avant le lot de l'annulation en session (DEC-208) ? | **Oui, et ce lot passe en dernier.** En attendant, `history.undo` en session ne défait que le dernier pas du document (§3.20). | coder tout de suite sur la voie « commande neuve sans transformation » ; renoncer à l'annulation de chacun |
-| Q-2 | Fin de session par défaut : une version sur la branche de base ? | **Oui (`version`)**, comme l'étude du 2026-11-18 ; `branch` reste un réglage pour les équipes qui relisent tout. | `branch` par défaut ; `save_only` par défaut |
-| Q-3 | Quels fournisseurs après git ? | **Perforce et Lore, derrière le même trait.** Perforce tout de suite (grands studios) ; Lore dès qu'Epic le dit stable, puisqu'Unreal l'a déjà dans son éditeur (étude `004` §2.2). Subversion jamais. | Lore d'abord ; Perforce seul ; aucun autre pour l'instant |
-| Q-4 | Le module `team` est-il pris par défaut dans un projet qui a un dépôt ? | **Oui** : DEC-145 prépare déjà le dépôt d'office ; `team_session` reste au choix. | au choix comme `team_session` |
-| Q-5 | Les images de revue en CI demandent une carte graphique sur la machine de CI. Les garder ? | **Oui, en option** : sans carte, le rapport part sans images (§3.11). | les retirer ; les rendre sur le processeur seulement |
+| # | Question | Recommandation | Autres options | Tranché le 2026-12-19 (DEC-367) |
+|---|----------|----------------|----------------|---|
+| Q-1 | Le conseil en brevets lit-il US 10,063,603, US 10,171,581, US 10,325,014, US 12,038,897 avant le lot de l'annulation en session (DEC-208) ? | **Oui, et ce lot passe en dernier.** En attendant, `history.undo` en session ne défait que le dernier pas du document (§3.20). | coder tout de suite sur la voie « commande neuve sans transformation » ; renoncer à l'annulation de chacun | oui, le conseil lit les brevets ; ce lot passe en dernier |
+| Q-2 | Fin de session par défaut : une version sur la branche de base ? | **Oui (`version`)**, comme l'étude du 2026-11-18 ; `branch` reste un réglage pour les équipes qui relisent tout. | `branch` par défaut ; `save_only` par défaut | oui, `version` |
+| Q-3 | Quels fournisseurs après git ? | **Perforce et Lore, derrière le même trait.** Perforce tout de suite (grands studios) ; Lore dès qu'Epic le dit stable, puisqu'Unreal l'a déjà dans son éditeur (étude `004` §2.2). Subversion jamais. | Lore d'abord ; Perforce seul ; aucun autre pour l'instant | Perforce et Lore derrière le même trait ; Subversion jamais |
+| Q-4 | Le module `team` est-il pris par défaut dans un projet qui a un dépôt ? | **Oui** : DEC-145 prépare déjà le dépôt d'office ; `team_session` reste au choix. | au choix comme `team_session` | oui |
+| Q-5 | Les images de revue en CI demandent une carte graphique sur la machine de CI. Les garder ? | **Oui, en option** : sans carte, le rapport part sans images (§3.11). | les retirer ; les rendre sur le processeur seulement | oui, en option |
 
 ### 13.5 Ce que ce design demande aux autres specs
 

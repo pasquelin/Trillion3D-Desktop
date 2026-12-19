@@ -169,17 +169,20 @@ distance de `022` ?**
   Les objets plus fins que le champ ne portent pas d'ombre par ce chemin ; le contact de `024` les
   rattrape près des surfaces.
 - Autre : non. Sans unité de rayons, la lumière passe au contact seul.
+Tranché le 2026-12-19 (DEC-367) : oui, tracer dans le champ de distance de 022 sans unité de rayons.
 
 **Q-OM-2. Forme du filtre du mode `shadows` (débruiteur commun de `022`) avant l'avis du conseil
 sur les brevets de NVIDIA ?** Question posée une seule fois, pour `022` et pour ce design.
 - **Recommandé** : garder le filtre isotrope de `022` §3.31, sans distance à l'occulteur ; rouvrir la
   forme si le conseil autorise un noyau guidé par la pénombre et si B-om-12 montre un gain.
 - Autre : attendre l'avis du conseil avant tout code du mode `shadows`.
+Tranché le 2026-12-19 (DEC-367) : le filtre isotrope de 022 dès maintenant.
 
 **Q-OM-3. À quel niveau les pages du soleil s'ouvrent-elles par défaut ?**
 - **Recommandé** : dès `medium`, si B-om-1 et B-om-4 montrent un coût en mouvement au plus égal à
   celui des tranches de `024` à même netteté ; sinon dès `high`.
 - Autre : dès `high` seulement, quel que soit le banc.
+Tranché le 2026-12-19 (DEC-367) : dès `medium` si les bancs le permettent, sinon dès `high`.
 
 ### 13.5 Ce qui n'est pas vérifié
 

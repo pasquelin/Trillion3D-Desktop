@@ -66,6 +66,7 @@ réglages.
      permutations, aucun recuit pour l'heure tant que la mesure ne montre pas de perte.
   2. Ne jamais les faire.
   3. Les faire dès P3.
+  Tranché le 2026-12-19 (DEC-367) : option 1, module plus tard sur le critère chiffré.
 - **Q-LI-2 — Rebond des objets mobiles hors de l'écran en P3.** Un objet mobile reçoit la lumière ;
   il ne la renvoie qu'à l'écran. Options :
   1. **Accepter en P3, le donner en P10** (recommandé) : il faut un traceur de scène, travail de
@@ -73,6 +74,7 @@ réglages.
      touchée.
   2. Capturer les grands objets mobiles lents (véhicules arrêtés) comme des objets « rares », sous
      budget, dès P3.
+  Tranché le 2026-12-19 (DEC-367) : option 1, rebond hors de l'écran au rendu avancé (P10).
 
 ## 14. Découpage en lots
 

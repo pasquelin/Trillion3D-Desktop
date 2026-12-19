@@ -158,15 +158,18 @@ Elles ne bloquent pas les lots L1 à L9.
      n'est supposé. Raison : DEC-142 et DEC-148 ; aucune donnée ne tranche avant la mesure.
   2. Toujours `software` sans unité dédiée.
   3. Toujours `hardware_compute` quand l'API existe.
+  Tranché le 2026-12-19 (DEC-367) : option 1, la mesure choisit, par appareil.
 - **Q-EG-2 — L'agrandisseur débruitant du système (MetalFX et outils des fabricants).**
   1. **Option éteinte par défaut, allumée par la politique si B-eg-6 le montre meilleur** (recommandé).
      Raison : DEC-146 (4), jamais le seul chemin ; le gain se prouve.
   2. Allumé par défaut là où il existe.
   3. Jamais.
+  Tranché le 2026-12-19 (DEC-367) : option 1, éteint par défaut ; allumé par la politique si B-eg-6 le montre meilleur.
 - **Q-EG-3 — Lecture des brevets du §13.3 par un conseil.**
   1. **Avant la vente commerciale, avec ceux de `370` et `025`** (recommandé). Raison : même logique
      que DEC-149 et DEC-161 ; la forme écrite évite déjà chaque revendication 1 lue.
   2. Avant le code de P10.
+  Tranché le 2026-12-19 (DEC-367) : option 1, avant la vente commerciale, avec 370 et 025.
 
 ## 14. Découpage en lots
 

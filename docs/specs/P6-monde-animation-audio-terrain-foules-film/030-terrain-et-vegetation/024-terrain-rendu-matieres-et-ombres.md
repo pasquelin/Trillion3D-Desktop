@@ -332,6 +332,7 @@ référence subdivisée à 0,25 pixel ; écart de l'ombre contre une ombre par r
 du terrain dessinée une fois de plus. **Nous faisons** : quand le module de texture virtuelle de `031` est pris, le sol est
 un **producteur de pages** (`R-TV-17`). **Gain attendu** : deux à trois lectures par pixel au lieu de douze ; les routes et
 décalques composés une fois par page (FC5). **Banc** : `prep-terrain-matiere` (chemin direct contre texture virtuelle).
+Tranché le 2026-12-19 (DEC-367) : L'écart borné de 031 est accepté (DEC-367) : 4 lectures sur la bande de transition du filtrage trilinéaire, aux niveaux haut et sans plafond, sur le chemin à table. La promesse reste partout ailleurs.
 
 - **Le contrat** : `031` demande une page (niveau de mip, tuile du monde) ; le sol la compose en un calcul (les étapes 1 à 5
   du programme, pour chaque texel de la page) dans les canaux de `015` (couleur et alpha en BC7 ou ASTC, normale en BC5,

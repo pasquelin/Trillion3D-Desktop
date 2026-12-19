@@ -1140,3 +1140,25 @@ Questionnaire sur `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-
 2. Une couche minuscule en Swift (Apple) et en Kotlin (Android) est permise, seulement pour appeler StoreKit 2, Google Play Billing et les paquets hébergés par Apple (`AssetPackManager`). Tout le reste reste en Rust ; la couche passe par une crate-frontière.
 
 **Où.** Specs restantes (DEC-323) ; spec 023, §13.1 du fichier 031.
+
+## DEC-367 — recommandations des specs validées le 2026-12-19 acceptées (2026-12-19)
+
+**Mots du mainteneur.** Au questionnaire : « Tout accepter (Recommandé) ». Sur 374 A : « Licence écrite (Recommandé) ». Sur 374 C : « Accepter (Recommandé) ». Sur 031 Q-VT-6 : « Accepter l'écart (Recommandé) ».
+
+**Décision.** Le mainteneur accepte chaque recommandation des specs validées le 2026-12-19. Chaque question de ces specs reçoit la ligne « Tranché le 2026-12-19 (DEC-367) ».
+- 365 : garder la branche abandonnée après une reprise ; écrire la capture sur le disque au plantage, en développement.
+- 366 : Q-1 à Q-5 suivent les recommandations écrites dans la spec.
+- 369 : étage 2 actif par défaut ; départ automatique plafonné à « haut » ; brevets relus avant L5 ; noms de la spec ; pas de mesure chez les joueurs.
+- 370 : cartes de lumière en module ouvert sur un critère chiffré ; rebond hors écran au rendu avancé (P10).
+- 371 : fourrure de foule légère ; cartes de cheveux faites à la cuisson ; tissu dans la spec 376.
+- 372 : cellules de 64 m ; version lointaine pour une cellule en retard ; module « monde » non actif par défaut ; imposteurs en option.
+- 373 : planificateur dans un module éteint ; bancs à 10 000 en foule et 200 de près, 120 images par seconde ; circulation des véhicules dans 373.
+- 374 : A, licence de Trillion3D écrite une fois et mise dans chaque jeu exporté, termes écrits plus tard ; B, transcodeur de textures en Rust ; C, JavaScript seulement généré par le moteur, plus 3 petits fichiers de gabarit, aucune logique écrite à la main (exception acceptée à « tout en Rust ») ; D, physique C++ dans le module web ; E, chemin 1 : notre simulation, présentation par Trillion3D ; F, une spec, lots séparés.
+- 376 : aucun déformeur appris ici ; contact exact aux niveaux haut et sans plafond ; tailles continues par défaut ; coutures par pénalité raide d'abord.
+- 022 : chemin par défaut choisi par la mesure ; débruiteur du système éteint ; brevets relus avant la vente.
+- 025 : tracé dans le champ de distance de 022 sans matériel de rayons ; filtre isotrope dès maintenant ; pages du soleil dès « moyen » si les bancs le permettent.
+- 031 : pas de fondu à l'arrivée d'une page ; filtrage stochastique aux niveaux bas ; compteurs Metal éteints par défaut ; module actif par défaut ; encodeur en Slang ; Q-VT-6, écart borné accepté : 4 lectures sur la bande de transition du filtrage trilinéaire, niveaux haut et sans plafond, chemin à table. La promesse de 030 reste partout ailleurs.
+- 375 : débruiteur spatial par défaut : réseau d'Open Image Denoise exécuté par nos shaders ; mode spectral après le noyau et le film ; poids propres plus tard.
+- 021 : briques de voxels après l'avis du conseil en brevets ; chemin DirectX par paquet éteint en automatique ; coupe par instance sous Metal ; une carte graphique par rôle ; formes de visage par sommet représentant.
+
+**Où.** Les sections « questions » des specs ci-dessus ; écart de 008 §13.1 ; promesse de 030.
