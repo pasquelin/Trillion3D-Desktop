@@ -733,9 +733,11 @@ fn held_places_have_their_spares_from_the_opening() -> Outcome {
     Ok(())
 }
 
-/// Fixed (test): the calls held of `a_source_that_gives_back_holds_without_allocating` before
-/// its count, while the reserve of its source fills.
-const WARMING_ROUNDS: usize = 8;
+/// The rounds of `holds_without_allocating` before its count: the reserve of the source
+/// fills, one envelope a round; each envelope made meanwhile passes once more and takes its
+/// boxes; the spares of the opening go.
+const WARMING_ROUNDS: usize =
+    2 * crate::settings::defaults::LOCAL_ENVELOPE_RESERVE as usize + LOOP_PLACES + 2;
 
 /// The whole path of a call held, for a local source that gives its envelopes back as a
 /// window does: the gate, which tops up the spare from the reserve of the source; the
@@ -743,6 +745,19 @@ const WARMING_ROUNDS: usize = 8;
 /// Nothing, once warmed.
 #[test]
 fn a_source_that_gives_back_holds_without_allocating() -> Outcome {
+    holds_without_allocating(false)
+}
+
+/// The same, a call that holds nothing after each call held, as a window sends a setting
+/// between two steps: the spare never costs that call its envelope.
+#[test]
+fn a_call_between_two_held_allocates_nothing() -> Outcome {
+    holds_without_allocating(true)
+}
+
+/// Calls held from a local source that gives back, each followed by a `holder.cell.set` when
+/// `mixed`: nothing allocated once warmed.
+fn holds_without_allocating(mixed: bool) -> Outcome {
     let registry = holder_registry()?;
     let mut held = Held::open(&registry, LOOP_PLACES)?;
     let (mut local, _) = super::local_source::open_local(&registry)?;
@@ -774,6 +789,15 @@ fn a_source_that_gives_back_holds_without_allocating() -> Outcome {
                 local.give_back(pending);
                 local.give_back(done);
                 held.cell.held = [None; RECEIPTS];
+                if mixed {
+                    let ticket = local.call(&registry, CallRequest::lent("holder.cell.set", &args));
+                    if !matches!(ticket, crate::gate::CallTicket::Queued(_)) {
+                        return Err("the call between queued".into());
+                    }
+                    held.step(&registry);
+                    let between = local.next_answer(&registry).ok_or(NO_ANSWER)?;
+                    local.give_back(between);
+                }
                 Ok(())
             })();
         })
@@ -805,7 +829,7 @@ fn a_held_answer_without_a_spare_still_holds() -> Outcome {
     let invocation = queued(&registry, &mut held.source, "holder.answer.wait")?;
     // Every spare taken, as calls held past those the gate topped up for would leave them.
     let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
-    while inbound.take_spare().is_some() {}
+    while inbound.take_spare(None).is_some() {}
     held.step(&registry);
     let pending = held.answers.take(&registry, invocation).ok_or(NO_ANSWER)?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");

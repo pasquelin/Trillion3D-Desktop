@@ -371,7 +371,14 @@ pub(crate) struct TrackInbound {
     /// How many spare envelopes the gate keeps ready: the places for answers held of the table
     /// opened last; 0 for a track that holds none, whose calls read this word only.
     pub(crate) spares_wanted: AtomicUsize,
+    /// The rank of the command of the call its boundary held last (`CommandId`), or
+    /// [`NO_HELD_COMMAND`]: the gate takes a spare of that command first from what a source
+    /// gave back (`EnvelopeReserve::spare`), its boxes whole.
+    pub(crate) held_command: AtomicU32,
 }
+
+/// Fixed (format): `TrackInbound::held_command` before any call held.
+pub(crate) const NO_HELD_COMMAND: u32 = u32::MAX;
 
 /// Fixed (format): the bit of `TrackInbound::state` that says the table open.
 pub(crate) const TABLE_OPEN: u64 = 1;
@@ -2596,6 +2603,7 @@ impl Registry {
                 holder: AtomicU64::new(0),
                 spare_envelopes: OnceLock::new(),
                 spares_wanted: AtomicUsize::new(0),
+                held_command: AtomicU32::new(NO_HELD_COMMAND),
             });
         drop(births);
         let inbound = inbound?;

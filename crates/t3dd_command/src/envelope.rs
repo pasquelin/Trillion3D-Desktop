@@ -505,6 +505,14 @@ impl Envelope {
         )
     }
 
+    /// This envelope, given back, made a spare (`Envelope::spare`) of `command`, the command
+    /// of its kept boxes: what it held goes; its kept boxes stay.
+    pub(crate) fn make_spare(&mut self, command: Option<crate::decl::CommandId>) {
+        let (origin, author) = (self.origin, self.author);
+        self.renew(InvocationId::NONE, TrackId::MAIN, origin, author);
+        self.command = command;
+    }
+
     /// The envelope made new for the call `invocation`, without an allocation (docs/design/
     /// commandes.md, §3.5.1): every field takes the value [`Envelope::new`] gives
     /// it; what it held goes; its kept boxes stay.

@@ -459,21 +459,27 @@ impl EnvelopeReserve {
     }
 
     /// An envelope kept, for a spare of a track (`TrackInbound::top_up_spares`): what a call
-    /// held gave back past the call itself. One of `command`, the call the gate admits, its
-    /// boxes whole, so that the end of that call, given back, keeps them; else the one kept the
-    /// longest, its boxes emptied but kept. Counts neither a hit nor a miss; none from an empty
-    /// reserve.
+    /// held gave back past the call itself. Only from a reserve full but for the envelope the
+    /// call the gate admits just took, whose give backs would let its oldest go: a reserve with
+    /// more room keeps all that comes back, and the gate makes a box. One of `command`, the
+    /// command a call held most likely has, its boxes whole, so that the end of that call,
+    /// given back, keeps them; else the one kept the longest, its boxes emptied. Made new here,
+    /// on the thread of the caller, so that what it held never goes at the boundary. Counts
+    /// neither a hit nor a miss.
     pub(crate) fn spare(
         &mut self,
         command: Option<crate::decl::CommandId>,
     ) -> Option<Box<Envelope>> {
-        if let Some(envelope) = command.and_then(|command| self.take_of(command)) {
-            return Some(envelope);
+        if self.kept.len() + 1 < self.places() {
+            return None;
         }
-        let mut oldest = self.take_oldest_emptied()?;
-        // Its boxes are of no command now.
-        oldest.command = None;
-        Some(oldest)
+        let (mut spare, of) = match command.and_then(|command| self.take_of(command)) {
+            Some(whole) => (whole, command),
+            // Its boxes are of no command now.
+            None => (self.take_oldest_emptied()?, None),
+        };
+        spare.make_spare(of);
+        Some(spare)
     }
 
     /// Keeps `envelope`, read by its caller: its arguments and its result go back to its kept
