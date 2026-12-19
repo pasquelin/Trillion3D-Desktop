@@ -645,6 +645,8 @@ mod tests {
         ] {
             assert_eq!(kinds(text), [JsonKind::OutOfRange], "{text}");
         }
+        // A whole zero has no sign: `-0` is the number 0, nothing of its value is lost.
+        assert_eq!(kinds("-0"), [JsonKind::Int(0)]);
         // A zero written as such stays a zero, whatever its exponent.
         for text in ["0e-400", "0.000e-400", "-0.0"] {
             assert_eq!(kinds(text), [JsonKind::Float(0.0)], "{text}");

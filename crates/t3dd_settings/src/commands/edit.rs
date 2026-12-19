@@ -41,7 +41,7 @@ use t3dd_base::{ErrorCode, NameKey};
 use t3dd_collections::ContentHash;
 #[cfg(feature = "author-files")]
 use t3dd_command::PersistCtx;
-use t3dd_command::persist::temporary_name;
+use t3dd_command::persist::{put_by_temporary, temporary_name};
 use t3dd_command::{
     Applied, CommandError, ControlCtx, EditCtx, FileWrite, InvocationId, JobCtx, JobState, JobStep,
     ObserveCtx, PersistSync, Plan, Prepared, RemovedFiles, StorageCalls, StorageError, StoragePath,
@@ -1099,64 +1099,48 @@ impl Touched {
             return Ok(());
         }
         let (Some(copy), Some(former)) = (&self.copy, &self.former) else {
-            return storage.remove(&self.path);
+            storage.remove(&self.path)?;
+            return self.folder_synced(storage, sync);
         };
         match storage.rename(copy, &self.path) {
             // The reserve lies on another disk, which no rename crosses: the bytes are written
             // aside, then renamed, so that the file is never seen half written; the copy stays.
-            Err(error) if !error.waiting => self.put_back_aside(storage, copy, former, sync)?,
-            renamed => renamed?,
+            Err(error) if !error.waiting => {
+                // Not the temporary of the batch itself, written once already in this call: the
+                // number of the copy names this one, which the next write of the file removes
+                // if a cut leaves it.
+                let name = temporary_name(
+                    self.path.file_name(),
+                    &format!("{BACK}{}", copy.file_name()),
+                );
+                let Some(aside) = self.path.sibling(&name) else {
+                    return Err(self.kept_in(error));
+                };
+                let file = FileWrite {
+                    path: &self.path,
+                    bytes: former,
+                };
+                put_by_temporary(storage, &file, &aside, (sync, None))
+                    .map_err(|error| self.kept_in(error))
+            }
+            renamed => {
+                renamed?;
+                self.folder_synced(storage, sync)
+            }
         }
+    }
+
+    /// The folder of the file synced, when `sync`: the file put back, or removed, stays so after
+    /// a cut of the power.
+    fn folder_synced(
+        &self,
+        storage: &mut StorageCalls<'_>,
+        sync: bool,
+    ) -> Result<(), StorageError> {
         if sync {
             storage.sync_folder(&self.path.folder())?;
         }
         Ok(())
-    }
-
-    /// Writes `former` beside the file, under its lock and the name of a temporary, which the
-    /// next write of the file removes if a cut leaves it; then renames it onto the file.
-    fn put_back_aside(
-        &self,
-        storage: &mut StorageCalls<'_>,
-        copy: &StoragePath,
-        former: &[u8],
-        sync: bool,
-    ) -> Result<(), StorageError> {
-        // Not the temporary of the batch itself, written once already in this call: the number of
-        // the copy names this one.
-        let name = temporary_name(
-            self.path.file_name(),
-            &format!("{BACK}{}", copy.file_name()),
-        );
-        let refusal = |cause: &str| StorageError {
-            path: self.path.to_text(),
-            cause: format!("{cause} {name}"),
-            not_found: false,
-            waiting: false,
-        };
-        let Some(aside) = self.path.sibling(&name) else {
-            return Err(self.kept_in(refusal("no file may be named")));
-        };
-        let put = match storage.write_holding_lock(&aside, former, sync) {
-            Ok(true) => storage.rename(&aside, &self.path),
-            Ok(false) => return Err(self.kept_in(refusal("another writer holds"))),
-            Err(error) => Err(error),
-        };
-        match put {
-            Err(error) if !error.waiting => {
-                storage.release_lock(&aside);
-                // The refusal said is that of the writing, whatever becomes of its file.
-                Err(match storage.remove(&aside) {
-                    Err(erasing) if erasing.waiting => erasing,
-                    _ => self.kept_in(error),
-                })
-            }
-            put => {
-                put?;
-                storage.release_lock(&aside);
-                Ok(())
-            }
-        }
     }
 
     /// `error`, which left the file as the call made it, naming the copy that keeps the text the
@@ -2032,6 +2016,27 @@ mod tests {
             assert_eq!(error.code(), t3dd_command::codes::CONFLICT, "{error:?}");
             assert_eq!(disks.files.read(&path).ok(), Some(b"by hand".to_vec()));
             assert_eq!(disks.synced.load(Ordering::Relaxed) > 0, synced, "{sync:?}");
+        }
+    }
+
+    /// A file the call made, removed again, is synced as one put back. Fault seen failing: the
+    /// folder was not synced, and the file refused came back after a cut of the power.
+    #[test]
+    fn a_file_made_and_taken_back_is_synced_as_the_setting_says() {
+        for (sync, synced) in [(PersistSync::Full, 1), (PersistSync::None, 0)] {
+            let disks = TwoDisks::default();
+            let path = project("settings/new.toml");
+            put(&disks.files, &path, b"ours");
+            let made = super::Touched {
+                path: path.clone(),
+                left: Some(ContentHash::of(b"ours")),
+                copy: None,
+                former: None,
+            };
+            let back = made.put_back(&mut StorageCalls::immediate(&disks), sync);
+            assert_eq!(back, Ok(()));
+            assert!(disks.files.read(&path).is_err(), "the file is gone");
+            assert_eq!(disks.synced.load(Ordering::Relaxed), synced, "{sync:?}");
         }
     }
 

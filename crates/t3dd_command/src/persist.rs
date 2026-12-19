@@ -1858,35 +1858,48 @@ pub(crate) fn write_without_copy(
         .path
         .sibling(&temp_name)
         .ok_or_else(|| bad_path(&temp_name))?;
-    match storage.write_holding_lock(&temp, file.bytes, sync) {
+    put_by_temporary(storage, file, &temp, (sync, options.cut)).map_err(io)
+}
+
+/// Puts `file` in place through `temp`, its temporary ([`temporary_name`]): written under its
+/// lock, renamed onto the file, then the folder synced; the bytes and the folder synced when
+/// `sync`. The file is never seen half written; a write or a rename that fails erases the
+/// temporary at once, and the error is that of the failure. `cut`: where a test cuts the write.
+pub fn put_by_temporary(
+    storage: &mut StorageCalls<'_>,
+    file: &FileWrite<'_>,
+    temp: &StoragePath,
+    (sync, cut): (bool, Option<CutPoint>),
+) -> Result<(), StorageError> {
+    match storage.write_holding_lock(temp, file.bytes, sync) {
         Ok(true) => {}
         Ok(false) => {
-            return Err(built(
-                codes::IO_FAILED,
-                format!("another writer holds {}", temp.to_text()),
+            return Err(StorageError::failed(
+                temp,
+                String::from("another writer holds it"),
             ));
         }
-        Err(failure) => return Err(erase_failed_temporary(storage, &temp, failure)),
+        Err(failure) => return Err(erase_failed_temporary(storage, temp, failure)),
     }
-    if options.cut == Some(CutPoint::AfterTemporaries) {
+    if cut == Some(CutPoint::AfterTemporaries) {
         return Ok(());
     }
-    if let Err(failure) = storage.rename(&temp, file.path) {
+    if let Err(failure) = storage.rename(temp, file.path) {
         if failure.waiting {
-            return Err(io(failure));
+            return Err(failure);
         }
-        storage.release_lock(&temp);
-        return Err(erase_failed_temporary(storage, &temp, failure));
+        storage.release_lock(temp);
+        return Err(erase_failed_temporary(storage, temp, failure));
     }
-    storage.release_lock(&temp);
+    storage.release_lock(temp);
     if matches!(
-        options.cut,
+        cut,
         Some(CutPoint::AfterFirstRename | CutPoint::AfterLastRename)
     ) {
         return Ok(());
     }
     if sync {
-        storage.sync_folder(&file.path.folder()).map_err(io)?;
+        storage.sync_folder(&file.path.folder())?;
     }
     Ok(())
 }
@@ -1897,10 +1910,10 @@ fn erase_failed_temporary(
     storage: &mut StorageCalls<'_>,
     temp: &StoragePath,
     failure: StorageError,
-) -> CommandError {
+) -> StorageError {
     match storage.remove(temp) {
-        Err(error) if error.waiting => io(error),
-        _ => io(failure),
+        Err(error) if error.waiting => error,
+        _ => failure,
     }
 }
 

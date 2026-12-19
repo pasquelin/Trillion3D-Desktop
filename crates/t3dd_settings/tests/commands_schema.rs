@@ -16,8 +16,8 @@ use t3dd_settings::commands::{SETTING_MODULE, SettingsCatalog, declare_sets};
 use t3dd_settings::file::{FORMAT, FileLimits, parse_player_file};
 use t3dd_settings::test_support::{freeze, setting_key};
 use t3dd_settings::{
-    FactView, FileLayer, FileOrigin, KeyedSetting, Lookup, ParsedSettingsFile, SettingChoice,
-    SettingKey, SettingList, SettingTarget, SettingValue, Settings, SettingsBuilder,
+    FactView, FileLayer, FileOrigin, KeyedSetting, Lookup, ParsedSettingsFile, RegistrySettings,
+    SettingChoice, SettingKey, SettingList, SettingTarget, SettingValue, Settings, SettingsBuilder,
     SettingsRegistry, Source, SourceSnapshot, WriteRequest, prepare_source,
 };
 
@@ -176,6 +176,15 @@ fn registry_knowing(
     profile: HostProfile,
     probe: bool,
 ) -> SettingsRegistry {
+    freeze(builder_knowing(directory, profile, probe))
+}
+
+/// The builder of that registry.
+fn builder_knowing(
+    directory: &'static [t3dd_base::KnownModule],
+    profile: HostProfile,
+    probe: bool,
+) -> SettingsBuilder {
     let mut builder = SettingsBuilder::new(directory, HostKind::Game, profile);
     builder.declare_keys(
         "probe_kinds",
@@ -187,7 +196,41 @@ fn registry_knowing(
     if probe && let Err(error) = builder.add_set(ModuleName("probe"), ProbeSettings::DECL) {
         panic!("the probe set is taken: {error}");
     }
-    freeze(builder)
+    builder
+}
+
+/// The registry of `schema_matches_validation` whose caps are raised to the most `schema` says
+/// of each.
+fn registry_of_the_most(probe: bool, schema: &Value) -> SettingsRegistry {
+    let values: serde_json::Map<String, Value> = [
+        RegistrySettings::MAX_TEXT_BYTES_NAME,
+        RegistrySettings::MAX_LIST_ITEMS_NAME,
+    ]
+    .into_iter()
+    .map(|name| (name.to_owned(), schema["$defs"][name]["maximum"].clone()))
+    .collect();
+    let known = registry(HostProfile::Development, probe);
+    let (file, _) = parse_player_file(
+        &json!({"format": FORMAT, "values": values}).to_string(),
+        probe_origin(FileLayer::Project),
+        known.decl_index(),
+        known.registry_settings(),
+        &FileLimits::default(),
+    );
+    assert!(file.errors.is_empty(), "{:?}", file.errors);
+    let mut builder = builder_knowing(&[], HostProfile::Development, probe);
+    builder.add_source_file(file);
+    let raised = freeze(builder);
+    let own = raised.registry_settings();
+    assert_eq!(
+        [json!(own.max_text_bytes), json!(own.max_list_items)],
+        [
+            values[RegistrySettings::MAX_TEXT_BYTES_NAME].clone(),
+            values[RegistrySettings::MAX_LIST_ITEMS_NAME].clone()
+        ],
+        "the caps are raised"
+    );
+    raised
 }
 
 /// The full schema of `catalog`, parsed.
@@ -598,6 +641,8 @@ fn schema_matches_validation() {
         // the project; every setting is tried in a limit, which only a number takes.
         let index = registry.decl_index();
         let mut compiler = registry.profile_compiler();
+        let raised = registry_of_the_most(probe, &schema);
+        let mut raised_compiler = raised.profile_compiler();
         let mut wrong = Vec::new();
         let mut compared = [0_usize; 3];
         let mut capped = 0_usize;
@@ -633,9 +678,14 @@ fn schema_matches_validation() {
                     };
                     compared[rank] += 1;
                     let said = validator.is_valid(&file_of(name, value, selector, place));
-                    // What the cap in force refuses and a raised cap would admit: the schema
-                    // admits it and names the cap, the registry refuses it. Nothing else differs.
-                    if said && !validated && caps.refuse(value) {
+                    // What the cap in force refuses and the same registry admits once its caps
+                    // are raised: the schema admits it and names the cap. Nothing else differs.
+                    if said
+                        && !validated
+                        && caps.refuse(value)
+                        && validation_accepts((&raised, &mut raised_compiler), name, value, place)
+                            == Some(true)
+                    {
                         assert!(names_a_cap(setting), "{name} says no cap");
                         capped += 1;
                         continue;
