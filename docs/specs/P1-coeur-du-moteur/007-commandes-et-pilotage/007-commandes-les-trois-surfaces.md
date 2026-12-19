@@ -61,7 +61,192 @@ commandes, de réglages, de pistes et d'objets) passe par le mécanisme `unstabl
 | 5 | partiel : lot ou script sans arrêt sur erreur, au moins un appel en échec |
 
 Les statuts 0, 1 et 2 gardent le sens qu'ils avaient dans l'outillage de P0
-(`workspace.md` §9).
+(`workspace.md` §9). Le statut 5 se lit au champ `status` du résultat (`partial` de
+`command.run_batch`).
+
+**Les statuts s'écrivent une fois.** Les valeurs vivent dans `t3dd_base::exit_status`
+(`DONE`, `USAGE`, `REFUSED`, `FAILED`, …) ; `t3dd_cli` ne les redéfinit pas. La règle commune
+d'un échec est `t3dd_command::codes::failure_exit_status(code)` : commande inconnue ou
+arguments refusés → `USAGE` ; `permission_denied`, `needs_confirmation`, `unavailable`,
+`unsupported_in_mode`, `module_off`, `module_absent` → `REFUSED` ; le reste → `FAILED`.
+`t3dd_cli` y ajoute `LINK` pour les codes du lien ; `xtask` la prend telle quelle. Les
+fonctions qui donnent le statut d'une enveloppe s'appellent `envelope_status`. Différence
+voulue : une réponse `pending` termine le terminal sur `DONE` (un travail accepté) et
+l'outillage sur `FAILED` (un appel de l'outil va à son terme avant de répondre).
+
+**Le nom de l'outil s'écrit une fois** : `t3dd_command::grammar::TOOL_NAME` (`t3dd`), dans la
+plus basse crate que les surfaces partagent. `t3dd_cli`, `t3dd_mcp` (`SERVER_NAME`, clé du
+serveur dans la configuration d'un client) et `t3dd_utcp` (`PROGRAM`, `PROVIDER_NAME`) le
+prennent, comme le titre du document OpenAPI. Le programme vérifie à la compilation que son
+nom de binaire (`env!("CARGO_BIN_NAME")`) est `TOOL_NAME` (`t3dd_base::named_below!`). Restent
+écrits à part : le `[[bin]] name` du manifeste, les exemples d'arguments d'un attribut, les
+noms internes préfixés (`t3dd:launch`, `t3dd-cli-…`), le dossier du moteur chez la personne
+(`t3dd_user_folders::ENGINE_USER_FOLDER`, un autre sens) et la table de métadonnées de Cargo
+de l'outillage. `grammar::domain_of` est une fonction constante.
+
+##### Le programme `t3dd` tel que livré
+
+- **Hôte.** `t3dd_engine::start` (genre `tool`, profil `headless`, option `federation`) donne
+  le registre gelé (`CORE_SET`, `FEDERATION_SET`, `command.provider.*`), le registre de
+  réglages et ses sources, la lecture de `--project`, `--set`, `--settings-file`, `--fact` et
+  `--grant`, et la boucle de service. Le programme passe ses ensembles (`tool_sets` : `cli.*`,
+  `cli.provider.*`, `http.*`, `mcp.*`, `utcp.*`, `link.*`, puis `project.*` tels que
+  `t3dd_project_settings::SETTING_SETS` les liste) et ses commandes (`ProgramCommands`). L'état
+  que lisent ses commandes (dossier privé, attente d'un lancement, porte servie, valeurs
+  `utcp.*`) est un `OnceLock` du processus (`ToolContext`). Un argument non UTF-8 est refusé
+  (statut 2). Un démarrage refusé sort en 2 pour un argument, un fait ou un fichier de réglages
+  refusés (`ARGUMENT_INVALID`, `FACT_INVALID`, `FILE_REFUSED` de `t3dd_engine`), en 1 sinon.
+- **Coût.** Un démarrage d'hôte par appel du terminal : environ 0,3 s sur la machine de mesure
+  chargée, non mesuré au calme. Budget : §6, ligne « gel du registre et construction du
+  catalogue, 1 000 commandes », ≤ 20 ms `[à mesurer]` ; l'outil le dépasse sans doute.
+  `bench/commandes-latence` (`commandes-L9`) tranche : au-delà, l'outil garde un processus
+  vivant (`t3dd serve`) que le terminal rejoint.
+- **Arbre et mode.** Le mode (`mcp`, `serve`, terminal) se lit à la sous-commande que rend
+  `clap`, jamais à un mot de la ligne. `t3dd mcp --help` et `t3dd serve --help` sortent en 0 ;
+  `serve --htpp` sort en 2. Les options propres à l'outil ont des identifiants à part
+  (`t3dd:args`, `t3dd:attach`…) : un champ de schéma nommé `name`, `args`, `attach` ou `file`
+  ne s'y confond pas. `clap` est construit sans son option `string` : le catalogue est gardé
+  pour la vie du processus (`leak_catalog`, une fois par appel du terminal ; le serveur MCP n'en
+  construit pas). Seuls `run`, `cli_tree` et `leak_catalog` sont publics dans `t3dd_cli`.
+  `cli.color` : erreur en rouge, clés et têtes de colonnes en gras (ECMA-48) ; `auto` colore
+  vers un terminal seulement, jamais si `NO_COLOR` est posée.
+- **Partage des appels.** Une commande des domaines de l'outil (`TOOL_DOMAINS` et `dev`) va au
+  registre de l'outil ; une commande `setting.*` dont chaque nom et chaque début (`name`,
+  `names`, `prefix`) sont des réglages `cli.*`, `http.*`, `utcp.*` ou `mcp.*` aussi. Toute autre
+  va à l'hôte attaché ; sans hôte, elle répond `host.none`. `command.call` suit le nom qu'il
+  appelle. Le catalogue des surfaces est celui de l'hôte, ses commandes des domaines de l'outil
+  remplacées par celles de l'outil ; il est refait à chaque nouvelle paire de générations, et
+  relu une fois quand un appel nomme une commande qu'il n'a pas, au plus une fois par
+  `cli.catalog_retry_ms`. Un catalogue de l'hôte illisible est gardé, avec une marque, et relu
+  après ce même délai.
+- **Codes `host` (statut 4).** `host.none` (aucun hôte ne répond ; l'aide dit `t3dd launch` et
+  `host.list`), `host.unreachable` (l'hôte nommé n'est pas atteint, ou le programme lancé ne
+  s'annonce pas), `host.ambiguous` (plusieurs répondent et l'appel n'en nomme aucun :
+  `--attach <pid>` ou `--attach <fichier>`). Un fichier d'annonce laissé par un hôte tué est
+  listé par `host.list` avec `reachable: false`.
+- **Attente d'un travail.** Un appel du registre de l'outil qui lance un travail est répondu
+  par la fin du travail. Une réponse `pending` d'un hôte qui porte un travail est suivie par
+  `job.wait`, envoyé à l'hôte et rappelé jusqu'à la fin du travail ou un signal d'arrêt. La
+  dernière réponse de `job.wait` est la réponse ; un travail fini en échec ou annulé sort en 1 ;
+  une attente coupée par un signal répond `link.interrupted` (statut 4), jamais 0. L'attente
+  demandée à un hôte est `cli.call_timeout_ms` moins `cli.timeout_margin_ms`, jamais sous
+  `TIMEOUT_MARGIN_MS_LEAST` (100 ms). Une commande `persist` est toujours un travail : sans
+  cette attente, elle rendrait la main avant d'avoir écrit.
+- **Événements, scripts, manuel.** `t3dd events follow --topics …` rappelle `event.read` après
+  le dernier numéro lu, avec la même attente ; il écrit les événements lot par lot (une
+  écriture, un verrou de sortie par lot). Sans hôte, la source locale du terminal suit les
+  sujets lus (`event.subscribe` avant la première lecture, un abonnement refusé est dit sur la
+  sortie d'erreur) et le tri d'un événement de ces sujets la réveille : l'événement arrive dès
+  qu'il est trié, non au bout de la pause. `t3dd script run <fichier>` remplit le champ `script`
+  (table `FILE_FIELDS`) ; un script que l'outil ne lit pas est refusé
+  (`command.invalid_arguments`), jamais relayé sans être jugé. `utcp.export_manual` écrit par
+  `PersistCtx::replace_file` à un chemin logique `racine:relatif`, la version d'avant gardée.
+  `t3dd utcp manual` est un alias sous son domaine (table `ALIASES`, avec `t3dd http on` et
+  `t3dd http off`), non un raccourci de premier niveau (`SHORTCUTS`).
+- **Pause du terminal.** Il lit le compte des réveils du registre avant l'appel
+  (`LocalGate::wakes_seen`), puis les files des sources, puis pause : un réveil venu entre
+  l'appel et la pause la finit aussitôt.
+- **Question à une personne** (`confirm? [y/N]`). La réponse se lit sur un fil à part
+  (`t3dd-cli-answer`) ; un signal d'arrêt abandonne la question (refus) ; Ctrl-D vaut un refus.
+  Le conseil d'un appel qui attend une personne est « personne à qui demander » pour le registre
+  de l'outil ; pour un hôte, `t3dd confirm <jeton> --attach <processus>` ; sans jeton, aucune
+  commande n'est proposée.
+- **Lancer un hôte.** `host.launch` est un travail de fond (`phase = background`) : chaque pas
+  regarde une fois l'annonce, puis le travail dort (`JobCtx::sleep`) ; `Registry::resume_job` le
+  reprend toutes les `cli.launch_look_ms`, jamais sur un fil du planificateur. Un travail
+  annulé arrête le programme lancé et rend `Continue`. `grant` : classes d'effet et `admin`,
+  séparées par des virgules (`Grants::launch_scopes`, `LAUNCH_SCOPE_SEPARATOR`, `with`, `holds`),
+  passées à l'hôte en `--grant` ; chacune doit être accordée sans confirmation à l'appelant
+  (`JobCtx::caller_grants`), sinon `command.permission_denied` ; un mot qui n'est pas une
+  portée : `command.invalid_arguments`. `t3dd --launch <hôte> … -- <arguments>` lance l'hôte,
+  s'y attache, lui donne l'appel, écrit la réponse, puis l'arrête ; `--launch` vaut pour tout
+  l'arbre et exclut `--attach`. Sous Unix, le programme lancé mène un groupe à lui
+  (`process_group(0)`) : l'hôte qu'un lanceur (`cargo run …`) lance à son tour est dans ce
+  groupe, et une annonce dont le processus est de ce groupe (`getpgid`) est celle de l'hôte
+  lancé. Un hôte qui ne s'annonce pas à temps, ou dont le client MCP part sans qu'il réponde à
+  `engine.stop`, est arrêté avec tout son groupe (`kill_process_group`), puis le lanceur est
+  attendu. La fin d'un lanceur se lit sans le ramasser (`waitid` avec `WNOWAIT`) : un hôte
+  annoncé juste avant est pris. `t3dd mcp --launch` arrête l'hôte dans le temps que le processus
+  attend son serveur : `engine.stop` par une connexion neuve, la fin du lanceur attendue en
+  regardant toutes les `cli.launch_look_ms`, puis tout le groupe. Windows : seul le fils est
+  arrêté (voir « Promis »).
+- **Arrêt.** La façade demande l'arrêt de l'hôte sur ses signaux (`SIGTERM`, et `SIGINT` et
+  `SIGHUP` sauf si le lanceur les ignore : `t3dd_engine::stop_signals_listened`). Sous Unix,
+  l'outil lit les mêmes (`signal-hook`) : il ferme ses portes, coupe ses appels relayés
+  (`RemoteHost::cut`, `t3dd_link::LinkCutter`), arrête l'exécuteur de `t3dd mcp`
+  (`shutdown_background`), puis prie l'hôte lancé par `--launch` de s'arrêter par une connexion
+  neuve, ou le tue. Sur tous les systèmes, `ToolContext::stop` tient une seule liste d'actions
+  d'arrêt que le signal et la fin de la façade déclenchent : un arrêt non entendu
+  (`engine.stop`) finit aussi `t3dd serve`. Le processus attend au plus `cli.call_timeout_ms` le
+  statut de son serveur, puis rend celui de l'arrêt de la façade. Il ferme les fournisseurs
+  (§3.14.1). Le serveur HTTP est retiré de son verrou, puis lâché une fois le verrou rendu : un
+  arrêt et un appel qui lit `http.status` ne s'attendent jamais. Sous Windows, la façade lit la
+  console par `ctrlc` (un gestionnaire par processus) : l'outil n'y lit rien.
+- **HTTP.** `http.enable` fait la porte et démarre le serveur sans tenir le verrou du serveur ;
+  il est refusé (`command.unavailable`) une fois l'outil arrêté ; un hôte disparu : la porte se
+  fait sans hôte. Le serveur s'annonce une fois tenu par l'outil. La porte tient jusqu'à
+  `http.local_sources` sources locales, ouvertes à la demande ; un appel prend une source
+  qu'aucun autre ne tient, son verrou tenu le temps que la porte fait l'appel, jamais pendant
+  l'attente d'une réponse : un appel lent ne bloque pas les autres. Chaque refus du serveur
+  porte une enveloppe d'erreur d'un code stable : `http.unauthorized` (401), `http.forbidden`
+  (403), `http.too_many_requests` (429), `http.bad_request` (400), `http.body_timeout` (408),
+  `http.body_too_large` (413), `http.route_unknown` (404). `t3dd serve --http --json` écrit
+  l'enveloppe en JSON. `http.disable` déclare `undo = none` : sa réponse rend le port d'avant,
+  que `http.enable` reprend.
+- **Réglages suivis.** `cli.*`, `cli.provider.*`, `http.*`, `utcp.*` et `mcp.*` sont suivis
+  (`ServedBy::follow`) : chaque copie publiée remplace celle que lit l'outil à l'appel suivant.
+  `http.port` et `http.local_sources` sont lus à chaque `http.enable`. `http.grants` et
+  `http.confirm_classes` restent `next_boundary` : un rétrécissement prend effet à l'appel
+  suivant, sans `http on` (`LocalSource::set_grants`, les portées de `--grant` posées par-dessus,
+  `ServedBy::launch_grants`). `utcp.cli.program`, `utcp.cli.inherited_variables` et les gabarits
+  sont vérifiés à l'écriture par la vérification de l'ensemble (`check`) de `UtcpSettings`.
+- **`mcp.get_client_config {client?, launch?}`** rend le programme (`utcp.cli.program`), ses
+  arguments (`mcp`, puis `--attach <pid>` quand l'outil sert un hôte, ou `--launch <programme>`
+  avec `launch`) et l'entrée `mcpServers` d'un serveur `stdio`. `client` vide : `t3dd`. `args`
+  reporte `--project`, `--fact os.user_runtime_dir=…` et `--fact os.user_config_dir=…`, chaque
+  dossier rendu absolu.
+- **Annulation d'un appel MCP relayé.** Un appel annulé avant son envoi n'est jamais envoyé ;
+  envoyé, son travail est annulé par `job.cancel`, relayé comme tout appel. Un appel en vol qui
+  n'est pas un travail ne s'annule pas chez l'hôte : le fil n'a pas de message d'annulation.
+- **Point « jeu » de `dev.settings_coverage.check`.** Il construit l'outil, puis chaque jeu pour
+  le développement (`cargo build --locked --message-format=json`, marque `t3dd-development`),
+  lance le jeu sans fenêtre dans un dossier à lui sous le dossier temporaire du système
+  (`t3dd-coverage-<processus>-<rang>`), l'appelle par l'outil (`t3dd --attach <processus> call
+  setting.coverage.check --json`) toutes les `dev.settings_coverage.game_look_ms` (100 ms, au
+  moins 1) jusqu'à une réponse autre que `host.unreachable`, au plus
+  `dev.settings_coverage.game_wait_ms` (60 000 ms, au moins 1), puis arrête le jeu et efface son
+  dossier quoi qu'il arrive. Il échoue si le jeu finit ou ne répond pas à temps, si une
+  déclaration est incomplète, si un champ ou une constante nommée manque, si un dossier de
+  lancement reste, ou si le résultat ne nomme aucune constante. `parity_terminal` et
+  `parity_terminal_to_catalog` sont jouées par l'étape `command-parity` de `tools/check.sh`.
+
+**Promis, pas encore dans le code** (suivi dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`) :
+- `ProgramCommands` publie les états du programme avec son registre ; l'outil y passe
+  (`commandes-etats-programme`).
+- `host.launch` prend `headless` et le terminal `--headless`, lus par la façade avant
+  l'initialisation des systèmes et refusés par un programme qui ne tourne pas sans fenêtre
+  (`core-lancement-sans-fenetre`).
+- `ServedBy` dit au serveur d'un programme que son hôte s'arrête ; Ctrl-C sous Windows
+  (`commandes-arret-serveur`). Un hôte lancé par un lanceur sous Windows, arrêté par un objet de
+  travail (`lanceur-windows`).
+- `t3dd_link` publie le dossier privé qu'un hôte prend, réglé ou de repli, et dit qu'un chemin de
+  socket trop long ne s'annonce pas (`lien-dossier-prive`). Annulation d'un appel en vol qui n'est
+  pas un travail, portées et confirmation demandées par le client (`lien-portees-confirmation`).
+- Le gabarit `sse` (`http-gabarit-sse`) ; `job.wait` et `event.read` du registre de l'outil par
+  HTTP répondent tout de suite (`http-attente-longue`) ; la confirmation par une personne d'une
+  commande de l'outil appelée par MCP ou HTTP (`commandes-confirmation-outil`).
+- Un réveil minuté d'un travail, qui retire le fil de reprise des travaux de l'outil
+  (`commandes-reveil-minute`). Un foyer commun des mots du terminal, à côté de
+  `t3dd_command::grammar` (`commandes-mots-du-terminal`). La copie typée de `resolved` rendue par
+  `ServedBy` (`facade-copie-typee`).
+- Les treize commandes `project.*` branchées sur `t3dd_project`, et la seconde passe
+  (`cli.get_completions` dynamique, `http.get_openapi`, `http.export_openapi`,
+  `GET /openapi.json`, `t3dd merge-driver`, `project.validate`, `mcp.approve_new_tools`) :
+  `commandes-L6-projet`. `parity_absent_modules`, `parity_ui_bindings` et les commandes `dev.*`
+  fédérées : `commandes-L7`.
+- La jointure des constantes de réglage échoue seulement quand la couverture lit les
+  déclarations de tous les ensembles (`core-LT6`) ; jusque-là les constantes non jointes restent
+  dans `unverified_setting_constants`, sans échec.
 
 #### 3.12.2 MCP (`t3dd_mcp`, sur `rmcp`)
 
@@ -365,6 +550,8 @@ Règles de l'inscription :
 
 **Les codes d'un transport.** `command.busy` (file pleine, `details.provider`) ; `command.provider_timed_out` (échéance passée, arbre de processus arrêté, `retryable: false`, `details.provider`, `waited_ms`, `setting`) ; `command.provider_failed` (aucune sortie lisible, fil tombé, réponse `pending` du fournisseur, catalogue refusé ; `details.provider`, `exit`, `error_tail` non fiable) ; `command.limit_exceeded` ; `command.cancelled`. Les deux codes neufs sont dans `codes::ALL` et `codes::GENERAL`, sans condition d'option.
 
+**La fermeture par le programme qui s'arrête.** `ProviderTransport::close_and_wait` (écriture par défaut : `close`) arrête chaque appel tenu, puis attend que l'arbre de processus de chacun soit arrêté et récolté ; `ChildTransport` l'écrit. `Registry::close_providers_at_once` marque chaque fournisseur fermé, sous le verrou de sa remise, et lui dit `close` sans rien attendre. `Registry::close_providers` fait de même, puis attend chacun par `close_and_wait` : l'attente dure l'arrêt le plus long, non leur somme. Un fournisseur fermé refuse tout appel (un appel admis finit `cancelled` sans partir) et toute lecture avant le transport (`command.invalid_state`). L'outil `t3dd` appelle `close_providers` juste après `ToolContext::stop`, sur un fil à lui (`t3dd-cli-close`), tant que le registre vit (`ToolContext::registry`, prise faible), et n'attend ce fil que dans ce qui reste de `cli.call_timeout_ms`. Le fil lâche sa prise avant de dire sa fin. Le délai passé, l'outil garde sa propre prise jusqu'à la fin du processus : la fin du registre ne tourne jamais sur ce fil pendant que le processus sort. Si le système refuse le fil, l'outil appelle `close_providers_at_once` sur le sien. Sans cela, un appel fédéré en vol gardait le registre par la porte du serveur HTTP et ses processus survivaient à l'outil.
+
 **L'annulation.** `job.cancel` écrit l'annulation puis appelle `ProviderTransport::cancel`. Un appel pas encore parti finit `cancelled`, `details.written = "none"`, sans partir. Un appel parti voit son arbre arrêté (groupe sous Unix, objet de tâche sous Windows) : `details.written = "unknown"` pour `persist` et `destroy`, l'appelant relit. Une fois l'annulation écrite, le travail reste `cancelled` même si l'enveloppe arrive : `written` dit alors `"all"` (`done`), `"none"` (`unchanged`) ou `"unknown"` (`failed`), et l'enveloppe du fournisseur n'est pas relayée. L'annulation atteint aussi une lecture du catalogue. `command.provider.disable` et l'arrêt de l'hôte appellent `close` ; la destruction du registre ferme chaque transport.
 
 **L'époque d'un fournisseur.** `disable` publie le catalogue sans ses commandes, puis monte l'époque du fournisseur sous le livre ; la porte lit l'époque avant le catalogue. Un appel admis dans une époque passée finit `cancelled`, `written: "none"`, sans partir ; une lecture commencée dans une époque passée n'inscrit rien. Un verrou de remise par fournisseur est tenu de la lecture de l'époque à `transport.call` (ou `read_catalog`, ou `close`), jamais avec le verrou d'une case.
@@ -442,6 +629,7 @@ pistes.
 - **Anneau global du relevé** : `GlobalInput` le porte (`SequencedRing<CallRecordEntry>`, `session.calls_capacity` places). Chaque entrée porte le numéro de la passe de S2 (`pass`) : un moteur au repos fait plusieurs passes sans pas, le couple pas et rang n'est pas unique. L'export fusionne l'anneau global avec celui de la piste principale : pas, puis passe, une frontière venant après les passes commencées avant elle, puis rang. Une autre piste laisse de côté les appels globaux et rend leur nombre (`global_calls_left`). `session.list_calls {scope}` lit aussi l'anneau global (`track` par défaut, ou `global` ; `pass` compté à partir de 1, 0 à la frontière d'une piste) ; `track` avec `scope = global` est refusé (`command.invalid_arguments`).
 - **Réveil du conducteur** : le registre rend d'un mot « du travail global attend » (file globale, poses en cours, départs retenus). Quand une fin de travail ou une pose entre dans la file globale, ou qu'un départ ou une pose attend de la place, il réveille le conducteur (`ServiceWaker`, vide par défaut) ; le point d'entrée lève le même signal quand il prend une enveloppe. Le registre rend le nombre d'abonnés d'un sujet par son identité (`subscribers(TopicId) -> u32`).
 - **Lecture bornée du stockage** : `StorageOp::ReadAtMost { path, max_bytes }` et `StorageCalls::read_at_most(path, max_bytes)` rendent au plus `max_bytes + 1` octets : au-delà, le lecteur sait que le fichier est trop gros sans l'avoir lu en entier. `NativeFiles` lit par `Read::take`, `MemoryStorage` coupe sa copie.
+- **Promis, pas encore dans le code : l'empreinte d'un fichier lue par blocs** (`commandes-empreinte-lue`, après `commandes-L1`). `StorageOp::Hash(&StoragePath)` rend `StorageResult::Hash(Option<ContentHash>)` (`None` : pas de fichier, jamais une erreur) ; `StorageCalls::hash(path) -> Result<Option<ContentHash>, StorageError>` rend la même empreinte que `ContentHash::of` sur les octets lus. Le dorsal disque lit par blocs, avec un tampon réutilisé d'au moins 16 Kio (en dessous, BLAKE3 n'emploie pas ses instructions vectorielles les plus larges), chaque bloc donné à `ContentHasher::update` de `t3dd_collections` ; pas de projection en mémoire (`update_mmap`), qu'un autre outil qui tronque le fichier pendant la lecture ferait échouer. `MemoryStorage` hache les octets tenus ; le navigateur (P8b) lit par `File.stream()`. Un dorsal qui ne sait pas mieux lit et hache : la réponse est la même. La scène (`scene.md` §3.13) hache ainsi avant d'écrire (`check_unchanged`, `read_shards`) et ne lit un fichier que pour l'assembler. Essais : `storage_hash_equals_the_hash_of_the_bytes` (tailles 0, 1, 16 Kio − 1, 16 Kio, 16 Kio + 1, plusieurs Mio), `storage_hash_of_a_missing_file_is_none`, `storage_hash_reads_by_blocks` (un fichier de 64 Mio haché sans allocation de sa taille).
 - **Défauts des schémas** : `schema_of` écrit le `default` de chaque champ qui en a un, dans les schémas d'arguments seulement. Un champ obligatoire n'en porte pas (il est dans `required`). Le `default` d'un champ d'une variante d'énumération autre que celle de départ n'est pas écrit. Le catalogue, MCP, UTCP et OpenAPI montrent ainsi les défauts.
 
 - **Un appel déposé réveille le service** : après le dépôt réussi d'un appel dans la file d'une piste ou dans la file globale, le registre appelle le réveil du service (`ServiceWaker`, posé une fois par `set_service_waker`). Sans cela, un hôte au repos dormirait jusqu'à sa prochaine échéance. Coût : une lecture du réveil posé et un échange atomique par dépôt, sans allocation ni verrou ; sans réveil posé, rien. Celui qui est réveillé décide quoi faire (le conducteur, la boucle d'un hôte sans piste).

@@ -148,7 +148,7 @@ La confiance d'un texte (`untrusted`, `trusted`) et le genre « chemin » d'un a
 **Ce que les macros acceptent et refusent.**
 - Le type qui nomme une commande est `<Fonction>Command` (`SessionInfoCommand`) et a la visibilité de sa fonction. Deux fonctions qui donneraient le même nom sont refusées avec un message ; une fonction dont `<Fonction>Command` serait l'alias d'un sujet l'est aussi.
 - Un gestionnaire prend ses arguments par `&` (par valeur s'ils sont `Copy`). Il rend son résultat (« fait »), ou l'écrit sur place et rend « rien à faire » ou « en attente » ; un travail de fond prend toujours cette dernière forme. `errors(...)` prend les chemins des codes `error_code!`. Le résumé est le premier paragraphe du `///`. Le plan d'une commande `x` est `x_plan` ; il est permis sur une commande `observe`. Une commande `observe` peut prendre `&mut ObserveCtx<'_>`.
-- Un sujet s'écrit `#[event_topic(name = "…")] pub type X = Charge;` ; son static porte le nom de l'alias en majuscules. Deux sujets du même nom sont refusés, dans un ensemble par la macro, entre ensembles par le registre. Le résumé d'un sujet suit `SUMMARY_MAX_CHARS` comme celui d'une commande.
+- Un sujet s'écrit `#[event_topic(name = "…")] type X;` : sans type, sa charge est `EventWords { words: Vec<u64> }` (`event.words`, `decl.rs`), la charge de tous les sujets du moteur. `name` prend un texte ou le chemin de la constante qui porte le nom (`grammar::check_topic_name` est une fonction constante ; deux noms dont l'un est un chemin sont comparés à la compilation par `grammar::same_text`). Un alias qui nomme son type (`type X = Charge;`) donne une autre charge : seuls les sujets `dev.*` de l'outillage en ont une. Un sujet écrit à la main se fait par `TopicDecl::of_words(name, summary)` (`const fn`). Les mots bruts d'un événement ont le type `EventPayload = [u64; EVENT_PAYLOAD_WORDS]` (`events.rs`), écrit une fois. La documentation `///` d'un sujet dit ses mots ; celle du module `#[command_set]` dit ce qui vaut pour tous les sujets du domaine. Le nom du sujet porte le sens des mots (schéma commun déclaré une fois, comme `$defs` de JSON Schema). Le static d'un sujet porte le nom de l'alias en majuscules. Deux sujets du même nom sont refusés, dans un ensemble par la macro, entre ensembles par le registre. Le résumé d'un sujet suit `SUMMARY_MAX_CHARS` comme celui d'une commande.
 - `applied_at_boundary` n'est permis qu'aux classes `edit`, `persist` et `destroy` ; la macro et `check_decl` le refusent ailleurs.
 - `SystemSendable` n'est écrit que pour ce que `run_sent` joue : une commande `control` de portée `track` et une action de jeu. Une commande `control` qui tourne en fond ne l'est pas.
 - Une action de jeu écrit `alloc_free`. Un chemin dans ses arguments est refusé à la compilation sur les champs et variantes du premier niveau, plus profond par le registre à l'inscription.
@@ -301,6 +301,33 @@ renommé a besoin de son temporaire pour se terminer :
 une lecture du dossier `pending/`) apprend qu'une écriture coupée concerne son fichier, et
 quoi lire ; il le **signale** et ne réécrit rien. Ainsi l'ouverture d'un document reste une
 lecture (`scene.md` dit ce que la scène en montre).
+
+`persist::TEMPORARY_NAME_EXTRA_BYTES` (69 : `.<fichier>.b<jeton>-<numéro>.t3dd-writing`) et
+`persist::COPY_PATH_EXTRA_BYTES` (`copies/<racine>/<chemin>/<numéro>`) disent la place qu'une
+écriture ajoute à un chemin, calculée des constantes du format. `temporary_name(fichier, lot)` et
+`batch_name_of(jeton, numéro)` sont les seules écritures de ces noms. Un appelant qui borne ses
+chemins (`scene.path_too_long`) laisse cette place.
+
+**Promis, pas encore dans le code : ce que la reprise ferait, lu sans rien écrire**
+(`commandes-reprise-lue`, après `commandes-L1`, puis `scene-L6`).
+- `persist::pending_outcome(storage, path) -> Result<Option<PendingOutcome>, CommandError>` lit
+  la fiche et les empreintes des fichiers du lot, de leurs temporaires et de leurs copies
+  gardées. Il rend ce que `resume` ferait, sans écrire, renommer ni effacer.
+- `PendingOutcome { batch, kind, files }`. `PendingKind` : `Completes` (temporaires
+  synchronisés et intacts), `RollsBack` (un temporaire absent ou abîmé, ou `persist.sync = none`
+  avec une fiche survécue, et chaque copie gardée intacte), `Torn` (ni l'un ni l'autre :
+  `persist.write_torn`). `PendingFile { path, read }` : `read` est le chemin de la version que la
+  reprise laissera (le temporaire d'un fichier pas encore renommé quand elle termine, la copie
+  gardée d'un fichier déjà renommé quand elle revient, sinon le fichier ; pour `Torn`, le fichier
+  tel qu'il est).
+- Le jugement s'écrit une fois : `resume_record` se coupe en un jugement qui lit seulement,
+  employé par `pending_outcome` et `resume`, puis l'application, propre à `resume`. La scène en
+  tire `scene.save_interrupted` et `scene.save_torn` (`scene.md` §3.13).
+- `MemoryStorage` gagne le levier `cut_at(CutPoint)` sous `test-support` : avant le premier
+  renommage, après le premier, après le dernier, avant l'effacement de la fiche.
+- Essais : `persist_outcome_reads_without_writing`, `persist_outcome_is_what_resume_does`,
+  `persist_outcome_unsynced_rolls_back`. Méthode : la phase d'analyse d'ARIES (Mohan et al.,
+  1992) et le jugement de journal « chaud » de SQLite, en lecture seule.
 
 **Temporaires orphelins.** Un temporaire qu'aucune fiche ne cite (coupure avant la fin du
 temps 3 : les anciennes versions sont intactes) est retiré par la prochaine écriture du même

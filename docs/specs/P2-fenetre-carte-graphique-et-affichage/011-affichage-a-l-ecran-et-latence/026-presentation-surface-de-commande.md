@@ -61,7 +61,7 @@ chemin ; `present.status` en rend la valeur **effective** et sa raison.
 `window.occlusion_changed`, `window.display_changed`, `window.close_requested`,
 `window.surface_revoked`, `window.surface_restored`, `window.surface_release_slow`,
 `window.display.added`, `window.display.removed`, `window.display.changed`,
-`input.device.added`, `input.device.removed` (charge du type `input.event_words` — remplacé par `commandes.md` amendement [`094-la-charge-d-un-evenement-ecrite-une-fois-eventwords`](../../P1-coeur-du-moteur/007-commandes-et-pilotage/amendements/094-la-charge-d-un-evenement-ecrite-une-fois-eventwords.md) : `event.words` —, six mots : la
+`input.device.added`, `input.device.removed` (charge du type `input.event_words` — remplacé par `commandes.md` [`004-commandes-la-declaration-d-une-commande.md` §3.3](../../P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md) : `event.words` —, six mots : la
 case et la génération de l'appareil, son identifiant d'`input.device.list` étant
 `<case>v<génération>` ; le numéro de son producteur, celui de l'ordre du amendement [`008-les-arrets-de-l-auteur-de-entrees-l1-et-de-sa-conformite`](amendements/008-les-arrets-de-l-auteur-de-entrees-l1-et-de-sa-conformite.md) point 12,
 `Window` 0, `GameController` 1, `Pads` 2, `Raw` 3, `Injection` 4, `Platform(n)` 5 + n ; l'instant,
@@ -70,7 +70,7 @@ quand elle dit elle-même une arrivée ou un départ dont l'enregistrement n'a p
 `perdu`, 1 dans ce dernier cas et 0 sinon ; puis 0 ; un client voit toujours l'arrivée d'un
 appareil avant son départ ; un appareil injecté, ouvert avec le module et jamais retiré, n'en dit
 aucun ; amendement [`008-les-arrets-de-l-auteur-de-entrees-l1-et-de-sa-conformite`](amendements/008-les-arrets-de-l-auteur-de-entrees-l1-et-de-sa-conformite.md) points 104 et 106), `input.ring_overflowed` (regroupé, une fois par
-`input.report_interval_ms` et par producteur, avec le compte ; charge `input.event_words` (remplacé par `commandes.md` amendement [`094-la-charge-d-un-evenement-ecrite-une-fois-eventwords`](../../P1-coeur-du-moteur/007-commandes-et-pilotage/amendements/094-la-charge-d-un-evenement-ecrite-une-fois-eventwords.md) : `event.words`) : le
+`input.report_interval_ms` et par producteur, avec le compte ; charge `input.event_words` (remplacé par `commandes.md` [`004-commandes-la-declaration-d-une-commande.md` §3.3](../../P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md) : `event.words`) : le
 numéro du producteur, les enregistrements qui n'ont pas tenu depuis le dernier événement de ce
 producteur, ceux depuis l'allumage du module, l'instant du service qui le dit, puis 0 et 0 ; la
 file d'injection n'y entre jamais, elle refuse à l'appelant, qui le lit dans sa réponse,

@@ -32,6 +32,7 @@ Index : [commandes.md](001-commandes-sommaire-et-validation.md)
 | Android | le dossier de l'application, réglé par l'hôte dans `link.socket_dir` | dossier de l'application | aucun : sans dossier réglé, `link.no_private_dir` |
 | iOS | le dossier temporaire de l'application | dossier de l'application | aucun : même refus |
 
+- Le dossier privé du jeton de l'outil est fait avec ses parents ; un dossier qui n'est pas à la personne seule en 0700 est refusé, et le message le nomme. La borne de l'hôte dite à l'attache est écrite au journal et aussi sur la sortie d'erreur de l'outil, que MCP laisse au serveur pour ses journaux.
 - À chaque démarrage, le module vérifie que le dossier **appartient à l'utilisateur et est en 0700**. Un dossier de repli créé d'avance par un autre utilisateur est refusé (`link.unsafe_dir`). La protection repose sur les droits **du dossier**, les seuls portables ; la socket (0600) et le fichier du jeton (0600) les doublent. Le dossier est fait avec ses parents ; un dossier qui n'est pas à l'utilisateur seul en 0700 est refusé, le message le nomme.
 - Un repli pris est écrit au journal avec sa cause (rien de réglé, chemin trop long, ou erreur du système).
 - **Longueur du chemin** : `sun_path` tient 104 octets sous macOS, 108 sous Linux. Le nom est court (`h<pid>.sock`). Un chemin trop long bascule sur le repli ; s'il l'est encore, le module refuse de démarrer (`link.socket_path_too_long`, avec le réglage à changer).
