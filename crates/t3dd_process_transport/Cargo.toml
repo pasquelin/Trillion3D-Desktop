@@ -63,9 +63,10 @@ t3dd_journal = { path = "../t3dd_journal", optional = true }
 # The group of a child, its last signal and the wait without reaping (`process`), the wait of the
 # reading thread on its pipe and its pair (`event`, under the option `provider`), and the words
 # sent on that pair without the signal of a closed pair (`net`: `MSG_NOSIGNAL`, `SO_NOSIGPIPE`;
-# no crate more, under the option `provider`).
+# no crate more, under the option `provider`); and the right of this process to run a file found on
+# the path (`fs`).
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 # The end of a child of a one-shot launch, read by `SIGCHLD` outside Linux: only
 # `low_level::pipe`, a handler that writes one byte on a pair of sockets (option `runs`; the key
 # of the workspace keeps its option `iterator`).

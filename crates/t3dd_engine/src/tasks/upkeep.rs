@@ -26,6 +26,7 @@ use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
 
 use super::{SchedulerFacts, scheduler_config};
 use crate::boot::facts::{LevelsGiven, energy_facts, frame_worker_facts, topology_facts};
+use crate::boot::limits::say_quota;
 use crate::boot::over_given;
 use crate::settings::{memory_sets, task_sets};
 
@@ -252,6 +253,10 @@ impl SchedulerUpkeep {
                 let facts = out.get_or_insert_with(FactSet::new);
                 topology_facts(facts, &topology);
                 energy_facts(facts, &energy);
+                say_quota(
+                    self.topology_read.as_ref().unwrap_or(&self.topology),
+                    &topology,
+                );
                 // The scheduler takes it once the registry resolved its facts: the classes
                 // its rules read (the workers of service) are those of the new topology.
                 self.topology_read = Some(topology);

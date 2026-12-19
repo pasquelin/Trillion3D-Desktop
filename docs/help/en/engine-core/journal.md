@@ -117,7 +117,11 @@ and the numbers go on. The command has a plan that tells which record the mark m
 
 The cap of the rule must be at least its floor. The smallest ring (`min_ring_records`) must be
 at most the ring of a worker (`thread_ring_records`). When the rings together would pass
-`journal.rings_max_bytes`, they are cut down, none below `min_ring_records`.
+`journal.rings_max_bytes`, a new ring is cut down, never below `min_ring_records`. The empty rings
+of ended threads are given back first; a new thread never waits for a drain at work.
+
+A ring cut down does not stay so. The first drain that finds room in the budget for all the records
+it misses adds them. Its thread uses them when the first part of its ring is full.
 
 There is one setting `journal.level.<channel>` for every declared channel. The list of channels
 is fixed once, at the start (`freeze_channels`); a level set for a channel that was never

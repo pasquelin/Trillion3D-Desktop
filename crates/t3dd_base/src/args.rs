@@ -171,7 +171,12 @@ impl EncodedArgs {
         words
     }
 
-    /// The buffer from its words.
+    /// The buffer from its words. Words our writer did not write (a ring damaged, a history
+    /// of another version) are refused from their first slot that does not read: an unused
+    /// kind, a continuation of nothing, a value of two slots without its second, a text past
+    /// its slots, a handle of no generation. That slot and every one after it are emptied and
+    /// the buffer marks values dropped, so that no later value is read under the name of the
+    /// one refused. Words our writer wrote come back unchanged.
     pub fn from_words(words: &[u64; ENCODED_ARGS_WORDS]) -> Self {
         let mut args = Self::EMPTY;
         args.kinds = words[0];
@@ -179,6 +184,15 @@ impl EncodedArgs {
         for (slot, word) in slots.iter_mut().zip(&words[1..]) {
             *slot = word.to_le_bytes();
         }
+        let (end, refused) = args.view().values().read_end();
+        let dropped = dropped_bit(ENCODED_ARGS_SLOTS);
+        // The kinds of the slots read, and the mark of values dropped, which a refusal sets.
+        let kept_kinds = (1_u64 << (KIND_BITS * end)) - 1;
+        args.kinds &= kept_kinds | dropped;
+        if refused {
+            args.kinds |= dropped;
+        }
+        args.slots[end * SLOT_BYTES..].fill(0);
         args
     }
 
@@ -289,23 +303,67 @@ impl<'a> ArgWriter<'a> {
     }
 
     /// Writes `values` in order, each through its `EncodeArg`. A text leaves the slots of
-    /// every value after it (`EncodeArg::slots`: two for an identifier of 128 bits). A
-    /// value whose encoding writes no value, or more than one, is taken back and dropped.
+    /// the values after it that can still be written (`EncodeArg::slots`: two for an
+    /// identifier of 128 bits): only the first ones that fit beside its first slot, since
+    /// nothing is written after a value dropped. A value whose encoding writes no value, or
+    /// more than one, is taken back and dropped.
     pub fn write_all(&mut self, values: &[&dyn EncodeArg]) {
-        // The slots of the values still to come, summed once, then counted down.
-        let mut to_come: usize = values.iter().map(|value| value.slots()).sum();
-        for value in values {
-            to_come = to_come.saturating_sub(value.slots());
-            self.reserved = to_come;
-            let (first_slot, written_before) = (self.next, self.values);
-            value.encode(self);
-            if self.values - written_before != 1 {
-                self.take_back(first_slot);
-                self.mark_dropped();
+        for (at, value) in values.iter().enumerate() {
+            let first_slot = self.next;
+            if !self.write_one(*value, 0) || self.kind_at(first_slot) != ArgKind::Text {
+                continue;
             }
-            self.values = written_before + 1;
+            // A text took what it needed; the values after it may need some of it back.
+            let after = &values[at + 1..];
+            if self.capacity() - self.next >= WIDE_SLOTS * after.len() {
+                // Each value after takes at most two slots: all of them fit.
+                continue;
+            }
+            let reserved = room_after(after, self.capacity() - first_slot - 1);
+            if self.next + reserved > self.capacity() {
+                self.take_back(first_slot);
+                self.values -= 1;
+                self.write_one(*value, reserved);
+            }
         }
+    }
+
+    /// Writes `value` through its `EncodeArg`, a text leaving `reserved` slots; takes it back
+    /// and drops it when its encoding writes no value or more than one. Whether it was
+    /// written.
+    fn write_one(&mut self, value: &dyn EncodeArg, reserved: usize) -> bool {
+        let (first_slot, written_before) = (self.next, self.values);
+        self.reserved = reserved;
+        value.encode(self);
         self.reserved = 0;
+        let written = self.values - written_before == 1;
+        if !written {
+            self.take_back(first_slot);
+            self.mark_dropped();
+        }
+        self.values = written_before + 1;
+        written
+    }
+
+    /// The kind of `slot`; `Empty` past the buffer.
+    fn kind_at(&self, slot: usize) -> ArgKind {
+        if slot >= self.capacity() {
+            return ArgKind::Empty;
+        }
+        let word = match &self.kinds {
+            KindsWord::Log(word) => **word,
+            KindsWord::Message(word) => u64::from(**word),
+        };
+        ArgKind::from_wide_word((word >> (KIND_BITS * slot)) & KIND_MASK).unwrap_or(ArgKind::Empty)
+    }
+
+    /// The slots the one value written so far takes: a text counts one, the least it takes.
+    fn slots_of_value(&self) -> usize {
+        if self.kind_at(0) == ArgKind::Text {
+            1
+        } else {
+            self.next
+        }
     }
 
     /// Takes back the slots from `first_slot` on: their kinds and their bytes.
@@ -482,6 +540,20 @@ impl<'a> ArgWriter<'a> {
     }
 }
 
+/// The slots the first `values` that fit in `room` slots take, in order: a value that does
+/// not fit is dropped and none after it is written, so those after it need no room.
+fn room_after(values: &[&dyn EncodeArg], room: usize) -> usize {
+    let mut taken = 0;
+    for value in values {
+        let slots = value.slots();
+        if taken + slots > room {
+            break;
+        }
+        taken += slots;
+    }
+    taken
+}
+
 /// A value read from encoded arguments.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ArgValue<'a> {
@@ -580,15 +652,78 @@ impl<'a> ArgValues<'a> {
     }
 
     /// A value of 128 bits whose low half is `low`: its high half is the next slot, read
-    /// and passed when it continues the value.
-    fn second_half(&mut self, low: u64) -> u128 {
-        let high = if self.kind(self.next) == Some(ArgKind::Continuation) {
-            self.next += 1;
-            self.word(self.next - 1)
-        } else {
-            0
+    /// and passed; `None` when that slot does not continue the value.
+    fn second_half(&mut self, low: u64) -> Option<u128> {
+        if self.kind(self.next) != Some(ArgKind::Continuation) {
+            return None;
+        }
+        self.next += 1;
+        let high = self.word(self.next - 1);
+        Some((u128::from(high) << 64) | u128::from(low))
+    }
+
+    /// Whether the `count` slots from `slot` on are within the buffer and all continue a
+    /// value.
+    fn continued(&self, slot: usize, count: usize) -> bool {
+        (slot..slot + count).all(|at| self.kind(at) == Some(ArgKind::Continuation))
+    }
+
+    /// Reads to the end: the slot where the values end, and whether they end on a slot that
+    /// does not read rather than on an empty slot or the end of the buffer.
+    fn read_end(mut self) -> (usize, bool) {
+        loop {
+            let slot = self.next;
+            match self.step() {
+                Step::Value(_) => {}
+                Step::End => return (slot.min(self.capacity()), false),
+                Step::Refused => return (slot, true),
+            }
+        }
+    }
+
+    /// Reads the value at the place of the reader.
+    fn step(&mut self) -> Step<'a> {
+        if self.next >= self.capacity() {
+            return Step::End;
+        }
+        let slot = self.next;
+        self.next += 1;
+        let word = self.word(slot);
+        let value = match self.kind(slot) {
+            Some(ArgKind::Empty) => return Step::End,
+            Some(ArgKind::Unsigned) => ArgValue::Unsigned(word),
+            Some(ArgKind::Signed) => ArgValue::Signed(i64::from_le_bytes(word.to_le_bytes())),
+            Some(ArgKind::Float) => ArgValue::Float(f64::from_bits(word)),
+            Some(ArgKind::Bool) => ArgValue::Bool(word != 0),
+            Some(ArgKind::Handle) => match RawHandle::from_word(word) {
+                Some(handle) => ArgValue::Handle(handle),
+                None => return Step::Refused,
+            },
+            Some(ArgKind::Name) => ArgValue::Name(crate::low_half(word)),
+            Some(ArgKind::Wide) => match self.second_half(word) {
+                Some(value) => ArgValue::Wide(value),
+                None => return Step::Refused,
+            },
+            Some(ArgKind::StableId) => match self.second_half(word) {
+                Some(value) => ArgValue::StableId(StableId::from_bits(value)),
+                None => return Step::Refused,
+            },
+            Some(ArgKind::Float32) => ArgValue::Float32(f32::from_bits(crate::low_half(word))),
+            Some(ArgKind::Duration) => ArgValue::Duration(NanoDuration(word)),
+            Some(ArgKind::Instant) => ArgValue::Instant(Nanos(word)),
+            Some(ArgKind::Tick) => ArgValue::Tick(TickIndex(word)),
+            Some(ArgKind::Text) => {
+                let (text, truncated, used_slots) = self.text(slot);
+                if !self.continued(slot + 1, used_slots - 1) {
+                    return Step::Refused;
+                }
+                self.next = slot + used_slots;
+                ArgValue::Text { text, truncated }
+            }
+            // A slot that continues nothing, or an unused number.
+            Some(ArgKind::Continuation) | None => return Step::Refused,
         };
-        (u128::from(high) << 64) | u128::from(low)
+        Step::Value(value)
     }
 
     /// The text that starts at `slot`, whether it was cut, and the slots it takes.
@@ -616,47 +751,29 @@ impl<'a> ArgValues<'a> {
     }
 }
 
+/// What a reader finds at its place.
+enum Step<'a> {
+    /// A value.
+    Value(ArgValue<'a>),
+    /// No more value: an empty slot, or the end of the buffer.
+    End,
+    /// A slot that does not read, which only words our writer did not write hold.
+    Refused,
+}
+
 impl<'a> Iterator for ArgValues<'a> {
     type Item = ArgValue<'a>;
 
+    /// The next value. The values end at an empty slot, and at a slot that does not read:
+    /// no value after it is read in its place.
     fn next(&mut self) -> Option<ArgValue<'a>> {
-        while self.next < self.capacity() {
-            let slot = self.next;
-            self.next += 1;
-            let word = self.word(slot);
-            let value = match self.kind(slot) {
-                Some(ArgKind::Empty) => {
-                    self.next = self.capacity();
-                    return None;
-                }
-                Some(ArgKind::Unsigned) => ArgValue::Unsigned(word),
-                Some(ArgKind::Signed) => ArgValue::Signed(i64::from_le_bytes(word.to_le_bytes())),
-                Some(ArgKind::Float) => ArgValue::Float(f64::from_bits(word)),
-                Some(ArgKind::Bool) => ArgValue::Bool(word != 0),
-                Some(ArgKind::Handle) => match RawHandle::from_word(word) {
-                    Some(handle) => ArgValue::Handle(handle),
-                    None => continue,
-                },
-                Some(ArgKind::Name) => ArgValue::Name(crate::low_half(word)),
-                Some(ArgKind::Wide) => ArgValue::Wide(self.second_half(word)),
-                Some(ArgKind::StableId) => {
-                    ArgValue::StableId(StableId::from_bits(self.second_half(word)))
-                }
-                Some(ArgKind::Float32) => ArgValue::Float32(f32::from_bits(crate::low_half(word))),
-                Some(ArgKind::Duration) => ArgValue::Duration(NanoDuration(word)),
-                Some(ArgKind::Instant) => ArgValue::Instant(Nanos(word)),
-                Some(ArgKind::Tick) => ArgValue::Tick(TickIndex(word)),
-                Some(ArgKind::Text) => {
-                    let (text, truncated, used_slots) = self.text(slot);
-                    self.next = slot + used_slots;
-                    ArgValue::Text { text, truncated }
-                }
-                // A slot that continues nothing, or an unused number: skipped.
-                Some(ArgKind::Continuation) | None => continue,
-            };
-            return Some(value);
+        match self.step() {
+            Step::Value(value) => Some(value),
+            Step::End | Step::Refused => {
+                self.next = self.capacity();
+                None
+            }
         }
-        None
     }
 }
 
@@ -673,9 +790,13 @@ pub trait EncodeArg {
 
     /// The slots the value takes: one, and two for what is written by `wide` or
     /// `stable_id`. A text before it leaves them free; a text itself counts one, the least
-    /// it takes.
+    /// it takes. Measured by encoding the value apart, on the stack: a type that wraps an
+    /// identifier of 128 bits needs to say nothing.
     fn slots(&self) -> usize {
-        1
+        let mut apart = MessageArgs::EMPTY;
+        let mut writer = apart.writer();
+        self.encode(&mut writer);
+        writer.slots_of_value()
     }
 }
 
@@ -768,19 +889,11 @@ impl EncodeArg for StableId {
     fn encode(&self, out: &mut ArgWriter<'_>) {
         out.stable_id(*self);
     }
-
-    fn slots(&self) -> usize {
-        WIDE_SLOTS
-    }
 }
 
 impl EncodeArg for AssetId {
     fn encode(&self, out: &mut ArgWriter<'_>) {
         out.wide(self.to_bits());
-    }
-
-    fn slots(&self) -> usize {
-        WIDE_SLOTS
     }
 }
 
@@ -1435,6 +1548,152 @@ mod tests {
         assert!(rest.view().dropped());
         assert_eq!(rest.view().values().count(), 10);
         assert_eq!(rest.view().value(0), Some(ArgValue::Unsigned(2)));
+    }
+
+    /// An identifier of another crate that wraps a `StableId` and says nothing of its slots.
+    struct WrappedId(StableId);
+
+    impl EncodeArg for WrappedId {
+        fn encode(&self, out: &mut ArgWriter<'_>) {
+            self.0.encode(out);
+        }
+    }
+
+    #[test]
+    fn text_leaves_two_slots_to_a_wrapped_identifier_that_says_nothing() {
+        let path = "/".repeat(100);
+        let args = message_of(&[&path.as_str(), &WrappedId(stable_id())]);
+        let view = args.view();
+        assert!(!view.dropped());
+        assert_eq!(
+            view.value(0),
+            Some(ArgValue::Text {
+                text: &path[..31],
+                truncated: true
+            })
+        );
+        assert_eq!(view.value(1), Some(ArgValue::StableId(stable_id())));
+        assert_eq!(WrappedId(stable_id()).slots(), WIDE_SLOTS);
+        assert_eq!(path.as_str().slots(), 1);
+        assert_eq!(7_u8.slots(), 1);
+    }
+
+    #[test]
+    fn text_keeps_the_room_of_a_value_after_it_that_cannot_fit_anyway() {
+        // Four values, a text, then an identifier: two slots remain, the identifier and the
+        // first slot of the text cannot both hold. The text takes both, the identifier is
+        // dropped as it would be anyway.
+        let path = "/".repeat(100);
+        let args = message_of(&[&1_u8, &2_u8, &3_u8, &4_u8, &path.as_str(), &stable_id()]);
+        let view = args.view();
+        assert!(view.dropped());
+        assert_eq!(
+            view.value(4),
+            Some(ArgValue::Text {
+                text: &path[..15],
+                truncated: true
+            })
+        );
+        assert_eq!(view.values().count(), 5);
+        // A value after it that fits keeps its slot, and the identifier after that one
+        // gives none back: the text takes the rest.
+        let args = message_of(&[&1_u8, &2_u8, &3_u8, &path.as_str(), &9_u8, &stable_id()]);
+        let view = args.view();
+        assert!(view.dropped());
+        assert_eq!(
+            view.value(3),
+            Some(ArgValue::Text {
+                text: &path[..15],
+                truncated: true
+            })
+        );
+        assert_eq!(view.value(4), Some(ArgValue::Unsigned(9)));
+        assert_eq!(view.values().count(), 5);
+    }
+
+    /// The words of `values` written into a record of the journal.
+    fn words_of(values: &[&dyn EncodeArg]) -> [u64; ENCODED_ARGS_WORDS] {
+        let mut args = EncodedArgs::EMPTY;
+        args.writer().write_all(values);
+        args.to_words()
+    }
+
+    /// Sets the kind of `slot` in `words` to the number `kind`.
+    fn with_kind(
+        mut words: [u64; ENCODED_ARGS_WORDS],
+        slot: usize,
+        kind: u64,
+    ) -> [u64; ENCODED_ARGS_WORDS] {
+        words[0] &= !(KIND_MASK << (KIND_BITS * slot));
+        words[0] |= kind << (KIND_BITS * slot);
+        words
+    }
+
+    #[test]
+    fn words_that_do_not_read_end_the_values_and_mark_them_dropped() {
+        let handle = handle_at_generation(17, 3);
+        let id = stable_id();
+        let good = words_of(&[&1_u32, &handle, &id, &"door", &5_u32]);
+        let unused_kind = u64::try_from(ArgKind::ALL.len()).unwrap_or(u64::MAX);
+        let continuation = ArgKind::Continuation.wide_word();
+        let mut no_generation = good;
+        no_generation[2] = crate::word_of_halves(17, 0);
+        let damaged = [
+            // An unused kind where the handle is.
+            (with_kind(good, 1, unused_kind), 1),
+            // A handle of no generation.
+            (no_generation, 1),
+            // A continuation of nothing where the handle is.
+            (with_kind(good, 1, continuation), 1),
+            // An identifier without its second slot.
+            (with_kind(good, 3, ArgKind::Unsigned.wide_word()), 2),
+            // A text whose length passes its slots.
+            (
+                {
+                    let mut words = good;
+                    words[5] |= 0x7f;
+                    words
+                },
+                3,
+            ),
+        ];
+        for (words, kept) in damaged {
+            let args = EncodedArgs::from_words(&words);
+            let view = args.view();
+            assert!(view.dropped(), "{words:x?}");
+            assert_eq!(view.values().count(), kept, "{words:x?}");
+            // No value after the damaged one is read in its place.
+            assert!(
+                !view.values().any(|value| value == ArgValue::Unsigned(5)),
+                "{words:x?}"
+            );
+            // A writer opened on it writes nothing more, as after a value dropped.
+            let mut reopened = args;
+            reopened.writer().unsigned(1);
+            assert_eq!(reopened, args);
+        }
+        // Words our writer wrote come back unchanged, the mark of values dropped included.
+        assert_eq!(EncodedArgs::from_words(&good).to_words(), good);
+        let mut full = [0_u64; ENCODED_ARGS_WORDS];
+        {
+            let mut args = EncodedArgs::EMPTY;
+            let mut writer = args.writer();
+            for value in 0..13_u64 {
+                writer.unsigned(value);
+            }
+            full.copy_from_slice(&args.to_words());
+        }
+        assert_eq!(EncodedArgs::from_words(&full).to_words(), full);
+        // Slots past an empty one are emptied: a writer appends after the values read.
+        let mut stray = good;
+        stray[0] |= ArgKind::Unsigned.wide_word() << (KIND_BITS * (ENCODED_ARGS_SLOTS - 1));
+        stray[ENCODED_ARGS_WORDS - 1] = 77;
+        let mut args = EncodedArgs::from_words(&stray);
+        assert!(!args.view().dropped());
+        args.writer().unsigned(8);
+        let values: Vec<_> = args.view().values().collect();
+        assert_eq!(values.len(), 6);
+        assert_eq!(values[5], ArgValue::Unsigned(8));
     }
 
     /// A name by its number, as the collections encode one.

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use rustix::thread::futex;
 use rustix::thread::{Nsecs, Secs, Timespec};
 use rustix::time::{ClockId, clock_gettime};
-use t3dd_base::{MonotonicClock, NS_PER_SECOND, NanoDuration, Nanos};
+use t3dd_base::{MonotonicClock, NS_PER_SECOND, Nanos};
 
 use super::waiter::{
     ConductorWaiter, LatenessReader, LatenessWindow, WaitMethod, WaitPrecision, WakeCause,
@@ -173,6 +173,8 @@ impl ConductorWaiter for FutexDeadlineWaiter {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::NanoDuration;
+
     use super::*;
 
     /// A wake that comes while the conductor is awake ends its next wait at once, with or

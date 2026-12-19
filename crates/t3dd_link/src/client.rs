@@ -219,7 +219,8 @@ impl LinkClient {
 
     /// Reaches the host of `announcement` and greets it with `token`, as `identity`. A source
     /// asked back and not taken back gives [`LinkError::ResumeRefused`], which carries the
-    /// connection, open on a new source.
+    /// connection, open on a new source. A wait of zero bounds nothing: refused before any
+    /// connection, on every transport alike, as an error of reaching the host.
     pub fn attach_as(
         announcement: &HostAnnouncement,
         token: &SessionToken,
@@ -229,6 +230,12 @@ impl LinkClient {
             return Err(LinkError::Malformed {
                 why: "the host speaks another wire than t3dd.link.v1",
             });
+        }
+        if identity.wait.is_some_and(|wait| wait.is_zero()) {
+            return Err(LinkError::io(REACHING_THE_HOST)(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a wait of zero bounds no attach",
+            )));
         }
         // The greeting is written before the connection, so that it follows the connection at
         // once, in one write: a host takes a greeting already there when it accepts. Its bound
@@ -502,6 +509,10 @@ impl LinkClient {
     }
 }
 
+/// Fixed (format): what an error of input or output of the connection to the host says was
+/// being done.
+const REACHING_THE_HOST: &str = "reaching the host";
+
 /// A connection to the socket or the port of `transport`; a connection over the loopback of TCP
 /// waits `wait` at most (`None`: as the system waits) and sends each write at once.
 fn connect(
@@ -512,7 +523,7 @@ fn connect(
         #[cfg(unix)]
         AnnouncedTransport::Unix(path) => Ok(ClientStream::Unix(
             std::os::unix::net::UnixStream::connect(path)
-                .map_err(LinkError::io("reaching the host"))?,
+                .map_err(LinkError::io(REACHING_THE_HOST))?,
         )),
         #[cfg(not(unix))]
         AnnouncedTransport::Unix(_) => Err(LinkError::LocalTransportUnavailable {
@@ -524,7 +535,7 @@ fn connect(
                 Some(wait) => TcpStream::connect_timeout(&host, wait),
                 None => TcpStream::connect(host),
             }
-            .map_err(LinkError::io("reaching the host"))?;
+            .map_err(LinkError::io(REACHING_THE_HOST))?;
             // A call is small and its answer awaited: sent at once, never held back to join
             // what follows.
             stream

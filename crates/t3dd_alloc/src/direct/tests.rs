@@ -149,6 +149,26 @@ fn values_without_bytes_are_refused() -> Outcome {
 }
 
 #[test]
+fn a_buffer_past_the_largest_block_is_refused_on_either_side() -> Outcome {
+    let account = declare_account("test.direct.too_large")?;
+    let past = isize::MAX.unsigned_abs() / size_of::<u64>() + 1;
+    // Under the threshold, on the heap; above it, mapped: refused alike, never a panic.
+    for min_bytes in [DirectMinBytes::Never, DirectMinBytes::Bytes(0)] {
+        let refused = DirectBuffer::<u64>::with_policy(
+            account,
+            past,
+            &policy(min_bytes, HugePages::Off, false),
+        );
+        assert_eq!(
+            refused.err().map(|error| error.kind()),
+            Some(io::ErrorKind::InvalidInput)
+        );
+    }
+    assert_eq!(tag_holds(account), (0, 0));
+    Ok(())
+}
+
+#[test]
 fn a_buffer_counts_one_block_from_birth_to_drop() -> Outcome {
     let account = declare_account("test.direct.one_block")?;
     // Empty, through `new`, with the policy in force.

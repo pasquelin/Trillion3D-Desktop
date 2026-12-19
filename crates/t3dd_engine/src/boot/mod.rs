@@ -14,6 +14,7 @@ pub mod arguments;
 pub mod error;
 pub mod facts;
 pub mod files;
+pub(crate) mod limits;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -59,6 +60,7 @@ use self::facts::{
 use self::files::{
     FilesRead, Reader, host_storage, out_of_the_session, session_path, set_aside_player_file,
 };
+use self::limits::MemoryWatcher;
 use crate::engine_commands::codes::{CodeTable, FOUNDATION_LISTS};
 use crate::engine_commands::{FOUNDATION_SET, FoundationFacts, STOP_COMMAND, StopAsk};
 use crate::events::HostSorter;
@@ -563,6 +565,7 @@ fn read_machine(clock: &MonotonicClock, host: &HostFacts) -> Result<Machine, Eng
     let topology = reads
         .topology(line, memory.page_bytes, FIRST_SAME_LEVEL_RATIO)
         .map_err(|refused| error::scheduler(&refused))?;
+    limits::say_at_start(&memory, &topology);
     let energy = reads.energy();
     let folders = read_user_folders();
     let resolution_ns = clock_resolution(clock);
@@ -1116,7 +1119,7 @@ pub(crate) struct StartParts {
     pub(crate) scheduler: Arc<Scheduler>,
     pub(crate) socle: FoundationInForce,
     pub(crate) energy: EnergyFollower,
-    pub(crate) pressure: PressureWatcher,
+    pub(crate) pressure: MemoryWatcher,
     /// The values of the memory put in force at the start.
     pub(crate) memory_values: t3dd_alloc::MemorySettingsValues,
     pub(crate) next_pressure: Option<t3dd_base::Nanos>,
@@ -1455,8 +1458,9 @@ fn common_start(
         FactValue::Unsigned(bytes) => Some(*bytes),
         _ => machine.memory.total_bytes,
     };
-    let pressure = PressureWatcher::new(&memory_values, total, memory_facts.allowed_bytes)
+    let watcher = PressureWatcher::new(&memory_values, total, memory_facts.allowed_bytes)
         .map_err(|refused| error::part("the watcher of the pressure", &refused))?;
+    let pressure = MemoryWatcher::new(watcher, &machine.memory);
     let next_pressure =
         (memory_values.pressure_poll_interval_ms != PRESSURE_READING_OFF).then(|| clock.now());
     let record = commands.open_global_record();

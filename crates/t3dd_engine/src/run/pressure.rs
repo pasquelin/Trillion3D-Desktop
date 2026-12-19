@@ -18,7 +18,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use t3dd_alloc::{MemorySettingsValues, PressureWatcher, pressure};
+use t3dd_alloc::{MemorySettingsValues, pressure};
 use t3dd_base::NanoDuration;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_collections::BoundedQueue;
@@ -30,6 +30,7 @@ use t3dd_tasks::{
     WindowKind,
 };
 
+use crate::boot::limits::MemoryWatcher;
 use crate::settings::FACADE_MODULE;
 use crate::settings::memory::PRESSURE_READING_OFF;
 
@@ -94,7 +95,7 @@ impl WholeRest {
 
 /// What the task of the reading owns.
 struct PressureReader {
-    watcher: PressureWatcher,
+    watcher: MemoryWatcher,
     rest: WholeRest,
     /// Its timer, and the period it was armed or retimed with, in milliseconds.
     timer: Option<(TimerHandle, u32)>,
@@ -311,7 +312,7 @@ impl PressureTimer {
     /// Puts the reader in its cell, with the values in force at the start and the allowed memory
     /// read then; its timer is armed by the first `follow`. Dropped, it stops the reading.
     pub(crate) fn start(
-        watcher: PressureWatcher,
+        watcher: MemoryWatcher,
         values: MemorySettingsValues,
         allowed_bytes: u64,
         wake: WakeHandle,
@@ -435,7 +436,7 @@ fn read_pressure(ctx: &TaskContext<'_>, _payload: TaskPayload) {
         reader.timer = Some(armed);
     }
     if let Some(values) = reader.out.values.pop()
-        && let Err(refused) = reader.watcher.apply_settings(&values)
+        && let Err(refused) = reader.watcher.watcher.apply_settings(&values)
     {
         t3dd_journal::journal!(
             warn,

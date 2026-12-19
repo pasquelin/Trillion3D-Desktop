@@ -48,6 +48,16 @@ pub(crate) fn one_level(
     let units = t3dd_base::processing_units_seen()
         .and_then(|units| u16::try_from(units).ok())
         .unwrap_or(1);
+    one_level_of(units, line_bytes, page_bytes, reason)
+}
+
+/// A machine of one level of `units` units. `reason` says why the levels were not read.
+fn one_level_of(
+    units: u16,
+    line_bytes: u32,
+    page_bytes: u32,
+    reason: &'static str,
+) -> TopologyDescription {
     let mut description = TopologyDescription::of_levels(
         vec![LevelDescription::cores(ONE_LEVEL, units)],
         line_bytes,

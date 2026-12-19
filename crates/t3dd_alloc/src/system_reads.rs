@@ -4,6 +4,7 @@
 //! that both read the same group. The texts of the control groups are parsed on every system,
 //! for their tests, which run on sample texts.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 /// Fixed (format): the fields of a line of `/proc/self/cgroup`, `<id>:<controllers>:<path>`.
@@ -32,6 +33,45 @@ pub const PROCESSOR_CONTROLLER: &str = "cpu";
 
 /// Fixed (format): the controller of the processors allowed in the first hierarchy.
 pub const CPUSET_CONTROLLER: &str = "cpuset";
+
+/// Why a limit is not known when a file that holds it does not read.
+pub const LIMIT_UNREAD: &str =
+    "a limit file of the process's control groups cannot be read: a limit may not be known";
+
+/// The text of the kernel file `path`; `Ok(None)`: its folder is there without it, so that the
+/// kernel says it has none. A folder that is not there says nothing: `Err`, as for a file that is
+/// there and does not read.
+fn read_if_given(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error)
+            if error.kind() == ErrorKind::NotFound && path.parent().is_some_and(Path::is_dir) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// The text of `path`, the file of a limit in the folder of a control group: `Ok(None)` without
+/// that file, where the group puts no such limit (the root of a hierarchy, a controller the
+/// group does not use).
+///
+/// # Errors
+///
+/// `LIMIT_UNREAD` when the file is there and does not read, or when the folder of the group is
+/// not there (a group removed since it was found, a folder not seen): the group may put a limit.
+pub fn read_limit_file(path: &Path) -> Result<Option<String>, &'static str> {
+    read_if_given(path).map_err(|_| LIMIT_UNREAD)
+}
+
+/// The text of `path`, the file that names the control groups of the process
+/// (`/proc/self/cgroup`): empty on a kernel without control groups, where none bounds the
+/// process. `None` when it does not read, or when the folder of the process is not there
+/// (`/proc` not mounted): a limit may hold.
+pub fn read_groups_file(path: &Path) -> Option<String> {
+    read_if_given(path).ok().map(Option::unwrap_or_default)
+}
 
 /// The groups of the process, from the text of `/proc/self/cgroup` they are taken from,
 /// without a copy: the path of each, absent when no line names it.
@@ -97,6 +137,19 @@ pub struct GroupFolder {
     pub mount: PathBuf,
     /// The folder of the group.
     pub folder: PathBuf,
+    /// Whether a mount the kernel lists names this folder: the group and the root of the mount
+    /// are written from the same root, so the folder is the process's group. Else a guess under
+    /// the usual mount point, where a group of another may bear the name.
+    pub named_by_mount: bool,
+}
+
+impl GroupFolder {
+    /// The folder of the group, then each above it up to the mount, the mount included.
+    pub fn up_to_the_mount(&self) -> impl Iterator<Item = &Path> {
+        self.folder
+            .ancestors()
+            .take_while(|at| at.starts_with(&self.mount))
+    }
 }
 
 /// A mount of a hierarchy of control groups, one line of `/proc/self/mountinfo`, decoded once.
@@ -176,6 +229,7 @@ pub fn group_folders(
             Some(GroupFolder {
                 mount: mount.mount.clone(),
                 folder: mount.mount.join(inside),
+                named_by_mount: true,
             })
         });
     let mut folders: Vec<GroupFolder> = mounted.collect();
@@ -185,6 +239,7 @@ pub fn group_folders(
             folders.push(GroupFolder {
                 mount: usual.clone(),
                 folder,
+                named_by_mount: false,
             });
         }
     }
@@ -312,7 +367,33 @@ pub use kernel::{kernel_integer, kernel_text};
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::test_support::{TestFolder, write_file};
+
     use super::*;
+
+    /// A kernel file that is not in its folder is one the kernel does not give: no limit, no
+    /// group. One that does not read, or whose folder is not there, says nothing.
+    #[test]
+    fn a_file_the_kernel_does_not_give_is_not_one_that_does_not_read() {
+        let tree = TestFolder::new("t3dd_alloc_kernel_files");
+        let at = |path: &str| tree.path().join(path);
+        write_file(&at("there/other"), "");
+        write_file(&at("unreadable/file/inside"), "");
+        for (folder, limit, groups) in [
+            ("there", Ok(None), Some(String::new())),
+            ("unreadable", Err(LIMIT_UNREAD), None),
+            ("removed", Err(LIMIT_UNREAD), None),
+        ] {
+            let file = at(folder).join("file");
+            assert_eq!(read_limit_file(&file), limit, "{folder}");
+            assert_eq!(read_groups_file(&file), groups, "{folder}");
+        }
+        write_file(&at("there/file"), "0::/\n");
+        assert_eq!(
+            read_groups_file(&at("there/file")).as_deref(),
+            Some("0::/\n")
+        );
+    }
 
     #[test]
     fn process_groups_read_every_controller_in_one_pass() {
@@ -371,10 +452,12 @@ mod tests {
                 GroupFolder {
                     mount: PathBuf::from("/sys/fs/cgroup/memory"),
                     folder: PathBuf::from("/sys/fs/cgroup/memory"),
+                    named_by_mount: true,
                 },
                 GroupFolder {
                     mount: PathBuf::from(legacy_root),
                     folder: PathBuf::from("/sys/fs/cgroup/memory/docker/abc"),
+                    named_by_mount: false,
                 },
             ]
         );
@@ -404,6 +487,7 @@ mod tests {
             Some(&GroupFolder {
                 mount: PathBuf::from("/run/groups"),
                 folder: PathBuf::from("/run/groups/user.slice/app"),
+                named_by_mount: true,
             })
         );
         assert_eq!(

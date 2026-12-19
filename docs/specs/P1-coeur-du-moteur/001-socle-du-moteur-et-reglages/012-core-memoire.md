@@ -193,12 +193,33 @@ marqué absent avec sa raison, et `memory.status` le dit.
 | page | `sysctl` 0.7.1 : `hw.pagesize` | `page_size` 0.6.0 (interface sûre) | `page_size` 0.6.0 |
 | ligne de cache | `sysctl` : `hw.cachelinesize` | fichier du noyau `/sys/devices/system/cpu/cpu0/cache/index0/coherency_line_size`, lu par `std::fs` ; à défaut, sur x86-64, `raw-cpuid` 11.6.0 (taille de ligne de l'instruction d'identification) | x86-64 : `raw-cpuid` 11.6.0 ; **aarch64 : non lue** (aucune interface sûre trouvée), constante de la cible (128) et `memory.status` le dit |
 | mémoire physique | `sysctl` : `hw.memsize` | `sysinfo` 0.40.4, option `system` : `System::total_memory` | `sysinfo` : `System::total_memory` |
-| mémoire permise | = physique (aucune limite par processus exposée) | `sysinfo` : `Process::cgroup_limits` du processus (groupes de contrôle v1 et v2, la plus petite limite en remontant la hiérarchie, lu dans sa source le 2026-11-17 ; https://docs.kernel.org/admin-guide/cgroup-v2.html), puis le plus petit avec la physique | **= physique en P1**, et `memory.status` le dit : la limite d'un objet de tâche ne se lit que par `QueryInformationJobObject`, `unsafe` dans `windows` et `windows-sys` ; `win32job` 2.1.0 (MIT OR Apache-2.0, interface sûre) ne sait que **créer** un objet de tâche, pas lire celui qui contient le processus (lu dans sa source, `src/job.rs`) ; `sysinfo` ne le lit pas. Le premier design qui ouvrira une crate-frontière des appels de Windows y ajoutera cette lecture, après sa propre recherche (DEC-083) |
-| pression | `sysctl` : `kern.memorystatus_vm_pressure_level` (§6.4) | pression du noyau (PSI) lue par `std::fs` : le fichier `memory.pressure` du groupe de contrôle du processus s'il existe, sinon `/proc/pressure/memory` (https://docs.kernel.org/accounting/psi.html) ; sans PSI, la règle de la mémoire disponible, comme sous Windows | mémoire disponible (`sysinfo` : `System::available_memory`) comparée à deux seuils dérivés de la mémoire permise (§6.4, §9) |
+| mémoire permise | = physique (aucune limite par processus exposée) | la limite du groupe de contrôle **prouvé être celui du processus** (v1 : `memory.limit_in_bytes` ; v2 : `memory.max` ; la plus petite limite en remontant la hiérarchie ; https://docs.kernel.org/admin-guide/cgroup-v2.html), lue par `std::fs`, puis le plus petit avec la physique. `sysinfo` 0.40.4 (`Process::cgroup_limits`) n'est plus employé : il prend le dossier que nomme le premier montage, sans vérifier que ce dossier liste le processus, et ne trouve pas un groupe que les noms ne désignent pas (lu dans sa source, `src/unix/linux/cgroup.rs`, le 2026-12-19). Une limite inconnue est dite, avec sa cause | **= physique en P1**, et `memory.status` le dit : la limite d'un objet de tâche ne se lit que par `QueryInformationJobObject`, `unsafe` dans `windows` et `windows-sys` ; `win32job` 2.1.0 (MIT OR Apache-2.0, interface sûre) ne sait que **créer** un objet de tâche, pas lire celui qui contient le processus (lu dans sa source, `src/job.rs`) ; `sysinfo` ne le lit pas. Le premier design qui ouvrira une crate-frontière des appels de Windows y ajoutera cette lecture, après sa propre recherche (DEC-083) |
+| pression | `sysctl` : `kern.memorystatus_vm_pressure_level` (§6.4) | pression du noyau (PSI) lue par `std::fs` : le fichier `memory.pressure` du groupe de contrôle prouvé être celui du processus s'il existe, sinon `/proc/pressure/memory` (https://docs.kernel.org/accounting/psi.html) ; sans PSI, la règle de la mémoire disponible, comme sous Windows | mémoire disponible (`sysinfo` : `System::available_memory`) comparée à deux seuils dérivés de la mémoire permise (§6.4, §9) |
 
 Si une lecture échoue, la valeur prise est la plus prudente (page 4 Kio pour les arrondis,
 ligne 128, mémoire permise = physique), `MachineMemoryFacts::how_read` le note et un
-avertissement le dit.
+avertissement le dit. Un fichier de limite absent d'un dossier présent dit que le groupe ne pose
+pas de limite ; un fichier présent qui ne se lit pas, ou un dossier de groupe disparu, laisse
+la limite **inconnue pour ce relevé**, jamais absente
+(essai : `a_limit_file_that_does_not_read_is_not_an_absent_limit`). La limite d'un groupe
+au-dessus, si elle se lit, borne encore. Si la mémoire employée par un groupe limité ne se lit
+pas, la pression est dite illisible : rien ne dit ce qui reste libre.
+
+**Un système où aucune lecture de la limite n'existe n'est pas une panne** (Windows, iOS, iPadOS,
+tvOS, visionOS, le web). Le journal le dit **au niveau information, une seule fois, au
+démarrage** ; `memory.status` garde la raison. L'avertissement reste pour une lecture qui échoue
+(`FactOrigin::NoReading` et `FactOrigin::Fallback` ; essai :
+`a_limit_this_system_has_no_reading_of_is_an_information_said_once`). Sous Windows, le même
+message dit aussi que la limite du temps de processeur d'un objet de tâche n'est pas lue
+(`JOBOBJECT_CPU_RATE_CONTROL_INFORMATION`, depuis Windows 8 ; elle se lit par le même appel
+`unsafe` ; https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-jobobject_cpu_rate_control_information ;
+essai : `windows_says_both_limits_of_a_job_object_whole`). Recherche du 2026-12-19
+d'une lecture sans `unsafe` :
+
+| Système | Ce qui existe | Pourquoi cela ne convient pas |
+|---------|---------------|-------------------------------|
+| Windows | `QueryInformationJobObject`, avec une poignée nulle pour l'objet de tâche du processus (https://learn.microsoft.com/windows/win32/api/jobapi2/nf-jobapi2-queryinformationjobobject) | l'appel est `unsafe` ; `win32job` 2.1.0 et `win-custody` 0.1.6 l'enveloppent, mais seulement pour un objet de tâche que le programme a créé (lu dans leurs sources, `src/job.rs`) |
+| iOS et les systèmes proches | `os_proc_available_memory` (https://developer.apple.com/documentation/os/os_proc_available_memory) : la mémoire qui reste avant la limite, pas la limite | l'appel est `unsafe` ; `frust-device-info` 0.6.9 l'enveloppe, mais ne donne que ce reste : sans la mémoire employée que le système compte, il ne donne pas la limite. Cette bibliothèque a un mois et 17 téléchargements |
 
 **Ce que les règles de ce socle donnent sur d'autres machines** (DEC-105, point 2) :
 

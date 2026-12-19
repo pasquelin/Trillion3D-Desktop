@@ -111,6 +111,27 @@ fn a_busy_refusal_of_a_host_gone_before_the_bound_is_read() -> Outcome {
     Ok(())
 }
 
+/// A wait of zero is refused before any connection, on the socket of the Unix domain as over
+/// TCP: the same error, of reaching the host.
+#[test]
+fn a_wait_of_zero_is_refused_before_the_connection() -> Outcome {
+    let played = PlayedHost::new("zero-wait", LinkSettings::default().max_message_bytes)?;
+    let identity = ClientIdentity {
+        wait: Some(Duration::ZERO),
+        ..ClientIdentity::default()
+    };
+    let attached = played.attach(&identity);
+    assert!(
+        matches!(
+            &attached,
+            Err(LinkError::Io { what: "reaching the host", error })
+                if error.kind() == std::io::ErrorKind::InvalidInput
+        ),
+        "{attached:?}"
+    );
+    Ok(())
+}
+
 /// Only a bound refused as an input not valid, with a wait that is not zero, is read as a host
 /// gone; a wait of zero, or any other refusal, is an error of the attach.
 #[test]

@@ -125,7 +125,9 @@ impl FieldPath {
         Ok(())
     }
 
-    /// Removes the last step and gives it back; `None` on the value as a whole.
+    /// Removes the last step and gives it back; `None` on the value as a whole. The path
+    /// left names a field above the cut, every step of it held: a mark of a cut goes with
+    /// the step. On the value as a whole, the path is left as it is.
     pub fn pop(&mut self) -> Option<u32> {
         let len = self.len();
         let mut last = None;
@@ -136,6 +138,7 @@ impl FieldPath {
         }
         let (start, rank) = last?;
         self.bytes[start..len].fill(0);
+        self.len_and_truncated &= LEN_MASK;
         self.set_len(start);
         Some(rank)
     }
@@ -313,6 +316,14 @@ mod tests {
         assert_eq!(cut.to_string(), "#2/0/5/…");
         assert_ne!(cut, direct);
         assert_eq!(cut.pop(), Some(5));
+        // The path left after a cut branch is held whole: equal to the same path built
+        // without a cut.
+        assert!(!cut.is_truncated());
+        assert_eq!(cut, {
+            let mut parent = direct;
+            parent.pop();
+            parent
+        });
         let mut whole = FieldPath::EMPTY;
         assert_eq!(whole.pop(), None);
         assert_eq!(FieldPath::default(), FieldPath::EMPTY);

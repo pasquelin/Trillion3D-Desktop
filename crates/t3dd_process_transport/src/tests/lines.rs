@@ -217,26 +217,46 @@ fn a_finished_stream_leaves_the_poll_set() -> Outcome {
 fn a_left_reader_holds_the_next_calls_and_then_frees_them() -> Outcome {
     use std::process::{Command, Stdio};
 
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_command::grammar::{ARGS_OPTION, CALL_ENTRY};
 
     use super::STATE_LOOK;
     use super::roles::{TRIAL_COMMAND, args_of, lead};
     use crate::stream::LEFT_REASON;
 
-    /// The child that holds the stream: told to end (its file `go` written) and reaped when let
-    /// go, whatever ends the test.
+    /// The child that holds the stream: told to end (its file `go` written) and reaped, by
+    /// `release` on the path of a test that passes, its errors said; when let go on the path of a
+    /// test that fails already, all the same, its errors left to that failure.
     struct Holder {
-        child: std::process::Child,
+        child: Option<std::process::Child>,
         go: std::path::PathBuf,
+    }
+
+    impl Holder {
+        /// Tells the child to end, and reaps it. A file not made: the child is killed and
+        /// reaped, and the error said.
+        fn release(mut self) -> std::io::Result<()> {
+            let Some(mut child) = self.child.take() else {
+                return Ok(());
+            };
+            let told = File::create(&self.go).map(drop);
+            if told.is_err() {
+                let _killed = child.kill();
+            }
+            let reaped = child.wait().map(|_exit| ());
+            told.and(reaped)
+        }
     }
 
     impl Drop for Holder {
         fn drop(&mut self) {
-            // A file not made: the child is killed, then reaped all the same.
-            if File::create(&self.go).is_err() {
-                let _killed = self.child.kill();
+            // Released already, nothing; else on the path of a failure, freed all the same.
+            if let Some(mut child) = self.child.take() {
+                if File::create(&self.go).is_err() {
+                    let _killed = child.kill();
+                }
+                let _reaped = child.wait();
             }
-            let _reaped = self.child.wait();
         }
     }
 
@@ -256,7 +276,7 @@ fn a_left_reader_holds_the_next_calls_and_then_frees_them() -> Outcome {
     let held = child.stderr.take();
     // Freed and reaped however the test ends.
     let holder = Holder {
-        child,
+        child: Some(child),
         go: trial.dir().join("go"),
     };
     let held = held.ok_or("no error stream")?;
@@ -268,8 +288,9 @@ fn a_left_reader_holds_the_next_calls_and_then_frees_them() -> Outcome {
     let refused = trial
         .call("envelope", "refused")
         .and_then(|next| trial.answer(&next));
-    // The holder freed, whatever the answers: it ends, and is reaped.
-    drop(holder);
+    // The holder freed, whatever the answers: it ends, and is reaped; a failure to free it
+    // fails the test.
+    holder.release()?;
     let done = done?;
     assert_eq!(done.status, Status::Done, "{done:?}");
     // While the reading thread is left, the next calls are refused, the reason said.
