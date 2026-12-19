@@ -6,7 +6,7 @@ use t3dd_base::RawHandle;
 use t3dd_base::test_support::handle_at;
 use t3dd_reflect::{
     NameRule, NumericRange, Reflect, ReflectError, ReflectReader, Reflected, TextSpan,
-    UnknownFields, ValueEvent as E, value_as,
+    UnknownFields, ValueEvent as E, check_bounds, check_field_paths_fit, value_as,
 };
 
 use crate::Outcome;
@@ -372,4 +372,62 @@ fn a_list_refuses_whole_a_variant_whose_skipped_field_cannot_be_made() {
     let mut list = vec![Channel::Closed, open(1)];
     assert_eq!(list.set_from(&vec![held(4), open(3)]), Ok(()));
     assert_eq!(list, [held(4), open(3)]);
+}
+
+/// Three types that hold one another: `Turn` is first met inside `Coil`, where its walk is cut
+/// both on `Ring` and on `Coil`, then directly in `Ring`, where `Coil` is no longer on the way.
+#[derive(Default, Reflect)]
+#[reflect(name = "demo.ring")]
+struct Ring {
+    coil: Coil,
+    turn: Turn,
+}
+
+#[derive(Default, Reflect)]
+#[reflect(name = "demo.coil")]
+struct Coil {
+    turns: Vec<Turn>,
+    deep: Vec<Vec<Vec<u8>>>,
+}
+
+#[derive(Default, Reflect)]
+#[reflect(name = "demo.turn")]
+struct Turn {
+    rings: Vec<Ring>,
+    coils: Vec<Vec<Vec<Coil>>>,
+}
+
+#[test]
+fn a_walk_cut_on_two_types_holds_only_while_both_are_open() -> Outcome {
+    let refused = check_field_paths_fit(Ring::TYPE_DESC)
+        .err()
+        .ok_or("the path through `turn`, `coils` and `deep` does not fit")?;
+    let text = refused.to_string();
+    assert!(text.contains("/turn/coils/"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn values_given_typed_meet_the_bounds_through_lists_and_optional_values() {
+    let field = |rank: usize| &Held::TYPE_DESC.fields[rank];
+    let refused = |rank, value: &dyn Reflect| check_bounds(field(rank), value).err();
+    assert_eq!(refused(0, &Some(Meters(7.5))), None);
+    assert_eq!(
+        refused(0, &Some(Meters(500.0))),
+        Some(ReflectError::OutOfRange)
+    );
+    assert_eq!(
+        refused(1, &vec![Meters(1.0), Meters(50.0)]),
+        Some(ReflectError::OutOfRange)
+    );
+    assert_eq!(refused(2, &None::<Vec<u32>>), None);
+    assert_eq!(refused(2, &Some(vec![1u32])), None);
+    assert_eq!(
+        refused(2, &Some(Vec::<u32>::new())),
+        Some(ReflectError::TooShort)
+    );
+    assert_eq!(
+        refused(2, &Some(vec![1u32, 2, 3])),
+        Some(ReflectError::TooLong)
+    );
 }

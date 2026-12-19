@@ -9,11 +9,16 @@ use crate::reflect::{Reflect, Reflected, boxed_default, check_copy, heap_bytes_o
 use crate::visit::ValueVisitor;
 
 /// Checks the copy of each of `theirs` onto the item of `mine` at its place, or its making past
-/// the end of `mine`. Costs nothing for items whose copy is never refused.
+/// the end of `mine`. Costs nothing for items whose copy is never refused. An item of a type
+/// without a starting value is made to know it: only its type says what it is made from
+/// (`Reflected::from_reflected`).
 fn check_items<T: Reflected>(theirs: &[T], mine: &[T]) -> Result<(), ReflectError> {
     for (at, item) in theirs.iter().enumerate() {
         match mine.get(at) {
             Some(_) if const { copies_freely(T::TYPE_DESC) } => {}
+            None if T::TYPE_DESC.default_value.is_none() => {
+                T::from_reflected(item).ok_or(ReflectError::NoDefault)?;
+            }
             target => check_copy(item, target.map(|target| target as &dyn Reflect))?,
         }
     }

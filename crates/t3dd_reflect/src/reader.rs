@@ -670,7 +670,8 @@ impl ReaderStacks {
         }
     }
 
-    /// The bytes kept now: the rooms of the stacks, and the spare copies.
+    /// The bytes kept now: the rooms of the stacks, and the spare copies (the headers of their
+    /// shelves, one per type, are not counted).
     pub fn kept_bytes(&self) -> usize {
         self.rooms_bytes() + self.spare_bytes
     }
@@ -727,6 +728,10 @@ impl ReaderStacks {
                     self.unknown_name = String::new();
                 }
             }
+        }
+        // The shelves hold one header per type: they go with the last copy.
+        if self.spare_bytes == 0 {
+            self.spare_copies = Vec::new();
         }
     }
 
@@ -2935,6 +2940,18 @@ mod tests {
         assert_eq!(stacks.spare_count(<Vec<u16> as Reflected>::TYPE_DESC), 2);
         assert_eq!(stacks.spare_count(<Vec<u32> as Reflected>::TYPE_DESC), 1);
         assert_eq!(stacks.spare_count(<[u8; 2] as Reflected>::TYPE_DESC), 1);
+    }
+
+    #[test]
+    fn at_zero_the_shelves_go_too() {
+        let mut stacks = ReaderStacks::keeping_at_most(0);
+        stacks.keep_spare(Box::new([0u8; 2]));
+        // Taken and never given back: its shelf is empty.
+        drop(stacks.spare_or_make(<[u8; 2] as Reflected>::TYPE_DESC, made));
+        stacks.keep_spare(Box::new(Vec::<u16>::with_capacity(8)));
+        stacks.clear();
+        assert_eq!(stacks.kept_bytes(), 0);
+        assert_eq!(stacks.spare_copies.capacity(), 0);
     }
 
     #[test]

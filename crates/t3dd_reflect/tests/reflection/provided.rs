@@ -327,3 +327,30 @@ fn a_value_not_made_says_why() {
     );
     assert_eq!(made_from::<Vec<u32>>(&vec![1u32]), Ok(vec![1]));
 }
+
+/// A wrapper without a starting value, made from a value of its type all the same.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Link(u32);
+
+t3dd_reflect::reflect_wrapper!(
+    Link(u32),
+    name = "test.link",
+    version = 1,
+    starting = none,
+    reads = itself,
+);
+
+#[test]
+fn items_made_without_a_starting_value_are_accepted_at_any_depth() {
+    let links = |count: u32| (0..count).map(Link).collect::<Vec<_>>();
+    // Each inner list grows: its items are made from those given.
+    let mut lists = vec![links(1)];
+    assert_eq!(lists.set_from(&vec![links(3)]), Ok(()));
+    assert_eq!(lists, [links(3)]);
+    let mut array = [links(0), links(1)];
+    assert_eq!(array.set_from(&[links(2), links(2)]), Ok(()));
+    assert_eq!(array, [links(2), links(2)]);
+    let mut optional = Some(links(0));
+    assert_eq!(optional.set_from(&Some(links(2))), Ok(()));
+    assert_eq!(optional, Some(links(2)));
+}
