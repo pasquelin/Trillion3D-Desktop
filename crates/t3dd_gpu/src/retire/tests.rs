@@ -203,7 +203,13 @@ pub(crate) enum SurfaceProbe {
     /// Its surfaces announce `Fifo` alone, yet pass every mode asked to the reference: a
     /// realization that does not refuse a mode it does not announce.
     FifoAnnouncedOnly,
+    /// The drop of each of its surfaces, once counted as a call, waits while `HOLD_SURFACE_DROP`
+    /// is raised: a test reads what the layer holds while a native surface is still alive.
+    HeldAtDrop,
 }
+
+/// Fixed (test): what the surfaces of `SurfaceProbe::HeldAtDrop` wait on as they drop.
+pub(crate) static HOLD_SURFACE_DROP: AtomicBool = AtomicBool::new(false);
 
 /// Fixed (test): the modes a surface of `SurfaceProbe::FifoAnnouncedOnly` announces.
 const FIFO_ONLY: [PresentMode; 1] = [PresentMode::Fifo];
@@ -556,6 +562,11 @@ impl Drop for CountedSurface {
     /// Its end is counted as a call: a test reads when the native surface dropped.
     fn drop(&mut self) {
         self.called();
+        if self.probe == SurfaceProbe::HeldAtDrop {
+            while HOLD_SURFACE_DROP.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+        }
     }
 }
 

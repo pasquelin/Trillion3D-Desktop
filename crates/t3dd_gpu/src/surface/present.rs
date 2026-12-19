@@ -112,8 +112,9 @@ impl GpuSurface {
         // reached it gives its background reserve back, never asked before it can.
         device.arm_service_at(main, value);
         let counters = self.backend.counters();
-        self.table
-            .write_present(self.record, output.raw(), frame, &counters);
+        self.held
+            .table
+            .write_present(self.held.record, output.raw(), frame, &counters);
         Ok(PresentTicket {
             frame,
             point: TimelinePoint {

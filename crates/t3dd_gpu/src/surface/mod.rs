@@ -138,7 +138,8 @@ impl MainThreadToken {
 }
 
 /// A surface of presentation. Its fields drop in their order: the realization's surface, then
-/// the target it was made on.
+/// the target it was made on, and its record last, so that `gpu.surface.max` never counts a
+/// native surface more than it holds.
 ///
 /// # A surface moves between threads, never shared
 ///
@@ -149,8 +150,6 @@ impl MainThreadToken {
 pub struct GpuSurface {
     backend: Box<dyn SurfaceBackend>,
     target: SurfaceTarget,
-    table: Arc<SurfaceTable>,
-    record: RecordId,
     marks: Arc<SurfaceMarks>,
     /// The mark of its device: a device lent is compared with it.
     device: u32,
@@ -167,13 +166,28 @@ pub struct GpuSurface {
     /// The images in service its realization gave right after its making, noted once: a
     /// configuration never asks more.
     creation_images: u32,
+    /// Its record in the table of the surfaces, given back as the last field drops.
+    held: HeldRecord,
+}
+
+/// The record of a surface in the table of its device: given back when it drops, after every
+/// field of the surface declared before it, its native surface first.
+struct HeldRecord {
+    table: Arc<SurfaceTable>,
+    record: RecordId,
+}
+
+impl Drop for HeldRecord {
+    fn drop(&mut self) {
+        self.table.give_back(self.record);
+    }
 }
 
 impl core::fmt::Debug for GpuSurface {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("GpuSurface")
             .field("target", &self.target)
-            .field("record", &self.record)
+            .field("record", &self.held.record)
             .field("path", &self.path)
             .finish_non_exhaustive()
     }
@@ -346,8 +360,6 @@ impl GpuDevice {
         Ok(GpuSurface {
             backend,
             target,
-            table: Arc::clone(table),
-            record,
             marks: Arc::new(SurfaceMarks::new(shape.cases)),
             device: self.mark(),
             path,
@@ -359,6 +371,10 @@ impl GpuDevice {
             acquire_bound: AcquireBound::NotYet,
             takes_timeout,
             creation_images: shape.images,
+            held: HeldRecord {
+                table: Arc::clone(table),
+                record,
+            },
         })
     }
 }
@@ -382,7 +398,7 @@ impl GpuSurface {
     /// Writes its shape into its record again, after a change.
     fn write_shape(&self) {
         let shape = record_shape(&self.desc, &self.target, self.backend.as_ref(), self.path);
-        self.table.write_shape(self.record, &shape);
+        self.held.table.write_shape(self.held.record, &shape);
     }
 
     /// The formats and colour spaces it announces.
@@ -446,7 +462,7 @@ impl GpuSurface {
     /// and the tests.
     #[cfg(any(test, feature = "conformance"))]
     pub(crate) fn snapshot(&self) -> Option<SurfaceSnapshot> {
-        self.table.read(self.record.rank)
+        self.held.table.read(self.held.record.rank)
     }
 
     /// Acquires an image, an image held first; `None` when none is free within `timeout`,
@@ -475,7 +491,7 @@ impl GpuSurface {
             AcquireBound::OfTheLayer
         };
         if self.acquire_bound != bound {
-            self.table.write_acquire(self.record, bound);
+            self.held.table.write_acquire(self.held.record, bound);
             self.acquire_bound = bound;
         }
         let acquired = self.backend.acquire(&self.target, timeout)?;
@@ -518,7 +534,7 @@ impl GpuSurface {
         let Self {
             backend, target, ..
         } = self;
-        let ((), path) = resolve_path(self.table.final_copy(), desc.wants, |path| {
+        let ((), path) = resolve_path(self.held.table.final_copy(), desc.wants, |path| {
             backend.configure(target, desc, path)
         })?;
         self.path = path;
@@ -594,15 +610,10 @@ impl GpuSurface {
     pub fn set_present_mode(&mut self, mode: PresentMode) -> Result<(), GpuError> {
         self.backend.set_present_mode(&self.target, mode)?;
         // The record says the mode in service, as the realization says it.
-        self.table
-            .write_mode(self.record, self.backend.present_mode());
+        self.held
+            .table
+            .write_mode(self.held.record, self.backend.present_mode());
         Ok(())
-    }
-}
-
-impl Drop for GpuSurface {
-    fn drop(&mut self) {
-        self.table.give_back(self.record);
     }
 }
 
@@ -771,8 +782,8 @@ pub(crate) mod tests {
         let word = |texture: TextureId| Some(texture.raw());
         let by_rank = |rank: u32| records.iter().find(|record| record.rank == rank);
         let (a, b) = (
-            by_rank(first.record.rank).unwrap_or_else(|| panic!("the first record")),
-            by_rank(second.record.rank).unwrap_or_else(|| panic!("the second record")),
+            by_rank(first.held.record.rank).unwrap_or_else(|| panic!("the first record")),
+            by_rank(second.held.record.rank).unwrap_or_else(|| panic!("the second record")),
         );
         assert_ne!(a.rank, b.rank);
         assert_eq!((a.output, a.frame), (word(one), FrameIndex(4)));
@@ -1024,7 +1035,7 @@ pub(crate) mod tests {
         assert_eq!(listed(&surface), Some((3, 3, PresentMode::Mailbox)));
         // Its record written once at the creation, the mode in service among its words: a
         // reader never sees it without its mode.
-        let written = device.surfaces.sequence(surface.record.rank);
+        let written = device.surfaces.sequence(surface.held.record.rank);
         assert_eq!(written, Some(ONE_WRITE));
         // At a configuration, more than the images of the creation: refused, nothing changed.
         let asking = |images: u32| SurfaceDesc {
@@ -1038,7 +1049,7 @@ pub(crate) mod tests {
             Err(codes::INVALID_DESCRIPTION)
         );
         assert_eq!(listed(&surface), Some((3, 3, PresentMode::Mailbox)));
-        assert_eq!(device.surfaces.sequence(surface.record.rank), written);
+        assert_eq!(device.surfaces.sequence(surface.held.record.rank), written);
         // Fewer: set, and read by `gpu.surface.list`.
         assert_eq!(surface.configure(&device, &asking(2)), Ok(()));
         assert_eq!(listed(&surface), Some((3, 2, PresentMode::Mailbox)));
@@ -1195,10 +1206,10 @@ pub(crate) mod tests {
         drop(made.acquire(&device, longest));
         assert_eq!(bound(&made), Some(AcquireBound::Given(longest)));
         // The same delay again leaves the record unwritten; another one is written.
-        let written = device.surfaces.sequence(made.record.rank);
+        let written = device.surfaces.sequence(made.held.record.rank);
         drop(made.acquire(&device, longest));
         assert_eq!(
-            device.surfaces.sequence(made.record.rank),
+            device.surfaces.sequence(made.held.record.rank),
             written,
             "written on a change only"
         );
@@ -1348,6 +1359,45 @@ pub(crate) mod tests {
         );
         drop(first);
         drop(surface(&device));
+    }
+
+    /// The record of a surface is given back after its native surface dropped: a surface made
+    /// while the native one of the table full still lives is refused. Fault seen failing: the
+    /// record given back first, one native surface more than `gpu.surface.max` for a moment.
+    #[test]
+    fn the_record_of_a_surface_outlives_its_native_surface() {
+        use crate::retire::tests::HOLD_SURFACE_DROP;
+
+        let mut options = DeviceOptions::default();
+        options.surfaces.surface.max = 1;
+        let (device, calls) = device_probing_surfaces(SurfaceProbe::HeldAtDrop, &options);
+        let first = surface(&device);
+        let before = calls.load(Ordering::SeqCst);
+        HOLD_SURFACE_DROP.store(true, Ordering::SeqCst);
+        let refused = thread::scope(|scope| {
+            scope.spawn(move || drop(first));
+            // The drop began: its native surface counted its end, and waits.
+            let began = t3dd_base::test_support::until_within(
+                TEST_WAIT_LIMIT,
+                core::time::Duration::ZERO,
+                &mut || calls.load(Ordering::SeqCst) > before,
+            );
+            let refused = device.create_surface(SurfaceTarget::Offscreen, &desc());
+            HOLD_SURFACE_DROP.store(false, Ordering::SeqCst);
+            assert!(began, "the drop of the native surface began");
+            refused.map(|_| ())
+        });
+        assert!(
+            matches!(
+                refused,
+                Err(GpuError::TableFull {
+                    setting: crate::GpuSurfaceSettings::MAX_NAME,
+                    ..
+                })
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(device.surfaces.live().count(), 0, "every record given back");
     }
 
     /// A read of the capabilities asks the system again what the surface carries: on the
