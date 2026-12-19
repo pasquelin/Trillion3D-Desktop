@@ -5976,6 +5976,29 @@ mod tests {
         assert!(places.is_sorted(), "{places:?}");
     }
 
+    /// What `auto` would give on other facts, for the plan of a dry run, reads the settings its
+    /// rule reads, as the resolution does: `cx.half` is half of `cx.top`, 20 by default. Fault
+    /// posed: the rule read the facts alone, its setting absent, and gave 0.
+    #[test]
+    fn an_auto_on_other_facts_reads_the_settings_of_its_rule() {
+        let registry = frozen_sets(
+            HostKind::Game,
+            &[("cx", crate::test_support::ChainSettings::DECL)],
+        );
+        let Lookup::Found { key: half, .. } = registry.decl_index().lookup("cx.half") else {
+            panic!("cx.half is declared");
+        };
+        let Lookup::Found { key: top, .. } = registry.decl_index().lookup("cx.top") else {
+            panic!("cx.top is declared");
+        };
+        let facts = crate::FactSet::new();
+        assert_eq!(
+            registry.auto_on_facts(half, &facts),
+            Some(SettingValue::Unsigned(10))
+        );
+        assert_eq!(registry.auto_on_facts(top, &facts), None);
+    }
+
     /// Values a file would write together, `ap.low` in force and `ap.high` masked by the
     /// session, whose 3 waits for a reload (2 runs): the check sees the high value resolved, 3,
     /// as the series reads it, and admits a low value of 2. Fault posed: the masked value left

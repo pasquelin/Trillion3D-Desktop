@@ -989,13 +989,44 @@ impl SettingsRegistry {
         lookup: &dyn SettingLookup,
         released: &mut Vec<SettingValue>,
     ) -> (SettingValue, bool) {
+        self.derive_on(key, (&self.facts, lookup), released)
+    }
+
+    /// What `auto` of `key` would give on `facts`, the settings read at their common values,
+    /// as the resolution gives it: the kind, the bounds and the limit of the device applied.
+    /// None for a setting whose default is not derived.
+    pub(crate) fn auto_on_facts(&self, key: SettingKey, facts: &FactSet) -> Option<SettingValue> {
+        let info = self.info(key)?;
+        if !matches!(info.decl.default, DefaultRule::Derived { .. }) {
+            return None;
+        }
+        let lookup = LookupAt {
+            registry: self,
+            ctx: Ctx::Common,
+        };
+        // A command's own call, off the path of a frame: what it lets go is dropped here.
+        let mut released = Vec::new();
+        let (value, _) = self.derive_on(key, (facts, &lookup), &mut released);
+        Some(match self.limit_of(key) {
+            Some(limit) => clamp_to_limit(value, limit).0,
+            None => value,
+        })
+    }
+
+    /// [`Self::derive_through`] on the facts given.
+    fn derive_on(
+        &self,
+        key: SettingKey,
+        (facts, lookup): (&FactSet, &dyn SettingLookup),
+        released: &mut Vec<SettingValue>,
+    ) -> (SettingValue, bool) {
         let Some(info) = self.info(key) else {
             return (SettingValue::Empty, false);
         };
         let DefaultRule::Derived { rule, reads } = info.decl.default else {
             return (info.declared.clone(), false);
         };
-        let mut value = rule(&FactView::with_settings(&self.facts, reads, lookup));
+        let mut value = rule(&FactView::with_settings(facts, reads, lookup));
         if info.kind.check(&value).is_err() {
             release_into(value, released);
             return (info.declared.clone(), true);
