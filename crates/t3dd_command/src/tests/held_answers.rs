@@ -733,13 +733,67 @@ fn held_places_have_their_spares_from_the_opening() -> Outcome {
     Ok(())
 }
 
+/// Fixed (test): the calls held of `a_source_that_gives_back_holds_without_allocating` before
+/// its count, while the reserve of its source fills.
+const WARMING_ROUNDS: usize = 8;
+
+/// The whole path of a call held, for a local source that gives its envelopes back as a
+/// window does: the gate, which tops up the spare from the reserve of the source; the
+/// boundary that holds the call; its end; the give back of its `pending` and of its end.
+/// Nothing, once warmed.
+#[test]
+fn a_source_that_gives_back_holds_without_allocating() -> Outcome {
+    let registry = holder_registry()?;
+    let mut held = Held::open(&registry, LOOP_PLACES)?;
+    let (mut local, _) = super::local_source::open_local(&registry)?;
+    local.reserve_envelopes(&registry)?;
+    // Its first read says which thread reads it.
+    assert!(local.next_answer(&registry).is_none());
+    let args = crate::commands::NoArgs {};
+    for round in 0..WARMING_ROUNDS + HELD_ROUNDS {
+        let mut outcome: Outcome = Ok(());
+        let counted = allocation_counter::measure(|| {
+            outcome = (|| {
+                let ticket = local.call(&registry, CallRequest::lent("holder.answer.wait", &args));
+                let crate::gate::CallTicket::Queued(invocation) = ticket else {
+                    return Err("the call queued".into());
+                };
+                held.step(&registry);
+                let pending = local.next_answer(&registry).ok_or(NO_ANSWER)?;
+                // The receipt read in place: `receipts` collects.
+                let receipt = held.cell.held.iter().flatten().next().copied();
+                let receipt = receipt.ok_or("the receipt")?;
+                held.give(&registry, receipt, HeldOutcome::Done)?;
+                let done = local.next_answer(&registry).ok_or(NO_ANSWER)?;
+                if pending.status != Status::Pending
+                    || done.status != Status::Done
+                    || done.invocation != invocation
+                {
+                    return Err("the pending, then the end of the call".into());
+                }
+                local.give_back(pending);
+                local.give_back(done);
+                held.cell.held = [None; RECEIPTS];
+                Ok(())
+            })();
+        })
+        .count_total;
+        outcome?;
+        if round >= WARMING_ROUNDS {
+            assert_eq!(counted, 0, "round {round}");
+        }
+    }
+    local.close(&registry)?;
+    Ok(())
+}
+
 #[test]
 fn a_track_without_places_makes_no_spare() -> Outcome {
     let registry = holder_registry()?;
     let _held = Held::open(&registry, 0)?;
     let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
     assert!(inbound.spare_envelopes.get().is_none());
-    inbound.top_up_spares();
+    inbound.top_up_spares(None, None);
     assert!(inbound.spare_envelopes.get().is_none());
     Ok(())
 }

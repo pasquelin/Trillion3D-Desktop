@@ -524,19 +524,31 @@ impl TrackInbound {
             .spare_envelopes
             .get_or_init(|| BoundedQueue::new(self.places));
         while spares.len() > held_places && spares.pop().is_some() {}
-        fill_spares(spares, held_places);
+        fill_spares(spares, held_places, || Box::new(Envelope::spare()));
     }
 
     /// Tops up the spare envelopes of the track to the places of its table, for a call the gate
-    /// admits: off every frame, on the thread of the caller, before the call enters the queue,
-    /// so that its boundary finds a spare if it holds the answer. One read of a word for a
-    /// track that holds no answer; a box made only for a spare its boundary took.
-    pub(crate) fn top_up_spares(&self) {
+    /// of `command` admits from `source`: off every frame, on the thread of the caller, before
+    /// the call enters the queue, so that its boundary finds a spare if it holds the answer.
+    /// One read of a word for a track that holds no answer. A spare its boundary took comes
+    /// first from the envelopes `source` gave back (`EnvelopeReserve::spare`): a call held gives
+    /// two back, its `pending` and its end, so that a source that gives back allocates nothing;
+    /// else a box is made.
+    pub(crate) fn top_up_spares(
+        &self,
+        mut source: Option<&mut crate::endpoint::CallSource>,
+        command: Option<crate::decl::CommandId>,
+    ) {
         let wanted = self.spares_wanted.load(Ordering::Relaxed);
         if wanted > 0
             && let Some(spares) = self.spare_envelopes.get()
         {
-            fill_spares(spares, wanted);
+            fill_spares(spares, wanted, || {
+                source
+                    .as_deref_mut()
+                    .and_then(|source| source.reserve.spare(command))
+                    .unwrap_or_else(|| Box::new(Envelope::spare()))
+            });
         }
     }
 
@@ -547,10 +559,14 @@ impl TrackInbound {
     }
 }
 
-/// Fills `spares` to `wanted` envelopes; a push that finds the queue full (another gate filled
-/// it meanwhile) stops, its box let go.
-fn fill_spares(spares: &BoundedQueue<Box<Envelope>>, wanted: usize) {
-    while spares.len() < wanted && spares.push(Box::new(Envelope::spare())).is_ok() {}
+/// Fills `spares` to `wanted` envelopes, each from `spare`; a push that finds the queue full
+/// (another gate filled it meanwhile) stops, its box let go.
+fn fill_spares(
+    spares: &BoundedQueue<Box<Envelope>>,
+    wanted: usize,
+    mut spare: impl FnMut() -> Box<Envelope>,
+) {
+    while spares.len() < wanted && spares.push(spare()).is_ok() {}
 }
 
 /// What the boundary of a track holds of the changes of players dated for a group: the changes
@@ -1171,9 +1187,9 @@ impl TrackCommands {
     /// arguments and its result, and waits for its end. A call of a local source takes one more
     /// place of answer for that end (`Registry::one_more_answer_place`). The envelope handed
     /// over is a spare of the track, made off the frame (`TrackInbound::take_spare`): the path
-    /// allocates nothing. Only when more calls are held than the gate topped up spares for
-    /// (calls run again, held at a later pass) is a box made here, so that no call ever fails
-    /// for want of one.
+    /// allocates nothing, but for the copy of a key of request the call carries. Only when no
+    /// spare is left (a call that entered the queue without the gate topping up) is a box made
+    /// here, so that no call ever fails for want of one.
     fn hold_its_answer(&mut self, registry: &Registry, envelope: &mut Envelope, held: HeldCall) {
         let track = self.track;
         let held_here = self.held_answers.hold(held, || {

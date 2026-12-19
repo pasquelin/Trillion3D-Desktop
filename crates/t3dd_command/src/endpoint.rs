@@ -446,6 +446,34 @@ impl EnvelopeReserve {
         Some(oldest)
     }
 
+    /// An envelope kept, for a spare of a track (`TrackInbound::top_up_spares`): what a call
+    /// held gave back past the call itself. One of `command`, the call the gate admits, its
+    /// boxes whole, so that the end of that call, given back, keeps them; else the one kept the
+    /// longest, its boxes emptied but kept. Counts neither a hit nor a miss; none from an empty
+    /// reserve.
+    pub(crate) fn spare(
+        &mut self,
+        command: Option<crate::decl::CommandId>,
+    ) -> Option<Box<Envelope>> {
+        if let Some(at) = self
+            .kept
+            .iter()
+            .position(|envelope| command.is_some() && envelope.command == command)
+        {
+            return Some(self.kept.remove(at));
+        }
+        if self.kept.is_empty() {
+            return None;
+        }
+        let mut oldest = self.kept.remove(0);
+        if let Some(boxes) = oldest.kept.as_deref_mut() {
+            *boxes = crate::envelope::KeptBoxes::default();
+        }
+        // Its boxes are of no command now.
+        oldest.command = None;
+        Some(oldest)
+    }
+
     /// Keeps `envelope`, read by its caller: its arguments and its result go back to its kept
     /// boxes, made at its first give back. A full reserve lets its oldest envelope go, counted,
     /// and keeps the one that comes back, the one a gesture calls again; a reserve of no place

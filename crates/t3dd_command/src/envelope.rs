@@ -698,11 +698,23 @@ impl Envelope {
         Box::new(self.handed())
     }
 
-    /// The call handed over as `hand_over` does, into the box `into`, which it fills whole:
-    /// what a boundary that holds the answer of a call does with a spare envelope of its track
-    /// (`TrackInbound::take_spare`), so that it never allocates.
+    /// The call handed over as `hand_over` does, into the box `into`, which it fills whole but
+    /// for kept boxes, kept for the give back of its end: what a boundary that holds the answer
+    /// of a call does with a spare envelope of its track (`TrackInbound::take_spare`), so that
+    /// it never allocates. A spare of the same command gives its boxes, whole, to this envelope,
+    /// whose own the call emptied, and takes those: both come back whole. Boxes of another
+    /// command are emptied; those of no command (`EnvelopeReserve::spare`) are already.
     pub(crate) fn hand_over_into(&mut self, mut into: Box<Envelope>) -> Box<Envelope> {
+        let mut kept = into.kept.take();
+        if into.command.is_some() && into.command == self.command {
+            core::mem::swap(&mut kept, &mut self.kept);
+        } else if into.command.is_some()
+            && let Some(boxes) = kept.as_deref_mut()
+        {
+            *boxes = KeptBoxes::default();
+        }
         *into = self.handed();
+        into.kept = kept;
         into
     }
 
