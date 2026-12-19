@@ -722,16 +722,28 @@ impl GraphRuntime {
     /// Keeps the places of the inboxes the bound nodes of `new` need, net of `old`: refused
     /// when an inbox is too small or missing (`task.inbox_too_small`).
     fn keep_inbox(&self, shared: &Shared, new: &GraphBody, old: Option<&GraphBody>) -> bool {
+        self.keep_bound(shared, &new.bound, old.map(|old| &*old.bound))
+    }
+
+    /// Keeps, for each `(place, band, count)` of `bound`, `count` places of the inbox of that
+    /// place and band, net of what `old` kept there: each by one exchange that reads and adds
+    /// at once, so that two installations led at once never promise the same places. Refused,
+    /// the places kept by this call are given back.
+    fn keep_bound(
+        &self,
+        shared: &Shared,
+        bound: &[(usize, Band, u32)],
+        old: Option<&[(usize, Band, u32)]>,
+    ) -> bool {
         let held = |place: usize, band: Band| {
             old.and_then(|old| {
-                old.bound
-                    .iter()
+                old.iter()
                     .find(|(at, kept, _)| *at == place && *kept == band)
                     .map(|entry| entry.2)
             })
             .unwrap_or(0)
         };
-        for &(place, band, count) in new.bound.iter() {
+        for (done, &(place, band, count)) in bound.iter().enumerate() {
             let capacity = shared
                 .slots
                 .get(place)
@@ -741,21 +753,19 @@ impl GraphRuntime {
                         .as_ref()
                         .and_then(|queues| queues.get(band.rank()).map(BoundedQueue::capacity))
                 });
-            let Some(capacity) = capacity else {
+            let before = held(place, band);
+            let kept = capacity.and_then(|capacity| {
+                let kept = self.kept_inbox.get(place * Band::COUNT + band.rank())?;
+                kept.try_update(Ordering::AcqRel, Ordering::Acquire, |kept| {
+                    let wanted = kept.saturating_sub(before).saturating_add(count);
+                    (usize::try_from(wanted).unwrap_or(usize::MAX) <= capacity)
+                        .then(|| kept.saturating_add(count))
+                })
+                .ok()
+            });
+            if kept.is_none() {
+                self.unkeep_bound(bound.get(..done).unwrap_or_default());
                 return false;
-            };
-            let kept = self
-                .kept_inbox
-                .get(place * Band::COUNT + band.rank())
-                .map_or(0, |kept| kept.load(Ordering::Acquire));
-            let wanted = kept.saturating_sub(held(place, band)).saturating_add(count);
-            if wanted as usize > capacity {
-                return false;
-            }
-        }
-        for &(place, band, count) in new.bound.iter() {
-            if let Some(kept) = self.kept_inbox.get(place * Band::COUNT + band.rank()) {
-                kept.fetch_add(count, Ordering::AcqRel);
             }
         }
         true
@@ -763,7 +773,12 @@ impl GraphRuntime {
 
     /// Gives back the places the bound nodes of `old` kept.
     fn unkeep_inbox(&self, old: &GraphBody) {
-        for &(place, band, count) in old.bound.iter() {
+        self.unkeep_bound(&old.bound);
+    }
+
+    /// Gives back the places `bound` kept.
+    fn unkeep_bound(&self, bound: &[(usize, Band, u32)]) {
+        for &(place, band, count) in bound {
             if let Some(kept) = self.kept_inbox.get(place * Band::COUNT + band.rank()) {
                 let _ = kept.try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
                     Some(held.saturating_sub(count))
@@ -1830,5 +1845,62 @@ mod tests {
             graphs.retired.is_empty(),
             "W rested and the body is never freed"
         );
+    }
+
+    /// Two installations led at once that each ask more than half the room of one inbox: never
+    /// both kept — the reading and the adding of the places kept are one exchange. Many rounds,
+    /// each started by a barrier, so that the two askings cross.
+    #[test]
+    fn two_installations_at_once_never_keep_the_same_places() {
+        let scheduler = threadless(|_| {});
+        let me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping);
+        let Some(place) = me.as_ref().ok().and_then(AttachedThread::id) else {
+            panic!("the test thread holds a place");
+        };
+        let shared = &scheduler.shared;
+        let room = shared.slots[place.0]
+            .inbox
+            .try_borrow()
+            .ok()
+            .and_then(|inbox| {
+                inbox
+                    .as_ref()
+                    .and_then(|queues| queues.get(Band::Frame.rank()).map(|queue| queue.capacity()))
+            });
+        let Some(room) = room.and_then(|room| u32::try_from(room).ok()) else {
+            panic!("the attached thread has an inbox");
+        };
+        let asked = [(place.0, Band::Frame, room / 2 + 1)];
+        let graphs = &shared.graphs;
+        /// Fixed (test): the rounds of the two askings.
+        const ROUNDS: usize = 20_000;
+        let barrier = std::sync::Barrier::new(2);
+        // One round: the two ask at once, then each gives back what it kept, before the next.
+        let ask = || {
+            (0..ROUNDS)
+                .map(|_| {
+                    barrier.wait();
+                    let kept = graphs.keep_bound(shared, &asked, None);
+                    barrier.wait();
+                    if kept {
+                        graphs.unkeep_bound(&asked);
+                    }
+                    barrier.wait();
+                    kept
+                })
+                .collect::<Vec<bool>>()
+        };
+        let both = std::thread::scope(|scope| {
+            let other = scope.spawn(ask);
+            let mine = ask();
+            let theirs = other.join().unwrap_or_default();
+            mine.iter()
+                .zip(theirs.iter())
+                .filter(|(mine, theirs)| **mine && **theirs)
+                .count()
+        });
+        assert_eq!(both, 0, "two installations kept the same places");
+        drop(me);
     }
 }
