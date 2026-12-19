@@ -533,8 +533,8 @@ impl TrackInbound {
     /// One read of a word for a track that holds no answer. A spare its boundary took comes
     /// first from the envelopes `source` gave back (`EnvelopeReserve::spare`): a call held gives
     /// two back, its `pending` and its end, so that a source that gives back allocates nothing;
-    /// else a box is made. One of the command the boundary held last is asked first, else one
-    /// of `command`.
+    /// else a box is made. One of the command the boundary held last is asked, else, before
+    /// any call held, one of `command`.
     pub(crate) fn top_up_spares(
         &self,
         mut source: Option<&mut crate::endpoint::CallSource>,

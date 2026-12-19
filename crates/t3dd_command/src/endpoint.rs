@@ -512,7 +512,15 @@ impl EnvelopeReserve {
         {
             envelope.relayed = None;
         }
+        let command = envelope.command;
         let boxes = envelope.kept.get_or_insert_with(Box::default);
+        if boxes.of != command {
+            // Boxes of another command, or new: emptied here, never at a boundary.
+            **boxes = crate::envelope::KeptBoxes {
+                of: command,
+                ..crate::envelope::KeptBoxes::default()
+            };
+        }
         if let Some(args) = envelope.args.take() {
             boxes.args = Some(args);
         }

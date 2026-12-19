@@ -288,6 +288,10 @@ pub(crate) struct KeptBoxes {
     pub(crate) result: Option<Box<dyn Reflect>>,
     /// The default of the result of the command of the envelope.
     pub(crate) result_default: Option<Box<dyn Reflect>>,
+    /// The command the boxes are of, set at a give back (`EnvelopeReserve::keep`), which
+    /// empties boxes of another command: those a spare of a track brought to a call held of
+    /// another command (`Envelope::hand_over_into`).
+    pub(crate) of: Option<crate::decl::CommandId>,
 }
 
 /// What a prepared command carries from its preparation to its job, then to the end applied
@@ -713,17 +717,14 @@ impl Envelope {
     /// The call handed over as `hand_over` does, into the box `into`, which it fills whole but
     /// for kept boxes, kept for the give back of its end: what a boundary that holds the answer
     /// of a call does with a spare envelope of its track (`TrackInbound::take_spare`), so that
-    /// it never allocates. A spare of the same command gives its boxes, whole, to this envelope,
-    /// whose own the call emptied, and takes those: both come back whole. Boxes of another
-    /// command are emptied; those of no command (`EnvelopeReserve::spare`) are already.
+    /// it never allocates nor frees. A spare of the same command gives its boxes, whole, to
+    /// this envelope, whose own the call emptied, and takes those: both come back whole. Boxes
+    /// of another command stay as they are: the give back of its end empties them, on the
+    /// thread of the caller (`KeptBoxes::of`).
     pub(crate) fn hand_over_into(&mut self, mut into: Box<Envelope>) -> Box<Envelope> {
         let mut kept = into.kept.take();
         if into.command.is_some() && into.command == self.command {
             core::mem::swap(&mut kept, &mut self.kept);
-        } else if into.command.is_some()
-            && let Some(boxes) = kept.as_deref_mut()
-        {
-            *boxes = KeptBoxes::default();
         }
         *into = self.handed();
         into.kept = kept;
