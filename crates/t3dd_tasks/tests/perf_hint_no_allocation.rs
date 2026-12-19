@@ -1,8 +1,9 @@
 //! No allocation when the attached participant keeps time (no worker of service) and opens a
 //! new sink of the performance hint at its pump, during an image: the list of the threads the
-//! session opens for was reserved at the start (docs/design/ordonnanceur.md §6, C-2). The
-//! counting allocator of t3dd_alloc sees every allocation of the process; one test in this
-//! program, so that no other test allocates while its window is open.
+//! session opens for was reserved at the start
+//! (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md
+//! §6, C-2). The counting allocator of t3dd_alloc sees every allocation of the process; one
+//! test in this program, so that no other test allocates while its window is open.
 
 #[path = "l2_common/machine.rs"]
 mod machine;

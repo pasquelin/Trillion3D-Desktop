@@ -1545,17 +1545,24 @@ impl<'a> Exec<'a> {
             return 0;
         }
         let input = &self.state.input;
-        run.input_readers.fetch_add(1, Ordering::AcqRel);
+        // Readers in the low half, their leaves in the high half: a reader leaves after it put
+        // the input back, so the word changes whenever one comes, takes or gives back.
+        const ONE_READER: u64 = 1;
+        const ONE_LEAVE: u64 = 1 << u32::BITS;
+        let readers = |word: u64| word & u64::from(u32::MAX);
+        let mut seen = run.input_readers.fetch_add(ONE_READER, Ordering::AcqRel) + ONE_READER;
         let mut wait = crate::atomics::Backoff::default();
         let taken = loop {
             if let Some(taken) = input.pop() {
                 break Some(taken);
             }
-            // Nobody else reads it: it is not there. A reader that just put it back counted
-            // itself out after: one more look finds it.
-            if run.input_readers.load(Ordering::Acquire) <= 1 {
-                break input.pop();
+            // Alone, and nobody came nor gave it back since the word was read: nobody holds
+            // it, it is not there. Otherwise another reader holds it, or just gave it back.
+            let now = run.input_readers.load(Ordering::Acquire);
+            if now == seen && readers(now) <= 1 {
+                break None;
             }
+            seen = now;
             wait.snooze();
         };
         let step = taken.map_or(0, |taken| {
@@ -1570,7 +1577,9 @@ impl<'a> Exec<'a> {
             }
             step
         });
-        run.input_readers.fetch_sub(1, Ordering::AcqRel);
+        // One reader less and one leave more, in a single change.
+        run.input_readers
+            .fetch_add(ONE_LEAVE - ONE_READER, Ordering::AcqRel);
         step
     }
 
@@ -2637,6 +2646,8 @@ mod tests {
         marking: core::sync::atomic::AtomicBool,
         /// The second system panics now.
         second_panics: core::sync::atomic::AtomicBool,
+        /// The second system panicked while the first held the input: the two crossed.
+        crossed: core::sync::atomic::AtomicBool,
     }
 
     /// Fixed (test): the mark of step of the input of the crossing.
@@ -2658,6 +2669,7 @@ mod tests {
         fn step_mark(&self) -> u64 {
             self.0.marking.store(true, Ordering::Release);
             if crate::participant::until(|| self.0.second_panics.load(Ordering::Acquire)) {
+                self.0.crossed.store(true, Ordering::Release);
                 std::thread::sleep(CROSSING_HOLD);
             }
             CROSSING_STEP
@@ -2751,6 +2763,10 @@ mod tests {
             .map(|system| (system.name, system.step))
             .collect();
         suspended.sort_unstable();
+        assert!(
+            crossing.crossed.load(Ordering::Acquire),
+            "the second system never panicked while the first held the input"
+        );
         assert_eq!(
             suspended,
             [("first", CROSSING_STEP), ("second", CROSSING_STEP)]
