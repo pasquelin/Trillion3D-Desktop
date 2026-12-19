@@ -112,8 +112,11 @@ output stage is added. `lockstep` is then in force: a stage leaving does not cha
 simulation added while `lockstep` is asked follows this state. With `lockstep` in force, it
 starts in `lockstep`, and waits like the others while no stage is held. While the switch is
 refused, it starts in the mode asked before `lockstep`, and passes to `lockstep` with the
-others at the next stage. A start in `lockstep` with no stage still fails. When the last stage
-leaves during `lockstep`, the simulation waits as if paused until the next one. Under a lost
+others at the next stage. A start in `lockstep` with no stage ever kept still fails. When the
+last stage leaves during `lockstep`, the simulation waits as if paused until the next one. The
+journal says it once, with `frame.lockstep_needs_output`, even when the stage left before the
+simulations took `lockstep`. A simulation still in `lockstep` when a switch is refused takes
+the mode asked before that switch. Under a lost
 external source, a switch to `external` goes on in real time until the source beats again.
 `frame.status` says the mode each simulation runs (`clock_mode`).
 

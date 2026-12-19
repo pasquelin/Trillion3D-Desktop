@@ -1008,6 +1008,9 @@ pub struct FrameConductor {
     /// (A42.8). Written only by the switch of mode and the stage added, never by the return of a
     /// track.
     lockstep_in_force: bool,
+    /// Whether the journal said, since the last stage added, that tracks in lockstep wait for a
+    /// stage: said once per wait, by the stage that leaves or by the tracks that enter.
+    lockstep_wait_said: bool,
     /// The lists `order_stages` exchanges with the order in force, kept with room for every
     /// place: the order, the ranks by place, the ranks moved.
     order_spare: Vec<u16>,
@@ -1592,6 +1595,7 @@ impl FrameConductor {
             stage_added: false,
             mode_before_lockstep: None,
             lockstep_in_force: settings.clock_mode == ClockMode::Lockstep,
+            lockstep_wait_said: false,
             order_spare: Vec::new(),
             rank_spare: Vec::new(),
             moved_spare: Vec::new(),
@@ -3256,6 +3260,7 @@ impl FrameConductor {
         self.open_runs_for_a_stage(at);
         self.status.events.stages_added += 1;
         self.stage_added = true;
+        self.lockstep_wait_said = false;
         if self.settings.clock_mode == ClockMode::Lockstep {
             self.lockstep_in_force = true;
         }
@@ -3717,7 +3722,8 @@ impl FrameConductor {
                 .any(|(_, track)| track.clock.mode() == ClockMode::Lockstep)
         {
             // The last stage left: a track in lockstep waits as a paused track until the next
-            // one (`007-temps-du-film-et-horloges.md`, A42.8), and the journal says why.
+            // one (`007-temps-du-film-et-horloges.md`, A42.8), and the journal says why, once.
+            self.lockstep_wait_said = true;
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
@@ -6140,7 +6146,7 @@ impl FrameConductor {
         let how = (self.master_rate(), self.ring_order);
         let mode = self.settings.clock_mode;
         let source_lost = self.source.as_ref().map(|feed| feed.state().standing.lost);
-        let in_force = self.lockstep_in_force;
+        let in_force = (self.lockstep_in_force, self.mode_before_lockstep);
         let mut fresh = 0_u32;
         let (mut switched, mut entered) = (false, false);
         let mut place = 0;
@@ -6195,6 +6201,16 @@ impl FrameConductor {
             // lockstep with no stage ever kept fails the cycle, at its end. The tracks awake are
             // kept counted: a track is woken before its mode changes.
             self.lockstep_recount = true;
+        }
+        if entered && self.held_stages == 0 && !self.lockstep_wait_said {
+            // Lockstep in force, its stage gone before the tracks took it: they wait, said once.
+            self.lockstep_wait_said = true;
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "tracks entered lockstep with no output stage: they wait, as paused, for the next one ({})",
+                super::codes::LOCKSTEP_NEEDS_OUTPUT.as_str()
+            );
         }
         if entered && let Err(error) = self.follow_master_in_lockstep() {
             t3dd_journal::journal!(
@@ -8854,22 +8870,27 @@ fn follow_master(
 /// of steps: woken first, in the mode it slept in; under an external source lost
 /// (`source_lost`), in real time until the source comes back, as a track added then. A track
 /// that enters or leaves lockstep starts no turn half played. Lockstep asks an output stage: not
-/// in force (`in_force`, the switch read with no stage held), the track keeps its mode, the
-/// journal says the refusal with its code, and the mode is asked again when a stage is added.
-/// Whether its mode changed; no allocation.
+/// in force (`in_force`, the switch read with no stage held), the switch is refused: the track
+/// keeps its mode, or, still in lockstep from before, takes the mode asked before the switch
+/// (`before`); the journal says the refusal with its code, and the mode is asked again when a
+/// stage is added. Whether its mode changed; no allocation.
 fn take_clock_mode(
     (sim, entry, rest): (&mut SimTrack, &mut TrackEntry, &mut Rest),
     mode: ClockMode,
-    (source_lost, in_force): (Option<bool>, bool),
+    (source_lost, (in_force, before)): (Option<bool>, (bool, Option<ClockMode>)),
     now: Nanos,
 ) -> bool {
+    let refused = mode == ClockMode::Lockstep && !in_force;
+    let mode = match (refused, before) {
+        (true, Some(before)) if sim.clock.mode() == ClockMode::Lockstep => before,
+        _ => mode,
+    };
     entry.fell_back = mode == ClockMode::External && source_lost == Some(true);
     let mode = if entry.fell_back {
         ClockMode::Realtime
     } else {
         mode
     };
-    let refused = mode == ClockMode::Lockstep && !in_force;
     if refused && !entry.lockstep_refused {
         t3dd_journal::journal!(
             warn,
@@ -8880,7 +8901,7 @@ fn take_clock_mode(
         );
     }
     entry.lockstep_refused = refused;
-    if refused || mode == sim.clock.mode() {
+    if (refused && mode == ClockMode::Lockstep) || mode == sim.clock.mode() {
         return false;
     }
     rest.wake(sim, now);

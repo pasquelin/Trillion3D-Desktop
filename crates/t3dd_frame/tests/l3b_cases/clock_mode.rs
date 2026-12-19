@@ -21,7 +21,8 @@ use super::home_settings::home_settings;
 use super::service::{served, two_tracks_of};
 use super::trial::{SECOND, add_served_track, service_graph};
 use crate::l2_common::facts::named_session_write;
-use crate::l2_common::{Rig, STEP_120, within};
+use crate::l2_common::journal::journal_lines_after;
+use crate::l2_common::{Rig, STEP_120, within, within_alone};
 
 /// Fixed (test): the steps played in real time, before the first switch and after the last.
 const STEPS: u64 = 8;
@@ -486,5 +487,116 @@ fn a_track_born_once_a_refused_lockstep_was_left_takes_the_mode_asked() {
                 "{track} in real time, never refused"
             );
         }
+    });
+}
+
+/// The code the journal gives a track in lockstep that waits for an output stage.
+const NEEDS_OUTPUT: &str = "frame.lockstep_needs_output";
+
+/// Fixed (test): the cycles after the switch at which the stage may leave: past the switch read,
+/// and past every track in lockstep.
+const LEAVE_CYCLES: u64 = 8;
+
+/// Lockstep read with a stage held, the stage dropped `after` cycles later: whether the tracks
+/// took lockstep with no stage while none was in lockstep as it left, and the lines the journal
+/// wrote with `frame.lockstep_needs_output` from the drop on. `None` when the switch was refused
+/// (the stage left first) or a track was in lockstep at the drop.
+fn stage_left_after_the_switch(after: u64) -> Option<usize> {
+    let (mut rig, main, other) = two_tracks_of(&[("frame", FrameTimeSettings::DECL)], |_| {}, None);
+    let pair = [main, other];
+    let start = rig.conductor.time();
+    served(&mut rig, &pair, start, 0..STEPS);
+    let now = start.saturating_add(NanoDuration(STEPS * STEP_120));
+    let stage = rig.deposit_image_stage(MAIN_OUTPUT, STAGE_HZ, now);
+    let mut step = cycle_ok_until(&mut rig, &pair, (start, STEPS), "the stage added", |rig| {
+        rig.conductor.stage_count() == 1
+    });
+    step = set_mode_at(&mut rig, ClockMode::Lockstep, (start, step));
+    step = cycle_ok_for(&mut rig, &pair, (start, step), after);
+    let any_in_lockstep = pair
+        .iter()
+        .any(|&track| rig.track_clock(track).mode() == ClockMode::Lockstep);
+    let said = journal_lines_after(0, t3dd_frame::CHANNEL, NEEDS_OUTPUT);
+    drop(stage);
+    step = cycle_ok_until(&mut rig, &pair, (start, step), "the stage left", |rig| {
+        rig.conductor.stage_count() == 0
+    });
+    let _step = cycle_ok_for(&mut rig, &pair, (start, step), SWITCH_CYCLES);
+    (!any_in_lockstep && in_lockstep(&rig, &pair))
+        .then(|| journal_lines_after(0, t3dd_frame::CHANNEL, NEEDS_OUTPUT) - said)
+}
+
+/// Lockstep read with a stage held, so in force; the stage leaves before any track took it. The
+/// tracks take lockstep, never refused, and wait as paused; the journal says so with
+/// `frame.lockstep_needs_output`, once. The stage leaves at each cycle after the switch in turn:
+/// one of them falls between the switch read and the tracks taking it.
+#[test]
+fn tracks_that_enter_lockstep_after_the_stage_left_wait_and_the_journal_says_so() {
+    within_alone(|| {
+        let mut met = 0;
+        for after in 0..LEAVE_CYCLES {
+            if let Some(said) = stage_left_after_the_switch(after) {
+                met += 1;
+                assert_eq!(
+                    said, 1,
+                    "the wait said once (stage left {after} cycles after)"
+                );
+            }
+        }
+        assert!(
+            met > 0,
+            "the stage left between the switch and the tracks taking it"
+        );
+    });
+}
+
+/// A track still in lockstep when a switch to lockstep is refused (left in lockstep while its
+/// sisters took another mode): it takes the mode asked before the switch, refused, and plays
+/// with its sisters; it takes lockstep with them at the next stage.
+#[test]
+fn a_track_still_in_lockstep_at_a_refused_switch_takes_the_mode_asked_before() {
+    within(|| {
+        let (mut rig, main, other) =
+            two_tracks_of(&[("frame", FrameTimeSettings::DECL)], |_| {}, None);
+        let pair = [main, other];
+        let start = rig.conductor.time();
+        served(&mut rig, &pair, start, 0..STEPS);
+        // A stage kept once, then gone: the start in lockstep is passed.
+        let now = start.saturating_add(NanoDuration(STEPS * STEP_120));
+        let stage = rig.deposit_image_stage(MAIN_OUTPUT, STAGE_HZ, now);
+        let mut step = cycle_ok_until(&mut rig, &pair, (start, STEPS), "the stage added", |rig| {
+            rig.conductor.stage_count() == 1
+        });
+        drop(stage);
+        step = cycle_ok_until(&mut rig, &pair, (start, step), "the stage left", |rig| {
+            rig.conductor.stage_count() == 0
+        });
+        // The other track left in lockstep, as one whose long lot was out at the switch away.
+        let now = start.saturating_add(NanoDuration(step * STEP_120));
+        rig.sim_mut(other).clock.set_mode(ClockMode::Lockstep, now);
+        step = set_mode_at(&mut rig, ClockMode::Lockstep, (start, step));
+        step = cycle_ok_for(&mut rig, &pair, (start, step), SWITCH_CYCLES);
+        let played = rig.sim(other).clock.next_tick();
+        step = cycle_ok_for(&mut rig, &pair, (start, step), SWITCH_CYCLES);
+        for track in pair {
+            assert_eq!(
+                rig.track_clock(track).mode(),
+                ClockMode::Realtime,
+                "{track} in the mode asked before the refused switch"
+            );
+        }
+        assert!(
+            rig.sim(other).clock.next_tick() > played,
+            "it plays with its sisters"
+        );
+        let now = start.saturating_add(NanoDuration(step * STEP_120));
+        let _again = rig.deposit_image_stage(MAIN_OUTPUT, STAGE_HZ, now);
+        let _step = cycle_ok_until(
+            &mut rig,
+            &pair,
+            (start, step),
+            "lockstep at the stage",
+            |rig| in_lockstep(rig, &pair),
+        );
     });
 }
