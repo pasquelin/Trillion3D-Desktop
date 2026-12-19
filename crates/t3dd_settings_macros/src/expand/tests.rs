@@ -880,6 +880,12 @@ fn interior_mutability_refused() -> Result<(), String> {
         (parse_quote!(std::sync::atomic::AtomicU32), "AtomicU32"),
         (parse_quote!(Option<std::sync::Mutex<u32>>), "Mutex"),
         (parse_quote!(SettingList<OnceLock<u32>>), "OnceLock"),
+        (parse_quote!(Atomic<u32>), "Atomic"),
+        (
+            parse_quote!(crossbeam_utils::atomic::AtomicCell<u32>),
+            "AtomicCell",
+        ),
+        (parse_quote!(std::sync::atomic::AtomicU128), "AtomicU128"),
     ] {
         holds(
             &refused(&of_type(ty))?,
@@ -890,7 +896,69 @@ fn interior_mutability_refused() -> Result<(), String> {
         )?;
     }
     // A type of the author whose name only begins like an atomic passes.
-    written_by(derive, &of_type(parse_quote!(AtomicityMode))).map(drop)
+    written_by(derive, &of_type(parse_quote!(AtomicityMode)))?;
+    // So does a choice of the author named like a cell: the checks of its type judge it.
+    for ty in [parse_quote!(Cell), parse_quote!(crate::Mutex)] {
+        let written = written_by(derive, &of_type(ty))?;
+        holds(&written.to_string(), "MaybeUninit")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn forms_the_derivation_cannot_read_are_refused_by_what_they_are() -> Result<(), String> {
+    let of = |default: syn::Expr| -> DeriveInput {
+        parse_quote! {
+            #[settings(domain = "kit", group = none)]
+            struct KitSettings {
+                /// A setting.
+                #[reflect(range(0..=9), unit = "none")]
+                #[setting(default = #default, machine = none, origin = "reasoning: a test",
+                          sources = "project", writer = author)]
+                value: u32,
+            }
+        }
+    };
+    holds(
+        &refused(&of(parse_quote!(derived(3))))?,
+        "`self::derived(…)`",
+    )?;
+    holds(
+        &refused(&of(parse_quote!(derived(three))))?,
+        "`self::derived(…)`",
+    )?;
+    holds(
+        &refused(&of(parse_quote!(by_host(3))))?,
+        "`self::by_host(…)`",
+    )?;
+    let by_macro: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none)]
+        struct KitSettings {
+            #[doc = include_str!("value.md")]
+            #[setting(default = true, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            value: bool,
+        }
+    };
+    holds(
+        &refused(&by_macro)?,
+        "the description of the setting `kit.value` is given by a macro",
+    )?;
+    let by_case: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none)]
+        struct KitSettings {
+            /// A setting.
+            #[setting(default = true, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            flag: bool,
+            /// The same name, by its case.
+            #[reflect(rename = "other")]
+            #[setting(default = true, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            Flag: bool,
+        }
+    };
+    holds(&refused(&by_case)?, "`KitSettings::FLAG` would hold both")
 }
 
 #[test]
