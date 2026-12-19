@@ -247,6 +247,9 @@ struct TrackEntry {
     /// Whether `frame.clock_mode` changed since its clock took it: it takes the mode at its next
     /// cycle at home, before its next lot of steps, which is its next boundary (§9).
     mode_moved: bool,
+    /// Whether `frame.clock_mode` asked lockstep while no stage was held: refused, the track kept
+    /// its mode (`frame.lockstep_needs_output`); asked again when a stage is added.
+    lockstep_refused: bool,
     /// Asleep until a step, the instant it wakes, as its lot of steps found it: the cycle
     /// (`ConductorStatus::cycles`), the step, the instant. Read again by the deadline of that
     /// cycle only.
@@ -2845,6 +2848,7 @@ impl FrameConductor {
             clock_fresh: false,
             master_moved: None,
             mode_moved: false,
+            lockstep_refused: false,
             wake_seen: None,
             changed_until: None,
             read_back: false,
@@ -3227,6 +3231,13 @@ impl FrameConductor {
         self.open_runs_for_a_stage(at);
         self.status.events.stages_added += 1;
         self.stage_added = true;
+        // The tracks that asked lockstep without a stage take it now, at their next cycle.
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.lockstep_refused {
+                entry.mode_moved = true;
+                mark_clock_fresh(entry, &mut self.clock_fresh);
+            }
+        }
         self.board.emit(
             crate::commands::OUTPUT_ADDED.name,
             [
@@ -3671,6 +3682,21 @@ impl FrameConductor {
             self.history_owed.1 = self.history_owed.1.saturating_sub(1);
         }
         self.held_stages = self.held_stages.saturating_sub(1);
+        if self.held_stages == 0
+            && self
+                .tracks
+                .iter()
+                .any(|(_, track)| track.clock.mode() == ClockMode::Lockstep)
+        {
+            // The last stage left: a track in lockstep waits as a paused track until the next
+            // one (`frame.md` amendment 42 point 8), and the journal says why.
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "the last output stage left: the tracks in lockstep wait, as paused, for the next one ({})",
+                super::codes::LOCKSTEP_NEEDS_OUTPUT.as_str()
+            );
+        }
         if rested_at.is_some() {
             self.resting = self.resting.saturating_sub(1);
         }
@@ -6086,6 +6112,7 @@ impl FrameConductor {
         let how = (self.master_rate(), self.ring_order);
         let mode = self.settings.clock_mode;
         let source_lost = self.source.as_ref().map(|feed| feed.state().standing.lost);
+        let stages_held = self.held_stages != 0;
         let mut fresh = 0_u32;
         let (mut switched, mut entered) = (false, false);
         let mut place = 0;
@@ -6108,7 +6135,12 @@ impl FrameConductor {
             // Its speed, its bounds, its mode and its sleep may change.
             self.touched.track(track);
             if core::mem::take(&mut entry.mode_moved)
-                && take_clock_mode((sim, entry, &mut self.rest), mode, source_lost, now)
+                && take_clock_mode(
+                    (sim, entry, &mut self.rest),
+                    mode,
+                    (source_lost, stages_held),
+                    now,
+                )
             {
                 switched = true;
                 if sim.clock.mode() == ClockMode::Lockstep {
@@ -8793,12 +8825,14 @@ fn follow_master(
 /// `frame.clock_mode` at `mode`, taken by `sim` at its next cycle at home, before its next lot
 /// of steps: woken first, in the mode it slept in; under an external source lost
 /// (`source_lost`), in real time until the source comes back, as a track added then. A track
-/// that enters or leaves lockstep starts no turn half played. Whether its mode changed; no
+/// that enters or leaves lockstep starts no turn half played. Lockstep asks an output stage: with
+/// none held (`stages_held`), the track keeps its mode, the journal says the refusal with its
+/// code, and the mode is asked again when a stage is added. Whether its mode changed; no
 /// allocation.
 fn take_clock_mode(
     (sim, entry, rest): (&mut SimTrack, &mut TrackEntry, &mut Rest),
     mode: ClockMode,
-    source_lost: Option<bool>,
+    (source_lost, stages_held): (Option<bool>, bool),
     now: Nanos,
 ) -> bool {
     entry.fell_back = mode == ClockMode::External && source_lost == Some(true);
@@ -8807,7 +8841,18 @@ fn take_clock_mode(
     } else {
         mode
     };
-    if mode == sim.clock.mode() {
+    let refused = mode == ClockMode::Lockstep && !stages_held;
+    if refused && !entry.lockstep_refused {
+        t3dd_journal::journal!(
+            warn,
+            crate::CHANNEL,
+            "the track {} asks lockstep without an output stage ({}): it keeps its mode until a stage is added",
+            sim.name,
+            super::codes::LOCKSTEP_NEEDS_OUTPUT.as_str()
+        );
+    }
+    entry.lockstep_refused = refused;
+    if refused || mode == sim.clock.mode() {
         return false;
     }
     rest.wake(sim, now);

@@ -22,14 +22,14 @@ use t3dd_ecs::{
 };
 use t3dd_frame::clock::SimClock;
 use t3dd_frame::publish::CpuInterpolated;
-use t3dd_frame::settings::FrameOutputRateSettings;
+use t3dd_frame::settings::{FrameInterpolationSettings, FrameOutputRateSettings};
 use t3dd_math::{Vec3, WorldPosition};
 use t3dd_module::{
     HeldResource, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
     RunningModule, ServiceContext, ServiceRequester, StartOutput, StopContext,
 };
 use t3dd_reflect::Reflect;
-use t3dd_settings::Settings;
+use t3dd_settings::{SettingSetDecl, Settings};
 
 use crate::output_stage::{TrialOutput, TrialSizes};
 
@@ -213,29 +213,46 @@ pub struct RulesLook {
     pub rules_taken_at: Option<u64>,
 }
 
-/// Where `demo.take_rules` last saw the cadence of the output: the version of the copy of
-/// `frame.output.*` of the world, and what asks the service of the module, which adds the stage of
-/// trial when a cadence comes and removes it when none is left (no cadence, no output). The service
-/// is asked only when that version moves. Not predicted: a step played again finds the version
-/// already seen.
+/// Where `demo.take_rules` last saw the copies the stage of trial follows: the versions of the
+/// copies of `frame.output.*` and of `frame.interpolation.*` of the world, and what asks the
+/// service of the module. The service adds the stage while a cadence holds, removes it when none
+/// is left (no cadence, no output), and gives it the distance that cuts its interpolation. It is
+/// asked, and the look written, only when one of those versions moves. Not predicted: a step
+/// played again finds the versions already seen.
 #[derive(Debug, Reflect, Resource)]
 #[reflect(name = "demo.output_look", version = 1)]
 pub struct OutputLook {
-    /// The version of the copy of `frame.output.*` at the last look; `None` when the world holds
-    /// none.
+    /// The versions of the copies of `frame.output.*` and `frame.interpolation.*` at the last
+    /// look; `None` for a copy the world does not hold.
     #[reflect(read_only)]
-    pub rate_at: Option<u64>,
+    pub seen: [Option<u64>; FOLLOWED_SETS],
     /// What asks the service of the module.
     #[reflect(skip)]
     service: ServiceRequester,
 }
 
-/// Whether the version `now` of the copy of `frame.output.*` is another than `seen`, which takes
-/// it: the one condition of a request of the service, never asked while nothing moves.
-fn rate_moved(seen: &mut Option<u64>, now: Option<u64>) -> bool {
-    let moved = *seen != now;
-    *seen = now;
-    moved
+/// Fixed (structure): the sets the look follows, `frame.output.*` and `frame.interpolation.*`.
+const FOLLOWED_SETS: usize = 2;
+
+/// The sets whose copies the look follows, in the order of `OutputLook::seen`.
+const LOOKED_AT: [&SettingSetDecl; FOLLOWED_SETS] = [
+    FrameOutputRateSettings::DECL,
+    FrameInterpolationSettings::DECL,
+];
+
+/// The versions of the copies of `LOOKED_AT` that `world` holds now.
+///
+/// # Errors
+///
+/// The copies are being written (`Busy`).
+fn followed_versions(world: &World) -> Result<[Option<u64>; FOLLOWED_SETS], EcsError> {
+    let [output, interpolation] = LOOKED_AT;
+    Ok([
+        world.settings_version(output)?.map(|version| version.0),
+        world
+            .settings_version(interpolation)?
+            .map(|version| version.0),
+    ])
 }
 
 impl OutputLook {
@@ -246,9 +263,7 @@ impl OutputLook {
     /// The copies are being written (`Busy`).
     pub fn of_world(world: &World, service: ServiceRequester) -> Result<Self, EcsError> {
         Ok(Self {
-            rate_at: world
-                .settings_version(FrameOutputRateSettings::DECL)?
-                .map(|version| version.0),
+            seen: followed_versions(world)?,
             service,
         })
     }
@@ -323,19 +338,18 @@ pub fn take_rules(world: &mut World) -> Result<(), EcsError> {
         taken_at = rules.taken_at;
         *world.resource_mut::<DemoRules>()? = rules;
     }
-    // The cadence of the output moved: the module is asked, which adds or removes the stage.
-    let rate_at = world
-        .settings_version(FrameOutputRateSettings::DECL)?
-        .map(|version| version.0);
-    // A world the module placed no look in (a world of the tests of its systems) asks nothing.
-    match world.resource_mut::<OutputLook>() {
-        Ok(mut output) => {
-            if rate_moved(&mut output.rate_at, rate_at) {
-                output.service.request();
-            }
-        }
-        Err(EcsError::NoComponent) => {}
+    // A copy the stage follows moved: the module is asked, and the look written, then only. A
+    // world the module placed no look in (a world of the tests of its systems) asks nothing.
+    let now = followed_versions(world)?;
+    let moved = match world.resource::<OutputLook>() {
+        Ok(output) => output.seen != now,
+        Err(EcsError::NoComponent) => false,
         Err(error) => return Err(error),
+    };
+    if moved {
+        let mut output = world.resource_mut::<OutputLook>()?;
+        output.seen = now;
+        output.service.request();
     }
     // Noted once the copy is read: a read refused looks again at the next step.
     *world.resource_mut::<RulesLook>()? = RulesLook {
@@ -1203,17 +1217,4 @@ mod tests {
 
     /// The types of the tests of the links.
     static TETHERS: ComponentSet = component_set!(tether: Tether);
-
-    #[test]
-    fn the_service_is_asked_only_when_the_cadence_of_the_output_moves() {
-        let mut seen = Some(3);
-        assert!(!rate_moved(&mut seen, Some(3)), "nothing moved: no request");
-        assert!(!rate_moved(&mut seen, Some(3)), "still nothing: no request");
-        assert!(
-            rate_moved(&mut seen, Some(4)),
-            "the copy moved: one request"
-        );
-        assert!(!rate_moved(&mut seen, Some(4)), "seen: no request again");
-        assert!(rate_moved(&mut seen, None), "the copy left: one request");
-    }
 }

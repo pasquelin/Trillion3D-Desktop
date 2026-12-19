@@ -1,14 +1,16 @@
 //! The output stage of trial of the example (design of the frame loop §3.13 and §12; spec 343,
 //! point 2): what the preparation of an image does, on the processor and without a window. Served
 //! by the module of the game (`world_demo`): its preparation asks for its service, its service
-//! deposits the stage once on the board of the outputs and keeps its lease.
+//! deposits the stage on the board of the outputs while a cadence holds, and keeps its lease.
 //!
 //! The stage is `main`, the phase master by default. It draws at its cadence, the setting
 //! `frame.output.rate_hz` of its scope, read in the copies of its scope by the root of its image.
-//! Empty, there is no output: the module does not add the stage while the copy of the world holds
-//! no cadence, and removes it when its image reads none; the module is asked again when the
-//! version of that copy moves (`demo.take_rules`), and adds it back once a cadence returns. The
-//! graph of its image has two exclusive nodes:
+//! Empty, there is no output. The module does not add the stage while the copy of the world holds
+//! no cadence (the value of `main`: an output that does not live has no value of its own). It
+//! removes the stage when its image reads none: at once when the copy of the world holds none
+//! either, after one more image that reads none otherwise (a value of `main` of its own, not an
+//! old reading). It adds the stage back when the version of that copy moves and a cadence holds
+//! (`demo.take_rules` asks the module then). The graph of its image has two exclusive nodes:
 //!
 //! 1. the root: the settings of the stage applied (`ImageInput::apply_settings`), the delays of the
 //!    steps taken measured (`OutputCadence::take_slot`), the case chosen again when the cadence of
@@ -122,6 +124,8 @@ pub struct TrialReadout {
     shown: AtomicU64,
     /// The nodes that found no box: a fault, never an ordinary image.
     box_missing: AtomicU64,
+    /// The distance that cuts the interpolation the root applies, the bits of an `f64`.
+    snap_distance_m: AtomicU64,
 }
 
 impl TrialReadout {
@@ -148,6 +152,11 @@ impl TrialReadout {
     /// The cadence of the stage as its last image read it.
     pub fn cadence(&self) -> Option<Rate> {
         self.cadence.load()
+    }
+
+    /// The distance that cuts the interpolation the root applies, in metres.
+    pub fn snap_distance_m(&self) -> f64 {
+        f64::from_bits(self.snap_distance_m.load(Ordering::Acquire))
     }
 }
 
@@ -183,6 +192,10 @@ struct TrialShared {
     reserved_records: AtomicUsize,
     /// Whether the last image read no cadence: no output, the module removes the stage.
     read_empty: AtomicBool,
+    /// Whether the module asked one more image, to read the copies of the stage again.
+    confirm_asked: AtomicBool,
+    /// Whether that image read no cadence either: the empty value is the stage's own.
+    confirmed_empty: AtomicBool,
 }
 
 impl TrialShared {
@@ -195,6 +208,7 @@ impl TrialShared {
                 prints_lost: AtomicU64::new(0),
                 shown: AtomicU64::new(0),
                 box_missing: AtomicU64::new(0),
+                snap_distance_m: AtomicU64::new(sizes.snap_distance_m.to_bits()),
             }),
             steps: AtomicRate::empty(),
             snap_distance_m: AtomicU64::new(sizes.snap_distance_m.to_bits()),
@@ -208,6 +222,8 @@ impl TrialShared {
             reserved_movers: AtomicUsize::new(reserve.movers),
             reserved_records: AtomicUsize::new(reserve.records),
             read_empty: AtomicBool::new(false),
+            confirm_asked: AtomicBool::new(false),
+            confirmed_empty: AtomicBool::new(false),
         }
     }
 
@@ -393,6 +409,8 @@ pub struct TrialSizes {
     pub steps: Rate,
     /// `frame.output.rate_hz` in the copy of the world, its common value: none, no output.
     pub output_rate: Option<Rate>,
+    /// The version of that copy; `None` when the world holds none.
+    pub output_version: Option<u64>,
     /// The movers the swarm holds at its rules: the interpolation is reserved for them.
     pub movers: usize,
     /// The steps published and not yet taken at most (`frame.pipeline.max_pending_ticks`, or its
@@ -450,6 +468,11 @@ impl TrialSizes {
         Self {
             steps: sim.rate_hz,
             output_rate: output.rate_hz,
+            output_version: world
+                .settings_version(FrameOutputRateSettings::DECL)
+                .ok()
+                .flatten()
+                .map(|version| version.0),
             movers: usize::try_from(movers).unwrap_or(usize::MAX),
             pending_steps: usize::try_from(pending).unwrap_or(usize::MAX),
             prints: NonZeroUsize::new(usize::try_from(images).unwrap_or(usize::MAX))
@@ -653,11 +676,23 @@ impl RootNode {
         let mut state = self.shared.take_larger(state);
         let now = input.request.at;
         self.read_copies(&mut state, &input.copies);
+        if self.shared.confirm_asked.swap(false, Ordering::AcqRel) {
+            // The image the module asked: what it read is said to the module.
+            self.shared.confirmed_empty.store(
+                self.shared.read_empty.load(Ordering::Acquire),
+                Ordering::Release,
+            );
+            self.service.request();
+        }
         let snap_bits = self.shared.snap_distance_m.load(Ordering::Acquire);
         if snap_bits != state.snap_distance_m.to_bits() {
             let snap = f64::from_bits(snap_bits);
             state.interpolation.set_snap_distance(snap);
             state.snap_distance_m = snap;
+            self.shared
+                .readout
+                .snap_distance_m
+                .store(snap_bits, Ordering::Release);
         }
         for slot in &input.taken {
             state.cadence.take_slot(slot, now);
@@ -736,6 +771,7 @@ impl RootNode {
         self.shared
             .read_empty
             .store(rate.is_none(), Ordering::Release);
+        self.shared.confirmed_empty.store(false, Ordering::Release);
         if rate.is_none() {
             self.service.request();
         }
@@ -860,6 +896,41 @@ impl ExclusiveTask for PrintNode {
     }
 }
 
+/// What a service of the module does with the stage of trial (spec 343, point 2: no cadence, no
+/// output).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Presence {
+    /// The stage stays, or is added: the service goes on.
+    Follow,
+    /// The stage leaves: `main` has no cadence.
+    Withdraw,
+    /// The stage read no cadence while the copy of the world holds one: one more image reads its
+    /// copies again before it leaves.
+    Confirm,
+    /// No stage, and none to add.
+    Away,
+}
+
+/// What the service does: `held`, whether the stage is held; `read`, what its last image read
+/// (`None` a cadence; `Some(confirmed)` none, read again by the image the module asked or not);
+/// `copy`, the cadence in the copy of the world and the version of that copy; `withdrawn_at`, the
+/// version at which the stage left for an empty value of its own.
+fn presence(
+    held: bool,
+    read: Option<bool>,
+    (rate, version): (Option<Rate>, Option<u64>),
+    withdrawn_at: Option<Option<u64>>,
+) -> Presence {
+    match (held, read) {
+        (true, None) => Presence::Follow,
+        (true, Some(confirmed)) if rate.is_none() || confirmed => Presence::Withdraw,
+        (true, Some(_)) => Presence::Confirm,
+        // Not again at the version it left at: its own empty value went with it.
+        (false, _) if rate.is_none() || withdrawn_at == Some(version) => Presence::Away,
+        (false, _) => Presence::Follow,
+    }
+}
+
 /// The stage of trial as the module of the game keeps it: its lease, once deposited.
 pub struct TrialOutput {
     /// The memory account of the stage.
@@ -874,6 +945,9 @@ pub struct TrialOutput {
     waiting: Option<StageRequest>,
     /// The code the stage was refused or failed with, said once.
     failed: Option<ErrorCode>,
+    /// The version of the copy of `frame.output.*` when the stage left for a cadence of its own
+    /// that was empty: not added again before that version moves.
+    withdrawn_at: Option<Option<u64>>,
 }
 
 impl TrialOutput {
@@ -887,6 +961,7 @@ impl TrialOutput {
             shared: None,
             waiting: None,
             failed: None,
+            withdrawn_at: None,
         }
     }
 
@@ -907,19 +982,38 @@ impl TrialOutput {
         if self.failed.is_some() {
             return false;
         }
-        if self
+        let read = self
             .shared
             .as_ref()
-            .is_some_and(|shared| shared.read_empty.load(Ordering::Acquire))
-        {
-            // Its image read no cadence: the lease dropped removes the stage.
-            self.withdraw();
-            return false;
-        }
-        if self.lease.is_none() && sizes.output_rate.is_none() {
-            // No cadence, no output: nothing added, a request not deposited yet forgotten.
-            self.withdraw();
-            return false;
+            .filter(|_| self.lease.is_some())
+            .and_then(|shared| {
+                shared
+                    .read_empty
+                    .load(Ordering::Acquire)
+                    .then(|| shared.confirmed_empty.load(Ordering::Acquire))
+            });
+        match presence(
+            self.lease.is_some(),
+            read,
+            (sizes.output_rate, sizes.output_version),
+            self.withdrawn_at,
+        ) {
+            Presence::Withdraw => {
+                // The lease dropped removes the stage.
+                self.withdraw();
+                self.withdrawn_at = Some(sizes.output_version);
+                return false;
+            }
+            Presence::Confirm => {
+                self.confirm(board);
+                return false;
+            }
+            Presence::Away => {
+                // A request not deposited yet forgotten.
+                self.withdraw();
+                return false;
+            }
+            Presence::Follow => self.withdrawn_at = None,
         }
         if let Some(shared) = &self.shared {
             shared.follow(sizes);
@@ -973,6 +1067,19 @@ impl TrialOutput {
     /// output.
     pub fn service(&self) -> ServiceRequester {
         self.service.clone()
+    }
+
+    /// Asks the stage one more image, once, so that its root reads its copies again.
+    fn confirm(&mut self, board: &OutputBoard) {
+        let (Some(shared), Some(lease)) = (&self.shared, self.lease.as_mut()) else {
+            return;
+        };
+        if shared.confirm_asked.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let StageState::Added { output, .. } = lease.state() {
+            board.image_requests().request(output);
+        }
     }
 
     /// Removes the stage, or forgets the request not deposited yet: what it shares goes with it.
@@ -1100,6 +1207,7 @@ mod tests {
         TrialSizes {
             steps: Rate::whole(120),
             output_rate: Some(Rate::whole(120)),
+            output_version: None,
             movers: 15_360,
             pending_steps: 64,
             prints: NonZeroUsize::MIN,
@@ -1259,5 +1367,54 @@ mod tests {
             "the regular image"
         );
         assert_eq!(clock.next_due(), Some(Nanos(20 * MS)));
+    }
+
+    #[test]
+    fn an_empty_cadence_read_then_a_cadence_written_keeps_the_stage() {
+        let cadence = Some(Rate::whole(60));
+        // `null`, then a cadence at the next boundary, no service between: the image read the
+        // empty value, the copy of the world holds the cadence again. The stage reads its copies
+        // once more; it does not leave.
+        assert_eq!(
+            presence(true, Some(false), (cadence, Some(2)), None),
+            Presence::Confirm
+        );
+        // Read again with the cadence: the stage stays.
+        assert_eq!(
+            presence(true, None, (cadence, Some(2)), None),
+            Presence::Follow
+        );
+        // The service came between the two boundaries: the stage left, and comes back with the
+        // cadence, its copy moved.
+        assert_eq!(
+            presence(true, Some(false), (None, Some(1)), None),
+            Presence::Withdraw
+        );
+        assert_eq!(
+            presence(false, None, (cadence, Some(2)), Some(Some(1))),
+            Presence::Follow
+        );
+    }
+
+    #[test]
+    fn the_cadence_of_main_decides_and_its_own_empty_value_keeps_the_stage_out() {
+        let common = Some(Rate::whole(60));
+        // `main` at a cadence of its own, the common one empty: its image reads a cadence.
+        assert_eq!(
+            presence(true, None, (None, Some(3)), None),
+            Presence::Follow
+        );
+        // `main` empty of its own, the common one at 60: confirmed, the stage leaves...
+        assert_eq!(
+            presence(true, Some(true), (common, Some(3)), None),
+            Presence::Withdraw
+        );
+        // ...and is not added again while the copy of the world does not move.
+        assert_eq!(
+            presence(false, None, (common, Some(3)), Some(Some(3))),
+            Presence::Away
+        );
+        // No stage and no cadence: none.
+        assert_eq!(presence(false, None, (None, Some(4)), None), Presence::Away);
     }
 }

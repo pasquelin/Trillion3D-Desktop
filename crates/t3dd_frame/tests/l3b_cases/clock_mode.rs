@@ -1,15 +1,16 @@
 //! The clock mode changed in play (`docs/design/frame.md` §9: `frame.clock_mode` takes effect at
 //! the next boundary; §3.16 point 2): the conductor reads the mode in the copies of the main
 //! track at the boundary after a version, and each track takes it at its own next boundary. A
-//! track that passes to lockstep plays its steps per image under the phase master; with no stage
-//! ever kept, the cycle is refused (`frame.lockstep_needs_output`), as at the start. Neither
-//! switch allocates on the thread of the conductor.
+//! track that passes to lockstep plays its steps per image under the phase master. With no stage
+//! held, the switch is refused (`frame.lockstep_needs_output` said by the journal): the track
+//! keeps its mode, every cycle goes on, and the track takes lockstep once a stage is added.
+//! Neither switch allocates on the thread of the conductor.
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::allocations_of;
 use t3dd_base::{NanoDuration, Nanos, TrackId};
 use t3dd_frame::clock::ClockMode;
-use t3dd_frame::conductor::{MAIN_OUTPUT, codes};
+use t3dd_frame::conductor::MAIN_OUTPUT;
 use t3dd_frame::settings::FrameTimeSettings;
 use t3dd_settings::SettingType;
 
@@ -152,28 +153,50 @@ fn the_clock_mode_follows_its_setting_at_the_boundary() {
 }
 
 #[test]
-fn a_switch_to_lockstep_with_no_stage_is_refused() {
+fn a_switch_to_lockstep_with_no_stage_is_refused_then_taken_with_a_stage() {
     within(|| {
         let (mut rig, main, other) =
             two_tracks_of(&[("frame", FrameTimeSettings::DECL)], |_| {}, None);
+        let tracks = [main, other];
         let start = rig.conductor.time();
-        served(&mut rig, &[main, other], start, 0..STEPS);
+        served(&mut rig, &tracks, start, 0..STEPS);
         set_mode(&mut rig, ClockMode::Lockstep);
-        let mut refused = false;
+        // Refused for want of a stage: every cycle goes on, the tracks keep real time and play.
+        let played = rig.sim(main).clock.next_tick();
         for step in STEPS..STEPS + SWITCH_CYCLES {
-            rig.ask_service(main);
+            for &track in &tracks {
+                rig.ask_service(track);
+            }
             let now = start.saturating_add(NanoDuration(step * STEP_120));
             let cycled = rig.conductor.cycle(&rig.scheduler, &mut rig.services, now);
-            if let Err(error) = cycled {
-                assert_eq!(error.code, codes::LOCKSTEP_NEEDS_OUTPUT, "{error}");
-                refused = true;
-                break;
-            }
+            assert!(cycled.is_ok(), "the refusal fails no cycle: {cycled:?}");
             rig.wait_lots_back("the lots back");
         }
+        for track in tracks {
+            assert_eq!(
+                rig.track_clock(track).mode(),
+                ClockMode::Realtime,
+                "{track} keeps its mode without a stage"
+            );
+        }
         assert!(
-            refused,
-            "a track passed to lockstep with no stage ever kept fails the cycle"
+            rig.sim(main).clock.next_tick() > played,
+            "the main track still plays"
+        );
+        // A stage added: the tracks take the lockstep they asked.
+        let now = start.saturating_add(NanoDuration((STEPS + SWITCH_CYCLES) * STEP_120));
+        let _stage = rig.add_image_stage(MAIN_OUTPUT, STAGE_HZ, now);
+        let in_lockstep = |rig: &Rig| {
+            tracks
+                .iter()
+                .all(|&track| rig.track_clock(track).mode() == ClockMode::Lockstep)
+        };
+        let _step = cycle_until(
+            &mut rig,
+            &tracks,
+            (start, STEPS + SWITCH_CYCLES),
+            "both tracks pass to lockstep once a stage is added",
+            in_lockstep,
         );
     });
 }

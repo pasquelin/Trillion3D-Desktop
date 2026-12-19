@@ -876,8 +876,8 @@ const LOCKSTEP_FROM: u64 = 120;
 /// lot, `frame.sim.max_ticks_per_job` at most, still play in real time.
 const LOCKSTEP_SETTLE: u64 = 2;
 
-/// Fixed (test): the steps of an image in lockstep: the stage of trial has no cadence of its own
-/// (`frame.output.rate_hz` empty by default), so the rule `auto` gives one step per image.
+/// Fixed (test): the steps of an image in lockstep: the stage of trial draws at the cadence of the
+/// project, the rate of the steps, so the rule `auto` gives one step per image.
 const STEPS_PER_IMAGE: u64 = 1;
 
 /// Fixed (test): eight workers of frame, the second run of the design (§12).
@@ -920,8 +920,8 @@ impl Drop for LockstepGuard {
 /// A run of the script image by image, in real time until it passes to lockstep (a clock mode
 /// given on the command line would hold over the script), then `images` images in lockstep, on
 /// `workers`, its steps turning for times drawn from `seed`. One step per image: the run stops
-/// `images` steps after the switch.
-fn lockstep_run(images: u64, workers: &str, seed: u64) -> LockstepRun {
+/// `images` steps after the switch. `more`: arguments given after the others.
+fn lockstep_run(images: u64, workers: &str, seed: u64, more: &[&str]) -> LockstepRun {
     use p1_simulation::output_stage;
     let folder = Folder::new();
     let stop = format!(
@@ -932,11 +932,16 @@ fn lockstep_run(images: u64, workers: &str, seed: u64) -> LockstepRun {
     JITTER.store(seed, Ordering::Release);
     // The stage of the run before, if any: never read for this run.
     let before = output_stage::last_served();
-    let (engine, registry) = started(
-        &folder,
-        &PRESENT,
-        &[&stop, spawn, lifespan, SESSION_SEED, workers, SLEEP_OFF],
-    );
+    let mut arguments = vec![
+        stop.as_str(),
+        spawn,
+        lifespan,
+        SESSION_SEED,
+        workers,
+        SLEEP_OFF,
+    ];
+    arguments.extend_from_slice(more);
+    let (engine, registry) = started(&folder, &PRESENT, &arguments);
     let script = Script::parse(LOCKSTEP_SCRIPT)
         .unwrap_or_else(|error| panic!("the script image by image reads: {error}"));
     // The host gives the line of the script at its step; no fingerprint of the world, no stop
@@ -1075,8 +1080,8 @@ fn in_lockstep(run: &LockstepRun) -> Vec<(u64, u64, String)> {
 fn lockstep_output_is_a_function_of(images: u64) {
     let _alone = ENGINES.locked();
     let runs = [
-        lockstep_run(images, ONE_WORKER, JITTER_SEEDS[0]),
-        lockstep_run(images, EIGHT_WORKERS, JITTER_SEEDS[1]),
+        lockstep_run(images, ONE_WORKER, JITTER_SEEDS[0], &[]),
+        lockstep_run(images, EIGHT_WORKERS, JITTER_SEEDS[1], &[]),
     ];
     for (run, workers) in runs.iter().zip([1, 8]) {
         assert_eq!(run.track["clock_mode"], "lockstep", "{workers} workers");
@@ -1156,6 +1161,27 @@ fn lockstep_output_is_a_function_of(images: u64) {
 #[test]
 fn lockstep_output_is_a_function_of_image_number() {
     lockstep_output_is_a_function_of(LOCKSTEP_IMAGES);
+}
+
+/// Fixed (test): the cadence of the output left empty: no output, so no stage of trial.
+const NO_CADENCE: &str = "--set=frame.output.rate_hz=null";
+
+/// Fixed (test): the steps played after the line of the script when lockstep is refused.
+const REFUSED_STEPS: u64 = 120;
+
+#[test]
+fn lockstep_without_an_output_is_refused_and_the_run_goes_on() {
+    let _alone = ENGINES.locked();
+    let run = lockstep_run(REFUSED_STEPS, ONE_WORKER, JITTER_SEEDS[0], &[NO_CADENCE]);
+    // The line was taken, the run reached its last step in real time, and no stage drew.
+    assert_eq!(run.track["clock_mode"], "realtime", "{}", run.track);
+    assert!(
+        count_of(&run.track["steps_played"])
+            .is_some_and(|played| played >= LOCKSTEP_FROM + REFUSED_STEPS),
+        "the run went on: {}",
+        run.track
+    );
+    assert!(run.prints.is_empty(), "no stage of trial drew");
 }
 
 /// The script of the mode « rest then resume » of the example, as its file holds it: the main

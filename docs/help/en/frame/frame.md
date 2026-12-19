@@ -66,8 +66,9 @@ t3dd call setting.set --args '{"name": "frame.output.rate_hz", "value": "240"}'
 
 The example `p1-simulation` has an output stage without a window, `main`, served by its game
 module. Its project sets `frame.output.rate_hz` to 120. Left empty, there is no output: the
-module adds no stage, removes the stage when its cadence is emptied, and adds it back when a
-cadence is written again. Each image of the stage interpolates the
+module keeps the stage only while a cadence holds for `main`. It adds no stage without one,
+removes the stage when its cadence is emptied (for `main` alone, or for every stage), and adds
+it back when a cadence is written again. Each image of the stage interpolates the
 movers on the processor at the instant it shows, then keeps a fingerprint of the transforms it
 showed, in a ring reserved when the stage is added. Its tests compare these fingerprints.
 
@@ -102,8 +103,11 @@ example `setting.set frame.clock_mode lockstep`, or a dated line of a script. Ea
 takes the new mode at the boundary before its next group of steps: the steps of the group under
 way, `frame.sim.max_ticks_per_job` at most, end in the old mode. Nothing restarts. A
 simulation that passes to `lockstep` takes its steps per image from the phase master at once,
-and its first whole image comes one image later. A switch to `lockstep` while no output stage was ever added fails the cycle with
-`frame.lockstep_needs_output`, as a start in `lockstep` does. Under a lost external source, a
+and its first whole image comes one image later. A switch to `lockstep` while no output stage
+is held is refused: the simulation keeps its mode, the journal says why
+(`frame.lockstep_needs_output`), and the run goes on. The simulation takes `lockstep` when an
+output stage is added. A start in `lockstep` with no stage still fails. When the last stage
+leaves during `lockstep`, the simulation waits as if paused until the next one. Under a lost external source, a
 switch to `external` goes on in real time until the source beats again. `frame.status` says
 the mode each simulation runs (`clock_mode`).
 
