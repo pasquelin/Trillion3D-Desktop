@@ -584,7 +584,7 @@ pub struct RulesApplied { pub now: RuleFields, pub next_step: RuleFields,
                           pub at_graph_reload: RuleFields /* point 31 (c): the mode of authority that waits */ }
 pub struct RuleFields(/* one bit per field of EcsRules */);
 impl EcsRules { pub fn from_settings(values: &EcsSettings, facts: EcsFacts) -> Self; }
-// EcsError gains: RulesOutOfRange { setting: &'static str, value: f64, min: f64, max: f64 } (ecs.rules_out_of_range; point 33 (b))
+// EcsError gains: RulesOutOfRange { setting: &'static str, value: BoundValue, min: BoundValue, max: BoundValue } (ecs.rules_out_of_range; point 33 (b)); BoundValue { Whole(u64), Real(f64) } (point 85.14)
 //                  WindowOutOfRange { setting: &'static str, value: BoundValue, min: BoundValue, max: BoundValue }, the same code: the window a
 //                  reader of the log asks, out of the range of a request; it names the setting as point 33 (c) asks (point 34 (j))
 ```

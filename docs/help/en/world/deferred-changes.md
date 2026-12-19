@@ -169,6 +169,12 @@ error has still applied what it could: `world.last_apply_report()` says what. Th
 the systems it did not reach are never refused: they wait for the next call, or, in a step
 abandoned, their systems play them again ([When a system runs](systems.md#when-a-system-runs)).
 
+An observer of structure may change the world while it is called. What it changes is not
+observed again. If it gives the world new types (`world.rekey`), every observer learns the new
+keys through `rekeyed`, and those called after it read the records at the new keys. An observer
+that panics stops that one call: the report is already complete, and the world keeps its
+observers.
+
 A `set_ref` whose field the value does not have at the moment it is applied (an enumeration
 in another variant, a list too short) writes nothing and is counted in `refused`; the
 version of the type does not rise for it.
@@ -189,8 +195,9 @@ itself when it launches a batch of service that trims, and lets it down when tha
 back. To trim the rest of the world after these nodes, while the request is still up, call
 `world.trim_after_store_nodes(scope, &mut report)`: it does not walk the stores of columns
 again, and gives back what the nodes leave (the lists of the emptied slots, the pages of the
-keyed stores and of the links, the index, the buffers). Without the request, or where memory
-never returns to the system, it walks the stores of columns itself, as `world.trim` does.
+keyed stores and of the links, the index, the buffers). Without the request, where memory
+never returns to the system, or when a reserve or a row changed since the nodes ran, it walks
+the stores of columns itself, as `world.trim` does.
 It reads what the nodes did, not the request alone: it leaves the stores of columns to them
 only when each node ended its store in this batch. After a batch without them, or one that
 failed, it walks each store itself, once. Call it right after the batch, under the same
@@ -303,7 +310,10 @@ without a component says its count of rows with `batch.rows(section, n)`. A row 
 handle in advance (`use_reserved`) that is no longer reserved is refused and counted
 (`handles_refused`); so is a row holding a reference deeper than a path can name
 (`values_refused`), its handle given back. A loading cancelled half way gives back the
-handles it reserved with `world.cancel_creation_batch(&mut batch)`.
+handles it reserved with `world.cancel_creation_batch(&mut batch)`. A batch dropped after its
+first application and before its end gives them back too, at the next step or the next batch. The
+handles you gave to a batch that was never applied stay yours: give them back with
+`world.cancel_reserved(&handles)`.
 
 The observers of structure receive, for each application of a batch, its origin and the
 range of its births (`AppliedFrom::Batch`); an ordinary point of application is
