@@ -28,7 +28,7 @@ use std::thread::{self, Thread};
 use std::time::Instant;
 
 use t3dd_base::NanoDuration;
-use t3dd_collections::BoundedQueue;
+use t3dd_collections::{AtomicBitSet, BoundedQueue, WORD_BITS, WordOnes};
 use t3dd_frame::conductor::WakeHandle;
 use t3dd_module::ServiceRequester;
 use t3dd_tasks::{
@@ -101,15 +101,23 @@ struct ServicePlace<'w> {
 
 impl ServicePlace<'_> {
     /// Puts the thread of the caller in its cell, unless it is there still: taken out by an end,
-    /// it comes back, and never holds a second place.
+    /// it comes back, and never holds a second place. Then raises its bit, which an end looks at
+    /// before the cell: raised at each entry, since an end lowers it before it takes the thread
+    /// out, and wakes the thread it takes, which enters again.
     fn enter(&self) {
         let _ = self.thread.push(thread::current());
+        self.tools
+            .services_in
+            .raise(widen(self.place), Ordering::SeqCst);
     }
 }
 
 impl Drop for ServicePlace<'_> {
     fn drop(&mut self) {
         // The thread out before the place is free: the next wait finds its cell empty.
+        self.tools
+            .services_in
+            .lower(widen(self.place), Ordering::SeqCst);
         drop(self.thread.pop());
         // The queue holds every place: none is refused.
         let _ = self.tools.services_free.push(self.place);
@@ -134,6 +142,9 @@ struct ToolWaits {
     /// The threads that wait for the end of a service point: a cell per place, which holds the
     /// thread of the wait that has the place, until an end takes it out.
     services: Box<[BoundedQueue<Thread>]>,
+    /// The places of `services` whose cell holds a thread, a bit each: an end reads a word per 64
+    /// places, and only the cells of the waits.
+    services_in: AtomicBitSet,
     /// The ranks of the places of `services` no wait has.
     services_free: BoundedQueue<u32>,
     /// The waits for a service point refused because the box was full.
@@ -622,6 +633,7 @@ impl DeviceWatch {
                     services: (0..waiters.get())
                         .map(|_| BoundedQueue::new(NonZeroUsize::MIN))
                         .collect(),
+                    services_in: AtomicBitSet::with_capacity(places.get()),
                     services_free,
                     services_refused: AtomicU64::new(0),
                     max_ms: AtomicU32::new(wait_max_ms),
@@ -1235,8 +1247,8 @@ impl GpuDevice {
     }
 
     /// The end of a service point: raises the count of the service points, then wakes each
-    /// thread it finds in the box: one pass over its places, none when no tool waits. At the
-    /// service point only, off the image.
+    /// thread it finds in the box: one pass over the bits of its places, a word per 64, none when
+    /// no tool waits. At the service point only, off the image.
     pub(crate) fn end_service_point(&self) {
         let tools = &self.watch.shared.tools;
         #[cfg(test)]
@@ -1252,8 +1264,15 @@ impl GpuDevice {
         if tools.services_free.is_full() {
             return;
         }
-        for thread in tools.services.iter().filter_map(BoundedQueue::pop) {
-            thread.unpark();
+        for (at, word) in tools.services_in.words().iter().enumerate() {
+            // SeqCst: the bits lowered before the threads are taken out, so that a thread that
+            // enters meanwhile raises its bit for the next end, or is taken and woken here.
+            let waiting = word.take(Ordering::SeqCst);
+            for place in WordOnes::new(waiting, at * WORD_BITS) {
+                if let Some(thread) = tools.services.get(place).and_then(BoundedQueue::pop) {
+                    thread.unpark();
+                }
+            }
         }
     }
 
@@ -2466,6 +2485,48 @@ pub(crate) mod tests {
             "woken by the next end: {took:?}"
         );
         Ok(())
+    }
+
+    /// A wait holds one place and one thread in the box however many times it goes back into it,
+    /// and an end looks only at the cells of the waits: it takes out the thread of the wait once,
+    /// and leaves a cell whose bit is down alone. Faults this test is made to see: a place taken
+    /// at each entry; an end that looks at every cell of the box.
+    #[test]
+    fn a_wait_that_goes_back_holds_one_place_and_an_end_takes_it_once() {
+        let device = device(&DeviceOptions::default());
+        let tools = &device.watch.shared.tools;
+        let place = tools
+            .take_service_place()
+            .unwrap_or_else(|| panic!("a place of an empty box"));
+        for _ in 0..3 {
+            place.enter();
+            assert_eq!(threads_in_box(tools), 1, "one thread for one wait");
+        }
+        assert_eq!(
+            tools.services_free.len() + 1,
+            widen(tools.places),
+            "one place for one wait"
+        );
+        // A cell of no wait: its bit down, no end reads it.
+        let other = tools
+            .services
+            .iter()
+            .find(|cell| cell.is_empty())
+            .unwrap_or_else(|| panic!("a second place"));
+        assert!(other.push(thread::current()).is_ok());
+        device.end_service_point();
+        assert_eq!(threads_in_box(tools), 1, "the thread of the wait taken out");
+        assert!(!other.is_empty(), "the cell of no wait not looked at");
+        place.enter();
+        assert_eq!(
+            threads_in_box(tools),
+            2,
+            "the wait goes back into its place"
+        );
+        drop(place);
+        assert_eq!(threads_in_box(tools), 1, "nothing of the wait stays");
+        drop(other.pop());
+        assert!(tools.services_free.is_full());
     }
 
     /// Waits that end at their deadline one after the other, no service point between them, each

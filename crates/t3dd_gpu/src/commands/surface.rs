@@ -413,6 +413,29 @@ mod tests {
         );
     }
 
+    /// The list says the updates a display link deposited, as the realization counts them at the
+    /// last present, apart from those replaced. Faults this test is made to see: the count left
+    /// out of the words of the record, or read in the place of another.
+    #[test]
+    fn the_list_says_the_updates_the_link_deposited() {
+        use crate::retire::tests::{
+            LINK_DEPOSITS, LINK_REPLACED, SurfaceProbe, device_probing_surfaces,
+        };
+
+        let (device, _calls) =
+            device_probing_surfaces(SurfaceProbe::LinkCounted, &DeviceOptions::default());
+        let mut made = surface(&device);
+        let counted = || {
+            let line = device.surfaces.live().next().map(set::line_of);
+            line.map(|line| (line.link_deposits, line.link_replaced))
+        };
+        assert_eq!(counted(), Some((0, 0)), "nothing before a present");
+        let target = output(&device, 1);
+        let image = acquired(&mut made, &device);
+        presented(&mut made, &device, 1, target, image);
+        assert_eq!(counted(), Some((LINK_DEPOSITS, LINK_REPLACED)));
+    }
+
     /// The code of the refusal of a command.
     fn code_of<T>(answered: Result<T, CommandError>) -> Option<t3dd_base::ErrorCode> {
         answered.err().map(|error| error.code())

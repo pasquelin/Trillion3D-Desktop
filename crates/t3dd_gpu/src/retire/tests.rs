@@ -206,7 +206,15 @@ pub(crate) enum SurfaceProbe {
     /// The drop of each of its surfaces, once counted as a call, waits while `HOLD_SURFACE_DROP`
     /// is raised: a test reads what the layer holds while a native surface is still alive.
     HeldAtDrop,
+    /// Its surfaces say the counts of a display link, which the reference has not:
+    /// `LINK_DEPOSITS` updates deposited, `LINK_REPLACED` of them replaced.
+    LinkCounted,
 }
+
+/// Fixed (test): the updates deposited the surfaces of `SurfaceProbe::LinkCounted` say.
+pub(crate) const LINK_DEPOSITS: u64 = 7;
+/// Fixed (test): the updates replaced the surfaces of `SurfaceProbe::LinkCounted` say.
+pub(crate) const LINK_REPLACED: u64 = 3;
 
 /// Fixed (test): what the surfaces of `SurfaceProbe::HeldAtDrop` wait on as they drop.
 pub(crate) static HOLD_SURFACE_DROP: AtomicBool = AtomicBool::new(false);
@@ -679,7 +687,15 @@ impl SurfaceBackend for CountedSurface {
     }
     fn counters(&self) -> SurfaceCounters {
         self.called();
-        self.inner.counters()
+        let counters = self.inner.counters();
+        if self.probe == SurfaceProbe::LinkCounted {
+            return SurfaceCounters {
+                link_deposits: LINK_DEPOSITS,
+                link_replaced: LINK_REPLACED,
+                ..counters
+            };
+        }
+        counters
     }
     fn display_link(
         &mut self,
