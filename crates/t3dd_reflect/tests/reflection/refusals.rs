@@ -506,7 +506,7 @@ fn names_follow_the_rule_of_the_caller() -> Outcome {
 
 #[test]
 fn one_error_per_entry() -> Outcome {
-    // The fields of a tuple past its count: one error, however many.
+    // The fields of a tuple past its count: one error, however many, and the value stays.
     let mut shape = Shape::Empty;
     let events = [
         E::TableStart,
@@ -523,7 +523,7 @@ fn one_error_per_entry() -> Outcome {
     let errors = read_into(&mut shape, &events);
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(errors[0].error, ReflectError::TooLong);
-    assert_eq!(shape, Shape::Segment(1.0, 2.0));
+    assert_eq!(shape, Shape::Empty);
     Ok(())
 }
 

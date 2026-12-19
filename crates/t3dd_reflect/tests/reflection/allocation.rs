@@ -656,7 +656,10 @@ fn the_memory_kept_between_two_values_is_bounded() {
     let events = component_events();
     let mut stacks = ReaderStacks::keeping_at_most(MOST);
     let mut spawn = Spawn::default();
-    assert_eq!(read_reusing(&mut spawn, &events, &mut stacks, 1), 0);
+    // The second value finds a shape with data, and makes the copy that would put it back.
+    for _ in 0..2 {
+        assert_eq!(read_reusing(&mut spawn, &events, &mut stacks, 1), 0);
+    }
     let usual = stacks.kept_bytes();
     assert!(usual > 0 && usual <= MOST, "{usual} bytes kept");
     // Under the limit, the next value allocates nothing and leaves as much.

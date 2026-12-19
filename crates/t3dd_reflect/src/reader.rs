@@ -30,9 +30,10 @@
 //! value, an item of a list, a coordinate, a time code are written only once accepted (the
 //! caller may keep the right entries of a document that holds wrong ones). A time code
 //! whose format is a neighbor field is checked when its table ends, and written then; the
-//! time codes the document does not give are checked against the format it gives. A tuple too
-//! short, an array or a list refused whole is put back from a copy made before it is read; a
-//! type without a starting value cannot be copied, and its value keeps what was read.
+//! time codes the document does not give are checked against the format it gives. A tuple of
+//! another count, an enumeration of another count of keys than one or whose value is refused,
+//! an array or a list refused whole is put back from a copy made before it is read; a type
+//! without a starting value cannot be copied, and its value keeps what was read.
 //!
 //! A list starts empty and grows by its items: an item read whole is made from the value
 //! read (`Reflected::from_reflected`), any other from its starting value. An enumeration
@@ -450,8 +451,8 @@ struct Marks {
     lists: usize,
 }
 
-/// What puts a value back as it was, when the frame that reads it ends refused (a tuple too
-/// short, an event out of place).
+/// What puts a value back as it was, when the frame that reads it ends refused (a tuple of
+/// another count, an enumeration of another count of keys, an event out of place).
 enum Undo {
     Nothing,
     /// An optional value filled for the frame, or a list that grows and held nothing before
@@ -460,14 +461,15 @@ enum Undo {
         path: FieldPath,
         peel: u32,
     },
-    /// A variant changed for the frame, or whose tuple the frame reads.
-    Variant {
-        owner: FieldPath,
+    /// An enumeration whose variant had no data: selected again, without a copy.
+    Select {
+        path: FieldPath,
         peel: u32,
-        undo: VariantUndo,
+        rank: usize,
     },
-    /// A copy of the value before the frame, put back whole: a list, an array or a tuple
-    /// refused whole (too short, a length out of its bounds, an item of an array refused).
+    /// A copy of the value before the frame, put back whole: a list, an array, a tuple or an
+    /// enumeration refused whole (a length out of its bounds, an item of an array refused, the
+    /// value of a variant refused).
     Restore {
         path: FieldPath,
         peel: u32,
@@ -561,25 +563,6 @@ struct HeldName {
     start: usize,
     end: usize,
     span: TextSpan,
-}
-
-/// How a variant changed for a value is put back when that value is refused.
-enum VariantUndo {
-    Nothing,
-    /// The variant it was, without data.
-    Select(usize),
-    /// A copy of the value it was.
-    Copy(Box<dyn Reflect>),
-}
-
-impl VariantUndo {
-    /// The undo of the frame for which the variant of the enumeration at `owner` changed.
-    fn of_frame(self, owner: FieldPath, peel: u32) -> Undo {
-        match self {
-            Self::Nothing => Undo::Nothing,
-            undo => Undo::Variant { owner, peel, undo },
-        }
-    }
 }
 
 /// A scalar read and checked, not written yet.
@@ -881,15 +864,7 @@ impl ReaderStacks {
     fn discard(&mut self, undo: Undo) {
         match undo {
             Undo::Restore { copy, .. } => self.keep_spare(copy),
-            Undo::Variant { undo, .. } => self.recycle(undo),
-            Undo::Nothing | Undo::Empty { .. } => {}
-        }
-    }
-
-    /// A copy of a variant no longer needed: kept for the next one of its type.
-    fn recycle(&mut self, undo: VariantUndo) {
-        if let VariantUndo::Copy(copy) = undo {
-            self.keep_spare(copy);
+            Undo::Nothing | Undo::Empty { .. } | Undo::Select { .. } => {}
         }
     }
 
@@ -1344,7 +1319,12 @@ impl<'a> ReflectReader<'a> {
                     .and_then(|option| option.resize_items(0))
                     .ok();
             }
-            Undo::Variant { owner, peel, undo } => self.restore_variant(&owner, peel, undo),
+            Undo::Select { path, peel, rank } => {
+                // It was this variant a moment ago: selecting it again cannot be refused.
+                self.target_at(&path, peel)
+                    .and_then(|target| target.select_variant(rank))
+                    .ok();
+            }
             Undo::Restore { path, peel, copy } => {
                 // It was this value a moment ago: putting it back cannot be refused.
                 if let Ok(target) = self.target_at(&path, peel) {
@@ -1606,21 +1586,8 @@ impl<'a> ReflectReader<'a> {
         span: TextSpan,
         steps: u32,
     ) -> Result<(), ReadError> {
-        self.begin_value_undone_by(slot, event, span, steps, Undo::Nothing)
-    }
-
-    /// Begins the value `event` starts, `undo` already putting it back if refused (a variant
-    /// changed for it): the value then makes no undo of its own, which `undo` covers.
-    fn begin_value_undone_by(
-        &mut self,
-        slot: Slot,
-        event: ValueEvent<'_>,
-        span: TextSpan,
-        steps: u32,
-        undo: Undo,
-    ) -> Result<(), ReadError> {
         let mut steps = steps;
-        let mut undo = undo;
+        let mut undo = Undo::Nothing;
         match self.begin(slot, event, span, &mut steps, &mut undo) {
             Ok(Some(shape)) => {
                 self.open(shape, steps, span, undo);
@@ -1732,11 +1699,14 @@ impl<'a> ReflectReader<'a> {
                         Some(_) => Err(mismatch),
                         None => Err(bare(ReflectError::NoSuchField)),
                     },
-                    ValueEvent::TableStart => Ok(Some(Shape::Variant {
-                        desc,
-                        stage: VariantStage::Key,
-                        peel: slot.peel,
-                    })),
+                    ValueEvent::TableStart => {
+                        self.keep_whole(&slot, undo);
+                        Ok(Some(Shape::Variant {
+                            desc,
+                            stage: VariantStage::Key,
+                            peel: slot.peel,
+                        }))
+                    }
                     _ => Err(mismatch),
                 },
                 TypeKind::Opaque => self.begin_opaque(slot, event, span, undo),
@@ -1746,19 +1716,39 @@ impl<'a> ReflectReader<'a> {
     }
 
     /// Keeps in `undo` what puts back the value of `slot`, which may be refused whole: a copy
-    /// of it; a list that grows and holds nothing yet is emptied again, without a copy. None
-    /// for a value `undo` already covers, nor for an item, which leaves its list when refused,
-    /// or is put back with its array.
+    /// of it; a list that grows and holds nothing yet is emptied again, and a variant without
+    /// data selected again, without a copy. None for a value `undo` already covers, nor for an
+    /// item, which leaves its list when refused, or is put back with its array, nor for the
+    /// value of an enumeration that is put back with it.
     fn keep_whole(&mut self, slot: &Slot, undo: &mut Undo) {
-        if !matches!(undo, Undo::Nothing) || self.holder_of(self.stacks.frames.len()).is_some() {
+        let covered = !matches!(undo, Undo::Nothing)
+            || self.holder_of(self.stacks.frames.len()).is_some()
+            || self
+                .stacks
+                .frames
+                .iter()
+                .rev()
+                .take_while(|frame| matches!(frame.shape, Shape::Variant { .. }))
+                .any(|frame| !matches!(frame.undo, Undo::Nothing));
+        if covered {
             return;
         }
         let (path, peel) = (self.path, slot.peel);
-        let holds_nothing = slot.desc.value_kind == ValueKind::List { fixed: None }
-            && self.target(peel).is_ok_and(|list| list.item_count() == 0);
-        if holds_nothing {
-            *undo = Undo::Empty { path, peel };
-        } else if let Some(copy) = self.copy_at_path(slot.desc, peel) {
+        if let Ok(target) = self.target(peel) {
+            if slot.desc.value_kind == (ValueKind::List { fixed: None }) && target.item_count() == 0
+            {
+                *undo = Undo::Empty { path, peel };
+                return;
+            }
+            if let Some(rank) = target.variant_rank()
+                && let Some(variant) = slot.desc.variants.get(rank)
+                && variant.fields.is_empty()
+            {
+                *undo = Undo::Select { path, peel, rank };
+                return;
+            }
+        }
+        if let Some(copy) = self.copy_at_path(slot.desc, peel) {
             *undo = Undo::Restore { path, peel, copy };
         }
     }
@@ -2290,9 +2280,9 @@ impl<'a> ReflectReader<'a> {
         }
     }
 
-    /// Begins the value of the variant `rank`, the enumeration at the path. The variant
-    /// changes only for a value accepted: a scalar is read before, a table or a list is
-    /// checked before, any other value puts the variant back when refused.
+    /// Begins the value of the variant `rank`, the enumeration at the path. Its value refused,
+    /// the enumeration is put back whole by its own frame (`refuse_item`). A scalar is read
+    /// before the variant changes, so that its field needs no starting value.
     fn begin_variant(
         &mut self,
         top: usize,
@@ -2327,23 +2317,13 @@ impl<'a> ReflectReader<'a> {
                 (TypeKind::Struct, ValueEvent::TableStart) => self.table(variant.fields, 0),
                 _ => return self.fail(event, span, 0, mismatch),
             };
-            // The variant changes now; a tuple refused at its end puts it back. Already there,
-            // its tuple is put back too, unless what holds the enumeration covers it.
-            let uncovered = matches!(self.stacks.frames[top].undo, Undo::Nothing)
-                && self.holder_of(top).is_none();
-            let undo = match self.select_with_undo(&owner, peel, desc, current, rank) {
-                Ok(_) if !switching && uncovered && variant.kind == TypeKind::Tuple => self
-                    .variant_snapshot(&owner, peel, desc, current)
-                    .of_frame(owner, peel),
-                Ok(undo) => undo.of_frame(owner, peel),
-                Err(error) => {
-                    if let Shape::Table { seen_at, .. } = opened {
-                        self.stacks.seen.truncate(seen_at);
-                    }
-                    return self.fail(event, span, 0, bare(error));
+            if switching && let Err(error) = self.select(&owner, peel, rank) {
+                if let Shape::Table { seen_at, .. } = opened {
+                    self.stacks.seen.truncate(seen_at);
                 }
-            };
-            self.open(opened, 0, span, undo);
+                return self.fail(event, span, 0, bare(error));
+            }
+            self.open(opened, 0, span, Undo::Nothing);
             return Ok(());
         }
         let Some(field) = variant.fields.first() else {
@@ -2366,44 +2346,17 @@ impl<'a> ReflectReader<'a> {
             self.pop_steps(1);
             return result;
         }
-        let undo = match self.select_with_undo(&owner, peel, desc, current, rank) {
-            Ok(undo) => undo,
-            Err(error) => return self.fail(event, span, 0, bare(error)),
-        };
+        if switching && let Err(error) = self.select(&owner, peel, rank) {
+            return self.fail(event, span, 0, bare(error));
+        }
         self.push_step(0);
-        // The value puts the variant back if refused, at once or at the end of its frame:
-        // the whole enumeration, which covers what the value would put back itself, so that
-        // it makes no copy of its own. Without a change, an optional value it fills is its
-        // own undo.
-        self.begin_value_undone_by(slot, event, span, 1, undo.of_frame(owner, peel))
+        self.begin_value(slot, event, span, 1)
     }
 
-    /// Makes `rank` the current variant of the enumeration at `owner`, whose variant is
-    /// `current`, after a copy of it to put it back: that copy, nothing when `rank` already
-    /// is the current variant, or the error of the change, the copy then kept for the next
-    /// value of its type.
-    fn select_with_undo(
-        &mut self,
-        owner: &FieldPath,
-        peel: u32,
-        desc: &'static TypeDesc,
-        current: Option<usize>,
-        rank: usize,
-    ) -> Result<VariantUndo, ReflectError> {
-        if current == Some(rank) {
-            return Ok(VariantUndo::Nothing);
-        }
-        let undo = self.variant_snapshot(owner, peel, desc, current);
-        match self
-            .target_at(owner, peel)
+    /// Makes `rank` the current variant of the enumeration at `owner`, of starting values.
+    fn select(&mut self, owner: &FieldPath, peel: u32, rank: usize) -> Result<(), ReflectError> {
+        self.target_at(owner, peel)
             .and_then(|target| target.select_variant(rank))
-        {
-            Ok(()) => Ok(undo),
-            Err(error) => {
-                self.stacks.recycle(undo);
-                Err(error)
-            }
-        }
     }
 
     /// Makes `rank` the current variant of the enumeration at `owner`, its field made from
@@ -2431,60 +2384,6 @@ impl<'a> ReflectReader<'a> {
         })
         .and_then(|written| written)
         .map_err(refusal)
-    }
-
-    /// What puts the enumeration at `owner` back as it is, before its variant or its tuple
-    /// changes.
-    fn variant_snapshot(
-        &mut self,
-        owner: &FieldPath,
-        peel: u32,
-        desc: &'static TypeDesc,
-        current: Option<usize>,
-    ) -> VariantUndo {
-        let Some(old) = current else {
-            return VariantUndo::Nothing;
-        };
-        if desc
-            .variants
-            .get(old)
-            .is_some_and(|variant| variant.fields.is_empty())
-        {
-            return VariantUndo::Select(old);
-        }
-        // A variant with data: a copy, from the starting value of the type. A type without
-        // one cannot be copied, and keeps the new variant.
-        let Some(make) = desc.default_value else {
-            return VariantUndo::Nothing;
-        };
-        let mut copy = self.stacks.spare_or_make(desc, make);
-        let copied = match self.target_at(owner, peel) {
-            Ok(target) => copy_value(&mut *copy, &*target).is_ok(),
-            Err(_) => false,
-        };
-        if copied {
-            VariantUndo::Copy(copy)
-        } else {
-            self.stacks.keep_spare(copy);
-            VariantUndo::Nothing
-        }
-    }
-
-    /// Puts the enumeration at `owner` back as it was.
-    fn restore_variant(&mut self, owner: &FieldPath, peel: u32, undo: VariantUndo) {
-        // It was this value a moment ago: putting it back cannot be refused.
-        if let Ok(target) = self.target_at(owner, peel) {
-            match &undo {
-                VariantUndo::Nothing => {}
-                VariantUndo::Select(old) => {
-                    target.select_variant(*old).ok();
-                }
-                VariantUndo::Copy(copy) => {
-                    copy_value(target, &**copy).ok();
-                }
-            }
-        }
-        self.stacks.recycle(undo);
     }
 
     fn push_items(
@@ -2692,7 +2591,8 @@ impl<'a> ReflectReader<'a> {
                 Ok(())
             };
             let checked = self.check_timecodes(top, fields, peel, counted);
-            if short {
+            // Past its count: refused at the first field too many, once.
+            if short || overflowed {
                 self.undo_frame(top);
             }
             self.close(top);

@@ -1,8 +1,8 @@
 //! The reader against a plain model of its rule of refusal, on every combination of lists,
-//! arrays and optional values up to three deep, of time codes and of names, and of tuples
-//! among them, a wrong item at any place: a refused item leaves its list, refuses its array
-//! whole, a refused field of a tuple stays as it was, and so does a value refused whole, a
-//! tuple too short among them. The model reads a whole document at once, its format known: what
+//! arrays and optional values up to three deep, of time codes and of names, and of tuples and
+//! enumerations among them, a wrong item at any place: a refused item leaves its list, refuses
+//! its array whole, a refused field of a tuple stays as it was, and so does a value refused
+//! whole, a tuple of another count or an enumeration of more than one key among them. The model reads a whole document at once, its format known: what
 //! the reader, which meets the format last, must come to.
 
 use core::any::TypeId;
@@ -10,8 +10,8 @@ use t3dd_base::{Timecode, TimecodeFormat};
 use t3dd_collections::{NameId, intern, name_max_bytes, name_text};
 use t3dd_reflect::{
     FieldDesc, LengthRange, Reflect, ReflectError, Reflected, TimecodeFormatSource, TypeDesc,
-    TypeKind, ValueEvent as E, ValueKind, ValueVisitor, boxed_default, copy_value, value_as,
-    visit_composite,
+    TypeKind, ValueEvent as E, ValueKind, ValueVisitor, VariantDesc, boxed_default, copy_value,
+    value_as, visit_composite,
 };
 
 use crate::Outcome;
@@ -154,6 +154,87 @@ impl<T: Reflected + Default> Reflect for Two<T> {
     }
 }
 
+/// An enumeration of a variant without data, one of a `T` and one of a tuple of two.
+#[derive(Default)]
+enum Pick<T> {
+    #[default]
+    Nothing,
+    One(T),
+    Both(T, T),
+}
+
+impl<T: Reflected + Default> Pick<T> {
+    const VARIANTS: &'static [VariantDesc] = &[
+        VariantDesc::unit("nothing"),
+        VariantDesc::with_ranked("one", &[FieldDesc::of::<T>("0")]),
+        VariantDesc::with_ranked("both", Two::<T>::FIELDS),
+    ];
+}
+
+impl<T: Reflected + Default> Reflected for Pick<T> {
+    const VALUE_KIND: ValueKind = ValueKind::Composite;
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::enumeration(
+        TypeId::of::<Self>(),
+        "test.pick",
+        1,
+        Self::VARIANTS,
+        Some(boxed_default::<Self>),
+    );
+
+    fn starting() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
+impl<T: Reflected + Default> Reflect for Pick<T> {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, index: usize) -> Option<&dyn Reflect> {
+        match (self, index) {
+            (Self::One(value) | Self::Both(value, _), 0) | (Self::Both(_, value), 1) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+        match (self, index) {
+            (Self::One(value) | Self::Both(value, _), 0) | (Self::Both(_, value), 1) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+        copy_value(self, other)
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        visit_composite(self, visitor);
+    }
+
+    fn variant_rank(&self) -> Option<usize> {
+        Some(match self {
+            Self::Nothing => 0,
+            Self::One(_) => 1,
+            Self::Both(..) => 2,
+        })
+    }
+
+    fn select_variant(&mut self, rank: usize) -> Result<(), ReflectError> {
+        if self.variant_rank() == Some(rank) {
+            return Ok(());
+        }
+        *self = match rank {
+            0 => Self::Nothing,
+            1 => Self::One(T::default()),
+            2 => Self::Both(T::default(), T::default()),
+            _ => return Err(ReflectError::NoSuchField),
+        };
+        Ok(())
+    }
+}
+
 /// A document, and the value read from one: a leaf is its text.
 #[derive(Clone, Debug, PartialEq)]
 enum Tree {
@@ -161,6 +242,7 @@ enum Tree {
     Number,
     Text(&'static str),
     List(Vec<Tree>),
+    Table(Vec<(&'static str, Tree)>),
 }
 
 /// Time codes, whole, past a dropped image or malformed: no two formats admit the same.
@@ -215,22 +297,35 @@ impl Model {
             Some(Tree::List(items)) => items.get(rank),
             _ => None,
         };
-        if let (TypeKind::Tuple, Tree::List(items)) = (desc.kind, document) {
-            if items.len() < desc.fields.len() {
-                return None;
+        match desc.kind {
+            TypeKind::Tuple => return self.read_tuple(desc.fields, document, before, early),
+            TypeKind::Enum => {
+                return match document {
+                    Tree::Text("nothing") => Some(Tree::Text("nothing")),
+                    Tree::Table(entries) => {
+                        let [(key, given)] = &entries[..] else {
+                            return None;
+                        };
+                        let fields = desc.variants.get(desc.variant_rank(key)?)?.fields;
+                        // The fields of the variant there before, another one starts anew.
+                        let before = match before {
+                            Some(Tree::Table(entries)) => entries
+                                .iter()
+                                .find(|(there, _)| there == key)
+                                .map(|(_, value)| value),
+                            _ => None,
+                        };
+                        let value = match fields {
+                            [] => None,
+                            [field] => self.read(field.type_desc(), given, before, early),
+                            fields => self.read_tuple(fields, given, before, early),
+                        };
+                        value.map(|value| Tree::Table(vec![(*key, value)]))
+                    }
+                    _ => None,
+                };
             }
-            let fields = desc.fields.iter().zip(items).enumerate();
-            return Some(Tree::List(
-                fields
-                    .map(|(rank, (field, given))| {
-                        let desc = field.type_desc();
-                        self.read(desc, given, inside(rank), early)
-                            .unwrap_or_else(|| {
-                                inside(rank).map_or_else(|| start_of(desc), Tree::clone)
-                            })
-                    })
-                    .collect(),
-            ));
+            TypeKind::Struct | TypeKind::Opaque => {}
         }
         match (desc.value_kind, document, desc.item()) {
             (ValueKind::Optional, Tree::Null, _) => Some(Tree::Null),
@@ -259,6 +354,37 @@ impl Model {
             (ValueKind::Name, Tree::Text(text), _) => Some(Tree::Text(text)),
             _ => None,
         }
+    }
+
+    /// The tuple of `fields` that `document` gives: as many as the fields, or refused whole; a
+    /// field refused stays as it was.
+    fn read_tuple(
+        self,
+        fields: &[FieldDesc],
+        document: &Tree,
+        before: Option<&Tree>,
+        early: bool,
+    ) -> Option<Tree> {
+        let Tree::List(items) = document else {
+            return None;
+        };
+        if items.len() != fields.len() {
+            return None;
+        }
+        let read = fields
+            .iter()
+            .zip(items)
+            .enumerate()
+            .map(|(rank, (field, given))| {
+                let before = match before {
+                    Some(Tree::List(items)) => items.get(rank),
+                    _ => None,
+                };
+                let desc = field.type_desc();
+                self.read(desc, given, before, early)
+                    .unwrap_or_else(|| before.map_or_else(|| start_of(desc), Tree::clone))
+            });
+        Some(Tree::List(read.collect()))
     }
 
     /// Whether a list that grows, bounded and inside optional values at most, takes
@@ -309,9 +435,22 @@ fn start_of(desc: &TypeDesc) -> Tree {
 /// The value the reflection holds.
 fn tree_of(value: &dyn Reflect) -> Tree {
     let desc = value.type_desc();
+    let fields = |count: usize| {
+        let fields = (0..count).filter_map(|rank| value.field(rank));
+        Tree::List(fields.map(tree_of).collect())
+    };
     if matches!(desc.kind, TypeKind::Tuple) {
-        let fields = (0..desc.fields.len()).filter_map(|rank| value.field(rank));
-        return Tree::List(fields.map(tree_of).collect());
+        return fields(desc.fields.len());
+    }
+    if let Some(variant) = value
+        .variant_rank()
+        .and_then(|rank| desc.variants.get(rank))
+    {
+        return match (variant.fields.len(), value.field(0)) {
+            (1, Some(field)) => Tree::Table(vec![(variant.name, tree_of(field))]),
+            (0, _) => Tree::Text(variant.name),
+            (count, _) => Tree::Table(vec![(variant.name, fields(count))]),
+        };
     }
     match desc.value_kind {
         ValueKind::Optional if value.item_count() == 0 => Tree::Null,
@@ -361,6 +500,21 @@ impl Draw {
         Tree::Text(TEXTS.get(rank).copied().unwrap_or(TEXTS[0]))
     }
 
+    /// A list for `fields`, one short or one too many now and then.
+    fn ranked(&mut self, fields: &[FieldDesc]) -> Tree {
+        let count = match self.below(6) {
+            0 => fields.len() - 1,
+            1 => fields.len() + 1,
+            _ => fields.len(),
+        };
+        let last = fields.len() - 1;
+        Tree::List(
+            (0..count)
+                .map(|rank| self.document(fields[rank.min(last)].type_desc()))
+                .collect(),
+        )
+    }
+
     /// A document for `desc`, wrong now and then at any place.
     fn document(&mut self, desc: &TypeDesc) -> Tree {
         match self.below(24) {
@@ -370,19 +524,30 @@ impl Draw {
             3 => return Tree::List(vec![self.text()]),
             _ => {}
         }
-        if matches!(desc.kind, TypeKind::Tuple) {
-            // One field short or too many, now and then.
-            let count = match self.below(6) {
-                0 => desc.fields.len() - 1,
-                1 => desc.fields.len() + 1,
-                _ => desc.fields.len(),
-            };
-            let last = desc.fields.len() - 1;
-            return Tree::List(
-                (0..count)
-                    .map(|rank| self.document(desc.fields[rank.min(last)].type_desc()))
-                    .collect(),
-            );
+        match desc.kind {
+            TypeKind::Tuple => return self.ranked(desc.fields),
+            TypeKind::Enum => {
+                if self.below(5) == 0 {
+                    return Tree::Text("nothing");
+                }
+                // One key, or none, or one too many, now and then, before or after.
+                let count = match self.below(8) {
+                    0 => 0,
+                    1 | 2 => 2,
+                    _ => 1,
+                };
+                return Tree::Table(
+                    (0..count)
+                        .map(|_| match self.below(9) {
+                            0 => ("other", self.text()),
+                            1 => ("nothing", self.text()),
+                            2..5 => ("one", self.document(desc.variants[1].fields[0].type_desc())),
+                            _ => ("both", self.ranked(desc.variants[2].fields)),
+                        })
+                        .collect(),
+                );
+            }
+            TypeKind::Struct | TypeKind::Opaque => {}
         }
         match (desc.value_kind, desc.item()) {
             (ValueKind::Optional, Some(item)) => self.document(item.type_desc()),
@@ -413,6 +578,14 @@ fn push_events(document: &Tree, events: &mut Vec<E<'static>>) {
                 push_events(item, events);
             }
             events.push(E::ListEnd);
+        }
+        Tree::Table(entries) => {
+            events.push(E::TableStart);
+            for (key, value) in entries {
+                events.push(E::Key(key));
+                push_events(value, events);
+            }
+            events.push(E::TableEnd);
         }
     }
 }
@@ -537,6 +710,22 @@ fn tuples_in_every_combination_read_as_the_model() -> Outcome {
     check::<Two<Option<Names>>, false, false>(&mut draw)?;
     check::<Two<[Names; 2]>, false, false>(&mut draw)?;
     twice_around::<Two<Names>, false>(&mut draw)
+}
+
+#[test]
+fn enumerations_in_every_combination_read_as_the_model() -> Outcome {
+    type Names = Pick<Option<NameId>>;
+    let mut draw = Draw(4);
+    check::<Names, false, false>(&mut draw)?;
+    around::<Names, false>(&mut draw)?;
+    twice_around::<Names, false>(&mut draw)?;
+    // An enumeration in an enumeration or a tuple, and containers in one.
+    twice_around::<Pick<Names>, false>(&mut draw)?;
+    check::<Two<Names>, false, false>(&mut draw)?;
+    check::<Pick<Two<Names>>, false, false>(&mut draw)?;
+    check::<Pick<Vec<Names>>, false, false>(&mut draw)?;
+    check::<Pick<Option<Names>>, false, false>(&mut draw)?;
+    check::<Pick<[Names; 2]>, false, false>(&mut draw)
 }
 
 /// What reading `value` then the NTSC format leaves, with the errors.

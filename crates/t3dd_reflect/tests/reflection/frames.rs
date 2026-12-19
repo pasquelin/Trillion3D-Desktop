@@ -753,3 +753,87 @@ fn a_tuple_too_short_stays_as_it_was() {
     assert!(read_into(&mut shape, &one_field("segment", &whole)).is_empty());
     assert_eq!(shape, Shape::Segment(9.0, 8.0));
 }
+
+#[test]
+fn a_tuple_too_long_stays_as_it_was() {
+    let long = [
+        E::ListStart,
+        E::Float(9.0),
+        E::Float(8.0),
+        E::Float(7.0),
+        E::ListEnd,
+    ];
+    let given = one_field("segment", &long);
+    let before = Shape::Segment(1.0, 2.0);
+    let mut shape = before.clone();
+    let errors = read_into(&mut shape, &given);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].error, ReflectError::TooLong);
+    assert_eq!(shape, before);
+    let mut optional = Some(before.clone());
+    assert_eq!(read_into(&mut optional, &given).len(), 1);
+    assert_eq!(optional, Some(before.clone()));
+    optional = None;
+    assert_eq!(read_into(&mut optional, &given).len(), 1);
+    assert_eq!(optional, None);
+    let events = [&[E::ListStart], &given[..], &given, &[E::ListEnd]].concat();
+    let mut array = [before.clone(), before.clone()];
+    assert_eq!(read_into(&mut array, &events).len(), 2);
+    assert_eq!(array, [before.clone(), before]);
+    let mut list: Vec<Shape> = Vec::new();
+    assert_eq!(read_into(&mut list, &events).len(), 2);
+    assert_eq!(list, []);
+}
+
+#[test]
+fn an_enumeration_of_two_keys_stays_as_it_was() {
+    let circle = [E::Key("circle"), E::Float(9.0)];
+    let segment = [
+        E::Key("segment"),
+        E::ListStart,
+        E::Float(9.0),
+        E::Float(8.0),
+        E::ListEnd,
+    ];
+    let sphere = [
+        E::Key("sphere"),
+        E::TableStart,
+        E::Key("radius"),
+        E::Float(9.0),
+        E::TableEnd,
+    ];
+    let unknown = [E::Key("x"), E::Int(2)];
+    let table = |first: &[E<'static>], second: &[E<'static>]| {
+        [&[E::TableStart], first, second, &[E::TableEnd]].concat()
+    };
+    let places = [
+        Shape::Empty,
+        Shape::Circle(1.0),
+        Shape::Segment(1.0, 2.0),
+        Shape::Sphere { radius: 1.0 },
+    ];
+    for variant in [&circle[..], &segment, &sphere] {
+        for second in [&unknown[..], variant, &circle] {
+            for given in [table(variant, second), table(second, variant)] {
+                for before in &places {
+                    let mut shape = before.clone();
+                    let errors = read_into(&mut shape, &given);
+                    assert!(!errors.is_empty());
+                    assert_eq!(&shape, before, "{given:?}: {errors:?}");
+                    let mut optional = Some(before.clone());
+                    read_into(&mut optional, &given);
+                    assert_eq!(optional.as_ref(), Some(before), "{given:?}");
+                }
+                let mut empty: Option<Shape> = None;
+                read_into(&mut empty, &given);
+                assert_eq!(empty, None, "{given:?}");
+                // The item refused leaves its list, the next one stays.
+                let next = table(&circle, &[]);
+                let events = [&[E::ListStart], &given[..], &next, &[E::ListEnd]].concat();
+                let mut list: Vec<Shape> = Vec::new();
+                read_into(&mut list, &events);
+                assert_eq!(list, [Shape::Circle(9.0)], "{given:?}");
+            }
+        }
+    }
+}
