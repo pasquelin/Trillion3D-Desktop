@@ -514,6 +514,35 @@ fn a_block_taken_back_keeps_its_retired_slots_out() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn a_block_of_retired_slots_only_is_never_taken_back() -> Outcome {
+    let account = declare_account("test.pool.spent_block")?;
+    let mut pool = Pool::<u32>::new(
+        account,
+        limits(PoolLayout::Blocks, 2, 1, 2, PoolOverflow::GrowAndReport),
+    )?;
+    // Both slots of the first block retire, then the block is given back.
+    retire_one(&mut pool)?;
+    let second = pool.insert(1).map_err(|full| full.to_string())?;
+    let second = spend(&mut pool, second)?;
+    assert_eq!(pool.remove(second), Some(1));
+    assert_eq!(pool.stats().retired_slots, 2);
+    assert!(pool.release_free_blocks() > 0);
+    // A growth appends a new block: the spent one is not made again.
+    pool.insert(2).map_err(|full| full.to_string())?;
+    let stats = pool.stats();
+    assert_eq!((stats.blocks_held, stats.blocks_given_back), (1, 1));
+    assert_eq!(stats.retired_slots, 2);
+    // A pool that may no longer grow takes back its blocks given back: not the spent one,
+    // whose bytes would serve nothing.
+    let before = account.stats().reserved_bytes;
+    pool.set_limits(2, PoolOverflow::Refuse)
+        .map_err(|refused| refused.to_string())?;
+    assert_eq!(pool.stats().blocks_held, 1);
+    assert_eq!(account.stats().reserved_bytes, before);
+    Ok(())
+}
+
 /// Brings the occupant of `handle` to the last generation, in either layout.
 fn spend<T>(pool: &mut Pool<T>, handle: RawHandle) -> Outcome<RawHandle> {
     let spent = match &mut pool.storage {
