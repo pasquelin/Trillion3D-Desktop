@@ -755,13 +755,19 @@ impl Envelope {
     /// it never allocates nor frees. The key of request of the call, which both answers carry,
     /// is copied into the room of a key of the spare (`KeptBoxes::key`). A spare of the same
     /// command gives its boxes, whole, to this envelope, whose own the call emptied, and takes
-    /// those: both come back whole. Boxes of another command stay as they are: the give back
-    /// of its end empties them, on the thread of the caller (`KeptBoxes::of`).
+    /// those: both come back whole, each with a room of a key (the room of this envelope stays
+    /// here, the end brings the spare's back in its key). Boxes of another command stay as they
+    /// are: the give back of its end empties them, on the thread of the caller (`KeptBoxes::of`).
     pub(crate) fn hand_over_into(&mut self, mut into: Box<Envelope>) -> Box<Envelope> {
         let mut kept = into.kept.take();
         let request_key = self.key_into(kept.as_deref_mut());
         if into.command.is_some() && into.command == self.command {
             core::mem::swap(&mut kept, &mut self.kept);
+            // The room of a key of this envelope stays here: without it, this answer comes back
+            // with none and the end with two, one freed and one made again at each call held.
+            if let (Some(here), Some(there)) = (self.kept.as_deref_mut(), kept.as_deref_mut()) {
+                core::mem::swap(&mut here.key, &mut there.key);
+            }
         }
         *into = self.handed(request_key);
         into.kept = kept;
@@ -2225,6 +2231,33 @@ mod tests {
         assert_eq!(
             envelope.measure_json(&registry, u64::MAX),
             JsonMeasure::Unwritable
+        );
+        Ok(())
+    }
+
+    /// A call held with a key, of the command of its spare: the boundary hands it over, and
+    /// each answer keeps a room of a key, the pending in its kept boxes, the end in its key.
+    /// Neither comes back without one, which its next spare would make again.
+    #[test]
+    fn a_handed_call_of_the_spare_s_command_leaves_a_room_of_a_key_to_each_answer() -> Outcome {
+        let room = usize::try_from(crate::gate::REQUEST_KEY_MAX_BYTES)?;
+        let command = Some(CommandId(3));
+        let mut call = measured("a", 1.0);
+        call.command = command;
+        call.ready_key_room();
+        let mut spare = Box::new(Envelope::spare());
+        spare.make_spare(command);
+        let end = call.hand_over_into(spare);
+        assert_eq!(end.request_key.as_deref(), Some("measured"));
+        assert!(
+            end.request_key
+                .as_ref()
+                .is_some_and(|key| key.capacity() >= room)
+        );
+        let kept_here = call.kept.as_deref().ok_or("the boxes of the pending")?;
+        assert!(
+            kept_here.key.capacity() >= room,
+            "the pending lost its room of a key"
         );
         Ok(())
     }
