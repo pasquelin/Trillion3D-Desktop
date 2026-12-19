@@ -20,10 +20,10 @@ use crate::compose::overrides::{
 };
 use crate::document::values::{Level, ValueReader};
 use crate::document::walk::{each_handle_at, renumber as renumber_references, renumber_held};
-use crate::document::{Document, DocumentKey, ObjectSlot};
+use crate::document::{Document, DocumentKey, ObjectSlot, range_after};
 use crate::format::syntax::scalars::{push_ascii, write_key};
 use crate::format::syntax::{SourceTree, TableKind};
-use crate::format::{ComponentWriter, EntityIds, Remarks};
+use crate::format::{ComponentWriter, EntityIds, Remarks, SceneError};
 use crate::identity::derived_id;
 
 /// The generation of the numbers an identity table of the resolution refers by.
@@ -1230,14 +1230,15 @@ impl Resolution {
             .unwrap_or_default()
     }
 
-    /// Stores a text; its span.
-    pub(crate) fn store(&mut self, text: &str) -> Span {
-        let start = t3dd_base::saturated_u32(self.texts.len());
+    /// Stores a text; its span. Refused (`FileTooLarge`) when the texts of the resolution, which
+    /// come from every document it reads, would end past their 32-bit offsets.
+    pub(crate) fn store(&mut self, text: &str) -> Result<Span, SceneError> {
+        let range = range_after(self.texts.len(), text.len()).ok_or(SceneError::FileTooLarge)?;
         self.texts.push_str(text);
-        Span {
-            start,
-            end: t3dd_base::saturated_u32(self.texts.len()),
-        }
+        Ok(Span {
+            start: range.start,
+            end: range.start + range.len,
+        })
     }
 
     pub(crate) fn view(&self, at: u32) -> Option<OverrideView<'_>> {

@@ -13,8 +13,8 @@
 
 use crate::document::Document;
 use crate::document::store::{
-    CommentEntry, KeptEntry, NONE, ObjectAux, TextRange, UnknownEntry, Waste, flag, slice,
-    slice_mut, text_in,
+    CommentEntry, KeptEntry, NONE, ObjectAux, TextRange, UnknownEntry, Waste, flag, range_after,
+    slice, slice_mut, text_in,
 };
 use crate::document::syntax_copy::copy_object;
 use crate::format::syntax::value::to_u32;
@@ -365,9 +365,38 @@ impl Document {
         }
     }
 
+    /// The bytes the texts take once built again, each object with its own: more than now when
+    /// copies share theirs with their source.
+    pub(crate) fn texts_apart(&self) -> usize {
+        let mut bytes = 0_usize;
+        let mut add = |len: usize| bytes = bytes.saturating_add(len);
+        for record in self.records.iter().filter(|record| record.has(flag::LIVE)) {
+            add(record.name.len as usize);
+            add(record.order.len as usize);
+        }
+        for aux in self.aux.iter().filter(|aux| aux.owner != NONE) {
+            add(aux.source_key.map_or(0, |key| key.len as usize));
+            add(texts_of(slice(&self.kept, aux.kept)));
+            add(texts_of(slice(&self.unknown, aux.unknown)));
+            add(texts_of(slice(&self.comments, aux.comments)));
+        }
+        for loose in &self.loose {
+            add(texts_of(core::slice::from_ref(&loose.block)));
+        }
+        for comment in &self.tail {
+            add(comment.len as usize);
+        }
+        bytes
+    }
+
     /// The texts of the live objects, of the blocks kept outside any object and of the end of
     /// the file. Each object has its own texts again.
     fn compact_texts(&mut self) {
+        // Texts too many to be told apart stay shared, and their dead room with them: their
+        // offsets would pass 32 bits. Without a sharing, the texts only get shorter.
+        if self.waste.shared && range_after(0, self.texts_apart()).is_none() {
+            return;
+        }
         let mut texts = core::mem::take(&mut self.work.spare_texts);
         texts.clear();
         let Self {

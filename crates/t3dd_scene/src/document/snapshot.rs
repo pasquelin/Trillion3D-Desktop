@@ -1414,6 +1414,8 @@ fn copied_record(
             source_key,
         });
     }
+    // The copy shares no text between objects: it can hold more than the document it is of.
+    to.texts_fit(0)?;
     Ok(Some(copy))
 }
 

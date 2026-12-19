@@ -19,7 +19,7 @@ use crate::document::head_edit::{held, tree_bytes};
 use crate::document::read::dangling_field;
 use crate::document::store::{
     CommentEntry, Document, KeptEntry, Link, NONE, ObjectAux, ObjectSlot, References, TextRange,
-    UNKNOWN, UnknownEntry, append, empty_map, flag, slice, text_in,
+    UNKNOWN, UnknownEntry, append, empty_map, flag, range_after, slice, text_in,
 };
 use crate::document::syntax_copy::copy_object;
 use crate::document::walk::each_held_handle;
@@ -463,6 +463,9 @@ impl Document {
             }
             removed.objects.push(object);
         }
+        // Copies share their texts in the document, never here: refused before anything is
+        // removed when they do not hold.
+        range_after(0, removed.texts.len()).ok_or(DocumentError::TextsFull)?;
         self.dangling_to(removed);
         Ok(())
     }

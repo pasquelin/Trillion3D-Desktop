@@ -28,7 +28,7 @@ use crate::compose::resolution::{
 use crate::document::{Document, DocumentKey, ObjectSlot, OverrideTable};
 use crate::format::syntax::read::{VERSION_SEPARATOR, component_key};
 use crate::format::syntax::{DocumentClass, DocumentFormat, LoadMode};
-use crate::format::{ReadContext, ReadReport, RecordReader, SourceSpot};
+use crate::format::{ReadContext, ReadReport, RecordReader, SceneError, SourceSpot};
 use crate::index::codes as index_codes;
 use crate::migrate::MigrationRegistry;
 use crate::settings::{SceneCompositionSettings, SceneDocumentSettings, SettingOutOfRange};
@@ -2428,7 +2428,8 @@ impl<'a> Walk<'_, 'a> {
                         .find(|&(found, _)| found == key)
                         .and_then(|(_, hint)| hint)
                 })
-                .map(|hint| self.out.store(hint));
+                .map(|hint| self.out.store(hint))
+                .transpose()?;
             self.out.missing.push(MissingEntry {
                 kind: LinkKind::Include,
                 document: key,
@@ -2493,7 +2494,7 @@ impl<'a> Walk<'_, 'a> {
             source_missing: found.is_none(),
         };
         for (index, table) in document.overrides(slot).enumerate() {
-            self.add_override(table, to_index(index), place);
+            self.add_override(table, to_index(index), place)?;
         }
         match (found, source_index) {
             (Some(found), Some(source_index)) => {
@@ -2506,7 +2507,7 @@ impl<'a> Walk<'_, 'a> {
                                 ..place
                             };
                             for (index, table) in tables.enumerate() {
-                                self.add_override(table, to_index(index), place);
+                                self.add_override(table, to_index(index), place)?;
                             }
                         }
                         None => {
@@ -2530,7 +2531,7 @@ impl<'a> Walk<'_, 'a> {
                 });
             }
             _ => {
-                let hint = link.hint.map(|hint| self.out.store(hint));
+                let hint = link.hint.map(|hint| self.out.store(hint)).transpose()?;
                 let instance = self.out.objects.get(object as usize).map(|entry| entry.id);
                 self.out.missing.push(MissingEntry {
                     kind: LinkKind::Instance,
@@ -2546,7 +2547,12 @@ impl<'a> Walk<'_, 'a> {
 
     /// Records the override `table`, at `place`: aimed at its target, or kept as it cannot
     /// apply.
-    fn add_override(&mut self, table: OverrideTable<'_>, index: u32, place: OverridePlace) {
+    fn add_override(
+        &mut self,
+        table: OverrideTable<'_>,
+        index: u32,
+        place: OverridePlace,
+    ) -> Result<(), ComposeError> {
         let OverridePlace {
             owner,
             document,
@@ -2586,10 +2592,10 @@ impl<'a> Walk<'_, 'a> {
             level: chain.1 - chain.0,
             variant,
             target_id,
-            target: self.store_option(texts.target),
-            component: self.store_option(texts.component),
-            field: self.store_option(texts.field),
-            value: self.store_option(texts.value),
+            target: self.store_option(texts.target)?,
+            component: self.store_option(texts.component)?,
+            field: self.store_option(texts.field)?,
+            value: self.store_option(texts.value)?,
             kind: texts.kind.unwrap_or(OverrideKind::Field),
             state,
             key: None,
@@ -2600,10 +2606,11 @@ impl<'a> Walk<'_, 'a> {
             parent,
         };
         self.out.overrides.push(entry);
+        Ok(())
     }
 
-    fn store_option(&mut self, text: Option<&str>) -> Span {
-        text.map_or(Span::default(), |text| self.out.store(text))
+    fn store_option(&mut self, text: Option<&str>) -> Result<Span, SceneError> {
+        text.map_or(Ok(Span::default()), |text| self.out.store(text))
     }
 
     fn push_scope(&mut self, scope: Scope) {

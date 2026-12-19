@@ -2145,6 +2145,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_room_of_the_texts_told_apart_is_known_before_they_are() -> Outcome {
+        let (mut document, _, _) = copied()?;
+        let (shared, apart) = (document.texts.len(), document.texts_apart());
+        document.compact();
+        assert_eq!(document.texts.len(), apart);
+        assert!(
+            apart > shared,
+            "{apart} against {shared}: the copy shared texts"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_text_that_would_end_past_4_gib_is_refused() {
         let last = u32::MAX as usize;
         let held = crate::document::store::range_after(last - 1, 1);
