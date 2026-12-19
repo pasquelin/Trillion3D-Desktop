@@ -8,7 +8,7 @@
 | **Specs d'entrée** | `docs/specs/000-etudes/012-render-graph/etude-reference.md` (relue en entier le 2026-12-11) ; pour ce qu'elles demandent à ce système : `docs/specs/000-etudes/010-gpu/etude-reference.md`, `docs/specs/000-etudes/011-affichage-a-l-ecran-et-latence/etude-reference.md`, `docs/specs/000-etudes/013-shaders-et-pipelines/etude-reference.md` |
 | **Études d'entrée** | `docs/specs/000-etudes/013-shaders-et-pipelines/etudes/etude-gpu-shaders.md` (R2, R3, R4, §2.2 à §2.4) ; `etude-affichage-latence.md` (verrou de la caméra, reprojection) ; `etude-effets-visuels.md` (horodatages par effet, T-EFX-24) ; `etude-export-web.md` (chemin 2) ; `trillion3d-niveaux-de-rendu.md` (résolution par seizièmes) |
 | **Crates concernées** | `t3dd_render_graph` (couche 2 ; bibliothèque et module `render_graph`) ; par demande à leurs designs : `t3dd_present`, `t3dd_frame`, `t3dd_gpu` |
-| **Designs dont celui-ci dépend** | `gpu.md` (VALIDÉ, avec ses amendements, en particulier 10, 20, 21, 47 et 48), `presentation.md` (VALIDÉ, §3.11, §13.6, amendements 23 à 27), `frame.md` (VALIDÉ, §3.6, §3.16, amendements 36 et 39), `ordonnanceur.md` (VALIDÉ, §3.5, §3.7, §4), `core.md`, `reglages.md`, `commandes.md` |
+| **Designs dont celui-ci dépend** | `gpu.md` (VALIDÉ, avec ses amendements, en particulier 10, 20, 21, 47 et 48), `presentation.md` (VALIDÉ, §3.11, §13.6, amendements 23 à 27), `frame.md` (VALIDÉ, §3.6, §3.16, `002-boucle-d-image` A36 et `002-boucle-d-image` A39), `ordonnanceur.md` (VALIDÉ, §3.5, §3.7, §4), `core.md`, `reglages.md`, `commandes.md` |
 
 
 ## Parties du document
@@ -192,8 +192,8 @@ bien n'est pas recevable : rien ici ne baisse la qualité.
 | enregistrer en tâches parallèles, garder, poser `NativeEncodeTask` et `SubmitTask`, découper une passe longue, sauter et dire une passe dont la bande est refusée | §3.5, §3.13 |
 | portée de temps et marqueur par passe ; « rayons et mesh dans un même pipeline » lu | §3.15 ; §3.11 (une chaîne ne mêle pas ce que la capacité refuse) |
 | seuil de C-5 côté graphe | §12 |
-| l'appareil par la porte de l'image, prêt et reprise autour de l'encodage et de la soumission, une image à la fois par appareil | §3.5 (§15.46 de `gpu.md` : `ImageAccess`, `ImageTapesSlot`, `LendTapesTask`, `TakeBackTapesTask` ; le groupe d'images de `frame.md` amendement 39) |
-| (amendement 47 ligne 4 (c)) « un graphe qui enregistre en parallèle fait enregistrer ses passes dans leurs propres bandes, puis un seul nœud exclusif les ajoute à la liste dans l'ordre de soumission » | §3.5 : `GatherTapesTask` |
+| l'appareil par la porte de l'image, prêt et reprise autour de l'encodage et de la soumission, une image à la fois par appareil | §3.5 (§15.46 de `gpu.md` : `ImageAccess`, `ImageTapesSlot`, `LendTapesTask`, `TakeBackTapesTask` ; le groupe d'images de `002-boucle-d-image` A39) |
+| (`002-boucle-d-image` A47 ligne 4 (c)) « un graphe qui enregistre en parallèle fait enregistrer ses passes dans leurs propres bandes, puis un seul nœud exclusif les ajoute à la liste dans l'ordre de soumission » | §3.5 : `GatherTapesTask` |
 
 ### Ce que `presentation.md` §13.6 demande à ce design
 
@@ -203,7 +203,7 @@ bien n'est pas recevable : rien ici ne baisse la qualité.
 | nœud du verrou juste avant `SubmitTask`, nœud de l'avis juste après | §3.5 : `OutputHooks::before_submit` et `after_submit` |
 | la marge de bord de la reprojection agrandit l'image rendue | §3.9 : l'étendue rendue d'une sortie est l'étendue de la surface agrandie de `present.reprojection.guard_band_permille` de chaque côté quand la reprojection est allumée |
 
-### Ce que `frame.md` amendement 39 point 16 laisse à ce design
+### Ce que `002-boucle-d-image` A39.16 laisse à ce design
 
 Le remplacement en place du graphe d'un étage « n'est pas écrit ici […] ; ce lot-là l'ajoute au
 tableau, par la même file (une troisième sorte de demande), et le dit ». **Réponse** : §3.7, demande

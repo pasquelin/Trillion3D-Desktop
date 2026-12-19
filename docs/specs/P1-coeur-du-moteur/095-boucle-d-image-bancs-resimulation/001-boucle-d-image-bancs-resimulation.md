@@ -9,7 +9,7 @@
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
 - **Id** : `frame-L10`
-- **Contenu** : **DEC-136** : bancs `bench/resimulation`, `bench/session-solo` (« accord » entre le build solo et le build multijoueur, « porte », « pas », « binaire ») ; **2026-11-29** : la règle des modules hors de la piste principale est `frame.md` amendement 20 point 185 et `core.md` amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](../001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 74 (et non plus `frame.md` point 144)
+- **Contenu** : **DEC-136** : bancs `bench/resimulation`, `bench/session-solo` (« accord » entre le build solo et le build multijoueur, « porte », « pas », « binaire ») ; **2026-11-29** : la règle des modules hors de la piste principale est `002-boucle-d-image` A20.185 et `core.md` amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](../001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 74 (et non plus `frame.md` point 144)
 - **Fichiers possédés** : `bench/resimulation/**`, `bench/session-solo/**`
 - **Dépend de** : `frame-L9` ; `frame-L7` ; `core-L7b` ; `ecs-L8` ; `scene-L7`
 - **Critère de fin** : cibles de `frame.md` §3.15 publiées ; accord tenu ; coût du solo dans le bruit ; aucun symbole témoin des options dans le build solo

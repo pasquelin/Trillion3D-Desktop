@@ -56,8 +56,7 @@ lancés dans deux ordres).
 bibliothèque Metal compilée par l'outil d'Apple.
 
 **Signature, clé, recherche de `slangc` : une seule écriture, partagée avec l'outillage (G1, G2, M2).**
-L'outillage du dépôt scelle déjà les shaders d'essai (`dev.test_shaders.generate`, `workspace.md`
-amendements 49 et 50, dans `xtask/src/test_shaders.rs`) : il tire la clé de développement de la
+L'outillage du dépôt scelle déjà les shaders d'essai (`dev.test_shaders.generate`, `008-modules-et-compilation/amendements/048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle.md` et `008-modules-et-compilation/amendements/049-ce-que-le-lot-outils-sceau-essai-a-trouve-en-codant-le-15-68.md`, dans `xtask/src/test_shaders.rs`) : il tire la clé de développement de la
 machine, écrit la table, signe, lit `// t3dd-needs:` et cherche `slangc`. Ce design ne réécrit rien de
 cela : **`shader-build-L1` déplace ces écritures dans `t3dd_shader_build`, sous son option `signing`, et
 l'outillage les appelle** ; la forme de la table va, elle, dans `t3dd_shader_package`, sous son option
@@ -65,7 +64,7 @@ l'outillage les appelle** ; la forme de la table va, elle, dans `t3dd_shader_pac
 
 | Ce qui est partagé | Où il vit après `shader-build-L1` | D'où il vient | Ce qu'il fait |
 |--------------------|-----------------------------------|---------------|---------------|
-| la clé de développement de la machine | `t3dd_shader_build::signing::machine_key`, `development_public_key` | `machine_key`, `development_public_key`, `seed_path`, `read_seed`, `publish_seed` et leurs aides de `xtask/src/test_shaders.rs` | lit, ou tire une fois, la graine `t3dd/dev-shader-key/seed` sous le dossier de données de la personne (`os.user_data_dir`, `t3dd_user_folders`) ; `create_new` puis lien dur, droits `0700` et `0600`, refus d'une clé aux droits larges : **le même comportement** que l'amendement 49 point 3 et l'amendement 50 points 2 et 13 ; seul le type d'erreur change (`SigningError`, au lieu de l'erreur de l'outillage) |
+| la clé de développement de la machine | `t3dd_shader_build::signing::machine_key`, `development_public_key` | `machine_key`, `development_public_key`, `seed_path`, `read_seed`, `publish_seed` et leurs aides de `xtask/src/test_shaders.rs` | lit, ou tire une fois, la graine `t3dd/dev-shader-key/seed` sous le dossier de données de la personne (`os.user_data_dir`, `t3dd_user_folders`) ; `create_new` puis lien dur, droits `0700` et `0600`, refus d'une clé aux droits larges : **le même comportement** que `008-modules-et-compilation/amendements/048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle.md` point 3 et `008-modules-et-compilation/amendements/049-ce-que-le-lot-outils-sceau-essai-a-trouve-en-codant-le-15-68.md` points 2 et 13 ; seul le type d'erreur change (`SigningError`, au lieu de l'erreur de l'outillage) |
 | la signature | `t3dd_shader_build::signing::sign` | `sign` de l'outillage | Ed25519 de `ed25519-compact`, sans bruit (RFC 8032) |
 | la forme de la table | `t3dd_gpu_words::write_seal_table` (option `write`), version de la forme : constante privée du module `seal` | l'outillage (`xtask`) l'appelle | §3.10 ; refus par `Err` avec le compte |
 | la lecture de `// t3dd-needs:` | `t3dd_shader_build::signing::needs_of` | `needs_of` de l'outillage | §3.4 |
@@ -77,7 +76,7 @@ l'outillage les appelle** ; la forme de la table va, elle, dans `t3dd_shader_pac
 `metallib`, et `-v`), l'empreinte `made-from`, le verrou, la mise en place, `shell_exports` et sa
 citation pour un shell (`bench_runner::quote`, la seule citation du dépôt, dans
 `bench/shared/src/lib.rs`, que rien ne déplace), et **la forme en dossier du paquet d'essai**
-(`<nom>.metallib` par source, `table`, `signature`, `made-from`, amendement 50 point 5), **inchangée** :
+(`<nom>.metallib` par source, `table`, `signature`, `made-from`, `008-modules-et-compilation/amendements/049-ce-que-le-lot-outils-sceau-essai-a-trouve-en-codant-le-15-68.md` point 5), **inchangée** :
 les essais scellés de `metal-pont-dessin` (et de `metal-dessin`) la lisent par `T3DD_TEST_SHADERS`, et
 rien ne les oblige à lire le format `rkyv`. **Les fichiers de l'outillage que touche `shader-build-L1`** :
 `xtask/src/test_shaders.rs` (les fonctions déplacées remplacées par des appels), `xtask/Cargo.toml`
@@ -112,7 +111,7 @@ paire (`gpu.md` amendement [`061-le-dessin-sous-metal-en-premier-deux-lots-court
 droits exigés) ; vide, une préparation de livraison est refusée (`shader_build.release_key_missing`),
 jamais signée par la clé de développement. `BuildRequest` ne porte aucun chemin de clé : la clé suit le
 profil. `dev.shipped_build.check` refuse déjà un jeu livré qui ferait confiance à la clé de
-développement (amendement 49 point 7). **`shader_build.key.create`** (§9) lit ou tire la clé de la
+développement (`008-modules-et-compilation/amendements/048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle.md` point 7). **`shader_build.key.create`** (§9) lit ou tire la clé de la
 machine par `machine_key`, la même fonction que l'outillage : jamais une seconde graine, jamais un
 remplacement.
 
@@ -133,7 +132,7 @@ la clé publique posée ; classe `external` (elle lance un programme) ; destruct
 L'enfant tourne au premier plan, ses sorties sur celles de la commande ; un arrêt de la commande
 l'arrête avec son arbre, par `t3dd_process_transport`. Rien n'entre dans `.cargo/config.toml` (la clé y
 serait donnée aussi au livré) ; comme la clé est celle des étapes de `tools/check.sh`, un lancement
-après le contrôle ne reconstruit pas la frontière (amendement 50 point 8). Sans elle, un `cargo run`
+après le contrôle ne reconstruit pas la frontière (`008-modules-et-compilation/amendements/049-ce-que-le-lot-outils-sceau-essai-a-trouve-en-codant-le-15-68.md` point 8). Sans elle, un `cargo run`
 nu ne crée aucun pipeline et le dit (`gpu.md` amendement [`061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md) ligne 16 (b)). Le service du rechargement
 signe par la même clé : l'éditeur ainsi lancé accepte ses paquets. **État de l'art du choix** : c'est
 la pratique des chaînes qui signent en développement. Android Studio, à la première exécution,
@@ -144,7 +143,7 @@ lu le 2026-12-14) : une clé par machine, tirée une fois, posée par l'outil qu
 Apple fait de même avec un certificat de développement par machine (`workspace.md` amendement [`048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle`](../../P1-coeur-du-moteur/008-modules-et-compilation/amendements/048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle.md)
 point 11). Notre forme ajoute ce qu'aucune des deux ne dit : la clé n'est jamais dans un fichier de
 configuration du projet ni dans l'environnement du terminal, seulement dans celui du programme lancé.
-**Demandes** (§13.6) : à `workspace.md`, la commande et le remplacement de la phrase de l'amendement 49
+**Demandes** (§13.6) : à `workspace.md`, la commande et le remplacement de la phrase de `008-modules-et-compilation/amendements/048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle.md`
 point 8 ; à `gpu.md`, une note jumelle à son amendement 62 ligne 16 (b).
 
 **Ce que Slang offre de plus, à mesurer** : la spécialisation à l'édition de liens et les modules

@@ -111,7 +111,7 @@ au §13.1 et EX-32 reste « en partie ».
 3. La fenêtre Réglages a son design, `editeur-reglages.md`, accordé avec celui-ci : sa validation et celle
    de sa demande A (la source « Global » dans `reglages.md`, une septième source) vous reviennent avec lui ;
    répondu le 2026-12-03 (« Je valide », et pour la demande A « Oui, ajoute-le ») ; la demande A est écrite
-   dans `reglages.md`, amendement 26, en brouillon jusqu'à sa validation par l'agent qui conduit (DEC-233).
+   dans `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, en brouillon jusqu'à sa validation par l'agent qui conduit (DEC-233).
 
 ### 13.5 Ce que ce design demande aux autres designs
 

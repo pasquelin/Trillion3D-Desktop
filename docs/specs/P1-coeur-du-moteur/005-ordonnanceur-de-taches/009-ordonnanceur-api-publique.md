@@ -45,7 +45,7 @@ impl Scheduler {
     pub fn release_graph_slot(&self, slot: GraphSlot) -> Result<(), TaskError>; // a removed track's graphs; generation bumped
     pub fn compile_graph(&self, spec: GraphSpec) -> Result<CompiledGraph, GraphError>;      // time 1: background work, no world; allocates
     pub fn install_graph(&self, slot: GraphSlot, graph: BoundGraph) -> Result<(), TaskError>; // time 3: step graph by node S6; service graph by the conductor, between two lots of the track
-    pub fn attach_current_thread(&self, role: AttachedRole, occupancy: CoreOccupancy) -> Result<AttachedThread, TaskError>; // refused at once from a task (task.wait_inside_task) or on a worker outside a task (task.wait_on_worker): amendment 32
+    pub fn attach_current_thread(&self, role: AttachedRole, occupancy: CoreOccupancy) -> Result<AttachedThread, TaskError>; // refused at once from a task (task.wait_inside_task) or on a worker outside a task (task.wait_on_worker): `002-boucle-d-image` A32
     pub fn spawn_dedicated(&self, spec: DedicatedSpec,
                            body: Box<dyn FnOnce(&DedicatedContext) + Send>) -> Result<DedicatedThread, TaskError>;
     pub fn spawn_fixed(&self, kind: &'static TaskKind, payload: TaskPayload, band: Band) -> Result<(), TaskError>;
@@ -56,7 +56,7 @@ impl Scheduler {
     pub fn signal_milestone(&self, milestone: MilestoneRef);
     pub fn job_runner(&self) -> JobRunner;                                   // implements commandes.md's BackgroundRunner
     pub fn status(&self) -> SchedulerStatus;                                 // read by task.* commands, never in a frame
-    pub fn stop(self) -> StopReport;                                     // also the drop of the last Arc; from a task or a worker it waits for no worker (amendment 34)
+    pub fn stop(self) -> StopReport;                                     // also the drop of the last Arc; from a task or a worker it waits for no worker (`002-boucle-d-image` A34)
     pub fn stop_here(&self) -> StopReport;                               // the host's stop, whatever other handles live; waits as stop does (amendment 34 point 20)
 }
 pub struct AttachedThread; // !Send: belongs to the thread that attached
@@ -138,7 +138,7 @@ impl<T: Send> BlockOutput<T> {
     pub fn with_capacity(cases: u32, make: impl FnMut() -> T) -> Self;     // anyone, off-frame (a node, or the world in its shared storage)
     pub fn begin(&self, cases: u32) -> Result<(), OutputError>;            // at a barrier; NeedsGrowth, or task.output_busy
     pub fn grow(&mut self, cases: u32, make: impl FnMut() -> T);           // allocation, counted out of steady state
-    pub fn room(&self) -> usize;   // the bytes its cases hold, each alone on its line: what its owner counts its memory by (frame.md amendment 21 point 12 (c))
+    pub fn room(&self) -> usize;   // the bytes its cases hold, each alone on its line: what its owner counts its memory by (`002-boucle-d-image` A21.12 (c))
     pub fn write<R>(&self, block: u32, f: impl FnOnce(&mut T) -> R) -> Result<R, OutputError>;
     pub fn read_in_order(&self) -> impl Iterator<Item = BlockCase<'_, T>>;
 }

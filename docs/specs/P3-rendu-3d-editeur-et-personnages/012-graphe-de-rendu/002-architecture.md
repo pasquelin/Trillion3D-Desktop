@@ -110,7 +110,7 @@ chaque nœud après le précédent sauf le nœud d'enregistrement, qui est paral
 
 | Rang | Nœud | Sorte | Écrit par | Ce qu'il fait |
 |:---:|------|-------|-----------|---------------|
-| 1 | tête de `present` (`OutputHooks::head`) | exclusif | `present` | `ImageInput::apply_settings()` d'abord (`frame.md` amendement 7 point 4), ce que `present` fait aujourd'hui à sa racine |
+| 1 | tête de `present` (`OutputHooks::head`) | exclusif | `present` | `ImageInput::apply_settings()` d'abord (`002-boucle-d-image` A7.4), ce que `present` fait aujourd'hui à sa racine |
 | 2 | `PlanImageTask` | exclusif | ce design | entre par la porte de l'image ; `claim_image_cases(region)` puis `reserve_frame_pools` (refus : `EndRun`, l'image est perdue, comptée, `gpu.pool_exhausted` dit) ; lit l'état des importations d'allocation propre ; calcule les empreintes et les versions (§3.13) ; décide, passe par passe, **enregistrer**, **reprendre la bande gardée** ou **sauter** ; ouvre la **bande de tête** de l'image (`begin_copy`, aucun accès déclaré), y prend par `upload` la tranche des **blocs de l'image** et y écrit ceux qui sont dus (§3.16) ; cette bande part la première ; remplit le plan du nœud suivant |
 | 3 | `RecordPassesTask` | parallèle (`FrameTask`) | ce design | un bloc par unité à enregistrer (§3.13) ; chaque bloc ouvre un `PassRecorder` avec l'en-tête compilé de sa passe, pose les coupures compilées de sa frontière, appelle `PassRecord::record`, ferme, garde si la passe se garde ; écrit sa bande dans sa case d'un `BlockOutput` réservé |
 | 4 | `GatherTapesTask` | exclusif | ce design | prend la liste de la case des bandes par `ImageTapesSlot::take_for_new_image` (premier nœud de l'image qui la touche, `gpu.md` amendement [`047-ce-que-le-code-de-gpu-porte-image-a-appris-de-15-46`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/047-ce-que-le-code-de-gpu-porte-image-a-appris-de-15-46.md) ligne 2 (a)) ; y range, **dans l'ordre de soumission compilé**, les bandes enregistrées et les bandes gardées (`take_kept`, `push_kept` par rang) ; pose les attentes entre files (`ImageTapes::wait`) ; remet la liste dans sa case |
@@ -125,8 +125,7 @@ Les quatre nœuds de la carte (5, 6, 8, 9) sont **ceux de `gpu.md`**, construits
 l'image (`ImageAccess`) que `present` obtient à son point de service ; ce design les place, il n'en
 écrit aucun. L'ordre 5 → 6 → 8 → 9 est celui de `gpu.md` amendement [`046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md) ligne 4 (b) ; le verrou entre
 6 et 8 et l'avis après 9 sont ceux de `presentation.md` §3.11 et §13.6. **Une seule image à la fois
-par appareil** : la règle est tenue en amont par le groupe d'images de l'étage (`frame.md`
-amendement 39 point 7, `presentation.md` amendement [`023-comment-present-pose-ses-etages-et-atteint-l-appareil`](../../P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/amendements/023-comment-present-pose-ses-etages-et-atteint-l-appareil.md) ligne 4) ; ce graphe n'y ajoute rien.
+par appareil** : la règle est tenue en amont par le groupe d'images de l'étage (`002-boucle-d-image` A39.7, `presentation.md` amendement [`023-comment-present-pose-ses-etages-et-atteint-l-appareil`](../../P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/amendements/023-comment-present-pose-ses-etages-et-atteint-l-appareil.md) ligne 4) ; ce graphe n'y ajoute rien.
 
 **Pourquoi un seul nœud d'enregistrement parallèle et non un nœud par passe.** Le graphe de
 l'ordonnanceur se compile hors de l'image ; un nœud par passe ferait un graphe de centaines de nœuds,

@@ -119,7 +119,7 @@ le source de l'app de référence.
 
 ## Promesses reçues de P1
 
-- **`entity.search` par `net_id`** (`ecs.md` amendement 52 point 9, venu de l'amendement 44 point 14) : P1 n'a pas d'identité réseau, la recherche d'entités par `net_id` s'écrit ici, dans la surface de commande de `reseau.md`.
+- **`entity.search` par `net_id`** (`004-monde-entites-et-composants` 52.9, venu de `004-monde-entites-et-composants` 44.14) : P1 n'a pas d'identité réseau, la recherche d'entités par `net_id` s'écrit ici, dans la surface de commande de `reseau.md`.
 
 ## Déroulé
 

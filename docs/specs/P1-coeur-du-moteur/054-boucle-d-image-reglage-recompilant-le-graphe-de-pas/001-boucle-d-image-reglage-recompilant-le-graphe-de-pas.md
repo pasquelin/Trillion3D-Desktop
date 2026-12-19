@@ -8,7 +8,7 @@
 
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
-- **Id** : `reglages-graphe-de-pas` (créé par le conducteur le 2026-12-10, conformité d'`ecs-L7d` ; `ecs.md` amendement 53 point 3, amendement 27 point 2, `reglages.md`)
+- **Id** : `reglages-graphe-de-pas` (créé par le conducteur le 2026-12-10, conformité d'`ecs-L7d` ; `004-monde-entites-et-composants` 53.3, `004-monde-entites-et-composants` 27.2, `reglages.md`)
 - **Contenu** : **une nouvelle valeur d'un réglage partagé à cible `step_graph` recompile le graphe de pas** : aujourd'hui `ecs.spatial.depth_passes` (et `ecs.authority.*`) changés sur un hôte en marche ne sont vus ni par `take_changed_sets` ni par `pending_reloads` ; le service des réglages expose les valeurs partagées qui attendent un rechargement de cette cible, le nœud S3 les lit, recompile, puis accuse `Reloaded` une fois les graphes en vigueur ; amendements de `reglages.md` et d'`ecs.md` à son départ
 - **Fichiers possédés** : à fixer à son départ par amendement (`t3dd_settings`, `crates/t3dd_module/src/host/serve.rs`, ses essais)
 - **Dépend de** : `ecs-L7d` fusionné (fait)

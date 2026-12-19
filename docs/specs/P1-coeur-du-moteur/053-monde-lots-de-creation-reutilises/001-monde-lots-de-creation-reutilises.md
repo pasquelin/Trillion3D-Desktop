@@ -13,7 +13,7 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 - **Fichiers possédés** : à fixer à son départ par amendement (`src/deferred/batch.rs`, `src/entity/world.rs`, ses essais)
 - **Dépend de** : `ecs-archetypes-directs` fusionné (fait) ; après `ecs-L8b` s'ils se croisent
 - **Critère de fin** : ses tests ; `tools/check.sh`
-- **Tests et bancs portés** : un lot réemployé à chaque image n'alloue rien en régime établi ; **fusionné le 2026-12-10** : `ecs.md` amendement 56 (validé par le conducteur ; fichiers hors ligne acceptés : `tests/arrival_at_once.rs`, `src/registry/detached.rs`, `src/held.rs`, `src/deferred/plan.rs`), trois tours de relecture complète, conformité finale et ses retouches ; `tools/check.sh` passé sauf un essai de temps de `xtask` sous charge, vert seul
+- **Tests et bancs portés** : un lot réemployé à chaque image n'alloue rien en régime établi ; **fusionné le 2026-12-10** : `004-monde-entites-et-composants` 56.1 (validé par le conducteur ; fichiers hors ligne acceptés : `tests/arrival_at_once.rs`, `src/registry/detached.rs`, `src/held.rs`, `src/deferred/plan.rs`), trois tours de relecture complète, conformité finale et ses retouches ; `tools/check.sh` passé sauf un essai de temps de `xtask` sous charge, vert seul
 
 ## Rapport
 
