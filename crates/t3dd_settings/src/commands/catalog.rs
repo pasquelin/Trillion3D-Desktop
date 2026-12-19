@@ -458,7 +458,7 @@ fn schema_document(
             "profiles": {"type": "object", "properties": profiles, "additionalProperties": false},
             "platforms": {
                 "type": "object",
-                "properties": {"order": {"type": "array", "items": {"type": "string"}}},
+                "properties": {"order": {"type": "array", "items": {"type": "string", "pattern": name_key_pattern()}}},
                 "additionalProperties": false
             },
             "match": {"type": "object"},
@@ -904,10 +904,12 @@ fn profile_schemas(
     for &(selector, selects) in selectors {
         let selector_name = index.name(selector);
         let mut members = Map::new();
-        members.insert("extends".to_owned(), json!({"type": "string"}));
+        // The names of profiles are keys of the engine: their grammar and their length.
+        let profile_name = json!({"type": "string", "pattern": name_key_pattern()});
+        members.insert("extends".to_owned(), profile_name.clone());
         members.insert(
             "after".to_owned(),
-            json!({"type": "array", "items": {"type": "string"}}),
+            json!({"type": "array", "items": profile_name}),
         );
         for key in (0..registry.len()).filter_map(crate::registry::key_at) {
             let Some(info) = registry.info(key) else {

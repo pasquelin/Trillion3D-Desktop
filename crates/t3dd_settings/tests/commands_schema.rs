@@ -1495,3 +1495,20 @@ fn shipped_file_with_a_typo_fails() {
     let document = json!({"format": FORMAT, "values": {"setting.strict_file": true}});
     let _ = known_names_only(document, registry.decl_index(), PROJECT_FILE);
 }
+
+#[test]
+fn the_names_of_profiles_and_platforms_say_their_grammar_and_length() {
+    let registry = registry(HostProfile::Development, true);
+    let schema = schema(&SettingsCatalog::freeze(&registry));
+    let validator = match jsonschema::validator_for(&schema) {
+        Ok(validator) => validator,
+        Err(error) => panic!("the schema is a schema: {error}"),
+    };
+    let long = "a".repeat(t3dd_base::NAME_KEY_MAX_BYTES + 1);
+    let fits = "a".repeat(t3dd_base::NAME_KEY_MAX_BYTES);
+    let order =
+        |name: &str| json!({"format": t3dd_settings::file::FORMAT, "platforms": {"order": [name]}});
+    assert!(validator.is_valid(&order(&fits)));
+    assert!(!validator.is_valid(&order(&long)));
+    assert!(!validator.is_valid(&order("Big")));
+}
