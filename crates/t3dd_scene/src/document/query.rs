@@ -8,7 +8,9 @@ use core::fmt::Write as _;
 
 use t3dd_base::{BaseError, DECIMAL_64_BYTES, STABLE_ID_TEXT_BYTES};
 
-use crate::document::store::{Document, NONE, ObjectSlot, flag, id_text};
+use crate::document::store::{
+    Document, KeyHolder, NONE, ObjectSlot, flag, id_text, source_key_hash,
+};
 use crate::identity::{
     LookupError, ObjectRef, PathSegments, path_segments, segment_is, write_segment,
 };
@@ -144,10 +146,33 @@ impl Document {
         self.work.taken = taken;
     }
 
-    /// The objects whose key of source is `key`.
+    /// The objects whose key of source is `key`: one lookup by the hash of the key, and a walk
+    /// of the auxiliary records only when several objects hold that hash.
     pub fn find_source_key<'d>(&'d self, key: &'d str) -> impl Iterator<Item = ObjectSlot> + 'd {
-        self.slots()
-            .filter(move |&slot| self.source_key(slot) == Some(key))
+        let holder = self.source_keys.get(&source_key_hash(key)).copied();
+        let one = match holder {
+            Some(KeyHolder::One(at)) => Some(at),
+            _ => None,
+        }
+        .filter(|&at| self.source_key_at(at) == Some(key))
+        .and_then(|at| self.slot_at(at));
+        let several = (holder == Some(KeyHolder::Several))
+            .then(|| {
+                self.aux.iter().enumerate().filter_map(move |(index, aux)| {
+                    self.step();
+                    let at = aux.owner;
+                    let own = self
+                        .records
+                        .get(at as usize)
+                        .is_some_and(|record| record.aux as usize == index);
+                    (own && self.source_key_at(at) == Some(key))
+                        .then(|| self.slot_at(at))
+                        .flatten()
+                })
+            })
+            .into_iter()
+            .flatten();
+        one.into_iter().chain(several)
     }
 
     /// Calls `each` with each record the path of `segments` names, by a walk of the hierarchy

@@ -672,6 +672,7 @@ impl Document {
                 continue;
             }
             self.index.entry(record.id).or_insert(at);
+            self.hold_source_key(at);
             for index in record.links.0..record.links.1 {
                 if let Some(&link) = self.links.get(index as usize) {
                     self.refer(at, link.key, link.row);
@@ -1296,10 +1297,14 @@ fn copy_record(
     let Some(record) = copied_record(from, types, at, to, None)? else {
         return Ok(());
     };
-    if record.has(flag::LIVE) {
+    let live = record.has(flag::LIVE);
+    if live {
         to.index.entry(record.id).or_insert(at);
     }
     to.records.push(record);
+    if live {
+        to.hold_source_key(at);
+    }
     Ok(())
 }
 

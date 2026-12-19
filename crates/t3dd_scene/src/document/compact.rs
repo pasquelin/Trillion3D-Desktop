@@ -429,6 +429,8 @@ impl Document {
         self.waste.texts = 0;
         self.waste.shared = false;
         self.waste.holders.clear();
+        // The holders of the keys of source of the objects removed go with their texts.
+        self.hold_source_keys();
         self.steps_of(turns);
     }
 

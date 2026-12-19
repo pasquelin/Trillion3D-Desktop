@@ -181,6 +181,21 @@ pub(crate) struct LooseBlock {
     pub(crate) twin: u32,
 }
 
+/// Who holds a key of source, by the hash of its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyHolder {
+    /// The record of the one object that holds it (or held it, when it was removed since).
+    One(u32),
+    /// Several objects, or two keys of one hash: a walk of the auxiliary records finds them.
+    Several,
+}
+
+/// The hash a key of source is held under.
+pub(crate) fn source_key_hash(key: &str) -> u64 {
+    use core::hash::BuildHasher;
+    t3dd_collections::FastHash::default().hash_one(key)
+}
+
 /// The range of a text of `len` bytes added after `held` bytes: `None` when it would end past
 /// the 32-bit offsets of the texts.
 pub(crate) fn range_after(held: usize, len: usize) -> Option<TextRange> {
@@ -460,6 +475,10 @@ pub struct Document {
     pub(crate) free: Vec<u32>,
     /// Identity to record; the first of two objects of the same identity.
     pub(crate) index: FastMap<StableId, u32>,
+    /// The object that holds each key of source, by the hash of its text: what
+    /// `find_source_key` reads. Filled as keys are given; an entry of an object removed stays
+    /// until the texts are compacted, and each lookup checks the key it finds.
+    pub(crate) source_keys: FastMap<u64, KeyHolder>,
     pub(crate) first_root: u32,
     pub(crate) links: Vec<Link>,
     /// By the number of the type (`ComponentKey::raw`).
@@ -519,6 +538,7 @@ impl Document {
             records: Vec::new(),
             free: Vec::new(),
             index: FastMap::default(),
+            source_keys: FastMap::default(),
             first_root: NONE,
             links: Vec::new(),
             columns: Vec::new(),
@@ -559,6 +579,7 @@ impl Document {
         self.records.clear();
         self.free.clear();
         self.index.clear();
+        self.source_keys.clear();
         self.first_root = NONE;
         self.links.clear();
         self.columns.clear();
@@ -752,6 +773,57 @@ impl Document {
         let record = self.record(slot)?;
         let key = self.aux_of(record)?.source_key?;
         Some(self.text(key))
+    }
+
+    /// The key of source of the live record `at`.
+    pub(crate) fn source_key_at(&self, at: u32) -> Option<&str> {
+        let record = self
+            .records
+            .get(at as usize)
+            .filter(|r| r.has(flag::LIVE))?;
+        let key = self.aux_of(record)?.source_key?;
+        Some(self.text(key))
+    }
+
+    /// Records that the live record `at` holds its key of source: `find_source_key` finds it
+    /// in one lookup. A second holder of the same hash marks the hash as held by several.
+    pub(crate) fn hold_source_key(&mut self, at: u32) {
+        let Some(key) = self.source_key_at(at) else {
+            return;
+        };
+        let hash = source_key_hash(key);
+        let holder = match self.source_keys.get(&hash).copied() {
+            None => KeyHolder::One(at),
+            Some(KeyHolder::One(other))
+                if other != at
+                    && self
+                        .source_key_at(other)
+                        .is_some_and(|held| source_key_hash(held) == hash) =>
+            {
+                KeyHolder::Several
+            }
+            Some(KeyHolder::One(_)) => KeyHolder::One(at),
+            Some(KeyHolder::Several) => KeyHolder::Several,
+        };
+        self.source_keys.insert(hash, holder);
+    }
+
+    /// Fills the holders of the keys of source again from the live objects: the entries of
+    /// objects removed go.
+    pub(crate) fn hold_source_keys(&mut self) {
+        self.source_keys.clear();
+        for index in 0..self.aux.len() {
+            let Some(owner) = self.aux.get(index).map(|aux| aux.owner) else {
+                continue;
+            };
+            let held = self
+                .records
+                .get(owner as usize)
+                .is_some_and(|record| record.aux as usize == index);
+            if held {
+                self.hold_source_key(owner);
+            }
+        }
     }
 
     // ---- components ----

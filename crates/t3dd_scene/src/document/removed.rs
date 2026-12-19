@@ -753,6 +753,7 @@ impl Document {
                 source_key,
             };
         }
+        self.hold_source_key(at);
     }
 
     /// Adds `entry` to a list of the record `at`: the list and its waste `lists` gives, its

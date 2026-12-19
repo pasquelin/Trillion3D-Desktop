@@ -450,6 +450,7 @@ impl RecordSink for Builder<'_> {
             if let Some(aux) = document.aux_mut(at) {
                 aux.source_key = Some(range);
             }
+            document.hold_source_key(at);
             if key.len() > self.limits.source_key_max_bytes as usize {
                 self.reading
                     .remarks
@@ -1206,6 +1207,43 @@ pub(crate) mod tests {
         DocumentWriter::new().write_text(&document, &mut kept)?;
         assert_eq!(kept, written);
         assert_eq!(document.kept.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_key_of_source_is_found_without_a_walk() -> Outcome {
+        use core::fmt::Write as _;
+        /// Enough objects that a walk of them shows in the count of steps.
+        const OBJECTS: u64 = 2_000;
+        let mut text = String::from("format = \"t3dd.scene.v1\"\n");
+        for number in 1..=OBJECTS {
+            let key = if number > OBJECTS - 2 {
+                "twin".to_owned()
+            } else {
+                format!("k{number}")
+            };
+            write!(
+                text,
+                "\n[[object]]\nid = \"{}\"\nsource_key = \"{key}\"\n",
+                StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, number)
+            )?;
+        }
+        let mut document = opened(&text)?;
+        document.steps.set(0);
+        let found: Vec<crate::document::ObjectSlot> = document.find_source_key("k1500").collect();
+        assert_eq!(found.len(), 1);
+        assert_eq!(document.find_source_key("nothing").count(), 0);
+        assert_eq!(document.steps.get(), 0, "one lookup, no walk");
+        assert_eq!(document.find_source_key("twin").count(), 2, "both twins");
+        // A removed object is found no more; given back, found again.
+        let types = t3dd_ecs::test_support::types_of(&[&THINGS])?;
+        let mut removed = crate::document::Removed::default();
+        let slot = *found.first().ok_or("the object")?;
+        document.remove_subtree(slot, &types, &mut removed)?;
+        assert_eq!(document.find_source_key("k1500").count(), 0, "removed");
+        let after = removed.after().and_then(|id| document.find(id));
+        document.restore_subtree(&removed, after, &types)?;
+        assert_eq!(document.find_source_key("k1500").count(), 1, "given back");
         Ok(())
     }
 
