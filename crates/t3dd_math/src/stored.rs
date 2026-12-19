@@ -606,7 +606,8 @@ impl Mat3 {
     ///
     /// Only the four operations and the square root, in a fixed order: the same bits on every
     /// machine. Never NaN; an axis not finite counts as an axis of zero length. A tolerance
-    /// below zero, or not a number, counts as zero: no shear passes unseen.
+    /// below zero, or not a number, counts as zero: no shear passes unseen. The rotation is a unit
+    /// quaternion whatever the tolerance.
     #[inline]
     #[must_use]
     pub fn to_scale_rotation(self, shear_tolerance: f64) -> ScaleRotation {
@@ -692,10 +693,12 @@ fn select(take_a: bool, a: [f32; QUAT_PARTS], b: [f32; QUAT_PARTS]) -> [f32; QUA
     })
 }
 
-/// The unit quaternion of the rotation whose columns are `x`, `y` and `z`, orthonormal and of
-/// determinant +1. Each part `q` is read from the row of `4·q·qᵀ` (sums and differences of the
-/// terms) whose diagonal is the largest, at least 1: one square root, one division, never a
-/// part found from a small one. The row is chosen by masks, without a branch.
+/// The unit quaternion of the rotation whose columns are `x`, `y` and `z`, of unit length and of
+/// determinant +1, orthogonal but for the shear a caller tolerates. It is the row of `4·q·qᵀ` (sums and
+/// differences of the terms) whose diagonal is the largest, brought to unit length (Markley,
+/// « Unit Quaternion from Rotation Matrix », 2008): the four diagonals add up to 4, so the row is
+/// at least 1 long, and the quaternion is a unit one whatever the shear. One square root, one
+/// division, never a part found from a small one. The row is chosen by masks, without a branch.
 #[inline(always)]
 fn quat_of_rotation(x: Vec3, y: Vec3, z: Vec3) -> Quat {
     // The term of row r and column c is `m_rc`; the columns are the axes.
@@ -717,9 +720,9 @@ fn quat_of_rotation(x: Vec3, y: Vec3, z: Vec3) -> Quat {
     let (d_xy, r_xy) = (dx.max(dy), select(x_first, rx, ry));
     let (d_zw, r_zw) = (dz.max(dw), select(z_first, rz, rw));
     let xy_first = d_xy >= d_zw;
-    let diagonal = d_xy.max(d_zw);
     let row = select(xy_first, r_xy, r_zw);
-    let factor = HALF / diagonal.sqrt();
+    let squared = row[0] * row[0] + row[1] * row[1] + row[2] * row[2] + row[3] * row[3];
+    let factor = 1.0 / squared.sqrt();
     Quat::from_array(row.map(|part| part * factor))
 }
 
@@ -1222,6 +1225,30 @@ mod tests {
     }
 
     #[test]
+    fn a_shear_tolerated_gives_a_unit_rotation() {
+        let mut values = TestValues::new(32);
+        for _ in 0..5_000 {
+            // Axes turned and sheared at will, the most two axes can be included.
+            let m = Mat3::from_cols(
+                values.vec3_in(-1.0, 1.0),
+                values.vec3_in(-1.0, 1.0),
+                values.vec3_in(-1.0, 1.0),
+            );
+            for tolerance in [0.01, 1.0, f64::INFINITY] {
+                let found = m.to_scale_rotation(tolerance);
+                assert!(
+                    (found.rotation.length() - 1.0).abs() <= 1.0e-6,
+                    "{m:?} under {tolerance}: {found:?}"
+                );
+            }
+        }
+        // Two axes on one line, all the shear there is.
+        let flat = Mat3::from_cols(Vec3::X, Vec3::X, Vec3::Z).to_scale_rotation(1.0);
+        assert!(!flat.sheared);
+        assert!((flat.rotation.length() - 1.0).abs() <= 1.0e-6);
+    }
+
+    #[test]
     fn a_zero_axis_gives_no_nan() {
         let q = Quat::from_axis_angle(Vec3::Z, 0.4);
         let r = Mat3::from_quat(q);
@@ -1292,7 +1319,7 @@ mod tests {
             bits_of(common.to_scale_rotation(1.0e-5)),
             (
                 [0x3f80_0000, 0x4000_0000, 0x4040_0000],
-                [0, 0, 0x3ee4_f92f, 0x3f64_f92f],
+                [0, 0, 0x3ee4_f92d, 0x3f64_f92d],
                 false
             )
         );
