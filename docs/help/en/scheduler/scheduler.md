@@ -173,6 +173,8 @@ ratio of the levels measured later, after it, at the first rest of a worker of f
 (`task.topology.get` shows the measure pending until then). The host
 stops its scheduler from its own thread (`Scheduler::stop_here`), and that stop waits as
 always for the tasks under way and the workers of frame, whatever other handles still live.
+If the only stop so far came from a task, dropping the scheduler on a thread that may block
+stops it again and waits: the workers never outlive the drop.
 
 ## Switching a system off
 
@@ -231,13 +233,17 @@ for that task gets `task.task_panicked`. If, before you read the outcome, a late
 same place of the reserve panicked too, you get `task.outcome_lost`: the task ended, but
 whether it panicked is no longer known — keep the outcome in the task itself if you need it
 longer. A wait that reads `Done` means the task ended; that includes a task dropped without
-running, at the stop or when the thread it was bound to left.
+running, at the stop or when the thread it was bound to left. A task or a node bound to an
+attached thread goes to that attachment only: once the thread left, it fails with
+`task.bound_thread_gone`, even when another thread attached since took the same place.
 
 A timer that panics stops no time: it is armed again (or its place is given back, for a timer
 of one due), and the other timers keep firing. A sink of the performance hint that panics as
 it opens or as it closes is never left said active: `task.status` gives the true state of the
 hint, and no report goes to a sink closed or never opened; a sink you set in place of one that
-panicked as it closed is not lost, and opens at a later rest. On an attached thread, a panic of a task it
+panicked as it closed is not lost, and opens at a later rest. A sink that panicked as it closed
+is let go: turning `task.perf_hint` on again never opens it in a state nobody knows; set a new
+sink to have a session again. On an attached thread, a panic of a task it
 runs comes out of the call that ran it (`pump`, `wait_task`, `wait`), for you to catch or not;
 the thread stays attached and usable. An element of a lane that panics is not run again: it
 is counted in `lost` (`task.lane.list`), the lane keeps its order and runs the next elements,
@@ -295,7 +301,9 @@ a healthy one.
 
 The probe costs nothing when it is off: `task.throttle.probe = "off"`. Turned on later, it
 calibrates its loop as the setting is applied, off the frame — or, while the scheduler still
-calibrates its spinning at start, at the first rest of a frame worker after it. Setting
+calibrates its spinning at start, at the first rest of a frame worker after it. On a machine
+whose levels need a measure, it also asks the measure of their ratio it never had while it was
+off. Setting
 `task.throttle.slowdown_factor` or `task.throttle.release_factor` to an empty value blocks
 it too, and `task.topology.get` says `value_posed_empty`: no rule gives it a number back. An
 empty `task.throttle.level_ratio` blocks it the same way, unless you set a slowdown factor
