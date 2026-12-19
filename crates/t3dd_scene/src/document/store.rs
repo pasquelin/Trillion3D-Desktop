@@ -175,6 +175,9 @@ pub(crate) struct LooseBlock {
     pub(crate) block: KeptEntry,
     /// The object before it in the file; `None` before every object.
     pub(crate) after: Option<StableId>,
+    /// Among the objects of the identity `after` — a file may hold one twice —, the rank of
+    /// the one it followed, in the order of the records.
+    pub(crate) twin: u32,
 }
 
 /// The room of the buffers no live object uses any more, by buffer: what the compaction

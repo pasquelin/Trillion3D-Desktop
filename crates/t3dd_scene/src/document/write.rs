@@ -7,6 +7,7 @@
 //! was read from, when they were canonical.
 
 use t3dd_base::{STABLE_ID_TEXT_BYTES, StableId};
+use t3dd_collections::FastMap;
 
 use crate::document::read::RECORD_KEYS;
 use crate::document::splice::splice_unknown;
@@ -48,7 +49,9 @@ pub struct DocumentWriter {
     /// The entry each comment of a component goes to (`NONE`: its header).
     places: Vec<u32>,
     /// The blocks kept outside any object, by the object they follow, and whether written.
-    loose: Vec<(StableId, u32)>,
+    loose: Vec<(StableId, u32, u32)>,
+    /// The objects of each identity written twice, met so far: the rank of the next twin.
+    twins: FastMap<StableId, u32>,
     loose_written: Vec<bool>,
     /// Writes every block at the version of the code (`scene.save.migrate = all`); otherwise,
     /// a migrated block of an object not touched since the reading as the file had it.
@@ -116,10 +119,11 @@ impl DocumentWriter {
         // The blocks kept outside any object: before every object, or by the one they follow.
         self.loose.clear();
         self.loose_written.clear();
+        self.twins.clear();
         for (rank, loose) in document.loose.iter().enumerate() {
             self.loose_written.push(false);
             match loose.after {
-                Some(after) => self.loose.push((after, to_u32(rank))),
+                Some(after) => self.loose.push((after, loose.twin, to_u32(rank))),
                 None => {
                     out.begin_table(TableKind::Kept, document.text(loose.block.text), 0);
                     if let Some(written) = self.loose_written.last_mut() {
@@ -136,7 +140,8 @@ impl DocumentWriter {
             }
             let left_out = only.is_some_and(|only| !only.get(at).copied().unwrap_or(true));
             if left_out {
-                self.loose_after(document, record.id, None);
+                let twin = self.twin_of(record);
+                self.loose_after(document, (record.id, twin), None);
             } else {
                 self.object(document, at, record, out, &mut written)?;
             }
@@ -267,20 +272,41 @@ impl DocumentWriter {
         }
         out.end_object();
         self.order_kept(document, kept, out);
-        self.loose_after(document, record.id, Some(out));
+        let twin = self.twin_of(record);
+        self.loose_after(document, (record.id, twin), Some(out));
         Ok(())
     }
 
-    /// Writes, after the tables of the object just written, the blocks kept outside any
-    /// object that followed it in its file: in the order they came; with no tree (`None`, an
+    /// The rank of `record` among the objects of its identity met so far: 0 but for an
+    /// identity written twice.
+    fn twin_of(&mut self, record: &ObjectRecord) -> u32 {
+        if !record.has(flag::DUPLICATE) {
+            return 0;
+        }
+        let next = self.twins.entry(record.id).or_insert(0);
+        let twin = *next;
+        *next = next.saturating_add(1);
+        twin
+    }
+
+    /// Writes, after the tables of the object just written — its identity and its rank among
+    /// its twins, `place` —, the blocks kept outside any object that followed it in its file:
+    /// in the order they came; with no tree (`None`, an
     /// object left out of the writing), marks them done, unwritten.
-    fn loose_after(&mut self, document: &Document, id: StableId, mut out: Option<&mut SourceTree>) {
-        let first = self.loose.partition_point(|&(after, _)| after < id);
+    fn loose_after(
+        &mut self,
+        document: &Document,
+        place: (StableId, u32),
+        mut out: Option<&mut SourceTree>,
+    ) {
+        let first = self
+            .loose
+            .partition_point(|&(after, twin, _)| (after, twin) < place);
         for index in first..self.loose.len() {
-            let Some(&(after, rank)) = self.loose.get(index) else {
+            let Some(&(after, twin, rank)) = self.loose.get(index) else {
                 break;
             };
-            if after != id {
+            if (after, twin) != place {
                 break;
             }
             let (Some(loose), Some(done)) = (

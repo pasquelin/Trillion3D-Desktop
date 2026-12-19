@@ -39,6 +39,8 @@ pub fn write_segment(name: &str, out: &mut String) {
 pub struct PathSegments<'p> {
     rest: &'p str,
     done: bool,
+    /// The count of segments, counted by the check.
+    count: usize,
 }
 
 /// Cuts `path` into its segments; refused when it does not start with `/`, holds an empty
@@ -48,16 +50,32 @@ pub fn path_segments(path: &str) -> Result<PathSegments<'_>, BaseError> {
         expected: PATH_FORM,
     };
     let rest = path.strip_prefix(char::from(SEPARATOR)).ok_or(invalid)?;
-    let mut check = PathSegments { rest, done: false };
+    let mut check = PathSegments {
+        rest,
+        done: false,
+        count: 0,
+    };
+    let mut count = 0;
     while let Some(segment) = check.next_checked() {
         if segment?.is_empty() {
             return Err(invalid);
         }
+        count += 1;
     }
-    Ok(PathSegments { rest, done: false })
+    Ok(PathSegments {
+        rest,
+        done: false,
+        count,
+    })
 }
 
 impl<'p> PathSegments<'p> {
+    /// The count of segments of the whole path, whatever was read of it: known from the
+    /// check, never counted again.
+    pub(crate) fn segment_count(&self) -> usize {
+        self.count
+    }
+
     /// The next segment, checked; the last one runs to the end of the path.
     fn next_checked(&mut self) -> Option<Result<&'p str, BaseError>> {
         if self.done {

@@ -504,9 +504,24 @@ impl RecordSink for Builder<'_> {
             spot: block.spot,
         };
         if self.reading.open == NONE {
+            // After an object read twice: which of its twins, counted by a walk of a file
+            // already wrong, never on the way of a file the engine wrote.
+            let after = self.reading.last_object;
+            let twin = match (after, document.records.last()) {
+                (Some(id), Some(last)) if last.has(flag::DUPLICATE) => to_u32(
+                    document
+                        .records
+                        .iter()
+                        .filter(|record| record.id == id)
+                        .count()
+                        .saturating_sub(1),
+                ),
+                _ => 0,
+            };
             document.loose.push(LooseBlock {
                 block: entry,
-                after: self.reading.last_object,
+                after,
+                twin,
             });
         } else {
             document.kept.push(entry);
@@ -1031,6 +1046,24 @@ pub(crate) mod tests {
         let mut report = ReadReport::new();
         document.read(text, &context, &mut RecordReader::new(), &mut report)?;
         Ok(document)
+    }
+
+    #[test]
+    fn a_block_kept_after_the_second_twin_is_written_after_it() -> Outcome {
+        let id = "1f2c4a1b7e3d5f60-0000000000000001";
+        let text = format!(
+            "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"{id}\"\nname = \"first\"\n\n[[object]]\nid = \"after the first\"\n\n[[object]]\nid = \"{id}\"\nname = \"second\"\n\n[[object]]\nid = \"after the second\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\nname = \"third\"\n"
+        );
+        let document = opened(&text)?;
+        assert_eq!(document.loose.len(), 2);
+        let mut written = String::new();
+        DocumentWriter::new().write_text(&document, &mut written)?;
+        let at = |part: &str| written.find(part).ok_or("written");
+        assert!(at("\"first\"")? < at("after the first")?);
+        assert!(at("after the first")? < at("\"second\"")?);
+        assert!(at("\"second\"")? < at("after the second")?);
+        assert!(at("after the second")? < at("\"third\"")?);
+        Ok(())
     }
 
     #[test]

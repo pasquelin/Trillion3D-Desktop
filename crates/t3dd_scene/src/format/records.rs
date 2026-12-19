@@ -2089,12 +2089,9 @@ impl RecordReader {
             self.object.clear();
             self.tree_object(text, item, format, context)?;
             let last = rank + 1 == items.len();
-            let from = self
-                .syntax
-                .values
-                .node(item)
-                .map_or(end, |found| found.start as usize);
-            self.give(text, item, (from, end, last), sink, report)?;
+            // An object of a block is a table of `[[object]]`, never written inline: no list
+            // holds comments around it, the start of its text is not needed.
+            self.give(text, item, (end, end, last), sink, report)?;
         }
         Ok(())
     }

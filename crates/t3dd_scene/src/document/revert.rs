@@ -290,6 +290,7 @@ fn copy_loose(
                 .block
                 .with_texts(|range| moved(texts, range, to_texts)),
             after: block.after,
+            twin: block.twin,
         });
     }
     for &comment in tail {

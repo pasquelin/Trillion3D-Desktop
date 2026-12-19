@@ -153,10 +153,12 @@ impl Document {
     /// Calls `each` with each record the path of `segments` names, by a walk of the hierarchy
     /// that only goes down a matching object: no buffer.
     fn each_path_match(&self, segments: &PathSegments<'_>, each: &mut dyn FnMut(u32)) {
-        let count = segments.clone().count();
+        let count = segments.segment_count();
         let mut depth = 0_usize;
-        // The segment of this depth, cut once per change of depth, not once per sibling.
-        let mut segment = segments.clone().next();
+        // The segment of this depth, cut once per change of depth, not once per sibling: going
+        // down reads the next one from `below`, going up cuts the path again.
+        let mut below = segments.clone();
+        let mut segment = below.next();
         let mut list_parent = NONE;
         let mut at = self.first_root;
         loop {
@@ -168,7 +170,7 @@ impl Document {
                         list_parent = at;
                         at = record.first_child;
                         depth += 1;
-                        segment = segments.clone().nth(depth);
+                        segment = below.next();
                         continue;
                     }
                 }
@@ -180,7 +182,8 @@ impl Document {
                 return;
             }
             depth -= 1;
-            segment = segments.clone().nth(depth);
+            below = segments.clone();
+            segment = below.nth(depth);
             let Some(parent) = self.records.get(list_parent as usize) else {
                 return;
             };
