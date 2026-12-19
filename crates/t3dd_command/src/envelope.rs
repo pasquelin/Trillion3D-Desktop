@@ -494,6 +494,17 @@ impl Envelope {
         }
     }
 
+    /// A spare envelope, of no call yet: the box a boundary moves a call it holds into
+    /// (`Envelope::hand_over_into`), made at an opening or by the gate, off every frame.
+    pub(crate) fn spare() -> Self {
+        Self::new(
+            InvocationId::NONE,
+            TrackId::MAIN,
+            CallOrigin::Link,
+            Author::FIRST_PERSON,
+        )
+    }
+
     /// The envelope made new for the call `invocation`, without an allocation (docs/design/
     /// commandes.md, §3.5.1): every field takes the value [`Envelope::new`] gives
     /// it; what it held goes; its kept boxes stay.
@@ -681,14 +692,29 @@ impl Envelope {
     }
 
     /// The call handed over to who carries it on (a job, a confirmation): its arguments
-    /// and its result move into a pending envelope of the same call; this one keeps the rest.
-    /// Of the places of answers of a local source the call holds, this one keeps the place of
-    /// the answer it gives now, and the call carried on takes the others (commandes.md §3.5.1).
+    /// and its result move into a pending envelope of the same call, in a new box; this one
+    /// keeps the rest (`handed`).
     pub(crate) fn hand_over(&mut self) -> Box<Envelope> {
+        Box::new(self.handed())
+    }
+
+    /// The call handed over as `hand_over` does, into the box `into`, which it fills whole:
+    /// what a boundary that holds the answer of a call does with a spare envelope of its track
+    /// (`TrackInbound::take_spare`), so that it never allocates.
+    pub(crate) fn hand_over_into(&mut self, mut into: Box<Envelope>) -> Box<Envelope> {
+        *into = self.handed();
+        into
+    }
+
+    /// The pending envelope of the same call that carries it on: its arguments and its result
+    /// move there. Of the places of answers of a local source the call holds, this one keeps
+    /// the place of the answer it gives now, and the call carried on takes the others
+    /// (commandes.md §3.5.1).
+    fn handed(&mut self) -> Envelope {
         let kept_here = self.local_promised.min(1);
         let handed = self.local_promised - kept_here;
         self.local_promised = kept_here;
-        Box::new(Envelope {
+        Envelope {
             invocation: self.invocation,
             command: self.command,
             status: Status::Pending,
@@ -727,7 +753,7 @@ impl Envelope {
             launch: None,
             #[cfg(feature = "federation")]
             relayed: None,
-        })
+        }
     }
 
     /// The answer of a dry run of a prepared command, once its steps are over: its plan, in

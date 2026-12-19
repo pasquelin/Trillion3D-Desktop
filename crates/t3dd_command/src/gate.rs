@@ -1887,6 +1887,8 @@ impl Registry {
                 // Admitted for the generation the table was found open in: never played by
                 // another (`deposit`).
                 let generation = crate::registry::generation_of(state);
+                // A spare for the answer its boundary may hold, made here, off the frame.
+                inbound.top_up_spares();
                 match self.deposit(inbound, track, generation, envelope) {
                     Ok(()) => {
                         // A host at rest answers now, not at its next deadline; the call is

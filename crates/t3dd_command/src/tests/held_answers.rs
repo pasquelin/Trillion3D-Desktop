@@ -683,8 +683,12 @@ fn held_places_follow_the_opener() -> Outcome {
     Ok(())
 }
 
+/// Fixed (test): the calls held and given, one after the other, that the count of the
+/// boundary watches past the first.
+const HELD_ROUNDS: usize = 8;
+
 #[test]
-fn held_answer_allocates_one_envelope() -> Outcome {
+fn held_answer_allocates_nothing() -> Outcome {
     let registry = holder_registry()?;
     let mut held = Held::open(&registry, LOOP_PLACES)?;
     // Warmed: a call held and given once, so that the rings and queues are made.
@@ -695,21 +699,66 @@ fn held_answer_allocates_one_envelope() -> Outcome {
     // A boundary without an answer held: nothing.
     let idle = allocation_counter::measure(|| held.step(&registry)).count_total;
     assert_eq!(idle, 0);
-    // The boundary that holds a call: the one envelope handed over.
+    for round in 0..HELD_ROUNDS {
+        // The gate makes the spare of the call, off the count, as a caller does off the frame.
+        let invocation = queued(&registry, &mut held.source, "holder.answer.wait")?;
+        // The boundary that holds the call hands it over to that spare: nothing.
+        let holding = allocation_counter::measure(|| held.step(&registry)).count_total;
+        assert_eq!(holding, 0, "round {round}");
+        // Its end: nothing.
+        let receipt = *held.cell.receipts().first().ok_or("the receipt")?;
+        let mut given = Ok(());
+        let ending = allocation_counter::measure(|| {
+            given = held.give(&registry, receipt, HeldOutcome::Done);
+        })
+        .count_total;
+        given?;
+        assert_eq!(ending, 0, "round {round}");
+        let done = held.final_answer(&registry, invocation)?;
+        assert_eq!(done.status, Status::Done, "{done:?}");
+        assert_eq!(value_of(&done)?, WRITTEN_AT_THE_END);
+        held.answers.take_all(&registry);
+        held.cell.held = [None; RECEIPTS];
+    }
+    Ok(())
+}
+
+#[test]
+fn held_places_have_their_spares_from_the_opening() -> Outcome {
+    let registry = holder_registry()?;
+    let _held = Held::open(&registry, LOOP_PLACES)?;
+    let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
+    let spares = inbound.spare_envelopes.get().ok_or("the spares")?;
+    assert_eq!(spares.len(), LOOP_PLACES);
+    Ok(())
+}
+
+#[test]
+fn a_track_without_places_makes_no_spare() -> Outcome {
+    let registry = holder_registry()?;
+    let _held = Held::open(&registry, 0)?;
+    let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
+    assert!(inbound.spare_envelopes.get().is_none());
+    inbound.top_up_spares();
+    assert!(inbound.spare_envelopes.get().is_none());
+    Ok(())
+}
+
+#[test]
+fn a_held_answer_without_a_spare_still_holds() -> Outcome {
+    let registry = holder_registry()?;
+    let mut held = Held::open(&registry, LOOP_PLACES)?;
     let invocation = queued(&registry, &mut held.source, "holder.answer.wait")?;
-    let holding = allocation_counter::measure(|| held.step(&registry)).count_total;
-    assert_eq!(holding, 1);
-    // Its end: nothing.
+    // Every spare taken, as calls held past those the gate topped up for would leave them.
+    let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
+    while inbound.take_spare().is_some() {}
+    held.step(&registry);
+    let pending = held.answers.take(&registry, invocation).ok_or(NO_ANSWER)?;
+    assert_eq!(pending.status, Status::Pending, "{pending:?}");
     let receipt = *held.cell.receipts().first().ok_or("the receipt")?;
-    let mut given = Ok(());
-    let ending = allocation_counter::measure(|| {
-        given = held.give(&registry, receipt, HeldOutcome::Done);
-    })
-    .count_total;
-    given?;
-    assert_eq!(ending, 0);
+    held.give(&registry, receipt, HeldOutcome::Done)?;
     let done = held.final_answer(&registry, invocation)?;
-    assert_eq!(done.status, Status::Done, "{done:?}");
+    assert_eq!(value_of(&done)?, WRITTEN_AT_THE_END);
     Ok(())
 }
 
