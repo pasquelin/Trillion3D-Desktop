@@ -23,8 +23,8 @@ use crate::format::codes as format_codes;
 use crate::format::syntax::read::is_a_path;
 use crate::format::syntax::value::{ROOT, check_text_length, to_u32};
 use crate::format::syntax::{
-    Blocks, DocumentFormat, SceneText, SourceTree, TreeWriter, cut_scene_text, first_content,
-    opens_object_by_hand, shard_of,
+    Blocks, DocumentFormat, SceneText, SourceTree, TreeWriter, comments_below, cut_scene_text,
+    first_content, opens_object_by_hand, shard_of,
 };
 use crate::format::{
     CommentPlace, ComponentWriter, EntityIds, KeptBlock, KeptReason, NoEntities, ObjectHead,
@@ -488,6 +488,34 @@ impl Builder<'_> {
     }
 }
 
+/// Keeps `comments`, those that end the file being read, as its own.
+fn end_file_with<'c>(
+    document: &mut Document,
+    reading: &DocumentReading,
+    comments: impl Iterator<Item = &'c str>,
+) -> Result<(), SceneError> {
+    if reading.shard_count > 0 && reading.shard == NONE {
+        // The next save writes the objects in their shards: the comments end the header then.
+        let head = &mut document.head;
+        let mut every: Vec<String> = head.tail_comments().map(str::to_owned).collect();
+        every.extend(comments.map(str::to_owned));
+        let first = to_u32(head.comments.len());
+        for comment in &every {
+            head.store_comment(comment);
+        }
+        head.tail = (first, to_u32(head.comments.len()));
+        return Ok(());
+    }
+    for comment in comments {
+        let text = stored(document, comment)?;
+        document.tail.push(TailComment {
+            text,
+            shard: reading.shard,
+        });
+    }
+    Ok(())
+}
+
 /// Whether the lines of `text`, blank or comments, are ones TOML takes: no control character.
 fn holds_comments(text: &str) -> bool {
     !text.lines().any(|line| {
@@ -648,25 +676,7 @@ impl RecordSink for Builder<'_> {
                 copy_table(tree, table, &mut document.head);
             }
         }
-        if self.reading.shard_count > 0 && self.reading.shard == NONE {
-            // The next save writes the object in its shard: the comments end the header then.
-            let head = &mut document.head;
-            let mut comments: Vec<String> = head.tail_comments().map(str::to_owned).collect();
-            comments.extend(tree.tail_comments().map(str::to_owned));
-            let first = to_u32(head.comments.len());
-            for comment in &comments {
-                head.store_comment(comment);
-            }
-            head.tail = (first, to_u32(head.comments.len()));
-        } else {
-            for comment in tree.tail_comments() {
-                let text = stored(document, comment)?;
-                document.tail.push(TailComment {
-                    text,
-                    shard: self.reading.shard,
-                });
-            }
-        }
+        end_file_with(document, self.reading, tree.tail_comments())?;
         self.reading.last_object = Some(head.id);
         self.reading.open = at;
         self.reading.started = (
@@ -733,7 +743,21 @@ impl RecordSink for Builder<'_> {
 
     fn kept_block(&mut self, block: &KeptBlock<'_>) {
         let type_name = self.store(block.type_name);
-        let text = self.store(block.text);
+        // The comments that end the file are its own, not those of its last block: an object may
+        // come between the two since.
+        let (mut kept, mut below) = (block.text, "");
+        if self.reading.open == NONE {
+            let (above, comments) = kept.split_at(comments_below(kept));
+            if holds_comments(comments) {
+                (kept, below) = (above, comments);
+            }
+        }
+        let text = self.store(kept);
+        let comments = below.lines().map(str::trim);
+        let comments = comments.filter(|line| !line.is_empty());
+        if end_file_with(self.document, self.reading, comments).is_err() {
+            self.reading.texts_full = true;
+        }
         let document = &mut *self.document;
         let entry = KeptEntry {
             reason: block.reason,
@@ -749,6 +773,7 @@ impl RecordSink for Builder<'_> {
                 after,
                 // After an object read twice: which of its twins.
                 twin: self.reading.last_twin,
+                past: 0,
                 shard,
             });
         } else {
@@ -1410,24 +1435,90 @@ pub(crate) mod tests {
             document
                 .loose
                 .get(which)
-                .map(|block| (block.after, block.twin))
+                .map(|block| (block.after, block.twin, block.past))
         };
         assert_eq!(
             after(&document, 0),
-            Some((Some(id(2)), 0)),
+            Some((Some(id(2)), 0, 0)),
             "its own follows"
         );
         assert_eq!(
             after(&document, 1),
-            Some((Some(id(2)), 1)),
+            Some((Some(id(2)), 0, 1)),
             "the other does not"
         );
         document.restore_occurrence(id(2), id(1))?;
-        assert_eq!(after(&document, 0), Some((Some(id(1)), 1)));
-        assert_eq!(after(&document, 1), Some((Some(id(2)), 0)), "as it was");
+        assert_eq!(after(&document, 0), Some((Some(id(1)), 1, 0)));
+        assert_eq!(after(&document, 1), Some((Some(id(2)), 0, 0)), "as it was");
         let mut back = String::new();
         DocumentWriter::new().write_text(&document, &mut back)?;
         assert_eq!(back, before);
+        Ok(())
+    }
+
+    #[test]
+    fn a_block_whose_object_is_gone_follows_none_of_the_whole_document_renamed() -> Outcome {
+        let text = "format = \"t3dd.scene.v1\"\nid = \"1f2c4a1b7e3d5f60-0000000000000009\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\n[[object]]\nid = = 1\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\n\n[[object]]\nid = = 2\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000003\"\norder = \"z\"\n";
+        let id = |rank| StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, rank);
+        let written = |document: &Document| -> Outcome<String> {
+            let mut out = String::new();
+            DocumentWriter::new().write_text(document, &mut out)?;
+            Ok(out)
+        };
+        let types = crate::document::things()?;
+        let mut document = opened(text)?;
+        let gone = document.find(id(2)).ok_or("the second object")?;
+        document.remove_subtree(gone, &types, &mut crate::document::Removed::default())?;
+        let before = written(&document)?;
+        let held = |document: &Document| -> Vec<_> {
+            let loose = document.loose.iter();
+            loose.map(|block| (block.after, block.past)).collect()
+        };
+        assert_eq!(held(&document), [(Some(id(1)), 0), (Some(id(2)), 0)]);
+        // The first object takes the identity of the one gone; the last takes the first's.
+        let pairs = [(id(1), id(2)), (id(3), id(1))];
+        let mut keys = crate::document::KeysReplaced::default();
+        let mut head = crate::document::HeadReplaced::default();
+        document.reidentify(&pairs, None, &mut keys, &mut head)?;
+        assert_eq!(
+            held(&document),
+            [(Some(id(2)), 0), (Some(id(2)), 1)],
+            "its own follows, the other does not"
+        );
+        let renamed = written(&document)?;
+        assert!(renamed.ends_with("\n[[object]]\nid = = 2\n"), "{renamed}");
+        let of_first = "0000000000000002\"\n\n[[object]]\nid = = 1\n";
+        assert!(renamed.contains(of_first), "{renamed}");
+        document.reidentify_back(&pairs, &mut keys, &mut head)?;
+        assert_eq!(held(&document), [(Some(id(1)), 0), (Some(id(2)), 0)]);
+        assert_eq!(written(&document)?, before, "as it was");
+        // Given back though never given: nothing follows another object.
+        document
+            .reidentify_back(&[(id(1), id(2))], &mut keys, &mut head)
+            .ok();
+        assert_eq!(held(&document), [(Some(id(1)), 0), (Some(id(2)), 0)]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_block_whose_object_is_gone_follows_none_of_a_copy_renewed() -> Outcome {
+        let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\n\n[[object]]\nid = = 2\n";
+        let types = crate::document::things()?;
+        let mut ids = t3dd_base::IdSource::new(t3dd_base::SessionSeed(0x1f2c_4a1b_7e3d_5f60), 2)?;
+        let mut document = opened(text)?;
+        let gone = StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 2);
+        let slot = document.find(gone).ok_or("the second object")?;
+        document.remove_subtree(slot, &types, &mut crate::document::Removed::default())?;
+        document.renew_identities(
+            crate::document::DocumentKey(StableId::from_parts(1, 1)),
+            &mut ids,
+        );
+        assert!(
+            document.find(gone).is_some(),
+            "the identity of the one gone, drawn"
+        );
+        let block = document.loose.first().ok_or("the block")?;
+        assert_eq!((block.after, block.past), (Some(gone), 1), "not followed");
         Ok(())
     }
 

@@ -104,6 +104,19 @@ impl Document {
                 self.retarget_tracks(slot, retarget, keys)?;
             }
         }
+        // The blocks kept outside any object follow theirs, before the objects change.
+        let taken: FastSet<StableId> = map
+            .iter()
+            .filter(|&(from, _)| !self.loose.is_empty() && self.index.contains_key(from))
+            .map(|(_, &to)| to)
+            .collect();
+        for block in &mut self.loose {
+            if let Some(after) = block.after {
+                let moved = map.get(&after).copied();
+                let moved = moved.filter(|_| self.index.contains_key(&after));
+                block.follow(moved, taken.contains(&after));
+            }
+        }
         let renamed = |id: StableId| map.get(&id).copied().unwrap_or(id);
         for at in 0..self.records.len() {
             let Some(record) = self.records.get_mut(at) else {
@@ -127,9 +140,6 @@ impl Document {
         self.referrers.rename(&map, &mut staged);
         for aux in &mut self.aux {
             aux.written_parent = aux.written_parent.map(renamed);
-        }
-        for block in &mut self.loose {
-            block.after = block.after.map(renamed);
         }
         for node in &mut self.syntax.objects {
             node.id = renamed(node.id);
@@ -204,7 +214,7 @@ impl Document {
         self.rename_record(at, new);
         // The blocks kept outside any object follow the object they followed.
         for block in &mut self.loose {
-            if block.after == Some(id) {
+            if block.after == Some(id) && block.past == 0 {
                 if block.twin == twin {
                     (block.after, block.twin) = (Some(new), 0);
                 } else if block.twin > twin {
@@ -212,8 +222,7 @@ impl Document {
                 }
             } else if block.after == Some(new) {
                 // Its object, of the identity drawn, is gone: it follows none, and not this one.
-                // One rank later, no object is of that rank.
-                block.twin += 1;
+                block.follow(None, true);
             }
         }
         // The first of the others is the one the indexes name; one left alone is read only
@@ -261,14 +270,13 @@ impl Document {
             self.index_as_first(id, first);
         }
         for block in &mut self.loose {
-            if block.after == Some(id) && block.twin >= twin {
+            if block.after == Some(id) && block.past == 0 && block.twin >= twin {
                 block.twin += 1;
             } else if block.after == Some(new) {
-                match block.twin.checked_sub(1) {
-                    None => (block.after, block.twin) = (Some(id), twin),
-                    // It followed no object before either (`reidentify_occurrence`).
-                    Some(before) => block.twin = before,
+                if block.past == 0 {
+                    block.twin = twin;
                 }
+                block.follow(Some(id), false);
             }
         }
         Ok(())

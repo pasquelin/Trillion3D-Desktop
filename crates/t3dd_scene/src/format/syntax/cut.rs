@@ -241,6 +241,28 @@ pub(crate) fn last_block_start(text: &str) -> usize {
     last
 }
 
+/// Where the comments that end the file start in `text`, the text of its last block: under the
+/// first blank line below what the block writes. A comment right under the block is its own; the
+/// length of `text` when there is none, or when a text of several lines never ends in it.
+#[cfg(feature = "engine")]
+pub(crate) fn comments_below(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut at = comments_above(bytes, bytes.len(), 0);
+    if at == 0 || at == bytes.len() || leaves_text_open(text) {
+        return bytes.len();
+    }
+    let mut below = false;
+    for line in text.get(at..).unwrap_or_default().split_inclusive('\n') {
+        if line.trim().is_empty() {
+            below = true;
+        } else if below {
+            return at;
+        }
+        at += line.len();
+    }
+    bytes.len()
+}
+
 /// Whether a text of several lines that `text`, the text of a block, opens never ends in it: what
 /// follows it in a file would be read as this text, up to its next delimiter.
 #[cfg(feature = "engine")]

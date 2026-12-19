@@ -18,7 +18,7 @@
 //!   point 2), with no text shared between objects.
 
 use t3dd_base::{IdSource, STABLE_ID_TEXT_BYTES, StableId};
-use t3dd_collections::{BitSet, FastMap};
+use t3dd_collections::{BitSet, FastMap, FastSet};
 use t3dd_command::Revision;
 use t3dd_ecs::{ComponentKey, DetachedColumn, FrozenTypes};
 
@@ -443,8 +443,11 @@ impl Document {
         for aux in &mut self.aux {
             aux.written_parent = aux.written_parent.map(map);
         }
+        let taken: FastSet<StableId> = renewed.values().copied().collect();
         for loose in &mut self.loose {
-            loose.after = loose.after.map(map);
+            if let Some(after) = loose.after {
+                loose.follow(renewed.get(&after).copied(), taken.contains(&after));
+            }
         }
         self.syntax.index.clear();
         for (at, object) in self.syntax.objects.iter_mut().enumerate() {

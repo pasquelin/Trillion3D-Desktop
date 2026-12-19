@@ -111,10 +111,10 @@ impl Document {
         diff.changed.clear();
         diff.stack.clear();
         diff.writer
-            .write_tree(self, &mut diff.ours)
+            .write_objects(self, &mut diff.ours)
             .map_err(|_| DocumentError::Unwritable)?;
         diff.writer
-            .write_tree(file, &mut diff.theirs)
+            .write_objects(file, &mut diff.theirs)
             .map_err(|_| DocumentError::Unwritable)?;
         diff.head = !self.same_head(file);
         diff.loose = !self.same_loose(file);
@@ -219,11 +219,19 @@ impl Document {
     }
 
     /// Whether the blocks outside any object and the comments that end the file are those of
-    /// `file`.
+    /// `file`: held alike, or else written alike — the objects the blocks follow may have
+    /// changed place since the reading.
     fn same_loose(&self, file: &Document) -> bool {
+        self.holds_loose_of(file) || self.outside_as_written() == file.outside_as_written()
+    }
+
+    /// Whether these blocks and comments are held as `file` holds them: what `same_loose` asks
+    /// first, with nothing copied.
+    fn holds_loose_of(&self, file: &Document) -> bool {
         self.loose.len() == file.loose.len()
             && self.loose.iter().zip(&file.loose).all(|(ours, theirs)| {
-                (ours.after, ours.twin, ours.shard) == (theirs.after, theirs.twin, theirs.shard)
+                (ours.after, ours.twin, ours.past, ours.shard)
+                    == (theirs.after, theirs.twin, theirs.past, theirs.shard)
                     && ours.block.reason == theirs.block.reason
                     && ours.block.version == theirs.block.version
                     && self.text(ours.block.type_name) == file.text(theirs.block.type_name)

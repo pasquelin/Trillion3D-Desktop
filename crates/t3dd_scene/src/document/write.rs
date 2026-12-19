@@ -27,6 +27,7 @@ use crate::format::syntax::{
     OBJECT_LINE_TEXT, SourceTree, TableKind, TreeWriter, leaves_text_open, opens_object, shard_of,
 };
 use crate::format::{ComponentWriter, SceneError, WriteReport};
+use crate::save::shard_count_of;
 
 /// What a writing of a document reports.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -61,6 +62,8 @@ pub struct DocumentWriter {
     loose_written: Vec<bool>,
     /// Whether one of these blocks ends the file.
     ends_file: bool,
+    /// Leaves out what is kept outside any object: the objects and the header alone.
+    objects_alone: bool,
     /// Writes every block at the version of the code (`scene.save.migrate = all`); otherwise,
     /// a migrated block of an object not touched since the reading as the file had it.
     migrate_all: bool,
@@ -97,6 +100,44 @@ enum LoosePlace {
     EndOfShard,
 }
 
+/// What the files of a document hold outside any object, as a save writes them.
+#[derive(Default)]
+pub(crate) struct OutsideWritten<'d> {
+    /// Before the objects of each shard file, and after them.
+    starts: Vec<String>,
+    ends: Vec<String>,
+    /// After everything else in the file of the document.
+    end: String,
+    /// The blocks written among the objects, in their order by object.
+    among: Vec<BlockWritten<'d>>,
+}
+
+/// A block written among the objects.
+struct BlockWritten<'d> {
+    /// The object it comes after, and its rank among those of its identity.
+    place: (Option<StableId>, u32),
+    /// Whether it lost the object it followed.
+    gone: bool,
+    text: Cow<'d, str>,
+}
+
+impl PartialEq for OutsideWritten<'_> {
+    /// Whether the files hold the same: a block that lost its object is, in its file, one that
+    /// follows the object before it.
+    fn eq(&self, other: &Self) -> bool {
+        self.starts == other.starts
+            && self.ends == other.ends
+            && self.end == other.end
+            && self.among.len() == other.among.len()
+            && self.among.iter().zip(&other.among).all(|(ours, theirs)| {
+                let text =
+                    |block: &BlockWritten<'_>| block.text.trim_end_matches(['\n', '\r']).len();
+                ours.place == theirs.place
+                    && ours.text.get(..text(ours)) == theirs.text.get(..text(theirs))
+            })
+    }
+}
+
 /// The text of the block `loose` of `document`, written anywhere but first in its shard file:
 /// what opens no object — the text a shard file held before its first one — would be read there
 /// as a part of what is above it, so that the line of an object opens it.
@@ -110,6 +151,74 @@ fn text_among_objects<'d>(document: &'d Document, loose: &LooseBlock) -> Cow<'d,
 }
 
 impl Document {
+    /// The object of the document the block `loose` follows; `None` before every object, or when
+    /// its object is gone.
+    fn followed(&self, loose: &LooseBlock) -> Option<StableId> {
+        loose
+            .after
+            .filter(|after| loose.past == 0 && self.index.contains_key(after))
+    }
+
+    /// What the files of the document hold outside any object, as a save writes them: what a
+    /// reading of the files would say of it, whatever the blocks followed when they were read.
+    pub(crate) fn outside_as_written(&self) -> OutsideWritten<'_> {
+        let shards = shard_count_of(self).map(|count| ShardsWritten {
+            count,
+            records: &[],
+        });
+        let mut written = OutsideWritten::default();
+        if let Some(shards) = shards {
+            let count = shards.count as usize;
+            let every = vec![true; count];
+            for (start, outs) in [(true, &mut written.starts), (false, &mut written.ends)] {
+                outs.resize_with(count, String::new);
+                self.shard_texts((shards, &every), start, outs);
+            }
+        }
+        let held = |shard| shards.is_some_and(|shards| shards.holds(shard));
+        for comment in self.tail.iter().filter(|comment| !held(comment.shard)) {
+            written.end.push_str(self.text(comment.text));
+            written.end.push('\n');
+        }
+        // The objects written last: what follows no object comes after them, but in the file of
+        // a document in shards, which holds none.
+        let mut last = NONE;
+        if shards.is_none() {
+            let mut next = self.last_child_of(NONE);
+            while next != NONE {
+                last = next;
+                next = self.last_child_of(last);
+            }
+        }
+        let last = self.records.get(last as usize).map(|record| record.id);
+        for loose in &self.loose {
+            match self.place_of(loose, shards) {
+                LoosePlace::StartOfShard | LoosePlace::EndOfShard => {}
+                LoosePlace::EndOfFile => {
+                    written.end.push_str(&text_among_objects(self, loose));
+                    written.end.push('\n');
+                }
+                LoosePlace::InTree => {
+                    let followed = self.followed(loose);
+                    let gone = loose.after.is_some() && followed.is_none();
+                    let place = if gone {
+                        (last, 0)
+                    } else {
+                        (followed, loose.twin)
+                    };
+                    written.among.push(BlockWritten {
+                        place,
+                        gone,
+                        text: text_among_objects(self, loose),
+                    });
+                }
+            }
+        }
+        // Each object takes its own with it, in their order; those that lost theirs come last.
+        written.among.sort_by_key(|block| (block.place, block.gone));
+        written
+    }
+
     /// Where the block `loose` is written, in one file or in `shards`.
     fn place_of(&self, loose: &LooseBlock, shards: Option<ShardsWritten<'_>>) -> LoosePlace {
         let open = leaves_text_open(self.text(loose.block.text));
@@ -123,17 +232,9 @@ impl Document {
         if open {
             return LoosePlace::EndOfShard;
         }
-        let follows = loose.after.is_some_and(|after| {
-            // Of a rank past the first, the object is one of an identity held twice.
-            let held = self.index.get(&after).is_some_and(|&at| {
-                loose.twin == 0
-                    || self
-                        .records
-                        .get(at as usize)
-                        .is_some_and(|record| record.has(flag::DUPLICATE))
-            });
-            held && shard_of(after, shards.count) == loose.shard
-        });
+        let follows = self
+            .followed(loose)
+            .is_some_and(|after| shard_of(after, shards.count) == loose.shard);
         if follows {
             LoosePlace::InTree
         } else {
@@ -220,6 +321,19 @@ impl DocumentWriter {
         written
     }
 
+    /// `write_tree` without the blocks kept outside any object, which an object would take with
+    /// its own: what a comparison object by object reads.
+    pub(crate) fn write_objects(
+        &mut self,
+        document: &Document,
+        out: &mut SourceTree,
+    ) -> Result<DocumentWritten, SceneError> {
+        self.objects_alone = true;
+        let written = self.write_tree(document, out);
+        self.objects_alone = false;
+        written
+    }
+
     /// Builds the syntax tree of `document` into `out`, emptied first.
     pub fn write_tree(
         &mut self,
@@ -256,7 +370,12 @@ impl DocumentWriter {
         self.loose.clear();
         self.loose_written.clear();
         self.twins.clear();
-        for (rank, loose) in document.loose.iter().enumerate() {
+        let outside = if self.objects_alone {
+            &[]
+        } else {
+            document.loose.as_slice()
+        };
+        for (rank, loose) in outside.iter().enumerate() {
             let place = document.place_of(loose, shards);
             self.loose_written.push(place != LoosePlace::InTree);
             if place != LoosePlace::InTree {
@@ -264,7 +383,11 @@ impl DocumentWriter {
                 continue;
             }
             match loose.after {
-                Some(after) => self.loose.push((after, loose.twin, to_u32(rank))),
+                Some(after) if loose.past == 0 => {
+                    self.loose.push((after, loose.twin, to_u32(rank)));
+                }
+                // Its object is gone, whoever holds its identity now.
+                Some(_) => {}
                 None => {
                     out.begin_table(TableKind::Kept, &text_among_objects(document, loose), 0);
                     if let Some(written) = self.loose_written.last_mut() {

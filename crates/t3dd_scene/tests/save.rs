@@ -3948,3 +3948,177 @@ fn a_block_whose_object_is_gone_stays_in_its_shard() -> Outcome {
     }
     Ok(())
 }
+
+/// Whether a return of `document` to `file` would change what lies outside any object, or the
+/// header; it changes no object.
+fn outside_differs(document: &Document, file: &Document) -> Outcome<bool> {
+    let mut diff = t3dd_scene::document::RevertDiff::default();
+    document.revert_diff(file, &mut diff)?;
+    assert!(
+        diff.going().is_empty() && diff.changed().is_empty(),
+        "{diff:?}"
+    );
+    Ok(diff.head() || diff.loose())
+}
+
+/// Several blocks kept in one shard file, whose objects changed place since — moved in the
+/// order, removed, or of a new identity, so of another shard —: once saved, the document is the
+/// one its files say. A block changed on the disk is still said.
+#[test]
+fn blocks_whose_objects_changed_place_are_said_as_their_files_hold_them() -> Outcome {
+    let types = types()?;
+    for change in ["order", "removed", "identities", "open text"] {
+        let storage = MemoryStorage::new();
+        let header = project_path("scenes/city.scene/scene.toml")?;
+        let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+        // A block after each of the two roots of the shard, then a comment that ends it.
+        let of_shard: Vec<StableId> = (0..)
+            .map(|rank| StableId::from_parts(7, rank))
+            .filter(|&id| shard_of(id, 4) == 1)
+            .take(2)
+            .collect();
+        let mut text = shard_text(&storage, &header, 1)?;
+        for (rank, id) in of_shard.iter().enumerate() {
+            let broken = if change == "open text" && rank == 0 {
+                "'''MARK"
+            } else {
+                "= MARK"
+            };
+            text.push_str(&format!(
+                "\n[[object]]\nid = \"{id}\"\norder = \"z{}\"\n\n[[object]]\nid = {broken}{rank}\n",
+                rank + 1
+            ));
+        }
+        // An object after them, so that the comment ends the file.
+        let last = (9..)
+            .map(|rank| StableId::from_parts(8, rank))
+            .find(|&id| shard_of(id, 4) == 1)
+            .ok_or("an identity of the shard")?;
+        text.push_str(&format!(
+            "\n[[object]]\nid = \"{last}\"\norder = \"z9\"\n\n# the end\n"
+        ));
+        put(&storage, &shard_path(&header, 1, 4)?, text.as_bytes())?;
+        reload((&mut document, &mut state), &storage, &types)?;
+        assert_eq!(document.loose_blocks().count(), 2);
+        document.advance_revision();
+        let first = document.find(of_shard[0]).ok_or("the first")?;
+        match change {
+            "order" => {
+                let second = document.find(of_shard[1]);
+                document.move_object(first, None, second, "z5")?;
+            }
+            "removed" => {
+                document.remove_subtree(first, &types, &mut Removed::default())?;
+            }
+            "identities" => {
+                let mut ids = IdSource::new(SessionSeed(91), 1)?;
+                let mut pairs = Vec::new();
+                document.fresh_identities(&mut ids, &mut pairs);
+                document.reidentify(
+                    &pairs,
+                    None,
+                    &mut KeysReplaced::default(),
+                    &mut t3dd_scene::document::HeadReplaced::default(),
+                )?;
+            }
+            _ => {}
+        }
+        save_a_change_in((&mut document, &mut state), 1, &storage, &types)?;
+        let (file, _) = read_in_shards(&storage, &header, &types)?;
+        assert!(
+            !outside_differs(&document, &file)?,
+            "{change}: as its files say"
+        );
+        for (from, to) in [("MARK0", "MARK7"), ("# the end", "# an end")] {
+            let saved = shard_text(&storage, &header, 1)?;
+            let edited = saved.replace(from, to);
+            assert_ne!(saved, edited);
+            put(&storage, &shard_path(&header, 1, 4)?, edited.as_bytes())?;
+            let (file, _) = read_in_shards(&storage, &header, &types)?;
+            assert!(
+                outside_differs(&document, &file)?,
+                "{change}: {from} changed"
+            );
+            put(&storage, &shard_path(&header, 1, 4)?, saved.as_bytes())?;
+        }
+        // The two blocks exchanged in the file: said.
+        let saved = shard_text(&storage, &header, 1)?;
+        let edited = saved
+            .replace("MARK0", "MARKx")
+            .replace("MARK1", "MARK0")
+            .replace("MARKx", "MARK1");
+        put(&storage, &shard_path(&header, 1, 4)?, edited.as_bytes())?;
+        let (file, _) = read_in_shards(&storage, &header, &types)?;
+        assert!(outside_differs(&document, &file)?, "{change}: exchanged");
+    }
+    Ok(())
+}
+
+/// The comment that ends a file after its last block stays the last, whatever object comes
+/// between the two; one right under the block is the block's.
+#[test]
+fn the_comment_that_ends_a_file_is_not_its_last_block_s() -> Outcome {
+    let types = types()?;
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\norder = \"b\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\norder = \"c\"\n\n[[object]]\nid = = MARK\n# its own\n\n# the end\n# of the file\n";
+    let mut document = open(text, &types)?;
+    assert_eq!(written(&document)?, text, "as it was");
+    let first = document.find(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 1));
+    document.move_object(first.ok_or("the object")?, None, None, "a")?;
+    let saved = written(&document)?;
+    assert!(saved.ends_with("\n\n# the end\n# of the file\n"), "{saved}");
+    Ok(())
+}
+
+/// The same in one file.
+#[test]
+fn blocks_of_one_file_whose_objects_changed_place_are_said_as_the_file_holds_them() -> Outcome {
+    let types = types()?;
+    let object = |rank: u32| {
+        format!(
+            "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000000{rank}\"\norder = \"z{rank}\"\n\n[[object]]\nid = = MARK{rank}\n"
+        )
+    };
+    let text = format!(
+        "format = \"t3dd.scene.v1\"\n{}{}{}",
+        object(1),
+        object(2),
+        object(3)
+    );
+    let id = |rank| StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, rank);
+    for change in ["order", "removed", "all removed", "open text"] {
+        let text = if change == "open text" {
+            format!(
+                "{}\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000004\"\norder = \"z4\"\n\n# the end\n",
+                text.replace("= MARK1", "'''MARK1")
+            )
+        } else {
+            text.clone()
+        };
+        let mut document = open(&text, &types)?;
+        assert_eq!(document.loose_blocks().count(), 3);
+        let first = document.find(id(1)).ok_or("the first")?;
+        if change == "order" {
+            let after = document.find(id(2));
+            document.move_object(first, None, after, "z25")?;
+        } else {
+            document.remove_subtree(first, &types, &mut Removed::default())?;
+        }
+        if change == "all removed" {
+            for rank in [2, 3] {
+                let slot = document.find(id(rank)).ok_or("the object")?;
+                document.remove_subtree(slot, &types, &mut Removed::default())?;
+            }
+        }
+        let saved = written(&document)?;
+        assert!(
+            !outside_differs(&document, &open(&saved, &types)?)?,
+            "{change}"
+        );
+        let edited = open(&saved.replace("MARK1", "MARK7"), &types)?;
+        assert!(
+            outside_differs(&document, &edited)?,
+            "{change}: a block changed"
+        );
+    }
+    Ok(())
+}

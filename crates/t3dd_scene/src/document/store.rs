@@ -181,8 +181,29 @@ pub(crate) struct LooseBlock {
     /// Among the objects of the identity `after` — a file may hold one twice —, the rank of
     /// the one it followed, in the order of the records.
     pub(crate) twin: u32,
+    /// How many times another object took the identity `after` since the one it followed went
+    /// away: past 0, it follows no object of that identity.
+    pub(crate) past: u32,
     /// The shard file it was read from, where it stays; `NONE` for the file of the document.
     pub(crate) shard: u32,
+}
+
+impl LooseBlock {
+    /// Follows a change of identities: the object of the identity `after` now has `moved`
+    /// (`None`: it keeps it, or is gone), and another object took `after` (`taken`). The change
+    /// the other way round gives back what it was.
+    pub(crate) fn follow(&mut self, moved: Option<StableId>, taken: bool) {
+        if self.past == 0
+            && let Some(to) = moved
+        {
+            self.after = Some(to);
+            return;
+        }
+        self.past = self
+            .past
+            .saturating_sub(u32::from(moved.is_some()))
+            .saturating_add(u32::from(taken));
+    }
 }
 
 /// A comment that ends a file.
