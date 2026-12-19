@@ -2,8 +2,9 @@
 //! arrays and optional values up to three deep, of time codes and of names, and of tuples and
 //! enumerations among them, a wrong item at any place: a refused item leaves its list, refuses
 //! its array whole, a refused field of a tuple stays as it was, and so does a value refused
-//! whole, a tuple of another count or an enumeration of more than one key among them. The model reads a whole document at once, its format known: what
-//! the reader, which meets the format last, must come to.
+//! whole, a tuple of another count or an enumeration of more than one key among them. The model
+//! reads a whole document at once, its format known: what the reader, which meets the format
+//! last, must come to. A document cut anywhere, or closed wrongly there, leaves the value whole.
 
 use core::any::TypeId;
 use t3dd_base::{Timecode, TimecodeFormat};
@@ -726,6 +727,73 @@ fn enumerations_in_every_combination_read_as_the_model() -> Outcome {
     check::<Pick<Vec<Names>>, false, false>(&mut draw)?;
     check::<Pick<Option<Names>>, false, false>(&mut draw)?;
     check::<Pick<[Names; 2]>, false, false>(&mut draw)
+}
+
+/// Reads documents drawn into a `T`, a value refused whole when it is left open, each cut at
+/// every place inside it: where the document stops, then where every table and list open is
+/// closed as the other kind. The value stays as it was, and the field after it is read.
+fn check_cut<T: Reflected>(draw: &mut Draw) -> Outcome {
+    let desc = T::TYPE_DESC;
+    let ntsc = ntsc()?;
+    for _ in 0..DOCUMENTS {
+        let mut held = Held::<T, false, false>::default();
+        let mut first = Vec::new();
+        push_events(&draw.document(desc), &mut first);
+        read_into(&mut held, &one_field("value", &first));
+        let before = tree_of(&held.value);
+
+        let mut value = Vec::new();
+        push_events(&draw.document(desc), &mut value);
+        let mut events = vec![E::TableStart, E::Key("value")];
+        // What closes wrongly each table and list open, the outermost first.
+        let mut closers = Vec::new();
+        for event in value {
+            events.push(event);
+            match event {
+                E::TableStart => closers.push(E::ListEnd),
+                E::ListStart => closers.push(E::TableEnd),
+                event if event.closes() => {
+                    closers.pop();
+                }
+                _ => {}
+            }
+            if closers.is_empty() {
+                break;
+            }
+            held.format = FILM;
+            let errors = read_into(&mut held, &events);
+            assert!(!errors.is_empty(), "{events:?}");
+            assert_eq!(tree_of(&held.value), before, "{events:?}: {errors:?}");
+
+            let mut closed = events.clone();
+            closed.extend(closers.iter().rev());
+            closed.push(E::Key("format"));
+            closed.extend_from_slice(&NTSC_EVENTS);
+            closed.push(E::TableEnd);
+            let errors = read_into(&mut held, &closed);
+            assert!(!errors.is_empty(), "{closed:?}");
+            assert_eq!(tree_of(&held.value), before, "{closed:?}: {errors:?}");
+            assert!(held.format == ntsc, "{closed:?}: {errors:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_document_cut_or_closed_wrongly_anywhere_leaves_the_value_whole() -> Outcome {
+    type Names = Two<Option<NameId>>;
+    type Choice = Pick<Option<NameId>>;
+    let mut draw = Draw(5);
+    check_cut::<Two<Names>>(&mut draw)?;
+    check_cut::<Two<Option<Choice>>>(&mut draw)?;
+    check_cut::<Two<Vec<Choice>>>(&mut draw)?;
+    check_cut::<Pick<Names>>(&mut draw)?;
+    check_cut::<Pick<Choice>>(&mut draw)?;
+    check_cut::<Pick<Vec<Names>>>(&mut draw)?;
+    check_cut::<Pick<Option<[Names; 2]>>>(&mut draw)?;
+    check_cut::<[Choice; 2]>(&mut draw)?;
+    // An enumeration in a tuple in an array in an optional value.
+    check_cut::<Pick<Option<[Two<Choice>; 2]>>>(&mut draw)
 }
 
 /// What reading `value` then the NTSC format leaves, with the errors.

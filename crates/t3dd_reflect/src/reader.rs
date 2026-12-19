@@ -656,8 +656,8 @@ pub struct ReaderStacks {
     held_names: Vec<HeldName>,
     /// The texts of the held names, one after the other.
     held_name_texts: String,
-    /// Copies of variants and lists no longer needed, reused for the next of their type: as
-    /// many copies per type as were open at once; none made again from one value to the
+    /// Copies of lists, tuples and enumerations no longer needed, reused for the next of their
+    /// type: as many copies per type as were open at once; none made again from one value to the
     /// next. One shelf per type, sorted by type: found by a binary search, however many
     /// types a loader keeps.
     spare_copies: Vec<SpareShelf>,
@@ -2331,7 +2331,7 @@ impl<'a> ReflectReader<'a> {
         };
         let slot = Slot::of_field(field, 0, None);
         if slot.is_scalar() && event.opens() {
-            // A table or a list for a scalar: refused at once, without a copy of the variant.
+            // A table or a list for a scalar: refused before the variant changes.
             self.push_step(0);
             let mismatch = Refusal::new(ReflectError::TypeMismatch, Admitted::Kind(slot.kind));
             return self.fail(event, span, 1, mismatch);

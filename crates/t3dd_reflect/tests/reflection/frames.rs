@@ -16,7 +16,7 @@ use t3dd_reflect::{
 use crate::Outcome;
 use crate::reader::{feed, path, read_into, the_only_refusal};
 use crate::refusals::{NTSC_EVENTS, one_field, with_format};
-use crate::types::{Clip, FILM, Shape, TimecodePair, Track};
+use crate::types::{Clip, Cue, FILM, Shape, TimecodePair, Track};
 
 /// A time code at 24 images per second that the drop-frame rule of NTSC skips.
 const MINUTE: Timecode = Timecode {
@@ -836,4 +836,31 @@ fn an_enumeration_of_two_keys_stays_as_it_was() {
             }
         }
     }
+}
+
+#[test]
+fn a_tuple_put_back_takes_its_time_codes_and_formats_with_it() -> Outcome {
+    let code = [E::ListStart, E::Text("00:01:00;02")];
+    let whole = [&code[..], &NTSC_EVENTS, &[E::ListEnd]].concat();
+    let long = [&code[..], &NTSC_EVENTS, &[E::Int(1), E::ListEnd]].concat();
+    let cue = Cue(MINUTE_AND_TWO, ntsc()?);
+    let pair = |first: &[E<'static>], second: &[E<'static>]| {
+        [&[E::ListStart], first, second, &[E::ListEnd]].concat()
+    };
+    // Alone, and in an array, put back whole with the cue already accepted.
+    let mut alone = Cue::default();
+    assert_eq!(read_into(&mut alone, &long).len(), 1);
+    assert_eq!(alone, Cue::default());
+    let mut array = [Cue::default(), Cue::default()];
+    for given in [pair(&whole, &long), pair(&long, &whole)] {
+        assert_eq!(read_into(&mut array, &given).len(), 1);
+        assert_eq!(array, [Cue::default(), Cue::default()]);
+        // A list keeps the other one, its time code written in its own place.
+        let mut list: Vec<Cue> = Vec::new();
+        assert_eq!(read_into(&mut list, &given).len(), 1);
+        assert_eq!(list, core::slice::from_ref(&cue));
+    }
+    assert!(read_into(&mut array, &pair(&whole, &whole)).is_empty());
+    assert_eq!(array, [cue.clone(), cue]);
+    Ok(())
 }
