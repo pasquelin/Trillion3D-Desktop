@@ -703,6 +703,30 @@ fn an_inline_section_is_named_in_the_refusal() {
 }
 
 #[test]
+fn a_section_written_as_a_value_is_not_called_inline() {
+    let index = index();
+    let text = "format = \"t3dd.settings.v1\"\nvalues = 3\n";
+    let refused = edit_settings_file(
+        text,
+        &[FileEdit::Set {
+            section: FileSection::Values,
+            key: setting_key(&index, "shadow.distance"),
+            value: EntryValue::Value(SettingValue::Float(2.0)),
+        }],
+        &index,
+    );
+    let message = refused.map_err(|error| error.to_string());
+    assert!(
+        message
+            .as_ref()
+            .is_err_and(|message| !message.contains("inline")
+                && message.contains("written as a value")
+                && message.contains("values")),
+        "{message:?}"
+    );
+}
+
+#[test]
 fn floats_that_are_not_finite_are_written_by_hand() {
     let index = index();
     let edited = edited_file(

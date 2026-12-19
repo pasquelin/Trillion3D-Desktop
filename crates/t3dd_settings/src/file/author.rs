@@ -1303,7 +1303,14 @@ fn refuse_inline<S: Borrow<str>>(root: &Table, path: &[S]) -> Result<(), Setting
                             "the section `{section}` is written as an array of tables ([[{section}]]): write it as one table [{section}] to edit it"
                         ),
                     )),
-                    _ => written_inline(&section, part),
+                    Item::Value(Value::InlineTable(_)) => written_inline(&section, part),
+                    // A value where a table is due (`values = 3`): no section at all.
+                    _ => SettingsFileError::Invalid(FileError::unplaced(
+                        codes::FILE_INVALID,
+                        format!(
+                            "`{part}` is written as a value where the section `{section}` is due: write it as a table [{section}]"
+                        ),
+                    )),
                 });
             }
         }
@@ -1776,7 +1783,11 @@ pub fn migrate_settings_file(
         for (key, _) in &others {
             root.remove(key.get());
         }
-        root.remove(FORMAT_KEY);
+        // A `format` that is no value (a table `[format]`) gives way to the format: what it
+        // held is in the report, never dropped in silence.
+        if let Some(former) = root.remove(FORMAT_KEY) {
+            report.drop_entry(FORMAT_KEY, former.to_string().trim());
+        }
         root.insert(FORMAT_KEY, toml_edit::value(FORMAT));
         for (key, item) in others {
             root.entry_format(&key).or_insert(item);

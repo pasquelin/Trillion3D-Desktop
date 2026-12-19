@@ -213,3 +213,21 @@ fn a_byte_order_mark_is_not_counted_in_a_migration_error() {
         }
     );
 }
+
+#[cfg(feature = "author-files")]
+#[test]
+fn a_format_table_of_an_old_file_is_reported_when_it_goes() {
+    let index = index();
+    let text = "[format]\nname = \"old\"\n\n[values]\n\"shadow.cascades\" = 2\n";
+    let migrated = t3dd_settings::file::migrate_settings_file(text, &index);
+    let Ok((written, report)) = migrated else {
+        panic!("the file migrates: {migrated:?}");
+    };
+    assert!(
+        written.starts_with("format = \"t3dd.settings.v1\""),
+        "{written}"
+    );
+    assert_eq!(report.dropped.len(), 1, "{report:?}");
+    assert_eq!(&*report.dropped[0].name, "format");
+    assert!(report.dropped[0].value.contains("old"), "{report:?}");
+}
