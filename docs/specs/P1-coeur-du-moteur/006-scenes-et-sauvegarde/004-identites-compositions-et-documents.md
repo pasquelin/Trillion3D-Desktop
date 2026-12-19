@@ -265,7 +265,7 @@ une seule forme : accents composés (NFC), puis casse pliée, « ß » compris. 
 autre forme des accents trouve le même fichier, et l'enregistrement ne le réécrit pas. Deux fichiers
 dont les noms diffèrent seulement par la forme des accents ou par la casse se signalent par
 `scene.document_path_case_clash`, et restent deux fichiers. Un fichier que l'index ne peut pas lire
-(un autre outil l'écrit) est demandé de nouveau avant de dire un document introuvable.
+(un autre outil l'écrit) est demandé de nouveau avant de dire un document introuvable, sauf s'il est d'une version trop récente.
 `DocumentIndex::unreadable` nomme les fichiers des dossiers qui restent illisibles. En P4, le registre d'assets remplace cet index derrière la même interface
 (`DocumentResolver`) : une exigence transmise à `assets.md` (P4, §13 « Attendu des designs à
 venir »), qui n'existe pas encore.
