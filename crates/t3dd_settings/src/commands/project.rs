@@ -1466,4 +1466,57 @@ mod tests {
         );
         assert!(limit_values(&registry, "wide.size", &limit(high, low)).is_err());
     }
+
+    /// Every integer of 64 bits comes back exactly from a file of the player, written by the
+    /// engine or as a number by hand.
+    #[test]
+    fn an_integer_past_the_exact_floats_comes_back_from_a_file_of_the_player() {
+        use crate::file::{FileLimits, KeptEntries, write_player_file};
+        use crate::source::{EntryValue, FileLayer, FileOrigin, SourceEntry, SourceSnapshot};
+
+        let registry = frozen_sets(HostKind::Game, &[("wide", WideSettings::DECL)]);
+        let index = registry.decl_index();
+        let key = crate::test_support::setting_key(index, "wide.size");
+        let edge = 1_u64 << 53;
+        for value in [edge - 1, edge, edge + 1, i64::MAX.unsigned_abs(), u64::MAX] {
+            let origin = || FileOrigin {
+                layer: FileLayer::Project,
+                path: Box::from("project:settings.json"),
+                content: t3dd_collections::ContentHash::of(b""),
+            };
+            let read = |text: &str| {
+                let (file, _) = crate::file::parse_player_file(
+                    text,
+                    origin(),
+                    index,
+                    registry.registry_settings(),
+                    &FileLimits::default(),
+                );
+                assert!(file.errors.is_empty(), "{text}: {:?}", file.errors);
+                file.values
+                    .into_iter()
+                    .map(|entry| entry.value)
+                    .collect::<Vec<_>>()
+            };
+            let held = vec![EntryValue::Value(SettingValue::Unsigned(value))];
+            let snapshot = SourceSnapshot {
+                values: vec![(
+                    key,
+                    SourceEntry {
+                        value: held[0].clone(),
+                        origin: crate::source::ValueOrigin::Code,
+                    },
+                )],
+                ..SourceSnapshot::default()
+            };
+            let mut text = String::new();
+            let written =
+                write_player_file(index, &snapshot, &KeptEntries::default(), "", &mut text);
+            assert!(written.is_ok(), "{written:?}");
+            assert_eq!(read(&text), held, "{text}");
+            let by_hand =
+                format!("{{\"format\":\"t3dd.settings.v1\",\"values\":{{\"wide.size\":{value}}}}}");
+            assert_eq!(read(&by_hand), held, "{by_hand}");
+        }
+    }
 }

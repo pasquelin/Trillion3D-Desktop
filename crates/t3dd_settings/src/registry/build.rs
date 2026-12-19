@@ -56,8 +56,8 @@ pub enum SettingsError {
     /// A setting whose path does not lead to a field of its set.
     BadPath(&'static str),
     /// A setting whose declared bounds hold no value (a least value or length above the
-    /// greatest, or a bound that is not a number), or a setting per key that bounds a length: each key holds
-    /// one value, whose length the bound of the whole list would judge.
+    /// greatest, or a bound that is not a number), or a setting per key that bounds a length:
+    /// each key holds one value, whose length the bound of the whole list would judge.
     BadBounds(&'static str),
     /// A fixed default without `machine = none` (DEC-105).
     MachineUnstated(&'static str),
@@ -752,7 +752,6 @@ fn check_declaration(
     }
 }
 
-/// The field at `path` from the type `desc`, and its path.
 /// Whether the declared bounds hold at least one value, so that a clamp to them never panics.
 fn range_holds(range: Option<t3dd_reflect::NumericRange>) -> bool {
     use t3dd_reflect::NumericRange;
@@ -765,6 +764,7 @@ fn range_holds(range: Option<t3dd_reflect::NumericRange>) -> bool {
     }
 }
 
+/// The field at `path` from the type `desc`, and its path.
 fn leaf_of(desc: &'static TypeDesc, path: &[u32]) -> Option<(&'static FieldDesc, FieldPath)> {
     let mut fields = desc.fields;
     let mut leaf = None;

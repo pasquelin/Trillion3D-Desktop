@@ -504,14 +504,14 @@ fn json_root_format(text: &[u8]) -> Option<Cow<'_, str>> {
     None
 }
 
-/// The value of a line `format = "…"` before the first table of a TOML text. A line that
-/// begins with `[` inside an array or an inline table written on several lines is no table:
-/// the brackets are counted outside strings and comments.
+/// The value of a line `format = "…"` before the first table of a TOML text. A line inside an
+/// array, an inline table or a text written on several lines is neither a table nor a key: the
+/// brackets are counted outside strings and comments.
 fn toml_root_format(text: &[u8]) -> Option<&str> {
-    let mut depth = 0usize;
+    let mut open = TomlOpen::default();
     for line in text.split(|byte| *byte == b'\n') {
         let line = line.trim_ascii_start();
-        if depth == 0 {
+        if open.depth == 0 && open.text.is_none() {
             if line.starts_with(b"[") {
                 return None;
             }
@@ -525,32 +525,57 @@ fn toml_root_format(text: &[u8]) -> Option<&str> {
                 return quoted_at(rest);
             }
         }
-        depth = toml_depth_after(line, depth);
+        open.pass(line);
     }
     None
 }
 
-/// The depth of the brackets and braces after `line`, from `depth` before it: strings
-/// (`"…"` with escapes, `'…'`) and a comment (`#` to the end) are skipped.
-fn toml_depth_after(line: &[u8], mut depth: usize) -> usize {
-    let mut quote: Option<u8> = None;
-    let mut escaped = false;
-    for byte in line {
-        match quote {
-            Some(b'"') if escaped => escaped = false,
-            Some(b'"') if *byte == b'\\' => escaped = true,
-            Some(open) if *byte == open => quote = None,
-            Some(_) => {}
-            None => match byte {
-                b'"' | b'\'' => quote = Some(*byte),
-                b'#' => break,
-                b'[' | b'{' => depth += 1,
-                b']' | b'}' => depth = depth.saturating_sub(1),
+/// What the lines of a TOML text read so far leave open.
+#[derive(Default)]
+struct TomlOpen {
+    /// The brackets and braces.
+    depth: usize,
+    /// The quote of a text written on several lines (`"""` or `'''`).
+    text: Option<u8>,
+}
+
+impl TomlOpen {
+    /// Passes over `line`: strings (`"…"` with escapes, `'…'`) and a comment (`#` to the end)
+    /// hold no bracket.
+    fn pass(&mut self, line: &[u8]) {
+        let mut rest = line;
+        // The quote of a string of one line, which its line ends.
+        let mut string = None;
+        while let Some((&byte, after)) = rest.split_first() {
+            rest = after;
+            if let Some(quote) = self.text.or(string) {
+                if byte == b'\\' && quote == b'"' {
+                    rest = rest.get(1..).unwrap_or_default();
+                } else if byte == quote {
+                    if self.text.is_none() {
+                        string = None;
+                    } else if let Some(after) = rest.strip_prefix(&[quote, quote]) {
+                        self.text = None;
+                        rest = after;
+                    }
+                }
+                continue;
+            }
+            match byte {
+                b'"' | b'\'' => match rest.strip_prefix(&[byte, byte]) {
+                    Some(after) => {
+                        self.text = Some(byte);
+                        rest = after;
+                    }
+                    None => string = Some(byte),
+                },
+                b'#' => return,
+                b'[' | b'{' => self.depth += 1,
+                b']' | b'}' => self.depth = self.depth.saturating_sub(1),
                 _ => {}
-            },
+            }
         }
     }
-    depth
 }
 
 /// The message of an unknown name: the name, and the names near it (`setting.suggestions`
@@ -768,6 +793,15 @@ mod tests {
             ),
             ("x = [\n[1, 2],\n]\nformat = \"a\"\n", Some("a")),
             ("x = \"[\"\n[values]\nformat = \"b\"\n", None),
+            (
+                "x = \"\"\"\nsee [here \\\"\"\"\"\nformat = \"a\"\n",
+                Some("a"),
+            ),
+            (
+                "x = '''\nformat = \"b\"\n[y]'''\nformat = \"a\"\n",
+                Some("a"),
+            ),
+            ("x = \"\"\nformat = \"a\"\n", Some("a")),
         ] {
             assert_eq!(root_format(text.as_bytes()).as_deref(), format, "{text}");
         }
