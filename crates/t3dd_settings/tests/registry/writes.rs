@@ -163,7 +163,7 @@ fn a_masked_write_into_a_checked_set_is_done_and_says_masked() {
     // The session holds a release factor of 1.2, under the slowdown factor of 1.25. The player
     // writes 2.0, which would break the pair if it were posed by force; the session masks it,
     // so it is not judged: posed in its source, done, masked (`docs/design/reglages.md` §3.8,
-    // the line « masked »; amendment 19, points 40 (a) and 55 (a)).
+    // the line « masked »; `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 40 (a) and 55 (a)).
     let mut registry = freeze(builder(HostProfile::Development));
     assert!(
         write(
@@ -267,7 +267,7 @@ fn out_of_range_refused_with_range() {
 fn invalid_combination_names_settings() {
     // Judged after its series, on the resolved structure: the line written leaves, and the
     // write answers the refusal, `setting.invalid_combination`, which names the other setting
-    // in cause (`docs/design/reglages.md`, amendment 19, points 47 (b) and 55 (a)).
+    // in cause (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 47 (b) and 55 (a)).
     let mut registry = freeze(builder(HostProfile::Development));
     let (replies, version, _) = run(
         &mut registry,
@@ -488,7 +488,7 @@ fn auto_value_returns_to_rule() {
 fn a_dry_run_of_a_masked_write_answers_as_the_write() {
     // The dry run of the write of `a_masked_write_into_a_checked_set_is_done_and_says_masked`,
     // outside the task and inside a pass: done, masked by the session, never refused for a
-    // combination the value does not make (`docs/design/reglages.md`, amendment 19, point 56
+    // combination the value does not make (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 56
     // (a)).
     let mut registry = freeze(builder(HostProfile::Development));
     assert!(

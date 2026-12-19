@@ -1,6 +1,6 @@
 // Two triangles that each cover the whole target, the near one drawn first: red at a depth of
 // 0.25, then green at a depth of 0.75. With the test of depth "nearer passes", the red one stays;
-// without it, the green one, drawn last, wins (docs/design/gpu.md amendment 62, line 6).
+// without it, the green one, drawn last, wins (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md`, line 6).
 
 struct Corner
 {

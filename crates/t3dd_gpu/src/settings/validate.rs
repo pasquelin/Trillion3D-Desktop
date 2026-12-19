@@ -1,5 +1,5 @@
 //! The settings of the checks of the declared accesses (`gpu.validate.*`, `docs/design/gpu.md`
-//! §3.9 and §9; amendments 76 and 77): whether the check kept in the shipped game judges the
+//! §3.9 and §9; `010-carte-graphique/amendements/075-le-verificateur-strict-premier-temps-de-gpu-l5-refus.md` and `010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md`): whether the check kept in the shipped game judges the
 //! submissions and the share of the memory budget its records take, whether the strict verifier
 //! replays them in development and what it reserves, how many accesses a pass declares, and
 //! whether the validation of the API is asked. A device reads them at its opening, and

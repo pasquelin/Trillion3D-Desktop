@@ -1,5 +1,5 @@
 //! The commands that write the files of the author, in three times (`docs/design/reglages.md`,
-//! amendment 16, point 8): prepared at S2 with the compiler of the profiles, written by a job,
+//! `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 8): prepared at S2 with the compiler of the profiles, written by a job,
 //! applied at S2.
 
 use t3dd_base::test_support::Outcome;

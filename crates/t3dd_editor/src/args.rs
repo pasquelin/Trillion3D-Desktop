@@ -50,7 +50,7 @@ pub(crate) struct CadenceRules {
 /// The help the editor prints for `--help`, up to the options of a build of the self-test, joined
 /// at compile time: each setting it names is taken from the constant of its name, each default and
 /// bound it says from the constant of its declaration, so that the help follows a default changed
-/// (docs/design/reglages.md, amendment 58, point 11 (d)). The share of `--least-presented` alone is
+/// (`001-socle-du-moteur-et-reglages/236-reglages-decision-058-le-nom-de-chaque-reglage-une-constante-une-le.md`, point 11 (d)). The share of `--least-presented` alone is
 /// written: a fraction has no writing at compile time; a test holds it to its default (point 5 (k)).
 const USAGE: &str = t3dd_base::joined_text!(
     "t3dd-editor: a window that shows the world of the engine in 3D, drawn on the processor (the engine

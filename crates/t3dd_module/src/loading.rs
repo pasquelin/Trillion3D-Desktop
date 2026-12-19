@@ -1,4 +1,4 @@
-//! The window of loading of the host of the modules (`docs/design/core.md` amendment 90, part A):
+//! The window of loading of the host of the modules (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, part A):
 //! a loading ends only once every module that has work to finish before its end said it done,
 //! and a command says, meanwhile, who holds it and why.
 //!

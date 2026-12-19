@@ -1,6 +1,6 @@
 //! A write of a scalar through the reflection allocates nothing (docs/design/ecs.md §3.14
 //! and §12): by path, by the reader, and the checks and walks around it; and a reader whose
-//! stacks are lent from one value to the next allocates nothing of its own (amendment 17).
+//! stacks are lent from one value to the next allocates nothing of its own (`004-monde-entites-et-composants` 17.1).
 //! Counted on this thread only, so the other tests running meanwhile do not count.
 
 use core::fmt;
@@ -503,7 +503,7 @@ const POINTS: [E<'static>; 8] = [
 
 #[test]
 fn a_reader_reused_from_value_to_value_allocates_nothing_of_its_own() {
-    // docs/design/ecs.md, amendment 17: the stacks are kept from one value to the next, and
+    // `004-monde-entites-et-composants` 17.1: the stacks are kept from one value to the next, and
     // a loading allocates nothing per component once they have grown. The values alternate
     // a sphere and a segment, so that a variant is copied before it changes each time; each
     // is followed by a value with a name, held until its end, by an outline that changes

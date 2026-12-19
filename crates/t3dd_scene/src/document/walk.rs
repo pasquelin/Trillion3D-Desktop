@@ -59,7 +59,7 @@ pub(crate) fn renumber(
 /// its references that took it: read from a text by paths, which cannot write a reference
 /// deeper than a path, or given whole to `Document::set_component`, which reads its
 /// references first and refuses it; its type, frozen, holds no reference that the shape of
-/// its types alone puts out of reach of a path (`ecs.md` amendment 42 point (g)); and a
+/// its types alone puts out of reach of a path (`004-monde-entites-et-composants` point (g)); and a
 /// document never makes a value deeper, it only copies and renumbers. So this walk is never
 /// refused, and it gives every reference: what the index of who refers to whom and the
 /// dangling references read. A refusal would be a fault of the document: said by

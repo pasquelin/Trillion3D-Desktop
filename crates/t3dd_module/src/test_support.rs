@@ -2,8 +2,8 @@
 //! and nothing the crate ships (docs/regles/07-conventions-rust.md, the section on the test aids
 //! shared between crates): the values of a host of the tests, the types the modules of a host
 //! declare, and the preparation of its modules, each written once; and the threads of their own
-//! of the modules of a host of the tests (core.md amendment 69). The entry of a module in a list
-//! of the tests is `PresentModule::new`, which the crate ships (core.md amendment 77).
+//! of the modules of a host of the tests (`001-socle-du-moteur-et-reglages/amendements/067-les-aides-d-essai-du-socle-de-la-facade-et-de-l-hote.md`). The entry of a module in a list
+//! of the tests is `PresentModule::new`, which the crate ships (`001-socle-du-moteur-et-reglages/amendements/075-l-entree-d-un-module-dans-une-liste-ecrite-a-la-main-livree.md`).
 
 use core::num::NonZeroUsize;
 use std::sync::Arc;
@@ -109,7 +109,7 @@ pub fn lot_without_host(
 }
 
 /// The ticket of the post `sequence` in the case `case`: what the fake poster of works of the
-/// background of another crate's tests gives (`docs/design/core.md` amendment 100 point 3). The
+/// background of another crate's tests gives (`001-socle-du-moteur-et-reglages/amendements/098-annuler-un-travail-de-fond-seulement-s-il-est-au-repos-lire.md` point 3). The
 /// host alone makes the tickets of a shipped build.
 pub const fn ticket(case: u32, sequence: u32) -> crate::BackgroundTicket {
     crate::BackgroundTicket::new(case, sequence)

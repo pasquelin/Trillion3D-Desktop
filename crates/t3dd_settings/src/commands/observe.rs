@@ -1,5 +1,5 @@
 //! The reads of the commands `setting.*` that run at node S2, on the service the lot lends
-//! (`docs/design/reglages.md` §9, amendment 16, point 6): after everything the pass posed
+//! (`docs/design/reglages.md` §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 6): after everything the pass posed
 //! before them in the order of the main track, a coherent state, read without a copy.
 //!
 //! Each read builds its answer and nothing else: no list of the registry is made for it, no
@@ -109,7 +109,7 @@ pub(crate) fn state_of(
 
 /// What other settings of its set do to a setting, as its state says it (`<name>: <value>`):
 /// the one whose value acts in its place, and those it acts in place of
-/// (`docs/design/reglages.md`, amendment 45). Nothing is allocated when nothing is outweighed.
+/// (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`). Nothing is allocated when nothing is outweighed.
 pub(crate) fn outweighing_texts(
     registry: &SettingsRegistry,
     texts: &mut ValueTexts<'_>,
@@ -128,7 +128,7 @@ pub(crate) fn outweighing_texts(
 }
 
 /// The lines of a plan that say what other settings of its set would do to a value
-/// (`docs/design/reglages.md`, amendment 45): `outweighed by <name>: <value>`, then one
+/// (`001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): `outweighed by <name>: <value>`, then one
 /// `outweighs <name>: <value>` per setting it would act in place of.
 pub(crate) fn outweighing_lines(
     registry: &SettingsRegistry,
@@ -162,7 +162,7 @@ fn outweighing_text(
 }
 
 /// What `setting.masked` and `setting.outweighs` say of a write or a clear
-/// (`docs/design/reglages.md` §3.8, amendment 45), read on the states it reads back.
+/// (`docs/design/reglages.md` §3.8, `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`), read on the states it reads back.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Said {
     /// `setting.masked`: a value read back masked by a stronger position or outweighed by
@@ -206,7 +206,7 @@ impl Said {
 }
 
 /// What a write or a clear of a source fills, for the judgment of what its answer says
-/// (`docs/design/reglages.md` §3.8, amendment 45).
+/// (`docs/design/reglages.md` §3.8, `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Aim {
     /// A value posed at this position: a direct entry of the project, of a platform that
@@ -545,7 +545,7 @@ fn unknown_context(address: Address) -> Refusal {
 /// made once), with their effective value and the source that gives it; `page_size` rows when the
 /// call gives no `limit`. What the host answers (the registry of its service, its search's order,
 /// `setting.list_page_size`) and what a tool answers on a registry it froze
-/// (`docs/design/reglages.md`, amendment 52, point 2).
+/// (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`, point 2).
 pub fn settings_page(
     registry: &SettingsRegistry,
     order: &NameOrder,
@@ -559,7 +559,7 @@ pub fn settings_page(
         "the order of the names of another registry"
     );
     // The source whose values alone are listed: named, and, for the file for all the projects,
-    // a source this host has (`docs/design/reglages.md`, amendment 26, point 8).
+    // a source this host has (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 8).
     let winning = args.winning_source.map(WinningSource::source);
     if winning == Some(Source::AllProjects) {
         crate::commands::edit::all_projects_place(registry)?;
@@ -869,7 +869,7 @@ fn candidate_row(
 
 /// `setting.source.list`: the full provenance of a setting of `registry`, every candidate of each
 /// row. What the host answers on the registry of its service, and a tool on a registry it froze
-/// (`docs/design/reglages.md`, amendment 52, point 3).
+/// (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`, point 3).
 pub fn setting_provenance(
     registry: &SettingsRegistry,
     args: &NameArgs,
@@ -924,7 +924,7 @@ pub(crate) fn pending_list(service: &SettingsService) -> PendingResult {
 type ProfileWriting<'r> = (&'r ProfileDef, &'r str, FileLayer);
 
 /// Every profile definition of the files of the author, with its file, in the order of the
-/// rule the compiler keeps them by (`written_rank`, `docs/design/reglages.md`, amendment 48):
+/// rule the compiler keeps them by (`written_rank`, `001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`):
 /// for one selector and name, the writing kept comes first, so that a search finds it. The
 /// files are borrowed: only the rows answered copy theirs.
 fn profile_defs(registry: &SettingsRegistry) -> Vec<ProfileWriting<'_>> {
@@ -1191,7 +1191,7 @@ pub(crate) fn differences(
 /// What `setting.profile.check` carries from S2 to its job: a copy of the form of the profiles
 /// (the compiler), the source of the project and the settings of the registry. The compilation
 /// costs, and S2 is on the path of the boundary: it runs in the job, never at S2
-/// (`docs/design/reglages.md`, amendment 17, point 6).
+/// (`001-socle-du-moteur-et-reglages/192-reglages-decision-017-validation.md`, point 6).
 pub(crate) struct ProfileCheckWork {
     compiler: ProfileCompiler,
 }
@@ -1406,7 +1406,7 @@ fn format_word(path: &str, layer: crate::source::FileLayer) -> &'static str {
 
 /// The row of the file for all the projects, where this host has that source: read, with the
 /// faults of its reading, or absent, at the place its first write makes it
-/// (`docs/design/reglages.md`, amendment 26, point 8). None where the source does not exist.
+/// (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 8). None where the source does not exist.
 fn all_projects_row(registry: &SettingsRegistry) -> Option<FileRow> {
     let source = Source::AllProjects.as_str();
     if let Some(mut row) = file_row(source, &registry.all_projects) {

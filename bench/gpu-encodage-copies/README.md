@@ -26,7 +26,7 @@ qu'ils décident ; elle dit comment le chiffre se prend et se lit.
 | | |
 |---|---|
 | **Critères couverts** | aucun critère chiffré de `05-criteres-chiffres.md` ; la mesure « avant et après » des lignes 1 et 2 (c) de l'amendement 34 de `gpu.md`, lue par la règle du bruit (DEC-103, DEC-130), et DEC-080 (une perte relevée se corrige) |
-| **Chantier d'introduction** | P2, avant le code de la ligne 1 (lot `P2-audit-metal`, ligne 13 de l'ordre de `core.md` amendement 36 ; `gpu.md` amendement 44 point (5)) |
+| **Chantier d'introduction** | P2, avant le code de la ligne 1 (lot `P2-audit-metal`, ligne 13 de l'ordre de `001-socle-du-moteur-et-reglages/amendements/035-l-audit-du-code-du-socle-defauts-et-fusions.md` ; `010-carte-graphique/amendements/043-ce-que-le-lot-p2-audit-metal-a-code-de-15-34.md` point (5)) |
 | **Commande** | depuis la racine du dépôt, arbre propre : `T3DD_GPU_COPIES_HEAD=<révision> cargo run --locked --manifest-path bench/gpu-encodage-copies/Cargo.toml --target-dir target/bench/gpu-encodage-copies --` ; le résultat écrit cette commande sans les variables, et les variables à part (`bench_settings`) (voir « Jouer la mesure ») |
 | **Sortie** | `bench/resultats/P2/gpu-encodage-copies.json` aux réglages par défaut ; un contrôle « A contre A » prend `gpu-encodage-copies-control.json`, une variante un autre nom (voir « Réglages ») ; les sorties de chaque lancement dans `bench/resultats/brut/gpu-encodage-copies/<date>/launch-<rang>-<bâti>.json`, ignoré par git |
 | **Durée** | voir « Durée » |
@@ -84,7 +84,7 @@ soumission, pas P blocs, aucun appel des parts, aucune valeur neuve) refuse, ell
 vit dans une vue : `gpu.surface.window_kind_unsupported`) : le tour est celui d'une **fenêtre** de
 `T3DD_GPU_COPIES_SIDE` pixels de côté, sa surface faite par la couche seule (`GpuSurface`), pour
 que la même source se bâtisse sur les deux commits (amendement 44 point (5) ; la fenêtre au lieu
-d'une surface hors écran est une précision de `gpu.md` amendement 45, pas un écart), comme l'essai du
+d'une surface hors écran est une précision de `010-carte-graphique/amendements/044-le-banc-des-copies-son-profil-et-sa-fenetre.md`, pas un écart), comme l'essai du
 moteur sur la carte la fait (`crates/t3dd_gpu_metal/tests/surface_on_main.rs`) : le fil principal
 du programme tient la fenêtre et le lien d'affichage (`display_link`, à `T3DD_GPU_COPIES_RATE_HZ`,
 latence `T3DD_GPU_COPIES_LINK_LATENCY`), un fil de présentation joue les tours. Un tour lit le
@@ -166,8 +166,7 @@ que ses données (`src/copies.rs`), ses réglages (`src/settings.rs`), sa règle
    échoue (le `Cargo.lock` du programme mesuré est celui du commit du banc) : le banc s'arrête.
 2. Les deux bâtis : même profil, le `game-release` du moteur (celui d'un jeu livré, DEC-204),
    redonné par `--config` (`bench_runner::PINNED_GAME_RELEASE`) ; même niveau de CPU, celui de la
-   machine ; `--locked`. **Précision de l'amendement 34 ligne 1 (f), portée par `gpu.md`
-   amendement 45** (décision du conducteur du 2026-12-08 ; une précision, pas un écart) : « au
+   machine ; `--locked`. **Précision de l'amendement 34 ligne 1 (f), portée par `010-carte-graphique/amendements/044-le-banc-des-copies-son-profil-et-sa-fenetre.md`** (décision du conducteur du 2026-12-08 ; une précision, pas un écart) : « au
    profil `bridge-alloc` » se lit « sans assertions de débogage, au profil release » ; `bridge-alloc` est le profil des essais d'allocation des crates-frontière (`dev`
    sans assertions de débogage, sous lesquelles `objc2` vérifie chaque message et alloue), et la
    règle de mesure 3 de `05-criteres-chiffres.md` veut le profil release pour un chiffre. Le banc

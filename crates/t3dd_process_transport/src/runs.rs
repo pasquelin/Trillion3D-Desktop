@@ -1,4 +1,4 @@
-//! The one-shot launches of a program, `ToolRuns` (docs/design/core.md, amendment 90, point 8):
+//! The one-shot launches of a program, `ToolRuns` (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, point 8):
 //! a compiler of shaders, the editor launched in the foreground. Each launch returns at once; its
 //! whole tree stops at its deadline, at `cancel`, at the end of its leader, and with its owner;
 //! its end is seen without polling, by one thread for every end, and handed at a service point

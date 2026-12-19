@@ -13,7 +13,7 @@ use crate::decl::Source;
 use crate::registry::types::Note;
 
 // The bounds of the arguments below are limits of the protocol, written once each: what a call
-// may carry, not settings of behaviour (`docs/design/reglages.md`, amendment 18, point 15).
+// may carry, not settings of behaviour (`001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 15).
 // `length` counts characters, as the `maxLength` of the schema counts them.
 
 /// Fixed (format): the characters of a name of profile or of platform at most: those of a
@@ -736,7 +736,7 @@ pub enum SaveTarget {
     /// The file of a platform.
     Platform,
     /// The file for all the projects of the person, on this computer (shown « Global »): a host
-    /// of development alone (`docs/design/reglages.md`, amendment 26).
+    /// of development alone (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`).
     AllProjects,
 }
 
@@ -1559,7 +1559,7 @@ pub struct CoverageResult {
     #[reflect(trusted)]
     pub measured_without_machine: Vec<String>,
     /// The constants the declarations name for a default or a bound, of any kind,
-    /// `<setting> (default) <- <path>` or `(bound)` (`docs/design/reglages.md`, amendment 19,
+    /// `<setting> (default) <- <path>` or `(bound)` (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`,
     /// point 38 (d)): the registry, which reads no code, only lists them; the join of
     /// `dev.settings_coverage.check` to the listing of the code says which of them are not
     /// verified.

@@ -128,7 +128,7 @@ pub struct ProfileDef {
     /// Where it is written.
     pub at: FilePosition,
     /// Where it is written inline, when it is: it reads, but an edit refuses it, and the dry run
-    /// of an edit refuses it alike (`docs/design/reglages.md`, amendment 48).
+    /// of an edit refuses it alike (`001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`).
     pub inline: Option<InlineWriting>,
 }
 

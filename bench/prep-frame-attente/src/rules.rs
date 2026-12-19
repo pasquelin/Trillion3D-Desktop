@@ -484,7 +484,7 @@ fn any_stop(stops: impl IntoIterator<Item = Option<bool>>) -> Value {
     }
 }
 
-/// The three stops of the flag's wake (`frame.md` amendment 32 point 3), in one launch: (1) B1F
+/// The three stops of the flag's wake (`002-boucle-d-image` A32.3), in one launch: (1) B1F
 /// misses a gate of Q-W3 that B1 holds; (2) the p99 per round of B1F is above B1's beyond the
 /// noise (`noise_gap`, the step of the clock given), conductor asleep; (3) in a state, the cost
 /// of B1F is above that of B1 plus B1F-store beyond the noise (`cost_gap`: B1F-store counted at
@@ -591,7 +591,7 @@ fn cost_gap(explained: (f64, f64), flag: (f64, f64), tick: Option<f64>) -> Gap {
 
 /// Q-W3: the gates read on B1, published under `b1`; once B1F ran in the launch, its gates
 /// beside them, the stops of the flag's wake (`flag_stops`), and the rule said held or not by
-/// the figures of B1F (`frame.md` amendment 32 point 3), the wake the engine waits on.
+/// the figures of B1F (`002-boucle-d-image` A32.3), the wake the engine waits on.
 fn q_w3(b: &Value) -> Value {
     let all = launch_series(b);
     let tick = f(&b["result"][fields::CLOCK_TICK_NS]);

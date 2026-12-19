@@ -748,7 +748,7 @@ theirs = "{}"
 
 /// A profile no table holds any more: its removal settles the conflicts a merge kept on it
 /// under every name of its selector, the name of the setting and a former one included
-/// (`docs/design/reglages.md`, amendment 48, review round 1). Fault seen failing: only the
+/// (`001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`, review round 1). Fault seen failing: only the
 /// conflicts under the name of the group settled.
 #[test]
 fn removing_a_profile_no_table_holds_settles_its_conflicts_under_every_name() {
@@ -772,7 +772,7 @@ theirs = "2"
 }
 
 /// A profile a table holds under the name of its group: its removal settles the conflicts kept
-/// on it under the other names of its selector too (`docs/design/reglages.md`, amendment 48,
+/// on it under the other names of its selector too (`001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`,
 /// review round 2). Fault seen failing: only the conflicts under the table held settled.
 #[test]
 fn removing_a_held_profile_settles_its_conflicts_under_every_name() {
@@ -794,7 +794,7 @@ theirs = "2"
 }
 
 /// A profile written as an array of tables is refused by an edit, and the refusal says an array
-/// of tables, not a table inline (`docs/design/reglages.md`, amendment 48, conformity). Fault
+/// of tables, not a table inline (`001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`, conformity). Fault
 /// seen failing: the message of an inline table.
 #[test]
 fn an_array_of_tables_is_named_in_the_refusal() {

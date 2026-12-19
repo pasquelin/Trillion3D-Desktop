@@ -1,6 +1,6 @@
 //! The wait for the end of the leader of a call, without polling and, under Unix, without
-//! reaping (docs/design/core.md, amendment 74, point 5): written once, for the transport and for
-//! the tooling; and the grouped wait of the one-shot launches (amendment 90, point 8 (f)).
+//! reaping (`001-socle-du-moteur-et-reglages/amendements/072-le-transport-d-un-fournisseur-de-commandes-par-processus.md`, point 5): written once, for the transport and for
+//! the tooling; and the grouped wait of the one-shot launches (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, point 8 (f)).
 
 #[cfg(all(unix, feature = "runs"))]
 pub(crate) mod grouped;

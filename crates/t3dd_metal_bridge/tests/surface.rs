@@ -878,7 +878,7 @@ mod apple {
 
     /// The bound of the wait for the value of a submission that presents: the default of
     /// `gpu.watch.hang_ms`, the delay of the watcher of the layer, which this crate does not
-    /// depend on (`docs/design/gpu.md` amendment 28 line 5 (b)).
+    /// depend on (`010-carte-graphique/amendements/028-le-second-temps-de-metal-l1-une-part-partagee.md` line 5 (b)).
     const RETURN_BOUND: core::time::Duration = core::time::Duration::from_secs(2);
 
     /// A program that declares no own flag, as this one and every program of one test of a window,
@@ -891,13 +891,13 @@ mod apple {
         Ok(None)
     }
 
-    /// `docs/design/gpu.md` amendment 28 line 5 (b), the half of
+    /// `010-carte-graphique/amendements/028-le-second-temps-de-metal-l1-une-part-partagee.md` line 5 (b), the half of
     /// `metal4_completion_waits_for_the_commit_feedback` the surface plays, under Metal 4: a
     /// submission of two batches, the first presenting, so two commits with a presentation between
     /// them; once Metal returned both, `completed` reaches the value of the submission, within
     /// `RETURN_BOUND`. Fault seen failing: the flag of the last commit never set on the commit of
     /// the run that ends the submission, `completed` stays under the value until the bound.
-    /// Not seen by this test (amendment 28 line 5 (c)): the flag set too early, on the commit that
+    /// Not seen by this test (`010-carte-graphique/amendements/028-le-second-temps-de-metal-l1-une-part-partagee.md` line 5 (c)): the flag set too early, on the commit that
     /// presents, which the event signaled after the last commit masks; the reading alone sees it.
     fn a_submission_that_presents_reaches_its_value(main: MainThreadMarker) -> Ran {
         let Some(mut made) = made(main, ApiPath::Metal4)? else {
@@ -1583,7 +1583,7 @@ mod apple {
         Ok(None)
     }
 
-    /// `layer_images_lower_and_rise_at_configure` (F21; `docs/design/gpu.md` amendment 17, lines 1
+    /// `layer_images_lower_and_rise_at_configure` (F21; `010-carte-graphique/amendements/017-le-nombre-d-images-baisse-ou-remonte-par-configure-sous.md`, lines 1
     /// and 3): a layer made with three images, its three images taken; `configure` with two sets
     /// two on the layer, without an exception and without a new chain: the three images taken
     /// before are presented, then the acquisition goes on; `recreate`, then `configure` without a
@@ -1687,7 +1687,7 @@ mod apple {
         Ok(None)
     }
 
-    /// `configure_makes_no_new_chain` (`docs/design/gpu.md` amendment 17, line 5: under Metal, the
+    /// `configure_makes_no_new_chain` (`010-carte-graphique/amendements/017-le-nombre-d-images-baisse-ou-remonte-par-configure-sous.md`, line 5: under Metal, the
     /// generation moves on at `recreate` only):
     /// - an image taken, then a `configure` that changes the opacity: the image is presented;
     /// - an image let go unpresented, held, then a `configure` that changes the opacity: the next
@@ -1896,7 +1896,7 @@ mod apple {
         Ok(())
     }
 
-    /// `compose_presents_the_drawn_image_without_a_copy` (`docs/design/gpu.md` amendment 16 line 16
+    /// `compose_presents_the_drawn_image_without_a_copy` (`010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line 16
     /// (b)): on the path `compose`, the texture of an image acquired is inscribed in the table, a
     /// render target a batch writes before it presents the image, nothing copied; new at its first
     /// acquisition, counted (`fresh_images`); the boundary refuses to retire it, its surface alone
@@ -1948,7 +1948,7 @@ mod apple {
         Ok(None)
     }
 
-    /// `a_texture_that_comes_back_is_not_inscribed_again` (`docs/design/gpu.md` amendment 16 line
+    /// `a_texture_that_comes_back_is_not_inscribed_again` (`010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line
     /// 16 (b)): once a chain of the path `compose` is primed, Core Animation gives its textures
     /// again, and each comes back to its place and its slot, nothing inscribed anew, over every
     /// round. On each path. Fault seen failing: the look-up by address skipped, every
@@ -1993,7 +1993,7 @@ mod apple {
         "the brake of the GPU needs the option hold-on-gpu and the debug assertions";
 
     /// `an_acquired_texture_leaves_the_table_after_its_last_submission` (`docs/design/gpu.md` §14,
-    /// amendment 16 line 16 (b), amendment 46 line 2): the inscription of an image whose batch is
+    /// `010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line 16 (b), `010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md` line 2): the inscription of an image whose batch is
     /// held on the GPU is retired by `recreate`, and stays in the table (retired, not given
     /// back) over every service point while that batch is not done; once it is, the service
     /// point gives it back; the next acquisition inscribes the textures anew; the end of the
@@ -2170,8 +2170,8 @@ mod apple {
         must(drawn.configure(&desc), "configure, the number of images")
     }
 
-    /// `an_image_taken_before_a_lowering_keeps_its_place` (`docs/design/gpu.md` amendment 17 line
-    /// 1, amendment 46 line 5): on the path `compose`, an image taken before `configure` lowers
+    /// `an_image_taken_before_a_lowering_keeps_its_place` (`010-carte-graphique/amendements/017-le-nombre-d-images-baisse-ou-remonte-par-configure-sous.md` line
+    /// 1, `010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md` line 5): on the path `compose`, an image taken before `configure` lowers
     /// the number of images stays valid: its slot is live, written and presented. On each path.
     /// Fault seen failing: `configure` that retires the inscriptions when the number changes, the
     /// slot is retired and its write refused.
@@ -2204,7 +2204,7 @@ mod apple {
         Ok(None)
     }
 
-    /// `a_raised_number_retires_nothing` (`docs/design/gpu.md` amendment 46 line 5): on the path
+    /// `a_raised_number_retires_nothing` (`010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md` line 5): on the path
     /// `compose`, a number lowered then raised again before a whole turn of the lowered number
     /// retires no inscription and makes none, then and over the turns that follow: every slot
     /// stays live and the count of the inscriptions does not move. On each path. Fault seen
@@ -2242,7 +2242,7 @@ mod apple {
         Ok(None)
     }
 
-    /// `a_held_return_does_not_close_the_turn` (`docs/design/gpu.md` amendment 46 line 5): on the
+    /// `a_held_return_does_not_close_the_turn` (`010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md` line 5): on the
     /// path `compose`, three textures inscribed, the number lowered to two; an image given by Core
     /// Animation, let go, then taken again from the way of the held images and presented: two
     /// acquisitions, one texture given by Core Animation, so the turn is not whole and every
@@ -2278,7 +2278,7 @@ mod apple {
         Ok(None)
     }
 
-    /// `a_held_image_keeps_its_place_at_the_end_of_a_turn` (`docs/design/gpu.md` amendment 46 line
+    /// `a_held_image_keeps_its_place_at_the_end_of_a_turn` (`010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md` line
     /// 5): on the path `compose`, three textures inscribed, the number lowered to two, an image
     /// taken and kept, and the turn armed again after it (raised, then lowered); a whole turn goes
     /// by without taking that image again: its place, held, is not retired, and the image is
@@ -2321,7 +2321,7 @@ mod apple {
         Ok(None)
     }
 
-    /// `an_image_whose_place_was_retired_is_refused` (`docs/design/gpu.md` amendment 46 line 7):
+    /// `an_image_whose_place_was_retired_is_refused` (`010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md` line 7):
     /// an image taken on the path `compose`, then the layer set to `copy` and back to `compose`,
     /// or to another format and back: its place was retired between, and the image, which no
     /// batch could write through a slot alive, is refused by `gpu.surface.image_stale` and let
@@ -2367,7 +2367,7 @@ mod apple {
         Ok(None)
     }
 
-    /// `a_place_in_excess_is_given_back_after_a_turn` (`docs/design/gpu.md` amendment 46 line 5):
+    /// `a_place_in_excess_is_given_back_after_a_turn` (`010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md` line 5):
     /// on the path `compose`, three textures inscribed, the number lowered to two: after one
     /// acquisition, every inscription is still live; once a whole turn of two acquisitions went
     /// by, the inscriptions no acquisition took again are retired, at least one, and the service
@@ -2416,7 +2416,7 @@ mod apple {
         Ok(None)
     }
 
-    /// `an_image_taken_on_copy_is_refused_on_compose` (`docs/design/gpu.md` amendment 46): an
+    /// `an_image_taken_on_copy_is_refused_on_compose` (`010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md`): an
     /// image taken on the path `copy`, the layer then set to `compose`, has no inscription: its
     /// presentation is refused by `gpu.surface.image_stale` and the image let go; the next one is
     /// inscribed and presented. On each path. Fault seen failing: the check of the inscription
@@ -2453,7 +2453,7 @@ mod apple {
         Ok(None)
     }
 
-    /// `no_inscription_once_the_device_is_gone` (`docs/design/gpu.md` amendment 46 line 1): a
+    /// `no_inscription_once_the_device_is_gone` (`010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md` line 1): a
     /// surface of the path `compose` that outlives its device gives images whose inscription is
     /// refused by `gpu.use_after_destroy`, nothing inscribed nor counted. On each path. Not seen
     /// by this test: the closing of the device before its table goes, a window no test can stop
@@ -2481,7 +2481,7 @@ mod apple {
         Ok(None)
     }
 
-    /// `a_stale_slot_of_a_layer_texture_is_stale` (`docs/design/gpu.md` amendment 46 line 2): a
+    /// `a_stale_slot_of_a_layer_texture_is_stale` (`010-carte-graphique/amendements/045-la-part-compose-de-la-frontiere-metal-chemin-jusqu.md` line 2): a
     /// slot of the device given back, whose rank now holds a texture of a layer, is refused by
     /// `retire` as stale, not as a texture of a layer: the generation is read first. On each
     /// path. Fault seen failing: the mark read before the generation, `UsageMismatch`.
@@ -2550,7 +2550,7 @@ mod apple {
         Err("an inscription retired is never given back by the service point".to_owned())
     }
 
-    /// `layer_texture_inscription_allocates_nothing` (`docs/design/gpu.md` amendment 16 line 15,
+    /// `layer_texture_inscription_allocates_nothing` (`010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md` line 15,
     /// « Sous Metal, l'essai d'allocation », and line 16 (b)): on a surface of the path `compose`
     /// whose view is in no window, after a chain that primes it, a turn (`acquire`, the
     /// inscription of a texture that comes back, its slot cleared and `NativeBatch::present`
@@ -2879,7 +2879,7 @@ mod apple {
         Ok(None)
     }
 
-    /// `times_are_handed_once` (`docs/design/gpu.md` amendment 34 line 2 (d)): on a surface set
+    /// `times_are_handed_once` (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 2 (d)): on a surface set
     /// to estimate, after a turn, a first taking hands the times of the images presented, a second
     /// none. Fault posed: the taking that does not empty the times, the second hands them again,
     /// seen failing.
@@ -3548,7 +3548,7 @@ mod apple {
     /// submission of several batches that it cuts (under Metal 4, the run before it, its own
     /// commit, the run after it); with a link, the image `link_update` took, then the one waiting
     /// in the sink. The delegate runs on the counted thread. The times each acquisition read are
-    /// taken in the count, by a sink that allocates nothing (`docs/design/gpu.md` amendment 34
+    /// taken in the count, by a sink that allocates nothing (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md`
     /// line 2).
     fn acquire_allocates_nothing_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
@@ -3639,7 +3639,7 @@ mod apple {
         Ok(None)
     }
 
-    /// `let_go_held_allocates_nothing` (F21 `let_go_held`, amendment 37): on a surface that holds
+    /// `let_go_held_allocates_nothing` (F21 `let_go_held`, `010-carte-graphique/amendements/037-lacher-les-seules-images-tenues.md`): on a surface that holds
     /// an image (taken, let go unpresented), `let_go_held` lets it go, counted, and allocates
     /// nothing; primed once, then counted over every round. On each path.
     fn let_go_held_allocates_nothing(main: MainThreadMarker) -> Ran {

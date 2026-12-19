@@ -1,4 +1,4 @@
-//! A field flattened (docs/design/ecs.md, amendment 66): the fields of its type stand among
+//! A field flattened (`004-monde-entites-et-composants`): the fields of its type stand among
 //! those of its owner, by their own names. The owner is described, walked, read and written
 //! as its twin that writes every field itself: the same descriptor, field for field, and the
 //! same walk.

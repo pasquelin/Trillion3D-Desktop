@@ -24,18 +24,18 @@ web-target = true
 # holds. t3dd_settings_macros is public: its two derivations are re-exported, so that a crate
 # that declares settings takes them from this crate; it also depends on t3dd_reflect for the
 # reflection every set derives, and on t3dd_base for a default `by_host` (reglages.md,
-# amendment 11, point 4). t3dd_command is public: the files of settings are read and written
+# `001-socle-du-moteur-et-reglages/186-reglages-decision-011-validation.md`, point 4). t3dd_command is public: the files of settings are read and written
 # through its storage, its logical paths and its errors (reglages.md §3.11, lot L3); its three
-# closed choices a setting holds implement `SettingType` here (amendment 57). t3dd_alloc and
+# closed choices a setting holds implement `SettingType` here (`001-socle-du-moteur-et-reglages/235-reglages-decision-057-la-forme-de-reglage-des-choix-fermes-des-crat.md`). t3dd_alloc and
 # t3dd_journal are public: the choices of the memory and the level of the journal implement
-# `SettingType` here, since neither crate sees the settings (amendment 57).
+# `SettingType` here, since neither crate sees the settings (`001-socle-du-moteur-et-reglages/235-reglages-decision-057-la-forme-de-reglage-des-choix-fermes-des-crat.md`).
 public-deps = ["t3dd_base", "t3dd_reflect", "t3dd_collections", "t3dd_math", "t3dd_settings_macros", "t3dd_command", "t3dd_alloc", "t3dd_journal"]
 
 [features]
 default = ["author-files"]
 # The build setting `setting.author_files` (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md §3.11, §3.13): the reader
 # and editor of the files of the author, and the checks of the author (the table of the
-# synthetic machines and `setting.machine.check`, amendment 19, point 42 (a)). On for the
+# synthetic machines and `setting.machine.check`, `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 42 (a)). On for the
 # editor, the tool and a game in development; the preparation of a shipped game builds the
 # crate without it, which then reads only the cooked table and the file of the player:
 # `toml_edit` and the table of the machines are then not built.
@@ -52,7 +52,7 @@ test-support = []
 # derived defaults brought within their bounds and the slow freezes. The lots that read the
 # files and declare the commands add what they use (DEC-234).
 [dependencies]
-# The closed choices of the memory a setting holds (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md, amendment 57),
+# The closed choices of the memory a setting holds (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md, `001-socle-du-moteur-et-reglages/235-reglages-decision-057-la-forme-de-reglage-des-choix-fermes-des-crat.md`),
 # whose `SettingType` this crate writes, since t3dd_alloc does not depend on the settings; it was
 # already built under this crate, through t3dd_command. The placement of the frame workers is a
 # type of t3dd_base.

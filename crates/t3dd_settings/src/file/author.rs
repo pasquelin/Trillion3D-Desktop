@@ -86,7 +86,7 @@ fn sections_of(layer: FileLayer) -> &'static [&'static str] {
 
 /// Why a section of the file for all the projects is refused: the profiles and the platforms are
 /// the project's, and a file of the person that defined them would change what the choices of the
-/// project mean (`docs/design/reglages.md`, amendment 26, point 4).
+/// project mean (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 4).
 const ALL_PROJECTS_SECTIONS: &str =
     "the all-projects file holds values and choices of profiles only";
 
@@ -264,7 +264,7 @@ struct AuthorReading<'t, 'i> {
     lines: LineIndex<'t>,
     values: ValueReader<'i>,
     own: &'t RegistrySettings,
-    /// The source the file feeds: what each entry is checked against (amendment 15, point 2).
+    /// The source the file feeds: what each entry is checked against (`001-socle-du-moteur-et-reglages/190-reglages-decision-015-validation.md`, point 2).
     source: Source,
     max_depth: usize,
     errors: Vec<FileError>,
@@ -883,7 +883,7 @@ impl SelectorsByGroup {
 
 /// The selector the key of a table `[profiles.<key>]` names: a setting that selects, by its
 /// name (or a former one), or by the group or the free profile it selects. The reader and the
-/// edit resolve it alike (`docs/design/reglages.md`, amendment 48).
+/// edit resolve it alike (`001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`).
 fn selector_of_table(
     index: &DeclIndex,
     by_group: &SelectorsByGroup,
@@ -918,7 +918,7 @@ fn key_place(table: &dyn TableLike, name: &str, fallback: TextSpan) -> TextSpan 
 /// The place a writing of a profile counts from: the key of the profile in its table of
 /// profiles, a header, a dotted key or an inline entry alike, else its value. The reader ranks
 /// the writings of one profile by it, and the edit finds the one kept by it
-/// (`docs/design/reglages.md`, amendment 48).
+/// (`001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`).
 fn profile_place(profiles: &dyn TableLike, name: &str, profile: Node<'_>) -> TextSpan {
     key_place(profiles, name, profile.span())
 }
@@ -948,7 +948,7 @@ fn names_selector(
 
 /// The key a new table of the profiles of `selector` is written under: the name of its group
 /// (or free profile), the form the design shows, when it names `selector` back; the name of the
-/// setting otherwise, which always does (`docs/design/reglages.md`, amendment 48).
+/// setting otherwise, which always does (`001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`).
 fn new_table_key<'i>(
     index: &'i DeclIndex,
     by_group: &SelectorsByGroup,
@@ -992,7 +992,7 @@ fn kept_writing(
 }
 
 /// The tables the profiles an edit writes in are held in, found once for the whole edit on the
-/// text as read (`docs/design/reglages.md`, amendment 48): never one search per value written.
+/// text as read (`001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`): never one search per value written.
 struct ProfileTables {
     /// The key of the table of the writing the reader keeps, for each profile the text holds;
     /// a profile it does not hold gets a new table ([`new_table_key`]).
@@ -1069,7 +1069,7 @@ pub enum FileSection {
     /// `[select]`.
     Select,
     /// `[profiles.<selector>.<name>]`: the table the file holds the profile in, under either
-    /// name of its selector, or a new one under the name of its group (amendment 48).
+    /// name of its selector, or a new one under the name of its group (`001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`).
     Profile {
         /// The selector.
         selector: SettingKey,
@@ -1079,7 +1079,7 @@ pub enum FileSection {
 }
 
 /// Whether `key` chooses a profile: its value lives in `[select]`, any other in `[values]`. The
-/// one rule of the section of a value (`docs/design/reglages.md`, amendment 52, point 6).
+/// one rule of the section of a value (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`, point 6).
 fn selects(index: &DeclIndex, key: SettingKey) -> bool {
     index.decl(key).is_some_and(|decl| decl.selects.is_some())
 }
@@ -1418,7 +1418,7 @@ fn edit_value<S: Borrow<str>>(
 }
 
 /// Applies `edit` to `document`, and settles the conflicts kept on what it writes
-/// (amendment 14, point 3).
+/// (`001-socle-du-moteur-et-reglages/189-reglages-decision-014-validation.md`, point 3).
 fn apply(
     document: &mut DocumentMut,
     edit: &FileEdit,
@@ -1649,7 +1649,7 @@ fn new_file_text(document: &DocumentMut) -> String {
     text
 }
 
-/// One value of a file of the author a call writes (`docs/design/reglages.md`, amendment 52,
+/// One value of a file of the author a call writes (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`,
 /// point 6): a setting and the value posed, or `None` for its entry removed.
 #[derive(Clone, PartialEq, Debug)]
 pub struct AuthorValue {
@@ -1676,7 +1676,7 @@ pub enum NewAuthorFile<'a> {
 }
 
 /// The text of a file of the author once `values` are written to it, in the order of the call
-/// (`docs/design/reglages.md`, amendment 52, point 6). The file `read`: each value posed in place
+/// (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`, point 6). The file `read`: each value posed in place
 /// under the name the file holds it by (its name or a former one), its place, its spaces and the
 /// comment at the end of its line kept, a new one at the end of its section, a removal under every
 /// one of its names; the conflicts a merge kept on what is written settled. An absent file is
@@ -1854,7 +1854,7 @@ fn migrate_table(
 }
 
 /// Renames, at their place, the tables `[profiles."<former name>"]` of a selector renamed
-/// (amendment 14, point 5). A table whose current name the file holds already, or another
+/// (`001-socle-du-moteur-et-reglages/189-reglages-decision-014-validation.md`, point 5). A table whose current name the file holds already, or another
 /// table renamed before it, keeps its former name, said in the report: both read, nothing is
 /// lost, whatever the order of the file.
 fn rename_selectors(

@@ -215,7 +215,7 @@ struct WatchShared {
     /// The deadline of service, in nanoseconds of the monotonic clock since `origin`, `u64::MAX`
     /// for none: passed, the watcher asks the service of the module once. Brought nearer only,
     /// by `fetch_min`: by the layer at the deadline of an epoch held, and by the watcher itself
-    /// while the card reaches values submitted (`docs/design/gpu.md` amendment 26 line 2 (e)).
+    /// while the card reaches values submitted (`010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 2 (e)).
     service_due: AtomicU64,
     /// The watcher sleeps without a deadline: an arm wakes it.
     idle: AtomicBool,
@@ -468,7 +468,7 @@ impl WatchShared {
 /// test that fails, panics or returns early never leaves it raised; its bound of last resort is
 /// `TEST_RUN_LIMIT`, above every wait of the tests (`test_support::TEST_DEVICE_WAIT_LIMIT`,
 /// `TEST_WAIT_LIMIT`), so it never lets go by itself before the test saw what it must (core.md
-/// amendment 71 point 2).
+/// `010-carte-graphique/amendements/070-le-canal-du-journal-du-module-gpu-cite-par-sa-constante.md` point 2).
 #[cfg(test)]
 fn hold_while(hold: &AtomicBool, held: &AtomicBool) {
     if hold.load(Ordering::SeqCst) {
@@ -499,7 +499,7 @@ impl Drop for WatcherHold {
 }
 
 /// For the tests: the steps of the deadline of service, written by the watcher alone, in order,
-/// so that a test checks the rule of `docs/design/gpu.md` amendment 26 line 2 (e) on the
+/// so that a test checks the rule of `010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 2 (e) on the
 /// instants of the watcher itself, whatever the load of the machine.
 #[cfg(test)]
 struct ServiceTrace {
@@ -790,7 +790,7 @@ pub(crate) fn image_thread() -> Option<&'static str> {
 
 /// What the calling thread is to a blocking wait, read once by each call that waits for the
 /// card or the surface: `image_thread`, and on the conductor's thread `Some` too, whatever task
-/// it plays (`frame.md` amendment 34): a task of service it plays as its player submits as a
+/// it plays (`002-boucle-d-image` A34): a task of service it plays as its player submits as a
 /// worker of service does, but never sleeps on the thread the next image depends on. Reads
 /// only, no lock, no allocation.
 pub(crate) fn wait_refused_thread() -> Option<&'static str> {
@@ -1560,7 +1560,7 @@ fn watch(
     let_go_of_waits(shared, &mut wakes, &mut tools);
 }
 
-/// The deadline of service at this turn of the watcher (`docs/design/gpu.md` amendment 26 line 2
+/// The deadline of service at this turn of the watcher (`010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 2
 /// (e)): passed, it is cleared from the value read (a deadline set meanwhile is kept) and the
 /// service of the module is asked, once; then `reached`, a value submitted reached since the turn
 /// before, brings it to `stall_ms` from now when it lies further or is not set, so that the last
@@ -2184,7 +2184,7 @@ pub(crate) mod tests {
     /// On the conductor's thread, no blocking wait is ever granted, whatever task it plays: a
     /// task of service it plays as its player while the service has no worker submits outside
     /// an image as a worker of service does, but its waits are refused, naming the conductor
-    /// (`frame.md` amendment 34).
+    /// (`002-boucle-d-image` A34).
     #[test]
     fn a_task_of_service_the_conductor_plays_submits_but_never_waits() -> Outcome {
         let topology = CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?;
@@ -3012,7 +3012,7 @@ pub(crate) mod tests {
         options
     }
 
-    /// `a_held_epoch_wakes_the_service_at_its_deadline` (`docs/design/gpu.md` amendment 26 line 2):
+    /// `a_held_epoch_wakes_the_service_at_its_deadline` (`010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 2):
     /// a device of the reference with its watcher, an epoch held for 5 ms under a delay of 50 ms,
     /// no other service point asked: the watcher asks one no sooner than 45 ms later, at most
     /// `LATE` past 50 ms on a loaded machine, and that service point says the epoch. Fault seen
@@ -3141,7 +3141,7 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    /// `images_bring_a_service_point_every_stall_delay` (`docs/design/gpu.md` amendment 26 line 2
+    /// `images_bring_a_service_point_every_stall_delay` (`010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 2
     /// (e)): the reference and its watcher, `gpu.epoch.stall_ms` at 20, a deadline of a minute set
     /// first; images submitted and reached, without a destruction, until they brought 8 service
     /// points, then none; each image is reached once the watcher took a turn that began after its
@@ -3327,7 +3327,7 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    /// `presents_alone_give_their_reserves_back` (`docs/design/gpu.md` amendment 27 line 3):
+    /// `presents_alone_give_their_reserves_back` (`010-carte-graphique/amendements/027-la-surface-et-la-premiere-fenetre-de-metal-l1-coupure.md` line 3):
     /// presents without an image nor a service asked by the caller, the background reservoir of
     /// the family at 1 (`gpu.pools.background` and `gpu.pools.max_growth_factor` at 1), the card
     /// held; each present arms the service on its own value, never asked before the card reached

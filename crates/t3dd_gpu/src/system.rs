@@ -714,7 +714,7 @@ mod tests {
         assert_eq!(reached, Some(&runtime));
     }
 
-    /// `a_device_gives_the_fiche_of_its_adapter` (`docs/design/gpu.md` amendment 50): the fiche
+    /// `a_device_gives_the_fiche_of_its_adapter` (`010-carte-graphique/amendements/049-le-crochet-d-essai-d-un-appareil-sans-veilleur.md`): the fiche
     /// the device gives is the one the listing gave its adapter, read without an allocation; a
     /// realization that cannot say which display its adapter drives leaves the answer to the
     /// displays of that fiche, and none listed says nothing. Faults seen failing: the fiche of

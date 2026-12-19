@@ -37,7 +37,7 @@ impl MigrationRegistry {
 
     /// The number of its present steps, drawn from a counter at its creation and at each
     /// `declare` that succeeds: two registries, or one before and after a change, never share
-    /// it. What a cache that depends on the steps knows them by (scene.md amendment 16
+    /// it. What a cache that depends on the steps knows them by (`006-scenes-et-sauvegarde` A16
     /// point 1).
     pub fn stamp(&self) -> u64 {
         self.stamp

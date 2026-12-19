@@ -1,6 +1,6 @@
 //! The runner every test program without the standard harness shares, written once in the
-//! foundation (`docs/design/gpu.md` amendment 55, `docs/design/presentation.md` amendment 32,
-//! `docs/design/ordonnanceur.md` amendment 77): included by path, as the module
+//! foundation (`010-carte-graphique/amendements/054-les-programmes-d-essai-sans-le-harnais-standard-lisent-leurs.md`, `011-affichage-a-l-ecran-et-latence/amendements/032-le-harnais-d-un-essai-en-fenetre-ne-lit-plus-les-arguments.md`,
+//! `005-ordonnanceur-de-taches/amendements/077-les-fenetres-sans-allocation-seules-dans-leur-programme.md`): included by path, as the module
 //! `main_thread_runner`, by the two programs of the bridge to Metal (`t3dd_metal_bridge`:
 //! `tests/surface.rs`, `tests/window_buttons.rs`), by the two programs of the windows of allocation
 //! of the scheduler (`t3dd_tasks`: `tests/l3_no_allocation.rs`, `tests/switch_no_allocation.rs`),

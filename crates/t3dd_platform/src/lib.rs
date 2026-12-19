@@ -3,7 +3,7 @@
 //! Work package P2. Design: `docs/design/presentation.md` (§3.6, §3.7, §3.8, §3.20, §4, §9).
 //!
 //! The loop of the system's events runs on the main thread, given by the facade through its door
-//! (`core.md` amendment 46): only that thread speaks to the window system. Every other thread asks
+//! (`001-socle-du-moteur-et-reglages/amendements/044-la-remise-du-fil-principal-la-porte-le-fil-du-conducteur.md`): only that thread speaks to the window system. Every other thread asks
 //! through a bounded queue of requests (`WindowClient`), which wakes the loop once per batch; the
 //! loop creates, changes and destroys the windows between two of its turns, dates each event at
 //! its receipt and writes it into the ring of the window that the module `input` offers. The table

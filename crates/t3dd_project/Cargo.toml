@@ -17,7 +17,7 @@ kind = "tool"
 # t3dd_alloc is public through the allocator a project chooses for a target
 # (`memory.allocator`); t3dd_collections through the content hash of a resolved graph.
 # t3dd_project_settings is public: the settings `project.*` it declares are given again here,
-# under their paths of this crate (amendment 73). t3dd_settings is public: each declaration is a
+# under their paths of this crate (`001-socle-du-moteur-et-reglages/amendements/071-les-reglages-project-declares-dans-une-crate-qu-un-hote-lie.md`). t3dd_settings is public: each declaration is a
 # `SettingSetDecl` the tool inscribes, a list of patterns a `SettingList`.
 public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_collections", "t3dd_settings", "t3dd_project_settings"]
 
@@ -26,12 +26,12 @@ public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_collections", "t3dd_settings", "
 # the manifest of the game without losing its comments (`toml_edit`), and writes and reads
 # the catalogue of the engine's modules. It runs `cargo`, `rustc` and `git` as programs;
 # it is never linked into a host. It finds the build mark in a binary read by blocks
-# (`memchr`, its substring search; amendment 14 of the design). Its settings `project.*` are
-# declared in `t3dd_project_settings` (amendment 24, point 13, amendment 73), which a host that
+# (`memchr`, its substring search; `001-socle-du-moteur-et-reglages/amendements/013-ce-que-core-l8-le-projet-a-precise.md` of the design). Its settings `project.*` are
+# declared in `t3dd_project_settings` (`001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md`, point 13, `001-socle-du-moteur-et-reglages/amendements/071-les-reglages-project-declares-dans-une-crate-qu-un-hote-lie.md`), which a host that
 # is not the tool links too; this crate gives them again under its own paths and reads them.
 # The domains of commands that the module of a game cannot take (those of the foundation, of
 # the tool, of the tooling, and the reserved ones) are read from the grammar of the commands,
-# `t3dd_command::grammar`, their one source (amendment 56 of the design).
+# `t3dd_command::grammar`, their one source (`001-socle-du-moteur-et-reglages/amendements/054-ce-que-fait-le-module-du-jeu-ecrit-en-entier.md` of the design).
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }
 t3dd_command = { path = "../t3dd_command" }

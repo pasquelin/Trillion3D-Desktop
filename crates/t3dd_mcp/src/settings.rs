@@ -1,6 +1,6 @@
 //! The settings `mcp.*` (docs/design/commandes.md §9.4, §9.4): declared
 //! here, by the derivation of `t3dd_settings`, each default and each bound written once, in the
-//! attributes of its field (reglages.md, amendment 19, point 8). The host that serves MCP — the
+//! attributes of its field (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 8). The host that serves MCP — the
 //! tool `t3dd`, or a host that is never a game — inscribes the set and hands its values to the
 //! server; code without a registry sets them through the `with_*` methods, which refuse a value
 //! out of the bounds of the declaration, naming them.
@@ -1102,7 +1102,7 @@ mod tests {
                 "{refused}"
             );
             // Refused by the judgment of its series, in its form (`docs/design/reglages.md`,
-            // amendment 19, points 47 (b) and 56 (c)): its code, the line written, the setting
+            // `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 47 (b) and 56 (c)): its code, the line written, the setting
             // and the reason.
             let through = written(&mut registry, name, texts(wrong, 1));
             let Some(refusal @ Refusal::Judged { refused }) = &through else {

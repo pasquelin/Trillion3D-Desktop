@@ -1108,7 +1108,7 @@ order = "a2"
         Ok(())
     }
 
-    // ---- what the first review settled (amendment 18) ----
+    // ---- what the first review settled (`004-monde-entites-et-composants` 18.1) ----
 
     /// The entries between two texts, read by syntax.
     fn compare(a: &str, b: &str) -> Outcome<(Vec<Seen>, String)> {
@@ -1428,7 +1428,7 @@ next = []
 
     /// A component of the world whose reference lies deeper than a path can name (16 values
     /// down a chain, 33 bytes) is said `Unwritable` alone, read before either tree is written:
-    /// none of its fields is compared (`ecs.md` amendment 34 point 13).
+    /// none of its fields is compared (`004-monde-entites-et-composants` 34.13).
     #[test]
     fn a_world_value_deeper_than_a_path_is_said_unwritable_alone() -> Outcome {
         let types = t3dd_ecs::test_support::types_of(&[&CHAINS])?;

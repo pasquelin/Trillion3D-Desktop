@@ -2,7 +2,7 @@
 //! (an image of the engine, the frame of a test scene), shown whole in the pane at the largest
 //! size that keeps its proportions, centred, the room left on its two sides the ground of the
 //! panel; with no image, the empty state of a panel ([`EmptyState`]). (docs/design/mires.md,
-//! amendment 1, A1.2 H and A1.12; docs/design/editeur.md, amendment 15.)
+//! `009-editeur` A1, A1.2 H and A1.12; docs/design/editeur.md, amendment 15.)
 //!
 //! A « pane » here is a part of a tab of a document, inside the window, with no window of its
 //! own: not one of the windows of the system the editor opens for its settings, its dialogs or a

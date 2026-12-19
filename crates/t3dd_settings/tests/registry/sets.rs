@@ -109,7 +109,7 @@ pub(crate) use settings_set;
 /// A setting with every default of the tests: fixed, `machine = none`, global, written by
 /// the player in every source but the scene; the file for all the projects too, as the
 /// derivation adds it to a setting that admits the project (`docs/design/reglages.md`,
-/// amendment 26, point 7).
+/// `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 7).
 pub const fn base(name: &'static str, path: &'static [u32]) -> SettingDecl {
     SettingDecl {
         name,

@@ -21,11 +21,11 @@ use std::path::{Path, PathBuf};
 use t3dd_collections::ContentHash;
 use t3dd_shader_package::format::SIGNATURE_BYTES;
 
-/// Fixed (format): the variable that names the folder of the package (`workspace.md` amendment 49
+/// Fixed (format): the variable that names the folder of the package (`008-modules-et-compilation/amendements/048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle.md`
 /// point 5).
 const PACKAGE_VARIABLE: &str = "T3DD_TEST_SHADERS";
 
-/// Fixed (format): what a sealed test says without the package (`workspace.md` amendment 50
+/// Fixed (format): what a sealed test says without the package (`008-modules-et-compilation/amendements/049-ce-que-le-lot-outils-sceau-essai-a-trouve-en-codant-le-15-68.md`
 /// point 1).
 const NO_PACKAGE: &str = "skipped: no sealed test shaders (run cargo xtask call \
                           dev.test_shaders.generate and export what it says)";

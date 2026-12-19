@@ -112,7 +112,7 @@ pub struct LiteralEntry {
 }
 
 /// A constant of the default or a bound of a setting, seen as far as its kind asks (reglages.md,
-/// amendment 19, points 7, 10 and 16; amendment 20, point 8).
+/// `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 7, 10 and 16; `001-socle-du-moteur-et-reglages/198-reglages-decision-020-validation.md`, point 8).
 #[command_result]
 #[reflect(name = "dev.hardcoded_setting_constant", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -133,7 +133,7 @@ pub struct SettingConstantEntry {
     pub path: String,
 }
 
-/// A numeric build setting declared by `build_setting!` (reglages.md, amendment 19, point 34).
+/// A numeric build setting declared by `build_setting!` (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 34).
 #[command_result]
 #[reflect(name = "dev.hardcoded_build_setting", default)]
 #[derive(Clone, Debug, Default, PartialEq)]

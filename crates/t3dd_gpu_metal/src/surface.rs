@@ -1,4 +1,4 @@
-//! The surface of Metal, on the path `copy` (`docs/design/gpu.md` §3.20, F21; amendments 16, 17
+//! The surface of Metal, on the path `copy` (`docs/design/gpu.md` §3.20, F21; `010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md`, `010-carte-graphique/amendements/017-le-nombre-d-images-baisse-ou-remonte-par-configure-sous.md`
 //! and 18): the layer of the boundary attached to the view of a window, its images kept in cases
 //! of their own, its presentation copied into a batch of the main queue after the cut that orders
 //! the copy behind the last write of the output, its display link, and its times brought to the
@@ -124,7 +124,7 @@ impl ClockGap {
     }
 }
 
-/// The cut a presentation on `copy` puts before its copy (`docs/design/gpu.md` amendment 17 line
+/// The cut a presentation on `copy` puts before its copy (`010-carte-graphique/amendements/017-le-nombre-d-images-baisse-ou-remonte-par-configure-sous.md` line
 /// 6): the copy waits for the stages of the last write of the output. Metal has no layouts, and the
 /// return cut orders no change of layout: the next write of the output, a cut of the graph that
 /// names the stage of the copy, covers it. None when the last write names no stage a pass of the
@@ -253,7 +253,7 @@ impl DeviceSurfaceBackend for MetalDevice {
 type Pending = (usize, FrameIndex);
 
 /// What the realization keeps of the times of the presentations of a surface: the only history
-/// (`docs/design/gpu.md` amendment 34 line 2), the boundary handing each new time once.
+/// (`010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 2), the boundary handing each new time once.
 #[derive(Debug)]
 struct PresentedBook {
     /// The presentations waiting for their time, oldest first; reserved at the making.
@@ -382,7 +382,7 @@ impl MetalSurface {
     }
 
     /// Enters each new time the boundary hands, once, oldest first (`docs/design/gpu.md`
-    /// amendment 34 line 2). Cost: per time new, what [`PresentedBook::enter`] costs; no
+    /// `010-carte-graphique/amendements/034-l-audit-du-code-encodage-historique-des-heures.md` line 2). Cost: per time new, what [`PresentedBook::enter`] costs; no
     /// allocation, no read of the counts of the boundary.
     fn take_times(&mut self) {
         let (gap, times) = (self.gap, &mut self.times);

@@ -533,7 +533,7 @@ impl CommandTape {
 #[derive(Debug)]
 struct KeptForm {
     batch: KeptBatch,
-    /// What its pass declares, made once with the form (`docs/design/gpu.md` amendment 77 line
+    /// What its pass declares, made once with the form (`010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line
     /// 5 (b)), copied into each list it enters; empty when nothing reads it.
     entry: DeclaredEntry,
     retreat: Arc<KeptRetreat>,
@@ -903,7 +903,7 @@ pub(crate) mod tests {
 
     /// The declared entry of a kept tape is made once, with its form, at the service point: its
     /// pass, its accesses resolved and the cuts of its border; the plan that chooses the form
-    /// reads its tape no more (`docs/design/gpu.md` amendment 77 line 5 (b)). Fault seen failing:
+    /// reads its tape no more (`010-carte-graphique/amendements/076-le-verificateur-strict-second-temps-de-gpu-l5-l-entree.md` line 5 (b)). Fault seen failing:
     /// the entry not made with the form, it is empty.
     #[test]
     fn a_kept_form_keeps_its_entry() {

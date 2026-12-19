@@ -495,7 +495,7 @@ fn written_twice(name: &str) -> String {
 }
 
 /// Why the setting `decl` takes no value from `source`, if it does not: the code, and a message
-/// that says why and from where it may come (amendment 14, point 12).
+/// that says why and from where it may come (`001-socle-du-moteur-et-reglages/189-reglages-decision-014-validation.md`, point 12).
 pub(crate) fn source_refusal(
     name: &str,
     decl: &SettingDecl,
@@ -529,7 +529,7 @@ pub(crate) fn source_refusal(
 
 /// Writes the file of the player for the content `source`: the format; the object `meta`,
 /// the version of the format and `game_version` first, then the other members of the `meta`
-/// read (amendment 15, point 4); then `values` and `select`, one key per line in the order of
+/// read (`001-socle-du-moteur-et-reglages/190-reglages-decision-015-validation.md`, point 4); then `values` and `select`, one key per line in the order of
 /// the registry, each followed by the entries of the last file read that were not applied,
 /// as they were written. An entry applied under a former name keeps that name. Refused for a
 /// file of a newer engine, and for a float that is not finite, which JSON does not write.

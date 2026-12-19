@@ -1,4 +1,4 @@
-//! The topics of the domain `setting` (`docs/design/reglages.md` §9; amendment 16, point 14):
+//! The topics of the domain `setting` (`docs/design/reglages.md` §9; `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 14):
 //! declared here, emitted by `SettingsService` at the end of a pass, put in the set of commands
 //! of the domain with its commands. An event of the engine carries fixed words
 //! (`t3dd_command::EVENT_PAYLOAD_WORDS`), never a text nor a heap: a name of setting travels as
@@ -430,7 +430,7 @@ mod tests {
 
     /// Each of the seven sources goes and comes back through the words of `setting.changed`, and
     /// the word of `setting.file.changed` names the source of each layer by its rank in
-    /// `Source::ALL` (`docs/design/reglages.md`, amendment 26, point 2). Fault seen failing: a
+    /// `Source::ALL` (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 2). Fault seen failing: a
     /// rank coded on the former table of six.
     #[test]
     fn events_carry_each_of_the_seven_sources() {

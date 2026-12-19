@@ -1,5 +1,5 @@
 //! Node S4, « scene projection », of a track's service batch (docs/design/scene.md §3.11,
-//! §3.15; frame.md §3.8 and amendment 20 point 184; core.md amendment 25 point 125): an
+//! §3.15; frame.md §3.8 and `001-socle-du-moteur-et-reglages/amendements/019-la-relecture-d-ecs-l2.md` point 184; `001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md` point 125): an
 //! exclusive node of the template of service, at the place `BeforeTrim`, rank 1, after node S3
 //! of the modules. It holds the world of its track in `&mut` while no other node runs, and does
 //! the scene's work there under the budget of the node: `ecs.apply.batch_budget_fraction` of the
@@ -23,7 +23,7 @@ use crate::project::resource::has_work;
 pub const SCENE_NODE: &str = "scene.projection";
 
 /// Fixed (structure): the rank of node S4 at the place `BeforeTrim`: after node S3 of the
-/// modules, at rank 0 (core.md amendment 25 point 125).
+/// modules, at rank 0 (`001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md` point 125).
 pub(crate) const SCENE_NODE_RANK: u8 = 1;
 
 /// Node S4 of a track's service batch.

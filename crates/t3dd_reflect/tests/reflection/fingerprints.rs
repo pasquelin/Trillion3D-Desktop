@@ -1,5 +1,5 @@
 //! The fingerprints of the shapes of the provided types, frozen when `ecs-L1` was merged
-//! (docs/design/ecs.md, amendment 4, point 4): a change of the fingerprint changes this
+//! (`004-monde-entites-et-composants` 4.4): a change of the fingerprint changes this
 //! test, on purpose, since every document and every save compares against it.
 
 use t3dd_base::{

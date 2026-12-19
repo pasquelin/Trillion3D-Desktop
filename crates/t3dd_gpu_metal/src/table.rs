@@ -9,9 +9,9 @@
 //! release at the service point).
 //!
 //! Its capacity and its ranks are fixed at the opening, never grown nor moved; its cells are made
-//! by chunks of `gpu.objects.table_chunk_slots` (`docs/design/gpu.md` amendment 20 line 9 (b),
-//! amendment 24 line 5; the boundary's own table is flat since amendment 26 line 4 (e) and
-//! DEC-306, `docs/design/gpu.md` amendment 33): the directory of the
+//! by chunks of `gpu.objects.table_chunk_slots` (`010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 9 (b),
+//! `010-carte-graphique/amendements/024-ce-que-le-conducteur-a-tranche-pendant-gpu-metal-accords.md` line 5; the boundary's own table is flat since amendment 26 line 4 (e) and
+//! DEC-306, `010-carte-graphique/amendements/033-les-tables-plates-de-metal-mesurees-et-le-retrait-de-gpu.md`): the directory of the
 //! chunks and the first chunk at the opening, its cells on the free stack. A creation that finds
 //! the free stack empty takes a whole chunk by one atomic update bounded at the chunks of the
 //! directory, given up when the free stack is no longer empty (each taker its own index, never
@@ -65,7 +65,7 @@ pub(crate) enum Native {
     /// A placement heap and its one placer (not `Sync`), behind a lock of its own: placements
     /// and the release of the heap are creations and service points, off the image, and two
     /// placements into one heap wait for each other instead of being refused; the release takes
-    /// it by `try_lock` alone, never waiting (`docs/design/gpu.md` amendment 21 line 7).
+    /// it by `try_lock` alone, never waiting (`010-carte-graphique/amendements/021-ce-que-la-relecture-du-premier-temps-de-metal-l1-laisse.md` line 7).
     Heap {
         /// The placer, `None` once the heap is given back.
         creator: Mutex<Option<bridge::HeapCreator>>,
@@ -588,7 +588,7 @@ mod tests {
             .count()
     }
 
-    /// `the_table_makes_its_chunks_on_demand` (`docs/design/gpu.md` amendment 20 line 9 (b)): one
+    /// `the_table_makes_its_chunks_on_demand` (`010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 9 (b)): one
     /// chunk at the opening; two after a chunk and one more creations; four threads that create
     /// together across the limit of a chunk get distinct ranks; a creation past the last chunk is
     /// refused. Fault seen failing: every chunk made at the opening.
@@ -627,7 +627,7 @@ mod tests {
         assert_eq!(table.reserve(), None, "past the last chunk");
     }
 
-    /// `a_table_refuses_no_creation_while_a_chunk_is_left` (amendment 24 line 5), without a
+    /// `a_table_refuses_no_creation_while_a_chunk_is_left` (`010-carte-graphique/amendements/024-ce-que-le-conducteur-a-tranche-pendant-gpu-metal-accords.md` line 5), without a
     /// barrier: eight threads fill a table of chunks of two cells together, two thousand times; a
     /// refusal is admitted only once every chunk is taken and at most seven chunks of cells are
     /// left (eight threads − 1); each rank once. Faults seen failing: a creation refused while the
@@ -674,7 +674,7 @@ mod tests {
         }
     }
 
-    /// `a_creation_takes_a_chunk_chained_while_it_found_none_left` (amendment 24 line 5): the race
+    /// `a_creation_takes_a_chunk_chained_while_it_found_none_left` (`010-carte-graphique/amendements/024-ce-que-le-conducteur-a-tranche-pendant-gpu-metal-accords.md` line 5): the race
     /// played in order on a table of two chunks of two cells, the first taken: a creation finds
     /// the free stack empty and stops before taking a chunk; another takes the last chunk and
     /// chains it; the first resumes, finds every chunk taken, reads the free stack again and

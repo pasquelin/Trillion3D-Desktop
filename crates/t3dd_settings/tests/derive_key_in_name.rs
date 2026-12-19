@@ -1,5 +1,5 @@
 //! A setting per key whose key is in the middle of its name (`name = "…"` of the derivation,
-//! `docs/design/reglages.md`, amendment 20, point 4), compiled against the registry: each key
+//! `001-socle-du-moteur-et-reglages/198-reglages-decision-020-validation.md`, point 4), compiled against the registry: each key
 //! has its name, read from a file, found by a former name, read by a rule through the family
 //! of its prefix, read and written by rank; a key given a default by its module, explained,
 //! and refused at the freeze when the default breaks the bounds.

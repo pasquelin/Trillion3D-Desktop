@@ -1,8 +1,8 @@
 //! The counts of passes of the recipes of node S3, in a host that holds `ecs.spatial.*`
-//! (`docs/design/ecs.md` amendment 46 point 2, amendment 53 point 3): the propagation, which
+//! (`004-monde-entites-et-composants` 46.2, `001-socle-du-moteur-et-reglages/amendements/051-l-arret-sur-un-signal-du-systeme.md` point 3): the propagation, which
 //! every world brings, keeps its count from one recipe to the next; and a new value of a setting
 //! that waits for a new graph of steps, written on a running host, compiles the graph again and
-//! is said reloaded once its graphs are in force (amendment 55).
+//! is said reloaded once its graphs are in force (`001-socle-du-moteur-et-reglages/amendements/053-la-panique-d-un-ouvrier-lue-par-le-conducteur-au-repos-comme.md`).
 
 use core::ops::Range;
 use std::sync::Arc;
@@ -383,7 +383,7 @@ fn passes_wait_over(
 /// A recipe of the same generation already out to be compiled when a count of passes is
 /// written: its graphs coming in force say nothing reloaded, since they do not hold the new
 /// value; only the graphs of the recipe that holds it do, once, told by its identity
-/// (`docs/design/core.md` amendment 51). By the generation alone, the older graphs said the
+/// (`001-socle-du-moteur-et-reglages/amendements/049-le-nud-s3-et-la-facade-pour-les-valeurs-qui-attendent.md`). By the generation alone, the older graphs said the
 /// value running before any graph held it.
 #[test]
 fn only_the_graphs_of_the_recipe_that_holds_the_waits_say_them_reloaded() -> Outcome {
@@ -426,7 +426,7 @@ fn only_the_graphs_of_the_recipe_that_holds_the_waits_say_them_reloaded() -> Out
 /// `ecs.spatial.depth_passes` written on a running host, by the project file read again: the
 /// next recipe of node S3 compiles the propagation in the new count of passes, its graphs come
 /// in force at the generation in force, and only once they are in force is the value said
-/// running, by one `Reloaded`. Before amendment 55, the value waited for ever and no graph was
+/// running, by one `Reloaded`. Before `001-socle-du-moteur-et-reglages/amendements/053-la-panique-d-un-ouvrier-lue-par-le-conducteur-au-repos-comme.md`, the value waited for ever and no graph was
 /// compiled again.
 #[test]
 fn a_count_of_passes_written_on_a_running_host_compiles_the_graph_again() -> Outcome {
@@ -468,7 +468,7 @@ fn a_count_of_passes_written_on_a_running_host_compiles_the_graph_again() -> Out
 
 /// `ecs.authority.check` of the main world written on a running host: the next recipe of node S3
 /// is built for the new mode, its graphs carry it, and the value is said running, by one
-/// `Reloaded`, once they are in force. Before amendment 55, the value waited for ever and no
+/// `Reloaded`, once they are in force. Before `001-socle-du-moteur-et-reglages/amendements/053-la-panique-d-un-ouvrier-lue-par-le-conducteur-au-repos-comme.md`, the value waited for ever and no
 /// graph was compiled again.
 #[test]
 fn a_mode_of_authority_written_on_a_running_host_compiles_the_graph_again() -> Outcome {
@@ -555,7 +555,7 @@ const FACADE_LOTS: u64 = 12;
 /// generation holds the count; once in force, the value is said running, once. Before the
 /// flight was kept by the identity of a recipe, the older graphs emptied it, the generation in
 /// force rose by the shortcut, the recipe that held the count was dropped as out of date, and
-/// the value waited for ever (`docs/design/core.md` amendment 51).
+/// the value waited for ever (`001-socle-du-moteur-et-reglages/amendements/049-le-nud-s3-et-la-facade-pour-les-valeurs-qui-attendent.md`).
 #[test]
 fn a_recipe_holding_the_waits_is_not_lost_behind_a_switch() -> Outcome {
     let (mut bench, mut settings, _) = passes_host(&[&P_QUIET])?;
@@ -607,7 +607,7 @@ fn a_dropped_recipe_that_held_the_waits_makes_another_due() -> Outcome {
 /// the next recipe still carries the mode, and once its graphs are in force the value is said
 /// running, once. Before the identity of a recipe kept what is reached, the older graphs said
 /// the mode reached, the next recipe no longer carried it, and `Reloaded` made `remote` the
-/// running value of a world left `off` (`docs/design/core.md` amendment 51).
+/// running value of a world left `off` (`001-socle-du-moteur-et-reglages/amendements/049-le-nud-s3-et-la-facade-pour-les-valeurs-qui-attendent.md`).
 #[test]
 fn only_the_recipe_built_for_a_mode_reaches_it() -> Outcome {
     let (mut bench, mut settings, _) = passes_host(&[])?;
@@ -655,7 +655,7 @@ static P_LOWER_NEXT: PresentModule = present("lower_next", &[], &LOWER_NEXT);
 /// A recipe of a lower generation than the last built, refused, still fails the switch-on that
 /// waits for its graphs, and a set without it is wanted; the switch-on of the later recipe is
 /// spared. Only an older recipe of the same generation as the last built passes the refusal by
-/// (`docs/design/core.md` amendment 51 point 3b (b)): judged by the identity alone, the module
+/// (`001-socle-du-moteur-et-reglages/amendements/049-le-nud-s3-et-la-facade-pour-les-valeurs-qui-attendent.md` point 3b (b)): judged by the identity alone, the module
 /// stayed waiting, the later recipe was compiled for nothing, and its own switch-on failed in
 /// the end.
 #[test]
@@ -701,7 +701,7 @@ static P_KEPT: PresentModule = present("set_kept", &[], &KEPT);
 /// again once those graphs are in force, gets a recipe that carries its systems, never the
 /// shortcut that raises the generation without one. Judged by the identity alone, the set in
 /// force stayed the one with the module, and the shortcut installed it on graphs without its
-/// systems (`docs/design/core.md` amendment 51 point 3b (b)).
+/// systems (`001-socle-du-moteur-et-reglages/amendements/049-le-nud-s3-et-la-facade-pour-les-valeurs-qui-attendent.md` point 3b (b)).
 #[test]
 fn the_set_in_force_follows_an_older_recipe_of_its_generation() -> Outcome {
     let mut bench = Bench::prepared(&[&P_KEPT], true)?;
@@ -748,7 +748,7 @@ static P_REFUSED_POST: PresentModule = present("refused_post", &[], &REFUSED_POS
 /// next — here for the types of the main world — is of a new generation, never one more recipe
 /// of the generation that holds the module with a set that does not. Without it, the two
 /// recipes of one generation held two sets, and the set in force followed whichever came in
-/// force last (`docs/design/core.md` amendment 51 point 3b (d)).
+/// force last (`001-socle-du-moteur-et-reglages/amendements/049-le-nud-s3-et-la-facade-pour-les-valeurs-qui-attendent.md` point 3b (d)).
 #[test]
 fn a_switch_on_failed_at_its_post_wants_another_set() -> Outcome {
     let mut bench = Bench::prepared_on(
@@ -828,7 +828,7 @@ fn in_force(host: &mut ModuleHost, recipe: GraphRecipe) {
 /// it: node S3 builds the recipe of that world alone — the same kind of recipe as the main
 /// world's, posted in the same place, its graphs carrying the new mode —, never the recipe of the
 /// main world, and the value is said running for that world, by one `Reloaded`, once its graph is
-/// in force (`docs/design/ecs.md` amendment 57).
+/// in force (`004-monde-entites-et-composants` 57.1).
 #[test]
 fn a_wait_of_another_world_compiles_its_graph_again() -> Outcome {
     let (mut bench, mut settings, _) = passes_host(&[])?;
@@ -878,7 +878,7 @@ fn a_wait_of_another_world_compiles_its_graph_again() -> Outcome {
 /// world: node S3 builds the recipe of the main world, then, the place of the board free, that of
 /// the other world, each with the propagation in the new count of passes; the graphs of the main
 /// world in force, the value still waits, three lots long; once those of the other world are in
-/// force too, it is said running, by one `Reloaded` (`docs/design/ecs.md` amendment 57).
+/// force too, it is said running, by one `Reloaded` (`004-monde-entites-et-composants` 57.1).
 #[test]
 fn a_common_value_is_in_force_once_every_world_is_compiled_again() -> Outcome {
     let (mut bench, mut settings, _) = passes_host(&[])?;
@@ -925,7 +925,7 @@ fn a_common_value_is_in_force_once_every_world_is_compiled_again() -> Outcome {
 /// A common value written in a lot of the main track that came without the host (a fault of the
 /// facade): the first lot that lends it compares every world held to its last recipe built, so
 /// the recipe of the main world and that of the other world are built, and the value waits until
-/// both are in force (`docs/design/core.md` amendment 54 point 4). Before, only the main world was
+/// both are in force (`001-socle-du-moteur-et-reglages/amendements/052-un-seul-circuit-de-recette-de-compilation-d-installation.md` point 4). Before, only the main world was
 /// compiled again, and the value was said running while the other world kept its former count.
 #[test]
 fn a_common_value_said_without_the_host_waits_for_every_world() -> Outcome {
@@ -960,7 +960,7 @@ fn a_common_value_said_without_the_host_waits_for_every_world() -> Outcome {
 /// identity: a recipe built for `remote`, installed after a later recipe was built, sets the
 /// world in `remote` even though that later recipe is refused; the next recipe is built for
 /// `remote` and carries no mode, which would make the world set a mode it already runs
-/// (`docs/design/ecs.md` amendment 57 point 4). Before, the mode followed only the last recipe
+/// (`004-monde-entites-et-composants` 57.4). Before, the mode followed only the last recipe
 /// built, and the next recipe carried `remote` again.
 #[test]
 fn the_mode_of_a_world_follows_the_recipe_installed() -> Outcome {
@@ -1000,7 +1000,7 @@ fn the_mode_of_a_world_follows_the_recipe_installed() -> Outcome {
 /// The end of a wait of another world, in the lot that applies the `Reloaded` of the main world,
 /// is not taken for an end that `Reloaded` made: that `Reloaded` names the main world only. The
 /// other world, whose value went back to the running one, is compiled again (`docs/design/ecs.md`
-/// amendment 57 point 3). Before, one flag took every end of that lot for its own, and the other
+/// `001-socle-du-moteur-et-reglages/amendements/055-un-seul-ensemble-de-bits-partage-entre-fils-une-seule-place.md` point 3). Before, one flag took every end of that lot for its own, and the other
 /// world kept a graph built for a value no longer wanted.
 #[test]
 fn an_end_of_another_world_beside_a_reloaded_moves_it() -> Outcome {
@@ -1033,7 +1033,7 @@ fn an_end_of_another_world_beside_a_reloaded_moves_it() -> Outcome {
 
 /// A world let go — its track ended — holds back no `Reloaded`: a common value written while it
 /// was held is said running once the graphs of the main world are in force, though the graph of
-/// that world never came (`docs/design/core.md` amendment 54 point 1).
+/// that world never came (`001-socle-du-moteur-et-reglages/amendements/052-un-seul-circuit-de-recette-de-compilation-d-installation.md` point 1).
 #[test]
 fn a_world_let_go_holds_back_no_reloaded() -> Outcome {
     let (mut bench, mut settings, _) = passes_host(&[])?;
@@ -1078,7 +1078,7 @@ fn a_host_without_the_launch_holds_no_world() -> Outcome {
 
 /// Node S3 builds the recipe of a world held without allocating, the first time and once the
 /// facade gave it back: its counts and its target are copied into the room of the recipes made
-/// at the launch (`docs/design/ecs.md` amendment 57 point 7).
+/// at the launch (`004-monde-entites-et-composants` 57.7).
 #[test]
 fn building_a_world_recipe_allocates_nothing() -> Outcome {
     let (mut bench, mut settings, _) = passes_host(&[])?;
@@ -1106,7 +1106,7 @@ fn building_a_world_recipe_allocates_nothing() -> Outcome {
 /// again for a value of its own: the mode written to the main world is said running once the
 /// graphs of the main world hold it, while the graph of the other world is still to come; that
 /// world says its own once its graph is in force. Only a common value, which every `Reloaded`
-/// ends, waits for every world (`docs/design/ecs.md` amendment 57 point 5).
+/// ends, waits for every world (`004-monde-entites-et-composants` 57.5).
 #[test]
 fn a_value_of_the_main_world_is_not_held_back_by_another_world() -> Outcome {
     let (mut bench, mut settings, _) = passes_host(&[])?;
@@ -1146,7 +1146,7 @@ fn a_value_of_the_main_world_is_not_held_back_by_another_world() -> Outcome {
 /// A common value whose count a world held already reads — a world born after the value was
 /// written, its graph compiled with it — builds that world no recipe: nothing its graph holds
 /// changes; the main world alone is compiled again, and the value is said running once its
-/// graphs are in force (`docs/design/ecs.md` amendment 57 point 3).
+/// graphs are in force (`004-monde-entites-et-composants` 57.3).
 #[test]
 fn a_common_value_rebuilds_no_world_whose_counts_hold() -> Outcome {
     let (mut bench, mut settings, _) = passes_host(&[])?;
@@ -1169,7 +1169,7 @@ fn a_common_value_rebuilds_no_world_whose_counts_hold() -> Outcome {
 
 /// Once the main world reached the mode of authority written for it, the next recipe — due for a
 /// count of passes — is built for that mode: its graph of steps binds to the world in that mode
-/// (`docs/design/ecs.md` amendment 57 point 6). Before, the target kept the mode of the launch,
+/// (`004-monde-entites-et-composants` 57.6). Before, the target kept the mode of the launch,
 /// and the binding was refused (`AuthorityMismatch`).
 #[test]
 fn a_recipe_after_a_mode_reached_is_built_for_it() -> Outcome {
@@ -1205,7 +1205,7 @@ fn a_recipe_after_a_mode_reached_is_built_for_it() -> Outcome {
 /// The recipes of a world replaced in the place of the board, four times while an older recipe of
 /// that world is out — compiled, its graphs not in force yet —, never make the world forget that
 /// recipe: its graphs coming in force set the mode it was built for (`docs/design/ecs.md`
-/// amendment 57 point 4). Before, the replaced recipes filled the four places of the memory of
+/// `001-socle-du-moteur-et-reglages/amendements/055-un-seul-ensemble-de-bits-partage-entre-fils-une-seule-place.md` point 4). Before, the replaced recipes filled the four places of the memory of
 /// the modes, the recipe out was forgotten, and the world kept its former mode.
 #[test]
 fn replaced_recipes_never_hide_the_recipe_out() -> Outcome {
@@ -1244,7 +1244,7 @@ fn replaced_recipes_never_hide_the_recipe_out() -> Outcome {
 }
 
 /// The main world is never held as a world other than the main one: neither on its track nor by
-/// its target (`docs/design/ecs.md` amendment 57 point 8b).
+/// its target (`004-monde-entites-et-composants` 57.8b).
 #[test]
 fn the_main_world_is_never_held_as_another() -> Outcome {
     let (mut bench, mut settings, _) = passes_host(&[])?;

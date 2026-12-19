@@ -339,7 +339,7 @@ pub(crate) const TIMEKEEPER_PLACES: u32 = 1;
 
 /// Fixed (structure): the places of participant kept for the conductor's thread, out of the
 /// count of `task.attached_participants_max`, so that a conductor without a worker of a family
-/// always finds one to play what has no worker (`frame.md` amendment 34): one conductor per
+/// always finds one to play what has no worker (`002-boucle-d-image` A34): one conductor per
 /// scheduler, one place.
 pub(crate) const CONDUCTOR_PLAYER_PLACES: u32 = 1;
 
@@ -459,7 +459,7 @@ pub fn service_class_of_host(system: SystemKind, levels: u32, plays_images: bool
     }
 }
 
-/// The lowest class of the service family on `system` (`ordonnanceur.md` amendment 64):
+/// The lowest class of the service family on `system` (`005-ordonnanceur-de-taches/amendements/064-un-plancher-pour-la-classe-des-ouvriers-de-service-sous.md`):
 /// `economy` under the systems of Apple, for every kind of host — their lowest class, the
 /// quality of service `background`, stays mostly on the efficiency cores, where the workers of
 /// service waited at least 600 s (the bound of the test) for a core on a loaded machine, and the
@@ -1202,7 +1202,7 @@ fn task_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 }
 
 /// Which setting `task.*` acts in place of the value of `field` (REG-14,
-/// `docs/design/reglages.md`, amendment 45): `task.service_class_floor` for a
+/// `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): `task.service_class_floor` for a
 /// `task.service_class` below it, which the scheduler lifts to the floor (`lifted_to_floor`,
 /// the one rule, amendment 64); nothing for any other field, nor for a class at or above its
 /// floor.
@@ -1370,9 +1370,9 @@ pub const JOB_SLOTS_LEAST: u32 = 16;
 pub const JOB_SLOTS_MOST: u32 = 65_536;
 
 /// The most places of participant the settings admit: the most participants, or the workers
-/// past them, the places of the most waited workers (`ordonnanceur.md` amendment 46 point 1),
+/// past them, the places of the most waited workers (`005-ordonnanceur-de-taches/amendements/046-l-ouvrier-de-l-attente-tel-que-le-lot-15-l-ecrit.md` point 1),
 /// the places of the helpers of preparation — two sets of the most of
-/// `task.preparation.max_helpers` (`ordonnanceur.md` amendment 72) —, the attached threads and
+/// `task.preparation.max_helpers` (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md`) —, the attached threads and
 /// the two places kept (`KEPT_PLACES`): that of the conductor's player and that of the
 /// timekeeper. What names a place in a word holds it.
 pub(crate) const MOST_PARTICIPANT_PLACES: u64 = {
@@ -1496,7 +1496,7 @@ impl TaskFixedTaskSlotsSettings {
 }
 
 /// The settings of the domain `task.noise`: the factors of the rule of the noise (DEC-103,
-/// `docs/design/core.md` amendment 24 point 8) that the measure of the ratio of the levels
+/// `001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md` point 8) that the measure of the ratio of the levels
 /// reads while it runs; their defaults are the constants of `t3dd_base::noise`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.noise_settings", version = 1, default)]
@@ -2043,7 +2043,7 @@ pub struct TaskThreadsSettings {
 /// bound of `task.preparation.helpers` too.
 pub const PREPARATION_HELPERS_MOST: u32 = 4096;
 
-/// `P` on the facts (`ordonnanceur.md` amendment 72 point 4 (a)): the hardware threads permitted,
+/// `P` on the facts (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 4 (a)): the hardware threads permitted,
 /// bounded by the quota rounded down; the least machine when the facts tell nothing.
 fn hardware_threads_of_facts(view: &FactView<'_>) -> u32 {
     topology_of_facts(view)
@@ -2143,7 +2143,7 @@ pub const CREATION_BYTES_LEAST: u64 = 16 * MIB;
 pub const CREATION_BYTES_MOST: u64 = 16 * GIB;
 
 /// The settings of the domain `task.preparation`: the window of preparation, its helpers, the
-/// bound of memory and the guard of the image (`ordonnanceur.md` amendment 72 point 7). Each takes
+/// bound of memory and the guard of the image (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md` point 7). Each takes
 /// effect at the next window but where it says otherwise.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.preparation_settings", version = 1, default)]

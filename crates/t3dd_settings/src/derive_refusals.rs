@@ -283,7 +283,7 @@
 /// assert_eq!(group_with_a_dot_refused::DemoSettings::DECL.settings.len(), 1);
 /// // Without the source written, the rule of the derivation does not add it to them either: a
 /// // setting of the simulation, of the registry or of the tooling never comes from the file for
-/// // all the projects (`docs/design/reglages.md`, amendment 26, point 7).
+/// // all the projects (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 7).
 /// for decl in [
 ///     all_projects_on_a_simulation_setting_refused::DemoSettings::DECL,
 ///     all_projects_on_a_registry_setting_refused::DemoSettings::DECL,
@@ -404,7 +404,7 @@ mod editor_settings_refuse_project_source {
 
 mod all_projects_on_a_simulation_setting_refused {
     //! The file for all the projects on a setting of the simulation: two people in one game
-    //! would see two worlds (`docs/design/reglages.md`, amendment 26, point 7):
+    //! would see two worlds (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 7):
     //!
     //! ```compile_fail
     //! #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
@@ -592,7 +592,7 @@ mod domain_outside_the_grammar_refused {
 
 mod group_with_a_dot_refused {
     //! A group of render levels of two segments: a name of one segment is checked whole
-    //! (amendment 11, point 10), refused at compile time:
+    //! (`001-socle-du-moteur-et-reglages/186-reglages-decision-011-validation.md`, point 10), refused at compile time:
     //!
     //! ```compile_fail,E0080
     //! #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]

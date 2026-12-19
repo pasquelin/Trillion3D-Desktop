@@ -1,4 +1,4 @@
-//! The catalogue of the settings, frozen once (`docs/design/reglages.md` §3.14; amendment 16,
+//! The catalogue of the settings, frozen once (`docs/design/reglages.md` §3.14; `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`,
 //! points 1 and 11): a copy of the index of the names and the schema of every setting present,
 //! JSON Schema 2020-12, in two forms. It holds no live value: what changes after the freeze
 //! (the effective values, the profiles read from the files) is read at S2.
@@ -177,7 +177,7 @@ impl SettingsCatalog {
 
 /// What `setting.get_schema` answers on `catalog`: the fingerprint as text, and the bytes of the
 /// form `args.format` asks, none with `fingerprint_only`; the one writing of this answer, which a
-/// tool calls on the catalogue of its own registry (`docs/design/reglages.md`, amendment 54).
+/// tool calls on the catalogue of its own registry (`001-socle-du-moteur-et-reglages/232-reglages-decision-054-la-reponse-du-schema-et-les-listes-de-codes-d.md`).
 pub fn schema_answer(catalog: &SettingsCatalog, args: &SchemaArgs) -> SchemaResult {
     let schema = catalog.schema();
     let bytes = match args.format {

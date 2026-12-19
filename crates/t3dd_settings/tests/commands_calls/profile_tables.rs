@@ -1,4 +1,4 @@
-//! The table of a profile an edit writes in (`docs/design/reglages.md`, amendment 48): a file
+//! The table of a profile an edit writes in (`001-socle-du-moteur-et-reglages/226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`): a file
 //! may name the selector of a profile by the name of the setting (`[profiles."calls.tier".high]`)
 //! or by the group it chooses (`[profiles.calls_tier.high]`), and both read; an edit finds the
 //! table the file holds under either name, the first written when it holds both, the one the

@@ -14,7 +14,7 @@
 //! Nothing here reads the memory of the registry of settings: commands only, no lock, no shared
 //! reference.
 //!
-//! **One registry in the process** (docs/design/editeur.md, step 3; core.md amendment 68): the
+//! **One registry in the process** (docs/design/editeur.md, step 3; `001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`): the
 //! host inscribes the commands of the editor (`EDITOR_PROGRAM`) and leaves the main track to it.
 //! The session of the window opens that track on the window thread ([`TrackOpener`]) and plays its
 //! boundary there; a close or a restart plays it alone while it waits for the host. Once the track
@@ -53,7 +53,7 @@ pub(crate) const HOST_THREAD: &str = "t3dd-editor-engine-host";
 /// Fixed (structure): what the editor brings to the one registry of its host (core.md amendment
 /// 68, point 3): its commands, its codes, and the main track, which its window holds. Those of the
 /// entry point it opens ([`crate::link`]) enter the table of the host with the declaration of the
-/// module `link` (`core.md` amendment 110).
+/// module `link` (`001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md`).
 pub(crate) const EDITOR_PROGRAM: ProgramCommands = ProgramCommands {
     sets: &[&crate::command::commands::SET],
     codes: &[&crate::command::codes::LIST],
@@ -130,10 +130,10 @@ static LINK: PresentModule = PresentModule {
 };
 
 /// Fixed (structure): the modules of the engine the editor links, in the order of their
-/// requirements, declared to its host (`core.md` amendment 63): their sets, their keys, the
+/// requirements, declared to its host (`001-socle-du-moteur-et-reglages/amendements/061-un-hote-sans-piste-recoit-les-declarations-des-modules.md`): their sets, their keys, the
 /// channels of their journal, their codes. The editor opens the entry point of `link` itself
 /// ([`crate::link`]), on the values of its set and its switch as the host resolved them (`core.md`
-/// amendment 110).
+/// `001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md`).
 pub(crate) static MODULES: [&PresentModule; 5] = [&GPU, &INPUT, &WINDOW, &PRESENT, &LINK];
 
 /// The directory of the modules of the engine the editor knows: none beyond those it links.
@@ -294,7 +294,7 @@ enum BridgeOrder {
 }
 
 /// What opens the main track of the host for the window, when the editor holds it (core.md
-/// amendment 68, point 6 (i)): handed by the bridge with the registry, sent to the window, opened
+/// `001-socle-du-moteur-et-reglages/amendements/066-un-seul-registre-de-commandes-par-processus.md`, point 6 (i)): handed by the bridge with the registry, sent to the window, opened
 /// there by its session ([`crate::session::Host::open`]), on the thread that plays it.
 pub(crate) struct TrackOpener {
     opener: ProgramTrackOpener,

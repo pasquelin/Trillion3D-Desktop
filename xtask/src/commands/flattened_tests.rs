@@ -1,4 +1,4 @@
-//! The arguments that flatten the arguments they share (`workspace.md` amendment 48) keep the
+//! The arguments that flatten the arguments they share (`008-modules-et-compilation/amendements/047-les-arguments-de-la-machine-et-de-la-mesure-ecrits-une-fois.md`) keep the
 //! form they had when they wrote every field themselves: the same schema, the same fingerprint,
 //! the same JSON for the same values. Each form is kept in `forms/`: the form of the structures
 //! as `develop` held them at `c1b2614e5`, before the flattening, passed through the `form_of` of

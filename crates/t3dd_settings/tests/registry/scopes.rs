@@ -619,7 +619,7 @@ fn spread_outweighs(
 }
 
 /// A rule `outweighs` links settings of one scope only (`docs/design/reglages.md`,
-/// amendment 45): a floor common to every world over a value per world is refused when the
+/// `001-socle-du-moteur-et-reglages/223-reglages-decision-045-une-valeur-quun-autre-reglage-emporte-se-dit.md`): a floor common to every world over a value per world is refused when the
 /// set comes in, named by the setting outweighed. Fault seen failing: the set taken in.
 #[test]
 fn a_rule_of_outweighing_across_scopes_is_refused() {

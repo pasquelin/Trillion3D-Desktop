@@ -7,9 +7,9 @@
 //! of the sets of a crate, a builder frozen or the test failed, the facts of a synthetic machine,
 //! the waits of a reload a lot said, the rows of `setting.pending.list`, a list of notes long
 //! enough to meet a cap of lists, a path of the project, the settings service of a registry of
-//! the tests (reglages.md amendment 43), a chain of derived defaults under a check, the entry that
+//! the tests (`001-socle-du-moteur-et-reglages/221-reglages-decision-043-le-service-des-reglages-des-essais-ecrit-une.md`), a chain of derived defaults under a check, the entry that
 //! swaps in a project file, and the frees a measure of the allocations counted (`frees_counted`,
-//! reglages.md amendment 67).
+//! `001-socle-du-moteur-et-reglages/247-reglages-decision-067-les-liberations-comptees-par-une-mesure-des-e.md`).
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_collections::{ContentHash, NameId, intern};
@@ -78,7 +78,7 @@ pub fn project_file(index: &DeclIndex, values: &[(&str, SettingValue)]) -> Parse
 /// The entry that swaps in the project file of the tests giving `values`, named through `index`,
 /// its content told apart by `made`: a file whose content differs from the one held is never
 /// taken as unchanged. How a running program takes new values of the settings of the project,
-/// the one writing of it for the tests of every crate (core.md amendment 71).
+/// the one writing of it for the tests of every crate (`001-socle-du-moteur-et-reglages/amendements/069-les-aides-d-essai-restantes-ecrites-une-fois-nom-de-la-piste.md`).
 pub fn project_swap(
     index: &DeclIndex,
     values: &[(&str, SettingValue)],
@@ -196,7 +196,7 @@ pub fn put_text(storage: &MemoryStorage, path: &StoragePath, text: &str) {
 }
 
 /// The text of the file at `path` of `storage`; `None` when it is absent or not UTF-8: what a
-/// test reads back of a file written (reglages.md amendment 70).
+/// test reads back of a file written (`001-socle-du-moteur-et-reglages/250-reglages-decision-070-le-texte-dun-fichier-du-stockage-dun-essai-et.md`).
 pub fn text_at(storage: &MemoryStorage, path: &StoragePath) -> Option<String> {
     storage
         .read(path)
@@ -422,7 +422,7 @@ fn low_of_half(view: &FactView<'_>) -> SettingValue {
 
 /// The frees a measure of the allocations counted: the `count_total` allocations it made, less
 /// the `count_current` it still holds (a count past what `i64` holds saturates). The one writing
-/// of the frees the tests of the settings prove absent (reglages.md amendment 67).
+/// of the frees the tests of the settings prove absent (`001-socle-du-moteur-et-reglages/247-reglages-decision-067-les-liberations-comptees-par-une-mesure-des-e.md`).
 #[must_use]
 pub fn frees_counted(count_total: u64, count_current: i64) -> i64 {
     i64::try_from(count_total)

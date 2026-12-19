@@ -1,6 +1,6 @@
 //! The form of the file of the cache of pipelines the driver produces (`docs/design/gpu.md`
 //! §3.14, F27, P102, P117), read and written by the reference backend; a boundary that keeps a
-//! cache on disk writes its own (amendment 69 line 5 (d)).
+//! cache on disk writes its own (`010-carte-graphique/amendements/068-ce-que-gpu-l6-a-trouve-en-codant-les-pipelines-natifs.md` line 5 (d)).
 //!
 //! **The form of the file** (written here once, for every realization that takes it): a mark of 8
 //! bytes, the version of the form, the identity of the driver (vendor, device, version of the
@@ -35,7 +35,7 @@ const EXTENSION: &str = "pipelines";
 /// Fixed (format): the extension of the temporary file a writing replaces the cache with.
 const TEMPORARY: &str = "writing";
 /// Fixed (format): the extension of the small file beside a cache that keeps the size of the last
-/// writing refused, which the next bound reads (gpu.md amendment 69 line 5 (e)).
+/// writing refused, which the next bound reads (`010-carte-graphique/amendements/068-ce-que-gpu-l6-a-trouve-en-codant-les-pipelines-natifs.md` line 5 (e)).
 const REFUSED: &str = "refused";
 /// Fixed (format): the mark that opens a file of a size refused.
 const REFUSED_MARK: [u8; 8] = *b"T3DDREFU";

@@ -1,5 +1,5 @@
 //! The source for all the projects of the person (shown « Global », `all_projects`), through
-//! its commands (`docs/design/reglages.md`, amendment 26, points 4, 5, 7, 8 and 12): under the
+//! its commands (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, points 4, 5, 7, 8 and 12): under the
 //! project, which wins; its file outside every project, edited keeping its form; read by a host
 //! of development alone, every command that aims at it elsewhere answering
 //! `setting.all_projects_absent`, nothing written, read nor swapped.

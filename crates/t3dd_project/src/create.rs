@@ -12,7 +12,7 @@
 //! (a directory that cannot be written, a workspace around it that does not list it), it is
 //! made in the system's temporary directory, under a name drawn from the game's path, a
 //! workspace of its own with the whole paths of the engine; once the files are written, the
-//! list is then made again on the game itself (docs/design/core.md, amendment 14, point
+//! list is then made again on the game itself (`001-socle-du-moteur-et-reglages/amendements/013-ce-que-core-l8-le-projet-a-precise.md`, point
 //! 21). A creation that fails before its files are written leaves nothing in the project,
 //! and can be asked again. One that fails while they are written, after the manifest, is
 //! an error that names those already written, to be removed or put back by

@@ -1,4 +1,4 @@
-//! A job whose storage answers later (`docs/design/reglages.md`, amendment 18, point 2): each
+//! A job whose storage answers later (`001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 2): each
 //! step runs again from its start until its reads are answered, and finds its work whole; a
 //! read that answers later is never a line of its answer.
 

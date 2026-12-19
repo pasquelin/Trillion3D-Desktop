@@ -489,7 +489,7 @@ pub(crate) fn panic_values(counts: [u64; PanicSource::ALL.len()]) -> Vec<Counter
 /// The kind of a panic a frontier caught, in the word of `task.worker_panicked`: the family of
 /// the worker above the origin of the panic, each in its half.
 /// The family is the rank of its family, or `PREPARATION_FAMILY_WORD` for a helper of preparation
-/// (`ordonnanceur.md` amendment 72), which has none.
+/// (`005-ordonnanceur-de-taches/amendements/072-la-fenetre-de-preparation-et-les-fils-de-preparation.md`), which has none.
 fn panic_kind(family: Option<Family>, source: PanicSource) -> u32 {
     let family = t3dd_base::saturated_u32(family.map_or(PREPARATION_FAMILY_WORD, Family::rank));
     let origin = t3dd_base::saturated_u32(source.rank());
@@ -936,7 +936,7 @@ pub struct StatusReport {
     pub frame_searching: u32,
     /// The workers of the service family searching for work.
     pub service_searching: u32,
-    /// The waited workers applied (`task.waited_workers`, `ordonnanceur.md` amendment 42).
+    /// The waited workers applied (`task.waited_workers`, `005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md`).
     pub waited_workers: u32,
     /// The counters, summed over the participants: tasks by band, steals, sleeps, wakes,
     /// overflows, blocking waits, probes.
@@ -999,7 +999,7 @@ pub struct StatusReport {
     #[reflect(trusted)]
     pub last_step_overran: String,
     /// The steps of the jobs a person waits for, and the tasks posted `TaskTraits::waited`, the
-    /// waited workers played (`ordonnanceur.md` amendment 51 point 11).
+    /// waited workers played (`005-ordonnanceur-de-taches/amendements/051-le-travail-du-moteur-qu-une-personne-attend-va-a-l-ouvrier.md` point 11).
     pub waited_tasks_run: u64,
     /// The longest time between the post of a step of such a job on a shelf of the waited steps
     /// — the shelf of the steps of preparation a person waits for included — and its start, in
@@ -1022,7 +1022,7 @@ pub struct StatusReport {
     pub primings_pending: u32,
     /// The threads whose class the system refused now — `refused` in `task.thread.list`, a
     /// raise refused or a real-time class of sound in its fallback (`ordonnanceur.md`
-    /// amendment 55).
+    /// `005-ordonnanceur-de-taches/amendements/055-une-montee-de-classe-refusee-le-fil-reste-ou-il-est-et-c.md`).
     pub threads_class_refused: u32,
 }
 
@@ -1800,7 +1800,7 @@ pub struct WorkerEntry {
     /// Its place among the participants.
     pub participant: u64,
     /// `frame`, `service`, `waited` (a waited worker of the service family, `ordonnanceur.md`
-    /// amendment 42), `attached` or `main`.
+    /// `005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md`), `attached` or `main`.
     #[reflect(trusted)]
     pub role: String,
     /// `running` a task; `asleep`, its bit posed among the sleepers of a family; `searching`,
@@ -1832,7 +1832,7 @@ pub struct WorkerEntry {
     /// Whether a request of priming waits for it.
     pub priming_asked: bool,
     /// A worker: whether it made what it keeps — its arena and the cache of its graphs —, which
-    /// it does at its birth, before it poses its class (`ordonnanceur.md` amendment 53); `false`
+    /// it does at its birth, before it poses its class (`005-ordonnanceur-de-taches/amendements/053-un-ouvrier-fait-ce-qu-il-garde-avant-de-poser-sa-classe.md`); `false`
     /// for a worker a loaded machine keeps off the cores since its birth. `None` for an attached
     /// thread.
     pub provisioned: Option<bool>,
@@ -1845,7 +1845,7 @@ pub struct WorkerEntry {
 pub struct WorkerList {
     /// The participants.
     pub workers: Vec<WorkerEntry>,
-    /// The waited workers alive and not leaving (`ordonnanceur.md` amendment 42 point 16).
+    /// The waited workers alive and not leaving (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md` point 16).
     pub waited_workers: u32,
     /// Why none runs, when none does: `no_service_worker`, `none_asked`,
     /// `service_class_not_below`, `no_thread`, `class_refused` or
@@ -1858,7 +1858,7 @@ pub struct WorkerList {
     pub waited_growth_waits: bool,
     /// The waited workers that came into their turns since the start — once their first take
     /// ended —, each counted once in its life, never taken back: what the start waits for, within
-    /// `task.service.start_wait_ms` (`ordonnanceur.md` amendment 56 point 6 (b), amendment 62).
+    /// `task.service.start_wait_ms` (`005-ordonnanceur-de-taches/amendements/056-les-preparations-du-lancement-sont-du-travail-attendu.md` point 6 (b), `005-ordonnanceur-de-taches/amendements/062-le-demarrage-rend-la-main-apres-la-premiere-prise.md`).
     pub waited_entered: u32,
 }
 

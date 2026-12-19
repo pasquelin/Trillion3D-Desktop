@@ -118,13 +118,13 @@ pub struct Report {
     /// The literals refused, by file, then in their order in the file.
     pub findings: Vec<Finding>,
     /// The constants of a default or a bound of a setting seen as far as their kind asks, by
-    /// file, then in their order in the file (reglages.md, amendment 19, points 7, 10 and 16).
+    /// file, then in their order in the file (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, points 7, 10 and 16).
     pub setting_constants: Vec<ListedConstant>,
     /// The numeric build settings declared, by file, then in their order in the file
-    /// (reglages.md, amendment 19, point 34).
+    /// (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 34).
     pub build_settings: Vec<ListedBuildSetting>,
     /// The constants the checks of the sets name, for each of their settings (reglages.md,
-    /// amendment 19, point 46).
+    /// `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 46).
     pub checked_bounds: Vec<checks::CheckedBound>,
 }
 

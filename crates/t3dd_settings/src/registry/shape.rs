@@ -1,5 +1,5 @@
 //! The shape of the files, compiled off the frame (`docs/design/reglages.md` §3.4, §6,
-//! amendment 6): the task that reads the files holds a compiler, a copy of what the registry
+//! `001-socle-du-moteur-et-reglages/181-reglages-decision-006-reglages-amendement-6.md`): the task that reads the files holds a compiler, a copy of what the registry
 //! knows of its declarations and of the files of its shape (profiles, platforms). A file of
 //! profiles or of platform that changes its shape, or whose lines move, gives a compiled shape
 //! (the profiles flattened and checked, the order of the platforms, their notes) that the
@@ -104,7 +104,7 @@ impl ProfileCompiler {
                     }
                 }
             }
-            // Values and choices only: no shape (`docs/design/reglages.md`, amendment 26).
+            // Values and choices only: no shape (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`).
             FileLayer::AllProjects
             | FileLayer::User
             | FileLayer::UserProfile(_)

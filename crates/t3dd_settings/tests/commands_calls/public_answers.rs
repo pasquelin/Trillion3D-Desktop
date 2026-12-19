@@ -1,5 +1,5 @@
 //! The answers of the commands of the files of the author, one public function each, which the
-//! host calls and a tool calls on a registry it froze (`docs/design/reglages.md`, amendment 52):
+//! host calls and a tool calls on a registry it froze (`001-socle-du-moteur-et-reglages/230-reglages-decision-052-validation.md`):
 //! the same bytes from both, the same refusals, a page whose cost does not grow with the registry,
 //! and a write of a file of the author by a command `persist` of a tool.
 

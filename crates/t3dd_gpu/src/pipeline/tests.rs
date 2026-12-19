@@ -1,4 +1,4 @@
-//! The tests of the native pipelines (`docs/design/gpu.md` §3.14, §12 and amendment 67), on the
+//! The tests of the native pipelines (`docs/design/gpu.md` §3.14, §12 and `010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md`), on the
 //! reference backend: the creation in the background, its states and its counters, the refusal of
 //! a recording of a pipeline not ready, what the layer keeps with a pipeline, the key folded, the
 //! ends that wake their watcher, the cache of the driver; and, through the module and its
@@ -536,7 +536,7 @@ fn pipeline_key_folds_dynamic_states() {
 }
 
 /// The targets a device carries beyond its count are refused before any native call
-/// (`gpu.targets_beyond_limit`, amendment 67 line 2 (b)).
+/// (`gpu.targets_beyond_limit`, `010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 2 (b)).
 #[test]
 fn targets_beyond_the_device_are_refused() {
     let sealed = package();
@@ -603,7 +603,7 @@ fn stencil_refused_under_metal_until_its_lot() {
     );
 }
 
-/// `pipeline_end_wakes_its_watcher` (amendment 67 line 7): the end of a creation, ready or failed,
+/// `pipeline_end_wakes_its_watcher` (`010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 7): the end of a creation, ready or failed,
 /// reaches each watcher, which is woken and takes it at its service point.
 #[test]
 fn pipeline_end_wakes_its_watcher() {
@@ -629,7 +629,7 @@ fn pipeline_end_wakes_its_watcher() {
     assert!(!ends.take(&mut ended) && ended.is_empty());
 }
 
-/// `full_end_queue_asks_a_full_reread` (amendment 67 line 7): past the ends a watcher holds, the
+/// `full_end_queue_asks_a_full_reread` (`010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 7): past the ends a watcher holds, the
 /// end is not lost: the watcher is told to read every state again.
 #[test]
 fn full_end_queue_asks_a_full_reread() {
@@ -864,7 +864,7 @@ fn account_bytes(name: &'static str) -> u64 {
         .reserved_bytes
 }
 
-/// `released_pipeline_waits_for_its_last_submission` (amendment 78 line 2): a pipeline given back
+/// `released_pipeline_waits_for_its_last_submission` (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 2): a pipeline given back
 /// is stale at once for every caller, its native object kept by the realization until the card
 /// passed the last submission that may have bound it, given back at the next service point after
 /// it, and its memory leaves its account then; its slot is taken again only after. Fault seen
@@ -925,7 +925,7 @@ fn released_pipeline_waits_for_its_last_submission() {
     );
 }
 
-/// `pipeline_used_as_fallback_is_not_released` (amendment 78 line 2): a pipeline a held pipeline
+/// `pipeline_used_as_fallback_is_not_released` (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 2): a pipeline a held pipeline
 /// falls back on, and one whose creation runs, are refused (`gpu.pipeline_in_use`), nothing
 /// changed; once the pipeline that falls back on it is given back, it is. A pipeline whose
 /// creation failed holds no native object: freed at once. Fault seen failing: a fallback given
@@ -1022,7 +1022,7 @@ fn pipelines_given_back_wake_the_watchers_once() {
     assert!(!ends.woken());
 }
 
-/// `loading_done_read_by_a_module` (amendment 78 line 3): the end of the loading the host says is
+/// `loading_done_read_by_a_module` (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 3): the end of the loading the host says is
 /// read by a module, one load, from the moment it is said; the watchers of the ends are woken by
 /// it, so that a module reads it at once. Fault seen failing: a module that learns the end of the
 /// loading only at an unrelated point of service.
@@ -1551,7 +1551,7 @@ fn creation_traits_are_indivisible() {
     let shared = &device.pipelines.shared;
     let before = shared.creation_traits();
     assert!(before.indivisible && !before.blocking);
-    // A step of preparation, before and after the loading (`gpu.md` amendment 69 line 1).
+    // A step of preparation, before and after the loading (`010-carte-graphique/amendements/068-ce-que-gpu-l6-a-trouve-en-codant-les-pipelines-natifs.md` line 1).
     assert!(before.preparation, "a creation is no step of preparation");
     assert_eq!(before.priority, JobPriority::Interactive);
     device.mark_loading_done();
@@ -1710,7 +1710,7 @@ mod through_the_module {
     static ON_DIRECT3D: GpuModule = GpuModule::new(&[realization(direct3d)], None);
     static P_DIRECT3D: t3dd_module::PresentModule = present(&ON_DIRECT3D);
 
-    /// `creation_is_an_indivisible_job_on_every_api` (amendment 67 line 7): on every column, a
+    /// `creation_is_an_indivisible_job_on_every_api` (`010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md` line 7): on every column, a
     /// pipeline asked of the device of the module is made by a work of the background, without any
     /// step of the caller, and its end wakes its watcher.
     #[test]
@@ -1751,7 +1751,7 @@ mod through_the_module {
         Ok(())
     }
 
-    /// `module_woken_at_each_pipeline_end` (amendment 78 line 1): a module watches the ends by its
+    /// `module_woken_at_each_pipeline_end` (`010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md` line 1): a module watches the ends by its
     /// point of service; one end puts the pipeline in its ring and asks its service once, without
     /// an allocation. Fault seen failing: a module told nothing until it polls.
     #[test]

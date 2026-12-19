@@ -397,7 +397,7 @@ impl GpuSurface {
 
     /// Asks the system again what it carries, its formats with their colour spaces and its
     /// modes, which `formats` and `present_modes` say from then on; its record says the modes
-    /// read. Off the image (`docs/design/gpu.md` amendment 50 (h)); the format and the mode it
+    /// read. Off the image (`010-carte-graphique/amendements/049-le-crochet-d-essai-d-un-appareil-sans-veilleur.md` (h)); the format and the mode it
     /// was configured with do not change: a caller that finds them no longer announced
     /// configures it again.
     ///
@@ -1354,7 +1354,7 @@ pub(crate) mod tests {
     /// reference set to announce a chain without 8-bit BGRA, the formats read change, the
     /// format the surface was configured with stays until a configuration; a configuration with
     /// a format no longer announced is refused; set back, the read gives every format again
-    /// (`docs/design/gpu.md` amendment 50 (h)). Fault seen failing: the layer that does not ask
+    /// (`010-carte-graphique/amendements/049-le-crochet-d-essai-d-un-appareil-sans-veilleur.md` (h)). Fault seen failing: the layer that does not ask
     /// its realization (the formats of the making read on).
     #[test]
     fn a_read_of_the_capabilities_asks_the_system_again() {

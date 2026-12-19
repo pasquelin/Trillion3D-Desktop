@@ -1,4 +1,4 @@
-//! The tests of the one-shot launches (docs/design/core.md, amendment 90, point 12): the program
+//! The tests of the one-shot launches (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, point 12): the program
 //! launched is this test binary in a role (`roles`), as for the transport; the states awaited are
 //! conditions (a file written, a lock let go by a process that ended), never durations.
 

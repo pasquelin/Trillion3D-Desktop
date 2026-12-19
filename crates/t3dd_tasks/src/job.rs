@@ -102,7 +102,7 @@ pub struct JobTraits {
     /// waits for — and waited workers live only beside workers of service —, to the shelf of the
     /// indivisible steps otherwise. Its step is not counted against the budget of a step
     /// (`task.step_overran`), which guards the frame workers only (`ordonnanceur.md` amendments
-    /// 70 and 71, `core.md` amendment 88).
+    /// 70 and 71, `001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md`).
     pub indivisible: bool,
     /// It prepares what an image will need — a creation of a pipeline — (`ordonnanceur.md`
     /// amendment 72): with `indivisible` and without `blocking`, its steps go to the shelf of
@@ -1087,7 +1087,7 @@ fn shelf_of_place(shared: &Shared, held: &JobPlace, command: bool) -> Shelf {
     }
     // Without a worker of service, an indivisible step goes to its own shelf whatever its
     // priority: the shelves of the waited steps are an attached participant's during a run too
-    // (`core.md` amendment 88 point 1).
+    // (`001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md` point 1).
     if !command
         && held.indivisible.load(Ordering::Relaxed)
         && shared.family_size(Family::Service) == 0
@@ -1118,7 +1118,7 @@ fn shelf_of_place(shared: &Shared, held: &JobPlace, command: bool) -> Shelf {
         // An indivisible step — an `Interactive` one without a waited worker included — goes to
         // its own shelf: the workers of service, or, without any, an attached participant while
         // no run is open; never a frame worker, whose budget its one piece would pass
-        // (amendment 70, `core.md` amendment 88).
+        // (amendment 70, `001-socle-du-moteur-et-reglages/amendements/086-les-choix-du-lot-core-travail-de-fond-une-etagere-reservee.md`).
         Shelf::Indivisible
     } else if held.blocking.load(Ordering::Relaxed) || held.demoted.load(Ordering::Relaxed) {
         // A blocking step with no worker of service left goes to the band `Deferred`, which
@@ -2302,7 +2302,7 @@ pub(crate) mod panic_tests {
     }
 
     /// A refusal because the scheduler stops says a stop; a refusal of a full table does not
-    /// (`commandes.md` §3.7.1, `ordonnanceur.md` amendment 65).
+    /// (`commandes.md` §3.7.1, `005-ordonnanceur-de-taches/amendements/065-un-refus-du-lanceur-dit-s-il-vient-d-un-arret.md`).
     #[test]
     fn a_refusal_says_a_stop_by_its_code() {
         let scheduler = threadless_on_one_core(&SchedulerConfig::for_tests(0, 0));

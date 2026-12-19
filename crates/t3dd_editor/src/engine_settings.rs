@@ -100,7 +100,7 @@ pub(crate) const FEDERATION_LEFT_OUT: &str =
     "the editor does not take the option federation of the facade yet; lot L3c";
 
 /// Why the settings of the going back of a world are left out: the world declares them under its
-/// option `rollback`, which the editor does not take (docs/design/ecs.md amendment 82). As for the
+/// option `rollback`, which the editor does not take (`004-monde-entites-et-composants` 82.1). As for the
 /// federation, the guard stays strict: the day the manifest of the editor asks for the option,
 /// this line is "left out for nothing" and goes.
 #[cfg(test)]
@@ -148,7 +148,7 @@ pub(crate) fn linked_sets() -> Result<Vec<&'static SettingSetDecl>, String> {
 /// editor's and the controls', the editor's full screen (`system_ui.full_screen.*`, a set the editor
 /// passes and follows, which the host files under the first word of its domain), and `link`, whose
 /// entry point the editor opens itself on the values the host resolves and follows, and on its
-/// switch (`module.link.initial_state`, `core.md` amendment 110). The settings of every other
+/// switch (`module.link.initial_state`, `001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md`). The settings of every other
 /// module are carried for their declarations alone (the world, the conductor, the scene, the
 /// modules declared and never run): a value written changes nothing yet, and their lines say so
 /// (the decision of the conductor of 2026-12-06, lot E2).
@@ -3939,7 +3939,7 @@ mod tests {
     const TOO_LONG: usize = 1 << 20;
 
     /// The settings of `link` and its switch are put in force by the host of the editor (its entry
-    /// point opens on them, `core.md` amendment 110): their lines never say a value changes nothing
+    /// point opens on them, `001-socle-du-moteur-et-reglages/amendements/108-le-programme-lit-et-suit-les-reglages-d-un-module.md`): their lines never say a value changes nothing
     /// yet; the switch of a module declared and never run still says it. Fault caught: the window
     /// telling the person that `module.link.initial_state` or `link.*` does nothing.
     #[test]
@@ -4166,7 +4166,7 @@ mod tests {
     /// The page of the settings shows one line of `ecs.relation.on_target_destroyed.*` per type of
     /// link the modules of its host declare, the hierarchy apart, by the key of each: here a host
     /// of an editor whose module of the tests declares two (`t3dd_engine::test_support::
-    /// WITH_BONDS`; docs/design/ecs.md amendment 52 point 4, amendment 79 point 1). Fault caught:
+    /// WITH_BONDS`; `004-monde-entites-et-composants` 52.4, amendment 79 point 1). Fault caught:
     /// the lines of a type of link missing from the page, which the modules of the editor, none
     /// of which declares a link today, cannot show.
     #[cfg(debug_assertions)]

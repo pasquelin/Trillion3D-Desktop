@@ -2057,7 +2057,7 @@ fn overruns_are_counted_per_run() {
         let mut config = config(2);
         config.graph.node_timing = true;
         // The budget of a batch is a fraction of the period of the image: without one, no
-        // batch overruns (amendment 26 point 9). The period the conductor gives at 120 Hz.
+        // batch overruns (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 9). The period the conductor gives at 120 Hz.
         config.initial_frame_period = Some(image_period::IMAGE_PERIOD);
         let mut harness = Harness::new(&config, &one_level(4));
         // `SLOW` nodes of one batch each, slow in the first run only. A loaded machine may make
@@ -2235,7 +2235,7 @@ fn a_panicking_binding_gives_the_graph_back() {
             }
             Ok(_) => panic!("a binding that panicked was accepted"),
         }
-        // Written to the journal with its message (amendment 16 point 9).
+        // Written to the journal with its message (`005-ordonnanceur-de-taches/amendements/016-la-relecture-de-l3-second-tour.md` point 9).
         assert!(
             in_journal("the binding of the node `binds` panicked: a binding fails"),
             "the panic of a binding is not in the journal"
@@ -2286,7 +2286,7 @@ fn a_code_of_its_own_is_found_in_the_outcome() {
                 NodeKind::Parallel(Box::new(FailsWhile(Arc::new(AtomicBool::new(true))))),
             )],
         ));
-        // Numbered on the path of the run that fails (amendment 18 point 8), and found again by
+        // Numbered on the path of the run that fails (`005-ordonnanceur-de-taches/amendements/018-la-relecture-de-l3-troisieme-tour.md` point 8), and found again by
         // the wait and by the question that follows.
         let ticket = launch(&mut harness.me, slot, Band::Frame);
         let failed = RunOutcome::Failed {
@@ -2444,7 +2444,7 @@ fn the_last_batch_of_a_node_goes_to_the_fast_family() {
             !on_slow.load(Ordering::Acquire),
             "the last batch of a node ran on a slow helper while a fast one slept"
         );
-        // Given back once, and only once: no back and forth (amendment 18 point 5).
+        // Given back once, and only once: no back and forth (`005-ordonnanceur-de-taches/amendements/018-la-relecture-de-l3-troisieme-tour.md` point 5).
         assert_eq!(harness.scheduler.status().graph_tail_handoffs, 1);
     });
 }
@@ -2529,7 +2529,7 @@ fn light_nodes_stay_on_one_worker() {
         taught(&mut harness, slot);
         // The cost the plan weighs is learned by the stopwatch, which a preemption during the
         // timed stores can swell past a wake: a turn spread now and then says nothing of the
-        // rule (amendment 26 point 20 (e)). The rule shows in a clear majority of the turns.
+        // rule (`005-ordonnanceur-de-taches/amendements/026-l-audit-tout-est-reglable-du-code-fusionne.md` point 20 (e)). The rule shows in a clear majority of the turns.
         let mut spread = 0;
         for _ in 0..LIGHT_TURNS {
             if quiet_turn(&mut harness, &quiet, &seen, slot) > 1 {
@@ -2774,7 +2774,7 @@ fn still_waits(harness: &Harness, ticket: t3dd_tasks::RunTicket) -> bool {
 /// A milestone ended on the spot — its run failed before it, a node still in flight beside it
 /// — drops a signal that comes late in that run; the next run waits for its own. (A milestone
 /// never declares the presence of a module, and is never switched off: a failed run is what
-/// ends one on the spot, ordonnanceur.md amendment 60 points 6 and 7.)
+/// ends one on the spot, `005-ordonnanceur-de-taches/amendements/060-l-interrupteur-des-systemes-tel-que-le-lot-l-ecrit.md` points 6 and 7.)
 #[test]
 fn a_milestone_ended_on_the_spot_drops_a_late_signal() {
     within(|| {
@@ -3071,7 +3071,7 @@ fn ports_registered_meanwhile_never_take_an_input() {
         let done = AtomicBool::new(false);
         std::thread::scope(|scope| {
             // Another thread registers and unregisters ports without end: its search passes
-            // the place of the port the runs end through (amendment 20 point 1).
+            // the place of the port the runs end through (`005-ordonnanceur-de-taches/amendements/020-la-conformite-de-l3.md` point 1).
             scope.spawn(|| {
                 while !done.load(Ordering::Acquire) {
                     if let Ok(other) = scheduler.register_port(Arc::new(CountsInputs(counter()))) {

@@ -244,12 +244,12 @@ pub struct SchedulerConfig {
     /// service at the class in force then, and taking a change in play at its next wake.
     pub timekeeper_class: ThreadClass,
     /// The class of the service family: `task.service_class` lifted to its floor
-    /// `task.service_class_floor` (`ordonnanceur.md` amendment 64). `None` (no registry resolved
+    /// `task.service_class_floor` (`005-ordonnanceur-de-taches/amendements/064-un-plancher-pour-la-classe-des-ouvriers-de-service-sous.md`). `None` (no registry resolved
     /// it: a test, a bench): the rules the settings derive, on `host_kind` —
     /// `service_class_of_host`, then lifted to `service_class_floor_of_system`. A value set here by
     /// hand is taken as it is, never lifted.
     pub service_class: Option<ThreadClass>,
-    /// `task.waited_workers` (`ordonnanceur.md` amendment 42): the waited workers of the
+    /// `task.waited_workers` (`005-ordonnanceur-de-taches/amendements/042-les-commandes-declarees-interactive-ont-leur-ouvrier.md`): the waited workers of the
     /// service family, counted apart from `service_workers`; 0: none, the steps of the commands
     /// declared `interactive` run on the workers of service.
     pub waited_workers: u32,
@@ -345,7 +345,7 @@ pub struct SchedulerConfig {
     /// `memory.arena.initial_bytes` (core.md §9): the arena of each participant; `None`:
     /// its rule, four pages read (amendment 6, point 2).
     pub arena_initial_bytes: Option<usize>,
-    /// `memory.arena.retention` (core.md amendment 24 point 11): what each arena of a worker
+    /// `memory.arena.retention` (`001-socle-du-moteur-et-reglages/amendements/023-l-audit-tout-est-reglable-du-socle-et-du-projet.md` point 11): what each arena of a worker
     /// keeps after its stage, passed to it at its next rest (`WorkerArena::set_policy`).
     pub arena_retention: ArenaRetention,
     /// `memory.arena.high_water_window_s`, as a duration: passed with the retention.

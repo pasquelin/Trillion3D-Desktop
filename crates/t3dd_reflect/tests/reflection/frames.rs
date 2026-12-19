@@ -1,7 +1,7 @@
 //! A value read through a frame (a world position, a tuple, a table of a variant) is written
 //! only once accepted, and the frame refused puts back what it changed; the time codes are
 //! checked against their format at the end of their composite, only when the document gave
-//! them or their format (docs/design/ecs.md, amendment 4).
+//! them or their format (`004-monde-entites-et-composants` 4.1).
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 

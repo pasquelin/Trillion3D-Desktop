@@ -1,4 +1,4 @@
-//! The window of loading and its depots (`docs/design/core.md` amendment 90, part A): a window
+//! The window of loading and its depots (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`, part A): a window
 //! closes at the service point of the host once every living hold said it done, and each taker
 //! of a depot after every poster of it; never on a timer; a module stopped holds nothing; the
 //! opening and the closing wake the modules that watch or hold; a depot gives back a value it

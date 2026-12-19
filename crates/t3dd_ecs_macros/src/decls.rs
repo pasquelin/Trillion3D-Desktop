@@ -34,7 +34,7 @@ pub(crate) fn derive_resource(input: &DeriveInput) -> syn::Result<TokenStream> {
     let every = every_step.then(|| quote!(.every_step()));
     // The copy into the reserve of the photo, by a function without capture that asks the probe:
     // the inherent method of a type `Copy`, the trait's for a type `RollbackCopy`
-    // (docs/design/ecs.md amendment 75 point 13).
+    // (`004-monde-entites-et-composants` 75.13).
     let predicted_decl = predicted.map(|span| {
         quote_spanned! {span=>
             .predicted_with(|src, dst| {

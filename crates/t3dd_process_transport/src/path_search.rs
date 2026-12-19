@@ -1,4 +1,4 @@
-//! The one search of a program in the path of the system (docs/design/core.md, amendment 90,
+//! The one search of a program in the path of the system (`007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`,
 //! point 11): built without any option, for the tooling on every system and for whoever looks
 //! for a program to launch.
 

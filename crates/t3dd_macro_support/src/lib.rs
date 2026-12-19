@@ -6,8 +6,8 @@
 //! text or as the path of its constant, a local name, a check at compile time, an optional value,
 //! and the refusals gathered so that one compilation names them all.
 //!
-//! Work package P1, lot `P1-audit-macros`. Design: `docs/design/workspace.md`, amendment 33,
-//! points 1 to 8, amendment 57 and amendment 59.
+//! Work package P1, lot `P1-audit-macros`. Design: `008-modules-et-compilation/amendements/032-audit-des-macros-et-des-aides-d-outillage.md`,
+//! points 1 to 8, `008-modules-et-compilation/amendements/055-les-crates-de-macros-ce-que-le-lot-p1-audit-macros-ecrit.md` and amendment 59.
 //!
 //! A crate of procedural macros exports macros only: what they share lives here, in an
 //! ordinary library. It knows no attribute: each crate of macros keeps its keys, its lists of
@@ -302,7 +302,7 @@ impl Refusals {
 }
 
 // The aids the tests of the crates of macros share, under the two barriers of the rule of the test
-// aids (workspace.md amendment 60).
+// aids (`008-modules-et-compilation/amendements/058-les-aides-des-essais-des-crates-de-macros-ecrites-une-fois.md`).
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub mod test_support;
 

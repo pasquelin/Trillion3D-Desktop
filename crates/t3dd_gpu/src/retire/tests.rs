@@ -106,7 +106,7 @@ pub(crate) const STEPPED_ROWS_TEXEL_STEPS: [u32; 3] = [1, 1, 256];
 
 /// A device of the reference backend on a simulated adapter of Vulkan's column whose steps of
 /// the copies between a buffer and a texture are `steps`: the offset of a copy from a texture,
-/// that of a copy to a texture, and the rows (`docs/design/gpu.md` amendment 29 line 2).
+/// that of a copy to a texture, and the rows (`010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2).
 pub(crate) fn device_with_texel_steps(steps: [u32; 3], options: &DeviceOptions) -> GpuDevice {
     device_on(
         Box::new(reference_backend_on(texel_steps_profile(steps))),
@@ -116,7 +116,7 @@ pub(crate) fn device_with_texel_steps(steps: [u32; 3], options: &DeviceOptions) 
 
 /// A device as `device_with_texel_steps`, whose slices of the upload ring step on a multiple of
 /// the step of a copy to a texture, as every realization's do (`docs/design/gpu.md`
-/// amendment 29 line 2 (b)): a slice is the source of a copy to a texture.
+/// `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 2 (b)): a slice is the source of a copy to a texture.
 pub(crate) fn device_with_uploads_on_texel_steps(
     steps: [u32; 3],
     options: &DeviceOptions,
@@ -4558,7 +4558,7 @@ const NAME_READ_RUNS: usize = 20;
 /// thread that makes and destroys beside it.
 const NAME_READ_SLOTS: u32 = 1_024;
 
-/// The time of reading a name in the image (`ObjectSlots::live`, `docs/design/gpu.md` amendment 26
+/// The time of reading a name in the image (`ObjectSlots::live`, `010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md`
 /// line 4): a million reads, the median of twenty runs, alone and with a thread that makes and
 /// destroys in a loop on other slots of the same table. Said on the error output, for the report of
 /// the lot: before and after a change of the table, the two medians agree within the noise of
@@ -4791,7 +4791,7 @@ fn epoch_hold(epoch: u64, held_ms: u64, open: u64, background: u64) -> crate::Ep
     }
 }
 
-/// `an_epoch_held_past_its_delay_is_said_once` (`docs/design/gpu.md` amendment 26 line 2): the
+/// `an_epoch_held_past_its_delay_is_said_once` (`010-carte-graphique/amendements/026-ce-que-le-second-temps-de-metal-l1-attend-encore-instant.md` line 2): the
 /// reference set to say the epoch 7 held by one batch of an image, `gpu.epoch.stall_ms` at 10.
 /// Held 5 ms: nothing said, a deadline of service set. Held 12 ms: said once, of the delay of an
 /// image, `epochs.stalls` at 1; three service points more, a note without a hold, the epoch 7

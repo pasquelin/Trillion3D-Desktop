@@ -1841,7 +1841,7 @@ mod tests {
         }
     }
 
-    /// `background_pools_count_free_and_places` (F1, `docs/design/gpu.md` amendment 30 line 5):
+    /// `background_pools_count_free_and_places` (F1, `010-carte-graphique/amendements/030-l-essai-presents-alone-give-their-reserves-back-sur-la-carte.md` line 5):
     /// at rest after the opening, the background reservoir of the family is full, its places its
     /// starting size; a pool taken is one free fewer, the places unchanged, and it is free again
     /// once the service point put it back; the reserves of a surface add as many places and free

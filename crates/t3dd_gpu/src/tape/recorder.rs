@@ -327,7 +327,7 @@ pub struct PassRecorder<'d> {
     writes_readback: bool,
     names_upload_ring: bool,
     /// The sorts its commands serve, and the sorts of the cuts no command of their sort follows
-    /// yet (§3.9, `docs/design/gpu.md` amendment 29 line 1 (a)).
+    /// yet (§3.9, `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md` line 1 (a)).
     serves: PassKinds,
     owes: PassKinds,
     /// `gpu.timing.scopes` read once when the pass began: the same for all its ranges.
@@ -1207,7 +1207,7 @@ pub(crate) struct TapeShape {
     pub(crate) writes_readback: bool,
     /// Whether it names the buffer of the upload ring.
     pub(crate) names_upload_ring: bool,
-    /// The sorts its commands serve, noted at `finish` (§3.9, `docs/design/gpu.md` amendment 29
+    /// The sorts its commands serve, noted at `finish` (§3.9, `010-carte-graphique/amendements/029-ce-que-la-relecture-du-second-temps-de-metal-l1-laisse.md`
     /// line 1 (a)): the cuts owed to its native queue before it that it pays.
     pub(crate) serves: PassKinds,
     /// The sorts of the `after` of its cuts that no command of the same sort follows in it: what

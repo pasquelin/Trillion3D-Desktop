@@ -1,5 +1,5 @@
 //! The attributes of lot L6b read as text (docs/design/ecs.md §3.9, §3.17.1, §3.18 to §3.22,
-//! amendment 24): what each writes in its declaration, and what each refuses, with its message.
+//! `004-monde-entites-et-composants` 24.1): what each writes in its declaration, and what each refuses, with its message.
 //! The refusals of the compiler itself (a type `predicted` that is not `Copy`, a type of the
 //! interface predicted, a name of a family too long, a rule of shape asserted from the engine)
 //! are examples of the documentation of `t3dd_ecs::stage`.
@@ -713,7 +713,7 @@ fn the_attributes_of_resources_and_events_are_written() {
         Err(error) => panic!("refused: {error}"),
     };
     // The copy into the reserve of the photo, by a function that asks the probe
-    // (docs/design/ecs.md amendment 75 point 13).
+    // (`004-monde-entites-et-composants` 75.13).
     assert!(text.contains(". predicted_with (| src , dst |"), "{text}");
     assert!(text.contains(". probe () . copy (src , dst)"), "{text}");
     assert!(

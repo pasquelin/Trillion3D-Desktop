@@ -644,7 +644,7 @@ impl Drop for EndOfThread {
     /// the other. The idle loop is not woken: an end says nothing to drain — the records the
     /// thread wrote woke the loop already, when they marked its ring —, and an empty journal
     /// wakes nothing at rest. The ring and its bytes come back at the next drain that finds the
-    /// ring empty, whatever wakes it (`core.md` amendment 35 point 13); a thread of a host
+    /// ring empty, whatever wakes it (`001-socle-du-moteur-et-reglages/amendements/034-les-cinq-arrets-de-core-l7b-defaut-et-precision.md` point 13); a thread of a host
     /// stopped earlier, ending late, no longer wakes the host that runs now.
     fn drop(&mut self) {
         self.0.marks.fetch_or(PENDING | ENDED, Ordering::Release);

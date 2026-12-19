@@ -210,7 +210,7 @@ pub struct GlowSettings {
 
 /// Bounds at the end of their type and an optional default of an operator: constants that
 /// compiled before the checks of the derivation, and still do (`docs/design/reglages.md`,
-/// amendment 19, point 48 (b)).
+/// `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 48 (b)).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "tilt.settings", version = 1, default)]
 #[settings(domain = "tilt", group = none)]
@@ -251,7 +251,7 @@ pub struct SuffixSettings {
 
 #[test]
 fn a_bound_written_with_its_suffix_compiles_as_a_number() {
-    // `docs/design/reglages.md`, amendment 19, point 55 (c).
+    // `001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 55 (c).
     assert_eq!(SuffixSettings::COUNT_RANGE, 0..=8);
     assert_eq!(SuffixSettings::SCALE_RANGE, 0.5..=2.0);
     assert_eq!(SuffixSettings::LABEL_LENGTH, 0..=8);

@@ -1,4 +1,4 @@
-//! The meaning of the ranks of a path (amendment 1): its form in names, its resolution, and
+//! The meaning of the ranks of a path (`004-monde-entites-et-composants`): its form in names, its resolution, and
 //! the capacity every declared type fits in.
 
 use core::sync::atomic::{AtomicUsize, Ordering};

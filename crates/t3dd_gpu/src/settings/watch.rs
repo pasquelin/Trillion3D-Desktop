@@ -360,7 +360,7 @@ pub(crate) const SLOTS_LOWEST: u32 = 4;
 pub(crate) const SLOTS_HIGHEST: u32 = 4_096;
 
 /// The settings `gpu.readback.*`: the table of the rings, and the cases of a ring whose owner
-/// takes the default count (`docs/design/gpu.md` amendment 20 line 11).
+/// takes the default count (`010-carte-graphique/amendements/020-le-second-temps-de-metal-l1-reserves-d-image-copies-reveil.md` line 11).
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
 #[reflect(name = "gpu.readback_settings", version = 1, default)]
 #[settings(domain = "gpu.readback", group = none)]

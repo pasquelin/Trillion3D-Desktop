@@ -187,7 +187,7 @@ impl<'i> ValueReader<'i> {
     }
 
     /// Puts the field of `key` back to the default of the host: a value read starts from
-    /// it, never from another host nor from the value read before (amendment 14, point 10).
+    /// it, never from another host nor from the value read before (`001-socle-du-moteur-et-reglages/189-reglages-decision-014-validation.md`, point 10).
     fn start_from_default(
         &mut self,
         set: &'static SettingSetDecl,
@@ -335,7 +335,7 @@ impl<'i> ValueReader<'i> {
         }
         if faults.any() {
             // `auto` refused for an optional setting: what it may have meant, the empty value,
-            // and how it is written (amendment 19, point 45 (c)).
+            // and how it is written (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 45 (c)).
             // Not for a text, where `auto` is a text like another (point 48 (d)).
             if syntax.is_auto
                 && kind.is_some_and(|kind| {
@@ -651,7 +651,7 @@ fn value_error(
     {
         let _ = write!(text, "; {}", ListCapText { max: cap });
     }
-    // A text that is no key says the form of a key (amendment 19, point 45 (b)).
+    // A text that is no key says the form of a key (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 45 (b)).
     if code == codes::WRONG_TYPE && kind.is_some_and(|kind| kind.scalar == ScalarKind::NameKey) {
         let _ = write!(
             text,

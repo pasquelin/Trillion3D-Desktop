@@ -1,8 +1,8 @@
 //! The settings `project.*` of the build mark, of the proof of presence, of the creation and
 //! of each program of the toolchain (docs/design/core.md §9, amendment 24 points 13 to 15,
 //! amendment 73): declared here, by the derivation of `t3dd_settings`, each default and each
-//! bound written once, in the attributes of its field (reglages.md, amendment 19, point 8). A
-//! set has one domain, and a field one segment of a name (reglages.md, amendment 11, point 2):
+//! bound written once, in the attributes of its field (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 8). A
+//! set has one domain, and a field one segment of a name (`001-socle-du-moteur-et-reglages/186-reglages-decision-011-validation.md`, point 2):
 //! each is a set of its own. The host that inscribes them takes them all ([`SETTING_SETS`]).
 
 use t3dd_reflect::Reflect;
@@ -122,7 +122,7 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
 /// as well: what `t3dd_project` calls to cite a setting it holds by its `SettingRef`. The name to
 /// write is the set's `<FIELD>_NAME` constant (`CargoSettings::PROGRAM_NAME`); this function stays
 /// for its one caller until a lot of the session that holds `t3dd_project` takes the constant
-/// (docs/design/reglages.md, amendment 58 point 1).
+/// (`001-socle-du-moteur-et-reglages/236-reglages-decision-058-le-nom-de-chaque-reglage-une-constante-une-le.md` point 1).
 pub const fn setting_name(setting: SettingRef) -> &'static str {
     setting.set.settings[setting.field.index()].name
 }

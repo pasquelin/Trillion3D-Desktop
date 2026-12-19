@@ -1,5 +1,5 @@
 //! The commands whose work reads or writes files and answers from a job (`docs/design/reglages.md`
-//! §9, amendment 16, point 10): `setting.export {path}`, `setting.import {path}`,
+//! §9, `001-socle-du-moteur-et-reglages/191-reglages-decision-016-validation.md`, point 10): `setting.export {path}`, `setting.import {path}`,
 //! `setting.diff` with a file, `setting.file.check {path}`, `setting.file.merge`,
 //! `setting.machine.check`, `setting.get {facts}`, `setting.profile.check`,
 //! `setting.schema.generate`; and what `setting.file.migrate` and
@@ -139,7 +139,7 @@ impl FileRead {
 /// Refuses a call that names, by `path`, the file for all the projects on a host without that
 /// source (`setting.all_projects_absent`, after `setting.author_files_absent` in a build without
 /// the files of the author): nothing is read nor swapped (`docs/design/reglages.md`,
-/// amendment 26, points 5 and 8). Any other path passes.
+/// `001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, points 5 and 8). Any other path passes.
 pub(crate) fn all_projects_path_admitted(
     registry: &SettingsRegistry,
     path: &StoragePath,
@@ -154,7 +154,7 @@ pub(crate) fn all_projects_path_admitted(
 /// the author, of the player, of a user profile), otherwise the one of its folder
 /// (`settings/project.toml`, the project; `settings/platforms/<name>.toml`, a platform;
 /// `settings/profiles/<name>.toml`, the profiles of the project; a `.json`, the player);
-/// a file of no known place is read as the session (`docs/design/reglages.md`, amendment 18,
+/// a file of no known place is read as the session (`001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`,
 /// point 1). The writes of the author and the checks read a file by this one rule.
 pub(crate) fn layer_of(
     registry: &SettingsRegistry,
@@ -172,7 +172,7 @@ pub(crate) fn layer_of(
     }
     // The file for all the projects, by the path its setting names, whatever the profile of
     // the host: a call that names it on a host without that source is refused, never read as
-    // another file (`docs/design/reglages.md`, amendment 26, point 5).
+    // another file (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 5).
     if crate::commands::edit::is_all_projects_path(registry, path) {
         return FileLayer::AllProjects;
     }
@@ -553,7 +553,7 @@ pub fn push_refused_entries(index: &DeclIndex, error: &FileError, out: &mut Vec<
 }
 
 /// A line the judgment of a change refused, from any file, as an entry refused: its setting,
-/// its code, its file and its place (`docs/design/reglages.md`, amendment 19, point 47 (c)).
+/// its code, its file and its place (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 47 (c)).
 pub(crate) fn refused_line(
     index: &DeclIndex,
     (path, _, error): &(Box<str>, FileLayer, FileError),
@@ -1198,7 +1198,7 @@ fn known_files(
             FileChange::Reload,
         );
         // The hash of the file as the registry last read or wrote it, when it is this file: a
-        // reading of it unchanged swaps nothing (`docs/design/reglages.md`, amendment 18,
+        // reading of it unchanged swaps nothing (`001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`,
         // point 8).
         user.held = registry
             .user_origin
@@ -1216,7 +1216,7 @@ fn known_files(
     // A file of the player whose profile has a change not written yet: the registry holds
     // more than the file says, an equal hash (or a file absent both times) proves nothing.
     // Read or migrated, it is taken whole, as the file says it (`docs/design/reglages.md`,
-    // amendment 18, points 8 and 13).
+    // `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, points 8 and 13).
     for file in &mut files {
         if let Some(profile) = file.player_file() {
             file.pending = service.user_generation(profile);
@@ -1237,7 +1237,7 @@ pub(crate) fn reload_work(
     place: Option<&UserFilePlace>,
 ) -> Result<AuthorWork, CommandError> {
     // A user profile that never had a file is not read: its starting values stay, and the
-    // write due makes its file (`docs/design/reglages.md`, amendment 18, point 13).
+    // write due makes its file (`001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 13).
     let wanted = args.path.as_deref().map(storage_path).transpose()?;
     if let Some(wanted) = &wanted {
         all_projects_path_admitted(service.registry(), wanted)?;
@@ -1359,7 +1359,7 @@ pub(crate) fn machine_prepare(
     ctx: &mut ControlCtx<'_>,
 ) -> Result<Prepared, CommandError> {
     // The table of the machines is a check of the author: a build without its files has none
-    // (`docs/design/reglages.md`, amendment 19, point 42 (a)).
+    // (`001-socle-du-moteur-et-reglages/197-reglages-decision-019-je-veux-pas-de-valeurs-en-dur.md`, point 42 (a)).
     #[cfg(not(feature = "author-files"))]
     {
         let _ = (args, ctx);
@@ -1612,7 +1612,7 @@ pub(crate) struct PreviewWork {
 
 /// `setting.get`, prepared at S2: without facts, the states answered at once from the
 /// registry; with facts, a preview on another device (`docs/design/reglages.md` §3.6,
-/// amendment 17, point 5): the facts of the machine with those given in their place, frozen in
+/// `001-socle-du-moteur-et-reglages/192-reglages-decision-017-validation.md`, point 5): the facts of the machine with those given in their place, frozen in
 /// a job as `setting.machine.check` freezes a machine, the registry left as it is.
 pub(crate) fn get_prepare(
     args: &GetArgs,
