@@ -435,6 +435,47 @@ fn hold_lock(lock: &std::path::Path) -> std::fs::File {
     }
 }
 
+/// The lock of a folder of a test, held a moment by the cleaning of another program, is waited for;
+/// cleanings that remove it without cease never take one that is held. The faults: the test
+/// stopped at the first lock it found held, or held a lock its path named no more.
+#[test]
+fn the_lock_of_a_folder_is_held_whatever_a_cleaning_does() {
+    let folder = t3dd_base::test_support::TestFolder::new("lock-of-a-test");
+    let lock = folder.path().join("held");
+    let cleaning = crate::child::take_lock(&lock);
+    assert!(cleaning.is_some());
+    let waited = std::thread::spawn(move || {
+        std::thread::sleep(4 * t3dd_base::test_support::TEST_PAUSE);
+        drop(cleaning);
+    });
+    drop(hold_lock(&lock));
+    assert!(waited.join().is_ok());
+    let over = std::sync::atomic::AtomicBool::new(false);
+    let began = std::time::Instant::now();
+    let kept = std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                // Bounded, so that a failure of the taking never leaves them running.
+                while !over.load(std::sync::atomic::Ordering::Relaxed)
+                    && began.elapsed() < TEST_WAIT_LIMIT
+                {
+                    crate::child::remove_if_free(&lock, &lock);
+                }
+            });
+        }
+        // Read before any assertion: the cleanings end whatever came.
+        let kept = (0..200).all(|_| {
+            let held = hold_lock(&lock);
+            let named = lock.exists();
+            drop(held);
+            named
+        });
+        over.store(true, std::sync::atomic::Ordering::Relaxed);
+        kept
+    });
+    assert!(kept, "a lock held is removed");
+}
+
 /// Removes the folders of the tests of earlier programs left in the folder of the temporary files:
 /// the host of a program of tests lives until the process ends, and its folder with it.
 fn remove_leftovers() {

@@ -538,14 +538,33 @@ fn the_first_launch_sweeps_the_folders_dead_editors_left() {
     let Some(alive_held) = take_lock(&lock_beside(&alive)) else {
         panic!("the lock of the editor that lives is taken");
     };
+    // An editor killed once its lock was made, its folder not: the lock alone, older than the
+    // editor that sweeps. Never taken here: a program another test spawns at that moment would
+    // hold it an instant more.
+    let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+    let alone = lock_beside(&named("105"));
+    let aged = std::fs::File::create(&alone).and_then(|lock| lock.set_modified(an_hour_ago));
+    assert!(aged.is_ok(), "a lock of the test: {aged:?}");
+    // The same, held by an editor that lives.
+    let alone_held = lock_beside(&named("106"));
+    let Some(alone_alive) = take_lock(&alone_held) else {
+        panic!("a lock of the test is taken");
+    };
+    assert!(alone_alive.set_modified(an_hour_ago).is_ok());
+    let program = script(folder.path(), "image", "exit 1");
+    let (mut children, _) = children(program, folder.path());
     // An editor at its first launch: its lock made, not taken yet, its folder not made.
     let starting_lock = lock_beside(&named("104"));
     if let Err(error) = std::fs::write(&starting_lock, b"") {
         panic!("a lock of the test: {error}");
     }
-    let program = script(folder.path(), "image", "exit 1");
-    let (mut children, _) = launched_once(program, folder.path());
+    launch_at(&mut children, (1, 1), BackendChoice::Reference);
     let _came = delivered(&mut children);
+    assert!(!alone.exists(), "a lock left alone by a dead editor stays");
+    assert!(
+        alone_held.exists(),
+        "the lock of an editor that lives is removed"
+    );
     let own_lock = lock_beside(&folder.path().join("images"));
     assert!(own_lock.exists(), "the lock of its own folder is held");
     assert!(
@@ -564,7 +583,7 @@ fn the_first_launch_sweeps_the_folders_dead_editors_left() {
     );
     drop(children);
     assert!(!own_lock.exists(), "its lock outlives the editor");
-    drop(alive_held);
+    drop((alive_held, alone_alive));
 }
 
 /// The fault: the first launch could not make the lock of the folder of its images, and the editor
