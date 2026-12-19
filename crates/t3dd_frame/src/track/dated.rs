@@ -1,6 +1,6 @@
 //! The dated queue of a track: what is applied at the boundary of a given step, in the
 //! order it was dated (`docs/design/frame.md` §3.4, §3.7 node 1 (c); `reglages.md` §3.10).
-//! And the values of steps a replay gives a track (`frame.md` amendment 14 point 129 (b)): the
+//! And the values of steps a replay gives a track: the
 //! quota of a family and the duration of a variable step, as the history recorded them, which
 //! node 1 applies in place of computing them, in the order of their steps among the entries of
 //! the queue (spec 343, precision 10).

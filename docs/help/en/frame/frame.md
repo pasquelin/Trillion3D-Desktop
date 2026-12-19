@@ -42,8 +42,9 @@ runs, and `setting.get` says it, once the clock is reloaded. `frame.sim.step_mod
 `variable`) takes effect at the next boundary of each track. `lockstep` runs at a fixed step: a
 track that asks a variable step plays fixed steps there, and its variable step comes back when
 it leaves `lockstep`. `frame.status` shows the step mode in effect (`step_mode`) beside the one
-asked (`step_mode_asked`), and the journal says it once with the code
-`frame.variable_step_in_lockstep`. A reread of the clock that asks the same step mode changes
+asked (`step_mode_asked`), and the journal says it with the code
+`frame.variable_step_in_lockstep` when the track is born in `lockstep` and each time it enters
+`lockstep`. A reread of the clock that asks the same step mode changes
 nothing.
 
 ```
@@ -97,9 +98,9 @@ again, they follow it again.
 **Changing the mode while the simulation plays.** Set `frame.clock_mode` at any time, for
 example `setting.set frame.clock_mode lockstep`, or a dated line of a script. Each simulation
 takes the new mode at the boundary before its next group of steps: the steps of the group under
-way, `frame.sim.max_ticks_per_job` at most, end in the old mode. Nothing restarts. A simulation that passes to `lockstep`
-takes its steps per image from the phase master at once, and its first whole image comes one
-image later. A switch to `lockstep` while no output stage was ever added fails the cycle with
+way, `frame.sim.max_ticks_per_job` at most, end in the old mode. Nothing restarts. A
+simulation that passes to `lockstep` takes its steps per image from the phase master at once,
+and its first whole image comes one image later. A switch to `lockstep` while no output stage was ever added fails the cycle with
 `frame.lockstep_needs_output`, as a start in `lockstep` does. Under a lost external source, a
 switch to `external` goes on in real time until the source beats again. `frame.status` says
 the mode each simulation runs (`clock_mode`).
@@ -863,7 +864,7 @@ Two values of a step depend on the machine: the quota of a family of systems (ho
 its budget holds, from the time a unit took) and the duration of a variable step (the real time
 since the step before). Both are recorded in the history of the track (`frame.history.read`,
 kinds `quota` and `tick`). A replay gives them back, so that the world is the same on any
-machine: it fills the resource `ReplayedValues` of the world of the track with `StepValue`
+machine, through the resource `ReplayedValues` of the world of the track: `StepValue`
 entries, each dated at its step (`StepValue::Quota { family, quota }`, `StepValue::Duration`).
 At each boundary, node 1 applies the values due in place of computing them, in the order of
 their steps among the versions of the settings dated for the track; they take no room in its
@@ -873,9 +874,11 @@ variable step it is dated at, and only that one: it waits while its step does no
 without a step, a step a pause cuts), and a duration given after its step has played is
 dropped. The clock of the track goes on from the end of that step. A track at a fixed step
 ignores a duration. A quota of `None` (`StepValue::Quota` with no quota) gives the family back
-to its regulator. The
-list is reserved once (`ReplayedValues::with_capacity`) and never grows: `push` gives a value
-back when it is full. Nothing is allocated on the thread of the loop.
+to its regulator.
+The list is reserved once (`ReplayedValues::with_capacity`) and never grows: `push` gives a value
+back when it is full. Nothing is allocated on the thread of the loop. For now, only the tests
+fill `ReplayedValues`: the replay of a record by a script, which will fill it, does not exist
+yet.
 
 **Fingerprints of the world.** `frame.fingerprint.every_ticks` (per track; 120 in development, 0
 in a shipped game) keeps a fingerprint of the world every that many steps, which

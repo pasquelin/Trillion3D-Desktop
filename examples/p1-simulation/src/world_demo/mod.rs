@@ -65,6 +65,23 @@ pub const OUTPUT_RECORDS_LEAST: u32 = 1;
 /// mistyped value never passes.
 pub const OUTPUT_RECORDS_MOST: u32 = 1 << 26;
 
+/// Setting bound (demo.output_growth): the least growth of a larger box, twice the swarm seen,
+/// so that a swarm that grows asks a box a number of times that grows with the logarithm of its
+/// size.
+pub const OUTPUT_GROWTH_LEAST: u32 = 2;
+
+/// Setting bound (demo.output_growth): the most growth of a larger box, sixteen times the swarm
+/// seen, past which a box holds more than a swarm that doubles at each service needs.
+pub const OUTPUT_GROWTH_MOST: u32 = 16;
+
+/// Setting bound (demo.output_ask_at_percent): the least share of the reserve at which the root
+/// asks a larger box, one hundredth, the first mover of a large reserve.
+pub const OUTPUT_ASK_AT_LEAST: u32 = 1;
+
+/// Setting bound (demo.output_ask_at_percent): the most share of the reserve at which the root
+/// asks a larger box, the whole reserve.
+pub const OUTPUT_ASK_AT_MOST: u32 = 100;
+
 /// Setting bound (demo.speed_m_per_s): the fastest a mover is born, on each axis; and the bound of
 /// each axis of the velocity `demo.move` gives.
 pub const SPEED_MOST: f32 = 1000.0;
@@ -115,13 +132,32 @@ pub struct DemoSettings {
     /// The most records of the steps queued the interpolation of the stage of trial reserves:
     /// the movers it holds times the steps pending, bounded by this. The reserve follows the
     /// swarm the stage shows, at the service of the module, off the image; a catch-up deeper than
-    /// the bound grows the queue when it comes.
+    /// the bound grows the queue when it comes. The world takes a new value at the next step
+    /// boundary, but the module serves the stage with it at once, at node S3 (`settings_changed`):
+    /// the larger box comes at the next image.
     #[reflect(range(OUTPUT_RECORDS_LEAST..=OUTPUT_RECORDS_MOST), unit = "count(records)")]
     #[setting(default = 262_144, machine = none,
               origin = "reasoning: 16 MiB of records of 64 bytes hold 64 steps pending of the default swarm (3 840 movers), whatever the bounds of the rules allow",
               scope = track, sources = "project, session", writer = author,
               takes_effect = next_boundary)]
     pub output_records_most: u32,
+
+    /// How many times the swarm seen a larger box of the stage of trial reserves.
+    #[reflect(range(OUTPUT_GROWTH_LEAST..=OUTPUT_GROWTH_MOST), unit = "count(times)")]
+    #[setting(default = 2, machine = none,
+              origin = "reasoning: twice the swarm seen, so that a swarm that grows asks a box a number of times that grows with the logarithm of its size, and a box never holds more than twice what it shows",
+              scope = track, sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub output_growth: u32,
+
+    /// The share of the reserve, in hundredths, the movers the root follows reach before it asks
+    /// a larger box of the stage of trial.
+    #[reflect(range(OUTPUT_ASK_AT_LEAST..=OUTPUT_ASK_AT_MOST), unit = "percent")]
+    #[setting(default = 75, machine = none,
+              origin = "reasoning: three quarters, so that the service makes the larger box, off the image, before the last quarter of the reserve fills",
+              scope = track, sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub output_ask_at_percent: u32,
 }
 
 /// The velocity of a mover, in metres per second, in the axes of the world.

@@ -82,20 +82,13 @@ const ROOT_RANK: usize = 0;
 /// never overlap, so the box is in one node at a time.
 const ONE_BOX: NonZeroUsize = NonZeroUsize::MIN;
 
-/// Fixed (algorithm): a larger box reserves this many times the swarm seen, so that a swarm that
-/// grows asks a box a number of times that grows with the logarithm of its size.
-const GROWTH: usize = 2;
-
-/// Fixed (algorithm): the least movers a box is reserved for, so that the first mover the root
-/// follows asks a larger box, even under a bound of the records below the steps pending.
+/// Fixed (structure): the least movers a box is reserved for, one: a box of none never reaches
+/// the share that asks a larger one, so the first mover the root follows would never ask, even
+/// under a bound of the records below the steps pending.
 const LEAST_MOVERS: usize = 1;
 
-/// Fixed (algorithm): the root asks a larger box once the movers it follows reach this many
-/// quarters of the reserve, so that the box comes before the reserve is full.
-const ASK_AT_QUARTERS: usize = 3;
-
-/// Fixed (math): the quarters of a whole.
-const QUARTERS: usize = 4;
+/// Fixed (math): the hundredths of a whole, of `demo.output_ask_at_percent`.
+const PERCENT: usize = 100;
 
 /// Fixed (format): the bytes of one transform shown in its fingerprint, little-endian: the
 /// instance (one `u32`), the position (three `f64`), the rotation (four `f32`) and the scale
@@ -178,6 +171,8 @@ struct TrialShared {
     /// The places the interpolation of the root held at its last image: the movers it follows
     /// and the places they left free, what a larger box must hold.
     members_seen: AtomicUsize,
+    /// `demo.output_ask_at_percent`, as the module of the game last read it.
+    ask_at_percent: AtomicUsize,
     /// The reserve of movers for which the root asked a larger box last; 0 before any.
     room_asked: AtomicUsize,
     /// The movers of the reserve of the box in force, or of the one made and not yet taken.
@@ -204,6 +199,7 @@ impl TrialShared {
             next_box: BoundedQueue::new(ONE_BOX),
             retired_box: BoundedQueue::new(ONE_BOX),
             members_seen: AtomicUsize::new(0),
+            ask_at_percent: AtomicUsize::new(sizes.ask_at_percent),
             room_asked: AtomicUsize::new(0),
             reserved_movers: AtomicUsize::new(reserve.movers),
             reserved_records: AtomicUsize::new(reserve.records),
@@ -230,7 +226,8 @@ impl TrialShared {
     /// whether to ask the service for a larger box, once per reserve, as they near it.
     fn wants_room(&self, members: usize, reserve: usize) -> bool {
         self.members_seen.store(members, Ordering::Release);
-        members.saturating_mul(QUARTERS) >= reserve.saturating_mul(ASK_AT_QUARTERS)
+        let ask_at = self.ask_at_percent.load(Ordering::Acquire);
+        members.saturating_mul(PERCENT) >= reserve.saturating_mul(ask_at)
             && self.room_asked.swap(reserve, Ordering::AcqRel) != reserve
     }
 
@@ -252,6 +249,8 @@ impl TrialShared {
         }
         self.snap_distance_m
             .store(sizes.snap_distance_m.to_bits(), Ordering::Release);
+        self.ask_at_percent
+            .store(sizes.ask_at_percent, Ordering::Release);
     }
 
     /// At a service, off the image: the box the root left dropped here; a larger box made for
@@ -402,6 +401,11 @@ pub struct TrialSizes {
     /// The distance that cuts the interpolation (`frame.interpolation.snap_distance_m` of the
     /// main track).
     pub snap_distance_m: f64,
+    /// How many times the swarm seen a larger box reserves (`demo.output_growth`).
+    pub growth: usize,
+    /// The share of the reserve, in hundredths, at which the root asks a larger box
+    /// (`demo.output_ask_at_percent`).
+    pub ask_at_percent: usize,
 }
 
 impl TrialSizes {
@@ -443,6 +447,8 @@ impl TrialSizes {
                 .unwrap_or(NonZeroUsize::MIN),
             records_most: usize::try_from(demo.output_records_most).unwrap_or(usize::MAX),
             snap_distance_m: interpolation.snap_distance_m,
+            growth: usize::try_from(demo.output_growth).unwrap_or(usize::MAX),
+            ask_at_percent: usize::try_from(demo.output_ask_at_percent).unwrap_or(usize::MAX),
         }
     }
 
@@ -453,7 +459,7 @@ impl TrialSizes {
     fn reserve(&self, seen: usize) -> Reserve {
         let pending = self.pending_steps.max(1);
         let movers = (self.records_most / pending)
-            .max(seen.saturating_mul(GROWTH))
+            .max(seen.saturating_mul(self.growth))
             .min(self.movers)
             .max(LEAST_MOVERS);
         Reserve {
@@ -1041,8 +1047,9 @@ mod tests {
     const MS: u64 = 1_000_000;
 
     /// Fixed (test): the sizes of a stage whose rules let 15 360 movers live, 64 steps pending,
-    /// the default bound of the records.
+    /// the default bound of the records, growth and share that asks.
     fn sizes() -> TrialSizes {
+        let demo = DemoSettings::default();
         TrialSizes {
             steps: Rate::whole(120),
             movers: 15_360,
@@ -1050,6 +1057,8 @@ mod tests {
             prints: NonZeroUsize::MIN,
             records_most: 262_144,
             snap_distance_m: 0.0,
+            growth: demo.output_growth as usize,
+            ask_at_percent: demo.output_ask_at_percent as usize,
         }
     }
 

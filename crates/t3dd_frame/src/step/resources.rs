@@ -57,8 +57,9 @@ static REPLAYED_VALUES_DESC: TypeDesc = TypeDesc::opaque(
     None,
 );
 
-/// The values of steps a replay gives: filled by the replay, emptied by node 1 into the dated
-/// queue, never a write of the game.
+/// The values of steps a replay gives: node 1 applies them at the boundary of their step, in
+/// place of computing them, and drops them; they take no place in the dated queue. No shipped
+/// code fills them yet (spec 343, precision 10); never a write of the game.
 impl Resource for ReplayedValues {
     const DECL: &'static ResourceDecl =
         &ResourceDecl::opaque::<Self>(&REPLAYED_VALUES_DESC).every_step();

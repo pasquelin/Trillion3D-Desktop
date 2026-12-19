@@ -1,5 +1,4 @@
-//! The values of steps a replay gives (`docs/design/frame.md` amendment 14 point 129 (b); spec
-//! 343, point 4): the duration of a variable step, recorded by a run whose images come at one
+//! The values of steps a replay gives (spec 343, precision 10): the duration of a variable step, recorded by a run whose images come at one
 //! pace, given back to a run whose images come at another, gives the same clock at every step,
 //! the conductor following the duration the replay gave.
 

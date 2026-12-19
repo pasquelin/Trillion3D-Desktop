@@ -6,7 +6,7 @@
 //! branch, for the values below and the default value. The form of a track gained since the four
 //! fields of its control (`hold`, `hold_until`, `held_answers`, `aligned`, `frame.md` amendment 14
 //! point 137 (e), amendment 19 point 177), written once more, then the values asked of its clock
-//! and the systems that keep it awake (amendment 14 point 137 (a) and (b)), written once more,
+//! and the systems that keep it awake (spec 343), written once more,
 //! then the step mode asked (spec 343, precision 21), written once more; the
 //! form of the conductor gained the time of its last cycle (`cycle_ns`, amendment 14 point 137
 //! (d)), written once more, then the name of the phase master asked (point 135, amendment 69

@@ -57,7 +57,10 @@ fingerprint of the transforms it showed. Its reserve follows the swarm it shows:
 near it, the service of the module makes a larger one, off the image, which takes on the steps
 queued of the old one, so that no image is lost. `demo.output_records_most` (262 144 by default)
 bounds the records of the steps queued it reserves. A change takes effect at the same step: the
-module reads the new value in the change itself, before the world holds it:
+module reads the new value in the change itself, before the world holds it.
+`demo.output_growth` (2 by default) sets how many times the swarm seen a larger box reserves;
+`demo.output_ask_at_percent` (75 by default) sets the share of the reserve at which the image
+asks for it:
 
 ```sh
 t3dd call setting.set --args '{"name": "demo.output_records_most", "value": 1048576}'

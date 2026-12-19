@@ -303,8 +303,9 @@ pub struct FrameRunSettings {
     pub stop_after_ms: u64,
 }
 
-/// Setting bound (frame.history.image_rate_ceiling_hz, frame.output.rate_hz): the most images a
-/// second the history of a stage is reserved for, and so the fastest cadence of a stage.
+/// Setting bound (frame.history.image_rate_ceiling_hz): the most images a second the history of
+/// a stage is reserved for, and so the fastest cadence of a stage, which bounds
+/// `frame.output.rate_hz` too.
 pub const IMAGE_RATE_MOST_HZ: u32 = 4_000;
 
 /// Setting bound (frame.fingerprint.every_ticks): the longest interval between two fingerprints

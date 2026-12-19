@@ -50,8 +50,9 @@ impl<T> FrameBuffer<T> {
         Ok(())
     }
 
-    /// Appends the values of `values` in one block; grows only when they pass the room held,
-    /// once, to what they need.
+    /// Appends the values of `values` in one block; grows only when they pass the room held, in
+    /// one step, to at least what they need (the vector may take more); the account follows the
+    /// capacity taken.
     #[inline]
     pub fn extend_from_slice(&mut self, values: &[T])
     where

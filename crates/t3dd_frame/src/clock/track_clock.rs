@@ -276,7 +276,7 @@ impl TrackClock {
     }
 
     /// The step mode in effect: the one `frame.sim.step_mode` asks, but a fixed step in
-    /// `lockstep`, which refuses a variable step (`frame.md` amendment 5 point 1). The step mode
+    /// `lockstep`, which refuses a variable step (spec 343, precision 21). The step mode
     /// asked comes back when the track leaves `lockstep`.
     #[inline]
     pub fn step_mode(&self) -> StepMode {
