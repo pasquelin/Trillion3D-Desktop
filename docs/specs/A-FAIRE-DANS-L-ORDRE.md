@@ -152,6 +152,15 @@
 - [ ] [`editeur-disposition`](P3-rendu-3d-editeur-et-personnages/354-editeur-disposition-des-panneaux) — pas 5
 - [ ] [`editeur-transactions`](P3-rendu-3d-editeur-et-personnages/355-editeur-transactions) — pas 6
 
+### Lots de raccord demandés par les specs validées (chacun avant les lots qui en dépendent)
+- [ ] `socle-philox-slang` — miroir Slang de Philox et fonctions transcendantes déterministes (DEC-360) ; avant 024 L10, L11, L13, 026, 030
+- [ ] `rendu-deux-tailles` — précision R-U2 au texte de 014 et son code (DEC-349) ; avant 032 L1
+- [ ] `terrain-precision-014` — précisions R-TV-1, R-TV-2 au texte de 014 (DEC-351) ; avant les lots de 030 qui en dépendent
+- [ ] `monde-vue-au-pas` — vue « au pas k » du monde (`StepView`), précision au design du monde (DEC-364) ; avant les lots de 027 qui lisent le passé et 028
+- [ ] demandes D-1, D-2, D-3, D-5, D-6 au dépôt `../Trillion3D-Physics` (027, partie 018, §13.3 : plusieurs mondes, tâches du moteur, une couche de phase large, requêtes en lots, sauvegarde filtrée) ; avant le lot du pont de 027
+- [ ] précisions demandées par 015 (E-R2, E-R3), 023 (D-1, D-10, D-15, D-16) et 024 (R-OCI) aux designs validés — portées par les lots nommés dans ces specs
+- [ ] Banc `prep-pgo-bolt` (spec 023, 027 §3.8.1) — à lancer avant P7 : il tranche le défaut de l'optimisation guidée par profil et de BOLT
+
 ## Bancs de mesure — en une série de nuit, avant le rapport de fin de P1 (DEC-223, DEC-224, DEC-235)
 - [ ] [`ordonnanceur-L6`](P1-coeur-du-moteur/039-ordonnanceur-banc-de-mesure) — banc bench/ordonnanceur, partie « canaux » comprise (DEC-136) ; seconde passe : parties «
 - [ ] [`ecs-L9`](P1-coeur-du-moteur/074-monde-bancs-de-mesure) — six bancs (dont, DEC-136, bench/ecs-structure sur des lots du jeu de lignes de 16 octets à
@@ -193,7 +202,7 @@
 - [ ] chantier P10 — rendu avancé
 - [ ] chantier P11 — configurateurs, jumeaux
 
-## Ranger les anciens amendements dans les designs (DEC-322) — branche `docs/specs-sans-amendements`, avant les specs restantes
+## Ranger les anciens amendements dans les designs (DEC-322)
 > Choix du mainteneur, 2026-12-18 : finaliser toutes les specs, d'abord ce rangement, puis les specs restantes. Chaque fichier `NNN-<sujet>-decision-…` entre dans le texte de son design, comme pour la boucle d'image ; les validations du mainteneur restent dans le bloc « Validation » ; aucune promesse retirée. Les renvois « amendment N » des commentaires du code changent après la fusion des lots en cours.
 - [x] `008-modules-et-compilation` (workspace, 63 décisions) — essai de la méthode : chaque décision est devenue une section du design (§15.21 à §15.78), sans fusion fine dans le texte des §15.1 à §15.20 ; les renvois de `docs/` suivent
 - [x] `011-affichage-a-l-ecran-et-latence` (presentation, 73 décisions) — rangé en §15.1 à §15.39, fusion fine à faire
@@ -204,7 +213,7 @@
 - [ ] les renvois « amendement N » des autres specs, de la liste et des règles
 - [ ] les renvois « amendment N » des commentaires du code (après la fusion de `metal-dessin` et de `frame-L7-suite`)
 
-## Specs restantes (branche `docs/specs-restantes`, DEC-323) — dans l'ordre du plan
+## Specs restantes (DEC-323) — toutes VALIDÉES le 2026-12-19
 > Chaque sujet : étude d'Unreal finie, recherche sourcée, questions au mainteneur, spec au format de P1, relectures, statut RELUE ; VALIDÉ par le mainteneur. Une case se coche à VALIDÉ.
 ### P3
 - [x] [`eclairage-et-matieres`](P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres) — spec `016-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
@@ -230,7 +239,6 @@
 - [x] [`tissu-et-vetements`](P6-monde-animation-audio-terrain-foules-film/376-tissu-et-vetements) — neuf (vu à la relecture de la spec 371, 2026-12-19) : vêtement porté par un personnage animé (attache peinte au maillage, distance au corps, solveur sur la carte graphique, niveaux de détail) ; 027 §3.17 fixe seulement le contrat du module `cloth` et 019 le renvoie ailleurs ; aucune spec ne le porte ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 ### P7
 - [x] [`jeu-livre`](P7-code-de-jeu/023-jeu-livre-au-joueur) — spec `025-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
-- [ ] Banc `prep-pgo-bolt` (spec 023, 027 §3.8.1) — à lancer avant P7 : il tranche le défaut de l'optimisation guidée par profil et de BOLT
 - [x] [`code-de-jeu`](P7-code-de-jeu/029-script-et-code-de-jeu) — spec `006-…` **RELUE** — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 ### P8
 - [x] [`outils-de-debogage`](P8-editeur-complet-export-web-et-ia/365-outils-de-debogage) — spec `006-…` écrite (DEC-364) — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
@@ -244,13 +252,6 @@
 - [x] [`ombres-virtuelles`](P10-rendu-avance/025-ombres-detaillees) — étude d'Unreal en brouillon ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 - [x] [`textures-virtuelles`](P10-rendu-avance/031-textures-virtuelles) — étude d'Unreal en brouillon ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 - [x] [`trace-de-chemins`](P10-rendu-avance/375-trace-de-chemins) — neuf (vu à la relecture de la spec 367, 2026-12-19) : rendu par tracé de chemins pour le film et la référence, avec débruiteurs spatial et temporel ; aucune spec ne le porte ; Unreal l'a ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
-### Lots de raccord demandés par ces specs (à placer avant les lots qui en dépendent)
-- [ ] `socle-philox-slang` — miroir Slang de Philox et fonctions transcendantes déterministes (DEC-360) ; avant 024 L10, L11, L13, 026, 030
-- [ ] `rendu-deux-tailles` — précision R-U2 au texte de 014 et son code (DEC-349) ; avant 032 L1
-- [ ] `terrain-precision-014` — précisions R-TV-1, R-TV-2 au texte de 014 (DEC-351) ; avant les lots de 030 qui en dépendent
-- [ ] `monde-vue-au-pas` — vue « au pas k » du monde (`StepView`), précision au design du monde (DEC-364) ; avant les lots de 027 qui lisent le passé et 028
-- [ ] demandes D-1, D-2, D-3, D-5, D-6 au dépôt `../Trillion3D-Physics` (027, partie 018, §13.3 : plusieurs mondes, tâches du moteur, une couche de phase large, requêtes en lots, sauvegarde filtrée) ; avant le lot du pont de 027
-- [ ] précisions demandées par 015 (E-R2, E-R3), 023 (D-1, D-10, D-15, D-16) et 024 (R-OCI) aux designs validés — portées par les lots nommés dans ces specs
 
 ## Déjà fait (fusionné dans develop)
 - [x] [`socle-du-moteur-et-reglages`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages) — spec et design écrits, `Statut : VALIDÉ`
