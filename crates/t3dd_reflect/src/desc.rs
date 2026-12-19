@@ -312,12 +312,14 @@ impl NumericRange {
     }
 
     /// The bounds of a float, each rounded to the nearest 32-bit float: what a value
-    /// narrowed to 32 bits is compared to. Bounds of integers stay as they are.
+    /// narrowed to 32 bits is compared to. A finite bound past the 32-bit floats stays
+    /// finite, at the greatest of them: it never admits an infinity. Bounds of integers stay
+    /// as they are.
     pub fn narrowed_to_f32(self) -> Self {
         match self {
             Self::Float { min, max } => Self::Float {
-                min: f64::from(narrow_to_f32(min)),
-                max: f64::from(narrow_to_f32(max)),
+                min: narrow_bound(min),
+                max: narrow_bound(max),
             },
             integers => integers,
         }
@@ -361,6 +363,17 @@ impl NumericRange {
 /// and that a JSON number keeps in most clients: 2⁵³ (the rule of the 64-bit integers of the
 /// commands).
 pub const EXACT_JSON_INTEGER: i64 = 1 << f64::MANTISSA_DIGITS;
+
+/// A bound rounded to the nearest float of 32 bits; a finite one past their range, at the
+/// greatest of them, of its sign.
+fn narrow_bound(bound: f64) -> f64 {
+    let narrow = narrow_to_f32(bound);
+    if bound.is_finite() && narrow.is_infinite() {
+        f64::from(f32::MAX.copysign(narrow))
+    } else {
+        f64::from(narrow)
+    }
+}
 
 /// A float of 64 bits rounded to the nearest of 32 bits; past their range, an infinity.
 pub(crate) fn narrow_to_f32(value: f64) -> f32 {
@@ -1087,6 +1100,21 @@ mod tests {
         };
         assert_eq!((min, max), (f64::from(0.1f32), f64::from(0.7f32)));
         assert_eq!(outer.narrowed_to_f32(), outer);
+        // Finite bounds past the 32-bit floats stay finite: no infinity is within them.
+        let widest = NumericRange::Float {
+            min: f64::MIN,
+            max: f64::MAX,
+        }
+        .narrowed_to_f32();
+        assert!(!widest.contains_float(f64::INFINITY));
+        assert!(!widest.contains_float(f64::NEG_INFINITY));
+        assert!(widest.contains_float(f64::from(f32::MAX)));
+        // Infinite bounds stay infinite.
+        let open = NumericRange::Float {
+            min: f64::NEG_INFINITY,
+            max: f64::INFINITY,
+        };
+        assert_eq!(open.narrowed_to_f32(), open);
     }
 
     #[test]
