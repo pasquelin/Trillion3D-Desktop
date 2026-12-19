@@ -427,8 +427,12 @@ fn read_number(text: &str, at: &mut usize) -> Result<JsonKind, JsonSyntaxError> 
             .parse::<u64>()
             .map_or(JsonKind::OutOfRange, JsonKind::Unsigned));
     }
+    // Past the range of a float at either end: too great for one (an infinity), or too small
+    // (a mantissa that is not zero rounded to zero, `1e-400`); never a value changed in silence.
+    let mantissa = text.split(['e', 'E']).next().unwrap_or_default();
+    let not_zero = mantissa.bytes().any(|byte| matches!(byte, b'1'..=b'9'));
     match text.parse::<f64>() {
-        Ok(value) if value.is_finite() => Ok(JsonKind::Float(value)),
+        Ok(value) if value.is_finite() && (value != 0.0 || !not_zero) => Ok(JsonKind::Float(value)),
         _ => Ok(JsonKind::OutOfRange),
     }
 }
@@ -636,8 +640,14 @@ mod tests {
             "-9223372036854775809",
             "1e400",
             "-1e400",
+            "1e-400",
+            "-2.5e-400",
         ] {
             assert_eq!(kinds(text), [JsonKind::OutOfRange], "{text}");
+        }
+        // A zero written as such stays a zero, whatever its exponent.
+        for text in ["0e-400", "0.000e-400", "-0.0"] {
+            assert_eq!(kinds(text), [JsonKind::Float(0.0)], "{text}");
         }
         let Ok(document) = parse("[1, 1e400]", DEEP) else {
             panic!("a list");

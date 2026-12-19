@@ -1014,7 +1014,8 @@ impl ProfileTables {
             kept: Vec::new(),
             by_group: SelectorsByGroup::of(index),
         };
-        let mut seen: Vec<(SettingKey, NameKey)> = Vec::new();
+        let mut seen: t3dd_collections::FastSet<(SettingKey, NameKey)> =
+            t3dd_collections::FastSet::default();
         for edit in edits {
             let (selector, name) = match edit {
                 FileEdit::Set {
@@ -1029,10 +1030,9 @@ impl ProfileTables {
                 _ => continue,
             };
             // Once per profile, whatever the count of its changes.
-            if seen.contains(&(selector, name)) {
+            if !seen.insert((selector, name)) {
                 continue;
             }
-            seen.push((selector, name));
             if let Some(key) = kept_writing(root, (index, &tables.by_group), selector, name) {
                 tables.kept.push((selector, name, key));
             }
@@ -1823,7 +1823,7 @@ fn migrate_table(
         })
         .collect();
     table.clear();
-    let mut seen = Vec::new();
+    let mut seen = t3dd_collections::FastSet::default();
     for (key, item) in entries {
         let name = key.get();
         if skip.contains(&name) {
