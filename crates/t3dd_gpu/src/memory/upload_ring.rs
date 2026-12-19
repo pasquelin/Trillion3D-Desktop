@@ -1054,8 +1054,9 @@ impl GpuDevice {
 
     /// Changes the buffer of the ring to one of regions of `bytes`, once every background
     /// region is ready (none leased): they are taken out of their queue for the change, so
-    /// that none is leased under it. The realization switches once no slice of the current
-    /// buffer lives; then the old buffer leaves, the regions are never opened in the new one,
+    /// that none is leased under it. A slice of the current buffer alive, no buffer is made and the
+    /// change waits for the next service point. The realization switches once no slice of the
+    /// current buffer lives; then the old buffer leaves, the regions are never opened in the new one,
     /// their refusals forgotten, and the background regions open there. Not switched, the new
     /// buffer leaves and the regions are put back; a new buffer the realization did not make, or
     /// a switch it refused, is counted ([`UploadRing::switch_refused`]) and said in the journal
@@ -1085,6 +1086,11 @@ impl GpuDevice {
         if count < background {
             put_back(&taken_out[..count]);
             ring.switch_waiting.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        // Asked before the new buffer is made: a switch that cannot open would leave it unused.
+        if !backend.upload_idle() {
+            put_back(&taken_out[..count]);
             return false;
         }
         let desc = ring.buffer_desc(bytes);
@@ -1518,6 +1524,41 @@ mod tests {
         ));
         // B's submission sealed it: B spent too.
         assert!(upload_into(&device, &b).is_err());
+    }
+
+    /// A change of the ring under a live slice makes no buffer: the background regions are put
+    /// back, and the change comes at the next service point, the slice ended. Fault this test is
+    /// made to see: the buffer made first, then retired without having served.
+    #[test]
+    fn a_change_under_a_live_slice_makes_no_buffer() {
+        let device = device(&DeviceOptions::default());
+        device.serve_upload_ring(false);
+        let ring = device.upload_ring();
+        refuse_past(&device, ring.region_bytes().saturating_mul(2));
+        assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+        let point = TimelinePoint {
+            role: QueueRole::Main,
+            value: 1,
+        };
+        let mut served = None;
+        let taken = device.take_upload_chunk(0, 16, &mut |_| {
+            // Sealed under its slice: no image region is open, so the ring may change.
+            assert_eq!(ring.seal(0, point), Ok(()));
+            served = Some(device.serve_upload_ring(false));
+        });
+        assert!(taken.is_ok());
+        assert!(
+            served.is_some_and(|served| !served.leaving_waits),
+            "no buffer made, none to give back"
+        );
+        assert_eq!((ring.switched(), ring.switch_refused()), (0, 0));
+        assert_eq!(
+            ring.background_ready(),
+            ring.background_regions(),
+            "the regions put back"
+        );
+        device.serve_upload_ring(false);
+        assert_eq!(ring.switched(), 1, "changed once the slice ended");
     }
 
     /// Makes the ring of `device` want regions four times larger: a lease refused that much.

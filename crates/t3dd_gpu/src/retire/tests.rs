@@ -1049,6 +1049,10 @@ impl ObjectBackend for ProbeDevice {
         self.inner.upload_taken(region)
     }
 
+    fn upload_idle(&self) -> bool {
+        self.inner.upload_idle()
+    }
+
     fn switch_upload_ring(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError> {
         if self.refuses_ring(RING_NOT_SWITCHED) {
             return Err(GpuError::NativeRefused {

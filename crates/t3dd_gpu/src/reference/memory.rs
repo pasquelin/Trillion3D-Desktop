@@ -303,6 +303,15 @@ impl ReferenceRing {
         Ok(position.load(Ordering::Relaxed))
     }
 
+    /// Whether no region holds a live slice nor is being opened again.
+    fn idle(&self) -> bool {
+        self.words.iter().all(|word| {
+            // Relaxed: a guess; the switch reads each word again and orders what it changes.
+            let word = word.load(Ordering::Relaxed);
+            word & LIVE_MASK == 0 && ring_state(word) != REOPENING
+        })
+    }
+
     /// Takes the slices from `ring` from now on, when no slice of any region is alive: every
     /// region passes to reopening (all back as they were when one has a live slice), the bytes
     /// are exchanged under their lock for new ones set to zero, made before it and the old ones
@@ -496,6 +505,10 @@ impl ObjectBackend for ReferenceDevice {
 
     fn upload_taken(&self, region: u32) -> Result<u64, GpuError> {
         self.ring.taken(region)
+    }
+
+    fn upload_idle(&self) -> bool {
+        self.ring.idle()
     }
 
     fn switch_upload_ring(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError> {
