@@ -597,6 +597,9 @@ impl SchedulerControl {
         config: &SchedulerConfig,
         topology: &CpuTopology,
     ) -> Result<ApplyReport, TaskError> {
+        // One application at a time: the counts read, the workers made or asked to leave and
+        // the settings written all belong to the same one.
+        let _applying = self.shared.applying.locked();
         if self.shared.stopping.load(Ordering::Acquire) {
             return Err(TaskError::Stopping);
         }
@@ -1643,6 +1646,7 @@ impl Scheduler {
             waited_entered: AtomicU32::new(0),
             waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked.byte()),
             applications: AtomicU64::new(0),
+            applying: Mutex::new(()),
             waited_refused_in: AtomicU64::new(0),
             waited_growth_waits: AtomicBool::new(false),
             waited_growth_said: AtomicBool::new(false),

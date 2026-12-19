@@ -934,6 +934,10 @@ pub(crate) struct Shared {
     /// The applications of the settings begun, the start the first (`begin_application`): each
     /// takes its number before it changes a class.
     pub(crate) applications: AtomicU64,
+    /// Held by an application of the settings from its first reading to its last write: two
+    /// applications led at once, from two clones of `SchedulerControl`, run one after the other
+    /// and never leave the settings of one with the workers of the other. Off the frame.
+    pub(crate) applying: Mutex<()>,
     /// The latest application whose classes a waited worker refused (`waited_class_refused`,
     /// `WaitedClasses::application`); 0: none. That application grows no waited worker: the one
     /// that refused still holds its place, and a new one is born at the next application; a

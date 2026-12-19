@@ -5370,14 +5370,12 @@ mod waited_tests {
         Ok(())
     }
 
-    /// Two applications whose words are written out of their order: the first, held between its
-    /// number and its write of the classes, never writes over the word the second wrote
-    /// meanwhile — a waited worker would else refuse the classes of the first in place of those
-    /// of the second —, and, its word not written, moves no epoch of the class (amendment 58
-    /// point 3).
+    /// Two applications led at once, from two handles, run one after the other: the second,
+    /// begun while the first is held between its number and its write of the classes, takes no
+    /// number and writes no word before the first ended; then its word stays — a waited worker
+    /// never compares itself to the classes of one with the settings of the other.
     #[test]
-    fn an_earlier_application_never_writes_over_the_classes_of_a_later_one() -> Result<(), TaskError>
-    {
+    fn two_applications_led_at_once_run_one_after_the_other() -> Result<(), TaskError> {
         let (scheduler, mut config, topology) = waited_scheduler(1, |_| {})?;
         let shared = &scheduler.shared;
         let hooks = &shared.waited_test;
@@ -5386,18 +5384,20 @@ mod waited_tests {
         let hold_before_tune_raised = Lift::holding(&hooks.hold_before_tune);
         // The first keeps the classes of the start; held before it writes them.
         let applying = apply_aside(&scheduler, config, &topology, &hooks.held_before_tune);
-        // The second changes the class of the waited workers, and writes its word whole.
+        // The second changes the class of the waited workers, led from another handle.
         config.waited_class = ThreadClass::Standard;
-        scheduler.apply(&config, &topology)?;
-        let second = shared.tunables.waited_classes();
-        assert_eq!(second.application, first + 1);
-        assert_eq!(second.waited, ThreadClass::Standard);
-        let epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
+        let control = scheduler.control();
+        let given = topology.clone();
+        let second = std::thread::spawn(move || control.apply(&config, &given).map(drop));
+        // The first holds the applications: the second waits, its number not taken.
+        assert!(shared.applying.try_lock().is_err());
+        assert_eq!(shared.applications.load(Ordering::Acquire), first);
         drop(hold_before_tune_raised);
         assert_applied(applying);
-        assert_eq!(shared.tunables.waited_classes(), second);
-        // Its word not written, no class changed: the epoch stays, no waited worker is woken.
-        assert_eq!(shared.tunables.class_epoch.load(Ordering::Acquire), epoch);
+        assert_applied(second);
+        let classes = shared.tunables.waited_classes();
+        assert_eq!(classes.application, first + 1);
+        assert_eq!(classes.waited, ThreadClass::Standard);
         Ok(())
     }
 
