@@ -1984,6 +1984,23 @@ impl ModuleBoard {
         reason: &str,
         kind: t3dd_tasks::WindowKind,
     ) -> Result<u64, EngineError> {
+        let epoch = self.open_loading_here(reason, kind)?;
+        self.wake();
+        Ok(epoch)
+    }
+
+    /// `open_loading` by the service point of the host itself, which says the window open in
+    /// the same pass (`ModuleHost::serve_loading`): every module that watches or holds the
+    /// window is woken, never the service point, so that no lot of service follows for nothing.
+    ///
+    /// # Errors
+    ///
+    /// `engine.loading_already_open` while a window is open.
+    pub(crate) fn open_loading_here(
+        &self,
+        reason: &str,
+        kind: t3dd_tasks::WindowKind,
+    ) -> Result<u64, EngineError> {
         let now = self.background.clock.now();
         let epoch = self.loading.open_next(kind, now).map_err(already_open)?;
         t3dd_journal::journal!(
@@ -1994,7 +2011,6 @@ impl ModuleBoard {
             reason
         );
         self.wake_loading_followers();
-        self.wake();
         Ok(epoch)
     }
 
@@ -2842,6 +2858,27 @@ mod tests {
         assert!(board.take(ModuleDemand::WORK));
         board.raise(ModuleDemand::WORK);
         assert_eq!(wakes(&board), 1, "a raise once the host is back");
+    }
+
+    /// A window the service point of the host opens itself asks no lot of service, which it
+    /// would serve for nothing; a window opened from elsewhere asks one, which says it open.
+    #[test]
+    fn a_window_opened_by_the_service_point_asks_no_lot() -> Outcome {
+        let board = counted_board();
+        let first = board.open_loading_here("a test", t3dd_tasks::WindowKind::LoadingScreen)?;
+        assert!(
+            !board.take(ModuleDemand::WORK),
+            "the service point asked itself"
+        );
+        assert_eq!(wakes(&board), 0, "the opening by the service point woke");
+        assert!(board.loading.close(first, t3dd_base::Nanos(0)));
+        let _second = board.open_loading("a test", t3dd_tasks::WindowKind::LoadingScreen)?;
+        assert!(
+            board.take(ModuleDemand::WORK),
+            "the service point not asked"
+        );
+        assert_eq!(wakes(&board), 1, "the opening from elsewhere woke nobody");
+        Ok(())
     }
 
     /// A deferred bit left up (`RECIPE_READY`) keeps no wake from coming: the compilation that

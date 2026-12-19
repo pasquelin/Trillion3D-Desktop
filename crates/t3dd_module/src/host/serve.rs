@@ -2985,9 +2985,10 @@ impl ModuleHost {
         {
             self.loading.first_armed = false;
             // A window opened meanwhile, by a command or a module, stands for the first: the
-            // opening below is then refused, and nothing more is needed.
+            // opening below is then refused, and nothing more is needed. This pass says it open
+            // just below: its opening asks no other pass.
             if self.board.loading.never_opened() {
-                let _first = self.board.open_loading(
+                let _first = self.board.open_loading_here(
                     "the start of the engine",
                     t3dd_tasks::WindowKind::LoadingScreen,
                 );
