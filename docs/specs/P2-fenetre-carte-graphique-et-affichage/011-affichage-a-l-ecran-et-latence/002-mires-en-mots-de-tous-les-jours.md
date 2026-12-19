@@ -19,8 +19,9 @@ bonne image. La mire a deux usages :
   rouge ; sinon c'est la mire qui est fausse. Une mire n'entre dans la liste qu'avec ce défaut.
 
 Dans le reste du dépôt, **l'image fixe que montre la première fenêtre** s'appelait aussi « mire » :
-ce design l'appelle **« image d'essai »**, et demande aux autres documents d'en faire autant
-(§15). Une mire, ici, est toujours une scène d'essai qui juge.
+cette spec l'appelle **« image d'essai »**, et demande aux autres specs d'en faire autant
+([009](009-mires-exigences-aux-autres-specs.md)). Le blanc de papier que règle le joueur s'appelle
+**« image de réglage »**. Une mire, ici, est toujours une scène d'essai qui juge.
 
 Chaque système du rendu se code **contre sa mire, dès son premier lot** : la mire existe avant
 ou avec le système, et un lot ne fusionne pas tant que sa mire est rouge. On ne découvre plus une
@@ -45,6 +46,7 @@ lenteur ou un défaut d'image après coup.
 | Repos du cœur | un monde où rien ne bouge | aucun calcul, aucun réveil, aucune mémoire prise | **dès la validation de ce design**, sur ce que le moteur compte déjà |
 | Lois d'échelle du cœur | des mondes de mille à un million d'objets, dont peu bougent | les objets relus suivent ce qui bouge, jamais la taille du monde | **dès la validation**, pour ce que le moteur compte déjà ; la preuve complète quand le monde d'objets saura dire ce qu'il a lu (une demande faite à son design) |
 | Repos d'une fenêtre | la fenêtre ouverte, rien ne bouge | aucune image refaite, aucun envoi à la carte | dès la première fenêtre, après la porte de P1 |
+| Mémoire de la carte | des textures et des tampons chargés, gardés, puis retirés, plusieurs fois | chaque octet de la carte rangé dans sa catégorie ; rien qui grandit au repos ; tout rendu après le retrait | dès que le module et la série de mires existent, sans fenêtre |
 | Cadence sous charge | une barre qui traverse une règle graduée, plein écran | images à l'heure, régularité, images perdues, sous charge de la carte et du processeur | dès que la fenêtre sait dater ses images |
 | Latence | une bande que la souris fait tourner | le temps entre le geste et l'image affichée | dès que la fenêtre suit la souris, que son banc de latence existe, et que la fenêtre accepte un petit crochet d'essai pour son défaut volontaire (une demande faite à son design) |
 | Lois d'échelle du rendu | d'un objet à un million, une vue vide, de petits et de grands écrans | le travail de la carte suit ce que l'on voit, pas le monde | avec le premier rendu (P3) |
@@ -86,12 +88,16 @@ Les lots de la carte graphique et de la fenêtre qui avancent en ce moment n'ont
 qui les juge : la première arrive avec la première fenêtre, et chaque lot suivant de ces systèmes se
 juge contre elle.
 
-**L'éditeur** (le programme qui montre déjà une fenêtre, appelé « aperçu » jusqu'au 2026-12-03 et
-devenu ce jour-là l'éditeur du moteur, avec son design `editeur.md`) n'a pas de mire écrite par ce
-design : sa mire est celle de la cadence de l'éditeur, en plein écran, sur le même modèle que
-« cadence sous charge » ; elle juge sa vue 3D qui tourne, qui attend le rendu du moteur (P3b), et son
-lot est nommé par `editeur.md`. Sa chute de cadence en plein écran reste un défaut ouvert, à corriger
-dans l'éditeur lui-même. *(Accord du 2026-12-03, §15.)*
+**L'éditeur** (`crates/t3dd_editor`, l'ancien « aperçu », devenu l'éditeur du moteur le 2026-12-03) n'a
+pas de mire écrite par cette spec : sa mire est celle de la cadence de l'éditeur, en plein écran, sur le
+modèle de « cadence sous charge » ; elle juge sa vue 3D qui tourne, et son lot est nommé par la spec de
+l'éditeur. Sa chute de cadence en plein écran reste un défaut ouvert, à corriger dans l'éditeur.
+
+**Le calibreur** (§3.14). Dans l'éditeur, le menu Outils › Débogage liste toutes les mires. Un clic en
+ouvre une dans un onglet ; jusqu'à quatre côte à côte, chacune dans son propre petit programme. Tout
+réglage du moteur changé dans la fenêtre Réglages part en direct aux mires ouvertes. Aujourd'hui, le menu
+et l'onglet existent, toutes les mires y sont grisées, et l'image d'essai s'y affiche, par le backend de
+référence et par Metal.
 
 **Une question pour vous**, en fin de document (§13.4) : à quel moment une série de mires peut
 occuper votre écran en plein écran. Les autres choix sont tranchés par les règles déjà écrites :
