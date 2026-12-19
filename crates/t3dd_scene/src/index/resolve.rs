@@ -2,9 +2,11 @@
 //! scene files, and the resolution of a link by its identity then by its hint.
 
 use core::fmt;
+use std::borrow::Cow;
 
 use t3dd_base::{ErrorCode, HasErrorCode, StableId};
 use t3dd_collections::FastMap;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::document::DocumentKey;
 use crate::format::SceneError;
@@ -16,7 +18,8 @@ pub mod codes {
     t3dd_base::error_codes! {
         /// Two files of the same identity (a file copied by hand): both paths given.
         pub DOCUMENT_ID_DUPLICATE = "scene.document_id_duplicate";
-        /// Two paths that differ only by case: one file on a system that ignores case.
+        /// Two paths that differ only by case, or by the form of their accents: one file on a
+        /// system that ignores it.
         pub DOCUMENT_PATH_CASE_CLASH = "scene.document_path_case_clash";
         /// No file of the project carries the identity looked for, and its hint does not.
         pub DOCUMENT_NOT_FOUND = "scene.document_not_found";
@@ -67,15 +70,37 @@ pub fn is_document_path(path: &str) -> bool {
     )
 }
 
-/// Writes into `out` the form of `path` that two paths a system ignoring case takes for one
-/// share: each character to its capitals then to small letters, so that `ß` and `SS` meet.
-fn fold_case(path: &str, out: &mut String) {
+/// Writes into `out` the form of `path` that two paths a system may take for one share: its
+/// accents composed (NFC), each character to its capitals then to small letters, so that `ß`
+/// and `SS` meet, then composed again, since a change of case can take a letter apart.
+fn fold_path(path: &str, out: &mut String) {
     out.clear();
+    if path.is_ascii() {
+        out.push_str(path);
+        out.make_ascii_lowercase();
+        return;
+    }
     out.extend(
-        path.chars()
+        path.nfc()
             .flat_map(char::to_uppercase)
-            .flat_map(char::to_lowercase),
+            .flat_map(char::to_lowercase)
+            .nfc(),
     );
+}
+
+/// The one form a path is compared under, its accents composed (NFC): itself when it is it.
+pub(crate) fn composed(path: &str) -> Cow<'_, str> {
+    if path.is_ascii() {
+        Cow::Borrowed(path)
+    } else {
+        Cow::Owned(path.nfc().collect())
+    }
+}
+
+/// Whether two paths are written with the same characters, their accents composed or not: some
+/// systems write `é` in one character, others in two.
+fn same_path(a: &str, b: &str) -> bool {
+    a == b || (!(a.is_ascii() && b.is_ascii()) && a.nfc().eq(b.nfc()))
 }
 
 /// The identity a scene file writes in its header, read from `text` (its start is enough);
@@ -162,18 +187,20 @@ pub struct DocumentIndex {
     entries: Vec<(DocumentKey, (u32, u32))>,
     /// Identity to the first file that carries it.
     by_key: FastMap<StableId, u32>,
-    /// A path in lower case to the first file of that path.
+    /// A path folded (`fold_path`) to the first file of that path.
     folded: FastMap<String, u32>,
     /// Two files of one identity.
     duplicates: Vec<(u32, u32)>,
-    /// Two paths that differ only by case.
+    /// Two paths that differ only by case or by the form of their accents.
     clashes: Vec<(u32, u32)>,
     reader: HeaderReader,
     head: String,
     /// The paths listed by a build, end to end, and each as a range of them.
     listed_text: String,
     listed: Vec<(u32, u32)>,
-    /// A path in lower case, being looked for.
+    /// The folders of the last build: read again when a file moved since.
+    roots: Vec<String>,
+    /// A path folded, being looked for.
     fold: String,
     /// The identities looked for by a hint whose file does not carry them: not read again
     /// until the next build.
@@ -186,8 +213,9 @@ impl DocumentIndex {
         Self::default()
     }
 
-    /// Forgets every file, keeping the capacity.
+    /// Forgets every file and the folders of the last build, keeping the capacity.
     pub fn clear(&mut self) {
+        self.roots.clear();
         self.paths.clear();
         self.entries.clear();
         self.by_key.clear();
@@ -200,6 +228,7 @@ impl DocumentIndex {
     /// Builds the index again from the scene files under `roots`, read through `files`.
     pub fn build(&mut self, roots: &[&str], files: &mut dyn DocumentFiles) -> IndexReport {
         self.clear();
+        self.roots.extend(roots.iter().map(|&root| root.to_owned()));
         let mut report = IndexReport::default();
         let mut text = core::mem::take(&mut self.listed_text);
         let mut listed = core::mem::take(&mut self.listed);
@@ -252,7 +281,7 @@ impl DocumentIndex {
             }
         }
         let mut fold = core::mem::take(&mut self.fold);
-        fold_case(path, &mut fold);
+        fold_path(path, &mut fold);
         match self.folded.get(fold.as_str()).copied() {
             Some(first) if self.path(first) != Some(path) => self.clashes.push((first, at)),
             Some(_) => {}
@@ -290,7 +319,8 @@ impl DocumentIndex {
         })
     }
 
-    /// The paths that differ only by case: the first, the other.
+    /// The paths that differ only by case or by the form of their accents: the first, the
+    /// other.
     pub fn case_clashes(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
         self.clashes
             .iter()
@@ -300,19 +330,41 @@ impl DocumentIndex {
     /// The path of the document `key`: by the index — between files of the same identity (a
     /// file copied by hand), the one `hint` names when it is one of them, else the first — or
     /// else by `hint`, whose header must carry `key` (the file is then indexed).
+    ///
+    /// The index gives a hint, never a proof: the header of the file found is read, and must
+    /// carry `key`. When it does not (a file moved, removed or replaced since the build), the
+    /// folders of the build are read again, once, and the document looked for again. Two forms
+    /// of one accented name are one name.
     pub fn resolve(
         &mut self,
         key: DocumentKey,
         hint: Option<&str>,
         files: &mut dyn DocumentFiles,
     ) -> Result<&str, DocumentNotFound> {
+        let not_found = DocumentNotFound(key);
+        let mut at = self.find(key, hint, files).ok_or(not_found)?;
+        if !self.carries(at, key, files) {
+            self.refresh(files);
+            // Each entry left was read just now.
+            at = self.find(key, hint, files).ok_or(not_found)?;
+        }
+        self.path(at).ok_or(not_found)
+    }
+
+    /// The entry of the document `key`, as the index holds it, or by `hint`.
+    fn find(
+        &mut self,
+        key: DocumentKey,
+        hint: Option<&str>,
+        files: &mut dyn DocumentFiles,
+    ) -> Option<u32> {
         if !self.by_key.contains_key(&key.0)
             && let Some(hint) = hint
             && is_document_path(hint)
             && !self.missed.contains(&(key.0, hint.to_owned()))
         {
             if self.key_of_file(files, hint) == Some(key) {
-                match self.indexed_at(hint) {
+                match self.indexed_as(hint) {
                     // Recorded under another identity: the file was replaced since the build.
                     Some(at) => self.retarget(at, key),
                     None => self.add(hint, key),
@@ -322,32 +374,95 @@ impl DocumentIndex {
                 self.missed.insert((key.0, hint.to_owned()));
             }
         }
-        let first = *self.by_key.get(&key.0).ok_or(DocumentNotFound(key))?;
-        let twin = hint.and_then(|hint| {
-            self.duplicates
-                .iter()
-                .find(|&&(of, other)| of == first && self.path(other) == Some(hint))
-                .map(|&(_, other)| other)
-        });
-        self.path(twin.unwrap_or(first))
-            .ok_or(DocumentNotFound(key))
+        let first = *self.by_key.get(&key.0)?;
+        let Some(hint) = hint else {
+            return Some(first);
+        };
+        let twins = self
+            .duplicates
+            .iter()
+            .filter(|&&(of, _)| of == first)
+            .map(|&(_, other)| other);
+        Some(
+            self.named(core::iter::once(first).chain(twins), hint)
+                .unwrap_or(first),
+        )
     }
 
-    /// The entry of the file `path`, when it is recorded.
-    fn indexed_at(&mut self, path: &str) -> Option<u32> {
-        let mut fold = core::mem::take(&mut self.fold);
-        fold_case(path, &mut fold);
-        let first = self.folded.get(fold.as_str()).copied();
-        self.fold = fold;
-        let first = first?;
-        if self.path(first) == Some(path) {
-            return Some(first);
+    /// Whether the header of the file of the entry `at` carries `key` now.
+    fn carries(&mut self, at: u32, key: DocumentKey, files: &mut dyn DocumentFiles) -> bool {
+        let mut head = core::mem::take(&mut self.head);
+        let read = self
+            .path(at)
+            .is_some_and(|path| files.read_head(path, &mut head));
+        self.head = head;
+        read && matches!(self.reader.key(&self.head), Ok(Some(found)) if found == key)
+    }
+
+    /// Reads the folders of the last build again; a file recorded outside them stays when its
+    /// header can still be read.
+    fn refresh(&mut self, files: &mut dyn DocumentFiles) {
+        let paths = core::mem::take(&mut self.paths);
+        let entries = core::mem::take(&mut self.entries);
+        let roots = core::mem::take(&mut self.roots);
+        let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
+        self.build(&roots, files);
+        for (_, (start, end)) in entries {
+            let path = paths.get(start as usize..end as usize).unwrap_or_default();
+            if self.indexed_at(path).is_none()
+                && let Some(key) = self.key_of_file(files, path)
+            {
+                self.add(path, key);
+            }
         }
-        // A path of another case came first: the clashes hold the others.
-        self.clashes
+    }
+
+    /// The entries whose path folds as `path` does: the first, then those it clashes with.
+    fn folded_as(&mut self, path: &str) -> (Option<u32>, &Self) {
+        fold_path(path, &mut self.fold);
+        (self.folded.get(self.fold.as_str()).copied(), self)
+    }
+
+    /// The entry `first` of a folded path, then those that clash with it.
+    fn with_clashes(&self, first: Option<u32>) -> impl Iterator<Item = u32> + '_ {
+        let others = self
+            .clashes
             .iter()
-            .find(|&&(of, other)| of == first && self.path(other) == Some(path))
-            .map(|&(_, other)| other)
+            .filter(move |&&(of, _)| Some(of) == first)
+            .map(|&(_, other)| other);
+        first.into_iter().chain(others)
+    }
+
+    /// The entry of the file `path`, written exactly so, when it is recorded.
+    fn indexed_at(&mut self, path: &str) -> Option<u32> {
+        let (first, index) = self.folded_as(path);
+        index
+            .with_clashes(first)
+            .find(|&at| index.path(at) == Some(path))
+    }
+
+    /// The entry of the file `path`, whatever the form of its accents, when it is recorded.
+    fn indexed_as(&mut self, path: &str) -> Option<u32> {
+        let (first, index) = self.folded_as(path);
+        index.named(index.with_clashes(first), path)
+    }
+
+    /// The entry among `entries` whose path is `path`: the one written exactly so, else the
+    /// first of the same characters.
+    fn named(&self, entries: impl Iterator<Item = u32>, path: &str) -> Option<u32> {
+        let mut same = None;
+        for at in entries {
+            let Some(held) = self.path(at) else {
+                continue;
+            };
+            if held == path {
+                return Some(at);
+            }
+            if same.is_none() && same_path(held, path) {
+                same = Some(at);
+            }
+        }
+        same
     }
 
     /// The identity of the entry `at`.
@@ -518,6 +633,76 @@ mod tests {
             None,
             "the identity it no longer carries"
         );
+    }
+
+    /// `é` in one character, then in two, as some systems write the names of their files.
+    const COMPOSED: &str = "caf\u{e9}.scene.toml";
+    const DECOMPOSED: &str = "cafe\u{301}.scene.toml";
+
+    #[test]
+    fn a_name_is_found_whatever_the_form_of_its_accents() {
+        // Two files of one identity: the hint, in the other form, still chooses its own.
+        let mut files = Files {
+            files: vec![("a.scene.toml", scene(1)), (DECOMPOSED, scene(1))],
+            reads: 0,
+        };
+        let mut index = DocumentIndex::new();
+        index.build(&[""], &mut files);
+        assert_eq!(
+            index.resolve(key(1), Some(COMPOSED), &mut files),
+            Ok(DECOMPOSED)
+        );
+        // Two files whose names differ only by that form are said, as by their case.
+        index.add(COMPOSED, key(2));
+        index.add("CAFE\u{301}.scene.toml", key(3));
+        assert_eq!(index.case_clashes().count(), 2);
+    }
+
+    #[test]
+    fn a_file_replaced_is_recorded_once_by_a_hint_of_the_other_form() {
+        // A system that takes both forms for one file, as macOS does.
+        let mut files = Files {
+            files: vec![(DECOMPOSED, scene(1))],
+            reads: 0,
+        };
+        let mut index = DocumentIndex::new();
+        index.build(&[""], &mut files);
+        files.files = vec![(DECOMPOSED, scene(2)), (COMPOSED, scene(2))];
+        assert_eq!(
+            index.resolve(key(2), Some(COMPOSED), &mut files),
+            Ok(DECOMPOSED)
+        );
+        assert_eq!((index.len(), index.duplicates().count()), (1, 0));
+    }
+
+    #[test]
+    fn a_file_moved_since_the_build_is_found_at_its_new_place() {
+        let mut files = Files {
+            files: vec![("a.scene.toml", scene(1)), ("b.scene.toml", scene(2))],
+            reads: 0,
+        };
+        let mut index = DocumentIndex::new();
+        index.build(&[""], &mut files);
+        // Moved, and another file now at its old place.
+        files.files = vec![
+            ("a.scene.toml", scene(3)),
+            ("b.scene.toml", scene(2)),
+            ("far/a.scene.toml", scene(1)),
+        ];
+        assert_eq!(
+            index.resolve(key(1), None, &mut files),
+            Ok("far/a.scene.toml")
+        );
+        // Nothing moved: the header of the file found, no other.
+        let reads = files.reads;
+        assert_eq!(index.resolve(key(2), None, &mut files), Ok("b.scene.toml"));
+        assert_eq!(files.reads, reads + 1);
+        // Removed: not found, and the folders are not read again for it.
+        files.files.pop();
+        assert!(index.resolve(key(1), None, &mut files).is_err());
+        let reads = files.reads;
+        assert!(index.resolve(key(1), None, &mut files).is_err());
+        assert_eq!(files.reads, reads);
     }
 
     #[test]
