@@ -491,11 +491,8 @@ pub(crate) fn platform_set(
         ));
     }
     let file = platform_file(registry, platform, edits(change, false))?;
-    // A platform whose conditions do not hold on this machine fills no place: nothing to say.
-    let aim = registry
-        .posed_in(Source::Platform, Some(platform))
-        .map_or(Aim::Unplaced, Aim::Direct);
-    Ok(AuthorWork::new(service, vec![file]).writes(written, aim))
+    // Placed when the write ends: a platform whose conditions do not hold then fills no place.
+    Ok(AuthorWork::new(service, vec![file]).writes(written, Aim::Platform(platform)))
 }
 
 /// `setting.platform.clear`: values and limits removed from a platform file.
@@ -526,11 +523,8 @@ pub(crate) fn platform_clear(
     change.extend(limits.into_iter().map(|key| FileEdit::RemoveLimit { key }));
     let held = held_in(snapshot, &keys);
     let file = platform_file(registry, platform, edits(change, false))?;
-    // A platform whose conditions do not hold on this machine fills no place: nothing to say.
-    let aim = registry
-        .posed_in(Source::Platform, Some(platform))
-        .map_or(Aim::Unplaced, Aim::Cleared);
-    Ok(AuthorWork::new(service, vec![file]).writes(held, aim))
+    // Placed when the write ends: a platform whose conditions do not hold then fills no place.
+    Ok(AuthorWork::new(service, vec![file]).writes(held, Aim::PlatformCleared(platform)))
 }
 
 /// A condition on a fact, as a call gives it: the fact must be known.
@@ -1410,9 +1404,12 @@ pub(crate) fn save_to_file(
         (None, Some(place)) => all_projects_file(registry, place, change),
         (None, None) => project_file(registry, values(change, true))?,
     };
-    let aim = registry
-        .posed_in(source, platform)
-        .map_or(Aim::Unplaced, Aim::Direct);
+    let aim = match platform {
+        Some(platform) => Aim::Platform(platform),
+        None => registry
+            .posed_in(source, None)
+            .map_or(Aim::Unplaced, Aim::Direct),
+    };
     Ok(AuthorWork::new(service, vec![file])
         .writes(keys, aim)
         .then_clear_session(moved))

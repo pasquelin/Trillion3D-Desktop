@@ -1349,3 +1349,58 @@ fn a_clear_of_a_platform_that_does_not_hold_says_nothing() -> Outcome {
     );
     Ok(())
 }
+
+/// A write of a platform is placed as its platform stands when the write ends, never as it
+/// stood when it was called: a platform that comes to apply meanwhile is judged at its rank.
+/// Fault seen failing: the platform, not applying at the call, placed nothing, and the value
+/// written, masked by the platform above it, was said to be nothing.
+#[test]
+fn a_platform_write_is_placed_as_its_platform_stands_when_it_ends() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(FLOORED),
+        floored: true,
+        ..Start::default()
+    });
+    // `nearer` holds on any machine.
+    for (platform, conditions) in [
+        ("near", r#"[{"fact":"os","equals":"haiku"}]"#),
+        ("nearer", "[]"),
+    ] {
+        let created = host.run(
+            PlatformCreateCommand::NAME,
+            &format!(r#"{{"platform":"{platform}","conditions":{conditions}}}"#),
+        );
+        assert_eq!(created.status, Status::Done, "{created:?}");
+    }
+    let order = host.run(OrderSetCommand::NAME, r#"{"order":["near","nearer"]}"#);
+    assert_eq!(order.status, Status::Done, "{order:?}");
+    let simulated = host.run(
+        FactSimulateCommand::NAME,
+        r#"{"facts":[{"name":"os","value":"macos"}]}"#,
+    );
+    assert_eq!(simulated.status, Status::Done, "{simulated:?}");
+    let set = host.run(
+        PlatformSetCommand::NAME,
+        r#"{"platform":"nearer","name":"floor.least","value":"6"}"#,
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    // `near` applies on no machine of this kind when the write is called, and on this one
+    // when it ends: both apply then, `nearer` above it.
+    let write = host.call(
+        PlatformSetCommand::NAME,
+        r#"{"platform":"near","name":"floor.least","value":"7"}"#,
+    );
+    let both = host.call(
+        FactSimulateCommand::NAME,
+        r#"{"facts":[{"name":"os","value":"haiku"}]}"#,
+    );
+    let written = host.settled(write);
+    let simulated = host.settled(both);
+    assert_eq!(simulated.status, Status::Done, "{simulated:?}");
+    assert_eq!(written.status, Status::Done, "{written:?}");
+    assert!(
+        written.warnings.codes().contains(&codes::warnings::MASKED),
+        "{written:?}"
+    );
+    Ok(())
+}
