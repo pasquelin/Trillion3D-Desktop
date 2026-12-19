@@ -1084,6 +1084,33 @@ mod tests {
         Ok(())
     }
 
+    /// A scheduler without a pump nor a stop of its own — a tool, a start refused — writes the
+    /// stacks it keeps as it falls. Fault posed: no writing there → the stack lost.
+    #[test]
+    fn a_scheduler_that_falls_writes_its_stacks() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
+        // Another test of the program may be inside the hook of panics as the scheduler falls,
+        // which waits for nobody: another one then.
+        assert!(
+            until(|| {
+                let Ok(scheduler) = start_without_workers(&topology, Box::new(NativeThreads))
+                else {
+                    return false;
+                };
+                let shared = Arc::clone(&scheduler.shared);
+                shared.signals.keep_worker_stack(WorkerStack {
+                    place: 0,
+                    family: Some(Family::Frame),
+                    stack: std::backtrace::Backtrace::force_capture(),
+                });
+                drop(scheduler);
+                shared.signals.worker_stacks_left() == 0
+            }),
+            "the stack is lost"
+        );
+        Ok(())
+    }
+
     /// The last stacks of a stop: a thread stuck inside the hook holds them the limit at most,
     /// the stack then counted as left; the thread gone, they are written before the limit.
     #[test]

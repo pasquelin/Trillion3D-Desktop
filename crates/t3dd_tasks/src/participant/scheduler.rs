@@ -2497,6 +2497,9 @@ impl Drop for Scheduler {
         if !self.stop_waited.load(Ordering::Acquire) {
             self.stop_here();
         }
+        // The stacks of panics no host wrote: a tool without a pump, a start refused. Nothing is
+        // waited for here; none is left after the stop of an engine.
+        let _left = self.write_last_stacks(NanoDuration(0));
     }
 }
 
