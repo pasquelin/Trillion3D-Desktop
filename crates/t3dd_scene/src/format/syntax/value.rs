@@ -1173,6 +1173,8 @@ mod tests {
         assert!(notes < 10, "{notes} notes");
         tree.restore();
         assert_eq!(format!("{:?}", tree.nodes), before);
+        tree.set_key(ROOT, (0, 0));
+        assert!(tree.saved.changed.is_empty(), "nothing noted once undone");
         // The steps stand: nothing is noted any more.
         tree.save();
         tree.set_key(last, (0, 0));

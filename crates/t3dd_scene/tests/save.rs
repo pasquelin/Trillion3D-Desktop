@@ -3149,6 +3149,34 @@ fn shard_text(storage: &MemoryStorage, header: &StoragePath, shard: u32) -> Outc
     Ok(String::from_utf8(bytes_at(storage, &path)?)?)
 }
 
+/// The document of the 4 shards beside `header`, read anew, and what its reading says.
+fn read_in_shards(
+    storage: &MemoryStorage,
+    header: &StoragePath,
+    types: &FrozenTypes,
+) -> Outcome<(Document, ReadReport)> {
+    let header_bytes = bytes_at(storage, header)?;
+    let (mut text, mut files) = (SceneText::default(), Vec::new());
+    read_shards(
+        &mut StorageCalls::immediate(storage),
+        header,
+        4,
+        (&header_bytes, None),
+        &mut text,
+        &mut files,
+    )?;
+    let migrations = MigrationRegistry::new();
+    let mut document = Document::new();
+    let mut report = ReadReport::new();
+    document.read_scene_text(
+        &text,
+        &read_context(types, &migrations),
+        &mut RecordReader::new(),
+        &mut report,
+    )?;
+    Ok((document, report))
+}
+
 /// Renames an object of the shard `shard`, then saves.
 fn save_a_change_in(
     (document, state): (&mut Document, &mut SavedState),
@@ -3269,25 +3297,7 @@ fn a_broken_block_of_a_shard_is_said_at_its_line_of_its_file() -> Outcome {
         shard_text(&storage, &header, 1)?
     );
     put(&storage, &shard_path(&header, 1, 4)?, second.as_bytes())?;
-    let header_bytes = bytes_at(&storage, &header)?;
-    let (mut text, mut files) = (SceneText::default(), Vec::new());
-    read_shards(
-        &mut StorageCalls::immediate(&storage),
-        &header,
-        4,
-        (&header_bytes, None),
-        &mut text,
-        &mut files,
-    )?;
-    let migrations = MigrationRegistry::new();
-    let mut document = Document::new();
-    let mut report = ReadReport::new();
-    document.read_scene_text(
-        &text,
-        &read_context(&types, &migrations),
-        &mut RecordReader::new(),
-        &mut report,
-    )?;
+    let (_, report) = read_in_shards(&storage, &header, &types)?;
     let spot = report
         .remarks
         .of(t3dd_scene::format::codes::PARSE_FAILED)
@@ -3297,6 +3307,33 @@ fn a_broken_block_of_a_shard_is_said_at_its_line_of_its_file() -> Outcome {
     let before = second.split("id = = 1").next().unwrap_or_default();
     assert_eq!(spot.shard, Some(1));
     assert_eq!(spot.line, u32::try_from(before.matches('\n').count() + 1)?);
+    Ok(())
+}
+
+/// What a shard file holds outside any object is a part of it: changed alone, it makes its
+/// shard dirty, and no other.
+#[test]
+fn a_text_outside_any_object_changed_alone_makes_its_shard_dirty() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    saved_in_shards(&storage, &header, &types)?;
+    let whole = shard_text(&storage, &header, 1)?;
+    let mut stamps = Vec::new();
+    for added in ["", "# a note\n", "# another\n", "[[object]]\nid = = 1\n"] {
+        let text = format!("{whole}\n{added}");
+        put(&storage, &shard_path(&header, 1, 4)?, text.as_bytes())?;
+        let (document, _) = read_in_shards(&storage, &header, &types)?;
+        let mut of_document = Vec::new();
+        t3dd_scene::save::ShardStamp::of_files(&document, &[], &mut of_document);
+        let members: Vec<_> = of_document.iter().map(|stamp| stamp.members).collect();
+        assert!(!stamps.contains(&members), "{added:?} is a change");
+        if let Some(first) = stamps.first() {
+            let changed: Vec<usize> = (0..4).filter(|&at| members[at] != first[at]).collect();
+            assert_eq!(changed, [1], "its shard alone");
+        }
+        stamps.push(members);
+    }
     Ok(())
 }
 
