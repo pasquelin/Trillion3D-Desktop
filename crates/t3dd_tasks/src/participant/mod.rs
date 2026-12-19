@@ -482,6 +482,10 @@ pub(crate) struct ParticipantSlot {
     pub(crate) queues: [StealQueue<Hardware>; Band::COUNT],
     /// The inbox of an attached thread, one queue per band.
     pub(crate) inbox: AtomicRefCell<Option<Box<[BoundedQueue<u64>]>>>,
+    /// The number of the attachment whose inbox the place holds (`Shared::attachments`): written
+    /// before the inbox is put, read under a borrow of the inbox, so that a task bound to a
+    /// thread that left never reaches the thread attached to the place after it.
+    pub(crate) attachment: AtomicU64,
     /// What others read of it.
     pub(crate) state: CacheAligned<SlotState>,
     /// Its thread, to wake it.
@@ -514,6 +518,7 @@ impl ParticipantSlot {
         Self {
             queues: core::array::from_fn(|_| StealQueue::new(local_slots)),
             inbox: AtomicRefCell::new(None),
+            attachment: AtomicU64::new(0),
             state: CacheAligned(SlotState {
                 occupant: AtomicU8::new(Occupant::Free.byte()),
                 departure: AtomicU32::new(STAYING),
@@ -929,11 +934,20 @@ pub(crate) struct Shared {
     /// ended — counted free again when it found nothing — and never taken back: what the start
     /// waits for (amendments 56 and 62), a count that only grows, whatever they take after.
     pub(crate) waited_entered: AtomicU32,
+    /// The waited workers counted in `waited_entered` that left since, counted before they leave
+    /// the living (`waited_leaves`): those that came and still live are the difference.
+    pub(crate) waited_entered_gone: AtomicU32,
     /// Why no waited worker runs (`WaitedAbsence`, by its stored value).
     pub(crate) waited_absence: AtomicU8,
     /// The applications of the settings begun, the start the first (`begin_application`): each
     /// takes its number before it changes a class.
     pub(crate) applications: AtomicU64,
+    /// Held by an application of the settings from its first reading to its last write: two
+    /// applications led at once, from two clones of `SchedulerControl`, run one after the other
+    /// and never leave the settings of one with the workers of the other. Off the frame.
+    pub(crate) applying: Mutex<()>,
+    /// The attachments of threads made, each numbered by it (`ParticipantSlot::attachment`).
+    pub(crate) attachments: AtomicU64,
     /// The latest application whose classes a waited worker refused (`waited_class_refused`,
     /// `WaitedClasses::application`); 0: none. That application grows no waited worker: the one
     /// that refused still holds its place, and a new one is born at the next application; a

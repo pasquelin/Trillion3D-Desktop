@@ -608,11 +608,15 @@ pub(crate) fn waited_has_work(shared: &Shared) -> bool {
 /// its count among the free waited workers given back when it held one, a barrier, then the
 /// waited tokens read — as a take (T1, T2, T4) —: a token waits and a place is free, a waited
 /// worker free is woken, or, none free, a sleeper of service. A post that read it free woke
-/// nobody else.
-pub(crate) fn waited_leaves(shared: &Shared, counted_free: bool) {
+/// nobody else. One that `entered` its turns is counted gone from them before it leaves the
+/// living: a start that waits never counts it among those still alive that came.
+pub(crate) fn waited_leaves(shared: &Shared, counted_free: bool, entered: bool) {
     if counted_free {
         // `SeqCst`: the write a post reads at P4.
         shared.waited_free.fetch_sub(1, Ordering::SeqCst);
+    }
+    if entered {
+        shared.waited_entered_gone.fetch_add(1, Ordering::AcqRel);
     }
     shared.waited_live.fetch_sub(1, Ordering::AcqRel);
     fence(Ordering::SeqCst);

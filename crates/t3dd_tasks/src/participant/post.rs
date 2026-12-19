@@ -297,15 +297,26 @@ pub(crate) enum Inboxed {
     Gone,
 }
 
-/// Pushes `bits` in the inbox of band `band` of the attached thread of `place`.
-pub(crate) fn push_to_inbox(shared: &Shared, place: usize, bits: u64, band: Band) -> Inboxed {
-    let Some(inbox) = shared
-        .slots
-        .get(place)
-        .and_then(|slot| slot.inbox.try_borrow().ok())
-    else {
+/// Pushes `bits` in the inbox of band `band` of the attached thread of `place` — of its
+/// attachment `attachment` when one is given: another thread attached to the place since reads
+/// gone.
+pub(crate) fn push_to_inbox(
+    shared: &Shared,
+    place: usize,
+    attachment: Option<u64>,
+    bits: u64,
+    band: Band,
+) -> Inboxed {
+    let Some(slot) = shared.slots.get(place) else {
         return Inboxed::Gone;
     };
+    let Ok(inbox) = slot.inbox.try_borrow() else {
+        return Inboxed::Gone;
+    };
+    // Read under the borrow: the inbox is the one of that attachment, or of another thread.
+    if attachment.is_some_and(|attachment| slot.attachment.load(Ordering::Acquire) != attachment) {
+        return Inboxed::Gone;
+    }
     let Some(queue) = inbox.as_ref().and_then(|queues| queues.get(band.rank())) else {
         return Inboxed::Gone;
     };
@@ -400,7 +411,8 @@ pub(crate) fn post_fixed_outside(
     .map(drop)
 }
 
-/// Posts `task` in the inbox of the attached participant `place`, in `band`; wakes it.
+/// Posts `task` in the inbox of the attached participant `place` — of its attachment
+/// `attachment` when one is given —, in `band`; wakes it.
 ///
 /// # Errors
 ///
@@ -409,11 +421,13 @@ pub(crate) fn post_fixed_outside(
 pub(crate) fn post_to_inbox(
     shared: &Shared,
     place: usize,
+    attachment: Option<u64>,
     task: PooledTask,
     band: Band,
 ) -> Result<Posted, TaskError> {
     let posted = shared.pool.put(task).map_err(|_| TaskError::PoolFull)?;
-    let refused = match push_to_inbox(shared, place, TaskRef::pooled(posted.slot).to_bits(), band) {
+    let bits = TaskRef::pooled(posted.slot).to_bits();
+    let refused = match push_to_inbox(shared, place, attachment, bits, band) {
         Inboxed::Pushed => None,
         Inboxed::Full => Some(TaskError::InboxFull),
         Inboxed::Gone => Some(TaskError::BoundThreadGone),

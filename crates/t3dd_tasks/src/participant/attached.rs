@@ -49,15 +49,22 @@ pub enum AttachedRole {
     Participant(&'static str),
 }
 
-/// The place of an attached thread that runs tasks: the affinity of a node or of a task of
-/// fixed payload bound to it.
+/// The place of an attached thread that runs tasks, and the number of its attachment: the
+/// affinity of a node or of a task of fixed payload bound to it. A thread attached later to the
+/// same place has another number: what is bound to the one that left never reaches it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct AttachedId(pub(crate) usize);
+pub struct AttachedId {
+    /// Its place among the participants.
+    pub(crate) place: usize,
+    /// The number of its attachment (`Shared::attachments`), never 0: an `Option` of it takes
+    /// no more room.
+    pub(crate) attachment: NonZeroU64,
+}
 
 impl AttachedId {
     /// Its place among the participants.
     pub fn participant(self) -> ParticipantIndex {
-        ParticipantIndex(self.0)
+        ParticipantIndex(self.place)
     }
 }
 
@@ -94,6 +101,8 @@ pub struct AttachedThread {
     role: AttachedRole,
     /// Its place of participant (`Main`, `Participant`).
     place: Option<usize>,
+    /// The number of its attachment to that place (`Shared::attachments`); 0 without a place.
+    attachment: u64,
     /// Its place in the list of threads.
     thread_place: usize,
     /// Its listing is given back when it is dropped: all but the thread of the timekeeper, which
@@ -339,6 +348,7 @@ fn attach_enlisted(
         shared: Arc::clone(shared),
         role,
         place: None,
+        attachment: 0,
         thread_place,
         owns_listing,
         arena: None,
@@ -381,6 +391,10 @@ fn attach_enlisted(
         .ok()
         .and_then(NonZeroUsize::new)
         .unwrap_or(NonZeroUsize::MIN);
+    // Its number before its inbox: a poster that finds the inbox reads the number of the thread
+    // the inbox belongs to.
+    let attachment = shared.attachments.fetch_add(1, Ordering::AcqRel) + 1;
+    slot.attachment.store(attachment, Ordering::Release);
     // Both are written whatever a stale waker or poster reads at the same moment: the
     // write waits out its borrow, it is never skipped.
     put_cell(
@@ -409,6 +423,7 @@ fn attach_enlisted(
     // Its panics are captured by the switch of this scheduler (amendment 25 point 13).
     crate::diagnostics::capture_for_this_thread(Some(&shared.graphs.tunables.capture_backtrace));
     attached.place = Some(place);
+    attached.attachment = attachment;
     // A task it runs is told to a wait of another attachment of this thread.
     super::caller::note_attached(attached.spins_name, shared, place);
     // Its arena follows the policy of the scheduler, as a worker's does (amendment 26 point
@@ -555,7 +570,9 @@ impl AttachedThread {
 
     /// Its place of participant, when it runs tasks.
     pub fn id(&self) -> Option<AttachedId> {
-        self.place.map(AttachedId)
+        self.place
+            .zip(NonZeroU64::new(self.attachment))
+            .map(|(place, attachment)| AttachedId { place, attachment })
     }
 
     /// Takes the turns of spinning of its scheduler again when they moved since it took them

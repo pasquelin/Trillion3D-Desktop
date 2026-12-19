@@ -21,7 +21,7 @@ mod world;
 
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use t3dd_base::{
     ArgValue, EngineError, HostKind, HostProfile, KnownModule, NO_MODULES, SessionSeed, TrackId,
@@ -370,6 +370,8 @@ pub(crate) struct LocalEngine {
     main: TrackId,
     /// Whether the journal writes a file the stop closes.
     journal_file: Arc<AtomicBool>,
+    /// The limit of the waits of the stop, in nanoseconds, as the settings said it last.
+    stop_limit: Arc<AtomicU64>,
     /// When another thread closes the file of the journal (the main thread, once its loop left,
     /// amendment 46): the stop leaves it open and writes here whether the journal writes one.
     journal_closed_by: Option<Arc<AtomicBool>>,
@@ -554,11 +556,13 @@ impl LocalEngine {
         // A stop on a panic asked during this stop, after the end of the last run — a panic of a
         // worker read by the last look of the common end, once the scheduler stopped —: told by
         // `engine.stopped_on_panic` already, the exit fails for it too.
+        let limit = t3dd_base::NanoDuration(self.stop_limit.load(Ordering::Relaxed));
         if finish(
             scheduler,
             commands,
             &panics,
             sorter.as_mut(),
+            || limit,
             close_here,
             &mut report,
         ) {
@@ -755,6 +759,47 @@ mod tests {
             [(true, ExitCause::StoppedOnPanic), (true, ExitCause::Asked)],
             "each run ends on its own stop"
         );
+    }
+
+    /// A host with a conductor: an image holds the stack of a panic at a pass of the pump, and
+    /// nothing asks the pump again; the stop writes the stack. Fault posed: no last writing at
+    /// the stop → no stack told.
+    #[test]
+    fn the_stop_writes_a_stack_an_image_held() {
+        use crate::engine_commands::{a_worker_panics, wait_until};
+        use crate::tasks::upkeep::{post_pump, pump_posted};
+        use t3dd_journal::test_support::{messages_after, settle};
+        let _alone = ONE_AT_A_TIME.locked();
+        let folder = TestFolder::new("t3dd-last-stacks");
+        let mut launch = launch_in(folder.path(), None);
+        launch
+            .arguments
+            .push(String::from("--set=task.panic.on_system=stop"));
+        let engine = engine_of(&launch);
+        settle();
+        let before = messages_after(0, None).1.last;
+        let stacks = || {
+            settle();
+            messages_after(before, Some(t3dd_tasks::CHANNEL))
+                .0
+                .iter()
+                .filter(|told| told.starts_with("the stack of the panic caught by the worker"))
+                .count()
+        };
+        let Some(running) = engine.running.as_ref() else {
+            panic!("the engine runs");
+        };
+        let scheduler = std::sync::Arc::clone(&running.scheduler);
+        scheduler.open_frame_run();
+        a_worker_panics(&scheduler, BOUND);
+        wait_until(|| !pump_posted(), "the pump is free", BOUND);
+        assert!(post_pump(&scheduler), "the pump is posted");
+        wait_until(|| !pump_posted(), "the pump passes", BOUND);
+        assert_eq!(stacks(), 0, "written while the image runs");
+        scheduler.close_frame_run();
+        drop(scheduler);
+        let _report = engine.stop();
+        assert!(stacks() > 0, "the stack is lost");
     }
 
     /// Fixed (test): the cycles of the conductor played before the stop is asked.

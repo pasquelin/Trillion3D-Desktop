@@ -1708,6 +1708,75 @@ fn a_thread_gone_between_runs_fails_its_bound_node() {
     });
 }
 
+/// A node bound to a thread that left between two runs, its place taken since by another
+/// attached thread that pumps: the node never goes to that thread, it fails as gone.
+#[test]
+fn a_node_bound_to_a_thread_gone_never_goes_to_the_next_thread_of_its_place() {
+    within(|| {
+        let mut harness = Harness::new(&config(2), &one_level(4));
+        let scheduler = &harness.scheduler;
+        let me = &mut harness.me;
+        std::thread::scope(|scope| {
+            let (id, leave, gone) = attach_elsewhere(scheduler, scope);
+            let ran = counter();
+            let runs = Arc::clone(&ran);
+            let mut bound = par("bound", 1, move |_, _| {
+                runs.fetch_add(1, Ordering::AcqRel);
+            });
+            bound.affinity = Some(id);
+            let slot = reserved_slot(scheduler);
+            installed(
+                scheduler,
+                slot,
+                GraphSpec::new(
+                    "test",
+                    vec![bound, excl("end", |_, _| ExclusiveOutcome::Finish)],
+                ),
+            );
+            let _ = leave.send(());
+            let _ = gone.recv();
+            // Another thread takes the place, and pumps until told to leave.
+            let (place_sender, place) = std::sync::mpsc::channel();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stopped = Arc::clone(&stop);
+            scope.spawn(move || {
+                let mut next = match scheduler.attach_current_thread(
+                    AttachedRole::Participant("next"),
+                    CoreOccupancy::Sleeping,
+                ) {
+                    Ok(next) => next,
+                    Err(error) => panic!("not attached: {error}"),
+                };
+                let _ = place_sender.send(next.id());
+                while !stopped.load(Ordering::Acquire) {
+                    let _ = next.pump(NanoDuration(100_000));
+                }
+            });
+            let Ok(Some(next)) = place.recv() else {
+                panic!("the next thread runs no task");
+            };
+            assert_eq!(next.participant(), id.participant(), "another place taken");
+            assert_ne!(next, id);
+            let ticket = launch(me, slot, Band::Frame);
+            let outcome = me.wait(ticket);
+            stop.store(true, Ordering::Release);
+            assert_eq!(
+                outcome,
+                Ok(RunWait::Finished(RunOutcome::Failed {
+                    node: "bound",
+                    origin: NodeOrigin::System,
+                    code: graph_codes::BOUND_THREAD_GONE
+                }))
+            );
+            assert_eq!(
+                ran.load(Ordering::Acquire),
+                0,
+                "the next thread ran the node"
+            );
+        });
+    });
+}
+
 #[test]
 fn a_thread_gone_with_its_bound_node_in_its_inbox_fails_it() {
     within(|| {

@@ -194,6 +194,14 @@ pub struct Scheduler {
     pub(crate) shared: Arc<Shared>,
     /// Whether the stop is written: swapped once, by the first stop.
     stopped: AtomicBool,
+    /// Whether a stop waited for the workers, on a thread that may block: until one did, the
+    /// drop of the scheduler stops it again, and waits — a stop asked from a task waited for
+    /// nobody, and the host that drops the scheduler after it never finds workers still at work.
+    stop_waited: AtomicBool,
+    /// Whether the host wrote the last stacks of panics and was given the count of those left
+    /// (`write_last_stacks`): the drop then neither writes nor tells them again, the file of the
+    /// journal closed maybe.
+    pub(crate) last_stacks_written: AtomicBool,
 }
 
 /// A handle on the shared state of a scheduler that applies new settings or a new topology,
@@ -597,6 +605,9 @@ impl SchedulerControl {
         config: &SchedulerConfig,
         topology: &CpuTopology,
     ) -> Result<ApplyReport, TaskError> {
+        // One application at a time: the counts read, the workers made or asked to leave and
+        // the settings written all belong to the same one.
+        let _applying = self.shared.applying.locked();
         if self.shared.stopping.load(Ordering::Acquire) {
             return Err(TaskError::Stopping);
         }
@@ -1047,9 +1058,9 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved, appl
     // The class of the waited workers: each poses it again at its next wake, as the workers of
     // the two families at their rest (amendment 42 point 10). Written whole with the class of
     // the service and the number of this application, in one word: a waited worker that refuses
-    // them names the application that wrote them (amendment 58). Not written when a later
-    // application wrote the word already — two applied at once —, nor when the two classes are
-    // those held: the number stays that of the application that wrote them, so a refusal never
+    // them names the application that wrote them (amendment 58). Never written over the
+    // word of a later application — applications run one after the other (`Shared::applying`),
+    // each number above the one before —, nor when the two classes are those held: the number stays that of the application that wrote them, so a refusal never
     // names one that changed no class, whose epoch did not move. The word of the start, never
     // written (number 0), is always replaced.
     let waited = super::WaitedClasses {
@@ -1347,15 +1358,25 @@ fn wait_for_service_workers(shared: &Shared, count: u32) -> Option<Nanos> {
 }
 
 /// Once the gate is open, the start waits until its `count` waited workers came into their turns
-/// — counted once each, a count that never goes down (`waited_entered`) —, or left: those still
-/// alive at most (`waited_live`); in what is left of the bound of the wait begun at `started`
+/// — counted once each, a count that never goes down (`waited_entered`), less those of them that
+/// left since (`waited_entered_gone`) —, or left: those still alive at most (`waited_live`); a
+/// worker that came then left never stands for one that has not come yet. In what is left of
+/// the bound of the wait begun at `started`
 /// (`ordonnanceur.md` amendment 56, which precises amendment 53). The first work a person waits
 /// for — the preparations of the launch — then finds a waited worker in its turns. Past the
 /// bound, the start goes on and says so once to the journal; a waited worker that left is no
 /// reason to say anything.
 fn wait_for_waited_workers(shared: &Shared, count: u32, started: Nanos) {
     let wanted = || count.min(shared.waited_live.load(Ordering::Acquire));
-    let came = || shared.waited_entered.load(Ordering::Acquire) >= wanted();
+    // The living read first, then those gone, then those that came: one that leaves counted
+    // itself gone before it left the living, and came before it went, so a worker seen gone
+    // from the living is seen gone from those that came too.
+    let came = || {
+        let wanted = wanted();
+        let gone = shared.waited_entered_gone.load(Ordering::Acquire);
+        let entered = shared.waited_entered.load(Ordering::Acquire);
+        entered.saturating_sub(gone) >= wanted
+    };
     if count == 0 || wait_within_start_bound(shared, started, came) {
         return;
     }
@@ -1620,7 +1641,7 @@ impl Scheduler {
             throttle: Throttle::new(config.throttle, places),
             perf_hint: {
                 let session = BoundedQueue::new(NonZeroUsize::MIN);
-                let _ = session.push(PerfHintSession::empty());
+                let _ = session.push(PerfHintSession::empty(workers));
                 session
             },
             perf_hint_inbox: BoundedQueue::new(perf_hint_slots),
@@ -1641,8 +1662,11 @@ impl Scheduler {
             waited_live: AtomicU32::new(0),
             waited_running: CacheAligned(AtomicU32::new(0)),
             waited_entered: AtomicU32::new(0),
+            waited_entered_gone: AtomicU32::new(0),
             waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked.byte()),
             applications: AtomicU64::new(0),
+            applying: Mutex::new(()),
+            attachments: AtomicU64::new(0),
             waited_refused_in: AtomicU64::new(0),
             waited_growth_waits: AtomicBool::new(false),
             waited_growth_said: AtomicBool::new(false),
@@ -1702,6 +1726,8 @@ impl Scheduler {
         let scheduler = Scheduler {
             shared,
             stopped: AtomicBool::new(false),
+            stop_waited: AtomicBool::new(false),
+            last_stacks_written: AtomicBool::new(false),
         };
         for (family, size) in [
             (Family::Frame, counts.frame),
@@ -2042,7 +2068,8 @@ impl Scheduler {
     ) -> Result<(), TaskError> {
         post_to_inbox(
             &self.shared,
-            to.0,
+            to.place,
+            Some(to.attachment.get()),
             PooledTask::Fixed { kind, payload },
             band,
         )
@@ -2317,8 +2344,9 @@ impl Scheduler {
     /// the stop — again, if another thread wrote it — then, when this thread may wait, wakes the
     /// workers and waits as `stop` does, even when another thread that did not wait wrote the
     /// stop before; then drops what the stop drops. One thread waits at a time: a second call
-    /// during a wait returns its report at once. The drop of the scheduler after it has nothing
-    /// left to do.
+    /// during a wait returns its report at once. The drop of the scheduler after a stop that
+    /// waited has nothing left to do; after one that could not wait — from a task or a worker —,
+    /// it stops again, and waits when its thread may block.
     pub fn stop_here(&self) -> StopReport {
         let shared = &self.shared;
         // The stop never waits for itself: inside a task or on a worker, it waits for nobody,
@@ -2367,6 +2395,7 @@ impl Scheduler {
             // The thread of the timekeeper too, woken by the stop: until its last act, its place
             // given back and its listing with it (amendment 38).
             wait_for_workers(shared, &mut left);
+            self.stop_waited.store(true, Ordering::Release);
             crate::preparation::after_stop();
             // Its wait ended, the stop frees here, on its own thread, the bodies retired the
             // task of retirement had not freed yet (amendment 36 point 1 (a)).
@@ -2468,9 +2497,24 @@ fn holds_worker(slot: &ParticipantSlot) -> bool {
 
 impl Drop for Scheduler {
     fn drop(&mut self) {
-        // A stop already written (`stop`, `stop_here`) left nothing to do.
-        if !self.stopped.load(Ordering::Acquire) {
+        // A stop that waited (`stop`, `stop_here`) left nothing to do; one that could not wait —
+        // asked from a task or a worker — leaves the wait to this drop, when it may block.
+        if !self.stop_waited.load(Ordering::Acquire) {
             self.stop_here();
+        }
+        // The stacks of panics no host wrote: a tool without a pump, a start refused. Nothing is
+        // waited for here: those a thread inside the hook of panics holds are lost, and told.
+        if self.last_stacks_written.load(Ordering::Acquire) {
+            return;
+        }
+        let left = self.write_last_stacks(NanoDuration(0));
+        if left > 0 {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "{} stacks of panics are lost with their scheduler: another panic was under way as it fell",
+                left
+            );
         }
     }
 }
@@ -2541,7 +2585,10 @@ mod tests {
     use t3dd_base::test_support::{Lift, held_until};
     use t3dd_topology::ThreadClass;
 
-    use super::{AttachedThread, Scheduler, look_at_workers, perf_hint_wake_at, searchers_of};
+    use super::{
+        AttachedThread, Scheduler, look_at_workers, perf_hint_wake_at, searchers_of,
+        workers_in_place,
+    };
     use crate::fixed::{TaskKind, TaskPayload, TaskTraits};
     use crate::participant::test_waits::until;
     use crate::participant::{
@@ -3260,6 +3307,58 @@ mod tests {
         }
     }
 
+    /// A sink that counts its openings and panics as it closes.
+    struct PanicsAtClose(Arc<AtomicU64>);
+
+    impl PerfHintSink for PanicsAtClose {
+        fn open(&mut self, _threads: &[OsThreadId], _target_ns: u64) -> PerfHintState {
+            self.0.fetch_add(1, Ordering::AcqRel);
+            PerfHintState::Active
+        }
+
+        fn report_actual(&mut self, _work_ns: u64) {}
+
+        fn set_target(&mut self, _target_ns: u64) {}
+
+        fn close(&mut self) {
+            panic!("test: the sink panics as it closes");
+        }
+    }
+
+    /// A sink of the application whose `close` panicked as `task.perf_hint` turned off falls,
+    /// as a sink replaced does: turned on again, the setting never opens it in a state nobody
+    /// knows. Without a worker of service, the test serves the session in place of the attached
+    /// participant.
+    #[test]
+    fn a_sink_whose_close_panicked_is_never_opened_again() -> Result<(), TaskError> {
+        let mut config = SchedulerConfig::for_tests(0, 0);
+        config.initial_frame_period = Some(IMAGE_PERIOD);
+        config.perf_hint = true;
+        let (scheduler, topology) = started_with_provider(&config, Box::new(NativeThreads));
+        let shared = &scheduler.shared;
+        let serve = || {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                super::super::perf_hint::serve_perf_hint(shared);
+            }))
+        };
+        let opened = Arc::new(AtomicU64::new(0));
+        scheduler.set_perf_hint(Box::new(PanicsAtClose(Arc::clone(&opened))));
+        assert!(serve().is_ok());
+        assert_eq!(opened.load(Ordering::Acquire), 1);
+        config.perf_hint = false;
+        scheduler.apply(&config, &topology)?;
+        assert!(serve().is_err(), "the sink did not panic as it closed");
+        config.perf_hint = true;
+        scheduler.apply(&config, &topology)?;
+        assert!(serve().is_ok());
+        assert_eq!(
+            opened.load(Ordering::Acquire),
+            1,
+            "the sink whose close panicked was opened again"
+        );
+        Ok(())
+    }
+
     /// A scheduler of `config` with one worker of service, on four fast cores, and the place
     /// of that worker.
     fn one_worker_of_service(config: SchedulerConfig) -> (Scheduler, usize) {
@@ -3765,6 +3864,102 @@ mod tests {
         fn caller_may_block(&self) -> bool {
             true
         }
+    }
+
+    /// Fixed (test): the bound of the wait of a start for its workers, short.
+    const SHORT_START_WAIT: NanoDuration = NanoDuration(20_000_000);
+
+    /// The start waits for two waited workers: one came into its turns then left, the other,
+    /// alive, has not come yet — the one that left never stands for it, and the start waits to
+    /// its bound.
+    #[test]
+    fn a_waited_worker_that_came_then_left_never_stands_for_another() {
+        let mut config = SchedulerConfig::for_tests(0, 0);
+        config.service_start_wait = SHORT_START_WAIT;
+        let scheduler = crate::test_support::threadless_on(&config, &one_level_machine(1));
+        let shared = &scheduler.shared;
+        // Two were alive; the first came, then left.
+        shared.waited_live.store(2, Ordering::Release);
+        shared.waited_entered.store(1, Ordering::Release);
+        shared.waited_entered_gone.store(1, Ordering::Release);
+        shared.waited_live.store(1, Ordering::Release);
+        let started = shared.clock.now();
+        super::wait_for_waited_workers(shared, 2, started);
+        assert!(
+            shared.clock.now().saturating_since(started) >= SHORT_START_WAIT,
+            "the start went on before the waited worker alive came"
+        );
+    }
+
+    /// A provider that runs every thread but drops the body of the pinger of the calibration
+    /// of the wake without running it.
+    struct DropsThePinger;
+
+    impl ThreadProvider for DropsThePinger {
+        fn spawn(
+            &self,
+            name: &str,
+            stack_bytes: usize,
+            body: Box<dyn FnOnce() + Send>,
+        ) -> Result<(), TaskError> {
+            if name == crate::sleep::WAKE_CALIBRATION_THREADS[0] {
+                drop(body);
+                return Ok(());
+            }
+            NativeThreads.spawn(name, stack_bytes, body)
+        }
+
+        fn max_threads(&self) -> u32 {
+            NativeThreads.max_threads()
+        }
+
+        fn caller_may_block(&self) -> bool {
+            true
+        }
+    }
+
+    /// A provider that accepts the body of the pinger of the calibration of the wake, then drops
+    /// it unrun: the ponger is told the calibration is done, ends, and the start returns.
+    #[test]
+    fn a_pinger_dropped_unrun_never_holds_the_start() {
+        let mut config = SchedulerConfig::for_tests(0, 0);
+        config.spin_round_trips = config.spin_round_trips.max(1);
+        let topology = one_level_machine(TEST_CORES);
+        let started = Arc::new(AtomicBool::new(false));
+        let done = Arc::clone(&started);
+        let _starting = std::thread::spawn(move || {
+            let scheduler = Scheduler::start_with(&config, &topology, Box::new(DropsThePinger));
+            done.store(true, Ordering::Release);
+            drop(scheduler);
+        });
+        assert!(
+            until(|| started.load(Ordering::Acquire)),
+            "the start waits for a ponger nobody ends"
+        );
+    }
+
+    /// A stop asked from a task waits for nobody; the drop of the scheduler after it, on a
+    /// thread that may block, stops it again and waits: a host that asked the stop from a task
+    /// never drops a scheduler whose workers still run.
+    #[test]
+    fn a_drop_after_a_stop_from_a_task_waits_for_the_workers() {
+        let config = SchedulerConfig::for_tests(1, 0);
+        let (scheduler, _) = started_with_provider(&config, Box::new(NativeThreads));
+        let shared = Arc::clone(&scheduler.shared);
+        let before = super::STOPS_THAT_WAITED.with(core::cell::Cell::get);
+        let _ = crate::participant::caller::unmarked_task(|| scheduler.stop_here());
+        assert_eq!(
+            super::STOPS_THAT_WAITED.with(core::cell::Cell::get),
+            before,
+            "a stop from a task waited"
+        );
+        drop(scheduler);
+        assert_eq!(
+            super::STOPS_THAT_WAITED.with(core::cell::Cell::get) - before,
+            1,
+            "the drop after a stop from a task did not wait"
+        );
+        assert_eq!(workers_in_place(&shared), 0, "a worker still runs");
     }
 
     /// A start whose family fails to grow takes its own wait off before it returns its error:

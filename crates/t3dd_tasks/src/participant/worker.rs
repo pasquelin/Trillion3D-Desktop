@@ -771,7 +771,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         gives_back_and_leaves(
             shared,
             &start,
-            (&mut marks, false),
+            (&mut marks, false, false),
             &mut stage.graphs,
             &mut life,
         );
@@ -826,7 +826,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             gives_back_and_leaves(
                 shared,
                 &start,
-                (&mut turns.marks, turns.waited_free),
+                (&mut turns.marks, turns.waited_free, turns.waited_entered),
                 &mut stage.graphs,
                 &mut turns.life,
             );
@@ -846,7 +846,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     gives_back_and_leaves(
         shared,
         &start,
-        (&mut turns.marks, turns.waited_free),
+        (&mut turns.marks, turns.waited_free, turns.waited_entered),
         &mut stage.graphs,
         &mut turns.life,
     );
@@ -952,18 +952,18 @@ impl Marks {
 /// The way out of a worker, ordinary or after a panic not taken up: its count of search given
 /// back, by the rule of a worker that leaves, its role of keeper of time handed over — for a
 /// waited worker, its count among the free waited workers given back, `waited_free` saying
-/// whether it held one, by the rule of a waited worker that leaves —, its cache of the graphs
-/// said clean, then its place given back.
+/// whether it held one, `waited_entered` whether it came into its turns, by the rule of a waited
+/// worker that leaves —, its cache of the graphs said clean, then its place given back.
 fn gives_back_and_leaves(
     shared: &Shared,
     start: &WorkerStart,
-    (marks, waited_free): (&mut Marks, bool),
+    (marks, waited_free, waited_entered): (&mut Marks, bool, bool),
     graphs: &mut crate::graph::GraphCache,
     life: &mut Life<'_>,
 ) {
     let (place, family) = (start.place, start.family);
     if start.waited {
-        waited_leaves(shared, waited_free);
+        waited_leaves(shared, waited_free, waited_entered);
         shared.graphs.at_rest(shared, place, graphs, true);
         leave(shared, place, start.thread_place, life);
         return;
@@ -1584,7 +1584,7 @@ fn leaves_rest_into_stop(shared: &Shared, slot: &super::ParticipantSlot) -> bool
 fn leaves_having_run_nothing(shared: &Shared, start: &WorkerStart, life: &mut Life<'_>) {
     rests(shared, &shared.slots[start.place], start.place, life);
     if start.waited {
-        waited_leaves(shared, false);
+        waited_leaves(shared, false, false);
     }
     leave(shared, start.place, start.thread_place, life);
 }
@@ -5370,14 +5370,12 @@ mod waited_tests {
         Ok(())
     }
 
-    /// Two applications whose words are written out of their order: the first, held between its
-    /// number and its write of the classes, never writes over the word the second wrote
-    /// meanwhile — a waited worker would else refuse the classes of the first in place of those
-    /// of the second —, and, its word not written, moves no epoch of the class (amendment 58
-    /// point 3).
+    /// Two applications led at once, from two handles, run one after the other: the second,
+    /// begun while the first is held between its number and its write of the classes, takes no
+    /// number and writes no word before the first ended; then its word stays — a waited worker
+    /// never compares itself to the classes of one with the settings of the other.
     #[test]
-    fn an_earlier_application_never_writes_over_the_classes_of_a_later_one() -> Result<(), TaskError>
-    {
+    fn two_applications_led_at_once_run_one_after_the_other() -> Result<(), TaskError> {
         let (scheduler, mut config, topology) = waited_scheduler(1, |_| {})?;
         let shared = &scheduler.shared;
         let hooks = &shared.waited_test;
@@ -5386,18 +5384,20 @@ mod waited_tests {
         let hold_before_tune_raised = Lift::holding(&hooks.hold_before_tune);
         // The first keeps the classes of the start; held before it writes them.
         let applying = apply_aside(&scheduler, config, &topology, &hooks.held_before_tune);
-        // The second changes the class of the waited workers, and writes its word whole.
+        // The second changes the class of the waited workers, led from another handle.
         config.waited_class = ThreadClass::Standard;
-        scheduler.apply(&config, &topology)?;
-        let second = shared.tunables.waited_classes();
-        assert_eq!(second.application, first + 1);
-        assert_eq!(second.waited, ThreadClass::Standard);
-        let epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
+        let control = scheduler.control();
+        let given = topology.clone();
+        let second = std::thread::spawn(move || control.apply(&config, &given).map(drop));
+        // The first holds the applications: the second waits, its number not taken.
+        assert!(shared.applying.try_lock().is_err());
+        assert_eq!(shared.applications.load(Ordering::Acquire), first);
         drop(hold_before_tune_raised);
         assert_applied(applying);
-        assert_eq!(shared.tunables.waited_classes(), second);
-        // Its word not written, no class changed: the epoch stays, no waited worker is woken.
-        assert_eq!(shared.tunables.class_epoch.load(Ordering::Acquire), epoch);
+        assert_applied(second);
+        let classes = shared.tunables.waited_classes();
+        assert_eq!(classes.application, first + 1);
+        assert_eq!(classes.waited, ThreadClass::Standard);
         Ok(())
     }
 

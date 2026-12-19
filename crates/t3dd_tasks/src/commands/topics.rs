@@ -28,8 +28,8 @@ use super::declared::{
 use t3dd_collections::name_head;
 
 use crate::diagnostics::{Signal, panic_kind_parts, version_bits, wide, word_node};
-use crate::graph::SuspendedSystem;
-use crate::participant::{Scheduler, ThrottleReading, put_cell};
+use crate::graph::{NodeState, SuspendedSystem};
+use crate::participant::{Scheduler, Shared, ThrottleReading, put_cell};
 use crate::priming::PrimingEnd;
 
 /// The words of `task.system_resumed` for `system`.
@@ -223,14 +223,13 @@ impl TaskEvents {
     /// emitted.
     pub fn observe(&mut self, registry: &Registry, scheduler: &Scheduler) -> u32 {
         let shared = &scheduler.shared;
-        // The stacks are resolved only where no image and no run of a graph is in flight: the
-        // standard library takes for it the lock its capture takes, and a worker that panics
-        // never waits behind it (amendment 25 point 15). Seen only once every one is written.
+        // The stacks are resolved only where no image and no run of a frame band is in flight:
+        // the standard library takes for it the lock its capture takes. A run of the background
+        // does not delay them: a worker of service that panics meanwhile waits for one stack at
+        // most (amendment 25 point 15). Seen only once every one is written.
         let kept = shared.signals.stacks_kept();
         if kept != self.stacks_seen
-            && !shared.frame_in_flight()
-            && !shared.graphs.any_run_in_flight()
-            && write_panic_stacks(scheduler)
+            && write_panic_stacks(scheduler, || stacks_may_resolve(shared)) == StacksLeft::None
         {
             self.stacks_seen = kept;
         }
@@ -324,41 +323,136 @@ fn priming_words(
     }
 }
 
+/// What a writing of the stacks of panics left.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StacksLeft {
+    /// Every stack kept was written.
+    None,
+    /// A stack was refused: it stays where it is kept, and those after it.
+    Refused,
+    /// An installation held a body, whose stacks were not read.
+    BodyHeld,
+}
+
+/// Whether the pump may resolve one more stack now: no image nor run of a frame band in flight,
+/// and no thread inside the hook of panics, which takes the same lock.
+fn stacks_may_resolve(shared: &Shared) -> bool {
+    !shared.frame_in_flight() && !crate::diagnostics::panic_in_the_hook()
+}
+
+impl Scheduler {
+    /// Writes to the journal the stacks of panics that still wait, once the scheduler stopped
+    /// (`stop_here`): no service point comes any more. No image holds them now; a thread inside
+    /// the hook of panics still goes first, waited for `limit` at most in all, so that a thread
+    /// stuck there never holds the stop. The journal is drained before each stack, so that a
+    /// ring never has to hold them all. The stacks left past `limit`, for the caller to tell: 0
+    /// in an ordinary stop. The drop of the scheduler, after it, writes and tells none of them.
+    pub fn write_last_stacks(&self, limit: t3dd_base::NanoDuration) -> usize {
+        let clock = &self.shared.clock;
+        let due = clock.now().saturating_add(limit);
+        self.last_stacks_written.store(true, Ordering::Release);
+        loop {
+            let left = write_panic_stacks(self, || {
+                let _drained = t3dd_journal::drain();
+                !crate::diagnostics::panic_in_the_hook()
+            });
+            let wait = due.saturating_since(clock.now());
+            if left == StacksLeft::None {
+                return 0;
+            }
+            if wait.0 == 0 {
+                return stacks_left(self);
+            }
+            match left {
+                StacksLeft::Refused => {
+                    crate::diagnostics::wait_out_the_hook(core::time::Duration::from_nanos(wait.0));
+                }
+                // Held for a swap of pointer only.
+                _ => std::thread::yield_now(),
+            }
+        }
+    }
+}
+
+/// The stacks of panics kept and not written, those of a body held left out.
+fn stacks_left(scheduler: &Scheduler) -> usize {
+    let shared = &scheduler.shared;
+    let mut left = shared.signals.worker_stacks_left() + shared.graphs.kept_stacks_left();
+    shared.graphs.each_body(|_, _, body| {
+        left += body
+            .state
+            .iter()
+            .filter(|state| keeps_a_stack(state))
+            .count();
+    });
+    left
+}
+
+/// Whether the node of `state` keeps a stack. Its cell held is being written by a node that
+/// panics, which counts its stack after.
+fn keeps_a_stack(state: &NodeState) -> bool {
+    state.stack.try_borrow().is_ok_and(|stack| stack.is_some())
+}
+
 /// Writes to the journal the stacks of panics the nodes keep, and lets them go: each line of
 /// a stack a record, after the line of its panic. The symbols are resolved here, at the
 /// service point, off the frame; only when a stack was kept since the last call.
-/// Whether every body was read: a body an installation held is read at the next call.
-fn write_panic_stacks(scheduler: &Scheduler) -> bool {
-    // The stacks of the panics the frontier of a worker caught; their list given back empty,
-    // its room kept.
+/// `may_resolve` is asked before each stack, one resolution and one take of the lock of the
+/// standard library each: once it refuses, the stacks left stay where they are kept.
+/// What it left is read at the next call: nothing wakes the host for it, so that a task that
+/// panics at each pass never keeps it out of its rest.
+fn write_panic_stacks(scheduler: &Scheduler, mut may_resolve: impl FnMut() -> bool) -> StacksLeft {
+    // The stacks of the panics the frontier of a worker caught; no more than there are now, so
+    // that workers that panic without end never keep the pump.
     let signals = &scheduler.shared.signals;
-    if let Some(taken) = signals.take_worker_stacks() {
-        for kept in &taken {
-            for line in kept.stack.to_string().lines() {
-                t3dd_journal::journal!(
-                    error,
-                    crate::CHANNEL,
-                    "the stack of the panic caught by the worker {} of the family {}: {}",
-                    kept.place,
-                    crate::diagnostics::family_name(kept.family),
-                    line
-                );
-            }
+    for _ in 0..signals.worker_stacks_left() {
+        if !may_resolve() {
+            return StacksLeft::Refused;
         }
-        signals.give_back_worker_stacks(taken);
+        let Some(kept) = signals.take_worker_stack() else {
+            break;
+        };
+        for line in kept.stack.to_string().lines() {
+            t3dd_journal::journal!(
+                error,
+                crate::CHANNEL,
+                "the stack of the panic caught by the worker {} of the family {}: {}",
+                kept.place,
+                crate::diagnostics::family_name(kept.family),
+                line
+            );
+        }
     }
     let graphs = &scheduler.shared.graphs;
     // The stacks of the bodies replaced since, kept by the table.
-    for kept in graphs.take_kept_stacks() {
+    for _ in 0..graphs.kept_stacks_left() {
+        if !may_resolve() {
+            return StacksLeft::Refused;
+        }
+        let Some(kept) = graphs.take_kept_stack() else {
+            break;
+        };
         write_stack(kept.node, &kept.stack);
     }
-    graphs.each_body(|_, _, body| {
+    let mut refused = false;
+    let bodies_read = graphs.each_body(|_, _, body| {
         for (spec, state) in body.nodes.iter().zip(body.state.iter()) {
-            if let Some(stack) = put_cell(&state.stack, None) {
+            if refused || !keeps_a_stack(state) {
+                continue;
+            }
+            refused = !may_resolve();
+            if !refused && let Some(stack) = put_cell(&state.stack, None) {
                 write_stack(spec.name, &stack);
             }
         }
-    })
+    });
+    if refused {
+        StacksLeft::Refused
+    } else if bodies_read {
+        StacksLeft::None
+    } else {
+        StacksLeft::BodyHeld
+    }
 }
 
 /// Writes `stack`, of the panic of `node`, one line per record, its symbols resolved here.
@@ -576,12 +670,15 @@ mod tests {
     use t3dd_base::sync::MutexThroughPoison;
 
     use super::{
-        StateTopic, WORKER_PANIC_COUNT, WORKER_PANIC_HEAD, WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE,
-        state_words,
+        StacksLeft, StateTopic, WORKER_PANIC_COUNT, WORKER_PANIC_HEAD, WORKER_PANIC_ORIGIN,
+        WORKER_PANIC_PLACE, state_words,
     };
-    use crate::diagnostics::{HostWake, PanicSource, Signal};
-    use crate::participant::{Family, Scheduler, TaskError};
-    use crate::test_support::start_without_workers;
+    use crate::diagnostics::{HostWake, PanicInTheHook, PanicSource, Signal, WorkerStack};
+    use crate::fixed::TaskTraits;
+    use crate::graph::{GraphSpec, NodeKind, NodeSpec};
+    use crate::participant::{Family, Scheduler, SchedulerConfig, TaskError, put_cell, until};
+    use crate::queue::Band;
+    use crate::test_support::{AlwaysPanics, installed, reserved_slot, start_without_workers};
     use crate::threads::NativeThreads;
     use t3dd_collections::name_head;
     use t3dd_topology::CpuTopology;
@@ -824,6 +921,288 @@ mod tests {
             None,
             "read once; the panic under suspend never read as one that stops the engine"
         );
+        Ok(())
+    }
+
+    /// Two stacks wait: the pump asks before each, writes one per answer, and leaves the other
+    /// in its place once refused — one resolution at most between two looks —; the next call
+    /// writes it.
+    #[test]
+    fn the_pump_asks_before_each_stack() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
+        let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
+        let signals = &scheduler.shared.signals;
+        for place in 0..2 {
+            signals.keep_worker_stack(WorkerStack {
+                place,
+                family: Some(Family::Service),
+                stack: std::backtrace::Backtrace::force_capture(),
+            });
+        }
+        let mut asked = 0;
+        let left = super::write_panic_stacks(&scheduler, || {
+            asked += 1;
+            asked == 1
+        });
+        assert_eq!(left, StacksLeft::Refused);
+        assert_eq!(asked, 2);
+        assert_eq!(signals.worker_stacks_left(), 1, "one stack per answer");
+        assert_eq!(
+            super::write_panic_stacks(&scheduler, || true),
+            StacksLeft::None
+        );
+        assert_eq!(signals.worker_stacks_left(), 0);
+        Ok(())
+    }
+
+    /// The stacks of the nodes, in the body installed then in the table of the bodies replaced:
+    /// the pump asks before each there too, and leaves the other in its place once refused.
+    #[test]
+    fn the_pump_asks_before_each_stack_of_a_node() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
+        let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
+        let graphs = &scheduler.shared.graphs;
+        let slot = reserved_slot(&scheduler);
+        let install = || {
+            let node = |name| {
+                NodeSpec::new(
+                    name,
+                    t3dd_base::test_support::TEST_MODULE,
+                    NodeKind::Parallel(Box::new(AlwaysPanics)),
+                )
+            };
+            let nodes = vec![node("first"), node("second")];
+            installed(&scheduler, slot, GraphSpec::new("test", nodes));
+        };
+        let keep_both = || {
+            graphs.each_body(|_, _, body| {
+                for state in &body.state {
+                    let stack = Box::new(std::backtrace::Backtrace::force_capture());
+                    drop(put_cell(&state.stack, Some(stack)));
+                }
+            });
+        };
+        let in_the_body = || {
+            let mut left = 0;
+            graphs.each_body(|_, _, body| {
+                for state in &body.state {
+                    left += usize::from(state.stack.borrow().is_some());
+                }
+            });
+            left
+        };
+        let write_one = || {
+            let mut asked = 0;
+            super::write_panic_stacks(&scheduler, || {
+                asked += 1;
+                asked == 1
+            }) == StacksLeft::None
+        };
+        install();
+        keep_both();
+        assert!(!write_one(), "a stack of the body is left");
+        assert_eq!(in_the_body(), 1, "one stack of the body per answer");
+        assert!(write_one());
+        assert_eq!(in_the_body(), 0);
+        keep_both();
+        install();
+        assert_eq!(graphs.kept_stacks_left(), 2);
+        assert!(!write_one(), "a stack of the table is left");
+        assert_eq!(
+            graphs.kept_stacks_left(),
+            1,
+            "one stack of the table per answer"
+        );
+        assert!(write_one());
+        assert_eq!(graphs.kept_stacks_left(), 0);
+        Ok(())
+    }
+
+    /// A thread inside the hook of panics goes before the next stack of the pump; an image in
+    /// flight holds them all.
+    #[test]
+    fn a_panic_or_an_image_holds_the_next_stack() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
+        let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
+        let may = || super::stacks_may_resolve(&scheduler.shared);
+        let panicking = PanicInTheHook::enter();
+        assert!(!may(), "a stack resolved before the panic that waits");
+        drop(panicking);
+        // Other tests of the program may panic at this moment.
+        assert!(until(may));
+        scheduler.open_frame_run();
+        assert!(!may(), "a stack resolved while an image runs");
+        scheduler.close_frame_run();
+        assert!(until(may));
+        Ok(())
+    }
+
+    /// A task that panics at each pass of the host, the image still there at the look of the
+    /// pump: nothing ever wakes the host for the stacks, and the first pass that finds nothing
+    /// in flight writes them. Fault posed: the host woken as a stack is kept → never at rest.
+    #[test]
+    fn a_stack_refused_is_written_at_the_next_pass_and_wakes_nobody() -> Result<(), String> {
+        let mut config = SchedulerConfig::for_tests(1, 0);
+        config.graph.capture_backtrace = true;
+        // Each panic told, and its stack kept.
+        config.overflow_report_interval = t3dd_base::NanoDuration(0);
+        let topology =
+            CpuTopology::given_one_level(TEST_CORES).map_err(|error| error.to_string())?;
+        let scheduler = Scheduler::start_with(&config, &topology, Box::new(NativeThreads))
+            .map_err(|error| error.to_string())?;
+        let registry =
+            t3dd_command::test_support::test_registry(&[&crate::commands::TASK_SET], Vec::new())
+                .map_err(|error| error.to_string())?;
+        let mut events = super::TaskEvents::new(&registry, &scheduler);
+        let wakes = Arc::new(AtomicU64::new(0));
+        let told = Arc::clone(&wakes);
+        assert!(scheduler.set_host_waker(Box::new(move |_why| {
+            told.fetch_add(1, Ordering::SeqCst);
+        })));
+        let signals = &scheduler.shared.signals;
+        for _ in 0..3 {
+            let kept = signals.stacks_kept();
+            scheduler.open_frame_run();
+            let posted = scheduler.spawn_boxed(
+                Band::Frame,
+                TaskTraits::default(),
+                Box::new(|_ctx| panic!("a task of the test panics at each pass")),
+            );
+            assert!(posted.is_ok(), "posted");
+            assert!(until(|| signals.stacks_kept() > kept), "its stack is kept");
+            events.observe(&registry, &scheduler);
+            assert_eq!(signals.worker_stacks_left(), 1, "written during the image");
+            scheduler.close_frame_run();
+        }
+        // Another test of the program may be inside the hook of panics at this moment.
+        assert!(
+            until(|| {
+                events.observe(&registry, &scheduler);
+                signals.worker_stacks_left() == 0
+            }),
+            "the stack is not written"
+        );
+        assert_eq!(wakes.load(Ordering::SeqCst), 0, "the host is woken");
+        Ok(())
+    }
+
+    /// A scheduler without a pump nor a stop of its own — a tool, a start refused — writes the
+    /// stacks it keeps as it falls. Fault posed: no writing there → the stack lost.
+    #[test]
+    fn a_scheduler_that_falls_writes_its_stacks() {
+        // Another test of the program may be inside the hook of panics as the scheduler falls,
+        // which waits for nobody: another one then.
+        assert!(
+            until(|| {
+                let Ok(scheduler) = keeps_stacks(1) else {
+                    return false;
+                };
+                let shared = Arc::clone(&scheduler.shared);
+                drop(scheduler);
+                shared.signals.worker_stacks_left() == 0
+            }),
+            "the stack is lost"
+        );
+    }
+
+    /// A scheduler without workers that keeps `count` stacks of panics.
+    fn keeps_stacks(count: usize) -> Result<Scheduler, TaskError> {
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
+        let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
+        for place in 0..count {
+            scheduler.shared.signals.keep_worker_stack(WorkerStack {
+                place,
+                family: Some(Family::Frame),
+                stack: std::backtrace::Backtrace::force_capture(),
+            });
+        }
+        Ok(scheduler)
+    }
+
+    /// Whether the journal told, past the record `after`, the loss of `count` stacks by the drop
+    /// of a scheduler. Other tests drop theirs meanwhile: each test here loses a count of its own.
+    fn loss_told(after: u64, count: usize) -> bool {
+        let told = format!("{count} stacks of panics are lost with their scheduler");
+        t3dd_journal::test_support::settle();
+        t3dd_journal::test_support::messages_after(after, Some(crate::CHANNEL))
+            .0
+            .iter()
+            .any(|message| message.starts_with(&told))
+    }
+
+    /// The last record of the journal so far.
+    fn told_so_far() -> u64 {
+        t3dd_journal::test_support::settle();
+        t3dd_journal::test_support::messages_after(0, None).1.last
+    }
+
+    /// A scheduler that falls while a thread is inside the hook of panics waits for nobody, and
+    /// tells the stacks it loses. Fault posed: the count left let go → lost without a word.
+    #[test]
+    fn a_scheduler_that_falls_during_a_panic_tells_the_stacks_it_loses() -> Result<(), TaskError> {
+        const LOST: usize = 5;
+        let before = told_so_far();
+        let scheduler = keeps_stacks(LOST)?;
+        let panicking = PanicInTheHook::enter();
+        drop(scheduler);
+        drop(panicking);
+        assert!(loss_told(before, LOST), "lost without a word");
+        Ok(())
+    }
+
+    /// The host wrote the last stacks and was given the count of those left: the drop after it,
+    /// the thread gone from the hook or not, neither writes nor tells them. Fault posed: the drop
+    /// writes whatever the host did → written once said lost, the file of the journal closed.
+    #[test]
+    fn the_drop_after_the_last_stacks_of_the_host_writes_and_tells_none() -> Result<(), TaskError> {
+        const LEFT: usize = 7;
+        let before = told_so_far();
+        for leaves_the_hook in [false, true] {
+            let scheduler = keeps_stacks(LEFT)?;
+            let shared = Arc::clone(&scheduler.shared);
+            scheduler.stop_here();
+            let panicking = PanicInTheHook::enter();
+            let left = scheduler.write_last_stacks(t3dd_base::NanoDuration(0));
+            assert_eq!(left, LEFT);
+            if leaves_the_hook {
+                drop(panicking);
+                // Another test of the program may be inside the hook at this moment.
+                assert!(until(|| !crate::diagnostics::panic_in_the_hook()));
+                drop(scheduler);
+            } else {
+                drop(scheduler);
+                drop(panicking);
+            }
+            assert_eq!(shared.signals.worker_stacks_left(), LEFT, "written again");
+        }
+        assert!(!loss_told(before, LEFT), "told twice");
+        Ok(())
+    }
+
+    /// The last stacks of a stop: a thread stuck inside the hook holds them the limit at most,
+    /// the stack then counted as left; the thread gone, they are written before the limit.
+    #[test]
+    fn a_thread_stuck_in_the_hook_never_holds_the_stop() -> Result<(), TaskError> {
+        use t3dd_base::test_support::TEST_WAIT_LIMIT;
+        let scheduler = keeps_stacks(1)?;
+        scheduler.stop_here();
+        let panicking = PanicInTheHook::enter();
+        assert_eq!(scheduler.write_last_stacks(t3dd_base::NanoDuration(1)), 1);
+        let limit = u64::try_from(TEST_WAIT_LIMIT.as_nanos()).unwrap_or(u64::MAX);
+        std::thread::scope(|scope| {
+            let stopping =
+                scope.spawn(|| scheduler.write_last_stacks(t3dd_base::NanoDuration(limit)));
+            // Time for the stop to sleep on the hook: too short, the test proves less, never fails.
+            std::thread::sleep(core::time::Duration::from_millis(20));
+            let left_at = std::time::Instant::now();
+            drop(panicking);
+            assert!(matches!(stopping.join(), Ok(0)), "the stack is not written");
+            assert!(
+                left_at.elapsed() < TEST_WAIT_LIMIT / 2,
+                "nobody wakes the stop"
+            );
+        });
+        assert_eq!(scheduler.shared.signals.worker_stacks_left(), 0);
         Ok(())
     }
 }

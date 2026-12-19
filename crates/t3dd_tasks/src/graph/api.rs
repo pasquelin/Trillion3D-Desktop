@@ -858,7 +858,7 @@ mod tests {
     #[test]
     fn a_thread_that_launches_and_never_comes_back_leaves_no_bit() {
         let (scheduler, mut me) = started(1);
-        let Some(place) = me.id().map(|id| id.0) else {
+        let Some(place) = me.id().map(|id| id.place) else {
             panic!("a participant");
         };
         let slot = reserved_slot(&scheduler);
@@ -942,7 +942,7 @@ mod tests {
     #[test]
     fn a_bit_on_an_empty_queue_counts_only_while_a_run_is_open() {
         let (scheduler, me) = started(0);
-        let Some(place) = me.id().map(|id| id.0) else {
+        let Some(place) = me.id().map(|id| id.place) else {
             panic!("a participant");
         };
         scheduler.shared.band_masks[Band::Frame.rank()].insert_owned(place);
@@ -1000,7 +1000,7 @@ mod tests {
         else {
             panic!("not attached");
         };
-        let Some(place) = me.id().map(|id| id.0) else {
+        let Some(place) = me.id().map(|id| id.place) else {
             panic!("a participant");
         };
         let slot = reserved_slot(&scheduler);
@@ -1093,7 +1093,7 @@ mod tests {
     #[test]
     fn a_wait_and_a_pump_on_its_budget_raise_the_flag_and_a_pump_at_rest_lowers_it() {
         let (scheduler, mut me) = started(0);
-        let Some(place) = me.id().map(|id| id.0) else {
+        let Some(place) = me.id().map(|id| id.place) else {
             panic!("a participant");
         };
         let _ = leaves_a_task(&scheduler);
@@ -1193,7 +1193,7 @@ mod tests {
             reads,
             "no read of its queues at the end of the wait"
         );
-        let Some(place) = me.id().map(|id| id.0) else {
+        let Some(place) = me.id().map(|id| id.place) else {
             panic!("a participant");
         };
         assert!(!me.bits_left(), "the flag down");
@@ -1262,7 +1262,7 @@ mod tests {
     #[test]
     fn a_wait_that_ran_nothing_since_its_empty_search_reads_no_queue() {
         let (scheduler, mut me) = alone_on_the_frame();
-        let Some(place) = me.id().map(|id| id.0) else {
+        let Some(place) = me.id().map(|id| id.place) else {
             panic!("a participant");
         };
         // Refused: another attached thread waits for the task first, asleep in its wait. The
@@ -1285,7 +1285,7 @@ mod tests {
                 ) else {
                     panic!("not attached");
                 };
-                let Some(at) = other.id().map(|id| id.0) else {
+                let Some(at) = other.id().map(|id| id.place) else {
                     panic!("a participant");
                 };
                 other_place.store(at, Ordering::Release);

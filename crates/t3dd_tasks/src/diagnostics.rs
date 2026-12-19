@@ -8,9 +8,10 @@
 //! list of the threads, the topology), never a lock of the path of a frame.
 
 use core::cell::{Cell, RefCell};
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::backtrace::Backtrace;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 
 use t3dd_alloc::CacheAligned;
 use t3dd_base::sync::MutexThroughPoison;
@@ -242,10 +243,7 @@ pub(crate) struct TaskSignals {
     /// written after a panic only, never on the path of a task. At most one per place, the
     /// last: its room, one per place, is reserved at the creation, so that a panic never
     /// allocates in it.
-    worker_stacks: Mutex<Vec<WorkerStack>>,
-    /// The list the pump exchanges for the stacks kept, of the same room, reserved at the
-    /// creation: given back empty once written. None while a pump writes the stacks it took.
-    spare_worker_stacks: Mutex<Option<Vec<WorkerStack>>>,
+    worker_stacks: Mutex<VecDeque<WorkerStack>>,
     /// The panics the frontier of each worker caught, by place: of the application, of the
     /// engine (`worker_panics`). Always counted, whatever `task.counters` says: written after a
     /// panic only.
@@ -289,8 +287,7 @@ impl TaskSignals {
             rereads_closed: AtomicBool::new(false),
             host_waker: OnceLock::new(),
             stacks_kept: AtomicU64::new(0),
-            worker_stacks: Mutex::new(Vec::with_capacity(places)),
-            spare_worker_stacks: Mutex::new(Some(Vec::with_capacity(places))),
+            worker_stacks: Mutex::new(VecDeque::with_capacity(places)),
             worker_panics: (0..places)
                 .map(|_| core::array::from_fn(|_| AtomicU64::new(0)))
                 .collect(),
@@ -361,25 +358,21 @@ impl TaskSignals {
             let mut stacks = self.worker_stacks.locked();
             match stacks.iter_mut().find(|stack| stack.place == kept.place) {
                 Some(stack) => *stack = kept,
-                None => stacks.push(kept),
+                None => stacks.push_back(kept),
             }
         }
         self.stack_kept();
     }
 
-    /// The stacks of the panics of the workers kept since the last call, exchanged for the
-    /// spare list, so that the room of the list stays: to give back to
-    /// `give_back_worker_stacks` once written. None while another pump writes the ones it
-    /// took: they wait for the next call.
-    pub(crate) fn take_worker_stacks(&self) -> Option<Vec<WorkerStack>> {
-        let spare = self.spare_worker_stacks.locked().take()?;
-        Some(core::mem::replace(&mut *self.worker_stacks.locked(), spare))
+    /// The stacks of the panics of the workers that wait for the pump.
+    pub(crate) fn worker_stacks_left(&self) -> usize {
+        self.worker_stacks.locked().len()
     }
 
-    /// The list `take_worker_stacks` gave, written: emptied, it is the spare list again.
-    pub(crate) fn give_back_worker_stacks(&self, mut written: Vec<WorkerStack>) {
-        written.clear();
-        *self.spare_worker_stacks.locked() = Some(written);
+    /// The oldest stack of the panics of the workers, taken out for the pump to write; the others
+    /// wait in the list, which keeps its room.
+    pub(crate) fn take_worker_stack(&self) -> Option<WorkerStack> {
+        self.worker_stacks.locked().pop_front()
     }
 
     /// The frontier of the worker of `place`, of `family`, caught a panic from `source` whose
@@ -644,13 +637,68 @@ pub(crate) fn install_panic_hook() {
     PANIC_HOOK.get_or_init(|| {
         let before = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            capture_here();
-            before(info);
+            in_the_hook(|| before(info));
         }));
     });
 }
 
-/// What the hook does on the thread that panics.
+/// The threads of the process inside the hook of panics now: they capture the stack of their
+/// panic, then the hook that was there before may print it, and each of the two takes the lock of
+/// the standard library for stacks — one lock for the process, for every scheduler. Written on
+/// the way of a panic only.
+static PANICS_IN_THE_HOOK: AtomicU32 = AtomicU32::new(0);
+
+/// Whether a thread is inside the hook of panics now: the pump then leaves the stacks it has not
+/// written yet for its next call. The standard library promises no order between the
+/// threads that wait for its lock: a pump that resolved stack after stack could take it again
+/// before the thread that waits. Counted before it asks the lock, that thread waits for one
+/// stack at most.
+pub(crate) fn panic_in_the_hook() -> bool {
+    PANICS_IN_THE_HOOK.load(Ordering::SeqCst) > 0
+}
+
+/// A panic counted inside the hook, until it falls.
+pub(crate) struct PanicInTheHook;
+
+impl PanicInTheHook {
+    /// Counts this thread, before it asks the lock.
+    pub(crate) fn enter() -> Self {
+        PANICS_IN_THE_HOOK.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for PanicInTheHook {
+    fn drop(&mut self) {
+        if PANICS_IN_THE_HOOK.fetch_sub(1, Ordering::SeqCst) == 1 {
+            // The lock taken between the count and the call: a stop that read the count before
+            // sleeps already.
+            drop(HOOK_LOCK.locked());
+            HOOK_LEFT.notify_all();
+        }
+    }
+}
+
+/// Told when the last thread inside the hook of panics leaves it, for a stop that waits to write
+/// the last stacks (`wait_out_the_hook`); with its lock. After a panic only.
+static HOOK_LEFT: Condvar = Condvar::new();
+static HOOK_LOCK: Mutex<()> = Mutex::new(());
+
+/// Sleeps until no thread is inside the hook of panics, at most `limit`.
+pub(crate) fn wait_out_the_hook(limit: core::time::Duration) {
+    let held = HOOK_LOCK.locked();
+    drop(HOOK_LEFT.wait_timeout_while(held, limit, |()| panic_in_the_hook()));
+}
+
+/// The hook, on the thread that panics: counted inside it to its end, it captures the stack, then
+/// runs the hook that was there `before`.
+fn in_the_hook(before: impl FnOnce()) {
+    let _inside = PanicInTheHook::enter();
+    capture_here();
+    before();
+}
+
+/// What the hook keeps of the panic, on its thread.
 fn capture_here() {
     // The panic counted first, whatever the switch says: its number is what a guard poses.
     let _ = PANICS_COUNTED.try_with(|count| count.set(count.get().saturating_add(1)));
@@ -683,6 +731,19 @@ pub(crate) fn capture_for_this_thread(switch: Option<&Arc<AtomicBool>>) {
         }
     });
     let _ = take_panic_stack();
+}
+
+/// Lets go the payload of a panic caught by who reports it: its destructor is code of the
+/// application, and a panic of it is caught here, its stack let go. The payload of that second
+/// panic falls when it is a text; any other could panic again without end: left in memory.
+pub(crate) fn let_go_caught(payload: Box<dyn core::any::Any + Send>) {
+    let fall = core::panic::AssertUnwindSafe(move || drop(payload));
+    if let Err(again) = std::panic::catch_unwind(fall) {
+        drop(take_panic_stack());
+        if !again.is::<&'static str>() && !again.is::<String>() {
+            let _left = Box::leak(again);
+        }
+    }
 }
 
 /// The stack of the last panic of this thread, when it was captured.
@@ -2406,9 +2467,17 @@ mod tests {
         );
     }
 
+    /// The hook counts the panic before the hook that was there runs: that one may take the lock of
+    /// the stacks too.
+    #[test]
+    fn a_panic_is_in_the_hook_until_the_earlier_hook_ends() {
+        let mut seen = false;
+        in_the_hook(|| seen = panic_in_the_hook());
+        assert!(seen, "the pump could resolve while the earlier hook waits");
+    }
+
     /// Three stacks kept for the same place, no pump between them: one stays, the last, in the
-    /// room reserved at the creation; the pump takes it and gives the list back empty, its room
-    /// kept.
+    /// room reserved at the creation; the pump takes it and leaves the list empty, its room kept.
     #[test]
     fn a_place_keeps_one_stack_for_the_pump() {
         const PLACES: usize = 2;
@@ -2421,19 +2490,10 @@ mod tests {
         signals.keep_worker_stack(kept(Backtrace::disabled()));
         signals.keep_worker_stack(kept(Backtrace::disabled()));
         signals.keep_worker_stack(kept(Backtrace::force_capture()));
-        let Some(taken) = signals.take_worker_stacks() else {
-            panic!("the spare list was not there");
-        };
-        let statuses: Vec<_> = taken.iter().map(|kept| kept.stack.status()).collect();
-        assert_eq!(statuses, [std::backtrace::BacktraceStatus::Captured]);
-        assert_eq!(taken.capacity(), PLACES, "the list grew");
-        signals.give_back_worker_stacks(taken);
-        // A second exchange: the list given back is the one that keeps the stacks now.
-        let Some(again) = signals.take_worker_stacks() else {
-            panic!("the list was not given back");
-        };
-        assert!(again.is_empty(), "the list was given back full");
-        signals.give_back_worker_stacks(again);
+        assert_eq!(signals.worker_stacks_left(), 1);
+        let taken = signals.take_worker_stack().map(|kept| kept.stack.status());
+        assert_eq!(taken, Some(std::backtrace::BacktraceStatus::Captured));
+        assert!(signals.take_worker_stack().is_none(), "taken once");
         assert_eq!(
             signals.worker_stacks.locked().capacity(),
             PLACES,

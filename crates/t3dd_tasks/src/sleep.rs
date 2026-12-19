@@ -1052,18 +1052,24 @@ pub(crate) fn calibrate_on_threads_of_its_own(shared: &std::sync::Arc<Shared>) {
         return;
     }
     if let Ok(ponger) = ponger_thread.recv() {
-        let ponger_woken = ponger.clone();
         let pinger = {
-            let shared = std::sync::Arc::clone(shared);
             let end = ended.clone();
+            // Falls with the body, run to its end, unwound by a panic, or dropped unrun by the
+            // provider: the ponger is told the calibration is done, and ends.
+            let release = PongerRelease {
+                shared: std::sync::Arc::clone(shared),
+                ponger,
+            };
             Box::new(move || {
                 let _end = end;
+                // Taken whole into the body: it falls there, before `_end`.
+                let release = release;
                 let _class = t3dd_topology::apply_class_to_current_thread(class);
                 let _set = pinger_thread.set(std::thread::current());
-                let rules = &shared.rules;
+                let rules = &release.shared.rules;
                 calibrate_as_pinger(
-                    &shared,
-                    &|| ponger.unpark(),
+                    &release.shared,
+                    &|| release.ponger.unpark(),
                     rules.round_trips,
                     rules.max_dispersion,
                     rules.fallback_percentile,
@@ -1071,19 +1077,27 @@ pub(crate) fn calibrate_on_threads_of_its_own(shared: &std::sync::Arc<Shared>) {
                 );
             })
         };
-        if shared
-            .provider
-            .spawn(WAKE_PINGER_THREAD, stack, pinger)
-            .is_err()
-        {
-            // No pinger: the ponger is told the calibration is done, and ends.
-            shared.sleep.ball.store(BALL_DONE, Ordering::Release);
-            ponger_woken.unpark();
-        }
+        // No pinger: its body fell with its release, which told the ponger to end.
+        let _ = shared.provider.spawn(WAKE_PINGER_THREAD, stack, pinger);
     }
     drop(ended);
     // Every sender gone: each body ended, or was dropped without running.
     while joined.recv().is_ok() {}
+}
+
+/// Tells the ponger of the calibration it is done as it falls, with the body of the pinger that
+/// holds it: whatever becomes of that body, the ponger ends, and the start that waits for both
+/// returns.
+struct PongerRelease {
+    shared: std::sync::Arc<Shared>,
+    ponger: std::thread::Thread,
+}
+
+impl Drop for PongerRelease {
+    fn drop(&mut self) {
+        self.shared.sleep.ball.store(BALL_DONE, Ordering::Release);
+        self.ponger.unpark();
+    }
 }
 
 /// The ponger of the calibration: sends the ball back until the pinger says it is done.
@@ -1333,7 +1347,7 @@ mod calibration_tests {
         let scheduler = threadless_on(&config, &one_level_machine(2));
         let pinger = scheduler
             .attach_current_thread(AttachedRole::Participant("pinger"), CoreOccupancy::Sleeping)?;
-        let pinger_place = pinger.id().map_or(usize::MAX, |id| id.0);
+        let pinger_place = pinger.id().map_or(usize::MAX, |id| id.place);
         let (scheduler, shared) = (&scheduler, &scheduler.shared);
         std::thread::scope(|scope| {
             for _ in 0..ROUNDS {
@@ -1349,7 +1363,7 @@ mod calibration_tests {
                         .as_ref()
                         .ok()
                         .and_then(|ponger| ponger.id())
-                        .map(|id| id.0);
+                        .map(|id| id.place);
                     let _ = place_sender.send(place);
                     // Not attached, it does not play: the test fails, it does not hang.
                     if place.is_some() {

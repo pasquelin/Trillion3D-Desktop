@@ -10,6 +10,7 @@
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::backtrace::Backtrace;
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use atomic_refcell::AtomicRefCell;
@@ -82,6 +83,9 @@ pub(crate) struct RunState {
     pub(crate) band: AtomicU8,
     /// The port of end, `NO_PORT` for none.
     pub(crate) port: AtomicU32,
+    /// A node that panicked reads the mark of step of the input now, the input taken out: the
+    /// others wait for their turn rather than read 0 (`step_of_the_input`).
+    pub(crate) input_read: AtomicBool,
     /// The first fault: the node plus one in the high half, the low half unused (its code
     /// waits in the slot's `fault`); 0: none.
     pub(crate) failure: AtomicU64,
@@ -298,6 +302,7 @@ impl SlotState {
                 version_base: AtomicU64::new(0),
                 band: AtomicU8::new(0),
                 port: AtomicU32::new(NO_PORT),
+                input_read: AtomicBool::new(false),
                 failure: AtomicU64::new(0),
                 ended_by: AtomicU32::new(0),
                 waiter: AtomicU64::new(0),
@@ -379,7 +384,7 @@ pub(crate) struct GraphRuntime {
     retired: BoundedQueue<Retired>,
     /// The stacks of the bodies replaced or given back, not written yet: written to by an
     /// installation and read by the pump, both off the frame.
-    kept_stacks: Mutex<Vec<KeptStack>>,
+    kept_stacks: Mutex<VecDeque<KeptStack>>,
     /// The places of `retired` taken: reserved before a body is replaced, given back when it
     /// is freed — so that a body retired always finds its place, and the task of retirement,
     /// which takes one out and may put it back, always finds room.
@@ -455,7 +460,7 @@ impl GraphRuntime {
                 .map(|_| CacheAligned(AtomicU64::new(0)))
                 .collect(),
             retired: BoundedQueue::new(retired),
-            kept_stacks: Mutex::new(Vec::new()),
+            kept_stacks: Mutex::new(VecDeque::new()),
             retired_taken: AtomicU32::new(0),
             retire_posted: AtomicBool::new(false),
             kept_inbox: (0..places * Band::COUNT)
@@ -620,8 +625,8 @@ impl GraphRuntime {
         let Some(old) = old else {
             return Ok(None);
         };
-        self.unkeep_inbox(&old);
-        self.keep_stacks(&old);
+        self.unkeep_bound(&old.bound);
+        self.keep_stacks(shared, &old);
         if gives_back {
             // Given back, the slot keeps nothing of it: the body goes to the retired ones whole.
             self.retire(shared, old);
@@ -674,7 +679,7 @@ impl GraphRuntime {
         if replaces && !self.reserve_retirement() {
             return Err((GraphError::RetiredFull, body));
         }
-        if !self.keep_inbox(shared, &body, cell.as_deref()) {
+        if !self.keep_bound(shared, &body.bound, cell.as_deref().map(|old| &*old.bound)) {
             if replaces {
                 self.retired_taken.fetch_sub(1, Ordering::AcqRel);
             }
@@ -687,51 +692,59 @@ impl GraphRuntime {
         drop(cell);
         state.version.fetch_add(1, Ordering::AcqRel);
         if let Some(old) = old {
-            self.unkeep_inbox(&old);
-            self.keep_stacks(&old);
+            self.unkeep_bound(&old.bound);
+            self.keep_stacks(shared, &old);
             self.retire(shared, old);
         }
         Ok(())
     }
 
     /// Takes out of `old` the stacks of panics it holds and has not written, for the pump:
-    /// no run of it is in flight. Off the frame.
-    fn keep_stacks(&self, old: &GraphBody) {
+    /// no run of it is in flight. Each is counted again once moved: a pump that read the table
+    /// before the move, and the body after it, saw the stack in neither. Off the frame.
+    fn keep_stacks(&self, shared: &Shared, old: &GraphBody) {
         for (node, state) in old.nodes.iter().zip(old.state.iter()) {
             if let Some(stack) = put_cell(&state.stack, None) {
-                self.kept_stacks.locked().push(KeptStack {
+                self.kept_stacks.locked().push_back(KeptStack {
                     node: node.name,
                     stack,
                 });
+                shared.signals.stack_kept();
             }
         }
     }
 
-    /// The stacks taken out of the bodies replaced or given back, for the pump to write.
-    pub(crate) fn take_kept_stacks(&self) -> Vec<KeptStack> {
-        core::mem::take(&mut *self.kept_stacks.locked())
+    /// The stacks taken out of the bodies replaced or given back that wait for the pump.
+    pub(crate) fn kept_stacks_left(&self) -> usize {
+        self.kept_stacks.locked().len()
     }
 
-    /// Whether a run of a graph is in flight, of any band. Off the frame.
-    pub(crate) fn any_run_in_flight(&self) -> bool {
-        let mut busy = false;
-        self.each_slot(|_, state| busy |= state.run.busy.load(Ordering::Acquire));
-        busy
+    /// The oldest stack taken out of the bodies replaced or given back, for the pump to write.
+    pub(crate) fn take_kept_stack(&self) -> Option<KeptStack> {
+        self.kept_stacks.locked().pop_front()
     }
 
-    /// Keeps the places of the inboxes the bound nodes of `new` need, net of `old`: refused
-    /// when an inbox is too small or missing (`task.inbox_too_small`).
-    fn keep_inbox(&self, shared: &Shared, new: &GraphBody, old: Option<&GraphBody>) -> bool {
+    /// Keeps the places of the inboxes the bound nodes of a body need: for each
+    /// `(place, band, count)` of `bound`, `count` places of the inbox of that place and band,
+    /// net of what `old` kept there, each by one exchange that reads and adds at once, so that
+    /// two installations led at once never promise the same places. Refused when an inbox is
+    /// too small or missing (`task.inbox_too_small`): the places kept by this call are given
+    /// back.
+    fn keep_bound(
+        &self,
+        shared: &Shared,
+        bound: &[(usize, Band, u32)],
+        old: Option<&[(usize, Band, u32)]>,
+    ) -> bool {
         let held = |place: usize, band: Band| {
             old.and_then(|old| {
-                old.bound
-                    .iter()
+                old.iter()
                     .find(|(at, kept, _)| *at == place && *kept == band)
                     .map(|entry| entry.2)
             })
             .unwrap_or(0)
         };
-        for &(place, band, count) in new.bound.iter() {
+        for (done, &(place, band, count)) in bound.iter().enumerate() {
             let capacity = shared
                 .slots
                 .get(place)
@@ -741,29 +754,27 @@ impl GraphRuntime {
                         .as_ref()
                         .and_then(|queues| queues.get(band.rank()).map(BoundedQueue::capacity))
                 });
-            let Some(capacity) = capacity else {
+            let before = held(place, band);
+            let kept = capacity.and_then(|capacity| {
+                let kept = self.kept_inbox.get(place * Band::COUNT + band.rank())?;
+                kept.try_update(Ordering::AcqRel, Ordering::Acquire, |kept| {
+                    let wanted = kept.saturating_sub(before).saturating_add(count);
+                    (usize::try_from(wanted).unwrap_or(usize::MAX) <= capacity)
+                        .then(|| kept.saturating_add(count))
+                })
+                .ok()
+            });
+            if kept.is_none() {
+                self.unkeep_bound(bound.get(..done).unwrap_or_default());
                 return false;
-            };
-            let kept = self
-                .kept_inbox
-                .get(place * Band::COUNT + band.rank())
-                .map_or(0, |kept| kept.load(Ordering::Acquire));
-            let wanted = kept.saturating_sub(held(place, band)).saturating_add(count);
-            if wanted as usize > capacity {
-                return false;
-            }
-        }
-        for &(place, band, count) in new.bound.iter() {
-            if let Some(kept) = self.kept_inbox.get(place * Band::COUNT + band.rank()) {
-                kept.fetch_add(count, Ordering::AcqRel);
             }
         }
         true
     }
 
-    /// Gives back the places the bound nodes of `old` kept.
-    fn unkeep_inbox(&self, old: &GraphBody) {
-        for &(place, band, count) in old.bound.iter() {
+    /// Gives back the places `bound` kept (the bound nodes of a body replaced or given back).
+    fn unkeep_bound(&self, bound: &[(usize, Band, u32)]) {
+        for &(place, band, count) in bound {
             if let Some(kept) = self.kept_inbox.get(place * Band::COUNT + band.rank()) {
                 let _ = kept.try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
                     Some(held.saturating_sub(count))
@@ -1750,11 +1761,12 @@ mod tests {
                 .ok()
         };
         // W leaves its place, whose announcement says so, then takes it again.
-        let left = attach("test.w").map(|attached| attached.id());
+        let place = |attached: &AttachedThread| attached.id().map(|id| id.participant());
+        let left = attach("test.w").map(|attached| place(&attached));
         let Some(mut w) = attach("test.w") else {
             panic!("W not attached");
         };
-        assert_eq!(Some(w.id()), left);
+        assert_eq!(Some(place(&w)), left);
         let (slot, empty) = (reserved_slot(&scheduler), reserved_slot(&scheduler));
         assert!(
             install_blocks(&scheduler, slot),
@@ -1830,5 +1842,62 @@ mod tests {
             graphs.retired.is_empty(),
             "W rested and the body is never freed"
         );
+    }
+
+    /// Two installations led at once that each ask more than half the room of one inbox: never
+    /// both kept — the reading and the adding of the places kept are one exchange. Many rounds,
+    /// each started by a barrier, so that the two askings cross.
+    #[test]
+    fn two_installations_at_once_never_keep_the_same_places() {
+        let scheduler = threadless(|_| {});
+        let me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping);
+        let Some(place) = me.as_ref().ok().and_then(AttachedThread::id) else {
+            panic!("the test thread holds a place");
+        };
+        let shared = &scheduler.shared;
+        let room = shared.slots[place.place]
+            .inbox
+            .try_borrow()
+            .ok()
+            .and_then(|inbox| {
+                inbox
+                    .as_ref()
+                    .and_then(|queues| queues.get(Band::Frame.rank()).map(|queue| queue.capacity()))
+            });
+        let Some(room) = room.and_then(|room| u32::try_from(room).ok()) else {
+            panic!("the attached thread has an inbox");
+        };
+        let asked = [(place.place, Band::Frame, room / 2 + 1)];
+        let graphs = &shared.graphs;
+        /// Fixed (test): the rounds of the two askings.
+        const ROUNDS: usize = 20_000;
+        let barrier = std::sync::Barrier::new(2);
+        // One round: the two ask at once, then each gives back what it kept, before the next.
+        let ask = || {
+            (0..ROUNDS)
+                .map(|_| {
+                    barrier.wait();
+                    let kept = graphs.keep_bound(shared, &asked, None);
+                    barrier.wait();
+                    if kept {
+                        graphs.unkeep_bound(&asked);
+                    }
+                    barrier.wait();
+                    kept
+                })
+                .collect::<Vec<bool>>()
+        };
+        let both = std::thread::scope(|scope| {
+            let other = scope.spawn(ask);
+            let mine = ask();
+            let theirs = other.join().unwrap_or_default();
+            mine.iter()
+                .zip(theirs.iter())
+                .filter(|(mine, theirs)| **mine && **theirs)
+                .count()
+        });
+        assert_eq!(both, 0, "two installations kept the same places");
+        drop(me);
     }
 }

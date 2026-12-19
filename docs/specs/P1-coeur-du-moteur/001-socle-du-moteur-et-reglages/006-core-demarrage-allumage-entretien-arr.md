@@ -221,7 +221,12 @@ point 20). L'hôte arrête son ordonnanceur depuis son propre fil, avant de lâc
 de vider et fermer le fichier du journal, par `Scheduler::stop_here` : un arrêt qui ne dépend pas des
 autres poignées de l'ordonnanceur et attend, comme `stop`, la fin des pas en cours et la sortie des
 workers de frame, là où son fil peut attendre (sous le web, il n'attend pas) ; `Arc::try_unwrap` ne
-décide plus si l'hôte arrête. Essai `engine_stop_waits_while_a_task_command_holds_the_scheduler`. Lot : `tasks-fin-sans-blocage`, par
+décide plus si l'hôte arrête. L'hôte écrit ensuite au journal les piles de panique encore en
+attente (`Scheduler::write_last_stacks`), avant de fermer le fichier. Un thread bloqué dans le hook
+de panique retient cette écriture au plus le reste de `engine.stop.user_files_budget_ms` : une seule
+échéance, prise au début de l'arrêt, borne les fichiers du joueur d'abord, puis cette attente. Les
+piles que rien ne retient s'écrivent même passé l'échéance. Le journal dit, si des piles manquent,
+au niveau `warn`, combien de piles manquent. Essai `engine_stop_waits_while_a_task_command_holds_the_scheduler`. Lot : `tasks-fin-sans-blocage`, par
 exception sur `crates/t3dd_engine/src/stop.rs` (le seul appel de l'arrêt, la documentation de `StopReport::workers_left` et les commentaires qui nomment l'arrêt de l'hôte ; `ordonnanceur.md` amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](../005-ordonnanceur-de-taches/amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md) point 20, accord du 2026-12-01, écrit par l'architecte, validé par DEC-233 après sa conformité) et sur
 `crates/t3dd_engine/tests/l7a_host.rs` (cet essai). Lot : `tasks-fin-sans-blocage`, par exception sur `crates/t3dd_module/src/opener.rs` (la seule ligne `# Errors` de `ModuleOpener::open_lane`, le code `task.lane_too_large` ; `ordonnanceur.md` amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](../005-ordonnanceur-de-taches/amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md) point 14, accord des paniques du troisième relais, écrit par l'architecte, validé par DEC-233 après sa conformité ; versé ici le 2026-12-02 par l'agent qui conduit).
 
