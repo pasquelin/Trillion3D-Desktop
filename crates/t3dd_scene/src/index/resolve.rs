@@ -204,8 +204,6 @@ pub struct DocumentIndex {
     clashes: Vec<(u32, u32)>,
     /// The files of the folders that gave no identity when they were read last.
     unreadable: Vec<UnreadableFile>,
-    /// Whether they were read in this pass: one link, or all those of one `resolve_each`.
-    unreadable_asked: bool,
     reader: HeaderReader,
     head: String,
     /// The paths listed by a build, end to end, and each as a range of them.
@@ -370,32 +368,6 @@ impl DocumentIndex {
         hint: Option<&str>,
         files: &mut dyn DocumentFiles,
     ) -> Result<&str, DocumentNotFound> {
-        self.unreadable_asked = false;
-        self.resolve_in_pass(key, hint, files)
-    }
-
-    /// Resolves `links`, each its identity and its hint, in one pass, and gives `found` the
-    /// answer of each, in their order: as `resolve` does, but the files that could not be read
-    /// are asked again once for all the links, not once for each one not found.
-    pub fn resolve_each(
-        &mut self,
-        links: &[(DocumentKey, Option<&str>)],
-        files: &mut dyn DocumentFiles,
-        found: &mut dyn FnMut(Result<&str, DocumentNotFound>),
-    ) {
-        self.unreadable_asked = false;
-        for &(key, hint) in links {
-            found(self.resolve_in_pass(key, hint, files));
-        }
-    }
-
-    /// The work of `resolve`, in the pass begun.
-    fn resolve_in_pass(
-        &mut self,
-        key: DocumentKey,
-        hint: Option<&str>,
-        files: &mut dyn DocumentFiles,
-    ) -> Result<&str, DocumentNotFound> {
         let not_found = DocumentNotFound(key);
         let mut at = self.find(key, hint, files).ok_or(not_found)?;
         if !self.carries(at, key, files) {
@@ -482,12 +454,9 @@ impl DocumentIndex {
         false
     }
 
-    /// Reads again, once a pass, the files of the folders that could not be read: those that can
-    /// be now are indexed, the others stay said.
+    /// Reads again the files of the folders that could not be read: those that can be now are
+    /// indexed, the others stay said.
     fn ask_unreadable_again(&mut self, files: &mut dyn DocumentFiles) {
-        if core::mem::replace(&mut self.unreadable_asked, true) {
-            return;
-        }
         let mut unreadable = core::mem::take(&mut self.unreadable);
         unreadable.retain_mut(|file| !file.may_change || !self.reads_now(file, files));
         self.unreadable = unreadable;
@@ -511,8 +480,6 @@ impl DocumentIndex {
         let roots = core::mem::take(&mut self.roots);
         let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
         self.build(&roots, files);
-        // Every file of the folders was read just now.
-        self.unreadable_asked = true;
         let listed = to_u32(self.entries.len());
         for (_, (start, end)) in entries {
             let path = paths.get(start as usize..end as usize).unwrap_or_default();
@@ -797,83 +764,6 @@ mod tests {
         files.files = vec![(one, scene(1))];
         assert_eq!(index.resolve(key(1), None, &mut files), Ok(one));
         assert_eq!(index.unreadable().count(), 0);
-    }
-
-    #[test]
-    fn the_unreadable_files_are_asked_once_for_all_the_dead_links() {
-        let mut files = Files {
-            files: vec![
-                ("a.scene.toml", HALF_WRITTEN.to_owned()),
-                ("b.scene.toml", HALF_WRITTEN.to_owned()),
-            ],
-            reads: 0,
-        };
-        let mut index = DocumentIndex::new();
-        index.build(&[""], &mut files);
-        let links: Vec<_> = (1..=100).map(|rank| (key(rank), None)).collect();
-        files.reads = 0;
-        let mut missing = 0;
-        index.resolve_each(&links, &mut files, &mut |found| {
-            missing += usize::from(found.is_err());
-        });
-        assert_eq!((missing, files.reads), (links.len(), 2), "each file once");
-        // Another pass asks them again: one was written whole since.
-        files.files = vec![("a.scene.toml", scene(7))];
-        let mut paths = Vec::new();
-        index.resolve_each(&links, &mut files, &mut |found| {
-            paths.extend(found.ok().map(str::to_owned));
-        });
-        assert_eq!(paths, ["a.scene.toml"]);
-    }
-
-    #[test]
-    fn the_links_of_one_pass_are_resolved_as_each_alone() {
-        const PATHS: [&str; 5] = [
-            "a.scene.toml",
-            "b.scene.toml",
-            "c.scene.toml",
-            "d.scene.toml",
-            "e.scene.toml",
-        ];
-        for case in 0..500 {
-            let mut draws = t3dd_base::test_support::Draws::new(0x11 + case * 2);
-            let mut drawn = || {
-                let texts = PATHS.iter().filter_map(|&path| match draws.below(4) {
-                    0 => Some((path, HALF_WRITTEN.to_owned())),
-                    1 => None,
-                    _ => Some((path, scene(draws.within(1, 4)))),
-                });
-                texts.collect::<Vec<_>>()
-            };
-            // The files of the build, then those of the links: some moved, some written whole.
-            let (built, now) = (drawn(), drawn());
-            let links: Vec<_> = (0..8)
-                .map(|_| {
-                    let hint = PATHS.get(draws.below(PATHS.len() + 2)).copied();
-                    (key(draws.within(1, 6)), hint)
-                })
-                .collect();
-            let index_of = || {
-                let mut files = Files {
-                    files: built.clone(),
-                    reads: 0,
-                };
-                let mut index = DocumentIndex::new();
-                index.build(&[""], &mut files);
-                files.files.clone_from(&now);
-                (index, files)
-            };
-            let owned = |found: Result<&str, DocumentNotFound>| found.map(str::to_owned);
-            let (mut index, mut files) = index_of();
-            let alone: Vec<_> = links
-                .iter()
-                .map(|&(key, hint)| owned(index.resolve(key, hint, &mut files)))
-                .collect();
-            let (mut index, mut files) = index_of();
-            let mut together = Vec::new();
-            index.resolve_each(&links, &mut files, &mut |found| together.push(owned(found)));
-            assert_eq!(together, alone, "case {case}: {built:?} {now:?} {links:?}");
-        }
     }
 
     #[test]

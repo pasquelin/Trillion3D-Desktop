@@ -182,6 +182,7 @@ impl SyntaxReader {
         {
             return Err(parse_failure(text, &block, at, &mut self.lines));
         }
+        self.values.end_table();
         if let Some((at, problem)) = self.values.error() {
             return Err(SceneError::ParseFailed(
                 self.lines.spot(text, at as usize, None),

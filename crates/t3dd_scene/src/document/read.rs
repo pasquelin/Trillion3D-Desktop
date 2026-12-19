@@ -24,7 +24,7 @@ use crate::format::syntax::read::is_a_path;
 use crate::format::syntax::value::{ROOT, check_text_length, to_u32};
 use crate::format::syntax::{
     Blocks, DocumentFormat, SceneText, SourceTree, TreeWriter, comments_below, cut_scene_text,
-    first_content, leaves_text_open, opens_object_by_hand, shard_of,
+    first_content, leaves_text_open, opens_object, shard_of,
 };
 use crate::format::{
     CommentPlace, ComponentWriter, EntityIds, KeptBlock, KeptReason, NoEntities, ObjectHead,
@@ -262,7 +262,7 @@ impl Document {
         {
             (reading.last_object, reading.last_twin) = (None, 0);
             let piece = file_text.get(first.clone()).unwrap_or_default();
-            if !opens_object_by_hand(piece) {
+            if !opens_object(piece) {
                 objects = others;
                 if first_content(piece).is_some() || !holds_comments(piece) {
                     outside = Some(first);

@@ -124,6 +124,7 @@ impl SaveSerializer {
         };
         let refused = self.refuse_heavy_inline(document, limits, Some(&written));
         let tree = refused.and_then(|()| {
+            document.refuse_texts_left_open(Some(shards))?;
             self.writer.migrate_all(limits.migrate_all);
             self.writer
                 .write_tree_of(document, Some(shards), &mut self.tree)
@@ -139,11 +140,7 @@ impl SaveSerializer {
         self.shards.resize_with(layout.count as usize, String::new);
         self.shards.iter_mut().for_each(String::clear);
         document.shard_texts((shards, dirty), true, &mut self.shards);
-        let laid_out = if dirty.contains(&false) {
-            self.write_dirty_shards(document, &written)
-        } else {
-            self.trees.write_shards(&self.tree, &mut self.shards)
-        };
+        let laid_out = self.write_objects(document, &written);
         document.shard_texts((shards, dirty), false, &mut self.shards);
         self.written = written;
         laid_out?;
@@ -152,11 +149,7 @@ impl SaveSerializer {
 
     /// Writes the objects of the tree, those of the records `written` marks, each into its shard,
     /// in the order of the whole document: an object written may lie under one left out.
-    fn write_dirty_shards(
-        &mut self,
-        document: &Document,
-        written: &[bool],
-    ) -> Result<(), SceneError> {
+    fn write_objects(&mut self, document: &Document, written: &[bool]) -> Result<(), SceneError> {
         let records = &document.records;
         let held = |at: usize| written.get(at) == Some(&true) && document.live_at(at).is_some();
         // The objects written, then all that is above them.

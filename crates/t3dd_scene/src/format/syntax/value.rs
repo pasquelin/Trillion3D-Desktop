@@ -177,6 +177,9 @@ struct Build {
     /// The comments that wait for the next node, by their index in the list of comments: on
     /// their own lines, or ending a line whose element already has one.
     pending: Vec<u32>,
+    /// How many of them, the first ones, came inside the last value or at the end of its line:
+    /// they go to the next field, or stay to that of the value when its table has none after.
+    pending_held: usize,
     /// Where the first of those comments outside any value starts: where the next node
     /// starts. A comment inside a value never moves it before the end of that value.
     pending_start: Option<u32>,
@@ -217,6 +220,7 @@ impl ValueTree {
         self.build.stack.clear();
         self.build.entry = NONE;
         self.build.pending.clear();
+        self.build.pending_held = 0;
         self.build.pending_start = None;
         self.build.reopen = false;
         self.build.last_done = NONE;
@@ -600,6 +604,7 @@ impl ValueTree {
         self.build.slot = None;
         self.build.stack.clear();
         self.build.pending.clear();
+        self.build.pending_held = 0;
         self.build.pending_start = None;
         self.build.reopen = false;
         self.build.last_done = table;
@@ -640,51 +645,73 @@ impl ValueTree {
     }
 
     /// Gives the comments waiting to `id`, which starts at `start`, or at the first of them
-    /// outside a value. Their indices made one range: copied to the end of the list when a
-    /// comment given elsewhere lies between them (the texts stay where they are).
+    /// outside a value.
     fn attach_pending(&mut self, id: u32, start: usize) {
-        let mut node_start = to_u32(start);
-        let mut leading = (0, 0);
-        if let (Some(&first), Some(&last)) = (self.build.pending.first(), self.build.pending.last())
-        {
-            let count = to_u32(self.build.pending.len());
-            if last - first + 1 == count {
-                leading = (first, last + 1);
-            } else {
-                let at = to_u32(self.comments.len());
-                for index in 0..self.build.pending.len() {
-                    let range = self
-                        .build
-                        .pending
-                        .get(index)
-                        .and_then(|&comment| self.comments.get(comment as usize))
-                        .copied()
-                        .unwrap_or_default();
-                    let inner = self
-                        .build
-                        .pending
-                        .get(index)
-                        .and_then(|&comment| self.comment_inner.get(comment as usize))
-                        .copied()
-                        .unwrap_or(false);
-                    self.comments.push(range);
-                    self.comment_inner.push(inner);
-                }
-                leading = (at, at + count);
-            }
-            node_start = self.build.pending_start.unwrap_or(node_start);
-        }
+        let leading = self.one_range((0, 0), self.build.pending.len());
+        let start = self.build.pending_start.unwrap_or(to_u32(start));
         self.build.pending.clear();
+        self.build.pending_held = 0;
         self.build.pending_start = None;
         if let Some(node) = self.node_mut(id) {
-            node.start = node_start;
+            node.start = start;
             node.leading = leading;
         }
+    }
+
+    /// The table being read ends, with the text or at a header: the comments inside its last
+    /// value stay to the field of that value, on the lines before it.
+    pub(crate) fn end_table(&mut self) {
+        let held = core::mem::take(&mut self.build.pending_held);
+        if held == 0 {
+            return;
+        }
+        let field = self.build.last_done;
+        let before = self.node(field).map_or((0, 0), |node| node.leading);
+        let leading = self.one_range(before, held);
+        if let Some(node) = self.node_mut(field) {
+            node.leading = leading;
+            self.build.pending.drain(..held);
+        }
+    }
+
+    /// The comments of the range `before` then the first `count` waiting, as one range of the
+    /// list: copied to its end when others lie between them (the texts stay where they are).
+    fn one_range(&mut self, before: (u32, u32), count: usize) -> (u32, u32) {
+        let waiting = |tree: &Self, index: usize| tree.build.pending.get(index).copied();
+        let (Some(first), Some(last)) = (
+            waiting(self, 0),
+            count.checked_sub(1).and_then(|index| waiting(self, index)),
+        ) else {
+            return before;
+        };
+        let alone = before.0 == before.1;
+        if to_u32(count) == last - first + 1 && (alone || before.1 == first) {
+            return (if alone { first } else { before.0 }, last + 1);
+        }
+        let start = to_u32(self.comments.len());
+        for index in before.0..before.1 {
+            self.copy_comment(index);
+        }
+        for index in 0..count {
+            if let Some(index) = waiting(self, index) {
+                self.copy_comment(index);
+            }
+        }
+        (start, to_u32(self.comments.len()))
+    }
+
+    /// Adds the comment `index` again at the end of the list.
+    fn copy_comment(&mut self, index: u32) {
+        let range = self.comments.get(index as usize).copied();
+        let inner = self.comment_inner.get(index as usize).copied();
+        self.comments.push(range.unwrap_or_default());
+        self.comment_inner.push(inner.unwrap_or_default());
     }
 
     fn header(&mut self, path: KeyPath<'_>, array: bool, start: usize, end: usize) {
         self.build.stack.clear();
         self.build.slot = None;
+        self.end_table();
         let Some(last_index) = path.len().checked_sub(1) else {
             self.fail(start, ParseProblem::Syntax);
             return;
@@ -889,7 +916,8 @@ impl ValueTree {
 
     /// A comment: at the end of a line, to the element of that line — inside a value, the
     /// field being read — when it has none yet; on its own line, or the second of an element,
-    /// to the next node, on the lines before it.
+    /// to the next node, on the lines before it; but one inside the last value of a table stays
+    /// to the field of that value (`end_table`).
     fn on_comment(&mut self, text: &str, start: usize, own_line: bool) {
         let range = self.store(text);
         let index = to_u32(self.comments.len());
@@ -908,10 +936,12 @@ impl ValueTree {
             node.trailing = index;
             return;
         }
-        if !in_value && self.build.pending_start.is_none() {
+        self.build.pending.push(index);
+        if in_value || !own_line {
+            self.build.pending_held = self.build.pending.len();
+        } else if self.build.pending_start.is_none() {
             self.build.pending_start = Some(to_u32(start));
         }
-        self.build.pending.push(index);
     }
 
     // ---- canonical text ----

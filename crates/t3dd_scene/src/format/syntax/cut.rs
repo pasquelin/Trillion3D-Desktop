@@ -1,10 +1,11 @@
 //! The cutting of a file into blocks, by a vectorised search (`memchr::memmem`, retained by
 //! rule 7 of `prep-scene-formats`: 34.6 ms instead of 283 ms for 10⁶ objects): a block
-//! starts at each line `[[object]]`, with the comments and blank lines just above it. Each
+//! starts at each line that opens an object, however TOML lets a person write it (`object_line`),
+//! with the comments and blank lines just above it. Each
 //! block is a TOML document of its own, read alone, in parallel with the others; the text
 //! before the first block is the header of the file.
 //!
-//! The cut follows the texts: a line `[[object]]` inside a text of several lines, which a person
+//! The cut follows the texts: such a line inside a text of several lines, which a person
 //! can write by hand, opens no block (`Texts`). The delimiters of those texts are looked for by
 //! the same vectorised search, in the same walk forward; only a line that holds one is read byte
 //! by byte. A text that never ends hides nothing: the file is cut as if it were not there, so
@@ -16,15 +17,15 @@ use core::ops::Range;
 
 use memchr::memmem;
 
-/// The line that opens the block of an object.
-pub(crate) const OBJECT_LINE: &[u8] = OBJECT_LINE_TEXT.as_bytes();
+/// The line that opens the block of an object, as a save writes it.
+#[cfg(feature = "engine")]
 pub(crate) const OBJECT_LINE_TEXT: &str = "[[object]]";
 
 /// The name of the tables of the objects.
 const OBJECT_NAME: &[u8] = b"object";
 
-/// What the search looks for: the line of an object after a line break.
-const OBJECT_SEARCH: &[u8] = b"\n[[object]]";
+/// What the search looks for: what opens the line of an object, however it is written.
+const OBJECT_SEARCH: &[u8] = b"[[";
 
 /// The line of the schema directive (`#:schema <path>`), first line of a file.
 pub(crate) const SCHEMA_PREFIX: &str = "#:schema ";
@@ -116,11 +117,6 @@ fn cut_files(text: &str, shards: &[usize], out: &mut Blocks) {
     let first = out.objects.first().map_or(bytes.len(), |block| block.start);
     let file_end = shards.first().map_or(first, |&start| start.min(first));
     out.header = header_start..file_end.max(header_start);
-    // The objects only a person opens so end the header as the others do.
-    if let Some(start) = opened_by_hand(bytes, out.header.clone()) {
-        out.header.end = start;
-        out.objects.insert(0, start..start);
-    }
     // No block goes past the end of its file.
     let mut files = shards;
     let mut end = bytes.len();
@@ -153,10 +149,6 @@ fn starts_outside_objects<'f>(
             .is_some_and(|text| text.iter().any(|byte| !byte.is_ascii_whitespace()))
         {
             out.push(file..file);
-            // What is before an object only a person opens so is kept apart from it.
-            if let Some(start) = opened_by_hand(bytes, file..end).filter(|&start| start > file) {
-                out.push(start..start);
-            }
         }
         files = after;
     }
@@ -182,52 +174,102 @@ pub(crate) fn first_content(text: &str) -> Option<usize> {
 #[cfg(feature = "engine")]
 pub(crate) fn opens_object(text: &str) -> bool {
     first_content(text).is_some_and(|at| {
-        let rest = text.as_bytes().get(at..).unwrap_or_default();
-        rest.starts_with(OBJECT_LINE) && line_ends_after_object(rest, 0)
+        let bytes = text.as_bytes();
+        let found = after_blanks(bytes, at);
+        let opens = bytes.get(found..).unwrap_or_default();
+        opens.starts_with(OBJECT_SEARCH) && object_line(bytes, at, found).is_some()
     })
 }
 
-/// Whether the first line of `text` but blanks and comments opens an object as TOML reads it
-/// (`line_opens_object`).
-#[cfg(feature = "engine")]
-pub(crate) fn opens_object_by_hand(text: &str) -> bool {
-    first_content(text)
-        .and_then(|at| text.get(at..)?.lines().next())
-        .is_some_and(line_opens_object)
-}
-
-/// Whether `line` opens an object as TOML reads it: indented, with blanks between the brackets or
-/// its name quoted. The search of the cut sees none of these, which only a person writes
-/// (`OBJECT_SEARCH`): they end a header, and the reader of records parts the blocks that hold
-/// several.
-fn line_opens_object(line: &str) -> bool {
-    const BLANKS: [char; 2] = [' ', '\t'];
-    let after_brackets = || {
-        let name = line.trim_start_matches(BLANKS).strip_prefix("[[")?;
-        let name = name.trim_start_matches(BLANKS);
-        let after = ["object", "\"object\"", "'object'"]
-            .iter()
-            .find_map(|&written| name.strip_prefix(written))?;
-        after.trim_start_matches(BLANKS).strip_prefix("]]")
+/// The start of the line of an object of the file `bytes`, after `start`, whose `[[` is at
+/// `found`; `None` when that line opens no object. TOML reads the same line indented, with blanks
+/// between the brackets, or its name in quotes: only a person writes these.
+///
+/// The name in quotes is also the value `[["object"]]`, alone on a line of a list: a comma or the
+/// end of that list then follows it, which nothing that follows the line of an object starts with.
+/// Without quotes it is no value: a list left open hides no object.
+fn object_line(bytes: &[u8], start: usize, found: usize) -> Option<usize> {
+    let before = bytes.get(start..found)?;
+    let blanks = before.iter().rev().take_while(|&&byte| is_blank(byte));
+    let line = found - blanks.count();
+    if line > start && bytes.get(line - 1) != Some(&b'\n') {
+        return None;
+    }
+    let at = after_blanks(bytes, found + OBJECT_SEARCH.len());
+    let rest = bytes.get(at..)?;
+    let (name_end, quoted) = match rest.first()? {
+        &quote @ (b'"' | b'\'') => {
+            let name = rest.get(1..)?;
+            let name = name.get(..memchr::memchr(quote, name)?)?;
+            let written = name == OBJECT_NAME || (quote == b'"' && is_object_escaped(name));
+            (written.then_some(at + name.len() + 2)?, true)
+        }
+        _ => (
+            rest.starts_with(OBJECT_NAME)
+                .then_some(at + OBJECT_NAME.len())?,
+            false,
+        ),
     };
-    after_brackets().is_some_and(|after| {
-        let after = after.trim_start_matches(BLANKS).trim_end_matches('\r');
-        after.is_empty() || after.starts_with('#')
-    })
+    let close = after_blanks(bytes, name_end);
+    let after = after_blanks(bytes, close + 2);
+    let ends = bytes.get(close..)?.starts_with(b"]]")
+        && matches!(bytes.get(after), None | Some(b'\n' | b'\r' | b'#'));
+    (ends && !(quoted && list_goes_on(bytes, after))).then_some(line)
 }
 
-/// The start of the first object of `part` of `bytes`, which holds no line a save writes
-/// (`line_opens_object`), outside its texts of several lines: its comments included.
-fn opened_by_hand(bytes: &[u8], part: Range<usize>) -> Option<usize> {
-    let mut texts = Texts::new(bytes.get(..part.end)?, part.start);
-    memmem::find_iter(bytes.get(part.clone())?, OBJECT_NAME).find_map(|found| {
-        let found = part.start + found;
-        let line = memchr::memrchr(b'\n', bytes.get(part.start..found)?)
-            .map_or(part.start, |at| part.start + at + 1);
-        let text = bytes.get(line..texts.line_end(found))?;
-        (core::str::from_utf8(text).is_ok_and(line_opens_object) && !texts.hold(line))
-            .then(|| comments_above(bytes, line, texts.line_after_last()))
-    })
+/// Whether `name`, the inside of a basic text, is the name of the objects once its escapes are
+/// read.
+fn is_object_escaped(name: &[u8]) -> bool {
+    let mut rest = name;
+    let same = OBJECT_NAME.iter().all(|&byte| {
+        // Where the digits of an escape start, and the length of all of it.
+        let (digits, length) = match rest {
+            [b'\\', b'x', ..] => (2, 4),
+            [b'\\', b'u', ..] => (2, 6),
+            [b'\\', b'U', ..] => (2, 10),
+            _ => (0, 1),
+        };
+        let Some((written, after)) = rest.split_at_checked(length) else {
+            return false;
+        };
+        rest = after;
+        if digits == 0 {
+            return written == [byte];
+        }
+        let code = written.get(digits..).map(core::str::from_utf8);
+        let Some(Ok(code)) = code else { return false };
+        u32::from_str_radix(code, 16) == Ok(u32::from(byte))
+    });
+    same && rest.is_empty()
+}
+
+/// Whether what comes after `at` in `bytes`, past the blank lines and the comments, goes on with
+/// a list or ends one.
+fn list_goes_on(bytes: &[u8], mut at: usize) -> bool {
+    loop {
+        match bytes.get(at) {
+            Some(b'#') => at = line_end(bytes, at),
+            Some(byte) if byte.is_ascii_whitespace() => at += 1,
+            next => return matches!(next, Some(b',' | b']')),
+        }
+    }
+}
+
+/// Whether `byte` is a blank inside a line.
+fn is_blank(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t')
+}
+
+/// The first place from `at` in `bytes` that holds no blank.
+fn after_blanks(bytes: &[u8], at: usize) -> usize {
+    let rest = bytes.get(at..).unwrap_or_default();
+    at + rest.iter().take_while(|&&byte| is_blank(byte)).count()
+}
+
+/// The line break that ends the line of `at` in `bytes`, or their end.
+fn line_end(bytes: &[u8], at: usize) -> usize {
+    let rest = bytes.get(at..).unwrap_or_default();
+    at + memchr::memchr(b'\n', rest).unwrap_or(rest.len())
 }
 
 /// The end of the header of the text `bytes`, its schema directive included: the start of its
@@ -240,7 +282,7 @@ pub(crate) fn cut_header(bytes: &[u8]) -> usize {
         end = start;
         false
     });
-    opened_by_hand(bytes, header_start..end).unwrap_or(end)
+    end
 }
 
 /// The start of the last block of `text` — the last object, or the header when it has none —
@@ -254,10 +296,8 @@ pub(crate) fn last_block_start(text: &str) -> usize {
     let bytes = text.as_bytes();
     let (_, header_start) = schema_line(bytes);
     let last = memmem::rfind_iter(bytes.get(header_start..).unwrap_or_default(), OBJECT_SEARCH)
-        .map(|found| header_start + found + 1)
-        .find(|&line| line_ends_after_object(bytes, line))
-        // No line of an object after the first: the last block starts with the header, or
-        // with the object the file opens with, which `each_block_start` starts there too.
+        .find_map(|found| object_line(bytes, header_start, header_start + found))
+        // No line of an object: the last block is the header.
         .map_or(header_start, |line| comments_above(bytes, line, header_start));
     // Without a delimiter after it, no text can hold the line found.
     if last == header_start
@@ -320,14 +360,23 @@ pub(crate) fn own_comments_end(text: &str, at: usize) -> usize {
     at
 }
 
-/// Where the comments that end the file start in `text`, the text of its last block: under the
-/// first blank line below what the block writes. A comment right under the block is its own; the
-/// length of `text` when there is none, or when a text of several lines never ends in it.
+/// Where the comments that end the file start in `text`, the text of its last block
+/// (`comments_under_blank`); the length of `text` when a text of several lines never ends in it.
 #[cfg(feature = "engine")]
 pub(crate) fn comments_below(text: &str) -> usize {
+    if leaves_text_open(text) {
+        return text.len();
+    }
+    comments_under_blank(text)
+}
+
+/// Where the comments that end `text` start, under the first blank line below what it writes. A
+/// comment right under a block is its own; the length of `text` when there is none.
+#[cfg(feature = "engine")]
+pub(crate) fn comments_under_blank(text: &str) -> usize {
     let bytes = text.as_bytes();
     let mut at = comments_above(bytes, bytes.len(), 0);
-    if at == 0 || at == bytes.len() || leaves_text_open(text) {
+    if at == 0 || at == bytes.len() {
         return bytes.len();
     }
     let mut below = false;
@@ -364,6 +413,20 @@ pub(crate) fn leaves_text_open(text: &str) -> bool {
     texts.basic_endless || texts.literal_endless
 }
 
+/// Whether the block `below`, written under the block `above`, which leaves a text open, is still
+/// read apart from it: nothing in it ends that text.
+#[cfg(feature = "engine")]
+pub(crate) fn stays_apart(above: &str, below: &str) -> bool {
+    let both = format!("{above}\n\n{below}");
+    let mut blocks = Blocks::new();
+    cut_blocks(&both, &mut blocks);
+    let first = blocks
+        .objects
+        .first()
+        .and_then(|block| both.get(block.clone()));
+    blocks.objects.len() == 2 && first.is_some_and(leaves_text_open)
+}
+
 /// The schema directive of the text `bytes`, its line break excluded, when it has one; and where
 /// the header starts, after it.
 fn schema_line(bytes: &[u8]) -> (Option<Range<usize>>, usize) {
@@ -387,27 +450,21 @@ fn each_block_start(
     header_start: usize,
     mut each: impl FnMut(usize) -> bool,
 ) {
-    if bytes
-        .get(header_start..)
-        .is_some_and(|rest| rest.starts_with(OBJECT_LINE))
-        && !each(header_start)
-    {
-        return;
-    }
     let finder = memmem::Finder::new(OBJECT_SEARCH);
-    // The file being cut: its texts are looked for up to its end only.
+    // The file being cut: its lines and its texts are looked for within it only.
     let mut starts = shards.iter().copied();
+    let mut file_start = header_start;
     let mut file_end = starts.next().unwrap_or(bytes.len());
     let up_to = |end: usize| bytes.get(..end).unwrap_or(bytes);
-    let mut texts = Texts::new(up_to(file_end), header_start);
+    let mut texts = Texts::new(up_to(file_end), file_start);
     for found in finder.find_iter(bytes.get(header_start..).unwrap_or_default()) {
-        let line = header_start + found + 1;
-        while line >= file_end {
-            let start = file_end;
+        let found = header_start + found;
+        while found >= file_end {
+            file_start = file_end;
             file_end = starts.next().unwrap_or(bytes.len());
-            texts = Texts::new(up_to(file_end), start);
+            texts = Texts::new(up_to(file_end), file_start);
         }
-        if line_ends_after_object(bytes, line)
+        if let Some(line) = object_line(up_to(file_end), file_start, found)
             && !texts.hold(line)
             && !each(comments_above(bytes, line, texts.line_after_last()))
         {
@@ -500,19 +557,13 @@ impl<'b> Texts<'b> {
         let mut at = self.plain + memchr::memrchr(b'\n', before).map_or(0, |line| line + 1);
         while at <= found {
             at = match self.bytes.get(at) {
-                Some(b'#') => self.line_end(at),
+                Some(b'#') => line_end(self.bytes, at),
                 Some(&quote @ (b'"' | b'\'')) if at == found => self.text_end(at, quote),
                 Some(&quote @ (b'"' | b'\'')) => self.short_text_end(at, quote),
                 _ => at + 1,
             };
         }
         at
-    }
-
-    /// The line break that ends the line of `at`, or the end of the file.
-    fn line_end(&self, at: usize) -> usize {
-        let rest = self.bytes.get(at..).unwrap_or_default();
-        at + memchr::memchr(b'\n', rest).unwrap_or(rest.len())
     }
 
     /// After the text of one line that `quote` opens at `at`, or the end of its line when it is
@@ -579,28 +630,18 @@ impl<'b> Texts<'b> {
         if start == 0 || self.bytes.get(start - 1) == Some(&b'\n') {
             return start;
         }
-        (self.line_end(start) + 1).min(self.bytes.len())
+        (line_end(self.bytes, start) + 1).min(self.bytes.len())
     }
 }
 
-/// Whether the line at `line`, which starts with `[[object]]`, has nothing else but blanks
-/// and a comment: `[[object]]x` is not the line of an object.
-fn line_ends_after_object(bytes: &[u8], line: usize) -> bool {
-    let after = bytes.get(line + OBJECT_LINE.len()..).unwrap_or_default();
-    match after.iter().find(|&&byte| byte != b' ' && byte != b'\t') {
-        None => true,
-        Some(&byte) => byte == b'\n' || byte == b'\r' || byte == b'#',
-    }
-}
-
-/// The start of the block whose line `[[object]]` is at `line`: the comment lines and the
+/// The start of the block whose first line is at `line`: the comment lines and the
 /// blank lines just above it belong to it, down to `floor`, under the last text of several
 /// lines: the lines taken are comments.
 fn comments_above(bytes: &[u8], line: usize, floor: usize) -> usize {
     let mut start = line;
     while start > floor {
-        // The line above `start`: from after the line break before it.
-        let above_end = start - 1;
+        // The line above `start`: from after the line break before it. A text may end without one.
+        let above_end = start - usize::from(bytes.get(start - 1) == Some(&b'\n'));
         let above_start = memchr::memrchr(b'\n', bytes.get(floor..above_end).unwrap_or_default())
             .map_or(floor, |at| floor + at + 1);
         let content = bytes.get(above_start..above_end).unwrap_or_default();
@@ -619,6 +660,15 @@ fn comments_above(bytes: &[u8], line: usize, floor: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "engine")]
+    #[test]
+    fn a_last_line_under_a_blank_one_is_no_comment() {
+        for text in ["x = [1,\n\n]", "x = [1,\n\n]\n"] {
+            assert_eq!(comments_below(text), text.len(), "{text:?}");
+        }
+        assert_eq!(comments_below("x = 1\n\n# c"), 7);
+    }
 
     #[test]
     fn a_block_takes_the_comments_above_it() {
@@ -697,7 +747,7 @@ mod tests {
             "[['object'\t]]",
         ] {
             let text = format!("# a note\n\n{line}\nid = 1\n");
-            assert!(opens_object_by_hand(&text), "{line}");
+            assert!(opens_object(&text), "{line}");
         }
         for line in [
             "[[objects]]",
@@ -708,7 +758,7 @@ mod tests {
             "<<<<<<< HEAD\n[[object]]",
             "# [[object]]",
         ] {
-            assert!(!opens_object_by_hand(line), "{line}");
+            assert!(!opens_object(line), "{line}");
         }
     }
 

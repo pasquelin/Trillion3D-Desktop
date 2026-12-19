@@ -590,9 +590,6 @@ struct Component {
     unknown: (u32, u32),
     filled: (u32, u32),
     comments: (u32, u32),
-    /// The last field of a block read directly, which a comment left inside its value takes
-    /// when a kept block follows.
-    last_field: Option<Place>,
     /// Whether a step ran on the block, read through the tree: its text is no longer that of
     /// the file.
     migrated: bool,
@@ -620,7 +617,6 @@ impl Component {
             unknown: (0, 0),
             filled: (0, 0),
             comments: (0, 0),
-            last_field: None,
             migrated: false,
             origin: Place::Own(0, 0),
         }
@@ -840,37 +836,6 @@ impl UnknownSink for Unknowns<'_> {
     }
 }
 
-/// Gives the comments waiting inside the last value of the block read directly just before
-/// (those before `outer`) to its last field: the kept block that follows does not hold them.
-/// The others lie in the text of the kept block.
-fn inner_to_last_field(store: &Store, object: &mut ObjectState, outer: Option<usize>) {
-    let outer = outer.unwrap_or(usize::MAX);
-    let ObjectState {
-        components,
-        comments,
-        waiting,
-        ..
-    } = object;
-    let Some(last) = components.last_mut() else {
-        return;
-    };
-    if !last.valid || last.node != NONE || last.comments.1 != to_u32(comments.len()) {
-        return;
-    }
-    for &index in waiting.iter() {
-        if (index as usize) < outer
-            && let Some(Kept::Comment { text, .. }) = store.pieces.get(index as usize)
-        {
-            comments.push(CommentRecord {
-                field: last.last_field,
-                trailing: false,
-                text: Place::of(*text),
-            });
-        }
-    }
-    last.comments.1 = to_u32(comments.len());
-}
-
 /// Gives the comments `waiting` to `field` (`None`: the block itself), on the lines before it.
 fn give_waiting(
     store: &Store,
@@ -1023,40 +988,15 @@ fn one_table_text(file: &str, values: &ValueTree, node: u32) -> Option<Place> {
     Some(Place::File(found.start, found.start + to_u32(piece.len())))
 }
 
-/// The text of the block `node` of the tree, to keep: byte for byte from the file when it
-/// was one table there, to the end of its last line; in canonical text otherwise.
+/// The text of the block `node` of the tree, to keep; `as_read`, when no step changed it since it
+/// was read from `file`: every comment with it then. The bytes of the file for a block of one
+/// table (its leading comments included); for a block of several tables, which other blocks may
+/// cut, its tables written again one after the other, each with the comments before it and on its
+/// header line, each entry with those before it and at the end of its line, its value as the file
+/// wrote it (a comment inside a list on several lines stays in its place). A block a step changed
+/// is written in canonical text.
 fn table_text(
-    file: &str,
-    values: &ValueTree,
-    node: u32,
-    walk: &mut Vec<WalkFrame>,
-    texts: &mut String,
-) -> Place {
-    if let Some(place) = one_table_text(file, values, node) {
-        return place;
-    }
-    let start = to_u32(texts.len());
-    texts.push_str("[object.");
-    write_key(values.key(node), texts);
-    texts.push_str("]\n");
-    for child in values.children(node) {
-        write_key(values.key(child), texts);
-        texts.push_str(" = ");
-        values.write_value(child, true, walk, texts);
-        texts.push('\n');
-    }
-    Place::Own(start, to_u32(texts.len()))
-}
-
-/// The text of the block `node` as its file had it, every comment with it: the bytes of the
-/// file for a block of one table (its leading comments included); for a block of several
-/// tables, which other blocks may cut, its tables written again one after the other, each with
-/// the comments before it and on its header line, each entry with those before it and at the
-/// end of its line, its value as the file wrote it (a comment inside a list on several lines
-/// stays in its place). Kept for an object a save writes again as read
-/// (`scene.save.migrate`).
-fn origin_text(
-    file: &str,
+    (file, as_read): (&str, bool),
     values: &ValueTree,
     node: u32,
     (walk, path): (&mut Vec<WalkFrame>, &mut String),
@@ -1066,10 +1006,22 @@ fn origin_text(
         return place;
     }
     let start = to_u32(texts.len());
-    path.clear();
-    path.push_str("object.");
-    write_key(values.key(node), path);
-    write_table_again((file, values), node, path, false, walk, texts);
+    if as_read {
+        path.clear();
+        path.push_str("object.");
+        write_key(values.key(node), path);
+        write_table_again((file, values), node, path, false, walk, texts);
+        return Place::Own(start, to_u32(texts.len()));
+    }
+    texts.push_str("[object.");
+    write_key(values.key(node), texts);
+    texts.push_str("]\n");
+    for child in values.children(node) {
+        write_key(values.key(child), texts);
+        texts.push_str(" = ");
+        values.write_value(child, true, walk, texts);
+        texts.push('\n');
+    }
     Place::Own(start, to_u32(texts.len()))
 }
 
@@ -1472,51 +1424,9 @@ impl RecordReader {
                 }
                 Ok(())
             }
-            Pass::Again => {
-                let starts = self.object_starts(text, &block);
-                if starts.is_empty() {
-                    return self.through_tree(text, &block, format, context, sink, report);
-                }
-                // Objects only a person opens so, which the cut left in one block: each is read
-                // alone, as the others are.
-                let ends = starts.iter().copied().chain([block.end]);
-                for (start, end) in core::iter::once(block.start).chain(ends.clone()).zip(ends) {
-                    self.read_block(text, start..end, format, context, sink, report)?;
-                }
-                Ok(())
-            }
+            Pass::Again => self.through_tree(text, &block, format, context, sink, report),
             Pass::Unreadable(error) => self.keep_unreadable(text, &block, error, sink, report),
         }
-    }
-
-    /// Where the objects of `block`, in pieces, start after the first one: as the cut would put
-    /// them, the comments and the blank lines above each included.
-    fn object_starts(&self, text: &str, block: &Range<usize>) -> Vec<usize> {
-        let mut starts = Vec::new();
-        let mut comment: Option<usize> = None;
-        for (index, &piece) in self.store.pieces.iter().enumerate() {
-            match piece {
-                Kept::Comment { own_line: true, .. } => {
-                    comment.get_or_insert(self.store.start(index) as usize);
-                }
-                Kept::Header {
-                    path, array, start, ..
-                } => {
-                    let from = comment.take().unwrap_or(start as usize);
-                    let keys = self.store.path(path);
-                    if array && keys.len() == 1 && keys.get(0) == "object" {
-                        let above = trimmed(text, block.start, from).len() + block.start;
-                        let blanks = text.get(above..from).unwrap_or_default();
-                        starts.push(blanks.find('\n').map_or(block.start, |at| above + at + 1));
-                    }
-                }
-                _ => comment = None,
-            }
-        }
-        if !starts.is_empty() {
-            starts.remove(0);
-        }
-        starts
     }
 
     /// Reads the block in one pass; `Again` when it needs the tree.
@@ -1531,8 +1441,6 @@ impl RecordReader {
         self.object.clear();
         let count = self.store.pieces.len();
         let mut index = 0;
-        // The first comment waiting outside any value: where the next table starts.
-        let mut outer: Option<usize> = None;
         let mut keeping: Option<usize> = None;
         let mut objects = 0;
         while index < count {
@@ -1545,18 +1453,16 @@ impl RecordReader {
             else {
                 if let Kept::Comment { own_line: true, .. } = piece {
                     self.object.waiting.push(to_u32(index));
-                    outer.get_or_insert(index);
                 } else if keeping.is_none() {
-                    outer = None;
                     self.feed_after(text, index);
                 } else {
-                    outer = None;
                     self.object.waiting.clear();
                 }
                 index += 1;
                 continue;
             };
-            let table_start = outer.map_or(start, |first| self.store.start(first));
+            // The comments that wait here lie outside any value, above the table.
+            let table_start = self.waiting_start().unwrap_or(start);
             if let Some(kept) = keeping.take() {
                 self.end_kept(kept, text, table_start);
             }
@@ -1565,7 +1471,11 @@ impl RecordReader {
             if first == "object" && keys.len() == 1 && array {
                 objects += 1;
                 if objects > 1 {
-                    return Ok(Pass::Again);
+                    // The cut parts the objects: none may be left out without a word.
+                    return Ok(Pass::Unreadable(SceneError::ParseFailed(
+                        self.syntax.lines.spot(text, start as usize, None),
+                        ParseProblem::Grammar(OBJECT_BLOCK_EXPECTED),
+                    )));
                 }
             }
             let component = (first == "object" && keys.len() >= COMPONENT_PATH_KEYS)
@@ -1594,9 +1504,8 @@ impl RecordReader {
                                 block_end: to_u32(block.end),
                             };
                             match self.direct(text, at, context.types, context.entities) {
-                                Some((next, waiting_outer)) => {
+                                Some(next) => {
                                     index = next;
-                                    outer = waiting_outer;
                                     continue;
                                 }
                                 None => return Ok(Pass::Again),
@@ -1608,10 +1517,7 @@ impl RecordReader {
                                 version,
                                 desc.version,
                             );
-                            if self.object.has_type(route, name)
-                                || by_object
-                                || self.waiting_is_tangled(outer)
-                            {
+                            if self.object.has_type(route, name) || by_object {
                                 return Ok(Pass::Again);
                             }
                             self.feed_after(text, index);
@@ -1625,21 +1531,6 @@ impl RecordReader {
                                 // The same type twice: the tree keeps the second.
                                 return Ok(Pass::Again);
                             }
-                            // After a block read through the tree, a comment left inside its
-                            // last value waits in the tree: the tree reading gives it to the
-                            // last field of that block, as the direct reading does.
-                            let after_tree = self
-                                .object
-                                .components
-                                .last()
-                                .is_some_and(|last| last.node != NONE);
-                            if after_tree
-                                && (self.waiting_is_tangled(outer)
-                                    || !self.syntax.values.tail_comments().is_empty())
-                            {
-                                return Ok(Pass::Again);
-                            }
-                            inner_to_last_field(&self.store, &mut self.object, outer);
                             let name = own(&mut self.object.texts, name);
                             self.object.kept.push(KeptRecord {
                                 reason,
@@ -1660,12 +1551,11 @@ impl RecordReader {
                         .components
                         .iter()
                         .any(|found| found.node != NONE && found.desc.stable_name == name);
-                    if !in_tree || array || self.waiting_is_tangled(outer) {
+                    if !in_tree || array {
                         return Ok(Pass::Again);
                     }
                     self.feed_after(text, index);
                 }
-                None if self.waiting_is_tangled(outer) => return Ok(Pass::Again),
                 None => {
                     self.object.head_tables |= is_head_table(first);
                     self.feed_after(text, index);
@@ -1673,15 +1563,15 @@ impl RecordReader {
             }
             // The comments before a kept block are in its text.
             self.object.waiting.clear();
-            outer = None;
             index += 1;
         }
         if let Some(kept) = keeping.take() {
             // The kept text stops before the comments after it, which end the block.
-            let end = outer.map_or(to_u32(block.end), |first| self.store.start(first));
+            let end = self.waiting_start().unwrap_or(to_u32(block.end));
             self.end_kept(kept, text, end);
         }
         self.feed_waiting(text);
+        self.syntax.values.end_table();
         if let Some((at, problem)) = self.syntax.values.error() {
             return Ok(Pass::Unreadable(SceneError::ParseFailed(
                 self.syntax.lines.spot(text, at as usize, None),
@@ -1758,21 +1648,10 @@ impl RecordReader {
         }
     }
 
-    /// Whether a comment waiting lies inside the last value of a block read directly (before
-    /// `outer`, the first one outside), or ends a line: the tree, fed with it now, would place
-    /// it apart from where it lies; the block is read again through the tree.
-    fn waiting_is_tangled(&self, outer: Option<usize>) -> bool {
-        let outer = outer.unwrap_or(usize::MAX);
-        self.object.waiting.iter().any(|&index| {
-            (index as usize) < outer
-                || matches!(
-                    self.store.pieces.get(index as usize),
-                    Some(Kept::Comment {
-                        own_line: false,
-                        ..
-                    })
-                )
-        })
+    /// Where the first of the comments waiting starts in the file.
+    fn waiting_start(&self) -> Option<u32> {
+        let first = self.object.waiting.first()?;
+        Some(self.store.start(*first as usize))
     }
 
     /// Feeds the comments waiting to the tree.
@@ -1791,18 +1670,26 @@ impl RecordReader {
         self.feed(text, index);
     }
 
-    /// Reads a component block directly, from its header; the index of the next header and
-    /// the first comment waiting outside a value before it (the comments that wait stay in
-    /// `waiting`), or `None` when the block needs the tree. The comments go where the tree of
-    /// values puts them: one at the end of a line to its field, inside a value to the field
-    /// being read; one on its own line, inside a value or not, to the next field.
+    /// Feeds every piece of the block to the tree.
+    fn feed_block(&mut self, text: &str) {
+        for index in 0..self.store.pieces.len() {
+            self.feed(text, index);
+        }
+        self.syntax.values.end_table();
+    }
+
+    /// Reads a component block directly, from its header; the index of the next header (the
+    /// comments outside a value before it stay in `waiting`), or `None` when the block needs the
+    /// tree. The comments go where the tree of values puts them: one at the end of a line to its
+    /// field, inside a value to the field being read; one on its own line, inside a value or
+    /// not, to the next field; inside the last value, to its field.
     fn direct(
         &mut self,
         text: &str,
         at: DirectBlock,
         frozen: &FrozenTypes,
         entities: &mut dyn EntityIds,
-    ) -> Option<(usize, Option<usize>)> {
+    ) -> Option<usize> {
         let Self {
             store,
             types,
@@ -1838,8 +1725,9 @@ impl RecordReader {
         seen.clear();
         seen.resize(at.desc.fields.len(), false);
         let mut index = at.header + 1;
-        // The first comment waiting outside a value: where the text of the block ends.
-        let mut outer: Option<usize> = None;
+        // How many of the comments waiting, the first ones, belong to the last field when no other
+        // comes: those inside its value or at the end of its line.
+        let mut held = 0;
         let mut last_field: Option<Place> = None;
         // Whether the element of the line (the header, then the field) has its comment.
         let mut trailing_taken = false;
@@ -1895,8 +1783,8 @@ impl RecordReader {
                                 });
                             } else {
                                 waiting.push(to_u32(index));
-                                if depth == 0 {
-                                    outer.get_or_insert(index);
+                                if depth > 0 || !own_line {
+                                    held = waiting.len();
                                 }
                             }
                         }
@@ -1916,7 +1804,7 @@ impl RecordReader {
                                 .get(path.0 as usize)
                                 .map(|&(first, end)| Place::Key(first, end));
                             give_waiting(store, waiting, comments, field);
-                            outer = None;
+                            held = 0;
                             trailing_taken = false;
                             last_field = field;
                             let span = TextSpan {
@@ -1965,9 +1853,18 @@ impl RecordReader {
                 to_u32(error.span.start)
             });
         }
-        // A comment inside a value lies inside the text of the block.
-        let table_end = match outer {
-            Some(first) => store.start(first),
+        comments.extend(waiting.drain(..held).filter_map(|index| {
+            let Some(Kept::Comment { text, .. }) = store.pieces.get(index as usize) else {
+                return None;
+            };
+            Some(CommentRecord {
+                field: last_field,
+                trailing: false,
+                text: Place::of(*text),
+            })
+        }));
+        let table_end = match waiting.first() {
+            Some(&first) => store.start(first as usize),
             None if index < store.pieces.len() => store.start(index),
             None => at.block_end,
         };
@@ -1978,9 +1875,8 @@ impl RecordReader {
         component.unknown = (unknown_start, to_u32(unknown.len()));
         component.filled = (filled_start, to_u32(filled.len()));
         component.comments = (comments_start, to_u32(comments.len()));
-        component.last_field = last_field;
         components.push(component);
-        Some((index, outer))
+        Some(index)
     }
 
     /// Reads the component `rank`, whose block lies in the tree: migrated first by its steps
@@ -2031,11 +1927,7 @@ impl RecordReader {
             // otherwise as a kept block is. Given to the sink only when it keeps it. A block of
             // one table is a span of the file, nothing built; one of several tables is written
             // again here, before the steps that change its tree.
-            let origin = if from_file {
-                origin_text(file, values, node, (walk, origin_path), texts)
-            } else {
-                table_text(file, values, node, walk, texts)
-            };
+            let origin = table_text((file, from_file), values, node, (walk, origin_path), texts);
             if from_file
                 && *keep_origins
                 && let Some(found) = components.get_mut(rank)
@@ -2136,7 +2028,7 @@ impl RecordReader {
         let kept_text = if valid {
             Place::Own(0, 0)
         } else {
-            table_text(file, values, node, walk, texts)
+            table_text((file, from_file), values, node, (walk, origin_path), texts)
         };
         if let Some(found) = components.get_mut(rank) {
             found.valid = valid;
@@ -2159,9 +2051,7 @@ impl RecordReader {
         report: &mut ReadReport,
     ) -> Result<(), SceneError> {
         self.syntax.values.clear();
-        for index in 0..self.store.pieces.len() {
-            self.feed(text, index);
-        }
+        self.feed_block(text);
         if let Some((at, problem)) = self.syntax.values.error() {
             let error =
                 SceneError::ParseFailed(self.syntax.lines.spot(text, at as usize, None), problem);
@@ -2286,9 +2176,7 @@ impl RecordReader {
                 continue;
             }
             self.syntax.values.clear();
-            for index in 0..self.store.pieces.len() {
-                self.feed(text, index);
-            }
+            self.feed_block(text);
             let values = &self.syntax.values;
             if let Some((fault, _)) = values.error() {
                 from = (fault as usize).saturating_sub(block.start).max(line + 1);
@@ -2424,10 +2312,10 @@ impl RecordReader {
                         subject,
                     });
                     let kept = table_text(
-                        text,
+                        (text, !block.migrated && !self.object.stepped),
                         &self.syntax.values,
                         block.child,
-                        &mut self.walk,
+                        (&mut self.walk, &mut self.origin_path),
                         &mut self.object.texts,
                     );
                     self.object.kept.push(KeptRecord {
@@ -2441,11 +2329,9 @@ impl RecordReader {
                 }
             }
         }
-        // Then every block as the steps left it. `previous`: the component read just before,
-        // which takes the comments left inside its last value when a kept block follows.
+        // Then every block as the steps left it.
         children.clear();
         children.extend(self.syntax.values.children(item));
-        let mut previous: Option<usize> = None;
         for &child in children.iter() {
             let key = self
                 .syntax
@@ -2460,14 +2346,10 @@ impl RecordReader {
                 Some(block) => block,
                 None => match self.classify(text, child, format, context)? {
                     Some(block) => block,
-                    None => {
-                        previous = None;
-                        continue;
-                    }
+                    None => continue,
                 },
             };
             if block.kept {
-                self.inner_to_previous(child, previous.take());
                 continue;
             }
             // A duplicate classified at first, or one a step of the object made.
@@ -2485,7 +2367,6 @@ impl RecordReader {
                     self.object.components.push(component);
                     let rank = self.object.components.len() - 1;
                     self.read_node(text, rank, false, context);
-                    previous = Some(rank);
                     continue;
                 }
                 // A block no step brought up: a step of the object added it at an old version.
@@ -2493,10 +2374,10 @@ impl RecordReader {
                 Route::Keep(reason) => reason,
             };
             let kept = table_text(
-                text,
+                (text, !block.migrated && !self.object.stepped),
                 &self.syntax.values,
                 child,
-                &mut self.walk,
+                (&mut self.walk, &mut self.origin_path),
                 &mut self.object.texts,
             );
             self.object.kept.push(KeptRecord {
@@ -2506,57 +2387,8 @@ impl RecordReader {
                 text: kept,
                 offset: block.offset,
             });
-            self.inner_to_previous(child, previous.take());
         }
         Ok(())
-    }
-
-    /// Gives the comments the tree put before the kept block `child` but which lie inside the
-    /// last value of the component `previous`, read just before, to its last field: the kept
-    /// text does not hold them (as `inner_to_last_field` on the direct reading).
-    fn inner_to_previous(&mut self, child: u32, previous: Option<usize>) {
-        let Some(rank) = previous else {
-            return;
-        };
-        let values = &self.syntax.values;
-        let Some(header) = values.node(child).copied() else {
-            return;
-        };
-        let ObjectState {
-            components,
-            comments,
-            texts,
-            ..
-        } = &mut self.object;
-        let Some(component) = components.get_mut(rank) else {
-            return;
-        };
-        if !component.valid || component.comments.1 != to_u32(comments.len()) {
-            return;
-        }
-        let Some(last) = values
-            .children(component.node)
-            .filter(|&field| !values.is_set_aside(field))
-            .last()
-        else {
-            return;
-        };
-        let mut place = None;
-        for index in header.leading.0..header.leading.1 {
-            if values.comment_is_inner(index) {
-                let field = *place.get_or_insert_with(|| {
-                    let (start, end) = own(texts, values.key(last));
-                    Place::Own(start, end)
-                });
-                let (start, end) = own(texts, values.comment(index));
-                comments.push(CommentRecord {
-                    field: Some(field),
-                    trailing: false,
-                    text: Place::Own(start, end),
-                });
-            }
-        }
-        component.comments.1 = to_u32(comments.len());
     }
 
     /// Classifies the child `child` of an object of the tree: its route, its name kept in the

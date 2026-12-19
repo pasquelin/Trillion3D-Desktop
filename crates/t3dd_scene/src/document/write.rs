@@ -24,10 +24,10 @@ use crate::document::values::{Level, ValueReader};
 use crate::format::syntax::tree::Table;
 use crate::format::syntax::value::to_u32;
 use crate::format::syntax::{
-    OBJECT_LINE_TEXT, SourceTree, TableKind, TreeWriter, first_content, leaves_text_open,
-    opens_object, opens_object_by_hand, shard_of,
+    OBJECT_LINE_TEXT, SourceTree, TableKind, TreeWriter, comments_under_blank, leaves_text_open,
+    opens_object, shard_of, stays_apart,
 };
-use crate::format::{ComponentWriter, SceneError, WriteReport};
+use crate::format::{ComponentWriter, SceneError, Unwritable, WriteReport};
 use crate::save::shard_count_of;
 
 /// What a writing of a document reports.
@@ -141,18 +141,11 @@ impl PartialEq for OutsideWritten<'_> {
 
 /// The text of the block `loose` of `document`, written anywhere but first in its shard file:
 /// what opens no object — the text a shard file held before its first one — would be read there
-/// as a part of what is above it, so that the line of an object opens it. The line a person wrote
-/// otherwise, which the cut does not see, is written as the others.
+/// as a part of what is above it, so that the line of an object opens it.
 fn text_among_objects<'d>(document: &'d Document, loose: &LooseBlock) -> Cow<'d, str> {
     let text = document.text(loose.block.text);
     if opens_object(text) {
         return Cow::Borrowed(text);
-    }
-    if opens_object_by_hand(text)
-        && let Some((above, line)) = first_content(text).and_then(|at| text.split_at_checked(at))
-        && let Some((_, after)) = line.split_once("]]")
-    {
-        return Cow::Owned(format!("{above}{OBJECT_LINE_TEXT}{after}"));
     }
     Cow::Owned(format!("{OBJECT_LINE_TEXT}\n{text}"))
 }
@@ -202,14 +195,7 @@ impl Document {
         let last = self.records.get(last as usize).map(|record| record.id);
         for loose in &self.loose {
             match self.place_of(loose, shards) {
-                LoosePlace::StartOfShard | LoosePlace::EndOfShard => {}
-                LoosePlace::EndOfFile => {
-                    if !written.end.is_empty() {
-                        written.end.push('\n');
-                    }
-                    written.end.push_str(&text_among_objects(self, loose));
-                    written.end.push('\n');
-                }
+                LoosePlace::StartOfShard | LoosePlace::EndOfShard | LoosePlace::EndOfFile => {}
                 LoosePlace::InTree => {
                     let followed = self.followed(loose);
                     let gone = loose.after.is_some() && followed.is_none();
@@ -226,9 +212,40 @@ impl Document {
                 }
             }
         }
+        let end = self.end_of_file(shards);
+        if !end.is_empty() {
+            if !written.end.is_empty() {
+                written.end.push('\n');
+            }
+            written.end.push_str(&end);
+            written.end.push('\n');
+        }
         // Each object takes its own with it, in their order; those that lost theirs come last.
         written.among.sort_by_key(|block| (block.place, block.gone));
         written
+    }
+
+    /// The blocks that end the file of the document, each after a text the one above leaves open;
+    /// without its last line break. The comments under a blank line in one of them are, once read
+    /// again, those of the block under it: that blank line is written as between two blocks.
+    fn end_of_file(&self, shards: Option<ShardsWritten<'_>>) -> String {
+        let mut end = String::new();
+        for loose in &self.loose {
+            if self.place_of(loose, shards) != LoosePlace::EndOfFile {
+                continue;
+            }
+            if !end.is_empty() {
+                let comments = end.split_off(comments_under_blank(&end));
+                end.truncate(end.trim_end().len());
+                end.push_str("\n\n");
+                if !comments.is_empty() {
+                    end.push_str(comments.trim_start_matches(['\n', '\r']));
+                    end.push_str("\n\n");
+                }
+            }
+            end.push_str(text_among_objects(self, loose).trim_end_matches(['\n', '\r']));
+        }
+        end
     }
 
     /// Where the block `loose` is written, in one file or in `shards`.
@@ -261,21 +278,55 @@ impl Document {
         &self,
         count: u32,
     ) -> impl Iterator<Item = (u32, Option<StableId>, &str)> + '_ {
+        let shards = ShardsWritten {
+            count,
+            records: &[],
+        };
         let blocks = self.loose.iter().map(move |loose| {
-            let text = self.text(loose.block.text);
             let followed = self.followed(loose);
-            let shard = if loose.shard < count {
-                loose.shard
-            } else {
-                // Read in no shard: it lies after its object, or in the file of the document.
-                followed
-                    .filter(|_| !leaves_text_open(text))
-                    .map_or(NONE, |after| shard_of(after, count))
+            let shard = match self.place_of(loose, Some(shards)) {
+                LoosePlace::StartOfShard | LoosePlace::EndOfShard => loose.shard,
+                LoosePlace::InTree => followed.map_or(NONE, |after| shard_of(after, count)),
+                LoosePlace::EndOfFile => NONE,
             };
-            (shard, followed, text)
+            (shard, followed, self.text(loose.block.text))
         });
         let comments = self.tail.iter();
         blocks.chain(comments.map(|comment| (comment.shard, None, self.text(comment.text))))
+    }
+
+    /// Refuses the blocks that end one file, in one file or in `shards`, when one would end the
+    /// text another leaves open: read again, it would be lost in it. Three of them always do, so
+    /// that few are compared.
+    pub(crate) fn refuse_texts_left_open(
+        &self,
+        shards: Option<ShardsWritten<'_>>,
+    ) -> Result<(), SceneError> {
+        let mut ends: Vec<(u32, &LooseBlock)> = Vec::new();
+        for loose in &self.loose {
+            match self.place_of(loose, shards) {
+                LoosePlace::EndOfFile => ends.push((NONE, loose)),
+                LoosePlace::EndOfShard => ends.push((loose.shard, loose)),
+                LoosePlace::InTree | LoosePlace::StartOfShard => {}
+            }
+        }
+        // Stable: the blocks of one file stay in the order they are written in.
+        ends.sort_by_key(|&(file, _)| file);
+        for file in ends.chunk_by(|a, b| a.0 == b.0) {
+            for (rank, &(_, below)) in file.iter().enumerate() {
+                for &(_, above) in file.get(..rank).unwrap_or_default() {
+                    let texts = [above, below].map(|loose| text_among_objects(self, loose));
+                    let [first, second] = &texts;
+                    if !stays_apart(first, second) {
+                        return Err(SceneError::ValueUnwritable(Unwritable::TextsLeftOpen {
+                            first: above.block.spot,
+                            second: below.block.spot,
+                        }));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Adds to the text of each shard file the save `shards` writes (`dirty`, by its rank) what
@@ -345,12 +396,14 @@ impl DocumentWriter {
         self.migrate_all = all;
     }
 
-    /// Writes `document` in canonical text into `out`.
+    /// Writes `document` in canonical text into `out`; refused, and nothing written, when two of
+    /// its blocks leave the same text open (`Unwritable::TextsLeftOpen`).
     pub fn write_text(
         &mut self,
         document: &Document,
         out: &mut String,
     ) -> Result<DocumentWritten, SceneError> {
+        document.refuse_texts_left_open(None)?;
         let mut tree = core::mem::take(&mut self.tree);
         let written = self.write_tree(document, &mut tree);
         if written.is_ok() {
@@ -469,15 +522,11 @@ impl DocumentWriter {
             }
         }
         if self.ends_file {
-            for loose in &document.loose {
-                if document.place_of(loose, shards) == LoosePlace::EndOfFile {
-                    // A blank line parts it from the text above, whose comments it would take.
-                    if first < to_u32(out.comments.len()) {
-                        out.store_comment("");
-                    }
-                    out.store_comment(&text_among_objects(document, loose));
-                }
+            // A blank line parts them from the text above, whose comments they would take.
+            if first < to_u32(out.comments.len()) {
+                out.store_comment("");
             }
+            out.store_comment(&document.end_of_file(shards));
         }
         out.tail = (first, to_u32(out.comments.len()));
         Ok(written)
