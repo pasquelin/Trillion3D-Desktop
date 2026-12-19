@@ -2643,3 +2643,24 @@ fn a_set_that_gathers_its_markers_without_a_command_is_refused() -> Result<(), S
         )),
     }
 }
+
+#[test]
+fn a_description_of_several_lines_in_one_attribute_has_its_paragraphs() -> Result<(), String> {
+    use crate::attrs::Description;
+    use syn::parse::Parser;
+    let cases = [
+        "/** Steps the simulation.\n *\n * Once per image. */",
+        "/**\n    Steps the simulation.\n\n    Once per image.\n*/",
+        "#[doc = \"Steps the simulation.\\n\\nOnce per image.\"]",
+        "/// Steps the simulation.\n///\n/// Once per image.",
+    ];
+    for written in cases {
+        let attrs = syn::Attribute::parse_outer
+            .parse_str(written)
+            .map_err(|error| format!("{written}: {error}"))?;
+        let description = Description::read(&attrs).ok_or(written)?;
+        assert_eq!(description.summary, "Steps the simulation.", "{written}");
+        assert_eq!(description.details, "Once per image.", "{written}");
+    }
+    Ok(())
+}
