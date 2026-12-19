@@ -288,6 +288,50 @@ pub(crate) struct KeptBoxes {
     pub(crate) result: Option<Box<dyn Reflect>>,
     /// The default of the result of the command of the envelope.
     pub(crate) result_default: Option<Box<dyn Reflect>>,
+    /// The command the boxes are of: set when a reserve gives an envelope to a call of another
+    /// command, its boxes emptied (`EnvelopeReserve::take`), and at a give back
+    /// (`EnvelopeReserve::keep`), which empties boxes of another command: those a spare of a
+    /// track brought to a call held of another command (`Envelope::hand_over_into`).
+    pub(crate) of: Option<crate::decl::CommandId>,
+    /// The room of a key of request, empty: of any key (`REQUEST_KEY_MAX_BYTES` bytes) in a
+    /// spare of a track (`Envelope::ready_key_room`), where the boundary that holds a call
+    /// writes the copy of its key (`Envelope::hand_over_into`), and in an envelope a source
+    /// gave back, where the gate writes the key of the next call (`Envelope::write_request_key`);
+    /// the key of an answer given back comes back here (`EnvelopeReserve::keep`). Of no command:
+    /// kept when the boxes are emptied.
+    pub(crate) key: String,
+}
+
+impl KeptBoxes {
+    /// The boxes emptied, made of `command`: what its next call fills. The room of a key stays.
+    pub(crate) fn empty_for(&mut self, command: Option<crate::decl::CommandId>) {
+        let key = core::mem::take(&mut self.key);
+        *self = Self {
+            of: command,
+            key,
+            ..Self::default()
+        };
+    }
+}
+
+/// The bytes of the room of a key of request: any key holds there
+/// ([`crate::REQUEST_KEY_MAX_BYTES`]).
+fn key_room_bytes() -> usize {
+    usize::try_from(crate::gate::REQUEST_KEY_MAX_BYTES).unwrap_or(usize::MAX)
+}
+
+/// `key` copied into the room of a key of `boxes` (`KeptBoxes::key`), which it takes: no
+/// allocation when that room holds the key; else the room grows to the bytes of any key.
+fn key_in_room(boxes: Option<&mut KeptBoxes>, key: &str) -> String {
+    let mut room = boxes
+        .map(|boxes| core::mem::take(&mut boxes.key))
+        .unwrap_or_default();
+    room.clear();
+    if room.capacity() < key.len() {
+        room.reserve_exact(key_room_bytes().max(key.len()));
+    }
+    room.push_str(key);
+    room
 }
 
 /// What a prepared command carries from its preparation to its job, then to the end applied
@@ -494,6 +538,45 @@ impl Envelope {
         }
     }
 
+    /// A spare envelope, of no call yet: the box a boundary moves a call it holds into
+    /// (`Envelope::hand_over_into`), made at an opening or by the gate, off every frame.
+    pub(crate) fn spare() -> Self {
+        let mut spare = Self::new(
+            InvocationId::NONE,
+            TrackId::MAIN,
+            CallOrigin::Link,
+            Author::FIRST_PERSON,
+        );
+        spare.ready_key_room();
+        spare
+    }
+
+    /// This envelope, given back, made a spare (`Envelope::spare`) of `command`, the command
+    /// of its kept boxes: what it held goes; its kept boxes stay, with the room of any key.
+    pub(crate) fn make_spare(&mut self, command: Option<crate::decl::CommandId>) {
+        self.renew(
+            InvocationId::NONE,
+            TrackId::MAIN,
+            CallOrigin::Link,
+            Author::FIRST_PERSON,
+        );
+        self.command = command;
+        self.ready_key_room();
+    }
+
+    /// Gives the kept boxes of a spare the room of any key of request
+    /// ([`crate::REQUEST_KEY_MAX_BYTES`]), so that the boundary that holds a call into it
+    /// copies the key of that call without an allocation. Off every frame; nothing when the
+    /// room is there, as it is once a spare came back with it.
+    fn ready_key_room(&mut self) {
+        let room = key_room_bytes();
+        let boxes = self.kept.get_or_insert_with(Box::default);
+        if boxes.key.capacity() < room {
+            boxes.key.clear();
+            boxes.key.reserve_exact(room);
+        }
+    }
+
     /// The envelope made new for the call `invocation`, without an allocation (docs/design/
     /// commandes.md, §3.5.1): every field takes the value [`Envelope::new`] gives
     /// it; what it held goes; its kept boxes stay.
@@ -681,14 +764,63 @@ impl Envelope {
     }
 
     /// The call handed over to who carries it on (a job, a confirmation): its arguments
-    /// and its result move into a pending envelope of the same call; this one keeps the rest.
-    /// Of the places of answers of a local source the call holds, this one keeps the place of
-    /// the answer it gives now, and the call carried on takes the others (commandes.md §3.5.1).
+    /// and its result move into a pending envelope of the same call, in a new box; this one
+    /// keeps the rest (`handed`).
     pub(crate) fn hand_over(&mut self) -> Box<Envelope> {
+        let request_key = self.request_key.clone();
+        Box::new(self.handed(request_key))
+    }
+
+    /// The call handed over as `hand_over` does, into the box `into`, which it fills whole but
+    /// for kept boxes, kept for the give back of its end: what a boundary that holds the answer
+    /// of a call does with a spare envelope of its track (`TrackInbound::take_spare`), so that
+    /// it never allocates nor frees. The key of request of the call, which both answers carry,
+    /// is copied into the room of a key of the spare (`KeptBoxes::key`). A spare of the same
+    /// command gives its boxes, whole, to this envelope, whose own the call emptied, and takes
+    /// those: both come back whole, each with a room of a key (the room of this envelope stays
+    /// here, the end brings the spare's back in its key). Boxes of another command stay as they
+    /// are: the give back of its end empties them, on the thread of the caller (`KeptBoxes::of`).
+    pub(crate) fn hand_over_into(&mut self, mut into: Box<Envelope>) -> Box<Envelope> {
+        let mut kept = into.kept.take();
+        let request_key = self.key_into(kept.as_deref_mut());
+        if into.command.is_some() && into.command == self.command {
+            core::mem::swap(&mut kept, &mut self.kept);
+            // The room of a key of this envelope stays here: without it, this answer comes back
+            // with none and the end with two, one freed and one made again at each call held.
+            if let (Some(here), Some(there)) = (self.kept.as_deref_mut(), kept.as_deref_mut()) {
+                core::mem::swap(&mut here.key, &mut there.key);
+            }
+        }
+        *into = self.handed(request_key);
+        into.kept = kept;
+        into
+    }
+
+    /// Gives this envelope `key`, the key of request of its call, copied into the room of a key
+    /// of its kept boxes (`KeptBoxes::key`), which it takes: no allocation once the envelope came
+    /// back from a call with a key, the room made at the bytes of any key
+    /// (`Envelope::ready_key_room`). The give back of the envelope brings the room back
+    /// (`EnvelopeReserve::keep`). Nothing taken for a call without a key.
+    pub(crate) fn write_request_key(&mut self, key: Option<&str>) {
+        self.request_key = key.map(|key| key_in_room(self.kept.as_deref_mut(), key));
+    }
+
+    /// The copy of the key of request of this call, written into the room of a key of `boxes`
+    /// (`KeptBoxes::key`), which it takes: no allocation when that room holds the key, as a
+    /// spare's does (`Envelope::ready_key_room`). Nothing taken for a call without a key.
+    fn key_into(&self, boxes: Option<&mut KeptBoxes>) -> Option<String> {
+        Some(key_in_room(boxes, self.request_key.as_deref()?))
+    }
+
+    /// The pending envelope of the same call that carries it on, with `request_key`, the copy of
+    /// the key of this call: its arguments and its result move there. Of the places of answers
+    /// of a local source the call holds, this one keeps the place of the answer it gives now,
+    /// and the call carried on takes the others (commandes.md §3.5.1).
+    fn handed(&mut self, request_key: Option<String>) -> Envelope {
         let kept_here = self.local_promised.min(1);
         let handed = self.local_promised - kept_here;
         self.local_promised = kept_here;
-        Box::new(Envelope {
+        Envelope {
             invocation: self.invocation,
             command: self.command,
             status: Status::Pending,
@@ -706,7 +838,7 @@ impl Envelope {
             dry_run: self.dry_run,
             warnings: Warnings::default(),
             events_after: 0,
-            request_key: self.request_key.clone(),
+            request_key,
             args: self.args.take(),
             origin: self.origin,
             author: self.author,
@@ -727,7 +859,7 @@ impl Envelope {
             launch: None,
             #[cfg(feature = "federation")]
             relayed: None,
-        })
+        }
     }
 
     /// The answer of a dry run of a prepared command, once its steps are over: its plan, in
@@ -2125,6 +2257,33 @@ mod tests {
         assert_eq!(
             envelope.measure_json(&registry, u64::MAX),
             JsonMeasure::Unwritable
+        );
+        Ok(())
+    }
+
+    /// A call held with a key, of the command of its spare: the boundary hands it over, and
+    /// each answer keeps a room of a key, the pending in its kept boxes, the end in its key.
+    /// Neither comes back without one, which its next spare would make again.
+    #[test]
+    fn a_handed_call_of_the_spare_s_command_leaves_a_room_of_a_key_to_each_answer() -> Outcome {
+        let room = usize::try_from(crate::gate::REQUEST_KEY_MAX_BYTES)?;
+        let command = Some(CommandId(3));
+        let mut call = measured("a", 1.0);
+        call.command = command;
+        call.ready_key_room();
+        let mut spare = Box::new(Envelope::spare());
+        spare.make_spare(command);
+        let end = call.hand_over_into(spare);
+        assert_eq!(end.request_key.as_deref(), Some("measured"));
+        assert!(
+            end.request_key
+                .as_ref()
+                .is_some_and(|key| key.capacity() >= room)
+        );
+        let kept_here = call.kept.as_deref().ok_or("the boxes of the pending")?;
+        assert!(
+            kept_here.key.capacity() >= room,
+            "the pending lost its room of a key"
         );
         Ok(())
     }

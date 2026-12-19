@@ -9,7 +9,7 @@
 //! envelopes in the waiting table of the track.
 
 use core::ops::Range;
-use core::sync::atomic::{AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering, fence};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
@@ -508,6 +508,170 @@ impl HeldAnswers {
             HeldPlace::Held(envelope) => Some(envelope),
             HeldPlace::Free | HeldPlace::Taken(_) => None,
         })
+    }
+}
+
+impl TrackInbound {
+    /// Makes ready the spare envelopes of a table opened with `held_places` places for answers
+    /// held (`spare_envelopes`): as many as its places, those past them let go. Off every frame:
+    /// at an opening. A track that never asked a place makes nothing.
+    fn ready_spares(&self, held_places: usize) {
+        self.spares_wanted.store(held_places, Ordering::Relaxed);
+        if held_places == 0 && self.spare_envelopes.get().is_none() {
+            return;
+        }
+        let spares = self
+            .spare_envelopes
+            .get_or_init(|| SpareEnvelopes::new(self.places));
+        spares.let_go_past(held_places);
+        spares.fill(held_places, || Box::new(Envelope::spare()));
+    }
+
+    /// Tops up the spare envelopes of the track to the places of its table, for a call the gate
+    /// of `command` admits from `source`: off every frame, on the thread of the caller, before
+    /// the call enters the queue, so that its boundary finds a spare if it holds the answer.
+    /// One read of a word for a track that holds no answer. A spare its boundary took comes
+    /// first from the envelopes `source` gave back (`EnvelopeReserve::spare`): a call held gives
+    /// two back, its `pending` and its end, so that a source that gives back allocates nothing;
+    /// else a box is made. One of the command the boundary held last is asked, else, before
+    /// any call held, one of `command`.
+    pub(crate) fn top_up_spares(
+        &self,
+        mut source: Option<&mut crate::endpoint::CallSource>,
+        command: Option<crate::decl::CommandId>,
+    ) {
+        let wanted = self.spares_wanted.load(Ordering::Relaxed);
+        if wanted > 0
+            && let Some(spares) = self.spare_envelopes.get()
+        {
+            spares.fill(wanted, || {
+                let held = self.held_command.load(Ordering::Relaxed);
+                let prefer = if held == crate::registry::NO_HELD_COMMAND {
+                    command
+                } else {
+                    Some(crate::decl::CommandId(held))
+                };
+                source
+                    .as_deref_mut()
+                    .and_then(|source| source.reserve.spare(prefer))
+                    .unwrap_or_else(|| Box::new(Envelope::spare()))
+            });
+        }
+    }
+
+    /// Keeps `command`, the command of the call its boundary holds now, for the next top up.
+    /// Written only when it changes: the gate reads this word from another thread.
+    pub(crate) fn note_held(&self, command: crate::decl::CommandId) {
+        if self.held_command.load(Ordering::Relaxed) != command.0 {
+            self.held_command.store(command.0, Ordering::Relaxed);
+        }
+    }
+
+    /// A spare envelope, taken by the boundary that holds the answer of a call: none when the
+    /// track never asked a place, or when every spare is taken. Lock-free, without allocation.
+    pub(crate) fn take_spare(&self) -> Option<Box<Envelope>> {
+        self.spare_envelopes.get()?.take()
+    }
+}
+
+/// The spare envelopes of a track (`TrackInbound::spare_envelopes`): a
+/// queue without a lock, and the count of the spares it holds or a gate makes for it. A gate
+/// counts a place before it makes a spare, and makes none when the count is at the number
+/// wanted: two gates that top up at once never make more than that. The boundary uncounts a
+/// spare before it takes it out of the queue, so that a gate that tops up meanwhile already
+/// finds the place free; the queue has one place more than the most counted, for the spare
+/// a gate pushes while the boundary is between both. No spare made finds the queue full, so
+/// none is ever let go.
+pub(crate) struct SpareEnvelopes {
+    /// The spares, of the places of the queue of the track and `SPARE_TAKES_AT_ONCE` more.
+    queue: BoundedQueue<Box<Envelope>>,
+    /// The spares in `queue`, and those a gate counted and makes, less the one a take uncounted
+    /// and has not taken yet: counted before a push, uncounted before a pop, counted again when
+    /// that pop finds nothing. Never more than the capacity of `queue`.
+    counted: AtomicUsize,
+    /// For the tests: called by a take between its uncount and its pop.
+    #[cfg(test)]
+    pub(crate) in_take: std::sync::OnceLock<fn(&SpareEnvelopes)>,
+}
+
+/// Fixed (structure): the takes of spares that run at once (`SpareEnvelopes::take`), the
+/// boundary of the track or its opening, never both. Each may stand between its uncount and its pop while a gate pushes
+/// the spare of the place it freed: the queue keeps a place for each.
+const SPARE_TAKES_AT_ONCE: usize = 1;
+
+impl SpareEnvelopes {
+    /// Spares of `places` places at most, none made yet: the queue takes a place more for each
+    /// take that runs at once.
+    pub(crate) fn new(places: core::num::NonZeroUsize) -> Self {
+        Self {
+            queue: BoundedQueue::new(places.saturating_add(SPARE_TAKES_AT_ONCE)),
+            counted: AtomicUsize::new(0),
+            #[cfg(test)]
+            in_take: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// The spares in the queue now: a reading other threads may already have changed.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// A spare, if any, uncounted before it leaves the queue. One take at a time: the boundary
+    /// of the track, or its opening. Lock-free, without allocation.
+    pub(crate) fn take(&self) -> Option<Box<Envelope>> {
+        // Uncounted first: a gate that tops up from now finds the place free, and its spare
+        // finds the place of the queue this take leaves.
+        self.counted
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |counted| {
+                counted.checked_sub(1)
+            })
+            .ok()?;
+        #[cfg(test)]
+        if let Some(hook) = self.in_take.get() {
+            hook(self);
+        }
+        let spare = self.queue.pop();
+        if spare.is_none() {
+            // The spare counted is still being made by a gate: its place stays counted.
+            self.counted.fetch_add(1, Ordering::AcqRel);
+        }
+        spare
+    }
+
+    /// Lets go the spares past `most`, the most recent kept. Off every frame: at an opening.
+    fn let_go_past(&self, most: usize) {
+        while self.counted.load(Ordering::Acquire) > most {
+            // The spares a gate counted are not in the queue yet: none to let go.
+            if self.take().is_none() {
+                return;
+            }
+        }
+    }
+
+    /// Fills the queue to `wanted` spares, within its places but those kept for the takes
+    /// (`SPARE_TAKES_AT_ONCE`), each from `spare`, made only once its place is counted: a spare
+    /// made always enters the queue.
+    pub(crate) fn fill(&self, wanted: usize, mut spare: impl FnMut() -> Box<Envelope>) {
+        let most = wanted.min(self.queue.capacity() - SPARE_TAKES_AT_ONCE);
+        while self.count_one(most) {
+            // A place counted is free in the queue: the push holds.
+            let pushed = self.queue.push(spare());
+            debug_assert!(pushed.is_ok(), "a spare counted found its queue full");
+            if pushed.is_err() {
+                self.counted.fetch_sub(1, Ordering::Release);
+                return;
+            }
+        }
+    }
+
+    /// Counts the place of one more spare, while fewer than `most` are counted: whether it did.
+    fn count_one(&self, most: usize) -> bool {
+        self.counted
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |counted| {
+                (counted < most).then_some(counted + 1)
+            })
+            .is_ok()
     }
 }
 
@@ -1127,12 +1291,24 @@ impl TrackCommands {
     /// the envelope that stays goes out `pending`, marked that its answer follows, and says no
     /// step applied, as a call held for a change of players does; the one handed over keeps its
     /// arguments and its result, and waits for its end. A call of a local source takes one more
-    /// place of answer for that end (`Registry::one_more_answer_place`). The one allocation of
-    /// the path: the envelope handed over.
+    /// place of answer for that end (`Registry::one_more_answer_place`). The envelope handed
+    /// over is a spare of the track, made off the frame (`TrackInbound::take_spare`): the path
+    /// allocates nothing, the copy of a key of request the call carries written into the room
+    /// of a key of the spare (`Envelope::hand_over_into`). Only when no spare is left (a call
+    /// that entered the queue without the gate topping up, or more calls held from the queue
+    /// than places) is a box made here, so that no call ever fails for want of one.
     fn hold_its_answer(&mut self, registry: &Registry, envelope: &mut Envelope, held: HeldCall) {
+        let track = self.track;
         let held_here = self.held_answers.hold(held, || {
             registry.one_more_answer_place(envelope);
-            envelope.hand_over()
+            let inbound = registry.track(track);
+            if let (Some(inbound), Some(command)) = (inbound, envelope.command) {
+                inbound.note_held(command);
+            }
+            match inbound.and_then(TrackInbound::take_spare) {
+                Some(spare) => envelope.hand_over_into(spare),
+                None => envelope.hand_over(),
+            }
         });
         if !held_here {
             // A place not taken by this call: a count gone wrong, caught in a debug build; the
@@ -1393,6 +1569,8 @@ impl Registry {
             .ok_or_else(|| crate::gate::unknown_track(track))?;
         let places = inbound.places;
         let generation = inbound.generation();
+        // The spare envelopes of its answers held, made now, off the frame.
+        inbound.ready_spares(held_places);
         debug_assert_eq!(
             places.get(),
             queue_places,
