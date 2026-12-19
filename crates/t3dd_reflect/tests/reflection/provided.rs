@@ -222,3 +222,13 @@ fn a_list_replaced_whole_or_not_at_all() -> Outcome {
     assert_eq!(array, [5, 6]);
     Ok(())
 }
+
+#[test]
+fn an_array_of_texts_keeps_its_buffers_when_copied() -> Outcome {
+    let mut mine = [String::with_capacity(64), String::with_capacity(64)];
+    let buffers = mine.each_ref().map(|text| text.as_ptr());
+    mine.set_from(&[String::from("left"), String::from("right")])?;
+    assert_eq!(mine, ["left", "right"]);
+    assert_eq!(mine.each_ref().map(|text| text.as_ptr()), buffers);
+    Ok(())
+}

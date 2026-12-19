@@ -3,7 +3,7 @@
 //! (`Reflected::starting`), unboxed.
 
 use super::resize_fixed;
-use crate::desc::{FieldDesc, TypeDesc, ValueKind};
+use crate::desc::{FieldDesc, TypeDesc, TypeKind, ValueKind};
 use crate::error::ReflectError;
 use crate::reflect::{Reflect, Reflected, boxed_default, value_as};
 use crate::visit::ValueVisitor;
@@ -206,10 +206,18 @@ impl<T: Reflected + Default, const N: usize> Reflect for [T; N] {
         self.get_mut(index).map(|item| item as &mut dyn Reflect)
     }
 
-    /// From an array of the same type: every item made first, on the stack, then each one
-    /// replaced; an item that cannot be made leaves the array as it was.
+    /// From an array of the same type. Scalars are assigned in place, their buffers kept (a
+    /// text keeps its own): a scalar of its own type is never refused. Any other item is made
+    /// first, on the stack, then each one replaced; an item that cannot be made leaves the
+    /// array as it was.
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
         let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
+        if matches!(T::TYPE_DESC.kind, TypeKind::Opaque) && T::VALUE_KIND.is_scalar() {
+            for (mine, theirs) in self.iter_mut().zip(other) {
+                mine.set_from(theirs)?;
+            }
+            return Ok(());
+        }
         let made: [Option<T>; N] = core::array::from_fn(|at| T::from_reflected(&other[at]));
         if made.iter().any(Option::is_none) {
             return Err(ReflectError::NoDefault);
