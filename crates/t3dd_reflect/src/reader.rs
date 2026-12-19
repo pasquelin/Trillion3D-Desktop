@@ -635,8 +635,9 @@ pub struct ReaderStacks {
     held_name_texts: String,
     /// Copies of variants and lists no longer needed, reused for the next of their type: as
     /// many copies per type as were open at once; none made again from one value to the
-    /// next.
-    spare_copies: Vec<(&'static TypeDesc, Box<dyn Reflect>)>,
+    /// next. One shelf per type, sorted by type: found by a binary search, however many
+    /// types a loader keeps.
+    spare_copies: Vec<SpareShelf>,
     /// The errors an event brought after the one `push` returned.
     further_errors: VecDeque<ReadError>,
     unknown_name: String,
@@ -673,10 +674,11 @@ impl ReaderStacks {
     ) -> Box<dyn Reflect> {
         // The last kept first: a copy goes back to the depth it served at, and a list
         // copied again finds the capacity it grew to.
-        match self.spare_at(desc) {
-            Some(at) => self.spare_copies.remove(at).1,
-            None => make(),
-        }
+        self.shelf_of(desc)
+            .ok()
+            .and_then(|at| self.spare_copies.get_mut(at))
+            .and_then(|shelf| shelf.copies.pop())
+            .unwrap_or_else(make)
     }
 
     /// Drops the held lists from the `from`-th on, their copies kept for the next values.
@@ -715,17 +717,57 @@ impl ReaderStacks {
     /// a recursive type whose list holds a list of itself): bounded, and none made again
     /// from one value to the next.
     fn keep_spare(&mut self, copy: Box<dyn Reflect>) {
-        let desc = copy.type_desc();
-        self.spare_copies.push((desc, copy));
+        match self.shelf_of(copy.type_desc()) {
+            Ok(at) => {
+                if let Some(shelf) = self.spare_copies.get_mut(at) {
+                    shelf.copies.push(copy);
+                }
+            }
+            // The first copy of its type: a shelf of its own, once.
+            Err(at) => {
+                let key = SpareKey::of(copy.type_desc());
+                self.spare_copies.insert(
+                    at,
+                    SpareShelf {
+                        key,
+                        copies: vec![copy],
+                    },
+                );
+            }
+        }
     }
 
-    /// Where the last spare copy of the type of `desc` is, by the descriptor kept beside it:
-    /// its address first, without a call through the copy.
-    fn spare_at(&self, desc: &'static TypeDesc) -> Option<usize> {
+    /// The shelf of the type of `desc`, or where it goes among the shelves.
+    fn shelf_of(&self, desc: &TypeDesc) -> Result<usize, usize> {
+        let key = SpareKey::of(desc);
         self.spare_copies
-            .iter()
-            .rposition(|(kept, _)| kept.same_type(desc))
+            .binary_search_by(|shelf| shelf.key.cmp(&key))
     }
+}
+
+/// What tells the copies of two types apart: what `TypeDesc::same_type` compares, in an
+/// order, for the search of a shelf.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct SpareKey {
+    identity: core::any::TypeId,
+    shape_hash: u64,
+    version: u32,
+}
+
+impl SpareKey {
+    fn of(desc: &TypeDesc) -> Self {
+        Self {
+            identity: desc.identity,
+            shape_hash: desc.shape_hash,
+            version: desc.version,
+        }
+    }
+}
+
+/// The spare copies of one type, the last kept on top.
+struct SpareShelf {
+    key: SpareKey,
+    copies: Vec<Box<dyn Reflect>>,
 }
 
 /// The stacks a reader works in: those the caller lends for many values, or else its own.
@@ -2755,6 +2797,37 @@ mod tests {
         Box::new([0u8; 2])
     }
 
+    impl ReaderStacks {
+        /// The spare copies kept of the type of `desc`.
+        fn spare_count(&self, desc: &TypeDesc) -> usize {
+            self.shelf_of(desc)
+                .ok()
+                .and_then(|at| self.spare_copies.get(at))
+                .map_or(0, |shelf| shelf.copies.len())
+        }
+    }
+
+    /// Many types kept side by side: each found on its own shelf, by a binary search, in the
+    /// order of the types and not of their keeping.
+    #[test]
+    fn the_shelves_stay_sorted_by_type() {
+        let mut stacks = ReaderStacks::new();
+        stacks.keep_spare(Box::new(Vec::<u16>::new()));
+        stacks.keep_spare(Box::new([0u8; 2]));
+        stacks.keep_spare(Box::new(Vec::<u32>::new()));
+        stacks.keep_spare(Box::new(Vec::<u16>::new()));
+        assert!(
+            stacks
+                .spare_copies
+                .windows(2)
+                .all(|pair| pair[0].key < pair[1].key)
+        );
+        assert_eq!(stacks.spare_copies.len(), 3);
+        assert_eq!(stacks.spare_count(<Vec<u16> as Reflected>::TYPE_DESC), 2);
+        assert_eq!(stacks.spare_count(<Vec<u32> as Reflected>::TYPE_DESC), 1);
+        assert_eq!(stacks.spare_count(<[u8; 2] as Reflected>::TYPE_DESC), 1);
+    }
+
     #[test]
     fn the_stacks_keep_as_many_copies_as_were_open_at_once() {
         let desc = <[u8; 2] as Reflected>::TYPE_DESC;
@@ -2768,15 +2841,16 @@ mod tests {
             stacks.keep_spare(outer);
         }
         assert_eq!(MADE.load(Ordering::Relaxed), 2);
-        assert_eq!(stacks.spare_copies.len(), 2);
+        assert_eq!(stacks.spare_count(desc), 2);
         // Another type is kept beside them, found by its own descriptor.
         stacks.keep_spare(Box::new(Vec::<u16>::new()));
         let list = <Vec<u16> as Reflected>::TYPE_DESC;
-        assert!(stacks.spare_at(list).is_some());
+        assert_eq!(stacks.spare_count(list), 1);
         let taken = stacks.spare_or_make(list, made);
         // A constant descriptor may lie at more than one address: same type, not same address.
         assert!(taken.type_desc().same_type(list));
-        assert!(stacks.spare_at(list).is_none());
+        assert_eq!(stacks.spare_count(list), 0);
+        assert_eq!(stacks.spare_count(desc), 2);
         assert_eq!(MADE.load(Ordering::Relaxed), 2);
     }
 
