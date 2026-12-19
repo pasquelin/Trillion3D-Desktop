@@ -249,7 +249,7 @@ Tests : `panicking_system_is_suspended_others_run` (L3 : trois systèmes, l'un p
 deux autres tournent 100 pas, le sujet est émis une fois, les emprunts sont rendus),
 `panic_in_template_node_stops_in_order` (L3), `suspended_system_listed_and_resumed` (L5).
 
-**1 bis. Une tâche de la réserve qui panique hors d'un nœud, et le worker qui la joue (amendement 34).** La
+**1 bis. Une tâche de la réserve qui panique hors d'un nœud, et le worker qui la joue (amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md)).** La
 fin d'une tâche de la réserve est un garde : quelle que soit sa sortie (retour, panique attrapée, panique qui
 traverse), sa place revient dans sa liste libre, qui l'attend est réveillé et reçoit `task.task_panicked`, sa
 place bloquante est rendue, sa marque `running` remise ; sans allocation, sans verrou, et sans une instruction
@@ -260,8 +260,8 @@ la pile selon `task.panic.capture_backtrace`) et reprend au début d'un tour ; r
 Elle ne reprend que la panique d'un appel au code de l'application qu'un garde a rendu ; une panique du code de
 la crate, ou d'un site non couvert, n'est pas reprise (le worker rend sa place et finit), et
 `task.panic.on_system = stop` ne reprend rien ; `worker_panics` et `task.worker_panicked` les montrent
-(amendement 34 points 21 et 22).
-Essais : ceux de l'amendement 34 point 13 (lot `tasks-fin-sans-blocage`).
+(amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md) points 21 et 22).
+Essais : ceux du amendement [`034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot`](amendements/034-deux-blocages-du-code-fusionne-confirmes-hors-de-leur-lot.md) point 13 (lot `tasks-fin-sans-blocage`).
 
 **Ce que ce design tranche pour le banc `prep-panne-systeme`** (fiche `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/P1-bancs-preparatoires/
 ordonnanceur.md`, « Troisième passe », questions 1 à 5, tranchées avant la mesure) :

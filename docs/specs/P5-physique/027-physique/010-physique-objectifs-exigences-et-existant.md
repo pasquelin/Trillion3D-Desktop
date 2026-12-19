@@ -12,7 +12,7 @@ Index : [physique](009-physique-sommaire-et-validation.md)
 - Il branche **la bibliothèque Trillion3D-Physics**, le module Jolt partagé avec le web (DEC-296,
   DEC-346), par une seule crate-frontière. La bibliothèque fait la physique : pas, contacts, filtres,
   requêtes, personnage, liaisons, poupées actives, véhicules, terrain, flottaison, corps mous, cuisson
-  (§3.1.1). Ce qui lui manque s'ajoute dans son dépôt (demandes D-1 à D-15). Le banc
+  (§3.1.1). Ce qui lui manque s'ajoute dans son dépôt (demandes D-1 à D-17). Le banc
   `prep-physique-moteurs` en donne les chiffres.
 - Il écrit **en Rust** seulement la couche ECS : composants, ordre dans le pas, commandes, réglages,
   porte des requêtes (lots, budget, tri), rejeu par îlot, destruction d'objets.

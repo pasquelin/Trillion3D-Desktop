@@ -286,11 +286,31 @@ le bruit est décorrélé d'un pixel à l'autre et d'une image à l'autre. **Rie
 l'autre sur le choix d'une lumière.
 
 **La passe `light_resolve`.** Chaque pixel en mode arbre écrit sa lumière démodulée (diffus et
-spéculaire, 2 × RGBA16F, transitoire de la vue). La passe somme, pour chaque pixel, ses voisins dans un
-carré de `lighting.resolve.radius_px` (défaut 2, soit 5 × 5), pondérés par la ressemblance : profondeur
-relative, angle des normales, rugosité (poids `lighting.resolve.depth_sigma`, `normal_power`). Elle
-normalise, puis remodule par la matière du pixel. Source : filtre bilatéral joint (Petschnigg et al.,
-SIGGRAPH 2004 ; Eisemann, Durand, SIGGRAPH 2004) ; publié en 2004, un brevet de cette date serait échu.
+spéculaire, 2 × RGBA16F, transitoire de la vue). La passe la filtre, puis remodule par la matière du
+pixel. Deux filtres, une seule entrée, choisis par `lighting.resolve.filter` :
+
+| Filtre | Ce qu'il fait | Source |
+|--------|---------------|--------|
+| `atrous` (**défaut**, à confirmer par B-lum-2) | ondelette « à trous » qui évite les bords : `lighting.resolve.passes` passes d'un noyau B-spline de 5 × 5 ; à la passe `i`, les lectures sont espacées de 2ⁱ pixels. Empreinte de 125 × 125 pixels en cinq passes (rayon 2 × (1 + 2 + 4 + 8 + 16)), pour 25 lectures par pixel et par passe. Poids d'arrêt de bord : profondeur relative, angle des normales, rugosité, et écart de luminance à la variance **spatiale** 3 × 3 de l'image courante | Dammertz, Sewtz, Hanika, Lensch, « Edge-Avoiding À-Trous Wavelet Transform for fast Global Illumination Filtering », HPG 2010, https://www.uni-ulm.de/fileadmin/website_uni_ulm/iui.inst.100/institut/Papers/atrousGIfilter.pdf |
+| `bilateral` | filtre bilatéral joint dans un carré de `lighting.resolve.radius_px` (défaut 2, soit 5 × 5), pondéré par profondeur, normales, rugosité | Petschnigg et al., SIGGRAPH 2004 ; Eisemann, Durand, SIGGRAPH 2004 |
+
+**Pourquoi l'ondelette par défaut.** À coût proche (25 lectures par passe contre 25), elle couvre une
+empreinte bien plus large. Le bruit d'un ou deux tirages par pixel s'étale sur plus de 5 pixels : le
+bilatéral de 5 × 5 en laisse des taches. **Aucune variance gardée dans le temps** n'est lue : c'est ce
+qui sépare ce filtre de sa forme spatio-temporelle (SVGF), écartée par T-NON-2. Les poids d'arrêt de bord
+suivent la forme publiée et sa suite (Hanika, Dammertz, Lensch, « Edge-Optimized À-Trous Wavelets »,
+Pacific Graphics 2011, https://diglib.eg.org/handle/10.1111/v30i7pp1879-1886). Recherche du
+2026-12-19 : aucun filtre spatial sans historique publié en 2024-2026 ne bat l'ondelette à coût égal ;
+un filtre appris d'une seule image (arXiv 2410.11625, 2024) exige un réseau par scène, il n'est pas
+retenu. **Brevets** : publication de 2010, aucun brevet trouvé sur la méthode (recherche web du
+2026-12-19, sommaire) ; le bilatéral de 2004 serait échu. Liste du conseil, sans bloquer.
+
+**Ce que dit le banc.** B-lum-2 compare `atrous` (3, 4, 5 passes) et `bilateral` (rayons 1 à 3) : temps
+de carte, FLIP contre le mode de référence de `014`, part de pixels qui scintillent après `032`. Si le
+bilatéral gagne sur un appareil, la table de politique le choisit pour cet appareil (clé
+`resolve_filter`). **Défauts traités** : D16 (la passe ne tourne qu'en mode arbre), D8 (passes
+déclarées au graphe, transitoires recyclés).
+
 **Aucun filtre guidé par une variance gardée dans le temps** : la seule accumulation dans le temps est
 celle de la **couleur** par l'agrandisseur de `032` (T-NON-2). Aucun débruiteur d'un fabricant n'est
 requis (DEC-146 (4)) ; le cadre commun de débruitage de P10 (DEC-303 (4)) pourra remplacer cette passe

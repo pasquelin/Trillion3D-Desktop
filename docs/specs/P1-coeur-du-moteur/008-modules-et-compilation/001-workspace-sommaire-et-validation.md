@@ -2,12 +2,12 @@
 
 | | |
 |---|---|
-| **Chantier** | P0 ; amendement 1 (§15) : P1, lot d'outillage LT de `core.md` |
+| **Chantier** | P0 ; §15 : P1, lot d'outillage LT de `core.md` |
 | **Statut** | VALIDÉ |
-| **Date** | 2026-11-17 (quatrième passe : séries publiées de C-1 reprises, bruit recalculé ; complété à la fusion du lot 3 par l'agent qui conduit le chantier ; passage à 1.100.0, DEC-118) ; 2026-11-17, amendement 1 : le lot d'outillage LT de P1 (§15 ; 2026-11-18, seconde passe d'amendement de P1 : passe LT7 nommée au §14, T-BUILD-4 au §15.10, puits de la plateforme réservé, compteurs à domaine, compilation du socle pour iOS et Android (§15.17)) ; 2026-11-18, troisième passe d'amendement de P1 : profil `game-release`, une crate par mécanique de jeu (§15.18) ; 2026-11-19, passe de cohérence : le défaut de `dev.bench.load_limit_percent` devient une règle lue sur la machine (§15.12, §15.19) ; 2026-11-19, préparation de la validation (DEC-223) : points à trancher par la mesure, chacun avec son défaut, son banc et sa règle ; questions A1, A2, A6 gardées au mainteneur avec leurs options, les autres closes ou passées à la mesure (§15.20) ; puis, le même jour, A1, A2 et A6 tranchées par DEC-224, toutes trois en (a) |
-| **Specs d'entrée** | `docs/specs/000-etudes/008-modules-et-build/etude-reference.md` ; pour l'amendement 1, aussi `docs/specs/000-etudes/007-pilotage-et-automatisation/etude-reference.md` (par `commandes.md` et `reglages.md`) |
-| **Crates concernées** | `t3dd_profiling` (couche 0) ; hors des couches : l'outil `xtask`, l'exemple `examples/p0-profilage` et, par l'amendement 1, la bibliothèque des bancs `bench-runner` (`bench/shared`) ; par les amendements 33 et 36, `t3dd_macro_support` (couche 1), les aides des crates de macros procédurales |
-| **Designs dont celui-ci dépend** | P0 : aucun. Amendement 1 : `core.md` (§3.6, §3.11.4, §12, §14), `commandes.md` (§3.4, §3.12.1, §3.14, §12, §13), `reglages.md` (§3.15, §9, §12, §14), tous `SOUMIS` |
+| **Date** | 2026-11-17 (P0, quatrième passe : séries publiées de C-1 reprises, bruit recalculé ; complété à la fusion du lot 3 par l'agent qui conduit le chantier ; passage à 1.100.0, DEC-118) ; du 2026-11-17 au 2026-11-19 : le lot d'outillage LT de P1 (§15.1 à §15.20 ; passes du 2026-11-18 : passe LT7 au §14, T-BUILD-4, puits de la plateforme réservé, compteurs à domaine, compilation du socle pour iOS et Android, profil `game-release`, une crate par mécanique de jeu ; passe de cohérence et préparation de la validation du 2026-11-19, DEC-223 ; A1, A2 et A6 tranchées en (a) par DEC-224) ; puis précisé par les lots, du 2026-11-19 au 2026-12-16 (amendement [`001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target`](amendements/001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target.md) à amendement [`058-les-aides-des-essais-des-crates-de-macros-ecrites-une-fois`](amendements/058-les-aides-des-essais-des-crates-de-macros-ecrites-une-fois.md)) |
+| **Specs d'entrée** | `docs/specs/000-etudes/008-modules-et-build/etude-reference.md` ; pour le §15, aussi `docs/specs/000-etudes/007-pilotage-et-automatisation/etude-reference.md` (par `commandes.md` et `reglages.md`) |
+| **Crates concernées** | `t3dd_profiling` (couche 0) ; hors des couches : l'outil `xtask`, l'exemple `examples/p0-profilage` et, par le §15, la bibliothèque des bancs `bench-runner` (`bench/shared`) ; par les amendement [`032-audit-des-macros-et-des-aides-d-outillage`](amendements/032-audit-des-macros-et-des-aides-d-outillage.md) et amendement [`035-les-cibles-de-telephone-la-liste-des-crates-ne-se-recopie`](amendements/035-les-cibles-de-telephone-la-liste-des-crates-ne-se-recopie.md), `t3dd_macro_support` (couche 1), les aides des crates de macros procédurales |
+| **Designs dont celui-ci dépend** | P0 : aucun. Lot LT de P1 (§15) : `core.md` (§3.6, §3.11.4, §12, §14), `commandes.md` (§3.4, §3.12.1, §3.14, §12, §13), `reglages.md` (§3.15, §9, §12, §14), tous `SOUMIS` |
 
 Ce design est celui de P0. P0 est dispensé de la porte « design validé avant code »
 (DEC-013) : le code existe déjà, livré en quatre lots. Ce document ne conçoit donc rien de
@@ -16,7 +16,7 @@ défauts. Il est remis avec le rapport du chantier (`docs/specs/P0-squelette-du-
 « Déroulé », point 3). Ce qui demande un accord du mainteneur y est écrit comme une
 demande, jamais comme acquis (§13).
 
-**Amendement 1 (P1).** Le §15 porte un amendement écrit en P1 : il **conçoit** le lot
+**Le lot LT de P1 (§15).** Le §15 **conçoit** le lot
 d'outillage LT de `core.md` (§14 de `core.md`), qui ne peut partir qu'après sa validation.
 Il ne relève pas de la dispense de DEC-013 : il passe la porte STOP-design avec `core.md`.
 Là où il change un choix de P0 (outil sans dépendance, commande du banc en bash, JSON écrit
@@ -37,14 +37,14 @@ Tracy et `unsafe`, le 2026-11-16 ; état de l'art du build Rust sous macOS, le
 
 ## Parties du document
 
-Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; cet index garde le titre, la table, les sections tenues par les contrôles (§7, §8, §16, Statut) et, pour chaque section déplacée, son titre avec le lien vers sa partie.
+Le texte de ce design est rangé en parties ; cet index garde le titre, la table, les sections tenues par les contrôles (§7, §8, §16, Statut) et, pour chaque section déplacée, son titre avec le lien vers sa partie.
 
 | Partie | Lignes | Contenu |
 |---|---|---|
-| [03-01-3-architecture.md](002-workspace-architecture.md) | 561 | 3. Architecture … 3.6 Contrôles et CI |
-| [09-01-9-surface-de-commande.md](003-workspace-surface-de-commande.md) | 91 | 9. Surface de commande … Dans l'éditeur |
-| [13-01-13-ecarts-risques-questions-ouvertes.md](004-workspace-ecarts-risques-questions-ouvertes.md) | 244 | 13. Écarts, risques, questions ouvertes … Questions de l'amendement 1 (lot LT de P1) |
-| [amendements/README.md](../../P1/008-modules-et-build/workspace/amendements/README.md) | 71 | amendements 1, 2-31, 32-53, 55-60 : un fichier par amendement, une ligne chacun dans cet index (63 fichiers) |
+| [03-01-3-architecture.md](002-workspace-architecture.md) | 565 | 3. Architecture … 3.6 Contrôles et CI |
+| [09-01-9-surface-de-commande.md](003-workspace-surface-de-commande.md) | 95 | 9. Surface de commande … Dans l'éditeur |
+| [13-01-13-ecarts-risques-questions-ouvertes.md](004-workspace-ecarts-risques-questions-ouvertes.md) | 248 | 13. Écarts, risques, questions ouvertes … Questions du §15 (lot LT de P1) |
+| [15-lot-outillage-p1.md](005-workspace-lot-outillage-p1.md) | 995 | 15. Le lot d'outillage LT de P1 : §15.1 à §15.20 |
 
 ## 1. Objectifs et non-objectifs
 
@@ -98,16 +98,16 @@ constatés dans la spec, pas à des chiffres.
 | Exigence | Source | Prise en compte |
 |----------|--------|-----------------|
 | `EX-1` petits modules acycliques, vérifiés au build | spec, §14 | §3.3 : `crate-graph`, six couches ; vérifié par `tools/check.sh crate-graph` avant chaque fusion et en CI. |
-| `EX-2` dépendances publiques et privées distinguées ; API peu génériques | spec | En partie. L'API de `t3dd_profiling` n'a aucun générique (§4). La distinction publique / privée n'est pas vérifiée en P0 : à confier à P1 (§13). **Depuis l'amendement 32** : le contrôle vérifie les deux sens (une dépendance nommée par l'API publique et non déclarée publique est refusée, une dépendance déclarée publique que l'API ne nomme pas aussi), lot `outils-dependances-publiques`. |
+| `EX-2` dépendances publiques et privées distinguées ; API peu génériques | spec | En partie. L'API de `t3dd_profiling` n'a aucun générique (§4). La distinction publique / privée n'est pas vérifiée en P0 : à confier à P1 (§13). **Depuis le amendement [`031-liaison-dynamique-en-developpement-et-ecarts-du-build`](amendements/031-liaison-dynamique-en-developpement-et-ecarts-du-build.md)** : le contrôle vérifie les deux sens (une dépendance nommée par l'API publique et non déclarée publique est refusée, une dépendance déclarée publique que l'API ne nomme pas aussi), lot `outils-dependances-publiques`. |
 | `EX-3` hôte, phase de chargement, plateformes déclarés par données | spec | En partie : chaque crate déclare son chantier, sa couche et son design (`[package.metadata.t3dd]`). Rien ne se charge à l'exécution en P0. Hôte et phase : à confier à P1 (§13). |
 | `EX-4` ordre de démarrage tiré du graphe ; arrêt inverse | spec | Tout est lié statiquement en P0. Seule exception, hors de notre code : le client Tracy démarre avant `main` dans un build instrumenté (§5). À confier à P1 (§13). |
-| `EX-5` liaison dynamique en dev, statique en livraison | spec | Non tenue en P0 : rien n'est activé, faute de code à lier (§3.5). **La spec fait foi (amendement 32)** : le build **permet** la liaison dynamique des crates du moteur en développement (réglage de build `dev.build.linking`, crate `t3dd_dev_dylib`), jamais dans un jeu livré, avec un comportement identique vérifié ; son défaut se tranche par la mesure ; lot `build-liaison-dynamique`. |
-| `EX-6` modifier un module feuille ne recompile que lui et ses dépendants par l'API | spec | En partie. Cargo relance le compilateur sur toutes les crates qui dépendent d'une crate modifiée ; l'incrémental limite le travail sans le borner à l'API. **« Feuille » se lit comme la spec l'emploie** (amendement 32 point 6) : un module hors du socle, qui peut avoir des dépendants, puisque EX-6 lui en donne ; pour une crate sans dépendant, c'est tenu (la mesure incrémentale échoue si un essai recompile autre chose, §3.4) ; pour une crate qui a des dépendants, ce qui est visé et le lot qui le mesure : amendement 32, point 6 ; **écart déclaré et daté** (2026-11-30 : un dépendant par une partie privée est relancé, presque sans travail refait), **accepté par le mainteneur (DEC-271)**, mesuré et publié par le lot `outils-recompilation-dependants`. |
+| `EX-5` liaison dynamique en dev, statique en livraison | spec | Non tenue en P0 : rien n'est activé, faute de code à lier (§3.5). **La spec fait foi (amendement [`031-liaison-dynamique-en-developpement-et-ecarts-du-build`](amendements/031-liaison-dynamique-en-developpement-et-ecarts-du-build.md))** : le build **permet** la liaison dynamique des crates du moteur en développement (réglage de build `dev.build.linking`, crate `t3dd_dev_dylib`), jamais dans un jeu livré, avec un comportement identique vérifié ; son défaut se tranche par la mesure ; lot `build-liaison-dynamique`. |
+| `EX-6` modifier un module feuille ne recompile que lui et ses dépendants par l'API | spec | En partie. Cargo relance le compilateur sur toutes les crates qui dépendent d'une crate modifiée ; l'incrémental limite le travail sans le borner à l'API. **« Feuille » se lit comme la spec l'emploie** (amendement [`031-liaison-dynamique-en-developpement-et-ecarts-du-build`](amendements/031-liaison-dynamique-en-developpement-et-ecarts-du-build.md) point 6) : un module hors du socle, qui peut avoir des dépendants, puisque EX-6 lui en donne ; pour une crate sans dépendant, c'est tenu (la mesure incrémentale échoue si un essai recompile autre chose, §3.4) ; pour une crate qui a des dépendants, ce qui est visé et le lot qui le mesure : amendement [`031-liaison-dynamique-en-developpement-et-ecarts-du-build`](amendements/031-liaison-dynamique-en-developpement-et-ecarts-du-build.md), point 6 ; **écart déclaré et daté** (2026-11-30 : un dépendant par une partie privée est relancé, presque sans travail refait), **accepté par le mainteneur (DEC-271)**, mesuré et publié par le lot `outils-recompilation-dependants`. |
 | `EX-7` pas de génération de code séparée et bloquante | spec | Tenue : les macros procédurales s'exécutent pendant la compilation (D5). |
 | `EX-8` itération à chaud sous macOS ; comportement défini quand un type change de disposition | spec | Renvoi : P7. P0 mesure la boucle « modifier, compiler, relancer » (C-1), que P7 devra battre. |
 | `EX-9` un rappel de cycle de vie identique dans tous les scénarios | spec | Renvoi : P1 (démarrage) et P7 (rechargement). P0 ne crée aucun rappel. |
 | `EX-10` froid, incrémental, socle, sans changement : mesurés et publiés à chaque chantier, seuils fixés par le design | spec | §3.4 et §12. P0 publie le froid, l'incrémental et le « sans changement ». La mesure « socle » n'est pas faite en P0. Seuil de l'incrémental : C-1, < 5 s. Les autres seuils se fixent en P1, sur du code (§13). |
-| `EX-11` cache partageable et exécution distribuable sans changer les règles | spec | Possible par configuration (`build.rustc-wrapper`), sans toucher aux manifestes. Aucun cache retenu en P0 ; décision avant P2 (§3.5), par la règle du §15.11 ; **pas encore prise** : lot de mesure `mesure-cache-build`, avant la porte de P2 (amendement 32, point 5). |
+| `EX-11` cache partageable et exécution distribuable sans changer les règles | spec | Possible par configuration (`build.rustc-wrapper`), sans toucher aux manifestes. Aucun cache retenu en P0 ; décision avant P2 (§3.5), par la règle du §15.11 ; **pas encore prise** : lot de mesure `mesure-cache-build`, avant la porte de P2 (amendement [`031-liaison-dynamique-en-developpement-et-ecarts-du-build`](amendements/031-liaison-dynamique-en-developpement-et-ecarts-du-build.md), point 5). |
 | `EX-12` définitions déclaratives, analysables sans exécuter de code | spec | Tenue pour nos crates. Limite : le script de build d'une dépendance tierce (`tracy-client-sys`) est du code, exécuté au build, jamais à l'analyse. |
 
 Questions de la spec :
@@ -121,7 +121,7 @@ Questions de la spec :
 | `Q-5` ordre relatif des greffons | P1, puis P7. |
 | `Q-6` cache et reproductibilité | `Cargo.lock` versionné ; preuve de coût nul construite en `--locked` ; toolchain épinglée à 1.100.0 (DEC-118) ; provenance complète dans chaque résultat. Cache : aucun en P0. |
 | `Q-7` budget de démarrage dû aux modules | Rien ne se charge. Seul coût connu : 200 ms de calibration du client Tracy dans un build instrumenté (§5). Budget fixé en P1. |
-| `Q-8` binaire modulaire pour l'éditeur, monolithique pour le jeu ? | Le jeu livré : statique, toujours. En développement, le build **permet** la liaison dynamique des crates du moteur (EX-5 ; amendement 32) ; elle n'est le **défaut** de la sortie de développement que sur un gain mesuré (DEC-130). |
+| `Q-8` binaire modulaire pour l'éditeur, monolithique pour le jeu ? | Le jeu livré : statique, toujours. En développement, le build **permet** la liaison dynamique des crates du moteur (EX-5 ; amendement [`031-liaison-dynamique-en-developpement-et-ecarts-du-build`](amendements/031-liaison-dynamique-en-developpement-et-ecarts-du-build.md)) ; elle n'est le **défaut** de la sortie de développement que sur un gain mesuré (DEC-130). |
 
 ## 3. Architecture
 [03-01-3-architecture.md](002-workspace-architecture.md)
@@ -285,7 +285,7 @@ Défauts locaux relevés par la spec :
 | `BLD-F8` changement de disposition d'un type | Nommé (§1), non résolu en P0. | Renvoi : `code-de-jeu.md` |
 | `BLD-F9` règles de build en code arbitraire | Les règles sont des données, lues par `cargo metadata --no-deps` sans rien exécuter. Limite : le script de build d'une dépendance tierce. | `crate-graph` ; revue |
 | `BLD-F10` chargement séquentiel et listes écrites à la main | Rien ne se charge : liaison statique. L'ordre de démarrage tiré du graphe est à confier à P1. | Renvoi : brief de P1 (§13) |
-| `BLD-F11` éditeur modulaire, comportement différent du jeu livré | En développement, deux modèles de liaison permis, statique par défaut et dynamique par `dev.build.linking` ; un seul pour la livraison, statique ; les mêmes essais passent dans les deux modes (étape `dynamic-link`) ; le défaut de développement suit la règle unique de l'amendement 32 point 3 (accordé en place par son point 9) | §3.5 ; amendement 32 |
+| `BLD-F11` éditeur modulaire, comportement différent du jeu livré | En développement, deux modèles de liaison permis, statique par défaut et dynamique par `dev.build.linking` ; un seul pour la livraison, statique ; les mêmes essais passent dans les deux modes (étape `dynamic-link`) ; le défaut de développement suit la règle unique du amendement [`031-liaison-dynamique-en-developpement-et-ecarts-du-build`](amendements/031-liaison-dynamique-en-developpement-et-ecarts-du-build.md) point 3 (accordé en place par son point 9) | §3.5 ; amendement [`031-liaison-dynamique-en-developpement-et-ecarts-du-build`](amendements/031-liaison-dynamique-en-developpement-et-ecarts-du-build.md) |
 
 ## 8. Techniques appliquées
 
@@ -301,8 +301,8 @@ Défauts locaux relevés par la spec :
 | Tracy GPU (brief, tâche 2) | — | interface oui, branchement en P2 | §3.2 | mesurable en P2 |
 | `T-PIL-1` registre de commandes unique | MUST (P1) | plus tard (P1) | L'outillage de P0 se lance du terminal, sans interaction. | mesurable |
 | `T-REG-1` registre de réglages unique | MUST (P1) | plus tard (P1) | Toutes les options de P0 ont un défaut (§9). | mesurable |
-| `T-BUILD-4` temps de build : éditeur de liens par système, `wild` en option, frontal parallèle et Cranelift remesurés (amendement 1, DEC-150) | SHOULD (P1) | oui, en P1 | §15.10 : `lld` sous Windows et Linux, l'éditeur du système sous macOS, `wild` documenté sous Linux ; les séries de remesure dans `dev.build_time.run_series` (LT2) | mesurable sous macOS ; Linux et Windows conçus |
-| `T-CPU-16` ce que la machine de mesure ne teste pas passe en CI (pages de 4, 16 et 64 Kio, grandes pages) (DEC-150) | SHOULD (P1) | oui (le moyen) | la matrice des trois systèmes de la CI (`.github/workflows/ci.yml`) et l'étape `mobile-targets`, nommée (CI à chaque porte, contrôle complet d'avant fusion), qui compile le socle pour iOS et Android, puis, avec leurs essais et leurs options, les crates du moteur qui portent du code d'iPhone et d'iPad, socle compris, pour iOS (§15.17, LT1 ; amendement 31) ; les tests eux-mêmes : `core.md` §12 | CI à chaque porte |
+| `T-BUILD-4` temps de build : éditeur de liens par système, `wild` en option, frontal parallèle et Cranelift remesurés (§15, DEC-150) | SHOULD (P1) | oui, en P1 | §15.10 : `lld` sous Windows et Linux, l'éditeur du système sous macOS, `wild` documenté sous Linux ; les séries de remesure dans `dev.build_time.run_series` (LT2) | mesurable sous macOS ; Linux et Windows conçus |
+| `T-CPU-16` ce que la machine de mesure ne teste pas passe en CI (pages de 4, 16 et 64 Kio, grandes pages) (DEC-150) | SHOULD (P1) | oui (le moyen) | la matrice des trois systèmes de la CI (`.github/workflows/ci.yml`) et l'étape `mobile-targets`, nommée (CI à chaque porte, contrôle complet d'avant fusion), qui compile le socle pour iOS et Android, puis, avec leurs essais et leurs options, les crates du moteur qui portent du code d'iPhone et d'iPad, socle compris, pour iOS (§15.17, LT1 ; amendement [`030-les-cibles-de-telephone-dev-target-check-apple-mobile`](amendements/030-les-cibles-de-telephone-dev-target-check-apple-mobile.md)) ; les tests eux-mêmes : `core.md` §12 | CI à chaque porte |
 | `T-ECS-7` niveau de build x86-64-v3 à côté du niveau de base, choisi au lancement (DEC-150) | SHOULD (P1) | en partie | le niveau se décrit et se compile (§3.5) ; la sélection au lancement reste l'écart de T-BUILD-2 (P7, §13) ; le constat du code machine : banc B6 d'`ecs.md` | x86-64 conçu, non exécuté ici |
 | `T-PHY-6`, `T-ANI-14`, `T-CPU-13` empreintes identiques entre x86-64 et arm64 (DEC-150) | MUST (P1) | oui (le moyen) | la CI joue les tests d'identité sur `ubuntu-latest` et `windows-latest` (x86-64) et sur `macos-latest` (arm64) ; les tests : `core.md`, `ecs.md` | CI à chaque porte |
 
@@ -359,15 +359,15 @@ Sans objet : `docs/regles/11-trillion3d.md` n'attache aucune étude à ce design
 
 Seule dépendance externe du chantier, et seulement avec la feature `instrumentation`.
 
-**Amendement 1 (P1).** L'outillage prend des dépendances déjà choisies par d'autres
+**Lot LT de P1.** L'outillage prend des dépendances déjà choisies par d'autres
 designs, aucune nouvelle pour le dépôt ; détail, versions, options et licences au §15.13 :
 
 | Dépendance | Version | Options activées | Licence | Prise par | Verdict |
 |------------|---------|------------------|---------|-----------|---------|
 | `tracy-client` | 0.19.0 | en plus : `ondemand`, par la feature `instrumentation-on-demand` seulement | MIT/Apache-2.0 | `t3dd_profiling` | admise (aucun paquet de plus) |
 | `serde_json` | 1.0.154 | `preserve_order` | MIT OR Apache-2.0 | `bench-runner`, `xtask` (par `t3dd_command`), le paquet de conformité | admise, citée par `commandes.md` §10 |
-| `syn` | 3.0.10 | la clé du workspace (jeu d'`ecs.md` §10) ; `visit` ajouté à la reprise (`features = ["visit"]`, amendement 2) | MIT OR Apache-2.0 (chaîne : Unicode-3.0 pour `unicode-ident`) | le paquet de conformité, `xtask` | admise, citée par `reglages.md` §10 |
-| `toml_parser` | 1.1.5+spec-1.1.0 | la clé du workspace : sans défaut ; `std`, `simd` (amendement 2) | MIT OR Apache-2.0 (`winnow` : MIT ; avec `simd`, `memchr` : Unlicense OR MIT) | le paquet de conformité | admise, citée par `scene.md` et `reglages.md` §10 |
+| `syn` | 3.0.10 | la clé du workspace (jeu d'`ecs.md` §10) ; `visit` ajouté à la reprise (`features = ["visit"]`, amendement [`001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target`](amendements/001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target.md)) | MIT OR Apache-2.0 (chaîne : Unicode-3.0 pour `unicode-ident`) | le paquet de conformité, `xtask` | admise, citée par `reglages.md` §10 |
+| `toml_parser` | 1.1.5+spec-1.1.0 | la clé du workspace : sans défaut ; `std`, `simd` (amendement [`001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target`](amendements/001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target.md)) | MIT OR Apache-2.0 (`winnow` : MIT ; avec `simd`, `memchr` : Unlicense OR MIT) | le paquet de conformité | admise, citée par `scene.md` et `reglages.md` §10 |
 | `t3dd_command`, `t3dd_settings`, `bench-runner`, `conformity-check` | du workspace | — | nôtres | `xtask` | — |
 
 ### Frontières non Rust
@@ -506,7 +506,7 @@ pour l'instrumentation.
 
 ## 13. Écarts, risques, questions ouvertes
 [13-01-13-ecarts-risques-questions-ouvertes.md](004-workspace-ecarts-risques-questions-ouvertes.md)
-### Questions de l'amendement 1 (lot LT de P1)
+### Questions du §15 (lot LT de P1)
 [13-01-13-ecarts-risques-questions-ouvertes.md](004-workspace-ecarts-risques-questions-ouvertes.md)
 ## 14. Découpage en lots
 
@@ -524,7 +524,7 @@ Fichiers partagés entre lots : `Cargo.toml` (L1, L2, L3), `Cargo.lock` (L1, L2)
 `.cargo/config.toml` (L2, L3). Les lots se sont suivis ; l'agent qui conduit le chantier
 a raccordé ces fichiers à chaque fusion (écart déclaré en §13).
 
-### Le lot LT de P1 (amendement 1), en sept passes
+### Le lot LT de P1 (§15), en sept passes
 
 LT est **un** lot de `core.md` (§14), avec un seul propriétaire. Il est trop gros pour une
 seule livraison relue : il se livre en **sept passes** (la septième, LT7, née de DEC-136, reprise ici à la seconde passe d'amendement de P1), chacune sur sa branche, partie de
@@ -541,7 +541,7 @@ manquants : demande D5).
 
 | Passe | Contenu | Créés par la passe | Fichiers existants touchés | Dépend de | Critère de fin |
 |-------|---------|--------------------|----------------------------|-----------|----------------|
-| LT1 graphe et features | §15.2 (contrôles de `core.md` §3.6, dépendances refusées ou réservées, entrées de `[workspace.dependencies]` citées, clé `paths`) ; §15.3 (marques de features, listes par système) ; §15.9 (`instrumentation-on-demand`, étape `profiling-full`) ; §15.17 (puits de la plateforme réservé, compteurs à domaine, `cargo check` du socle pour iOS et Android, contrôle `needs`) ; §15.18 (troisième passe : crates de mécanique, crates d'effets jamais sur un serveur, crates de l'éditeur jamais dans un jeu, étape `web-target`, contrôle `toolchain-isolation`) | `xtask/src/crate_graph/**` (le module actuel scindé), `xtask/src/features.rs` | `xtask/src/crate_graph.rs` (retiré), `xtask/src/main.rs`, `xtask/src/error.rs`, `crates/t3dd_profiling/**`, `tools/check.sh`, `ci.yml`, la page de manuel, `tools/clippy-web/clippy.toml` (amendement 2 : la configuration de l'analyse de l'étape `web-target`, §15.18, que LT1 crée) | ce design et `core.md` validés ; L0 de `core.md` (ses clés de manifeste et la section « Foundation ») | tests du §15.2, du §15.3 et du §15.9 ; `tools/check.sh` passe ; CI des trois systèmes à la fin du chantier |
+| LT1 graphe et features | §15.2 (contrôles de `core.md` §3.6, dépendances refusées ou réservées, entrées de `[workspace.dependencies]` citées, clé `paths`) ; §15.3 (marques de features, listes par système) ; §15.9 (`instrumentation-on-demand`, étape `profiling-full`) ; §15.17 (puits de la plateforme réservé, compteurs à domaine, `cargo check` du socle pour iOS et Android, contrôle `needs`) ; §15.18 (troisième passe : crates de mécanique, crates d'effets jamais sur un serveur, crates de l'éditeur jamais dans un jeu, étape `web-target`, contrôle `toolchain-isolation`) | `xtask/src/crate_graph/**` (le module actuel scindé), `xtask/src/features.rs` | `xtask/src/crate_graph.rs` (retiré), `xtask/src/main.rs`, `xtask/src/error.rs`, `crates/t3dd_profiling/**`, `tools/check.sh`, `ci.yml`, la page de manuel, `tools/clippy-web/clippy.toml` (amendement [`001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target`](amendements/001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target.md) : la configuration de l'analyse de l'étape `web-target`, §15.18, que LT1 crée) | ce design et `core.md` validés ; L0 de `core.md` (ses clés de manifeste et la section « Foundation ») | tests du §15.2, du §15.3 et du §15.9 ; `tools/check.sh` passe ; CI des trois systèmes à la fin du chantier |
 | LT2 série et bancs | §15.5 (`bench-runner` dans le workspace, ses métadonnées, listes uniques, statuts, format v2, série en Rust, mode `fresh-tree`) ; §15.6 (étape `bench` en Rust, manifestes des bancs) ; suppression de `bench/temps-de-build/measure.sh` | `xtask/src/build_time/series.rs`, `xtask/src/bench_projects.rs` | `bench/shared/**` (manifeste et `[package.metadata.t3dd]`, `Cargo.lock` retiré, sources, fiche), `bench/temps-de-build/**`, dans chaque projet de `bench/` qui recopie les listes : ses sources (copies, `LEFT_OUT_OF_XTASK`, test) et son `Cargo.lock` ; `xtask/Cargo.toml`, `xtask/src/build_time/**`, `xtask/src/provenance.rs`, `xtask/src/process.rs`, `xtask/src/error.rs`, `xtask/src/main.rs`, `tools/check.sh`, la ligne `members` du `Cargo.toml` racine, la page de manuel | LT1 ; `serde_json` déclaré par L0 de `core.md` (section « Commands ») ; **la fusion des lots de bancs préparatoires en cours à la validation**, `prep-pistes` et `prep-commandes-recherche`, fusionnés le 2026-11-19 (`002c127`, `cd6f691`) : attente tenue (DEC-223 ; décision de l'agent qui conduit le chantier, §15.5) | tests du §15.5 et du §15.6 ; une série d'essai de chaque mesure jouée de bout en bout (pas une mesure) ; `tools/check.sh bench` passe |
 | LT3 commandes `dev.*` | §15.8 (macro de `commandes.md`, `catalog`, `call`, chaque outil devenu commande, JSON par `serde_json`, `dev.check.run`, `dev.math_api.check`, `dev.math_usage.measure`, `dev.crate_skeleton.create`, étapes `command-parity` et `math-api`) ; domaines du socle lus dans `t3dd_command` (D4) | `xtask/src/commands/**`, `xtask/src/math_api.rs`, `xtask/src/math_usage.rs`, `xtask/src/crate_skeleton.rs` | `xtask/Cargo.toml`, `xtask/src/main.rs`, `xtask/src/error.rs`, `xtask/src/cli.rs` et `xtask/src/json.rs` (retirés), `xtask/src/crate_graph/**`, `xtask/src/build_time/**`, `xtask/src/bench_projects.rs`, `xtask/src/features.rs` (déclarés comme commandes), `tools/gen-squelette.sh` (retiré), `tools/check.sh`, `ci.yml`, la page de manuel | LT2 ; L1 et L2 de `commandes.md` (`t3dd_command`, `t3dd_command_macros`) | `cargo xtask catalog` valide contre le schéma `t3dd.catalog.v1` ; tests du §15.8 ; le test de fédération de `commandes.md` (son L7) passe une fois ce lot-là fusionné |
 | LT4 conformité en Rust | §15.7 : le paquet `tools/conformity/` (bibliothèque, binaire, motifs, listes de règles, `dev.crate_map.generate`, `dev.spec_index.generate`), ses reports, le corpus de gabarits ; suppression de `tools/check.sh conformity` après la preuve d'égalité, et des générateurs en bash ; la section « Licences » disparaît avec le script, sans être portée (A2 (a), DEC-224 : l'étape `deny` la couvre) | `tools/conformity/**`, `xtask/src/commands/conformity.rs` | `tools/check.sh conformity`, `tools/gen-carte-crates.sh`, `tools/gen-index-specs.sh`, `tools/normaliser-etudes.sh` (retirés), les données d'essai de `xtask` et de `bench-runner` qui écrivent un chemin local (§15.7), `xtask/Cargo.toml`, `xtask/src/crate_graph/**` (listes de règles lues dans le paquet, constante du titre de la carte partagée), `xtask/src/bench_projects.rs` (lecture des manifestes par `toml_parser`), la ligne `members` du `Cargo.toml` racine, `tools/check.sh`, la page de manuel | LT3 ; `toml_parser` et `syn` déclarés dans `[workspace.dependencies]` par `core-L0b` (seul auteur, avec `core-L0`, de cette table en P1) ; réponses A1, A2 et A6, données par DEC-224 (toutes (a)) | égalité des verdicts avec le script sur les cas fabriqués et sur le dépôt, aux changements voulus près (listés) ; chaque report d'`ETAT.md` couvert par un cas ; fichiers générés identiques à l'octet à ceux des scripts |
@@ -554,13 +554,7 @@ attend le registre de commandes ; LT5 celui des réglages ; LT6 l'exemple et l'o
 Si `reglages.md` livre avant `commandes.md`, LT4 et LT5 ne s'échangent pas : LT5 déclare
 ses commandes avec la macro de LT3.
 
-## 15. Amendements
-
-Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
-
-| Fichier | Amendements | Lignes |
-|---|---|---|
-| [amendements/README.md](../../P1/008-modules-et-build/workspace/amendements/README.md) | 1, 2-31, 32-53, 55-60 | 71 |
+## 15. Le lot d'outillage LT de P1
 
 ## 16. Validation
 
@@ -569,3 +563,127 @@ Les amendements sont rangés un par fichier (texte intact), un amendement long e
 - Statut : VALIDÉ
 - Date : 2026-11-19
 - Décision et remarques : validé par le mainteneur, questionnaire du 2026-11-19 (DEC-225) ; lignes écrites à sa demande par l'agent qui conduit. Les points « à trancher par la mesure » gardent leur défaut jusqu'à leur mesure (DEC-223).
+
+Précisions écrites par les lots après cette validation (amendement [`001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target`](amendements/001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target.md) à amendement [`058-les-aides-des-essais-des-crates-de-macros-ecrites-une-fois`](amendements/058-les-aides-des-essais-des-crates-de-macros-ecrites-une-fois.md)). Une ligne par validation, recopiée telle qu'elle était écrite ; l'agent qui conduit les a validées au nom de DEC-233, sauf mention du mainteneur.
+
+- 2026-11-19 : amendement [`001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target`](amendements/001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target.md) (ancien amendement 2) : validé par DEC-227.
+- 2026-11-20 : amendement [`002-relecture-de-lt1-profiling-full-et-liste-de-l-analyse-web`](amendements/002-relecture-de-lt1-profiling-full-et-liste-de-l-analyse-web.md) (ancien amendement 3) : validé par DEC-229.
+- 2026-11-20 : amendement [`003-relecture-de-lt1-fuites-de-dependances-propres`](amendements/003-relecture-de-lt1-fuites-de-dependances-propres.md) (ancien amendement 4) : validé par DEC-231.
+- 2026-11-20 : amendement [`004-ce-que-le-code-de-lt1-ecrit-en-plus-listes-du-mainteneur`](amendements/004-ce-que-le-code-de-lt1-ecrit-en-plus-listes-du-mainteneur.md) (ancien amendement 5) : validé par DEC-232.
+- 2026-11-20 : amendement [`005-ce-que-le-code-de-lt2-ecrit-en-plus-tests-de-la-serie-format`](amendements/005-ce-que-le-code-de-lt2-ecrit-en-plus-tests-de-la-serie-format.md) (ancien amendement 6) : validé par DEC-233.
+- 2026-11-20 : amendement [`006-conformite-de-lt2-statuts-fil-de-surveillance-fichiers`](amendements/006-conformite-de-lt2-statuts-fil-de-surveillance-fichiers.md) (ancien amendement 7) : validé par DEC-233.
+- 2026-11-20 : amendement [`007-le-c-des-cibles-de-telephone-dans-la-ci`](amendements/007-le-c-des-cibles-de-telephone-dans-la-ci.md) (ancien amendement 8) : validé par DEC-233.
+- 2026-11-20 : amendement [`008-la-passe-lt2b-le-c-des-telephones-et-la-partie-machine`](amendements/008-la-passe-lt2b-le-c-des-telephones-et-la-partie-machine.md) (ancien amendement 9) : validé par DEC-233.
+- 2026-11-20 : amendement [`009-precisions-de-lt2b-c-compiler-missing-pression-thermique`](amendements/009-precisions-de-lt2b-c-compiler-missing-pression-thermique.md) (ancien amendement 10) : validé par DEC-233.
+- 2026-11-20 : amendement [`010-pression-thermique-sous-linux-quel-point-compte`](amendements/010-pression-thermique-sous-linux-quel-point-compte.md) (ancien amendement 11) : validé par DEC-233.
+- 2026-11-20 : amendement [`011-pression-thermique-sous-linux-quelle-zone-quel-seuil`](amendements/011-pression-thermique-sous-linux-quelle-zone-quel-seuil.md) (ancien amendement 12) : validé par DEC-233.
+- 2026-11-23 : amendement [`012-le-code-propre-au-navigateur-la-condition-de-compilation`](amendements/012-le-code-propre-au-navigateur-la-condition-de-compilation.md) (ancien amendement 13) : validé par DEC-233.
+- 2026-11-24 : amendement [`013-ce-que-le-code-de-lt3-commandes-dev-precise`](amendements/013-ce-que-le-code-de-lt3-commandes-dev-precise.md) (ancien amendement 14) : validé par DEC-233.
+- 2026-11-26 : amendement [`014-ce-que-le-code-de-lt4-conformite-en-rust-precise`](amendements/014-ce-que-le-code-de-lt4-conformite-en-rust-precise.md) (ancien amendement 15) : validé par DEC-233.
+- 2026-11-26 : amendement [`015-ce-que-le-code-de-lt5-valeurs-en-dur-couverture-des-reglages`](amendements/015-ce-que-le-code-de-lt5-valeurs-en-dur-couverture-des-reglages.md) (ancien amendement 16) : validé par DEC-233 et DEC-236.
+- 2026-11-27 : amendement [`016-l-etape-web-target-une-crate-compilee-deux-fois`](amendements/016-l-etape-web-target-une-crate-compilee-deux-fois.md) (ancien amendement 17) : validé par DEC-233.
+- 2026-11-28 : amendement [`017-essais-d-allocation-des-crates-frontiere-de-la-carte`](amendements/017-essais-d-allocation-des-crates-frontiere-de-la-carte.md) (ancien amendement 18) : validé par DEC-233.
+- 2026-11-28 : amendement [`018-conformite-finale-de-lt5`](amendements/018-conformite-finale-de-lt5.md) (ancien amendement 19) : validé par DEC-233.
+- 2026-11-28 : amendement [`019-lot-levee-tooling-refus-leves`](amendements/019-lot-levee-tooling-refus-leves.md) (ancien amendement 20) : validé par DEC-233.
+- 2026-11-29 : amendement [`020-lot-levee-tooling-reprise-zero-refus-avec-le-defaut-etendu`](amendements/020-lot-levee-tooling-reprise-zero-refus-avec-le-defaut-etendu.md) (ancien amendement 21) : validé par DEC-233.
+- 2026-11-29 : amendement [`021-l-etape-build-settings-bornes-des-reglages-de-build`](amendements/021-l-etape-build-settings-bornes-des-reglages-de-build.md) (ancien amendement 22) : validé par DEC-233.
+- 2026-11-29 : amendement [`022-conformite-courte-de-levee-tooling`](amendements/022-conformite-courte-de-levee-tooling.md) (ancien amendement 23) : validé par DEC-233.
+- 2026-11-29 : amendement [`023-retouches-de-levee-tooling-nombres-en-dur`](amendements/023-retouches-de-levee-tooling-nombres-en-dur.md) (ancien amendement 24) : validé par DEC-233.
+- 2026-11-29 : amendement [`024-motifs-prepares-a-la-compilation-build-aux-bornes`](amendements/024-motifs-prepares-a-la-compilation-build-aux-bornes.md) (ancien amendement 25) : validé par DEC-233 et DEC-253.
+- 2026-11-29 : amendement [`025-nombres-en-dur-des-bancs-reponse-du-mainteneur`](amendements/025-nombres-en-dur-des-bancs-reponse-du-mainteneur.md) (ancien amendement 26) : validé par DEC-254.
+- 2026-11-29 : amendement [`026-relecture-complete-de-levee-tooling-premier-tour`](amendements/026-relecture-complete-de-levee-tooling-premier-tour.md) (ancien amendement 27) : validé par DEC-233.
+- 2026-11-29 : amendement [`027-relecture-complete-de-levee-tooling-second-tour`](amendements/027-relecture-complete-de-levee-tooling-second-tour.md) (ancien amendement 28) : validé par DEC-233.
+- 2026-11-29 : amendement [`028-conformite-finale-de-levee-tooling`](amendements/028-conformite-finale-de-levee-tooling.md) (ancien amendement 29) : validé par DEC-233.
+- 2026-11-30 : amendement [`029-commandes-de-trace-du-profileur-et-mesures-demandees`](amendements/029-commandes-de-trace-du-profileur-et-mesures-demandees.md) (ancien amendement 30) : validé par DEC-233 après sa conformité.
+- 2026-11-30 : amendement [`030-les-cibles-de-telephone-dev-target-check-apple-mobile`](amendements/030-les-cibles-de-telephone-dev-target-check-apple-mobile.md) (ancien amendement 31) : validé par DEC-233 après sa conformité.
+- 2026-11-30 : amendement [`031-liaison-dynamique-en-developpement-et-ecarts-du-build`](amendements/031-liaison-dynamique-en-developpement-et-ecarts-du-build.md) (ancien amendement 32) : validé par DEC-233 après sa conformité.
+- 2026-12-06 : amendement [`032-audit-des-macros-et-des-aides-d-outillage`](amendements/032-audit-des-macros-et-des-aides-d-outillage.md) (ancien amendement 33) : validé par DEC-233.
+- 2026-12-08 : amendement [`033-mesure-incrementale-d-une-crate-feuille`](amendements/033-mesure-incrementale-d-une-crate-feuille.md) (ancien amendement 34) : validé par DEC-233.
+- 2026-12-08 : amendement [`034-la-classe-de-service-d-un-fil-lue-une-fois-dans-bench-shared`](amendements/034-la-classe-de-service-d-un-fil-lue-une-fois-dans-bench-shared.md) (ancien amendement 35) : validé par l'agent qui conduit (DEC-233).
+- 2026-12-08 : amendement [`035-les-cibles-de-telephone-la-liste-des-crates-ne-se-recopie`](amendements/035-les-cibles-de-telephone-la-liste-des-crates-ne-se-recopie.md) (ancien amendement 36) : validé par l'agent qui conduit (DEC-233).
+- 2026-12-08 : amendement [`036-nombres-en-dur-des-exemples-et-des-bancs-levee-exemples`](amendements/036-nombres-en-dur-des-exemples-et-des-bancs-levee-exemples.md) (ancien amendement 37) : validé par l'agent qui conduit (DEC-233).
+- 2026-12-08 : amendement [`037-bornes-des-reglages-de-build-precisions-de-build-aux-bornes`](amendements/037-bornes-des-reglages-de-build-precisions-de-build-aux-bornes.md) (ancien amendement 38) : validé par l'agent qui conduit (DEC-233).
+- 2026-12-11 : amendement [`038-dev-bench-run-lancer-un-banc`](amendements/038-dev-bench-run-lancer-un-banc.md) (ancien amendement 39) : validé par l'agent qui conduit (DEC-233).
+- 2026-12-11 : amendement [`039-bancs-communs-bench-shared-et-doublons-18-bancs`](amendements/039-bancs-communs-bench-shared-et-doublons-18-bancs.md) (ancien amendement 40) : décision du mainteneur, par questionnaire : « Valider ».
+- 2026-12-12 : amendement [`040-dev-bench-run-sortie-perdue-sous-charge`](amendements/040-dev-bench-run-sortie-perdue-sous-charge.md) (ancien amendement 41) : validé par l'agent qui conduit (DEC-233).
+- 2026-12-12 : amendement [`041-temps-limite-d-un-essai-l-essai-froid-reveille`](amendements/041-temps-limite-d-un-essai-l-essai-froid-reveille.md) (ancien amendement 42) : validé par l'agent qui conduit (DEC-233).
+- 2026-12-12 : amendement [`042-arret-d-un-essai-l-heure-de-depart-du-programme`](amendements/042-arret-d-un-essai-l-heure-de-depart-du-programme.md) (ancien amendement 43) : décision du mainteneur, par questionnaire : « Valider ».
+- 2026-12-13 : amendement [`043-l-essai-a-blanc-et-la-ligne-de-commande-de-l-outillage`](amendements/043-l-essai-a-blanc-et-la-ligne-de-commande-de-l-outillage.md) (ancien amendement 44) : validé par l'agent qui conduit (DEC-233).
+- 2026-12-13 : amendement [`044-reglages-de-l-outillage-liste-lecture-et-ecriture`](amendements/044-reglages-de-l-outillage-liste-lecture-et-ecriture.md) (ancien amendement 45) : validé par l'agent qui conduit (DEC-233).
+- 2026-12-13 : amendement [`045-preuve-que-test-support-n-entre-jamais-dans-le-livre`](amendements/045-preuve-que-test-support-n-entre-jamais-dans-le-livre.md) (ancien amendement 46) : validé par la session des doublons, mainteneur absent (DEC-090, DEC-233) ; à confirmer par le mainteneur à son retour.
+- 2026-12-13 : amendement [`046-les-mots-de-l-outillage-pris-de-bench-runner`](amendements/046-les-mots-de-l-outillage-pris-de-bench-runner.md) (ancien amendement 47) : validé par la session des doublons, mainteneur absent (DEC-090, DEC-233) ; à confirmer par le mainteneur à son retour.
+- 2026-12-13 : amendement [`047-les-arguments-de-la-machine-et-de-la-mesure-ecrits-une-fois`](amendements/047-les-arguments-de-la-machine-et-de-la-mesure-ecrits-une-fois.md) (ancien amendement 48) : validé par la session des doublons, mainteneur absent (DEC-090, DEC-233) ; à confirmer par le mainteneur à son retour.
+- 2026-12-14 : amendement [`048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle`](amendements/048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle.md) (ancien amendement 49) : validé par l'agent qui conduit (DEC-233).
+- 2026-12-14 : amendement [`049-ce-que-le-lot-outils-sceau-essai-a-trouve-en-codant-le-15-68`](amendements/049-ce-que-le-lot-outils-sceau-essai-a-trouve-en-codant-le-15-68.md) (ancien amendement 50) : validé par l'agent qui conduit (DEC-233).
+- 2026-12-14 : amendement [`050-les-noms-du-format-d-un-projet-et-du-depot-ecrits-une-fois`](amendements/050-les-noms-du-format-d-un-projet-et-du-depot-ecrits-une-fois.md) (ancien amendement 51) : validé par la session des doublons, mainteneur absent (DEC-090, DEC-233) ; à confirmer par le mainteneur à son retour.
+- 2026-12-14 : amendement [`051-la-suite-des-bancs-ecrite-une-fois-dans-bench-runner`](amendements/051-la-suite-des-bancs-ecrite-une-fois-dans-bench-runner.md) (ancien amendement 52) : validé par la session des doublons, mainteneur absent (DEC-090, DEC-233) ; à confirmer par le mainteneur à son retour.
+- 2026-12-14 : amendement [`052-lancer-l-editeur-ou-un-exemple-avec-la-cle-de-la-machine-dev`](amendements/052-lancer-l-editeur-ou-un-exemple-avec-la-cle-de-la-machine-dev.md) (ancien amendement 53) : validé par l'agent qui conduit (DEC-233).
+- 2026-12-14 : amendement [`053-le-dossier-de-build-la-sorte-d-un-programme-et-les-statuts`](amendements/053-le-dossier-de-build-la-sorte-d-un-programme-et-les-statuts.md) (ancien amendement 55) : validé par la session des doublons, mainteneur absent (DEC-090, DEC-233) ; à confirmer par le mainteneur à son retour.
+- 2026-12-15 : amendement [`054-les-verrous-des-bancs-verifies-a-chaque-controle`](amendements/054-les-verrous-des-bancs-verifies-a-chaque-controle.md) (ancien amendement 56) : validé par la session des doublons, mainteneur absent (DEC-090, DEC-233) ; à confirmer par le mainteneur à son retour.
+- 2026-12-15 : amendement [`055-les-crates-de-macros-ce-que-le-lot-p1-audit-macros-ecrit`](amendements/055-les-crates-de-macros-ce-que-le-lot-p1-audit-macros-ecrit.md) (ancien amendement 57) : validé par l'agent qui conduit (DEC-233).
+- 2026-12-16 : amendement [`056-les-mots-repetes-de-l-outillage-ecrits-une-fois-xtask-src`](amendements/056-les-mots-repetes-de-l-outillage-ecrits-une-fois-xtask-src.md) (ancien amendement 58) : validé par le mainteneur, par questionnaire.
+- 2026-12-16 : amendement [`057-les-pieces-que-chaque-expansion-ecrit-pareil-une-fois`](amendements/057-les-pieces-que-chaque-expansion-ecrit-pareil-une-fois.md) (ancien amendement 59) : validé par le mainteneur, par questionnaire.
+- 2026-12-16 : amendement [`058-les-aides-des-essais-des-crates-de-macros-ecrites-une-fois`](amendements/058-les-aides-des-essais-des-crates-de-macros-ecrites-une-fois.md) (ancien amendement 60) : validé par le mainteneur, par questionnaire.
+
+## Amendements
+
+Les anciens amendements de cette spec, un fichier par sujet, dans `amendements/` (DEC-365).
+
+- [`001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target`](amendements/001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target.md)
+- [`002-relecture-de-lt1-profiling-full-et-liste-de-l-analyse-web`](amendements/002-relecture-de-lt1-profiling-full-et-liste-de-l-analyse-web.md)
+- [`003-relecture-de-lt1-fuites-de-dependances-propres`](amendements/003-relecture-de-lt1-fuites-de-dependances-propres.md)
+- [`004-ce-que-le-code-de-lt1-ecrit-en-plus-listes-du-mainteneur`](amendements/004-ce-que-le-code-de-lt1-ecrit-en-plus-listes-du-mainteneur.md)
+- [`005-ce-que-le-code-de-lt2-ecrit-en-plus-tests-de-la-serie-format`](amendements/005-ce-que-le-code-de-lt2-ecrit-en-plus-tests-de-la-serie-format.md)
+- [`006-conformite-de-lt2-statuts-fil-de-surveillance-fichiers`](amendements/006-conformite-de-lt2-statuts-fil-de-surveillance-fichiers.md)
+- [`007-le-c-des-cibles-de-telephone-dans-la-ci`](amendements/007-le-c-des-cibles-de-telephone-dans-la-ci.md)
+- [`008-la-passe-lt2b-le-c-des-telephones-et-la-partie-machine`](amendements/008-la-passe-lt2b-le-c-des-telephones-et-la-partie-machine.md)
+- [`009-precisions-de-lt2b-c-compiler-missing-pression-thermique`](amendements/009-precisions-de-lt2b-c-compiler-missing-pression-thermique.md)
+- [`010-pression-thermique-sous-linux-quel-point-compte`](amendements/010-pression-thermique-sous-linux-quel-point-compte.md)
+- [`011-pression-thermique-sous-linux-quelle-zone-quel-seuil`](amendements/011-pression-thermique-sous-linux-quelle-zone-quel-seuil.md)
+- [`012-le-code-propre-au-navigateur-la-condition-de-compilation`](amendements/012-le-code-propre-au-navigateur-la-condition-de-compilation.md)
+- [`013-ce-que-le-code-de-lt3-commandes-dev-precise`](amendements/013-ce-que-le-code-de-lt3-commandes-dev-precise.md)
+- [`014-ce-que-le-code-de-lt4-conformite-en-rust-precise`](amendements/014-ce-que-le-code-de-lt4-conformite-en-rust-precise.md)
+- [`015-ce-que-le-code-de-lt5-valeurs-en-dur-couverture-des-reglages`](amendements/015-ce-que-le-code-de-lt5-valeurs-en-dur-couverture-des-reglages.md)
+- [`016-l-etape-web-target-une-crate-compilee-deux-fois`](amendements/016-l-etape-web-target-une-crate-compilee-deux-fois.md)
+- [`017-essais-d-allocation-des-crates-frontiere-de-la-carte`](amendements/017-essais-d-allocation-des-crates-frontiere-de-la-carte.md)
+- [`018-conformite-finale-de-lt5`](amendements/018-conformite-finale-de-lt5.md)
+- [`019-lot-levee-tooling-refus-leves`](amendements/019-lot-levee-tooling-refus-leves.md)
+- [`020-lot-levee-tooling-reprise-zero-refus-avec-le-defaut-etendu`](amendements/020-lot-levee-tooling-reprise-zero-refus-avec-le-defaut-etendu.md)
+- [`021-l-etape-build-settings-bornes-des-reglages-de-build`](amendements/021-l-etape-build-settings-bornes-des-reglages-de-build.md)
+- [`022-conformite-courte-de-levee-tooling`](amendements/022-conformite-courte-de-levee-tooling.md)
+- [`023-retouches-de-levee-tooling-nombres-en-dur`](amendements/023-retouches-de-levee-tooling-nombres-en-dur.md)
+- [`024-motifs-prepares-a-la-compilation-build-aux-bornes`](amendements/024-motifs-prepares-a-la-compilation-build-aux-bornes.md)
+- [`025-nombres-en-dur-des-bancs-reponse-du-mainteneur`](amendements/025-nombres-en-dur-des-bancs-reponse-du-mainteneur.md)
+- [`026-relecture-complete-de-levee-tooling-premier-tour`](amendements/026-relecture-complete-de-levee-tooling-premier-tour.md)
+- [`027-relecture-complete-de-levee-tooling-second-tour`](amendements/027-relecture-complete-de-levee-tooling-second-tour.md)
+- [`028-conformite-finale-de-levee-tooling`](amendements/028-conformite-finale-de-levee-tooling.md)
+- [`029-commandes-de-trace-du-profileur-et-mesures-demandees`](amendements/029-commandes-de-trace-du-profileur-et-mesures-demandees.md)
+- [`030-les-cibles-de-telephone-dev-target-check-apple-mobile`](amendements/030-les-cibles-de-telephone-dev-target-check-apple-mobile.md)
+- [`031-liaison-dynamique-en-developpement-et-ecarts-du-build`](amendements/031-liaison-dynamique-en-developpement-et-ecarts-du-build.md)
+- [`032-audit-des-macros-et-des-aides-d-outillage`](amendements/032-audit-des-macros-et-des-aides-d-outillage.md)
+- [`033-mesure-incrementale-d-une-crate-feuille`](amendements/033-mesure-incrementale-d-une-crate-feuille.md)
+- [`034-la-classe-de-service-d-un-fil-lue-une-fois-dans-bench-shared`](amendements/034-la-classe-de-service-d-un-fil-lue-une-fois-dans-bench-shared.md)
+- [`035-les-cibles-de-telephone-la-liste-des-crates-ne-se-recopie`](amendements/035-les-cibles-de-telephone-la-liste-des-crates-ne-se-recopie.md)
+- [`036-nombres-en-dur-des-exemples-et-des-bancs-levee-exemples`](amendements/036-nombres-en-dur-des-exemples-et-des-bancs-levee-exemples.md)
+- [`037-bornes-des-reglages-de-build-precisions-de-build-aux-bornes`](amendements/037-bornes-des-reglages-de-build-precisions-de-build-aux-bornes.md)
+- [`038-dev-bench-run-lancer-un-banc`](amendements/038-dev-bench-run-lancer-un-banc.md)
+- [`039-bancs-communs-bench-shared-et-doublons-18-bancs`](amendements/039-bancs-communs-bench-shared-et-doublons-18-bancs.md)
+- [`040-dev-bench-run-sortie-perdue-sous-charge`](amendements/040-dev-bench-run-sortie-perdue-sous-charge.md)
+- [`041-temps-limite-d-un-essai-l-essai-froid-reveille`](amendements/041-temps-limite-d-un-essai-l-essai-froid-reveille.md)
+- [`042-arret-d-un-essai-l-heure-de-depart-du-programme`](amendements/042-arret-d-un-essai-l-heure-de-depart-du-programme.md)
+- [`043-l-essai-a-blanc-et-la-ligne-de-commande-de-l-outillage`](amendements/043-l-essai-a-blanc-et-la-ligne-de-commande-de-l-outillage.md)
+- [`044-reglages-de-l-outillage-liste-lecture-et-ecriture`](amendements/044-reglages-de-l-outillage-liste-lecture-et-ecriture.md)
+- [`045-preuve-que-test-support-n-entre-jamais-dans-le-livre`](amendements/045-preuve-que-test-support-n-entre-jamais-dans-le-livre.md)
+- [`046-les-mots-de-l-outillage-pris-de-bench-runner`](amendements/046-les-mots-de-l-outillage-pris-de-bench-runner.md)
+- [`047-les-arguments-de-la-machine-et-de-la-mesure-ecrits-une-fois`](amendements/047-les-arguments-de-la-machine-et-de-la-mesure-ecrits-une-fois.md)
+- [`048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle`](amendements/048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle.md)
+- [`049-ce-que-le-lot-outils-sceau-essai-a-trouve-en-codant-le-15-68`](amendements/049-ce-que-le-lot-outils-sceau-essai-a-trouve-en-codant-le-15-68.md)
+- [`050-les-noms-du-format-d-un-projet-et-du-depot-ecrits-une-fois`](amendements/050-les-noms-du-format-d-un-projet-et-du-depot-ecrits-une-fois.md)
+- [`051-la-suite-des-bancs-ecrite-une-fois-dans-bench-runner`](amendements/051-la-suite-des-bancs-ecrite-une-fois-dans-bench-runner.md)
+- [`052-lancer-l-editeur-ou-un-exemple-avec-la-cle-de-la-machine-dev`](amendements/052-lancer-l-editeur-ou-un-exemple-avec-la-cle-de-la-machine-dev.md)
+- [`053-le-dossier-de-build-la-sorte-d-un-programme-et-les-statuts`](amendements/053-le-dossier-de-build-la-sorte-d-un-programme-et-les-statuts.md)
+- [`054-les-verrous-des-bancs-verifies-a-chaque-controle`](amendements/054-les-verrous-des-bancs-verifies-a-chaque-controle.md)
+- [`055-les-crates-de-macros-ce-que-le-lot-p1-audit-macros-ecrit`](amendements/055-les-crates-de-macros-ce-que-le-lot-p1-audit-macros-ecrit.md)
+- [`056-les-mots-repetes-de-l-outillage-ecrits-une-fois-xtask-src`](amendements/056-les-mots-repetes-de-l-outillage-ecrits-une-fois-xtask-src.md)
+- [`057-les-pieces-que-chaque-expansion-ecrit-pareil-une-fois`](amendements/057-les-pieces-que-chaque-expansion-ecrit-pareil-une-fois.md)
+- [`058-les-aides-des-essais-des-crates-de-macros-ecrites-une-fois`](amendements/058-les-aides-des-essais-des-crates-de-macros-ecrites-une-fois.md)

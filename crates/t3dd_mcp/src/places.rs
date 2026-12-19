@@ -1,7 +1,7 @@
 //! The places of the calls served at once (`mcp.concurrent_calls`, docs/design/commandes.md,
-//! amendment 30, points 5 and 9): one count shared by the three ways of serving, taken at once
+//! §3.12.2): one count shared by the three ways of serving, taken at once
 //! (the loop of the plan B), by a thread that waits (an exchange of HTTP), or by a task that
-//! awaits (`rmcp`, under the option of the same name: amendment 33 point 3). Those that wait are
+//! awaits (`rmcp`, under the option of the same name: commandes.md §3.12.2). Those that wait are
 //! served in the order they came: a place given back goes to the first of them, and wakes it
 //! alone.
 

@@ -87,6 +87,9 @@ pub enum Opcode {
     Draw,
     /// Draws whose arguments and count the GPU reads.
     DrawIndirect,
+    /// One draw whose four arguments the GPU reads, without a count
+    /// (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (b)).
+    DrawOneIndirect,
     /// A draw of mesh groups.
     DrawMesh,
     /// Mesh draws whose arguments and count the GPU reads.
@@ -124,6 +127,7 @@ t3dd_base::define_choice_table!(pub(crate) Opcode {
     PushData,
     Draw,
     DrawIndirect,
+    DrawOneIndirect,
     DrawMesh,
     DrawMeshIndirect,
     Dispatch,
@@ -150,6 +154,7 @@ impl Opcode {
             Self::PushData => "push_data",
             Self::Draw => "draw",
             Self::DrawIndirect => "draw_indirect",
+            Self::DrawOneIndirect => "draw_one_indirect",
             Self::DrawMesh => "draw_mesh",
             Self::DrawMeshIndirect => "draw_mesh_indirect",
             Self::Dispatch => "dispatch",
@@ -164,6 +169,15 @@ impl Opcode {
             Self::ReadBack => "read_back",
             Self::Accesses => "accesses",
         }
+    }
+
+    /// Whether the command copies: a copy, a fill or a read back, which a render pass never
+    /// holds (`COPY_INSIDE_RENDER_PASS`), on every realization.
+    pub const fn copies(self) -> bool {
+        matches!(
+            self,
+            Self::CopyBuffer | Self::CopyTexture | Self::FillBuffer | Self::ReadBack
+        )
     }
 }
 
@@ -295,6 +309,10 @@ pub struct DrawArgs {
     /// The first instance.
     pub first_instance: u32,
 }
+
+/// Fixed (format): the bytes of the arguments of one draw the GPU reads, the four words of
+/// [`DrawArgs`] (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (b)); the same on every API.
+pub const DRAW_ARGS_BYTES: u64 = size_of::<DrawArgs>() as u64;
 
 /// Draws whose arguments and count the GPU reads (level 1 everywhere, §3.15).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -758,6 +776,19 @@ impl<'w> CommandWords<'w> {
             .map_or(0, |word| word.load(Ordering::Relaxed));
         self.at += 1;
         word
+    }
+
+    /// Writes the next words into `slice`, the `bytes` bytes of pushed data they carry: one word
+    /// of the tape per word of the slice, its last one cut to the bytes asked. The one writing of
+    /// pushed data, on every realization.
+    pub fn write_pushed(&mut self, bytes: u32, slice: &mut crate::UploadBytes<'_>) {
+        let bytes = crate::retire::widen(bytes);
+        for at in (0..bytes).step_by(size_of::<u32>()) {
+            let word = self.word().to_le_bytes();
+            let left = bytes - at;
+            // A slice holds the bytes asked: the write is never refused.
+            let _ = slice.write(at, word.get(..left).unwrap_or(&word));
+        }
     }
 
     /// The next value of 64 bits.

@@ -920,7 +920,7 @@ fn a_place_removed_is_born_again() {
 
 /// A call sent to a track whose removal is accepted, waiting in its queue when the track goes,
 /// is answered that its track closed, `command.unavailable` (`frame.md` amendment 46,
-/// `commandes.md` amendment 43 point 41 (b)): never left without an answer.
+/// `commandes.md` §3.9.2): never left without an answer.
 #[test]
 fn a_call_to_a_track_being_removed_is_answered() {
     within(|| {

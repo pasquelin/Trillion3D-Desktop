@@ -181,7 +181,7 @@ fn close_providers_within(registry: Arc<Registry>, left: Duration) {
                 // Past the wait, the thread still holds the registry: this hold is kept for the
                 // life of the process, so that the end of the registry never runs on that thread
                 // while the process ends. Its end does not run then: its folder of checkpoints,
-                // left whole, goes at a later harvest (`commandes.md` amendment 105 point 4).
+                // left whole, goes at a later harvest (`commandes.md` §3.14.1).
                 let _kept = KEPT_TILL_EXIT.set(registry);
             }
         }
@@ -463,7 +463,7 @@ pub fn run(arguments: Vec<OsString>) -> ExitCode {
                 // The transports of the providers closed, and the tree of each call stopped and
                 // reaped, whatever still holds the registry: a call of HTTP that outlives
                 // `cli.call_timeout_ms` keeps it on a thread of blocking (`commandes.md`
-                // amendment 105). Within the same wait: the close runs on a thread of its own,
+                // §3.14.1). Within the same wait: the close runs on a thread of its own,
                 // which a transport waiting for the end of a stream (Windows) may hold longer.
                 let closed = context.registry.upgrade().map(|registry| {
                     close_providers_within(registry, wait.saturating_sub(began.elapsed()));
@@ -574,7 +574,7 @@ fn copy_into<T: Reflect + Clone>(cell: &Mutex<T>, values: &dyn Reflect) {
 
 /// Follows every set of the tool: each new copy the registry publishes replaces the running one
 /// of `context`, read at the next call; a copy of `mcp.*` is posted too in the box of each server
-/// of MCP of the tool (amendment 33 point 12 (e)).
+/// of MCP of the tool (commandes.md §3.12.2).
 fn follow_settings(served: &ServedBy, context: &'static ToolContext) {
     let followed = [
         served.follow(
@@ -1839,7 +1839,7 @@ mod tests {
     }
 
     /// A copy of `mcp.*` posted in the box of a server of MCP reaches it at its next request
-    /// (amendment 33 point 12 (e)).
+    /// (commandes.md §3.12.2).
     #[test]
     fn a_new_copy_of_the_settings_of_mcp_reaches_each_server() {
         let mut servers = [

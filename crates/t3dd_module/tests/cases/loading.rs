@@ -619,6 +619,63 @@ fn full_depot_poster_is_woken_when_room_returns() -> Outcome {
     Ok(())
 }
 
+/// Fixed (structure): the depot of the test of a taker that stops while its depot is full.
+const GONE_DEPOT: &str = "test.gone_depot";
+
+static GONE_POSTER_SEEN: Seen = Seen::new();
+static GONE_POSTER: Loader = Loader {
+    seen: &GONE_POSTER_SEEN,
+    part: Part {
+        posts: Some(GONE_DEPOT),
+        ..NOTHING
+    },
+};
+static P_GONE_POSTER: PresentModule = present("load_gone_poster", &[], &GONE_POSTER);
+static GONE_TAKER_SEEN: Seen = Seen::new();
+static GONE_TAKER: Loader = Loader {
+    seen: &GONE_TAKER_SEEN,
+    part: Part {
+        takes: Some(GONE_DEPOT),
+        ..NOTHING
+    },
+};
+static P_GONE_TAKER: PresentModule = present("load_gone_taker", &[], &GONE_TAKER);
+
+/// A poster that kept a value, the depot full, is woken when its taker stops, and nothing else:
+/// its service reads that no taker runs, so that what it keeps for that taker never holds the
+/// window (fault planted: no wake of the posters at the end of the life of the taker; the poster
+/// never served again).
+#[test]
+fn full_depot_poster_is_woken_when_its_taker_stops() -> Outcome {
+    let mut bench = Bench::said(&[&P_GONE_POSTER, &P_GONE_TAKER])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(rest(&mut bench.host, &mut ctx));
+    let poster = GONE_POSTER_SEEN.opener.take()?;
+    let depot = poster.loading_depot(GONE_DEPOT)?;
+    let (_, back) = fill(&depot, 0)?;
+    drop(back);
+    // The module itself finds the box full and keeps its value.
+    GONE_POSTER_SEEN.to_post.locked().push(KEPT_VALUE);
+    poster.request_service();
+    assert!(rest(&mut bench.host, &mut ctx));
+    assert_eq!(
+        GONE_POSTER_SEEN.posted.load(Ordering::Acquire),
+        0,
+        "the box is full"
+    );
+    let served = GONE_POSTER_SEEN.served();
+    switch_and_serve(&mut bench.host, &mut ctx, "load_gone_taker", false)?;
+    assert!(rest(&mut bench.host, &mut ctx));
+    assert!(!depot.taken(), "no taker runs");
+    assert!(
+        GONE_POSTER_SEEN.served() > served,
+        "the poster was never woken"
+    );
+    drop((depot, poster));
+    assert!(bench.end(&[&GONE_POSTER_SEEN.opener, &GONE_TAKER_SEEN.opener]));
+    Ok(())
+}
+
 /// Fixed (structure): the depot of the tests of the wake of a taker and of a foreign value.
 const WAKE_DEPOT: &str = "test.wake_depot";
 

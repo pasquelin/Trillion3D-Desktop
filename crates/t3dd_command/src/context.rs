@@ -234,7 +234,7 @@ pub struct CallSite<'a> {
     /// gate only, for a command that declares an `ending`.
     pub(crate) ending: EndingSlot,
     /// What the holder of the boundary lends the handlers of its track for the call
-    /// (`BoundaryInput::owner_state`; docs/design/commandes.md, amendment 38 point 1): present at
+    /// (`BoundaryInput::owner_state`; docs/design/commandes.md, §3.7.1): present at
     /// node 1 only, for the calls of the surfaces, the plans of their dry runs and the commands
     /// the systems sent; absent everywhere else (the gate, its plans, a read at node 2, the end
     /// of a job applied at the boundary, a job, node S2 and its plans, the steps of a batch).
@@ -246,7 +246,7 @@ pub struct CallSite<'a> {
 }
 
 /// The table of the answers held of a track, lent to a call applied at its boundary, and where
-/// the call notes the place it takes (docs/design/commandes.md, amendment 38 point 2 (a)): the
+/// the call notes the place it takes (docs/design/commandes.md, §3.7.1): the
 /// boundary hands its envelope over to that place once the handler answered.
 pub(crate) struct HoldLend<'a> {
     /// The answers the track holds now: where the handler takes its place, or finds the one it
@@ -352,8 +352,7 @@ impl<'a> CallSite<'a> {
     }
 
     /// Holds the answer of this call, to give it later at the boundary of its track
-    /// (`TrackCommands::answer_held`; docs/design/commandes.md, amendments 38 point 2 and 40
-    /// point 1): once the handler answers, its envelope goes out `pending`, recorded at its rank
+    /// (`TrackCommands::answer_held`; docs/design/commandes.md, §3.7.1): once the handler answers, its envelope goes out `pending`, recorded at its rank
     /// and marked that its answer follows, and a new envelope of the same call, which keeps its
     /// arguments and the result the handler wrote, waits in a place of the table of the track.
     /// The receipt names the call and its place; a second hold of the same call, at the same run
@@ -420,7 +419,7 @@ impl<'a> ObserveCtx<'a> {
     }
 
     /// What the holder of the boundary of the track lends its handlers, to read
-    /// (docs/design/commandes.md, amendment 38 point 1): present when node 1 runs this handler,
+    /// (docs/design/commandes.md, §3.7.1): present when node 1 runs this handler,
     /// the plan of a dry run judged there included; absent everywhere else (a read at node 2,
     /// the gate and its plans, a job, node S2 and its plans, the steps of a batch).
     pub fn owner_state(&self) -> Option<&(dyn Any + Send)> {
@@ -428,7 +427,7 @@ impl<'a> ObserveCtx<'a> {
     }
 
     /// Answers this call when a condition of the module holds on its topics, or at the end of
-    /// a bounded wait (docs/design/commandes.md, amendment 40 point 3, amendment 41 point 1):
+    /// a bounded wait (docs/design/commandes.md, §3.7.1 and §3.7.3):
     /// what an `observe`, `immediate` command gives back in place of its answer. The wait is
     /// held by the endpoint of the caller, as `event.read` with a duration, no thread blocked:
     /// counted among the readers of each of its topics (never among their subscriptions), then
@@ -487,22 +486,21 @@ impl<'a> ControlCtx<'a> {
         with_resource_mut(self.world()?, f)
     }
 
-    /// The scopes of the caller (docs/design/commandes.md, amendment 44 point 4), copied at the
+    /// The scopes of the caller (docs/design/commandes.md, §3.7.3), copied at the
     /// gate: the same for a command applied at once, at a boundary or at node S2.
     pub fn caller_grants(&self) -> crate::endpoint::Grants {
         self.site.grants
     }
 
     /// What the holder of the boundary of the track lends its handlers for the call, to write
-    /// (docs/design/commandes.md, amendment 38 point 1): present at node 1 (a call of a surface,
+    /// (docs/design/commandes.md, §3.7.1): present at node 1 (a call of a surface,
     /// a command a system sent), absent everywhere else (the gate, a job, node S2, a batch).
     /// The handler knows its type and reads it by `downcast_mut`.
     pub fn owner_state(&mut self) -> Option<&mut (dyn Any + Send)> {
         self.site.owner_state.as_deref_mut()
     }
 
-    /// Notes that the end of this call is an event (docs/design/commandes.md, amendment 44
-    /// point 2 (a)): the handler deposited a request its module applies later, and gives the
+    /// Notes that the end of this call is an event (docs/design/commandes.md, §3.7.3): the handler deposited a request its module applies later, and gives the
     /// subject of the events of its end and the receipt of its deposit. Answers `pending`, what
     /// the handler gives back; the gate then waits for the end, or answers `pending` with the
     /// command that reads the outcome. Refused (`command.ending_undeclared`) for a command that

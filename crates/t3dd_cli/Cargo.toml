@@ -26,7 +26,7 @@ path = "src/main.rs"
 
 # The tool t3dd (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.1, §3.12): a host of the kind `tool`, started by the
 # facade like any host that is never a game, whose registry holds the commands of the tool
-# (`host.*`, `utcp.*`) and the federation of the providers outside it (`dev`, amendment 87); the
+# (`host.*`, `utcp.*`) and the federation of the providers outside it (`dev`, commandes.md §3.14.1); the
 # client of the link to reach a host; the servers of MCP (on `rmcp`, pinned in the workspace) and
 # the manual of UTCP; the tree of the terminal built at run time by `clap`, from the catalogue;
 # the executor `tokio` that `rmcp` needs, `current_thread`, with the standard input and output.

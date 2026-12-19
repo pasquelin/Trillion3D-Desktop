@@ -39,6 +39,7 @@ Index : [registre et cuisson](008-registre-et-cuisson-sommaire-et-validation.md)
 | FBX | `fbx-rs` 0.1.4 (Rust pur, « vérifié contre ufbx ») | MIT OU Apache-2.0 | aucune frontière, aucun `unsafe` chez nous (DEC-083) ; repère de vitesse publié : ufbx, 6,8 s contre 159 s pour le SDK propriétaire sur 2 Go (banc tiers, `005-…` §6) |
 | OBJ | `tobj` 4.0.5 | MIT | — |
 | USD (`.usda`, `.usdc`, `.usdz`) | `openusd` 0.9.0 | MIT | T-CAO-1 ; sans l'option de mappage (DEC-336) |
+| Alembic (`.abc`, conteneur Ogawa) | **lecteur à nous, en Rust**, dans `t3dd_import` (§3.39.1) | — (notre code) | aucune frontière, aucun `unsafe` (DEC-083) ; la bibliothèque Alembic 1.8.13 (BSD-3-Clause) sert seulement d'**outil de test externe**, jamais liée |
 | WAV, FLAC | `hound` 3.5.1, `claxon` 0.4.3 | Apache-2.0 | `symphonia` refusée (MPL-2.0) |
 | TTF, OTF | `skrifa` (clé existante, `=0.49.0`) | MIT OU Apache-2.0 | lecture des tables seulement |
 | Fluent (`.ftl`) | lecteur de T-UI-10 (`t3dd_ui`) | — | traductions (§3.48) |
@@ -49,6 +50,54 @@ Index : [registre et cuisson](008-registre-et-cuisson-sommaire-et-validation.md)
 | bibliothèque FBX dans le processus de l'éditeur, panne fatale non rattrapée (`AST-F22`) | importeur à part, `fbx-rs` en Rust pur | panne isolée ; import plus court | `translator_crash_leaves_editor_running` ; `bench/import-isole` |
 | création de chaque asset par une tâche sur le fil de jeu, puis une autre (`AST-F20`) | aucun pas sur un fil de l'éditeur | éditeur sans saccade pendant 10³ assets | `bench/import-isole` : 0 image de l'éditeur au-delà de sa cible attribuable à l'import |
 | moitié des travailleurs pour l'import | 25 % des cœurs (Unity), réglable | cœurs laissés à l'éditeur et à la cuisson | `bench/import-isole` |
+
+### 3.39.1 L'import Alembic : cache de géométrie, maillage à peau, cheveux
+
+**Le choix du lecteur**, après recherche du 2026-12-19 (crates.io, GitHub) :
+
+| Voie | Licence | État | Verdict |
+|---|---|---|---|
+| `ogawa-rs` 0.4.0 | MIT OU Apache-2.0 | dernière version le 2023-04-14 ; « lecture de base et lecture partielle des courbes » (sa description) | rejetée : ne lit ni maillages ni transformations |
+| crate `alembic` 0.1.0 | BSD-3-Clause | coquille vide (« placeholder ») | rejetée |
+| bibliothèque Alembic en C++ (1.8.13, 2026-12-12, <https://github.com/alembic/alembic>) par une crate-frontière compilée par `cc` (DEC-344) | BSD-3-Clause (fichier `LICENSE.txt`), dans la liste blanche ; tire Imath (BSD-3-Clause) | mûre, la référence du format | rejetée pour l'import : une voie sans `unsafe` existe, il faut l'écrire (DEC-083) ; **gardée comme outil de test externe**, jamais liée, comme `libharfbuzz-gpu` pour l'interface (DEC-360) |
+| **lecteur à nous en Rust**, Ogawa seul | notre code | à écrire : Ogawa est un conteneur simple (groupes et blocs de données à décalages), les schémas d'Alembic se posent dessus | **retenue** |
+
+- **Ogawa seul.** L'ancien conteneur HDF5 est refusé avec un code lisible
+  (`import.alembic_hdf5_unsupported`) : la personne réexporte en Ogawa, le défaut des outils depuis 2013.
+- **Schémas lus** : transformations (`Xform`), maillages polygonaux et subdivisés (`PolyMesh`, `SubD`),
+  courbes (`Curves`), points (`Points`), caméras, paramètres de géométrie (normales, coordonnées de
+  texture, couleurs, `arbGeomParams`), échantillonnage du temps (uniforme, cyclique, irrégulier).
+- **Lecture par plages.** `translate` ne lit que l'arbre des objets et l'en-tête des échantillons ;
+  `extract_payload` lit les échantillons d'une plage d'images, par blocs, jamais le fichier entier en
+  mémoire. Un cache de plusieurs gigaoctets s'importe à mémoire bornée (`cook.workers.memory_max_bytes`).
+- **Oracle de test.** `abcls` et `abcecho` de la bibliothèque C++, lancés là où ils sont installés,
+  donnent l'arbre et les comptes d'échantillons ; l'essai `alembic_import_matches_reference_tool` compare
+  notre lecture sur un corpus public. Sans l'outil, l'essai est sauté et le dit.
+
+**Ce que l'import produit**, selon la valeur de recette `as` (§3.51) :
+
+| `as` | Quand | Produits | Cuiseur |
+|---|---|---|---|
+| `geometry_cache` (défaut pour un maillage animé) | toute topologie, constante ou variable | sorte `geometry_cache` : positions (et normales si présentes) par image, topologie par plage où elle ne change pas | le cuiseur compressé (quantification, prédiction entre images) est au design de l'animation (P6, `019-animation`) ; d'ici là, la sorte `geometry_cache` écrit les échantillons en flottants bruts, une plage d'images par étendue de la borne F-6 (≤ 256 Kio décodés), comme le son écrit du PCM jusqu'au cuiseur de l'audio (§3.46) |
+| `static_mesh` | un maillage figé | sorte `mesh` (§3.44), à l'image `static_frame` | `t3dd_geometry` |
+| `skinned` | topologie constante | sortes `mesh`, `skeleton`, `animation` : des os et des poids **ajustés** à la déformation par la décomposition en peau lisse à os rigides (Le et Deng, « Smooth Skinning Decomposition with Rigid Bones », SIGGRAPH Asia 2012, <https://graphics.cs.uh.edu/ble/papers/2012sa-ssdr/index.html>), écrite en Rust | pas `skin_decompose` du cuiseur `mesh`, dans un travailleur ; classe `Tolerant { reason: "itérations en flottants" }` jusqu'à ce que `bench/cuisson-reproductibilite` montre l'identité |
+| `hair` | courbes (`Curves`) | sorte `hair_curves` : points, largeurs, guides, attributs par courbe et par point | le cuiseur des cheveux est au design qui les dessinera (pas encore écrit) ; d'ici là, données brutes par étendues |
+
+- **Mieux que la voie « squelette » de l'app de référence.** Elle convertit un cache en maillage à
+  squelette par une analyse en composantes principales : des formes de base gardées en cibles de
+  morphose. Nous ajustons de vrais os : la mémoire ne croît pas avec le nombre de formes, et le résultat
+  se joue par le chemin des personnages animés. La référence de l'algorithme est Dem Bones d'Electronic
+  Arts (BSD-3-Clause, <https://github.com/electronicarts/dem-bones>), lue, pas liée. Brevet relevé le
+  2026-12-19 : US 9,928,663 B2 (Technische Universiteit Delft, optimisation d'articulations par
+  échantillonnage de poses), **éteint faute de paiement** (Google Patents) ; aucun autre relevé, le conseil
+  relit avant le lot (DEC-332).
+- **Nombre d'os et erreur.** Valeurs de recette `skin_bones_max` et `skin_error_mm` (§3.51) ;
+  le rapport de l'asset (`cook.report`) publie l'erreur atteinte.
+- **Codes** (§3.53) : `import.alembic_hdf5_unsupported`, `import.alembic_topology_varies` (demande
+  `skinned` ou `static_mesh` sur une topologie variable : la recette repasse à `geometry_cache`).
+- **Banc** `bench/import-alembic` : un cache public de 2 Gio et un groom public ; temps d'import, pic
+  mémoire, images de l'éditeur au-delà de sa cible ; erreur de `skinned` contre le cache ; même fichier
+  importé dans l'app de référence sur la même machine.
 
 ### 3.40 Le graphe neutre et la recette (Q-19, EX-39, EX-40, DEC-328)
 
@@ -263,6 +312,8 @@ cache, la vérification. Chacune déclare sa classe de déterminisme.
 | matière, instance de matière (EX-34) | matières (`015-eclairage-et-matieres`) | parent dans la clôture `hard` ; parent absent = `cook.parent_missing`, jamais un repli silencieux (`AST-F25`) ; pipelines listés (F-14) |
 | collision cuite (EX-36) | physique (P5) | classe `identical` (DEC-298 (1)) ; un asset déclare « jamais de collision » ; deux assets identiques partagent la sortie (même clé) ; profil qui exige le cuit sans la donnée = erreur de cuisson |
 | clips d'animation, os correctifs, reciblage de la foule | animation (P6, DEC-335) | `keep_on_platform_without(animation)` pour le mouvement racine |
+| cache de géométrie (`geometry_cache`, import Alembic §3.39.1) | animation (P6, `019-animation`) | données brutes par étendues jusqu'à son cuiseur ; le cuiseur reprend le `KindId` avec une empreinte neuve |
+| courbes de cheveux (`hair_curves`, import Alembic §3.39.1) | design qui dessinera les cheveux (pas encore écrit) | données brutes par étendues jusqu'à son cuiseur |
 | navigation, terrain, cellules du monde, HLOD | navigation, terrain, monde (P6) | paquets générés (§3.29 de la partie 013) |
 | sons encodés, sondes acoustiques | audio (P6, DEC-333, DEC-337) | morceaux (§3.46) |
 | effets (flipbooks, explosions précalculées) | effets (P6) | sorte `texture` et données riches |
@@ -288,6 +339,12 @@ garde que les valeurs qui diffèrent du défaut.
 | idem | `smooth_edges_without_normals` | vrai | normales calculées quand la source n'en a pas |
 | idem | `lod_count`, `lod_error_px` | ceux de `render.mesh.*` | réglages du simplificateur (`t3dd_geometry`) |
 | idem | `dense` | faux | hiérarchie de la géométrie dense |
+| `alembic` | `as` | `geometry_cache` si un maillage est animé, sinon `static_mesh` ; `hair` pour des courbes | sortes produites (§3.39.1) |
+| `alembic` | `frame_range` | toute la plage de l'échantillonnage du temps | images importées |
+| `alembic` | `static_frame` | la première image | image d'un `static_mesh` |
+| `alembic` | `skin_bones_max` | 32 (`reasoning:` ordre de grandeur des exemples de Dem Bones pour un visage ; à mesurer par `bench/import-alembic`) | os ajustés de `skinned` |
+| `alembic` | `skin_error_mm` | 1,0 (à mesurer, `bench/import-alembic`) | erreur visée de `skinned` |
+| `alembic` | `scale`, `up_axis` | 1,0 ; `y` (Alembic n'a pas d'unité déclarée) | comme les autres formats de scène |
 | `audio` | `streamed_above_ms` | 2 000 | au-delà, morceaux diffusés |
 | `font` | `load_policy` | `inline` sous `cook.font.inline_max_bytes` | §3.47 |
 
@@ -324,6 +381,8 @@ Aucune de ces étapes ne tourne sur un fil de l'éditeur ; une panne de l'import
 | `import.already_importing {path}` | un import de cette source est en cours | le second s'attache au premier |
 | `import.translator_crashed {source, exit_code}` | l'importeur s'est arrêté | source en `unimported`, message lisible, nouvel essai possible |
 | `import.dependency_missing {uri}` | un fichier lié manque | les produits qui ne le lisent pas sont créés ; les autres attendent la dépendance |
+| `import.alembic_hdf5_unsupported {path}` | fichier Alembic au conteneur HDF5 | message : réexporter en Ogawa |
+| `import.alembic_topology_varies {object}` | `skinned` ou `static_mesh` demandé sur une topologie qui change | la recette repasse à `geometry_cache`, dit dans le message |
 | `import.translate_failed {message}` | la bibliothèque rend une erreur d'analyse | message de la bibliothèque, typé |
 
 ### 3.54 « Elle fait, nous faisons » : les cuiseurs

@@ -97,6 +97,8 @@ changé : `steps: ["sign", "verify"]` refait la signature et le contrôle d'un b
 | Étape | Entrées | Ce qu'elle produit | Outil appelé | Cibles |
 |-------|---------|--------------------|--------------|--------|
 | `compile` | sources du jeu et du moteur (empreinte par `cargo metadata` et le fichier de dépendances de Cargo), profil, cible, options de la sortie, niveau de processeur, préfixes de chemins | un exécutable par architecture et par niveau ; ses informations de débogage à part | `cargo build --locked --profile game-release --target <t> --no-default-features --features <option de la sortie>` (§3.8) | toutes sauf `web` |
+| `profile_guided` | sources, scènes d'entraînement, cible, niveau de processeur | profil PGO fusionné, passé à `compile` (§3.8.1) | `rustc -Cprofile-generate`, `llvm-profdata merge` | toutes sauf `web`, si `project.bundle.pgo` l'active |
+| `layout_optimize` | exécutable compilé, scènes d'entraînement | exécutable réordonné, puis sans symbole (§3.8.1) | `llvm-bolt`, `merge-fdata` | Linux x86-64 et ARM64, si `project.bundle.bolt` l'active |
 | `cook` | projet, plateforme, profil de cuisson | conteneurs livrés et `game.t3dm`, scellés | `cook.release`, puis `cook.release.control`, puis `cook.release.seal` (018), dans cet ordre | toutes sauf `web` |
 | `stage` | exécutables, conteneurs, table cuite des réglages (`reglages.md`), table des langues, licences des dépendances, icônes, fichiers que l'auteur classe | la **liste des fichiers livrés** (`stage.json` : chemin, taille, empreinte, classe, origine) | aucun | toutes |
 | `symbols` | informations de débogage | magasin `symbols/<version>-<build_id>/` (partie 029, §3.34) ; exécutable sans symbole | `dump_syms` (bibliothèque), `dsymutil` sous Apple | toutes |
@@ -241,6 +243,62 @@ rien dans le manifeste : les informations partent dans un fichier à part (`.dSY
 **Les chemins de la machine de build** (DEC-067, DEC-095, DEC-350) : le lot `jeu-livre-socle-commande` passe `rust-toolchain.toml` à 1.101 et pose `trim-paths = "object"` au profil `game-release` (Cargo 1.101, stable le 2026-12-24). Tant que ce lot n'est pas fusionné, la commande ajouterait à `RUSTFLAGS`
 `--remap-path-prefix=<racine du dépôt>=.`, `--remap-path-prefix=<CARGO_HOME>=/cargo`,
 `--remap-path-prefix=<sysroot de rustup>=/rustc` ; ces options ne sont jamais écrites une fois `trim-paths` posé.
+
+#### 3.8.1 Optimisation guidée par profil (PGO) et réordonnancement du binaire (BOLT) (T-BUILD-3)
+
+Le compilateur optimise mieux quand il sait quel code tourne souvent. **PGO** lui donne ce profil, relevé
+sur une exécution réelle. **BOLT** réordonne ensuite le binaire fini pour que le code chaud tienne dans
+moins de pages et de lignes de cache.
+
+**Deux étapes de la commande de production :**
+
+| Étape | Ce qu'elle fait | Outil | Cibles |
+|-------|-----------------|-------|--------|
+| `profile_guided` | 1. compile un binaire instrumenté (`-Cprofile-generate`) ; 2. le lance sur les scènes d'entraînement, sans fenêtre visible ; 3. fusionne les profils (`llvm-profdata merge`) ; 4. passe le profil à `compile` (`-Cprofile-use`) | `rustc`, `llvm-profdata` du composant `llvm-tools` de rustup | toutes sauf `web` |
+| `layout_optimize` | relève un profil d'échantillons sur les mêmes scènes, puis réordonne le binaire (`llvm-bolt`, `merge-fdata`) ; les symboles se retirent **après** BOLT | `llvm-bolt`, `merge-fdata` de LLVM (Apache-2.0 avec exception de LLVM, programmes non liés) | Linux x86-64 et ARM64 seulement : BOLT ne lit que l'ELF de ces deux architectures |
+
+- **Scènes d'entraînement** : `project.bundle.pgo.training`, défaut les scènes du jeu d'essai et les
+  bancs de rendu de P3 (règle : le profil doit couvrir la boucle d'image réelle, pas un démarrage seul).
+- **Un profil par cible et par niveau de processeur** : rangé sous `<projet>/build/pgo/<cible>/<niveau>/`,
+  son empreinte entre dans celle de `compile` (§3.6). Un profil inchangé ne relance rien.
+- **Profil périmé** : si les sources ont changé depuis le profil, `profile_guided` le relève à nouveau au
+  niveau `production`. Aux niveaux `test` et `check`, l'ancien sert, avec l'avertissement
+  `project.bundle.pgo_profile_stale`.
+- **Résultat identique** : PGO et BOLT ne changent que le placement et l'enchaînement du code, pas le
+  calcul. L'essai `pgo_binary_same_fingerprint` le prouve : même empreinte d'état du monde avec et sans.
+- **Coût** : un build instrumenté et un passage des scènes de plus, seulement quand le profil manque ou a
+  vieilli. Il ne touche jamais le build de développement (DEC-300 point 1).
+
+**La règle d'activation, tirée du banc `prep-pgo-bolt`** (partie 031, §12.2), lancé **avant P7** :
+1. Le banc mesure trois binaires par plateforme : de base, avec PGO, avec PGO et BOLT (Linux).
+2. Il publie, par plateforme : temps d'image médian et au 99e centile, temps jusqu'à la première image,
+   taille du binaire, durée du build.
+3. `project.bundle.pgo` vaut `auto` par défaut. `auto` active PGO pour la sortie `production` d'une
+   plateforme où le banc publie un gain médian d'au moins `project.bundle.pgo.min_gain_percent`, **et**
+   aucune perte au 99e centile.
+4. `project.bundle.bolt` suit la même règle, sur Linux seulement, mesurée au-dessus de PGO.
+5. Une plateforme sans chiffre publié reste sans PGO ni BOLT, et `project.bundle.describe` le dit.
+6. L'auteur peut forcer `on` ou `off`.
+
+**État de l'art** (recherche du 2026-12-19) :
+- Livre de `rustc`, chapitre « Profile-guided Optimization » : `-Cprofile-generate`, `llvm-profdata merge`,
+  `-Cprofile-use`, mêmes options aux deux compilations ; PGO de `rustc` repose entièrement sur LLVM
+  (https://doc.rust-lang.org/rustc/profile-guided-optimization.html).
+- BOLT : binaires ELF x86-64 et ARM64 (documentation de BOLT,
+  https://llvm.googlesource.com/llvm-project.git/+/refs/heads/main/bolt/docs/GettingStarted.md) ; gain de
+  27 % sur Clang 20 en ARM64 présenté à EuroLLVM 2025
+  (https://www.llvm.org/devmtg/2025-04/slides/quick_talk/yakubova_lto_bolt.pdf).
+- `cargo-pgo` 0.2.9 (MIT, 2025-01-24) enveloppe ces étapes ; son auteur dit BOLT « expérimental » et
+  déconseille de retirer les symboles avant BOLT (https://github.com/Kobzol/cargo-pgo). Nous appelons les
+  outils de LLVM directement, dans nos étapes à empreinte, et retirons les symboles après BOLT.
+- **Brevets** : aucun brevet trouvé sur l'usage de PGO ou de BOLT par un utilisateur (recherche du
+  2026-12-19) ; ce sont des outils publics de LLVM. **Licence** : outils de LLVM, programmes non liés au jeu.
+
+**Face à l'app de référence** : la spec (`001-…`) ne relève ni PGO ni BOLT dans ses étapes de production
+(§4.1) ; le banc mesure aussi son binaire livré du jeu d'essai (DEC-068). **Nous faisons** deux étapes de la commande, profils rangés et réemployés, activation par la
+mesure. **Défauts touchés** : D10 (profil réemployé tant que les sources ne changent pas), D15 (code chaud
+plus serré). **Gain attendu** : temps d'image plus court sur le binaire livré ; chiffre publié par
+`prep-pgo-bolt`.
 
 ### 3.9 Le niveau de processeur (T-BUILD-2, DEC-096, DEC-154)
 

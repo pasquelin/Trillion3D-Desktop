@@ -306,7 +306,7 @@ face au soleil vaut environ 0,95, le ciel s'ajoute, et tout ce qui dépasse 1 se
 virage des teintes. Ce design demande donc à `presentation.md` (**P-R3**, §13.6) un **premier contenu
 définitif** de cette passe, au lot **`present-passe-finale`**.
 
-**Deux temps, selon le chemin de la surface** (`presentation.md` amendement 18, ligne 7 : « `compose`
+**Deux temps, selon le chemin de la surface** (`presentation.md` amendement [`018-l-accord-a-la-forme-de-la-surface-de-gpu`](../../P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/amendements/018-l-accord-a-la-forme-de-la-surface-de-gpu.md), ligne 7 : « `compose`
 vaut dès qu'une passe finale existe et que le chemin `compose` est écrit sous la réalisation de la
 surface » ; sous Metal, ce chemin vient avec `metal-L2`, et « la première fenêtre est donc en `copy` ») :
 
@@ -314,7 +314,7 @@ surface » ; sous Metal, ce chemin vient avec `metal-L2`, et « la première fen
    une passe du graphe de la sortie (`graphe-sortie`), après les sections des vues ; elle lit la couleur
    linéaire de la vue, applique la tonalité, le passage de gamut et la fonction de transfert, et écrit
    **l'image de sortie au format de la couche** ; `present` la **copie** ensuite dans l'image de la couche
-   par le chemin `copy` (`gpu.md` amendement 16), comme il copie la mire aujourd'hui. **Le profil est
+   par le chemin `copy` (`gpu.md` amendement [`016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/016-la-forme-de-la-surface-et-le-contrat-que-sa-realisation.md)), comme il copie la mire aujourd'hui. **Le profil est
    alors `sdr` (sRGB)** : avant `presentation-L4`, aucun profil d'écran n'est lu (`presentation.md` §14),
    et l'image est en SDR. C'est ce que livre `present-passe-finale`, sur le chemin de la première image
    (§14.1). **Cette part, « la passe jouée dans l'image et copiée », et son essai

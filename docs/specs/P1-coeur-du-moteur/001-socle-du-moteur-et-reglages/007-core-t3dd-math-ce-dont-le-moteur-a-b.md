@@ -93,14 +93,14 @@ calcul, la forme la plus rapide mesurée :
 `ultraviolet` n'entre pas (Q-M4). Les fonctions transcendantes de la bibliothèque de
 Trillion3D (`scalar::acos`, `scalar::trig`, tirées de fdlibm) n'entrent pas (DEC-122) : le
 slerp (M4-slerp) et l'interpolation de transformations (M10) prennent ceux de glam, la forme
-la plus rapide mesurée (§3.11.3). **Sous l'option `deterministic`** (amendement 2), les
+la plus rapide mesurée (§3.11.3). **Sous l'option `deterministic`** (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md)), les
 fonctions transcendantes viennent de la crate **`libm`** (§3.12, §10) : une dépendance tenue par
 l'équipe de Rust (dépôt `rust-lang/compiler-builtins`), la même source que les replis de la
 bibliothèque `core` (README de `libm` 0.2.16 : « fallback implementations for Rust's float math
 functions in `core` »), sous licence MIT ; rien n'est repris de la bibliothèque de Trillion3D.
 Sans l'option, elles restent celles de la bibliothèque standard, les plus rapides de chaque cible.
 
-**Le repère et la projection, fixés ici** (amendement 2 ; `core-L2` les avait pris sans que le
+**Le repère et la projection, fixés ici** (amendement [`001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible`](amendements/001-ce-que-core-l1-core-l2-et-core-l0b-ont-trouve-d-impossible.md) ; `core-L2` les avait pris sans que le
 design les dise). Le repère du monde et de la vue est **droitier**, **y vers le haut** ; la
 caméra **regarde vers −z**. `perspective_infinite_reverse` rend une projection sans plan
 lointain et à **profondeur inversée** : le plan proche va à la profondeur 1, l'infini à 0, sur

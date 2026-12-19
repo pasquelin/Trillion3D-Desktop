@@ -11,7 +11,7 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 - **Vague** : V2
 - **Lots (≤ 5)** : `core-L1`, `core-L0b`, `core-L2`, `core-LT1`
 - **Ce qui la débloque** : `core-L0` ; les sept validés pour `L0b`
-- **Remarque** : `core-L0b` est le seul de la vague à écrire `[workspace.dependencies]` ; **amendement 2 de `core.md`** : `core-L2` finit après `core-L1` (`TransferCurve`) et `core-L0b` (`libm`), `core-LT1` est fusionné après `core-L0b` (retrait de `joltc-sys` et `kira`)
+- **Remarque** : `core-L0b` est le seul de la vague à écrire `[workspace.dependencies]` ; **§15.1 de `core.md`** : `core-L2` finit après `core-L1` (`TransferCurve`) et `core-L0b` (`libm`), `core-LT1` est fusionné après `core-L0b` (retrait de `joltc-sys` et `kira`)
 
 ## Rapport
 

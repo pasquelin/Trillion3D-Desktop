@@ -1,5 +1,5 @@
 //! The refusals of the macros of `t3dd_command_macros` at compile time
-//! (`docs/design/commandes.md` §14, lot L2; amendments 20 and 21): each an example of
+//! (`docs/design/commandes.md` §14, lot L2; commandes.md §3.3): each an example of
 //! documentation that must not compile, in a module named after its test. Read only by the
 //! tests of the documentation (`cfg(doctest)`). They live here, and not in
 //! `t3dd_command_macros`, because they need the registry, which that crate may not depend on:

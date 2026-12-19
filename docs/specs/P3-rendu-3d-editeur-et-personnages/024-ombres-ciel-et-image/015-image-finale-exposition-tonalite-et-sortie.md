@@ -1,4 +1,4 @@
-# Ombres, ciel et image — 3.58 à 3.70 La fin d'image : exposition, bloom, tonalité, sortie, effets de caméra (partie 7/11)
+# Ombres, ciel et image — 3.58 à 3.74 La fin d'image : exposition, bloom, tonalité, sortie, effets de caméra, zones, effets d'utilisateur, Panini (partie 7/11)
 Index : [Sommaire et validation](008-ombres-ciel-et-image-sommaire-et-validation.md)
 
 Modules `final_image` (crate `t3dd_final_image`) et `camera_effects` (crate `t3dd_camera_effects`).
@@ -252,9 +252,13 @@ partons de la moitié et ne lisons que des niveaux réduits. Gain en bande passa
 
 Une **ancre** `screen_effects` suit la passe 7 : les effets d'écran de `026` (T-EFX-22 : vignette de
 dégâts, gouttes sur l'objectif, givre, flash) y déclarent leurs passes ; vide, elle ne coûte rien.
+L'ancre publique `image_effects_scene` la suit : les effets de l'utilisateur avant la tonalité (§3.73).
+La passe 7 applique aussi la projection Panini quand elle est allumée (§3.74), sans passe de plus. Avant
+la passe 1, sur le processeur, les zones de réglages d'image donnent les valeurs de la vue (§3.72).
 
 Puis `Helpers` et `Export` (`014`), puis la passe finale de `present` : table d'étalonnage, courbe de
-sortie à crête, passage de gamut, fonction de transfert, bruit de lissage, interface au blanc du papier.
+sortie à crête, passage de gamut, [ancre `image_effects_display`, §3.73, seulement si elle n'est pas
+vide], fonction de transfert, bruit de lissage, interface au blanc du papier.
 
 **Fusion sur une carte à tuiles.** Les passes 6 et 7 ne lisent qu'un tampon de 16 octets et la couleur :
 le graphe peut fondre 7 avec les dessins d'aide de la même tuile (T-GPU-8). Décidé par la politique mesurée
@@ -304,3 +308,128 @@ Comparer avant la courbe de sortie retire de l'écart ce qui n'est qu'un goût d
 | bloom de six gaussiennes, additif, copie de 25 à 100 % de l'écran | pyramide à poids normalisés depuis la demi-définition, mélange qui conserve l'énergie | moins de bande passante ; aucune lumière ajoutée | `B-oci-10` |
 | flou de mouvement ramené à 30 Hz | obturateur physique sur la durée réelle | même flou à 60 et à 240 Hz pour le même obturateur | `motion_blur_follows_shutter_time` |
 | profondeur de champ avec un capteur APS-C par défaut | capteur plein format par défaut, après l'agrandisseur (DEC-331) | réglages de cinéma sans conversion | B7 de `032` |
+
+### 3.72 La zone de réglages d'image (`ImageZone`, module `final_image`)
+
+**Ce que c'est.** Une zone du monde change l'image quand la caméra y entre : une grotte plus sombre et
+bleutée, un désert plus chaud, un bâtiment sans brouillard. La zone mélange ses valeurs à celles de la
+scène, par priorité et par distance au bord, sans saut. C'est la fonction des « volumes de
+post-traitement » d'Unreal (priorité, rayon de fondu, poids, volume sans borne : documentation d'Epic,
+https://dev.epicgames.com/documentation/en-us/unreal-engine/post-process-effects-in-unreal-engine, lue
+le 2026-12-19), écrite à nous.
+
+**Le composant** (posé par `component.set`, animable par les pistes de `367`) : une forme (`everywhere`,
+boîte, sphère, capsule), une priorité (entier), un poids (0 à 1), une largeur de fondu en mètres
+(`fade_m`), et des **valeurs facultatives** : chaque champ absent ne touche rien.
+
+| Famille | Champs qu'une zone peut poser |
+|---------|-------------------------------|
+| exposition | mode, VE manuelle, compensation, courbe de clé, centiles, temps d'adaptation |
+| étalonnage | tous les champs de `ImageGrading` (§4.6), tables `.cube` et leurs poids |
+| bloom | intensité, poids des niveaux |
+| brouillard | multiplicateurs de densité et teinte du brouillard de hauteur et du volume de froxels (lus comme constantes de vue ; jamais les tables du ciel) |
+| effets de caméra | vignette, grain, franges (si `camera_effects`) |
+| effets d'utilisateur | poids de chaque effet de la pile (§3.73) |
+
+**La règle du mélange.** Pour chaque vue, au point de la caméra (coordonnées `f64` du monde, D12) :
+
+1. Les valeurs de départ sont celles de la scène (`ImageGrading` et réglages `image.*`).
+2. Les zones qui touchent le point sont prises par **priorité croissante**. À égalité, l'ordre de
+   l'identifiant stable de l'entité : le résultat ne dépend jamais de l'ordre de chargement.
+3. Chaque zone pèse `a = poids × fondu`. Le fondu vaut 1 dans la forme, 0 à `fade_m` au-dehors, en
+   courbe d'Hermite sur la distance signée au bord.
+4. Chaque champ posé devient `mélange(courant, valeur de la zone, a)`. Les valeurs d'exposition se
+   mélangent en VE (en logarithme), les couleurs en linéaire, les températures en mired : un fondu de
+   10 m ne fait jamais de saut de lumière.
+5. Un composant `ImageGrading` posé **sur la caméra** passe en dernier : il gagne sur toutes les zones.
+
+**Ce que la règle fait mieux que les volumes d'Unreal.**
+
+| Point | Nous faisons | Gain |
+|-------|--------------|------|
+| quand l'évaluer | seulement quand la caméra entre dans une bande de fondu, en sort, ou qu'une zone change (version) ; sinon le résultat d'avant sert | zéro travail à vue fixe ou dans une zone (D16) |
+| trouver les zones | index de grille du monde, les zones proches de la caméra seulement | coût en zones proches, pas en zones de la scène |
+| le résultat | un bloc de valeurs à version ; la table d'étalonnage n'est refaite que si le bloc d'étalonnage change de plus de `image.zone.grading_step`, en fond (§3.63) | aucune table refaite pendant un fondu d'exposition seule |
+| plusieurs vues | une évaluation par vue, à sa caméra (écran partagé) | chaque joueur voit sa zone |
+| l'origine d'une valeur | `image.zone.explain` dit, champ par champ, les zones qui ont joué et leur poids (règle REG-5 de `reglages.md`) | un réglage qui « ne marche pas » s'explique sans fouiller la scène |
+| le jeu livré | zones sans forme visible, aucun dessin ; l'éditeur dessine leur forme et leur bande de fondu par `render.helpers.draw` | aucun coût de carte |
+
+**Coût.** Une évaluation coûte, sur le processeur, une recherche dans la grille et un mélange de
+quelques centaines d'octets par zone touchée. Aucune passe de carte de plus : les valeurs entrent dans
+les constantes de vue déjà envoyées. **Défauts traités** : D16, D4 (aucune allocation : zones
+touchées dans un tableau borné par `image.zone.max_active`), D12.
+
+**Essais.** `zone_blend_is_order_independent`, `zone_fade_has_no_jump` (traversée de 10 m à 1 000
+images par seconde : aucun saut au-dessus de la part qui scintille de référence),
+`zone_still_camera_evaluates_nothing`, `camera_grading_wins_over_zones`, `zone_explain_lists_every_contributor`.
+**Banc** : `B-oci-16` (§12.2 de la partie 018).
+
+### 3.73 Les effets d'image écrits par l'utilisateur : deux ancres publiques
+
+**Ce que c'est.** Un auteur écrit son propre effet d'écran (contour de bande dessinée, vision
+nocturne, onde de chaleur, filtre d'analyse) sans toucher au moteur. L'effet est un **programme de
+calcul Slang**, ou un graphe d'effet de l'éditeur de P8 compilé en Slang ; il devient une recette de
+`013`, préparée au chargement. **Jamais de compilation en jeu** (D6, C-3).
+
+**Les deux ancres**, déclarées au graphe de rendu par `anchor_after` (`012`, ancres d'ordre) :
+
+| Ancre | Place | Ce que l'effet lit et écrit |
+|-------|-------|-----------------------------|
+| `image_effects_scene` (avant la tonalité) | après la passe 7 `finish_apply` **et** après l'ancre `screen_effects` (§3.69 bis) | la couleur de vue exposée, linéaire, en grande plage ; à lire au besoin : profondeur, vitesse dilatée de `032`, image intermédiaire de `015` (par `SurfaceNeed`), état d'exposition |
+| `image_effects_display` (après la tonalité) | dans la passe finale de `present`, entre la courbe de sortie et la fonction de transfert (demande `R-OCI-20`) | la couleur rapportée à l'écran, linéaire, de 0 à la crête ; rien d'autre |
+
+L'ancre `screen_effects` **reste aux effets d'écran des particules** (`026`, T-EFX-22) ; les deux ancres
+d'utilisateur ne la remplacent pas.
+
+**La pile d'effets** (`ImageEffectStack`, composant de la scène ou de la caméra) : une liste ordonnée
+d'effets, chacun avec son ancre, son ordre, son poids (mélangeable par une zone, §3.72) et ses
+paramètres. Chaque effet déclare ses lectures, ses écritures et sa définition (sortie ou demie) ; le
+graphe pose les barrières, recycle les transitoires, et peut fondre un effet avec sa voisine selon la
+politique mesurée de `012`.
+
+**Les règles.**
+
+- Une ancre vide ne coûte rien : aucune passe, aucune ressource. La passe finale de `present` reste
+  une seule passe tant que `image_effects_display` est vide.
+- Un effet dont la variante n'est pas prête à l'image est **sauté et dit** (`image.effect_skipped`) ;
+  l'image n'attend jamais.
+- Un effet ne lit que ce qu'il déclare ; le graphe refuse une lecture non déclarée à la préparation
+  (`image.effect_undeclared_access`).
+- Un effet qui dépasse `image.effects.budget_ms` deux secondes de suite est dit dans `image.status`,
+  avec son temps de carte ; il n'est jamais coupé en silence.
+
+**Ce que nous faisons mieux qu'Unreal.** Unreal place ses matières de post-traitement à des
+emplacements de mélange (documentation d'Epic,
+https://dev.epicgames.com/documentation/en-us/unreal-engine/post-process-materials-in-unreal-engine,
+lue le 2026-12-19) ; ce sont des passes de pixels plein écran. Ici : un effet est un calcul (lectures
+groupées, mémoire partagée), à demi-définition au choix, déclaré au graphe (barrières et mémoire
+automatiques, D8), fondu avec sa voisine quand la mesure le montre, et pondéré par les zones.
+
+**Essais.** `empty_effect_anchor_costs_nothing`, `effect_not_ready_is_skipped_and_said`,
+`effect_undeclared_read_is_refused`, `screen_effects_anchor_is_unchanged`,
+`display_anchor_keeps_one_final_pass_when_empty`.
+
+### 3.74 La projection Panini pour les grands angles (module `camera_effects`)
+
+**Ce que c'est.** À plus de 90° de champ, la perspective droite étire les bords. La projection Panini
+garde droites les verticales et les lignes qui passent par le centre, et rend 150° naturels. **Source** :
+Sharpless, Postle, German, « Pannini: A New Projection for Rendering Wide Angle Perspective Images »,
+Computational Aesthetics 2010, https://diglib.eg.org/handle/10.2312/COMPAESTH.COMPAESTH10.009-016.
+
+**La méthode.** Pas de passe de plus : `finish_apply` lit la couleur au point déformé (forme fermée de
+l'article, paramètre `d` : 0 = perspective droite, 1 = Panini). L'échelle `camera_effects.panini.fit`
+remplit l'écran sans bord noir. Le flou, le bloom et l'agrandisseur travaillent avant, en perspective
+droite : la déformation ne touche pas l'historique de `032`.
+
+**Ce qui suit la déformation.** Les aides de l'éditeur et la sélection au clic : `014` applique la même
+fonction Slang `panini_warp` à ses aides, et son inverse (forme fermée) au point cliqué (demande
+`R-OCI-21`). Une aide reste ainsi collée à son objet.
+
+**Brevets.** La forme de l'article de 2010 est publique depuis 2010. Une variante à compression
+verticale est visée par US 12,657,818 (« Distortion correction for environment visualizations with wide
+angle views », USPTO, vue le 2026-12-19, non lue en entier) : elle n'est pas écrite ; liste du conseil.
+
+**Réglages** : `camera_effects.panini.d`, `camera_effects.panini.fit` (§9, partie 017). Unreal offre aussi
+une projection Panini dans ses réglages d'image ; ici, elle ne coûte aucune passe et les aides la suivent.
+**Essai** : `panini_zero_is_identity` (au bit près), `panini_helpers_stay_on_their_object`,
+`panini_pick_inverts_the_warp`.

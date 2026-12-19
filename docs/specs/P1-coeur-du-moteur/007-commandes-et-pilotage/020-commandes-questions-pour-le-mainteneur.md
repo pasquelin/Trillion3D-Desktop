@@ -6,7 +6,7 @@ Index : [commandes.md](001-commandes-sommaire-et-validation.md)
 Formulées comme des choix, la recommandation en premier, avec ce que le choix change pour
 l'auteur d'un jeu.
 
-**Ce qui reste au mainteneur** : rien (la question 11 est tranchée par DEC-270, la question 12
+**Ce qui reste au mainteneur** : les questions B et C ci-dessous (la question 11 est tranchée par DEC-270, la question 12
 par DEC-274, le 2026-11-30). Depuis DEC-224, la question A, la seule confirmation qui
 restait depuis DEC-223, est **tranchée le 2026-11-19 par DEC-224, option (a)** (recommandation
 suivie) ; son texte reste ci-dessous pour mémoire. Les questions 1 à 6 sont **tranchées** (DEC-108, DEC-113) : leur réponse est écrite sous chacune,
@@ -24,6 +24,14 @@ A. **« Ajuster module par module » (DEC-113) : comment l'auteur garde ou retir
    *Pour l'auteur d'un jeu :* avec (a), son choix est écrit une fois dans le projet et vaut pour
    toutes ses préparations ; avec (b), il le redit à chaque fois, et deux personnes de l'équipe
    peuvent préparer deux jeux différents sans le voir.
+
+B. **Retirer la branche « piste jamais ouverte réveille tel quel » ?** `Registry::wake_service_on` (piste `None`, vers `wake_service_now`) n'a plus de chemin réel : la fin d'un travail de piste exige une piste ouverte. La branche reste, avec son essai, tant que le mainteneur ne décide pas (DEC-264).
+
+C. **Windows : comment faire entrer la prise de domaine Unix (`uds_windows`) dans la boucle de l'hôte ?** `mio` n'offre aucune source pour une prise étrangère sous Windows ; l'entrée sans `unsafe` est impossible. Trois voies : (a) **recommandé** — garder la boucle locale TCP seule jusqu'à une mesure (banc `prep-commandes-socket-windows`) ; (b) une crate-frontière avec `unsafe` et son dossier (DEC-083) ; (c) un fil par connexion à prise bloquante. Tant que le mainteneur n'a pas décidé, TCP sert seul sous Windows (§3.1.1, §3.9.1).
+
+D. **Retenir une fin plus rapide qu'à l'enregistrement, au rejeu d'un script ?** Aujourd'hui `script.run` la compte (`ends_early`) sans la retenir. (a) **recommandé** — laisser ainsi jusqu'à un essai de jeu qui en souffre ; (b) donner à la suite d'un travail rejoué un pas « au plus tôt » que la frontière respecte (une comparaison par fin sur une image).
+
+E. **Relever `job.cancel`, `job.pause` et `job.resume` ?** Ces commandes `immediate` n'entrent pas au relevé ; un travail rejoué va donc à son terme. (a) **recommandé** — relever les commandes `immediate` de classe `control` et traduire un `JobId` par la ligne de son départ ; (b) ne rien changer.
 
 **Les questions déjà tranchées, avec leur réponse** (1 à 6 tranchées, 7 à 10 devenues M1 à M4).
 Deux réponses attendues par ce design étaient posées ailleurs : le module `scene` (question
@@ -144,7 +152,7 @@ par la mesure » ci-dessus.
 10. **La classe du fil du point d'entrée** (point M4) : recommandation d'alors, (a) garder `economy`
    et mesurer `standard` cœurs saturés. **Défaut** : `economy`.
 11. **Une action qui ne peut pas se défaire par nature : le moteur l'offre-t-il, et comment ?**
-   (amendement 43, points 63 et 66 ; posée le 2026-11-30, reprise le même jour avec ses
+   (posée le 2026-11-30, reprise le même jour avec ses
    exemples). La règle demande que toute commande qui efface ou remplace puisse s'annuler.
    Certaines ne le peuvent pas, quoi qu'on garde. Celles qui sont déjà prévues :
    - **rembobiner une partie de test** (`frame.rollback.restore`, pour une IA qui veut essayer
@@ -183,16 +191,15 @@ par la mesure » ci-dessus.
    (option 1, posée en mots simples : l'action existe et affiche clairement « ne peut pas être
    annulée » ; si elle fait perdre le travail de quelqu'un, elle demande d'abord son accord, et
    une IA ne peut pas le donner à sa place ; quand garder de quoi revenir coûte peu, le moteur
-   le garde quand même). Écrit en règle à l'amendement 43, points 67 à 70 ; §3.3 (`way_back`),
+   le garde quand même). Écrit en règle au §3.4.1 ; §3.3 (`way_back`),
    §3.5.2, §3.9.2 ; l'écart daté du §13 est fermé ; recensement, point 73. Ce que la réponse ne
    tranchait pas a été posé à la question 12, tranchée par DEC-274.
 
 12. **Une commande qui fait perdre le travail d'une personne, lancée par un script ou une IA
-   sans personne devant (une intégration continue, une nuit d'essais)** (amendement 43,
-   point 67 (e) ; posée le 2026-11-30). DEC-270 dit qu'une IA ne peut pas donner l'accord ;
+   sans personne devant (une intégration continue, une nuit d'essais)** (posée le 2026-11-30). DEC-270 dit qu'une IA ne peut pas donner l'accord ;
    elle ne dit pas si la personne peut le donner **à l'avance**, au lancement. Une commande
    de ce genre existe déjà : `engine.stop {discard_unsaved: true}`, l'arrêt du moteur qui
-   abandonne les changements non enregistrés (amendement 43 point 72 (d)) ; d'autres
+   abandonne les changements non enregistrés ; d'autres
    viendront avec la corbeille (P4) et l'effacement en ligne.
    Options posées : (1) oui, par une option que la personne tape elle-même au lancement,
    commande par commande ; (2) non, jamais à l'avance ; (3) oui, par la classe entière.
@@ -203,7 +210,7 @@ par la mesure » ci-dessus.
    et reste libre ; le coût : un script ou une IA sans personne devant l'écran ne peut pas
    jeter des changements non enregistrés). **L'accord se donne toujours sur le moment, par une
    personne** ; aucune option de lancement n'est conçue pour le donner, et aucun réglage, aucun
-   droit, aucune commande ne le donne d'avance (§3.9.2 ; amendement 43, point 77).
+   droit, aucune commande ne le donne d'avance (§3.9.2).
 
 ### Ce qui n'a pas pu être vérifié
 

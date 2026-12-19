@@ -839,7 +839,7 @@ fn the_recipes_are_found_by_their_names() {
 }
 
 /// The package of the test recipes with an empty inventory, whose creations the layer refuses.
-fn failing_none_shipped(shaders: &TestShaders) -> t3dd_shader_package::PackageBytes {
+pub(super) fn failing_none_shipped(shaders: &TestShaders) -> t3dd_shader_package::PackageBytes {
     failing_package(shaders, test_recipes(shaders), Vec::new())
 }
 

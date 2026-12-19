@@ -1,7 +1,7 @@
 //! Terminal front end generated from the command registry: the tool `t3dd`.
 //!
 //! Work package P1, lot `commandes-L6` (first pass). Design: `docs/design/commandes.md` (§3.1,
-//! §3.9, §3.12, §9.1, §9.4, §14; amendments 27, 30, 32, 33, 43, 87).
+//! §3.9, §3.12, §9.1, §9.4, §14; commandes.md §3.12.2, §9.4, §3.9.2 and §3.14.1).
 //!
 //! The tool is where every public protocol is translated: the terminal, MCP and UTCP. A host
 //! speaks only its link (`t3dd_link`); the tool reaches it by its announcement and relays.

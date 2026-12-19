@@ -215,7 +215,7 @@ impl SearchIndex {
     /// The documents `documents` counted under the rules of this index: what a search reads
     /// after the documents of this one (`search_with`), the index itself never counted again
     /// (the commands a provider outside the host inscribed after those of the host,
-    /// docs/design/commandes.md amendment 87 point B4).
+    /// docs/design/commandes.md §3.14.1).
     #[cfg(feature = "federation")]
     pub(crate) fn more_documents(&self, documents: &[[&str; FIELDS]]) -> MoreDocuments {
         let (documents, totals, frequencies) = count_documents(documents, &self.rules);

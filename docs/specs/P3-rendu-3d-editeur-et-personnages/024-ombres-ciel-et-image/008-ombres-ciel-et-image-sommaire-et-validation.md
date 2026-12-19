@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P3 |
-| **Statut** | RELUE |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-18 (décisions DEC-160, DEC-161, DEC-163, DEC-199, DEC-294, DEC-313, DEC-323 à DEC-349 ; recherches web du même jour ; reprise après relecture : DEC-341, DEC-348, DEC-349) |
 | **Specs d'entrée** | `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/001-etude-reference.md` (lecture de l'app de référence, version 5.8) ; études `002` à `007` du même dossier (état de l'art du 2026-12-18) ; brief `../000-presentation-du-chantier/003-chantier-image-complete.md` |
 | **Crates concernées** | existantes et vides : `t3dd_shadows`, `t3dd_sky`, `t3dd_final_image` ; neuves (couche 3) : `t3dd_weather`, `t3dd_fog_volume`, `t3dd_clouds_volume`, `t3dd_transparency`, `t3dd_camera_effects` ; touchées par ligne de déclaration ou fichier neuf accordé : `t3dd_renderer` (interface de visibilité, deux lignes de la lumière simple), `t3dd_editor` (panneaux), `t3dd_present` (une valeur de `present.final.tone_curve`) ; `t3dd_transparency` reçoit aussi les fichiers de la méthode `extinction_grid`, écrits par `026` (DEC-341) |
@@ -35,7 +35,7 @@ titre avec le lien vers sa partie.
 | [012-ciel-atmosphere-astres-et-lumiere-du-ciel.md](012-ciel-atmosphere-astres-et-lumiere-du-ciel.md) | 3.22 à 3.31 quater : milieu unique, tables, table de vue indépendante de la caméra, voile lointain, soleil, lune et étoiles, heure, lumière du ciel, vues, passes, cas limites |
 | [013-nuages-et-meteo.md](013-nuages-et-meteo.md) | 3.32 à 3.45 : couches, densité, éclairage, ombre des nuages, tracé et ciel lointain, historique, nuages en volume, champ météo, vent, carte du dessus, sol mouillé et flaques, brume, orages et arc-en-ciel |
 | [014-brouillard-et-transparence.md](014-brouillard-et-transparence.md) | 3.46 à 3.57 ter : voile unique, volume de froxels, volumes locaux, gel, rayons, trois méthodes de transparence, couche pour `032`, éclairage par pixel, réfraction, comparaison |
-| [015-image-finale-exposition-tonalite-et-sortie.md](015-image-finale-exposition-tonalite-et-sortie.md) | 3.58 à 3.71 : exposition sur la carte, estimation a priori, adaptation, pose, exposition locale, étalonnage, courbe à crête, bruit de lissage, flou, profondeur de champ, grain, bloom, mesure de C-11 |
+| [015-image-finale-exposition-tonalite-et-sortie.md](015-image-finale-exposition-tonalite-et-sortie.md) | 3.58 à 3.74 : exposition sur la carte, estimation a priori, adaptation, pose, exposition locale, étalonnage, courbe à crête, bruit de lissage, flou, profondeur de champ, grain, bloom, mesure de C-11, zones de réglages d'image, effets d'image de l'utilisateur, projection Panini |
 | [016-api-publique-execution-et-memoire.md](016-api-publique-execution-et-memoire.md) | 4. API publique ; 5. Modèle d'exécution ; 6. Mémoire |
 | [017-surface-de-commande-et-reglages.md](017-surface-de-commande-et-reglages.md) | 9. Surface de commande (détail) ; Réglages ; Constantes |
 | [018-stack-tests-et-bancs.md](018-stack-tests-et-bancs.md) | 10. Stack, licences, frontières, sources ajoutées ; 12. Plan de tests et de mesures |
@@ -94,7 +94,7 @@ un gain.
 [013-nuages-et-meteo.md](013-nuages-et-meteo.md)
 ### 3.46 à 3.57 Le brouillard et la transparence
 [014-brouillard-et-transparence.md](014-brouillard-et-transparence.md)
-### 3.58 à 3.71 La fin d'image
+### 3.58 à 3.74 La fin d'image
 [015-image-finale-exposition-tonalite-et-sortie.md](015-image-finale-exposition-tonalite-et-sortie.md)
 ## 4. API publique
 [016-api-publique-execution-et-memoire.md](016-api-publique-execution-et-memoire.md)
@@ -168,6 +168,7 @@ Le chemin de chaque plateforme et son état viennent de la table des chemins (§
 | `T-RND-16`, `T-LAT-12` grande plage jusqu'à l'écran, tonalité au pic réel | SHOULD | oui (courbe et crête) ; profils à `present` | §3.63, §3.64 | à vérifier à l'écran de la machine de mesure par le lot L18 |
 | `T-RND-47` chaîne finale (histogramme, bloom pyramidal, table 3D neutre, deux courbes, bruit après l'agrandisseur) | SHOULD | oui | §3.58 à §3.69 | à mesurer ici (`B-oci-10`) |
 | `T-RND-48` flou, profondeur de champ, grain, éclats éteints, coût nul | SHOULD | oui | §3.66 à §3.68 | à mesurer ici |
+| zones de réglages d'image, effets d'image de l'utilisateur, projection Panini | — | oui | §3.72 à §3.74 : évaluées seulement au changement, ancres vides sans coût, Panini sans passe | à mesurer ici (`B-oci-16`, `B-oci-10`) |
 | `T-RND-50` scène immobile à coût quasi nul | MUST | oui | gel de chaque domaine | à mesurer ici |
 | `T-RND-26` mouillé = vernis d'eau | SHOULD | oui pour l'humidité et les flaques ; la réponse de matière à `015` | §3.43 ; `R-OCI-5` | à mesurer ici (`B-oci-13`) |
 | `T-RND-15` matières à couches | SHOULD | sans objet ici : `015` | — | — |
@@ -212,6 +213,8 @@ Recherches du 2026-12-18, en plus de l'étude du même jour (`002` à `007`). R�
 | bloom pyramidal à 13 lectures, pondération contre les points isolés | Jimenez, SIGGRAPH 2014 ([S33]) | moins de bande passante : **C-10** | oui | `B-oci-10` |
 | réseau qui relumine les nuages | PACM CGIT 2026 ([S16]) | — | non : PSNR de 22 dB, lien avec l'édition coupé | — |
 | inférence neuronale du transport de lumière volumique | arXiv 2611.12103 ([S17]) | — | non : DEC-148 | — |
+| volumes de réglages d'image à priorité, rayon de fondu et poids | Epic, documentation « Post Process Effects » (lue le 2026-12-19) | même fonction, évaluée seulement au changement : **C-10** | oui comme fonction, écrite à nous (§3.72) | `B-oci-16` |
+| projection Panini pour grand angle | Sharpless, Postle, German, Computational Aesthetics 2010 | grands angles sans bords étirés : **C-11** | oui, dans `finish_apply` (§3.74) ; variante à compression verticale non écrite (US 12,657,818) | `panini_zero_is_identity` |
 | « diffusion sous la surface rapide » du brouillard d'Unreal 5.8 | annonce ([S21]), méthode non publiée | — | non (inconnue) ; octaves de diffusion multiple à la place | `B-oci-8` |
 
 ### Notions tirées de Trillion3D
@@ -272,6 +275,8 @@ Règle : `docs/regles/09-tout-pilotable.md`. Le détail des commandes, de leurs 
 | `image.status`, `image.exposure.measured` | `view?` | état ; exposition relue en différé | lecture | non | — |
 | `image.exposure.set`, `image.grading.set`, `camera_effects.lens.set` | champs | état posé | écriture | non | `image.exposure_changed`, `image.grading_changed` |
 | `image.capture` | `view`, `stage`, `path` | ticket | image d'une étape écrite hors de l'image | non | `image.captured` |
+| `image.zone.list`, `image.zone.explain` | `view?`, `point?`, `field?` | zones qui touchent la vue ; par champ : valeur, zones et poids | lecture | non | — |
+| `image.effects.list`, `image.effects.set` | `view?` ; `stack`, champs de `ImageEffectStack` | pile, ancre, état (prêt, sauté), temps de carte ; pile posée | lecture ; écriture (transaction) | non | `image.effect_skipped`, `image.effects_changed` |
 | `*.debug.view` | `view`, `mode` | — | vues de diagnostic (builds de développement) | non | — |
 
 Rien n'est accessible uniquement par l'interface graphique.
@@ -301,6 +306,8 @@ aucun champ à la main (DEC-265).
 | état de gel : ce qui tourne et ce qui dort dans la vue | indicateur de la vue 3D | idem | L20 | `shadows.status`, `sky.status`, `fog.status`, `image.status` |
 | caméra : focale, ouverture, mise au point, obturateur | lignes d'inspecteur de la caméra | `t3dd_editor` (`src/inspector_shadow.rs` pour l'entité, lignes du schéma de `CameraLens`) | L20 | `camera_effects.lens.set` |
 | volume de brouillard local | lignes d'inspecteur de l'entité, boîte dans la vue | lignes du schéma de `FogVolume` | L20 | écriture du composant |
+| zone de réglages d'image : forme, priorité, poids, fondu, valeurs posées ; forme et bande de fondu dans la vue ; « pourquoi cette valeur » | lignes d'inspecteur de l'entité (schéma de `ImageZone`), aides de la vue | `t3dd_editor` (lignes du schéma) | L20 | écriture du composant, `image.zone.explain`, `render.helpers.draw` |
+| pile d'effets d'image : ordre, ancre, poids, état, temps | section « Image » des propriétés | `t3dd_editor` (`src/quality_image.rs`) | L20 | `image.effects.list`, `image.effects.set` |
 
 Rien n'est accessible uniquement par ce panneau : il n'appelle que des commandes de la table ci-dessus.
 
@@ -354,6 +361,6 @@ le mainteneur : statut `SOUMIS`, puis `VALIDÉ` (DEC-264). Aucune précision à 
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
 
-- Statut :
-- Date :
-- Décision et remarques :
+- Statut : VALIDÉ
+- Date : 2026-12-19
+- Décision et remarques : validé par délégation du mainteneur (« je te laisse les relire et confirmer qu'elles feront une app plus rapide et optimisée qu'Unreal avec les mêmes fonctionnalités », 2026-12-19). Relecture : fonctions face à Unreal, défauts D1 à D16, état de l'art vérifié sur internet. Manques vus à la relecture écrits avant validation.

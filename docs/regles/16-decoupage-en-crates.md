@@ -101,25 +101,25 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_material` | P3 | `eclairage.md` | Materials and deferred material shading. |
 | `t3dd_lighting` | P3 | `eclairage.md` | Clustered lighting. |
 | `t3dd_upscale` | P3 | `upscaling.md` | Temporal upscaler and vendor upscaler integrations. |
-| `t3dd_render_levels` | P3 | `niveaux-de-rendu.md` | Render levels: named sets of setting values, device detection and runtime adaptation. |
+| `t3dd_render_levels` | P3 | `004-niveaux-de-rendu-sommaire-et-validation.md` | Render levels: named sets of setting values, device detection and runtime adaptation. |
 | `t3dd_shadows` | P3 | `ombres.md` | Shadow maps for directional, spot and point lights, with caching of unchanged regions. |
 | `t3dd_sky` | P3 | `ciel-et-atmosphere.md` | Sky, atmosphere, fog and clouds. |
 | `t3dd_final_image` | P3 | `image-finale.md` | Transparency, exposure, tone mapping, bloom and final image composition. |
 | `t3dd_asset` | P4 | `assets.md` | Zero-deserialization runtime asset formats and content-addressed handles. |
 | `t3dd_streaming` | P4 | `io-et-streaming.md` | Priority streaming by distance and visibility. |
-| `t3dd_virtual_geometry` | P10 | `geometrie-virtualisee.md` | Virtualized geometry: cluster hierarchy, continuous LOD, software rasterization. |
-| `t3dd_virtual_shadows` | P10 | `ombres-virtuelles.md` | Virtual shadow maps with cached pages. |
-| `t3dd_gi` | P10 | `illumination-globale.md` | Real-time global illumination and reflections. |
-| `t3dd_virtual_texture` | P10 | `texturing-virtuel.md` | Virtual texturing and sparse texture streaming. |
+| `t3dd_virtual_geometry` | P10 | `010-geometrie-a-detail-infini-sommaire-et-validation.md` | Virtualized geometry: cluster hierarchy, continuous LOD, software rasterization. |
+| `t3dd_virtual_shadows` | P10 | `006-ombres-detaillees-sommaire-et-validation.md` | Virtual shadow maps with cached pages. |
+| `t3dd_gi` | P10 | `004-eclairage-global-sommaire-et-validation.md` | Real-time global illumination and reflections. |
+| `t3dd_virtual_texture` | P10 | `003-textures-virtuelles-sommaire-et-validation.md` | Virtual texturing and sparse texture streaming. |
 
 ### Couche 4 — Simulation et monde
 
 | Crate | Chantier | Design | Rôle |
 |-------|:---:|--------|------|
-| `t3dd_ui` | P3 | `001-interface-de-jeu-sommaire-et-validation.md` | Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes. |
+| `t3dd_ui` | P3 | `039-interface-en-jeu-sommaire-et-validation.md` | Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes. |
 | `t3dd_controls` | P3 | `009-editeur-sommaire-et-validation.md` | The controls of the interface, each written once: fields, lists, trees, menus, tabs, their drawing on the processor, their text and icons. |
 | `t3dd_physics` | P5 | `physique.md` | Jolt physics driven by the engine task scheduler. |
-| `t3dd_world` | P6 | `monde.md` | Spatial cells, cell streaming and 64-bit world positions. |
+| `t3dd_world` | P6 | `003-monde-ouvert-sommaire-et-validation.md` | Spatial cells, cell streaming and 64-bit world positions. |
 | `t3dd_animation` | P6 | `animation.md` | Skeletal animation, GPU skinning, blending, state machines, IK, retargeting and ragdoll. |
 | `t3dd_audio` | P6 | `audio.md` | Audio playback, bus mixing, 3D spatialization and streaming on a dedicated low-latency thread. |
 | `t3dd_game` | P7 | `code-de-jeu.md` | Game-facing API: what a game written in Rust links against. |
@@ -147,7 +147,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_editor_protocol` | P8 | `mode-play.md` | Protocol between the editor and the game process. |
 | `t3dd_player` | P8 | `mode-play.md` | Game process launched by the editor in Play mode. |
 | `t3dd_editor_tools` | P8 | `editeur-complet.md` | Specialised editing tools built on the first editor: material graph, asset editors, multi-view layouts. |
-| `t3dd_export_web` | P8 | `export-web.md` | Exports a project to the Trillion3D web runtime. |
+| `t3dd_export_web` | P8 | `003-export-web-sommaire-et-validation.md` | Exports a project to the Trillion3D web runtime. |
 
 Les rôles sont les descriptions des manifestes, en anglais comme le code.
 

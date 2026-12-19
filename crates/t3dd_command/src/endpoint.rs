@@ -287,7 +287,7 @@ impl ArgsLog {
     }
 
     /// Writes the canonical JSON of `args` in its place, without a copy aside and without an
-    /// allocation once the ring is made (docs/design/commandes.md, amendment 82 point 5): the
+    /// allocation once the ring is made (docs/design/commandes.md, §3.5.1): the
     /// same serializer twice, first into a counter, then into the place of the length counted.
     /// Nothing is written, nor any kept entry touched, for arguments empty or longer than the
     /// ring. Arguments the serializer refuses, or writes otherwise the second time, are not
@@ -341,7 +341,7 @@ impl ArgsLog {
 
 /// The place of the arguments of one call in the ring, as a writer that never fails: it copies
 /// what fits and keeps a lack of room to itself, so that the serializer never makes its error
-/// (docs/design/commandes.md, amendment 82 point 5).
+/// (docs/design/commandes.md, §3.5.1).
 struct ArgsSlot<'a> {
     out: &'a mut [u8],
     written: usize,
@@ -363,8 +363,7 @@ impl std::io::Write for ArgsSlot<'_> {
     }
 }
 
-/// What the reserve of envelopes of a source counted (docs/design/commandes.md, amendment 82
-/// point 4): a copy, of numbers the source writes alone.
+/// What the reserve of envelopes of a source counted (docs/design/commandes.md, §3.5.1): a copy, of numbers the source writes alone.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct ReserveCounts {
     /// The envelopes it keeps now.
@@ -382,12 +381,11 @@ pub struct ReserveCounts {
     pub args_not_kept: u64,
 }
 
-/// The envelopes a source keeps for its next calls (docs/design/commandes.md, amendment 82
-/// points 3 and 4): at most `command.local.envelope_reserve`, each with the boxes of its last
+/// The envelopes a source keeps for its next calls (docs/design/commandes.md, §3.5.1): at most `command.local.envelope_reserve`, each with the boxes of its last
 /// command. A list of a fixed capacity, made ahead by [`CallSource::reserve_envelopes`], or
 /// at the first give back with one place, which the next call takes to the setting; never
 /// grown by a give back. Never made for a source that gives nothing back, whose call reads one
-/// word of it: its capacity (amendment 82, line D16).
+/// word of it: its capacity (commandes.md §3.5.1, line D16).
 #[derive(Default)]
 pub(crate) struct EnvelopeReserve {
     #[expect(
@@ -629,7 +627,7 @@ pub struct CallSource {
     pub(crate) approved: Vec<&'static str>,
     pub(crate) args_log: ArgsLog,
     /// The ring of the jobs this source started at the gate, beside the journal of its
-    /// arguments: the third ring of the record (docs/design/commandes.md, amendment 94).
+    /// arguments: the third ring of the record (docs/design/commandes.md, §3.8.3).
     pub(crate) starts: crate::record::StartLog,
     /// The keys of request, in the order they were noted: the oldest first.
     pub(crate) request_keys: std::collections::VecDeque<KeyEntry>,
@@ -1155,7 +1153,7 @@ impl CallSource {
     }
 
     /// Gives back `envelope`, read, for a call of this source to come (docs/design/
-    /// commandes.md, amendment 82 point 4): kept with its boxes, so that a call of the same
+    /// commandes.md, §3.5.1): kept with its boxes, so that a call of the same
     /// command allocates nothing. An envelope of another source, or one past the reserve, is
     /// let go and counted (`ReserveCounts::dropped`): a fault of the caller, not of the
     /// registry. A source that never gives back keeps no reserve.
@@ -1271,7 +1269,7 @@ impl crate::Registry {
     }
 }
 
-/// A local source (docs/design/commandes.md, amendment 82 point 9): the calls of a window of the
+/// A local source (docs/design/commandes.md, §3.5.1): the calls of a window of the
 /// program, made on its own thread, whose answers come to it apart, in the queue of its place,
 /// never through the outbound queue the link reads. Its number says its place
 /// (`LOCAL_SOURCE_FIRST` plus its place). It holds its `CallSource`, with its reserve of
@@ -1357,8 +1355,7 @@ impl LocalSource {
         }
     }
 
-    /// Gives back `envelope`, read, to the reserve of envelopes of this source (amendment 82
-    /// point 4); its counts are published at the next call or read.
+    /// Gives back `envelope`, read, to the reserve of envelopes of this source (commandes.md §3.5.1); its counts are published at the next call or read.
     pub fn give_back(&mut self, envelope: Box<Envelope>) {
         self.source.give_back(envelope);
     }
@@ -1530,7 +1527,7 @@ impl crate::Registry {
     }
 
     /// Ends what the local sources let go without their close left in the registry, at the
-    /// sorting of events (amendment 88): one atomic read when none was let go. Each place is held
+    /// sorting of events (commandes.md §3.5.1): one atomic read when none was let go. Each place is held
     /// by an exchange on its state (`PLACE_OPENING`) while it is ended; a place an opening holds
     /// is left to that opening, which ends it itself.
     pub(crate) fn end_local_sources_let_go(&self) {
@@ -1584,7 +1581,7 @@ impl crate::Registry {
     }
 
     /// Each local source open and its counts, read in its place, none kept elsewhere: what
-    /// `command.status` says (amendment 82 point 7). Off every frame.
+    /// `command.status` says (commandes.md §3.5.1). Off every frame.
     pub(crate) fn local_source_statuses(&self) -> Vec<crate::commands::LocalSourceStatus> {
         self.local_places
             .iter()
@@ -1612,7 +1609,7 @@ impl crate::Registry {
     }
 
     /// Opens a local source of `origin`, with these scopes, made by `author`, woken by `wake`
-    /// when an answer comes to it (docs/design/commandes.md, amendment 82 point 9). A free place
+    /// when an answer comes to it (docs/design/commandes.md, §3.5.1). A free place
     /// of the index made at the freeze is taken first, by one exchange on its state (its bit of
     /// an opening), before anything else; it receives, now and not before, its queue and its
     /// overflow, kept from its last source while their capacity holds

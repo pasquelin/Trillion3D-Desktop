@@ -476,17 +476,16 @@ pub struct JobControl {
     /// What the housekeeping after its last checkpoint decided, kept until it is done.
     pub(crate) housekeeping: Option<Box<Housekeeping>>,
     /// A point of its own is written and durable: its write ended well, the sync of its
-    /// folder included. What lets a job resumed erase its old point (amendment 75).
+    /// folder included. What lets a job resumed erase its old point (commandes.md §3.7.1).
     pub(crate) point_durable: bool,
     /// A wake came while its old point was being erased, the job asleep: its sleep is taken
     /// up at once once the erasing is done, never lost.
     pub(crate) woken_while_clearing: bool,
     /// Refused by a runner that stops (the engine stopping): its end keeps every point, its
-    /// own and the old one of a resume, as a cancel does, and erases none (amendment 75).
+    /// own and the old one of a resume, as a cancel does, and erases none (commandes.md §3.7.1).
     pub(crate) stopped: bool,
     /// For the job of a command a provider inscribed: the number of its name in the table of
-    /// names of the process, plus one; 0 for any other job (docs/design/commandes.md, amendment
-    /// 87 point B5). A word, so that the task the runner moves at each step stays small.
+    /// names of the process, plus one; 0 for any other job (docs/design/commandes.md, §3.14.1). A word, so that the task the runner moves at each step stays small.
     #[cfg(feature = "federation")]
     pub(crate) federated: u32,
     /// The call of the job is handed to the transport of its provider: what it waits for is
@@ -494,7 +493,7 @@ pub struct JobControl {
     #[cfg(feature = "federation")]
     pub(crate) handed: bool,
     /// Its step said that nothing changed: the job ends `unchanged` (the reading again of a
-    /// catalogue that inscribes nothing new, amendment 87 point B12).
+    /// catalogue that inscribes nothing new, commandes.md §3.14.1).
     #[cfg(feature = "federation")]
     pub(crate) unchanged: bool,
 }
@@ -842,7 +841,7 @@ impl Waiting {
     }
 
     /// The wait of `invocation` on topics, `wait`, until `deadline_ns`, registered on `registry`
-    /// in the one order of its inscription (docs/design/commandes.md, amendment 41 point 1 (b)):
+    /// in the one order of its inscription (docs/design/commandes.md, §3.7.3):
     /// counted among the readers of its topics, then among the waits of the sorter; the level
     /// of the sorter it looked up to is read after (`TopicsWait::looked`). The condition is
     /// judged by the caller, after.
@@ -867,7 +866,7 @@ impl Waiting {
     }
 
     /// The wait of the end `wait` until `deadline_ns`, registered on `registry` in the order of
-    /// its side of the protocol (docs/design/commandes.md, amendment 44 point 2 (b)): counted
+    /// its side of the protocol (docs/design/commandes.md, §3.7.3): counted
     /// among the waits of the sorter and among the readers of its topics, then the fence; the
     /// level it looked up to is read after (`EndingWait::looked`), and only then the outcome.
     fn ending(registry: &Registry, deadline_ns: u64, mut wait: EndingWait) -> Self {
@@ -1165,17 +1164,15 @@ pub enum WaitOn {
     /// deadline, `pending`, with the job once it started, without one before.
     Prepared(PreparedWait),
     /// The end of a request a command deposited, its end an event (docs/design/commandes.md,
-    /// amendment 44 point 2): answered from the outcome its module wrote, found at the
+    /// §3.7.3): answered from the outcome its module wrote, found at the
     /// registration, at an event of its end, after a gap, or at the deadline; `pending`
     /// otherwise, which names the command that reads the outcome again.
     Ending(EndingWait),
     /// The end of a call whose `pending`, marked that its answer follows, came by the boundary
-    /// of its track, held by the host that serves it (docs/design/commandes.md, amendment 40
-    /// point 2): its end comes through the outbound queue as any envelope; this wait only says
+    /// of its track, held by the host that serves it (docs/design/commandes.md, §3.7.1): its end comes through the outbound queue as any envelope; this wait only says
     /// its deadline, at which it answers `pending`, unmarked, and leaves.
     Held,
-    /// A condition of a module on its topics (docs/design/commandes.md, amendment 40 point 3,
-    /// amendment 41 point 1): answered as soon as an event of its topics meets it, or as it
+    /// A condition of a module on its topics (docs/design/commandes.md, §3.7.1 and §3.7.3): answered as soon as an event of its topics meets it, or as it
     /// holds on the state after a gap, or at the deadline with what it reads, never a failure.
     Topics(TopicsWait),
 }
@@ -1367,7 +1364,7 @@ pub struct JobInfo {
     pub command: u32,
 }
 
-// The life of a checkpoint (docs/design/commandes.md §3.4, amendments 13 to 19). The
+// The life of a checkpoint (docs/design/commandes.md §3.4, §3.7.1). The
 // checkpoints of a registry belong to it: written in its own folder,
 // `<token>/<command>/<birth>-<job>.ckpt` under the root of checkpoints, under the lock of
 // `<token>.lock`, created already held at its freeze (made aside, locked, renamed) and held
@@ -1419,7 +1416,7 @@ pub struct JobInfo {
 // |                   |                                  | given back                                   |                                    |
 //
 // The old point of a job resumed stays until its command writes its first point of its own
-// (amendment 75): new written, then old erased, in a pass of its own. A cancel or a death
+// (commandes.md §3.7.1): new written, then old erased, in a pass of its own. A cancel or a death
 // before leaves the old point alone, resumable: no work is lost. Between the first new point
 // and the erasing, the job holds two points, the old one marked: the housekeeping of a
 // folder never chooses nor counts a point a resume holds, nor a point that could not be
@@ -1434,15 +1431,15 @@ pub struct JobInfo {
 //
 // A harvest reads a folder before it takes its lock: a registry retains for its life the
 // folders it saw holding checkpoints, kept for a file of another kind, or with their lock
-// held (amendment 19), and its housekeeping never visits them again (the next freeze does);
+// held (commandes.md §3.7.1), and its housekeeping never visits them again (the next freeze does);
 // a try of a lock or an erasing that fails is not retained, the next harvest tries again.
 // No harvest lock is held across a wait on the storage or a pause of a job: a lock taken
 // once proves its registry gone, and nothing writes in its folder after.
 //
 // The giving back of an adopted folder that waits on the storage belongs to the call that
-// gives it back (amendment 18): no other call takes its lock meanwhile; a call that ends
+// gives it back (commandes.md §3.7.1): no other call takes its lock meanwhile; a call that ends
 // otherwise during the wait gives the folder back as it ends. A point is written without a
-// kept copy, a record or a reading of the previous one (amendment 19): cut, it leaves the
+// kept copy, a record or a reading of the previous one (commandes.md §3.7.1): cut, it leaves the
 // new point, or the old one and an orphan temporary its next write takes away.
 
 /// The format of a checkpoint.
@@ -1951,7 +1948,7 @@ impl Registry {
             return JobPoll::Done;
         };
         // The job of a command a provider inscribed: handed to the transport, then ended by its
-        // answer, never by a handler here (docs/design/commandes.md, amendment 87 point B6).
+        // answer, never by a handler here (docs/design/commandes.md, §3.14.1).
         #[cfg(feature = "federation")]
         if crate::gate::is_federation_carrier(task.decl) {
             return self.step_federated(slot, task);
@@ -2136,7 +2133,7 @@ impl Registry {
     }
 
     /// The job of a call `job.resume` becomes the job resumed, once its step read the point
-    /// (docs/design/commandes.md amendment 44 point 11, amendment 75): the same number, the
+    /// (docs/design/commandes.md §3.7.3 and §3.7.1): the same number, the
     /// same place of the table and of the runner, nothing given back nor counted again. It
     /// takes the command resumed, its own envelope (the case put back in it, the old point
     /// kept until the command writes its first point of its own; the warnings of the call),
@@ -2200,7 +2197,7 @@ impl Registry {
     }
 
     /// The pass of a job resumed once the command wrote its first point of its own, or once
-    /// the job comes to its end (docs/design/commandes.md amendment 75): the old point is
+    /// the job comes to its end (docs/design/commandes.md §3.7.1): the old point is
     /// erased, then its mark given back (a point that cannot be erased stays marked for the
     /// life of the registry, `command.io_failed` said with the end of the job), then an
     /// adopted folder given back; an operation that waits on the storage keeps the job aside,
@@ -2335,7 +2332,7 @@ impl Registry {
         if state == JobState::Cancelled && !task.control.stopped {
             // Cancelled while the first point of its own of a job resumed was being written:
             // when that point is there, durable, the old one goes, never two points left for
-            // one job (amendment 75).
+            // one job (commandes.md §3.7.1).
             self.check_cancelled_point(&mut task);
             if task.control.storage.is_waiting() {
                 return self.park(slot, task, Parking::Wait);
@@ -2772,7 +2769,7 @@ impl Registry {
 
     /// What a call takes before it goes on as a job: a fresh result, no warning, and, for a call
     /// of a local source whose declaration announced no job, the place of the end of its job,
-    /// when its source has one (amendment 82 point 10).
+    /// when its source has one (commandes.md §3.5.1).
     fn fresh_for_job(&self, envelope: &mut Envelope, decl: &'static CommandDecl) {
         envelope.result = decl.result.default_value.map(|make| make());
         envelope.warnings = Warnings::default();
@@ -2795,7 +2792,7 @@ impl Registry {
 
     fn finish_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) {
         // The case of a job that waited for a provider outside the host waits for no one any
-        // more: its answer, come or late, is let go (docs/design/commandes.md, amendment 92).
+        // more: its answer, come or late, is let go (docs/design/commandes.md, §3.14.1).
         #[cfg(feature = "federation")]
         self.release_provider_case(task.control.id);
         // What a resume marked and did not erase, and a folder it adopted and did not give
@@ -2935,7 +2932,7 @@ impl Registry {
         fence(Ordering::SeqCst);
         // A job that waits for the answer of a provider outside the host: the cancel goes to its
         // transport, which answers it (skipped before it left, its tree stopped in flight), and
-        // that answer ends the job (docs/design/commandes.md, amendment 87 point B11).
+        // that answer ends the job (docs/design/commandes.md, §3.14.1).
         #[cfg(feature = "federation")]
         if self.cancel_provider_call(id) {
             return Ok(true);
@@ -3242,8 +3239,7 @@ impl Registry {
         }
     }
 
-    /// Harvests what registries gone left at the root of the checkpoints (amendments 16 and
-    /// 17): the folder of each lock file of another registry is read first, without its
+    /// Harvests what registries gone left at the root of the checkpoints (commandes.md §3.7.1): the folder of each lock file of another registry is read first, without its
     /// lock; seen with checkpoints, it is remembered and left; seen without, its lock is
     /// taken, it is read again under it and erased, its lock file last. A free file made
     /// aside at a freeze is erased under its lock. Best effort: what fails now is left to
@@ -3486,7 +3482,7 @@ impl Registry {
             "{CHECKPOINT_FORMAT}\ncommand\t{}\ncatalog\t{}\nproject\t{:0width$x}\nstage\t{stage}\nargs\t{}{CHECKPOINT_HEADER_END}",
             command.name,
             // The frozen catalogue of the host: a provider enabled or disabled meanwhile never
-            // makes a point of the host stale (docs/design/commandes.md, amendment 92).
+            // makes a point of the host stale (docs/design/commandes.md, §3.14.1).
             self.catalog.fingerprint,
             self.host.project_fingerprint,
             String::from_utf8_lossy(&control.args_json),
@@ -3495,7 +3491,7 @@ impl Registry {
         .into_bytes();
         bytes.extend_from_slice(state);
         // A point is the state of a job running, not a file of the project: no copy kept,
-        // no record, its previous version never read (amendment 19).
+        // no record, its previous version never read (commandes.md §3.7.1).
         let options = PersistOptions {
             keeps_copies: false,
             ..self.persist_options()
@@ -3520,7 +3516,7 @@ impl Registry {
             &options,
         )?;
         // Written and durable, the sync of its folder included: a job resumed may now erase
-        // its old point (amendment 75).
+        // its old point (commandes.md §3.7.1).
         control.point_durable = true;
         // What an earlier run chose is kept until the housekeeping is done; its marks go then.
         let mut kept = control.housekeeping.take().unwrap_or_default();
@@ -3591,7 +3587,7 @@ impl Registry {
             .lock()
             .map_err(|_| crate::gate::internal())?;
         // A point a resume holds (the old point of a job resumed, kept until its first point
-        // of its own is written, amendment 75) and a point that could not be erased are out
+        // of its own is written, commandes.md §3.7.1) and a point that could not be erased are out
         // of the count, under the same lock as the marks: neither is ever chosen, and neither
         // ever makes another job's point, resumable, go in its place.
         names.retain(|old| !folders.holds(old));
@@ -4146,7 +4142,7 @@ impl Registry {
     /// stopping, read from the code of the refusal by the runner, never from a state read
     /// later), it ends as a cancel does and keeps every point, its own and the old one of a
     /// resume, erasing none: the stop of the engine never loses a job it could resume
-    /// (amendment 75); refused for another reason, it fails.
+    /// (commandes.md §3.7.1); refused for another reason, it fails.
     fn close_refused(&self, slot: &JobSlot, mut task: JobTask, error: CommandError) {
         if let Some((state, _)) = task.control.closing {
             self.close_off_runner(slot, task, state);
@@ -4191,7 +4187,7 @@ impl Registry {
     }
 
     /// One step of the job of a command a provider inscribed (docs/design/commandes.md,
-    /// amendment 87 points B6 and B11): its first hands the call to the transport of its provider
+    /// §3.14.1): its first hands the call to the transport of its provider
     /// and parks, as a job that waits on its storage, no thread waiting; taken up by the pass of
     /// service once the answer came, the next relays it and ends the job. Cancelled before it
     /// left, it ends `cancelled` without leaving; once left, its cancel goes to the transport
@@ -4529,7 +4525,7 @@ impl Registry {
 
     /// The host that serves `source` holds the call `invocation`, whose `pending` came by the
     /// boundary of its track marked that its answer follows, until its end
-    /// (docs/design/commandes.md, amendment 40 point 2 (a)): a wait of the source, no thread
+    /// (docs/design/commandes.md, §3.7.1): a wait of the source, no thread
     /// blocked, counted among `command.max_waiting_calls`, whose deadline is now plus
     /// `job.wait_max_ms` as it is now. The nearest deadline of the source is lowered to it
     /// (`CallSource::take_nearest_advanced` says whether it moved). `false`, nothing held, when
@@ -4564,8 +4560,7 @@ impl Registry {
     }
 
     /// The gate waits for the end of a call of the command `command` whose handler noted it
-    /// (`ControlCtx::end_on_event`) and answered `pending` (docs/design/commandes.md, amendment
-    /// 44 point 2). The wait is registered in the order of its side of the protocol
+    /// (`ControlCtx::end_on_event`) and answered `pending` (docs/design/commandes.md, §3.7.3). The wait is registered in the order of its side of the protocol
     /// (`Waiting::ending`); an outcome written already answers now. Otherwise the wait holds the
     /// call, which answers `pending` with an answer to follow. A caller that cannot wait, a wait
     /// of no length, or a source whose waits are full, gets `pending` now, with the command that
@@ -4675,8 +4670,7 @@ impl Registry {
     }
 
     /// The wait on topics a handler gives (`ObserveCtx::wait_on_topics`) for the call
-    /// `invocation` on `track` (docs/design/commandes.md, amendment 40 point 3, amendment 41 point
-    /// 1). A caller that cannot wait, a wait of no length, or no source to hold it: the answer
+    /// `invocation` on `track` (docs/design/commandes.md, §3.7.1 and §3.7.3). A caller that cannot wait, a wait of no length, or no source to hold it: the answer
     /// of the state, now, in `out`. Otherwise, a source whose waits are full refuses it
     /// (`command.busy`); else the wait is inscribed in its one order (`Waiting::topics`), and
     /// the condition judged on the state: true, the answer now, in `out`, the wait let go;

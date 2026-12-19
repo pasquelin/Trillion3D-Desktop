@@ -200,7 +200,7 @@ impl ReferenceRing {
 
     /// Takes a slice of `bytes` of the open region `region`, lends it to `write`, and returns
     /// its offset: see the module.
-    fn write(
+    pub(super) fn write(
         &self,
         region: u32,
         bytes: u64,

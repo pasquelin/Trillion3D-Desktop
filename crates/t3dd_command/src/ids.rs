@@ -42,7 +42,7 @@ impl SourceId {
     };
 
     /// The place of a local source this number names, when it is the number of a live source
-    /// in the range of the local sources (docs/design/commandes.md, amendment 82 point 9): one
+    /// in the range of the local sources (docs/design/commandes.md, §3.5.1): one
     /// comparison and one subtraction, never a walk.
     pub(crate) const fn local_place(self) -> Option<usize> {
         if self.run == 0 && self.number >= LOCAL_SOURCE_FIRST && self.number < Self::ENGINE.number {
@@ -107,7 +107,7 @@ impl fmt::Display for SourceId {
 
 /// Fixed (structure): the first number of the range of the local sources, just under the
 /// reserved sources (`SourceId::ENGINE`, `SourceId::SYSTEM`): the number of a local source is
-/// this plus its place (docs/design/commandes.md, amendment 82 point 9). The range holds the
+/// this plus its place (docs/design/commandes.md, §3.5.1). The range holds the
 /// upper bound of `command.local.sources_max`, so that it never moves with the setting; the
 /// numbers `Registry::take_source_number` gives stop below it.
 pub(crate) const LOCAL_SOURCE_FIRST: u32 =

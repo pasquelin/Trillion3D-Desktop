@@ -200,7 +200,7 @@ l'**affinité** (ci-dessous) qui le fait.
 | travail de fond très long et sans attente de l'utilisateur | reste sur les workers de service, à leur classe (`task.service_class` : `Idle` sous macOS en attendant TM-1, `Economy` ailleurs) ; aucun thread n'est posé `Idle` en dehors de cette règle | l'exposé technique d'Apple prévient qu'un thread en arrière-plan peut ne pas tourner du tout pendant longtemps (§8) : c'est pourquoi les workers de frame prennent les pas de fond entre deux exécutions (§3.13) et pourquoi TM-1 se tranche au calme, avec le repli `Economy` dans le bruit |
 
 **Poser.** Chaque thread créé par l'ordonnanceur pose sa classe **sur lui-même, en
-premier**, avant tout autre code (pour les ouvriers, remplacé par l'amendement 53, point 2) (le système ne permet de la poser que sur le thread
+premier**, avant tout autre code (pour les ouvriers, remplacé par le amendement [`053-un-ouvrier-fait-ce-qu-il-garde-avant-de-poser-sa-classe`](amendements/053-un-ouvrier-fait-ce-qu-il-garde-avant-de-poser-sa-classe.md), point 2) (le système ne permet de la poser que sur le thread
 courant, ou dans les attributs de création, que la bibliothèque standard ne donne pas) :
 `gdt_cpus::set_thread_priority` (interface sûre ; traduction lue dans son source : §10).
 Aucun code du moteur n'appelle une interface de priorité POSIX : seule la classe

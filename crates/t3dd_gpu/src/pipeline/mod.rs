@@ -30,6 +30,7 @@
 pub(crate) mod cache;
 pub(crate) mod desc;
 pub(crate) mod key;
+pub(crate) mod shape_list;
 pub(crate) mod state;
 
 use core::mem;
@@ -315,8 +316,9 @@ enum Poster {
     Unarmed,
     /// The module `gpu`, for the life that opened the device.
     Module(ModuleOpener),
-    /// The tests of the crate run each step themselves.
-    #[cfg(test)]
+    /// The tests of the crate, the conformance suite and the tests of a realization run each step
+    /// themselves (`create_pipeline_now`).
+    #[cfg(any(test, feature = "conformance"))]
     Manual,
     /// The tests of the crate: every post refused with this code, as the module refuses one (past
     /// `module.background_per_module`: `module.background_busy`), the work dropped in the post.
@@ -878,7 +880,7 @@ impl PipelineShared {
                     posting(|| drop(Box::new(CreationWork::new(self))));
                     refused_post(*code)
                 }
-                #[cfg(test)]
+                #[cfg(any(test, feature = "conformance"))]
                 Poster::Manual => {
                     self.leave();
                     return;
@@ -1019,6 +1021,15 @@ fn refused_early(desc: &PipelineDesc<'_>, device: &GpuDevice) -> Option<GpuError
         });
     }
     let draws = !matches!(desc.kind, PipelineKind::Compute { .. });
+    // A test of depth on a shape of targets without a format of depth: no pass could pose it.
+    if draws
+        && desc.fixed.depth.is_some()
+        && matches!(desc.targets, TargetShape::Fixed { depth: None, .. })
+    {
+        return Some(GpuError::InvalidDescription {
+            reason: "a test of depth on targets without a format of depth",
+        });
+    }
     if draws
         && (desc.fixed.stencil.is_some() || desc.fixed.samples > 1)
         && !device.backend_ref().makes_stencil_and_samples()
@@ -1121,7 +1132,8 @@ impl GpuDevice {
         self.pipelines.shared.table.state(id)
     }
 
-    /// Whether the host said the loading ended (`mark_loading_done`, C-3): one acquire load, what
+    /// Whether the module `gpu`, at the first closing of the window of loading, said the
+    /// loading ended (`mark_loading_done`, C-3): one acquire load, what
     /// a module reads so that its end of the loading is the layer's (amendment 78 line 3).
     pub fn loading_done(&self) -> bool {
         self.pipelines
@@ -1217,7 +1229,8 @@ impl GpuDevice {
     }
 
     /// Says the loading ended (C-3): every pipeline asked from now on counts in
-    /// `created_after_load`. Called by the host once the scene is ready; the watchers of the ends
+    /// `created_after_load`. Called by the module `gpu` at the first closing of the
+    /// window of loading; the watchers of the ends
     /// are woken, so that a module reads it at once (`loading_done`); the cache of the driver is
     /// written then, by a work of the background. Once: a second call does nothing.
     pub fn mark_loading_done(&self) {
@@ -1303,13 +1316,36 @@ pub(crate) fn at_device_close(device: &GpuDevice) {
     }
 }
 
-#[cfg(test)]
+/// The creation by hand, for the tests of the crate, the conformance suite and the tests of a
+/// realization, which open their device outside the module `gpu` (spec
+/// `331-carte-graphique-metal-dessin-et-calcul` point 1): under the option `conformance`, the third
+/// exception of the rule of the aids of tests, so that the tests of a realization make their
+/// pipelines under the profile `bridge-alloc` too.
+#[cfg(any(test, feature = "conformance"))]
 impl GpuDevice {
     /// For the tests: the creations are run by the test, step by step, as a work would.
     pub(crate) fn create_by_hand(&self) {
         *self.pipelines.shared.poster() = Poster::Manual;
     }
 
+    /// For the tests: one step of a work that creates.
+    pub(crate) fn creation_step(&self) -> CreationStep {
+        self.pipelines.shared.run_one(&mut None)
+    }
+
+    /// Asks the pipeline `desc` describes and makes it at once, on the calling thread, by the
+    /// step a work of the module would run: its handle, whose state says how its creation ended.
+    /// The creations of the device are made by hand from then on. Off the image.
+    pub fn create_pipeline_now(&self, desc: &PipelineDesc<'_>) -> PipelineId {
+        self.create_by_hand();
+        let id = self.create_pipeline(desc);
+        while self.creation_step() == CreationStep::Ran {}
+        id
+    }
+}
+
+#[cfg(test)]
+impl GpuDevice {
     /// For the tests: every post of a work refused as busy, the work dropped in its post.
     pub(crate) fn refuse_posts_as_busy(&self) {
         self.refuse_posts_with(t3dd_module::codes::BACKGROUND_BUSY);
@@ -1325,11 +1361,6 @@ impl GpuDevice {
         *self.pipelines.shared.poster() = Poster::Unarmed;
     }
 
-    /// For the tests: one step of a work that creates.
-    pub(crate) fn creation_step(&self) -> CreationStep {
-        self.pipelines.shared.run_one(&mut None)
-    }
-
     /// For the tests: writes the cache now, as the work of the end of the loading does.
     pub(crate) fn store_pipeline_cache_now(&self) {
         self.pipelines.shared.store_cache();
@@ -1337,4 +1368,4 @@ impl GpuDevice {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

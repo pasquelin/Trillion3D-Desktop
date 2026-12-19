@@ -64,9 +64,9 @@ Règle de DEC-323 : ce qui existe se référence, ne se réécrit pas. Chaque li
 | L'étendue lue à chaque image, sous une capacité | `012-graphe-de-rendu/002-architecture.md` §3.9 | la résolution fixe ; la résolution dynamique demande une forme de plus (R-U1, §13) |
 | Le calcul asynchrone mesuré (`async_candidate`, politique mesurée) | `012-graphe-de-rendu/005-api-publique.md` ; `MeasuredPolicy` | la passe de préparation est candidate ; le graphe décide par la mesure |
 | Les recettes de shaders à axes, la porte de chargement | `013-shaders-et-pipelines/005-api-publique.md` (`RecipeDecl`, `AxisKind`, `LoadGate`) | toutes les variantes de ce design sont des axes `Constant`, préparées au chargement (EX-15) |
-| Le temps de la carte par sortie, l'étalonnage des horloges | `P2-…/010-carte-graphique/164-gpu-decision-075-…md` lignes 1, 9 (c) | la mesure de la résolution dynamique (§3.39) |
+| Le temps de la carte par sortie, l'étalonnage des horloges | `P2-…/010-carte-graphique/amendements/074-le-temps-de-la-carte-contrat-etalonnage-appariement.md` lignes 1, 9 (c) | la mesure de la résolution dynamique (§3.39) |
 | Le temps de la carte publié avec son image et son retard | `P2-…/011-affichage-a-l-ecran-et-latence/022-presentation-le-rythme-des-images.md` §3.12 (« La résolution dynamique et la boucle de mesure ») | le retard de la mesure est connu, en images |
-| La table des capacités (`cooperative_matrix`, `async_compute`, `timing`) | `P2-…/010-carte-graphique/079-gpu-decision-010-26-…md` | les chemins de l'étage 2 et de la mesure (§3.9) |
+| La table des capacités (`cooperative_matrix`, `async_compute`, `timing`) | `P2-…/010-carte-graphique/amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md` | les chemins de l'étage 2 et de la mesure (§3.9) |
 | Les mesures d'image (FLIP en Rust, résidu de traînée, part qui scintille) | `P2-…/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md` (lot `mires-L2`, module `measure`) | les juges des bancs B1, B4, B5 |
 | Les mires `motion-reprojection` et `fine-detail-flicker`, et leurs lots | `014-rendu-de-la-scene/011-decoupage-en-lots.md` (`mires-rendu-mouvement`, `mires-rendu-scintillement`) | les juges des lots de ce design ; ce design n'écrit que la mire qui manque (`ghost-resolve`) |
 | La passe finale et sa courbe `neutral` | `014-rendu-de-la-scene/005-groupes-de-tramage-et-dessins-indirects.md` §3.20 | rien : la tonalité n'est pas de ce design |
@@ -232,11 +232,16 @@ l'identité change** (cause `method_changed`, EX-6).
 sortie (fraction 16/16 forcée, `upscale.fraction.*` sans effet et dit), sans gigue, sans historique ;
 la section `Resolve` ne déclare qu'une copie de la couleur de scène vers la couleur de vue (aucune
 passe si R-U2 fait des deux une seule texture quand les étendues sont égales). `off` ne passe jamais
-par la liste de repli : il est toujours admis. Les vues `Capture` et les reflets plans prennent `off`
-ou `simple` selon leur fraction. Essai `off_method_renders_at_output_definition`.
+par la liste de repli : il est toujours admis. Les vues `Capture` et les reflets plans prennent `off`,
+`simple` ou `edge_antialias` selon leur fraction et leur réglage. Essai `off_method_renders_at_output_definition`.
 
 **`metalfx_spatial`.** L'agrandisseur spatial de MetalFX, sans historique, derrière le même contrat
 (§3.46) ; admis seulement sur Metal, comme `simple` ailleurs.
+
+**`edge_antialias`.** L'anticrénelage sans historique à pleine définition (CMAA2 ou SMAA, §3.28 ter),
+derrière le même contrat : fraction 16/16 forcée, sans gigue, sans historique. Admis sur toutes les
+plateformes ; c'est la méthode des captures, des reflets plans et des vues techniques qui veulent des
+bords doux sans historique.
 
 **`auto`.** La méthode `auto` vaut `accumulate` en P3. Elle vaudra `learned` sur les appareils où B1
 à B3 montrent un gain, par une règle sur les capacités lues, jamais par un nom de machine (DEC-148).

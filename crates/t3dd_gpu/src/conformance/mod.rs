@@ -25,7 +25,7 @@
 //! under the option `conformance`, which the tests of the realizations alone turn on, and for
 //! the tests of this crate.
 
-mod copies;
+pub(crate) mod copies;
 mod cuts;
 mod indirect;
 mod no_adapter;
@@ -33,12 +33,17 @@ mod opening;
 mod readback;
 mod residency;
 mod retire;
+mod sealed;
 mod service;
 pub(crate) mod surface;
 mod timelines;
 
 pub use no_adapter::NO_ADAPTER_AT_THE_FLOOR;
 pub use opening::{auto_adapter, open_auto_device};
+pub use sealed::{
+    KERNEL_PUSH_BYTES, NO_TEST_SHADERS, SealedKernel, SealedRead, SealedShaders,
+    TEST_SHADERS_VARIABLE, TRIANGLE_PUSH_BYTES,
+};
 pub use service::service_point;
 
 use core::cell::Cell;
@@ -63,7 +68,8 @@ use crate::memory::kinds::{
 };
 use crate::memory::range_buffer::RangeBuffer;
 use crate::model::error::GpuError;
-use crate::model::handles::{BufferId, TextureId};
+use crate::model::handles::{BufferId, PipelineId, TextureId};
+use crate::pipeline::state::PipelineState;
 use crate::queue::QueueRole;
 use crate::readback::{ReadOutcome, ReadSource, ReadTicket, ReadbackRing};
 use crate::reference::{REFERENCE_ADAPTER, REFERENCE_REALIZATION, ReferenceDevice};
@@ -118,6 +124,11 @@ pub enum ConformanceCase {
     /// The count of an indirect batch written by the card before the batch: the batch reads it,
     /// never past its most; a batch whose records do not hold its most is skipped and counted.
     IndirectCount,
+    /// One draw whose four arguments the card wrote in the same batch, read at its execution; a
+    /// draw of no vertex draws nothing; arguments off their word, cut short, or in a buffer
+    /// without the use `INDIRECT` are skipped and counted (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md`
+    /// line 8 (b)).
+    OneIndirectDraw,
     /// A buffer destroyed while submissions naming it on two queues may still run: it is never
     /// given back before each queue reached its submission, and always after.
     RetiredOutlivesItsQueue,
@@ -151,7 +162,7 @@ pub enum ConformanceCase {
 
 impl ConformanceCase {
     /// Fixed (structure): every case, in the order the suite plays them.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::BufferCopy,
         Self::TextureCopy,
         Self::BufferFill,
@@ -168,6 +179,7 @@ impl ConformanceCase {
         Self::QueueValues,
         Self::WaitAcrossQueues,
         Self::IndirectCount,
+        Self::OneIndirectDraw,
         Self::RetiredOutlivesItsQueue,
         Self::UseAfterDestroy,
         Self::KeptFormAfterDestroy,
@@ -200,6 +212,7 @@ impl ConformanceCase {
             Self::QueueValues => "queue_values_follow_their_submissions",
             Self::WaitAcrossQueues => "a_wait_orders_two_queues",
             Self::IndirectCount => "indirect_batch_count_from_gpu",
+            Self::OneIndirectDraw => "one_indirect_draw_reads_its_arguments",
             Self::RetiredOutlivesItsQueue => "retired_resource_outlives_every_queue",
             Self::UseAfterDestroy => "use_after_destroy_is_skipped",
             Self::KeptFormAfterDestroy => "kept_tape_after_destroy_is_not_resubmitted",
@@ -252,6 +265,7 @@ impl ConformanceCase {
             Self::QueueValues => timelines::queue_values(stage),
             Self::WaitAcrossQueues => timelines::wait_across_queues(stage),
             Self::IndirectCount => indirect::indirect_count(stage),
+            Self::OneIndirectDraw => indirect::one_indirect_draw(stage),
             Self::RetiredOutlivesItsQueue => retire::retired_outlives_its_queue(stage),
             Self::UseAfterDestroy => retire::use_after_destroy(stage),
             Self::KeptFormAfterDestroy => retire::kept_form_after_destroy(stage),
@@ -309,6 +323,13 @@ pub enum CaseOutcome {
     },
     /// Failed.
     Failed(CaseFailure),
+    /// Not played on this build, for want of what it draws with (the sealed test shaders, or the
+    /// key of the build they are signed by), said; never a result (spec
+    /// `331-carte-graphique-metal-dessin-et-calcul` point 2).
+    Unplayable {
+        /// What is missing.
+        why: &'static str,
+    },
 }
 
 /// A case played on a realization and on the reference backend.
@@ -336,6 +357,8 @@ impl CaseComparison {
             (CaseOutcome::SkippedAndCounted { reason }, CaseOutcome::Played { .. }) => {
                 self.case.may_be_skipped(reason)
             }
+            // Neither side drew: the build has nothing to draw with, said by both.
+            (CaseOutcome::Unplayable { .. }, CaseOutcome::Unplayable { .. }) => true,
             _ => false,
         }
     }
@@ -509,6 +532,20 @@ impl<'d> Stage<'d> {
         self.made.push(DeviceObject::Texture(texture));
         self.unserved.set(true);
         Ok(texture)
+    }
+
+    /// A pipeline of render that draws the triangle of the sealed test shaders into one target of
+    /// `format`, made now on the calling thread (`GpuDevice::create_pipeline_now`); `None`, the
+    /// case then unplayable, without the package, a file of it, or under a key of the build that
+    /// is not its own. The case gives it back (`release_pipeline`).
+    fn drawing_pipeline(&self, format: TextureFormat) -> Result<Option<PipelineId>, CaseFailure> {
+        let SealedRead::Read(shaders) = SealedShaders::read(self.device) else {
+            return Ok(None);
+        };
+        let id =
+            self.device
+                .create_pipeline_now(&shaders.triangle(format, self.name, self.account));
+        ready_or_given_back(self.device, id).map(Some)
     }
 
     /// Opens the region of the upload ring the tapes of the suite upload into.
@@ -832,6 +869,23 @@ pub(crate) const fn whole(buffer: BufferId, bytes: u64) -> BufferRange {
     }
 }
 
+/// `id`, made at once on `device`, when it is ready; otherwise given back, so that a case that
+/// fails leaves no pipeline behind, and the failure. A creation still running refuses its give
+/// back (`gpu.pipeline_in_use`): the failure says it is not made.
+fn ready_or_given_back(device: &GpuDevice, id: PipelineId) -> Result<PipelineId, CaseFailure> {
+    let failure = match device.pipeline_state(id) {
+        PipelineState::Ready => return Ok(id),
+        PipelineState::Failed { error } => {
+            CaseFailure::refused("the pipeline of the triangle is made", error)
+        }
+        PipelineState::Pending => {
+            CaseFailure::because("the pipeline of the triangle is made at once")
+        }
+    };
+    let _ = device.release_pipeline(id);
+    Err(failure)
+}
+
 /// Whether every word of `bytes` is `word`, and there is one at least.
 pub(crate) fn every_word_is(bytes: &[u8], word: u32) -> bool {
     let (words, rest) = bytes.as_chunks::<{ size_of::<u32>() }>();
@@ -855,12 +909,30 @@ mod tests {
     // every value at the end of its submission, so a wait lost fails the case, never holds it.
     use crate::test_support::TEST_DEVICE_WAIT_LIMIT;
 
+    /// Whether `outcome` of `case` on the reference is played, or a case that draws said
+    /// unplayable on a build without the sealed test shaders.
+    fn played_or_said(case: ConformanceCase, outcome: CaseOutcome) -> bool {
+        match outcome {
+            CaseOutcome::Played { .. } => true,
+            CaseOutcome::Unplayable { why }
+                if matches!(
+                    case,
+                    ConformanceCase::IndirectCount | ConformanceCase::OneIndirectDraw
+                ) =>
+            {
+                eprintln!("skipped: {}: {why}", case.name());
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Plays `case` on a device of the reference backend: it is played.
     pub(crate) fn played_on_the_reference(case: ConformanceCase) {
         let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
         let outcome = play(&device, case, TEST_DEVICE_WAIT_LIMIT);
         assert!(
-            matches!(outcome, CaseOutcome::Played { .. }),
+            played_or_said(case, outcome),
             "{}: {outcome:?}",
             case.name()
         );
@@ -928,11 +1000,25 @@ mod tests {
         {
             let outcome = play(&device, case, TEST_DEVICE_WAIT_LIMIT);
             assert!(
-                matches!(outcome, CaseOutcome::Played { .. }),
+                played_or_said(case, outcome),
                 "{}: {outcome:?}",
                 case.name()
             );
         }
+    }
+
+    /// A pipeline of a case not made is given back with the failure. Fault seen failing: the
+    /// failure returned with its pipeline still held.
+    #[test]
+    fn a_pipeline_not_made_is_given_back() {
+        let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
+        let failed = crate::pipeline::tests::failed_pipeline(&device);
+        assert!(ready_or_given_back(&device, failed).is_err());
+        assert_eq!(
+            device.release_pipeline(failed),
+            Err(GpuError::StaleHandle { object: "pipeline" }),
+            "given back already"
+        );
     }
 
     #[test]
@@ -944,7 +1030,7 @@ mod tests {
         for comparison in comparisons {
             // The reference plays every case: none is skipped on it.
             assert!(
-                matches!(comparison.reference, CaseOutcome::Played { .. }),
+                played_or_said(comparison.case, comparison.reference),
                 "{}: {:?}",
                 comparison.case.name(),
                 comparison.reference

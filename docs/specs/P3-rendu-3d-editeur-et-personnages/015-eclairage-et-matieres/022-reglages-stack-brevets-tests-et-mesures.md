@@ -27,6 +27,11 @@ les arrête (paliers 0 à 4 de T-RND-40 ; les noms des niveaux sont les siens).
 | `material.dispatch_encoding` | choix (`auto`, `level1`, `gpu_encoded`) | `auto` : la table ; sans mesure, `level1` (B-cmd) | — | — | appareil | recompilation en fond | — |
 | `material.storm_budget_us` | entier | 200 ; à mesurer (essai `material_storm_keeps_frame_time`) | 10 à 10 000 | µs | moteur (essai) | immédiat | — |
 | `material.program.fallback_said` | booléen | vrai ; un repli de programme se dit toujours en développement ; dans un jeu livré, compté sans événement | — | — | projet | immédiat | — |
+| `material.subsurface.enabled` (`material_subsurface`) | booléen | **faux** jusqu'à l'avis du conseil sur la méthode (DEC-166, appliquée à toute matière, §3.20 bis) | — | — | projet, utilisateur | recompilation en fond | faux, faux, faux, faux, faux (à revoir après l'avis) |
+| `material.subsurface.samples` (`material_subsurface`) | entier | 12 ; à mesurer (B-sss : FLIP contre la marche aléatoire après `032`, contre temps) | 1 à 64 | points par pixel | appareil | immédiat | 4, 8, 12, 16, 32 |
+| `material.subsurface.max_radius_px` (`material_subsurface`) | entier | 96 ; à mesurer (B-sss : énergie perdue des grands rayons contre lectures dispersées) | 8 à 512 | pixels de rendu | appareil | immédiat | 32, 64, 96, 128, 256 |
+| `material.subsurface.half_resolution` (`material_subsurface`) | booléen | faux ; à mesurer (B-sss) | — | — | appareil | recompilation en fond | vrai, vrai, faux, faux, faux |
+| `material.thin_film.sensitivity` (`material_thin_film`) | choix (`gaussian`, `table`) | `gaussian` ; à mesurer (B4 : temps et FLIP contre la vérité spectrale du mode de référence) | — | — | appareil | recompilation en fond | — |
 
 ### Lumières, arbre, éclairage (module `lighting`)
 
@@ -42,7 +47,10 @@ les arrête (paliers 0 à 4 de T-RND-40 ; les noms des niveaux sont les siens).
 | `lighting.tree.shared_levels` | entier | 6 ; à mesurer (B-lum-2) | 0 à 12 | niveaux en mémoire de groupe | appareil | recompilation en fond | — |
 | `lighting.tree.two_level` | booléen | faux ; à mesurer (B-lum-2 : construction contre erreur, Moreau et al. 2019) | — | — | appareil | point de service | — |
 | `lighting.tree.hysteresis` | flottant | 0,2 ; à mesurer (va-et-vient du nombre de tirages sous budget) | 0 à 1 | fraction du budget | projet | immédiat | — |
-| `lighting.resolve.radius_px` | entier | 2 ; à mesurer (B-lum-2 : FLIP contre le mode de référence de `014`) | 0 à 8 | pixels | appareil | immédiat | 1, 2, 2, 2, 3 |
+| `lighting.resolve.filter` | choix (`auto`, `atrous`, `bilateral`) | `auto` : la table (clé `resolve_filter`) ; sans mesure, `atrous` (§3.27) ; B-lum-2 tranche | — | — | appareil | recompilation en fond | — |
+| `lighting.resolve.passes` | entier | 4 ; à mesurer (B-lum-2 : FLIP et temps de 3 à 5 passes) | 1 à 6 | passes de l'ondelette | appareil | immédiat | 3, 3, 4, 4, 5 |
+| `lighting.resolve.luma_sigma` | flottant | 4 ; à mesurer (B-lum-2) ; poids de luminance en écarts-types de la variance spatiale 3 × 3 | 0,5 à 64 | écarts-types | projet | immédiat | — |
+| `lighting.resolve.radius_px` | entier | 2 ; à mesurer (B-lum-2 : FLIP contre le mode de référence de `014`) ; lu par le filtre `bilateral` | 0 à 8 | pixels | appareil | immédiat | 1, 2, 2, 2, 3 |
 | `lighting.resolve.depth_sigma` | flottant | 0,02 ; à mesurer (B-lum-2) | 10⁻⁴ à 1 | profondeur relative | projet | immédiat | — |
 | `lighting.resolve.normal_power` | flottant | 32 ; à mesurer (B-lum-2) | 1 à 256 | — | projet | immédiat | — |
 | `lighting.budget_ms` | flottant | règle : la part « éclairage direct » de l'enveloppe de l'étude `007` §3.3 (1,2 ms à 120 images par seconde au palier haut, une cible de design à valider, DEC-162) ; à mesurer | 0,1 à 100 | ms de carte | appareil | immédiat | 0,8, 1,0, 1,2, 2,0, 4,0 |
@@ -76,6 +84,9 @@ les arrête (paliers 0 à 4 de T-RND-40 ; les noms des niveaux sont les siens).
 | forme de l'arbre | binaire, parfait, codes de Morton de 30 bits | invariants de la construction (§3.28) |
 | matière 0 | la matière neutre | invariant de la table |
 | tailles des tables LTC et d'énergie | 64 × 64, 32 × 32 | format des tables versionnées ; les changer est refaire les tables (`material.tables.rebuild`) |
+| taille de `subsurface_profiles` | 32 albédos × 8 anisotropies × (64 + 64) ; albédo inverse : 256 | format de la table versionnée (§3.20 bis) |
+| taille de `thin_film_sensitivity` | 128 × 64 RVB | format de la table versionnée (§3.20 ter) |
+| noyau de l'ondelette | B-spline 5 × 5 (1/16, 1/4, 3/8, 1/4, 1/16) | forme publiée du filtre (§3.27) |
 | angle de bord du F82-tint | μ̄ = 1/7 | constante du modèle publié (OpenPBR 1.1.2) |
 | formules des lobes | EON, GGX à Smith corrélé, F82-tint, compensation de Turquin | EX-15 : un seul jeu, non réglable par projet ; le choix se fait au banc B4, pour tout le moteur |
 | plage des températures de couleur | 1 000 à 40 000 K | table versionnée (§3.22) |
@@ -87,7 +98,9 @@ borné par le budget. Ici :
 
 | Réglage | Recette | Axe | Sorte | Valeurs atteignables |
 |---------|---------|-----|-------|----------------------|
-| (classe d'une tuile, donnée) | `shade_*`, `surface_write`, `light_apply` | classe | `constant` | les classes déclarées (5 de base) plus la mixte |
+| (classe d'une tuile, donnée) | `shade_*`, `surface_write`, `light_apply` | classe | `constant` | les classes déclarées (5 de base, plus `subsurface` et `thin_film` quand leurs sous-modules sont pris) plus la mixte |
+| `lighting.resolve.filter` | `light_resolve` | filtre | `constant` | `atrous`, `bilateral` (les deux demandées au chargement ; la table choisit) |
+| `material.thin_film.sensitivity` | lobes de la classe `thin_film` | sensibilité | `constant` | `gaussian`, `table` |
 | (mode de lumière de la vue, donnée) | `shade_*`, `light_apply` | mode | `constant` | exact, arbre |
 | (décalcomanies dans la tuile, donnée) | `shade_*`, `surface_write` | décalcomanies | `constant` | 0, 1 (1 seulement si `lighting_decals`) |
 | `material.surface.path` | `shade_fused`, `shade_split`, `tile_split` | recette choisie | — | les trois recettes demandées au chargement ; la table choisit |
@@ -97,7 +110,8 @@ borné par le budget. Ici :
 | `lighting.shading_rate.enabled` | `shade_*` | taux | `constant` | plein, mixte (si allumé) |
 | `lighting_diag` pris | `lighting_debug` | mode | `branch` | aucune variante de plus |
 
-Compte au pire avec les cinq classes de base, la mixte, deux modes, deux bits de décalcomanies, deux
+Compte au pire avec les cinq classes de base, la mixte (les deux classes des sous-modules ajoutent
+deux valeurs à l'axe de classe, soit 256 variantes au pire), deux modes, deux bits de décalcomanies, deux
 précisions, deux formes de l'arbre et deux taux : 6 × 2 × 2 × 2 × 2 × 2 = 192 variantes pour une recette, sous le
 budget de `013` à fixer par la mesure ; en pratique, les capacités lues et les modules pris en retirent
 la moitié au moins. `shader_build.variants.list` les dit à chaque préparation.
@@ -159,6 +173,9 @@ doit lire avant le code.
 | US 10,235,799 B2 | Microsoft, actif jusqu'au 2037-06-30 (revendications lues, 2026-12-18) | primitives ombrées à taux variable ; par tuile, un tampon de coordonnées des échantillons ombrés et un tampon de contrôle d'exécution ; passes différées sur ce sous-ensemble | aucun ombrage de primitive à taux variable ; aucun tampon de coordonnées ni de contrôle ; copie dans le carré par le fil qui ombre (§3.12) | **oui**, avant d'allumer le taux |
 | US 12,154,208 B2 | non lu | ombrage découplé en espace objet, mis en cache | aucun cache d'ombrage | non |
 | US 12,802,279, US 12,810,486, US 12,777,173 ; demandes d'Arm | NVIDIA, AMD, Arm | compression et transcodage neuronaux de textures | aucune compression neuronale (DEC-334) | non |
+| US 9,659,404 B2 | Disney, actif, échéance 2035-03-24 (étude des brevets du rendu § 10) | profil de diffusion normalisé ; points d'évaluation tirés par l'inverse de la répartition du profil | profil tiré de notre marche aléatoire ; points tirés par une loi exponentielle fixe, indépendante du profil (§3.20 bis) | **oui** : `material.subsurface.enabled` éteint jusqu'à l'avis (DEC-166) ; le code avance |
+| US 8,064,726 B1 | NVIDIA | profil en somme de gaussiennes, convolutions en espace texture | aucune gaussienne, aucune convolution en espace texture | avec le précédent |
+| Belcour et Barla 2017 (film mince), Dammertz et al. 2010 (ondelette à trous) | aucun brevet trouvé (recherche web du 2026-12-19, sommaire) | — | formules écrites d'après les articles (§3.20 ter, §3.27) | liste du conseil, sans bloquer |
 | LTC, sheen LTC | aucun brevet trouvé (deux recherches, 2026-11-18 et 2026-12-18) | — | tables refaites par nous | liste du conseil, sans bloquer (non tranché) |
 
 ## 12. Plan de tests et de mesures
@@ -192,7 +209,9 @@ doit lire avant le code.
 | L6 décalcomanies | `decal_grid_overflow_loses_nothing`, `decal_grid_matches_brute_force`, `decal_count_draws_nothing`, `decals_compose_in_order`, `fine_decal_list_never_reads_a_coarse_one`, `decal_gradients_are_exact` |
 | L7 profils et motifs | `profile_shapes_the_light`, `light_pattern_redraws_only_on_change`, `animated_pattern_follows_its_rate`, `full_atlas_keeps_the_last_image` |
 | L8 budget et arbre à deux niveaux | `budget_lowers_the_samples_and_says_it`, `two_level_tree_matches_one_level_in_the_limit` |
-| L9 reconstruction du bruit | `resolve_converges_to_the_exact_mode` (mode arbre filtré et accumulé sur 256 images égal au mode exact sous une erreur bornée), `tree_mode_keeps_no_choice_across_images` (essai de structure : aucune ressource lue d'une image à l'autre par le tirage) |
+| L9 reconstruction du bruit | `resolve_converges_to_the_exact_mode` (mode arbre filtré et accumulé sur 256 images égal au mode exact sous une erreur bornée, pour `atrous` et pour `bilateral`), `tree_mode_keeps_no_choice_across_images` (essai de structure : aucune ressource lue d'une image à l'autre par le tirage), `atrous_reads_no_previous_image` (aucune ressource d'une image précédente dans les usages déclarés de `light_resolve`), `atrous_keeps_edges` (marche de profondeur et de normale : aucune fuite au-delà d'un pixel), `atrous_matches_reference_filter` (passe de la carte égale au filtre du processeur sur cent pixels) |
+| L12 film mince | `thin_film_matches_spectral_reference` (écart FLIP au mode spectral de référence sous le seuil publié par B4), `thin_film_weight_zero_is_the_base` (au bit près), `thin_film_thick_film_goes_grey` (au-delà de 3 µm, l'irisation tend vers le Fresnel moyen, sans bandes), `thin_film_off_costs_nothing` |
+| L13 diffusion sous la surface | `subsurface_profile_table_reproduces_random_walk` (table contre une marche aléatoire neuve, écart borné), `subsurface_conserves_energy` (four blanc : l'énergie sortie égale l'albédo de diffusion multiple, sous `material.white_furnace_tolerance`), `subsurface_sampling_ignores_the_profile` (essai de structure : la loi de tirage ne lit aucune table de profil), `subsurface_keeps_no_history`, `subsurface_never_bleeds_across_materials`, `subsurface_off_costs_nothing`, `subsurface_radius_zero_is_standard` |
 | L10 taux d'ombrage | `shading_rate_keeps_texture_detail`, `shading_rate_off_costs_nothing`, `shading_rate_reads_no_previous_image` |
 | L11 coûts et diagnostic | `cost_counters_never_stall_the_image`, `every_debug_view_is_captured`, `off_diag_module_declares_no_pass_and_no_setting` |
 | tous | `frame_order_is_the_same_for_every_option`, `tree_is_kept_when_only_a_material_changes`, `animated_material_keeps_the_view_on`, `lighting_image_never_waits_on_the_gpu`, `lighting_passes_declare_every_access` |
@@ -204,7 +223,8 @@ et commit (`docs/regles/05`). Les chemins absents de la machine sont « conçus 
 
 | Banc | Question | Mesure | Décide |
 |------|----------|--------|--------|
-| `bench/eclairage-lumieres` (B-lum-2) | mode exact, arbre à 1 à 16 tirages, un ou deux niveaux, tirage uniforme (repère) ; 10 à 100 000 lumières ; ponctuelles et à surface | ms de carte par passe (construction, tirage, reconstruction), FLIP contre le mode de référence de `014`, stabilité (part qui scintille sur vue fixe), mémoire | `exact.max_lights`, `tree.samples_per_pixel`, `tree.shared_levels`, `tree.two_level`, poids de reconstruction, coût par forme |
+| `bench/eclairage-lumieres` (B-lum-2) | mode exact, arbre à 1 à 16 tirages, un ou deux niveaux, tirage uniforme (repère) ; 10 à 100 000 lumières ; ponctuelles et à surface ; filtre `atrous` (3 à 5 passes) contre `bilateral` (rayon 1 à 3) | ms de carte par passe (construction, tirage, reconstruction), FLIP contre le mode de référence de `014`, stabilité (part qui scintille sur vue fixe), mémoire | `exact.max_lights`, `tree.samples_per_pixel`, `tree.shared_levels`, `tree.two_level`, `resolve.filter`, `resolve.passes`, poids de reconstruction, coût par forme |
+| `bench/sous-surface` (B-sss) | 1 à 64 points par pixel ; pleine et demi-définition ; rayons de 1 mm à 1 m ; cire, marbre, jade, lait, feuille | ms de carte de `subsurface_scatter`, FLIP contre notre marche aléatoire sur le processeur (après `032`), énergie perdue au bord de `max_radius_px`, scintillement | `subsurface.samples`, `max_radius_px`, `half_resolution` |
 | `bench/matieres-commandes` (B-cmd, B-tuiles) | 10, 100, 1 000 matières ; 1 et 10 programmes ; tuiles de 8 à 64 ; ordre des pixels ; encodage par la carte | ms de processeur et de carte, occupation, lancements vides | `tile_px`, `pixel_order`, `dispatch_encoding` |
 | `bench/matieres-fusion` (B-fusion, B2) | `fused`, `split`, `tile_split` par clé | ms, octets par pixel, registres relevés par l'outil de la plateforme | `surface.path` par clé |
 | `bench/matieres-calibration` (B4) | sphères par famille, galerie d'OpenPBR, profils ; diffus Lambert, Chan, EON ; multi-diffusion ; fenêtre de portée | FLIP HDR contre notre intégrateur de référence, énergie perdue, stabilité | les formules (une fois pour le moteur), `window_exponent`, `half_precision` |
@@ -237,7 +257,19 @@ banc. Ce qui suit fixe ce qu'elle doit contenir.
 - Comparaison publiée : les chiffres de Moreau et al. 2019 et de Lin et Yuksel 2020 (§3.24) sont
   rapportés à côté des nôtres, avec leur machine ; aucun n'est présenté comme mesuré ici.
 - Sortie : `exact.max_lights` et `tree.samples_per_pixel` par appareil et par niveau, le coût par forme
-  de lumière (pour `lighting.cost.read`).
+  de lumière (pour `lighting.cost.read`), la ligne `resolve_filter` de la table et `resolve.passes`.
+- Filtres : `atrous` à 3, 4, 5 passes contre `bilateral` à rayon 1, 2, 3, à 1 et 2 tirages par pixel ;
+  même entrée, même vérité. Le gagnant est celui de plus faible FLIP à temps égal ; à FLIP égal (écart
+  sous le bruit de mesure), le plus rapide.
+
+**`bench/sous-surface` (B-sss).**
+- Scènes : sphères et statue de cire, de marbre, de jade, de lait ; une feuille à contre-jour (transmission).
+- Variantes : 1 à 64 points par pixel ; pleine et demi-définition ; `max_radius_px` de 32 à 256.
+- Vérité : notre marche aléatoire sur le processeur, sur la même géométrie (`fit_subsurface_profiles`
+  en mode scène).
+- Relevés : ms de carte, FLIP après l'agrandisseur de `032`, énergie perdue, part qui scintille.
+- Repère publié à côté, jamais mesuré ici : la diffusion séparable (Jimenez et al. 2015, sous 0,5 ms à
+  1080p sur leur machine).
 
 **`bench/matieres-commandes` (B-cmd, B-tuiles).**
 - Scène : 10⁴ instances de 100 maillages ; 10, 100, 1 000 matières ; 0, 1, 10 programmes de graphe.
@@ -254,8 +286,10 @@ banc. Ce qui suit fixe ce qu'elle doit contenir.
 - Sortie : la ligne `surface_path` par clé et par appareil.
 
 **`bench/matieres-calibration` (B4).**
-- Sphères : une par famille (diélectrique, métal, vernis, mouillé, anisotrope), rugosités de 0 à 1 par
-  dixièmes ; galerie d'OpenPBR ; galerie de profils.
+- Sphères : une par famille (diélectrique, métal, vernis, mouillé, anisotrope, film mince, sous-surface),
+  rugosités de 0 à 1 par dixièmes ; films de 0 à 3 µm sur diélectrique et sur métal ; galerie d'OpenPBR ;
+  galerie de profils.
+- Film mince : vérité spectrale du mode de référence (§3.20 ter) ; variantes `gaussian` et `table`.
 - Référence : notre intégrateur sur le processeur (quadrature `f64` des mêmes lobes sous une carte
   d'environnement et des lumières à surface), et, quand il existera, le rendu de référence du moteur
   (T-RND-18).

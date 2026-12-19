@@ -1,5 +1,4 @@
-//! The gate of the tool's registry for one surface (docs/design/commandes.md §3.9.2; amendment 82
-//! point 9): a local source of the registry (`Registry::open_local_source`) with the scopes of
+//! The gate of the tool's registry for one surface (docs/design/commandes.md §3.9.2; commandes.md §3.5.1): a local source of the registry (`Registry::open_local_source`) with the scopes of
 //! that surface, so that the gate of the registry judges every call of the surface — a call by
 //! name, each step of a batch, each line of a script — by its own scopes, and answers
 //! `needs_confirmation` for a class under confirmation. The registry has one way out for the

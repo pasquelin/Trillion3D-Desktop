@@ -313,7 +313,7 @@ pub struct TrackCommands {
     ranked_step: Option<TickIndex>,
     /// The number of the last pass of node S2 begun when the boundary began, read once per
     /// boundary (`ranks_of_step`): what its records keep, so that a boundary ranks after the
-    /// passes begun before it (docs/design/commandes.md, amendment 94 point 15).
+    /// passes begun before it (docs/design/commandes.md, §3.8.3).
     pass_seen: u64,
     /// The budget whose delay of `busy` the track published last: published again only when
     /// it changes.
@@ -336,7 +336,7 @@ pub struct TrackCommands {
     stop: StopWait,
     /// The changes of players dated for a group this world has still to apply, taken from the
     /// queue of the place of the track (`DatedChanges`), and those of its calls this world ends
-    /// (docs/design/commandes.md, amendment 37 point 26 (c), (d), (e)).
+    /// (docs/design/commandes.md, §5).
     #[cfg(feature = "paired-tracks")]
     dated_changes: DatedChangeTables,
     /// The calls whose handler held its answer (`CallSite::hold_answer`), each in its place until
@@ -346,7 +346,7 @@ pub struct TrackCommands {
 }
 
 /// The receipt of a call whose handler held its answer (`CallSite::hold_answer`;
-/// docs/design/commandes.md, amendment 38 point 2): the call and the place of the table of the
+/// docs/design/commandes.md, §3.7.1): the call and the place of the table of the
 /// answers held of its track. Given back to `TrackCommands::answer_held`, once. Holds no
 /// pointer: a holder keeps it where it likes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -404,7 +404,7 @@ pub(crate) enum HeldPlace {
 
 /// The answers held of a track: a place per answer its opener asked, each free, taken by the
 /// handler of a call not over yet, or holding the envelope of a call held until its end
-/// (docs/design/commandes.md, amendment 38 point 2 (b)). Reserved at the opening, never grown.
+/// (docs/design/commandes.md, §3.7.1). Reserved at the opening, never grown.
 pub(crate) struct HeldAnswers {
     places: Box<[HeldPlace]>,
     /// The free places, a stack made full at the opening, never grown: a place is taken and
@@ -843,8 +843,7 @@ impl TrackCommands {
     }
 
     /// The step of the nearest game action waiting for its date, when every action waiting is
-    /// dated by a step: what a track may sleep until (`docs/design/commandes.md` amendment
-    /// 118). None when no action waits, or when one is dated by an instant, whose step only its
+    /// dated by a step: what a track may sleep until (`docs/design/commandes.md` §3.7.1). None when no action waits, or when one is dated by an instant, whose step only its
     /// time base says, or by nothing, which only a walk judges. Kept as the table changes: one
     /// comparison, no walk.
     pub fn next_dated_step(&self) -> Option<TickIndex> {
@@ -922,7 +921,7 @@ impl TrackCommands {
     }
 
     /// A call of a change of players the hook dated for a group, with the receipt of its deposit
-    /// (docs/design/commandes.md, amendment 37 point 26 (b)): what the boundary does for a job
+    /// (docs/design/commandes.md, §5): what the boundary does for a job
     /// started at the boundary. The call is handed over to an envelope that keeps its arguments
     /// and its result and waits in the table of the calls held, for its end when its change
     /// applies in this world; the envelope given back goes out `pending`, marked that its answer
@@ -1039,7 +1038,7 @@ impl TrackCommands {
     }
 
     /// Gives the answer of the call `held` names, held by its handler (`CallSite::hold_answer`;
-    /// docs/design/commandes.md, amendments 38 point 2 (c) and 40 point 1): called by the holder
+    /// docs/design/commandes.md, §3.7.1): called by the holder
     /// of the boundary of this track on node 1, at the step `tick` (in a lot without a step, the
     /// step still to open), at the rank of an end of a job applied: after the commands its
     /// systems sent, before the calls of the surfaces. A done or unchanged end writes its values
@@ -1236,7 +1235,7 @@ pub struct BoundaryInput<'w> {
     /// for a track alone.
     pub hook: Option<&'w mut dyn BoundaryHook>,
     /// What the holder of the boundary lends the handlers of the calls of the surfaces of the
-    /// track, for the boundary (docs/design/commandes.md, amendment 38 point 1): they reach it
+    /// track, for the boundary (docs/design/commandes.md, §3.7.1): they reach it
     /// by `ControlCtx::owner_state` and `ObserveCtx::owner_state`, knowing its type. This crate
     /// does not know the type, never reads it, never keeps it. `None` for a holder that lends
     /// nothing.
@@ -1273,7 +1272,7 @@ pub struct BoundaryReport {
     /// Whether the boundary left work its track takes up at once (calls cut by the budget or run
     /// again, the stop that waits for reads, a read of the queue bounded by the tables, room
     /// come for the answers that wait): what it asks a lot of its track for, which a holder of a
-    /// track with its own wake, never woken by its own boundary, reads here (amendment 88).
+    /// track with its own wake, never woken by its own boundary, reads here (commandes.md §3.5.1).
     /// Always false in the report of a pass of node S2, which asks through its own mark.
     pub goes_on: bool,
 }
@@ -1287,7 +1286,7 @@ pub struct ReadReport {
     pub left: u32,
     /// Whether node 2 left work its track takes up at once (reads left, room come for the answers
     /// it set aside for want of room): what it asks a lot of its track for, which a holder of a
-    /// track with its own wake, never woken by its own node 2, reads here (amendment 88).
+    /// track with its own wake, never woken by its own node 2, reads here (commandes.md §3.5.1).
     pub goes_on: bool,
 }
 
@@ -1319,8 +1318,7 @@ impl Registry {
     }
 
     /// `open_track`, with `held_places` places for the answers its handlers hold
-    /// (`CallSite::hold_answer`; docs/design/commandes.md, amendments 38 point 2 (b) and 40 point
-    /// 1): as many as the opener needs (the loop asks its own count), reserved now with as many
+    /// (`CallSite::hold_answer`; docs/design/commandes.md, §3.7.1): as many as the opener needs (the loop asks its own count), reserved now with as many
     /// places more in the table of the answers that wait for room, whatever the options of the
     /// crate. The registry does not know why.
     pub fn open_track_holding(
@@ -1330,8 +1328,7 @@ impl Registry {
         held_places: usize,
     ) -> Result<TrackCommands, CommandError> {
         limits.checked()?;
-        // A track with its own wake opens again on its holder's thread only (amendment 82
-        // point 14).
+        // A track with its own wake opens again on its holder's thread only (commandes.md §3.5.1).
         self.check_holder(track)?;
         // The live value, converted and judged at each opening: 0 is refused with its range,
         // never raised to one place. It makes the inbound queue at the first opening of the
@@ -1466,8 +1463,7 @@ impl Registry {
         if !(is_open(state) && self.close_state(inbound, state)) {
             return false;
         }
-        // The calls still in its queue answer that it closed (`commandes.md` amendment 43 point
-        // 41 (b)).
+        // The calls still in its queue answer that it closed (`commandes.md` §3.9.2).
         self.answer_left(inbound, &crate::gate::track_closed(track));
         self.closed_main_wakes_the_service(track);
         true
@@ -1558,7 +1554,7 @@ impl Registry {
         // The table of the track, its queue and its ends, only in its own generation: closed now,
         // or closed before in it (the calls refused at the removal, `close_track_of`); a track
         // born at the place since keeps its own. The calls still in its queue answer that it
-        // closed (`commandes.md` amendment 43 point 41 (b)).
+        // closed (`commandes.md` §3.9.2).
         let inbound = self.close_in_generation(track, generation);
         if let Some(inbound) = inbound {
             #[cfg(test)]
@@ -1588,7 +1584,7 @@ impl Registry {
         }
         // The calls held for the end of a change of players dated for a group: refused
         // `command.cancelled`, their track closed or replaced (docs/design/commandes.md,
-        // amendment 37 point 28); the change, deposited, is never taken back.
+        // §5); the change, deposited, is never taken back.
         #[cfg(feature = "paired-tracks")]
         if !dated_changes.held.is_empty() {
             let replaced = held_change_cancelled();
@@ -1597,7 +1593,7 @@ impl Registry {
             }
         }
         // The answers held by its handlers: refused `command.cancelled`, their track closed or
-        // replaced before their holder gave them (docs/design/commandes.md, amendment 38 point 2
+        // replaced before their holder gave them (docs/design/commandes.md, §3.7.1
         // (d)); what the call did is not undone.
         if held_answers.holding() > 0 {
             let replaced = held_answer_cancelled();
@@ -1609,8 +1605,7 @@ impl Registry {
     }
 
     /// The main track of a host whose program holds it closed: the service is woken, whose next
-    /// lot releases a stop held in its place (`release_stop_without_main_track`, amendment 82
-    /// point 15b), after every call of the track answered. Nothing for any other track or host.
+    /// lot releases a stop held in its place (`release_stop_without_main_track`, commandes.md §3.5.1), after every call of the track answered. Nothing for any other track or host.
     fn closed_main_wakes_the_service(&self, track: TrackId) {
         if track == TrackId::MAIN && self.main_held_by_program().is_some() {
             self.wake_service();
@@ -2219,8 +2214,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         },
     );
     // A track with its own wake hands its global calls to node S2, which its thread does not
-    // run: it wakes the service, through the mark of the global work, never lost (amendment 82
-    // point 15). A track without one: its thread runs node S2 itself.
+    // run: it wakes the service, through the mark of the global work, never lost (commandes.md §3.5.1). A track without one: its thread runs node S2 itself.
     if report.global > 0 && inbound.own_waker.get().is_some() {
         registry.wake_service();
     }
@@ -2403,8 +2397,7 @@ fn play_actions(
 
 /// Applies the changes of players dated for a group whose step came, at `tick`, in the order
 /// `(at, call)`, sorted in place without allocation: the same order in every world and on every
-/// machine, whatever the order the deposits came in (docs/design/commandes.md, amendment 37 point
-/// 26 (c), (d)). Each passes by the one function of a change of players, as alone; its place is
+/// machine, whatever the order the deposits came in (docs/design/commandes.md, §5). Each passes by the one function of a change of players, as alone; its place is
 /// given back, the hook of the world told what it did here, and the world that answers its call
 /// ends that call. A change that came after its step applies at the first step opened, late.
 /// Nothing when no change waits: one test of an empty table. The calls it ended.
@@ -3323,14 +3316,14 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     registry.global_pass_begins();
     // The stop of the host held when the main track is closed, released here, once the mark of
     // the global work is down: a gate that deposits it after this read finds the mark down and
-    // wakes the service again (amendment 82 point 15b, amendment 88).
+    // wakes the service again (commandes.md §3.5.1).
     registry.release_stop_without_main_track();
     // The waits of an end gone without the registry at hand: their modules told first.
     registry.end_owed_endings();
     // The jobs whose operation of storage ended go on: a service of the lot, never a frame.
     registry.service_storage();
     // The answers and the progress of the providers outside the host: one atomic read when
-    // none came (docs/design/commandes.md, amendment 87 point B6).
+    // none came (docs/design/commandes.md, §3.14.1).
     #[cfg(feature = "federation")]
     registry.service_providers();
     // `confirmation.max_pending` changed: the table takes its size here, off the frame;
@@ -3940,7 +3933,7 @@ impl<'w> ServicePass<'w> {
     /// its entry in the record with the number of the pass, `command.applied`, counted. A
     /// prepared command whose job started is applied at its preparation, not again at its
     /// end: its end, a continuation of that call, enters the record alone, never counted nor
-    /// said as a call (docs/design/commandes.md, amendment 94 point 6 (f)).
+    /// said as a call (docs/design/commandes.md, §3.8.3).
     fn applied(&mut self, envelope: &mut Envelope) {
         let again = core::mem::replace(&mut envelope.recorded, true);
         if again && envelope.kind != CallKind::JobEnd {
@@ -4449,7 +4442,7 @@ pub trait SentCommandSink {
         self.registry().find_decl(decl)
     }
     /// The registry, with what the holder of the boundary lends the handlers of the commands
-    /// the systems sent (docs/design/commandes.md, amendment 38 point 1), borrowed together: a
+    /// the systems sent (docs/design/commandes.md, §3.7.1), borrowed together: a
     /// `control` handler reaches it by `ControlCtx::owner_state`. Nothing lent by default.
     fn registry_and_owner_state(
         &mut self,

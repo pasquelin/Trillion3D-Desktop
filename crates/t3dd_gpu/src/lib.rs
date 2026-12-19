@@ -98,22 +98,25 @@ mod watch;
 
 pub use backend::objects::{EpochHold, GrowthRefusal, NativeTableReading, ServiceNote};
 pub use backend::{
-    ATTACHMENT_WITHOUT_TARGET_USE, BackendOptions, BatchKind, BatchList, COPY_ACROSS_FORMATS,
-    COPY_OVERLAPPING, COPY_WITHOUT_DESTINATION_USE, COPY_WITHOUT_SOURCE_USE, ChainImage,
-    CopiedOutput, CreateRequest, DECLARED_WAITS, DeclaredPass, DeclaredUse, DeclaredView,
-    DeclaredWait, DeviceBackend, DeviceOptions, DeviceSurfaceBackend, DisplayLinkBackend,
-    DisplayLinkDesc, DisplayLinkSink, EncodeReport, EntryPlaces, FinalPath, FinalStep, Footprint,
-    FrameRateRange, GpuBackend, HdrMetadata, HeadCuts, KeptBatch, KeptEntry, KeptStale, LinkUpdate,
+    ARGUMENTS_OFF_THEIR_WORD, ARGUMENTS_WITHOUT_INDIRECT, ATTACHMENT_WITHOUT_TARGET_USE,
+    BackendOptions, BatchKind, BatchList, COMPUTE_PIPELINE_OUTSIDE_ITS_PASS, COPY_ACROSS_FORMATS,
+    COPY_INSIDE_RENDER_PASS, COPY_OVERLAPPING, COPY_WITHOUT_DESTINATION_USE,
+    COPY_WITHOUT_SOURCE_USE, ChainImage, CopiedOutput, CreateRequest, DECLARED_ACCESSES_TABLE,
+    DECLARED_WAITS, DRAW_WITHOUT_PIPELINE, DeclaredPass, DeclaredUse, DeclaredView, DeclaredWait,
+    DeviceBackend, DeviceOptions, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,
+    DisplayLinkSink, EncodeReport, EntryPlaces, FinalPath, FinalStep, Footprint, FrameRateRange,
+    GpuBackend, HdrMetadata, HeadCuts, INDIRECT_ALIGN, KeptBatch, KeptEntry, KeptStale, LinkUpdate,
     MemoryReading, NativeBatch, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet,
-    OUTSIDE_ITS_RESOURCE, ObjectBackend, OutputLastWrite, PASS_COMMAND_REFUSED, PresentMode,
-    PresentModes, PresentedKind, PresentedTime, READ_OF_ANOTHER_FORMAT, ReadRingId, Realization,
+    OUTSIDE_ITS_RESOURCE, ObjectBackend, OutputLastWrite, PASS_COMMAND_REFUSED,
+    PIPELINE_ON_ANOTHER_OBJECT, PresentMode, PresentModes, PresentedKind, PresentedTime,
+    READ_OF_ANOTHER_FORMAT, RENDER_PIPELINE_OUTSIDE_ITS_PASS, ReadRingId, Realization,
     RegionOutcome, Released, ResourceDesc, RuntimeConstraints, RuntimeImages,
-    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SlotRead, SubmitBackend,
-    SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking,
-    SurfaceTarget, SurfaceWindow, TargetTime, WaitOutcome, WindowKind, check_apart,
-    check_copy_destination, check_copy_source, check_fill, check_inside, check_rows_hold,
-    check_rows_steps, faulty_command, misused_command, presented_history, presented_window,
-    push_presented_time,
+    SKIPPED_CUT_INSIDE_RENDER_PASS, SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand,
+    SlotRead, SubmitBackend, SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc,
+    SurfaceFormat, SurfaceMaking, SurfaceTarget, SurfaceWindow, TargetTime, WaitOutcome,
+    WindowKind, check_apart, check_copy_destination, check_copy_source, check_fill, check_inside,
+    check_rows_hold, check_rows_steps, cut_holds_draws, faulty_command, misused_command,
+    presented_history, presented_window, push_presented_time,
 };
 pub use binding::{
     SamplerAddress, SamplerDesc, SamplerFilter, SamplerId, ViewDesc, ViewId, ViewResource,
@@ -162,6 +165,7 @@ pub use pipeline::desc::{
     TargetShape, VerifiedPackage,
 };
 pub use pipeline::key::{DynamicStates, PipelineKey};
+pub use pipeline::shape_list::{SHAPE_PIPELINES_DEPOT, ShapePipelines, ShapeReleased};
 pub use pipeline::state::{PipelineCountsReading, PipelineEnds, PipelineState};
 pub use queue::timeline::TimelinePoint;
 pub use queue::{QueueMap, QueueRole, QueueService};
@@ -196,17 +200,20 @@ pub use settings::watch::{
 pub use submit::{BackgroundState, BackgroundSubmit, BackgroundTicket, SubmitTask};
 pub use surface::{DisplayLinkControl, GpuSurface, MainThreadToken, PresentTicket, SurfaceImage};
 pub use system::{AdapterChange, AdapterChoice, GpuSystem};
+// The hash a package of shaders is known by, which a realization gives
+// `VerifiedPackage::from_proof` (spec `331-carte-graphique-metal-dessin-et-calcul` point 3).
+pub use t3dd_collections::ContentHash;
 pub use t3dd_gpu_words::{
     BlendFactor, BlendOp, BlendState, BlendTerm, PathSet, PrimitiveKind, WRITE_ALL, WRITE_ALPHA,
     WRITE_BLUE, WRITE_GREEN, WRITE_RED,
 };
 pub use tape::cut::{
-    AccessMask, Layout, PassKinds, StageMask, SubresourceRange, SyncCut, read_cuts,
+    AccessMask, DECLARED_READS, Layout, PassKinds, StageMask, SubresourceRange, SyncCut, read_cuts,
 };
 pub use tape::format::{
     AccelBuild, BufferCopy, BufferRange, BufferRef, BufferTexels, CHANNELS, ColorAttachment,
-    CommandWords, CopyKind, DepthAttachment, DrawArgs, EXTENT_AXES, FILL_ALIGN, GROUP_AXES,
-    HandleKind, HandleWord, IndirectBatch, LoadAction, Opcode, PLACE_FIELDS, ReadKind,
+    CommandWords, CopyKind, DRAW_ARGS_BYTES, DepthAttachment, DrawArgs, EXTENT_AXES, FILL_ALIGN,
+    GROUP_AXES, HandleKind, HandleWord, IndirectBatch, LoadAction, Opcode, PLACE_FIELDS, ReadKind,
     RenderCounts, RenderPassDesc, StoreAction, TextureCopy, TextureRegion, TimingLabel,
     places_overlap, ranges_overlap,
 };

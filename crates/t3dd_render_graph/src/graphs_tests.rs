@@ -270,7 +270,7 @@ pub(crate) struct Opened {
     pub(crate) graphs: RenderGraphs,
     pub(crate) id: RenderOutputId,
     pub(crate) log: Log,
-    compiler: GraphCompiler,
+    pub(crate) compiler: GraphCompiler,
     // Dropped last: the device outlives the outputs that hold its objects.
     pub(crate) device: Arc<GpuDevice>,
     pub(crate) scheduler: Scheduler,
@@ -330,7 +330,7 @@ impl Opened {
     }
 
     /// Another output `name` of 16 by 16 on the same device, its nodes saying into the log.
-    fn open(&mut self, name: &str) -> RenderOutputId {
+    pub(crate) fn open(&mut self, name: &str) -> RenderOutputId {
         open(&mut self.graphs, &self.device, name, WINDOW, &self.log)
     }
 

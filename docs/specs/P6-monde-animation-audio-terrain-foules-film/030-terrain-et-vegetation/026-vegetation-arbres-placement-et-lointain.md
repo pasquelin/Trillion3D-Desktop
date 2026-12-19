@@ -81,7 +81,7 @@ aucun script (D9).
 | filtres | pente, altitude, poids d'une matière du sol, distance à une spline ou à un objet, bruit du monde, volume d'exclusion, trou |
 | opérations | densité par courbe, loi d'échelle, rotation, alignement sur la normale, inclinaison |
 | choix | espèce par poids ; variante |
-| sortie | ensemble de plantes (avec ou sans collision) |
+| sortie | ensemble de plantes (avec ou sans collision) ; **ensemble d'objets** (bâtiments, rochers, accessoires : assets de scène quelconques, ci-dessous) |
 
 **Le disque de Poisson par priorités tirées.** Chaque point candidat d'une grille jitterée reçoit une priorité tirée de Philox
 (graine, cellule, règle, rang). Un point est rejeté si un autre point, plus prioritaire, est à moins du rayon de la règle ;
@@ -109,6 +109,26 @@ décodées exactes (§3.14) ; une plante qui a l'autorité (`collides`) est le m
 terrain procédurales en couches, avec limites, filtres, modificateurs et zone de mélange. **Notre voie** : le graphe ne
 produit jamais le relief ni la matière du sol ; il produit des ensembles de points. La durée de vie de ces brevets n'est pas
 vérifiée : ils vont au conseil (partie 029, §13.2).
+
+**Les objets quelconques : qui les pose.** Un monde ouvert pose aussi des bâtiments, des rochers, des clôtures et
+des accessoires par règles (le PCG d'Unreal le fait : un nœud qui fait naître maillages et acteurs, génération à
+l'exécution autour de sources, https://dev.epicgames.com/documentation/unreal-engine/using-pcg-generation-modes-in-unreal-engine ;
+module de la bibliothèque Biome Core, https://dev.epicgames.com/documentation/unreal-engine/procedural-content-generation-pcg-biome-core-and-sample-plugins-reference-guide-in-unreal-engine).
+**Le partage** (EX-19 : un seul système de placement) :
+
+| Ce qui est fait | Qui le fait |
+|---|---|
+| le graphe, ses nœuds, l'exécuteur lourd et léger, la sortie « ensemble d'objets » | **ce design** (`t3dd_vegetation`, lot `terrain-vegetation-placement`) |
+| la fiche d'objet posé (`ObjectPlacement` : asset, placement relatif à la cellule, rang, graine, emprise, drapeau `interactive`) | **ce design** ; rangée dans la sorte cuite `vegetation_cell` (règle lourde) ou rendue à l'arrivée (règle légère) |
+| l'emprise d'un objet comme volume d'exclusion pour les plantes de la même cellule | **ce design** : les sorties d'objets passent avant celles de plantes, dans l'ordre déclaré ; le filtre « distance à un objet » les lit |
+| la naissance des objets : entité de scène (`interactive`), ou instance de `014` sans entité (décor immobile) ; leur sauvegarde dans l'écart de cellule | **spec et design « monde ouvert »** (P6, `t3dd_world`, DEC-360), **pas encore écrits** : renvoi suivi par la demande `R-TV-20` (partie 029, §13.3 bis) |
+
+**Gain face à Unreal.** Un objet de décor immobile n'est pas une entité : il devient une instance de `014`, sans coût
+par objet sur le processeur (comme une plante, §3.38). Les fiches sont déterministes par cellule (même règle de priorités
+tirées) : un voisin rechargé ne déplace aucun bâtiment (`neighbor_rebuild_moves_nothing`). Essai à écrire :
+`object_outputs_exclude_plants`. **Repli tant que « monde ouvert » n'existe pas** : la commande `vegetation.rule.run`
+rend les fiches d'objets dans son rapport ; l'éditeur les pose comme entités de scène par les commandes de `scene`
+(une transaction). Rien ne naît en jeu par ce repli.
 
 **L'éclaircissement** : chaque plante porte un seuil tiré de Philox ; le réglage `vegetation.density_scale` (par niveau de
 rendu) garde les plantes dont le seuil est sous la valeur. Les gardées à 0,5 sont un sous-ensemble des gardées à 0,8 :

@@ -2,7 +2,8 @@
 //! idle, it costs nothing per image: its point of service runs only when it is asked (a package
 //! asked, a work of the background ended, the end of a creation, a gate closed too long). **The
 //! ends of the creations** wake it: the layer puts each in its ring and asks its point of service
-//! (`GpuDevice::watch_pipeline_ends_for`, `gpu.md` amendment 78 line 1), which reads only the
+//! (`GpuDevice::watch_pipeline_ends_for`, row 1 of
+//! `010-carte-graphique/010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md`), which reads only the
 //! creations that ended, never the others; nothing is read by a period.
 //!
 //! **Its state** lives in the world (`ShaderState`): the system, the table of the variants the
@@ -36,6 +37,7 @@ use t3dd_shader_package::{HashPart, HashedPart, PACKAGE_EXTENSION, PackageBytes,
 
 use crate::error::ShaderError;
 use crate::known::Drained;
+use crate::loading::ShaderLoading;
 use crate::recipe::PackageId;
 use crate::settings::{HostRules, SETTING_SETS, ShaderSettings};
 use crate::system::{
@@ -210,6 +212,10 @@ impl ModuleDefinition for ShaderModule {
         declared.resources(&SHADER_RESOURCES);
         declared.commands(&crate::commands::SET);
         let _ = declared.memory_account(ACCOUNT)?;
+        // The lists of the pipelines of the compiled shapes, handed by the render graph through
+        // the window of loading (core decision 090, row 5 (b):
+        // `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/088-la-fenetre-de-chargement-de-la-facade-toolruns-et-programs.md`).
+        declared.loading_depot_takes(t3dd_gpu::SHAPE_PIPELINES_DEPOT);
         Ok(declared)
     }
 
@@ -247,7 +253,14 @@ impl ModuleDefinition for ShaderModule {
             asked.push_back(Asked::load(PathBuf::from(dir)));
         }
         let pacing = Pacing::new(&settings);
+        let opener = context.opener();
+        let loading = ShaderLoading::new(
+            opener.loading_hold()?,
+            opener.loading_watch(),
+            opener.loading_depot_intake(t3dd_gpu::SHAPE_PIPELINES_DEPOT)?,
+        );
         Ok(Box::new(Prepared {
+            loading,
             state: ShaderState {
                 system,
                 idle_table: table.clone(),
@@ -280,6 +293,7 @@ impl ModuleDefinition for ShaderModule {
 
 /// The module prepared: its state, placed in the world at its installation.
 struct Prepared {
+    loading: ShaderLoading,
     state: ShaderState,
     opener: ModuleOpener,
     clock: MonotonicClock,
@@ -308,6 +322,7 @@ impl PreparedModule for Prepared {
         // creations watched.
         self.opener.request_service();
         Ok(Box::new(Running {
+            loading: self.loading,
             opener: self.opener,
             emitters: self.emitters,
             clock: self.clock,
@@ -559,6 +574,8 @@ impl<T: Copy + PartialEq> Pacing<T> {
 
 /// The module running.
 struct Running {
+    /// Its part in the window of loading: its hold, the shapes the render graph hands it.
+    loading: ShaderLoading,
     /// Held for the life of the module: its works are posted through it.
     opener: ModuleOpener,
     emitters: Emitters,
@@ -960,6 +977,13 @@ impl Running {
         reread
     }
 
+    /// The packages asked and not read yet, the one being read or hashed included: what the
+    /// window of loading waits for besides the gate (core decision 090, row 5 (b) (i)).
+    fn readings(&self, state: &ShaderState) -> u32 {
+        let in_flight = self.pacing.reading.is_some() || self.hashing.is_some();
+        t3dd_base::saturated_u32(state.asked.len()).saturating_add(u32::from(in_flight))
+    }
+
     /// Whether the layer gave pipelines back since the last point of service: what a fallback
     /// forgotten and held, or a creation that waits for a place, waits for.
     fn take_given_back(&self) -> bool {
@@ -1093,9 +1117,15 @@ impl RunningModule for Running {
         // A giving back is tried again only for a device served: without one, nothing gives back.
         let served = device.is_some();
         if let Some(device) = device {
-            // The end of the loading is the layer's (amendment 78 line 3): read, never held apart.
+            // The end of the loading is the layer's (row 3 of
+            // `010-carte-graphique/010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md`): read, never held apart.
             state.system.follow_loading(&device);
             state.system.serve_device(device.id());
+            // The shapes compiled or let go since: admitted once the end of the loading is
+            // followed, so that a shape taken after it never enters the gate; before the ends are
+            // read, so that a pipeline of a shape still pending during the loading enters it.
+            // Without a device they wait in the depot, whose places are bounded.
+            self.loading.take_shapes(&mut state.system);
             let reread = self.take_ends(&device);
             if self.take_given_back() {
                 state.system.note_given_back();
@@ -1120,6 +1150,7 @@ impl RunningModule for Running {
             .pacing
             .end_of_service(now, closed, served && state.system.give_back_due());
         self.say_preparation(&state);
+        self.loading.after(&gate, self.readings(&state));
         if let Some(late_ms) = late {
             // Its fourth word names a table of the pipelines of the layer full.
             let _ = self.emitters.late.emit([
@@ -1324,4 +1355,4 @@ impl BackgroundWork for TableWork {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

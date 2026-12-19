@@ -196,7 +196,8 @@ pub(crate) struct PipelineTable {
     entries: Mutex<Vec<Option<PipelineEntry>>>,
     /// The counters of C-3.
     pub(crate) counts: PipelineCounts,
-    /// Whether the host said the loading ended (`mark_loading_done`).
+    /// Whether the module `gpu`, at the first closing of the window of loading, said the
+    /// loading ended (`mark_loading_done`).
     pub(crate) loading_done: AtomicBool,
 }
 

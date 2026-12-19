@@ -35,8 +35,8 @@ descriptions = ["t3dd_reflect/descriptions"]
 # `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds it
 # (docs/regles/07-conventions-rust.md).
 test-support = []
-# The federation of the providers outside the host (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md, amendment 87 point
-# B10): the option of the registry of commands, the settings `command.provider.*` and the
+# The federation of the providers outside the host (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.14.1):
+# the option of the registry of commands, the settings `command.provider.*` and the
 # commands `command.provider.*` (`t3dd_command::FEDERATION_SET`). Taken by the editor; a shipped
 # game does not take it.
 federation = ["t3dd_command/federation"]

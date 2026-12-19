@@ -2509,7 +2509,7 @@ fn events_with(values: &str) -> EventSettings {
 /// `event.max_source_subscriptions` derives from `event.max_subscriptions` divided by
 /// `event.source_subscriptions_divisor` (4, a quarter), at least one: a project that lowers the places of a topic alone is admitted, its bound per connection
 /// following; a bound per connection written above the places of a topic is refused, the set
-/// left at values that hold the rule (docs/design/commandes.md, amendment 79 point 7). Fault
+/// left at values that hold the rule (docs/design/commandes.md, §3.7.3). Fault
 /// posed: a fixed default of 16 → `event.max_subscriptions = 8` alone refused, back to 64.
 #[test]
 fn the_bound_of_a_connection_follows_the_places_of_a_topic() {
@@ -2555,7 +2555,7 @@ fn the_bound_of_a_connection_follows_the_places_of_a_topic() {
 /// a dry run, are admitted: the check of `event.*` sees the bound per connection its rule gives on
 /// the value tried (2), not the one in force (16, of 64). A bound per connection written above
 /// them is refused, the line and its message naming both settings (docs/design/commandes.md,
-/// amendment 79 point 7). Fault posed: a dry run that checks the running derived default →
+/// §3.7.3). Fault posed: a dry run that checks the running derived default →
 /// `event.max_subscriptions = 8` refused, `setting.invalid_combination`.
 #[test]
 fn the_places_of_a_topic_lowered_alone_are_written() {

@@ -1,5 +1,5 @@
 //! The result of a tool from the envelope of its command (docs/design/commandes.md §3.12.2,
-//! §3.9.4, amendments 26 to 30): `structuredContent` is the envelope; a text block copies it
+//! §3.9.4, §3.12.2): `structuredContent` is the envelope; a text block copies it
 //! for a client that does not read it, each text that comes from data between the bounds
 //! `«untrusted:…»`, which no text can close (its own `«` and `»` are written otherwise); a
 //! failed command is `isError`. A text the schema of the command called does not describe is
@@ -233,7 +233,7 @@ impl Serialize for Details<'_> {
 
 /// Whether `schema` describes a text of the engine: a text, or one of a set, that it does not
 /// mark `x-t3dd-untrusted`. Any other text, one the schema does not describe included, comes
-/// from data (amendment 30, point 1): the schemas of the engine close their objects.
+/// from data (commandes.md §3.12.2): the schemas of the engine close their objects.
 fn trusted_text(schema: &Value) -> bool {
     schema[UNTRUSTED_MARK] != true
         && (schema["type"] == "string"

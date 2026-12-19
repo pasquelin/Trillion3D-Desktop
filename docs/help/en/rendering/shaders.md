@@ -39,6 +39,24 @@ module `gpu`.
   then only declares its recipes: it creates nothing (`shader.package.load` creates no pipeline);
   only `shader.prepare.run` queues an inventory then, outside the gate.
 
+## The end of the loading
+
+The module holds the window of loading of the engine (see *Holding the window of loading* in
+`engine-core/modules.md`). While a window is open, it says it done only when every package it was
+asked to read is read and its inventory asked, when the render graph said the window done before
+it, and when its gate waits for no creation. `engine.loading.status` shows its count meanwhile:
+the creations of the gate not ended, plus the packages still read. The window closed, the module
+`gpu` tells its device the loading ended; the module `shader` follows it at its next service
+point, and from then on creates nothing but what `shader.after_load.policy` allows.
+
+The render graph hands the module the pipelines of each compiled shape through the depot
+`render.shape_pipelines`: each shape becomes an owner of its pipelines (a pipeline still pending
+during the loading enters the gate), and a shape let go releases them. A shape that names a
+pipeline the module did not make (`shader.unknown_pipeline`), or a device the module does not
+serve (`shader.no_device`), admits nothing and holds nothing of the window. `shader.status`
+counts these refusals (`shapes_refused`) and gives the code of the last one
+(`last_shape_refusal`, absent before the first).
+
 ## The words
 
 - **Recipe**: a family of pipelines, declared by a package: its axes, its fixed state, the shape
@@ -55,7 +73,7 @@ module `gpu`.
 
 | Command | What it does |
 |---------|--------------|
-| `shader.status` | packages, recipes, pipelines by quality (`specialized`, `branching`, `neutral`) and by need (`for_load`, `ahead`, `reconfigure`, `on_demand`), the gate, whether creations wait for a place in the table of the pipelines of the layer (`awaits_room`) and the entries of the gate failed because nothing could free one (`failed_for_room`), the policies, the paths blocked (the end of the loading among them, until the host calls `mark_loading_done`) |
+| `shader.status` | packages, recipes, pipelines by quality (`specialized`, `branching`, `neutral`) and by need (`for_load`, `ahead`, `reconfigure`, `on_demand`), the gate, whether creations wait for a place in the table of the pipelines of the layer (`awaits_room`) and the entries of the gate failed because nothing could free one (`failed_for_room`), the shapes of the render graph refused at their admission (`shapes_refused`) and the code of the last refusal (`last_shape_refusal`), the policies, the paths blocked |
 | `shader.pipeline.list` | each pipeline as only this module knows it (recipe, values, quality, need, owners), in the order they were made, a page at a time (`cursor`, `limit`; `next_cursor` 0 at the end); the cursor is the number of a creation, so a package unloaded between two pages makes no entry skipped or repeated; its native state is at `gpu.pipeline.list` |
 | `shader.pipeline.get` | one pipeline: the description the module filled (sort, stages and entry points, constants, pushed bytes, fixed state, the stencil and the blending of each target written included, each part said by a word of its own), and its state, targets (formats by name, at their ranks), reflection (the fields of the indices it reads, the layouts it reads by index) and fallbacks, read from the layer at the answer |
 | `shader.recipe.list`, `shader.recipe.get` | the recipes, their axes; one recipe with its pipelines and each variant's statistics (its entry of the inventory and what was measured there, its pipeline, its state, how long its creation took here) |
@@ -123,8 +141,6 @@ full table of the pipelines of the layer). Each is said at a point of service of
   number of the device in the module `gpu`, as `gpu.status` says it) names that device, any other
   is refused (`shader.no_device`); the gate and the table of another device wait for nothing and
   hold nothing.
-- The end of the loading is the layer's (`GpuDevice::mark_loading_done`, said by the host): until
-  the host says it, the module stays in its loading.
 - `shader.package.dir` empty reads nothing at the opening, and `shader.package.load` takes a path
   of the system, until a module is given the folder of its project.
 - `shader.prepare.in_flight` empty is `shader.prepare.in_flight_per_core` (2) times the allowed

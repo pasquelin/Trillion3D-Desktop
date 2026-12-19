@@ -1582,7 +1582,7 @@ mod set {
     }
 
     /// The plan of a command of control: judged at node 2, where the cell is not lent
-    /// (`commandes.md` amendment 111 point 1); what the call would do, without a promise: the
+    /// (`commandes.md` §3.7.1); what the call would do, without a promise: the
     /// boundary judges it on the state of the track then.
     fn control_plan(would: &str) -> Plan {
         Plan {

@@ -13,6 +13,7 @@
 
 mod life;
 pub(crate) mod load;
+pub(crate) mod loading;
 mod system;
 
 use std::path::{Path, PathBuf};
@@ -34,7 +35,7 @@ const NO_PACKAGE: &str = "skipped: no sealed test shaders (run cargo xtask call 
 struct TestShaders {
     table: Vec<u8>,
     signature: [u8; SIGNATURE_BYTES],
-    /// Per artifact of the table: its name (`triangle`, `depth_pair`, `write_args`) and its bytes.
+    /// Per artifact of the table: its name and its bytes.
     artifacts: Vec<(String, Vec<u8>)>,
 }
 
@@ -69,7 +70,7 @@ impl TestShaders {
             panic!("the table of {folder:?} cannot be read");
         };
         let mut artifacts: Vec<Option<(String, Vec<u8>)>> = vec![None; hashes.len()];
-        for name in ["depth_pair", "triangle", "write_args"] {
+        for name in ["depth_pair", "read_texels", "triangle", "write_args"] {
             let bytes = read(&format!("{name}.metallib"));
             let hash = ContentHash::of(&bytes);
             let Some(rank) = hashes.iter().position(|listed| *listed == hash) else {

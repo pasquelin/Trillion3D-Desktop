@@ -8,7 +8,11 @@
 - [x] [`frame-L7`](P1-coeur-du-moteur/092-boucle-d-image-piste-principale-et-rejeu) — piste principale, rejeu exact, C-2 des transitions — fusionné le 2026-12-18
 - [x] [`frame-publication-sans-allocation`](P1-coeur-du-moteur/341-boucle-d-image-publication-sans-allocation) — zéro allocation pendant l'image sous naissances et morts — fusionné le 2026-12-18
 - [ ] [`ecs-vidage-sans-colonnes`](P1-coeur-du-moteur/059-monde-vidage-sans-reparcours) — le vidage de S5 ne reparcourt pas ce que les nœuds des magasins ont vidé : World::trim gag
-- [ ] [`frame-L7-suite`](P1-coeur-du-moteur/343-boucle-d-image-reste-de-la-piste-principale) — ce que frame-L7 laisse : `frame.output.rate_hz`, étage d'essai, lockstep, B6, `every_ticks`, StepValues, deux allocations C-2 (créé le 2026-12-17 ; contenu : spec 343)
+- [ ] [`frame-L7-suite`](P1-coeur-du-moteur/343-boucle-d-image-reste-de-la-piste-principale) — ce que frame-L7 laisse : `frame.output.rate_hz`, étage d'essai, lockstep, B6, `every_ticks`, StepValues, deux allocations C-2 (créé le 2026-12-17 ; contenu : spec 343) — **en cours**
+- [ ] Écart vu par `frame-L7-suite` (spec 343, point 6 a) : `script.run` ne date pas ses lignes au pas relevé (`t3dd_command/src/record.rs:1604`, sans `.at(...)` ; `scripts.rs:950-981` donne les lignes en retard). À corriger dans `t3dd_command` (ajouté le 2026-12-18)
+- [ ] Écart vu par `frame-L7-suite` (spec 343, point 6 b) : `ScriptRun` prend pour résultat d'une ligne le premier `pending` sans travail (`record.rs:1622-1636`, `1707-1722`) ; il doit attendre la réponse finale d'un appel tenu (ajouté le 2026-12-18)
+- [ ] Écart vu par `frame-L7-suite` : une ligne `demo.move` datée pendant les pas d'un `frame.step` (pas 3 010) bloque le rejeu au pas 3 030, jusqu'à l'abandon (ajouté le 2026-12-18)
+- [ ] Écart vu par `frame-L7-suite` (spec 343, point 5) : les 640 octets de `frame.step.boundary` viennent de l'enveloppe de `hold_its_answer` (`t3dd_command/src/boundary.rs:1133`) ; une réserve d'enveloppes dans `t3dd_command` les retire (ajouté le 2026-12-18)
 
 ## Étape 2 — le rendu de base (jusqu'à la première image 3D)
 - [x] [`graphe-L1`](P3-rendu-3d-editeur-et-personnages/325-graphe-de-rendu-passes-et-pipelines) — les passes déclarées, la liste des pipelines de chaque forme
@@ -19,8 +23,14 @@
 - [x] [`gpu-L6`](P3-rendu-3d-editeur-et-personnages/329-carte-graphique-pipelines-creation-en-fond) — les types d'un pipeline, sa création en fond, le sceau vérifié par le moteur de référence
 - [x] [`shader-L1`](P3-rendu-3d-editeur-et-personnages/330-shaders-pipelines-au-chargement) — les pipelines demandés au chargement, jamais pendant le jeu
 - [x] [`gpu-pipelines-vie`](P3-rendu-3d-editeur-et-personnages/344-carte-graphique-vie-des-pipelines) — vie des pipelines natifs
-- [ ] [`porte-chargement-modules`](P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement) — la liste de chaque forme remise à shader, la porte attendue avant mark_loading_done — **en cours**
-- [ ] [`metal-dessin`](P3-rendu-3d-editeur-et-personnages/331-carte-graphique-metal-dessin-et-calcul) — les dessins et lancements encodés sous Metal — **en cours**
+- [x] [`porte-chargement-modules`](P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement) — la liste de chaque forme remise à shader, la porte attendue avant mark_loading_done — fusionné le 2026-12-18
+- [x] [`metal-dessin`](P3-rendu-3d-editeur-et-personnages/331-carte-graphique-metal-dessin-et-calcul) — les dessins et lancements encodés sous Metal — fusionné le 2026-12-19
+- [ ] Écart mineur vu par `metal-dessin` : `depth_rank` (`t3dd_gpu_metal/src/pipeline.rs:68`) dépend de l'ordre de déclaration de `CompareOp` (`t3dd_gpu_words`) ; revenir à une correspondance écrite cas par cas (ajouté le 2026-12-19)
+- [ ] Écart mineur vu par `metal-dessin` : tailles écrites en chiffres dans des essais (`t3dd_gpu_metal/src/tests/draw.rs:578`, `t3dd_gpu/src/reference/execute/tests.rs:468`, `:495`) ; employer `DRAW_ARGS_BYTES` (ajouté le 2026-12-19)
+- [ ] Écart mineur vu par `metal-dessin` : `gpu.table_full` donne la place entière mais nomme `gpu.validate.declared_per_pass` ; le dire dans la page d'aide (ajouté le 2026-12-19)
+- [ ] Vu par `metal-dessin` : traduire une coupure dans une passe de rendu sous Metal (règle de frontière et dossier de l'`unsafe`) ; aujourd'hui elle est sautée (ajouté le 2026-12-19)
+- [ ] Vu par `metal-dessin` : `record_pass` (`t3dd_render_graph/src/nodes.rs:852`) avale les erreurs de `recorder.ok()?` ; l'assemblage du graphe doit aussi contrôler `declared_per_pass` (ajouté le 2026-12-19)
+- [ ] Vu par `metal-dessin` : `sealed_required_crates` est encore nommé dans `013-shaders-et-pipelines/007-plan-de-tests-et-de-mesures.md` point 3 et dans les textes de shader-L1 ; liens morts vers `docs/design/gpu.md` dans `write_args.slang`, `depth_pair.slang`, `triangle.slang` et d'autres fichiers de `t3dd_gpu_metal` (ajouté le 2026-12-19)
 - [ ] [`bench-prep-shaders-metal`](P3-rendu-3d-editeur-et-personnages/324-shaders-banc-chaine-vers-metal) — le choix mesuré de la chaîne vers Metal, parmi les chaînes admises
 - [ ] [`shader-build-L1`](P3-rendu-3d-editeur-et-personnages/332-shaders-slang-compiles-pour-metal) — les shaders écrits en Slang, compilés pour Metal, signés par la clé de la machine
 - [ ] [`graphe-sortie`](P3-rendu-3d-editeur-et-personnages/345-graphe-de-rendu-sortie) — la sortie du graphe de rendu (attendue par present-passe-finale)
@@ -47,14 +57,14 @@
 
 ## Écrits hors de l'ordre (passent seulement leur contrôle complet, aucune nouvelle place)
 - [x] [`ecs-L10a`](P1-coeur-du-moteur/340-monde-retour-en-arriere-exact-du-monde) — retour en arrière exact du monde — fusionné le 2026-12-18
-- [x] [`facade-pour-le-monde`](P1-coeur-du-moteur/070-socle-facade-pour-le-monde) — points 1, 3 et 5 de core.md amendement 49 : t3dd_ecs::commands::SET s'inscrit dans un hôte — fusionné le 2026-12-18
+- [x] [`facade-pour-le-monde`](P1-coeur-du-moteur/070-socle-facade-pour-le-monde) — points 1, 3 et 5 de core.md amendement [`047-ce-que-la-facade-doit-aux-commandes-du-monde-le-module`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/047-ce-que-la-facade-doit-aux-commandes-du-monde-le-module.md) : t3dd_ecs::commands::SET s'inscrit dans un hôte — fusionné le 2026-12-18
 - [x] [`frame-joueur-zero`](P1-coeur-du-moteur/342-boucle-d-image-joueur-zero) — joueur 0 de la piste principale — fusionné le 2026-12-18
 - [x] [`editeur-grille-propre`](P3-rendu-3d-editeur-et-personnages/364-editeur-grille-propre) — grille de la vue provisoire — **abandonné** le 2026-12-18 : branche supprimée, la vraie grille passe par la carte graphique
 
 ## Après l'étape 5 — le reste de P1, P2, P3, dans l'ordre du plan (pas encore trié en vagues)
 ### P1 cœur
 - [ ] [`ecs-L8b-valeurs`](P1-coeur-du-moteur/067-monde-valeurs-des-commandes-du-monde) — le point 1 de ecs.md amendement 52 (les valeurs des commandes du monde en ValueText : enti
-- [ ] [`commandes-pour-le-monde`](P1-coeur-du-moteur/069-commandes-pour-le-monde) — points 1 à 7 de commandes.md amendement 65 : ValueText (les valeurs d'un type nommé à l'ex
+- [ ] [`commandes-pour-le-monde`](P1-coeur-du-moteur/069-commandes-pour-le-monde) — points 1 à 7 de commandes.md [`004-commandes-la-declaration-d-une-commande.md` §3.3.1](P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md) : ValueText (les valeurs d'un type nommé à l'ex
 - [ ] [`ecs-L12`](P1-coeur-du-moteur/077-monde-fenetre-de-rangs) — la fenêtre de rangs : un paramètre restreint, à son plan, la première requête de son nœud
 - [ ] [`frame-L9`](P1-coeur-du-moteur/094-boucle-d-image-retour-en-arriere) — frame-L6b ; de tout ecs-L10, ecs-L10a et ecs-L10b seulement (frame.md amendement 62 point
 - [ ] [`frame-L11`](P1-coeur-du-moteur/096-boucle-d-image-noeud-parallele) — un nœud de famille redevient parallèle : la part d'un nœud est une fenêtre de rangs de sa
@@ -77,7 +87,7 @@
 - [ ] [`build-liaison-dynamique`](P1-coeur-du-moteur/193-outillage-build-liaison-dynamique) — la liaison dynamique en développement : t3dd_dev_dylib, l'option dev-dynamic d'un jeu, le
 - [ ] [`outils-dependances-publiques`](P1-coeur-du-moteur/195-outillage-controle-dependances-publiques) — le contrôle des dépendances publiques dans les deux sens (public-dep-undeclared, public-de
 - [ ] [`copies-modules`](P1-coeur-du-moteur/211-modules-copies-des-modules) — core-L6, core-L6b
-- [ ] [`horloge-comptee`](P1-coeur-du-moteur/212-socle-horloge-comptee) — neuf le 2026-11-30 (core.md amendement 25 point 223 (4)) : un compteur des lectures de Mon
+- [ ] [`horloge-comptee`](P1-coeur-du-moteur/212-socle-horloge-comptee) — neuf le 2026-11-30 (core.md amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 223 (4)) : un compteur des lectures de Mon
 - [ ] [`reglages-borne-fait`](P1-coeur-du-moteur/215-socle-reglages-borne-lue-sur-l-appareil) — une borne de réglage qui lit un fait est une limite de l'appareil : #[setting(fact_limit(m
 - [ ] [`core-LT`](P1-coeur-du-moteur/218-outillage-sept-passes) — outillage, sept passes (table ci-dessous)
 - [ ] [`core-LT6`](P1-coeur-du-moteur/223-outillage-etape-presence-des-modules) — étape module-presence sur p1-simulation (dont, DEC-136, la marque de l'exemple sans option
@@ -92,10 +102,18 @@
 - [ ] [`ecs-L6`](P1-coeur-du-moteur/256-monde-systemes-et-acces) — §1.4, §1.5, §2.2, §2.3, §3.1, §5.4
 - [x] [`statut-amende-retire`](P1-coeur-du-moteur/368-outillage-statut-amende-retire) — retirer le statut `AMENDÉ` de l'outil de contrôle (DEC-322)
 ### P2 fenêtre (GPU, présentation)
-- [ ] [`affichage-a-l-ecran-et-latence`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence) — design (mires, affichage, latence) en brouillon, à finir puis à valider ; ses lots (mires-L1a…) en dépendent
+- [x] [`affichage-a-l-ecran-et-latence`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence) — spec des mires (011, parties 001 à 010) finie le 2026-12-19 : amendement fondu, liens et lots réécrits ; ses lots ci-dessous en dépendent — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 - [ ] [`metal-pont-memoire`](P2-fenetre-carte-graphique-et-affichage/262-carte-graphique-pont-metal-memoire-gpu) — P2
 - [ ] [`calibreur-temps-0b`](P2-fenetre-carte-graphique-et-affichage/287-affichage-calibreur-reglages-appliques-aussitot) — la fenêtre Réglages qui applique chaque valeur aussitôt (A1.2 F de mires.md) : plus d'Appl
-- [ ] [`mires-L1a`](P2-fenetre-carte-graphique-et-affichage/288-affichage-mires-scenes-d-essai) — le champ concerns, show avec un défaut volontaire, test_scenes.readings, t3dd-test-scenes
+- [ ] [`mires-L1a`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — le contrat (`concerns` compris), le constructeur, les lois, `idle-core` et `scale-core` sur les comptes qui existent ; comprend les anciens « ajouts » du dossier 288
+- [ ] [`mires-L1b`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — les comptes par système de l'ECS ; aucune ligne lue dans un bloc inchangé — attend `mires-L1a` et E-ECS-1 (lot proposé à l'ECS : `ecs-statistiques-de-noeud`)
+- [ ] [`mires-L2`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — les mesures d'image, dont FLIP en Rust et la piste du scintillement à 1, 2 et 3 pas — attend `mires-L1a` et la recherche des brevets de FLIP
+- [ ] [`mires-L3`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — le module, l'hôte `t3dd-test-scenes`, la série, l'étape `mires`, la part moteur du calibreur — attend `mires-L1a`, E-CORE-1, E-WS-1, E-WS-2
+- [ ] [`mires-L4`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — le banc `bench/mires` — attend `mires-L3`
+- [ ] [`mires-L5`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — `idle-host` en comptes — attend `mires-L3` et la porte de P1
+- [ ] [`mires-L6`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — `cadence-under-load` en plein écran — attend `mires-L4`, `mires-L5`, `presentation-L3` et E-PRS-2
+- [ ] [`mires-L7`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — `latency` et son défaut volontaire — attend `mires-L5`, `bancs-L1` et E-PRS-1 (crochet d'essai de la latence dans la présentation)
+- [ ] [`mires-L8`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/010-mires-decoupage-en-lots.md) — `gpu-memory`, la mémoire de la carte par catégorie — attend `mires-L3` et E-GPU-4
 - [ ] [`frame-calage-images`](P2-fenetre-carte-graphique-et-affichage/289-boucle-d-image-calage-des-images) — pas lancé : après frame-L4, frame-demande-image (mêmes fichiers) et frame-L6b ; avant pres
 - [ ] [`frame-accroche-entrees`](P2-fenetre-carte-graphique-et-affichage/290-boucle-d-image-accroche-des-entrees) — dans crates/t3dd_frame : le point d'accroche au début du nœud 1 (BoundarySampler::sample,
 - [ ] [`frame-presentation-tardive`](P2-fenetre-carte-graphique-et-affichage/291-boucle-d-image-presentation-tardive) — pas lancé : attend frame-accroche-entrees, qui crée InputSinceBoundary dans t3dd_frame ; s
@@ -105,12 +123,12 @@
 - [ ] [`vulkan-L1`](P2-fenetre-carte-graphique-et-affichage/295-carte-graphique-vulkan-premier-jeu) — vulkan realisation du premier jeu — pas lancé (conçu sans être mesuré : aucune machine de mesure Vulkan)
 - [ ] [`d3d12-L1`](P2-fenetre-carte-graphique-et-affichage/296-carte-graphique-d3d12-premier-jeu) — d3d12 realisation du premier jeu — pas lancé (conçu sans être mesuré : aucune machine de mesure Windows)
 - [ ] [`metal-L2`](P2-fenetre-carte-graphique-et-affichage/299-carte-graphique-metal-chemin-de-composition) — metal chemin de composition — pas lancé : attend en plus `gpu-L4b` et `metal-pont-image-cible`
-- [ ] [`presentation-L4`](P2-fenetre-carte-graphique-et-affichage/300-affichage-camera-reprojection-hdr) — remis par fenetre-L1 (presentation.md amendement 22 point 4) : le profil de sortie d'un éc
+- [ ] [`presentation-L4`](P2-fenetre-carte-graphique-et-affichage/300-affichage-camera-reprojection-hdr) — remis par fenetre-L1 (presentation.md amendement [`022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md) point 4) : le profil de sortie d'un éc
 - [ ] [`presentation-L5`](P2-fenetre-carte-graphique-et-affichage/301-affichage-manuel-de-l-utilisateur) — presentation manuel de l utilisateur — pas lancé : attend `presentation-L3`, `entrees-L2`
-- [ ] [`entrees-L2`](P2-fenetre-carte-graphique-et-affichage/302-affichage-entrees-carte-et-echantillonnage) — entrees carte et echantillonnage — pas lancé : attend `entrees-L1`, `frame-accroche-entrees`, `commandes-puits-actions` ; contrat des modules : l'heure au point de service : ctx.clock() (core.md amendement 25
+- [ ] [`entrees-L2`](P2-fenetre-carte-graphique-et-affichage/302-affichage-entrees-carte-et-echantillonnage) — entrees carte et echantillonnage — pas lancé : attend `entrees-L1`, `frame-accroche-entrees`, `commandes-puits-actions` ; contrat des modules : l'heure au point de service : ctx.clock() (core.md amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md)
 - [ ] [`entrees-L3`](P2-fenetre-carte-graphique-et-affichage/303-affichage-entrees-manettes-par-gilrs) — gilrs 0.11.2 au Cargo.toml racine ; libudev admise (réponse 5), dite au rapport
 - [ ] [`entrees-L4`](P2-fenetre-carte-graphique-et-affichage/304-affichage-entrees-manettes-natives-windows) — rusty-xinput 1.3.0, admis par cargo deny
-- [ ] [`fenetre-L2`](P2-fenetre-carte-graphique-et-affichage/305-affichage-fenetre-plateformes-prises-en-charge) — remis par fenetre-L1 (presentation.md amendement 22 points 3, 4, 8, 16 et 21 (i)) : window
+- [ ] [`fenetre-L2`](P2-fenetre-carte-graphique-et-affichage/305-affichage-fenetre-plateformes-prises-en-charge) — remis par fenetre-L1 (presentation.md amendement [`022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design`](P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md) points 3, 4, 8, 16 et 21 (i)) : window
 - [ ] [`exemple-L2`](P2-fenetre-carte-graphique-et-affichage/306-affichage-exemple-camera-lue-au-debut-de-l-image) — exemple camera lue au debut de l image — pas lancé : attend `exemple-L1`, `entrees-L2`, `presentation-L2`, `frame-presentation-tardive`
 - [ ] [`exemple-L3`](P2-fenetre-carte-graphique-et-affichage/307-affichage-exemple-rendu-minimal-sans-liaison) — exemple rendu minimal sans liaison fixe — pas lancé : attend `exemple-L2`, `presentation-L4`, `gpu-L7`, `metal-pont-L2`, les premiers lots de `render-graph.md` et `shaders-et-pipelines.md`
 - [ ] [`basse-latence-L1`](P2-fenetre-carte-graphique-et-affichage/308-affichage-basse-latence-outils-des-fabricants) — basse latence outils des fabricants — pas lancé : attend `presentation-L3`, `frame-accroche-entrees`, F31 étendue dans les lots de `gpu.md`, la ligne de la table des modules de `core.md` (
@@ -174,42 +192,57 @@
 - [ ] chantier P10 — rendu avancé
 - [ ] chantier P11 — configurateurs, jumeaux
 
+## Ranger les anciens amendements dans les designs (DEC-322) — branche `docs/specs-sans-amendements`, avant les specs restantes
+> Choix du mainteneur, 2026-12-18 : finaliser toutes les specs, d'abord ce rangement, puis les specs restantes. Chaque fichier `NNN-<sujet>-decision-…` entre dans le texte de son design, comme pour la boucle d'image ; les validations du mainteneur restent dans le bloc « Validation » ; aucune promesse retirée. Les renvois « amendment N » des commentaires du code changent après la fusion des lots en cours.
+- [x] `008-modules-et-compilation` (workspace, 63 décisions) — essai de la méthode : chaque décision est devenue une section du design (§15.21 à §15.78), sans fusion fine dans le texte des §15.1 à §15.20 ; les renvois de `docs/` suivent
+- [x] `011-affichage-a-l-ecran-et-latence` (presentation, 73 décisions) — rangé en §15.1 à §15.39, fusion fine à faire
+- [x] `005-ordonnanceur-de-taches` (93 décisions) — rangé en §15.1 à §15.83, fusion fine à faire
+- [x] `010-carte-graphique` (gpu, 125 décisions) — rangé en §15.1 à §15.79, fusion fine à faire
+- [x] `007-commandes-et-pilotage` (143 décisions) — rangé en §15.1 à §15.114, fusion fine à faire
+- [x] `001-socle-du-moteur-et-reglages` (core, 216 décisions) — rangé en §15.1 à §15.114, fusion fine à faire
+- [ ] les renvois « amendement N » des autres specs, de la liste et des règles
+- [ ] les renvois « amendment N » des commentaires du code (après la fusion de `metal-dessin` et de `frame-L7-suite`)
+
 ## Specs restantes (branche `docs/specs-restantes`, DEC-323) — dans l'ordre du plan
 > Chaque sujet : étude d'Unreal finie, recherche sourcée, questions au mainteneur, spec au format de P1, relectures, statut RELUE ; VALIDÉ par le mainteneur. Une case se coche à VALIDÉ.
 ### P3
-- [ ] [`eclairage-et-matieres`](P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres) — spec `016-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`ombres-ciel-et-image`](P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image) — spec `008-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`image-temporelle`](P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution) — spec `007-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`niveaux-de-rendu`](P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu) — étude d'Unreal faite, réponses DEC-363 ; recherche en cours
-- [ ] [`lumiere-indirecte`](P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte) — étude d'Unreal faite, réponses DEC-364 ; recherche à faire
+- [x] [`eclairage-et-matieres`](P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres) — spec `016-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`ombres-ciel-et-image`](P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image) — spec `008-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`image-temporelle`](P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution) — spec `007-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
+- [x] [`niveaux-de-rendu`](P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu) — spec `004-…` écrite (DEC-363) — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`lumiere-indirecte`](P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte) — spec `003-…` écrite (DEC-364) — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 ### P4
-- [ ] [`chargement-des-assets`](P4-assets-et-chargement/017-chargement-des-assets-en-continu) — spec `007-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`registre-et-cuisson`](P4-assets-et-chargement/018-registre-et-preparation-des-assets) — spec `008-…` **RELUE** ; écarts du validateur global corrigés
+- [x] [`chargement-des-assets`](P4-assets-et-chargement/017-chargement-des-assets-en-continu) — spec `007-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
+- [x] [`registre-et-cuisson`](P4-assets-et-chargement/018-registre-et-preparation-des-assets) — spec `008-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 ### P5
-- [ ] [`physique`](P5-physique/027-physique) — spec `009-…` **RELUE**, alignée sur `../Trillion3D-Physics` (DEC-362) ; seconde passe du validateur en cours
+- [x] [`physique`](P5-physique/027-physique) — spec `009-…` **RELUE**, alignée sur `../Trillion3D-Physics` (DEC-362) ; seconde passe du validateur en cours — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 ### P6
-- [ ] [`interface-en-jeu`](P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu) — spec réécrite `039-…` (DEC-356) **RELUE** ; l'ancien brouillon `001-…` à `023-…` est retiré par le lot qui repointe `tools/crates.tsv`, `16-decoupage-en-crates.md` et `crates/t3dd_ui/Cargo.toml` vers `039-…`
-- [ ] [`animation`](P6-monde-animation-audio-terrain-foules-film/019-animation) — spec `009-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`audio`](P6-monde-animation-audio-terrain-foules-film/020-audio) — spec `010-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`particules`](P6-monde-animation-audio-terrain-foules-film/026-particules) — spec `011-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`terrain-et-vegetation`](P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation) — spec `020-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`sequenceur-et-film`](P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation) — spec `006-…` **RELUE** ; la navigation en sort (DEC-357), dossier à renommer
-- [ ] `monde-ouvert` — neuf (DEC-360) ; crate `t3dd_world` ; à faire
-- [ ] `pnj-navigation-et-foules` — neuf (DEC-357, DEC-360) ; à faire
+- [x] [`interface-en-jeu`](P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu) — spec réécrite `039-…` (DEC-356) **RELUE** ; l'ancien brouillon `001-…` à `023-…` est retiré par le lot qui repointe `tools/crates.tsv`, `16-decoupage-en-crates.md` et `crates/t3dd_ui/Cargo.toml` vers `039-…` — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`animation`](P6-monde-animation-audio-terrain-foules-film/019-animation) — spec `009-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
+- [x] [`audio`](P6-monde-animation-audio-terrain-foules-film/020-audio) — spec `010-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
+- [x] [`particules`](P6-monde-animation-audio-terrain-foules-film/026-particules) — spec `011-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`terrain-et-vegetation`](P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation) — spec `020-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`sequenceur-et-film`](P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation) — spec `006-…` **RELUE** ; la navigation en sort (DEC-357), dossier à renommer — **VALIDÉE le 2026-12-19** par délégation du mainteneur
+- [x] [`monde-ouvert`](P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert) — neuf (DEC-360) ; crate `t3dd_world` ; à faire ; reprend la demande `R-TV-20` de la spec 030 (naissance et sauvegarde des objets posés par le graphe de placement) — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`pnj-navigation-et-foules`](P6-monde-animation-audio-terrain-foules-film/373-pnj-navigation-et-foules) — neuf (DEC-357, DEC-360) ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`cheveux-et-poils`](P6-monde-animation-audio-terrain-foules-film/371-cheveux-et-poils) — neuf (vu à la relecture de la spec 018, 2026-12-19) : rendu, simulation et cuisson des cheveux (courbes importées d'Alembic par 018 §3.39.1) ; aucune spec ne le porte ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`tissu-et-vetements`](P6-monde-animation-audio-terrain-foules-film/376-tissu-et-vetements) — neuf (vu à la relecture de la spec 371, 2026-12-19) : vêtement porté par un personnage animé (attache peinte au maillage, distance au corps, solveur sur la carte graphique, niveaux de détail) ; 027 §3.17 fixe seulement le contrat du module `cloth` et 019 le renvoie ailleurs ; aucune spec ne le porte ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 ### P7
-- [ ] [`jeu-livre`](P7-code-de-jeu/023-jeu-livre-au-joueur) — spec `025-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`code-de-jeu`](P7-code-de-jeu/029-script-et-code-de-jeu) — spec `006-…` **RELUE**
+- [x] [`jeu-livre`](P7-code-de-jeu/023-jeu-livre-au-joueur) — spec `025-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [ ] Banc `prep-pgo-bolt` (spec 023, 027 §3.8.1) — à lancer avant P7 : il tranche le défaut de l'optimisation guidée par profil et de BOLT
+- [x] [`code-de-jeu`](P7-code-de-jeu/029-script-et-code-de-jeu) — spec `006-…` **RELUE** — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 ### P8
-- [ ] [`outils-de-debogage`](P8-editeur-complet-export-web-et-ia/365-outils-de-debogage) — étude d'Unreal faite (`004-…`), réponses DEC-364 ; recherche à faire
-- [ ] [`travail-en-equipe`](P8-editeur-complet-export-web-et-ia/366-travail-en-equipe) — étude seulement ; avant P10 (DEC-355)
-- [ ] `export-web` — neuf (DEC-360) ; à faire
+- [x] [`outils-de-debogage`](P8-editeur-complet-export-web-et-ia/365-outils-de-debogage) — spec `006-…` écrite (DEC-364) — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`travail-en-equipe`](P8-editeur-complet-export-web-et-ia/366-travail-en-equipe) — étude seulement ; avant P10 (DEC-355) — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`export-web`](P8-editeur-complet-export-web-et-ia/374-export-web) — neuf (DEC-360) ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 ### P9
-- [ ] [`reseau`](P9-reseau-serveurs-et-production-virtuelle/028-reseau) — spec `010-…` **RELUE**
+- [x] [`reseau`](P9-reseau-serveurs-et-production-virtuelle/028-reseau) — spec `010-…` **RELUE** — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 ### P10
-- [ ] [`geometrie-a-detail-infini`](P10-rendu-avance/021-geometrie-a-detail-infini) — étude d'Unreal en brouillon ; à faire
-- [ ] [`eclairage-global`](P10-rendu-avance/022-eclairage-global) — étude d'Unreal en brouillon ; à faire
-- [ ] [`ombres-virtuelles`](P10-rendu-avance/025-ombres-detaillees) — étude d'Unreal en brouillon ; à faire
-- [ ] [`textures-virtuelles`](P10-rendu-avance/031-textures-virtuelles) — étude d'Unreal en brouillon ; à faire
+- [x] [`geometrie-a-detail-infini`](P10-rendu-avance/021-geometrie-a-detail-infini) — étude d'Unreal en brouillon ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`eclairage-global`](P10-rendu-avance/022-eclairage-global) — étude d'Unreal en brouillon ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`ombres-virtuelles`](P10-rendu-avance/025-ombres-detaillees) — étude d'Unreal en brouillon ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`textures-virtuelles`](P10-rendu-avance/031-textures-virtuelles) — étude d'Unreal en brouillon ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`trace-de-chemins`](P10-rendu-avance/375-trace-de-chemins) — neuf (vu à la relecture de la spec 367, 2026-12-19) : rendu par tracé de chemins pour le film et la référence, avec débruiteurs spatial et temporel ; aucune spec ne le porte ; Unreal l'a ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 ### Lots de raccord demandés par ces specs (à placer avant les lots qui en dépendent)
 - [ ] `socle-philox-slang` — miroir Slang de Philox et fonctions transcendantes déterministes (DEC-360) ; avant 024 L10, L11, L13, 026, 030
 - [ ] `rendu-deux-tailles` — précision R-U2 au texte de 014 et son code (DEC-349) ; avant 032 L1
@@ -263,7 +296,7 @@
 - [x] [`ecs-L8`](P1-coeur-du-moteur/065-monde-commandes-et-reglages) — commandes, WorldRead/WorldAccess implémentés, réglages (dont ecs.authority.check ; DEC-236 (P1 cœur)
 - [x] [`ecs-L8b`](P1-coeur-du-moteur/066-monde-commandes-du-monde-deuxieme-partie) — points 2, 3, 4, 5, 6 (a), 8 et 10 de ecs.md amendement 52 (la part du monde ; celle de la (P1 cœur)
 - [x] [`ecs-L8c`](P1-coeur-du-moteur/068-monde-demonstration-de-l-exemple) — la démonstration de l'exemple (demo.move, types et systèmes prédits, écrivains structurels (P1 cœur)
-- [x] [`projet-module-du-jeu`](P1-coeur-du-moteur/071-modules-module-propre-au-jeu) — point 4 de core.md amendement 49 : une crate de jeu déclare son propre module dans son man (P1 cœur)
+- [x] [`projet-module-du-jeu`](P1-coeur-du-moteur/071-modules-module-propre-au-jeu) — point 4 de core.md amendement [`047-ce-que-la-facade-doit-aux-commandes-du-monde-le-module`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/047-ce-que-la-facade-doit-aux-commandes-du-monde-le-module.md) : une crate de jeu déclare son propre module dans son man (P1 cœur)
 - [x] [`tasks-interrupteur-systemes`](P1-coeur-du-moteur/072-ordonnanceur-interrupteur-des-systemes) — vérifiées par git diff --name-only develop...<branche> le 2026-12-09 : doublons-9-en-jeu e (P1 cœur)
 - [x] [`ecs-L8a`](P1-coeur-du-moteur/073-monde-lecture-du-stockage-par-commandes) — la part du stockage lue par les commandes : impl t3dd_command::WorldRead for StorageShare, (P1 cœur)
 - [x] [`ecs-L10`](P1-coeur-du-moteur/075-monde-retour-en-arriere-du-monde) — DEC-136 : tout le code de l'option rollback de la crate (ombre, nœuds de photo, contrôle d (P1 cœur)
@@ -344,11 +377,11 @@
 - [x] [`levee-scene`](P1-coeur-du-moteur/177-scenes-valeurs-en-dur) — t3dd_scene : la déclaration SceneDocumentSettings (9 réglages lus) ; les bornes du format (P1 cœur)
 - [x] [`levee-project`](P1-coeur-du-moteur/178-socle-valeurs-en-dur-du-projet) — t3dd_project : project. dérivé (dépendance t3dd_settings) ; les trois lignes du §9 ; read_ (P1 cœur)
 - [x] [`levee-tooling`](P1-coeur-du-moteur/179-outillage-valeurs-en-dur-des-outils) — xtask, tools/conformity, bench/shared : les refus des outils et des bancs (non comptés : à (P1 cœur)
-- [x] [`build-aux-bornes`](P1-coeur-du-moteur/180-outillage-build-bornes-des-reglages) — tout réglage de build tient à ses deux bornes (workspace.md amendement 22, corrigé par l'a (P1 cœur)
+- [x] [`build-aux-bornes`](P1-coeur-du-moteur/180-outillage-build-bornes-des-reglages) — tout réglage de build tient à ses deux bornes (workspace.md amendement [`021-l-etape-build-settings-bornes-des-reglages-de-build`](P1-coeur-du-moteur/008-modules-et-compilation/amendements/021-l-etape-build-settings-bornes-des-reglages-de-build.md), corrigé par l'a (P1 cœur)
 - [x] [`reflect-motifs-a-la-compilation`](P1-coeur-du-moteur/181-monde-motifs-prepares-a-la-compilation) — les motifs de texte préparés à la compilation : chaque motif devient, dans la dérivation o (P1 cœur)
-- [x] [`levee-exemples`](P1-coeur-du-moteur/182-outillage-valeurs-en-dur-des-exemples) — les exemples tiennent la règle n°4 (workspace.md amendement 24 point 2) : les dix refus de (P1 cœur)
+- [x] [`levee-exemples`](P1-coeur-du-moteur/182-outillage-valeurs-en-dur-des-exemples) — les exemples tiennent la règle n°4 (workspace.md amendement [`023-retouches-de-levee-tooling-nombres-en-dur`](P1-coeur-du-moteur/008-modules-et-compilation/amendements/023-retouches-de-levee-tooling-nombres-en-dur.md) point 2) : les dix refus de (P1 cœur)
 - [x] [`alloc-option-par-cible`](P1-coeur-du-moteur/183-socle-allocateur-option-par-cible) — le socle compile pour iOS : t3dd_alloc ne prend l'option extended de mimalloc en version 3 (P1 cœur)
-- [x] [`outils-lancer-un-banc`](P1-coeur-du-moteur/184-outillage-lancer-un-banc) — un banc se lance par l'outil, avec ses réglages (workspace.md amendement 23 point 2) : la (P1 cœur)
+- [x] [`outils-lancer-un-banc`](P1-coeur-du-moteur/184-outillage-lancer-un-banc) — un banc se lance par l'outil, avec ses réglages (workspace.md amendement [`022-conformite-courte-de-levee-tooling`](P1-coeur-du-moteur/008-modules-et-compilation/amendements/022-conformite-courte-de-levee-tooling.md) point 2) : la (P1 cœur)
 - [x] [`service-sans-boucle-a-vide`](P1-coeur-du-moteur/190-boucle-d-image-service-sans-boucle-a-vide) — les sources du conducteur qui tourne à vide ou ne répond plus, hors de la façade, trouvées (P1 cœur)
 - [x] [`xtask-essais-charge`](P1-coeur-du-moteur/197-outillage-verrous-de-fichier-rendus) — les verrous de fichier de l'outillage sont rendus explicitement à leur destruction, et non (P1 cœur)
 - [x] [`reflect-variantes-par-nom`](P1-coeur-du-moteur/198-monde-variantes-par-nom) — une liste de choix non vide s'écrit dans un réglage par toutes les voies : le lecteur de l (P1 cœur)
@@ -360,10 +393,10 @@
 - [x] [`core-L4`](P1-coeur-du-moteur/204-socle-collections) — crate t3dd_collections entière ; troisième passe : spsc_round_trip_returns_ownership (T-AU (P1 cœur)
 - [x] [`core-L5`](P1-coeur-du-moteur/205-socle-journal) — crate t3dd_journal entière, réveil armé ; seconde passe : sujet facultatif d'un enregistre (P1 cœur)
 - [x] [`core-L6`](P1-coeur-du-moteur/206-socle-modules) — crate t3dd_module entière (dont PresentModule::hosts, DEC-136 ; KnownModule et HostSet son (P1 cœur)
-- [x] [`core-L6b`](P1-coeur-du-moteur/207-socle-porte-des-commandes-des-modules) — le drapeau de la porte des commandes suit l'état du module (core.md amendement 25 point 28 (P1 cœur)
-- [x] [`modules-garde`](P1-coeur-du-moteur/208-modules-garde) — neuf (2026-11-30, core.md amendement 25 points 189 et 192 ; sur le chemin de la première f (P1 cœur)
-- [x] [`essai-repos-service`](P1-coeur-du-moteur/209-boucle-d-image-essai-service-au-repos) — neuf (2026-11-30, correctif ; core.md amendement 25 point 206) : l'essai service_only_loop (P1 cœur)
-- [x] [`journal-reveil-hote`](P1-coeur-du-moteur/210-boucle-d-image-journal-du-reveil-de-l-hote) — neuf (2026-11-30, core.md amendement 25 point 205 ; hors du chemin de la première fenêtre) (P1 cœur)
+- [x] [`core-L6b`](P1-coeur-du-moteur/207-socle-porte-des-commandes-des-modules) — le drapeau de la porte des commandes suit l'état du module (core.md amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 28 (P1 cœur)
+- [x] [`modules-garde`](P1-coeur-du-moteur/208-modules-garde) — neuf (2026-11-30, core.md amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) points 189 et 192 ; sur le chemin de la première f (P1 cœur)
+- [x] [`essai-repos-service`](P1-coeur-du-moteur/209-boucle-d-image-essai-service-au-repos) — neuf (2026-11-30, correctif ; core.md amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 206) : l'essai service_only_loop (P1 cœur)
+- [x] [`journal-reveil-hote`](P1-coeur-du-moteur/210-boucle-d-image-journal-du-reveil-de-l-hote) — neuf (2026-11-30, core.md amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 205 ; hors du chemin de la première fenêtre) (P1 cœur)
 - [x] [`core-L7a`](P1-coeur-du-moteur/213-socle-facade-reglages-et-mcp) — le registre de réglages, son application et MCP depuis un hôte sans fenêtre : au démarrage (P1 cœur)
 - [x] [`core-L7b`](P1-coeur-du-moteur/214-socle-reste-de-la-facade) — le reste de la façade (ce que la ligne L7 de core.md §14 tenait hors de core-L7a) : la cré (P1 cœur)
 - [x] [`core-L8`](P1-coeur-du-moteur/216-socle-crate-projet) — crate t3dd_project (logique des project.) ; marque de construction avec l'état des options (P1 cœur)
@@ -375,7 +408,7 @@
 - [x] [`commandes-L2`](P1-coeur-du-moteur/226-commandes-macros-de-declaration) — t3dd_command_macros ; attribut play = input et ses contraintes (DEC-136) ; seconde passe : (P1 cœur)
 - [x] [`commandes-L3`](P1-coeur-du-moteur/227-commandes-liaison-locale) — t3dd_link, ses réglages link. ; Windows : la prise de domaine Unix, la boucle locale TCP e (P1 cœur)
 - [x] [`reglages-ecriture-admin`](P1-coeur-du-moteur/228-socle-reglages-ecriture-reservee-aux-admins) — pour qui n'a pas admin, l'écriture d'un réglage qui accorde des portées, lève une confirma (P1 cœur)
-- [x] [`commandes-sources`](P1-coeur-du-moteur/230-commandes-sources-des-appels) — neuf (2026-11-30, commandes.md amendement 43 point 11 ; sur le chemin de la première fenêt (P1 cœur)
+- [x] [`commandes-sources`](P1-coeur-du-moteur/230-commandes-sources-des-appels) — neuf (2026-11-30, commandes.md [`003-commandes-architecture.md` §3.1.2](P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md) ; sur le chemin de la première fenêt (P1 cœur)
 - [x] [`commandes-L4`](P1-coeur-du-moteur/231-commandes-serveur-mcp) — t3dd_mcp ; seconde passe : rmcp = "=3.11.0", McpHost, serveur minimal en plan B, tracepare (P1 cœur)
 - [x] [`commandes-L4d`](P1-coeur-du-moteur/232-commandes-hote-mcp-integre) — un hôte qui sert MCP lui-même : l'option rmcp de t3dd_mcp, allumée par défaut (rmcp, tokio (P1 cœur)
 - [x] [`commandes-L4e`](P1-coeur-du-moteur/233-commandes-vraie-attente-mcp) — une vraie attente par l'hôte qui sert MCP lui-même : une réponse pending qui en annonce un (P1 cœur)
@@ -390,7 +423,7 @@
 - [x] [`commandes-L12`](P1-coeur-du-moteur/245-commandes-frontiere-vue-par-la-boucle) — la frontière vue par la boucle, ce que l'arrêt de frame-L3 demande à t3dd_command : Bounda (P1 cœur)
 - [x] [`commandes-L13`](P1-coeur-du-moteur/246-commandes-changements-de-joueurs) — les changements de joueurs datés d'un groupe : trois entrées publiques de t3dd_command : d (P1 cœur)
 - [x] [`commandes-L14`](P1-coeur-du-moteur/247-commandes-demandes-de-la-boucle) — ce que la boucle demande au registre pour ses commandes : l'état du propriétaire de la fro (P1 cœur)
-- [x] [`commandes-L15`](P1-coeur-du-moteur/248-commandes-fichiers-de-commandes) — les fichiers de commandes.md amendement 42 point 1 (P1 cœur)
+- [x] [`commandes-L15`](P1-coeur-du-moteur/248-commandes-fichiers-de-commandes) — les fichiers de commandes.md [`005-commandes-la-porte-unique-et-l-enveloppe.md` §3.5.1](P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md) (P1 cœur)
 - [x] [`p1-simulation`](P1-coeur-du-moteur/250-outillage-exemple-simulation-p1) — C-9 sur p1-simulation à reglages-L4 (P1 cœur)
 - [x] [`paired-tracks`](P1-coeur-du-moteur/252-boucle-d-image-pistes-appariees-options-de-crates) — options de crates : rollback (t3dd_command, t3dd_ecs, t3dd_frame), replication (t3dd_ecs), (P1 cœur)
 - [x] [`frame-L6`](P1-coeur-du-moteur/253-boucle-d-image-pause-d-un-groupe) — troisième relecture : la pause d'un groupe arrête ses pistes à un pas commun, frame.step a (P1 cœur)

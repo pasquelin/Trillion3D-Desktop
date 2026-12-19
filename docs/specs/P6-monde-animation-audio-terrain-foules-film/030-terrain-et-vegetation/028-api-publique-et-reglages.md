@@ -34,6 +34,7 @@ pub struct TileNeighborhood<'a> { /* the f64 composite of a tile and the edge sa
     pub height_blend_m: f32, pub triplanar: bool, pub far_color: [u8; 3],
     pub grass: [(GrassSpeciesId, u8); 4], pub walkable: bool,
     pub deformable: Option<Deformable>, pub tint_variation: u8,
+    pub displacement_m: f32, pub displacement_mid: f32,   // relief fin (§3.25 bis): amplitude of the material height map; 0 = flat
 }
 pub struct Deformable { pub max_trace_m: f32, pub stiffness: f32 }
 
@@ -45,7 +46,8 @@ pub struct DeltaTile { /* i32 per sample in DELTA_UNIT, material override u16, h
 pub struct GroundQuery { /* Send + Sync view of the processor copies, read without lock (published at the service point) */ }
 pub struct GroundSample { pub height_m: f64, pub normal: Vec3, pub slope_deg: f32, pub material: u16,
     pub second: Option<(u16, u8)>, pub physics_material: PhysicsMaterialId, pub hole: bool,
-    pub loaded: GroundLoad, pub level: u8, pub trace_m: f32 }    // snow depth: 024's weather query (DEC-351)
+    pub loaded: GroundLoad, pub level: u8, pub trace_m: f32,     // snow depth: 024's weather query (DEC-351)
+    pub drawn_minus_solid_m: f32 }                               // §3.25 bis: drawn ground (displaced) minus collision ground
 pub enum GroundLoad { Active, Resident, Absent }
 #[derive(Clone, Copy)] pub enum GroundField { Height, Normal, Material, Physics, Hole, Trace }
 impl GroundQuery {
@@ -81,7 +83,8 @@ impl TerrainRender {
 }
 pub struct TerrainFacts { pub terrain_version: u64, pub contact_version: u64 }
 // Slang, published: terrain_height_at, terrain_ground_at, terrain_triangle, terrain_previous_triangle,
-//                   terrain_surface_key, contact_at, terrain_horizon_visibility
+//                   terrain_surface_key, contact_at, terrain_horizon_visibility,
+//                   terrain_drawn_height (base + displacement, §3.25 bis)
 
 // t3dd_vegetation — module `vegetation`
 pub struct PlantSpecies { /* §3.37 table */ }
@@ -89,7 +92,10 @@ pub struct PlantSpecies { /* §3.37 table */ }
 pub struct PlacementRule { /* nodes and edges, in data (§3.39) */ }
 pub enum Executor { Heavy, Light }
 pub fn run_rule(rule: &PlacementRule, cell: CellKey, seed: u64, ground: &GroundQuery, executor: Executor,
-                out: &mut Vec<PlantRecord>) -> Result<RuleReport, VegetationError>;   // out reserved by the caller; deterministic
+                out: &mut RuleOutput) -> Result<RuleReport, VegetationError>;   // out reserved by the caller; deterministic
+pub struct RuleOutput { pub plants: Vec<PlantRecord>, pub objects: Vec<ObjectPlacement> }
+pub struct ObjectPlacement { pub asset: AssetRef, pub at: PlacementF32 /* relative to the cell */, pub rank: u32, pub seed: u64,
+                             pub footprint_m: f32, pub interactive: bool }   // spawned by the cell service of « monde ouvert » (R-TV-20)
 pub fn project_vegetation_cell(source: &CellSource<'_>, delta: Option<&CellDelta<'_>>, out: &mut CreationBatch); // pure (R-TV-8)
 pub enum DugGroundMode { Follow { threshold_m: f32, beyond: DugBeyond }, Stay }
 pub enum DugBeyond { Fall, Vanish }
@@ -211,6 +217,12 @@ cuisson (C).
 | `terrain.horizon.max_distance_m` | réel | 20 000 | 1 000 à 200 000 | m | projet | C | — |
 | `terrain.horizon.penumbra_deg` | réel | 0,53 (diamètre apparent du soleil) | 0 à 10 | degrés | projet | I | — |
 | `terrain.horizon.enabled` | bool | vrai | — | — | utilisateur | I | non ; non ; oui ; oui ; oui |
+| `terrain.displacement.enabled` | bool | vrai (une matière sans amplitude ne coûte rien, §3.25 bis) | — | — | utilisateur, plateforme | I | non ; non ; oui ; oui ; oui |
+| `terrain.displacement.max_sub_levels` | entier | 3 (mailles de 6,25 cm pour un pas de 0,5 m ; à mesurer, `prep-terrain-deplacement`) | 0 à 5 | niveaux sous le niveau 0 | utilisateur | I | 0 ; 1 ; 2 ; 3 ; 4 |
+| `terrain.displacement.error_px` | réel | 1 (à mesurer, `prep-terrain-deplacement`) | 0,25 à 8 | px | utilisateur | I | 2 ; 1,5 ; 1 ; 0,75 ; 0,5 |
+| `terrain.displacement.max_amplitude_m` | réel | 2 (plafond de `displacement_m` d'une entrée de palette ; borne les boîtes) | 0 à 16 | m | projet | R | — |
+| `terrain.displacement.collision` | choix `off`, `coarse` | `coarse` (moyenne du déplacement par maille ajoutée à la collision) | — | — | projet | R | — |
+| `terrain.displacement.rt_sub_levels` | entier | 0 (les rayons voient la base ; `R-TV-21`) | 0 à 5 | niveaux | utilisateur | I | 0 ; 0 ; 0 ; 1 ; 2 |
 | `terrain.delta.max_level` | entier | 2 | 0 à 8 | — | projet | R | — |
 | `terrain.ops.max_per_cell` | entier | 4 096 | 64 à 1 048 576 | — | projet | I | — |
 | `terrain.query.cpu_max_level` | entier | 2 | 0 à 16 | — | projet | R | — |

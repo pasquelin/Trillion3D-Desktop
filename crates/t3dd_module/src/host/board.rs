@@ -2146,8 +2146,10 @@ impl ModuleBoard {
     }
 
     /// The life `instance` of the module at `place` ended: it holds and watches nothing any more,
-    /// takes from no depot — the values left in them dropped —, and the host reads the window
-    /// again when it held it; nothing is asked otherwise.
+    /// takes from no depot — the values left in them dropped, the posters of each woken, so that
+    /// one that keeps a value the full depot gave back reads that no taker runs and lets it go —,
+    /// and the host reads the window again when it held it; nothing is asked otherwise. At the end
+    /// of a life only, never on the path of an image.
     pub(crate) fn loading_life_ended(&self, place: usize, instance: u32) {
         let Some(entry) = self.entries.get(place) else {
             return;
@@ -2158,6 +2160,7 @@ impl ModuleBoard {
                 depot.end_taker(instance, &mut |value| {
                     drop_caught(&self.counts, entry.name, value);
                 });
+                self.wake_posters(depot);
             }
         }
         if held {

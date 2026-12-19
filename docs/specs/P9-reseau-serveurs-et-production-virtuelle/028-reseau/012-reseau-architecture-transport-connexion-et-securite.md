@@ -200,7 +200,8 @@ pub enum ReliableLane { Structure, Calls, BigState(u16), Voice }
 | WebSocket | `t3dd_net_websocket` (serveur et client natifs), `t3dd_net_browser` | toutes | **non** : tout part en fiable | serveur : `host`, `server` ; client : `join` | repli quand l'UDP est filtré ; les valeurs y passent en « dernier état » sur le flux, l'ancien est jeté avant l'envoi |
 
 **Le simulateur de conditions** est un décorateur de toute réalisation (étude `004-…` §7.4) :
-latence, gigue, perte, duplication, réordonnancement, débit, à **graine fixe**, par connexion ou pour
+latence, gigue, perte, duplication, réordonnancement, débit, **file du goulot** (taille en ms) et
+**marquage CE** au-delà d'un seuil d'attente (classique ou L4S, §3.5.1), à **graine fixe**, par connexion ou pour
 toutes, profils nommés en réglages (`net.conditions.profiles`). Il tourne sur le fil réseau ; en
 bouclage, il rend la prédiction testable en CI sans réseau.
 
@@ -249,6 +250,62 @@ cibles natives ; `aws-lc-rs` et `aws-lc-sys` sont refusés partout (`deny.toml`,
 **Correctifs obligatoires.** `quinn-proto` ≥ 0.11.18 (RUSTSEC-2026-0340, -0342, -0343, étude `009-…`
 §16.9), écrit dans `deny.toml` ; `datagram_receive_buffer_size` posé explicitement
 (`net.quic.datagram_receive_bytes`), jamais laissé au défaut.
+
+### 3.5.1 Le contrôle de congestion : peu de file d'attente, donc peu de latence
+
+**Le problème.** `quinn-proto` 0.11.19 prend **Cubic** par défaut (`TransportConfig::default`, fichier
+`config/transport.rs` du dépôt `quinn-rs/quinn`, lu le 2026-12-19). Cubic attend une **perte** pour
+ralentir : il remplit d'abord la file d'attente du goulot (box, réseau mobile). Chaque datagramme
+d'entrées et d'état attend alors derrière cette file : la latence du jeu monte de dizaines à centaines
+de millisecondes dès qu'un gros état part, ou qu'un autre appareil télécharge. Les datagrammes du jeu
+sont comptés dans la même fenêtre de congestion que les flux.
+
+**Le choix : BBR version 3, écrit à nous sur l'interface publique de quinn.** BBR mesure le débit du
+goulot et l'aller-retour minimal, et garde en vol à peu près leur produit : la file reste courte
+(<https://www.ietf.org/archive/id/draft-ietf-ccwg-bbr-07.html>, brouillon IETF du 2026-11-02, statut
+« Experimental », lu le 2026-12-19). Il traite à part les échantillons **limités par l'application**
+(son § 5.5.4) : c'est le cas d'un jeu qui envoie 60 datagrammes par seconde. quinn offre `Bbr`, mais
+marqué « Experimental! Use at your own risk » dans son source (`congestion/bbr/mod.rs`, lu le
+2026-12-19), et il suit une version plus ancienne de l'algorithme. Nous écrivons donc
+`t3dd_net_quic::congestion::Bbr3` d'après le brouillon -07, par les traits publics `Controller` et
+`ControllerFactory` de `quinn-proto`, posé par `TransportConfig::congestion_controller_factory`. Aucun
+`unsafe`, aucune branche de quinn.
+
+**La lecture d'ECN** (notification explicite de congestion). quinn marque déjà ses paquets ECT(0),
+vérifie les compteurs ECN des acquittements, coupe ECN si le pair ne les rend pas, et passe une marque CE
+au contrôleur comme un événement de congestion sans octet perdu (`connection/mod.rs`, lu le 2026-12-19).
+Le brouillon de BBR (§ 3.7) laisse la réponse à ECN au choix. La nôtre, `net.quic.ecn_response` :
+`classic` (défaut) réduit la borne haute du volume en vol comme pour une perte, une fois par aller-retour
+(RFC 3168) ; `ignore` n'y répond pas, pour un banc. Un réseau qui marque CE prévient donc **avant** de
+jeter un paquet : moins de pertes, moins de retransmissions de structure.
+
+**L4S** (RFC 9330 : faible latence, faible perte, débit qui s'adapte). Une file L4S marque CE très tôt,
+dès une milliseconde d'attente, et attend une réponse **proportionnelle** au taux de marques (RFC 9331).
+Deux pièces manquent : (1) quinn n'envoie que ECT(0) (`EcnCodepoint::Ect0` en dur dans
+`connection/mod.rs`) ; L4S exige ECT(1) ; (2) une réponse proportionnelle, celle de Prague
+(`draft-briscoe-iccrg-prague-congestion-control-04`, 2025-01-25). Ce design écrit la réponse
+proportionnelle dans `Bbr3` (mode `l4s`) et **demande** à quinn un choix du code ECN par le contrôleur, par
+une contribution au projet (MIT OU Apache-2.0). Tant que quinn ne l'a pas publiée, `net.quic.l4s = on`
+est **bloqué et visible** : `net.status` rend `l4s: blocked {reason: "transport_sends_ect0_only"}` ; rien
+ne casse, la connexion reste en `classic`.
+
+**Rien en dur, tout se lit.** Le contrôleur est un réglage (`net.quic.congestion` : `bbr3`, `cubic`,
+`new_reno`), par rôle. `net.connection.get` rend en plus : contrôleur, fenêtre de congestion, débit du
+goulot estimé, aller-retour minimal, marques CE reçues, état ECN (`validated`, `disabled`), mode L4S.
+
+**Le banc qui tranche le défaut** : `prep-reseau-congestion` (partie 016, §12), sous réseau chargé. Le
+défaut posé est `bbr3` ; si le banc le montre moins bon que Cubic sur ses critères, le défaut repasse à
+`cubic` et le rapport le dit.
+
+**Brevets** (DEC-332). Aucune déclaration de brevet relevée pour BBR ni Prague par la recherche du
+2026-12-19 ; les pages de déclaration de l'IETF (`datatracker.ietf.org/ipr/`) ont refusé la lecture
+automatique ce jour-là : le lot `reseau-congestion` les relit avant d'écrire le code. Une déclaration
+d'Ericsson du 2026-09 (numéro 7597) touche la gestion statique du débit de L4S (`draft-deschepper-tsvwg-srm`),
+que ce design n'emploie pas.
+
+| L'app de référence fait | Nous faisons | Gain attendu | Banc |
+|---|---|---|---|
+| elle borne chaque connexion par un budget fixe d'octets par seconde (100 000 lus dans sa configuration, spec `001`, flux d'envoi point 7 et table des réglages) ; ce budget ne lit pas la file du goulot | BBR version 3 sur QUIC, ECN lu, L4S prêt | latence du jeu stable quand le goulot est chargé | `prep-reseau-congestion` |
 
 ### 3.6 L'admission d'un joueur (EX-30, Q-24)
 

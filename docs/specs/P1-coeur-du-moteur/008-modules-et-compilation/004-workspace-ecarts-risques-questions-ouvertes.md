@@ -1,4 +1,4 @@
-# workspace — 13. Écarts, risques, questions ouvertes … Questions de l'amendement 1 (lot LT de P1)
+# workspace — 13. Écarts, risques, questions ouvertes … Questions du §15 (lot LT de P1)
 Index : [workspace.md](001-workspace-sommaire-et-validation.md)
 
 ## 13. Écarts, risques, questions ouvertes
@@ -201,7 +201,7 @@ le texte des questions est laissé tel qu'il a été posé :
 9. **Reprendre les séries publiées** avec la version finale de la commande du banc, ou
    accepter l'écart déclaré plus haut ?
 
-### Questions de l'amendement 1 (lot LT de P1)
+### Questions du §15 (lot LT de P1)
 
 Posées au mainteneur à la porte de ce design, avec `core.md`. Chacune porte la
 recommandation de l'architecte ; rien n'est acquis avant sa réponse. **Depuis la préparation de
@@ -225,7 +225,7 @@ A10 est close (DEC-189). La table ci-dessous reste pour la trace.
 **Écart déclaré à DEC-100** : le banc est porté (LT2) avant le registre de commandes (LT3) et
 de réglages (LT5), alors que DEC-100 le porte « avec » eux ; raison et coût au §15.5.
 
-**Demandes de l'amendement aux autres designs** (détail au §15.16 ; transmises par l'agent
+**Demandes du lot LT aux autres designs** (détail au §15.16 ; transmises par l'agent
 qui conduit le chantier, ce design ne les écrit pas chez eux) :
 
 | # | À | Demande |
@@ -236,12 +236,12 @@ qui conduit le chantier, ce design ne les écrit pas chez eux) :
 | D4 | `commandes.md` (§9.3, son L1) | publier la liste des domaines du socle et de l'outil `t3dd` comme une constante de `t3dd_command`, que `dev.crate_graph.check` lit à LT3 |
 | D5 | `core.md` (§14, ligne LT) | ajouter aux fichiers de LT : `tools/conformity/**` ; `tools/gen-carte-crates.sh`, `tools/gen-index-specs.sh`, `tools/gen-squelette.sh`, `tools/normaliser-etudes.sh` (retirés) ; toute `tools/check.sh conformity`, section « Licences » comprise (A2) ; dans les projets de `bench/` qui recopient les listes, les copies, `LEFT_OUT_OF_XTASK` et leur `Cargo.lock` |
 
-**Ce qui a changé dans l'amendement 1, et où :**
+**Ce qui a changé dans le §15, et où :**
 
 | Date | Version | Ce qui a changé | Où |
 |------|---------|-----------------|-----|
-| 2026-11-17 | première écriture (`1e9717a`) | l'amendement entier | §15, §13, §14 |
-| 2026-11-17 | reprise après la lecture de conformité (« à reprendre ») | commandes `dev.module_presence.check` et `dev.settings_coverage.check` ; cas du vocabulaire fabriqués à l'exécution depuis les motifs exportés ; listes qui disent une règle écrites dans le code, que seul le mainteneur étend ; les quatre générateurs en bash (A1) ; la conformité dans un paquet sans dépendance au moteur, binaire lancé sans Cargo pendant une mesure ; étape `profiling-full` ; demandes D1 à D5 ; réglages `dev.hardcoded.*` alignés sur `reglages.md` §9 ; `dev.bench.cooldown_seconds` ; `&'static mut` joint à A6 ; pile de l'amendement (§15.13) et §9, §10 ; fichiers de LT complétés ; corrections mineures (domaines du socle, fichiers de résultat cités, `cargo metadata --locked`, écart à DEC-100, variantes du vocabulaire, limite `.mesh`/`.task`, Windows, codes et signaux, prise d'effet des réglages, colonnes des passes) | §1, §9, §10, §13, §14, §15 |
+| 2026-11-17 | première écriture (`1e9717a`) | le §15 entier | §15, §13, §14 |
+| 2026-11-17 | reprise après la lecture de conformité (« à reprendre ») | commandes `dev.module_presence.check` et `dev.settings_coverage.check` ; cas du vocabulaire fabriqués à l'exécution depuis les motifs exportés ; listes qui disent une règle écrites dans le code, que seul le mainteneur étend ; les quatre générateurs en bash (A1) ; la conformité dans un paquet sans dépendance au moteur, binaire lancé sans Cargo pendant une mesure ; étape `profiling-full` ; demandes D1 à D5 ; réglages `dev.hardcoded.*` alignés sur `reglages.md` §9 ; `dev.bench.cooldown_seconds` ; `&'static mut` joint à A6 ; pile du lot LT (§15.13) et §9, §10 ; fichiers de LT complétés ; corrections mineures (domaines du socle, fichiers de résultat cités, `cargo metadata --locked`, écart à DEC-100, variantes du vocabulaire, limite `.mesh`/`.task`, Windows, codes et signaux, prise d'effet des réglages, colonnes des passes) | §1, §9, §10, §13, §14, §15 |
 | 2026-11-17 | points restants de `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md` §4 (#28, #29, #30, #38) | clés de LT4 déclarées par `core-L0b` ; règle de propriété de `bench/shared` et des tests de listes des bancs (seuls les lots de bancs préparatoires avant LT2, LT seul ensuite) ; devenir de la section « Licences » selon A2 ; LT6 attend `commandes-L6` | §13 (A2), §14 (LT4, LT6), §15.5 |
 | 2026-11-17 | lecture de conformité courte (« à reprendre ») | LT2 attend la fusion de tous les lots de bancs préparatoires de P1 (décision de l'agent qui conduit), raison fausse retirée ; A2 et A3 mises à jour après D5 (`core.md` donne tout le script à LT) | §13 (A2, A3), §14 (LT2), §15.5 |
 

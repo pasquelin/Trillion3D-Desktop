@@ -1,5 +1,4 @@
-//! A wait on topics with a condition of its module (docs/design/commandes.md, amendment 40
-//! point 3, amendment 41 point 1): an `observe`, `immediate` command answers when a value of its
+//! A wait on topics with a condition of its module (docs/design/commandes.md, §3.7.1 and §3.7.3): an `observe`, `immediate` command answers when a value of its
 //! module reaches what the call asks, without a thread. A module of test, `waiter`, publishes a
 //! value its condition reads, emits `waiter.changed` when the value changes, and, asked to
 //! publish again, `waiter.published`.

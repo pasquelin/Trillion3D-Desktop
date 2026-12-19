@@ -1,5 +1,5 @@
 //! The events of the engine offered as resources (docs/design/commandes.md §3.7.3, §3.12.2,
-//! amendment 32 point 18, amendment 37 points 1 to 3): each topic is a resource
+//! §9.4 and §5): each topic is a resource
 //! `t3dd://events/<topic>`, listed, read (its newest events, or those after a number), and
 //! subscribed to, by `subscriptions/listen` at the revision `2026-07-28` or by
 //! `resources/subscribe` at `2025-11-25`; a subscriber is told `notifications/resources/updated`
@@ -29,7 +29,7 @@
 //! - **The acknowledgment of a stream is its first message**: nothing is told to a stream, a
 //!   topic nor a list, before it is written.
 //! - **Nothing kept of a closed subscription.**
-//! - **One subscription of the engine a topic followed** (amendment 36 point 2): a topic nothing
+//! - **One subscription of the engine a topic followed** (commandes.md §3.12.2): a topic nothing
 //!   reads in the engine keeps nothing, so the server takes, by `event.subscribe`, one
 //!   subscription of the engine for each topic its clients follow, at the first subscription
 //!   that names it (with the first read of that subscription, so that a bound of the engine
@@ -1600,7 +1600,7 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    // The subscriptions of the engine the server holds (amendment 36 point 2, amendment 81).
+    // The subscriptions of the engine the server holds (commandes.md §3.12.2).
 
     /// What a take of `topic` in the registry of `generation` gave: `envelope`.
     fn take(topic: &str, generation: u64, envelope: Value) -> Value {

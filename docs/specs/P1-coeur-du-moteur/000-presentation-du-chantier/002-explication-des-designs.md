@@ -47,7 +47,7 @@ la lecture d'un champ ordinaire.
 **Le code commence par** `reglages-L1` (déclarations, sources, profils), qui attend les autres
 validations, puis `reglages-L2` (la macro).
 
-## 3. L'espace de travail et ses outils (`workspace.md`, amendement 1, §15)
+## 3. L'espace de travail et ses outils (`workspace.md`, §15, §15)
 
 **À quoi ça sert.** C'est la chaîne d'outils du développeur : les contrôles de `tools/check.sh`, la
 mesure des temps de build, la vérification des crates, le contrôle des valeurs en dur.

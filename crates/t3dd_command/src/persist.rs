@@ -1826,7 +1826,7 @@ pub fn replace_files(
 }
 
 /// Writes one file without keeping a copy of what it replaces (docs/design/commandes.md
-/// §3.6, amendment 19): no resume record, no reading of its previous version. Its
+/// §3.6, §3.7.1): no resume record, no reading of its previous version. Its
 /// temporary is written under its lock (synced per `persist.sync`), renamed onto it, its
 /// folder synced per `persist.sync`. Cut, it leaves the new file, or the previous one and
 /// an orphan temporary. `listed`: the names of its folder, read by the caller; the orphan
@@ -1930,7 +1930,7 @@ static TORN: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
 /// ticket that ends only at `release`, as a slow disk or the web would. For the tests and the
 /// test host. Its levers of the tests (what makes an operation fail, answer later, or counts
 /// them) are aids of tests, under the two barriers of the option `test-support`
-/// (docs/design/commandes.md amendment 50 point 4): the type and its operations ship, the levers
+/// (docs/design/commandes.md §4): the type and its operations ship, the levers
 /// never.
 #[derive(Default)]
 pub struct MemoryStorage {
@@ -1942,8 +1942,7 @@ pub struct MemoryStorage {
 }
 
 /// What the levers of the tests of a `MemoryStorage` set and count, in one place under the
-/// two barriers of the option `test-support` (docs/design/commandes.md amendment 50 point 4,
-/// amendment 57 point 2): a shipped build holds none of it, and its operations take no lock
+/// two barriers of the option `test-support` (docs/design/commandes.md §4): a shipped build holds none of it, and its operations take no lock
 /// nor atomic for it.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 #[derive(Default)]

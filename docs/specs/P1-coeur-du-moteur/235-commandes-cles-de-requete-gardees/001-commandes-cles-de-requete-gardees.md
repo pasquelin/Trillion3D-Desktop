@@ -8,7 +8,7 @@
 
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
-- **Id** : `commandes-L4f` (`commandes.md` amendement 43 point 28 (f) ; hors du chemin de la première fenêtre)
+- **Id** : `commandes-L4f` (`commandes.md` [`006-commandes-securite.md` §3.9.3](../007-commandes-et-pilotage/006-commandes-securite.md) ; hors du chemin de la première fenêtre)
 - **Contenu** : **l'hôte qui sert MCP lui-même garde ses clés de requête** : `GateHost` accepte une clé (`command.call`) mais n'en garde aucune, si bien qu'un agent qui renvoie un appel après une attente expirée le ferait jouer deux fois ; il les garde selon la règle de la source d'appels (la clé en vol, ce qu'une clé garde, la borne en octets : points 28 à 30), avec `mcp.request_keys_kept` et `mcp.request_keys_bytes` déclarés comme leurs pareils `link.*` ; la page du manuel le dit. Aucun nombre en dur ; `dev.hardcoded.check` sur ses fichiers avant de rendre la main
 - **Fichiers possédés** : `crates/t3dd_mcp/src/gate_host.rs` et ses essais ; les réglages `mcp.*` neufs ; `docs/help/en/commands-and-automation/mcp.md`
 - **Dépend de** : `commandes-L3` (la table des clés de la source d'appels)

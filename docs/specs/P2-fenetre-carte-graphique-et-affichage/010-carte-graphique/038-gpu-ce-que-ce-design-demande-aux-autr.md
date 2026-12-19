@@ -22,7 +22,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
 - bâtir son `PresentationClock` à partir de `presented_times` et de l'horloge GPU étalonnée ;
   lire les comptes de la surface (images perdues) ;
 - borner les images en vol par `GpuDevice::completed` et `arm_wake`, jamais par une attente ;
-- (amendement 10 ligne 212, écrit le 2026-12-01 après la troisième lecture de sa conformité ; validé par DEC-233) lire la valeur d'une
+- (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 212, écrit le 2026-12-01 après la troisième lecture de sa conformité ; validé par DEC-233) lire la valeur d'une
   image dont `SubmitTask` a déposé les lots par le ticket de sa case (`background_state` : `Pending`,
   pas atteinte ; case reprise, atteinte) ; et refaire `present` après `gpu.queue_busy`, comme après un
   jeton tenu, quand la présentation vide d'abord les lots déposés de son image et trouve le drapeau
@@ -35,15 +35,15 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
   qu'une image acquise non présentée est tenue par la surface et reprise à l'image suivante
   (§3.20) : la présentation n'a rien à rendre au système ;
 - déclarer son fil de présentation à l'ordonnanceur avec son occupation ;
-- (amendement 3, ligne 1) sous Apple, régler le lien d'affichage par le `DisplayLinkControl` que
+- (amendement [`003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1`](amendements/003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1.md), ligne 1) sous Apple, régler le lien d'affichage par le `DisplayLinkControl` que
   rend `display_link`, sur le fil principal, sans prêter la surface (sa demande restante 1, tenue),
   et détruire la surface d'une fenêtre sur le fil principal, ce que son protocole fait déjà (la
   surface prêtée n'est pas rendue) : c'est ce qui finit le lien avec elle ;
-- (amendement 5, ligne 13) porter à `bench/pacing` (le banc de C-6 de `presentation.md`) le cas « garde des images présentées contre
+- (amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 13) porter à `bench/pacing` (le banc de C-6 de `presentation.md`) le cas « garde des images présentées contre
   sans garde » sous Metal : `maximumDrawableCount` à 2 puis à 3, avec et sans lien,
   `gpu.metal.presented_times` à `keep` puis à `estimate` ; il relève les acquisitions qui attendent
   ou qui expirent et les mises à jour du lien sans image ;
-- (amendement 7, la liaison d'OpenXR, DEC-251 ; à porter dans `presentation.md` par l'agent qui
+- (amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md), la liaison d'OpenXR, DEC-251 ; à porter dans `presentation.md` par l'agent qui
   conduit, DEC-233) accorder le module `xr` et `t3dd_openxr_bridge` à ce qui est écrit au §3.20,
   « la session d'un casque » :
   - la session se crée par `create_xr_session` de la réalisation Vulkan ou Direct3D 12 de
@@ -57,7 +57,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
     tient ; `gpu.queue_busy` si le jeton est tenu, l'appel se refait sur `t3dd-xr-frame`) et la
     surface du runtime ; FX4 de `t3dd_openxr_bridge` garde l'attente d'image et ne reçoit
     plus le flot de la crate ; une crate-frontière n'employant aucune crate du moteur, c'est
-    `t3dd_xr` qui commence et finit l'image sur `XrFrameGate` (`presentation.md` amendement 2,
+    `t3dd_xr` qui commence et finit l'image sur `XrFrameGate` (`presentation.md` amendement [`002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien`](../011-affichage-a-l-ecran-et-latence/amendements/002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien.md),
     §3.17) ;
   - l'instance d'OpenXR active `XR_KHR_vulkan_enable` quand le runtime l'offre, et
     `XR_KHR_vulkan_enable2` sinon (FX2) : la première laisse la frontière Vulkan créer seule son
@@ -67,28 +67,28 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
     fois le module `gpu` ;
   - PX6 : la session de la crate tient son instance (`SessionInner`, source de `openxr` 0.22.0, lu
     le 2026-11-29) ; l'essai `xr_session_refused_until_audited` est à `gpu.md` (§12) ;
-  - (retouches de l'amendement 7) **la reprise après `gpu.queue_busy`** de `XrFrameGate` et
+  - (retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md)) **la reprise après `gpu.queue_busy`** de `XrFrameGate` et
     d'une surface de runtime (§3.20, point 4) : `t3dd-xr-frame` cède son tour et refait
     l'appel, jusqu'à une borne tirée de l'heure d'affichage prédite moins une marge, qui est un
     réglage de `presentation.md`, à nommer par son amendement, avec son défaut et sa provenance ;
     l'image perdue à la borne, et les reprises, sont des comptes de `presentation.md` ;
-  - (amendement 10 ligne 212, écrit le 2026-12-01 après la troisième lecture de sa conformité ; validé par
+  - (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 212, écrit le 2026-12-01 après la troisième lecture de sa conformité ; validé par
     DEC-233) après chaque appel de `XrFrameGate`, `t3dd-xr-frame` appelle
     `GpuDevice::after_queue_call(QueueRole::Main)`, qui relit les dépôts de la file et les vide :
     un dépôt d'image fait pendant cet appel n'attend pas le point de service ;
-  - (retouches de l'amendement 7) `create_xr_session` se fait sur `t3dd-xr-frame` lui-même, où
+  - (retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md)) `create_xr_session` se fait sur `t3dd-xr-frame` lui-même, où
     vivent ensuite l'attente et le flot (leurs marques `Send` ne sont pas vérifiées, §13.3) ;
     la session est bloquée, carte par carte, tant que la liste du verrou de sa frontière n'est
     pas vide (§3.20, point 6) ;
-- (amendement 7, DEC-252 ; repris par ses retouches) le chemin visionOS : la couche graphique
+- (amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md), DEC-252 ; repris par ses retouches) le chemin visionOS : la couche graphique
   s'ouvre sous tvOS 18 et visionOS 2 ; la surface d'une fenêtre UIKit y est celle d'iOS ; pour
   l'espace immersif, les textures des services de composition sont dans la frontière Metal (F34,
   §3.20 point 7, lot `metal-pont-xr`), pas dans une crate-frontière de `presentation.md` ; le
-  reste est écrit par l'amendement 2 de `presentation.md` (§3.17, « Le casque d'Apple » ; lot
+  reste est écrit par le amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md) de `presentation.md` (§3.17, « Le casque d'Apple » ; lot
   `xr-L2`) : boucle sur `t3dd-xr-frame`, heures et vues en simples valeurs ; comment une
   application en Rust reçoit la couche n'y est **pas établi** (Apple ne documente qu'une scène
   SwiftUI), et le chemin est bloqué par son nom d'ici là ;
-- (amendement 7, ligne 11 : deux demandes de `presentation.md` amendement 2, §13.6, reçues ;
+- (amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md), ligne 11 : deux demandes de `presentation.md` amendement [`002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien`](../011-affichage-a-l-ecran-et-latence/amendements/002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien.md), §13.6, reçues ;
   leurs lignes d'audit s'écrivent au lot `metal-pont-xr`, `non vérifiées`, bloquées par leur
   nom comme P204 à P206) **la couche reçue** : la couche que donne la scène va tout droit à
   `t3dd_metal_bridge`, qui l'enveloppe (`CompositorRenderer`) et la tient ; le point d'entrée
@@ -99,7 +99,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
   posée sur chaque image comme un objet de sa bibliothèque de suivi, prédit pour l'heure de
   présentation ; cet objet reste dans `t3dd_metal_bridge`, qui le prend, le pose sur l'image
   par `CompositorFrameGate` et rend la pose en nombres avec les vues.
-- *(ajouté le 2026-12-02, amendement 10 ligne 218 (5) ; écrit par l'architecte en brouillon, sa
+- *(ajouté le 2026-12-02, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 218 (5) ; écrit par l'architecte en brouillon, sa
   validation revient à l'agent qui conduit, DEC-233)* donner l'`Arc<GpuDevice>` à qui construit
   le graphe de l'image, qui fait hors image `NativeEncodeTask::new` et `SubmitTask::new` et tient
   son `ImageTapes` (`GpuDevice::new_image_tapes`) ; ordonner dans ce graphe le prêt des bandes
@@ -113,14 +113,14 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
 
 **`render-graph.md`** (P2) :
 
-- (amendement 2, ligne 11) placer ses ressources transitoires dans des tas, comme il le fait déjà
+- (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 11) placer ses ressources transitoires dans des tas, comme il le fait déjà
   (§3.8) : sous Metal, elles sont nommables tout de suite. Pour une ressource **de son allocation
   propre**, lire son état (`GpuDevice::buffer_state` ou `texture_state`, `Ready` ou `AwaitingResidency`) avant de
   la nommer ; nommée en attente, la commande est sautée et comptée (`gpu.not_resident_yet`) ; une
   vue de texture sur elle tient la texture neutre jusqu'au point de service suivant ; une vue de
   tampon sur elle est refusée (`gpu.not_resident_yet`, rien de pris) et se refait quand
   `buffer_state` dit `Ready` (amendement 8, ligne 9, et ses retouches, ligne 18) ;
-- appeler `reserve_frame_pools` au début du graphe de chaque image, avant d'enregistrer, et, juste avant, `GpuDevice::claim_image_cases` avec la région de l'image (amendement 10 ligne 212), et
+- appeler `reserve_frame_pools` au début du graphe de chaque image, avant d'enregistrer, et, juste avant, `GpuDevice::claim_image_cases` avec la région de l'image (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 212), et
   sauter l'image sur son refus (`gpu.pool_exhausted`, §3.10) ;
 - poser chaque coupure **à la frontière de la passe qui lit ou écrit** la ressource, du côté de
   celle qui attend (le contrôle des accès déclarés ne compte qu'elles, §3.9, DEC-241) ;
@@ -136,7 +136,7 @@ Index : [gpu.md](001-gpu-sommaire-et-validation.md)
 - poser une portée de temps et un marqueur par passe ; lire « rayons et mesh dans un même
   pipeline de rendu » (§3.18) ;
 - proposer le seuil de C-5 côté graphe, à côté de celui de la couche (§12).
-- *(ajouté le 2026-12-02, amendement 10 ligne 218 (5) ; écrit par l'architecte en brouillon, sa
+- *(ajouté le 2026-12-02, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 218 (5) ; écrit par l'architecte en brouillon, sa
   validation revient à l'agent qui conduit, DEC-233)* tenir, avec `presentation.md`, la demande
   ci-dessus : l'appareil reçu par qui construit le graphe de l'image, le prêt et la reprise des
   bandes autour de `NativeEncodeTask` et `SubmitTask`, et une seule image à la fois par appareil,
@@ -197,18 +197,18 @@ n'est à admettre pour sa licence ni pour sa source**. Ce qui est demandé : une
 **refuse `ash`** tant que `tracel-ash` sert (un seul jeu de liaisons Vulkan dans l'arbre), retirée
 le jour du retour à `ash` ; et la vérification, au premier lot de `t3dd_vulkan_bridge`, que la
 chaîne de `tracel-ash` (dont `libloading`, ISC) passe `cargo deny`. **`arc-swap` 1.9.5**
-(amendement 1, ligne 25 ; MIT OR Apache-2.0, crates.io) : rien à admettre non plus ; sa
+(amendement [`001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4`](amendements/001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4.md), ligne 25 ; MIT OR Apache-2.0, crates.io) : rien à admettre non plus ; sa
 dépendance `rustversion` est à vérifier par `cargo deny` au premier lot de `t3dd_metal_bridge`.
 
 **`ordonnanceur.md`** (P1) :
 
-- **une tâche d'amorçage par worker** (amendement 1, ligne 28) : lancer une fois, hors image, une
+- **une tâche d'amorçage par worker** (amendement [`001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4`](amendements/001-les-neuf-reponses-du-mainteneur-aux-questions-du-13-4.md), ligne 28) : lancer une fois, hors image, une
   tâche donnée sur chaque worker de frame et de service, et sur tout worker ajouté en marche avant
   qu'il reçoive du travail. La frontière y fait le premier `load()` d'`arc-swap`, qui alloue le nœud
   du fil (§10, invariant 5), et, sous Apple, ouvre et ferme une réserve de libération où passe un
-  objet, pour faire la page de la réserve du fil (§3.11, amendement 2) ;
+  objet, pour faire la page de la réserve du fil (§3.11, amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md)) ;
 - **une réserve de libération englobante par fil, demande conditionnelle, non encore faite**
-  (amendement 2) : si `bench/gpu-enregistrement` ou `bench/gpu-soumission` voit une allocation
+  (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md)) : si `bench/gpu-enregistrement` ou `bench/gpu-soumission` voit une allocation
   du système par réserve ouverte, la boucle de chaque fil de l'ordonnanceur ouvrira une réserve
   qui englobe son travail, et ce sera un amendement demandé à `ordonnanceur.md` ;
 
@@ -218,15 +218,15 @@ dépendance `rustversion` est à vérifier par `cargo deny` au premier lot de `t
   `Scheduler::select_variant(slot, node, Option<GpuVariantId>)`, refusée sur un nœud au
   déterminisme exigé ; demandée par le répartiteur et par `offload.variant.set` (§3.22) ;
 - le partage de l'encodage lit le nombre de workers de frame appliqué (`Scheduler::worker_counts()`, existant) à chaque image : rien à
-  ajouter ; *(précisé le 2026-12-02, amendement 10 ligne 218 ; écrit par l'architecte, validé par DEC-233 après sa conformité : un module ne tient pas `Scheduler` ; le nœud `NativeEncodeTask` lit le nombre de participants de l'exécution par son plan, `PlanInput::participants` (les workers de frame appliqués, plus ceux de service quand leur famille aide la frame ; retouché le 2026-12-02, m4 de la seconde conformité, écrit par l'architecte, validé par DEC-233 après sa conformité), que l'ordonnanceur lui donne à chaque exécution ; toujours rien à ajouter à l'ordonnanceur)*
+  ajouter ; *(précisé le 2026-12-02, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 218 ; écrit par l'architecte, validé par DEC-233 après sa conformité : un module ne tient pas `Scheduler` ; le nœud `NativeEncodeTask` lit le nombre de participants de l'exécution par son plan, `PlanInput::participants` (les workers de frame appliqués, plus ceux de service quand leur famille aide la frame ; retouché le 2026-12-02, m4 de la seconde conformité, écrit par l'architecte, validé par DEC-233 après sa conformité), que l'ordonnanceur lui donne à chaque exécution ; toujours rien à ajouter à l'ordonnanceur)*
 - lire les temps par nœud (`task.node_timing`) depuis le répartiteur, au point de service,
   sans allocation ;
 - le fil de veille passe par `spawn_dedicated` (rôle `Service`, `Sleeping`) : rien à ajouter.
-- *(ajout du 2026-12-02, amendement 10 ligne 214 ; écrit par l'architecte, validé par DEC-233 après sa conformité)* **la lecture du fil appelant** : `t3dd_tasks::calling_thread() -> CallingThread` (un worker de frame, le conducteur, une tâche des bandes de l'image jouée par un autre fil, ou un autre fil), sans écriture ni verrou ni allocation ni appel au système après le premier accès du fil à ses cases locales (`ordonnanceur.md` amendement 35 point 4 ; retouche du 2026-12-02, m1), rien par tâche ; **demande tenue** par `ordonnanceur.md` amendement 35, lot `tasks-fil-image`.
+- *(ajout du 2026-12-02, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 214 ; écrit par l'architecte, validé par DEC-233 après sa conformité)* **la lecture du fil appelant** : `t3dd_tasks::calling_thread() -> CallingThread` (un worker de frame, le conducteur, une tâche des bandes de l'image jouée par un autre fil, ou un autre fil), sans écriture ni verrou ni allocation ni appel au système après le premier accès du fil à ses cases locales (`ordonnanceur.md` amendement [`035-la-lecture-publique-du-fil-appelant-pour-l-image`](../../P1-coeur-du-moteur/005-ordonnanceur-de-taches/amendements/035-la-lecture-publique-du-fil-appelant-pour-l-image.md) point 4 ; retouche du 2026-12-02, m1), rien par tâche ; **demande tenue** par `ordonnanceur.md` amendement [`035-la-lecture-publique-du-fil-appelant-pour-l-image`](../../P1-coeur-du-moteur/005-ordonnanceur-de-taches/amendements/035-la-lecture-publique-du-fil-appelant-pour-l-image.md), lot `tasks-fil-image`.
 
 **`frame.md`** (P1) :
 
-- (amendement 2, ligne 11) la **demande d'image du système** sert à `gpu` de deux façons : un
+- (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 11) la **demande d'image du système** sert à `gpu` de deux façons : un
   réveil par `WakeHandle` pour obtenir un point de service quand une ressource de son allocation
   propre est créée au repos, et, au point de service qui a rendu une ressource prête, une demande
   d'image. **Demande tenue** par `frame.md` amendement 13, point 91 (amendement 3, ligne 5) :
@@ -240,15 +240,15 @@ dépendance `rustversion` est à vérifier par `cargo deny` au premier lot de `t
   la présentation) ; `FrameLoad::gpu_ns` et `PresentationClock::last_gpu_end` sont nourris par
   les portées de temps (§3.21) ; réponse à `frame.md` §6 : l'étage GPU n'utilise pas le port de
   fin des lots, dont la capacité ne change pas ;
-- *(ajout du 2026-12-02, amendement 10 ligne 214 ; écrit par l'architecte, validé par DEC-233 après sa conformité)* le fil du conducteur, que `gpu` refuse pour ses attentes et ses soumissions hors image, est celui de son attache de rôle `Conductor` : rien à coder dans `t3dd_frame` ; **demande tenue** par `frame.md` amendement 27 ;
+- *(ajout du 2026-12-02, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 214 ; écrit par l'architecte, validé par DEC-233 après sa conformité)* le fil du conducteur, que `gpu` refuse pour ses attentes et ses soumissions hors image, est celui de son attache de rôle `Conductor` : rien à coder dans `t3dd_frame` ; **demande tenue** par `frame.md` amendement 27 ;
 - les voies « visibles de la carte graphique » des emplacements (P3) : la couche offre la
   mémoire `DeviceVisible` et `Upload` ; la forme reste à `renderer.md`.
-- *(ajouté le 2026-12-02, amendement 10 ligne 218 (5) ; écrit par l'architecte en brouillon, sa
+- *(ajouté le 2026-12-02, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 218 (5) ; écrit par l'architecte en brouillon, sa
   validation revient à l'agent qui conduit, DEC-233)* avec plusieurs étages de sortie (`frame.md`
   §3.16 point 5), chacun à sa cadence, ne jamais faire se recouvrir sur un même appareil, du prêt des
   bandes à leur reprise, les graphes de deux images (demande de `presentation.md` ci-dessus) ;
   une image en recouvrement est refusée (`gpu.usage_mismatch`) et comptée, jamais un plantage.
-- *(ajouté le 2026-12-17, amendement 75 ; écrit par l'implémenteur de `gpu-L7` en brouillon, sa
+- *(ajouté le 2026-12-17, amendement [`074-le-temps-de-la-carte-contrat-etalonnage-appariement`](amendements/074-le-temps-de-la-carte-contrat-etalonnage-appariement.md) ; écrit par l'implémenteur de `gpu-L7` en brouillon, sa
   validation revient à l'agent qui conduit, DEC-233)* l'entrée de chaque image dit la génération
   de la place de son étage, `ImageInput::output_generation()`, à côté de `output()` : le temps de
   la carte se garde par sortie, et un étage neuf repris sur la place d'un étage retiré ne doit pas
@@ -264,17 +264,17 @@ module ; tous les verbes employés sont dans la liste fermée (`status`, `list`,
 `reread`, `open`, `close`, `wait`, `trim`, `export`, `clear`, `simulate`, `set`) ; `gpu.crash.clear`
 garde une copie de chaque rapport qu'elle retire (`undo = recoverable`, `backup.restore`) ;
 `gpu.crash.simulate` porte la marque « ne peut pas être annulée » de DEC-270, sans retour par
-nature ; chaque commande destructrice du §9 dit son retour ou sa marque (amendements 12 et 13 ;
-`commandes.md` amendement 43, points 61 à 73).
+nature ; chaque commande destructrice du §9 dit son retour ou sa marque (amendement [`012-ce-que-la-conformite-des-precisions-de-commandes-md-scene`](amendements/012-ce-que-la-conformite-des-precisions-de-commandes-md-scene.md) et amendement [`013-la-reponse-du-mainteneur-a-la-question-11-de-commandes`](amendements/013-la-reponse-du-mainteneur-a-la-question-11-de-commandes.md) ;
+`commandes.md` [`004-commandes-la-declaration-d-une-commande.md` §3.4.1](../../P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md)).
 
 **`workspace.md`** (P0) : les chronologies GPU du profileur (`GpuTimeline`) sont tenues par
 chaque réalisation, une par file native ; le coût des verrous du client du profileur avec de
 vraies zones GPU se mesure ici (DEC-093), dans `bench/gpu-soumission` en build instrumenté.
-**Demande de l'amendement 2** (ligne 23) : nommer l'étape `bridge-alloc` dans la liste des
+**Demande du amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md)** (ligne 23) : nommer l'étape `bridge-alloc` dans la liste des
 étapes de `tools/check.sh` et l'ajouter à `.github/workflows/ci.yml` ; accepter que la seconde
 partie de `metal-pont-L1` écrive l'étape dans `tools/check.sh` et le profil `bridge-alloc` dans
 le `Cargo.toml` racine. Sur les machines hébergées, ses essais Metal disent « skipped ».
-**Demande tenue** par `workspace.md` amendement 18 (amendement 3, ligne 3) : la ligne de la table
+**Demande tenue** par `workspace.md` amendement [`017-essais-d-allocation-des-crates-frontiere-de-la-carte`](../../P1-coeur-du-moteur/008-modules-et-compilation/amendements/017-essais-d-allocation-des-crates-frontiere-de-la-carte.md) (amendement 3, ligne 3) : la ligne de la table
 des étapes ; l'étape et le profil écrits par la seconde partie de `metal-pont-L1`, en dernier, dans
 un commit à part ; **la ligne de `.github/workflows/ci.yml` et celle de `--help` écrites par
 `levee-tooling`**, ou par `metal-pont-L1`, dans le même commit que l'étape, s'il fusionne après

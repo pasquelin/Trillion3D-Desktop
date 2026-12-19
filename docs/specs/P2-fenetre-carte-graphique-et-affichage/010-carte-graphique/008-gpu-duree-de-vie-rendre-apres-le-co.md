@@ -15,11 +15,11 @@ nommée avec sa passe, `gpu.use_after_destroy`) ; par la frontière à l'encodag
 preuve** (aucune fonction sûre ne nomme un objet natif en retrait, même si `t3dd_gpu` se
 trompait). Le premier contrôle peut manquer sans danger ; le second, jamais.
 
-1. `destroy(handle)`, depuis n'importe quel fil, dans l'ordre de l'amendement 10, ligne 152 (la place, puis la marque, puis `retire`, puis la file) : la poignée est marquée « en retrait
+1. `destroy(handle)`, depuis n'importe quel fil, dans l'ordre du amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md), ligne 152 (la place, puis la marque, puis `retire`, puis la file) : la poignée est marquée « en retrait
    commande enregistrée ensuite qui la nomme est sautée et dite, `gpu.use_after_destroy`), la
    place est prise dans `gpu.retire.capacity` avant tout, puis `t3dd_gpu` appelle
    `DeviceBackend::retire(slot)` : la frontière marque l'objet natif « en retrait » dans sa
-   table et note l'**époque** courante (point 3) ; **seulement après** le retour de `retire`, la demande entre dans la file de retrait (sans verrou, dans la place déjà prise), si bien qu'aucun point de service ne demande le rendu d'un objet que la réalisation n'a pas encore marqué ; `retire` refusé, la marque est défaite et la place rendue, rien n'est en file (amendement 10, ligne 152).
+   table et note l'**époque** courante (point 3) ; **seulement après** le retour de `retire`, la demande entre dans la file de retrait (sans verrou, dans la place déjà prise), si bien qu'aucun point de service ne demande le rendu d'un objet que la réalisation n'a pas encore marqué ; `retire` refusé, la marque est défaite et la place rendue, rien n'est en file (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md), ligne 152).
 2. Le point de service appelle `DeviceBackend::release(slot)` sur les demandes de tête, dans
    l'ordre, jusqu'au premier refus : le coût est celui des objets rendus, plus un refus. Rendu
    accepté (la frontière a déjà écrit le descripteur nul et attendu le GPU, point 5),
@@ -139,7 +139,7 @@ trompait). Le premier contrôle peut manquer sans danger ; le second, jamais.
    arme le fil de veille sur les valeurs déjà soumises (`arm_wake`) ; quand elles sont
    atteintes, il demande un point de service au conducteur par son `WakeHandle`, et le rendu se
    fait là. Une création de son allocation propre sous Metal demande de même le point de service
-   qui la rend prête (§3.8, amendement 2). Tant que des demandes restent en file, chaque point de service en redemande un
+   qui la rend prête (§3.8, amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md)). Tant que des demandes restent en file, chaque point de service en redemande un
    autre : sans image, aucun lot n'est ouvert, les deux avances d'époque se font sur deux points
    de service de suite, et le rendu suit.
 
@@ -156,7 +156,7 @@ trompait). Le premier contrôle peut manquer sans danger ; le second, jamais.
    objet ne peut nommer, à sa création, que des objets qui existent déjà, et un lien ne se
    pose jamais après coup sur un objet plus ancien (une correspondance éparse posée plus tard
    lie la ressource éparse, plus jeune ou non, au tas, qui ne nomme jamais rien). `t3dd_gpu`, de son côté, ne retire jamais les vues
-   d'une ressource qu'on détruit : leur propriétaire les détruit, et la ressource attend sans rien coûter (amendement 10, lignes 97 et 111) ; c'est la politique, pas la
+   d'une ressource qu'on détruit : leur propriétaire les détruit, et la ressource attend sans rien coûter (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md), lignes 97 et 111) ; c'est la politique, pas la
    preuve. Un objet retenu reste « en retrait » et se lit tel (`gpu.resource.list` : « retenu
    par N objets »).
 
@@ -175,7 +175,7 @@ trompait). Le premier contrôle peut manquer sans danger ; le second, jamais.
    | tampon de commandes indirectes (gardé ou encodé par le GPU) | pipelines, tampons qu'il contient | — | — | tampon indirect | encodé par le processeur : compteur de chaque objet écrit ; encodé par le GPU : il ne peut nommer que ce qu'offre une **liste de pipelines** ou une case de table (ci-dessous) |
    | liste de pipelines du niveau 2 | pipelines | signature de commandes → signature racine | ensemble d'exécution indirecte → pipelines ; disposition de commandes → disposition de pipeline | tampon d'arguments de pipelines lu par le noyau d'encodage | la liste est un objet de la frontière ; compteur de chaque pipeline |
    | pipeline | ce qu'il exige vivant après sa création | signature racine (non vérifié : si elle doit survivre au pipeline) ; bibliothèque de pipelines (non vérifié) | disposition de pipeline (non vérifié) | aucun lien trouvé | compteur pris **par prudence** sur chaque objet de création, rendu avec le pipeline ; à confirmer par le lot de chaque réalisation |
-   | ensemble de résidence | tas et allocations | liste de résidence | — | ensemble de résidence (A13) | le tas, ou la ressource propre, sort de l'ensemble au point de service : tous les retraits, une seule validation, puis le rendu en deux temps (P82, amendement 2 ; essai `released_object_leaves_the_committed_set_first`) ; une ressource éparse n'y entre jamais (« les ensembles de résidence ne portent ni tas ni textures éparses », A13) |
+   | ensemble de résidence | tas et allocations | liste de résidence | — | ensemble de résidence (A13) | le tas, ou la ressource propre, sort de l'ensemble au point de service : tous les retraits, une seule validation, puis le rendu en deux temps (P82, amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md) ; essai `released_object_leaves_the_committed_set_first`) ; une ressource éparse n'y entre jamais (« les ensembles de résidence ne portent ni tas ni textures éparses », A13) |
    | table d'arguments (Metal 4) | tampon d'identifiants, échantillonneurs | — | — | table d'arguments | objets de l'appareil, vivent autant que lui |
    | chaîne d'images | surface, fenêtre | chaîne d'échange → fenêtre | chaîne d'images → surface → fenêtre | couche → vue | la surface possède sa fenêtre (§3.20) et ses images ; une image acquise porte la génération de sa surface |
    | tas de requêtes, tas de compteurs | tampon de résolution | tas de requêtes | réserve de requêtes | tas de compteurs (Metal 4) | compteur du tampon |
@@ -208,7 +208,7 @@ trompait). Le premier contrôle peut manquer sans danger ; le second, jamais.
    dite non fermée.
 7. **Deux retraits du même objet.** `retire` reçoit un `NativeSlot` qui porte rang, génération
    et appareil : un rang d'un autre appareil, une génération périmée (l'objet est rendu, la case
-   reprise) ou un objet déjà en retrait sont **refusés**, dans cet ordre (`gpu.wrong_device`, `gpu.stale_handle`, `gpu.already_retiring`) ; `release`, dont le contrat ne rend que `Released` ou `NotYet`, ne touche à rien pour un rang d'un autre appareil et le dit parti (`Released::Gone`) (amendement 10 ligne 222 (2)), rien n'est marqué. Un `destroy` doublé côté `t3dd_gpu` est sauté et
+   reprise) ou un objet déjà en retrait sont **refusés**, dans cet ordre (`gpu.wrong_device`, `gpu.stale_handle`, `gpu.already_retiring`) ; `release`, dont le contrat ne rend que `Released` ou `NotYet`, ne touche à rien pour un rang d'un autre appareil et le dit parti (`Released::Gone`) (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 222 (2)), rien n'est marqué. Un `destroy` doublé côté `t3dd_gpu` est sauté et
    dit de même. Essai `double_retire_is_refused`.
 8. **Un lot ouvert hors d'une image.** Deux cas, nommés : l'encodage d'une forme gardée sur une
    tâche de fond (le tampon indirect de Metal) **ouvre un jeton et le jette** à la fin de
@@ -219,7 +219,7 @@ trompait). Le premier contrôle peut manquer sans danger ; le second, jamais.
    fond ont leur propre délai, `gpu.epoch.background_stall_ms` ; aucun des deux n'est une
    alerte de sûreté, seulement un signal.
 
-**Sous Metal 3, la valeur atteinte n'est pas la fin du command buffer** (amendement 6). Le
+**Sous Metal 3, la valeur atteinte n'est pas la fin du command buffer** (amendement [`006-le-defaut-qui-a-arrete-la-seconde-moitie-de-metal-pont-l1`](amendements/006-le-defaut-qui-a-arrete-la-seconde-moitie-de-metal-pont-l1.md)). Le
 signal d'un lot de Metal 3 est une commande du command buffer : Metal met l'événement à jour
 « après que la carte a fini les commandes d'avant du command buffer » (fiche
 `encodeSignalEvent(_:value:)`, lue le 2026-11-29) ; le command buffer, lui, ne passe à l'état
@@ -255,13 +255,13 @@ laisserait du code sûr atteindre un appel invalide. La voie du suivi ne revient
 mesure à l'appui.
 
 Les command buffers de Metal 4 ne retiennent rien (par nature) ; ceux de Metal 3 retiennent ce
-qu'ils nomment directement (amendement 6). Pour ce que Metal ne tient pas, la
+qu'ils nomment directement (amendement [`006-le-defaut-qui-a-arrete-la-seconde-moitie-de-metal-pont-l1`](amendements/006-le-defaut-qui-a-arrete-la-seconde-moitie-de-metal-pont-l1.md)). Pour ce que Metal ne tient pas, la
 sûreté vient de ce mécanisme, testé sur les quatre réalisations
 (`retired_resource_outlives_every_queue`, `kept_tape_after_destroy_is_not_resubmitted`,
 `release_refused_while_batch_open`, `epoch_advances_every_service_point_under_load`,
 `resubmit_crossing_release_never_frees_early`, `view_keeps_its_resource`,
 `heap_kept_while_resource_placed`, `null_descriptor_before_destroy`, `double_retire_is_refused`,
-`wrong_device_is_refused`, `kept_batch_after_reopen_is_refused`) (la référence, qui exécute pendant `submit` et relit chaque objet nommé, tient la même promesse, aucun objet rendu n'est lu, par `an_object_released_after_encoding_is_skipped_at_submit`, lignes 215 (j) et 219 ; les essais des époques ne s'écrivent pas sur elle, amendement 10 ligne 222 (1)).
+`wrong_device_is_refused`, `kept_batch_after_reopen_is_refused`) (la référence, qui exécute pendant `submit` et relit chaque objet nommé, tient la même promesse, aucun objet rendu n'est lu, par `an_object_released_after_encoding_is_skipped_at_submit`, lignes 215 (j) et 219 ; les essais des époques ne s'écrivent pas sur elle, amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 222 (1)).
 
 **Pour déboguer.** `gpu.debug.retire_delay_images` retarde le rendu de N images,
 `gpu.debug.poison_retired` remplit la mémoire rendue d'un motif reconnaissable avant sa

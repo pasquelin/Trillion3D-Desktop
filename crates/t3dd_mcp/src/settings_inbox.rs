@@ -1,4 +1,4 @@
-//! The inbox of the settings of a server (docs/design/commandes.md, amendment 33 point 12 (a)):
+//! The inbox of the settings of a server (docs/design/commandes.md, §3.12.2):
 //! the host posts the new copy of `mcp.*` while the server serves, the server takes it at its
 //! next request.
 //!

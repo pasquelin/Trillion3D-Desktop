@@ -84,6 +84,7 @@ with the paths of the code it describes, for the developers of the engine.
 | [Checking the order of the work of the graphics card](gpu-and-display/gpu-validation.md) | the check of the declared accesses, the strict verifier, what it refuses and what it reports, its codes, `gpu.validate.status` and `gpu.validate.clear`, the validation of the API under Metal |
 | [The time of the graphics card](gpu-and-display/gpu-timing.md) | time a pass on the card, read the ranges by image, the calibration of the card's clock, the settings that matter |
 | [The tapes of an image and their waits](gpu-and-display/gpu-tapes.md) | the two ways a queue waits for another, the order of folded queues, the cycles refused |
+| [Drawing and compute under Metal](gpu-and-display/gpu-drawing.md) | the making of pipelines, render passes, passes of compute, pushed data, the indirect draw of one draw, the check of the declared accesses, what is not wired yet |
 | [Surfaces of presentation](gpu-and-display/gpu-surfaces.md) | what a surface does from its making to its drop, list the surfaces, write the last image into a PNG file |
 | [Input](gpu-and-display/input.md) | choose the module, read the devices from a terminal, the events of the devices, inject keys, touches and texts |
 | [Windows](gpu-and-display/window.md) | choose the module, open and change windows from a terminal, the focus and the keys, closing, the displays, the settings that matter |

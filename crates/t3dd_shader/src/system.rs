@@ -13,7 +13,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_base::{MonotonicClock, NS_PER_US};
+use t3dd_base::{ErrorCode, HasErrorCode, MonotonicClock, NS_PER_US};
 use t3dd_collections::{ContentHash, FastMap, FastSet, NameId};
 use t3dd_gpu::{
     ConstantValue, DeviceId, FixedState, GpuDevice, GpuError, PieceUse, PipelineDesc,
@@ -437,6 +437,11 @@ pub(crate) struct ShaderCounts {
     /// Entries of the gate failed because the table of the pipelines of the layer was full and
     /// nothing could free a place (`shader.pipelines_full`): the loading ended on their fallbacks.
     pub failed_for_room: u64,
+    /// Shapes `admit_shape` refused (`shader.unknown_pipeline`, `shader.no_device`): nothing of
+    /// them admitted, nothing of the window held.
+    pub shapes_refused: u64,
+    /// The code of the last refusal of a shape; none before the first.
+    pub last_shape_refusal: Option<ErrorCode>,
     /// Per need, in the order of `Need::ALL`: the pipelines asked, ready, failed.
     pub per_need: [NeedCounts; Need::ALL.len()],
 }
@@ -785,8 +790,9 @@ impl ShaderSystem {
         self.gate.clone()
     }
 
-    /// Whether `device` is the device the module serves, by its number (`gpu.md` amendment 78
-    /// line 4): set by the first point of service or the first request that reaches one; one
+    /// Whether `device` is the device the module serves, by its number (row 4 of
+    /// `010-carte-graphique/010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md`):
+    /// set by the first point of service or the first request that reaches one; one
     /// device at a time until several GPUs are served (lot `gpu-L9`).
     pub(crate) fn serves(&self, device: DeviceId) -> bool {
         self.served == Some(device)
@@ -1799,9 +1805,10 @@ impl ShaderSystem {
         })
     }
 
-    /// Takes the end of the loading of the layer (`gpu.md` amendment 78 line 3), said by the host
-    /// (`GpuDevice::mark_loading_done`): the module holds none of its own, so that the two never
-    /// differ. At the point of service.
+    /// Takes the end of the loading of the layer (row 3 of
+    /// `010-carte-graphique/010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md`), said by the module `gpu`
+    /// at the first closing of the window of loading (`GpuDevice::mark_loading_done`): the module
+    /// holds none of its own, so that the two never differ. At the point of service.
     pub(crate) fn follow_loading(&mut self, device: &GpuDevice) {
         if device.loading_done() && !self.loading_done {
             self.mark_loading_done();
@@ -2534,10 +2541,28 @@ impl ShaderSystem {
     /// (`shader.unknown_pipeline`, naming the owner of the shape); the shape becomes an owner of
     /// each; a pipeline not ready during the loading enters the gate.
     ///
+    /// A refusal is counted (`shapes_refused`, `last_shape_refusal`), which `shader.status` says:
+    /// a plain addition and a copy of a static code, no allocation.
+    ///
     /// # Errors
     ///
-    /// `shader.unknown_pipeline`: nothing is admitted.
+    /// `shader.unknown_pipeline`, `shader.no_device`: nothing is admitted.
     pub fn admit_shape(
+        &mut self,
+        device: DeviceId,
+        pipelines: &[PipelineId],
+        owner: OwnerKey,
+    ) -> Result<(), ShaderError> {
+        let admitted = self.admit_shape_pipelines(device, pipelines, owner);
+        if let Err(error) = &admitted {
+            self.counts.shapes_refused += 1;
+            self.counts.last_shape_refusal = Some(error.code());
+        }
+        admitted
+    }
+
+    /// The admission of `admit_shape`, its refusal not counted yet.
+    fn admit_shape_pipelines(
         &mut self,
         device: DeviceId,
         pipelines: &[PipelineId],
@@ -2584,7 +2609,9 @@ impl ShaderSystem {
     }
 
     /// One point of service: reads the ends of the creations that `ended` names (the layer gives
-    /// them at each end, `gpu.md` amendment 78 line 1), or of every creation in flight when
+    /// them at each end, row 1 of
+    /// `010-carte-graphique/010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md`), or of every creation in flight
+    /// when
     /// `reread` (ends lost to a full ring, or the first watch of the device); gives back to the
     /// layer the pipelines forgotten that wait to be; hands the gate as many creations from its
     /// queue as `shader.prepare.in_flight` allows, and empties the deposits of unforeseen cases

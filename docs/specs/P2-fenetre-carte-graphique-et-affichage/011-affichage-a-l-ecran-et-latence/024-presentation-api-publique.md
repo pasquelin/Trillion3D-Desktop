@@ -168,7 +168,7 @@ viennent de `core.md` ; `AttachedThread`, `Scheduler`, `StopToken` d'`ordonnance
 `OutputStage`, `PresentationClock`, `PacingMarker`, `GraphSlot`, `ImageRequest`, `ImageReport` de `frame.md` (et `ImageRequestHandle`, `OutputId`, `FrameConductor::image_requests`, de son amendement 13, point 91) ; `PublishedCopies` de `reglages.md` ;
 `CommandId`, `SourceId`, `PlayArgs` de `commandes.md` ; `GpuSurface`, `SurfaceImage`, `TextureId`,
 `CommandTape`, `TimelinePoint`, `AdapterId`, `MainThreadToken` de `gpu.md` (et `DisplayLinkControl`,
-`DisplayLinkSink`, `LinkUpdate`, de ses amendements 3 et 4). Ce que ce design
+`DisplayLinkSink`, `LinkUpdate`, de ses amendement [`003-la-fenetre-d-abord-les-lots-du-chemin-de-la-premiere-fenetre`](amendements/003-la-fenetre-d-abord-les-lots-du-chemin-de-la-premiere-fenetre.md) et amendement [`004-l-accord-avec-gpu-md-le-puits-du-lien-garde-l-image`](amendements/004-l-accord-avec-gpu-md-le-puits-du-lien-garde-l-image.md)). Ce que ce design
 demande d'ajouter à `frame.md` et `commandes.md` (le point d'accroche, `InputSinceBoundary`,
 `LateInputValue`, le puits typé des actions) est écrit ici pour qu'on le relise, et demandé au
 §13.6 : `t3dd_frame` est en couche 1 et ne peut pas nommer un type de `t3dd_input`. Une valeur

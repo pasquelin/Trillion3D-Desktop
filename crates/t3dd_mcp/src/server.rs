@@ -170,7 +170,7 @@ fn unknown_cursor(_: UnknownCursor) -> RpcError {
 pub(crate) struct Changed {
     /// The list of tools: a new generation, or settings that make another list.
     pub(crate) tools: bool,
-    /// The list of resources: a new generation of the catalogue (amendment 37 point 3), whose
+    /// The list of resources: a new generation of the catalogue (commandes.md §5), whose
     /// topics a client lists again, or another size of a page.
     pub(crate) resources: bool,
 }
@@ -229,7 +229,7 @@ pub struct McpServer {
     /// The followed jobs forgotten to make room, never cancelled.
     forgotten: u64,
     /// The calls of tools in flight, from their request read to their end, the one table of
-    /// the three ways of serving (amendment 30, point 4).
+    /// the three ways of serving (commandes.md §3.12.2).
     calls: Vec<InFlight>,
     /// The number of the next call in flight.
     next_call: u64,
@@ -266,7 +266,7 @@ pub(crate) enum Completion {
 /// The name of the argument of a wait, in any command that waits on demand (`job.wait`,
 /// `event.read`, and any to come): in the arguments of the command, and in the nested
 /// arguments the catalogue knows (`args` of `command.call`, `steps[].args` of
-/// `command.run_batch`), never in data (amendment 30, point 6).
+/// `command.run_batch`), never in data (commandes.md §3.12.2).
 const WAIT_ARGUMENT: &str = "wait_ms";
 /// Fixed (format): where the arguments of `event.unsubscribe` name the subscription to end,
 /// called directly, and through `command.call` (its `args`).
@@ -500,7 +500,7 @@ fn positive_wait(args: &Value) -> bool {
     args[WAIT_ARGUMENT].as_u64().is_some_and(|wait| wait > 0)
 }
 
-/// Where a command hands arguments to other commands (amendment 30, point 6): the one
+/// Where a command hands arguments to other commands (commandes.md §3.12.2): the one
 /// description of that shape, read and written by the two functions below, nothing allocated.
 enum Nested {
     /// It hands none.
@@ -603,8 +603,7 @@ impl McpServer {
         }
     }
 
-    /// The inbox of the settings of this server, to take before it serves (amendment 33 point
-    /// 12 (a)): the host posts there the new copy of `mcp.*`, which the server applies at its
+    /// The inbox of the settings of this server, to take before it serves (commandes.md §3.12.2): the host posts there the new copy of `mcp.*`, which the server applies at its
     /// next request.
     pub fn settings_inbox(&self) -> SettingsInbox {
         SettingsInbox(Arc::clone(&self.inbox))
@@ -647,8 +646,7 @@ impl McpServer {
     }
 
     /// Takes, of `settings` (the copy the registry of settings published), the settings
-    /// `mcp.*` that change while a session stays open (docs/design/commandes.md, amendment 32
-    /// point 20, amendment 33 points 11 (b) and 12 (b)): those of the pages (`mcp.exposure`,
+    /// `mcp.*` that change while a session stays open (docs/design/commandes.md, §9.4 and §3.12.2): those of the pages (`mcp.exposure`,
     /// `mcp.pinned`, `mcp.domains`, `mcp.list_page_size`, `mcp.list_ttl_ms`), whose pages are
     /// only marked stale here, made again by the refresh of the next request (out of the lock of
     /// a server held under one), under the generation of the host then: a list made under
@@ -698,7 +696,7 @@ impl McpServer {
         self.install(fetched)
     }
 
-    /// What changed of the lists since the connection last learned it (amendment 37 point 14
+    /// What changed of the lists since the connection last learned it (commandes.md §5
     /// (c)), now told: a request of `2025-11-25` tells it on the connection; at `2026-07-28`, the
     /// streams that asked it are told by their own way.
     pub(crate) fn take_unlearned(&mut self) -> Changed {
@@ -757,7 +755,7 @@ impl McpServer {
     pub(crate) fn install(&mut self, fetched: Fetched) -> Result<(), RpcError> {
         // Read out of the lock, it may be older than the host's now, or made under settings
         // of its pages applied since: never put in place, and read again by the next request
-        // (amendment 30, F6).
+        // (commandes.md §3.12.2, F6).
         if !self.stale(fetched.generation)
             || self.host.generation() != fetched.generation
             || !fetched.pages.are_of(&self.settings)
@@ -855,7 +853,7 @@ impl McpServer {
 
     /// Reads the parameters of `resources/read` of the request `id`: the read of its topic
     /// through the host, its newest events, or those after the number its URI names (`?after=`,
-    /// amendment 37 point 1 (b)). A resource that is no topic is refused by the code of the revision
+    /// commandes.md §5). A resource that is no topic is refused by the code of the revision
     /// of the request, as is a topic the host does not know, once it said so.
     pub(crate) fn prepare_read(
         &self,
@@ -1164,11 +1162,11 @@ impl McpServer {
 
     /// The arguments `args` (written of `arguments`) of the tool `name`, which calls `inner`
     /// through `command.call`: the same, unless they end a subscription of the engine this
-    /// server holds for its clients (amendment 81 point 11). The agent and the server share
+    /// server holds for its clients (commandes.md §3.12.2). The agent and the server share
     /// one connection to the engine, whose numbers the engine cannot tell apart: such a call
     /// asks the end of [`NO_SUBSCRIPTION`] instead, which the engine answers as it answers any
     /// number unknown to the connection (`command.not_found`), never giving back the
-    /// subscription the resources of a client rely on (amendment 36 point 1). One look among
+    /// subscription the resources of a client rely on (commandes.md §3.12.2). One look among
     /// the subscriptions held, in the registry of the generation of the host now, for
     /// `event.unsubscribe` alone.
     fn not_from_under(
@@ -1658,7 +1656,7 @@ fn asked_in(state: &str, name: &str) -> Result<Asked, RpcError> {
 /// answered as such.
 fn asked_again(call: &PreparedCall, asked: &Asked, listed: &Value) -> Result<Outcome, RpcError> {
     // Found by its token; the command it names is the tool called, or the one `command.call`
-    // calls (amendment 30, point 3).
+    // calls (commandes.md §3.12.2).
     let waiting = listed["result"]["confirmations"]
         .as_array()
         .and_then(|confirmations| {

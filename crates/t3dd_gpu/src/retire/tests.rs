@@ -2477,7 +2477,7 @@ pub(crate) fn refuse_past(device: &GpuDevice, past: u64) {
     let lease = device
         .begin_background_region()
         .unwrap_or_else(|error| panic!("a background region leased: {error}"));
-    let (index, expected) = lease.pass_region().parts();
+    let (index, expected) = (lease.pass_region().index(), lease.pass_region().expected());
     assert!(matches!(
         device.take_upload_slice(index, expected, past, past, &mut no_write),
         Err(GpuError::UploadFull { .. })

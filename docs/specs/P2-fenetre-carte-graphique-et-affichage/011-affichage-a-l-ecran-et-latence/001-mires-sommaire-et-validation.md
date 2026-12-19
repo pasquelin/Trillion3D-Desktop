@@ -1,29 +1,37 @@
-# Design — Les mires du moteur
+# Spec — Les mires du moteur
 
 | | |
 |---|---|
-| **Chantier** | P1 pour la crate `t3dd_test_scenes` et les lots du cœur (DEC-285 (1) : l'optimisation du moteur déjà écrit) ; P2 pour les mires de la fenêtre ; les familles de l'image arrivent avec P3, P3b, P3c, P4, P6 et P10, par le design de leur chantier (§3.9, §14) |
-| **Statut** | BROUILLON |
-| **Date** | 2026-12-02 |
-| **Specs d'entrée** | aucune spec propre (une mire n'est pas un système étudié) ; tient lieu d'entrée : `docs/regles/05-criteres-chiffres.md` et l'étude `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/111-etudes-trillion3d-mires-et-niveaux-de-detail.md` ; specs des systèmes jugés : `upscaling-temporel.md`, `illumination-globale.md`, `ombres-virtuelles.md`, `geometrie-virtualisee.md`, `texturing-virtuel.md`, `monde.md`, `presentation-et-latence.md`, `renderer-scene-et-culling.md`, `renderer-shading-et-eclairage.md` |
-| **Crates concernées** | `t3dd_test_scenes` (neuve, couche 5, outil ; sa ligne de `tools/crates.tsv` au chantier P1, §3.9) ; le banc `bench/mires` (neuf) ; plus tard, les crates de mires des familles de l'image, créées par le design de leur chantier (§3.9) |
-| **Designs dont celui-ci dépend** | `core.md` (modules, façade), `ecs.md`, `ordonnanceur.md`, `frame.md` (modes d'horloge, commandes datées, `frame.status`), `commandes.md` (registre, terminal, MCP, UTCP, marques `test` et `development`, classes d'effet, confirmation), `reglages.md`, `workspace.md` (étapes de `tools/check.sh`, commandes `dev.*`, `bench/shared`), `gpu.md` (compteurs, `gpu.timing.get`, lectures, backend de référence), `presentation.md` (fenêtres et leurs modes, marqueurs d'image, heure d'affichage, `bench/latence`, `bench/pacing`) |
+| **Chantier** | P1 pour la crate `t3dd_test_scenes` et les lots du cœur (DEC-285 (1) : l'optimisation du moteur déjà écrit) ; P2 pour les mires de la fenêtre et de la mémoire de la carte ; les familles de l'image arrivent avec P3, P3b, P3c, P4, P6 et P10, par la spec de leur chantier (§3.9, §14) |
+| **Statut** | VALIDÉ (bloc « Validation ») |
+| **Date** | 2026-12-19 (première écriture le 2026-12-02 ; calibreur demandé le 2026-12-03, validé par DEC-315 le 2026-12-12 ; texte de l'amendement 1 fondu le 2026-12-19, DEC-322) |
+| **Specs d'entrée** | aucune spec propre (une mire n'est pas un système étudié) ; tiennent lieu d'entrée : [`docs/regles/05-criteres-chiffres.md`](../../../regles/05-criteres-chiffres.md) et l'étude du moteur web sur les mires (retirée le 2026-12-19 à la validation ; ce qu'elle établit est recopié au §2) ; specs des systèmes jugés : [image temporelle](../../P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/007-image-temporelle-sommaire-et-validation.md), [éclairage global](../../P10-rendu-avance/022-eclairage-global/004-eclairage-global-sommaire-et-validation.md), [ombres détaillées](../../P10-rendu-avance/025-ombres-detaillees/006-ombres-detaillees-sommaire-et-validation.md), [géométrie à détail infini](../../P10-rendu-avance/021-geometrie-a-detail-infini/010-geometrie-a-detail-infini-sommaire-et-validation.md), [textures virtuelles](../../P10-rendu-avance/031-textures-virtuelles/003-textures-virtuelles-sommaire-et-validation.md), [monde ouvert](../../P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md), [présentation](011-presentation-sommaire-et-validation.md), [rendu de la scène](../../P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md), [éclairage et matières](../../P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres/016-eclairage-et-matieres-sommaire-et-validation.md) |
+| **Crates concernées** | `t3dd_test_scenes` (neuve, couche 5, outil ; sa ligne de `tools/crates.tsv` au chantier P1, §3.9) ; le banc `bench/mires` (neuf) ; plus tard, les crates de mires des familles de l'image, créées par la spec de leur chantier (§3.9) ; la part du calibreur dans `crates/t3dd_editor` est tenue par la spec de l'éditeur (§3.14) |
+| **Specs dont celle-ci dépend** | [core](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md) (modules, façade), [ecs](../../P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md), [ordonnanceur](../../P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md), [frame](../../P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md) (modes d'horloge, commandes datées, `frame.status`), [commandes](../../P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md) (registre, terminal, MCP, UTCP, marques `test` et `development`, classes d'effet, confirmation), [reglages](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md), [workspace](../../P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md) (étapes de `tools/check.sh`, commandes `dev.*`, `bench/shared`), [gpu](../010-carte-graphique/001-gpu-sommaire-et-validation.md) (compteurs, `gpu.timing.get`, `gpu.memory.status`, lectures, backend de référence), [présentation](011-presentation-sommaire-et-validation.md) (fenêtres et leurs modes, marqueurs d'image, heure d'affichage, `bench/latence`, `bench/pacing`), [éditeur](../../P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md) (la part éditeur du calibreur) |
+
+**Noms courts.** Dans les parties, une spec se nomme par son nom court en lien : frame, ecs, gpu,
+présentation… Le tableau ci-dessus donne leur chemin. Les exigences que cette spec fait aux autres sont
+au fichier [009](009-mires-exigences-aux-autres-specs.md), chacune avec son identifiant (`E-ECS-1`…).
 
 ---
 
 
 ## Parties du document
 
-Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; cet index garde le titre, la table, les sections tenues par les contrôles (§7, §8, §16, Statut) et, pour chaque section déplacée, son titre avec le lien vers sa partie.
+Cette tête garde le titre, la table, les sections tenues par les contrôles (§7, §8, §16, Statut) et, pour
+chaque section déplacée, son titre avec le lien vers sa partie.
 
-| Partie | Lignes | Contenu |
-|---|---|---|
-| [00-01-0-en-mots-de-tous-les-jours.md](002-mires-en-mots-de-tous-les-jours.md) | 99 | 0. En mots de tous les jours |
-| [03-01-p1-3-architecture.md](003-mires-architecture.md) | 265 | 3. Architecture … 3.6 La présentation réelle (Q-4) et le plein écran |
-| [03-01-p2-3-7-les-familles-de-l-image-le-cadre.md](004-mires-les-familles-de-l-image-le-cadre.md) | 141 | 3.7 Les familles de l'image : le cadre, le tableau complet … 3.13 Table des chemins (DEC-142, DEC-148) |
-| [09-01-9-surface-de-commande.md](005-mires-surface-de-commande.md) | 102 | 9. Surface de commande … Dans l'éditeur |
-| [13-01-13-ecarts-risques-questions-ouvertes.md](006-mires-ecarts-risques-questions-ouvertes.md) | 81 | 13. Écarts, risques, questions ouvertes … 13.4 Questions pour le mainteneur |
-| [amendements/README.md](../../P2/011-presentation-et-latence/mires/amendements/README.md) | 376 | amendements 1 : un fichier par amendement, une ligne chacun dans cet index (4 fichiers) |
+| Partie | Contenu |
+|---|---|
+| [002-mires-en-mots-de-tous-les-jours.md](002-mires-en-mots-de-tous-les-jours.md) | 0. En mots de tous les jours |
+| [003-mires-architecture.md](003-mires-architecture.md) | 3.1 Les règles … 3.6 La présentation réelle et le plein écran |
+| [004-mires-les-familles-de-l-image-le-cadre.md](004-mires-les-familles-de-l-image-le-cadre.md) | 3.7 Les familles de l'image … 3.13 Table des chemins |
+| [005-mires-surface-de-commande.md](005-mires-surface-de-commande.md) | 9. Surface de commande, réglages, dans l'éditeur |
+| [006-mires-ecarts-risques-questions-ouvertes.md](006-mires-ecarts-risques-questions-ouvertes.md) | 13. Écarts, risques, ce qui reste à trancher, questions pour le mainteneur |
+| [007-mires-calibreur-dans-l-editeur.md](007-mires-calibreur-dans-l-editeur.md) | 3.14 Le calibreur de mires dans l'éditeur : demande, décisions, ce qu'on voit et quand, ensembles de réglages, ajouts au moteur |
+| [008-mires-calibreur-commandes-couts-et-verifications.md](008-mires-calibreur-commandes-couts-et-verifications.md) | 3.14 suite : commandes, coûts, défauts évités, techniques, alternatives, points vérifiés |
+| [009-mires-exigences-aux-autres-specs.md](009-mires-exigences-aux-autres-specs.md) | exigences aux autres specs (dont le crochet d'essai de la présentation), et le mot « mire » |
+| [010-mires-decoupage-en-lots.md](010-mires-decoupage-en-lots.md) | 14. Découpage en lots, lot par lot |
 
 ## 0. En mots de tous les jours
 [00-01-0-en-mots-de-tous-les-jours.md](002-mires-en-mots-de-tous-les-jours.md)
@@ -56,12 +64,12 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 - **La comparaison avec l'app de référence** : elle reste aux bancs `cmp-*` (C-10, C-11) ; une mire n'est pas
   une scène de comparaison (§3.3).
 - **La mesure d'écart et de stabilité de C-11** (question O-18) : elle se tranche dans
-  `image-finale.md` (P3c) ; les mires la prennent le jour où elle est arrêtée (§3.4).
-- **Le nombre de niveaux de qualité** (Q-2) : `niveaux-de-rendu.md` (P3).
-- **La règle de bascule des niveaux de détail du monde** (Q-3) : `monde.md` (P6) ; la mire du monde
+  [ombres, ciel et image](../../P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md) (P3c) ; les mires la prennent le jour où elle est arrêtée (§3.4).
+- **Le nombre de niveaux de qualité** (Q-2) : [niveaux de rendu](../../P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md) (P3).
+- **La règle de bascule des niveaux de détail du monde** (Q-3) : [monde ouvert](../../P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md) (P6) ; la mire du monde
   doit pouvoir la juger (§3.7).
-- **Une mire propre au code de l'éditeur** : sa mire, `editor-cadence`, et son lot sont demandés à
-  `editeur.md` (§3.11 ; accord du 2026-12-03, §15).
+- **Une mire propre au code de l'éditeur** : sa mire, `editor-cadence`, et son lot sont tenus par
+  [éditeur](../../P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md) (pas 3b, `editeur-cadence` ; §3.11).
 
 **En quoi ce système fait mieux que le moteur étudié.** Le moteur étudié a des essais qui comparent
 des captures à des images gardées, et des relevés de performance séparés de ces essais ; sa latence
@@ -69,7 +77,7 @@ ne se mesure que par un outil d'un fabricant de cartes, absent sous Metal (LAT-F
 
 | Ce que le système fait mieux | Par rapport à quel constat | Mesure qui le montrera |
 |------------------------------|----------------------------|------------------------|
-| **Chaque phénomène a une preuve qui échoue, et la preuve est prouvée** : un défaut volontaire nommé la fait virer au rouge ; une preuve qui n'a rien lu échoue par son nom | essais par captures gardées, qui passent si la capture a dérivé avec le défaut ; mires du moteur web jugées à l'œil, faute de preuve (étude 3.c, point 8) | l'essai `every_scene_turns_red_under_its_mutant` (§12) : chaque mire de comptes et d'images du catalogue rouge sous chacun de ses mutants, verte sans ; les mires qui chronomètrent jouent leurs mutants dans `test_scenes.batch.run`, sur la machine de mesure |
+| **Chaque phénomène a une preuve qui échoue, et la preuve est prouvée** : un défaut volontaire nommé la fait virer au rouge ; une preuve qui n'a rien lu échoue par son nom | essais par captures gardées, qui passent si la capture a dérivé avec le défaut ; mires du moteur web jugées à l'œil, faute de preuve (étude du moteur web, point 8, §2) | l'essai `every_scene_turns_red_under_its_mutant` (§12) : chaque mire de comptes et d'images du catalogue rouge sous chacun de ses mutants, verte sans ; les mires qui chronomètrent jouent leurs mutants dans `test_scenes.batch.run`, sur la machine de mesure |
 | **Le coût se prouve en travail compté**, identique sur toute machine, à chaque contrôle, au lieu d'un temps relevé sur une seule machine | relevés de temps séparés des essais ; TSR-F2, LUM-F1, VSM-F4, NAN-F4, VTX-F1, WLD-F7 (travail refait quand rien ne change) | les preuves `idle-core`, `scale-core`, puis `scale-render` : `travail ≤ a · contenu + b`, 0 au repos, à l'étape `mires` de `tools/check.sh` (§12) |
 | **La cadence et la latence se jugent sur l'heure d'affichage réelle**, sur chaque plateforme, Metal compris, en plein écran à la définition de l'écran | LAT-F8, LAT-F14, LAT-F16 | `cadence-under-load` : la régularité sous charge, publiée par `bench/mires` et jugée par la règle de C-6 ; `latency` : C-7, publié par `bench/latence` ; tous deux avec la machine, la commande, le commit, « plein écran : oui » |
 | **Les preuves d'image sont relatives** (le jumeau, le monde frais, le mode de référence rendu sur le même appareil), donc valables d'un pilote et d'un backend à l'autre | captures gardées qui changent avec le pilote | le plancher A/A de chaque mire (deux parties du même chemin : écart nul ou sous le plancher), publié à côté de chaque chiffre |
@@ -85,41 +93,55 @@ dans le lot qui la cause, pas au rapport de chantier. C-10 et C-11 restent mesur
 ## 2. Exigences reprises
 
 Ce design n'a pas de spec propre. Ses exigences sont celles de l'étude (propositions `EX-#` de
-`trillion3d-mires-et-niveaux-de-detail.md`, partie 4) et des critères de `05-criteres-chiffres.md`.
+l'étude du moteur web, partie 4, recopiées ci-dessous) et des critères de [règle 05](../../../regles/05-criteres-chiffres.md).
 
 | Exigence | Source | Prise en compte |
 |----------|--------|-----------------|
 | `EX-1` un petit monde fait par du code, la bonne image connue, deux phrases, une preuve qui échoue ; un défaut trouvé sans mire reçoit sa mire d'abord | étude | **retenu** : §3.2 (contrat), règle R6 (§3.1) |
 | `EX-2` la même mire à l'œil et par la preuve, même code | étude | **retenu** : un seul monde, deux modes (`show` et `run`), §3.8 |
 | `EX-3` une mire de traînée par histoire gardée, plus une qui les mêle | étude | **retenu** : famille « images fantômes », §3.7 |
-| `EX-4` zéro image de retard pour suivre un mobile ; images d'oubli lues dans le moteur | étude (ordre du mainteneur au moteur web) | **retenu en partie** : la mire lit la valeur que chaque passe déclare et vérifie qu'elle est tenue (règle R4) ; la valeur elle-même est un choix du design de la passe (`upscaling.md` et suivants), avec la recommandation « zéro pour suivre » (§13.3) |
+| `EX-4` zéro image de retard pour suivre un mobile ; images d'oubli lues dans le moteur | étude (ordre du mainteneur au moteur web) | **retenu en partie** : la mire lit la valeur que chaque passe déclare et vérifie qu'elle est tenue (règle R4) ; la valeur elle-même est un choix du design de la passe ([image temporelle](../../P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/007-image-temporelle-sommaire-et-validation.md) et suivants), avec la recommandation « zéro pour suivre » (§13.3) |
 | `EX-5` plusieurs cadences, vitesses, résolution qui varie en plein mouvement | étude | **retenu** : régimes de §3.2 (vitesses, plafonds de cadence, résolution dynamique) |
 | `EX-6` niveau de qualité nommé, jamais automatique, dit en première ligne | étude | **retenu** : règle R3 ; première ligne du rapport, §3.10 |
 | `EX-7` plancher A/A ; seuils qui ne font que baisser | étude | **retenu** : §3.4.4 ; la marge de départ n'est pas celle du moteur web (5 % + 0,002) mais le bruit mesuré de la mire (DEC-103) ; relever un seuil revient au mainteneur (DEC-264), par une commande qui demande son accord (§9) |
 | `EX-8` preuve de coût qui compte le travail ; rien au repos, rien sur une vue vide, rien qui grandisse plus vite que le contenu | étude | **retenu** : lois L-REPOS, L-VIDE, L-CONTENU (§3.4.2) |
 | `EX-9` cadence sur la présentation réelle, paires de charges | étude | **retenu** : `cadence-under-load`, §3.6 |
 | `EX-10` saut d'un niveau de détail mesuré | étude | **retenu** : `object-detail`, §3.7 |
-| `EX-11` quartier à cellules colorées, coutures, intérieurs, conduite rapide | étude | **retenu** comme esquisse de `world-detail`, détaillée par `monde.md` |
+| `EX-11` quartier à cellules colorées, coutures, intérieurs, conduite rapide | étude | **retenu** comme esquisse de `world-detail`, détaillée par [monde ouvert](../../P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md) |
 | `EX-12` aucune mire sans sa preuve | étude | **retenu** : règle R1 ; une mire n'entre au catalogue qu'avec sa preuve et son mutant |
-| `EX-13` construction des niveaux du monde à partir des objets d'origine, clé par contenu | étude | **hors de ce design** : à `monde.md` et `assets.md` ; transmis en §15 « Demandes » |
+| `EX-13` construction des niveaux du monde à partir des objets d'origine, clé par contenu | étude | **hors de cette spec** : à [monde ouvert](../../P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md) et [registre et cuisson](../../P4-assets-et-chargement/018-registre-et-preparation-des-assets/008-registre-et-cuisson-sommaire-et-validation.md) ; exigence E-MONDE-1, [009](009-mires-exigences-aux-autres-specs.md) |
 | `EX-14` limites du navigateur réduites à l'export seulement | étude | **retenu** : les mires ne bornent rien ; aucune limite du web ici |
-| `EX-15` mire de la cadence de l'aperçu de l'éditeur en plein écran | étude | **retenu** : `editor-cadence` juge l'éditeur (l'aperçu d'alors, devenu l'éditeur le 2026-12-03), en plein écran, la vue 3D qui tourne (P3b), à son lot nommé par `editeur.md` (§3.11 ; accord du 2026-12-03, §15) |
-| `EX-16` lancer le compilateur du moteur web pour donner un niveau de détail du monde à une mire | étude | **rejeté** (§11) : la mire jugerait le compilateur du moteur web, pas le nôtre ; et ses niveaux de détail du monde reprennent des noms et des valeurs que le web tient du moteur étudié (étude, partie 3.e). DEC-285 (3) en tire des notions, par lecture |
+| `EX-15` mire de la cadence de l'aperçu de l'éditeur en plein écran | étude | **retenu** : `editor-cadence` juge l'éditeur (l'ancien aperçu, devenu l'éditeur le 2026-12-03), en plein écran, la vue 3D qui tourne (P3b), à son lot nommé par [éditeur](../../P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md) (pas 3b ; §3.11) |
+| `EX-16` lancer le compilateur du moteur web pour donner un niveau de détail du monde à une mire | étude | **rejeté** (§11) : la mire jugerait le compilateur du moteur web, pas le nôtre ; et ses niveaux de détail du monde reprennent des noms et des valeurs que le web tient du moteur étudié (étude du moteur web, partie 3.e, §2). DEC-285 (3) en tire des notions, par lecture |
 | C-2, C-3 | règle 05 | chaque partie de mire relève les allocations en régime ; les pipelines créés après le chargement, dès que `gpu-L6` est fusionné (§3.4.5) |
-| C-4 | règle 05 | **non publié ici** : il reste à `bench/ecs-scaling` (`ecs-L9`) ; `scale-core` vérifie seulement que les lignes reçues et publiées ne changent pas avec le nombre de workers ; les tâches lancées en dépendent, le découpage en lots suivant le nombre de participants (`ordonnanceur.md` §3.7) (§3.5, D2) |
-| C-5 | règle 05 | `idle-core`, `idle-host` ; seuils de `frame.md`, `gpu.md` (DEC-241) et `presentation.md` ; publié par `bench/scene-immobile-cpu` et `bench/scene-immobile-gpu` (§3.3) |
-| C-6, C-7 | règle 05 | **C-6** reste publié par `bench/pacing` ; `cadence-under-load` publie la **régularité sous charge**, une mesure à elle, jugée par la règle de C-6 (§3.3). **C-7** : `latency`, publiée par `bench/latence` ; seuils de la règle 05 et de `presentation.md` §12 |
+| C-4 | règle 05 | **non publié ici** : il reste à `bench/ecs-scaling` (`ecs-L9`) ; `scale-core` vérifie seulement que les lignes reçues et publiées ne changent pas avec le nombre de workers ; les tâches lancées en dépendent, le découpage en lots suivant le nombre de participants ([ordonnanceur](../../P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md) §3.7) (§3.5, D2) |
+| C-5 | règle 05 | `idle-core`, `idle-host` ; seuils de [frame](../../P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md), [gpu](../010-carte-graphique/001-gpu-sommaire-et-validation.md) (DEC-241) et [présentation](011-presentation-sommaire-et-validation.md) ; publié par `bench/scene-immobile-cpu` et `bench/scene-immobile-gpu` (§3.3) |
+| C-6, C-7 | règle 05 | **C-6** reste publié par `bench/pacing` ; `cadence-under-load` publie la **régularité sous charge**, une mesure à elle, jugée par la règle de C-6 (§3.3). **C-7** : `latency`, publiée par `bench/latence` ; seuils de la règle 05 et de [présentation](011-presentation-sommaire-et-validation.md) §12 |
 | C-S1 | règle 05 | `scale-render` partage le monde du banc `bench/rendu-1m-instances` (§3.3) ; le seuil reste celui de C-S1 |
 | C-10, C-11 | règle 05 | aux bancs `cmp-*` ; les mires ne les mesurent pas (§3.3) |
+
+**Ce que l'étude du moteur web a établi** (étude 111 à 114 de ce dossier ; recopié ici pour que la spec
+reste vraie sans elle). Point 1 : une traînée ne se trouve pas dans une scène lourde ; il faut isoler la
+passe, puis une mire « rue » qui juge leur rencontre. Point 2 : les mouvements ne sont pas les mêmes à 12,
+30 et 120 images par seconde ; il faut jouer plusieurs cadences, vitesses, et la résolution qui bouge.
+Point 3 : une preuve peut ne rien lire et passer. Point 4 : une erreur sous le plancher A/A n'est pas une
+mesure. Point 5 : le temps d'image ne se somme pas passe par passe. Point 6 : la cadence ne se mesure pas
+avec une horloge virtuelle ; elle demande un écran. Point 7 : une preuve de coût compte le travail, pas le
+temps. Point 8 : les mires « dures » du web (monde lointain, géométrie dense) n'ont pas de preuve ; elles se
+jugent à l'œil. Point 9 : les teintes de rebond y sont estimées à la main. Partie 3.e : les noms, les
+valeurs (couches, grille de 128 m et 256 m) et la forme des niveaux de détail du monde du web viennent de
+l'app de référence ; ils ne se reprennent pas (T3D-10). Ce qui manque au web (partie 3.d) : la latence, la
+présentation réelle mesurée en lot, le saut d'un niveau mesuré, les cellules en retard comptées, la teinte
+de la lumière indirecte contre une référence.
 
 **Questions de l'étude.**
 
 | Question | Réponse |
 |----------|---------|
-| `Q-1` un mode de rendu de référence ? | **Oui**, trois sources de vérité, dans cet ordre : la valeur calculée à la main pour un monde simple ; le mode de référence du moteur, demandé à `renderer.md` et `upscaling.md` (P3), puis le tracé de chemins de T-RND-18 (P3c) pour la lumière ; le monde frais et le jumeau pour ce qui bouge. Le rendu hors temps réel de l'app de référence (DEC-075) reste à C-11 (§3.4.1) |
-| `Q-2` combien de niveaux de qualité ? | à `niveaux-de-rendu.md` (P3). Ce design exige seulement qu'ils se listent par commande et que la mire refuse le choix automatique (règle R3) |
-| `Q-3` bascule du monde par distance ou par erreur projetée ? | à `monde.md` (P6). La mire `world-detail` mesure le saut à la bascule en pixels, quelle que soit la règle, et peut donc les départager ; recommandation transmise : une seule règle d'erreur projetée pour tout (§15) |
-| `Q-4` mesurer le temps de présentation à l'écran sans navigateur ? | **Oui, déjà conçu** : marqueurs d'image et heure d'affichage rapportée de `presentation.md` §3.14 (Metal : heure de présentation du drawable ; Windows : statistiques de DXGI ; Vulkan : `present_timing`), lus par `present.latency.read` (§3.6) |
+| `Q-1` un mode de rendu de référence ? | **Oui**, trois sources de vérité, dans cet ordre : la valeur calculée à la main pour un monde simple ; le mode de référence du moteur, demandé à [renderer](../../P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/001-renderer-sommaire-et-validation.md) et [image temporelle](../../P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/007-image-temporelle-sommaire-et-validation.md) (P3), puis le tracé de chemins de T-RND-18 (P3c) pour la lumière ; le monde frais et le jumeau pour ce qui bouge. Le rendu hors temps réel de l'app de référence (DEC-075) reste à C-11 (§3.4.1) |
+| `Q-2` combien de niveaux de qualité ? | à [niveaux de rendu](../../P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md) (P3). Ce design exige seulement qu'ils se listent par commande et que la mire refuse le choix automatique (règle R3) |
+| `Q-3` bascule du monde par distance ou par erreur projetée ? | à [monde ouvert](../../P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md) (P6). La mire `world-detail` mesure le saut à la bascule en pixels, quelle que soit la règle, et peut donc les départager ; recommandation transmise : une seule règle d'erreur projetée pour tout ([009](009-mires-exigences-aux-autres-specs.md)) |
+| `Q-4` mesurer le temps de présentation à l'écran sans navigateur ? | **Oui, déjà conçu** : marqueurs d'image et heure d'affichage rapportée de [présentation](011-presentation-sommaire-et-validation.md) §3.14 (Metal : heure de présentation du drawable ; Windows : statistiques de DXGI ; Vulkan : `present_timing`), lus par `present.latency.read` (§3.6) |
 | `Q-5` qui écrit les mires dures avant leur preuve ? | personne : une mire n'existe dans le code qu'avec sa preuve (R1). Le design du système jugé nomme sa mire et son lot ; l'implémenteur écrit le monde et la preuve ; le mode « regarder » ne rend jamais un verdict (§3.7) |
 | `Q-6` interroger l'autre session du moteur web ? | **Non** : ses seuils et ses chemins sont des indices (T3D-9), le moteur natif mesure les siens ; rien ici n'en dépend |
 | `Q-7` licences des dépendances du compilateur web ? | **Sans objet** : ce design n'emploie pas ce compilateur (EX-16 rejeté) |
@@ -154,6 +176,8 @@ Ce design n'a pas de spec propre. Ses exigences sont celles de l'étude (proposi
 [03-01-p1-3-architecture.md](003-mires-architecture.md)
 ### 3.13 Table des chemins (DEC-142, DEC-148)
 [03-01-p1-3-architecture.md](003-mires-architecture.md)
+### 3.14 Le calibreur de mires dans l'éditeur
+[007-mires-calibreur-dans-l-editeur.md](007-mires-calibreur-dans-l-editeur.md) · [008-mires-calibreur-commandes-couts-et-verifications.md](008-mires-calibreur-commandes-couts-et-verifications.md)
 ## 4. API publique
 
 Esquisses ; noms à nous ; aucun générique entre crates.
@@ -173,7 +197,9 @@ pub struct BatchRequest { pub scenes: Vec<SceneName>, pub keep_going: bool, pub 
 pub mod measure {
     pub fn flip(reference: ImageView<'_>, test: ImageView<'_>, viewing: &Viewing) -> FlipStats;
     pub fn trail_residual(moved: ImageView<'_>, truth: ImageView<'_>, left: MaskView<'_>, block: u32) -> TrailStats;
-    pub fn flicker_share(frames: &[ImageView<'_>], gaps_permille: &[u16], output_steps: u32) -> FlickerStats;
+    pub fn flicker_share(frames: &[ImageView<'_>], gaps_permille: &[u16], frame_gaps: &[u32], output_steps: u32) -> FlickerStats;
+    // per category (sort × account): every byte has one, nothing moves at rest, all comes back after unloading
+    pub fn memory_by_category(before: &[CategoryBytes], after: &[CategoryBytes], taken_bytes: u64) -> LawOutcome;
     pub fn display_intervals(records: &[ImageRecord]) -> IntervalStats;
     // series: (content, work), content 0 included; b read at 0, a at the smallest non-zero content,
     // judged on the others; refused by name if fewer than two points are left to judge
@@ -183,7 +209,7 @@ pub mod measure {
 }
 ```
 
-Le module `test_scenes` suit le contrat de module de `core.md` (déclare ses commandes, ses réglages, ses
+Le module `test_scenes` suit le contrat de module de [core](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md) (déclare ses commandes, ses réglages, ses
 ressources ; servi au point de service ; éteint, il ne coûte rien).
 
 ---
@@ -192,7 +218,7 @@ ressources ; servi au point de service ; éteint, il ne coûte rien).
 
 - **Les systèmes d'une mire** (mouvements, charge processeur, mutants de la mire) sont des systèmes
   ordinaires de l'ECS dans la piste de simulation ; leurs accès sont déclarés ; ils lisent le temps
-  simulé, jamais le temps réel (rejeu exact, `frame.md`).
+  simulé, jamais le temps réel (rejeu exact, [frame](../../P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md)).
 - **La partie** est un travail de fond du registre (`job`), jamais un travail de l'image : il charge le
   monde, attend la fin du chargement (`GpuDevice::mark_loading_done`), échauffe (`test_scenes.warmup_images`),
   joue les instants, demande les lectures, puis évalue.
@@ -201,7 +227,7 @@ ressources ; servi au point de service ; éteint, il ne coûte rien).
   la mesure.
 - **Les mires qui chronomètrent** en `realtime` ne lisent rien pendant la fenêtre de mesure ; elles
   relisent les marqueurs à la fin (R5).
-- Aucun point de synchronisation de plus que ceux de `frame.md` et `presentation.md`.
+- Aucun point de synchronisation de plus que ceux de [frame](../../P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md) et [présentation](011-presentation-sommaire-et-validation.md).
 
 ## 6. Mémoire
 
@@ -268,19 +294,21 @@ et le design de chaque système y répond) :
 | `T-RND-28` banc de calibration permanent (FLIP en Rust, four, tracé de chemins) | MUST | oui | le FLIP du module `measure` est celui du banc de calibration (un seul endroit) ; le four est un cas de `direct-light` | conçu sans être mesuré |
 | `T-RND-18` rendu de référence par tracé de chemins | SHOULD | plus tard (P3c) | source de vérité de la lumière (§3.4.1) | conçu sans être mesuré |
 | `T-RND-41` agrandisseur, étage 1 | MUST | sa mesure | B1 de l'étude (FLIP, stabilité) se joue sur `fine-detail-flicker` et `motion-reprojection` | plus tard (P3) |
-| techniques de latence et de régularité de `presentation.md` (marqueurs, heure d'affichage, erreur d'animation) | MUST (P2) | leur mesure | lues par `cadence-under-load` | à mesurer ici |
+| techniques de latence et de régularité de [présentation](011-presentation-sommaire-et-validation.md) (marqueurs, heure d'affichage, erreur d'animation) | MUST (P2) | leur mesure | lues par `cadence-under-load` | à mesurer ici |
 
 ### État de l'art
 
 | Technique récente | Source et date | Gain attendu ici | Retenue ? | Mesure qui le justifie ou banc qui le montrera |
 |-------------------|----------------|------------------|:---:|---------------------------------------------|
-| distance FLIP, perceptuelle, LDR et HDR | NVIDIA, FLIP v1.7 (dépôt consulté le 2026-12-02, licence BSD-3-Clause, copyright 2020-2025 : https://github.com/NVlabs/flip et son fichier `LICENSE`) ; articles : FLIP (2020, https://research.nvidia.com/publication/flip) et HDR-FLIP (2021, https://research.nvidia.com/publication/2021-05_HDR-FLIP) ; S44 de `etude-image-temporelle.md` | une mesure d'écart à la vérité lisible et déjà retenue par T-RND-28 | **oui** : écrite en Rust par nous **d'après les articles** ; les valeurs de l'outil d'origine sur des paires d'essai sont gardées comme étalon ; brevets à lire avant `mires-L2` (§10) | essai `flip_matches_the_reference_values` sur des paires d'images d'essai |
-| ColorVideoVDP : différence visible prédite dans le temps et la couleur, tenant compte de l'écran ; seule avec FovVideoVDP à prédire la sensibilité au scintillement dans une étude de 2025 | Mantiuk et al., SIGGRAPH 2024 (https://arxiv.org/abs/2401.11485) ; code v0.5.7 du 2026-08-02, licence **MIT** lue sur le fichier `LICENSE` du dépôt le 2026-12-02 (https://github.com/gfxdisp/ColorVideoVDP), comme S45 de `etude-image-temporelle.md` ; étude des métriques par mesures psychophysiques, 2025 (https://arxiv.org/pdf/2503.16264) | une mesure de stabilité plus fidèle à l'œil que la part qui scintille | **plus tard** : candidate de O-18 à `image-finale.md` (P3c) ; d'ici là, outil de contrôle lancé à part, jamais lié (§10) | B1 de l'étude de l'image temporelle |
-| CGVQM : mesure apprise des défauts du rendu temps réel (crénelage, fantômes, scintillement), avec cartes d'erreur par pixel | Intel, High-Performance Graphics 2025 (https://arxiv.org/abs/2506.11546 ; https://www.intel.com/content/www/us/en/developer/articles/technical/cgvqm-d-computer-graphics-video-quality.html) ; code sous licence **Apache-2.0** (https://github.com/IntelLabs/CGVQM, lu le 2026-12-02) ; licence des poids appris et de la chaîne (PyTorch et suivants) **non vérifiée** | un juge proche de l'œil pour les mires de fantômes et de scintillement | **plus tard** : réseau à poids extérieurs, licence des poids non vérifiée ; outil de contrôle au mieux, jamais une preuve (une preuve doit être explicable et déterministe) | à peser par `image-finale.md` |
-| juger la régularité sur l'**heure d'affichage** et l'**erreur d'animation** plutôt que sur l'intervalle entre soumissions | PresentMon (Intel, licence MIT) : version 2.0 du 2024-04-03, erreur d'animation ajoutée en 2.1.0 (https://github.com/GameTechDev/PresentMon/releases ; https://game.intel.com/intel-presentmon/ ; analyse publique : https://gamersnexus.net/gpus-cpus-deep-dive/fps-benchmarks-are-flawed-introducing-animation-error-engineering-discussion) ; outil de Windows seulement | une cadence jugée telle que le spectateur la voit | **oui**, l'idée, déjà conçue par `presentation.md` §3.14 sur toutes les plateformes, Metal compris ; l'outil lui-même n'est pas employé | `cadence-under-load` |
+| distance FLIP, perceptuelle, LDR et HDR | NVIDIA, FLIP v1.7 (dépôt consulté le 2026-12-02, licence BSD-3-Clause, copyright 2020-2025 : https://github.com/NVlabs/flip et son fichier `LICENSE`) ; articles : FLIP (2020, https://research.nvidia.com/publication/flip) et HDR-FLIP (2021, https://research.nvidia.com/publication/2021-05_HDR-FLIP) ; S44 de [étude de l'image temporelle](../../P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/002-etudes-etude-image-temporelle.md) | une mesure d'écart à la vérité lisible et déjà retenue par T-RND-28 | **oui** : écrite en Rust par nous **d'après les articles** ; les valeurs de l'outil d'origine sur des paires d'essai sont gardées comme étalon ; brevets à lire avant `mires-L2` (§10) | essai `flip_matches_the_reference_values` sur des paires d'images d'essai |
+| ColorVideoVDP : différence visible prédite dans le temps et la couleur, tenant compte de l'écran ; seule avec FovVideoVDP à prédire la sensibilité au scintillement dans une étude de 2025 | Mantiuk et al., SIGGRAPH 2024 (https://arxiv.org/abs/2401.11485) ; code v0.5.7 du 2026-08-02, licence **MIT** lue sur le fichier `LICENSE` du dépôt le 2026-12-02 (https://github.com/gfxdisp/ColorVideoVDP), comme S45 de [étude de l'image temporelle](../../P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/002-etudes-etude-image-temporelle.md) ; étude des métriques par mesures psychophysiques, 2025 (https://arxiv.org/pdf/2503.16264) | une mesure de stabilité plus fidèle à l'œil que la part qui scintille | **plus tard** : candidate de O-18 à [ombres, ciel et image](../../P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md) (P3c) ; d'ici là, outil de contrôle lancé à part, jamais lié (§10) | B1 de l'étude de l'image temporelle |
+| CGVQM : mesure apprise des défauts du rendu temps réel (crénelage, fantômes, scintillement), avec cartes d'erreur par pixel | Intel, High-Performance Graphics 2025 (https://arxiv.org/abs/2506.11546 ; https://www.intel.com/content/www/us/en/developer/articles/technical/cgvqm-d-computer-graphics-video-quality.html) ; code sous licence **Apache-2.0** (https://github.com/IntelLabs/CGVQM, lu le 2026-12-02) ; licence des poids appris et de la chaîne (PyTorch et suivants) **non vérifiée** | un juge proche de l'œil pour les mires de fantômes et de scintillement | **plus tard** : réseau à poids extérieurs, licence des poids non vérifiée ; outil de contrôle au mieux, jamais une preuve (une preuve doit être explicable et déterministe) | à peser par [ombres, ciel et image](../../P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/008-ombres-ciel-et-image-sommaire-et-validation.md) |
+| juger la régularité sur l'**heure d'affichage** et l'**erreur d'animation** plutôt que sur l'intervalle entre soumissions | PresentMon (Intel, licence MIT, lue le 2026-12-19) : erreur d'animation ajoutée en 2.1.0 ; version actuelle **2.6.1 du 2026-12-04** (2.6.0 du 2026-09-21 : temps de compilation des pipelines de D3D12, évènements de présentation par retournement, images montrées ou perdues ; 2.5.1 du 2026-06-29 : un seul calcul des mesures pour la console et l'interface), lu sur https://github.com/GameTechDev/PresentMon/releases le 2026-12-19 ( https://game.intel.com/intel-presentmon/ ; analyse publique : https://gamersnexus.net/gpus-cpus-deep-dive/fps-benchmarks-are-flawed-introducing-animation-error-engineering-discussion) ; outil de Windows seulement | une cadence jugée telle que le spectateur la voit | **oui**, l'idée, déjà conçue par [présentation](011-presentation-sommaire-et-validation.md) §3.14 sur toutes les plateformes, Metal compris ; l'outil lui-même n'est pas employé | `cadence-under-load` |
+| juger le scintillement en comparant chaque image à celles d'**un, deux et trois pas plus tôt**, pour voir un scintillement à plusieurs fréquences | Yang, Ji, Zhu, Yang, Jin, « No-Reference Rendered Video Quality Assessment: Dataset and Metrics », arXiv 2510.13349 (2025-10-15, lu le 2026-12-19 : « image differencing for adjacent frames and for frames separated by one, two, and three intervals ») | une part qui scintille qui voit aussi un clignotement lent, qu'un seul écart laisse passer | **piste, à trancher à `mires-L2`** par l'essai `flicker_share_sees_a_slow_blink_that_one_gap_misses` ; la mesure reste la nôtre, simple et déterministe (la métrique apprise de l'article n'est pas reprise) | `fine-detail-flicker` |
+| suivre la mémoire de la carte **par catégorie** (sorte de ressource, module qui l'a demandée), et la juger | l'app de référence suit la mémoire de la carte par catégorie dans ses statistiques et ses relevés, sans rien qui échoue ; `gpu.memory.status {by}` et `gpu.resource.list` du moteur (`crates/t3dd_gpu/src/commands/memory.rs`) | une fuite ou une dérive de la mémoire de la carte trouvée au contrôle, sur toute machine | **oui** : mire `gpu-memory` (§3.5), quatre lois sans nombre libre | `gpu-memory` (`mires-L8`) |
 | mires faites par code, preuve qui échoue, mutant, plancher A/A, seuils qui ne font que baisser, compte du travail | le moteur web du mainteneur (étude du 2026-12-02, classe 3) | la forme des preuves | **oui**, comme notions ; ses valeurs restent des indices (T3D-9) | essai `every_scene_turns_red_under_its_mutant` |
 | compter le travail en CI par le nombre d'instructions exécutées, sous un simulateur de processeur (la famille d'`iai-callgrind`, devenu `gungraun`, sur Valgrind) | `iai-callgrind` 0.16.1 (2025-07-30, Apache-2.0 OR MIT, https://crates.io/crates/iai-callgrind) ; son successeur `gungraun` 0.19 (https://docs.rs/crate/gungraun/) | un temps « sans bruit » en CI | **non** pour les preuves : un compte d'instructions dépend du compilateur, de l'architecture et des options ; Valgrind ne tourne pas sur toutes nos plateformes (ni sous Windows, ni sur les Mac ARM) ; nos comptes de travail (lignes, blocs, soumissions) sont les mêmes partout et disent **quoi** est refait. Les temps restent au banc (R5) | — |
-| essais par mutation automatique : un outil change le code (une condition, un retour) et vérifie qu'un essai casse (`cargo-mutants`) | `cargo-mutants` 27.1.0 (2026-06-02, MIT, https://crates.io/crates/cargo-mutants) | savoir si les essais d'une crate voient un défaut | **plus tard, et pas ici** : il juge la force des essais d'une crate, pas un phénomène ; nos mutants (R1) sont des défauts nommés, choisis pour le phénomène, que l'outil ne produit pas. Proposé à `workspace.md` comme contrôle des essais du moteur (§15), programme lancé à part, jamais livré | — |
+| essais par mutation automatique : un outil change le code (une condition, un retour) et vérifie qu'un essai casse (`cargo-mutants`) | `cargo-mutants` 27.1.0 (2026-06-02, MIT, https://crates.io/crates/cargo-mutants) | savoir si les essais d'une crate voient un défaut | **plus tard, et pas ici** : il juge la force des essais d'une crate, pas un phénomène ; nos mutants (R1) sont des défauts nommés, choisis pour le phénomène, que l'outil ne produit pas. Proposé à [workspace](../../P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md) comme contrôle des essais du moteur (E-WS-3, [009](009-mires-exigences-aux-autres-specs.md)), programme lancé à part, jamais livré | — |
 
 ### Notions tirées de Trillion3D
 
@@ -300,7 +328,7 @@ et le design de chaque système y répond) :
 | un seul banc à la fois, preuves comprises ; au plus cinq scènes par suite ; arrêt à la première mauvaise | **retenu** ; le « cinq » devient un réglage, indice | `test_scenes.batch.run`, `bench/mires` |
 | seuils fixés avec une marge de 5 % relatifs plus 0,002 absolu | **non repris** : une marge choisie laisse passer en silence une régression plus petite qu'elle ; la marge est le bruit mesuré de la mire (§3.4.4, DEC-103) ; les 5 % + 0,002 ne sont publiés qu'en indice | `tighten_never_raises`, `threshold_margin_is_the_measured_noise` |
 | valeurs de cadence du moteur web (21 à 55 ms de GPU sur la même carte) | **sans objet en natif** : ni cible ni plafond ; le natif doit les battre | — |
-| noms, valeurs et forme des niveaux de détail du monde que le web tient du moteur étudié (étude, partie 3.e) | **non repris** | — |
+| noms, valeurs et forme des niveaux de détail du monde que le web tient du moteur étudié (étude du moteur web, partie 3.e, §2) | **non repris** | — |
 
 ### Export web
 
@@ -326,13 +354,13 @@ Aucune dépendance tierce neuve. Les crates du moteur (`t3dd_ecs`, `t3dd_tasks`,
 | Dépendance | Version | Options activées | Licence | Licences tirées par sa chaîne | Verdict |
 |------------|---------|------------------|---------|-------------------------------|---------|
 | `serde_json` (déjà au workspace) | celle du workspace | celles du workspace | MIT OR Apache-2.0 | déjà contrôlées par `deny` | admise |
-| `bench-runner` (`bench/shared`, du dépôt, membre hors couches du workspace) | — | — | celle du projet | celles du workspace | admise, **sous réserve** que `dev.crate_graph.check` admette qu'une crate de couche 5, de marque `development`, dépende de cet outil hors couches (demande à `workspace.md`, §15) ; prise à `mires-L3` (règle du bruit, verrou, format du résultat) |
+| `bench-runner` (`bench/shared`, du dépôt, membre hors couches du workspace) | — | — | celle du projet | celles du workspace | admise, **sous réserve** que `dev.crate_graph.check` admette qu'une crate de couche 5, de marque `development`, dépende de cet outil hors couches (exigence E-WS-2, [009](009-mires-exigences-aux-autres-specs.md), bloquante pour `mires-L3`) ; prise à `mires-L3` (règle du bruit, verrou, format du résultat) |
 
 **FLIP écrit en Rust : licence, notice, brevets.**
 
 - **Licence** : le code de référence de NVIDIA est sous BSD-3-Clause (v1.7, « Copyright (c) 2020-2025,
   NVIDIA CORPORATION & AFFILIATES », fichier `LICENSE` lu le 2026-12-02 :
-  https://github.com/NVlabs/flip/blob/main/LICENSE ; S44 de `etude-image-temporelle.md`). BSD-3-Clause
+  https://github.com/NVlabs/flip/blob/main/LICENSE ; S44 de [étude de l'image temporelle](../../P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution/002-etudes-etude-image-temporelle.md)). BSD-3-Clause
   est dans la liste blanche de `deny.toml`. La licence ne contient aucune clause de brevet.
 - **D'après les articles** : `mires-L2` écrit FLIP d'après les articles publiés (FLIP 2020, HDR-FLIP
   2021 ; §8), sans traduire le code de référence. **Si l'implémenteur en reprend quoi que ce soit** (une
@@ -373,16 +401,16 @@ Aucune.
 | Alternative | Pourquoi elle était envisageable | Pourquoi elle est rejetée |
 |-------------|----------------------------------|---------------------------|
 | des mires en fichiers d'assets (scènes importées) | des scènes riches tout de suite | l'import et la cuisson n'arrivent qu'en P4 ; un fichier dérive sans que le code le voie ; un monde par code est exact, à graine, relu comme du code |
-| juger les mires lourdes à l'œil, preuve plus tard | plus rapide à écrire | c'est le retard du moteur web (étude 3.c, point 8) : une mire sans preuve ne casse aucun contrôle (R1, EX-12) |
+| juger les mires lourdes à l'œil, preuve plus tard | plus rapide à écrire | c'est le retard du moteur web (étude du moteur web, point 8, §2) : une mire sans preuve ne casse aucun contrôle (R1, EX-12) |
 | prouver un coût par un temps en millisecondes, en CI | le chiffre parle | un temps dépend de la machine (DEC-148) et du bruit ; un compte est exact partout : les comptes en CI, les temps au banc (R5) |
 | comparer à des images gardées pixel pour pixel | simple | elles changent avec le pilote et le backend ; nos preuves sont relatives (jumeau, monde frais, référence rendue sur le même appareil) ; l'ancre ne garde qu'une grille grossière, contre le changement de sujet |
 | reprendre le banc, les seuils ou les scènes du moteur web | gagner du temps | ses valeurs sont des indices (T3D-9), une part de ses noms et de ses niveaux de détail du monde vient du moteur étudié (T3D-10) ; on reprend des notions, pas du code |
-| lancer le compilateur du moteur web pour donner des niveaux du monde aux mires (EX-16) | une mire du monde avant P6 | la mire jugerait le compilateur du moteur web, pas le nôtre ; et ses niveaux de détail du monde reprennent des noms et des valeurs que le web tient du moteur étudié (étude, partie 3.e ; T3D-10). DEC-285 (3) en tire des notions, par lecture ; la mire du monde attend `monde.md`. (Sa licence, PolyForm Noncommercial, ne serait pas la raison : lancé comme programme séparé, il ne change rien, DEC-077, étude §2.6.) |
+| lancer le compilateur du moteur web pour donner des niveaux du monde aux mires (EX-16) | une mire du monde avant P6 | la mire jugerait le compilateur du moteur web, pas le nôtre ; et ses niveaux de détail du monde reprennent des noms et des valeurs que le web tient du moteur étudié (étude du moteur web, partie 3.e, §2 ; T3D-10). DEC-285 (3) en tire des notions, par lecture ; la mire du monde attend [monde ouvert](../../P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md). (Sa licence, PolyForm Noncommercial, ne serait pas la raison : lancé comme programme séparé, il ne change rien, DEC-077, étude §2.6.) |
 | mettre les mires dans la crate de chaque système (`#[cfg(test)]`) | près du code | une mire a besoin du moteur assemblé ; les mires « rue » croisent plusieurs systèmes ; le contrat, les mesures et le banc seraient écrits plusieurs fois |
 | une seule crate pour toutes les mires | simple | elle dépendrait de tout le rendu et se reconstruirait à chaque changement (D14) |
 | mesurer la cadence dans une petite fenêtre | plus commode pendant le travail | règle du mainteneur (DEC-285) ; une petite fenêtre coûte moins en pixels et passe par un autre chemin de composition : le chiffre ne vaut pas pour le plein écran |
 | prendre le rendu hors temps réel de l'app de référence comme vérité des mires | une seule référence | il faudrait refaire chaque mire dans l'app de référence ; DEC-075 le réserve à C-11 ; une mire doit tourner en CI |
-| une horloge virtuelle pour juger la cadence | rejouable | une cadence n'existe que sur un écran (étude 3.c, point 6) ; l'horloge virtuelle sert aux preuves d'image et de compte |
+| une horloge virtuelle pour juger la cadence | rejouable | une cadence n'existe que sur un écran (étude du moteur web, point 6, §2) ; l'horloge virtuelle sert aux preuves d'image et de compte |
 | un script extérieur pour enchaîner les mires | rapide à écrire | tout en Rust ; tout passe par des commandes (règles n°1 et n°3) : la série est `test_scenes.batch.run` |
 | une marge fixe pour les seuils mesurés (les 5 % plus 0,002 du moteur web) | simple, déjà éprouvée sur le web | un nombre choisi, qui laisse passer en silence une régression plus petite que lui (R2) ; le bruit mesuré de la mire (A/A, DEC-103) suffit, et il est nul pour un compte (§3.4.4) |
 | laisser l'agent qui conduit relever un seuil, raison écrite | plus rapide | relever un seuil retire une promesse : DEC-264 le réserve au mainteneur ; DEC-080 : un défaut de performance se corrige, il ne se fige pas ; la commande exige donc sa décision (§9) |
@@ -394,16 +422,17 @@ Aucune.
 
 | Critère | Comment il est mesuré | Banc ou test | Seuil |
 |---------|-----------------------|--------------|-------|
-| C-5 côté processeur (comptes) | `idle-core`, temps simulé | essai `idle_core_proof` (étape `mires`) | 0 pas, 0 image, 0 allocation (`frame.md` §3.10) |
-| C-5 (réveils, temps) | `idle-core` et `idle-host` en temps réel | `bench/mires` les juge ; C-5 est **publié** par `bench/scene-immobile-cpu` et `bench/scene-immobile-gpu` de leurs designs, sur le monde de la mire | seuils de `frame.md`, `gpu.md` (DEC-241), `presentation.md` |
+| C-5 côté processeur (comptes) | `idle-core`, temps simulé | essai `idle_core_proof` (étape `mires`) | 0 pas, 0 image, 0 allocation ([frame](../../P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md) §3.10) |
+| C-5 (réveils, temps) | `idle-core` et `idle-host` en temps réel | `bench/mires` les juge ; C-5 est **publié** par `bench/scene-immobile-cpu` et `bench/scene-immobile-gpu` de leurs designs, sur le monde de la mire | seuils de [frame](../../P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md), [gpu](../010-carte-graphique/001-gpu-sommaire-et-validation.md) (DEC-241), [présentation](011-presentation-sommaire-et-validation.md) |
 | lois du cœur | `scale-core`, série du monde et série du contenu | essai `scale_core_proof` ; `bench/mires` (exposants, publiés par lui) | L-CONTENU ; lignes reçues et publiées égales à celles du plus petit monde ; tâches lancées publiées sans seuil |
 | C-4 | — | `bench/ecs-scaling` (`ecs-L9`), pas ici | celui de la règle 05 |
 | régularité sous charge | `cadence-under-load`, plein écran sans bord | `bench/mires` la publie (une mesure à lui) | la règle de C-6 pour les paires qui tiennent dans la période ; LAT-F16 pour les autres ; l'attente du GPU à mesurer |
-| C-6 | le monde de `cadence-under-load` sans charge | `bench/pacing` (`presentation.md`), qui le publie | règle 05 |
-| C-7 | `latency` | `bench/latence` (`presentation.md`), qui le publie | règle 05 |
+| C-6 | le monde de `cadence-under-load` sans charge | `bench/pacing` ([présentation](011-presentation-sommaire-et-validation.md)), qui le publie | règle 05 |
+| C-7 | `latency` | `bench/latence` ([présentation](011-presentation-sommaire-et-validation.md)), qui le publie | règle 05 |
 | C-2 | à chaque partie, allocateur qui compte | §3.4.5 | 0 |
 | C-3 | à chaque partie, dès `gpu-L6` | §3.4.5 | 0 |
 | C-1 | build incrémental de `t3dd_test_scenes` | `bench/temps-de-build` | < 5 s |
+| mémoire de la carte | `gpu-memory`, par catégorie | essai `gpu_memory_proof` (étape `mires`, backend de référence) | les quatre lois du §3.5 : 0 octet sans catégorie, 0 au repos, retour à l'octet près, L-CONTENU |
 | C-8, C-9 | parité des commandes `test_scenes.*`, couverture des réglages | essais du socle | 100 % |
 | C-10, C-11 | aux `cmp-*` | — | — |
 
@@ -434,7 +463,12 @@ Aucune.
 | `report_head_says_fullscreen_and_the_display_read` | la première ligne | `mires-L4` |
 | `idle_host_proof`, `idle_host_red_under_redraw_always` | le repos de l'hôte fenêtré, en comptes | `mires-L5` |
 | `cadence_reads_display_times_not_submit_times`, `cadence_red_under_jitter_load`, `fullscreen_is_borderless_by_default` | la cadence lue sur l'écran, son mutant, le plein écran qui compte | `mires-L6` |
-| `latency_red_under_late_read` | le défaut volontaire de `latency` la met au rouge | `mires-L7` |
+| `latency_red_under_late_read` | le défaut volontaire de `latency` la met au rouge, par le crochet d'essai de la présentation (E-PRS-1) | `mires-L7` |
+| `every_scene_names_what_it_concerns` | chaque mire nomme les domaines de réglages qu'elle juge (§3.14) | `mires-L1a` |
+| `every_concerned_domain_is_one_the_registry_declares`, `show_with_a_mutant_shows_the_defect_and_never_judges`, `readings_cost_nothing_when_nobody_reads`, `a_setting_set_on_a_showing_host_reaches_the_scene_at_its_boundary`, `show_from_the_command_line_opens_the_named_scene`, `a_shown_scene_stops_when_its_link_closes`, `too_many_shown_is_refused_by_name` | la part moteur du calibreur (§3.14.5) | `mires-L3` |
+| `flicker_share_sees_a_slow_blink_that_one_gap_misses` | la piste des écarts d'un, deux et trois pas (§3.4.3) | `mires-L2` |
+| `gpu_memory_every_byte_has_a_category`, `gpu_memory_proof`, `gpu_memory_red_under_leak_on_unload`, `gpu_memory_red_under_churn_at_rest` | la mémoire de la carte par catégorie, ses quatre lois et ses deux mutants | `mires-L8` |
+| essais de la part éditeur du calibreur (`the_debug_menu_lists_every_test_scene_of_the_catalogue_by_family` et les suivants, §3.14) | le menu, l'onglet, les volets, les enfants, la fenêtre Réglages | lots du calibreur de la spec de l'éditeur, et `calibreur-temps-0b` (§14) |
 
 **Le module au choix** : `test_scenes_off_costs_nothing` (éteint, rien) ; ce qu'il pèse dans un jeu livré :
 rien, il n'y entre pas (`test_scenes_absent_from_a_production_output`, par `project.module.check_presence`
@@ -456,53 +490,34 @@ tient lieu (il se lance seul, sans fenêtre, et chaque commande du §9 s'y joue)
 ### 13.4 Questions pour le mainteneur
 [13-01-13-ecarts-risques-questions-ouvertes.md](006-mires-ecarts-risques-questions-ouvertes.md)
 ## 14. Découpage en lots
+[010-mires-decoupage-en-lots.md](010-mires-decoupage-en-lots.md) : chaque lot, ses fichiers, ses essais, ce
+qu'il attend, quand il est fini.
 
-| Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
-|-----|---------|-------------------|-----------|----------------|
-| `mires-L1a` **le contrat et le cœur, sur ce qui existe** (part dès la validation) | la crate `t3dd_test_scenes` (sa ligne de `tools/crates.tsv`, chantier P1, écrite par l'agent qui conduit) ; le contrat (§3.2) ; le constructeur de monde ; la déclaration des réglages `test_scenes.*` et de leurs défauts (inscrits au registre par `mires-L3`) ; les lois (§3.4.2) ; `idle-core` et `scale-core` sur les comptes qui existent (les comptes que rendront `frame.status` et `task.status`, lus par l'API publique, `Conductor::status` et `Conductor::tracks` de `t3dd_frame` (avec `track_steps`, `steps_slept` et `output_images`, `crates/t3dd_frame/src/conductor/cycle.rs`), les compteurs de `t3dd_tasks` (`Scheduler::counter`) ; allocateur qui compte, lignes reçues par le lecteur de la mire ; les voies de publication si elles se lisent, vérifié à l'ouverture), en essais d'intégration sur `t3dd_ecs`, `t3dd_tasks`, `t3dd_frame` et `t3dd_alloc`, sans façade ni module ; le constructeur prend le décalage d'origine (`test_scenes.origin_offset_m`), joué par `mires-L3` | `crates/t3dd_test_scenes/{Cargo.toml,src/lib.rs,src/contract.rs,src/builder.rs,src/laws.rs,src/settings.rs,src/core_scenes/{mod.rs,idle.rs,scale.rs}}`, `crates/t3dd_test_scenes/tests/core_scenes.rs` | ce design validé ; rien d'autre (`t3dd_ecs`, `t3dd_tasks`, `t3dd_frame`, `t3dd_alloc`, `t3dd_settings` et `t3dd_topology`, qui donne `cpu.levels` sans façade, sont fusionnées) | les essais `mires-L1a` du §12 verts, chacun vu rouge sous son mutant ; `tools/check.sh` passé |
-| `mires-L1b` **ce que le monde a lu** | les comptes par système de `idle-core` et `scale-core` ; la preuve « aucune ligne lue dans un bloc inchangé » ; les lignes publiées si `mires-L1a` n'a pas pu les lire | `crates/t3dd_test_scenes/src/core_scenes/node_counts.rs`, `crates/t3dd_test_scenes/tests/core_scenes_nodes.rs` ; la ligne `mod node_counts` de `src/core_scenes/mod.rs` (accordée à ce lot) | `mires-L1a` ; l'amendement de `ecs.md` et le lot de l'ECS qui livre les statistiques de nœud (§15) ; s'il le faut, celui de `frame.md` pour les voies de publication | `scale_core_reads_no_row_in_an_unchanged_block`, `idle_core_runs_no_system` verts, rouges sous `scan_all` et `idle_writer` |
-| `mires-L2` **les mesures d'image** | FLIP en Rust d'après les articles, résidu de traînée, mémoire d'une découverte, part qui scintille, saut d'un niveau, ancre, comparaison de recensements ; essais sur images synthétiques ; les valeurs gardées de l'outil d'origine | `crates/t3dd_test_scenes/src/measure/**`, `crates/t3dd_test_scenes/tests/measure.rs`, `crates/t3dd_test_scenes/tests/data/**`, `crates/t3dd_test_scenes/licenses/**` (seulement si un morceau du code de référence est repris, §10) ; la ligne `pub mod measure` de `src/lib.rs` (accordée à ce lot) | `mires-L1a` ; la lecture des brevets de FLIP et celle des licences de ce que tire l'outil d'origine pour refaire l'étalon (§10) | les essais `mires-L2` verts, en CI sans l'outil d'origine |
-| `mires-L3` **le module, l'hôte, la série, le contrôle** | le module `test_scenes` (commandes du §9, inscription des réglages, résultats, seuils écrits, abaissés et relevés, plancher A/A, bruit lu dans `bench/shared`), `test_scenes.batch.run` et ses processus neufs, le programme `t3dd-test-scenes` sans fenêtre, la partie loin de l'origine en comptes, le manuel ; l'étape `mires` de `tools/check.sh` et son passage en CI | `crates/t3dd_test_scenes/src/{module.rs,commands/**,results.rs,thresholds.rs,catalogue.rs,batch.rs}`, `crates/t3dd_test_scenes/src/bin/t3dd-test-scenes.rs`, `crates/t3dd_test_scenes/thresholds/` (le dossier ; les seuils d'une mire appartiennent au lot qui l'ajoute), `crates/t3dd_test_scenes/tests/module.rs`, `docs/manual/test-scenes.md` ; accordées à ce lot : la ligne de `docs/manual/test-scenes.md` dans `docs/help/en/README.md` ; ses lignes de `Cargo.toml` (`t3dd_engine`, `t3dd_command`, `t3dd_link`, `bench-runner`, `serde_json`, la clé `default-only-in` du module, le binaire) et de `src/lib.rs` (ses modules) ; les lignes de l'étape `mires` dans `tools/check.sh` et dans `.github/workflows/ci.yml`, et la commande `dev.*` dans `xtask`, si l'amendement de `workspace.md` les lui accorde (sinon au lot que cet amendement nomme) | `mires-L1a` ; `core-L7b` (la façade) ; la marque bornée de `core.md` ; l'amendement de `workspace.md` (§15) | `every_scene_turns_red_under_its_mutant` et les essais `mires-L3` du §12 verts ; parité C-8, couverture C-9 |
-| `mires-L4` **le banc** | `bench/mires` : un lanceur de `test_scenes.batch.run` sur la machine de mesure (verrou, première ligne, JSON) ; `idle-core` et `scale-core` en temps réel (réveils, temps, exposants) ; sa fiche | `bench/mires/**` ; la ligne `mires` des « Bancs prévus » de `bench/README.md` (accordée à ce lot) | `mires-L3` | le banc lancé sur la machine de mesure ; son JSON versé ; la fiche selon le gabarit |
-| `mires-L5` **le repos de la fenêtre, en comptes** | `idle-host` en comptes | `crates/t3dd_test_scenes/src/host_scenes/{mod.rs,idle.rs}`, `crates/t3dd_test_scenes/tests/host_scenes_idle.rs` ; accordées à ce lot : la ligne `mod host_scenes` de `src/lib.rs`, ses lignes de `Cargo.toml` (`t3dd_gpu`, `t3dd_present`, `t3dd_input`) et les lignes du programme qui ouvrent l'hôte fenêtré, sa ligne de `src/catalogue.rs` et `thresholds/idle-host/**` (hors des fichiers du régime chronométré, accordés à `mires-L6`) | `mires-L3` ; `exemple-L1` | `idle_host_proof` vert, rouge sous `redraw_always` |
-| `mires-L6` **la cadence en plein écran, et le repos chronométré** | `cadence-under-load` : la barre et la règle, la charge processeur, la charge GPU par copies étalonnées, la lecture des marqueurs, le plein écran sans bord ; la part chronométrée d'`idle-host` (temps GPU et réveils par seconde) | `crates/t3dd_test_scenes/src/host_scenes/{cadence.rs,idle_timed.rs}`, `crates/t3dd_test_scenes/tests/host_scenes_cadence.rs` ; leurs lignes de `src/host_scenes/mod.rs` (accordées à ce lot) ; sa ligne de `src/catalogue.rs` et `thresholds/cadence-under-load/**` (accordées à ce lot) ; les fichiers de seuils du régime chronométré d'`idle-host`, sous `thresholds/idle-host/` (accordés à ce lot) | `mires-L4`, `mires-L5` ; `presentation-L3` (marqueurs ; il amène `gpu-L7` et `gpu.timing.get`) | les essais `mires-L6` verts ; la série des paires de charges jouée en plein écran sur la machine de mesure, publiée avec « plein écran : oui » |
-| `mires-L7` **la latence** | `latency` inscrite par référence, son défaut volontaire `late_read` par le crochet d'essai | `crates/t3dd_test_scenes/src/host_scenes/latency.rs`, `crates/t3dd_test_scenes/tests/host_scenes_latency.rs` ; sa ligne de `src/host_scenes/mod.rs` (accordée à ce lot) ; sa ligne de `src/catalogue.rs` et `thresholds/latency/**` (accordées à ce lot) | `mires-L3`, `mires-L5` ; `bancs-L1` (qui suit `exemple-L2` et `presentation-L3`) ; le crochet d'essai de `presentation.md` (§15) | `latency_red_under_late_read` ; `latency` au catalogue |
-| les lots des familles de l'image | une crate par famille (ou groupe de familles), un lot par mire | nommés par `renderer.md`, `eclairage.md`, `upscaling.md` (P3), `editeur.md` (P3b), `ombres.md`, `lumiere-indirecte.md`, `ciel-et-atmosphere.md`, `image-finale.md` (P3c), `peau-et-yeux.md`, `cheveux-et-tissu.md` (P3d), `assets.md`, `io-et-streaming.md` (P4), `monde.md` (P6), `particules.md` (P6b), `terrain.md`, `vegetation.md` (P6c), les designs de P10 | `mires-L3` et le premier lot du système jugé | la mire verte, son mutant rouge, avant la fusion de tout lot qui touche ce système (R7) |
-
-**Ce qui part, et dans quel ordre.** `mires-L1a` part dès la validation : il n'emploie que des crates
-déjà fusionnées. Il prend la place de l'optimisation du moteur déjà écrit (DEC-285 (1)) ; l'ordre entre
-lui et les autres travaux de cette place est celui que tient l'agent qui conduit (DEC-266, DEC-285).
-Ensuite, chaque lot part dès que ses dépendances sont fusionnées. `mires-L2` et `mires-L3` ne dépendent
-que de `mires-L1a` (et `mires-L3` aussi de `core-L7b` et des deux amendements) et ne possèdent aucun
-fichier commun, hors des lignes accordées de `Cargo.toml` et `src/lib.rs` : ils peuvent avancer en
-parallèle si des places le permettent (DEC-238, DEC-285 (1)) ; `mires-L1b` attend le lot de l'ECS et peut
-avancer à côté d'eux ; `mires-L4` suit `mires-L3` ; `mires-L5` attend la première fenêtre et, comme tout
-le code de P2 hors du chemin de la première fenêtre, la porte de P1 (`002-table-des-lots.md`, « Ce qui peut partir,
-et quand ») ; `mires-L6` et `mires-L7` suivent `mires-L5`, et attendent les marqueurs, et pour
-`mires-L7` le banc de latence et le crochet d'essai. Ce paragraphe n'ajoute aucune règle au plan :
-les places et l'ordre restent ceux du plan, où les lots sont à inscrire (§15).
-
-**Les lots de P2 en cours et leurs mires** (DEC-285 (2)). Les lots du chemin de la première fenêtre en
-cours (`gpu-L3` à `exemple-L1`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/000-presentation-du-chantier/002-table-des-lots.md`) passent sans mire, faute de fenêtre (§13.1).
-Ensuite : `idle-host` (`mires-L5`) part dès `exemple-L1` ; ce design demande au plan et à
-`presentation.md` (§15) que `presentation-L2` (le rythme) ne fusionne qu'avec `idle-host` vert, et que
-tout lot qui touche le rythme, la présentation ou la soumission après `presentation-L3` ne fusionne qu'avec
-`cadence-under-load` verte, puis, après `bancs-L1`, avec `latency` verte (R7).
+| Lot | En une ligne | Attend (exigence bloquante en gras) |
+|-----|--------------|-------------------------------------|
+| `mires-L1a` | le contrat (`concerns` compris), le constructeur, les lois, `idle-core` et `scale-core` sur les comptes qui existent | la validation de cette spec |
+| `mires-L1b` | les comptes par système de l'ECS ; aucune ligne lue dans un bloc inchangé | `mires-L1a` ; **E-ECS-1** |
+| `mires-L2` | les mesures d'image (FLIP, traînée, découverte, scintillement, saut, ancre, recensement) | `mires-L1a` ; la recherche des brevets de FLIP |
+| `mires-L3` | le module, l'hôte `t3dd-test-scenes`, la série, l'étape `mires`, la part moteur du calibreur | `mires-L1a` ; **E-CORE-1**, **E-WS-1**, **E-WS-2** |
+| `mires-L4` | le banc `bench/mires` | `mires-L3` |
+| `mires-L5` | `idle-host` en comptes | `mires-L3` ; la porte de P1 |
+| `mires-L6` | `cadence-under-load` en plein écran ; le repos chronométré | `mires-L4`, `mires-L5`, `presentation-L3` ; **E-PRS-2** |
+| `mires-L7` | `latency` et son défaut volontaire | `mires-L5`, `bancs-L1` ; **E-PRS-1** |
+| `mires-L8` | `gpu-memory`, la mémoire de la carte par catégorie | `mires-L3` ; **E-GPU-4** |
+| `calibreur-temps-0b` | la fenêtre Réglages qui applique aussitôt (lot de l'éditeur) | `calibreur-apercu` (fusionné) |
 
 ---
 
 ## 15. Amendements
 
-Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
-
-| Fichier | Amendements | Lignes |
-|---|---|---|
-| [amendements/README.md](../../P2/011-presentation-et-latence/mires/amendements/README.md) | 1 | 376 |
+Aucun. Le texte de l'ancien amendement 1 (le calibreur de mires, ses demandes aux autres specs, l'accord du
+2026-12-03) est fondu dans les sections de cette spec le 2026-12-19 (DEC-322) : §3.2 (`concerns`), §3.8,
+§3.14 (fichiers 007 et 008), §9, §12, §14 et le fichier 009. Rien n'est retiré (DEC-264).
 
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
 
-- Statut :
-- Date :
-- Décision et remarques :
+- Statut : VALIDÉ
+- Date : 2026-12-19
+- Décision et remarques : validé par délégation du mainteneur (« je te laisse les relire et confirmer qu'elles feront une app plus rapide et optimisée qu'Unreal avec les mêmes fonctionnalités », 2026-12-19). Relecture : fonctions face à Unreal, défauts D1 à D16, état de l'art vérifié sur internet. Spec des mires (parties 001 à 010) : la relecture du 2026-12-19 a trouvé l'amendement 1 non fondu, des liens et noms de specs périmés, un double sens du mot « mire », un crochet d'essai de latence absent de la présentation, des lots non décrits et aucune mire de la mémoire de la carte ; le rédacteur a fondu l'amendement (§3.2, §3.8, §3.14, §9, §12, §14), réécrit liens et lots (010), écrit les exigences aux autres specs (009, dont E-PRS-1 bloquante pour mires-L7) et ajouté la mire gpu-memory (mires-L8). D1 à D16 traités ; FLIP gardé (rien de mieux trouvé en 2025-2026) ; PresentMon 2.6.1 vérifié. Restent ouverts : brevets de FLIP avant mires-L2 ; question §13.4 n° 1 (quand une série prend l'écran entier), recommandation (a) prise par défaut (DEC-090). Les études 111 à 114 sont retirées, leur contenu recopié au §2.

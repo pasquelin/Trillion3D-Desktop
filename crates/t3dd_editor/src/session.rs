@@ -1247,7 +1247,7 @@ impl Host {
             )
             .map_err(|error| failed("the source of the window", &error))?;
         // The window gives back what it reads: its reserve and its journal of arguments made now,
-        // before any call (docs/design/commandes.md, amendment 82 point 4).
+        // before any call (docs/design/commandes.md, §3.5.1).
         source
             .reserve_envelopes(&registry)
             .map_err(|error| failed("the reserve of the window", &error))?;
@@ -1341,7 +1341,7 @@ impl Host {
     }
 
     /// Gives back `envelope`, read: the reserve of the source of the window keeps it, with its
-    /// boxes, for the next call of its command (docs/design/commandes.md, amendment 82 point 4).
+    /// boxes, for the next call of its command (docs/design/commandes.md, §3.5.1).
     pub(crate) fn give_back(&mut self, envelope: Box<Envelope>) {
         self.source.give_back(envelope);
     }

@@ -28,6 +28,9 @@ const NAME: &str = "presents_alone_give_their_reserves_back";
 /// The host of the module `gpu` shared with `tests/readiness.rs`.
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod present_host;
+// The realization the shared host installs.
+#[cfg(all(debug_assertions, target_os = "macos"))]
+use t3dd_gpu_metal::REALIZATION;
 
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {

@@ -1,8 +1,8 @@
-//! The error of a command is the engine's error, wrapped (amendment 2 of
+//! The error of a command is the engine's error, wrapped (commandes.md §3.5.3 of
 //! docs/design/commandes.md): the same size, under the threshold of the lint on large
 //! errors, and an encoded message allocates nothing, so an error may arise at the boundary
 //! of a frame. A built message (a text made off the frame) is for the gate, and for the end of a
-//! call held made on a worker in a lot that opens no step (`commandes.md` amendment 119): never in
+//! call held made on a worker in a lot that opens no step (`commandes.md` §3.5.3): never in
 //! a step nor on the thread that conducts the frame.
 
 use core::fmt;

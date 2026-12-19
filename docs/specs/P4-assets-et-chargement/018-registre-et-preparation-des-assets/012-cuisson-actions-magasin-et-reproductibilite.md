@@ -327,3 +327,54 @@ cette crate : « Incremental content-addressed cook and hot asset reload »), et
 |--------------------------------|--------------|--------------|------|
 | rechargement par parcours du tas et deux collectes, lots de taille un (`AST-F7`) | permutation par poignées (017), événements fusionnés, sortie identique jamais rechargée | aucune image au-delà de sa cible ; zéro rechargement inutile | `bench/rechargement` (017) : délai « fichier enregistré → écran » ; compte des `stream.reloaded` à sortie inchangée = 0 |
 | réimport des dépendances inchangées (Godot, `004-…` §3) | coupure précoce | rien en aval | `bench/cuisson-coupure-precoce` |
+
+### 3.28.1 Les règles de validation écrites par le projet
+
+**Le besoin.** Un projet veut refuser ses propres erreurs avant qu'elles ne partent : une texture
+d'interface trop grande, une matière sans parent du bon dossier, un son sans sous-titre, un nom hors de
+sa convention. L'app de référence le fait par des classes de validation de l'éditeur, lancées à
+l'enregistrement, à la demande ou par un programme en ligne de commande (« Data Validation »,
+<https://dev.epicgames.com/documentation/unreal-engine/data-validation-in-unreal-engine>, lu le
+2026-12-19). Chaque passage recharge et revalide chaque asset demandé, dans le processus de l'éditeur.
+
+**Le contrat : une règle en Rust par sorte d'asset** (`AssetRule`, partie 015, §4.2). Une règle déclare
+les sortes qu'elle lit, sa gravité par défaut (`error`, `warning`, `info`) et une fonction `check`. Elle
+lit l'asset **par la même porte qu'un cuiseur** (`CookInputs`) : la source, la recette, une sortie déjà
+cuite, un réglage. Elle rend des messages typés (code, chemin du champ, données), jamais du texte libre.
+Elle n'écrit rien. Les règles d'un projet vivent dans une crate d'outil du projet, liée au programme de
+cuisson comme les cuiseurs des autres chantiers (§3.50, partie 014) `[à vérifier par le lot
+registre-cuisson-validation : le chemin de liaison d'une crate d'outil du projet au programme de
+cuisson, design 008-modules-et-compilation]`. Le moteur livre quelques règles de base, éteintes par
+défaut sauf `cook.parent_missing`.
+
+**Une validation est une action de la cuisson** (§3.18), comme les « validation actions » de Bazel : une
+action à part, qui ne produit rien d'employé ailleurs, et qui ne retarde pas les autres sorties
+(<https://bazel.build/extending/rules>, section « Validation Actions », lue le 2026-12-19). Sa clé contient l'empreinte du code de la règle
+(§3.19) et la trace de ce qu'elle a lu (§3.20). Conséquences :
+
+- **Incrémental vrai.** Un asset inchangé n'est jamais revalidé ; une règle changée revalide seulement
+  les assets des sortes qu'elle lit ; une sortie cuite inchangée coupe la chaîne (coupure précoce).
+- **Hors de l'éditeur.** Les validations tournent dans les travailleurs du programme de cuisson, à la
+  classe `Economy` (`cook.thread_class`). L'éditeur ne voit que des événements.
+- **Partagée.** Un résultat de validation est une sortie `identical` : le cache d'équipe la sert (§3.24) ;
+  une machine neuve ne revalide pas ce que la CI a déjà validé.
+
+**Quatre moments, un seul chemin.**
+
+| Moment | Ce qui se passe | Réglage | Défaut |
+|---|---|---|---|
+| à l'enregistrement d'un asset (fichier changé, `asset.changed`) | la validation part avec la cuisson de l'asset ; le résultat arrive en événement `asset.validated` ; **l'enregistrement n'attend jamais** | `asset.validate.on_save` | `report` : le panneau montre le problème ; `block_release` : l'asset est marqué « refusé à la livraison » tant qu'une erreur reste ; `off` |
+| à la cuisson d'une livraison (`cook.release`) | toutes les règles actives, sur la clôture livrée ; une erreur arrête la livraison avec la liste (`cook.release_validation_failed`) | `asset.validate.on_release` | `errors_fail` ; `warnings_fail` ; `off` (refusé si `cook.release.require_control` est vrai) |
+| en intégration continue | `asset.validate {scope: project, fail_on: error}` rend un code de sortie et un rapport lisible par machine ; étape `asset-validate` de la CI | `asset.validate.ci_fail_on` | `error` |
+| à la demande | `asset.validate {assets ou folder ou query}` | — | — |
+
+**Les gravités se règlent par le projet** : `asset.validate.severity` (table code → gravité) relève ou
+baisse une règle, ou l'éteint. Une exception se pose **sur l'asset**, avec sa raison écrite
+(`asset.validate.waive {asset, code, reason}`), gardée dans le fichier d'identité ; une exception sans
+raison est refusée (`asset.waiver_without_reason`).
+
+| L'app de référence fait | Nous faisons | Gain attendu | Banc ou essai |
+|---|---|---|---|
+| validation dans le processus de l'éditeur, asset rechargé et revalidé à chaque passage | action de la cuisson, adressée par contenu, dans les travailleurs | revalider un projet inchangé ne coûte rien ; l'éditeur ne saccade pas | `bench/validation-assets` ; `unchanged_asset_is_not_revalidated` |
+| règle écrite en script ou en C++, au choix | règle en Rust, typée, avec empreinte calculée | une règle changée revalide ses seules sortes | `changed_rule_revalidates_its_kinds_only` |
+| exclusion par dossier | exception par asset, avec raison gardée | aucune erreur masquée sans trace | `waiver_needs_a_reason` |

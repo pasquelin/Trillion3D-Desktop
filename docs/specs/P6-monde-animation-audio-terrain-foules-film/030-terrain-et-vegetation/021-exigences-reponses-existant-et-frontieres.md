@@ -10,10 +10,12 @@ Index : [Sommaire et validation](020-terrain-et-vegetation-sommaire-et-validatio
 | stocker relief et matières, découpés en parties chargeables | tuile de hauteur 16 bits à plage propre, carte d'indices 16 bits, un bit de trou par maille ; une tuile par cellule de niveau 0 | §3.13 à §3.17 |
 | choisir le niveau par vue, sans fissure | quadtree choisi sur la carte, paquets de 8 × 8 mailles, fondu de sommets lu dans la tuile parente | §3.21 à §3.24 |
 | mélanger les matières, donner hauteur, pente, couche, matière physique | programme `terrain_ground` ; requête de sol unique | §3.25, §3.36 |
+| relief fin en vrai volume (déplacement de la surface), ombres justes | niveaux sous le niveau 0, déplacement par la carte de hauteur de la matière, critère d'erreur d'écran, même surface pour les ombres | §3.25 bis |
 | collision à hauteurs, matière physique, trous | tuiles données à `027` ; `MATERIAL_HOLE` | §3.33 |
 | découpage chargé par le monde, lointain | unités de `017` ; la pyramide est le lointain | §3.19, §3.15 |
 | sculpter et peindre, couches non destructives, annulation | couches d'édition par tuile, pinceaux sur le processeur, annulation par différences de tuile | §3.29 à §3.31 |
 | poser des plantes par millions | registre de 16 octets, règles de placement, tri à étages sur la carte | §3.37 à §3.41 |
+| poser des objets quelconques par règles (bâtiments, rochers, accessoires) | sortie « ensemble d'objets » du même graphe, fiches `ObjectPlacement` ; leur naissance est au service de cellules (`R-TV-20`) | §3.39 |
 | générer l'herbe autour de la caméra | herbe sans mémoire, semis Philox sur la carte | §3.46 à §3.55 |
 | agiter et ombrer la végétation | `wind_at` de `024` ; réponse par espèce ; ombres en bandes | §3.43, §3.44, §3.52 |
 | réduire le coût | représentations par erreur d'écran, imposteur, estampe, plafonds, régulateur | §3.41, §3.42, §3.55 |
@@ -33,6 +35,8 @@ Index : [Sommaire et validation](020-terrain-et-vegetation-sommaire-et-validatio
 | les pages d'ombre, les cascades, la tranche lointaine, l'ombre de contact | `024`, `025` ; ce design donne la géométrie et l'horizon |
 | la lumière indirecte | `022` (P10) et `lumiere-indirecte` (P3) |
 | les maillages d'arbres, leurs niveaux, la géométrie dense | `014` (et sa géométrie dense) ; ce design choisit le niveau par sa règle |
+| le déplacement des maillages ordinaires (rochers, murs) | `P10-rendu-avance/021-geometrie-a-detail-infini` (ligne « Relief ajouté » du brief de P10) ; le sol a son propre déplacement (§3.25 bis) |
+| la naissance des objets posés par règles (entité ou instance), leur sauvegarde | « monde ouvert » (P6, à écrire) ; demande `R-TV-20` |
 | la navigation | P6 (`navigation.md`) ; ce design donne hauteurs, trous et matières par cellule |
 | les grottes en volumes | T-MON-10, après banc (Transvoxel à relire) ; ici, falaises et grottes sont de la géométrie posée (DEC-342) |
 | le module `planete` | T-MON-11 ; rien ici ne l'empêche |
@@ -318,3 +322,5 @@ propriétaire. Aucune ne change une promesse.
 | `R-TV-17` | `031` (P10) | le sol est un producteur de pages : une fonction de composition par page (indices → couleur, normale, rugosité) | T-RND-8 |
 | `R-TV-18` | `022` (P10) | nos sources donnent des triangles aux structures de rayons (terrain oui, herbe non : Yōtei, GDC 2026) | Q-4 |
 | `R-TV-19` | `024` | l'accumulation de neige au sol dans sa météo dès P3, avec une requête et `snow_at` lisibles à la résolution du terrain (partie 029, §13.3 bis) | DEC-351 |
+| `R-TV-20` | spec et design « monde ouvert » (P6, DEC-360), **pas encore écrits** ; renvoi suivi en partie 029, §13.3 bis | le service de cellules fait naître les fiches `ObjectPlacement` de nos règles (§3.39) : entité de scène si `interactive`, sinon instance de `014` sans entité ; il les range dans l'écart de cellule | EX-19 (un seul système de placement) ; T-MON-7 |
+| `R-TV-21` | `022` (P10) | recevoir, pour les structures de rayons, les triangles du sol déplacé jusqu'à `terrain.displacement.rt_sub_levels` niveaux sous le niveau 0 (§3.25 bis), par la même fonction de triangles que `R-TV-18` | ombres et reflets par rayons sur le même relief que l'image |

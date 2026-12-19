@@ -39,7 +39,9 @@ fn metal_device() -> Option<Result<GpuDevice, GpuError>> {
 const fn refusal(outcome: CaseOutcome) -> Option<GpuError> {
     match outcome {
         CaseOutcome::Failed(failure) => failure.refusal,
-        CaseOutcome::Played { .. } | CaseOutcome::SkippedAndCounted { .. } => None,
+        CaseOutcome::Played { .. }
+        | CaseOutcome::SkippedAndCounted { .. }
+        | CaseOutcome::Unplayable { .. } => None,
     }
 }
 

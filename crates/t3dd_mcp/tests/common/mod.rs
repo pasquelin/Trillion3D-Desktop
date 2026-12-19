@@ -302,7 +302,7 @@ pub async fn read_to_end(lines: &mut Lines<BufReader<DuplexStream>>) -> Outcome<
 }
 
 /// Runs `client` on a runtime of its own, built as the tool builds it (docs/design/
-/// commandes.md §10, amendment 30, point 10): `current_thread`, with the threads of blocking
+/// commandes.md §10, §3.12.2): `current_thread`, with the threads of blocking
 /// the settings of the server give (`blocking`, [`McpSettings::blocking_threads`]).
 #[cfg(feature = "rmcp")]
 pub fn on_rmcp<T>(blocking: usize, client: impl Future<Output = Outcome<T>>) -> Outcome<T> {
