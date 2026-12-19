@@ -40,7 +40,7 @@ use winit::event_loop::EventLoopProxy;
 use winit::monitor::MonitorHandle;
 
 use crate::app::Wake;
-use crate::handoff::{Handoff, PresentTimes, Screen, Shown};
+use crate::handoff::{Failure, Handoff, PresentTimes, Screen, Shown};
 use crate::token_wait::TokenWait;
 use t3dd_controls::canvas::{Canvas, pixel_count};
 
@@ -1416,17 +1416,19 @@ impl Screen for WindowScreen {
     /// Cost: one look at the output image; one batch opened; the image of the update taken, never
     /// waiting under the link; two copies and a presentation encoded; one submission
     /// ([`Self::submit`]). No allocation.
-    fn show(&mut self, region: &mut Region) -> Result<Shown, String> {
+    fn show(&mut self, region: &mut Region) -> Result<Shown, Failure> {
         let _zone = t3dd_profiling::cpu_zone!("editor.image.present");
         let Some(device) = self.device.upgrade() else {
-            return Err("the device ended before its window".to_owned());
+            return Err(Failure::before_sending(
+                "the device ended before its window".to_owned(),
+            ));
         };
         let Some(surface) = self.surface.as_mut() else {
             return Ok(Shown::Later);
         };
         let ready = device
             .is_ready(self.output)
-            .map_err(|error| refused("the output image", error))?;
+            .map_err(|error| Failure::before_sending(refused("the output image", error)))?;
         if !ready {
             return Ok(Shown::Later);
         }
@@ -1434,7 +1436,7 @@ impl Screen for WindowScreen {
         let mut batch = match device.open_batch(pool, BatchKind::Image) {
             Ok(batch) => batch,
             Err(BridgeError::PoolBusy) => return Ok(Shown::Later),
-            Err(error) => return Err(refused("a batch", error)),
+            Err(error) => return Err(Failure::before_sending(refused("a batch", error))),
         };
         let asked = Instant::now();
         let Some(image) = surface.acquire() else {
@@ -1453,7 +1455,10 @@ impl Screen for WindowScreen {
             image,
         ) {
             let _ = pool.discard(batch);
-            return Err(refused("the commands of the image", error));
+            return Err(Failure::before_sending(refused(
+                "the commands of the image",
+                error,
+            )));
         }
         self.batches.push(batch);
         self.acquired_in = acquired_in;
@@ -1463,12 +1468,16 @@ impl Screen for WindowScreen {
     /// Submits again the batch the busy queue refused, kept as it was made.
     ///
     /// Cost: one submission. No allocation.
-    fn send_again(&mut self, region: &mut Region) -> Result<Shown, String> {
+    fn send_again(&mut self, region: &mut Region) -> Result<Shown, Failure> {
         let Some(device) = self.device.upgrade() else {
-            return Err("the device ended before its window".to_owned());
+            return Err(Failure::before_sending(
+                "the device ended before its window".to_owned(),
+            ));
         };
         if self.batches.is_empty() {
-            return Err("no batch kept to send again".to_owned());
+            return Err(Failure::before_sending(
+                "no batch kept to send again".to_owned(),
+            ));
         }
         self.submit(&device, region)
     }
@@ -1516,7 +1525,7 @@ impl WindowScreen {
     /// [`Screen::put_off`]; any other refusal throws it away, a fault.
     ///
     /// Cost: one submission; for each part spent, one return to its pool. No allocation.
-    fn submit(&mut self, device: &BridgeDevice, region: &mut Region) -> Result<Shown, String> {
+    fn submit(&mut self, device: &BridgeDevice, region: &mut Region) -> Result<Shown, Failure> {
         let pool = &mut self.pools[self.next];
         match device.submit(&mut self.batches, &[], &mut self.spent) {
             Ok(value) => {
@@ -1530,12 +1539,13 @@ impl WindowScreen {
                 for batch in self.batches.drain(..) {
                     let _ = pool.discard(batch);
                 }
-                return Err(refused("the submission", error));
+                return Err(Failure::in_sending(refused("the submission", error)));
             }
         }
         while let Some(spent) = self.spent.pop() {
-            pool.recycle(spent)
-                .map_err(|error| refused("the parts of a batch back to their pool", error))?;
+            pool.recycle(spent).map_err(|error| {
+                Failure::in_sending(refused("the parts of a batch back to their pool", error))
+            })?;
         }
         self.next = (self.next + 1) % self.pools.len();
         Ok(Shown::Presented {
