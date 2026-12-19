@@ -556,7 +556,10 @@ impl TomlOpen {
                         string = None;
                     } else if let Some(after) = rest.strip_prefix(&[quote, quote]) {
                         self.text = None;
-                        rest = after;
+                        // The text may end by one or two quotes of its own, right before the
+                        // three that close it.
+                        rest = after.strip_prefix(&[quote]).unwrap_or(after);
+                        rest = rest.strip_prefix(&[quote]).unwrap_or(rest);
                     }
                 }
                 continue;
@@ -802,6 +805,11 @@ mod tests {
                 Some("a"),
             ),
             ("x = \"\"\nformat = \"a\"\n", Some("a")),
+            ("x = [\"\"\"a\"\"\"\"]\nformat = \"a\"\n", Some("a")),
+            ("x = [\"\"\"a\"\"\"\"\"]\nformat = \"a\"\n", Some("a")),
+            ("x = ['''a'''']\nformat = \"a\"\n", Some("a")),
+            ("x = ['''a''''']\nformat = \"a\"\n", Some("a")),
+            ("x = [\"\"\"\"\"\"]\nformat = \"a\"\n", Some("a")),
         ] {
             assert_eq!(root_format(text.as_bytes()).as_deref(), format, "{text}");
         }
