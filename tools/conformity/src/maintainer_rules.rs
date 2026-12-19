@@ -52,8 +52,20 @@ pub const GATE_EXEMPT: &[&str] = &["t3dd_profiling"];
 pub const ADMITTED_SCRIPTS: &[&str] = &["tools/check.sh"];
 
 /// The extensions of the C and C++ files, refused anywhere in the repository, in any case
-/// (docs/regles/04-stack-imposee.md, "Langage").
-pub const C_EXTENSIONS: &[&str] = &["c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "inl"];
+/// (docs/regles/04-stack-imposee.md, "Langage"): sources, headers and the bodies a header takes
+/// in, the units of a module of C++, and the dialects of C++ for the cards.
+// One group a line, each after its comment, as below.
+#[rustfmt::skip]
+pub const C_EXTENSIONS: &[&str] = &[
+    // Sources.
+    "c", "cc", "cp", "cpp", "cxx", "c++",
+    // Headers, and the bodies of templates and of inline functions a header takes in.
+    "h", "hh", "hp", "hpp", "hxx", "h++", "inl", "ipp", "ixx", "tcc", "tpp", "txx",
+    // The units of a module (`ixx`, above, is one too).
+    "ccm", "cppm", "cxxm", "c++m", "mpp",
+    // The dialects for the cards.
+    "cu", "cuh", "cl", "clcpp", "hip",
+];
 
 /// The extensions of the source files in a language other than Rust or Slang, refused in any
 /// case (docs/regles/04-stack-imposee.md, "Langage"): Objective-C, Swift, Metal, WGSL, HLSL,

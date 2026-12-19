@@ -8,7 +8,7 @@
 //! of its uses, `transmute`, an item `static mut` (a type `&'static mut` is safe Rust, DEC-224
 //! answer A6), a function of ours named `…_unchecked` (calling one of a library is allowed, an
 //! `unsafe` call being refused anyway, A6), `UnsafeCell`, `mem::forget`, `ManuallyDrop`, raw
-//! pointers, `#[allow]` in any of its forms (an `allow` a macro takes first too, whatever its
+//! pointers (their types, and the operators `&raw const` and `&raw mut`), `#[allow]` in any of its forms (an `allow` a macro takes first too, whatever its
 //! delimiters), `#[expect]` without a reason, an `#[expect]` of a lint of the lists of the web, or
 //! of a group that holds one, that does not carry a condition false on the web target (it would
 //! silence the refusal on the web itself), and an `include!` or a `#[path]` aimed at a file that
@@ -44,16 +44,43 @@ pub struct Hatch {
 pub struct Reading {
     /// What gets around the compiler, in the order of the file.
     pub hatches: Vec<Hatch>,
-    /// The files of Rust an `include!` brings in, as written.
-    pub included: Vec<String>,
+    /// The files of Rust it brings in: by an `include!`, by a `#[path]`, or as its modules.
+    pub brought: Vec<Brought>,
     /// The line of the token being read.
     line: u32,
+    /// The modules written in the file that hold the token being read, the outermost first.
+    inside: Vec<String>,
     /// Whether the text holds a part of an identifier refused wherever it stands
     /// ([`REFUSED_PARTS`]): only then is each identifier written out, to be searched.
     parts_in_text: bool,
     /// Whether the text holds the ending of a function that skips a check
     /// ([`UNCHECKED_SUFFIX`]): only then is the name after `fn` written out.
     unchecked_in_text: bool,
+}
+
+/// A file of Rust another one brings in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Brought {
+    /// How it is brought in.
+    pub way: Way,
+    /// The path as written, or the name of the module.
+    pub target: String,
+    /// The modules written in the file that hold the bringing, the outermost first: each is a
+    /// folder where the compiler looks.
+    pub inside: Vec<String>,
+    /// The line that brings it in.
+    pub line: u32,
+}
+
+/// How a file of Rust brings in another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// `include!("part.rs")`: beside the file, whatever the module.
+    Include,
+    /// `#[path = "part.rs"]` on a module.
+    Path,
+    /// `mod part;`.
+    Module,
 }
 
 /// Why a file does not read as Rust: the line where the reading stopped, and what stopped it.
@@ -74,6 +101,9 @@ const ALLOW: &[&str] = &["allow", "r#allow"];
 const EXPECT: &[&str] = &["expect", "r#expect"];
 /// The attribute that gives the file of a module.
 const PATH: &[&str] = &["path", "r#path"];
+/// The operator that takes a raw pointer, after `&` and before `const` or `mut`: a name of its
+/// own anywhere else.
+const RAW: &str = "raw";
 /// The condition that holds attributes.
 const CFG_ATTR: &[&str] = &["cfg_attr", "r#cfg_attr"];
 /// The attributes that set a lint level, or hold one: read in the content of a call of a
@@ -180,10 +210,17 @@ fn walk(stream: TokenStream, content: Content, reading: &mut Reading) {
         match token {
             TokenTree::Ident(ident) => ident_hatches(ident, &tokens, at, reading),
             TokenTree::Punct(punct) if punct.as_char() == '*' => {
-                if let Some(TokenTree::Ident(ident)) = tokens.get(at + 1)
-                    && (ident == "const" || ident == "mut")
+                if let Some(ident) = pointer_word(tokens.get(at + 1))
+                    && !opens_a_constant_block(ident, tokens.get(at + 2))
                 {
                     reading.hatch("raw-pointer", format!("a raw pointer `*{ident}`"));
+                }
+            }
+            TokenTree::Punct(punct) if punct.as_char() == '&' => {
+                if matches!(tokens.get(at + 1), Some(TokenTree::Ident(raw)) if raw == RAW)
+                    && let Some(ident) = pointer_word(tokens.get(at + 2))
+                {
+                    reading.hatch("raw-pointer", format!("a raw pointer `&{RAW} {ident}`"));
                 }
             }
             TokenTree::Group(group) => {
@@ -198,10 +235,42 @@ fn walk(stream: TokenStream, content: Content, reading: &mut Reading) {
                 } else {
                     Content::Plain
                 };
+                let module = module_written_here(&tokens, at);
+                let depth = reading.inside.len();
+                reading.inside.extend(module);
                 walk(group.stream(), content, reading);
+                reading.inside.truncate(depth);
             }
             TokenTree::Punct(_) | TokenTree::Literal(_) => {}
         }
+    }
+}
+
+/// The word of `token` that makes a raw pointer of the `*` or the `&raw` before it.
+fn pointer_word(token: Option<&TokenTree>) -> Option<&Ident> {
+    match token {
+        Some(TokenTree::Ident(ident)) if ident == "const" || ident == "mut" => Some(ident),
+        _ => None,
+    }
+}
+
+/// Whether `word`, followed by `next`, opens a block of constant (`const { 4 }`): after a `*`,
+/// a product, no pointer.
+fn opens_a_constant_block(word: &Ident, next: Option<&TokenTree>) -> bool {
+    word == "const"
+        && matches!(next, Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace)
+}
+
+/// The name of the module whose content is the group at `at` of `tokens` (`mod name { … }`).
+fn module_written_here(tokens: &[TokenTree], at: usize) -> Option<String> {
+    match tokens.get(..=at).unwrap_or_default() {
+        [
+            ..,
+            TokenTree::Ident(module),
+            TokenTree::Ident(name),
+            TokenTree::Group(content),
+        ] if module == "mod" && content.delimiter() == Delimiter::Brace => Some(written(name)),
+        _ => None,
     }
 }
 
@@ -295,6 +364,12 @@ fn ident_hatches(ident: &Ident, tokens: &[TokenTree], at: usize, reading: &mut R
                 );
             }
         }
+    } else if ident == "mod" {
+        if let Some(TokenTree::Ident(module)) = next
+            && is_punct(after_next, ';')
+        {
+            reading.brings(Way::Module, written(module));
+        }
     } else if is_one_of(ident, MEM) {
         if is_path_separator(next, after_next)
             && matches!(following, [_, _, TokenTree::Ident(word), ..] if is_one_of(word, FORGET))
@@ -307,7 +382,7 @@ fn ident_hatches(ident: &Ident, tokens: &[TokenTree], at: usize, reading: &mut R
     {
         match syn::parse2::<syn::LitStr>(group.stream()) {
             Ok(target) if target.value().ends_with(RUST_FILE_SUFFIX) => {
-                reading.included.push(target.value());
+                reading.brings(Way::Include, target.value());
             }
             Ok(target) => reading.hatch(
                 "include-not-rust",
@@ -426,12 +501,16 @@ fn meta_item(meta: &Meta, off_web: bool, reading: &mut Reading) {
                 lit: Lit::Str(target),
                 ..
             }) = &pair.value
-            && !target.value().ends_with(RUST_FILE_SUFFIX)
         {
-            reading.hatch(
-                "path-not-rust",
-                format!("`#[path]` of `{}`, a file that is not Rust", target.value()),
-            );
+            let target = target.value();
+            if target.ends_with(RUST_FILE_SUFFIX) {
+                reading.brings(Way::Path, target);
+            } else {
+                reading.hatch(
+                    "path-not-rust",
+                    format!("`#[path]` of `{target}`, a file that is not Rust"),
+                );
+            }
         }
     } else if is_one_of(name, CFG_ATTR)
         && let Some(items) = arguments(meta)
@@ -547,6 +626,16 @@ impl Reading {
         let line = self.line;
         self.hatches.push(Hatch { kind, what, line });
     }
+
+    /// Notes that the file brings in `target`, as `way` says, from where the reading stands.
+    fn brings(&mut self, way: Way, target: String) {
+        self.brought.push(Brought {
+            way,
+            target,
+            inside: self.inside.clone(),
+            line: self.line,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -646,10 +735,41 @@ mod tests {
             kinds("include!(concat!(\"a\", \".rs\"));"),
             ["include-not-rust"]
         );
-        let reading = read("include!(\"part.rs\");").unwrap_or_default();
-        assert_eq!(reading.included, ["part.rs"]);
         assert_eq!(kinds("let p: *const u8 = q;"), ["raw-pointer"]);
+        assert_eq!(kinds("let p = &raw mut x;"), ["raw-pointer"]);
+        assert_eq!(kinds("let p = &raw const x.y;"), ["raw-pointer"]);
+        // A value named `raw`, and a product by a block of constant, are none.
+        assert_eq!(kinds("f(&raw, &raw.x);"), Vec::<&str>::new());
+        assert_eq!(kinds("let n = x * const { 4 };"), Vec::<&str>::new());
         assert_eq!(kinds("std::mem::forget(x);"), ["mem-forget"]);
+    }
+
+    /// Each file brought in is noted with how it is, the modules that hold it and its line.
+    #[test]
+    fn the_files_brought_in_are_noted() {
+        let text = "include!(\"a.rs\");\n#[path = \"b.rs\"]\nmod b;\nmod outer {\n    mod r#in;\n    \
+                    mod inner {\n        #[cfg_attr(unix, path = \"c.rs\")]\n        mod c {}\n    }\n}\nmod d;";
+        let brought = read(text).map(|reading| reading.brought);
+        let brought: Vec<(Way, &str, String, u32)> = brought
+            .iter()
+            .flatten()
+            .map(|file| {
+                let inside = file.inside.join("/");
+                (file.way, file.target.as_str(), inside, file.line)
+            })
+            .collect();
+        let none = String::new;
+        assert_eq!(
+            brought,
+            [
+                (Way::Include, "a.rs", none(), 1),
+                (Way::Path, "b.rs", none(), 2),
+                (Way::Module, "b", none(), 3),
+                (Way::Module, "in", "outer".to_owned(), 5),
+                (Way::Path, "c.rs", "outer/inner".to_owned(), 7),
+                (Way::Module, "d", none(), 11),
+            ]
+        );
     }
 
     #[test]
