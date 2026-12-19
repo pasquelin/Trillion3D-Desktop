@@ -205,11 +205,11 @@
 - [ ] [`lumiere-indirecte`](P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte) — étude d'Unreal faite, réponses DEC-364 ; recherche à faire
 ### P4
 - [x] [`chargement-des-assets`](P4-assets-et-chargement/017-chargement-des-assets-en-continu) — spec `007-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
-- [ ] [`registre-et-cuisson`](P4-assets-et-chargement/018-registre-et-preparation-des-assets) — spec `008-…` **RELUE** ; écarts du validateur global corrigés
+- [x] [`registre-et-cuisson`](P4-assets-et-chargement/018-registre-et-preparation-des-assets) — spec `008-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 ### P5
 - [ ] [`physique`](P5-physique/027-physique) — spec `009-…` **RELUE**, alignée sur `../Trillion3D-Physics` (DEC-362) ; seconde passe du validateur en cours
 ### P6
-- [ ] [`interface-en-jeu`](P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu) — spec réécrite `039-…` (DEC-356) **RELUE** ; l'ancien brouillon `001-…` à `023-…` est retiré par le lot qui repointe `tools/crates.tsv`, `16-decoupage-en-crates.md` et `crates/t3dd_ui/Cargo.toml` vers `039-…`
+- [x] [`interface-en-jeu`](P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu) — spec réécrite `039-…` (DEC-356) **RELUE** ; l'ancien brouillon `001-…` à `023-…` est retiré par le lot qui repointe `tools/crates.tsv`, `16-decoupage-en-crates.md` et `crates/t3dd_ui/Cargo.toml` vers `039-…` — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 - [x] [`animation`](P6-monde-animation-audio-terrain-foules-film/019-animation) — spec `009-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 - [x] [`audio`](P6-monde-animation-audio-terrain-foules-film/020-audio) — spec `010-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 - [x] [`particules`](P6-monde-animation-audio-terrain-foules-film/026-particules) — spec `011-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
@@ -217,6 +217,7 @@
 - [x] [`sequenceur-et-film`](P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation) — spec `006-…` **RELUE** ; la navigation en sort (DEC-357), dossier à renommer — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 - [ ] `monde-ouvert` — neuf (DEC-360) ; crate `t3dd_world` ; à faire ; reprend la demande `R-TV-20` de la spec 030 (naissance et sauvegarde des objets posés par le graphe de placement)
 - [ ] `pnj-navigation-et-foules` — neuf (DEC-357, DEC-360) ; à faire
+- [ ] `cheveux-et-poils` — neuf (vu à la relecture de la spec 018, 2026-12-19) : rendu, simulation et cuisson des cheveux (courbes importées d'Alembic par 018 §3.39.1) ; aucune spec ne le porte ; à faire
 ### P7
 - [ ] [`jeu-livre`](P7-code-de-jeu/023-jeu-livre-au-joueur) — spec `025-…` **RELUE** ; écarts du validateur global corrigés
 - [x] [`code-de-jeu`](P7-code-de-jeu/029-script-et-code-de-jeu) — spec `006-…` **RELUE** — **VALIDÉE le 2026-12-19** par délégation du mainteneur

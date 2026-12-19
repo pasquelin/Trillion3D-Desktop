@@ -138,6 +138,9 @@ serveur à la connexion (P1 `reglages.md` §3.17). Ce que P1 et P5 déclarent n'
 | `net.quic.retry` | choix | `always` sur l'hôte `Server`, `under_load` en `host` (§3.5) | `always`, `under_load`, `never` | — | projet | rechargement | — |
 | `net.quic.handshakes_before_retry` | entier | 64 ; règle, à mesurer | 0 à 10⁶ | poignées | projet | immédiat | — |
 | `net.quic.max_streams` | entier | 8 ; règle : les quatre voies et des gros états en parallèle ; 676 Kio par connexion à 4 096 flux (étude `009-…` §16.8) | 4 à 1 024 | flux | projet | rechargement | — |
+| `net.quic.congestion` | choix | `bbr3` (partie 012, §3.5.1) ; confirmé ou remplacé par `prep-reseau-congestion` | `bbr3`, `cubic`, `new_reno` | — | projet, rôle | rechargement (connexions suivantes) | — |
+| `net.quic.ecn_response` | choix | `classic` : une marque CE réduit la borne haute du volume en vol comme une perte, une fois par aller-retour (RFC 3168) | `classic`, `ignore` | — | projet | rechargement | — |
+| `net.quic.l4s` | choix | `off` ; `on` reste **bloqué et visible** tant que quinn n'envoie que ECT(0) (§3.5.1) | `off`, `on` | — | projet | rechargement | — |
 | `net.quic.datagram_receive_bytes` | entier | 65 536 ; règle : explicite, jamais le défaut (RUSTSEC, étude `009-…` §16.9) | 4 096 à 16 Mio | octets | projet | rechargement | — |
 | `net.cert.lifetime_days` | entier | 13 ; règle : sous les 14 jours que le navigateur accepte (étude `009-…` §16.2) | 1 à 13 | jours | projet | rechargement | — |
 | `net.limits.connections_max` | entier | 1 024 ; règle, à régler par le projet | 1 à 10⁶ | connexions | projet, plateforme | rechargement | — |
@@ -228,6 +231,7 @@ de `rustls`), `tokio`, `mio`, `socket2`, `web-sys`.
 | C-7 latence perçue avec prédiction | entrée → image du joueur ; entrée → image chez un autre joueur ; RTT 0 à 200 ms, pertes 0 à 10 %, graine fixe | `bench/latence` | le joueur local : aucune attente d'aller-retour ; l'autre joueur : le délai d'interpolation, publié |
 | cadence d'envoi | latence et octets à 30, 60, 120 envois | `prep-reseau-cadence-envoi` | choisit `net.send.rate_hz` |
 | paliers | octets et µs par observateur à 10², 10³, 10⁴ objets visibles ; 1 et 3 paliers ; saut visible | `prep-reseau-fidelite-distance` | choisit les distances et diviseurs |
+| congestion sous réseau chargé (§3.5.1) | goulot de 2, 10 et 50 Mbit/s ; file de 50, 200 et 1 000 ms ; aller-retour de 20, 80 et 200 ms ; un flux concurrent en masse (TCP Cubic) dans le même goulot ; un gros état envoyé pendant la partie ; files FIFO, puis à marquage ECN, puis L4S (DualPI2) ; `bbr3`, `cubic`, `new_reno` | `prep-reseau-congestion` | choisit `net.quic.congestion` : le délai des entrées au 99e centile le plus bas, avec un débit du gros état d'au moins 90 % de celui de Cubic, sans affamer le flux concurrent (il garde au moins la moitié de sa part juste) ; publie l'effet de `net.quic.ecn_response` |
 | transport | surcoût par datagramme, µs par paquet, mémoire à 10³ et 10⁴ connexions, perte silencieuse au web, un fil contre plusieurs | `prep-reseau-quic-datagrammes` | choisit `net.io.*` |
 | acquittements | dans l'entrée contre flux fiable | `prep-reseau-acquits` | choisit l'emplacement |
 | copies distantes | trois modes, latence perçue, µs, corrections | `prep-reseau-copies-distantes` | justifie le défaut (EX-17) |
@@ -252,7 +256,8 @@ Tests nommés (extraits) : `still_world_costs_no_send_work`, `send_allocates_not
 `move_survives_cut_in_the_middle`, `two_channels_share_no_net_state`,
 `server_graph_has_no_presentation_module`, `wire_has_no_engine_dependency`,
 `sensitive_type_not_replicated_without_consent`, `player_name_marked_untrusted`,
-`loopback_solo_matches_paired` (P1 `solo_matches_paired` par le bouclage sérialisé). Fuzz : une cible
+`congestion_controller_is_the_setting`, `ce_mark_reduces_inflight_once_per_round`,
+`l4s_on_is_blocked_and_reported`, `loopback_solo_matches_paired` (P1 `solo_matches_paired` par le bouclage sérialisé). Fuzz : une cible
 par décodeur de `t3dd_net_wire`. Exemples : `examples/p9-reseau` (un serveur et deux clients sans
 fenêtre, conduits par commandes) ; `examples/p9-serveurs` (deux serveurs, des clients, un passage).
 
@@ -307,6 +312,7 @@ design qu'un lot change, avec la précision de texte qui les permet (partie 011 
 | `reseau-codeur` | codeur à intervalles, classes de résidu, modèles statiques versionnés | `crates/t3dd_net_wire/src/coder/**` | — | `reseau-fil` | `coder_allocates_nothing` ; aller et retour `proptest` |
 | `reseau-transport-interface` | trait `NetTransport`, bouclage sérialisé, simulateur de conditions, fil réseau, anneaux, module `net` (manifeste, commandes `net.status`, `net.conditions.*`) | `crates/t3dd_net/{Cargo.toml,src/lib.rs,src/transport/**,src/loopback/**,src/conditions/**,src/io/**,src/module.rs}` (la métadonnée `design` du manifeste pointe vers ce fichier) | `tools/crates.tsv` : la ligne de `t3dd_net`, dont le renvoi vers `docs/design/reseau.md` est mort, pointe vers ce fichier | `reseau-fil` | `network_never_blocks_a_step` ; `loopback_solo_matches_paired` |
 | `reseau-transport-quic` | QUIC natif, Retry, vérificateur par empreinte, certificat engendré, réglages `net.quic.*` | `crates/t3dd_net_quic/{Cargo.toml,src/lib.rs,src/quic/**,src/cert/**}` | `Cargo.toml` (options de `quinn`, `ring`), `deny.toml` (`quinn-proto` ≥ 0.11.18 ; refus de `aws-lc-rs` et `aws-lc-sys`) | `reseau-transport-interface` | `plaintext_packet_refused` ; `prep-reseau-quic-datagrammes` |
+| `reseau-congestion` | contrôleur `Bbr3` d'après `draft-ietf-ccwg-bbr-07`, réponse ECN `classic` et `ignore`, réponse proportionnelle du mode `l4s` (inactive tant que quinn n'envoie que ECT(0)), réglages `net.quic.congestion`, `net.quic.ecn_response`, `net.quic.l4s`, champs de congestion de `net.connection.get` ; contribution proposée à quinn (choix du code ECN par le contrôleur) ; banc `prep-reseau-congestion` (mode « simulateur » sur la machine de mesure ; mode « réseau réel » par dummynet sous macOS et files du noyau sous Linux : `netem`, `fq_codel`, `dualpi2` si le noyau l'offre) | `crates/t3dd_net_quic/src/congestion/**`, `bench/prep-reseau-congestion/**` | `crates/t3dd_net_quic/src/lib.rs` (`mod congestion`) ; `crates/t3dd_net/src/conditions/**` (file du goulot et marquage CE du simulateur, relu par `reseau-transport-interface`) | `reseau-transport-quic` ; relecture des déclarations de brevets de l'IETF (§3.5.1) | `congestion_controller_is_the_setting`, `ce_mark_reduces_inflight_once_per_round`, `l4s_on_is_blocked_and_reported` ; banc publié |
 | `reseau-transport-webtransport` | serveur et client WebTransport par `wtransport` | `crates/t3dd_net_quic/src/webtransport/**` | `Cargo.toml` (`wtransport`) | `reseau-transport-quic` | `browser_pinned_certificate_accepted` (navigateur sans tête en CI) |
 | `reseau-transport-websocket` | repli WebSocket serveur et client | `crates/t3dd_net_websocket/**` | `Cargo.toml` (`tungstenite`, `tokio-rustls`) | `reseau-transport-interface` | essai de repli UDP filtré |
 | `reseau-transport-navigateur` | client du navigateur | `crates/t3dd_net_browser/**` | — | `reseau-transport-webtransport`, design de l'export web (P8) | `prep-web-transport` |
@@ -350,5 +356,9 @@ partent avant la validation s'il le faut (règle « mesurer avant la porte »).
 
 ## 15. Précisions après validation
 
-Aucune à ce jour. Une précision s'écrit dans le texte de ce design, à sa place (DEC-322) ; un
-changement de promesse repasse par le mainteneur (DEC-264).
+Une précision s'écrit dans le texte de ce design, à sa place (DEC-322) ; un changement de promesse
+repasse par le mainteneur (DEC-264).
+
+| Date | Précision | Où | Promesse retirée ? |
+|---|---|---|---|
+| 2026-12-19 | contrôle de congestion de QUIC : BBR version 3 à nous au lieu de Cubic par défaut, réponse à ECN, L4S prêt et bloqué tant que quinn n'envoie que ECT(0) ; réglages `net.quic.congestion`, `net.quic.ecn_response`, `net.quic.l4s` ; champs de `net.connection.get` ; lot `reseau-congestion` ; banc `prep-reseau-congestion` ; file du goulot et marquage CE dans le simulateur de conditions | partie 012, §3.5.1 ; partie 016, réglages, §12, §14 ; tête, §8 et §9 | non : ajout seulement |

@@ -40,9 +40,9 @@ sa partie.
 | [009-exigences-reponses-et-existant.md](009-exigences-reponses-et-existant.md) | 2. Exigences reprises (EX-1 à EX-46), réponses aux questions (Q-1 à Q-24, Q1 à Q6 des études), réponses aux exigences F-1 à F-17 de 017 ; ce qui existe déjà et que ce design réutilise ; qui possède quoi avec 017 ; ce que les autres designs attendent de celui-ci |
 | [010-architecture-programmes-crates-et-chemins.md](010-architecture-programmes-crates-et-chemins.md) | 3.1 à 3.7 : vue d'ensemble, les trois programmes, crates et types, propriété des données, module ou socle, petite et grosse machine, table des chemins, « elle fait, nous faisons » |
 | [011-identite-index-et-surveillance.md](011-identite-index-et-surveillance.md) | 3.8 à 3.17 : identité et fichier d'identité, nom lisible, renommage, index unique et ses vues, requêtes, événements, balayage, règle de la même seconde, surveillance par plateforme, fichier en cours d'écriture, dossiers protégés et volumes réseau, collections |
-| [012-cuisson-actions-magasin-et-reproductibilite.md](012-cuisson-actions-magasin-et-reproductibilite.md) | 3.18 à 3.28 : action et clé, traces et coupure précoce, durabilité, travailleurs hermétiques, magasin local, éviction, cache d'équipe, classes de déterminisme, mode vérifié, livraison incrémentale (DEC-332), « pourquoi recuit ? », cuisson à la volée, rechargement à chaud |
+| [012-cuisson-actions-magasin-et-reproductibilite.md](012-cuisson-actions-magasin-et-reproductibilite.md) | 3.18 à 3.28 : action et clé, traces et coupure précoce, durabilité, travailleurs hermétiques, magasin local, éviction, cache d'équipe, classes de déterminisme, mode vérifié, livraison incrémentale (DEC-332), « pourquoi recuit ? », cuisson à la volée, rechargement à chaud ; 3.28.1 : règles de validation écrites par le projet |
 | [013-format-des-paquets-et-conteneurs.md](013-format-des-paquets-et-conteneurs.md) | 3.29 à 3.38 : paquet, conteneur, table, étendues, recherche en temps constant, clôture, ordre sur le disque, compression, chiffrement, signature, table de développement, paquet de démarrage, manifeste, registre embarqué, préparation des textures (format), contrat par type |
-| [014-cuiseurs-import-textures-et-traductions.md](014-cuiseurs-import-textures-et-traductions.md) | 3.39 à 3.50 : import par un seul chemin hors processus, graphe neutre et recette, réimport, textures à trois niveaux, encodeurs et RDO, maillages, scènes, sons, polices, traductions, vignettes, cuiseurs des autres chantiers |
+| [014-cuiseurs-import-textures-et-traductions.md](014-cuiseurs-import-textures-et-traductions.md) | 3.39 à 3.50 : import par un seul chemin hors processus, import Alembic (3.39.1), graphe neutre et recette, réimport, textures à trois niveaux, encodeurs et RDO, maillages, scènes, sons, polices, traductions, vignettes, cuiseurs des autres chantiers |
 | [015-api-commandes-reglages-et-editeur.md](015-api-commandes-reglages-et-editeur.md) | 4. API publique ; 9. Surface de commande ; Réglages ; Dans l'éditeur |
 | [016-tests-bancs-risques-et-lots.md](016-tests-bancs-risques-et-lots.md) | 12. Plan de tests et de mesures ; 13. Écarts, risques, questions ouvertes ; 14. Découpage en lots |
 
@@ -76,6 +76,10 @@ toutes les plateformes à égalité (DEC-148) :
   (DEC-336, partie 012) ;
 - **les vignettes** dans un cache hors paquet, adressé par contenu (DEC-328), et **les traductions** en
   fichiers par langue et par conteneur (DEC-329) ;
+- **les règles de validation écrites par le projet** : une règle en Rust par sorte, lancée comme une
+  action de la cuisson à l'enregistrement, à la livraison et en intégration continue (partie 012, §3.28.1) ;
+- **l'import Alembic** (cache de géométrie, maillage à os ajustés, cheveux) par un lecteur à nous en Rust
+  (partie 014, §3.39.1) ;
 - **les commandes, les événements, les réglages** de tout ce qui précède (règles n°3 et n°4), et le
   panneau de l'éditeur.
 
@@ -271,6 +275,9 @@ points neufs (★).
 | Restauration par clonage (`clonefile`, `FICLONE`) | crate `reflink-copy` 0.1.34 (crates.io, 2026-12-05, MIT OU Apache-2.0) | export et paquetage sans copie sur APFS, btrfs, XFS | oui (option), au banc | `bench/cuisson-cache` |
 | Découpage par contenu (FastCDC) pour le cache d'équipe | crate `fastcdc` 5.0.0 (MIT, crates.io lu le 2026-12-18) | envoi des seuls morceaux changés | non pour la première version : une sortie compressée change tout son voisinage ; essai au banc seulement | `bench/cuisson-cache` |
 | Compression neuronale des textures | étude `005-…` §7 ; DEC-332, DEC-334 | — | non (décision) | — |
+| ★ Validation comme action à part, qui ne retarde pas les sorties (« validation actions ») | <https://bazel.build/extending/rules>, section « Validation Actions », lue le 2026-12-19 | règles du projet revalidées seulement sur ce qui change, hors de l'éditeur | oui (partie 012, §3.28.1) | `bench/validation-assets` |
+| ★ Alembic 1.8.13 (BSD-3-Clause, 2026-12-12) ; `ogawa-rs` 0.4.0 (2023-04-14, lecture partielle) | <https://github.com/alembic/alembic> (fichier `LICENSE.txt`, version lus le 2026-12-19) ; crates.io, lu le 2026-12-19 | import des caches, des grooms, des maillages animés sans C++ lié | oui : lecteur Ogawa à nous en Rust, bibliothèque C++ en outil de test externe (partie 014, §3.39.1) | `bench/import-alembic` |
+| ★ Décomposition en peau lisse à os rigides (SSDR) ; Dem Bones d'Electronic Arts (BSD-3-Clause) | Le et Deng, SIGGRAPH Asia 2012 ; <https://github.com/electronicarts/dem-bones>, lus le 2026-12-19 | un cache animé joué comme un personnage à os, mémoire bornée | oui (partie 014, §3.39.1, `as = skinned`) | `bench/import-alembic` (erreur en mm) |
 
 ### Brevets cherchés (DEC-332)
 
@@ -284,6 +291,7 @@ conseil en brevets avant le lot qui écrit la technique (comme T-NON-71 pour 017
 | RDO du BC (BC7, BC4, BC5) | US 12,725,311 B2 (Sony, délivré le 2026-09-01) ; demande US 2024/0378756 (Nintendo, publiée le 2024-11-14) | Sony : stocker des blocs BC7 en mode 6 avec des indices de moindre précision, choisie par débit et distorsion, puis les **transcoder** vers le BC7 standard au chargement. Nintendo : encoder chaque bloc de plusieurs façons, découper les flux en morceaux contigus de tailles variables, **détecter les collisions** entre ces morceaux, former des **chaînes de correspondance** et choisir les meilleures par un hyperparamètre | blocs **BC standard** écrits tels quels, aucun format réduit ni transcodage au chargement (hors de Sony) ; RDO par la transformation de réduction d'entropie de `bc7enc_rdo` (module `ert`, publié sous MIT en 2021, avant le dépôt de Nintendo en 2023) : fenêtre glissante sur les blocs déjà écrits, substitution d'octets dans un bloc, coût distorsion + λ × octets estimés ; aucune recherche de collisions entre morceaux de tous les candidats, aucune chaîne | lecture des revendications par le conseil avant le lot `registre-cuisson-encodeurs-natifs` ; si un doute reste, `cook.texture.bc_rdo` passe à faux par défaut et le RDO du BC attend l'avis |
 | RDO de l'ASTC (LZ-RDO d'astc-encoder) | même demande US 2024/0378756 (Nintendo) ; US 10,075,716 B2 (affinage des poids en parallèle) | voir ci-dessus ; US 10,075,716 : affiner en parallèle un indice de poids et ses voisins dans une grille réduite | astc-encoder épinglé (DEC-344) : histoires de valeurs récentes par déplacement en tête pour les extrémités et les poids, substitution d'extrémités et greffe de poids, coût distorsion pondérée + λ × bits estimés (description de son auteur, 2026-11-17) ; pas de collisions entre morceaux de tous les candidats ; l'affinage des poids d'astcenc est séquentiel par bloc | même lecture par le conseil ; repli : ASTC sans RDO, dit au rapport |
 | Encodeur BC7 « analytique » (choix du mode par un modèle d'erreur) | demande US 2026/0030798 (« Efficient compression mode selection for BC7 texture encoding », publiée le 2026-01-29) ; demandes US 2025/0014231 et WO 2025/014616 (choix du mode par apprentissage), US 2025/0014226 (choix de partition par gradients) | choisir le mode BC7 d'un bloc en **modélisant trois erreurs** (projection, quantification des extrémités, quantification des indices) et en prenant la plus petite somme ; ou par un modèle appris ; ou la partition par gradients | **aucune sélection de mode par modèle d'erreur** dans l'aperçu N0 : un **mode fixe** par usage (BC7 mode 6 pour la couleur, mode 5 si opacité ; BC4, BC5 par extrémités minimum et maximum ; ASTC 4×4 une partition, un plan), extrémités sur l'axe principal, un affinage ; ce sont des encodeurs rapides publiés de longue date ; le N0 perd un peu de qualité, ce que le niveau suivant rattrape | essai `preview_uses_fixed_mode` ; lecture par le conseil avant le lot `registre-cuisson-textures` |
+| Ajustement d'os à une déformation (import Alembic `skinned`) | US 9,928,663 B2 (Technische Universiteit Delft, priorité 2015-07-27), **éteint faute de paiement** selon Google Patents (lu le 2026-12-19) | optimiser les articulations d'un squelette par échantillonnage de poses | algorithme publié de Le et Deng (2012) ; aucune revendication active relevée | lecture par le conseil avant le lot `registre-cuisson-import-alembic` |
 | Préparation des textures avant zstd (`bcn_v1`) | — (aucun relevé) ; GACL de Microsoft publié sous MIT (DEC-331, DEC-338) | — | séparation sans perte des octets par position dans le bloc ; aucun format réduit | — |
 
 ### Notions tirées de Trillion3D
@@ -434,6 +442,6 @@ promesse repasse par le mainteneur : statut `SOUMIS`, puis `VALIDÉ` (DEC-264).
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
 
-- Statut :
-- Date :
-- Décision et remarques :
+- Statut : VALIDÉ
+- Date : 2026-12-19
+- Décision et remarques : validé par délégation du mainteneur (« je te laisse les relire et confirmer qu'elles feront une app plus rapide et optimisée qu'Unreal avec les mêmes fonctionnalités », 2026-12-19). Relecture : fonctions face à Unreal, défauts D1 à D16, état de l'art vérifié sur internet. Manques vus à la relecture écrits avant validation.
