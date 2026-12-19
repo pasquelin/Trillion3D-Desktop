@@ -846,11 +846,17 @@ impl Host {
     /// (§3.20). The scale is the boundary's to set on both paths: AppKit keeps it only for a
     /// layer its view backs, not for the layer a view hosts, and UIKit never for a sublayer; it
     /// follows the window to a screen of another density, whose new size in pixels comes through
-    /// `resize_layer`. Refused, nothing changed, once the view received is gone
+    /// `resize_layer`. The size of the images of `layer` is set to `extent` in the same
+    /// transaction, after the frame and the scale: the three reach the compositor at one commit,
+    /// never at two turns. Refused, nothing changed, once the view received is gone
     /// (`gpu.surface.window_unavailable`): under AppKit its weak reference no longer loads, under
     /// UIKit the layer has no parent layer any more.
-    fn fit(&self, layer: &CAMetalLayer, width: u32) -> Result<(), BridgeError> {
-        in_transaction(|| self.fit_now(layer, width))
+    fn fit(&self, layer: &CAMetalLayer, extent: LayerExtent) -> Result<(), BridgeError> {
+        in_transaction(|| {
+            self.fit_now(layer, extent.width)?;
+            layer.setDrawableSize(size_of(extent));
+            Ok(())
+        })
     }
 
     /// [`Host::fit`], inside its transaction.
@@ -1233,8 +1239,7 @@ pub fn create_surface(
         }
         let host = attach(window, &layer, main)?;
         // The size of the images after the frame and the scale, as `resize_layer` sets them.
-        host.fit(&layer, extent.width)?;
-        layer.setDrawableSize(size_of(extent));
+        host.fit(&layer, extent)?;
         let images = layer.maximumDrawableCount();
         let shared = Arc::new(SurfaceShared::new(
             images,
@@ -1924,11 +1929,13 @@ impl BridgeSurface {
                 .and_then(|entry| entry.held.as_ref())
                 .map(|held| held.host.clone())
         });
-        if let Some(host) = host {
-            host.fit(&self.layer.0, extent.width)?;
+        match host {
+            Some(host) => host.fit(&self.layer.0, extent),
+            None => {
+                in_transaction(|| self.layer.0.setDrawableSize(size_of(extent)));
+                Ok(())
+            }
         }
-        self.layer.0.setDrawableSize(size_of(extent));
-        Ok(())
     }
 
     /// Makes the display link of the layer, on the main thread (F21 `display_link`; P154 to

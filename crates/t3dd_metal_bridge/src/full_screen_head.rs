@@ -215,8 +215,8 @@ struct HiddenBar<C: BarPart, W: BarPart> {
     before: DetachedBarValues,
 }
 
-/// The detached bar as AppKit has it, hidden by a call: weak references to its content view and to
-/// its window.
+/// The detached bar as AppKit has it, hidden by a call: its content view and its window, given
+/// as `Retained` and kept as their `BarPart::Kept`, weak references.
 #[cfg(target_os = "macos")]
 type AppKitBar = HiddenBar<Retained<NSView>, Retained<NSWindow>>;
 

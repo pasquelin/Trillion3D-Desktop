@@ -565,13 +565,31 @@ impl<T> NativeTable<T> {
         self.dependants[self.at(rank)].fetch_sub(1, Ordering::Release);
     }
 
-    /// The index of the slot of `slot`, once its device is this table's.
+    /// `gpu.wrong_device` for a slot of another device: the one comparison every resolution of a
+    /// slot starts with.
+    #[inline]
+    fn own(&self, slot: NativeSlot) -> Result<(), BridgeError> {
+        if slot.device == self.device.tag() {
+            Ok(())
+        } else {
+            Err(BridgeError::WrongDevice)
+        }
+    }
+
+    /// The index of the slot of `slot`, once its device is this table's: for the arrays beside the
+    /// places.
     #[inline]
     fn slot_of(&self, slot: NativeSlot) -> Result<usize, BridgeError> {
-        if slot.device != self.device.tag() {
-            return Err(BridgeError::WrongDevice);
-        }
+        self.own(slot)?;
         self.index(slot.rank).ok_or(BridgeError::StaleHandle)
+    }
+
+    /// The place of `slot`, once its device is this table's, whatever its generation and its
+    /// status: one checked index.
+    #[inline]
+    fn place_of(&self, slot: NativeSlot) -> Result<&Place<T>, BridgeError> {
+        self.own(slot)?;
+        self.place(slot.rank).ok_or(BridgeError::StaleHandle)
     }
 
     /// Whether `slot` is of this device and of the generation of its rank now, whatever the status
@@ -580,9 +598,7 @@ impl<T> NativeTable<T> {
     /// which may be retired after its batch named it (`docs/design/gpu.md` amendment 65 line 13 (d)). One
     /// atomic read.
     pub(crate) fn same_generation(&self, slot: NativeSlot) -> Result<(), BridgeError> {
-        let word = self.places[self.slot_of(slot)?]
-            .state
-            .load(Ordering::Acquire);
+        let word = self.place_of(slot)?.state.load(Ordering::Acquire);
         if generation_of(word) == slot.generation {
             Ok(())
         } else {
@@ -613,10 +629,10 @@ impl<T> NativeTable<T> {
         guard: &EpochGuard,
         slot: NativeSlot,
     ) -> Result<(&Place<T>, u64), BridgeError> {
-        if guard.device() != self.device || slot.device != self.device.tag() {
+        if guard.device() != self.device {
             return Err(BridgeError::WrongDevice);
         }
-        let place = self.place(slot.rank).ok_or(BridgeError::StaleHandle)?;
+        let place = self.place_of(slot)?;
         let word = place.state.load(Ordering::SeqCst);
         check_live(word, slot.generation)?;
         Ok((place, word))
@@ -665,9 +681,7 @@ impl<T> NativeTable<T> {
     /// Whether the object of `slot` may be named by a batch (F11 `is_ready`, P180): live, of its
     /// generation, and resident. One atomic read.
     pub(crate) fn is_ready(&self, slot: NativeSlot) -> Result<bool, BridgeError> {
-        let word = self.places[self.slot_of(slot)?]
-            .state
-            .load(Ordering::Acquire);
+        let word = self.place_of(slot)?.state.load(Ordering::Acquire);
         check_live(word, slot.generation)?;
         Ok(word & READY_BIT != 0)
     }
@@ -783,7 +797,7 @@ impl<T> NativeTable<T> {
     /// The first step of a retirement: the mark. An object the boundary alone retires is refused
     /// unless `by_owner`, after the checks of its generation and of its status.
     fn retire_mark(&self, slot: NativeSlot, by_owner: bool) -> Result<(), BridgeError> {
-        let state = &self.places[self.slot_of(slot)?].state;
+        let state = &self.place_of(slot)?.state;
         let mut live = state.load(Ordering::SeqCst);
         if generation_of(live) != slot.generation {
             return Err(BridgeError::StaleHandle);
