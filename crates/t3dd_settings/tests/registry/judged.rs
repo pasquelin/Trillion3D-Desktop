@@ -1599,3 +1599,50 @@ fn an_argument_aimed_at_a_world_not_born_is_judged_in_that_world() {
     );
     assert_eq!(value(&registry, "lane.low"), SettingValue::Float(1.0));
 }
+
+/// A check that stops on a fault of its module past a value of 10.
+fn faulty_check(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    let value = set.read(FieldIndex(0)).as_float().unwrap_or_default();
+    assert!(value <= 10.0, "a fault of the module");
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct FaultySettings {
+    pub low: f64,
+    pub high: f64,
+}
+
+static FAULTY_SET: SettingSetDecl = SettingSetDecl {
+    domain: "faulty",
+    type_name: "faulty.settings",
+    group: GroupName::None,
+    settings: &[base("faulty.low", &[0]), base("faulty.high", &[1])],
+    new_default: |_| Box::new(FaultySettings::default()),
+    check: Some(faulty_check),
+    outweighs: None,
+};
+
+settings_set!(FaultySettings, FAULTY_SET, "faulty.settings", PAIR_FIELDS, [
+    0 => low,
+    1 => high,
+]);
+
+#[test]
+fn a_check_that_stops_on_a_fault_refuses_and_leaves_the_running_values() {
+    let mut start = builder(HostProfile::Development);
+    if let Err(error) = start.add_set(ModuleName("faulty"), &FAULTY_SET) {
+        panic!("the set is declared: {error}");
+    }
+    let mut registry = freeze(start);
+    assert!(
+        crate::write(&mut registry, "faulty.low", SettingValue::Float(20.0)).is_err(),
+        "a check that stops refuses"
+    );
+    // The value tried is not left in the reference: the running one stays.
+    let Some(current) = registry.current(&FAULTY_SET, None) else {
+        panic!("the set");
+    };
+    assert_eq!(current.read(FieldIndex(0)), SettingValue::Float(0.0));
+    assert_eq!(value(&registry, "faulty.low"), SettingValue::Float(0.0));
+}

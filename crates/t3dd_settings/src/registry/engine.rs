@@ -769,7 +769,7 @@ impl SettingsRegistry {
             release_into(value, leaving);
         }
         leaving.append(&mut released);
-        let refused = check(&*copy).err();
+        let refused = checked_by(check, &*copy).err();
         self.dry_verdict(set, (posed, tried), refused)
     }
 
@@ -1122,7 +1122,7 @@ impl SettingsRegistry {
         }
         let refused = self
             .reference(set, ctx)
-            .and_then(|reference| check(reference).err());
+            .and_then(|reference| checked_by(check, reference).err());
         // The reference takes its running values back, in the reverse order.
         for at in (0..posed_count).rev() {
             if let Some((key, value)) = held.get_mut(at) {
@@ -4894,6 +4894,21 @@ struct ValuePlan {
     path: t3dd_base::FieldPath,
 }
 
+/// The check of a set, written by a module, run on `set`: a check that panics refuses the
+/// combination, never leaves a value tried in a reference (in a build that unwinds; one that
+/// aborts stops there).
+fn checked_by(
+    check: crate::decl::SetCheck,
+    set: &dyn crate::decl::SettingSetValue,
+) -> Result<(), CombinationError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(set))).unwrap_or(Err(
+        CombinationError {
+            settings: &[],
+            reason: "the check of the set failed: it stopped on a fault of its module",
+        },
+    ))
+}
+
 /// The check of a set: the combination of its values.
 type SetCheckFn =
     fn(&dyn crate::decl::SettingSetValue) -> Result<(), crate::decl::CombinationError>;
@@ -4962,7 +4977,7 @@ fn check_on_reference(
             .and_then(|held| check_bounds(leaf, held));
         match (bounded, check) {
             (Ok(()), Some(check)) => {
-                check(reference).map_err(|error| Refusal::InvalidCombination { error })
+                checked_by(check, reference).map_err(|error| Refusal::InvalidCombination { error })
             }
             (Ok(()), None) => Ok(()),
             (Err(error), _) => Err(bounds_refusal(error, kind, leaf)),
