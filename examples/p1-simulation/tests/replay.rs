@@ -7,18 +7,18 @@
 //!
 //! The replay is driven by its host at each step, as `ScriptRun` asks: a system of the tests,
 //! exclusive, after the systems of the game, gives the calls due at the next step to the queue of
-//! the main track (applied at the boundary of that step, whatever the lots the clock makes; a
-//! game action dated at it) and, every `FINGERPRINT_EVERY` steps, takes the fingerprint of the world (`layout`: every entity,
-//! its generation and its values). The module of the tests served at each lot hands the answers
-//! back to the replay and asks the stop once the last step is played. The script pauses the track
-//! twice, plays steps one call at a time and resumes it: while the track is paused neither a step
-//! nor a lot of service runs, so the hand of the host, a thread of the test, gives the lines due
-//! at the step the track counts next, as `script.run` reads it, whatever the time the pause
-//! lasted. A pause the script records is replayed at its step, and changes nothing of the world
-//! (spec 092, point 3). The game action of the example (`demo.move`) joins the script once the
-//! main track of the host holds its table of players (spec 343, point 7). A game action dated
-//! within steps played at once (`frame.step`) applies at its step, and the replay goes on: the
-//! line of `frame.step` waits for its final answer, never its first, `pending`.
+//! the main track (applied at the boundary of that step, whatever the lots the clock makes; a game
+//! action dated at it) and, every `FINGERPRINT_EVERY` steps, takes the fingerprint of the world
+//! (`layout`: every entity, its generation and its values). The module of the tests served at each
+//! lot hands the answers back to the replay and asks the stop once the last step is played. The
+//! script pauses the track twice, plays steps one call at a time and resumes it: while the track is
+//! paused neither a step nor a lot of service runs, so the hand of the host, a thread of the test,
+//! gives the lines due at the step the track counts next, as `script.run` reads it, whatever the
+//! time the pause lasted. A pause the script records is replayed at its step, and changes nothing
+//! of the world (spec 092, point 3). The game action of the example (`demo.move`) joins the script
+//! once the main track of the host holds its table of players (spec 343, point 7). A game action
+//! dated within steps played at once (`frame.step`) applies at its step, and the replay goes on:
+//! the line of `frame.step` waits for its final answer, never its first, `pending`.
 //!
 //! A pause posed by hand during a replay, outside its script, changes the hour, never the
 //! world: the hand pauses the main track between two lines, holds it, resumes it, and the run

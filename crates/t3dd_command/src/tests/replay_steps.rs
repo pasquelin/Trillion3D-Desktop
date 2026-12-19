@@ -1,5 +1,7 @@
-//! A replay at its recorded steps plays each line at its step (docs/design/commandes.md §3.8.3,
-//! §3.16): `script.run` dates each line at the step it was recorded at, and its job is woken by
+//! A replay at its recorded steps plays each line at its step
+//! (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/
+//! 005-commandes-la-porte-unique-et-l-enveloppe.md, and
+//! 008-commandes-les-commandes-de-jeu-une-estamp.md of the same folder): `script.run` dates each line at the step it was recorded at, and its job is woken by
 //! the boundary of the step before, so that the line reaches its track before its step begins.
 
 use super::*;

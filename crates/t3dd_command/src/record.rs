@@ -1603,12 +1603,15 @@ impl ScriptRun {
                     }
                     let mut request = CallRequest::json(&call.name, &call.args).on(track);
                     // At its recorded steps, a line of the main track is dated at its step
-                    // (docs/design/commandes.md §3.8.3, §3.16): a game action aims there
-                    // whatever the step the track plays when it is given. The main track paces
-                    // the script: a line of another track carries no date, given at its step of
-                    // the main track, and takes the next step of its own track. When its track
-                    // runs at another pace than the main track, the steps that separated its
-                    // lines are not kept. As soon as possible, a line has no step.
+                    // (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/
+                    // 005-commandes-la-porte-unique-et-l-enveloppe.md, and
+                    // 008-commandes-les-commandes-de-jeu-une-estamp.md of the same folder): a
+                    // game action aims there whatever the step the track plays when it is
+                    // given. The main track paces the script: a line of another track carries
+                    // no date, given at its step of the main track, and takes the next step of
+                    // its own track. When its track runs at another pace than the main track,
+                    // the steps that separated its lines are not kept. As soon as possible, a
+                    // line has no step.
                     if !self.asap
                         && track == TrackId::MAIN
                         && let Some(at) = call.tick

@@ -54,17 +54,19 @@ A script without a job is written exactly as before: older scripts read and writ
 
 - `tick` counts steps from the start of the replay: the step the main track plays next when
   `script.run` starts.
-- At its recorded steps (the default timing), each line is dated at its step. A game action
-  (a command of play, such as a move of a player) waits on its track until that step, and
-  applies there.
+- At its recorded steps (the default timing), each line of the main track is dated at its
+  step. A game action (a command of play, such as a move of a player) waits on its track until
+  that step, and applies there.
 - The main track paces a script. A line of another track carries no date: it is given at its
   step of the main track, and its game action applies at the next step of its own track. When
   that track runs at another pace than the main track, the replay does not keep the steps
   recorded between its lines.
 - The replay wakes one step before a line, so that the line reaches its track before its step
-  begins. A game action that still comes late follows `command.play.late_policy`: by default
-  it applies at the first step it can, and its answer says by how many steps (`late_by` in its
-  stamp).
+  begins. The pass of the main track that opens a step reaches that step. A pass without a step
+  reaches only the step before it, and nothing before the first step: the replay waits for the
+  pass that opens it. A game action that still comes late follows `command.play.late_policy`:
+  by default it applies at the first step it can, and its answer says by how many steps
+  (`late_by` in its stamp).
 - A call that the engine holds until its end (`frame.step`, which plays steps of a paused
   track) answers twice: first `pending`, then its end. The line of that call answers with the
   **end**, as the line of a job does.
