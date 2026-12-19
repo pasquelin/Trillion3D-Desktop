@@ -322,6 +322,25 @@ fn a_wake_racing_the_stop_never_blocks_the_next_host() {
     });
 }
 
+/// A writer wakes the loop of a hold while that hold is let go, and no hold comes after:
+/// whatever the interleaving, no waker of the hold let go stays in its place.
+#[test]
+fn a_wake_racing_the_stop_leaves_no_waker_of_the_hold_let_go() {
+    checker().check(|| {
+        let parts = Arc::new(ModelParts::new());
+        let first = ModelLoop::new();
+        place_waker(&*parts, 0, Waker::from(StdArc::clone(&first)));
+        first.rest(&*parts, arm);
+        let racing = writer(&parts, 1);
+        let_go(&*parts);
+        assert!(racing.join().is_ok());
+        assert!(
+            parts.take_waker().is_none(),
+            "a waker of the hold let go is kept in its place"
+        );
+    });
+}
+
 /// The atomic accesses of the parts, counted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Accesses {

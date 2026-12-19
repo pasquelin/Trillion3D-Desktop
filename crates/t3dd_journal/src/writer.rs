@@ -390,8 +390,9 @@ fn take_armed<P: IdleWakeParts>(parts: &P, mut word: u8) -> bool {
 }
 
 /// Wakes the loop as the writer that holds the waker (`take_wake` said so): takes the waker out
-/// of its place, wakes the loop, puts it back unless its hold was let go meanwhile, then gives
-/// the waker back by an exchange of the word. A `WAKE_MISSED` read by that exchange is a rest
+/// of its place, wakes the loop, puts it back unless its hold was let go meanwhile (a hold let
+/// go between the look at the generation and the put is seen after it, and the waker taken
+/// out again), then gives the waker back by an exchange of the word. A `WAKE_MISSED` read by that exchange is a rest
 /// another writer found while the waker was out: it is cleared, and the loop woken once more.
 /// Each turn answers a rest of its own: the loop is never woken more often than it rested, a
 /// writer wakes it at most twice in one rest, and no writer waits for another.
@@ -402,8 +403,16 @@ pub(crate) fn wake_taken<P: IdleWakeParts>(parts: &P) {
             // Acquire: pairs with the release of the generation when the hold is let go; a
             // waker of a hold let go is dropped here, never put back. Full, the place holds the
             // waker of a later hold: this one is dropped too.
-            if parts.generation(Ordering::Acquire) == generation {
-                let _kept_or_dropped = parts.put_waker((generation, waker));
+            if parts.generation(Ordering::Acquire) == generation
+                && parts.put_waker((generation, waker)).is_ok()
+            {
+                // A full barrier between the put and the second look, as `let_go` has one
+                // between its move of the generation and its take: either its take finds
+                // this waker, or this look finds its generation.
+                parts.full_fence();
+                if parts.generation(Ordering::Acquire) != generation {
+                    drop_waker_of_past_hold(parts);
+                }
             }
         }
         // Relaxed: the first guess of the exchange.
@@ -434,7 +443,23 @@ pub(crate) fn wake_taken<P: IdleWakeParts>(parts: &P) {
 pub(crate) fn let_go<P: IdleWakeParts>(parts: &P) {
     // Release: a writer that reads the new generation (in acquire) drops the waker it holds.
     parts.advance_generation(Ordering::Release);
+    // A full barrier between the move and the take, as a writer has one between its put and
+    // its second look at the generation: a waker put back in the race is taken here, or taken
+    // out again by its writer.
+    parts.full_fence();
     drop(parts.take_waker());
+}
+
+/// Takes out of its place the waker a writer put back while its hold was let go: dropped. A
+/// waker found there of the hold of now, given meanwhile, goes back to its place.
+#[cold]
+fn drop_waker_of_past_hold<P: IdleWakeParts>(parts: &P) {
+    if let Some((generation, waker)) = parts.take_waker()
+        && generation == parts.generation(Ordering::Acquire)
+    {
+        // Full, the place holds a waker of the hold of now already: this one is dropped.
+        let _kept_or_dropped = parts.put_waker((generation, waker));
+    }
 }
 
 /// Puts `waker`, of the hold of `generation`, in its place. A waker found there is of a hold let
@@ -724,7 +749,11 @@ impl ThreadWriter {
                 marks: Marks::of(site.level()),
                 args,
             }),
-            _ => false,
+            // Unsaid, its level turned off: the ring wakes the loop all the same, so that the
+            // drain gives back the rings of threads ended at rest, whose bytes cut this one
+            // down, before the next thread is born.
+            Some(_) => take_idle_wake(),
+            None => false,
         };
         Some((writer, wake))
     }
