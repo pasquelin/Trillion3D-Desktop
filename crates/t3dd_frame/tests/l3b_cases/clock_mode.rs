@@ -3,7 +3,8 @@
 //! track at the boundary after a version, and each track takes it at its own next boundary. A
 //! track that passes to lockstep plays its steps per image under the phase master. With no stage
 //! held, the switch is refused (`frame.lockstep_needs_output` said by the journal): the track
-//! keeps its mode, every cycle goes on, and the track takes lockstep once a stage is added.
+//! keeps its mode, every cycle goes on, and the track takes lockstep once a stage is added. A
+//! track added after the refusal is born in the mode the others keep, refused as they are.
 //! Neither switch allocates on the thread of the conductor.
 
 use t3dd_base::sync::MutexThroughPoison;
@@ -11,11 +12,14 @@ use t3dd_base::test_support::allocations_of;
 use t3dd_base::{NanoDuration, Nanos, TrackId};
 use t3dd_frame::clock::ClockMode;
 use t3dd_frame::conductor::MAIN_OUTPUT;
+use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::settings::FrameTimeSettings;
+use t3dd_frame::step::StepSystem;
 use t3dd_settings::SettingType;
 
 use super::home_settings::home_settings;
 use super::service::{served, two_tracks_of};
+use super::trial::{SECOND, add_served_track, service_graph};
 use crate::l2_common::facts::named_session_write;
 use crate::l2_common::{Rig, STEP_120, within};
 
@@ -197,6 +201,62 @@ fn a_switch_to_lockstep_with_no_stage_is_refused_then_taken_with_a_stage() {
             (start, STEPS + SWITCH_CYCLES),
             "both tracks pass to lockstep once a stage is added",
             in_lockstep,
+        );
+    });
+}
+
+#[test]
+fn a_track_added_after_a_refused_lockstep_keeps_the_mode_of_the_others() {
+    within(|| {
+        let (mut rig, main, other) =
+            two_tracks_of(&[("frame", FrameTimeSettings::DECL)], |_| {}, None);
+        let start = rig.conductor.time();
+        served(&mut rig, &[main, other], start, 0..STEPS);
+        set_mode(&mut rig, ClockMode::Lockstep);
+        let refused = |rig: &mut Rig, tracks: &[TrackId], from: u64| {
+            for step in from..from + SWITCH_CYCLES {
+                for &track in tracks {
+                    rig.ask_service(track);
+                }
+                let now = start.saturating_add(NanoDuration(step * STEP_120));
+                let cycled = rig.conductor.cycle(&rig.scheduler, &mut rig.services, now);
+                assert!(cycled.is_ok(), "the refusal fails no cycle: {cycled:?}");
+                rig.wait_lots_back("the lots back");
+            }
+        };
+        refused(&mut rig, &[main, other], STEPS);
+        // A track born now: in the mode the others keep, never in the lockstep refused.
+        let service = service_graph(&rig, ServiceTemplate::track());
+        let (late, _) = add_served_track(
+            &mut rig,
+            "l3b.late",
+            &[StepSystem::core(&SECOND)],
+            false,
+            service,
+        );
+        let tracks = [main, other, late];
+        refused(&mut rig, &tracks, STEPS + SWITCH_CYCLES);
+        for track in tracks {
+            assert_eq!(
+                rig.track_clock(track).mode(),
+                ClockMode::Realtime,
+                "{track} keeps the mode of the others without a stage"
+            );
+        }
+        // A stage added: the three take the lockstep asked.
+        let from = STEPS + 2 * SWITCH_CYCLES;
+        let now = start.saturating_add(NanoDuration(from * STEP_120));
+        let _stage = rig.add_image_stage(MAIN_OUTPUT, STAGE_HZ, now);
+        let _step = cycle_until(
+            &mut rig,
+            &tracks,
+            (start, from),
+            "the three tracks pass to lockstep once a stage is added",
+            |rig: &Rig| {
+                tracks
+                    .iter()
+                    .all(|&track| rig.track_clock(track).mode() == ClockMode::Lockstep)
+            },
         );
     });
 }

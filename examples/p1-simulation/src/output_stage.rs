@@ -35,7 +35,7 @@
 //! that service again when the newest step it takes does not last a period of the rate it holds.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use t3dd_alloc::{FrameBuffer, MemoryAccount};
@@ -44,7 +44,7 @@ use t3dd_base::{
     AtomicRate, ErrorCode, HasErrorCode, MS_PER_SECOND, NS_PER_SECOND, Nanos, Rate, TrackId,
 };
 use t3dd_collections::{BoundedQueue, ContentHash, ContentHasher};
-use t3dd_ecs::World;
+use t3dd_ecs::{EcsError, World};
 use t3dd_frame::cadence::{CadenceInputs, OutputCadence, StageRules, choose_cadence};
 use t3dd_frame::clock::{RealAnchor, SimClock};
 use t3dd_frame::conductor::{
@@ -65,6 +65,44 @@ use t3dd_tasks::{
 };
 
 use crate::world_demo::{DEMO_CHANNEL, DemoSettings, MODULE_NAME};
+
+/// Fixed (structure): a bit of `TrialShared::reading`: the last image read no cadence, no
+/// output; the module removes the stage.
+const READ_EMPTY: u8 = 1;
+
+/// Fixed (structure): a bit of `TrialShared::reading`: the module asked one more image, to read
+/// the copies of the stage again.
+const CONFIRM_ASKED: u8 = 2;
+
+/// Fixed (structure): a bit of `TrialShared::reading`: an image asked read no cadence either, the
+/// empty value is the stage's own.
+const CONFIRMED_EMPTY: u8 = 4;
+
+/// The word `reading` after an image that read `changed` (`None` nothing new, `Some(rate)` a
+/// cadence moved): an empty cadence read by an image asked is confirmed; the request taken.
+fn image_read(reading: u8, changed: Option<Option<Rate>>) -> u8 {
+    let read = match changed {
+        Some(rate) => {
+            if rate.is_none() {
+                READ_EMPTY
+            } else {
+                0
+            }
+        }
+        None => reading & (READ_EMPTY | CONFIRMED_EMPTY),
+    };
+    if reading & CONFIRM_ASKED != 0 && read & READ_EMPTY != 0 {
+        read | CONFIRMED_EMPTY
+    } else {
+        read
+    }
+}
+
+/// What the service reads in the word `reading`: `None` a cadence; `Some(confirmed)` none, read
+/// again by an image asked or not.
+fn service_read(reading: u8) -> Option<bool> {
+    (reading & READ_EMPTY != 0).then_some(reading & CONFIRMED_EMPTY != 0)
+}
 
 /// Fixed (format): the name of the memory account of the stage of trial.
 pub(crate) const ACCOUNT: &str = "demo.output_stage";
@@ -190,12 +228,9 @@ struct TrialShared {
     reserved_movers: AtomicUsize,
     /// The records of that reserve.
     reserved_records: AtomicUsize,
-    /// Whether the last image read no cadence: no output, the module removes the stage.
-    read_empty: AtomicBool,
-    /// Whether the module asked one more image, to read the copies of the stage again.
-    confirm_asked: AtomicBool,
-    /// Whether that image read no cadence either: the empty value is the stage's own.
-    confirmed_empty: AtomicBool,
+    /// What the images read of the cadence, one word written and read at once: `READ_EMPTY`,
+    /// `CONFIRM_ASKED`, `CONFIRMED_EMPTY`.
+    reading: AtomicU8,
 }
 
 impl TrialShared {
@@ -221,9 +256,7 @@ impl TrialShared {
             room_asked: AtomicUsize::new(0),
             reserved_movers: AtomicUsize::new(reserve.movers),
             reserved_records: AtomicUsize::new(reserve.records),
-            read_empty: AtomicBool::new(false),
-            confirm_asked: AtomicBool::new(false),
-            confirmed_empty: AtomicBool::new(false),
+            reading: AtomicU8::new(0),
         }
     }
 
@@ -407,10 +440,9 @@ impl Reserve {
 pub struct TrialSizes {
     /// The rate of the steps of the main track.
     pub steps: Rate,
-    /// `frame.output.rate_hz` in the copy of the world, its common value: none, no output.
-    pub output_rate: Option<Rate>,
-    /// The version of that copy; `None` when the world holds none.
-    pub output_version: Option<u64>,
+    /// The copy of `frame.output.*` of the world, its cadence and its version read together;
+    /// `None` while the copies are being written (`Busy`): the service decides nothing then.
+    pub output: Option<OutputCopy>,
     /// The movers the swarm holds at its rules: the interpolation is reserved for them.
     pub movers: usize,
     /// The steps published and not yet taken at most (`frame.pipeline.max_pending_ticks`, or its
@@ -431,6 +463,35 @@ pub struct TrialSizes {
     /// The share of the reserve, in hundredths, at which the root asks a larger box
     /// (`demo.output_ask_at_percent`).
     pub ask_at_percent: usize,
+}
+
+/// The copy of `frame.output.*` of a world, its cadence and its version read together.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct OutputCopy {
+    /// `frame.output.rate_hz`, its common value: none, no output.
+    pub rate: Option<Rate>,
+    /// The version of the copy; `None` when the world holds none.
+    pub version: Option<u64>,
+}
+
+impl OutputCopy {
+    /// The copy `world` holds, the declared default when it holds none.
+    ///
+    /// # Errors
+    ///
+    /// The copies are being written (`Busy`).
+    pub fn of_world(world: &World) -> Result<Self, EcsError> {
+        let version = world
+            .settings_version(FrameOutputRateSettings::DECL)?
+            .map(|version| version.0);
+        let mut rate = FrameOutputRateSettings::default().rate_hz;
+        world.with_settings(FrameOutputRateSettings::DECL, &mut |copy, _| {
+            if let Some(read) = t3dd_reflect::value_as::<FrameOutputRateSettings>(copy) {
+                rate = read.rate_hz;
+            }
+        })?;
+        Ok(Self { rate, version })
+    }
 }
 
 impl TrialSizes {
@@ -464,15 +525,9 @@ impl TrialSizes {
         let pending = clock.catchup_limits(sim.rate_hz).max_pending_ticks;
         let interpolation =
             world_copy::<FrameInterpolationSettings>(world, FrameInterpolationSettings::DECL);
-        let output = world_copy::<FrameOutputRateSettings>(world, FrameOutputRateSettings::DECL);
         Self {
             steps: sim.rate_hz,
-            output_rate: output.rate_hz,
-            output_version: world
-                .settings_version(FrameOutputRateSettings::DECL)
-                .ok()
-                .flatten()
-                .map(|version| version.0),
+            output: OutputCopy::of_world(world).ok(),
             movers: usize::try_from(movers).unwrap_or(usize::MAX),
             pending_steps: usize::try_from(pending).unwrap_or(usize::MAX),
             prints: NonZeroUsize::new(usize::try_from(images).unwrap_or(usize::MAX))
@@ -675,15 +730,8 @@ impl RootNode {
         };
         let mut state = self.shared.take_larger(state);
         let now = input.request.at;
-        self.read_copies(&mut state, &input.copies);
-        if self.shared.confirm_asked.swap(false, Ordering::AcqRel) {
-            // The image the module asked: what it read is said to the module.
-            self.shared.confirmed_empty.store(
-                self.shared.read_empty.load(Ordering::Acquire),
-                Ordering::Release,
-            );
-            self.service.request();
-        }
+        let changed = self.read_copies(&mut state, &input.copies);
+        self.store_reading(changed);
         let snap_bits = self.shared.snap_distance_m.load(Ordering::Acquire);
         if snap_bits != state.snap_distance_m.to_bits() {
             let snap = f64::from_bits(snap_bits);
@@ -764,30 +812,38 @@ impl RootNode {
         }
     }
 
-    /// Stores the cadence `rate` the image read; none is no output: the service of the module is
-    /// asked, which removes the stage.
-    fn store_cadence(&self, rate: Option<Rate>) {
-        store_rate(&self.shared.readout.cadence, rate);
-        self.shared
-            .read_empty
-            .store(rate.is_none(), Ordering::Release);
-        self.shared.confirmed_empty.store(false, Ordering::Release);
-        if rate.is_none() {
+    /// Stores what the image read of the cadence (`changed`), in one write of the word
+    /// `reading`. The service of the module is asked when none is read (no output: it removes the
+    /// stage), and after an image it asked (what the image read is said to it).
+    fn store_reading(&self, changed: Option<Option<Rate>>) {
+        if let Some(rate) = changed {
+            store_rate(&self.shared.readout.cadence, rate);
+        }
+        let before = self
+            .shared
+            .reading
+            .update(Ordering::AcqRel, Ordering::Acquire, |reading| {
+                image_read(reading, changed)
+            });
+        if before & CONFIRM_ASKED != 0 || changed.is_some_and(|rate| rate.is_none()) {
             self.service.request();
         }
     }
 
     /// Reads the copies of the stage: whole at the first image, what changed at the others. A
-    /// rule out of its range keeps the rules before.
-    fn read_copies(&self, state: &mut ImageState, copies: &PublishedCopies) {
+    /// rule out of its range keeps the rules before. The cadence read, when it moved.
+    fn read_copies(
+        &self,
+        state: &mut ImageState,
+        copies: &PublishedCopies,
+    ) -> Option<Option<Rate>> {
+        let changed;
         let rules = if state.copies_read {
-            if let Some(rate) = FrameOutputRateSettings::rate_changed(copies) {
-                self.store_cadence(rate);
-            }
+            changed = FrameOutputRateSettings::rate_changed(copies);
             state.rules.read_changed(copies)
         } else {
             state.copies_read = true;
-            self.store_cadence(FrameOutputRateSettings::rate_in(copies));
+            changed = Some(FrameOutputRateSettings::rate_in(copies));
             let interpolation =
                 stage_copy::<FrameInterpolationSettings>(copies, FrameInterpolationSettings::DECL);
             let cadence = stage_copy::<FrameCadenceSettings>(copies, FrameCadenceSettings::DECL);
@@ -805,6 +861,7 @@ impl RootNode {
                 .interpolation
                 .set_extrapolate_max_ticks(rules.extrapolate_max_ticks);
         }
+        changed
     }
 }
 
@@ -909,18 +966,23 @@ enum Presence {
     Confirm,
     /// No stage, and none to add.
     Away,
+    /// The copies of the world are being written: nothing decided, the service asked again.
+    Later,
 }
 
 /// What the service does: `held`, whether the stage is held; `read`, what its last image read
 /// (`None` a cadence; `Some(confirmed)` none, read again by the image the module asked or not);
-/// `copy`, the cadence in the copy of the world and the version of that copy; `withdrawn_at`, the
-/// version at which the stage left for an empty value of its own.
+/// `copy`, the copy of `frame.output.*` of the world (`None` while it is being written);
+/// `withdrawn_at`, the version at which the stage left for an empty value of its own.
 fn presence(
     held: bool,
     read: Option<bool>,
-    (rate, version): (Option<Rate>, Option<u64>),
+    copy: Option<OutputCopy>,
     withdrawn_at: Option<Option<u64>>,
 ) -> Presence {
+    let Some(OutputCopy { rate, version }) = copy else {
+        return Presence::Later;
+    };
     match (held, read) {
         (true, None) => Presence::Follow,
         (true, Some(confirmed)) if rate.is_none() || confirmed => Presence::Withdraw,
@@ -986,24 +1048,15 @@ impl TrialOutput {
             .shared
             .as_ref()
             .filter(|_| self.lease.is_some())
-            .and_then(|shared| {
-                shared
-                    .read_empty
-                    .load(Ordering::Acquire)
-                    .then(|| shared.confirmed_empty.load(Ordering::Acquire))
-            });
-        match presence(
-            self.lease.is_some(),
-            read,
-            (sizes.output_rate, sizes.output_version),
-            self.withdrawn_at,
-        ) {
+            .and_then(|shared| service_read(shared.reading.load(Ordering::Acquire)));
+        match presence(self.lease.is_some(), read, sizes.output, self.withdrawn_at) {
             Presence::Withdraw => {
                 // The lease dropped removes the stage.
                 self.withdraw();
-                self.withdrawn_at = Some(sizes.output_version);
+                self.withdrawn_at = sizes.output.map(|copy| copy.version);
                 return false;
             }
+            Presence::Later => return true,
             Presence::Confirm => {
                 self.confirm(board);
                 return false;
@@ -1074,7 +1127,7 @@ impl TrialOutput {
         let (Some(shared), Some(lease)) = (&self.shared, self.lease.as_mut()) else {
             return;
         };
-        if shared.confirm_asked.swap(true, Ordering::AcqRel) {
+        if shared.reading.fetch_or(CONFIRM_ASKED, Ordering::AcqRel) & CONFIRM_ASKED != 0 {
             return;
         }
         if let StageState::Added { output, .. } = lease.state() {
@@ -1206,8 +1259,7 @@ mod tests {
         let demo = DemoSettings::default();
         TrialSizes {
             steps: Rate::whole(120),
-            output_rate: Some(Rate::whole(120)),
-            output_version: None,
+            output: copy(Some(Rate::whole(120)), None),
             movers: 15_360,
             pending_steps: 64,
             prints: NonZeroUsize::MIN,
@@ -1369,6 +1421,11 @@ mod tests {
         assert_eq!(clock.next_due(), Some(Nanos(20 * MS)));
     }
 
+    /// The copy of `frame.output.*` of the world read: its cadence `rate`, its version `version`.
+    fn copy(rate: Option<Rate>, version: Option<u64>) -> Option<OutputCopy> {
+        Some(OutputCopy { rate, version })
+    }
+
     #[test]
     fn an_empty_cadence_read_then_a_cadence_written_keeps_the_stage() {
         let cadence = Some(Rate::whole(60));
@@ -1376,22 +1433,22 @@ mod tests {
         // empty value, the copy of the world holds the cadence again. The stage reads its copies
         // once more; it does not leave.
         assert_eq!(
-            presence(true, Some(false), (cadence, Some(2)), None),
+            presence(true, Some(false), copy(cadence, Some(2)), None),
             Presence::Confirm
         );
         // Read again with the cadence: the stage stays.
         assert_eq!(
-            presence(true, None, (cadence, Some(2)), None),
+            presence(true, None, copy(cadence, Some(2)), None),
             Presence::Follow
         );
         // The service came between the two boundaries: the stage left, and comes back with the
         // cadence, its copy moved.
         assert_eq!(
-            presence(true, Some(false), (None, Some(1)), None),
+            presence(true, Some(false), copy(None, Some(1)), None),
             Presence::Withdraw
         );
         assert_eq!(
-            presence(false, None, (cadence, Some(2)), Some(Some(1))),
+            presence(false, None, copy(cadence, Some(2)), Some(Some(1))),
             Presence::Follow
         );
     }
@@ -1401,20 +1458,52 @@ mod tests {
         let common = Some(Rate::whole(60));
         // `main` at a cadence of its own, the common one empty: its image reads a cadence.
         assert_eq!(
-            presence(true, None, (None, Some(3)), None),
+            presence(true, None, copy(None, Some(3)), None),
             Presence::Follow
         );
         // `main` empty of its own, the common one at 60: confirmed, the stage leaves...
         assert_eq!(
-            presence(true, Some(true), (common, Some(3)), None),
+            presence(true, Some(true), copy(common, Some(3)), None),
             Presence::Withdraw
         );
         // ...and is not added again while the copy of the world does not move.
         assert_eq!(
-            presence(false, None, (common, Some(3)), Some(Some(3))),
+            presence(false, None, copy(common, Some(3)), Some(Some(3))),
             Presence::Away
         );
         // No stage and no cadence: none.
-        assert_eq!(presence(false, None, (None, Some(4)), None), Presence::Away);
+        assert_eq!(
+            presence(false, None, copy(None, Some(4)), None),
+            Presence::Away
+        );
+    }
+
+    #[test]
+    fn the_reading_of_the_stage_is_one_word_written_and_read_at_once() {
+        let none = Some(None);
+        let cadence = Some(Some(Rate::whole(60)));
+        // An image reads an empty cadence: read empty, not confirmed.
+        let read = image_read(0, none);
+        assert_eq!(service_read(read), Some(false));
+        // The module asks one more image; it reads nothing new: confirmed empty.
+        let asked = read | CONFIRM_ASKED;
+        let confirmed = image_read(asked, None);
+        assert_eq!(service_read(confirmed), Some(true));
+        assert_eq!(confirmed & CONFIRM_ASKED, 0, "the request is taken");
+        // The image asked reads a cadence: never empty, never confirmed.
+        let back = image_read(asked, cadence);
+        assert_eq!(service_read(back), None);
+        // A cadence read after a confirmation clears it in the same write.
+        assert_eq!(service_read(image_read(confirmed, cadence)), None);
+        // An image not asked keeps what was read.
+        assert_eq!(service_read(image_read(confirmed, None)), Some(true));
+        assert_eq!(service_read(image_read(read, None)), Some(false));
+    }
+
+    #[test]
+    fn copies_being_written_decide_nothing_and_ask_again() {
+        // The copy of the world not read (`Busy`): the stage neither leaves nor comes.
+        assert_eq!(presence(true, Some(false), None, None), Presence::Later);
+        assert_eq!(presence(false, None, None, None), Presence::Later);
     }
 }

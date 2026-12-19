@@ -2577,8 +2577,8 @@ impl FrameConductor {
 
     /// The mode in lockstep asks an output stage to start (§3.16): with a track in lockstep and no
     /// stage ever kept, the start is refused. Once a stage was kept, a track in lockstep without
-    /// a stage waits for the next one, as a paused track (`frame.md` amendment 42 point 8): one
-    /// flag read. Before, the tracks in lockstep are counted again only after a track was added,
+    /// a stage waits for the next one, as a paused track (`007-temps-du-film-et-horloges.md`,
+    /// A42.8): one flag read. Before, the tracks in lockstep are counted again only after a track was added,
     /// the table lent, or a track took a new clock mode (`follow_clock_waits`).
     ///
     /// # Errors
@@ -2713,8 +2713,23 @@ impl FrameConductor {
         self.history_generation.wrapping_sub(1)
     }
 
+    /// The mode the tracks refused lockstep keep, while lockstep is asked and no stage is held:
+    /// the mode a track born then takes, refused as they are. `None` otherwise, or with no track
+    /// refused: a start in lockstep, which fails the cycle while no stage was ever kept.
+    fn refused_lockstep_mode(&self) -> Option<ClockMode> {
+        if self.settings.clock_mode != ClockMode::Lockstep || self.held_stages != 0 {
+            return None;
+        }
+        self.tracks.iter().find_map(|(id, track)| {
+            self.entry(id)
+                .is_some_and(|entry| entry.lockstep_refused)
+                .then(|| track.clock.mode())
+        })
+    }
+
     /// Adds a track at `place`, reserved for it, or at the first free place: its clock reads
-    /// the settings of the clock of its boundary.
+    /// the settings of the clock of its boundary. Born while lockstep is refused to the others,
+    /// it keeps their mode, refused as they are, and takes lockstep with them at the next stage.
     fn insert_track(
         &mut self,
         scheduler: &Scheduler,
@@ -2726,7 +2741,8 @@ impl FrameConductor {
     ) -> Result<TrackId, FrameError> {
         let master = self.master_rate();
         let clock = boundary.clock_settings();
-        let mode = self.settings.clock_mode;
+        let refused_mode = self.refused_lockstep_mode();
+        let mode = refused_mode.unwrap_or(self.settings.clock_mode);
         let settings = clock.clock_settings(mode, spec.rate, master);
         let raise = clock.lockstep_raise(mode, spec.rate, master);
         let spec_rate = spec.rate;
@@ -2848,7 +2864,7 @@ impl FrameConductor {
             clock_fresh: false,
             master_moved: None,
             mode_moved: false,
-            lockstep_refused: false,
+            lockstep_refused: refused_mode.is_some(),
             wake_seen: None,
             changed_until: None,
             read_back: false,
@@ -3689,7 +3705,7 @@ impl FrameConductor {
                 .any(|(_, track)| track.clock.mode() == ClockMode::Lockstep)
         {
             // The last stage left: a track in lockstep waits as a paused track until the next
-            // one (`frame.md` amendment 42 point 8), and the journal says why.
+            // one (`007-temps-du-film-et-horloges.md`, A42.8), and the journal says why.
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
@@ -7204,7 +7220,7 @@ impl FrameConductor {
         let mut calls = false;
         // In lockstep, a track plays in its turn only, never after the image of the turn left;
         // without a stage it waits, as a paused track, its game time still, until a stage is
-        // added (`frame.md` amendment 42 point 8).
+        // added (`007-temps-du-film-et-horloges.md`, A42.8).
         let in_turn = lockstep_phase == LockstepPhase::Steps && !entry.lockstep_done && stages_held;
         // What the track would play: steps due, or a lot of no step to apply its settings.
         let due = match sim.state {

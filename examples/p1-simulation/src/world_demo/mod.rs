@@ -220,7 +220,7 @@ pub struct RulesLook {
 /// asked, and the look written, only when one of those versions moves. Not predicted: a step
 /// played again finds the versions already seen.
 #[derive(Debug, Reflect, Resource)]
-#[reflect(name = "demo.output_look", version = 1)]
+#[reflect(name = "demo.output_look", version = 2)]
 pub struct OutputLook {
     /// The versions of the copies of `frame.output.*` and `frame.interpolation.*` at the last
     /// look; `None` for a copy the world does not hold.

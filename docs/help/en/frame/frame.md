@@ -68,9 +68,11 @@ The example `p1-simulation` has an output stage without a window, `main`, served
 module. Its project sets `frame.output.rate_hz` to 120. Left empty, there is no output: the
 module keeps the stage only while a cadence holds for `main`. It adds no stage without one,
 removes the stage when its cadence is emptied (for `main` alone, or for every stage), and adds
-it back when a cadence is written again. Each image of the stage interpolates the
-movers on the processor at the instant it shows, then keeps a fingerprint of the transforms it
-showed, in a ring reserved when the stage is added. Its tests compare these fingerprints.
+it back when a cadence is written again. After a value of `main` of its own was emptied, only
+the common cadence brings the stage back: with no stage, `frame.output.rate_hz@output:main` is
+refused. Each image of the stage interpolates the movers on the processor at the instant it
+shows, then keeps a fingerprint of the transforms it showed, in a ring reserved when the stage
+is added. Its tests compare these fingerprints.
 
 ## When the machine falls behind
 
@@ -106,9 +108,10 @@ simulation that passes to `lockstep` takes its steps per image from the phase ma
 and its first whole image comes one image later. A switch to `lockstep` while no output stage
 is held is refused: the simulation keeps its mode, the journal says why
 (`frame.lockstep_needs_output`), and the run goes on. The simulation takes `lockstep` when an
-output stage is added. A start in `lockstep` with no stage still fails. When the last stage
-leaves during `lockstep`, the simulation waits as if paused until the next one. Under a lost external source, a
-switch to `external` goes on in real time until the source beats again. `frame.status` says
+output stage is added. A simulation added during the refusal keeps the mode of the others. A
+start in `lockstep` with no stage still fails. When the last stage leaves during `lockstep`,
+the simulation waits as if paused until the next one. Under a lost external source, a switch
+to `external` goes on in real time until the source beats again. `frame.status` says
 the mode each simulation runs (`clock_mode`).
 
 ## Sleep
