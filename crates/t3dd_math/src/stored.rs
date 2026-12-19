@@ -605,10 +605,13 @@ impl Mat3 {
     ///   completed by the other axes, the identity when none is left.
     ///
     /// Only the four operations and the square root, in a fixed order: the same bits on every
-    /// machine. Never NaN; an axis not finite counts as an axis of zero length.
+    /// machine. Never NaN; an axis not finite counts as an axis of zero length. A tolerance
+    /// below zero, or not a number, counts as zero: no shear passes unseen.
     #[inline]
     #[must_use]
     pub fn to_scale_rotation(self, shear_tolerance: f64) -> ScaleRotation {
+        // `max` gives zero for NaN.
+        let shear_tolerance = shear_tolerance.max(0.0);
         let squared = [
             self.x_axis.length_squared(),
             self.y_axis.length_squared(),
@@ -1205,6 +1208,17 @@ mod tests {
         let found = sheared.to_scale_rotation(1.0e-5);
         assert!(found.sheared);
         assert!(found.scale.x < 0.0);
+        // A tolerance not a number, or below zero, lets no shear pass: the rotation stays a
+        // unit quaternion.
+        for tolerance in [f64::NAN, -1.0] {
+            let found = sheared.to_scale_rotation(tolerance);
+            assert!(found.sheared, "{tolerance}");
+            assert!(
+                (found.rotation.length() - 1.0).abs() <= 1.0e-5,
+                "{tolerance}"
+            );
+        }
+        assert!(!Mat3::IDENTITY.to_scale_rotation(-1.0).sheared);
     }
 
     #[test]

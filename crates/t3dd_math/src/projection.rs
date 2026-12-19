@@ -17,15 +17,26 @@ const CLIP_W_PER_VIEW_Z: f32 = -1.0;
 /// A perspective projection without a far plane, depth reversed.
 ///
 /// `fov_y` is the full vertical field of view in radians, `aspect` the width over the
-/// height, `near` the distance of the near plane; all three positive. A point at distance
-/// `d` in front of the camera gets the depth `near / d`.
+/// height, `near` the distance of the near plane; all three positive, the field below a half
+/// turn. A point at distance `d` in front of the camera gets the depth `near / d`.
+///
+/// Out of that domain (a value zero, negative, not finite or not a number, a field of a half
+/// turn or more), the matrix is all zeros: every point projects to a fourth coordinate of
+/// zero, which the clipping drops, so the camera shows nothing rather than spreading NaN or
+/// infinities through what reads the matrix.
 #[inline]
 #[must_use]
 pub fn perspective_infinite_reverse(fov_y: f32, aspect: f32, near: f32) -> Mat4 {
     let (sine, cosine) = transcendental::sin_cos_f32(fov_y * HALF);
     let focal = cosine / sine;
+    let across = focal / aspect;
+    // Each test is false for NaN.
+    let usable = |value: f32| value > 0.0 && value.is_finite();
+    if !(usable(focal) && usable(across) && usable(aspect) && usable(near)) {
+        return Mat4::from_cols(Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, Vec4::ZERO);
+    }
     Mat4::from_cols(
-        Vec4::new(focal / aspect, 0.0, 0.0, 0.0),
+        Vec4::new(across, 0.0, 0.0, 0.0),
         Vec4::new(0.0, focal, 0.0, 0.0),
         Vec4::new(0.0, 0.0, 0.0, CLIP_W_PER_VIEW_Z),
         Vec4::new(0.0, 0.0, near, 0.0),
@@ -35,6 +46,39 @@ pub fn perspective_infinite_reverse(fov_y: f32, aspect: f32, near: f32) -> Mat4 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_projection_out_of_its_domain_is_all_zeros_never_nan() {
+        let turn_half = core::f32::consts::PI;
+        for (fov_y, aspect, near) in [
+            (1.2, 0.0, 0.05),
+            (1.2, -1.0, 0.05),
+            (1.2, f32::NAN, 0.05),
+            (1.2, f32::INFINITY, 0.05),
+            (0.0, 1.5, 0.05),
+            (-1.2, 1.5, 0.05),
+            (f32::NAN, 1.5, 0.05),
+            (turn_half, 1.5, 0.05),
+            (turn_half * 1.5, 1.5, 0.05),
+            (1.2, 1.5, 0.0),
+            (1.2, 1.5, -0.05),
+            (1.2, 1.5, f32::NAN),
+            (1.2, 1.5, f32::INFINITY),
+        ] {
+            let m = perspective_infinite_reverse(fov_y, aspect, near);
+            assert!(
+                m.to_cols_array().iter().all(|term| *term == 0.0),
+                "{fov_y} {aspect} {near}: {m:?}"
+            );
+        }
+        // In the domain, nothing changes.
+        assert!(
+            perspective_infinite_reverse(1.2, 16.0 / 9.0, 0.05)
+                .to_cols_array()
+                .iter()
+                .all(|term| term.is_finite())
+        );
+    }
 
     /// A point of view space through a projection, divided by its fourth coordinate.
     fn project(m: &Mat4, p: [f32; 3]) -> [f32; 3] {
