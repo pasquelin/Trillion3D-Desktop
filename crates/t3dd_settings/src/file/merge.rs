@@ -41,8 +41,9 @@ pub struct MergeConflict {
 }
 
 impl MergeConflict {
-    /// The conflict a table `[[merge_conflict]]` keeps.
-    pub(crate) fn of_table(table: &Table) -> Self {
+    /// The conflict a table `[[merge_conflict]]`, or an inline table of
+    /// `merge_conflict = [{ … }]`, keeps.
+    pub(crate) fn of_table(table: &dyn TableLike) -> Self {
         let field = |key| table.get(key).and_then(Item::as_str).map(Box::from);
         Self {
             section: field(CONFLICT_SECTION).unwrap_or_default(),
@@ -444,10 +445,19 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> Result<MergeOutcome, Sett
     })
 }
 
-/// The conflicts a merge kept in `document`.
-fn conflicts_of(document: &DocumentMut) -> Vec<MergeConflict> {
+/// The conflicts a merge kept in `document`: written as tables `[[merge_conflict]]`, or by hand
+/// as an inline array of inline tables.
+pub(crate) fn conflicts_of(document: &DocumentMut) -> Vec<MergeConflict> {
     match document.get(MERGE_CONFLICT) {
-        Some(Item::ArrayOfTables(tables)) => tables.iter().map(MergeConflict::of_table).collect(),
+        Some(Item::ArrayOfTables(tables)) => tables
+            .iter()
+            .map(|table| MergeConflict::of_table(table))
+            .collect(),
+        Some(Item::Value(Value::Array(items))) => items
+            .iter()
+            .filter_map(Value::as_inline_table)
+            .map(|table| MergeConflict::of_table(table))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -488,9 +498,18 @@ fn keep_conflicts(
         merged.remove(MERGE_CONFLICT);
         return;
     }
+    // A conflict kept as it was keeps its table, comments included; a new one is written.
+    let written: Vec<Table> = match merged.get(MERGE_CONFLICT) {
+        Some(Item::ArrayOfTables(tables)) => tables.iter().cloned().collect(),
+        _ => Vec::new(),
+    };
     let mut tables = ArrayOfTables::new();
     for conflict in &kept {
-        tables.push(conflict.to_table());
+        let held = ours
+            .iter()
+            .position(|other| other == conflict)
+            .and_then(|at| written.get(at));
+        tables.push(held.cloned().unwrap_or_else(|| conflict.to_table()));
     }
     merged.insert(MERGE_CONFLICT, Item::ArrayOfTables(tables));
 }

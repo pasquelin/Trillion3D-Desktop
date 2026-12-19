@@ -1748,11 +1748,7 @@ pub fn schema_directive(file: &str, schema: &str) -> String {
 /// The conflicts a merge kept in the file `text`: `setting.file.check` lists them, the CI
 /// (`setting.strict_files`) refuses a file that keeps one.
 pub fn merge_conflicts(text: &str) -> Result<Vec<MergeConflict>, SettingsFileError> {
-    let document = editable(text)?;
-    let Some(Item::ArrayOfTables(conflicts)) = document.get(MERGE_CONFLICT) else {
-        return Ok(Vec::new());
-    };
-    Ok(conflicts.iter().map(MergeConflict::of_table).collect())
+    Ok(crate::file::merge::conflicts_of(&editable(text)?))
 }
 
 /// Migrates the file of the author `text`, in place: each entry under a former name renamed
