@@ -77,7 +77,7 @@ t3dd_editor_tools	P8	5	docs/design/editeur-complet.md	lib	Specialised editing to
 t3dd_export_web	P8	5	docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md	lib	Exports a project to the Trillion3D web runtime.
 t3dd_net	P9	4	docs/design/reseau.md	lib	Network transport.
 t3dd_replication	P9	4	docs/design/reseau.md	lib	ECS state replication, interest management, prediction and reconciliation.
-t3dd_virtual_geometry	P10	3	docs/design/geometrie-virtualisee.md	lib	Virtualized geometry: cluster hierarchy, continuous LOD, software rasterization.
+t3dd_virtual_geometry	P10	3	docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/010-geometrie-a-detail-infini-sommaire-et-validation.md	lib	Virtualized geometry: cluster hierarchy, continuous LOD, software rasterization.
 t3dd_virtual_shadows	P10	3	docs/specs/P10-rendu-avance/025-ombres-detaillees/006-ombres-detaillees-sommaire-et-validation.md	lib	Virtual shadow maps with cached pages.
 t3dd_gi	P10	3	docs/specs/P10-rendu-avance/022-eclairage-global/004-eclairage-global-sommaire-et-validation.md	lib	Real-time global illumination and reflections.
 t3dd_virtual_texture	P10	3	docs/specs/P10-rendu-avance/031-textures-virtuelles/003-textures-virtuelles-sommaire-et-validation.md	lib	Virtual texturing and sparse texture streaming.

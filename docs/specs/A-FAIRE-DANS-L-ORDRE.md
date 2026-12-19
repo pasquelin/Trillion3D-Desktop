@@ -230,7 +230,7 @@
 ### P9
 - [x] [`reseau`](P9-reseau-serveurs-et-production-virtuelle/028-reseau) — spec `010-…` **RELUE** — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 ### P10
-- [ ] [`geometrie-a-detail-infini`](P10-rendu-avance/021-geometrie-a-detail-infini) — étude d'Unreal en brouillon ; à faire
+- [x] [`geometrie-a-detail-infini`](P10-rendu-avance/021-geometrie-a-detail-infini) — étude d'Unreal en brouillon ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 - [x] [`eclairage-global`](P10-rendu-avance/022-eclairage-global) — étude d'Unreal en brouillon ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 - [x] [`ombres-virtuelles`](P10-rendu-avance/025-ombres-detaillees) — étude d'Unreal en brouillon ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 - [x] [`textures-virtuelles`](P10-rendu-avance/031-textures-virtuelles) — étude d'Unreal en brouillon ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
