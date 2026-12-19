@@ -888,6 +888,31 @@ fn a_full_reserve_gives_its_oldest_to_another_command() -> Outcome {
 }
 
 #[test]
+fn the_oldest_given_to_another_command_keeps_the_boxes_of_that_command() -> Outcome {
+    let (registry, mut track, mut source, mut answers) = keeping_setup(SMALL_RING, 2)?;
+    let drag_args = drag(1);
+    let mark = MarkArgs { which: 0, value: 1 };
+    let far = FarArgs { far: 1.0 };
+    for request in [
+        CallRequest::lent("gi.view.set", &drag_args),
+        CallRequest::lent("gi.far.set", &far),
+        // Takes the drag's, its boxes emptied: those its call makes, its result and the default
+        // of its result, are kept at its give back.
+        CallRequest::lent("gi.mark.set", &mark),
+    ] {
+        gesture_step(&registry, &mut track, &mut source, &mut answers, request)?;
+    }
+    let mut step = Ok(());
+    let counted = allocations_of!(|| {
+        let request = CallRequest::lent("gi.mark.set", &mark);
+        step = gesture_step(&registry, &mut track, &mut source, &mut answers, request);
+    });
+    step?;
+    assert_eq!(counted, 0);
+    Ok(())
+}
+
+#[test]
 fn an_unknown_name_takes_no_kept_envelope() -> Outcome {
     let (registry, mut track, mut source, mut answers) = keeping_setup(SMALL_RING, 1)?;
     let drag_args = drag(1);

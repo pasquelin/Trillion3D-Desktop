@@ -425,33 +425,70 @@ impl EnvelopeReserve {
             self.misses = self.misses.saturating_add(1);
             return None;
         };
-        if let Some(at) = self
-            .kept
-            .iter()
-            .position(|envelope| envelope.command == Some(command))
-        {
+        if let Some(envelope) = self.take_of(command) {
             self.hits = self.hits.saturating_add(1);
-            // In order: the oldest stays first.
-            return Some(self.kept.remove(at));
+            return Some(envelope);
         }
         self.misses = self.misses.saturating_add(1);
-        if self.kept.is_empty() || !self.is_full() {
+        if !self.is_full() {
+            return None;
+        }
+        // The boxes of another command go: the call makes its own, which stay its command's.
+        self.take_oldest_emptied(Some(command))
+    }
+
+    /// The envelope of `command` kept, taken out in order: the oldest stays first.
+    fn take_of(&mut self, command: crate::decl::CommandId) -> Option<Box<Envelope>> {
+        let at = self
+            .kept
+            .iter()
+            .position(|envelope| envelope.command == Some(command))?;
+        Some(self.kept.remove(at))
+    }
+
+    /// The envelope kept the longest, its boxes emptied but kept, made boxes of `of`: what its
+    /// next call fills, kept at its give back (`keep`); none from an empty reserve.
+    fn take_oldest_emptied(&mut self, of: Option<crate::decl::CommandId>) -> Option<Box<Envelope>> {
+        if self.kept.is_empty() {
             return None;
         }
         let mut oldest = self.kept.remove(0);
         if let Some(boxes) = oldest.kept.as_deref_mut() {
-            // The boxes of another command go: the next call makes its own.
-            *boxes = crate::envelope::KeptBoxes::default();
+            boxes.empty_for(of);
         }
         Some(oldest)
     }
 
-    /// Keeps `envelope`, read by its caller: its arguments and its result go back to its kept
-    /// boxes, made at its first give back. A full reserve lets its oldest envelope go, counted,
-    /// and keeps the one that comes back, the one a gesture calls again; a reserve of no place
-    /// (`most` at 0) lets the envelope go, counted. The reserve is made at the first give back,
-    /// at `most` places; a smaller `most` lets the oldest past it go, a greater waits for
-    /// [`CallSource::reserve_envelopes`].
+    /// An envelope kept, for a spare of a track (`TrackInbound::top_up_spares`): what a call
+    /// held gave back past the call itself. Only from a reserve full but for the envelope the
+    /// call the gate admits just took, whose give backs would let its oldest go: a reserve with
+    /// more room keeps all that comes back, and the gate makes a box. One of `command`, the
+    /// command a call held most likely has, its boxes whole, so that the end of that call,
+    /// given back, keeps them; else the one kept the longest, its boxes emptied. Made new here,
+    /// on the thread of the caller, so that what it held never goes at the boundary. Counts
+    /// neither a hit nor a miss.
+    pub(crate) fn spare(
+        &mut self,
+        command: Option<crate::decl::CommandId>,
+    ) -> Option<Box<Envelope>> {
+        if self.kept.len() + 1 < self.places() {
+            return None;
+        }
+        let (mut spare, of) = match command.and_then(|command| self.take_of(command)) {
+            Some(whole) => (whole, command),
+            // Its boxes are of no command now.
+            None => (self.take_oldest_emptied(None)?, None),
+        };
+        spare.make_spare(of);
+        Some(spare)
+    }
+
+    /// Keeps `envelope`, read by its caller: its arguments, its result and its key of request go
+    /// back to its kept boxes, made at its first give back. A full reserve lets its oldest
+    /// envelope go, counted, and keeps the one that comes back, the one a gesture calls again;
+    /// a reserve of no place (`most` at 0) lets the envelope go, counted. The reserve is made at
+    /// the first give back, at `most` places; a smaller `most` lets the oldest past it go, a
+    /// greater waits for [`CallSource::reserve_envelopes`].
     fn keep(&mut self, mut envelope: Box<Envelope>) {
         if self.kept.capacity() == 0 {
             if self.sized {
@@ -476,7 +513,20 @@ impl EnvelopeReserve {
         {
             envelope.relayed = None;
         }
+        let command = envelope.command;
         let boxes = envelope.kept.get_or_insert_with(Box::default);
+        if boxes.of != command {
+            // Boxes of another command, or new: emptied here, never at a boundary.
+            boxes.empty_for(command);
+        }
+        // The key goes back to the room of a key, the larger kept: the room a spare brought to
+        // the end of a call held, which the next spare made of this envelope finds whole.
+        if let Some(mut key) = envelope.request_key.take()
+            && key.capacity() > boxes.key.capacity()
+        {
+            key.clear();
+            boxes.key = key;
+        }
         if let Some(args) = envelope.args.take() {
             boxes.args = Some(args);
         }

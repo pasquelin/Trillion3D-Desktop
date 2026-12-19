@@ -718,7 +718,7 @@ impl Registry {
             envelope.fail(key_out_of_bounds());
             return CallTicket::Ready(envelope);
         }
-        envelope.request_key = request.request_key.map(str::to_owned);
+        envelope.write_request_key(request.request_key);
         envelope.dry_run = request.dry_run;
         envelope.group = request.group;
         match self.check(source, &request, found, &mut envelope) {
@@ -844,7 +844,7 @@ impl Registry {
             envelope.fail(key_out_of_bounds());
             return CallTicket::Ready(envelope);
         }
-        envelope.request_key = request.request_key.map(str::to_owned);
+        envelope.write_request_key(request.request_key);
         envelope.dry_run = request.dry_run;
         envelope.group = request.group;
         match self.check_federated(source, request, &federated, &mut envelope) {
@@ -1887,6 +1887,8 @@ impl Registry {
                 // Admitted for the generation the table was found open in: never played by
                 // another (`deposit`).
                 let generation = crate::registry::generation_of(state);
+                // A spare for the answer its boundary may hold, made here, off the frame.
+                inbound.top_up_spares(source.as_deref_mut(), envelope.command);
                 match self.deposit(inbound, track, generation, envelope) {
                     Ok(()) => {
                         // A host at rest answers now, not at its next deadline; the call is

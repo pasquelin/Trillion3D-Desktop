@@ -31,6 +31,9 @@ pub(crate) use control::{
     ControlAsk, ControlEnd, ControlFailure, ControlFinish, ControlOrder, MemberSteps, StepHold,
     apply_order, errors as control_errors, stepped, view_of,
 };
+/// What the tests of a lot write in the cell of control, as the conductor writes it.
+#[cfg(test)]
+pub(crate) use control::{ControlState, ControlView};
 pub(crate) use control::{IdleRecord, IdleWriter, MemberFact, MemberFacts, Waited};
 pub use control::{LOOP_HELD_PLACES, TrackControl, codes as control_codes};
 /// The marker of each command `frame.*`: its name (`NAME`) and its reference (`REF`).
