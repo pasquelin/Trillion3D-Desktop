@@ -1219,12 +1219,26 @@ fn without_work(text: &str) -> Option<String> {
     (!kept.is_empty() && !names_work(&kept)).then_some(kept)
 }
 
-/// Whether `text` names a document of work: a path of the repository or of a file.
+/// Whether `text` names a document of work: a path of the repository (under `docs/` or
+/// `bench/`) or of a file (its last segment has an extension of letters). A web address, a
+/// ratio (`1/2.2`) or a word that only begins as a folder does (`docstring/x`) is none.
 fn names_work(text: &str) -> bool {
     text.split_whitespace().any(|word| {
         let word = word.trim_matches(|letter: char| !letter.is_alphanumeric());
-        word.contains('/')
-            && (word.starts_with("docs") || word.starts_with("bench") || word.contains('.'))
+        if !word.contains('/') || word.contains("://") {
+            return false;
+        }
+        let in_repository = matches!(word.split('/').next(), Some("docs" | "bench"));
+        let file = word
+            .rsplit('/')
+            .next()
+            .and_then(|last| last.rsplit_once('.'))
+            .is_some_and(|(stem, extension)| {
+                !stem.is_empty()
+                    && !extension.is_empty()
+                    && extension.chars().all(|letter| letter.is_ascii_alphabetic())
+            });
+        in_repository || file
     })
 }
 
@@ -1276,9 +1290,24 @@ fn effect_text(value: Option<&Value>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{cap, effect_text, first_sentence, takes_effect};
+    use super::{cap, effect_text, first_sentence, names_work, takes_effect};
     use crate::decl::{ReloadTarget, TakesEffect};
     use serde_json::json;
+
+    #[test]
+    fn a_document_of_work_is_a_path_not_an_address_nor_a_ratio() {
+        for (text, work) in [
+            ("see docs/specs/reglages.md", true),
+            ("bench/settings", true),
+            ("src/registry/engine.rs", true),
+            ("https://example.org/page.html", false),
+            ("a gamma of 1/2.2", false),
+            ("docstring/x", false),
+            ("a measure, no path", false),
+        ] {
+            assert_eq!(names_work(text), work, "{text}");
+        }
+    }
 
     #[test]
     fn the_first_sentence_ends_where_a_sentence_ends() {
