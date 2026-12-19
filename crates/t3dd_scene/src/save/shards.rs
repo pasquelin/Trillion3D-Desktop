@@ -57,31 +57,10 @@ pub fn shard_count_in(header: &[u8]) -> Option<u32> {
     shard_count_of_head(&head)
 }
 
-/// Fixed (format): the line that opens the block of an object, after a line break: where the
-/// header of a file ends at the latest.
-const OBJECT_LINE_AFTER_BREAK: &[u8] = b"\n[[object]]";
-
-/// The header of the file `bytes`, as text: its end found on the bytes (up to the line of the
-/// first object, `cut_header`), and only that prefix checked as UTF-8 — a file of one document
-/// costs its header, not its size. A line of an object that `cut_header` does not take as one
-/// checks the whole file.
+/// The header of the file `bytes`, as text: its end found on the bytes (`cut_header`), and only
+/// that prefix checked as UTF-8 — a file of one document costs its header, not its size.
 fn header_text(bytes: &[u8]) -> Option<&str> {
-    let bound = memchr::memmem::find(bytes, OBJECT_LINE_AFTER_BREAK).map(|found| {
-        let line = found + 1;
-        bytes
-            .get(line..)
-            .and_then(|rest| memchr::memchr(b'\n', rest))
-            .map_or(bytes.len(), |at| line + at)
-    });
-    if let Some(bound) = bound {
-        let prefix = core::str::from_utf8(bytes.get(..bound)?).ok()?;
-        let end = cut_header(prefix);
-        if end < prefix.len() {
-            return prefix.get(..end);
-        }
-    }
-    let text = core::str::from_utf8(bytes).ok()?;
-    text.get(..cut_header(text))
+    core::str::from_utf8(bytes.get(..cut_header(bytes))?).ok()
 }
 
 /// The file of the shard `shard` of `count`, beside the header file `header`: refused, naming

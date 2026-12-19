@@ -39,7 +39,8 @@ pub trait DocumentFiles {
     /// depth, paths separated by `/`. A folder that cannot be read gives nothing.
     fn list(&mut self, root: &str, found: &mut dyn FnMut(&str));
     /// Reads into `out` (emptied first) the start of the file `path`: at least its header, up
-    /// to its first line `[[object]]`, or the whole file. Whether it could be read.
+    /// to its first line `[[object]]` outside a text of several lines, or the whole file.
+    /// Whether it could be read.
     fn read_head(&mut self, path: &str, out: &mut String) -> bool;
 }
 
@@ -111,7 +112,7 @@ impl Default for HeaderReader {
 impl HeaderReader {
     fn key(&mut self, text: &str) -> Result<Option<DocumentKey>, SceneError> {
         // The header alone: the objects after it are not even cut.
-        let header = text.get(..cut_header(text)).unwrap_or(text);
+        let header = text.get(..cut_header(text.as_bytes())).unwrap_or(text);
         self.tree.clear();
         self.syntax.read(header, &mut self.tree)?;
         if self

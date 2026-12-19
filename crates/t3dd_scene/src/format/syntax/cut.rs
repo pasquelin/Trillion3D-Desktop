@@ -4,9 +4,11 @@
 //! block is a TOML document of its own, read alone, in parallel with the others; the text
 //! before the first block is the header of the file.
 //!
-//! The writer never puts inside a text a line that starts with `[` or `#`, leading blanks
-//! included (`write_text`): a cut of a file the engine wrote always falls between two objects,
-//! and the comments it gives to a block are comments.
+//! The cut follows the texts: a line `[[object]]` inside a text of several lines, which a person
+//! can write by hand, opens no block (`Texts`). The delimiters of those texts are looked for by
+//! the same vectorised search, in the same walk forward; only a line that holds one is read byte
+//! by byte. A text that never ends hides nothing: the file is cut as if it were not there, so
+//! that its block alone is faulty.
 
 use core::ops::Range;
 
@@ -43,7 +45,7 @@ impl Blocks {
 pub fn cut_blocks(text: &str, out: &mut Blocks) {
     let bytes = text.as_bytes();
     out.objects.clear();
-    let (schema, header_start) = schema_line(text);
+    let (schema, header_start) = schema_line(bytes);
     out.schema = schema;
     // The starts first, each as an empty range; the ends once the next start is known.
     each_block_start(bytes, header_start, |start| {
@@ -59,13 +61,13 @@ pub fn cut_blocks(text: &str, out: &mut Blocks) {
     }
 }
 
-/// The end of the header of `text`, its schema directive included: the start of its first
+/// The end of the header of the text `bytes`, its schema directive included: the start of its first
 /// block, or the end of the text. The search stops there: no block after it is looked for.
 #[cfg(feature = "engine")]
-pub(crate) fn cut_header(text: &str) -> usize {
-    let (_, header_start) = schema_line(text);
-    let mut end = text.len();
-    each_block_start(text.as_bytes(), header_start, |start| {
+pub(crate) fn cut_header(bytes: &[u8]) -> usize {
+    let (_, header_start) = schema_line(bytes);
+    let mut end = bytes.len();
+    each_block_start(bytes, header_start, |start| {
         end = start;
         false
     });
@@ -75,26 +77,41 @@ pub(crate) fn cut_header(text: &str) -> usize {
 /// The start of the last block of `text` — the last object, or the header when it has none —
 /// as `cut_blocks` would cut it, without keeping the others: where the tables that end a file
 /// lie (written by the lot scene-L8, docs/design/scene.md amendment 18 point 9).
-/// It searches from the end, so that it costs the last block, not the whole file.
+/// It searches from the end, so that it costs the last block, not the whole file; only a last
+/// block that holds the delimiter of a text of several lines has the file cut from its start,
+/// since such a text is known only from where it opens.
 #[cfg(feature = "engine")]
 pub(crate) fn last_block_start(text: &str) -> usize {
-    let (_, header_start) = schema_line(text);
     let bytes = text.as_bytes();
-    memmem::rfind_iter(bytes.get(header_start..).unwrap_or_default(), OBJECT_SEARCH)
+    let (_, header_start) = schema_line(bytes);
+    let last = memmem::rfind_iter(bytes.get(header_start..).unwrap_or_default(), OBJECT_SEARCH)
         .map(|found| header_start + found + 1)
         .find(|&line| line_ends_after_object(bytes, line))
         // No line of an object after the first: the last block starts with the header, or
         // with the object the file opens with, which `each_block_start` starts there too.
-        .map_or(header_start, |line| comments_above(bytes, line, header_start))
+        .map_or(header_start, |line| comments_above(bytes, line, header_start));
+    // Without a delimiter after it, no text can hold the line found.
+    if last == header_start
+        || Texts::new(bytes, last)
+            .delimiter(last, bytes.len())
+            .is_none()
+    {
+        return last;
+    }
+    let mut last = header_start;
+    each_block_start(bytes, header_start, |start| {
+        last = start;
+        true
+    });
+    last
 }
 
-/// The schema directive of `text`, its line break excluded, when it has one; and where the
+/// The schema directive of the text `bytes`, its line break excluded, when it has one; and where the
 /// header starts, after it.
-fn schema_line(text: &str) -> (Option<Range<usize>>, usize) {
-    if !text.starts_with(SCHEMA_PREFIX) {
+fn schema_line(bytes: &[u8]) -> (Option<Range<usize>>, usize) {
+    if !bytes.starts_with(SCHEMA_PREFIX.as_bytes()) {
         return (None, 0);
     }
-    let bytes = text.as_bytes();
     let end = memchr::memchr(b'\n', bytes).unwrap_or(bytes.len());
     let line_end = if end > 0 && bytes.get(end - 1) == Some(&b'\r') {
         end - 1
@@ -115,11 +132,181 @@ fn each_block_start(bytes: &[u8], header_start: usize, mut each: impl FnMut(usiz
         return;
     }
     let finder = memmem::Finder::new(OBJECT_SEARCH);
+    let mut texts = Texts::new(bytes, header_start);
     for found in finder.find_iter(bytes.get(header_start..).unwrap_or_default()) {
         let line = header_start + found + 1;
-        if line_ends_after_object(bytes, line) && !each(comments_above(bytes, line, header_start)) {
+        if line_ends_after_object(bytes, line)
+            && !texts.hold(line)
+            && !each(comments_above(bytes, line, texts.line_after_last()))
+        {
             return;
         }
+    }
+}
+
+/// Fixed (format): what opens and ends a text of several lines, basic then literal.
+const BASIC_TEXT: &[u8] = b"\"\"\"";
+const LITERAL_TEXT: &[u8] = b"'''";
+
+/// Fixed (format): the quotes of its own that a text of several lines may have right before its
+/// end.
+const QUOTES_BEFORE_END: usize = 2;
+
+/// Fixed (structure): how far ahead the delimiters are looked for at once: enough that small
+/// blocks share a search, little enough that the header alone never costs the whole file.
+const SEARCH_AHEAD: usize = 16 * 1024;
+
+/// The texts of several lines of a file, followed forward: whether a line lies in one.
+struct Texts<'b> {
+    bytes: &'b [u8],
+    basic: memmem::Finder<'static>,
+    literal: memmem::Finder<'static>,
+    /// A place outside every text and every comment: all before it is read.
+    plain: usize,
+    /// No delimiter starts between `plain` and here.
+    clear: usize,
+    /// Where the last text of several lines ended, or where the walk began.
+    last_end: usize,
+    /// Whether a basic, a literal text was met that never ends: none after it ends either.
+    endless: [bool; 2],
+}
+
+impl<'b> Texts<'b> {
+    /// The texts of `bytes` from `start`, the start of a line outside every text.
+    fn new(bytes: &'b [u8], start: usize) -> Self {
+        Self {
+            bytes,
+            basic: memmem::Finder::new(BASIC_TEXT),
+            literal: memmem::Finder::new(LITERAL_TEXT),
+            plain: start,
+            clear: start,
+            last_end: start,
+            endless: [false; 2],
+        }
+    }
+
+    /// Whether the line that starts at `line` lies in a text. The lines are asked in order.
+    fn hold(&mut self, line: usize) -> bool {
+        loop {
+            if self.plain > line {
+                return true;
+            }
+            if self.clear >= line {
+                return false;
+            }
+            let reach = line.max(self.clear.saturating_add(SEARCH_AHEAD));
+            let to = reach.saturating_add(BASIC_TEXT.len()).min(self.bytes.len());
+            match self.delimiter(self.clear, to) {
+                // One that would start before `reach` ends before `to`.
+                None => self.clear = reach,
+                Some(found) if found > line => self.clear = found,
+                Some(found) => {
+                    self.plain = self.after(found);
+                    self.clear = self.plain;
+                }
+            }
+        }
+    }
+
+    /// The first delimiter that lies whole between `from` and `to`.
+    fn delimiter(&self, from: usize, to: usize) -> Option<usize> {
+        let part = self.bytes.get(from..to)?;
+        let literal = self.literal.find(part);
+        let before = part.get(..literal.unwrap_or(part.len())).unwrap_or(part);
+        self.basic.find(before).or(literal).map(|at| from + at)
+    }
+
+    /// A place after `found`, the first delimiter after `plain`, outside every text and every
+    /// comment: the line is read from its start, since the delimiter may lie in a comment or in
+    /// a text of one line.
+    fn after(&mut self, found: usize) -> usize {
+        let before = self.bytes.get(self.plain..found).unwrap_or_default();
+        // No delimiter before it: each line break there is outside every text.
+        let mut at = self.plain + memchr::memrchr(b'\n', before).map_or(0, |line| line + 1);
+        while at <= found {
+            at = match self.bytes.get(at) {
+                Some(b'#') => self.line_end(at),
+                Some(&quote @ (b'"' | b'\'')) if at == found => self.text_end(at, quote),
+                Some(&quote @ (b'"' | b'\'')) => self.short_text_end(at, quote),
+                _ => at + 1,
+            };
+        }
+        at
+    }
+
+    /// The line break that ends the line of `at`, or the end of the file.
+    fn line_end(&self, at: usize) -> usize {
+        let rest = self.bytes.get(at..).unwrap_or_default();
+        at + memchr::memchr(b'\n', rest).unwrap_or(rest.len())
+    }
+
+    /// After the text of one line that `quote` opens at `at`, or the end of its line when it is
+    /// not closed.
+    fn short_text_end(&self, at: usize, quote: u8) -> usize {
+        let mut next = at + 1;
+        loop {
+            match self.bytes.get(next) {
+                None | Some(b'\n') => return next,
+                Some(&byte) if byte == quote => return next + 1,
+                // The character after a backslash closes nothing; a line break still ends it.
+                Some(b'\\') if quote == b'"' && self.bytes.get(next + 1) != Some(&b'\n') => {
+                    next += 2;
+                }
+                Some(_) => next += 1,
+            }
+        }
+    }
+
+    /// After the text of several lines that `quote` opens at `at`; after its delimiter alone
+    /// when it never ends.
+    fn text_end(&mut self, at: usize, quote: u8) -> usize {
+        let basic = quote == b'"';
+        let start = at + BASIC_TEXT.len();
+        let finder = if basic { &self.basic } else { &self.literal };
+        let [basic_endless, literal_endless] = &mut self.endless;
+        let endless = if basic {
+            basic_endless
+        } else {
+            literal_endless
+        };
+        if *endless {
+            return start;
+        }
+        let mut from = start;
+        while let Some(found) = self.bytes.get(from..).and_then(|rest| finder.find(rest)) {
+            let end = from + found;
+            let escapes = self
+                .bytes
+                .get(start..end)
+                .unwrap_or_default()
+                .iter()
+                .rev()
+                .take_while(|&&byte| byte == b'\\')
+                .count();
+            if basic && escapes % 2 == 1 {
+                // Its first quote is one of the text.
+                from = end + 1;
+                continue;
+            }
+            let mut end = end + BASIC_TEXT.len();
+            for _ in 0..QUOTES_BEFORE_END {
+                end += usize::from(self.bytes.get(end) == Some(&quote));
+            }
+            self.last_end = end;
+            return end;
+        }
+        *endless = true;
+        start
+    }
+
+    /// The start of the first line after the last text: no line above it is a comment of a
+    /// block after it.
+    fn line_after_last(&self) -> usize {
+        let start = self.last_end;
+        if start == 0 || self.bytes.get(start - 1) == Some(&b'\n') {
+            return start;
+        }
+        (self.line_end(start) + 1).min(self.bytes.len())
     }
 }
 
@@ -134,8 +321,8 @@ fn line_ends_after_object(bytes: &[u8], line: usize) -> bool {
 }
 
 /// The start of the block whose line `[[object]]` is at `line`: the comment lines and the
-/// blank lines just above it belong to it. A line of a text never starts with `#` in a file
-/// the engine wrote, so the lines taken are comments.
+/// blank lines just above it belong to it, down to `floor`, under the last text of several
+/// lines: the lines taken are comments.
 fn comments_above(bytes: &[u8], line: usize, floor: usize) -> usize {
     let mut start = line;
     while start > floor {
@@ -185,9 +372,12 @@ mod tests {
     #[test]
     fn the_header_ends_at_its_first_block() {
         let text = "#:schema s.json\nid = \"x\"\n# a crate\n[[object]]\nid = \"a\"\n[[object]]\n";
-        assert_eq!(&text[..cut_header(text)], "#:schema s.json\nid = \"x\"\n");
-        assert_eq!(cut_header("id = \"x\"\n"), 9);
-        assert_eq!(cut_header("[[object]]\n"), 0);
+        assert_eq!(
+            &text[..cut_header(text.as_bytes())],
+            "#:schema s.json\nid = \"x\"\n"
+        );
+        assert_eq!(cut_header(b"id = \"x\"\n"), 9);
+        assert_eq!(cut_header(b"[[object]]\n"), 0);
     }
 
     #[cfg(feature = "engine")]
@@ -203,6 +393,10 @@ mod tests {
             "[[object]]\nid = \"x\"\n\n# b\n[[object]]\nid = \"y\"\n[[object]]y = 1\n",
             "[[object]]\nid = \"x\"\n[[object]]x\n",
             "",
+            // Texts of several lines: after, before and around the last line of an object.
+            "[[object]]\nid = \"x\"\n[[object]]\na = '''\n[[object]]\n'''\n",
+            "[[object]]\na = '''\n# b\n# c'''\n[[object]]\nid = \"y\"\n",
+            "a = \"\"\"\n[[object]]\n\"\"\"\n",
         ] {
             let mut blocks = Blocks::new();
             cut_blocks(text, &mut blocks);
@@ -217,5 +411,76 @@ mod tests {
         let mut blocks = Blocks::new();
         cut_blocks(text, &mut blocks);
         assert!(blocks.objects.is_empty());
+    }
+
+    /// The blocks of `text`, each as its text.
+    fn cut(text: &str) -> Vec<&str> {
+        let mut blocks = Blocks::new();
+        cut_blocks(text, &mut blocks);
+        blocks
+            .objects
+            .into_iter()
+            .map(|block| &text[block])
+            .collect()
+    }
+
+    #[test]
+    fn a_line_of_an_object_inside_a_text_is_no_cut() {
+        // Each first block holds the line inside a text; the second is an object.
+        for value in [
+            "'''\n[[object]]\n'''",
+            "\"\"\"\n[[object]]\n\"\"\"",
+            // Escaped quotes, and quotes right before the end.
+            "\"\"\"\n\\\"\"\"\n[[object]]\n\"\"\"",
+            "\"\"\"\n[[object]]\n\\\\\"\"\"",
+            "\"\"\"\n[[object]]\n\"\"\"\"\"",
+            "'''\n[[object]]\n'''''",
+            // The delimiter of the other kind inside.
+            "'''\n\"\"\"\n[[object]]\n'''",
+            // Two texts on one line, the second open.
+            "['''a''', '''\n[[object]]\n''']",
+        ] {
+            let first = format!("[[object]]\na = {value}\n");
+            let text = format!("{first}\n# b\n[[object]]\nid = \"y\"\n");
+            assert_eq!(
+                cut(&text),
+                [first.as_str(), "\n# b\n[[object]]\nid = \"y\"\n"],
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_delimiter_that_opens_no_text_hides_no_object() {
+        for line in [
+            "# it's '''",
+            "a = \"'''\"",
+            "a = '\"\"\"'",
+            "a = \"\\\"'''\" # \"\"\"",
+            "a = ''",
+            // A text that never ends: cut as if it were not there.
+            "a = '''",
+            "a = \"\"\"",
+        ] {
+            let text = format!("[[object]]\n{line}\nb = 1\n[[object]]\nid = \"y\"\n");
+            assert_eq!(cut(&text).len(), 2, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_text_is_no_comment_of_the_next_block() {
+        let text = "[[object]]\na = '''\nb\n# c'''\n# d\n[[object]]\n";
+        assert_eq!(
+            cut(text),
+            ["[[object]]\na = '''\nb\n# c'''\n", "# d\n[[object]]\n"]
+        );
+    }
+
+    #[test]
+    fn a_text_longer_than_a_search_ahead_still_hides_its_lines() {
+        let filler = "x = 1\n".repeat(SEARCH_AHEAD);
+        let first = format!("[[object]]\n{filler}a = '''\n{filler}[[object]]\n'''\n");
+        let text = format!("{first}[[object]]\n");
+        assert_eq!(cut(&text), [first.as_str(), "[[object]]\n"]);
     }
 }

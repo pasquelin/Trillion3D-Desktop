@@ -1211,6 +1211,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_line_of_an_object_inside_a_text_stays_in_its_object() -> Outcome {
+        let document = opened(
+            "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nnote = '''\n[[object]]\n# kept\n'''\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\n",
+        )?;
+        assert_eq!((document.slots().count(), document.loose.len()), (2, 0));
+        // Written, then read again: the same two objects, the same text.
+        let mut written = String::new();
+        DocumentWriter::new().write_text(&document, &mut written)?;
+        let again = opened(&written)?;
+        assert_eq!((again.slots().count(), again.loose.len()), (2, 0));
+        let mut twice = String::new();
+        DocumentWriter::new().write_text(&again, &mut twice)?;
+        assert_eq!(twice, written);
+        Ok(())
+    }
+
+    #[test]
     fn a_key_of_source_is_found_without_a_walk() -> Outcome {
         use core::fmt::Write as _;
         /// Enough objects that a walk of them shows in the count of steps.
