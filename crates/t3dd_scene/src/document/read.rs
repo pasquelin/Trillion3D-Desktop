@@ -614,17 +614,21 @@ impl Finish<'_> {
                 }
             }
         }
-        // The lists of children, each in its order: every record sorted once by its parent,
-        // its key and its identity, then each put last among its siblings.
-        let mut sorted: Vec<u32> = (0..count).collect();
-        sorted.sort_unstable_by(|&a, &b| {
-            let parent = |at: u32| document.records.get(at as usize).map_or(NONE, |r| r.parent);
-            (parent(a), document.sort_key(a)).cmp(&(parent(b), document.sort_key(b)))
-        });
-        for at in sorted {
-            let parent = document.records.get(at as usize).map_or(NONE, |r| r.parent);
-            let last = document.last_child_of(parent);
-            document.link_after(parent, last, at);
+        // The lists of children, each in its order. A file the engine wrote lists the children
+        // of each object in their order: each put last among its siblings, in one pass. Past
+        // the first one out of its order, every record is sorted once by its parent, its key
+        // and its identity, then each put last among its siblings.
+        if !link_in_file_order(document, count) {
+            let mut sorted: Vec<u32> = (0..count).collect();
+            sorted.sort_unstable_by(|&a, &b| {
+                let parent = |at: u32| document.records.get(at as usize).map_or(NONE, |r| r.parent);
+                (parent(a), document.sort_key(a)).cmp(&(parent(b), document.sort_key(b)))
+            });
+            for at in sorted {
+                let parent = document.records.get(at as usize).map_or(NONE, |r| r.parent);
+                let last = document.last_child_of(parent);
+                document.link_after(parent, last, at);
+            }
         }
         let mut visited = vec![false; count as usize];
         let mut stack = Vec::new();
@@ -645,7 +649,9 @@ impl Finish<'_> {
             return;
         }
         // What no root reaches lies in a cycle, or under one: the cycle is broken where the
-        // walk up from it comes back, that object becomes a root.
+        // walk up from it comes back, that object becomes a root. The roots made are put in
+        // their places at the end, all in one walk of the roots.
+        let mut broken = Vec::new();
         let mut walk = vec![NONE; count as usize];
         for start in 0..count {
             if visited.get(start as usize).copied().unwrap_or(true) {
@@ -662,10 +668,12 @@ impl Finish<'_> {
                 continue;
             }
             break_cycle(document, at);
+            broken.push(at);
             self.remarks
                 .add(format_codes::VALUE_INVALID, self.spot(at), "parent");
             count_descendants(document, at, &mut visited, &mut stack);
         }
+        link_roots(document, &mut broken);
     }
 
     /// Says the references to entities of the values that name an object the document does
@@ -889,7 +897,29 @@ fn lines_before(block: &str, at: u32) -> u32 {
     to_u32(memchr::memchr_iter(b'\n', block.as_bytes().get(..end).unwrap_or_default()).count())
 }
 
-/// Makes the record `at`, in a cycle, a root: its parent kept as written.
+/// Puts each of the `count` records last among the children of its parent, in the order of the
+/// file: whether each came after its siblings before it. At the first that does not, every
+/// list is undone, for a sort.
+fn link_in_file_order(document: &mut Document, count: u32) -> bool {
+    for at in 0..count {
+        let parent = document.records.get(at as usize).map_or(NONE, |r| r.parent);
+        let last = document.last_child_of(parent);
+        if last != NONE && document.sort_key(at) < document.sort_key(last) {
+            for record in &mut document.records {
+                record.first_child = NONE;
+                record.next_sibling = NONE;
+                record.prev_sibling = NONE;
+            }
+            document.first_root = NONE;
+            return false;
+        }
+        document.link_after(parent, last, at);
+    }
+    true
+}
+
+/// Makes the record `at`, in a cycle, a root out of every list: its parent kept as written.
+/// `link_roots` puts it among the roots.
 fn break_cycle(document: &mut Document, at: u32) {
     document.unlink(at);
     let parent = document.records.get(at as usize).map_or(NONE, |r| r.parent);
@@ -903,7 +933,20 @@ fn break_cycle(document: &mut Document, at: u32) {
     if let Some(aux) = document.aux_mut(at) {
         aux.written_parent = written;
     }
-    document.link_by_walk(NONE, at);
+}
+
+/// Puts the records `roots`, made roots, in their places among the roots: sorted, then merged
+/// from the last root down, so that the roots are walked once, whatever their count.
+fn link_roots(document: &mut Document, roots: &mut [u32]) {
+    roots.sort_unstable_by(|&a, &b| document.sort_key(a).cmp(&document.sort_key(b)));
+    let mut after = document.last_child_of(NONE);
+    for &at in roots.iter().rev() {
+        while after != NONE && document.sort_key(at) < document.sort_key(after) {
+            document.step();
+            after = document.previous_sibling(after);
+        }
+        document.link_after(NONE, after, at);
+    }
 }
 
 /// Counts the descendants of every object under `top`, `top` included, by a walk in post
@@ -988,6 +1031,56 @@ pub(crate) mod tests {
         let mut report = ReadReport::new();
         document.read(text, &context, &mut RecordReader::new(), &mut report)?;
         Ok(document)
+    }
+
+    #[test]
+    fn siblings_written_out_of_their_order_are_read_in_it() -> Outcome {
+        let mut text = "format = \"t3dd.scene.v1\"\n".to_owned();
+        for (rank, order) in [(1, "a"), (2, "c"), (3, "b")] {
+            text.push_str(&format!(
+                "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-{rank:016x}\"\norder = \"{order}\"\n"
+            ));
+        }
+        let document = opened(&text)?;
+        let orders: Vec<&str> = document
+            .children(None)
+            .filter_map(|slot| document.order(slot))
+            .collect();
+        assert_eq!(orders, ["a", "b", "c"]);
+        Ok(())
+    }
+
+    #[test]
+    fn many_cycles_of_parents_are_broken_in_one_walk_of_the_roots() -> Outcome {
+        const COUNT: u64 = 300;
+        let mut text = "format = \"t3dd.scene.v1\"\n".to_owned();
+        // Roots whose keys sort after every object of a cycle.
+        for rank in 0..COUNT {
+            text.push_str(&format!(
+                "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-{:016x}\"\norder = \"z\"\n",
+                rank + 1
+            ));
+        }
+        // Cycles of two objects, each naming the other.
+        for rank in 0..COUNT {
+            let (one, two) = (0x1000 + 2 * rank, 0x1001 + 2 * rank);
+            for (id, parent) in [(one, two), (two, one)] {
+                text.push_str(&format!(
+                    "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-{id:016x}\"\nparent = \"1f2c4a1b7e3d5f60-{parent:016x}\"\norder = \"a\"\n"
+                ));
+            }
+        }
+        let document = opened(&text)?;
+        let roots: Vec<crate::document::ObjectSlot> = document.children(None).collect();
+        assert_eq!(roots.len(), 2 * usize::try_from(COUNT)?);
+        let keys: Vec<_> = roots
+            .iter()
+            .map(|&slot| (document.order(slot).map(str::to_owned), document.id(slot)))
+            .collect();
+        assert!(keys.is_sorted(), "the roots in their order");
+        let steps = document.steps.get();
+        assert!(steps < COUNT * COUNT / 4, "{steps} steps");
+        Ok(())
     }
 
     #[test]
