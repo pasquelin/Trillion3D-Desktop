@@ -680,6 +680,14 @@ impl WorldCells {
         })
     }
 
+    /// Whether the nodes of the step `trim` give back the chunks of their stores: a trim is asked
+    /// and memory given back returns to the system. The first two reads of their plan, and what
+    /// tells `World::trim_after_store_nodes` to leave the stores of columns to them.
+    pub(crate) fn store_nodes_trim(&self) -> bool {
+        self.trim_requested.load(Ordering::Relaxed)
+            && self.returns_to_system.load(Ordering::Relaxed)
+    }
+
     /// The bytes the world holds: chunks, entities, keyed stores, links, index, log, lanes,
     /// events, and the lists of the applications as their last end left them.
     fn resident_bytes(&self) -> u64 {
@@ -2477,15 +2485,18 @@ impl World {
     /// the layouts hold for the slots the nodes emptied, the pages of the keyed stores and of
     /// the links, the index and the rest. Otherwise (no request, or memory that never returns
     /// to the system, where the nodes give nothing) it walks the columns as `trim` does.
+    ///
+    /// Call it only after a batch that holds every node of the step `trim` of this world and
+    /// that ran to its end, with the request still up. It reads the request, not the run: after
+    /// a batch without these nodes, or one that failed, it marks the slots past the reserve
+    /// empty while a store still holds their chunks, kept until a row takes the slot again. In
+    /// doubt, call `trim`.
     pub fn trim_after_store_nodes(
         &mut self,
         scope: TrimScope,
         report: &mut TrimReport,
     ) -> Result<(), EcsError> {
-        let cells = &self.cells;
-        let columns = if cells.trim_requested.load(Ordering::Relaxed)
-            && cells.returns_to_system.load(Ordering::Relaxed)
-        {
+        let columns = if self.cells.store_nodes_trim() {
             ColumnTrim::LeftToNodes
         } else {
             ColumnTrim::Walk

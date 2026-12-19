@@ -339,8 +339,7 @@ impl TrimNode {
             // values of the rules a share reads, written by the world at the boundary: the
             // launch of the lot orders these writes before the reads.
             let cells = &share.cells;
-            cells.trim_requested.load(Ordering::Relaxed)
-                && cells.returns_to_system.load(Ordering::Relaxed)
+            cells.store_nodes_trim()
                 && cells
                     .stores
                     .has_spare(self.key, cells.spare_per_column.load(Ordering::Relaxed))

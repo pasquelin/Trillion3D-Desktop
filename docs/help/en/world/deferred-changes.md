@@ -190,14 +190,16 @@ back. To trim the rest of the world after these nodes, while the request is stil
 `world.trim_after_store_nodes(scope, &mut report)`: it does not walk the stores of columns
 again, and gives back what the nodes leave (the lists of the emptied slots, the pages of the
 keyed stores and of the links, the index, the buffers). Without the request, or where memory
-never returns to the system, it walks the stores of columns itself, as `world.trim` does:
+never returns to the system, it walks the stores of columns itself, as `world.trim` does.
+Call it only after a batch that held all these nodes and ran to its end: it trusts the
+request, not the run. After a batch without them, or one that failed, call `world.trim`:
 
 ```rust
 let mut trim = trim_nodes(world.id(), world.types());
 graph.nodes.extend(trim.take_nodes());
 // before the batch that runs them
 world.set_trim_requested(true);
-// after the run
+// after the batch ran to its end
 let given_back = world.take_trimmed_by_nodes();
 let mut report = TrimReport::new();
 world.trim_after_store_nodes(TrimScope::All, &mut report)?;
