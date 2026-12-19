@@ -202,7 +202,7 @@
 - [x] [`ombres-ciel-et-image`](P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image) — spec `008-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 - [x] [`image-temporelle`](P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution) — spec `007-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 - [x] [`niveaux-de-rendu`](P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu) — spec `004-…` écrite (DEC-363) — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
-- [ ] [`lumiere-indirecte`](P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte) — étude d'Unreal faite, réponses DEC-364 ; recherche à faire
+- [x] [`lumiere-indirecte`](P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte) — spec `003-…` écrite (DEC-364) — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 ### P4
 - [x] [`chargement-des-assets`](P4-assets-et-chargement/017-chargement-des-assets-en-continu) — spec `007-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 - [x] [`registre-et-cuisson`](P4-assets-et-chargement/018-registre-et-preparation-des-assets) — spec `008-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
