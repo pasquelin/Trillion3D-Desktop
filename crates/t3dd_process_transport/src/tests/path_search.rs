@@ -29,6 +29,10 @@ const RUN: u32 = 0o755;
 #[cfg(unix)]
 const NOT_RUN: u32 = 0o644;
 
+/// Fixed (test): the mode of a file the others may run, not its owner.
+#[cfg(unix)]
+const RUN_BY_OTHERS: u32 = 0o611;
+
 #[test]
 fn programs_on_path_finds_the_first() -> Outcome {
     let dir = TrialDir::made()?;
@@ -59,11 +63,11 @@ fn programs_on_path_finds_the_first() -> Outcome {
 fn a_file_without_the_right_to_run_it_hides_no_program() -> Outcome {
     use std::os::unix::fs::PermissionsExt;
     let dir = TrialDir::made()?;
-    let folders = ["plain", "program"].map(|name| dir.0.join(name));
+    let folders = ["plain", "of_others", "program"].map(|name| dir.0.join(name));
     for folder in &folders {
         fs::create_dir_all(folder)?;
     }
-    let [plain, program] = &folders;
+    let [plain, of_others, program] = &folders;
     fs::write(plain.join(PROGRAM), b"")?;
     fs::set_permissions(plain.join(PROGRAM), fs::Permissions::from_mode(NOT_RUN))?;
     program_at(&program.join(PROGRAM))?;
@@ -72,5 +76,18 @@ fn a_file_without_the_right_to_run_it_hides_no_program() -> Outcome {
         programs_on_path(&path, PROGRAM),
         vec![program.join(PROGRAM)]
     );
+    // A right of the others is none of this process's, but for the administrator.
+    if !rustix::process::geteuid().is_root() {
+        fs::write(of_others.join(PROGRAM), b"")?;
+        fs::set_permissions(
+            of_others.join(PROGRAM),
+            fs::Permissions::from_mode(RUN_BY_OTHERS),
+        )?;
+        let path = std::env::join_paths([of_others, program])?;
+        assert_eq!(
+            programs_on_path(&path, PROGRAM),
+            vec![program.join(PROGRAM)]
+        );
+    }
     Ok(())
 }

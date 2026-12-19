@@ -217,6 +217,7 @@ fn a_finished_stream_leaves_the_poll_set() -> Outcome {
 fn a_left_reader_holds_the_next_calls_and_then_frees_them() -> Outcome {
     use std::process::{Command, Stdio};
 
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_command::grammar::{ARGS_OPTION, CALL_ENTRY};
 
     use super::STATE_LOOK;
