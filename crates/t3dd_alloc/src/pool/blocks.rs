@@ -221,7 +221,8 @@ impl<T> BlockStore<T> {
     }
 
     /// Takes the given-back block `index` again, its slots rebuilt from their
-    /// generations; says whether it has room (a block of retired slots only has none).
+    /// generations; says whether it did. It has room: a block of retired slots only is never
+    /// on the stack.
     fn take_back(&mut self, index: u32, account: MemoryAccount) -> bool {
         let at = usize::try_from(index).unwrap_or(usize::MAX);
         let (generations_bytes, block_bytes) = (self.generations_bytes(), self.block_bytes());
@@ -231,16 +232,12 @@ impl<T> BlockStore<T> {
         let Block::GivenBack { generations } = entry else {
             return false;
         };
-        let held = Self::held_from(generations);
-        let has_room = matches!(held, Block::Held { free, .. } if free > 0);
-        *entry = held;
+        *entry = Self::held_from(generations);
         self.held += 1;
         account.block_resized(generations_bytes, block_bytes);
-        if has_room {
-            // Room is reserved for every block: this push never allocates.
-            self.with_room.push(index);
-        }
-        has_room
+        // Room is reserved for every block: this push never allocates.
+        self.with_room.push(index);
+        true
     }
 
     /// A held block rebuilt from the generations of its slots, in one pass: each free slot
