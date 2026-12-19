@@ -205,7 +205,12 @@ fn serve_session(shared: &Shared, session: &mut PerfHintSession) {
             shared
                 .perf_hint_state
                 .store(state.byte(), Ordering::Release);
-            session.sink.close();
+            // Out of its place while it closes: should its `close` panic, it falls, as an old
+            // sink replaced does, and the setting turned on again never opens a sink left in a
+            // state nobody knows. The empty sink holds no memory: nothing is allocated.
+            let mut closing = core::mem::replace(&mut session.sink, Box::new(NoPerfHint));
+            closing.close();
+            session.sink = closing;
         }
         shared
             .perf_hint_state

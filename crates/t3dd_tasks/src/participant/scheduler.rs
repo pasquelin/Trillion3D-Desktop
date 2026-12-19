@@ -3264,6 +3264,58 @@ mod tests {
         }
     }
 
+    /// A sink that counts its openings and panics as it closes.
+    struct PanicsAtClose(Arc<AtomicU64>);
+
+    impl PerfHintSink for PanicsAtClose {
+        fn open(&mut self, _threads: &[OsThreadId], _target_ns: u64) -> PerfHintState {
+            self.0.fetch_add(1, Ordering::AcqRel);
+            PerfHintState::Active
+        }
+
+        fn report_actual(&mut self, _work_ns: u64) {}
+
+        fn set_target(&mut self, _target_ns: u64) {}
+
+        fn close(&mut self) {
+            panic!("test: the sink panics as it closes");
+        }
+    }
+
+    /// A sink of the application whose `close` panicked as `task.perf_hint` turned off falls,
+    /// as a sink replaced does: turned on again, the setting never opens it in a state nobody
+    /// knows. Without a worker of service, the test serves the session in place of the attached
+    /// participant.
+    #[test]
+    fn a_sink_whose_close_panicked_is_never_opened_again() -> Result<(), TaskError> {
+        let mut config = SchedulerConfig::for_tests(0, 0);
+        config.initial_frame_period = Some(IMAGE_PERIOD);
+        config.perf_hint = true;
+        let (scheduler, topology) = started_with_provider(&config, Box::new(NativeThreads));
+        let shared = &scheduler.shared;
+        let serve = || {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                super::super::perf_hint::serve_perf_hint(shared);
+            }))
+        };
+        let opened = Arc::new(AtomicU64::new(0));
+        scheduler.set_perf_hint(Box::new(PanicsAtClose(Arc::clone(&opened))));
+        assert!(serve().is_ok());
+        assert_eq!(opened.load(Ordering::Acquire), 1);
+        config.perf_hint = false;
+        scheduler.apply(&config, &topology)?;
+        assert!(serve().is_err(), "the sink did not panic as it closed");
+        config.perf_hint = true;
+        scheduler.apply(&config, &topology)?;
+        assert!(serve().is_ok());
+        assert_eq!(
+            opened.load(Ordering::Acquire),
+            1,
+            "the sink whose close panicked was opened again"
+        );
+        Ok(())
+    }
+
     /// A scheduler of `config` with one worker of service, on four fast cores, and the place
     /// of that worker.
     fn one_worker_of_service(config: SchedulerConfig) -> (Scheduler, usize) {
