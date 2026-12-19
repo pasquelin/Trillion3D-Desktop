@@ -1158,6 +1158,32 @@ mod tests {
 
     #[cfg(feature = "engine")]
     #[test]
+    fn the_steps_undone_cost_what_they_changed() {
+        let mut tree = ValueTree::new();
+        let mut last = ROOT;
+        for rank in 0..1000 {
+            last = tree.add_keyed(ROOT, &format!("table{rank}"), NodeKind::Table);
+        }
+        tree.add_keyed(last, "field", NodeKind::Table);
+        let before = format!("{:?}", tree.nodes);
+        tree.save();
+        tree.add_keyed(last, "added", NodeKind::Table);
+        tree.set_key(last, (0, 0));
+        let notes = tree.saved.changed.len();
+        assert!(notes < 10, "{notes} notes");
+        tree.restore();
+        assert_eq!(format!("{:?}", tree.nodes), before);
+        // The steps stand: nothing is noted any more.
+        tree.save();
+        tree.set_key(last, (0, 0));
+        tree.forget_saved();
+        tree.set_key(last, (0, 0));
+        assert!(tree.saved.changed.is_empty());
+        assert_ne!(format!("{:?}", tree.nodes), before);
+    }
+
+    #[cfg(feature = "engine")]
+    #[test]
     fn fields_set_aside_and_rescued_keep_their_order() {
         let mut tree = ValueTree::new();
         let table = tree.add_keyed(ROOT, "info", NodeKind::Table);

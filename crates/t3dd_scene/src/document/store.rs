@@ -897,7 +897,6 @@ impl Document {
 
     /// What the shard files hold outside any object — the kept blocks, then the comments that
     /// end them —, each with the rank of its shard (`NONE` for the file of the document).
-    #[cfg(feature = "engine")]
     pub(crate) fn texts_of_shards(&self) -> impl Iterator<Item = (u32, &str)> + '_ {
         let blocks = self
             .loose

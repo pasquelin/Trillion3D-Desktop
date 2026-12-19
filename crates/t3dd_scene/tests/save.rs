@@ -3122,6 +3122,209 @@ fn a_document_opened_in_shards_writes_only_its_dirty_shard() -> Outcome {
     Ok(())
 }
 
+/// A document of 40 crates saved in 4 shards at `header`, and what the module keeps of it.
+fn saved_in_shards(
+    storage: &MemoryStorage,
+    header: &StoragePath,
+    types: &FrozenTypes,
+) -> Outcome<(Document, SavedState)> {
+    let mut document = open(&crates_in_shards(40, 4), types)?;
+    document.advance_revision();
+    let mut state = SavedState::never_saved(Some(header.clone()));
+    let mut saved = save_all(
+        &mut document,
+        &mut state,
+        SaveOptions::default(),
+        storage,
+        types,
+    )?
+    .ok_or("a first save")?;
+    state.record(&mut saved, &mut document, types).outcome?;
+    Ok((document, state))
+}
+
+/// The text of the shard file `shard` of the 4 beside `header`.
+fn shard_text(storage: &MemoryStorage, header: &StoragePath, shard: u32) -> Outcome<String> {
+    let path = shard_path(header, shard, 4)?;
+    Ok(String::from_utf8(bytes_at(storage, &path)?)?)
+}
+
+/// Renames an object of the shard `shard`, then saves.
+fn save_a_change_in(
+    (document, state): (&mut Document, &mut SavedState),
+    shard: u32,
+    storage: &MemoryStorage,
+    types: &FrozenTypes,
+) -> Outcome<Saved> {
+    let slot = document
+        .slots()
+        .find(|&slot| document.id(slot).is_some_and(|id| shard_of(id, 4) == shard))
+        .ok_or("an object of the shard")?;
+    document.advance_revision();
+    document.set_name(slot, Some("Renamed"))?;
+    let mut saved = save_all(document, state, SaveOptions::default(), storage, types)?
+        .ok_or("a save of one shard")?;
+    state.record(&mut saved, document, types).outcome?;
+    Ok(saved)
+}
+
+/// A text of several lines never closed in a shard file stays in it, whatever delimiter the next
+/// one holds: no object of another shard is taken with it, none is lost by a save, and the
+/// comment that ends a shard file stays in it, once.
+#[test]
+fn a_text_left_open_in_a_shard_takes_no_object_of_the_next() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+    let broken = "[[object]]\nid = '''\nnever closed";
+    let note = "# the mark ''' in a note";
+    for (shard, added) in [(0, broken), (1, note)] {
+        let text = format!("{}\n{added}\n", shard_text(&storage, &header, shard)?);
+        put(&storage, &shard_path(&header, shard, 4)?, text.as_bytes())?;
+    }
+    for shard in [1, 0] {
+        assert_eq!(
+            reload_all(
+                &mut document,
+                &mut state,
+                ReloadOptions::default(),
+                &storage,
+                &types
+            ),
+            Ok(true)
+        );
+        assert_eq!(document.slots().count(), 40, "every object read");
+        assert_eq!(document.loose_blocks().count(), 1);
+        let saved = save_a_change_in((&mut document, &mut state), shard, &storage, &types)?;
+        assert_eq!(saved.written.files.len(), 1, "its shard alone");
+        let mut whole = String::new();
+        for shard in 0..4 {
+            whole.push_str(&shard_text(&storage, &header, shard)?);
+        }
+        assert_eq!(
+            whole.matches("[[object]]").count(),
+            41,
+            "the crates and the broken block"
+        );
+        assert_eq!(whole.matches(note).count(), 1, "the note, once");
+        let first = shard_text(&storage, &header, 0)?;
+        assert!(first.ends_with(&format!("\n{broken}\n")), "{first}");
+        let second = shard_text(&storage, &header, 1)?;
+        assert!(second.ends_with(&format!("\n{note}\n")), "{second}");
+        // Another tool touches the last shard, so that the document is read again.
+        let mut last = shard_text(&storage, &header, 3)?;
+        last.push_str("# touched\n");
+        put(&storage, &shard_path(&header, 3, 4)?, last.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// A block that cannot be read, first in its shard file, stays in that file: the save of its
+/// shard never drops it, the save of the shard before never copies it.
+#[test]
+fn a_broken_block_first_in_its_shard_stays_there() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+    let broken = "[[object]]\nid = = 1\n";
+    let second = format!("{broken}{}", shard_text(&storage, &header, 1)?);
+    put(&storage, &shard_path(&header, 1, 4)?, second.as_bytes())?;
+    assert_eq!(
+        reload_all(
+            &mut document,
+            &mut state,
+            ReloadOptions::default(),
+            &storage,
+            &types
+        ),
+        Ok(true)
+    );
+    for changed in [1, 0] {
+        save_a_change_in((&mut document, &mut state), changed, &storage, &types)?;
+        for shard in 0..4 {
+            let text = shard_text(&storage, &header, shard)?;
+            assert_eq!(
+                text.contains("id = = 1"),
+                shard == 1,
+                "the shard {shard} after a save of the shard {changed}"
+            );
+        }
+        assert!(shard_text(&storage, &header, 1)?.starts_with(broken));
+    }
+    Ok(())
+}
+
+/// What is said of a block of a shard file names that file, by its rank, and the line of the
+/// block in it, not in the text put together.
+#[test]
+fn a_broken_block_of_a_shard_is_said_at_its_line_of_its_file() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    saved_in_shards(&storage, &header, &types)?;
+    let second = format!(
+        "{}\n[[object]]\nid = = 1\n",
+        shard_text(&storage, &header, 1)?
+    );
+    put(&storage, &shard_path(&header, 1, 4)?, second.as_bytes())?;
+    let header_bytes = bytes_at(&storage, &header)?;
+    let (mut text, mut files) = (SceneText::default(), Vec::new());
+    read_shards(
+        &mut StorageCalls::immediate(&storage),
+        &header,
+        4,
+        (&header_bytes, None),
+        &mut text,
+        &mut files,
+    )?;
+    let migrations = MigrationRegistry::new();
+    let mut document = Document::new();
+    let mut report = ReadReport::new();
+    document.read_scene_text(
+        &text,
+        &read_context(&types, &migrations),
+        &mut RecordReader::new(),
+        &mut report,
+    )?;
+    let spot = report
+        .remarks
+        .of(t3dd_scene::format::codes::PARSE_FAILED)
+        .map(|remark| remark.spot)
+        .next()
+        .ok_or("the broken block said")?;
+    let before = second.split("id = = 1").next().unwrap_or_default();
+    assert_eq!(spot.shard, Some(1));
+    assert_eq!(spot.line, u32::try_from(before.matches('\n').count() + 1)?);
+    Ok(())
+}
+
+/// A kept block that leaves a text open ends the file a save writes: a text of several lines
+/// written later, in an object that came after it, never closes it.
+#[test]
+fn a_block_that_leaves_a_text_open_ends_its_file() -> Outcome {
+    let types = types()?;
+    let broken = "[[object]]\nid = \"\"\"\nnever closed\n";
+    let second = "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"";
+    let text = crates(3).replacen(second, &format!("\n{broken}{second}"), 1);
+    let mut document = open(&text, &types)?;
+    assert_eq!(document.slots().count(), 3);
+    let last = document.slots().last().ok_or("the last crate")?;
+    let changed = Crate {
+        label: "two\nlines".to_owned(),
+        ..Crate::default()
+    };
+    document.set_component(last, &types, &changed, &mut Replaced::default())?;
+    let first = written(&document)?;
+    assert!(first.ends_with(&format!("\n{broken}")), "{first}");
+    let again = open(&first, &types)?;
+    assert_eq!(again.slots().count(), 3, "no object taken by the open text");
+    assert_eq!(again.loose_blocks().count(), 1);
+    assert_eq!(written(&again)?, first, "stable from then on");
+    Ok(())
+}
+
 /// A save given up before its job ends, and its copy, whole or in part, comes back to drop off
 /// the thread of the frame: the next save is taken.
 #[test]

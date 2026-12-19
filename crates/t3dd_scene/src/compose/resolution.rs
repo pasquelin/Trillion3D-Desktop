@@ -1528,8 +1528,34 @@ mod tests {
 
     use super::*;
     use crate::compose::{ResolveContext, ResolveLimits, Resolver, ValueScratch};
+    use crate::document::{Thing, things};
     use crate::migrate::MigrationRegistry;
     use crate::test_support::{Shelf, open_document};
+
+    #[test]
+    fn a_decoding_begun_again_leaves_nothing_of_the_first() -> Outcome {
+        let types = things()?;
+        let key = types.type_by_name("test.thing")?;
+        let mut column = types.decl(key)?.detached();
+        column.push_reflected(&Thing { level: 1 })?;
+        let mut out = Resolution::new();
+        out.values.push(Some(column));
+        let (first, second) = (StableId::from_parts(1, 1), StableId::from_parts(1, 2));
+        out.value_refs.push(first);
+        out.value_ref_numbers.insert(first, 0);
+        let before = out.decoded_room();
+        if let Some(Some(column)) = out.values.first_mut() {
+            column.push_reflected(&Thing { level: 2 })?;
+        }
+        out.value_refs.push(second);
+        out.value_ref_numbers.insert(second, 1);
+        out.rewind_decoded(&before);
+        let rows = out.values.first().and_then(Option::as_ref);
+        assert_eq!(rows.map(|column| column.len()), Some(1));
+        assert_eq!(out.value_refs, [first]);
+        assert!(!out.value_ref_numbers.contains_key(&second));
+        Ok(())
+    }
 
     /// A source closed after the resolution is said not found, by the reading of the types
     /// of the whole resolution and by the one of a single object alike.

@@ -120,7 +120,6 @@ impl Document {
     /// Adds to the text of each shard file the save `shards` writes (`dirty`, by its rank) what
     /// the tree of the objects does not hold: before its objects (`start`), the kept blocks that
     /// come first in it; after them, its last comments, then the kept blocks that end it.
-    #[cfg(feature = "engine")]
     pub(crate) fn shard_texts(
         &self,
         (shards, dirty): (ShardsWritten<'_>, &[bool]),

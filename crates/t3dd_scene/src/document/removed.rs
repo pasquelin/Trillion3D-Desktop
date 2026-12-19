@@ -204,7 +204,7 @@ impl Removed {
         if let Some(index) = self.values.iter().position(|(known, _)| *known == key) {
             if let Some((_, column)) = self.values.get_mut(index) {
                 // The key may name another type, or another build of it, since the last removal.
-                if !core::ptr::eq(column.desc(), decl.desc) {
+                if !column.desc().same_type(decl.desc) {
                     *column = decl.detached();
                 }
             }
@@ -213,6 +213,28 @@ impl Removed {
         self.values.push((key, decl.detached()));
         Ok(self.values.len() - 1)
     }
+}
+
+/// The entries of `given` that `held` lacks, by `same`: each entry held stands for one given.
+fn missing<T: Copy>(held: &[T], given: &[T], same: impl Fn(&T, &T) -> bool) -> Vec<T> {
+    let mut taken = vec![false; held.len()];
+    given
+        .iter()
+        .filter(|entry| {
+            let alike = held
+                .iter()
+                .zip(&mut taken)
+                .find(|(held, taken)| !**taken && same(held, entry));
+            match alike {
+                Some((_, taken)) => {
+                    *taken = true;
+                    false
+                }
+                None => true,
+            }
+        })
+        .copied()
+        .collect()
 }
 
 impl Document {
@@ -306,8 +328,8 @@ impl Document {
     }
 
     /// Gives back to `slot` what a change of a component took away into `replaced`: kept
-    /// blocks, unknown fields, comments. The same given back twice changes nothing: `slot`
-    /// holds every entry of it already.
+    /// blocks, unknown fields, comments. Only the entries `slot` lacks are added: the same given
+    /// back twice changes nothing.
     pub fn restore_component(
         &mut self,
         slot: ObjectSlot,
@@ -320,40 +342,37 @@ impl Document {
         let comments = slice(&self.comments, self.aux_range(slot, |aux| aux.comments));
         let text = |range| text_in(&self.texts, range);
         let given = |range| text_in(from, range);
-        let held_kept = |entry: &KeptEntry| {
-            kept.iter().any(|held| {
-                held.reason == entry.reason
-                    && held.version == entry.version
-                    && text(held.type_name) == given(entry.type_name)
-                    && text(held.text) == given(entry.text)
-            })
+        let same_kept = |held: &KeptEntry, entry: &KeptEntry| {
+            held.reason == entry.reason
+                && held.version == entry.version
+                && text(held.type_name) == given(entry.type_name)
+                && text(held.text) == given(entry.text)
         };
-        let held_unknown = |entry: &UnknownEntry| {
-            unknown.iter().any(|held| {
-                held.key == entry.key
-                    && held.path == entry.path
-                    && text(held.name) == given(entry.name)
-                    && text(held.text) == given(entry.text)
-            })
+        let same_unknown = |held: &UnknownEntry, entry: &UnknownEntry| {
+            held.key == entry.key
+                && held.path == entry.path
+                && text(held.name) == given(entry.name)
+                && text(held.text) == given(entry.text)
         };
-        let held_comment = |entry: &CommentEntry| {
-            comments.iter().any(|held| {
-                held.key == entry.key
-                    && held.trailing == entry.trailing
-                    && held.field.map(text) == entry.field.map(given)
-                    && text(held.text) == given(entry.text)
-            })
+        let same_comment = |held: &CommentEntry, entry: &CommentEntry| {
+            held.key == entry.key
+                && held.trailing == entry.trailing
+                && held.field.map(text) == entry.field.map(given)
+                && text(held.text) == given(entry.text)
         };
-        // Given back already only when every entry is there: one found alike by chance never
-        // loses the others.
+        // Only the entries the object lacks, each held one standing for one given back: none is
+        // lost for another found alike, none is there twice.
+        let missing_kept = missing(kept, replaced.kept(), same_kept);
+        let missing_unknown = missing(unknown, replaced.unknown(), same_unknown);
+        let missing_comments = missing(comments, replaced.comments(), same_comment);
         let gives_some = !(replaced.kept().is_empty()
             && replaced.unknown().is_empty()
             && replaced.comments().is_empty());
-        let again = gives_some
-            && replaced.kept().iter().all(held_kept)
-            && replaced.unknown().iter().all(held_unknown)
-            && replaced.comments().iter().all(held_comment);
-        if again {
+        if gives_some
+            && missing_kept.is_empty()
+            && missing_unknown.is_empty()
+            && missing_comments.is_empty()
+        {
             return Ok(());
         }
         // Every text given back holds in the texts, checked once: none is refused half way.
@@ -363,15 +382,15 @@ impl Document {
                 .store_text(text_in(from, range))
                 .unwrap_or_default()
         };
-        for &entry in replaced.kept() {
+        for entry in missing_kept {
             let entry = entry.with_texts(|range| stored(self, range));
             self.append_kept(at, entry);
         }
-        for &entry in replaced.unknown() {
+        for entry in missing_unknown {
             let entry = entry.with_texts(|range| stored(self, range));
             self.append_unknown(at, entry);
         }
-        for &entry in replaced.comments() {
+        for entry in missing_comments {
             let entry = entry.with_texts(|range| stored(self, range));
             self.append_comment(at, entry);
         }

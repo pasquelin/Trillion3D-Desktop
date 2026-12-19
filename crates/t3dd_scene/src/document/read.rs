@@ -7,13 +7,14 @@
 use core::ops::Range;
 
 use t3dd_base::{ErrorCode, FieldPath, STABLE_ID_TEXT_BYTES, StableId};
+use t3dd_collections::FastMap;
 use t3dd_ecs::{ComponentKey, EcsError, FrozenTypes, ReferenceJudgments};
 use t3dd_reflect::{Reflect, TypeDesc, ValueKind, is_text_key};
 
 use crate::document::error::{DocumentError, codes};
 use crate::document::store::{
     AS_READ, CommentEntry, Document, KeptEntry, Link, LooseBlock, NONE, ObjectRecord, TailComment,
-    TextRange, UnknownEntry, flag, id_text,
+    TextRange, UnknownEntry, empty_map, flag, id_text,
 };
 use crate::document::syntax_copy::{copy_comments, copy_object, copy_table, says_more};
 use crate::document::values::{Level, ValueReader};
@@ -211,7 +212,9 @@ impl Document {
     }
 
     /// Reads the blocks `blocks` of `text`, a document of `format`, all of one file, the next
-    /// ones of the reading begun by `begin_reading`. A block that cannot be read is kept whole and said.
+    /// ones of the reading begun by `begin_reading`. A block that cannot be read is kept whole
+    /// and said; in a shard file, its line is the one of that file, named by its rank
+    /// (`SourceSpot::shard`).
     ///
     /// # Errors
     ///
@@ -229,9 +232,36 @@ impl Document {
             .first()
             .and_then(|block| text.shard_at(block.start))
             .map_or(NONE, to_u32);
-        self.with_builder(reading, context, |builder, read_context| {
-            reader.read_objects(&text.text, blocks, format, read_context, builder, report)
-        })?;
+        if reading.shard == NONE {
+            self.with_builder(reading, context, |builder, read_context| {
+                reader.read_objects(&text.text, blocks, format, read_context, builder, report)
+            })?;
+            return reading.texts_held();
+        }
+        // The shard file alone, its blocks from its start: a line is counted in it.
+        let file = text.shard_range(reading.shard as usize);
+        let mut file_blocks = core::mem::take(&mut reading.file_blocks);
+        file_blocks.clear();
+        file_blocks.extend(
+            blocks
+                .iter()
+                .map(|block| block.start - file.start..block.end.min(file.end) - file.start),
+        );
+        let file_text = text.text.get(file).unwrap_or_default();
+        let said = report.remarks.list().len();
+        let read = self.with_builder(reading, context, |builder, read_context| {
+            reader.read_objects(
+                file_text,
+                &file_blocks,
+                format,
+                read_context,
+                builder,
+                report,
+            )
+        });
+        report.remarks.place_in_shard(said, reading.shard);
+        reading.file_blocks = file_blocks;
+        read?;
         reading.texts_held()
     }
 
@@ -320,6 +350,12 @@ pub struct DocumentReading {
     started: (u32, u32, u32),
     /// The last object read: a block kept outside any object follows it.
     last_object: Option<StableId>,
+    /// The rank of that object among those of its identity, from 0.
+    last_twin: u32,
+    /// How many objects of each identity written twice were read after the first.
+    twins: FastMap<StableId, u32>,
+    /// The blocks being read, as ranges of their shard file.
+    file_blocks: Vec<Range<usize>>,
     /// The shard file being read; `NONE` for the file of the document.
     shard: u32,
     /// The values a column refused, each with its record and where it started: kept as
@@ -340,6 +376,9 @@ impl DocumentReading {
             spots: Vec::new(),
             started: (0, 0, 0),
             last_object: None,
+            last_twin: 0,
+            twins: FastMap::default(),
+            file_blocks: Vec::new(),
             shard: NONE,
             refused: Vec::new(),
             remarks: Remarks::new(),
@@ -354,10 +393,20 @@ impl DocumentReading {
         self.spots.clear();
         self.started = (0, 0, 0);
         self.last_object = None;
+        self.last_twin = 0;
+        empty_map(&mut self.twins);
         self.shard = NONE;
         self.refused.clear();
         self.remarks.clear();
         self.texts_full = false;
+    }
+
+    /// `spot`, in the shard file being read.
+    fn placed(&self, spot: SourceSpot) -> SourceSpot {
+        SourceSpot {
+            shard: (self.shard != NONE).then_some(self.shard),
+            ..spot
+        }
     }
 
     /// Refuses the reading (`FileTooLarge`) when a text found no room in the document.
@@ -422,6 +471,7 @@ impl RecordSink for Builder<'_> {
     }
 
     fn object(&mut self, head: &ObjectHead<'_>) -> Result<(), SceneError> {
+        let spot = self.reading.placed(head.spot);
         let document = &mut *self.document;
         let at = to_u32(document.records.len());
         if at == NONE {
@@ -431,25 +481,34 @@ impl RecordSink for Builder<'_> {
         match document.index.get(&head.id).copied() {
             Some(first) => {
                 flags |= flag::DUPLICATE;
-                let first_line = self
+                let met = self.reading.twins.entry(head.id).or_insert(0);
+                *met = met.saturating_add(1);
+                self.reading.last_twin = *met;
+                let first_spot = self
                     .reading
                     .spots
                     .get(first as usize)
-                    .map_or(0, |spot| spot.line);
+                    .copied()
+                    .unwrap_or_default();
                 if let Some(record) = document.records.get_mut(first as usize) {
                     record.flags |= flag::DUPLICATE;
                 }
                 let mut text = [0_u8; STABLE_ID_TEXT_BYTES];
+                let of_shard = first_spot
+                    .shard
+                    .map_or_else(String::new, |shard| format!(" of the shard {shard}"));
                 let subject = format!(
-                    "{}, first at line {first_line}",
-                    id_text(head.id, &mut text)
+                    "{}, first at line {}{of_shard}",
+                    id_text(head.id, &mut text),
+                    first_spot.line
                 );
                 self.reading
                     .remarks
-                    .add(codes::OBJECT_ID_DUPLICATE, head.spot, &subject);
+                    .add(codes::OBJECT_ID_DUPLICATE, spot, &subject);
             }
             None => {
                 document.index.insert(head.id, at);
+                self.reading.last_twin = 0;
             }
         }
         let tree = head.syntax;
@@ -477,7 +536,7 @@ impl RecordSink for Builder<'_> {
             // Kept as it is; a sibling still finds a key next to it, by its bytes.
             self.reading
                 .remarks
-                .add(codes::ORDER_KEY_UNUSUAL, head.spot, "order");
+                .add(codes::ORDER_KEY_UNUSUAL, spot, "order");
         }
         let order = stored(document, head.order)?;
         let links = to_u32(document.links.len());
@@ -497,7 +556,7 @@ impl RecordSink for Builder<'_> {
             flags,
         });
         self.reading.parents.push(head.parent);
-        self.reading.spots.push(head.spot);
+        self.reading.spots.push(spot);
         if let Some(key) = head.source_key {
             let range = stored(document, key)?;
             if let Some(aux) = document.aux_mut(at) {
@@ -507,7 +566,7 @@ impl RecordSink for Builder<'_> {
             if key.len() > self.limits.source_key_max_bytes as usize {
                 self.reading
                     .remarks
-                    .add(codes::SOURCE_KEY_TOO_LONG, head.spot, "source_key");
+                    .add(codes::SOURCE_KEY_TOO_LONG, spot, "source_key");
             }
         }
         if let Some(object) = tree.objects().first()
@@ -606,27 +665,14 @@ impl RecordSink for Builder<'_> {
             type_name,
             version: block.version,
             text,
-            spot: block.spot,
+            spot: self.reading.placed(block.spot),
         };
         if self.reading.open == NONE {
-            // After an object read twice: which of its twins, counted by a walk of a file
-            // already wrong, never on the way of a file the engine wrote.
-            let after = self.reading.last_object;
-            let twin = match (after, document.records.last()) {
-                (Some(id), Some(last)) if last.has(flag::DUPLICATE) => to_u32(
-                    document
-                        .records
-                        .iter()
-                        .filter(|record| record.id == id)
-                        .count()
-                        .saturating_sub(1),
-                ),
-                _ => 0,
-            };
             document.loose.push(LooseBlock {
                 block: entry,
-                after,
-                twin,
+                after: self.reading.last_object,
+                // After an object read twice: which of its twins.
+                twin: self.reading.last_twin,
                 shard: self.reading.shard,
             });
         } else {
@@ -1229,6 +1275,60 @@ pub(crate) mod tests {
         assert!(keys.is_sorted(), "the roots in their order");
         let steps = document.steps.get();
         assert!(steps < COUNT * COUNT / 4, "{steps} steps");
+        Ok(())
+    }
+
+    #[test]
+    fn a_block_after_a_twin_follows_it_when_its_identity_changes() -> Outcome {
+        let twin = "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n";
+        let text = format!(
+            "format = \"t3dd.scene.v1\"\n{twin}\n[[object]]\nid = = 1\n{twin}\n[[object]]\nid = = 2\n"
+        );
+        let written = |document: &Document| -> Outcome<String> {
+            let mut out = String::new();
+            DocumentWriter::new().write_text(document, &mut out)?;
+            Ok(out)
+        };
+        let id = StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 1);
+        let new = StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 2);
+        // The block of the occurrence changed, then the one of the other.
+        for (occurrence, moved, stayed) in [(1, "= = 1", "= = 2"), (2, "= = 2", "= = 1")] {
+            let mut document = opened(&text)?;
+            assert_eq!(written(&document)?, text);
+            document.reidentify_occurrence(id, occurrence, new)?;
+            let renamed = written(&document)?;
+            let place = |needle: &str| renamed.find(needle).ok_or("a place");
+            // Both of one order key: written in the order of their identities.
+            let order = [
+                place("0000000000000001\"")?,
+                place(stayed)?,
+                place("0000000000000002\"")?,
+                place(moved)?,
+            ];
+            assert!(order.is_sorted(), "{renamed}");
+            document.restore_occurrence(new, id)?;
+            assert_eq!(written(&document)?, text, "as it was");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn each_block_after_many_twins_knows_the_one_it_follows() -> Outcome {
+        const COUNT: u32 = 50;
+        let mut text = "format = \"t3dd.scene.v1\"\n".to_owned();
+        for rank in 0..COUNT {
+            text.push_str(&format!(
+                "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\n[[object]]\nid = = {rank}\n"
+            ));
+        }
+        // An object of its own after them: the rank starts again.
+        text.push_str(
+            "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\n\n[[object]]\nid = = 99\n",
+        );
+        let document = opened(&text)?;
+        let twins: Vec<u32> = document.loose.iter().map(|block| block.twin).collect();
+        let expected: Vec<u32> = (0..COUNT).chain([0]).collect();
+        assert_eq!(twins, expected);
         Ok(())
     }
 

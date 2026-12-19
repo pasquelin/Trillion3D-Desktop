@@ -1716,7 +1716,7 @@ fn a_loading_cancelled_between_two_stages_says_it_ended() -> Outcome {
     let text = format!("{ROOM}{}", crates(400)).replacen("test.crate@1", "test.crate@0", 1);
     let request = LoadRequest {
         track: TRACK,
-        text,
+        text: SceneText::from(text),
         source_texts: Vec::new(),
         types: Arc::new(world.types().clone()),
         migrations: Arc::new(migrations),

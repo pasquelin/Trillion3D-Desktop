@@ -9,7 +9,9 @@ use crate::format::syntax::SHARD_COUNT_REASON;
 
 /// Where something lies in a scene file: its line and its column, both from 1 (the column
 /// in characters), and the object whose block holds it when it is known. The file itself is
-/// named by the caller, which read it: the format reads bytes, never a path.
+/// named by the caller, which read it: the format reads bytes, never a path. In a document in
+/// shards, the line is the one of the shard file, named by its rank: `save::shard_path` gives its
+/// path.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct SourceSpot {
     /// The line, from 1.
@@ -18,6 +20,8 @@ pub struct SourceSpot {
     pub column: u32,
     /// The object whose block holds the spot.
     pub object: Option<StableId>,
+    /// The rank of the shard file it lies in, from 0; `None` for the file of the document.
+    pub shard: Option<u32>,
 }
 
 /// What made a text unreadable.
@@ -165,7 +169,11 @@ impl fmt::Display for SceneError {
             }
         }
         if let Some(spot) = self.spot() {
-            write!(f, " (line {}, column {})", spot.line, spot.column)?;
+            f.write_str(" (")?;
+            if let Some(shard) = spot.shard {
+                write!(f, "shard {shard}, ")?;
+            }
+            write!(f, "line {}, column {})", spot.line, spot.column)?;
         }
         Ok(())
     }

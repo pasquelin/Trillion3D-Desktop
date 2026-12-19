@@ -66,6 +66,8 @@ pub use composition::{InstanceLink, KeysReplaced, OverrideAddress, OverrideEdit,
 pub use error::{DocumentError, codes};
 pub use head_edit::HeadReplaced;
 pub(crate) use identity::HELD_TWICE;
+#[cfg(test)]
+pub(crate) use read::tests::Thing;
 pub use read::{DocumentLimits, DocumentRead, DocumentReading};
 pub use removed::{DanglingReference, Removed};
 pub use revert::{LooseReplaced, RevertDiff};
@@ -75,6 +77,5 @@ pub use snapshot::{Released, Renewed, SaveSnapshot, SnapshotRoom};
 pub(crate) use store::StepCount;
 pub use store::{Children, Document, DocumentKey, ObjectSlot};
 pub(crate) use store::{id_text, range_after};
-#[cfg(feature = "engine")]
 pub(crate) use write::ShardsWritten;
 pub use write::{DocumentWriter, DocumentWritten};

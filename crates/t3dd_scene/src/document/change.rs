@@ -2149,6 +2149,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_texts_hold_once_told_apart_or_the_change_is_refused() -> Outcome {
+        let (mut document, types, copy) = copied()?;
+        let (shared, apart) = (document.texts.len(), document.texts_apart());
+        assert_eq!(
+            shared - document.waste.texts + document.waste.repeated,
+            apart,
+            "counted as the copy shares"
+        );
+        assert!(
+            matches!(
+                document.texts_fit_in(1, shared + 1),
+                Err(DocumentError::TextsFull)
+            ),
+            "a save gives each object its own texts"
+        );
+        assert_eq!(document.texts.len(), shared, "nothing changed");
+        assert!(document.texts_fit_in(1, apart + 1).is_ok());
+        document.remove_subtree(copy, &types, &mut crate::document::Removed::default())?;
+        assert_eq!(document.waste.repeated, 0, "no text shared any more");
+        Ok(())
+    }
+
+    #[test]
+    fn the_dead_room_of_the_texts_goes_before_a_refusal() -> Outcome {
+        let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
+        let slot = document.insert_object(
+            StableId::from_parts(1, 2),
+            None,
+            None,
+            Some("the first name"),
+            "",
+        )?;
+        // Kept up to four times the content: the former name stays as dead room.
+        document.set_compact_dead_factor(4)?;
+        document.set_name(slot, Some("other"))?;
+        assert!(document.waste.texts > 0, "dead room kept");
+        assert!(document.texts_fit_in(3, "other".len() + 3).is_ok());
+        assert_eq!(document.texts, "other");
+        assert_eq!(document.name(slot), Some("other"));
+        Ok(())
+    }
+
+    #[test]
     fn a_text_that_would_end_past_4_gib_is_refused() {
         use crate::document::store::range_after;
         let last = u32::MAX as usize;
@@ -2185,6 +2228,17 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// How many kept blocks `slot` holds.
+    fn kept_of(document: &Document, slot: ObjectSlot) -> Outcome<u32> {
+        let at = document.at(slot).ok_or("the object")?;
+        let aux = document
+            .records
+            .get(at as usize)
+            .and_then(|record| document.aux_of(record))
+            .ok_or("its room")?;
+        Ok(aux.kept.1 - aux.kept.0)
+    }
+
     #[test]
     fn an_entry_found_alike_never_loses_the_others_given_back() -> Outcome {
         let (mut document, types, copy) = copied()?;
@@ -2203,6 +2257,15 @@ pub(crate) mod tests {
         let mut written = String::new();
         crate::document::DocumentWriter::new().write_text(&document, &mut written)?;
         assert!(written.contains("other"), "the other block is there");
+        assert_eq!(
+            kept_of(&document, copy)?,
+            2,
+            "the one held is not there twice"
+        );
+        // Two alike given back, one held: the second is added.
+        replaced.kept.push(other);
+        document.restore_component(copy, &replaced)?;
+        assert_eq!(kept_of(&document, copy)?, 3);
         Ok(())
     }
 

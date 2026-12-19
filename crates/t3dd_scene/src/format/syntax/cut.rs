@@ -60,6 +60,15 @@ impl SceneText {
             .partition_point(|&start| start <= offset)
             .checked_sub(1)
     }
+
+    /// Where the text of the shard file of rank `shard` lies; empty for no such file.
+    #[cfg(feature = "engine")]
+    pub(crate) fn shard_range(&self, shard: usize) -> Range<usize> {
+        let end = self.text.len();
+        let start = self.shards.get(shard).copied().unwrap_or(end);
+        let next = self.shards.get(shard + 1).copied().unwrap_or(end);
+        start..next
+    }
 }
 
 impl From<String> for SceneText {
@@ -151,6 +160,7 @@ pub(crate) fn last_block_start(text: &str) -> usize {
 
 /// Whether a text of several lines that `text`, the text of a block, opens never ends in it: what
 /// follows it in a file would be read as this text, up to its next delimiter.
+#[cfg(feature = "engine")]
 pub(crate) fn leaves_text_open(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut texts = Texts::new(bytes, 0);
