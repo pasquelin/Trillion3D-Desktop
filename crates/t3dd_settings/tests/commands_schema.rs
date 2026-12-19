@@ -952,7 +952,9 @@ fn schema_file_validates_all_shipped_files() {
     use t3dd_settings::file::write_player_file;
     use t3dd_settings::{EntryValue, SourceEntry, SourceSnapshot, ValueOrigin};
 
-    let registry = registry(HostProfile::Development, true);
+    // The registry knows the modules of the engine it does not hold, so that a shipped file of a
+    // project that names one of their settings has it left aside, not taken for a typo.
+    let registry = registry_knowing(ABSENT_FRAME, HostProfile::Development, true);
     let catalog = SettingsCatalog::freeze(&registry);
     let schema = schema(&catalog);
     let validator = match jsonschema::validator_for(&schema) {
