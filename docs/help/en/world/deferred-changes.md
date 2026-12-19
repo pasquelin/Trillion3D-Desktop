@@ -184,7 +184,13 @@ call `world.set_trim_requested(true)` before the batch that runs them, and
 and plans no work; a request left up makes every later run look for chunks to give back.
 Where memory never returns to the system, they give back nothing, asked or not. Once they
 ran, `world.take_trimmed_by_nodes()` gives the total they gave back, in bytes, and sets it
-back to zero; without the request, it gives 0:
+back to zero; without the request, it gives 0. The loop of the engine raises the request
+itself when it launches a batch of service that trims, and lets it down when that batch comes
+back. To trim the rest of the world after these nodes, while the request is still up, call
+`world.trim_after_store_nodes(scope, &mut report)`: it does not walk the stores of columns
+again, and gives back what the nodes leave (the lists of the emptied slots, the pages of the
+keyed stores and of the links, the index, the buffers). Without the request, or where memory
+never returns to the system, it walks the stores of columns itself, as `world.trim` does:
 
 ```rust
 let mut trim = trim_nodes(world.id(), world.types());
@@ -192,8 +198,10 @@ graph.nodes.extend(trim.take_nodes());
 // before the batch that runs them
 world.set_trim_requested(true);
 // after the run
-world.set_trim_requested(false);
 let given_back = world.take_trimmed_by_nodes();
+let mut report = TrimReport::new();
+world.trim_after_store_nodes(TrimScope::All, &mut report)?;
+world.set_trim_requested(false);
 ```
 
 Bound, these nodes leave the mode of authority free to change
