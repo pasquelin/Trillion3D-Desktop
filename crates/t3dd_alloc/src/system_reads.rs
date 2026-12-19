@@ -103,6 +103,15 @@ pub struct GroupFolder {
     pub named_by_mount: bool,
 }
 
+impl GroupFolder {
+    /// The folder of the group, then each above it up to the mount, the mount included.
+    pub fn up_to_the_mount(&self) -> impl Iterator<Item = &Path> {
+        self.folder
+            .ancestors()
+            .take_while(|at| at.starts_with(&self.mount))
+    }
+}
+
 /// A mount of a hierarchy of control groups, one line of `/proc/self/mountinfo`, decoded once.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct GroupMount {

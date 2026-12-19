@@ -48,6 +48,8 @@ mod system;
 mod common_reads;
 
 #[cfg(any(target_os = "linux", target_os = "android", test))]
+mod group_memory;
+#[cfg(any(target_os = "linux", target_os = "android", test))]
 pub(crate) mod psi;
 
 #[cfg(all(

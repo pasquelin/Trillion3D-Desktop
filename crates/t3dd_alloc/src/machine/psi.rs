@@ -78,37 +78,20 @@ pub(crate) fn working_free_bytes(
         .min(limit_bytes)
 }
 
-/// The memory the process is allowed, and how it is known: once the process
-/// (`process_found`) and the system (`system_read`) are read, the smaller of the physical
-/// memory `total_bytes` and the memory limit of the process's control group
-/// (`group_limit_bytes`, `None` when the reading gives no limit); else `total_bytes`, with
-/// the reason.
+/// The memory the process is allowed, and how it is known: the smaller of the physical memory
+/// `total_bytes` and the limit of the process's control group (`Ok(None)`: none); `total_bytes`
+/// with the reason when that limit is not known.
 pub(crate) fn allowed_under_group(
-    process_found: bool,
-    system_read: bool,
-    group_limit_bytes: Option<u64>,
+    group_limit_bytes: Result<Option<u64>, &'static str>,
     total_bytes: u64,
 ) -> (u64, FactOrigin) {
-    if !process_found {
-        return (
-            total_bytes,
-            FactOrigin::Fallback {
-                reason: "the process cannot be found",
-            },
-        );
+    match group_limit_bytes {
+        Ok(limit) => (
+            limit.map_or(total_bytes, |limit| limit.min(total_bytes)),
+            FactOrigin::Read,
+        ),
+        Err(reason) => (total_bytes, FactOrigin::Fallback { reason }),
     }
-    if !system_read {
-        return (
-            total_bytes,
-            FactOrigin::Fallback {
-                reason: "the system cannot be read",
-            },
-        );
-    }
-    (
-        group_limit_bytes.map_or(total_bytes, |limit| limit.min(total_bytes)),
-        FactOrigin::Read,
-    )
 }
 
 #[cfg(test)]
@@ -153,29 +136,24 @@ mod tests {
         let host = 64 * 1024 * MIB;
         // A wide host, a narrow limit: the limit.
         assert_eq!(
-            allowed_under_group(true, true, Some(512 * MIB), host),
+            allowed_under_group(Ok(Some(512 * MIB)), host),
             (512 * MIB, FactOrigin::Read)
         );
         // No limit: the host.
         assert_eq!(
-            allowed_under_group(true, true, None, host),
+            allowed_under_group(Ok(None), host),
             (host, FactOrigin::Read)
         );
         // A limit above the host (a group left at its largest value): the host.
         assert_eq!(
-            allowed_under_group(true, true, Some(u64::MAX), host),
+            allowed_under_group(Ok(Some(u64::MAX)), host),
             (host, FactOrigin::Read)
         );
-        // Nothing read: the host, with the reason, whatever the limit.
-        for (process_found, system_read) in [(false, true), (true, false), (false, false)] {
-            let (allowed, origin) =
-                allowed_under_group(process_found, system_read, Some(512 * MIB), host);
-            assert_eq!(allowed, host);
-            assert!(
-                matches!(origin, FactOrigin::Fallback { .. }),
-                "{process_found} {system_read}: {origin:?}"
-            );
-        }
+        // A limit not known: the host, with the reason.
+        assert_eq!(
+            allowed_under_group(Err("no proof"), host),
+            (host, FactOrigin::Fallback { reason: "no proof" })
+        );
     }
 
     fn thresholds() -> PressureThresholds {
