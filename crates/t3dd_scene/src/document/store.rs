@@ -14,6 +14,7 @@ use t3dd_command::Revision;
 use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
 use t3dd_reflect::Reflect;
 
+use crate::document::error::DocumentError;
 use crate::document::referrers::Referrers;
 use crate::document::snapshot::{ChangeWatch, IdPlace, MigratedOrigins};
 use crate::document::walk::renumber_held;
@@ -178,6 +179,17 @@ pub(crate) struct LooseBlock {
     /// Among the objects of the identity `after` — a file may hold one twice —, the rank of
     /// the one it followed, in the order of the records.
     pub(crate) twin: u32,
+}
+
+/// The range of a text of `len` bytes added after `held` bytes: `None` when it would end past
+/// the 32-bit offsets of the texts.
+pub(crate) fn range_after(held: usize, len: usize) -> Option<TextRange> {
+    let end = held.checked_add(len)?;
+    u32::try_from(end).ok()?;
+    Some(TextRange {
+        start: u32::try_from(held).ok()?,
+        len: u32::try_from(len).ok()?,
+    })
 }
 
 /// Fixed (structure): how many times more room than entries a map of the work keeps when it
@@ -820,13 +832,20 @@ impl Document {
         text_in(&self.texts, range)
     }
 
-    pub(crate) fn store_text(&mut self, text: &str) -> TextRange {
-        let start = t3dd_base::saturated_u32(self.texts.len());
+    /// Refuses (`TextsFull`) `len` bytes more of texts when they would end past their 32-bit
+    /// offsets: a change that stores several texts checks them all before the first.
+    pub(crate) fn texts_fit(&self, len: usize) -> Result<(), DocumentError> {
+        range_after(self.texts.len(), len)
+            .map(|_| ())
+            .ok_or(DocumentError::TextsFull)
+    }
+
+    /// Adds `text` to the texts of the document; its range. Refused (`TextsFull`) when the
+    /// texts would end past their 32-bit offsets: nothing is added.
+    pub(crate) fn store_text(&mut self, text: &str) -> Result<TextRange, DocumentError> {
+        let range = range_after(self.texts.len(), text.len()).ok_or(DocumentError::TextsFull)?;
         self.texts.push_str(text);
-        TextRange {
-            start,
-            len: t3dd_base::saturated_u32(text.len()),
-        }
+        Ok(range)
     }
 
     pub(crate) fn links_of(&self, record: &ObjectRecord) -> &[Link] {

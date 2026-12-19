@@ -13,7 +13,7 @@ use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes, ReferenceJud
 use t3dd_reflect::Reflect;
 
 use crate::document::change::Replaced;
-use crate::document::compact::{WithTexts, copied_entries, moved};
+use crate::document::compact::{WithTexts, copied_entries, moved, texts_of};
 use crate::document::error::DocumentError;
 use crate::document::head_edit::{held, tree_bytes};
 use crate::document::read::dangling_field;
@@ -285,6 +285,8 @@ impl Document {
         if !self.has_room(removed.objects.len()) {
             return Err(DocumentError::Ecs(EcsError::Full));
         }
+        // Every text of the objects given back holds in the texts, checked once.
+        self.texts_fit(removed.texts.len())?;
         // The values first, each into its column: a refusal takes back those put, and nothing
         // else has changed.
         let mut rows = core::mem::take(&mut self.work.subtree);
@@ -354,16 +356,27 @@ impl Document {
         if again {
             return Ok(());
         }
+        // Every text given back holds in the texts, checked once: none is refused half way.
+        self.texts_fit(
+            texts_of(replaced.kept())
+                .saturating_add(texts_of(replaced.unknown()))
+                .saturating_add(texts_of(replaced.comments())),
+        )?;
+        let stored = |document: &mut Self, range| {
+            document
+                .store_text(text_in(from, range))
+                .unwrap_or_default()
+        };
         for &entry in replaced.kept() {
-            let entry = entry.with_texts(|range| self.store_text(text_in(from, range)));
+            let entry = entry.with_texts(|range| stored(self, range));
             self.append_kept(at, entry);
         }
         for &entry in replaced.unknown() {
-            let entry = entry.with_texts(|range| self.store_text(text_in(from, range)));
+            let entry = entry.with_texts(|range| stored(self, range));
             self.append_unknown(at, entry);
         }
         for &entry in replaced.comments() {
-            let entry = entry.with_texts(|range| self.store_text(text_in(from, range)));
+            let entry = entry.with_texts(|range| stored(self, range));
             self.append_comment(at, entry);
         }
         self.touch(at);

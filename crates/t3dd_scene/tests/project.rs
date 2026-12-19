@@ -1870,7 +1870,7 @@ fn reading_in_pieces_gives_the_same_document() -> Outcome {
             (&mut reader, &mut report),
         )?;
     }
-    pieces.finish_reading(&mut reading, &context, &mut report);
+    pieces.finish_reading(&mut reading, &context, &mut report)?;
     let mut writer = DocumentWriter::new();
     let (mut first, mut second) = (String::new(), String::new());
     writer.write_text(&whole, &mut first)?;

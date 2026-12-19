@@ -833,7 +833,7 @@ impl EditedDocument {
         }
         if diff.loose() {
             let mut loose = Box::<LooseReplaced>::default();
-            self.document.take_loose_of(file, &mut loose);
+            self.document.take_loose_of(file, &mut loose)?;
             parts.push(Before::Loose(loose));
         }
         Ok(())
@@ -1490,7 +1490,7 @@ impl EditedDocument {
             }
             Before::Loose(loose) => {
                 let mut after = Box::<LooseReplaced>::default();
-                self.document.restore_loose(loose, &mut after);
+                self.document.restore_loose(loose, &mut after)?;
                 Ok(Some(After::Loose(after)))
             }
             Before::Identities { pairs, head, .. } => {
@@ -1644,7 +1644,7 @@ impl EditedDocument {
                 self.document.restore_head(head, &mut self.work.head);
             }
             (Before::Loose(_), After::Loose(loose)) => {
-                self.document.restore_loose(loose, &mut self.work.loose);
+                self.document.restore_loose(loose, &mut self.work.loose)?;
             }
             (Before::Brought { .. }, After::Subtree(removed)) => {
                 self.restore_removed(removed)?;

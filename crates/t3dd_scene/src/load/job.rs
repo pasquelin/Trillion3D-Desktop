@@ -211,7 +211,7 @@ impl LoadJob {
                 }
                 None => {
                     self.document
-                        .finish_reading(&mut self.reading, &context, &mut self.read);
+                        .finish_reading(&mut self.reading, &context, &mut self.read)?;
                     self.key = Some(self.document.key().ok_or(ProjectionError::Unidentified)?);
                     // A document played that fails is refused before its sources are read.
                     self.judge()?;

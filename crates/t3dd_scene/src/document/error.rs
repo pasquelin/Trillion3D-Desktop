@@ -67,6 +67,9 @@ pub enum DocumentError {
     /// into a removal, a value whose reference cannot be given another object; nothing is
     /// changed.
     Unwritable,
+    /// `scene.file_too_large`: the texts of the document would pass 4 GiB, past what their
+    /// offsets hold; nothing is changed.
+    TextsFull,
 }
 
 impl From<EcsError> for DocumentError {
@@ -88,6 +91,7 @@ impl HasErrorCode for DocumentError {
             Self::Ecs(error) => error.code(),
             Self::Text(error) => error.code(),
             Self::Unwritable => crate::format::codes::VALUE_UNWRITABLE,
+            Self::TextsFull => crate::format::codes::FILE_TOO_LARGE,
         }
     }
 }
@@ -116,6 +120,10 @@ impl fmt::Display for DocumentError {
             Self::Unwritable => f.write_str(
                 "the document cannot make that writing: an override rewritten into a removal, \
                  or a reference its value cannot take; nothing was changed",
+            ),
+            Self::TextsFull => f.write_str(
+                "the texts of the document would pass 4 GiB, past what it can hold; nothing \
+                 was changed",
             ),
         }
     }

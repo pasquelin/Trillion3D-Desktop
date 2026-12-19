@@ -13,7 +13,7 @@ use core::fmt;
 use t3dd_base::StableId;
 use t3dd_ecs::FrozenTypes;
 
-use crate::document::compact::{WithTexts, moved};
+use crate::document::compact::{WithTexts, moved, texts_of};
 use crate::document::error::DocumentError;
 use crate::document::head_edit::same_tables;
 use crate::document::removed::Removed;
@@ -239,23 +239,46 @@ impl Document {
 
     /// Gives the document the blocks outside any object and the comments that end the file of
     /// `file`; those it had go into `previous`.
-    pub fn take_loose_of(&mut self, file: &Document, previous: &mut LooseReplaced) {
-        self.loose_from((&file.texts, &file.loose, &file.tail), previous);
+    ///
+    /// # Errors
+    ///
+    /// `TextsFull` when the texts of the document have no room for them: nothing changed.
+    pub fn take_loose_of(
+        &mut self,
+        file: &Document,
+        previous: &mut LooseReplaced,
+    ) -> Result<(), DocumentError> {
+        self.loose_from((&file.texts, &file.loose, &file.tail), previous)
     }
 
     /// Gives the document the blocks outside any object and the comments that end the file
     /// `from` holds; those it had go into `previous`.
-    pub fn restore_loose(&mut self, from: &LooseReplaced, previous: &mut LooseReplaced) {
-        self.loose_from((&from.texts, &from.loose, &from.tail), previous);
+    ///
+    /// # Errors
+    ///
+    /// `TextsFull` when the texts of the document have no room for them: nothing changed.
+    pub fn restore_loose(
+        &mut self,
+        from: &LooseReplaced,
+        previous: &mut LooseReplaced,
+    ) -> Result<(), DocumentError> {
+        self.loose_from((&from.texts, &from.loose, &from.tail), previous)
     }
 
     /// Puts the blocks and comments `(texts, loose, tail)` in place of those of the document,
-    /// which go into `previous`.
+    /// which go into `previous`. Refused (`TextsFull`) before any change when their texts do
+    /// not hold in those of the document.
     fn loose_from(
         &mut self,
         (texts, loose, tail): (&str, &[LooseBlock], &[TextRange]),
         previous: &mut LooseReplaced,
-    ) {
+    ) -> Result<(), DocumentError> {
+        let blocks: usize = loose
+            .iter()
+            .map(|block| texts_of(core::slice::from_ref(&block.block)))
+            .sum();
+        let comments: usize = tail.iter().map(|range| range.len as usize).sum();
+        self.texts_fit(blocks.saturating_add(comments))?;
         previous.texts.clear();
         previous.loose.clear();
         previous.tail.clear();
@@ -275,6 +298,7 @@ impl Document {
         // Their old texts, copied out whole, are dead room of the document.
         self.waste.texts += previous.texts.len();
         self.compact_if_wasteful();
+        Ok(())
     }
 }
 

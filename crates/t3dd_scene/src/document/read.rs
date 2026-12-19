@@ -10,7 +10,7 @@ use t3dd_base::{ErrorCode, FieldPath, STABLE_ID_TEXT_BYTES, StableId};
 use t3dd_ecs::{ComponentKey, EcsError, FrozenTypes, ReferenceJudgments};
 use t3dd_reflect::{Reflect, TypeDesc, ValueKind, is_text_key};
 
-use crate::document::error::codes;
+use crate::document::error::{DocumentError, codes};
 use crate::document::store::{
     AS_READ, CommentEntry, Document, KeptEntry, Link, LooseBlock, NONE, ObjectRecord, TextRange,
     UnknownEntry, flag, id_text,
@@ -132,7 +132,8 @@ impl Document {
         let format = self.with_builder(&mut reading, context, |builder, read_context| {
             reader.read(text, read_context, builder, report)
         })?;
-        self.finish_reading(&mut reading, context, report);
+        reading.texts_held()?;
+        self.finish_reading(&mut reading, context, report)?;
         Ok(format)
     }
 
@@ -159,9 +160,11 @@ impl Document {
         reading.clear();
         self.clear();
         reader.keep_origins(context.limits.keep_origins);
-        self.with_builder(reading, context, |builder, read_context| {
+        let format = self.with_builder(reading, context, |builder, read_context| {
             reader.read_head(text, blocks, read_context, builder, report)
-        })
+        })?;
+        reading.texts_held()?;
+        Ok(format)
     }
 
     /// Reads the blocks `blocks` of `text`, a document of `format`, the next ones of the
@@ -169,7 +172,8 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// A block of a game save more recent than the game: the reading stops.
+    /// A block of a game save more recent than the game, or texts past 4 GiB
+    /// (`FileTooLarge`): the reading stops.
     pub fn read_blocks(
         &mut self,
         (text, blocks, format): (&str, &[Range<usize>], DocumentFormat),
@@ -180,24 +184,36 @@ impl Document {
         reader.keep_origins(context.limits.keep_origins);
         self.with_builder(reading, context, |builder, read_context| {
             reader.read_objects(text, blocks, format, read_context, builder, report)
-        })
+        })?;
+        reading.texts_held()
     }
 
     /// Ends a reading in pieces once every block is read: the values a column refused kept
     /// as blocks, the hierarchy built, who refers to whom indexed, and what an opening says
     /// given to `report`. `reading` is emptied, its room kept for the next one.
+    ///
+    /// # Errors
+    ///
+    /// Texts past 4 GiB (`FileTooLarge`): a refused value has no room to be kept.
     pub fn finish_reading(
         &mut self,
         reading: &mut DocumentReading,
         context: &DocumentRead<'_>,
         report: &mut ReadReport,
-    ) {
+    ) -> Result<(), SceneError> {
         // A value its column refused is kept as a block, in canonical text: never lost.
         let references = core::mem::take(&mut self.references);
+        let mut held = Ok(true);
         for (at, value, spot) in reading.refused.drain(..) {
-            self.keep_refused_value(at, &*value, spot, &references);
+            if held.is_ok() {
+                held = self.keep_refused_value(at, &*value, spot, &references);
+            }
         }
         self.references = references;
+        if held.is_err() {
+            reading.clear();
+            return Err(SceneError::FileTooLarge);
+        }
         let mut finish = Finish {
             parents: &reading.parents,
             spots: &reading.spots,
@@ -215,6 +231,7 @@ impl Document {
         }
         reading.remarks = finish.remarks;
         reading.clear();
+        Ok(())
     }
 
     /// Runs `read` with a builder of the document over `reading`, the references of the
@@ -260,6 +277,9 @@ pub struct DocumentReading {
     /// blocks once the references of the reading are known.
     refused: Vec<(u32, Box<dyn Reflect>, SourceSpot)>,
     remarks: Remarks,
+    /// Whether a text found no room in the texts of the document (past 4 GiB): the reading
+    /// is refused once the piece that met it ends.
+    texts_full: bool,
 }
 
 impl DocumentReading {
@@ -273,6 +293,7 @@ impl DocumentReading {
             last_object: None,
             refused: Vec::new(),
             remarks: Remarks::new(),
+            texts_full: false,
         }
     }
 
@@ -285,6 +306,15 @@ impl DocumentReading {
         self.last_object = None;
         self.refused.clear();
         self.remarks.clear();
+        self.texts_full = false;
+    }
+
+    /// Refuses the reading (`FileTooLarge`) when a text found no room in the document.
+    fn texts_held(&self) -> Result<(), SceneError> {
+        if self.texts_full {
+            return Err(SceneError::FileTooLarge);
+        }
+        Ok(())
     }
 }
 
@@ -300,6 +330,17 @@ struct Builder<'d> {
     types: &'d FrozenTypes,
     limits: DocumentLimits,
     reading: &'d mut DocumentReading,
+}
+
+impl Builder<'_> {
+    /// Stores `text` in the texts of the document; a text with no room left marks the reading
+    /// refused, its range empty.
+    fn store(&mut self, text: &str) -> TextRange {
+        self.document.store_text(text).unwrap_or_else(|_| {
+            self.reading.texts_full = true;
+            TextRange::default()
+        })
+    }
 }
 
 impl RecordSink for Builder<'_> {
@@ -369,7 +410,9 @@ impl RecordSink for Builder<'_> {
         let name = match name {
             Some(name) => {
                 flags |= flag::NAMED;
-                document.store_text(name)
+                document
+                    .store_text(name)
+                    .map_err(|_| SceneError::FileTooLarge)?
             }
             None => TextRange::default(),
         };
@@ -379,7 +422,9 @@ impl RecordSink for Builder<'_> {
                 .remarks
                 .add(codes::ORDER_KEY_UNUSUAL, head.spot, "order");
         }
-        let order = document.store_text(head.order);
+        let order = document
+            .store_text(head.order)
+            .map_err(|_| SceneError::FileTooLarge)?;
         let links = to_u32(document.links.len());
         document.records.push(ObjectRecord {
             id: head.id,
@@ -399,7 +444,9 @@ impl RecordSink for Builder<'_> {
         self.reading.parents.push(head.parent);
         self.reading.spots.push(head.spot);
         if let Some(key) = head.source_key {
-            let range = document.store_text(key);
+            let range = document
+                .store_text(key)
+                .map_err(|_| SceneError::FileTooLarge)?;
             if let Some(aux) = document.aux_mut(at) {
                 aux.source_key = Some(range);
             }
@@ -426,7 +473,9 @@ impl RecordSink for Builder<'_> {
             }
         }
         for comment in tree.tail_comments() {
-            let range = document.store_text(comment);
+            let range = document
+                .store_text(comment)
+                .map_err(|_| SceneError::FileTooLarge)?;
             document.tail.push(range);
         }
         self.reading.last_object = Some(head.id);
@@ -484,7 +533,8 @@ impl RecordSink for Builder<'_> {
                     Some(copy) => self.reading.refused.push((open, copy, spot)),
                     None => {
                         self.document
-                            .keep_refused_value(open, value, spot, &NoEntities);
+                            .keep_refused_value(open, value, spot, &NoEntities)
+                            .map_err(|_| SceneError::FileTooLarge)?;
                     }
                 }
                 Ok(())
@@ -493,9 +543,9 @@ impl RecordSink for Builder<'_> {
     }
 
     fn kept_block(&mut self, block: &KeptBlock<'_>) {
+        let type_name = self.store(block.type_name);
+        let text = self.store(block.text);
         let document = &mut *self.document;
-        let type_name = document.store_text(block.type_name);
-        let text = document.store_text(block.text);
         let entry = KeptEntry {
             reason: block.reason,
             type_name,
@@ -547,10 +597,9 @@ impl RecordSink for Builder<'_> {
     }
 
     fn unknown_field(&mut self, component: ComponentKey, path: &FieldPath, name: &str, text: &str) {
-        let document = &mut *self.document;
-        let name = document.store_text(name);
-        let text = document.store_text(text);
-        document.unknown.push(UnknownEntry {
+        let name = self.store(name);
+        let text = self.store(text);
+        self.document.unknown.push(UnknownEntry {
             key: component,
             path: *path,
             name,
@@ -564,10 +613,9 @@ impl RecordSink for Builder<'_> {
     }
 
     fn comment(&mut self, place: CommentPlace<'_>, text: &str) {
-        let document = &mut *self.document;
-        let field = place.field.map(|field| document.store_text(field));
-        let text = document.store_text(text);
-        document.comments.push(CommentEntry {
+        let field = place.field.map(|field| self.store(field));
+        let text = self.store(text);
+        self.document.comments.push(CommentEntry {
             key: place.component,
             field,
             trailing: place.trailing,
@@ -806,16 +854,17 @@ impl Finish<'_> {
 impl Document {
     /// Keeps the value `value` of the record `at`, which its column refused, as a block of
     /// canonical text (`scene.value_invalid` said it): written back as it came, never lost.
-    /// `entities` gives the identities of its references. Whether it could be written.
+    /// `entities` gives the identities of its references. Whether it could be written;
+    /// refused (`TextsFull`) when its texts find no room in the document.
     pub(crate) fn keep_refused_value(
         &mut self,
         at: u32,
         value: &dyn Reflect,
         spot: SourceSpot,
         entities: &dyn EntityIds,
-    ) -> bool {
+    ) -> Result<bool, DocumentError> {
         let Some(id) = self.records.get(at as usize).map(|record| record.id) else {
-            return false;
+            return Ok(false);
         };
         let mut tree = SourceTree::new();
         tree.begin_object(id);
@@ -823,7 +872,7 @@ impl Document {
             .write_component(value, entities, &mut tree)
             .is_err()
         {
-            return false;
+            return Ok(false);
         }
         let mut text = String::new();
         TreeWriter::new().write(&tree, &mut text);
@@ -832,18 +881,19 @@ impl Document {
             .find(BLOCK_START)
             .and_then(|start| text.get(start + 1..))
         else {
-            return false;
+            return Ok(false);
         };
         let desc = value.type_desc();
+        self.texts_fit(desc.stable_name.len().saturating_add(block.len()))?;
         let entry = KeptEntry {
             reason: KeptReason::ValueInvalid,
-            type_name: self.store_text(desc.stable_name),
+            type_name: self.store_text(desc.stable_name)?,
             version: desc.version,
-            text: self.store_text(block),
+            text: self.store_text(block)?,
             spot,
         };
         self.append_kept(at, entry);
-        true
+        Ok(true)
     }
 }
 
@@ -1151,7 +1201,7 @@ pub(crate) mod tests {
             &Thing { level: 3 },
             SourceSpot::default(),
             &NoEntities
-        ));
+        )?);
         let mut kept = String::new();
         DocumentWriter::new().write_text(&document, &mut kept)?;
         assert_eq!(kept, written);

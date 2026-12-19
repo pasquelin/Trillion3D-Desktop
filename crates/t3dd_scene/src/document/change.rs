@@ -224,15 +224,16 @@ impl Document {
         };
         let place = self.anchor(parent_at, after)?;
         self.fits(place, order, id)?;
-        let name = name.map(|name| self.store_text(name));
-        let order = self.store_text(order);
+        self.texts_fit(name.map_or(0, str::len).saturating_add(order.len()))?;
+        let name = name.map(|name| self.store_text(name)).transpose()?;
+        let order = self.store_text(order)?;
         self.insert_record(id, parent_at, name, order, place.0)
     }
 
     /// Names `slot` `name` (`None`: no name).
     pub fn set_name(&mut self, slot: ObjectSlot, name: Option<&str>) -> Result<(), DocumentError> {
         let at = self.writable(slot)?;
-        let range = self.store_text(name.unwrap_or_default());
+        let range = self.store_text(name.unwrap_or_default())?;
         if let Some(record) = self.records.get_mut(at as usize) {
             if record.has(flag::NAMED) {
                 self.waste
@@ -266,7 +267,7 @@ impl Document {
             order,
             id,
         )?;
-        self.put_order(at, order);
+        self.put_order(at, order)?;
         self.compact_if_wasteful();
         Ok(true)
     }
@@ -286,7 +287,7 @@ impl Document {
         let place = self.anchor_for_move(at, parent_at, after)?;
         let id = self.sort_key(at).1;
         self.fits(place, order, id)?;
-        self.put_order(at, order);
+        self.put_order(at, order)?;
         self.relink(at, parent_at, place.0);
         self.compact_if_wasteful();
         Ok(())
@@ -705,10 +706,12 @@ impl Document {
         for &(slot, _) in &keys.keys {
             self.writable(slot)?;
         }
+        // Every key given back holds in the texts, checked once: none is refused half way.
+        self.texts_fit(keys.text.len())?;
         for &(slot, range) in keys.keys.iter().rev() {
             // Checked above: nothing between gives an object back nor takes one.
             if let Ok(at) = self.writable(slot) {
-                self.put_order(at, text_in(&keys.text, range));
+                self.put_order(at, text_in(&keys.text, range))?;
             }
         }
         self.compact_if_wasteful();
@@ -850,9 +853,10 @@ impl Document {
         self.add_descendants(parent_at, size);
     }
 
-    /// Gives the record `at` the order key `order`, its old key dead.
-    fn put_order(&mut self, at: u32, order: &str) {
-        let range = self.store_text(order);
+    /// Gives the record `at` the order key `order`, its old key dead. Refused (`TextsFull`)
+    /// when the texts have no room for it: nothing changed.
+    fn put_order(&mut self, at: u32, order: &str) -> Result<(), DocumentError> {
+        let range = self.store_text(order)?;
         if let Some(record) = self.records.get_mut(at as usize) {
             self.waste
                 .let_go(record.has(flag::SHARED_ORDER), record.order);
@@ -861,6 +865,7 @@ impl Document {
             record.flags &= !flag::SHARED_ORDER;
         }
         self.touch(at);
+        Ok(())
     }
 
     /// Gives new keys to the children of `parent_at` around the place right after `after_at`
@@ -972,34 +977,42 @@ impl Document {
         });
         let outcome = if read_only {
             Err(DocumentError::ReadOnly)
+        } else if fits && let Err(error) = self.texts_fit(text.len()) {
+            // Every new key holds in the texts, checked once: none is refused half way.
+            Err(error)
         } else if fits {
-            // The new key takes the rank `place`; each sibling of the run keeps its rank.
-            for rank in 0..=sorted.len() {
-                let range = keys.get(rank + 1).copied().unwrap_or_default();
-                let new = text
-                    .get(range.0 as usize..range.1 as usize)
-                    .unwrap_or_default();
-                if rank == place {
-                    out.clear();
-                    out.push_str(new);
-                    continue;
+            'keys: {
+                // The new key takes the rank `place`; each sibling of the run keeps its rank.
+                for rank in 0..=sorted.len() {
+                    let range = keys.get(rank + 1).copied().unwrap_or_default();
+                    let new = text
+                        .get(range.0 as usize..range.1 as usize)
+                        .unwrap_or_default();
+                    if rank == place {
+                        out.clear();
+                        out.push_str(new);
+                        continue;
+                    }
+                    let sibling = if rank > place { rank - 1 } else { rank };
+                    let Some(&at) = sorted.get(sibling) else {
+                        continue;
+                    };
+                    if let Some(record) = self.records.get(at as usize).copied() {
+                        let start = to_u32(self.work.renewed_text.len());
+                        // The texts and the work buffers are apart: no copy of the key between.
+                        self.work
+                            .renewed_text
+                            .push_str(text_in(&self.texts, record.order));
+                        let end = to_u32(self.work.renewed_text.len());
+                        self.work.renewed.push((at, record.generation, start, end));
+                    }
+                    // Checked above: the texts hold every new key.
+                    if let Err(error) = self.put_order(at, new) {
+                        break 'keys Err(error);
+                    }
                 }
-                let sibling = if rank > place { rank - 1 } else { rank };
-                let Some(&at) = sorted.get(sibling) else {
-                    continue;
-                };
-                if let Some(record) = self.records.get(at as usize).copied() {
-                    let start = to_u32(self.work.renewed_text.len());
-                    // The texts and the work buffers are apart: no copy of the key between.
-                    self.work
-                        .renewed_text
-                        .push_str(text_in(&self.texts, record.order));
-                    let end = to_u32(self.work.renewed_text.len());
-                    self.work.renewed.push((at, record.generation, start, end));
-                }
-                self.put_order(at, new);
+                Ok(true)
             }
-            Ok(true)
         } else {
             Ok(false)
         };
@@ -1525,6 +1538,8 @@ impl Document {
         if !self.has_room(work.subtree.len()) {
             return Err(DocumentError::Ecs(EcsError::Full));
         }
+        // The keys of the copies of the sources hold in the texts, checked once.
+        self.texts_fit(work.spread_text.len())?;
         empty_map(&mut work.new_ids);
         for &at in &work.subtree {
             let Some(record) = self.records.get(at as usize) else {
@@ -1566,7 +1581,7 @@ impl Document {
                     .spread_text
                     .get(start as usize..end as usize)
                     .unwrap_or_default();
-                (self.store_text(key), after_top)
+                (self.store_text(key)?, after_top)
             } else {
                 // After the copies of its elder siblings: last, as `restore_objects` puts them.
                 // The subtree lists siblings in their order, and their copies keep their keys
@@ -2127,6 +2142,32 @@ pub(crate) mod tests {
             assert_eq!(names, [expected]);
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_text_that_would_end_past_4_gib_is_refused() {
+        let last = u32::MAX as usize;
+        let held = crate::document::store::range_after(last - 1, 1);
+        assert_eq!(
+            held.map(|range| (range.start, range.len)),
+            Some((u32::MAX - 1, 1))
+        );
+        assert!(
+            crate::document::store::range_after(last, 1).is_none(),
+            "one byte past"
+        );
+        assert!(
+            crate::document::store::range_after(1, last).is_none(),
+            "a long text past"
+        );
+        assert!(
+            crate::document::store::range_after(usize::MAX, 1).is_none(),
+            "no overflow"
+        );
+        assert_eq!(
+            t3dd_base::HasErrorCode::code(&DocumentError::TextsFull),
+            crate::format::codes::FILE_TOO_LARGE
+        );
     }
 
     #[test]

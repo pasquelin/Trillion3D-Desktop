@@ -66,6 +66,18 @@ impl WithTexts for CommentEntry {
     }
 }
 
+/// The bytes of the texts of `entries`: what a copy of them adds to a buffer of texts.
+pub(crate) fn texts_of<T: WithTexts>(entries: &[T]) -> usize {
+    let mut bytes = 0_usize;
+    for entry in entries {
+        entry.with_texts(|range| {
+            bytes = bytes.saturating_add(range.len as usize);
+            range
+        });
+    }
+    bytes
+}
+
 /// Appends to `to` the entries of `from`, their texts copied from `from_texts` to the end of
 /// `to_texts`; the range they take there.
 pub(crate) fn copied_entries<T: WithTexts>(
