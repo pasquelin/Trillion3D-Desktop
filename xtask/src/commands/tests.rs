@@ -1601,3 +1601,25 @@ fn the_manual_names_every_command_of_the_tool() -> Result<()> {
     assert_eq!(once, ours);
     Ok(())
 }
+
+/// A command that panics is answered by an envelope of failure, `command.internal` with the text
+/// of the panic, for a call and for a dry run; what a command answers is left as it is.
+#[test]
+fn a_command_that_panics_answers_an_envelope() {
+    for dry in [false, true] {
+        let envelope = answered(dry, || panic!("the witness of a defect"));
+        let Some(envelope) = envelope else {
+            panic!("no envelope");
+        };
+        assert_eq!(envelope.status, Status::Failed);
+        assert_eq!(envelope.error_code(), Some(codes::INTERNAL));
+        assert_eq!(envelope.dry_run, dry);
+        assert!(
+            envelope
+                .error_text()
+                .is_some_and(|text| text.contains("the witness of a defect"))
+        );
+        assert_eq!(envelope_status(&envelope), exit_status::FAILED);
+    }
+    assert!(answered(false, || None).is_none());
+}

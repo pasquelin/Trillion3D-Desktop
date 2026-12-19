@@ -394,8 +394,8 @@ pub fn check_targets(
 /// on `echo` says where it starts. A selection that goes on past a failure
 /// ([`Selection::keeps_going`]) runs every step of every pass; another stops at its first
 /// failure, and its analysis and second pass wait for the steps before. A selection that holds
-/// no crate passes, with nothing compiled. One compilation per target and pass: what a message
-/// refuses belongs to the target it was compiled for.
+/// no crate passes, with nothing compiled, and a line on `echo` says it: it never passes for a
+/// check that compiled something. One compilation per target and pass: what a message refuses belongs to the target it was compiled for.
 fn target_check(
     root: &Path,
     selection: Selection,
@@ -409,6 +409,13 @@ fn target_check(
         targets: Vec::new(),
     };
     if report.crates.is_empty() {
+        tool_process::say(
+            echo,
+            &format!(
+                "no crate selected for {}: nothing compiled, nothing checked",
+                targets.join(", ")
+            ),
+        )?;
         return Ok(report);
     }
     require_kit_compilers(targets, &|name| {
@@ -570,7 +577,7 @@ fn read_messages(
     echo: &mut dyn Write,
 ) -> Result<bool> {
     let mut refused = false;
-    for line in lines.lines() {
+    for line in tool_process::output_lines(lines) {
         let line = line.map_err(Error::io(action::READ, CARGO_MESSAGES))?;
         // A line that is not a message (none is expected) has nothing to say.
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -722,6 +729,7 @@ fn selected(members: &[Package], chosen: impl Fn(&Package) -> bool) -> Vec<Strin
 mod tests {
     use super::*;
     use crate::crate_graph::read::ENGINE_DIRECTORY;
+    use crate::crate_graph::test_support::TEST_SUPPORT;
     use crate::rust_text::{INNER_ATTRIBUTE, LINE_COMMENT, Strings};
     use crate::test_support::{TemporaryDirectory, package_manifest};
     use crate::workspace::MANIFEST;
@@ -1294,10 +1302,12 @@ mod tests {
 
     /// The options a condition text asks for: each name after [`OPTION_CONDITION`], but those
     /// inside a parenthesis opened by [`NEGATION`], at any depth (`not(any(feature = …))`
-    /// among them), which must be off, and those inside an [`ALTERNATIVE`] one of whose own
-    /// operands is [`TEST_CONDITION`], at any depth (`any(test, all(feature = …))` among
-    /// them): the first pass, which compiles the tests, compiles that code already, whatever
-    /// the option. Whitespace is left out first.
+    /// among them), which must be off, and [`TEST_SUPPORT`] inside an [`ALTERNATIVE`] one of
+    /// whose own operands is [`TEST_CONDITION`], at any depth (`any(test, all(feature = …))`
+    /// among them): the aids of the tests, which the first pass compiles with the tests and no
+    /// shipped build holds. Any other option there is asked for: the first pass never compiles
+    /// that code in a library with the option on and without the tests. Whitespace is left out
+    /// first.
     fn options_named(condition: &str) -> Vec<String> {
         let condition = without_whitespace(condition);
         let mut options = Vec::new();
@@ -1313,18 +1323,19 @@ mod tests {
                     _ => {}
                 }
             }
+            let name = &condition[at + OPTION_CONDITION.len()..];
+            let Some(name) = name.find('"').map(|end| &name[..end]) else {
+                continue;
+            };
             let met_without_it = open.iter().any(|&index| {
                 let before = &condition[..index];
                 before.ends_with(NEGATION)
-                    || (before.ends_with(ALTERNATIVE)
+                    || (name == TEST_SUPPORT
+                        && before.ends_with(ALTERNATIVE)
                         && holds_operand(&condition[index + 1..], TEST_CONDITION))
             });
-            if met_without_it {
-                continue;
-            }
-            let name = &condition[at + OPTION_CONDITION.len()..];
-            if let Some(end) = name.find('"') {
-                options.push(name[..end].to_owned());
+            if !met_without_it {
+                options.push(name.to_owned());
             }
         }
         options
@@ -1353,26 +1364,106 @@ mod tests {
         false
     }
 
-    /// The inner attributes at the head of `text`, after its comments: those that apply to the
-    /// whole file. An inner attribute further down belongs to a module written inside.
+    /// `text`, a source of Rust, without its comments, each a space: what a comment holds (a
+    /// parenthesis left open, a `;`) is no part of a condition. A string, raw or not, and a
+    /// character between apostrophes are kept whole, whatever they hold.
+    fn without_comments(text: &str) -> String {
+        let mut kept = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(first) = rest.chars().next() {
+            let after_word = kept
+                .chars()
+                .next_back()
+                .is_some_and(|before| before.is_alphanumeric() || before == '_');
+            let length = if rest.starts_with(LINE_COMMENT) {
+                rest = rest.find('\n').map_or("", |end| &rest[end..]);
+                continue;
+            } else if rest.starts_with(BLOCK_COMMENT.0) {
+                rest = &rest[block_comment_length(rest)..];
+                kept.push(' ');
+                continue;
+            } else if let Some(length) = raw_string_length(rest).filter(|_| !after_word) {
+                length
+            } else if first == '"' {
+                let mut strings = Strings::default();
+                rest.char_indices()
+                    .find(|&(_, character)| !strings.holds(character))
+                    .map_or(rest.len(), |(end, _)| end)
+            } else if first == '\'' {
+                character_length(rest)
+            } else {
+                first.len_utf8()
+            };
+            kept.push_str(&rest[..length]);
+            rest = &rest[length..];
+        }
+        kept
+    }
+
+    /// The length of the block comment `text` starts with, those it holds included; the whole
+    /// text when it is not closed.
+    fn block_comment_length(text: &str) -> usize {
+        let (opening, closing) = BLOCK_COMMENT;
+        let mut depth = 0_usize;
+        let mut at = 0;
+        while let Some(rest) = text.get(at..).filter(|rest| !rest.is_empty()) {
+            if rest.starts_with(opening) {
+                depth += 1;
+                at += opening.len();
+            } else if rest.starts_with(closing) {
+                depth -= 1;
+                at += closing.len();
+                if depth == 0 {
+                    return at;
+                }
+            } else {
+                at += rest.chars().next().map_or(1, char::len_utf8);
+            }
+        }
+        text.len()
+    }
+
+    /// The length of the raw string `text` starts with (`r"…"`, `r#"…"#`), if it starts with
+    /// one.
+    fn raw_string_length(text: &str) -> Option<usize> {
+        let after = text.strip_prefix('r')?;
+        let content = after.trim_start_matches('#');
+        let marks = &after[..after.len() - content.len()];
+        let content = content.strip_prefix('"')?;
+        let closing = format!("\"{marks}");
+        let end = content
+            .find(&closing)
+            .map_or(content.len(), |end| end + closing.len());
+        Some(text.len() - content.len() + end)
+    }
+
+    /// The length of the character between apostrophes `text` starts with, or of the lone
+    /// apostrophe of a lifetime.
+    fn character_length(text: &str) -> usize {
+        let mut characters = text.char_indices().skip(1);
+        match (characters.next(), characters.next()) {
+            // An escape: to the apostrophe after the character escaped.
+            (Some((_, '\\')), Some(_)) => characters
+                .find(|&(_, character)| character == '\'')
+                .map_or(text.len(), |(end, _)| end + 1),
+            (Some(_), Some((end, '\''))) => end + 1,
+            _ => 1,
+        }
+    }
+
+    /// The inner attributes at the head of `text`, a source without its comments: those that
+    /// apply to the whole file. An inner attribute further down belongs to a module written
+    /// inside.
     fn head_attributes(text: &str) -> Vec<&str> {
         let mut attributes = Vec::new();
         let mut rest = text.trim_start();
         loop {
-            if rest.starts_with(LINE_COMMENT) {
-                rest = rest.find('\n').map_or("", |end| &rest[end..]);
-            } else if let Some(comment) = rest.strip_prefix(BLOCK_COMMENT.0) {
-                rest = comment
-                    .find(BLOCK_COMMENT.1)
-                    .map_or("", |end| &comment[end + BLOCK_COMMENT.1.len()..]);
-            } else if rest.starts_with(INNER_ATTRIBUTE) {
-                let end = attribute_end(rest);
-                attributes.push(&rest[..end]);
-                rest = &rest[end..];
-            } else {
+            if !rest.starts_with(INNER_ATTRIBUTE) {
                 break;
             }
-            rest = rest.trim_start();
+            let end = attribute_end(rest);
+            attributes.push(&rest[..end]);
+            rest = rest[end..].trim_start();
         }
         attributes
     }
@@ -1425,7 +1516,8 @@ mod tests {
     }
 
     /// The options that gate the module of the Rust file `relative` (to its crate's folder),
-    /// whose text is `text`, among `texts`, the files of its crate: the conditions of the inner
+    /// whose text is `text`, among `texts`, the files of its crate, all without their comments
+    /// ([`without_comments`]): the conditions of the inner
     /// attributes at the head of the file, and those written before each declaration
     /// `mod <name>` of its module or of a module that holds it, back to the end of the item
     /// before. A condition elsewhere in a file is not read.
@@ -1513,7 +1605,9 @@ mod tests {
                 guard.files_read += 1;
                 texts.push(text);
             }
-            for (path, text) in sources.iter().zip(&texts) {
+            // The marks are sought in the comments too; the conditions are not.
+            let code: Vec<String> = texts.iter().map(|text| without_comments(text)).collect();
+            for ((path, text), own_code) in sources.iter().zip(&texts).zip(&code) {
                 let bare = without_whitespace(text);
                 if !APPLE_MOBILE_MARKS.iter().any(|mark| bare.contains(mark)) {
                     continue;
@@ -1523,7 +1617,7 @@ mod tests {
                     continue;
                 };
                 let relative = path.strip_prefix(folder).unwrap_or(path);
-                for option in gating_options(relative, text, &texts) {
+                for option in gating_options(relative, own_code, &code) {
                     if !listing.options.contains(&option.as_str()) {
                         guard
                             .behind_options
@@ -1699,8 +1793,10 @@ mod tests {
     /// after an attribute whose string holds `]`, and so does the condition of a module that
     /// holds it; an option under `not(…)`, at any depth, must be off and gates nothing; nor does
     /// an option under an `any(…)` that holds `test` among its own operands, at any depth, in a
-    /// module's condition or a file's: the first pass compiles that code with the tests; under
-    /// `all(test, …)`, or an `any(…)` whose operand only starts with `test`, it still gates; an
+    /// module's condition or a file's, when it is the option of the aids of the tests: no shipped
+    /// build holds that code; any other option gates there too, and under `all(test, …)`, or an
+    /// `any(…)` whose operand only starts with `test`; a comment holds no condition, whatever
+    /// it leaves open, between a condition and its module or before it; an
     /// inner condition of a module written inside a file gates that module, not the file; the
     /// condition of `mod big_sink` says nothing of `mod sink`.
     #[test]
@@ -1723,7 +1819,8 @@ mod tests {
             "mod inner {{\n    #![cfg(feature = \"phone\")]\n    pub fn inner() {{}}\n}}\n{phone}"
         );
         let either = format!("#![cfg(any(feature = \"desk\", test))]\n{phone}");
-        let crates: [(&str, &[(&str, &str)]); 9] = [
+        let aided = format!("#![cfg(any(feature = \"test-support\", test))]\n{phone}");
+        let crates: [(&str, &[(&str, &str)]); 12] = [
             (
                 "documented",
                 &[("lib.rs", "mod phone;\n"), ("phone.rs", &documented)],
@@ -1767,6 +1864,30 @@ mod tests {
                 "either",
                 &[("lib.rs", "mod phone;\n"), ("phone.rs", &either)],
             ),
+            ("aided", &[("lib.rs", "mod phone;\n"), ("phone.rs", &aided)]),
+            (
+                "aided_module",
+                &[
+                    (
+                        "lib.rs",
+                        "#[cfg(any(test, all(feature = \"test-support\", debug_assertions)))]\n\
+                         mod phone;\n",
+                    ),
+                    ("phone.rs", phone),
+                ],
+            ),
+            (
+                "commented",
+                &[
+                    (
+                        "lib.rs",
+                        "// As any(test, or not( leaves it open.\n\
+                         #[cfg(feature = \"phone\")] // Here; and there.\n\
+                         /* not(/* nested */ */\nmod phone;\n",
+                    ),
+                    ("phone.rs", phone),
+                ],
+            ),
             (
                 "joined",
                 &[
@@ -1792,7 +1913,10 @@ mod tests {
         for (name, files) in crates {
             directory.write(
                 &format!("{ENGINE_DIRECTORY}/{name}/Cargo.toml"),
-                &package_manifest(name, "[features]\nphone = []\ndesk = []\n"),
+                &package_manifest(
+                    name,
+                    "[features]\nphone = []\ndesk = []\ntest-support = []\n",
+                ),
             );
             for (file, text) in files {
                 directory.write(&format!("{ENGINE_DIRECTORY}/{name}/src/{file}"), text);
@@ -1805,14 +1929,51 @@ mod tests {
         assert_eq!(
             behind,
             [
+                "crates/commented/src/phone.rs: phone",
                 "crates/documented/src/phone.rs: phone",
+                "crates/either/src/phone.rs: desk",
                 "crates/headed/src/phone.rs: phone",
                 "crates/joined/src/phone.rs: phone",
-                "crates/nested/src/outer/inner.rs: phone"
+                "crates/nested/src/outer/inner.rs: phone",
+                "crates/tested/src/phone.rs: phone",
             ]
         );
         assert!(guard.unlisted.is_empty(), "{guard:?}");
         assert!(guard.unmarked.is_empty(), "{guard:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_source_loses_its_comments_and_nothing_else() {
+        for (text, kept) in [
+            ("a // b\nc", "a \nc"),
+            ("a /* b /* c */ d */ e", "a   e"),
+            ("\"// not\" // one", "\"// not\" "),
+            ("r#\"a\" // \"# // b", "r#\"a\" // \"# "),
+            ("'\"' // a", "'\"' "),
+            ("'\\'' // a", "'\\'' "),
+            ("&'a str // b", "&'a str "),
+            ("for\"/*\" /* a", "for\"/*\"  "),
+            ("é // à\né", "é \né"),
+        ] {
+            assert_eq!(without_comments(text), kept, "{text}");
+        }
+    }
+
+    /// A selection that holds no crate compiles nothing, and says it.
+    #[test]
+    fn a_selection_without_a_crate_is_said() -> Result<()> {
+        let mut said = Vec::new();
+        let report = target_check(
+            Path::new("root"),
+            Selection::Web,
+            Vec::new(),
+            &[],
+            &mut said,
+        )?;
+        assert!(report.crates.is_empty() && report.targets.is_empty());
+        let said = String::from_utf8_lossy(&said);
+        assert!(said.contains("no crate selected for wasm32"), "{said}");
         Ok(())
     }
 

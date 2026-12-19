@@ -118,9 +118,10 @@ seal_failure=""
 seal_skipped=""
 
 # The file of `mktemp` where the seal keeps what it says, while it runs; removed when the script
-# ends, however it ends.
+# ends, however it ends: a signal that comes while it is removed, a second Ctrl-C among them, is
+# ignored, by the script and by `rm`, which takes this from it.
 seal_said=""
-trap '[ -z "$seal_said" ] || rm -f "$seal_said"' EXIT
+trap 'trap "" HUP INT TERM; [ -z "$seal_said" ] || rm -f "$seal_said"' EXIT
 
 # The measures `build-time-tool` runs, one trial each, as the argument `mode` of
 # `dev.build_time.measure` names them. Their results are not measures.
@@ -145,9 +146,10 @@ cargo_deny_install_command() {
     printf 'cargo install cargo-deny --version %s --locked\n' "${version:-<see $pinned_in>}"
 }
 
-# Fails, saying how to install it, when cargo-deny is missing.
+# Fails, saying how to install it, when cargo-deny is missing. Cargo itself is asked: it also looks
+# for its commands in its own folder of programs, which the PATH may not hold.
 require_cargo_deny() {
-    if ! command -v cargo-deny >/dev/null 2>&1; then
+    if ! cargo deny --version >/dev/null 2>&1; then
         printf 'cargo-deny is missing. Install the pinned version: %s\n' \
             "$(cargo_deny_install_command)" >&2
         return 1
@@ -213,6 +215,20 @@ settings_no_default() {
         && cargo xtask call dev.bare_graph.check --arg package t3dd_settings \
             --arg refused toml_edit --arg refused toml_parser
 }
+
+# Builds the workspace in the release profile, then links the bench targets of its crates, which no
+# other step builds: the lints only read them. Cargo refuses a pattern of benches that names none,
+# so its own list of the targets says whether there is one. In a shell of its own: the two variables
+# of the seal are left out of it alone.
+release() (
+    unset T3DD_GPU_SHADER_TRUST_KEY T3DD_TEST_SHADERS
+    cargo build --workspace --release || return 1
+    metadata="$(cargo metadata --no-deps --format-version 1)" || return 1
+    case "$metadata" in
+        *'"kind":["bench"]'*) cargo build --workspace --release --bench '*' ;;
+        *) printf 'release: no crate of the workspace has a bench target to link\n' ;;
+    esac
+)
 
 # Runs the ignored test of the package `$1` whose whole path is `$2`, alone, and fails
 # unless it ran (`dev.ignored_test.run`): a test renamed would otherwise leave its step
@@ -287,14 +303,24 @@ frame_realtime_mark='#[ignore'
 
 # Runs each test of `frame_realtime_tests` alone, all of them even when one fails, and fails
 # at the end if one failed or did not run. First, the list must count as many tests as the
-# sources of t3dd_frame carry marks: a test marked and left out of the list would run nowhere.
+# sources of t3dd_frame carry marks, then hold the very names Cargo lists as left out of a plain
+# run, each once: a test marked and left out of the list, or written twice in it, would leave one
+# that runs nowhere.
 frame_realtime() {
-    local test failed="" listed marked
+    local test failed="" listed marked names written
     listed=$(($(printf '%s\n' "$frame_realtime_tests" | wc -l)))
     marked=$(($(grep -rF "$frame_realtime_mark" crates/t3dd_frame | wc -l)))
     if [ "$listed" -ne "$marked" ]; then
         printf 'frame_realtime_tests lists %s tests, the sources of t3dd_frame mark %s\n' \
             "$listed" "$marked" >&2
+        return 1
+    fi
+    names="$(cargo test --package t3dd_frame --all-targets -- --ignored --list)" || return 1
+    names="$(printf '%s\n' "$names" | sed -n 's/: test$//p' | LC_ALL=C sort)"
+    written="$(printf '%s\n' "$frame_realtime_tests" | LC_ALL=C sort)"
+    if [ "$names" != "$written" ]; then
+        printf 'frame_realtime_tests does not list the tests t3dd_frame marks. Listed:\n%s\nMarked:\n%s\n' \
+            "$written" "$names" >&2
         return 1
     fi
     for test in $frame_realtime_tests; do
@@ -395,11 +421,17 @@ needs_seal() {
 # point 10).
 seal_test_shaders() {
     local status exports
-    seal_said="$(mktemp "${system_temporary%/}/t3dd-seal.XXXXXX")" || {
+    # A signal between the making of the file and the writing of its name would leave it behind:
+    # ignored for that moment.
+    trap '' HUP INT TERM
+    seal_said="$(mktemp "${system_temporary%/}/t3dd-seal.XXXXXX")"
+    status=$?
+    trap - HUP INT TERM
+    if [ "$status" -ne 0 ]; then
         seal_said=""
         seal_failure="no temporary file for what the seal says"
         return 1
-    }
+    fi
     # Its output is captured through the descriptor 3; its error stream goes through `tee`, shown
     # and kept; `pipefail` gives the status of the call, not that of `tee`, which ends before the
     # capture does, so that the file is whole when it is read.
@@ -574,8 +606,9 @@ step() {
             description="the conformance suite and the tests on the card of the realization of Metal, under the validation of Metal (MTL_DEBUG_LAYER=1); skipped by each test on a machine without an adapter at the floor"
             set -- env MTL_DEBUG_LAYER=1 cargo test -p t3dd_gpu_metal ;;
         release)
-            description="the release profile compiles, without the key of development of the test shaders"
-            set -- env -u T3DD_GPU_SHADER_TRUST_KEY -u T3DD_TEST_SHADERS cargo build --workspace --release ;;
+            description="the release profile compiles, the bench targets of the crates linked too, without the key of development of the test shaders"
+            shown="env -u T3DD_GPU_SHADER_TRUST_KEY -u T3DD_TEST_SHADERS cargo build --workspace --release; then the same with --bench '*' when a crate has a bench target"
+            set -- release ;;
         shipped-build)
             # The proof that the aids of the tests stay out of what is shipped, each program
             # analysed alone in the release profile, in a build directory of its own
@@ -606,7 +639,7 @@ step() {
             set -- profiler_capture ;;
         frame-realtime)
             description="the tests of the conductor that bound a duration of real time, each alone (a machine at rest)"
-            shown="the list of tests counted against the marks of the sources, then cargo xtask call dev.ignored_test.run of t3dd_frame (--test l2_conductor), for each of: $(printf '%s' "$frame_realtime_tests" | tr '\n' ' ')"
+            shown="the list of tests compared with the marks of the sources and with the names cargo test --package t3dd_frame --all-targets -- --ignored --list gives, then cargo xtask call dev.ignored_test.run of t3dd_frame (--test l2_conductor), for each of: $(printf '%s' "$frame_realtime_tests" | tr '\n' ' ')"
             set -- frame_realtime ;;
         bench)
             description="the projects of bench/, outside the workspace: format, lints of their manifests, lock, lints, tests, licences"

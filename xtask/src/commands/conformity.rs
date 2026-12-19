@@ -392,6 +392,24 @@ mod tests {
         Ok(())
     }
 
+    /// The temporary file a generator killed at the wrong time leaves is ignored by git, so that
+    /// it is never committed.
+    #[test]
+    fn a_temporary_file_left_is_ignored_by_git() -> Result<()> {
+        let root = bench_runner::test_support::repository_root();
+        let map = std::path::Path::new(conformity_check::crate_map::CRATE_MAP);
+        let left = map.with_extension(TEMPORARY_EXTENSION);
+        // `git check-ignore` fails when the path is not ignored.
+        crate::process::capture(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["check-ignore", "--no-index"])
+                .arg(left),
+        )
+        .map(|_| ())
+    }
+
     /// A check that stopped on a defect of the tool is a failure of the tool, not a fault of
     /// the repository (review of LT4, zone D, F2).
     #[test]

@@ -755,6 +755,20 @@ fn quiet_output(command: &mut Command) -> Option<std::process::Output> {
         .ok()
 }
 
+/// The lines of `output`, each as it comes, without its end: what a command writes may hold
+/// bytes that are no text (the name of a file, the output of a test), which are read as the
+/// mark of an unknown character, never a failure to read.
+pub fn output_lines(
+    output: impl std::io::BufRead,
+) -> impl Iterator<Item = std::io::Result<String>> {
+    output.split(b'\n').map(|line| {
+        line.map(|line| {
+            let line = line.strip_suffix(b"\r").unwrap_or(&line);
+            String::from_utf8_lossy(line).into_owned()
+        })
+    })
+}
+
 /// The error for a command that could not be started. The name of the program is only
 /// written out when the error happens.
 pub fn spawn_error(command: &Command) -> impl FnOnce(std::io::Error) -> Error + '_ {
