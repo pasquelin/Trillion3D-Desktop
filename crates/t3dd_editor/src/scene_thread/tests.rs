@@ -62,13 +62,18 @@ fn given(jobs: Vec<Job>) -> (SceneThread, Sender<()>) {
     (thread, release)
 }
 
-/// Releases the thread, and gives it an opening once it ended: it comes back.
-fn found_gone(thread: &mut SceneThread, release: &Sender<()>) {
+/// Releases the thread and waits for its end, which nothing has found yet.
+fn ended(thread: &SceneThread, release: &Sender<()>) {
     assert!(release.send(()).is_ok());
     assert!(until(|| thread
         .files
         .as_ref()
         .is_some_and(SceneFiles::ended)));
+}
+
+/// Releases the thread, and gives it an opening once it ended: it comes back.
+fn found_gone(thread: &mut SceneThread, release: &Sender<()>) {
+    ended(thread, release);
     let start = || -> std::io::Result<SceneFiles> { panic!("no thread is started") };
     assert!(matches!(
         thread.give(opening(None, false), start),
@@ -199,14 +204,14 @@ fn an_opening_lost_with_its_thread_is_answered_refused() {
 }
 
 /// A saving asked by a command the last boundary of the close plays, an opening asked with it: the
-/// saving is on the disk once the thread is let go, on a thread never started, and on one found
-/// gone. The fault: the window went with the saving asked and given to no thread.
+/// saving is on the disk once the thread is let go, on a thread never started, and on one that
+/// ended on a panic. The fault: the window went with the saving asked and given to no thread.
 #[test]
 fn a_saving_asked_as_the_editor_closes_is_written() {
     let folder = HostTestFolder::new(None);
-    let (mut gone, release) = given(vec![opening(None, false)]);
-    found_gone(&mut gone, &release);
-    // Not known gone yet: the first saving given comes back from it.
+    let (gone, release) = given(vec![opening(None, false)]);
+    // Not found gone yet: the saving given comes back from it.
+    ended(&gone, &release);
     for (name, mut thread) in [("Hall", SceneThread::default()), ("Attic", gone)] {
         let path = folder.project().join(format!("{name}.scene.toml"));
         let (mut host, mut session) = crate::test_kit::opened(0);
