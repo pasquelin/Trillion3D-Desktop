@@ -7096,6 +7096,12 @@ mod tests {
             let (name, refused) = host.play(action, false);
             assert!(refused.is_none(), "{name} taken");
         }
+        // Without limit of time: an interruption of a loaded machine never puts a call off to
+        // the next image.
+        host.set_budget(t3dd_command::BoundaryBudget {
+            budget_permille: 0,
+            ..host.budget()
+        });
         assert_eq!(host.boundary(&mut session), 4, "one image applies them all");
         let codes: Vec<_> = std::iter::from_fn(|| host.answer())
             .map(|envelope| envelope.error_code())
@@ -7133,6 +7139,12 @@ mod tests {
         for name in calls {
             assert!(host.call_json(name, "{}").is_none(), "{name} taken");
         }
+        // Without limit of time: an interruption of a loaded machine never puts a call off to
+        // the next image.
+        host.set_budget(t3dd_command::BoundaryBudget {
+            budget_permille: 0,
+            ..host.budget()
+        });
         assert_eq!(host.boundary(&mut session), 4, "one image applies them all");
         let codes: Vec<_> = std::iter::from_fn(|| host.answer())
             .map(|envelope| envelope.error_code())

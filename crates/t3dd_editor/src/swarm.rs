@@ -477,6 +477,9 @@ type Reading = (
     &'static Identity,
 );
 
+/// The worlds made so far: the rank the next one is given ([`Swarm::birth`]).
+static BIRTHS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The world of the scene: its entities, the walks it runs at each step, and the count of its
 /// steps.
 pub(crate) struct Swarm {
@@ -514,6 +517,9 @@ pub(crate) struct Swarm {
     changes: u64,
     /// The names given, counted: what lists the entities by their names reads them again.
     renames: u64,
+    /// The rank of this world among those the editor made: a world made again is told apart from
+    /// the one before, whatever it holds and however it was edited.
+    birth: u64,
     /// The direction of the sun last sought (none: to seek again, after an edit of a sun).
     sun: Option<Option<Vec3>>,
     /// For the tests: the walks that sought the sun.
@@ -625,6 +631,7 @@ impl Swarm {
                 anchor: RateAnchor::at_birth(Rate::whole(rate_hz)),
                 steps: 0,
                 changes: 0,
+                birth: BIRTHS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 renames: 0,
                 sun: None,
                 #[cfg(test)]
@@ -992,6 +999,12 @@ impl Swarm {
     /// The names given since the world was made.
     pub(crate) fn renames(&self) -> u64 {
         self.renames
+    }
+
+    /// The rank of this world among those the editor made: another world, made again, has
+    /// another, whatever it holds.
+    pub(crate) fn birth(&self) -> u64 {
+        self.birth
     }
 
     /// Makes an entity of `values`, at once; its handle.

@@ -16,6 +16,8 @@
 //! `scene.reload`, docs/design/scene.md, lots L6 and L7): the editor then calls them.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 
@@ -667,12 +669,25 @@ pub(crate) enum Answer {
 }
 
 /// The thread that reads and writes the files of the scenes, off the images, one job after the
-/// other in the order asked; `wake` wakes the loop of the window at each answer. It ends once
-/// what it was given is done, when this is let go: a saving asked is never cut.
+/// other in the order asked; `wake` wakes the loop of the window at each answer. When this is let
+/// go, it does the savings it was given, then ends: a saving asked is never cut; an opening that
+/// is not begun yet is given up, since no window reads its answer.
 pub(crate) struct SceneFiles {
     jobs: Option<Sender<Job>>,
     answers: Receiver<Answer>,
     thread: Option<JoinHandle<()>>,
+    /// What the thread and the window share: whether the window let go of it, and the savings
+    /// given and not yet written.
+    shared: Arc<FilesShared>,
+}
+
+/// What the thread of the files and the window share.
+#[derive(Debug, Default)]
+struct FilesShared {
+    /// Raised when the window lets go of the thread: an opening not begun is given up.
+    closing: AtomicBool,
+    /// The savings given to the thread and not yet written: the close waits for them alone.
+    savings: AtomicUsize,
 }
 
 impl SceneFiles {
@@ -680,33 +695,56 @@ impl SceneFiles {
     pub(crate) fn start(wake: impl Fn() + Send + 'static) -> std::io::Result<Self> {
         let (jobs, taken) = channel::<Job>();
         let (answer, answers) = channel::<Answer>();
+        let shared = Arc::new(FilesShared::default());
+        let ends = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
             .name(SCENE_FILES_THREAD.to_owned())
             .spawn(move || {
                 let mut keeper = SceneKeeper::new();
                 while let Ok(job) = taken.recv() {
+                    let saving = matches!(job, Job::Save { .. });
+                    // The window gone: an opening is read by nobody, a saving still reaches the disk.
+                    if !saving && ends.closing.load(Ordering::SeqCst) {
+                        continue;
+                    }
                     let answered = match keeper.as_mut() {
                         Ok(keeper) => run(keeper, job),
                         Err(why) => refused(job, why.clone()),
                     };
-                    if answer.send(answered).is_err() {
-                        return;
+                    if saving {
+                        ends.savings.fetch_sub(1, Ordering::SeqCst);
                     }
-                    wake();
+                    // A window gone reads no answer: the savings after it are written all the same.
+                    if answer.send(answered).is_ok() {
+                        wake();
+                    }
                 }
             })?;
         Ok(Self {
             jobs: Some(jobs),
             answers,
             thread: Some(thread),
+            shared,
         })
     }
 
-    /// Gives `job` to the thread; whether it took it.
-    pub(crate) fn give(&self, job: Job) -> bool {
-        self.jobs
-            .as_ref()
-            .is_some_and(|jobs| jobs.send(job).is_ok())
+    /// Gives `job` to the thread; given back when the thread is gone (a panic), so that it may
+    /// be given to another.
+    pub(crate) fn give(&self, job: Job) -> Result<(), Box<Job>> {
+        let Some(jobs) = self.jobs.as_ref() else {
+            return Err(Box::new(job));
+        };
+        let saving = matches!(job, Job::Save { .. });
+        // Counted before it is given: the thread counts it down once written.
+        if saving {
+            self.shared.savings.fetch_add(1, Ordering::SeqCst);
+        }
+        jobs.send(job).map_err(|refused| {
+            if saving {
+                self.shared.savings.fetch_sub(1, Ordering::SeqCst);
+            }
+            Box::new(refused.0)
+        })
     }
 
     /// An answer of the thread, if one came.
@@ -716,11 +754,16 @@ impl SceneFiles {
 }
 
 impl Drop for SceneFiles {
-    /// The thread finishes what it was given, then ends; it is joined: a saving under way when
-    /// the editor closes reaches the disk.
+    /// The thread writes the savings it was given, gives up the openings not begun, then ends.
+    /// It is joined while a saving waits or is under way, so that it reaches the disk; else it is
+    /// let go: a reading of a large scene under way never holds the close.
     fn drop(&mut self) {
+        self.shared.closing.store(true, Ordering::SeqCst);
         self.jobs = None;
-        if let Some(thread) = self.thread.take() {
+        let thread = self.thread.take();
+        if self.shared.savings.load(Ordering::SeqCst) > 0
+            && let Some(thread) = thread
+        {
             let _ = thread.join();
         }
     }

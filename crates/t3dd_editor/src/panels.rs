@@ -3175,10 +3175,12 @@ pub(crate) struct TreeRows {
     walked: Option<TreeWalk>,
 }
 
-/// What a walk of the world for the words of a search read: the entities of the world (a world
-/// made again holds others), its edits and the names given then, and the rows of the tree in view.
+/// What a walk of the world for the words of a search read: which world it was (a world made
+/// again holds others, even as many under the same counts), its entities, its edits and the names
+/// given then, and the rows of the tree in view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TreeWalk {
+    birth: u64,
     entities: u64,
     changes: u64,
     renames: u64,
@@ -3322,6 +3324,7 @@ fn read_tree(
     let walk = |swarm: &swarm::Swarm, count: usize| {
         let seen = tree.in_view(look, list, count);
         TreeWalk {
+            birth: swarm.birth(),
             entities: swarm.entities(),
             changes: swarm.changes(),
             renames: swarm.renames(),
@@ -6889,6 +6892,52 @@ mod tests {
         };
         assert_eq!((folded.count(), rows.read().count()), (1, 0));
         assert_eq!(folded.row(0).branch, Some(false));
+    }
+
+    /// A world made again with as many entities, made in the same order, and neither edited nor
+    /// renamed: a search under way reads it again. Fault caught: the walk was known by the counts
+    /// of the world alone, and the rows of the world before stayed.
+    #[test]
+    fn a_world_made_again_with_as_many_entities_is_read_again_by_a_search() {
+        let (_host, mut session) = crate::test_kit::opened(crate::swarm::BASE_ENTITIES);
+        let look = crate::test_kit::look(1.0);
+        let list = Rect::new(0, 0, 444, 10 * look.control);
+        let tree = ScrolledTree::default();
+        let mut rows = TreeRows::new();
+        let boxes = session.swarm.swarm();
+        let world =
+            |values: &[swarm::EntityValues]| match swarm::Swarm::carrying(values, boxes, None) {
+                Ok((world, _)) => world,
+                Err(error) => panic!("a world: {error}"),
+            };
+        session
+            .editor
+            .kept_mut(crate::command::Writ::for_tests())
+            .filters[1]
+            .push_str("Box");
+        let mut values = swarm::EntityValues::example();
+        session.swarm = world(&values);
+        if let Err(error) = read_tree(&mut session, &mut rows, (&look, &tree), list) {
+            panic!("the tree: {error}");
+        }
+        let Some((_, entity)) = rows.read().next() else {
+            panic!("a row found");
+        };
+        let Some(before) = rows.shown(entity) else {
+            panic!("its row read");
+        };
+        for one in &mut values {
+            one.visibility.shown = !one.visibility.shown;
+        }
+        session.swarm = world(&values);
+        if let Err(error) = read_tree(&mut session, &mut rows, (&look, &tree), list) {
+            panic!("the tree: {error}");
+        }
+        assert_eq!(
+            rows.shown(entity),
+            Some(!before),
+            "the rows of the world before"
+        );
     }
 
     #[test]
