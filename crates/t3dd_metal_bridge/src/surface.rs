@@ -752,11 +752,11 @@ impl LinkDelegate {
     /// One update of the link (§3.20, the delegate): in a pool of its own (P181), the flag
     /// "finished" read (raised: nothing more); the image and its two times put in the sink, where
     /// they replace an update not taken, whose image is let go here, in the pool, and counted;
-    /// the deposit counted; then the thread of presentation woken (§3.20). No allocation (the place of the sink is
-    /// reserved at its making), no lock (`force_push` is compare-and-swaps, read in the source of
-    /// `crossbeam-queue` 0.3.14, not a contract; `unpark` is an atomic swap, and a signal of a
-    /// semaphore when the thread sleeps: read in the source of the standard library, not a
-    /// contract), no wait, no touch of the table, no code of the caller.
+    /// the deposit counted; then the thread of presentation woken (§3.20). No allocation (the
+    /// place of the sink is reserved at its making), no lock (`force_push` is compare-and-swaps,
+    /// read in the source of `crossbeam-queue` 0.3.14, not a contract; `unpark` is an atomic swap,
+    /// and a signal of a semaphore when the thread sleeps: read in the source of the standard
+    /// library, not a contract), no wait, no touch of the table, no code of the caller.
     fn deliver(&self, link: &CAMetalDisplayLink, update: &CAMetalDisplayLinkUpdate) {
         crate::autorelease::per_call(|| {
             let ivars = self.ivars();

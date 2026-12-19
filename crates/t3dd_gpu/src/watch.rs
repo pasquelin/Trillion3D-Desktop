@@ -1064,7 +1064,8 @@ impl GpuDevice {
     /// service point calls when requests wait only for the card, so that the next service point
     /// comes when the card moves, and never in a loop before. Each value armed wakes the
     /// watcher as `arm_submitted` does. Returns whether a value was armed: none when the card
-    /// reached every value submitted. Off the frame.
+    /// reached every value submitted. Off the frame, but in the rare case `arm_or_ask_service`
+    /// says.
     pub(crate) fn arm_service_on_submitted(&self) -> bool {
         let shared = &self.watch.shared;
         let mut armed = false;
@@ -1084,7 +1085,8 @@ impl GpuDevice {
 
     /// Arms the service on the values submitted, or asks it at once when the card reached every
     /// one: what a path calls whose request waits for the card and may find nothing in flight
-    /// to wait for. Off the frame.
+    /// to wait for. Off the frame, but in one rare case: a list of the image thrown away while a
+    /// ring of reading back given back waits (`serve_after_list`).
     pub(crate) fn arm_or_ask_service(&self) {
         if !self.arm_service_on_submitted() {
             self.objects.ask_service();
