@@ -16,17 +16,22 @@ use crate::record::{Script, ScriptRun};
 /// A line that writes a script to a path: `persist`, under confirmation for the replay.
 const WRITE_LINE: &str = r#"{"call":"session.export_script","args":{"path":"project:replayed.jsonl"},"track":0,"tick":0}"#;
 
-/// The replay of `lines`, `persist` under confirmation: a line that writes waits for a person.
-fn paused_replay(run: u32, lines: &[&str]) -> Result<ScriptRun, CommandError> {
-    let mut text = String::from("{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n");
+/// The replay of `lines` under `grants`, driven by its host.
+fn replay_of(run: u32, lines: &[&str], grants: Grants) -> Result<ScriptRun, CommandError> {
+    let mut text = format!("{SCRIPT_HEADER}\n");
     for line in lines {
         text.push_str(line);
         text.push('\n');
     }
+    Ok(ScriptRun::new(Script::parse(&text)?, run, grants, true))
+}
+
+/// The replay of `lines`, `persist` under confirmation: a line that writes waits for a person.
+fn paused_replay(run: u32, lines: &[&str]) -> Result<ScriptRun, CommandError> {
     let grants = Grants::NONE
         .grant(Effect::Observe)
         .under_confirmation(Effect::Persist);
-    Ok(ScriptRun::new(Script::parse(&text)?, run, grants, true))
+    replay_of(run, lines, grants)
 }
 
 /// A registry whose jobs a runner takes, and the source of the person.
@@ -154,9 +159,8 @@ const EVENT_WAIT_LINE: &str = r#"{"call":"event.read","args":{"topics":["job.fin
 #[test]
 fn an_approved_line_that_waits_for_an_event_ends_its_replay() -> Outcome {
     let (registry, mut person) = person_and_registry()?;
-    let text = format!("{SCRIPT_HEADER}\n{EVENT_WAIT_LINE}\n");
     let grants = Grants::NONE.under_confirmation(Effect::Observe);
-    let mut run = ScriptRun::new(Script::parse(&text)?, 1, grants, true);
+    let mut run = replay_of(1, &[EVENT_WAIT_LINE], grants)?;
     let _ = run.submit_due(&registry, TickIndex(0));
     let (token, _) = run.waits_for_person().ok_or("the replay waits")?;
     approve(&registry, &mut person, token)?;

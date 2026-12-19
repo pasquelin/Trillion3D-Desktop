@@ -64,6 +64,9 @@ fn a_replay_applies_each_line_at_its_recorded_step() -> Outcome {
 /// Fixed (test): the steps the main track played before the replay, past those of the other.
 const MAIN_AHEAD: u64 = 64;
 
+/// Fixed (test): the steps the main track plays for each step of the other track.
+const OTHER_PACE: usize = 2;
+
 #[test]
 fn a_line_of_another_track_takes_the_next_step_of_its_track() -> Outcome {
     let registry = registry()?;
@@ -81,14 +84,17 @@ fn a_line_of_another_track_takes_the_next_step_of_its_track() -> Outcome {
     let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
     // The main track paces the script: the line is given at its step of the main track, and
-    // carries no date, never one counted on the steps of the main track.
+    // carries no date, neither one counted on the steps of the main track nor one counted on
+    // those of its own track, which runs slower (one step every `OTHER_PACE` rounds).
     let other_start = other.tick;
     let mut answers = KeptAnswers::default();
     let mut report = None;
-    for _ in 0..ROUNDS {
+    for round in 0..ROUNDS {
         runner.run_once(&registry);
         main.step(&registry);
-        other.step(&registry);
+        if round % OTHER_PACE == 0 {
+            other.step(&registry);
+        }
         if let Some(envelope) = answers.take_final(&registry, pending.invocation) {
             report = Some(envelope);
             break;
@@ -104,8 +110,8 @@ fn a_line_of_another_track_takes_the_next_step_of_its_track() -> Outcome {
         return Err(format!("one line: {report:?}").into());
     };
     assert!(
-        applied <= other_start + MOVE_AT + 1,
-        "dated on the steps of the main track: {applied}, {report:?}"
+        applied < other_start + MOVE_AT,
+        "dated on the steps of a track: {applied}, {report:?}"
     );
     Ok(())
 }

@@ -1605,9 +1605,10 @@ impl ScriptRun {
                     // At its recorded steps, a line of the main track is dated at its step
                     // (docs/design/commandes.md §3.8.3, §3.16): a game action aims there
                     // whatever the step the track plays when it is given. The main track paces
-                    // the script, and an exported script counts its steps from one first step
-                    // for every track: a line of another track carries no date, and takes the
-                    // next step of its own track. As soon as possible, a line has no step.
+                    // the script: a line of another track carries no date, given at its step of
+                    // the main track, and takes the next step of its own track. When its track
+                    // runs at another pace than the main track, the steps that separated its
+                    // lines are not kept. As soon as possible, a line has no step.
                     if !self.asap
                         && track == TrackId::MAIN
                         && let Some(at) = call.tick
