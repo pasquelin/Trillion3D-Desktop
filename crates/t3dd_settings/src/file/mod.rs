@@ -37,6 +37,7 @@ mod toml_text;
 
 use core::cell::{Cell, OnceCell};
 use core::fmt;
+use std::borrow::Cow;
 
 use t3dd_base::ErrorCode;
 use t3dd_command::{StorageError, StoragePath, StorageRoot};
@@ -378,17 +379,17 @@ fn without_byte_order_mark(text: &str) -> &str {
 /// only when the text cannot be read (past its size, not UTF-8, its syntax wrong), so that
 /// such a file is never written over; by its bytes, without parsing it.
 fn newer_format_in(text: &[u8]) -> bool {
-    root_format(text).is_some_and(|format| check_format(format) == FormatCheck::TooNew)
+    root_format(text).is_some_and(|format| check_format(&format) == FormatCheck::TooNew)
 }
 
 /// The text of the key `format` at the root of `text`, a JSON object or a TOML file: the
 /// first one written there.
-fn root_format(text: &[u8]) -> Option<&str> {
+fn root_format(text: &[u8]) -> Option<Cow<'_, str>> {
     let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
     if text.trim_ascii_start().starts_with(b"{") {
         json_root_format(text)
     } else {
-        toml_root_format(text)
+        toml_root_format(text).map(Cow::Borrowed)
     }
 }
 
@@ -403,12 +404,67 @@ fn quoted_at(rest: &[u8]) -> Option<&str> {
     core::str::from_utf8(rest.get(..end)?).ok()
 }
 
+/// The text of the JSON string whose bytes between its quotes are `raw`, its escapes read
+/// (`\u0066` is `f`); `None` for an escape that is no character. Borrowed when it has none.
+fn json_unescaped(raw: &[u8]) -> Option<Cow<'_, str>> {
+    let text = core::str::from_utf8(raw).ok()?;
+    if !text.contains('\\') {
+        return Some(Cow::Borrowed(text));
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(character) = chars.next() {
+        if character != '\\' {
+            out.push(character);
+            continue;
+        }
+        let decoded = match chars.next()? {
+            'u' => {
+                let first = hex_unit(&mut chars)?;
+                match char::decode_utf16([first]).next()? {
+                    Ok(decoded) => decoded,
+                    // A surrogate: its pair follows, as a second escape.
+                    Err(_) => {
+                        if chars.next()? != '\\' || chars.next()? != 'u' {
+                            return None;
+                        }
+                        let second = hex_unit(&mut chars)?;
+                        char::decode_utf16([first, second]).next()?.ok()?
+                    }
+                }
+            }
+            'b' => '\u{8}',
+            'f' => '\u{c}',
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            other => other,
+        };
+        out.push(decoded);
+    }
+    Some(Cow::Owned(out))
+}
+
+/// The unit of UTF-16 the next hexadecimal digits of an escape `\uXXXX` write.
+fn hex_unit(chars: &mut core::str::Chars<'_>) -> Option<u16> {
+    let rest = chars.as_str();
+    let digits = rest.get(..JSON_ESCAPE_HEX_DIGITS)?;
+    *chars = rest.get(JSON_ESCAPE_HEX_DIGITS..)?.chars();
+    u16::from_str_radix(digits, 16).ok()
+}
+
+/// Fixed (format): the hexadecimal digits of an escape `\uXXXX` of JSON.
+const JSON_ESCAPE_HEX_DIGITS: usize = 4;
+
 /// The value of the key `format` of the outer object of a JSON text: its strings and depth
-/// followed byte by byte, up to the end of that object.
-fn json_root_format(text: &[u8]) -> Option<&str> {
+/// followed byte by byte, up to the end of that object. A key or a value written with escapes
+/// is read as its text.
+fn json_root_format(text: &[u8]) -> Option<Cow<'_, str>> {
     let mut depth = 0usize;
     let mut string_start = None;
     let mut escaped = false;
+    // The key just closed at the depth of the root is `format`: its value comes next.
+    let mut after_format_key = false;
     for (at, byte) in text.iter().enumerate() {
         if let Some(start) = string_start {
             if escaped {
@@ -417,17 +473,24 @@ fn json_root_format(text: &[u8]) -> Option<&str> {
                 escaped = true;
             } else if *byte == b'"' {
                 string_start = None;
-                if depth == 1 && text.get(start..at) == Some(b"format".as_slice()) {
-                    let rest = text.get(at + 1..)?.trim_ascii_start();
-                    if let Some(rest) = rest.strip_prefix(b":") {
-                        return quoted_at(rest);
-                    }
+                let raw = text.get(start..at)?;
+                if after_format_key {
+                    return json_unescaped(raw);
+                }
+                if depth == 1
+                    && json_unescaped(raw).is_some_and(|key| key == "format")
+                    && text.get(at + 1..)?.trim_ascii_start().starts_with(b":")
+                {
+                    after_format_key = true;
                 }
             }
             continue;
         }
         match byte {
             b'"' => string_start = Some(at + 1),
+            b':' | b' ' | b'\t' | b'\n' | b'\r' => {}
+            // A value of `format` that is no string: not a format.
+            _ if after_format_key => return None,
             b'{' | b'[' => depth += 1,
             b'}' | b']' => {
                 depth = depth.saturating_sub(1);
@@ -441,24 +504,53 @@ fn json_root_format(text: &[u8]) -> Option<&str> {
     None
 }
 
-/// The value of a line `format = "…"` before the first table of a TOML text.
+/// The value of a line `format = "…"` before the first table of a TOML text. A line that
+/// begins with `[` inside an array or an inline table written on several lines is no table:
+/// the brackets are counted outside strings and comments.
 fn toml_root_format(text: &[u8]) -> Option<&str> {
+    let mut depth = 0usize;
     for line in text.split(|byte| *byte == b'\n') {
         let line = line.trim_ascii_start();
-        if line.starts_with(b"[") {
-            return None;
+        if depth == 0 {
+            if line.starts_with(b"[") {
+                return None;
+            }
+            let rest = line
+                .strip_prefix(b"format")
+                .or_else(|| line.strip_prefix(b"\"format\""))
+                .or_else(|| line.strip_prefix(b"'format'"));
+            if let Some(rest) = rest.map(<[u8]>::trim_ascii_start)
+                && let Some(rest) = rest.strip_prefix(b"=")
+            {
+                return quoted_at(rest);
+            }
         }
-        let rest = line
-            .strip_prefix(b"format")
-            .or_else(|| line.strip_prefix(b"\"format\""))
-            .or_else(|| line.strip_prefix(b"'format'"));
-        if let Some(rest) = rest.map(<[u8]>::trim_ascii_start)
-            && let Some(rest) = rest.strip_prefix(b"=")
-        {
-            return quoted_at(rest);
-        }
+        depth = toml_depth_after(line, depth);
     }
     None
+}
+
+/// The depth of the brackets and braces after `line`, from `depth` before it: strings
+/// (`"…"` with escapes, `'…'`) and a comment (`#` to the end) are skipped.
+fn toml_depth_after(line: &[u8], mut depth: usize) -> usize {
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    for byte in line {
+        match quote {
+            Some(b'"') if escaped => escaped = false,
+            Some(b'"') if *byte == b'\\' => escaped = true,
+            Some(open) if *byte == open => quote = None,
+            Some(_) => {}
+            None => match byte {
+                b'"' | b'\'' => quote = Some(*byte),
+                b'#' => break,
+                b'[' | b'{' => depth += 1,
+                b']' | b'}' => depth = depth.saturating_sub(1),
+                _ => {}
+            },
+        }
+    }
+    depth
 }
 
 /// The message of an unknown name: the name, and the names near it (`setting.suggestions`
@@ -669,8 +761,15 @@ mod tests {
             ("[values]\nformat = \"b\"\n", None),
             ("'format' = 'a'\n", Some("a")),
             (r#"{"x": {}} {"format": "b"}"#, None),
+            (r#"{"\u0066ormat": "a", "x": {,}}"#, Some("a")),
+            (
+                r#"{"format": "t3dd.settings.v\u0039"}"#,
+                Some("t3dd.settings.v9"),
+            ),
+            ("x = [\n[1, 2],\n]\nformat = \"a\"\n", Some("a")),
+            ("x = \"[\"\n[values]\nformat = \"b\"\n", None),
         ] {
-            assert_eq!(root_format(text.as_bytes()), format, "{text}");
+            assert_eq!(root_format(text.as_bytes()).as_deref(), format, "{text}");
         }
         assert!(newer_format_in(b"{\"format\": \"t3dd.settings.v9\", \xff"));
         assert!(!newer_format_in(FORMAT.as_bytes()));
