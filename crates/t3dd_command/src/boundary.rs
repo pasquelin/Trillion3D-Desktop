@@ -544,13 +544,13 @@ impl TrackInbound {
         if wanted > 0
             && let Some(spares) = self.spare_envelopes.get()
         {
-            let held = self.held_command.load(Ordering::Relaxed);
-            let prefer = if held == crate::registry::NO_HELD_COMMAND {
-                command
-            } else {
-                Some(crate::decl::CommandId(held))
-            };
             fill_spares(spares, wanted, || {
+                let held = self.held_command.load(Ordering::Relaxed);
+                let prefer = if held == crate::registry::NO_HELD_COMMAND {
+                    command
+                } else {
+                    Some(crate::decl::CommandId(held))
+                };
                 source
                     .as_deref_mut()
                     .and_then(|source| source.reserve.spare(prefer))
@@ -559,16 +559,17 @@ impl TrackInbound {
         }
     }
 
-    /// A spare envelope, taken by the boundary that holds the answer of a call of `command`,
-    /// which the track keeps for the next top up: none when the track never asked a place, or
-    /// when every spare is taken. Lock-free, without allocation.
-    pub(crate) fn take_spare(
-        &self,
-        command: Option<crate::decl::CommandId>,
-    ) -> Option<Box<Envelope>> {
-        if let Some(command) = command {
+    /// Keeps `command`, the command of the call its boundary holds now, for the next top up.
+    /// Written only when it changes: the gate reads this word from another thread.
+    pub(crate) fn note_held(&self, command: crate::decl::CommandId) {
+        if self.held_command.load(Ordering::Relaxed) != command.0 {
             self.held_command.store(command.0, Ordering::Relaxed);
         }
+    }
+
+    /// A spare envelope, taken by the boundary that holds the answer of a call: none when the
+    /// track never asked a place, or when every spare is taken. Lock-free, without allocation.
+    pub(crate) fn take_spare(&self) -> Option<Box<Envelope>> {
         self.spare_envelopes.get()?.pop()
     }
 }
@@ -1208,11 +1209,11 @@ impl TrackCommands {
         let track = self.track;
         let held_here = self.held_answers.hold(held, || {
             registry.one_more_answer_place(envelope);
-            let command = envelope.command;
-            match registry
-                .track(track)
-                .and_then(|inbound| inbound.take_spare(command))
-            {
+            let inbound = registry.track(track);
+            if let (Some(inbound), Some(command)) = (inbound, envelope.command) {
+                inbound.note_held(command);
+            }
+            match inbound.and_then(TrackInbound::take_spare) {
                 Some(spare) => envelope.hand_over_into(spare),
                 None => envelope.hand_over(),
             }

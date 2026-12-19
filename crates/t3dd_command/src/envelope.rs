@@ -508,8 +508,12 @@ impl Envelope {
     /// This envelope, given back, made a spare (`Envelope::spare`) of `command`, the command
     /// of its kept boxes: what it held goes; its kept boxes stay.
     pub(crate) fn make_spare(&mut self, command: Option<crate::decl::CommandId>) {
-        let (origin, author) = (self.origin, self.author);
-        self.renew(InvocationId::NONE, TrackId::MAIN, origin, author);
+        self.renew(
+            InvocationId::NONE,
+            TrackId::MAIN,
+            CallOrigin::Link,
+            Author::FIRST_PERSON,
+        );
         self.command = command;
     }
 

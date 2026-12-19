@@ -829,7 +829,7 @@ fn a_held_answer_without_a_spare_still_holds() -> Outcome {
     let invocation = queued(&registry, &mut held.source, "holder.answer.wait")?;
     // Every spare taken, as calls held past those the gate topped up for would leave them.
     let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
-    while inbound.take_spare(None).is_some() {}
+    while inbound.take_spare().is_some() {}
     held.step(&registry);
     let pending = held.answers.take(&registry, invocation).ok_or(NO_ANSWER)?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
