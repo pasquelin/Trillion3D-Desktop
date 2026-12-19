@@ -110,7 +110,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_virtual_geometry` | P10 | `geometrie-virtualisee.md` | Virtualized geometry: cluster hierarchy, continuous LOD, software rasterization. |
 | `t3dd_virtual_shadows` | P10 | `ombres-virtuelles.md` | Virtual shadow maps with cached pages. |
 | `t3dd_gi` | P10 | `illumination-globale.md` | Real-time global illumination and reflections. |
-| `t3dd_virtual_texture` | P10 | `texturing-virtuel.md` | Virtual texturing and sparse texture streaming. |
+| `t3dd_virtual_texture` | P10 | `003-textures-virtuelles-sommaire-et-validation.md` | Virtual texturing and sparse texture streaming. |
 
 ### Couche 4 — Simulation et monde
 
