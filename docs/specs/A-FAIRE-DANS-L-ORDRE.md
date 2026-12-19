@@ -226,7 +226,7 @@
 ### P8
 - [x] [`outils-de-debogage`](P8-editeur-complet-export-web-et-ia/365-outils-de-debogage) — spec `006-…` écrite (DEC-364) — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 - [x] [`travail-en-equipe`](P8-editeur-complet-export-web-et-ia/366-travail-en-equipe) — étude seulement ; avant P10 (DEC-355) — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
-- [ ] `export-web` — neuf (DEC-360) ; à faire
+- [x] [`export-web`](P8-editeur-complet-export-web-et-ia/374-export-web) — neuf (DEC-360) ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 ### P9
 - [x] [`reseau`](P9-reseau-serveurs-et-production-virtuelle/028-reseau) — spec `010-…` **RELUE** — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 ### P10

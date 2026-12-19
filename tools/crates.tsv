@@ -74,7 +74,7 @@ t3dd_editor_protocol	P8	5	docs/design/mode-play.md	lib	Protocol between the edit
 t3dd_player	P8	5	docs/design/mode-play.md	lib	Game process launched by the editor in Play mode.
 t3dd_editor	P3	5	docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md	lib	First editor: panels, windows, settings window, commands; built on t3dd_controls.
 t3dd_editor_tools	P8	5	docs/design/editeur-complet.md	lib	Specialised editing tools built on the first editor: material graph, asset editors, multi-view layouts.
-t3dd_export_web	P8	5	docs/design/export-web.md	lib	Exports a project to the Trillion3D web runtime.
+t3dd_export_web	P8	5	docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md	lib	Exports a project to the Trillion3D web runtime.
 t3dd_net	P9	4	docs/design/reseau.md	lib	Network transport.
 t3dd_replication	P9	4	docs/design/reseau.md	lib	ECS state replication, interest management, prediction and reconciliation.
 t3dd_virtual_geometry	P10	3	docs/design/geometrie-virtualisee.md	lib	Virtualized geometry: cluster hierarchy, continuous LOD, software rasterization.

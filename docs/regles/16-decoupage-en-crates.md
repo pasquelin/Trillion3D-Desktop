@@ -160,7 +160,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_editor_protocol` | P8 | `mode-play.md` | Protocol between the editor and the game process. |
 | `t3dd_player` | P8 | `mode-play.md` | Game process launched by the editor in Play mode. |
 | `t3dd_editor_tools` | P8 | `editeur-complet.md` | Specialised editing tools built on the first editor: material graph, asset editors, multi-view layouts. |
-| `t3dd_export_web` | P8 | `export-web.md` | Exports a project to the Trillion3D web runtime. |
+| `t3dd_export_web` | P8 | `003-export-web-sommaire-et-validation.md` | Exports a project to the Trillion3D web runtime. |
 
 Les rôles sont les descriptions des manifestes, en anglais comme le code.
 
