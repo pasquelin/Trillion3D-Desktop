@@ -334,7 +334,15 @@ impl Writer {
             && !item
             && let Some(length) = field.length
         {
-            let (min, max) = if map.get("type") == Some(&Value::from("array")) {
+            // Past every optional value, as the reader counts: the items of a list, the
+            // characters of a text. Neither keyword bears on `null`.
+            let mut held = field.type_desc();
+            while held.value_kind == ValueKind::Optional
+                && let Some(inside) = held.item()
+            {
+                held = inside.type_desc();
+            }
+            let (min, max) = if matches!(held.value_kind, ValueKind::List { .. }) {
                 ("minItems", "maxItems")
             } else {
                 ("minLength", "maxLength")
@@ -893,6 +901,46 @@ mod tests {
                 (r#"{"step": 1001}"#, false),
                 (r#"{"step": "1"}"#, false),
                 (r#"{"steps": [1001]}"#, false),
+            ],
+        );
+    }
+
+    /// Bounds and lengths on what an optional value or a list holds.
+    #[crate::command_args]
+    #[reflect(name = "test.held_bounds", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    struct HeldBounds {
+        /// One or two counts.
+        #[reflect(length(1..=2))]
+        counts: Option<Vec<u32>>,
+        /// A text of one or two characters.
+        #[reflect(length(1..=2))]
+        mark: Option<String>,
+        /// A limit, bounded around its wrapper.
+        #[reflect(range(100..=1000))]
+        limit: Option<Limit>,
+        /// Several.
+        #[reflect(range(100..=1000))]
+        limits: Vec<Limit>,
+    }
+
+    #[test]
+    fn what_an_optional_value_or_a_list_holds_keeps_its_bounds() {
+        let desc = <HeldBounds as t3dd_reflect::Reflected>::TYPE_DESC;
+        let schema = schema_of(desc, SchemaStyle { texts: false });
+        agree(
+            desc,
+            &schema,
+            &[
+                (r#"{"counts": [1, 2]}"#, true),
+                (r#"{"counts": null}"#, true),
+                (r#"{"counts": []}"#, false),
+                (r#"{"counts": [1, 2, 3]}"#, false),
+                (r#"{"mark": "ab"}"#, true),
+                (r#"{"mark": "abc"}"#, false),
+                (r#"{"limit": 300}"#, true),
+                (r#"{"limit": 50}"#, false),
+                (r#"{"limits": [300, 700]}"#, false),
             ],
         );
     }
