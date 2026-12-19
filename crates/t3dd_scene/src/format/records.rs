@@ -859,13 +859,15 @@ fn give_waiting(
 }
 
 /// Takes out of `comments`, those of a component from the rank `from`, the ones the text of one of
-/// its `unknown` fields holds: that text is written as the file had it, its comments with it.
+/// its `unknown` fields holds: that text is written as the file had it, its comments with it. An
+/// unknown field inside a value goes back into it without them: they stay to the field.
 fn leave_to_unknown(comments: &mut Vec<CommentRecord>, from: usize, unknown: &[UnknownRecord]) {
     let in_file = |comment: &CommentRecord| comment.start != NONE;
     if unknown.is_empty() || !comments.iter().skip(from).any(in_file) {
         return;
     }
-    let spans = unknown.iter().filter_map(|field| match field.text {
+    let spans = unknown.iter().filter(|field| field.path.is_empty());
+    let spans = spans.filter_map(|field| match field.text {
         Place::File(start, end) => Some((start, end)),
         _ => None,
     });
@@ -1708,7 +1710,8 @@ impl RecordReader {
     /// Reads a component block directly, from its header; the index of the next header (the
     /// comments outside a value before it stay in `waiting`), or `None` when the block needs the
     /// tree. The comments go where the tree of values puts them: one at the end of a line to its
-    /// field, inside a value to the field being read; one on its own line, inside a value or
+    /// field, inside a value to the field being read, on the lines before it when another follows
+    /// the value; one on its own line, inside a value or
     /// not, to the next field; inside the last value, to its field.
     fn direct(
         &mut self,
@@ -1753,11 +1756,12 @@ impl RecordReader {
         seen.resize(at.desc.fields.len(), false);
         let mut index = at.header + 1;
         // How many of the comments waiting, the first ones, belong to the last field when no other
-        // comes: those inside its value or at the end of its line.
+        // comes: those inside its value.
         let mut held = 0;
         let mut last_field: Option<Place> = None;
-        // Whether the element of the line (the header, then the field) has its comment.
-        let mut trailing_taken = false;
+        // The rank of the comment the element of the line (the header, then the field) has, and
+        // whether it lies inside the value.
+        let mut trailing: Option<(usize, bool)> = None;
         // How deep the value being read is.
         let mut depth = 0_u32;
         let valid = match types.fresh(at.key, at.desc) {
@@ -1801,8 +1805,17 @@ impl RecordReader {
                             own_line,
                             ..
                         } => {
-                            if !own_line && !trailing_taken {
-                                trailing_taken = true;
+                            let inside = depth > 0;
+                            let free = trailing.is_none_or(|(_, inner)| inner && !inside);
+                            if !own_line && free {
+                                // The comment after the value has the end of the line: one inside
+                                // it goes on the lines before the field.
+                                if let Some((rank, _)) = trailing
+                                    && let Some(inner) = comments.get_mut(rank)
+                                {
+                                    inner.trailing = false;
+                                }
+                                trailing = Some((comments.len(), inside));
                                 comments.push(CommentRecord {
                                     field: last_field,
                                     trailing: true,
@@ -1811,7 +1824,7 @@ impl RecordReader {
                                 });
                             } else {
                                 waiting.push(to_u32(index));
-                                if depth > 0 || !own_line {
+                                if inside {
                                     held = waiting.len();
                                 }
                             }
@@ -1833,7 +1846,7 @@ impl RecordReader {
                                 .map(|&(first, end)| Place::Key(first, end));
                             give_waiting(store, waiting, comments, field);
                             held = 0;
-                            trailing_taken = false;
+                            trailing = None;
                             last_field = field;
                             let span = TextSpan {
                                 start: start as usize,

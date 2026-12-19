@@ -1602,7 +1602,6 @@ impl Document {
                 marks |= flag::SHARED_ORDER;
             }
             if marks != 0 {
-                self.waste.shared = true;
                 for shared in [at, copy_at] {
                     if let Some(record) = self.records.get_mut(shared as usize) {
                         record.flags |= marks;
@@ -2136,15 +2135,45 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_room_of_the_texts_told_apart_is_known_before_they_are() -> Outcome {
-        let (mut document, _, _) = copied()?;
-        let (shared, apart) = (document.texts.len(), document.texts_apart());
+    fn a_compaction_moves_a_shared_text_once() -> Outcome {
+        let (mut document, types, copy) = copied()?;
+        let apart = document.texts_apart();
+        // A long name taken then let go: the dead room that has the texts built again.
+        document.set_compact_dead_factor(4)?;
+        for name in ["a name let go", "n"] {
+            document.set_name(copy, Some(name))?;
+        }
+        let dead = document.waste.texts;
+        let (held, live) = (document.waste.holders.len(), document.texts.len() - dead);
+        assert!(dead > 0 && held > 0, "{dead} {held}");
+        let mut before = String::new();
+        crate::document::DocumentWriter::new().write_text(&document, &mut before)?;
+        // Twice: the second one finds the texts where the first put them.
+        for name in ["o", "n"] {
+            document.compact();
+            assert_eq!(document.texts.len(), live, "no text written twice");
+            assert_eq!(document.waste.holders.len(), held);
+            assert_eq!(
+                document.texts.len() + document.waste.repeated,
+                document.texts_apart()
+            );
+            assert!(document.texts_apart() > live && apart > live);
+            let mut after = String::new();
+            crate::document::DocumentWriter::new().write_text(&document, &mut after)?;
+            assert_eq!(after, before);
+            document.set_name(copy, Some(name))?;
+            document.set_name(copy, Some("n"))?;
+        }
+        // The shared texts still die with their last holder.
+        let source = document
+            .find(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 1))
+            .ok_or("the object")?;
+        let mut removed = crate::document::Removed::default();
+        document.remove_subtree(source, &types, &mut removed)?;
+        assert_eq!(document.waste.repeated, 0, "the copy holds them alone");
+        document.remove_subtree(copy, &types, &mut removed)?;
         document.compact();
-        assert_eq!(document.texts.len(), apart);
-        assert!(
-            apart > shared,
-            "{apart} against {shared}: the copy shared texts"
-        );
+        assert_eq!(document.texts, "");
         Ok(())
     }
 

@@ -60,9 +60,29 @@ impl Component for Crate {
         &ComponentDecl::of_cloneable::<Crate>().with_role(Role::Authored);
 }
 
+/// A value made of others, held by a component.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.lining")]
+struct Lining {
+    layers: Vec<u32>,
+}
+
+/// A component whose fields are values made of others.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.lined_crate", version = 1)]
+struct LinedCrate {
+    lining: Lining,
+    count: u32,
+}
+
+impl Component for LinedCrate {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<LinedCrate>().with_role(Role::Authored);
+}
+
 static TEST_TYPES: ComponentSet = ComponentSet {
     module: "test",
-    components: &[Crate::DECL, Lamp::DECL, Samples::DECL],
+    components: &[Crate::DECL, Lamp::DECL, LinedCrate::DECL, Samples::DECL],
 };
 
 /// The component types of these tests, frozen.
@@ -5327,8 +5347,13 @@ fn every_comment_is_kept_whatever_the_form_of_the_file() -> Outcome {
         "\n[object.\"test.crate@2\"]\n",
         "\n[object.\"far.module@1\"]\n",
         "\n[object.\"far.module@1\"]\nk = 1\n\n[object.\"far.module@1\".sub]\n",
+        "\n[object.\"test.lined_crate@1\"]\n",
     ];
     let values = [
+        "tags = [\"a\", # C1\n# C2\n\"b\", # C3\n] # C4\n",
+        // An unknown field inside a known one.
+        "lining = { layers = [1, 2], deep = [1, # C1\n# C2\n2], # C3\n} # C4\n",
+        "lining = { deep = { a = 1, # C1\n# C2\n}, layers = [\n# C3\n1] } # C4\n",
         "deep = [1, # C1\n# C2\n\n  # C3\n] # C4\n",
         "deep = { a = 1, # C1\n# C2\n b = [\n# C3\n2],\n} # C4\n",
         "deep = [[1], # C1\n# C2\n[\n# C3\n[\"object\"]]\n] # C4\n",
@@ -5340,6 +5365,9 @@ fn every_comment_is_kept_whatever_the_form_of_the_file() -> Outcome {
         "\n  [[ \"object\" ]] # next\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\n",
         // The block is read through the tree.
         "\n[object.\"test.crate@2\".sub]\nz = 1\n",
+        "\n[object.\"test.lined_crate@1\".sub]\nz = 1\n",
+        // Another field follows: it takes none of the comments at the end of a line.
+        "count = 1\n",
     ];
     let mut faults = String::new();
     for table in tables {
@@ -5358,6 +5386,16 @@ fn every_comment_is_kept_whatever_the_form_of_the_file() -> Outcome {
                         if saved.matches(mark).count() != 1 {
                             lost.push_str(mark);
                         }
+                    }
+                    // At the end of the line of the value, as it was written.
+                    let ends_line = |text: &str| {
+                        text.lines().any(|line| {
+                            let line = line.split_once("# C4").map(|(before, _)| before.trim());
+                            line.is_some_and(|line| !line.is_empty() && !line.starts_with("count"))
+                        })
+                    };
+                    if ends_line(&text) && !ends_line(&saved) {
+                        lost.push_str("the end of the line");
                     }
                     if document.len() != objects || !lost.is_empty() || twice != saved {
                         faults.push_str(&format!(

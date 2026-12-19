@@ -372,8 +372,11 @@ id = "1f2c4a1b7e3d5f60-0000000000000003"
     for comment in comments {
         assert_eq!(once.matches(comment).count(), 1, "{comment} in\n{once}");
     }
-    // A comment that ends the line of an item goes to the field being read.
-    assert!(once.contains("list = [1, 2] # one\n"), "{once}");
+    // The comment after a value stays at the end of its line; one inside it goes above.
+    assert!(
+        once.contains("# one\nlist = [1, 2] # after the list\n"),
+        "{once}"
+    );
     Ok(())
 }
 

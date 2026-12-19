@@ -1,8 +1,7 @@
 //! The cutting of a file into blocks, by a vectorised search (`memchr::memmem`, retained by
-//! rule 7 of `prep-scene-formats`: 34.6 ms instead of 283 ms for 10⁶ objects): a block
-//! starts at each line that opens an object, however TOML lets a person write it (`object_line`),
-//! with the comments and blank lines just above it. Each
-//! block is a TOML document of its own, read alone, in parallel with the others; the text
+//! rule 7 of `prep-scene-formats`): a block starts at each line that opens an object, however
+//! TOML lets a person write it (`object_line`), with the comments and blank lines just above it.
+//! Each block is a TOML document of its own, read alone, in parallel with the others; the text
 //! before the first block is the header of the file.
 //!
 //! The cut follows the texts: such a line inside a text of several lines, which a person

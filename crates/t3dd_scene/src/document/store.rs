@@ -57,7 +57,7 @@ pub(crate) mod flag {
     pub(crate) const RETIRED: u32 = 1 << 3;
     /// The texts of its kept blocks, unknown fields and comments may be shared with a copy,
     /// or with its source: they live while the other does, and are no dead room when it goes.
-    /// Set by a copy that shares them, cleared by the compaction, which gives each its own.
+    /// Set by a copy that shares them, cleared by a compaction that finds no text shared.
     pub(crate) const SHARED_TEXTS: u32 = 1 << 4;
     /// Its name may be shared with a copy, or with its source, the same way. Cleared too when
     /// it takes a new name.
@@ -65,7 +65,7 @@ pub(crate) mod flag {
     /// Its order key may be shared with a copy, or with its source (the copy of an object
     /// under a source keeps its key), the same way. Cleared too when it takes a new key.
     pub(crate) const SHARED_ORDER: u32 = 1 << 6;
-    /// Every mark of a shared text: what the compaction clears.
+    /// Every mark of a shared text: what a compaction that finds none clears.
     pub(crate) const SHARED: u32 = SHARED_TEXTS | SHARED_NAME | SHARED_ORDER;
 }
 
@@ -256,6 +256,9 @@ pub(crate) fn empty_map<K: Eq + core::hash::Hash, V>(map: &mut FastMap<K, V>) {
     }
 }
 
+/// The holders of each text a copy shares with its source, by its range (start, length).
+pub(crate) type SharedTexts = FastMap<(u32, u32), u32>;
+
 /// The room of the buffers no live object uses any more, by buffer: what the compaction
 /// gives back once it passes the room in use.
 #[derive(Debug, Default)]
@@ -270,12 +273,9 @@ pub(crate) struct Waste {
     /// The bytes of the text of the syntax no entry holds any more: the values a path hint
     /// replaced, weighed against the length of that text.
     pub(crate) syntax_text: usize,
-    /// Whether a copy shares texts with its source: the texts are then compacted at a save
-    /// even without a dead room counted.
-    pub(crate) shared: bool,
-    /// The holders of each text a copy shares with its source, by its range (start, length):
-    /// the text dies with the last of them. Emptied with the texts by their compaction.
-    pub(crate) holders: FastMap<(u32, u32), u32>,
+    /// The holders of each shared text: it dies with the last of them. Their compaction moves
+    /// the text and keeps its holders.
+    pub(crate) holders: SharedTexts,
     /// The bytes these shared texts take more once each holder has its own.
     pub(crate) repeated: usize,
 }
@@ -298,6 +298,20 @@ impl Waste {
             let holders = self.holders.entry((range.start, range.len)).or_insert(1);
             *holders = holders.saturating_add(1);
             self.repeated = self.repeated.saturating_add(range.len as usize);
+        }
+    }
+
+    /// Takes the shared texts as a compaction `placed` them: where each went, and its holders.
+    pub(crate) fn share_again(&mut self, placed: &FastMap<(u32, u32), (TextRange, u32)>) {
+        empty_map(&mut self.holders);
+        self.repeated = 0;
+        for &(range, holders) in placed.values() {
+            let more = holders.saturating_sub(1);
+            if more > 0 {
+                self.holders.insert((range.start, range.len), holders);
+                let bytes = (range.len as usize).saturating_mul(more as usize);
+                self.repeated = self.repeated.saturating_add(bytes);
+            }
         }
     }
 
@@ -373,6 +387,8 @@ pub(crate) struct Work {
     pub(crate) id_places: Vec<IdPlace>,
     /// The buffers of the last compaction, kept for the next one.
     pub(crate) spare_texts: String,
+    /// Where the last compaction of the texts put each shared one, and its holders there.
+    pub(crate) placed_texts: FastMap<(u32, u32), (TextRange, u32)>,
     pub(crate) spare_links: Vec<Link>,
     pub(crate) spare_aux: Vec<ObjectAux>,
     pub(crate) spare_kept: Vec<KeptEntry>,

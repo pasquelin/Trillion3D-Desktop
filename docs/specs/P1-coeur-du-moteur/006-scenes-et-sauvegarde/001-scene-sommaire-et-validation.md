@@ -256,7 +256,7 @@ document et monde, pas de minuterie ; l'index des documents ne se relit que sur 
 
 **Précision A12.2.** l'écrivain lit le document sans le changer ; la sauvegarde (L6) appelle `Document::compact()` avant d'écrire ; après une modification, le compactage se fait de lui-même dès que la place morte dépasse la place vivante ; une référence rendue par le document vaut jusqu'au changement suivant (le compactage renumérote)
 
-**Précision A12.7.** précise A12.2 : une copie partage avec sa source les textes de ses blocs gardés, champs inconnus et commentaires ; ces textes partagés ne comptent pas comme place morte quand l'un des deux objets est retiré ou remplacé (la marque est levée par le compactage) : un coller suivi d'une annulation ne déclenche pas de compactage
+**Précision A12.7.** précise A12.2 : une copie partage avec sa source les textes de ses blocs gardés, champs inconnus et commentaires ; ces textes partagés ne comptent pas comme place morte quand l'un des deux objets est retiré ou remplacé (un texte partagé meurt avec son dernier porteur ; le compactage le déplace une seule fois et garde le partage ; il lève la marque quand plus aucun texte n'est partagé) : un coller suivi d'une annulation ne déclenche pas de compactage
 
 **Précision A13.5.** remplace A10.6 : les tables `[[merge_conflict]]` après le dernier objet passent par l'arbre de l'objet ; le crochet est `Flush::trailer`, dans `src/format/syntax/read.rs` (exception à la propriété de L1, comme `format/records.rs`) ; L2 corrige aussi le commentaire périmé de `tests/format.rs` sur les infinis
 
@@ -270,7 +270,7 @@ document et monde, pas de minuterie ; l'index des documents ne se relit que sur 
 
 **Précision A13.16.** précise A13.11 (DEC-080) : dans l'index inverse, chaque liste est liée dans les deux sens et chaque maillon connaît sa cible ; les maillons d'une même valeur sont enchaînés, et une table (objet, type) donne le premier : oublier une valeur coûte le nombre de ses références, jamais la longueur de la liste d'une cible ni un parcours par réflexion
 
-**Précision A13.18.** précise A13.7 : une marque par texte partagé — nom (`SHARED_NAME`), clé d'ordre (`SHARED_ORDER`), annexes (`SHARED_TEXTS`) —, posée seulement sur ce qu'une copie partage vraiment, levée dès que l'objet écrit un texte neuf à cette place, et par le compactage ; seul un texte encore marqué ne compte pas comme place morte
+**Précision A13.18.** précise A13.7 : une marque par texte partagé — nom (`SHARED_NAME`), clé d'ordre (`SHARED_ORDER`), annexes (`SHARED_TEXTS`) —, posée seulement sur ce qu'une copie partage vraiment, levée dès que l'objet écrit un texte neuf à cette place, et par un compactage qui ne trouve aucun texte partagé ; seul un texte encore marqué ne compte pas comme place morte
 
 **Précision A13.19.** précise A13.16 (DEC-080, mémoire) : un maillon de l'index inverse désigne sa cible par un numéro `u32` de case de tête, pas par l'identité (`u128`) ; la tête de la chaîne d'une valeur vit dans le lien de l'objet quand c'est possible, sinon dans une table : un maillon tient en 24 octets au plus
 

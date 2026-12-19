@@ -287,7 +287,6 @@ impl ValueTree {
 
     /// Where the comment at `index` starts in the file when it came inside a value; `NONE`
     /// otherwise.
-    #[cfg(feature = "engine")]
     pub(crate) fn inner_start(&self, index: u32) -> u32 {
         self.inner_starts
             .get(index as usize)
@@ -649,9 +648,11 @@ impl ValueTree {
     /// Gives the comments waiting to `id`, which starts at `start`, or at the first of them
     /// outside a value.
     fn attach_pending(&mut self, id: u32, start: usize) {
-        let leading = self.one_range((0, 0), self.build.pending.len());
+        let mut pending = core::mem::take(&mut self.build.pending);
+        let leading = self.one_range((0, 0), &pending);
         let start = self.build.pending_start.unwrap_or(to_u32(start));
-        self.build.pending.clear();
+        pending.clear();
+        self.build.pending = pending;
         self.build.pending_held = 0;
         self.build.pending_start = None;
         if let Some(node) = self.node_mut(id) {
@@ -667,37 +668,44 @@ impl ValueTree {
         if held == 0 {
             return;
         }
-        let field = self.build.last_done;
-        let before = self.node(field).map_or((0, 0), |node| node.leading);
-        let leading = self.one_range(before, held);
-        if let Some(node) = self.node_mut(field) {
-            node.leading = leading;
-            self.build.pending.drain(..held);
+        let mut pending = core::mem::take(&mut self.build.pending);
+        if self.lead_with(
+            self.build.last_done,
+            pending.get(..held).unwrap_or_default(),
+        ) {
+            pending.drain(..held);
         }
+        self.build.pending = pending;
     }
 
-    /// The comments of the range `before` then the first `count` waiting, as one range of the
-    /// list: copied to its end when others lie between them (the texts stay where they are).
-    fn one_range(&mut self, before: (u32, u32), count: usize) -> (u32, u32) {
-        let waiting = |tree: &Self, index: usize| tree.build.pending.get(index).copied();
-        let (Some(first), Some(last)) = (
-            waiting(self, 0),
-            count.checked_sub(1).and_then(|index| waiting(self, index)),
-        ) else {
+    /// Adds the comments `added` to those on the lines before `id`; whether there is such a node.
+    fn lead_with(&mut self, id: u32, added: &[u32]) -> bool {
+        let Some(before) = self.node(id).map(|node| node.leading) else {
+            return false;
+        };
+        let leading = self.one_range(before, added);
+        if let Some(node) = self.node_mut(id) {
+            node.leading = leading;
+        }
+        true
+    }
+
+    /// The comments of the range `before` then those `added`, as one range of the list: copied
+    /// to its end when others lie between them (the texts stay where they are).
+    fn one_range(&mut self, before: (u32, u32), added: &[u32]) -> (u32, u32) {
+        let (Some(&first), Some(&last)) = (added.first(), added.last()) else {
             return before;
         };
         let alone = before.0 == before.1;
-        if to_u32(count) == last - first + 1 && (alone || before.1 == first) {
+        if to_u32(added.len()) == last - first + 1 && (alone || before.1 == first) {
             return (if alone { first } else { before.0 }, last + 1);
         }
         let start = to_u32(self.comments.len());
         for index in before.0..before.1 {
             self.copy_comment(index);
         }
-        for index in 0..count {
-            if let Some(index) = waiting(self, index) {
-                self.copy_comment(index);
-            }
+        for &index in added {
+            self.copy_comment(index);
         }
         (start, to_u32(self.comments.len()))
     }
@@ -917,8 +925,9 @@ impl ValueTree {
     }
 
     /// A comment: at the end of a line, to the element of that line — inside a value, the
-    /// field being read — when it has none yet; on its own line, or the second of an element,
-    /// to the next node, on the lines before it; but one inside the last value of a table stays
+    /// field being read — when it has none yet; the one after a value takes the place of one
+    /// inside it, which goes on the lines before the field. On its own line, or the second inside
+    /// a value, to the next node, on the lines before it; but one inside the last value of a table stays
     /// to the field of that value (`end_table`).
     fn on_comment(&mut self, text: &str, start: usize, own_line: bool) {
         let range = self.store(text);
@@ -932,15 +941,21 @@ impl ValueTree {
         } else {
             self.build.last_done
         };
+        let before = self.node(owner).map(|node| node.trailing);
         if !own_line
-            && let Some(node) = self.node_mut(owner)
-            && node.trailing == NONE
+            && let Some(before) = before
+            && (before == NONE || !in_value && self.inner_start(before) != NONE)
         {
-            node.trailing = index;
+            if before != NONE {
+                self.lead_with(owner, &[before]);
+            }
+            if let Some(node) = self.node_mut(owner) {
+                node.trailing = index;
+            }
             return;
         }
         self.build.pending.push(index);
-        if in_value || !own_line {
+        if in_value {
             self.build.pending_held = self.build.pending.len();
         } else if self.build.pending_start.is_none() {
             self.build.pending_start = Some(to_u32(start));

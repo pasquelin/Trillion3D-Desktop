@@ -406,9 +406,9 @@ fn comments_go_to_the_same_place_on_both_readings() -> Outcome {
         (None, true, "# the block".to_owned()),
         (field("label"), false, "# before the label".to_owned()),
         (field("label"), true, "# the label".to_owned()),
-        (field("tags"), true, "# first tag".to_owned()),
+        (field("tags"), false, "# first tag".to_owned()),
+        (field("tags"), true, "# after the tags".to_owned()),
         (field("mass"), false, "# inside the tags".to_owned()),
-        (field("mass"), false, "# after the tags".to_owned()),
     ];
     assert_eq!(given, vec![expected.clone(), expected]);
     Ok(())

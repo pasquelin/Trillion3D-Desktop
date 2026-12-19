@@ -263,7 +263,7 @@ toute dépendance de la scène à `serde` (tranché par `ecs.md` §3.14 après l
 
 **En parallèle, et toujours bloc par bloc.** Le fichier est d'abord découpé en blocs (les lignes
 qui commencent par `[[object]]`, avec les commentaires qui les précèdent), par une recherche
-vectorisée (`memchr::memmem`, retenue par la règle 7 : 34,6 ms au lieu de 283 ms pour 10⁶ objets),
+vectorisée (`memchr::memmem`, retenue par la règle 7, §12),
 puis les blocs sont lus en travaux de fond découpés en pas (§3.12), par tranches de
 `scene.load.chunk_bytes`. **Un document n'est jamais lexé d'un seul coup**, même petit ou sur un
 seul thread : `toml_parser` lexe tout ce qu'on lui donne avant de l'analyser, et la mesure montre
@@ -349,7 +349,7 @@ fond sur un instantané (§3.13).
 
 **Précision A5.4.** `inf` et `-inf` d'un champ flottant de composant sont gardés et relus (pas seulement au niveau de la syntaxe) : le lecteur de valeurs de la réflexion les accepte (`ecs.md` amendement 17) ; `nan` reste refusé
 
-**Précision A5.7.** choix d'écriture : les changements d'un delta de cellule s'écrivent en tables `[[override]]` ; les références d'entités passent par un crochet `EntityIds` (L4 fournit les poignées ; `NoEntities` les refuse) ; une table d'en-tête après les objets, ou un objet après `[[merge_conflict]]`, est une erreur de grammaire ; un commentaire dans une valeur sur plusieurs lignes passe au champ suivant, ou reste au champ de cette valeur quand c'est le dernier de sa table ; un commentaire dans la valeur d'un champ inconnu reste dans le texte gardé de cette valeur, écrit une seule fois ; un texte dont une ligne commence par `[` ou par `#` (espaces de tête compris) s'écrit sur une ligne ; un commentaire de fin a une espace avant `#` ; dans le chemin lent (blocs de forme rare), un bloc gardé en plusieurs tables garde ses tables et tous ses commentaires ; un bloc qu'un pas de migration a changé s'écrit en texte canonique
+**Précision A5.7.** choix d'écriture : les changements d'un delta de cellule s'écrivent en tables `[[override]]` ; les références d'entités passent par un crochet `EntityIds` (L4 fournit les poignées ; `NoEntities` les refuse) ; une table d'en-tête après les objets, ou un objet après `[[merge_conflict]]`, est une erreur de grammaire ; un commentaire dans une valeur sur plusieurs lignes passe au champ suivant, ou reste au champ de cette valeur quand c'est le dernier de sa table ; un commentaire dans la valeur d'un champ inconnu reste dans le texte gardé de cette valeur, écrit une seule fois ; un commentaire de fin de ligne placé après une valeur reste au bout de la ligne de son champ, et celui de l'intérieur de cette valeur passe sur les lignes d'avant ce champ ; un texte dont une ligne commence par `[` ou par `#` (espaces de tête compris) s'écrit sur une ligne ; un commentaire de fin a une espace avant `#` ; dans le chemin lent (blocs de forme rare), un bloc gardé en plusieurs tables garde ses tables et tous ses commentaires ; un bloc qu'un pas de migration a changé s'écrit en texte canonique
 
 **Précision A6.2.** une table du format écrite sous une autre forme que la sienne est refusée par une erreur de grammaire (`[include]` au lieu de `[[include]]`, de même `override`, `removed`, `variant.override` ; `[[settings]]`) ; les formes en ligne (`object = [{…}]`, `include = [{…}]`, `settings = {…}`) sont lues comme les tables
 
