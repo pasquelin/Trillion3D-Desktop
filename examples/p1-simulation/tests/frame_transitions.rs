@@ -15,9 +15,11 @@
 //! The transitions also step the paused track (`frame.step`), halve the time scale and bring it
 //! back, and move the cadence of the output stage of trial from 60 to 240 then back to 60 images
 //! a second; the module of the game runs throughout, its movers born and ended at each step and
-//! shown by the stage. The window of `frame.step` may hold, besides the surface of its call, the
-//! envelope the boundary hands over to hold its answer until the steps end: the one allocation of
-//! that path of the commands, the size of an `Envelope` (spec 343, point 5).
+//! shown by the stage. The window of `frame.step` holds the surface of its call and no more: the
+//! boundary holds its answer in a spare envelope of the track, made before. The next call the
+//! gate admits, `frame.resume` here, makes that spare again on the thread of its caller, never in
+//! the loop: its window may hold, besides its surface, the bytes of one spare envelope (spec 343,
+//! point 5). The hand gives no envelope back; a source that does pays nothing.
 
 mod common;
 
@@ -28,7 +30,8 @@ use std::time::Duration;
 use p1_simulation::world_demo;
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::{HostKind, HostSet};
-use t3dd_command::{Envelope, Registry};
+use t3dd_command::Registry;
+use t3dd_command::test_support::spare_envelope_bytes;
 use t3dd_module::PresentModule;
 
 use self::common::{
@@ -89,7 +92,7 @@ const TRANSITIONS: [Transition; 18] = [
     (STEP_NAME, Some(STEP_CALL), None),
     ("step, then boundaries alone", None, None),
     (
-        "resume",
+        SPARE_MADE_AGAIN_AT,
         Some(("frame.resume", "{}")),
         Some("resume, running already"),
     ),
@@ -165,6 +168,11 @@ const HITCH_NAME: &str = "hitch";
 /// Fixed (test): the name of the transition that plays steps of the paused track.
 const STEP_NAME: &str = "step";
 
+/// Fixed (test): the name of the transition whose call is the first the gate admits after the one
+/// whose answer the boundary held (`STEP_CALL`): the gate makes again, for it, the spare envelope
+/// that boundary took.
+const SPARE_MADE_AGAIN_AT: &str = "resume";
+
 /// Fixed (test): what it calls: a second of steps at 120 a second, in a few lots.
 const STEP_CALL: (&str, &str) = ("frame.step", r#"{"steps": 30}"#);
 
@@ -228,9 +236,8 @@ fn play(commands: &Registry, measured: bool) -> Measures {
             && let Some(call) = call
         {
             let measure = if *name == STEP_NAME {
-                // The call of the steps, and the envelope its boundary hands over to hold its
-                // answer until the steps end (`t3dd_command`, the one allocation of the path).
-                step_surface + size_of::<Envelope>()
+                // The call of the steps alone: its boundary takes a spare of the track.
+                step_surface
             } else {
                 surface(commands, *call)
             };
@@ -295,7 +302,8 @@ fn frame_transitions_allocate_nothing() {
         panic!("the hand of the test failed");
     };
     // A window without a call allocates nothing; a window with a call, no more than the cost of
-    // the surface of that call, measured without the loop by the call that changes nothing.
+    // the surface of that call, measured without the loop by the call that changes nothing, and
+    // the spare envelope the gate makes again after a call held.
     let surface_of = |name: &str| {
         TRANSITIONS
             .iter()
@@ -312,7 +320,12 @@ fn frame_transitions_allocate_nothing() {
                 (Some(_), Some(partner)) => surface_of(partner),
                 (Some(_), None) => surface,
             };
-            (*bytes > allowed).then(|| format!("{name}: {bytes} bytes, {allowed} for its surface"))
+            let allowed = if *name == SPARE_MADE_AGAIN_AT {
+                allowed + spare_envelope_bytes()
+            } else {
+                allowed
+            };
+            (*bytes > allowed).then(|| format!("{name}: {bytes} bytes, {allowed} allowed"))
         })
         .collect();
     assert!(
