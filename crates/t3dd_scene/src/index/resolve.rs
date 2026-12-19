@@ -123,7 +123,8 @@ pub struct IndexReport {
 struct UnreadableFile {
     path: String,
     /// Whether it may give one later: it could not be read, or its header could not — another
-    /// tool may be writing it. One read whole, of another class, gives none.
+    /// tool may be writing it. One read whole, of another class or of a later version, gives
+    /// none.
     may_change: bool,
 }
 
@@ -267,7 +268,10 @@ impl DocumentIndex {
                     report.unreadable.push(path.to_owned());
                     self.unreadable.push(UnreadableFile {
                         path: path.to_owned(),
-                        may_change: !matches!(said, Some(Ok(None))),
+                        may_change: !matches!(
+                            said,
+                            Some(Ok(None) | Err(SceneError::FormatTooNew { .. }))
+                        ),
                     });
                 }
             }
@@ -385,7 +389,11 @@ impl DocumentIndex {
             && is_document_path(hint)
             && !self.missed.contains(&(key.0, hint.to_owned()))
         {
-            match self.read_key(files, hint) {
+            let read = self.read_key(files, hint);
+            if matches!(read, Some(Ok(_))) {
+                self.read_at_last(hint, files);
+            }
+            match read {
                 Some(Ok(Some(found))) if found == key => {
                     // Recorded under another identity: the file was replaced since the build. A
                     // path of the same characters written otherwise is that file only when it
@@ -394,6 +402,7 @@ impl DocumentIndex {
                         .indexed_as(hint)
                         .filter(|&at| self.path(at) == Some(hint) || self.carries(at, key, files));
                     match held {
+                        Some(at) if self.key_at(at) == Some(key) => {}
                         Some(at) => self.retarget(at, key),
                         None => self.add(hint, key),
                     }
@@ -424,26 +433,32 @@ impl DocumentIndex {
         )
     }
 
+    /// The file `hint` reads: no longer said unreadable, when it was, but indexed.
+    fn read_at_last(&mut self, hint: &str, files: &mut dyn DocumentFiles) {
+        let mut same = core::mem::take(&mut self.unreadable);
+        same.retain_mut(|file| !same_path(&file.path, hint) || !self.reads_now(file, files));
+        self.unreadable = same;
+    }
+
+    /// Whether `file`, read again, gives its identity: it is then indexed.
+    fn reads_now(&mut self, file: &mut UnreadableFile, files: &mut dyn DocumentFiles) -> bool {
+        match self.read_key(files, &file.path) {
+            Some(Ok(Some(key))) => {
+                self.add(&file.path, key);
+                return true;
+            }
+            // Read whole, of another class or of a later version: asked no more.
+            Some(Ok(None) | Err(SceneError::FormatTooNew { .. })) => file.may_change = false,
+            Some(Err(_)) | None => {}
+        }
+        false
+    }
+
     /// Reads again the files of the folders that could not be read: those that can be now are
     /// indexed, the others stay said.
     fn ask_unreadable_again(&mut self, files: &mut dyn DocumentFiles) {
         let mut unreadable = core::mem::take(&mut self.unreadable);
-        unreadable.retain_mut(|file| {
-            if !file.may_change {
-                return true;
-            }
-            match self.read_key(files, &file.path) {
-                Some(Ok(Some(key))) => {
-                    self.add(&file.path, key);
-                    false
-                }
-                Some(Ok(None)) => {
-                    file.may_change = false;
-                    true
-                }
-                Some(Err(_)) | None => true,
-            }
-        });
+        unreadable.retain_mut(|file| !file.may_change || !self.reads_now(file, files));
         self.unreadable = unreadable;
     }
 
@@ -749,6 +764,37 @@ mod tests {
         files.files = vec![(one, scene(1))];
         assert_eq!(index.resolve(key(1), None, &mut files), Ok(one));
         assert_eq!(index.unreadable().count(), 0);
+    }
+
+    #[test]
+    fn a_file_read_at_last_by_its_hint_is_no_longer_said_unreadable() {
+        let one = "a.scene.toml";
+        let mut files = Files {
+            files: vec![(one, HALF_WRITTEN.to_owned())],
+            reads: 0,
+        };
+        let mut index = DocumentIndex::new();
+        index.build(&[""], &mut files);
+        assert_eq!(index.unreadable().count(), 1);
+        files.files = vec![(one, scene(1))];
+        // Looked for under another identity: the file is known from then on all the same.
+        assert!(index.resolve(key(2), Some(one), &mut files).is_err());
+        assert_eq!(index.unreadable().count(), 0);
+        assert_eq!(index.resolve(key(1), None, &mut files), Ok(one));
+        assert_eq!((index.len(), index.duplicates().count()), (1, 0));
+    }
+
+    #[test]
+    fn a_file_of_a_later_version_is_not_asked_again() {
+        let mut files = Files {
+            files: vec![("a.scene.toml", "format = \"t3dd.scene.v999\"\n".to_owned())],
+            reads: 0,
+        };
+        let mut index = DocumentIndex::new();
+        index.build(&[""], &mut files);
+        files.reads = 0;
+        assert!(index.resolve(key(1), None, &mut files).is_err());
+        assert_eq!((files.reads, index.unreadable().count()), (0, 1));
     }
 
     #[test]
