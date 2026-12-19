@@ -81,7 +81,7 @@ par la source « session ».
 
 - (A3.1) **Chemins d'accès** : chaque partie du design est un module public (`t3dd_frame::clock::SimClock`) ; `lib.rs` appartient à `frame-L0`, et les lots suivants rendent visibles leurs types dans leur module, sans toucher à `lib.rs`.
 
-- (A12.0) **Découpe de `frame-L3`** : `frame-L3` reprend ce qui est livré (A12.60, A12.61, A12.62, A12.65, A12.66, A12.67, A12.70) et passe sa relecture ; `frame-L3b` écrit la frontière, les naissances et les réglages par piste (A12.55 à A12.59, A12.63, A12.64, A12.68, A12.69), après `commandes-L12` (`commandes.md` amendement [`033-la-frontiere-vue-par-la-boucle-frame-l3-commandes-l12`](../007-commandes-et-pilotage/amendements/033-la-frontiere-vue-par-la-boucle-frame-l3-commandes-l12.md)) et `ecs-L8a` (`ecs.md` amendement 26).
+- (A12.0) **Découpe de `frame-L3`** : `frame-L3` reprend ce qui est livré (A12.60, A12.61, A12.62, A12.65, A12.66, A12.67, A12.70) et passe sa relecture ; `frame-L3b` écrit la frontière, les naissances et les réglages par piste (A12.55 à A12.59, A12.63, A12.64, A12.68, A12.69), après `commandes-L12` (`008-commandes-les-commandes-de-jeu-une-estamp.md` §3.16) et `ecs-L8a` (`ecs.md` amendement 26).
 
 **Ce que ce design demande aux autres lots** (à écrire par leurs designs) :
 

@@ -143,6 +143,24 @@ médianes de 5 essais, machine de mesure pas au repos) : sur la crate de 50 type
 contre 0,303 s), au-delà du bruit dans les deux cas ; sur les feuilles vides, l'écart est dans le
 bruit. **L'écart est donc justifié aussi par la compilation** (`justified_by_the_build_too`).
 
+La confiance d'un texte (`untrusted`, `trusted`) et le genre « chemin » d'un argument se lisent dans la réflexion : drapeaux `FieldFlags::UNTRUSTED`, `TRUSTED` et `PATH`, posés par la dérivation ou par un descripteur écrit à la main. Le rédacteur de schémas et la porte les lisent ; la déclaration n'a pas de liste à part.
+
+**Ce que les macros acceptent et refusent.**
+- Le type qui nomme une commande est `<Fonction>Command` (`SessionInfoCommand`) et a la visibilité de sa fonction. Deux fonctions qui donneraient le même nom sont refusées avec un message ; une fonction dont `<Fonction>Command` serait l'alias d'un sujet l'est aussi.
+- Un gestionnaire prend ses arguments par `&` (par valeur s'ils sont `Copy`). Il rend son résultat (« fait »), ou l'écrit sur place et rend « rien à faire » ou « en attente » ; un travail de fond prend toujours cette dernière forme. `errors(...)` prend les chemins des codes `error_code!`. Le résumé est le premier paragraphe du `///`. Le plan d'une commande `x` est `x_plan` ; il est permis sur une commande `observe`. Une commande `observe` peut prendre `&mut ObserveCtx<'_>`.
+- Un sujet s'écrit `#[event_topic(name = "…")] pub type X = Charge;` ; son static porte le nom de l'alias en majuscules. Deux sujets du même nom sont refusés, dans un ensemble par la macro, entre ensembles par le registre. Le résumé d'un sujet suit `SUMMARY_MAX_CHARS` comme celui d'une commande.
+- `applied_at_boundary` n'est permis qu'aux classes `edit`, `persist` et `destroy` ; la macro et `check_decl` le refusent ailleurs.
+- `SystemSendable` n'est écrit que pour ce que `run_sent` joue : une commande `control` de portée `track` et une action de jeu. Une commande `control` qui tourne en fond ne l'est pas.
+- Une action de jeu écrit `alloc_free`. Un chemin dans ses arguments est refusé à la compilation sur les champs et variantes du premier niveau, plus profond par le registre à l'inscription.
+- `untrusted` et `trusted` sont refusés sur des arguments.
+- `#[cfg(…)]` est refusé sur une commande, un plan ou un sujet. `#[cfg_attr(…)]` n'est refusé que s'il pose un `cfg` sur un élément marqué ou une marque de l'ensemble.
+- Une durée de vie nommée dans la signature d'une commande ou d'un plan est refusée ; le message dit d'écrire `'_`.
+- `#[command_set]` sans `module` est réservé au socle et à l'outil.
+- L'argument `phase` d'une commande « geste » est un choix dont les variantes sont exactement `begin`, `update`, `end`, dans cet ordre. Une `const fn` de `grammar` le vérifie ; `check_decl` la refait à l'inscription. Le nom du champ est écrit une fois, dans `grammar`.
+- La déclaration est un static sans nom global, écrit dans la valeur de `TypedCommand::DECL` : son adresse l'identifie. Les noms propres à l'expansion commencent par `__t3dd` ou `__T3dd` et ne rencontrent jamais ceux de l'auteur.
+- La grammaire d'un verbe, la recherche d'un champ et d'un chemin au premier niveau et le nombre minimum de segments d'un nom vivent dans `t3dd_command::grammar` en `const fn`. La macro les appelle par `__macro_support`.
+- Le code produit ne nomme que `::t3dd_command` : ce dont il a besoin dans `t3dd_reflect` et `t3dd_base` passe par `#[doc(hidden)] pub mod __macro_support`, qui ré-exporte toute la réflexion (`pub use t3dd_reflect::*`).
+
 ### 3.4 Classes d'effet : le risque se déduit de ce que la commande peut toucher
 
 Trillion3D déclare un risque par jugement, sans contrôle, et l'étude relève des
@@ -342,4 +360,18 @@ rembobinage d'une partie de test garde ce qu'il abandonne et le rejoue, `frame.m
 retire (§3.8.2, sujet `history.changed`), `journal.clear` ne fait que poser une marque de
 lecture (§9.2, `core.md`). Le chemin de confirmation est éprouvé par une commande `destroy`
 qui n'existe que dans l'hôte de test (`destroy_from_mcp_needs_confirmation`, §12).
+
+**Règles de l'écriture en lot, précisées.**
+- Un lot se nomme par un jeton du processus (128 bits, tiré au démarrage) et un compteur. Deux processus, ou un processus relancé après une coupure, n'écrasent jamais la fiche ni les temporaires d'un autre. `pending/` est listé une fois par processus.
+- Le temporaire est créé, verrouillé et écrit par le même handle : un verrou ne bloque jamais sa propre écriture (Windows compris). Le verrou est rendu après le renommage et ne bloque jamais la lecture du fichier final. Méthode obligatoire de l'interface de stockage : `StorageBackend::write_locked`.
+- Une copie ancienne qu'on ne peut pas effacer après une écriture réussie donne un avertissement `io_failed` (`WrittenFiles.copies_left`), jamais un échec.
+- Les commandes `persist` s'exécutent toujours en travail de fond, quelle que soit leur phase déclarée : une écriture de fichier ne bloque jamais une frame.
+- Une commande qui touche un fichier rend `pending`, puis son enveloppe finale (`job.resume` d'un point de reprise, `backup.list`). Codes internes : `command.storage_waiting`, `command.files_in_job`.
+- Le numéro du lot et le jeton du processus se rendent en deux mots (`ResumeOutcome::batch_token`).
+
+- **Écriture sans copie gardée** (un point de reprise : l'état d'un travail en cours, pas un fichier du projet) : un seul fichier, ni fiche dans `pending/` ni empreinte ancienne. Le temporaire est écrit (et synchronisé selon `persist.sync`), renommé, puis le dossier est synchronisé selon `persist.sync`. `PersistOptions` dit si une écriture garde des copies ; `keeps_copies: false` avec plus d'un fichier est refusé. Coupée, elle laisse le point neuf, ou l'ancien et un temporaire orphelin, retiré par l'écriture suivante du même point ou par la récolte (jamais le temporaire d'un autre point). « Jamais zéro copie gardée » vaut pour les fichiers du projet et de l'utilisateur.
+- Une écriture relit `pending/` au plus une fois, quand elle trouve une fiche qu'aucune lecture n'a nommée. Le verrou de chaque fichier est rendu juste après son renommage. Le journal de rejeu garde la prise du verrou : un rejeu ne recrée jamais le temporaire.
+- Une fiche de `pending/` dont un temporaire est encore verrouillé (écriture d'un autre processus en cours) n'est pas reprise : l'écriture répond `busy`, à réessayer.
+
+- **Racine de stockage** : `StorageOp::RootExists(StorageRoot)` dit si le dossier d'une racine existe (`StorageCalls::root_exists(root)`). Un dossier de projet absent est refusé, il ne se lit pas comme un projet vide. Fichiers du système : oui si la racine est posée et que son dossier existe et est un dossier ; une erreur du système donne l'erreur de stockage. Stockage en mémoire ou sans dossier (le web) : oui pour toute racine posée.
 

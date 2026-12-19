@@ -39,6 +39,8 @@ surface ni le client. Une commande ne peut donc pas se comporter autrement pour 
 personne et pour un agent (ce que deux actions de Trillion3D font, étude §3.1) ; seule
 l'interface décide comment présenter un résultat.
 
+- **Portée `admin` d'un module** : `KnownModule` (`t3dd_base`) porte `switch_needs_admin: bool`, écrit par la liste générée depuis le catalogue. Une déclaration de commande porte `switches_module: Option<&'static str>`, le champ d'argument qui nomme le module (`module.enable`, `module.disable`, `module.reopen`). À l'étape 4, pour ces seules commandes, la porte lit le nom, cherche l'entrée de l'annuaire et rend `command.permission_denied` sans la portée `admin`. Aucun coût pour une autre commande.
+
 #### 3.5.2 Enveloppe de résultat
 
 Format `t3dd.result.v1`, identique sur toutes les surfaces :
@@ -88,7 +90,7 @@ préfixe. Seul `link.interrupted` appartient au module `link`. Codes généraux 
 | `internal` | défaut du moteur ; un rapport est écrit au journal |
 
 **Correspondance avec `EngineError` de `core.md`, sans allocation sur la frame**
-(amendement [`001-l-accord-avec-core-md-sur-engineerror`](amendements/001-l-accord-avec-core-md-sur-engineerror.md), qui remplace la première forme : elle nommait un `MessageText` et un
+(`005-commandes-la-porte-unique-et-l-enveloppe.md` §3.5.3, qui remplace la première forme : elle nommait un `MessageText` et un
 `DetailsRef` que rien ne définissait, et une erreur de près de 200 octets). Une erreur de
 commande **est** l'erreur du moteur : `CommandError(pub EngineError)`, rien de plus, donc la
 même taille (120 octets au plus, sous le seuil du lint `clippy::result_large_err`, `core.md`
@@ -187,6 +189,48 @@ lui, comme le point d'entrée de `t3dd_link` (§15, amendement [`081-les-mots-de
   l'hôte de test l'éprouve. Tests `job_pause_resume_keeps_progress`, `job_resumes_from_checkpoint`,
   `job_checkpoint_stale_refused` (L1).
 
+- **Un travail lancé par une commande** (écriture de `session.export_script` avec `path`, reprise par `job.resume`) porte sa propre invocation. La commande répond `pending` avec le numéro du travail ; le résultat vient par la fin du travail. Une invocation n'a jamais deux réponses.
+- **Vie d'un point de reprise** : voir « Les points de reprise » ci-dessous.
+- **Fin appliquée à la frontière** : la fin d'une commande globale s'applique au lot de service ; elle n'est pas refusée à l'inscription. Un `job.cancel` qui arrive après la pose de la fin répond `stopped: false` et l'état `finishing`, et la fin s'applique.
+- `job.list` liste les travaux du processus, avec `state` et `cursor`. `job.max_running` borne la table des travaux (défaut : `command.inbound_capacity`) ; le compteur `lost_jobs` compte les travaux perdus.
+- `BackgroundRunner::spawn` rend `Result<(), Box<SpawnRefused>>` : le travail refusé revient avec son erreur, pour rendre la place et répondre à l'appelant.
+
+**Les points de reprise appartiennent à un processus.** Aucun partage fin entre processus : seul un verrou de dossier les départage.
+- **Chemin** : `checkpoints/<jeton>/<commande>/<naissance:016x>-<travail>.ckpt`. La naissance, tirée une fois par travail, ordonne le ménage par âge. Le jeton est tiré une fois par registre : deux registres d'un même processus ne partagent jamais un dossier. Le point porte l'empreinte du catalogue et celle du projet. Il est effacé quand le travail finit ou est repris. `job.checkpoint_kept` borne ceux qui restent.
+- **Verrou** : le registre prend `checkpoints/<jeton>.lock` au gel, une fois, avant tout travail, et le tient toute sa vie. Il le crée déjà pris (fichier temporaire verrouillé, puis renommé en `<jeton>.lock`). Aucun verrou par point, aucun délai de grâce. Sous Windows, si le renommage d'un fichier tenu ne garde pas son verrou, le repli ouvre `<jeton>.lock` en accès exclusif `[à vérifier sur la première machine Windows]`.
+- **Dans un registre**, la table des travaux est la seule autorité. Une reprise vérifie l'adoption du dossier et marque le point « en reprise » dans une seule prise du verrou en mémoire, lit le point, lance le travail, puis l'efface. Un refus ou une annulation avant le lancement rend la marque : le fichier n'a jamais bougé. Une mort du processus laisse le point en place, reprenable. `job.resume` refuse avant tout fichier un chemin qui n'est pas `<32 chiffres hexadécimaux>/<commande>/<nom>.ckpt`. Un point repris qu'on ne peut pas effacer garde une marque « effacement raté » pour la vie du registre, avec l'avertissement `io_failed`.
+- **Adoption** : seule une reprise adopte. Elle prend le verrou libre d'un dossier mort, marque les points repris, puis rend le verrou dès que rien n'est reprenable pour ce registre (jamais gardé pour un autre projet ou un autre catalogue). Un dossier dont le verrou est tenu n'est ni lu ni touché. Un dossier adopté n'est rendu que si aucun point n'y est marqué, ni en cours de marque. Le rendu qui attend le stockage appartient à l'appel qui le rend (`giving_back`) ; une annulation pendant l'attente rend le dossier à la fin du travail. Une erreur de rendu après un lancement réussi ou refusé est un avertissement.
+- **`job.list {resumable: true}`** reste une lecture : il liste les points de ce registre et des dossiers au verrou libre, sans adopter ni effacer ; il saute un point introuvable.
+- **Ménage et récolte** : le ménage ne touche que le dossier du registre et les dossiers adoptés, d'après la table. Il choisit et marque sous le même verrou que la reprise, décide une fois par point et garde sa décision dans le travail. Un pas rejoué repose chaque opération, lectures comprises (le journal de rejeu les rend dans l'ordre) ; seul le choix est gardé. Ses échecs ne font pas échouer le travail : la récolte suivante réessaie. La récolte, au gel et hors frame, lit sans verrou ; elle ne prend le `.lock` que d'un dossier vu sans `.ckpt`, relit sous le verrou, puis efface sous le verrou les temporaires d'écriture coupée, les `.lock` et `.new` libres, les sous-dossiers vides et le dossier. Un dossier qui garde un autre fichier garde son `.lock`. Le registre retient pour sa vie, dans un entier de 128 bits, les jetons vus avec des points, ceux au verrou tenu et les dossiers gardés ; le ménage ne les revisite pas, le gel suivant oui. Un essai de verrou ou un effacement qui échoue n'est pas retenu. Aucun verrou de récolte n'est tenu pendant une attente du stockage ni pendant la pause d'un travail. À sa fin, un registre dont le dossier n'a aucun `.ckpt` efface son `<jeton>.lock` pendant qu'il le tient. Cette fin fait des entrées-sorties : l'hôte détruit le registre hors d'une frame.
+- **Fin d'un travail à points** (succès, échec, annulation) : c'est son dernier pas, par son journal de rejeu ; chaque opération de stockage attend sa réponse. Le point est effacé avant que la fin soit postée (aussi pour une fin appliquée à une frontière). Un travail refusé par l'exécuteur après un réveil passe par sa fin journalisée (`close_job`). Une commande à points ne change son résultat qu'une fois le point écrit.
+- **Place réservée** : elle a un état à elle, caché de `job.list` et `job.status` jusqu'au lancement. Elle se consomme (`start` ou `give_back`, `#[must_use]`, champ privé) ; `RESERVED` → `Free` par un échange atomique qui vérifie l'état.
+- `job.cancel` d'un travail parqué pose le drapeau et rend la tâche au lanceur : aucune opération de stockage sur le fil de l'appelant.
+- La vie d'un point (écrit, pris, rendu, effacé, abandonné) est une table d'états dans le code ; chaque transition a son test, deux reprises simultanées comprises.
+
+**Une commande globale préparée.** Le module qui sert un fichier ou une ressource à l'état du lot déclare `prepared_at_boundary = f` (`CommandDecl::prepared_at_boundary(f)`, `const fn`). `PrepareFn = fn(&dyn Reflect, &mut dyn Reflect, &mut ControlCtx<'_>) -> Result<Prepared, CommandError>`. La porte ne lance pas le travail : elle met la commande dans la file de la piste principale, et S2 joue la préparation avec ce que le lot prête.
+- `Prepared::Answered(Applied)` : la préparation répond seule, sans travail. `Applied::Pending` y est refusé (`command.prepared_answer_invalid`) ; le message dit quoi répondre (`done` ou `unchanged`, démarrer un travail, attendre).
+- `Prepared::Job(Box<dyn Any + Send>)` : le travail part de S2 avec cet **état remis**. `Prepared::Later` : la commande attend.
+- **Permis** aux commandes globales `persist` et `destroy`, et à un travail de fond de toute classe. Refusé ailleurs, en phase `immediate` et avec `resumable = checkpoint` (une reprise sauterait la préparation), par la macro et par `check_decl`. `applied_at_boundary` est permis aussi à une commande `control` préparée, et à un travail de fond `control` seulement s'il est préparé.
+- **L'état remis** voyage de la préparation au travail, puis à la pose, dans l'enveloppe, jamais par le résultat (`PersistCtx::handed`, `JobCtx::handed`, `EditCtx::take_handed`, `CallSite::handed`, `DestroyCtx::handed`). Il se vide quand l'appel est fini.
+- **La pose a toujours lieu** pour une commande préparée qui en a une, même si le travail échoue ou est annulé. Elle reçoit l'issue (`EditCtx::job_outcome()`) et l'état remis, pour rendre ce que la préparation a pris ; l'enveloppe garde l'échec.
+- **Attendre sans lancer de lot** (`Prepared::Later`) : la commande entre dans une liste d'attente de S2, dans l'ordre d'arrivée, bornée par la capacité de la file globale. Elle repasse en tête de chaque passe, et aussitôt après une pose qui a rendu quelque chose (`retry_due` : une fois avant la prochaine commande préparée, une fois en fin de passe, par un seul chemin de pose). Une préparation due passe avant une commande préparée plus récente, échéance passée ou non : une reprise coupée par l'échéance garde combien d'éléments de tête sont déjà relancés, et la commande plus récente attend dans une place de tête à part (`Registry::global_front`), servie la première à la passe suivante.
+- **Poses en cours** : elles ont leur propre file (`Registry::poses`, servie en tête de passe), d'une place par travail de la table (`job.max_running` + `job.finished_kept`). Une pose n'est jamais perdue parce que la file globale est pleine.
+- **Relevé** : une commande préparée reçoit son rang, son entrée au relevé et son `command.applied` à sa préparation, une seule fois (drapeau `recorded`, distinct de « compté dans `deferred_by_budget` »). `command.applied` porte sa phase (frontière de la piste principale, ou S2) ; le rang se compte par phase. Une préparation qui échoue est relevée avec son issue : un seul `command.applied` par appel.
+- **Un travail préparé** se prépare une fois (place prise, enveloppe, état remis) et passe à l'état visible `running`, avant que son numéro soit donné ou qu'un `pending` sorte. Il ne se lance (`spawn`) qu'après la sortie de son `pending`. File de sortie pleine, il reste préparé dans `Registry::held_starts` (une place par travail, jamais pleine) ; rien n'est refait ni alloué à chaque passe, et sa place compte dans `job.max_running`. S2 n'envoie jamais un `pending` de commande préparée par `deliver` : les réponses d'une même invocation sortent dans leur ordre par un seul chemin.
+- **Attente d'un appelant** (`wait_ms`) sur une commande préparée : elle rend la réponse finale, travail fini et posé, dans la limite du délai. L'appelant attend sur son invocation et ne prend pas de place de travail à la porte ; la place se prend à S2, dans l'ordre d'arrivée, quand le travail démarre. Tant que le travail n'a pas démarré, un `pending` ne porte pas de numéro. Si le travail démarre après l'échéance, l'appelant reçoit un second `pending` avec le numéro, puis la réponse finale par `job.wait`. L'état de l'attente tient dans un seul mot atomique (en attente, démarré avec son numéro, échéance répondue, fini), changé par comparaison-échange, sauf « fini », écrit directement : aucun `pending` n'arrive après la réponse finale. Un refus à la porte (`busy`, piste inconnue) retire l'attente aussitôt. Les avertissements de la préparation passent dans la réponse finale.
+- **Essai à blanc** : mêmes étapes. La préparation ne prend rien et ne pose rien : elle valide (`try_*` côté réglages) et répond comme elle répondrait (`CallSite::dry_run()`, `EditCtx::dry_run()`, `JobCtx::dry_run`). `replace_files` ne touche aucun fichier et rend ce qu'il aurait écrit (`WrittenFiles::dry_run`). Un travail lancé en essai ne change aucun fichier : son journal de stockage refuse toute écriture, renommage et effacement. Le plan est le `#[plan]` joué à S2 sur l'état prêté, plus une ligne par fichier que le travail aurait écrit, leur somme dans `bytes_written`, `starts_job: true`.
+
+- **Annulation et lanceur** : `BackgroundRunner::cancelled(&self, job: JobId)` (corps vide par défaut) est appelé par `Registry::cancel_job` une fois l'annulation faite. Le lanceur de `t3dd_tasks` y appelle `Scheduler::command_job_cancelled`.
+
+- **État d'un travail** : il change par une seule opération atomique. `job.paused` et `job.resumed` (sujets du socle, §9.1) partent à la pause et à la reprise, seulement sur un vrai changement d'état : un réveil arrivé en retard ne reprend pas un travail remis en pause. Le pas d'un travail lit son état avant de tenter de le changer (l'échange atomique ne se tente que si l'état lu est « en pause »). Le rangement d'un travail relit l'annulation comme il relit la pause, pour une pause seulement : un travail en pause, que personne ne réveille, ne reste pas en pause et ne garde pas sa place quand l'appelant le croit annulé ; un travail qui attend son stockage est réveillé par lui et voit alors l'annulation. La marque « réveillé par le stockage » ne s'écrit que si elle est levée. Le croisement entre un rangement et une demande (pause, réveil, annulation) est garanti par le langage, pas par le processeur (DEC-148) : celui qui range écrit la tâche puis relit la demande, celui qui demande écrit la demande puis cherche la tâche ; une barrière complète sépare l'écriture de la relecture des deux côtés, ou les quatre opérations sont dans l'ordre le plus fort. Coût : une barrière par rangement et par demande, rien sur un pas où rien ne change.
+
+**Réponse gardée par un gestionnaire.** Un gestionnaire peut garder sa réponse et la rendre plus tard, à la frontière de sa piste.
+- `CallSite::hold_answer(&mut self) -> Result<HeldCall, CommandError>` : l'enveloppe part `pending`, relevée à son rang, marquée « la réponse suit » (`answer_follows`). `Envelope::hand_over` donne l'enveloppe neuve, qui garde les arguments et le résultat que le gestionnaire rend ensuite, et qui attend dans la table des appels gardés de la piste. `HeldCall` (`Copy`, champs privés) est le reçu. Refus : table pleine (`command.busy`, `retryable` ; un module peut le rendre sous son propre code, la boucle : `frame.control_in_progress`) ; essai à blanc (rien n'est gardé, le plan dit ce qui serait fait).
+- **Places** : celui qui ouvre la table d'une piste dit combien de places gardées il lui faut (`held_places`), réservées à l'ouverture, en plus de celles du changement de joueurs daté. La boucle en demande `LOOP_HELD_PLACES` (2) : un contrôle en cours, et celui qui l'arrête. Le registre ne connaît pas la raison.
+- `TrackCommands::answer_held(&mut self, held: HeldCall, end: HeldEnd<'_>) -> Result<(), CommandError>` est appelée sur la frontière de la piste qui garde l'appel, quand le propriétaire de la frontière le veut, au rang d'une fin de travail appliquée (après les commandes des systèmes, avant celles des surfaces). `HeldEnd` porte l'issue (`Done`, `Unchanged`, `Failed(EngineError)`) et une fonction qui écrit les valeurs finales dans le résultat gardé. La fin est relevée à son rang et mise en sortie, une seule fois ; plusieurs fins à la même frontière sont relevées dans l'ordre des appels. Un reçu inconnu ou déjà rendu échoue (`command.internal`). Une table rouverte ou fermée rend ce qu'elle gardait (`failed`, le code dit pourquoi). Coût : une allocation par réponse gardée, aucune sur une frontière sans appel gardé ; aucun verrou.
+- **`GateHost` garde une réponse marquée jusqu'à sa fin, dans une borne** : le routeur ne remet pas une enveloppe qui porte `answer_follows` ; la place reste en attente de la même invocation, et `GateHost` inscrit sur la source une attente de cette invocation (`WaitOn::Held`, sans fil bloqué, comptée parmi `command.max_waiting_calls`) dont l'échéance est l'instant d'arrivée plus `job.wait_max_ms`. L'enveloppe de fin est remise à l'appel ; l'attente est retirée (`CallSource::drop_wait`). À l'échéance, l'appel reçoit l'enveloppe marquée, sa marque retirée (`pending` : l'action continue, sa fin est relevée et dite par les sujets du module) ; la place est rendue ; l'enveloppe de fin venue ensuite suit la règle d'une enveloppe sans appel. Un appel annulé par son client, ou dont la connexion est perdue, rend sa place et son attente tout de suite ; le travail n'est pas défait.
+- **État du propriétaire de la frontière** : `BoundaryInput` porte `owner_state: Option<&'w mut (dyn Any + Send)>` (la boucle y passe la cellule de contrôle de la piste). La fonction qui joue les commandes envoyées par les systèmes le reçoit de même. `ControlCtx::owner_state` et `ObserveCtx::owner_state` (pour un plan) le rendent ; ailleurs (S2, une tâche de fond, la porte, l'hôte d'essai) il est absent. `t3dd_command` ne connaît pas le type et ne le garde pas.
+
 #### 3.7.2 Lots
 
 `command.run_batch {steps, atomic, stop_on_error, dry_run, return}` applique une suite d'au
@@ -200,6 +244,11 @@ même piste d'édition y ont chacun leur pas, liés par l'identité du lot : `hi
 résultats rendus : un agent fait en un appel ce qui en demandait vingt, sans que les
 résultats intermédiaires entrent dans son contexte. Ce n'est pas un langage : ni boucle,
 ni condition, ni variable hors des références de pas (D9 : rien n'est interprété).
+
+- `args` de `command.call` et de chaque étape est un objet JSON, dans le schéma comme à la porte ; un texte est refusé. `run_batch` n'a pas de `dry_run` par étape : l'essai à blanc de la requête vaut pour tout le lot.
+- Un lot `atomic` refuse au contrôle un pas qui ne s'annule pas (commande de contrôle, commande externe). Sans `atomic`, une commande externe est refusée au contrôle tant que `run_step` ne la joue pas.
+
+- Un pas de `command.run_batch` refuse une commande `Phase::Immediate` : elle se joue sur le fil de l'appelant, jamais à une frontière.
 
 #### 3.7.3 Événements
 
@@ -231,6 +280,18 @@ séquence global, la piste, le numéro de pas et l'invocation qui l'a causé.
   classe `observe` : les portées par défaut suffisent), l'abonnement étant celui de la
   connexion du serveur au moteur et tombant avec elle (amendement [`073-s-abonner-par-un-outil-mcp-de-la-classe-observe`](amendements/073-s-abonner-par-un-outil-mcp-de-la-classe-observe.md) point 2) ; en HTTP, un
   flux SSE `GET /v1/events`, décrit dans le manuel UTCP.
+
+- **Trou signalé une fois** : une perte dans un anneau est une marque numérotée à sa place ; chaque lecteur la rencontre une fois (pertes au-delà de ce qu'il a déjà vu). Une attente ne se réveille que si le niveau a passé son curseur.
+
+- **Pertes comptées** : un lecteur dont le curseur est sous le plus ancien événement gardé reçoit un trou pour le sujet. La marque de pertes porte le total cumulé. Un abonnement ne reçoit pas les pertes d'avant lui. Le nombre de pertes est exact pour un abonnement ; pour `event.read` sans abonnement, c'est une borne haute (au plus ce que l'anneau a écrasé, au plus l'écart de numéros), exacte quand le sujet est seul à émettre. Une marque de pertes écrasée ne compte pas comme un événement perdu.
+
+- **Attente sur des sujets** : un gestionnaire `observe`, `immediate` rend, au lieu de sa réponse, une attente par `ObserveCtx::wait_on_topics(&mut self, wait: TopicWait<'_>) -> Result<Applied, CommandError>`. `TopicWait` porte `topics: &[TopicId]` (résolus une fois par le module), `wait_ms`, `args: TopicWaitWords` (`[u64; TOPIC_WAIT_WORDS]`, `TOPIC_WAIT_WORDS` = 4, `Fixed (format)`) et `condition: &'static dyn TopicCondition`. `TopicCondition: Sync` a `holds(registry, args) -> Option<TopicWaitWords>` (juge sur l'état publié du module), `met(event, args) -> Option<TopicWaitWords>` (juge sur un événement) et `answer(found, lost, registry) -> Box<dyn Reflect + Send>` (fait la réponse ; `found` absent : non atteinte). L'attente répond au délai avec `reached: false`, jamais faux.
+  - **Inscription dans un seul ordre** : l'attente se compte parmi les lecteurs de chacun de ses sujets (compte que lit `emit`, avancé par une opération `SeqCst` ; la file du sujet est créée au premier lecteur), puis parmi les attentes du tri (`WaitCounts`), pose une barrière `SeqCst`, lit le niveau du tri (`looked`), puis seulement appelle `holds` ; vraie, elle répond tout de suite et se décompte. Le module qui publie son état et émet pose la même barrière entre les deux.
+  - **Service** : le tri réveille le point d'entrée pour un sujet qu'une attente compte. L'attente lit les événements de ses sujets après `looked` et les juge par `met` ; un trou la fait juger par `holds` ; au délai, elle juge par `holds` avant de répondre (`reached`, `lost` les événements perdus). Elle se décompte quelle que soit sa fin. Un appelant qui ne peut pas attendre (`caller_may_wait` faux) ou `wait_ms` nul reçoit la réponse de `holds` tout de suite.
+  - **Bornes** : `wait_ms` est ramené à `event.read_wait_max_ms` ; le nombre d'attentes est borné par `command.max_waiting_calls`, par source (table pleine : `command.busy`). Une attente n'est pas un abonnement : `event.max_subscriptions` ne compte que les abonnements, sur un compte à part de celui des lecteurs ; `emit` lit toujours un seul compte.
+- **Attente qui finit sur un événement** : `WaitOn::Ending { invocation, done: TopicId, failed: TopicId }`. La réponse finale part quand un événement de `done` ou de `failed` portant cette invocation est émis (`failed` : l'erreur de l'événement). À l'échéance, `pending` porte l'invocation, que `module.list_changes` et les événements nomment (pas de numéro de travail : aucun travail du registre n'est en cours).
+
+- Le tri des événements réveille le point d'entrée seulement s'il a numéroté un événement d'un sujet qu'une lecture attend : chaque attente d'événements se compte sur ses sujets tant qu'elle vit et rend son compte quelle que soit sa fin. Le tri écrit son niveau puis lit les comptes ; l'attente se compte puis lit le niveau, dans un seul ordre total : l'un des deux voit l'autre. Une attente garde un seul niveau (jusqu'où elle a regardé) ; un tour du routeur la saute tant que le niveau n'a pas dépassé cette valeur et que son échéance n'est pas passée. Rien de plus à la publication d'un événement.
 
 ### 3.8 Annulation, journal, rejeu, identité
 
@@ -292,6 +353,8 @@ monde** de la piste visée, atteinte par `with_module_state`, qui passe une ferm
 cellule à emprunt contrôlé, dont la garde doit vivre le temps de l'accès ; ni référence nue,
 ni allocation). Une commande `scope = track` n'atteint que ce que sa frontière tient. Une
 commande `global` atteint les modules prêtés au lot de service par son propre contexte.
+
+- **Table des gestes** : elle a des places pour la borne maximale de `gesture.max_open`. Un changement du réglage ne retaille jamais ce que lisent les lecteurs.
 
 #### 3.8.2 L'historique d'annulation : générique, au socle
 
@@ -359,6 +422,13 @@ d'appel d'une commande `edit` accepte deux champs généraux, hors de ses argume
 révision courante et les pas survenus depuis. C'est la forme des requêtes conditionnelles
 de HTTP, offerte à tout document, pas seulement aux scènes.
 
+- `history.list` et `history.get` se jouent au nœud 1, qui tient l'historique. `history.undo {group}` lit le genre du groupe (lot ou geste) : il n'a pas d'argument `gesture`.
+- **Défaire un pas d'agent refusé** quand un geste d'une personne a fondu en dessous une modification plus récente du même champ : `history.selective_undo_blocked`. La valeur d'avant le pas d'agent effacerait le travail de la personne.
+- Un document perd sa part de `history.max_total_bytes` par `Registry::hold_history_share` (nœud S5) ; `Registry::announce_replacement` émet `command.catalog_changed`.
+
+- Lots et gestes tirent leur numéro de groupe d'un seul compteur : un numéro désigne un seul groupe. `history.undo {group}` le cherche dans tous les documents, pas coupé compris.
+- Une annulation vérifie tout avant de défaire le premier pas. Un pas couvert par un geste n'est pas refusé quand le pas qui le couvre est défait par le même appel.
+
 #### 3.8.3 Relevé des appels et scripts
 
 Chaque commande appliquée, quelle qu'en soit l'origine (interface comprise), entre au
@@ -398,6 +468,13 @@ rejoue en remettant chaque appel dans la file datée de sa piste, à son pas (`f
 un rapport : résultats, écarts aux résultats attendus, statut d'ensemble. Un script qui
 nomme une commande d'un module absent échoue à la validation (`script.validate`), avant
 toute exécution.
+
+- **`script.run` au rythme `recorded`** : quand la ligne suivante est à venir et qu'aucune réponse n'est attendue, le travail dort jusqu'à son instant (`JobCtx::sleep`). Il ne répond jamais `Continue` à vide. Un travail annulé ou fini retire sa boîte de réception.
+- Les points de contrôle sont comptés dans `unchecked_checkpoints` tant qu'un travail n'a pas l'empreinte du monde.
+- Un script lu depuis un chemin refuse une ligne qui attend une confirmation : personne ne peut la donner. `Registry::admit_scopes` vérifie, par ligne et avant le départ, la classe et la portée `admin` seulement.
+- `ExportResult.lost_calls` est un maximum : l'anneau ne garde rien d'un appel perdu, donc pas sa source. Le résultat de l'écriture avec `path` rend l'identifiant du travail.
+
+- `ExportResult.lost_calls` vaut 0 seulement quand `from` est **après** le pas du plus ancien appel gardé (plusieurs appels partagent un pas).
 
 #### 3.8.4 Identités dans un script rejoué
 

@@ -27,8 +27,10 @@ Deux processus, une seule langue entre eux. **L'hôte ne parle qu'un fil interne
 socket locale réservée à l'utilisateur. **Tout protocole public** (MCP, HTTP, UTCP, le
 terminal) est une traduction faite dans l'outil `t3dd`. Conséquences :
 
-- aucun serveur MCP ni HTTP dans un jeu ni dans le moteur ; `rmcp`, `hyper` et `clap`
-  ne sont jamais liés à l'hôte ;
+- aucun serveur MCP ni HTTP dans un jeu ni dans le moteur ; `rmcp`, `tokio`, `hyper` et `clap`
+  ne sont liés à aucun hôte. Seule exception : un hôte qui n'est jamais un jeu (type `tool`,
+  profil `headless`, absent de `dev.crate_graph.game_workspaces`, par exemple `p1-settings-host`)
+  sert MCP lui-même sur son entrée et sa sortie standard (§3.12.2) ;
 - un défaut d'un protocole public (requête malformée, client lent, nouvelle version de
   MCP) ne touche ni la frame ni la mémoire de l'hôte, et un plantage de l'outil n'emporte
   pas l'hôte (l'esprit de D11) ;
