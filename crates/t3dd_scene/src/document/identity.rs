@@ -210,6 +210,10 @@ impl Document {
                 } else if block.twin > twin {
                     block.twin -= 1;
                 }
+            } else if block.after == Some(new) {
+                // Its object, of the identity drawn, is gone: it follows none, and not this one.
+                // One rank later, no object is of that rank.
+                block.twin += 1;
             }
         }
         // The first of the others is the one the indexes name; one left alone is read only
@@ -260,7 +264,11 @@ impl Document {
             if block.after == Some(id) && block.twin >= twin {
                 block.twin += 1;
             } else if block.after == Some(new) {
-                (block.after, block.twin) = (Some(id), twin);
+                match block.twin.checked_sub(1) {
+                    None => (block.after, block.twin) = (Some(id), twin),
+                    // It followed no object before either (`reidentify_occurrence`).
+                    Some(before) => block.twin = before,
+                }
             }
         }
         Ok(())

@@ -266,6 +266,8 @@ autre forme des accents trouve le même fichier, et l'enregistrement ne le réé
 dont les noms diffèrent seulement par la forme des accents ou par la casse se signalent par
 `scene.document_path_case_clash`, et restent deux fichiers. Un fichier que l'index ne peut pas lire
 (un autre outil l'écrit) est demandé de nouveau avant de dire un document introuvable, sauf s'il est d'une version trop récente.
+`DocumentIndex::resolve_each` cherche plusieurs liens en un passage : il redemande ces fichiers une fois
+pour tous les liens, pas une fois par lien mort.
 `DocumentIndex::unreadable` nomme les fichiers des dossiers qui restent illisibles. En P4, le registre d'assets remplace cet index derrière la même interface
 (`DocumentResolver`) : une exigence transmise à `assets.md` (P4, §13 « Attendu des designs à
 venir »), qui n'existe pas encore.

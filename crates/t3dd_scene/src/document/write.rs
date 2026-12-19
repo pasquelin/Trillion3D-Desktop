@@ -124,7 +124,15 @@ impl Document {
             return LoosePlace::EndOfShard;
         }
         let follows = loose.after.is_some_and(|after| {
-            self.index.contains_key(&after) && shard_of(after, shards.count) == loose.shard
+            // Of a rank past the first, the object is one of an identity held twice.
+            let held = self.index.get(&after).is_some_and(|&at| {
+                loose.twin == 0
+                    || self
+                        .records
+                        .get(at as usize)
+                        .is_some_and(|record| record.has(flag::DUPLICATE))
+            });
+            held && shard_of(after, shards.count) == loose.shard
         });
         if follows {
             LoosePlace::InTree

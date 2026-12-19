@@ -3696,3 +3696,255 @@ fn a_save_frees_no_arena_of_the_blocks_as_read_at_the_boundary() -> Outcome {
     assert_eq!(freed.first(), freed.last(), "{freed:?}");
     Ok(())
 }
+
+/// What a person, an editor or a text merge made of the text of a shard file.
+type LeftInShard = (&'static str, fn(&str) -> String, &'static [&'static str]);
+
+/// The text of every file of the document of the 4 shards beside `header`.
+fn every_text(storage: &MemoryStorage, header: &StoragePath) -> Outcome<String> {
+    let mut all = String::from_utf8(bytes_at(storage, header)?)?;
+    for shard in 0..4 {
+        all.push_str(&shard_text(storage, header, shard)?);
+    }
+    Ok(all)
+}
+
+/// Whatever a shard file holds: the save of another shard leaves it as it is, its own saves keep
+/// every object and every text once, in it, and a file read then written gives the same bytes.
+#[test]
+fn whatever_a_shard_file_holds_is_on_the_disk_once() -> Outcome {
+    let cases: [LeftInShard; 15] = [
+        (
+            "a text never closed first",
+            |t| format!("x = '''MARK\n{t}"),
+            &["MARK"],
+        ),
+        (
+            "the other delimiter",
+            |t| format!("x = \"\"\"MARK\n{t}"),
+            &["MARK"],
+        ),
+        ("the line ends of Windows", |t| t.replace('\n', "\r\n"), &[]),
+        (
+            "a mark of the order of bytes, then a comment",
+            |t| format!("\u{feff}# MARK\r\n{}", t.trim_start().replace('\n', "\r\n")),
+            &["# MARK"],
+        ),
+        (
+            "blanks in the line of the object",
+            |t| t.replacen("[[object]]", "[[ object ]]", 1),
+            &[],
+        ),
+        (
+            "its name quoted",
+            |t| t.replacen("[[object]]", "[[\"object\"]]", 1),
+            &[],
+        ),
+        (
+            "every object indented",
+            |t| t.replace("[[object]]", "  [[object]]"),
+            &[],
+        ),
+        (
+            "a line, then a comment",
+            |t| format!("MARK = 1\n# NOTE\n\n{}", t.trim_start()),
+            &["MARK = 1", "# NOTE"],
+        ),
+        (
+            "a table first",
+            |t| format!("[settings.a]\nMARK = 1\n{t}"),
+            &["MARK = 1"],
+        ),
+        (
+            "two broken blocks first",
+            |t| format!("[[object]]\nid = = MARK\n\n[[object]]\nid = = NOTE\n{t}"),
+            &["MARK", "NOTE"],
+        ),
+        (
+            "a text never closed, a broken block, a last comment",
+            |t| format!("{t}\n[[object]]\nid = '''MARK\n\n[[object]]\nid = = NOTE\n\n# LAST\n"),
+            &["MARK", "NOTE", "# LAST"],
+        ),
+        (
+            "a comment alone, its line not ended",
+            |_| "# MARK".to_owned(),
+            &["# MARK"],
+        ),
+        (
+            "a comment, then a text never closed, no object",
+            |_| "# NOTE\nx = '''MARK\n".to_owned(),
+            &["# NOTE", "MARK"],
+        ),
+        ("blank lines alone", |_| "\n \n".to_owned(), &[]),
+        (
+            "a mark of the order of bytes alone",
+            |_| "\u{feff}".to_owned(),
+            &[],
+        ),
+    ];
+    let types = types()?;
+    for (what, change, marks) in cases {
+        let storage = MemoryStorage::new();
+        let header = project_path("scenes/city.scene/scene.toml")?;
+        let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+        let head = bytes_at(&storage, &header)?;
+        let path = shard_path(&header, 1, 4)?;
+        let whole = shard_text(&storage, &header, 1)?;
+        let text = change(&whole);
+        put(&storage, &path, text.as_bytes())?;
+        reload((&mut document, &mut state), &storage, &types)?;
+        let emptied = !text.contains("id = \"");
+        let gone = if emptied {
+            whole.matches("[[object]]").count()
+        } else {
+            0
+        };
+        assert_eq!(
+            document.slots().count(),
+            40 - gone,
+            "{what}: every object read"
+        );
+        save_a_change_in((&mut document, &mut state), 2, &storage, &types)?;
+        assert_eq!(
+            bytes_at(&storage, &path)?,
+            text.as_bytes(),
+            "{what}: not its save"
+        );
+        if emptied {
+            // An object of its own, so that the shard is written.
+            let id = (0..)
+                .map(|rank| StableId::from_parts(7, rank))
+                .find(|&id| shard_of(id, 4) == 1)
+                .ok_or("an identity of the shard")?;
+            document.advance_revision();
+            let parents: Vec<_> = document.slots().collect();
+            assert!(parents.into_iter().any(|parent| {
+                document
+                    .insert_object(id, Some(parent), None, Some("Added"), "a0")
+                    .is_ok()
+            }));
+        }
+        for turn in 0..2 {
+            save_a_change_in((&mut document, &mut state), 1, &storage, &types)?;
+            let all = every_text(&storage, &header)?;
+            for mark in marks {
+                assert_eq!(all.matches(mark).count(), 1, "{what}, save {turn}: {mark}");
+            }
+            assert_eq!(
+                bytes_at(&storage, &header)?,
+                head,
+                "{what}: the header as it was"
+            );
+            let (mut read, _) = read_in_shards(&storage, &header, &types)?;
+            assert_eq!(read.slots().count(), document.slots().count(), "{what}");
+            // Read, then written whole elsewhere: the same bytes.
+            let copy = project_path("scenes/copy.scene/scene.toml")?;
+            let mut fresh = SavedState::never_saved(Some(copy.clone()));
+            read.advance_revision();
+            save_all(
+                &mut read,
+                &mut fresh,
+                SaveOptions::default(),
+                &storage,
+                &types,
+            )?
+            .ok_or("a save of the copy")?;
+            assert_eq!(
+                shard_text(&storage, &copy, 1)?,
+                shard_text(&storage, &header, 1)?,
+                "{what}, save {turn}: stable"
+            );
+            // Another tool touches a file, so that the document is read again.
+            let far = format!("{}# touched\n", shard_text(&storage, &header, 3)?);
+            put(&storage, &shard_path(&header, 3, 4)?, far.as_bytes())?;
+            reload((&mut document, &mut state), &storage, &types)?;
+        }
+    }
+    Ok(())
+}
+
+/// What the file of a document in shards holds after its header is on the disk once after any
+/// save, and the document saved is then the one its files say: a return to them changes nothing.
+#[test]
+fn what_the_header_of_a_document_in_shards_holds_is_saved_once() -> Outcome {
+    let object = "[[object]]\nid = \"1f2c4a1b7e3d5f60-00000000000000ff\"\n";
+    let broken = "[[object]]\nid = = MARK\n";
+    let open = "[[object]]\nid = '''MARK\n";
+    let held = "00000000000000ff";
+    let types = types()?;
+    for (added, marks) in [
+        (broken.to_owned(), &["MARK"][..]),
+        (open.to_owned(), &["MARK"]),
+        ("# NOTE\n".to_owned(), &["# NOTE"]),
+        (format!("{object}\n{broken}"), &[held, "MARK"]),
+        (format!("{object}\n{open}"), &[held, "MARK"]),
+        (format!("{object}\n# NOTE\n"), &[held, "# NOTE"]),
+    ] {
+        for first in 0..4 {
+            let storage = MemoryStorage::new();
+            let header = project_path("scenes/city.scene/scene.toml")?;
+            let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+            let text = format!(
+                "{}\n{added}",
+                String::from_utf8(bytes_at(&storage, &header)?)?
+            );
+            put(&storage, &header, text.as_bytes())?;
+            reload((&mut document, &mut state), &storage, &types)?;
+            for changed in [first, (first + 1) % 4] {
+                save_a_change_in((&mut document, &mut state), changed, &storage, &types)?;
+                let all = every_text(&storage, &header)?;
+                for mark in marks {
+                    assert_eq!(all.matches(mark).count(), 1, "{added}: {mark}");
+                }
+                let (read, _) = read_in_shards(&storage, &header, &types)?;
+                assert_eq!(read.slots().count(), document.slots().count(), "{added}");
+                let mut diff = t3dd_scene::document::RevertDiff::default();
+                document.revert_diff(&read, &mut diff)?;
+                assert!(!diff.head() && !diff.loose(), "{added}: as its files say");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A block kept after an object gone stays in its shard file, once, when another object takes
+/// the identity of the one gone: it never goes to the file of the document.
+#[test]
+fn a_block_whose_object_is_gone_stays_in_its_shard() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+    let head = bytes_at(&storage, &header)?;
+    let of_shard = |shard, session| {
+        (0..)
+            .map(|rank| StableId::from_parts(session, rank))
+            .find(|&id| shard_of(id, 4) == shard)
+            .ok_or("an identity of the shard")
+    };
+    let (gone, twin) = (of_shard(1, 7)?, of_shard(2, 8)?);
+    let object = |id: StableId| format!("\n[[object]]\nid = \"{id}\"\n");
+    for (shard, added) in [
+        (1, format!("{}\n[[object]]\nid = = MARK\n", object(gone))),
+        (2, format!("{0}{0}", object(twin))),
+    ] {
+        let text = format!("{}{added}", shard_text(&storage, &header, shard)?);
+        put(&storage, &shard_path(&header, shard, 4)?, text.as_bytes())?;
+    }
+    reload((&mut document, &mut state), &storage, &types)?;
+    document.advance_revision();
+    let slot = document.find(gone).ok_or("the object")?;
+    document.remove_subtree(slot, &types, &mut Removed::default())?;
+    document.reidentify_occurrence(twin, 2, gone)?;
+    for changed in [1, 0] {
+        save_a_change_in((&mut document, &mut state), changed, &storage, &types)?;
+        assert_eq!(
+            shard_text(&storage, &header, 1)?
+                .matches("= = MARK")
+                .count(),
+            1
+        );
+        assert_eq!(bytes_at(&storage, &header)?, head, "the header as it was");
+    }
+    Ok(())
+}

@@ -1388,7 +1388,7 @@ impl EditedDocument {
             } => {
                 let slot = writable(&self.document, *object)?;
                 // Refused before the value is written, never half way.
-                self.document.replaced_fits(replaced)?;
+                self.document.replaced_fits(slot, replaced)?;
                 let mut after = None;
                 self.write(
                     slot,
@@ -1414,7 +1414,7 @@ impl EditedDocument {
             } => {
                 let slot = writable(&self.document, *object)?;
                 // Refused before the value is written, never half way.
-                self.document.replaced_fits(replaced)?;
+                self.document.replaced_fits(slot, replaced)?;
                 let after = self
                     .document
                     .component(slot, *component)

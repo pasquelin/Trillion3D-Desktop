@@ -24,7 +24,7 @@ use crate::format::syntax::read::is_a_path;
 use crate::format::syntax::value::{ROOT, check_text_length, to_u32};
 use crate::format::syntax::{
     Blocks, DocumentFormat, SceneText, SourceTree, TreeWriter, cut_scene_text, first_content,
-    opens_object, shard_of,
+    opens_object_by_hand, shard_of,
 };
 use crate::format::{
     CommentPlace, ComponentWriter, EntityIds, KeptBlock, KeptReason, NoEntities, ObjectHead,
@@ -259,11 +259,7 @@ impl Document {
         {
             (reading.last_object, reading.last_twin) = (None, 0);
             let piece = file_text.get(first.clone()).unwrap_or_default();
-            let opens = first_content(piece)
-                .and_then(|at| piece.get(at..))
-                .is_some_and(|rest| opens_object(rest.trim_start_matches([' ', '\t'])));
-            // The line of an object a person indented opens one as well.
-            if !opens {
+            if !opens_object_by_hand(piece) {
                 objects = others;
                 if first_content(piece).is_some() || !holds_comments(piece) {
                     outside = Some(first);
@@ -440,6 +436,21 @@ impl DocumentReading {
         SourceSpot {
             shard: (self.shard != NONE).then_some(self.shard),
             ..spot
+        }
+    }
+
+    /// The object a block kept outside any object follows here, and the shard file it stays in,
+    /// as the files will say them once saved: an object the file of the document holds takes the
+    /// block to its shard with it, one another shard file holds leaves it there alone.
+    fn followed(&self) -> (Option<StableId>, u32) {
+        let Some(last) = self.last_object.filter(|_| self.shard_count > 0) else {
+            return (self.last_object, self.shard);
+        };
+        let own = shard_of(last, self.shard_count);
+        if self.shard == NONE || self.shard == own {
+            (Some(last), own)
+        } else {
+            (None, self.shard)
         }
     }
 
@@ -637,12 +648,24 @@ impl RecordSink for Builder<'_> {
                 copy_table(tree, table, &mut document.head);
             }
         }
-        for comment in tree.tail_comments() {
-            let text = stored(document, comment)?;
-            document.tail.push(TailComment {
-                text,
-                shard: self.reading.shard,
-            });
+        if self.reading.shard_count > 0 && self.reading.shard == NONE {
+            // The next save writes the object in its shard: the comments end the header then.
+            let head = &mut document.head;
+            let mut comments: Vec<String> = head.tail_comments().map(str::to_owned).collect();
+            comments.extend(tree.tail_comments().map(str::to_owned));
+            let first = to_u32(head.comments.len());
+            for comment in &comments {
+                head.store_comment(comment);
+            }
+            head.tail = (first, to_u32(head.comments.len()));
+        } else {
+            for comment in tree.tail_comments() {
+                let text = stored(document, comment)?;
+                document.tail.push(TailComment {
+                    text,
+                    shard: self.reading.shard,
+                });
+            }
         }
         self.reading.last_object = Some(head.id);
         self.reading.open = at;
@@ -720,12 +743,13 @@ impl RecordSink for Builder<'_> {
             spot: self.reading.placed(block.spot),
         };
         if self.reading.open == NONE {
+            let (after, shard) = self.reading.followed();
             document.loose.push(LooseBlock {
                 block: entry,
-                after: self.reading.last_object,
+                after,
                 // After an object read twice: which of its twins.
                 twin: self.reading.last_twin,
-                shard: self.reading.shard,
+                shard,
             });
         } else {
             document.kept.push(entry);
@@ -1361,6 +1385,49 @@ pub(crate) mod tests {
             document.restore_occurrence(new, id)?;
             assert_eq!(written(&document)?, text, "as it was");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_block_whose_object_is_gone_follows_no_other_of_its_identity() -> Outcome {
+        let object =
+            |rank: u32| format!("\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000000{rank}\"\n");
+        let text = format!(
+            "format = \"t3dd.scene.v1\"\n{0}{0}\n[[object]]\nid = = 1\n{1}\n[[object]]\nid = = 2\n",
+            object(1),
+            object(2)
+        );
+        let id = |rank| StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, rank);
+        let mut document = opened(&text)?;
+        let types = crate::document::things()?;
+        let gone = document.find(id(2)).ok_or("the last object")?;
+        document.remove_subtree(gone, &types, &mut crate::document::Removed::default())?;
+        let mut before = String::new();
+        DocumentWriter::new().write_text(&document, &mut before)?;
+        // A twin takes the identity of the object gone, then gives it back.
+        document.reidentify_occurrence(id(1), 2, id(2))?;
+        let after = |document: &Document, which: usize| {
+            document
+                .loose
+                .get(which)
+                .map(|block| (block.after, block.twin))
+        };
+        assert_eq!(
+            after(&document, 0),
+            Some((Some(id(2)), 0)),
+            "its own follows"
+        );
+        assert_eq!(
+            after(&document, 1),
+            Some((Some(id(2)), 1)),
+            "the other does not"
+        );
+        document.restore_occurrence(id(2), id(1))?;
+        assert_eq!(after(&document, 0), Some((Some(id(1)), 1)));
+        assert_eq!(after(&document, 1), Some((Some(id(2)), 0)), "as it was");
+        let mut back = String::new();
+        DocumentWriter::new().write_text(&document, &mut back)?;
+        assert_eq!(back, before);
         Ok(())
     }
 

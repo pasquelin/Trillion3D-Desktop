@@ -237,6 +237,26 @@ fn missing<T: Copy>(held: &[T], given: &[T], same: impl Fn(&T, &T) -> bool) -> V
         .collect()
 }
 
+/// The entries given back to an object that it lacks.
+struct Lacking {
+    kept: Vec<KeptEntry>,
+    unknown: Vec<UnknownEntry>,
+    comments: Vec<CommentEntry>,
+}
+
+impl Lacking {
+    fn is_empty(&self) -> bool {
+        self.kept.is_empty() && self.unknown.is_empty() && self.comments.is_empty()
+    }
+
+    /// The bytes of their texts.
+    fn texts(&self) -> usize {
+        texts_of(&self.kept)
+            .saturating_add(texts_of(&self.unknown))
+            .saturating_add(texts_of(&self.comments))
+    }
+}
+
 impl Document {
     /// Removes `slot` and every object under it, and writes into `removed` (emptied first,
     /// its capacity kept) all it took away, with the references of the other objects it
@@ -336,6 +356,38 @@ impl Document {
         replaced: &Replaced,
     ) -> Result<(), DocumentError> {
         let at = self.writable(slot)?;
+        let lacking = self.lacking(slot, replaced);
+        if lacking.is_empty() && !replaced.is_empty() {
+            return Ok(());
+        }
+        // Every text given back holds in the texts, checked once: none is refused half way.
+        self.texts_fit(lacking.texts())?;
+        let from = replaced.texts();
+        let stored = |document: &mut Self, range| {
+            document
+                .store_text(text_in(from, range))
+                .unwrap_or_default()
+        };
+        for entry in lacking.kept {
+            let entry = entry.with_texts(|range| stored(self, range));
+            self.append_kept(at, entry);
+        }
+        for entry in lacking.unknown {
+            let entry = entry.with_texts(|range| stored(self, range));
+            self.append_unknown(at, entry);
+        }
+        for entry in lacking.comments {
+            let entry = entry.with_texts(|range| stored(self, range));
+            self.append_comment(at, entry);
+        }
+        self.touch(at);
+        self.compact_if_wasteful();
+        Ok(())
+    }
+
+    /// The entries of `replaced` that `slot` lacks, each held one standing for one given back:
+    /// none is lost for another found alike, none is there twice.
+    fn lacking(&self, slot: ObjectSlot, replaced: &Replaced) -> Lacking {
         let from = replaced.texts();
         let kept = slice(&self.kept, self.aux_range(slot, |aux| aux.kept));
         let unknown = slice(&self.unknown, self.aux_range(slot, |aux| aux.unknown));
@@ -360,53 +412,39 @@ impl Document {
                 && held.field.map(text) == entry.field.map(given)
                 && text(held.text) == given(entry.text)
         };
-        // Only the entries the object lacks, each held one standing for one given back: none is
-        // lost for another found alike, none is there twice.
-        let missing_kept = missing(kept, replaced.kept(), same_kept);
-        let missing_unknown = missing(unknown, replaced.unknown(), same_unknown);
-        let missing_comments = missing(comments, replaced.comments(), same_comment);
-        let gives_some = !(replaced.kept().is_empty()
-            && replaced.unknown().is_empty()
-            && replaced.comments().is_empty());
-        if gives_some
-            && missing_kept.is_empty()
-            && missing_unknown.is_empty()
-            && missing_comments.is_empty()
-        {
-            return Ok(());
+        Lacking {
+            kept: missing(kept, replaced.kept(), same_kept),
+            unknown: missing(unknown, replaced.unknown(), same_unknown),
+            comments: missing(comments, replaced.comments(), same_comment),
         }
-        // Every text given back holds in the texts, checked once: none is refused half way.
-        self.replaced_fits(replaced)?;
-        let stored = |document: &mut Self, range| {
-            document
-                .store_text(text_in(from, range))
-                .unwrap_or_default()
-        };
-        for entry in missing_kept {
-            let entry = entry.with_texts(|range| stored(self, range));
-            self.append_kept(at, entry);
-        }
-        for entry in missing_unknown {
-            let entry = entry.with_texts(|range| stored(self, range));
-            self.append_unknown(at, entry);
-        }
-        for entry in missing_comments {
-            let entry = entry.with_texts(|range| stored(self, range));
-            self.append_comment(at, entry);
-        }
-        self.touch(at);
-        self.compact_if_wasteful();
-        Ok(())
     }
 
     /// Refuses (`TextsFull`) what `restore_component` would refuse for want of room: asked
-    /// before the change it follows, so that the two stand or fall together.
-    pub(crate) fn replaced_fits(&mut self, replaced: &Replaced) -> Result<(), DocumentError> {
-        self.texts_fit(
-            texts_of(replaced.kept())
-                .saturating_add(texts_of(replaced.unknown()))
-                .saturating_add(texts_of(replaced.comments())),
-        )
+    /// before the change it follows, so that the two stand or fall together. An entry that change
+    /// takes off `slot` gives back the room it needs to come back.
+    pub(crate) fn replaced_fits(
+        &mut self,
+        slot: ObjectSlot,
+        replaced: &Replaced,
+    ) -> Result<(), DocumentError> {
+        self.replaced_fits_in((slot, replaced), u32::MAX as usize)
+    }
+
+    /// The work of `replaced_fits`, the texts holding `most` bytes.
+    pub(crate) fn replaced_fits_in(
+        &mut self,
+        (slot, replaced): (ObjectSlot, &Replaced),
+        most: usize,
+    ) -> Result<(), DocumentError> {
+        let given = texts_of(replaced.kept())
+            .saturating_add(texts_of(replaced.unknown()))
+            .saturating_add(texts_of(replaced.comments()));
+        // The entries are compared only where they would not all hold.
+        if self.texts_fit_in(given, most).is_ok() {
+            return Ok(());
+        }
+        let lacking = self.lacking(slot, replaced).texts();
+        self.texts_fit_in(lacking, most)
     }
 
     /// Takes off `slot` the blocks kept of the stable type name `type_name` (a type retired,

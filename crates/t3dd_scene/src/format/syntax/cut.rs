@@ -175,6 +175,27 @@ pub(crate) fn opens_object(text: &str) -> bool {
     })
 }
 
+/// Whether the first line of `text` but blanks and comments opens an object as TOML reads it:
+/// indented, with blanks between the brackets or its name quoted. The cut sees none of these,
+/// which only a person writes (`opens_object`): they open one first in a shard file alone.
+#[cfg(feature = "engine")]
+pub(crate) fn opens_object_by_hand(text: &str) -> bool {
+    const BLANKS: [char; 2] = [' ', '\t'];
+    let after_brackets = || {
+        let line = text.get(first_content(text)?..)?.lines().next()?;
+        let name = line.trim_start_matches(BLANKS).strip_prefix("[[")?;
+        let name = name.trim_start_matches(BLANKS);
+        let after = ["object", "\"object\"", "'object'"]
+            .iter()
+            .find_map(|&written| name.strip_prefix(written))?;
+        after.trim_start_matches(BLANKS).strip_prefix("]]")
+    };
+    after_brackets().is_some_and(|after| {
+        let after = after.trim_start_matches(BLANKS);
+        after.is_empty() || after.starts_with('#')
+    })
+}
+
 /// The end of the header of the text `bytes`, its schema directive included: the start of its
 /// first block, or the end of the text. The search stops there: no block after it is looked for.
 #[cfg(feature = "engine")]
@@ -562,6 +583,32 @@ mod tests {
         let mut blocks = Blocks::new();
         cut_blocks(text, &mut blocks);
         assert!(blocks.objects.is_empty());
+    }
+
+    #[cfg(feature = "engine")]
+    #[test]
+    fn an_object_a_person_opened_is_known_however_it_is_written() {
+        for line in [
+            "[[object]]",
+            "  [[object]] # a crate",
+            "[[ object ]]",
+            "\t[[\"object\"]]\r",
+            "[['object'\t]]",
+        ] {
+            let text = format!("# a note\n\n{line}\nid = 1\n");
+            assert!(opens_object_by_hand(&text), "{line}");
+        }
+        for line in [
+            "[[objects]]",
+            "[[object.override]]",
+            "[object]",
+            "[[object]]x",
+            "[[\"object]]",
+            "<<<<<<< HEAD\n[[object]]",
+            "# [[object]]",
+        ] {
+            assert!(!opens_object_by_hand(line), "{line}");
+        }
     }
 
     /// The blocks of `text`, each as its text.

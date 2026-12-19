@@ -2270,6 +2270,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_an_object_holds_already_needs_no_room_to_be_given_back() -> Outcome {
+        let (mut document, types, copy) = copied()?;
+        let mut replaced = Replaced::default();
+        document.set_component(copy, &types, &Thing { level: 1 }, &mut replaced)?;
+        assert!(
+            document
+                .replaced_fits_in((copy, &replaced), document.texts_apart())
+                .is_err(),
+            "no room for the block taken away"
+        );
+        document.restore_component(copy, &replaced)?;
+        let held = document.texts_apart();
+        assert!(
+            document.replaced_fits_in((copy, &replaced), held).is_ok(),
+            "held already: nothing is added"
+        );
+        assert_eq!(kept_of(&document, copy)?, 1);
+        Ok(())
+    }
+
+    #[test]
     fn a_thousand_renames_keep_the_texts_bounded() -> Result<(), DocumentError> {
         let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
         let slot =
