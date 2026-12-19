@@ -147,6 +147,15 @@ Toute commande longue est un travail (`job.status`, `job.cancel` de `commandes.m
 | `update.run` | `channel?` | travail : lit le manifeste, planifie, installe | `control` | non | `update.progress`, `update.ready`, `update.failed` |
 | `update.pause`, `update.resume`, `update.cancel` | — | état | `control` | non (l'installation reprend plus tard) | `update.progress` |
 | `update.restore` | — | reprend `game.t3dm.previous` au lancement suivant | `persist` | non | `update.rolled_back` |
+| `project.addon.list` | — | contenus additionnels du projet : identifiant, paquets, identifiant de boutique par canal | `observe` | non | — |
+| `project.addon.set` | `addon`, `packages?`, `store_ids?` | entrée du projet | `persist` (projet) | non | — |
+| `project.addon.build` | `addon`, `channel?`, `dry_run?` | travail ; conteneur `addon` signé, ajouté au manifeste du canal (partie 028, §3.22.1) | `persist` | non | `project.addon.progress`, `project.addon.finished` |
+| `addon.list` | — | contenus additionnels connus : droit (oui, non, inconnu), état (`absent`, `pending_install`, `installed`, `mounted`), octets | `observe` | non | — |
+| `addon.status` | `addon` | état détaillé, octets restants, date du dernier droit lu | `observe` | non | — |
+| `addon.refresh` | — | relit les droits par la source du canal | `control` | non | `addon.rights_changed` |
+| `addon.install` | `addon` | demande le téléchargement par le chemin de la plateforme | `control` | non | `addon.progress`, `addon.mounted` |
+| `addon.remove` | `addon`, `dry_run?` | démonte et efface les fichiers locaux ; le droit reste | `persist` | **oui** (essai à blanc d'abord) | `addon.removed` |
+| `update.pack.request` | `pack` | demande à la plateforme un paquet d'assets (`on-demand`, `on_demand`) ou un morceau de console | `control` | non | `update.progress`, `io.download.installed` |
 
 **Sujets d'événements** (sans abonné, aucun coût) : ceux de la table, plus `engine.boot.finished` (D-1),
 `update.applied`, `update.rolled_back`.
@@ -158,7 +167,7 @@ Toute commande longue est un travail (`job.status`, `job.cancel` de `commandes.m
 `.output_mismatch`, `.content_key_in_binary`, `.symbols_in_bundle`, `.server_graph_invalid` ; `project.patch.release_missing`,
 `.base_missing`, `.signature_failed` ; `project.crash.symbols_missing`, `.report_unreadable` ;
 `crash.monitor_unavailable`, `.monitor_token_refused`, `.send_failed`, `.hang_report_timed_out` ; `update.manifest_not_newer`,
-`.manifest_expired`, `.manifest_signature_invalid`, `.app_file_digest_mismatch`, `.no_space`.
+`.manifest_expired`, `.manifest_signature_invalid`, `.app_file_digest_mismatch`, `.no_space` ; `project.bundle.asset_pack_too_large`, `.first_chunk_too_large`, `.pgo_tool_missing`, `.bolt_unsupported_target` ; `project.addon.unknown` ; `addon.no_right`, `.rights_unreadable`, `.signature_invalid`, `.not_installed`. Avertissement : `project.bundle.pgo_profile_stale`.
 
 Rien n'est accessible uniquement par l'interface graphique : la fenêtre d'accord et le panneau de
 l'éditeur n'appellent que ces commandes.
@@ -184,7 +193,17 @@ Règle n°4. Les réglages de l'outil sont déclarés dans `t3dd_bundle/src/sett
 | `project.bundle.cpu.x86_64_base` | texte | `x86-64` (défaut de la cible de Rust) | niveaux de LLVM | — | projet | build | — |
 | `project.bundle.cpu.x86_64_levels` | liste | `[base, v3]` (DEC-154) | `base`, `v2`, `v3`, `v4` | — | projet | build | — |
 | `project.bundle.cpu.select` | choix | `relaunch` | `relaunch`, `off` | — | projet | build | — |
-| `project.bundle.pgo` | booléen | faux (T-BUILD-3, à trancher au banc) | — | — | projet | build | — |
+| `project.bundle.pgo` | choix | `auto` : actif pour la sortie `production` d'une plateforme où `prep-pgo-bolt` publie un gain médian ≥ `pgo.min_gain_percent` sans perte au 99e centile (partie 027, §3.8.1) | `auto`, `on`, `off` | — | projet | build | — |
+| `project.bundle.pgo.min_gain_percent` | flottant | règle : deux fois le bruit du temps d'image médian publié par `prep-pgo-bolt` sur la même machine (un gain sous le bruit n'est pas un gain) ; 2 en attendant le banc | 0 à 50 | % | projet | build | — |
+| `project.bundle.pgo.training` | liste de scènes | les scènes de `examples/jeu-livre-essai` et les bancs de rendu de P3 (règle : couvrir la boucle d'image réelle) | scènes du projet | — | projet | build | — |
+| `project.bundle.bolt` | choix | `auto` : même règle que `pgo`, mesurée au-dessus de PGO, Linux seulement (BOLT ne lit que l'ELF x86-64 et ARM64) | `auto`, `on`, `off` | — | projet | build | — |
+| `project.bundle.android.asset_packs` | table conteneur → mode | règle : paquet de démarrage et premier niveau `install_time`, reste du plan d'installation `fast_follow`, contenus additionnels `on_demand` (partie 028, §3.22.2) | `install_time`, `fast_follow`, `on_demand` | — | projet | build | — |
+| `project.bundle.ios.asset_packs` | table conteneur → mode | même règle : `essential`, `prefetch`, `on_demand` | ces trois | — | projet | build | — |
+| `project.bundle.console.chunk_order` | liste de conteneurs ou `auto` | `auto` : ordre du plan d'installation d'avance du manifeste (017 §3.41) | conteneurs du manifeste | — | projet | build | — |
+| `project.bundle.console.first_chunk_max_bytes` | entier ou `auto` | `auto` : la limite publiée par la plateforme, lue dans son SDK (dépôt privé) ; sans elle, aucun refus | 2²⁰ à 2⁴⁰ | octets | projet | build | — |
+| `project.addon.entries` | table | vide | — | — | projet | prochain appel | — |
+| `addon.check_policy` | choix | `on_launch` (comme `update.check_policy`) | `on_launch`, `manual` | — | utilisateur | immédiat | — |
+| `addon.offline_grace_days` | entier | 30 — pari : un mois sans réseau ne retire pas un achat ; fixé à la première livraison sur un canal réel | 0 à 3 650 | jours | projet | immédiat | — |
 | `project.bundle.macos.profile` | choix | `direct` (DEC-343) | `direct`, `direct_steam`, `store` | — | projet | build | — |
 | `project.bundle.macos.architectures` | liste | `[aarch64]` (DEC-350 : Apple Silicon seul ; Intel sur demande de l'auteur) | `aarch64`, `x86_64` | — | projet | build | — |
 | `project.bundle.macos.signing_identity` | texte | vide (refus aux niveaux `check`, `production`) | — | — | utilisateur | prochain appel | — |
@@ -292,6 +311,8 @@ chaîne complète se vérifie par `cargo deny` au lot qui ajoute la clé).
 | `zip` | 9.10.0 | `deflate` (pour les fichiers que le format veut compressés), aucune autre | MIT | `flate2` (MIT OU Apache-2.0) | admise sous réserve du lot |
 | `tar` | 0.4.47 | défaut | MIT OU Apache-2.0 | `filetime`, `xattr` : à lire au lot | admise sous réserve du lot |
 | `windows` | 0.62 (clé de l'espace de travail) | `Win32_System_Diagnostics_Debug`, `Win32_System_Kernel`, `Win32_System_Threading`, `Win32_Storage_FileSystem` | MIT OU Apache-2.0 | dans la liste blanche | admise, dans la crate-frontière |
+| `objc2-background-assets` | 0.3.2 | `BADownloadManager`, `BAURLDownload`, `BADownloaderExtension` | Zlib OU Apache-2.0 OU MIT (crates.io, lu le 2026-12-19) | `objc2`, `objc2-foundation` : déjà dans l'espace de travail | admise, dans la crate-frontière |
+| Play Core native, Steamworks | versions des plateformes | — | conditions de Google, de Valve (fermées) | — | liées seulement dans la sortie du canal qui les prend, comme les SDK de console ; jamais dans `deny.toml` |
 | `apple-codesign` | 0.29.0 | — | **MPL-2.0** | — | **refusée** (DEC-061 ; DEC-343 : outils d'Apple) |
 | `pthash` | 0.4.0 | — | **GPL-3.0-or-later** | — | refusée, et inutile (aucune structure d'index neuve) |
 
@@ -304,6 +325,10 @@ d'Apple (`codesign`, `notarytool`, `stapler`, `syspolicy_check`, `hdiutil`, `lip
 | Crate-frontière demandée | Bibliothèque enveloppée | Recherche sur le web d'une solution sans `unsafe` (sources, date) | Pourquoi aucune piste trouvée ne convient | Appels enveloppés |
 |--------------------------|-------------------------|---------------------------------------------------------------------|--------------------------------------------|-------------------|
 | `t3dd_crash_bridge` (neuve, toutes plateformes ; lot `jeu-livre-plantage-frontiere` ; sa ligne de `tools/frontieres-autorisees.txt` est **demandée** à l'agent qui conduit, DEC-086) | `crash-handler` 0.8.1 (`make_crash_event`, `CrashHandler::attach`) ; `libc` (`open`, `write`, `sysctl`) ; API de Windows par `windows` 0.62 (filtre d'exception, gestionnaire vectoriel, `MiniDumpWriteDump`, `IsDebuggerPresent`, `CreateFileW`, `WriteFile`, événement nommé) | 2026-12-18 : docs.rs, `crash_handler::make_crash_event` est `pub unsafe fn` (section « Safety » : le rappel tourne dans le contexte du signal) ; `signal-hook` 0.4.6 refuse `SIGSEGV` (docs.rs, `consts::FORBIDDEN`) ; `crash-handler` sans Windows aarch64 (dépôt `EmbarkStudios/crash-handling`) ; `minidump-writer` : `aarch64-pc-windows-msvc` non écrit (README) ; Microsoft Learn, `MiniDumpWriteDump` (autre processus, un seul fil) ; aucune crate sûre qui écrive un fichier ou copie une pile dans le contexte d'un signal | un gestionnaire de signal ou d'exception reçoit un contexte brut et ne peut appeler que des fonctions sûres pour les signaux : la bibliothèque standard n'en offre aucune (elle alloue et verrouille) ; les appels du système qui restent sont marqués `unsafe` par `libc` et `windows` ; la seule crate qui pose le gestionnaire exige elle-même `unsafe` | `install`, `copy_stack`, `write_fallback`, `debugger_attached`, `write_dump` (§4.4) ; rien d'autre |
+
+| `t3dd_steam_bridge` (neuve ; lot `jeu-livre-contenu-additionnel`) | Steamworks, son interface C plate : démarrage, interface des applications (`BIsDlcInstalled`, `InstallDLC`), rappels d'achat | 2026-12-19 : documentation de Steamworks (https://partner.steamgames.com/doc/api/ISteamApps) ; aucune interface de Steam sans appel C | Steam n'offre qu'une bibliothèque native ; tout appel C est `unsafe` | `rights`, `install`, `poll_events` ; rien d'autre |
+| `t3dd_android_assets_bridge` (neuve ; lot `jeu-livre-paquets-plateforme`) | Play Core native : fonctions C `AssetPackManager_*` | 2026-12-19 : https://developer.android.com/guide/playcore/asset-delivery ; aucune crate sûre publiée lue | interface C seulement | `request`, `status`, `location` ; rien d'autre |
+| `t3dd_apple_assets_bridge` (neuve ; lot `jeu-livre-paquets-plateforme`) | Background Assets par `objc2-background-assets` 0.3.2 (`BADownloadManager`, extension de téléchargement) | 2026-12-19 : crates.io ; documentation d'Apple ; `objc2` marque `unsafe` les messages dont il ne prouve pas les types | appel Objective-C sans garantie de types à la compilation | `schedule`, `status`, `extension_entry` ; rien d'autre |
 
 Crates tierces à `unsafe` interne, admises comme dépendances publiées et testées par leurs auteurs :
 `minidump-writer` (lecture de la mémoire d'un autre processus),
@@ -337,6 +362,7 @@ La machine de mesure est le M2 Max (macOS, Metal) ; ce qu'elle n'exécute pas es
 | `prep-reprise-coupure` (partie du même banc) | coupure forcée à chaque état de `update` ; état final ; temps de reprise | atomicité de l'échange | état ancien ou neuf, jamais mêlé | macOS mesuré |
 | `bench/signature-mac` | durée de chaque étape (signature, contrôle local, envoi, attente, agrafage, image disque par format) ; effet de la taille du paquet | `dmg_format` ; durée publiée du niveau `check` | `check` < 60 s pour le jeu d'essai (pari) | macOS mesuré (envoi réel à Apple, compte du mainteneur) |
 | `bench/plantage-minidump` | taille et durée d'écriture d'un minidump nettoyé ; mémoire du veilleur ; sortes de §3.50 ; Linux ARM64 (conteneur aarch64 sur la machine de mesure) ; Windows ARM64 | preuve de Linux ARM64 avant livraison ; `ip_context_bytes` | 100 % des sortes ont un rapport ; minidump ≤ 2 Mio (pari) | macOS et Linux ARM64 mesurés ; Windows conçu |
+| `prep-pgo-bolt` (**avant P7**, sur le binaire de l'éditeur et les bancs existants de P1 à P3 tant que le jeu d'essai n'existe pas) | trois binaires au profil `game-release` : de base, PGO, PGO + BOLT (Linux) ; temps d'image médian et 99e centile sur `bench/frame-pipeline` et les bancs de rendu, temps jusqu'à la première image, taille du binaire, durée du build ; bruit mesuré par dix passes du binaire de base | défaut de `project.bundle.pgo`, `project.bundle.bolt`, `pgo.min_gain_percent` par plateforme | gain ≥ deux fois le bruit, aucune perte au 99e centile | macOS mesuré (PGO) ; Linux x86-64 par la CI (PGO, BOLT) ; Windows conçu |
 | `bench/binaire-sans-trace` | chemins de la machine de build, noms de fonctions du moteur, clés de contenu dans chaque exécutable livré | réglages de `symbols` et des préfixes | 0 | macOS mesuré ; autres sur la CI de leur système |
 | `prep-reglages-formats`, `prep-reglages-lecture` | **bancs existants de `reglages.md`** (`bench/prep-reglages-formats`, `bench/prep-reglages-lecture`), réemployés : poids ajouté au jeu livré, positions des erreurs, clés doublées, lecture ; le scénario « fichier du joueur » que `reglages.md` §3.11 annonce reste à ce design-là, aucun banc neuf ici | — | celui de `reglages.md` | existent |
 
@@ -369,6 +395,9 @@ La machine de mesure est le M2 Max (macOS, Metal) ; ce qu'elle n'exécute pas es
 | `patch_is_byte_identical_twice`, `patch_refers_by_identity_without_offsets`, `patch_off_writes_whole_packages`, `patch_never_rewrites_a_file` | `jeu-livre-correctifs-outil` | DEC-344 |
 | `older_manifest_is_refused`, `expired_manifest_is_refused`, `interrupted_update_keeps_old_state`, `failed_boots_roll_back` | `jeu-livre-mise-a-jour` | §3.19 à §3.21 |
 | `exe_patch_rebuilds_signed_bytes`, `exe_patch_falls_back_to_full_file` | `jeu-livre-binaire-correctif` | §3.24 |
+| `pgo_binary_same_fingerprint`, `pgo_profile_reused_when_sources_unchanged`, `pgo_auto_off_without_published_gain`, `bolt_refused_off_linux`, `symbols_stripped_after_bolt` | `jeu-livre-pgo-bolt` | partie 027, §3.8.1 |
+| `addon_without_right_is_not_mounted`, `addon_mounts_without_relaunch`, `addon_reuses_base_extents`, `addon_right_survives_offline_grace`, `addon_signature_checked` | `jeu-livre-contenu-additionnel` | partie 028, §3.22.1 |
+| `asset_pack_split_respects_limits`, `pending_container_never_blocks_frame`, `first_chunk_holds_boot_and_first_level` | `jeu-livre-paquets-plateforme` | partie 028, §3.22.2, §3.22.3 |
 | `boot_mounts_only_used_containers` | demandé à 017 (D-3), dans son lot | EX-15 |
 | `boot_phases_are_published_in_production`, `production_refuses_fact_and_grant` | `jeu-livre-precision-demarrage` | EX-9, EX-5 |
 | `boot_record_keeps_last_launches` | `jeu-livre-demarrage` | EX-9 |
@@ -393,6 +422,8 @@ un écran de démarrage) produit par `project.bundle.run` dans la CI macOS, nive
 | La mise à jour de notre canal attend le lot `io-telechargement` de 017, donc la lecture du conseil en brevets (DEC-214, DEC-336) | le canal direct livre des archives entières jusque-là | lecture du conseil |
 | Windows, Linux, Android, iOS, consoles : conçus sans être mesurés | chiffres absents hors macOS | machines de ces systèmes (DEC-148) |
 | L'étude recommandait une valeur hors borne ramenée à la borne (023 §5.1) ; `reglages.md` (validé) la refuse | aucun | — |
+| Les paquets hébergés par Apple (`AssetPackManager`) et les achats intégrés récents (StoreKit 2, Google Play Billing) n'ont d'interface qu'en Swift ou en Kotlin ; « tout en Rust » ne permet pas ce code | sur iOS, paquets hébergés par l'auteur seulement (`BADownloadManager`) ; droits d'achat mobiles par le serveur de l'auteur (fichier de droit signé, canal `direct`) | décision du mainteneur : une exception de langage pour une couche de plateforme, ou le statu quo |
+| BOLT ne lit que l'ELF : aucun réordonnancement sous macOS, Windows, consoles | PGO seule sur ces plateformes | aucun outil public équivalent lu le 2026-12-19 |
 
 ### 13.2 Risques
 
@@ -465,6 +496,9 @@ partagées » de sa ligne, dites à son départ, et rien d'autre.
 | `jeu-livre-precision-main` | précisions D-1 c et D-16 au texte de `core.md` §3.6 ; relance au niveau x86-64-v3 ; appel du veilleur dans le `main` généré | `crates/t3dd_engine/src/boot/cpu_relaunch.rs` (neuf, sous la propriété de `core.md`) | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/005-…` (§3.6, texte de la précision) ; `crates/t3dd_engine/src/boot/mod.rs` (la ligne `mod`) ; `crates/t3dd_project/src/generate.rs` (deux appels) | `jeu-livre-plantage` | `relaunch_never_loops` ; `monitor_entered_before_facade` |
 | `jeu-livre-demarrage` | écriture de `boot.json` à partir de l'événement `engine.boot.finished` ; essais du dossier des données | `C/src/boot_record.rs`, `C/tests/boot_record.rs` | `C/src/lib.rs` (la ligne `mod`) | `jeu-livre-plantage`, `jeu-livre-precision-demarrage` | `boot_record_keeps_last_launches`, `data_folder_follows_project_name` |
 | `jeu-livre-editeur` | panneau « Livraison », onglets « Correctifs » et « Plantages » | `crates/t3dd_editor/src/shipping_panel.rs` et `crates/t3dd_editor/src/shipping_panel/**` (neufs) | `crates/t3dd_editor/src/panels.rs` (une ligne d'enregistrement du panneau) ; `crates/t3dd_editor/src/lib.rs` (la ligne `mod`) | `jeu-livre-socle-commande`, `jeu-livre-symboles` | essai : chaque action du panneau est une commande |
-| `jeu-livre-bancs` | fiches et programmes des bancs du §12.2 ; `examples/jeu-livre-essai` | `bench/build-application/**`, `bench/demarrage-premier-lancement/**`, `bench/delta-livraison/**`, `bench/signature-mac/**`, `bench/plantage-minidump/**`, `bench/binaire-sans-trace/**`, `examples/jeu-livre-essai/**` | `Cargo.toml` racine (liste `members` : une entrée par banc et une pour l'exemple, comme `bench/shared` et `examples/p1-simulation`) | les lots qu'il mesure | bancs publiés avec machine, commande, commit |
+| `jeu-livre-pgo-bolt` | étapes `profile_guided` et `layout_optimize`, profils rangés, règle `auto` (partie 027, §3.8.1) | `B/src/pgo/**` | coutures | `jeu-livre-socle-commande` ; résultats de `prep-pgo-bolt` | essais du lot ; `prep-pgo-bolt` publié |
+| `jeu-livre-contenu-additionnel` | `project.addon.*` ; module `addon` de `t3dd_update`, trait `EntitlementSource`, sources `direct` et `steam` ; commandes `addon.*` | `B/src/addon/**`, `U/src/addon/**`, `crates/t3dd_steam_bridge/**` (neuve ; sa ligne de `tools/frontieres-autorisees.txt` demandée à l'agent qui conduit, DEC-086) | `U/src/lib.rs` (la ligne `mod`) ; `tools/crates.tsv` (une ligne) | `jeu-livre-mise-a-jour` ; D-17, D-18 tenues | essais du lot |
+| `jeu-livre-paquets-plateforme` | découpe en paquets d'Android et d'Apple, carte des morceaux des consoles, demandes à la plateforme, `update.pack.request` | `B/src/packs/**`, `U/src/packs/**`, `crates/t3dd_android_assets_bridge/**`, `crates/t3dd_apple_assets_bridge/**` (neuves ; lignes de `tools/frontieres-autorisees.txt` demandées à l'agent qui conduit) | `U/src/lib.rs` (la ligne `mod`) ; `tools/crates.tsv` (deux lignes) | `jeu-livre-mobiles`, `jeu-livre-mise-a-jour` ; D-19 tenue | essais du lot ; conçu sans être mesuré sur téléphone et console |
+| `jeu-livre-bancs` | fiches et programmes des bancs du §12.2 ; `examples/jeu-livre-essai` | `bench/build-application/**`, `bench/demarrage-premier-lancement/**`, `bench/delta-livraison/**`, `bench/signature-mac/**`, `bench/plantage-minidump/**`, `bench/binaire-sans-trace/**`, `bench/prep-pgo-bolt/**`, `examples/jeu-livre-essai/**` | `Cargo.toml` racine (liste `members` : une entrée par banc et une pour l'exemple, comme `bench/shared` et `examples/p1-simulation`) | les lots qu'il mesure | bancs publiés avec machine, commande, commit |
 
 Chaque lot passe par la relecture complète, puis la conformité, avant la fusion (DEC-078, DEC-243).

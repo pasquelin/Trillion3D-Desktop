@@ -296,6 +296,145 @@ les parties de correctif côte à côte, et `game.t3dm`.
 |-------------------------|--------------|--------------|------|
 | archive de correctif nommée, priorité par le nom, paquets entiers changés ; une boutique lui conseille un remplissage à 1 Mio et un outil externe (022 §6.1 [S11, S12]) | partie neuve à priorité explicite, étendues changées seulement, aucun remplissage | delta de boutique et delta de notre canal de l'ordre des étendues changées | `bench/delta-livraison` : octets du delta d'une boutique simulé (grille fixe de 1 Mio sur nos fichiers) et de notre canal |
 
+### 3.22.1 Le contenu additionnel (DLC)
+
+Un **contenu additionnel** est une **partie signée** de plus : un conteneur de 018 de rôle `addon`
+(demande D-17). Il se monte comme une partie de correctif, au-dessus de la base. Un **droit d'achat** de la
+boutique l'ouvre.
+
+**Fabriquer** (chez l'auteur, `project.addon.build`) :
+1. L'auteur nomme le contenu additionnel (`project.addon.list` : identifiant, paquets, identifiant de la
+   boutique par canal).
+2. La commande cuit les paquets nommés par `cook.release` (018), dans **un** conteneur `addon`.
+3. Elle signe sa table par la clé des tables (Ed25519, 018 §3.36). La clé publique est déjà dans le jeu.
+4. Elle l'ajoute au manifeste du canal, avec sa priorité, sa version et l'identifiant de la boutique.
+5. Les étendues déjà présentes dans la base ne sont pas recopiées : réemploi par identité (D-8, §3.16).
+
+**Ouvrir chez le joueur** (module `addon`, dans `t3dd_update`, éteint au repos) :
+1. Au lancement, et à l'événement d'achat de la boutique, le module lit les **droits** par la source de
+   droits du canal (`EntitlementSource`).
+2. Un contenu sans droit reste **non monté**. Ses assets sont absents du registre vu par le jeu.
+3. Un contenu avec droit est monté **à chaud**, au point de service de 017, sans relancer le jeu
+   (demande D-18). L'événement `addon.mounted` le dit au jeu.
+4. Un contenu absent du disque se télécharge par le chemin de la plateforme : 017 (canal `direct`),
+   boutique (Steam, consoles), §3.22.2 (mobiles).
+5. Hors ligne, le dernier droit lu reste valable `addon.offline_grace_days` jours. Il est gardé signé
+   dans le dossier des données (partie 030, §3.40).
+
+**Les sources de droits** (trait `EntitlementSource`, une par canal) :
+
+| Canal | Source | Comment |
+|-------|--------|---------|
+| `direct` | fichier de droit signé | le serveur de l'auteur signe (Ed25519) le couple compte et contenu ; le module vérifie la signature, sans réseau |
+| `steam` | Steamworks, interface C plate | `BIsDlcInstalled` (interface des applications de Steam) côté jeu ; `CheckAppOwnership` côté serveur de l'auteur (documentation de Steamworks, https://partner.steamgames.com/doc/api/ISteamApps) ; crate-frontière `t3dd_steam_bridge` |
+| `xbox_pc`, consoles | SDK de la plateforme | trait documenté pour les dépôts privés, comme `BundlePlatform` (§3.10 de la partie 027) ; Xbox : licence vérifiée avant de monter (`XStoreIsLicenseValid`), https://devdocs.xbox.com/publishing/xstore-commerce/xstore-dlc |
+| `store` Apple, Google | achat intégré de la plateforme | voir l'écart de §13.1 de la partie 031 : leurs interfaces d'achat récentes ne s'appellent pas depuis Rust seul |
+
+**Coût.** Un contenu non acheté ne coûte rien : ni montage, ni table en mémoire. Un contenu monté coûte sa
+table, comme toute partie (§3.14).
+
+**État de l'art** (recherche du 2026-12-19) :
+- Steam conseille de livrer le contenu avec le jeu et de l'ouvrir par `BIsDlcInstalled`
+  (https://partner.steamgames.com/doc/store/application/dlc).
+- Xbox exige d'ouvrir un contenu additionnel **sans relancer** le jeu (règle XR-123,
+  https://learn.microsoft.com/en-us/gaming/gdk/_content/gc/policies/xr/xr123). Notre montage à chaud la
+  tient sur toutes les plateformes.
+- **Brevets** : aucun brevet trouvé sur l'ouverture d'un paquet monté par un droit (recherche du
+  2026-12-19) ; l'absence n'est pas prouvée. Les procédés de téléchargement restent sous la garde de 017
+  (T-NON-71, DEC-214). **Licence** : Steamworks est un SDK fermé, lié seulement dans la sortie du canal
+  `steam`, hors de `deny.toml` comme les outils de plateforme.
+
+**Face à l'app de référence** : la spec (`001-…`) ne relève pas son contenu additionnel ; le constat reste
+à lire par la spec. **Nous faisons** une partie signée, montée à chaud, sans recopier ce que la base
+contient. **Défauts touchés** : D10 (rien de recuit ni de recopié), D13 (aucun montage au chemin de
+l'image), D16 (contenu non acheté : coût nul). **Gain attendu** : contenu plus petit
+(étendues réemployées) ; ouverture sans relance. **Banc** : `bench/delta-livraison`, cas « contenu
+additionnel » (octets du contenu, temps du montage à chaud).
+
+### 3.22.2 Gros contenus sur mobile : Play Asset Delivery (Android) et Background Assets (Apple)
+
+Un jeu mobile dépasse vite la taille permise du paquet de la boutique. Les deux plateformes livrent alors
+des **paquets d'assets** à part. Nous les branchons sur le téléchargement de 017, sans second chargeur.
+
+**La règle commune.** Un **paquet d'assets** de plateforme porte un ou plusieurs **conteneurs de 018**,
+sans les changer. 017 les monte par `MountLocation::PathAt` (D-14), à l'endroit que la plateforme donne.
+Le jeu ne voit aucune différence avec un conteneur du disque.
+
+**Android : Play Asset Delivery** (https://developer.android.com/guide/playcore/asset-delivery) :
+- Trois modes : `install-time` (avec le jeu), `fast-follow` (juste après l'installation), `on-demand` (à la
+  demande du jeu).
+- `project.bundle.android.asset_packs` range chaque conteneur dans un mode. Défaut : le paquet de démarrage
+  et le premier niveau en `install-time`, le reste du plan d'installation d'avance (017 §3.41) en
+  `fast-follow`, les contenus additionnels en `on-demand`.
+- Limites lues le 2026-12-19 : 1 Go pour tous les paquets `install-time`, 512 Mo par paquet `fast-follow`
+  ou `on-demand`, 50 paquets (page d'aide de Google Play, https://support.google.com/googleplay/android-developer/answer/9859372).
+  La commande refuse un découpage hors limites (`project.bundle.asset_pack_too_large`), avant tout envoi.
+- Le module `update` demande les paquets par l'interface native de Play Core (fonctions C
+  `AssetPackManager_*`), dans une crate-frontière Android (`t3dd_android_assets_bridge`).
+
+**Apple : Background Assets** :
+- Le système télécharge des paquets d'assets avant le premier lancement et en fond. Depuis la génération 26,
+  Apple les héberge et les met à jour lui-même (WWDC25, séance 325,
+  https://developer.apple.com/videos/play/wwdc2025/325 ; aide d'App Store Connect,
+  https://developer.apple.com/help/app-store-connect/manage-asset-packs/overview-of-apple-hosted-asset-packs).
+- **Notre voie** : l'interface Objective-C de Background Assets (`BADownloadManager`, paquets hébergés par
+  l'auteur), par `objc2-background-assets` 0.3.2 (Zlib OU Apache-2.0 OU MIT, crates.io, lu le
+  2026-12-19). L'extension de téléchargement s'écrit en Rust (`define_class!` d'`objc2`).
+- **Limite** : l'interface des paquets hébergés par Apple (`AssetPackManager`) n'existe qu'en Swift. Rust
+  ne l'appelle pas sans code Swift : écart de §13.1 de la partie 031.
+- `project.bundle.ios.asset_packs` range les conteneurs comme sous Android (`essential` avant le premier
+  lancement, `prefetch`, `on_demand`).
+
+**Le lien avec 017.** Un conteneur dont la plateforme n'a pas fini le téléchargement est monté en état
+`pending_install` (demande D-19). Une lecture qui le vise attend en classe basse, sans bloquer l'image ;
+l'asset garde son ticket en attente. À l'arrivée du paquet, 017 le monte et sert les demandes.
+
+**Coût.** Aucun fil de plus : les rappels de la plateforme réveillent la tâche de fond du module `update`.
+**Défauts touchés** : D13 et D15 (aucune attente au chemin de l'image), D16 (rien au repos). **Banc** :
+`bench/demarrage-premier-lancement`, cas « paquets de plateforme » (temps au premier écran avec les seuls
+paquets `install-time` ou `essential` ; conçu sans être mesuré sur téléphone). **Brevets** : la livraison
+des paquets est celle de la plateforme ; nous montons des fichiers posés. **Licences** : Play Core native,
+conditions de Google, liée seulement dans la sortie Android qui range des paquets ; `objc2-background-assets`
+dans la liste blanche.
+
+### 3.22.3 Installation progressive sur console : jouer avant la fin du téléchargement
+
+Les consoles installent un jeu par **morceaux** et le lancent dès le premier morceau :
+- Xbox : « Streaming Install », morceaux et caractéristiques, contenu absent géré par le jeu (règle XR-129,
+  https://learn.microsoft.com/en-us/gaming/gdk/_content/gc/packaging/overviews/streaming_install-intelligent_delivery).
+- PlayStation : PlayGo, morceaux téléchargés en fond après le premier (wiki des développeurs de PS4,
+  https://psdevwiki.com/ps4/PlayGo ; aucune règle publique de PS5 lue).
+
+**Notre voie.**
+1. **Un morceau = un ou plusieurs conteneurs de 018.** La commande de production écrit la carte des
+   morceaux depuis le plan d'installation d'avance du manifeste (017 §3.41) : le paquet de démarrage et le
+   premier niveau dans le morceau 0, puis les niveaux dans leur ordre.
+2. `project.bundle.console.chunk_order` change cet ordre. `project.bundle.console.first_chunk_max_bytes`
+   borne le morceau 0 ; la commande refuse un morceau 0 plus gros (`project.bundle.first_chunk_too_large`).
+3. Au lancement, la façade monte les conteneurs présents. Les autres sont en état `pending_install`
+   (D-19), comme sur mobile.
+4. Le jeu lit l'état d'un niveau par `addon.status` ou `io.status` : `installed`, `pending_install`
+   (octets restants, durée estimée par la plateforme). Il montre un écran d'attente **seulement** pour un
+   niveau absent.
+5. La plateforme peut avancer un morceau à la demande du jeu (Xbox : demande d'installation d'un morceau).
+   Le module `update` passe cette demande par la source de plateforme.
+
+**Coût.** Rien de plus au repos. La découpe ne change pas les conteneurs : les correctifs (§3.16) restent
+valables.
+
+**Brevets** : le découpage et le téléchargement par morceaux sont ceux de la console, sous ses propres
+brevets ; nous ne livrons qu'une carte des morceaux. Une demande de Sony décrit un jeu en nuage remplacé
+par la copie locale en cours d'installation : nous ne faisons rien de tel. **Licence** : SDK des consoles,
+dépôts privés seulement (§3.10 de la partie 027).
+
+**Face à l'app de référence** : la spec (`001-…`) ne relève pas son installation progressive ; le constat
+reste à lire par la spec. **Nous faisons** la carte des morceaux tirée du plan d'installation, vérifiée
+par la commande. **Défauts touchés** : D13 et D15 (une lecture d'un morceau absent n'arrête jamais
+l'image). **Gain attendu** :
+temps du téléchargement au premier écran jouable égal à celui du morceau 0. **Banc** :
+`bench/demarrage-premier-lancement`, cas « installation progressive » (simulé hors console : conteneurs
+retenus puis livrés ; conçu sans être mesuré sur console).
+
 ### 3.23 Les fichiers de l'application sur notre canal
 
 Le manifeste porte la liste `app_files` (demande D-6, champ ajouté au manifeste de 018) : pour chaque

@@ -213,6 +213,14 @@ pub enum RagdollMode { Animated, Driven, Limp, Asleep } // the library's RAGDOLL
 // ---------------- t3dd_physics ----------------
 pub static MODULE: ModuleDecl;            // name "physics", systems of §3.7.1, settings of §9, commands of §9
 pub fn physics_module() -> &'static ModuleDecl;
+#[derive(Component)] pub struct PhysicsCachePlayer { pub cache: AssetRef, pub mode: CachePlayMode, pub time: SequenceTime, pub speed: f32 } // §3.16.2, src/cache/
+pub enum CachePlayMode { Visual, Kinematic }
+
+// ---------------- t3dd_physics_bodies (fields, §3.16.1) ----------------
+#[derive(Component)] #[component(predicted)] pub struct PhysicsField { pub volume: FieldVolume, pub falloff: FieldFalloff,
+    pub direction: FieldDirection, pub action: FieldAction, pub magnitude: f32, pub filter: ProfileId,
+    pub duration: FieldDuration, pub seed: u64 } // one FIELD word per step (D-16); fixed size, Copy
+pub enum FieldAction { Impulse, Force, VelocityTarget, Wake, Sleep, Freeze, Kill, Strain, Anchor }
 
 // ---------------- t3dd_physics_cook ----------------
 pub struct PhysicsCookKind;              // implements t3dd_asset::CookKind (spec 018 §4.2): steps shape (via joltCook), ragdoll, support_graph

@@ -46,6 +46,8 @@ Règle de lecture : un écart ne se lit qu'au-delà du bruit (DEC-103) ; tout ga
 | `prep-physique-personnages` | `physique-personnages` | capsules par ms : la bibliothèque (D-14), Rapier en repère | publié |
 | `prep-physique-vehicules` | `physique-vehicules` | stabilité à haute vitesse, temps par véhicule de la bibliothèque | à publier |
 | `prep-physique-destruction` | `physique-destruction` | morceaux par ms ; mur de 1 000 morceaux | budget tenu |
+| `prep-physique-champs` | `physique-corps-et-pas` | 10⁴ corps dans une sphère : temps d'un champ `impulse` contre 10⁴ impulsions datées ; coût d'un monde sans champ ; mur de 1 000 morceaux sous `strain` | coût nul sans champ ; champ plus rapide que les impulsions une par une |
+| `prep-physique-cache` | `physique-cache` | 10⁴ morceaux, 10 s à 120 Hz : octets du cache, temps de décodage d'une image, temps d'un saut, erreur maximale | erreur sous `physics.cache.max_error_m` ; chiffres publiés face au cache d'Unreal |
 | `prep-physique-effets-gpu` | P6 (contrat ici) | effets GPU contre processeur, avec et sans relecture | repli visible |
 | `bench/physique-memoire` | `physique-exemple-et-bancs` | octets par corps, 10⁵ corps, actifs et endormis ; face à Unreal | moins qu'Unreal |
 | `bench/physique-scaling` | idem | C-4 | ci-dessus |
@@ -214,6 +216,8 @@ branche, sa relecture, ses deux modules web reconstruits au bit près ou ce qui 
 | D-13 | le module des liaisons | déformation qui reste (plasticité) ; engrenage, crémaillère, poulie | DEC-296 (§3.7.12) |
 | D-14 | le module du personnage | N personnages par identifiant, avancés en tâches ; état sauvé ; normale, corps et matériau du sol ; forme allégée par personnage ; aperçu d'un déplacement sans écriture ; axes de rotation bloqués à l'ajout d'un corps | DEC-296 (3), §3.13 |
 | D-15 | le module des véhicules, le module des poupées | échelle de masse inverse de contact entre profils (gravats sous les roues) ; squelette réduit d'une poupée au loin | §3.15, §3.14.6 |
+| D-16 | le protocole de commandes, le module du monde | mot `FIELD` : volume, atténuation, direction, action, grandeur, filtre ; corps du volume trouvés par une requête de la phase large ; calcul par lots en tâches de l'appelant ; ordre par identifiant moteur ; seuil de réveil ; liste triée des morceaux touchés rendue pour `strain` et `anchor` | §3.16.1 |
+| D-17 | le module des corps mous | changement en vie des sommets tenus, de l'étirement, de la flexion, de la pression et de l'amortissement ; sous-pas, épaisseur, gonflement maximal et distance de remise à zéro passés par monde au lieu de constantes | §3.17, réglages `physics.soft.*` |
 
 **Demandes de l'animation** (`019-animation`, partie `020-…` §13.3, ligne `027-physique`, et partie
 `014-…`) :
@@ -232,6 +236,8 @@ branche, sa relecture, ses deux modules web reconstruits au bit près ou ce qui 
 |-------|---------|----------|
 | animation (`019-animation`) | `anim_after_physics` **lit seulement** `RagdollBlendedPose`, qui vient de la bibliothèque ; `CombatBones` est défini dans `t3dd_physics` (DEC-360) ; aucun réflexe de poupée en Rust (DEC-362) | DEC-296 : un seul propriétaire, la bibliothèque (§3.14.2) |
 | réseau (`028-reseau`, §3.28) | remplacer `physics.query.snapshots_kept` et `QueryGate::run_on_leaves` par `QueryGate::run_at_step(k)` | il n'y a plus d'index ni d'instantané à nous (§3.8.12) |
+| séquenceur (`367-sequenceur-et-navigation`) | une section `physics_cache` qui joue un asset de cache à l'instant de la séquence ; régime `cached` du film | §3.16.2 |
+| animation (`019-animation`) | le codec (§3.10 de 019) encode aussi des pistes sans hiérarchie : une piste de translation et de rotation par corps, et des pistes de position pour les sommets d'un corps mou | §3.16.2 : un seul codec dans le moteur |
 | socle des crates | la ligne `t3dd_animation` de `tools/crates.tsv` cite « ragdoll » ; le lot `physique-squelettes` (qui possède ce fichier, §14) retire ce mot et regénère la carte des crates | le ragdoll vit dans `t3dd_physics_ragdoll` ; l'animation écrit seulement les cibles |
 
 ### 13.4 Les réponses du mainteneur, appliquées à la lettre
@@ -293,19 +299,20 @@ seul à la fois, comme en P1. Noms en français, préfixés `physique-`.
 | `physique-filtrage-et-materiaux` | canaux, profils traduits en filtres, table de matériaux envoyée à la bibliothèque, commandes `physics.channel.*`, `physics.profile.*`, `physics.filter.check`, `physics.material*` | `crates/t3dd_physics_rules/**` | `physique-pont-bibliotheque` ; D-8 pour la table | §3.10.5 et §3.11.6 |
 | `physique-requetes` | porte des requêtes : lots, fenêtres W1 et W2, budget, découpe par région, tri canonique, `run_at_step` ; commandes `physics.query.*` | `crates/t3dd_physics_query/**` | `physique-filtrage-et-materiaux` ; D-4 | §3.8.14 ; `prep-physique-requetes` |
 | `physique-evenements-et-capteurs` | traduction des événements de la bibliothèque, règle des corps rapides et des capteurs, `physics.contact.list` | `crates/t3dd_physics_events/**` | `physique-requetes` ; D-7 pour les champs complets | §3.9.8 ; `prep-physique-evenements` |
-| `physique-corps-et-pas` | composants, régions (un monde chacune), écriture des mots et lecture des poses, écriture non datée défaite, sommeil, capacités, liaisons (mots `JOINT`, `MOTOR`), terrain (`HEIGHT_FIELD_WRITE`), flottaison (`BUOYANCY`), corps mous (`SOFT`), collisionneurs d'effets, systèmes du pas, commandes `physics.body.*`, `physics.force.add`, `physics.impulse.add`, `physics.shape.*`, `physics.constraint.*`, `physics.region.*`, `physics.island.list`, `physics.heightfield.set`, `physics.soft.*` | `crates/t3dd_physics_bodies/**` | `physique-requetes`, `physique-evenements-et-capteurs` | §3.7.13 ; `sleeping_world_costs_nothing` ; `undated_placement_write_is_undone` |
+| `physique-corps-et-pas` | composants, régions (un monde chacune), écriture des mots et lecture des poses, écriture non datée défaite, sommeil, capacités, liaisons (mots `JOINT`, `MOTOR`), terrain (`HEIGHT_FIELD_WRITE`), flottaison (`BUOYANCY`), corps mous (`SOFT`), collisionneurs d'effets, systèmes du pas, commandes `physics.body.*`, `physics.force.add`, `physics.impulse.add`, `physics.shape.*`, `physics.constraint.*`, `physics.region.*`, `physics.island.list`, `physics.heightfield.set`, `physics.soft.*`, `physics.field.*` ; champs physiques (`PhysicsField`, système `physics.fields`, mots `FIELD`) | `crates/t3dd_physics_bodies/**` | `physique-requetes`, `physique-evenements-et-capteurs` ; D-16 pour les champs, D-17 pour les corps mous changés en vie | §3.7.13 ; `sleeping_world_costs_nothing` ; `undated_placement_write_is_undone` ; tests des champs et `soft_commands_round_trip` (§3.18.1) ; `prep-physique-champs` |
 | `physique-rejeu-par-ilot` | `SolverState` et `RegionDigest` lus par la sauvegarde filtrée (D-5), choix des îlots, corps suivis, modes réseau par îlot (DEC-355), contacts entre rejoués et suivis comptés, `physics.resim.status`, `physics.state.export` | `crates/t3dd_physics_replay/**` | `physique-corps-et-pas` ; D-5 ; le lot de l'ECS qui livre la vue « au pas k » (DEC-345) | §3.12.8 |
 | `physique-personnages` | état ECS, vitesse libre, contraintes du jeu, mots `CHARACTER_*`, lecture de l'état de la bibliothèque, présentation tardive, `physics.character.*` | `crates/t3dd_physics_character/**` | `physique-corps-et-pas` ; D-14 | §3.13.6 |
 | `physique-poupees` | asset de poupée et sa classe, profils nommés traduits en mots `RAGDOLL_*`, `RagdollTargets`, `RagdollBlendedPose`, réglages `physics.ragdoll.tune.*`, `physics.ragdoll.*` | `crates/t3dd_physics_ragdoll/**` | `physique-corps-et-pas`  | §3.18.1 (poupées) ; `ragdoll_chain_holds_without_projection` ; `ragdoll_part_profile_applies` |
-| `physique-module` | déclaration du module `physics`, ordre des systèmes, réglages du module, type `CombatBones` (DEC-360), catégories `debug.draw.physics_*` déclarées par la règle du module `debug`, `physics.status` ; documentation technique | `crates/t3dd_physics/**` (sauf `Cargo.toml` jusqu'à la fusion des squelettes, puis possédé), `docs/help/en/physics/**` | `physique-pont-bibliotheque`, `physique-rejeu-par-ilot`, `physique-personnages`, `physique-poupees` | `physics_off_costs_nothing` ; parité de commande ; C-9 ; `combat_shapes_follow_bones_same_step` |
+| `physique-module` | déclaration du module `physics`, ordre des systèmes, réglages du module, type `CombatBones` (DEC-360), catégories `debug.draw.physics_*` déclarées par la règle du module `debug`, `physics.status` ; documentation technique | `crates/t3dd_physics/**` (sauf `src/cache/**`, et sauf `Cargo.toml` jusqu'à la fusion des squelettes, puis possédé), `docs/help/en/physics/**` | `physique-pont-bibliotheque`, `physique-rejeu-par-ilot`, `physique-personnages`, `physique-poupees` | `physics_off_costs_nothing` ; parité de commande ; C-9 ; `combat_shapes_follow_bones_same_step` |
 | `physique-cuisson` | la sorte `physics` (`CookKind`) : pas `shape` (par `joltCook`), `ragdoll`, `support_graph`, refus des formes interdites | `crates/t3dd_physics_cook/**` | `physique-pont-bibliotheque`, `physique-filtrage-et-materiaux` ; le lot de la spec 018 qui livre `CookKind` et la table des sortes ; D-6 pour des octets identiques | `cook_same_bytes_x86_arm`, `cook_parallel_same_bytes` |
 | `physique-vehicules` | module `vehicle` : composants, mots `VEHICLE*` et `DRIVE`, lecture de l'état | `crates/t3dd_physics_vehicle/**` | `physique-module` ; D-15 pour les gravats | §3.18.1 (véhicules) ; `prep-physique-vehicules` |
-| `physique-destruction` | module `destruction` | `crates/t3dd_physics_destruction/**` | `physique-module`, `physique-cuisson` | §3.18.1 (destruction) ; `prep-physique-destruction` |
+| `physique-destruction` | module `destruction`, dont les actions `strain` et `anchor` des champs (§3.16.1) et la cuisson des champs `anchor` de la scène dans le graphe | `crates/t3dd_physics_destruction/**` | `physique-module`, `physique-cuisson`, `physique-corps-et-pas` (champs) | §3.18.1 (destruction) ; `field_strain_matches_damage`, `field_anchor_cooked_costs_nothing` ; `prep-physique-destruction` |
+| `physique-cache` | cache de simulation (§3.16.2) : système `physics.cache_record`, tampon brut, cuisson par le codec de l'animation, asset `physics_cache`, `PhysicsCachePlayer` (modes `visual` et `kinematic`), commandes `physics.cache.*` | `crates/t3dd_physics/src/cache/**` | `physique-module` ; le lot de 019 qui livre le codec (§3.10 de 019) et sa demande de pistes sans hiérarchie ; la section `physics_cache` de 367 pour `cache_plays_in_sequence` | tests `cache_*` (§3.18.1) ; `prep-physique-cache` |
 | `physique-editeur` | lignes d'inspecteur, outils de la vue 3D, panneaux (§9 « Dans l'éditeur ») | `crates/t3dd_editor_tools/src/physics/**` et la ligne qui déclare ce module dans `crates/t3dd_editor_tools/src/lib.rs` (seul lot de ce design à toucher ce fichier) | `physique-module` | parité : aucune action du panneau sans commande |
 | `physique-exemple-et-bancs` | exemple, bancs de §12.3 qui ne sont à aucun autre lot | `examples/p5-physique/**`, la ligne de l'exemple dans les membres du `Cargo.toml` racine (seul lot de ce design à toucher ce fichier), `bench/physique-scaling/**`, `bench/physique-memoire/**`, `bench/physique-repos/**`, `bench/cmp-objets-dynamiques/**` | `physique-module` | C-4, C-5, C-10, CMP-1 publiés ; rapport de P5 |
 
 **Ce qui part en parallèle** : `physique-banc-moteurs` dès maintenant, sur la bibliothèque telle
-qu'elle est ; les demandes D-1 à D-15 dans le dépôt partagé ; après le pont,
+qu'elle est ; les demandes D-1 à D-17 dans le dépôt partagé ; après le pont,
 `physique-filtrage-et-materiaux`, puis `physique-requetes` ; après `physique-corps-et-pas`, les lots
 `physique-rejeu-par-ilot`, `physique-personnages`, `physique-poupees` ensemble ; `physique-cuisson`
 dès le pont. Les lots Rust se codent contre l'interface C actuelle ; les tests qui dépendent d'une
@@ -317,7 +324,7 @@ fusion (DEC-078), et `tools/check.sh` (DEC-089).
 ### 14.1 Le graphe des lots
 
 ```text
-demandes D-1…D-15 (dépôt Trillion3D-Physics) ──┐
+demandes D-1…D-17 (dépôt Trillion3D-Physics) ──┐
 physique-squelettes ───────────────────────────┴─► physique-pont-bibliotheque ──┬─► physique-filtrage-et-materiaux ──► physique-requetes ──► physique-evenements-et-capteurs ─┐
 physique-banc-moteurs (chiffres) ──────────────────────────┘                    └─► physique-cuisson                                                     │
                                                                                                                                    physique-corps-et-pas ◄─┘
@@ -328,7 +335,7 @@ physique-banc-moteurs (chiffres) ───────────────�
                                                                                                                            physique-module
                                                                                                  ┌────────────┼─────────────┬──────────────┐
                                                                                                  ▼            ▼             ▼              ▼
-                                                                                  physique-vehicules  physique-destruction  physique-editeur  physique-exemple-et-bancs
+                                                                                  physique-vehicules  physique-destruction  physique-editeur  physique-exemple-et-bancs  physique-cache
 ```
 
 ### 14.2 Ce que chaque lot doit lire avant d'écrire
@@ -341,14 +348,15 @@ Règle de DEC-260 : la consigne d'un lot nomme la spec, l'étude et le design du
 | `physique-filtrage-et-materiaux` | spec flux F point 4 ; étude `007-…` §5.3 | 014 (§3.10, §3.11) |
 | `physique-requetes` | spec flux C ; étude `007-…` §5.1 | 013 |
 | `physique-evenements-et-capteurs` | spec flux F points 5 et 6 ; étude `007-…` §5.2 | 014 (§3.9, §3.10) |
-| `physique-corps-et-pas` | spec flux A, B, D, F ; étude `004-…` §2.2 à §2.5 | 011 (§3.4, §3.5), 012, 016 (§3.18) |
+| `physique-corps-et-pas` | spec flux A, B, D, F ; étude `004-…` §2.2 à §2.5 | 011 (§3.4, §3.5), 012, 016 (§3.16.1, §3.17, §3.18) |
 | `physique-rejeu-par-ilot` | spec flux E, J ; étude `004-…` §2.6 | 015 |
 | `physique-personnages` | spec flux H ; étude `004-…` §2.9 | 016 (§3.13) |
 | `physique-poupees` | spec flux G ; étude `005-…` §2.14 ; étude d'animation `007-…` (brevets) | 016 (§3.14) |
 | `physique-module` | brief de P5 | 009 (§9), 012 (§3.7.1) |
 | `physique-cuisson` | spec flux I | 017 (§3.19) |
 | `physique-vehicules` | spec flux F point 13, flux K point 7 ; étude `004-…` §2.10 | 016 (§3.15) |
-| `physique-destruction` | spec flux K point 7 ; étude `004-…` §2.11 | 016 (§3.16) |
+| `physique-destruction` | spec flux K point 7 ; étude `004-…` §2.11 | 016 (§3.16, §3.16.1) |
+| `physique-cache` | spec flux K point 7 ; spec de 367 (régime `cached`) ; 019 §3.10 (codec) | 016 (§3.16.2) |
 | `physique-editeur` | brief de P5 (« Dans l'éditeur ») | 009 (§9 « Dans l'éditeur ») |
 | `physique-exemple-et-bancs` | brief de P5 (critères) | 018 (§12) |
 
@@ -359,7 +367,7 @@ Règle de DEC-260 : la consigne d'un lot nomme la spec, l'étude et le design du
 | `physique-filtrage-et-materiaux` | `physics.channel.*`, `physics.profile.*`, `physics.filter.check`, `physics.material.*`, `physics.material_pair.*` | `physics.filter.profiles_max` |
 | `physique-requetes` | `physics.query.run`, `physics.query.status` | défaut du budget de la famille `physics_queries` |
 | `physique-evenements-et-capteurs` | `physics.contact.list` | `physics.events.*`, `physics.sensor_sweep.*` |
-| `physique-corps-et-pas` | `physics.body.*`, `physics.force.add`, `physics.impulse.add`, `physics.shape.*`, `physics.constraint.*`, `physics.region.*`, `physics.island.list`, `physics.heightfield.set`, `physics.soft.*` | `physics.gravity_mps2`, `physics.solver.*`, `physics.island.*`, `physics.degrade.order`, `physics.sleep.*`, `physics.ccd.*`, `physics.region.*`, `physics.capacity.*` ; défaut du budget de la famille |
+| `physique-corps-et-pas` | `physics.body.*`, `physics.force.add`, `physics.impulse.add`, `physics.shape.*`, `physics.constraint.*`, `physics.region.*`, `physics.island.list`, `physics.heightfield.set`, `physics.soft.*`, `physics.field.*` | `physics.gravity_mps2`, `physics.solver.*`, `physics.island.*`, `physics.degrade.order`, `physics.sleep.*`, `physics.ccd.*`, `physics.region.*`, `physics.capacity.*`, `physics.soft.*`, `physics.field.*` ; défaut du budget de la famille |
 | `physique-rejeu-par-ilot` | `physics.resim.status`, `physics.state.export` | `physics.resim.*`, `physics.solver_state.max_bytes` |
 | `physique-personnages` | `physics.character.*` | `physics.character.*` ; défaut du budget de la famille `physics_characters` |
 | `physique-poupees` | `physics.ragdoll.*` | `physics.ragdoll.*` |
@@ -367,6 +375,7 @@ Règle de DEC-260 : la consigne d'un lot nomme la spec, l'étude et le design du
 | `physique-cuisson` | — | `physics.cook.face_tables_default` |
 | `physique-vehicules` | `vehicle.*` | `vehicle.*` (traduits en `VEHICLE_TUNE`) |
 | `physique-destruction` | `destruction.*` | `destruction.*` ; défaut du budget de la famille `destruction_fracture` |
+| `physique-cache` | `physics.cache.*` | `physics.cache.*` |
 
 ## 15. Précisions après validation
 

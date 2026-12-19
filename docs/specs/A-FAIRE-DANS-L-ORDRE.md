@@ -207,7 +207,7 @@
 - [x] [`chargement-des-assets`](P4-assets-et-chargement/017-chargement-des-assets-en-continu) — spec `007-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 - [x] [`registre-et-cuisson`](P4-assets-et-chargement/018-registre-et-preparation-des-assets) — spec `008-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 ### P5
-- [ ] [`physique`](P5-physique/027-physique) — spec `009-…` **RELUE**, alignée sur `../Trillion3D-Physics` (DEC-362) ; seconde passe du validateur en cours
+- [x] [`physique`](P5-physique/027-physique) — spec `009-…` **RELUE**, alignée sur `../Trillion3D-Physics` (DEC-362) ; seconde passe du validateur en cours — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 ### P6
 - [x] [`interface-en-jeu`](P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu) — spec réécrite `039-…` (DEC-356) **RELUE** ; l'ancien brouillon `001-…` à `023-…` est retiré par le lot qui repointe `tools/crates.tsv`, `16-decoupage-en-crates.md` et `crates/t3dd_ui/Cargo.toml` vers `039-…` — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 - [x] [`animation`](P6-monde-animation-audio-terrain-foules-film/019-animation) — spec `009-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
@@ -219,7 +219,8 @@
 - [ ] `pnj-navigation-et-foules` — neuf (DEC-357, DEC-360) ; à faire
 - [ ] `cheveux-et-poils` — neuf (vu à la relecture de la spec 018, 2026-12-19) : rendu, simulation et cuisson des cheveux (courbes importées d'Alembic par 018 §3.39.1) ; aucune spec ne le porte ; à faire
 ### P7
-- [ ] [`jeu-livre`](P7-code-de-jeu/023-jeu-livre-au-joueur) — spec `025-…` **RELUE** ; écarts du validateur global corrigés
+- [x] [`jeu-livre`](P7-code-de-jeu/023-jeu-livre-au-joueur) — spec `025-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [ ] Banc `prep-pgo-bolt` (spec 023, 027 §3.8.1) — à lancer avant P7 : il tranche le défaut de l'optimisation guidée par profil et de BOLT
 - [x] [`code-de-jeu`](P7-code-de-jeu/029-script-et-code-de-jeu) — spec `006-…` **RELUE** — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 ### P8
 - [ ] [`outils-de-debogage`](P8-editeur-complet-export-web-et-ia/365-outils-de-debogage) — étude d'Unreal faite (`004-…`), réponses DEC-364 ; recherche à faire

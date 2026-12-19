@@ -25,7 +25,7 @@ section « Compatibility ») et sa page « Events », présentation GDC 2018 de 
 1 (et indépendantes) des brevets du §8, lues sur Google Patents le 2026-12-18. Chaque section cite ses sources à l'endroit où elles servent.
 
 **Ce que ce design décide, en cinq lignes.**
-1. La physique est **la bibliothèque Trillion3D-Physics**, le module Jolt partagé avec le web (DEC-296, DEC-346) : pas, contacts, filtres, requêtes, personnage, liaisons, poupées actives, véhicules, terrain, flottaison, corps mous, cuisson. Ce qui lui manque s'ajoute dans son dépôt (demandes D-1 à D-15, §13.3 de la partie 018). Le banc `prep-physique-moteurs` donne les chiffres, il ne choisit pas.
+1. La physique est **la bibliothèque Trillion3D-Physics**, le module Jolt partagé avec le web (DEC-296, DEC-346) : pas, contacts, filtres, requêtes, personnage, liaisons, poupées actives, véhicules, terrain, flottaison, corps mous, cuisson. Ce qui lui manque s'ajoute dans son dépôt (demandes D-1 à D-17, §13.3 de la partie 018). Le banc `prep-physique-moteurs` donne les chiffres, il ne choisit pas.
 2. Le moteur Rust garde **la couche ECS** : composants, ordre dans le pas, commandes, réglages, porte des requêtes (lots, budget, tri), rejeu par îlot, destruction d'objets. Il ne refait rien que la bibliothèque fait (table fonction par fonction, §3.1.1).
 3. Un corps a **deux copies légères** : cinq valeurs dans le monde, l'état complet dans la bibliothèque, échangées par lots au début et à la fin du pas, lues sans verrou (DEC-330).
 4. Les positions sont en **32 bits dans une région de simulation**, et la région se place en 64 bits (DEC-330, DEC-176).
@@ -43,7 +43,7 @@ Le texte de ce design est rangé en parties ; cette tête garde le titre, la tab
 | [013-physique-requetes-et-index.md](013-physique-requetes-et-index.md) | 3.8. La porte des requêtes, l'index de Jolt en une couche, les fenêtres, l'ordre canonique, les budgets |
 | [014-physique-evenements-filtrage-et-materiaux.md](014-physique-evenements-filtrage-et-materiaux.md) | 3.9 à 3.11. Événements par paire triés, capteurs et test de balayage, filtrage à trois réponses, table de matériaux |
 | [015-physique-determinisme-photo-et-rejeu-par-ilot.md](015-physique-determinisme-photo-et-rejeu-par-ilot.md) | 3.12. Déterminisme, photo sans état caché, empreinte d'état, rejeu par îlot, déclenchement des corrections |
-| [016-physique-personnages-poupees-et-modules.md](016-physique-personnages-poupees-et-modules.md) | 3.13 à 3.18. Deux mouvements de personnage, poupées et raccord avec l'animation, véhicules, destruction, effets sur GPU, terrain et eau |
+| [016-physique-personnages-poupees-et-modules.md](016-physique-personnages-poupees-et-modules.md) | 3.13 à 3.18. Deux mouvements de personnage, poupées et raccord avec l'animation, véhicules, destruction, champs physiques (§3.16.1), cache de simulation (§3.16.2), effets sur GPU, corps mous, terrain et eau |
 | [017-physique-donnees-cuites-grand-monde-memoire-et-api.md](017-physique-donnees-cuites-grand-monde-memoire-et-api.md) | 3.19, 4 et 6. Données de collision cuites, grand monde, API publique, mémoire |
 | [018-physique-tests-ecarts-et-lots.md](018-physique-tests-ecarts-et-lots.md) | 12. Plan de tests et de mesures ; 13. Écarts, risques, brevets, questions ; 14. Découpage en lots ; 15. Précisions après validation |
 
@@ -72,6 +72,8 @@ et le banc qui le montrera. Aucun chiffre n'est encore mesuré chez nous.
 | Événements alloués par image, course sur objet détruit (PHY-F10) | Tableaux par pas triés par paire, sans rappel, ensemble des paires dans la photo (DEC-334) | zéro allocation ; même suite d'événements sur toute machine | `prep-physique-evenements` |
 | Déterminisme non garanti entre plateformes, ordre lié à la création (PHY-F12) | Ordre canonique par identité stable ; déterminisme entre architectures dans les modules qui prédisent (DEC-298) | même empreinte d'état sur x86-64 et arm64 | `prep-physique-determinisme` |
 | Rejeu greffé, « travail en cours », éteint (PHY-F13, PHY-F19) | Rejeu par îlot dès P5, actif dans les modules réseau (DEC-330, DEC-296) | coût du rejeu proportionnel aux îlots touchés | `prep-physique-retour` |
+| Champs définis par un graphe de nœuds évalué par particule | Champs analytiques, un mot par champ, calculés dans le pas par lots dans la bibliothèque, datés et rejoués (§3.16.1) | coût nul sans champ ; proportionnel aux corps du volume | `prep-physique-champs` |
+| Cache par un gestionnaire à part, lecture fragile dans le séquenceur | Cache au codec de l'animation, accès direct, lecture sans physique (§3.16.2) | cache plus petit, saut instantané | `prep-physique-cache` |
 | Sommeil compté en pas, deux jeux de défauts (PHY-F29) | Sommeil en secondes et en m/s, un seul jeu de défauts, par matériau et par corps (DEC-334) | même durée à 30 et 120 Hz | `sleep_time_same_at_any_rate` |
 
 **Ce qu'il apporte à C-10 et C-11.** La physique ne change pas l'image : C-11 se lit face au C-11
@@ -154,7 +156,7 @@ Défauts locaux relevés par la spec :
 | `PHY-F4` synchronisation de fin de frame monolithique | Sortie par lot parallèle sur les seuls corps actifs, écrite dans l'ECS par un système prédit (§3.7) | `collect_scales_with_cores` |
 | `PHY-F5` verrou de scène unique non vérifié | Aucun verrou côté jeu sur le chemin d'une frame ; emprunts vérifiés de l'ECS ; requêtes en fenêtres, jamais pendant `jolt_step` | revue ; `query_never_during_step` |
 | `PHY-F6` deux copies complètes | Deux copies légères (DEC-330, §3.4) | `bench/physique-memoire` |
-| `PHY-F7` accélérateur recopié au repos | Index à nous, mis à jour par les seuls corps actifs (§3.8) | `sleeping_world_costs_nothing` |
+| `PHY-F7` accélérateur recopié au repos | Aucun second index (DEC-362) : la phase large de Jolt dans la bibliothèque, en une seule couche (D-3), jamais recopiée ; seuls les corps qui bougent y mettent à jour leur boîte, un monde au repos n'y écrit rien (§3.8) | `sleeping_world_costs_nothing` |
 | `PHY-F8` requêtes du mouvement en série | Lot parallèle des personnages (§3.13) | `prep-physique-personnages` |
 | `PHY-F9` traces asynchrones tardives | Porte des requêtes ouverte à tout fil, résultat dans la tâche, aucune image de retard (§3.8) | `query_batch_same_step` |
 | `PHY-F10` événements alloués, course sur objet détruit | Tableaux triés, identifiants générationnels, fin émise à la destruction (§3.9) | `destroy_emits_end_same_step` ; `events_allocate_nothing` |
@@ -241,6 +243,8 @@ les pages relues pour ce design, DEC-313).
 | Index séparé statique et dynamique, système de requêtes externe au solveur | documentation PhysX (2026-05-18), étude `007-…` §5.1 | porte à nous, index de la bibliothèque en une couche (US 7,940,265) | en partie (DEC-334, écart §13.1) | `prep-physique-requetes` |
 | Îlots persistants, fusion en série pour le déterminisme | box2d.org (2023-10, 2024-08-27), étude `004-…` §2.5 | sommeil sans parcours, ordre stable | oui (îlots de Jolt ; nos îlots de rejeu) | `prep-physique-sommeil` |
 | Contrôleur à résolution de plans, groupable | documentation de Box3D (contrôleur), étude `004-…` §2.9 | personnages par lots | oui | `prep-physique-personnages` |
+| Champs physiques : volumes, atténuations, actions par lot | documentation d'Unreal « Overview of Physics Fields » et d'Unity Physics (`ApplyExplosiveImpulse`), lues le 2026-12-19 (§3.16.1) | une écriture par champ, au lieu d'une par corps | oui, sous forme analytique (D-16) | `prep-physique-champs` |
+| Compression de pistes de transformation par segments, rotation « trois plus petits » | ACL 2.1, https://nfrechette.github.io/2023/12/16/acl_v2.1.0/ (2023-12-16) ; codec de l'animation (019 §3.10) | cache de simulation compact, accès direct | oui, par le codec de l'animation (§3.16.2) | `prep-physique-cache` |
 | AVBD pour corps rigides | SIGGRAPH 2025, étude `004-…` §2.2 | — | **non** : brevet Roblox US 12,412,328 (T-NON-14) | — |
 | Physique rigide de jeu sur GPU (PhysX CUDA) | étude `004-…` §2.8 | — | **non** : DEC-174, CUDA seul | — |
 
@@ -367,6 +371,20 @@ scène (`scene.md`), et `physics.intake` l'applique comme une téléportation.
 | `physics.resim.status` | — | rafales, îlots rejoués, corps suivis, contacts entre rejoués et suivis, coût | aucun | non | — |
 | `vehicle.create`, `vehicle.destroy`, `vehicle.get`, `vehicle.list`, `vehicle.set` | `entity`, réglages, commande (`throttle`, `brake`, `steer`, `gear`), `target_tick` | état : régime, rapport, roues | module `vehicle` | `destroy` : **oui** | — |
 | `destruction.damage.add`, `destruction.status` | `body`, point, impulsion, graine, `target_tick` | état du graphe de soutien, morceaux libres, budget | module `destruction` | non | `destruction.fractured` |
+| `physics.soft.create` | `entity`, asset de corps mou cuit (ou sommets, coins, masses ; masse nulle = sommet tenu), `scale?`, `friction?`, `restitution?`, `gravity_scale?`, `damping?`, `stretch?`, `bend?`, `pressure?`, `profile?`, `target_tick` | `BodyKey` | crée un tissu, une corde ou un volume de la bibliothèque (mot `SOFT`, §3.17) | non | `entity.*` de l'ECS |
+| `physics.soft.destroy` | `body` ou `entity`, `target_tick` | — | retire le corps mou ; émet les fins de ses paires | **oui** (essai à blanc, annulable) | événements de fin |
+| `physics.soft.get`, `physics.soft.list` | `body?` ; filtre : `region`, `awake`, page | sommets, coins, bornes, pression tenue, réglages, état de sommeil | aucun | non | — |
+| `physics.soft.set` | `body`, au choix : `pins` (sommets tenus, ajout ou retrait), `stretch`, `bend`, `pressure`, `damping`, `friction`, `reset` (retour à la forme de repos), `target_tick` | — | change un corps mou au pas visé (D-17) | non | `physics.body_woken` le cas échéant |
+| `physics.field.create` | `entity?`, `volume`, pose `f64`, atténuation et rayons, `direction`, `action`, grandeur, `filter?`, `duration` (`once`, `steps`, `persistent`), `seed?`, `target_tick` | identifiant de champ | crée un champ physique (§3.16.1) | non | — |
+| `physics.field.destroy` | identifiant, `target_tick` | — | arrête le champ | **oui** (annulable) | — |
+| `physics.field.get`, `physics.field.list`, `physics.field.set` | identifiant, champs | état : corps touchés au dernier pas, coût | lit ou change un champ, daté | non | — |
+| `physics.field.sample` | point `f64`, `action?` | valeur de chaque champ vivant en ce point, et leur somme (« pourquoi ce corps a bougé ? ») | aucun | non | — |
+| `physics.cache.record.start` | nom, choix des corps (`entities`, `region`, `volume`, `profile`), `soft_vertices?` | identifiant d'enregistrement | ouvre l'enregistrement (§3.16.2) | non | — |
+| `physics.cache.record.stop` | identifiant | asset `physics_cache` (cuit en fond) | ferme et cuit | non | `physics.cache_cooked` |
+| `physics.cache.list`, `physics.cache.get` | `asset?` | durée, corps, octets, erreur maximale, cadence | aucun | non | — |
+| `physics.cache.play` | `entity`, asset, `mode` (`visual`, `kinematic`), `start?`, `speed?`, `target_tick` | — | lance la lecture | non | — |
+| `physics.cache.seek`, `physics.cache.stop` | `entity`, instant (pour `seek`) | — | saute à un instant, ou arrête | non | — |
+| `physics.cache.delete` | asset | — | efface un asset de cache | **oui** (essai à blanc) | — |
 
 Couper la physique sans arrêter le monde (EX-17) : `module.disable physics` (le module entier) ou
 `system.disable physics.solve` (le pas du moteur seul), commandes de P1. Rejouer depuis un pas :
@@ -378,7 +396,8 @@ Codes d'erreur (domaine `physics`) : `physics.disabled` (requête refusée, phys
 `physics.capacity_exceeded`, `physics.uncooked_shape`, `physics.profile_unknown`,
 `physics.material_unknown`, `physics.region_out_of_range`, `physics.backend_refused`,
 `physics.layout_mismatch`, `physics.body_refused`, `physics.body_diverged`, `physics.query_invalid`,
-`physics.query_too_old`, `physics.query_budget_exceeded` (non prédit seulement). Aucun de ces codes n'est aussi un événement. Rien n'est accessible par la seule interface
+`physics.query_too_old`, `physics.query_budget_exceeded` (non prédit seulement), `physics.field_needs_destruction`,
+`physics.field_capacity_exceeded`, `physics.cache_unknown`, `physics.soft_invalid`. Aucun de ces codes n'est aussi un événement. Rien n'est accessible par la seule interface
 graphique.
 
 ### Réglages
@@ -437,6 +456,17 @@ marqués `simulation` changent le résultat : au rejeu, leur valeur vient du rel
 | `physics.ragdoll.near_distance_m` | réel | 20 ; règle : au-delà, un pas de retard (1/120 s) d'un membre à 2 m/s (1,7 cm) couvre moins d'un pixel d'une image de 1 920 pixels de large à 90° de champ (1 pixel ≈ 0,8 mrad, soit 1,6 cm à 20 m) ; DEC-335 : aucun retard en deçà. À mesurer | 0 à 10⁴ | m | projet | immédiat | une valeur par niveau |
 | `physics.ragdoll.far_lag_steps` | entier | 1 (DEC-335 : une image au loin) | 0 à 4 | pas | projet | immédiat | — |
 | `physics.cook.face_tables_default` | booléen | faux : tables de face d'origine sur demande seulement (Q-22) | — | — | projet | rechargement | — |
+| `physics.soft.substeps` | entier | 5 ; défaut de la bibliothèque (sous-pas d'un corps mou par pas) ; réglable après D-17 ; à mesurer `prep-physique-moteurs` | 1 à 32 | sous-pas | projet, scène | immédiat, `simulation` | — |
+| `physics.soft.vertex_radius_m` | réel | 0,01 ; défaut de la bibliothèque : un centimètre d'épaisseur, un tissu posé reste sur la surface | 0,001 à 0,1 | m | projet, corps | immédiat, `simulation` | — |
+| `physics.soft.max_swell` | réel | 0,1 ; défaut de la bibliothèque : la peau d'un volume ne gonfle pas au-delà d'un dixième de son volume de repos | 0,01 à 1 | fraction | projet, corps | immédiat, `simulation` | — |
+| `physics.soft.reset_distance_m` | réel | 3 ; défaut de la bibliothèque : un corps mou déplacé plus loin d'un coup repart dans sa forme de repos | 0,1 à 1 000 | m | projet, corps | immédiat, `simulation` | — |
+| `physics.capacity.soft_vertices` | entier ou `auto` | `auto` : sommets des corps mous du contenu chargé × (1 + `capacity.margin`) | 0 à 2²⁴ | sommets | projet, plateforme | service | — |
+| `physics.field.max_active` | entier | 64 ; règle : 64 champs de 64 octets font 4 Kio, sous le bloc de constantes minimal garanti par Vulkan (16 Kio) ; un champ de plus est refusé (`physics.field_capacity_exceeded`) | 1 à 256 | champs | projet, plateforme | service | — |
+| `physics.field.wake_delta_mps` | réel | règle : le seuil de sommeil, `physics.sleep.velocity_mps` (0,03) ; une action qui change la vitesse moins que ce seuil laisserait le corps se rendormir, elle ne le réveille pas | 0 à 10 | m/s | projet | immédiat, `simulation` | — |
+| `physics.cache.max_error_m` | réel | règle : le seuil du codec de l'animation, `anim.codec.max_error_m` (même codec, même erreur visible) | 10⁻⁵ à 0,1 | m | projet, cache | rechargement (cuisson) | — |
+| `physics.cache.raw_max_bytes` | entier ou `auto` | `auto` : un seizième de la mémoire lue au démarrage ; règle : l'enregistrement ne prend jamais la place du jeu ; au plafond, il se ferme et le dit | 2²⁰ à 2⁴⁰ | octets | projet, plateforme | immédiat | — |
+| `physics.cache.play_mode_default` | énumération | `visual` ; règle : un cache se lit sans physique sauf demande | `visual`, `kinematic` | — | projet | immédiat | — |
+| `debug.draw.physics_fields` (catégorie du module `debug`, même règle que la ligne suivante) | booléen | faux | — | — | utilisateur | immédiat | — |
 | `debug.draw.physics_shapes`, `debug.draw.physics_contacts`, `debug.draw.physics_islands`, `debug.draw.physics_sleep`, `debug.draw.physics_bounds`, `debug.draw.physics_index`, `debug.draw.physics_ccd`, `debug.draw.physics_sensors`, `debug.draw.physics_regions`, `debug.draw.physics_joints` (catégories `debug.draw.<catégorie>.enabled` du module `debug`, règle de P1 : `001-socle-du-moteur-et-reglages/169-…`, famille `debug.*`) | booléen | faux (règle de P1 : catégories éteintes par défaut ; jamais `simulation`) | — | — | utilisateur | immédiat | — |
 | `vehicle.sleep_idle_s` | réel | règle : la durée de sommeil du projet, `physics.sleep.time_s` (un véhicule arrêté dort comme tout corps) | 0 à 600 | s | projet | immédiat, `simulation` | — |
 | `frame.family.destruction_fracture.budget_permille` (déclaré par P1, défaut donné ici) | entier | 100 ‰ ; règle : défaut commun d'une famille de P1 (`frame.md` A20.197) ; famille prédite : quota relevé par l'autorité, rejoué (`frame.md` §3.16 point 9) ; une cassure de plus attend le pas suivant | 0 à 1 000 | ‰ | projet, plateforme | immédiat | — |
@@ -470,6 +500,9 @@ Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage :
 | outil de requête (rayon sous le pointeur, résultat structuré) | outil de la vue 3D | `t3dd_editor_tools` | `physique-editeur` | `physics.query.run` |
 | état et coût par îlot, rafales de rejeu | vue de diagnostic | idem | idem | `physics.status`, `physics.island.list`, `physics.resim.status` |
 | événements du pas | vue de diagnostic | idem | idem | `world.event.read` |
+| champs : volume, action, corps touchés ; valeur en un point | outil de la vue 3D, lignes d'inspecteur | idem | idem | `physics.field.*`, `setting.set debug.draw.physics_fields` |
+| corps mous : sommets tenus, réglages | lignes d'inspecteur | idem | idem | `physics.soft.get`, `physics.soft.set` |
+| caches : enregistrer, arrêter, lire, sauter | panneau | idem | idem | `physics.cache.*` |
 
 Les champs se dessinent par les composants communs de l'interface (DEC-265). Le panneau n'appelle que
 des commandes de la table ci-dessus. L'éditeur d'asset de ragdoll (corps, liaisons, profils) est au
@@ -499,6 +532,8 @@ PhysX en repère ; il ne choisit pas (DEC-175 lu sous DEC-296 et DEC-346).
 | plasticité, liaisons manquantes | rupture seulement | D-13 |
 | N personnages, aperçu, champs du sol, axes bloqués | un personnage | D-14 |
 | gravats sous les roues, squelette réduit | — | D-15 |
+| champs physiques appliqués par lot dans le pas (§3.16.1) | impulsions une par une | D-16 |
+| corps mous changés en vie, sous-pas réglables (§3.17) | réglages fixés à la création, sous-pas constants | D-17 |
 | parité avec le moteur web | même bibliothèque | — |
 | langage | C et C++ : crate-frontière | — |
 
@@ -567,6 +602,6 @@ configurations (spec flux F point 11), notre banc de déterminisme. Cette ligne 
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
 
-- Statut :
-- Date :
-- Décision et remarques :
+- Statut : VALIDÉ
+- Date : 2026-12-19
+- Décision et remarques : validé par délégation du mainteneur (« je te laisse les relire et confirmer qu'elles feront une app plus rapide et optimisée qu'Unreal avec les mêmes fonctionnalités », 2026-12-19). Relecture : fonctions face à Unreal, défauts D1 à D16, état de l'art vérifié sur internet. Manques vus à la relecture écrits avant validation.

@@ -252,8 +252,8 @@ payer. **Banc** : `prep-physique-moteurs` (16 piles de 10 poupées à moteurs, l
 
 ### 3.15 Véhicules (module `vehicle`, éteint par défaut, DEC-176)
 
-- **La bibliothèque les fait** (le module des véhicules, le module des véhicules, le module des véhicules,
-  le module des véhicules, le module des véhicules, le module des véhicules) : la contrainte de
+- **La bibliothèque les fait** (le module des véhicules : création, réglages, conduite, accord du
+  moteur, accord des roues, roues sur le terrain) : la contrainte de
   véhicule de Jolt sur un corps, à roues, à chenilles ou moto ; moteur, boîte, embrayage,
   différentiels, suspension, barres anti-roulis ; les roues lisent le frottement du sol, un pneu
   bloqué glisse. La contrainte est résolue par Jolt **dans chaque pas de collision** : les véhicules
@@ -299,6 +299,144 @@ payer. **Banc** : `prep-physique-moteurs` (16 piles de 10 poupées à moteurs, l
   illimitées par défaut (spec flux K point 7). **Nous faisons** un graphe cuit, une cassure bornée par pas,
   des éclats en effets. **Banc** : `prep-physique-destruction` (morceaux par ms ; mur de 1 000 morceaux).
 
+### 3.16.1 Champs physiques : agir sur beaucoup de corps à la fois
+
+Un **champ** est un volume qui agit sur tous les corps qu'il contient, en un seul calcul. Il pousse,
+casse, ancre, réveille, endort ou retire. Il remplace N impulsions datées par une seule écriture.
+
+**Ce qu'un champ porte** (composant `PhysicsField`, prédit, dans la photo) :
+
+| Champ | Valeurs | Rôle |
+|-------|---------|------|
+| volume | `sphere`, `box`, `capsule`, `region` (toute la région) ; pose en `f64` | où le champ agit |
+| atténuation | `none`, `linear`, `smooth`, `inverse_square` ; rayons intérieur et extérieur | force selon la distance au centre |
+| direction | `radial`, `uniform` (vecteur), `vortex` (autour d'un axe), `noise` (tirée de la graine, Philox de `t3dd_math::draw`) | sens de l'action |
+| action | `impulse`, `force`, `velocity_target`, `wake`, `sleep`, `freeze`, `kill`, `strain`, `anchor` | ce que le champ fait |
+| grandeur | réel, avec son unité selon l'action (N·s, N, m/s, unité de dégât) | intensité |
+| filtre | profil de requête (§3.10) | quels corps le champ touche |
+| durée | `once` (un pas), `steps` (N pas), `persistent` | combien de temps il agit |
+| pas visé | `target_tick` | date de départ, comme toute écriture d'un corps (§9 de la tête) |
+
+**Les actions, une par une.**
+- `impulse` : impulsion une fois par corps touché, au centre de masse. C'est l'explosion.
+- `force` : force sur chaque sous-pas tant que le champ vit. C'est la soufflerie ou l'aimant.
+- `velocity_target` : rapproche la vitesse du corps d'une vitesse visée, avec un gain par pas. C'est le
+  courant d'eau ou la tornade.
+- `wake`, `sleep`, `freeze` : change l'état des corps touchés. `freeze` passe le corps en cinématique
+  immobile ; un champ `wake` le rend.
+- `kill` : retire les corps touchés, au même pas, avec leurs événements de fin (§3.9). Destructeur.
+- `strain` (module `destruction`) : ajoute un dégât aux **liens** des morceaux touchés, par la même règle
+  que `destruction.damage.add` (§3.16). Le dégât suit l'atténuation.
+- `anchor` (module `destruction`) : marque les morceaux touchés comme ancrages du graphe de soutien. Un
+  champ `anchor` posé dans la scène est **cuit avec le graphe** : il ne coûte rien en jeu.
+
+Sans le module `destruction`, un champ `strain` ou `anchor` est refusé (`physics.field_needs_destruction`).
+
+**Le calcul : dans la bibliothèque, en un lot (demande D-16).**
+1. `physics.fields` (système 5 bis, prédit, avant `physics.solve`) écrit un mot `FIELD` par champ vivant.
+   Il n'écrit rien par corps.
+2. Au début de `jolt_step`, avant la simulation, la bibliothèque cherche les corps du volume par **une** requête dans sa phase large en
+   une couche (§3.8.2). Elle ne parcourt aucun corps hors du volume.
+3. Elle évalue l'atténuation et la direction par lots de corps, en tâches de l'appelant (D-2).
+4. Elle applique les actions dans l'ordre des identifiants moteur, puis dans l'ordre des champs. Le
+   résultat est le même sur toute machine sous l'option de déterminisme (D-6).
+5. Un corps endormi ne se réveille que si l'action change sa vitesse de plus de
+   `physics.field.wake_delta_mps`. Un souffle
+   faible ne réveille donc pas tout un tas au repos (D16).
+6. `strain` et `anchor` reviennent au module `destruction` comme une liste triée de morceaux touchés. Il
+   les traite au même pas, sous le quota de `destruction_fracture`.
+
+**Effets sur GPU.** La liste des champs vivants part avec la liste des collisionneurs d'effets (§3.17).
+Tissus, cheveux et particules de P6 évaluent les mêmes champs, par la même formule, sur GPU. Aucun retour
+vers le jeu. Le nombre de champs publiés est borné par `physics.field.max_active`.
+
+**Coût.** Aucun champ vivant : `physics.fields` n'est pas planifié, la bibliothèque ne reçoit aucun mot.
+Avec des champs : une requête de phase large par champ, plus un calcul par corps **dans** le volume.
+
+**Réseau et rejeu.** Seule la description du champ voyage, datée. Chaque machine refait le même calcul.
+Un champ vivant est dans la photo : le rejeu par îlot le revoit au même pas (§3.12).
+
+**État de l'art** (recherche du 2026-12-19) :
+- Unreal définit un champ par un graphe de nœuds (atténuations, vecteurs, opérateurs) dans un plan de
+  script. Il évalue ce graphe pour chaque particule recouverte. Il distingue champs transitoires, de
+  construction et persistants (« Overview of Physics Fields »,
+  https://dev.epicgames.com/documentation/unreal-engine/overview-of-physics-fields-in-unreal-engine).
+- Unity Physics donne une impulsion d'explosion par corps (`ApplyExplosiveImpulse` : centre, rayon,
+  impulsion, montée), https://docs.unity3d.com/Packages/com.unity.physics@1.1/api/Unity.Physics.Aspects.RigidBodyAspect.ApplyExplosiveImpulse.html.
+- Jolt donne la requête de phase large par volume (`BroadPhaseQuery::CollideSphere`, `CollideAABox`),
+  faite entre deux pas (documentation de Jolt, https://jrouwe.github.io/JoltPhysics/).
+- **Choix** : un jeu **fermé** de formes analytiques, sans graphe interprété (D9). Une requête de phase
+  large par champ, un calcul par lots dans les tâches de la bibliothèque. Les trois durées d'Unreal
+  deviennent `once`, `anchor` cuit, `persistent`.
+- **Brevets** : aucun brevet trouvé sur l'action d'un volume sur plusieurs corps (recherche du
+  2026-12-19) ; l'absence n'est pas prouvée. Antériorité publique : la documentation d'Unity citée.
+  **Licence** : rien de tiers ; le calcul s'écrit dans la bibliothèque (MIT).
+
+**Unreal fait** un graphe de nœuds évalué par particule, défini par script, sans garantie d'ordre entre
+plateformes. **Nous faisons** des champs analytiques, une écriture par champ, calculés dans le pas par
+lots, datés et rejoués. **Gain attendu** : coût proportionnel aux corps du volume, nul sans champ ; même
+résultat sur toute machine. **Banc** : `prep-physique-champs` (10⁴ corps dans une sphère ; temps du champ
+contre 10⁴ impulsions datées ; mur de 1 000 morceaux sous `strain`).
+
+### 3.16.2 Cache de simulation : enregistrer, puis rejouer sans simuler
+
+Un **cache de simulation** enregistre les poses des corps, pas par pas. Il les rejoue ensuite **hors de la
+simulation** : dans un film, une cinématique ou un jeu qui veut un effondrement lourd sans le payer.
+
+**Enregistrer.**
+1. `physics.cache.record.start` choisit les corps : entités, région, volume ou profil. Il nomme le cache.
+2. `physics.cache_record` (système cosmétique, après `physics.collect`) copie les poses des seuls corps
+   **qui ont bougé** dans un tampon brut. Un corps au repos n'écrit rien. Le système ne touche pas la
+   photo et ne change pas la simulation.
+3. Le cache garde aussi : la naissance de chaque morceau de destruction (pas, morceau), les corps retirés,
+   les chocs (`ContactHit`, pour le son) et les sommets des corps mous suivis.
+4. `physics.cache.record.stop` ferme le tampon. Une tâche de fond, hors du pas, le cuit en asset
+   `physics_cache`.
+
+**Le format : le codec de l'animation, sans second codec.** Chaque corps est une piste de translation et
+de rotation, comme un os (019, §3.10). Ce codec donne : pistes constantes retirées (un corps endormi ne
+coûte presque rien), segments à accès direct, bits variables par piste, rotation sans sa plus grande
+composante. Les translations sont en `f32` dans la région, et l'asset garde l'origine `f64` de chaque
+région (§3.5). Les sommets des corps mous sont des pistes de position du même codec. Le seuil d'erreur est
+`physics.cache.max_error_m`. L'asset est adressé par contenu et se charge par segments (P4).
+
+**Rejouer.**
+- Le composant `PhysicsCachePlayer` lit un instant de l'asset et écrit les poses. Mode `visual` (défaut) :
+  aucun corps physique, les poses vont droit à `Placement` et au rendu. Coût de physique nul.
+- Mode `kinematic` : chaque morceau est un corps cinématique mené par cible. Les autres corps le heurtent.
+- L'accès est direct : on saute à tout instant, en avant comme en arrière, sans rejouer le début.
+- Les chocs enregistrés repartent comme événements datés, pour le son et les effets.
+- Le **séquenceur** (P6, `367-sequenceur-et-navigation`) joue un cache par une section `physics_cache`.
+  Le film le traite en régime `cached` (partie `009-…` de 367) : lecture à l'instant, sans point de
+  contrôle. Demande à 367 : §13.3 de la partie 018.
+
+**Coût.** Sans enregistrement, `physics.cache_record` n'est pas planifié. Sans lecteur, rien ne décode.
+La lecture décode les seuls segments de l'instant, par lots parallèles.
+
+**État de l'art** (recherche du 2026-12-19) :
+- Unreal enregistre ses caches par un objet gestionnaire posé dans le niveau (mode enregistrement ou
+  lecture), https://dev.epicgames.com/documentation/unreal-engine/API/Plugins/ChaosCaching/AChaosCacheManager.
+  Des utilisateurs signalent des désaccords et des plantages à la lecture dans le séquenceur (forum
+  d'Unreal, https://forums.unrealengine.com/t/crash-when-chaos-cache-is-played-back-through-sequencer/2688547).
+- ACL 2.1 (MIT) compresse des pistes de transformation par segments et bits variables
+  (https://nfrechette.github.io/2023/12/16/acl_v2.1.0/). Notre codec d'animation reprend l'idée, pas le
+  code (019, §3.10, DEC-179).
+- La rotation sans sa plus grande composante (« trois plus petits ») est la méthode courante pour les
+  quaternions (Unity Netcode, `QuaternionCompressor`,
+  https://docs.unity3d.com/Packages/com.unity.netcode.gameobjects@2.0/api/Unity.Netcode.QuaternionCompressor.html).
+- Les outils de film rangent les morceaux d'un effondrement en textures de positions et de rotations,
+  joués sur GPU sans physique (SideFX, « Vertex Animation Textures », forum,
+  https://www.sidefx.com/forum/post/339590/). Notre mode `visual` donne le même gain sans texture à part :
+  les poses vont aux instances du rendu.
+- **Brevets** : aucun brevet trouvé sur l'enregistrement compressé de poses de corps ; l'absence n'est pas
+  prouvée. **Licence** : rien de tiers ; aucun code d'ACL repris.
+
+**Unreal fait** un gestionnaire de cache à part, avec son format, lu par particule. **Nous faisons** le
+codec de l'animation, une piste par corps, l'accès direct et un mode sans physique. **Gain attendu** :
+cache plus petit (pistes au repos retirées), saut instantané, coût de physique nul en lecture `visual`.
+**Banc** : `prep-physique-cache` (10⁴ morceaux, 10 s à 120 Hz : octets du cache, temps de décodage d'une
+image, temps d'un saut, erreur maximale).
+
 ### 3.17 Effets sur GPU : le contrat (DEC-174, T-PHY-9)
 
 - **Ce que la physique publie** : à chaque pas où un corps a bougé, la **liste des collisionneurs
@@ -307,7 +445,9 @@ payer. **Banc** : `prep-physique-moteurs` (16 piles de 10 poupées à moteurs, l
   (`physics.effects_colliders`). P2 la copie vers la carte graphique par son chemin ordinaire.
 - **Ce que les effets font** : tissu, cheveux, fluides, petits éclats tournent sur GPU (P6), lisent cette
   liste, **n'écrivent jamais** la physique de jeu. Le vent vient du champ météo du ciel (DEC-334) ; une
-  explosion est une impulsion datée pour les corps, plus un événement pour les effets.
+  explosion est une impulsion datée pour les corps, plus un événement pour les effets. Une explosion
+  qui touche beaucoup de corps à la fois est un **champ** `impulse` daté (§3.16.1) : une seule écriture
+  au lieu d'une impulsion par corps. Les effets lisent la même liste de champs.
 - **Deux versions** par effet, choisies par le répartiteur de DEC-173 ; repli processeur à budget réduit,
   visible (`physics.status`, module bloqué de `core.md`).
 - **Brevet US 10,614,541** : aucun pipeline rigide partagé. Un effet fait tout son calcul sur GPU ; le
@@ -363,6 +503,22 @@ payer. **Banc** : `prep-physique-moteurs` (16 piles de 10 poupées à moteurs, l
 | `buoyancy_costs_nothing_without_water` | aucun système planifié sans corps dans l'eau |
 | `buoyancy_is_replayed` | même flottaison au rejeu, vagues évaluées par la bibliothèque sur le processeur |
 | `effects_never_write_game_physics` | aucun chemin d'écriture d'un effet vers la physique de jeu (contrôle de structure des dépendances) |
+| `field_costs_nothing_when_none` | sans champ vivant, `physics.fields` n'est pas planifié et aucun mot `FIELD` n'est écrit |
+| `field_once_applies_one_step` | un champ `once` agit un seul pas, puis disparaît |
+| `field_touches_only_bodies_inside` | un corps hors du volume, ou refusé par le filtre, ne change pas |
+| `field_same_on_x86_and_arm` | mêmes champs, même empreinte d'état sur les deux architectures (D-6) |
+| `field_is_replayed` | un rejeu par îlot revoit le champ au même pas, même résultat |
+| `field_weak_never_wakes_pile` | un champ sous `physics.field.wake_delta_mps` ne réveille aucun corps endormi |
+| `field_strain_matches_damage` | un champ `strain` casse les mêmes liens que les dégâts datés équivalents |
+| `field_anchor_cooked_costs_nothing` | un champ `anchor` de la scène est cuit dans le graphe ; aucun mot `FIELD` en jeu |
+| `effects_read_same_fields` | les effets reçoivent la même liste de champs que la physique, au même pas |
+| `cache_record_skips_sleeping` | un corps au repos n'écrit rien dans le tampon brut |
+| `cache_record_changes_nothing` | l'empreinte d'état est la même avec et sans enregistrement |
+| `cache_error_under_bound` | l'erreur de chaque pose décodée reste sous `physics.cache.max_error_m` |
+| `cache_seek_is_direct` | un saut à tout instant décode les seuls segments de l'instant |
+| `cache_visual_costs_no_physics` | en mode `visual`, aucun corps n'est créé dans la bibliothèque |
+| `cache_plays_in_sequence` | une section `physics_cache` du séquenceur donne les mêmes poses en avant, en arrière et en film |
+| `soft_commands_round_trip` | `physics.soft.create`, `set`, `get`, `destroy` écrivent et relisent les mêmes valeurs |
 
 ### 3.18.2 Ce que chaque module coûte quand il est pris mais éteint
 
@@ -370,6 +526,8 @@ payer. **Banc** : `prep-physique-moteurs` (16 piles de 10 poupées à moteurs, l
 |--------|-----------------------|------|
 | `vehicle` | aucun système, aucun mot `VEHICLE` | `vehicle_off_costs_nothing` |
 | `destruction` | aucun système ; les graphes cuits restent sur le disque | `destruction_off_costs_nothing` |
+| champs (dans `physics`) | sans champ vivant, `physics.fields` n'est pas planifié | `field_costs_nothing_when_none` |
+| cache (dans `physics`) | sans enregistrement ni lecteur, aucun système planifié | `cache_record_skips_sleeping`, `cache_visual_costs_no_physics` |
 | `cloth`, `fluids` (P6) | aucune lecture de la liste des collisionneurs ; `physics.effects_colliders` non planifié | `effects_colliders_not_planned_without_reader` |
 
 Un module éteint ne laisse aucune trace dans le graphe du pas : ses systèmes sont retirés par le lot de
