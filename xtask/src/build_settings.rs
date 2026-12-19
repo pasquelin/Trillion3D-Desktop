@@ -19,7 +19,7 @@
 //! build directory of its own, so that the build of the workspace is not compiled again after
 //! the check.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -32,9 +32,11 @@ use crate::bench_projects::plain_relative;
 use crate::crate_graph::manifest::{MemberFolders, Package};
 use crate::error::{Error, Result};
 use crate::features::features_argument;
-use crate::hardcoded::reader::{CONDITIONAL_ATTRIBUTE, PATH_ATTRIBUTE, path_attribute};
+use crate::hardcoded::module_files::{
+    CONDITIONAL_ATTRIBUTE, PATH_ATTRIBUTE, declared_in, module_places,
+};
 use crate::hardcoded::{
-    BUILD_SCRIPT, CRATE_ROOT_FOLDERS, ListedBuildSetting, in_parallel, module_file,
+    BUILD_SCRIPT, CRATE_ROOT_FOLDERS, ListedBuildSetting, MODULE_FILE, in_parallel, modules_beside,
 };
 use crate::math_api::{SOURCE_FOLDER, joined, with_rust_text};
 use crate::process::{self, say};
@@ -179,12 +181,14 @@ pub fn readers(
 }
 
 /// The files among those of `listed` that a member of `members`, in the repository at `root`,
-/// compiles as one of its own, by that member: each file of Rust where Cargo looks for the code
-/// of a member (its folders `src`, `tests`, `benches` and `examples`, and its `build.rs`; a member
-/// inside another read as itself) whose code names one by a `#[path]` on a module, written
-/// plainly or under `cfg_attr`, or by an `include!` of a literal path. The files are read on
-/// `threads` threads, one per core of the machine when 0 (`dev.hardcoded.threads`). Only a file
-/// whose text holds such an attribute or such a call is parsed; one that is not UTF-8 or not Rust
+/// compiles as one of its own, by that member, each once. The files a member compiles are the
+/// files of Rust where Cargo looks for its code (its folders `src`, `tests`, `benches` and
+/// `examples`, and its `build.rs`; a member inside another read as itself), the file each of its
+/// targets starts from, wherever its manifest puts it, the files these name by a `#[path]` on a
+/// module, written plainly or under `cfg_attr`, or by an `include!` of a literal path, and the
+/// modules those files declare in their turn. The files are read on `threads` threads, one per
+/// core of the machine when 0 (`dev.hardcoded.threads`). A file where Cargo looks is parsed only
+/// when its text holds such an attribute or such a call; one that is not UTF-8 or not Rust
 /// compiles nothing and is passed over, as the files of a corpus of tests are. An `include!` of
 /// anything but a literal path is refused, its file named: the check could not say what it
 /// compiles.
@@ -201,69 +205,124 @@ pub fn borrowed_files(
     if declaring.is_empty() {
         return Ok(Vec::new());
     }
-    let member_folders: HashSet<&Path> = members
-        .iter()
-        .filter_map(|member| member.manifest.parent())
-        .collect();
-    let mut files: Vec<(&Package, PathBuf)> = Vec::new();
-    for member in members {
-        let Some(folder) = member.manifest.parent() else {
-            continue;
-        };
-        // The folders of a package where Cargo looks for its code.
-        for code in std::iter::once(&SOURCE_FOLDER).chain(CRATE_ROOT_FOLDERS) {
-            let place = folder.join(code);
-            if place.is_dir() {
-                let found = crate::math_api::rust_files_except(&place, &|_, path| {
-                    member_folders.contains(path)
-                })?;
-                files.extend(found.into_iter().map(|file| (member, file)));
-            }
-        }
-        let script = folder.join(BUILD_SCRIPT);
-        if script.is_file() {
-            files.push((member, script));
-        }
-    }
-    let named = in_parallel(&files, threads, &|(_, file)| named_files(file))?;
+    let mut files = own_files(members)?;
+    // Each file a member compiles past those where Cargo looks, once for each way it is read.
+    let mut met: HashSet<Compiled<'_>> = HashSet::new();
+    let mut told: HashSet<(&str, PathBuf)> = HashSet::new();
     let mut borrowed = Vec::new();
-    for ((member, _), targets) in files.iter().zip(named) {
-        borrowed.extend(
-            targets
-                .iter()
-                .filter_map(|target| plain_relative(root, target))
-                .map(|relative| joined(&relative))
-                .filter(|shown| declaring.contains(shown.as_str()))
-                .map(|file| BorrowedFile {
-                    package: member.name.clone(),
-                    file,
-                }),
-        );
+    while !files.is_empty() {
+        let named = in_parallel(&files, threads, &named_files)?;
+        let mut next = Vec::new();
+        for (compiled, targets) in files.iter().zip(named) {
+            let package = compiled.package;
+            if compiled.whole
+                && let Some(relative) = plain_relative(root, &compiled.file)
+            {
+                let shown = joined(&relative);
+                if declaring.contains(shown.as_str()) && told.insert((package, relative)) {
+                    borrowed.push(BorrowedFile {
+                        package: package.to_owned(),
+                        file: shown,
+                    });
+                }
+            }
+            let targets = targets.into_iter().map(|(file, beside)| Compiled {
+                package,
+                file,
+                beside,
+                whole: true,
+            });
+            next.extend(targets.filter(|target| met.insert(target.clone())));
+        }
+        files = next;
     }
     Ok(borrowed)
 }
 
-/// The files the code of `file` names as code; none when it is not UTF-8, not Rust, or names
-/// none in its text.
-fn named_files(file: &Path) -> Result<Vec<PathBuf>> {
+/// A file a member compiles, and how it is read.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Compiled<'a> {
+    /// The member.
+    package: &'a str,
+    /// The file; it may be absent, as the place of a module may.
+    file: PathBuf,
+    /// Whether its modules lie beside it, not in a folder of its name.
+    beside: bool,
+    /// Whether every module it declares is followed, not only those that a path places: no
+    /// folder read holds them.
+    whole: bool,
+}
+
+/// The files where Cargo looks for the code of each of `members`, and those its targets start
+/// from elsewhere.
+fn own_files(members: &[Package]) -> Result<Vec<Compiled<'_>>> {
+    let member_folders: HashSet<&Path> = members
+        .iter()
+        .filter_map(|member| member.manifest.parent())
+        .collect();
+    let mut files = Vec::new();
+    for member in members {
+        let Some(folder) = member.manifest.parent() else {
+            continue;
+        };
+        let mut own: BTreeSet<PathBuf> = BTreeSet::new();
+        for code in std::iter::once(&SOURCE_FOLDER).chain(CRATE_ROOT_FOLDERS) {
+            let place = folder.join(code);
+            if place.is_dir() {
+                own.extend(crate::math_api::rust_files_except(&place, &|_, path| {
+                    member_folders.contains(path)
+                })?);
+            }
+        }
+        let script = folder.join(BUILD_SCRIPT);
+        if script.is_file() {
+            own.insert(script);
+        }
+        let roots: BTreeSet<&PathBuf> = member.target_roots.iter().collect();
+        let elsewhere = roots.iter().filter(|root| !own.contains(**root));
+        files.extend(elsewhere.map(|root| Compiled {
+            package: &member.name,
+            file: root.to_path_buf(),
+            beside: true,
+            whole: true,
+        }));
+        files.extend(own.into_iter().map(|file| Compiled {
+            package: &member.name,
+            beside: modules_beside(&file) || roots.contains(&file),
+            file,
+            whole: false,
+        }));
+    }
+    Ok(files)
+}
+
+/// The files the code of `compiled` names as code, each with whether its own modules lie beside
+/// it; none when it is absent, not UTF-8, not Rust, or names none in its text.
+fn named_files(compiled: &Compiled<'_>) -> Result<Vec<(PathBuf, bool)>> {
+    let file = compiled.file.as_path();
+    if compiled.whole && !file.is_file() {
+        return Ok(Vec::new());
+    }
     let bytes = fs::read(file).map_err(Error::io(action::READ, file))?;
     let Ok(text) = std::str::from_utf8(&bytes) else {
         return Ok(Vec::new());
     };
-    if !may_name_a_file(text) {
+    if !compiled.whole && !may_name_a_file(text) {
         return Ok(Vec::new());
     }
-    let mut named = NamedFiles {
+    let mut included = IncludedFiles {
         file,
-        within: Vec::new(),
         files: Vec::new(),
         refused: None,
     };
-    if with_rust_text(text, |parsed| named.visit_file(parsed)).is_err() {
+    let Ok(modules) = with_rust_text(text, |parsed| {
+        included.visit_file(parsed);
+        declared_in(parsed)
+    }) else {
         return Ok(Vec::new());
-    }
-    match named.refused {
-        Some(refused) => Err(Error::Failed {
+    };
+    if let Some(refused) = included.refused {
+        return Err(Error::Failed {
             message: format!(
                 "`{}` calls `include!` with `{refused}`, not a literal path: the check of the \
                  build settings cannot say which file it compiles. Write the path as a literal \
@@ -271,9 +330,28 @@ fn named_files(file: &Path) -> Result<Vec<PathBuf>> {
                  `include!(concat!(env!(\"OUT_DIR\"), \"/file.rs\"))`, which the check passes over",
                 file.display()
             ),
-        }),
-        None => Ok(named.files),
+        });
     }
+    // The compiler looks for the modules of a file included beside that file.
+    let mut named: Vec<(PathBuf, bool)> = included
+        .files
+        .into_iter()
+        .map(|file| (file, true))
+        .collect();
+    for module in modules
+        .iter()
+        .filter(|module| compiled.whole || module.placed_by_a_path())
+    {
+        for place in module_places(file, compiled.beside, module) {
+            if place.by_path {
+                named.push((place.file, true));
+            } else {
+                named.push((place.file.with_extension("").join(MODULE_FILE), true));
+                named.push((place.file, false));
+            }
+        }
+    }
+    Ok(named)
 }
 
 /// Whether `text` may name a file of code: an outer attribute in it opens on `path` or
@@ -341,37 +419,19 @@ fn made_by_the_build(called: &syn::Macro) -> bool {
     })
 }
 
-/// The files the code of one file names as code: the target of each `#[path]` on a module and of
-/// each `include!` of a literal path.
-struct NamedFiles<'a> {
+/// The files the code of one file compiles in place: the target of each `include!` of a literal
+/// path.
+struct IncludedFiles<'a> {
     /// The file read.
     file: &'a Path,
-    /// The inline modules around the item, by their names or their `#[path]`.
-    within: Vec<String>,
-    /// The files named.
+    /// The files included.
     files: Vec<PathBuf>,
     /// What the first `include!` that is neither a literal path nor code made by the build
     /// gives, as written.
     refused: Option<String>,
 }
 
-impl<'ast> Visit<'ast> for NamedFiles<'_> {
-    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
-        let path = path_attribute(&module.attrs);
-        if module.content.is_none() {
-            if let Some(path) = path {
-                let name = module.ident.unraw().to_string();
-                self.files
-                    .extend(module_file(self.file, &self.within, &name, Some(&path)));
-            }
-            return;
-        }
-        self.within
-            .push(path.unwrap_or_else(|| module.ident.unraw().to_string()));
-        visit::visit_item_mod(self, module);
-        self.within.pop();
-    }
-
+impl<'ast> Visit<'ast> for IncludedFiles<'_> {
     fn visit_macro(&mut self, called: &'ast syn::Macro) {
         if standard_macro(&called.path, INCLUDE_MACRO) {
             match literal_text(called) {
@@ -789,6 +849,54 @@ mod tests {
             ]
         );
         assert!(borrowed_files(root, &members, &[], 0)?.is_empty());
+        Ok(())
+    }
+
+    /// What a file compiled from elsewhere declares in its turn is followed, its modules beside
+    /// it; so are the modules of an inline module a path places, and the file a target starts
+    /// from outside the folders where Cargo looks, with its modules.
+    #[test]
+    fn the_modules_of_a_file_compiled_from_elsewhere_are_followed() -> Result<()> {
+        let directory = crate::test_support::TemporaryDirectory::create("borrowed-further");
+        let root = directory.path();
+        let mut target = Package::member_of_test(root, "crates/target", "target");
+        target.target_roots = vec![root.join("crates/shared/start.rs")];
+        let members = [
+            Package::member_of_test(root, "crates/owner", "owner"),
+            Package::member_of_test(root, "crates/borrower", "borrower"),
+            target,
+        ];
+        for (file, text) in [
+            (
+                "crates/borrower/src/lib.rs",
+                "#[path = \"../../owner/src/way.rs\"]\nmod way;\n\
+                 #[path = \"../../owner/src/folder\"]\nmod inline { mod within; }\n",
+            ),
+            ("crates/owner/src/way.rs", "mod beside;\n"),
+            ("crates/owner/src/beside.rs", "mod below;\n"),
+            ("crates/owner/src/beside/below/mod.rs", "mod last;\n"),
+            ("crates/owner/src/beside/below/last.rs", ""),
+            ("crates/owner/src/folder/within.rs", ""),
+            ("crates/shared/start.rs", "mod next;\n"),
+            ("crates/shared/next.rs", ""),
+        ] {
+            directory.write(file, text);
+        }
+        let expected = [
+            ("borrower", "crates/owner/src/beside.rs"),
+            ("borrower", "crates/owner/src/beside/below/last.rs"),
+            ("borrower", "crates/owner/src/folder/within.rs"),
+            ("target", "crates/shared/next.rs"),
+            ("target", "crates/shared/start.rs"),
+        ];
+        let listed = expected.map(|(_, file)| declared(file, "owner.a.a", "T3DD_OWNER_A_A"));
+        let found = borrowed_files(root, &members, &listed, 0)?;
+        let mut found: Vec<(&str, &str)> = found
+            .iter()
+            .map(|borrowed| (borrowed.package.as_str(), borrowed.file.as_str()))
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, expected);
         Ok(())
     }
 

@@ -207,18 +207,19 @@ fn walk(stream: TokenStream, content: Content, reading: &mut Reading) {
     }
     for (at, token) in tokens.iter().enumerate() {
         reading.line = line_of(token.span());
+        let after = tokens.get(at + 1..).unwrap_or_default();
         match token {
             TokenTree::Ident(ident) => ident_hatches(ident, &tokens, at, reading),
             TokenTree::Punct(punct) if punct.as_char() == '*' => {
-                if let Some(ident) = pointer_word(tokens.get(at + 1))
-                    && !opens_a_constant_block(ident, tokens.get(at + 2))
+                if let Some(ident) = pointer_word(after.first())
+                    && !opens_a_constant_block(ident, after.get(1))
                 {
                     reading.hatch("raw-pointer", format!("a raw pointer `*{ident}`"));
                 }
             }
             TokenTree::Punct(punct) if punct.as_char() == '&' => {
-                if matches!(tokens.get(at + 1), Some(TokenTree::Ident(raw)) if raw == RAW)
-                    && let Some(ident) = pointer_word(tokens.get(at + 2))
+                if matches!(after.first(), Some(TokenTree::Ident(raw)) if raw == RAW)
+                    && let Some(ident) = pointer_word(after.get(1))
                 {
                     reading.hatch("raw-pointer", format!("a raw pointer `&{RAW} {ident}`"));
                 }

@@ -622,6 +622,74 @@ fn the_paths_are_read_with_their_wildcards() -> Result<()> {
     Ok(())
 }
 
+/// A path that writes a name otherwise than the disk is refused, on a disk that opens it all the
+/// same as on one that does not: it never reads as a path whose files are left out.
+#[test]
+fn a_path_written_in_another_case_is_refused() {
+    let directory = TemporaryDirectory::create("hardcoded-case");
+    directory.write("crates/t3dd_a/src/lib.rs", "fn a() -> u32 { 5 }\n");
+    for refused in ["Crates/*/src", "crates/*/SRC", "crates/T3dd_a/src"] {
+        let listed = listed_files(directory.path(), &[refused.to_owned()], &[]);
+        assert!(matches!(listed, Err(Error::Usage(_))), "{refused}");
+    }
+}
+
+/// The modules of tests a path places are left out where the compiler looks for them, and
+/// nothing else: the files beside them are read. A file a path names holds its modules beside
+/// it, whatever its name.
+#[test]
+fn the_modules_of_tests_placed_by_a_path_are_left_out_where_they_lie() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-path-places");
+    let literal = "fn a() -> u32 {\n    5\n}\n";
+    directory.write(
+        "crates/t3dd_a/src/lib.rs",
+        "#[cfg(test)]\n#[path = \".\"]\nmod inline { mod helper; }\n\
+         #[cfg(test)]\n#[cfg_attr(unix, path = \"one.rs\")]\n#[cfg_attr(windows, path = \"two.rs\")]\nmod system;\n\
+         #[cfg(test)]\n#[path = \"checks/start.rs\"]\nmod start;\n\
+         #[path = \"code/named.rs\"]\nmod named;\nmod engine;\n",
+    );
+    directory.write("crates/t3dd_a/src/checks/start.rs", "mod beside;\n");
+    directory.write(
+        "crates/t3dd_a/src/code/named.rs",
+        "#[cfg(test)]\nmod tests;\n",
+    );
+    for left_out in ["helper", "one", "two", "checks/beside", "code/tests"] {
+        directory.write(&format!("crates/t3dd_a/src/{left_out}.rs"), literal);
+    }
+    // Beside the module of tests, code of the engine.
+    for read in ["engine", "checks/other", "code/named/tests"] {
+        directory.write(&format!("crates/t3dd_a/src/{read}.rs"), literal);
+    }
+    let report = checked(directory.path(), &["crates/*/src"])?;
+    let mut files: Vec<&str> = report
+        .findings
+        .iter()
+        .map(|finding| finding.file.as_str())
+        .collect();
+    files.sort_unstable();
+    assert_eq!(
+        files,
+        [
+            "crates/t3dd_a/src/checks/other.rs",
+            "crates/t3dd_a/src/code/named/tests.rs",
+            "crates/t3dd_a/src/engine.rs",
+        ]
+    );
+    Ok(())
+}
+
+/// The manifest of a workspace alone makes no package of its folder: the files of a `tests`
+/// beside it are the roots of no crate.
+#[test]
+fn a_folder_beside_the_manifest_of_a_workspace_alone_holds_no_root() {
+    let directory = TemporaryDirectory::create("hardcoded-virtual");
+    directory.write("group/Cargo.toml", "[workspace]\nmembers = []\n");
+    directory.write("package/Cargo.toml", "[package]\nname = \"a\"\n");
+    let root = |file: &str| super::crate_root(&directory.path().join(file));
+    assert!(!root("group/tests/one.rs") && !root("group/build.rs"));
+    assert!(root("package/tests/one.rs") && root("package/build.rs"));
+}
+
 /// A folder of `dev.hardcoded.excluded_paths` leaves its files out of every path that reads
 /// them, and a path whose every file is left out is no path that names nothing.
 #[test]
