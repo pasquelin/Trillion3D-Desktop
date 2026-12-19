@@ -1508,8 +1508,8 @@ impl ScriptRun {
     /// Gives the calls due at `tick`, the step the main track plays next, to the queues of
     /// their tracks: a game action of the main track is dated at its step, so a step already
     /// played gives it late. Stops at a checkpoint due, which the host checks with `check`.
-    /// Nothing while a line waits for a person, or a line of end for the end of its job; the steps that pause lasted do not count, the lines
-    /// after it keep their recorded spacing.
+    /// Nothing while a line waits for a person, or a line of end for the end of its job; the
+    /// steps that pause lasted do not count, the lines after it keep their recorded spacing.
     pub fn submit_due(
         &mut self,
         registry: &Registry,
