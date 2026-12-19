@@ -223,8 +223,11 @@ impl NumericRange {
         }
     }
 
-    /// The values within both `self` and `other`, of the same kind of number. Bounds of two
-    /// kinds of number (never declared on one value) keep `other`, the inner one.
+    /// The values within both `self` and `other`. Two ranges of one kind meet in that kind.
+    /// A signed and an unsigned range meet exactly, as signed when their common bounds fit,
+    /// else as unsigned. A range of floats and one of integers meet as floats, the integer
+    /// bounds taken at their nearest float, as `contains_float` compares them. Ranges with no
+    /// value in common give a range with `min` above `max`, which holds no value.
     pub fn intersect(self, other: Self) -> Self {
         match (self, other) {
             (
@@ -257,7 +260,54 @@ impl NumericRange {
                 min: min.max(low),
                 max: max.min(high),
             },
-            (_, inner) => inner,
+            (
+                Self::Signed { min, max },
+                Self::Unsigned {
+                    min: low,
+                    max: high,
+                },
+            )
+            | (
+                Self::Unsigned {
+                    min: low,
+                    max: high,
+                },
+                Self::Signed { min, max },
+            ) => Self::signed_and_unsigned(min, max, low, high),
+            (Self::Float { .. }, integers) => self.intersect(integers.as_floats()),
+            (integers, Self::Float { .. }) => integers.as_floats().intersect(other),
+        }
+    }
+
+    /// The meeting of the signed range `min..=max` and the unsigned range `low..=high`.
+    fn signed_and_unsigned(min: i64, max: i64, low: u64, high: u64) -> Self {
+        // The common values are at least `low` (never below 0) and at most `max` (never past
+        // i64::MAX): when `low` fits a signed integer, both bounds do.
+        match i64::try_from(low) {
+            Ok(low) => Self::Signed {
+                min: min.max(low),
+                max: max.min(i64::try_from(high).unwrap_or(i64::MAX)),
+            },
+            // `low` past every signed value: nothing in common.
+            Err(_) => Self::Unsigned {
+                min: low,
+                max: u64::try_from(max).unwrap_or(0).min(high),
+            },
+        }
+    }
+
+    /// The bounds of a range, each at its nearest float.
+    fn as_floats(self) -> Self {
+        match self {
+            Self::Signed { min, max } => Self::Float {
+                min: nearest_float_of_signed(min),
+                max: nearest_float_of_signed(max),
+            },
+            Self::Unsigned { min, max } => Self::Float {
+                min: nearest_float_of_unsigned(min),
+                max: nearest_float_of_unsigned(max),
+            },
+            floats => floats,
         }
     }
 
@@ -1037,6 +1087,38 @@ mod tests {
         };
         assert_eq!((min, max), (f64::from(0.1f32), f64::from(0.7f32)));
         assert_eq!(outer.narrowed_to_f32(), outer);
+    }
+
+    #[test]
+    fn ranges_of_two_kinds_keep_both_bounds() {
+        let signed = NumericRange::Signed { min: -5, max: 5 };
+        let float = NumericRange::Float {
+            min: 0.5,
+            max: 100.0,
+        };
+        let unsigned = NumericRange::Unsigned { min: 3, max: 50 };
+        for (outer, inner) in [(signed, float), (float, signed)] {
+            let both = outer.intersect(inner);
+            assert_eq!(both, NumericRange::Float { min: 0.5, max: 5.0 });
+            assert!(!both.contains_float(50.0) && !both.contains_float(0.0));
+            assert!(both.contains_float(2.0));
+        }
+        for (outer, inner) in [(signed, unsigned), (unsigned, signed)] {
+            assert_eq!(
+                outer.intersect(inner),
+                NumericRange::Signed { min: 3, max: 5 }
+            );
+        }
+        // Past every signed value: nothing in common, and nothing within.
+        let high = NumericRange::Unsigned {
+            min: u64::MAX - 1,
+            max: u64::MAX,
+        };
+        let none = signed.intersect(high);
+        assert!(!none.contains_unsigned(u64::MAX) && !none.contains_signed(0));
+        // Disjoint ranges of one kind: nothing within.
+        let apart = signed.intersect(NumericRange::Signed { min: 20, max: 30 });
+        assert!(!(-5..=30).any(|value| apart.contains_signed(value)));
     }
 
     #[test]
