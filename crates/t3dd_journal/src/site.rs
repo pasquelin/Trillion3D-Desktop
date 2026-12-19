@@ -148,12 +148,18 @@ impl SubjectHandle for RawHandle {
 
 /// The site of one `journal!`, a `static` made where it is written, after the checks at
 /// compile time of its text: only empty brace pairs are marks, and there are as many as it
-/// is given values. The values are only counted here, never evaluated.
+/// is given values; the values, after the `leading` ones the record writes first, fit the
+/// places of a record. The values are only counted here, never evaluated.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! journal_site {
-    ($level:ident, $channel:expr, $format:expr $(, $value:expr)*) => {{
+    ($level:ident, $channel:expr, leading = $leading:expr, $format:expr $(, $value:expr)*) => {{
         const _: () = {
+            ::core::assert!(
+                $leading + <[&str]>::len(&[$(::core::stringify!($value)),*])
+                    <= $crate::ENCODED_ARGS_SLOTS,
+                "a journal record holds at most twelve values, its subject and step counted"
+            );
             let marks = $crate::format_marks($format);
             ::core::assert!(
                 marks.is_some(),

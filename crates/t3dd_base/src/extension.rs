@@ -79,13 +79,21 @@ impl fmt::Display for ExtensionApiVersion {
 /// The versions of the extension interface that an extension accepts: `min` included,
 /// `max_exclusive` excluded. Text form: `1.4..2.0`. An extension offered a version out of
 /// its range is refused with the range it expects (`base.extension_api_out_of_range`); a
-/// range that holds no version is refused (`base.extension_api_range_empty`).
+/// range that holds no version is refused (`base.extension_api_range_empty`). Its ends are
+/// private: a range is built only by `new` or `parse`, so it always holds a version and its
+/// text always reads back.
+///
+/// ```compile_fail
+/// use t3dd_base::{ExtensionApiRange, ExtensionApiVersion};
+/// let end = ExtensionApiVersion { major: 1, minor: 0 };
+/// let _ = ExtensionApiRange { min: end, max_exclusive: end };
+/// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ExtensionApiRange {
     /// The lowest version accepted.
-    pub min: ExtensionApiVersion,
+    min: ExtensionApiVersion,
     /// The first version no longer accepted.
-    pub max_exclusive: ExtensionApiVersion,
+    max_exclusive: ExtensionApiVersion,
 }
 
 impl ExtensionApiRange {
@@ -101,17 +109,25 @@ impl ExtensionApiRange {
         }
     }
 
+    /// The lowest version accepted.
+    pub const fn min(self) -> ExtensionApiVersion {
+        self.min
+    }
+
+    /// The first version no longer accepted.
+    pub const fn max_exclusive(self) -> ExtensionApiVersion {
+        self.max_exclusive
+    }
+
     /// Whether `version` is in the range.
     pub fn contains(self, version: ExtensionApiVersion) -> bool {
         (self.min..self.max_exclusive).contains(&version)
     }
 
-    /// Accepts `version`, or says why not: the range is empty, or the version is out of
-    /// it, with the range expected.
+    /// Accepts `version`, or says why not: the version is out of the range, with the range
+    /// expected.
     pub fn check(self, version: ExtensionApiVersion) -> Result<(), BaseError> {
-        if self.min >= self.max_exclusive {
-            Err(BaseError::ExtensionApiRangeEmpty)
-        } else if self.contains(version) {
+        if self.contains(version) {
             Ok(())
         } else {
             Err(BaseError::ExtensionApiOutOfRange {
@@ -202,7 +218,7 @@ mod tests {
         assert_eq!(version(u16::MAX, u16::MAX).to_string(), "65535.65535");
         let range = ExtensionApiRange::parse("1.4..2.0")?;
         assert_eq!(
-            (range.min, range.max_exclusive),
+            (range.min(), range.max_exclusive()),
             (version(1, 4), version(2, 0))
         );
         assert_eq!(range.to_string(), "1.4..2.0");
@@ -223,11 +239,7 @@ mod tests {
             );
         }
         assert_eq!(
-            ExtensionApiRange {
-                min: version(2, 0),
-                max_exclusive: version(1, 0)
-            }
-            .check(version(1, 5)),
+            ExtensionApiRange::new(version(2, 0), version(1, 0)),
             Err(BaseError::ExtensionApiRangeEmpty)
         );
         assert_eq!(range.check(version(1, 4)), Ok(()));

@@ -414,7 +414,8 @@ pub fn read_signed_decimal(text: &str) -> Option<i64> {
 
 /// Writes to a formatter the text (ASCII, written by this crate) that `write` puts in a room of
 /// `N` bytes on the stack, `write` giving its length: the `Display` of a type that writes its
-/// text form itself. No allocation.
+/// text form itself. The width, the fill and the alignment of the formatter apply, as to any
+/// text (`{:>40}`). No allocation.
 #[inline]
 pub(crate) fn display_written<const N: usize>(
     f: &mut fmt::Formatter<'_>,
@@ -422,7 +423,7 @@ pub(crate) fn display_written<const N: usize>(
 ) -> fmt::Result {
     let mut out = [0u8; N];
     let len = write(&mut out);
-    f.write_str(core::str::from_utf8(&out[..len]).map_err(|_| fmt::Error)?)
+    f.pad(core::str::from_utf8(&out[..len]).map_err(|_| fmt::Error)?)
 }
 
 /// A text of at most `N` bytes written on the stack, for a number or a short line shown or
@@ -500,6 +501,21 @@ impl<const N: usize> core::fmt::Write for StackText<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_written_by_its_type_takes_the_width_asked() {
+        let handle = crate::test_support::handle_at_generation(17, 3);
+        let id = crate::StableId::from_parts(1, 2);
+        let rate = crate::Rate::whole(120);
+        assert_eq!(format!("[{handle:>6}]"), "[  17v3]");
+        assert_eq!(format!("[{handle:<6}]"), "[17v3  ]");
+        assert_eq!(format!("[{rate:^7}]"), "[  120  ]");
+        let id_text = id.to_string();
+        assert_eq!(format!("{id:>40}"), format!("{id_text:>40}"));
+        let asset = crate::AssetId::from_bits(7);
+        let asset_text = asset.to_string();
+        assert_eq!(format!("{asset:*<40}"), format!("{asset_text:*<40}"));
+    }
 
     #[test]
     fn texts_joined_at_compile_time_give_the_text_written_whole() {
