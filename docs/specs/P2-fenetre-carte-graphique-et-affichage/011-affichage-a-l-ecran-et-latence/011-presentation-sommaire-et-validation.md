@@ -52,11 +52,6 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [14-01-p2-suite-regle-de-partage-des-fichiers.md](039-presentation-suite-regle-de-partage-des-fichiers.md) | 42 | suite : Règle de partage des fichiers (la même que gpu.md §14). Deux lots ne possèdent jamais le même |
 | [14-01-p3-suite-lot-contenu-fichiers-possedes.md](040-presentation-suite-lot-contenu-fichiers-possedes.md) | 31 | suite : Lot / Contenu / Fichiers possédés / Dépend de / Critère de fin / |
 | [14-01-p4-suite-le-premier-resultat-visible-un.md](041-presentation-suite-le-premier-resultat-visible-un.md) | 33 | suite : Le premier résultat visible : une fenêtre qui montre une image. Il faut, dans l'ordre, et rien |
-| [presentation-precisions-1-a-13.md](042-presentation-precisions-1-a-13.md) | 433 | amendement [`001-les-huit-reponses-du-mainteneur-aux-questions-du-13-4`](amendements/001-les-huit-reponses-du-mainteneur-aux-questions-du-13-4.md) à amendement [`013-le-balayage-de-la-colonne-destructrice-du-9`](amendements/013-le-balayage-de-la-colonne-destructrice-du-9.md) : ce que les lots ont précisé |
-| [presentation-precisions-14-a-15.md](043-presentation-precisions-14-a-15.md) | 548 | amendement [`014-les-surfaces-du-systeme-dec-275`](amendements/014-les-surfaces-du-systeme-dec-275.md) à amendement [`015-les-boutons-du-systeme-a-gauche-de-notre-en-tete`](amendements/015-les-boutons-du-systeme-a-gauche-de-notre-en-tete.md) : ce que les lots ont précisé |
-| [presentation-precisions-16-a-16.md](044-presentation-precisions-16-a-16.md) | 516 | amendement [`016-le-plein-ecran-du-systeme-l-en-tete-entier-ses-trois-boutons`](amendements/016-le-plein-ecran-du-systeme-l-en-tete-entier-ses-trois-boutons.md) à amendement [`016-le-plein-ecran-du-systeme-l-en-tete-entier-ses-trois-boutons`](amendements/016-le-plein-ecran-du-systeme-l-en-tete-entier-ses-trois-boutons.md) : ce que les lots ont précisé |
-| [presentation-precisions-17-a-24.md](045-presentation-precisions-17-a-24.md) | 1132 | amendement [`017-les-textes-que-le-systeme-dessine-pour-nous-parlent`](amendements/017-les-textes-que-le-systeme-dessine-pour-nous-parlent.md) à amendement [`024-ce-que-le-premier-temps-de-presentation-l1-a-code-autrement`](amendements/024-ce-que-le-premier-temps-de-presentation-l1-a-code-autrement.md) : ce que les lots ont précisé |
-| [presentation-precisions-25-a-39.md](046-presentation-precisions-25-a-39.md) | 191 | amendement [`025-ce-que-le-premier-resultat-visible-exemple-l1-demande`](amendements/025-ce-que-le-premier-resultat-visible-exemple-l1-demande.md) à amendement [`039-les-noms-des-producteurs-de-input-status-ecrits-une-fois`](amendements/039-les-noms-des-producteurs-de-input-status-ecrits-une-fois.md) : ce que les lots ont précisé |
 
 ## 1. Objectifs et non-objectifs
 [01-01-1-objectifs-et-non-objectifs.md](012-presentation-objectifs-et-non-objectifs.md)
@@ -464,11 +459,6 @@ Les précisions sont rangées en sections amendement [`001-les-huit-reponses-du-
 
 | Fichier | Sections | Lignes |
 |---|---|---|
-| [042-presentation-precisions-1-a-13.md](042-presentation-precisions-1-a-13.md) | amendement [`001-les-huit-reponses-du-mainteneur-aux-questions-du-13-4`](amendements/001-les-huit-reponses-du-mainteneur-aux-questions-du-13-4.md) à amendement [`013-le-balayage-de-la-colonne-destructrice-du-9`](amendements/013-le-balayage-de-la-colonne-destructrice-du-9.md) | 433 |
-| [043-presentation-precisions-14-a-15.md](043-presentation-precisions-14-a-15.md) | amendement [`014-les-surfaces-du-systeme-dec-275`](amendements/014-les-surfaces-du-systeme-dec-275.md) à amendement [`015-les-boutons-du-systeme-a-gauche-de-notre-en-tete`](amendements/015-les-boutons-du-systeme-a-gauche-de-notre-en-tete.md) | 548 |
-| [044-presentation-precisions-16-a-16.md](044-presentation-precisions-16-a-16.md) | amendement [`016-le-plein-ecran-du-systeme-l-en-tete-entier-ses-trois-boutons`](amendements/016-le-plein-ecran-du-systeme-l-en-tete-entier-ses-trois-boutons.md) à amendement [`016-le-plein-ecran-du-systeme-l-en-tete-entier-ses-trois-boutons`](amendements/016-le-plein-ecran-du-systeme-l-en-tete-entier-ses-trois-boutons.md) | 516 |
-| [045-presentation-precisions-17-a-24.md](045-presentation-precisions-17-a-24.md) | amendement [`017-les-textes-que-le-systeme-dessine-pour-nous-parlent`](amendements/017-les-textes-que-le-systeme-dessine-pour-nous-parlent.md) à amendement [`024-ce-que-le-premier-temps-de-presentation-l1-a-code-autrement`](amendements/024-ce-que-le-premier-temps-de-presentation-l1-a-code-autrement.md) | 1132 |
-| [046-presentation-precisions-25-a-39.md](046-presentation-precisions-25-a-39.md) | amendement [`025-ce-que-le-premier-resultat-visible-exemple-l1-demande`](amendements/025-ce-que-le-premier-resultat-visible-exemple-l1-demande.md) à amendement [`039-les-noms-des-producteurs-de-input-status-ecrits-une-fois`](amendements/039-les-noms-des-producteurs-de-input-status-ecrits-une-fois.md) | 191 |
 
 ## 16. Validation
 
@@ -519,3 +509,47 @@ Précisions écrites par les lots (amendement [`001-les-huit-reponses-du-mainten
 - 2026-12-13 : amendement [`037-la-sorte-d-un-mode-de-fenetre-ecrite-une-fois`](amendements/037-la-sorte-d-un-mode-de-fenetre-ecrite-une-fois.md) (ancien amendement 37) : Validé par la session des doublons le 2026-12-13, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en quatre tours, conformité ; à confirmer par le mainteneur à son retour.
 - 2026-12-14 : amendement [`038-la-charge-d-un-evenement-ecrite-une-fois-eventwords`](amendements/038-la-charge-d-un-evenement-ecrite-une-fois-eventwords.md) (ancien amendement 38) : Validé par la session des doublons le 2026-12-14, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en 3 tours, conformité ; à confirmer par le mainteneur à son retour.
 - 2026-12-14 : amendement [`039-les-noms-des-producteurs-de-input-status-ecrits-une-fois`](amendements/039-les-noms-des-producteurs-de-input-status-ecrits-une-fois.md) (ancien amendement 39) : Validé par la session des doublons le 2026-12-14, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en 3 tours, conformité ; à confirmer par le mainteneur à son retour.
+
+## Amendements
+
+Les anciens amendements de cette spec, un fichier par sujet, dans `amendements/` (DEC-365).
+
+- [`001-les-huit-reponses-du-mainteneur-aux-questions-du-13-4`](amendements/001-les-huit-reponses-du-mainteneur-aux-questions-du-13-4.md)
+- [`002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien`](amendements/002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien.md)
+- [`003-la-fenetre-d-abord-les-lots-du-chemin-de-la-premiere-fenetre`](amendements/003-la-fenetre-d-abord-les-lots-du-chemin-de-la-premiere-fenetre.md)
+- [`004-l-accord-avec-gpu-md-le-puits-du-lien-garde-l-image`](amendements/004-l-accord-avec-gpu-md-le-puits-du-lien-garde-l-image.md)
+- [`005-le-contrat-des-modules-repris`](amendements/005-le-contrat-des-modules-repris.md)
+- [`006-l-amorcage-des-fils-qui-appellent-la-frontiere-de-la-carte`](amendements/006-l-amorcage-des-fils-qui-appellent-la-frontiere-de-la-carte.md)
+- [`007-ce-que-le-contrat-des-modules-donne-au-module-des-entrees`](amendements/007-ce-que-le-contrat-des-modules-donne-au-module-des-entrees.md)
+- [`008-les-arrets-de-l-auteur-de-entrees-l1-et-de-sa-conformite`](amendements/008-les-arrets-de-l-auteur-de-entrees-l1-et-de-sa-conformite.md)
+- [`009-la-reponse-du-mainteneur-au-controle-des-specs`](amendements/009-la-reponse-du-mainteneur-au-controle-des-specs.md)
+- [`010-les-retouches-demandees-par-la-conformite-du-controle`](amendements/010-les-retouches-demandees-par-la-conformite-du-controle.md)
+- [`011-les-retouches-de-la-seconde-conformite-du-controle-des-specs`](amendements/011-les-retouches-de-la-seconde-conformite-du-controle-des-specs.md)
+- [`012-gameinput-des-p2-pour-les-manettes-sous-windows`](amendements/012-gameinput-des-p2-pour-les-manettes-sous-windows.md)
+- [`013-le-balayage-de-la-colonne-destructrice-du-9`](amendements/013-le-balayage-de-la-colonne-destructrice-du-9.md)
+- [`014-les-surfaces-du-systeme-dec-275`](amendements/014-les-surfaces-du-systeme-dec-275.md)
+- [`015-les-boutons-du-systeme-a-gauche-de-notre-en-tete`](amendements/015-les-boutons-du-systeme-a-gauche-de-notre-en-tete.md)
+- [`016-le-plein-ecran-du-systeme-l-en-tete-entier-ses-trois-boutons`](amendements/016-le-plein-ecran-du-systeme-l-en-tete-entier-ses-trois-boutons.md)
+- [`017-les-textes-que-le-systeme-dessine-pour-nous-parlent`](amendements/017-les-textes-que-le-systeme-dessine-pour-nous-parlent.md)
+- [`018-l-accord-a-la-forme-de-la-surface-de-gpu`](amendements/018-l-accord-a-la-forme-de-la-surface-de-gpu.md)
+- [`019-les-renvois-de-ce-design-changes-par-core`](amendements/019-les-renvois-de-ce-design-changes-par-core.md)
+- [`020-les-deux-essais-confies-par-gpu-md-au-critere-de-fin`](amendements/020-les-deux-essais-confies-par-gpu-md-au-critere-de-fin.md)
+- [`021-le-nom-du-module-des-entrees`](amendements/021-le-nom-du-module-des-entrees.md)
+- [`022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design`](amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md)
+- [`023-comment-present-pose-ses-etages-et-atteint-l-appareil`](amendements/023-comment-present-pose-ses-etages-et-atteint-l-appareil.md)
+- [`024-ce-que-le-premier-temps-de-presentation-l1-a-code-autrement`](amendements/024-ce-que-le-premier-temps-de-presentation-l1-a-code-autrement.md)
+- [`025-ce-que-le-premier-resultat-visible-exemple-l1-demande`](amendements/025-ce-que-le-premier-resultat-visible-exemple-l1-demande.md)
+- [`026-present-layer-images-attend-ses-surfaces`](amendements/026-present-layer-images-attend-ses-surfaces.md)
+- [`027-la-boucle-des-fenetres-s-attache-a-la-premiere-vie-qui-vit`](amendements/027-la-boucle-des-fenetres-s-attache-a-la-premiere-vie-qui-vit.md)
+- [`028-present-thread-class-et-present-fallback-refresh-hz-pris`](amendements/028-present-thread-class-et-present-fallback-refresh-hz-pris.md)
+- [`029-la-liste-des-fenetres-dit-une-fenetre-sautee-la-liste`](amendements/029-la-liste-des-fenetres-dit-une-fenetre-sautee-la-liste.md)
+- [`030-le-harnais-d-un-essai-en-fenetre-ecrit-une-fois`](amendements/030-le-harnais-d-un-essai-en-fenetre-ecrit-une-fois.md)
+- [`031-les-types-et-les-plans-des-boutons-d-une-fenetre-ecrits`](amendements/031-les-types-et-les-plans-des-boutons-d-une-fenetre-ecrits.md)
+- [`032-le-harnais-d-un-essai-en-fenetre-ne-lit-plus-les-arguments`](amendements/032-le-harnais-d-un-essai-en-fenetre-ne-lit-plus-les-arguments.md)
+- [`033-les-drapeaux-d-un-enregistrement-d-entree-ecrits`](amendements/033-les-drapeaux-d-un-enregistrement-d-entree-ecrits.md)
+- [`034-une-ligne-prise-en-retard-apprend-les-fenetres-deja-ouvertes`](amendements/034-une-ligne-prise-en-retard-apprend-les-fenetres-deja-ouvertes.md)
+- [`035-les-deux-parties-d-un-point-du-plan-prises-du-socle`](amendements/035-les-deux-parties-d-un-point-du-plan-prises-du-socle.md)
+- [`036-les-ecritures-uniques-de-la-couche-et-de-la-bibliotheque`](amendements/036-les-ecritures-uniques-de-la-couche-et-de-la-bibliotheque.md)
+- [`037-la-sorte-d-un-mode-de-fenetre-ecrite-une-fois`](amendements/037-la-sorte-d-un-mode-de-fenetre-ecrite-une-fois.md)
+- [`038-la-charge-d-un-evenement-ecrite-une-fois-eventwords`](amendements/038-la-charge-d-un-evenement-ecrite-une-fois-eventwords.md)
+- [`039-les-noms-des-producteurs-de-input-status-ecrits-une-fois`](amendements/039-les-noms-des-producteurs-de-input-status-ecrits-une-fois.md)
