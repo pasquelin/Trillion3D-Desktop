@@ -887,11 +887,12 @@ impl GpuDevice {
                         warn,
                         GPU_CHANNEL,
                         t3dd_base::joined_text!(
-                            "the upload ring did not grow to regions of {} bytes: under the critical threshold of the budget ({} bytes), regions of {} bytes at most hold, not above their {} bytes; an upload past a region stays refused (",
+                            "the upload ring did not grow to regions of {} bytes: {} bytes are left under the critical threshold of a budget of {} bytes, where regions of {} bytes at most hold, not above their {} bytes; an upload past a region stays refused (",
                             crate::model::error::codes::UPLOAD_FULL.as_str(),
                             ")"
                         ),
                         wanted,
+                        room,
                         self.memory_status().budget_bytes,
                         permitted,
                         current
@@ -1607,7 +1608,7 @@ mod tests {
         let permitted = (room - 1) / regions / align * align;
         assert!(permitted > 0 && permitted < set);
         let said = format!(
-            "did not grow to regions of {wanted} bytes: under the critical threshold of the budget ({} bytes), regions of {permitted} bytes at most hold",
+            "did not grow to regions of {wanted} bytes: {room} bytes are left under the critical threshold of a budget of {} bytes, where regions of {permitted} bytes at most hold",
             BUDGET.load(Ordering::SeqCst)
         );
         assert_eq!(

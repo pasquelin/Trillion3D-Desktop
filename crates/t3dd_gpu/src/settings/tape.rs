@@ -408,7 +408,7 @@ pub(crate) fn check_reservoir(
                 GpuTapeSettings::CHUNKS_NAME,
                 " lowered from {} to {} chunks: ",
                 GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME,
-                " ({} bytes) is set below the reservoir of the rules ({} bytes); the worst image may be refused (",
+                " ({} bytes) is below the reservoir of the rules ({} bytes); the worst image may be refused (",
                 codes::TAPE_FULL.as_str(),
                 "): raise ",
                 GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME
@@ -1425,8 +1425,10 @@ mod tests {
         options.tape.chunks = 256;
         let before = t3dd_journal::newest_sequence();
         assert_eq!(check_reservoir(&machine, &options, images), Ok(()));
+        // Below, never "set below": the ceiling may come from its own rule, not from a hand.
         let below = format!(
-            "gpu.tape.chunks lowered from {rules} to 256 chunks: gpu.tape.reservoir_max_bytes"
+            "gpu.tape.chunks lowered from {rules} to 256 chunks: gpu.tape.reservoir_max_bytes ({} bytes) is below the reservoir of the rules",
+            options.tape.reservoir_max_bytes
         );
         let lines = journal_lines_after(before, GPU_CHANNEL, &below)
             .unwrap_or_else(|error| panic!("the journal read: {error}"));
