@@ -84,7 +84,8 @@ nor return an infinity.
 
 A value of a document that is refused leaves its field as it was. An array (`[T; N]`) with one
 refused item is refused whole and keeps the values it had; a list leaves out the refused item
-and keeps the others. A refused field of a structure does not refuse the structure.
+and keeps the others. A refused field of a structure does not refuse the structure. A document
+that stops before its end is refused, and a list item or an array it leaves open is refused too.
 
 The `editor(…)` attributes, like the documentation, belong to the level "texts": a build
 without the `descriptions` option of `t3dd_reflect` keeps none of them, and its exported

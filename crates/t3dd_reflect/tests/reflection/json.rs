@@ -207,3 +207,14 @@ fn the_added_types_of_the_foundation_go_and_come_back() -> Outcome {
     assert_eq!(back, foundation);
     Ok(())
 }
+
+#[test]
+fn a_json_document_that_stops_ends_what_it_left_open() {
+    // The text stops after a list of time codes: they meet the format given all the same.
+    let text = r#"{"format": {"rate": "30000/1001", "drop_frame": true},
+        "marks": ["00:01:00;02", "00:01:00;00"]"#;
+    let mut track = Track::default();
+    let (_, error) = read_json(text, &mut track);
+    assert!(error.is_some());
+    assert_eq!(track.marks.len(), 1);
+}

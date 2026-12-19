@@ -418,8 +418,11 @@ impl<'de> DeserializeSeed<'de> for &mut ReflectSeed<'_> {
             key: &mut self.key,
             root,
         };
-        deserializer.deserialize_any(EventVisitor(&mut feed))?;
-        reader.finish().map_err(|error| {
+        let read = deserializer.deserialize_any(EventVisitor(&mut feed));
+        // Ended even when the document is refused or stops: nothing stays half read.
+        let finished = reader.finish();
+        read?;
+        finished.map_err(|error| {
             self.error.get_or_insert(error);
             de::Error::custom(Named {
                 error,

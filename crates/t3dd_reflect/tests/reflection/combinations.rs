@@ -6,7 +6,7 @@
 
 use core::any::TypeId;
 use t3dd_base::{Timecode, TimecodeFormat};
-use t3dd_collections::{NameId, name_text};
+use t3dd_collections::{NameId, intern, name_max_bytes, name_text};
 use t3dd_reflect::{
     FieldDesc, LengthRange, Reflect, ReflectError, Reflected, TimecodeFormatSource, TypeDesc,
     ValueEvent as E, ValueKind, ValueVisitor, boxed_default, copy_value, value_as, visit_composite,
@@ -15,7 +15,7 @@ use t3dd_reflect::{
 use crate::Outcome;
 use crate::frames::ntsc;
 use crate::reader::{path, read_into};
-use crate::refusals::NTSC_EVENTS;
+use crate::refusals::{NTSC_EVENTS, one_field};
 use crate::types::{FILM, TimecodePair};
 
 /// The length of a bounded value.
@@ -485,4 +485,29 @@ fn a_refused_item_leaves_its_list() {
     let mut optional: Vec<Option<[u8; 2]>> = Vec::new();
     let errors = read_into(&mut optional, &list(&[&[1, 300]]));
     assert_eq!((errors.len(), optional.len()), (1, 0));
+}
+
+#[test]
+fn a_name_too_long_is_refused_as_its_item_is() -> Outcome {
+    let known = intern("reflect_test_name_before")?;
+    let long = "n".repeat(name_max_bytes() as usize + 1);
+    let events = [E::ListStart, E::Text("late"), E::Text(&long), E::ListEnd];
+    // The list would keep one name, below its minimum of two: it stays as it was.
+    let before = vec![known; 3];
+    let mut held = Held::<Vec<NameId>, false, true> {
+        format: FILM,
+        value: before.clone(),
+    };
+    let errors = read_into(&mut held, &one_field("value", &events));
+    let refused: Vec<_> = errors.iter().map(|error| error.error).collect();
+    assert_eq!(refused, [ReflectError::TooLong, ReflectError::TooShort]);
+    assert_eq!(held.value, before);
+    // Without a minimum, the other names stay; an array is refused whole.
+    let mut names: Vec<NameId> = Vec::new();
+    assert_eq!(read_into(&mut names, &events).len(), 1);
+    assert_eq!(names.len(), 1);
+    let mut pair: [Option<NameId>; 2] = [None, Some(known)];
+    assert_eq!(read_into(&mut pair, &events).len(), 1);
+    assert_eq!(pair, [None, Some(known)]);
+    Ok(())
 }

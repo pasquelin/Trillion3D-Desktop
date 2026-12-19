@@ -40,7 +40,10 @@
 //!
 //! A name read follows the rule of the caller (`NameRule`): looked up only, for the
 //! arguments of a command, or interned, for a scene and the settings, once the whole value
-//! is read (`finish`).
+//! is read (`finish`); one too long is refused as it is read, as any other value.
+//!
+//! A document that stops before the end of its value is refused by `finish`, which ends what
+//! it left open as on an event out of its place.
 //!
 //! A loader that reads many values lends the same `ReaderStacks` to the reader of each
 //! (`ReflectReader::reusing`): the stacks are emptied, never given back, and the copies made
@@ -56,7 +59,9 @@ use t3dd_base::{
     AssetId, FieldPath, HasErrorCode, Rate, RawHandle, StableId, Timecode, TimecodeFormat,
     read_signed_decimal, read_unsigned_decimal,
 };
-use t3dd_collections::{NameError, NameId, WORD_BITS, bit_place, find_name, intern};
+use t3dd_collections::{
+    NameError, NameId, WORD_BITS, bit_place, find_name, intern, name_max_bytes,
+};
 use t3dd_math::WorldPosition;
 
 use crate::bounds::{
@@ -847,8 +852,24 @@ impl ReaderStacks {
         }
     }
 
-    /// Drops the held lists of the composites at `top` and deeper.
-    fn drop_held_lists_of(&mut self, top: usize) {
+    /// Where the held time codes of the composite at `top` and deeper begin. What is held is in
+    /// the order of its frames, since a frame that ends takes its own with it: a composite that
+    /// ends looks at nothing held around it, however much that is.
+    fn timecodes_from(&self, top: usize) -> usize {
+        self.held_timecodes.partition_point(|held| held.frame < top)
+    }
+
+    /// Where the saved formats of the composite at `top` and deeper begin.
+    fn formats_from(&self, top: usize) -> usize {
+        self.saved_formats
+            .partition_point(|saved| saved.frame < top)
+    }
+
+    /// Drops the time codes, the lists and the formats held for the composites at `top` and
+    /// deeper.
+    fn drop_held_of(&mut self, top: usize) {
+        self.held_timecodes.truncate(self.timecodes_from(top));
+        self.saved_formats.truncate(self.formats_from(top));
         let from = self.held_lists.partition_point(|list| list.frame < top);
         self.drop_held_lists(from);
     }
@@ -1123,12 +1144,18 @@ impl<'a> ReflectReader<'a> {
 
     /// Ends the reading: the whole value must have been read. The names held
     /// (`NameRule::Intern`) are interned and written now; the first that cannot be is
-    /// refused, the others are written.
+    /// refused, the others are written. A document that stops before is refused, and what it
+    /// left open ends here, as on an event out of its place: nothing stays half read.
     pub fn finish(mut self) -> Result<(), ReadError> {
-        if self.progress != Progress::Done {
-            return Err(self.unexpected(TextSpan::NONE));
-        }
         let mut first = Ok(());
+        if self.progress != Progress::Done {
+            first = Err(self.unexpected(TextSpan::NONE));
+            while let Some(top) = self.stacks.frames.len().checked_sub(1) {
+                // The first error says that the document stops; those after it follow from it.
+                self.misplaced(top, ValueEvent::TableEnd, TextSpan::NONE)
+                    .ok();
+            }
+        }
         let mut at = 0;
         while let Some(&name) = self.stacks.held_names.get(at) {
             at += 1;
@@ -1346,12 +1373,17 @@ impl<'a> ReflectReader<'a> {
     /// The frame at `top` ends refused: its value is put back as it was, and what was held
     /// inside it, which no longer has a place, goes.
     fn undo_frame(&mut self, top: usize) {
+        self.put_back(top);
+        self.refuse_item(top);
+    }
+
+    /// Puts back the value of the frame at `top`, without what was held inside it.
+    fn put_back(&mut self, top: usize) {
         let undo = core::mem::replace(&mut self.stacks.frames[top].undo, Undo::Nothing);
         if !matches!(undo, Undo::Nothing) {
             self.drop_held_since(self.stacks.frames[top].marks);
         }
         self.undo(undo);
-        self.refuse_item(top);
     }
 
     /// Drops what was held since `marks`.
@@ -1373,9 +1405,16 @@ impl<'a> ReflectReader<'a> {
     }
 
     /// The value whose frame is, or would be, at `at` is refused: so is the enumeration it is
-    /// the value of, and the item of a list or of an array they are. The array is then refused
-    /// whole; the item leaves the list, with what was held inside it.
-    fn refuse_item(&mut self, at: usize) {
+    /// the value of, put back when it was made for it (an empty optional value), and the item
+    /// of a list or of an array they are. The array is then refused whole; the item leaves the
+    /// list, with what was held inside it.
+    fn refuse_item(&mut self, mut at: usize) {
+        while let Some(owner) = at.checked_sub(1)
+            && matches!(self.stacks.frames[owner].shape, Shape::Variant { .. })
+        {
+            self.put_back(owner);
+            at = owner;
+        }
         let Some(holder) = self.holder_of(at) else {
             return;
         };
@@ -1437,9 +1476,7 @@ impl<'a> ReflectReader<'a> {
                 self.stacks.seen.truncate(seen_at);
             }
             self.stacks.discard(frame.undo);
-            self.stacks.held_timecodes.retain(|held| held.frame < top);
-            self.stacks.drop_held_lists_of(top);
-            self.stacks.saved_formats.retain(|saved| saved.frame < top);
+            self.stacks.drop_held_of(top);
             self.pop_steps(frame.steps);
         }
         self.after_value();
@@ -1453,7 +1490,7 @@ impl<'a> ReflectReader<'a> {
         event: ValueEvent<'_>,
         span: TextSpan,
     ) -> Result<(), ReadError> {
-        let error = self.unexpected(span);
+        let mut refused = Err(self.unexpected(span));
         if let Shape::Table {
             awaiting: Some(_), ..
         } = self.stacks.frames[top].shape
@@ -1466,10 +1503,7 @@ impl<'a> ReflectReader<'a> {
         if let Shape::Table { fields, peel, .. } | Shape::Ranked { fields, peel, .. } =
             self.stacks.frames[top].shape
         {
-            let queued = self.stacks.further_errors.len();
-            if let Err(checked) = self.check_timecodes(top, fields, peel) {
-                self.stacks.further_errors.insert(queued, checked);
-            }
+            refused = self.check_timecodes(top, fields, peel, refused);
         }
         // A list without a bound keeps the items read before the event: its time codes wait.
         if matches!(self.stacks.frames[top].undo, Undo::Nothing) {
@@ -1481,7 +1515,7 @@ impl<'a> ReflectReader<'a> {
         } else {
             self.resync(top, 1 + u32::from(event.opens()));
         }
-        Err(error)
+        refused
     }
 
     /// Turns the frame at `top` into a skip of the rest of its value, `depth` levels deep.
@@ -1489,9 +1523,7 @@ impl<'a> ReflectReader<'a> {
         if let Shape::Table { seen_at, .. } = self.stacks.frames[top].shape {
             self.stacks.seen.truncate(seen_at);
         }
-        self.stacks.held_timecodes.retain(|held| held.frame < top);
-        self.stacks.drop_held_lists_of(top);
-        self.stacks.saved_formats.retain(|saved| saved.frame < top);
+        self.stacks.drop_held_of(top);
         self.stacks.frames[top].shape = Shape::Skip {
             depth,
             started: true,
@@ -1840,7 +1872,7 @@ impl<'a> ReflectReader<'a> {
                 Ok(())
             }
             ValueEvent::TableEnd => {
-                let checked = self.check_timecodes(top, fields, peel);
+                let checked = self.check_timecodes(top, fields, peel, Ok(()));
                 self.close(top);
                 checked
             }
@@ -1896,70 +1928,52 @@ impl<'a> ReflectReader<'a> {
     /// field. First the formats the document changed: one under which a time code, as it
     /// will stand, no longer fits is refused and put back. Then the time codes the document
     /// gave: each is written once it fits its format. A composite whose document gave no
-    /// format and no time code costs nothing. The first error is returned, the others
-    /// queued after it (`next_error`).
+    /// format and no time code costs nothing. The first error is returned, `first` when the end
+    /// of the composite is refused itself, and the others queued after it (`next_error`).
     fn check_timecodes(
         &mut self,
         top: usize,
         fields: &'static [FieldDesc],
         peel: u32,
+        mut first: Result<(), ReadError>,
     ) -> Result<(), ReadError> {
-        let mut first = Ok(());
-        if self
-            .stacks
-            .saved_formats
-            .iter()
-            .any(|saved| saved.frame == top)
-        {
-            let mut at = 0;
-            while let Some(&saved) = self.stacks.saved_formats.get(at) {
-                at += 1;
-                if saved.frame == top && !self.format_fits_its_time_codes(top, fields, peel, saved)
-                {
-                    let refused = self.restore_format(top, saved.rank);
-                    self.note(&mut first, refused);
-                }
+        let mut at = self.stacks.formats_from(top);
+        while let Some(&saved) = self.stacks.saved_formats.get(at) {
+            at += 1;
+            if !self.format_fits_its_time_codes(top, fields, peel, saved) {
+                let refused = self.restore_format(top, saved.rank);
+                self.note(&mut first, refused);
             }
         }
-        if self
-            .stacks
-            .held_timecodes
-            .iter()
-            .any(|held| held.frame == top)
-        {
-            // The held time codes stay in the table: the frame closed next drops them.
-            let mut at = 0;
-            while let Some(&held) = self.stacks.held_timecodes.get(at) {
-                at += 1;
-                if held.frame != top {
-                    continue;
-                }
-                // One already an item is only checked here: refused, it leaves its list below.
-                let format = self.format_of_held(at - 1, fields, peel);
-                let checked = format.map_or(Ok(()), |format| {
-                    check_timecode(held.timecode, held.drop_frame, format)
-                });
-                let written = match checked {
-                    Ok(()) => self.write_held(&held),
-                    Err(refusal) => {
-                        if let Place::Field {
-                            filled: Some(filled),
-                            ..
-                        } = held.place
-                        {
-                            let path = held.path;
-                            self.undo(Undo::Empty { path, peel: filled });
-                        }
-                        Err(ReadError {
-                            error: refusal.error,
-                            path: held.path,
-                            span: held.span,
-                            admitted: refusal.admitted,
-                        })
+        // The held time codes stay in the table: the frame closed next drops them.
+        let mut at = self.stacks.timecodes_from(top);
+        while let Some(&held) = self.stacks.held_timecodes.get(at) {
+            // One already an item is only checked here: refused, it leaves its list below.
+            let format = self.format_of_held(at, fields, peel);
+            at += 1;
+            let checked = format.map_or(Ok(()), |format| {
+                check_timecode(held.timecode, held.drop_frame, format)
+            });
+            let written = match checked {
+                Ok(()) => self.write_held(&held),
+                Err(refusal) => {
+                    if let Place::Field {
+                        filled: Some(filled),
+                        ..
+                    } = held.place
+                    {
+                        let path = held.path;
+                        self.undo(Undo::Empty { path, peel: filled });
                     }
-                };
-                self.note(&mut first, written);
-            }
+                    Err(ReadError {
+                        error: refusal.error,
+                        path: held.path,
+                        span: held.span,
+                        admitted: refusal.admitted,
+                    })
+                }
+            };
+            self.note(&mut first, written);
         }
         // The arrays and the lists whose time codes were just checked.
         while let Some(list) = self.stacks.held_lists.pop_if(|list| list.frame == top) {
@@ -2146,14 +2160,16 @@ impl<'a> ReflectReader<'a> {
                 };
             }
             // Taken if it fits.
-            self.stacks.held_timecodes.iter().any(|held| {
-                held.frame == top
-                    && held.rank == rank
-                    && held.place != Place::Item
-                    && held.fits(Some(format))
-            }) || owner
-                .field(rank)
-                .is_none_or(|value| holds_timecodes_of(value, format))
+            self.stacks
+                .held_timecodes
+                .iter()
+                .skip(self.stacks.timecodes_from(top))
+                .any(|held| {
+                    held.rank == rank && held.place != Place::Item && held.fits(Some(format))
+                })
+                || owner
+                    .field(rank)
+                    .is_none_or(|value| holds_timecodes_of(value, format))
         })
     }
 
@@ -2659,17 +2675,18 @@ impl<'a> ReflectReader<'a> {
         };
         if event == ValueEvent::ListEnd {
             let start = self.stacks.frames[top].start;
-            let counted = if next < fields.len() {
+            let short = next < fields.len();
+            let counted = if short {
                 Err(self.error(bare(ReflectError::TooShort), start.through(span)))
             } else {
                 Ok(())
             };
-            let checked = self.check_timecodes(top, fields, peel);
-            if counted.is_err() {
+            let checked = self.check_timecodes(top, fields, peel, counted);
+            if short {
                 self.undo_frame(top);
             }
             self.close(top);
-            return counted.and(checked);
+            return checked;
         }
         if !event.begins_value() {
             return self.misplaced(top, event, span);
@@ -2813,6 +2830,16 @@ impl<'a> ReflectReader<'a> {
             (ValueKind::Name, ValueEvent::Text(text)) => {
                 check_text(slot.kind, slot.length(), slot.pattern(), text)?;
                 match self.names {
+                    // Refused here, where its item still leaves its list, not once interned.
+                    NameRule::Intern
+                        if usize::try_from(name_max_bytes())
+                            .is_ok_and(|most| text.len() > most) =>
+                    {
+                        Err(Refusal::new(
+                            ReflectError::TooLong,
+                            Admitted::Form(NAME_FORM),
+                        ))
+                    }
                     NameRule::Intern => Ok(Carrier::NameText(text)),
                     NameRule::LookupOnly => find_name(text).map(Carrier::Name).ok_or(Refusal::new(
                         ReflectError::TextInvalid,

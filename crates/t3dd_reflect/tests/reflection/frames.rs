@@ -635,3 +635,87 @@ fn a_list_put_back_must_fit_the_new_format() -> Outcome {
     assert_eq!((clip.format, clip.marks), (FILM, before));
     Ok(())
 }
+
+#[test]
+fn an_optional_value_filled_for_a_refused_variant_is_emptied_again() {
+    // Refused by its name, by its value at once, or at the end of its list: the enumeration is
+    // refused, and the optional value made for it stays empty.
+    let short = [E::ListStart, E::Float(1.0), E::ListEnd];
+    let refused: [(&str, &[E<'_>]); 3] = [
+        ("cone", &[E::Float(1.0)]),
+        ("circle", &[E::Text("x")]),
+        ("segment", &short),
+    ];
+    for (variant, value) in refused {
+        let mut shape: Option<Shape> = None;
+        let errors = read_into(&mut shape, &one_field(variant, value));
+        assert_eq!(errors.len(), 1, "{variant}: {errors:?}");
+        assert_eq!(shape, None, "{variant}");
+        // Full before: the value it had.
+        let mut shape = Some(Shape::Circle(4.0));
+        assert_eq!(read_into(&mut shape, &one_field(variant, value)).len(), 1);
+        assert_eq!(shape, Some(Shape::Circle(4.0)), "{variant}");
+    }
+}
+
+#[test]
+fn a_document_that_stops_ends_what_it_left_open() -> Outcome {
+    // The document stops after an item of a list, its composite still open: the time codes
+    // given meet the format given, as at the end of their composite.
+    let marks = [
+        E::ListStart,
+        E::Text("00:01:00;02"),
+        E::Text("00:01:00;00"),
+        E::ListEnd,
+    ];
+    let mut events = ntsc_then(&[&[E::Key("marks")][..], &marks].concat());
+    for stop in [events.len() - 1, events.len() - 2] {
+        events.truncate(stop);
+        let mut track = Track {
+            marks: vec![MINUTE_AND_TWO; 3],
+            ..Track::default()
+        };
+        let errors = read_into(&mut track, &events);
+        assert_eq!(errors[0].error, ReflectError::UnexpectedEvent, "{errors:?}");
+        assert_eq!(
+            (track.format, &track.marks[..]),
+            (ntsc()?, &[MINUTE_AND_TWO][..])
+        );
+        // Of at least two, the list is refused whole: closed, it would keep one; open, it has
+        // no end.
+        let mut clip = Clip {
+            marks: vec![MINUTE_AND_TWO; 3],
+            ..Clip::default()
+        };
+        read_into(&mut clip, &events);
+        assert_eq!(clip.marks, [MINUTE_AND_TWO; 3]);
+    }
+    // An array left open comes back whole, and the item under way leaves its list.
+    let mut array = [1u8, 2];
+    assert_eq!(read_into(&mut array, &[E::ListStart, E::Int(7)]).len(), 1);
+    assert_eq!(array, [1, 2]);
+    let mut pairs: Vec<[u8; 2]> = Vec::new();
+    let open = [E::ListStart, E::ListStart, E::Int(1), E::Int(2), E::ListEnd];
+    read_into(&mut pairs, &[&open[..], &open[1..3]].concat());
+    assert_eq!(pairs, [[1, 2]]);
+    Ok(())
+}
+
+#[test]
+fn a_tuple_too_short_gives_the_error_of_its_time_code_too() -> Outcome {
+    // Its time code does not fit the format in place, and its format is missing.
+    let events = [E::ListStart, E::Text("00:01:00;02"), E::ListEnd];
+    let errors = read_into(&mut crate::types::Cue::default(), &events);
+    let refused: Vec<_> = errors
+        .iter()
+        .map(|error| (error.error, error.path))
+        .collect();
+    assert_eq!(
+        refused,
+        [
+            (ReflectError::TooShort, path(&[])?),
+            (ReflectError::TextInvalid, path(&[0])?),
+        ]
+    );
+    Ok(())
+}
