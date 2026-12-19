@@ -1427,7 +1427,7 @@ impl Config {
                     };
                     (Control::Number(NumberField::new(0.0), spec), false)
                 }
-                Some(LineKind::Text) => (
+                Some(LineKind::Text | LineKind::WideWhole { .. }) => (
                     Control::Text(TextField::new(FieldKind::Text, "", TEXT_BYTES)),
                     false,
                 ),
@@ -8068,7 +8068,7 @@ mod tests {
                 (Some(LineKind::Bool), Control::Toggle(..))
                 | (Some(LineKind::Choice), Control::Choice(..))
                 | (Some(LineKind::Whole { .. }), Control::Number(..) | Control::SliderField(..))
-                | (Some(LineKind::Text), Control::Text(_))
+                | (Some(LineKind::Text | LineKind::WideWhole { .. }), Control::Text(_))
                 | (Some(LineKind::Other), Control::Readout(_)) => true,
                 (Some(LineKind::Decimal), Control::SliderField(..)) => bounded,
                 (Some(LineKind::Decimal), Control::Number(..)) => !bounded,

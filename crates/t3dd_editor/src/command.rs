@@ -1413,9 +1413,11 @@ pub mod commands {
         args: &CloseArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
+        let by = ctx.site().invocation();
         let editor = &mut session(ctx)?.editor;
         kept_or_forgotten(editor, args.discard)?;
         editor.close = Some(crate::closing::CloseCall {
+            by,
             forgets: args.discard.then(|| editor.history.point()),
             unwaited: args.unwaited,
         });

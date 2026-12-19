@@ -313,7 +313,13 @@ fn a_saving_given_before_the_close_and_refused_is_told() {
 #[test]
 fn a_close_waits_for_the_savings_and_a_refusal_keeps_the_editor_open() {
     use crate::closing::{CloseCall, CloseStep};
-    let asked = Some(CloseCall::default());
+    let by = t3dd_command::InvocationId::NONE;
+    let (forgets, unwaited) = (None, false);
+    let asked = Some(CloseCall {
+        by,
+        forgets,
+        unwaited,
+    });
     let (mut host, mut session) = crate::test_kit::opened(0);
     let editor = &mut session.editor;
     assert_eq!(editor.close_step(), CloseStep::Stay, "not asked");
@@ -334,6 +340,7 @@ fn a_close_waits_for_the_savings_and_a_refusal_keeps_the_editor_open() {
     assert_eq!(editor.close_step(), CloseStep::Ask, "changed meanwhile");
     assert_eq!(editor.close_step(), CloseStep::Stay, "asked once");
     editor.close = Some(CloseCall {
+        by,
         forgets: Some(editor.history.point()),
         unwaited: true,
     });
@@ -380,6 +387,7 @@ fn a_close_that_waits_for_none_ends_and_tells_what_is_not_written() {
         point: Point::Empty(0),
     });
     session.editor.close = Some(crate::closing::CloseCall {
+        by: t3dd_command::InvocationId::NONE,
         forgets: None,
         unwaited: true,
     });
