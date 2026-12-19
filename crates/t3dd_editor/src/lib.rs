@@ -8,6 +8,9 @@
 //! It runs on macOS alone while its presentation goes through the bridge to Metal (§3.16):
 //! elsewhere [`run_windowed`] says that it has no display yet, and stops.
 
+// The threads that answer the loop once.
+#[cfg(target_os = "macos")]
+mod answering;
 #[cfg(target_os = "macos")]
 mod app;
 #[cfg(target_os = "macos")]
@@ -101,6 +104,9 @@ mod panes;
 // The picker of a colour, in a window of the editor of its own.
 #[cfg(target_os = "macos")]
 mod picker;
+// The pointer over a window, and where a press let go is given.
+#[cfg(target_os = "macos")]
+mod pointer;
 #[cfg(target_os = "macos")]
 mod presenter;
 // The readout of the engine: the power left, in the header and the status bar.
@@ -114,6 +120,9 @@ mod scene_file;
 // The menu of a right click on a row of the tree of the scene.
 #[cfg(target_os = "macos")]
 mod scene_menu;
+// The thread of the files of the scenes, as the window follows it.
+#[cfg(target_os = "macos")]
+mod scene_thread;
 // The self-test (`--self-test`): only in a build that turns on the feature `self-test`, never in
 // the editor shipped.
 #[cfg(all(target_os = "macos", feature = "self-test"))]

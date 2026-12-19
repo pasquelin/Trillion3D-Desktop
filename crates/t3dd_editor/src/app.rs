@@ -10,7 +10,7 @@
 
 use std::fmt::Write as _;
 use std::process::ExitCode;
-use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
+use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{Duration, Instant};
 
 use t3dd_metal_bridge::{ApiPath, LayerExtent, MainThreadMarker, main_thread};
@@ -45,6 +45,7 @@ use crate::panes::{Pane, PaneKind, Place};
 use crate::picker::{PickerOwner, PickerWindow};
 use crate::presenter::{self, Changed, Gpu, Presenter, ScreenOf, screen_period_ms};
 use crate::readout::{self, Readout};
+use crate::scene_thread::NotGiven;
 #[cfg(feature = "self-test")]
 use crate::selftest::SelfTest;
 use crate::session::{Host, PanelId, PanelZone, SCROLL_PLACES, Session, WindowKind};
@@ -178,43 +179,11 @@ pub(crate) enum Wake {
     SceneFile,
 }
 
-/// Wakes the loop with `wake` as it is dropped: at the end of the body of a thread that answers
-/// the loop, a panic included, so that the loop reads the answer, or the end of a thread that gave
-/// none, never waiting for a wake that does not come.
-struct WakeAtEnd<W: FnMut()>(W);
-
-impl<W: FnMut()> Drop for WakeAtEnd<W> {
-    fn drop(&mut self) {
-        (self.0)();
-    }
-}
-
-/// What came of a thread that answers once on `answered`: its answer; `Err` when it ended without
-/// one (a panic), the way gone; none while it works.
-pub(crate) fn answer_of<T>(answered: &Receiver<T>) -> Option<Result<T, ()>> {
-    match answered.try_recv() {
-        Ok(answer) => Some(Ok(answer)),
-        Err(TryRecvError::Disconnected) => Some(Err(())),
-        Err(TryRecvError::Empty) => None,
-    }
-}
-
 /// The answer of the box of the system held in `slot`, with what it holds besides, once it gave
 /// one: the slot then emptied.
 fn answered<T, U>(slot: &mut Option<(Pending<T>, U)>) -> Option<(T, U)> {
     let answer = slot.as_mut()?.0.answer()?;
     slot.take().map(|(_, held)| (answer, held))
-}
-
-/// Empties `slot` when it waits for a saving given to a thread of the files that is gone: one
-/// numbered up to `given`, the last saving given. A saving asked since, given to the next thread,
-/// keeps what waits for it.
-fn lost_saving<T>(slot: &mut Option<(u64, T)>, given: Option<u64>) {
-    if let (Some((id, _)), Some(given)) = (slot.as_ref(), given)
-        && *id <= given
-    {
-        *slot = None;
-    }
 }
 
 /// What `slot` holds for the saving `id`, taken out of it; nothing, and `slot` left as it is,
@@ -255,13 +224,9 @@ enum Leaving {
     Open(String),
 }
 
-/// The thread that reads the folder of a project asked, and where it answers: the folder and
-/// the project read, or why it is refused.
-type ProjectReading = (
-    std::thread::JoinHandle<()>,
-    std::sync::mpsc::Receiver<ProjectRead>,
-    bool,
-);
+/// Where the thread that reads the folder of a project asked answers, and whether it is the project
+/// of the launch.
+type ProjectReading = (Receiver<ProjectRead>, bool);
 
 /// What the thread that reads the folder of a project answers: the folder, the project read or
 /// why not, and whether the folder is no longer there at all.
@@ -298,23 +263,6 @@ fn settings_asked(
             ..command::SettingsOpenArgs::default()
         }),
         _ => None,
-    }
-}
-
-/// Fixed (structure): the height a press let go out of the window is let go at, above its top,
-/// where no control lies ([`release_point`]).
-const RELEASED_OUTSIDE_Y: f32 = -1.0;
-
-/// Where a press of the main button let go is given to the control that took it: where the
-/// pointer is over the window; let go out of it, across where it was last over the window (`last`:
-/// what a drag along a line reads, a number, a slider, so that it keeps what it gave) and above
-/// the window, where no control lies (a click, a tab closed or a row chosen, is given up, as a
-/// desktop application gives it up). None, the pointer never over the window.
-fn release_point(cursor: Option<(f64, f64)>, last: Option<(f64, f64)>) -> Option<(f32, f32)> {
-    match (cursor, last) {
-        (Some(at), _) => Some(point_of(at)),
-        (None, Some(at)) => Some((at.0 as f32, RELEASED_OUTSIDE_Y)),
-        (None, None) => None,
     }
 }
 
@@ -408,6 +356,9 @@ fn tile_points(side: i64, scale: f64, look: &LookValues) -> f64 {
 
 /// Fixed (structure): the name of the thread that reads the folder of a project asked.
 const PROJECT_READER: &str = "project-reader";
+
+/// Fixed (structure): the name of the thread that makes a world.
+const WORLD_MAKER: &str = "world-maker";
 
 /// Fixed (structure): the setting of the folder of the project the host of the engine starts on.
 const PROJECT_SETTING: &str = "editor.project.path";
@@ -962,13 +913,13 @@ fn shown_of(session: &mut Session) -> PanelsShown {
     }
 }
 
-/// A world being made on a thread of its own: its boxes, the handles of the entities it
-/// carries over, and where it comes.
-type Making = (
-    u64,
-    Vec<EntityHandle>,
-    Receiver<Result<(Swarm, Vec<EntityHandle>), String>>,
-);
+/// What the maker of a world answers: the world, with the handles of the entities it carries over,
+/// or why there is none.
+type WorldMade = Result<(Swarm, Vec<EntityHandle>), String>;
+
+/// A world being made on a thread of its own: where it comes, and the handles of the entities it
+/// carries over.
+type Making = (Receiver<WorldMade>, Vec<EntityHandle>);
 
 /// The texts of the frame, written in their rooms when what they say changes.
 struct Texts {
@@ -1245,11 +1196,8 @@ struct Running {
     project_seen: u64,
     project_reading: Option<ProjectReading>,
     /// The thread that reads and writes the files of the scenes, started at the first file asked
-    /// (docs/design/editeur.md, amendment 27).
-    scene_files: Option<crate::scene_file::SceneFiles>,
-    /// The number of the last saving given to a thread of the files: the savings a thread gone
-    /// held are those up to it, never one given after.
-    save_given: Option<u64>,
+    /// (docs/design/editeur.md, amendment 27), and what is followed of one gone.
+    scenes: crate::scene_thread::SceneThread,
     /// What closes the scene once the saving of this number is written: the person asked to save
     /// before.
     after_save: Option<(u64, Leaving)>,
@@ -1477,10 +1425,8 @@ struct Running {
     /// asked only to write it again is not one), whether it shows a rate, the memory last read,
     /// where it is written over each image, and the machine whose memory it reads.
     readout: Readout,
-    cursor: Option<(f64, f64)>,
-    /// Where the pointer was last over the window while the main button is down, none else: what
-    /// a press let go out of the window reads ([`release_point`]).
-    cursor_last: Option<(f64, f64)>,
+    /// Where the pointer is over the window, and what a press let go out of it reads.
+    pointer: crate::pointer::Pointer,
     /// Whether the run closes by itself: a window asked to the front then never takes the hand
     /// from the application the person works in.
     quiet: bool,
@@ -1582,10 +1528,8 @@ impl Running {
     fn trade_places(&mut self, index: usize) {
         if let Some(detached) = self.detached.get_mut(index) {
             std::mem::swap(&mut self.ui, &mut detached.ui);
-            trade_pointer(
-                (&mut self.cursor, &mut self.cursor_last),
-                (&mut detached.pane.cursor, &mut detached.cursor_last),
-            );
+            self.pointer
+                .trade(&mut detached.pane.cursor, &mut detached.cursor_last);
             let main = (
                 &mut self.text,
                 &mut self.inputs.look,
@@ -2161,10 +2105,13 @@ impl Running {
         let bounds = self.bounds();
         if held.carried
             && held.aim.is_none()
-            && !self.cursor.is_some_and(|at| bounds.contains_exact(at))
+            && !self
+                .pointer
+                .at()
+                .is_some_and(|at| bounds.contains_exact(at))
         {
             let mut frame = self.detach_frame(panel);
-            if let (Some(at), Ok(inner)) = (self.cursor, self.window.inner_position()) {
+            if let (Some(at), Ok(inner)) = (self.pointer.at(), self.window.inner_position()) {
                 let scale = self.window.scale_factor();
                 let inner = inner.to_logical::<f64>(scale);
                 (frame.left, frame.top) = (inner.x + at.0 / scale, inner.y + at.1 / scale);
@@ -2419,7 +2366,7 @@ impl Running {
         };
         // Its field out of view: beside the pointer.
         let anchor = anchor.unwrap_or_else(|| {
-            let (x, y) = self.cursor.unwrap_or_default();
+            let (x, y) = self.pointer.at().unwrap_or_default();
             Rect::new(x as i64, y as i64, 0, 0)
         });
         let title = colour_field(
@@ -2656,7 +2603,7 @@ impl Running {
         }
         // The commands may have moved the entity chosen or the camera under a pointer that stays:
         // the handle lit is the one under it now.
-        self.light_axis(self.cursor);
+        self.light_axis(self.pointer.at());
         // A panel that had the hand closed or hidden for the view: the view has it.
         let editor = &self.session.editor;
         self.hand = self
@@ -3581,26 +3528,20 @@ impl Running {
     /// which wakes the loop when it answers; `launch`, the project of the launch, shown once read
     /// and nothing more.
     fn read_project(&mut self, folder: String, launch: bool) {
-        let (answer, answered) = std::sync::mpsc::channel();
         let proxy = self.proxy.clone();
         let walk = scene_walk(&self.session);
-        let read = std::thread::Builder::new()
-            .name(PROJECT_READER.to_owned())
-            .spawn(move || {
-                // The loop woken at the end, an answer sent or a panic that sends none: after the
-                // way is let go (dropped in the reverse order), so that the loop reads its end.
-                let _woken = WakeAtEnd(move || {
-                    let _ = proxy.send_event(Wake::ProjectRead);
-                });
-                let answer = answer;
-                let path = std::path::Path::new(&folder);
-                let found = panels::project_found(path, walk);
-                // Read off the images too: whether the folder is gone, not only unreadable.
-                let gone = found.is_err() && !path.exists();
-                let _ = answer.send((folder, found, gone));
-            });
+        let wake = move || {
+            let _ = proxy.send_event(Wake::ProjectRead);
+        };
+        let read = crate::answering::start(PROJECT_READER, wake, move || {
+            let path = std::path::Path::new(&folder);
+            let found = panels::project_found(path, walk);
+            // Read off the images too: whether the folder is gone, not only unreadable.
+            let gone = found.is_err() && !path.exists();
+            (folder, found, gone)
+        });
         match read {
-            Ok(thread) => self.project_reading = Some((thread, answered, launch)),
+            Ok(answered) => self.project_reading = Some((answered, launch)),
             Err(error) => self.log_project_refused(&error.to_string()),
         }
     }
@@ -3609,20 +3550,12 @@ impl Running {
     /// shows the project, and `editor.project.path` is written for it (the host starts on it at
     /// the next opening, docs/design/editeur-reglages.md amendment 2 point 13); or the log says
     /// why it is refused; a folder no longer there leaves the projects opened, by its command, as
-    /// the menus « Open Recent » of the systems forget it. The thread, ended, is joined; one that
-    /// ended without an answer (a panic) is refused in the log, and the next ask is read.
+    /// the menus « Open Recent » of the systems forget it. A thread that ended without an answer (a
+    /// panic) is refused in the log, and the next ask is read.
     fn take_project_read(&mut self) {
-        let Some((_, answered, _)) = self.project_reading.as_ref() else {
+        let Some((answer, launch)) = crate::answering::taken(&mut self.project_reading) else {
             return;
         };
-        let Some(answer) = answer_of(answered) else {
-            return;
-        };
-        let mut launch = false;
-        if let Some((thread, _, at_launch)) = self.project_reading.take() {
-            let _ = thread.join();
-            launch = at_launch;
-        }
         let Ok((folder, found, gone)) = answer else {
             eprintln!("t3dd-editor: the reader of the project stopped");
             self.log_project_refused("");
@@ -3996,8 +3929,7 @@ impl Running {
             return;
         }
         let files = self.session.settings.followed().scene_file.now();
-        let (durable, most_bytes) = (files.durable, files.most_bytes);
-        let opened_from = scene.file.clone().map(|file| (file, most_bytes));
+        let durable = files.durable;
         let saves = std::mem::take(&mut self.session.editor.scene.save_asked);
         for ask in saves {
             let id = ask.id;
@@ -4009,7 +3941,7 @@ impl Running {
                 point: ask.point,
                 durable,
                 key: self.session.ids.next(),
-                opened_from: opened_from.clone(),
+                opened_from: self.scene_opened_from(),
                 project: self.session.editor.scene.in_a_project(),
             };
             if self.give_scene_job(job, Label::Save) {
@@ -4053,91 +3985,63 @@ impl Running {
         given
     }
 
+    /// The file a thread of the files that holds no document reads first, with its most bytes
+    /// ([`crate::scene_thread::SceneThread::opened_from`]).
+    fn scene_opened_from(&self) -> Option<(std::path::PathBuf, u64)> {
+        let most_bytes = self.session.settings.followed().scene_file.now().most_bytes;
+        self.scenes
+            .opened_from(self.session.editor.scene.file.as_deref())
+            .map(|file| (file, most_bytes))
+    }
+
     /// Gives `job` to the thread of the files of the scenes; whether it took it. A thread found
-    /// gone (a panic) is forgotten with what it held ([`Self::scene_files_gone`]), and the job is
-    /// given to a new one: a job is refused, under `heading` in the log, only when no thread can
-    /// take it.
+    /// gone (a panic) is forgotten with what it held ([`Self::scene_files_gone`]), its answers not
+    /// read yet kept for [`Self::take_scene_answers`], and the job is given to a new one: a job is
+    /// refused, under `heading` in the log, only when no thread can take it.
     fn give_scene_job(&mut self, job: crate::scene_file::Job, heading: Label) -> bool {
-        let job = match self.give_to_scene_files(job, heading) {
-            Some(Ok(())) => return true,
-            None => return false,
-            Some(Err(job)) => *job,
+        let mut job = match self.give_to_scene_files(job) {
+            Ok(()) => return true,
+            Err(NotGiven::NoThread(why)) => {
+                self.log_scene_refused(heading, &why);
+                return false;
+            }
+            Err(NotGiven::Gone(job)) => *job,
         };
-        self.read_last_scene_answers();
         self.scene_files_gone();
-        match self.give_to_scene_files(job, heading) {
-            Some(Ok(())) => true,
-            None => false,
-            Some(Err(_)) => {
+        job.reads_first(self.scene_opened_from());
+        let why = match self.give_to_scene_files(job) {
+            Ok(()) => return true,
+            Err(NotGiven::NoThread(why)) => why,
+            Err(NotGiven::Gone(_)) => {
                 self.scene_files_gone();
-                self.log_scene_refused(heading, "");
-                false
+                String::new()
             }
-        }
+        };
+        self.log_scene_refused(heading, &why);
+        false
     }
 
-    /// Gives `job` to the thread of the files of the scenes, started first when there is none:
-    /// given, or given back by a thread gone; none when no thread could start (said in the log,
-    /// under `heading`).
-    fn give_to_scene_files(
-        &mut self,
-        job: crate::scene_file::Job,
-        heading: Label,
-    ) -> Option<Result<(), Box<crate::scene_file::Job>>> {
-        if self.scene_files.is_none() {
-            let proxy = self.proxy.clone();
-            match crate::scene_file::SceneFiles::start(move || {
+    /// Gives `job` to the thread of the files of the scenes, started first when there is none.
+    fn give_to_scene_files(&mut self, job: crate::scene_file::Job) -> Result<(), NotGiven> {
+        let proxy = &self.proxy;
+        self.scenes.give(job, || {
+            let proxy = proxy.clone();
+            crate::scene_file::SceneFiles::start(move || {
                 let _ = proxy.send_event(Wake::SceneFile);
-            }) {
-                Ok(files) => self.scene_files = Some(files),
-                Err(error) => {
-                    self.log_scene_refused(heading, &error.to_string());
-                    return None;
-                }
-            }
-        }
-        let saving = job.saving();
-        let given = self.scene_files.as_ref()?.give(job);
-        if given.is_ok() && saving.is_some() {
-            self.save_given = saving;
-        }
-        Some(given)
-    }
-
-    /// Reads the answers a thread of the files found gone gave before its end, not read yet: a
-    /// saving written is never said lost. A scene it read is not opened (its opening is said
-    /// refused in the log): the job under way is given first.
-    fn read_last_scene_answers(&mut self) {
-        while let Some(Ok(answer)) = self
-            .scene_files
-            .as_ref()
-            .and_then(crate::scene_file::SceneFiles::take)
-        {
-            match answer {
-                crate::scene_file::Answer::Saved {
-                    id,
-                    path,
-                    point,
-                    written,
-                } => self.scene_saved(id, (path, point), written),
-                crate::scene_file::Answer::Opened { .. } => {
-                    self.log_scene_refused(Label::SceneOpenLog, "");
-                }
-            }
-        }
+            })
+        })
     }
 
     /// The thread of the files of the scenes is gone, with what it held: nothing it held is
-    /// waited for any more. Only the savings given to it are forgotten ([`lost_saving`]), never
-    /// one asked since and given to the next; an opening it held no longer greys the edits,
+    /// waited for any more ([`crate::scene_thread::SceneThread::forget_lost`]); an opening it held no longer greys the edits,
     /// unless a world is being made on its own thread, which keeps them greyed until it is made.
     fn scene_files_gone(&mut self) {
-        self.scene_files = None;
-        let given = self.save_given;
         let scene = &mut self.session.editor.scene;
-        let unwritten = std::mem::take(&mut scene.saving) > 0;
-        lost_saving(&mut scene.last_save, given);
-        lost_saving(&mut self.after_save, given);
+        let unwritten = self.scenes.forget_lost(
+            &mut scene.saving,
+            &mut scene.last_save,
+            &mut self.after_save,
+        );
         if self.making.is_none() {
             self.session.editor.making = None;
         }
@@ -4160,11 +4064,7 @@ impl Running {
     /// opened takes the place of the world shown, a saving written makes the scene saved; and
     /// the system is told whether the document has changes not saved (the mark of its window).
     fn take_scene_answers(&mut self) -> Result<(), String> {
-        while let Some(answer) = self
-            .scene_files
-            .as_ref()
-            .and_then(crate::scene_file::SceneFiles::take)
-        {
+        while let Some(answer) = self.scenes.take() {
             // The thread ended on a panic, every answer it gave read: what it held is forgotten,
             // and the next job starts a new one.
             let Ok(answer) = answer else {
@@ -6049,7 +5949,7 @@ impl Running {
                         .documents
                         .recent_tip((&self.text, &self.inputs.look), (tiles, side))
                 }),
-            categories: categories_under(&self.ui, &self.inputs.look, self.cursor),
+            categories: categories_under(&self.ui, &self.inputs.look, self.pointer.at()),
             waiting: self.waiting_thing(),
         }
     }
@@ -6076,7 +5976,7 @@ impl Running {
     /// its bar: none over its button that clears nor over its other parts, which have their own
     /// words.
     fn bar_tip(&self) -> Option<(Rect, u8)> {
-        let at = self.cursor?;
+        let at = self.pointer.at()?;
         let Some(Hit::Bar(place)) = self.ui.at(at) else {
             return None;
         };
@@ -6092,7 +5992,7 @@ impl Running {
 
     /// The button of a filter of the journal under the pointer, and what it writes.
     fn log_tip(&self) -> Option<(Rect, &str)> {
-        let at = self.cursor?;
+        let at = self.pointer.at()?;
         if self.ui.at(at) != Some(Hit::LogBar) {
             return None;
         }
@@ -7015,28 +6915,22 @@ impl Running {
             }
         };
         let (given, taken) = sync_channel::<Vec<EntityValues>>(1);
-        let (sender, receiver) = sync_channel(1);
         let rate_hz = Some(self.host.rate_hz());
         let proxy = self.proxy.clone();
-        let started = std::thread::Builder::new()
-            .name("world-maker".to_owned())
-            .spawn(move || {
-                // Nothing given: the world was not started after all.
-                let Ok(values) = taken.recv() else {
-                    return;
-                };
-                // The loop woken at the end, a world sent or a panic that sends none: after the
-                // way is let go (dropped in the reverse order), so that the loop reads its end.
-                let _woken = WakeAtEnd(move || {
-                    let _ = proxy.send_event(Wake::WorldMade);
-                });
-                let sender = sender;
-                let _ = sender.send(Swarm::carrying(&values, boxes, rate_hz));
-            });
-        if let Err(error) = started {
-            eprintln!("t3dd-editor: a world of {boxes} boxes: {error}");
-            return;
-        }
+        let wake = move || {
+            let _ = proxy.send_event(Wake::WorldMade);
+        };
+        let started = crate::answering::start(WORLD_MAKER, wake, move || {
+            let values = taken.recv().map_err(|gone| gone.to_string())?;
+            Swarm::carrying(&values, boxes, rate_hz)
+        });
+        let receiver = match started {
+            Ok(receiver) => receiver,
+            Err(error) => {
+                eprintln!("t3dd-editor: a world of {boxes} boxes: {error}");
+                return;
+            }
+        };
         let put_back = self.give_up_edits();
         for entity in put_back.into_iter().flatten() {
             let read = self.session.swarm.read(entity);
@@ -7049,24 +6943,17 @@ impl Running {
         // The thread gone since gives no world: its end is read as a world not made.
         let _ = given.send(values);
         self.session.editor.making = Some(boxes);
-        self.making = Some((boxes, handles, receiver));
+        self.making = Some((receiver, handles));
     }
 
     /// Takes the world made, if it is ready, in place of this one, which ends on a thread of its
     /// own. The entities carried over keep their edits and the choice, under their new handles;
     /// the edits of the others are forgotten, and the log says how many.
     fn take_made_world(&mut self) -> Result<(), String> {
-        let Some((_, _, receiver)) = &self.making else {
+        let Some((made, old)) = crate::answering::taken(&mut self.making) else {
             return Ok(());
         };
-        let made = match receiver.try_recv() {
-            Err(TryRecvError::Empty) => return Ok(()),
-            Err(TryRecvError::Disconnected) => Err("the maker of a world stopped".to_owned()),
-            Ok(made) => made,
-        };
-        let Some((_, old, _)) = self.making.take() else {
-            return Ok(());
-        };
+        let made = made.unwrap_or_else(|()| Err("the maker of a world stopped".to_owned()));
         self.session.editor.making = None;
         // Made or not, what was greyed while it was made follows at the next boundary, which no
         // command may reach: the rows of the menus, the hand and the choice.
@@ -8119,7 +8006,7 @@ impl Running {
     /// The mouse is at `cursor`: the piece under it is lit; the layer is painted again if that
     /// changed.
     fn hover(&mut self) {
-        let under = self.cursor.and_then(|at| self.ui.at(at));
+        let under = self.pointer.at().and_then(|at| self.ui.at(at));
         self.hover_under(under);
     }
 
@@ -8221,7 +8108,7 @@ impl Running {
         if let Some(Drag::Edge(edge)) = self.drag {
             return self.edge_cursor(edge);
         }
-        let Some(hit) = self.cursor.and_then(|at| self.ui.at(at)) else {
+        let Some(hit) = self.pointer.at().and_then(|at| self.ui.at(at)) else {
             return Cursor::Default;
         };
         let piece = self.ui.rect_of(hit).unwrap_or_default();
@@ -8240,7 +8127,7 @@ impl Running {
         let inputs = &self.inputs;
         // Where the piece lies and the point over it, for the pieces that say it point by point.
         let rect = self.ui.rect_of(hit).unwrap_or_default();
-        let point = self.cursor.map_or(NOWHERE, point_of);
+        let point = self.pointer.at().map_or(NOWHERE, point_of);
         let setup = (&self.text, &inputs.look);
         match hit {
             Hit::Shelves => inputs
@@ -8829,7 +8716,7 @@ impl Running {
         if let (Some(_), Some(zone)) = (carried, self.arrival) {
             widgets::RailDrag::draw_zone(paint.canvas, &look, zone);
         }
-        if let (Some(carried), Some(at)) = (carried, self.cursor) {
+        if let (Some(carried), Some(at)) = (carried, self.pointer.at()) {
             shell::carried_icon(&mut paint, carried.panel, at);
         }
         self.texts = Texts { items, ..texts };
@@ -9030,16 +8917,8 @@ struct Detached {
     frame: t3dd_math::Rect,
     items: String,
     /// Where the pointer was last over it while the main button is down: what a press let go
-    /// out of it reads, as the main window's ([`Running::cursor_last`]).
+    /// out of it reads, as the main window's ([`Running::pointer`]).
     cursor_last: Option<(f64, f64)>,
-}
-
-/// Trades the pointer of the main window, where it is and where it last was with the main button
-/// down (`main`), with that of a window of its own (`apart`): a release given to a window reads
-/// the last point over that window, never over another.
-fn trade_pointer<P>(main: (&mut P, &mut P), apart: (&mut P, &mut P)) {
-    std::mem::swap(main.0, apart.0);
-    std::mem::swap(main.1, apart.1);
 }
 
 /// The frame of a window of the system, in points of the screens: the left and the top of its
@@ -9511,8 +9390,7 @@ impl App {
             files_tile_sent: false,
             project_seen: 0,
             project_reading: None,
-            scene_files: None,
-            save_given: None,
+            scenes: crate::scene_thread::SceneThread::default(),
             after_save: None,
             save_call: None,
             scene_asked: None,
@@ -9617,8 +9495,7 @@ impl App {
             readout: Readout::new(Duration::from_secs_f64(
                 self.options.readout_period_ms / crate::readout::MILLI,
             )),
-            cursor: None,
-            cursor_last: None,
+            pointer: crate::pointer::Pointer::default(),
             pointer_shape: widgets::Cursor::Default,
             modifiers: ModifiersState::empty(),
             occluded: false,
@@ -10091,10 +9968,7 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        running.cursor = cursor;
-        running.cursor_last = cursor
-            .or(running.cursor_last)
-            .filter(|_| running.button_down);
+        running.pointer.moved(cursor, running.button_down);
         // The clock first: a menu the pointer leaves closes from now.
         running.clock_menus();
         match (running.drag, cursor) {
@@ -10251,7 +10125,7 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        let Some(cursor) = running.cursor else {
+        let Some(cursor) = running.pointer.at() else {
             return;
         };
         let lines = lines_moved(delta, (running.screen(), running.wheel_points()));
@@ -10354,11 +10228,10 @@ impl App {
         let away = |at: (f64, f64)| anchor.is_some_and(|anchor| !anchor.contains_exact(at));
         match state {
             ElementState::Pressed => {
-                let Some(at) = running.cursor else {
+                let Some(at) = running.pointer.pressed() else {
                     return;
                 };
                 running.button_down = true;
-                running.cursor_last = Some(at);
                 // A press away closes the menu of a panel.
                 if running.inputs.panel_menu.is_open() {
                     let _ = running.inputs.panel_menu.close();
@@ -10454,9 +10327,11 @@ impl App {
             }
             ElementState::Released => {
                 running.button_down = false;
-                // Let go over the window, or out of it ([`release_point`]): a drag keeps what it
+                // Let go over the window, or out of it ([`crate::pointer::Pointer::released`]): a drag keeps what it
                 // gave, a click is given up. Read once, for every control that took the press.
-                let up = release_point(running.cursor, running.cursor_last.take())
+                let up = running
+                    .pointer
+                    .released()
                     .map(|at| widgets::Event::Up(at, mods_of(running.modifiers)));
                 if let (Some(_), Some(up)) = (running.focus, up) {
                     running.give_focused(running.tick());
@@ -10503,7 +10378,8 @@ impl App {
                     // Where the mouse leaves the entity: the moves of the gesture are applied at
                     // the next boundary, the world does not hold them yet.
                     let to = running
-                        .cursor
+                        .pointer
+                        .at()
                         .filter(|_| !running.axis_held(entity, axis))
                         .and_then(|at| running.axis_point((axis, from, grab), at));
                     if let Some(to) = to.filter(|to| *to != from) {
@@ -10515,7 +10391,7 @@ impl App {
                 // A click chooses; not one during which the camera moved (a walk there and back,
                 // a flight on the keys), which moved the view (charte §5.1).
                 let camera_moved = std::mem::take(&mut running.camera_moved);
-                if let (Some(from), Some(to)) = (running.pressed_at.take(), running.cursor)
+                if let (Some(from), Some(to)) = (running.pressed_at.take(), running.pointer.at())
                     && within_click(from, to, running.click_slop())
                     && !camera_moved
                 {
@@ -10539,7 +10415,7 @@ impl App {
         let Some(running) = self.running.as_mut() else {
             return;
         };
-        let Some(at) = running.cursor else {
+        let Some(at) = running.pointer.at() else {
             return;
         };
         running.woken = true;
@@ -10598,7 +10474,7 @@ impl App {
         running.woken = true;
         match state {
             ElementState::Pressed => {
-                let Some(at) = running.cursor else {
+                let Some(at) = running.pointer.at() else {
                     return;
                 };
                 running.take_hand(at);
@@ -12557,7 +12433,7 @@ impl ApplicationHandler<Wake> for App {
                 }
                 match (pass, self.running.as_mut()) {
                     (Pass::Play, _) => self.cursor_moved(Some(at)),
-                    (_, Some(running)) => running.cursor = Some(at),
+                    (_, Some(running)) => running.pointer.passes(at),
                     (_, None) => {}
                 }
             }
@@ -13766,35 +13642,6 @@ mod tests {
     use super::*;
     use t3dd_controls::widgets::test_kit::canvas as test_canvas;
 
-    /// A thread that answers the loop once (the reader of a project, the maker of a world) and
-    /// panics before its answer: the loop is woken all the same, and reads its end as an answer
-    /// that will not come. Fault caught: no wake came, the reading stayed under way, and every
-    /// project asked after it was held without a word.
-    #[test]
-    fn a_thread_that_panics_before_its_answer_wakes_the_loop_with_its_end() {
-        let (answer, answered) = std::sync::mpsc::channel::<u32>();
-        let (wake, woken) = std::sync::mpsc::channel();
-        let thread = std::thread::spawn(move || {
-            let _woken = WakeAtEnd(move || {
-                let _ = wake.send(());
-            });
-            let _answer = answer;
-            panic!("the thread of the test panics before its answer");
-        });
-        assert!(thread.join().is_err(), "the thread panicked");
-        assert!(
-            woken
-                .recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT)
-                .is_ok(),
-            "the loop is woken"
-        );
-        assert_eq!(answer_of(&answered), Some(Err(())), "its end is read");
-        let (answer, answered) = std::sync::mpsc::channel::<u32>();
-        assert_eq!(answer_of(&answered), None, "a thread at work");
-        assert!(answer.send(7).is_ok());
-        assert_eq!(answer_of(&answered), Some(Ok(7)));
-    }
-
     /// A window of the test: the wake of its host, and what its status bar says of the link.
     struct LinkWindow {
         wake: std::sync::Arc<crate::engine_host::HostWake>,
@@ -13820,57 +13667,6 @@ mod tests {
         let follow = |window: &mut LinkWindow| window.shown = window.wake.link_open();
         assert!(!host_woken(&mut window, serve, follow));
         assert!(window.shown, "the status bar says the link open");
-    }
-
-    /// A press over a window of its own, let go out of it after an event of the main window came
-    /// between: the release reads the last point over the window of its own. Fault caught: the
-    /// last point was the main window's alone, a release was given at the point of another window.
-    #[test]
-    fn a_release_reads_the_last_point_of_its_own_window() {
-        let (mut cursor, mut last) = (Some((5.0, 5.0)), Some((5.0, 5.0)));
-        let (mut apart_cursor, mut apart_last) = (None, None);
-        // An event of the window of its own: its pointer stands in the main window's.
-        trade_pointer(
-            (&mut cursor, &mut last),
-            (&mut apart_cursor, &mut apart_last),
-        );
-        // Pressed there at (40, 30), the button down.
-        (cursor, last) = (Some((40.0, 30.0)), Some((40.0, 30.0)));
-        trade_pointer(
-            (&mut cursor, &mut last),
-            (&mut apart_cursor, &mut apart_last),
-        );
-        // The main window's own again; then the pointer leaves the window of its own, and its
-        // release comes.
-        assert_eq!(last, Some((5.0, 5.0)));
-        trade_pointer(
-            (&mut cursor, &mut last),
-            (&mut apart_cursor, &mut apart_last),
-        );
-        cursor = None;
-        assert_eq!(
-            release_point(cursor, last.take()),
-            Some((40.0, RELEASED_OUTSIDE_Y))
-        );
-    }
-
-    /// Two savings asked in one turn as the thread of the files is found gone: only what waited
-    /// for a saving that thread held is forgotten; the saving asked last, given to the next
-    /// thread, still makes the scene saved and closes it. Fault caught: everything that waited was
-    /// forgotten, the scene left unsaved and open.
-    #[test]
-    fn a_thread_of_the_files_gone_forgets_only_the_savings_it_held() {
-        let mut last = Some((4_u64, "scene"));
-        lost_saving(&mut last, Some(3));
-        assert_eq!(
-            last,
-            Some((4, "scene")),
-            "a saving asked after those it held"
-        );
-        lost_saving(&mut last, None);
-        assert_eq!(last, Some((4, "scene")), "no saving ever given");
-        lost_saving(&mut last, Some(4));
-        assert_eq!(last, None, "a saving it held");
     }
 
     /// Closing a scene with changes not saved asks first; with `editor.scene_file.ask_on_close`
@@ -13905,7 +13701,11 @@ mod tests {
         let mods = widgets::Mods::default();
         let mut let_go = |cursor| {
             documents.event_band(widgets::Event::Down(at, mods), setup, band);
-            let Some(point) = release_point(cursor, Some(over)) else {
+            let mut pointer = crate::pointer::Pointer::default();
+            pointer.moved(Some(over), false);
+            let _pressed = pointer.pressed();
+            pointer.moved(cursor, true);
+            let Some(point) = pointer.released() else {
                 panic!("a point to let go at");
             };
             documents.event_band(widgets::Event::Up(point, mods), setup, band)

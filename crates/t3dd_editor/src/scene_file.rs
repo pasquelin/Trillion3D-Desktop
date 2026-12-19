@@ -659,6 +659,14 @@ impl Job {
             Self::Open { .. } => None,
         }
     }
+
+    /// The file the keeper of a new thread reads before this saving (`opened_from`); an opening
+    /// reads its own.
+    pub(crate) fn reads_first(&mut self, file: Option<(PathBuf, u64)>) {
+        if let Self::Save { opened_from, .. } = self {
+            *opened_from = file;
+        }
+    }
 }
 
 /// What the thread of the files of the scenes answers.
@@ -765,7 +773,7 @@ impl SceneFiles {
     /// An answer of the thread, if one came; `Err` once the thread ended on a panic and every
     /// answer it gave is read (it ends otherwise only when this is let go).
     pub(crate) fn take(&self) -> Option<Result<Answer, ()>> {
-        crate::app::answer_of(&self.answers)
+        crate::answering::answer_of(&self.answers)
     }
 }
 

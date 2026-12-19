@@ -351,7 +351,10 @@ impl App {
                     running.modifiers = held;
                 }
                 self.view_button(button, ElementState::Pressed);
-                let start = self.running.as_ref().and_then(|running| running.cursor);
+                let start = self
+                    .running
+                    .as_ref()
+                    .and_then(|running| running.pointer.at());
                 if let Some((x, y)) = start {
                     self.cursor_moved(Some((x + across, y + down)));
                 }
