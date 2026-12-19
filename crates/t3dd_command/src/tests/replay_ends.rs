@@ -10,16 +10,13 @@ use crate::envelope::Status;
 use crate::scripts::ScriptReport;
 use t3dd_base::test_support::Outcome;
 
-/// The header of a script of test.
-const HEADER: &str = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}";
-
 /// A move of the player of the replay, on the main track, with no stamp recorded: the source
 /// of the replay itself stamps it.
 const MOVE: &str = "{\"call\":\"demo.move\",\"args\":{\"dx\":1},\"track\":0}";
 
 /// A script of `lines`, after its header.
 fn script_of(lines: &[&str]) -> String {
-    let mut text = HEADER.to_owned();
+    let mut text = SCRIPT_HEADER.to_owned();
     for line in lines {
         text.push('\n');
         text.push_str(line);

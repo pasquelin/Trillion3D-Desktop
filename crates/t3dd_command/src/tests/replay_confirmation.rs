@@ -1,5 +1,7 @@
-//! A replay driven by its host whose line waits for a person (docs/design/commandes.md
-//! §3.8.3, §3.9.2): the replay pauses on that line, takes the call a person approved again
+//! A replay driven by its host whose line waits for a person
+//! (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/
+//! 005-commandes-la-porte-unique-et-l-enveloppe.md, and 006-commandes-securite.md of the same
+//! folder): the replay pauses on that line, takes the call a person approved again
 //! itself (`ScriptRun::take_approved`), keeps the recorded spacing of the lines after it, and
 //! its end takes what the table of confirmations keeps of it out (`ScriptRun::end`).
 
@@ -80,7 +82,7 @@ fn a_paused_replay_keeps_its_recorded_spacing() -> Outcome {
     let (registry, mut person) = person_and_registry()?;
     // The line that waits, then a line two steps after it.
     let mut run = paused_replay(
-        1,
+        REPLAY_RUN,
         &[
             WRITE_LINE,
             r#"{"call":"demo.read","args":{"seed":"1","small":2},"track":0,"tick":2}"#,
@@ -112,7 +114,7 @@ fn a_paused_replay_keeps_its_recorded_spacing() -> Outcome {
 #[test]
 fn a_host_driven_replay_takes_its_approved_call() -> Outcome {
     let (registry, mut person) = person_and_registry()?;
-    let mut run = paused_replay(1, &[WRITE_LINE])?;
+    let mut run = paused_replay(REPLAY_RUN, &[WRITE_LINE])?;
     let _ = run.submit_due(&registry, TickIndex(0));
     let (token, line) = run.waits_for_person().ok_or("the replay waits")?;
     assert_eq!(line, 2, "the first call, after the header");
@@ -133,7 +135,7 @@ fn a_host_driven_replay_takes_its_approved_call() -> Outcome {
     assert!(listed(&registry, &mut person)?.is_empty());
 
     // A second replay ends with its call approved, not taken again: the count falls back.
-    let mut run = paused_replay(2, &[WRITE_LINE])?;
+    let mut run = paused_replay(REPLAY_RUN + 1, &[WRITE_LINE])?;
     let _ = run.submit_due(&registry, TickIndex(1));
     let (token, _) = run.waits_for_person().ok_or("the replay waits")?;
     approve(&registry, &mut person, token)?;
@@ -142,7 +144,7 @@ fn a_host_driven_replay_takes_its_approved_call() -> Outcome {
     assert_eq!(registry.confirmations.replay_approved_count(), 0);
 
     // A third replay ends while its line waits: its request leaves the list.
-    let mut run = paused_replay(3, &[WRITE_LINE])?;
+    let mut run = paused_replay(REPLAY_RUN + 2, &[WRITE_LINE])?;
     let _ = run.submit_due(&registry, TickIndex(2));
     let (token, _) = run.waits_for_person().ok_or("the replay waits")?;
     assert_eq!(listed(&registry, &mut person)?, [format!("{token:x}")]);
@@ -152,15 +154,12 @@ fn a_host_driven_replay_takes_its_approved_call() -> Outcome {
     Ok(())
 }
 
-/// A line that waits for an event that never comes: `observe`, under confirmation for the
-/// replay of `an_approved_line_that_waits_for_an_event_ends_its_replay`.
-const EVENT_WAIT_LINE: &str = r#"{"call":"event.read","args":{"topics":["job.finished"],"after":0,"wait_ms":1000},"track":0,"tick":0}"#;
-
 #[test]
 fn an_approved_line_that_waits_for_an_event_ends_its_replay() -> Outcome {
     let (registry, mut person) = person_and_registry()?;
+    // A line that waits for an event that never comes: `observe`, under confirmation.
     let grants = Grants::NONE.under_confirmation(Effect::Observe);
-    let mut run = replay_of(1, &[EVENT_WAIT_LINE], grants)?;
+    let mut run = replay_of(REPLAY_RUN, &[event_wait_line().as_str()], grants)?;
     let _ = run.submit_due(&registry, TickIndex(0));
     let (token, _) = run.waits_for_person().ok_or("the replay waits")?;
     approve(&registry, &mut person, token)?;

@@ -459,7 +459,8 @@ fn script_validate_reads_its_path_in_a_job() -> Outcome {
     storage
         .write(
             &path,
-            b"{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n{\"call\":\"demo.set\",\"args\":{\"value\":\"x\"}}\n",
+            format!("{SCRIPT_HEADER}\n{{\"call\":\"demo.set\",\"args\":{{\"value\":\"x\"}}}}\n")
+                .as_bytes(),
         )
         .map_err(|error| error.cause)?;
     let mut source = interface();
@@ -497,7 +498,7 @@ fn script_validate_reads_a_path_only_as_script_run_does() -> Outcome {
     let storage = Arc::new(MemoryStorage::new());
     let registry = registry_on(&storage)?;
     let path = StoragePath::parse("project:check.t3dds").ok_or("a path")?;
-    let script = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n";
+    let script = format!("{SCRIPT_HEADER}\n");
     storage
         .write(&path, script.as_bytes())
         .map_err(|error| error.cause)?;
@@ -2264,10 +2265,11 @@ fn history_max_bytes_bounds_each_history() -> Outcome {
 
 /// A script given whole: a call refused when it runs, then a call that applies.
 fn failing_then_setting() -> String {
-    "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\
-     {\"call\":\"history.undo\",\"args\":{\"document\":\"9v9\"}}\n\
-     {\"call\":\"demo.set\",\"args\":{\"value\":1}}\n"
-        .to_owned()
+    format!(
+        "{SCRIPT_HEADER}\n\
+         {{\"call\":\"history.undo\",\"args\":{{\"document\":\"9v9\"}}}}\n\
+         {{\"call\":\"demo.set\",\"args\":{{\"value\":1}}}}\n"
+    )
 }
 
 #[test]
@@ -2327,8 +2329,8 @@ fn script_read_from_a_path_keeps_the_scopes_of_its_caller() -> Outcome {
     storage
         .write(
             &path,
-            b"{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\
-              {\"call\":\"demo.set\",\"args\":{\"value\":1}}\n",
+            format!("{SCRIPT_HEADER}\n{{\"call\":\"demo.set\",\"args\":{{\"value\":1}}}}\n")
+                .as_bytes(),
         )
         .map_err(|error| error.cause)?;
     // A caller granted `persist` only: the line of `control` is refused, never replayed.
@@ -2452,9 +2454,11 @@ fn script_report_keeps_a_bounded_number_of_lines() -> Outcome {
     let runner = held_jobs(&registry);
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
-    let script = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\
-         {\"call\":\"demo.set\",\"args\":{\"value\":1}}\n\
-         {\"call\":\"demo.set\",\"args\":{\"value\":2}}\n";
+    let script = &format!(
+        "{SCRIPT_HEADER}\n\
+         {{\"call\":\"demo.set\",\"args\":{{\"value\":1}}}}\n\
+         {{\"call\":\"demo.set\",\"args\":{{\"value\":2}}}}\n"
+    );
     let report = run_script_asap(&registry, &runner, &mut track, &mut source, script, 16)?;
     let lines = report
         .result_as::<crate::scripts::ScriptReport>()
@@ -2714,9 +2718,11 @@ fn script_switching_a_module_on_then_calling_it_runs() -> Outcome {
     let runner = held_jobs(&registry);
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     assert!(registry.set_module_on("demo", false));
-    let script = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\
-         {\"call\":\"debug.set\",\"args\":{\"value\":1}}\n\
-         {\"call\":\"demo.set\",\"args\":{\"value\":5}}\n";
+    let script = &format!(
+        "{SCRIPT_HEADER}\n\
+         {{\"call\":\"debug.set\",\"args\":{{\"value\":1}}}}\n\
+         {{\"call\":\"demo.set\",\"args\":{{\"value\":5}}}}\n"
+    );
     let mut source = interface();
     // Before it runs, a line is checked for its class and `admin` only: the module it
     // switches on is off now, and that is not a refusal.

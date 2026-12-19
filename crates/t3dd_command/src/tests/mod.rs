@@ -1158,6 +1158,21 @@ pub(crate) const FINISHED_TOPICS: &str = r#"{"topics":["job.finished"]}"#;
 /// The header of a script of the tests.
 pub(crate) const SCRIPT_HEADER: &str = r#"{"format":"t3dd.script.v1","seed":"00000000000000a1"}"#;
 
+/// Fixed (test): the number of the replay of a host, never 0.
+pub(crate) const REPLAY_RUN: u32 = 1;
+
+/// Fixed (test): how long a line of a replay asks to wait for an event that never comes.
+pub(crate) const EVENT_WAIT_MS: u64 = 1_000;
+
+/// A line of a script, on the main track at its first step, that reads the events
+/// `job.finished` and waits `EVENT_WAIT_MS` for one.
+pub(crate) fn event_wait_line() -> String {
+    format!(
+        r#"{{"call":"{read}","args":{{"topics":["job.finished"],"after":0,"wait_ms":{EVENT_WAIT_MS}}},"track":0,"tick":0}}"#,
+        read = crate::EVENT_READ
+    )
+}
+
 /// The answer of `request`, called by `source` and answered at once.
 pub(crate) fn request_at_once(
     registry: &Registry,

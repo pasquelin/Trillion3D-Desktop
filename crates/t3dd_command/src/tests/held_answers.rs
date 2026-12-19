@@ -1080,9 +1080,6 @@ fn room_come_for_an_end_raises_the_mark_on_the_thread_of_its_track() -> Outcome 
     Ok(())
 }
 
-/// Fixed (test): the number of the replay of a host, never 0.
-const REPLAY_RUN: u32 = 1;
-
 #[test]
 fn a_replay_takes_the_final_answer_of_a_call_held() -> Outcome {
     let registry = holder_registry()?;
@@ -1126,17 +1123,12 @@ fn a_replay_takes_the_final_answer_of_a_call_held() -> Outcome {
     Ok(())
 }
 
-/// Fixed (test): how long a line of the replay asks to wait for an event that never comes.
-const EVENT_WAIT_MS: u64 = 1_000;
-
 #[test]
 fn a_replay_never_waits_for_a_wait_of_its_own_source() -> Outcome {
     let registry = registry()?;
     // A read of events that waits for one: the gate leaves the wait on the source of the
     // replay, which never serves it.
-    let script = crate::Script::parse(&format!(
-        "{SCRIPT_HEADER}\n{{\"call\":\"event.read\",\"args\":{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{EVENT_WAIT_MS}}},\"track\":0,\"tick\":0}}"
-    ))?;
+    let script = crate::Script::parse(&format!("{SCRIPT_HEADER}\n{}", event_wait_line()))?;
     let grants = crate::Grants::interface().grant_all();
     let mut run = crate::ScriptRun::new(script, REPLAY_RUN, grants, true);
     let _ = run.submit_due(&registry, TickIndex(0));
@@ -1147,6 +1139,35 @@ fn a_replay_never_waits_for_a_wait_of_its_own_source() -> Outcome {
     assert_eq!(results.len(), 1, "{results:?}");
     assert_eq!(results[0].status, Status::Pending, "{:?}", results[0]);
     // It announces no other answer.
+    let envelope: serde_json::Value = serde_json::from_str(&results[0].envelope)?;
+    assert!(envelope.get("answer_follows").is_none(), "{envelope}");
+    run.end(&registry);
+    Ok(())
+}
+
+#[test]
+fn a_replay_never_waits_for_a_job_wait_of_its_own_source() -> Outcome {
+    let registry = registry()?;
+    // A job that never ends here: its runner is held.
+    let _runner = held_jobs(&registry);
+    let started = super::called_at_once(&registry, &mut interface(), "demo.run", "{}")?;
+    let job = started.job.ok_or("a job")?;
+    // A wait for that job: the gate leaves the wait on the source of the replay, which never
+    // serves it.
+    let script = crate::Script::parse(&format!(
+        r#"{SCRIPT_HEADER}
+{{"call":"{wait}","args":{{"id":"{job}","wait_ms":{EVENT_WAIT_MS}}},"track":0,"tick":0}}"#,
+        wait = crate::JOB_WAIT
+    ))?;
+    let grants = crate::Grants::interface().grant_all();
+    let mut run = crate::ScriptRun::new(script, REPLAY_RUN, grants, true);
+    let _ = run.submit_due(&registry, TickIndex(0));
+    // The wait is let go: its `pending` is the result of its line, and the replay ends.
+    assert!(run.is_done());
+    assert!(!run.answers_awaited());
+    let results = run.results();
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(results[0].status, Status::Pending, "{:?}", results[0]);
     let envelope: serde_json::Value = serde_json::from_str(&results[0].envelope)?;
     assert!(envelope.get("answer_follows").is_none(), "{envelope}");
     run.end(&registry);

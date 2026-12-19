@@ -429,12 +429,9 @@ fn value(value: i64) -> String {
     format!("{{\"value\":{value}}}")
 }
 
-/// The header of the scripts of these tests.
-const HEADER: &str = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}";
-
 /// A script of `lines`, after its header.
 fn script_of(lines: &[&str]) -> Outcome<Script> {
-    let mut text = HEADER.to_owned();
+    let mut text = SCRIPT_HEADER.to_owned();
     for line in lines {
         text.push('\n');
         text.push_str(line);
@@ -1177,7 +1174,8 @@ fn an_exported_session_replays_each_call_once() -> Outcome {
     let mut source = interface();
     // A replay of a script of its own, then a job whose end is applied (it adds: applied twice,
     // it shows), and a call gone on as a job at a boundary.
-    let inner = format!("{HEADER}\n{{\"call\":\"demo.set\",\"args\":{{\"value\":2}},\"track\":0}}");
+    let inner =
+        format!("{SCRIPT_HEADER}\n{{\"call\":\"demo.set\",\"args\":{{\"value\":2}},\"track\":0}}");
     let args = serde_json::json!({"script": inner}).to_string();
     let nested = session.start(&mut source, CallRequest::json("script.run", &args))?;
     // Its answers go to its inbox as the outbound queue is read.
@@ -1313,7 +1311,7 @@ fn a_prepared_command_whose_job_cannot_start_is_recorded_as_a_call_then_its_end(
 fn a_replay_gives_a_later_line_while_a_job_runs() -> Outcome {
     let mut session = Session::new()?;
     let script = format!(
-        "{HEADER}\n{{\"call\":\"gi.check\",\"args\":{{\"value\":1}},\"track\":0,\"tick\":0}}\n{{\"call\":\"demo.set\",\"args\":{{\"value\":3}},\"track\":0,\"tick\":2}}"
+        "{SCRIPT_HEADER}\n{{\"call\":\"gi.check\",\"args\":{{\"value\":1}},\"track\":0,\"tick\":0}}\n{{\"call\":\"demo.set\",\"args\":{{\"value\":3}},\"track\":0,\"tick\":2}}"
     );
     let replay = run_script(&session, &script, "recorded")?;
     // The job of the first line never runs: the second line is given at its step all the same.
@@ -1329,7 +1327,7 @@ fn a_replay_gives_a_later_line_while_a_job_runs() -> Outcome {
 #[test]
 fn a_replay_ended_stops_the_jobs_of_the_answers_it_did_not_read() -> Outcome {
     let mut session = Session::new()?;
-    let script = format!("{HEADER}\n{{\"call\":\"gi.import\",\"args\":{{}},\"track\":0}}");
+    let script = format!("{SCRIPT_HEADER}\n{{\"call\":\"gi.import\",\"args\":{{}},\"track\":0}}");
     // Its `pending` in the inbox, unread, when the replay ends.
     let replay = run_script(&session, &script, "asap")?;
     step_only(&session, replay);
@@ -1360,7 +1358,7 @@ fn a_replay_ended_stops_the_jobs_of_the_answers_it_did_not_read() -> Outcome {
 fn an_end_collected_late_is_dated_by_the_step_it_is_read_at() -> Outcome {
     let mut session = Session::new()?;
     let script = format!(
-        "{HEADER}\n{{\"call\":\"gi.generate\",\"args\":{{\"value\":5}},\"track\":0,\"tick\":0}}\n{{\"job_end\":{{\"of\":2,\"at\":3}}}}"
+        "{SCRIPT_HEADER}\n{{\"call\":\"gi.generate\",\"args\":{{\"value\":5}},\"track\":0,\"tick\":0}}\n{{\"job_end\":{{\"of\":2,\"at\":3}}}}"
     );
     let replay = run_script(&session, &script, "recorded")?;
     step_only(&session, replay);
@@ -1874,7 +1872,7 @@ mod federated {
             .set_grants(crate::endpoint::Grants::interface().under_confirmation(Effect::Persist));
         let mut replay = |command: &str| -> Outcome<Box<Envelope>> {
             let line = format!(
-                "{HEADER}\n{{\"call\":\"{command}\",\"args\":{{}},\"track\":0,\"provider\":\"dev\"}}"
+                "{SCRIPT_HEADER}\n{{\"call\":\"{command}\",\"args\":{{}},\"track\":0,\"provider\":\"dev\"}}"
             );
             let args = serde_json::json!({"script": line}).to_string();
             called_at_once(&session.registry, &mut confirming, "script.run", &args)
