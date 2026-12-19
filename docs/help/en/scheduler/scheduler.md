@@ -211,9 +211,9 @@ yours) that panics stops the engine in order instead. With
 `task.panic.capture_backtrace` (on by default), the journal also has the stack where the
 panic happened, one line per record after the line of the panic: it is captured where the
 panic happens and written, its names resolved, at the engine's next service point where no
-image and no graph is running, never during the frame; a graph replaced in the meantime
-keeps it. To fail at the first panic — for a continuous integration — set
-`task.panic.on_system = "stop"`.
+image is running, never during the frame; a graph that runs in the background does not delay
+it, and a graph replaced in the meantime keeps it. To fail at the first panic — for a
+continuous integration — set `task.panic.on_system = "stop"`.
 
 A step of a background job that panics does not stop its worker either: the job ends in
 failure and its step is never run again — its handle reads `Failed` with the code

@@ -29,7 +29,7 @@ use t3dd_collections::name_head;
 
 use crate::diagnostics::{Signal, panic_kind_parts, version_bits, wide, word_node};
 use crate::graph::SuspendedSystem;
-use crate::participant::{Scheduler, ThrottleReading, put_cell};
+use crate::participant::{Scheduler, Shared, ThrottleReading, put_cell};
 use crate::priming::PrimingEnd;
 
 /// The words of `task.system_resumed` for `system`.
@@ -223,14 +223,12 @@ impl TaskEvents {
     /// emitted.
     pub fn observe(&mut self, registry: &Registry, scheduler: &Scheduler) -> u32 {
         let shared = &scheduler.shared;
-        // The stacks are resolved only where no image and no run of a graph is in flight: the
-        // standard library takes for it the lock its capture takes, and a worker that panics
-        // never waits behind it (amendment 25 point 15). Seen only once every one is written.
+        // The stacks are resolved only where no image and no run of a frame band is in flight:
+        // the standard library takes for it the lock its capture takes. A run of the background
+        // does not delay them: a worker of service that panics meanwhile waits for one stack at
+        // most (amendment 25 point 15). Seen only once every one is written.
         let kept = shared.signals.stacks_kept();
-        if kept != self.stacks_seen
-            && !shared.frame_in_flight()
-            && !shared.graphs.any_run_in_flight()
-            && write_panic_stacks(scheduler)
+        if kept != self.stacks_seen && write_panic_stacks(scheduler, || stacks_may_resolve(shared))
         {
             self.stacks_seen = kept;
         }
@@ -324,46 +322,67 @@ fn priming_words(
     }
 }
 
+/// Whether the pump may resolve one more stack now: no image nor run of a frame band in flight,
+/// and no thread inside the hook of panics, which takes the same lock.
+fn stacks_may_resolve(shared: &Shared) -> bool {
+    !shared.frame_in_flight() && !crate::diagnostics::panic_in_the_hook()
+}
+
 /// Writes to the journal the stacks of panics the nodes keep, and lets them go: each line of
 /// a stack a record, after the line of its panic. The symbols are resolved here, at the
 /// service point, off the frame; only when a stack was kept since the last call.
-/// Whether every stack kept was read: a body an installation held, or the stacks of the workers
-/// another pump writes now, are read at the next call.
-fn write_panic_stacks(scheduler: &Scheduler) -> bool {
-    // The stacks of the panics the frontier of a worker caught; their list given back empty,
-    // its room kept. Out with another pump, it may hold a stack kept since that pump took it:
-    // this call has not read them all.
+/// `may_resolve` is asked before each stack, one resolution and one take of the lock of the
+/// standard library each: once it refuses, the stacks left stay where they are kept.
+/// Whether every stack kept was written: a body an installation held, or the stacks left, are
+/// read at the next call.
+fn write_panic_stacks(scheduler: &Scheduler, mut may_resolve: impl FnMut() -> bool) -> bool {
+    // The stacks of the panics the frontier of a worker caught; no more than there are now, so
+    // that workers that panic without end never keep the pump.
     let signals = &scheduler.shared.signals;
-    let taken = signals.take_worker_stacks();
-    let workers_read = taken.is_some();
-    if let Some(taken) = taken {
-        for kept in &taken {
-            for line in kept.stack.to_string().lines() {
-                t3dd_journal::journal!(
-                    error,
-                    crate::CHANNEL,
-                    "the stack of the panic caught by the worker {} of the family {}: {}",
-                    kept.place,
-                    crate::diagnostics::family_name(kept.family),
-                    line
-                );
-            }
+    for _ in 0..signals.worker_stacks_left() {
+        if !may_resolve() {
+            return false;
         }
-        signals.give_back_worker_stacks(taken);
+        let Some(kept) = signals.take_worker_stack() else {
+            break;
+        };
+        for line in kept.stack.to_string().lines() {
+            t3dd_journal::journal!(
+                error,
+                crate::CHANNEL,
+                "the stack of the panic caught by the worker {} of the family {}: {}",
+                kept.place,
+                crate::diagnostics::family_name(kept.family),
+                line
+            );
+        }
     }
     let graphs = &scheduler.shared.graphs;
     // The stacks of the bodies replaced since, kept by the table.
-    for kept in graphs.take_kept_stacks() {
+    for _ in 0..graphs.kept_stacks_left() {
+        if !may_resolve() {
+            return false;
+        }
+        let Some(kept) = graphs.take_kept_stack() else {
+            break;
+        };
         write_stack(kept.node, &kept.stack);
     }
+    let mut refused = false;
     let bodies_read = graphs.each_body(|_, _, body| {
         for (spec, state) in body.nodes.iter().zip(body.state.iter()) {
-            if let Some(stack) = put_cell(&state.stack, None) {
+            // A cell held is being written by a node that panics, which counts its stack after.
+            let keeps = state.stack.try_borrow().is_ok_and(|stack| stack.is_some());
+            if refused || !keeps {
+                continue;
+            }
+            refused = !may_resolve();
+            if !refused && let Some(stack) = put_cell(&state.stack, None) {
                 write_stack(spec.name, &stack);
             }
         }
     });
-    workers_read && bodies_read
+    bodies_read && !refused
 }
 
 /// Writes `stack`, of the panic of `node`, one line per record, its symbols resolved here.
@@ -584,8 +603,8 @@ mod tests {
         StateTopic, WORKER_PANIC_COUNT, WORKER_PANIC_HEAD, WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE,
         state_words,
     };
-    use crate::diagnostics::{HostWake, PanicSource, Signal};
-    use crate::participant::{Family, Scheduler, TaskError};
+    use crate::diagnostics::{HostWake, PanicInTheHook, PanicSource, Signal, WorkerStack};
+    use crate::participant::{Family, Scheduler, TaskError, until};
     use crate::test_support::start_without_workers;
     use crate::threads::NativeThreads;
     use t3dd_collections::name_head;
@@ -832,20 +851,49 @@ mod tests {
         Ok(())
     }
 
-    /// The stacks of the workers out with another pump that writes them: this pump has not read
-    /// them all, and says so — a stack kept since the other took the list is never counted
-    /// written before it is.
+    /// Two stacks wait: the pump asks before each, writes one per answer, and leaves the other
+    /// in its place once refused — one resolution at most between two looks —; the next call
+    /// writes it.
     #[test]
-    fn stacks_out_with_another_pump_are_not_all_read() -> Result<(), TaskError> {
+    fn the_pump_asks_before_each_stack() -> Result<(), TaskError> {
         let topology = CpuTopology::given_one_level(TEST_CORES)?;
         let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
         let signals = &scheduler.shared.signals;
-        let Some(out) = signals.take_worker_stacks() else {
-            panic!("the list of the stacks of the workers is in its place");
-        };
-        assert!(!super::write_panic_stacks(&scheduler));
-        signals.give_back_worker_stacks(out);
-        assert!(super::write_panic_stacks(&scheduler));
+        for place in 0..2 {
+            signals.keep_worker_stack(WorkerStack {
+                place,
+                family: Some(Family::Service),
+                stack: std::backtrace::Backtrace::force_capture(),
+            });
+        }
+        let mut asked = 0;
+        assert!(!super::write_panic_stacks(&scheduler, || {
+            asked += 1;
+            asked == 1
+        }));
+        assert_eq!(asked, 2);
+        assert_eq!(signals.worker_stacks_left(), 1, "one stack per answer");
+        assert!(super::write_panic_stacks(&scheduler, || true));
+        assert_eq!(signals.worker_stacks_left(), 0);
+        Ok(())
+    }
+
+    /// A thread inside the hook of panics goes before the next stack of the pump; an image in
+    /// flight holds them all.
+    #[test]
+    fn a_panic_or_an_image_holds_the_next_stack() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
+        let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
+        let may = || super::stacks_may_resolve(&scheduler.shared);
+        let panicking = PanicInTheHook::enter();
+        assert!(!may(), "a stack resolved before the panic that waits");
+        drop(panicking);
+        // Other tests of the program may panic at this moment.
+        assert!(until(may));
+        scheduler.open_frame_run();
+        assert!(!may(), "a stack resolved while an image runs");
+        scheduler.close_frame_run();
+        assert!(until(may));
         Ok(())
     }
 }

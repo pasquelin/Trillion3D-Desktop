@@ -10,6 +10,7 @@
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::backtrace::Backtrace;
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use atomic_refcell::AtomicRefCell;
@@ -384,7 +385,7 @@ pub(crate) struct GraphRuntime {
     retired: BoundedQueue<Retired>,
     /// The stacks of the bodies replaced or given back, not written yet: written to by an
     /// installation and read by the pump, both off the frame.
-    kept_stacks: Mutex<Vec<KeptStack>>,
+    kept_stacks: Mutex<VecDeque<KeptStack>>,
     /// The places of `retired` taken: reserved before a body is replaced, given back when it
     /// is freed — so that a body retired always finds its place, and the task of retirement,
     /// which takes one out and may put it back, always finds room.
@@ -460,7 +461,7 @@ impl GraphRuntime {
                 .map(|_| CacheAligned(AtomicU64::new(0)))
                 .collect(),
             retired: BoundedQueue::new(retired),
-            kept_stacks: Mutex::new(Vec::new()),
+            kept_stacks: Mutex::new(VecDeque::new()),
             retired_taken: AtomicU32::new(0),
             retire_posted: AtomicBool::new(false),
             kept_inbox: (0..places * Band::COUNT)
@@ -626,7 +627,7 @@ impl GraphRuntime {
             return Ok(None);
         };
         self.unkeep_bound(&old.bound);
-        self.keep_stacks(&old);
+        self.keep_stacks(shared, &old);
         if gives_back {
             // Given back, the slot keeps nothing of it: the body goes to the retired ones whole.
             self.retire(shared, old);
@@ -693,35 +694,35 @@ impl GraphRuntime {
         state.version.fetch_add(1, Ordering::AcqRel);
         if let Some(old) = old {
             self.unkeep_bound(&old.bound);
-            self.keep_stacks(&old);
+            self.keep_stacks(shared, &old);
             self.retire(shared, old);
         }
         Ok(())
     }
 
     /// Takes out of `old` the stacks of panics it holds and has not written, for the pump:
-    /// no run of it is in flight. Off the frame.
-    fn keep_stacks(&self, old: &GraphBody) {
+    /// no run of it is in flight. Each is counted again once moved: a pump that read the table
+    /// before the move, and the body after it, saw the stack in neither. Off the frame.
+    fn keep_stacks(&self, shared: &Shared, old: &GraphBody) {
         for (node, state) in old.nodes.iter().zip(old.state.iter()) {
             if let Some(stack) = put_cell(&state.stack, None) {
-                self.kept_stacks.locked().push(KeptStack {
+                self.kept_stacks.locked().push_back(KeptStack {
                     node: node.name,
                     stack,
                 });
+                shared.signals.stack_kept();
             }
         }
     }
 
-    /// The stacks taken out of the bodies replaced or given back, for the pump to write.
-    pub(crate) fn take_kept_stacks(&self) -> Vec<KeptStack> {
-        core::mem::take(&mut *self.kept_stacks.locked())
+    /// The stacks taken out of the bodies replaced or given back that wait for the pump.
+    pub(crate) fn kept_stacks_left(&self) -> usize {
+        self.kept_stacks.locked().len()
     }
 
-    /// Whether a run of a graph is in flight, of any band. Off the frame.
-    pub(crate) fn any_run_in_flight(&self) -> bool {
-        let mut busy = false;
-        self.each_slot(|_, state| busy |= state.run.busy.load(Ordering::Acquire));
-        busy
+    /// The oldest stack taken out of the bodies replaced or given back, for the pump to write.
+    pub(crate) fn take_kept_stack(&self) -> Option<KeptStack> {
+        self.kept_stacks.locked().pop_front()
     }
 
     /// Keeps the places of the inboxes the bound nodes of a body need: for each

@@ -2639,6 +2639,32 @@ mod tests {
         );
     }
 
+    /// A stack that leaves the body replaced for the table is counted again: a pump that read the
+    /// table before the move and the body after it comes back for it.
+    #[test]
+    fn a_stack_moved_to_the_table_is_counted_again() {
+        let panics = || {
+            NodeSpec::new(
+                "failing",
+                t3dd_base::test_support::TEST_MODULE,
+                NodeKind::Parallel(Box::new(AlwaysPanics)),
+            )
+        };
+        let (scheduler, mut me) = attached_alone(|config| config.graph.capture_backtrace = true);
+        let slot = crate::test_support::reserved_slot(&scheduler);
+        crate::test_support::installed(&scheduler, slot, GraphSpec::new("test", vec![panics()]));
+        let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
+            panic!("refused");
+        };
+        assert_eq!(pumped(&mut me, ticket), Some(RunOutcome::Done));
+        let shared = &scheduler.shared;
+        let seen = shared.signals.stacks_kept();
+        assert_eq!(shared.graphs.kept_stacks_left(), 0, "still in the body");
+        crate::test_support::installed(&scheduler, slot, GraphSpec::new("after", vec![panics()]));
+        assert_eq!(shared.graphs.kept_stacks_left(), 1);
+        assert!(shared.signals.stacks_kept() > seen, "a pump never sees it");
+    }
+
     /// What two systems that panic at once and the input of their run share.
     #[derive(Default)]
     struct Crossing {
