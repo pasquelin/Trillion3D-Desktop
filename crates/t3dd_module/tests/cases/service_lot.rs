@@ -68,6 +68,37 @@ fn module_work_advances_under_a_loaded_lot() -> Outcome {
     Ok(())
 }
 
+static STARTED_LOG: Log = Log::new();
+static STARTED_A: Witness = witness("started_a", &STARTED_LOG);
+static STARTED_B: Witness = witness("started_b", &STARTED_LOG);
+static STARTED_C: Witness = witness("started_c", &STARTED_LOG);
+static P_STARTED_A: PresentModule = present("started_a", &[], &STARTED_A);
+static P_STARTED_B: PresentModule = present("started_b", &[], &STARTED_B);
+static P_STARTED_C: PresentModule = present("started_c", &[], &STARTED_C);
+
+/// The first pass installs every module of the launch, though its budget is spent: a step played
+/// between two installations would run without the systems of the modules left. The passes after
+/// it keep to their share.
+#[test]
+fn the_first_pass_installs_the_whole_launch_past_its_share() -> Outcome {
+    let mut bench = Bench::prepared(&[&P_STARTED_A, &P_STARTED_B, &P_STARTED_C], true)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let first = serve_in(&mut bench.host, &mut ctx, SPENT_LOT);
+    assert_eq!(first.installed, 3, "{first:?}");
+    assert!(!first.unfinished, "{first:?}");
+    assert_eq!(
+        STARTED_LOG.of(Step::Install),
+        ["started_a", "started_b", "started_c"]
+    );
+    ask_off(&bench.host, &["started_a", "started_b"], 19)?;
+    let next = serve_in(&mut bench.host, &mut ctx, SPENT_LOT);
+    assert_eq!(next.stopped, 1, "{next:?}");
+    assert!(next.unfinished, "{next:?}");
+    assert_eq!(serve(&mut bench.host, &mut ctx).stopped, 1);
+    assert!(bench.close_idle(), "the host kept its board");
+    Ok(())
+}
+
 /// Fixed (structure): how long the clock of the test of the deadline runs before its lot, so
 /// that the lot began long before node S3 and its share, counted from the start of the lot,
 /// would be past: far more than the stops of three modules take on a loaded machine.

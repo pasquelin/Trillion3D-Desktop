@@ -87,7 +87,7 @@ pub struct FrameServiceSettings {
     /// end of its node S2 is measured against it, and a lot past it is counted.
     #[reflect(range(SERVICE_BUDGET_FRACTION_LEAST..=SERVICE_BUDGET_FRACTION_MOST), unit = "none")]
     #[setting(default = 4, machine = none,
-              origin = "to_measure: bench/frame-pipeline (frame.service.deferred_ticks); a lot of a quarter of the nominal step leaves three quarters to the step it delays: a track never takes more than a step of delay from one service, and its catching up absorbs it at the next lot",
+              origin = "to_measure: bench/frame-pipeline (frame.service.deferred_ticks); a lot of a quarter of the nominal step leaves three quarters to the step it delays: a track never takes more than a step of delay from one service, but the first, which installs the whole launch, and its catching up absorbs it at the next lot",
               scope = track, sources = "project", writer = author,
               takes_effect = next_boundary)]
     pub budget_fraction: u32,

@@ -62,7 +62,7 @@ use t3dd_ecs::{EcsError, FingerprintForm, World, system};
 use t3dd_frame::clock::SimClock;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
-    RunningModule,
+    RunningModule, ServiceContext, StartOutput,
 };
 
 use self::common::{
@@ -532,6 +532,55 @@ static GAME: PresentModule = PresentModule::new(
 /// the tests.
 static PRESENT: [&PresentModule; 3] = [&GAME, &REPLAY_ENTRY, &SERVED_ENTRY];
 
+/// Fixed (test): how long the slow module takes to install: many times the share of a lot of
+/// service at any rate of the steps, so that the share is past whatever the machine.
+const SLOW_INSTALL: Duration = Duration::from_millis(100);
+
+/// A module whose installation lasts `SLOW_INSTALL`: what a loaded machine makes of any other.
+struct SlowInstall;
+
+impl ModuleDefinition for SlowInstall {
+    t3dd_module::declares_nothing!();
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(Self))
+    }
+}
+
+impl PreparedModule for SlowInstall {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        std::thread::sleep(SLOW_INSTALL);
+        Ok(self)
+    }
+}
+
+impl RunningModule for SlowInstall {
+    t3dd_module::trims_nothing!();
+    t3dd_module::stops_nothing!();
+}
+
+/// The slow module.
+static SLOW_INSTALL_MODULE: SlowInstall = SlowInstall;
+
+/// Its entry, under a name that installs it first: the modules of a rank go by name.
+static SLOW_INSTALL_ENTRY: PresentModule = PresentModule::new(
+    ModuleName("a_slow_install"),
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &SLOW_INSTALL_MODULE,
+);
+
+/// The modules of the engine of the test, the slow one installed before the others.
+static PRESENT_AFTER_SLOW: [&PresentModule; 4] =
+    [&SLOW_INSTALL_ENTRY, &GAME, &REPLAY_ENTRY, &SERVED_ENTRY];
+
 /// A line of the script as a run answered it: its line, its status, the step it was applied at.
 type LineAnswer = (usize, Status, serde_json::Value);
 
@@ -563,6 +612,17 @@ fn replayed(mode: &str, prints: Prints, by_hand: Option<u64>) -> Replayed {
 /// pauses.
 fn replayed_script(
     text: &str,
+    run: (&str, Prints),
+    by_hand: Option<u64>,
+    rest: Duration,
+) -> Replayed {
+    replayed_among(&PRESENT, text, run, by_hand, rest)
+}
+
+/// `replayed_script`, the engine started with the modules `present`.
+fn replayed_among(
+    present: &'static [&'static PresentModule],
+    text: &str,
     (mode, prints): (&str, Prints),
     by_hand: Option<u64>,
     rest: Duration,
@@ -571,7 +631,7 @@ fn replayed_script(
     let clock = format!("{CLOCK_MODE}{mode}");
     let (engine, registry) = started(
         &folder,
-        &PRESENT,
+        present,
         &[
             &clock,
             SPAWN_PER_STEP,
@@ -629,6 +689,11 @@ fn replayed_script(
     if let Some(stopped) = drive.run.stopped() {
         panic!("{mode}: the replay stopped: {stopped}");
     }
+    assert_eq!(
+        (drive.first_step, drive.gaps.as_slice()),
+        (Some(0), [].as_slice()),
+        "{mode}: the systems of the modules see every step, from the first"
+    );
     // A run cut short to name a step ends before the last lines of the script.
     if matches!(prints, Prints::Interval) {
         assert!(
@@ -776,6 +841,26 @@ fn replay_is_exact_across_rates() {
             "the worlds differ at step {at} ({one} against {other}), equal at step {after}; \
              played again step by step, no step differs: the difference does not come back"
         ),
+    }
+}
+
+/// Fixed (test): the last step of the run with a slow module: a few lots of steps.
+const SLOW_INSTALL_LAST: u64 = 40;
+
+/// A module slow to install takes no step from the modules installed after it: no step plays
+/// until every module of the launch is installed (`004-point-de-service-et-publication.md`,
+/// §3.8), in both modes of the clock. The fingerprints are those of a run without it.
+#[test]
+fn a_module_slow_to_install_takes_no_step_from_the_others() {
+    let _alone = ENGINES.locked();
+    let prints = Prints::EachStepIn(0, SLOW_INSTALL_LAST);
+    let reference = replayed(FASTEST, prints, None);
+    for mode in [REALTIME, FASTEST] {
+        let run = (mode, prints);
+        let slow = replayed_among(&PRESENT_AFTER_SLOW, SCRIPT, run, None, Duration::ZERO);
+        if let Some((at, one, other)) = first_difference(&reference, &slow) {
+            panic!("{mode}: the worlds differ at step {at} ({one} against {other})");
+        }
     }
 }
 
@@ -1056,6 +1141,7 @@ fn lockstep_run(images: u64, workers: &str, seed: u64, more: &[&str]) -> Lockste
             .all(|line| line.status == Status::Done),
         "the main track was asked to pass to lockstep"
     );
+    assert_eq!(drive.first_step, Some(0), "its system saw the first step");
     assert!(drive.gaps.is_empty(), "no step skipped: {:?}", drive.gaps);
     drop(guard);
     let prints = reader

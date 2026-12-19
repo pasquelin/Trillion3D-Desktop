@@ -316,7 +316,7 @@ impl KeptBoxes {
 
 /// The bytes of the room of a key of request: any key holds there
 /// ([`crate::REQUEST_KEY_MAX_BYTES`]).
-fn key_room_bytes() -> usize {
+pub(crate) fn key_room_bytes() -> usize {
     usize::try_from(crate::gate::REQUEST_KEY_MAX_BYTES).unwrap_or(usize::MAX)
 }
 
