@@ -2158,15 +2158,58 @@ mod tests {
         let start = EXPAND
             .find("const NEVER_ALL_PROJECTS")
             .unwrap_or_else(|| panic!("the list of the derivation"));
-        let list = &EXPAND[start..];
-        let list = &list[..list.find("];").unwrap_or(list.len())];
-        // Each item is `("<beginning>", "<why>")`: the first text after each `(`.
-        let written: Vec<&str> = list
-            .split('(')
-            .skip(1)
-            .filter_map(|item| item.split('"').nth(1))
-            .collect();
-        assert_eq!(written, NEVER_ALL_PROJECTS);
+        assert_eq!(first_texts_of_items(&EXPAND[start..]), NEVER_ALL_PROJECTS);
+    }
+
+    /// The first string of each item `( … )` of the list `[ … ]` the constant `code` begins
+    /// with is given, after its `=` (its type holds brackets too): its strings (with their
+    /// escapes) and its line comments skipped, so that a bracket, a parenthesis or a `];`
+    /// written inside one is no part of the list.
+    fn first_texts_of_items(code: &str) -> Vec<String> {
+        let mut texts = Vec::new();
+        let mut depth = 0_usize;
+        let mut wanted = false;
+        let value = code.split_once('=').map_or("", |(_, value)| value);
+        let mut chars = value.chars().peekable();
+        while let Some(character) = chars.next() {
+            match character {
+                '/' if chars.peek() == Some(&'/') => {
+                    chars.by_ref().find(|&next| next == '\n');
+                }
+                '"' => {
+                    let mut text = String::new();
+                    while let Some(next) = chars.next() {
+                        match next {
+                            '\\' => text.extend(chars.next()),
+                            '"' => break,
+                            other => text.push(other),
+                        }
+                    }
+                    if wanted {
+                        texts.push(text);
+                        wanted = false;
+                    }
+                }
+                '[' | '(' => {
+                    depth += 1;
+                    wanted = character == '(' && depth == 2;
+                }
+                ']' | ')' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 && character == ']' {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        texts
+    }
+
+    #[test]
+    fn the_items_of_a_list_are_read_through_strings_and_comments() {
+        let code = "const X: &[(&str, &str)] = &[\n    // a (comment] with ];\n    (\"a.\", \"why (one]\"),\n    (\"b\\\"c.\", \"];\"),\n];\nconst Y: &[&str] = &[\"z\"];";
+        assert_eq!(first_texts_of_items(code), ["a.", "b\"c."]);
     }
 
     #[test]
