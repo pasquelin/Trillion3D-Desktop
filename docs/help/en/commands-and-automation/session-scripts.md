@@ -50,6 +50,23 @@ gives. An entry marked `job_end` is the end of a job, not a call.
 
 A script without a job is written exactly as before: older scripts read and write the same.
 
+## When each line plays
+
+- `tick` counts steps from the start of the replay: the step the main track plays next when
+  `script.run` starts.
+- At its recorded steps (the default timing), each line is dated at its step. A game action
+  (a command of play, such as a move of a player) waits on its track until that step, and
+  applies there.
+- The replay wakes one step before a line, so that the line reaches its track before its step
+  begins. A game action that still comes late follows `command.play.late_policy`: by default
+  it applies at the first step it can, and its answer says by how many steps (`late_by` in its
+  stamp).
+- A call that the engine holds until its end (`frame.step`, which plays steps of a paused
+  track) answers twice: first `pending`, then its end. The line of that call answers with the
+  **end**, as the line of a job does.
+- With `"timing":"asap"`, the lines carry no step: each one is given once the one before it
+  answered.
+
 ## How a replay treats jobs
 
 - The line of a job answers with the **end** of its job, not with its first `pending`
