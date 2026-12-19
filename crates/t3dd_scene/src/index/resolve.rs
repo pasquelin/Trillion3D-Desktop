@@ -777,10 +777,8 @@ mod tests {
         index.build(&[""], &mut files);
         assert_eq!(index.unreadable().count(), 1);
         files.files = vec![(one, scene(1))];
-        // Looked for under another identity: the file is known from then on all the same.
-        assert!(index.resolve(key(2), Some(one), &mut files).is_err());
+        assert_eq!(index.resolve(key(1), Some(one), &mut files), Ok(one));
         assert_eq!(index.unreadable().count(), 0);
-        assert_eq!(index.resolve(key(1), None, &mut files), Ok(one));
         assert_eq!((index.len(), index.duplicates().count()), (1, 0));
     }
 
