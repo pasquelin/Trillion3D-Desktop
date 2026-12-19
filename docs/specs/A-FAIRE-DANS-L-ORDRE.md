@@ -20,6 +20,7 @@
 
 Les relectures complètes notaient depuis le 2026-12-10 des « cas rares » sans les corriger (1 513). Une passe a relu le code de chacun : 436 bugs réels, listés par crate dans `.claude/bugs-a-corriger/` (hors de git). Règle du mainteneur : un bug vu passe en priorité, jamais de côté. Chaque lot corrige tous les bugs de sa liste, chacun avec un essai qui échoue sans la correction ; une fonction publique sans appelant qu'un module pourrait mal appeler devient privée, ou part si c'est du code mort. Jusqu'à 6 lots à la fois ; l'étape 1 reprend après.
 
+- [ ] `frame-rejeu-premiers-pas` — bug vu le 2026-12-19, prioritaire : sous forte charge, l'essai `replay_is_exact_across_rates` (mode `as_fast_as_possible`) n'a pas vu les pas 0 à 7 ; chercher la cause, dans l'essai ou dans le moteur, et la corriger (P1 cœur)
 - [ ] `reglages-bugs-vus` — `t3dd_settings` (38) et `t3dd_settings_macros` (5) ; liste : `.claude/bugs-a-corriger/crates_t3dd_settings.md`, `crates_t3dd_settings_macros.md`.
 - [ ] `taches-bugs-vus` — `t3dd_tasks` (18) ; liste : `.claude/bugs-a-corriger/crates_t3dd_tasks.md`.
 - [ ] `scene-bugs-vus` — `t3dd_scene` (47) ; liste : `.claude/bugs-a-corriger/crates_t3dd_scene.md`.
