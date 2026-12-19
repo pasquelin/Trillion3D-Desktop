@@ -2070,6 +2070,123 @@ static TICKING: PresentModule = PresentModule {
 /// The modules of a program of the tests whose module ticks.
 static TICKING_LIST: [&PresentModule; 1] = [&TICKING];
 
+/// Fixed (test): the most rests the test plays. A rest whose services break only a bound of
+/// time (`MEAN_LATE_MOST`, `ONE_LATE_MOST`, the services too few) while the conductor's own
+/// wakes explain their lateness (`TickRest::late_by_its_wakes`) is played again, up to this
+/// count: the machine held the conductor's thread off its cores. Any other broken rest fails
+/// at once.
+const TICK_RESTS_MOST: usize = 5;
+
+/// Fixed (test): the wakes over which the conductor measures the lateness of its own wakes
+/// (`frame.wait.precision_window`, a setting of the project), the least the setting takes:
+/// about one rest of `TICK_REST`, which holds one wake at a deadline per service, so that their
+/// 99th centile is the latest wake of the rest that closes, or of the end of the one before.
+const TICK_WAKE_WINDOW: u32 = 64;
+
+/// What one rest of the test that ticks counted: the services of the module and their
+/// lateness past the due each gave, on its clock, the waits of the conductor, its lots of
+/// service for nothing, whether the main track slept at the close, and the lateness of the
+/// conductor's own wakes at their 99th centile, as the conductor measures it on the clock of
+/// its wait.
+struct TickRest {
+    services: u64,
+    waits: u64,
+    idle: u64,
+    asleep: bool,
+    late_most: u64,
+    late_sum: u64,
+    wakes_late: u64,
+}
+
+impl TickRest {
+    /// Plays one rest of `TICK_REST` on the engine of `registry`, its module already served.
+    fn played(registry: &Registry) -> Result<Self, String> {
+        let ((opened, idle_before, _), ticks) = counts_after_a_service(registry)?;
+        TICK_LATE_MOST.store(0, Ordering::Relaxed);
+        TICK_LATE_SUM.store(0, Ordering::Relaxed);
+        std::thread::sleep(TICK_REST);
+        let ((closed, idle_after, asleep), last) = counts_after_a_service(registry)?;
+        let late_most = TICK_LATE_MOST.load(Ordering::Relaxed);
+        let late_sum = TICK_LATE_SUM.load(Ordering::Relaxed);
+        let wakes_late = conductor_count(registry, "wait_p99_ns")?;
+        Ok(Self {
+            services: u64::from(last - ticks),
+            waits: closed - opened,
+            idle: idle_after - idle_before,
+            asleep,
+            late_most,
+            late_sum,
+            wakes_late,
+        })
+    }
+
+    /// The mean lateness of the services, in nanoseconds.
+    fn mean(&self) -> u128 {
+        u128::from(self.late_sum) / u128::from(self.services.max(1))
+    }
+
+    /// What the rest counted, said.
+    fn said(&self) -> String {
+        format!(
+            "{} services, {} waits, {} idle lots, {} ns late at most, {} ns in the mean, the wakes of the conductor {} ns late at their 99th centile",
+            self.services,
+            self.waits,
+            self.idle,
+            self.late_most,
+            self.mean(),
+            self.wakes_late,
+        )
+    }
+
+    /// The first bound the rest breaks that no load of the machine explains: the main track
+    /// awake, the services too many, the waits too many, a lot of service for nothing.
+    fn broken_count_bound(&self) -> Option<&'static str> {
+        let most = TICK_REST.as_nanos() / TICK_EVERY.as_nanos() + 1;
+        if !self.asleep {
+            Some("the main track is awake")
+        } else if u128::from(self.services) > most {
+            Some("too many services")
+        } else if self.waits > 2 * self.services + 2 {
+            Some("too many waits")
+        } else if self.idle != 0 {
+            Some("lots of service for nothing")
+        } else {
+            None
+        }
+    }
+
+    /// The first bound of time the rest breaks, each bound widened by `slack_ns`: the services
+    /// too few, or late past `MEAN_LATE_MOST` in their mean or past `ONE_LATE_MOST` for one.
+    /// The test asks with no slack; a slack serves only `late_by_its_wakes`.
+    fn broken_time_bound(&self, slack_ns: u128) -> Option<&'static str> {
+        let mean_most = MEAN_LATE_MOST.as_nanos() + slack_ns;
+        let fewest = (TICK_REST.as_nanos() / (TICK_EVERY.as_nanos() + mean_most)).saturating_sub(1);
+        if u128::from(self.services) < fewest {
+            Some("too few services")
+        } else if self.mean() > mean_most {
+            Some("the services came late")
+        } else if u128::from(self.late_most) > ONE_LATE_MOST.as_nanos() + slack_ns {
+            Some("a service came late")
+        } else {
+            None
+        }
+    }
+
+    /// Whether the conductor's own wakes explain the lateness of the services: the rest served
+    /// the module at least once, and every bound of time holds once widened by the lateness of
+    /// the wakes at their 99th centile. The machine then held the conductor's thread off its
+    /// cores past the due. A lateness of the services past what the wakes explain (a due
+    /// missed, a service stopped) breaks a widened bound and fails at once. A clock of the wait
+    /// on another origin makes every service late by the gap, while the conductor reads its
+    /// wakes on the clock it waits on: they show only what the system adds to its sleeps.
+    fn late_by_its_wakes(&self) -> bool {
+        self.services > 0
+            && self
+                .broken_time_bound(u128::from(self.wakes_late))
+                .is_none()
+    }
+}
+
 /// A due at rest is served on time (`core.md` amendment 35 point 6): the main track asleep, the
 /// module that ticks served every `TICK_EVERY` after the end of its service, during a rest of
 /// `TICK_REST`: its services come between the counts the bounds name, late by `MEAN_LATE_MOST`
@@ -2078,12 +2195,23 @@ static TICKING_LIST: [&PresentModule; 1] = [&TICKING];
 /// wholly counted (`counts_after_a_service`). A clock of the wait whose origin differs
 /// from the host's makes the loop spin (the waits, and the services too many when the origin
 /// is ahead), or each service late (the mean, and the services too few).
+///
+/// Each bound holds within one rest, never relaxed. A loaded machine may hold the thread of
+/// the conductor off its cores past its due: the conductor then sees its own wakes late, and
+/// only a rest whose lateness they explain, if it breaks a bound of time only, is played again
+/// (`TICK_RESTS_MOST`). A clock of the wait on another origin makes every service late by the
+/// gap while the conductor sees its wakes late by less: it fails at the first rest whose wakes
+/// do not cover the gap. The window of the wakes may still hold wakes of the rest before, and
+/// a wait whose deadline already passed records no lateness, nor does a worker thread held
+/// off its cores: such a load fails the test, it never hides a fault of the engine.
 #[test]
 fn a_due_at_rest_is_served_on_time() {
     let _alone = alone();
-    let project = Project::new(None);
+    let project = Project::new(Some(&format!(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"frame.wait.precision_window\" = {TICK_WAKE_WINDOW}\n"
+    )));
     let (engine, lent) = started_with(builder(&project, &QUIET), &TICKING_LIST);
-    let (services, waits, idle, asleep, late, late_sum) = driven(engine, lent, |lent| {
+    driven(engine, lent, |lent| {
         wait_until(lent, "the main track falls asleep", main_track_asleep)?;
         // Taken, so that no static keeps the board of the engine once it stopped.
         if let Some(requester) = TICK_REQUESTER.locked().take() {
@@ -2092,42 +2220,30 @@ fn a_due_at_rest_is_served_on_time() {
         wait_until(lent, "the module is served", |_| {
             TICKS.load(Ordering::Relaxed) > 1
         })?;
-        let ((opened, idle_before, _), ticks) = counts_after_a_service(lent)?;
-        TICK_LATE_MOST.store(0, Ordering::Relaxed);
-        TICK_LATE_SUM.store(0, Ordering::Relaxed);
-        std::thread::sleep(TICK_REST);
-        let ((closed, idle_after, asleep), last) = counts_after_a_service(lent)?;
-        let services = u64::from(last - ticks);
-        Ok((
-            services,
-            closed - opened,
-            idle_after - idle_before,
-            asleep,
-            TICK_LATE_MOST.load(Ordering::Relaxed),
-            TICK_LATE_SUM.load(Ordering::Relaxed),
+        let mut held = Vec::new();
+        for _ in 0..TICK_RESTS_MOST {
+            let rest = TickRest::played(lent)?;
+            if let Some(broken) = rest.broken_count_bound() {
+                return Err(format!("{broken}: {}", rest.said()));
+            }
+            let Some(broken) = rest.broken_time_bound(0) else {
+                return Ok(());
+            };
+            let line = format!("{broken}: {}", rest.said());
+            if !rest.late_by_its_wakes() {
+                return Err(format!(
+                    "{line}; the rests played again before it: {}",
+                    held.join("; ")
+                ));
+            }
+            held.push(line);
+        }
+        Err(format!(
+            "the machine held the conductor off its cores in each of {TICK_RESTS_MOST} rests: {}",
+            held.join("; ")
         ))
     })
     .unwrap_or_else(|said| panic!("{said}"));
-    let mean = u128::from(late_sum) / u128::from(services.max(1));
-    let said = format!(
-        "{services} services, {waits} waits, {idle} idle lots, {late} ns late at most, {mean} ns in the mean"
-    );
-    let rest = TICK_REST.as_nanos();
-    let fewest = rest / (TICK_EVERY + MEAN_LATE_MOST).as_nanos() - 1;
-    let most = rest / TICK_EVERY.as_nanos() + 1;
-    assert!(asleep, "the main track sleeps: {said}");
-    assert!(u128::from(services) >= fewest, "too few services: {said}");
-    assert!(u128::from(services) <= most, "too many services: {said}");
-    assert!(
-        mean <= MEAN_LATE_MOST.as_nanos(),
-        "the services came late: {said}"
-    );
-    assert!(
-        u128::from(late) <= ONE_LATE_MOST.as_nanos(),
-        "a service came late: {said}"
-    );
-    assert!(waits <= 2 * services + 2, "too many waits: {said}");
-    assert_eq!(idle, 0, "lots of service for nothing: {said}");
 }
 
 /// The counts of the loop of `registry` (as `loop_counts` reads them) and the services of the
