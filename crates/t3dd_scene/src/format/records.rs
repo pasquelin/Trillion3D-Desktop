@@ -2177,6 +2177,7 @@ impl RecordReader {
                     .migrate_in_object(&mut object, desc.stable_name, desc.version);
             match migrated {
                 Ok(_) => {
+                    self.syntax.values.forget_saved();
                     self.object.migrated += 1;
                     block.route = Route::Direct(key, desc);
                     block.version = desc.version;

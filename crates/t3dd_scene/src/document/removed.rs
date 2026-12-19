@@ -203,8 +203,8 @@ impl Removed {
         let decl = types.decl(key)?;
         if let Some(index) = self.values.iter().position(|(known, _)| *known == key) {
             if let Some((_, column)) = self.values.get_mut(index) {
-                let held = column.desc();
-                if held.stable_name != decl.desc.stable_name || held.version != decl.desc.version {
+                // The key may name another type, or another build of it, since the last removal.
+                if !core::ptr::eq(column.desc(), decl.desc) {
                     *column = decl.detached();
                 }
             }
@@ -357,11 +357,7 @@ impl Document {
             return Ok(());
         }
         // Every text given back holds in the texts, checked once: none is refused half way.
-        self.texts_fit(
-            texts_of(replaced.kept())
-                .saturating_add(texts_of(replaced.unknown()))
-                .saturating_add(texts_of(replaced.comments())),
-        )?;
+        self.replaced_fits(replaced)?;
         let stored = |document: &mut Self, range| {
             document
                 .store_text(text_in(from, range))
@@ -382,6 +378,16 @@ impl Document {
         self.touch(at);
         self.compact_if_wasteful();
         Ok(())
+    }
+
+    /// Refuses (`TextsFull`) what `restore_component` would refuse for want of room: asked
+    /// before the change it follows, so that the two stand or fall together.
+    pub(crate) fn replaced_fits(&mut self, replaced: &Replaced) -> Result<(), DocumentError> {
+        self.texts_fit(
+            texts_of(replaced.kept())
+                .saturating_add(texts_of(replaced.unknown()))
+                .saturating_add(texts_of(replaced.comments())),
+        )
     }
 
     /// Takes off `slot` the blocks kept of the stable type name `type_name` (a type retired,

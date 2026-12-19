@@ -32,7 +32,7 @@ use t3dd_scene::compose::ResolveLimits;
 use t3dd_scene::document::{
     Document, DocumentKey, DocumentLimits, DocumentRead, DocumentReading, DocumentWriter,
 };
-use t3dd_scene::format::syntax::{Blocks, cut_blocks};
+use t3dd_scene::format::syntax::{Blocks, SceneText, cut_scene_text};
 use t3dd_scene::format::{ReadReport, RecordReader, codes as format_codes};
 use t3dd_scene::load::{
     IssueDocument, LoadAdmission, LoadJob, LoadReport, LoadRequest, ModulesNotHosted, estimate_peak,
@@ -1843,21 +1843,21 @@ fn idle_projection_allocates_nothing() -> Outcome {
 fn reading_in_pieces_gives_the_same_document() -> Outcome {
     let world = world_of(&[])?;
     let migrations = MigrationRegistry::new();
-    let text = format!("{ROOM}{}", crates(5));
-    let (whole, _) = open_document(&text, world.types(), &migrations)?;
+    let text = SceneText::from(format!("{ROOM}{}", crates(5)));
+    let (whole, _) = open_document(&text.text, world.types(), &migrations)?;
     let context = DocumentRead {
         types: world.types(),
         migrations: &migrations,
         limits: DocumentLimits::default(),
     };
     let mut blocks = Blocks::new();
-    cut_blocks(&text, &mut blocks);
+    cut_scene_text(&text, &mut blocks);
     let mut pieces = Document::new();
     let mut reading = DocumentReading::new();
     let mut reader = RecordReader::new();
     let mut report = ReadReport::new();
     let format = pieces.begin_reading(
-        (&text, &blocks),
+        (&text.text, &blocks),
         &mut reading,
         &context,
         (&mut reader, &mut report),
@@ -2005,8 +2005,11 @@ fn load_admitted(
     };
     let request = LoadRequest {
         track: TRACK,
-        text: text.to_owned(),
-        source_texts: sources.iter().map(|source| (*source).to_owned()).collect(),
+        text: SceneText::from(text.to_owned()),
+        source_texts: sources
+            .iter()
+            .map(|source| SceneText::from((*source).to_owned()))
+            .collect(),
         types: Arc::new(world.types().clone()),
         migrations: Arc::new(MigrationRegistry::new()),
         document_limits: DocumentLimits::default(),

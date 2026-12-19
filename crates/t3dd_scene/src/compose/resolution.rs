@@ -312,7 +312,42 @@ pub struct Resolution {
     pub(crate) steps: crate::document::StepCount,
 }
 
+/// How many decoded values and references a resolution holds: what a reading of overrides that
+/// fails goes back to.
+pub(crate) struct DecodedRoom {
+    /// The count of values of each column, by its type.
+    rows: Vec<u32>,
+    refs: usize,
+}
+
 impl Resolution {
+    /// The decoded values held now.
+    pub(crate) fn decoded_room(&self) -> DecodedRoom {
+        DecodedRoom {
+            rows: self
+                .values
+                .iter()
+                .map(|column| column.as_ref().map_or(0, |column| column.len()))
+                .collect(),
+            refs: self.value_refs.len(),
+        }
+    }
+
+    /// Forgets the values decoded since `before`, and the references they brought.
+    pub(crate) fn rewind_decoded(&mut self, before: &DecodedRoom) {
+        for (index, column) in self.values.iter_mut().enumerate() {
+            if let Some(column) = column {
+                column.truncate(before.rows.get(index).copied().unwrap_or(0));
+            }
+        }
+        for id in self
+            .value_refs
+            .drain(before.refs.min(self.value_refs.len())..)
+        {
+            self.value_ref_numbers.remove(&id);
+        }
+    }
+
     /// An empty resolution.
     pub fn new() -> Self {
         Self::default()

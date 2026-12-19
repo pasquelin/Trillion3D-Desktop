@@ -75,4 +75,6 @@ pub use snapshot::{Released, Renewed, SaveSnapshot, SnapshotRoom};
 pub(crate) use store::StepCount;
 pub use store::{Children, Document, DocumentKey, ObjectSlot};
 pub(crate) use store::{id_text, range_after};
+#[cfg(feature = "engine")]
+pub(crate) use write::ShardsWritten;
 pub use write::{DocumentWriter, DocumentWritten};

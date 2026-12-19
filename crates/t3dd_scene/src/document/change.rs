@@ -18,7 +18,7 @@ use t3dd_reflect::{
 };
 
 use crate::document::Document;
-use crate::document::compact::{WithTexts, each_text, moved};
+use crate::document::compact::{WithTexts, each_text, moved, texts_of};
 use crate::document::error::DocumentError;
 use crate::document::referrers::refer_in;
 use crate::document::scratch::copy_over;
@@ -233,7 +233,9 @@ impl Document {
     /// Names `slot` `name` (`None`: no name).
     pub fn set_name(&mut self, slot: ObjectSlot, name: Option<&str>) -> Result<(), DocumentError> {
         let at = self.writable(slot)?;
-        let range = self.store_text(name.unwrap_or_default())?;
+        let name_text = name.unwrap_or_default();
+        self.texts_fit(name_text.len())?;
+        let range = self.store_text(name_text)?;
         if let Some(record) = self.records.get_mut(at as usize) {
             if record.has(flag::NAMED) {
                 self.waste
@@ -267,6 +269,7 @@ impl Document {
             order,
             id,
         )?;
+        self.texts_fit(order.len())?;
         self.put_order(at, order)?;
         self.compact_if_wasteful();
         Ok(true)
@@ -287,6 +290,7 @@ impl Document {
         let place = self.anchor_for_move(at, parent_at, after)?;
         let id = self.sort_key(at).1;
         self.fits(place, order, id)?;
+        self.texts_fit(order.len())?;
         self.put_order(at, order)?;
         self.relink(at, parent_at, place.0);
         self.compact_if_wasteful();
@@ -1515,8 +1519,15 @@ impl Document {
         if !self.has_room(work.subtree.len()) {
             return Err(DocumentError::Ecs(EcsError::Full));
         }
-        // The keys of the copies of the sources hold in the texts, checked once.
-        self.texts_fit(work.spread_text.len())?;
+        // The keys of the copies of the sources hold in the texts, checked once, and so do the
+        // texts each copy shares, once it has its own: else no save could write them.
+        let shared: usize = work
+            .subtree
+            .iter()
+            .filter_map(|&at| self.records.get(at as usize))
+            .map(|record| self.texts_to_copy(record))
+            .sum();
+        self.texts_fit(work.spread_text.len().saturating_add(shared))?;
         empty_map(&mut work.new_ids);
         for &at in &work.subtree {
             let Some(record) = self.records.get(at as usize) else {
@@ -1604,6 +1615,22 @@ impl Document {
             }
         }
         Ok(())
+    }
+
+    /// The bytes of the texts a copy of `record` shares with it: its name, its order key, the
+    /// texts of its kept blocks, unknown fields and comments.
+    fn texts_to_copy(&self, record: &ObjectRecord) -> usize {
+        let named = if record.has(flag::NAMED) {
+            record.name.len as usize
+        } else {
+            0
+        };
+        let aux = self.aux_of(record).map_or(0, |aux| {
+            texts_of(slice(&self.kept, aux.kept))
+                + texts_of(slice(&self.unknown, aux.unknown))
+                + texts_of(slice(&self.comments, aux.comments))
+        });
+        named + record.order.len as usize + aux
     }
 
     /// Notes one more holder of each text the copy at `copy_at` shares, by its `marks`: its

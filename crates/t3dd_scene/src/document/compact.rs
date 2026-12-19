@@ -4,17 +4,20 @@
 //! again from the live objects as soon as it has dead room and its whole length passes the
 //! factor `scene.documents.compact_dead_factor` times its live room — by default, when its
 //! dead room passes its live room (the rule of a growing array, the other way round) —, the
-//! others left as they are; and, before each saving, each one that has dead room. A pass walks
+//! others left as they are; and, on demand (`Document::compact`), each one that has dead room,
+//! as the texts are before a change is refused for want of room. A pass walks
 //! the entries of its buffer — the rare buffers through the auxiliary records, each knowing its
 //! object — never every object for a buffer a few objects use. The memory follows the size of
 //! the document, not the count of its edits.
 //! Texts are shared between a copy and its source, so a buffer is rebuilt, never rewritten in
 //! place; the old one is kept for the next compaction.
 
+use std::sync::OnceLock;
+
 use crate::document::Document;
 use crate::document::store::{
-    CommentEntry, KeptEntry, NONE, ObjectAux, TextRange, UnknownEntry, Waste, flag, range_after,
-    slice, slice_mut, text_in,
+    CommentEntry, KeptEntry, NONE, ObjectAux, TextRange, UnknownEntry, Waste, empty_map, flag,
+    range_after, slice, slice_mut, text_in,
 };
 use crate::document::syntax_copy::copy_object;
 use crate::format::syntax::value::to_u32;
@@ -134,7 +137,7 @@ enum Due {
     /// its live room (`scene.documents.compact_dead_factor`; at 2, when the dead room passes
     /// the live room). A buffer stays at most this factor times its content.
     Wasteful(usize),
-    /// Before a saving: as soon as it has dead room.
+    /// On demand: as soon as it has dead room.
     Any,
 }
 
@@ -179,8 +182,8 @@ impl Document {
     /// Builds again every buffer of the document that has dead room: texts (and those a copy
     /// shares with its source), components, auxiliary records, kept blocks, unknown fields,
     /// comments, keys held by syntax, and the identities the values refer to. A buffer without
-    /// dead room is left as it is. The saving calls it before taking its snapshot. A reference
-    /// given by `reference_to` is valid until the next change of the document.
+    /// dead room is left as it is. A save needs no call of it: its snapshot copies the live
+    /// objects alone. A reference given by `reference_to` is valid until the next change of the document.
     pub fn compact(&mut self) {
         self.compact_due(Due::Any, self.waste.shared);
     }
@@ -391,16 +394,17 @@ impl Document {
             add(texts_of(core::slice::from_ref(&loose.block)));
         }
         for comment in &self.tail {
-            add(comment.len as usize);
+            add(comment.text.len as usize);
         }
         bytes
     }
 
     /// The texts of the live objects, of the blocks kept outside any object and of the end of
     /// the file. Each object has its own texts again.
-    fn compact_texts(&mut self) {
+    pub(crate) fn compact_texts(&mut self) {
         // Texts too many to be told apart stay shared, and their dead room with them: their
-        // offsets would pass 32 bits. Without a sharing, the texts only get shorter.
+        // offsets would pass 32 bits. `texts_fit` refuses the copies that would lead there.
+        // Without a sharing, the texts only get shorter.
         if self.waste.shared && range_after(0, self.texts_apart()).is_none() {
             return;
         }
@@ -459,14 +463,16 @@ impl Document {
         }
         for comment in tail.iter_mut() {
             turns += 1;
-            *comment = moved(old, *comment, &mut texts);
+            comment.text = moved(old, comment.text, &mut texts);
         }
         self.work.spare_texts = core::mem::replace(&mut self.texts, texts);
         self.waste.texts = 0;
         self.waste.shared = false;
-        self.waste.holders.clear();
-        // The holders of the keys of source of the objects removed go with their texts.
-        self.hold_source_keys();
+        self.waste.repeated = 0;
+        empty_map(&mut self.waste.holders);
+        // The holders of the keys of source of the objects removed go: the next search reads the
+        // keys again.
+        self.source_keys = OnceLock::new();
         self.steps_of(turns);
     }
 

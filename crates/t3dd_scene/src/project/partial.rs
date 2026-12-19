@@ -21,6 +21,7 @@ use t3dd_ecs::World;
 
 use crate::compose::ResolveLimits;
 use crate::document::{DocumentKey, DocumentLimits};
+use crate::format::syntax::SceneText;
 use crate::load::{LoadRequest, ModulesNotHosted};
 use crate::migrate::MigrationRegistry;
 use crate::project::error::ProjectionError;
@@ -102,7 +103,7 @@ pub(crate) fn snapshot(
         .ok_or(ProjectionError::WrongTrack)?;
     Ok(LoadRequest {
         track,
-        text: String::new(),
+        text: SceneText::default(),
         source_texts: Vec::new(),
         types: Arc::clone(&state.types),
         migrations: Arc::clone(&request.migrations),

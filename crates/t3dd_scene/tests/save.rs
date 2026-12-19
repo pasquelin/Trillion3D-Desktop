@@ -29,7 +29,7 @@ use t3dd_scene::document::{
     Document, DocumentKey, DocumentLimits, DocumentRead, DocumentWriter, InstanceLink,
     KeysReplaced, OverrideEdit, Removed, Replaced,
 };
-use t3dd_scene::format::syntax::{SourceTree, TreeWriter, shard_of};
+use t3dd_scene::format::syntax::{SceneText, SourceTree, TreeWriter, shard_of};
 use t3dd_scene::format::{ReadReport, RecordReader};
 use t3dd_scene::index::DocumentIndex;
 use t3dd_scene::migrate::MigrationRegistry;
@@ -956,7 +956,7 @@ fn a_header_changed_puts_the_text_together_without_shards() -> Outcome {
     let storage = MemoryStorage::new();
     let path = project_path("scenes/crates.scene.toml")?;
     let header = b"format = \"t3dd.scene.v1\"\nshards = 0\n";
-    let mut text = String::new();
+    let mut text = SceneText::default();
     let mut files = Vec::new();
     let joined = read_shards(
         &mut StorageCalls::immediate(&storage),
@@ -967,7 +967,7 @@ fn a_header_changed_puts_the_text_together_without_shards() -> Outcome {
         &mut files,
     )?;
     assert!(joined);
-    assert_eq!(text.as_bytes(), header);
+    assert_eq!(text.text.as_bytes(), header);
     assert!(files.is_empty());
     Ok(())
 }
@@ -1093,7 +1093,7 @@ fn a_document_in_shards_reads_back() -> Outcome {
     assert!(state.record(&mut saved, &mut document, &types).outcome?);
     let header_bytes = bytes_at(&storage, &header)?;
     assert_eq!(shard_count_in(&header_bytes), Some(shards));
-    let (mut text, mut files) = (String::new(), Vec::new());
+    let (mut text, mut files) = (SceneText::default(), Vec::new());
     let joined = read_shards(
         &mut StorageCalls::immediate(&storage),
         &header,
@@ -1105,7 +1105,7 @@ fn a_document_in_shards_reads_back() -> Outcome {
     assert!(joined);
     // Every file as known: hashed only, nothing put together.
     let known = files.clone();
-    let mut again = String::new();
+    let mut again = SceneText::default();
     let joined = read_shards(
         &mut StorageCalls::immediate(&storage),
         &header,
@@ -1115,8 +1115,8 @@ fn a_document_in_shards_reads_back() -> Outcome {
         &mut files,
     )?;
     assert!(!joined);
-    assert!(again.is_empty());
-    let read = open(&text, &types)?;
+    assert!(again.text.is_empty());
+    let read = open(&text.text, &types)?;
     assert_eq!(written(&read)?, written(&document)?);
     assert_eq!(
         files.iter().filter(|file| file.is_some()).count(),
@@ -3075,7 +3075,7 @@ fn a_document_opened_in_shards_writes_only_its_dirty_shard() -> Outcome {
     state.record(&mut saved, &mut document, &types).outcome?;
     // Opened again from its files.
     let header_bytes = bytes_at(&storage, &header)?;
-    let (mut text, mut files) = (String::new(), Vec::new());
+    let (mut text, mut files) = (SceneText::default(), Vec::new());
     read_shards(
         &mut StorageCalls::immediate(&storage),
         &header,
@@ -3084,7 +3084,7 @@ fn a_document_opened_in_shards_writes_only_its_dirty_shard() -> Outcome {
         &mut text,
         &mut files,
     )?;
-    let mut document = open(&text, &types)?;
+    let mut document = open(&text.text, &types)?;
     let stamp = FileStamp {
         path: header.clone(),
         hash: ContentHash::of(&header_bytes),

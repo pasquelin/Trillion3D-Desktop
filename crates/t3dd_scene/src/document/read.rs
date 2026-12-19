@@ -12,16 +12,18 @@ use t3dd_reflect::{Reflect, TypeDesc, ValueKind, is_text_key};
 
 use crate::document::error::{DocumentError, codes};
 use crate::document::store::{
-    AS_READ, CommentEntry, Document, KeptEntry, Link, LooseBlock, NONE, ObjectRecord, TextRange,
-    UnknownEntry, flag, id_text,
+    AS_READ, CommentEntry, Document, KeptEntry, Link, LooseBlock, NONE, ObjectRecord, TailComment,
+    TextRange, UnknownEntry, flag, id_text,
 };
 use crate::document::syntax_copy::{copy_comments, copy_object, copy_table, says_more};
 use crate::document::values::{Level, ValueReader};
 use crate::document::walk::each_held_handle;
 use crate::format::codes as format_codes;
 use crate::format::syntax::read::is_a_path;
-use crate::format::syntax::value::{ROOT, to_u32};
-use crate::format::syntax::{Blocks, DocumentFormat, SourceTree, TreeWriter};
+use crate::format::syntax::value::{ROOT, check_text_length, to_u32};
+use crate::format::syntax::{
+    Blocks, DocumentFormat, SceneText, SourceTree, TreeWriter, cut_scene_text,
+};
 use crate::format::{
     CommentPlace, ComponentWriter, EntityIds, KeptBlock, KeptReason, NoEntities, ObjectHead,
     ReadContext, ReadReport, RecordReader, RecordSink, Remarks, SceneError, SourceSpot,
@@ -137,6 +139,47 @@ impl Document {
         Ok(format)
     }
 
+    /// Reads `text` as `read` does, the files of its shards each alone: what one leaves open —
+    /// a text of several lines never closed — never reaches the next, and what it keeps outside
+    /// any object stays its own.
+    ///
+    /// # Errors
+    ///
+    /// Those of `read`.
+    pub fn read_scene_text(
+        &mut self,
+        text: &SceneText,
+        context: &DocumentRead<'_>,
+        reader: &mut RecordReader,
+        report: &mut ReadReport,
+    ) -> Result<DocumentFormat, SceneError> {
+        if text.shards.is_empty() {
+            return self.read(&text.text, context, reader, report);
+        }
+        check_text_length(text.text.len())?;
+        let mut blocks = Blocks::new();
+        cut_scene_text(text, &mut blocks);
+        let mut reading = DocumentReading::new();
+        let format = self.begin_reading(
+            (&text.text, &blocks),
+            &mut reading,
+            context,
+            (&mut *reader, &mut *report),
+        )?;
+        let of_one_file =
+            |a: &Range<usize>, b: &Range<usize>| text.shard_at(a.start) == text.shard_at(b.start);
+        for blocks in blocks.objects.chunk_by(of_one_file) {
+            self.read_blocks(
+                (text, blocks, format),
+                &mut reading,
+                context,
+                (&mut *reader, &mut *report),
+            )?;
+        }
+        self.finish_reading(&mut reading, context, report)?;
+        Ok(format)
+    }
+
     /// Begins a reading in pieces (docs/design/scene.md §3.12, amendment 27): the document
     /// emptied, then the header of `text`, cut into `blocks` (`format::syntax::cut_blocks`),
     /// read into it. The blocks of the objects follow by `read_blocks`, as many at a time as
@@ -167,8 +210,8 @@ impl Document {
         Ok(format)
     }
 
-    /// Reads the blocks `blocks` of `text`, a document of `format`, the next ones of the
-    /// reading begun by `begin_reading`. A block that cannot be read is kept whole and said.
+    /// Reads the blocks `blocks` of `text`, a document of `format`, all of one file, the next
+    /// ones of the reading begun by `begin_reading`. A block that cannot be read is kept whole and said.
     ///
     /// # Errors
     ///
@@ -176,14 +219,18 @@ impl Document {
     /// (`FileTooLarge`): the reading stops.
     pub fn read_blocks(
         &mut self,
-        (text, blocks, format): (&str, &[Range<usize>], DocumentFormat),
+        (text, blocks, format): (&SceneText, &[Range<usize>], DocumentFormat),
         reading: &mut DocumentReading,
         context: &DocumentRead<'_>,
         (reader, report): (&mut RecordReader, &mut ReadReport),
     ) -> Result<(), SceneError> {
         reader.keep_origins(context.limits.keep_origins);
+        reading.shard = blocks
+            .first()
+            .and_then(|block| text.shard_at(block.start))
+            .map_or(NONE, to_u32);
         self.with_builder(reading, context, |builder, read_context| {
-            reader.read_objects(text, blocks, format, read_context, builder, report)
+            reader.read_objects(&text.text, blocks, format, read_context, builder, report)
         })?;
         reading.texts_held()
     }
@@ -273,6 +320,8 @@ pub struct DocumentReading {
     started: (u32, u32, u32),
     /// The last object read: a block kept outside any object follows it.
     last_object: Option<StableId>,
+    /// The shard file being read; `NONE` for the file of the document.
+    shard: u32,
     /// The values a column refused, each with its record and where it started: kept as
     /// blocks once the references of the reading are known.
     refused: Vec<(u32, Box<dyn Reflect>, SourceSpot)>,
@@ -291,6 +340,7 @@ impl DocumentReading {
             spots: Vec::new(),
             started: (0, 0, 0),
             last_object: None,
+            shard: NONE,
             refused: Vec::new(),
             remarks: Remarks::new(),
             texts_full: false,
@@ -304,6 +354,7 @@ impl DocumentReading {
         self.spots.clear();
         self.started = (0, 0, 0);
         self.last_object = None;
+        self.shard = NONE;
         self.refused.clear();
         self.remarks.clear();
         self.texts_full = false;
@@ -476,8 +527,11 @@ impl RecordSink for Builder<'_> {
             }
         }
         for comment in tree.tail_comments() {
-            let range = stored(document, comment)?;
-            document.tail.push(range);
+            let text = stored(document, comment)?;
+            document.tail.push(TailComment {
+                text,
+                shard: self.reading.shard,
+            });
         }
         self.reading.last_object = Some(head.id);
         self.reading.open = at;
@@ -573,6 +627,7 @@ impl RecordSink for Builder<'_> {
                 block: entry,
                 after,
                 twin,
+                shard: self.reading.shard,
             });
         } else {
             document.kept.push(entry);

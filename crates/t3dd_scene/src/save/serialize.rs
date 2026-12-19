@@ -9,7 +9,7 @@ use t3dd_base::{AssetId, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
 use t3dd_collections::FastMap;
 use t3dd_reflect::{CellCoords, FieldDesc, TypeDesc, ValueKind, ValueVisitor, VariantDesc};
 
-use crate::document::{Document, DocumentLimits, DocumentWriter, DocumentWritten};
+use crate::document::{Document, DocumentLimits, DocumentWriter, DocumentWritten, ShardsWritten};
 use crate::format::syntax::{SourceTree, TreeWriter};
 use crate::save::error::SaveError;
 use crate::save::shards::ShardLayout;
@@ -109,21 +109,31 @@ impl SaveSerializer {
         let mut written = core::mem::take(&mut self.written);
         written.clear();
         written.extend(layout.written(dirty));
+        let shards = ShardsWritten {
+            count: layout.count,
+            records: &written,
+        };
         let refused = self.refuse_heavy_inline(document, limits, Some(&written));
         let tree = refused.and_then(|()| {
             self.writer.migrate_all(limits.migrate_all);
             self.writer
-                .write_tree_of(document, Some(&written), &mut self.tree)
+                .write_tree_of(document, Some(shards), &mut self.tree)
                 .map_err(SaveError::from)
         });
-        self.written = written;
-        tree?;
+        if let Err(error) = tree {
+            self.written = written;
+            return Err(error);
+        }
         self.text.clear();
         self.trees.write_head(&self.tree, &mut self.text);
         self.trees.write_end(&self.tree, &mut self.text);
         self.shards.resize_with(layout.count as usize, String::new);
         self.shards.iter_mut().for_each(String::clear);
-        self.trees.write_shards(&self.tree, &mut self.shards)?;
+        document.shard_texts((shards, dirty), true, &mut self.shards);
+        let laid_out = self.trees.write_shards(&self.tree, &mut self.shards);
+        document.shard_texts((shards, dirty), false, &mut self.shards);
+        self.written = written;
+        laid_out?;
         Ok((&self.text, &self.shards))
     }
 

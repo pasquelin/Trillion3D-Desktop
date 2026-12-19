@@ -142,11 +142,25 @@ pub(crate) struct ValueTree {
     /// The pairs of nodes a copy of a value walks, kept from one copy to the next.
     #[cfg(feature = "engine")]
     copies: Vec<(u32, u32)>,
-    /// The nodes and the count of comments before the steps of an object, given back when
-    /// one fails; kept from one to the next.
+    /// What the steps of an object changed, given back when one fails.
     #[cfg(feature = "engine")]
-    saved: (Vec<Node>, usize),
+    saved: SavedNodes,
     build: Build,
+}
+
+/// The tree before the steps of an object, as what they changed since: an object costs its own
+/// nodes, never those of the objects beside it. Its room is kept from one to the next.
+#[cfg(feature = "engine")]
+#[derive(Debug, Default)]
+struct SavedNodes {
+    /// Whether the changes are noted.
+    noting: bool,
+    /// The counts of nodes and of comments before.
+    nodes: usize,
+    comments: usize,
+    /// Each node of before about to change, as it was: the first note of a node is the one of
+    /// before.
+    changed: Vec<(u32, Node)>,
 }
 
 /// The state of the builder.
@@ -192,6 +206,7 @@ impl ValueTree {
         #[cfg(feature = "engine")]
         {
             self.aside_name_taken = false;
+            self.forget_saved();
         }
         self.nodes.push(Node::new(NodeKind::Table, (0, 0)));
         if let Some(root) = self.nodes.first_mut() {
@@ -214,7 +229,12 @@ impl ValueTree {
     }
 
     fn node_mut(&mut self, id: u32) -> Option<&mut Node> {
-        self.nodes.get_mut(id as usize)
+        let node = self.nodes.get_mut(id as usize)?;
+        #[cfg(feature = "engine")]
+        if self.saved.noting && (id as usize) < self.saved.nodes {
+            self.saved.changed.push((id, *node));
+        }
+        Some(node)
     }
 
     /// The kind of `id`; `Unset` for no node.
@@ -300,22 +320,37 @@ impl ValueTree {
     }
 
     /// Keeps the nodes as they are, before steps that may change any of them: `restore`
-    /// gives them back. The text only grows, so the ranges they hold stay valid.
+    /// gives them back, `forget_saved` lets the steps stand. The text only grows, so the ranges
+    /// they hold stay valid.
     #[cfg(feature = "engine")]
     pub(crate) fn save(&mut self) {
-        self.saved.0.clear();
-        self.saved.0.extend_from_slice(&self.nodes);
-        self.saved.1 = self.comments.len();
+        self.saved.changed.clear();
+        self.saved.nodes = self.nodes.len();
+        self.saved.comments = self.comments.len();
+        self.saved.noting = true;
+    }
+
+    /// Lets what changed since `save` stand.
+    #[cfg(feature = "engine")]
+    pub(crate) fn forget_saved(&mut self) {
+        self.saved.changed.clear();
+        self.saved.noting = false;
     }
 
     /// Gives back the nodes `save` kept: what the steps since changed, added or moved is
     /// undone.
     #[cfg(feature = "engine")]
     pub(crate) fn restore(&mut self) {
-        self.nodes.clear();
-        self.nodes.extend_from_slice(&self.saved.0);
-        self.comments.truncate(self.saved.1);
-        self.comment_inner.truncate(self.saved.1);
+        self.nodes.truncate(self.saved.nodes);
+        // The last change first: the oldest note of a node, the one of before, stays.
+        for (id, before) in self.saved.changed.drain(..).rev() {
+            if let Some(node) = self.nodes.get_mut(id as usize) {
+                *node = before;
+            }
+        }
+        self.saved.noting = false;
+        self.comments.truncate(self.saved.comments);
+        self.comment_inner.truncate(self.saved.comments);
         self.aside_name_taken = false;
     }
 

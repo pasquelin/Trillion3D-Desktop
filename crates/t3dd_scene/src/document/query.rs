@@ -150,7 +150,7 @@ impl Document {
     /// of the auxiliary records only when several objects hold that hash.
     pub fn find_source_key<'d>(&'d self, key: &'d str) -> impl Iterator<Item = ObjectSlot> + 'd {
         let (one, several): (Option<ObjectSlot>, &[ObjectAux]) =
-            match self.source_keys.get(&source_key_hash(key)) {
+            match self.source_key_holders().get(&source_key_hash(key)) {
                 Some(&KeyHolder::One(at)) => (self.slot_at(at), &[]),
                 Some(KeyHolder::Several) => (None, &self.aux),
                 None => (None, &[]),

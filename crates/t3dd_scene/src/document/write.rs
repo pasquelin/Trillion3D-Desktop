@@ -12,8 +12,8 @@ use t3dd_collections::FastMap;
 use crate::document::read::RECORD_KEYS;
 use crate::document::splice::splice_unknown;
 use crate::document::store::{
-    AS_READ, CommentEntry, Document, KeptEntry, NONE, ObjectRecord, UnknownEntry, flag, id_text,
-    slice, slot_of,
+    AS_READ, CommentEntry, Document, KeptEntry, LooseBlock, NONE, ObjectRecord, UnknownEntry, flag,
+    id_text, slice, slot_of,
 };
 use crate::document::syntax_copy::{
     copy_entry, copy_entry_comments, copy_object_comments, copy_table, shape_of,
@@ -21,7 +21,7 @@ use crate::document::syntax_copy::{
 use crate::document::values::{Level, ValueReader};
 use crate::format::syntax::tree::Table;
 use crate::format::syntax::value::to_u32;
-use crate::format::syntax::{SourceTree, TableKind, TreeWriter};
+use crate::format::syntax::{SourceTree, TableKind, TreeWriter, leaves_text_open, shard_of};
 use crate::format::{ComponentWriter, SceneError, WriteReport};
 
 /// What a writing of a document reports.
@@ -55,11 +55,111 @@ pub struct DocumentWriter {
     twins: FastMap<StableId, u32>,
     /// Whether each of these blocks is written, by its rank.
     loose_written: Vec<bool>,
+    /// Whether one of these blocks ends the file.
+    ends_file: bool,
     /// Writes every block at the version of the code (`scene.save.migrate = all`); otherwise,
     /// a migrated block of an object not touched since the reading as the file had it.
     migrate_all: bool,
     /// The stable names of the blocks of the object being written kept as the file had them.
     origin_names: Vec<&'static str>,
+}
+
+/// What a save in shards writes.
+#[derive(Clone, Copy)]
+pub(crate) struct ShardsWritten<'a> {
+    /// The count of shards.
+    pub(crate) count: u32,
+    /// Whether each record is written, by its place.
+    pub(crate) records: &'a [bool],
+}
+
+impl ShardsWritten<'_> {
+    /// Whether `shard`, kept from the reading, is one of these shards (`NONE` never is).
+    fn holds(self, shard: u32) -> bool {
+        shard < self.count
+    }
+}
+
+/// Where a block kept outside any object is written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoosePlace {
+    /// Among the objects, after the one it followed.
+    InTree,
+    /// After everything else in the file of the document: it leaves a text open.
+    EndOfFile,
+    /// In its shard file, whose objects the one it followed is not one of.
+    StartOfShard,
+    /// After everything else in its shard file: it leaves a text open.
+    EndOfShard,
+}
+
+impl Document {
+    /// Where the block `loose` is written, in one file or in `shards`.
+    fn place_of(&self, loose: &LooseBlock, shards: Option<ShardsWritten<'_>>) -> LoosePlace {
+        let open = leaves_text_open(self.text(loose.block.text));
+        let Some(shards) = shards.filter(|shards| shards.holds(loose.shard)) else {
+            return if open {
+                LoosePlace::EndOfFile
+            } else {
+                LoosePlace::InTree
+            };
+        };
+        if open {
+            return LoosePlace::EndOfShard;
+        }
+        let follows = loose.after.is_some_and(|after| {
+            self.index.contains_key(&after) && shard_of(after, shards.count) == loose.shard
+        });
+        if follows {
+            LoosePlace::InTree
+        } else {
+            LoosePlace::StartOfShard
+        }
+    }
+
+    /// Adds to the text of each shard file the save `shards` writes (`dirty`, by its rank) what
+    /// the tree of the objects does not hold: before its objects (`start`), the kept blocks that
+    /// come first in it; after them, its last comments, then the kept blocks that end it.
+    #[cfg(feature = "engine")]
+    pub(crate) fn shard_texts(
+        &self,
+        (shards, dirty): (ShardsWritten<'_>, &[bool]),
+        start: bool,
+        outs: &mut [String],
+    ) {
+        let place = if start {
+            LoosePlace::StartOfShard
+        } else {
+            LoosePlace::EndOfShard
+        };
+        let mut add = |shard: u32, text: &str, apart: bool| {
+            let shard = shard as usize;
+            if let (Some(true), Some(out)) = (dirty.get(shard), outs.get_mut(shard)) {
+                if apart && !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(text.trim_end_matches(['\n', '\r']));
+                out.push('\n');
+            }
+        };
+        if !start {
+            let mut last = NONE;
+            for comment in &self.tail {
+                // A blank line before the first comment of each file.
+                add(
+                    comment.shard,
+                    self.text(comment.text),
+                    comment.shard != last,
+                );
+                last = comment.shard;
+            }
+        }
+        for loose in &self.loose {
+            if self.place_of(loose, Some(shards)) == place {
+                add(loose.shard, self.text(loose.block.text), true);
+            }
+        }
+    }
 }
 
 impl DocumentWriter {
@@ -99,14 +199,17 @@ impl DocumentWriter {
         self.write_tree_of(document, None, out)
     }
 
-    /// Builds the syntax tree of `document` into `out`, emptied first: only the objects of the
-    /// records `only` marks, by their place, when given (those of the shards a save writes). A
-    /// block kept outside any object that followed one left out is left out with it, never
-    /// moved.
+    /// Builds the syntax tree of `document` into `out`, emptied first: for a save in shards
+    /// (`shards`), only the objects of the records it writes. A block kept outside any object
+    /// that followed one left out is left out with it, never moved; one the tree cannot put in
+    /// its shard file is left to `Document::shard_texts`.
+    ///
+    /// A kept block that leaves a text of several lines open ends its file: nothing written
+    /// after it can be read as that text.
     pub(crate) fn write_tree_of(
         &mut self,
         document: &Document,
-        only: Option<&[bool]>,
+        shards: Option<ShardsWritten<'_>>,
         out: &mut SourceTree,
     ) -> Result<DocumentWritten, SceneError> {
         out.clear();
@@ -119,11 +222,17 @@ impl DocumentWriter {
             copy_table(head, table, out);
         }
         // The blocks kept outside any object: before every object, or by the one they follow.
+        self.ends_file = false;
         self.loose.clear();
         self.loose_written.clear();
         self.twins.clear();
         for (rank, loose) in document.loose.iter().enumerate() {
-            self.loose_written.push(false);
+            let place = document.place_of(loose, shards);
+            self.loose_written.push(place != LoosePlace::InTree);
+            if place != LoosePlace::InTree {
+                self.ends_file |= place == LoosePlace::EndOfFile;
+                continue;
+            }
             match loose.after {
                 Some(after) => self.loose.push((after, loose.twin, to_u32(rank))),
                 None => {
@@ -140,7 +249,8 @@ impl DocumentWriter {
             if !record.has(flag::LIVE) {
                 continue;
             }
-            let left_out = only.is_some_and(|only| !only.get(at).copied().unwrap_or(true));
+            let left_out =
+                shards.is_some_and(|only| !only.records.get(at).copied().unwrap_or(true));
             if left_out {
                 self.loose_after(document, record, None);
             } else {
@@ -161,8 +271,17 @@ impl DocumentWriter {
         for comment in head.tail_comments() {
             out.store_comment(comment);
         }
-        for &comment in &document.tail {
-            out.store_comment(document.text(comment));
+        for comment in &document.tail {
+            if !shards.is_some_and(|shards| shards.holds(comment.shard)) {
+                out.store_comment(document.text(comment.text));
+            }
+        }
+        if self.ends_file {
+            for loose in &document.loose {
+                if document.place_of(loose, shards) == LoosePlace::EndOfFile {
+                    out.store_comment(document.text(loose.block.text));
+                }
+            }
         }
         out.tail = (first, to_u32(out.comments.len()));
         Ok(written)

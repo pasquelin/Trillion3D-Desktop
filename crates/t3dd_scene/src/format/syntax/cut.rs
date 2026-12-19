@@ -8,7 +8,8 @@
 //! can write by hand, opens no block (`Texts`). The delimiters of those texts are looked for by
 //! the same vectorised search, in the same walk forward; only a line that holds one is read byte
 //! by byte. A text that never ends hides nothing: the file is cut as if it were not there, so
-//! that its block alone is faulty.
+//! that its block alone is faulty. A document in shards is cut file by file (`SceneText`): a text
+//! left open in one never takes the objects of the next.
 
 use core::ops::Range;
 
@@ -41,14 +42,56 @@ impl Blocks {
     }
 }
 
-/// Cuts `text` into its header and its blocks, into `out` (its capacity kept).
+/// The text of a document, read from one file or put together from the files of its shards.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SceneText {
+    /// The text: that of the one file, or the header then each shard file, in their order.
+    pub text: String,
+    /// Where each shard file starts in `text`, by its rank — a shard without a file starts where
+    /// the next one does —; empty for a document of one file.
+    pub shards: Vec<usize>,
+}
+
+impl SceneText {
+    /// The shard file the byte at `offset` was read from; `None` in the header, or in a document
+    /// of one file.
+    pub fn shard_at(&self, offset: usize) -> Option<usize> {
+        self.shards
+            .partition_point(|&start| start <= offset)
+            .checked_sub(1)
+    }
+}
+
+impl From<String> for SceneText {
+    /// The text of one file.
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            shards: Vec::new(),
+        }
+    }
+}
+
+/// Cuts `text` into its header and its blocks, into `out` (its capacity kept), each file alone: a
+/// text or a comment never goes past the end of its file.
+pub fn cut_scene_text(text: &SceneText, out: &mut Blocks) {
+    cut_files(&text.text, &text.shards, out);
+}
+
+/// Cuts `text`, the text of one file, into its header and its blocks, into `out` (its capacity
+/// kept).
 pub fn cut_blocks(text: &str, out: &mut Blocks) {
+    cut_files(text, &[], out);
+}
+
+/// The cut of `text`, whose shard files start at `shards`.
+fn cut_files(text: &str, shards: &[usize], out: &mut Blocks) {
     let bytes = text.as_bytes();
     out.objects.clear();
     let (schema, header_start) = schema_line(bytes);
     out.schema = schema;
     // The starts first, each as an empty range; the ends once the next start is known.
-    each_block_start(bytes, header_start, |start| {
+    each_block_start((bytes, shards), header_start, |start| {
         out.objects.push(start..start);
         true
     });
@@ -67,7 +110,7 @@ pub fn cut_blocks(text: &str, out: &mut Blocks) {
 pub(crate) fn cut_header(bytes: &[u8]) -> usize {
     let (_, header_start) = schema_line(bytes);
     let mut end = bytes.len();
-    each_block_start(bytes, header_start, |start| {
+    each_block_start((bytes, &[]), header_start, |start| {
         end = start;
         false
     });
@@ -99,11 +142,22 @@ pub(crate) fn last_block_start(text: &str) -> usize {
         return last;
     }
     let mut last = header_start;
-    each_block_start(bytes, header_start, |start| {
+    each_block_start((bytes, &[]), header_start, |start| {
         last = start;
         true
     });
     last
+}
+
+/// Whether a text of several lines that `text`, the text of a block, opens never ends in it: what
+/// follows it in a file would be read as this text, up to its next delimiter.
+pub(crate) fn leaves_text_open(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut texts = Texts::new(bytes, 0);
+    while let Some(found) = texts.delimiter(texts.plain, bytes.len()) {
+        texts.plain = texts.after(found);
+    }
+    texts.basic_endless || texts.literal_endless
 }
 
 /// The schema directive of the text `bytes`, its line break excluded, when it has one; and where
@@ -122,8 +176,13 @@ fn schema_line(bytes: &[u8]) -> (Option<Range<usize>>, usize) {
 }
 
 /// Calls `each` with the start of each block of `bytes` after `header_start`, in order, while
-/// it answers `true`.
-fn each_block_start(bytes: &[u8], header_start: usize, mut each: impl FnMut(usize) -> bool) {
+/// it answers `true`. The shard files of `bytes` start at `shards`: the texts are followed in
+/// each alone.
+fn each_block_start(
+    (bytes, shards): (&[u8], &[usize]),
+    header_start: usize,
+    mut each: impl FnMut(usize) -> bool,
+) {
     if bytes
         .get(header_start..)
         .is_some_and(|rest| rest.starts_with(OBJECT_LINE))
@@ -132,9 +191,18 @@ fn each_block_start(bytes: &[u8], header_start: usize, mut each: impl FnMut(usiz
         return;
     }
     let finder = memmem::Finder::new(OBJECT_SEARCH);
-    let mut texts = Texts::new(bytes, header_start);
+    // The file being cut: its texts are looked for up to its end only.
+    let mut starts = shards.iter().copied();
+    let mut file_end = starts.next().unwrap_or(bytes.len());
+    let up_to = |end: usize| bytes.get(..end).unwrap_or(bytes);
+    let mut texts = Texts::new(up_to(file_end), header_start);
     for found in finder.find_iter(bytes.get(header_start..).unwrap_or_default()) {
         let line = header_start + found + 1;
+        while line >= file_end {
+            let start = file_end;
+            file_end = starts.next().unwrap_or(bytes.len());
+            texts = Texts::new(up_to(file_end), start);
+        }
         if line_ends_after_object(bytes, line)
             && !texts.hold(line)
             && !each(comments_above(bytes, line, texts.line_after_last()))

@@ -15,7 +15,9 @@ use t3dd_command::Revision;
 use t3dd_command::persist::{StorageCalls, StoragePath};
 
 use crate::document::Document;
-use crate::format::syntax::{SHARDS_KEY, SourceTree, SyntaxReader, cut_header, shard_of};
+use crate::format::syntax::{
+    SHARDS_KEY, SceneText, SourceTree, SyntaxReader, cut_header, shard_of,
+};
 use crate::save::error::SaveError;
 use crate::save::files::text_of;
 
@@ -96,7 +98,8 @@ pub(crate) fn shard_paths(
 /// What the module keeps of a shard since the last opening or save.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ShardStamp {
-    /// The hash of the identities of its objects, in the order of the records.
+    /// The hash of the identities of its objects, in the order of the records, then of the texts
+    /// it holds outside any object.
     pub members: ContentHash,
     /// The hash of its file as read or written last; `None` before the file exists.
     pub file: Option<ContentHash>,
@@ -153,6 +156,14 @@ impl ShardLayout {
                 shard
             })
             .collect();
+        // What a shard file holds outside any object is a part of it too: a change of it alone
+        // makes its shard dirty. Nothing is added for a shard that holds none.
+        for (shard, text) in document.texts_of_shards() {
+            if let Some(hasher) = hashers.get_mut(shard as usize) {
+                hasher.update(&t3dd_base::saturated_u32(text.len()).to_le_bytes());
+                hasher.update(text.as_bytes());
+            }
+        }
         Self {
             count,
             of_record,
@@ -208,8 +219,9 @@ impl ShardLayout {
     }
 }
 
-/// The text of a document in `count` shards beside its header `path`, as one file — the header
-/// `header`, then the objects of each shard file, in the order of the shards — into `text`, and
+/// The text of a document in `count` shards beside its header `path`, put together — the header
+/// `header`, then each shard file, in the order of the shards — into `text`, which keeps where
+/// each starts (a shard file is read alone: nothing left open in one reaches the next), and
 /// the hash of each shard file into `files` (`None` for a shard without a file); both emptied
 /// first. The files are first only hashed, while each is as `known` says (the hash of each
 /// shard file as read or written last, for a header unchanged; `None`, a header changed or
@@ -224,17 +236,18 @@ pub fn read_shards(
     path: &StoragePath,
     count: u32,
     (header, known): (&[u8], Option<&[Option<ContentHash>]>),
-    text: &mut String,
+    text: &mut SceneText,
     files: &mut Vec<Option<ContentHash>>,
 ) -> Result<bool, SaveError> {
-    text.clear();
+    text.text.clear();
+    text.shards.clear();
     files.clear();
     let mut paths = Vec::new();
     shard_paths(path, count, &mut paths)?;
     let header = (path, header);
     let mut joined = known.is_none();
     if joined {
-        append_file(text, header)?;
+        append_file(&mut text.text, header)?;
     }
     let known = known.unwrap_or_default();
     for (shard, at) in paths.iter().enumerate() {
@@ -275,10 +288,10 @@ fn join_from(
     storage: &mut StorageCalls<'_>,
     (paths, end): (&[StoragePath], usize),
     header: (&StoragePath, &[u8]),
-    text: &mut String,
+    text: &mut SceneText,
     files: &mut [Option<ContentHash>],
 ) -> Result<(), SaveError> {
-    append_file(text, header)?;
+    append_file(&mut text.text, header)?;
     for (at, file) in paths.iter().take(end).zip(files.iter_mut()) {
         let bytes = read_shard(storage, at)?;
         *file = bytes.as_deref().map(ContentHash::of);
@@ -293,17 +306,17 @@ fn append_file(text: &mut String, (path, bytes): (&StoragePath, &[u8])) -> Resul
     Ok(())
 }
 
-/// Adds the objects of the shard file `at`, on a line of their own.
+/// Adds the objects of the shard file `at`, on a line of their own, and where they start.
 fn append_shard(
-    text: &mut String,
+    text: &mut SceneText,
     at: &StoragePath,
     bytes: Option<&[u8]>,
 ) -> Result<(), SaveError> {
-    let Some(bytes) = bytes.filter(|bytes| !bytes.is_empty()) else {
-        return Ok(());
-    };
-    if !text.is_empty() && !text.ends_with('\n') {
+    let SceneText { text, shards } = text;
+    let bytes = bytes.unwrap_or_default();
+    if !bytes.is_empty() && !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
+    shards.push(text.len());
     append_file(text, (at, bytes))
 }

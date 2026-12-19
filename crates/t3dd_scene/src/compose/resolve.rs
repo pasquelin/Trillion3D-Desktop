@@ -613,9 +613,12 @@ impl Resolver {
         if !self.misses.is_empty() {
             out.decoded.reads += u64::try_from(self.misses.len()).unwrap_or(u64::MAX);
             let count = self.misses.len();
+            let before = out.decoded_room();
             if !self.read_misses(context, out, 0..count) && count > 1 {
                 // One text breaks the reading of all of them: each is read alone, so that only
-                // the one at fault is unreadable, and every one is kept, never read again.
+                // the one at fault is unreadable, and every one is kept, never read again. What
+                // the first reading decoded goes: no override would name it.
+                out.rewind_decoded(&before);
                 for rank in 0..count {
                     let Some(&at) = self.misses.get(rank) else {
                         continue;

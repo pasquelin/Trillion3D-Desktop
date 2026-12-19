@@ -185,6 +185,7 @@ impl Document {
         if self.index.contains_key(&new) {
             return Err(DocumentError::IdTaken(new));
         }
+        let twin = occurrence.checked_sub(1).ok_or(DocumentError::Stale)?;
         // One walk: how many hold `id`, the one named, and the first of the others.
         let (mut count, mut named, mut first) = (0_u32, None, None);
         for (at, record) in self.records.iter().enumerate() {
@@ -201,6 +202,16 @@ impl Document {
             return Err(DocumentError::Stale);
         };
         self.rename_record(at, new);
+        // The blocks kept outside any object follow the object they followed.
+        for block in &mut self.loose {
+            if block.after == Some(id) {
+                if block.twin == twin {
+                    (block.after, block.twin) = (Some(new), 0);
+                } else if block.twin > twin {
+                    block.twin -= 1;
+                }
+            }
+        }
         // The first of the others is the one the indexes name; one left alone is read only
         // no more.
         self.index_as_first(id, first);
@@ -225,13 +236,17 @@ impl Document {
         }
         // Every object of `id` read only again, in one walk; the first is the one the indexes
         // name.
-        let mut first = None;
+        let (mut first, mut met, mut twin) = (None, 0_u32, 0_u32);
         for rank in 0..self.records.len() {
             let Some(record) = self.records.get_mut(rank) else {
                 continue;
             };
             if record.has(flag::LIVE) && record.id == id {
                 first = first.or(Some(to_u32(rank)));
+                if to_u32(rank) == at {
+                    twin = met;
+                }
+                met += 1;
                 if !record.has(flag::DUPLICATE) {
                     record.flags |= flag::DUPLICATE;
                     self.touch(to_u32(rank));
@@ -240,6 +255,13 @@ impl Document {
         }
         if let Some(first) = first {
             self.index_as_first(id, first);
+        }
+        for block in &mut self.loose {
+            if block.after == Some(id) && block.twin >= twin {
+                block.twin += 1;
+            } else if block.after == Some(new) {
+                (block.after, block.twin) = (Some(id), twin);
+            }
         }
         Ok(())
     }

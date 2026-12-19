@@ -77,9 +77,10 @@ impl SaveSnapshot {
                 .with_texts(|range| moved(&document.texts, range, &mut copy.texts));
             copy.loose.push(block);
         }
-        for &comment in &document.tail {
-            let range = moved(&document.texts, comment, &mut copy.texts);
-            copy.tail.push(range);
+        for comment in &document.tail {
+            let mut comment = *comment;
+            comment.text = moved(&document.texts, comment.text, &mut copy.texts);
+            copy.tail.push(comment);
         }
         Self {
             revision: copy.revision(),

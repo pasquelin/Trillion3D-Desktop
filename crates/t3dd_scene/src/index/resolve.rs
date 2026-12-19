@@ -202,8 +202,8 @@ pub struct DocumentIndex {
     roots: Vec<String>,
     /// A path folded, being looked for.
     fold: String,
-    /// The identities looked for by a hint whose file does not carry them: not read again
-    /// until the next build.
+    /// The identities looked for by a hint whose file was read and does not carry them: not read
+    /// again until the next build. A file that could not be read is asked again.
     missed: FastSet<(StableId, String)>,
 }
 
@@ -343,7 +343,6 @@ impl DocumentIndex {
         let mut at = self.find(key, hint, files).ok_or(not_found)?;
         if !self.carries(at, key, files) {
             self.refresh(files);
-            // Each entry left was read just now.
             at = self.find(key, hint, files).ok_or(not_found)?;
         }
         self.path(at).ok_or(not_found)
@@ -361,15 +360,25 @@ impl DocumentIndex {
             && is_document_path(hint)
             && !self.missed.contains(&(key.0, hint.to_owned()))
         {
-            if self.key_of_file(files, hint) == Some(key) {
-                match self.indexed_as(hint) {
-                    // Recorded under another identity: the file was replaced since the build.
-                    Some(at) => self.retarget(at, key),
-                    None => self.add(hint, key),
+            match self.read_key(files, hint) {
+                Some(Ok(Some(found))) if found == key => {
+                    // Recorded under another identity: the file was replaced since the build. A
+                    // path of the same characters written otherwise is that file only when it
+                    // reads the same: some systems hold both.
+                    let held = self
+                        .indexed_as(hint)
+                        .filter(|&at| self.path(at) == Some(hint) || self.carries(at, key, files));
+                    match held {
+                        Some(at) => self.retarget(at, key),
+                        None => self.add(hint, key),
+                    }
                 }
-            } else {
                 // Not read again until the next build.
-                self.missed.insert((key.0, hint.to_owned()));
+                Some(Ok(_)) => {
+                    self.missed.insert((key.0, hint.to_owned()));
+                }
+                // Not read: another tool may be writing it.
+                Some(Err(_)) | None => {}
             }
         }
         let first = *self.by_key.get(&key.0)?;
@@ -408,13 +417,20 @@ impl DocumentIndex {
         let listed = to_u32(self.entries.len());
         for (_, (start, end)) in entries {
             let path = paths.get(start as usize..end as usize).unwrap_or_default();
-            // A path that folds as one the folders gave is that file, under a name a hint wrote
-            // otherwise: recorded again, it would be a duplicate of itself.
             let folded = self.first_folded(path);
-            if folded.is_none_or(|first| first >= listed)
-                && self.indexed_at(folded, path).is_none()
-                && let Some(key) = self.key_of_file(files, path)
-            {
+            if self.indexed_at(folded, path).is_some() {
+                continue;
+            }
+            let Some(key) = self.key_of_file(files, path) else {
+                continue;
+            };
+            // A path that folds as one the folders gave, of the same identity, is that file,
+            // under a name a hint wrote otherwise: recorded again, it would be a duplicate of
+            // itself. Of another identity, it is another file: recorded, the clash is said.
+            let is_listed = self
+                .with_clashes(folded)
+                .any(|at| at < listed && self.key_at(at) == Some(key));
+            if !is_listed {
                 self.add(path, key);
             }
         }
@@ -504,10 +520,19 @@ impl DocumentIndex {
 
     /// The identity the header of the file `path` carries, when it reads.
     fn key_of_file(&mut self, files: &mut dyn DocumentFiles, path: &str) -> Option<DocumentKey> {
-        if !files.read_head(path, &mut self.head) {
-            return None;
-        }
-        self.reader.key(&self.head).ok().flatten()
+        self.read_key(files, path)?.ok().flatten()
+    }
+
+    /// What the header of the file `path` says of its identity; `None` when the file cannot be
+    /// read.
+    fn read_key(
+        &mut self,
+        files: &mut dyn DocumentFiles,
+        path: &str,
+    ) -> Option<Result<Option<DocumentKey>, SceneError>> {
+        files
+            .read_head(path, &mut self.head)
+            .then(|| self.reader.key(&self.head))
     }
 
     fn path(&self, at: u32) -> Option<&str> {

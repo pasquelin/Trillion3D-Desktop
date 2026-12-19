@@ -17,7 +17,7 @@ use crate::document::compact::{WithTexts, moved, texts_of};
 use crate::document::error::DocumentError;
 use crate::document::head_edit::same_tables;
 use crate::document::removed::Removed;
-use crate::document::store::{Document, LooseBlock, ObjectSlot, TextRange, flag};
+use crate::document::store::{Document, LooseBlock, ObjectSlot, TailComment, flag};
 use crate::document::write::DocumentWriter;
 use crate::format::syntax::SourceTree;
 
@@ -84,7 +84,7 @@ impl RevertDiff {
 pub struct LooseReplaced {
     texts: String,
     loose: Vec<LooseBlock>,
-    tail: Vec<TextRange>,
+    tail: Vec<TailComment>,
 }
 
 impl LooseReplaced {
@@ -92,7 +92,7 @@ impl LooseReplaced {
     pub fn bytes(&self) -> usize {
         self.texts.capacity()
             + self.loose.capacity() * size_of::<LooseBlock>()
-            + self.tail.capacity() * size_of::<TextRange>()
+            + self.tail.capacity() * size_of::<TailComment>()
     }
 }
 
@@ -223,18 +223,16 @@ impl Document {
     fn same_loose(&self, file: &Document) -> bool {
         self.loose.len() == file.loose.len()
             && self.loose.iter().zip(&file.loose).all(|(ours, theirs)| {
-                ours.after == theirs.after
+                (ours.after, ours.twin, ours.shard) == (theirs.after, theirs.twin, theirs.shard)
                     && ours.block.reason == theirs.block.reason
                     && ours.block.version == theirs.block.version
                     && self.text(ours.block.type_name) == file.text(theirs.block.type_name)
                     && self.text(ours.block.text) == file.text(theirs.block.text)
             })
             && self.tail.len() == file.tail.len()
-            && self
-                .tail
-                .iter()
-                .zip(&file.tail)
-                .all(|(&ours, &theirs)| self.text(ours) == file.text(theirs))
+            && self.tail.iter().zip(&file.tail).all(|(ours, theirs)| {
+                ours.shard == theirs.shard && self.text(ours.text) == file.text(theirs.text)
+            })
     }
 
     /// Gives the document the blocks outside any object and the comments that end the file of
@@ -270,14 +268,14 @@ impl Document {
     /// not hold in those of the document.
     fn loose_from(
         &mut self,
-        (texts, loose, tail): (&str, &[LooseBlock], &[TextRange]),
+        (texts, loose, tail): (&str, &[LooseBlock], &[TailComment]),
         previous: &mut LooseReplaced,
     ) -> Result<(), DocumentError> {
         let blocks: usize = loose
             .iter()
             .map(|block| texts_of(core::slice::from_ref(&block.block)))
             .sum();
-        let comments: usize = tail.iter().map(|range| range.len as usize).sum();
+        let comments: usize = tail.iter().map(|comment| comment.text.len as usize).sum();
         self.texts_fit(blocks.saturating_add(comments))?;
         previous.texts.clear();
         previous.loose.clear();
@@ -305,19 +303,21 @@ impl Document {
 /// Appends the blocks `loose` and the comments `tail`, their texts in `texts`, to `to_loose`
 /// and `to_tail`, their texts copied to the end of `to_texts`.
 fn copy_loose(
-    (texts, loose, tail): (&str, &[LooseBlock], &[TextRange]),
-    (to_texts, to_loose, to_tail): (&mut String, &mut Vec<LooseBlock>, &mut Vec<TextRange>),
+    (texts, loose, tail): (&str, &[LooseBlock], &[TailComment]),
+    (to_texts, to_loose, to_tail): (&mut String, &mut Vec<LooseBlock>, &mut Vec<TailComment>),
 ) {
     for block in loose {
         to_loose.push(LooseBlock {
             block: block
                 .block
                 .with_texts(|range| moved(texts, range, to_texts)),
-            after: block.after,
-            twin: block.twin,
+            ..*block
         });
     }
-    for &comment in tail {
-        to_tail.push(moved(texts, comment, to_texts));
+    for comment in tail {
+        to_tail.push(TailComment {
+            text: moved(texts, comment.text, to_texts),
+            ..*comment
+        });
     }
 }
