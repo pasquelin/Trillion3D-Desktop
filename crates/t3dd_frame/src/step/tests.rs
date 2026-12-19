@@ -651,6 +651,135 @@ fn boundary_steps_cut_by_the_budget_allocate_nothing() -> Outcome {
     Ok(())
 }
 
+/// The modules a registry of the commands of the tally and of `frame.*` knows.
+static CONTROL_DIRECTORY: &[t3dd_base::KnownModule] = &[
+    t3dd_base::KnownModule {
+        name: ModuleName("tally"),
+        extra_domains: &[],
+        hosts: t3dd_base::HostSet::ALL,
+    },
+    t3dd_base::KnownModule {
+        name: ModuleName("frame"),
+        extra_domains: &[],
+        hosts: t3dd_base::HostSet::ALL,
+    },
+];
+
+/// Fixed (test): the lots without a step of `held_steps_allocate_nothing`, each giving the end
+/// of the `frame.step` held by the lot before and holding the next.
+const HELD_STEP_LOTS: u32 = 6;
+
+/// Node 1 of a lot without a step, as the conductor launches one for the end of a
+/// `frame.step`, allocates nothing: the end of the call held by the lot before goes out
+/// (`TrackCommands::answer_held`), and the next `frame.step` is held, handed over to a spare
+/// envelope the gate made off the frame. The conductor's part — the order taken, the end
+/// posted — is played by the test, off the count.
+#[test]
+fn held_steps_allocate_nothing() -> Outcome {
+    use crate::commands::{ControlFinish, ControlState, ControlView, MemberSteps, stepped};
+    let registry = Arc::new(commands::commands_on(
+        None,
+        CONTROL_DIRECTORY,
+        &[&tally::calls::SET, &crate::commands::FRAME_SET],
+    ));
+    let template =
+        StepTemplate::ordinary().with_commands(Arc::clone(&registry), tally::TALLY_READER);
+    let mut world = tally_world()?;
+    let mut test = scheduler()?;
+    let compiled = template
+        .assemble(&StepTarget::of(&world), &[])?
+        .compile(&test.0, None)?;
+    let bound = compiled
+        .bind(&mut world)
+        .map_err(|refused| refused.error.to_string())?;
+    let source = core::cell::RefCell::new(CallSource::interface(9));
+    // The track is paused at this step, which no lot opens.
+    let at = TickIndex(0);
+    let before = |lot: &mut TrackLot, round: u32| -> Outcome {
+        arm(lot, at, 0);
+        if round == 0 {
+            let (track, rate) = (lot.track(), lot.plan.anchor.rate);
+            lot.boundary.open(track, &mut lot.world, rate)?;
+        }
+        lot.control.set_view(ControlView {
+            state: ControlState::Paused { at },
+            grouped: false,
+            idle_check: false,
+        });
+        let request = CallRequest {
+            track: Some(lot.track()),
+            ..CallRequest::json("frame.step", r#"{"steps": 1}"#)
+        };
+        if !matches!(
+            registry.call(&mut source.borrow_mut(), request),
+            CallTicket::Queued(_)
+        ) {
+            return Err("a frame.step queued for the boundary".into());
+        }
+        Ok(())
+    };
+    let after = |lot: &mut TrackLot, round: u32| -> Outcome {
+        // The conductor's part: the order of the step taken, its end posted for the next lot.
+        let order = lot
+            .control
+            .take_order()
+            .ok_or("the order of the frame.step")?;
+        let held = order.held.ok_or("the receipt of the frame.step")?;
+        let posted = lot.control.post(ControlFinish {
+            held,
+            end: stepped(at, TickIndex(at.0 + 1), false, MemberSteps::default()),
+        });
+        assert!(posted, "the end of the frame.step posted");
+        let mut statuses = Vec::new();
+        while let Some(answer) = registry.take_outbound() {
+            statuses.push(answer.status);
+        }
+        // The `pending` of the call held now, after the end of the one held before.
+        let expected: &[t3dd_command::Status] = if round == 0 {
+            &[t3dd_command::Status::Pending]
+        } else {
+            &[t3dd_command::Status::Done, t3dd_command::Status::Pending]
+        };
+        assert_eq!(statuses, expected, "round {round}");
+        Ok(())
+    };
+    let (scheduler, me, port, keep) = &mut test;
+    let slot = scheduler.reserve_graph_slot()?;
+    if scheduler.install_graph(slot, bound).is_err() {
+        return Err("the graph was not installed".into());
+    }
+    let mut input: Box<dyn RunInput> = Box::new(step_lot(world));
+    let mut base = VersionBase(0);
+    for round in 0..HELD_STEP_LOTS {
+        before(lot_in(&mut *input)?, round)?;
+        let mut back = None;
+        let counted = allocations_of!(|| {
+            back = Some(play(me, *port, keep, slot, base, input));
+        });
+        let back = back.ok_or("the lot came back")??;
+        // The order of control cuts the lot at its boundary.
+        assert!(
+            matches!(
+                back.outcome,
+                RunOutcome::Ended {
+                    node: "frame.step.boundary",
+                    ..
+                }
+            ),
+            "{:?}",
+            back.outcome
+        );
+        base = back.report.version_base_end;
+        input = back.input;
+        after(lot_in(&mut *input)?, round)?;
+        if round >= 2 {
+            assert_eq!(counted, 0, "a lot without a step, round {round}");
+        }
+    }
+    scheduler.release_graph_slot(slot)?;
+    Ok(())
+}
+
 #[test]
 fn step_graph_compiles_for_a_reserved_world() -> Outcome {
     let (scheduler, _me, _port, _keep) = scheduler()?;
