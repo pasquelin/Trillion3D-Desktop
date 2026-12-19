@@ -3715,7 +3715,11 @@ impl FrameConductor {
             self.history_owed.1 = self.history_owed.1.saturating_sub(1);
         }
         self.held_stages = self.held_stages.saturating_sub(1);
+        // A stage refused as it was added (`end` none) never was: it leaves nothing to say, and a
+        // wait already said is not said again.
         if self.held_stages == 0
+            && end.is_some()
+            && !self.lockstep_wait_said
             && self
                 .tracks
                 .iter()
@@ -8881,10 +8885,9 @@ fn take_clock_mode(
     now: Nanos,
 ) -> bool {
     let refused = mode == ClockMode::Lockstep && !in_force;
-    let mode = match (refused, before) {
-        (true, Some(before)) if sim.clock.mode() == ClockMode::Lockstep => before,
-        _ => mode,
-    };
+    // Still in lockstep from before: the mode asked before the switch.
+    let before = before.filter(|_| refused && sim.clock.mode() == ClockMode::Lockstep);
+    let mode = before.unwrap_or(mode);
     entry.fell_back = mode == ClockMode::External && source_lost == Some(true);
     let mode = if entry.fell_back {
         ClockMode::Realtime
@@ -8892,13 +8895,23 @@ fn take_clock_mode(
         mode
     };
     if refused && !entry.lockstep_refused {
-        t3dd_journal::journal!(
-            warn,
-            crate::CHANNEL,
-            "the track {} asks lockstep without an output stage ({}): it keeps its mode until a stage is added",
-            sim.name,
-            super::codes::LOCKSTEP_NEEDS_OUTPUT.as_str()
-        );
+        if before.is_some() {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "the track {} asks lockstep without an output stage ({}): it takes the mode asked before until a stage is added",
+                sim.name,
+                super::codes::LOCKSTEP_NEEDS_OUTPUT.as_str()
+            );
+        } else {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "the track {} asks lockstep without an output stage ({}): it keeps its mode until a stage is added",
+                sim.name,
+                super::codes::LOCKSTEP_NEEDS_OUTPUT.as_str()
+            );
+        }
     }
     entry.lockstep_refused = refused;
     if (refused && mode == ClockMode::Lockstep) || mode == sim.clock.mode() {
@@ -9552,6 +9565,65 @@ mod tests {
         let _ = conductor.close(&scheduler, &mut NoServices)?;
         Ok(())
     }
+
+    /// The lines of the channel of the frame the journal holds with `text`, once drained.
+    fn frame_lines(text: &str) -> usize {
+        assert!(
+            t3dd_journal::test_support::settle_within(t3dd_base::test_support::TEST_WAIT_LIMIT),
+            "the journal was never drained"
+        );
+        t3dd_journal::test_support::count_after(0, Some(crate::CHANNEL), text).0
+    }
+
+    /// In lockstep, the last stage gone: the wait is said once. A stage the lockstep then
+    /// refuses is taken out again without a word: the wait goes on, and no stage left.
+    #[test]
+    fn a_stage_refused_during_a_wait_says_nothing_more() -> Outcome {
+        let settings = FrameSettings {
+            clock_mode: ClockMode::Lockstep,
+            ..FrameSettings::default()
+        };
+        let (scheduler, mut conductor, board) = board_conductor(&settings)?;
+        let spec = TrackSpec {
+            name: t3dd_collections::intern("frame_test.lockstep_wait")?,
+            rate: Rate::whole(120),
+            step_mode: StepMode::Fixed,
+            paused: false,
+            role: TrackRole::Authority,
+        };
+        let graphs = idle_graphs(&scheduler);
+        let world = crate::step::tests::world(0)?;
+        let _ = conductor.add_track(&scheduler, spec, world, graphs)?;
+        let Ok(lease) = board.add_stage(unseen_request(&scheduler, "waited")?) else {
+            return Err("the request came back".into());
+        };
+        let now = conductor.time();
+        let _ = conductor.cycle(&scheduler, &mut NoServices, now)?;
+        assert_eq!(conductor.stage_count(), 1, "the stage kept");
+        let said = frame_lines(LAST_STAGE_LEFT);
+        drop(lease);
+        let _ = conductor.cycle(&scheduler, &mut NoServices, now)?;
+        assert_eq!(conductor.stage_count(), 0, "the stage left");
+        assert_eq!(frame_lines(LAST_STAGE_LEFT), said + 1, "the wait said");
+        conductor.refuse_next_ring = true;
+        let refused = conductor.add_output_stage(
+            &scheduler,
+            NameKey::new("refused")?,
+            Box::new(UNSEEN),
+            idle_graph(&scheduler, "frame_test.unseen"),
+        );
+        assert!(refused.is_err_and(|error| error.code == t3dd_settings::codes::OUT_OF_RANGE));
+        assert_eq!(
+            frame_lines(LAST_STAGE_LEFT),
+            said + 1,
+            "the refused stage says nothing"
+        );
+        let _ = conductor.close(&scheduler, &mut NoServices)?;
+        Ok(())
+    }
+
+    /// What the journal says when the last stage leaves a lockstep.
+    const LAST_STAGE_LEFT: &str = "the last output stage left";
 
     /// A read of the images of a stage takes the limits of the reads kept once for the whole
     /// history, as the copies said them last, even without a main track.

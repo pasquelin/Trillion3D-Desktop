@@ -490,6 +490,9 @@ fn a_track_born_once_a_refused_lockstep_was_left_takes_the_mode_asked() {
     });
 }
 
+/// What the journal says when the last stage leaves tracks already in lockstep.
+const LAST_STAGE_LEFT: &str = "the last output stage left";
+
 /// The code the journal gives a track in lockstep that waits for an output stage.
 const NEEDS_OUTPUT: &str = "frame.lockstep_needs_output";
 
@@ -497,10 +500,12 @@ const NEEDS_OUTPUT: &str = "frame.lockstep_needs_output";
 /// and past every track in lockstep.
 const LEAVE_CYCLES: u64 = 8;
 
-/// Lockstep read with a stage held, the stage dropped `after` cycles later: whether the tracks
-/// took lockstep with no stage while none was in lockstep as it left, and the lines the journal
-/// wrote with `frame.lockstep_needs_output` from the drop on. `None` when the switch was refused
-/// (the stage left first) or a track was in lockstep at the drop.
+/// Lockstep read with a stage held, the stage dropped `after` cycles later. When the tracks end
+/// in lockstep and the stage that left said nothing (no track was in lockstep as it left, so it
+/// left before they took it): the lines the journal wrote with `frame.lockstep_needs_output`
+/// from the drop on. `None` otherwise: the switch refused (the stage left first), or a track in
+/// lockstep as the stage left. The state is not read once the stage is gone: the tracks take
+/// lockstep in the very cycle that removes it.
 fn stage_left_after_the_switch(after: u64) -> Option<usize> {
     let (mut rig, main, other) = two_tracks_of(&[("frame", FrameTimeSettings::DECL)], |_| {}, None);
     let pair = [main, other];
@@ -513,17 +518,22 @@ fn stage_left_after_the_switch(after: u64) -> Option<usize> {
     });
     step = set_mode_at(&mut rig, ClockMode::Lockstep, (start, step));
     step = cycle_ok_for(&mut rig, &pair, (start, step), after);
-    let any_in_lockstep = pair
-        .iter()
-        .any(|&track| rig.track_clock(track).mode() == ClockMode::Lockstep);
-    let said = journal_lines_after(0, t3dd_frame::CHANNEL, NEEDS_OUTPUT);
+    let lines = || {
+        (
+            journal_lines_after(0, t3dd_frame::CHANNEL, NEEDS_OUTPUT),
+            journal_lines_after(0, t3dd_frame::CHANNEL, LAST_STAGE_LEFT),
+        )
+    };
+    let (said, left) = lines();
     drop(stage);
     step = cycle_ok_until(&mut rig, &pair, (start, step), "the stage left", |rig| {
         rig.conductor.stage_count() == 0
     });
     let _step = cycle_ok_for(&mut rig, &pair, (start, step), SWITCH_CYCLES);
-    (!any_in_lockstep && in_lockstep(&rig, &pair))
-        .then(|| journal_lines_after(0, t3dd_frame::CHANNEL, NEEDS_OUTPUT) - said)
+    let (said_now, left_now) = lines();
+    // The stage that leaves says nothing when no track is in lockstep yet: it left before they
+    // took it.
+    (left_now == left && in_lockstep(&rig, &pair)).then(|| said_now - said)
 }
 
 /// Lockstep read with a stage held, so in force; the stage leaves before any track took it. The
