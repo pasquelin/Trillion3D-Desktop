@@ -20,12 +20,12 @@ const WRITE_LINE: &str = r#"{"call":"session.export_script","args":{"path":"proj
 
 /// The replay of `lines` under `grants`, driven by its host.
 fn replay_of(run: u32, lines: &[&str], grants: Grants) -> Result<ScriptRun, CommandError> {
-    let mut text = format!("{SCRIPT_HEADER}\n");
-    for line in lines {
-        text.push_str(line);
-        text.push('\n');
-    }
-    Ok(ScriptRun::new(Script::parse(&text)?, run, grants, true))
+    Ok(ScriptRun::new(
+        Script::parse(&script_text(lines))?,
+        run,
+        grants,
+        true,
+    ))
 }
 
 /// The replay of `lines`, `persist` under confirmation: a line that writes waits for a person.

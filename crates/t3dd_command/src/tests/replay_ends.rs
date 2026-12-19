@@ -14,16 +14,6 @@ use t3dd_base::test_support::Outcome;
 /// of the replay itself stamps it.
 const MOVE: &str = "{\"call\":\"demo.move\",\"args\":{\"dx\":1},\"track\":0}";
 
-/// A script of `lines`, after its header.
-fn script_of(lines: &[&str]) -> String {
-    let mut text = SCRIPT_HEADER.to_owned();
-    for line in lines {
-        text.push('\n');
-        text.push_str(line);
-    }
-    text
-}
-
 /// A registry of the tests, its runner and its main track open.
 fn opened() -> Outcome<(Registry, std::sync::Arc<HeldJobs>, Track)> {
     let registry = registry()?;
@@ -35,7 +25,7 @@ fn opened() -> Outcome<(Registry, std::sync::Arc<HeldJobs>, Track)> {
 /// As `opened`, and the script of one `MOVE`.
 fn one_move() -> Outcome<(Registry, std::sync::Arc<HeldJobs>, Track, String)> {
     let (registry, runner, track) = opened()?;
-    Ok((registry, runner, track, script_of(&[MOVE])))
+    Ok((registry, runner, track, script_text(&[MOVE])))
 }
 
 /// The places of a player in the windows of duplicates of the main track.
@@ -139,7 +129,7 @@ fn a_replay_stopped_at_a_failure_gives_back_its_places() -> Outcome {
     // Its move given, then a line that stops it: past the gate, its handler, played at once on
     // the caller's thread, refuses an unknown player; the move is still to apply.
     let refused = "{\"call\":\"play.binding.set\",\"args\":{\"player\":40},\"track\":0}";
-    let script = script_of(&[MOVE, refused]);
+    let script = script_text(&[MOVE, refused]);
     for round in 1..=places(&track) + 1 {
         let stop = serde_json::json!({"stop_on_error": true});
         let report = replay_with(&registry, &runner, &mut track, &script, stop)?;
@@ -161,7 +151,7 @@ fn every_source_of_a_replay_ends_with_it() -> Outcome {
     // Two sources recorded, each a place of the player in each replay.
     let first = "{\"call\":\"demo.move\",\"args\":{\"dx\":1},\"track\":0,\"player\":0,\"source\":\"3\",\"seq\":0}";
     let second = "{\"call\":\"demo.move\",\"args\":{\"dx\":1},\"track\":0,\"player\":0,\"source\":\"4\",\"seq\":0}";
-    let script = script_of(&[first, second]);
+    let script = script_text(&[first, second]);
     for round in 1..=places(&track) / 2 + 1 {
         let report = replay(&registry, &runner, &mut track, &script)?;
         assert_eq!(report.status, "done", "replay {round}: {report:?}");
@@ -253,7 +243,7 @@ fn a_game_action_called_by_name_gives_back_its_place() -> Outcome {
     let (registry, runner, mut track) = opened()?;
     // The gate says the call it unwraps is a game action: the replay marks its track.
     let by_name = "{\"call\":\"command.call\",\"args\":{\"name\":\"demo.move\",\"args\":{\"dx\":1}},\"track\":0}";
-    let script = script_of(&[by_name]);
+    let script = script_text(&[by_name]);
     for round in 1..=places(&track) + 1 {
         let report = replay(&registry, &runner, &mut track, &script)?;
         assert_eq!(report.status, "done", "replay {round}: {report:?}");
@@ -294,7 +284,7 @@ fn first_sent_second_waiting(registry: &Registry) -> Outcome<(crate::record::Scr
     let grants = crate::endpoint::Grants::NONE
         .grant(crate::decl::Effect::Observe)
         .under_confirmation(crate::decl::Effect::Control);
-    let script = crate::record::Script::parse(&script_of(&[MOVE, MOVE]))?;
+    let script = crate::record::Script::parse(&script_text(&[MOVE, MOVE]))?;
     let mut run = crate::record::ScriptRun::new(script, 7, grants, true);
     let tick = t3dd_base::TickIndex(0);
     let _ = run.submit_due(registry, tick);
@@ -357,7 +347,7 @@ fn a_mark_frees_the_places_of_its_own_source_alone() -> Outcome {
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     track.limits.max_per_tick = 1000;
     // Two replays and a live source, each a place of the one player.
-    let script = crate::record::Script::parse(&script_of(&[MOVE]))?;
+    let script = crate::record::Script::parse(&script_text(&[MOVE]))?;
     let grants = crate::endpoint::Grants::interface();
     let mut first = crate::record::ScriptRun::new(script.clone(), 1, grants, true);
     let mut second = crate::record::ScriptRun::new(script, 2, grants, true);
@@ -423,7 +413,7 @@ fn a_mark_is_done_with_on_a_closed_track_and_kept_by_a_full_queue() -> Outcome {
 fn a_mark_owed_to_a_closed_track_is_given_up() -> Outcome {
     let (registry, runner, _track) = opened()?;
     // Stopped with its move still in the queue: the mark waits for the move.
-    let pending = start(&registry, &script_of(&[MOVE]), serde_json::json!({}))?;
+    let pending = start(&registry, &script_text(&[MOVE]), serde_json::json!({}))?;
     runner.run_once(&registry);
     cancel(&registry, &pending)?;
     runner.run_once(&registry);
@@ -470,7 +460,11 @@ fn a_replay_whose_job_panics_gives_back_its_places() -> Outcome {
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     // Its move given, then a line whose handler panics in the step of the job.
     let fault = "{\"call\":\"demo.fault.get\",\"args\":{},\"track\":0}";
-    let pending = start(&registry, &script_of(&[MOVE, fault]), serde_json::json!({}))?;
+    let pending = start(
+        &registry,
+        &script_text(&[MOVE, fault]),
+        serde_json::json!({}),
+    )?;
     let job = pending.job.ok_or("a job")?;
     runner.run_once(&registry);
     assert_eq!(
@@ -495,7 +489,12 @@ fn a_replay_whose_job_panics_gives_back_its_places() -> Outcome {
 fn a_replay_of_two_lines_of_one_key_ends() -> Outcome {
     let (registry, runner, mut track) = opened()?;
     let keyed = "{\"call\":\"command.call\",\"args\":{\"name\":\"demo.move\",\"args\":{\"dx\":1},\"request_key\":\"twice\"},\"track\":0}";
-    let report = replay(&registry, &runner, &mut track, &script_of(&[keyed, keyed]))?;
+    let report = replay(
+        &registry,
+        &runner,
+        &mut track,
+        &script_text(&[keyed, keyed]),
+    )?;
     assert_eq!(report.status, "done", "{report:?}");
     assert_eq!(track.world.value, 2, "{report:?}");
     Ok(())

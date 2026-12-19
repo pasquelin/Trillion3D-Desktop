@@ -431,12 +431,7 @@ fn value(value: i64) -> String {
 
 /// A script of `lines`, after its header.
 fn script_of(lines: &[&str]) -> Outcome<Script> {
-    let mut text = SCRIPT_HEADER.to_owned();
-    for line in lines {
-        text.push('\n');
-        text.push_str(line);
-    }
-    Ok(Script::parse(&text)?)
+    Ok(Script::parse(&script_text(lines))?)
 }
 
 // --- The writing of a start --------------------------------------------------------------------

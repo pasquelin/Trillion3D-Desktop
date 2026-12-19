@@ -1158,6 +1158,16 @@ pub(crate) const FINISHED_TOPICS: &str = r#"{"topics":["job.finished"]}"#;
 /// The header of a script of the tests.
 pub(crate) const SCRIPT_HEADER: &str = r#"{"format":"t3dd.script.v1","seed":"00000000000000a1"}"#;
 
+/// The text of a script of the tests: its header, then `lines`, one a line.
+pub(crate) fn script_text(lines: &[&str]) -> String {
+    let mut text = SCRIPT_HEADER.to_owned();
+    for line in lines {
+        text.push('\n');
+        text.push_str(line);
+    }
+    text
+}
+
 /// Fixed (test): the number of the replay of a host, never 0.
 pub(crate) const REPLAY_RUN: u32 = 1;
 
