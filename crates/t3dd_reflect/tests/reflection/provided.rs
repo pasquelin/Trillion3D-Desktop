@@ -223,6 +223,79 @@ fn a_list_replaced_whole_or_not_at_all() -> Outcome {
     Ok(())
 }
 
+/// `count` pins, the first at `first`.
+fn pins(first: u32, count: u32) -> Vec<Pinned> {
+    (first..first + count)
+        .map(|at| Pinned {
+            target: handle_at(at),
+        })
+        .collect()
+}
+
+#[test]
+fn a_container_of_lists_refused_is_left_as_it_was() {
+    // The first inner list could be assigned, the second would grow by an item that cannot be
+    // made: nothing of the first changes either, at any depth, in any container.
+    let before = vec![pins(1, 2), pins(3, 1)];
+    let refused = vec![pins(5, 1), pins(6, 2)];
+    let mut list = before.clone();
+    assert_eq!(list.set_from(&refused), Err(ReflectError::NoDefault));
+    assert_eq!(list, before);
+
+    let mut array = [pins(1, 2), pins(3, 1)];
+    let other = [pins(5, 1), pins(6, 2)];
+    assert_eq!(array.set_from(&other), Err(ReflectError::NoDefault));
+    assert_eq!(array, [pins(1, 2), pins(3, 1)]);
+
+    let mut optional = Some(before.clone());
+    assert_eq!(
+        optional.set_from(&Some(refused.clone())),
+        Err(ReflectError::NoDefault)
+    );
+    assert_eq!(optional.as_ref(), Some(&before));
+    // Given without its option, the same.
+    assert_eq!(optional.set_from(&refused), Err(ReflectError::NoDefault));
+    assert_eq!(optional.as_ref(), Some(&before));
+
+    let mut deep = vec![before.clone()];
+    assert_eq!(deep.set_from(&vec![refused]), Err(ReflectError::NoDefault));
+    assert_eq!(deep, [before.clone()]);
+
+    // A composite inside the list: its fields before the refused one stay too.
+    let track = |gain, count| Track {
+        gain,
+        pins: pins(1, count),
+        ..Track::default()
+    };
+    let mut tracks = vec![track(1.0, 1), track(2.0, 1)];
+    let others = vec![track(3.0, 1), track(4.0, 2)];
+    assert_eq!(tracks.set_from(&others), Err(ReflectError::NoDefault));
+    assert_eq!((tracks[0].gain, tracks[1].gain), (1.0, 2.0));
+
+    let mut optional = Some(track(1.0, 1));
+    assert_eq!(
+        optional.set_from(&Some(track(3.0, 2))),
+        Err(ReflectError::NoDefault)
+    );
+    assert_eq!(optional.map(|track| track.gain), Some(1.0));
+
+    // What can be copied is, the buffers kept and nothing allocated.
+    let mut list = vec![pins(1, 2), pins(3, 1)];
+    let buffers: Vec<_> = list.iter().map(|inner| inner.as_ptr()).collect();
+    let admitted = vec![pins(5, 1), pins(6, 1)];
+    let mut copied = Err(ReflectError::TypeMismatch);
+    let counted = t3dd_base::test_support::allocations_of!(|| {
+        copied = list.set_from(&admitted);
+    });
+    assert_eq!((copied, counted), (Ok(()), 0));
+    assert_eq!(list, admitted);
+    assert!(
+        list.iter()
+            .map(|inner| inner.as_ptr())
+            .eq(buffers.iter().copied())
+    );
+}
+
 #[test]
 fn an_array_of_texts_keeps_its_buffers_when_copied() -> Outcome {
     let mut mine = [String::with_capacity(64), String::with_capacity(64)];

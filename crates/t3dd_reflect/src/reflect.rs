@@ -35,9 +35,27 @@ pub trait Reflect: Any + Send + Sync {
     /// The same, to write.
     fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect>;
     /// Assigns the value of `other`, of the same type or of the type that carries the kind;
-    /// `TypeMismatch` otherwise. Allocates nothing for a scalar. A scalar, a list or an array
-    /// refused is left as it was.
+    /// `TypeMismatch` otherwise. Allocates nothing for a scalar. A scalar, a list, an array or
+    /// an optional value refused is left as it was, at every depth: a container checks the
+    /// whole of `other` before it writes (`check_copy`).
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError>;
+    /// Whether this value, read and written whole, would be accepted by the `set_from` of
+    /// `onto`, of the same type, or, without `onto`, by a value made from it: the error it
+    /// would meet, nothing written. A structure and an enumeration are checked field by field,
+    /// as `copy_value` copies them, without this method; but an enumeration is asked, without
+    /// `onto`, whether the fields of its current variant the reflection skips can be made. By
+    /// default accepted: the `set_from` of a type read whole refuses before it writes, never
+    /// its own type. A container whose items are copied one by one answers for them.
+    fn check_copy(&self, onto: Option<&dyn Reflect>) -> Result<(), ReflectError> {
+        let _ = onto;
+        Ok(())
+    }
+    /// The bytes of memory this value, read and written whole, holds beyond its own size: `0`
+    /// by default. Asked of a type of the kind `Opaque` alone (`heap_bytes_of` adds those of
+    /// the fields of a composite); a type that owns memory answers for it.
+    fn heap_bytes(&self) -> usize {
+        0
+    }
     /// Walks the value (`ValueVisitor`).
     fn visit(&self, visitor: &mut dyn ValueVisitor);
     /// The rank of the current variant of an enumeration; `None` for any other type.
@@ -212,6 +230,79 @@ pub fn copy_value(target: &mut dyn Reflect, source: &dyn Reflect) -> Result<(), 
         }
         TypeKind::Opaque => target.set_from(source),
     }
+}
+
+/// Whether the copy of `source` onto `onto`, of the same type, would be accepted
+/// (`copy_value`), or, without `onto`, the making of a value from it
+/// (`Reflected::from_reflected`): the error it would meet, nothing written. Allocates nothing,
+/// but for a value whose fields cannot all be made anew: whether its starting value takes them
+/// is then known by trying on one.
+pub(crate) fn check_copy(
+    source: &dyn Reflect,
+    onto: Option<&dyn Reflect>,
+) -> Result<(), ReflectError> {
+    let desc = source.type_desc();
+    let count = match desc.kind {
+        TypeKind::Opaque => return source.check_copy(onto),
+        TypeKind::Struct | TypeKind::Tuple => desc.fields.len(),
+        TypeKind::Enum => current_variant(source)
+            .ok_or(ReflectError::TypeMismatch)?
+            .fields
+            .len(),
+    };
+    // In place: field by field. The rank is none for a structure, on both sides.
+    if let Some(target) = onto
+        && target.variant_rank() == source.variant_rank()
+    {
+        return check_fields(source, Some(target), count);
+    }
+    // Made anew, or a variant that takes the place of another.
+    if onto.is_none() && desc.default_value.is_none() {
+        return Err(ReflectError::NoDefault);
+    }
+    if matches!(desc.kind, TypeKind::Enum) {
+        source.check_copy(None)?;
+    }
+    // A field that can be made can be assigned over any other: nothing to try.
+    match (check_fields(source, None, count), desc.default_value) {
+        (Err(_), Some(make)) if onto.is_some() => make().adopt_variant(source),
+        (Err(_), Some(make)) => copy_value(&mut *make(), source),
+        (checked, _) => checked,
+    }
+}
+
+/// Checks the copy of the first `count` fields of `source`, onto those of `onto` or made anew.
+fn check_fields(
+    source: &dyn Reflect,
+    onto: Option<&dyn Reflect>,
+    count: usize,
+) -> Result<(), ReflectError> {
+    for rank in 0..count {
+        let from = source.field(rank).ok_or(ReflectError::NoSuchField)?;
+        let to = match onto {
+            Some(target) => Some(target.field(rank).ok_or(ReflectError::NoSuchField)?),
+            None => None,
+        };
+        check_copy(from, to)?;
+    }
+    Ok(())
+}
+
+/// The bytes of memory `value` holds beyond its own size: the room of its texts and of its
+/// lists, at every depth. The fields the reflection skips are not seen.
+pub fn heap_bytes_of(value: &dyn Reflect) -> usize {
+    let desc = value.type_desc();
+    let count = match desc.kind {
+        TypeKind::Opaque => {
+            return value_as::<String>(value).map_or_else(|| value.heap_bytes(), String::capacity);
+        }
+        TypeKind::Struct | TypeKind::Tuple => desc.fields.len(),
+        TypeKind::Enum => current_variant(value).map_or(0, |variant| variant.fields.len()),
+    };
+    (0..count)
+        .filter_map(|rank| value.field(rank))
+        .map(heap_bytes_of)
+        .sum()
 }
 
 /// Copies the first `count` fields of `source` into `target`.

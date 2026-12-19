@@ -334,3 +334,42 @@ fn defaults_name_self() -> Outcome {
     assert_eq!(level, Level::Set(255));
     Ok(())
 }
+
+/// What has no starting value.
+#[derive(Debug, PartialEq)]
+struct Opened(u32);
+
+#[derive(Debug, PartialEq, Default, Reflect)]
+#[reflect(name = "demo.channel", version = 1, default)]
+enum Channel {
+    #[default]
+    Closed,
+    Numbered(u32),
+    Held {
+        count: u32,
+        #[reflect(skip)]
+        _door: Option<Opened>,
+    },
+    Open {
+        count: u32,
+        #[reflect(skip)]
+        door: Opened,
+    },
+}
+
+#[test]
+fn a_list_refuses_whole_a_variant_whose_skipped_field_cannot_be_made() {
+    let open = |count| Channel::Open {
+        count,
+        door: Opened(1),
+    };
+    let held = |count| Channel::Held { count, _door: None };
+    // The first item could be assigned; the second cannot take the variant.
+    let mut list = vec![Channel::Numbered(1), Channel::Closed];
+    assert!(list.set_from(&vec![Channel::Numbered(2), open(3)]).is_err());
+    assert_eq!(list, [Channel::Numbered(1), Channel::Closed]);
+    // The variant it already has: its skipped field stays. Another that can be made is taken.
+    let mut list = vec![Channel::Closed, open(1)];
+    assert_eq!(list.set_from(&vec![held(4), open(3)]), Ok(()));
+    assert_eq!(list, [held(4), open(3)]);
+}

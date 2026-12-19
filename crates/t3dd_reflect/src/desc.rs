@@ -976,6 +976,72 @@ impl WalkedFrom<'_> {
     }
 }
 
+/// Whether a value of the type copied over another of the type is never refused, as its
+/// descriptor alone tells at compile time: scalars, at most in lists and optional values, at
+/// most in the fields of one composite. `false` when only the values tell. The descriptors of
+/// the fields are not entered: a type that holds itself has an answer.
+pub(crate) const fn copies_freely(desc: &TypeDesc) -> bool {
+    match desc.kind {
+        TypeKind::Opaque | TypeKind::Struct | TypeKind::Tuple => every_field(desc.fields, COPIES),
+        // A variant may be made anew, a field the reflection skips with it.
+        TypeKind::Enum => !desc.skips_fields && every_variant_field(desc.variants, COPIES),
+    }
+}
+
+/// Whether a value of the type holds no memory beyond its own size, as its descriptor alone
+/// tells at compile time: scalars that are no text, alone or in the fields of one composite.
+pub(crate) const fn holds_no_heap(desc: &TypeDesc) -> bool {
+    match desc.kind {
+        TypeKind::Opaque => is_flat(desc.value_kind),
+        TypeKind::Struct | TypeKind::Tuple => !desc.skips_fields && every_field(desc.fields, FLAT),
+        TypeKind::Enum => !desc.skips_fields && every_variant_field(desc.variants, FLAT),
+    }
+}
+
+/// What `every_field` asks of each field: that its copy is never refused.
+const COPIES: bool = true;
+/// What `every_field` asks of each field: that it holds no memory of its own.
+const FLAT: bool = false;
+
+/// Whether each of `fields` copies freely (`COPIES`), or holds no memory (`FLAT`).
+const fn every_field(fields: &[FieldDesc], asked: bool) -> bool {
+    let mut rest = fields;
+    while let [field, others @ ..] = rest {
+        let kept = if asked {
+            is_whole(field.item_kind)
+        } else {
+            is_flat(field.value_kind)
+        };
+        if !kept {
+            return false;
+        }
+        rest = others;
+    }
+    true
+}
+
+/// `every_field` of each of `variants`.
+const fn every_variant_field(variants: &[VariantDesc], asked: bool) -> bool {
+    let mut rest = variants;
+    while let [variant, others @ ..] = rest {
+        if !every_field(variant.fields, asked) {
+            return false;
+        }
+        rest = others;
+    }
+    true
+}
+
+/// Whether a value of `kind` is copied whole, from itself alone.
+const fn is_whole(kind: ValueKind) -> bool {
+    kind.is_scalar() || matches!(kind, ValueKind::WorldPosition)
+}
+
+/// Whether a value of `kind` is whole and holds no memory of its own: every one but a text.
+const fn is_flat(kind: ValueKind) -> bool {
+    is_whole(kind) && !matches!(kind, ValueKind::Text | ValueKind::TextKey)
+}
+
 /// `TypeDesc::assigns_whole` of `desc`, met `depth` types down, under the types `from`: no for
 /// a type already on the walk (a type that holds itself), and past `ASSIGN_WALK_DEPTH`.
 fn assigns_whole_at(desc: &TypeDesc, depth: u32, from: Option<&WalkedFrom<'_>>) -> bool {

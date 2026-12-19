@@ -1161,6 +1161,8 @@ fn derive_enum(
     let mut variant_descs = Vec::new();
     let mut field_arms = Vec::new();
     let mut rank_arms = Vec::new();
+    let mut skipped_arms = Vec::new();
+    let mut asks_skipped = false;
     let mut select_arms = Vec::new();
     let mut select_with_arms = Vec::new();
     let mut adopt_arms = Vec::new();
@@ -1244,6 +1246,15 @@ fn derive_enum(
             field_arms.push(quote!((#path { #member: #value, .. }, #field_rank) => #some(#value),));
         }
         rank_arms.push(quote!(#path { .. } => #variant_rank,));
+        // What `field_start` asks of a skipped field without a `default`.
+        let skipped: Vec<_> = fields
+            .iter()
+            .filter(|field| field.attrs.skip && field.attrs.default.is_none())
+            .map(|field| field.ty)
+            .collect();
+        asks_skipped |= !skipped.is_empty();
+        skipped_arms.push(quote!(#path { .. } =>
+            true #(&& #r::derive_support::DefaultProbe::<#skipped>::STARTING.is_some())*,));
         let built = build(&path, &fields, |field| {
             field_start(&r, field, Made::Fallible)
         });
@@ -1368,6 +1379,24 @@ fn derive_enum(
             }
         }
     };
+    let check_skipped = if asks_skipped {
+        quote! {
+            fn check_copy(
+                &self,
+                _: ::core::option::Option<&dyn #r::Reflect>,
+            ) -> ::core::result::Result<(), #r::ReflectError> {
+                if match self {
+                    #(#skipped_arms)*
+                } {
+                    #ok(())
+                } else {
+                    #err(#r::ReflectError::NoDefault)
+                }
+            }
+        }
+    } else {
+        TokenStream::new()
+    };
     let make = local("make");
     let methods = common_reflect_methods(&r, &index, &field_body, &field_body);
     let (chosen, made) = (local("chosen"), local("made"));
@@ -1427,6 +1456,7 @@ fn derive_enum(
                 }
                 #select_with
                 #adopt
+                #check_skipped
             }
             const _: () = {
                 #checks
