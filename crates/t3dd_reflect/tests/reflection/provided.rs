@@ -232,3 +232,25 @@ fn an_array_of_texts_keeps_its_buffers_when_copied() -> Outcome {
     assert_eq!(mine.each_ref().map(|text| text.as_ptr()), buffers);
     Ok(())
 }
+
+#[test]
+fn a_value_not_made_says_why() {
+    use t3dd_reflect::derive_support::made_from;
+    let pinned = Pinned {
+        target: handle_at(1),
+    };
+    // A list has a starting value, its item none: the list refuses the item it cannot make.
+    assert_eq!(
+        made_from::<Vec<Pinned>>(&vec![pinned.clone()]).err(),
+        Some(ReflectError::NoDefault)
+    );
+    assert_eq!(
+        made_from::<Pinned>(&pinned).err(),
+        Some(ReflectError::NoDefault)
+    );
+    assert_eq!(
+        made_from::<u32>(&"text".to_owned()).err(),
+        Some(ReflectError::TypeMismatch)
+    );
+    assert_eq!(made_from::<Vec<u32>>(&vec![1u32]), Ok(vec![1]));
+}

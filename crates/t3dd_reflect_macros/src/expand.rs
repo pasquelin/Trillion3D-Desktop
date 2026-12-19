@@ -396,7 +396,7 @@ fn field_code(
         let r_at = reflect_crate_at(r, span);
         desc.extend(
             quote_spanned!(span => .with_range(#r_at::derive_support::checked_range(
-                #r::derive_support::number_kind(#item_kind, <#ty as #r::Reflected>::TYPE_DESC),
+                <#ty as #r::Reflected>::NUMBER_KIND,
                 #min,
                 #max,
                 #refusal
@@ -407,11 +407,10 @@ fn field_code(
         checks.extend(check_at(
             span,
             &quote!(#r::derive_support::takes_length(
-                <#ty as #r::Reflected>::VALUE_KIND,
-                #item_kind
+                <#ty as #r::Reflected>::HELD_KIND
             )),
             &format!(
-                "{label} takes no `length`: a text, a list or an optional text does, not a wrapper"
+                "{label} takes no `length`: a text or a list does, optional or not, not a wrapper"
             ),
         ));
         let named = [min, max]

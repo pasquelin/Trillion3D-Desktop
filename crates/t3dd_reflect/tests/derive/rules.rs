@@ -28,6 +28,19 @@ pub struct Wrapped {
     pub offset: Offset,
 }
 
+/// Bounds and lengths through lists and optional values: on the wrapper an optional value or
+/// a list holds, on the list an optional value holds.
+#[derive(Clone, Debug, PartialEq, Default, Reflect)]
+#[reflect(name = "demo.held")]
+pub struct Held {
+    #[reflect(range(0..=10))]
+    pub height: Option<Meters>,
+    #[reflect(range(0..=10))]
+    pub heights: Vec<Meters>,
+    #[reflect(length(1..=2))]
+    pub counts: Option<Vec<u32>>,
+}
+
 /// Reads `events` into `target`: the first error, if any.
 fn read_events(target: &mut dyn Reflect, events: &[E<'_>]) -> Option<ReflectError> {
     let mut reader = ReflectReader::new(target, UnknownFields::Refuse, NameRule::Intern);
@@ -76,6 +89,49 @@ fn a_wrapper_takes_bounds_in_the_kind_of_its_number() {
     );
     assert_eq!(read_one(&mut wrapped, "offset", E::Int(-4)), None);
     assert_eq!(wrapped.offset, Offset(-4));
+}
+
+#[test]
+fn bounds_and_lengths_reach_through_lists_and_optional_values() {
+    let fields = Held::TYPE_DESC.fields;
+    let ten = Some(NumericRange::Float {
+        min: 0.0,
+        max: 10.0,
+    });
+    assert_eq!((fields[0].range, fields[1].range), (ten, ten));
+    let mut held = Held::default();
+    assert_eq!(
+        read_one(&mut held, "height", E::Float(500.0)),
+        Some(ReflectError::OutOfRange)
+    );
+    assert_eq!(read_one(&mut held, "height", E::Float(7.5)), None);
+    assert_eq!(held.height, Some(Meters(7.5)));
+    let list = [E::ListStart, E::Float(1.0), E::Float(50.0), E::ListEnd];
+    assert_eq!(
+        read_events(
+            &mut held,
+            &[
+                &[E::TableStart, E::Key("heights")][..],
+                &list,
+                &[E::TableEnd]
+            ]
+            .concat()
+        ),
+        Some(ReflectError::OutOfRange)
+    );
+    let three = [E::ListStart, E::Int(1), E::Int(2), E::Int(3), E::ListEnd];
+    assert_eq!(
+        read_events(
+            &mut held,
+            &[
+                &[E::TableStart, E::Key("counts")][..],
+                &three,
+                &[E::TableEnd]
+            ]
+            .concat()
+        ),
+        Some(ReflectError::TooLong)
+    );
 }
 
 /// A structure without `Default`, one field with a `default`, the other from its type.

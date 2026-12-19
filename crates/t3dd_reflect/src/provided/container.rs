@@ -11,6 +11,8 @@ use crate::visit::ValueVisitor;
 impl<T: Reflected> Reflected for Option<T> {
     const VALUE_KIND: ValueKind = ValueKind::Optional;
     const ITEM_KIND: ValueKind = T::ITEM_KIND;
+    const NUMBER_KIND: ValueKind = T::NUMBER_KIND;
+    const HELD_KIND: ValueKind = T::HELD_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
         core::any::TypeId::of::<Self>(),
         "std.option",
@@ -88,6 +90,7 @@ impl<T: Reflected> Reflect for Option<T> {
 impl<T: Reflected> Reflected for Vec<T> {
     const VALUE_KIND: ValueKind = ValueKind::List { fixed: None };
     const ITEM_KIND: ValueKind = T::ITEM_KIND;
+    const NUMBER_KIND: ValueKind = T::NUMBER_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
         core::any::TypeId::of::<Self>(),
         "std.list",
@@ -180,6 +183,7 @@ impl<T: Reflected + Default, const N: usize> Reflected for [T; N] {
         fixed: Some(t3dd_base::saturated_u32(N)),
     };
     const ITEM_KIND: ValueKind = T::ITEM_KIND;
+    const NUMBER_KIND: ValueKind = T::NUMBER_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
         core::any::TypeId::of::<Self>(),
         "std.array",

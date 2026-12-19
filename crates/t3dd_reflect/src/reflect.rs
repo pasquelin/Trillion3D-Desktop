@@ -124,6 +124,14 @@ pub trait Reflected: Reflect + Sized {
     const ITEM_KIND: ValueKind = Self::VALUE_KIND;
     /// The descriptor.
     const TYPE_DESC: &'static TypeDesc;
+    /// The kind of the numbers a value holds, through its lists and optional values: its
+    /// own, or that of the number it wraps (`derive_support::number_kind`). What the bounds
+    /// `range(min..=max)` of a field of this type are checked against.
+    const NUMBER_KIND: ValueKind =
+        crate::derive_support::number_kind(Self::ITEM_KIND, Self::TYPE_DESC);
+    /// The kind of the value held past every optional value: the type's own kind otherwise.
+    /// A field takes `length(min..=max)` when it is a text or a list.
+    const HELD_KIND: ValueKind = Self::VALUE_KIND;
 
     /// The starting value, unboxed: what a list or an optional value creates its item
     /// with. By default, the boxed `TypeDesc::default_value`; a derived type gives its
