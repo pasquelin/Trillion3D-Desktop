@@ -65,7 +65,9 @@ t3dd call setting.set --args '{"name": "frame.output.rate_hz", "value": "240"}'
 ```
 
 The example `p1-simulation` has an output stage without a window, `main`, served by its game
-module. Its project sets `frame.output.rate_hz` to 120. Each image of the stage interpolates the
+module. Its project sets `frame.output.rate_hz` to 120. Left empty, the stage draws at the rate
+of the steps of the main track: a stage that drew nothing would hold that track, and the
+commands that wait for its next step. Each image of the stage interpolates the
 movers on the processor at the instant it shows, then keeps a fingerprint of the transforms it
 showed, in a ring reserved when the stage is added. Its tests compare these fingerprints.
 

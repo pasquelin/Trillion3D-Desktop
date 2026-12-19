@@ -5,8 +5,11 @@
 //!
 //! The stage is `main`, the phase master by default. It draws at its cadence, the setting
 //! `frame.output.rate_hz` of its scope, read in the copies of its scope by the root of its image;
-//! empty, it has no due image of its own: only its first image, which reads its copies, and those
-//! the system asks. The graph of its image has two exclusive nodes:
+//! empty, it has no cadence of its own and draws at the rate of the steps of the main track, as
+//! the module of the game last read it: as phase master, a stage that drew no image would hold
+//! that track once its steps pending reach `frame.pipeline.max_pending_ticks`, and with it the
+//! boundaries that serve the commands. The system asks its images too. The graph of its image has
+//! two exclusive nodes:
 //!
 //! 1. the root: the settings of the stage applied (`ImageInput::apply_settings`), the delays of the
 //!    steps taken measured (`OutputCadence::take_slot`), the case chosen again when the cadence of
@@ -495,8 +498,8 @@ fn fits(length_ns: u64, rate: Rate) -> bool {
     length.abs_diff(period) < u128::from(rate.num())
 }
 
-/// When the images of the stage are due: at each period of its cadence, the first, and those
-/// the system asks.
+/// When the images of the stage are due: at each period of its cadence, or of the rate of the
+/// steps without one, the first, and those the system asks.
 #[derive(Debug, Default)]
 struct ImageClock {
     /// Its cadence, as its last image read it, taken when the image came back: the conductor
@@ -511,10 +514,15 @@ struct ImageClock {
 }
 
 impl ImageClock {
-    /// The image due at `now`, if one is.
-    fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
+    /// The pace of its images: its cadence, or else `steps`, the rate of the steps it shows.
+    fn pace(&self, steps: Option<Rate>) -> Option<Rate> {
+        self.cadence.or(steps)
+    }
+
+    /// The image due at `now`, if one is, the steps it shows at `steps`.
+    fn image_due(&mut self, now: Nanos, steps: Option<Rate>) -> Option<ImageRequest> {
         let asked = core::mem::take(&mut self.asked);
-        if let Some(rate) = self.cadence {
+        if let Some(rate) = self.pace(steps) {
             let next = *self.next.get_or_insert(now.0);
             if now.0 < next {
                 if !asked {
@@ -532,7 +540,7 @@ impl ImageClock {
                 });
             }
         } else if !asked && self.first_done {
-            // No cadence of its own: its first image, and those the system asks.
+            // No pace at all: its first image, and those the system asks.
             return None;
         }
         self.first_done = true;
@@ -542,17 +550,17 @@ impl ImageClock {
         })
     }
 
-    /// When its next image is due.
-    fn next_due(&self) -> Option<Nanos> {
+    /// When its next image is due, the steps it shows at `steps`.
+    fn next_due(&self, steps: Option<Rate>) -> Option<Nanos> {
         if !self.first_done {
             return Some(Nanos(0));
         }
-        self.cadence?;
+        self.pace(steps)?;
         self.next.map(Nanos)
     }
 }
 
-/// The output stage of trial: due at each period of its cadence.
+/// The output stage of trial: due at each period of its cadence, or of the rate of the steps.
 struct TrialStage {
     shared: Arc<TrialShared>,
     /// When its images are due.
@@ -561,11 +569,11 @@ struct TrialStage {
 
 impl OutputStage for TrialStage {
     fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
-        self.clock.image_due(now)
+        self.clock.image_due(now, self.shared.steps.load())
     }
 
     fn next_due(&self) -> Option<Nanos> {
-        self.clock.next_due()
+        self.clock.next_due(self.shared.steps.load())
     }
 
     fn rate(&self) -> Option<Rate> {
@@ -1198,18 +1206,40 @@ mod tests {
             cadence: Some(Rate::whole(100)),
             ..ImageClock::default()
         };
-        assert!(clock.image_due(Nanos(0)).is_some(), "the first image");
-        assert_eq!(clock.next_due(), Some(Nanos(10 * MS)));
+        assert!(clock.image_due(Nanos(0), None).is_some(), "the first image");
+        assert_eq!(clock.next_due(None), Some(Nanos(10 * MS)));
         // The system asks an image before the next period: it leaves, the period stays.
         clock.asked = true;
-        let asked = clock.image_due(Nanos(3 * MS));
+        let asked = clock.image_due(Nanos(3 * MS), None);
         assert!(asked.is_some_and(|request| request.redraw));
-        assert_eq!(clock.next_due(), Some(Nanos(10 * MS)));
-        assert!(clock.image_due(Nanos(5 * MS)).is_none());
+        assert_eq!(clock.next_due(None), Some(Nanos(10 * MS)));
+        assert!(clock.image_due(Nanos(5 * MS), None).is_none());
         assert!(
-            clock.image_due(Nanos(10 * MS)).is_some(),
+            clock.image_due(Nanos(10 * MS), None).is_some(),
             "the regular image"
         );
-        assert_eq!(clock.next_due(), Some(Nanos(20 * MS)));
+        assert_eq!(clock.next_due(None), Some(Nanos(20 * MS)));
+    }
+
+    #[test]
+    fn without_a_cadence_the_images_follow_the_steps() {
+        let steps = Some(Rate::whole(100));
+        let mut clock = ImageClock::default();
+        assert!(
+            clock.image_due(Nanos(0), steps).is_some(),
+            "the first image"
+        );
+        assert_eq!(clock.next_due(steps), Some(Nanos(10 * MS)));
+        assert!(clock.image_due(Nanos(5 * MS), steps).is_none());
+        assert!(
+            clock.image_due(Nanos(10 * MS), steps).is_some(),
+            "one image per step: the main track is never held"
+        );
+        assert_eq!(clock.next_due(steps), Some(Nanos(20 * MS)));
+        // A cadence of its own beats the rate of the steps.
+        clock.cadence = Some(Rate::whole(50));
+        clock.next = None;
+        assert!(clock.image_due(Nanos(30 * MS), steps).is_some());
+        assert_eq!(clock.next_due(steps), Some(Nanos(50 * MS)));
     }
 }
