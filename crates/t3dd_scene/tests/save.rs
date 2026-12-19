@@ -3378,6 +3378,64 @@ fn a_text_before_the_first_object_of_a_shard_stays_in_it() -> Outcome {
     Ok(())
 }
 
+/// The first object of a shard file opens though a person indented its line, or an editor began
+/// the file with the mark of the order of bytes.
+#[test]
+fn the_first_object_of_a_shard_opens_indented_or_after_a_mark() -> Outcome {
+    let types = types()?;
+    for before in ["  ", "\u{feff}"] {
+        let storage = MemoryStorage::new();
+        let header = project_path("scenes/city.scene/scene.toml")?;
+        saved_in_shards(&storage, &header, &types)?;
+        let text = format!("{before}{}", shard_text(&storage, &header, 1)?.trim_start());
+        assert!(text.starts_with(&format!("{before}[[object]]")));
+        put(&storage, &shard_path(&header, 1, 4)?, text.as_bytes())?;
+        let (document, report) = read_in_shards(&storage, &header, &types)?;
+        assert_eq!(document.slots().count(), 40);
+        assert_eq!(
+            report
+                .remarks
+                .of(t3dd_scene::format::codes::PARSE_FAILED)
+                .count(),
+            0
+        );
+    }
+    Ok(())
+}
+
+/// A comment TOML refuses, alone in its shard file, is kept apart: an object added there later
+/// still reads.
+#[test]
+fn a_comment_toml_refuses_spoils_no_object() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
+    put(&storage, &shard_path(&header, 2, 4)?, b"# a \x01 note\n")?;
+    reload((&mut document, &mut state), &storage, &types)?;
+    assert_eq!(document.loose_blocks().count(), 1, "said and kept apart");
+    let id = (0..)
+        .map(|rank| StableId::from_parts(7, rank))
+        .find(|&id| shard_of(id, 4) == 2)
+        .ok_or("an identity of the shard")?;
+    document.advance_revision();
+    let parent = document.slots().last();
+    document.insert_object(id, parent, None, Some("Added"), "a0")?;
+    let mut saved = save_all(
+        &mut document,
+        &mut state,
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )?
+    .ok_or("a save")?;
+    state.record(&mut saved, &mut document, &types).outcome?;
+    let (read, _) = read_in_shards(&storage, &header, &types)?;
+    assert!(read.find(id).is_some(), "the object reads");
+    assert!(shard_text(&storage, &header, 2)?.contains("# a \u{1} note"));
+    Ok(())
+}
+
 /// A shard file that holds comments alone, its last object removed, keeps them; none goes to
 /// the file of the document, whatever the count of openings and saves.
 #[test]
@@ -3418,7 +3476,13 @@ fn a_shard_of_comments_alone_keeps_them() -> Outcome {
 #[test]
 fn an_object_written_in_another_file_is_never_lost() -> Outcome {
     let types = types()?;
-    for (into, changed) in [(Some(0), 0), (Some(0), 3), (None, 0)] {
+    for (into, changed, indent) in [
+        (Some(0), 0, ""),
+        (Some(0), 3, ""),
+        (None, 0, ""),
+        // Not cut as a block, so that the header holds it.
+        (None, 0, "  "),
+    ] {
         let storage = MemoryStorage::new();
         let header = project_path("scenes/city.scene/scene.toml")?;
         let (mut document, mut state) = saved_in_shards(&storage, &header, &types)?;
@@ -3438,6 +3502,7 @@ fn an_object_written_in_another_file_is_never_lost() -> Outcome {
         };
         let mut text = String::from_utf8(bytes_at(&storage, &path)?)?;
         text.push('\n');
+        text.push_str(indent);
         text.push_str(moved);
         put(&storage, &path, text.as_bytes())?;
         reload((&mut document, &mut state), &storage, &types)?;

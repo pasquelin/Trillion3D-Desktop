@@ -25,6 +25,9 @@ use crate::save::files::text_of;
 /// Fixed (format): the folder of the shards, in the folder of the document.
 const OBJECTS_FOLDER: &str = "objects";
 
+/// Fixed (Unicode): U+FEFF in UTF-8, the mark of the order of bytes.
+const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
+
 /// Fixed (format): the end of the name of a shard file.
 const SHARD_FILE_END: &str = ".toml";
 
@@ -321,5 +324,9 @@ fn append_shard(
         text.push('\n');
     }
     shards.push(text.len());
-    append_file(text, (at, bytes))
+    // The mark some editors begin a file with is no part of its text.
+    append_file(
+        text,
+        (at, bytes.strip_prefix(BYTE_ORDER_MARK).unwrap_or(bytes)),
+    )
 }

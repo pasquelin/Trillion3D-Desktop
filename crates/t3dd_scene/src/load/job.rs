@@ -191,7 +191,7 @@ impl LoadJob {
                 }
                 cut_scene_text(text, &mut self.blocks);
                 let format = self.document.begin_reading(
-                    (&text.text, &self.blocks),
+                    (text, &self.blocks),
                     &mut self.reading,
                     &context,
                     (&mut self.reader, &mut self.read),

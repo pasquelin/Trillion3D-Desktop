@@ -163,7 +163,7 @@ impl Document {
         cut_scene_text(text, &mut blocks);
         let mut reading = DocumentReading::new();
         let format = self.begin_reading(
-            (&text.text, &blocks),
+            (text, &blocks),
             &mut reading,
             context,
             (&mut *reader, &mut *report),
@@ -183,7 +183,7 @@ impl Document {
     }
 
     /// Begins a reading in pieces (docs/design/scene.md §3.12, amendment 27): the document
-    /// emptied, then the header of `text`, cut into `blocks` (`format::syntax::cut_blocks`),
+    /// emptied, then the header of `text`, cut into `blocks` (`format::syntax::cut_scene_text`),
     /// read into it. The blocks of the objects follow by `read_blocks`, as many at a time as
     /// the caller wants, in the order of the file; `finish_reading` ends it. The same reading
     /// as `read`, cut where the caller yields.
@@ -194,19 +194,20 @@ impl Document {
     /// refuses it): nothing more is read.
     pub fn begin_reading(
         &mut self,
-        (text, blocks): (&str, &Blocks),
+        (text, blocks): (&SceneText, &Blocks),
         reading: &mut DocumentReading,
         context: &DocumentRead<'_>,
         (reader, report): (&mut RecordReader, &mut ReadReport),
     ) -> Result<DocumentFormat, SceneError> {
-        if u32::try_from(text.len()).is_err() {
+        if u32::try_from(text.text.len()).is_err() {
             return Err(SceneError::FileTooLarge);
         }
         reading.clear();
+        reading.shard_count = to_u32(text.shards.len());
         self.clear();
         reader.keep_origins(context.limits.keep_origins);
         let format = self.with_builder(reading, context, |builder, read_context| {
-            reader.read_head(text, blocks, read_context, builder, report)
+            reader.read_head(&text.text, blocks, read_context, builder, report)
         })?;
         reading.texts_held()?;
         Ok(format)
@@ -229,7 +230,6 @@ impl Document {
         (reader, report): (&mut RecordReader, &mut ReadReport),
     ) -> Result<(), SceneError> {
         reader.keep_origins(context.limits.keep_origins);
-        reading.shard_count = to_u32(text.shards.len());
         reading.shard = blocks
             .first()
             .and_then(|block| text.shard_at(block.start))
@@ -259,9 +259,13 @@ impl Document {
         {
             (reading.last_object, reading.last_twin) = (None, 0);
             let piece = file_text.get(first.clone()).unwrap_or_default();
-            if !opens_object(piece) {
+            let opens = first_content(piece)
+                .and_then(|at| piece.get(at..))
+                .is_some_and(|rest| opens_object(rest.trim_start_matches([' ', '\t'])));
+            // The line of an object a person indented opens one as well.
+            if !opens {
                 objects = others;
-                if first_content(piece).is_some() {
+                if first_content(piece).is_some() || !holds_comments(piece) {
                     outside = Some(first);
                 } else {
                     self.keep_tail(piece, reading.shard)?;
@@ -471,6 +475,14 @@ impl Builder<'_> {
             TextRange::default()
         })
     }
+}
+
+/// Whether the lines of `text`, blank or comments, are ones TOML takes: no control character.
+fn holds_comments(text: &str) -> bool {
+    !text.lines().any(|line| {
+        line.bytes()
+            .any(|byte| byte.is_ascii_control() && byte != b'\t')
+    })
 }
 
 /// Stores `text` in the texts of `document`; a text with no room left refuses the reading.

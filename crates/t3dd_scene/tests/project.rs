@@ -1857,7 +1857,7 @@ fn reading_in_pieces_gives_the_same_document() -> Outcome {
     let mut reader = RecordReader::new();
     let mut report = ReadReport::new();
     let format = pieces.begin_reading(
-        (&text.text, &blocks),
+        (&text, &blocks),
         &mut reading,
         &context,
         (&mut reader, &mut report),
