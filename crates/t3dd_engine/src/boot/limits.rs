@@ -7,9 +7,18 @@ use t3dd_alloc::{FactOrigin, MachineMemoryFacts, PressurePoll, PressureWatcher};
 use t3dd_settings::fact_names::{CPU_QUOTA, MEMORY_ALLOWED_BYTES};
 use t3dd_topology::{CpuTopology, TopologyFact};
 
-/// Says each limit not known at the start of the host.
+/// Says each limit not known at the start of the host: a warning when its reading failed; an
+/// information, said here only, when no reading of it exists on this system.
 pub(super) fn say_at_start(memory: &MachineMemoryFacts, topology: &CpuTopology) {
-    say_memory(None, cause_of(memory.how_read.allowed));
+    match memory.how_read.allowed {
+        FactOrigin::NoReading { reason } => t3dd_journal::journal!(
+            info,
+            crate::CHANNEL,
+            t3dd_journal::joined_text!(MEMORY_ALLOWED_BYTES, ": {}"),
+            reason
+        ),
+        allowed => say_memory(None, cause_of(allowed)),
+    }
     say_quota_unknown(None, topology.absent_reason(TopologyFact::Quota));
 }
 
@@ -47,11 +56,12 @@ fn say_memory(before: Option<&'static str>, now: Option<&'static str>) {
     }
 }
 
-/// Why the limit of the memory is not known, if it is not.
+/// Why the reading of the limit of the memory failed, if it did: a system without such a reading
+/// is no failure.
 fn cause_of(allowed: FactOrigin) -> Option<&'static str> {
     match allowed {
         FactOrigin::Fallback { reason } => Some(reason),
-        FactOrigin::Read | FactOrigin::Given => None,
+        FactOrigin::Read | FactOrigin::Given | FactOrigin::NoReading { .. } => None,
     }
 }
 
@@ -92,6 +102,7 @@ mod tests {
     use t3dd_alloc::own_groups::GroupUnproven;
     use t3dd_alloc::{DeviceClass, MemoryRuleFacts, MemorySettingsValues};
     use t3dd_journal::test_support::{count_after, settle};
+    use t3dd_journal::{JournalEntry, JournalFilter, JournalGap, JournalLevel, JournalSink};
     use t3dd_topology::{AbsentFact, LevelDescription, TopologyDescription};
 
     use super::*;
@@ -140,6 +151,53 @@ mod tests {
         };
         say_at_start(&memory, &topology(Some(QUOTA_CAUSE)));
         assert_eq!(both(), (1, 1));
+    }
+
+    /// The levels of the records that hold a text.
+    struct LevelsOf<'a> {
+        text: &'a str,
+        levels: Vec<JournalLevel>,
+    }
+
+    impl JournalSink for LevelsOf<'_> {
+        fn record(&mut self, entry: &JournalEntry<'_>) {
+            let mut message = String::new();
+            if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
+                self.levels.push(entry.level());
+            }
+        }
+
+        fn gap(&mut self, _gap: &JournalGap) {}
+    }
+
+    /// A system without a reading of the limit is no failure: an information, whole, at the start
+    /// alone; a reading that fails there later is a warning.
+    #[test]
+    fn a_limit_this_system_has_no_reading_of_is_an_information_said_once() {
+        const NONE: &str =
+            "the test has no safe reading: the physical memory of its machine is taken, all";
+        const FAILED: &str = "the test fails a reading of its system";
+        let mut memory = MachineMemoryFacts::given(16_384, 128, 1 << 34, 1 << 34);
+        let none = FactOrigin::NoReading { reason: NONE };
+        memory.how_read.allowed = none;
+        let before = t3dd_journal::newest_sequence();
+        say_at_start(&memory, &topology(None));
+        let values = values_for(&memory);
+        let watcher = PressureWatcher::new(&values, memory.total_bytes, memory.allowed_bytes)
+            .unwrap_or_else(|refused| panic!("the defaults are taken: {refused}"));
+        let mut watcher = MemoryWatcher::new(watcher, &memory);
+        for allowed in [none, FactOrigin::Fallback { reason: FAILED }, none] {
+            watcher.follow(allowed);
+        }
+        settle();
+        for (text, level) in [(NONE, JournalLevel::Info), (FAILED, JournalLevel::Warning)] {
+            let mut said = LevelsOf {
+                text,
+                levels: Vec::new(),
+            };
+            let _read = t3dd_journal::read_after(before, &JournalFilter::ALL, &mut said);
+            assert_eq!(said.levels, [level], "{text}");
+        }
     }
 
     /// The causes of a group not proven come whole in the journal, for either limit.

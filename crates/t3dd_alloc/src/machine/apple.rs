@@ -46,6 +46,9 @@ pub(super) fn read_cache_line_bytes() -> Result<u32, &'static str> {
     read_key_u32(CACHE_LINE_KEY)
 }
 
+/// The physical memory has a reading here.
+pub(super) const READS_TOTAL: bool = true;
+
 pub(super) fn read_total_bytes() -> Result<u64, &'static str> {
     kernel_integer(MEMORY_KEY)
 }
@@ -63,7 +66,7 @@ pub(super) fn read_allowed_bytes(total_bytes: u64) -> (u64, FactOrigin) {
 pub(super) fn read_allowed_bytes(total_bytes: u64) -> (u64, FactOrigin) {
     (
         total_bytes,
-        FactOrigin::Fallback {
+        FactOrigin::NoReading {
             reason: "this system gives a program no reading of the memory it may use: the physical memory is taken",
         },
     )

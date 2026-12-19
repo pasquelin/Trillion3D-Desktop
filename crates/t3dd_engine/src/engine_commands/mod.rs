@@ -617,7 +617,9 @@ mod set {
     fn fact(name: &str, value: Option<u64>, origin: FactOrigin) -> MemoryFactEntry {
         let (origin, reason) = match origin {
             FactOrigin::Read => ("read", ""),
-            FactOrigin::Fallback { reason } => ("fallback", reason),
+            FactOrigin::Fallback { reason } | FactOrigin::NoReading { reason } => {
+                ("fallback", reason)
+            }
             FactOrigin::Given => ("given", ""),
         };
         MemoryFactEntry {

@@ -79,19 +79,17 @@ pub(crate) fn working_free_bytes(
 }
 
 /// The memory the process is allowed, and how it is known: the smaller of the physical memory
-/// `total_bytes` and the limit of the process's control group (`Ok(None)`: none); `total_bytes`
-/// with the reason when that limit is not known.
+/// `total_bytes` and the limit read of the process's control groups (`None`: none read); said not
+/// read, with the reason, when a tighter limit may hold, for the reason `unknown`.
 pub(crate) fn allowed_under_group(
-    group_limit_bytes: Result<Option<u64>, &'static str>,
+    group_limit_bytes: Option<u64>,
+    unknown: Option<&'static str>,
     total_bytes: u64,
 ) -> (u64, FactOrigin) {
-    match group_limit_bytes {
-        Ok(limit) => (
-            limit.map_or(total_bytes, |limit| limit.min(total_bytes)),
-            FactOrigin::Read,
-        ),
-        Err(reason) => (total_bytes, FactOrigin::Fallback { reason }),
-    }
+    (
+        group_limit_bytes.map_or(total_bytes, |limit| limit.min(total_bytes)),
+        unknown.map_or(FactOrigin::Read, |reason| FactOrigin::Fallback { reason }),
+    )
 }
 
 #[cfg(test)]
@@ -136,23 +134,28 @@ mod tests {
         let host = 64 * 1024 * MIB;
         // A wide host, a narrow limit: the limit.
         assert_eq!(
-            allowed_under_group(Ok(Some(512 * MIB)), host),
+            allowed_under_group(Some(512 * MIB), None, host),
             (512 * MIB, FactOrigin::Read)
         );
         // No limit: the host.
         assert_eq!(
-            allowed_under_group(Ok(None), host),
+            allowed_under_group(None, None, host),
             (host, FactOrigin::Read)
         );
         // A limit above the host (a group left at its largest value): the host.
         assert_eq!(
-            allowed_under_group(Ok(Some(u64::MAX)), host),
+            allowed_under_group(Some(u64::MAX), None, host),
             (host, FactOrigin::Read)
         );
-        // A limit not known: the host, with the reason.
+        // A limit not known: the host, or the limit read above it, with the reason.
+        let unknown = FactOrigin::Fallback { reason: "no proof" };
         assert_eq!(
-            allowed_under_group(Err("no proof"), host),
-            (host, FactOrigin::Fallback { reason: "no proof" })
+            allowed_under_group(None, Some("no proof"), host),
+            (host, unknown)
+        );
+        assert_eq!(
+            allowed_under_group(Some(512 * MIB), Some("no proof"), host),
+            (512 * MIB, unknown)
         );
     }
 

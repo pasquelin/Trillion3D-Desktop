@@ -4,6 +4,7 @@
 //! that both read the same group. The texts of the control groups are parsed on every system,
 //! for their tests, which run on sample texts.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 /// Fixed (format): the fields of a line of `/proc/self/cgroup`, `<id>:<controllers>:<path>`.
@@ -32,6 +33,25 @@ pub const PROCESSOR_CONTROLLER: &str = "cpu";
 
 /// Fixed (format): the controller of the processors allowed in the first hierarchy.
 pub const CPUSET_CONTROLLER: &str = "cpuset";
+
+/// Why a limit is not known when a file that holds it does not read.
+pub const LIMIT_UNREAD: &str =
+    "a limit file of the process's control groups cannot be read: a limit may not be known";
+
+/// The text of `path`, the file of a limit in the folder of a control group: `Ok(None)` without
+/// that file, where the group puts no such limit (the root of a hierarchy, a controller the
+/// group does not use).
+///
+/// # Errors
+///
+/// `LIMIT_UNREAD` when the file is there and does not read: the group may put a limit.
+pub fn read_limit_file(path: &Path) -> Result<Option<String>, &'static str> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(LIMIT_UNREAD),
+    }
+}
 
 /// The groups of the process, from the text of `/proc/self/cgroup` they are taken from,
 /// without a copy: the path of each, absent when no line names it.

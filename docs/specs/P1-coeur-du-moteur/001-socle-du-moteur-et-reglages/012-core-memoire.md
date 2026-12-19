@@ -198,7 +198,23 @@ marqué absent avec sa raison, et `memory.status` le dit.
 
 Si une lecture échoue, la valeur prise est la plus prudente (page 4 Kio pour les arrondis,
 ligne 128, mémoire permise = physique), `MachineMemoryFacts::how_read` le note et un
-avertissement le dit.
+avertissement le dit. Un fichier de limite absent dit que le groupe ne pose pas de limite ; un
+fichier présent qui ne se lit pas laisse la limite **inconnue pour ce relevé**, jamais absente
+(essai : `a_limit_file_that_does_not_read_is_not_an_absent_limit`). La limite d'un groupe
+au-dessus, si elle se lit, borne encore. Si la mémoire employée par un groupe limité ne se lit
+pas, la pression est dite illisible : rien ne dit ce qui reste libre.
+
+**Un système où aucune lecture de la limite n'existe n'est pas une panne** (Windows, iOS, iPadOS,
+tvOS, visionOS, le web). Le journal le dit **au niveau information, une seule fois, au
+démarrage** ; `memory.status` garde la raison. L'avertissement reste pour une lecture qui échoue
+(`FactOrigin::NoReading` et `FactOrigin::Fallback` ; essai :
+`a_limit_this_system_has_no_reading_of_is_an_information_said_once`). Recherche du 2026-12-19
+d'une lecture sans `unsafe` :
+
+| Système | Ce qui existe | Pourquoi cela ne convient pas |
+|---------|---------------|-------------------------------|
+| Windows | `QueryInformationJobObject`, avec une poignée nulle pour l'objet de tâche du processus (https://learn.microsoft.com/windows/win32/api/jobapi2/nf-jobapi2-queryinformationjobobject) | l'appel est `unsafe` ; `win32job` 2.1.0 et `win-custody` 0.1.6 l'enveloppent, mais seulement pour un objet de tâche que le programme a créé (lu dans leurs sources, `src/job.rs`) |
+| iOS et les systèmes proches | `os_proc_available_memory` (https://developer.apple.com/documentation/os/os_proc_available_memory) : la mémoire qui reste avant la limite, pas la limite | l'appel est `unsafe` ; `frust-device-info` 0.6.9 l'enveloppe, mais ne donne que ce reste : sans la mémoire employée que le système compte, il ne donne pas la limite. Cette bibliothèque a un mois et 17 téléchargements |
 
 **Ce que les règles de ce socle donnent sur d'autres machines** (DEC-105, point 2) :
 

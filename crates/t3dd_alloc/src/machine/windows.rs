@@ -7,7 +7,7 @@
 //! the facts say so; and the cache line on ARM, which is then absent, its reason said.
 
 use super::common_reads::SystemMemory;
-pub(super) use super::common_reads::{read_page_bytes, read_total_bytes};
+pub(super) use super::common_reads::{READS_TOTAL, read_page_bytes, read_total_bytes};
 use super::{FactOrigin, ProbeReading};
 use crate::pressure::PressureThresholds;
 
@@ -25,7 +25,7 @@ pub(super) fn read_cache_line_bytes() -> Result<u32, &'static str> {
 pub(super) fn read_allowed_bytes(total_bytes: u64) -> (u64, FactOrigin) {
     (
         total_bytes,
-        FactOrigin::Fallback {
+        FactOrigin::NoReading {
             reason: "the limit of a job object has no safe reading: the physical memory is taken",
         },
     )

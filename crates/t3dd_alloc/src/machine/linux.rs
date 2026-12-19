@@ -6,8 +6,8 @@
 use std::io::ErrorKind;
 
 use super::common_reads::SystemMemory;
-pub(super) use super::common_reads::{read_page_bytes, read_total_bytes};
-use super::group_memory::{MemoryLimit, MemoryRoots, memory_limit, stall_shares};
+pub(super) use super::common_reads::{READS_TOTAL, read_page_bytes, read_total_bytes};
+use super::group_memory::{GroupMemory, MemoryLimit, MemoryRoots, memory_limit, stall_shares};
 use super::psi::allowed_under_group;
 use super::{FactOrigin, ProbeReading};
 use crate::own_groups::OwnGroups;
@@ -29,6 +29,10 @@ const USUAL_ROOTS: MemoryRoots<'static> = MemoryRoots {
 /// Why the limit of the memory is not known when the groups of the process do not read.
 const GROUPS_UNREAD: &str =
     "the control groups of the process cannot be read: a limit put on its memory is not known";
+
+/// Why the pressure of a limited group is not known when what it uses does not read.
+const GROUP_USE_UNREAD: &str =
+    "the memory used by a control group of the process cannot be read: what is free is not known";
 
 pub(super) fn read_cache_line_bytes() -> Result<u32, &'static str> {
     let from_file = std::fs::read_to_string(CACHE_LINE_FILE)
@@ -99,18 +103,12 @@ impl PressureProbe {
     ) -> (Option<MemoryLimit>, (u64, FactOrigin)) {
         self.own
             .take_mounts(std::fs::read_to_string(OWN_MOUNTS_FILE).ok().as_deref());
-        let limit = groups
-            .as_deref()
-            .map_err(|reason| *reason)
-            .and_then(|groups| memory_limit(&mut self.own, groups, USUAL_ROOTS, total_bytes));
-        let allowed = allowed_under_group(
-            limit
-                .as_ref()
-                .map(|limit| limit.as_ref().map(|limit| limit.bytes))
-                .map_err(|reason| *reason),
-            total_bytes,
-        );
-        (limit.ok().flatten(), allowed)
+        let GroupMemory { limit, unknown } = match groups {
+            Ok(groups) => memory_limit(&mut self.own, groups, USUAL_ROOTS, total_bytes),
+            Err(reason) => GroupMemory::unknown(reason),
+        };
+        let bytes = limit.as_ref().map(|limit| limit.bytes);
+        (limit, allowed_under_group(bytes, unknown, total_bytes))
     }
 
     /// The pressure and the allowed memory now, from one reading of the groups of the process;
@@ -147,9 +145,12 @@ impl PressureProbe {
         // thresholds, drawn from the allowed memory, compare to what the group still has for
         // work.
         if let Some(limit) = limit {
-            return PressureReading {
-                level: thresholds.level_of_available(limit.working_free()),
-                source: PressureSource::GroupFreeMemory,
+            return match limit.working_free() {
+                Some(free) => PressureReading {
+                    level: thresholds.level_of_available(free),
+                    source: PressureSource::GroupFreeMemory,
+                },
+                None => PressureReading::unreadable(GROUP_USE_UNREAD),
             };
         }
         self.memory.available_reading(thresholds)

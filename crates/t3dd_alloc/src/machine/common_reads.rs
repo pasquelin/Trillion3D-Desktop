@@ -7,6 +7,9 @@ pub(super) fn read_page_bytes() -> Result<u32, &'static str> {
     u32::try_from(page_size::get()).map_err(|_| "the page size is past 32 bits")
 }
 
+/// The physical memory has a reading here.
+pub(super) const READS_TOTAL: bool = true;
+
 pub(super) fn read_total_bytes() -> Result<u64, &'static str> {
     let mut system = sysinfo::System::new().map_err(|_| "the system's memory cannot be read")?;
     system.refresh_memory();
