@@ -635,12 +635,15 @@ impl UploadRing {
             })
     }
 
-    /// Seals `region`: its image was submitted at `point` of the main queue; it opens again
-    /// once the GPU reached it.
+    /// Seals the image region `region`: its image was submitted at `point` of the main queue; it
+    /// opens again once the GPU reached it. Only a region open: a region its image did not open
+    /// keeps its seal before, as `seal_thrown` keeps it. By the thread that submits the image, or
+    /// the drainer of its deposit, the only ones that change an open region.
     ///
     /// # Errors
     ///
-    /// `gpu.usage_mismatch` for a point of another queue; `gpu.out_of_bounds`.
+    /// `gpu.usage_mismatch` for a point of another queue, or for a background region, which a
+    /// lease holds and its submission seals; `gpu.out_of_bounds`.
     pub fn seal(&self, region: u32, point: TimelinePoint) -> Result<(), GpuError> {
         if point.role != QueueRole::Main {
             return Err(GpuError::UsageMismatch {
@@ -648,12 +651,22 @@ impl UploadRing {
             });
         }
         let held = self.region(region)?;
-        // Relaxed: published by the release store of the state below.
+        if region >= self.images {
+            return Err(GpuError::UsageMismatch {
+                what: "a background region sealed as the region of an image",
+            });
+        }
+        // Acquire: the opening stored the state with release. An image region is never leased:
+        // its word is its state.
+        let open = u64::from(OPEN);
+        if held.state.load(Ordering::Acquire) != open {
+            return Ok(());
+        }
+        // Relaxed: published by the release store of the state below; no one else writes it
+        // while the region is open.
         held.after.store(point.value, Ordering::Relaxed);
         // Release: an opening that reads the seal (acquire) reads the value written above.
-        let word = held.state.load(Ordering::Acquire);
-        held.state
-            .store(with_state(word, SEALED), Ordering::Release);
+        held.state.store(u64::from(SEALED), Ordering::Release);
         Ok(())
     }
 
@@ -1347,6 +1360,42 @@ mod tests {
                 &mut write_nothing,
             )
             .map(|_| ())
+    }
+
+    /// A seal takes only an image region its image opened: a background region is refused, its
+    /// word kept; an image region not open keeps its state. Fault seen failing: a seal that wrote
+    /// any region sealed, a lease of a background region overwritten.
+    #[test]
+    fn a_seal_takes_only_an_open_image_region() {
+        let device = device(&DeviceOptions::default());
+        let ring = device.upload_ring();
+        let point = TimelinePoint {
+            role: QueueRole::Main,
+            value: 1,
+        };
+        let word = |region: u32| {
+            ring.region(region)
+                .map(|held| held.state.load(Ordering::SeqCst))
+                .unwrap_or_else(|error| panic!("a region: {error}"))
+        };
+        let background = ring.images;
+        let before = word(background);
+        assert!(matches!(
+            ring.seal(background, point),
+            Err(GpuError::UsageMismatch { .. })
+        ));
+        assert_eq!(word(background), before, "its word kept");
+        assert_ne!(state_of(word(0)), OPEN, "not opened by an image");
+        let before = word(0);
+        assert_eq!(ring.seal(0, point), Ok(()));
+        assert_eq!(word(0), before, "a region not open keeps its state");
+        assert_eq!(
+            device.begin_upload_region(0),
+            Ok(RegionOutcome::Opened),
+            "opened by its image"
+        );
+        assert_eq!(ring.seal(0, point), Ok(()));
+        assert_eq!(state_of(word(0)), SEALED);
     }
 
     #[test]
