@@ -40,7 +40,8 @@ pub struct BindRefused {
     pub node: &'static str,
     /// Why.
     pub error: BindError,
-    /// The graph, unchanged but for the nodes bound before the refusal.
+    /// The graph, unchanged but for the nodes bound before the refusal: the next try binds
+    /// every node again, with the binding it is given.
     pub graph: CompiledGraph,
 }
 
