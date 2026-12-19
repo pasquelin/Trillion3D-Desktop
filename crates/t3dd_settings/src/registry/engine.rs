@@ -486,7 +486,7 @@ impl SettingsRegistry {
     /// for a direct write, except the check of the set. The judgment that follows the series is its
     /// one judge, on the resolved structure, as for every source: a value a stronger source masks
     /// is not judged, a value that waits for a reload counts.
-    fn check_written(
+    pub(crate) fn check_written(
         &mut self,
         key: SettingKey,
         ctx: Ctx,

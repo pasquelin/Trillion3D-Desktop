@@ -714,3 +714,50 @@ fn a_length_that_holds_no_value_is_refused() {
     };
     assert_eq!(error, SettingsError::BadBounds("length.steps"), "{error}");
 }
+
+/// A former name outside the grammar.
+static FORMER_PLAIN_SET: SettingSetDecl = SettingSetDecl {
+    domain: "former",
+    type_name: "former.settings",
+    group: GroupName::None,
+    settings: &[t3dd_settings::SettingDecl {
+        renamed_from: &["former bad"],
+        ..base("former.steps", &[0])
+    }],
+    new_default: |_| Box::new(LengthSettings::default()),
+    check: None,
+    outweighs: None,
+};
+
+/// A former name of a setting per key without its `*`.
+static FORMER_KEYED_SET: SettingSetDecl = SettingSetDecl {
+    domain: "former",
+    type_name: "former.settings",
+    group: GroupName::None,
+    settings: &[t3dd_settings::SettingDecl {
+        keys: Some(KIT_CHANNELS),
+        renamed_from: &["former.old_level"],
+        ..base("former.level.*", &[0])
+    }],
+    new_default: |_| Box::new(LengthSettings::default()),
+    check: None,
+    outweighs: None,
+};
+
+#[test]
+fn a_former_name_outside_the_grammar_is_refused() {
+    for (set, name) in [
+        (&FORMER_PLAIN_SET, "former.steps"),
+        (&FORMER_KEYED_SET, "former.level.*"),
+    ] {
+        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        builder.declare_keys(
+            KIT_CHANNELS,
+            &KIT_KEYS.map(name_key).map(t3dd_settings::DeclaredKey::from),
+        );
+        assert_eq!(
+            builder.add_set(ModuleName("former"), set),
+            Err(SettingsError::BadName(name))
+        );
+    }
+}

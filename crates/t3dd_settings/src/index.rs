@@ -291,7 +291,12 @@ impl DeclIndex {
             let refused = IndexRefusal::BadName(setting.name);
             let field = FieldIndex(u16::try_from(rank).map_err(|_| refused)?);
             let Some(set_of_keys) = setting.keys else {
-                if !is_setting_name(setting.name) {
+                if !is_setting_name(setting.name)
+                    || !setting
+                        .renamed_from
+                        .iter()
+                        .all(|name| is_setting_name(name))
+                {
                     return Err(refused);
                 }
                 planned.push(Planned {
@@ -306,12 +311,17 @@ impl DeclIndex {
                 });
                 continue;
             };
-            let stars = setting
-                .name
-                .split('.')
-                .filter(|segment| *segment == "*")
-                .count();
-            if stars != 1 || !is_setting_name(&setting.name.replace('*', "key")) {
+            // The name and each former name of a setting per key: one `*`, a whole segment,
+            // which each key fills.
+            let per_key = |template: &str| {
+                template
+                    .split('.')
+                    .filter(|segment| *segment == "*")
+                    .count()
+                    == 1
+                    && is_setting_name(&template.replace('*', "key"))
+            };
+            if !per_key(setting.name) || !setting.renamed_from.iter().all(|name| per_key(name)) {
                 return Err(refused);
             }
             for (slot, declared) in self

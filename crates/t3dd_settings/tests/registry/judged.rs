@@ -1577,3 +1577,25 @@ fn a_dry_run_of_a_common_value_is_judged_in_each_world() {
     );
     crate::assert_judged(&replies);
 }
+
+#[test]
+fn an_argument_aimed_at_a_world_not_born_is_judged_in_that_world() {
+    // A low bound of 4 for the world `preview`: above the common high bound of 2, but under
+    // the high bound of 5 its scene brings. The freeze holds it; the birth judges it there.
+    let mut start = judged_builder();
+    start.add_command_line(&[t3dd_settings::CommandLineSetting {
+        target: Box::from("lane.low@preview"),
+        value: t3dd_settings::EntryValue::Value(SettingValue::Float(4.0)),
+        argument: 1,
+    }]);
+    let mut registry = freeze(start);
+    let probe = registry.decl_index().clone();
+    let preview = TrackId::from_raw(3);
+    let born = scene(&probe, preview, &[("lane.high", SettingValue::Float(5.0))]);
+    registry.track_born(preview, Some(name_key("preview")), Some(*prepared(born)));
+    assert_eq!(
+        in_world(&registry, "lane.low", "preview"),
+        SettingValue::Float(4.0)
+    );
+    assert_eq!(value(&registry, "lane.low"), SettingValue::Float(1.0));
+}

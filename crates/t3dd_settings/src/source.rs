@@ -529,6 +529,20 @@ pub fn prepare_source(old: &SourceSnapshot, new: ParsedSettingsFile) -> Prepared
         ));
     }
     limits.sort_by_key(|limit| (limit.key, limit.at));
+    // Two limits of one key (a former name beside the current one): the later is an error, the
+    // earlier holds, as for a value; the limits of two platforms still narrow each other.
+    limits.dedup_by(|later, earlier| {
+        let twice = later.key == earlier.key;
+        if twice {
+            errors.push(FileError::of_entry(
+                codes::FILE_INVALID,
+                later.at,
+                Box::from("the limit of the setting is given twice"),
+                Some(later.key),
+            ));
+        }
+        twice
+    });
     // A list is the only value the cap of every list refuses: the only one whose file the
     // session keeps.
     let session_lists = if layer == FileLayer::Session {

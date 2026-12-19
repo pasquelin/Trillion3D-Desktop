@@ -1637,15 +1637,16 @@ impl SettingsRegistry {
         for at in 0..self.session.len() {
             if let Some(key) = crate::registry::key_at(at) {
                 let entry = self.session[at].clone();
-                self.check_argument(key, entry)?;
+                self.check_argument(key, entry, true)?;
             }
         }
         // The arguments aimed at a world, an output or a user profile not born yet: checked
-        // the same, against the limits of the device and the check of their set.
+        // the same against the limits of the device; the check of their set waits for the
+        // context, whose birth judges its own lines on its own structure.
         for at in 0..self.deferred.len() {
             let (_, key, entry) = &self.deferred[at];
             let (key, entry) = (*key, entry.clone());
-            self.check_argument(key, Some(entry))?;
+            self.check_argument(key, Some(entry), false)?;
         }
         Ok(())
     }
@@ -1685,11 +1686,13 @@ impl SettingsRegistry {
         }
     }
 
-    /// Checks the value of `entry` for `key` when it comes from the command line.
+    /// Checks the value of `entry` for `key` when it comes from the command line; with
+    /// `common`, the check of its set too, on the common structure.
     fn check_argument(
         &mut self,
         key: SettingKey,
         entry: Option<SourceEntry>,
+        common: bool,
     ) -> Result<(), SettingsError> {
         let Some(SourceEntry {
             value: EntryValue::Value(mut value),
@@ -1698,12 +1701,16 @@ impl SettingsRegistry {
         else {
             return Ok(());
         };
-        self.check_value(key, &mut value, true)
-            .map_err(|refusal| SettingsError::CommandLine {
-                argument,
-                refusal,
-                suggested: Vec::new(),
-            })
+        let checked = if common {
+            self.check_value(key, &mut value, true)
+        } else {
+            self.check_written(key, crate::registry::Ctx::Common, &mut value)
+        };
+        checked.map_err(|refusal| SettingsError::CommandLine {
+            argument,
+            refusal,
+            suggested: Vec::new(),
+        })
     }
 
     /// Ranks the settings of each scope in the order of the dependencies, once: a context is
