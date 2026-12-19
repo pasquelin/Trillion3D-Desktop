@@ -119,7 +119,13 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_ui` | P3 | `001-interface-de-jeu-sommaire-et-validation.md` | Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes. |
 | `t3dd_controls` | P3 | `009-editeur-sommaire-et-validation.md` | The controls of the interface, each written once: fields, lists, trees, menus, tabs, their drawing on the processor, their text and icons. |
 | `t3dd_physics` | P5 | `physique.md` | Jolt physics driven by the engine task scheduler. |
-| `t3dd_world` | P6 | `monde.md` | Spatial cells, cell streaming and 64-bit world positions. |
+| `t3dd_world` | P6 | `003-monde-ouvert-sommaire-et-validation.md` | Spatial cells, cell streaming and 64-bit world positions. |
+| `t3dd_world_build` | P6 | `003-monde-ouvert-sommaire-et-validation.md` | Tool crate: builds the far representation, the index and the minimap of an open world, off the game. |
+| `t3dd_hair` | P6 | `003-cheveux-et-poils-sommaire-et-validation.md` | Hair and fur rendering: strands, cards and meshes, continuous level of detail. |
+| `t3dd_hair_sim` | P6 | `003-cheveux-et-poils-sommaire-et-validation.md` | Hair simulation on the graphics card: guides, collisions, wind. |
+| `t3dd_hair_cook` | P6 | `003-cheveux-et-poils-sommaire-et-validation.md` | Hair cooking: strand order, cards, derived textures, attachment. |
+| `t3dd_team` | P8 | `005-travail-en-equipe-sommaire-et-validation.md` | Team work in the editor: version provider extensions, file state, locks, history, review. |
+| `t3dd_team_session` | P8 | `005-travail-en-equipe-sommaire-et-validation.md` | Live multi-user editing session: host ordering, presence, end and recovery. |
 | `t3dd_animation` | P6 | `animation.md` | Skeletal animation, GPU skinning, blending, state machines, IK, retargeting and ragdoll. |
 | `t3dd_audio` | P6 | `audio.md` | Audio playback, bus mixing, 3D spatialization and streaming on a dedicated low-latency thread. |
 | `t3dd_game` | P7 | `code-de-jeu.md` | Game-facing API: what a game written in Rust links against. |

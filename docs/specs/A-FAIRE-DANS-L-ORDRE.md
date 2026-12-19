@@ -215,16 +215,17 @@
 - [x] [`particules`](P6-monde-animation-audio-terrain-foules-film/026-particules) — spec `011-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 - [x] [`terrain-et-vegetation`](P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation) — spec `020-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 - [x] [`sequenceur-et-film`](P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation) — spec `006-…` **RELUE** ; la navigation en sort (DEC-357), dossier à renommer — **VALIDÉE le 2026-12-19** par délégation du mainteneur
-- [ ] `monde-ouvert` — neuf (DEC-360) ; crate `t3dd_world` ; à faire ; reprend la demande `R-TV-20` de la spec 030 (naissance et sauvegarde des objets posés par le graphe de placement)
+- [x] [`monde-ouvert`](P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert) — neuf (DEC-360) ; crate `t3dd_world` ; à faire ; reprend la demande `R-TV-20` de la spec 030 (naissance et sauvegarde des objets posés par le graphe de placement) — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 - [ ] `pnj-navigation-et-foules` — neuf (DEC-357, DEC-360) ; à faire
-- [ ] `cheveux-et-poils` — neuf (vu à la relecture de la spec 018, 2026-12-19) : rendu, simulation et cuisson des cheveux (courbes importées d'Alembic par 018 §3.39.1) ; aucune spec ne le porte ; à faire
+- [x] [`cheveux-et-poils`](P6-monde-animation-audio-terrain-foules-film/371-cheveux-et-poils) — neuf (vu à la relecture de la spec 018, 2026-12-19) : rendu, simulation et cuisson des cheveux (courbes importées d'Alembic par 018 §3.39.1) ; aucune spec ne le porte ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [ ] `tissu-et-vetements` — neuf (vu à la relecture de la spec 371, 2026-12-19) : vêtement porté par un personnage animé (attache peinte au maillage, distance au corps, solveur sur la carte graphique, niveaux de détail) ; 027 §3.17 fixe seulement le contrat du module `cloth` et 019 le renvoie ailleurs ; aucune spec ne le porte ; à faire
 ### P7
 - [x] [`jeu-livre`](P7-code-de-jeu/023-jeu-livre-au-joueur) — spec `025-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 - [ ] Banc `prep-pgo-bolt` (spec 023, 027 §3.8.1) — à lancer avant P7 : il tranche le défaut de l'optimisation guidée par profil et de BOLT
 - [x] [`code-de-jeu`](P7-code-de-jeu/029-script-et-code-de-jeu) — spec `006-…` **RELUE** — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 ### P8
 - [x] [`outils-de-debogage`](P8-editeur-complet-export-web-et-ia/365-outils-de-debogage) — spec `006-…` écrite (DEC-364) — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
-- [ ] [`travail-en-equipe`](P8-editeur-complet-export-web-et-ia/366-travail-en-equipe) — étude seulement ; avant P10 (DEC-355)
+- [x] [`travail-en-equipe`](P8-editeur-complet-export-web-et-ia/366-travail-en-equipe) — étude seulement ; avant P10 (DEC-355) — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 - [ ] `export-web` — neuf (DEC-360) ; à faire
 ### P9
 - [x] [`reseau`](P9-reseau-serveurs-et-production-virtuelle/028-reseau) — spec `010-…` **RELUE** — **VALIDÉE le 2026-12-19** par délégation du mainteneur

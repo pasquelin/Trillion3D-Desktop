@@ -61,7 +61,7 @@ t3dd_streaming	P4	3	docs/design/io-et-streaming.md	lib	Priority streaming by dis
 t3dd_import	P4	5	docs/design/assets.md	lib	Source asset import.
 t3dd_cook	P4	5	docs/design/assets.md	lib	Incremental content-addressed cook and hot asset reload.
 t3dd_physics	P5	4	docs/design/physique.md	lib	Jolt physics driven by the engine task scheduler.
-t3dd_world	P6	4	docs/design/monde.md	lib	Spatial cells, cell streaming and 64-bit world positions.
+t3dd_world	P6	4	docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md	lib	Spatial cells, cell streaming and 64-bit world positions.
 t3dd_animation	P6	4	docs/design/animation.md	lib	Skeletal animation, GPU skinning, blending, state machines, IK, retargeting and ragdoll.
 t3dd_audio	P6	4	docs/design/audio.md	lib	Audio playback, bus mixing, 3D spatialization and streaming on a dedicated low-latency thread.
 t3dd_ui	P3	4	docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/001-interface-de-jeu-sommaire-et-validation.md	lib	Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes.
