@@ -3,8 +3,11 @@
 //! crates): the frozen types of a list of modules, the key of a type, the versions of a step, a
 //! step closed by one node, a declaration of a system written by hand and never built, a value
 //! given to a bundle, bundles of one and two values and of none, the machine of the tests (with a cache of its own size or not) and a world of given types on
-//! it, or of none, the bytes the structure log of a world holds, the global placement of an entity
-//! computed from its root (ecs.md amendment 61), and, with the option `rollback`, the values the
+//! it, or of none, the bytes the structure log of a world holds, the stores of columns its trims
+//! walked (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md,
+//! point 31.19), the global placement of an entity computed from its root
+//! (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/015-plan-de-tests-et-de-mesures.md,
+//! précision 61), and, with the option `rollback`, the values the
 //! graveyard of a store keeps under a step.
 
 use t3dd_tasks::NodeRank;
@@ -61,6 +64,17 @@ pub fn empty_world() -> Result<World, EcsError> {
 pub fn log_held(world: &World) -> Result<u64, EcsError> {
     use crate::registry::error::BorrowNow;
     Ok(world.cells.log.shared()?.held())
+}
+
+/// The stores of columns the trims of `world` walked since it was made: one per store a node of
+/// the step `trim` walks, one per store the trim of the world takes. What a test of the trim at
+/// node S5 compares with the stores the nodes walked, to prove none is walked twice.
+pub fn trim_store_walks(world: &World) -> u64 {
+    world
+        .cells
+        .stores
+        .trim_walks
+        .load(core::sync::atomic::Ordering::Relaxed)
 }
 
 /// A world of the types of the modules `sets`, declared in this order, under the rules of the
@@ -159,7 +173,8 @@ fn placement_from_root_of(
 }
 
 /// The value of the type `T` of `entity`, read through the reflection, as the tests read it
-/// (ecs.md amendment 61). Generic over the type read, as [`type_key`] is: the tests name the type.
+/// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/015-plan-de-tests-et-de-mesures.md,
+/// précision 61). Generic over the type read, as [`type_key`] is: the tests name the type.
 pub fn reflected<T: Component + Copy>(world: &World, entity: EntityHandle) -> Result<T, EcsError> {
     reflected_at(world, entity, type_key::<T>(world)?)
 }

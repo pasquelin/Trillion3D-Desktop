@@ -58,8 +58,8 @@ use crate::resource::{
 };
 use crate::settings::{RelationRules, RelationSlots};
 use crate::storage::{
-    BlockIndex, Change, ChunkExclusive, LayoutsGuard, RekeyedStores, RowAt, RowMove, RowTarget,
-    StoreGuard, Stores, TakeOutAll,
+    BlockIndex, Change, ChunkExclusive, ColumnTrim, LayoutsGuard, RekeyedStores, RowAt, RowMove,
+    RowTarget, StoreGuard, Stores, TakeOutAll,
 };
 
 /// The memory account of the data of the components: the chunks of the columns and the pages
@@ -220,9 +220,13 @@ pub(crate) struct WorldCells {
     /// room of its own gives it back at the first plan that sees the count move
     /// (`StorageShare::trims`).
     pub(crate) trims: AtomicU64,
-    /// "A trim is asked" (`World::set_trim_requested`): set by the exclusive node before the
-    /// nodes of the step `trim`, let down by the one after; the plan of each of them reads it
-    /// first, and without it walks nothing.
+    /// "A trim is asked" (`World::set_trim_requested`): raised by the conductor when it launches
+    /// a lot of service that trims where memory returns to the system, with the nodes of the
+    /// step `trim` made present, out of any step; let down by it when that lot comes back or is
+    /// refused (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md, A37.1 and A37.3). The plan of each of these
+    /// nodes reads it first, and without it walks nothing; the trim of node S5 reads it, with
+    /// the stores the nodes ended (`Stores::take_all_node_trims`), to leave the stores of
+    /// columns to them (`World::trim_after_store_nodes`).
     pub(crate) trim_requested: AtomicBool,
     /// What `world.status` counts and says, written where it changes, read on the world and on
     /// a share alike (docs/design/ecs.md amendment 52 point 2).
@@ -675,6 +679,15 @@ impl WorldCells {
             types_waiting: reload.asked.is_some(),
             last_types_reload: reload.last,
         })
+    }
+
+    /// Whether the nodes of the step `trim` give back the chunks of their stores: a trim is asked
+    /// and memory given back returns to the system. The first two reads of their plan; with the
+    /// stores the nodes ended, what tells `World::trim_after_store_nodes` to leave the stores of
+    /// columns to them.
+    pub(crate) fn store_nodes_trim(&self) -> bool {
+        self.trim_requested.load(Ordering::Relaxed)
+            && self.returns_to_system.load(Ordering::Relaxed)
     }
 
     /// The bytes the world holds: chunks, entities, keyed stores, links, index, log, lanes,
@@ -2462,8 +2475,51 @@ impl World {
     /// Where memory never returns to the system (`memory.returns_to_system` false), the
     /// reserve is kept and only what passes the memory budget is given back, never the room
     /// kept between two calls: giving more would return nothing. Each trim that succeeds moves
-    /// the count of the trims (`trims`); one that fails does not.
+    /// the count of the trims (`trims`); one that fails does not. It forgets the stores the
+    /// nodes of the step `trim` ended before it: a later `trim_after_store_nodes` walks them.
     pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport) -> Result<(), EcsError> {
+        self.cells.stores.forget_node_trims();
+        self.trim_columns(scope, ColumnTrim::Walk, report)
+    }
+
+    /// The trim of node S5, after the nodes of the step `trim` of the same lot of service: as
+    /// `trim`, but when those nodes ended every store of columns under the request of the world
+    /// (each node counts its store, by its plan that found nothing past the reserve or by its
+    /// run that gave the store back to the end), the stores of columns are theirs, and this
+    /// trim neither takes nor walks any of them again; it gives back the lists the layouts hold
+    /// for the slots the nodes emptied, the pages of the keyed stores and of the links, the
+    /// index and the rest. Otherwise it walks the columns as `trim` does: no request, memory
+    /// that never returns to the system (the nodes give nothing), a lot without these nodes or
+    /// with them absent, a lot that failed before every node ended its store.
+    ///
+    /// It reads what the nodes did, not the request alone: the count of the stores they ended,
+    /// forgotten when the request is raised or let down (`set_trim_requested`), by `trim`, by a
+    /// change of the types, and by this call itself. Call it right after the lot of these
+    /// nodes, under the same request, with no row nor rule changed in between: the count says
+    /// what the nodes ended then, not what a later change emptied.
+    pub fn trim_after_store_nodes(
+        &mut self,
+        scope: TrimScope,
+        report: &mut TrimReport,
+    ) -> Result<(), EcsError> {
+        // Both reads, always: the count is forgotten whatever the request says.
+        let ended = self.cells.stores.take_all_node_trims();
+        let columns = if ended && self.cells.store_nodes_trim() {
+            ColumnTrim::LeftToNodes
+        } else {
+            ColumnTrim::Walk
+        };
+        self.trim_columns(scope, columns, report)
+    }
+
+    /// The trim of `trim` and `trim_after_store_nodes`, the stores of columns walked or left to
+    /// the nodes of the step `trim` as `columns` says.
+    fn trim_columns(
+        &mut self,
+        scope: TrimScope,
+        columns: ColumnTrim,
+        report: &mut TrimReport,
+    ) -> Result<(), EcsError> {
         let facts = self.rules.facts;
         self.note_apply_held();
         let resident = self.cells.resident_bytes();
@@ -2481,6 +2537,7 @@ impl World {
             given_back = given_back.saturating_add(trim_stores(
                 &self.cells,
                 self.rules.chunk_spare_per_column,
+                columns,
                 self.version,
                 &mut limit,
             )?);
@@ -4733,16 +4790,19 @@ fn reserve_chunks(
 
 /// Gives back the spare chunks past the reserve of each column, the empty pages and spare
 /// room of the keyed stores and of the links, and the spare room of the index, until `limit`
-/// bytes are given back (lowered by what is given); returns the bytes given back.
+/// bytes are given back (lowered by what is given); returns the bytes given back. The stores
+/// of columns are walked or left to the nodes of the step `trim` as `columns` says; the rest
+/// always goes back.
 fn trim_stores(
     cells: &WorldCells,
     spare_per_column: u32,
+    columns: ColumnTrim,
     version: u64,
     limit: &mut u64,
 ) -> Result<u64, EcsError> {
     let mut change = cells.stores.begin_change(version)?;
     let archetypes = cells.archetypes()?;
-    let mut given_back = change.trim(&archetypes, spare_per_column, limit)?;
+    let mut given_back = change.trim(&archetypes, spare_per_column, columns, limit)?;
     for keyed in cells.keyed.iter().flatten() {
         if *limit == 0 {
             return Ok(given_back);
