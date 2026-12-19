@@ -15,8 +15,8 @@ use crate::commands::edit::{
     AuthorTarget, AuthorWork, FileChange, FileWork, all_projects_place, name_key, storage_path,
 };
 use crate::commands::forms::{
-    ConditionArg, FactArg, MatchClearArgs, MatchSetArgs, NamedValue, NamesArgs, OrderArgs,
-    PlatformArgs, PlatformClearArgs, PlatformCreateArgs, PlatformSetArgs, ProfileArgs,
+    ConditionArg, FactArg, LimitArg, MatchClearArgs, MatchSetArgs, NamedValue, NamesArgs,
+    OrderArgs, PlatformArgs, PlatformClearArgs, PlatformCreateArgs, PlatformSetArgs, ProfileArgs,
     ProfileClearArgs, ProfileWriteArgs, ProjectSetArgs, SaveArgs, SaveTarget,
 };
 use crate::commands::observe::{Aim, key_named};
@@ -446,6 +446,22 @@ fn limit_value(
     }
 }
 
+/// The two ends of the limit `limit` of `name`, refused when they cross.
+fn limit_values(
+    registry: &SettingsRegistry,
+    name: &str,
+    limit: &LimitArg,
+) -> Result<(Option<SettingValue>, Option<SettingValue>), CommandError> {
+    let min = limit_value(registry, name, limit.min.as_deref())?;
+    let max = limit_value(registry, name, limit.max.as_deref())?;
+    if let (Some(least), Some(greatest)) = (&min, &max)
+        && least.compare_number(greatest) == Some(core::cmp::Ordering::Greater)
+    {
+        return Err(crossed_bounds(name, "a limit"));
+    }
+    Ok((min, max))
+}
+
 /// `setting.platform.set`: a value, or a limit of the device, of a platform file.
 pub(crate) fn platform_set(
     service: &mut SettingsService,
@@ -475,13 +491,7 @@ pub(crate) fn platform_set(
         // The checks of a value first: the source of a platform admits it, the build does
         // not fix it, the game is not shipped for a setting of the author.
         let key = writable_key(registry, &args.name, Source::Platform)?;
-        let min = limit_value(registry, &args.name, limit.min.as_deref())?;
-        let max = limit_value(registry, &args.name, limit.max.as_deref())?;
-        if let (Some(least), Some(greatest)) = (&min, &max)
-            && least.compare_number(greatest) == Some(core::cmp::Ordering::Greater)
-        {
-            return Err(crossed_bounds(&args.name, "a limit"));
-        }
+        let (min, max) = limit_values(registry, &args.name, limit)?;
         change.push(FileEdit::SetLimit { key, min, max });
     }
     if change.is_empty() {
@@ -1413,4 +1423,47 @@ pub(crate) fn save_to_file(
     Ok(AuthorWork::new(service, vec![file])
         .writes(keys, aim)
         .then_clear_session(moved))
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::HostKind;
+    use t3dd_reflect::Reflect;
+
+    use super::limit_values;
+    use crate::commands::forms::LimitArg;
+    use crate::test_support::frozen_sets;
+    use crate::{SettingValue, Settings};
+
+    /// A number that takes every integer of 64 bits.
+    #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+    #[reflect(name = "wide.settings", version = 1, default)]
+    #[settings(domain = "wide", group = none)]
+    struct WideSettings {
+        /// The number.
+        #[reflect(range(0..=18_446_744_073_709_551_615), unit = "none")]
+        #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                  sources = "project, platform", writer = author)]
+        size: u64,
+    }
+
+    /// Past 2⁵³ the two ends are compared exactly. Fault seen failing: read as floats, such an
+    /// end had no value, and was refused as no number.
+    #[test]
+    fn the_ends_of_a_limit_past_the_exact_floats_are_compared_exactly() {
+        let registry = frozen_sets(HostKind::Game, &[("wide", WideSettings::DECL)]);
+        let limit = |min: u64, max: u64| LimitArg {
+            min: Some(min.to_string()),
+            max: Some(max.to_string()),
+        };
+        let (low, high) = ((1_u64 << 53) + 1, (1_u64 << 53) + 2);
+        assert_eq!(
+            limit_values(&registry, "wide.size", &limit(low, high)),
+            Ok((
+                Some(SettingValue::Unsigned(low)),
+                Some(SettingValue::Unsigned(high))
+            ))
+        );
+        assert!(limit_values(&registry, "wide.size", &limit(high, low)).is_err());
+    }
 }
