@@ -16,6 +16,7 @@ la phase de simulation du graphe du pas de P1 (`frame.md` §3.7). L'ordre vient 
 | 3 | `physics.kinematic_targets` | prédit | `OnChange` | cibles cinématiques venues de l'animation (dont les os de combat, `CombatBones`, §3.14.7) et des plates-formes : mots `MOVE_KINEMATIC` | lit poses cibles et `CombatBones` ; écrit des mots |
 | 4 | `physics.characters` (famille `physics_characters`) | prédit | à chaque pas tant qu'un personnage existe | vitesse libre et contraintes du jeu de chaque personnage, écrites en mots `CHARACTER_MOVE` ; la bibliothèque les déplace dans `jolt_step` | lit `CharacterState` ; écrit des mots |
 | 5 | `physics.ragdoll_drive` | prédit | tant qu'une poupée est pilotée | profils par partie et pose cible traduits en mots `RAGDOLL_DRIVE`, `RAGDOLL_POSE`, `RAGDOLL_ACT` ; la bibliothèque pilote dans `jolt_step` | lit `RagdollTargets` ; écrit des mots |
+| 5 bis | `physics.fields` | prédit | tant qu'un champ vit (`PhysicsField`) | un mot `FIELD` par champ vivant, trié par identifiant de champ ; la bibliothèque l'applique dans `jolt_step` (D-16, §3.16.1) | lit `PhysicsField` ; écrit des mots |
 | 6 | `physics.solve` (famille `physics_solve`) | prédit, exclusif sur `PhysicsWorlds` | tant qu'une région a un îlot éveillé ou une entrée | un `jolt_step` par région, en parallèle ; tâches de Jolt en enfants du nœud (D-2) | écrit `PhysicsWorlds` |
 | 7 | `physics.sensor_sweep` | prédit | tant qu'un corps rapide existe et qu'un capteur est chargé | balayage des corps rapides contre les capteurs, fenêtre W2 (§3.10.4) | lit le tampon de poses ; écrit des événements de capteur |
 | 8 | `physics.collect` | prédit | après `physics.solve`, s'il a tourné | lit le **tampon de poses** (seuls les corps qui ont bougé) et écrit `Placement`, `BodyMotion`, `BodyAwake`, en lots parallèles par bloc ; lit l'état des personnages, des poupées (`RagdollBlendedPose`) et des véhicules | lit les tampons ; écrit ces types |
@@ -23,6 +24,7 @@ la phase de simulation du graphe du pas de P1 (`frame.md` §3.7). L'ordre vient 
 | 10 | `physics.queries_late` | non prédit | s'il reste des requêtes non prédites | fenêtre W2 de la porte des requêtes (§3.8.3) | lit `PhysicsWorlds` |
 | 11 | `physics.effects_colliders` | cosmétique | si un effet sur GPU lit la liste | écrit la liste des collisionneurs d'effets | lit `Placement`, `BodyDesc` |
 | 12 | `physics.solver_state` | prédit, sous l'option `rollback` | après `physics.collect` | range l'état des îlots actifs, lu par la sauvegarde filtrée de la bibliothèque (D-5), dans la ressource prédite `SolverState` (la photo du monde la garde, DEC-345), et l'empreinte dans le composant `RegionDigest` | lit `PhysicsWorlds` ; écrit `SolverState`, `RegionDigest` |
+| 13 | `physics.cache_record` | cosmétique | tant qu'un enregistrement est ouvert | copie les poses des corps suivis qui ont bougé dans le tampon brut du cache (§3.16.2) | lit le tampon de poses, `Placement` ; écrit le tampon du cache |
 
 La publication des transformations (nœud 9 de `frame.md`) suit, comme pour toute entité. La physique
 n'interpole rien.

@@ -24,6 +24,7 @@ instance en un quadrilatère ; le nuanceur de pixels calcule la couverture.
 | `Blur` | flou de l'arrière-plan : réduction puis agrandissement (`038` § 3.5) | une passe par zone floue, mise en cache tant que dessous rien ne change |
 | `Glyph` | un glyphe, par atlas ou par courbes (§3.10) | une instance |
 | `ViewImage` | l'image d'une vue 3D, comme une image | une instance |
+| `Effect` | une forme (`Box`, `Image`, `Glyph` ou `NineSlice`) dont la couleur vient d'un **nuanceur fourni par le jeu** (§3.9 bis) | une instance ; un tirage par effet et par tuile, jamais par élément |
 | `Custom` | dessin d'un module, hors des lots, déclaré avec sa passe | un tirage |
 
 **Les tirages** se groupent par état de la carte (nuanceur, mélange, liaison), jamais par élément ni par
@@ -58,6 +59,44 @@ quadrilatère n'est mis à l'échelle en gardant l'épaisseur d'un trait.
 enregistrements sur le processeur, avec les mêmes formules (une écriture, deux exécutants, `009-editeur`
 § 3.11). Il sert les essais au pixel, les captures et l'hôte sans carte. Essai d'égalité
 `gpu_and_reference_agree` : écart borné par `ui.draw.reference_tolerance` sur un jeu d'écrans.
+
+### 3.9 bis Les effets écrits par le jeu (D6)
+
+**Le besoin.** Un jeu veut une barre de vie qui ondule, un bouton qui brille, un fond qui se dissout.
+Le genre `Effect` le permet sans ouvrir le dessin : le jeu écrit **la couleur**, le moteur garde **la
+forme**, la découpe, la couverture et les tuiles.
+
+**Ce que le jeu écrit.** Un module Slang qui réalise une interface fixe, `UiEffect` :
+`float4 shade(UiEffectInput input)`. L'entrée donne la position dans l'élément (0 à 1), la taille en
+pixels, la couleur de la case de palette, l'image ou la page d'atlas liée, l'heure de l'interface et
+N paramètres réels de l'instance (N lu de `ui.draw.effect_params_max`). Le jeu ne voit ni la distance
+de forme ni la couverture : notre nuanceur calcule la couverture (§3.9), appelle `shade`, puis multiplie.
+L'effet est un **asset** de la sorte `ui_effect` ; un style le nomme comme un jeton (§3.7, partie 040).
+
+**Compilé au chargement, jamais pendant l'image** (D6). L'effet passe par la chaîne des nuanceurs de
+`013-shaders-et-pipelines` : le module du jeu est lié à notre nuanceur de forme par la spécialisation au
+moment de l'édition des liens de Slang (« Link-time Specialization and Module Precompilation »,
+<https://shader-slang.org/slang/user-guide/link-time-specialization.html>, lu le 2026-12-19). Un effet
+donne **un** pipeline par genre de forme qu'il habille, inscrit à l'inventaire de la cuisson (`shader.inventory.get`).
+Le jeu livré le trouve compilé dans son paquet ; en développement, la porte de chargement de `013`
+le compile en fond. Tant qu'il n'est pas prêt, l'élément se dessine **avec sa couleur de palette**, sans
+attente (repli visible dans `ui.stats.get`, champ `effects_pending`). Aucune permutation par style ni
+par valeur : les valeurs passent par les paramètres de l'instance.
+
+**Ce que l'effet ne peut pas faire.** La passe de vérification de `013` refuse dans un effet :
+`fwidth`, `ddx`, `ddy` et leurs variantes explicites (code `ui.effect.derivative_refused`, §3.21 :
+US 10,628,995) ; l'écriture en profondeur ; une lecture hors de l'image liée. L'échantillonnage d'une
+image avec son niveau de détail implicite reste permis. L'essai `ui_shaders_take_no_shape_derivative`
+lit aussi les effets du projet d'exemple.
+
+**Le repos reste gratuit.** Un effet sans l'heure ne demande aucune image. Un effet qui lit l'heure
+déclare `animated = true` dans son asset ; il prend alors un bail (§3.8, partie 040) tant que son élément
+est visible, et salit seulement ses tuiles. `ui_access.reduce_motion` gèle l'heure des effets animés.
+
+**Elle fait, nous faisons.** L'app de référence habille un élément d'une matière d'interface : chaque
+matière casse le lot de tirages, et une matière jamais vue se compile à sa première apparition. Ici, un
+tirage par effet et par tuile, et un inventaire connu à la cuisson : **aucun accroc** au premier
+affichage. Banc : `prep-ui-shader-forme`, cas « 100 éléments, 10 effets » (tirages et ms de la carte).
 
 ### 3.10 Le texte : deux chemins, aucun accroc
 
@@ -118,6 +157,69 @@ la coupure à la grappe sert de repli pour un mot plus long que la ligne (régla
 **Les polices du jeu** viennent du chargeur (`AssetHandle`) ; un jeu minimal de polices est livré, le
 repli va aux polices du système (T-UI-3). La licence de chaque police est validée par le mainteneur :
 `deny.toml` ne voit que les crates.
+
+### 3.10 bis Le texte riche : styles mêlés, icônes et images dans la ligne, emoji en couleur
+
+**Le besoin** (spec `024` § 13 : « texte riche à décorateurs »). Une ligne mêle des styles (« Infligez
+**30** dégâts de *feu* »), porte une icône (la touche à presser, une pièce) ou une petite image, et des
+emoji en couleur.
+
+**Le balisage est lu à la cuisson, jamais pendant l'image.** Le texte d'une langue porte un petit
+balisage à nous : `<s:nom>…</s>` pour un style nommé, `<icon:nom/>` pour une icône, `<img:asset/>` pour
+une image. Le cuiseur des traductions (`018` § 3.48) le lit une fois et écrit dans `T3TX` : le texte nu,
+la table des segments (début, fin, indice de style), la table des objets en ligne (indice, sorte,
+identité, clé de texte de remplacement). Un balisage faux arrête la cuisson (`ui.text.markup_invalid`,
+avec la langue, la clé et la colonne). Un texte de données (`TextBlock` sans clé) n'est jamais balisé :
+un nom de joueur ne peut pas injecter une image.
+
+**Les arguments ne cassent pas les segments.** Le lecteur des messages (§3.11) rend en une passe le texte
+final et ses segments décalés par les arguments, dans une réserve gardée : aucune allocation par frappe
+ni par changement de valeur (`rich_text_formats_without_allocation`).
+
+**Les segments de style passent à Parley par `StyleRunBuilder`** : une table de styles partagée et des
+segments indexés sans recouvrement (docs.rs `parley` 0.14.0, lu le 2026-12-19). La table de styles est
+celle des jetons (§3.7, partie 040), résolue **au chargement** : un nom absent est l'erreur nommée
+`ui.style.unknown_token`. Un segment peut changer : famille, graisse, italique, taille, case de palette,
+soulignement, barré, interlettrage, décalage de ligne de base. La clé du cache de lignes contient
+l'empreinte des segments : un segment changé reforme sa seule ligne.
+
+**Les icônes et les images sont des boîtes en ligne** (`InlineBox` de Parley, même source). La largeur
+et la hauteur viennent de la taille du texte (`ui.text.inline_em`, défaut 1,0 em) ; l'alignement suit
+`ui.text.inline_align` (défaut `baseline`). La mise en lignes coupe autour d'elles comme autour d'un mot.
+La peinture dessine une instance `Icon` ou `Image` (§3.9) au rectangle rendu par Parley. Une icône de
+touche suit la carte d'entrées : `<icon:action.jump/>` montre la touche **actuelle** du joueur, et un
+remappage salit seulement les textes qui la nomment (index inverse action → éléments).
+
+**Le curseur, la copie et la voix.** Une boîte en ligne compte pour **une** grappe : le curseur la saute
+d'un coup, la sélection la prend entière (`inline_object_is_one_grapheme`). La copie et le lecteur d'écran
+rendent sa clé de texte de remplacement. Un objet sans clé de remplacement est refusé à la cuisson
+(`ui.text.inline_without_name`), comme un composant muet (§3.18).
+
+**Les emoji en couleur : par quel chemin ils sont dessinés.** Fontique choisit la police d'emoji (celle
+du jeu, sinon celle du système). Skrifa lit les glyphes en couleur des deux familles de tables
+OpenType (docs.rs `skrifa` 0.50, modules `color` et `bitmap`, lu le 2026-12-19) :
+
+| Table de la police | Exemples | Chemin aux tailles courantes | Chemin aux grandes tailles, en perspective, en VR |
+|---|---|---|---|
+| couleur vectorielle, `COLR` version 0 et 1 avec sa palette `CPAL` | Segoe UI Emoji, Noto Color Emoji en `COLRv1` | le graphe de peinture (couches, aplats, dégradés linéaires, radiaux et coniques, transformations, compositions) est parcouru par notre peintre de couleur sur une tâche de fond, rastérisé par le dessinateur de référence (§3.9) dans une **page d'atlas en couleur**, à part des pages de couverture | chaque couche passe en courbes exactes (Slug, §3.10), avec son aplat ou son dégradé évalué dans le nuanceur des courbes ; une composition autre que « par-dessus » reste à l'atlas, rastérisé à la taille demandée |
+| image, `CBDT` ou `sbix` (PNG dans la police) | Apple Color Emoji, Noto Color Emoji en `CBDT` | le PNG du jeu de tailles juste au-dessus de la taille demandée est décodé en fond (`png`, clé existante) dans une page d'atlas en couleur, avec ses niveaux de réduction | même atlas : une image n'a pas de contour ; au-delà de la plus grande taille de la police, l'image est agrandie, et le banc publie l'écart |
+
+- **L'encre.** Un emoji garde ses couleurs. Seule une couche qui nomme « la couleur du texte » (indice
+  de palette 0xFFFF de `COLR`) prend la case de palette du segment (`foreground_layer_takes_run_ink`).
+- **La palette** `CPAL` suit `ui.text.color_palette` : `auto` prend la palette claire ou sombre selon le
+  thème, ou un numéro.
+- **Aucun accroc.** Un emoji absent de l'atlas paraît d'abord en courbes, comme tout glyphe (§3.10) ;
+  une image `CBDT` ou `sbix` absente laisse sa place vide une image au plus, jamais d'attente
+  (`color_glyph_never_rasterized_on_image_path`).
+- **La page en couleur** a sa taille, `ui.text.color_atlas_page_px` (à mesurer par `prep-ui-texte`), et
+  s'évince page par page, comme les pages de couverture.
+- **Grande plage de luminance.** Un emoji se compose au blanc de papier, comme le reste (§3.12 bis).
+
+**Elle fait, nous faisons.** L'app de référence lit son balisage et cherche ses décorateurs pendant
+l'exécution, et rastérise les emoji dans son atlas. Ici, le balisage est lu à la cuisson, les styles sont
+résolus au chargement, les emoji vectoriels restent nets à toute taille. Bancs : `prep-ui-ecritures`
+(cas « texte riche » : 1 000 lignes à 5 segments et 2 icônes, µs de formation) et `prep-ui-texte` (emoji
+`COLRv1` et `CBDT` à 16, 48 et 200 px, première apparition).
 
 ### 3.11 La localisation, le sens du texte, le miroir
 

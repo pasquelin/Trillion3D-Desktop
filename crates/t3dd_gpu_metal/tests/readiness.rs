@@ -24,6 +24,8 @@
 
 /// The host of the module `gpu` shared with `tests/presents_alone.rs`.
 mod present_host;
+// The realization the shared host installs.
+use t3dd_gpu_metal::REALIZATION;
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU64, Ordering};

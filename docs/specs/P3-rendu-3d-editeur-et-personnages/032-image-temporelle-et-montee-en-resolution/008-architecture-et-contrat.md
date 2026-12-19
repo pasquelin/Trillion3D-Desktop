@@ -232,11 +232,16 @@ l'identité change** (cause `method_changed`, EX-6).
 sortie (fraction 16/16 forcée, `upscale.fraction.*` sans effet et dit), sans gigue, sans historique ;
 la section `Resolve` ne déclare qu'une copie de la couleur de scène vers la couleur de vue (aucune
 passe si R-U2 fait des deux une seule texture quand les étendues sont égales). `off` ne passe jamais
-par la liste de repli : il est toujours admis. Les vues `Capture` et les reflets plans prennent `off`
-ou `simple` selon leur fraction. Essai `off_method_renders_at_output_definition`.
+par la liste de repli : il est toujours admis. Les vues `Capture` et les reflets plans prennent `off`,
+`simple` ou `edge_antialias` selon leur fraction et leur réglage. Essai `off_method_renders_at_output_definition`.
 
 **`metalfx_spatial`.** L'agrandisseur spatial de MetalFX, sans historique, derrière le même contrat
 (§3.46) ; admis seulement sur Metal, comme `simple` ailleurs.
+
+**`edge_antialias`.** L'anticrénelage sans historique à pleine définition (CMAA2 ou SMAA, §3.28 ter),
+derrière le même contrat : fraction 16/16 forcée, sans gigue, sans historique. Admis sur toutes les
+plateformes ; c'est la méthode des captures, des reflets plans et des vues techniques qui veulent des
+bords doux sans historique.
 
 **`auto`.** La méthode `auto` vaut `accumulate` en P3. Elle vaudra `learned` sur les appareils où B1
 à B3 montrent un gain, par une règle sur les capacités lues, jamais par un nom de machine (DEC-148).

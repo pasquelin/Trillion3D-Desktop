@@ -1278,6 +1278,14 @@ impl BridgeDevice {
             .slot(ring.place as usize, Some(ring.generation), index)
     }
 
+    /// Whether the readback slot `slot` is free: no batch writes it, no borrow reads it; a slot
+    /// given up whose writer is done is freed first. A realization asks it before it marks a
+    /// slot whose copy it skipped as never written: a slot an old writer still holds stays
+    /// unmarked. Refused as [`Self::try_take`] refuses a slot.
+    pub fn readback_slot_free(&self, slot: ReadSlot) -> Result<bool, BridgeError> {
+        self.readback.is_free(slot, self)
+    }
+
     /// Gives the readback slot `slot` up (F13 `abandon`, P35).
     pub fn abandon(&self, slot: ReadSlot) -> Result<(), BridgeError> {
         self.readback.abandon(slot)

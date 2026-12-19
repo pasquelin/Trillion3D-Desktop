@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P10"
 couche = 3
-design = "docs/design/illumination-globale.md"
+design = "docs/specs/P10-rendu-avance/022-eclairage-global/004-eclairage-global-sommaire-et-validation.md"
 
 [lints]
 workspace = true

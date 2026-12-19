@@ -781,6 +781,22 @@ impl ReadbackSlots {
         }
     }
 
+    /// Whether `slot` is free: no batch writes it, no borrow reads it. A slot given up whose writer
+    /// is done is freed first (transition 5), as the service point frees it; one given up whose
+    /// writer still runs is not free. Refused as [`Self::read`] refuses. One read of `arc-swap`
+    /// and one atomic read; one more, and a swap, for a slot given up.
+    pub(crate) fn is_free(
+        &self,
+        slot: ReadSlot,
+        values: &dyn TimelineValues,
+    ) -> Result<bool, BridgeError> {
+        let read = self.read(slot)?;
+        let ring = read.ring()?.0;
+        let target = ring.slot(slot.index)?;
+        target.reclaim(ring, values);
+        Ok(target.state.load(Ordering::Acquire) == ReadState::Free.word())
+    }
+
     /// Gives `slot` up without reading it (transition 4): it goes back to `Free` only once its
     /// writer is done. A borrowed slot is not given up (`gpu.readback_in_use`).
     ///
@@ -1151,6 +1167,26 @@ mod tests {
         assert!(write(&slots, slot, &values).is_err());
         values.complete(0, 9);
         slots.reclaim(&values);
+        assert!(write(&slots, slot, &values).is_ok());
+    }
+
+    /// `a_slot_is_free_once_its_writer_lets_it_go`: a slot is free before any writer, not while a
+    /// batch writes it, nor once given up while its writer runs; free once that writer is done,
+    /// freed by the question itself, and written again. Fault seen failing: a slot given up and
+    /// done said held until the service point.
+    #[test]
+    fn a_slot_is_free_once_its_writer_lets_it_go() {
+        let (slots, slot, values, timelines) = setup(1);
+        let queue = timelines.queue(0).must();
+        assert_eq!(slots.is_free(slot, &values), Ok(true));
+        let mark = write(&slots, slot, &values).must();
+        assert_eq!(slots.is_free(slot, &values), Ok(false));
+        submit(&slots, mark, queue, 3);
+        slots.abandon(slot).must();
+        values.complete(0, 2);
+        assert_eq!(slots.is_free(slot, &values), Ok(false));
+        values.complete(0, 3);
+        assert_eq!(slots.is_free(slot, &values), Ok(true));
         assert!(write(&slots, slot, &values).is_ok());
     }
 

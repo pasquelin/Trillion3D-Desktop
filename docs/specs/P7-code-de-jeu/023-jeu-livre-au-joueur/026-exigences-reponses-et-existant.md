@@ -157,6 +157,14 @@ promesse (DEC-264, DEC-322), et relues par la conformité.
 | D-11 | 017 | `decompress_with_prefix(dst, src, prefix, window_log_max)` et, sous `encode`, `compress_with_prefix(…)` dans `t3dd_zstd_c_bridge`, option `prefix`, **livrée avec le module `update` indépendamment du banc des décodeurs** ; aucun `unsafe` chez nous | 017, §13.3.2 ; lot `io-zstd-c`, essai `prefix_round_trips` | `jeu-livre-binaire-correctif` |
 | D-14 | 017 | `MountLocation::PathAt { path, base_offset }` | 017, partie 014 §4.1, partie 010 §3.15 ; lot `io-socle` | `jeu-livre-mobiles` |
 
+### Demandes neuves (à accorder par leurs propriétaires)
+
+| N° | À qui | Ce qui est demandé | Pourquoi | Lot de ce design qui l'emploie |
+|----|-------|--------------------|----------|--------------------------------|
+| D-17 | 018 | rôle de conteneur `addon` (dans `role`, D-6) : identifiant du contenu additionnel, identifiant de boutique par canal ; table signée comme toute table ; réemploi d'étendues de la base par identité, comme une partie `patch` (D-8) | contenu additionnel (partie 028, §3.22.1) | `jeu-livre-contenu-additionnel` |
+| D-18 | 017 | montage **à chaud** d'un conteneur `addon` au point de service, sans relance ; démontage au retrait du droit ; événement à chaque montage | ouvrir un achat tout de suite (règle XR-123 de Xbox) | `jeu-livre-contenu-additionnel` |
+| D-19 | 017 | état de montage `pending_install` : conteneur connu du manifeste, que la plateforme installe encore ; une lecture attend en classe basse sans bloquer l'image ; montage à l'arrivée ; octets restants lus par `io.status` | paquets d'assets mobiles et morceaux des consoles (partie 028, §3.22.2, §3.22.3) | `jeu-livre-paquets-plateforme` |
+
 Aucune demande refusée. D-12 est retirée (l'écriture passe par `t3dd_command::persist`, existant). D-13
 n'était pas une demande : toutes les commandes prennent des verbes de la liste fermée de `commandes.md`
 §9.3 ; les domaines `crash` et `update` sont ceux de modules de même nom.

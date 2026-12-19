@@ -183,7 +183,7 @@ matériel, **source** citée, **Trillion3D** (point de départ, T3D-9), **à mes
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Niveaux |
 |---------|------|--------------------------|--------|-------|--------|:---:|---------|
-| `upscale.method` | choix : `auto`, `accumulate`, `learned`, `simple`, `metalfx`, `metalfx_spatial`, `dlss`, `fsr`, `xess`, `off` (règle de `off` : §3.6) | `auto` (§3.6) | — | — | projet, plateforme, scène, utilisateur | rechargement de la contribution (hors image) | — |
+| `upscale.method` | choix : `auto`, `accumulate`, `learned`, `simple`, `edge_antialias`, `metalfx`, `metalfx_spatial`, `dlss`, `fsr`, `xess`, `off` (règle de `off` : §3.6) | `auto` (§3.6) | — | — | projet, plateforme, scène, utilisateur | rechargement de la contribution (hors image) | — |
 | `upscale.fallback` | liste de méthodes | `[accumulate, simple]` | 0 à 7 (avec la méthode voulue, au plus 8 refus lisibles, `EffectiveMethod`) | — | projet, plateforme | immédiat | — |
 | `upscale.fraction.mode` | choix : `fixed`, `pixel_budget`, `dynamic` | `dynamic` (DEC-336) ; la sortie de film pose `fixed` ; sans mesure de temps ou sans R-U1, la vue tombe sur `pixel_budget`, dit (§3.37) | — | — | projet, plateforme, utilisateur | immédiat | — |
 | `upscale.fraction` | flottant | 0,5 ; à mesurer | `[fraction.min, fraction.max]` | fraction par axe | projet, scène, utilisateur | rechargement (sans R-U1) ; immédiat (avec) | — |
@@ -233,6 +233,9 @@ matériel, **source** citée, **Trillion3D** (point de départ, T3D-9), **à mes
 | `upscale.freeze.enabled` | booléen | vrai ; T-RND-50 | — | — | projet, utilisateur | immédiat | — |
 | `upscale.freeze.after_images` | entier ou `auto` | `auto` = 2 × L(f) ; à mesurer B5 | 1 à 4096 | images | moteur, projet | immédiat | — |
 | `upscale.simple.filter` | choix : `bicubic`, `edge_adaptive` | `bicubic` ; B1 décide | — | — | projet, plateforme | rechargement | — |
+| `upscale.edge_antialias.algorithm` | choix : `auto`, `cmaa2`, `smaa` | `auto` : la table de politique ; sans mesure, `cmaa2` (§3.28 ter) ; B1 décide | — | — | projet, plateforme | rechargement | — |
+| `upscale.edge_antialias.threshold` | flottant | 0,05 ; à mesurer (B1 : bords trouvés contre faux bords sur la mire `fine-detail-flicker`) ; écart de luminance qui fait un bord | 0,01 à 0,5 | luminance relative | projet | immédiat | 0,1, 0,08, 0,05, 0,05, 0,03 |
+| `upscale.edge_antialias.capture_views` | booléen | vrai : les vues `Capture` et les reflets plans à pleine définition prennent `edge_antialias` au lieu de `off` | — | — | projet | rechargement | — |
 | `upscale.learned.size` | choix : `auto`, `s`, `m`, `l` | `auto` (calibration, §3.36 ter) | — | — | projet, plateforme, utilisateur | rechargement | — |
 | `upscale.learned.path` | choix : `auto`, `matrix`, `int8_dot`, `plain` | `auto` (calibration) | — | — | moteur, plateforme | rechargement | — |
 | `upscale.learned.budget_ms` | flottant ou `auto` | `auto` = 10 % de la période de l'écran ; à mesurer | 0,1 à 10 | ms | projet, plateforme | immédiat | — |
@@ -258,7 +261,7 @@ matériel, **source** citée, **Trillion3D** (point de départ, T3D-9), **à mes
 | `upscale.fraction.max` | la capacité | idem | non |
 | `upscale.fraction.step_denominator` | les suites de gigue de la vue | une allocation hors de l'image | non |
 | `upscale.history.format` | les historiques (format neuf) | idem | **oui**, annoncé (`format_changed`) |
-| `upscale.history.read`, `upscale.translucency.mode`, `upscale.thin.enabled`, `upscale.simple.filter` | les pipelines de la passe (autre valeur d'axe) | pipelines déjà préparés au chargement (C-3) ; la contribution change de variante | non |
+| `upscale.history.read`, `upscale.translucency.mode`, `upscale.thin.enabled`, `upscale.simple.filter`, `upscale.edge_antialias.algorithm` | les pipelines de la passe (autre valeur d'axe) | pipelines déjà préparés au chargement (C-3) ; la contribution change de variante | non |
 | `upscale.learned.size`, `.path`, `.keep_clip`, `.reads_weight`, `.first_layer_half` | les pipelines de l'étage 2, ses activations | idem | non |
 | `upscale.vendor.quality` | l'objet du SDK | une recréation hors de l'image | oui (`method_changed`, même méthode, objet neuf) |
 | `upscale.dynamic.window_images` | la file des mesures | une allocation hors de l'image | non |

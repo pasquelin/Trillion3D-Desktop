@@ -240,7 +240,7 @@ Une ligne par chose ; une seule colonne « possède ».
 
 ### 3.3 Module au choix ou socle (DEC-101)
 
-Deux modules et trois sous-modules. Aucun n'est du socle : un outil qui rend une vignette, un projet
+Deux modules et cinq sous-modules. Aucun n'est du socle : un outil qui rend une vignette, un projet
 sans lumière (configurateur en lumière simple) s'en passent.
 
 | Module (crate) | Rôle | Actif par défaut dans un projet neuf ? | Requiert | Pourquoi ce défaut |
@@ -249,6 +249,8 @@ sans lumière (configurateur en lumière simple) s'en passent.
 | `lighting` (`t3dd_lighting`) | lumières, arbre, éclairage direct, LTC, reconstruction | oui (hôtes « jeu » et « éditeur ») | `material` | sans lui, la lumière simple de `014` |
 | `lighting_decals` | décalcomanies et leur grille | oui | `lighting` | aucune passe quand la vue n'a pas de décalcomanie |
 | `lighting_profiles` | profils de lumière, textures et motifs de lumière | oui | `lighting` | coût nul sans profil ; un projet d'architecture les veut |
+| `material_thin_film` | classe `thin_film`, Fresnel à film mince (§3.20 ter) | oui | `material` | coût nul sans tuile de la classe ; l'import OpenPBR rend `thin_film_*` |
+| `material_subsurface` | classe `subsurface`, profil tabulé, `subsurface_scatter` (§3.20 bis) | oui, **éteint** (`material.subsurface.enabled = false`) jusqu'à l'avis du conseil (DEC-166) | `material`, `lighting` | le code est prêt ; l'allumage attend l'avis |
 | `lighting_diag` | vues de débogage, coûts par matière à la demande | oui dans l'éditeur et les builds de développement ; non dans un jeu livré | `lighting` | coût nul éteint |
 
 **Module non pris.** Sans `material`, aucune passe de ce design n'est déclarée ; la section `Lighting`

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P6 |
-| **Statut** | RELUE |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-18 (DEC-298, DEC-299, DEC-302, DEC-313, DEC-323 à DEC-351 appliquées ; DEC-351 : les six réponses du mainteneur à ce design ; DEC-350 : origine des grands mondes par région ; DEC-348 : cinq niveaux de rendu ; DEC-349 : `024` possède le soleil et la météo, `026` lit le champ météo, `014` rend à une taille de rendu et une taille de sortie) |
 | **Specs d'entrée** | `001-etude-reference.md` de ce dossier (l'app de référence 5.8 lue dans son source, §1 à §16, relue en entier le 2026-12-18) ; études `002-` à `012-` (arbres, herbe, 2026-12-15) ; études de Trillion3D `013-` à `016-` (lues en entier) ; mises à jour du 2026-12-18 `017-` (terrain), `018-` (végétation), `019-` (réponses, brevets ; section 1 = choix prouvés pris par DEC-342) ; brief `../000-presentation-du-chantier/003-chantier-terrain-vegetation.md` |
 | **Crates concernées** | neuves, couche 4 : `t3dd_terrain`, `t3dd_terrain_render`, `t3dd_vegetation`, `t3dd_vegetation_render`, `t3dd_grass` ; touchées par des lignes nommées (coutures, §14) : `t3dd_editor`, `tools/crates.tsv`, `docs/regles/16-decoupage-en-crates.md` |
@@ -31,9 +31,9 @@ lisent (§7, §8, §9, §11, §16) et, pour chaque autre section, son titre et l
 | [021-exigences-reponses-existant-et-frontieres.md](021-exigences-reponses-existant-et-frontieres.md) | 1. Objectifs détaillés ; 2. Exigences EX-1 à EX-65, questions Q-1 à Q-18, décisions du mainteneur ; 3.1 à 3.4 Ce qui existe et que ce design réutilise, qui possède quoi, demandes aux autres designs |
 | [022-architecture-modules-execution-memoire-et-chemins.md](022-architecture-modules-execution-memoire-et-chemins.md) | 3.5 à 3.12 Modules et crates (DEC-101), flux d'une image, petite et grosse machine, table des chemins ; 5. Modèle d'exécution ; 6. Mémoire |
 | [023-terrain-tuiles-stockage-et-tres-grands-mondes.md](023-terrain-tuiles-stockage-et-tres-grands-mondes.md) | 3.13 à 3.20 La tuile de hauteur, la règle de quantification, la pyramide, les trous, la carte d'indices, le fichier source et la cuisson, le chargement, les très grands mondes |
-| [024-terrain-rendu-matieres-et-ombres.md](024-terrain-rendu-matieres-et-ombres.md) | 3.21 à 3.28 Le choix des nœuds sur la carte, les paquets de 8 × 8 mailles, le fondu des sommets, la source de géométrie, la matière du sol, la texture virtuelle, l'horizon pour l'ombre lointaine, rien quand rien ne change |
+| [024-terrain-rendu-matieres-et-ombres.md](024-terrain-rendu-matieres-et-ombres.md) | 3.21 à 3.28 Le choix des nœuds sur la carte, les paquets de 8 × 8 mailles, le fondu des sommets, la source de géométrie, la matière du sol, le relief fin (déplacement de la surface, §3.25 bis), la texture virtuelle, l'horizon pour l'ombre lointaine, rien quand rien ne change |
 | [025-terrain-edition-modification-en-jeu-splines-et-sol.md](025-terrain-edition-modification-en-jeu-splines-et-sol.md) | 3.29 à 3.36 Les couches d'édition, les pinceaux, l'annulation, la modification en jeu par opérations datées, la collision, le champ de contact, les splines, la requête de sol |
-| [026-vegetation-arbres-placement-et-lointain.md](026-vegetation-arbres-placement-et-lointain.md) | 3.37 à 3.45 Les espèces, le registre de 16 octets, le placement par règles, le tri sur la carte, les représentations, l'imposteur, l'estampe, le vent des plantes, la collision, l'arbre sur sol creusé |
+| [026-vegetation-arbres-placement-et-lointain.md](026-vegetation-arbres-placement-et-lointain.md) | 3.37 à 3.45 Les espèces, le registre de 16 octets, le placement par règles (plantes et objets quelconques), le tri sur la carte, les représentations, l'imposteur, l'estampe, le vent des plantes, la collision, l'arbre sur sol creusé |
 | [027-herbe-generee-sur-la-carte.md](027-herbe-generee-sur-la-carte.md) | 3.46 à 3.55 L'herbe : semis par Philox, deux passes, couverture constante, le brin, la lumière, les ombres, l'interaction, la coupe, les niveaux de rendu, le régulateur |
 | [028-api-publique-et-reglages.md](028-api-publique-et-reglages.md) | 4. API publique ; 9 (suite). Réglages et constantes |
 | [029-tests-bancs-risques-questions-et-lots.md](029-tests-bancs-risques-questions-et-lots.md) | 10. Stack et frontières ; 12. Plan de tests et de mesures ; 13. Écarts, risques, questions ; 14. Découpage en lots ; 15. Précisions après validation |
@@ -300,7 +300,7 @@ essai à blanc. Les arguments complets sont dans la partie 028.
 | `terrain.paint` | `terrain`, `layer`, `material`, `path`, `strength`, `mode` (`paint`, `erase`, `smooth`, `fill_rule`) | rapport | peint l'indice de matière | non | `terrain.modified` |
 | `terrain.hole.set` | `terrain`, `layer`, `region` ou `path`, `on` | — | perce ou bouche | non | `terrain.modified` |
 | `terrain.region.set` | `terrain`, `from` (terrain, région), `to` (origine, rotation de quart, miroir), `layer` | — | recopie une région (copier-coller, miroir) | non | `terrain.modified` |
-| `terrain.palette.list`, `terrain.palette.get`, `terrain.palette.set`, `terrain.palette.add`, `terrain.palette.remove` | `terrain`, `index`, entrée (matière, matière physique, espèces d'herbe, hauteur de mélange, teinte lointaine, déformable) | — | lit ou règle la palette du sol | `remove` : **oui** | `terrain.palette_changed` |
+| `terrain.palette.list`, `terrain.palette.get`, `terrain.palette.set`, `terrain.palette.add`, `terrain.palette.remove` | `terrain`, `index`, entrée (matière, matière physique, espèces d'herbe, hauteur de mélange, teinte lointaine, déformable, amplitude et niveau neutre du déplacement) | — | lit ou règle la palette du sol | `remove` : **oui** | `terrain.palette_changed` |
 | `terrain.spline.create`, `terrain.spline.destroy` | `terrain`, sorte (`road`, `river`, `path`), points | identifiant | ajoute ou retire une spline | `destroy` : **oui** | `terrain.modified` |
 | `terrain.spline.list`, `terrain.spline.get`, `terrain.spline.set` | `spline`, champs (largeur, pente latérale, matière, creuser, élever, eau) | — | règle une spline | non | `terrain.modified` |
 | `terrain.spline.point.add`, `terrain.spline.point.remove`, `terrain.spline.point.set` | `spline`, rang, position, tangentes | — | édite un point | `remove` : **oui** | `terrain.modified` |
@@ -312,7 +312,7 @@ essai à blanc. Les arguments complets sont dans la partie 028.
 | `terrain.residency.list` | `terrain`, `level?` | tuiles résidentes, octets, âge | aucun | non | — |
 | `terrain.stats.read` | `view?` | par passe : nœuds, paquets testés et gardés, triangles, ms de la carte | lecture différée | non | — |
 | `terrain.lod.set` | `view?`, `forced_level?`, `frozen?` | — | diagnostic | non | — |
-| `terrain.debug.view` | `view`, `mode` (`none`, `level`, `morph`, `tiles`, `residency`, `holes`, `material`, `delta`, `contact`, `horizon`, `occlusion`) | — | vue de diagnostic | non | — |
+| `terrain.debug.view` | `view`, `mode` (`none`, `level`, `morph`, `tiles`, `residency`, `holes`, `material`, `delta`, `contact`, `horizon`, `occlusion`, `displacement`) | — | vue de diagnostic | non | — |
 | `terrain.contact.status` | — | fenêtre, pousseurs actifs, texels écrits | aucun | non | — |
 | `terrain.contact.pusher.add`, `terrain.contact.pusher.remove` | `entity?`, `at`, rayon, hauteur, force | entité | pose un pousseur d'essai | `remove` : **oui** | — |
 | `terrain.contact.clear` | — | — | vide le champ de contact | **oui** | — |
@@ -327,7 +327,7 @@ essai à blanc. Les arguments complets sont dans la partie 028.
 | `vegetation.paint` | `path`, `species` (mélange), `density_per_ha`, règles de pinceau, `mode` (`paint`, `erase`, `reapply`, `fill_rule`) | rapport | peint des instances | non | `vegetation.instances_changed` |
 | `vegetation.rule.create`, `vegetation.rule.destroy` | `rule`, graphe | identifiant | règle de placement | `destroy` : **oui** | — |
 | `vegetation.rule.list`, `vegetation.rule.get`, `vegetation.rule.set`, `vegetation.rule.check` | `rule`, champs | erreurs nommées | lit, règle, vérifie | non | — |
-| `vegetation.rule.run` | `rule`, `region`, `executor` (`heavy`, `light`), `seed?` | rapport (points, ms) | lance une règle (hors de l'image) | non (résultat dans une couche) | `vegetation.instances_changed` |
+| `vegetation.rule.run` | `rule`, `region`, `executor` (`heavy`, `light`), `seed?` | rapport (points, fiches d'objets, ms) | lance une règle (hors de l'image) | non (résultat dans une couche) | `vegetation.instances_changed` |
 | `vegetation.cell.list`, `vegetation.cell.status` | `region`, `cell` | cellules, instances, état | aucun | non | — |
 | `vegetation.impostor.generate` | `species` | rapport | cuit l'imposteur | non | `vegetation.impostor_ready` |
 | `vegetation.size.check` | `species?`, `region?` | hors enveloppe : liste | aucun | non | — |
@@ -411,6 +411,8 @@ Partie [029](029-tests-bancs-risques-questions-et-lots.md), §10 : aucune dépen
 | Enregistrer les traces hors de la vue et les rejouer près de la caméra | habitude de certains jeux | brevet US 11,534,688 ; nos écarts sont un état, un seul chemin de déformation (§3.32) |
 | Lumière rebondie du sol par une carte vue du dessus | bon marché | brevet US 12,263,404 ; la lumière indirecte reste à `022` |
 | Compression LERC des hauteurs | facteur 3 à 8 | brevet d'Esri hors de notre champ ; quantification par tuile et zstd de `017` |
+| Relief fin par la tessellation d'un terrain virtualisé, ombres tirées d'un maillage de repli (Unreal) | relief en vrai volume | ombres qui scintillent, fissures aux mélanges de couches, fantômes en 5.7.3 (UE-214889, UE-363206, UE-370671) ; nos niveaux sous le niveau 0 gardent une seule surface pour l'image et les ombres (§3.25 bis) |
+| Un second système pour poser bâtiments et accessoires | séparer plantes et objets | deux exécuteurs, deux déterminismes ; un seul graphe a une sortie « objets » (§3.39) ; leur naissance est au service de cellules (`R-TV-20`) |
 | Règles de placement par graphe compilé en shader | un exécuteur sur la carte | deux codes pour une règle ; l'exécuteur unique sur processeur suffit (≈ 120 arbres par cellule de 64 m) |
 | Pinceaux de sculpture sur la carte, relus ensuite | T-EDI-23 | relecture, collision en retard ; sur le processeur, la collision suit au même trait ; l'érosion reste sur la carte |
 
@@ -435,6 +437,6 @@ mainteneur : statut `SOUMIS`, puis `VALIDÉ` (DEC-264).
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
 
-- Statut :
-- Date :
-- Décision et remarques :
+- Statut : VALIDÉ
+- Date : 2026-12-19
+- Décision et remarques : validé par délégation du mainteneur (« je te laisse les relire et confirmer qu'elles feront une app plus rapide et optimisée qu'Unreal avec les mêmes fonctionnalités », 2026-12-19). Relecture : fonctions face à Unreal, défauts D1 à D16, état de l'art vérifié sur internet. Manques vus à la relecture écrits avant validation.

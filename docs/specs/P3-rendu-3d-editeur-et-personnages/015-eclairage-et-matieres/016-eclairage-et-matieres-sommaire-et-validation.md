@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P3 |
-| **Statut** | RELUE |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-18 (DEC-149, DEC-293, DEC-303, DEC-313, DEC-323, DEC-325, DEC-331, DEC-332, DEC-334, DEC-346, DEC-349, DEC-350 appliquées) |
 | **Specs d'entrée** | `001-etude-reference.md` de ce dossier (Unreal 5.8 lu dans son source, §1 à §18) ; brief `../000-presentation-du-chantier/001-chantier-renderer.md` ; à connaître : `../000-presentation-du-chantier/003-chantier-image-complete.md`, `../000-presentation-du-chantier/004-chantier-personnages.md` |
 | **Études d'entrée** | `002-` à `004-` (brevets, 2026-11-18), `005-` à `008-` (matières et éclairage, 2026-11-18), `009-` à `012-` (Trillion3D, lumière et reflets, lues en entier), `013-` et `014-` (mise à jour du 2026-12-18), `015-` (brevets, mise à jour du 2026-12-18) |
@@ -31,8 +31,8 @@ et « Dans l'éditeur », §11, §16) et le lien vers chaque partie.
 |---|---|
 | [017-exigences-existant-et-frontieres.md](017-exigences-existant-et-frontieres.md) | 2. Exigences reprises (EX-1 à EX-17, Q-1 à Q-12, DEC-325 à DEC-334) ; 3.1 ce qui existe déjà et que ce design réutilise ; 3.2 qui possède quoi ; 3.3 modules ; 3.4 machines ; 3.5 table des chemins ; 3.6 face à Unreal |
 | [018-structure-de-l-image-apres-la-geometrie.md](018-structure-de-l-image-apres-la-geometrie.md) | 3.7 l'ordre des passes ; 3.8 tuiles et classes ; 3.9 commandes de pixels ; 3.10 image intermédiaire par défaut, fusion mesurée ; 3.11 le contrat de l'image intermédiaire ; 3.12 taux d'ombrage en calcul ; 3.13 ce qui ne coûte rien quand rien ne change |
-| [019-matieres-modele-table-et-parametres.md](019-matieres-modele-table-et-parametres.md) | 3.14 le modèle de surface ; 3.15 les formules et l'énergie ; 3.16 la table GPU des matières ; 3.17 jeux de matières ; 3.18 changer un paramètre ; 3.19 textures ; 3.20 programmes de matière et repli ; 3.21 contrat d'import OpenPBR |
-| [020-lumieres-arbre-et-eclairage-direct.md](020-lumieres-arbre-et-eclairage-direct.md) | 3.22 la lumière dans le monde ; 3.23 la table des lumières ; 3.24 le chemin des lumières : aucune liste, un arbre (lecture des brevets d'AMD) ; 3.25 l'éclairage d'un pixel ; 3.26 lumières à surface ; 3.27 la reconstruction du bruit ; 3.28 l'arbre de lumières ; 3.29 ombres, ciel et exposition lus chez `024` ; 3.30 décalcomanies dans leur grille ; 3.31 profils de lumière ; 3.32 textures et motifs de lumière |
+| [019-matieres-modele-table-et-parametres.md](019-matieres-modele-table-et-parametres.md) | 3.14 le modèle de surface ; 3.15 les formules et l'énergie ; 3.16 la table GPU des matières ; 3.17 jeux de matières ; 3.18 changer un paramètre ; 3.19 textures ; 3.20 programmes de matière et repli ; 3.20 bis diffusion sous la surface de toute matière ; 3.20 ter film mince ; 3.21 contrat d'import OpenPBR |
+| [020-lumieres-arbre-et-eclairage-direct.md](020-lumieres-arbre-et-eclairage-direct.md) | 3.22 la lumière dans le monde ; 3.23 la table des lumières ; 3.24 le chemin des lumières : aucune liste, un arbre (lecture des brevets d'AMD) ; 3.25 l'éclairage d'un pixel ; 3.26 lumières à surface ; 3.27 la reconstruction du bruit (ondelette à trous) ; 3.28 l'arbre de lumières ; 3.29 ombres, ciel et exposition lus chez `024` ; 3.30 décalcomanies dans leur grille ; 3.31 profils de lumière ; 3.32 textures et motifs de lumière |
 | [021-couts-cas-limites-api-execution-et-memoire.md](021-couts-cas-limites-api-execution-et-memoire.md) | 3.33 coûts lisibles et vues de débogage ; 3.34 cas limites ; 4. API publique ; 5. Modèle d'exécution ; 6. Mémoire |
 | [022-reglages-stack-brevets-tests-et-mesures.md](022-reglages-stack-brevets-tests-et-mesures.md) | Réglages (§9) et constantes ; 10. Stack et dépendances ; frontières non Rust ; brevets et autres voies ; 12. Plan de tests et de mesures |
 | [023-ecarts-demandes-questions-et-lots.md](023-ecarts-demandes-questions-et-lots.md) | 13. Écarts, risques, demandes aux autres designs, questions ; 14. Découpage en lots |
@@ -206,6 +206,7 @@ Le chemin de chaque plateforme et son état viennent de la table du §3.5
 | T-RND-20 lumières à surface par LTC, tables refaites par nous | SHOULD | oui | §3.26 | à mesurer ici (B4, B-lum-2) |
 | T-RND-21 OpenPBR à l'import, modèle interne plus large, four blanc, identifiant 32 bits | MUST | oui | §3.14 à §3.16, §3.21 | à mesurer ici (B4) |
 | T-RND-22, T-RND-23, T-RND-24, T-RND-25 peau, cheveux, yeux, tissu | SHOULD | réserve | classes réservées et interface de classe (§3.8, §3.20) ; écrits par le chantier des personnages | — |
+| diffusion sous la surface de toute matière, film mince (couches d'OpenPBR 1.1) | — | oui | classes `subsurface` (profil tabulé à nous, éteinte jusqu'à l'avis du conseil, DEC-166) et `thin_film` (§3.20 bis, §3.20 ter) | à mesurer ici (B-sss, B4) |
 | T-RND-26 surfaces mouillées | SHOULD | pour sa part | vernis d'eau paramétré par l'humidité, lu dans le champ météo du ciel (DEC-334) (§3.15) | à mesurer ici (B4) |
 | T-RND-27 décalques sur un seul niveau de grille | SHOULD | oui | §3.30 | à mesurer ici (B9) |
 | T-RND-28 banc de calibration permanent, table « capacité, chemin, repli » | MUST | oui | B4 (§12), §3.5 | à mesurer ici |
@@ -234,6 +235,10 @@ Recherche faite le 2026-12-18 (DEC-313), en plus de la mise à jour `013`, `014`
 | Éclairage par tuiles « tolérant au débruiteur » (sous-tuiles brouillées) | Rock, Giesa, Selgrad, STAG 2026, https://files.jonasrock.net/rock2026dfts.pdf (étude `013` §2.1) | C-10 au-delà du seuil | **non** : il répartit une liste de lumières par tuile, couverte par US 10,803,655 (§3.24) | — |
 | Arbre de lumières à importance gaussienne sphérique | Tokuyoshi et al. (AMD), SIGGRAPH Asia 2024, https://dl.acm.org/doi/10.1145/3680528.3687647 | qualité à temps égal | **non** pour l'instant : brevets d'AMD non cherchés sur cette méthode ; l'importance de Conty Estevez et Kulla à la place (§3.28) | B-lum-2 la comparera si le conseil l'admet |
 | Éclairage direct stochastique d'Unreal (5,51 ms, PS5, 1080p, 941 lumières) | Narkowicz, Costa, SIGGRAPH 2025 (étude `013` §2.1, [E2]) | la barre à battre ; exige les rayons matériels, absents du M2 Max | non : liste reprojetée proche de US 11,948,246 ; rayons obligatoires | `bench/cmp-eclairage` |
+| Fresnel à film mince préintégré (somme d'Airy, intégration spectrale en Fourier) | Belcour, Barla, ACM TOG 36(4), SIGGRAPH 2017, https://hal.archives-ouvertes.fr/hal-01518344v2 ; « currently recommended » par les notes d'OpenPBR, arXiv 2512.23696v2, 2026-01-14 | C-11 : irisation sans bandes ni scintillement | oui (§3.20 ter) | B4 contre la vérité spectrale |
+| Ondelette « à trous » qui évite les bords, sans historique | Dammertz et al., HPG 2010 ; Hanika et al., Pacific Graphics 2011 | C-11 : bruit du mode arbre lissé sur 125 × 125 pixels en 25 lectures par passe | oui, défaut ; le bilatéral reste mesuré (§3.27) | B-lum-2 |
+| Diffusion sous la surface : profil par marche aléatoire, tiré par une loi indépendante du profil | notre voie ; paramétrisation d'OpenPBR (libre parcours moyen), arXiv 2512.23696v2 | C-11 : cire, marbre, jade justes | oui, éteinte jusqu'à l'avis (§3.20 bis) | B-sss |
+| Diffusion hybride tracée et réservoirs | Zhang, d'Eon (NVIDIA), SIGGRAPH 2025, Advances : 2,38 ms par noyau | — | **non** : réservoirs (DEC-149), rayons obligatoires | — |
 | Métaux par F82-tint | OpenPBR 1.1.2, https://academysoftwarefoundation.github.io/OpenPBR (lu le 2026-12-18) : « the "F82-tint" model of [Kutz2021], which extends previous work by [Hoffman2019] » | C-11 : teinte de bord des métaux juste | oui (§3.15) | B4 |
 | Diffus rugueux qui conserve l'énergie (EON) | Portsmouth, Kutz, Hill, JCGT 14(1), 2025, révisé le 2026-02-04, https://jcgt.org/published/0014/01/06/ ; article sous CC BY-ND 3.0 ; « chosen as the rough diffuse model used in [...] OpenPBR » | C-11 : diffus juste aux fortes rugosités, four blanc tenu | oui, écrit d'après les formules publiées (§3.15) | B4 contre Lambert et Chan |
 | LTC pour GGX anisotrope | « Bringing Linearly Transformed Cosines to Anisotropic GGX », PACMCGIT 2022, https://dl.acm.org/doi/10.1145/3522612 (« a small 8⁴ look-up table », lu le 2026-12-18) | C-11 : lumières à surface sur métaux brossés | plus tard (avec la classe anisotrope) | B4 |
@@ -293,15 +298,16 @@ chemin.
 | `material.globals.set`, `material.globals.get` | `name`, `value` | état | paramètre global des matières (DEC-325 Q-7) | non | — |
 | `material.class.list` | — | classes, module qui la déclare, coût mesuré, tuiles de la dernière image | lecture | non | — |
 | `material.cost.read` | `view?`, `top?` | par classe et par programme : tuiles, pixels, temps de la carte ; par matière : pixels, sur demande, les `top` premières | lecture différée | non | — |
+| `material.subsurface.status` (`material_subsurface`) | `view?` | sous-module pris, allumé ou non et pourquoi (avis du conseil attendu), tuiles de la classe, points par pixel, version de la table, temps de la carte | lecture différée | non | — |
 | `material.import.openpbr` | `document` (paramètres OpenPBR) | `MaterialId` et écarts dits | convertit par le contrat du §3.21 | non | `material.created` |
-| `material.tables.rebuild` | `table` (`energy`, `ltc`) | numéro | refait une table en fond, l'échange au point de service | non | `material.table_ready` |
+| `material.tables.rebuild` | `table` (`energy`, `ltc`, `subsurface`, `thin_film`) | numéro | refait une table en fond, l'échange au point de service | non | `material.table_ready` |
 | `lighting.status` | — | modules pris, lumières par sorte, mode de chaque vue et tirages, budget, astres posés par `024`, envois de la dernière image | lecture | non | — |
 | `lighting.light.list` | `page`, `filter?` | entités, sorte, place, unités | lecture | non | — |
 | `lighting.light.get` | `entity` | enregistrement, `LightId`, portée calculée, tirages reçus par vue (dernière image lue) | lecture | non | — |
 | `lighting.tree.stats` | — | lumières, profondeur, octets, constructions et recalages par seconde, temps de la carte | lecture différée | non | — |
 | `lighting.decals.grid.stats` (`lighting_decals`) | `view?`, `images?` | cases, entrées, maximum et moyenne par case, débordements, cases repliées | lecture différée | non | — |
 | `lighting.cost.read` | `view?`, `top?` | par lumière : tirages ou pixels, coût estimé ; par mode : vues, temps de la carte | lecture différée | non | — |
-| `lighting.debug.view` (`lighting_diag`) | `view`, `mode` (`none`, `light_samples`, `tree_depth`, `decal_cells`, `tile_class`, `light_mode`, `material_id`, `decal_count`, `surface {canal}`, `unlit`, `white_furnace`, `energy_loss`, `shading_rate`, `cost`) | état | une passe de diagnostic remplace `Lighting` | non | — |
+| `lighting.debug.view` (`lighting_diag`) | `view`, `mode` (`none`, `light_samples`, `tree_depth`, `decal_cells`, `tile_class`, `light_mode`, `material_id`, `decal_count`, `surface {canal}`, `unlit`, `white_furnace`, `energy_loss`, `shading_rate`, `cost`, `resolve_filter`, `subsurface_radius`, `thin_film_thickness`) | état | une passe de diagnostic remplace `Lighting` | non | — |
 | `lighting.policy.list`, `lighting.policy.set`, `lighting.policy.measure` | `device`, `key`, `value` | table : fusion par classe, ordre des pixels, encodage des lancements, forme de l'arbre | lecture, forçage, mesure en fond | non | `lighting.policy_measured` |
 | `lighting.profile.list`, `lighting.pattern.list` | — | profils chargés, cases de l'atlas des motifs, versions | lecture | non | — |
 | `lighting.decal.list`, `lighting.decal.get` (`lighting_decals`) | `page` ou `entity` | décalcomanies, ordre, cases touchées | lecture | non | — |
@@ -383,6 +389,6 @@ par le mainteneur : statut `SOUMIS`, puis `VALIDÉ` (DEC-264). Aucune à ce jour
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
 
-- Statut :
-- Date :
-- Décision et remarques :
+- Statut : VALIDÉ
+- Date : 2026-12-19
+- Décision et remarques : validé par délégation du mainteneur (« je te laisse les relire et confirmer qu'elles feront une app plus rapide et optimisée qu'Unreal avec les mêmes fonctionnalités », 2026-12-19). Relecture : fonctions face à Unreal, défauts D1 à D16, état de l'art vérifié sur internet. Manques vus à la relecture écrits avant validation.

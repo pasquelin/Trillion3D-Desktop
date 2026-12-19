@@ -24,7 +24,13 @@
 - [x] [`shader-L1`](P3-rendu-3d-editeur-et-personnages/330-shaders-pipelines-au-chargement) — les pipelines demandés au chargement, jamais pendant le jeu
 - [x] [`gpu-pipelines-vie`](P3-rendu-3d-editeur-et-personnages/344-carte-graphique-vie-des-pipelines) — vie des pipelines natifs
 - [x] [`porte-chargement-modules`](P3-rendu-3d-editeur-et-personnages/334-modules-porte-de-chargement) — la liste de chaque forme remise à shader, la porte attendue avant mark_loading_done — fusionné le 2026-12-18
-- [ ] [`metal-dessin`](P3-rendu-3d-editeur-et-personnages/331-carte-graphique-metal-dessin-et-calcul) — les dessins et lancements encodés sous Metal — **en cours**
+- [x] [`metal-dessin`](P3-rendu-3d-editeur-et-personnages/331-carte-graphique-metal-dessin-et-calcul) — les dessins et lancements encodés sous Metal — fusionné le 2026-12-19
+- [ ] Écart mineur vu par `metal-dessin` : `depth_rank` (`t3dd_gpu_metal/src/pipeline.rs:68`) dépend de l'ordre de déclaration de `CompareOp` (`t3dd_gpu_words`) ; revenir à une correspondance écrite cas par cas (ajouté le 2026-12-19)
+- [ ] Écart mineur vu par `metal-dessin` : tailles écrites en chiffres dans des essais (`t3dd_gpu_metal/src/tests/draw.rs:578`, `t3dd_gpu/src/reference/execute/tests.rs:468`, `:495`) ; employer `DRAW_ARGS_BYTES` (ajouté le 2026-12-19)
+- [ ] Écart mineur vu par `metal-dessin` : `gpu.table_full` donne la place entière mais nomme `gpu.validate.declared_per_pass` ; le dire dans la page d'aide (ajouté le 2026-12-19)
+- [ ] Vu par `metal-dessin` : traduire une coupure dans une passe de rendu sous Metal (règle de frontière et dossier de l'`unsafe`) ; aujourd'hui elle est sautée (ajouté le 2026-12-19)
+- [ ] Vu par `metal-dessin` : `record_pass` (`t3dd_render_graph/src/nodes.rs:852`) avale les erreurs de `recorder.ok()?` ; l'assemblage du graphe doit aussi contrôler `declared_per_pass` (ajouté le 2026-12-19)
+- [ ] Vu par `metal-dessin` : `sealed_required_crates` est encore nommé dans `013-shaders-et-pipelines/007-plan-de-tests-et-de-mesures.md` point 3 et dans les textes de shader-L1 ; liens morts vers `docs/design/gpu.md` dans `write_args.slang`, `depth_pair.slang`, `triangle.slang` et d'autres fichiers de `t3dd_gpu_metal` (ajouté le 2026-12-19)
 - [ ] [`bench-prep-shaders-metal`](P3-rendu-3d-editeur-et-personnages/324-shaders-banc-chaine-vers-metal) — le choix mesuré de la chaîne vers Metal, parmi les chaînes admises
 - [ ] [`shader-build-L1`](P3-rendu-3d-editeur-et-personnages/332-shaders-slang-compiles-pour-metal) — les shaders écrits en Slang, compilés pour Metal, signés par la clé de la machine
 - [ ] [`graphe-sortie`](P3-rendu-3d-editeur-et-personnages/345-graphe-de-rendu-sortie) — la sortie du graphe de rendu (attendue par present-passe-finale)
@@ -192,39 +198,43 @@
 ## Specs restantes (branche `docs/specs-restantes`, DEC-323) — dans l'ordre du plan
 > Chaque sujet : étude d'Unreal finie, recherche sourcée, questions au mainteneur, spec au format de P1, relectures, statut RELUE ; VALIDÉ par le mainteneur. Une case se coche à VALIDÉ.
 ### P3
-- [ ] [`eclairage-et-matieres`](P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres) — spec `016-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`ombres-ciel-et-image`](P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image) — spec `008-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`image-temporelle`](P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution) — spec `007-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`niveaux-de-rendu`](P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu) — étude d'Unreal faite, réponses DEC-363 ; recherche en cours
-- [ ] [`lumiere-indirecte`](P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte) — étude d'Unreal faite, réponses DEC-364 ; recherche à faire
+- [x] [`eclairage-et-matieres`](P3-rendu-3d-editeur-et-personnages/015-eclairage-et-matieres) — spec `016-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`ombres-ciel-et-image`](P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image) — spec `008-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`image-temporelle`](P3-rendu-3d-editeur-et-personnages/032-image-temporelle-et-montee-en-resolution) — spec `007-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
+- [x] [`niveaux-de-rendu`](P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu) — spec `004-…` écrite (DEC-363) — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`lumiere-indirecte`](P3-rendu-3d-editeur-et-personnages/370-lumiere-indirecte) — spec `003-…` écrite (DEC-364) — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 ### P4
-- [ ] [`chargement-des-assets`](P4-assets-et-chargement/017-chargement-des-assets-en-continu) — spec `007-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`registre-et-cuisson`](P4-assets-et-chargement/018-registre-et-preparation-des-assets) — spec `008-…` **RELUE** ; écarts du validateur global corrigés
+- [x] [`chargement-des-assets`](P4-assets-et-chargement/017-chargement-des-assets-en-continu) — spec `007-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
+- [x] [`registre-et-cuisson`](P4-assets-et-chargement/018-registre-et-preparation-des-assets) — spec `008-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 ### P5
-- [ ] [`physique`](P5-physique/027-physique) — spec `009-…` **RELUE**, alignée sur `../Trillion3D-Physics` (DEC-362) ; seconde passe du validateur en cours
+- [x] [`physique`](P5-physique/027-physique) — spec `009-…` **RELUE**, alignée sur `../Trillion3D-Physics` (DEC-362) ; seconde passe du validateur en cours — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 ### P6
-- [ ] [`interface-en-jeu`](P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu) — spec réécrite `039-…` (DEC-356) **RELUE** ; l'ancien brouillon `001-…` à `023-…` est retiré par le lot qui repointe `tools/crates.tsv`, `16-decoupage-en-crates.md` et `crates/t3dd_ui/Cargo.toml` vers `039-…`
-- [ ] [`animation`](P6-monde-animation-audio-terrain-foules-film/019-animation) — spec `009-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`audio`](P6-monde-animation-audio-terrain-foules-film/020-audio) — spec `010-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`particules`](P6-monde-animation-audio-terrain-foules-film/026-particules) — spec `011-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`terrain-et-vegetation`](P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation) — spec `020-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`sequenceur-et-film`](P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation) — spec `006-…` **RELUE** ; la navigation en sort (DEC-357), dossier à renommer
-- [ ] `monde-ouvert` — neuf (DEC-360) ; crate `t3dd_world` ; à faire
-- [ ] `pnj-navigation-et-foules` — neuf (DEC-357, DEC-360) ; à faire
+- [x] [`interface-en-jeu`](P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu) — spec réécrite `039-…` (DEC-356) **RELUE** ; l'ancien brouillon `001-…` à `023-…` est retiré par le lot qui repointe `tools/crates.tsv`, `16-decoupage-en-crates.md` et `crates/t3dd_ui/Cargo.toml` vers `039-…` — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`animation`](P6-monde-animation-audio-terrain-foules-film/019-animation) — spec `009-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
+- [x] [`audio`](P6-monde-animation-audio-terrain-foules-film/020-audio) — spec `010-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur
+- [x] [`particules`](P6-monde-animation-audio-terrain-foules-film/026-particules) — spec `011-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`terrain-et-vegetation`](P6-monde-animation-audio-terrain-foules-film/030-terrain-et-vegetation) — spec `020-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`sequenceur-et-film`](P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation) — spec `006-…` **RELUE** ; la navigation en sort (DEC-357), dossier à renommer — **VALIDÉE le 2026-12-19** par délégation du mainteneur
+- [x] [`monde-ouvert`](P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert) — neuf (DEC-360) ; crate `t3dd_world` ; à faire ; reprend la demande `R-TV-20` de la spec 030 (naissance et sauvegarde des objets posés par le graphe de placement) — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`pnj-navigation-et-foules`](P6-monde-animation-audio-terrain-foules-film/373-pnj-navigation-et-foules) — neuf (DEC-357, DEC-360) ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`cheveux-et-poils`](P6-monde-animation-audio-terrain-foules-film/371-cheveux-et-poils) — neuf (vu à la relecture de la spec 018, 2026-12-19) : rendu, simulation et cuisson des cheveux (courbes importées d'Alembic par 018 §3.39.1) ; aucune spec ne le porte ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`tissu-et-vetements`](P6-monde-animation-audio-terrain-foules-film/376-tissu-et-vetements) — neuf (vu à la relecture de la spec 371, 2026-12-19) : vêtement porté par un personnage animé (attache peinte au maillage, distance au corps, solveur sur la carte graphique, niveaux de détail) ; 027 §3.17 fixe seulement le contrat du module `cloth` et 019 le renvoie ailleurs ; aucune spec ne le porte ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 ### P7
-- [ ] [`jeu-livre`](P7-code-de-jeu/023-jeu-livre-au-joueur) — spec `025-…` **RELUE** ; écarts du validateur global corrigés
-- [ ] [`code-de-jeu`](P7-code-de-jeu/029-script-et-code-de-jeu) — spec `006-…` **RELUE**
+- [x] [`jeu-livre`](P7-code-de-jeu/023-jeu-livre-au-joueur) — spec `025-…` **RELUE** ; écarts du validateur global corrigés — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [ ] Banc `prep-pgo-bolt` (spec 023, 027 §3.8.1) — à lancer avant P7 : il tranche le défaut de l'optimisation guidée par profil et de BOLT
+- [x] [`code-de-jeu`](P7-code-de-jeu/029-script-et-code-de-jeu) — spec `006-…` **RELUE** — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 ### P8
-- [ ] [`outils-de-debogage`](P8-editeur-complet-export-web-et-ia/365-outils-de-debogage) — étude d'Unreal faite (`004-…`), réponses DEC-364 ; recherche à faire
-- [ ] [`travail-en-equipe`](P8-editeur-complet-export-web-et-ia/366-travail-en-equipe) — étude seulement ; avant P10 (DEC-355)
-- [ ] `export-web` — neuf (DEC-360) ; à faire
+- [x] [`outils-de-debogage`](P8-editeur-complet-export-web-et-ia/365-outils-de-debogage) — spec `006-…` écrite (DEC-364) — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`travail-en-equipe`](P8-editeur-complet-export-web-et-ia/366-travail-en-equipe) — étude seulement ; avant P10 (DEC-355) — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`export-web`](P8-editeur-complet-export-web-et-ia/374-export-web) — neuf (DEC-360) ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 ### P9
-- [ ] [`reseau`](P9-reseau-serveurs-et-production-virtuelle/028-reseau) — spec `010-…` **RELUE**
+- [x] [`reseau`](P9-reseau-serveurs-et-production-virtuelle/028-reseau) — spec `010-…` **RELUE** — **VALIDÉE le 2026-12-19** par délégation du mainteneur
 ### P10
-- [ ] [`geometrie-a-detail-infini`](P10-rendu-avance/021-geometrie-a-detail-infini) — étude d'Unreal en brouillon ; à faire
-- [ ] [`eclairage-global`](P10-rendu-avance/022-eclairage-global) — étude d'Unreal en brouillon ; à faire
-- [ ] [`ombres-virtuelles`](P10-rendu-avance/025-ombres-detaillees) — étude d'Unreal en brouillon ; à faire
-- [ ] [`textures-virtuelles`](P10-rendu-avance/031-textures-virtuelles) — étude d'Unreal en brouillon ; à faire
+- [x] [`geometrie-a-detail-infini`](P10-rendu-avance/021-geometrie-a-detail-infini) — étude d'Unreal en brouillon ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`eclairage-global`](P10-rendu-avance/022-eclairage-global) — étude d'Unreal en brouillon ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`ombres-virtuelles`](P10-rendu-avance/025-ombres-detaillees) — étude d'Unreal en brouillon ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`textures-virtuelles`](P10-rendu-avance/031-textures-virtuelles) — étude d'Unreal en brouillon ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
+- [x] [`trace-de-chemins`](P10-rendu-avance/375-trace-de-chemins) — neuf (vu à la relecture de la spec 367, 2026-12-19) : rendu par tracé de chemins pour le film et la référence, avec débruiteurs spatial et temporel ; aucune spec ne le porte ; Unreal l'a ; à faire — **VALIDÉE le 2026-12-19** par délégation du mainteneur, après ajout des manques vus à la relecture
 ### Lots de raccord demandés par ces specs (à placer avant les lots qui en dépendent)
 - [ ] `socle-philox-slang` — miroir Slang de Philox et fonctions transcendantes déterministes (DEC-360) ; avant 024 L10, L11, L13, 026, 030
 - [ ] `rendu-deux-tailles` — précision R-U2 au texte de 014 et son code (DEC-349) ; avant 032 L1

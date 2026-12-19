@@ -312,8 +312,12 @@ impl DeviceBackend for ReferenceDevice {
     }
 
     fn create_pipeline(&self, desc: &PipelineDesc<'_>) -> Result<NativeSlot, GpuError> {
-        self.pipelines
-            .create(desc, &self.capabilities, &self.objects)
+        let slot = self
+            .pipelines
+            .create(desc, &self.capabilities, &self.objects)?;
+        let compute = matches!(desc.kind, crate::PipelineKind::Compute { .. });
+        self.execution.note_pipeline(slot, compute);
+        Ok(slot)
     }
 
     fn pipeline_bytes(&self, native: NativeSlot) -> Option<u64> {
@@ -392,7 +396,14 @@ pub(super) fn open(
         options.tapes.background_reserves()?,
         options.tapes.kept_tapes()?,
     )?
-    .checking_declared(options.validate.declared_accesses);
+    .checking_declared(
+        options
+            .validate
+            .declared_accesses
+            .then(|| crate::verify::entry::declared_entry_places(options))
+            .transpose()?
+            .map(|places| t3dd_base::saturated_u32(places.uses)),
+    );
     Ok(Box::new(ReferenceDevice {
         pipelines: ReferencePipelines::new(options.pipelines.cache_folder.clone()),
         objects,

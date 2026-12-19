@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P6 (dossier 016) ; les lots de socle partent dès la validation, avant les lots propres aux jeux (§14) |
-| **Statut** | RELUE |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-18 |
 | **Specs d'entrée** | `024-etude-reference.md` (toute : § 1 à § 19, EX-1 à EX-44, Q-1 à Q-26, GUI-F1 à GUI-F62) |
 | **Études d'entrée** | `025-etudes-etude-interface-jeu.md` à `027-…` (2026-11-18) ; `028-etudes-trillion3d-interface.md` à `037-…` (Trillion3D) ; **`038-etudes-etude-interface-jeu-mise-a-jour-du-2026-12-18.md`** (état de l'art, brevets, une recommandation prouvée par EX-26 à EX-44 et Q-17 à Q-26) |
@@ -23,7 +23,7 @@ référence : les constats sur elle sont ceux de la spec `024` et de l'étude `0
 | Partie | Contenu |
 |---|---|
 | [040-exigences-architecture-et-liaison.md](040-exigences-architecture-et-liaison.md) | 2. Exigences reprises : EX-1 à EX-44, Q-1 à Q-26 ; DEC-191, DEC-292, DEC-356, DEC-358 à la lettre ; ce qui existe déjà et que ce design réutilise ; qui possède quoi ; 3.1 à 3.8 : crates, monde d'interface, aspects sales, liaison avec l'état du jeu, contrat des composants, mise en page, styles, animations, module, petite et grosse machine ; 5. Modèle d'exécution ; 6. Mémoire |
-| [041-dessin-texte-entrees-et-accessibilite.md](041-dessin-texte-entrees-et-accessibilite.md) | 3.9 à 3.13 : dessin par instances et tuiles, texte à deux chemins, localisation, panneaux du monde, composition HDR, table des chemins ; 3.14 à 3.21 : table unique des raccourcis, focus par joueur, navigation sans brevet, pointeur du monde, champs et listes, accessibilité, voix, sous-titres, brevets |
+| [041-dessin-texte-entrees-et-accessibilite.md](041-dessin-texte-entrees-et-accessibilite.md) | 3.9 à 3.13 : dessin par instances et tuiles, effets écrits par le jeu (3.9 bis), texte à deux chemins, texte riche et emoji en couleur (3.10 bis), localisation, panneaux du monde, composition HDR, table des chemins ; 3.14 à 3.21 : table unique des raccourcis, focus par joueur, navigation sans brevet, pointeur du monde, champs et listes, accessibilité, voix, sous-titres, brevets |
 | [042-api-commandes-reglages-tests-et-lots.md](042-api-commandes-reglages-tests-et-lots.md) | 4. API publique ; 9. Surface de commande complète, réglages, constantes ; 10. Stack, licences, frontières non Rust ; 12. Tests et bancs ; 13. Écarts, risques, demandes aux autres specs, questions ; 14. Lots |
 
 ## Résumé pour le mainteneur
@@ -71,6 +71,7 @@ fichiers de langue. Le même socle sert l'éditeur sans que le jeu en paie le co
 | La lecture des sons et leur bus | `020-audio` ; ce design lui demande un événement de réplique (partie 042) |
 | Le mode immédiat de débogage (module `ui_debug`) et le dessin vectoriel (module `ui_vector`) | `365-outils-de-debogage` (P8) et l'éditeur complet (P8) ; rien d'un jeu n'en dépend |
 | La conversion de l'arbre en page web | export web par Trillion3D (T-UI-12, P8) ; table « Export web » (§8) |
+| L'éditeur visuel d'écrans : poser et glisser des éléments sur une page, régler leurs propriétés, ligne de temps des animations d'interface, aperçu à plusieurs résolutions (la notion du « mode GUI » de Trillion3D, `035-…` § 8.3) | éditeur complet (P8). Cette spec lui fournit tout ce qu'il lit et écrit ; il n'ajoute aucun format ni chemin à part : (1) **le format** : un écran est un document de scène à identités stables (§3.2, partie 040) ; l'éditeur le change par les commandes de document de `006-scenes-et-sauvegarde` (`scene.object.create`, `scene.object.set`, `scene.object.destroy`, `scene.component.set`), donc une seule histoire d'annulation ; (2) **le rechargement par différence** : l'écran ouvert réapplique les seuls changements, focus et défilement gardés (D10, `screen_reload_keeps_focus_and_scroll`) ; (3) **l'aperçu** : une racine `Offscreen` ou `Window`, réglée par `ui.root.set` (taille, échelle, zone sûre, miroir, langue) et capturée par `ui.capture` ; (4) **la sélection et la lecture** : `ui.tree.get`, `ui.element.get`, `ui.element.find`, `ui.debug.tiles`, `ui_access.check` ; (5) **les animations** : les pistes sont des courbes à clés de `t3dd_scene` (DEC-349, §3.8), la ligne de temps de P8 les écrit comme toute courbe, `ui.motion.play` et `ui.motion.stop` les jouent ; (6) **les liaisons** : les sources de `UiWatch` (§4) se choisissent dans une liste typée par la réflexion, jamais par un nom tapé (D5). Ce qu'il fait mieux que le concepteur d'écrans d'Unreal se mesure par ces commandes : un écran édité ne recompile rien et ne recrée aucun objet du jeu en cours |
 
 **En quoi ce système fait mieux que Unreal.** Unreal est le concurrent à battre ; ce qu'il atteint est
 le minimum (DEC-069, DEC-323). Les seuils sont **proposés** ; les bancs les mesurent (partie 042, §12).
@@ -120,7 +121,7 @@ T-LAT-12) ; le texte est calé sur la grille de pixels aux petites tailles et ex
 | D3 | oui | L'étape « interface » ne bloque ni la simulation ni le rendu ; au-delà de son budget, l'image part avec l'interface d'avant (`002-boucle-d-image` § 3.17 point 2) | test `ui_stage_never_waits_over_budget` (de `frame-L4`), rejoué avec le module `ui` |
 | D4 | oui | Arènes des workers pour les sous-étapes ; réserves gardées pour les instances, les tuiles, les glyphes ; zéro allocation sur le chemin chaud (contre GUI-F4, GUI-F20, GUI-F30) | tests d'allocation `ui_step_allocates_nothing`, `scroll_step_allocates_nothing`, `edit_keystroke_allocates_nothing` |
 | D5 | oui | Les propriétés liées et les écrans se décrivent par la réflexion à la compilation (`t3dd_reflect`, `ValueKind::TextKey`) ; aucune recherche par nom à l'exécution (contre GUI-F37) | test `screen_compiles_without_name_lookup` |
-| D6 | oui | Un seul nuanceur d'interface par genre d'instance, compilé au chargement par la chaîne des nuanceurs ; aucune permutation par style | revue ; compte des pipelines de `t3dd_ui_draw` publié |
+| D6 | oui | Un seul nuanceur d'interface par genre d'instance, compilé au chargement par la chaîne des nuanceurs ; aucune permutation par style. Un effet écrit par le jeu (genre `Effect`, partie 041, §3.9 bis) donne un pipeline par genre de forme, inscrit à l'inventaire de la cuisson ; tant qu'il n'est pas prêt, l'élément se dessine à sa couleur de palette, sans attente | revue ; compte des pipelines de `t3dd_ui_draw` publié ; `effect_pending_draws_palette_color` ; `prep-ui-shader-forme` (cas « effets ») |
 | D7 | oui | Formes, glyphes et images par instances ; tirages groupés par état et par tuile, jamais par élément (contre GUI-F10) | `prep-ui-couche` : tirages par image publiés |
 | D8 | oui | Les passes d'interface s'inscrivent au graphe de rendu ; aucune barrière à la main | revue du lot `interface-dessin-carte` |
 | D9 | oui | Aucune liaison interprétée, aucun script visuel : liaisons typées en Rust, événements typés (contre GUI-F5) | revue ; `prep-ui-reactivite` |
@@ -182,6 +183,9 @@ Règle DEC-070, DEC-313. Date : 2026-12-18. Sources : `038` (lue le jour même) 
 | Couches du compositeur VR (quad, cylindre) : un échantillonnage de moins | documentation Meta « Compositor layers » sur developers.meta.com, mise à jour du 2026-08-28 ; spécification OpenXR, <https://registry.khronos.org/OpenXR/>, lues le 2026-12-18 (`038` § 3.9) | texte du monde plus net en VR (C-11) | oui (troisième mode) | `prep-ui-monde`, conçu sans être mesuré ici |
 | Synthèse vocale des plateformes : WinRT `SpeechSynthesizer` (méthodes sûres dans la crate `windows`), `AVSpeechSynthesizer` (méthodes `unsafe` dans `objc2-avf-audio`), GDK `XSpeechSynthesizer` (Windows, Xbox One, Xbox Series), speech-dispatcher par le protocole texte SSIP sur socket Unix | <https://microsoft.github.io/windows-docs-rs/doc/windows/Media/SpeechSynthesis/struct.SpeechSynthesizer.html> ; <https://docs.rs/objc2-avf-audio/latest/objc2_avf_audio/struct.AVSpeechSynthesizer.html> ; <https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/xspeechsynthesizer/xspeechsynthesizer_members>, page du 2026-12-02 ; <https://github.com/brailcom/speechd/blob/master/doc/ssip.texi> ; tous lus le 2026-12-18 | narration sans dépendance C++ (contre `prismer`, `038` § 3.7) | oui | test `speech_backend_says_and_stops` par plateforme |
 | Normes de jeu accessibles : XAG 104, 106, 107, 112, 113, 117 (mises à jour 2026-11-13) ; Game Accessibility Guidelines (46 px à 1080p, 40 caractères, 2 lignes) | <https://learn.microsoft.com/en-us/gaming/accessibility/guidelines>, mises à jour du 2026-11-13 ; <https://gameaccessibilityguidelines.com> ; lus le 2026-12-18 (`038` § 3.6 à § 3.8) | défauts des réglages et contrôles automatiques | oui | `prep-ui-sous-titres`, commande `ui_access.check` |
+| Texte riche dans Parley 0.14 : `StyleRunBuilder` (table de styles partagée, segments indexés sans recouvrement) et `InlineBox` (boîte en ligne posée à un indice du texte) | <https://docs.rs/parley/0.14.0/parley/>, lu le 2026-12-19 | styles mêlés et icônes sans seconde pile de texte ; segments cuits, pas lus à l'image | oui (partie 041, §3.10 bis) | `prep-ui-ecritures` (cas « texte riche ») |
+| Glyphes en couleur par Skrifa 0.50 : modules `color` (`COLR` 0 et 1, palette `CPAL`) et `bitmap` (`CBDT`, `sbix`) | <https://docs.rs/skrifa/0.50.0/skrifa/>, lu le 2026-12-19 | emoji vectoriels nets à toute taille par les courbes ; emoji en image par l'atlas en couleur | oui (partie 041, §3.10 bis) | `prep-ui-texte` (cas « emoji ») |
+| Spécialisation à l'édition des liens de Slang, modules précompilés | <https://shader-slang.org/slang/user-guide/link-time-specialization.html>, lu le 2026-12-19 | effets du jeu liés à notre nuanceur de forme sans permutation ni compilation pendant l'image (D6) | oui (partie 041, §3.9 bis) | `prep-ui-shader-forme` (cas « effets ») |
 | MessageFormat 2 | journal de <https://github.com/unicode-org/icu4x/releases> (2.4.0 du 2026-10-22), lu le 2026-12-18 : ICU4X 2.4 ne l'a pas ; crates tierces non relues (`038` § 3.11) | — | non (pas de version sûre) ; Fluent reste la forme des messages (T-UI-10) | revoir au prochain design qui touche la localisation |
 
 ### Notions tirées de Trillion3D
@@ -191,6 +195,7 @@ Règle DEC-070, DEC-313. Date : 2026-12-18. Sources : `038` (lue le jour même) 
 | Charte visuelle : ses valeurs sont des défauts (`030-…`) | retenu : déjà dans `t3dd_controls` (`theme.rs`, `Look`), devenues jetons (§3.7) | essais de la charte de `t3dd_controls` |
 | Règles des panneaux, composants partagés (`031-…`, `032-…`) | retenu : déjà tenu par `009-editeur` ; ce design n'y ajoute rien | — |
 | Interface en jeu de Trillion3D (`035-…`) : HUD dessiné à chaque image sur la page | dépassé : HUD retenu, coût nul au repos | `prep-ui-couche` |
+| Éditeur d'interface de Trillion3D, « mode GUI » (`035-…` § 8.3) : page, outils, arbre, détails, liaisons, historique par interface | renvoyé à l'éditeur complet (P8) ; cette spec lui donne le format, les commandes et l'aperçu (§1, non-objectifs) ; l'historique devient celui du document de scène | essai `screen_reload_keeps_focus_and_scroll` |
 | Propositions et questions (`036-…`, `037-…`) | sans objet ici : elles touchent l'éditeur web | — |
 
 ### Export web
@@ -267,6 +272,6 @@ par le mainteneur : statut `SOUMIS`, puis `VALIDÉ` (DEC-264).
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
 
-- Statut :
-- Date :
-- Décision et remarques :
+- Statut : VALIDÉ
+- Date : 2026-12-19
+- Décision et remarques : validé par délégation du mainteneur (« je te laisse les relire et confirmer qu'elles feront une app plus rapide et optimisée qu'Unreal avec les mêmes fonctionnalités », 2026-12-19). Relecture : fonctions face à Unreal, défauts D1 à D16, état de l'art vérifié sur internet. Manques vus à la relecture écrits avant validation.

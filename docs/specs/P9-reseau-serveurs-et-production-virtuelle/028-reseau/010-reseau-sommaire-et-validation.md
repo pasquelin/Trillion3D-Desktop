@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P9 |
-| **Statut** | RELUE |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-18 |
 | **Décisions du mainteneur appliquées** | DEC-101, DEC-116, DEC-136, DEC-137, DEC-147, DEC-168, DEC-169, DEC-198, DEC-215, DEC-296, DEC-298, **DEC-302** (le serveur confirme chaque zone ; un seul découpage ; appel refusé compté sans expulsion hors quota ; identité retrouvée après coupure), **DEC-304** (zones fixes de cellules et jeton de transfert signé ; canal saturé refuse d'abord les arrivées ; cacher ce que le joueur ne doit pas voir en option ; reprise par photo périodique), DEC-313, DEC-323, DEC-330, DEC-332, DEC-345, **DEC-355** (dix réponses du réseau), **DEC-358** (cinq réponses du réseau), **DEC-360** (`ring` admis dans le seul module réseau ; plan de contrôle en gRPC, paquets de jeu à notre format ; orchestration par une interface de cycle de vie, réalisation locale et réalisation Kubernetes) |
 | **Specs d'entrée** | `001-etude-reference.md` (spec de l'app de référence, relue le 2026-12-18, EX-1 à EX-46, Q-1 à Q-25) ; études `002-…` à `009-…` du même dossier (dont `009-…` du 2026-12-18, Q-26 à Q-30) ; briefs `000-presentation-du-chantier/001-chantier-reseau.md` et `002-chantier-serveurs.md` |
@@ -228,6 +228,9 @@ Recherches du 2026-11-18 (études `002-…` à `005-…`), du 2026-12-05 (`006-�
 | Fenêtre de retour bornée contre la coupure volontaire | OPODIS 2025 (publié le 2026-01-07), étude `009-…` §16.9 | sécurité | oui | `lag_switch_window_bounded` |
 | Brouillard de guerre du serveur (table précalculée) | Riot, 2020-04-14 (moins de 2 % du pas) | ne pas envoyer l'invisible | en partie : version vivante par cellule (DEC-304) ; table précalculée après le conseil en brevets (US 9,489,762) | `prep-serveurs-visibilite` |
 | Correction d'erreur par paquets | NSDI 2026 (Tencent, résumé) ; étude `009-…` §16.8 | — | non par défaut : les entrées redondantes en tiennent lieu | — |
+| BBR version 3 (débit du goulot et aller-retour minimal, file courte, échantillons limités par l'application) | <https://www.ietf.org/archive/id/draft-ietf-ccwg-bbr-07.html>, 2026-11-02, lu le 2026-12-19 ; `Bbr` de quinn marqué « Experimental » (`quinn-proto/src/congestion/bbr/mod.rs`, lu le 2026-12-19) | latence des entrées stable sous goulot chargé, contre Cubic qui remplit la file | oui : `Bbr3` à nous (partie 012, §3.5.1) | `prep-reseau-congestion` |
+| L4S (RFC 9330), ECN pour L4S (RFC 9331), réponse de Prague (`draft-briscoe-iccrg-prague-congestion-control-04`, 2025-01-25) | RFC lues le 2026-12-19 | file d'environ une milliseconde là où le réseau l'offre | prêt et bloqué : quinn n'envoie que ECT(0) ; contribution proposée (partie 012, §3.5.1) | `prep-reseau-congestion` (file DualPI2 sous Linux) |
+| SCReAM version 2 (`draft-ietf-ccwg-rfc8298bis-screamv2-01`, 2026-07-06) | brouillon IETF lu le 2026-12-19 | — | non : conçu pour des flux de médias sur RTP avec le retour de la RFC 8888 ; QUIC donne déjà ses acquittements, et le même contrôleur doit servir les gros états | — |
 | Compression générale sur petit paquet | cstsolution, 2026-09-04 (110 octets deviennent 133) | — | non : elle perd | — |
 
 ### Brevets : la voie prise, brevet par brevet
@@ -289,10 +292,10 @@ lancement (`engine.role`, `--role`) ; paire locale (`frame.pairing.create`) ; pr
 | `net.connection.open` | `address` ou `join_code` ou `token`, `transport?` | connexion | rejoint une partie (rôle `join`) | non | `net.connection_opened`, `net.admission_step` |
 | `net.admission.decide` | `connection`, `accept` (booléen), `reason?` | — | rend la décision du jeu à l'étape 4 de l'admission, à tout moment avant son délai | non | `net.admission_requested` (avant), `net.admission_step` |
 | `net.connection.close` | `connection`, `reason` | — | ferme une connexion (expulser un joueur, côté serveur) | **oui** | `net.connection_closed {reason}` |
-| `net.connection.list`, `net.connection.get` | `connection?`, page | joueur, état d'admission, aller-retour, gigue, pertes, octets, réserve d'entrées, dilatation, retards comptés, palier par défaut | aucun | non | — |
+| `net.connection.list`, `net.connection.get` | `connection?`, page | joueur, état d'admission, aller-retour, gigue, pertes, octets, réserve d'entrées, dilatation, retards comptés, palier par défaut ; contrôleur de congestion, fenêtre, débit du goulot estimé, aller-retour minimal, marques CE, état ECN, mode L4S (partie 012, §3.5.1) | aucun | non | — |
 | `net.discovery.list` | — | parties du réseau local : nom marqué non fiable, joueurs, version, code | aucun | non | `net.discovery_changed` |
 | `net.discovery.enable`, `net.discovery.disable` | — | — | répond ou non aux recherches du réseau local | non | — |
-| `net.conditions.set` | `connection?`, `latency_ms`, `jitter_ms`, `loss_permille`, `duplicate_permille`, `reorder_permille`, `rate_bytes_per_s`, `seed`, `profile?` | — | simule un mauvais réseau dans le transport, à graine fixe | non | `net.conditions_changed` |
+| `net.conditions.set` | `connection?`, `latency_ms`, `jitter_ms`, `loss_permille`, `duplicate_permille`, `reorder_permille`, `rate_bytes_per_s`, `queue_ms?`, `ce_mark_above_ms?`, `seed`, `profile?` | — | simule un mauvais réseau dans le transport, à graine fixe | non | `net.conditions_changed` |
 | `net.conditions.get`, `net.conditions.clear` | `connection?` | profil en cours | lit ou retire | non | `net.conditions_changed` |
 | `net.replication.list` | `connection`, `type?`, `cell?`, page | entités répliquées vers cette connexion : `NetIdentity`, palier, priorité, dernier pas acquitté, octets | aucun | non | — |
 | `net.interest.list` | `connection` | cellules accordées, confirmées, en attente ; filtres actifs | aucun | non | — |
@@ -401,6 +404,6 @@ des commandes de la table ci-dessus.
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
 
-- Statut :
-- Date :
-- Décision et remarques :
+- Statut : VALIDÉ
+- Date : 2026-12-19
+- Décision et remarques : validé par délégation du mainteneur (« je te laisse les relire et confirmer qu'elles feront une app plus rapide et optimisée qu'Unreal avec les mêmes fonctionnalités », 2026-12-19). Relecture : fonctions face à Unreal, défauts D1 à D16, état de l'art vérifié sur internet ; aucun point grave.

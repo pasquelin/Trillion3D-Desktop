@@ -33,13 +33,13 @@ module appartient à une **famille** ; la famille fixe sa place dans le pas.
 
 | Famille | Modules | Ce que le module fait |
 |---------|---------|-----------------------|
-| `rate` (processeur) | `steady_rate`, `rate_curve`, `burst`, `distance_rate`, `on_event_spawn` | combien naissent à ce pas : débit par seconde avec reste fractionnaire ; débit sur une courbe de la boucle ; rafale à un instant ; débit par mètre parcouru ; naissance par événement |
+| `rate` (processeur) | `steady_rate`, `rate_curve`, `burst`, `distance_rate`, `on_event_spawn`, `channel_spawn` | combien naissent à ce pas : débit par seconde avec reste fractionnaire ; débit sur une courbe de la boucle ; rafale à un instant ; débit par mètre parcouru ; naissance par événement ; naissance aux points d'un canal de données (§3.23 bis) |
 | `shape` | `at_point`, `in_box`, `in_sphere`, `in_cylinder`, `in_ring`, `on_mesh`, `on_skinned_mesh`, `along_spline`, `along_path` | lieu de naissance ; surface ou volume ; triangle tiré par l'aire (table d'alias) ; maillage animé lu chez `019` ; chemin parcouru par l'émetteur depuis le pas d'avant |
 | `init` | `initial_speed`, `cone`, `inherit_velocity`, `initial_size`, `initial_spin`, `lifetime`, `variant` | valeurs de naissance tirées par Philox |
 | `force` | `gravity`, `acceleration`, `drag`, `wind`, `curl_noise`, `attract`, `vortex`, `vector_field`, `speed_limit` | accélérations ; `drag` intégrée exactement ; `wind` lit `wind_at` de `024` ; `vortex` tourne aussi la vitesse (D-17) |
 | `collide` | `collide` (un seul module, à sources), `kill_volume`, `kill_plane`, `ground_contact` | contrat du §3.24 ; `ground_contact` lit `terrain_height_at` et le champ de contact de `030` (R-TV-11), en lecture seule |
 | `integrate` | implicite, toujours présent | intégration exacte sous accélération constante sur le pas ; quantification ; mort par l'âge |
-| `event` | `on_death`, `on_collision`, `on_threshold`, `on_age` | écrit un événement (§3.22) |
+| `event` | `on_death`, `on_collision`, `on_threshold`, `on_age`, `to_channel` | écrit un événement (§3.22) ; `to_channel` le copie dans un canal de données (§3.23 bis) |
 | `render` | `sprite`, `mesh`, `ribbon`, `light`, `decal`, `volume_splat`, `distortion` | §3.28, §3.35, §3.36 ; leurs couleurs, tailles et images sont des valeurs lues à l'âge |
 
 **Le graphe de valeurs.** Un champ de module prend l'une de quatre formes :
@@ -79,6 +79,7 @@ mêmes ; ce sont des unités du SI, pas un choix tiers). Les défauts marqués �
 | `burst` | instant (s), nombre, répétitions, intervalle (s) | 0 ; 20 (indice de Trillion3D, à mesurer) ; 1 ; 0 | oui | — |
 | `distance_rate` | particules par mètre parcouru | 4, à mesurer | non (dépend du chemin) | — |
 | `on_event_spawn` | événement source, enfants par événement, vitesse héritée (part) | — ; 1 ; 0 | non | portée des enfants ajoutée à celle de la source |
+| `channel_spawn` | canal, enfants par fiche, distance d'élimination (m) | — ; 1 ; `effects.channel.default_cull_m` (150) | non | mesurée (les points viennent du jeu) |
 | `at_point` | décalage (m) | 0 | oui | point |
 | `in_box`, `in_sphere`, `in_cylinder`, `in_ring` | demi-tailles, rayons, hauteur (m) ; volume ou surface | 1 m ; volume | oui | la forme |
 | `on_mesh` | maillage (asset), pondération par l'aire (table d'alias cuite) | — | oui | boîte du maillage |
@@ -106,6 +107,7 @@ mêmes ; ce sont des unités du SI, pas un choix tiers). Les défauts marqués �
 | `ground_contact` | réponse au sol (`stop`, `kill`, `slide`), lecture du champ de contact (oui ou non) | `stop` ; non | non | — |
 | `on_death`, `on_age` | événement, âge (part de la vie) | — | oui | — |
 | `on_collision`, `on_threshold` | événement, attribut, seuil | — | non | — |
+| `to_channel` | événement source, canal, correspondance des champs | — | non | — |
 | `sprite` | orientation, planche, douceur (m), étirement (s), mélange (`additive`, `premultiplied`, `ordered`), couleur et opacité sur la vie | face à la caméra ; aucune ; taille max ; 0 ; `premultiplied` | — | — |
 | `mesh` | maillage, orientation (`tumble`, `velocity`, `fixed`), opaque ou translucide | — ; `tumble` ; opaque | — | — |
 | `ribbon` | groupe, largeur sur la vie, coordonnée (`length`, `age`), face (`camera`, `normal`) | — ; taille ; `length` ; `camera` | — | — |
@@ -144,7 +146,8 @@ structure). Aucune boucle, aucun saut : seul `select` choisit. Un programme fait
 
 | Famille d'opérations | Codes |
 |----------------------|-------|
-| entrées | `const i`, `param i`, `attr k` (âge normalisé, âge, vitesse, taille, position x y z, temps d'effet, indice de naissance), `draw k` (tirage `k` de Philox), `curve i`, `noise3 i` (bruit de gradient à période fixe) |
+| entrées | `const i`, `param i`, `attr k` (âge normalisé, âge, vitesse, taille, position x y z, temps d'effet, indice de naissance), `draw k` (tirage `k` de Philox), `curve i`, `noise3 i` (bruit de gradient à période fixe), `chan k` (champ `k` de la fiche de canal, à la naissance seulement, §3.23 bis) |
+| étapes de l'auteur (§3.10 bis seulement) | `grid_read c`, `grid_cell c d` (cellule voisine, décalage constant de −1 à +1 par axe), `grid_add c` (dépôt en virgule fixe), `nbr_sum p`, `nbr_min p`, `nbr_max p`, `nbr_count` (réduction du sous-programme `p` sur les voisins) ; dans un sous-programme de voisin : `nbr_attr k`, `nbr_dist`, `nbr_dir i` |
 | arithmétique | `add`, `sub`, `mul`, `div`, `neg`, `abs`, `min`, `max`, `clamp`, `lerp`, `fract`, `floor` |
 | fonctions | `sqrt` (correctement arrondie des deux côtés), `sin`, `cos`, `exp2`, `log2`, `pow` (par `exp2` et `log2`) |
 | choix | `lt`, `gt`, `select` |
@@ -207,6 +210,110 @@ gestion des événements, puis dessin. Le `vortex` tourne la vitesse avant la co
 Trillion3D, essai `vortex_turns_velocity_before_collision`). L'auteur ordonne les modules d'une famille ;
 il ne change pas l'ordre des familles (refus `effects.module_order`).
 
+## 3.10 bis Les étapes de simulation écrites par l'auteur, et les grilles de voisinage
+
+Le besoin (spec `001` §3, ligne « Étape de simulation ») : une passe de plus par pas, sur les particules ou
+sur une grille. Elle sert aux essaims (oiseaux, poissons, insectes), aux fluides de particules (SPH, pour
+« Smoothed Particle Hydrodynamics ») et aux grilles 2D ou 3D propres à un effet (ondes sur l'eau,
+diffusion de chaleur, champ de densité). Les familles fixes du §3.8 ne le couvrent pas.
+
+**Ce que fait Unreal** (`001` §3 et §4 flux B) : chaque étape est un script compilé par émetteur, donc un
+programme de calcul de plus par effet (PTC-F10, CL-20). C'est la source des 6 787 pipelines d'un jeu livré
+(§3.10). Sa grille de voisinage s'arrête et avertit au-delà de son plafond (CL-20).
+
+**Ce que nous faisons.** Une étape est **une donnée du langage d'effet**, comme un module. Elle se compile
+en tables à la cuisson (§3.9) ; des noyaux fixes la jouent. Un effet neuf n'ajoute **aucun** pipeline (D6).
+
+**Une étape** (`StageDoc`, dans `EmitterDoc`) déclare :
+
+| Champ | Contenu | Borne |
+|-------|---------|-------|
+| domaine | `particles` (chaque particule vivante de l'émetteur), `grid2d` ou `grid3d` (une grille de l'auteur) | — |
+| place | `before_forces` ou `after_integrate` (avant la compaction, §3.10) | l'ordre des familles reste fixé |
+| itérations | nombre **fixe** de passes (relaxation de Jacobi, contraintes) | 1 à `effects.stages.max_iterations` (16) |
+| corps | une liste d'affectations `cible = expression` ; cible : attribut de particule, ou canal de la grille | `effects.stages.max_ops` (128) mots par expression |
+| voisinage | rayon (m) des voisins lus par `nbr_*`, ou aucun | rayon borné par la boîte de l'émetteur |
+
+Un émetteur porte au plus `effects.stages.max_per_emitter` (8) étapes. Elles tournent dans l'ordre écrit.
+
+**Toujours pas de boucle pour l'auteur** (D9, T-NON-40). Les boucles sont dans les noyaux et bornées :
+
+- **les itérations** : un nombre fixe, connu à la compilation ;
+- **les voisins** : l'auteur écrit un petit sous-programme « par voisin » (il lit `nbr_attr k`, `nbr_dist`,
+  `nbr_dir i`) et choisit une réduction (`nbr_sum`, `nbr_min`, `nbr_max`, `nbr_count`). Le noyau parcourt
+  les voisins à moins du rayon, au plus `effects.stages.max_neighbors` (64) par particule. Au-delà, les
+  voisins sont comptés et ignorés (`neighbors_capped`, dit par `effects.cost.read`) ;
+- **les cellules** : `grid_cell c d` lit une cellule voisine à un décalage constant (−1 à +1 par axe).
+  C'est le gabarit d'une diffusion ou d'une pression.
+
+**Les grilles de l'auteur.** Une étape `grid2d` ou `grid3d` déclare une grille dense : cellules par axe,
+taille d'une cellule (m), 1 à 8 canaux (`f16` ou `f32`), suivi de l'ancre de l'effet par adressage
+circulaire (même règle qu'au §3.38). Taille au plus `effects.stages.grid_max_cells` (262 144, soit 64³).
+La mémoire se calcule à la déclaration (D4) ; exemple : 64³ × 4 canaux `f16` = 2 Mio (calcul). Les
+particules déposent par `grid_add` en **addition entière en virgule fixe** (échelle
+`effects.stages.fixed_point_scale`, 2¹⁶) : l'ordre des fils ne change pas le résultat (DEC-201, même voie
+qu'au §3.43). Une étape de domaine `particles` lit la grille par `grid_read` (interpolation trilinéaire).
+Un autre émetteur du même effet peut la lire. Ces grilles sont plates : ni arbre, ni sous-cellule
+(US 12,651,098, §3.43).
+
+**La grille de voisinage** (bâtie seulement si une étape lit `nbr_*`). Elle est refaite à chaque pas, sans
+liste de voisins stockée :
+
+1. clé de cellule de chaque particule (cellule = rayon de l'étape) ; table dense si la boîte de l'émetteur
+   tient dans `effects.stages.hash_cells` cellules, sinon hachage des coordonnées dans cette table ;
+2. compte par cellule (addition atomique entière : ordre sans effet) ;
+3. somme préfixe sans attente active (`t3dd_gpu_kernels`, demande R-PTC-5) ;
+4. rangement des indices par cellule. Avec `effects.order = stable` (défaut, toujours en film), un tri par
+   base stable des paires (cellule, rang de compaction) range les voisins dans un ordre fixe : même somme,
+   même bits. Avec `fast`, un rangement par atomique ; ordre libre, jamais en film.
+
+**Source de la technique** : le tri par comptage avec somme préfixe, sans liste de voisins, est la méthode
+la plus rapide publiée pour les voisins à rayon fixe sur la carte. Hoetzlein, « Fast Fixed-Radius Nearest
+Neighbors: Interactive Million-Particle Fluids », GTC 2014 (cité par
+https://wikipedia.org/wiki/Fixed-radius_near_neighbors) ; reprise sur la carte avec somme préfixe et
+données par colonnes, « +30 à 45 % » annoncés : MDPI Applied Sciences 15(17) 9706, 2025
+(https://www.mdpi.com/2076-3417/15/17/9706, chiffre de l'auteur, non vérifié). Les listes de voisins
+compressées (arXiv 2602.19873, 2026) coûtent de la mémoire par particule : rejetées ici. Aucun brevet
+trouvé sur le tri par comptage d'une grille uniforme (recherche du 2026-12-19) ; la ligne va au conseil
+(partie 019, §10.3).
+
+**Les noyaux fixes.** Les étapes ajoutent 4 pipelines pour tout le projet : `effects_stage` (domaine
+particules ou grille, largeur d'onde : 3) et `effects_neighbor_build` (1, largeur lue). Total de
+simulation : 29. La cible de `prep-effets-pipelines` (au plus 48 en tout) reste ; si les rendeurs ne
+tiennent plus dans le reste, la question remonte au mainteneur (DEC-264). L'interprète joue le corps de
+l'étape comme une expression (§3.9). **Compilation au chargement** : les étapes les plus coûteuses d'un
+projet, mesurées par `effects.cost.read`, deviennent des variantes chaudes (§3.10), préparées au
+chargement (`Need::ForLoad`), jamais au premier usage. Une variante pas encore prête n'est jamais
+attendue : le noyau générique joue la même étape, mêmes bits (`hot_and_generic_same_bits`).
+
+**Le processeur.** `run_reference` et la version processeur (§3.19) jouent aussi les étapes, voisins
+compris, jusqu'à `effects.stages.cpu_max_particles` (16 384). Au-delà, l'émetteur reste sur la carte
+(répartiteur, §3.20). Un émetteur qui porte une étape a un état (§3.11).
+
+**Trois exemples** (bibliothèque de démonstration du lot `particules-etapes`) :
+
+| Effet | Étapes | Ce que fait le corps |
+|-------|--------|----------------------|
+| essaim d'oiseaux (règles de Reynolds, 1987 : séparation, alignement, cohésion) | 1 étape `particles`, rayon 2 m | `nbr_sum` des directions pondérées par la distance ; `nbr_sum` des vitesses ; `nbr_sum` des positions ; une accélération bornée |
+| eau en particules (SPH) | 2 étapes `particles` : densité, puis pression et viscosité | densité = `nbr_sum(masse × noyau(nbr_dist))` ; force = `nbr_sum` du gradient de pression |
+| ondes sur une flaque | 1 étape `grid2d` à 2 canaux, 4 itérations | équation des ondes par gabarit `grid_cell` ; les gouttes de pluie déposent par `grid_add` |
+
+**Validation** (codes ajoutés au §3.12) : `effects.stage_too_long` (corps au-delà de
+`effects.stages.max_ops`), `effects.stage_grid_too_big` (au-delà de `effects.stages.grid_max_cells`),
+`effects.stage_radius_unbounded` (rayon sans borne).
+
+**Défauts touchés.** D4 (mémoire calculée à la déclaration), D6 (aucun pipeline par effet), D7 (un
+lancement par étape et par famille, pour toutes les instances), D9 (boucles bornées dans le noyau, pas chez
+l'auteur), D16 (émetteur endormi : aucune étape jouée).
+
+**Essais.** `stage_adds_no_pipeline`, `stage_iterations_are_bounded`, `neighbors_same_bits_stable_order`
+(deux exécutions, deux nombres de groupes : mêmes bits), `neighbors_capped_are_counted`,
+`grid_add_order_free`, `stage_cpu_gpu_same_within_ulps`, `boids_reference_image`.
+
+**Banc.** `prep-etapes-voisinage` : SPH et essaim, de 10⁴ à 10⁶ particules ; ms par pas, ms de la grille de
+voisinage, voisins ignorés, `stable` contre `fast`. `bench/cmp-effets` rejoue l'essaim avec une étape de
+voisinage d'Unreal sur la même machine.
+
 ## 3.11 Sans état et avec état : un seul modèle
 
 EX-16 : les effets simples se calculent en forme fermée ; le même modèle d'auteur couvre les deux.
@@ -259,6 +366,8 @@ enregistré par le contrat par type de `018` sous le type `effect` (R-PTC-8).
 | `effects.capacity_over_platform` | capacité calculée au-delà du plafond lu de la plateforme cible (EX-23) |
 | `effects.reach_unbounded` | avertissement : un module ne donne pas de borne ; l'émetteur prend des bornes mesurées (§3.18) |
 | `effects.module_absent` | avertissement : un module d'un sous-module non pris (grille, fluide) ; repli dit |
+| `effects.stage_too_long`, `effects.stage_grid_too_big`, `effects.stage_radius_unbounded` | étape de l'auteur hors de ses bornes (§3.10 bis) |
+| `effects.channel_unknown`, `effects.channel_field_unknown` | canal ou champ de canal absent du projet (§3.23 bis) |
 
 **Le rechargement à chaud** (D10). Un document modifié est recompilé sur un worker de fond ; le résultat
 remplace les tables à un point de service, par la poignée de `018` qui suit le remplacement. Une instance

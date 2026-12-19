@@ -51,7 +51,7 @@ t3dd_renderer	P3	3	docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la
 t3dd_material	P3	3	docs/design/eclairage.md	lib	Materials and deferred material shading.
 t3dd_lighting	P3	3	docs/design/eclairage.md	lib	Clustered lighting.
 t3dd_upscale	P3	3	docs/design/upscaling.md	lib	Temporal upscaler and vendor upscaler integrations.
-t3dd_render_levels	P3	3	docs/design/niveaux-de-rendu.md	lib	Render levels: named sets of setting values, device detection and runtime adaptation.
+t3dd_render_levels	P3	3	docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md	lib	Render levels: named sets of setting values, device detection and runtime adaptation.
 t3dd_shadows	P3	3	docs/design/ombres.md	lib	Shadow maps for directional, spot and point lights, with caching of unchanged regions.
 t3dd_sky	P3	3	docs/design/ciel-et-atmosphere.md	lib	Sky, atmosphere, fog and clouds.
 t3dd_final_image	P3	3	docs/design/image-finale.md	lib	Transparency, exposure, tone mapping, bloom and final image composition.
@@ -61,10 +61,10 @@ t3dd_streaming	P4	3	docs/design/io-et-streaming.md	lib	Priority streaming by dis
 t3dd_import	P4	5	docs/design/assets.md	lib	Source asset import.
 t3dd_cook	P4	5	docs/design/assets.md	lib	Incremental content-addressed cook and hot asset reload.
 t3dd_physics	P5	4	docs/design/physique.md	lib	Jolt physics driven by the engine task scheduler.
-t3dd_world	P6	4	docs/design/monde.md	lib	Spatial cells, cell streaming and 64-bit world positions.
+t3dd_world	P6	4	docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md	lib	Spatial cells, cell streaming and 64-bit world positions.
 t3dd_animation	P6	4	docs/design/animation.md	lib	Skeletal animation, GPU skinning, blending, state machines, IK, retargeting and ragdoll.
 t3dd_audio	P6	4	docs/design/audio.md	lib	Audio playback, bus mixing, 3D spatialization and streaming on a dedicated low-latency thread.
-t3dd_ui	P3	4	docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/001-interface-de-jeu-sommaire-et-validation.md	lib	Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes.
+t3dd_ui	P3	4	docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/039-interface-en-jeu-sommaire-et-validation.md	lib	Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes.
 t3dd_controls	P3	4	docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md	lib	The controls of the interface, each written once: fields, lists, trees, menus, tabs, their drawing on the processor, their text and icons.
 t3dd_game	P7	4	docs/design/code-de-jeu.md	lib	Game-facing API: what a game written in Rust links against.
 t3dd_hot_reload	P7	4	docs/design/code-de-jeu.md	lib	Hot reload of Rust game code during development.
@@ -74,10 +74,10 @@ t3dd_editor_protocol	P8	5	docs/design/mode-play.md	lib	Protocol between the edit
 t3dd_player	P8	5	docs/design/mode-play.md	lib	Game process launched by the editor in Play mode.
 t3dd_editor	P3	5	docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md	lib	First editor: panels, windows, settings window, commands; built on t3dd_controls.
 t3dd_editor_tools	P8	5	docs/design/editeur-complet.md	lib	Specialised editing tools built on the first editor: material graph, asset editors, multi-view layouts.
-t3dd_export_web	P8	5	docs/design/export-web.md	lib	Exports a project to the Trillion3D web runtime.
+t3dd_export_web	P8	5	docs/specs/P8-editeur-complet-export-web-et-ia/374-export-web/003-export-web-sommaire-et-validation.md	lib	Exports a project to the Trillion3D web runtime.
 t3dd_net	P9	4	docs/design/reseau.md	lib	Network transport.
 t3dd_replication	P9	4	docs/design/reseau.md	lib	ECS state replication, interest management, prediction and reconciliation.
-t3dd_virtual_geometry	P10	3	docs/design/geometrie-virtualisee.md	lib	Virtualized geometry: cluster hierarchy, continuous LOD, software rasterization.
-t3dd_virtual_shadows	P10	3	docs/design/ombres-virtuelles.md	lib	Virtual shadow maps with cached pages.
-t3dd_gi	P10	3	docs/design/illumination-globale.md	lib	Real-time global illumination and reflections.
-t3dd_virtual_texture	P10	3	docs/design/texturing-virtuel.md	lib	Virtual texturing and sparse texture streaming.
+t3dd_virtual_geometry	P10	3	docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/010-geometrie-a-detail-infini-sommaire-et-validation.md	lib	Virtualized geometry: cluster hierarchy, continuous LOD, software rasterization.
+t3dd_virtual_shadows	P10	3	docs/specs/P10-rendu-avance/025-ombres-detaillees/006-ombres-detaillees-sommaire-et-validation.md	lib	Virtual shadow maps with cached pages.
+t3dd_gi	P10	3	docs/specs/P10-rendu-avance/022-eclairage-global/004-eclairage-global-sommaire-et-validation.md	lib	Real-time global illumination and reflections.
+t3dd_virtual_texture	P10	3	docs/specs/P10-rendu-avance/031-textures-virtuelles/003-textures-virtuelles-sommaire-et-validation.md	lib	Virtual texturing and sparse texture streaming.

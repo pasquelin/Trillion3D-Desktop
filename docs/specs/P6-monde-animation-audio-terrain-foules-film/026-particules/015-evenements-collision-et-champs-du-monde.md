@@ -96,6 +96,100 @@ du son, pas de l'effet (Unreal, CL-10).
 `bench/audio-latence` de `020` sur l'effet d'essai. Un son dont l'événement a plus de
 `frame.effects.late_max_ms` (100 ms) de retard est jeté (règle de `frame`).
 
+## 3.23 bis Les canaux de données : des milliers de points du jeu, un seul effet
+
+Le besoin (spec `001` §3, ligne « Canal de données », et §4 flux des rafales) : le jeu publie des
+milliers de points datés par seconde (impacts de balles, pas, éclaboussures). Un seul effet les lit et
+fait naître ses particules à chaque point. Aucune instance d'effet par impact.
+
+**Ce que fait Unreal** (documentation publique, lue le 2026-12-19 :
+https://dev.epicgames.com/documentation/unreal-engine/niagara-data-channels-overview, et la page de
+l'API d'écriture d'une fiche).
+Une écriture du jeu n'est lisible qu'au groupe de tick suivant. Chaque écriture dit si la carte la voit.
+Le mode « îlots » découpe le monde par la distance et crée ou jette une instance d'effet par îlot. Un
+émetteur lit le canal par deux modules écrits à la main : un qui lit, un qui fait naître. En
+décembre 2025, le forum signale que la nouvelle API de lecture vise les îlots et laisse mal servi le
+canal global (https://forums.unrealengine.com/t/new-ndc-blueprint-api/2686978).
+
+**Ce que nous faisons, et le gain.**
+
+| Unreal | Nous | Gain attendu | Banc |
+|--------|------|--------------|------|
+| lecture au groupe de tick suivant | fiches écrites pendant le pas de jeu de l'image N, lues par la simulation de l'image N (D3 : simulation dans la contribution de l'image N) | zéro image de retard entre l'impact et l'étincelle | `channel_record_seen_same_image` |
+| une instance par îlot, créée et jetée selon la distance | **un seul lecteur** par canal et par effet ; chaque fiche est éliminée sur la carte par les vues actives avant toute naissance | aucune instance créée en jeu ; une fiche hors de vue ne coûte qu'un test | `bench/particules`, série « canal » |
+| plusieurs écrivains gardés par une section critique (documentation de l'API, classe des données d'un canal) | une zone par worker, fusionnée au point de service | aucun verrou sur le chemin d'une image | `channel_same_order_any_workers` |
+| visibilité de la carte choisie à chaque écriture | toute fiche va à la carte, en un seul envoi par image et par canal | un envoi par image, quel que soit le nombre d'écrivains | `channel_one_upload_per_image` |
+| deux modules à écrire à la main pour lire et faire naître | un module fourni, `channel_spawn` ; les valeurs de la fiche se lisent dans les expressions (`chan k`) | rien à écrire pour le cas courant | `channel_one_reader_many_records` |
+| ordre des fiches non imposé (spec `001` §15, ligne « Canal de données : image précédente ») | ordre stable : système écrivain, puis rang d'écriture | même film, même résultat (DEC-201) | `channel_same_order_any_workers` |
+
+**Le canal** (asset de sorte `effect_channel`, demande R-PTC-8, extension à écrire). Il déclare :
+
+| Champ | Contenu | Règle |
+|-------|---------|-------|
+| nom | `[a-z_][a-z0-9_]*` | unique dans le projet |
+| champs | 0 à `effects.channel.max_fields` (8) mots de 32 bits : `f32`, `u32`, `vec3` en 3 × `f16` et un mot libre, couleur en 4 × `unorm8` | déclarés une fois ; un effet les lit par leur nom |
+| capacité | fiches par image ; défaut `effects.channel.default_capacity` (4 096) | prise au chargement ; aucune croissance en jeu (D4) |
+
+**Une fiche** fait `CHANNEL_HEADER_BYTES` (24) octets, plus 4 octets par champ déclaré :
+
+| Champ | Taille | Sens |
+|-------|--------|------|
+| position | 12 | 3 × `f32`, relative à l'ancre de la fiche (D12, T-MON-2) |
+| ancre | 2 | indice de l'ancre de monde, rendue relative à la caméra comme pour une particule (§3.13) |
+| instant | 2 | `f16` : la part du pas de jeu où le point est né (0 à 1) ; la particule naît avec l'âge qui convient |
+| rang | 4 | rang stable de la fiche dans l'image (ci-dessous) |
+| écrivain | 4 | identifiant stable du système écrivain (ordre de l'ordonnanceur) |
+| champs déclarés | 4 × n | valeurs du jeu (vitesse d'impact, matière touchée, couleur) |
+
+**L'écriture, sans verrou.** Un système du jeu reçoit un `ChannelWriter` de son contexte de tâche. Chaque
+worker ajoute ses fiches dans sa propre zone, prise dans l'arène de l'image (D2, D4 ; aucun mutex sur le
+chemin d'une image). Au point de service, les zones se fusionnent dans l'ordre (écrivain, rang local).
+Cet ordre ne dépend pas du nombre de workers. Au-delà de la capacité, la fiche est **comptée et
+perdue** (`dropped`, événement `effects.channel_overflow` une fois par seconde). Le terminal, le MCP et
+l'UTCP écrivent par la commande `effects.channel.write`, au même point de service.
+
+**L'envoi.** Une plage par canal dans un anneau de `effects.channel.ring_images` (3) images, envoyée une
+fois par image. Un canal sans fiche n'envoie rien et ne lance rien (D16). Mémoire : capacité × taille
+d'une fiche × images de l'anneau ; exemple : 4 096 × 40 o × 3 = **480 Kio** pour un canal de quatre champs
+(calcul).
+
+**La lecture : un lecteur, aucune instance de plus.** Un émetteur qui porte le module `channel_spawn`
+(famille `rate`, §3.8) lit un canal. Les fiches suivent le chemin des événements (§3.22) :
+
+1. `effects_events` lit la plage du canal comme une liste d'événements de plus ;
+2. chaque fiche passe un test de vue : distance à la vue la plus proche sous `cull_distance_m` (champ du
+   module, défaut `effects.channel.default_cull_m` = 150 m), puis boîte « point plus portée de
+   l'émetteur » (§3.18) dans le champ d'une vue active ; une fiche écartée est comptée (`culled`) ;
+3. une somme préfixe des enfants par fiche gardée donne les rangs ; `effects_spawn` fait naître
+   `enfants par fiche` particules au point, graine `child_key(graine, rang de la fiche)` ;
+4. à la naissance, les expressions lisent les champs de la fiche par l'opération `chan k` (§3.9) : taille
+   selon la vitesse d'impact, couleur selon la matière.
+
+Coût : `O(fiches)` pour le test, `O(fiches gardées × enfants)` pour les naissances. Aucun lancement de plus
+par fiche (D7). Une instance d'effet lectrice vit une fois par canal : `effects.channel.reader` la crée
+au chargement de la scène, ou la scène la déclare. Sa boîte est mesurée par la carte (§3.18).
+
+**Écrire dans un canal depuis un effet.** Un module `to_channel` (famille `event`) copie un événement de
+particule dans un canal, sur la carte. Exemple : une goutte qui touche le sol publie un point que l'effet
+de flaques lit. Le copieur suit l'ordre stable de la compaction (§3.17). Les fiches écrites au pas `s`
+sont lues au pas `s + 1`. Le jeu ne lit jamais un canal sur la carte : il lit les retours du §3.23.
+
+**Ce que le canal ne fait pas.** Aucune fiche ne voyage sur le réseau : chaque machine rejoue les
+impacts de son jeu (seul l'événement d'effet voyage, D12). Un canal ne donne aucune autorité à un effet
+(DEC-174).
+
+**Défauts touchés.** D2 (écriture parallèle sans verrou), D3 (zéro image de retard), D4 (capacité fixe),
+D7 (un lancement par famille, quel que soit le nombre de fiches), D16 (canal vide : rien).
+
+**Essais.** `channel_one_reader_many_records` (10 000 fiches, une instance, un lancement par famille),
+`channel_record_seen_same_image`, `channel_same_order_any_workers` (1, 4 et 16 workers : mêmes octets),
+`channel_overflow_is_counted`, `channel_far_records_cost_nothing` (fiches hors de vue : aucune
+naissance), `channel_one_upload_per_image`, `empty_channel_submits_nothing`.
+
+**Banc.** `bench/particules`, série « canal » : 1 000, 10 000 et 100 000 impacts par seconde, par un canal
+contre une instance par impact ; ms du processeur, ms de la carte, mémoire. `bench/cmp-effets` rejoue la
+même scène avec les canaux d'Unreal en mode « îlots ».
+
 ## 3.24 Le contrat de collision
 
 DEC-341 Q-7 : contrat « distance et normale » ; champ de distance, puis profondeur de vue, puis rayons si

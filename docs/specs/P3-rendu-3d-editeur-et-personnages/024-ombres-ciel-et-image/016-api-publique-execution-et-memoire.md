@@ -215,6 +215,24 @@ pub enum OutputCurve { Neutral, PeakAdaptive { channel_mix: f32, shoulder: f32 }
 pub struct CameraLens { pub focal_mm: f32, pub f_number: f32, pub focus_m: f32, pub sensor_mm: [f32; 2],
                         pub blades: u8, pub shutter: Shutter }
 pub enum Shutter { Angle { degrees: f32 }, Seconds(f32), FrameFraction { open: Rational, length: Rational } }   // 367 (a)
+
+#[derive(Component, Reflect, Animatable)]                        // §3.72; in t3dd_final_image
+pub struct ImageZone { pub shape: ZoneShape, pub priority: i32, pub weight: f32, pub fade_m: f32,
+                       pub overrides: ImageOverrides }
+pub enum ZoneShape { Everywhere, Box { half_extent: Vec3 }, Sphere { radius_m: f32 }, Capsule { half_height_m: f32, radius_m: f32 } }
+pub struct ImageOverrides { /* one Option<T> per field of §3.72 (exposure, grading, bloom, fog scales, camera effects, effect weights); None touches nothing */ }
+
+#[derive(Component, Reflect)]                                    // §3.73; on the scene, or on a camera
+pub struct ImageEffectStack { pub effects: Vec<ImageEffectSlot> } // bounded by image.effects slots, filled off the image
+pub struct ImageEffectSlot { pub effect: AssetRef, pub anchor: EffectAnchor, pub order: i16, pub weight: f32,
+                             pub half_resolution: bool, pub params: AssetRef }
+pub enum EffectAnchor { Scene, Display }                          // image_effects_scene, image_effects_display
+pub struct ImageEffectDecl { /* recipe of 013, declared reads (colour, depth, motion, surface, exposure), writes, params layout */ }
+
+impl FinalImageModule {
+    pub fn zone_result(&self, view: ViewKey) -> ZoneResult;          // blended values and version (§3.72)
+    pub fn explain_zone(&self, view: ViewKey, field: Option<NameKey>) -> ZoneExplanation;
+}
 ```
 
 ## 5. Modèle d'exécution

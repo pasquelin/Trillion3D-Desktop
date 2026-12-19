@@ -94,6 +94,8 @@ classes de base :
 | `coated` | `standard` plus vernis (et sa normale propre) | plus un lobe GGX de vernis sur la base |
 | `anisotropic` | `coated` plus anisotropie | GGX anisotrope ; lumières à surface approchées sur la rugosité moyenne, dites |
 | `wet` | `coated` plus vernis d'eau (§3.15) | le vernis d'eau est un vernis |
+| `subsurface` (sous-module `material_subsurface`) | `standard` plus sous-surface | diffus redistribué par `subsurface_scatter`, transmission par les parties minces (§3.20 bis) |
+| `thin_film` (sous-module `material_thin_film`) | `coated` plus film mince | Fresnel à film mince sur la base, sous le vernis (§3.20 ter) |
 | réservées (chantier des personnages) | peau, cheveux en cartes, œil, duvet | déclarées par leurs modules |
 
 **La règle de la classe d'une tuile.** La classe retenue est la **première classe déclarée** (dans
@@ -192,13 +194,14 @@ clé, et la table (`lighting.policy`, clé `surface_path`) prend le plus rapide 
 §2.7) : la mesure se fait par appareil, jamais présumée (DEC-148).
 
 **Les lecteurs de l'image intermédiaire.** Une autre section peut **demander** l'image (`SurfaceNeed`,
-§4) : la peau (diffusion sous la surface, chantier des personnages), l'occlusion et l'indirect de
+§4) : la diffusion sous la surface de toute matière (`material_subsurface`, §3.20 bis : profondeur,
+normale et identifiant de matière des points tirés), la peau (chantier des personnages), l'occlusion et l'indirect de
 `lumiere-indirecte` puis de `P10/022`, l'ombre de contact en espace écran de `024`. Quand un lecteur la demande, le chemin
 `fused` écrit **en plus** l'image (forme `fused_with_surface`) ; il garde son gain de calcul, pas sa
 mémoire. Sans lecteur, l'image n'existe pas : aucune ressource déclarée, aucun octet.
 
 **La réserve par tuile des classes étendues.** Une classe dont l'état dépasse 16 octets par pixel
-(`coated`, `anisotropic`, `wet`, classes réservées) écrit ses 16 octets de plus dans une **réserve**
+(`coated`, `anisotropic`, `wet`, `subsurface`, `thin_film`, classes réservées) écrit ses 16 octets de plus dans une **réserve**
 indexée par tuile : une case de `lighting.tile_px`² × 16 octets par tuile de cette classe. La capacité
 est une règle (`material.surface.extra_tiles_permille`, défaut 250 ‰ des tuiles de la vue, à mesurer) ;
 elle grandit au point de service. Une tuile qui ne trouve pas de case dans l'image prend le chemin
@@ -237,6 +240,7 @@ Slang. Les classes de base de ce design :
 | `coated` | poids, rugosité, indice du vernis (3 × 8 bits), assombrissement (8 bits) | normale du vernis (2 × 12 bits) | couleur du vernis (3 × 8 bits sRGB) | réservé |
 | `anisotropic` | comme `coated` | comme `coated` | comme `coated` | anisotropie (8 bits), angle de la tangente (12 bits) |
 | `wet` | comme `coated` (vernis d'eau) | comme `coated` | humidité, porosité (2 × 8 bits) | réservé |
+| `subsurface`, `thin_film` | agencements donnés aux §3.20 bis et §3.20 ter | | | |
 
 **L'émission** n'entre pas dans l'image : la passe qui écrit l'image l'ajoute directement à la couleur
 de scène, pré-exposée (§3.29).

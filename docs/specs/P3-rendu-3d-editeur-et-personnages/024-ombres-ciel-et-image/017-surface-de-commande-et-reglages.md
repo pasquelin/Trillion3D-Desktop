@@ -83,6 +83,10 @@ d'objectif, d'obturateur, de flou, de grain, de vignette, de franges et d'éclat
 | `image.grading.set` | champs de `ImageGrading` | version | écrit l'étalonnage (transaction) | non | non | `image.grading_changed` |
 | `image.capture` | `view`, `stage` (`before_finish`, `after_exposure`, `after_bloom`, `final`), `path` | ticket | écrit l'image d'une étape en fichier linéaire, hors de l'image | non | non | `image.captured` |
 | `image.debug.view` | `view`, `mode` : `off`, `histogram`, `ev_map`, `bloom_only`, `clipped`, `false_colour_ev` | mode posé | vue de diagnostic | non | oui | — |
+| `image.zone.list` | `view?` | zones qui touchent la caméra de la vue, poids et fondu de chacune, version du résultat | lecture | non | non | — |
+| `image.zone.explain` | `view?` ou `point` (coordonnées du monde), `field?` | par champ : valeur effective, valeur de la scène, zones qui ont joué (priorité, poids, fondu), caméra | lecture | non | non | — |
+| `image.effects.list` | `view?` | pile d'effets : ancre, ordre, poids, état (prêt, sauté et raison), temps de carte de la dernière image relue | lecture | non | non | — |
+| `image.effects.set` | `target` (scène ou caméra), champs de `ImageEffectStack` | version | écrit la pile (transaction) ; une variante manquante est demandée à la porte de chargement de `013`, jamais compilée en jeu | non | non | `image.effects_changed`, `image.effect_skipped` |
 | `camera_effects.lens.set` | `camera`, champs de `CameraLens` | — | écrit la caméra (transaction) | non | non | — |
 | `camera_effects.status` | `view?` | effets actifs, ordre (B7), coût | lecture | non | non | — |
 
@@ -299,6 +303,13 @@ perdue).
 | `present.final.tone_curve` (réglage de `present`, `014` §3.20) | enum : ce design ajoute la valeur `peak_adaptive` | `neutral` jusqu'au banc `B-oci-10` (DEC-348) | — | — | p, u | i | — |
 | `image.output.channel_mix` | f32 | 0,2, à mesurer | 0 à 1 | — | p | i | — |
 | `image.dither.enabled` | bool | vrai | — | — | p | i | — |
+| `image.zone.enabled` | bool | vrai (coût nul sans zone) | — | — | p, s | i | — |
+| `image.zone.max_active` | u8 | 16 ; règle : au-delà, la zone de plus basse priorité est laissée et dite dans `image.status` | 1 à 64 | zones par vue | p | i | — |
+| `image.zone.grading_step` | f32 | 0,002, à mesurer `B-oci-16` (plus petit écart d'étalonnage qui refait la table sans saut visible) | 0 à 0,1 | part | p | i | — |
+| `image.effects.enabled` | bool | vrai (ancres vides sans coût) | — | — | p, u | r | — |
+| `image.effects.budget_ms` | f32 | 1,0, à mesurer | 0,05 à 50 | ms de carte | p, pf | i | 0,25 / 0,5 / 1 / 2 / 8 |
+| `camera_effects.panini.d` | f32 | 0 (éteint) | 0 à 1 | — | p, s, u | i | — |
+| `camera_effects.panini.fit` | f32 | 1 (remplit l'écran sans bord noir) | 0 à 1 | — | p, s, u | i | — |
 | `camera_effects.motion_blur.enabled` | bool | faux (DEC-163) | — | — | p, s, u | r | — |
 | `camera_effects.motion_blur.samples` | u8 | à mesurer | 4 à 64 | — | n | r | — / 8 / 8 / 12 / 16 |
 | `camera_effects.motion_blur.max_screen_share` | f32 | 0,05 | 0 à 0,25 | part | p | i | — |

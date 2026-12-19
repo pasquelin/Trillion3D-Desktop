@@ -12,6 +12,7 @@ Index : [Sommaire et validation](020-terrain-et-vegetation-sommaire-et-validatio
 | terrain dessiné jusqu'à cinq fois (classique, grille fixe pour textures virtuelles, eau, éclairage global, géométrie virtualisée) (TVG-F17) | une seule représentation, pour l'image, les ombres, les rayons (`022`) | moins de dessins, aucune divergence | compte des passes |
 | couches mélangées dans un graphe de l'auteur, une lecture par couche (CL-4) | indices de 16 bits, quatre voisins, mélange par hauteur ; texture virtuelle quand elle existe | coût de pixel constant | `prep-terrain-matiere` |
 | ombres lointaines par cartes d'ombre seules | horizon cuit, lu par la tranche lointaine de `024` | ombre des montagnes jusqu'à 20 km pour un coût fixe | `B-terrain-horizon` |
+| relief fin par subdivision, ombres tirées d'un maillage de repli (§3.25 bis) | niveaux sous le niveau 0, déplacement par la carte de hauteur de la matière, même surface pour l'image et les ombres | ombres justes, aucune fissure, triangles seulement où le relief se voit | `bench/terrain` (« relief fin »), `prep-terrain-deplacement` |
 
 ### 3.21 Le choix des nœuds sur la carte (EX-4, T-RND-1)
 
@@ -228,12 +229,110 @@ partagent pas d'échantillon, donc la règle du §3.14 ne s'applique pas entre e
 couche d'édition qui égale les bords (outil `flatten` sur la bande) ; `terrain.debug.view tiles` montre l'écart en couleur.
 Le cas courant est un terrain par monde : un monde de la taille d'un pays tient dans une seule pyramide.
 
+### 3.25 bis Le relief fin : le déplacement de la surface du sol
+
+**Le besoin.** Galets, rochers, fissures, bords de chemin : un relief plus fin que la maille de la tuile
+(0,5 m), en vrai volume. Il doit faire une silhouette, recevoir et projeter des ombres justes. Une carte de
+normales seule ne le fait pas.
+
+**Ce que fait Unreal** (Nanite Tessellation sur le terrain, depuis 5.4 ; lu le 2026-12-19). Ses ombres
+viennent d'un maillage de repli, très différent du sol subdivisé : taches qui scintillent
+(https://forums.unrealengine.com/t/landscape-nanite-tesselation-shadow-artifacts-make-it-unusable/2235635).
+Les bords de composants se séparent aux mélanges de couches (UE-214889,
+https://issues.unrealengine.com/issue/UE-214889). Le fondu du déplacement crée une arête d'ombre dure
+(UE-363206, https://issues.unrealengine.com/issue/UE-363206). En 5.7.3, un déplacement multiplié dans la
+matière laisse des fantômes de sol flottant (UE-370671, https://issues.unrealengine.com/issue/UE-370671).
+Le forum demande s'il est « cassé depuis 5.6 » ; les réponses se contredisent selon la carte
+(https://forums.unrealengine.com/t/is-nanite-tessellation-broken-on-terrain-since-5-6/2163989).
+
+**Ce que nous faisons, et le gain.**
+
+| Unreal fait | Nous faisons | Gain attendu | Banc |
+|---|---|---|---|
+| ombres tirées d'un maillage de repli | les vues `Shadow` lisent la même source, le même fondu et le même déplacement que la vue principale (§3.11, `terrain.lod.shadow_follows_main`) | ombre et surface identiques au bit ; aucun scintillement | `displaced_shadow_matches_main_view` |
+| fissures aux bords de couches et de composants | déplacement fonction de la seule position du monde ; mêmes entrées, mêmes bits, des deux côtés d'un bord | aucune fissure | `displaced_seams_bit_exact` |
+| fondu du déplacement qui coupe l'ombre | le fondu est celui des niveaux (CDLOD) ; ombre et surface glissent ensemble | aucune arête d'ombre | `displaced_shadow_matches_main_view` |
+| subdivision de toute la surface déplacée | subdivision seulement là où le relief se voit à l'écran | triangles seulement où l'erreur dépasse le seuil | `bench/terrain`, scénario « relief fin » |
+
+**La technique choisie : des niveaux sous le niveau 0.** Le quadtree du §3.21 continue sous le niveau 0, en
+niveaux −1 à −`terrain.displacement.max_sub_levels` (3 par défaut). Un nœud de niveau −j a des mailles de
+`pas_0 / 2^j` (0,0625 m à −3 pour un pas de 0,5 m). Ses paquets gardent le format du §3.22 : 8 × 8 mailles,
+128 triangles. **Le format de `014` ne change pas.** Ces paquets sont calculés, jamais stockés. La hauteur
+d'un sommet d'un niveau −j :
+
+- **base** : la hauteur du niveau 0, lue en bilinéaire au point (x, z), écart compris (§3.32) ;
+- **plus le déplacement** : `Σ_i w_i × (h_i(x, z) − mid_i) × amp_i`, sur les indices de matière qui
+  entourent le point (même voisinage et mêmes poids `w_i` que l'étape 3 du programme `terrain_ground`) ;
+  `h_i` est la carte de hauteur de la matière, déjà lue pour le mélange par hauteur : **aucune texture de
+  plus** ; `amp_i` et `mid_i` viennent de l'entrée de palette (`displacement_m`, `displacement_mid`) ;
+- **niveau de mip de la carte de hauteur** : fixé par le pas des mailles du niveau (`log2(pas_j / texel)`,
+  entier) : le même pour deux voisins de même niveau.
+
+**Le critère d'erreur d'écran.** Un nœud de niveau k ≤ 0 descend au niveau k−1 si les deux conditions
+tiennent : (1) le nœud est à moins de `R_{k−1}` (règle du §3.21) ; (2) l'amplitude de déplacement de ses
+paquets, vue à cette distance, dépasse `terrain.displacement.error_px` pixels (`amp_max / (d × θ)`). Une
+matière plate (`displacement_m = 0`) ne descend jamais sous le niveau 0 : elle ne coûte rien. L'amplitude
+maximale par paquet est calculée à l'installation de la tuile, à côté des bornes du §3.22 (un demi-flottant
+de plus par paquet : 1,5 Ko par tuile au lieu de 1 Ko).
+
+**Pourquoi c'est sans fissure.** Les trois preuves du §3.24 restent vraies. Le déplacement est une fonction
+de la position du monde et du niveau seulement. Deux nœuds de même niveau calculent les mêmes bits à un
+sommet partagé. À la frontière entre les niveaux −j et −j+1, `m = 1` du côté fin : ses sommets sont ceux
+de la grille parente, déplacement du niveau parent compris.
+
+**Les bornes et l'occlusion.** La boîte d'un paquet s'étend de l'amplitude de déplacement de ses
+matières : aucun sommet ne sort de sa boîte (essai `displacement_bounds_hold`). Les deux phases
+d'occlusion du §3.23 s'appliquent aux paquets des niveaux négatifs comme aux autres.
+
+**Les ombres justes.** Une vue `Shadow` choisit ses nœuds depuis le point de référence de la caméra
+principale (§3.11) : elle voit les mêmes niveaux, le même fondu, le même déplacement. Le pixel ombré et
+l'ombre portée viennent de la même surface. Aucun maillage de repli n'existe.
+
+**Ce qui pose dessus.** L'herbe (§3.46) et les plantes (§3.45) lisent la hauteur du sol **dessiné**, par la
+fonction Slang `terrain_drawn_height(x, z)`, déplacement compris : rien ne flotte et rien ne s'enfonce.
+Les traces et les cratères (§3.32, §3.34) s'ajoutent à la base, avant le déplacement.
+
+**La collision.** `terrain.displacement.collision` choisit : `off` (la collision suit la base) ou
+`coarse` (défaut : la collision ajoute le déplacement moyen sur chaque maille de 0,5 m). Le relief plus fin
+qu'une maille reste visuel. `terrain.ground.get` dit l'écart entre sol dessiné et sol solide
+(`drawn_minus_solid_m`).
+
+**Coût visé** (calcul, à mesurer par `bench/terrain`) : avec 3 niveaux de plus, environ 3 anneaux de plus,
+soit environ 1 500 nœuds et 24 000 paquets candidats avant le champ de vision ; environ 4 000 paquets
+gardés, soit 0,5 × 10⁶ triangles, seulement là où une matière a un relief.
+
+**La géométrie dense de P10 n'est pas une condition.** Le sol a sa propre source de paquets (§3.25) et son
+propre niveau de détail. Il ne passe pas par la hiérarchie de clusters de la géométrie dense. Le
+déplacement des maillages ordinaires (rochers, murs) reste à `P10-rendu-avance/021-geometrie-a-detail-infini`
+(ligne « Relief ajouté » du brief de P10). **Une limite** : les structures de rayons de `022` (P10)
+reçoivent les triangles de la base. Le déplacement leur sera donné jusqu'à
+`terrain.displacement.rt_sub_levels` niveaux par la demande `R-TV-21`. D'ici là, l'écart d'une ombre par
+rayons au sol dessiné est borné par l'amplitude et dit par `terrain.stats.read`.
+
+**L'état de l'art, et pourquoi ce choix** (recherche du 2026-12-19, DEC-313).
+
+| Technique | Source | Pourquoi pas comme défaut |
+|---|---|---|
+| arbres binaires concurrents (bissection adaptative persistante sur la carte, < 0,2 ms sur console) | Benyoub et Dupuy, « Concurrent Binary Trees for Large-Scale Game Components », 2024, https://arxiv.org/abs/2407.02215 | un second niveau de détail à côté de CDLOD : deux règles de fissure, deux fondus. Gardé au banc `prep-monde-terrain` (déjà comparé, partie 029 §12.2) |
+| tessellation par mesh shaders | Raad et al., « Real-time procedural resurfacing using GPU mesh shader », Computer Graphics Forum, 2025, https://doi.org/10.1111/cgf.70075 | chemin matériel, pas le chemin portable de base (EX-40) ; gardé comme chemin matériel plus tard, même fonction de hauteur |
+| tessellation incrémentale étanche des champs de hauteur | Cornel et al., TU Wien, 2022, https://www.cg.tuwien.ac.at/research/publications/2022/cornel-2022-wih/cornel-2022-wih-paper.pdf | même but ; nos niveaux CDLOD sont déjà étanches au bit |
+| micro-maillages déplacés | brevets NVIDIA US 12,260,486 et US 12,249,022 | **évités** (DEC-332) : aucun format de micro-maillage ; le déplacement se lit dans la carte de hauteur de la matière |
+
+**Défauts touchés.** D6 (aucune recette de plus : un réglage de niveau, la même source), D7 (niveaux choisis
+sur la carte), D16 (vue et sol immobiles : rien, §3.28).
+
+**Mesure.** `bench/terrain`, scénario « relief fin » (galets, rochers, falaise en vue rasante) : ms par
+passe, paquets par niveau négatif, triangles. `prep-terrain-deplacement` : erreur en pixels contre une
+référence subdivisée à 0,25 pixel ; écart de l'ombre contre une ombre par rayons sur le processeur.
+`bench/cmp-terrain-vegetation` ajoute la même scène avec Nanite Tessellation sur le terrain d'Unreal.
+
 ### 3.26 La texture virtuelle du sol (T-RND-8, DEC-334, DEC-342)
 
 **Unreal fait** une texture virtuelle rendue à l'exécution pour fondre terrain et objets (`001` §5), par une grille fixe
 du terrain dessinée une fois de plus. **Nous faisons** : quand le module de texture virtuelle de `031` est pris, le sol est
 un **producteur de pages** (`R-TV-17`). **Gain attendu** : deux à trois lectures par pixel au lieu de douze ; les routes et
 décalques composés une fois par page (FC5). **Banc** : `prep-terrain-matiere` (chemin direct contre texture virtuelle).
+Tranché le 2026-12-19 (DEC-367) : L'écart borné de 031 est accepté (DEC-367) : 4 lectures sur la bande de transition du filtrage trilinéaire, aux niveaux haut et sans plafond, sur le chemin à table. La promesse reste partout ailleurs.
 
 - **Le contrat** : `031` demande une page (niveau de mip, tuile du monde) ; le sol la compose en un calcul (les étapes 1 à 5
   du programme, pour chaque texel de la page) dans les canaux de `015` (couleur et alpha en BC7 ou ASTC, normale en BC5,
@@ -270,7 +369,7 @@ tuile de niveau ≥ `terrain.horizon.from_level` (3 : tuiles de 512 m), lu par l
 | Passe | Éteinte quand |
 |---|---|
 | `terrain_tile_upload`, `terrain_tile_normals` | aucune tuile arrivée, aucun écart changé |
-| `terrain_select` (deux phases) | la vue a montré le dernier `terrain_version` et ni sa caméra ni ses réglages n'ont bougé (interrupteur de `014` §3.17) |
+| `terrain_select` (deux phases), niveaux négatifs compris (§3.25 bis) | la vue a montré le dernier `terrain_version` et ni sa caméra ni ses réglages n'ont bougé (interrupteur de `014` §3.17) |
 | passes d'ombre du sol | `024` : version d'ombre de la région inchangée (une retouche écrit sa boîte dans `SceneChangeLog`, `R-TV-2`) |
 | pages de texture virtuelle | aucune page marquée sale |
 | horizon | aucune cuisson |
@@ -299,4 +398,10 @@ nouveau, puis s'éteint quand l'image a montré le pas du cratère.
 | `tile_rejected_keeps_parent` | une tuile corrompue est refusée ; la parente reste dessinée ; l'événement part une fois |
 | `two_terrains_share_no_cell` | `terrain.create` refuse un recouvrement (`terrain.overlap`) |
 | `atlas_slot_reused_after_frames_in_flight` | une place rendue n'est réutilisée qu'après le compteur des images en vol |
+| `displaced_seams_bit_exact` | niveaux négatifs : positions des sommets partagés identiques au bit, paires (k, k) et (k, k+1) pour k ≤ 0 |
+| `displaced_shadow_matches_main_view` | une vue `Shadow` choisit les mêmes niveaux négatifs et rend la même surface que la vue principale |
+| `displacement_bounds_hold` | aucun sommet déplacé hors de la boîte de son paquet |
+| `flat_material_adds_no_sub_level` | une matière sans amplitude ne crée aucun paquet sous le niveau 0 |
+| `displacement_off_costs_nothing` | `terrain.displacement.enabled` faux : mêmes passes et mêmes comptes que sans déplacement |
+| `grass_sits_on_drawn_ground` | brins et plantes posés sur `terrain_drawn_height` |
 | `horizon_matches_ray_reference` | écart de l'horizon à une visibilité par rayons sur le processeur, seuil fixé par le banc |

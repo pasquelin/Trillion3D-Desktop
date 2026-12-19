@@ -51,6 +51,9 @@ section `Lighting` de la vue (même mécanisme que `014` §3.16).
 | `unlit` | la couleur de base sans lumière (leçon D-18 de Trillion3D) |
 | `white_furnace` | toutes les matières en blanc sous un ciel blanc uniforme : l'écart à 1 en fausses couleurs |
 | `energy_loss` | l'énergie perdue par pixel par rapport à la référence du four blanc |
+| `resolve_filter` | le filtre de `light_resolve` effectif par pixel et le nombre de passes, en fausses couleurs |
+| `subsurface_radius` | le libre parcours moyen des pixels `subsurface`, en log, et les points rejetés |
+| `thin_film_thickness` | l'épaisseur du film en fausses couleurs (0 à 3 µm) |
 | `shading_rate` | les carrés ombrés à un sur quatre |
 | `cost` | l'estimation du coût par pixel (lumières évaluées × forme) |
 
