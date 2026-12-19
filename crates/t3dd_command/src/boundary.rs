@@ -9,7 +9,7 @@
 //! envelopes in the waiting table of the track.
 
 use core::ops::Range;
-use core::sync::atomic::{AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering, fence};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
@@ -522,9 +522,9 @@ impl TrackInbound {
         }
         let spares = self
             .spare_envelopes
-            .get_or_init(|| BoundedQueue::new(self.places));
-        while spares.len() > held_places && spares.pop().is_some() {}
-        fill_spares(spares, held_places, || Box::new(Envelope::spare()));
+            .get_or_init(|| SpareEnvelopes::new(self.places));
+        spares.let_go_past(held_places);
+        spares.fill(held_places, || Box::new(Envelope::spare()));
     }
 
     /// Tops up the spare envelopes of the track to the places of its table, for a call the gate
@@ -544,7 +544,7 @@ impl TrackInbound {
         if wanted > 0
             && let Some(spares) = self.spare_envelopes.get()
         {
-            fill_spares(spares, wanted, || {
+            spares.fill(wanted, || {
                 let held = self.held_command.load(Ordering::Relaxed);
                 let prefer = if held == crate::registry::NO_HELD_COMMAND {
                     command
@@ -570,18 +570,79 @@ impl TrackInbound {
     /// A spare envelope, taken by the boundary that holds the answer of a call: none when the
     /// track never asked a place, or when every spare is taken. Lock-free, without allocation.
     pub(crate) fn take_spare(&self) -> Option<Box<Envelope>> {
-        self.spare_envelopes.get()?.pop()
+        self.spare_envelopes.get()?.take()
     }
 }
 
-/// Fills `spares` to `wanted` envelopes, each from `spare`; a push that finds the queue full
-/// (another gate filled it meanwhile) stops, its box let go.
-fn fill_spares(
-    spares: &BoundedQueue<Box<Envelope>>,
-    wanted: usize,
-    mut spare: impl FnMut() -> Box<Envelope>,
-) {
-    while spares.len() < wanted && spares.push(spare()).is_ok() {}
+/// The spare envelopes of a track (`TrackInbound::spare_envelopes`, commandes.md §3.7.1): a
+/// queue without a lock, and the count of the spares it holds or a gate makes for it. A gate
+/// counts a place before it makes a spare, and makes none when the count is at the number
+/// wanted: two gates that top up at once never make more than that, and no spare made finds
+/// the queue full, so none is ever let go.
+pub(crate) struct SpareEnvelopes {
+    /// The spares, of the places of the queue of the track.
+    queue: BoundedQueue<Box<Envelope>>,
+    /// The spares in `queue`, and those a gate counted and makes: never fewer than `queue`
+    /// holds (counted before a push, uncounted after a pop), never more than its capacity.
+    counted: AtomicUsize,
+}
+
+impl SpareEnvelopes {
+    /// Spares of `places` places at most, none made yet.
+    pub(crate) fn new(places: core::num::NonZeroUsize) -> Self {
+        Self {
+            queue: BoundedQueue::new(places),
+            counted: AtomicUsize::new(0),
+        }
+    }
+
+    /// The spares in the queue now: a reading other threads may already have changed.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// A spare, if any, uncounted once out of the queue. Lock-free, without allocation.
+    pub(crate) fn take(&self) -> Option<Box<Envelope>> {
+        let spare = self.queue.pop()?;
+        // After the pop: a gate that reads this count finds the place free.
+        self.counted.fetch_sub(1, Ordering::Release);
+        Some(spare)
+    }
+
+    /// Lets go the spares past `most`, the most recent kept. Off every frame: at an opening.
+    fn let_go_past(&self, most: usize) {
+        while self.counted.load(Ordering::Acquire) > most {
+            // The spares a gate counted are not in the queue yet: none to let go.
+            if self.take().is_none() {
+                return;
+            }
+        }
+    }
+
+    /// Fills the queue to `wanted` spares, within its places, each from `spare`, made only once
+    /// its place is counted: a spare made always enters the queue.
+    pub(crate) fn fill(&self, wanted: usize, mut spare: impl FnMut() -> Box<Envelope>) {
+        let most = wanted.min(self.queue.capacity());
+        while self.count_one(most) {
+            // A place counted is free in the queue: the push holds.
+            let pushed = self.queue.push(spare());
+            debug_assert!(pushed.is_ok(), "a spare counted found its queue full");
+            if pushed.is_err() {
+                self.counted.fetch_sub(1, Ordering::Release);
+                return;
+            }
+        }
+    }
+
+    /// Counts the place of one more spare, while fewer than `most` are counted: whether it did.
+    fn count_one(&self, most: usize) -> bool {
+        self.counted
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |counted| {
+                (counted < most).then_some(counted + 1)
+            })
+            .is_ok()
+    }
 }
 
 /// What the boundary of a track holds of the changes of players dated for a group: the changes

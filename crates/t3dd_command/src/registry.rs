@@ -368,7 +368,7 @@ pub(crate) struct TrackInbound {
     /// of the places of `inbound`, the most an opening may ask; filled at each opening to its
     /// places, and topped up by the gate for each call it admits, both off every frame.
     /// Lock-free on both sides: the gates push, the boundary pops.
-    pub(crate) spare_envelopes: OnceLock<BoundedQueue<Box<Envelope>>>,
+    pub(crate) spare_envelopes: OnceLock<crate::boundary::SpareEnvelopes>,
     /// How many spare envelopes the gate keeps ready: the places for answers held of the table
     /// opened last; 0 for a track that holds none, whose calls read this word only.
     pub(crate) spares_wanted: AtomicUsize,

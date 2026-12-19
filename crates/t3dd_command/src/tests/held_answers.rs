@@ -783,6 +783,29 @@ fn a_held_call_with_a_key_neither_allocates_nor_frees_at_the_boundary() -> Outco
     Ok(())
 }
 
+/// Two gates that top up the spares of a track at once: the second tops up whole while the
+/// first makes its spare. No spare made is let go, and the queue holds those wanted.
+#[test]
+fn two_gates_that_top_up_at_once_let_no_spare_go() -> Outcome {
+    let places = core::num::NonZeroUsize::new(LOOP_PLACES).ok_or("places")?;
+    let spares = crate::boundary::SpareEnvelopes::new(places);
+    let made = core::cell::Cell::new(0_usize);
+    let make = || {
+        made.set(made.get() + 1);
+        Box::new(Envelope::spare())
+    };
+    let mut first = true;
+    spares.fill(LOOP_PLACES, || {
+        if core::mem::take(&mut first) {
+            spares.fill(LOOP_PLACES, make);
+        }
+        make()
+    });
+    assert_eq!(spares.len(), LOOP_PLACES);
+    assert_eq!(made.get(), LOOP_PLACES);
+    Ok(())
+}
+
 #[test]
 fn held_places_have_their_spares_from_the_opening() -> Outcome {
     let registry = holder_registry()?;
