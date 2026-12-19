@@ -161,3 +161,66 @@ fn author_file_is_written_once_read() -> Outcome {
     assert_eq!(value(&mut host, "calls.count")?, "9");
     Ok(())
 }
+
+/// Another program writes the file of the project at each moment between the start of a command
+/// and the copy its write keeps: either the command edits that text, or it answers
+/// `command.conflict` and leaves that text in place. Fault seen failing: the write went over the
+/// text of the other program, and answered `Done`.
+#[cfg(feature = "author-files")]
+#[test]
+fn a_text_written_by_another_program_meanwhile_is_never_lost() {
+    use t3dd_command::CallTicket;
+
+    const BY_HAND: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 7\n";
+    let path = crate::host::project_path(t3dd_settings::PROJECT_FILE);
+    let (mut edited, mut refused) = (0, 0);
+    for rounds in 0.. {
+        let mut host = Host::new(Start::default());
+        let first = host.run(
+            ProjectSetCommand::NAME,
+            r#"{"name":"calls.count","value":"3"}"#,
+        );
+        assert_eq!(first.status, Status::Done, "{first:?}");
+        let copies = host.kept_copies();
+        host.storage.answer_later(true);
+        let ticket = host.call(
+            ProjectSetCommand::NAME,
+            r#"{"name":"calls.title","value":"\"new\""}"#,
+        );
+        let CallTicket::Queued(invocation) = ticket else {
+            panic!("a write of a file is never answered at once");
+        };
+        for _ in 0..rounds {
+            host.lot();
+            host.storage.release();
+            host.commands.service_storage();
+            host.run_jobs();
+        }
+        if host.kept_copies() > copies {
+            break;
+        }
+        host.put(&path, BY_HAND);
+        host.settle();
+        let answer = host.answer(invocation);
+        let text = host.file(&path).unwrap_or_default();
+        if answer.status == Status::Done {
+            edited += 1;
+            assert!(
+                text.contains("\"calls.count\" = 7") && text.contains("calls.title"),
+                "{rounds}: {text}"
+            );
+        } else {
+            refused += 1;
+            assert_eq!(
+                answer.error.as_ref().map(|error| error.code()),
+                Some(t3dd_command::codes::CONFLICT),
+                "{rounds}: {answer:?}"
+            );
+            assert_eq!(text, BY_HAND, "{rounds}");
+        }
+    }
+    assert!(
+        edited > 0 && refused > 0,
+        "{edited} edited, {refused} refused"
+    );
+}

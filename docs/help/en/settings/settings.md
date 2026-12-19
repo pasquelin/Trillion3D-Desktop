@@ -196,7 +196,8 @@ number too small to be told from zero (`1e-400`) is refused, as one too great is
 nor written.
 
 Each time a file is written, the previous version is kept: a removed line can always be
-restored.
+restored. If another program writes the file while a command edits it, the command answers
+`command.conflict` and the text of that program stays: call the command again.
 
 A setting per key has one name per key: the key takes the place of the `*` of its declared
 name, at the end (`journal.level.*` gives `"journal.level.render"`) or in the

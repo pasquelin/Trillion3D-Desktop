@@ -197,7 +197,10 @@ gardée par le mécanisme commun de `commandes.md` §3.4.1 (`PersistCtx::replace
 lien dur ou copie, jamais zéro ; `backup.list`, `backup.restore`). Les fichiers de l'auteur sont **édités** par
 `toml_edit`, qui garde ses commentaires et son ordre ; si le fichier a changé sur le
 disque depuis sa lecture (empreinte de contenu), l'écriture est refusée par
-`command.conflict`, avec la commande qui le relit. Le fichier du joueur est réécrit en entier
+`command.conflict`, avec la commande qui le relit. L'empreinte de la version gardée, lue après
+l'écriture, dit si un autre programme a écrit entre-temps : son texte est alors remis en place.
+Reste hors de vue un fichier mis sous ce nom entre la copie gardée et le renommage : aucun
+système ne remplace un fichier à condition de son contenu. Le fichier du joueur est réécrit en entier
 par notre écrivain JSON (ci-dessus), avec la même copie de la version précédente et le même
 contrôle d'empreinte. **Renvoi du 2026-12-01** (écrit par l'architecte, validé par DEC-233 après sa conformité) : le contrôle d'empreinte manque au travail de `setting.user.save` ; le lot `reglages-ecriture-admin` le code ; une entrée marquée `admin` qu'une relecture a refusée y est écrite telle que le fichier la tient, jamais depuis la mémoire (amendement 24 points 5 et 7).
 

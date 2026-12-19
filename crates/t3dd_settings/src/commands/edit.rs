@@ -15,7 +15,8 @@
 //! 2. **The job** reads each text (a bounded read), edits it keeping its form, writes every
 //!    file of the call in one batch by `replace_files` (the former versions kept; a text that
 //!    did not change is not written again), removes the files a call removes by
-//!    `remove_files` (their last versions kept), reads each back as a source and prepares its
+//!    `remove_files` (their last versions kept); a file another program wrote since it was read
+//!    is put back, and the call answers `command.conflict` (`replace_unchanged`); reads each back as a source and prepares its
 //!    swap: against the text read when its hash is the one handed, otherwise (the file changed
 //!    by hand without being read again) every setting of both is taken as changed, and the
 //!    answer says `setting.file_changed_on_disk`; a file read again whose hash is the one the
@@ -38,12 +39,12 @@ use std::collections::HashSet;
 
 use t3dd_base::{ErrorCode, NameKey};
 use t3dd_collections::ContentHash;
+#[cfg(feature = "author-files")]
+use t3dd_command::PersistCtx;
 use t3dd_command::{
     Applied, CommandError, ControlCtx, EditCtx, FileWrite, InvocationId, JobCtx, JobState, JobStep,
-    ObserveCtx, Plan, Prepared, StoragePath,
+    ObserveCtx, Plan, Prepared, StorageCalls, StorageError, StoragePath, WrittenFile, WrittenFiles,
 };
-#[cfg(feature = "author-files")]
-use t3dd_command::{PersistCtx, WrittenFiles};
 
 use crate::address::{Address, UserProfileId};
 use crate::codes;
@@ -903,19 +904,20 @@ fn run_work(
             (file.change.removes() && read.is_some()).then_some(path)
         })
         .collect();
-    let writes: Vec<FileWrite<'_>> = paths
+    let (writes, held): (Vec<FileWrite<'_>>, Vec<Option<ContentHash>>) = paths
         .iter()
-        .zip(&texts)
-        .filter_map(|(path, text)| {
-            text.as_ref().map(|text| FileWrite {
+        .zip(texts.iter().zip(&reads))
+        .filter_map(|(path, (text, read))| {
+            let write = FileWrite {
                 path,
-                bytes: text.as_bytes(),
-            })
+                bytes: text.as_ref()?.as_bytes(),
+            };
+            Some((write, read.as_ref().map(|read| read.content)))
         })
-        .collect();
+        .unzip();
     let mut answered = Vec::new();
     if !writes.is_empty() {
-        let written = ctx.replace_files(&writes)?;
+        let written = replace_unchanged(ctx, &writes, &held)?;
         answered.extend(written.files.iter().map(|file| file.path.to_text()));
     }
     if !removed.is_empty() {
@@ -925,6 +927,97 @@ fn run_work(
     }
     result.files = answered;
     Ok(JobStep::Done)
+}
+
+/// What writes files the one way a command does, and reads them: a job, or the handler of a tool.
+pub(crate) trait FileWriter {
+    /// The files, to read.
+    fn storage(&mut self) -> Result<StorageCalls<'_>, CommandError>;
+    /// The files written in one batch, their former versions kept.
+    fn replace(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError>;
+}
+
+impl FileWriter for JobCtx<'_> {
+    fn storage(&mut self) -> Result<StorageCalls<'_>, CommandError> {
+        Ok(self.files())
+    }
+
+    fn replace(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
+        self.replace_files(files)
+    }
+}
+
+#[cfg(feature = "author-files")]
+impl FileWriter for PersistCtx<'_> {
+    fn storage(&mut self) -> Result<StorageCalls<'_>, CommandError> {
+        self.files()
+    }
+
+    fn replace(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
+        self.replace_files(files)
+    }
+}
+
+/// Writes `files`, each made from a text read before (`read`: the hash of that text, `None` for a
+/// file that did not exist), and refuses with `command.conflict` when another program wrote one
+/// of them since: each file of the batch is put back as that write found it, and nothing of the
+/// call holds.
+///
+/// The copy a write keeps is the version it replaced: its hash says whether that was the text
+/// read. Nothing more is read when the files are only planned. What stays out of sight: a program
+/// that puts another file under the name between the keeping of the copy and the rename of the
+/// same batch; no system replaces a file on the condition of its content.
+pub(crate) fn replace_unchanged(
+    ctx: &mut dyn FileWriter,
+    files: &[FileWrite<'_>],
+    read: &[Option<ContentHash>],
+) -> Result<WrittenFiles, CommandError> {
+    let written = ctx.replace(files)?;
+    if written.dry_run {
+        return Ok(written);
+    }
+    let mut former = Vec::with_capacity(files.len());
+    for file in &written.files {
+        former.push(match &file.backup {
+            Some(copy) => Some(ctx.storage()?.read(copy).map_err(stored)?),
+            None => None,
+        });
+    }
+    let overtaken = files
+        .iter()
+        .zip(former.iter().zip(read))
+        .find(|(_, (former, read))| former.as_deref().map(ContentHash::of) != **read);
+    let Some((file, _)) = overtaken else {
+        return Ok(written);
+    };
+    for (written, former) in written.files.iter().zip(&former) {
+        put_back(&mut ctx.storage()?, written, former.as_deref()).map_err(stored)?;
+    }
+    Err(settings_file_error(&SettingsFileError::Conflict {
+        path: file.path.to_text().into_boxed_str(),
+    }))
+}
+
+/// Puts the file `written` back as its write found it: its kept copy, of the bytes `former`,
+/// renamed onto it, the very file the other program wrote; or removed when the write found none.
+fn put_back(
+    storage: &mut StorageCalls<'_>,
+    written: &WrittenFile,
+    former: Option<&[u8]>,
+) -> Result<(), StorageError> {
+    let (Some(copy), Some(former)) = (&written.backup, former) else {
+        return storage.remove(&written.path);
+    };
+    match storage.rename(copy, &written.path) {
+        // The reserve lies on another disk: the bytes are written, the copy stays.
+        Err(error) if !error.waiting => storage.write(&written.path, former, true),
+        renamed => renamed,
+    }
+}
+
+/// A refusal of the storage, as a command answers it.
+fn stored(error: StorageError) -> CommandError {
+    settings_file_error(&SettingsFileError::Storage(error))
 }
 
 /// A source prepared against the text read: every setting it poses that the registry does not
@@ -1480,10 +1573,14 @@ pub fn write_author_values(
     )
     .map_err(|error| settings_file_error(&error))?;
     let written = match &text {
-        Some(text) => Some(ctx.replace_files(&[FileWrite {
-            path: &file.path,
-            bytes: text.as_bytes(),
-        }])?),
+        Some(text) => Some(replace_unchanged(
+            ctx,
+            &[FileWrite {
+                path: &file.path,
+                bytes: text.as_bytes(),
+            }],
+            &[read.as_ref().map(|read| read.content)],
+        )?),
         None => None,
     };
     Ok(AuthorValuesWritten {

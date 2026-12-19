@@ -19,7 +19,7 @@ use crate::codes;
 use crate::commands::answer::{
     ValueTexts, catalog, failure, no_service, refusal_error, settings_file_error,
 };
-use crate::commands::edit::name_key;
+use crate::commands::edit::{name_key, replace_unchanged};
 use crate::commands::files::published_place;
 use crate::commands::forms::{
     Cleared, NamesArgs, SaveArgs, SetArgs, UserArgs, UserCreateArgs, UserCreated, UserSaved,
@@ -541,10 +541,14 @@ pub(crate) fn user_save_run(
     let (written, content) = match &read {
         Some(read) if read.text == text => (false, Some(read.content)),
         _ => {
-            let written = ctx.replace_files(&[FileWrite {
-                path: &path,
-                bytes: text.as_bytes(),
-            }])?;
+            let written = replace_unchanged(
+                ctx,
+                &[FileWrite {
+                    path: &path,
+                    bytes: text.as_bytes(),
+                }],
+                &[read.as_ref().map(|read| read.content)],
+            )?;
             let content = written.files.first().map(|file| file.hash);
             (!written.dry_run, content.filter(|_| !written.dry_run))
         }

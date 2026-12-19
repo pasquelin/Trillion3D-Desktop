@@ -155,7 +155,9 @@ pub fn unread_file(
 /// What it does not: nothing holds the file after that. A change another program makes between
 /// this check and the write of the caller is not seen, and that write replaces it. Call it
 /// right before the write, and write with `t3dd_command::replace_files` with its copies kept:
-/// it keeps the version it replaces, so a change lost that way is found in that copy.
+/// the copy is the version replaced, whose hash says whether it was the one read. The commands
+/// `setting.*` that edit a file judge their write that way, after it, and put the other text
+/// back.
 ///
 /// No system gives a replacement on the condition of a content: a rename, an exchange of two
 /// names (`renameat2` on Linux) or `ReplaceFileW` (Windows) compares nothing, and a lock
