@@ -214,9 +214,12 @@ panic happens and written, its names resolved, at the engine's next service poin
 image is running, never during the frame; a graph that runs in the background does not delay
 it, and a graph replaced in the meantime keeps it. If an image, or another panic under way,
 holds a stack back, the stack waits for the next service point: an engine at rest is not woken
-for a stack, so that a task that panics again and again never keeps it awake. The stop of the engine
-writes the stacks that still wait. To fail at the first panic — for a
-continuous integration — set `task.panic.on_system = "stop"`.
+for a stack, so that a task that panics again and again never keeps it awake. The stop of the
+engine writes the stacks that still wait. Without the stop of an engine — a tool that runs a
+scheduler of its own, a start refused — the scheduler writes them as it is dropped, and waits
+for nobody: if another panic is under way at that moment, the stacks are lost, and the journal
+says how many. To fail at the first panic — for a continuous integration — set
+`task.panic.on_system = "stop"`.
 
 A step of a background job that panics does not stop its worker either: the job ends in
 failure and its step is never run again — its handle reads `Failed` with the code

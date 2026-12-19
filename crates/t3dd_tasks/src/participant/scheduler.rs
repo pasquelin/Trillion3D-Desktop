@@ -198,6 +198,10 @@ pub struct Scheduler {
     /// drop of the scheduler stops it again, and waits — a stop asked from a task waited for
     /// nobody, and the host that drops the scheduler after it never finds workers still at work.
     stop_waited: AtomicBool,
+    /// Whether the host wrote the last stacks of panics and was given the count of those left
+    /// (`write_last_stacks`): the drop then neither writes nor tells them again, the file of the
+    /// journal closed maybe.
+    pub(crate) last_stacks_written: AtomicBool,
 }
 
 /// A handle on the shared state of a scheduler that applies new settings or a new topology,
@@ -1054,9 +1058,9 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved, appl
     // The class of the waited workers: each poses it again at its next wake, as the workers of
     // the two families at their rest (amendment 42 point 10). Written whole with the class of
     // the service and the number of this application, in one word: a waited worker that refuses
-    // them names the application that wrote them (amendment 58). Not written when a later
-    // application wrote the word already — two applied at once —, nor when the two classes are
-    // those held: the number stays that of the application that wrote them, so a refusal never
+    // them names the application that wrote them (amendment 58). Never written over the
+    // word of a later application — applications run one after the other (`Shared::applying`),
+    // each number above the one before —, nor when the two classes are those held: the number stays that of the application that wrote them, so a refusal never
     // names one that changed no class, whose epoch did not move. The word of the start, never
     // written (number 0), is always replaced.
     let waited = super::WaitedClasses {
@@ -1723,6 +1727,7 @@ impl Scheduler {
             shared,
             stopped: AtomicBool::new(false),
             stop_waited: AtomicBool::new(false),
+            last_stacks_written: AtomicBool::new(false),
         };
         for (family, size) in [
             (Family::Frame, counts.frame),
@@ -2498,8 +2503,19 @@ impl Drop for Scheduler {
             self.stop_here();
         }
         // The stacks of panics no host wrote: a tool without a pump, a start refused. Nothing is
-        // waited for here; none is left after the stop of an engine.
-        let _left = self.write_last_stacks(NanoDuration(0));
+        // waited for here: those a thread inside the hook of panics holds are lost, and told.
+        if self.last_stacks_written.load(Ordering::Acquire) {
+            return;
+        }
+        let left = self.write_last_stacks(NanoDuration(0));
+        if left > 0 {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "{} stacks of panics are lost with their scheduler: another panic was under way as it fell",
+                left
+            );
+        }
     }
 }
 

@@ -345,10 +345,12 @@ impl Scheduler {
     /// (`stop_here`): no service point comes any more. No image holds them now; a thread inside
     /// the hook of panics still goes first, waited for `limit` at most in all, so that a thread
     /// stuck there never holds the stop. The journal is drained before each stack, so that a
-    /// ring never has to hold them all. The stacks left past `limit`: 0 in an ordinary stop.
+    /// ring never has to hold them all. The stacks left past `limit`, for the caller to tell: 0
+    /// in an ordinary stop. The drop of the scheduler, after it, writes and tells none of them.
     pub fn write_last_stacks(&self, limit: t3dd_base::NanoDuration) -> usize {
         let clock = &self.shared.clock;
         let due = clock.now().saturating_add(limit);
+        self.last_stacks_written.store(true, Ordering::Release);
         loop {
             let left = write_panic_stacks(self, || {
                 let _drained = t3dd_journal::drain();
@@ -1087,27 +1089,93 @@ mod tests {
     /// A scheduler without a pump nor a stop of its own — a tool, a start refused — writes the
     /// stacks it keeps as it falls. Fault posed: no writing there → the stack lost.
     #[test]
-    fn a_scheduler_that_falls_writes_its_stacks() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(TEST_CORES)?;
+    fn a_scheduler_that_falls_writes_its_stacks() {
         // Another test of the program may be inside the hook of panics as the scheduler falls,
         // which waits for nobody: another one then.
         assert!(
             until(|| {
-                let Ok(scheduler) = start_without_workers(&topology, Box::new(NativeThreads))
-                else {
+                let Ok(scheduler) = keeps_stacks(1) else {
                     return false;
                 };
                 let shared = Arc::clone(&scheduler.shared);
-                shared.signals.keep_worker_stack(WorkerStack {
-                    place: 0,
-                    family: Some(Family::Frame),
-                    stack: std::backtrace::Backtrace::force_capture(),
-                });
                 drop(scheduler);
                 shared.signals.worker_stacks_left() == 0
             }),
             "the stack is lost"
         );
+    }
+
+    /// A scheduler without workers that keeps `count` stacks of panics.
+    fn keeps_stacks(count: usize) -> Result<Scheduler, TaskError> {
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
+        let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
+        for place in 0..count {
+            scheduler.shared.signals.keep_worker_stack(WorkerStack {
+                place,
+                family: Some(Family::Frame),
+                stack: std::backtrace::Backtrace::force_capture(),
+            });
+        }
+        Ok(scheduler)
+    }
+
+    /// Whether the journal told, past the record `after`, the loss of `count` stacks by the drop
+    /// of a scheduler. Other tests drop theirs meanwhile: each test here loses a count of its own.
+    fn loss_told(after: u64, count: usize) -> bool {
+        let told = format!("{count} stacks of panics are lost with their scheduler");
+        t3dd_journal::test_support::settle();
+        t3dd_journal::test_support::messages_after(after, Some(crate::CHANNEL))
+            .0
+            .iter()
+            .any(|message| message.starts_with(&told))
+    }
+
+    /// The last record of the journal so far.
+    fn told_so_far() -> u64 {
+        t3dd_journal::test_support::settle();
+        t3dd_journal::test_support::messages_after(0, None).1.last
+    }
+
+    /// A scheduler that falls while a thread is inside the hook of panics waits for nobody, and
+    /// tells the stacks it loses. Fault posed: the count left let go → lost without a word.
+    #[test]
+    fn a_scheduler_that_falls_during_a_panic_tells_the_stacks_it_loses() -> Result<(), TaskError> {
+        const LOST: usize = 5;
+        let before = told_so_far();
+        let scheduler = keeps_stacks(LOST)?;
+        let panicking = PanicInTheHook::enter();
+        drop(scheduler);
+        drop(panicking);
+        assert!(loss_told(before, LOST), "lost without a word");
+        Ok(())
+    }
+
+    /// The host wrote the last stacks and was given the count of those left: the drop after it,
+    /// the thread gone from the hook or not, neither writes nor tells them. Fault posed: the drop
+    /// writes whatever the host did → written once said lost, the file of the journal closed.
+    #[test]
+    fn the_drop_after_the_last_stacks_of_the_host_writes_and_tells_none() -> Result<(), TaskError> {
+        const LEFT: usize = 7;
+        let before = told_so_far();
+        for leaves_the_hook in [false, true] {
+            let scheduler = keeps_stacks(LEFT)?;
+            let shared = Arc::clone(&scheduler.shared);
+            scheduler.stop_here();
+            let panicking = PanicInTheHook::enter();
+            let left = scheduler.write_last_stacks(t3dd_base::NanoDuration(0));
+            assert_eq!(left, LEFT);
+            if leaves_the_hook {
+                drop(panicking);
+                // Another test of the program may be inside the hook at this moment.
+                assert!(until(|| !crate::diagnostics::panic_in_the_hook()));
+                drop(scheduler);
+            } else {
+                drop(scheduler);
+                drop(panicking);
+            }
+            assert_eq!(shared.signals.worker_stacks_left(), LEFT, "written again");
+        }
+        assert!(!loss_told(before, LEFT), "told twice");
         Ok(())
     }
 
@@ -1116,14 +1184,8 @@ mod tests {
     #[test]
     fn a_thread_stuck_in_the_hook_never_holds_the_stop() -> Result<(), TaskError> {
         use t3dd_base::test_support::TEST_WAIT_LIMIT;
-        let topology = CpuTopology::given_one_level(TEST_CORES)?;
-        let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
+        let scheduler = keeps_stacks(1)?;
         scheduler.stop_here();
-        scheduler.shared.signals.keep_worker_stack(WorkerStack {
-            place: 0,
-            family: Some(Family::Frame),
-            stack: std::backtrace::Backtrace::force_capture(),
-        });
         let panicking = PanicInTheHook::enter();
         assert_eq!(scheduler.write_last_stacks(t3dd_base::NanoDuration(1)), 1);
         let limit = u64::try_from(TEST_WAIT_LIMIT.as_nanos()).unwrap_or(u64::MAX);
