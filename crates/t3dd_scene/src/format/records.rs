@@ -37,7 +37,7 @@ use crate::format::syntax::read::{
 };
 use crate::format::syntax::scalars::write_key;
 use crate::format::syntax::value::{
-    NONE, NodeKind, ROOT, ValueTree, WalkFrame, flag, slice, to_u32,
+    NONE, NodeKind, ROOT, ValueTree, WalkFrame, check_text_length, flag, slice, to_u32,
 };
 use crate::format::syntax::{
     Blocks, DocumentClass, DocumentFormat, LoadMode, SourceTree, SyntaxEvent, cut_blocks,
@@ -1256,9 +1256,7 @@ impl RecordReader {
         sink: &mut dyn RecordSink,
         report: &mut ReadReport,
     ) -> Result<DocumentFormat, SceneError> {
-        if u32::try_from(text.len()).is_err() {
-            return Err(SceneError::FileTooLarge);
-        }
+        check_text_length(text.len())?;
         let mut blocks = core::mem::take(&mut self.blocks);
         cut_blocks(text, &mut blocks);
         let read = self
@@ -1283,6 +1281,7 @@ impl RecordReader {
         sink: &mut dyn RecordSink,
         report: &mut ReadReport,
     ) -> Result<DocumentFormat, SceneError> {
+        check_text_length(text.len())?;
         self.types.under_freeze(context.types.stamp());
         let read = self
             .syntax
@@ -1378,6 +1377,7 @@ impl RecordReader {
         sink: &mut dyn RecordSink,
         report: &mut ReadReport,
     ) -> Result<(), SceneError> {
+        check_text_length(text.len())?;
         self.types.under_freeze(context.types.stamp());
         for block in blocks {
             self.read_block(text, block.clone(), format, context, sink, report)?;
@@ -2162,11 +2162,15 @@ impl RecordReader {
             }
             // A step of an object may change any block of the object; a step of a block,
             // only its own block.
-            if context
-                .migrations
-                .chain_needs_object(desc.stable_name, block.version, desc.version)
-            {
+            let of_object = context.migrations.chain_needs_object(
+                desc.stable_name,
+                block.version,
+                desc.version,
+            );
+            if of_object {
                 self.object.stepped = true;
+                // A step of an object that fails leaves no block changed, its own or another.
+                self.syntax.values.save();
             }
             block.migrated = true;
             let mut object = ObjectValue::new(&mut self.syntax.values, item);
@@ -2186,6 +2190,9 @@ impl RecordReader {
                         .map_or(block.key, |found| found.key);
                 }
                 Err(error) => {
+                    if of_object {
+                        self.syntax.values.restore();
+                    }
                     // Said once, by this note: the kept block is not said again.
                     let subject = own(&mut self.object.texts, error.reason());
                     self.object.notes.push(Note {

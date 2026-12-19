@@ -447,6 +447,46 @@ fn a_block_a_step_adds_at_an_old_version_is_kept() -> Outcome {
     Ok(())
 }
 
+/// A step of an object that changes the lamp beside its block, then fails.
+fn spoils_the_lamp_then_fails(object: &mut ObjectValue<'_>) -> Result<(), MigrationError> {
+    if let Some(mut lamp) = object.block("test.lamp") {
+        lamp.set_number("power", 99.0);
+    }
+    Err(MigrationError::NotAnInteger)
+}
+
+#[test]
+fn a_step_of_an_object_that_fails_leaves_the_other_blocks_as_read() -> Outcome {
+    static FAILS: &[MigrationStep] = t3dd_scene::scene_migrations! {
+        "test.surface": 0 => 1, "changes the lamp, then fails",
+            object: spoils_the_lamp_then_fails,
+            fixture: ("[\"test.surface@0\"]\nfriction = 0.5", "[\"test.surface@1\"]\nfriction = 0.5");
+    };
+    let mut registry = migrations()?;
+    registry.declare(FAILS)?;
+    let (records, report) = read_with(
+        &one_object(
+            "\n[object.\"test.lamp@3\"]\npower = 5.0\nmode = \"steady\"\n\n[object.\"test.surface@0\"]\nfriction = 0.5\n",
+        ),
+        &registry,
+    )?;
+    assert_eq!(
+        records.all::<Lamp>(),
+        vec![Lamp {
+            power: 5.0,
+            mode: LampMode::Steady,
+        }],
+        "the lamp as read"
+    );
+    assert_migration_failed(
+        &records,
+        &report,
+        MigrationError::NotAnInteger.reason(),
+        "the surface kept",
+    );
+    Ok(())
+}
+
 #[test]
 fn format_too_new_is_refused_cleanly() -> Outcome {
     let newer =

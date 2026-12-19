@@ -13,7 +13,9 @@ use crate::format::syntax::events::{DriveMode, Driver, Piece, PieceSink as _};
 use crate::format::syntax::position::{LineCursor, conflict_marker};
 use crate::format::syntax::scalars::write_key;
 use crate::format::syntax::tree::{LoadMode, Section, SourceTree, Span32, TableKind, ValueShape};
-use crate::format::syntax::value::{NONE, NodeKind, ROOT, ValueTree, WalkFrame, flag, to_u32};
+use crate::format::syntax::value::{
+    NONE, NodeKind, ROOT, ValueTree, WalkFrame, check_text_length, flag, to_u32,
+};
 use crate::format::syntax::write::{SHARD_COUNT_EXPECTED, is_shard_count};
 
 /// Fixed (format): the keys of the header the format reserves for a later use: kept and
@@ -88,9 +90,7 @@ impl SyntaxReader {
 
     /// Reads `text` into `out`.
     pub fn read(&mut self, text: &str, out: &mut SourceTree) -> Result<(), SceneError> {
-        if u32::try_from(text.len()).is_err() {
-            return Err(SceneError::FileTooLarge);
-        }
+        check_text_length(text.len())?;
         let mut blocks = core::mem::take(&mut self.blocks);
         cut_blocks(text, &mut blocks);
         let read = self

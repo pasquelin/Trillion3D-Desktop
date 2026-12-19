@@ -8,7 +8,7 @@
 //! walk is a loop over an explicit stack, never a recursion: a value nested without end
 //! cannot exhaust the stack of a thread.
 
-use crate::format::error::ParseProblem;
+use crate::format::error::{ParseProblem, SceneError};
 use crate::format::syntax::events::{KeyPath, Piece, PieceSink, SyntaxEvent};
 use crate::format::syntax::scalars::{
     write_bool, write_date_time, write_f64, write_i64, write_key, write_text,
@@ -142,6 +142,10 @@ pub(crate) struct ValueTree {
     /// The pairs of nodes a copy of a value walks, kept from one copy to the next.
     #[cfg(feature = "engine")]
     copies: Vec<(u32, u32)>,
+    /// The nodes and the count of comments before the steps of an object, given back when
+    /// one fails; kept from one to the next.
+    #[cfg(feature = "engine")]
+    saved: (Vec<Node>, usize),
     build: Build,
 }
 
@@ -295,6 +299,26 @@ impl ValueTree {
         })
     }
 
+    /// Keeps the nodes as they are, before steps that may change any of them: `restore`
+    /// gives them back. The text only grows, so the ranges they hold stay valid.
+    #[cfg(feature = "engine")]
+    pub(crate) fn save(&mut self) {
+        self.saved.0.clear();
+        self.saved.0.extend_from_slice(&self.nodes);
+        self.saved.1 = self.comments.len();
+    }
+
+    /// Gives back the nodes `save` kept: what the steps since changed, added or moved is
+    /// undone.
+    #[cfg(feature = "engine")]
+    pub(crate) fn restore(&mut self) {
+        self.nodes.clear();
+        self.nodes.extend_from_slice(&self.saved.0);
+        self.comments.truncate(self.saved.1);
+        self.comment_inner.truncate(self.saved.1);
+        self.aside_name_taken = false;
+    }
+
     /// Whether `id` is a field a migration set aside.
     pub(crate) fn is_set_aside(&self, id: u32) -> bool {
         self.node(id)
@@ -364,11 +388,9 @@ impl ValueTree {
     pub(crate) fn rescue_aside(&mut self, id: u32, root: u32, leaving: u32) {
         let mut pairs = core::mem::take(&mut self.copies);
         pairs.clear();
-        let mut child = self.node(id).map_or(NONE, |node| node.first);
-        while child != NONE {
-            pairs.push((id, child));
-            child = self.node(child).map_or(NONE, |node| node.next);
-        }
+        self.push_children_reversed(id, &mut pairs);
+        // Depth first, each table's children in their order: the fields moved keep the order
+        // they are read in.
         while let Some((parent, node)) = pairs.pop() {
             if self.is_set_aside(node) {
                 // A name the block already holds, as a field or set aside: two fields would
@@ -384,13 +406,24 @@ impl ValueTree {
                 self.append(root, node);
                 continue;
             }
-            let mut child = self.node(node).map_or(NONE, |found| found.first);
-            while child != NONE {
-                pairs.push((node, child));
-                child = self.node(child).map_or(NONE, |found| found.next);
-            }
+            self.push_children_reversed(node, &mut pairs);
         }
         self.copies = pairs;
+    }
+
+    /// Pushes onto `pairs` each child of `parent` with it, the last first: popped, they come
+    /// in their order.
+    #[cfg(feature = "engine")]
+    fn push_children_reversed(&self, parent: u32, pairs: &mut Vec<(u32, u32)>) {
+        let from = pairs.len();
+        let mut child = self.node(parent).map_or(NONE, |node| node.first);
+        while child != NONE {
+            pairs.push((parent, child));
+            child = self.node(child).map_or(NONE, |node| node.next);
+        }
+        if let Some(pushed) = pairs.get_mut(from..) {
+            pushed.reverse();
+        }
     }
 
     /// Links the node `id`, out of any table, at the end of `parent`.
@@ -465,9 +498,11 @@ impl ValueTree {
         }
     }
 
-    /// Copies the value of `source` into `target`, which takes its kind and a copy of its
-    /// children; a loop over a stack of pairs, never a recursion. A text is shared, not
-    /// copied: the buffer only grows until the tree is cleared, so its range stays valid.
+    /// Copies the value of `source` into `target`, which takes its kind, the marks of its
+    /// form (inline, opened by a header, a list of `[[…]]` tables) and a copy of its children;
+    /// a loop over a stack of pairs, never a recursion. A text is shared, not copied: the
+    /// buffer only grows until the tree is cleared, so its range stays valid. The copy lies
+    /// beside its source, under the same table: the same form holds there.
     #[cfg(feature = "engine")]
     pub(crate) fn copy_into(&mut self, source: u32, target: u32) {
         let mut pairs = core::mem::take(&mut self.copies);
@@ -475,9 +510,10 @@ impl ValueTree {
         pairs.push((source, target));
         while let Some((from, to)) = pairs.pop() {
             let kind = self.kind(from);
+            let form = self.node(from).map_or(0, |node| node.flags) & !flag::SET_ASIDE;
             if let Some(node) = self.node_mut(to) {
                 node.kind = kind;
-                node.flags = flag::DEFINED;
+                node.flags = form | flag::DEFINED;
             }
             let mut child = self.node(from).map_or(NONE, |node| node.first);
             while child != NONE {
@@ -1060,8 +1096,17 @@ pub(crate) fn stored(buffer: &mut String, text: &str) -> (u32, u32) {
     (start, to_u32(buffer.len()))
 }
 
+/// Refuses a text of `length` bytes when its offsets do not hold on 32 bits: 4 GiB or more
+/// (`scene.file_too_large`). Each entry that reads a text calls it first.
+pub(crate) fn check_text_length(length: usize) -> Result<(), SceneError> {
+    match u32::try_from(length) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(SceneError::FileTooLarge),
+    }
+}
+
 /// An offset or a count of the tree as 32 bits: the reader refuses a text of 4 GiB or more
-/// before building (`scene.file_too_large`), so nothing here reaches it.
+/// before building (`scene.file_too_large`, `check_text_length`), so nothing here reaches it.
 pub(crate) fn to_u32(value: usize) -> u32 {
     t3dd_base::saturated_u32(value)
 }
@@ -1070,4 +1115,55 @@ pub(crate) fn to_u32(value: usize) -> u32 {
 #[cfg(feature = "engine")]
 pub(crate) fn slice<T>(list: &[T], (start, end): (u32, u32)) -> &[T] {
     list.get(start as usize..end as usize).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(feature = "engine")]
+    #[test]
+    fn fields_set_aside_and_rescued_keep_their_order() {
+        let mut tree = ValueTree::new();
+        let table = tree.add_keyed(ROOT, "info", NodeKind::Table);
+        for name in ["first", "second", "third"] {
+            let field = tree.add_keyed(table, name, NodeKind::Unset);
+            tree.set_field_aside(field);
+        }
+        tree.rescue_aside(table, ROOT, NONE);
+        let names: Vec<&str> = tree
+            .children(ROOT)
+            .filter(|&child| tree.is_set_aside(child))
+            .map(|child| tree.key(child))
+            .collect();
+        assert_eq!(names, ["first", "second", "third"]);
+    }
+
+    #[cfg(feature = "engine")]
+    #[test]
+    fn a_copy_keeps_the_form_of_its_source() {
+        let mut tree = ValueTree::new();
+        let inline = tree.add_keyed(ROOT, "shape", NodeKind::Table);
+        let list = tree.add_keyed(ROOT, "parts", NodeKind::List);
+        for (id, form) in [(inline, flag::INLINE), (list, flag::TABLE_ARRAY)] {
+            if let Some(node) = tree.node_mut(id) {
+                node.flags = flag::DEFINED | form;
+            }
+            let copy = tree.add_keyed(ROOT, "copy", NodeKind::Unset);
+            tree.copy_into(id, copy);
+            let flags = tree.node(copy).map_or(0, |node| node.flags);
+            assert_eq!(flags, flag::DEFINED | form, "the form of its source");
+        }
+    }
+
+    #[test]
+    fn a_text_whose_offsets_pass_32_bits_is_refused() {
+        assert!(check_text_length(u32::MAX as usize).is_ok());
+        if let Ok(past) = usize::try_from(u64::from(u32::MAX) + 1) {
+            assert!(matches!(
+                check_text_length(past),
+                Err(SceneError::FileTooLarge)
+            ));
+        }
+    }
 }
