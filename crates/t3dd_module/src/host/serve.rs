@@ -676,8 +676,8 @@ impl ModuleHost {
     /// served, its due read after its `serve`. One unit — a stop, a recipe, an installation, a
     /// service — is done at each pass; past the share of the lot, the rest waits for the next
     /// lot. The first pass, before any step, puts off no stop, recipe nor installation: every
-    /// step runs with the systems of every module of the launch. At the end of a pass that worked,
-    /// the nearest due is made again when one changed.
+    /// step runs with the systems of every module of the launch prepared by then and installed. At
+    /// the end of a pass that worked, the nearest due is made again when one changed.
     pub fn serve(&mut self, ctx: &mut ServiceContext<'_>, lent: ServeLent<'_>) -> ServeReport {
         let mut report = ServeReport::default();
         let launch = !core::mem::replace(&mut self.lent_once, true);
