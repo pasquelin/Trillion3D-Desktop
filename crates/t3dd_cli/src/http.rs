@@ -1,5 +1,4 @@
-//! The HTTP server of the tool (docs/design/commandes.md §3.9.1, §3.12.2, §3.12.3; amendment 27
-//! point 2, amendment 30 point 12): off by default, on `127.0.0.1` only, on a thread of its own
+//! The HTTP server of the tool (docs/design/commandes.md §3.9.1, §3.12.2, §3.12.3; commandes.md §3.12.2): off by default, on `127.0.0.1` only, on a thread of its own
 //! with an executor `current_thread` and `hyper`.
 //!
 //! - **Who may call**: a bearer token always asked (RFC 6750), drawn when the server starts and

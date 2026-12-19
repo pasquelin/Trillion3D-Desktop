@@ -86,14 +86,14 @@ const PROJECT_LEFT_OUT: &str = "declared by the tool t3dd_project, which no host
 
 /// Why the sets of the terminal tool `t3dd` are left out: its own settings (`t3dd_cli`, and the
 /// manual of `t3dd_utcp` it serves), read by the tool, which no host links (docs/design/commandes.md
-/// amendment 99).
+/// §3.12.1).
 #[cfg(test)]
 const TOOL_LEFT_OUT: &str = "declared by the tool t3dd_cli, which no host links: the tool reads \
                              them itself (docs/design/commandes.md amendment 99)";
 
 /// Why the settings of the federation of the providers outside the host are left out: the facade
 /// declares them under its option `federation`, which the editor does not take yet (lot L3c,
-/// docs/design/commandes.md amendment 92). The guard stays strict: the day the host carries them,
+/// docs/design/commandes.md §3.14.1). The guard stays strict: the day the host carries them,
 /// this line is "left out for nothing" and goes.
 #[cfg(test)]
 pub(crate) const FEDERATION_LEFT_OUT: &str =

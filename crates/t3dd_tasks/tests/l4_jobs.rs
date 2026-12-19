@@ -676,7 +676,7 @@ fn a_job_paused_for_energy_is_reached_by_its_cancel() {
 
 /// A job of a command paused for energy, then cancelled by its registry, gives its place
 /// back: the registry tells its runner, which queues it again so that its last step sees the
-/// cancel (docs/design/commandes.md, amendment 35 point 2).
+/// cancel (docs/design/commandes.md, §5).
 #[test]
 fn a_command_job_paused_for_energy_and_cancelled_by_its_registry_gives_its_place_back() {
     within(|| {

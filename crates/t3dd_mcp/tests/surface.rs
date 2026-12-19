@@ -1,6 +1,6 @@
 //! The MCP surface over real registries, on both servers (`rmcp` and the plan B), through
 //! standard input and output as `t3dd mcp` serves it (docs/design/commandes.md §3.12.2, §12,
-//! amendments 26 to 28). Every test runs on both servers, but those that read the inside of
+//! §3.12.2). Every test runs on both servers, but those that read the inside of
 //! the plan B (its counters) or its HTTP.
 //!
 //! - `parity_mcp_schemas` (C-8, run by the command-parity step): for three compositions of
@@ -267,7 +267,7 @@ fn mcp_default_is_read_only() -> Outcome {
 
 /// An agent of the default grants (`observe` alone) subscribes to a topic by `tools/call`, as to
 /// any command, without a person: the subscription is its connection's, and the topic keeps its
-/// events for it (docs/design/commandes.md §3.7.3, amendments 36 point 1 and 79). Fault posed:
+/// events for it (docs/design/commandes.md §3.7.3, §3.12.2). Fault posed:
 /// `event.subscribe` of the class `control` → the call waits for a person, and the topic keeps
 /// nothing.
 #[test]
@@ -571,7 +571,7 @@ fn mcp_search_mode_under_8k() -> Outcome {
             assert!(bytes <= SEARCH_INITIAL_BYTES, "{served:?}: {bytes} bytes");
             let tools = tools_of(answer_of(&lines[1])?)?;
             assert_eq!(tools.len(), settings.pinned().count(), "{served:?}");
-            // The pinned tools carry no schema of their result (amendment 26).
+            // The pinned tools carry no schema of their result (commandes.md §3.12.2).
             for tool in tools {
                 assert!(tool.get("outputSchema").is_none(), "{served:?}: {tool}");
             }
@@ -626,7 +626,7 @@ fn a_list_stays_fresh_for_mcp_list_ttl_ms() -> Outcome {
                 Some(ttl),
                 "{served:?}: {answer}"
             );
-            // At 2025-11-25, a result goes without its hints of cache (amendment 32 point 18
+            // At 2025-11-25, a result goes without its hints of cache (commandes.md §9.4
             // (e)).
             let older = &answer_of(&lines[1])?["result"];
             for key in CACHE_HINTS {
@@ -920,8 +920,8 @@ fn parity_mcp_schemas() -> Outcome {
                     assert!(hints[hint].is_boolean(), "{name}: {hint}");
                 }
                 // Read only is an observation (one that keeps no state of its connection, which
-                // the catalogue's own hints say: `commandes.md` amendment 79 point 1); an
-                // observation is never destructive (amendment 43, points 62 and 69 (b)).
+                // the catalogue's own hints say: `commandes.md` §3.7.3); an
+                // observation is never destructive (commandes.md §3.9.2).
                 if hints["readOnlyHint"] == true {
                     assert_eq!(effect, "observe", "{name}");
                     assert_eq!(hints["idempotentHint"], true, "{name}");
@@ -1356,7 +1356,7 @@ fn followed_jobs_are_bounded() -> Outcome {
         let mut script: Vec<Step> = (1..=3)
             .map(|id| Step::Send(call_latest(id, "bake.run", json!({}))))
             .collect();
-        // Both servers end only once every cancellation is dealt with (amendment 30, point 8):
+        // Both servers end only once every cancellation is dealt with (commandes.md §3.12.2):
         // a cancellation of the first, forgotten, would be seen here. The second is the witness
         // that cancellations are seen at all.
         script.extend([
@@ -2463,7 +2463,7 @@ fn calls_that_find_the_pages_stale_together_read_the_catalogue_once() -> Outcome
     Ok(())
 }
 
-// The events of the engine as resources (docs/design/commandes.md, amendment 32 point 18).
+// The events of the engine as resources (docs/design/commandes.md, §9.4).
 
 /// The topic of events the tests publish on.
 const FINISHED: &str = "job.finished";
@@ -3758,7 +3758,7 @@ fn closed_subscription_keeps_nothing() -> Outcome {
 }
 
 // The subscriptions the server holds in the engine for its own reading (docs/design/commandes.md,
-// amendment 36 point 2): one a topic followed, whatever the number of subscriptions that name
+// §3.12.2): one a topic followed, whatever the number of subscriptions that name
 // it, given back once none does, and at the end of the server.
 
 /// A topic a client subscribes to keeps its events, though nothing else in the engine reads it:
@@ -4749,7 +4749,7 @@ fn the_watch_ends_with_its_connection() -> Outcome {
     })
 }
 
-// The settings of the list taken while a session stays open (amendment 33 point 12 (b)).
+// The settings of the list taken while a session stays open (commandes.md §3.12.2).
 
 /// The answers of a list before and after `newer` is posted, of a server over the modules
 /// `garden` and `weather` started under `older`; the first page of each, then a page read with

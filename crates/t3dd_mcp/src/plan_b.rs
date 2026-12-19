@@ -1,4 +1,4 @@
-//! The plan B (docs/design/commandes.md §3.12.2, amendments 26 to 30): a minimal server of
+//! The plan B (docs/design/commandes.md §3.12.2, §3.12.2): a minimal server of
 //! ours, JSON-RPC 2.0 over standard input and output and over HTTP, with only what the
 //! revision `2026-07-28` asks of a server of tools and of resources (and the handshake of
 //! `2025-11-25`). It shares everything else with the server on `rmcp`: the pages, the tools,
@@ -126,7 +126,7 @@ pub(crate) fn read_outcome(too_long: bool, line: &[u8]) -> Read {
 }
 
 /// Reads one message (a line) of `input` into `line`, at most `max` bytes: a longer one is
-/// skipped to its line break without being kept (amendment 28, point 2).
+/// skipped to its line break without being kept (commandes.md §3.12.2).
 pub(crate) fn read_bounded(
     input: &mut dyn BufRead,
     line: &mut Vec<u8>,
@@ -165,7 +165,7 @@ pub(crate) enum Work {
 }
 
 /// The notifications that a list changed, on the connection, before the answer of a request of
-/// the revision `latest` (amendment 37 point 3): at `2025-11-25`, that of the tools and that of
+/// the revision `latest` (commandes.md §5): at `2025-11-25`, that of the tools and that of
 /// the resources; at `2026-07-28`, none: a notification goes only on a stream that asked it.
 pub(crate) fn changed_lines(changed: Changed, latest: bool, lines: &mut Vec<Line>) {
     if latest {
@@ -289,7 +289,7 @@ const STREAM_METHODS: &[&str] = &[
     "resources/unsubscribe",
 ];
 
-/// Whether `method` is one of the resources and of their subscriptions (amendment 32 point 18):
+/// Whether `method` is one of the resources and of their subscriptions (commandes.md §9.4):
 /// served by [`resources`] on both servers, the server on `rmcp` handing them there.
 pub(crate) fn of_resources(method: &str) -> bool {
     READ_METHODS.contains(&method) || STREAM_METHODS.contains(&method)
@@ -499,7 +499,7 @@ enum Task {
 
 /// How the server gets the threads it serves on: the tool's own ([`StdThreads`]), or the
 /// dedicated threads of a host, declared to its scheduler, counted and listed
-/// (docs/design/commandes.md, amendment 33 point 4).
+/// (docs/design/commandes.md, §3.12.2).
 pub trait ServeThreads: Send + Sync {
     /// Runs `body` on a thread of its own named `name`, and returns once it is started. An
     /// error says the thread did not start: `body` is then dropped without having run.
@@ -817,7 +817,7 @@ fn stopping(id: &Value) -> Line {
     Line::Bytes(answer_error(id, &RpcError::new(INTERNAL_ERROR, STOPPING)))
 }
 
-/// Gives the calls waiting for a place to the group, as places come (amendment 30, point 5):
+/// Gives the calls waiting for a place to the group, as places come (commandes.md §3.12.2):
 /// a call its client cancelled meanwhile never reaches the host; a call with a place goes;
 /// past the places, a call that waits goes with waits of 0 and no place; any other keeps
 /// waiting for its place.
@@ -867,7 +867,7 @@ pub fn serve_lines(
 }
 
 /// Serves MCP over a stream of lines on the threads `threads` gives (the tool's, or a host's
-/// dedicated ones: docs/design/commandes.md, amendment 33 point 4), one message per line,
+/// dedicated ones: docs/design/commandes.md, §3.12.2), one message per line,
 /// until `input` ends and every request read is answered, or cancelled by its client.
 ///
 /// The input is read on a thread of its own, at most `mcp.max_message_bytes` a message. Every
@@ -879,7 +879,7 @@ pub fn serve_lines(
 /// call cancelled before its place never reaches the host. Only answers and notifications are
 /// written, never a request of the server (a confirmation is asked by a result).
 ///
-/// The resources and their subscriptions are served alike (amendment 32 point 18): a read of
+/// The resources and their subscriptions are served alike (commandes.md §9.4): a read of
 /// the host (a resource, the topics listed, the first read of a subscription) goes to the group,
 /// and one thread more, started at the first subscription, makes the read that watches the
 /// events of every open subscription; the end of the input answers each open stream, its end

@@ -2951,7 +2951,7 @@ fn a_folder_given_back_stays_adopted_while_another_resume_holds_a_point_of_it() 
     Ok(())
 }
 
-// --- One place for a resume (docs/design/commandes.md amendment 44 point 11) ------------
+// --- One place for a resume (docs/design/commandes.md §3.7.3) ------------
 
 /// The settings of the tests with one place for the jobs: `job.max_running` at 1.
 fn one_place() -> crate::settings::CommandSettingsValues {
@@ -3521,7 +3521,7 @@ fn a_resume_of_a_point_under_another_command_is_refused() -> Outcome {
     Ok(())
 }
 
-// --- New written, then old erased (docs/design/commandes.md amendment 75) ---------------
+// --- New written, then old erased (docs/design/commandes.md §3.7.1) ---------------
 
 /// A job that writes a checkpoint and goes on; started again from one, it ends at once,
 /// without a point of its own.

@@ -1,17 +1,17 @@
 //! What the tests of this crate and of the crates that lend a world to commands share, and nothing
 //! the crate ships (docs/regles/07-conventions-rust.md, the section on the test aids shared between
-//! crates; docs/design/commandes.md amendment 50 point 2 (b)): the two forms of a world of the
+//! crates; docs/design/commandes.md §4): the two forms of a world of the
 //! tests, each written once; the host of the tests, one service lot and the gate of the commands
-//! of a module (amendment 50 point 2 (a) and (d), amendment 51), the source of a person at a
+//! of a module (commandes.md §4), the source of a person at a
 //! terminal and of one at the interface, a call answered at once and one that waits (`call_now`,
 //! `queued`), an answer read as JSON, the form of a type and its comparison with the form kept
-//! of it (`form_of`, `written_as_kept`, amendment 93), a value written as JSON and read back
+//! of it (`form_of`, `written_as_kept`, commandes.md §4), a value written as JSON and read back
 //! (`read_back`), a registry of the tests, the topics a test hears with their sorter and what it
 //! hears of them (`Heard`), the result an answer carries and the runner
-//! that holds the background jobs for the test to step (amendment 50 point 2 (c)), each written
+//! that holds the background jobs for the test to step (commandes.md §4), each written
 //! once;
 //! and the three modules the tests of the surfaces declare with the macros (`surface_modules`,
-//! amendment 64), written once.
+//! commandes.md §4), written once.
 
 use core::any::{Any, TypeId};
 use core::num::NonZeroU32;
@@ -73,7 +73,7 @@ const STABLE_PHRASES: [&str; 4] = [
 /// request make, where each is written once: `Err` names each file of its `src` that writes one
 /// again, with what was found (`refusals_written_again`), or the folder that cannot be read.
 /// The one check of the hosts that keep calls under a key (`t3dd_mcp`, `t3dd_link`;
-/// commandes.md amendment 109). Read whole, off any frame.
+/// commandes.md §4). Read whole, off any frame.
 pub fn refusals_written_once(crate_root: &std::path::Path) -> Result<(), String> {
     let again = refusals_written_again(&crate_root.join("src"))
         .map_err(|error| format!("the code of {} is read: {error}", crate_root.display()))?;
@@ -260,13 +260,13 @@ pub fn result_now<T: Reflect + Clone>(
 }
 
 /// The result of `name` called with `args` as [`result_now`] reads it; a call refused, one that
-/// waits or a result of another form fails the test, named (commandes.md amendment 109).
+/// waits or a result of another form fails the test, named (commandes.md §4).
 pub fn result_at_once<T: Reflect + Clone>(registry: &Registry, name: &str, args: &str) -> T {
     result_now(registry, name, args).unwrap_or_else(|said| panic!("{said}"))
 }
 
 /// The JSON of `result`, written by the writer the envelope writes its result with
-/// (`ValueToSerde`); a writer that refuses it fails the test (commandes.md amendment 109).
+/// (`ValueToSerde`); a writer that refuses it fails the test (commandes.md §4).
 pub fn result_json(result: &dyn Reflect) -> String {
     serde_json::to_string(&t3dd_reflect::ValueToSerde(result))
         .unwrap_or_else(|error| panic!("the result is written: {error}"))
@@ -402,7 +402,7 @@ pub fn written_as_kept(
 
 /// Checks that the commands of `set` are named `names`, in their sorted order: the one comparison
 /// of the test that pins, in clear, the public names of each set beside its declaration
-/// (`declared_names`, docs/design/commandes.md amendment 107 point 9, amendment 110).
+/// (`declared_names`, docs/design/commandes.md §4).
 #[track_caller]
 pub fn assert_names_pinned(set: &CommandSet, names: &[&str]) {
     let mut declared: Vec<&str> = set.commands.iter().map(|decl| decl.name).collect();
@@ -448,7 +448,7 @@ pub fn queued(ticket: CallTicket) -> crate::InvocationId {
 }
 
 /// The answers a test took from the outbound queue of a registry, each kept until its caller asks
-/// for it (docs/design/commandes.md amendment 84): the reads of a boundary are played in parallel,
+/// for it (docs/design/commandes.md §4): the reads of a boundary are played in parallel,
 /// so their answers come out in any order, and the answer to one call met while looking for
 /// another is kept, as long as the same `KeptAnswers` is asked again: an aid that makes one for a
 /// single look lets go of the others when it ends.
@@ -693,7 +693,7 @@ impl<T: Any + Send + Sync> WorldAccess for OneResource<T> {
 
 impl HostFacts {
     /// The host the registries of the commands of the tests serve (docs/design/commandes.md
-    /// amendment 50 point 2 (a)): a game in development, without capability, whose caller may
+    /// §4): a game in development, without capability, whose caller may
     /// wait, playing `TEST_STEPS_PER_SECOND`; a test that needs another host changes its fields
     /// (`HostFacts { kind: HostKind::Tool, ..HostFacts::for_tests() }`).
     pub fn for_tests() -> Self {
@@ -873,8 +873,7 @@ impl TestServiceLot {
     }
 }
 
-/// The gate of the commands of a module in the tests (docs/design/commandes.md amendment 50
-/// point 2 (d)): a person who may call every class, whose calls service lots run on the world
+/// The gate of the commands of a module in the tests (docs/design/commandes.md §4): a person who may call every class, whose calls service lots run on the world
 /// the test lends.
 pub struct CommandGate {
     registry: Arc<Registry>,
@@ -1031,8 +1030,7 @@ struct HeldQueue {
     given: Vec<(&'static str, JobPriority)>,
 }
 
-/// The runner of the background jobs of the tests (docs/design/commandes.md amendment 50 point
-/// 2 (c)): it keeps each job given for the test to step, notes its command and its band, and
+/// The runner of the background jobs of the tests (docs/design/commandes.md §4): it keeps each job given for the test to step, notes its command and its band, and
 /// counts the panics of handlers it is told. The registry holds it behind an `Arc` the test
 /// shares (`registry.set_runner(Box::new(Arc::clone(&jobs)))`). A cancel wakes nothing here: a
 /// job held is stepped by the test, whose next step reads the cancel and ends it.
@@ -1264,7 +1262,7 @@ impl Heard {
 
 /// A sink of the commands the systems send, for a test: it counts what they report, never
 /// stores it, so that a test of the sends allocates nothing; its tick is 1 and its track the
-/// first. The one sink of the tests that send commands (commandes.md amendment 76).
+/// first. The one sink of the tests that send commands (commandes.md §4).
 pub struct CountingSink<'r> {
     /// The registry the commands are run against.
     pub registry: &'r Registry,

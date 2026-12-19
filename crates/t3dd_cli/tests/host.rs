@@ -1,4 +1,4 @@
-//! The tool against a real host (docs/design/commandes.md, amendment 43 point 9): the example `p1-simulation`, built for development with its module `link` on, launched
+//! The tool against a real host (docs/design/commandes.md, §3.9.2): the example `p1-simulation`, built for development with its module `link` on, launched
 //! with the folders of a test; the tool `t3dd` attached to it by its announcement.
 
 use std::io::Write;

@@ -224,7 +224,7 @@ impl FixedRecord for CallRecordEntry {
 /// The fixed record of one job started at the gate, in the ring of the starts of its source:
 /// no size that varies, no reference, nine words. Its date is the cut it saw of the record of
 /// its track and of the global record, each in the ring that gave it (docs/design/
-/// commandes.md, amendment 94 point 3).
+/// commandes.md, §3.8.3).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct JobStart {
     /// Its number in the source.
@@ -306,7 +306,7 @@ impl FixedRecord for JobStart {
 
 /// The ring of the starts of one source, its one writer the source itself: the gate writes it
 /// through the `&mut CallSource` it holds, and the commands of the session read it there, in
-/// place (docs/design/commandes.md, amendment 94 point 1). None until the first start of the
+/// place (docs/design/commandes.md, §3.8.3). None until the first start of the
 /// source, or its reservation; none at `session.starts_capacity` 0.
 #[derive(Debug, Default)]
 pub(crate) struct StartLog {
@@ -703,7 +703,7 @@ pub struct CallsPage {
 }
 
 /// The reader of a ring of the record, published with the number of that ring: a cut read
-/// in one ring is worth nothing in another (docs/design/commandes.md, amendment 94 point 3).
+/// in one ring is worth nothing in another (docs/design/commandes.md, §3.8.3).
 pub(crate) struct RecordReader {
     /// The number of the ring, drawn from `Registry::record_epochs`: never 0, never drawn
     /// again.
@@ -785,8 +785,7 @@ impl Registry {
         }));
     }
 
-    /// The date of a job started now on `track` (docs/design/commandes.md, amendment 94
-    /// point 3), written into `start`: on the main track, the number of the global record and
+    /// The date of a job started now on `track` (docs/design/commandes.md, §3.8.3), written into `start`: on the main track, the number of the global record and
     /// its newest record; the number of the ring of the track and its newest record; the life
     /// of the track; the step a call deposited now would apply before. Read in that order,
     /// each by one load without a lock: a record numbered up to a cut was written before it.
@@ -880,7 +879,7 @@ impl Registry {
     /// ring in the order of its numbers, from one ring to the other by step, then pass, a
     /// boundary after the passes begun before it, then rank. The jobs the source started at
     /// the gate are placed each just after the last record it saw (docs/design/commandes.md,
-    /// amendment 94 point 6); the end of a job applied at a boundary or at node S2 is a line
+    /// §3.8.3); the end of a job applied at a boundary or at node S2 is a line
     /// of end of the line of its call. Another track does not take the global commands nor
     /// the starts of the global jobs, as they count the steps of the main track: what it gives
     /// back with the script, after the calls lost, is how many of them the source has, left
@@ -1025,7 +1024,7 @@ impl Registry {
     /// The starts of `source` an export of `track` takes, each with the place it takes among
     /// `merged`: just after the last record of the track (`rings.0`) and, on the main track,
     /// of the global record (`rings.1`) it saw, its cut read only in the ring that gave it
-    /// (docs/design/commandes.md, amendment 94 point 6 (b), (c)). What is lost is counted:
+    /// (docs/design/commandes.md, §3.8.3). What is lost is counted:
     /// the starts the ring of the source overwrote or lost when it was made again, those of
     /// another life of the track and those whose cut names a record not written yet.
     fn place_starts(
@@ -1071,8 +1070,7 @@ impl Registry {
         placed
     }
 
-    /// Where the export of `track` places `start` (docs/design/commandes.md, amendment 94
-    /// point 6 (c)), the track in its life `life`: its cut read only in the ring that gave it,
+    /// Where the export of `track` places `start` (docs/design/commandes.md, §3.8.3), the track in its life `life`: its cut read only in the ring that gave it,
     /// in the same life of the track; with no cut left, by its step.
     fn start_place(
         &self,
@@ -1249,7 +1247,7 @@ struct Item<'r> {
 /// The lines of `source` an export takes, in their order, within `steps`: each start before the
 /// record of its place, the records in their merged order. The step of a start is brought
 /// between those of the lines around it, so that the steps of a script never go back
-/// (docs/design/commandes.md, amendment 94 point 6 (d)).
+/// (docs/design/commandes.md, §3.8.3).
 fn export_items<'r>(
     source: SourceId,
     merged: &Merged<'r>,
@@ -1367,7 +1365,7 @@ struct PersonWait {
 }
 
 /// The line of the end of a job a replay waits at: nothing after it is given until the call
-/// line of that job answered its end (docs/design/commandes.md, amendment 94 point 8 (b)).
+/// line of that job answered its end (docs/design/commandes.md, §3.8.3).
 struct EndWait {
     /// The rank in `script.lines` of the call line whose job it waits for.
     of: usize,
@@ -1582,7 +1580,7 @@ impl ScriptRun {
                     self.next += 1;
                     let track = TrackId::from_raw(call.track);
                     // A line recorded from a provider whose name another now holds: never played
-                    // by that other (docs/design/commandes.md, amendment 95 point 4).
+                    // by that other (docs/design/commandes.md, §3.8.3).
                     if let Some(provider) = call.provider.as_deref()
                         && let Some(error) = crate::scripts::held_elsewhere(
                             registry, &call.name, provider, call.line,
@@ -1901,7 +1899,7 @@ impl ScriptRun {
     }
 
     /// The ends of jobs that came at an earlier step than their line of end: not held back,
-    /// counted (docs/design/commandes.md, amendment 94 point 8 (c)).
+    /// counted (docs/design/commandes.md, §3.8.3).
     pub fn ends_early(&self) -> u32 {
         self.ends_early
     }

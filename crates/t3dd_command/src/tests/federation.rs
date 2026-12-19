@@ -1,4 +1,4 @@
-//! The federation of a provider outside the host (docs/design/commandes.md, amendment 87 part
+//! The federation of a provider outside the host (docs/design/commandes.md, §3.14.1 part
 //! B), on a stand-in of the transport (`Scripted`): it keeps the readings and the calls it is
 //! given, answers them when the test says so, and notes the cancels and the closes; no process.
 
@@ -2075,7 +2075,7 @@ fn texts_changed_alone_make_a_generation_and_keep_the_approval() -> Outcome {
 
 /// A provider closed by the program that stops refuses a reading of its catalogue before its
 /// transport: `command.provider.enable` ends `command.invalid_state`, and no reading leaves
-/// (`commandes.md` amendment 105 point 3). Fault posed: the reading handed though the provider is
+/// (`commandes.md` §3.14.1). Fault posed: the reading handed though the provider is
 /// closed → a reading asked of the transport, the job waiting for it.
 #[test]
 fn a_closed_provider_refuses_a_reading_before_its_transport() -> Outcome {
@@ -2101,7 +2101,7 @@ fn a_closed_provider_refuses_a_reading_before_its_transport() -> Outcome {
 }
 
 /// The program that stops tells every provider to close before it waits for the first: each wait
-/// begins with both closed (`commandes.md` amendment 105 point 3). Fault posed: each provider closed
+/// begins with both closed (`commandes.md` §3.14.1). Fault posed: each provider closed
 /// then waited for in turn → the first waited for while the second is not closed yet.
 #[test]
 fn every_provider_is_closed_before_the_first_is_waited_for() -> Outcome {

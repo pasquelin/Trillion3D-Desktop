@@ -1,4 +1,4 @@
-//! The federation of a provider outside the host (docs/design/commandes.md, amendment 87 part
+//! The federation of a provider outside the host (docs/design/commandes.md, §3.14.1 part
 //! B): a program the host does not link (the tooling of the repository, the tool `t3dd`) offers
 //! its commands; the host inscribes them after its freeze, in a new generation of its catalogue,
 //! and serves each call of one as a job of its own, whose answer comes back through a transport
@@ -20,7 +20,7 @@
 //!   envelope the provider wrote. The lines of events of the provider move `job.progress`, its
 //!   ratio drawn from the pairs of the tooling (`grammar::PROGRESS_PAIRS`).
 //! - **Nothing waits**: no thread is made here; the transport waits on its own, outside the
-//!   foundation (amendment 87 point B13).
+//!   foundation (commandes.md §3.14.1).
 //!
 //! Under the option `federation` only: a shipped game holds nothing of it.
 
@@ -73,7 +73,7 @@ pub trait ProviderTransport: Send + Sync {
     /// Stops every call it holds, as `close` does, then waits until the tree of processes of each
     /// is stopped and reaped. What `Registry::close_providers` calls when the program stops, the
     /// provider marked closed before, so that the federation refuses every later call or reading
-    /// whatever the transport (amendment 105). By default, `close`: a transport that holds no
+    /// whatever the transport (commandes.md §3.14.1). By default, `close`: a transport that holds no
     /// process has nothing to wait for.
     fn close_and_wait(&self) {
         self.close();
@@ -249,7 +249,7 @@ fn progress_of(line: &str) -> Option<u32> {
 /// What wakes the service of a registry when one of its providers answers: through a weak
 /// reference to the registry, its wake (`Registry::wake_service`); nothing once the registry is
 /// gone. The waker a program that holds the registry gives a provider it declares
-/// (docs/design/commandes.md amendment 110).
+/// (docs/design/commandes.md §4).
 pub struct WakeThroughRegistry(pub Weak<Registry>);
 
 impl ServiceWaker for WakeThroughRegistry {
@@ -968,7 +968,7 @@ pub(crate) fn is_carrier(decl: &CommandDecl) -> bool {
 
 impl Registry {
     /// Declares a provider outside the host on the frozen registry, at the start of the program
-    /// that holds the host (docs/design/commandes.md, amendment 87 point B2). Nothing is launched:
+    /// that holds the host (docs/design/commandes.md, §3.14.1). Nothing is launched:
     /// the provider is off until `command.provider.enable`. Refused `command.invalid_arguments`
     /// for a name that is not a segment of a name or a domain that is not one of the tool or of
     /// the tooling; `command.id_conflict` for a name declared already or a domain a command of
@@ -1085,7 +1085,7 @@ impl Registry {
     /// Marks every provider declared closed, under its hand over, so that its later calls and
     /// readings are refused before they reach its transport, and tells its transport to close,
     /// without waiting for anything: what a program that stops and cannot wait calls, the trees of
-    /// the calls ending by themselves (amendment 105). Nothing without a provider declared.
+    /// the calls ending by themselves (commandes.md §3.14.1). Nothing without a provider declared.
     pub fn close_providers_at_once(&self) {
         for provider in self.providers_declared() {
             let hand = provider.hand();
@@ -1099,7 +1099,7 @@ impl Registry {
     /// tree of processes of each call they held is stopped and reaped: every transport told before
     /// any is waited for, so that the wait lasts the longest stop, not their sum. What a program
     /// that stops calls before it exits, so that no process of a provider outlives it whatever
-    /// thread holds the registry last (amendment 105). Nothing without a provider declared. Off
+    /// thread holds the registry last (commandes.md §3.14.1). Nothing without a provider declared. Off
     /// the frame: it waits for the end of processes.
     pub fn close_providers(&self) {
         self.close_providers_at_once();
@@ -1208,7 +1208,7 @@ impl Registry {
     }
 
     /// The name of the provider that inscribes `name` today, whatever its domain
-    /// (docs/design/commandes.md, amendment 94 point 9 (b)): what a line recorded from another
+    /// (docs/design/commandes.md, §3.8.3): what a line recorded from another
     /// provider is refused for.
     pub(crate) fn federated_holder(&self, name: &str) -> Option<&'static str> {
         let (today, rank) = self.find_federated(name)?;
@@ -1325,7 +1325,7 @@ impl Registry {
 
     /// The end of the federated job of `decl`, its answer `outcome` come, cancelled when
     /// `cancelled`: its envelope relays the envelope the provider wrote, or says why it does not
-    /// (docs/design/commandes.md, amendment 87 points B7, B8 and B11). The state it ends in.
+    /// (docs/design/commandes.md, §3.14.1). The state it ends in.
     pub(crate) fn settle_federated(
         &self,
         envelope: &mut Envelope,
@@ -1389,7 +1389,7 @@ impl Registry {
     }
 
     /// The name of the provider of the federated command `id`, whatever its generation: what
-    /// a line of an export names in `provider` (docs/design/commandes.md, amendment 94 point 6
+    /// a line of an export names in `provider` (docs/design/commandes.md, §3.8.3
     /// (e)).
     pub(crate) fn provider_of(&self, id: CommandId) -> Option<&'static str> {
         let rank = self.federated_rank(id)?;
@@ -1453,7 +1453,7 @@ impl Registry {
     // --- The inscription ----------------------------------------------------------------
 
     /// Inscribes the catalogue the provider of rank `provider` wrote (docs/design/commandes.md,
-    /// amendment 87 point B4), on the thread of the job that read it, the reading begun in the
+    /// §3.14.1), on the thread of the job that read it, the reading begun in the
     /// epoch `epoch` of the provider: its entries in the domains of the provider kept as they are,
     /// the others skipped and counted; refused whole, nothing inscribed, for a text that is no
     /// catalogue `t3dd.catalog.v1` of this level of API, past `command.provider.read_bytes_max`,
@@ -1466,7 +1466,7 @@ impl Registry {
     /// when the build holds no texts (`unchanged`); when only their texts changed, the catalogue
     /// is not unchanged: one generation of the registry more and its event, the catalogue of
     /// today made again with the texts, what each name holds untouched, so the approval of a
-    /// person kept (amendment 92). Otherwise one generation more, the catalogue of today made
+    /// person kept (commandes.md §3.14.1). Otherwise one generation more, the catalogue of today made
     /// once and exchanged, then `command.catalog_changed`.
     fn inscribe(
         &self,
@@ -2041,7 +2041,7 @@ fn cancelled_error(provider: &str, written: Option<&'static str>) -> CommandErro
 }
 
 /// What a federated call of class `effect` cancelled wrote, as its answer `outcome` says it
-/// (amendment 87 point B11): `none` for a call that never left; for a write of files or a loss
+/// (commandes.md §3.14.1): `none` for a call that never left; for a write of files or a loss
 /// in flight, `unknown`, or what the envelope that came says (`all` done, `none` unchanged,
 /// `unknown` failed); nothing said for another class.
 fn written_after(effect: Effect, outcome: &ProviderOutcome) -> Option<&'static str> {
@@ -2074,7 +2074,7 @@ const WRITTEN_UNKNOWN: &str = "unknown";
 
 // --- The commands of the federation -------------------------------------------------------
 
-/// The commands of the federation (amendment 87 point B12).
+/// The commands of the federation (commandes.md §3.14.1).
 pub use declared::SET as FEDERATION_SET;
 /// The markers of the commands that inscribe and withdraw a provider, which the tests call.
 #[cfg(test)]

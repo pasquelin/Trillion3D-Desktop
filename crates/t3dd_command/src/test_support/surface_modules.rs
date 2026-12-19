@@ -1,5 +1,5 @@
 //! The three modules the tests of the surfaces (MCP and UTCP) declare with the macros, as a game
-//! declares its own, written once (docs/design/commandes.md amendment 64): `garden`, `weather` and
+//! declares its own, written once (docs/design/commandes.md §4): `garden`, `weather` and
 //! `archive`, the list of their sets ([`MODULES`]) and of their names ([`every`]), a registry of
 //! the foundation and of some of them ([`registry`]), and the three compositions of a test of
 //! parity ([`compositions`]).

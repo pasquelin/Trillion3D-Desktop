@@ -52,7 +52,7 @@ pub enum CallArgs<'a> {
     Value(Box<dyn Reflect>),
     /// A value of the type of the arguments, lent by its caller, which keeps it from one call
     /// to the next: the gate copies it into a box its source keeps (docs/design/commandes.md,
-    /// amendment 82 point 2).
+    /// §3.5.1).
     Lent(&'a dyn Reflect),
 }
 
@@ -698,11 +698,11 @@ impl Registry {
         let invocation = source.next_invocation();
         let track = request.track.unwrap_or(TrackId::MAIN);
         // 1. The name, looked up in the index before the envelope is born: an envelope its
-        // source keeps for that command, made new, or a new one (amendment 82 point 3).
+        // source keeps for that command, made new, or a new one (commandes.md §3.5.1).
         let found = self.find(request.name);
         // A name the host does not know, looked up among the commands its providers inscribed,
         // under the option and once a provider is declared only: a call of a command of the host
-        // reads nothing more (docs/design/commandes.md, amendment 87 point B5).
+        // reads nothing more (docs/design/commandes.md, §3.14.1).
         #[cfg(feature = "federation")]
         if found.is_none()
             && let Some(federated) = self.find_federated_call(request.name)
@@ -733,7 +733,7 @@ impl Registry {
             }
             Err(error) => {
                 // Refused once its arguments were read: their box goes back to the boxes the
-                // envelope keeps, for the next call of its command (amendment 85 point 11).
+                // envelope keeps, for the next call of its command (commandes.md §3.5.1).
                 if let Some(boxes) = envelope.kept.as_deref_mut()
                     && let Some(args) = envelope.args.take()
                 {
@@ -794,9 +794,9 @@ impl Registry {
     }
 
     /// The envelope of a call of the command `command`: one its source keeps for that command,
-    /// made new, or a new one (amendment 82 point 3). A source that gives nothing back reads one
+    /// made new, or a new one (commandes.md §3.5.1). A source that gives nothing back reads one
     /// word here, the capacity of its reserve; one that keeps envelopes reads the setting too
-    /// (amendment 82, line D16).
+    /// (commandes.md §3.5.1, line D16).
     #[inline]
     fn reserved_envelope(
         &self,
@@ -822,8 +822,7 @@ impl Registry {
         }
     }
 
-    /// The gate of a command a provider inscribed (docs/design/commandes.md, amendment 87
-    /// point B5), the same steps: its class and `admin` from its entry of the catalogue; no
+    /// The gate of a command a provider inscribed (docs/design/commandes.md, §3.14.1), the same steps: its class and `admin` from its entry of the catalogue; no
     /// module; its arguments passed in JSON as given, never read here (the gate of the provider
     /// reads them, and its refusal is relayed); the key of request; the approval of a person for
     /// a tool newer than what the connection saw, by the generation of the name; the places of a
@@ -935,7 +934,7 @@ impl Registry {
         Ok(Checked::Run(decl))
     }
 
-    /// The one scope that follows from an argument (§3.5.1, step 4; amendment 42 point 1): a
+    /// The one scope that follows from an argument (§3.5.1, step 4; commandes.md §3.7.3): a
     /// command that switches a module on or off, for a module whose switch needs the scope
     /// `admin` (`RegistryBuilder::admin_switched`), is refused to a caller without it. Read for
     /// these commands only: the argument `field` names the module.
@@ -1103,7 +1102,7 @@ impl Registry {
         let new_tool = generation > seen && !source.approved.contains(&decl.name);
         let asks_person = (confirm || new_tool) && !request.dry_run;
         // The places of the answers of a local source, before anything is noted, logged or
-        // stamped: refused, the call ran nothing (amendment 82 point 10 (a)).
+        // stamped: refused, the call ran nothing (commandes.md §3.5.1).
         if let Some(local) = source.local {
             self.reserve_local_places(local, envelope, decl, asks_person)?;
         }
@@ -1398,7 +1397,7 @@ impl Registry {
     }
 
     /// The one place an answer is sent from off the frame, in constant time
-    /// (docs/design/commandes.md, amendment 82 point 11): to the queue of its local source, by
+    /// (docs/design/commandes.md, §3.5.1): to the queue of its local source, by
     /// the number of the source; any other answer, an answer of a replay first, to the outbound
     /// queue, or past it, its overflow, read after it, never lost; the endpoint is woken. Off the
     /// frame: the overflow is under a lock. While the overflow holds anything, an answer goes
@@ -1644,7 +1643,7 @@ impl Registry {
     }
 
     /// Takes the places of the answers a call of the local source `local` may give, at the gate,
-    /// before its deposit (amendment 82 point 10 (a)): its answer; one more when it waits for a
+    /// before its deposit (commandes.md §3.5.1): its answer; one more when it waits for a
     /// person; one more when its declaration may start a job; one more when it may end on an
     /// event. Refused `busy`, with the delay advised on its track, when they do not hold under
     /// `command.local.answers_capacity`: nothing is deposited.
@@ -1671,7 +1670,7 @@ impl Registry {
     }
 
     /// Gives back the places of answers `envelope` still holds in the queue of its local source:
-    /// an answer given now, at the gate, that takes no place (amendment 82 point 10 (b), (c)).
+    /// an answer given now, at the gate, that takes no place (commandes.md §3.5.1).
     /// Nothing once the generation of its place changed: the count is the next generation's.
     pub(crate) fn release_local(&self, envelope: &mut Envelope) {
         let promised = core::mem::take(&mut envelope.local_promised);
@@ -1835,7 +1834,7 @@ impl Registry {
             && (decl.phase == Phase::Background
                 || matches!(decl.entry, Entry::Persist(_) | Entry::Background { .. }));
         // A command a provider inscribed is a job in a dry run too: the provider answers the
-        // dry run itself (docs/design/commandes.md, amendment 87 point B6). Read for a dry run
+        // dry run itself (docs/design/commandes.md, §3.14.1). Read for a dry run
         // of a job only.
         if to_job && (!envelope.dry_run || is_federation_carrier(decl)) {
             self.start_recorded(&mut envelope, decl, source.as_deref_mut(), Self::start_job);
@@ -1981,7 +1980,7 @@ impl Registry {
         if self.stop_state.load(Ordering::Relaxed) == crate::registry::STOP_RELEASED {
             self.wake_service();
         } else if self.main_held_by_program().is_some() && !self.track_ready(TrackId::MAIN) {
-            // A host whose program holds the main track (amendment 82 point 15b), the track not
+            // A host whose program holds the main track (commandes.md §3.5.1), the track not
             // ready after the barrier: no boundary will release the stop, node S2 does, at the
             // head of its next pass (`release_stop_without_main_track`). Against the
             // closing, which makes its exchange, passes a sequentially consistent barrier,
@@ -1999,7 +1998,7 @@ impl Registry {
     }
 
     /// The stop of the host when the main track is not open, in a host whose program holds it
-    /// (amendment 82 point 15b): it takes its place all the same, never refused for want of a
+    /// (commandes.md §3.5.1): it takes its place all the same, never refused for want of a
     /// track; node S2 releases it at the head of its next pass. Any other call, or in any other
     /// host, comes back, refused as before.
     fn stop_without_its_track(
@@ -2255,8 +2254,8 @@ impl Registry {
 
 impl Registry {
     /// Starts the job of `envelope` by `launch` and writes its start in the ring of `source`
-    /// (docs/design/commandes.md, amendment 94 point 1): the date read before the launch, the
-    /// start written after it (amendment 95 point 1), the one order for every start at the gate.
+    /// (docs/design/commandes.md, §3.8.3): the date read before the launch, the
+    /// start written after it (commandes.md §3.8.3), the one order for every start at the gate.
     pub(crate) fn start_recorded(
         &self,
         envelope: &mut Envelope,
@@ -2274,7 +2273,7 @@ impl Registry {
     }
 
     /// The date of a job about to start at the gate for `source` (docs/design/commandes.md,
-    /// amendment 94 points 1 and 3), its ring of starts following `session.starts_capacity`:
+    /// §3.8.3), its ring of starts following `session.starts_capacity`:
     /// read before the job is launched, so that its end, applied at a boundary however soon,
     /// never ranks before its start. Nothing for a dry run, which writes nothing, nor for a
     /// source that keeps no start.
@@ -2327,7 +2326,7 @@ fn note_start(mut date: crate::record::JobStart, envelope: &Envelope, source: &m
 }
 
 /// Whether `decl` is the declaration the jobs of the commands a provider inscribed run under
-/// (docs/design/commandes.md, amendment 87 point B5): never without the option `federation`.
+/// (docs/design/commandes.md, §3.14.1): never without the option `federation`.
 pub(crate) fn is_federation_carrier(decl: &CommandDecl) -> bool {
     #[cfg(feature = "federation")]
     {
@@ -2434,7 +2433,7 @@ fn checked_args<'v>(
 
 /// Typed arguments `value` of `decl`, checked already (`checked_args`), copied into the box of
 /// arguments `envelope` keeps, or into a new box when it keeps none (docs/design/commandes.md,
-/// amendment 82 point 2): a copy that takes again the room of the box, a text growing only
+/// §3.5.1): a copy that takes again the room of the box, a text growing only
 /// past its longest value seen.
 fn copied_args(
     decl: &'static CommandDecl,
@@ -2460,8 +2459,7 @@ fn copied_args(
 }
 
 /// The box of the result of a call of `decl`, at its default: the box `envelope` keeps, set
-/// back by a copy of the default it keeps, made once (docs/design/commandes.md, amendment 82
-/// point 3); a new box when it keeps none, or one of another type (the plan of a dry run).
+/// back by a copy of the default it keeps, made once (docs/design/commandes.md, §3.5.1); a new box when it keeps none, or one of another type (the plan of a dry run).
 fn result_box(
     decl: &'static CommandDecl,
     envelope: &mut Envelope,
@@ -2699,7 +2697,7 @@ pub(crate) fn unknown_track(track: TrackId) -> CommandError {
 }
 
 /// A call still in the queue of a track when its table closed: never played
-/// (`commandes.md` amendment 43 point 41 (b)).
+/// (`commandes.md` §3.9.2).
 pub(crate) fn track_closed(track: TrackId) -> CommandError {
     CommandError::new(
         codes::UNAVAILABLE,

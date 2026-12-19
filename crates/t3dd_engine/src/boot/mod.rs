@@ -1315,7 +1315,7 @@ fn common_start(
         })?;
     }
     // `engine.stop` has a place of its own on its way to node S2: a caller that never reads its
-    // answers cannot hold the stop back (`commandes.md` amendment 67, `core.md` amendment 60).
+    // answers cannot hold the stop back (`commandes.md` §5, `core.md` amendment 60).
     builder.stop_command(STOP_COMMAND);
     // The table of the codes of the host, and the refusal of a code of a module the foundation
     // holds (point 173), before the registry freezes.

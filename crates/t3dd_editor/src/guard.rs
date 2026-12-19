@@ -594,7 +594,7 @@ fn every_set_a_crate_of_the_engine_declares_is_inscribed_or_left_out() {
     // because the editor does not take the option `federation` of the facade is left out for
     // nothing only once the manifest of the editor asks for that option itself: the option lit
     // by the unification of a build of several crates (every option at once) is not the
-    // editor's (docs/design/commandes.md, amendment 92 point 37).
+    // editor's (docs/design/commandes.md, §3.14.1).
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
     let manifest = text_of(&manifest);
     let takes_federation = asks_federation_of_the_facade(&manifest);

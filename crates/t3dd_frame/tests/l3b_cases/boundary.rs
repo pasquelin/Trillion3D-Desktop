@@ -917,7 +917,7 @@ fn a_track_sleeps_until_its_dated_action() {
             Some(DateTarget::Tick(at)),
         );
         // Its boundary dates the action for a step to come, and the step writes nothing: the
-        // track sleeps until the step of the action (`docs/design/commandes.md` amendment 118),
+        // track sleeps until the step of the action (`docs/design/commandes.md` §3.7.1),
         // where it plays it, which writes the tally.
         let mut slept = false;
         for _ in 0..=LEAD {

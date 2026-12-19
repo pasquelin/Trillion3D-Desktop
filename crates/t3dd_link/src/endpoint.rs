@@ -1843,7 +1843,7 @@ impl Endpoint {
         // queued it on the first call's invocation and registered no wait for it (a call that
         // started a job holds a wait of its own, one look among the waits of the source, for a
         // call that joined alone). Its own wait bounds it, read now; asked none, it is answered
-        // now, as a poll without a wait is (docs/design/commandes.md, amendment 59 point 5 (c)).
+        // now, as a poll without a wait is (docs/design/commandes.md, §3.9.3).
         let rejoined = queued && joined && !source.answers_later(invocation);
         if joined
             && connection

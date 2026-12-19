@@ -13,7 +13,7 @@ chantier = "P1"
 couche = 5
 design = "docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md"
 # A crate of the `t3dd` tool and of a host that is never a game, never in a game
-# (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.2, amendment 33 point 1).
+# (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.2, §3.12.2).
 kind = "tool"
 # t3dd_command is public: the scopes of a connection are its `Grants` and `Effect`.
 # t3dd_settings is public: `McpSettings` is a set of settings, its declaration a
@@ -26,7 +26,7 @@ public-deps = ["t3dd_command", "t3dd_settings", "t3dd_reflect"]
 # (`McpHost`); served by `rmcp`, pinned exactly, behind our trait, or by our minimal server
 # (the plan B), which share the same code. The settings `mcp.*` are declared here, by the
 # derivation of `t3dd_settings`, with the reflection every set derives (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md,
-# amendment 32, point 14); without the files of the author, which the host that inscribes the
+# commandes.md §9.4); without the files of the author, which the host that inscribes the
 # set chooses. A domain of `mcp.domains` is checked as a segment of a name, by the one rule of
 # the foundation.
 [dependencies]
@@ -43,7 +43,7 @@ tokio = { workspace = true, optional = true }
 # The server on `rmcp` (`serve_rmcp`) and the asynchronous wait for a place, on by default: the
 # tool and the tests keep it without writing anything. A host that serves MCP itself takes the
 # crate without it (`default-features = false`), and links neither `rmcp` nor `tokio`
-# (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md, amendment 33 point 3).
+# (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.12.2).
 [features]
 default = ["rmcp"]
 rmcp = ["dep:rmcp", "dep:tokio"]

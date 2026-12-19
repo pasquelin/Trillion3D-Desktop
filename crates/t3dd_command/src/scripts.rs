@@ -682,7 +682,7 @@ pub(crate) struct LineCommand {
 }
 
 /// The command `name` of the line `line` of a script, recorded from `provider` when given
-/// (docs/design/commandes.md, amendment 94 points 9 and 10): looked up among the commands of the
+/// (docs/design/commandes.md, §3.8.3): looked up among the commands of the
 /// host first, as the gate does, then, under the option `federation`, among those the providers
 /// inscribed. A line that names its provider is played by that provider alone: a name the host
 /// now declares itself, one another provider inscribes, or one no provider held here inscribes
@@ -732,9 +732,9 @@ pub(crate) fn line_command(
 
 /// The refusal of the line `line`, recorded from `provider`, when another than that provider
 /// holds its name `name` now: the host, which declares it itself, or another provider, which
-/// inscribes it (docs/design/commandes.md, amendment 94 point 9). `None` when the name is
+/// inscribes it (docs/design/commandes.md, §3.8.3). `None` when the name is
 /// that provider's, or nobody's: the gate then says it, as for any call. Read before a
-/// replay and again as each such line is given (amendment 95 point 4).
+/// replay and again as each such line is given (commandes.md §3.8.3).
 pub(crate) fn held_elsewhere(
     registry: &Registry,
     name: &str,

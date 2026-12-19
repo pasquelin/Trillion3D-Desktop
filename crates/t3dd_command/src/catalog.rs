@@ -478,7 +478,7 @@ fn encode(full: &Value, textless: &Value, of_no_module: bool) -> Encoded {
 
 /// A command a provider outside the host inscribed belongs to no module, on every surface (its
 /// description, the whole catalogue, the index): its member `module` written `null`
-/// (docs/design/commandes.md, amendment 92).
+/// (docs/design/commandes.md, §3.14.1).
 #[cfg(feature = "federation")]
 pub(crate) fn of_no_module(entry: &mut Value) {
     if let Some(map) = entry.as_object_mut() {
@@ -487,7 +487,7 @@ pub(crate) fn of_no_module(entry: &mut Value) {
 }
 
 /// The encoding of an entry a provider outside the host wrote (docs/design/commandes.md,
-/// amendment 87 point B4), `textless` its form without texts: described as written when the
+/// §3.14.1), `textless` its form without texts: described as written when the
 /// build holds texts, without them otherwise, as any command of the host; of no module.
 #[cfg(feature = "federation")]
 pub(crate) fn encode_federated(entry: &Value, textless: &Value, texts: bool) -> Encoded {
@@ -540,8 +540,7 @@ pub(crate) fn build(entries: &[CatalogEntry<'_>], modules: &[&str]) -> Catalog {
 
 /// The catalogue of today: the commands of the frozen catalogue `frozen`, encoded once at the
 /// freeze and never again, then `federated`, the commands the providers inscribed, in the order
-/// of their names, each encoded once at its inscription (docs/design/commandes.md, amendment 87
-/// point B4). It holds no description: a command of the host is described by the frozen
+/// of their names, each encoded once at its inscription (docs/design/commandes.md, §3.14.1). It holds no description: a command of the host is described by the frozen
 /// catalogue, a command inscribed by its own encoding.
 #[cfg(feature = "federation")]
 pub(crate) fn with_federated(

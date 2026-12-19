@@ -365,7 +365,7 @@ const DEDICATED_THREAD: &str = "a dedicated thread of the server";
 
 /// Opens the main track for the program that holds it, its waker set, the calling thread becoming
 /// its holder (`docs/design/core.md` amendment 68 point 6 (i); `docs/design/commandes.md`
-/// amendment 82 point 14). Given once by [`ServedBy::program_track_opener`], sent to the thread
+/// §3.5.1). Given once by [`ServedBy::program_track_opener`], sent to the thread
 /// that will hold the track, consumed by [`ProgramTrackOpener::open`].
 pub struct ProgramTrackOpener {
     commands: Arc<Registry>,
@@ -480,7 +480,7 @@ pub struct ProgramBoundaryReport {
     /// in slices, the stop that waits for reads, a read of the queue bounded by the tables, room
     /// come for its answers), or what node 2 would wake it for (`ReadReport::goes_on`: reads not
     /// begun at the end of the budget, room come for the answers it set aside). The holder never
-    /// wakes itself (`docs/design/commandes.md` amendment 82 point 14): it plays again at its next
+    /// wakes itself (`docs/design/commandes.md` §3.5.1): it plays again at its next
     /// turn.
     pub goes_on: bool,
 }

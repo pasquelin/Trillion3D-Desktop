@@ -742,7 +742,7 @@ fn subscription_of(envelope: &crate::envelope::Envelope) -> Outcome<u64> {
 }
 
 /// `event.subscribe` and `event.unsubscribe` are of the class `observe` (docs/design/
-/// commandes.md, amendment 36 point 1, DEC-244), as `command.list` says: an agent granted
+/// commandes.md, §3.12.2, DEC-244), as `command.list` says: an agent granted
 /// `observe` alone subscribes for its own reading without a person, and ends its subscription.
 /// Fault posed: either declared `control` → `command.list` says `control`, and the call waits for
 /// a person (`command.needs_confirmation`).
@@ -799,7 +799,7 @@ fn an_observe_connection_subscribes_for_itself() -> Outcome {
 }
 
 /// A connection of `observe` ends only its own subscriptions: the number of another one is
-/// refused as an unknown one, and the subscription stays (amendment 36 point 1). Fault posed:
+/// refused as an unknown one, and the subscription stays (commandes.md §3.12.2). Fault posed:
 /// `event.unsubscribe` ends any number → the other connection's subscription goes.
 #[test]
 fn unsubscribe_of_another_connection_is_refused() -> Outcome {
@@ -835,8 +835,7 @@ fn unsubscribe_of_another_connection_is_refused() -> Outcome {
 /// The hints of MCP of the two commands say what each does, whatever their class `observe`:
 /// a subscription opens a state of its connection, so neither is read only; `event.subscribe`
 /// opens one more at each call, `event.unsubscribe` ends only the state its connection opened,
-/// once, and is never destructive, as no observation is (docs/design/commandes.md, amendment 79
-/// point 1, after amendment 43, points 62 and 69 (b)). Fault posed: hints read from the class
+/// once, and is never destructive, as no observation is (docs/design/commandes.md, §3.7.3, after §3.9.2). Fault posed: hints read from the class
 /// alone → both `readOnlyHint: true`, `idempotentHint: true`.
 #[test]
 fn the_hints_of_a_subscription_say_what_it_does() -> Outcome {
@@ -864,7 +863,7 @@ fn the_hints_of_a_subscription_say_what_it_does() -> Outcome {
 
 /// One connection holds `event.max_source_subscriptions` subscriptions at most: one more is
 /// refused `command.limit_exceeded`, naming the setting and its value; another connection still
-/// subscribes, and a place given back is taken again (amendment 79). Fault posed: no bound by
+/// subscribes, and a place given back is taken again (commandes.md §3.7.3). Fault posed: no bound by
 /// connection → one connection of `observe` fills every place of a topic alone.
 #[test]
 fn a_connection_holds_its_own_bound_of_subscriptions() -> Outcome {
@@ -900,7 +899,7 @@ fn a_connection_holds_its_own_bound_of_subscriptions() -> Outcome {
 }
 
 /// A subscription names one topic at least: `topics: []` is refused, by the call and by its dry
-/// run, and nothing is taken (amendment 79). Fault posed: an empty list accepted → a
+/// run, and nothing is taken (commandes.md §3.7.3). Fault posed: an empty list accepted → a
 /// subscription of no topic, which no bound of a topic counts.
 #[test]
 fn a_subscription_of_no_topic_is_refused() -> Outcome {
@@ -927,7 +926,7 @@ fn a_subscription_of_no_topic_is_refused() -> Outcome {
     Ok(())
 }
 
-/// A topic named twice in one call is checked and counted once (amendment 79). Fault posed:
+/// A topic named twice in one call is checked and counted once (commandes.md §3.7.3). Fault posed:
 /// each name counted → one subscription takes two places of its topic.
 #[test]
 fn a_topic_named_twice_is_counted_once() -> Outcome {
@@ -957,7 +956,7 @@ fn a_topic_named_twice_is_counted_once() -> Outcome {
 /// A subscription refused at a bound names the setting that refused it and its value in the
 /// details of its envelope, for the places of a topic (`event.max_subscriptions`) as for those
 /// of a connection (`event.max_source_subscriptions`): a surface says which bound to raise
-/// without reading a text (MCP refuses it `-32602`, amendment 36 point 2). Fault posed: the
+/// without reading a text (MCP refuses it `-32602`, commandes.md §3.12.2). Fault posed: the
 /// refusal of a full topic says no setting → the server of MCP cannot name it.
 #[test]
 fn a_subscription_refused_at_a_bound_names_its_setting() -> Outcome {

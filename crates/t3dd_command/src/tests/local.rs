@@ -1,4 +1,4 @@
-//! A local call that costs nothing once warm (docs/design/commandes.md, amendment 82 part A):
+//! A local call that costs nothing once warm (docs/design/commandes.md, §3.5.1):
 //! the arguments lent by the caller, the envelopes kept by their source and given back, the
 //! journal of the arguments written in its place.
 

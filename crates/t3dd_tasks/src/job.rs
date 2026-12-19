@@ -2302,7 +2302,7 @@ pub(crate) mod panic_tests {
     }
 
     /// A refusal because the scheduler stops says a stop; a refusal of a full table does not
-    /// (`commandes.md` amendment 75, `ordonnanceur.md` amendment 65).
+    /// (`commandes.md` §3.7.1, `ordonnanceur.md` amendment 65).
     #[test]
     fn a_refusal_says_a_stop_by_its_code() {
         let scheduler = threadless_on_one_core(&SchedulerConfig::for_tests(0, 0));
