@@ -934,6 +934,9 @@ pub(crate) struct Shared {
     /// ended — counted free again when it found nothing — and never taken back: what the start
     /// waits for (amendments 56 and 62), a count that only grows, whatever they take after.
     pub(crate) waited_entered: AtomicU32,
+    /// The waited workers counted in `waited_entered` that left since, counted before they leave
+    /// the living (`waited_leaves`): those that came and still live are the difference.
+    pub(crate) waited_entered_gone: AtomicU32,
     /// Why no waited worker runs (`WaitedAbsence`, by its stored value).
     pub(crate) waited_absence: AtomicU8,
     /// The applications of the settings begun, the start the first (`begin_application`): each

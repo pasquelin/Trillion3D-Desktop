@@ -1354,15 +1354,25 @@ fn wait_for_service_workers(shared: &Shared, count: u32) -> Option<Nanos> {
 }
 
 /// Once the gate is open, the start waits until its `count` waited workers came into their turns
-/// — counted once each, a count that never goes down (`waited_entered`) —, or left: those still
-/// alive at most (`waited_live`); in what is left of the bound of the wait begun at `started`
+/// — counted once each, a count that never goes down (`waited_entered`), less those of them that
+/// left since (`waited_entered_gone`) —, or left: those still alive at most (`waited_live`); a
+/// worker that came then left never stands for one that has not come yet. In what is left of
+/// the bound of the wait begun at `started`
 /// (`ordonnanceur.md` amendment 56, which precises amendment 53). The first work a person waits
 /// for — the preparations of the launch — then finds a waited worker in its turns. Past the
 /// bound, the start goes on and says so once to the journal; a waited worker that left is no
 /// reason to say anything.
 fn wait_for_waited_workers(shared: &Shared, count: u32, started: Nanos) {
     let wanted = || count.min(shared.waited_live.load(Ordering::Acquire));
-    let came = || shared.waited_entered.load(Ordering::Acquire) >= wanted();
+    // The living read first, then those gone, then those that came: one that leaves counted
+    // itself gone before it left the living, and came before it went, so a worker seen gone
+    // from the living is seen gone from those that came too.
+    let came = || {
+        let wanted = wanted();
+        let gone = shared.waited_entered_gone.load(Ordering::Acquire);
+        let entered = shared.waited_entered.load(Ordering::Acquire);
+        entered.saturating_sub(gone) >= wanted
+    };
     if count == 0 || wait_within_start_bound(shared, started, came) {
         return;
     }
@@ -1648,6 +1658,7 @@ impl Scheduler {
             waited_live: AtomicU32::new(0),
             waited_running: CacheAligned(AtomicU32::new(0)),
             waited_entered: AtomicU32::new(0),
+            waited_entered_gone: AtomicU32::new(0),
             waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked.byte()),
             applications: AtomicU64::new(0),
             applying: Mutex::new(()),
@@ -3834,6 +3845,31 @@ mod tests {
         fn caller_may_block(&self) -> bool {
             true
         }
+    }
+
+    /// Fixed (test): the bound of the wait of a start for its workers, short.
+    const SHORT_START_WAIT: NanoDuration = NanoDuration(20_000_000);
+
+    /// The start waits for two waited workers: one came into its turns then left, the other,
+    /// alive, has not come yet — the one that left never stands for it, and the start waits to
+    /// its bound.
+    #[test]
+    fn a_waited_worker_that_came_then_left_never_stands_for_another() {
+        let mut config = SchedulerConfig::for_tests(0, 0);
+        config.service_start_wait = SHORT_START_WAIT;
+        let scheduler = crate::test_support::threadless_on(&config, &one_level_machine(1));
+        let shared = &scheduler.shared;
+        // Two were alive; the first came, then left.
+        shared.waited_live.store(2, Ordering::Release);
+        shared.waited_entered.store(1, Ordering::Release);
+        shared.waited_entered_gone.store(1, Ordering::Release);
+        shared.waited_live.store(1, Ordering::Release);
+        let started = shared.clock.now();
+        super::wait_for_waited_workers(shared, 2, started);
+        assert!(
+            shared.clock.now().saturating_since(started) >= SHORT_START_WAIT,
+            "the start went on before the waited worker alive came"
+        );
     }
 
     /// A provider that runs every thread but drops the body of the pinger of the calibration
