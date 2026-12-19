@@ -249,7 +249,7 @@ avalée.
 
 Pendant un lot de service, la piste dont le monde est dans l'entrée ne lance pas de lot de
 pas ; les autres pistes continuent ; le budget d'un nœud est une part du budget du lot, lui-même
-une fraction du pas (`frame.md` §3.6), donc une piste n'attend jamais plus qu'une fraction de pas
+une fraction du pas (`frame.md` §3.8), donc, après le premier lot, qui installe tout le lancement, une piste n'attend jamais plus qu'une fraction de pas
 par étape de module. `module.enable` et
 `module.disable` rendent leur enveloppe quand `install` ou `stop` est fini ; si cela dure plus
 que l'attente que l'appelant a demandée (ce qui arrive surtout pendant `prepare`), la réponse
