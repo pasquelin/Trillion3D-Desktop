@@ -21,7 +21,8 @@
 //! point makes the forms asked within `gpu.kept.service_budget_us`. A form is faithful to its
 //! tape or does not exist: refused for a fault of the tape, it is never asked again; for want of
 //! room, it is asked again once a service point gave a form back; for want of residence, after a
-//! back-off that doubles at each refusal in a row. Its end is that of an object: when its part
+//! back-off that doubles at each refusal in a row, up to `gpu.kept.residence_retry_max_points`
+//! service points. Its end is that of an object: when its part
 //! ends, or when it names an object retired since (`KeptStale::Stale`), the form enters the
 //! queue of the forms in retreat, reserved at the opening for `gpu.kept.max_tapes` ×
 //! `gpu.images_in_flight_capacity` forms, and asks the service of the module. The service point
@@ -186,13 +187,16 @@ pub(crate) struct KeptParts {
     residence: AtomicU32,
     /// The forms waiting for residence now.
     residence_waiting: AtomicU32,
+    /// `gpu.kept.residence_retry_max_points`: the most advances of `residence` between two tries.
+    residence_retry_max: u32,
     /// The forms a realization refused for its kept reservoir empty, since the opening.
     pools_empty: AtomicU64,
 }
 
 impl KeptParts {
-    /// The table of `count` parts, every place reserved now.
-    pub(crate) fn new(count: u32) -> Self {
+    /// The table of `count` parts, every place reserved now, whose forms refused for want of
+    /// residence wait `residence_retry_max` service points at most between two tries.
+    pub(crate) fn new(count: u32, residence_retry_max: u32) -> Self {
         let places = NonZeroUsize::new(widen(count)).unwrap_or(NonZeroUsize::MIN);
         let free = BoundedQueue::new(places);
         for index in 0..count {
@@ -206,6 +210,7 @@ impl KeptParts {
             room: AtomicU32::new(0),
             residence: AtomicU32::new(0),
             residence_waiting: AtomicU32::new(0),
+            residence_retry_max,
             pools_empty: AtomicU64::new(0),
         }
     }
@@ -243,10 +248,12 @@ impl KeptParts {
             FormState::WantsRoom { seen } => self.room.load(Ordering::Acquire) != seen,
             FormState::WantsResidence { seen, refusals } => {
                 // At least 2^(k − 1) advances of the word since the refusal, k ≥ 1 the refusals
-                // in a row: tried again at the service points 1, 3, 7… after a first refusal.
+                // in a row: tried again at the service points 1, 3, 7… after a first refusal; never
+                // more than the cap, so that a form resident again is made soon.
                 let wait = 1_u32
                     .checked_shl(refusals.saturating_sub(1))
-                    .unwrap_or(u32::MAX);
+                    .unwrap_or(u32::MAX)
+                    .min(self.residence_retry_max);
                 self.residence.load(Ordering::Acquire).wrapping_sub(seen) >= wait
             }
             FormState::Asked { .. }
@@ -1146,6 +1153,39 @@ pub(crate) mod tests {
             device.serve_kept_forms();
         }
         assert_eq!(tried, [0, 1, 3, 7]);
+    }
+
+    /// The wait between two tries for want of residence stops doubling at its setting. Fault
+    /// this test is made to see: without the cap, the tries are 0, 1, 3, 7, then none to 12.
+    #[test]
+    fn the_wait_for_residence_stops_doubling_at_its_setting() {
+        let mut options = DeviceOptions::default();
+        options.tapes.kept.residence_retry_max_points = 2;
+        let device = device(&options);
+        let waiting = kept_fills(&device, whole(buffer(&device, 16), 16), 1);
+        let mut tried = Vec::new();
+        for point in 0..12 {
+            if waiting.ask_form(&device) {
+                tried.push(point);
+                refuse_asked(&device, &GpuError::NotResidentYet);
+            }
+            device.serve_kept_forms();
+        }
+        assert_eq!(tried, [0, 1, 3, 5, 7, 9, 11]);
+    }
+
+    #[test]
+    fn a_wait_for_residence_out_of_its_range_is_refused() {
+        let mut options = crate::settings::tape::TapeOptions::default();
+        assert_eq!(options.kept_residence_retry_max_points(), Ok(64));
+        options.kept.residence_retry_max_points = 0;
+        assert!(matches!(
+            options.kept_residence_retry_max_points(),
+            Err(GpuError::SettingOutOfRange {
+                key: crate::GpuKeptSettings::RESIDENCE_RETRY_MAX_POINTS_NAME,
+                ..
+            })
+        ));
     }
 
     /// Takes the form asked first, then refuses it by `error` as the service point does.

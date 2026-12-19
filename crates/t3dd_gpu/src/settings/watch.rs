@@ -280,9 +280,8 @@ pub struct GpuWaitSettings {
     pub max_ms: u32,
 
     /// The threads that wait at once for a service point, and, apart, those that wait for a
-    /// value of the card: the places of each box, reserved at the opening; past it a wait for
-    /// a service point returns `false` at once, and a wait for a value `gpu.table_full`, both
-    /// counted.
+    /// value of the card: the places of each box, reserved at the opening; past it a wait of
+    /// either is refused at once by `gpu.table_full`, counted.
     #[reflect(range(MAX_WAITERS_LOWEST..=MAX_WAITERS_HIGHEST), unit = "count(threads)")]
     #[setting(default = derived(max_waiters_rule, reads = [t3dd_command::settings::names::JOB_MAX_RUNNING]),
               origin = "reasoning: each background job of the commands may wait, plus the thread of a tool",

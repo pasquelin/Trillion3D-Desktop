@@ -649,6 +649,14 @@ impl ObjectBackend for MetalDevice {
         })
     }
 
+    fn upload_idle(&self) -> bool {
+        // No ring made: a switch opens at once.
+        self.upload
+            .load()
+            .as_deref()
+            .is_none_or(|ring| ring.ring.idle())
+    }
+
     fn switch_upload_ring(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError> {
         let held = self.objects().live(ring, "an upload ring")?;
         let Some(Native::Ring { ring, .. }) = held.as_deref() else {

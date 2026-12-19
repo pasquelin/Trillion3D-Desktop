@@ -490,6 +490,18 @@ impl UploadRing {
             .ok_or(BridgeError::OutOfBounds)
     }
 
+    /// Whether [`UploadRing::retire`] would retire the ring now: no region holds a live slice nor
+    /// is held by another call. A guess a slice taken meanwhile makes false, so `retire` alone
+    /// decides; asked before a new ring is made, it spares the making of one that could not
+    /// serve. One atomic read per region, nothing changed, no allocation.
+    pub fn idle(&self) -> bool {
+        self.regions.iter().all(|region| {
+            // `Relaxed`: `retire` reads the word again and orders what it changes.
+            let word = RegionWord(region.word.load(Ordering::Relaxed));
+            word.live() == 0 && word.state() != RegionState::Reopening
+        })
+    }
+
     /// Retires the ring once no slice of it lives (F12; `docs/design/gpu.md` amendment 21 line 3):
     /// each region passes, by one compare-and-swap, from open or closed with no live slice to a
     /// state that takes no slice and that `begin_region` does not open ([`RegionOutcome::NotYet`]);

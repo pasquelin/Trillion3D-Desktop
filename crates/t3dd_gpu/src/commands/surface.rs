@@ -168,6 +168,8 @@ mod set {
         pub(crate) lost: u64,
         /// Target times already passed when presented.
         pub(crate) past_target_times: u64,
+        /// Updates the display link deposited.
+        pub(crate) link_deposits: u64,
         /// Updates of the display link replaced.
         pub(crate) link_replaced: u64,
         /// Calls of the delegate off the main thread.
@@ -259,6 +261,7 @@ mod set {
             skipped_presents: counters.skipped_presents,
             lost: counters.lost,
             past_target_times: counters.past_target_times,
+            link_deposits: counters.link_deposits,
             link_replaced: counters.link_replaced,
             delegate_off_main: counters.delegate_off_main,
             replaced_images: counters.replaced_images,
@@ -408,6 +411,29 @@ mod tests {
             Some((2, 3)),
             "the images in service, then the bound of the cases"
         );
+    }
+
+    /// The list says the updates a display link deposited, as the realization counts them at the
+    /// last present, apart from those replaced. Faults this test is made to see: the count left
+    /// out of the words of the record, or read in the place of another.
+    #[test]
+    fn the_list_says_the_updates_the_link_deposited() {
+        use crate::retire::tests::{
+            LINK_DEPOSITS, LINK_REPLACED, SurfaceProbe, device_probing_surfaces,
+        };
+
+        let (device, _calls) =
+            device_probing_surfaces(SurfaceProbe::LinkCounted, &DeviceOptions::default());
+        let mut made = surface(&device);
+        let counted = || {
+            let line = device.surfaces.live().next().map(set::line_of);
+            line.map(|line| (line.link_deposits, line.link_replaced))
+        };
+        assert_eq!(counted(), Some((0, 0)), "nothing before a present");
+        let target = output(&device, 1);
+        let image = acquired(&mut made, &device);
+        presented(&mut made, &device, 1, target, image);
+        assert_eq!(counted(), Some((LINK_DEPOSITS, LINK_REPLACED)));
     }
 
     /// The code of the refusal of a command.

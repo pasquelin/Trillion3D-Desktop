@@ -399,12 +399,19 @@ impl Opened {
         }
     }
 
-    /// Where the form in place of the output `id` lives, to tell whether it changed; nothing
-    /// without one.
-    fn image_ptr(&self, id: RenderOutputId) -> Option<usize> {
-        self.graphs
-            .image(id)
-            .map(|image| Arc::as_ptr(&image).addr())
+    /// The form in place of the output `id`, held, to tell whether it changed by
+    /// `same_image`: held, its memory is never given to a new form; nothing without one.
+    fn image_held(&self, id: RenderOutputId) -> Option<Arc<OutputImage>> {
+        self.graphs.image(id)
+    }
+
+    /// Whether the form in place of the output `id` is `held`, the same object.
+    fn same_image(&self, id: RenderOutputId, held: Option<&Arc<OutputImage>>) -> bool {
+        match (self.graphs.image(id), held) {
+            (Some(now), Some(held)) => Arc::ptr_eq(&now, held),
+            (None, None) => true,
+            _ => false,
+        }
     }
 
     /// The capacity of the form in place of the output opened first; nothing without one.
@@ -615,7 +622,7 @@ fn arena_change_drops_the_kept_tapes_of_its_forms() {
     let large = opened.open("large");
     opened.deposit(1_000);
     assert_eq!(opened.serve(0).arenas, 1);
-    let before = opened.image_ptr(small);
+    let before = opened.image_held(small);
     opened.deposit_on(large, 4_000);
     let report = opened.serve(0);
     assert_eq!(report.arenas, 1, "the arena grows for the large output");
@@ -624,9 +631,8 @@ fn arena_change_drops_the_kept_tapes_of_its_forms() {
         report.rebound, 1,
         "the small output is bound again on the new arena"
     );
-    let after = opened.image_ptr(small);
-    assert_ne!(
-        before, after,
+    assert!(
+        !opened.same_image(small, before.as_ref()),
         "a new form, without the kept tapes of the old one"
     );
 }
@@ -1980,7 +1986,7 @@ fn a_cancelled_compilation_gives_back_its_work_and_keeps_the_form() {
     let id = opened.id;
     opened.deposit_and_compile();
     let _ = opened.graphs.take_ready_graph(id);
-    let before = opened.image_ptr(id);
+    let before = opened.image_held(id);
     let mut poster = FakePoster::default();
     opened.deposit(500);
     let _ = opened.post(0, &mut poster);
@@ -2002,7 +2008,7 @@ fn a_cancelled_compilation_gives_back_its_work_and_keeps_the_form() {
             .graphs
             .compile_ended(ticket, CompileEnd::Cancelled(work), &opened.compiler, 0);
     assert_eq!(report.compiled, 0);
-    assert_eq!(opened.image_ptr(id), before);
+    assert!(opened.same_image(id, before.as_ref()));
     assert!(opened.graphs.take_ready_graph(id).is_none());
     drop(poster);
     assert_eq!(Arc::strong_count(&footprints), 2, "the works let go");
@@ -2016,7 +2022,7 @@ fn a_cancel_by_command_keeps_the_form_until_a_new_demand() {
     let mut opened = Opened::new(8);
     let id = opened.id;
     opened.deposit_and_compile();
-    let before = opened.image_ptr(id);
+    let before = opened.image_held(id);
     let mut poster = FakePoster::default();
     opened.deposit(500);
     let _ = opened.post(0, &mut poster);
@@ -2029,7 +2035,7 @@ fn a_cancel_by_command_keeps_the_form_until_a_new_demand() {
         assert_eq!(opened.post(at, &mut poster).posted, 0, "service {at}");
     }
     assert_eq!(poster.asked, 1, "never posted again of itself");
-    assert_eq!(opened.image_ptr(id), before);
+    assert!(opened.same_image(id, before.as_ref()));
     opened.deposit(500);
     assert_eq!(opened.post(6, &mut poster).posted, 1, "a new demand");
 }
@@ -2044,7 +2050,7 @@ fn an_interrupted_compilation_keeps_the_form_and_waits_for_a_new_demand() {
     let mut opened = Opened::new(8);
     let id = opened.id;
     opened.deposit_and_compile();
-    let before = opened.image_ptr(id);
+    let before = opened.image_held(id);
     let mut poster = FakePoster::default();
     opened.deposit(500);
     let _ = opened.post(0, &mut poster);
@@ -2053,7 +2059,7 @@ fn an_interrupted_compilation_keeps_the_form_and_waits_for_a_new_demand() {
     for at in 1..=10 {
         assert_eq!(opened.post(at, &mut poster).posted, 0, "service {at}");
     }
-    assert_eq!(opened.image_ptr(id), before);
+    assert!(opened.same_image(id, before.as_ref()));
     // The same declarations deposited again: posted.
     opened.deposit(500);
     assert_eq!(opened.post(11, &mut poster).posted, 1);

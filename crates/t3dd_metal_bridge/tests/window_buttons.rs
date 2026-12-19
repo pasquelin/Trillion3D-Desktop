@@ -100,7 +100,9 @@ mod apple {
     use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 
     use super::fault_delay::FAULT_DELAY;
-    use super::main_thread_aids::{NO_SCREEN, refused, rerun, sees_no_screen};
+    use super::main_thread_aids::{
+        NO_SCREEN, a_child_ends_with_its_parent, refused, rerun, sees_no_screen,
+    };
     use super::main_thread_runner::outcome::Ran;
     use super::main_thread_runner::{self, Test};
 
@@ -191,7 +193,7 @@ mod apple {
 
     /// Every test of the binary; the two tests of allocation are those of the head held in full
     /// screen (run under `--ignored`, by the step `bridge-alloc`, without debug assertions).
-    const TESTS: [Test<Body>; 40] = [
+    const TESTS: [Test<Body>; 41] = [
         Test {
             name: "an_undeclared_default_of_the_system_is_refused",
             allocation: false,
@@ -201,6 +203,11 @@ mod apple {
             name: "skip_without_its_filter_is_refused",
             allocation: false,
             body: Body::Alone(skip_without_its_filter_is_refused),
+        },
+        Test {
+            name: "a_run_traced_ends_with_its_parent",
+            allocation: false,
+            body: Body::Alone(a_run_traced_ends_with_its_parent),
         },
         Test {
             name: "system_buttons_follow_the_row",
@@ -4096,6 +4103,13 @@ mod apple {
         Ok(None)
     }
 
+    /// The run traced ends with the process that launched it, killed alone included: without it, a
+    /// run stopped leaves its windows and its loop of events behind.
+    fn a_run_traced_ends_with_its_parent() -> Ran {
+        a_child_ends_with_its_parent()?;
+        Ok(None)
+    }
+
     /// `--skip` without its filter is refused: `libtest-mimic` ends the process, run here as a
     /// child, under `--list`, so that no test runs. Fails if the child takes it, or ends any other
     /// way.
@@ -4290,6 +4304,7 @@ mod apple {
 
 #[cfg(target_os = "macos")]
 fn main() -> std::process::ExitCode {
+    main_thread_aids::end_with_parent();
     apple::traced()
 }
 

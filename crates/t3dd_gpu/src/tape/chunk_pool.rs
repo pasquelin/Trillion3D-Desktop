@@ -61,10 +61,11 @@ impl Tapes {
     pub(crate) fn new(options: &TapeOptions, images_in_flight: u32) -> Result<Self, GpuError> {
         let sizes = options.sizes()?;
         let kept_tapes = options.kept_tapes()?;
+        let retry_max_points = options.kept_residence_retry_max_points()?;
         let kept_service_budget =
             Duration::from_micros(u64::from(options.kept_service_budget_us()?));
         Ok(Self {
-            pool: Arc::new(ChunkPool::new(&sizes, kept_tapes)),
+            pool: Arc::new(ChunkPool::new(&sizes, kept_tapes, retry_max_points)),
             push_words: sizes.push_words,
             retreat: Arc::new(KeptRetreat::new(kept_tapes, images_in_flight)),
             kept_service_budget,
@@ -106,8 +107,9 @@ pub(crate) struct ChunkPool {
 
 impl ChunkPool {
     /// The reservoir of `sizes`: every chunk of the first segment free, the queue and the
-    /// places of the growth reserved; and the table of `kept_tapes` parts of kept tapes.
-    pub(crate) fn new(sizes: &TapeSizes, kept_tapes: u32) -> Self {
+    /// places of the growth reserved; and the table of `kept_tapes` parts of kept tapes, whose
+    /// forms wait for residence `retry_max_points` service points at most between two tries.
+    pub(crate) fn new(sizes: &TapeSizes, kept_tapes: u32, retry_max_points: u32) -> Self {
         let bound = widen(sizes.chunks).saturating_mul(widen(sizes.growth_factor.max(1)));
         let free = BoundedQueue::new(NonZeroUsize::new(bound).unwrap_or(NonZeroUsize::MIN));
         for chunk in 0..sizes.chunks {
@@ -125,7 +127,7 @@ impl ChunkPool {
             refused: AtomicU64::new(0),
             refused_seen: AtomicU64::new(0),
             segments: AtomicU32::new(1),
-            kept: KeptParts::new(kept_tapes),
+            kept: KeptParts::new(kept_tapes, retry_max_points),
         }
     }
 
@@ -320,6 +322,7 @@ mod tests {
                 push_words: 32,
             },
             0,
+            1,
         )
     }
 

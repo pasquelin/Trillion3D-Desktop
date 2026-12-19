@@ -271,7 +271,8 @@ La couche offre :
             `autoresizesSubviews` à vrai (sa valeur par défaut) ; comme la frontière ne le
             garantit pas, `resize_layer` repose aussi le cadre de la vue fille à celui de la vue
             reçue, sur le fil principal, à chaque changement de taille (rien par image), avec
-            la taille en pixels de la couche (`drawableSize`) ;
+            la taille en pixels de la couche (`drawableSize`) ; le cadre, l'échelle et la taille
+            des images partent dans une seule transaction de Core Animation (`Host::fit`) ;
          4. l'ajouter par `addSubview(_:positioned:relativeTo:)` avec « en dessous » et sans vue
             de référence : elle passe **sous toutes les sous-vues déjà là** (« si l'autre vue
             est nulle, la vue est ajoutée en dessous de toutes ses nouvelles sœurs », fiche lue).

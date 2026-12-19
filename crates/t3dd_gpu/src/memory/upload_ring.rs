@@ -635,12 +635,15 @@ impl UploadRing {
             })
     }
 
-    /// Seals `region`: its image was submitted at `point` of the main queue; it opens again
-    /// once the GPU reached it.
+    /// Seals the image region `region`: its image was submitted at `point` of the main queue; it
+    /// opens again once the GPU reached it. Only a region open: a region its image did not open
+    /// keeps its seal before, as `seal_thrown` keeps it. By the thread that submits the image, or
+    /// the drainer of its deposit, the only ones that change an open region.
     ///
     /// # Errors
     ///
-    /// `gpu.usage_mismatch` for a point of another queue; `gpu.out_of_bounds`.
+    /// `gpu.usage_mismatch` for a point of another queue, or for a background region, which a
+    /// lease holds and its submission seals; `gpu.out_of_bounds`.
     pub fn seal(&self, region: u32, point: TimelinePoint) -> Result<(), GpuError> {
         if point.role != QueueRole::Main {
             return Err(GpuError::UsageMismatch {
@@ -648,12 +651,22 @@ impl UploadRing {
             });
         }
         let held = self.region(region)?;
-        // Relaxed: published by the release store of the state below.
+        if region >= self.images {
+            return Err(GpuError::UsageMismatch {
+                what: "a background region sealed as the region of an image",
+            });
+        }
+        // Acquire: the opening stored the state with release. An image region is never leased:
+        // its word is its state.
+        let open = u64::from(OPEN);
+        if held.state.load(Ordering::Acquire) != open {
+            return Ok(());
+        }
+        // Relaxed: published by the release store of the state below; no one else writes it
+        // while the region is open.
         held.after.store(point.value, Ordering::Relaxed);
         // Release: an opening that reads the seal (acquire) reads the value written above.
-        let word = held.state.load(Ordering::Acquire);
-        held.state
-            .store(with_state(word, SEALED), Ordering::Release);
+        held.state.store(u64::from(SEALED), Ordering::Release);
         Ok(())
     }
 
@@ -887,11 +900,12 @@ impl GpuDevice {
                         warn,
                         GPU_CHANNEL,
                         t3dd_base::joined_text!(
-                            "the upload ring did not grow to regions of {} bytes: under the critical threshold of the budget ({} bytes), regions of {} bytes at most hold, not above their {} bytes; an upload past a region stays refused (",
+                            "the upload ring did not grow to regions of {} bytes: {} bytes are left under the critical threshold of a budget of {} bytes, where regions of {} bytes at most hold, not above their {} bytes; an upload past a region stays refused (",
                             crate::model::error::codes::UPLOAD_FULL.as_str(),
                             ")"
                         ),
                         wanted,
+                        room,
                         self.memory_status().budget_bytes,
                         permitted,
                         current
@@ -1040,8 +1054,9 @@ impl GpuDevice {
 
     /// Changes the buffer of the ring to one of regions of `bytes`, once every background
     /// region is ready (none leased): they are taken out of their queue for the change, so
-    /// that none is leased under it. The realization switches once no slice of the current
-    /// buffer lives; then the old buffer leaves, the regions are never opened in the new one,
+    /// that none is leased under it. A slice of the current buffer alive, no buffer is made and the
+    /// change waits for the next service point. The realization switches once no slice of the
+    /// current buffer lives; then the old buffer leaves, the regions are never opened in the new one,
     /// their refusals forgotten, and the background regions open there. Not switched, the new
     /// buffer leaves and the regions are put back; a new buffer the realization did not make, or
     /// a switch it refused, is counted ([`UploadRing::switch_refused`]) and said in the journal
@@ -1071,6 +1086,11 @@ impl GpuDevice {
         if count < background {
             put_back(&taken_out[..count]);
             ring.switch_waiting.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        // Asked before the new buffer is made: a switch that cannot open would leave it unused.
+        if !backend.upload_idle() {
+            put_back(&taken_out[..count]);
             return false;
         }
         let desc = ring.buffer_desc(bytes);
@@ -1348,6 +1368,42 @@ mod tests {
             .map(|_| ())
     }
 
+    /// A seal takes only an image region its image opened: a background region is refused, its
+    /// word kept; an image region not open keeps its state. Fault seen failing: a seal that wrote
+    /// any region sealed, a lease of a background region overwritten.
+    #[test]
+    fn a_seal_takes_only_an_open_image_region() {
+        let device = device(&DeviceOptions::default());
+        let ring = device.upload_ring();
+        let point = TimelinePoint {
+            role: QueueRole::Main,
+            value: 1,
+        };
+        let word = |region: u32| {
+            ring.region(region)
+                .map(|held| held.state.load(Ordering::SeqCst))
+                .unwrap_or_else(|error| panic!("a region: {error}"))
+        };
+        let background = ring.images;
+        let before = word(background);
+        assert!(matches!(
+            ring.seal(background, point),
+            Err(GpuError::UsageMismatch { .. })
+        ));
+        assert_eq!(word(background), before, "its word kept");
+        assert_ne!(state_of(word(0)), OPEN, "not opened by an image");
+        let before = word(0);
+        assert_eq!(ring.seal(0, point), Ok(()));
+        assert_eq!(word(0), before, "a region not open keeps its state");
+        assert_eq!(
+            device.begin_upload_region(0),
+            Ok(RegionOutcome::Opened),
+            "opened by its image"
+        );
+        assert_eq!(ring.seal(0, point), Ok(()));
+        assert_eq!(state_of(word(0)), SEALED);
+    }
+
     #[test]
     fn a_dropped_lease_opens_again_at_the_next_service_point() {
         let device = device(&DeviceOptions::default());
@@ -1468,6 +1524,41 @@ mod tests {
         ));
         // B's submission sealed it: B spent too.
         assert!(upload_into(&device, &b).is_err());
+    }
+
+    /// A change of the ring under a live slice makes no buffer: the background regions are put
+    /// back, and the change comes at the next service point, the slice ended. Fault this test is
+    /// made to see: the buffer made first, then retired without having served.
+    #[test]
+    fn a_change_under_a_live_slice_makes_no_buffer() {
+        let device = device(&DeviceOptions::default());
+        device.serve_upload_ring(false);
+        let ring = device.upload_ring();
+        refuse_past(&device, ring.region_bytes().saturating_mul(2));
+        assert_eq!(device.begin_upload_region(0), Ok(RegionOutcome::Opened));
+        let point = TimelinePoint {
+            role: QueueRole::Main,
+            value: 1,
+        };
+        let mut served = None;
+        let taken = device.take_upload_chunk(0, 16, &mut |_| {
+            // Sealed under its slice: no image region is open, so the ring may change.
+            assert_eq!(ring.seal(0, point), Ok(()));
+            served = Some(device.serve_upload_ring(false));
+        });
+        assert!(taken.is_ok());
+        assert!(
+            served.is_some_and(|served| !served.leaving_waits),
+            "no buffer made, none to give back"
+        );
+        assert_eq!((ring.switched(), ring.switch_refused()), (0, 0));
+        assert_eq!(
+            ring.background_ready(),
+            ring.background_regions(),
+            "the regions put back"
+        );
+        device.serve_upload_ring(false);
+        assert_eq!(ring.switched(), 1, "changed once the slice ended");
     }
 
     /// Makes the ring of `device` want regions four times larger: a lease refused that much.
@@ -1607,7 +1698,7 @@ mod tests {
         let permitted = (room - 1) / regions / align * align;
         assert!(permitted > 0 && permitted < set);
         let said = format!(
-            "did not grow to regions of {wanted} bytes: under the critical threshold of the budget ({} bytes), regions of {permitted} bytes at most hold",
+            "did not grow to regions of {wanted} bytes: {room} bytes are left under the critical threshold of a budget of {} bytes, where regions of {permitted} bytes at most hold",
             BUDGET.load(Ordering::SeqCst)
         );
         assert_eq!(

@@ -342,6 +342,12 @@ pub trait ObjectBackend: Send + Sync {
     /// `gpu.out_of_bounds` for a region the ring has not.
     fn upload_taken(&self, region: u32) -> Result<u64, GpuError>;
 
+    /// Whether no slice of the current ring is alive: what [`Self::switch_upload_ring`] asks to
+    /// open, read before the layer makes the new buffer, so that none is made that could not
+    /// serve. The switch alone decides: a slice taken meanwhile still makes it say `NotYet`. At
+    /// the service point: one atomic load per region, nothing changed.
+    fn upload_idle(&self) -> bool;
+
     /// Takes its slices from `ring` from now on: a buffer the layer just made by `create`,
     /// with the mark of the upload ring, of the regions times the bytes of a region. `Opened`:
     /// every region of `ring` is closed and never submitted (each opens by

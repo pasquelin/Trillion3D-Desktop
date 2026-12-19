@@ -20,7 +20,6 @@
 //! dropped on another thread than the watcher's, it cuts through it, and lets it go after the
 //! end of the watcher.
 
-use core::iter;
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 use core::time::Duration;
@@ -29,7 +28,7 @@ use std::thread::{self, Thread};
 use std::time::Instant;
 
 use t3dd_base::NanoDuration;
-use t3dd_collections::BoundedQueue;
+use t3dd_collections::{AtomicBitSet, BoundedQueue, WORD_BITS, WordOnes};
 use t3dd_frame::conductor::WakeHandle;
 use t3dd_module::ServiceRequester;
 use t3dd_tasks::{
@@ -70,16 +69,6 @@ pub struct ReserveCount {
 /// Fixed (format): the name of the thread that watches a device, `t3dd-gpu-watch-<n>`.
 const WATCH_THREAD: &str = "t3dd-gpu-watch";
 
-/// Fixed (structure): the yields a wait of a service point gives an end that empties the box
-/// before it sleeps: an emptying takes a few wakes, done within a few slices of the scheduler
-/// unless the thread of the end is put aside, and then yielding without end only burns a core.
-const SETTLE_YIELDS: u32 = 16;
-
-/// Fixed (structure): one sleep of a wait of a service point while an end put aside empties
-/// the box, bounded by the deadline of the wait: short beside a wake of the scheduler, so that
-/// the wait sees the emptying done soon after, long enough not to burn a core.
-const SETTLE_SLEEP: Duration = Duration::from_micros(100);
-
 /// The delay a setting of milliseconds held in `millis` says now.
 fn delay_of(millis: &AtomicU32) -> NanoDuration {
     // Relaxed: a value of a setting, read once per wait.
@@ -100,6 +89,41 @@ struct ValueWaiter {
     thread: Thread,
 }
 
+/// The place of a wait for a service point in the box, given back as it falls: a wait that ends,
+/// at its deadline as after a service point, leaves nothing behind.
+struct ServicePlace<'w> {
+    tools: &'w ToolWaits,
+    /// Its rank in the box.
+    place: u32,
+    /// The cell of its thread.
+    thread: &'w BoundedQueue<Thread>,
+}
+
+impl ServicePlace<'_> {
+    /// Puts the thread of the caller in its cell, unless it is there still: taken out by an end,
+    /// it comes back, and never holds a second place. Then raises its bit, which an end looks at
+    /// before the cell: raised at each entry, since an end lowers it before it takes the thread
+    /// out, and wakes the thread it takes, which enters again.
+    fn enter(&self) {
+        let _ = self.thread.push(thread::current());
+        self.tools
+            .services_in
+            .raise(widen(self.place), Ordering::SeqCst);
+    }
+}
+
+impl Drop for ServicePlace<'_> {
+    fn drop(&mut self) {
+        // The thread out before the place is free: the next wait finds its cell empty.
+        self.tools
+            .services_in
+            .lower(widen(self.place), Ordering::SeqCst);
+        drop(self.thread.pop());
+        // The queue holds every place: none is refused.
+        let _ = self.tools.services_free.push(self.place);
+    }
+}
+
 /// The waits of the tools, apart from the arms of the image: a box of the waits for a value of
 /// the card and a box of the waits for a service point, each of `gpu.wait.max_waiters` places,
 /// reserved at the opening; the arms of the image never take a place of either.
@@ -115,12 +139,14 @@ struct ToolWaits {
     values_refused: AtomicU64,
     /// The service points ended since the opening.
     service_points: AtomicU64,
-    /// The threads that wait for the end of a service point.
-    services: BoundedQueue<Thread>,
-    /// The emptyings of `services` begun by the ends of the service points.
-    emptyings_begun: AtomicU64,
-    /// The emptyings of `services` done: behind `emptyings_begun` while an end empties it.
-    emptyings_done: AtomicU64,
+    /// The threads that wait for the end of a service point: a cell per place, which holds the
+    /// thread of the wait that has the place, until an end takes it out.
+    services: Box<[BoundedQueue<Thread>]>,
+    /// The places of `services` whose cell holds a thread, a bit each: an end reads a word per 64
+    /// places, and only the cells of the waits.
+    services_in: AtomicBitSet,
+    /// The ranks of the places of `services` no wait has.
+    services_free: BoundedQueue<u32>,
     /// The waits for a service point refused because the box was full.
     services_refused: AtomicU64,
     /// `gpu.wait.max_ms`: the longest delay of a wait.
@@ -136,13 +162,6 @@ struct ToolWaits {
     /// For the tests: the end of a service point stopped there.
     #[cfg(test)]
     held_before_wakes: AtomicBool,
-    /// For the tests: the end of a service point, the threads in the box counted, stops before
-    /// it takes them out while this is set.
-    #[cfg(test)]
-    hold_in_wakes: AtomicBool,
-    /// For the tests: the end of a service point stopped there.
-    #[cfg(test)]
-    held_in_wakes: AtomicBool,
 }
 
 impl ToolWaits {
@@ -151,34 +170,15 @@ impl ToolWaits {
         delay_of(&self.max_ms)
     }
 
-    /// The emptyings of the box of the service waits done, read when none is in progress: it
-    /// lets an end that empties the box now finish first, a loop of a few wakes. Read before a
-    /// thread goes into the box, then again after it, it differs once an end took it out.
-    /// `None` at `until`, the emptying not done: the wait ends at its deadline as at any other.
-    /// A few yields first, then sleeps of `SETTLE_SLEEP` at most, so that an end put aside by
-    /// the scheduler between its two counts never keeps a wait turning past its deadline. A
-    /// sleep may take a wake an end left to the thread: the wait reads the counts again after
-    /// this read, before it sleeps, so that no wake is lost.
-    fn emptyings_settled(&self, until: Instant) -> Option<u64> {
-        let mut yields = 0;
-        loop {
-            // SeqCst, the done read before the begun: equal, no emptying begun after the one this
-            // count ends, so a thread put into the box after this read is taken out only by an
-            // emptying that raises the count again, after it took the thread.
-            let done = self.emptyings_done.load(Ordering::SeqCst);
-            if self.emptyings_begun.load(Ordering::SeqCst) == done {
-                return Some(done);
-            }
-            let left = until
-                .checked_duration_since(Instant::now())
-                .filter(|left| !left.is_zero())?;
-            if yields < SETTLE_YIELDS {
-                yields += 1;
-                thread::yield_now();
-            } else {
-                thread::park_timeout(left.min(SETTLE_SLEEP));
-            }
-        }
+    /// A place of the box of the waits for a service point; `None` when every one is held.
+    fn take_service_place(&self) -> Option<ServicePlace<'_>> {
+        let place = self.services_free.pop()?;
+        let thread = self.services.get(widen(place))?;
+        Some(ServicePlace {
+            tools: self,
+            place,
+            thread,
+        })
     }
 
     /// Wakes the thread of a wait for a value the watcher let go, and gives its place back.
@@ -609,6 +609,11 @@ impl DeviceWatch {
                 .collect::<Box<[AtomicU64]>>()
         };
         let places = NonZeroUsize::new(widen(waiters.get())).unwrap_or(NonZeroUsize::MIN);
+        let services_free = BoundedQueue::new(places);
+        for place in 0..waiters.get() {
+            // The queue holds every place: none is refused.
+            let _ = services_free.push(place);
+        }
         Self {
             #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
             withheld: core::sync::atomic::AtomicBool::new(false),
@@ -625,9 +630,11 @@ impl DeviceWatch {
                     values: BoundedQueue::new(places),
                     values_refused: AtomicU64::new(0),
                     service_points: AtomicU64::new(0),
-                    services: BoundedQueue::new(places),
-                    emptyings_begun: AtomicU64::new(0),
-                    emptyings_done: AtomicU64::new(0),
+                    services: (0..waiters.get())
+                        .map(|_| BoundedQueue::new(NonZeroUsize::MIN))
+                        .collect(),
+                    services_in: AtomicBitSet::with_capacity(places.get()),
+                    services_free,
                     services_refused: AtomicU64::new(0),
                     max_ms: AtomicU32::new(wait_max_ms),
                     #[cfg(test)]
@@ -636,10 +643,6 @@ impl DeviceWatch {
                     hold_before_wakes: AtomicBool::new(false),
                     #[cfg(test)]
                     held_before_wakes: AtomicBool::new(false),
-                    #[cfg(test)]
-                    hold_in_wakes: AtomicBool::new(false),
-                    #[cfg(test)]
-                    held_in_wakes: AtomicBool::new(false),
                 },
                 hang_ms: AtomicU32::new(hang_ms),
                 stall_ms: AtomicU32::new(u32::MAX),
@@ -1061,7 +1064,8 @@ impl GpuDevice {
     /// service point calls when requests wait only for the card, so that the next service point
     /// comes when the card moves, and never in a loop before. Each value armed wakes the
     /// watcher as `arm_submitted` does. Returns whether a value was armed: none when the card
-    /// reached every value submitted. Off the frame.
+    /// reached every value submitted. Off the frame, but in the rare case `arm_or_ask_service`
+    /// says.
     pub(crate) fn arm_service_on_submitted(&self) -> bool {
         let shared = &self.watch.shared;
         let mut armed = false;
@@ -1081,7 +1085,8 @@ impl GpuDevice {
 
     /// Arms the service on the values submitted, or asks it at once when the card reached every
     /// one: what a path calls whose request waits for the card and may find nothing in flight
-    /// to wait for. Off the frame.
+    /// to wait for. Off the frame, but in one rare case: a list of the image thrown away while a
+    /// ring of reading back given back waits (`serve_after_list`).
     pub(crate) fn arm_or_ask_service(&self) {
         if !self.arm_service_on_submitted() {
             self.objects.ask_service();
@@ -1165,18 +1170,16 @@ impl GpuDevice {
     /// point, at most `timeout`: for a tool only. `true` once a service point ended since the
     /// call, `false` at the deadline, which is not a failure, and nothing else. No lock, no
     /// allocation; nothing on the path of an image: the service point alone touches the box.
-    /// A thread taken out of the box with no service point ended since the call, by the end
-    /// whose count it read at the call, goes back into it before its deadline, and only then:
-    /// only a thread in the box is woken by the next end, and a wait takes one place. The box
-    /// full then, the wait looks at the count again at least every `gpu.watch.hang_ms`, and
-    /// tries again to take a place.
+    /// The wait has one place of the box from its start to its end, at its deadline too, and
+    /// gives it back then. A thread taken out of the box with no service point ended since the
+    /// call, by the end whose count it read at the call, goes back into its own place.
     ///
     /// # Errors
     ///
     /// `gpu.wait_in_frame` on a thread of the image or the conductor's, before anything else;
     /// `gpu.out_of_bounds` for a delay longer than `gpu.wait.max_ms`, nothing waited for;
-    /// `gpu.table_full` at once, counted, naming `gpu.wait.max_waiters`, when the box of the
-    /// threads that wait is full.
+    /// `gpu.table_full` at once, counted, naming `gpu.wait.max_waiters`, when that many waits
+    /// hold the places of the box.
     pub fn wait_service_point(&self, timeout: NanoDuration) -> Result<bool, GpuError> {
         if let Some(thread) = wait_refused_thread() {
             return Err(GpuError::WaitInFrame { thread });
@@ -1186,12 +1189,7 @@ impl GpuDevice {
         let tools = &shared.tools;
         let start = tools.service_points.load(Ordering::SeqCst);
         self.objects.ask_service();
-        // The emptyings done before the thread last went into the box. At the deadline before
-        // that, no place taken.
-        let Some(mut put) = tools.emptyings_settled(until) else {
-            return Ok(false);
-        };
-        if tools.services.push(thread::current()).is_err() {
+        let Some(place) = tools.take_service_place() else {
             // Relaxed: a count read by the tests and the commands.
             tools.services_refused.fetch_add(1, Ordering::Relaxed);
             return Err(GpuError::TableFull {
@@ -1199,47 +1197,24 @@ impl GpuDevice {
                 capacity: tools.places,
                 setting: crate::GpuWaitSettings::MAX_WAITERS_NAME,
             });
-        }
-        // SeqCst: the end of a service point raises the count before it empties the box.
-        fence(Ordering::SeqCst);
-        let mut in_box = true;
+        };
         loop {
+            place.enter();
+            // SeqCst: the thread in the box before the count is read; the end of a service point
+            // raises the count before it looks in the box. One of the two sees the other.
+            fence(Ordering::SeqCst);
             if tools.service_points.load(Ordering::SeqCst) != start {
                 return Ok(true);
             }
-            // At the deadline during an emptying, as at any deadline: no place taken again.
-            let Some(emptied) = tools.emptyings_settled(until) else {
-                return Ok(false);
-            };
-            // The deadline before a place is taken again: a wait that ends leaves no second one.
             let Some(left) = until
                 .checked_duration_since(Instant::now())
                 .filter(|left| !left.is_zero())
             else {
                 return Ok(false);
             };
-            if in_box && emptied == put {
-                // In the box still: a wake without cause, one an end left to the thread before
-                // the call, or none at all, keeps its place. Only a thread in the box is woken.
-                thread::park_timeout(left);
-                continue;
-            }
-            // Out of the box: taken out by the end whose count it read at the call, or refused a
-            // place before, never counted as a refusal. A rare emptying that ended as the thread
-            // went in without taking it leaves it twice in the box: a second place, held until
-            // the next end, which may refuse another wait while the box is nearly full, and a
-            // second wake, which rereads the count of a wait gone. One such double per wait at
-            // most, never cumulated: the service points of a device run one at a time, so only
-            // the end counted at the call can empty the box without a count the wait sees; any
-            // later emptying follows a new end, and the wait returns.
-            put = emptied;
-            in_box = tools.services.push(thread::current()).is_ok();
-            // SeqCst: the thread in the box before the count is read again, as above.
-            fence(Ordering::SeqCst);
-            if !in_box {
-                // Out of the box, no end wakes the wait.
-                thread::park_timeout(shared.sleep_slice(left, false));
-            }
+            // A wake without a service point ended, by the end counted at the call, by one an end
+            // left to the thread before, or by none: the thread goes back in if it was taken out.
+            thread::park_timeout(left);
         }
     }
 
@@ -1274,8 +1249,8 @@ impl GpuDevice {
     }
 
     /// The end of a service point: raises the count of the service points, then wakes each
-    /// thread it finds in the box; a thread put in as it empties it waits for the next end. At
-    /// the service point only, off the image.
+    /// thread it finds in the box: one pass over the bits of its places, a word per 64, none when
+    /// no tool waits. At the service point only, off the image.
     pub(crate) fn end_service_point(&self) {
         let tools = &self.watch.shared.tools;
         #[cfg(test)]
@@ -1287,17 +1262,20 @@ impl GpuDevice {
         fence(Ordering::SeqCst);
         #[cfg(test)]
         hold_while(&tools.hold_before_wakes, &tools.held_before_wakes);
-        // SeqCst: begun before any thread is taken out, done after the last, so that a thread
-        // taken out reads them apart, then the done raised, before it goes back into the box.
-        tools.emptyings_begun.fetch_add(1, Ordering::SeqCst);
-        // At most the threads found, so that the emptying ends: a thread woken may go back.
-        let found = tools.services.len();
-        #[cfg(test)]
-        hold_while(&tools.hold_in_wakes, &tools.held_in_wakes);
-        for thread in iter::from_fn(|| tools.services.pop()).take(found) {
-            thread.unpark();
+        // Every place free: no tool waits, the cells are not looked at.
+        if tools.services_free.is_full() {
+            return;
         }
-        tools.emptyings_done.fetch_add(1, Ordering::SeqCst);
+        for (at, word) in tools.services_in.words().iter().enumerate() {
+            // SeqCst: the bits lowered before the threads are taken out, so that a thread that
+            // enters meanwhile raises its bit for the next end, or is taken and woken here.
+            let waiting = word.take(Ordering::SeqCst);
+            for place in WordOnes::new(waiting, at * WORD_BITS) {
+                if let Some(thread) = tools.services.get(place).and_then(BoundedQueue::pop) {
+                    thread.unpark();
+                }
+            }
+        }
     }
 
     /// For the tests: the growths of the reservoir of chunks the last end of a service point
@@ -1970,6 +1948,15 @@ pub(crate) mod tests {
         (holding, end)
     }
 
+    /// The threads in the box of the waits for a service point.
+    fn threads_in_box(tools: &ToolWaits) -> usize {
+        tools
+            .services
+            .iter()
+            .filter(|thread| !thread.is_empty())
+            .count()
+    }
+
     /// A thread asleep until its wake handle is woken.
     struct Sleeper {
         /// Raised once the thread is woken.
@@ -2440,7 +2427,7 @@ pub(crate) mod tests {
         let tool = timed_on_own_thread(&device, move |device| {
             device.wait_service_point(TEST_DEVICE_WAIT)
         });
-        let services = || !device.watch.shared.tools.services.is_empty();
+        let services = || threads_in_box(&device.watch.shared.tools) != 0;
         assert!(until(services), "the wait is in the box");
         device.end_service_point();
         let (result, took) = tool.join()?;
@@ -2482,14 +2469,14 @@ pub(crate) mod tests {
             device.wait_service_point(TEST_DEVICE_WAIT)
         });
         assert!(
-            until(|| !tools.services.is_empty()),
+            until(|| threads_in_box(tools) != 0),
             "the wait is in the box"
         );
         drop(holding);
         // The end emptied the box: a thread in it now went back after its wake.
         first.join()?;
         assert!(
-            until(|| !tools.services.is_empty()),
+            until(|| threads_in_box(tools) != 0),
             "the wait woken by the end it counted goes back into the box"
         );
         device.end_service_point();
@@ -2502,67 +2489,81 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    /// A wait that ends at its deadline leaves its one place in the box, never a second: no end
-    /// took it out. So does a wait woken at once by the wake an end left to the thread before the
-    /// call. Fault seen failing: the thread put back into the box at each wake with no service
-    /// point ended, two places for one wait, three with the wake left.
+    /// A wait holds one place and one thread in the box however many times it goes back into it,
+    /// and an end looks only at the cells of the waits: it takes out the thread of the wait once,
+    /// and leaves a cell whose bit is down alone. Faults this test is made to see: a place taken
+    /// at each entry; an end that looks at every cell of the box.
     #[test]
-    fn a_tool_wait_takes_one_place_of_the_box() {
+    fn a_wait_that_goes_back_holds_one_place_and_an_end_takes_it_once() {
         let device = device(&DeviceOptions::default());
         let tools = &device.watch.shared.tools;
-        assert_eq!(
-            device.wait_service_point(NanoDuration::from_duration(SHORT)),
-            Ok(false)
-        );
-        assert_eq!(tools.services.len(), 1, "one place at the deadline");
-        // The end empties the box and wakes this thread, which no longer waits: the wake stays.
-        device.end_service_point();
-        assert!(tools.services.is_empty());
-        assert_eq!(
-            device.wait_service_point(NanoDuration::from_duration(SHORT)),
-            Ok(false)
-        );
-        assert_eq!(tools.services.len(), 1, "one place after a wake left");
-    }
-
-    /// An end of a service point takes out of the box no more threads than it found there as it
-    /// began: a thread put into the box as it empties it waits for the next end. Fault seen
-    /// failing: the end empties the box until it finds it empty, and takes them all.
-    #[test]
-    fn an_end_takes_out_only_the_threads_it_found() -> Outcome {
-        let device = Arc::new(device(&DeviceOptions::default()));
-        let tools = &device.watch.shared.tools;
-        let (holding, end) = end_held(
-            &device,
-            &tools.hold_in_wakes,
-            &tools.held_in_wakes,
-            "the end stops with an empty box found",
-        );
-        for _ in 0..2 {
-            assert!(tools.services.push(thread::current()).is_ok());
+        let place = tools
+            .take_service_place()
+            .unwrap_or_else(|| panic!("a place of an empty box"));
+        for _ in 0..3 {
+            place.enter();
+            assert_eq!(threads_in_box(tools), 1, "one thread for one wait");
         }
-        drop(holding);
-        end.join()?;
         assert_eq!(
-            tools.services.len(),
-            2,
-            "the threads put in wait for the next end"
+            tools.services_free.len() + 1,
+            widen(tools.places),
+            "one place for one wait"
         );
-        Ok(())
+        // A cell of no wait: its bit down, no end reads it.
+        let other = tools
+            .services
+            .iter()
+            .find(|cell| cell.is_empty())
+            .unwrap_or_else(|| panic!("a second place"));
+        assert!(other.push(thread::current()).is_ok());
+        device.end_service_point();
+        assert_eq!(threads_in_box(tools), 1, "the thread of the wait taken out");
+        assert!(!other.is_empty(), "the cell of no wait not looked at");
+        place.enter();
+        assert_eq!(
+            threads_in_box(tools),
+            2,
+            "the wait goes back into its place"
+        );
+        drop(place);
+        assert_eq!(threads_in_box(tools), 1, "nothing of the wait stays");
+        drop(other.pop());
+        assert!(tools.services_free.is_full());
     }
 
-    /// A wait of a service point that finds an end emptying the box, held there past the
-    /// deadline of the wait, returns `false` at its deadline without a place in the box. Fault
-    /// seen failing: the wait turns until the emptying is done, past its deadline.
+    /// Waits that end at their deadline one after the other, no service point between them, each
+    /// give their place back: a box of one place refuses none. So does a wait woken at once by the
+    /// wake an end left to the thread. Fault this test is made to see: the thread left in the box
+    /// until the next end, the second wait refused `gpu.table_full`.
+    #[test]
+    fn a_tool_wait_gives_its_place_back_at_its_deadline() {
+        let device = device_of_one_waiter();
+        let tools = &device.watch.shared.tools;
+        for left_a_wake in [false, false, true] {
+            if left_a_wake {
+                thread::current().unpark();
+            }
+            assert_eq!(
+                device.wait_service_point(NanoDuration::from_duration(SHORT)),
+                Ok(false)
+            );
+            assert_eq!(threads_in_box(tools), 0, "no thread left in the box");
+            assert!(tools.services_free.is_full(), "the place given back");
+        }
+        assert_eq!(device.service_waits_refused(), 0);
+    }
+
+    /// A wait of a service point called as an end is held before it empties the box, past the
+    /// deadline of the wait, returns `false` at its deadline and gives its place back.
     #[test]
     fn a_tool_wait_ends_at_its_deadline_during_an_emptying() -> Outcome {
         let device = Arc::new(device(&DeviceOptions::default()));
         let tools = &device.watch.shared.tools;
         let (holding, end) = end_held(
             &device,
-            &tools.hold_in_wakes,
-            &tools.held_in_wakes,
-            "the end stops as it empties the box",
+            &tools.hold_before_wakes,
+            &tools.held_before_wakes,
+            "the end stops before it empties the box",
         );
         let tool = timed_on_own_thread(&device, |device| {
             device.wait_service_point(NanoDuration::from_duration(SHORT))
@@ -2574,7 +2575,7 @@ pub(crate) mod tests {
         let (result, took) = tool.join()?;
         assert_eq!(result, Ok(false));
         assert!(took >= SHORT, "{took:?} before its deadline");
-        assert!(tools.services.is_empty(), "no place taken at the deadline");
+        assert_eq!(threads_in_box(tools), 0, "no place kept at the deadline");
         drop(holding);
         end.join()?;
         Ok(())
@@ -2587,7 +2588,7 @@ pub(crate) mod tests {
         let tool = on_own_thread(&device, |device| {
             device.wait_service_point(TEST_DEVICE_WAIT)
         });
-        assert!(until(|| !device.watch.shared.tools.services.is_empty()));
+        assert!(until(|| threads_in_box(&device.watch.shared.tools) != 0));
         let start = Instant::now();
         let refused = refusal(device.wait_service_point(TEST_DEVICE_WAIT));
         assert!(

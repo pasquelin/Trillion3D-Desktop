@@ -737,6 +737,7 @@ setting gpu.heap.dedicated_min_permille
 setting gpu.images_in_flight_capacity
 setting gpu.indirect.max_level
 setting gpu.kept.max_tapes
+setting gpu.kept.residence_retry_max_points
 setting gpu.kept.service_budget_us
 setting gpu.memory.critical_permille
 setting gpu.memory.list_limit

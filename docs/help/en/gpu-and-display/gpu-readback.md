@@ -170,7 +170,7 @@ refused (`gpu.invalid_description`) before anything is made. The texture needs t
 | `gpu.read.max_bytes` | 64 MiB | the most bytes one read takes (from 4 KiB to 4 GiB); a read past it is refused, never cut; it takes effect at once |
 | `gpu.wait.max_ms` | 10 000 ms | the longest delay `gpu.queue.wait` takes; for a read or an export, the longest all its waits last together, counted from the start of its job: past it, it answers `gpu.wait_timed_out` |
 | `gpu.readback.max_rings` | 64 | the rings of reading back a device holds at once; each read takes one for its time, and gives it back |
-| `gpu.wait.max_waiters` | `job.max_running` + 1 | how many threads may sleep on a value of the card at once; past it, a wait is refused at once |
+| `gpu.wait.max_waiters` | `job.max_running` + 1 | how many threads may sleep at once on a value of the card, and, counted apart, how many may wait for a service point of the module; past it, a wait of that sort is refused at once (`gpu.table_full`) |
 
 The reference of every setting, with its range and when it takes effect, is generated from the
 registry: see [Settings](../settings/settings.md).

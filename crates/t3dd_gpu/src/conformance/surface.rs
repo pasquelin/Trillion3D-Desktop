@@ -16,7 +16,6 @@ use crate::memory::kinds::{TextureFormat, TextureUsage};
 use crate::model::error::GpuError;
 use crate::model::handles::TextureId;
 use crate::queue::QueueRole;
-use crate::retire::widen;
 use crate::surface::{GpuSurface, SurfaceImage};
 use crate::tape::format::{CHANNELS, EXTENT_AXES};
 
@@ -103,17 +102,32 @@ fn times_up_to(times: &[PresentedTime], frame: u64) -> bool {
             .all(|(seen, wanted)| seen == wanted)
 }
 
+/// Whether `surface` says one time per present of the numbers `1..=frame`, each at its number,
+/// before the deadline of the case. The reading starts again until then: the system of a chain
+/// gives a time when it has it, not at a turn the contract names.
+fn says_its_times(stage: &Stage<'_>, surface: &mut GpuSurface, frame: u64) -> bool {
+    loop {
+        // The start of a turn: the times come since the last one read.
+        let _ = surface.link_update();
+        if times_up_to(surface.presented_times(), frame) {
+            return true;
+        }
+        if Instant::now() >= stage.deadline {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+}
+
 /// Acquires and presents a cleared output `PRESENTS` times: each ticket at its number, and one
-/// time per present, at that number, read at the start of the next turn (and after the last).
+/// time per present, at that number, read before the next present (and after the last).
 pub(super) fn presents_with_its_times(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     let target = output(stage, [SIDE, SIDE], FORMAT, TextureUsage::COPY_SOURCE)?;
     let mut surface = surface(stage, &desc(stage))?;
     let mut outcome = Vec::new();
     for frame in 1..=PRESENTS {
-        // The start of a turn: the times of the presents before it read.
-        let _ = surface.link_update();
         if frame > 1 {
-            outcome.push(u8::from(times_up_to(surface.presented_times(), frame - 1)));
+            outcome.push(u8::from(says_its_times(stage, &mut surface, frame - 1)));
         }
         let image = acquired(stage, &mut surface)?;
         let ticket = surface
@@ -122,29 +136,27 @@ pub(super) fn presents_with_its_times(stage: &mut Stage<'_>) -> Result<CaseOutco
         outcome.push(u8::from(ticket.frame == FrameIndex(frame)));
         stage.reach(QueueRole::Main, ticket.point.value)?;
     }
-    let _ = surface.link_update();
-    outcome.push(u8::from(times_up_to(surface.presented_times(), PRESENTS)));
+    outcome.push(u8::from(says_its_times(stage, &mut surface, PRESENTS)));
     Ok(seen(&outcome))
 }
 
-/// An image let go without a present: the next acquisition gives the same case; the takes
-/// never grow, every case of the chain acquired once each.
+/// An image let go without a present: the next acquisition gives the same case, and the takes
+/// never grow: let go once more than the chain has cases, each acquisition still gives it. Never
+/// two images held at once: an API may refuse more than the images its chain leaves to the
+/// application (Vulkan: those past `minImageCount`), and `case_bound` is there a bound, not a count.
 pub(super) fn image_let_go_comes_back(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFailure> {
     let mut surface = surface(stage, &desc(stage))?;
     let image = acquired(stage, &mut surface)?;
     let first = image.case();
     drop(image);
-    let again = acquired(stage, &mut surface)?;
-    let mut taken = vec![again];
-    let cases = widen(surface.case_bound());
-    while taken.len() < cases {
+    let mut same = true;
+    let mut none_lost = true;
+    for _ in 0..=surface.case_bound() {
         match surface.acquire(stage.device, NanoDuration(0)) {
-            Ok(Some(image)) => taken.push(image),
-            _ => break,
+            Ok(Some(image)) => same &= image.case() == first,
+            _ => none_lost = false,
         }
     }
-    let same = taken.first().map(SurfaceImage::case) == Some(first);
-    let none_lost = taken.len() == cases;
     Ok(seen(&[u8::from(same), u8::from(none_lost)]))
 }
 
@@ -293,6 +305,38 @@ mod tests {
         sees(ConformanceCase::SurfaceImageLetGoComesBack, &[HELD, HELD]);
     }
 
+    /// On the reference, whose chain leaves every image to the application: an image let go, then
+    /// every case of the chain held at once, each once, and none after them.
+    #[test]
+    fn every_case_of_the_chain_is_held_at_once_after_an_image_let_go() {
+        let device = device(&DeviceOptions::default());
+        let mut surface = crate::surface::tests::surface(&device);
+        let mut take = || surface.acquire(&device, NanoDuration(0)).ok().flatten();
+        drop(take());
+        let held: Vec<SurfaceImage> = core::iter::from_fn(&mut take).take(16).collect();
+        let mut cases: Vec<u32> = held.iter().map(SurfaceImage::case).collect();
+        cases.sort_unstable();
+        let every: Vec<u32> = (0..surface.case_bound()).collect();
+        assert_eq!(cases, every, "every case once");
+    }
+
+    /// On the reference, a time is said at the first turn after its submission, with no other
+    /// reading: what the case of the suite does not ask of every realization.
+    #[test]
+    fn the_reference_says_a_time_at_the_first_turn_after_its_present() {
+        use crate::surface::tests::{acquired, output, presented, surface};
+
+        let device = device(&DeviceOptions::default());
+        let mut made = surface(&device);
+        for frame in 1..=PRESENTS {
+            let target = output(&device, 1);
+            let image = acquired(&mut made, &device);
+            presented(&mut made, &device, frame, target, image);
+            let _ = made.link_update();
+            assert!(times_up_to(made.presented_times(), frame), "at {frame}");
+        }
+    }
+
     #[test]
     fn an_image_of_a_chain_passed_is_refused() {
         let stale = byte_of(GpuError::StaleHandle { object: "image" });
@@ -336,5 +380,27 @@ mod tests {
             ),
             seen(&[HELD, 0]),
         );
+    }
+
+    /// A realization that leaves one image at a time to the application, and says a time a turn
+    /// later than the reference, holds the contract: the two cases pass on it as on the
+    /// reference. Faults seen failing: every case of the chain asked at once; a time asked at the
+    /// first turn after its present.
+    #[test]
+    fn a_chain_that_spares_its_images_and_its_times_passes() {
+        let (device, _calls) =
+            device_probing_surfaces(SurfaceProbe::Sparing, &DeviceOptions::default());
+        for case in [
+            ConformanceCase::SurfaceImageLetGoComesBack,
+            ConformanceCase::SurfacePresentsWithItsTimes,
+        ] {
+            let reference = play(
+                &self::device(&DeviceOptions::default()),
+                case,
+                TEST_DEVICE_WAIT_LIMIT,
+            );
+            let spared = play(&device, case, TEST_DEVICE_WAIT_LIMIT);
+            assert_eq!(spared, reference, "{}", case.name());
+        }
     }
 }

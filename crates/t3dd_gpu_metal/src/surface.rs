@@ -612,6 +612,7 @@ impl SurfaceBackend for MetalSurface {
             expired_acquisitions: counts.acquire_expired,
             last_acquire_wait: NanoDuration(counts.last_acquire_wait_ns),
             past_target_times: counts.past_times,
+            link_deposits: counts.link_deposits,
             link_replaced: counts.link_replaced,
             delegate_off_main: counts.delegate_off_main,
             replaced_images: counts.skipped,

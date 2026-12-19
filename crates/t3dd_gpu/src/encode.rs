@@ -1326,6 +1326,7 @@ impl ImageWork {
         if let Err(error) = device.backend_ref().discard(list) {
             self.refuse(error.code());
         }
+        device.serve_after_list(None);
     }
 
     /// Puts `batch` in the list of its queue to be discarded with it; a full list is discarded

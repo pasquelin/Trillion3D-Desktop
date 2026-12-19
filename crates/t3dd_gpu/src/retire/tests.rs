@@ -203,7 +203,25 @@ pub(crate) enum SurfaceProbe {
     /// Its surfaces announce `Fifo` alone, yet pass every mode asked to the reference: a
     /// realization that does not refuse a mode it does not announce.
     FifoAnnouncedOnly,
+    /// The drop of each of its surfaces, once counted as a call, waits while `HOLD_SURFACE_DROP`
+    /// is raised: a test reads what the layer holds while a native surface is still alive.
+    HeldAtDrop,
+    /// Its surfaces say the counts of a display link, which the reference has not:
+    /// `LINK_DEPOSITS` updates deposited, `LINK_REPLACED` of them replaced.
+    LinkCounted,
+    /// Its surfaces leave one image at a time to the application, as a chain of an API may past
+    /// the images it keeps, and say the time of a present one turn after the first that could:
+    /// what the contract allows and the reference never does.
+    Sparing,
 }
+
+/// Fixed (test): the updates deposited the surfaces of `SurfaceProbe::LinkCounted` say.
+pub(crate) const LINK_DEPOSITS: u64 = 7;
+/// Fixed (test): the updates replaced the surfaces of `SurfaceProbe::LinkCounted` say.
+pub(crate) const LINK_REPLACED: u64 = 3;
+
+/// Fixed (test): what the surfaces of `SurfaceProbe::HeldAtDrop` wait on as they drop.
+pub(crate) static HOLD_SURFACE_DROP: AtomicBool = AtomicBool::new(false);
 
 /// Fixed (test): the modes a surface of `SurfaceProbe::FifoAnnouncedOnly` announces.
 const FIFO_ONLY: [PresentMode; 1] = [PresentMode::Fifo];
@@ -526,6 +544,8 @@ impl DeviceSurfaceBackend for ProbeDevice {
             calls: Arc::clone(&self.surface_calls),
             probe: self.surfaces,
             lost_one: false,
+            image_out: false,
+            turns_late: 0,
         }))
     }
 
@@ -543,6 +563,10 @@ struct CountedSurface {
     probe: SurfaceProbe,
     /// Whether it lost a present already.
     lost_one: bool,
+    /// Whether an image is acquired, neither presented nor let go: `SurfaceProbe::Sparing`.
+    image_out: bool,
+    /// The turns before the time of its last present is said: `SurfaceProbe::Sparing`.
+    turns_late: u32,
 }
 
 impl CountedSurface {
@@ -556,6 +580,11 @@ impl Drop for CountedSurface {
     /// Its end is counted as a call: a test reads when the native surface dropped.
     fn drop(&mut self) {
         self.called();
+        if self.probe == SurfaceProbe::HeldAtDrop {
+            while HOLD_SURFACE_DROP.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+        }
     }
 }
 
@@ -604,10 +633,16 @@ impl SurfaceBackend for CountedSurface {
         if self.probe == SurfaceProbe::AcquireRefused {
             return Err(GpuError::SurfaceWindowUnavailable);
         }
-        self.inner.acquire(lent, timeout)
+        if self.probe == SurfaceProbe::Sparing && self.image_out {
+            return Ok(None);
+        }
+        let acquired = self.inner.acquire(lent, timeout)?;
+        self.image_out = acquired.is_some();
+        Ok(acquired)
     }
     fn abandon(&mut self, image: ChainImage) {
         self.called();
+        self.image_out = false;
         self.inner.abandon(image);
     }
     fn present(
@@ -626,6 +661,8 @@ impl SurfaceBackend for CountedSurface {
                 object: "the first present of a surface",
             });
         }
+        self.image_out = false;
+        self.turns_late = 2;
         self.inner
             .present(lent, batch, frame, image, output, target)
     }
@@ -664,11 +701,25 @@ impl SurfaceBackend for CountedSurface {
     }
     fn presented_times(&self) -> &[PresentedTime] {
         self.called();
-        self.inner.presented_times()
+        let times = self.inner.presented_times();
+        match times.split_last() {
+            Some((_, before)) if self.probe == SurfaceProbe::Sparing && self.turns_late > 0 => {
+                before
+            }
+            _ => times,
+        }
     }
     fn counters(&self) -> SurfaceCounters {
         self.called();
-        self.inner.counters()
+        let counters = self.inner.counters();
+        if self.probe == SurfaceProbe::LinkCounted {
+            return SurfaceCounters {
+                link_deposits: LINK_DEPOSITS,
+                link_replaced: LINK_REPLACED,
+                ..counters
+            };
+        }
+        counters
     }
     fn display_link(
         &mut self,
@@ -681,6 +732,7 @@ impl SurfaceBackend for CountedSurface {
     }
     fn link_update(&mut self) -> Option<LinkUpdate> {
         self.called();
+        self.turns_late = self.turns_late.saturating_sub(1);
         self.inner.link_update()
     }
     fn wait_frame_latency(
@@ -1036,6 +1088,10 @@ impl ObjectBackend for ProbeDevice {
 
     fn upload_taken(&self, region: u32) -> Result<u64, GpuError> {
         self.inner.upload_taken(region)
+    }
+
+    fn upload_idle(&self) -> bool {
+        self.inner.upload_idle()
     }
 
     fn switch_upload_ring(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError> {

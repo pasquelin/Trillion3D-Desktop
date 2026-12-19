@@ -249,6 +249,8 @@ pub struct SurfaceCounters {
     pub last_acquire_wait_ns: u64,
     /// Presentations aimed at a time already past, presented at once (P158).
     pub past_times: u64,
+    /// Updates the link deposited in the sink, those that replaced one not taken included.
+    pub link_deposits: u64,
     /// Images of the link let go without presentation, each replaced by a newer one: in the sink,
     /// or held after `link_update` (P157).
     pub link_replaced: u64,
@@ -365,6 +367,8 @@ pub(crate) struct SurfaceShared {
     /// nothing more, and the end asked of the main queue, or a call of the boundary on the main
     /// thread before it, ends the entry (`Acquire`).
     finished: AtomicBool,
+    /// Updates the delegate deposited in the sink, raised after each deposit, before its wake.
+    deposits: AtomicU64,
     /// Images of the link let go without presentation, replaced by newer ones.
     replaced: AtomicU64,
     /// Raised by `display_link`, never lowered while the surface lives (P158).
@@ -407,6 +411,7 @@ impl SurfaceShared {
     fn new(returns: usize, keep_presented: bool) -> Self {
         Self {
             finished: AtomicBool::new(false),
+            deposits: AtomicU64::new(0),
             replaced: AtomicU64::new(0),
             linked: AtomicBool::new(false),
             timed: AtomicU64::new(0),
@@ -747,11 +752,11 @@ impl LinkDelegate {
     /// One update of the link (§3.20, the delegate): in a pool of its own (P181), the flag
     /// "finished" read (raised: nothing more); the image and its two times put in the sink, where
     /// they replace an update not taken, whose image is let go here, in the pool, and counted;
-    /// then the thread of presentation woken (§3.20). No allocation (the place of the sink is
-    /// reserved at its making), no lock (`force_push` is compare-and-swaps, read in the source of
-    /// `crossbeam-queue` 0.3.14, not a contract; `unpark` is an atomic swap, and a signal of a
-    /// semaphore when the thread sleeps: read in the source of the standard library, not a
-    /// contract), no wait, no touch of the table, no code of the caller.
+    /// the deposit counted; then the thread of presentation woken (§3.20). No allocation (the
+    /// place of the sink is reserved at its making), no lock (`force_push` is compare-and-swaps,
+    /// read in the source of `crossbeam-queue` 0.3.14, not a contract; `unpark` is an atomic swap,
+    /// and a signal of a semaphore when the thread sleeps: read in the source of the standard
+    /// library, not a contract), no wait, no touch of the table, no code of the caller.
     fn deliver(&self, link: &CAMetalDisplayLink, update: &CAMetalDisplayLinkUpdate) {
         crate::autorelease::per_call(|| {
             let ivars = self.ivars();
@@ -778,6 +783,8 @@ impl LinkDelegate {
                 drop(older);
                 ivars.shared.replaced.fetch_add(1, Ordering::Relaxed);
             }
+            // `Release`: a thread that reads the count raised sees the deposit in the sink.
+            ivars.shared.deposits.fetch_add(1, Ordering::Release);
             // After the deposit: what `force_push` wrote is seen after the `park` this ends.
             ivars.wake.unpark();
         });
@@ -846,11 +853,17 @@ impl Host {
     /// (§3.20). The scale is the boundary's to set on both paths: AppKit keeps it only for a
     /// layer its view backs, not for the layer a view hosts, and UIKit never for a sublayer; it
     /// follows the window to a screen of another density, whose new size in pixels comes through
-    /// `resize_layer`. Refused, nothing changed, once the view received is gone
+    /// `resize_layer`. The size of the images of `layer` is set to `extent` in the same
+    /// transaction, after the frame and the scale: the three reach the compositor at one commit,
+    /// never at two turns. Refused, nothing changed, once the view received is gone
     /// (`gpu.surface.window_unavailable`): under AppKit its weak reference no longer loads, under
     /// UIKit the layer has no parent layer any more.
-    fn fit(&self, layer: &CAMetalLayer, width: u32) -> Result<(), BridgeError> {
-        in_transaction(|| self.fit_now(layer, width))
+    fn fit(&self, layer: &CAMetalLayer, extent: LayerExtent) -> Result<(), BridgeError> {
+        in_transaction(|| {
+            self.fit_now(layer, extent.width)?;
+            layer.setDrawableSize(size_of(extent));
+            Ok(())
+        })
     }
 
     /// [`Host::fit`], inside its transaction.
@@ -1233,8 +1246,7 @@ pub fn create_surface(
         }
         let host = attach(window, &layer, main)?;
         // The size of the images after the frame and the scale, as `resize_layer` sets them.
-        host.fit(&layer, extent.width)?;
-        layer.setDrawableSize(size_of(extent));
+        host.fit(&layer, extent)?;
         let images = layer.maximumDrawableCount();
         let shared = Arc::new(SurfaceShared::new(
             images,
@@ -1514,6 +1526,8 @@ impl BridgeSurface {
             acquire_expired: self.acquisitions.expired,
             last_acquire_wait_ns: self.acquisitions.last_wait_ns,
             past_times: self.shared.past_times.load(Ordering::Relaxed),
+            // `Acquire`: pairs with the `Release` of the deposit it counts.
+            link_deposits: self.shared.deposits.load(Ordering::Acquire),
             link_replaced: self.shared.replaced.load(Ordering::Relaxed),
             delegate_off_main: self.shared.delegate_off_main.load(Ordering::Relaxed),
             skipped: times.skipped,
@@ -1924,11 +1938,13 @@ impl BridgeSurface {
                 .and_then(|entry| entry.held.as_ref())
                 .map(|held| held.host.clone())
         });
-        if let Some(host) = host {
-            host.fit(&self.layer.0, extent.width)?;
+        match host {
+            Some(host) => host.fit(&self.layer.0, extent),
+            None => {
+                in_transaction(|| self.layer.0.setDrawableSize(size_of(extent)));
+                Ok(())
+            }
         }
-        self.layer.0.setDrawableSize(size_of(extent));
-        Ok(())
     }
 
     /// Makes the display link of the layer, on the main thread (F21 `display_link`; P154 to
