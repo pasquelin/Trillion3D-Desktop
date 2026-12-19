@@ -45,10 +45,10 @@ use crate::panes::{Pane, PaneKind, Place};
 use crate::picker::{PickerOwner, PickerWindow};
 use crate::presenter::{self, Changed, Gpu, Presenter, ScreenOf, screen_period_ms};
 use crate::readout::{self, Readout};
-use crate::scene_thread::NotGiven;
+use crate::scene_thread::{ClosingFiles, NotGiven};
 #[cfg(feature = "self-test")]
 use crate::selftest::SelfTest;
-use crate::session::{Host, PanelId, PanelZone, SCROLL_PLACES, Session, WindowKind};
+use crate::session::{CloseStep, Host, PanelId, PanelZone, SCROLL_PLACES, Session, WindowKind};
 use crate::shell::{self, FrameState};
 use crate::space::{self, Shot, Space};
 use crate::surfaces::{Owner, SurfaceHost};
@@ -2620,10 +2620,8 @@ impl Running {
         // again: the layer whole only for the panels open or the full screen.
         let after = self.shown_by_panels();
         self.repaint_shown(&ShownChange::of(&before, &after));
+        self.follow_close(event_loop);
         let editor = &mut self.session.editor;
-        if editor.closing {
-            event_loop.exit();
-        }
         // Only what the command asked: the window may fill the screen by its own button too. The
         // exit goes by the message of the system's menu, with the animation of the system, kept
         // during an entry and sent again while the system does not take it (16.17 (d), (n)); an
@@ -3940,6 +3938,7 @@ impl Running {
             if self.give_scene_job(job, Label::Save) {
                 self.session.editor.scene.saving += 1;
             } else {
+                self.session.editor.save_refused();
                 self.save_ended(id);
             }
         }
@@ -4034,6 +4033,7 @@ impl Running {
         eprintln!("t3dd-editor: the thread of the files of the scenes stopped");
         // A saving it held is never written: the log says it, as of a saving refused.
         if unwritten {
+            self.session.editor.save_refused();
             self.log_scene_refused(Label::Save, "");
         }
     }
@@ -4146,17 +4146,14 @@ impl Running {
         self.layer_stale = true;
         self.woken = true;
         if let Err(why) = written {
+            self.session.editor.save_refused();
             self.save_ended(id);
             self.log_scene_refused(Label::Save, &why);
             return;
         }
-        if of_saving(&mut self.session.editor.scene.last_save, id).is_some() {
-            self.session.editor.history.mark_saved(point);
-            if self.session.editor.scene.file.as_deref() != Some(path.as_path()) {
-                self.session.editor.scene.shows(Some(path.clone()));
-                self.texts.scene_tip.clear();
-                self.scene_named();
-            }
+        if self.session.editor.saved(id, &path, point) {
+            self.texts.scene_tip.clear();
+            self.scene_named();
         }
         if self
             .project
@@ -4172,6 +4169,19 @@ impl Running {
         );
         if let Some(leaving) = of_saving(&mut self.after_save, id) {
             self.leave_now(leaving, false, Source::Window);
+        }
+    }
+
+    /// The window asked to close ([`crate::session::Editor::close_step`]): it closes once the
+    /// savings asked are written, stays open when one is refused, and asks the person first when
+    /// the scene changed meanwhile.
+    fn follow_close(&mut self, event_loop: &ActiveEventLoop) {
+        match self.session.editor.close_step() {
+            CloseStep::Stay => {}
+            CloseStep::Ask => {
+                self.call(Action::Quit, Source::Window);
+            }
+            CloseStep::Exit => event_loop.exit(),
         }
     }
 
@@ -9557,6 +9567,7 @@ impl App {
         running.boundary(event_loop);
         running.take_made_world();
         running.take_scene_answers();
+        running.follow_close(event_loop);
         let on_screen = running.showing();
         // While the self-test runs, an image is composed even while the window is covered: the
         // test checks the image composed, not what the screen shows.
@@ -11408,6 +11419,17 @@ impl App {
         // and it ends on its own.
         running.project_reading = None;
         running.events.fact(format_args!("the editor closes"));
+        // From here a saving is written before its call is answered: no window is left to say that
+        // it was refused.
+        let proxy = running.proxy.clone();
+        let start = move || {
+            let proxy = proxy.clone();
+            crate::scene_file::SceneFiles::start(move || {
+                let _ = proxy.send_event(Wake::SceneFile);
+            })
+        };
+        let files = std::mem::take(&mut running.scenes);
+        ClosingFiles::begin(&mut running.session, files, start);
         // The last boundaries of the main track first (core.md amendment 68, point 6 (iv)): the calls
         // of a terminal or an agent still waiting are played on the session, a panel opened among
         // them, before the layout and the preferences are written; what still waits past the bound
@@ -11425,17 +11447,15 @@ impl App {
                  close: answered by its closing"
             ));
         }
-        // A saving asked by one of those calls is given to the thread of the files, which writes it
-        // before the window goes; an opening is read by nobody.
-        let proxy = &running.proxy;
-        let lost = running.scenes.save_at_close(&mut running.session, || {
-            let proxy = proxy.clone();
-            crate::scene_file::SceneFiles::start(move || {
-                let _ = proxy.send_event(Wake::SceneFile);
-            })
-        });
-        for why in lost {
-            eprintln!("t3dd-editor: a saving asked as the editor closes is not written: {why}");
+        // Every saving asked is written or refused before the window goes, those given before the
+        // close too; an opening is read by nobody. A refusal is said, whatever closed the editor.
+        for refused in ClosingFiles::finish(&mut running.session) {
+            let path = refused.path.unwrap_or_default();
+            let (path, why) = (path.display(), &refused.why);
+            eprintln!("t3dd-editor: the scene is not written as the editor closes: {path} {why}");
+            running
+                .events
+                .fact(format_args!("the scene is not written: {path} {why}"));
         }
         // The layout and the shortcuts kept for the next session, where the person's preferences
         // lie.
@@ -12398,7 +12418,10 @@ impl ApplicationHandler<Wake> for App {
         }
         match event {
             WindowEvent::CloseRequested => match self.running.as_mut() {
-                Some(running) if running.session.editor.history.unsaved() => {
+                Some(running)
+                    if running.session.editor.history.unsaved()
+                        || running.session.editor.scene.writing() =>
+                {
                     running.call(Action::Quit, Source::Window);
                 }
                 _ => event_loop.exit(),
@@ -12696,6 +12719,7 @@ impl ApplicationHandler<Wake> for App {
                 ));
                 running.take_made_world();
                 running.take_scene_answers();
+                running.follow_close(event_loop);
             }
             // An image owed to the presenter waits for its thread, which wakes the loop once it
             // can take one: a time already past (the readout due, a look of the self-test) would

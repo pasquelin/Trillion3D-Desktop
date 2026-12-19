@@ -823,6 +823,9 @@ pub(crate) mod codes {
         /// A file of a scene out of the folder of the project open (`..` resolved; the thread of
         /// the files follows the links too).
         pub OUTSIDE_PROJECT = "editor.outside_project";
+        /// The scene could not be written, asked while the editor closes: told to the caller, who
+        /// has no log left to read.
+        pub NOT_WRITTEN = "editor.not_written";
     }
 
     /// The codes a write of a line of example answers with: no such line (or a setting of the
@@ -858,6 +861,7 @@ static REFUSALS: &[(&t3dd_base::ErrorCode, Label)] = &[
     (&codes::NO_FILE, Label::RefusedNoFile),
     (&codes::UNSAVED, Label::RefusedUnsaved),
     (&codes::OUTSIDE_PROJECT, Label::RefusedOutsideProject),
+    (&codes::NOT_WRITTEN, Label::RefusedNotWritten),
 ];
 
 /// The commands of the editor.
@@ -1397,7 +1401,8 @@ pub mod commands {
     /// Close the editor.
     ///
     /// Refused while the scene has changes not saved (`editor.unsaved`), unless `discard` asks to
-    /// forget them: the window asks the person first.
+    /// forget them: the window asks the person first. A saving asked before is waited for: refused
+    /// by the disk, the editor stays open and its log says why.
     #[command(name = "editor.app.close", effect = control, errors(codes::UNSAVED),
               example(args = "{}"))]
     pub(crate) fn app_close(
@@ -1407,6 +1412,7 @@ pub mod commands {
         let session = session(ctx)?;
         kept_or_forgotten(&session.editor, args.discard)?;
         session.editor.closing = true;
+        session.editor.close_forgets = args.discard;
         Ok(NoResult::default())
     }
     #[plan]
@@ -1614,7 +1620,8 @@ pub mod commands {
     /// Asks the window to write the scene as it stands into `path`: the components of its
     /// entities that stay still (the boxes of the swarm, which move, are never written), read in
     /// one walk of the world, and the names given; their names are written in words by the thread
-    /// of the files, off the images.
+    /// of the files, off the images. While the editor closes, it is written before the answer,
+    /// which says why when it could not be (`editor.not_written`).
     fn save_into(
         session: &mut Session,
         path: std::path::PathBuf,
@@ -1639,6 +1646,12 @@ pub mod commands {
             given,
             point,
         });
+        if let Some(why) = crate::scene_thread::ClosingFiles::write_now(session, id) {
+            return Err(refuse(
+                &codes::NOT_WRITTEN,
+                t3dd_base::message!("the scene is not written: {why}", why = why),
+            ));
+        }
         Ok(SceneSaving { save: id })
     }
 
@@ -1648,7 +1661,8 @@ pub mod commands {
     /// all; once written, the scene shows no change not saved. Refused for a scene that has no
     /// file yet (`editor.no_file`): `editor.scene.save_as` names one.
     #[command(name = "editor.scene.save", effect = control,
-              errors(codes::NO_FILE, codes::MAKING), example(args = "{}"))]
+              errors(codes::NO_FILE, codes::MAKING, codes::NOT_WRITTEN),
+              example(args = "{}"))]
     pub(crate) fn scene_save(
         _args: &NoArgs,
         ctx: &mut ControlCtx<'_>,
@@ -1691,7 +1705,8 @@ pub mod commands {
     /// (`.scene.toml`) is added when it lacks. A file already there is replaced, whole or not at
     /// all.
     #[command(name = "editor.scene.save_as", effect = control,
-              errors(codes::NO_NAME, codes::MAKING, codes::OUTSIDE_PROJECT),
+              errors(codes::NO_NAME, codes::MAKING, codes::OUTSIDE_PROJECT,
+                     codes::NOT_WRITTEN),
               example(args = r#"{"path": "Scenes/Hall.scene.toml"}"#))]
     pub(crate) fn scene_save_as(
         args: &ScenePathArgs,

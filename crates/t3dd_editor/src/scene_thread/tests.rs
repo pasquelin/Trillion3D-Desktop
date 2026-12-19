@@ -212,7 +212,7 @@ fn a_saving_asked_as_the_editor_closes_is_written() {
     let (gone, release) = given(vec![opening(None, false)]);
     // Not found gone yet: the saving given comes back from it.
     ended(&gone, &release);
-    for (name, mut thread) in [("Hall", SceneThread::default()), ("Attic", gone)] {
+    for (name, thread) in [("Hall", SceneThread::default()), ("Attic", gone)] {
         let path = folder.project().join(format!("{name}.scene.toml"));
         let (mut host, mut session) = crate::test_kit::opened(0);
         let args = serde_json::json!({ "path": path }).to_string();
@@ -222,10 +222,115 @@ fn a_saving_asked_as_the_editor_closes_is_written() {
             !session.editor.scene.save_asked.is_empty()
         }));
         session.editor.scene.open_asked = Some(None);
-        let lost = thread.save_at_close(&mut session, || SceneFiles::start(|| {}));
-        assert_eq!(lost, Vec::<String>::new());
+        ClosingFiles::begin(&mut session, thread, || SceneFiles::start(|| {}));
+        assert_eq!(ClosingFiles::finish(&mut session), []);
         assert!(session.editor.scene.open_asked.is_none());
-        drop(thread);
         assert!(path.is_file(), "{name}: the saving is lost");
     }
+}
+
+/// A path no disk writes: its folder is a file.
+fn unwritable(folder: &HostTestFolder) -> PathBuf {
+    let file = folder.project().join("a-file");
+    assert!(std::fs::write(&file, b"").is_ok());
+    file.join("Hall.scene.toml")
+}
+
+/// A terminal saves the scene while the editor closes: it is answered once the file is written, or
+/// by why it could not be; the refusal is told at the end too. The fault: the terminal was told of
+/// a saving asked, and its refusal was read by nobody.
+#[test]
+fn a_saving_asked_as_the_editor_closes_is_answered_by_what_came_of_it() {
+    let folder = HostTestFolder::new(None);
+    let written = folder.project().join("Hall.scene.toml");
+    let refused = unwritable(&folder);
+    let (mut host, mut session) = crate::test_kit::opened(0);
+    ClosingFiles::begin(&mut session, SceneThread::default(), || {
+        SceneFiles::start(|| {})
+    });
+    let mut saved = |path: &Path| {
+        let args = serde_json::json!({ "path": path }).to_string();
+        let mut answer = host.call_json("editor.scene.save_as", &args);
+        assert!(until(|| {
+            host.boundary(&mut session);
+            answer = answer.take().or_else(|| host.answer());
+            answer.is_some()
+        }));
+        let Some(answer) = answer else {
+            panic!("the saving is answered");
+        };
+        answer.error.as_ref().map(|error| error.to_string())
+    };
+    assert_eq!(saved(&written), None);
+    assert!(written.is_file(), "answered before it is written");
+    let Some(error) = saved(&refused) else {
+        panic!("a saving refused by the disk is answered as done");
+    };
+    assert!(error.contains("not written"), "{error}");
+    assert_eq!(session.editor.scene.file, Some(written), "the last written");
+    let told = ClosingFiles::finish(&mut session);
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].path, Some(refused));
+    assert!(!told[0].why.is_empty(), "why");
+}
+
+/// The savings given before a close nothing can hold, one refused by the disk, one lost with its
+/// thread: each is told at the end. The fault: the answers of the thread were dropped unread.
+#[test]
+fn a_saving_given_before_the_close_and_refused_is_told() {
+    let folder = HostTestFolder::new(None);
+    let path = unwritable(&folder);
+    let (_host, mut session) = crate::test_kit::opened(0);
+    let mut thread = SceneThread::default();
+    assert!(
+        thread
+            .give(saving(1, &path), || SceneFiles::start(|| {}))
+            .is_ok()
+    );
+    session.editor.scene.saving = 1;
+    ClosingFiles::begin(&mut session, thread, || SceneFiles::start(|| {}));
+    let told = ClosingFiles::finish(&mut session);
+    assert_eq!(told.len(), 1);
+    assert_eq!((told[0].id, told[0].path.as_ref()), (Some(1), Some(&path)));
+    assert!(!told[0].why.is_empty(), "why");
+    let (gone, release) = given(vec![opening(None, false), saving(1, &path)]);
+    ended(&gone, &release);
+    session.editor.scene.saving = 1;
+    ClosingFiles::begin(&mut session, gone, || SceneFiles::start(|| {}));
+    let told = ClosingFiles::finish(&mut session);
+    assert_eq!(told.len(), 1, "a saving lost with its thread");
+    assert_eq!(session.editor.scene.saving, 0);
+}
+
+/// The window asked to close waits for the saving not answered: refused, it stays open with its
+/// changes; written, it closes; the scene changed meanwhile, it asks first, unless its call forgets
+/// the changes. The fault: the editor closed at once, and the refusal was lost with the changes.
+#[test]
+fn a_close_waits_for_the_savings_and_a_refusal_keeps_the_editor_open() {
+    use crate::session::CloseStep;
+    let (mut host, mut session) = crate::test_kit::opened(0);
+    let editor = &mut session.editor;
+    assert_eq!(editor.close_step(), CloseStep::Stay, "not asked");
+    editor.closing = true;
+    editor.scene.saving = 1;
+    assert_eq!(editor.close_step(), CloseStep::Stay, "a saving waits");
+    editor.scene.saving = 0;
+    editor.save_refused();
+    assert_eq!(editor.close_step(), CloseStep::Stay, "a saving refused");
+    editor.closing = true;
+    assert_eq!(editor.close_step(), CloseStep::Exit, "every saving written");
+    let _answer = host.call_json("editor.entity.create", "{}");
+    assert!(until(|| {
+        host.boundary(&mut session);
+        session.editor.history.unsaved()
+    }));
+    let editor = &mut session.editor;
+    assert_eq!(editor.close_step(), CloseStep::Ask, "changed meanwhile");
+    assert_eq!(editor.close_step(), CloseStep::Stay, "asked once");
+    (editor.closing, editor.close_forgets) = (true, true);
+    assert_eq!(
+        editor.close_step(),
+        CloseStep::Exit,
+        "its changes forgotten"
+    );
 }

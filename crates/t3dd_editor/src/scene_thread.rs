@@ -4,6 +4,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use crate::scene_file::{Answer, Job, SceneFiles};
 use crate::session::{SaveAsk, Session};
@@ -83,18 +84,18 @@ impl SceneThread {
             .map(|file| (file, most_bytes))
     }
 
-    /// Gives, as the editor closes, the savings asked and not given yet, so that they are written
-    /// before this is let go; an opening asked is given up, read by nobody. A thread found gone is
-    /// replaced once for each. Why each saving that could not be given is lost;
-    /// empty, the new thread gone too.
-    pub(crate) fn save_at_close(
+    /// Gives, as the editor closes, the savings asked and not given yet; an opening asked is given
+    /// up, read by nobody. A thread found gone is replaced once for each. The savings that could
+    /// not be given.
+    fn save_at_close(
         &mut self,
         session: &mut Session,
         start: impl Fn() -> std::io::Result<SceneFiles>,
-    ) -> Vec<String> {
+    ) -> Vec<SaveRefused> {
         session.editor.scene.open_asked = None;
-        let mut lost = Vec::new();
+        let mut refused = Vec::new();
         for ask in std::mem::take(&mut session.editor.scene.save_asked) {
+            let (id, path) = (ask.id, Some(ask.path.clone()));
             let job = self.save_job(session, ask);
             let given = match self.give(job, &start) {
                 Err(NotGiven::Gone(mut job)) => {
@@ -103,13 +104,27 @@ impl SceneThread {
                 }
                 given => given,
             };
-            match given {
-                Ok(()) => {}
-                Err(NotGiven::NoThread(why)) => lost.push(why),
-                Err(NotGiven::Gone(_)) => lost.push(String::new()),
-            }
+            let why = match given {
+                Ok(()) => {
+                    session.editor.scene.saving += 1;
+                    continue;
+                }
+                Err(NotGiven::NoThread(why)) => why,
+                Err(NotGiven::Gone(_)) => String::new(),
+            };
+            let id = Some(id);
+            refused.push(SaveRefused { id, path, why });
         }
-        lost
+        refused
+    }
+
+    /// Lets go of the thread once its savings are written or refused: every answer not read yet.
+    fn end(&mut self) -> VecDeque<Answer> {
+        if let Some(files) = self.files.take() {
+            self.unread.extend(files.end());
+        }
+        self.opening = None;
+        std::mem::take(&mut self.unread)
     }
 
     /// The next answer, those of a thread gone first; `Err` once the thread ended on a panic and
@@ -206,6 +221,111 @@ impl SceneThread {
             Answer::Saved { id, .. } => Some(*id),
             Answer::Opened { .. } => None,
         })
+    }
+}
+
+/// A saving the editor could not write as it closes: its number and its file (none: lost with its
+/// thread, which told neither), and why, when it is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SaveRefused {
+    pub(crate) id: Option<u64>,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) why: String,
+}
+
+/// The files of the scenes while the editor closes and nothing can keep it open: a saving asked is
+/// written at once, waited for, so that its caller is answered by what came of it; what could not
+/// be written is kept to be told.
+pub(crate) struct ClosingFiles {
+    files: SceneThread,
+    start: Box<dyn Fn() -> std::io::Result<SceneFiles> + Send>,
+    refused: Vec<SaveRefused>,
+}
+
+impl std::fmt::Debug for ClosingFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClosingFiles")
+            .field("refused", &self.refused)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ClosingFiles {
+    /// The close of `session` begins: its savings are written by `files`, or by threads started by
+    /// `start`.
+    pub(crate) fn begin(
+        session: &mut Session,
+        files: SceneThread,
+        start: impl Fn() -> std::io::Result<SceneFiles> + Send + 'static,
+    ) {
+        session.editor.scene.at_close = Some(Mutex::new(Self {
+            files,
+            start: Box::new(start),
+            refused: Vec::new(),
+        }));
+    }
+
+    /// That of `session`, taken out of it, if it closes.
+    fn taken(session: &mut Session) -> Option<Self> {
+        let closing = session.editor.scene.at_close.take()?;
+        Some(closing.into_inner().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Writes the savings asked of `session`, if it closes, and waits for them; why the saving
+    /// `id` is refused, if it is.
+    pub(crate) fn write_now(session: &mut Session, id: u64) -> Option<String> {
+        let mut closing = Self::taken(session)?;
+        closing.write(session);
+        let why = closing
+            .refused
+            .iter()
+            .find(|refused| refused.id == Some(id))
+            .map(|refused| refused.why.clone());
+        session.editor.scene.at_close = Some(Mutex::new(closing));
+        why
+    }
+
+    /// The close of `session` ends: every saving asked is written or refused. Those refused since
+    /// it began.
+    pub(crate) fn finish(session: &mut Session) -> Vec<SaveRefused> {
+        let Some(mut closing) = Self::taken(session) else {
+            return Vec::new();
+        };
+        closing.write(session);
+        closing.refused
+    }
+
+    /// Gives the savings asked, waits for every saving given, and reads what came of each.
+    fn write(&mut self, session: &mut Session) {
+        let refused = self.files.save_at_close(session, &self.start);
+        self.refused.extend(refused);
+        for answer in self.files.end() {
+            let Answer::Saved {
+                id,
+                path,
+                point,
+                written,
+            } = answer
+            else {
+                continue;
+            };
+            let scene = &mut session.editor.scene;
+            scene.saving = scene.saving.saturating_sub(1);
+            if let Err(why) = written {
+                let (id, path) = (Some(id), Some(path));
+                self.refused.push(SaveRefused { id, path, why });
+            } else {
+                session.editor.saved(id, &path, point);
+            }
+        }
+        // Given and never answered: lost with a thread that panicked.
+        for _ in 0..std::mem::take(&mut session.editor.scene.saving) {
+            self.refused.push(SaveRefused {
+                id: None,
+                path: None,
+                why: String::new(),
+            });
+        }
     }
 }
 
