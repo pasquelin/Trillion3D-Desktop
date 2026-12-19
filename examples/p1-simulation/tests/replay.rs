@@ -6,17 +6,19 @@
 //! same step.
 //!
 //! The replay is driven by its host at each step, as `ScriptRun` asks: a system of the tests,
-//! exclusive, after the systems of the game, gives the calls due at its step to the queue of the
-//! main track (applied at the boundary of the next step, whatever the lots the clock makes) and,
-//! every `FINGERPRINT_EVERY` steps, takes the fingerprint of the world (`layout`: every entity,
+//! exclusive, after the systems of the game, gives the calls due at the next step to the queue of
+//! the main track (applied at the boundary of that step, whatever the lots the clock makes; a
+//! game action dated at it) and, every `FINGERPRINT_EVERY` steps, takes the fingerprint of the world (`layout`: every entity,
 //! its generation and its values). The module of the tests served at each lot hands the answers
 //! back to the replay and asks the stop once the last step is played. The script pauses the track
 //! twice, plays steps one call at a time and resumes it: while the track is paused neither a step
 //! nor a lot of service runs, so the hand of the host, a thread of the test, gives the lines due
-//! at the step the track stands at, the one it plays next, whatever the time the pause lasted. A
-//! pause the script records is replayed at its step, and changes nothing of the world (spec 092,
-//! point 3). The game action of the example (`demo.move`) joins the script once the main track of
-//! the host holds its table of players (spec 343, point 7).
+//! at the step the track counts next, as `script.run` reads it, whatever the time the pause
+//! lasted. A pause the script records is replayed at its step, and changes nothing of the world
+//! (spec 092, point 3). The game action of the example (`demo.move`) joins the script once the
+//! main track of the host holds its table of players (spec 343, point 7). A game action dated
+//! within steps played at once (`frame.step`) applies at its step, and the replay goes on: the
+//! line of `frame.step` waits for its final answer, never its first, `pending`.
 //!
 //! A pause posed by hand during a replay, outside its script, changes the hour, never the
 //! world: the hand pauses the main track between two lines, holds it, resumes it, and the run
@@ -107,6 +109,10 @@ const HAND_PERIOD: Duration = Duration::from_millis(1);
 /// a machine under load, never a test that waits for ever.
 const RUN_DEADLINE: Duration = Duration::from_secs(830);
 
+/// Fixed (structure): the steps from the last step a paused track played to the step it counts
+/// next: the boundary that pauses it opens one more step, then cuts it.
+const STEPS_PAST_A_PAUSE: u64 = 2;
+
 /// Fixed (format): the command that resumes the main track, which the hand gives when it gives a
 /// run up.
 const RESUME: &str = "frame.resume";
@@ -192,11 +198,6 @@ struct Drive {
     seen: u64,
     /// Whether the stop was asked.
     stop_asked: bool,
-    /// The final answers of the calls the replay took as answered by their first, `pending`
-    /// (`frame.step`): their status and the step they were applied at.
-    held: Vec<(Status, Option<u64>)>,
-    /// Whether a final answer came since the replay last gave a line.
-    held_answered: bool,
     /// The first refusal of the system, if any: the run fails on it.
     refused: Option<String>,
     /// The first step its system saw (the last is `seen`).
@@ -228,8 +229,9 @@ static DRIVE: Mutex<Option<Drive>> = Mutex::new(None);
 /// game deposits and the registry of the host are one per process.
 static ENGINES: Mutex<()> = Mutex::new(());
 
-/// The host of the replay, at each step, after the systems of the game: the calls due given to
-/// the queue of the main track, then the fingerprint of the world when the step asks one.
+/// The host of the replay, at each step, after the systems of the game: the calls due at the
+/// next step given to the queue of the main track, the step the track plays next, as
+/// `script.run` gives them, then the fingerprint of the world when the step asks one.
 ///
 /// Ordered after each system of the game by name: an exclusive node is a barrier, but only its
 /// order constraints place it after a given system, never the order of the modules.
@@ -252,9 +254,10 @@ fn drive_replay(world: &mut World) -> Result<(), EcsError> {
     }
     drive.first_step.get_or_insert(tick.0);
     drive.seen = tick.0;
-    drive.run.at_step(tick);
+    let next = TickIndex(tick.0.saturating_add(1));
+    drive.run.at_step(next);
     // The script holds no checkpoint: the fingerprints are the host's.
-    while drive.run.submit_due(&drive.registry, tick).is_some() {}
+    while drive.run.submit_due(&drive.registry, next).is_some() {}
     if drive.prints.wants(tick.0) {
         match world.fingerprint(FingerprintForm::Layout) {
             Ok(print) => drive.taken.push((tick.0, print.to_string())),
@@ -342,8 +345,8 @@ fn serve(commands: &Registry) {
 /// What the hand of the host does at each of its looks, `started` the start of the run. Nothing
 /// while no answer of the replay is awaited and the track plays its steps (`pausing`). Otherwise
 /// the answers are handed back (no lot of service runs while the track stands paused); once the
-/// track stands paused, the lines due at the step it plays next are given, as
-/// its system would give them at that step. Past `RUN_DEADLINE`, or a paused track with no line
+/// track stands paused, the lines due at the step it counts next are given, as `script.run`
+/// gives them. Past `RUN_DEADLINE`, or a paused track with no line
 /// left to give, the run is given up: the track resumed, the stop asked, the reason noted for
 /// the test.
 fn hand_look(commands: &Registry, started: Instant) {
@@ -371,10 +374,11 @@ fn hand_look(commands: &Registry, started: Instant) {
     if holds_at_rest(drive) {
         return;
     }
-    let next = TickIndex(drive.seen.saturating_add(1));
+    // The step the track counts next, as `script.run` reads it: the boundary that paused it
+    // opened the step after the last its system saw, then cut it; the step after that one.
+    let next = TickIndex(drive.seen.saturating_add(STEPS_PAST_A_PAUSE));
     drive.run.at_step(next);
     while drive.run.submit_due(commands, next).is_some() {}
-    drive.held_answered = false;
     // Nothing given: the track would stand paused for ever.
     if !drive.run.answers_awaited() && leaves_paused(drive) {
         let reason = format!(
@@ -451,32 +455,20 @@ fn main_stands_paused(commands: &Registry) -> bool {
 }
 
 /// Whether the hand acts: an answer of the replay of `drive` is awaited, which may be that of a
-/// line that pauses the track (no lot of service runs once it stands paused); the track stands
-/// paused after a line; or steps are played one call at a time, whose final answer comes with
-/// the track paused. Whatever the order of the boundary and the lots of service, every answer
+/// line that pauses the track (no lot of service runs once it stands paused), or the final answer
+/// of steps played one call at a time, which comes with the track paused; or the track stands
+/// paused after a line. Whatever the order of the boundary and the lots of service, every answer
 /// is taken by the hand at its next look, and every line due at a paused track given then.
 fn pausing(drive: &Drive) -> bool {
-    drive.run.answers_awaited()
-        || leaves_paused(drive)
-        || drive
-            .run
-            .results()
-            .last()
-            .is_some_and(|last| drive.steps.contains(&last.line))
+    drive.run.answers_awaited() || leaves_paused(drive)
 }
 
 /// The answers of the replay of `drive` handed back to it; the stop asked once the last step is
 /// played, or the run given up once the replay stopped.
 fn look(drive: &mut Drive, commands: &Registry) {
     while let Some(envelope) = commands.take_outbound() {
-        // The replay takes the first answer of a call held by its handler, `pending`, for its
-        // result: the final one comes after, and is kept here.
-        if !drive.run.collect(commands, &envelope) && envelope.invocation.source.run == REPLAY_RUN {
-            drive
-                .held
-                .push((envelope.status, envelope.applied_at_tick.map(|tick| tick.0)));
-            drive.held_answered = true;
-        }
+        // Another answer than the replay's is no answer of a line.
+        let _line = drive.run.collect(commands, &envelope);
     }
     if drive.stop_asked {
         return;
@@ -501,16 +493,13 @@ fn give_up(drive: &mut Drive, commands: &Registry, reason: String) {
 }
 
 /// Whether the last line the replay of `drive` answered leaves the main track paused: a pause
-/// played; or steps played one call at a time (`frame.step`), either their final answer come
-/// after a first `pending` (`held_answered`), or their first answer `Done` already.
+/// played, or steps played one call at a time (`frame.step`), its result their final answer.
 fn leaves_paused(drive: &Drive) -> bool {
     let Some(last) = drive.run.results().last() else {
         return false;
     };
-    (drive.pauses.contains(&last.line) && last.status == Status::Done)
-        // Steps played: their final answer came, or their first was final already.
-        || (drive.steps.contains(&last.line)
-            && (drive.held_answered || last.status == Status::Done))
+    (drive.pauses.contains(&last.line) || drive.steps.contains(&last.line))
+        && last.status == Status::Done
 }
 
 /// The lines of `script` that call `name`.
@@ -546,14 +535,12 @@ static PRESENT: [&PresentModule; 3] = [&GAME, &REPLAY_ENTRY, &SERVED_ENTRY];
 /// A line of the script as a run answered it: its line, its status, the step it was applied at.
 type LineAnswer = (usize, Status, serde_json::Value);
 
-/// What a run gave: its fingerprints, the answer of each line of the script, and the final
-/// answers of the calls held.
+/// What a run gave: its fingerprints and the answer of each line of the script.
 struct Replayed {
     /// The first step and the last its system saw, and the steps it did not see.
     steps: (Option<u64>, Option<u64>, Vec<(u64, u64)>),
     prints: Vec<(u64, String)>,
     lines: Vec<LineAnswer>,
-    held: Vec<(Status, Option<u64>)>,
     /// Whether the hand held its pause by hand and resumed the track.
     paused_by_hand: bool,
     /// The rests the hand held whole after a pause of the script.
@@ -611,8 +598,6 @@ fn replayed_script(
         taken: Vec::new(),
         seen: 0,
         stop_asked: false,
-        held: Vec::new(),
-        held_answered: false,
         refused: None,
         first_step: None,
         gaps: Vec::new(),
@@ -669,7 +654,6 @@ fn replayed_script(
         ),
         prints: drive.taken,
         lines,
-        held: drive.held,
         paused_by_hand: matches!(drive.by_hand, Some(HandPause::Done)),
         rests_held: drive.rests_held,
     }
@@ -759,28 +743,12 @@ fn replay_is_exact_across_rates() {
             run.prints.last().map(|(at, _)| at),
         );
         assert_eq!(run.lines.len(), calls, "{mode}: every line answered");
-        let held = run
-            .lines
-            .iter()
-            .filter(|(_, status, _)| *status == Status::Pending);
-        assert_eq!(
-            held.count(),
-            run.held.len(),
-            "{mode}: every call held answered"
-        );
         for (line, status, _) in &run.lines {
-            assert!(
-                matches!(status, Status::Done | Status::Pending),
-                "{mode}: line {line} played"
-            );
-        }
-        for (status, _) in &run.held {
-            assert_eq!(*status, Status::Done, "{mode}: a call held played");
+            assert_eq!(*status, Status::Done, "{mode}: line {line} played");
         }
     }
     assert_eq!(
-        (&realtime.lines, &realtime.held),
-        (&fastest.lines, &fastest.held),
+        realtime.lines, fastest.lines,
         "each call applied at the same step in both runs"
     );
     let Some((at, one, other)) = first_difference(&realtime, &fastest) else {
@@ -846,14 +814,93 @@ fn a_pause_by_hand_during_a_replay_changes_nothing_of_the_world() {
         paused.steps.2
     );
     assert_eq!(
-        (&paused.lines, &paused.held),
-        (&reference.lines, &reference.held),
+        paused.lines, reference.lines,
         "each call applied at the same step"
     );
     if let Some((at, one, other)) = first_difference(&reference, &paused) {
         panic!("the worlds differ at step {at} ({one} against {other} after a pause by hand)");
     }
     assert_eq!(paused.prints.len(), reference.prints.len());
+}
+
+/// Fixed (test): the step of a game action of the script played while a `frame.step` of the
+/// script plays its steps at once (from step 3 001 to 3 030).
+const MOVE_DURING_STEPS_AT: u64 = 3_010;
+
+/// Fixed (test): that game action, on a mover alive at its step (4 births a step, each living
+/// 3 600 steps).
+const MOVE_DURING_STEPS: &str = r#"{"call":"demo.move","args":{"entity":"200v1","metres_per_second":[0.0,0.0,1.5]},"track":0,"tick":3010}"#;
+
+/// Fixed (test): the last step of the run with it: the line that resumes the track played, and a
+/// few steps after it.
+const MOVE_DURING_STEPS_LAST: u64 = 3_040;
+
+/// `text`, with `line` after each line that calls `name`.
+fn with_line_after(text: &str, name: &str, line: &str) -> String {
+    let call = format!("\"call\":\"{name}\"");
+    let mut out = String::new();
+    for each in text.lines() {
+        out.push_str(each);
+        out.push('\n');
+        if each.contains(&call) {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+#[test]
+fn a_game_action_during_steps_played_at_once_lets_the_replay_go_on() {
+    let _alone = ENGINES.locked();
+    let text = with_line_after(SCRIPT, STEP, MOVE_DURING_STEPS);
+    let last = MOVE_DURING_STEPS_LAST;
+    let run = replayed_script(
+        &text,
+        (FASTEST, Prints::EachStepIn(last - 1, last)),
+        None,
+        Duration::ZERO,
+    );
+    let (first, seen, gaps) = &run.steps;
+    assert!(gaps.is_empty(), "no step skipped: {gaps:?}");
+    assert!(
+        seen.is_some_and(|seen| seen >= last),
+        "the track resumed after its steps: steps seen up to {seen:?}"
+    );
+    for (line, status, applied) in &run.lines {
+        assert_eq!(*status, Status::Done, "line {line} played ({applied})");
+    }
+    let script = Script::parse(&text).unwrap_or_else(|error| panic!("the script reads: {error}"));
+    let moved = script
+        .lines
+        .iter()
+        .find_map(|line| match line {
+            ScriptLine::Call(call) if call.tick == Some(MOVE_DURING_STEPS_AT) => Some(call.line),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the script holds the game action"));
+    // The replay starts at the step after the first its system saw: the action applied at its
+    // recorded step from there, within the steps played at once.
+    let start = first.map(|first| first + 1);
+    let applied = run
+        .lines
+        .iter()
+        .find(|(line, _, _)| *line == moved)
+        .and_then(|(_, _, applied)| applied.as_u64());
+    assert_eq!(
+        applied,
+        start.map(|start| start + MOVE_DURING_STEPS_AT),
+        "the game action applied at its step"
+    );
+    assert!(
+        run.lines
+            .iter()
+            .any(|(line, _, _)| script.lines.iter().any(|each| matches!(
+                each,
+                ScriptLine::Call(call) if call.line == *line && call.name == RESUME
+            ))),
+        "the line that resumes the track played"
+    );
 }
 
 /// Fixed (test): the images in lockstep the design counts (plan of tests,
@@ -958,8 +1005,6 @@ fn lockstep_run(images: u64, workers: &str, seed: u64, more: &[&str]) -> Lockste
         taken: Vec::new(),
         seen: 0,
         stop_asked: false,
-        held: Vec::new(),
-        held_answered: false,
         refused: None,
         first_step: None,
         gaps: Vec::new(),
@@ -1220,11 +1265,11 @@ fn rest_then_resume_plays_its_steps() {
     );
     let lines = Script::parse(REST_SCRIPT).map_or(0, |script| script.lines.len());
     assert_eq!(run.lines.len(), lines, "every line answered");
-    for (status, applied) in &run.held {
+    for (line, status, applied) in &run.lines {
         assert_eq!(
             *status,
             Status::Done,
-            "the steps after the rest played ({applied:?})"
+            "line {line} played, the steps after the rest too ({applied})"
         );
     }
 }
