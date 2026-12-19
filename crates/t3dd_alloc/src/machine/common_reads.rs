@@ -29,7 +29,7 @@ impl SystemMemory {
     }
 
     /// The kept `System`, made on first use; `None` when the system cannot be read.
-    pub(crate) fn system(&mut self) -> Option<&mut sysinfo::System> {
+    fn system(&mut self) -> Option<&mut sysinfo::System> {
         if self.system.is_none() {
             self.system = sysinfo::System::new().ok();
         }

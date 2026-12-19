@@ -862,7 +862,7 @@ pub(crate) trait KernelFiles {
     fn turbo(&self) -> TurboState;
     /// The structure of the processors of the list `online`.
     fn sample(&self, online: String) -> Option<SysfsSample>;
-    /// The units the process may use, and the quota of its control groups (`Err` when they
+    /// The units the process may use, and the quota of its control groups (`Err` when it
     /// is not known): one reading of the control groups serves both, with the groups `own` found
     /// before.
     fn bounds(
@@ -911,9 +911,10 @@ pub(crate) struct KernelCache {
 /// Why Linux gives no list of its processors.
 const NO_KERNEL_LIST: &str = "the kernel's list of online processors cannot be read: one level of every unit the process may use";
 /// Why the mask is absent.
-const MASK_UNREAD: &str = "neither the mask of the main thread nor the cpuset of the control groups can be read: the count of the standard library bounds the units";
+const MASK_UNREAD: &str = "neither the mask of the main thread nor the cpuset of the control groups can be read: every online unit counts as permitted";
 /// Why the quota is absent.
-const QUOTA_UNREAD: &str = "the control groups of the process cannot be read: the count of the standard library bounds the units";
+const QUOTA_UNREAD: &str =
+    "the control groups of the process cannot be read: the standard library counts the units";
 
 /// What a reading reads every time: the online list, the turbo, the mask and the quota;
 /// `None` when the online list does not read.
@@ -940,33 +941,28 @@ fn read_inputs(
 }
 
 /// The description of the structure `structure`, with the line, the page, the mask and the
-/// quota of `inputs`.
+/// quota of `inputs`. The count of the standard library bounds the units only when the groups of
+/// the process do not read: it takes the quota of the folder that bears the name of the group,
+/// without a proof that the group is the process's, and finds none without that name.
 fn bounded(mut description: TopologyDescription, inputs: &Inputs) -> TopologyDescription {
     description.line_bytes = inputs.line_bytes;
     description.page_bytes = inputs.page_bytes;
     match &inputs.mask {
         Some(mask) => description.allowed = Some(mask.clone()),
-        None => {
-            description.units_bound = t3dd_base::processing_units_seen();
-            description.absent.push(AbsentFact {
-                fact: TopologyFact::AllowedMask,
-                reason: MASK_UNREAD,
-            });
-        }
+        None => description.absent.push(AbsentFact {
+            fact: TopologyFact::AllowedMask,
+            reason: MASK_UNREAD,
+        }),
     }
     match inputs.quota {
         Ok(quota) => description.quota = quota,
         Err(QuotaUnread::Groups) => {
-            description.units_bound = description
-                .units_bound
-                .or_else(t3dd_base::processing_units_seen);
+            description.units_bound = t3dd_base::processing_units_seen();
             description.absent.push(AbsentFact {
                 fact: TopologyFact::Quota,
                 reason: QUOTA_UNREAD,
             });
         }
-        // The count of the standard library reads the quota by the name of the group, proven or
-        // not: not taken.
         Err(QuotaUnread::Unproven(unproven)) => description.absent.push(AbsentFact {
             fact: TopologyFact::Quota,
             reason: unproven.reason(),
@@ -1126,7 +1122,7 @@ pub(crate) mod live {
                 return (main_thread, Err(QuotaUnread::Groups));
             };
             // The mounts read and parsed once, for the searches of a group's folder.
-            own.take_mounts(&read_file(Path::new(PROCESS_MOUNTS)).unwrap_or_default());
+            own.take_mounts(read_file(Path::new(PROCESS_MOUNTS)).as_deref());
             let groups = process_groups(&text);
             let cpuset = cpuset_under(groups, own, USUAL_ROOTS);
             (
@@ -1472,7 +1468,7 @@ mod tests {
         roots: GroupRoots<'_>,
     ) -> Option<CpuQuota> {
         let mut own = OwnGroups::default();
-        own.take_mounts(mountinfo);
+        own.take_mounts(Some(mountinfo));
         quota_under(groups, &mut own, roots).ok().flatten()
     }
 
@@ -1483,7 +1479,7 @@ mod tests {
         roots: GroupRoots<'_>,
     ) -> Option<UnitSet> {
         let mut own = OwnGroups::default();
-        own.take_mounts(mountinfo);
+        own.take_mounts(Some(mountinfo));
         cpuset_under(groups, &mut own, roots)
     }
 
@@ -1735,18 +1731,19 @@ mod tests {
         }
     }
 
-    /// A quota not known is an absent fact, with why. A group not proven gives no bound of units:
-    /// the count of the standard library reads the quota by the name of the group alone.
+    /// A quota not known is an absent fact, with why. The count of the standard library, which
+    /// reads the quota by the name of the group alone, bounds the units only when no group reads,
+    /// whether the mask reads or not.
     #[test]
     fn a_quota_not_known_says_why() {
-        let described = |quota: Result<Option<CpuQuota>, QuotaUnread>| {
+        let described_under = |mask: Option<UnitSet>, quota| {
             let inputs = Inputs {
                 structure: StructureKey {
                     online: "0-7".to_owned(),
                     turbo: TurboState::default(),
                     same_level_ratio: 0,
                 },
-                mask: Some(UnitSet::range(0, 8)),
+                mask,
                 quota,
                 line_bytes: 64,
                 page_bytes: 4096,
@@ -1756,6 +1753,11 @@ mod tests {
             let quota =
                 crate::description::absent_reason_in(&described.absent, TopologyFact::Quota);
             (quota, described.units_bound)
+        };
+        let described = |quota| {
+            let read = described_under(Some(UnitSet::range(0, 8)), quota);
+            assert_eq!(described_under(None, quota), read);
+            read
         };
         assert_eq!(described(Ok(None)), (None, None));
         for unproven in [GroupUnproven::NoMount, GroupUnproven::NotFound] {

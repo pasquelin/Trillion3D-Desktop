@@ -33,7 +33,7 @@ impl GroupUnproven {
                 "no mount of the control groups of the process can be seen: a limit put on it is not known"
             }
             Self::NotFound => {
-                "no folder of the control groups is proven to be that of the process: a limit put on it is not known"
+                "no folder of the control groups is proven to be that of the process: its limits are not known"
             }
         }
     }
@@ -61,9 +61,11 @@ struct KeptGroup {
 
 impl OwnGroups {
     /// Takes `mountinfo`, the text of `/proc/self/mountinfo` now: mounts that changed make every
-    /// group looked for again.
-    pub fn take_mounts(&mut self, mountinfo: &str) {
-        let mounts = group_mounts(mountinfo);
+    /// group looked for again. `None`, the file did not read: the mounts known are kept.
+    pub fn take_mounts(&mut self, mountinfo: Option<&str>) {
+        let Some(mounts) = mountinfo.map(group_mounts) else {
+            return;
+        };
         if mounts != self.mounts {
             self.mounts = mounts;
             self.kept.clear();
@@ -125,10 +127,17 @@ impl OwnGroups {
     }
 }
 
-/// Whether the proof `found` was found by still holds: it lists the process, or a mount names
-/// it and nothing there says otherwise.
+/// Whether the proof `found` was found by still holds: it lists the process, or its lists do not
+/// read now and what told it is still there, the mount that names it or the folder that listed
+/// the process: a reading that fails once loses no group.
 fn proof_still_holds(found: &GroupFolder) -> bool {
-    lists_this_process(&found.folder).unwrap_or(found.named_by_mount && found.mount.exists())
+    lists_this_process(&found.folder).unwrap_or_else(|| {
+        if found.named_by_mount {
+            found.mount.exists()
+        } else {
+            found.folder.is_dir()
+        }
+    })
 }
 
 /// The first of `folders` that lists the process, else the first a mount names that says nothing
@@ -233,8 +242,35 @@ mod tests {
         // one found is kept.
         list("", &here);
         assert_eq!(find("/docker/abc"), Ok(root.join("first")));
+        // Its lists do not read for once: kept, though the folder at the root lists the process.
+        let first = root.join("first").join(GROUP_PROCESSES);
+        assert!(std::fs::remove_file(&first).is_ok());
+        assert_eq!(find("/docker/abc"), Ok(root.join("first")));
         // Its proof falls: looked for again.
         list("first", "1\n");
         assert_eq!(find("/docker/abc"), Ok(root.clone()));
+    }
+
+    /// The mounts that do not read for once keep the group they named; read without it, they name
+    /// it no more.
+    #[test]
+    fn mounts_that_do_not_read_keep_the_group_found() {
+        let tree = TestFolder::new("t3dd_alloc_kept_mounts");
+        let mount = tree.path().join("moved");
+        write_file(&mount.join("game").join("memory.max"), "max\n");
+        let usual = tree.path().join("usual");
+        let (Some(at), Some(usual)) = (mount.to_str(), usual.to_str()) else {
+            panic!("the folder of the test is text");
+        };
+        let mountinfo = format!("30 24 0:26 / {at} rw - cgroup2 cgroup2 rw\n");
+        let mut own = OwnGroups::default();
+        let mut find = |mountinfo: Option<&str>| {
+            own.take_mounts(mountinfo);
+            own.find(GroupHierarchy::Unified, "/game", usual)
+                .map(|found| found.folder)
+        };
+        assert_eq!(find(Some(&mountinfo)), Ok(mount.join("game")));
+        assert_eq!(find(None), Ok(mount.join("game")));
+        assert_eq!(find(Some("")), Err(GroupUnproven::NoMount));
     }
 }

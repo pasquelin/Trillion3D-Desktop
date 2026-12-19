@@ -98,7 +98,7 @@ impl PressureProbe {
         total_bytes: u64,
     ) -> (Option<MemoryLimit>, (u64, FactOrigin)) {
         self.own
-            .take_mounts(&std::fs::read_to_string(OWN_MOUNTS_FILE).unwrap_or_default());
+            .take_mounts(std::fs::read_to_string(OWN_MOUNTS_FILE).ok().as_deref());
         let limit = groups
             .as_deref()
             .map_err(|reason| *reason)
