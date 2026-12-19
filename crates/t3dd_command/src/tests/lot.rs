@@ -1126,7 +1126,7 @@ fn effect_matches_reach() -> Outcome {
         let describe: serde_json::Value = serde_json::from_slice(&registry.describe(decl.name)?)?;
         let hints = &describe["hints"];
         // Read only: an observation that opens or ends no state of its connection
-        // (`commandes.md` amendment 79 point 1).
+        // (`commandes.md` §3.7.3).
         assert_eq!(
             hints["readOnlyHint"].as_bool(),
             Some(decl.effect() == Effect::Observe && !decl.connection_state),
@@ -2488,8 +2488,7 @@ static DESTRUCTIVE_SET_OF: CommandSet = CommandSet {
     topics: &[],
 };
 
-/// An observation said destructive: refused, as no observation is (`commandes.md` amendment
-/// 43, points 62 and 69 (b)), even one that keeps a state of its connection.
+/// An observation said destructive: refused, as no observation is (`commandes.md` §3.9.2), even one that keeps a state of its connection.
 static DESTRUCTIVE_READ: CommandDecl = CommandDecl {
     destructive: true,
     connection_state: true,
@@ -2504,7 +2503,7 @@ static DESTRUCTIVE_READ: CommandDecl = CommandDecl {
 };
 
 /// A control said to keep a state of its connection: refused, the mark is an observation's
-/// (`commandes.md` amendment 79 point 1).
+/// (`commandes.md` §3.7.3).
 static CONTROL_OF_CONNECTION: CommandDecl = CommandDecl {
     connection_state: true,
     ..CommandDecl::new(
@@ -2522,9 +2521,9 @@ static CONTROL_OF_CONNECTION: CommandDecl = CommandDecl {
 };
 
 /// The marks of what a command does stand in their class: an observation is never destructive
-/// (`commandes.md` amendment 43, point 62); elsewhere, the refusal of `destructive` off an
+/// (`commandes.md` §3.9.2); elsewhere, the refusal of `destructive` off an
 /// external command by `check_decl` stays until the lot `commandes-destruction-annulable`
-/// (amendment 43, point 74); `connection_state` stands on an observation alone.
+/// (commandes.md §3.9.2); `connection_state` stands on an observation alone.
 #[test]
 fn the_marks_of_what_a_command_does_stand_in_their_class() {
     static DESTRUCTIVE_READ_OF: CommandSet = gi_set(&[&DESTRUCTIVE_READ], &[]);

@@ -1,5 +1,5 @@
 //! The record keeps the jobs started at the gate, and replays them in their place
-//! (docs/design/commandes.md, amendment 94): one ring of starts per source, each start dated by
+//! (docs/design/commandes.md, §3.8.3): one ring of starts per source, each start dated by
 //! the cut it saw of the record of its track and of the global record; the export ranks each
 //! start after what it saw, the end of a job as a line of end; the replay waits for that end.
 

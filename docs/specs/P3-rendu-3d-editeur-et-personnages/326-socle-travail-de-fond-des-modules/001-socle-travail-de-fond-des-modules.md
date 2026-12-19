@@ -10,7 +10,7 @@ Source : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/01
 
 - **Ordre** : 1
 - **Lot** : `core-travail-de-fond`
-- **Design** : `core.md` (amendement 86)
+- **Design** : `core.md` (§15.84)
 - **Ce qu'il apporte à l'image** : le travail de fond d'un module (lecture des paquets de shaders, tables refaites) ; le champ `indivisible` d'un travail
 - **Attend** : l'amendement 86 validé
 - **Sans le mainteneur ?** : oui

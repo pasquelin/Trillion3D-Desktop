@@ -262,7 +262,7 @@ pub const fn is_verb_segment(segment: &str) -> bool {
 }
 
 /// The argument of a gesture command that opens, feeds and closes its gesture
-/// (docs/design/commandes.md §3.18.6, amendment 23 point 2).
+/// (docs/design/commandes.md §3.18.6, §3.3).
 pub const GESTURE_PHASE_FIELD: &str = "phase";
 
 /// Fixed (format): the variants of the argument `phase`, in their order: their ranks are
@@ -444,7 +444,7 @@ pub fn is_tool_domain(domain: &str) -> bool {
 /// the declaration takes the name of its command, `<Function>Command::NAME`; one that does not
 /// takes it from here, and the declaring crate checks beside its declaration, by
 /// `t3dd_base::named_below!`, that each is the name it declares: a renaming on one side alone
-/// does not compile (`docs/design/commandes.md`, amendment 107).
+/// does not compile (`docs/design/commandes.md`, §4).
 pub mod cited_below {
     /// `setting.get`, declared by `t3dd_settings`: the hint of a batch too long.
     pub const SETTING_GET: &str = "setting.get";

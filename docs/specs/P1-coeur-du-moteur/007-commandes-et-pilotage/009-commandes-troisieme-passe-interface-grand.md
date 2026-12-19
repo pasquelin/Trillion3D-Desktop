@@ -152,6 +152,9 @@ mêmes fichiers), `persist_promise_holds_on_every_backend` (le point d'échec de
 et `NativeFiles` : ancienne ou nouvelle version, jamais coupée), `storage_never_blocks_a_frame_thread`
 (une lecture lente du faux backend ne retarde aucun pas).
 
+- **Chemins de réglages** (`persist.backup_dir`, `session.calls_file`, `job.checkpoint_dir`) : chacun vit dans une `PathCell` (mots atomiques à verrou de séquence, jusqu'à 32 Kio pour les chemins longs de Windows). La dernière valeur l'emporte, une lecture déchirée est refaite, rien n'est alloué sur la frame.
+- Un chemin logique refuse `\`, `:` et les caractères de contrôle dans un nom. Un chemin qui n'est pas en UTF-8 est refusé à l'écriture du réglage, avec le code `command.path_not_text`. `Registry::apply_settings` rend les chemins refusés (`CommandSettingsChanged`) ; la façade appelle `settings::PathRefusal::check` à l'écriture.
+
 #### 3.18.8 Le canal des commandes sur le web (DEC-215, T-WEB-7, les deux chemins ; `etude-export-web.md` §6, P1-8)
 
 - **Le canal est déjà asynchrone et sans verrou** : une surface dépose un appel dans la file datée

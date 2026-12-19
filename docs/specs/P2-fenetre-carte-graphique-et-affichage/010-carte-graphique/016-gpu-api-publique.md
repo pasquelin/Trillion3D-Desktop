@@ -253,7 +253,7 @@ pub struct GpuJob { pub label: TimingLabel, pub budget: NanoDuration, pub tape: 
 pub trait OffloadSink: Send { fn submit_job(&mut self, job: GpuJob) -> Result<JobTicket, OffloadError>; }
 ```
 
-`WakeHandle`, `FrameLoad` et `ImageRequestHandle` (amendement 13, point 91 ; ici, amendement 3,
+`WakeHandle`, `FrameLoad` et `ImageRequestHandle` (amendement 13, point 91 ; ici, amendement [`003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1`](amendements/003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1.md),
 ligne 5) viennent de `frame.md` ; `MemoryAccount`, `NameId`,
 `NanoDuration`, `define_handle!` de `core.md` ; `ExclusiveTask`, `FrameTask`,
 `WorkerLocal` d'`ordonnanceur.md`. `GpuAdapterInfo` est rendu dans un `Vec` par le backend au

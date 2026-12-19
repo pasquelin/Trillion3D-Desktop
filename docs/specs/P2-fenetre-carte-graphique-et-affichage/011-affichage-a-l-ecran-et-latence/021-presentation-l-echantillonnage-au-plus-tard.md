@@ -145,7 +145,7 @@ images, r_s le retard de départ d'un pas sur son échéance et r_i celui du dé
 |-------|----------------------------------------------------|----------------------------------------------------------------------|
 | simulation | au plus T_s + r_s (la frontière suivante la consomme) | au plus 8,3 ms |
 | affichage de la caméra | au plus T_i + r_i au début de l'image ; ramené à l'écart entre t et la soumission pour une entrée arrivée avant elle (§3.11) | au plus 8,3 ms, puis la durée de la préparation de l'image en moins |
-| manette par GameInput (Windows ; amendement 12), lue à l'arrivée de chaque lecture | comme une touche : celui de la simulation ou de l'affichage ci-dessus, plus le délai de réveil du fil (mesuré par B6, comme pour les entrées brutes) ; l'heure est celle du système ; au repos, le premier appui réveille le fil à son arrivée | au plus 8,3 ms |
+| manette par GameInput (Windows ; amendement [`012-gameinput-des-p2-pour-les-manettes-sous-windows`](amendements/012-gameinput-des-p2-pour-les-manettes-sous-windows.md)), lue à l'arrivée de chaque lecture | comme une touche : celui de la simulation ou de l'affichage ci-dessus, plus le délai de réveil du fil (mesuré par B6, comme pour les entrées brutes) ; l'heure est celle du système ; au repos, le premier appui réveille le fil à son arrivée | au plus 8,3 ms |
 | manette par gestionnaires (GameController) | comme une touche : celui de la simulation ou de l'affichage ci-dessus | idem |
 | manette XInput (Windows, **en repli seulement**), lue juste avant chaque frontière et chaque départ (l = `input.pad.read_lead_us`) | simulation : au plus T_s + l + r_s ; affichage : au plus T_i + l + r_i ; au repos, au plus `input.pad.rest_poll_ms` pour le premier appui | au plus 8,3 ms + l (l mesuré, non mesuré ici) |
 | manette lue par gilrs (Linux ; Windows en repli) | celui de la simulation ou de l'affichage, plus, sous Windows, sa période d'interrogation (8 ms, G2, GI10) | au plus 8,3 ms + 8 ms sous Windows |
@@ -160,7 +160,7 @@ d'image différentes (T_i ≠ T_s, dans les deux sens) : l'âge relevé tient la
 l'essai `gameinput_age_is_that_of_a_key` (lot `entrees-gameinput`) fait de même avec une source
 GameInput d'essai (des lectures datées, deux par appui bref) ; B6 le mesure par genre et par
 plateforme sur de vrais appareils. **Sous Windows, par GameInput, une
-manette a l'âge d'une touche** (DEC-268, amendement 12). **Seul le repli** (GameInput absent de la
+manette a l'âge d'une touche** (DEC-268, amendement [`012-gameinput-des-p2-pour-les-manettes-sous-windows`](amendements/012-gameinput-des-p2-pour-les-manettes-sous-windows.md)). **Seul le repli** (GameInput absent de la
 machine, et `input.gamepad.fallback = allow`) garde un âge plus grand (en jeu, jusqu'à 8 ms de plus
 par gilrs, `input.pad.read_lead_us` de plus par XInput ; au repos, jusqu'à
 `input.pad.rest_poll_ms`, 16 ms par défaut, pour le premier appui sur une manette XInput) : c'est

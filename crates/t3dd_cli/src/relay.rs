@@ -1,5 +1,5 @@
 //! The gate as the surfaces of the tool see it (docs/design/commandes.md §3.1, §3.9.2, §3.12;
-//! amendment 27 point 2; amendment 43 point 9): [`ToolHost`] serves the commands of the tool's
+//! commandes.md §3.12.2; commandes.md §3.9.2): [`ToolHost`] serves the commands of the tool's
 //! domains by its own registry, and relays every other one to the host it is attached to. The
 //! catalogue the surfaces read is the merge of the two, made once per pair of generations.
 //!

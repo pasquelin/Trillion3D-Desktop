@@ -349,7 +349,7 @@ impl TrackBoundary {
 
     /// The step of the nearest game action of the table of the track, when every action waiting
     /// is dated by a step: a step its sleep ends at, as the deadline of a system does
-    /// (`docs/design/commandes.md` amendment 118). None without a table, or when no action waits
+    /// (`docs/design/commandes.md` §3.7.1). None without a table, or when no action waits
     /// or one is dated by an instant. One comparison, no walk.
     #[inline]
     pub(crate) fn next_dated_step(&self) -> Option<TickIndex> {

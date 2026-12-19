@@ -620,7 +620,7 @@ impl Description {
 
 /// Fixed (format): the key of the reflection that leaves a field out of the walk: never on a
 /// field of the arguments or of the result of a command, whose box is kept from one call to
-/// the next and written by a copy that walks the fields (docs/design/commandes.md, amendment 85).
+/// the next and written by a copy that walks the fields (docs/design/commandes.md, §3.5.1).
 pub(crate) const SKIP_KEY: &str = "skip";
 
 /// Fixed (format): the keys of the reflection a type of a command refuses on a field: `skip`,

@@ -981,8 +981,7 @@ pub fn call(registry: &Registry, request: CallRequest<'_>) -> Outcome<Box<Envelo
     Ok(answered_now(registry, &mut local_person(false), request)?)
 }
 
-/// The gate of the commands of the tests (`CommandGate`, docs/design/commandes.md amendment 50
-/// point 2 (d)), which lends node S2 an empty world: what a command accepted at the boundary
+/// The gate of the commands of the tests (`CommandGate`, docs/design/commandes.md §4), which lends node S2 an empty world: what a command accepted at the boundary
 /// needs to be answered.
 pub struct Gate {
     gate: CommandGate,

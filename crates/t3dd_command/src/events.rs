@@ -93,7 +93,7 @@ pub(crate) fn thread_number() -> u64 {
 pub struct TopicId(pub u16);
 
 /// Fixed (format): the words of the arguments of a condition of a wait on topics, and of what it
-/// finds (docs/design/commandes.md, amendment 40 point 3 (a)): its arguments (a track, a kind, a
+/// finds (docs/design/commandes.md, §3.7.1): its arguments (a track, a kind, a
 /// step aimed at) and what it finds (a step, a state) each fit in four.
 pub const TOPIC_WAIT_WORDS: usize = 4;
 
@@ -101,8 +101,7 @@ pub const TOPIC_WAIT_WORDS: usize = 4;
 pub type TopicWaitWords = [u64; TOPIC_WAIT_WORDS];
 
 /// A condition a module declares with its commands, judged by a wait on its topics
-/// (`ObserveCtx::wait_on_topics`; docs/design/commandes.md, amendment 40 point 3, amendment 41
-/// point 1): on the state the module published, on each event of the topics, and how its answer
+/// (`ObserveCtx::wait_on_topics`; docs/design/commandes.md, §3.7.1 and §3.7.3): on the state the module published, on each event of the topics, and how its answer
 /// is made. Shared by every wait of the command, `'static`, without a type parameter.
 pub trait TopicCondition: Sync {
     /// Whether the condition holds on the state the module published now
@@ -253,7 +252,7 @@ pub(crate) struct EventHub {
     /// The topics this crate emits itself, found once.
     pub(crate) core: CoreTopics,
     /// The readers of each topic, by rank: its subscriptions and the waits of an end on it
-    /// (docs/design/commandes.md, amendment 44 point 2): the one count `emit` reads, so that an
+    /// (docs/design/commandes.md, §3.7.3): the one count `emit` reads, so that an
     /// event nobody reads is never built. Shared with the waits of an end, which give their
     /// count back however they go.
     pub(crate) readers: Arc<[AtomicU32]>,
@@ -281,12 +280,11 @@ pub(crate) struct EventHub {
     pub(crate) waited: std::sync::Arc<[AtomicU32]>,
     /// The places of the local sources that hold a subscription to each topic, by rank, one bit
     /// per place (`command.local.sources_max` is at most 64): a pass of the sorter that numbers a
-    /// record of a topic wakes each of them, once (docs/design/commandes.md, amendment 82 point
-    /// 13). Written under the lock of the subscriptions.
+    /// record of a topic wakes each of them, once (docs/design/commandes.md, §3.5.1). Written under the lock of the subscriptions.
     pub(crate) local_readers: Box<[AtomicU64]>,
     /// The subscriptions of the other sources (those the endpoint serves) to each topic, by rank:
     /// with the waits of events and of an end (`waited`), what wakes the endpoint, one count
-    /// read alone (amendment 88).
+    /// read alone (commandes.md §3.5.1).
     pub(crate) remote_subscriptions: Box<[AtomicU32]>,
     /// The reads of events after a number made so far (`read_events`): what the tests of the
     /// waits count.
@@ -313,7 +311,7 @@ struct Subscription {
 const LOSS_MARK: u64 = u64::MAX;
 
 /// The atomics the protocol of a wait of an end is written over (docs/design/commandes.md,
-/// amendment 44 point 2 (b)): the hardware's in the engine, the model checker's in its test. The
+/// §3.7.3): the hardware's in the engine, the model checker's in its test. The
 /// protocol is the one code both run: the model calls it, it does not copy it.
 pub(crate) trait EndingAtomics {
     /// The count of the readers of a topic.
@@ -582,8 +580,7 @@ impl Registry {
 
     /// `command.catalog_changed {fingerprint, generation}` from this registry: the one writer of
     /// the topic, for a reload (`announce_replacement`) and, under the option `federation`, for
-    /// each generation the commands of a provider make (docs/design/commandes.md, amendment 87
-    /// point B4).
+    /// each generation the commands of a provider make (docs/design/commandes.md, §3.14.1).
     pub(crate) fn announce_catalog(
         &self,
         fingerprint: t3dd_collections::ContentHash,
@@ -798,7 +795,7 @@ impl Registry {
     }
 
     /// Emits the event that ends a request whose outcome the caller has just written
-    /// (docs/design/commandes.md, amendment 44 point 2 (b)): a sequentially consistent fence
+    /// (docs/design/commandes.md, §3.7.3): a sequentially consistent fence
     /// between the outcome and the read of the readers, so that a wait of that end that
     /// registers meanwhile either reads the outcome or is read here, and this event reaches it.
     /// A module one of whose commands declares an `ending` emits the events of its ends by this
@@ -835,7 +832,7 @@ impl Registry {
     }
 
     /// Counts a wait on topics among the readers of `topics` (docs/design/commandes.md,
-    /// amendment 40 point 3 (b), (d), amendment 41 point 1 (b)): the count `emit` reads, never
+    /// §3.7.1 and §3.7.3): the count `emit` reads, never
     /// a place of subscription, each advanced in the one total order; no fence. The queue of a
     /// topic is made at its first reader, as for a wait of an end.
     pub(crate) fn count_topic_reader(&self, topics: &[TopicId]) {
@@ -1069,7 +1066,7 @@ impl Registry {
     }
 
     /// A subscription of `source` to `topic` is made: a local source is woken for it, apart
-    /// from the endpoint (amendment 82 point 13); another source counts among those the endpoint
+    /// from the endpoint (commandes.md §3.5.1); another source counts among those the endpoint
     /// is woken for. Under the lock of the subscriptions.
     fn subscription_made(&self, source: SourceId, topic: TopicId) {
         let rank = usize::from(topic.0);
@@ -1210,8 +1207,7 @@ impl Registry {
     /// queue (docs/design/core.md, amendment 65). Once the pass is numbered, the endpoint is
     /// woken when a topic the pass numbered a record of has a wait of events on it (§5: the
     /// sorter and the end of a job wake it alike), so that the wait answers at the event, not
-    /// at its deadline, or a live reader, a subscription (docs/design/commandes.md, amendment 71
-    /// point 2), so that an endpoint that reads its subscriptions without a wait reads them now:
+    /// at its deadline, or a live reader, a subscription (docs/design/commandes.md, §3.7.3), so that an endpoint that reads its subscriptions without a wait reads them now:
     /// at most two atomic reads per topic the pass numbered, none for a topic it did not, none
     /// once the wake is decided; no wake when no one reads them.
     pub fn sort_events(&self, sorter: &mut EventSorter) -> u64 {
@@ -1284,7 +1280,7 @@ impl Registry {
         // reader counted before its event was emitted is seen here: the record popped carries
         // the emitter's read of that count (`emit` reads it, then pushes).
         // The endpoint for the readers of the other sources; each local source that follows a
-        // topic numbered, once, through its own wake (amendment 82 point 13).
+        // topic numbered, once, through its own wake (commandes.md §3.5.1).
         let mut read = false;
         let mut locals = 0_u64;
         let topics = sorter

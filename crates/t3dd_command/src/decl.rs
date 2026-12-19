@@ -285,7 +285,7 @@ pub enum Applied {
 /// What a handler answers.
 pub type HandlerResult = Result<Applied, CommandError>;
 
-/// A command whose end is an event (docs/design/commandes.md, amendment 44 point 2): its
+/// A command whose end is an event (docs/design/commandes.md, §3.7.3): its
 /// handler deposits a request that its module applies later, notes it
 /// (`ControlCtx::end_on_event`) and answers `pending`; the gate then waits, without a thread,
 /// for the outcome the module writes, read through `answer` and woken by an event of `done` or
@@ -331,7 +331,7 @@ pub struct Ending {
 }
 
 /// How the module of a command whose end is an event reads the outcome of a request it wrote,
-/// and builds the final answer from it (docs/design/commandes.md, amendment 44 point 2). Never
+/// and builds the final answer from it (docs/design/commandes.md, §3.7.3). Never
 /// generic: the registry reaches it through its declaration.
 pub trait EndingAnswer: Sync {
     /// Whether the outcome of `ending` is written, read on the state the module published.
@@ -374,7 +374,7 @@ pub type JobFn =
 pub type ApplyFn =
     fn(&dyn Reflect, &mut dyn Reflect, &mut EditCtx<'_>) -> Result<JobStep, CommandError>;
 /// The preparation of a global command, played at node S2 of the service lot with what the
-/// lot lends (docs/design/commandes.md, amendment 25 points 4 and 14): it answers alone,
+/// lot lends (docs/design/commandes.md, §3.15): it answers alone,
 /// hands a state to the job it starts, or waits. In a dry run (`CallSite::dry_run`) it takes
 /// nothing and poses nothing: it validates and answers as it would.
 pub type PrepareFn =

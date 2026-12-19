@@ -58,7 +58,6 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [13-01-p2-reponses-aux-attendu-de-commandes-md.md](019-commandes-reponses-aux-attendu-de-commandes-md.md) | 159 | Réponses aux « Attendu de commandes.md » des autres designs … À trancher par la mesure (DEC-223, 2026-11-19) |
 | [13-01-p3-questions-pour-le-mainteneur.md](020-commandes-questions-pour-le-mainteneur.md) | 241 | Questions pour le mainteneur … Ce qui n'a pas pu être vérifié |
 | [14-01-14-decoupage-en-lots.md](021-commandes-decoupage-en-lots.md) | 115 | 14. Découpage en lots |
-| [amendements/README.md](../../P1/007-pilotage-et-automatisation/commandes/amendements/README.md) | 149 | amendements 2-42, 43-52, 55-67, 69, 71-76, 78-86, 87-112, 114-116, 118-120 : un fichier par amendement, une ligne chacun dans cet index (141 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -174,6 +173,7 @@ ajoute rien quand aucune commande n'arrive (C-5), et rien qui bloque quand il en
 | octets du catalogue (index compact, descriptions complètes) | un bloc alloué au gel du registre | jusqu'au prochain gel (rechargement à chaud, P7) | non |
 | file d'entrée, file de sortie | anneaux de capacité fixe, alloués au démarrage du point d'entrée (ou de l'interface) | session | oui : écriture et lecture sans allocation |
 | appel venu d'une surface : arguments typés | alloués par le thread du point d'entrée ; la boîte traverse la file, revient avec le résultat et est libérée par le point d'entrée | un appel | la frame ne fait ni allocation ni libération pour router |
+| appel local d'une source qui garde des enveloppes | la réserve de la source (boîtes des arguments, du résultat et de son défaut) ; l'anneau du journal des arguments, fait entier | la source | oui : zéro allocation en régime établi (§3.5.1) |
 | appel interne d'un système (paramètre `DeferredWriter` d'`ecs.md`) | files typées par commande dans le monde, une voie par participant, une case par bloc, avec la clé d'ordre des changements différés (rang du système, rang de bloc, ligne, rang de l'enregistrement) ; capacité gardée, vidées par `World::drain_sent_commands` à la frontière suivante | jusqu'à la frontière suivante | oui : zéro allocation en régime établi |
 | table d'attente des enveloppes | une par piste, de capacité `command.inbound_capacity`, réservée à la création de la piste | la piste | oui : écriture et relecture sans allocation |
 | résultat typé | alloué par le gestionnaire s'il le faut (par exemple une liste) | un appel | dépend de la commande : une commande déclarée `alloc_free` n'alloue rien (test) ; les autres sont comptées à part (ci-dessous) |
@@ -303,7 +303,7 @@ Défauts locaux relevés par la spec :
 | `T-CPU-3` mimalloc, arènas de frame, pools | MUST | oui (usage) | appels internes dans les files de `DeferredWriter` ; tables de capacité fixe | mesurable |
 | `T-CPU-8` changements différés appliqués en lot | SHOULD | oui | la frontière de commandes est un point de synchronisation ; les changements de structure passent par les tampons de l'ECS | mesurable |
 | `T-CPU-1` SoA, alignement, faux partage | MUST | oui (ce qui le concerne) | têtes et queues des files sur des lignes de 128 octets distinctes | mesurable |
-| `T-CPU-4` ordonnanceur conscient de la topologie | MUST | oui (usage) | les threads `t3dd-link-*` dans la classe `economy` d'`ordonnanceur.md` (`link.thread_class`), pour qu'ils ne prennent pas un cœur performance et laissent passer le thread du jeu | adaptée |
+| `T-CPU-4` ordonnanceur conscient de la topologie | MUST | oui (usage) | les threads `t3dd-link-*` dans la classe `economy` d'`ordonnanceur.md` (`task.dedicated_class.link`), pour qu'ils ne prennent pas un cœur performance et laissent passer le thread du jeu | adaptée |
 | `T-REG-1`, `T-REG-3` registre et couverture des réglages | MUST | fournis à `reglages.md` | §3.11 | mesurable |
 | `T-CPU-2`, `T-CPU-6`, `T-CPU-7` | — | sans objet | aucune boucle de calcul, aucun pas de simulation, aucun gros tas | — |
 | `T-NET-1` réseau : transport, réplication, prédiction et réconciliation | SHOULD (P9) | préparé (DEC-136) | l'estampille des actions de jeu, la porte unique, la liste blanche des origines distantes, le journal des actions qu'une resimulation rejoue (§3.16) : P9 y branche son transport | spécifiée seulement en P1 ; mesurable avec P9 |
@@ -430,18 +430,20 @@ LGPL-2.1-or-later, déjà cité par `deny.toml`).
 | `mio` | 1.2.5 | sans défaut ; `os-poll`, `net`, `os-ext` | MIT | `libc` : MIT OR Apache-2.0 ; `cargo deny` : ok | admise | `t3dd_link` : la forme B est retenue (§3.1.1, mesure des bancs préparatoires) |
 | `nix` | 0.32.0 (2026-11-17) | sans défaut ; `socket`, `user` | MIT | `bitflags`, `cfg-if`, `cfg_aliases` 0.2.2, `libc`, `memoffset` : MIT ou MIT OR Apache-2.0 ; `cargo deny` : ok | admise | `t3dd_link` (forme B retenue) : identité du pair sous macOS et Linux |
 | `rmcp` | **`=3.11.0`** (2026-11-17, épinglée exactement, seconde passe, T-PIL-4) | sans défaut (le défaut prend `macros`, donc `rmcp-macros`, inutile ici) ; `server`, `transport-io`, `transport-streamable-http-server` | Apache-2.0 | chaîne relue sur crates.io le 2026-11-18 avec ces options : toujours `serde`, `serde_json`, `tokio`, `tokio-util`, `futures`, `indexmap`, `chrono`, `sha2`, `thiserror`, `tracing`, `percent-encoding`, `pin-project-lite`, `unicode-normalization` ((MIT OR Apache-2.0) AND Unicode-3.0), `unicode-general-category` (Apache-2.0), `libc` (Unix) ; par `server` : `schemars`, `pastey`, `uuid` ; par l'option HTTP : `rand`, `http`, `http-body`, `http-body-util`, `bytes`, `sse-stream`, `tokio-stream`, `tower-service`, `base64`, `async-trait` ; licences MIT, Apache-2.0, MIT OR Apache-2.0, Unicode-3.0 : liste blanche ; `reqwest`, `oauth2`, `jsonwebtoken` et `windows-sys` ne viennent que par des options non prises | admise ; `cargo deny` au lot le confirme | `t3dd_mcp` |
-| `uds_windows` | 1.2.1 (2026-03-14) ; **cible Windows seulement** (`[target.'cfg(windows)'.dependencies]`, seconde passe, T-PIL-9) | aucune (la crate n'a pas d'option) | MIT | `memoffset` 0.9 (MIT) ; sous Windows, `tempfile` 3 (MIT OR Apache-2.0 ; sous Windows, `fastrand` Apache-2.0 OR MIT, `windows-sys`) et `windows-sys` 0.60 à 0.61 (MIT OR Apache-2.0 ; `windows-link`, MIT OR Apache-2.0) avec `Win32_Networking_WinSock`, `Win32_Foundation`, `Win32_System_Threading`, `Win32_System_IO` ; relue sur crates.io le 2026-11-18 ; son `unsafe` est interne à la dépendance, aucun chez nous (§3.9.1) | admise ; `cargo deny` au lot le confirme | `t3dd_link` sous Windows (prise AF_UNIX, TCP en repli ; d'ici la réponse du mainteneur, le repli TCP sert seul, amendement 43 point 12) |
-| `socket2` | 0.6.5 ; **cible Windows seulement** (`[target.'cfg(windows)'.dependencies]`, amendement 43 point 18) | aucune (sa seule option, `all`, n'est pas prise) | MIT OR Apache-2.0 | sous Windows, `windows-sys` 0.61.2 (MIT OR Apache-2.0), déjà dans l'arbre ; aucun paquet neuf ; `cargo deny` : ok | admise | `t3dd_link` sous Windows : la taille des tampons d'une connexion (`SockRef::from(&mio::net::TcpStream)`, `set_send_buffer_size`, `set_recv_buffer_size`) |
-| `sysctl` | 0.7.1 (clé existante, retenue par `core.md` §10) ; **systèmes d'Apple que la crate porte seulement** (macOS, iOS, tvOS, visionOS ; amendement 43 point 7 ; la lecture de la clé hors de macOS est `[à vérifier : iOS]`) | défaut | MIT | contrôlée par `core.md` ; déjà dans l'arbre par `t3dd_alloc` et `t3dd_topology` ; aucun paquet neuf | admise | `t3dd_link` sous les systèmes d'Apple : le plafond des tampons d'une prise (`kern.ipc.maxsockbuf`), lu une fois à l'ouverture |
+| `uds_windows` | 1.2.1 (2026-03-14) ; **cible Windows seulement** (`[target.'cfg(windows)'.dependencies]`, seconde passe, T-PIL-9) | aucune (la crate n'a pas d'option) | MIT | `memoffset` 0.9 (MIT) ; sous Windows, `tempfile` 3 (MIT OR Apache-2.0 ; sous Windows, `fastrand` Apache-2.0 OR MIT, `windows-sys`) et `windows-sys` 0.60 à 0.61 (MIT OR Apache-2.0 ; `windows-link`, MIT OR Apache-2.0) avec `Win32_Networking_WinSock`, `Win32_Foundation`, `Win32_System_Threading`, `Win32_System_IO` ; relue sur crates.io le 2026-11-18 ; son `unsafe` est interne à la dépendance, aucun chez nous (§3.9.1) | **en attente de la décision du mainteneur** (`020-commandes-questions-pour-le-mainteneur.md`, question C) ; `cargo deny` le confirme si la crate entre | `t3dd_link` sous Windows (prise AF_UNIX, TCP en repli ; tant que le mainteneur n'a pas décidé, TCP sert seul) |
+| `socket2` | 0.6.5 ; **cible Windows seulement** (`[target.'cfg(windows)'.dependencies]`) | aucune (sa seule option, `all`, n'est pas prise) | MIT OR Apache-2.0 | sous Windows, `windows-sys` 0.61.2 (MIT OR Apache-2.0), déjà dans l'arbre ; aucun paquet neuf ; `cargo deny` : ok | admise | `t3dd_link` sous Windows : la taille des tampons d'une connexion (`SockRef::from(&mio::net::TcpStream)`, `set_send_buffer_size`, `set_recv_buffer_size`) |
+| `sysctl` | 0.7.1 (clé existante, retenue par `core.md` §10) ; **systèmes d'Apple que la crate porte seulement** (macOS, iOS, tvOS, visionOS ; la lecture de la clé hors de macOS est `[à vérifier : iOS]`) | défaut | MIT | contrôlée par `core.md` ; déjà dans l'arbre par `t3dd_alloc` et `t3dd_topology` ; aucun paquet neuf | admise | `t3dd_link` sous les systèmes d'Apple : le plafond des tampons d'une prise (`kern.ipc.maxsockbuf`), lu une fois à l'ouverture |
 | `clap_complete` | **`=4.6.12`** (2026-11-16, épinglée exactement : l'option est instable, seconde passe, T-PIL-7) | sans défaut ; **`unstable-dynamic`** (la complétion qui lit le catalogue à la frappe) | MIT OR Apache-2.0 | `clap` (déjà là, plus son option `unstable-ext`) ; par `unstable-dynamic` : `clap_lex` 1 (MIT OR Apache-2.0), `shlex` 2 (MIT OR Apache-2.0), `is_executable` 1 (MIT OR Apache-2.0) ; `completest` et `completest-pty` ne viennent que par `unstable-shell-tests`, non prise ; relue sur crates.io le 2026-11-18 | admise ; `cargo deny` au lot le confirme ; une montée de version se fait par amendement (option instable) | `t3dd_cli` (`cli.get_completions`, §3.12.1) |
-| `hyper` | 1.12.0 | sans défaut ; `server`, `http1` | MIT | idem | admise | `t3dd_cli` (serveur HTTP de l'outil) |
-| `hyper-util` | 0.1.21 | sans défaut ; `tokio`, `server`, `http1` | MIT | idem | admise | idem |
+| `hyper` | 1.13.1 | sans défaut ; `server`, `http1` | MIT | idem | admise | `t3dd_cli` (serveur HTTP de l'outil) |
+| `hyper-util` | 0.1.22 | sans défaut ; `tokio`, `server`, `http1` | MIT | idem | admise | idem |
+| `rustix` | clé existante de `[workspace.dependencies]` ; **Unix seulement** | sans défaut ; `process` | MIT OR Apache-2.0 | admise | `t3dd_cli` seulement : lire le groupe d'un processus et arrêter un groupe sans `unsafe` (§3.12.1). N'entre pas pour `persist.sync` (§3.4.1) |
+| `signal-hook` | clé existante de `[workspace.dependencies]` ; **Unix seulement** | défaut | MIT OR Apache-2.0 | admise | `t3dd_cli` : lire les signaux d'arrêt à côté de la façade (§3.12.1) |
 | `clap` | 4.6.8 | sans défaut ; `std`, `help`, `usage`, `error-context`, `suggestions` (construction dynamique, pas de `derive`) | MIT OR Apache-2.0 | idem | admise | `t3dd_cli` |
 | `getrandom` | 0.4.3 (déjà dans l'arbre par `uuid` ; clé déclarée une seule fois dans `[workspace.dependencies]`, par la section « Foundation » de `core.md`, et reprise ici par `workspace = true`) | défaut | MIT OR Apache-2.0 | idem | admise | `t3dd_link` (jeton) |
 | `jsonschema` | 0.61.2 | **sans défaut** (les options par défaut tirent la résolution HTTP et `rustls`) | MIT | idem | admise, **dépendance de test seulement** | tests de `t3dd_command`, `t3dd_mcp`, `t3dd_utcp` |
 | `schemars` | 1.2.3 | — | MIT | — | **non utilisée par nos crates** (écart, ci-dessous) ; présente par `rmcp` | — |
 
-*[Note d'un amendement brouillon, le tableau validé ci-dessus inchangé : `commandes.md` amendement 88 (brouillon, à valider), points 1 et 16 : **`arc-swap`** (version et options du workspace, MIT OR Apache-2.0, déjà dans l'arbre par `t3dd_editor`, `t3dd_frame` et `t3dd_gpu_metal`) entre aussi dans les dépendances de **`t3dd_command`**, pour les files et le réveil d'une place de source locale, lus sur le chemin de chaque réponse locale, refaits seulement à une ouverture.]*
+*`arc-swap` (MIT OR Apache-2.0, déjà dans l'arbre par `t3dd_editor`, `t3dd_frame` et `t3dd_gpu_metal`) entre aussi dans les dépendances de `t3dd_command` : les files et le réveil d'une place de source locale, lus à chaque réponse locale (`005-commandes-la-porte-unique-et-l-enveloppe.md` §3.5.1).*
 
 **Écart à la stack : `schemars` non retenue pour nos crates.** La stack la propose « à
 confirmer » (`04-stack-imposee.md`). Raisons : une seule réflexion du moteur décrit les
@@ -454,11 +456,10 @@ la réflexion.
 
 **Confirmé** : `rmcp` (SDK officiel Rust, Tier 1, conformité `2026-07-28` et `2025-11-25`),
 `clap` 4. **Exécuteur amené par `rmcp`** : `tokio`. Dans l'outil `t3dd`, `tokio` tourne en
-`current_thread` sur le thread principal, plus au plus deux threads de blocage pour
-l'entrée et la sortie standard (`rmcp` lit l'entrée standard par `tokio`, qui la lit par un
+`current_thread` sur le thread principal, plus des threads de blocage (`rmcp` lit l'entrée standard par `tokio`, qui la lit par un
 thread de blocage **sur tous les systèmes** : documentation de `tokio::io::Stdin`, source de
 `tokio` 1.54.1 lu le 2026-11-17 ; `max_blocking_threads` = `mcp.concurrent_calls` plus les
-fils que l'exécuteur tient lui-même, `FIXED_BLOCKING_THREADS`, amendement 30 point 10). C'est un
+fils que l'exécuteur tient lui-même, `FIXED_BLOCKING_THREADS`). C'est un
 outil, pas le moteur : la règle « pas de thread
 hors de l'ordonnanceur » ne s'y applique pas. **Dans l'hôte, aucun exécuteur asynchrone
 n'est acquis** : la forme du point d'entrée se tranche par la mesure (§3.1.1), la
@@ -468,7 +469,7 @@ bibliothèque standard seule en premier ; `rmcp`, `hyper` et `clap` n'y sont jam
 bibliothèque de référence Python est elle aussi sous MPL-2.0 ; la documentation de l'API
 de la spécification aussi (le reste de la spécification est sous Apache-2.0). Rien de
 cela n'entre dans le dépôt : le manuel est généré par notre code, et notre schéma du
-manuel est écrit de notre main à partir des pages de la spécification. **Deux dépendances de `t3dd_link` par système** (amendement 43 points 7 et 18) : `sysctl` 0.7.1 (clé existante, MIT, sans option, déjà dans l'arbre par `t3dd_alloc` et `t3dd_topology`), sous macOS, iOS, tvOS et visionOS, pour lire `kern.ipc.maxsockbuf` ; `socket2` 0.6.5 (MIT OR Apache-2.0, sans option, déjà dans `Cargo.lock`, chaîne `windows-sys` 0.61), sous Windows seulement, pour poser la taille des tampons. Aucune n'ajoute de paquet ; `cargo deny` au lot le confirme.
+manuel est écrit de notre main à partir des pages de la spécification. **Deux dépendances de `t3dd_link` par système** : `sysctl` 0.7.1 (clé existante, MIT, sans option, déjà dans l'arbre par `t3dd_alloc` et `t3dd_topology`), sous macOS, iOS, tvOS et visionOS, pour lire `kern.ipc.maxsockbuf` ; `socket2` 0.6.5 (MIT OR Apache-2.0, sans option, déjà dans `Cargo.lock`, chaîne `windows-sys` 0.61), sous Windows seulement, pour poser la taille des tampons. Aucune n'ajoute de paquet ; `cargo deny` au lot le confirme.
 
 ### Frontières non Rust
 
@@ -561,13 +562,9 @@ suites de conformité en CI), `getrandom` (éprouvée, interface sûre). Un tube
 [13-01-p1-13-ecarts-risques-questions-ouvertes.md](018-commandes-ecarts-risques-questions-ouvertes.md)
 ## 14. Découpage en lots
 [14-01-14-decoupage-en-lots.md](021-commandes-decoupage-en-lots.md)
-## 15. Amendements
+## 15. Précisions apportées par les lots
 
-Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
-
-| Fichier | Amendements | Lignes |
-|---|---|---|
-| [amendements/README.md](../../P1/007-pilotage-et-automatisation/commandes/amendements/README.md) | 2-42, 43-52, 55-67, 69, 71-76, 78-86, 87-112, 114-116, 118-120 | 149 |
+Les précisions des lots sont écrites dans le texte des sections qu'elles touchent (DEC-322). Il n'y a plus de fichier à part.
 
 ## 16. Validation
 

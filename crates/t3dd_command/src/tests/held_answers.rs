@@ -1,5 +1,5 @@
 //! What the holder of the boundary of a track lends its handlers, and the answers they hold
-//! (docs/design/commandes.md, amendments 38 points 1 and 2, 40 point 1): a module of test,
+//! (docs/design/commandes.md, §3.7.1): a module of test,
 //! `holder`, reaches a cell the test lends as the loop lends the cell of control of a track, and
 //! holds the answer of a call that the test gives later at the boundary.
 
@@ -18,7 +18,7 @@ const RECEIPTS: usize = 3;
 
 /// Fixed (test): the places of answers held the loop asks for each of its tracks. Its one
 /// source will be the loop's, in `t3dd_frame`, once `frame-L6b` opens its tracks holding answers
-/// (amendment 111 point 10); until then this number stands for it here and as
+/// (commandes.md §3.7.1); until then this number stands for it here and as
 /// `LOOP_HELD_PLACES` in the tests of `t3dd_mcp` (`tests/gate_host.rs`).
 const LOOP_PLACES: usize = 2;
 

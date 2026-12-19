@@ -1,5 +1,5 @@
 //! A track with its own wake, and the stop of a host whose program holds the main track
-//! (docs/design/commandes.md, amendment 82 points 14, 15 and 15b): what touches the track wakes
+//! (docs/design/commandes.md, §3.5.1): what touches the track wakes
 //! its holder, never the service, and nothing on the holder's own thread; the stop passes a main
 //! track closed for good.
 

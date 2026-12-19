@@ -93,7 +93,7 @@ threads, ni message aux abonnés).
   seconde**. La source d'événements du système ferait 0 : c'est une crate-frontière que ce
   design ne demande pas (on peut faire autrement, DEC-083). Le mainteneur a retenu la
   lecture, sans aucun `unsafe` (DEC-108, question 8 du §13). **Remplacé sous les systèmes
-  d'Apple par l'amendement 47 (DEC-311)** : la source d'événements du système, par la
+  d'Apple par le amendement [`045-la-pression-des-systemes-d-apple-sans-allocation-le-signal`](amendements/045-la-pression-des-systemes-d-apple-sans-allocation-le-signal.md) (DEC-311)** : la source d'événements du système, par la
   crate-frontière `t3dd_apple_pressure_signal` (un seul `unsafe`, justifié) ; 0 allocation et
   aucun appel au système par lecture au niveau Normal, une relecture de la clé par passage lent
   sous pression ; Linux, Android et Windows gardent la lecture ci-dessus.
@@ -113,7 +113,7 @@ threads, ni message aux abonnés).
   - la **mémoire résidente** du processus (`memory-stats`, qui lit `resident_size`) ;
   - le **rapport de l'allocateur global** (`MiMalloc::stats_json`, option `extended`,
     version 3, sur les cibles où l'option se prend, ailleurs dit non disponible par son code,
-    amendement 25 point 285 (accordé par le point 285) : interface sûre, qui alloue, donc seulement dans une commande). **Relevé**
+    amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 285 (accordé par le point 285) : interface sûre, qui alloue, donc seulement dans une commande). **Relevé**
     (`prep-memoire` A5, build sans statistiques détaillées de mimalloc) : il remplit la
     mémoire réservée et engagée, les purges (appels et octets), les appels au système, les
     pages et les arènes, les threads et les tas, et un bloc `process` (résident, engagé, temps
@@ -189,7 +189,7 @@ l'attribution par bloc suffit (§11).
 | Chemin | Allocations du tas global par frame, régime établi | Opérations sur les compteurs par frame |
 |--------|:---:|:---:|
 | systèmes chauds, données de tâche, écriture du journal, pools dans leur capacité | 0 | 0 |
-| service : pression et mémoire permise | aucune dans le graphe de frame ; la lecture par `sysctl` (et, sous Linux et Windows, par `sysinfo` ou `std::fs`) alloue, une fois par intervalle, sur le thread de service. **Mesuré sur macOS** (`prep-memoire` Q-D2, §12) : 4 allocations et 1 réallocation par lecture, 29 à 37 octets selon le compteur, pour 1,66 µs. **Remplacé sous les systèmes d'Apple par l'amendement 47 (DEC-311)** : 0 allocation et aucun appel au système par lecture au niveau Normal ; sous pression, une relecture de la clé par passage lent (2 allocations) ; la fonction de rappel du système n'alloue rien | 0 |
+| service : pression et mémoire permise | aucune dans le graphe de frame ; la lecture par `sysctl` (et, sous Linux et Windows, par `sysinfo` ou `std::fs`) alloue, une fois par intervalle, sur le thread de service. **Mesuré sur macOS** (`prep-memoire` Q-D2, §12) : 4 allocations et 1 réallocation par lecture, 29 à 37 octets selon le compteur, pour 1,66 µs. **Remplacé sous les systèmes d'Apple par le amendement [`045-la-pression-des-systemes-d-apple-sans-allocation-le-signal`](amendements/045-la-pression-des-systemes-d-apple-sans-allocation-le-signal.md) (DEC-311)** : 0 allocation et aucun appel au système par lecture au niveau Normal ; sous pression, une relecture de la clé par passage lent (2 allocations) ; la fonction de rappel du système n'alloue rien | 0 |
 | service : vidage du journal | 0 (historique borné, alloué au démarrage) | 0 |
 | commande `memory.trim` | hors frame, au point de service | quelques-unes par bloc rendu |
 

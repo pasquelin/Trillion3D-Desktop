@@ -3,8 +3,8 @@
 //! loading ended to its device at the first closing, never before, and no other service is needed
 //! for it.
 //!
-//! - core decision 090: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/137-core-decision-090-validation.md`
-//! - gpu decision 067: `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/156-gpu-decision-067-note-jumelle-a-lamendement-62-ligne-16-b.md`
+//! - core decision 090: `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/088-la-fenetre-de-chargement-de-la-facade-toolruns-et-programs.md`
+//! - gpu decision 067: `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md`
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;

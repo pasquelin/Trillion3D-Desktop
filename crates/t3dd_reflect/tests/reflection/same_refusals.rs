@@ -3,7 +3,7 @@
 //! (`check_fields_bounds`, what the arguments lent by a program go through) are refused by the
 //! same values, with the same error, the same path and the same admitted bounds. A call
 //! accepted by one way and refused by the other at its replay would break the replay of a
-//! session (docs/design/commandes.md, amendment 85).
+//! session (docs/design/commandes.md, §3.5.1).
 
 use t3dd_base::{Rate, Timecode, TimecodeFormat};
 use t3dd_math::{Vec3, WorldPosition};

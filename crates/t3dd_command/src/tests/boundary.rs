@@ -609,7 +609,7 @@ fn play_quota_on_64_bits_is_the_quota_on_128() {
 }
 
 /// A track closed for good — its track removed — answers every call still in its queue with
-/// `command.unavailable` (its track closed, `commandes.md` amendment 43 point 41 (b)), nothing
+/// `command.unavailable` (its track closed, `commandes.md` §3.9.2), nothing
 /// left without an answer (`docs/design/frame.md` amendment 46).
 #[test]
 fn a_track_closed_for_good_answers_every_call_it_holds() -> Outcome {
@@ -632,7 +632,7 @@ fn a_track_closed_for_good_answers_every_call_it_holds() -> Outcome {
 }
 
 /// Closing a track answers each call still in its queue with `command.unavailable`, at once,
-/// never played (`commandes.md` amendment 43 point 41 (b)).
+/// never played (`commandes.md` §3.9.2).
 #[test]
 fn closing_a_track_answers_its_queued_calls() -> Outcome {
     let registry = registry()?;

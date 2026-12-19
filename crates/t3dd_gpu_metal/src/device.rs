@@ -502,7 +502,7 @@ pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
         B::CutMissing { pass, access, last } => GpuError::CutMissing { pass, access, last },
         B::AccessRecordsFull { capacity } => GpuError::AccessRecordsFull { capacity },
         // The seal of the artifacts and the stencil and the samples not made yet, of the boundary
-        // (`158-gpu-decision-069-validation.md` line 9; spec
+        // (`010-carte-graphique/amendements/068-ce-que-gpu-l6-a-trouve-en-codant-les-pipelines-natifs.md` line 9; spec
         // `331-carte-graphique-metal-dessin-et-calcul` point 14): their own forms. The index of an
         // artifact unsealed is known by the making of a pipeline, which says it (`crate::pipeline`,
         // before the boundary); under Metal nothing is turned off at the opening,

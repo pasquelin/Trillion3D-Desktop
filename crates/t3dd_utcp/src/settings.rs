@@ -1,4 +1,4 @@
-//! The settings `utcp.*` (docs/design/commandes.md §9.4, amendment 32 points 14 and 21): declared
+//! The settings `utcp.*` (docs/design/commandes.md §9.4, §9.4): declared
 //! here, by the derivation of `t3dd_settings`, each default written once, in the attributes of
 //! its field. The tool `t3dd` inscribes the set and makes the [`UtcpEndpoints`] of a manual from
 //! its values ([`UtcpSettings::endpoints`]): the templates a manual writes, the program its `cli`

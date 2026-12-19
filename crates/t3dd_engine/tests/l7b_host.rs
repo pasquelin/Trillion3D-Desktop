@@ -3123,7 +3123,7 @@ fn filled_without_reading(registry: &Registry) -> Result<(), String> {
 /// A caller of the process that never reads its answers fills every queue on the way of a global
 /// call until the gate refuses it; `engine.stop` asked then still ends the run, in order: the
 /// stop has a place of its own on its way to node S2, and one for its answer (`commandes.md`
-/// amendment 67). Without it, the stop was refused `busy`, or waited behind the writes for good.
+/// §5). Without it, the stop was refused `busy`, or waited behind the writes for good.
 #[test]
 fn a_stop_passes_the_queues_of_a_caller_that_never_reads() {
     let (found, held, cause) = driven_on_tight_queues(filled_without_reading);

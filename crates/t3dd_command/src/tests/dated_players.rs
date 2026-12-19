@@ -1,5 +1,4 @@
-//! The changes of players dated for a group of tracks (docs/design/commandes.md, amendments 37
-//! point 26 and 40 point 4): deposited in each track of the group, applied at their step in
+//! The changes of players dated for a group of tracks (docs/design/commandes.md, §5 and §3.7.1): deposited in each track of the group, applied at their step in
 //! each world before its game actions, in one order, the call held by the boundary of the track
 //! that answers it and ended once, there.
 

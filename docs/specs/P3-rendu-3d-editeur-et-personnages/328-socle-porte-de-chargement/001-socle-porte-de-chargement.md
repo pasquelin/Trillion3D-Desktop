@@ -10,7 +10,7 @@ Source : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/01
 
 - **Ordre** : 1
 - **Lot** : `core-porte-de-chargement`
-- **Design** : `core.md` (amendement 90, partie A)
+- **Design** : `core.md` (§15.88, partie A)
 - **Ce qu'il apporte à l'image** : la fenêtre de chargement de la façade et son dépôt
 - **Attend** : l'amendement 90 validé ; la fusion de `core-travail-de-fond`, `frame-canaux-modules`, `commandes-L6` et `doublons-43-charge-evenements`
 - **Sans le mainteneur ?** : oui

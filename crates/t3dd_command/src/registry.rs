@@ -285,7 +285,7 @@ pub(crate) struct TrackInbound {
     pub(crate) opening: AtomicBool,
     pub(crate) players: PublishedPlayers,
     /// The changes of players dated for a group the track has still to apply (docs/design/
-    /// commandes.md, amendment 37 point 26 (e)): made with the places of its players, at the
+    /// commandes.md, §5): made with the places of its players, at the
     /// first opening of the place, as `players`.
     #[cfg(feature = "paired-tracks")]
     pub(crate) dated_changes: crate::play::DatedChanges,
@@ -353,7 +353,7 @@ pub(crate) struct TrackInbound {
     /// its ring; read by the gate and the commands of the session by one load, without a
     /// lock, never by a frame.
     pub(crate) record: crate::record::PublishedRecord,
-    /// The own wake of the track (`Registry::set_track_waker`, amendment 82 point 14): called in
+    /// The own wake of the track (`Registry::set_track_waker`, commandes.md §3.5.1): called in
     /// place of the wake of the service by all that goes through the mark of the track. Set once
     /// for the life of the registry; none, the track wakes the service as before.
     pub(crate) own_waker: OnceLock<Box<dyn ServiceWaker>>,
@@ -440,7 +440,7 @@ impl TrackInbound {
     }
 }
 
-/// One place of a local source (docs/design/commandes.md, amendment 82 points 9 and 10): made
+/// One place of a local source (docs/design/commandes.md, §3.5.1): made
 /// at the freeze as a few words; its queues and its wake are made at its first opening, never
 /// before, so that a host without a local source pays the index only. No lock on any path.
 pub(crate) struct LocalPlace {
@@ -598,7 +598,7 @@ impl LocalPlace {
     }
 }
 
-/// The places of the local sources (docs/design/commandes.md, amendment 82 point 9), each alone
+/// The places of the local sources (docs/design/commandes.md, §3.5.1), each alone
 /// on its line of cache (a sender of one never writes the line of another), and the places a
 /// source let go without its close left with things to end (`left`, a bit per place): the next
 /// sorting of events, or the next opening of the place, ends them. Shared with each local source,
@@ -782,8 +782,7 @@ pub struct Registry {
     #[cfg(not(feature = "federation"))]
     pub(crate) generation: u64,
     /// The generation of the catalogue: one more at each reload, and at each inscription or
-    /// withdrawal of the commands of a provider (docs/design/commandes.md, amendment 87 point
-    /// B4); a word read without a lock.
+    /// withdrawal of the commands of a provider (docs/design/commandes.md, §3.14.1); a word read without a lock.
     #[cfg(feature = "federation")]
     pub(crate) generation: AtomicU64,
     /// The federation of the providers outside the host, made at the first declaration of a
@@ -792,8 +791,7 @@ pub struct Registry {
     pub(crate) federation: OnceLock<Box<crate::federation::Federation>>,
     /// The federated names of the registry this one replaces, each with the generation it
     /// appeared in and the fingerprint of its entry without texts: a name inscribed again here
-    /// with the same entry keeps its generation, and the approval of a person (amendment 87
-    /// point B14 (b)).
+    /// with the same entry keeps its generation, and the approval of a person (commandes.md §3.14.1).
     #[cfg(feature = "federation")]
     pub(crate) federated_before: Box<[crate::federation::NameBefore]>,
     pub(crate) tracks: TrackSlots<TrackInbound>,
@@ -956,7 +954,7 @@ pub struct Registry {
     /// the one authority on these numbers. Moved once per source, never by a frame.
     source_numbers: AtomicU32,
     /// The places of the local sources, `command.local.sources_max` of them, made at the freeze
-    /// (amendment 82 point 9).
+    /// (commandes.md §3.5.1).
     pub(crate) local_places: std::sync::Arc<LocalPlaces>,
     /// The number of this registry in the process, drawn at the freeze: what a local source
     /// compares to refuse a registry that is not the one it opened in.
@@ -1087,7 +1085,7 @@ pub struct RegistryBuilder {
 /// Fixed (structure): the places reserved to the stop of the host, in its own place before
 /// node S2 and in the waiting table of node S2 for its answer: one, since one stop in flight
 /// stops the host; a second asks what the first asks already, and goes the way of any call
-/// (docs/design/commandes.md, amendment 67).
+/// (docs/design/commandes.md, §5).
 pub(crate) const STOP_PLACES: NonZeroUsize = NonZeroUsize::MIN;
 
 /// Fixed (structure): no stop in its place (`Registry::stop_state`).
@@ -1215,7 +1213,7 @@ impl RegistryBuilder {
                 .collect(),
         ));
         // The federated names keep their generation and their entry, never their provider: the
-        // program declares its providers again on this registry (amendment 87 point B14).
+        // program declares its providers again on this registry (commandes.md §3.14.1).
         #[cfg(feature = "federation")]
         {
             self.federated_before = previous.federated_names();
@@ -1761,7 +1759,7 @@ const TRACK_ID_RANGE: u64 = 1 << 40;
 
 /// Fixed (structure): the numbers of the live sources stop below the range of the local
 /// sources, itself below the lowest number the reserved sources hold, so that a source taken is
-/// never taken for a local source nor for a reserved one (amendment 82 point 9).
+/// never taken for a local source nor for a reserved one (commandes.md §3.5.1).
 const SOURCE_NUMBERS_END: u32 = crate::ids::LOCAL_SOURCE_FIRST;
 
 const _: () = assert!(SOURCE_NUMBERS_END < crate::ids::SourceId::SYSTEM.number);
@@ -2252,7 +2250,7 @@ impl Registry {
 
     /// The catalogue of today, as bytes built once per generation: the frozen catalogue, or,
     /// under the option `federation` once a provider has commands inscribed, the catalogue
-    /// merged with them (docs/design/commandes.md, amendment 87 point B9). It reads as a
+    /// merged with them (docs/design/commandes.md, §3.14.1). It reads as a
     /// `&Catalog`; held, it keeps the generation it was read in.
     pub fn catalog(&self) -> CatalogRef<'_> {
         #[cfg(feature = "federation")]
@@ -2763,7 +2761,7 @@ impl Registry {
     /// Public for the wake of a provider outside the host in a host the facade carries (the
     /// editor), whose program neither sets nor reads the waker of the service: the wake of its
     /// provider calls this through a weak reference to the registry (docs/design/editeur.md,
-    /// amendment 20 point 9; docs/design/commandes.md, amendment 87 point B2).
+    /// amendment 20 point 9; docs/design/commandes.md, §3.14.1).
     ///
     /// Why no wake is lost: the proof of `wake_service_for`, word for word, node S2 taking the
     /// place of the boundary (`global_pass_begins` lowers the mark, passes a barrier, then reads
@@ -2928,7 +2926,7 @@ impl Registry {
         }
     }
 
-    /// What a wake through the mark of the track of `inbound` calls (amendment 82 point 14): its
+    /// What a wake through the mark of the track of `inbound` calls (commandes.md §3.5.1): its
     /// own wake when it has one, the wake of the service otherwise; nothing on the thread that
     /// holds a track with its own wake, which plays its boundary at its own turn and is told
     /// what is left by the report of its boundary, nor without a waker set. One read of the
@@ -3175,7 +3173,7 @@ impl Registry {
 
     /// Releases the stop of the host held in its place when the main track is closed, in a host
     /// whose program holds the main track (`core.md` amendment 68): no boundary of it will ever
-    /// release it (docs/design/commandes.md, amendment 82 point 15b, amendment 88). **The one
+    /// release it (docs/design/commandes.md, §3.5.1). **The one
     /// rule, the one call**: node S2 calls it, at the head of each of its passes
     /// (`apply_global_writes`), in the lot of the service, once the mark of the global work is
     /// down, so that a gate that deposits the stop after this read finds the mark down and wakes
@@ -3475,7 +3473,7 @@ impl Registry {
 
 impl Registry {
     /// Sets the own wake of `track`, once for the life of the registry, the thread that calls
-    /// becoming its holder (docs/design/commandes.md, amendment 82 point 14): what goes through
+    /// becoming its holder (docs/design/commandes.md, §3.5.1): what goes through
     /// the mark of the track (a deposit, what its boundary or its node 2 leaves, room made for
     /// its answers) calls it in place of the wake of the service, and nothing on the holder's own
     /// thread. `false` when the place of the track was never opened, or has its wake already.
@@ -3507,7 +3505,7 @@ impl Registry {
     }
 
     /// Refuses an opening of `track` from another thread than its holder's, its own wake set: the
-    /// wake stays right at the next generation (amendment 82 point 14).
+    /// wake stays right at the next generation (commandes.md §3.5.1).
     pub(crate) fn check_holder(&self, track: TrackId) -> Result<(), CommandError> {
         match self.tracks.get(usize::from(track.to_raw())) {
             Some(inbound) if inbound.own_waker.get().is_some() && !inbound.held_here() => {
@@ -3522,7 +3520,7 @@ impl Registry {
         }
     }
 
-    /// What a take of an answer does, whatever queue it comes from (amendment 82 point 12): the
+    /// What a take of an answer does, whatever queue it comes from (commandes.md §3.5.1): the
     /// end of a job is kept for `job.status` and `job.wait`; the answer to a call of a replay of
     /// `script.run` goes to its script, which it wakes (`None`). Off every frame.
     pub(crate) fn taken(&self, envelope: Box<Envelope>) -> Option<Box<Envelope>> {

@@ -3,7 +3,7 @@ Index : [presentation.md](011-presentation-sommaire-et-validation.md)
 
 **Les questions de `gpu.md` dont ce design dépend** (posées par son amendement 2 ; **tranchées par
 le mainteneur le 2026-11-29, DEC-252, toutes par l'option (a)**, et portées à `gpu.md` par son
-amendement 7 ; ce design s'y accorde par son amendement 2) :
+amendement [`007-ce-que-le-contrat-des-modules-donne-au-module-des-entrees`](amendements/007-ce-que-le-contrat-des-modules-donne-au-module-des-entrees.md) ; ce design s'y accorde par son amendement [`002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien`](amendements/002-l-accord-avec-les-retouches-de-gpu-md-sur-le-puits-du-lien.md)) :
 - **question 10** (tvOS et visionOS) : **tvOS 18 et visionOS 2 entrent au plancher** des systèmes
   d'Apple. Ce design y prend le chemin d'iOS (§3.5), sauf la fenêtre, que winit 0.30.13 n'y porte
   pas (W8, écart au §13.1) ; la voie du casque d'Apple a ainsi une couche graphique où s'ouvrir

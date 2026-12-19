@@ -1,8 +1,7 @@
 //! The tools of the catalogue and the pages of `tools/list`, serialized once per generation
 //! of the catalogue, mode of exposure and scopes (docs/design/commandes.md §3.12.2; retained
 //! by `prep-commandes-mcp-liste`): a `tools/list` hands bytes already made, under `rmcp` as
-//! under the plan B. The topics of events, the resources of `resources/list` (amendment 32
-//! point 18), are paged so too.
+//! under the plan B. The topics of events, the resources of `resources/list` (commandes.md §9.4), are paged so too.
 
 use std::sync::Arc;
 
@@ -52,7 +51,7 @@ impl ListKind {
 }
 
 /// One page of a list, serialized once: its items and its cursor, then its hints of cache
-/// (`ttlMs`, `cacheScope`), which a request of `2025-11-25` goes without (amendment 32 point 18
+/// (`ttlMs`, `cacheScope`), which a request of `2025-11-25` goes without (commandes.md §9.4
 /// (e)): the answer of either revision is a slice of the same bytes, never a copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Page {
@@ -81,8 +80,7 @@ impl Page {
 pub(crate) struct Catalogue {
     pub(crate) generation: u64,
     /// The number of the list these pages make, which their cursors carry: another generation,
-    /// or another value of the settings that make the list, makes another number (amendment 33
-    /// point 12 (b)); the same list made again under another freshness keeps its number.
+    /// or another value of the settings that make the list, makes another number (commandes.md §3.12.2); the same list made again under another freshness keeps its number.
     pub(crate) listing: u64,
     /// What the pages hold of the settings that change while a session stays open.
     pub(crate) held: PagesInSession,
@@ -111,7 +109,7 @@ impl Catalogue {
     ) -> Result<Self, serde_json::Error> {
         let mut catalogue: Value = serde_json::from_slice(full)?;
         let commands = take_catalog_commands(&mut catalogue).unwrap_or_default();
-        // The pinned tools of the mode `search` carry no `outputSchema` (amendment 26 of
+        // The pinned tools of the mode `search` carry no `outputSchema` (commandes.md §3.12.2 of
         // docs/design/commandes.md): the initial call stays under 8 KiB; `command.describe`
         // gives the schema of a tool found by the search.
         let output = settings.exposure() != Exposure::Search;

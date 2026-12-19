@@ -174,20 +174,20 @@ module.
 |-----------|---------------|
 | **non choisi** | ni crate dans le binaire, ni commande `gpu.*` (« module absent »), ni réglage, ni fil ; les modules qui le requièrent (render graph, présentation, renderer) ne peuvent pas être pris (`requires`) |
 | **choisi, éteint** | aucun appareil ouvert, aucun fil de veille, aucune mémoire GPU, aucune tâche ; les commandes répondent « module éteint » ; test `gpu_off_costs_nothing` (aucun fil, aucune allocation, aucun appel au backend) |
-| **choisi, bloqué** (DEC-142) | aucun adaptateur utilisable (aucun GPU, pilote sous le plancher) : le module le dit avec la raison (`module.blocked { capability: "gpu.adapter", reason }`) et écrit à son journal (canal `gpu`) le verdict de chaque carte listée (amendement 10 ligne 159), et s'allume de lui-même si un adaptateur apparaît |
+| **choisi, bloqué** (DEC-142) | aucun adaptateur utilisable (aucun GPU, pilote sous le plancher) : le module le dit avec la raison (`module.blocked { capability: "gpu.adapter", reason }`) et écrit à son journal (canal `gpu`) le verdict de chaque carte listée (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 159), et s'allume de lui-même si un adaptateur apparaît |
 | **hôte sans fenêtre** | deux cas, choisis par `gpu.headless` : `offscreen` (appareil ouvert, aucune surface : rendu hors écran, captures, essais de CI) ; `none` (aucun appareil : capacité d'hôte `gpu` absente, toute commande qui l'exige rend `unsupported_in_mode`, `commandes.md` §3.13) |
 
 **Les réalisations ne sont pas des modules** : elles sont choisies par la cible de compilation
 (`cfg(target_os)`), sans option Cargo propre à une plateforme (DEC-117) ; une plateforme qui
 en a deux (Windows : Direct3D 12 et Vulkan ; Linux, Android : Vulkan seul ; macOS, iOS,
-iPadOS, tvOS, visionOS : Metal seul, amendement 7) choisit au démarrage par `gpu.backend`.
-**La liaison d'OpenXR** (amendement 7, DEC-251) n'est pas un module de cette couche : c'est
+iPadOS, tvOS, visionOS : Metal seul, amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md)) choisit au démarrage par `gpu.backend`.
+**La liaison d'OpenXR** (amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md), DEC-251) n'est pas un module de cette couche : c'est
 l'option Cargo `xr` des crates-frontière de Vulkan et de Direct3D 12 et de leurs réalisations,
 qu'active la seule crate du module `xr` de `presentation.md` ; non choisi, ce module ne compile
 ni `openxr` ni la liaison (§3.20, « la session d'un casque »). L'option compile sur les trois
 systèmes de bureau (DEC-117 : les crates sont vides hors de leur cible). Le casque d'Apple, qui
 n'a pas OpenXR, passe par la même option `xr` de `t3dd_metal_bridge` et de `t3dd_gpu_metal` : les
-services de composition (F34, retouches de l'amendement 7, DEC-251 appliquée par analogie), que
+services de composition (F34, retouches du amendement [`007-les-reponses-aux-questions-10-11-et-12-openxr`](amendements/007-les-reponses-aux-questions-10-11-et-12-openxr.md), DEC-251 appliquée par analogie), que
 le module `xr` non choisi ne compile pas davantage. Le backend de référence est derrière
 l'option `reference-backend` de `t3dd_gpu`, qui compile partout et que les essais et l'intégration sur une machine sans carte (`gpu.backend = reference`, par l'option `reference-backend` de `t3dd_gpu_module`, amendement 10 lignes 31 et 84)
 activent. Un backend de console vient d'une crate du dépôt du constructeur, branchée par la

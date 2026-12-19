@@ -250,7 +250,7 @@ impl GamePoint {
     /// settings, once the point has read them: none while it is not run. The games register the
     /// sets of their hosts only: the join fails for a constant joined by none once the
     /// declarations of every set are given too (reglages.md, amendment 19, point 59 (c);
-    /// commandes.md, amendment 99, point 22 (f)).
+    /// commandes.md, §3.12.1).
     pub fn declarations_named(&self) -> Option<&[NamedConstant]> {
         match self {
             Self::NotRun(_) => None,

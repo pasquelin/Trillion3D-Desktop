@@ -47,7 +47,7 @@ fn command_crate() -> TokenStream {
 }
 
 /// The path of what the expansion names of the reflection, of the grammar and of the
-/// foundation, through `t3dd_command` (amendment 20, point 2): written once, as text, since
+/// foundation, through `t3dd_command` (commandes.md §3.3): written once, as text, since
 /// `#[reflect(crate = "…")]` takes it so.
 pub(crate) const MACRO_SUPPORT: &str = "::t3dd_command::__macro_support";
 
@@ -899,7 +899,7 @@ fn check_phase(command: &Command, refusals: &mut Refusals) {
 }
 
 /// The rules of a prepared command: global, at a boundary or in a job, of class `persist` or
-/// `destroy`, or a background job of any class (docs/design/commandes.md, amendment 25).
+/// `destroy`, or a background job of any class (docs/design/commandes.md, §3.15).
 fn check_prepared(command: &Command, path: &Path, refusals: &mut Refusals) {
     let name = command.text.as_str();
     if command.scope != ScopeWord::Global {
@@ -1111,8 +1111,7 @@ fn posed(meta: &syn::Meta) -> Option<Posed> {
         .find_map(posed)
 }
 
-/// Refuses the conditions of compilation of `item` that a set cannot follow (amendment 21
-/// point 4): a `#[cfg(…)]` on a command, a plan or a topic (`marked`), whose declaration would
+/// Refuses the conditions of compilation of `item` that a set cannot follow (commandes.md §3.3): a `#[cfg(…)]` on a command, a plan or a topic (`marked`), whose declaration would
 /// stay in the set when the item goes, or a `#[cfg_attr(…)]` that poses one; a
 /// `#[cfg_attr(…)]` that poses a mark of the set, on any item whose marks the set reads. Any
 /// other `#[cfg_attr(…)]` passes.
@@ -1888,7 +1887,7 @@ fn command_checks(command: &Command) -> TokenStream {
 }
 
 /// The check that the argument `phase` of a gesture command is a choice of `begin`, `update`
-/// and `end`, in this order (amendment 23 point 2), by `grammar::is_gesture_phase` on the type
+/// and `end`, in this order (commandes.md §3.3), by `grammar::is_gesture_phase` on the type
 /// of the field. The type is read through a function that names the field, never called: a
 /// constant function cannot follow the descriptor of a field to its type. It stands in a
 /// constant of its own, so that a missing field still says the refusal of `has_field`; the
@@ -1958,7 +1957,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
              the catalogue.",
             command.text
         );
-        // What `run_sent` plays, and only that (amendment 20, point 4): a game action, or a
+        // What `run_sent` plays, and only that (commandes.md §3.3): a game action, or a
         // `control` of scope `track`, outside a background job.
         let sendable = command.play == PlayWord::Input
             || (command.scope == ScopeWord::Track

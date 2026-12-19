@@ -978,8 +978,8 @@ impl Live {
 /// as `loading` reads it: once, a second call changing nothing; one atomic load and the flag of
 /// the device otherwise. The closing wakes the module, which watches the window: no other service
 /// is needed. Design: gpu decision 067, row 11
-/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/156-gpu-decision-067-note-jumelle-a-lamendement-62-ligne-16-b.md`); core decision 090
-/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/137-core-decision-090-validation.md`).
+/// (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/066-ce-que-shaders-et-pipelines-md-demande-a-la-couche-gpu-g-s1.md`); core decision 090
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/amendements/088-la-fenetre-de-chargement-de-la-facade-toolruns-et-programs.md`).
 fn follow_loading(loading: &LoadingWatch, device: &GpuDevice) {
     if let LoadingPhase::Closed { epoch } = loading.phase()
         && epoch > 0

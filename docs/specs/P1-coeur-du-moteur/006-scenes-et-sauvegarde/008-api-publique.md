@@ -158,7 +158,7 @@ pub fn write_save(photo: &SavePhoto, ctx: &mut PersistCtx<'_>, target: &SaveTarg
 // SceneError gains: CellDeltaBaseChanged, LiteralTextRefused(SourceSpot), SaveNewerThanGame { file: u32, game: u32 }
 ```
 
-**Précision A2.1.** `DocumentId`, `Revision` et `StepNumber` sont définis dans `t3dd_command` (`commandes.md` amendement 4, point 9) ; `t3dd_scene` les reprend de là (DEC-233).
+**Précision A2.1.** `DocumentId`, `Revision` et `StepNumber` sont définis dans `t3dd_command` (`010-commandes-api-publique.md` §4 ; `t3dd_scene` les reprend de là (DEC-233).
 
 **Précision A4.1.** le descripteur du module est `t3dd_scene::MODULE: ModuleDefinition` à la racine de la crate (le nom que la liste générée de `core.md` §3.6 attend), hôtes `editor`, `tool`, `game`, `server` ; il remplace `SCENE_MODULE: PresentModule`
 
@@ -218,4 +218,4 @@ pub fn write_save(photo: &SavePhoto, ctx: &mut PersistCtx<'_>, target: &SaveTarg
 
 **Précision A29.18.** **`EditedDocument::apply` reçoit la source d'identités** (`ids: &mut IdSource`) : seule une copie y tire ; l'appel par la piste en donne une part de la bonne taille (A29.16)
 
-Le canal du journal de la scène, `CHANNEL` (`pub(crate)`, sous l'option `engine`), est décrit par l'amendement 102 de `core.md`, point 5 ([core/amendements/102.md](../../P1/006-monde/spec-technique/core/amendements/102.md)).
+Le canal du journal de la scène, `CHANNEL` (`pub(crate)`, sous l'option `engine`), est décrit par le §15.100 de `core.md`, point 5 (core/amendements/102.md).

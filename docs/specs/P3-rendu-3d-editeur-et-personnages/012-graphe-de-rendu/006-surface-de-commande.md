@@ -99,7 +99,7 @@ le graphe. `render_graph.async.min_gain_permille` n'existe pas : un gain au-del�
 |-----------|--------|--------|
 | taille d'une empreinte et d'une version | 64 bits | forme des tables ; un réglage changerait le format, pas un comportement |
 | taille d'un jeton | 32 bits (rang de passe sur 16, rang d'usage sur 16) | forme du type, bornée par `render_graph.limits.passes` |
-| ordre des nœuds de la carte dans le graphe de l'image | prêt, encodage, verrou, soumission, reprise, avis | contrat de `gpu.md` amendement 47 et de `presentation.md` §3.11 |
+| ordre des nœuds de la carte dans le graphe de l'image | prêt, encodage, verrou, soumission, reprise, avis | contrat de `gpu.md` amendement [`046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image`](../../P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/amendements/046-l-appareil-jusqu-au-graphe-de-l-image-la-porte-de-l-image.md) et de `presentation.md` §3.11 |
 
 ### Dans l'éditeur
 

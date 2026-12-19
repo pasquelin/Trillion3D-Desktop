@@ -1,4 +1,4 @@
-//! A local source that receives its answers apart (docs/design/commandes.md, amendment 82 part
+//! A local source that receives its answers apart (docs/design/commandes.md, §3.5.1 part
 //! B, points 7 to 13): the places of its answers taken at the gate, its queue reached by the
 //! number of the source, its events, its counts in `command.status`.
 

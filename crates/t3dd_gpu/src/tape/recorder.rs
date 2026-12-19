@@ -747,7 +747,7 @@ impl<'d> PassRecorder<'d> {
 
     /// One draw whose four arguments the GPU reads in `args`: the vertices of an instance, the
     /// instances, the first vertex and the first instance, as [`DrawArgs`] lays them, without a
-    /// count (`151-gpu-decision-062-a-reprendre.md` line 8 (b)). The same on every API; the range
+    /// count (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (b)). The same on every API; the range
     /// is checked at the encoding: a buffer of the use `INDIRECT`, its sixteen bytes inside it, its
     /// offset on four bytes.
     pub fn draw_one_indirect(&mut self, args: BufferRange) {

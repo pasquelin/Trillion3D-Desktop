@@ -130,7 +130,7 @@ pub mod defaults {
     pub const LOCAL_ANSWERS_CAPACITY: u32 = 64;
     /// Setting default (command.provider.read_bytes_max): the greatest output a provider makes
     /// read is a catalogue, read whole before its names are sorted (docs/design/commandes.md,
-    /// amendment 87 point B4); measured on 2026-12-13, the catalogue of the tooling makes 60 941
+    /// §3.14.1); measured on 2026-12-13, the catalogue of the tooling makes 60 941
     /// bytes with texts and that of a host of the engine 347 801; 16 MiB leave twenty-five times
     /// the estimate of the catalogue of the tool `t3dd` (650 KiB); to measure by
     /// `bench/editeur-reglages`.
@@ -178,7 +178,7 @@ pub mod defaults {
     /// Setting default (command.search.bm25_b): the usual value of BM25.
     pub const SEARCH_BM25_B: f64 = 0.75;
     /// Setting default (command.search.short_word_letters): a shorter word is not folded
-    /// (commandes.md, amendment 11 point 2): its plural would fold to too little to tell
+    /// (commandes.md, §3.7.1): its plural would fold to too little to tell
     /// words apart.
     pub const SEARCH_SHORT_WORD_LETTERS: u32 = 3;
     /// Setting default (command.search.stop_words): a short English list of articles,
@@ -468,8 +468,7 @@ pub mod bounds {
     /// Setting bound (command.local.envelope_reserve): a take looks for its command among the
     /// envelopes kept, one comparison each, and shifts at most as many words: at 64, within the
     /// routing budget of a call; and a source holds about 64 x 0.65 KiB of envelopes and kept
-    /// boxes, small beside the journal of its arguments (docs/design/commandes.md, amendment
-    /// 85 point 17).
+    /// boxes, small beside the journal of its arguments (docs/design/commandes.md, §3.5.1).
     pub const LOCAL_ENVELOPE_RESERVE_MOST: u32 = 64;
     /// Setting bound (command.local.sources_max): no local source, `open_local_source` refused.
     pub const LOCAL_SOURCES_MAX_LEAST: u32 = 0;
@@ -1524,7 +1523,7 @@ impl SettingField {
 }
 
 /// Fixed (format): the bytes a path setting may hold, the cell of a path of 32 KiB that the
-/// design gives it (commandes.md, amendments 4 point 5 and 6 point 2), room for the long
+/// design gives it (commandes.md, §4 and §3.4.1), room for the long
 /// paths of Windows; a longer path is refused when the setting is written.
 pub const PATH_SETTING_MAX_BYTES: usize = 32 * KIB_BYTES;
 

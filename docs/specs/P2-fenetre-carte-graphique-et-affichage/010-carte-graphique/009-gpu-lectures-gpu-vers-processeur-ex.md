@@ -9,14 +9,14 @@ d'une structure d'accélération, statistiques, captures). `request` enregistre 
 une bande et rend un ticket ; `try_take(ticket)` rend `Ready(&[u8])`, `NotYet` ou `Lost`,
 **sans jamais attendre**. Une case n'est reprise qu'une fois lue ou abandonnée. Toutes les
 cases prises : `request` rend `gpu.readback_full`, compté. **Les cases qu'un lot écrit**
-(amendement 2, ligne 16) : la frontière doit, à la soumission, noter sur chacune la file et la
+(amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 16) : la frontière doit, à la soumission, noter sur chacune la file et la
 valeur de son écrivain. Elle ne les range pas dans une liste du lot, dont la capacité refuserait
 un jour un lot légitime (un lot peut écrire dans plusieurs anneaux, et un anneau peut être plus
 grand que `gpu.readback.slots` ; un anneau est un objet de la table, créé hors image par
 `create_readback_ring(slots, slot_bytes)`, compté dans la limite des tampons
 (`gpu.objects.max_buffers` : un anneau est un tampon), l'anneau de l'ouverture étant le premier, et
 rendu par `release_readback_ring` seulement quand aucune de ses cases n'est `Writing`, `Written`
-ni `Borrowed` (sinon `gpu.readback_in_use`), son rendu suivant l'époque ; amendement 5, ligne 5) : chaque case passée à `Writing` porte un champ « suivante »
+ni `Borrowed` (sinon `gpu.readback_in_use`), son rendu suivant l'époque ; amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 5) : chaque case passée à `Writing` porte un champ « suivante »
 qui nomme **l'anneau et la case** suivants (un rang d'anneau de l'appareil et un indice, ou la
 marque de fin), et le lot ne garde que la tête de cette chaîne, de même forme. Une case jamais
 servie, ou rendue libre, a ce champ à la marque de fin. Tant qu'elle est `Writing`, la case
@@ -32,7 +32,7 @@ plus par case à la soumission et au jet, non mesurée (`bench/gpu-soumission`).
 une autre jetée, et une case abandonnée pendant que son lot l'écrit ; chaque case finit dans
 l'état attendu, aucune ne reste `Writing`.
 
-**Les anneaux, leur rang, et ce que le point de service en lit** (amendement 8, ligne 6).
+**Les anneaux, leur rang, et ce que le point de service en lit** (amendement [`008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1`](amendements/008-le-premier-tour-de-la-relecture-complete-de-metal-pont-l1.md), ligne 6).
 - **Le rang d'un anneau est à lui**, pas celui de son tampon dans la table des objets : une table
   des anneaux de `gpu.readback.max_rings` places (§9), réservée à l'ouverture (16 octets par
   place), l'anneau de l'ouverture au rang 0 ; un rang rendu revient avec une génération de plus.
@@ -73,7 +73,7 @@ l'invariant 2 du §10 ; tout ce qui suit est tenu **dans la crate-frontière**.
   une vue modifiable (vue d'accès non ordonné de Direct3D 12, descripteur de stockage de
   Vulkan, texture ou tampon à écriture par shader de Metal) sur une allocation de genre
   `Upload` ou `Readback`, **ou sur un tampon marqué « anneau d'envoi », quel que soit son
-  genre** (amendement 2, ligne 8), et ne place jamais leur adresse GPU dans la table des ressources
+  genre** (amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 8), et ne place jamais leur adresse GPU dans la table des ressources
   (`gpu.view_not_allowed`). Une adresse GPU d'envoi n'est donnée qu'aux données poussées et aux
   constantes, et un pipeline dont la réflexion déclare une **écriture** par ces liaisons est
   refusé à sa création (`gpu.pipeline_writes_upload`). Une case de lecture n'est jamais que la
@@ -114,7 +114,7 @@ l'invariant 2 du §10 ; tout ce qui suit est tenu **dans la crate-frontière**.
      elle-même (au plus un atome de plus par case, en mémoire). Sous Direct3D 12, la visibilité au
      processeur après la fin du GPU sur une mémoire de lecture partagée : **non vérifiée**, lue
      par le lot `d3d12-L1` ; sous Metal, lue (P33 : il suffit que l'écriture soit finie,
-     fiche `MTLStorageMode.shared`, amendement 2). Sans elle, ce serait une lecture d'anciens octets,
+     fiche `MTLStorageMode.shared`, amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md)). Sans elle, ce serait une lecture d'anciens octets,
      pas une faute de sûreté.
   4. **Abandonner** une case (son ticket est jeté sans lecture) : `Writing → WritingDropped`
      (le lot n'est pas encore soumis) ou `Written → Dropped` (il l'est). Soumettre un lot dont
@@ -403,7 +403,7 @@ phases**. La couche offre donc :
 
 - des **cibles transitoires** : sans mémoire sous Metal (dès Apple2, Mac compris), mémoire
   allouée paresseusement et usage « attachement transitoire » sous Vulkan, ressource ordinaire
-  rejetée en fin de passe sous Direct3D 12 (amendement 10 ligne 204, accordé en place le 2026-12-01, validé par DEC-233 : une texture se déclare transitoire à sa création par l'usage `TextureUsage::TRANSIENT`, pas par un champ de `TextureDesc` ; sa règle est à la ligne 204) ;
+  rejetée en fin de passe sous Direct3D 12 (amendement [`010-les-quatre-arrets-de-l-auteur-de-gpu-l1`](amendements/010-les-quatre-arrets-de-l-auteur-de-gpu-l1.md) ligne 204, accordé en place le 2026-12-01, validé par DEC-233 : une texture se déclare transitoire à sa création par l'usage `TextureUsage::TRANSIENT`, pas par un champ de `TextureDesc` ; sa règle est à la ligne 204) ;
 - une **passe de rendu à phases** (`RenderPassDesc` avec des phases qui partagent les
   attachements, chacune avec ses sorties et ses **lectures locales** de la tuile) : Metal, par
   le mélange programmable, les shaders de tuile et les blocs d'image ; Vulkan, par la relecture

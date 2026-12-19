@@ -422,7 +422,7 @@ pub struct CommandLocalSettings {
 }
 
 /// The settings `command.provider.*`: the providers outside the host whose commands the registry
-/// inscribes (docs/design/commandes.md, amendment 87 point B10). Declared under the option
+/// inscribes (docs/design/commandes.md, §3.14.1). Declared under the option
 /// `federation` of the facade only: a shipped game holds neither them nor the commands of the
 /// federation.
 #[cfg(feature = "federation")]

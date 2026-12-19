@@ -20,7 +20,7 @@ Index : [Sommaire et validation](001-shaders-et-pipelines-sommaire-et-validation
 | C-9 | couverture des réglages `shader.*` et `shader_build.*` | `settings_coverage` | 100 % |
 
 **Un essai qui exige une carte, des shaders scellés ou `slangc` ne compte jamais comme passé sans
-avoir tourné.** Il se range **sous le garde qui existe déjà** (`workspace.md` amendement 49 point 6,
+avoir tourné.** Il se range **sous le garde qui existe déjà** (`workspace.md` amendement [`048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle`](../../P1-coeur-du-moteur/008-modules-et-compilation/amendements/048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle.md) point 6,
 amendement 50 points 7 et 16), sans étape neuve ni amendement :
 
 1. **le module `sealed_tests`** de sa crate (`src/sealed_tests/mod.rs`, un fichier par lot dessous, `src/sealed_tests/<lot>.rs`, pour que deux lots ne possèdent jamais le même fichier ; compilé dans la bibliothèque, lu

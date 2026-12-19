@@ -195,7 +195,7 @@ fn waits_on(registry: &Registry, topic: crate::events::TopicId) -> u32 {
 }
 
 /// The sorter wakes the endpoint when a topic it numbered a record of is read: by a live
-/// subscription (docs/design/commandes.md, amendment 71 point 2), or by a wait of events; a pass
+/// subscription (docs/design/commandes.md, §3.7.3), or by a wait of events; a pass
 /// that numbers nothing, or numbers a record of a topic no one reads any more, wakes no one.
 /// Fault posed: the wake for the waits alone → a subscription is never woken for.
 #[test]

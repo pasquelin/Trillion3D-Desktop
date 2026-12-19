@@ -43,7 +43,7 @@ règles :
    signal de l'écran **est** le réveil : le système appelle le délégué du lien quand l'image doit
    partir pour l'heure visée (A3 : `targetTimestamp`, échéance de rendu), le délégué réveille le
    fil de présentation par `unpark`, et ce fil lit les deux heures par `link_update` (§3.6, « Le
-   réveil du fil de présentation par le lien » ; `gpu.md` amendement 4, ligne 1) ; sa latence k
+   réveil du fil de présentation par le lien » ; `gpu.md` amendement [`004-deux-defauts-que-le-troisieme-controle-de-presentation`](../010-carte-graphique/amendements/004-deux-defauts-que-le-troisieme-controle-de-presentation.md), ligne 1) ; sa latence k
    règle combien d'images en avance ; le chorégraphe donne l'échéance de la chronologie choisie (D1) ;
    `present_timing` et la chaîne de composition laissent viser une heure d'affichage (K1, M3), ce
    qui retire le besoin de partir tard pour être à l'heure ; l'objet d'attente de DXGI se signale
@@ -108,7 +108,7 @@ deux font moins d'une image à eux deux, M5/S4), 2 sinon, avec une hystérésis 
 dépende pas de la cadence). Chaque plateforme reçoit aussi k en propre : `preferredFrameLatency`
 du lien d'affichage, latence maximale de l'objet d'attente de DXGI, attente de la présentation
 N − k sous Vulkan (table des chemins, ligne `[in_flight]` ; offerts par `gpu.md` §3.20,
-amendement 1 lignes 11 à 13).
+amendement [`001-les-huit-reponses-du-mainteneur-aux-questions-du-13-4`](amendements/001-les-huit-reponses-du-mainteneur-aux-questions-du-13-4.md) lignes 11 à 13).
 
 **La borne compte aussi les avis non traités.** Une image soumise mais pas encore présentée par
 le fil de présentation (son avis « image soumise » est encore dans l'anneau du fil) compte parmi
@@ -157,7 +157,7 @@ simulation n'en est pas touchée (elle n'attend jamais le rendu) ; D suit la mes
 l'inverse) règle k sur chaque plateforme (§3.12, « La borne des images en vol ») ; sous Apple,
 c'est la latence du lien d'affichage, réglée par `DisplayLinkControl::set_latency` (1 ou 2 images,
 `APPLE_LINK_LATENCY_FRAMES`) sur le fil principal, **sans prêt de la surface et sans image perdue**
-(`gpu.md` amendement 3, ligne 1) ; la nouvelle latence prend effet à la mise à jour suivante du lien. Coût : une
+(`gpu.md` amendement [`003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1`](../010-carte-graphique/amendements/003-cinq-precisions-venues-de-la-seconde-partie-de-metal-pont-l1.md), ligne 1) ; la nouvelle latence prend effet à la mise à jour suivante du lien. Coût : une
 demande au fil principal par bascule, au plus deux par seconde (`present.in_flight.hysteresis_ms`),
 rien par image. **Suivi** : `bench/pacing` (C-6) relève les intervalles affichés autour de chaque
 événement `present.in_flight_changed`, et une saccade qui suivrait une bascule se voit et se compte
@@ -171,9 +171,9 @@ publié **qui a changé quelque chose** (`frame.md` amendement 22 point 10 (b) :
 ne change rien de publié ne fait plus dessiner), une entrée pour l'image, une activité de sortie tenue
 (`OutputActivity`). `image_due` de `PresentStage` ne juge pas la nouveauté : **tant que son signal
 tourne**, il rend une demande d'image à **chaque** rafraîchissement que l'écran et la borne des images
-en vol permettent, et le conducteur ne la lance que s'il y a du neuf (amendement 10) ; au premier refus
+en vol permettent, et le conducteur ne la lance que s'il y a du neuf (amendement [`010-les-retouches-demandees-par-la-conformite-du-controle`](amendements/010-les-retouches-demandees-par-la-conformite-du-controle.md)) ; au premier refus
 faute de neuf, le conducteur met l'étage au repos et le signal s'arrête (« Le repos de l'étage »,
-ci-dessous, amendement 11). Un jeu à 120 pas par seconde sur un écran à 240 Hz dessine donc à 240. La route est **celle de `frame.md`**, écrite par son amendement 13, point 91 (la
+ci-dessous, amendement [`011-les-retouches-de-la-seconde-conformite-du-controle-des-specs`](amendements/011-les-retouches-de-la-seconde-conformite-du-controle-des-specs.md)). Un jeu à 120 pas par seconde sur un écran à 240 Hz dessine donc à 240. La route est **celle de `frame.md`**, écrite par son amendement 13, point 91 (la
 demande de ce design, tenue ; lot `frame-demande-image`), et aucune autre :
 
 1. **Qui demande, et par quel appel.** `frame.md` tient la table des demandes (`ImageRequests` :
@@ -189,14 +189,14 @@ demande de ce design, tenue ; lot `frame-demande-image`), et aucune autre :
      rend `add_output_stage`), depuis le fil principal (une
      exposition après une occultation, un changement de taille ou d'échelle, un changement d'écran)
      ou depuis le fil de présentation (une surface recréée) ;
-   - **la carte graphique** (`gpu.md`, amendement 2, ligne 11, et amendement 3, ligne 5) :
+   - **la carte graphique** (`gpu.md`, amendement [`002-ce-que-la-premiere-partie-de-metal-pont-l1`](../010-carte-graphique/amendements/002-ce-que-la-premiere-partie-de-metal-pont-l1.md), ligne 11, et amendement 3, ligne 5) :
      `ImageRequestHandle::request_all()`, appelée par `gpu-L3` depuis le point de service qui a
      rendu prête une ressource, **au plus une fois par point de service** ;
-   - **la présentation elle-même** (amendement 10) : `request(stage)` à chaque changement de
+   - **la présentation elle-même** (amendement [`010-les-retouches-demandees-par-la-conformite-du-controle`](amendements/010-les-retouches-demandees-par-la-conformite-du-controle.md)) : `request(stage)` à chaque changement de
      cadence (`frame.cadence_changed`), d'espace de couleur ou de réserve de luminosité HDR, et
      quand un réglage de portée `output` change ;
    - `frame.output.redraw` (`on_demand` par défaut pour tout hôte, éditeur et jeu, `frame.md`
-     amendement 22) se relit dans `image_done` (les copies de ses réglages) ; il ne passe pas par
+     amendement [`022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design`](amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md)) se relit dans `image_done` (les copies de ses réglages) ; il ne passe pas par
      cette route.
 2. **Comment elle arrive à l'étage.** Chaque appel lève la case (ou toutes, pour `request_all`) et
    le mot de résumé, puis réveille le conducteur (`WakeHandle`). Le conducteur lit **le mot de
@@ -226,13 +226,13 @@ sous fréquence variable il attend. Au premier refus, il met l'étage **au repos
 et `image_due` ne rend plus rien, faute de signal (« Le repos de l'étage », ci-dessous). Une fenêtre
 occultée, réduite ou cachée n'a aucune image due (`present.occluded_policy = pause`) ; tout hôte, jeu
 compris, redessine à la demande par défaut (`frame.output.redraw = on_demand`, `frame.md` §3.17 point 8
-et amendement 22). Le fil de présentation, lui, ne se réveille alors que sur ses signaux : le lien
+et amendement [`022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design`](amendements/022-ce-que-le-code-de-fenetre-l1-a-demande-et-que-le-design.md)). Le fil de présentation, lui, ne se réveille alors que sur ses signaux : le lien
 d'affichage et le chorégraphe sont **mis en pause** quand l'étage est au repos ou la fenêtre occultée
 (A3 : `isPaused`, par `DisplayLinkControl::set_paused` sur le fil principal, sans prêt de la surface,
 §3.6 ; D1 : on ne poste pas de rappel), pour qu'une scène immobile ne réveille personne. Ce qui se
 réveille encore au repos, et pourquoi, est la table « Les réveils au repos » du §6 ; tout le reste dort.
 
-**Le repos de l'étage : qui l'y met, qui l'en sort, par quel signal** (amendement 11 ; la part du
+**Le repos de l'étage : qui l'y met, qui l'en sort, par quel signal** (amendement [`011-les-retouches-de-la-seconde-conformite-du-controle-des-specs`](amendements/011-les-retouches-de-la-seconde-conformite-du-controle-des-specs.md) ; la part du
 conducteur est `frame.md` amendement 22 point 10 (a)).
 1. **Le conducteur décide seul.** Il juge le neuf ; quand il refuse faute de neuf une image que
    `image_due` rendait due, il appelle une fois `PresentStage::rest(true)` ; au premier neuf qu'il voit
@@ -304,7 +304,7 @@ le savoir.
    le chemin la porte, et **jamais tant qu'un lien sert la surface** : `target` est alors vide,
    toujours, quelle que soit l'origine de l'image, lien en pause compris. La règle est celle de
    `gpu.md` (§3.20 demande 2, « Jamais une présentation à une heure tant qu'un lien sert la
-   surface » ; P158 ; amendement 4, ligne 2), d'après la fiche d'Apple lue le 2026-11-28 (A6 :
+   surface » ; P158 ; amendement [`004-l-accord-avec-gpu-md-le-puits-du-lien-garde-l-image`](amendements/004-l-accord-avec-gpu-md-le-puits-du-lien-garde-l-image.md), ligne 2), d'après la fiche d'Apple lue le 2026-11-28 (A6 :
    une présentation qui vise une heure, employée avec le lien, provoque une assertion) ; la
    frontière la garde : `present` refuse avant l'appel natif, par
    `gpu.surface.target_time_with_link`, et **tient l'image**. **Ce que fait ce design si elle
@@ -313,7 +313,7 @@ le savoir.
    l'image tenue est présentée tout de suite par un second appel, sans heure, dans le même tour :
    aucune image perdue, une saccade au plus. Une image d'une autre surface ou d'une chaîne
    recréée est refusée par `gpu.stale_handle` (une génération qui ne correspond pas, `gpu.md`
-   amendement 5, ligne 11) : la possession ne le permet pas ici, c'est donc un défaut, compté
+   amendement [`005-le-contrat-des-modules-repris`](amendements/005-le-contrat-des-modules-repris.md), ligne 11) : la possession ne le permet pas ici, c'est donc un défaut, compté
    `Lost(RejectedByApi)` et écrit au journal au niveau `error`. Essai de ce côté :
    `present_passes_no_target_time_while_a_link_serves` ; celui de la frontière,
    `display_link_image_is_never_presented_at_a_time`, est à `metal-pont-L1` ; écrire les marqueurs ;
@@ -359,7 +359,7 @@ de la période de l'écran lue, jamais une durée en dur :
 | Attente | Fil | Borne | Au-delà |
 |---------|-----|-------|---------|
 | le signal de l'écran | présentation | `present.signal_timeout_periods` périodes | l'image part sur le minuteur de repli ; compté (`signal_missed`) ; après `present.signal_fallback_after` manques de suite, la sortie passe au chemin de repli, visible (`present.mode_changed`), et y retourne quand le signal revient |
-| l'acquisition (Metal ; Vulkan à délai nul ; DXGI déjà prête) | présentation | `present.acquire_timeout_periods` périodes ; **sous Metal, ce délai est ignoré** (Metal n'en laisse donner aucun) : la borne est celle de la couche, une seconde (`allowsNextDrawableTimeout`), mesurée et comptée par la frontière, dite par `gpu.surface.list` ; avec un lien qui donne l'image (voie principale), `acquire` rend l'image tenue sans attendre ; sur la voie « le lien ne sert que de signal », l'acquisition attend au plus la borne de la couche (`gpu.md` amendement 5, ligne 8) | l'image n'est pas présentée : comptée `skipped` (raison `acquire_timeout`) ; l'image de sortie suivante la remplace ; rien n'est tenu par la présentation (`gpu.md` §3.20) |
+| l'acquisition (Metal ; Vulkan à délai nul ; DXGI déjà prête) | présentation | `present.acquire_timeout_periods` périodes ; **sous Metal, ce délai est ignoré** (Metal n'en laisse donner aucun) : la borne est celle de la couche, une seconde (`allowsNextDrawableTimeout`), mesurée et comptée par la frontière, dite par `gpu.surface.list` ; avec un lien qui donne l'image (voie principale), `acquire` rend l'image tenue sans attendre ; sur la voie « le lien ne sert que de signal », l'acquisition attend au plus la borne de la couche (`gpu.md` amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](../010-carte-graphique/amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 8) | l'image n'est pas présentée : comptée `skipped` (raison `acquire_timeout`) ; l'image de sortie suivante la remplace ; rien n'est tenu par la présentation (`gpu.md` §3.20) |
 | la fin d'une présentation N − k (Vulkan) | présentation | `present.present_wait_timeout_periods` périodes | comptée (`present_wait_overrun`) ; l'heure d'affichage de N − k est dite estimée ; un manque répété marque la surface « peut-être occultée » (Wayland ne le dit pas, W5) |
 | l'attente précise du départ | présentation | au plus jusqu'au départ, une période au plus ; sous Apple, chaque retour de son `park_timeout` relit le puits du lien (§3.6) | — |
 | la destruction de la surface avant de rendre la main au système | principal | aucune coupure (§3.7) ; avertissement à `window.surface_release_warn_ms` | dit (`window.surface_release_slow`) |
@@ -367,7 +367,7 @@ de la période de l'écran lue, jamais une durée en dur :
 | l'arrêt de `present` | lot de service (S3, `core.md`) | **aucune attente** : il lève les jetons d'arrêt et rend la main (§3.7) | — ; sous iOS, à l'arrêt du moteur, le rappel de sortie, sur le fil principal, attend les tours bornés des fils de présentation, avec le même avertissement |
 | l'événement suivant de gilrs | manettes | `input.pad.idle_wait_ms` | rien : le fil relit son jeton d'arrêt et reprend |
 | l'appel de présentation lui-même (`present` de `gpu.md`) | présentation | aucune borne à nous : un appel du système ; sous le FIFO de Mesa, il peut bloquer (non vérifié, §13.2) ; aucune page lue ne borne sa durée | **non borné, compté et dit** : sa durée est dans les marqueurs (appel de présentation, début et fin) ; au-delà d'une période, compté (`present.present_call_slow`) et dit par `present.wait_overrun` ; il n'arrête aucun fil de l'image |
-| le travail de GameInput (Windows ; amendement 12) : `Dispatch`, puis le parcours des lectures neuves | entrées brutes | une tranche de `Dispatch` par passage, visée `input.gameinput.dispatch_quota_us`, sans garantie (GI12) ; s'il reste du travail, la boucle repasse sans attendre (`Rearm::Again`), après avoir lu ses messages avec un délai nul : aucune attente entre deux tranches, et les messages jamais plus d'une tranche en retard (§3.9) ; le parcours lit au plus les lectures arrivées (une demi-seconde par appareil, GI7) | sa durée se compte au-delà d'une période de pas (`input.pad_read_slow`) ; elle n'arrête aucun fil de l'image ; B6 |
+| le travail de GameInput (Windows ; amendement [`012-gameinput-des-p2-pour-les-manettes-sous-windows`](amendements/012-gameinput-des-p2-pour-les-manettes-sous-windows.md)) : `Dispatch`, puis le parcours des lectures neuves | entrées brutes | une tranche de `Dispatch` par passage, visée `input.gameinput.dispatch_quota_us`, sans garantie (GI12) ; s'il reste du travail, la boucle repasse sans attendre (`Rearm::Again`), après avoir lu ses messages avec un délai nul : aucune attente entre deux tranches, et les messages jamais plus d'une tranche en retard (§3.9) ; le parcours lit au plus les lectures arrivées (une demi-seconde par appareil, GI7) | sa durée se compte au-delà d'une période de pas (`input.pad_read_slow`) ; elle n'arrête aucun fil de l'image ; B6 |
 | la lecture de XInput (Windows, en repli) | entrées brutes | aucune borne à nous : un appel du système sans délai ; la documentation lue n'en dit pas la durée | sa durée se compte au-delà d'une période de pas (`input.pad_read_slow`) ; elle n'arrête aucun fil de l'image ; B6 |
 | le sommeil de l'outil du fabricant | présentation | celle de l'outil (`gpu.md` F31) ; il remplace notre attente, il ne s'y ajoute pas | dit par `vendor_latency.status` |
 | le prêt de la surface au fil principal (Apple : création, taille, échelle, destruction) | présentation | **aucune attente** : le fil reprend sa boucle bornée ; l'avis de l'image soumise reste dans l'anneau, et l'image part au retour de la surface (§3.6) | compté (`present.loan_delayed`) ; une taille changée sur le chemin `copy` : `Lost(Recreating)` |
@@ -396,7 +396,7 @@ après le retour.
 **l'écran de la fenêtre** porte et que le système a allumé (macOS : marge EDR courante au-dessus
 de 1, A1 ; Windows : espace de couleur avancé de la sortie, par `gpu.md` ; Vulkan : espaces de la
 chaîne), **et que la surface sait donner**, sinon `sdr`, dit. Sous Apple, la couche porte un espace
-de couleur (`gpu.md` amendement 5, ligne 14) : sRGB, Display P3 et sRGB étendu sous macOS ; sRGB
+de couleur (`gpu.md` amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](../010-carte-graphique/amendements/005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface.md), ligne 14) : sRGB, Display P3 et sRGB étendu sous macOS ; sRGB
 linéaire étendu, PQ et HLG par la lecture de leur nom (P191), et les six sous iOS ; d'ici le lot qui
 code la lecture de P191 (`metal-pont-L1`, seconde partie), les métadonnées HDR10 et HLG sont refusées (`gpu.path_blocked`, P112) : `auto` ne prend
 alors ni `hdr10_pq` ni `hlg` sous Apple, et `present.path.list` dit pourquoi ; le profil `sdr` y

@@ -746,7 +746,7 @@ fn serve_the_editor(
 }
 
 /// A local source of calls of the person on `commands`, with `grants`, its answers waking the loop
-/// of the window by `wake` (docs/design/commandes.md, amendment 82 point 9): they come to it apart,
+/// of the window by `wake` (docs/design/commandes.md, §3.5.1): they come to it apart,
 /// never through the outbound queue the entry point of the host reads.
 fn local_source(
     commands: &Registry,
@@ -823,7 +823,7 @@ impl EngineHostLink {
     ) -> Result<Self, String> {
         let mut source = local_source(&commands, Grants::NONE.grant_all(), &wake)?;
         // The window gives back what it reads: its reserve and its journal of arguments made now,
-        // before any call (docs/design/commandes.md, amendment 82 point 4).
+        // before any call (docs/design/commandes.md, §3.5.1).
         source
             .reserve_envelopes(&commands)
             .map_err(|error| format!("the reserve of the window: {error}"))?;
@@ -897,7 +897,7 @@ impl EngineHostLink {
     }
 
     /// Gives back `envelope`, read: the reserve of the source of the window keeps it, with its
-    /// boxes, for the next call of its command (docs/design/commandes.md, amendment 82 point 4).
+    /// boxes, for the next call of its command (docs/design/commandes.md, §3.5.1).
     pub(crate) fn give_back(&mut self, envelope: Box<Envelope>) {
         if let Some(source) = self.source.as_mut() {
             source.give_back(envelope);

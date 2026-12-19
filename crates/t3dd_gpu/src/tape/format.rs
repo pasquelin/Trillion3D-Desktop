@@ -88,7 +88,7 @@ pub enum Opcode {
     /// Draws whose arguments and count the GPU reads.
     DrawIndirect,
     /// One draw whose four arguments the GPU reads, without a count
-    /// (`151-gpu-decision-062-a-reprendre.md` line 8 (b)).
+    /// (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (b)).
     DrawOneIndirect,
     /// A draw of mesh groups.
     DrawMesh,
@@ -311,7 +311,7 @@ pub struct DrawArgs {
 }
 
 /// Fixed (format): the bytes of the arguments of one draw the GPU reads, the four words of
-/// [`DrawArgs`] (`151-gpu-decision-062-a-reprendre.md` line 8 (b)); the same on every API.
+/// [`DrawArgs`] (`010-carte-graphique/amendements/061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont.md` line 8 (b)); the same on every API.
 pub const DRAW_ARGS_BYTES: u64 = size_of::<DrawArgs>() as u64;
 
 /// Draws whose arguments and count the GPU reads (level 1 everywhere, §3.15).

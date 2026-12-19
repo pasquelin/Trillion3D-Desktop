@@ -234,7 +234,7 @@ const NOW: u64 = 7_000_000_000;
 
 /// The due of service is a moment of the clock, set only to say a gate closed too long: never a
 /// period, a creation in flight or not (its end asks the service itself, row 1 of
-/// `010-carte-graphique/167-gpu-decision-078-validation.md`).
+/// `010-carte-graphique/010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md`).
 /// Fault seen failing: a due at every point of service while a creation runs, which polled
 /// the creations.
 #[test]
@@ -313,7 +313,7 @@ fn a_giving_back_owed_is_tried_again() {
 }
 
 /// `the_loading_ends_without_a_package`, by the layer (row 3 of
-/// `010-carte-graphique/167-gpu-decision-078-validation.md`): with no
+/// `010-carte-graphique/010-carte-graphique/amendements/077-ce-que-le-module-shader-attend-de-la-couche-reveil.md`): with no
 /// package, the module stays in its loading until the module `gpu` says the loading done on the
 /// device (`mark_loading_done`), and follows it at its next point of service, once. Fault seen
 /// failing: a module that holds a loading of its own, or never ends it.

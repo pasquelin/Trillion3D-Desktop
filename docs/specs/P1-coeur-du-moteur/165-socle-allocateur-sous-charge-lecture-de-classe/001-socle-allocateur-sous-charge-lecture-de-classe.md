@@ -8,7 +8,7 @@
 
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
-- **Id** : `alloc-sous-charge-2` (créé par le conducteur le 2026-12-10, seconde allocation sans trace d'`alloc_frame` ; `ordonnanceur.md` amendement 54)
+- **Id** : `alloc-sous-charge-2` (créé par le conducteur le 2026-12-10, seconde allocation sans trace d'`alloc_frame` ; `ordonnanceur.md` amendement [`054-un-fil-lit-sa-classe-avant-de-la-changer-pour-la-premiere`](../005-ordonnanceur-de-taches/amendements/054-un-fil-lit-sa-classe-avant-de-la-changer-pour-la-premiere.md))
 - **Contenu** : **un fil lit sa classe avant de la changer pour la première fois** : la première lecture garde 32 octets sur le fil (la liaison du système, construction d'essai, Apple) ; faite après une classe basse, sous charge, elle tombait dans une image ; `pose_by` et `ready_by` (une seule écriture) la font avant, et un ouvrier la fait avec ce qu'il garde, dans l'attente bornée du démarrage
 - **Fichiers possédés** : `crates/t3dd_topology/src/system/{posing,mod}.rs`, `src/class.rs`, `src/lib.rs`, `Cargo.toml` ; `crates/t3dd_tasks/src/participant/{worker,mod}.rs`
 - **Dépend de** : `alloc-sous-charge` fusionné (fait)

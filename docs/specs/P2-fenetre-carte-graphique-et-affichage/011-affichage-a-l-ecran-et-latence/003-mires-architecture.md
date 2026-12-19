@@ -188,8 +188,7 @@ durée n'est mesurée (R5).
   raison, porte la classe `destroy` (elle retire une promesse) et passe donc par la confirmation d'une
   personne que [commandes](../../P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md) (§3.9.2) impose par défaut sur toute surface d'agent ; elle garde la
   version d'avant (`backup.restore`). Elle écrit le fichier par un travail de fond, qui reçoit
-  `JobCtx::replace_files`, offert au travail d'une commande marquée destructrice ([commandes](../../P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md)
-  amendement 43 point 68 (a) et (c)).
+  `JobCtx::replace_files`, offert au travail d'une commande marquée destructrice ([commandes, §3.4.1](../../P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md)).
 - **Une mesure qui ne lit rien échoue par son nom** : un mouvement qui n'a balayé aucun sillage, une
   vue qui n'a jamais tenu, un cas lu à aucun instant, un compte resté absent.
 

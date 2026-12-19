@@ -49,7 +49,7 @@ pub(crate) const CALL_BY_NAME_WAIT_FIELD: &str = "wait_ms";
 /// The wait a call of `name` with the arguments `args` asks through the arguments of
 /// `command.call` (its field `wait_ms`): 0 for any other command, or arguments without it. What a
 /// host reads before the gate, off every lock, to bound a call again joined under its key of
-/// request (docs/design/commandes.md, amendment 59 point 5 (c), amendment 62): that field alone
+/// request (docs/design/commandes.md, §3.9.3): that field alone
 /// is read, no tree of values is made and no name is copied. Written once, for every host.
 pub fn call_by_name_wait_ms(name: &str, args: &str) -> u32 {
     if name != CALL_BY_NAME {
@@ -444,7 +444,7 @@ fn check_step(
 ) -> Result<bool, CommandError> {
     let Some(id) = registry.find(&step.name) else {
         // A command a provider outside the host inscribed is a job, whatever its class: never a
-        // step (docs/design/commandes.md, amendment 87 point B5).
+        // step (docs/design/commandes.md, §3.14.1).
         #[cfg(feature = "federation")]
         if registry.find_federated_call(&step.name).is_some() {
             return Err(not_a_step(&step.name));

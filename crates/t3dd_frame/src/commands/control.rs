@@ -144,7 +144,7 @@ pub enum ControlEnd {
     Failed(CommandError),
     /// The control failed, with what node 1 says in the details of its error, built there, on
     /// a worker, in the lot without a step (`frame.md` amendment 69 point 14 (c),
-    /// `commandes.md` amendment 119): the conductor posts the facts, never a text.
+    /// `commandes.md` §3.5.3): the conductor posts the facts, never a text.
     FailedWith(ControlFailure),
 }
 

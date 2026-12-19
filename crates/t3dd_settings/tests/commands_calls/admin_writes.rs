@@ -1073,7 +1073,7 @@ fn a_confirmed_script_gives_no_unseen_class_to_a_file_it_runs() -> Outcome {
     let (token, _) = request_of(&mut host, &job)?;
     let replayed = decided_replay(&mut host, invocation, "confirmation.approve", &token)?;
     // The line of the reading answers with the end of its job (docs/design/commandes.md,
-    // amendment 94 point 8 (a)): that job refuses the line of the file, which nobody saw, and
+    // §3.8.3): that job refuses the line of the file, which nobody saw, and
     // the replay stops there.
     assert_eq!(replayed.status, "stopped", "{replayed:?}");
     assert_eq!(

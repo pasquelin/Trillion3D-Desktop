@@ -8,7 +8,7 @@
 
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
-- **Id** : `mondes-naissances` (créé par le conducteur le 2026-12-10, relecture de `mondes-graphe-de-pas` ; `ecs.md` amendement 57, `core.md` amendement 54)
+- **Id** : `mondes-naissances` (créé par le conducteur le 2026-12-10, relecture de `mondes-graphe-de-pas` ; `ecs.md` amendement 57, `core.md` amendement [`052-un-seul-circuit-de-recette-de-compilation-d-installation`](../001-socle-du-moteur-et-reglages/amendements/052-un-seul-circuit-de-recette-de-compilation-d-installation.md))
 - **Contenu** : **un monde non principal naît et meurt par la façade** : aujourd'hui aucun chemin du moteur ne fait naître de monde autre que le principal (la façade ne remplit aucune naissance, `scene.open {into: new_track}` n'existe pas) ; la façade fait naître le monde d'une piste, appelle `hold_world_graph` (et `holds_world_graph`), et `release_world_graph` à la fin de la piste ; amendements à son départ
 - **Fichiers possédés** : à fixer à son départ (`crates/t3dd_engine/src/run/**`, `crates/t3dd_module/src/host/**`, ses essais)
 - **Dépend de** : `mondes-graphe-de-pas` fusionné

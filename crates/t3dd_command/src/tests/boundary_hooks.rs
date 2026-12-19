@@ -1089,8 +1089,7 @@ const STOP_WAIT_OF_TESTS_MS: u32 = 250;
 impl BoundedService {
     /// A boundary of the main track that finds a stop held behind calls a blocking holds, then,
     /// nothing taken, the wait of `command.stop_wait_max_ms` run out, a boundary that releases
-    /// it and a pass of node S2 that runs it ahead of them (`commandes.md` amendment 67 point
-    /// 3b). What the pass allocated.
+    /// it and a pass of node S2 that runs it ahead of them (`commandes.md` §5). What the pass allocated.
     fn past_a_blocking(&mut self) -> u64 {
         self.main.step(&self.registry);
         self.until_the_stop_is_due();
