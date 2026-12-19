@@ -2022,3 +2022,36 @@ mod meaning {
         Ok(())
     }
 }
+
+/// An object of many kept blocks, of a module absent, is written again by a warm writer
+/// without allocating: its blocks ordered in place.
+#[cfg(feature = "engine")]
+#[test]
+fn many_kept_blocks_are_written_again_without_allocating() -> Outcome {
+    use t3dd_ecs::TypeRegistry;
+    use t3dd_scene::document::DocumentWriter;
+    use t3dd_scene::migrate::MigrationRegistry;
+    use t3dd_scene::test_support::open_document;
+
+    let mut text =
+        "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n"
+            .to_owned();
+    for rank in (0..400_u32).rev() {
+        text.push_str(&format!(
+            "\n[object.\"gone.thing{rank:03}@1\"]\nnote = {rank}\n"
+        ));
+    }
+    let types = TypeRegistry::new().freeze()?;
+    let (document, _) = open_document(&text, &types, &MigrationRegistry::new())?;
+    let mut writer = DocumentWriter::new();
+    let mut out = String::new();
+    writer.write_text(&document, &mut out)?;
+    let mut result = Ok(());
+    let counted = allocations_of!(|| {
+        out.clear();
+        result = writer.write_text(&document, &mut out).map(drop);
+    });
+    result?;
+    assert_eq!(counted, 0);
+    Ok(())
+}

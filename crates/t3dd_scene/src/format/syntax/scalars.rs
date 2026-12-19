@@ -250,9 +250,11 @@ pub(crate) fn write_key(key: &str, out: &mut String) {
 /// Fixed (standard): the bytes of the hour and the minutes of a time of RFC 3339, `HH:MM`.
 const HOUR_MINUTE_BYTES: usize = 5;
 
-/// Whether `text` starts as a date of RFC 3339: the four bytes of a year, then a dash.
-fn starts_as_date(text: &str) -> bool {
-    matches!(text.as_bytes(), [_, _, _, _, b'-', ..])
+/// Whether `text` starts as a date of RFC 3339: the four digits of a year, then a dash. The
+/// one definition, for the writing of a date and the shape of a value alike.
+pub(crate) fn starts_as_date(text: &str) -> bool {
+    matches!(text.as_bytes(), [y0, y1, y2, y3, b'-', ..]
+        if [y0, y1, y2, y3].iter().all(|digit| digit.is_ascii_digit()))
 }
 
 /// Whether `text` starts as a time of RFC 3339: the two bytes of an hour, then a colon.
@@ -302,6 +304,13 @@ pub(crate) fn write_date_time(raw: &str, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_date_starts_with_the_four_digits_of_its_year() {
+        assert!(starts_as_date("1979-05-27"));
+        assert!(!starts_as_date("abcd-ef"));
+        assert!(!starts_as_date("-100-"));
+    }
 
     #[cfg(feature = "engine")]
     use t3dd_base::test_support::Draws;

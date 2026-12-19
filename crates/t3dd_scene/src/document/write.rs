@@ -393,11 +393,15 @@ impl DocumentWriter {
                     .map_or_else(|| out.name(table), |block| document.text(block.type_name)),
             }
         };
-        self.run.sort_by(|a, b| {
+        // A total order — two kept blocks of one name and version by their rank, a component
+        // once per type —, so that a sort in place, which allocates nothing, gives the order
+        // of a stable one.
+        self.run.sort_unstable_by(|a, b| {
             name(a)
                 .cmp(name(b))
                 .then(a.0.version().cmp(&b.0.version()))
                 .then((a.1 != NONE).cmp(&(b.1 != NONE)))
+                .then(a.1.cmp(&b.1))
         });
         for (slot, (table, _)) in out
             .tables

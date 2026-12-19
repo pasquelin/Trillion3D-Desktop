@@ -98,17 +98,20 @@ pub(crate) fn is_shard_count(count: u32) -> bool {
 /// The shard of the object `id` among `shard_count` (a power of two, which the reading of the
 /// key `shards` checks), in a document laid out in shards (docs/design/scene.md §3.4): a fixed
 /// mixing of its 128 bits, so that renaming or moving an object never changes its file.
+/// Always below `shard_count`, whatever it is; a count of zero or one gives the first shard.
 pub fn shard_of(id: StableId, shard_count: u32) -> u32 {
-    debug_assert!(
-        shard_count.is_power_of_two(),
-        "a count of shards is a power of two"
-    );
     // The two halves of the 128 bits, folded, then mixed by the finaliser of the one mixer of
     // the foundation: the bits the format fixed (`shards_keep_the_bits_of_the_format`).
     let x = t3dd_base::mix::finalize(id.rank() ^ id.session_part().rotate_left(SHARD_FOLD_TURN));
-    // A count of zero gives a mask of zero: every object goes to the first shard.
-    let mask = u64::from(shard_count.next_power_of_two() - 1);
-    u32::try_from(x & mask).unwrap_or_default()
+    let count = u64::from(shard_count.max(1));
+    // A power of two takes the low bits; any other count, the remainder, which is the same
+    // for a power of two.
+    let shard = if count.is_power_of_two() {
+        x & (count - 1)
+    } else {
+        x % count
+    };
+    u32::try_from(shard).unwrap_or_default()
 }
 
 /// The buffers of a writing, kept from one file to the next: a warm writer allocates nothing
@@ -387,6 +390,15 @@ fn sibling_order(tree: &SourceTree, objects: &[ObjectNode], a: u32, b: u32) -> c
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_count_of_shards_not_a_power_of_two_gives_a_shard_in_range() {
+        for rank in 0..64 {
+            let id = StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, rank);
+            assert!(shard_of(id, 3) < 3);
+            assert_eq!(shard_of(id, 0), 0);
+        }
+    }
 
     #[test]
     fn shards_depend_on_the_identity_alone() {
