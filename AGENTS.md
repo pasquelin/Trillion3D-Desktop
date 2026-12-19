@@ -130,6 +130,13 @@ Machine de mesure du moment : MacBook Pro M2 Max (macOS, Metal). Ce qu'elle n'ex
 - Pousser autre chose que `develop` après un lot relu et fusionné, ou `main` ailleurs qu'à la fin d'un chantier ; pousser une branche de lot ou en force ; réécrire l'historique (DEC-085, DEC-089).
 - Lancer un sous-agent sur `fable`, ou sans nommer son modèle (DEC-084, DEC-322).
 
+## Mots interdits avec le mainteneur (2026-12-19)
+
+- N'écris jamais « design » ni « amendement » dans un message, une question ou un compte rendu pour le mainteneur.
+- Dis « spec » pour tout ce que contient `docs/specs/`. Dis « précision de la spec » pour un ancien amendement.
+- Un chemin ou un nom de fichier qui contient ces mots ne se cite pas : nomme la spec.
+- Un agent applique la même règle à tout texte que le mainteneur lira.
+
 ## Façon d'écrire : ASD-STE100
 
 Toute réponse au mainteneur, tout rapport d'agent et tout texte de règles suit les principes d'ASD-STE100 (Simplified Technical English, la norme de l'aéronautique), appliqués à la langue du texte :
