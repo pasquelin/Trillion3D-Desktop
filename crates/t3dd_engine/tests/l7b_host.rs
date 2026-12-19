@@ -2088,7 +2088,6 @@ const TICK_WAKE_WINDOW: u32 = 64;
 /// service for nothing, whether the main track slept at the close, and the lateness of the
 /// conductor's own wakes at their 99th centile, as the conductor measures it on the clock of
 /// its wait.
-#[derive(Debug)]
 struct TickRest {
     services: u64,
     waits: u64,
@@ -2109,10 +2108,7 @@ impl TickRest {
         let ((closed, idle_after, asleep), last) = counts_after_a_service(registry)?;
         let late_most = TICK_LATE_MOST.load(Ordering::Relaxed);
         let late_sum = TICK_LATE_SUM.load(Ordering::Relaxed);
-        let status = answer(registry, FrameStatusCommand::NAME, "{}")
-            .ok_or_else(|| String::from("frame.status answers"))?;
-        let wakes_late = count_of(&status["result"]["conductor"]["wait_p99_ns"])
-            .ok_or_else(|| format!("frame.status says no lateness of the wakes: {status}"))?;
+        let wakes_late = conductor_count(registry, "wait_p99_ns")?;
         Ok(Self {
             services: u64::from(last - ticks),
             waits: closed - opened,
@@ -2159,29 +2155,35 @@ impl TickRest {
         }
     }
 
-    /// The first bound of time the rest breaks: the services too few, or late past
-    /// `MEAN_LATE_MOST` in their mean or past `ONE_LATE_MOST` for one.
-    fn broken_time_bound(&self) -> Option<&'static str> {
-        let fewest = TICK_REST.as_nanos() / (TICK_EVERY + MEAN_LATE_MOST).as_nanos() - 1;
+    /// The first bound of time the rest breaks, each bound widened by `slack_ns`: the services
+    /// too few, or late past `MEAN_LATE_MOST` in their mean or past `ONE_LATE_MOST` for one.
+    /// The test asks with no slack; a slack serves only `late_by_its_wakes`.
+    fn broken_time_bound(&self, slack_ns: u128) -> Option<&'static str> {
+        let mean_most = MEAN_LATE_MOST.as_nanos() + slack_ns;
+        let fewest = (TICK_REST.as_nanos() / (TICK_EVERY.as_nanos() + mean_most)).saturating_sub(1);
         if u128::from(self.services) < fewest {
             Some("too few services")
-        } else if self.mean() > MEAN_LATE_MOST.as_nanos() {
+        } else if self.mean() > mean_most {
             Some("the services came late")
-        } else if u128::from(self.late_most) > ONE_LATE_MOST.as_nanos() {
+        } else if u128::from(self.late_most) > ONE_LATE_MOST.as_nanos() + slack_ns {
             Some("a service came late")
         } else {
             None
         }
     }
 
-    /// Whether the conductor's own wakes explain the lateness of the services: its wakes came
-    /// late, at their 99th centile, by at least the mean lateness of the services. The machine
-    /// then held the conductor's thread off its cores past the due. A clock of the wait on
-    /// another origin never shows so: the conductor reads its wakes on the clock it waits on,
-    /// so they come late only by what the system adds to its longer sleeps, never by the gap
-    /// of the two origins, which every service carries in full.
+    /// Whether the conductor's own wakes explain the lateness of the services: the rest served
+    /// the module at least once, and every bound of time holds once widened by the lateness of
+    /// the wakes at their 99th centile. The machine then held the conductor's thread off its
+    /// cores past the due. A lateness of the services past what the wakes explain (a due
+    /// missed, a service stopped) breaks a widened bound and fails at once. A clock of the wait
+    /// on another origin makes every service late by the gap, while the conductor reads its
+    /// wakes on the clock it waits on: they show only what the system adds to its sleeps.
     fn late_by_its_wakes(&self) -> bool {
-        u128::from(self.wakes_late) >= self.mean()
+        self.services > 0
+            && self
+                .broken_time_bound(u128::from(self.wakes_late))
+                .is_none()
     }
 }
 
@@ -2198,7 +2200,10 @@ impl TickRest {
 /// the conductor off its cores past its due: the conductor then sees its own wakes late, and
 /// only a rest whose lateness they explain, if it breaks a bound of time only, is played again
 /// (`TICK_RESTS_MOST`). A clock of the wait on another origin makes every service late by the
-/// gap while the conductor sees its wakes late by less: it fails at its first rest.
+/// gap while the conductor sees its wakes late by less: it fails at the first rest whose wakes
+/// do not cover the gap. The window of the wakes may still hold wakes of the rest before, and
+/// a wait whose deadline already passed records no lateness, nor does a worker thread held
+/// off its cores: such a load fails the test, it never hides a fault of the engine.
 #[test]
 fn a_due_at_rest_is_served_on_time() {
     let _alone = alone();
@@ -2216,28 +2221,27 @@ fn a_due_at_rest_is_served_on_time() {
             TICKS.load(Ordering::Relaxed) > 1
         })?;
         let mut held = Vec::new();
-        loop {
+        for _ in 0..TICK_RESTS_MOST {
             let rest = TickRest::played(lent)?;
             if let Some(broken) = rest.broken_count_bound() {
                 return Err(format!("{broken}: {}", rest.said()));
             }
-            let Some(broken) = rest.broken_time_bound() else {
+            let Some(broken) = rest.broken_time_bound(0) else {
                 return Ok(());
             };
+            let line = format!("{broken}: {}", rest.said());
             if !rest.late_by_its_wakes() {
                 return Err(format!(
-                    "{broken}: {}; the rests played again before it: {held:?}",
-                    rest.said()
+                    "{line}; the rests played again before it: {}",
+                    held.join("; ")
                 ));
             }
-            held.push(format!("{broken}: {}", rest.said()));
-            if held.len() >= TICK_RESTS_MOST {
-                return Err(format!(
-                    "the machine held the conductor off its cores in each of {} rests: {held:?}",
-                    held.len()
-                ));
-            }
+            held.push(line);
         }
+        Err(format!(
+            "the machine held the conductor off its cores in each of {TICK_RESTS_MOST} rests: {}",
+            held.join("; ")
+        ))
     })
     .unwrap_or_else(|said| panic!("{said}"));
 }
