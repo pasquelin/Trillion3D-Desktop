@@ -604,8 +604,9 @@ mod tests {
         state_words,
     };
     use crate::diagnostics::{HostWake, PanicInTheHook, PanicSource, Signal, WorkerStack};
-    use crate::participant::{Family, Scheduler, TaskError, until};
-    use crate::test_support::start_without_workers;
+    use crate::graph::{GraphSpec, NodeKind, NodeSpec};
+    use crate::participant::{Family, Scheduler, TaskError, put_cell, until};
+    use crate::test_support::{AlwaysPanics, installed, reserved_slot, start_without_workers};
     use crate::threads::NativeThreads;
     use t3dd_collections::name_head;
     use t3dd_topology::CpuTopology;
@@ -875,6 +876,69 @@ mod tests {
         assert_eq!(signals.worker_stacks_left(), 1, "one stack per answer");
         assert!(super::write_panic_stacks(&scheduler, || true));
         assert_eq!(signals.worker_stacks_left(), 0);
+        Ok(())
+    }
+
+    /// The stacks of the nodes, in the body installed then in the table of the bodies replaced:
+    /// the pump asks before each there too, and leaves the other in its place once refused.
+    #[test]
+    fn the_pump_asks_before_each_stack_of_a_node() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
+        let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
+        let graphs = &scheduler.shared.graphs;
+        let slot = reserved_slot(&scheduler);
+        let install = || {
+            let node = |name| {
+                NodeSpec::new(
+                    name,
+                    t3dd_base::test_support::TEST_MODULE,
+                    NodeKind::Parallel(Box::new(AlwaysPanics)),
+                )
+            };
+            let nodes = vec![node("first"), node("second")];
+            installed(&scheduler, slot, GraphSpec::new("test", nodes));
+        };
+        let keep_both = || {
+            graphs.each_body(|_, _, body| {
+                for state in &body.state {
+                    let stack = Box::new(std::backtrace::Backtrace::force_capture());
+                    drop(put_cell(&state.stack, Some(stack)));
+                }
+            });
+        };
+        let in_the_body = || {
+            let mut left = 0;
+            graphs.each_body(|_, _, body| {
+                for state in &body.state {
+                    left += usize::from(state.stack.borrow().is_some());
+                }
+            });
+            left
+        };
+        let write_one = || {
+            let mut asked = 0;
+            super::write_panic_stacks(&scheduler, || {
+                asked += 1;
+                asked == 1
+            })
+        };
+        install();
+        keep_both();
+        assert!(!write_one(), "a stack of the body is left");
+        assert_eq!(in_the_body(), 1, "one stack of the body per answer");
+        assert!(write_one());
+        assert_eq!(in_the_body(), 0);
+        keep_both();
+        install();
+        assert_eq!(graphs.kept_stacks_left(), 2);
+        assert!(!write_one(), "a stack of the table is left");
+        assert_eq!(
+            graphs.kept_stacks_left(),
+            1,
+            "one stack of the table per answer"
+        );
+        assert!(write_one());
+        assert_eq!(graphs.kept_stacks_left(), 0);
         Ok(())
     }
 
