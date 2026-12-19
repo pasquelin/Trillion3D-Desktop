@@ -529,6 +529,9 @@ enum LotBefore {
     /// The nodes of the step `trim` after an exclusive node that fails: the run ends before
     /// any of them plans.
     Failed,
+    /// One node of the step `trim` only, of the first store of columns: the other stores are
+    /// ended by no node.
+    Part,
 }
 
 /// Plays `lot` on an emptied world of `rules`, then the trim of node S5 after it
@@ -554,6 +557,7 @@ fn trim_after_lot(rules: &t3dd_ecs::EcsRules, raised: bool, lot: LotBefore) -> O
             nodes.extend(trim);
             nodes
         }
+        LotBefore::Part => trim.into_iter().take(1).collect(),
     };
     let slot = install_spec(&runner, GraphSpec::new("test.trim_then_s5", nodes), &world)?;
     let back = runner.lot(slot, 10, Box::new(world))?;
@@ -634,6 +638,23 @@ fn the_trim_after_a_lot_without_the_nodes_walks_the_columns() -> Outcome {
         assert!(after.by_world <= after.nodes, "each store once");
         assert!(after.given > 0);
     }
+    Ok(())
+}
+
+/// The request raised, but a lot where only the node of the first store of columns ran: the
+/// trim of node S5 walks the stores of columns itself, and keeps no chunk of the stores no node
+/// ended.
+#[test]
+fn the_trim_after_a_lot_with_part_of_the_nodes_walks_the_columns() -> Outcome {
+    let after = trim_after_lot(
+        &crate::support::rules(CHUNK_SIZES[0]),
+        true,
+        LotBefore::Part,
+    )?;
+    assert!(after.nodes >= 2, "at least two stores of columns");
+    assert!(after.by_nodes <= 1, "one node at most walked its store");
+    assert!(after.by_world > 0, "the world walked the columns");
+    assert!(after.given > 0);
     Ok(())
 }
 
