@@ -121,6 +121,7 @@ Un banc à la fois, sur la machine de mesure du moment, qui n'est pas une réfé
 | `B-oci-13` météo | averse qui traverse une rue, puis soleil ; deux rues ; orage | coût processeur du pas météo, octets envoyés, ms des passes, temps de séchage, mire `rainbow` | — | temps clair : 0 tuile active, 0 octet envoyé |
 | `B-oci-14` voile unique | brouillard de hauteur fort, horizon | double compte : écart entre voile composé et intégration de référence | raccord §3.26 contre deux voiles additionnés | écart FLIP < 0,02 (à valider) |
 | `B-oci-15` bascule | une lampe s'éloigne, le budget baisse | saut visible (FLIP entre images successives), ms au 1 % le plus lent | fondu sur 0, 4, 8, 16 images | aucun saut au-dessus de la part qui scintille de référence |
+| `B-oci-16` zones et effets | rue qui entre dans une grotte (trois zones imbriquées, fondus de 2 à 20 m) ; caméra fixe ; puis une pile de trois effets d'utilisateur à chaque ancre | µs de processeur par évaluation ; évaluations par seconde (fixe : 0) ; tables d'étalonnage refaites ; saut visible pendant un fondu ; ms de carte des ancres vides et pleines | même traversée dans Unreal (volumes de post-traitement), mêmes réglages ; `grading_step` de 0 à 0,01 | caméra fixe : 0 évaluation ; ancre vide : 0 passe ; aucun saut au-dessus de la part qui scintille de référence |
 
 ### 12.3 Essais nommés (unitaires et d'intégration)
 
@@ -169,6 +170,9 @@ Un banc à la fois, sur la machine de mesure du moment, qui n'est pas une réfé
 | `bloom_conserves_energy` | §3.69 |
 | `motion_blur_follows_shutter_time` | `CL-15` |
 | `camera_effects_off_costs_nothing` | DEC-101, T-RND-48 |
+| `zone_blend_is_order_independent`, `zone_fade_has_no_jump`, `zone_still_camera_evaluates_nothing`, `camera_grading_wins_over_zones`, `zone_explain_lists_every_contributor` | §3.72 |
+| `empty_effect_anchor_costs_nothing`, `effect_not_ready_is_skipped_and_said`, `effect_undeclared_read_is_refused`, `screen_effects_anchor_is_unchanged`, `display_anchor_keeps_one_final_pass_when_empty` | §3.73 |
+| `panini_zero_is_identity`, `panini_helpers_stay_on_their_object`, `panini_pick_inverts_the_warp` | §3.74 |
 | `every_setting_description_matches_its_effect` | EX-18, `CL-12` |
 | `*_allocates_nothing` (un par système et par enregistrement de passe) | C-2 |
 | `module_absent_scene_still_loads` | §3.2 : une scène qui nomme un module absent se charge |

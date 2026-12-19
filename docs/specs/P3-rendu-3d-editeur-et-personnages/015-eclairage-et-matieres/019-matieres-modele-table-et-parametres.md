@@ -27,9 +27,19 @@ spécification OpenPBR 1.1.2 (`open_pbr_surface.mtlx`, version 1.1.2 ; base_colo
 2026-12-18) : une matière importée sans paramètre a le même aspect qu'ailleurs.
 
 **Ce qui n'est pas dans ce modèle, et où cela vit.** Transmission et volume (verre, eau) : `024`
-(transparence). Diffusion sous la surface, duvet, film mince, œil, cheveux : classes déclarées par le
-chantier des personnages, sur la même table (§3.16, champ d'extension). Une matière OpenPBR qui en
-porte les garde dans son asset ; l'import dit ce qui n'est pas rendu (§3.21).
+(transparence). Peau, duvet, œil, cheveux : classes déclarées par le chantier des personnages, sur la
+même table (§3.16, champ d'extension). Deux couches de plus sont écrites **par ce design**, pour toute
+matière, chacune dans son sous-module au choix :
+
+| Couche | Paramètres (nos noms = noms d'OpenPBR 1.1) | Défaut | Bornes | Classe, sous-module | Partie |
+|--------|---------------------------------------------|--------|--------|---------------------|--------|
+| diffusion sous la surface (cire, marbre, jade, plastique laiteux, lait, savon, feuille) | `subsurface_weight`, `subsurface_color`, `subsurface_radius` (m), `subsurface_radius_scale` (RVB), `subsurface_scatter_anisotropy` ; `subsurface_thickness` (m ; champ à nous, absent d'OpenPBR : épaisseur pour la transmission par les parties minces, texture ou constante) | 0, (0,8 ; 0,8 ; 0,8), 1, (1 ; 0,5 ; 0,25), 0, 0 (aucune transmission) | [0 ; 1], [0 ; 1], ≥ 0, [0 ; 1], ]−1 ; 1[, ≥ 0 | `subsurface`, `material_subsurface` | §3.20 bis |
+| film mince (irisation : bulle de savon, huile sur l'eau, métal chauffé, aile d'insecte, verre traité) | `thin_film_weight`, `thin_film_thickness` (µm), `thin_film_ior` | 0, 0,5, 1,4 | [0 ; 1], [0 ; 3], [1 ; 3] | `thin_film` (et ses croisements, §3.20 ter), `material_thin_film` | §3.20 ter |
+
+Les défauts de ces deux couches sont ceux de la spécification OpenPBR 1.1 (`subsurface_radius_scale`
+(1 ; 0,5 ; 0,25), `thin_film_thickness` 0,5 µm, `thin_film_ior` 1,4) ; le lot qui les écrit les relit
+dans `open_pbr_surface.mtlx` avant la première ligne. Une matière OpenPBR qui porte une couche dont le
+sous-module n'est pas pris la garde dans son asset ; l'import dit ce qui n'est pas rendu (§3.21).
 
 ### 3.15 Les formules et l'énergie (EX-15, T-RND-15, SHG-F15)
 
@@ -268,7 +278,7 @@ ne les écrit pas, il fixe la place) :
 
 | Classe réservée | Traits | Extension (au plus 16 o par pixel) | Lecteurs de l'image des surfaces | Contraintes déjà connues |
 |-----------------|--------|------------------------------------|----------------------------------|--------------------------|
-| peau | diffus, spéculaire à deux lobes, transmission mince, sous-surface | courbure, épaisseur, profil (indice de table) | la diffusion sous la surface (sa passe, son module) | DEC-166 : noyau tabulé à nous, module éteint jusqu'à l'avis d'un conseil |
+| peau | diffus, spéculaire à deux lobes, transmission mince, sous-surface | courbure, épaisseur, profil (indice de table) | la diffusion sous la surface (sa passe, son module) | DEC-166 : noyau tabulé à nous, module éteint jusqu'à l'avis d'un conseil ; la passe `subsurface_scatter` et la table `subsurface_profiles` du §3.20 bis lui sont offertes, ses designs décident |
 | œil | cornée, iris, sclérotique | profondeur d'iris, indice de cornée | — | T-RND-24 : réfraction de calotte analytique |
 | cartes de cheveux | lobes de fibre | tangente, décalages | — | les brins ont leur propre passe ; les cartes sont le repli de palier (T-RND-23) |
 | duvet (tissu) | duvet sur toute base | poids, couleur, rugosité du duvet | — | T-RND-25 ; brevets du sheen « à lire avant d'écrire » (brief des personnages) |
@@ -280,6 +290,145 @@ envoie 4 octets (une plage) ; `material_classify` ne tourne que si la classe cha
 l'arbre est gardé ; seules les passes d'ombrage tournent. Aucune recompilation (le programme standard
 sert les deux jantes), aucune image qui attend. Unreal : un changement de paramètre d'instance poste une
 commande par valeur et réévalue l'ensemble des constantes (spec §4.7).
+
+### 3.20 bis La diffusion sous la surface de toute matière (classe `subsurface`, T-RND-22, DEC-166)
+
+**Ce que c'est.** La lumière entre dans la cire, le marbre, le jade, le lait, un plastique laiteux ou
+une feuille. Elle ressort plus loin, adoucie et teintée. Sans cela, ces matières ont l'air de plâtre
+peint. La peau n'est qu'un cas de cette classe ; ses lobes restent au chantier des personnages.
+
+**Le sous-module.** `material_subsurface`, au choix du projet, dans `t3dd_material`. Il déclare la
+classe `subsurface` par `ShadingClassDecl` (§3.20) : traits de `standard` plus « sous-surface ». Non
+pris : la classe n'existe pas, la matière est rendue en `standard` et l'écart est dit (§3.21). Pris et
+éteint : aucune passe, aucun octet.
+
+**La règle de DEC-166, pour toute matière.** Le noyau est **tabulé et à nous** ; le sous-module reste
+**éteint** (`material.subsurface.enabled = false`) jusqu'à l'avis d'un conseil sur la méthode ; le code
+avance. Deux brevets bornent la voie (étude `007` §« peau », étude des brevets du rendu § 10) :
+
+| Brevet | Ce qu'il vise | Notre voie |
+|--------|---------------|------------|
+| US 9,659,404 B2 (Disney, échéance 2035-03-24) | profil de diffusion **normalisé** de Burley ; points d'évaluation choisis par **l'inverse de la fonction de répartition du profil** | aucune formule de Burley : profil tiré de notre simulation ; points tirés par une loi **indépendante du profil** (ci-dessous) ; le profil n'est que **lu** en chaque point |
+| US 8,064,726 B1 (NVIDIA) | profil en somme de gaussiennes, convolutions en espace texture | aucune gaussienne, aucune convolution en espace texture |
+
+**Le profil tabulé à nous** (`subsurface_profiles`, table versionnée, refaite par `material.tables.rebuild
+{table: subsurface}`). L'exemple `M/examples/fit_subsurface_profiles.rs` simule par marche aléatoire de
+Monte-Carlo un milieu homogène semi-infini, puis une lame d'épaisseur donnée : phase de
+Henyey-Greenstein, bord réfractant à l'indice `specular_ior`, réflexion de Fresnel au bord. Il écrit, par
+albédo de diffusion simple (32 valeurs) et par anisotropie (8 valeurs) :
+
+| Colonne | Contenu | Taille |
+|---------|---------|--------|
+| `R(r)` | réflectance radiale, rayon en unités du libre parcours moyen, pas logarithmique | 64 |
+| `T(d)` | transmission d'une lame d'épaisseur `d`, même unité | 64 |
+| albédo inverse | albédo de diffusion multiple (`subsurface_color`) vers albédo simple | une table de 256 pour toutes les lignes |
+
+La paramétrisation suit OpenPBR 1.1 : `subsurface_radius × subsurface_radius_scale` est, par canal, le
+**libre parcours moyen** ; `subsurface_color` est l'albédo de diffusion multiple. **Source** :
+Portsmouth, Kutz, Hill, « OpenPBR: Novel Features and Implementation Details », arXiv 2512.23696v2,
+2026-01-14, https://arxiv.org/abs/2512.23696 (CC BY 4.0, lu le 2026-12-19) : « the subsurface radius
+parameter simply specifies the extinction mean free path ». Une matière importée a donc le même aspect
+qu'ailleurs, sans conversion.
+
+**L'extension de la classe** (16 octets, §3.11) :
+
+| Mot 0 | Mot 1 | Mot 2 | Mot 3 |
+|-------|-------|-------|-------|
+| `subsurface_color` (3 × 8 bits sRGB), `subsurface_weight` (8) | libre parcours moyen des trois canaux, 3 × 10 bits en log₂ de 10⁻⁵ à 10 m | anisotropie (8 bits signés), ligne d'albédo (8), épaisseur (`f16`, m) | réservé |
+
+**Les passes** (section `Lighting`, après `light_apply` ; lancement indirect sur la liste des tuiles de
+la classe, `tile_lists` de L2) :
+
+1. `light_apply` (ou `shade_fused`) écrit, pour les seuls pixels `subsurface`, l'éclairement diffus
+   **démodulé** dans le transitoire `subsurface_irradiance` (RGBA16F, définition de rendu). Le
+   spéculaire va directement à la couleur de scène.
+2. `subsurface_scatter` : chaque pixel tire `material.subsurface.samples` points dans le plan tangent.
+   Le rayon suit une **loi exponentielle fixe**, de moyenne le plus grand libre parcours des trois
+   canaux (forme fermée, sans table) ; l'angle est uniforme. Les nombres sont ceux du §3.27 : suite de
+   bas écart brouillée par hachage de Owen, **neuve à chaque image**, rien n'est gardé. Chaque point est
+   projeté à l'écran ; sa distance en 3D vient de la profondeur ; son poids est `R(d) / p(d)` par canal.
+   Un point hors de l'écran, hors de `material.subsurface.max_radius_px` ou d'une autre matière est
+   rejeté, le reste renormalisé.
+3. Le résultat est remodulé par l'albédo du pixel, puis ajouté à la couleur de scène, pré-exposé.
+
+Le bruit restant se lisse par l'historique de couleur de `032`, comme celui du mode arbre (T-NON-2).
+
+**La transmission par les parties minces** (oreille d'une statue de cire, bougie, feuille). Quand
+`subsurface_thickness > 0`, `lighting_sample` ajoute pour chaque lumière vue **de dos** la lumière
+`E · T(épaisseur) · max(0, −n·l)`, visibilité de `024` comprise (§3.29). Une lecture de table de plus,
+seulement pour ces pixels.
+
+**Ce que la voie gagne.** Toute matière OpenPBR porte sa diffusion par ses seuls paramètres, sans
+profil à créer à part. Le coût ne touche que les tuiles de la classe (zéro ailleurs) et se lit par
+`material.cost.read`. La spec `001` n'a pas lu la diffusion d'Unreal : le lot la fait lire par le
+lecteur de specs et l'écrit dans `001` ; `bench/cmp-eclairage` ajoute une scène de cire et de marbre pour la
+comparaison C-10 et C-11.
+
+**Autres voies, mesurées ou écartées.**
+
+| Voie | Source | Verdict |
+|------|--------|---------|
+| diffusion séparable, deux convolutions 1D, sous 0,5 ms à 1080p | Jimenez et al., EGSR 2015, Computer Graphics Forum 34(4), https://graphics.unizar.es/papers/Separable-Subsurface-Scattering.pdf | repère publié dans B-sss ; non écrite : noyau ajusté sur un profil fixé, juste pour une seule forme de profil ; aucun brevet trouvé (recherche du 2026-12-19), Activision employeur d'un auteur |
+| hybride tracé et réservoirs (Omniverse RTX), 2,38 ms par noyau | Zhang, d'Eon (NVIDIA), cours « Advances in Real-Time Rendering », SIGGRAPH 2025, https://www.advances.realtimerendering.com/s2025/content/sss-siggraph-2025-advances-published.pdf | écartée : réservoirs (DEC-149) et rayons matériels obligatoires |
+| diffusion normalisée de Burley à l'écran | Golubev, SIGGRAPH 2018 | écartée : US 9,659,404 |
+
+**Mesure.** Banc `bench/sous-surface` (B-sss, §12.3) ; sphères de cire, de marbre, de jade et de lait au
+banc B4, contre notre marche aléatoire sur le processeur. **Défauts traités** : D16 (aucune passe sans
+tuile de la classe, rien gardé d'une image à l'autre), D6 (une recette, axe `constant` des classes),
+D8 (passes déclarées au graphe).
+
+### 3.20 ter Le film mince (irisation ; classe `thin_film`, sous-module `material_thin_film`)
+
+**Ce que c'est.** Une couche transparente très fine (bulle de savon, huile sur l'eau, métal chauffé,
+aile d'insecte, verre traité) fait des franges de couleur qui changent avec l'angle. Les paramètres
+`thin_film_*` d'OpenPBR sont rendus ici, au lieu d'être seulement gardés.
+
+**Le sous-module qui l'écrit.** `material_thin_film`, au choix du projet, dans `t3dd_material`
+(`M/src/thin_film.rs`, `M/shaders/thin_film.slang`), lot `eclairage-matieres-L12-film-mince`. Il
+déclare la classe `thin_film` : traits de `coated` plus « film ». Une matière sans vernis prend la même
+classe avec `coat_weight = 0`. Non pris : la classe n'existe pas et l'écart est dit (§3.21).
+
+**Où agit le film.** Sur l'interface spéculaire de la base (diélectrique ou métal), **sous** le vernis,
+comme dans OpenPBR 1.1 (notes d'OpenPBR citées au §3.20 bis, §4 : le film « sits atop the base
+substrate »). Le Fresnel de la base devient `mélange(F_base, F_film, thin_film_weight)`.
+
+**La méthode : Fresnel à film mince, préintégré, sans bruit.** Somme d'Airy des deux interfaces, puis
+intégration spectrale faite **dans le domaine de Fourier**, la sensibilité de l'œil approchée par des
+gaussiennes : le résultat RVB est anticrénelé, il ne scintille pas aux fortes épaisseurs. **Source** :
+Belcour, Barla, « A Practical Extension to Microfacet Theory for the Modeling of Varying Iridescence »,
+ACM TOG 36(4), SIGGRAPH 2017, https://hal.archives-ouvertes.fr/hal-01518344v2. Les notes d'OpenPBR
+(arXiv 2512.23696v2, 2026-01-14, §4) la nomment : « The currently recommended thin-film model is that of
+[Belcour et Barla] ». Elle dépasse la table d'Airy simple demandée : une table échantillonnée sur trois
+longueurs d'onde fait des bandes de couleur fausses aux films épais ; la préintégration les retire.
+
+| Variante (`material.thin_film.sensitivity`) | Ce qu'elle lit | Décidée par |
+|---------------------------------------------|----------------|-------------|
+| `gaussian` (défaut) | rien : sensibilité en gaussiennes, forme fermée | B4 : temps et FLIP |
+| `table` | texture RVB `thin_film_sensitivity` (128 × 64 : différence de chemin optique × déphasage), refaite par `fit_tables` d'après les fonctions colorimétriques CIE 1931, la forme montrée par les auteurs | B4 |
+
+**Le métal sous le film.** Le film veut l'indice complexe de la base. Le F82-tint (§3.15) ne le donne
+pas : le lot le tire de `base_color` et `specular_color` par la conversion de Gulbrandsen, « Artist
+Friendly Metallic Fresnel », JCGT 3(4), 2014, https://jcgt.org/published/0003/04/03/, puis la vérifie
+au banc B4 contre les métaux de l'annexe D des notes d'OpenPBR.
+
+**Rugosité, lumières à surface, ambiant.** Dans le lobe GGX, le film se lit à l'angle de la demi-direction
+(méthode de l'article). Pour une lumière à surface (LTC, §3.26) et pour la lumière ambiante, il se lit à
+l'angle de la direction dominante du lobe : approximation dite, écart publié par B4.
+
+**La vérité du banc.** Dans le mode de référence de `014` (§3.19), le film se calcule **par longueur
+d'onde tirée**, la pile de Fresnel et d'Airy complète (annexe E des notes d'OpenPBR, « locally
+spectral »). Le temps réel est jugé contre cette vérité spectrale, pas contre lui-même.
+
+**L'extension de la classe** : mots 0 à 2 de `coated` (§3.11) ; mot 3 : `thin_film_weight` (8 bits),
+`thin_film_ior` (8 bits sur [1 ; 3]), `thin_film_thickness` (`f16`, µm).
+
+**Brevets.** Aucun brevet trouvé sur la méthode de Belcour et Barla (Unity, Inria ; recherche web du
+2026-12-19, sommaire) : liste du conseil, sans bloquer. Formules écrites d'après l'article, aucun code
+des auteurs repris.
+
+**Coût.** Une trentaine d'opérations par lobe, seulement dans les tuiles de la classe ; zéro ailleurs.
+**Défauts traités** : D6 (une classe, axe `constant`, aucune permutation par matière), D16 (rien ne
+tourne sans tuile de la classe).
 
 ### 3.21 Le contrat d'import OpenPBR (T-RND-21)
 
@@ -298,7 +447,9 @@ la commande `material.import.openpbr` aussi.
 | `emission_luminance`, `emission_color` | mêmes noms | identité (nits) |
 | `geometry_opacity` | `opacity` | découpe seulement ; une opacité partielle est une transparence (`024`), dite |
 | `geometry_normal`, `geometry_coat_normal` | textures de normale | identité |
-| `fuzz_*`, `subsurface_*`, `thin_film_*`, `transmission_*`, `geometry_thin_walled` | classes déclarées (personnages, `024`) | gardés dans l'asset ; sans leur module : non rendus, dits dans `OpenPbrLoss` |
+| `subsurface_weight`, `subsurface_color`, `subsurface_radius`, `subsurface_radius_scale`, `subsurface_scatter_anisotropy` | mêmes noms | identité ; classe `subsurface` (§3.20 bis) ; sans `material_subsurface` : gardés dans l'asset, la matière rendue en `standard` avec `subsurface_color` en couleur de base, dit dans `OpenPbrLoss` |
+| `thin_film_weight`, `thin_film_thickness`, `thin_film_ior` | mêmes noms | identité ; classe `thin_film` ou croisement (§3.20 ter) ; sans `material_thin_film` : gardés, non rendus, dits dans `OpenPbrLoss` |
+| `fuzz_*`, `transmission_*`, `geometry_thin_walled` | classes déclarées (personnages, `024`) | gardés dans l'asset ; sans leur module : non rendus, dits dans `OpenPbrLoss` |
 
 Les fichiers glTF passent par OpenPBR (correspondance publiée des extensions KHR vers OpenPBR) ; c'est
 l'affaire de l'import de P4. MaterialX 1.39.6 (Apache-2.0) est la forme de référence des nœuds pour

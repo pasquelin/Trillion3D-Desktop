@@ -12,7 +12,7 @@ quels ; ce design n'en redéfinit aucun.
 // t3dd_upscale — kind = "module", module `upscale` (hosts: game, editor), requires render, render_graph, shader
 
 // ---- the contract (§3.5) -------------------------------------------------------------------
-pub struct UpscalerId(NameKey);                       // "accumulate", "learned", "simple", "metalfx", "metalfx_spatial", "dlss", "fsr", "xess"; "off" is no upscaler (§3.6)
+pub struct UpscalerId(NameKey);                       // "accumulate", "learned", "simple", "edge_antialias", "metalfx", "metalfx_spatial", "dlss", "fsr", "xess"; "off" is no upscaler (§3.6)
 pub struct HistoryIdentity { pub name: NameKey, pub format_version: u16, pub layout_bits: u16 }
 pub struct FractionBounds { pub min_steps: u16, pub max_steps: u16 }   // in steps of 1/D; D = upscale.fraction.step_denominator (4 to 64)
 pub enum UpscalerInput { Colour, Translucency, TranslucencyMotion, Depth, Motion, Masks, Visibility, Exposure }

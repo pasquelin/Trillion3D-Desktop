@@ -1129,3 +1129,14 @@ Questionnaire sur `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-
 | 365 capture après coup | active par défaut en développement, mémoire bornée déclarée |
 | 365 plateformes | outils pilotables à la manette et au toucher, et pour un jeu exporté au web |
 | 365 appareils distants | appareils du créateur en P8, avec jeton et portées ; serveurs en ligne en P9 |
+
+
+## DEC-366 — validation des specs déléguée ; couche de boutique en Swift et Kotlin (2026-12-19)
+
+**Mots du mainteneur.** « pour valider les spec je te laisse les relire et confirmer qu'elles feront une app plus rapide et optimiser que unreal avec les meme fonctionnalité […] valide les spec en attente » ; puis « pour la relecture on peut faire la validation en meme temps ». Au questionnaire sur les boutiques : « Petite exception (Recommandé) ».
+
+**Décision.**
+1. Le conducteur valide une spec RELUE après une relecture par un agent `opus` : fonctions face à Unreal, défauts D1 à D16, techniques vérifiées sur internet. Les manques graves s'écrivent d'abord dans la spec ; la validation suit, sans seconde relecture. Le bloc porte « validé par délégation du mainteneur ». Un sous-agent n'écrit toujours jamais ce bloc. Une promesse ne se retire toujours pas sans le mainteneur (DEC-264).
+2. Une couche minuscule en Swift (Apple) et en Kotlin (Android) est permise, seulement pour appeler StoreKit 2, Google Play Billing et les paquets hébergés par Apple (`AssetPackManager`). Tout le reste reste en Rust ; la couche passe par une crate-frontière.
+
+**Où.** Specs restantes (DEC-323) ; spec 023, §13.1 du fichier 031.

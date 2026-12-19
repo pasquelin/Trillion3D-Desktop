@@ -75,7 +75,7 @@ pourquoi ils restent des options éteintes.
 
 | Banc | Mesure | Compare | Lot | Fiche |
 |------|--------|---------|-----|-------|
-| **B1 qualité** `bench/upscale-qualite` | FLIP, part qui scintille, traînée, PSNR contre le mode de référence de `014` ; fractions 8/16, 11/16, 16/16 | étage 1 ; étage 2 S, M, L ; `simple` (deux filtres) ; MetalFX ; suites Halton et R2 ; `mip_bias.offset` de −1 à 0 | L2, L13 | `docs/regles/gabarits/banc.md` |
+| **B1 qualité** `bench/upscale-qualite` | FLIP, part qui scintille, traînée, PSNR contre le mode de référence de `014` ; fractions 8/16, 11/16, 16/16 | étage 1 ; étage 2 S, M, L ; `simple` (deux filtres) ; `edge_antialias` (`cmaa2`, `smaa`, à 16/16, contre `off`) ; MetalFX ; suites Halton et R2 ; `mip_bias.offset` de −1 à 0 | L2, L13 | `docs/regles/gabarits/banc.md` |
 | **B2 coût** `bench/upscale-cout` | ms par passe à 1080p, 1440p, 4K de sortie, fractions 8/16 et 11/16 | idem ; chaque chemin de multiplication présent | L2, L13 | idem |
 | **B3 multiplication** `bench/upscale-multiplication` | ms et énergie du même réseau par `matrix`, `int8_dot`, `plain` | chemins présents sur l'appareil | L13 | idem |
 | **B4 rejet** `bench/upscale-rejet` | traînée et scintillement selon `reject.strength`, `depth.tolerance`, `weight_cap`, `translucency.mode`, `keep_clip` | boîte min/max seule ; plus géométrie ; plus réseau | L2, L13 | idem |
@@ -108,7 +108,7 @@ ci-dessous fixe ce que le lot doit écrire ; les seuils marqués « proposé » 
 | caméras | fixe ; panoramique lent (0,25 pixel de sortie par image) ; rotation ; translation rapide (16 pixels par image) ; coupure |
 | vérité | le mode de référence de `014`, `N = 64` échantillons, à la définition de sortie |
 | mesures | FLIP moyen et au 99ᵉ centile (module `measure` de `mires`) ; part qui scintille au-dessus de n niveaux ; résidu de traînée ; PSNR |
-| variantes | méthodes, fractions, suites de gigue, `mip_bias.offset`, filtres de `simple` |
+| variantes | méthodes, fractions, suites de gigue, `mip_bias.offset`, filtres de `simple`, algorithmes de `edge_antialias` et leur seuil |
 | sortie | une table par scène et par variante, en JSON ; les captures côte à côte |
 | seuil | proposé : l'étage 1 plus proche de la vérité que TSR de l'app de référence à même fraction, sur chaque scène (lu sur `bench/cmp-agrandissement`, même protocole) |
 
@@ -205,6 +205,7 @@ commandes (§9). S'y ajoutent :
 | `upscale_off_costs_nothing` | module éteint : aucune passe, aucun historique, aucun système (§3.4) | L1 |
 | `service_node_allocates_nothing` | C-2 | L1, L3, L4 |
 | `method_is_resolved_once_per_image` | §3.6 | L1 |
+| `edge_antialias_keeps_no_history`, `edge_antialias_softens_a_stair`, `edge_antialias_keeps_thin_lines`, `edge_antialias_off_costs_nothing` | §3.28 ter | L1 |
 | `two_methods_never_crash_and_the_refusal_is_said` | EX-17 | L1 |
 | `every_variant_is_prepared_at_load` | aucune compilation après le chargement, chaque niveau et méthode déclarés (C-3) | L2 |
 | `no_mean_or_deviation_of_colour_in_the_rejection` | revue automatique : aucune variance de couleur dans les shaders de rejet (recherche de motifs dans les sources Slang, liste fermée) | L2, L13 |

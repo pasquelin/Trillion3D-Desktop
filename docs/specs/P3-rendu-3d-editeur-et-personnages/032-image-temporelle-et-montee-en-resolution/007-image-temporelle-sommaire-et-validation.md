@@ -28,7 +28,7 @@ déplacée, son titre avec le lien vers sa partie.
 |---|---|
 | [008-architecture-et-contrat.md](008-architecture-et-contrat.md) | 3.1 Vue d'ensemble … 3.10 bis : ce qui existe et que ce design réutilise, qui possède quoi, modules, contrat unique, règle de choix, ordre de l'image, machines, table des chemins |
 | [009-gigue-mouvement-et-historique.md](009-gigue-mouvement-et-historique.md) | 3.11 Gigue … 3.20 quater : biais de détail, enregistrement exact, historique, coupures, origine, vues multiples, exposition, gel, pause, déclarations aux mires |
-| [010-agrandisseur-analytique.md](010-agrandisseur-analytique.md) | 3.21 … 3.28 bis : étage 1, les deux passes, transparence, objets fins, niveaux, mémoire, cas limites, agrandisseur simple |
+| [010-agrandisseur-analytique.md](010-agrandisseur-analytique.md) | 3.21 … 3.28 ter : étage 1, les deux passes, transparence, objets fins, niveaux, mémoire, cas limites, agrandisseur simple, anticrénelage sans historique à pleine définition (`edge_antialias`) |
 | [011-agrandisseur-appris.md](011-agrandisseur-appris.md) | 3.29 … 3.36 quinquies : étage 2, sans mémoire cachée, réseau, enveloppe convexe, trois chemins, poids, données, entraînement, brevets |
 | [012-resolution-dynamique.md](012-resolution-dynamique.md) | 3.37 … 3.43 ter : fraction, étendues, boucle, mesure, garde-fou, niveaux de rendu, banc B11 |
 | [013-agrandisseurs-des-fabricants-et-generation-d-images.md](013-agrandisseurs-des-fabricants-et-generation-d-images.md) | 3.44 … 3.51 ter : adaptateurs, mémoire des fabricants (DEC-331), MetalFX, DLSS, FSR, XeSS, conventions, entrées de la génération d'images |
@@ -210,6 +210,7 @@ Le chemin de chaque plateforme et son état viennent de la table des chemins (§
 | `T-RND-47`, `T-RND-48` chaîne finale, effets de caméra | SHOULD | non ici | `024` (§3.3) | — |
 | `T-RND-49` résolution dynamique à entrée dynamique | SHOULD | oui | §3.37 à §3.43 ; attend R-U1 | à mesurer (B11) |
 | `T-RND-50` scène immobile à coût quasi nul | MUST | oui | §3.19 | à mesurer (B5) |
+| anticrénelage sans historique à pleine définition (captures, reflets plans, vues techniques) | — | oui | méthode `edge_antialias` derrière le même contrat, CMAA2 ou SMAA (§3.28 ter) | à mesurer (B1) |
 | `T-RND-11` génération d'images | SHOULD | non ici | entrées publiées (§3.51) ; module et point d'accroche ailleurs (DEC-155, DEC-163) | — |
 | `T-RND-19` débruitage joint | SHOULD | non | P10 | — |
 | `T-NON-4`, `T-NON-5` | interdits | respectés | §3.36 | revue à chaque lot |
@@ -232,6 +233,7 @@ Vérifié sur internet le 2026-12-18 (DEC-313), en plus de la mise à jour de l'
 | mémoire des agrandisseurs des fabricants mesurée et non imposée | NVIDIA, *DLSS Programming Guide* 310.6.0 §3.14 (cité par DEC-331, lu le 2026-12-18 : total global, cache compris ; `FreeMemOnReleaseFeature` ; cache rendu à `Shutdown`) ; AMD, FSR 4.1.2, « Memory requirements » (mémoire par définition, pas par mode) | un fabricant garde sa qualité ; la mémoire se voit et se rend | oui (§3.45) | B17 |
 | diffusion causale pour l'agrandissement (CIDER) | arXiv 2611.26963, 2026-11-20 (étude, [S56]) | environ 13 images par seconde publiées : hors budget | non (génératif, trop lent ; DEC-327) | — |
 | rendu neuronal génératif (DLSS 5) | NVIDIA, 2026-09-01 (étude, [S49]) | change le contenu de l'image | non en P3 (DEC-327) | — |
+| anticrénelage morphologique conservateur en calcul (CMAA2) ; anticrénelage morphologique à formes riches (SMAA 1×) | Intel, article CMAA2 et dépôt `GameTechDev/CMAA2` (Apache-2.0) ; Jimenez et coll., Eurographics 2012 (lus le 2026-12-19) | bords doux sans historique ni flou des traits fins : **C-11** des captures et vues techniques | oui, méthode `edge_antialias` (§3.28 ter) ; CMAA2 par défaut, B1 tranche ; forme avec multiéchantillonnage (US 10,902,605, US 11,354,807) non écrite | B1 |
 | matrices coopératives de Metal en f16 | wgpu 30.0.0, 2026-07-01 (étude, [S66]) | chemin `matrix` sous Metal | oui, par notre couche (`cooperative_matrix` de `gpu.md`) | B3 |
 
 ### Notions tirées de Trillion3D
@@ -331,6 +333,11 @@ Aucune question ne reste ouverte (§13.5).
 Une précision s'écrit dans le texte du design, à sa place (DEC-322). Un changement de promesse repasse
 par le mainteneur : statut `SOUMIS`, puis `VALIDÉ` (DEC-264). Les défauts « à mesurer » fixés par les
 bancs s'écrivent dans la table des réglages (§9) par le lot qui les mesure.
+
+- 2026-12-19 : **ajout** de la méthode `edge_antialias` (§3.28 ter, §3.6), demandé par la relecture des
+  specs pour le mainteneur. Aucune promesse retirée : `off` et `simple` restent ; les vues `Capture` et
+  les reflets plans prennent `edge_antialias` par défaut (`upscale.edge_antialias.capture_views`).
+  Lignes ajoutées : réglages (§9), API (`UpscalerId`), B1, lot L1.
 
 ## 16. Validation
 

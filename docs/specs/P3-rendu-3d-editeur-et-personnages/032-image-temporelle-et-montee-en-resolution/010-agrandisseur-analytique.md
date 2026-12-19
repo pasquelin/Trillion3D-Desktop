@@ -300,6 +300,50 @@ accumulés en flottants 32 bits, sans historique. Il **prend la suite de gigue d
 (`JitterPlan::sequence`, §4), avec `N` = l'argument `samples` de la commande `render.reference.render` de `014`. Aucune seconde écriture de la
 gigue.
 
+### 3.28 ter L'anticrénelage sans historique à pleine définition (méthode `edge_antialias`)
+
+**Le besoin.** Une capture d'écran, un reflet plan, une vue technique (plan, coupe, vue de dessus de
+l'éditeur) rendent à pleine définition et n'admettent aucun historique : une image doit être juste
+seule. `off` y laisse les escaliers ; `simple` n'agrandit que. La méthode `edge_antialias` les adoucit
+sans historique, derrière **le même contrat** (§3.5) : fraction 16/16 forcée, aucune gigue, aucun
+historique, identité d'historique vide.
+
+**La méthode : un anticrénelage morphologique, choisi parmi deux** (`upscale.edge_antialias.algorithm`) :
+
+| Algorithme | Ce qu'il fait | Source, licence | Brevets |
+|------------|---------------|-----------------|---------|
+| `cmaa2` (**défaut**, à confirmer par B1) | trouve les bords par contraste de luminance, retient seulement les formes sûres (« conservateur »), mélange le long du bord ; tout en calcul, deux à trois lancements | Intel, « Conservative Morphological Anti-Aliasing 2.0 », https://www.intel.com/content/www/us/en/developer/articles/technical/conservative-morphological-anti-aliasing-20.html ; dépôt `GameTechDev/CMAA2`, licence Apache-2.0 (champ de licence du dépôt, lu le 2026-12-19) ; Intel dit qu'il garde nettement plus de netteté qu'un filtre de bord simple, à coût proche | US 10,902,605 et US 11,354,807 (Intel) visent sa forme **avec multiéchantillonnage** ; notre entrée n'a qu'un échantillon par pixel (tampon de visibilité de `014`) : hors de cette forme ; le conseil relit avant la vente |
+| `smaa` | trouve les bords, lit des formes plus nombreuses (diagonales, coins) dans deux tables précalculées, mélange par poids de surface | Jimenez, Echevarria, Sousa, Gutierrez, « SMAA: Enhanced Subpixel Morphological Antialiasing », Eurographics 2012, https://graphics.unizar.es/papers/SMAA-Enhanced-Subpixel-Morphological-Antialiasing.pdf ; code de référence sous licence de type MIT | aucun brevet trouvé (recherche web du 2026-12-19, sommaire) ; liste du conseil |
+
+**Pourquoi `cmaa2` d'abord.** Une vue technique a des traits fins et des textes : il faut garder la
+netteté et ne pas déformer les formes. Les auteurs de CMAA disent qu'il traite moins de formes que SMAA
+1× mais floute moins, déforme moins et reste plus stable d'une image à l'autre. Il est écrit en calcul,
+comme nos autres passes. B1 tranche par la mesure : si `smaa` gagne en FLIP à temps égal, la table de
+politique le prend pour l'appareil.
+
+**Recherche de l'état de l'art (2026-12-19).** Aucune méthode publiée en 2025-2026 ne bat CMAA2 ou
+SMAA sur une seule image sans réseau. Un dérivé de SMAA 1× annoncé sur un forum en 2026 n'a ni article
+ni mesure indépendante : non retenu.
+
+**Écriture.** Notre écriture en Slang d'après les algorithmes publiés ; les tables de formes de SMAA
+sont refaites par notre outil d'après l'article ; les avis de licence sont gardés dans `U/licenses/`,
+comme ceux de FSR 1 (§3.28). Les bords se lisent sur la luminance **après** la tonalité de la sortie
+quand la vue en a une (une capture d'écran), sinon sur la luminance pré-exposée bornée : la règle est
+écrite dans le code de la passe, à mesurer par B1.
+
+**Où.** Dans `Resolve`, à la place de l'agrandisseur, pour les vues dont la méthode effective est
+`edge_antialias`. Les vues `Capture` et les reflets plans prennent `off`, `simple` ou `edge_antialias`
+selon leur fraction (§3.6). Une vue principale peut aussi la prendre (méthode voulue, ou liste de repli).
+
+**Défauts traités.** D16 (aucune passe pour une vue qui ne la prend pas ; une vue figée ne la refait
+pas), D6 (une recette, axe `constant` de l'algorithme, préparée au chargement), D8 (passes déclarées au
+graphe).
+
+**Essais.** `edge_antialias_keeps_no_history` (aucune ressource lue d'une image à l'autre),
+`edge_antialias_softens_a_stair` (une marche à 45° rendue sans gigue : variation le long du bord sous un
+seuil publié), `edge_antialias_keeps_thin_lines` (une ligne d'un pixel garde son contraste à 90 %),
+`edge_antialias_off_costs_nothing`.
+
 ### 3.28 bis Face à Unreal, pour cette partie
 
 | Unreal fait | Nous faisons | Gain attendu | Banc ou essai |

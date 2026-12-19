@@ -422,7 +422,7 @@ un écran de démarrage) produit par `project.bundle.run` dans la CI macOS, nive
 | La mise à jour de notre canal attend le lot `io-telechargement` de 017, donc la lecture du conseil en brevets (DEC-214, DEC-336) | le canal direct livre des archives entières jusque-là | lecture du conseil |
 | Windows, Linux, Android, iOS, consoles : conçus sans être mesurés | chiffres absents hors macOS | machines de ces systèmes (DEC-148) |
 | L'étude recommandait une valeur hors borne ramenée à la borne (023 §5.1) ; `reglages.md` (validé) la refuse | aucun | — |
-| Les paquets hébergés par Apple (`AssetPackManager`) et les achats intégrés récents (StoreKit 2, Google Play Billing) n'ont d'interface qu'en Swift ou en Kotlin ; « tout en Rust » ne permet pas ce code | sur iOS, paquets hébergés par l'auteur seulement (`BADownloadManager`) ; droits d'achat mobiles par le serveur de l'auteur (fichier de droit signé, canal `direct`) | décision du mainteneur : une exception de langage pour une couche de plateforme, ou le statu quo |
+| Les paquets hébergés par Apple (`AssetPackManager`) et les achats intégrés récents (StoreKit 2, Google Play Billing) n'ont d'interface qu'en Swift ou en Kotlin ; « tout en Rust » ne permet pas ce code | sur iOS, paquets hébergés par l'auteur seulement (`BADownloadManager`) ; droits d'achat mobiles par le serveur de l'auteur (fichier de droit signé, canal `direct`) | **tranché (DEC-366)** : une couche minuscule en Swift et en Kotlin appelle ces trois services, par une crate-frontière ; le repli reste pour l'auteur qui n'en veut pas |
 | BOLT ne lit que l'ELF : aucun réordonnancement sous macOS, Windows, consoles | PGO seule sur ces plateformes | aucun outil public équivalent lu le 2026-12-19 |
 
 ### 13.2 Risques
