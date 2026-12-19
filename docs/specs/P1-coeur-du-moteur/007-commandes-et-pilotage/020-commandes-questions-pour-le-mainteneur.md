@@ -29,6 +29,10 @@ B. **Retirer la branche « piste jamais ouverte réveille tel quel » ?** `Regis
 
 C. **Windows : comment faire entrer la prise de domaine Unix (`uds_windows`) dans la boucle de l'hôte ?** `mio` n'offre aucune source pour une prise étrangère sous Windows ; l'entrée sans `unsafe` est impossible. Trois voies : (a) **recommandé** — garder la boucle locale TCP seule jusqu'à une mesure (banc `prep-commandes-socket-windows`) ; (b) une crate-frontière avec `unsafe` et son dossier (DEC-083) ; (c) un fil par connexion à prise bloquante. Tant que le mainteneur n'a pas décidé, TCP sert seul sous Windows (§3.1.1, §3.9.1).
 
+D. **Retenir une fin plus rapide qu'à l'enregistrement, au rejeu d'un script ?** Aujourd'hui `script.run` la compte (`ends_early`) sans la retenir. (a) **recommandé** — laisser ainsi jusqu'à un essai de jeu qui en souffre ; (b) donner à la suite d'un travail rejoué un pas « au plus tôt » que la frontière respecte (une comparaison par fin sur une image).
+
+E. **Relever `job.cancel`, `job.pause` et `job.resume` ?** Ces commandes `immediate` n'entrent pas au relevé ; un travail rejoué va donc à son terme. (a) **recommandé** — relever les commandes `immediate` de classe `control` et traduire un `JobId` par la ligne de son départ ; (b) ne rien changer.
+
 **Les questions déjà tranchées, avec leur réponse** (1 à 6 tranchées, 7 à 10 devenues M1 à M4).
 Deux réponses attendues par ce design étaient posées ailleurs : le module `scene` (question
 1 de `scene.md`) et le refus d'une écriture de réglage par un système (question 6 de
