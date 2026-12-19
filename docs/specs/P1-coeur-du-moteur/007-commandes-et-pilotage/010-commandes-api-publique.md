@@ -31,7 +31,7 @@ impl RegistryBuilder {
     pub fn new(directory: &'static [KnownModule], settings: &CommandSettingsValues) -> Self;   // t3dd_base types
     pub fn add_set(&mut self, set: &'static CommandSet) -> Result<(), RegistrationError>;
     pub fn freeze(self, host: HostProfile) -> Result<Registry, RegistrationError>;
-    pub fn project(&mut self, name: &str); // the project the host runs, given by the façade; empty when never given (amendment 43 point 83)
+    pub fn project(&mut self, name: &str); // the project the host runs, given by the façade; empty when never given (§9.1)
 }
 pub struct Registry; // frozen; catalog bytes built once
 impl Registry {
@@ -47,7 +47,7 @@ impl Registry {
     pub fn describe(&self, name: &str) -> Result<&[u8], CommandError>;           // cached bytes
     pub fn fingerprint(&self) -> CatalogFingerprint;
     pub fn client(&self) -> CommandClient;                                        // for the UI and tools
-    pub fn project(&self) -> &str;                                                 // session.info, the announcement of the link (amendment 43 point 83)
+    pub fn project(&self) -> &str;                                                 // session.info, the announcement of the link (§9.1)
 }
 
 /// Systems send commands through ecs.md's `DeferredWriter` parameter: typed argument queues in
@@ -119,7 +119,7 @@ pub trait CommandPort: Send + Sync {
 pub trait OutboundWaker: Send + Sync { fn wake(&self); }
 
 // t3dd_link — host side (a module: core.md's ModuleDefinition) and client side
-pub static MODULE: LinkModule; // core.md: each crate of a module exposes MODULE (a ModuleDefinition), named &t3dd_link::MODULE by the generated list; its entry "link" there says switch_needs_admin; declare: link.*, its commands, topics and state resource; prepare: doorbell, endpoint, thread; settings_changed: the hot words (amendment 43 point 78); stop: the endpoint stops (amendment 43 point 84)
+pub static MODULE: LinkModule; // core.md: each crate of a module exposes MODULE (a ModuleDefinition), named &t3dd_link::MODULE by the generated list; its entry "link" there says switch_needs_admin; declare: link.*, its commands, topics and state resource; prepare: doorbell, endpoint, thread; settings_changed: the hot words (§3.1.2); stop: the endpoint stops (§3.1.2)
 pub struct LinkClient; // blocking client for t3dd and tests; implements CommandPort
 impl LinkClient { pub fn attach(announcement: &HostAnnouncement, token: &SessionToken) -> Result<Self, LinkError>; }
 

@@ -2,7 +2,7 @@
 
 Spec : [`001-ordonnanceur-sommaire-et-validation.md`](../001-ordonnanceur-sommaire-et-validation.md) · amendement 33 de cette spec.
 
-**Précision (2026-11-30, validé par DEC-233 et DEC-270 après sa conformité)** : ce que la réponse du mainteneur à la question 11 de `commandes.md` (DEC-270 : **là où garder de quoi revenir coûte peu, le moteur le garde**) et la règle de `commandes.md` amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](../../007-commandes-et-pilotage/amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md) (points 60, 62, 67, 69, 73 : toute commande qui retire ou remplace est marquée et déclare son retour) demandent aux commandes `task.*` ; avec la troisième conformité de ces amendements (M2). La table du §9 n'a pas de colonne « Destructrice ? » : ce point la tient, commande par commande. Le statut et le bloc « Validation » ne changent pas.
+**Précision (2026-11-30, validé par DEC-233 et DEC-270 après sa conformité)** : ce que la réponse du mainteneur à la question 11 de `commandes.md` (DEC-270 : **là où garder de quoi revenir coûte peu, le moteur le garde**) et la règle de `commandes.md` [`003-commandes-architecture.md` §3.1.2](../../007-commandes-et-pilotage/003-commandes-architecture.md) (points 60, 62, 67, 69, 73 : toute commande qui retire ou remplace est marquée et déclare son retour) demandent aux commandes `task.*` ; avec la troisième conformité de ces amendements (M2). La table du §9 n'a pas de colonne « Destructrice ? » : ce point la tient, commande par commande. Le statut et le bloc « Validation » ne changent pas.
 
 | # | Ce qui change | Où |
 |:--:|---------------|----|

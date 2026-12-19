@@ -265,7 +265,7 @@ module ; tous les verbes employés sont dans la liste fermée (`status`, `list`,
 garde une copie de chaque rapport qu'elle retire (`undo = recoverable`, `backup.restore`) ;
 `gpu.crash.simulate` porte la marque « ne peut pas être annulée » de DEC-270, sans retour par
 nature ; chaque commande destructrice du §9 dit son retour ou sa marque (amendement [`012-ce-que-la-conformite-des-precisions-de-commandes-md-scene`](amendements/012-ce-que-la-conformite-des-precisions-de-commandes-md-scene.md) et amendement [`013-la-reponse-du-mainteneur-a-la-question-11-de-commandes`](amendements/013-la-reponse-du-mainteneur-a-la-question-11-de-commandes.md) ;
-`commandes.md` amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](../../P1-coeur-du-moteur/007-commandes-et-pilotage/amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md), points 61 à 73).
+`commandes.md` [`004-commandes-la-declaration-d-une-commande.md` §3.4.1](../../P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md)).
 
 **`workspace.md`** (P0) : les chronologies GPU du profileur (`GpuTimeline`) sont tenues par
 chaque réalisation, une par file native ; le coût des verrous du client du profileur avec de

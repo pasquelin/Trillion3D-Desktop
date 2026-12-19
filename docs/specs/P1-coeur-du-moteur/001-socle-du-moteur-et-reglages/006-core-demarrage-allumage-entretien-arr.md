@@ -155,7 +155,7 @@ touche, et le module visé).
 | `stop` à l'arrêt | `engine.stop` | quand tous les mondes sont rentrés, dans l'ordre inverse du tri, rang par rang ; **après** la copie des changements non enregistrés (ci-dessous) |
 
 **Arrêter sans perdre le travail** (amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 270 ; `scene.md` amendement 22 points 3
-et 9 ; `commandes.md` amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](../007-commandes-et-pilotage/amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md) point 72 (d) ; DEC-270, DEC-274). Avant d'arrêter quoi que
+et 9 ; `commandes.md` [`012-commandes-surface-de-commande.md` §9.1](../007-commandes-et-pilotage/012-commandes-surface-de-commande.md) ; DEC-270, DEC-274). Avant d'arrêter quoi que
 ce soit, la façade demande à chaque module en marche son gardien de travail non enregistré
 (`RunningModule::keep_unsaved(&self) -> Option<Box<dyn UnsavedKeeper>>`, `None` par défaut et
 quand rien n'est modifié : aucun coût), par l'hôte, au nœud S3 d'un lot de service. Le gardien

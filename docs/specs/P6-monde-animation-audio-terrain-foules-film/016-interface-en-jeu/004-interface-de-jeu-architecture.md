@@ -212,7 +212,7 @@ montre ou cache quelque chose), les entrées qui l'activent (`activates_on`), et
 une surface, si cette surface peut refuser de se fermer (`may_refuse_close`) ; l'inscription refuse un
 rôle dont la déclaration contredit ses intentions (essai `role_hand_declaration_matches_its_intents`).
 
-**La marque avant d'agir** (DEC-270, DEC-274 ; `commandes.md` amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](../../P1-coeur-du-moteur/007-commandes-et-pilotage/amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md), points 67 et 69). Le
+**La marque avant d'agir** (DEC-270, DEC-274 ; `commandes.md` [`004-commandes-la-declaration-d-une-commande.md` §3.4.1](../../P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md)). Le
 contrôle qui lance une commande lit sa déclaration (`way_back`) dans le registre, comme il lit sa
 disponibilité : une commande marquée « ne peut pas être annulée » le montre **avant** d'agir, sur le
 contrôle même (son libellé porte la marque, sa bulle dit la raison ; une rangée de menu dessiné ou

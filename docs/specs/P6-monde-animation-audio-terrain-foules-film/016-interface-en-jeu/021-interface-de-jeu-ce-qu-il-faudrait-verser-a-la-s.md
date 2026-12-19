@@ -109,7 +109,7 @@ Tous les constats sont justes ; aucun n'est écarté. Ce qui a changé, et où :
 | Mineurs 1 à 21 | noms de réglages accordés ; valeurs de la charte déclarées (écarts, icônes, barres sur la vue, courbe) ; `ui.capture` en `persist` avec un fichier ; noms de capacité de `presentation.md` ; le geste de `commandes.md` cité ; T3D-6 et DEC-081 signalés ; mise en page hors budget (demande 25 à `frame.md`) ; retour de la couche vivante sans image ; survol sans effet sans image ; première ouverture comptée ; `gate_allocates_nothing` (remplacé par DEC-279 : `routing_allocates_nothing`) ; INV-5 et INV-10 ; noms de styles de texte à nous ; rangée d'édition du menu selon le focus ; Fluent dû en P3b ; poids des polices chiffré ; résumé ; GNOME sous Wayland ; chemin `copy` ; seuil de C-11 ; source des exigences | passim |
 
 **Complément du même jour** (demandé par l'architecte de `commandes.md`) : la colonne
-« Destructrice ? » du §9 est accordée à `commandes.md` amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](../../P1-coeur-du-moteur/007-commandes-et-pilotage/amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md) (points 60, 62, 67, 69) et à
+« Destructrice ? » du §9 est accordée à `commandes.md` [`003-commandes-architecture.md` §3.1.2](../../P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md) (points 60, 62, 67, 69) et à
 DEC-270 et DEC-274 ; fermer un écran ou une racine garde ses brouillons (DEC-270 : garder coûte peu) ;
 la marque « ne peut pas être annulée » se montre avant d'agir, sur le contrôle (§3.5).
 

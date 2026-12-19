@@ -20,8 +20,8 @@ réflexion à l'exécution, appel par appel.
 | `examples` | au moins un appel d'exemple, avec son résultat attendu quand il est déterministe | test : chaque exemple se valide contre le schéma et s'exécute dans l'hôte de test |
 | `errors` | liste fermée des codes que la commande peut rendre, en plus des codes généraux | test `every_outcome_has_declared_code` ; assertion dans les builds de test |
 | `undo` | `none`, `step` (un pas par appel), `recoverable` (corbeille, copie) | cohérence avec `effect` (test) |
-| `destructive` | vrai si la commande peut retirer ou remplacer quelque chose qui existe (amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md), point 60 (a)) : admis sur toute classe sauf `observe`, toujours vrai pour `destroy` ; donne `destructiveHint` | `check_decl` ; essai `unmarked_commands_replace_nothing` |
-| `way_back` | **le retour d'une commande destructrice**, exigé dès qu'elle l'est (amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md), point 69, DEC-270) : `step` (un pas, `history.undo`) ; `undone_by = "<commande>"` (la commande qui remet ce qui a été retiré ou remplacé, ses arguments rendus par le résultat, champ `way_back` de l'enveloppe) ; `undone_by = result` (le résultat nomme la commande, par exemple un travail coupé que relance la commande qui l'a lancé) ; ou `no_way_back(reason = "…", loses_work?)`, **la marque « ne se défait pas »** de DEC-270, que l'essai à blanc, le résultat, `command.describe` et la description MCP affichent ; `loses_work` : elle fait perdre le travail d'une personne, et attend d'abord l'accord d'une personne (§3.9.2) | `check_decl` (une commande destructrice sans retour ni marque est refusée au gel ; `undone_by` doit nommer une commande du catalogue) ; l'aller-retour `destroy_with_way_back_round_trips` ; `no_way_back_is_shown_before_and_after` |
+| `destructive` | vrai si la commande peut retirer ou remplacer quelque chose qui existe : admis sur toute classe sauf `observe`, toujours vrai pour `destroy` ; donne `destructiveHint` | `check_decl` ; essai `unmarked_commands_replace_nothing` |
+| `way_back` | **le retour d'une commande destructrice**, exigé dès qu'elle l'est (DEC-270) : `step` (un pas, `history.undo`) ; `undone_by = "<commande>"` (la commande qui remet ce qui a été retiré ou remplacé, ses arguments rendus par le résultat, champ `way_back` de l'enveloppe) ; `undone_by = result` (le résultat nomme la commande, par exemple un travail coupé que relance la commande qui l'a lancé) ; ou `no_way_back(reason = "…", loses_work?)`, **la marque « ne se défait pas »** de DEC-270, que l'essai à blanc, le résultat, `command.describe` et la description MCP affichent ; `loses_work` : elle fait perdre le travail d'une personne, et attend d'abord l'accord d'une personne (§3.9.2) | `check_decl` (une commande destructrice sans retour ni marque est refusée au gel ; `undone_by` doit nommer une commande du catalogue) ; l'aller-retour `destroy_with_way_back_round_trips` ; `no_way_back_is_shown_before_and_after` |
 | `requires` | capacités de l'hôte (`gpu`, `window`, `editor`, `document_open`…) | §3.13 |
 | `when_module_off` | `refuse` (défaut) ou `allow` | §3.2 |
 | `admin` | vrai si la commande touche le pilotage lui-même (allumer ou éteindre un transport, changer les portées d'une connexion en cours) : la portée `admin` est exigée en plus de la classe | §3.9.2 ; test de parité |
@@ -171,17 +171,16 @@ le refuse.
 | Classe | Sens | Contexte reçu | Annulation | Indices MCP posés |
 |--------|------|---------------|------------|-------------------|
 | `observe` | ne change rien | `&ObserveCtx` : lecture seule | sans objet | `readOnlyHint: true`, `idempotentHint: true`, `destructiveHint: false`, `openWorldHint: false` ; une commande `observe` marquée `connection_state` : `readOnlyHint: false`, `idempotentHint` seulement déclarée `idempotent` (amendement 79 point 1) |
-| `control` | change un état de session qui ne s'enregistre pas : pause, pas, sélection, vue, niveau de journal, monde vivant en jeu | `&mut ControlCtx` | aucune : une autre commande le défait ou le refait à l'identique, nommée dans la colonne « Destructrice ? » du design (amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md), point 60 (b)) | `readOnlyHint: false`, `destructiveHint` selon la déclaration `destructive` (amendement 43, point 62), `idempotentHint` selon la déclaration, `openWorldHint: false` |
+| `control` | change un état de session qui ne s'enregistre pas : pause, pas, sélection, vue, niveau de journal, monde vivant en jeu | `&mut ControlCtx` | aucune : une autre commande le défait ou le refait à l'identique, nommée dans la colonne « Destructrice ? » du design | `readOnlyHint: false`, `destructiveHint` selon la déclaration `destructive` (§3.4.1), `idempotentHint` selon la déclaration, `openWorldHint: false` |
 | `edit` | change un document ouvert | `&mut EditCtx` : porte la portée du pas (§3.8) | un pas par appel | idem `control` : `destructiveHint: true` pour une édition déclarée `destructive`, qui peut retirer ou remplacer ce qui existe |
-| `persist` | écrit hors du processus (fichiers du projet), récupérable | `&mut PersistCtx` : seul contexte qui porte le jeton d'écriture de fichiers ; `replace_files`, `remove_files`, `keep_copies` (une copie d'origine `discarded` de ce qu'elle abandonne, amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md) point 68) ; ses lectures, jamais un effacement brut (point 71) | `recoverable` : corbeille ou copie | idem `control` : `destructiveHint: true` pour une écriture déclarée `destructive`, qui peut remplacer ou retirer un fichier qui existe |
-| `destroy` | retire ou remplace en bloc ce qu'une personne a fait ou gardé (changements non enregistrés abandonnés, contenu remplacé, rapports retirés), **en gardant de quoi revenir**, ou ce qui ne se défait pas par nature, sous la marque de DEC-270 (amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md), points 60, 61, 67 à 69) | sans travail de fond, `&mut DestroyCtx` : le monde vivant de la piste, les lectures de fichiers, un fichier retiré par `remove_files` (copie gardée) ; aucun pas, aucun effacement brut. **Avec un travail de fond** (relire, copier, appliquer en tranches) : `Entry::Background { effect: Destroy }`, son travail reçoit `&mut JobCtx` (`keep_copies`, `remove_files`), sa fin à la frontière `&mut EditCtx` (`record_step`, `again`) (point 68) | `step` (`history.undo`, `history.redo`), ou `recoverable` avec `undone_by` (la copie, et la commande qui la remet), ou la marque `no_way_back` | `destructiveHint: true` |
-| `external` | sort de la machine ou coûte (réseau, compte) ; aucune en P1 | `&mut ExternalCtx` | aucune ; une commande `external` déclarée `destructive` porte la marque `no_way_back` (point 69) | `openWorldHint: true`, `destructiveHint` selon la déclaration |
+| `persist` | écrit hors du processus (fichiers du projet), récupérable | `&mut PersistCtx` : seul contexte qui porte le jeton d'écriture de fichiers ; `replace_files`, `remove_files`, `keep_copies` (une copie d'origine `discarded` de ce qu'elle abandonne) ; ses lectures, jamais un effacement brut | `recoverable` : corbeille ou copie | idem `control` : `destructiveHint: true` pour une écriture déclarée `destructive`, qui peut remplacer ou retirer un fichier qui existe |
+| `destroy` | retire ou remplace en bloc ce qu'une personne a fait ou gardé (changements non enregistrés abandonnés, contenu remplacé, rapports retirés), **en gardant de quoi revenir**, ou ce qui ne se défait pas par nature, sous la marque de DEC-270 | sans travail de fond, `&mut DestroyCtx` : le monde vivant de la piste, les lectures de fichiers, un fichier retiré par `remove_files` (copie gardée) ; aucun pas, aucun effacement brut. **Avec un travail de fond** (relire, copier, appliquer en tranches) : `Entry::Background { effect: Destroy }`, son travail reçoit `&mut JobCtx` (`keep_copies`, `remove_files`), sa fin à la frontière `&mut EditCtx` (`record_step`, `again`) | `step` (`history.undo`, `history.redo`), ou `recoverable` avec `undone_by` (la copie, et la commande qui la remet), ou la marque `no_way_back` | `destructiveHint: true` |
+| `external` | sort de la machine ou coûte (réseau, compte) ; aucune en P1 | `&mut ExternalCtx` | aucune ; une commande `external` déclarée `destructive` porte la marque `no_way_back` | `openWorldHint: true`, `destructiveHint` selon la déclaration |
 
 Tous les indices MCP sont posés explicitement (la spécification MCP prend `destructiveHint`
 et `openWorldHint` vrais par défaut). Le jeton d'écriture de fichiers est un type que seuls
 `PersistCtx`, `DestroyCtx` et le `JobCtx` d'une commande marquée destructrice fournissent, et
-aucun contexte n'efface sans copie : `files()` ne rend plus que des lectures (amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md),
-points 61 (e) et 71) ; dès P1,
+aucun contexte n'efface sans copie : `files()` ne rend plus que des lectures (et 71) ; dès P1,
 une commande n'écrit un fichier que par `PersistCtx::replace_files` (§3.4.1), que la façade
 d'entrées-sorties de P4 reprendra. Le test `effect_matches_reach` exécute chaque
 commande `observe` dans l'hôte de test et vérifie que les empreintes du monde, des
@@ -329,14 +328,13 @@ temporaire manquant : `persist.write_torn`, rien n'est touché) ;
 `persist_read_reports_without_writing` (une lecture signale et n'écrit rien) ;
 `persist_torn_file_untouched`.
 
-**`destroy` : une transaction qui dit comment on revient** (amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md), points 60 à 66 :
-PIL-9 fait foi). Une commande `destroy` suit le chemin de toutes : essai à blanc (son plan dit
+**`destroy` : une transaction qui dit comment on revient** (PIL-9 fait foi). Une commande `destroy` suit le chemin de toutes : essai à blanc (son plan dit
 ce qui sera retiré, avec les tailles), confirmation d'une personne par défaut sur toute
 surface d'agent (§3.9.2), clé de requête contre un double effet, entrée au relevé. **Tout ou
 rien** : ce qu'elle change est validé en entier avant la première tranche, ce qu'elle touche
 est tenu de son acceptation à sa fin par le module qui le possède (aucune autre commande ne voit
-un état partiel ; amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md) point 68 (d)), et l'application va au bout. **Deux formes, celles
-que le registre a déjà** (point 68) : sans travail de fond, une `Entry::Destroy` s'applique en une
+un état partiel), et l'application va au bout. **Deux formes, celles
+que le registre a déjà** : sans travail de fond, une `Entry::Destroy` s'applique en une
 fois (à la frontière de sa piste avec le monde vivant, ou seule dans un travail pour retirer des
 fichiers) ; avec un travail de fond (relire un fichier, garder une copie, appliquer en tranches),
 c'est un `Entry::Background { effect: Destroy }` avec `applied_at_boundary` (§3.7.1) : son travail
@@ -347,19 +345,38 @@ retour** (`way_back`, §3.3) : un pas dans l'historique de chaque document qu'el
 qu'elle a retiré, ses arguments rendus par le résultat) ; ce qu'elle retire qui n'est écrit nulle
 part ailleurs part d'abord, en copie, dans la réserve commune ci-dessus (origine `discarded`, un
 groupe pour un lot de fichiers, groupe qui porte l'identité du lot et un ordre qui survit au
-redémarrage, point 70), et survit à la fermeture du document, au rognage de l'historique et au
+redémarrage), et survit à la fermeture du document, au rognage de l'historique et au
 redémarrage, dans la borne de `persist.backups_kept`. L'aller-retour est vérifié par un essai
 (`destroy_with_way_back_round_trips`). **Ce qui ne se défait pas par nature** est permis
-(DEC-270, réponse du mainteneur à la question 11) sous trois conditions (point 67) : la marque
+(DEC-270, réponse du mainteneur à la question 11) sous trois conditions : la marque
 `no_way_back`, que l'essai à blanc et le résultat affichent (« ne peut pas être annulée ») et que
 `check_decl` exige ; l'accord d'une personne d'abord, qu'une IA ne donne jamais, pour ce qui fait
 perdre le travail d'une personne (`loses_work`) ; un retour donné quand il coûte peu (le
 rembobinage d'une partie de test garde ce qu'il abandonne et le rejoue, `frame.md` amendement
-24). **Le recensement** de toutes les commandes destructrices sans retour, design par design, est
-à la fin du §15 (amendement [`042-les-arrets-de-l-auteur-de-commandes-l3`](amendements/042-les-arrets-de-l-auteur-de-commandes-l3.md), point 73). `history.clear` garde ce qu'il
+24). **Le recensement** des commandes sans retour par nature est le tableau ci-dessous ; chaque design écrit le retour des autres dans sa colonne « Destructrice ? ». `history.clear` garde ce qu'il
 retire (§3.8.2, sujet `history.changed`), `journal.clear` ne fait que poser une marque de
 lecture (§9.2, `core.md`). Le chemin de confirmation est éprouvé par une commande `destroy`
 qui n'existe que dans l'hôte de test (`destroy_from_mcp_needs_confirmation`, §12).
+
+**Commandes sans retour par nature, et leur retour quand il coûte peu.** « Marque » : `no_way_back`, « ne peut pas être annulée », dite avant et après. « Accord » : `loses_work`, l'accord d'une personne d'abord (§3.9.2). Le design qui possède la commande écrit sa ligne dans sa colonne « Destructrice ? ».
+
+| Commande | Design | Ce qui est perdu | Retour ou marque | Accord |
+|----------|--------|------------------|------------------|:------:|
+| `gpu.crash.simulate` | `gpu.md` | l'image en cours, ce qui ne vivait que sur la carte | marque `test`, absente d'une sortie « production » | non (outil d'essai) |
+| `frame.rollback.restore` | `frame.md` | ce que la piste a joué après `tick` | **retour donné** : la branche abandonnée est gardée, `frame.rollback.replay` la rejoue à l'identique, tant que le pas du rembobinage reste dans la fenêtre de retour (environ 30 pas, 250 ms de jeu au défaut de `command.play.max_lead_ms`) ; au-delà, ou si `frame.rollback.keep_abandoned` est faux, la marque ; pour revenir plus loin, `world.rollback.photo.create` avant d'essayer, puis `world.rollback.photo.restore` | non (partie de test) |
+| `frame.rollback.replay` | `frame.md` | la branche jouée depuis le rembobinage, gardée à son tour | retour : `frame.rollback.replay` de nouveau (les deux branches s'échangent) ; au-delà de la fenêtre, la marque | non |
+| `frame.pairing.destroy` | `frame.md` | le monde du miroir quand la paire a divergé ; rien si elle est restée égale | marque | non (outil d'essai) |
+| `frame.resim.run` | `frame.md` | l'état prédit, remplacé par l'état rejoué | marque | non |
+| `frame.resim.disable` | `frame.md` | la fenêtre de retour et son journal d'actions | marque ; `frame.resim.enable` ouvre une fenêtre neuve | non |
+| `frame.output.activity.reset` | `frame.md` | les prises tenues d'une place | marque ; le module reprend une prise s'il bouge encore | non (diagnostic) |
+| `play.player.remove` | §9.1 | le joueur, ses liaisons | marque | non (partie en cours) |
+| `world.rollback.photo.restore`, `world.rollback.photo.remove` | `ecs.md` | le monde après la photo ; la photo gardée | marque | non |
+| `entity.destroy`, `component.add`, `component.remove` en forme par filtre, `entity.move {mode: move}` | `ecs.md` | des entités et des composants du monde vivant d'une piste | marque ; ce qu'une personne a fait vit dans le document de scène, qui a ses pas (`scene.*`) | non (monde vivant) |
+| `xr.session.destroy` | `presentation.md` | la session du casque | marque ; `xr.session.create` en ouvre une neuve | non |
+| `engine.stop` (forme ordinaire) | `core.md` | le monde de chaque piste en jeu ; les changements non enregistrés sont gardés en copie d'abord | marque | non (partie en cours) |
+| `engine.stop {discard_unsaved: true}` | `core.md` | les changements non enregistrés | marque | **oui** |
+| `archive.destroy` (`t3dd_mcp`, `t3dd_utcp`), `probe.text.remove` (`t3dd_link`) | hôtes d'essai des transports | rien | marque (« test host ») | non |
+| vider la corbeille (P4), effacer sur un service hors de la machine | à concevoir | le travail d'une personne | marque | **oui** |
 
 **Règles de l'écriture en lot, précisées.**
 - Un lot se nomme par un jeton du processus (128 bits, tiré au démarrage) et un compteur. Deux processus, ou un processus relancé après une coupure, n'écrasent jamais la fiche ni les temporaires d'un autre. `pending/` est listé une fois par processus.
