@@ -194,6 +194,10 @@ pub struct Scheduler {
     pub(crate) shared: Arc<Shared>,
     /// Whether the stop is written: swapped once, by the first stop.
     stopped: AtomicBool,
+    /// Whether a stop waited for the workers, on a thread that may block: until one did, the
+    /// drop of the scheduler stops it again, and waits — a stop asked from a task waited for
+    /// nobody, and the host that drops the scheduler after it never finds workers still at work.
+    stop_waited: AtomicBool,
 }
 
 /// A handle on the shared state of a scheduler that applies new settings or a new topology,
@@ -1707,6 +1711,7 @@ impl Scheduler {
         let scheduler = Scheduler {
             shared,
             stopped: AtomicBool::new(false),
+            stop_waited: AtomicBool::new(false),
         };
         for (family, size) in [
             (Family::Frame, counts.frame),
@@ -2373,6 +2378,7 @@ impl Scheduler {
             // The thread of the timekeeper too, woken by the stop: until its last act, its place
             // given back and its listing with it (amendment 38).
             wait_for_workers(shared, &mut left);
+            self.stop_waited.store(true, Ordering::Release);
             crate::preparation::after_stop();
             // Its wait ended, the stop frees here, on its own thread, the bodies retired the
             // task of retirement had not freed yet (amendment 36 point 1 (a)).
@@ -2474,8 +2480,9 @@ fn holds_worker(slot: &ParticipantSlot) -> bool {
 
 impl Drop for Scheduler {
     fn drop(&mut self) {
-        // A stop already written (`stop`, `stop_here`) left nothing to do.
-        if !self.stopped.load(Ordering::Acquire) {
+        // A stop that waited (`stop`, `stop_here`) left nothing to do; one that could not wait —
+        // asked from a task or a worker — leaves the wait to this drop, when it may block.
+        if !self.stop_waited.load(Ordering::Acquire) {
             self.stop_here();
         }
     }
@@ -2547,7 +2554,10 @@ mod tests {
     use t3dd_base::test_support::{Lift, held_until};
     use t3dd_topology::ThreadClass;
 
-    use super::{AttachedThread, Scheduler, look_at_workers, perf_hint_wake_at, searchers_of};
+    use super::{
+        AttachedThread, Scheduler, look_at_workers, perf_hint_wake_at, searchers_of,
+        workers_in_place,
+    };
     use crate::fixed::{TaskKind, TaskPayload, TaskTraits};
     use crate::participant::test_waits::until;
     use crate::participant::{
@@ -3823,6 +3833,30 @@ mod tests {
         fn caller_may_block(&self) -> bool {
             true
         }
+    }
+
+    /// A stop asked from a task waits for nobody; the drop of the scheduler after it, on a
+    /// thread that may block, stops it again and waits: a host that asked the stop from a task
+    /// never drops a scheduler whose workers still run.
+    #[test]
+    fn a_drop_after_a_stop_from_a_task_waits_for_the_workers() {
+        let config = SchedulerConfig::for_tests(1, 0);
+        let (scheduler, _) = started_with_provider(&config, Box::new(NativeThreads));
+        let shared = Arc::clone(&scheduler.shared);
+        let before = super::STOPS_THAT_WAITED.with(core::cell::Cell::get);
+        let _ = crate::participant::caller::unmarked_task(|| scheduler.stop_here());
+        assert_eq!(
+            super::STOPS_THAT_WAITED.with(core::cell::Cell::get),
+            before,
+            "a stop from a task waited"
+        );
+        drop(scheduler);
+        assert_eq!(
+            super::STOPS_THAT_WAITED.with(core::cell::Cell::get) - before,
+            1,
+            "the drop after a stop from a task did not wait"
+        );
+        assert_eq!(workers_in_place(&shared), 0, "a worker still runs");
     }
 
     /// A start whose family fails to grow takes its own wait off before it returns its error:
