@@ -361,11 +361,12 @@ pub(crate) struct TrackInbound {
     /// (`crate::events::thread_number`): what it does on its own thread wakes nothing, it plays
     /// its boundary at its own turn. 0 while no own wake is set.
     pub(crate) holder: AtomicU64,
-    /// The spare envelopes of the answers the boundary of the track holds (docs/design/
-    /// commandes.md, §3.7.1): a call held there moves into one (`Envelope::hand_over_into`), so
-    /// that its boundary never allocates. Made at the first opening that asks places for answers
-    /// held, of the places of `inbound`, the most an opening may ask; filled at each opening to
-    /// its places, and topped up by the gate for each call it admits, both off every frame.
+    /// The spare envelopes of the answers the boundary of the track holds
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md,
+    /// §3.7.1): a call held there moves into one (`Envelope::hand_over_into`), so that its
+    /// boundary never allocates. Made at the first opening that asks places for answers held,
+    /// of the places of `inbound`, the most an opening may ask; filled at each opening to its
+    /// places, and topped up by the gate for each call it admits, both off every frame.
     /// Lock-free on both sides: the gates push, the boundary pops.
     pub(crate) spare_envelopes: OnceLock<BoundedQueue<Box<Envelope>>>,
     /// How many spare envelopes the gate keeps ready: the places for answers held of the table

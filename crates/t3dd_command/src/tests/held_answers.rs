@@ -736,6 +736,53 @@ fn held_answer_allocates_nothing() -> Outcome {
     Ok(())
 }
 
+/// A call held with a key of request: the boundary that holds it copies its key into the room
+/// of a key of its spare, and its end goes, neither allocating nor freeing, at every round.
+/// Both answers carry the key.
+#[test]
+fn a_held_call_with_a_key_neither_allocates_nor_frees_at_the_boundary() -> Outcome {
+    let registry = holder_registry()?;
+    let mut held = Held::open(&registry, LOOP_PLACES)?;
+    // Warmed: a call held and given once, so that the rings and queues are made.
+    let (_, receipt) = held.held_call(&registry)?;
+    held.give(&registry, receipt, HeldOutcome::Done)?;
+    held.answers.take_all(&registry);
+    held.cell.held = [None; RECEIPTS];
+    // A key a round, made before: a key of request names one call.
+    let keys: Vec<String> = (0..HELD_ROUNDS)
+        .map(|round| format!("held-call-{round}"))
+        .collect();
+    for (round, key) in keys.iter().enumerate() {
+        // The gate makes the spare of the call, off the count, as a caller does off the frame.
+        let request = CallRequest::json("holder.answer.wait", "{}").key(key);
+        let invocation = crate::test_support::queued(registry.call(&mut held.source, request));
+        let holding = allocation_counter::measure(|| held.step(&registry));
+        let pending = held.answers.take(&registry, invocation).ok_or(NO_ANSWER)?;
+        let receipt = *held.cell.receipts().first().ok_or("the receipt")?;
+        let mut given = Ok(());
+        let ending = allocation_counter::measure(|| {
+            given = held.give(&registry, receipt, HeldOutcome::Done);
+        });
+        given?;
+        // A free shows as a count of allocations still held below zero.
+        for (at, counted) in [("holding", holding), ("ending", ending)] {
+            assert_eq!(
+                (counted.count_total, counted.count_current),
+                (0, 0),
+                "{at}, round {round}"
+            );
+        }
+        let done = held.final_answer(&registry, invocation)?;
+        assert_eq!(pending.status, Status::Pending, "{pending:?}");
+        assert_eq!(done.status, Status::Done, "{done:?}");
+        assert_eq!(pending.request_key.as_deref(), Some(key.as_str()));
+        assert_eq!(done.request_key.as_deref(), Some(key.as_str()));
+        held.answers.take_all(&registry);
+        held.cell.held = [None; RECEIPTS];
+    }
+    Ok(())
+}
+
 #[test]
 fn held_places_have_their_spares_from_the_opening() -> Outcome {
     let registry = holder_registry()?;

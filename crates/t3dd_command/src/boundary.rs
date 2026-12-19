@@ -1202,7 +1202,8 @@ impl TrackCommands {
     /// arguments and its result, and waits for its end. A call of a local source takes one more
     /// place of answer for that end (`Registry::one_more_answer_place`). The envelope handed
     /// over is a spare of the track, made off the frame (`TrackInbound::take_spare`): the path
-    /// allocates nothing, but for the copy of a key of request the call carries. Only when no
+    /// allocates nothing, the copy of a key of request the call carries written into the room
+    /// of a key of the spare (`Envelope::hand_over_into`). Only when no
     /// spare is left (a call that entered the queue without the gate topping up) is a box made
     /// here, so that no call ever fails for want of one.
     fn hold_its_answer(&mut self, registry: &Registry, envelope: &mut Envelope, held: HeldCall) {

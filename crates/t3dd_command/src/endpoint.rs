@@ -454,7 +454,7 @@ impl EnvelopeReserve {
         }
         let mut oldest = self.kept.remove(0);
         if let Some(boxes) = oldest.kept.as_deref_mut() {
-            *boxes = crate::envelope::KeptBoxes::emptied_of(of);
+            boxes.empty_for(of);
         }
         Some(oldest)
     }
@@ -483,12 +483,12 @@ impl EnvelopeReserve {
         Some(spare)
     }
 
-    /// Keeps `envelope`, read by its caller: its arguments and its result go back to its kept
-    /// boxes, made at its first give back. A full reserve lets its oldest envelope go, counted,
-    /// and keeps the one that comes back, the one a gesture calls again; a reserve of no place
-    /// (`most` at 0) lets the envelope go, counted. The reserve is made at the first give back,
-    /// at `most` places; a smaller `most` lets the oldest past it go, a greater waits for
-    /// [`CallSource::reserve_envelopes`].
+    /// Keeps `envelope`, read by its caller: its arguments, its result and its key of request go
+    /// back to its kept boxes, made at its first give back. A full reserve lets its oldest
+    /// envelope go, counted, and keeps the one that comes back, the one a gesture calls again;
+    /// a reserve of no place (`most` at 0) lets the envelope go, counted. The reserve is made at
+    /// the first give back, at `most` places; a smaller `most` lets the oldest past it go, a
+    /// greater waits for [`CallSource::reserve_envelopes`].
     fn keep(&mut self, mut envelope: Box<Envelope>) {
         if self.kept.capacity() == 0 {
             if self.sized {
@@ -517,7 +517,15 @@ impl EnvelopeReserve {
         let boxes = envelope.kept.get_or_insert_with(Box::default);
         if boxes.of != command {
             // Boxes of another command, or new: emptied here, never at a boundary.
-            **boxes = crate::envelope::KeptBoxes::emptied_of(command);
+            boxes.empty_for(command);
+        }
+        // The key goes back to the room of a key, the larger kept: the room a spare brought to
+        // the end of a call held, which the next spare made of this envelope finds whole.
+        if let Some(mut key) = envelope.request_key.take()
+            && key.capacity() > boxes.key.capacity()
+        {
+            key.clear();
+            boxes.key = key;
         }
         if let Some(args) = envelope.args.take() {
             boxes.args = Some(args);
