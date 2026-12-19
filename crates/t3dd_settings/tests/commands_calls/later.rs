@@ -127,6 +127,24 @@ fn user_save_writes_once_read() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn user_save_leaves_a_newer_file_that_is_not_utf8_and_retries_nothing() -> Outcome {
+    let mut host = crate::exchange::six_for_the_player(None);
+    let path = StoragePath::new(StorageRoot::User, "player/settings.json").ok_or("a path")?;
+    // A file of a newer engine, with a byte that is not UTF-8.
+    let bytes = b"{\"format\":\"t3dd.settings.v9\",\"values\":{\"x.y\":\"\xff\"}}";
+    host.storage
+        .write(&path, bytes)
+        .map_err(|_| "the file is written")?;
+    let save = host.run_later(UserSaveCommand::NAME, "{}");
+    assert_eq!(save.status, Status::Done, "{save:?}");
+    assert!(!save.result_as::<UserSaved>().ok_or("the answer")?.written);
+    assert_eq!(host.storage.read(&path).ok(), Some(bytes.to_vec()));
+    // Nothing due again: no retry without end.
+    assert!(host.lent.0.user_saves().is_empty());
+    Ok(())
+}
+
 #[cfg(feature = "author-files")]
 #[test]
 fn author_file_is_written_once_read() -> Outcome {

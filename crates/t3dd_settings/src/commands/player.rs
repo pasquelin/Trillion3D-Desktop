@@ -487,6 +487,13 @@ pub(crate) fn user_save_run(
                 .map_err(|error| settings_file_error(&error))?;
             None
         }
+        // A file of a newer engine, even one that is not UTF-8 here, is never written over:
+        // nothing to write, nothing to retry, as for one read whole.
+        Err(SettingsFileError::VersionTooNew) => {
+            result.path = path.to_text();
+            result.written = false;
+            return Ok(JobStep::Done);
+        }
         Err(error) => return Err(settings_file_error(&error)),
     };
     let path_text = path.to_text();

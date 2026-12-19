@@ -510,3 +510,80 @@ fn a_copy_set_aside_stays_next_to_its_file() {
     // Nothing moved.
     assert_eq!(storage.read(&file).ok(), Some(b"broken".to_vec()));
 }
+
+/// A storage that says every file exists: another process that takes each name at once.
+struct EveryNameTaken(MemoryStorage);
+
+impl t3dd_command::StorageBackend for EveryNameTaken {
+    fn begin(
+        &self,
+        op: t3dd_command::StorageOp<'_>,
+        wake: t3dd_command::StorageWake,
+    ) -> t3dd_command::StorageStart {
+        match op {
+            t3dd_command::StorageOp::Exists(_) => {
+                t3dd_command::StorageStart::Ready(Ok(t3dd_command::StorageAnswer::Flag(true)))
+            }
+            other => self.0.begin(other, wake),
+        }
+    }
+
+    fn take(&self, ticket: t3dd_command::StorageTicket) -> Option<t3dd_command::StorageResult> {
+        self.0.take(ticket)
+    }
+
+    fn woken(&self, out: &mut dyn FnMut(t3dd_command::StorageWake)) {
+        self.0.woken(out);
+    }
+
+    fn answers_at_once(&self) -> bool {
+        self.0.answers_at_once()
+    }
+
+    fn try_lock(
+        &self,
+        path: &StoragePath,
+    ) -> Result<Option<t3dd_command::persist::StorageLock>, t3dd_command::StorageError> {
+        self.0.try_lock(path)
+    }
+
+    fn write_locked(
+        &self,
+        path: &StoragePath,
+        bytes: &[u8],
+        sync: bool,
+    ) -> Result<Option<t3dd_command::persist::StorageLock>, t3dd_command::StorageError> {
+        self.0.write_locked(path, bytes, sync)
+    }
+
+    fn create_locked(
+        &self,
+        path: &StoragePath,
+        attempts: u32,
+    ) -> Result<t3dd_command::persist::StorageLock, t3dd_command::StorageError> {
+        self.0.create_locked(path, attempts)
+    }
+}
+
+#[test]
+fn a_name_taken_meanwhile_stops_the_setting_aside() {
+    let storage = EveryNameTaken(MemoryStorage::new());
+    let Some(file) = StoragePath::new(StorageRoot::User, "settings.json") else {
+        panic!("a path");
+    };
+    if let Err(error) = storage.0.write(&file, b"first") {
+        panic!("the file is written: {error:?}");
+    }
+    // Never a loop without end, never a copy written over: a conflict, the file left in place.
+    let aside = set_aside_unreadable(
+        &mut StorageCalls::immediate(&storage),
+        &file,
+        ".unreadable",
+        "2026-11-24",
+    );
+    assert!(
+        matches!(aside, Err(SettingsFileError::Conflict { .. })),
+        "{aside:?}"
+    );
+    assert_eq!(storage.0.read(&file).ok(), Some(b"first".to_vec()));
+}
