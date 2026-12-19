@@ -13,8 +13,11 @@ use t3dd_base::test_support::Outcome;
 use t3dd_base::test_support::TEST_MODULE;
 use t3dd_base::test_support::allocations_of;
 
+use t3dd_alloc::{TrimReport, TrimScope};
+
 use t3dd_collections::ContentHash;
 use t3dd_ecs::deferred::{ReduceInOrder, SystemId};
+use t3dd_ecs::test_support::trim_store_walks;
 use t3dd_ecs::{
     ApplyNodes, ApplyPoint, EcsError, EntityHandle, FingerprintForm, StorageBinding, StorageShare,
     World, WorldId, WorldSeed, WriterId, apply_nodes, trim_nodes,
@@ -501,6 +504,98 @@ fn trim_nodes_keep_everything_where_memory_never_returns() -> Outcome {
     let mut input = back.input;
     assert_eq!(world_back(&mut *input)?.take_trimmed_by_nodes(), 0);
     assert_eq!(back.report.nodes_skipped, count);
+    Ok(())
+}
+
+/// What a lot of the nodes of the step `trim`, then the trim of node S5 after them, did.
+struct AfterNodes {
+    /// The stores of columns the nodes walked.
+    by_nodes: u64,
+    /// The stores of columns the trim of the world walked.
+    by_world: u64,
+    /// The bytes the trim of the world gave back.
+    given: u64,
+    /// The nodes of the step `trim`: one per store of columns.
+    nodes: u64,
+}
+
+/// Plays the nodes of the step `trim` of an emptied world of `rules` in a lot, then the trim of
+/// node S5 after them (`World::trim_after_store_nodes`), the request of the world raised when
+/// `raised`, as the conductor raises it for a lot that trims; checks that nothing is left after.
+fn trim_after_nodes(rules: &t3dd_ecs::EcsRules, raised: bool) -> Outcome<AfterNodes> {
+    let mut runner = Runner::start(2)?;
+    let mut world = emptied_world_of(rules, true)?;
+    world.set_trim_requested(raised);
+    let before = trim_store_walks(&world);
+    let types = world.types().clone();
+    let nodes = trim_nodes(world.id(), &types).take_nodes();
+    let count = u64::try_from(nodes.len())?;
+    let slot = install_spec(&runner, GraphSpec::new("test.trim_then_s5", nodes), &world)?;
+    let back = runner.lot(slot, 10, Box::new(world))?;
+    assert!(matches!(back.outcome, RunOutcome::Done));
+    let mut input = back.input;
+    let world = world_back(&mut *input)?;
+    let by_nodes = trim_store_walks(world) - before;
+    assert_eq!(
+        by_nodes,
+        u64::from(back.report.nodes_run),
+        "a node walks its store once"
+    );
+    let mut report = TrimReport::new();
+    world.trim_after_store_nodes(TrimScope::All, &mut report)?;
+    let by_world = trim_store_walks(world) - before - by_nodes;
+    // Nothing is left past the reserve, columns nor lists: a trim that walks every store
+    // gives nothing more.
+    world.set_trim_requested(false);
+    let mut again = TrimReport::new();
+    world.trim(TrimScope::Pools, &mut again)?;
+    assert_eq!(again.total_bytes(), 0, "everything given back once");
+    Ok(AfterNodes {
+        by_nodes,
+        by_world,
+        given: report.total_bytes(),
+        nodes: count,
+    })
+}
+
+/// After the nodes of the step `trim` of the same lot, the trim of node S5 walks no store of
+/// columns again: each store is walked once, by its node; the world gives back the lists of
+/// the slots the nodes emptied, and nothing is left.
+#[test]
+fn the_trim_after_the_nodes_walks_no_store_again() -> Outcome {
+    let after = trim_after_nodes(&crate::support::rules(CHUNK_SIZES[0]), true)?;
+    assert!(after.by_nodes > 0, "the nodes walked their stores");
+    assert!(after.by_nodes <= after.nodes);
+    assert_eq!(after.by_world, 0, "no store walked twice");
+    assert!(after.given > 0, "the lists of the slots emptied");
+    Ok(())
+}
+
+/// Without the request, no node walks: the trim of node S5 walks the stores of columns itself,
+/// each once, and gives their chunks back.
+#[test]
+fn the_trim_after_the_nodes_walks_the_columns_without_the_request() -> Outcome {
+    let after = trim_after_nodes(&crate::support::rules(CHUNK_SIZES[0]), false)?;
+    assert_eq!(after.by_nodes, 0);
+    assert!(after.by_world > 0, "the world walked the columns");
+    assert!(after.by_world <= after.nodes, "each store once");
+    assert!(after.given > 0);
+    Ok(())
+}
+
+/// Where memory never returns to the system, the nodes give nothing, even asked: the trim of
+/// node S5 walks the stores of columns itself, each once, and gives back what passes the
+/// budget of the memory (none here: everything past the reserve).
+#[test]
+fn the_trim_after_the_nodes_walks_the_columns_where_memory_never_returns() -> Outcome {
+    let mut rules = crate::support::rules(CHUNK_SIZES[0]);
+    rules.facts.returns_to_system = false;
+    rules.facts.memory_budget_bytes = 0;
+    let after = trim_after_nodes(&rules, true)?;
+    assert_eq!(after.by_nodes, 0, "the nodes kept everything");
+    assert!(after.by_world > 0, "the world walked the columns");
+    assert!(after.by_world <= after.nodes, "each store once");
+    assert!(after.given > 0);
     Ok(())
 }
 

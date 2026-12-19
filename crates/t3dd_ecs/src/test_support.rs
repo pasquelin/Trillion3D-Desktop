@@ -3,7 +3,8 @@
 //! crates): the frozen types of a list of modules, the key of a type, the versions of a step, a
 //! step closed by one node, a declaration of a system written by hand and never built, a value
 //! given to a bundle, bundles of one and two values and of none, the machine of the tests (with a cache of its own size or not) and a world of given types on
-//! it, or of none, the bytes the structure log of a world holds, the global placement of an entity
+//! it, or of none, the bytes the structure log of a world holds, the stores of columns its trims
+//! walked, the global placement of an entity
 //! computed from its root (ecs.md amendment 61), and, with the option `rollback`, the values the
 //! graveyard of a store keeps under a step.
 
@@ -61,6 +62,17 @@ pub fn empty_world() -> Result<World, EcsError> {
 pub fn log_held(world: &World) -> Result<u64, EcsError> {
     use crate::registry::error::BorrowNow;
     Ok(world.cells.log.shared()?.held())
+}
+
+/// The stores of columns the trims of `world` walked since it was made: one per store a node of
+/// the step `trim` walks, one per store the trim of the world takes. What a test of the trim at
+/// node S5 compares with the stores the nodes walked, to prove none is walked twice.
+pub fn trim_store_walks(world: &World) -> u64 {
+    world
+        .cells
+        .stores
+        .trim_walks
+        .load(core::sync::atomic::Ordering::Relaxed)
 }
 
 /// A world of the types of the modules `sets`, declared in this order, under the rules of the

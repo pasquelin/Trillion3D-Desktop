@@ -134,7 +134,8 @@ pub fn apply_nodes(
 /// node per store of columns, which gives back the emptied chunks of its store past the
 /// reserve (`ecs.chunk.spare_per_column`), by its share, when a trim is asked
 /// (`World::set_trim_requested`). The bytes they give back are summed in the world, read after
-/// the run by `World::take_trimmed_by_nodes`.
+/// the run by `World::take_trimmed_by_nodes`; the trim of the world after them
+/// (`World::trim_after_store_nodes`) walks none of their stores again.
 pub struct TrimNodes {
     /// The nodes, one per store.
     pub stores: Vec<NodeSpec>,
@@ -329,13 +330,14 @@ struct TrimNode {
 impl TrimNode {
     /// Whether the store has anything to give back. Without a trim asked, nothing, and no
     /// archetype walked: one read. Where memory never returns to the system, nothing: a chunk
-    /// given back would be made again by a later step, and `World::trim`, after these nodes,
-    /// gives back what passes the budget of the memory.
+    /// given back would be made again by a later step, and the trim of the world after these
+    /// nodes (`World::trim_after_store_nodes`) walks the columns itself and gives back what
+    /// passes the budget of the memory.
     fn has_work(&self) -> bool {
         self.share.as_ref().is_some_and(|share| {
-            // The request, then the two values of the rules a share reads, written by the
-            // world at the boundary: the barrier of the graph between the exclusive node that
-            // wrote them and these nodes orders the writes before the reads.
+            // The request, raised by the conductor before it launches the lot, then the two
+            // values of the rules a share reads, written by the world at the boundary: the
+            // launch of the lot orders these writes before the reads.
             let cells = &share.cells;
             cells.trim_requested.load(Ordering::Relaxed)
                 && cells.returns_to_system.load(Ordering::Relaxed)
@@ -403,8 +405,11 @@ impl World {
     }
 
     /// Asks the nodes of the step `trim` to give back what their stores hold past the reserve
-    /// (`true`), or lets the request down (`false`): the exclusive node before them sets it,
-    /// the one after lets it down. Without it, their plan walks nothing.
+    /// (`true`), or lets the request down (`false`): the conductor raises it when it launches a
+    /// lot of service that trims, with the nodes made present, and lets it down when that lot
+    /// comes back or is refused, out of any step (docs/design/frame.md amendment 37 points 1
+    /// and 3). Without it, their plan walks nothing; with it, the trim of node S5 leaves the
+    /// stores of columns to them (`World::trim_after_store_nodes`).
     pub fn set_trim_requested(&mut self, requested: bool) {
         self.cells
             .trim_requested
