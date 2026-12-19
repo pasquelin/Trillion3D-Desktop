@@ -11,7 +11,7 @@ publish.workspace = true
 [package.metadata.t3dd]
 chantier = "P10"
 couche = 3
-design = "docs/design/ombres-virtuelles.md"
+design = "docs/specs/P10-rendu-avance/025-ombres-detaillees/006-ombres-detaillees-sommaire-et-validation.md"
 
 [lints]
 workspace = true

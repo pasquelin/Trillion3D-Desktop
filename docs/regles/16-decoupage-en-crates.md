@@ -108,7 +108,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_asset` | P4 | `assets.md` | Zero-deserialization runtime asset formats and content-addressed handles. |
 | `t3dd_streaming` | P4 | `io-et-streaming.md` | Priority streaming by distance and visibility. |
 | `t3dd_virtual_geometry` | P10 | `geometrie-virtualisee.md` | Virtualized geometry: cluster hierarchy, continuous LOD, software rasterization. |
-| `t3dd_virtual_shadows` | P10 | `ombres-virtuelles.md` | Virtual shadow maps with cached pages. |
+| `t3dd_virtual_shadows` | P10 | `006-ombres-detaillees-sommaire-et-validation.md` | Virtual shadow maps with cached pages. |
 | `t3dd_gi` | P10 | `004-eclairage-global-sommaire-et-validation.md` | Real-time global illumination and reflections. |
 | `t3dd_denoise` | P10 | `004-eclairage-global-sommaire-et-validation.md` | Shared denoising framework: temporal reprojection, history, spatial filters and modes for global illumination, shadows and path tracing preview. |
 | `t3dd_test_scenes_gi` | P10 | `004-eclairage-global-sommaire-et-validation.md` | Test scenes of the global illumination family. |
