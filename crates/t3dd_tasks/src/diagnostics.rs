@@ -239,6 +239,8 @@ pub(crate) struct TaskSignals {
     host_waker: OnceLock<Box<dyn Fn(HostWake) + Send + Sync>>,
     /// The stacks of panics kept in the nodes for the pump, counted.
     stacks_kept: AtomicU64,
+    /// Stacks wait: the pump left some, and what held them is watched (`stack_wait`).
+    stacks_wait: AtomicBool,
     /// The stacks of the panics the frontier of a worker caught and wrote, kept for the pump:
     /// written after a panic only, never on the path of a task. At most one per place, the
     /// last: its room, one per place, is reserved at the creation, so that a panic never
@@ -287,6 +289,7 @@ impl TaskSignals {
             rereads_closed: AtomicBool::new(false),
             host_waker: OnceLock::new(),
             stacks_kept: AtomicU64::new(0),
+            stacks_wait: AtomicBool::new(false),
             worker_stacks: Mutex::new(VecDeque::with_capacity(places)),
             worker_panics: (0..places)
                 .map(|_| core::array::from_fn(|_| AtomicU64::new(0)))
@@ -348,6 +351,21 @@ impl TaskSignals {
     /// The stacks kept so far.
     pub(crate) fn stacks_kept(&self) -> u64 {
         self.stacks_kept.load(Ordering::Acquire)
+    }
+
+    /// Whether stacks wait for the end of what holds them.
+    pub(crate) fn stacks_wait(&self) -> bool {
+        self.stacks_wait.load(Ordering::SeqCst)
+    }
+
+    /// Marks that stacks wait: whether they did already, what holds them watched.
+    pub(crate) fn mark_stacks_wait(&self) -> bool {
+        self.stacks_wait.swap(true, Ordering::SeqCst)
+    }
+
+    /// Stacks wait no more: whether they did.
+    pub(crate) fn take_stacks_wait(&self) -> bool {
+        self.stacks_wait.swap(false, Ordering::SeqCst)
     }
 
     /// Keeps the stack of a panic the frontier of a worker caught, for the pump: in place of the
@@ -413,7 +431,7 @@ impl TaskSignals {
     }
 
     /// Tells the host `why`, when it gave its waker: nothing allocated, no lock.
-    fn wake_host(&self, why: HostWake) {
+    pub(crate) fn wake_host(&self, why: HostWake) {
         if let Some(waker) = self.host_waker.get() {
             waker(why);
         }
@@ -559,9 +577,10 @@ impl Scheduler {
     /// Gives what tells the host something waits for it, with why (`HostWake`): called by
     /// `task.topology.reread` after the request is posed, on the caller's thread, and by the
     /// frontier of a worker after it counted a panic that stops the engine
-    /// (`task.panic.on_system = stop`), on that worker, it asks the host a
-    /// service point, which takes the request or reads the panic. Once per scheduler: whether
-    /// it was taken. Without it, both wait for the next service point. Called after the change
+    /// (`task.panic.on_system = stop`), on that worker, and by whatever ends last of what held
+    /// the stacks of panics a service point left, on its thread, it asks the host a
+    /// service point, which takes the request, reads the panic or writes the stacks. Once per scheduler: whether
+    /// it was taken. Without it, they wait for the next service point. Called after the change
     /// only: nothing runs at rest while nothing comes.
     pub fn set_host_waker(&self, waker: Box<dyn Fn(HostWake) + Send + Sync>) -> bool {
         self.shared.signals.host_waker.set(waker).is_ok()
@@ -576,6 +595,9 @@ pub enum HostWake {
     /// The frontier of a worker caught a panic that stops the engine
     /// (`Scheduler::stopping_worker_panic_since`).
     WorkerPanicked,
+    /// What held the stacks of panics the last service point left (`TaskEvents::observe`) ended:
+    /// the next one writes them.
+    StacksFreed,
 }
 
 /// Whether the host closed the rereadings of the topology (`Scheduler::close_rereads`).
@@ -671,6 +693,7 @@ impl PanicInTheHook {
 impl Drop for PanicInTheHook {
     fn drop(&mut self) {
         PANICS_IN_THE_HOOK.fetch_sub(1, Ordering::SeqCst);
+        crate::stack_wait::left_the_hook();
     }
 }
 

@@ -1,0 +1,463 @@
+//! The stacks of panics the pump could not write, and who wakes the host for them
+//! (docs/design/ordonnanceur.md amendment 25 point 15).
+//!
+//! The pump (`TaskEvents::observe`) leaves a stack when an image is in flight, when a thread is
+//! inside the hook of panics, or when an installation holds a body. It then marks that stacks
+//! wait. From that mark on, what holds them is watched, and its end wakes the host, whose next
+//! service point writes them: nothing polls, and a host at rest stays at rest until then.
+//!
+//! Nothing is added to the path of an image. The close of a run and the turn of a worker each
+//! read one word already; a bit of that word, raised only while stacks wait, asks them to look.
+//! An attached thread is asked by a task in its inbox.
+//!
+//! Every watch follows one order: the mark (or the bit) written, a sequentially consistent
+//! barrier, then what holds the stacks read again. Its end writes first, then reads the mark: one
+//! of the two sees the other, so no end is missed.
+
+use core::sync::atomic::{AtomicBool, Ordering, fence};
+use std::sync::{Mutex, Weak};
+use std::thread::Thread;
+
+use t3dd_base::sync::MutexThroughPoison;
+
+use crate::diagnostics::{HostWake, panic_in_the_hook};
+use crate::fixed::{PooledTask, TaskKind, TaskPayload};
+use crate::participant::{Occupant, Shared, ask_stacks, post_fixed_outside, post_to_inbox};
+use crate::queue::Band;
+
+/// The look of an attached thread, and of who takes the last task of a frame out of an image.
+static LOOK: TaskKind = TaskKind {
+    name: "task.panic.stacks_look",
+    run: |ctx, _payload| look(ctx.shared, Some(ctx.participant)),
+};
+
+/// What holds the stacks of an image: one holder at a time, the next one found by the look the
+/// end of this one makes.
+enum ImageHolder {
+    /// A run of a frame band is open.
+    Run,
+    /// The participant of this place runs a task of a frame band.
+    Running(usize),
+    /// A task of a frame band waits in a queue.
+    Queued,
+}
+
+/// What an image in flight holds the stacks by, but for the participant `own`, whose task is the
+/// look itself.
+fn image_holder(shared: &Shared, own: Option<usize>) -> Option<ImageHolder> {
+    if shared.runs_open.load(Ordering::SeqCst) > 0 {
+        return Some(ImageHolder::Run);
+    }
+    if let Some(place) =
+        (0..shared.slots.len()).find(|place| Some(*place) != own && runs_frame(shared, *place))
+    {
+        return Some(ImageHolder::Running(place));
+    }
+    shared.frame_queued().then_some(ImageHolder::Queued)
+}
+
+/// Whether the participant of `place` runs a task of a frame band.
+fn runs_frame(shared: &Shared, place: usize) -> bool {
+    shared.slots.get(place).is_some_and(|slot| {
+        slot.state
+            .running_band(Ordering::SeqCst)
+            .is_some_and(Band::is_frame)
+    })
+}
+
+/// Whether the pump may resolve one more stack now: no image nor run of a frame band in flight,
+/// and no thread inside the hook of panics, which takes the same lock.
+pub(crate) fn stacks_may_resolve(shared: &Shared) -> bool {
+    image_holder(shared, None).is_none() && !panic_in_the_hook()
+}
+
+/// Looks whether the stacks that wait may be written now: the host woken when they may; else what
+/// holds them watched, its end looking again. Nothing when no stack waits. `own` is the place of
+/// the participant whose task is this look. Off every image: after a refusal of the pump, and at
+/// the ends it watches.
+pub(crate) fn look(shared: &Shared, own: Option<usize>) {
+    while shared.signals.stacks_wait() {
+        let watched = match image_holder(shared, own) {
+            Some(ImageHolder::Run) => Some(crate::preparation::stacks_at_run_end(shared)),
+            Some(ImageHolder::Running(place)) => watch_place(shared, place),
+            // Out of an image, a task of a frame band posted behind those that wait.
+            Some(ImageHolder::Queued) => {
+                post_fixed_outside(shared, &LOOK, TaskPayload::default(), Band::Frame)
+                    .is_ok()
+                    .then_some(true)
+            }
+            None if panic_in_the_hook() => shared
+                .preparation
+                .this()
+                .map(|this| wait_for_the_hook(Looker::Pump(this))),
+            None => None,
+        };
+        match watched {
+            Some(true) => return,
+            // What held them ended meanwhile: another look.
+            Some(false) => {}
+            None => break,
+        }
+    }
+    // Nothing holds them, or it cannot be watched (a queue full, the stop): the host's next pass
+    // tries again.
+    if shared.signals.take_stacks_wait() {
+        shared.signals.wake_host(HostWake::StacksFreed);
+    }
+}
+
+/// Asks the participant of `place`, seen at a task of a frame band, to look once that task ends:
+/// whether it will, the task not ended meanwhile; `None` when it cannot be asked.
+fn watch_place(shared: &Shared, place: usize) -> Option<bool> {
+    let slot = &shared.slots[place];
+    match slot.occupant() {
+        // Behind the task it runs, in its own inbox.
+        Occupant::AttachedParticipant | Occupant::AttachedMain => {
+            let look = PooledTask::Fixed {
+                kind: &LOOK,
+                payload: TaskPayload::default(),
+            };
+            let posted = post_to_inbox(shared, place, None, look, Band::Service).is_ok();
+            if posted || runs_frame(shared, place) {
+                posted.then_some(true)
+            } else {
+                Some(false)
+            }
+        }
+        _ => {
+            ask_stacks(&slot.state);
+            fence(Ordering::SeqCst);
+            Some(runs_frame(shared, place))
+        }
+    }
+}
+
+/// Who looks when the last thread inside the hook of panics leaves it.
+enum Looker {
+    /// The scheduler whose stacks wait.
+    Pump(Weak<Shared>),
+    /// The thread of a stop that waits to write the last ones.
+    Stop(Thread),
+}
+
+/// The lookers of the process: the hook is one for every scheduler.
+static LOOKERS: Mutex<Vec<Looker>> = Mutex::new(Vec::new());
+
+/// Whether a looker waits: one load at the end of the hook when none does.
+static LOOKERS_WAIT: AtomicBool = AtomicBool::new(false);
+
+/// Keeps `looker` until the last thread inside the hook leaves it: whether one is still inside.
+fn wait_for_the_hook(looker: Looker) -> bool {
+    {
+        let mut lookers = LOOKERS.locked();
+        let known = lookers.iter().any(|held| match (held, &looker) {
+            (Looker::Pump(held), Looker::Pump(new)) => held.ptr_eq(new),
+            (Looker::Stop(held), Looker::Stop(new)) => held.id() == new.id(),
+            _ => false,
+        });
+        if !known {
+            lookers.push(looker);
+        }
+        LOOKERS_WAIT.store(true, Ordering::SeqCst);
+    }
+    panic_in_the_hook()
+}
+
+/// A thread left the hook of panics, its count lowered: the last one out tells the lookers.
+/// After a panic only.
+pub(crate) fn left_the_hook() {
+    if !LOOKERS_WAIT.load(Ordering::SeqCst) || panic_in_the_hook() {
+        return;
+    }
+    let lookers = {
+        let mut lookers = LOOKERS.locked();
+        LOOKERS_WAIT.store(false, Ordering::SeqCst);
+        core::mem::take(&mut *lookers)
+    };
+    for looker in lookers {
+        match looker {
+            Looker::Pump(shared) => {
+                if let Some(shared) = shared.upgrade() {
+                    look(&shared, None);
+                }
+            }
+            Looker::Stop(thread) => thread.unpark(),
+        }
+    }
+}
+
+/// Parks this thread until no thread is inside the hook of panics, at most `limit`.
+pub(crate) fn wait_out_the_hook(limit: core::time::Duration) {
+    if wait_for_the_hook(Looker::Stop(std::thread::current())) {
+        std::thread::park_timeout(limit);
+    }
+}
+
+/// The hold of a body by an installation, let go as it falls: the pump that found the body held
+/// is told. Declared before the hold, so that it falls after it. Off the frame.
+pub(crate) struct BodyLetGo<'a>(pub(crate) &'a Shared);
+
+impl Drop for BodyLetGo<'_> {
+    fn drop(&mut self) {
+        // The hold let go, then the mark read: a barrier between.
+        fence(Ordering::SeqCst);
+        look(self.0, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use t3dd_base::NanoDuration;
+    use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_until};
+    use t3dd_command::Registry;
+    use t3dd_command::test_support::test_registry;
+    use t3dd_topology::CpuTopology;
+    use t3dd_topology::test_support::TEST_CORES;
+
+    use super::BodyLetGo;
+    use crate::commands::{TASK_SET, TaskEvents};
+    use crate::diagnostics::{HostWake, PanicInTheHook, WorkerStack};
+    use crate::fixed::TaskTraits;
+    use crate::graph::{GraphSpec, NodeKind, NodeSpec};
+    use crate::participant::{
+        AttachedRole, AttachedThread, Family, Scheduler, SchedulerConfig, until,
+    };
+    use crate::queue::Band;
+    use crate::test_support::{AlwaysPanics, installed, reserved_slot};
+    use crate::threads::{CoreOccupancy, NativeThreads};
+
+    /// A scheduler, its pump, and the wakes of its host for the stacks.
+    struct Pumped {
+        scheduler: Arc<Scheduler>,
+        registry: Registry,
+        events: TaskEvents,
+        wakes: Arc<AtomicUsize>,
+    }
+
+    impl Pumped {
+        /// On `frame` workers of frame.
+        fn new(frame: u32) -> Self {
+            let started = CpuTopology::given_one_level(TEST_CORES)
+                .map_err(|error| error.to_string())
+                .and_then(|topology| {
+                    let config = SchedulerConfig::for_tests(frame, 0);
+                    Scheduler::start_with(&config, &topology, Box::new(NativeThreads))
+                        .map_err(|error| error.to_string())
+                });
+            let scheduler = match started {
+                Ok(scheduler) => Arc::new(scheduler),
+                Err(error) => panic!("the scheduler starts: {error}"),
+            };
+            let registry = test_registry(&[&TASK_SET], Vec::new())
+                .unwrap_or_else(|error| panic!("the registry: {error}"));
+            let events = TaskEvents::new(&registry, &scheduler);
+            let wakes = Arc::new(AtomicUsize::new(0));
+            let told = Arc::clone(&wakes);
+            assert!(scheduler.set_host_waker(Box::new(move |why| {
+                if why == HostWake::StacksFreed {
+                    told.fetch_add(1, Ordering::SeqCst);
+                }
+            })));
+            Self {
+                scheduler,
+                registry,
+                events,
+                wakes,
+            }
+        }
+
+        /// A stack of a panic of a worker, kept for the pump.
+        fn keep_one(&self) {
+            self.scheduler
+                .shared
+                .signals
+                .keep_worker_stack(WorkerStack {
+                    place: 0,
+                    family: Some(Family::Frame),
+                    stack: std::backtrace::Backtrace::force_capture(),
+                });
+        }
+
+        /// A service point: the stacks of the workers left.
+        fn pass(&mut self) -> usize {
+            self.events.observe(&self.registry, &self.scheduler);
+            self.scheduler.shared.signals.worker_stacks_left()
+        }
+
+        /// Service points while the stack is held wake nobody, however many come.
+        fn held(&mut self) {
+            for _ in 0..3 {
+                assert_eq!(self.pass(), 1, "written while it is held");
+            }
+            assert_eq!(self.wakes.load(Ordering::SeqCst), 0, "woken while held");
+        }
+
+        /// What held the stack ended: the host is woken, and its service point writes it.
+        fn freed(&mut self) {
+            let wakes = Arc::clone(&self.wakes);
+            assert!(
+                until(|| wakes.load(Ordering::SeqCst) > 0),
+                "nobody wakes the host for the stack"
+            );
+            // Another test of the program may be inside the hook of panics at this moment: its
+            // end then wakes the host again.
+            assert!(until(|| self.pass() == 0), "the stack is not written");
+        }
+
+        /// This thread attached as a participant.
+        fn attached(&self) -> AttachedThread {
+            match self
+                .scheduler
+                .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
+            {
+                Ok(me) => me,
+                Err(error) => panic!("attached: {error}"),
+            }
+        }
+    }
+
+    /// The close of the last run wakes the host, the closes before it do not.
+    #[test]
+    fn the_close_of_the_last_run_wakes_the_host() {
+        let mut pumped = Pumped::new(0);
+        pumped.keep_one();
+        pumped.scheduler.open_frame_run();
+        pumped.scheduler.open_frame_run();
+        pumped.held();
+        pumped.scheduler.close_frame_run();
+        pumped.held();
+        pumped.scheduler.close_frame_run();
+        pumped.freed();
+    }
+
+    /// The last thread inside the hook of panics wakes the host as it leaves.
+    #[test]
+    fn the_end_of_the_hook_wakes_the_host() {
+        let mut pumped = Pumped::new(0);
+        pumped.keep_one();
+        let panicking = PanicInTheHook::enter();
+        pumped.held();
+        drop(panicking);
+        pumped.freed();
+    }
+
+    /// A worker at a task of a frame band, out of any run, looks as that task ends.
+    #[test]
+    fn the_end_of_the_task_of_a_worker_wakes_the_host() {
+        let mut pumped = Pumped::new(1);
+        let (inside, release) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (entered, let_go) = (Arc::clone(&inside), Arc::clone(&release));
+        let released = Lift::releasing(&release);
+        let posted = pumped.scheduler.spawn_boxed(
+            Band::Frame,
+            TaskTraits::default(),
+            Box::new(move |_ctx| {
+                entered.store(true, Ordering::SeqCst);
+                held_until(&let_go);
+            }),
+        );
+        assert!(posted.is_ok(), "posted");
+        assert!(until(|| inside.load(Ordering::SeqCst)), "the task runs");
+        pumped.keep_one();
+        pumped.held();
+        drop(released);
+        pumped.freed();
+    }
+
+    /// A task of a frame band that waits in a queue, then runs on the attached thread, out of any
+    /// run: the task posted behind it looks once it ended.
+    #[test]
+    fn the_end_of_a_queued_task_wakes_the_host() {
+        let mut pumped = Pumped::new(0);
+        let mut me = pumped.attached();
+        let posted =
+            pumped
+                .scheduler
+                .spawn_boxed(Band::Frame, TaskTraits::default(), Box::new(|_ctx| {}));
+        assert!(posted.is_ok(), "posted");
+        pumped.keep_one();
+        pumped.held();
+        assert!(me.pump(NanoDuration(u64::MAX)).is_ok());
+        pumped.freed();
+    }
+
+    /// The attached thread at a task of a frame band: the task in its inbox looks behind it.
+    #[test]
+    fn the_end_of_the_task_of_an_attached_thread_wakes_the_host() {
+        let pumped = Pumped::new(0);
+        let mut me = pumped.attached();
+        let scheduler = Arc::clone(&pumped.scheduler);
+        let shared = std::sync::Mutex::new(Some(pumped));
+        let shared = Arc::new(shared);
+        let inside = Arc::clone(&shared);
+        let posted = scheduler.spawn_boxed(
+            Band::Frame,
+            TaskTraits::default(),
+            Box::new(move |_ctx| {
+                let mut pumped = t3dd_base::sync::MutexThroughPoison::locked(&*inside);
+                if let Some(pumped) = pumped.as_mut() {
+                    pumped.keep_one();
+                    pumped.held();
+                }
+            }),
+        );
+        assert!(posted.is_ok(), "posted");
+        assert!(me.pump(NanoDuration(u64::MAX)).is_ok());
+        let Some(mut pumped) = t3dd_base::sync::MutexThroughPoison::locked(&*shared).take() else {
+            panic!("the pump is given back");
+        };
+        pumped.freed();
+    }
+
+    /// An installation that holds a body wakes the host as it lets the body go.
+    #[test]
+    fn the_end_of_an_installation_wakes_the_host() {
+        let mut pumped = Pumped::new(0);
+        let slot = reserved_slot(&pumped.scheduler);
+        let node = NodeSpec::new(
+            "held",
+            t3dd_base::test_support::TEST_MODULE,
+            NodeKind::Parallel(Box::new(AlwaysPanics)),
+        );
+        installed(&pumped.scheduler, slot, GraphSpec::new("test", vec![node]));
+        let scheduler = Arc::clone(&pumped.scheduler);
+        let shared = &scheduler.shared;
+        let Some(state) = shared.graphs.slot(slot.index) else {
+            panic!("the slot is made");
+        };
+        let told = BodyLetGo(shared);
+        let body = state.body.borrow_mut();
+        shared.signals.stack_kept();
+        for _ in 0..3 {
+            pumped.pass();
+        }
+        assert_eq!(pumped.wakes.load(Ordering::SeqCst), 0, "woken while held");
+        drop(body);
+        drop(told);
+        pumped.freed();
+    }
+
+    /// The last stacks of a stop: a thread stuck inside the hook holds them the limit at most,
+    /// the stack then counted as left; the thread gone, they are written.
+    #[test]
+    fn a_thread_stuck_in_the_hook_never_holds_the_stop() {
+        let pumped = Pumped::new(0);
+        pumped.scheduler.stop_here();
+        pumped.keep_one();
+        let panicking = PanicInTheHook::enter();
+        assert_eq!(pumped.scheduler.write_last_stacks(NanoDuration(1)), 1);
+        let limit = NanoDuration(u64::try_from(TEST_WAIT_LIMIT.as_nanos()).unwrap_or(u64::MAX));
+        std::thread::scope(|scope| {
+            let stopping = scope.spawn(|| pumped.scheduler.write_last_stacks(limit));
+            drop(panicking);
+            assert!(matches!(stopping.join(), Ok(0)), "the stack is not written");
+        });
+        assert_eq!(pumped.scheduler.shared.signals.worker_stacks_left(), 0);
+    }
+}

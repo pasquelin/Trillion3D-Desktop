@@ -598,6 +598,7 @@ impl GraphRuntime {
         {
             return Err(GraphError::Busy);
         }
+        let _told = crate::stack_wait::BodyLetGo(shared);
         // A reader that holds the cell (a reading of the nodes, a signal on its way), or a
         // signal of a milestone still to be played, read with the cell held: nothing is taken
         // out by half.
@@ -664,6 +665,7 @@ impl GraphRuntime {
         if state.run.busy.load(Ordering::Acquire) {
             return Err((GraphError::Busy, body));
         }
+        let _told = crate::stack_wait::BodyLetGo(shared);
         let Some(mut cell) = hold_without_signals::<Hardware, _>(&state.run.signals, || {
             state.body.try_borrow_mut().ok()
         }) else {
