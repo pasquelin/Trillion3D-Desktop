@@ -940,14 +940,19 @@ impl Document {
             };
             let upper = (next != NONE).then(|| self.sort_key(next).0);
             let new_keys = sorted.len() + 1;
-            if spread(
-                lower,
-                upper,
-                new_keys,
-                (&mut text, &mut keys),
-                &mut spans,
-                &mut key,
-            ) {
+            // No key between the bounds, and the spread would fail at its first key: the next
+            // group joins at the cost of its keys, never of a spread of the whole run.
+            let room = order_key_between(lower, upper, &mut key) == OrderPlacement::Between;
+            if room
+                && spread(
+                    lower,
+                    upper,
+                    new_keys,
+                    (&mut text, &mut keys),
+                    &mut spans,
+                    &mut key,
+                )
+            {
                 break true;
             }
             if next != NONE {

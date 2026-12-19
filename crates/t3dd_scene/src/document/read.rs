@@ -358,10 +358,14 @@ impl RecordSink for Builder<'_> {
             .objects()
             .first()
             .and_then(|object| tree.tables(object).first());
-        // An empty name is a name: the reader gives none, the keys of the object hold it.
+        // An empty name is a name: the reader gives none, the keys of the object hold it. A
+        // name that is not a text is none: its key is kept as written, by syntax.
+        let name_entry = keys.and_then(|keys| tree.entry(keys, "name"));
+        let name_not_text =
+            head.name.is_none() && name_entry.is_some_and(|entry| tree.text(entry).is_none());
         let name = head
             .name
-            .or_else(|| keys.and_then(|keys| tree.entry(keys, "name")).map(|_| ""));
+            .or_else(|| name_entry.filter(|_| !name_not_text).map(|_| ""));
         let name = match name {
             Some(name) => {
                 flags |= flag::NAMED;
@@ -406,7 +410,7 @@ impl RecordSink for Builder<'_> {
             }
         }
         if let Some(object) = tree.objects().first()
-            && says_more(tree, object, PLAIN_KEYS)
+            && (name_not_text || says_more(tree, object, PLAIN_KEYS))
         {
             // The keys the record holds stay too: their comments are written with them.
             let kept = copy_object(tree, object, head.id, &[], &mut document.syntax);
@@ -984,6 +988,18 @@ pub(crate) mod tests {
         let mut report = ReadReport::new();
         document.read(text, &context, &mut RecordReader::new(), &mut report)?;
         Ok(document)
+    }
+
+    #[test]
+    fn a_name_that_is_not_a_text_is_written_back_as_read() -> Outcome {
+        let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = 5\n";
+        let document = opened(text)?;
+        let slot = document.slots().next().ok_or("the object")?;
+        assert_eq!(document.name(slot), None, "no name");
+        let mut written = String::new();
+        DocumentWriter::new().write_text(&document, &mut written)?;
+        assert_eq!(written, text);
+        Ok(())
     }
 
     #[test]

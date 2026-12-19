@@ -189,6 +189,13 @@ impl DocumentWriter {
         if record.has(flag::NAMED) {
             out.push_text("name", document.text(record.name));
             comments_of(out, "name");
+        } else if let Some(entry) = keys
+            .and_then(|keys| syntax.entry(keys, "name"))
+            .filter(|&entry| syntax.text(entry).is_none())
+        {
+            // A name that is not a text, kept as the file wrote it until a name is given; a
+            // text name taken away is gone.
+            copy_entry(syntax, entry, out);
         }
         if let Some(parent) = document.written_parent(slot_of(at, record)) {
             let mut text = [0_u8; STABLE_ID_TEXT_BYTES];

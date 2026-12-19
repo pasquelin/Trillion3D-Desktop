@@ -62,11 +62,16 @@ impl Document {
     }
 
     /// The one object `reference` names in this document: by its identity, or by its path
-    /// (`Ambiguous` when several do: `find_path` gives them). A handle names an entity of a
-    /// world, which the projection resolves: not found here.
+    /// (`Ambiguous` when several do: `find_path` gives them). A path that names another
+    /// document finds nothing here. A handle names an entity of a world, which the projection
+    /// resolves: not found here.
     pub fn resolve(&self, reference: &ObjectRef) -> Result<ObjectSlot, LookupError> {
         match reference {
             ObjectRef::Stable(id) => self.find(*id).ok_or(LookupError::NotFound),
+            ObjectRef::Path {
+                document: Some(document),
+                ..
+            } if self.key() != Some(*document) => Err(LookupError::NotFound),
             ObjectRef::Path { path, .. } => {
                 let segments = path_segments(path).map_err(LookupError::Invalid)?;
                 let mut first = None;
@@ -293,6 +298,25 @@ const MAX_NUMBER_DIGITS: usize = DECIMAL_64_BYTES;
 #[cfg(test)]
 mod tests {
     use t3dd_base::StableId;
+
+    #[test]
+    fn a_path_of_another_document_finds_nothing_here() -> Result<(), DocumentError> {
+        let own = DocumentKey(StableId::from_parts(1, 1));
+        let mut document = Document::create(own);
+        let slot = document.insert_object(StableId::from_parts(1, 2), None, None, Some("A"), "")?;
+        let path = |document| crate::identity::ObjectRef::Path {
+            document,
+            path: "/A".to_owned(),
+        };
+        assert_eq!(document.resolve(&path(Some(own))), Ok(slot));
+        assert_eq!(document.resolve(&path(None)), Ok(slot));
+        let other = DocumentKey(StableId::from_parts(1, 9));
+        assert_eq!(
+            document.resolve(&path(Some(other))),
+            Err(crate::identity::LookupError::NotFound)
+        );
+        Ok(())
+    }
 
     use super::PATH_WINDOW;
     use crate::document::{Document, DocumentError, DocumentKey, ObjectSlot};
