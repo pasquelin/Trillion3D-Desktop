@@ -315,6 +315,11 @@ Le moteur natif n'est jamais bridé : c'est l'export qui réduit.
 [013-api-publique-commandes-et-reglages.md](013-api-publique-commandes-et-reglages.md)
 ## 10. Stack et dépendances
 [014-dependances-tests-ecarts-et-lots.md](014-dependances-tests-ecarts-et-lots.md)
+
+| Dépendance | Version | Licence | Détail |
+|---|---|---|---|
+| `wasmtime` | `=51.0.2` (montée depuis `50` au manifeste racine) | Apache-2.0 WITH LLVM-exception | options, chaîne et montée : partie 014, §10 |
+
 ### Frontières non Rust
 [014-dependances-tests-ecarts-et-lots.md](014-dependances-tests-ecarts-et-lots.md)
 

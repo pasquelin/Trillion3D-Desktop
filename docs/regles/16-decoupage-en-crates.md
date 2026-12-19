@@ -101,7 +101,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_material` | P3 | `eclairage.md` | Materials and deferred material shading. |
 | `t3dd_lighting` | P3 | `eclairage.md` | Clustered lighting. |
 | `t3dd_upscale` | P3 | `upscaling.md` | Temporal upscaler and vendor upscaler integrations. |
-| `t3dd_render_levels` | P3 | `niveaux-de-rendu.md` | Render levels: named sets of setting values, device detection and runtime adaptation. |
+| `t3dd_render_levels` | P3 | `004-niveaux-de-rendu-sommaire-et-validation.md` | Render levels: named sets of setting values, device detection and runtime adaptation. |
 | `t3dd_shadows` | P3 | `ombres.md` | Shadow maps for directional, spot and point lights, with caching of unchanged regions. |
 | `t3dd_sky` | P3 | `ciel-et-atmosphere.md` | Sky, atmosphere, fog and clouds. |
 | `t3dd_final_image` | P3 | `image-finale.md` | Transparency, exposure, tone mapping, bloom and final image composition. |
@@ -110,10 +110,6 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_virtual_geometry` | P10 | `010-geometrie-a-detail-infini-sommaire-et-validation.md` | Virtualized geometry: cluster hierarchy, continuous LOD, software rasterization. |
 | `t3dd_virtual_shadows` | P10 | `006-ombres-detaillees-sommaire-et-validation.md` | Virtual shadow maps with cached pages. |
 | `t3dd_gi` | P10 | `004-eclairage-global-sommaire-et-validation.md` | Real-time global illumination and reflections. |
-| `t3dd_denoise` | P10 | `004-eclairage-global-sommaire-et-validation.md` | Shared denoising framework: temporal reprojection, history, spatial filters and modes for global illumination, shadows and path tracing preview. |
-| `t3dd_test_scenes_gi` | P10 | `004-eclairage-global-sommaire-et-validation.md` | Test scenes of the global illumination family. |
-| `t3dd_path_tracer` | P10 | `003-trace-de-chemins-sommaire-et-validation.md` | Path tracer for film and reference images, spatial network denoiser and film temporal filter. |
-| `t3dd_oidn` | P10 | `003-trace-de-chemins-sommaire-et-validation.md` | Optional boundary crate for the external denoising library. |
 | `t3dd_virtual_texture` | P10 | `003-textures-virtuelles-sommaire-et-validation.md` | Virtual texturing and sparse texture streaming. |
 
 ### Couche 4 — Simulation et monde
@@ -124,19 +120,6 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_controls` | P3 | `009-editeur-sommaire-et-validation.md` | The controls of the interface, each written once: fields, lists, trees, menus, tabs, their drawing on the processor, their text and icons. |
 | `t3dd_physics` | P5 | `physique.md` | Jolt physics driven by the engine task scheduler. |
 | `t3dd_world` | P6 | `003-monde-ouvert-sommaire-et-validation.md` | Spatial cells, cell streaming and 64-bit world positions. |
-| `t3dd_world_build` | P6 | `003-monde-ouvert-sommaire-et-validation.md` | Tool crate: builds the far representation, the index and the minimap of an open world, off the game. |
-| `t3dd_hair` | P6 | `003-cheveux-et-poils-sommaire-et-validation.md` | Hair and fur rendering: strands, cards and meshes, continuous level of detail. |
-| `t3dd_hair_sim` | P6 | `003-cheveux-et-poils-sommaire-et-validation.md` | Hair simulation on the graphics card: guides, collisions, wind. |
-| `t3dd_hair_cook` | P6 | `003-cheveux-et-poils-sommaire-et-validation.md` | Hair cooking: strand order, cards, derived textures, attachment. |
-| `t3dd_nav` | P6 | `003-pnj-navigation-et-foules-sommaire-et-validation.md` | Navigation mesh in tiles aligned on world cells, path queries, links, zones and portals. |
-| `t3dd_crowd` | P6 | `003-pnj-navigation-et-foules-sommaire-et-validation.md` | Crowd: path following, avoidance, lanes, flow fields, seeded population, AI levels and budget market. |
-| `t3dd_ai` | P6 | `003-pnj-navigation-et-foules-sommaire-et-validation.md` | Decision: behaviour program with utility, schedules, planner, perception and smart objects. |
-| `t3dd_npc_language` | P6 | `003-pnj-navigation-et-foules-sommaire-et-validation.md` | Language model for characters: it proposes, it never decides. |
-| `t3dd_cloth` | P6 | `003-tissu-et-vetements-sommaire-et-validation.md` | Worn cloth: solver on the graphics card, layers, contact, levels, cache and render binding. |
-| `t3dd_cloth_cook` | P6 | `003-tissu-et-vetements-sommaire-et-validation.md` | Cloth cooking: masks, patterns, drape, bone decomposition for crowds. |
-| `t3dd_material_fuzz` | P6 | `003-tissu-et-vetements-sommaire-et-validation.md` | Fuzz and sheen layer of materials (velvet, wool). |
-| `t3dd_team` | P8 | `005-travail-en-equipe-sommaire-et-validation.md` | Team work in the editor: version provider extensions, file state, locks, history, review. |
-| `t3dd_team_session` | P8 | `005-travail-en-equipe-sommaire-et-validation.md` | Live multi-user editing session: host ordering, presence, end and recovery. |
 | `t3dd_animation` | P6 | `animation.md` | Skeletal animation, GPU skinning, blending, state machines, IK, retargeting and ragdoll. |
 | `t3dd_audio` | P6 | `audio.md` | Audio playback, bus mixing, 3D spatialization and streaming on a dedicated low-latency thread. |
 | `t3dd_game` | P7 | `code-de-jeu.md` | Game-facing API: what a game written in Rust links against. |

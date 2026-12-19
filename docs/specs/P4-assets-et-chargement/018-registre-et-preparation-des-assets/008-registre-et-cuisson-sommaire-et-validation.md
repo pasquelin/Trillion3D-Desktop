@@ -376,6 +376,8 @@ Le moteur natif n'est jamais bridé : c'est l'export qui réduit.
 | astc-encoder (source C++) | commit épinglé après 5.7.1 (LZ-RDO) | invariance allumée (défaut de son build), aucune option `ISA` non invariante | Apache-2.0 | aucune bibliothèque tierce dans le codec | admise, dans `t3dd_texture_encode_bridge` |
 | `bc7enc_rdo` (source C++) | commit épinglé | `rgbcx`, `bc7enc`, `ert`, `rdo_bc_encoder` ; sans `lodepng` (lecture PNG à nous) | MIT (alternative A) ; `bc7e.ispc` Apache-2.0 | aucune | admise, dans `t3dd_texture_encode_bridge` |
 | `hyper` | 1.13.1 | `server`, `client`, `http1`, `http2` | MIT | `h2`, `http`, `httparse`… : à lire au lot (comme 017) | admise sous réserve du lot |
+| `ktx2` | 0.5 (clé existante) | défaut | Apache-2.0 | à lire au lot | admise (clé existante) ; lecture des conteneurs KTX 2.0 à l'import |
+| `basis-universal` | 0.3 (clé existante) | défaut | MIT OU Apache-2.0 | source C++ de Basis Universal (Apache-2.0) : à lire au lot | admise sous réserve du lot (clé existante) ; cuiseur Basis du profil `web`, écrit par l'export web (P8, DEC-214) |
 
 Aucune dépendance de ce design n'est sous GPL, LGPL, MPL ou CDLA. `symphonia` (MPL-2.0) et
 `astcenc-rs` (Unlicense seule) sont refusées.

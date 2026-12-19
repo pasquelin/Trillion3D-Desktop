@@ -354,6 +354,10 @@ des commandes de la table ci-dessus.
 
 [016-reseau-api-reglages-tests-ecarts-et-lots.md](016-reseau-api-reglages-tests-ecarts-et-lots.md)
 
+| Dépendance | Version | Licence | Détail |
+|---|---|---|---|
+| `quinn` | 0.11.12 | MIT OR Apache-2.0 | sans son option `platform-verifier` (CDLA-Permissive-2.0, DEC-061) ; options et chaîne : partie 016, §10 |
+
 ## 11. Alternatives rejetées
 
 | Alternative | Pourquoi elle était envisageable | Pourquoi elle est rejetée |
