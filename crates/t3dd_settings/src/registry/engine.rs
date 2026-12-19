@@ -2077,11 +2077,56 @@ impl SettingsRegistry {
         let Some(reference) = self.reference(info.set, ctx) else {
             return Outweighing::default();
         };
+        let derived = self.derived_after(state, ctx, &[(key, value)]);
+        let fields = core::iter::once((info.field, value)).chain(self.derived_fields(&derived));
         let mut copied = None;
-        let Some(set) = posed_set(reference, [(info.field, value)], &mut copied) else {
+        let Some(set) = posed_set(reference, fields, &mut copied) else {
             return Outweighing::default();
         };
         outweighing_on(info, state, rule, set)
+    }
+
+    /// The derived defaults of `state` that the values `posed` move, each resolved again with
+    /// its rule reading them, as a dry run gives them (`dry_derived`): the pair a value takes
+    /// part in is read with the defaults the write would give, never the running ones. Empty,
+    /// allocating nothing, for a set without a derived default, almost every set.
+    fn derived_after(
+        &self,
+        state: &crate::registry::SetState,
+        ctx: Ctx,
+        posed: &[(SettingKey, &SettingValue)],
+    ) -> Vec<(SettingKey, SettingValue)> {
+        let mut derived = Vec::new();
+        if state.derived_members.is_empty() {
+            return derived;
+        }
+        // The values posed stand at one place of their own: none of them an `auto`.
+        let place = Position::direct(Source::Session, false);
+        let mut tried: Vec<(SettingKey, Resolved)> = posed
+            .iter()
+            .map(|&(key, value)| (key, Resolved::new(value.clone(), place)))
+            .collect();
+        // A read of the commands: what the rules let go is dropped here.
+        let mut released = Vec::new();
+        self.dry_derived(
+            state,
+            ctx,
+            (place, &mut tried),
+            (&mut derived, &mut released),
+        );
+        derived
+    }
+
+    /// The fields of the defaults `derived` recomputed, with their values; a setting per key
+    /// left out, as a pair never holds one.
+    fn derived_fields<'v>(
+        &'v self,
+        derived: &'v [(SettingKey, SettingValue)],
+    ) -> impl Iterator<Item = (FieldIndex, &'v SettingValue)> + Clone + 'v {
+        derived.iter().filter_map(|(key, value)| {
+            let info = self.info(*key).filter(|info| info.key_slot.is_none())?;
+            Some((info.field, value))
+        })
     }
 
     /// What the other settings of its set do to each value of `posed` in `ctx`, in the order of
@@ -2109,15 +2154,23 @@ impl SettingsRegistry {
             .collect();
         ruled.sort_unstable_by_key(|&(set, at, _)| (set, at));
         for group in ruled.chunk_by(|a, b| a.0 == b.0) {
-            let Some(&(set_rank, _, _)) = group.first() else {
+            let Some(&(set_rank, _, (_, state, _))) = group.first() else {
                 continue;
             };
             let Some(reference) = self.reference(set_rank, ctx) else {
                 continue;
             };
-            let fields = group.iter().filter_map(|&(_, at, (info, _, _))| {
-                posed.get(at).map(|(_, value)| (info.field, *value))
-            });
+            let group_posed: Vec<(SettingKey, &SettingValue)> = group
+                .iter()
+                .filter_map(|&(_, at, _)| posed.get(at).copied())
+                .collect();
+            let derived = self.derived_after(state, ctx, &group_posed);
+            let fields = group
+                .iter()
+                .filter_map(|&(_, at, (info, _, _))| {
+                    posed.get(at).map(|(_, value)| (info.field, *value))
+                })
+                .chain(self.derived_fields(&derived));
             let mut copied = None;
             let Some(set) = posed_set(reference, fields, &mut copied) else {
                 continue;
@@ -5974,6 +6027,30 @@ mod tests {
             ]
         );
         assert!(places.is_sorted(), "{places:?}");
+    }
+
+    /// What a value written does to its pair is read with the derived default it moves: a
+    /// value asked of 2 brings the least value, a rule on it, from 0 to 5, which acts in its
+    /// place. Fault posed: the least value read at its running 0, nothing said.
+    #[test]
+    fn a_pair_is_read_with_the_derived_default_the_value_moves() {
+        let registry = frozen_sets(
+            HostKind::Game,
+            &[("fl", crate::test_support::FloorRuleSettings::DECL)],
+        );
+        let named = |name: &str| match registry.decl_index().lookup(name) {
+            Lookup::Found { key, .. } => key,
+            _ => panic!("{name} is declared"),
+        };
+        let (wanted, least) = (named("fl.wanted"), named("fl.least"));
+        let two = SettingValue::Unsigned(2);
+        let by = Some((least, SettingValue::Unsigned(5)));
+        assert_eq!(registry.outweighing(wanted, Ctx::Common, &two).by, by);
+        let together = registry.outweighing_together(Ctx::Common, &[(wanted, &two)]);
+        assert_eq!(together.first().and_then(|one| one.by.clone()), by);
+        // At its default, 8, nothing acts in its place.
+        let eight = SettingValue::Unsigned(8);
+        assert_eq!(registry.outweighing(wanted, Ctx::Common, &eight).by, None);
     }
 
     /// What `auto` would give on other facts, for the plan of a dry run, reads the settings its

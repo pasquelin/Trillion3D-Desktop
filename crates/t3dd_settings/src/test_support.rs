@@ -22,7 +22,7 @@ use crate::{
     SettingTarget, SettingValue, SettingsBuilder, SettingsEntry, SettingsError, SettingsRegistry,
     Source, UserProfileId, WriteRequest,
 };
-use crate::{CombinationError, SettingSetValue, Settings};
+use crate::{CombinationError, FieldIndex, SettingSetValue, Settings};
 
 /// The origin of the file `path` of `layer`, its content named by its path.
 pub fn file_origin(layer: FileLayer, path: &str) -> FileOrigin {
@@ -433,6 +433,50 @@ fn apart_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
         }),
         _ => Ok(()),
     }
+}
+
+/// A value and the least value that acts in its place, the least one a rule on the value:
+/// for what a write says of the pair once the rule is resolved again.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "fl.settings", version = 1, default)]
+#[settings(domain = "fl", group = none, outweighs = floor_outweighs)]
+pub struct FloorRuleSettings {
+    /// The value asked.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 8, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub wanted: u32,
+    /// The least value that acts: 5 under a value asked of 5, none (0) from 5 up.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = derived(floor_of_wanted, reads = ["fl.wanted"]),
+              origin = "reasoning: a test", sources = "project, session", writer = player)]
+    pub least: u32,
+}
+
+/// The least value of `fl.wanted`.
+const FLOOR_OF_WANTED: u64 = 5;
+
+/// `fl.least` acts in place of a `fl.wanted` under it.
+fn floor_outweighs(set: &dyn SettingSetValue, field: FieldIndex) -> Option<FieldIndex> {
+    let (wanted, least) = (
+        FloorRuleSettings::WANTED.field,
+        FloorRuleSettings::LEAST.field,
+    );
+    let whole = |field| set.read(field).as_unsigned();
+    (field == wanted && whole(wanted)? < whole(least)?).then_some(least)
+}
+
+/// 5 under a value asked of 5, 0 from 5 up.
+fn floor_of_wanted(view: &FactView<'_>) -> SettingValue {
+    let wanted = view
+        .setting("fl.wanted")
+        .and_then(SettingValue::as_unsigned)
+        .unwrap_or_default();
+    SettingValue::Unsigned(if wanted < FLOOR_OF_WANTED {
+        FLOOR_OF_WANTED
+    } else {
+        0
+    })
 }
 
 /// Half of `cx.top`.
