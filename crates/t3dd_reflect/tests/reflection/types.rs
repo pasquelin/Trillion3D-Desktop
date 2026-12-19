@@ -1070,3 +1070,54 @@ pub fn declared() -> Vec<&'static TypeDesc> {
         WorldPosition::TYPE_DESC,
     ]
 }
+
+/// A list of time codes whose format is a neighbor field, and whose length has a minimum:
+/// its items wait for their format, its minimum for its items.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clip {
+    pub format: TimecodeFormat,
+    pub marks: Vec<Timecode>,
+    pub cues: Option<Vec<Timecode>>,
+    pub pair: Option<TimecodePair>,
+}
+
+impl Default for Clip {
+    fn default() -> Self {
+        Self {
+            format: FILM,
+            marks: Vec::new(),
+            cues: None,
+            pair: None,
+        }
+    }
+}
+
+const CLIP_FIELDS: &[FieldDesc] = &[
+    FieldDesc::of::<TimecodeFormat>("format"),
+    FieldDesc::of::<Vec<Timecode>>("marks")
+        .with_value_kind(ValueKind::Timecode {
+            format: TimecodeFormatSource::Field("format"),
+        })
+        .with_length(2, 8),
+    FieldDesc::of::<Option<Vec<Timecode>>>("cues")
+        .with_value_kind(ValueKind::Timecode {
+            format: TimecodeFormatSource::Field("format"),
+        })
+        .with_length(2, 8),
+    FieldDesc::of::<Option<TimecodePair>>("pair").with_value_kind(ValueKind::Timecode {
+        format: TimecodeFormatSource::Field("format"),
+    }),
+];
+
+reflect_composite!(
+    Clip,
+    ValueKind::Composite,
+    TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
+        "test.clip",
+        1,
+        CLIP_FIELDS,
+        Some(boxed_default::<Clip>),
+    ),
+    [0 => format, 1 => marks, 2 => cues, 3 => pair]
+);

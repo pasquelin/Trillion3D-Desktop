@@ -16,7 +16,7 @@ use t3dd_reflect::{
 use crate::Outcome;
 use crate::reader::{feed, path, read_into, the_only_refusal};
 use crate::refusals::{NTSC_EVENTS, one_field, with_format};
-use crate::types::{FILM, Shape, TimecodePair, Track};
+use crate::types::{Clip, FILM, Shape, TimecodePair, Track};
 
 /// A time code at 24 images per second that the drop-frame rule of NTSC skips.
 const MINUTE: Timecode = Timecode {
@@ -147,6 +147,104 @@ fn the_time_codes_of_a_list_wait_for_their_format() -> Outcome {
     let errors = read_into(&mut track, &events);
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(track.marks.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_list_of_time_codes_keeps_its_minimum_once_they_meet_their_format() -> Outcome {
+    let before = vec![MINUTE, MINUTE_AND_TWO, MINUTE];
+    // Two items given, one of which does not fit the format given after them: the list would
+    // hold one item, below its minimum of two. It is refused whole, and keeps its value.
+    let events = with_format(
+        one_field(
+            "marks",
+            &[
+                E::ListStart,
+                E::Text("00:01:00;02"),
+                E::Text("00:01:00;00"),
+                E::ListEnd,
+            ],
+        ),
+        "format",
+        E::TableEnd,
+    );
+    let mut clip = Clip {
+        marks: before.clone(),
+        ..Clip::default()
+    };
+    let errors = read_into(&mut clip, &events);
+    let refusals: Vec<_> = errors
+        .iter()
+        .map(|error| (error.error, error.path))
+        .collect();
+    assert_eq!(
+        refusals,
+        [
+            (ReflectError::TextInvalid, path(&[1, 1])?),
+            (ReflectError::TooShort, path(&[1])?),
+        ],
+        "{errors:?}"
+    );
+    assert_eq!(clip.marks, before);
+    // Both fit: the list takes them.
+    let events = with_format(
+        one_field(
+            "marks",
+            &[
+                E::ListStart,
+                E::Text("00:01:00;02"),
+                E::Text("00:01:00;03"),
+                E::ListEnd,
+            ],
+        ),
+        "format",
+        E::TableEnd,
+    );
+    let mut clip = Clip::default();
+    assert_eq!(read_into(&mut clip, &events), []);
+    assert_eq!(clip.marks.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn an_optional_list_of_time_codes_filled_then_refused_stays_empty() -> Outcome {
+    let cases: [(&[E<'_>], &[ReflectError]); 2] = [
+        // Too short as given: refused at its end, once.
+        (
+            &[E::ListStart, E::Text("00:01:00;02"), E::ListEnd],
+            &[ReflectError::TooShort],
+        ),
+        // Too short once its time codes meet their format.
+        (
+            &[
+                E::ListStart,
+                E::Text("00:01:00;02"),
+                E::Text("00:01:00;00"),
+                E::ListEnd,
+            ],
+            &[ReflectError::TextInvalid, ReflectError::TooShort],
+        ),
+    ];
+    for (list, expected) in cases {
+        let events = with_format(one_field("cues", list), "format", E::TableEnd);
+        let mut clip = Clip::default();
+        let errors = read_into(&mut clip, &events);
+        let refused: Vec<_> = errors.iter().map(|error| error.error).collect();
+        assert_eq!(refused, expected, "{errors:?}");
+        assert_eq!(clip.cues, None);
+    }
+    // A pair of time codes, short of its count, in an optional value it filled: emptied
+    // again, with one error, its time code held gone with it.
+    let pair = [E::ListStart, E::Text("00:01:00;02"), E::ListEnd];
+    let events = with_format(one_field("pair", &pair), "format", E::TableEnd);
+    let mut clip = Clip::default();
+    let errors = read_into(&mut clip, &events);
+    assert_eq!(
+        the_only_refusal(&errors),
+        Some((ReflectError::TooShort, path(&[3])?)),
+        "{errors:?}"
+    );
+    assert_eq!(clip.pair, None);
     Ok(())
 }
 

@@ -428,12 +428,13 @@ struct Frame {
     marks: Marks,
 }
 
-/// The counts of the held names, of their texts and of the held time codes.
+/// The counts of the held names, of their texts, of the held time codes and of the held lists.
 #[derive(Clone, Copy)]
 struct Marks {
     names: usize,
     texts: usize,
     timecodes: usize,
+    lists: usize,
 }
 
 /// What puts a value back as it was, when the frame that reads it ends refused (a tuple too
@@ -480,6 +481,20 @@ struct HeldTimecode {
     timecode: Timecode,
     drop_frame: bool,
     span: TextSpan,
+}
+
+/// A list of time codes whose minimum length waits for them: some items wait for the end of
+/// the composite at `frame`, where a time code that does not fit its format is not added.
+/// The count is checked then; below its minimum, the list is put back as it was.
+struct HeldList {
+    frame: usize,
+    path: FieldPath,
+    peel: u32,
+    length: LengthRange,
+    /// The path its error names, and the span of the list.
+    error_path: FieldPath,
+    span: TextSpan,
+    undo: Undo,
 }
 
 /// The value a format of time code had before the document gave a new one: put back when
@@ -613,6 +628,7 @@ pub struct ReaderStacks {
     /// The fields seen in each open table, by words of bits.
     seen: Vec<u64>,
     held_timecodes: Vec<HeldTimecode>,
+    held_lists: Vec<HeldList>,
     saved_formats: Vec<SavedFormat>,
     held_names: Vec<HeldName>,
     /// The texts of the held names, one after the other.
@@ -641,6 +657,7 @@ impl ReaderStacks {
         }
         self.seen.clear();
         self.held_timecodes.clear();
+        self.drop_held_lists(0);
         self.saved_formats.clear();
         self.held_names.clear();
         self.held_name_texts.clear();
@@ -660,6 +677,21 @@ impl ReaderStacks {
             Some(at) => self.spare_copies.remove(at).1,
             None => make(),
         }
+    }
+
+    /// Drops the held lists from the `from`-th on, their copies kept for the next values.
+    fn drop_held_lists(&mut self, from: usize) {
+        while self.held_lists.len() > from {
+            if let Some(list) = self.held_lists.pop() {
+                self.discard(list.undo);
+            }
+        }
+    }
+
+    /// Drops the held lists of the composites at `top` and deeper.
+    fn drop_held_lists_of(&mut self, top: usize) {
+        let from = self.held_lists.partition_point(|list| list.frame < top);
+        self.drop_held_lists(from);
     }
 
     /// An undo no longer needed: its copy is kept for the next value of its type.
@@ -1042,6 +1074,7 @@ impl<'a> ReflectReader<'a> {
             names: self.stacks.held_names.len(),
             texts: self.stacks.held_name_texts.len(),
             timecodes: self.stacks.held_timecodes.len(),
+            lists: self.stacks.held_lists.len(),
         }
     }
 
@@ -1093,6 +1126,7 @@ impl<'a> ReflectReader<'a> {
             self.stacks.held_names.truncate(marks.names);
             self.stacks.held_name_texts.truncate(marks.texts);
             self.stacks.held_timecodes.truncate(marks.timecodes);
+            self.stacks.drop_held_lists(marks.lists);
         }
         self.undo(undo);
     }
@@ -1118,6 +1152,7 @@ impl<'a> ReflectReader<'a> {
             }
             self.stacks.discard(frame.undo);
             self.stacks.held_timecodes.retain(|held| held.frame < top);
+            self.stacks.drop_held_lists_of(top);
             self.stacks.saved_formats.retain(|saved| saved.frame < top);
             self.pop_steps(frame.steps);
         }
@@ -1165,6 +1200,7 @@ impl<'a> ReflectReader<'a> {
             self.stacks.seen.truncate(seen_at);
         }
         self.stacks.held_timecodes.retain(|held| held.frame < top);
+        self.stacks.drop_held_lists_of(top);
         self.stacks.saved_formats.retain(|saved| saved.frame < top);
         self.stacks.frames[top].shape = Shape::Skip {
             depth,
@@ -1618,6 +1654,25 @@ impl<'a> ReflectReader<'a> {
                 self.note(&mut first, written);
             }
         }
+        // The lists whose time codes were just written: counted as they now stand.
+        while let Some(list) = self.stacks.held_lists.pop_if(|list| list.frame == top) {
+            let count = self
+                .target_at(&list.path, list.peel)
+                .map_or(0, |target| target.item_count());
+            match check_count(Some(list.length), count) {
+                Ok(()) => self.stacks.discard(list.undo),
+                Err(refusal) => {
+                    self.undo(list.undo);
+                    let refused = Err(ReadError {
+                        error: refusal.error,
+                        path: list.error_path,
+                        span: list.span,
+                        admitted: refusal.admitted,
+                    });
+                    self.note(&mut first, refused);
+                }
+            }
+        }
         first
     }
 
@@ -2026,6 +2081,8 @@ impl<'a> ReflectReader<'a> {
             // Refused whole: too short, or past its count or its length.
             if result.is_err() || overflowed {
                 self.undo_frame(top);
+            } else if let Some(length) = length.filter(|length| length.min > 0) {
+                self.hold_list_minimum(top, length, start.through(span));
             }
             self.close(top);
             return result;
@@ -2116,6 +2173,35 @@ impl<'a> ReflectReader<'a> {
             Err(_) => {}
         }
         result
+    }
+
+    /// Holds the minimum of the list at `top`, accepted, while some of its time codes wait
+    /// for their format: what puts it back goes with it, to the end of its composite.
+    fn hold_list_minimum(&mut self, top: usize, length: LengthRange, span: TextSpan) {
+        let Some(owner) = top.checked_sub(1) else {
+            return;
+        };
+        let list = self.path;
+        let waiting = self.stacks.held_timecodes.iter().any(|held| {
+            held.frame == owner && matches!(held.place, Place::Push(path, _) if path == list)
+        });
+        if !waiting {
+            return;
+        }
+        let Shape::Items { peel, .. } = self.stacks.frames[top].shape else {
+            return;
+        };
+        let undo = core::mem::replace(&mut self.stacks.frames[top].undo, Undo::Nothing);
+        let error_path = self.error_path();
+        self.stacks.held_lists.push(HeldList {
+            frame: owner,
+            path: list,
+            peel,
+            length,
+            error_path,
+            span,
+            undo,
+        });
     }
 
     fn push_ranked(
