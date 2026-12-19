@@ -517,20 +517,13 @@ impl TrackInbound {
     /// at an opening. A track that never asked a place makes nothing.
     fn ready_spares(&self, held_places: usize) {
         self.spares_wanted.store(held_places, Ordering::Relaxed);
-        let spares = if held_places == 0 {
-            match self.spare_envelopes.get() {
-                Some(spares) => spares,
-                None => return,
-            }
-        } else {
-            self.spare_envelopes
-                .get_or_init(|| BoundedQueue::new(self.places))
-        };
-        while spares.len() > held_places {
-            if spares.pop().is_none() {
-                break;
-            }
+        if held_places == 0 && self.spare_envelopes.get().is_none() {
+            return;
         }
+        let spares = self
+            .spare_envelopes
+            .get_or_init(|| BoundedQueue::new(self.places));
+        while spares.len() > held_places && spares.pop().is_some() {}
         fill_spares(spares, held_places);
     }
 
@@ -557,11 +550,7 @@ impl TrackInbound {
 /// Fills `spares` to `wanted` envelopes; a push that finds the queue full (another gate filled
 /// it meanwhile) stops, its box let go.
 fn fill_spares(spares: &BoundedQueue<Box<Envelope>>, wanted: usize) {
-    while spares.len() < wanted {
-        if spares.push(Box::new(Envelope::spare())).is_err() {
-            break;
-        }
-    }
+    while spares.len() < wanted && spares.push(Box::new(Envelope::spare())).is_ok() {}
 }
 
 /// What the boundary of a track holds of the changes of players dated for a group: the changes
