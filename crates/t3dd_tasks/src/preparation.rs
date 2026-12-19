@@ -1021,7 +1021,7 @@ pub(crate) fn at_run_end(shared: &Shared) {
     if word & STACKS_DUE != 0 {
         state.due.fetch_and(!STACKS_DUE, Ordering::SeqCst);
         fence(Ordering::SeqCst);
-        crate::stack_wait::look(shared, None);
+        crate::stack_wait::look(shared);
     }
     birth_if_due(shared, word);
     if word & SERVICE_DUE == 0

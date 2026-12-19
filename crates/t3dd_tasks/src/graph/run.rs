@@ -528,7 +528,7 @@ pub(crate) fn run_task(
         // a panic in it is one of the node's (amendment 14 points 2 and 3).
         let of_node = exec.node_of(node);
         if let Some(payload) = run_pooled(shared, place, band, scratch, pooled, of_node) {
-            exec.caught_panic(node, payload.as_ref());
+            exec.caught_panic(node, payload);
         }
     }
     exec.run_chain(task);
@@ -953,7 +953,7 @@ impl<'a> Exec<'a> {
                 body.nodes.get(node as usize).map(|body| &body.task)
             && let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(|| task.finish()))
         {
-            self.caught_panic(node, payload.as_ref());
+            self.caught_panic(node, payload);
         }
         body.reset(node);
         let run = &self.state.run;
@@ -1196,7 +1196,7 @@ impl<'a> Exec<'a> {
                     }
                     Ok(plan) => Some(plan).filter(|plan| plan.blocks > 0),
                     Err(payload) => {
-                        self.caught_panic(node, payload.as_ref());
+                        self.caught_panic(node, payload);
                         None
                     }
                 };
@@ -1445,7 +1445,7 @@ impl<'a> Exec<'a> {
         match result {
             Ok(Ok(())) => {}
             Ok(Err(fault)) => self.fail(node, fault.code),
-            Err(payload) => self.caught_panic(node, payload.as_ref()),
+            Err(payload) => self.caught_panic(node, payload),
         }
     }
 
@@ -1500,11 +1500,13 @@ impl<'a> Exec<'a> {
 
     /// Node `node` panicked with `payload`: its stack taken first — nothing that runs after
     /// can put another in its place — then the panic handled and, the first time, written.
-    fn caught_panic(&mut self, node: u32, payload: &(dyn Any + Send)) {
+    /// The payload is let go last, a panic of its destructor caught: the node still ends.
+    fn caught_panic(&mut self, node: u32, payload: Box<dyn Any + Send>) {
         let stack = crate::diagnostics::take_panic_stack();
         if self.panicked(node) {
-            self.report_panic(node, t3dd_base::panic_text(payload), stack);
+            self.report_panic(node, t3dd_base::panic_text(payload.as_ref()), stack);
         }
+        crate::diagnostics::let_go_caught(payload);
     }
 
     /// A node panicked (§3.24 point 1): a node of the template, or any system under
@@ -1523,7 +1525,7 @@ impl<'a> Exec<'a> {
         };
         let first = !state.panicked.swap(true, Ordering::AcqRel);
         if first {
-            let step = self.step_of_the_input();
+            let step = step_of_the_input(self.state);
             state.suspended_step.store(step, Ordering::Relaxed);
             state.suspend();
             self.shared.signals.raise(
@@ -1532,55 +1534,6 @@ impl<'a> Exec<'a> {
             );
         }
         first
-    }
-
-    /// The mark of step of the input of the run, 0 for a run without input or a mark that
-    /// panics. Read while no exclusive node runs (a parallel node, or the exclusive one that
-    /// panicked, its input back): taken out and put back. Another node that panicked at the same
-    /// moment may hold it an instant, for its own reading: it is waited for, never read as 0.
-    /// On the way of a panic only.
-    fn step_of_the_input(&self) -> u64 {
-        let run = &self.state.run;
-        if run.port.load(Ordering::Relaxed) == NO_PORT {
-            return 0;
-        }
-        let input = &self.state.input;
-        // Readers in the low half, their leaves in the high half: the word changes at each coming
-        // and at each leave, and a reader leaves after it put the input back.
-        const ONE_READER: u64 = 1;
-        const ONE_LEAVE: u64 = 1 << u32::BITS;
-        let readers = |word: u64| word & u64::from(u32::MAX);
-        let mut seen = run.input_readers.fetch_add(ONE_READER, Ordering::AcqRel) + ONE_READER;
-        let mut wait = crate::atomics::Backoff::default();
-        let taken = loop {
-            if let Some(taken) = input.pop() {
-                break Some(taken);
-            }
-            // Alone, and nobody came nor gave it back since the word was read: nobody holds
-            // it, it is not there. Otherwise another reader holds it, or just gave it back.
-            let now = run.input_readers.load(Ordering::Acquire);
-            if now == seen && readers(now) <= 1 {
-                break None;
-            }
-            seen = now;
-            wait.snooze();
-        };
-        let step = taken.map_or(0, |taken| {
-            // A mark that panics reads 0; its stack, not reported, is let go.
-            let step = std::panic::catch_unwind(AssertUnwindSafe(|| taken.step_mark()))
-                .unwrap_or_else(|_| {
-                    drop(crate::diagnostics::take_panic_stack());
-                    0
-                });
-            if let Err(back) = input.push(taken) {
-                drop(back);
-            }
-            step
-        });
-        // One reader less and one leave more, in a single change.
-        run.input_readers
-            .fetch_add(ONE_LEAVE - ONE_READER, Ordering::AcqRel);
-        step
     }
 
     /// Writes the panic of node `node` to the journal, at the level `error`: once per node and
@@ -1675,7 +1628,7 @@ impl<'a> Exec<'a> {
                 return self.never_ran(node, codes::INPUT_BUSY);
             }
             Some(Err(payload)) => {
-                self.caught_panic(node, payload.as_ref());
+                self.caught_panic(node, payload);
                 OUTCOME_CONTINUE
             }
             Some(Ok(Err(fault))) => {
@@ -1968,6 +1921,43 @@ fn start_armed(shared: &Shared, first: u64) {
 fn fit_to_blocks(fit: f64) -> u32 {
     // Clamped to the range of a count of blocks first: the conversion only drops the fraction.
     fit.clamp(1.0, f64::from(MOST_BLOCKS)) as u32
+}
+
+/// The mark of step of the input of the run of `state`, 0 for a run without input or a mark that
+/// panics. Read while no exclusive node runs (a parallel node, or the exclusive one that
+/// panicked, its input back): taken out and put back, by one node at a time. Another that
+/// panicked at the same moment waits for its turn, never reads 0 for an input held.
+/// On the way of a panic only.
+fn step_of_the_input(state: &SlotState) -> u64 {
+    let run = &state.run;
+    if run.port.load(Ordering::Relaxed) == NO_PORT {
+        return 0;
+    }
+    let input = &state.input;
+    // One reader at a time: an input not found during its turn is not there.
+    let mut wait = crate::atomics::Backoff::default();
+    while run.input_read.swap(true, Ordering::Acquire) {
+        wait.snooze();
+    }
+    let marked = input.pop().map(|taken| {
+        let marked = std::panic::catch_unwind(AssertUnwindSafe(|| taken.step_mark()));
+        if let Err(back) = input.push(taken) {
+            drop(back);
+        }
+        marked
+    });
+    run.input_read.store(false, Ordering::Release);
+    match marked {
+        None => 0,
+        Some(Ok(step)) => step,
+        Some(Err(payload)) => {
+            // A mark that panics reads 0; its stack, not reported, is let go. The input is
+            // back and the turn given: the destructor of the payload holds neither.
+            drop(crate::diagnostics::take_panic_stack());
+            crate::diagnostics::let_go_caught(payload);
+            0
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2637,6 +2627,121 @@ mod tests {
             left.is_none(),
             "the stack of a mark of step that panicked outlives it"
         );
+    }
+
+    /// Several nodes that panicked at once, the input of their run not there: each reads 0, none
+    /// waits for the others. Fault posed: a reader that waits while others read too → they never
+    /// answer.
+    #[test]
+    fn readers_of_an_absent_input_never_wait_for_each_other() {
+        const READERS: usize = 3;
+        const READINGS: u32 = 20_000;
+        let (scheduler, _me, slot) = with_milestone();
+        let ended = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
+        let begin = std::sync::Arc::new(std::sync::Barrier::new(READERS));
+        // Never joined before they ended: readers stuck fail the test, they do not hold it.
+        for _ in 0..READERS {
+            let shared = std::sync::Arc::clone(&scheduler.shared);
+            let (ended, begin) = (std::sync::Arc::clone(&ended), std::sync::Arc::clone(&begin));
+            let _detached = std::thread::spawn(move || {
+                let Some(state) = shared.graphs.slot(slot.index) else {
+                    panic!("no state");
+                };
+                state.run.port.store(0, Ordering::Relaxed);
+                begin.wait();
+                if (0..READINGS).all(|_| super::step_of_the_input(state) == 0) {
+                    ended.fetch_add(1, Ordering::AcqRel);
+                }
+            });
+        }
+        assert!(
+            crate::participant::until(|| ended.load(Ordering::Acquire) == READERS),
+            "the readers wait for each other"
+        );
+    }
+
+    /// The payload of a panic whose destructor panics with another of its kind.
+    struct PanicsAsItFalls(u32);
+
+    impl Drop for PanicsAsItFalls {
+        fn drop(&mut self) {
+            if self.0 > 0 {
+                std::panic::panic_any(Self(self.0 - 1));
+            }
+        }
+    }
+
+    /// An input whose mark of step panics with a payload that panics as it falls.
+    struct BrittleTwice;
+
+    impl crate::graph::RunInput for BrittleTwice {
+        fn as_any_mut(&mut self) -> &mut dyn core::any::Any {
+            self
+        }
+
+        fn step_mark(&self) -> u64 {
+            std::panic::panic_any(PanicsAsItFalls(2));
+        }
+    }
+
+    /// A system that panics with a payload that panics as it falls.
+    struct PanicsTwice;
+
+    impl FrameTask for PanicsTwice {
+        fn plan(&self, _: &PlanInput) -> WorkPlan {
+            WorkPlan {
+                blocks: 1,
+                rows: None,
+            }
+        }
+
+        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+            std::panic::panic_any(PanicsAsItFalls(2));
+        }
+    }
+
+    /// `failing`, then the end of the step, on the input `input`: the run ends, the input comes
+    /// back to its port, the turn of the readers is given.
+    fn ends_and_gives_its_input_back(
+        failing: Box<dyn FrameTask>,
+        input: Box<dyn crate::graph::RunInput>,
+    ) {
+        let test = t3dd_base::test_support::TEST_MODULE;
+        let (scheduler, mut me, slot) = with_config(
+            |_| {},
+            vec![
+                NodeSpec::new("failing", test, NodeKind::Parallel(failing)),
+                NodeSpec::new("ends", test, NodeKind::Exclusive(Box::new(Ends))),
+            ],
+        );
+        let (back, port) = counting_port(&scheduler);
+        let Ok(ticket) = me.run_graph_owned(slot, Band::Frame, VersionBase(0), input, port) else {
+            panic!("refused");
+        };
+        let ended = pumped(&mut me, ticket);
+        assert!(
+            matches!(ended, Some(RunOutcome::Ended { node: "ends", .. })),
+            "{ended:?}"
+        );
+        assert_eq!(back.load(Ordering::Acquire), 1, "the input is lost");
+        let Some(state) = scheduler.shared.graphs.slot(slot.index) else {
+            panic!("no state");
+        };
+        assert!(!state.run.input_read.load(Ordering::Acquire), "a turn kept");
+    }
+
+    /// The mark of step panics with a payload whose destructor panics: the input is back in its
+    /// place first. Fault posed: the payload let go before → the input lost, the run stuck.
+    #[test]
+    fn a_step_mark_that_panics_twice_keeps_the_input() {
+        ends_and_gives_its_input_back(Box::new(AlwaysPanics), Box::new(BrittleTwice));
+    }
+
+    /// A system panics with a payload whose destructor panics: its node still ends, and its run.
+    /// Fault posed: the payload let go without a catch → the node never ends.
+    #[test]
+    fn a_system_that_panics_twice_still_ends() {
+        ends_and_gives_its_input_back(Box::new(PanicsTwice), Box::new(crate::graph::NoInput));
     }
 
     /// A stack that leaves the body replaced for the table is counted again: a pump that read the

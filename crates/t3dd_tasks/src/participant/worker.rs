@@ -399,7 +399,7 @@ pub(crate) fn run_found(
                 crate::lane::run_drain(shared, place, found.band, &scratch, case, generation);
             }
             Token::Retire => crate::graph::run_retirement(shared),
-            Token::StacksLook => crate::stack_wait::look(shared, Some(place)),
+            Token::StacksLook => crate::stack_wait::look_at_end_of(shared, place),
         }
     }
     drop(running);
@@ -964,7 +964,7 @@ fn gives_back_and_leaves(
 ) {
     let (place, family) = (start.place, start.family);
     // Asked during its last task, it looks before it leaves: nobody else was asked.
-    super::look_at_stacks_if_asked(shared, &shared.slots[place].state);
+    super::looks_after_its_tasks(shared, &shared.slots[place].state);
     if start.waited {
         waited_leaves(shared, waited_free, waited_entered);
         shared.graphs.at_rest(shared, place, graphs, true);

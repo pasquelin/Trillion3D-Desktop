@@ -444,8 +444,16 @@ pub(crate) fn look_at_stacks_if_asked(shared: &Shared, state: &SlotState) {
         (now & STACKS_ASKED != 0).then_some(now & !STACKS_ASKED)
     });
     if asked.is_ok() {
-        crate::stack_wait::look(shared, None);
+        crate::stack_wait::look(shared);
     }
+}
+
+/// The participant of `state` looks after the tasks it ran: their marks down, a barrier, then its
+/// word. Who asked it during one of them (`stack_wait`) wrote the word, a barrier, then read the
+/// mark: one of the two sees the other. Never between two tasks of an image.
+pub(crate) fn looks_after_its_tasks(shared: &Shared, state: &SlotState) {
+    core::sync::atomic::fence(Ordering::SeqCst);
+    look_at_stacks_if_asked(shared, state);
 }
 
 /// The participant of `word` takes the request of priming off, before it reads the number

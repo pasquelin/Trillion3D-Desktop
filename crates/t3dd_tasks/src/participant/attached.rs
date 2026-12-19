@@ -713,10 +713,7 @@ impl AttachedThread {
                 // point 20).
                 self.bits_left = false;
                 if ran > 0 {
-                    // The mark of its last task down, a barrier, then its word: who asked it
-                    // during that task to look at the stacks that wait is seen.
-                    core::sync::atomic::fence(Ordering::SeqCst);
-                    super::look_at_stacks_if_asked(shared, &shared.slots[place].state);
+                    super::looks_after_its_tasks(shared, &shared.slots[place].state);
                 }
                 return Ok(PumpReport { ran, idle: true });
             };
@@ -725,6 +722,7 @@ impl AttachedThread {
             if shared.clock.now().saturating_since(started) >= budget {
                 // It may stop on a task it took back from its own queue: the bit of that
                 // queue, empty now, leaves its mask here.
+                super::looks_after_its_tasks(shared, &shared.slots[place].state);
                 self.drop_empty_bits();
                 return Ok(PumpReport { ran, idle: false });
             }
@@ -968,6 +966,7 @@ impl AttachedThread {
             // A panic of the task leaves a bit possibly posed (§3.24 « 1 bis »).
             self.bits_left = true;
             run_found(&self.shared, place, arena, &mut self.stage, found);
+            super::looks_after_its_tasks(&self.shared, &self.shared.slots[place].state);
             // Its follow-ups may already be taken: the bits of its queues emptied leave their
             // masks.
             self.drop_empty_bits();
@@ -1001,6 +1000,8 @@ impl AttachedThread {
         // search found its own queues empty and took their bits out (amendment 25 point 20).
         // True after each empty search, false again as soon as a task runs.
         let mut emptied = false;
+        // Whether it ran a task since it last looked at the stacks of panics that wait.
+        let mut ran = false;
         let answer = loop {
             let shared = &self.shared;
             if awaited.finished(shared) {
@@ -1022,6 +1023,7 @@ impl AttachedThread {
                 searching.stop(StopSearch::Found);
                 run_found(shared, place, arena, &mut self.stage, found);
                 emptied = false;
+                ran = true;
                 continue;
             }
             emptied = true;
@@ -1060,6 +1062,7 @@ impl AttachedThread {
             core::sync::atomic::fence(Ordering::SeqCst);
             // Asked during a task it ran to look at the stacks that wait, before its last look.
             super::look_at_stacks_if_asked(shared, &shared.slots[place].state);
+            ran = false;
             let mut kept_time = false;
             let mut parked = false;
             if !awaited.finished(shared)
@@ -1100,7 +1103,10 @@ impl AttachedThread {
         };
         // It leaves its search.
         drop(searching);
-        if self.place.is_some() {
+        if let Some(place) = self.place {
+            if ran {
+                super::looks_after_its_tasks(&self.shared, &self.shared.slots[place].state);
+            }
             if emptied {
                 // `find` found its own queues empty and took their bits out.
                 self.bits_left = false;
@@ -1188,7 +1194,7 @@ impl Drop for AttachedThread {
                 .occupant
                 .store(Occupant::Free.byte(), Ordering::Release);
             // Asked to look at the stacks that wait, it does before it goes: nobody else was.
-            super::look_at_stacks_if_asked(shared, &slot.state);
+            super::looks_after_its_tasks(shared, &slot.state);
         } else if self.owns_listing {
             shared.threads.release(self.thread_place);
         }

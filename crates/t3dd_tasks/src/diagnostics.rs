@@ -241,6 +241,8 @@ pub(crate) struct TaskSignals {
     stacks_kept: AtomicU64,
     /// Stacks wait: the pump left some, and what held them is watched (`stack_wait`).
     stacks_wait: AtomicBool,
+    /// A look at the stacks that wait is in a queue, not begun: no second one is posted.
+    look_posted: AtomicBool,
     /// The stacks of the panics the frontier of a worker caught and wrote, kept for the pump:
     /// written after a panic only, never on the path of a task. At most one per place, the
     /// last: its room, one per place, is reserved at the creation, so that a panic never
@@ -290,6 +292,7 @@ impl TaskSignals {
             host_waker: OnceLock::new(),
             stacks_kept: AtomicU64::new(0),
             stacks_wait: AtomicBool::new(false),
+            look_posted: AtomicBool::new(false),
             worker_stacks: Mutex::new(VecDeque::with_capacity(places)),
             worker_panics: (0..places)
                 .map(|_| core::array::from_fn(|_| AtomicU64::new(0)))
@@ -366,6 +369,16 @@ impl TaskSignals {
     /// Stacks wait no more: whether they did.
     pub(crate) fn take_stacks_wait(&self) -> bool {
         self.stacks_wait.swap(false, Ordering::SeqCst)
+    }
+
+    /// Marks that a look is posted: whether one was already.
+    pub(crate) fn mark_look_posted(&self) -> bool {
+        self.look_posted.swap(true, Ordering::SeqCst)
+    }
+
+    /// The look posted begins, or no queue took it: the next one may be posted.
+    pub(crate) fn look_left_the_queue(&self) {
+        self.look_posted.store(false, Ordering::SeqCst);
     }
 
     /// Keeps the stack of a panic the frontier of a worker caught, for the pump: in place of the
@@ -578,9 +591,9 @@ impl Scheduler {
     /// `task.topology.reread` after the request is posed, on the caller's thread, and by the
     /// frontier of a worker after it counted a panic that stops the engine
     /// (`task.panic.on_system = stop`), on that worker, and by whatever ends last of what held
-    /// the stacks of panics a service point left, on its thread, it asks the host a
-    /// service point, which takes the request, reads the panic or writes the stacks. Once per scheduler: whether
-    /// it was taken. Without it, they wait for the next service point. Called after the change
+    /// the stacks of panics a service point left under that same rule, on its thread, it asks the
+    /// host a service point, which takes the request, reads the panic or writes the stacks. Once
+    /// per scheduler: whether it was taken. Without it, they wait for the next service point. Called after the change
     /// only: nothing runs at rest while nothing comes.
     pub fn set_host_waker(&self, waker: Box<dyn Fn(HostWake) + Send + Sync>) -> bool {
         self.shared.signals.host_waker.set(waker).is_ok()
@@ -595,8 +608,8 @@ pub enum HostWake {
     /// The frontier of a worker caught a panic that stops the engine
     /// (`Scheduler::stopping_worker_panic_since`).
     WorkerPanicked,
-    /// What held the stacks of panics the last service point left (`TaskEvents::observe`) ended:
-    /// the next one writes them.
+    /// What held the stacks of panics the last service point left (`TaskEvents::observe`) ended,
+    /// under `task.panic.on_system = stop`: the next one writes them.
     StacksFreed,
 }
 
@@ -738,6 +751,19 @@ pub(crate) fn capture_for_this_thread(switch: Option<&Arc<AtomicBool>>) {
         }
     });
     let _ = take_panic_stack();
+}
+
+/// Lets go the payload of a panic caught by who reports it: its destructor is code of the
+/// application, and a panic of it is caught here, its stack let go. The payload of that second
+/// panic falls when it is a text; any other could panic again without end: left in memory.
+pub(crate) fn let_go_caught(payload: Box<dyn core::any::Any + Send>) {
+    let fall = core::panic::AssertUnwindSafe(move || drop(payload));
+    if let Err(again) = std::panic::catch_unwind(fall) {
+        drop(take_panic_stack());
+        if !again.is::<&'static str>() && !again.is::<String>() {
+            let _left = Box::leak(again);
+        }
+    }
 }
 
 /// The stack of the last panic of this thread, when it was captured.

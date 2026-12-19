@@ -333,13 +333,22 @@ enum StacksLeft {
     BodyHeld,
 }
 
-/// Writes the stacks of panics that wait; whether every one was written. Those left are watched:
-/// the end of what holds them wakes the host (`stack_wait`), which comes back here.
+/// Writes the stacks of panics that wait; whether every one was written. Those left are watched
+/// under `task.panic.on_system = stop`: the end of what holds them wakes the host (`stack_wait`),
+/// which comes back here. Under `suspend` nothing wakes it for them — a task that panics at each
+/// pass would keep it out of its rest —: they wait for its next pass, or for the stop.
 fn stacks_written_or_watched(scheduler: &Scheduler) -> bool {
     let shared = &scheduler.shared;
     let write = || write_panic_stacks(scheduler, || stacks_may_resolve(shared));
     if write() == StacksLeft::None {
+        // Written before the end of what was watched: that end has nobody to wake.
+        if shared.signals.stacks_wait() {
+            let _waited = shared.signals.take_stacks_wait();
+        }
         return true;
+    }
+    if !shared.graphs.tunables.panic_stop.load(Ordering::Relaxed) {
+        return false;
     }
     if shared.signals.mark_stacks_wait() {
         // Watched since an earlier pass.
@@ -353,7 +362,7 @@ fn stacks_written_or_watched(scheduler: &Scheduler) -> bool {
             true
         }
         StacksLeft::Refused => {
-            crate::stack_wait::look(shared, None);
+            crate::stack_wait::look(shared);
             false
         }
         // The installation reads the mark once it let the body go.

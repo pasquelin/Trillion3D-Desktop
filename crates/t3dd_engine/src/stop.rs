@@ -2,8 +2,9 @@
 //! §3.7, amendment 28 point 4): the files of the player that wait written while what runs the
 //! lots — the loop without a track, or the conductor — serves them until their end or until
 //! `engine.stop.user_files_budget_ms`; then the common end: the settings service let go,
-//! `Scheduler::stop_here`, the last stacks of panics written, the registry of commands let go on the thread of the facade, and the
-//! file of the journal the host opened closed after its last records. A host without a track
+//! `Scheduler::stop_here`, the last stacks of panics written, the registry of commands let go on
+//! the thread of the facade, and the file of the journal the host opened closed after its last
+//! records. A host without a track
 //! first asks the threads of its server to stop; a host with a conductor closes its conductor
 //! and stops its modules between the two parts. The common end looks a last time at the panics
 //! of the workers, once the scheduler stopped: one read then fails the exit
@@ -386,7 +387,7 @@ mod tests {
         );
     }
 
-    /// The stacks of the workers of `scheduler` in the journal, of the place `place`.
+    /// The lines of the stacks of panics of workers told in the journal past the record `after`.
     fn stacks_told(after: u64) -> usize {
         t3dd_journal::test_support::settle();
         t3dd_journal::test_support::messages_after(after, Some(t3dd_tasks::CHANNEL))

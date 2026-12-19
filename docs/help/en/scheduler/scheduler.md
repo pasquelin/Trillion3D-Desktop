@@ -213,8 +213,9 @@ panic happened, one line per record after the line of the panic: it is captured 
 panic happens and written, its names resolved, at the engine's next service point where no
 image is running, never during the frame; a graph that runs in the background does not delay
 it, and a graph replaced in the meantime keeps it. If an image, or another panic under way,
-holds a stack back, its end wakes the engine, which then writes the stack, even at rest. The
-stop of the engine writes the stacks that still wait. To fail at the first panic — for a
+holds a stack back, the stack waits for the next service point: an engine at rest is not woken
+for it, so that a task that panics again and again never keeps it awake. The stop of the engine
+writes the stacks that still wait. To fail at the first panic — for a
 continuous integration — set `task.panic.on_system = "stop"`.
 
 A step of a background job that panics does not stop its worker either: the job ends in

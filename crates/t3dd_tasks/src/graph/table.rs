@@ -83,10 +83,9 @@ pub(crate) struct RunState {
     pub(crate) band: AtomicU8,
     /// The port of end, `NO_PORT` for none.
     pub(crate) port: AtomicU32,
-    /// The nodes that panicked reading the mark of step of the input now, in the low half; the
-    /// leaves of those readers, in the high half: one holds the input an instant, the others
-    /// wait for it rather than read 0 (`Exec::step_of_the_input`).
-    pub(crate) input_readers: AtomicU64,
+    /// A node that panicked reads the mark of step of the input now, the input taken out: the
+    /// others wait for their turn rather than read 0 (`step_of_the_input`).
+    pub(crate) input_read: AtomicBool,
     /// The first fault: the node plus one in the high half, the low half unused (its code
     /// waits in the slot's `fault`); 0: none.
     pub(crate) failure: AtomicU64,
@@ -303,7 +302,7 @@ impl SlotState {
                 version_base: AtomicU64::new(0),
                 band: AtomicU8::new(0),
                 port: AtomicU32::new(NO_PORT),
-                input_readers: AtomicU64::new(0),
+                input_read: AtomicBool::new(false),
                 failure: AtomicU64::new(0),
                 ended_by: AtomicU32::new(0),
                 waiter: AtomicU64::new(0),
