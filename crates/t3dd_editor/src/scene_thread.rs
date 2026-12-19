@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use crate::scene_file::{Answer, Job, SceneFiles};
+use crate::session::{SaveAsk, Session};
 
 /// Why a job was not given.
 pub(crate) enum NotGiven {
@@ -57,6 +58,58 @@ impl SceneThread {
                 Err(NotGiven::Gone(job))
             }
         }
+    }
+
+    /// The job that writes the saving `ask` of the scene of `session`.
+    pub(crate) fn save_job(&self, session: &mut Session, ask: SaveAsk) -> Job {
+        Job::Save {
+            id: ask.id,
+            path: ask.path,
+            values: ask.values,
+            given: ask.given,
+            point: ask.point,
+            durable: session.settings.followed().scene_file.now().durable,
+            key: session.ids.next(),
+            opened_from: self.read_first(session),
+            project: session.editor.scene.in_a_project(),
+        }
+    }
+
+    /// The file a thread that holds no document reads first ([`Self::opened_from`]), with its most
+    /// bytes.
+    pub(crate) fn read_first(&self, session: &Session) -> Option<(PathBuf, u64)> {
+        let most_bytes = session.settings.followed().scene_file.now().most_bytes;
+        self.opened_from(session.editor.scene.file.as_deref())
+            .map(|file| (file, most_bytes))
+    }
+
+    /// Gives, as the editor closes, the savings asked and not given yet, so that they are written
+    /// before this is let go; an opening asked is given up, read by nobody. A thread found gone is
+    /// replaced once for each. Why each saving that could not be given is lost;
+    /// empty, the new thread gone too.
+    pub(crate) fn save_at_close(
+        &mut self,
+        session: &mut Session,
+        start: impl Fn() -> std::io::Result<SceneFiles>,
+    ) -> Vec<String> {
+        session.editor.scene.open_asked = None;
+        let mut lost = Vec::new();
+        for ask in std::mem::take(&mut session.editor.scene.save_asked) {
+            let job = self.save_job(session, ask);
+            let given = match self.give(job, &start) {
+                Err(NotGiven::Gone(mut job)) => {
+                    job.reads_first(self.read_first(session));
+                    self.give(*job, &start)
+                }
+                given => given,
+            };
+            match given {
+                Ok(()) => {}
+                Err(NotGiven::NoThread(why)) => lost.push(why),
+                Err(NotGiven::Gone(_)) => lost.push(String::new()),
+            }
+        }
+        lost
     }
 
     /// The next answer, those of a thread gone first; `Err` once the thread ended on a panic and

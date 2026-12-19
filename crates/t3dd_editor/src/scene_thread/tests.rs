@@ -197,3 +197,30 @@ fn an_opening_lost_with_its_thread_is_answered_refused() {
         assert!(thread.take().is_none(), "said once");
     }
 }
+
+/// A saving asked by a command the last boundary of the close plays, an opening asked with it: the
+/// saving is on the disk once the thread is let go, on a thread never started, and on one found
+/// gone. The fault: the window went with the saving asked and given to no thread.
+#[test]
+fn a_saving_asked_as_the_editor_closes_is_written() {
+    let folder = HostTestFolder::new(None);
+    let (mut gone, release) = given(vec![opening(None, false)]);
+    found_gone(&mut gone, &release);
+    // Not known gone yet: the first saving given comes back from it.
+    for (name, mut thread) in [("Hall", SceneThread::default()), ("Attic", gone)] {
+        let path = folder.project().join(format!("{name}.scene.toml"));
+        let (mut host, mut session) = crate::test_kit::opened(0);
+        let args = serde_json::json!({ "path": path }).to_string();
+        let _answer = host.call_json("editor.scene.save_as", &args);
+        assert!(until(|| {
+            host.boundary(&mut session);
+            !session.editor.scene.save_asked.is_empty()
+        }));
+        session.editor.scene.open_asked = Some(None);
+        let lost = thread.save_at_close(&mut session, || SceneFiles::start(|| {}));
+        assert_eq!(lost, Vec::<String>::new());
+        assert!(session.editor.scene.open_asked.is_none());
+        drop(thread);
+        assert!(path.is_file(), "{name}: the saving is lost");
+    }
+}

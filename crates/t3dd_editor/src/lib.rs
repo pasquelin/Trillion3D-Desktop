@@ -159,6 +159,9 @@ mod ui;
 // The bars of tools over the view.
 #[cfg(target_os = "macos")]
 mod view_tools;
+// The world the view shows replaced by another, whole or not at all.
+#[cfg(target_os = "macos")]
+mod world_swap;
 
 use std::ffi::OsString;
 use std::process::ExitCode;

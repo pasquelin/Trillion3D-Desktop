@@ -697,6 +697,18 @@ impl Swarm {
         Ok(())
     }
 
+    /// Opens a step and never ends it: the world then refuses the next one, and a rate.
+    #[cfg(test)]
+    pub(crate) fn leave_step_open(&mut self) {
+        let step = VersionRange::after(self.world.version(), 1);
+        let time = StepTime {
+            tick: TickIndex(self.steps),
+            anchor: self.anchor,
+            variable_step: false,
+        };
+        assert!(self.world.open_step(step, time).is_ok());
+    }
+
     /// The length of a step of the world, in nanoseconds, and the rate the next step is
     /// numbered at.
     #[cfg(test)]
@@ -753,17 +765,20 @@ impl Swarm {
     /// (the view in space), whose time it counts.
     ///
     /// Cost: one step of the world, one walk that writes over every row that moves; the
-    /// drawing; four reads of the clock. No allocation once the walks have run once.
+    /// drawing; four reads of the clock. No allocation once the walks have run once. A step that
+    /// fails pauses the world, which is drawn all the same: what it holds can still be saved.
     pub(crate) fn step_and_draw(
         &mut self,
         draw: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
         let began = Instant::now();
-        if self.moving() {
-            self.step()?;
+        let played = if self.moving() { self.step() } else { Ok(()) };
+        if played.is_err() {
+            self.paused = true;
         }
         let stepped = Instant::now();
-        draw(self)?;
+        let drawn = draw(self);
+        played.and(drawn)?;
         let (step_time, draw_time) = (stepped - began, stepped.elapsed());
         self.all_step_time += step_time;
         self.all_draw_time += draw_time;
@@ -1108,6 +1123,29 @@ pub(crate) fn test_id(rank: u64) -> StableId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A step that fails pauses the world, draws it all the same and says why; nothing it holds is
+    /// lost. The fault: the failure closed the editor, and the changes not saved were lost.
+    #[test]
+    fn a_step_that_fails_pauses_the_world_and_draws_it() {
+        let Ok(mut swarm) = Swarm::new(3, None) else {
+            panic!("a world of the test");
+        };
+        let entities = swarm.entities();
+        swarm.leave_step_open();
+        let mut drawn = 0;
+        let mut image = |swarm: &mut Swarm| {
+            swarm.step_and_draw(|_| {
+                drawn += 1;
+                Ok(())
+            })
+        };
+        assert!(image(&mut swarm).is_err(), "said");
+        assert!(swarm.paused(), "no step is tried at each image");
+        assert_eq!(image(&mut swarm), Ok(()));
+        assert_eq!(drawn, 2, "the view is drawn all the same");
+        assert_eq!(swarm.entities(), entities);
+    }
 
     #[test]
     fn the_swarm_moves_unless_paused() -> Result<(), String> {

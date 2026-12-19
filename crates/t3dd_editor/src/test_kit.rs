@@ -654,7 +654,7 @@ pub(crate) fn text_of(path: &std::path::Path) -> String {
 }
 
 /// The rate of the steps of the world of the tests, a screen at 120 images a second.
-const TEST_RATE_HZ: u32 = 120;
+pub(crate) const TEST_RATE_HZ: u32 = 120;
 
 /// Waits for `done`, looking every `TEST_PAUSE`, so that no core turns while it waits, at most
 /// `TEST_WAIT_LIMIT`; whether it came.
