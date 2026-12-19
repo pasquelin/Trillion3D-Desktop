@@ -1523,21 +1523,7 @@ impl<'a> Exec<'a> {
         };
         let first = !state.panicked.swap(true, Ordering::AcqRel);
         if first {
-            // Read while no exclusive node runs (a parallel node, or the exclusive one that
-            // panicked, its input back): taken out and put back.
-            let input = &self.state.input;
-            let step = input.pop().map_or(0, |taken| {
-                // A mark that panics reads 0; its stack, not reported, is let go.
-                let step = std::panic::catch_unwind(AssertUnwindSafe(|| taken.step_mark()))
-                    .unwrap_or_else(|_| {
-                        drop(crate::diagnostics::take_panic_stack());
-                        0
-                    });
-                if let Err(back) = input.push(taken) {
-                    drop(back);
-                }
-                step
-            });
+            let step = self.step_of_the_input();
             state.suspended_step.store(step, Ordering::Relaxed);
             state.suspend();
             self.shared.signals.raise(
@@ -1546,6 +1532,46 @@ impl<'a> Exec<'a> {
             );
         }
         first
+    }
+
+    /// The mark of step of the input of the run, 0 for a run without input or a mark that
+    /// panics. Read while no exclusive node runs (a parallel node, or the exclusive one that
+    /// panicked, its input back): taken out and put back. Another node that panicked at the same
+    /// moment may hold it an instant, for its own reading: it is waited for, never read as 0.
+    /// On the way of a panic only.
+    fn step_of_the_input(&self) -> u64 {
+        let run = &self.state.run;
+        if run.port.load(Ordering::Relaxed) == NO_PORT {
+            return 0;
+        }
+        let input = &self.state.input;
+        run.input_readers.fetch_add(1, Ordering::AcqRel);
+        let taken = loop {
+            if let Some(taken) = input.pop() {
+                break Some(taken);
+            }
+            // Nobody else reads it: it is not there. A reader that just put it back counted
+            // itself out after: one more look finds it.
+            if run.input_readers.load(Ordering::Acquire) <= 1 {
+                break input.pop();
+            }
+            core::hint::spin_loop();
+        };
+        let Some(taken) = taken else {
+            run.input_readers.fetch_sub(1, Ordering::AcqRel);
+            return 0;
+        };
+        // A mark that panics reads 0; its stack, not reported, is let go.
+        let step =
+            std::panic::catch_unwind(AssertUnwindSafe(|| taken.step_mark())).unwrap_or_else(|_| {
+                drop(crate::diagnostics::take_panic_stack());
+                0
+            });
+        if let Err(back) = input.push(taken) {
+            drop(back);
+        }
+        run.input_readers.fetch_sub(1, Ordering::AcqRel);
+        step
     }
 
     /// Writes the panic of node `node` to the journal, at the level `error`: once per node and
@@ -2601,6 +2627,133 @@ mod tests {
         assert!(
             left.is_none(),
             "the stack of a mark of step that panicked outlives it"
+        );
+    }
+
+    /// What two systems that panic at once and the input of their run share.
+    #[derive(Default)]
+    struct Crossing {
+        /// The first system reads the mark of step now, the input taken out.
+        marking: core::sync::atomic::AtomicBool,
+        /// The second system panics now.
+        second_panics: core::sync::atomic::AtomicBool,
+    }
+
+    /// Fixed (test): the mark of step of the input of the crossing.
+    const CROSSING_STEP: u64 = 7;
+
+    /// Fixed (test): how long the mark of step holds the input once the second system panics,
+    /// so that the second reads it while it is out.
+    const CROSSING_HOLD: core::time::Duration = core::time::Duration::from_millis(20);
+
+    /// An input whose mark of step, read, waits for the second system to panic, then holds a
+    /// while.
+    struct HeldMark(std::sync::Arc<Crossing>);
+
+    impl crate::graph::RunInput for HeldMark {
+        fn as_any_mut(&mut self) -> &mut dyn core::any::Any {
+            self
+        }
+
+        fn step_mark(&self) -> u64 {
+            self.0.marking.store(true, Ordering::Release);
+            if crate::participant::until(|| self.0.second_panics.load(Ordering::Acquire)) {
+                std::thread::sleep(CROSSING_HOLD);
+            }
+            CROSSING_STEP
+        }
+    }
+
+    /// A system of one block that panics once the first one reads the mark of step.
+    struct PanicsWhileMarking(std::sync::Arc<Crossing>);
+
+    impl FrameTask for PanicsWhileMarking {
+        fn plan(&self, _: &PlanInput) -> WorkPlan {
+            WorkPlan {
+                blocks: 1,
+                rows: None,
+            }
+        }
+
+        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+            let _ = crate::participant::until(|| self.0.marking.load(Ordering::Acquire));
+            self.0.second_panics.store(true, Ordering::Release);
+            panic!("the second system fails");
+        }
+    }
+
+    /// Two systems panic at once, on two threads: the second meets the input out of its place,
+    /// taken by the first for its mark of step, and waits for it — both are suspended at the
+    /// mark of the input, never the second at 0.
+    #[test]
+    fn two_systems_that_panic_at_once_read_the_same_step() {
+        let crossing = std::sync::Arc::new(Crossing::default());
+        let (scheduler, mut me, slot) = with_config(
+            |_| {},
+            vec![
+                NodeSpec::new(
+                    "first",
+                    t3dd_base::test_support::TEST_MODULE,
+                    NodeKind::Parallel(Box::new(AlwaysPanics)),
+                ),
+                NodeSpec::new(
+                    "second",
+                    t3dd_base::test_support::TEST_MODULE,
+                    NodeKind::Parallel(Box::new(PanicsWhileMarking(std::sync::Arc::clone(
+                        &crossing,
+                    )))),
+                ),
+                NodeSpec::new(
+                    "ends",
+                    t3dd_base::test_support::TEST_MODULE,
+                    NodeKind::Exclusive(Box::new(Ends)),
+                ),
+            ],
+        );
+        let (_back, port) = counting_port(&scheduler);
+        let stop = core::sync::atomic::AtomicBool::new(false);
+        let ended = std::thread::scope(|scope| {
+            // A second participant, so that the two systems run on two threads.
+            scope.spawn(|| {
+                let Ok(mut other) = scheduler.attach_current_thread(
+                    AttachedRole::Participant("other"),
+                    CoreOccupancy::Sleeping,
+                ) else {
+                    panic!("not attached");
+                };
+                while !stop.load(Ordering::Acquire) {
+                    let _ = other.pump(t3dd_base::NanoDuration(1_000_000));
+                }
+            });
+            let input = Box::new(HeldMark(std::sync::Arc::clone(&crossing)));
+            let Ok(ticket) = me.run_graph_owned(slot, Band::Frame, VersionBase(0), input, port)
+            else {
+                panic!("refused");
+            };
+            // The first holds the input a while: pumped until the run ends, not a count of turns.
+            let mut ended = None;
+            let _ = crate::participant::until(|| {
+                let _ = me.pump(t3dd_base::NanoDuration(1_000_000));
+                ended = me.is_done(ticket);
+                ended.is_some()
+            });
+            stop.store(true, Ordering::Release);
+            ended
+        });
+        drop(crate::diagnostics::take_panic_stack());
+        assert!(
+            matches!(ended, Some(RunOutcome::Ended { node: "ends", .. })),
+            "{ended:?}"
+        );
+        let mut suspended: Vec<_> = scheduler
+            .suspended_systems()
+            .iter()
+            .map(|system| (system.name, system.step))
+            .collect();
+        suspended.sort_unstable();
+        assert_eq!(
+            suspended,
+            [("first", CROSSING_STEP), ("second", CROSSING_STEP)]
         );
     }
 
