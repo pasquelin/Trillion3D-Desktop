@@ -1079,3 +1079,84 @@ fn room_come_for_an_end_raises_the_mark_on_the_thread_of_its_track() -> Outcome 
     assert_eq!(own.load(core::sync::atomic::Ordering::SeqCst), 0);
     Ok(())
 }
+
+#[test]
+fn a_replay_takes_the_final_answer_of_a_call_held() -> Outcome {
+    let registry = holder_registry()?;
+    let mut held = Held::open(&registry, LOOP_PLACES)?;
+    let grants = crate::Grants::interface().grant_all();
+    let line = r#"{"call":"holder.answer.wait","args":{},"track":0,"tick":0}"#;
+    let mut run = replay_of(REPLAY_RUN, &[line], grants)?;
+    let _ = run.submit_due(&registry, TickIndex(held.track.tick));
+    // The boundary holds the call: its `pending`, whose answer follows, is not the result of the
+    // line, which still waits.
+    held.step(&registry);
+    for envelope in drain(&registry) {
+        assert!(run.collect(&registry, &envelope), "{envelope:?}");
+    }
+    assert!(run.results().is_empty(), "{:?}", run.results());
+    assert!(run.answers_awaited());
+    assert!(!run.is_done());
+    // Its holder gives its end: the final answer is the result of the line.
+    let receipt = *held
+        .cell
+        .receipts()
+        .first()
+        .ok_or("the receipt of the call")?;
+    held.give(&registry, receipt, HeldOutcome::Done)?;
+    for envelope in drain(&registry) {
+        assert!(run.collect(&registry, &envelope), "{envelope:?}");
+    }
+    assert!(run.is_done());
+    let results = run.results();
+    assert_eq!(results.len(), 1, "{results:?}");
+    let line = &results[0];
+    assert_eq!(line.status, Status::Done, "{line:?}");
+    let envelope: serde_json::Value = serde_json::from_str(&line.envelope)?;
+    assert_eq!(
+        envelope["result"]["value"], WRITTEN_AT_THE_END,
+        "{envelope}"
+    );
+    run.end(&registry);
+    Ok(())
+}
+
+/// Replays `line`, a wait the gate leaves on the source of the replay, which never serves it:
+/// the replay lets the wait go, its `pending` is the result of the line, and the replay ends.
+fn assert_replay_lets_go_of_its_wait(registry: &Registry, line: &str) -> Outcome {
+    let grants = crate::Grants::interface().grant_all();
+    let mut run = replay_of(REPLAY_RUN, &[line], grants)?;
+    let _ = run.submit_due(registry, TickIndex(0));
+    assert!(run.is_done());
+    assert!(!run.answers_awaited());
+    let results = run.results();
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(results[0].status, Status::Pending, "{:?}", results[0]);
+    // It announces no other answer.
+    let envelope: serde_json::Value = serde_json::from_str(&results[0].envelope)?;
+    assert!(envelope.get("answer_follows").is_none(), "{envelope}");
+    run.end(registry);
+    Ok(())
+}
+
+#[test]
+fn a_replay_never_waits_for_a_wait_of_its_own_source() -> Outcome {
+    let registry = registry()?;
+    // A read of events that waits for one.
+    assert_replay_lets_go_of_its_wait(&registry, &event_wait_line())
+}
+
+#[test]
+fn a_replay_never_waits_for_a_job_wait_of_its_own_source() -> Outcome {
+    let registry = registry()?;
+    // A job that never ends here: its runner is held.
+    let _runner = held_jobs(&registry);
+    let started = super::called_at_once(&registry, &mut interface(), "demo.run", "{}")?;
+    let job = started.job.ok_or("a job")?;
+    // A wait for that job.
+    let line = format!(
+        r#"{{"call":"{wait}","args":{{"id":"{job}","wait_ms":{EVENT_WAIT_MS}}},"track":0,"tick":0}}"#,
+        wait = crate::JOB_WAIT
+    );
+    assert_replay_lets_go_of_its_wait(&registry, &line)
+}

@@ -547,8 +547,9 @@ un rapport : résultats, écarts aux résultats attendus, statut d'ensemble. Un 
 nomme une commande d'un module absent échoue à la validation (`script.validate`), avant
 toute exécution.
 
-- **`script.run` au rythme `recorded`** : quand la ligne suivante est à venir et qu'aucune réponse n'est attendue, le travail dort jusqu'à son instant (`JobCtx::sleep`). Il ne répond jamais `Continue` à vide. Un travail annulé ou fini retire sa boîte de réception.
+- **`script.run` au rythme `recorded`** : quand la ligne suivante est à venir et qu'aucune réponse n'est attendue, le travail dort jusqu'à son instant (`JobCtx::sleep`). Cet instant est le pas d'avant la ligne, quelle que soit sa piste : la piste principale donne le rythme (voir « Le pas d'une ligne rejouée » ci-dessous). Il ne répond jamais `Continue` à vide. Un travail annulé ou fini retire sa boîte de réception.
 - Les points de contrôle sont comptés dans `unchecked_checkpoints` tant qu'un travail n'a pas l'empreinte du monde.
+- **Le pas d'une ligne rejouée.** La piste principale donne le rythme du rejeu. Une ligne de la piste principale est datée à son pas : départ du rejeu + `tick`. Le travail de `script.run` dort jusqu'au pas d'avant la ligne. La frontière qui atteint ce pas le réveille ; le sens de « pas atteint » est dans la spec `011-commandes-modele-d-execution.md` (« Travaux endormis jusqu'à un pas »). Une ligne d'une autre piste part aujourd'hui sans date, au pas suivant de sa piste : le lot `commandes-rejeu-date-par-piste` la datera sur les pas de sa propre piste.
 - Un script lu depuis un chemin refuse une ligne qui attend une confirmation : personne ne peut la donner. `Registry::admit_scopes` vérifie, par ligne et avant le départ, la classe et la portée `admin` seulement.
 - `ExportResult.lost_calls` est un maximum : l'anneau ne garde rien d'un appel perdu, donc pas sa source. Le résultat de l'écriture avec `path` rend l'identifiant du travail.
 
@@ -588,9 +589,10 @@ Un travail lancé à la porte entre au relevé **à son départ**, pas seulement
 - **`t3dd.script.v1` reste.** Une ligne `call` accepte `"provider": "<nom>"` ; la ligne `job_end` s'ajoute. Un script sans travail se lit et s'écrit octet pour octet comme avant. Une ligne `job_end` dont `of` ne nomme pas une ligne `call` plus haute est refusée à la lecture (`script.line_invalid`, avec sa ligne).
 - **Le rejeu d'un travail** (`ScriptRun`) :
   - la ligne d'un travail attend la **réponse finale** du travail, jamais le `pending` ;
+  - un `pending` avec `answer_follows` n'est pas le résultat de sa ligne : la ligne attend la réponse finale. Exception : une attente laissée sur la source du rejeu (`event.read` ou `job.wait` avec `wait_ms`). Le rejeu la relâche, et son `pending`, sans `answer_follows`, devient le résultat de la ligne ; le rejeu ne reste jamais bloqué sur elle ;
   - une ligne `job_end` due suspend le rejeu tant que la ligne `of` n'a pas répondu ; les lignes suivantes gardent leur espacement, décalé de l'attente ;
   - en `timing = asap`, chaque ligne attend déjà la précédente ; `job_end` passe aussitôt ;
-  - `script.run` qui attend la fin d'un travail dort aussi jusqu'au pas de sa ligne suivante ;
+  - `script.run` qui attend la fin d'un travail dort aussi jusqu'au pas d'avant sa ligne suivante (voir « Le pas d'une ligne rejouée ») ;
   - une fin plus rapide qu'à l'enregistrement n'est pas retenue : elle est comptée (`ends_early` du rapport, `ScriptRun::ends_early()`) ; `ScriptRun::at_step` date la réponse lue, et l'hôte qui mène un rejeu l'appelle avant de ramasser les réponses ;
   - la fin du rejeu (fini, arrêté sur erreur, annulé) annule les travaux attendus (`Registry::cancel_job`), y compris une réponse `pending` non lue ;
   - rien n'est rejoué deux fois : une fin n'est jamais un appel ; les appels d'un `script.run` sont relevés sous la source dérivée du rejeu, jamais sous celle de l'appelant ;
