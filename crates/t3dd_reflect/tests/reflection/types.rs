@@ -1032,6 +1032,7 @@ pub fn declared() -> Vec<&'static TypeDesc> {
         Track::TYPE_DESC,
         Labelled::TYPE_DESC,
         TimecodePair::TYPE_DESC,
+        Clip::TYPE_DESC,
         Foundation::TYPE_DESC,
         <bool>::TYPE_DESC,
         <i8>::TYPE_DESC,
