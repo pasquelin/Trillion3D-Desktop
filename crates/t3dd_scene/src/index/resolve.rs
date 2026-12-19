@@ -51,14 +51,30 @@ pub trait DocumentResolver {
 }
 
 /// Whether `path` names the file that holds the header of a scene: `<name>.scene.toml`, or
-/// `<name>.scene/scene.toml` for a scene in shards.
+/// `<name>.scene/scene.toml` for a scene in shards, `<name>` never empty.
 pub fn is_document_path(path: &str) -> bool {
-    if path.ends_with(SINGLE_FILE_END) {
+    // The name before `end`, after the last folder: not empty.
+    let named =
+        |stem: Option<&str>| stem.is_some_and(|stem| !stem.is_empty() && !stem.ends_with('/'));
+    if named(path.strip_suffix(SINGLE_FILE_END)) {
         return true;
     }
-    path.strip_suffix(SHARDED_HEADER)
-        .and_then(|folder| folder.strip_suffix('/'))
-        .is_some_and(|folder| folder.ends_with(SHARDED_FOLDER_END))
+    named(
+        path.strip_suffix(SHARDED_HEADER)
+            .and_then(|folder| folder.strip_suffix('/'))
+            .and_then(|folder| folder.strip_suffix(SHARDED_FOLDER_END)),
+    )
+}
+
+/// Writes into `out` the form of `path` that two paths a system ignoring case takes for one
+/// share: each character to its capitals then to small letters, so that `ß` and `SS` meet.
+fn fold_case(path: &str, out: &mut String) {
+    out.clear();
+    out.extend(
+        path.chars()
+            .flat_map(char::to_uppercase)
+            .flat_map(char::to_lowercase),
+    );
 }
 
 /// The identity a scene file writes in its header, read from `text` (its start is enough);
@@ -158,6 +174,9 @@ pub struct DocumentIndex {
     listed: Vec<(u32, u32)>,
     /// A path in lower case, being looked for.
     fold: String,
+    /// The identities looked for by a hint whose file does not carry them: not read again
+    /// until the next build.
+    missed: t3dd_collections::FastSet<(StableId, String)>,
 }
 
 impl DocumentIndex {
@@ -174,6 +193,7 @@ impl DocumentIndex {
         self.folded.clear();
         self.duplicates.clear();
         self.clashes.clear();
+        self.missed.clear();
     }
 
     /// Builds the index again from the scene files under `roots`, read through `files`.
@@ -210,8 +230,15 @@ impl DocumentIndex {
         report
     }
 
-    /// Records that the file `path` carries the identity `key`.
+    /// Records that the file `path` carries the identity `key`. A file recorded already, of
+    /// the same identity, is not recorded twice.
     pub fn add(&mut self, path: &str, key: DocumentKey) {
+        if self
+            .indexed_at(path)
+            .is_some_and(|at| self.key_at(at) == Some(key))
+        {
+            return;
+        }
         let start = t3dd_base::saturated_u32(self.paths.len());
         self.paths.push_str(path);
         let end = t3dd_base::saturated_u32(self.paths.len());
@@ -224,8 +251,7 @@ impl DocumentIndex {
             }
         }
         let mut fold = core::mem::take(&mut self.fold);
-        fold.clear();
-        fold.extend(path.chars().flat_map(char::to_lowercase));
+        fold_case(path, &mut fold);
         match self.folded.get(fold.as_str()).copied() {
             Some(first) if self.path(first) != Some(path) => self.clashes.push((first, at)),
             Some(_) => {}
@@ -282,9 +308,18 @@ impl DocumentIndex {
         if !self.by_key.contains_key(&key.0)
             && let Some(hint) = hint
             && is_document_path(hint)
-            && self.key_of_file(files, hint) == Some(key)
+            && !self.missed.contains(&(key.0, hint.to_owned()))
         {
-            self.add(hint, key);
+            if self.key_of_file(files, hint) == Some(key) {
+                match self.indexed_at(hint) {
+                    // Recorded under another identity: the file was replaced since the build.
+                    Some(at) => self.retarget(at, key),
+                    None => self.add(hint, key),
+                }
+            } else {
+                // Not read again until the next build.
+                self.missed.insert((key.0, hint.to_owned()));
+            }
         }
         let first = *self.by_key.get(&key.0).ok_or(DocumentNotFound(key))?;
         let twin = hint.and_then(|hint| {
@@ -295,6 +330,58 @@ impl DocumentIndex {
         });
         self.path(twin.unwrap_or(first))
             .ok_or(DocumentNotFound(key))
+    }
+
+    /// The entry of the file `path`, when it is recorded.
+    fn indexed_at(&mut self, path: &str) -> Option<u32> {
+        let mut fold = core::mem::take(&mut self.fold);
+        fold_case(path, &mut fold);
+        let first = self.folded.get(fold.as_str()).copied();
+        self.fold = fold;
+        let first = first?;
+        if self.path(first) == Some(path) {
+            return Some(first);
+        }
+        // A path of another case came first: the clashes hold the others.
+        self.clashes
+            .iter()
+            .find(|&&(of, other)| of == first && self.path(other) == Some(path))
+            .map(|&(_, other)| other)
+    }
+
+    /// The identity of the entry `at`.
+    fn key_at(&self, at: u32) -> Option<DocumentKey> {
+        self.entries.get(at as usize).map(|&(key, _)| key)
+    }
+
+    /// Gives the entry `at` the identity `key`, which no entry has: its file now carries it.
+    /// The identity it had goes to the file that shared it, if one did.
+    fn retarget(&mut self, at: u32, key: DocumentKey) {
+        let Some(old) = self.key_at(at) else {
+            return;
+        };
+        if let Some(entry) = self.entries.get_mut(at as usize) {
+            entry.0 = key;
+        }
+        if self.by_key.get(&old.0) == Some(&at) {
+            self.by_key.remove(&old.0);
+            let heir = self
+                .duplicates
+                .iter()
+                .find(|&&(first, _)| first == at)
+                .map(|&(_, other)| other);
+            if let Some(heir) = heir {
+                self.by_key.insert(old.0, heir);
+                for pair in &mut self.duplicates {
+                    if pair.0 == at {
+                        pair.0 = heir;
+                    }
+                }
+            }
+        }
+        self.duplicates
+            .retain(|&(first, other)| first != at && other != at && first != other);
+        self.by_key.insert(key.0, at);
     }
 
     /// The identity the header of the file `path` carries, when it reads.
@@ -335,6 +422,101 @@ mod tests {
         assert!(!is_document_path("scenes/city.scene/objects/0a.toml"));
         assert!(!is_document_path(t3dd_settings::PROJECT_FILE));
         assert!(!is_document_path("scene.toml"));
+        assert!(!is_document_path(".scene.toml"));
+        assert!(!is_document_path("scenes/.scene.toml"));
+        assert!(!is_document_path("scenes/.scene/scene.toml"));
+        assert!(is_document_path("x.scene.toml"));
+    }
+
+    /// Files in memory, each with its text; the count of headers read.
+    struct Files {
+        files: Vec<(&'static str, String)>,
+        reads: u32,
+    }
+
+    impl DocumentFiles for Files {
+        fn list(&mut self, _root: &str, found: &mut dyn FnMut(&str)) {
+            for (path, _) in &self.files {
+                found(path);
+            }
+        }
+
+        fn read_head(&mut self, path: &str, out: &mut String) -> bool {
+            self.reads += 1;
+            out.clear();
+            match self.files.iter().find(|(name, _)| *name == path) {
+                Some((_, text)) => {
+                    out.push_str(text);
+                    true
+                }
+                None => false,
+            }
+        }
+    }
+
+    fn scene(rank: u64) -> String {
+        format!("format = \"t3dd.scene.v1\"\nid = \"1f2c4a1b7e3d5f60-{rank:016x}\"\n")
+    }
+
+    fn key(rank: u64) -> DocumentKey {
+        DocumentKey(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, rank))
+    }
+
+    #[test]
+    fn a_file_added_twice_is_no_duplicate_of_itself() {
+        let mut index = DocumentIndex::new();
+        index.add("a.scene.toml", key(1));
+        index.add("a.scene.toml", key(1));
+        assert_eq!(index.len(), 1);
+        assert_eq!(index.duplicates().count(), 0);
+        assert_eq!(index.case_clashes().count(), 0);
+    }
+
+    #[test]
+    fn paths_that_differ_by_a_sharp_s_clash() {
+        let mut index = DocumentIndex::new();
+        index.add("Straße.scene.toml", key(1));
+        index.add("STRASSE.scene.toml", key(2));
+        assert_eq!(index.case_clashes().count(), 1);
+    }
+
+    #[test]
+    fn a_hint_that_does_not_carry_the_identity_is_read_once() {
+        let mut files = Files {
+            files: vec![("a.scene.toml", scene(1))],
+            reads: 0,
+        };
+        let mut index = DocumentIndex::new();
+        index.build(&[""], &mut files);
+        let reads = files.reads;
+        for _ in 0..3 {
+            assert_eq!(
+                index.resolve(key(2), Some("a.scene.toml"), &mut files),
+                Err(DocumentNotFound(key(2)))
+            );
+        }
+        assert_eq!(files.reads, reads + 1, "read once");
+    }
+
+    #[test]
+    fn a_file_replaced_since_the_build_is_recorded_once() {
+        let mut files = Files {
+            files: vec![("a.scene.toml", scene(1))],
+            reads: 0,
+        };
+        let mut index = DocumentIndex::new();
+        index.build(&[""], &mut files);
+        files.files = vec![("a.scene.toml", scene(2))];
+        assert_eq!(
+            index.resolve(key(2), Some("a.scene.toml"), &mut files),
+            Ok("a.scene.toml")
+        );
+        assert_eq!(index.len(), 1, "one entry for one file");
+        assert_eq!(
+            index.path_of(key(1)),
+            None,
+            "the identity it no longer carries"
+        );
     }
 
     #[test]
