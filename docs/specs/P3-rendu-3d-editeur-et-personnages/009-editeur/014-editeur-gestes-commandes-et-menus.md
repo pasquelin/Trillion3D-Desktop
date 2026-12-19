@@ -248,7 +248,7 @@ L'essai `open_by_name_scrolls_to_the_line_and_focuses_it` (`config.rs`) : la fen
 
 ## Le pas 1b : les arguments prêtés, l'enveloppe rendue, les fichiers du chemin d'un appel
 
-Le pas 1b raccorde ce que `commandes.md` amendement [`079-l-appel-local-tel-que-son-lot-l-ecrit-flottant-non-fini`](../../P1-coeur-du-moteur/007-commandes-et-pilotage/amendements/079-l-appel-local-tel-que-son-lot-l-ecrit-flottant-non-fini.md), point 13, a livré sans appelant : `CallRequest::lent`, `CallSource::give_back`, `CallSource::reserve_envelopes` et la réserve `command.local.envelope_reserve` (défaut 8). Il ne crée aucun réglage, aucune dépendance et aucun `unsafe`.
+Le pas 1b raccorde ce que `commandes.md` [`005-commandes-la-porte-unique-et-l-enveloppe.md` §3.5.1](../../P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md), point 13, a livré sans appelant : `CallRequest::lent`, `CallSource::give_back`, `CallSource::reserve_envelopes` et la réserve `command.local.envelope_reserve` (défaut 8). Il ne crée aucun réglage, aucune dépendance et aucun `unsafe`.
 
 1. **La boîte gardée est celle de la source, pas celle de la fenêtre.** Un appel prêté (`CallRequest::lent`)
    voit ses arguments copiés par la porte dans la boîte que garde l'enveloppe réemployée (`t3dd_command`,

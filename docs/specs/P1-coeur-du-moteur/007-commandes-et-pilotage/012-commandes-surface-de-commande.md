@@ -7,20 +7,20 @@ Index : [commandes.md](001-commandes-sommaire-et-validation.md)
 
 | Commande ou requête | Arguments | Résultat | Effet | Destructrice ? | Événements émis |
 |---------------------|-----------|----------|-------|:---:|-----------------|
-| `command.list` | `domain?`, `module?`, `effect?`, `available_only?`, `cursor?`, `limit?` (défaut `command.list_limit`, au plus `command.list_limit_max`) | page de l'index : nom, `summary`, classe, phase, module, disponibilité | `observe` | non | — |
+| `command.list` | `domain?`, `module?`, `effect?`, `available_only?`, `cursor?`, `limit?` (défaut `command.list_limit`, au plus `command.list_limit_max`) | page de l'index : nom, `summary`, classe, phase, module, disponibilité (lue par `Registry::refusal_of`, la règle de la porte, sans rien construire pour le filtre `available_only` ; la raison n'est faite que pour une ligne gardée) | `observe` | non | — |
 | `command.search` | `query`, `limit?` | noms classés, avec `summary` | `observe` | non | — |
 | `command.describe` | `name` | descripteur complet : schémas, détails, exemples, erreurs, classe, phase, annulation, capacités, module, disponibilité | `observe` | non | — |
 | `command.get_catalog` | `format: index\|full`, `fingerprint_only?` | catalogue et empreinte, niveau d'API, modules présents, niveau des textes (`present` ou `absent`, §3.2.3) | `observe` | non | — |
 | `command.call` | `name`, `args`, `dry_run?`, `wait_ms?`, `request_key?` | l'enveloppe de la commande appelée (méta-outil du mode `search`) | celui de la commande appelée | selon elle | ceux de la commande |
 | `command.run_batch` | `steps` (au plus `command.batch_max_steps`), `atomic?`, `stop_on_error?`, `dry_run?`, `return?` | enveloppe par pas demandé, statut d'ensemble | la plus forte des classes des pas | selon les pas | ceux des pas |
-| `command.status` | `track?` | par piste : occupation des files d'entrée et de la table d'attente des enveloppes, commandes reportées par le budget (`deferred_by_budget`) ou faute de place en sortie (`deferred_by_room`) (total et dernier pas), commandes lentes (nombre, dernières : nom, durée) ; occupation de la file de sortie, des demandes en attente, des journaux d'arguments ; événements perdus par sujet ; `catalog_builds` ; confirmations en attente | `observe` (`immediate`, lit des compteurs atomiques) | non | — |
+| `command.status` | `track?` | par piste : occupation des files d'entrée et de la table d'attente des enveloppes, commandes reportées par le budget (`deferred_by_budget`) ou faute de place en sortie (`deferred_by_room`) (total et dernier pas), commandes lentes (nombre, dernières : nom, durée) ; occupation de la file de sortie, des demandes en attente, des journaux d'arguments ; `local_sources` : pour chaque source locale ouverte, son numéro, son origine, `reserve_kept`, `reserve_hits`, `reserve_misses`, `reserve_dropped`, `answers_in_flight` et `answers_unplaced` (lus par l'index des places, sans rien tenir ailleurs) ; événements perdus par sujet ; `catalog_builds` ; confirmations en attente | `observe` (`immediate`, lit des compteurs atomiques) | non | — |
 | `job.list` | `state?`, `cursor?` | travaux en cours et fins gardées | `observe` | non | — |
 | `job.status` | `id` | état, progression, résultat si fini | `observe` | non | — |
 | `job.wait` | `id`, `wait_ms?` | comme `job.status`, après attente bornée | `observe` | non | — |
 | `job.cancel` | `id` | `stopped` vrai ou faux, ce qui reste écrit | `control` | **oui** : le travail coupé se relance par la commande qui l'a lancé, d'un point de reprise s'il en a un ; ce qu'il a déjà écrit reste et est rendu | `job.finished` |
 | `event.list_topics` | — | sujets, schémas des charges, abonnés | `observe` | non | — |
 | `event.read` | `topics`, `after?`, `limit?` (défaut `event.read_limit`, au plus `event.read_limit_max`), `wait_ms?` (au plus `event.read_wait_max_ms`) | événements, dernier numéro, trous signalés | `observe` | non | — |
-| `event.subscribe` / `event.unsubscribe` | `topics` (un sujet au moins) / `subscription` | identifiant d'abonnement (lié à la connexion) | `observe` (DEC-244 ; marque `connection_state`, amendement 79 point 1) | non | — |
+| `event.subscribe` / `event.unsubscribe` | `topics` (un sujet au moins) / `subscription` | identifiant d'abonnement (lié à la connexion) | `observe` (DEC-244 ; marque `connection_state`, §3.3) | non | — |
 | `session.info` | — | hôte (genre, projet — marqué non fiable —, version, build, sortie de la préparation : `development`, `test` ou `production`, mode, capacités), transport, portées, versions de protocole, niveau d'API, empreinte du catalogue | `observe` | non | — |
 | `session.list_calls` | `from?`, `limit?`, `track?` (refusé avec `scope = global`), `scope?` (`track` ou `global`) | appels appliqués, chacun avec sa passe | `observe` | non | — |
 | `session.export_script` | `from?`, `to?`, `path?` | script, ou chemin écrit | `observe` sans `path`, `persist` avec | **oui** avec un `path` qui existe : la version remplacée est gardée dans la réserve, `backup.restore` ; non sinon ; **renvoi du 2026-12-01** (écrit par l'architecte, validé par DEC-233 après sa conformité) : un `path` vers un fichier gardé attend une personne pour qui n'a pas `admin` (§3.9.2) | — |
@@ -164,8 +164,8 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
   `scene.merge`, DEC-143) et `move` (faire passer des éléments d'un endroit à un autre : des
   entités d'un monde à un autre, `entity.move`, `ecs.md` §3.19 ; plus tard un asset d'un dossier à
   un autre, P4). `capture` et `dump`, que `etude-debug.md` §4 évoque, ne sont **pas** ajoutés :
-  `export` et `read` disent la même chose. **Ajouté par le amendement [`077-le-verbe-copy`](amendements/077-le-verbe-copy.md)** (DEC-315) : `copy`
-  (mettre une donnée sur le presse-papiers du système : `editor.setting.copy_name`).
+  `export` et `read` disent la même chose. **Ajouté** (DEC-315) : `copy`
+  (mettre une donnée sur le presse-papiers du système, sans rien changer à ce qu'elle désigne ; sa première commande est `editor.setting.copy_name {name}`, « Copier le nom » du menu d'une ligne de la fenêtre des réglages). Pas `export` : il fait sortir une donnée vers un fichier ou un autre outil, dans le format de celui-ci. Pas `read` : il rend une donnée à l'appelant sans la poser nulle part. Blender (`ui.copy_data_path_button`) et l'éditeur de code de Microsoft (`editor.action.clipboardCopyAction`) nomment ainsi le même geste. Le code tient la liste dans `crates/t3dd_command/src/grammar.rs` (`VERBS`).
 - **Domaines réservés** (seconde passe ; DEC-144, DEC-170, DEC-180, DEC-181, `etude-audio.md`).
   Un domaine réservé n'appartient encore à personne : le registre refuse au gel qu'un autre module
   que celui nommé le prenne (`command.domain_reserved`, avec son propriétaire prévu), et

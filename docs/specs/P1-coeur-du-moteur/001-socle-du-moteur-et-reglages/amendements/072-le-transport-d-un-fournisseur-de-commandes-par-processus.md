@@ -124,7 +124,7 @@ Spec : [`001-core-sommaire-et-validation.md`](../001-core-sommaire-et-validation
 | Les bornes des réglages écrites dans chaque déclaration | chaque programme maître des siens | deux écritures des mêmes bornes, pour l'éditeur et l'outil (DEC-072) ; la crate qui les applique les publie |
 | Un fil de lecture neuf pour chaque appel qui en laisse un sous Windows | les appels continueraient | des fils sans borne tant que des tenants hors de la tâche vivent ; un seul fil laissé, les appels refusés avec leur raison jusqu'à sa fin |
 
-**Les lots, leurs fichiers, leur ordre** (§14 ; forme de `commandes.md` amendement [`076-un-appel-local-qui-ne-coute-rien-en-regime-etabli`](../../007-commandes-et-pilotage/amendements/076-un-appel-local-qui-ne-coute-rien-en-regime-etabli.md)). Un fichier n'est tenu que par un lot à la fois ; au départ de chaque lot, l'agent qui conduit vérifie qu'aucune autre branche ouverte ne tient un de ses fichiers (état au 2026-12-13 dans la colonne).
+**Les lots, leurs fichiers, leur ordre** (§14 ; forme de `commandes.md` [`005-commandes-la-porte-unique-et-l-enveloppe.md` §3.5.1](../../007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md)). Un fichier n'est tenu que par un lot à la fois ; au départ de chaque lot, l'agent qui conduit vérifie qu'aucune autre branche ouverte ne tient un de ses fichiers (état au 2026-12-13 dans la colonne).
 
 | Lot | Contenu | Fichiers possédés | Fusionnés d'abord | Critère de fin |
 |-----|---------|-------------------|-------------------|----------------|

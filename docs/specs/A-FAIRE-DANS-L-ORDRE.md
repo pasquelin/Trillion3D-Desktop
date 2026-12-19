@@ -58,7 +58,7 @@
 ## Après l'étape 5 — le reste de P1, P2, P3, dans l'ordre du plan (pas encore trié en vagues)
 ### P1 cœur
 - [ ] [`ecs-L8b-valeurs`](P1-coeur-du-moteur/067-monde-valeurs-des-commandes-du-monde) — le point 1 de ecs.md amendement 52 (les valeurs des commandes du monde en ValueText : enti
-- [ ] [`commandes-pour-le-monde`](P1-coeur-du-moteur/069-commandes-pour-le-monde) — points 1 à 7 de commandes.md amendement [`062-les-valeurs-d-un-type-nomme-a-l-execution-les-mondes-pretes`](P1-coeur-du-moteur/007-commandes-et-pilotage/amendements/062-les-valeurs-d-un-type-nomme-a-l-execution-les-mondes-pretes.md) : ValueText (les valeurs d'un type nommé à l'ex
+- [ ] [`commandes-pour-le-monde`](P1-coeur-du-moteur/069-commandes-pour-le-monde) — points 1 à 7 de commandes.md [`004-commandes-la-declaration-d-une-commande.md` §3.3.1](P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md) : ValueText (les valeurs d'un type nommé à l'ex
 - [ ] [`ecs-L12`](P1-coeur-du-moteur/077-monde-fenetre-de-rangs) — la fenêtre de rangs : un paramètre restreint, à son plan, la première requête de son nœud
 - [ ] [`frame-L9`](P1-coeur-du-moteur/094-boucle-d-image-retour-en-arriere) — frame-L6b ; de tout ecs-L10, ecs-L10a et ecs-L10b seulement (frame.md amendement 62 point
 - [ ] [`frame-L11`](P1-coeur-du-moteur/096-boucle-d-image-noeud-parallele) — un nœud de famille redevient parallèle : la part d'un nœud est une fenêtre de rangs de sa
