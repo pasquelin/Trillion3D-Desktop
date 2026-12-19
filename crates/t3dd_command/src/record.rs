@@ -19,6 +19,7 @@ use crate::envelope::{CallKind, Envelope, Status};
 use crate::error::{CommandError, built};
 use crate::gate::{CallRequest, CallTicket, RecordedStamp};
 use crate::ids::{CallOrigin, InvocationId, JobId, SourceId};
+use crate::play::DateTarget;
 use crate::registry::{Registry, TrackInbound};
 
 /// The identifier of the format of a script.
@@ -1600,6 +1601,14 @@ impl ScriptRun {
                         continue;
                     }
                     let mut request = CallRequest::json(&call.name, &call.args).on(track);
+                    // At its recorded steps, a line is dated at its step (docs/design/
+                    // commandes.md §3.8.3, §3.16): a game action aims there whatever the step
+                    // the track plays when it is given. As soon as possible, it has no step.
+                    if !self.asap
+                        && let Some(at) = call.tick
+                    {
+                        request = request.at(DateTarget::Tick(TickIndex(start.saturating_add(at))));
+                    }
                     request.recorded = call.stamp.map(|stamp| RecordedStamp {
                         source: SourceId::replay(self.source.id().run, stamp.source),
                         ..stamp

@@ -1,0 +1,65 @@
+//! A replay at its recorded steps plays each line at its step (docs/design/commandes.md §3.8.3,
+//! §3.16): `script.run` dates each line at the step it was recorded at, and its job is woken by
+//! the boundary of the step before, so that the line reaches its track before its step begins.
+
+use super::*;
+use crate::envelope::Status;
+use crate::scripts::ScriptReport;
+use t3dd_base::test_support::Outcome;
+
+/// The header of a script of test.
+const HEADER: &str = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}";
+
+/// Fixed (test): the step a game action of the script was recorded at, past the first steps.
+const MOVE_AT: u64 = 10;
+
+/// Fixed (test): the step a call of the script that is not a game action was recorded at.
+const SET_AT: u64 = 12;
+
+/// Fixed (test): the turns of jobs and steps a replay is given, past its last line.
+const ROUNDS: usize = 32;
+
+/// The answers of the lines of `report`, in their order: the step each was applied at.
+fn applied_steps(report: &ScriptReport) -> Outcome<Vec<u64>> {
+    let mut steps = Vec::new();
+    for line in &report.lines {
+        let envelope: serde_json::Value = serde_json::from_str(line)?;
+        assert_eq!(envelope["status"], "done", "{envelope}");
+        steps.push(
+            envelope["applied_at_tick"]
+                .as_u64()
+                .ok_or("a step applied")?,
+        );
+    }
+    Ok(steps)
+}
+
+#[test]
+fn a_replay_applies_each_line_at_its_recorded_step() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let script = format!(
+        "{HEADER}\n\
+         {{\"call\":\"demo.move\",\"args\":{{\"dx\":1}},\"track\":0,\"tick\":{MOVE_AT}}}\n\
+         {{\"call\":\"demo.set\",\"args\":{{\"value\":5}},\"track\":0,\"tick\":{SET_AT}}}"
+    );
+    let args = serde_json::json!({ "script": script }).to_string();
+    let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
+    assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    // Its first turn reads the step the track plays next: the start of the replay.
+    let start = track.tick;
+    let report = run_until_answered(&registry, &runner, &mut track, pending.invocation, ROUNDS)
+        .ok_or("a report")?;
+    let report = report
+        .result_as::<ScriptReport>()
+        .ok_or("the report")?
+        .clone();
+    assert_eq!(report.status, "done", "{report:?}");
+    assert_eq!(
+        applied_steps(&report)?,
+        [start + MOVE_AT, start + SET_AT],
+        "{report:?}"
+    );
+    Ok(())
+}

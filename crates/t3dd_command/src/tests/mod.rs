@@ -28,6 +28,7 @@ mod lot;
 mod play;
 mod replay_confirmation;
 mod replay_ends;
+mod replay_steps;
 pub(crate) mod spied_storage;
 mod started_record;
 mod topic_waits;
