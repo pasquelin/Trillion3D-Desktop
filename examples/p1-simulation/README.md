@@ -54,8 +54,9 @@ cargo test -p p1-simulation
 The module of the game, `demo`, deposits a stage of trial on the board of the outputs
 (`src/output_stage.rs`): its image interpolates the movers on the processor and keeps a
 fingerprint of the transforms it showed. Its reserve follows the swarm it shows: when the movers
-near it, the service of the module makes a larger one, off the image. `demo.output_records_most`
-(262 144 by default) bounds the records of the steps queued it reserves:
+near it, the service of the module makes a larger one, off the image, which takes on the steps
+queued of the old one, so that no image is lost. `demo.output_records_most` (262 144 by default)
+bounds the records of the steps queued it reserves, and takes effect at once:
 
 ```sh
 t3dd call setting.set --args '{"name": "demo.output_records_most", "value": 1048576}'

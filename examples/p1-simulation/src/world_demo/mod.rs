@@ -595,6 +595,18 @@ impl RunningModule for Running {
         self.output.serve(board, &TrialSizes::of_world(ctx.world));
     }
 
+    /// A setting of `demo.*` changed (`demo.output_records_most` among them): the stage of trial
+    /// follows it at once, as at a service, without waiting for one.
+    fn settings_changed(
+        &mut self,
+        _set: &'static t3dd_settings::SettingSetDecl,
+        _changed: &t3dd_settings::FieldBits,
+        _values: &dyn t3dd_settings::SettingSetValue,
+        ctx: &mut ServiceContext<'_>,
+    ) {
+        self.serve(ctx);
+    }
+
     /// Ends the movers, so that a module switched off leaves no swarm frozen in the world, then
     /// takes its rules out.
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {

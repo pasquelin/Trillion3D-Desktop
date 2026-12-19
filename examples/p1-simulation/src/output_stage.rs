@@ -86,6 +86,10 @@ const ONE_BOX: NonZeroUsize = NonZeroUsize::MIN;
 /// grows asks a box a number of times that grows with the logarithm of its size.
 const GROWTH: usize = 2;
 
+/// Fixed (algorithm): the least movers a box is reserved for, so that the first mover the root
+/// follows asks a larger box, even under a bound of the records below the steps pending.
+const LEAST_MOVERS: usize = 1;
+
 /// Fixed (algorithm): the root asks a larger box once the movers it follows reach this many
 /// quarters of the reserve, so that the box comes before the reserve is full.
 const ASK_AT_QUARTERS: usize = 3;
@@ -221,6 +225,14 @@ impl TrialShared {
         }
     }
 
+    /// The root follows `members` movers in a box reserved for `reserve`: said to the service;
+    /// whether to ask the service for a larger box, once per reserve, as they near it.
+    fn wants_room(&self, members: usize, reserve: usize) -> bool {
+        self.members_seen.store(members, Ordering::Release);
+        members.saturating_mul(QUARTERS) >= reserve.saturating_mul(ASK_AT_QUARTERS)
+            && self.room_asked.swap(reserve, Ordering::AcqRel) != reserve
+    }
+
     /// The reserve in force, or the one made and not yet taken.
     fn reserved(&self) -> Reserve {
         Reserve {
@@ -326,17 +338,17 @@ struct ImageState {
 
 impl ImageState {
     /// What a larger box takes from `before`, the box it replaces: the case and the rules of the
-    /// cadence, what the copies said, the newest step; its interpolation follows the same rules
-    /// and starts from the steps of this image. No allocation.
+    /// cadence, what the copies said, the newest step, and the whole state of its interpolation,
+    /// its steps queued included, so that the image after the change shows what the old box
+    /// would have shown. No allocation: the larger box holds at least what the old one held.
     fn carry_on_from(&mut self, before: &mut ImageState) {
         core::mem::swap(&mut self.cadence, &mut before.cadence);
         self.rules = before.rules;
         self.copies_read = before.copies_read;
         self.chosen_for = before.chosen_for;
         self.newest = before.newest;
-        self.interpolation
-            .set_extrapolate_max_ticks(before.rules.extrapolate_max_ticks);
-        self.interpolation.set_snap_distance(before.snap_distance_m);
+        self.interpolation.carry_on_from(&before.interpolation);
+        self.starved_before = before.starved_before;
         self.snap_distance_m = before.snap_distance_m;
     }
 }
@@ -406,13 +418,15 @@ impl TrialSizes {
     }
 
     /// The reserve of the box for a swarm of `seen` movers: twice the swarm, at least the movers
-    /// whose steps pending fit `records_most`, never more than the rules of the game let live;
+    /// whose steps pending fit `records_most`, never more than the rules of the game let live,
+    /// one at least;
     /// the records of their steps pending, never more than `records_most`.
     fn reserve(&self, seen: usize) -> Reserve {
         let pending = self.pending_steps.max(1);
         let movers = (self.records_most / pending)
             .max(seen.saturating_mul(GROWTH))
-            .min(self.movers);
+            .min(self.movers)
+            .max(LEAST_MOVERS);
         Reserve {
             movers,
             records: movers.saturating_mul(pending).min(self.records_most),
@@ -663,11 +677,9 @@ impl RootNode {
     /// The movers the interpolation follows, said to the service; a larger box asked once per
     /// reserve when they near it.
     fn follow_swarm(&self, state: &ImageState) {
-        let members = state.interpolation.members();
-        self.shared.members_seen.store(members, Ordering::Release);
-        let reserve = state.reserve.movers;
-        if members.saturating_mul(QUARTERS) >= reserve.saturating_mul(ASK_AT_QUARTERS)
-            && self.shared.room_asked.swap(reserve, Ordering::AcqRel) != reserve
+        if self
+            .shared
+            .wants_room(state.interpolation.members(), state.reserve.movers)
         {
             self.service.request();
         }
@@ -1087,6 +1099,20 @@ mod tests {
         assert!(shared.next_box.is_empty());
         assert_eq!(shared.readout.boxes_missing(), 0);
         Ok(())
+    }
+
+    #[test]
+    fn a_bound_below_the_steps_pending_still_asks_a_larger_box() {
+        // Fewer records than steps pending: no mover fits the bound.
+        let sizes = TrialSizes {
+            records_most: 8,
+            ..sizes()
+        };
+        let reserve = sizes.reserve(0);
+        let shared = TrialShared::new(&sizes, reserve);
+        // The first mover asks the service, which makes a box for the swarm.
+        assert!(shared.wants_room(1, reserve.movers));
+        assert!(!shared.wants_room(1, reserve.movers), "asked once");
     }
 
     #[test]

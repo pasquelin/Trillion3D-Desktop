@@ -222,6 +222,38 @@ impl CpuInterpolation {
         }
     }
 
+    /// Takes on the state of `before`, an interpolation of the same track it replaces: the
+    /// entities followed, their states, the steps queued and their records, what is shown, the
+    /// settings it follows. Reserved at least as much as `before` holds, it allocates nothing
+    /// (`members`, the steps and the records queued); a smaller reserve grows. A copy, `before`
+    /// left as it was.
+    pub fn carry_on_from(&mut self, before: &Self) {
+        self.ranks.clear();
+        self.ranks
+            .extend(before.ranks.iter().map(|(&key, &rank)| (key, rank)));
+        copy_into(&mut self.instances, &before.instances);
+        copy_into(&mut self.alive, &before.alive);
+        copy_into(&mut self.previous, &before.previous);
+        copy_into(&mut self.last, &before.last);
+        copy_into(&mut self.moved, &before.moved);
+        self.free.clear();
+        self.free.extend_from_slice(&before.free);
+        self.queued.clear();
+        self.queued.extend(before.queued.iter().copied());
+        self.records.clear();
+        self.records.extend(before.records.iter().copied());
+        self.pending.clear();
+        self.pending
+            .extend(before.pending.iter().map(|(&key, &count)| (key, count)));
+        self.complete_queued = before.complete_queued;
+        self.last_queued = before.last_queued;
+        self.shown = before.shown;
+        self.extrapolate_max_ticks = before.extrapolate_max_ticks;
+        self.snap_distance_m = before.snap_distance_m;
+        self.starved = before.starved;
+        self.recount();
+    }
+
     /// The entities followed.
     pub fn members(&self) -> usize {
         self.ranks.len()
@@ -572,6 +604,15 @@ impl CpuInterpolation {
 /// Fixed (structure): two instants side by side, what the order of the instants is checked on.
 const PAIR: usize = 2;
 
+/// Writes the values of `from` in `into`, emptied first: within its reserve, no allocation.
+#[inline]
+fn copy_into<T: Copy>(into: &mut RetainedVec<T>, from: &RetainedVec<T>) {
+    into.recycle();
+    for &value in from.iter() {
+        into.push(value);
+    }
+}
+
 /// Where `tau` falls in `step`, from 0 at its start towards 1 at its end, and at most `ahead`
 /// steps past it; none at or past its end when nothing goes past it: the last state itself.
 #[inline]
@@ -756,6 +797,40 @@ mod tests {
         consumer.sample(LATEST, InterpolationMode::Latest, &mut out);
         assert_eq!(consumer.members(), 0);
         assert!(out.is_empty());
+        Ok(())
+    }
+
+    /// A larger interpolation that carries on from a smaller one shows the same images as the
+    /// smaller one would, its steps queued included, and allocates nothing in the carry.
+    #[test]
+    fn a_larger_interpolation_carries_on_the_same_images() -> Outcome {
+        let (mut before, mut out_before) = consumer("test.frame.interp.carried")?;
+        for tick in 0..3 {
+            let moved = (0..4).map(|instance| {
+                let flags = if tick == 0 { flags::CPU_IN } else { 0 };
+                member_at(instance, flags, f64::from(instance) + tick as f64)
+            });
+            before.apply(&slot_of(tick, moved)?);
+        }
+        let account = t3dd_alloc::declare_account("test.frame.interp.carried")?;
+        let mut larger = CpuInterpolation::new(TrackId::MAIN, account, 16, 8);
+        let mut out_larger = FrameBuffer::new(account, 16);
+        let mut carried = 0;
+        let counted = t3dd_base::test_support::allocations_of!(|| {
+            larger.carry_on_from(&before);
+            carried = larger.members();
+        });
+        assert_eq!(counted, 0, "the carry allocates nothing");
+        assert_eq!(carried, before.members());
+        for step in 0..3 {
+            let at = DisplayInstant {
+                tau: SimInstant(step * STEP_NS + STEP_NS / 2),
+                fraction: 0.5,
+            };
+            before.sample(at, InterpolationMode::Interpolate, &mut out_before);
+            larger.sample(at, InterpolationMode::Interpolate, &mut out_larger);
+            assert_eq!(&*out_larger, &*out_before, "step {step}");
+        }
         Ok(())
     }
 
