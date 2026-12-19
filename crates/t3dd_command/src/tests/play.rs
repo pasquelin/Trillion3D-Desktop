@@ -608,10 +608,9 @@ fn recorded_stamp_only_from_a_replay_and_never_the_world() -> Outcome {
     let refused = request_at_once(&registry, &mut replay, move_stamped(stamp(PlayerId::WORLD)))?;
     assert_eq!(refused.error_code(), Some(codes::UNKNOWN_PLAYER));
     // A script that carries the world's number is refused at its reading.
-    let script = format!(
-        "{SCRIPT_HEADER}\n\
-         {{\"call\":\"demo.move\",\"args\":{{\"dx\":1}},\"player\":4294967295,\"source\":\"3\",\"seq\":1}}\n"
-    );
+    let script = script_text(&[
+        r#"{"call":"demo.move","args":{"dx":1},"player":4294967295,"source":"3","seq":1}"#,
+    ]);
     let error = crate::record::Script::parse(&script)
         .err()
         .ok_or("refused")?;
@@ -623,7 +622,8 @@ fn recorded_stamp_only_from_a_replay_and_never_the_world() -> Outcome {
         "\"player\":0,\"source\":\"3\",\"seq\":4294967296",
         "\"player\":0,\"seq\":1",
     ] {
-        let script = format!("{SCRIPT_HEADER}\n{{\"call\":\"demo.move\",\"args\":{{}},{line}}}\n");
+        let line = format!(r#"{{"call":"demo.move","args":{{}},{line}}}"#);
+        let script = script_text(&[&line]);
         assert!(crate::record::Script::parse(&script).is_err(), "{line}");
     }
     Ok(())

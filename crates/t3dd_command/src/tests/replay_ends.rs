@@ -285,7 +285,7 @@ fn first_sent_second_waiting(registry: &Registry) -> Outcome<(crate::record::Scr
         .grant(crate::decl::Effect::Observe)
         .under_confirmation(crate::decl::Effect::Control);
     let script = crate::record::Script::parse(&script_text(&[MOVE, MOVE]))?;
-    let mut run = crate::record::ScriptRun::new(script, 7, grants, true);
+    let mut run = crate::record::ScriptRun::new(script, REPLAY_RUN, grants, true);
     let tick = t3dd_base::TickIndex(0);
     let _ = run.submit_due(registry, tick);
     let (first, _) = run.waits_for_person().ok_or("the first move waits")?;
@@ -349,8 +349,8 @@ fn a_mark_frees_the_places_of_its_own_source_alone() -> Outcome {
     // Two replays and a live source, each a place of the one player.
     let script = crate::record::Script::parse(&script_text(&[MOVE]))?;
     let grants = crate::endpoint::Grants::interface();
-    let mut first = crate::record::ScriptRun::new(script.clone(), 1, grants, true);
-    let mut second = crate::record::ScriptRun::new(script, 2, grants, true);
+    let mut first = crate::record::ScriptRun::new(script.clone(), REPLAY_RUN, grants, true);
+    let mut second = crate::record::ScriptRun::new(script, REPLAY_RUN + 1, grants, true);
     let tick = t3dd_base::TickIndex(0);
     let _ = first.submit_due(&registry, tick);
     let _ = second.submit_due(&registry, tick);

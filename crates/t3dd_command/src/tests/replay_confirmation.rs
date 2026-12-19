@@ -13,20 +13,10 @@ use crate::CONFIRMATION_LIST;
 use crate::decl::Effect;
 use crate::endpoint::Grants;
 use crate::envelope::Status;
-use crate::record::{Script, ScriptRun};
+use crate::record::ScriptRun;
 
 /// A line that writes a script to a path: `persist`, under confirmation for the replay.
 const WRITE_LINE: &str = r#"{"call":"session.export_script","args":{"path":"project:replayed.jsonl"},"track":0,"tick":0}"#;
-
-/// The replay of `lines` under `grants`, driven by its host.
-fn replay_of(run: u32, lines: &[&str], grants: Grants) -> Result<ScriptRun, CommandError> {
-    Ok(ScriptRun::new(
-        Script::parse(&script_text(lines))?,
-        run,
-        grants,
-        true,
-    ))
-}
 
 /// The replay of `lines`, `persist` under confirmation: a line that writes waits for a person.
 fn paused_replay(run: u32, lines: &[&str]) -> Result<ScriptRun, CommandError> {

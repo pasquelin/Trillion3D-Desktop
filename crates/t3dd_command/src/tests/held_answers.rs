@@ -1084,11 +1084,9 @@ fn room_come_for_an_end_raises_the_mark_on_the_thread_of_its_track() -> Outcome 
 fn a_replay_takes_the_final_answer_of_a_call_held() -> Outcome {
     let registry = holder_registry()?;
     let mut held = Held::open(&registry, LOOP_PLACES)?;
-    let script = crate::Script::parse(&format!(
-        "{SCRIPT_HEADER}\n{{\"call\":\"holder.answer.wait\",\"args\":{{}},\"track\":0,\"tick\":0}}"
-    ))?;
     let grants = crate::Grants::interface().grant_all();
-    let mut run = crate::ScriptRun::new(script, REPLAY_RUN, grants, true);
+    let line = r#"{"call":"holder.answer.wait","args":{},"track":0,"tick":0}"#;
+    let mut run = replay_of(REPLAY_RUN, &[line], grants)?;
     let _ = run.submit_due(&registry, TickIndex(held.track.tick));
     // The boundary holds the call: its `pending`, whose answer follows, is not the result of the
     // line, which still waits.
@@ -1126,9 +1124,8 @@ fn a_replay_takes_the_final_answer_of_a_call_held() -> Outcome {
 /// Replays `line`, a wait the gate leaves on the source of the replay, which never serves it:
 /// the replay lets the wait go, its `pending` is the result of the line, and the replay ends.
 fn assert_replay_lets_go_of_its_wait(registry: &Registry, line: &str) -> Outcome {
-    let script = crate::Script::parse(&script_text(&[line]))?;
     let grants = crate::Grants::interface().grant_all();
-    let mut run = crate::ScriptRun::new(script, REPLAY_RUN, grants, true);
+    let mut run = replay_of(REPLAY_RUN, &[line], grants)?;
     let _ = run.submit_due(registry, TickIndex(0));
     assert!(run.is_done());
     assert!(!run.answers_awaited());

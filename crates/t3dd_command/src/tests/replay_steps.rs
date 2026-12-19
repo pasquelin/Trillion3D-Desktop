@@ -39,11 +39,11 @@ fn a_replay_applies_each_line_at_its_recorded_step() -> Outcome {
     let registry = registry()?;
     let runner = held_jobs(&registry);
     let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let script = format!(
-        "{SCRIPT_HEADER}\n\
-         {{\"call\":\"demo.move\",\"args\":{{\"dx\":1}},\"track\":0,\"tick\":{MOVE_AT}}}\n\
-         {{\"call\":\"demo.set\",\"args\":{{\"value\":5}},\"track\":0,\"tick\":{SET_AT}}}"
-    );
+    let move_line =
+        format!(r#"{{"call":"demo.move","args":{{"dx":1}},"track":0,"tick":{MOVE_AT}}}"#);
+    let set_line =
+        format!(r#"{{"call":"demo.set","args":{{"value":5}},"track":0,"tick":{SET_AT}}}"#);
+    let script = script_text(&[&move_line, &set_line]);
     let args = serde_json::json!({ "script": script }).to_string();
     let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
@@ -79,10 +79,9 @@ fn a_line_of_another_track_takes_the_next_step_of_its_track() -> Outcome {
     for _ in 0..MAIN_AHEAD {
         main.step(&registry);
     }
-    let script = format!(
-        "{SCRIPT_HEADER}\n\
-         {{\"call\":\"demo.move\",\"args\":{{\"dx\":1}},\"track\":1,\"tick\":{MOVE_AT}}}"
-    );
+    let move_line =
+        format!(r#"{{"call":"demo.move","args":{{"dx":1}},"track":1,"tick":{MOVE_AT}}}"#);
+    let script = script_text(&[&move_line]);
     let args = serde_json::json!({ "script": script }).to_string();
     let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");

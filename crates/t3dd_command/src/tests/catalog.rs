@@ -298,9 +298,10 @@ fn replay_twice_same_results_and_ids() -> Outcome {
 #[test]
 fn script_validate_names_absent_modules() -> Outcome {
     let registry = registry()?;
-    let text = format!(
-        "{SCRIPT_HEADER}\n{{\"call\":\"gi.run\",\"args\":{{}}}}\n{{\"call\":\"demo.set\",\"args\":{{\"value\":\"x\"}}}}\n"
-    );
+    let text = script_text(&[
+        r#"{"call":"gi.run","args":{}}"#,
+        r#"{"call":"demo.set","args":{"value":"x"}}"#,
+    ]);
     let errors = registry.validate_script(&Script::parse(&text)?);
     let codes: Vec<_> = errors
         .iter()
