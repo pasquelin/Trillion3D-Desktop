@@ -7,9 +7,6 @@ use crate::envelope::Status;
 use crate::scripts::ScriptReport;
 use t3dd_base::test_support::Outcome;
 
-/// The header of a script of test.
-const HEADER: &str = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}";
-
 /// Fixed (test): the step a game action of the script was recorded at, past the first steps.
 const MOVE_AT: u64 = 10;
 
@@ -40,7 +37,7 @@ fn a_replay_applies_each_line_at_its_recorded_step() -> Outcome {
     let runner = held_jobs(&registry);
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     let script = format!(
-        "{HEADER}\n\
+        "{SCRIPT_HEADER}\n\
          {{\"call\":\"demo.move\",\"args\":{{\"dx\":1}},\"track\":0,\"tick\":{MOVE_AT}}}\n\
          {{\"call\":\"demo.set\",\"args\":{{\"value\":5}},\"track\":0,\"tick\":{SET_AT}}}"
     );

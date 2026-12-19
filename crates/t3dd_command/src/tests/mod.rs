@@ -1155,6 +1155,9 @@ pub(crate) fn count_service_wakes(
 /// The arguments of `event.subscribe` for the topic `job.finished` alone.
 pub(crate) const FINISHED_TOPICS: &str = r#"{"topics":["job.finished"]}"#;
 
+/// The header of a script of the tests.
+pub(crate) const SCRIPT_HEADER: &str = r#"{"format":"t3dd.script.v1","seed":"00000000000000a1"}"#;
+
 /// The answer of `request`, called by `source` and answered at once.
 pub(crate) fn request_at_once(
     registry: &Registry,

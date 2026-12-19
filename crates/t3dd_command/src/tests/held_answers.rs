@@ -1087,10 +1087,9 @@ const REPLAY_RUN: u32 = 1;
 fn a_replay_takes_the_final_answer_of_a_call_held() -> Outcome {
     let registry = holder_registry()?;
     let mut held = Held::open(&registry, LOOP_PLACES)?;
-    let script = crate::Script::parse(
-        "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\
-         {\"call\":\"holder.answer.wait\",\"args\":{},\"track\":0,\"tick\":0}",
-    )?;
+    let script = crate::Script::parse(&format!(
+        "{SCRIPT_HEADER}\n{{\"call\":\"holder.answer.wait\",\"args\":{{}},\"track\":0,\"tick\":0}}"
+    ))?;
     let grants = crate::Grants::interface().grant_all();
     let mut run = crate::ScriptRun::new(script, REPLAY_RUN, grants, true);
     let _ = run.submit_due(&registry, TickIndex(held.track.tick));

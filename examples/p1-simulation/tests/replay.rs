@@ -468,7 +468,7 @@ fn pausing(drive: &Drive) -> bool {
 fn look(drive: &mut Drive, commands: &Registry) {
     while let Some(envelope) = commands.take_outbound() {
         // Another answer than the replay's is no answer of a line.
-        let _line = drive.run.collect(commands, &envelope);
+        drive.run.collect(commands, &envelope);
     }
     if drive.stop_asked {
         return;
@@ -827,9 +827,13 @@ fn a_pause_by_hand_during_a_replay_changes_nothing_of_the_world() {
 /// script plays its steps at once (from step 3 001 to 3 030).
 const MOVE_DURING_STEPS_AT: u64 = 3_010;
 
-/// Fixed (test): that game action, on a mover alive at its step (4 births a step, each living
-/// 3 600 steps).
-const MOVE_DURING_STEPS: &str = r#"{"call":"demo.move","args":{"entity":"200v1","metres_per_second":[0.0,0.0,1.5]},"track":0,"tick":3010}"#;
+/// That game action, dated at `MOVE_DURING_STEPS_AT`, on a mover alive at its step (4 births a
+/// step, each living 3 600 steps).
+fn move_during_steps() -> String {
+    format!(
+        r#"{{"call":"demo.move","args":{{"entity":"200v1","metres_per_second":[0.0,0.0,1.5]}},"track":0,"tick":{MOVE_DURING_STEPS_AT}}}"#
+    )
+}
 
 /// Fixed (test): the last step of the run with it: the line that resumes the track played, and a
 /// few steps after it.
@@ -853,7 +857,7 @@ fn with_line_after(text: &str, name: &str, line: &str) -> String {
 #[test]
 fn a_game_action_during_steps_played_at_once_lets_the_replay_go_on() {
     let _alone = ENGINES.locked();
-    let text = with_line_after(SCRIPT, STEP, MOVE_DURING_STEPS);
+    let text = with_line_after(SCRIPT, STEP, &move_during_steps());
     let last = MOVE_DURING_STEPS_LAST;
     let run = replayed_script(
         &text,
@@ -892,13 +896,9 @@ fn a_game_action_during_steps_played_at_once_lets_the_replay_go_on() {
         start.map(|start| start + MOVE_DURING_STEPS_AT),
         "the game action applied at its step"
     );
+    let resumes = lines_calling(&script, RESUME);
     assert!(
-        run.lines
-            .iter()
-            .any(|(line, _, _)| script.lines.iter().any(|each| matches!(
-                each,
-                ScriptLine::Call(call) if call.line == *line && call.name == RESUME
-            ))),
+        run.lines.iter().any(|(line, _, _)| resumes.contains(line)),
         "the line that resumes the track played"
     );
 }
