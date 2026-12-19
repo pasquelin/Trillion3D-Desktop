@@ -377,7 +377,7 @@ fn schema_document(
             schema = item;
         }
         refine(&mut schema, info.kind.scalar);
-        cap(&mut schema, caps);
+        cap(&mut schema, caps, info.kind.shape == Shape::List);
         // A derived default admits `"auto"`; the description and the annotations go on the
         // whole.
         if decl.default.is_derived() {
@@ -499,16 +499,18 @@ fn keep_texts(from: &Value, into: &mut Value) {
 }
 
 /// The caps every text and list of the registry obeys (`setting.max_text_bytes`,
-/// `setting.max_list_items`, as frozen), on every text and list of `schema` that does not
-/// say a tighter bound. What stays unsaid: the cap of a text counts bytes, `maxLength`
+/// `setting.max_list_items`, as frozen), on every text of `schema`, and on the array of a
+/// setting that is a list (`list`), that does not say a tighter bound. Only a list is capped,
+/// as the registry caps it: a vector is an array of the schema too, its length fixed by its
+/// type, never by the cap. What stays unsaid: the cap of a text counts bytes, `maxLength`
 /// counts characters, so a text of characters of several bytes may pass the schema and be
 /// refused.
-fn cap(schema: &mut Value, (text, items): (u32, u32)) {
+fn cap(schema: &mut Value, (text, items): (u32, u32), list: bool) {
     match schema {
         Value::Object(map) => {
             let bound = match map.get("type").and_then(Value::as_str) {
                 Some("string") => Some(("maxLength", text)),
-                Some("array") => Some(("maxItems", items)),
+                Some("array") if list => Some(("maxItems", items)),
                 _ => None,
             };
             if let Some((key, most)) = bound {
@@ -518,13 +520,16 @@ fn cap(schema: &mut Value, (text, items): (u32, u32)) {
                     .map_or(u64::from(most), |own| own.min(u64::from(most)));
                 map.insert(key.to_owned(), Value::from(tighter));
             }
-            for value in map.values_mut() {
-                cap(value, (text, items));
+            // The list itself is capped, never what it holds; a choice of forms (`anyOf`)
+            // keeps the list at its level.
+            for (key, value) in map.iter_mut() {
+                let level = list && matches!(key.as_str(), "anyOf" | "oneOf");
+                cap(value, (text, items), level);
             }
         }
         Value::Array(values) => {
             for value in values {
-                cap(value, (text, items));
+                cap(value, (text, items), list);
             }
         }
         _ => {}
@@ -955,18 +960,30 @@ fn pointer_escaped(name: &str) -> String {
     name.replace('~', "~0").replace('/', "~1")
 }
 
+/// Fixed (text): the abbreviations of English a full stop ends without ending a sentence;
+/// a word with a stop inside (`e.g.`, `i.e.`) is one too.
+const ABBREVIATIONS: [&str; 5] = ["etc", "vs", "cf", "approx", "resp"];
+
 /// The first sentence of a documentation: up to its first full stop followed by the end, or
-/// by spaces and a capital (an abbreviation, `e.g.`, goes on), or the whole text without one,
-/// its spaces folded.
+/// by a space and anything (a capital, a digit, code, a lowercase word) that does not follow an
+/// abbreviation (`e.g.`, `etc.`); or the whole text without one, its spaces folded.
 pub(crate) fn first_sentence(doc: &str) -> String {
     let doc = doc.trim();
     let mut end = doc.len();
     for (at, _) in doc.match_indices('.') {
         let rest = &doc[at + 1..];
-        let after = rest.trim_start();
-        let ends = rest.is_empty()
-            || (after.len() < rest.len() && after.chars().next().is_some_and(char::is_uppercase));
-        if ends {
+        let spaced = rest.starts_with(char::is_whitespace);
+        // The word the stop ends, from the last space before it.
+        let word = doc[..at]
+            .rsplit(char::is_whitespace)
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches(|c: char| !c.is_alphanumeric());
+        let abbreviation = word.contains('.')
+            || ABBREVIATIONS
+                .iter()
+                .any(|known| word.eq_ignore_ascii_case(known));
+        if rest.is_empty() || (spaced && !abbreviation) {
             end = at + 1;
             break;
         }
@@ -1259,8 +1276,50 @@ fn effect_text(value: Option<&Value>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{effect_text, takes_effect};
+    use super::{cap, effect_text, first_sentence, takes_effect};
     use crate::decl::{ReloadTarget, TakesEffect};
+    use serde_json::json;
+
+    #[test]
+    fn the_first_sentence_ends_where_a_sentence_ends() {
+        for (doc, first) in [
+            ("One. Two.", "One."),
+            ("One. `code` goes on.", "One."),
+            ("One. 3 goes on.", "One."),
+            ("One. then lowercase.", "One."),
+            (
+                "A path, e.g. Vulkan, then. More.",
+                "A path, e.g. Vulkan, then.",
+            ),
+            (
+                "Cats, dogs, etc. and more. End.",
+                "Cats, dogs, etc. and more.",
+            ),
+            ("A ratio of 1.5 here. Next.", "A ratio of 1.5 here."),
+            ("No stop at all", "No stop at all"),
+        ] {
+            assert_eq!(first_sentence(doc), first, "{doc}");
+        }
+    }
+
+    /// A cap of lists under the length of a vector leaves the vector whole: only a list is
+    /// capped, as the registry caps only a list.
+    #[test]
+    fn the_cap_of_lists_leaves_a_vector_whole() {
+        let vector =
+            json!({"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3});
+        let mut capped = vector.clone();
+        cap(&mut capped, (16, 2), false);
+        assert_eq!(capped, vector);
+        let mut list =
+            json!({"type": "array", "items": {"type": "array", "minItems": 3, "maxItems": 3}});
+        cap(&mut list, (16, 2), true);
+        assert_eq!(list["maxItems"], json!(2));
+        assert_eq!(list["items"]["maxItems"], json!(3));
+        let mut texts = json!({"type": "array", "items": {"type": "string"}});
+        cap(&mut texts, (16, 2), true);
+        assert_eq!(texts["items"]["maxLength"], json!(16));
+    }
 
     /// The manual, built from the schema, and the answers, built from the declaration, say the
     /// same words for each moment a value takes effect.
