@@ -27,8 +27,8 @@ use t3dd_frame::clock::{StepMode, TrackClock};
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorStop, ConductorWaiter, CycleReport, FrameConductor, FrameSettings,
     ImageInput, ImageReport, ImageRequest, LotChoice, LotKind, NoServices, OutputId, OutputRedraw,
-    OutputStage, ParkWaiter, ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs, TrackHook,
-    TrackLot, WakeHandle,
+    OutputStage, ParkWaiter, ServiceBundle, ServiceDemand, ServiceSource, StageLease, StageRequest,
+    TrackGraphs, TrackHook, TrackLot, WakeHandle,
 };
 use t3dd_frame::service::ServiceGraph;
 use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec, TrackState};
@@ -923,6 +923,24 @@ impl Rig {
     ) -> (Arc<ImageProbe>, OutputId) {
         let (images, stage) = self.image_stage(hz, start);
         (images, self.add_stage(name, stage))
+    }
+
+    /// Deposits on the board of the conductor a test stage under `name`, at `hz` images a second
+    /// from `start`: added when the board is next read, removed once its lease drops.
+    pub fn deposit_image_stage(&self, name: NameKey, hz: u32, start: Nanos) -> StageLease {
+        let (_, mut stage) = self.image_stage(hz, start);
+        let Some(graph) = stage.graph.take() else {
+            panic!("a test stage is made with the graph of its image");
+        };
+        let request = StageRequest {
+            name,
+            stage: Box::new(stage),
+            graph,
+        };
+        match self.conductor.output_board().add_stage(request) {
+            Ok(lease) => lease,
+            Err(request) => panic!("the request of {} came back", request.name.as_str()),
+        }
     }
 
     /// Adds the output stage `stage` under `name`, with the graph of its image, which the

@@ -998,10 +998,10 @@ pub struct FrameConductor {
     free_places: FreePlaces,
     /// Whether a stage was ever kept: until then, a track in lockstep refuses the start.
     stage_added: bool,
-    /// While `frame.clock_mode` asks lockstep with no stage held: the switch refused, and the
-    /// mode asked before lockstep, which a track born then takes. Dropped at the first stage
-    /// added, or when the mode asked leaves lockstep.
-    lockstep_refused_from: Option<ClockMode>,
+    /// The mode `frame.clock_mode` asked just before its last switch to lockstep; `None` before
+    /// any switch (a start in lockstep). A track born while lockstep is asked and no stage is
+    /// held takes it.
+    mode_before_lockstep: Option<ClockMode>,
     /// The lists `order_stages` exchanges with the order in force, kept with room for every
     /// place: the order, the ranks by place, the ranks moved.
     order_spare: Vec<u16>,
@@ -1584,7 +1584,7 @@ impl FrameConductor {
             graphs_to_release: Vec::new(),
             free_places: FreePlaces::default(),
             stage_added: false,
-            lockstep_refused_from: None,
+            mode_before_lockstep: None,
             order_spare: Vec::new(),
             rank_spare: Vec::new(),
             moved_spare: Vec::new(),
@@ -1905,10 +1905,10 @@ impl FrameConductor {
         if mode == self.settings.clock_mode {
             return;
         }
-        // The refusal belongs to the conductor: a track born before any track comes home to be
-        // refused itself takes the mode asked before lockstep.
-        self.lockstep_refused_from = (mode == ClockMode::Lockstep && self.held_stages == 0)
-            .then_some(self.settings.clock_mode);
+        if mode == ClockMode::Lockstep {
+            // What a track born while no stage is held takes (`insert_track`).
+            self.mode_before_lockstep = Some(self.settings.clock_mode);
+        }
         self.settings.clock_mode = mode;
         for entry in self.entries.iter_mut().flatten() {
             entry.mode_moved = true;
@@ -2723,10 +2723,10 @@ impl FrameConductor {
     }
 
     /// Adds a track at `place`, reserved for it, or at the first free place: its clock reads
-    /// the settings of the clock of its boundary. Born while the conductor refuses lockstep, it
-    /// takes the mode asked before lockstep, refused as the others, and takes lockstep with them
-    /// at the next stage. A start in lockstep is no refusal: it fails the cycle while no stage
-    /// was ever kept.
+    /// the settings of the clock of its boundary. Born after a switch to lockstep while no stage
+    /// is held, it takes the mode asked before lockstep, refused, and takes lockstep with the
+    /// others at the next stage. A start in lockstep is no refusal: it fails the cycle while no
+    /// stage was ever kept.
     fn insert_track(
         &mut self,
         scheduler: &Scheduler,
@@ -2738,7 +2738,11 @@ impl FrameConductor {
     ) -> Result<TrackId, FrameError> {
         let master = self.master_rate();
         let clock = boundary.clock_settings();
-        let refused_mode = self.lockstep_refused_from;
+        // The state of now decides, never a refusal noted when the switch was read: lockstep
+        // asked, no stage held, after a switch.
+        let refused_mode = self
+            .mode_before_lockstep
+            .filter(|_| self.settings.clock_mode == ClockMode::Lockstep && self.held_stages == 0);
         let mode = refused_mode.unwrap_or(self.settings.clock_mode);
         let settings = clock.clock_settings(mode, spec.rate, master);
         let raise = clock.lockstep_raise(mode, spec.rate, master);
@@ -3244,7 +3248,6 @@ impl FrameConductor {
         self.open_runs_for_a_stage(at);
         self.status.events.stages_added += 1;
         self.stage_added = true;
-        self.lockstep_refused_from = None;
         // The tracks that asked lockstep without a stage take it now, at their next cycle.
         for entry in self.entries.iter_mut().flatten() {
             if entry.lockstep_refused {
