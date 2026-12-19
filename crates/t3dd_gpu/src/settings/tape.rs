@@ -74,6 +74,10 @@ pub(crate) const KEPT_TAPES_HIGHEST: u32 = 65_536;
 pub(crate) const KEPT_SERVICE_BUDGET_US_LOWEST: u32 = 1;
 /// Setting bound (gpu.kept.service_budget_us): a second.
 pub(crate) const KEPT_SERVICE_BUDGET_US_HIGHEST: u32 = 1_000_000;
+/// Setting bound (gpu.kept.residence_retry_max_points): asked again at each service point.
+pub(crate) const RESIDENCE_RETRY_POINTS_LOWEST: u32 = 1;
+/// Setting bound (gpu.kept.residence_retry_max_points): the most service points between two tries.
+pub(crate) const RESIDENCE_RETRY_POINTS_HIGHEST: u32 = 65_536;
 /// Setting default (gpu.kept.service_budget_us): the period of one step at the rate of a new
 /// game, 120 steps a second, rounded down, taken by the rule while no set declares
 /// `frame.sim.rate_hz`: the rule reads that setting once it is declared.
@@ -333,8 +337,9 @@ fn chunks_setting_rule(view: &FactView<'_>) -> SettingValue {
 
 /// What the preparation checks of the reservoir on `facts` and the values set, before anything
 /// is made: R past the memory allowed is refused; the rule of `gpu.tape.chunks` brought under
-/// the ceiling, when it is the value in force, is said in the journal, once, with what lowered
-/// it: a chunk set by hand above its rule, or a ceiling below the reservoir of the rules.
+/// the ceiling, when the count in force is the one it gives, is said in the journal, once, with
+/// what lowered it: a chunk set by hand above its rule, or a ceiling below the reservoir of the
+/// rules. The line says what the rule gives, so it stays true of the same count set by hand.
 /// `images` is `gpu.images_in_flight_capacity`.
 ///
 /// # Errors
@@ -382,8 +387,9 @@ pub(crate) fn check_reservoir(
             warn,
             GPU_CHANNEL,
             t3dd_base::joined_text!(
+                "the rule of ",
                 GpuTapeSettings::CHUNKS_NAME,
-                " lowered from {} to {} chunks: ",
+                " gives {} chunks rather than {}: ",
                 GpuTapeSettings::CHUNK_BYTES_NAME,
                 " is set to {} by hand, above its rule ({}), and the reservoir stays under ",
                 GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME,
@@ -394,8 +400,8 @@ pub(crate) fn check_reservoir(
                 " or raise ",
                 GpuTapeSettings::RESERVOIR_MEMORY_PERMILLE_NAME
             ),
-            wanted,
             kept_to,
+            wanted,
             tape.chunk_bytes,
             chunk_rule,
             tape.reservoir_max_bytes
@@ -405,16 +411,17 @@ pub(crate) fn check_reservoir(
             warn,
             GPU_CHANNEL,
             t3dd_base::joined_text!(
+                "the rule of ",
                 GpuTapeSettings::CHUNKS_NAME,
-                " lowered from {} to {} chunks: ",
+                " gives {} chunks rather than {}: ",
                 GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME,
                 " ({} bytes) is below the reservoir of the rules ({} bytes); the worst image may be refused (",
                 codes::TAPE_FULL.as_str(),
                 "): raise ",
                 GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME
             ),
-            wanted,
             kept_to,
+            wanted,
             tape.reservoir_max_bytes,
             rule_bytes
         );
@@ -548,7 +555,7 @@ pub struct GpuEncodeSettings {
     pub min_block_words: u32,
 }
 
-/// The setting `gpu.kept.max_tapes`.
+/// The settings `gpu.kept.*`: the tapes kept and the making of their native forms.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
 #[reflect(name = "gpu.kept_settings", version = 1, default)]
 #[settings(domain = "gpu.kept", group = none)]
@@ -572,6 +579,15 @@ pub struct GpuKeptSettings {
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "read once by the device at its opening"))]
     pub service_budget_us: u32,
+
+    /// The most service points a kept form refused for want of residence waits before it is
+    /// asked again: the wait doubles at each refusal in a row, up to this.
+    #[reflect(range(RESIDENCE_RETRY_POINTS_LOWEST..=RESIDENCE_RETRY_POINTS_HIGHEST), unit = "count(points)")]
+    #[setting(default = 64, machine = none,
+              origin = "to_measure: P3, bench/scene-immobile-gpu; the passes encoded again while their form waits for residence",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "read once by the device at its opening"))]
+    pub residence_retry_max_points: u32,
 }
 
 /// `gpu.kept.service_budget_us`: half the budget of a lot of service of the main track, the
@@ -1074,6 +1090,20 @@ impl TapeOptions {
         )
     }
 
+    /// The most service points between two tries of a form refused for want of residence,
+    /// `gpu.kept.residence_retry_max_points`, checked against its range.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value set outside the range of its declaration.
+    pub fn kept_residence_retry_max_points(&self) -> Result<u32, GpuError> {
+        within(
+            GpuKeptSettings::RESIDENCE_RETRY_MAX_POINTS,
+            GpuKeptSettings::RESIDENCE_RETRY_MAX_POINTS_RANGE,
+            self.kept.residence_retry_max_points,
+        )
+    }
+
     /// The counts of the reservoirs of reserves, each checked against its range, then
     /// `gpu.pools.max_per_queue` against the starting sizes of the two reservoirs of a family,
     /// `spare` + `background`: what a realization with reservoirs reads (the preparation of the
@@ -1386,7 +1416,7 @@ mod tests {
     fn the_reservoir_rule_says_why_it_is_lowered() {
         use crate::module::tests::journal_lines_after;
 
-        let said = "gpu.tape.chunks lowered from";
+        let said = "the rule of gpu.tape.chunks gives";
         let machine = allowed_on_the_machine(16 << 30);
         let images = GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT;
         // The defaults: nothing said.
@@ -1406,7 +1436,8 @@ mod tests {
         options.tape.chunks = 512;
         let before = t3dd_journal::newest_sequence();
         assert_eq!(check_reservoir(&machine, &options, images), Ok(()));
-        let full = "gpu.tape.chunks lowered from 2051 to 512 chunks: gpu.tape.chunk_bytes";
+        let full =
+            "the rule of gpu.tape.chunks gives 512 chunks rather than 2051: gpu.tape.chunk_bytes";
         let lines = journal_lines_after(before, GPU_CHANNEL, full)
             .unwrap_or_else(|error| panic!("the journal read: {error}"));
         assert_eq!(lines, 1);
@@ -1415,7 +1446,7 @@ mod tests {
         options.tape.chunks = 2051;
         let before = t3dd_journal::newest_sequence();
         assert_eq!(check_reservoir(&machine, &options, images), Ok(()));
-        let lines = journal_lines_after(before, GPU_CHANNEL, "lowered from 2051 to 512")
+        let lines = journal_lines_after(before, GPU_CHANNEL, said)
             .unwrap_or_else(|error| panic!("the journal read: {error}"));
         assert_eq!(lines, 0);
         // The chunk of the rule, the ceiling set by hand under the reservoir of the rules: the
@@ -1427,7 +1458,7 @@ mod tests {
         assert_eq!(check_reservoir(&machine, &options, images), Ok(()));
         // Below, never "set below": the ceiling may come from its own rule, not from a hand.
         let below = format!(
-            "gpu.tape.chunks lowered from {rules} to 256 chunks: gpu.tape.reservoir_max_bytes ({} bytes) is below the reservoir of the rules",
+            "the rule of gpu.tape.chunks gives 256 chunks rather than {rules}: gpu.tape.reservoir_max_bytes ({} bytes) is below the reservoir of the rules",
             options.tape.reservoir_max_bytes
         );
         let lines = journal_lines_after(before, GPU_CHANNEL, &below)
