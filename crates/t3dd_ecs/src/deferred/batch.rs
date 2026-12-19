@@ -486,6 +486,7 @@ impl CreationBatch {
         self.local_references = false;
         self.prepared = false;
         self.absent.clear();
+        self.abandoned = None;
         Ok(forgotten)
     }
 
@@ -1045,6 +1046,10 @@ impl World {
             section.origin.clear();
             section.origin.extend(0..section.count);
         }
+        // Before the first handle is reserved: a refusal on the way leaves none without a holder.
+        if reserve_all || batch.sections.iter().any(|section| section.reserved) {
+            batch.abandoned = Some(Arc::clone(&self.cells.abandoned));
+        }
         if reserve_all {
             for section in &mut batch.sections {
                 if section.reserved {
@@ -1057,11 +1062,6 @@ impl World {
                 section.reserved = true;
             }
         }
-        batch.abandoned = batch
-            .sections
-            .iter()
-            .any(|section| section.reserved)
-            .then(|| Arc::clone(&self.cells.abandoned));
         batch.prepared = true;
         Ok(())
     }
