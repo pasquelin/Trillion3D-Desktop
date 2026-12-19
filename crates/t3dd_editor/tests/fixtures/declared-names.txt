@@ -1028,6 +1028,7 @@ setting setting.max_profile_depth
 setting setting.max_text_bytes
 setting setting.profile_limit_policy
 setting setting.queue_capacity
+setting setting.reader_kept_bytes
 setting setting.schema_directive
 setting setting.schema_path
 setting setting.search_page_size

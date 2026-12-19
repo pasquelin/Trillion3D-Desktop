@@ -517,7 +517,7 @@ fn a_reader_reused_from_value_to_value_allocates_nothing_of_its_own() {
     let mut outline = Outline::default();
     let mut branch = Branch::default();
     let dot = [E::Text("dot")];
-    let mut stacks = ReaderStacks::new();
+    let mut stacks = ReaderStacks::keeping_at_most(usize::MAX);
     // The spawn read from `events`, then each of the other values: the failures met.
     let mut read_all = |events: &[E<'static>]| {
         read_reusing(&mut spawn, events, &mut stacks, 1)
@@ -578,7 +578,7 @@ fn stacks_left_by_an_abandoned_value_serve_the_next() -> Outcome {
     // stacks starts from them emptied, and the copies those frames held to put their value
     // back are kept for the next value of their type, which then allocates nothing.
     let sphere = component_events();
-    let mut stacks = ReaderStacks::new();
+    let mut stacks = ReaderStacks::keeping_at_most(usize::MAX);
     let mut spawn = Spawn::default();
     assert_eq!(read_reusing(&mut spawn, &sphere, &mut stacks, 1), 0);
     // Abandoned while the sphere changes into a segment: the copy of the sphere is open.
@@ -634,6 +634,60 @@ fn stacks_left_by_an_abandoned_value_serve_the_next() -> Outcome {
     assert_eq!(read_reusing(&mut again, &spawn_events(), &mut stacks, 0), 0);
     assert_eq!(again, spawn_expected());
     Ok(())
+}
+
+#[test]
+fn the_memory_kept_between_two_values_is_bounded() {
+    const MOST: usize = 64 * 1024;
+    let events = component_events();
+    let mut stacks = ReaderStacks::keeping_at_most(MOST);
+    let mut spawn = Spawn::default();
+    assert_eq!(read_reusing(&mut spawn, &events, &mut stacks, 1), 0);
+    let usual = stacks.kept_bytes();
+    assert!(usual > 0 && usual <= MOST, "{usual} bytes kept");
+    // Under the limit, the next value allocates nothing and leaves as much.
+    let mut failures = 0;
+    let counted = allocations_of!(|| {
+        failures += read_reusing(&mut spawn, &events, &mut stacks, 1);
+    });
+    assert_eq!((counted, failures), (0, 0));
+    assert_eq!(stacks.kept_bytes(), usual);
+
+    // A huge value read over: the copy that would put it back holds its text, and goes as
+    // soon as the reading ends, whole or abandoned. The small memory of the others stays.
+    for ends in [true, false] {
+        let mut texts = vec!["n".repeat(4 * MOST)];
+        let mut reader = ReflectReader::reusing(
+            &mut texts,
+            UnknownFields::Refuse,
+            NameRule::Intern,
+            &mut stacks,
+        );
+        let events: &[E<'_>] = if ends {
+            &[E::ListStart, E::Text("a"), E::ListEnd]
+        } else {
+            &[E::ListStart, E::Text("a")]
+        };
+        for event in events {
+            assert!(reader.push(*event, TextSpan::NONE).is_ok());
+        }
+        if ends {
+            assert!(reader.finish().is_ok());
+        } else {
+            drop(reader);
+        }
+        let kept = stacks.kept_bytes();
+        assert!((usual..=MOST).contains(&kept), "{kept} bytes kept");
+    }
+    let counted = allocations_of!(|| {
+        failures += read_reusing(&mut spawn, &events, &mut stacks, 1);
+    });
+    assert_eq!((counted, failures), (0, 0));
+
+    // At zero, nothing stays, and a value is read all the same.
+    let mut none = ReaderStacks::keeping_at_most(0);
+    assert_eq!(read_reusing(&mut spawn, &events, &mut none, 1), 0);
+    assert_eq!(none.kept_bytes(), 0);
 }
 
 #[test]

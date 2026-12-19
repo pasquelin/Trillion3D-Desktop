@@ -198,7 +198,7 @@ pub(crate) fn parse_player_file_keeping(
         }
     }
     let lines = LineIndex::new(text);
-    let mut values = ValueReader::new(index);
+    let mut values = ValueReader::of_many(index, own);
     let document = match json::parse(text, limits.max_depth) {
         Ok(document) => document,
         Err(error) => {

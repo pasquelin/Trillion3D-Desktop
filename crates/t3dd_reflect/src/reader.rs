@@ -71,7 +71,7 @@ use crate::error::ReflectError;
 use crate::path::{resolve, resolve_for_write, write_path_names};
 use crate::pattern::TextPattern;
 use crate::provided::{BITS_32, BITS_64, ChosenVariant};
-use crate::reflect::{Reflect, copy_value, timecode_format, value_as, value_as_mut};
+use crate::reflect::{Reflect, copy_value, heap_bytes_of, timecode_format, value_as, value_as_mut};
 
 /// The form of a 64-bit integer given as a text.
 const DECIMAL_FORM: &str = "a canonical decimal integer, `-?(0|[1-9][0-9]*)`";
@@ -622,8 +622,15 @@ enum Progress {
 /// their memory kept, so that once the first values have grown them, a reading allocates
 /// nothing of its own. A reader made by `ReflectReader::new` has stacks of its own, which go
 /// with it.
-#[derive(Default)]
+///
+/// What is kept between two values is bounded: past the bytes given to `keeping_at_most`, the
+/// largest memory is given back first, at the end of the value that grew it. Within them
+/// nothing is given back, and the next value of the same types and sizes allocates nothing.
 pub struct ReaderStacks {
+    /// The most bytes kept from one value to the next.
+    most_kept_bytes: usize,
+    /// The bytes of the spare copies, theirs and their own sizes.
+    spare_bytes: usize,
     frames: Vec<Frame>,
     /// The fields seen in each open table, by words of bits.
     seen: Vec<u64>,
@@ -644,14 +651,88 @@ pub struct ReaderStacks {
 }
 
 impl ReaderStacks {
-    /// Empty stacks, which grow with the first values read.
-    pub fn new() -> Self {
-        Self::default()
+    /// Empty stacks, which grow with the first values read, and keep at most
+    /// `most_kept_bytes` from one value to the next.
+    pub fn keeping_at_most(most_kept_bytes: usize) -> Self {
+        Self {
+            most_kept_bytes,
+            spare_bytes: 0,
+            frames: Vec::new(),
+            seen: Vec::new(),
+            held_timecodes: Vec::new(),
+            held_lists: Vec::new(),
+            saved_formats: Vec::new(),
+            held_names: Vec::new(),
+            held_name_texts: String::new(),
+            spare_copies: Vec::new(),
+            further_errors: VecDeque::new(),
+            unknown_name: String::new(),
+        }
     }
 
-    /// Empties what one value left, its memory kept; the spare copies stay for the next values,
-    /// and so do the copies the frames of a value left in the middle held to put their value
-    /// back.
+    /// The bytes kept now: the rooms of the stacks, and the spare copies.
+    pub fn kept_bytes(&self) -> usize {
+        self.rooms_bytes() + self.spare_bytes
+    }
+
+    /// The bytes of the rooms of the stacks.
+    fn rooms_bytes(&self) -> usize {
+        fn room<T>(items: &Vec<T>) -> usize {
+            items.capacity() * size_of::<T>()
+        }
+        room(&self.frames)
+            + room(&self.seen)
+            + room(&self.held_timecodes)
+            + room(&self.held_lists)
+            + room(&self.saved_formats)
+            + room(&self.held_names)
+            + self.held_name_texts.capacity()
+            + self.further_errors.capacity() * size_of::<ReadError>()
+            + self.unknown_name.capacity()
+    }
+
+    /// Gives memory back until at most `most_kept_bytes` are kept, the largest first: the rooms
+    /// of the emptied stacks together, or one spare copy.
+    fn trim(&mut self) {
+        while self.kept_bytes() > self.most_kept_bytes {
+            let rooms = self.rooms_bytes();
+            let largest = self
+                .spare_copies
+                .iter()
+                .enumerate()
+                .flat_map(|(shelf, held)| {
+                    held.copies
+                        .iter()
+                        .enumerate()
+                        .map(move |(at, spare)| (spare.bytes, shelf, at))
+                })
+                .max();
+            match largest {
+                Some((bytes, shelf, at)) if bytes >= rooms => {
+                    self.spare_bytes -= bytes;
+                    self.spare_copies[shelf].copies.remove(at);
+                    if self.spare_copies[shelf].copies.is_empty() {
+                        self.spare_copies.remove(shelf);
+                    }
+                }
+                _ => {
+                    self.frames = Vec::new();
+                    self.seen = Vec::new();
+                    self.held_timecodes = Vec::new();
+                    self.held_lists = Vec::new();
+                    self.saved_formats = Vec::new();
+                    self.held_names = Vec::new();
+                    self.held_name_texts = String::new();
+                    self.further_errors = VecDeque::new();
+                    self.unknown_name = String::new();
+                }
+            }
+        }
+    }
+
+    /// Empties what one value left, its memory kept within `most_kept_bytes`; the spare copies
+    /// stay for the next values, and so do the copies the frames of a value left in the middle
+    /// held to put their value back.
     fn clear(&mut self) {
         while let Some(frame) = self.frames.pop() {
             self.discard(frame.undo);
@@ -664,6 +745,7 @@ impl ReaderStacks {
         self.held_name_texts.clear();
         self.further_errors.clear();
         self.unknown_name.clear();
+        self.trim();
     }
 
     /// A box of the type of `desc`: a spare copy of that type, or else one `make` makes.
@@ -674,11 +756,18 @@ impl ReaderStacks {
     ) -> Box<dyn Reflect> {
         // The last kept first: a copy goes back to the depth it served at, and a list
         // copied again finds the capacity it grew to.
-        self.shelf_of(desc)
+        let spare = self
+            .shelf_of(desc)
             .ok()
             .and_then(|at| self.spare_copies.get_mut(at))
-            .and_then(|shelf| shelf.copies.pop())
-            .unwrap_or_else(make)
+            .and_then(|shelf| shelf.copies.pop());
+        match spare {
+            Some(spare) => {
+                self.spare_bytes -= spare.bytes;
+                spare.copy
+            }
+            None => make(),
+        }
     }
 
     /// Drops the held lists from the `from`-th on, their copies kept for the next values.
@@ -717,15 +806,17 @@ impl ReaderStacks {
     /// a recursive type whose list holds a list of itself): bounded, and none made again
     /// from one value to the next.
     fn keep_spare(&mut self, copy: Box<dyn Reflect>) {
-        match self.shelf_of(copy.type_desc()) {
-            Ok(at) => {
-                if let Some(shelf) = self.spare_copies.get_mut(at) {
-                    shelf.copies.push(copy);
-                }
-            }
+        let key = SpareKey::of(copy.type_desc());
+        let bytes = size_of::<Spare>() + size_of_val(&*copy) + heap_bytes_of(&*copy);
+        self.spare_bytes += bytes;
+        let copy = Spare { bytes, copy };
+        match self
+            .spare_copies
+            .binary_search_by(|shelf| shelf.key.cmp(&key))
+        {
+            Ok(at) => self.spare_copies[at].copies.push(copy),
             // The first copy of its type: a shelf of its own, once.
             Err(at) => {
-                let key = SpareKey::of(copy.type_desc());
                 self.spare_copies.insert(
                     at,
                     SpareShelf {
@@ -767,17 +858,44 @@ impl SpareKey {
 /// The spare copies of one type, the last kept on top.
 struct SpareShelf {
     key: SpareKey,
-    copies: Vec<Box<dyn Reflect>>,
+    copies: Vec<Spare>,
+}
+
+/// A spare copy, and the bytes it holds in all, read when it was kept: nothing changes it
+/// before it is taken.
+struct Spare {
+    bytes: usize,
+    copy: Box<dyn Reflect>,
 }
 
 /// The stacks a reader works in: those the caller lends for many values, or else its own.
 /// Not an enum of the two: its variants would differ in size by the whole stacks, and boxing
 /// them would cost a reader made by `new` an allocation. Lent stacks leave the reader's own
 /// empty, which costs their empty headers and no allocation.
-#[derive(Default)]
 struct Stacks<'a> {
     own: ReaderStacks,
     lent: Option<&'a mut ReaderStacks>,
+}
+
+impl<'a> Stacks<'a> {
+    /// The stacks `lent`, or else stacks of the reader's own: those go with it, nothing to give
+    /// back before.
+    fn of(lent: Option<&'a mut ReaderStacks>) -> Self {
+        Self {
+            own: ReaderStacks::keeping_at_most(usize::MAX),
+            lent,
+        }
+    }
+}
+
+impl Drop for Stacks<'_> {
+    /// The reading ends, whole or abandoned: the stacks lent go back emptied, with no more
+    /// memory than they keep.
+    fn drop(&mut self) {
+        if let Some(lent) = &mut self.lent {
+            lent.clear();
+        }
+    }
 }
 
 impl core::ops::Deref for Stacks<'_> {
@@ -841,28 +959,19 @@ impl<'a> ReflectReader<'a> {
     /// A reader that fills `target`, a part of its value of departure, does with unknown
     /// fields what `unknown` says, and with names what `names` says; in stacks of its own.
     pub fn new(target: &'a mut dyn Reflect, unknown: UnknownFields<'a>, names: NameRule) -> Self {
-        Self::with_stacks(target, unknown, names, Stacks::default())
+        Self::with_stacks(target, unknown, names, Stacks::of(None))
     }
 
     /// The same reader, in the stacks `stacks`, lent for this value and kept by the caller
-    /// for the next: emptied first, their memory kept. Whatever the reading leaves in them is
-    /// emptied by the next reader they are lent to.
+    /// for the next: given back emptied when the reader goes, at its end or abandoned, their
+    /// memory kept within the bytes they keep at most.
     pub fn reusing(
         target: &'a mut dyn Reflect,
         unknown: UnknownFields<'a>,
         names: NameRule,
         stacks: &'a mut ReaderStacks,
     ) -> Self {
-        stacks.clear();
-        Self::with_stacks(
-            target,
-            unknown,
-            names,
-            Stacks {
-                own: ReaderStacks::default(),
-                lent: Some(stacks),
-            },
-        )
+        Self::with_stacks(target, unknown, names, Stacks::of(Some(stacks)))
     }
 
     fn with_stacks(
@@ -2811,7 +2920,7 @@ mod tests {
     /// order of the types and not of their keeping.
     #[test]
     fn the_shelves_stay_sorted_by_type() {
-        let mut stacks = ReaderStacks::new();
+        let mut stacks = ReaderStacks::keeping_at_most(usize::MAX);
         stacks.keep_spare(Box::new(Vec::<u16>::new()));
         stacks.keep_spare(Box::new([0u8; 2]));
         stacks.keep_spare(Box::new(Vec::<u32>::new()));
@@ -2831,7 +2940,7 @@ mod tests {
     #[test]
     fn the_stacks_keep_as_many_copies_as_were_open_at_once() {
         let desc = <[u8; 2] as Reflected>::TYPE_DESC;
-        let mut stacks = ReaderStacks::new();
+        let mut stacks = ReaderStacks::keeping_at_most(usize::MAX);
         // Two copies of one type open at once, as a recursive type opens them, then given
         // back, value after value: two made, never more, and none dropped.
         for _ in 0..3 {
