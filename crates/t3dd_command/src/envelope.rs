@@ -295,8 +295,10 @@ pub(crate) struct KeptBoxes {
     pub(crate) of: Option<crate::decl::CommandId>,
     /// The room of a key of request, empty: of any key (`REQUEST_KEY_MAX_BYTES` bytes) in a
     /// spare of a track (`Envelope::ready_key_room`), where the boundary that holds a call
-    /// writes the copy of its key (`Envelope::hand_over_into`); the key of an answer given back
-    /// comes back here (`EnvelopeReserve::keep`). Of no command: kept when the boxes are emptied.
+    /// writes the copy of its key (`Envelope::hand_over_into`), and in an envelope a source
+    /// gave back, where the gate writes the key of the next call (`Envelope::write_request_key`);
+    /// the key of an answer given back comes back here (`EnvelopeReserve::keep`). Of no command:
+    /// kept when the boxes are emptied.
     pub(crate) key: String,
 }
 
@@ -310,6 +312,12 @@ impl KeptBoxes {
             ..Self::default()
         };
     }
+}
+
+/// The bytes of the room of a key of request: any key holds there
+/// ([`crate::REQUEST_KEY_MAX_BYTES`]).
+fn key_room_bytes() -> usize {
+    usize::try_from(crate::gate::REQUEST_KEY_MAX_BYTES).unwrap_or(usize::MAX)
 }
 
 /// What a prepared command carries from its preparation to its job, then to the end applied
@@ -547,7 +555,7 @@ impl Envelope {
     /// copies the key of that call without an allocation. Off every frame; nothing when the
     /// room is there, as it is once a spare came back with it.
     fn ready_key_room(&mut self) {
-        let room = usize::try_from(crate::gate::REQUEST_KEY_MAX_BYTES).unwrap_or(usize::MAX);
+        let room = key_room_bytes();
         let boxes = self.kept.get_or_insert_with(Box::default);
         if boxes.key.capacity() < room {
             boxes.key.clear();
@@ -772,6 +780,29 @@ impl Envelope {
         *into = self.handed(request_key);
         into.kept = kept;
         into
+    }
+
+    /// Gives this envelope `key`, the key of request of its call, copied into the room of a key
+    /// of its kept boxes (`KeptBoxes::key`), which it takes: no allocation once the envelope came
+    /// back from a call with a key, the room made at the bytes of any key
+    /// (`Envelope::ready_key_room`). The give back of the envelope brings the room back
+    /// (`EnvelopeReserve::keep`). Nothing taken for a call without a key.
+    pub(crate) fn write_request_key(&mut self, key: Option<&str>) {
+        let Some(key) = key else {
+            self.request_key = None;
+            return;
+        };
+        let mut room = self
+            .kept
+            .as_deref_mut()
+            .map(|boxes| core::mem::take(&mut boxes.key))
+            .unwrap_or_default();
+        room.clear();
+        if room.capacity() < key.len() {
+            room.reserve_exact(key_room_bytes().max(key.len()));
+        }
+        room.push_str(key);
+        self.request_key = Some(room);
     }
 
     /// The copy of the key of request of this call, written into the room of a key of `boxes`

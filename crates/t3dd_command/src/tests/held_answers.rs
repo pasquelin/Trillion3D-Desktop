@@ -806,6 +806,63 @@ fn two_gates_that_top_up_at_once_let_no_spare_go() -> Outcome {
     Ok(())
 }
 
+/// A gate that tops up while the boundary takes the one spare of a track: it finds the place
+/// free, so the next call held finds a spare too; nothing made is let go, nothing is counted
+/// twice.
+#[test]
+fn a_gate_that_tops_up_within_a_take_leaves_a_spare() -> Outcome {
+    let spares = crate::boundary::SpareEnvelopes::new(core::num::NonZeroUsize::MIN);
+    let wanted = core::num::NonZeroUsize::MIN.get();
+    spares.fill(wanted, || Box::new(Envelope::spare()));
+    spares
+        .in_take
+        .set(|spares| {
+            spares.fill(core::num::NonZeroUsize::MIN.get(), || {
+                Box::new(Envelope::spare())
+            });
+        })
+        .map_err(|_| "the hook")?;
+    assert!(spares.take().is_some(), "the spare filled first");
+    assert_eq!(
+        spares.len(),
+        wanted,
+        "the spare of the gate within the take"
+    );
+    assert!(
+        spares.take().is_some(),
+        "the next take finds the spare of the gate"
+    );
+    // The gate tops up again within this take: its spare waits for the take after.
+    assert_eq!(spares.len(), wanted);
+    // Nothing counted more than the queue holds: the gates fill nothing past it.
+    spares.fill(wanted, || Box::new(Envelope::spare()));
+    assert_eq!(spares.len(), wanted);
+    Ok(())
+}
+
+/// A take while a gate counted a spare it has not pushed yet: the take finds nothing and leaves
+/// the place counted, so the gate's spare enters the queue and no gate makes one more.
+#[test]
+fn a_take_before_the_push_keeps_the_place_counted() -> Outcome {
+    let spares = crate::boundary::SpareEnvelopes::new(core::num::NonZeroUsize::MIN);
+    let wanted = core::num::NonZeroUsize::MIN.get();
+    let made = core::cell::Cell::new(0_usize);
+    let make = || {
+        made.set(made.get() + 1);
+        Box::new(Envelope::spare())
+    };
+    spares.fill(wanted, || {
+        assert!(spares.take().is_none(), "no spare in the queue yet");
+        make()
+    });
+    assert_eq!(spares.len(), wanted);
+    spares.fill(wanted, make);
+    assert_eq!(made.get(), wanted, "the place stayed counted");
+    assert!(spares.take().is_some());
+    assert!(spares.take().is_none());
+    Ok(())
+}
+
 #[test]
 fn held_places_have_their_spares_from_the_opening() -> Outcome {
     let registry = holder_registry()?;
@@ -828,19 +885,26 @@ const WARMING_ROUNDS: usize =
 /// Nothing, once warmed.
 #[test]
 fn a_source_that_gives_back_holds_without_allocating() -> Outcome {
-    holds_without_allocating(false)
+    holds_without_allocating(false, false)
+}
+
+/// The same, each call with a key of request of its own: the gate copies the key into the room
+/// of a key of the envelope the source gave back, and the give back brings that room back.
+#[test]
+fn a_source_that_gives_back_copies_its_keys_without_allocating() -> Outcome {
+    holds_without_allocating(false, true)
 }
 
 /// The same, a call that holds nothing after each call held, as a window sends a setting
 /// between two steps: the spare never costs that call its envelope.
 #[test]
 fn a_call_between_two_held_allocates_nothing() -> Outcome {
-    holds_without_allocating(true)
+    holds_without_allocating(true, false)
 }
 
 /// Calls held from a local source that gives back, each followed by a `holder.cell.set` when
-/// `mixed`: nothing allocated once warmed.
-fn holds_without_allocating(mixed: bool) -> Outcome {
+/// `mixed`, each with a key of request of its own when `keyed`: nothing allocated once warmed.
+fn holds_without_allocating(mixed: bool, keyed: bool) -> Outcome {
     let registry = holder_registry()?;
     let mut held = Held::open(&registry, LOOP_PLACES)?;
     let (mut local, _) = super::local_source::open_local(&registry)?;
@@ -848,11 +912,19 @@ fn holds_without_allocating(mixed: bool) -> Outcome {
     // Its first read says which thread reads it.
     assert!(local.next_answer(&registry).is_none());
     let args = crate::commands::NoArgs {};
-    for round in 0..WARMING_ROUNDS + HELD_ROUNDS {
+    // A key a round, made before: a key of request names one call. The source keeps none.
+    let keys: Vec<String> = (0..WARMING_ROUNDS + HELD_ROUNDS)
+        .map(|round| format!("held-call-{round}"))
+        .collect();
+    for (round, key) in keys.iter().enumerate() {
         let mut outcome: Outcome = Ok(());
         let counted = allocation_counter::measure(|| {
             outcome = (|| {
-                let ticket = local.call(&registry, CallRequest::lent("holder.answer.wait", &args));
+                let mut request = CallRequest::lent("holder.answer.wait", &args);
+                if keyed {
+                    request = request.key(key);
+                }
+                let ticket = local.call(&registry, request);
                 let crate::gate::CallTicket::Queued(invocation) = ticket else {
                     return Err("the call queued".into());
                 };
@@ -868,6 +940,10 @@ fn holds_without_allocating(mixed: bool) -> Outcome {
                     || done.invocation != invocation
                 {
                     return Err("the pending, then the end of the call".into());
+                }
+                let key = keyed.then_some(key.as_str());
+                if pending.request_key.as_deref() != key || done.request_key.as_deref() != key {
+                    return Err("both answers carry the key of the call".into());
                 }
                 local.give_back(pending);
                 local.give_back(done);

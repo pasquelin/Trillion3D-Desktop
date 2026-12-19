@@ -718,7 +718,7 @@ impl Registry {
             envelope.fail(key_out_of_bounds());
             return CallTicket::Ready(envelope);
         }
-        envelope.request_key = request.request_key.map(str::to_owned);
+        envelope.write_request_key(request.request_key);
         envelope.dry_run = request.dry_run;
         envelope.group = request.group;
         match self.check(source, &request, found, &mut envelope) {
@@ -844,7 +844,7 @@ impl Registry {
             envelope.fail(key_out_of_bounds());
             return CallTicket::Ready(envelope);
         }
-        envelope.request_key = request.request_key.map(str::to_owned);
+        envelope.write_request_key(request.request_key);
         envelope.dry_run = request.dry_run;
         envelope.group = request.group;
         match self.check_federated(source, request, &federated, &mut envelope) {
