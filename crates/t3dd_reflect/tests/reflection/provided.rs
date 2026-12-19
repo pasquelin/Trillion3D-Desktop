@@ -259,7 +259,7 @@ fn a_container_of_lists_refused_is_left_as_it_was() {
 
     let mut deep = vec![before.clone()];
     assert_eq!(deep.set_from(&vec![refused]), Err(ReflectError::NoDefault));
-    assert_eq!(deep, [before.clone()]);
+    assert_eq!(deep, [before]);
 
     // A composite inside the list: its fields before the refused one stay too.
     let track = |gain, count| Track {
