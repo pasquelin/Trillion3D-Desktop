@@ -14,12 +14,13 @@ pub mod arguments;
 pub mod error;
 pub mod facts;
 pub mod files;
+pub(crate) mod limits;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::task::Waker;
 use t3dd_settings::fact_names::{
-    CPU_LEVELS, CPU_QUOTA, DEVICE_CLASS, MEMORY_ALLOWED_BYTES, MEMORY_COPY_SATURATION_THREADS,
+    CPU_LEVELS, DEVICE_CLASS, MEMORY_ALLOWED_BYTES, MEMORY_COPY_SATURATION_THREADS,
     MEMORY_TOTAL_BYTES, USER_CONFIG_DIR,
 };
 
@@ -59,6 +60,7 @@ use self::facts::{
 use self::files::{
     FilesRead, Reader, host_storage, out_of_the_session, session_path, set_aside_player_file,
 };
+use self::limits::MemoryWatcher;
 use crate::engine_commands::codes::{CodeTable, FOUNDATION_LISTS};
 use crate::engine_commands::{FOUNDATION_SET, FoundationFacts, STOP_COMMAND, StopAsk};
 use crate::events::HostSorter;
@@ -563,7 +565,7 @@ fn read_machine(clock: &MonotonicClock, host: &HostFacts) -> Result<Machine, Eng
     let topology = reads
         .topology(line, memory.page_bytes, FIRST_SAME_LEVEL_RATIO)
         .map_err(|refused| error::scheduler(&refused))?;
-    say_limits_not_known(&memory, &topology);
+    limits::say_at_start(&memory, &topology);
     let energy = reads.energy();
     let folders = read_user_folders();
     let resolution_ns = clock_resolution(clock);
@@ -578,32 +580,6 @@ fn read_machine(clock: &MonotonicClock, host: &HostFacts) -> Result<Machine, Eng
         resolution_ns,
         reads,
     })
-}
-
-/// The limits put on the process that its reading could not know, each with why: what the engine
-/// takes in its place may be past what the system gives the process.
-fn limits_not_known<'a>(
-    memory: &MachineMemoryFacts,
-    topology: &'a CpuTopology,
-) -> impl Iterator<Item = (&'static str, &'a str)> {
-    let of_memory = match memory.how_read.allowed {
-        t3dd_alloc::FactOrigin::Fallback { reason } => Some(reason),
-        t3dd_alloc::FactOrigin::Read | t3dd_alloc::FactOrigin::Given => None,
-    };
-    let quota = t3dd_topology::TopologyFact::Quota;
-    [
-        (MEMORY_ALLOWED_BYTES, of_memory),
-        (CPU_QUOTA, topology.absent_reason(quota)),
-    ]
-    .into_iter()
-    .filter_map(|(fact, reason)| Some((fact, reason?)))
-}
-
-/// Says each limit not known, once, at the start: the host reads the machine once.
-fn say_limits_not_known(memory: &MachineMemoryFacts, topology: &CpuTopology) {
-    for (fact, reason) in limits_not_known(memory, topology) {
-        t3dd_journal::journal!(warn, "engine", "{}: {}", fact, reason);
-    }
 }
 
 impl Machine {
@@ -1143,7 +1119,7 @@ pub(crate) struct StartParts {
     pub(crate) scheduler: Arc<Scheduler>,
     pub(crate) socle: FoundationInForce,
     pub(crate) energy: EnergyFollower,
-    pub(crate) pressure: PressureWatcher,
+    pub(crate) pressure: MemoryWatcher,
     /// The values of the memory put in force at the start.
     pub(crate) memory_values: t3dd_alloc::MemorySettingsValues,
     pub(crate) next_pressure: Option<t3dd_base::Nanos>,
@@ -1482,8 +1458,9 @@ fn common_start(
         FactValue::Unsigned(bytes) => Some(*bytes),
         _ => machine.memory.total_bytes,
     };
-    let pressure = PressureWatcher::new(&memory_values, total, memory_facts.allowed_bytes)
+    let watcher = PressureWatcher::new(&memory_values, total, memory_facts.allowed_bytes)
         .map_err(|refused| error::part("the watcher of the pressure", &refused))?;
+    let pressure = MemoryWatcher::new(watcher, &machine.memory);
     let next_pressure =
         (memory_values.pressure_poll_interval_ms != PRESSURE_READING_OFF).then(|| clock.now());
     let record = commands.open_global_record();
@@ -1814,43 +1791,7 @@ fn holder_name(kind: HostKind, profile: HostProfile) -> &'static str {
 mod tests {
     use t3dd_base::{HostKind, HostProfile};
 
-    use t3dd_alloc::{FactOrigin, MachineMemoryFacts};
-    use t3dd_topology::{
-        AbsentFact, CpuTopology, LevelDescription, TopologyDescription, TopologyFact,
-    };
-
-    use super::{holder_name, project_name, say_limits_not_known};
-
-    /// A limit its reading could not know is said in the journal, once, with why; a limit known
-    /// is not.
-    #[test]
-    fn a_limit_not_known_is_said_with_its_cause() {
-        const MEMORY_CAUSE: &str = "the test proves no group for the memory";
-        const QUOTA_CAUSE: &str = "the test proves no group for the processors";
-        let mut memory = MachineMemoryFacts::given(16_384, 128, 1 << 34, 1 << 34);
-        let mut described =
-            TopologyDescription::of_levels(vec![LevelDescription::cores("one", 4)], 128, 16_384);
-        let topology = |described: &TopologyDescription| {
-            CpuTopology::from_description(described)
-                .unwrap_or_else(|refused| panic!("the machine of the test: {refused}"))
-        };
-        let before = t3dd_journal::newest_sequence();
-        let said = |cause: &str| {
-            t3dd_journal::test_support::settle();
-            t3dd_journal::test_support::count_after(before, Some("engine"), cause).0
-        };
-        say_limits_not_known(&memory, &topology(&described));
-        assert_eq!((said(MEMORY_CAUSE), said(QUOTA_CAUSE)), (0, 0));
-        memory.how_read.allowed = FactOrigin::Fallback {
-            reason: MEMORY_CAUSE,
-        };
-        described.absent.push(AbsentFact {
-            fact: TopologyFact::Quota,
-            reason: QUOTA_CAUSE,
-        });
-        say_limits_not_known(&memory, &topology(&described));
-        assert_eq!((said(MEMORY_CAUSE), said(QUOTA_CAUSE)), (1, 1));
-    }
+    use super::{holder_name, project_name};
 
     /// The name of a folder that is no text is still a name: what is no text in it is replaced
     /// by the character of replacement, never an empty name.

@@ -121,7 +121,8 @@ Under Linux, the limit, the counts and the stall shares of a control group are r
 group is proven to be that of the process: its folder lists the process, or a mount the kernel
 lists names the folder. Without proof, no limit is read: `memory.status` says why, and the journal
 says it once at the start, for the memory (`memory.allowed_bytes`) and for the processor time
-(`cpu.quota`).
+(`cpu.quota`). While the engine runs, the journal says it again only when a limit known before is
+known no more, or when its cause changes.
 
 ```
 memory.pressure.get {}

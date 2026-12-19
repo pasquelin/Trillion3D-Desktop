@@ -191,6 +191,36 @@ fn refusals_said_after(after: u64) -> usize {
         .count()
 }
 
+/// The rereadings taken say a quota known no more once, with its cause, not at the next one that
+/// does not know it either.
+#[test]
+fn a_rereading_says_the_quota_known_no_more_once() {
+    const CAUSE: &str = "the test of the rereading proves no group";
+    let mut test = host(&[TWO_LEVELS]);
+    let upkeep = &mut test.host.service_loop().upkeep;
+    let mut described = TopologyDescription::of_levels(
+        vec![LevelDescription::cores("one", 4)],
+        upkeep.topology.line_bytes(),
+        upkeep.topology.page_bytes(),
+    );
+    described.absent.push(t3dd_topology::AbsentFact {
+        fact: t3dd_topology::TopologyFact::Quota,
+        reason: CAUSE,
+    });
+    let read = CpuTopology::from_description(&described)
+        .unwrap_or_else(|refused| panic!("the machine of the test: {refused}"));
+    let before = t3dd_journal::newest_sequence();
+    for _ in 0..2 {
+        let ended = Ok((read.clone(), t3dd_topology::read_energy_state()));
+        upkeep.reread = Some(std::sync::Arc::new(std::sync::OnceLock::from(ended)));
+        upkeep.take_reread(&mut None);
+        drain_journal();
+        let (said, _) =
+            t3dd_journal::test_support::count_after(before, Some(crate::CHANNEL), CAUSE);
+        assert_eq!(said, 1);
+    }
+}
+
 /// A topology read again that a changed set of the scheduler gives, refused: the lot builds one
 /// configuration, the scheduler refuses it once, the journal says it once; the topology waits
 /// for the next pass.
