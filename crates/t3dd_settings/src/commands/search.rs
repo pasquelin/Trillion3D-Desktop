@@ -1,9 +1,10 @@
 //! What the commands that run at once read (`docs/design/reglages.md` §9, amendment 16, point
 //! 6): `setting.search` and `setting.get_schema`; and the coverage of the declarations, which
 //! `setting.coverage.check` computes at node S2 from the state of the service (amendment 19,
-//! point 48 (a)). The catalogue (`SettingsCatalog`) and the search (`SettingsSearch`) are made
-//! at the freeze, on the thread of the facade, and published with the registry of commands;
-//! read from any thread, without a lock, but for a schema drawn again after a change of a cap.
+//! point 48 (a)). Nothing live in what is frozen: the
+//! catalogue (`SettingsCatalog`) and the search (`SettingsSearch`), both made once at the
+//! freeze, on the thread of the facade, and published with the registry of commands; read
+//! without a lock from any thread.
 //!
 //! The search ranks the settings by the one ranking of the engine, that of `command.search`
 //! (`t3dd_command::SearchIndex`, BM25F over four fields): the name, the first line of the

@@ -5,12 +5,10 @@
 //! the commands write what they give through `PersistCtx::replace_files`, the one way a
 //! command writes a file.
 
-use std::borrow::Cow;
-
 use t3dd_collections::ContentHash;
 use t3dd_command::{StorageCalls, StoragePath};
 
-use crate::commands::catalog::{SchemaBytes, SettingsCatalog};
+use crate::commands::catalog::SettingsCatalog;
 use crate::file::{
     FileLimits, MigrationReport, SettingsFileError, SettingsFileFormat, migrate_player_file,
     read_settings_text, settings_file_format,
@@ -19,14 +17,15 @@ use crate::file::{
 use crate::file::{MergeConflict, merge3, migrate_settings_file};
 use crate::index::DeclIndex;
 
-/// The schema to write: where, and the schema as the catalogue drew it, whose full form is
-/// written.
+/// The schema to write: where, its bytes, its fingerprint.
 #[derive(Clone, Debug)]
 pub struct SchemaFile<'c> {
     /// The path in the project.
     pub path: StoragePath,
-    /// The schema: its bytes, its fingerprint.
-    pub schema: Cow<'c, SchemaBytes>,
+    /// The full form of the schema of the catalogue.
+    pub bytes: &'c [u8],
+    /// Its fingerprint.
+    pub fingerprint: ContentHash,
 }
 
 /// The schema of `catalog` to write at `path` in the project: the path a call names, or
@@ -35,9 +34,12 @@ pub fn schema_file<'c>(
     catalog: &'c SettingsCatalog,
     path: &str,
 ) -> Result<SchemaFile<'c>, SettingsFileError> {
+    let path = SettingsFileError::project_path(path)?;
+    let schema = catalog.schema();
     Ok(SchemaFile {
-        path: SettingsFileError::project_path(path)?,
-        schema: catalog.schema(),
+        path,
+        bytes: &schema.full,
+        fingerprint: schema.fingerprint,
     })
 }
 
@@ -49,8 +51,9 @@ pub struct FileMerge {
     /// The conflicts: name, base, ours, theirs.
     #[cfg(feature = "author-files")]
     pub conflicts: Vec<MergeConflict>,
-    /// The hash of our version as read: what the write checks it still is.
-    pub ours_content: ContentHash,
+    /// The hash of each version as read, the base, ours and theirs: what a write into one of them
+    /// checks it still is.
+    pub contents: [ContentHash; MERGE_VERSIONS],
 }
 
 /// Fixed (structure): the versions of a merge of three: the base, ours and theirs.
@@ -73,7 +76,7 @@ pub fn merge_files(
         Ok(FileMerge {
             text: merged.text,
             conflicts: merged.conflicts,
-            ours_content: ours.content,
+            contents: [base.content, ours.content, theirs.content],
         })
     }
     #[cfg(not(feature = "author-files"))]

@@ -41,9 +41,11 @@ use t3dd_base::{ErrorCode, NameKey};
 use t3dd_collections::ContentHash;
 #[cfg(feature = "author-files")]
 use t3dd_command::PersistCtx;
+use t3dd_command::persist::temporary_name;
 use t3dd_command::{
     Applied, CommandError, ControlCtx, EditCtx, FileWrite, InvocationId, JobCtx, JobState, JobStep,
-    ObserveCtx, Plan, Prepared, StorageCalls, StorageError, StoragePath, WrittenFile, WrittenFiles,
+    ObserveCtx, PersistSync, Plan, Prepared, RemovedFiles, StorageCalls, StorageError, StoragePath,
+    WrittenFiles,
 };
 
 use crate::address::{Address, UserProfileId};
@@ -746,7 +748,6 @@ fn run_work(
     }
     let work = handed_work(ctx.handed())?;
     let AuthorWork {
-        compiler,
         files,
         own,
         limits,
@@ -886,9 +887,6 @@ fn run_work(
                 && !matches!(file.change, FileChange::Reload)
                 && !file.change.removes();
         }
-        if let Some(compiler) = compiler.as_mut() {
-            compiler.compile(&mut source, own);
-        }
         changed = changed.saturating_add(t3dd_base::saturated_u32(source.changed.len()));
         prepared.push(Some(Box::new(source)));
     }
@@ -897,13 +895,12 @@ fn run_work(
     result.refused = refused;
     // The paths are the work's, copied: the work handed is borrowed no more once these are
     // made.
-    let removed: Vec<&StoragePath> = paths
+    let (removed, gone_read): (Vec<&StoragePath>, Vec<ContentHash>) = paths
         .iter()
         .zip(files.iter().zip(&reads))
-        .filter_map(|(path, (file, read))| {
-            (file.change.removes() && read.is_some()).then_some(path)
-        })
-        .collect();
+        .filter(|(_, (file, _))| file.change.removes())
+        .filter_map(|(path, (_, read))| Some((path, read.as_ref()?.content)))
+        .unzip();
     let (writes, held): (Vec<FileWrite<'_>>, Vec<Option<ContentHash>>) = paths
         .iter()
         .zip(texts.iter().zip(&reads))
@@ -916,14 +913,28 @@ fn run_work(
         })
         .unzip();
     let mut answered = Vec::new();
+    let mut written = WrittenFiles::default();
     if !writes.is_empty() {
-        let written = replace_unchanged(ctx, &writes, &held)?;
+        written = replace_unchanged(ctx, &writes, &held)?;
         answered.extend(written.files.iter().map(|file| file.path.to_text()));
     }
     if !removed.is_empty() {
         // A file removed keeps its last version in the common store of copies.
-        let gone = ctx.remove_files(&removed)?;
+        let gone = remove_unchanged(ctx, &removed, &gone_read, &written)?;
         answered.extend(gone.files.iter().map(|file| file.path.to_text()));
+    }
+    // The compiler takes the files in once they are on the disk, never before: a call refused,
+    // by a conflict or by the storage, leaves it as the registry is.
+    let AuthorWork {
+        compiler,
+        own,
+        prepared,
+        ..
+    } = handed_work(ctx.handed())?;
+    if let Some(compiler) = compiler {
+        for source in prepared.iter_mut().flatten() {
+            compiler.compile(source, own);
+        }
     }
     result.files = answered;
     Ok(JobStep::Done)
@@ -933,6 +944,8 @@ fn run_work(
 pub(crate) trait FileWriter {
     /// The files, to read.
     fn storage(&mut self) -> Result<StorageCalls<'_>, CommandError>;
+    /// The way of syncing what is written (`persist.sync`).
+    fn sync(&mut self) -> PersistSync;
     /// The files written in one batch, their former versions kept.
     fn replace(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError>;
 }
@@ -940,6 +953,10 @@ pub(crate) trait FileWriter {
 impl FileWriter for JobCtx<'_> {
     fn storage(&mut self) -> Result<StorageCalls<'_>, CommandError> {
         Ok(self.files())
+    }
+
+    fn sync(&mut self) -> PersistSync {
+        self.registry().persist_sync()
     }
 
     fn replace(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
@@ -953,6 +970,10 @@ impl FileWriter for PersistCtx<'_> {
         self.files()
     }
 
+    fn sync(&mut self) -> PersistSync {
+        self.site().registry().persist_sync()
+    }
+
     fn replace(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
         self.replace_files(files)
     }
@@ -964,9 +985,11 @@ impl FileWriter for PersistCtx<'_> {
 /// call holds.
 ///
 /// The copy a write keeps is the version it replaced: its hash says whether that was the text
-/// read. Nothing more is read when the files are only planned. What stays out of sight: a program
-/// that puts another file under the name between the keeping of the copy and the rename of the
-/// same batch; no system replaces a file on the condition of its content.
+/// read. Nothing more is read when the files are only planned. No system replaces a file on the
+/// condition of its content, so two moments, each very short, stay out of sight: a program that
+/// puts another file under the name between the keeping of the copy and the rename of the same
+/// batch, and one that does so between the reading of the file and its putting back
+/// ([`put_back`]).
 ///
 /// A file that cannot be put back leaves the others put back all the same: the answer is then the
 /// refusal of the storage, which names the copy that keeps the text of the other program.
@@ -979,99 +1002,218 @@ pub(crate) fn replace_unchanged(
     if written.dry_run {
         return Ok(written);
     }
-    let mut former = Vec::with_capacity(files.len());
-    for file in &written.files {
-        former.push(match &file.backup {
-            Some(copy) => Some(ctx.storage()?.read(copy).map_err(stored)?),
-            None => None,
-        });
-    }
-    let overtaken = files
+    let touched = touched_by_write(ctx, &written)?;
+    let overtaken = touched
         .iter()
-        .zip(former.iter().zip(read))
-        .find(|(_, (former, read))| former.as_deref().map(ContentHash::of) != **read);
-    let Some((file, _)) = overtaken else {
-        return Ok(written);
+        .zip(read)
+        .find(|(file, read)| file.former.as_deref().map(ContentHash::of) != **read);
+    match overtaken {
+        Some((file, _)) => Err(undo(ctx, &file.path, &touched)),
+        None => Ok(written),
+    }
+}
+
+/// Removes the files `paths`, each read before (`read`: the hash of its text), in the call that
+/// made the write `written`; refuses with `command.conflict` when another program wrote one of
+/// them since: the files removed and those written are put back, and nothing of the call holds.
+fn remove_unchanged(
+    ctx: &mut JobCtx<'_>,
+    paths: &[&StoragePath],
+    read: &[ContentHash],
+    written: &WrittenFiles,
+) -> Result<RemovedFiles, CommandError> {
+    let gone = ctx.remove_files(paths)?;
+    if gone.dry_run {
+        return Ok(gone);
+    }
+    let mut touched = Vec::with_capacity(gone.files.len());
+    for file in &gone.files {
+        touched.push(Touched::read(ctx, &file.path, None, file.backup.as_ref())?);
+    }
+    let overtaken = touched.iter().find(|file| {
+        let former = file.former.as_deref().map(ContentHash::of);
+        paths
+            .iter()
+            .zip(read)
+            .any(|(path, read)| **path == file.path && former != Some(*read))
+    });
+    let Some(path) = overtaken.map(|file| file.path.clone()) else {
+        return Ok(gone);
     };
+    touched.extend(touched_by_write(ctx, written)?);
+    Err(undo(ctx, &path, &touched))
+}
+
+/// Fixed (format): what begins, before the number of its copy, the batch named by the temporary
+/// of a file put back.
+const BACK: &str = "back-";
+
+/// A file a call wrote or removed: what the call left there and the version it found.
+struct Touched {
+    path: StoragePath,
+    /// The hash of the bytes the call left; none for a file it removed.
+    left: Option<ContentHash>,
+    /// The kept copy of the version found, and its bytes; none for a file that did not exist.
+    copy: Option<StoragePath>,
+    former: Option<Vec<u8>>,
+}
+
+impl Touched {
+    /// The file at `path`, the version found read in `copy`.
+    fn read(
+        ctx: &mut dyn FileWriter,
+        path: &StoragePath,
+        left: Option<ContentHash>,
+        copy: Option<&StoragePath>,
+    ) -> Result<Self, CommandError> {
+        let mut file = Self {
+            path: path.clone(),
+            left,
+            copy: copy.cloned(),
+            former: None,
+        };
+        if let Some(copy) = copy {
+            let read = ctx.storage()?.read(copy);
+            file.former = Some(read.map_err(|error| stored(file.kept_in(error)))?);
+        }
+        Ok(file)
+    }
+
+    /// Puts the file back as the call found it: its kept copy renamed onto it, the very file the
+    /// other program wrote; or removed when there was none. Only what the call left gives way: a
+    /// text the other program wrote after it, or its removal of the file, is the last word and
+    /// stays. A text that comes between this reading and the rename, a very short moment, is not
+    /// seen and gives way: no system renames on the condition of a content.
+    fn put_back(
+        &self,
+        storage: &mut StorageCalls<'_>,
+        sync: PersistSync,
+    ) -> Result<(), StorageError> {
+        let sync = sync == PersistSync::Full;
+        let now = match storage.read(&self.path) {
+            Ok(now) => Some(ContentHash::of(&now)),
+            Err(error) if error.not_found => None,
+            Err(error) => return Err(self.kept_in(error)),
+        };
+        if now != self.left {
+            return Ok(());
+        }
+        let (Some(copy), Some(former)) = (&self.copy, &self.former) else {
+            return storage.remove(&self.path);
+        };
+        match storage.rename(copy, &self.path) {
+            // The reserve lies on another disk, which no rename crosses: the bytes are written
+            // aside, then renamed, so that the file is never seen half written; the copy stays.
+            Err(error) if !error.waiting => self.put_back_aside(storage, copy, former, sync)?,
+            renamed => renamed?,
+        }
+        if sync {
+            storage.sync_folder(&self.path.folder())?;
+        }
+        Ok(())
+    }
+
+    /// Writes `former` beside the file, under its lock and the name of a temporary, which the
+    /// next write of the file removes if a cut leaves it; then renames it onto the file.
+    fn put_back_aside(
+        &self,
+        storage: &mut StorageCalls<'_>,
+        copy: &StoragePath,
+        former: &[u8],
+        sync: bool,
+    ) -> Result<(), StorageError> {
+        // Not the temporary of the batch itself, written once already in this call: the number of
+        // the copy names this one.
+        let name = temporary_name(
+            self.path.file_name(),
+            &format!("{BACK}{}", copy.file_name()),
+        );
+        let refusal = |cause: &str| StorageError {
+            path: self.path.to_text(),
+            cause: format!("{cause} {name}"),
+            not_found: false,
+            waiting: false,
+        };
+        let Some(aside) = self.path.sibling(&name) else {
+            return Err(self.kept_in(refusal("no file may be named")));
+        };
+        let put = match storage.write_holding_lock(&aside, former, sync) {
+            Ok(true) => storage.rename(&aside, &self.path),
+            Ok(false) => return Err(self.kept_in(refusal("another writer holds"))),
+            Err(error) => Err(error),
+        };
+        match put {
+            Err(error) if !error.waiting => {
+                storage.release_lock(&aside);
+                // The refusal said is that of the writing, whatever becomes of its file.
+                Err(match storage.remove(&aside) {
+                    Err(erasing) if erasing.waiting => erasing,
+                    _ => self.kept_in(error),
+                })
+            }
+            put => {
+                put?;
+                storage.release_lock(&aside);
+                Ok(())
+            }
+        }
+    }
+
+    /// `error`, which left the file as the call made it, naming the copy that keeps the text the
+    /// call replaced.
+    fn kept_in(&self, mut error: StorageError) -> StorageError {
+        if let Some(copy) = self.copy.as_ref().filter(|_| !error.waiting) {
+            error.cause = format!(
+                "{}; the text it replaced is kept in {}",
+                error.cause,
+                copy.to_text()
+            );
+        }
+        error
+    }
+}
+
+/// The files of the write `written`, the version each replaced read in its kept copy.
+fn touched_by_write(
+    ctx: &mut dyn FileWriter,
+    written: &WrittenFiles,
+) -> Result<Vec<Touched>, CommandError> {
+    let mut touched = Vec::with_capacity(written.files.len());
+    for file in &written.files {
+        touched.push(Touched::read(
+            ctx,
+            &file.path,
+            Some(file.hash),
+            file.backup.as_ref(),
+        )?);
+    }
+    Ok(touched)
+}
+
+/// Puts back every file of `touched`, another program having written the one at `overtaken`: the
+/// refusal `command.conflict`, or that of the storage when one could not be put back.
+fn undo(ctx: &mut dyn FileWriter, overtaken: &StoragePath, touched: &[Touched]) -> CommandError {
+    let sync = ctx.sync();
     let mut failed = None;
-    for (written, former) in written.files.iter().zip(&former) {
-        match put_back(&mut ctx.storage()?, written, former.as_deref()) {
+    for file in touched {
+        let put = match ctx.storage() {
+            Ok(mut storage) => file.put_back(&mut storage, sync),
+            Err(error) => return error,
+        };
+        match put {
             Ok(()) => {}
-            Err(error) if error.waiting => return Err(stored(error)),
+            Err(error) if error.waiting => return stored(error),
             Err(error) => {
                 failed.get_or_insert(error);
             }
         }
     }
-    if let Some(error) = failed {
-        return Err(stored(error));
+    match failed {
+        Some(error) => stored(error),
+        None => settings_file_error(&SettingsFileError::Conflict {
+            path: overtaken.to_text().into_boxed_str(),
+        }),
     }
-    Err(settings_file_error(&SettingsFileError::Conflict {
-        path: file.path.to_text().into_boxed_str(),
-    }))
-}
-
-/// Puts the file `written` back as its write found it: its kept copy, of the bytes `former`,
-/// renamed onto it, the very file the other program wrote; or removed when the write found none.
-/// Only the bytes of this write give way: a text the other program wrote after it, or its
-/// removal of the file, is the last word and stays.
-fn put_back(
-    storage: &mut StorageCalls<'_>,
-    written: &WrittenFile,
-    former: Option<&[u8]>,
-) -> Result<(), StorageError> {
-    match storage.read(&written.path) {
-        Ok(now) if ContentHash::of(&now) == written.hash => {}
-        Ok(_) => return Ok(()),
-        Err(error) if error.not_found => return Ok(()),
-        Err(error) => return Err(kept_in(error, written)),
-    }
-    let (Some(copy), Some(former)) = (&written.backup, former) else {
-        return storage.remove(&written.path);
-    };
-    match storage.rename(copy, &written.path) {
-        Err(error) if !error.waiting => {
-            // The reserve lies on another disk, which no rename crosses: the bytes are written
-            // aside, then renamed, so that the file is never seen half written; the copy stays.
-            let aside = format!(
-                ".{}.{}.put-back",
-                written.path.file_name(),
-                copy.file_name()
-            );
-            let Some(aside) = written.path.sibling(&aside) else {
-                return Err(error);
-            };
-            let put = match storage.write(&aside, former, true) {
-                Ok(()) => storage.rename(&aside, &written.path),
-                refused => refused,
-            };
-            match put {
-                Err(error) if !error.waiting => {
-                    // The refusal said is that of the writing, whatever becomes of its file.
-                    return Err(match storage.remove(&aside) {
-                        Err(erasing) if erasing.waiting => erasing,
-                        _ => kept_in(error, written),
-                    });
-                }
-                put => put?,
-            }
-        }
-        renamed => renamed?,
-    }
-    storage.sync_folder(&written.path.folder())
-}
-
-/// `error`, which left the file `written` as this write made it, naming the copy that keeps the
-/// text of the other program.
-fn kept_in(mut error: StorageError, written: &WrittenFile) -> StorageError {
-    if let Some(copy) = written.backup.as_ref().filter(|_| !error.waiting) {
-        error.cause = format!(
-            "{}; the text of the other program is kept in {}",
-            error.cause,
-            copy.to_text()
-        );
-    }
-    error
 }
 
 /// A refusal of the storage, as a command answers it.
@@ -1651,6 +1793,8 @@ pub fn write_author_values(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
     use t3dd_collections::ContentHash;
     use t3dd_command::persist::{PersistOptions, StorageLock, replace_files};
     use t3dd_command::settings::PersistSync;
@@ -1664,17 +1808,33 @@ mod tests {
 
     /// A storage whose reserve lies on another disk than its files, which no rename crosses,
     /// and that refuses a file written where it is read; `refused` is a name no rename reaches.
+    #[derive(Default)]
     struct TwoDisks {
         files: MemoryStorage,
         refused: Option<&'static str>,
+        /// Whether the kept copies cannot be read.
+        copies_unread: bool,
+        /// The writes and the folders synced.
+        synced: AtomicU32,
     }
 
     impl StorageBackend for TwoDisks {
         fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
+            if matches!(
+                op,
+                StorageOp::SyncFolder(_) | StorageOp::Write { sync: true, .. }
+            ) {
+                self.synced.fetch_add(1, Ordering::Relaxed);
+            }
             let refused = match &op {
+                StorageOp::Read(path)
+                    if self.copies_unread && path.relative.starts_with("copies/") =>
+                {
+                    Some(*path)
+                }
                 StorageOp::Rename { from, to }
                     if from.root != to.root
-                        || (from.file_name().ends_with(".put-back")
+                        || (from.file_name().contains(super::BACK)
                             && Some(to.file_name()) == self.refused) =>
                 {
                     Some(*to)
@@ -1719,6 +1879,7 @@ mod tests {
             bytes: &[u8],
             sync: bool,
         ) -> Result<Option<StorageLock>, StorageError> {
+            self.synced.fetch_add(u32::from(sync), Ordering::Relaxed);
             self.files.write_locked(path, bytes, sync)
         }
 
@@ -1735,6 +1896,7 @@ mod tests {
     struct Overtaken<'a> {
         storage: &'a dyn StorageBackend,
         files: &'a MemoryStorage,
+        sync: PersistSync,
         after: Option<(&'a StoragePath, &'a [u8])>,
     }
 
@@ -1743,9 +1905,13 @@ mod tests {
             Ok(StorageCalls::immediate(self.storage))
         }
 
+        fn sync(&mut self) -> PersistSync {
+            self.sync
+        }
+
         fn replace(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
             let options = PersistOptions {
-                sync: PersistSync::Full,
+                sync: self.sync,
                 backups_kept: 4,
                 keeps_copies: true,
                 cut: None,
@@ -1788,15 +1954,13 @@ mod tests {
     /// failing: the bytes were written over the file itself.
     #[test]
     fn a_text_comes_back_whole_from_a_reserve_on_another_disk() {
-        let disks = TwoDisks {
-            files: MemoryStorage::new(),
-            refused: None,
-        };
+        let disks = TwoDisks::default();
         let path = project("settings/a.toml");
         put(&disks.files, &path, b"by hand");
         let mut writer = Overtaken {
             storage: &disks,
             files: &disks.files,
+            sync: PersistSync::Full,
             after: None,
         };
         let error = refused(&mut writer, &[&path]);
@@ -1814,8 +1978,8 @@ mod tests {
     #[test]
     fn one_file_that_cannot_be_put_back_leaves_the_others_put_back() {
         let disks = TwoDisks {
-            files: MemoryStorage::new(),
             refused: Some("a.toml"),
+            ..TwoDisks::default()
         };
         let (a, b) = (project("settings/a.toml"), project("settings/b.toml"));
         put(&disks.files, &a, b"by hand");
@@ -1823,6 +1987,7 @@ mod tests {
         let mut writer = Overtaken {
             storage: &disks,
             files: &disks.files,
+            sync: PersistSync::Full,
             after: None,
         };
         let error = refused(&mut writer, &[&a, &b]);
@@ -1841,10 +2006,82 @@ mod tests {
         let mut writer = Overtaken {
             storage: &files,
             files: &files,
+            sync: PersistSync::Full,
             after: Some((&path, b"by hand again")),
         };
         let error = refused(&mut writer, &[&path]);
         assert_eq!(error.code(), t3dd_command::codes::CONFLICT, "{error:?}");
         assert_eq!(files.read(&path).ok(), Some(b"by hand again".to_vec()));
+    }
+
+    /// Putting a file back syncs what the setting `persist.sync` asks, and nothing when it asks
+    /// none. Fault seen failing: the folder and the file made aside were always synced.
+    #[test]
+    fn a_text_put_back_is_synced_as_the_setting_says() {
+        for (sync, synced) in [(PersistSync::Full, true), (PersistSync::None, false)] {
+            let disks = TwoDisks::default();
+            let path = project("settings/a.toml");
+            put(&disks.files, &path, b"by hand");
+            let mut writer = Overtaken {
+                storage: &disks,
+                files: &disks.files,
+                sync,
+                after: None,
+            };
+            let error = refused(&mut writer, &[&path]);
+            assert_eq!(error.code(), t3dd_command::codes::CONFLICT, "{error:?}");
+            assert_eq!(disks.files.read(&path).ok(), Some(b"by hand".to_vec()));
+            assert_eq!(disks.synced.load(Ordering::Relaxed) > 0, synced, "{sync:?}");
+        }
+    }
+
+    /// A copy that cannot be read is named by the answer: it keeps the text the write replaced.
+    /// Fault seen failing: the refusal of the storage alone.
+    #[test]
+    fn a_kept_copy_that_cannot_be_read_is_named() {
+        let disks = TwoDisks {
+            copies_unread: true,
+            ..TwoDisks::default()
+        };
+        let path = project("settings/a.toml");
+        put(&disks.files, &path, b"by hand");
+        let mut writer = Overtaken {
+            storage: &disks,
+            files: &disks.files,
+            sync: PersistSync::Full,
+            after: None,
+        };
+        let error = format!("{:?}", refused(&mut writer, &[&path]));
+        assert!(error.contains("the text it replaced is kept in"), "{error}");
+    }
+
+    /// What a cut leaves of a file put back goes with the next write of this file. Fault seen
+    /// failing: its name was no name of a temporary, and it stayed for ever.
+    #[test]
+    fn what_a_cut_leaves_of_a_file_put_back_goes_with_the_next_write() {
+        let disks = TwoDisks {
+            refused: Some("a.toml"),
+            ..TwoDisks::default()
+        };
+        let path = project("settings/a.toml");
+        put(&disks.files, &path, b"by hand");
+        let mut writer = Overtaken {
+            storage: &disks,
+            files: &disks.files,
+            sync: PersistSync::Full,
+            after: None,
+        };
+        // The cut: the file made aside, neither renamed nor removed.
+        disks.files.fail_removes_ending(Some("t3dd-writing"));
+        let _ = refused(&mut writer, &[&path]);
+        disks.files.fail_removes_ending(None);
+        let names = || disks.files.list(&path.folder()).unwrap_or_default();
+        assert_eq!(names().len(), 2, "{:?}", names());
+        let next = writer.replace(&[FileWrite {
+            path: &path,
+            bytes: b"next",
+        }]);
+        assert!(next.is_ok(), "{next:?}");
+        assert_eq!(names(), ["a.toml"]);
     }
 }

@@ -25,7 +25,7 @@ use crate::persist::{
     StorageWake,
 };
 use crate::registry::{NO_SLEEPER_DUE, Registry};
-use crate::settings::{LiveSettings, PERMILLE_WHOLE};
+use crate::settings::{LiveSettings, PERMILLE_WHOLE, PersistSync};
 
 /// The state of a job, as `job.status` reads it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -2407,7 +2407,7 @@ impl Registry {
         };
         control.storage.rewind();
         let mut files = StorageCalls::new(self.storage(), &mut control.storage);
-        let full_sync = self.live.persist_sync() == crate::settings::PersistSync::Full;
+        let full_sync = self.persist_sync() == PersistSync::Full;
         let durable = files.exists(point).and_then(|there| {
             if there && full_sync {
                 files.sync_folder(&point.folder()).map(|()| true)
@@ -3866,10 +3866,15 @@ impl Registry {
         Ok((decl, checkpoint.stage, state))
     }
 
+    /// The way of syncing the files a command writes (`persist.sync`), as it is in force.
+    pub fn persist_sync(&self) -> PersistSync {
+        self.live.persist_sync()
+    }
+
     /// The options of a `persist` write, from the settings.
     pub(crate) fn persist_options(&self) -> PersistOptions {
         PersistOptions {
-            sync: self.live.persist_sync(),
+            sync: self.persist_sync(),
             backups_kept: LiveSettings::get(&self.live.persist_backups_kept),
             keeps_copies: true,
             cut: None,

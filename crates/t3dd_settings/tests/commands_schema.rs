@@ -429,6 +429,28 @@ struct Caps {
     list: usize,
 }
 
+impl Caps {
+    /// Whether `value` holds a text or a list past these caps.
+    fn refuse(self, value: &Value) -> bool {
+        match value {
+            Value::String(text) => text.len() > self.text,
+            Value::Array(items) => {
+                items.len() > self.list || items.iter().any(|item| self.refuse(item))
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Whether `schema` names the setting of a cap, at any level.
+fn names_a_cap(schema: &Value) -> bool {
+    match schema {
+        Value::Object(map) => map.contains_key("x-t3dd-capped-by") || map.values().any(names_a_cap),
+        Value::Array(values) => values.iter().any(names_a_cap),
+        _ => false,
+    }
+}
+
 /// Values drawn from `schema`: inside and outside its bounds, of its kind and of others, past
 /// the caps of the registry too.
 fn samples(schema: &Value, caps: Caps, out: &mut Vec<Value>) {
@@ -519,6 +541,9 @@ fn draw(schema: &Value, caps: Caps, out: &mut Vec<Value>) {
                 .get("maxItems")
                 .and_then(Value::as_u64)
                 .and_then(|count| usize::try_from(count).ok())
+                // The most a cap can be raised to makes a list of a million items: past the cap
+                // in force is drawn below, past the most is the test of the bounds.
+                .filter(|_| schema.get("x-t3dd-capped-by").is_none())
                 .map_or(count + 1, |max| max + 1);
             for item in items.iter().take(6) {
                 out.push(Value::Array(vec![item.clone(); count]));
@@ -575,6 +600,7 @@ fn schema_matches_validation() {
         let mut compiler = registry.profile_compiler();
         let mut wrong = Vec::new();
         let mut compared = [0_usize; 3];
+        let mut capped = 0_usize;
         let mut members = 0_usize;
         for key in (0..index.len()).filter_map(|at| u32::try_from(at).ok().map(SettingKey)) {
             let Some(decl) = index.decl(key) else {
@@ -607,6 +633,13 @@ fn schema_matches_validation() {
                     };
                     compared[rank] += 1;
                     let said = validator.is_valid(&file_of(name, value, selector, place));
+                    // What the cap in force refuses and a raised cap would admit: the schema
+                    // admits it and names the cap, the registry refuses it. Nothing else differs.
+                    if said && !validated && caps.refuse(value) {
+                        assert!(names_a_cap(setting), "{name} says no cap");
+                        capped += 1;
+                        continue;
+                    }
                     if said != validated {
                         wrong.push(format!(
                             "{place:?} {name} = {}: schema {said}, validation {validated}",
@@ -617,6 +650,7 @@ fn schema_matches_validation() {
             }
         }
         assert!(members > 0);
+        assert!(capped > 0, "no value past a cap was compared");
         assert_eq!(probe, defs.contains_key("profile:probe.extra"));
         assert!(compared[0] > 100, "{compared:?} values compared");
         if probe && cfg!(feature = "author-files") {
@@ -640,7 +674,7 @@ fn shortened(value: &Value) -> String {
 }
 
 #[test]
-fn schema_is_made_once_while_the_caps_stay() {
+fn schema_builds_once() {
     let registry = registry(HostProfile::Development, true);
     let catalog = SettingsCatalog::freeze(&registry);
     let first = catalog.schema().full.as_ptr();
@@ -1070,7 +1104,8 @@ fn schema_file_writes_the_catalogue() {
     };
     assert_eq!(&*file.path.relative, default_path);
     assert_eq!(file.path.root, t3dd_command::StorageRoot::Project);
-    assert_eq!(file.schema, catalog.schema());
+    assert_eq!(file.bytes, &*catalog.schema().full);
+    assert_eq!(file.fingerprint, catalog.schema().fingerprint);
     let Ok(elsewhere) = schema_file(&catalog, "tools/settings.schema.json") else {
         panic!("a path of the project is taken");
     };
@@ -1448,8 +1483,7 @@ fn manual_names_no_document_of_work() {
         "a path in the manual:\n{page}"
     );
     // Nor does the schema, written into the project of the author.
-    let drawn = catalog.schema();
-    let full = String::from_utf8_lossy(&drawn.full);
+    let full = String::from_utf8_lossy(&catalog.schema().full);
     assert!(
         !full.contains("docs/") && !full.contains("bench/"),
         "a path in the schema"

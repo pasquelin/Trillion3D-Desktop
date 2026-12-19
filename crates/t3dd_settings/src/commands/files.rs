@@ -1109,12 +1109,12 @@ pub(crate) fn merge_run(
             path: &out,
             bytes: merged.text.as_bytes(),
         }];
-        // Merged into our own version, as a merge driver does: never over a text of another
-        // program the merge has not read.
-        let written = if out == *ours {
-            replace_unchanged(ctx, &file, &[Some(merged.ours_content)])?
-        } else {
-            ctx.replace_files(&file)?
+        // Merged into one of the three versions (ours, as a merge driver does): never over a
+        // text of another program the merge has not read.
+        let version = paths.iter().position(|path| *path == out);
+        let written = match version.and_then(|at| merged.contents.get(at)) {
+            Some(read) => replace_unchanged(ctx, &file, &[Some(*read)])?,
+            None => ctx.replace_files(&file)?,
         };
         result.written = (!written.dry_run).then(|| out.to_text());
     }
@@ -1768,10 +1768,10 @@ pub(crate) fn schema_generate(
     let file = schema_file(catalog, &place).map_err(|error| settings_file_error(&error))?;
     let written = ctx.replace_files(&[FileWrite {
         path: &file.path,
-        bytes: &file.schema.full,
+        bytes: file.bytes,
     }])?;
     result.path = file.path.to_text();
-    result.fingerprint = file.schema.fingerprint.to_string();
+    result.fingerprint = file.fingerprint.to_string();
     if written.dry_run {
         result.path.clear();
     }

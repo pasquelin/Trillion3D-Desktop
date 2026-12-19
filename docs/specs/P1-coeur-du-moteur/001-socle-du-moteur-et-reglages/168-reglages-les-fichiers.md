@@ -200,9 +200,13 @@ disque depuis sa lecture (empreinte de contenu), l'écriture est refusée par
 `command.conflict`, avec la commande qui le relit. L'empreinte de la version gardée, lue après
 l'écriture, dit si un autre programme a écrit entre-temps : son texte est alors remis en place,
 d'un bloc, pour chaque fichier de l'appel. Un texte écrit encore après reste, lui, à sa place.
-Une fusion écrite dans notre propre version (`out` égal à `ours`) suit la même règle.
-Reste hors de vue un fichier mis sous ce nom entre la copie gardée et le renommage : aucun
-système ne remplace un fichier à condition de son contenu. Le fichier du joueur est réécrit en entier
+Un texte que l'on ne peut pas remettre est nommé par la réponse, avec sa copie gardée.
+Un fichier que l'appel retire suit la même règle, avec les fichiers écrits par le même appel.
+Une fusion écrite dans une de ses trois versions (`out` égal à `base`, `ours` ou `theirs`) aussi.
+Un texte refusé n'entre jamais dans le registre, même par l'édition d'un autre fichier.
+Deux moments très courts restent hors de vue. Le premier va de la copie gardée au renommage.
+Le second va de la relecture du fichier à sa remise en place. Aucun système ne remplace un
+fichier à condition de son contenu. Le fichier du joueur est réécrit en entier
 par notre écrivain JSON (ci-dessus), avec la même copie de la version précédente et le même
 contrôle d'empreinte. **Renvoi du 2026-12-01** (écrit par l'architecte, validé par DEC-233 après sa conformité) : le contrôle d'empreinte manque au travail de `setting.user.save` ; le lot `reglages-ecriture-admin` le code ; une entrée marquée `admin` qu'une relecture a refusée y est écrite telle que le fichier la tient, jamais depuis la mémoire (amendement 24 points 5 et 7).
 
@@ -348,9 +352,7 @@ chaud, tombe avec DEC-130.
 
 `setting.get_schema` rend un document **JSON Schema 2020-12** de tous les réglages présents,
 **construit une fois** au gel du registre, mis en cache avec son empreinte (comme le
-catalogue des commandes). Il suit les plafonds en vigueur : un changement de
-`setting.max_text_bytes` ou de `setting.max_list_items` le reconstruit à la demande
-suivante, et son empreinte change ; sans changement, rien n'est reconstruit. Il contient :
+catalogue des commandes) :
 
 - par réglage : le schéma de son type, écrit par le rédacteur de schémas unique de
   `commandes.md` (§3.3.1) à partir des descripteurs de la réflexion et des attributs
@@ -385,9 +387,15 @@ et chaque position de fichier citée sont marquées `untrusted` par le rédacteu
 `export_marks_file_texts_untrusted` (L4).
 
 Une borne qui est un fait (`fact_limit`, §3.3) n'entre pas dans `minimum` et `maximum`,
-qui restent la plage déclarée : le schéma ne dépend pas de la machine ;
+qui restent la plage déclarée : le schéma est figé et vaut pour toutes les machines ;
 l'annotation `x-t3dd-fact-limit` nomme le fait, et `setting.describe` dit la limite de
 cette machine (amendement 20 point 13).
+
+Les deux plafonds du registre (`setting.max_text_bytes`, `setting.max_list_items`) suivent la
+même règle, car leur valeur change après le gel. `maxLength` et `maxItems` portent la plus haute
+valeur que le plafond peut prendre, lue dans sa déclaration, ou la borne du réglage si elle est
+plus étroite. L'annotation `x-t3dd-capped-by` nomme le réglage du plafond. Le registre refuse ce
+qui dépasse le plafond en vigueur, et son refus nomme ce plafond et ce réglage.
 
 ### 3.15 Aucune valeur de comportement en dur
 

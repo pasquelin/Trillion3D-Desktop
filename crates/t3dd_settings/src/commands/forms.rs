@@ -61,7 +61,7 @@ pub(crate) const TRACK_MAX: u32 = u16::MAX as u32;
 pub struct NamesArgs {
     /// The settings, by name, each with its address when it has one (`name@world`).
     pub names: Vec<String>,
-    /// Every setting whose name starts with this text.
+    /// Every setting whose name starts with this text; a final full stop keeps to one domain.
     #[reflect(length(1..=SETTING_NAME_CHARS))]
     pub prefix: Option<String>,
     /// Every setting.
@@ -83,7 +83,8 @@ pub struct NameArgs {
 #[reflect(name = "setting.list_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ListArgs {
-    /// Only the settings whose name starts with this text.
+    /// Only the settings whose name starts with this text; a final full stop keeps to one
+    /// domain.
     #[reflect(length(1..=SETTING_NAME_CHARS))]
     pub prefix: Option<String>,
     /// Only the settings of this module.
@@ -340,7 +341,7 @@ pub struct SchemaResult {
 pub struct GetArgs {
     /// The settings, each with its address when it has one (`name@world`).
     pub names: Vec<String>,
-    /// Every setting whose name starts with this text.
+    /// Every setting whose name starts with this text; a final full stop keeps to one domain.
     #[reflect(length(1..=SETTING_NAME_CHARS))]
     pub prefix: Option<String>,
     /// A preview on another device: these facts in place of the machine's, resolved in a job
@@ -759,7 +760,8 @@ impl SaveTarget {
 pub struct SaveArgs {
     /// The settings of the session to save.
     pub names: Vec<String>,
-    /// Every setting of the session whose name starts with this text.
+    /// Every setting of the session whose name starts with this text; a final full stop keeps
+    /// to one domain.
     #[reflect(length(1..=SETTING_NAME_CHARS))]
     pub prefix: Option<String>,
     /// Every setting of the session.
@@ -1448,7 +1450,8 @@ pub struct DiffArgs {
 pub struct MachineCheckArgs {
     /// The synthetic machines, by name; every one when empty.
     pub machines: Vec<String>,
-    /// Only the settings whose name starts with this text.
+    /// Only the settings whose name starts with this text; a final full stop keeps to one
+    /// domain.
     #[reflect(length(1..=SETTING_NAME_CHARS))]
     pub prefix: Option<String>,
 }

@@ -834,12 +834,13 @@ fn file_work_migrates_and_merges_on_the_storage() {
         assert!(merged.conflicts.is_empty());
         assert!(merged.text.contains("\"demo.count\" = 6"));
         assert!(merged.text.contains("\"demo.ratio\" = 0.75"));
-        assert_eq!(
-            merged.ours_content,
-            t3dd_collections::ContentHash::of(
-                format!("{head}\"demo.count\" = 6\n\"demo.ratio\" = 0.5\n").as_bytes()
-            )
-        );
+        // The hash of each version, as it was read.
+        for (content, path) in merged.contents.iter().zip([&base, &ours, &theirs]) {
+            let Ok(text) = storage.read(path) else {
+                panic!("the version is read: {path:?}");
+            };
+            assert_eq!(*content, t3dd_collections::ContentHash::of(&text));
+        }
         let toml = project_path("settings/old.toml");
         put_text(&storage, &toml, "[values]\n\"demo.amount\" = 2\n");
         let Ok(migrated) = migrate_file(&mut calls, &toml, registry.decl_index(), &limits) else {

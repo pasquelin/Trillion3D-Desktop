@@ -3,6 +3,7 @@
 //! project that leaves a newer value of the session, the profiles and platforms checked before
 //! anything is written, a file read again unchanged that swaps nothing.
 
+use serde_json::json;
 use t3dd_base::test_support::Outcome;
 use t3dd_command::{Envelope, Status, StoragePath, StorageRoot};
 use t3dd_settings::codes;
@@ -1417,63 +1418,204 @@ fn schema_read(host: &mut Host) -> Outcome<(String, serde_json::Value)> {
     ))
 }
 
-/// The schema follows the caps in force: a cap changed is said by the next reading of the
-/// schema, under another fingerprint, and by the description of each setting; it is drawn again
-/// once, and not at all while the caps stay. Back at its first caps, it is the first schema.
-/// Fault seen failing: the caps not given to the catalogue, the schema kept those of the freeze.
+/// The schema holds no live value: it admits every text the cap can be raised to, and names the
+/// setting of the cap; the registry refuses what is past the cap in force, and says it. A cap
+/// raised makes no schema again: the value it now admits was valid already. Fault seen failing:
+/// the schema bounded by the cap of the freeze refused a value the registry admits.
 #[test]
-fn the_schema_follows_the_caps_in_force() -> Outcome {
+fn the_schema_admits_what_a_raised_cap_admits() -> Outcome {
     use t3dd_settings::RegistrySettings;
     use t3dd_settings::commands::SettingsCatalog;
 
-    let mut host = Host::new(Start::default());
-    let builds = |host: &Host| {
-        t3dd_command::published::<SettingsCatalog>(&host.commands)
-            .map(SettingsCatalog::schema_builds)
-    };
-    let (first, before) = schema_read(&mut host)?;
-    // Another setting changed moves nothing.
-    project_set(&mut host, "calls.count", "5");
-    assert_eq!(schema_read(&mut host)?, (first.clone(), before.clone()));
-    assert_eq!(builds(&host), Some(1));
-    let title = |schema: &serde_json::Value| schema["$defs"]["calls.title"].to_string();
-    assert!(
-        !title(&before).contains(r#""maxLength":17"#),
-        "{}",
-        title(&before)
+    let mut host = project_host(
+        "format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.max_text_bytes\" = 16\n",
     );
-    let longest = RegistrySettings::MAX_TEXT_BYTES_NAME;
-    project_set(&mut host, longest, "17");
-    assert_eq!(builds(&host), Some(1), "nothing is drawn before a reading");
-    let (second, after) = schema_read(&mut host)?;
-    assert_ne!(first, second);
+    let (first, schema) = schema_read(&mut host)?;
+    let validator = jsonschema::validator_for(&schema)?;
+    let long = "a title longer than sixteen bytes";
+    let file = json!({"format": "t3dd.settings.v1", "values": {"calls.title": long}});
+    assert!(validator.is_valid(&file));
+    let definition = &schema["$defs"]["calls.title"];
+    let cap = RegistrySettings::MAX_TEXT_BYTES_NAME;
+    assert_eq!(definition["x-t3dd-capped-by"], cap, "{definition}");
+    // Past the cap in force: refused by the registry, which names the cap and its setting.
+    let set = json!({"name": "calls.title", "value": long}).to_string();
+    let refused = host.run(SetCommand::NAME, &set);
+    let error = refused.error.as_ref().ok_or("a refusal")?;
+    assert_eq!(error.code(), codes::TEXT_TOO_LONG, "{error:?}");
+    let said = format!("{error:?}");
     assert!(
-        title(&after).contains(r#""maxLength":17"#),
-        "{}",
-        title(&after)
+        said.contains("past 16 bytes") && said.contains(cap),
+        "{said}"
     );
+    // The cap raised: the same value is admitted, the schema is the same, made once.
+    project_set(&mut host, cap, "4096");
+    let admitted = host.run(SetCommand::NAME, &set);
+    assert_eq!(admitted.status, Status::Done, "{admitted:?}");
+    assert_eq!(schema_read(&mut host)?, (first, schema.clone()));
+    let builds = t3dd_command::published::<SettingsCatalog>(&host.commands)
+        .map(SettingsCatalog::schema_builds);
+    assert_eq!(builds, Some(1));
     // The description of a setting says its schema as the whole does.
-    for name in ["calls.title", "calls.quality", longest] {
+    for name in ["calls.title", "calls.quality", cap] {
         let described = host.run("setting.describe", &format!(r#"{{"name":"{name}"}}"#));
         let described = described
             .result_as::<t3dd_settings::commands::forms::Description>()
             .ok_or("the description")?;
         let described: serde_json::Value = serde_json::from_str(&described.schema)?;
-        assert_eq!(described, after["$defs"][name], "{name}");
+        assert_eq!(described, schema["$defs"][name], "{name}");
     }
-    assert_eq!(schema_read(&mut host)?.0, second);
-    assert_eq!(builds(&host), Some(2), "one drawing for one change");
-    // The drawing holds what a freeze under these caps makes.
-    let frozen = SettingsCatalog::freeze(host.lent.0.registry());
-    let fresh = frozen.schema();
-    let full = serde_json::from_slice::<serde_json::Value>(&fresh.full)?;
-    assert_eq!((fresh.fingerprint.to_string(), full), (second, after));
-    let cleared = host.run(
-        ProjectClearCommand::NAME,
-        &format!(r#"{{"names":["{longest}"]}}"#),
-    );
-    assert_eq!(cleared.status, Status::Done, "{cleared:?}");
-    assert_eq!(schema_read(&mut host)?, (first, before));
-    assert_eq!(builds(&host), Some(2));
     Ok(())
+}
+
+/// What an edit of the profile `high` of the project does, refused, and what an edit of another
+/// file of the shape brings in after it.
+fn refused_then_another(refuse: impl FnOnce(&mut Host) -> t3dd_command::Envelope) -> Outcome {
+    let mut host = shaped();
+    let chosen = host.run(SetCommand::NAME, r#"{"name":"calls.tier","value":"high"}"#);
+    assert_eq!(chosen.status, Status::Done, "{chosen:?}");
+    let before = value(&mut host, "calls.quality")?;
+    let refused = refuse(&mut host);
+    assert_ne!(refused.status, Status::Done, "{refused:?}");
+    assert_eq!(value(&mut host, "calls.quality")?, before);
+    // A limit is of the shape of the files: its edit compiles the profiles of every file again.
+    let other = host.run(
+        PlatformSetCommand::NAME,
+        r#"{"platform":"small","name":"calls.count","limit":{"max":"9"}}"#,
+    );
+    assert_eq!(other.status, Status::Done, "{other:?}");
+    assert_eq!(
+        value(&mut host, "calls.quality")?,
+        before,
+        "a text refused came in"
+    );
+    Ok(())
+}
+
+/// The edit refused by [`refused_then_another`].
+const QUALITY_EDIT: &str =
+    r#"{"selector":"calls.tier","profile":"high","values":[{"name":"calls.quality","value":"2"}]}"#;
+
+/// A text refused by a conflict never comes in by the edit of another file. Fault seen failing:
+/// the compiler of the profiles had taken the text in before it was written, and the next edit
+/// of a file brought its values into the registry.
+#[test]
+fn a_text_refused_by_a_conflict_never_comes_in_with_another_file() -> Outcome {
+    let path = project_path(PROJECT_FILE);
+    let mut conflicts = 0;
+    for rounds in 0.. {
+        // The last moment a text written by hand is seen: the copy not kept yet.
+        let mut probe = shaped();
+        let copies = probe.kept_copies();
+        let answer = overtaken(&mut probe, rounds, &path)?;
+        if probe.kept_copies() > copies && answer.is_none() {
+            break;
+        }
+        if answer.is_some_and(|answer| answer.status != Status::Done) {
+            conflicts += 1;
+            refused_then_another(|host| match overtaken(host, rounds, &path) {
+                Ok(Some(answer)) => answer,
+                other => panic!("the same moment, the same answer: {other:?}"),
+            })?;
+        }
+    }
+    assert!(conflicts > 0);
+    Ok(())
+}
+
+/// Edits the profile `high`, `path` being written by another program after `rounds` rounds of the
+/// storage; none when the copy of the write was kept before.
+fn overtaken(
+    host: &mut Host,
+    rounds: usize,
+    path: &t3dd_command::StoragePath,
+) -> Outcome<Option<t3dd_command::Envelope>> {
+    let copies = host.kept_copies();
+    host.storage.answer_later(true);
+    let t3dd_command::CallTicket::Queued(invocation) =
+        host.call(ProfileSetCommand::NAME, QUALITY_EDIT)
+    else {
+        return Err("a write of a file is never answered at once".into());
+    };
+    for _ in 0..rounds {
+        host.lot();
+        host.storage.release();
+        host.commands.service_storage();
+        host.run_jobs();
+    }
+    let seen = host.kept_copies() == copies;
+    if seen {
+        host.put(path, &format!("{SHAPED}# by hand\n"));
+    }
+    host.settle();
+    host.storage.answer_later(false);
+    let answer = host.answer(invocation);
+    Ok(seen.then_some(answer))
+}
+
+/// The same with a disk that fails: the text refused never comes in later.
+#[test]
+fn a_text_the_disk_refused_never_comes_in_with_another_file() -> Outcome {
+    refused_then_another(|host| {
+        let path = project_path(PROJECT_FILE);
+        host.storage.fail_writes_after(1);
+        // The one write left: a file of no interest.
+        host.put(&project_path("settings/notes.txt"), "notes");
+        let answer = host.run(ProfileSetCommand::NAME, QUALITY_EDIT);
+        host.storage.fail_writes_after(0);
+        assert_eq!(host.file(&path).as_deref(), Some(SHAPED));
+        answer
+    })
+}
+
+/// Another program writes the file of a platform while it is removed: its text stays, with the
+/// order that lists the platform, under `command.conflict`; or it was read, and goes with its
+/// copy kept. Fault seen failing: the text was removed, and the answer was `Done`.
+#[test]
+fn a_platform_file_written_meanwhile_is_not_removed() {
+    let path = project_path(crate::host::settings_file!(platform "small"));
+    let by_hand = format!("{SMALL}# by hand\n");
+    let mut refused = 0;
+    for rounds in 0.. {
+        let mut host = shaped();
+        let project = host.file(&project_path(PROJECT_FILE));
+        let copies = host.kept_copies();
+        host.storage.answer_later(true);
+        let t3dd_command::CallTicket::Queued(invocation) = host.call(
+            t3dd_settings::commands::commands::PlatformRemoveCommand::NAME,
+            r#"{"platform":"small"}"#,
+        ) else {
+            panic!("a removal of a file is never answered at once");
+        };
+        for _ in 0..rounds {
+            host.lot();
+            host.storage.release();
+            host.commands.service_storage();
+            host.run_jobs();
+        }
+        // The copy of the file of the project, then that of the platform.
+        if host.kept_copies() > copies + 1 {
+            break;
+        }
+        host.put(&path, &by_hand);
+        host.settle();
+        let answer = host.answer(invocation);
+        if answer.status == Status::Done {
+            assert_eq!(host.file(&path), None, "{rounds}");
+            continue;
+        }
+        refused += 1;
+        assert_eq!(
+            answer.error.as_ref().map(|error| error.code()),
+            Some(t3dd_command::codes::CONFLICT),
+            "{rounds}: {answer:?}"
+        );
+        assert_eq!(
+            host.file(&path).as_deref(),
+            Some(by_hand.as_str()),
+            "{rounds}"
+        );
+        assert_eq!(host.file(&project_path(PROJECT_FILE)), project, "{rounds}");
+    }
+    assert!(refused > 0);
 }

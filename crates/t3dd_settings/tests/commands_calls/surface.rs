@@ -1102,3 +1102,27 @@ fn a_clear_by_a_prefix_reads_back_the_world_that_held_the_entry() -> Outcome {
     assert!(!places[0].1.is_empty(), "{places:?}");
     Ok(())
 }
+
+/// A prefix is every name that begins with the text, not a domain: `ridge` reaches `ridgeline`
+/// too, and a final full stop keeps to the one domain.
+#[test]
+fn a_prefix_is_a_text_and_a_final_full_stop_keeps_to_one_domain() -> Outcome {
+    for (prefix, line) in [("ridge", "3"), ("ridge.", "9")] {
+        let mut host = Host::new(Start {
+            ridgeline: true,
+            ..Start::default()
+        });
+        for (name, value) in [("ridge.cap", "20"), ("ridgeline.length", "9")] {
+            let set = host.run(
+                SetCommand::NAME,
+                &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+            );
+            assert_eq!(set.status, Status::Done, "{set:?}");
+        }
+        let cleared = host.run(ClearCommand::NAME, &format!(r#"{{"prefix":"{prefix}"}}"#));
+        assert_eq!(cleared.status, Status::Done, "{cleared:?}");
+        assert_eq!(value(&mut host, "ridge.cap")?, "16", "{prefix}");
+        assert_eq!(value(&mut host, "ridgeline.length")?, line, "{prefix}");
+    }
+    Ok(())
+}

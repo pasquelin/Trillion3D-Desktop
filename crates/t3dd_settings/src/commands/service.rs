@@ -13,11 +13,10 @@ use t3dd_reflect::value_as;
 
 use t3dd_command::{
     CallRequest, CallSource, CallTicket, EventPayload, InvocationId, Registry, SourceId, Status,
-    TopicId, published,
+    TopicId,
 };
 
 use crate::address::{Address, TrackName, UserProfileId, split_address};
-use crate::commands::catalog::{Caps, SettingsCatalog};
 use crate::commands::declared::FileSettings;
 use crate::commands::topics::{
     CONTENT_HEAD_BYTES, EventTarget, FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingState,
@@ -221,8 +220,6 @@ pub struct SettingsService {
     /// The last world, output or profile an event named, with its word: a name is hashed
     /// once for a run of events about it.
     last_place: Option<(PublishTarget, u64)>,
-    /// The caps the published catalogue was last given ([`Self::give_caps`]); none before.
-    caps_given: Option<Caps>,
     /// The sets the last pass changed, as S3 took them: the output of the pass is emptied.
     changed_sets: Vec<usize>,
     /// The events of the pass besides `setting.changed`, emitted with it at its close.
@@ -257,7 +254,6 @@ impl SettingsService {
             reloads: ReloadWaits::new(),
             common_reloads: ReloadWaits::new(),
             last_place: None,
-            caps_given: None,
             changed_sets: Vec::new(),
             events: Vec::new(),
             topics: None,
@@ -457,18 +453,6 @@ impl SettingsService {
         outcome
     }
 
-    /// Gives the published catalogue the caps in force when they are not those it was last given:
-    /// its schema follows them. Two numbers compared when nothing changed.
-    fn give_caps(&mut self, commands: &Registry) {
-        let caps = Caps::of(self.registry.registry_settings());
-        if self.caps_given != Some(caps)
-            && let Some(catalog) = published::<SettingsCatalog>(commands)
-        {
-            catalog.follow(caps);
-            self.caps_given = Some(caps);
-        }
-    }
-
     /// The end of node S2: the one version of the pass, if anything changed, which the code of
     /// the service batch deposits in the dated queue of each track; `setting.changed` and the
     /// other events of the pass go to their subscribers. `None` when no pass is open; the
@@ -481,8 +465,6 @@ impl SettingsService {
         } else {
             None
         };
-        // Before the events: who hears that a cap changed reads a schema that says it.
-        self.give_caps(commands);
         self.take_posed();
         self.take_waits();
         if was_open && let Some(topic) = self.listened.changed {
