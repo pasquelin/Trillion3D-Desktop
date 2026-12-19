@@ -475,7 +475,7 @@ impl Flush<'_> {
     pub(crate) fn trailer(&mut self) -> Result<(), SceneError> {
         for child in self.values.children(ROOT) {
             let key = self.values.key(child);
-            if key == "merge_conflict" {
+            if key == crate::format::syntax::FILE_END_TABLE {
                 self.out.begin_trailer();
                 self.other_tables(child, key)?;
             }

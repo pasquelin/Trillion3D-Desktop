@@ -9,7 +9,7 @@
 use std::borrow::Cow;
 
 use t3dd_base::{STABLE_ID_TEXT_BYTES, StableId};
-use t3dd_collections::FastMap;
+use t3dd_collections::{FastMap, FastSet};
 
 use crate::document::read::RECORD_KEYS;
 use crate::document::splice::splice_unknown;
@@ -24,7 +24,8 @@ use crate::document::values::{Level, ValueReader};
 use crate::format::syntax::tree::Table;
 use crate::format::syntax::value::to_u32;
 use crate::format::syntax::{
-    OBJECT_LINE_TEXT, SourceTree, TableKind, TreeWriter, leaves_text_open, opens_object, shard_of,
+    OBJECT_LINE_TEXT, SourceTree, TableKind, TreeWriter, first_content, leaves_text_open,
+    opens_object, opens_object_by_hand, shard_of,
 };
 use crate::format::{ComponentWriter, SceneError, WriteReport};
 use crate::save::shard_count_of;
@@ -140,14 +141,20 @@ impl PartialEq for OutsideWritten<'_> {
 
 /// The text of the block `loose` of `document`, written anywhere but first in its shard file:
 /// what opens no object — the text a shard file held before its first one — would be read there
-/// as a part of what is above it, so that the line of an object opens it.
+/// as a part of what is above it, so that the line of an object opens it. The line a person wrote
+/// otherwise, which the cut does not see, is written as the others.
 fn text_among_objects<'d>(document: &'d Document, loose: &LooseBlock) -> Cow<'d, str> {
     let text = document.text(loose.block.text);
     if opens_object(text) {
-        Cow::Borrowed(text)
-    } else {
-        Cow::Owned(format!("{OBJECT_LINE_TEXT}\n{text}"))
+        return Cow::Borrowed(text);
     }
+    if opens_object_by_hand(text)
+        && let Some((above, line)) = first_content(text).and_then(|at| text.split_at_checked(at))
+        && let Some((_, after)) = line.split_once("]]")
+    {
+        return Cow::Owned(format!("{above}{OBJECT_LINE_TEXT}{after}"));
+    }
+    Cow::Owned(format!("{OBJECT_LINE_TEXT}\n{text}"))
 }
 
 impl Document {
@@ -176,8 +183,10 @@ impl Document {
             }
         }
         let held = |shard| shards.is_some_and(|shards| shards.holds(shard));
-        for comment in self.tail.iter().filter(|comment| !held(comment.shard)) {
-            written.end.push_str(self.text(comment.text));
+        let of_objects = self.tail.iter().filter(|comment| !held(comment.shard));
+        let of_objects = of_objects.map(|comment| self.text(comment.text));
+        for comment in self.head.tail_comments().chain(of_objects) {
+            written.end.push_str(comment);
             written.end.push('\n');
         }
         // The objects written last: what follows no object comes after them, but in the file of
@@ -195,6 +204,9 @@ impl Document {
             match self.place_of(loose, shards) {
                 LoosePlace::StartOfShard | LoosePlace::EndOfShard => {}
                 LoosePlace::EndOfFile => {
+                    if !written.end.is_empty() {
+                        written.end.push('\n');
+                    }
                     written.end.push_str(&text_among_objects(self, loose));
                     written.end.push('\n');
                 }
@@ -278,13 +290,16 @@ impl Document {
                 last = comment.shard;
             }
         }
+        let mut first = FastSet::default();
         for loose in &self.loose {
             if dirty.get(loose.shard as usize) != Some(&true)
                 || self.place_of(loose, Some(shards)) != place
             {
                 continue;
             }
-            if start {
+            // The first text of the file is as it was read; one under another opens an object, or
+            // the one above would take it.
+            if start && first.insert(loose.shard) {
                 add(loose.shard, self.text(loose.block.text), true);
             } else {
                 add(loose.shard, &text_among_objects(self, loose), true);
@@ -432,6 +447,10 @@ impl DocumentWriter {
         if self.ends_file {
             for loose in &document.loose {
                 if document.place_of(loose, shards) == LoosePlace::EndOfFile {
+                    // A blank line parts it from the text above, whose comments it would take.
+                    if first < to_u32(out.comments.len()) {
+                        out.store_comment("");
+                    }
                     out.store_comment(&text_among_objects(document, loose));
                 }
             }

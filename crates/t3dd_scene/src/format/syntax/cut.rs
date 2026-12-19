@@ -241,6 +241,51 @@ pub(crate) fn last_block_start(text: &str) -> usize {
     last
 }
 
+/// The path of the tables that end a file.
+#[cfg(feature = "engine")]
+pub(crate) const FILE_END_TABLE: &str = "merge_conflict";
+
+/// The lines of `text`, a block, that open a table that ends a file, outside its texts of several
+/// lines: where the comments above each start, then the line.
+#[cfg(feature = "engine")]
+pub(crate) fn file_end_lines(text: &str) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut texts = Texts::new(bytes, 0);
+    let mut lines = Vec::new();
+    for found in memmem::find_iter(bytes, FILE_END_TABLE) {
+        let line =
+            memchr::memrchr(b'\n', bytes.get(..found).unwrap_or_default()).map_or(0, |at| at + 1);
+        let before = text.get(line..found).unwrap_or_default().trim_start();
+        let after = bytes.get(found + FILE_END_TABLE.len()).copied();
+        let opens = before.starts_with('[')
+            && before
+                .bytes()
+                .all(|byte| matches!(byte, b'[' | b' ' | b'\t' | b'"' | b'\''))
+            && after.is_some_and(|byte| matches!(byte, b']' | b' ' | b'\t' | b'"' | b'\'' | b'.'));
+        if opens && !texts.hold(line) {
+            lines.push((comments_above(bytes, line, texts.line_after_last()), line));
+        }
+    }
+    lines
+}
+
+/// The end of the comments that start at `at` in `text`, right under a block that cannot be read:
+/// they are its own when a blank line parts them from what follows; `at` when there are none.
+#[cfg(feature = "engine")]
+pub(crate) fn own_comments_end(text: &str, at: usize) -> usize {
+    let mut end = at;
+    for line in text.get(at..).unwrap_or_default().split_inclusive('\n') {
+        if line.trim().is_empty() {
+            return end;
+        }
+        if !line.trim_start().starts_with('#') {
+            return at;
+        }
+        end += line.len();
+    }
+    at
+}
+
 /// Where the comments that end the file start in `text`, the text of its last block: under the
 /// first blank line below what the block writes. A comment right under the block is its own; the
 /// length of `text` when there is none, or when a text of several lines never ends in it.

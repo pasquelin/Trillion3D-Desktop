@@ -12,7 +12,7 @@ mod written;
 
 use std::fmt::Write as _;
 
-use t3dd_base::test_support::{Outcome, allocations_of};
+use t3dd_base::test_support::{Draws, Outcome, allocations_of};
 use t3dd_base::{
     ErrorCode, HasErrorCode, IdSource, NanoDuration, RawHandle, SessionSeed, StableId,
 };
@@ -4120,5 +4120,397 @@ fn blocks_of_one_file_whose_objects_changed_place_are_said_as_the_file_holds_the
             "{change}: a block changed"
         );
     }
+    Ok(())
+}
+
+/// How many tables of conflicts `document` holds.
+fn conflicts(document: &Document) -> Outcome<usize> {
+    let mut tree = SourceTree::new();
+    DocumentWriter::new().write_tree(document, &mut tree)?;
+    // The blocks whose object is gone are written there too, before them.
+    let tables = tree.trailer_tables().iter();
+    Ok(tables
+        .filter(|table| tree.name(table) == "merge_conflict")
+        .count())
+}
+
+/// The tables that end a file are read after a block that cannot be, in a file that already holds
+/// them so; the comment right under the block stays its own, the one above the table is the
+/// table's.
+#[test]
+fn the_tables_that_end_a_file_are_read_after_an_unreadable_block() -> Outcome {
+    let types = types()?;
+    let head =
+        "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n";
+    let tables = "\n# settle it\n[[merge_conflict]]\nkind = \"name\"\n\n[[merge_conflict]]\nkind = \"key\"\n\n# the end\n";
+    for broken in [
+        "id = = MARK",
+        "id = \"nope\"",
+        "id = = MARK\n# its own",
+        "label = '''\n[[merge_conflict]]\n'''\nid = = MARK",
+        "[[merge_conflict]]\nkind = = MARK",
+    ] {
+        let text = format!("{head}\n[[object]]\n{broken}\n{tables}");
+        let document = open(&text, &types)?;
+        assert_eq!(conflicts(&document)?, 2, "{broken}");
+        let kept = format!("[[object]]\n{broken}");
+        let blocks: Vec<&str> = document.loose_blocks().map(|(_, text)| text).collect();
+        assert_eq!(blocks, [kept.as_str()]);
+        assert_eq!(written(&document)?, text, "as it was");
+    }
+    Ok(())
+}
+
+/// The comment right under a block that cannot be read stays its own when an object comes after
+/// it, and the file that holds neither change is written as it was.
+#[test]
+fn the_comment_under_an_unreadable_block_stays_with_it() -> Outcome {
+    let types = types()?;
+    let id = |rank| StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, rank);
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\norder = \"a\"\n\n[[object]]\nid = = MARK\n# its own\n";
+    let mut document = open(text, &types)?;
+    assert_eq!(written(&document)?, text, "as it was");
+    let first = document.find(id(1));
+    let added = document.insert_object(id(2), None, first, None, "b")?;
+    let saved = written(&document)?;
+    let mut again = open(&saved, &types)?;
+    assert!(!outside_differs(&document, &again)?, "{saved}");
+    assert_eq!(written(&again)?, saved);
+    document.remove_subtree(added, &types, &mut Removed::default())?;
+    assert_eq!(written(&document)?, text);
+    let added = again.find(id(2)).ok_or("the object added")?;
+    again.remove_subtree(added, &types, &mut Removed::default())?;
+    assert_eq!(
+        written(&again)?,
+        text,
+        "the comment did not go with the object"
+    );
+    // Right above an object, with no blank line, it is the object's.
+    let above = saved.replace("# its own\n\n", "# its own\n");
+    let mut document = open(&above, &types)?;
+    let added = document.find(id(2)).ok_or("the object")?;
+    document.remove_subtree(added, &types, &mut Removed::default())?;
+    assert!(!written(&document)?.contains("# its own"));
+    Ok(())
+}
+
+/// A table of the header written after an object is said and kept, never lost.
+#[test]
+fn a_table_of_the_header_after_an_object_is_kept() -> Outcome {
+    let types = types()?;
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\n# late\n[settings.values]\n\"frame.sim.rate_hz\" = 60\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\n\n[[variant]]\nname = \"ruined\"\n\n# the end\n";
+    let (document, report) = open_document(text, &types, &MigrationRegistry::new())?;
+    assert_eq!(report.kept, 2);
+    let lines: Vec<u32> = report
+        .remarks
+        .list()
+        .iter()
+        .map(|remark| remark.spot.line)
+        .collect();
+    assert_eq!(lines, [7, 13]);
+    let saved = written(&document)?;
+    for held in [
+        "# late\n[settings.values]\n\"frame.sim.rate_hz\" = 60\n",
+        "[[variant]]\nname = \"ruined\"\n",
+    ] {
+        assert_eq!(saved.matches(held).count(), 1, "{saved}");
+    }
+    assert!(saved.ends_with("\n\n# the end\n"), "{saved}");
+    let again = open(&saved, &types)?;
+    assert!(!outside_differs(&document, &again)?);
+    assert_eq!(written(&again)?, saved);
+    Ok(())
+}
+
+/// What a made scene holds: each text it writes outside the objects bears a mark of its own.
+#[derive(Default)]
+struct MadeFile {
+    text: String,
+    /// The marks, and the object whose removal takes each with it.
+    marks: Vec<(String, Option<StableId>)>,
+    conflicts: usize,
+    /// The marks of the comments that go to what comes next.
+    waiting: Vec<String>,
+    /// What opens each text of several lines left open.
+    open: Vec<&'static str>,
+}
+
+impl MadeFile {
+    /// Whether this is a header that holds a conflict already: a table of the header after it
+    /// refuses the file.
+    fn header_is_over(&self) -> bool {
+        self.conflicts > 0 && self.text.starts_with("format") && !self.text.contains("[[object]]")
+    }
+
+    fn mark(&mut self, count: &mut u32) -> String {
+        *count += 1;
+        format!("MARK{count}.")
+    }
+
+    /// What comes next takes the comments above it.
+    fn settle(&mut self, object: Option<StableId>) {
+        for mark in self.waiting.drain(..) {
+            self.marks.push((mark, object));
+        }
+    }
+
+    /// Adds up to three things after what is there, drawn.
+    fn gap(&mut self, draws: &mut Draws, count: &mut u32) {
+        for _ in 0..draws.below(4) {
+            let mark = self.mark(count);
+            let drawn = draws.below(9);
+            let delimiter = ["'''", "\"\"\""][draws.below(2)];
+            let broken = match drawn {
+                0 | 1 => Some(format!("id = = {mark}")),
+                2 => Some(format!("id = \"nope {mark}\"")),
+                3 if !self.open.contains(&delimiter) => {
+                    self.open.push(delimiter);
+                    Some(format!("id = {delimiter}{mark}"))
+                }
+                _ => None,
+            };
+            if let Some(broken) = broken {
+                self.settle(None);
+                self.text.push_str(&format!("\n[[object]]\n{broken}\n"));
+                self.marks.push((mark, None));
+                if draws.below(2) == 0 {
+                    let own = self.mark(count);
+                    self.text.push_str(&format!("# {own}\n"));
+                    self.marks.push((own, None));
+                }
+            } else if drawn == 4 {
+                self.settle(None);
+                self.text
+                    .push_str(&format!("\n[[merge_conflict]]\nkind = \"{mark}\"\n"));
+                self.marks.push((mark, None));
+                self.conflicts += 1;
+            } else if drawn == 5 && !self.header_is_over() {
+                // A table of the header, at its place or after an object.
+                self.settle(None);
+                self.text
+                    .push_str(&format!("\n[settings.s{count}]\nnote = \"{mark}\"\n"));
+                self.marks.push((mark, None));
+            } else {
+                self.text.push_str(&format!("\n# {mark}\n"));
+                self.waiting.push(mark);
+            }
+        }
+    }
+
+    fn object(&mut self, id: StableId, parent: Option<StableId>, order: usize) {
+        self.settle(Some(id));
+        let parent = parent.map_or_else(String::new, |id| format!("parent = \"{id}\"\n"));
+        self.text.push_str(&format!(
+            "\n[[object]]\nid = \"{id}\"\n{parent}order = \"k{order}\"\n"
+        ));
+    }
+}
+
+/// Changes one object of `document`, drawn: removed, moved, one added, or none; the objects that
+/// went.
+fn change_one(
+    document: &mut Document,
+    ids: &[StableId],
+    draws: &mut Draws,
+    types: &FrozenTypes,
+) -> Outcome<Vec<StableId>> {
+    let slot = document
+        .find(ids[draws.below(ids.len())])
+        .ok_or("an object")?;
+    document.advance_revision();
+    match draws.below(5) {
+        0 | 1 => {
+            document.remove_subtree(slot, types, &mut Removed::default())?;
+            let gone = ids.iter().filter(|&&id| document.find(id).is_none());
+            return Ok(gone.copied().collect());
+        }
+        2 => document.move_object(slot, None, None, "a")?,
+        3 => {
+            let after = document.children(None).filter(|&root| root != slot).last();
+            document.move_object(slot, None, after, "z")?;
+        }
+        _ => {
+            let after = document.children(None).last();
+            let id = StableId::from_parts(77, draws.number());
+            document.insert_object(id, None, after, None, "z")?;
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// Checks `document`, saved as `saved` and read again as `again`: the same document, the same
+/// conflicts, no text lost nor doubled but those of the objects `gone`.
+fn same_once_read_again(
+    (document, again): (&Document, &Document),
+    saved: &str,
+    files: &[MadeFile],
+    gone: &[StableId],
+) -> Outcome {
+    let expected = files.iter().map(|file| file.conflicts).sum::<usize>();
+    assert_eq!(
+        conflicts(document)?,
+        expected,
+        "the conflicts of the document"
+    );
+    assert_eq!(conflicts(again)?, expected, "the conflicts read again");
+    assert!(!outside_differs(document, again)?, "a difference");
+    assert_eq!(
+        document.loose_blocks().count(),
+        again.loose_blocks().count()
+    );
+    for (mark, object) in files.iter().flat_map(|file| &file.marks) {
+        let held = usize::from(object.is_none_or(|object| !gone.contains(&object)));
+        assert_eq!(saved.matches(mark.as_str()).count(), held, "{mark}");
+    }
+    Ok(())
+}
+
+/// Scenes made of objects, of blocks that cannot be read, of comments under them or apart and of
+/// tables of conflicts, in every order, in one file or in shards, one object removed, moved or
+/// added: once saved and read again, the same document, the same conflicts, no difference said,
+/// no text lost.
+#[test]
+fn whatever_a_scene_mixes_is_saved_then_read_the_same() -> Outcome {
+    const IN_ONE_FILE: u64 = 4000;
+    const IN_SHARDS: u64 = 2000;
+    let types = types()?;
+    for case in 0..IN_ONE_FILE + IN_SHARDS {
+        let mut draws = Draws::new(0x5eed_0001 + case * 2);
+        let in_shards = case >= IN_ONE_FILE;
+        let mut count = 0;
+        let mut files: Vec<MadeFile> = Vec::new();
+        files.resize_with(if in_shards { 5 } else { 1 }, MadeFile::default);
+        files[0].text = "format = \"t3dd.scene.v1\"\n".to_owned();
+        if in_shards {
+            files[0]
+                .text
+                .push_str("id = \"0aa0aa0aa0aa0aa0-0000000000000001\"\nshards = 4\n");
+        }
+        let ids: Vec<StableId> = (0..2 + draws.below(4))
+            .map(|_| StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, draws.number()))
+            .collect();
+        for (rank, &id) in ids.iter().enumerate() {
+            let parent = (rank > 0 && draws.below(4) == 0).then(|| ids[draws.below(rank)]);
+            // Most objects in their shard; some where a person left them.
+            let own = 1 + shard_of(id, 4) as usize;
+            let at = match draws.below(6) {
+                _ if !in_shards => 0,
+                0 => draws.below(5),
+                _ => own,
+            };
+            files[at].gap(&mut draws, &mut count);
+            files[at].object(id, parent, rank);
+        }
+        for file in &mut files {
+            file.gap(&mut draws, &mut count);
+            file.settle(None);
+        }
+        let made: Vec<&str> = files.iter().map(|file| file.text.as_str()).collect();
+        let made = made.join("\n======\n");
+        let mut check = || -> Outcome {
+            if !in_shards {
+                let mut document = open(&files[0].text, &types)?;
+                let gone = change_one(&mut document, &ids, &mut draws, &types)?;
+                let saved = written(&document)?;
+                let again = open(&saved, &types)?;
+                same_once_read_again((&document, &again), &saved, &files, &gone)?;
+                assert_eq!(written(&again)?, saved, "written again the same");
+                return Ok(());
+            }
+            let storage = MemoryStorage::new();
+            let header = project_path("scenes/city.scene/scene.toml")?;
+            let mut document = open(
+                "format = \"t3dd.scene.v1\"\nid = \"0aa0aa0aa0aa0aa0-0000000000000001\"\nshards = 4\n",
+                &types,
+            )?;
+            document.advance_revision();
+            let mut state = SavedState::never_saved(Some(header.clone()));
+            let mut saved = save_all(
+                &mut document,
+                &mut state,
+                SaveOptions::default(),
+                &storage,
+                &types,
+            )?
+            .ok_or("a first save")?;
+            state.record(&mut saved, &mut document, &types).outcome?;
+            put(&storage, &header, files[0].text.as_bytes())?;
+            for (shard, file) in files[1..].iter().enumerate() {
+                let path = shard_path(&header, u32::try_from(shard)?, 4)?;
+                put(&storage, &path, file.text.as_bytes())?;
+            }
+            reload((&mut document, &mut state), &storage, &types)?;
+            let gone = change_one(&mut document, &ids, &mut draws, &types)?;
+            let mut saved = save_all(
+                &mut document,
+                &mut state,
+                SaveOptions::default(),
+                &storage,
+                &types,
+            )?
+            .ok_or("a save")?;
+            state.record(&mut saved, &mut document, &types).outcome?;
+            let (again, _) = read_in_shards(&storage, &header, &types)?;
+            let saved = every_text(&storage, &header)?;
+            same_once_read_again((&document, &again), &saved, &files, &gone)
+        };
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut check));
+        match outcome {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return Err(format!("case {case}: {error}\n{made}").into()),
+            Err(_) => return Err(format!("case {case} fails, made of:\n{made}").into()),
+        }
+    }
+    Ok(())
+}
+
+/// A file left with no object holds its last comments in its header: taking its header back takes
+/// what ended the objects too, and the comments are there once.
+#[test]
+fn a_return_to_a_file_without_objects_holds_its_last_comments_once() -> Outcome {
+    let types = types()?;
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\n# the end\n";
+    let mut document = open(text, &types)?;
+    let slot = document.slots().next().ok_or("the object")?;
+    document.remove_subtree(slot, &types, &mut Removed::default())?;
+    let saved = written(&document)?;
+    assert!(!outside_differs(&document, &open(&saved, &types)?)?);
+    let changed = saved.replace("# the end", "[settings.s1]\nnote = 1\n\n# the end");
+    let file = open(&changed, &types)?;
+    let mut diff = t3dd_scene::document::RevertDiff::default();
+    document.revert_diff(&file, &mut diff)?;
+    if diff.head() {
+        document.take_head_of(&file, &mut t3dd_scene::document::HeadReplaced::default());
+    }
+    if diff.loose() {
+        document.take_loose_of(&file, &mut t3dd_scene::document::LooseReplaced::default())?;
+    }
+    assert_eq!(written(&document)?, changed);
+    Ok(())
+}
+
+/// Objects a person wrote with blanks between the brackets, so that one block holds them all: one
+/// that cannot be read is kept with the comments above it, a table of conflict after it is read.
+#[test]
+fn an_unreadable_object_of_a_block_of_several_keeps_its_comments() -> Outcome {
+    let types = types()?;
+    let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\n# MARK1\n[[ object ]]\nid = \"nope MARK2\"\n\n# MARK3\n[[ object ]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\n\n# MARK4\n[[ object ]]\nid = \"nope MARK5\"\n\n[[merge_conflict]]\nkind = \"MARK6\"\n";
+    let document = open(text, &types)?;
+    assert_eq!(
+        (document.slots().count(), document.loose_blocks().count()),
+        (2, 2)
+    );
+    assert_eq!(conflicts(&document)?, 1);
+    let saved = written(&document)?;
+    for rank in 1..=6 {
+        assert_eq!(
+            saved.matches(&format!("MARK{rank}")).count(),
+            1,
+            "{rank}: {saved}"
+        );
+    }
+    let again = open(&saved, &types)?;
+    assert!(!outside_differs(&document, &again)?);
+    assert_eq!(conflicts(&again)?, 1);
     Ok(())
 }

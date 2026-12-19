@@ -118,6 +118,11 @@ impl Document {
             .map_err(|_| DocumentError::Unwritable)?;
         diff.head = !self.same_head(file);
         diff.loose = !self.same_loose(file);
+        // The comments that end the file are held by the header or by the objects: what is taken
+        // of the file takes both, or one would be there twice.
+        if (diff.head || diff.loose) && !self.holds_end_of(file) {
+            (diff.head, diff.loose) = (true, true);
+        }
         // The objects the file lacks, the top of each subtree.
         for record in &self.records {
             if !record.has(flag::LIVE) || file.index.contains_key(&record.id) {
@@ -237,6 +242,12 @@ impl Document {
                     && self.text(ours.block.type_name) == file.text(theirs.block.type_name)
                     && self.text(ours.block.text) == file.text(theirs.block.text)
             })
+            && self.holds_end_of(file)
+    }
+
+    /// Whether the comments that end the file are held as `file` holds them.
+    fn holds_end_of(&self, file: &Document) -> bool {
+        self.head.tail_comments().eq(file.head.tail_comments())
             && self.tail.len() == file.tail.len()
             && self.tail.iter().zip(&file.tail).all(|(ours, theirs)| {
                 ours.shard == theirs.shard && self.text(ours.text) == file.text(theirs.text)

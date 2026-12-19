@@ -24,8 +24,8 @@ pub(crate) use cut::OBJECT_LINE_TEXT;
 pub use cut::{Blocks, SceneText, cut_blocks, cut_scene_text};
 #[cfg(feature = "engine")]
 pub(crate) use cut::{
-    comments_below, cut_header, first_content, last_block_start, leaves_text_open, opens_object,
-    opens_object_by_hand,
+    FILE_END_TABLE, comments_below, cut_header, file_end_lines, first_content, last_block_start,
+    leaves_text_open, opens_object, opens_object_by_hand, own_comments_end,
 };
 pub use events::SyntaxEvent;
 #[cfg(feature = "engine")]

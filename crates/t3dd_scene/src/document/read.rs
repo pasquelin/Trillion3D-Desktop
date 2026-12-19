@@ -24,7 +24,7 @@ use crate::format::syntax::read::is_a_path;
 use crate::format::syntax::value::{ROOT, check_text_length, to_u32};
 use crate::format::syntax::{
     Blocks, DocumentFormat, SceneText, SourceTree, TreeWriter, comments_below, cut_scene_text,
-    first_content, opens_object_by_hand, shard_of,
+    first_content, leaves_text_open, opens_object_by_hand, shard_of,
 };
 use crate::format::{
     CommentPlace, ComponentWriter, EntityIds, KeptBlock, KeptReason, NoEntities, ObjectHead,
@@ -235,8 +235,11 @@ impl Document {
             .and_then(|block| text.shard_at(block.start))
             .map_or(NONE, to_u32);
         if reading.shard == NONE {
+            // The file of the document alone: nothing of a shard file is read with it.
+            let end = text.shards.first().copied().unwrap_or(text.text.len());
+            let file_text = text.text.get(..end).unwrap_or_default();
             self.with_builder(reading, context, |builder, read_context| {
-                reader.read_objects(&text.text, blocks, format, read_context, builder, report)
+                reader.read_objects(file_text, blocks, format, read_context, builder, report)
             })?;
             return reading.texts_held();
         }
@@ -271,7 +274,7 @@ impl Document {
         let said = report.remarks.list().len();
         let read = self.with_builder(reading, context, |builder, read_context| {
             if let Some(block) = outside {
-                reader.keep_outside(file_text, block, builder, report);
+                reader.keep_outside(file_text, block, builder, report)?;
             }
             reader.read_objects(file_text, objects, format, read_context, builder, report)
         });
@@ -488,6 +491,23 @@ impl Builder<'_> {
     }
 }
 
+/// Keeps the tables that end the file being read, in `tree`, then its last comments.
+fn end_file_as(
+    document: &mut Document,
+    reading: &DocumentReading,
+    tree: &SourceTree,
+) -> Result<(), SceneError> {
+    if !tree.trailer_tables().is_empty() {
+        // They are written in the file of the document.
+        document.misplaced.insert(reading.shard);
+        document.head.begin_trailer();
+        for table in tree.trailer_tables() {
+            copy_table(tree, table, &mut document.head);
+        }
+    }
+    end_file_with(document, reading, tree.tail_comments())
+}
+
 /// Keeps `comments`, those that end the file being read, as its own.
 fn end_file_with<'c>(
     document: &mut Document,
@@ -668,15 +688,7 @@ impl RecordSink for Builder<'_> {
             }
         }
         // The last block of the file gives the tables that end it, then its last comments.
-        if !tree.trailer_tables().is_empty() {
-            // They are written in the file of the document.
-            document.misplaced.insert(self.reading.shard);
-            document.head.begin_trailer();
-            for table in tree.trailer_tables() {
-                copy_table(tree, table, &mut document.head);
-            }
-        }
-        end_file_with(document, self.reading, tree.tail_comments())?;
+        end_file_as(document, self.reading, tree)?;
         self.reading.last_object = Some(head.id);
         self.reading.open = at;
         self.reading.started = (
@@ -767,7 +779,13 @@ impl RecordSink for Builder<'_> {
             spot: self.reading.placed(block.spot),
         };
         if self.reading.open == NONE {
-            let (after, shard) = self.reading.followed();
+            // One that leaves a text open ends its file, whatever it follows: gone to another file,
+            // it would close, or be closed by, the text one leaves open there.
+            let (after, shard) = if leaves_text_open(kept) {
+                (self.reading.last_object, self.reading.shard)
+            } else {
+                self.reading.followed()
+            };
             document.loose.push(LooseBlock {
                 block: entry,
                 after,
@@ -779,6 +797,10 @@ impl RecordSink for Builder<'_> {
         } else {
             document.kept.push(entry);
         }
+    }
+
+    fn file_end(&mut self, tree: &SourceTree) -> Result<(), SceneError> {
+        end_file_as(self.document, self.reading, tree)
     }
 
     fn end_object(&mut self) {
