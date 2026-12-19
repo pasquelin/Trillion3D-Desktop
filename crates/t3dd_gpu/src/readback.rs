@@ -11,11 +11,12 @@
 //! that nothing of the realization outlives it: no allocation, no copy, no lock of the layer.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering, fence};
 use std::sync::{Arc, Weak};
 
 use t3dd_collections::BoundedQueue;
 
+use crate::backend::objects::NativeQueue;
 use crate::backend::submit::{ReadRingId, SlotRead};
 use crate::device::GpuDevice;
 use crate::memory::kinds::TextureFormat;
@@ -308,6 +309,13 @@ impl ReadbackRing {
             .read_slot(self.id, ticket.slot, &mut |case| {
                 read(case.get(..bytes).unwrap_or(case));
             });
+        // The ring given back while this reader held its case: the service point that came
+        // meanwhile found the case borrowed and armed nothing, so the reader asks the next one.
+        // The fence orders the case let go before the look at the flag (see `serve_after_list`).
+        fence(Ordering::SeqCst);
+        if self.released.load(Ordering::SeqCst) {
+            device.arm_or_ask_service();
+        }
         // The case comes back to the free ones only on these two answers, each given once.
         give_back.armed = matches!(outcome, Ok(SlotRead::Read | SlotRead::Unwritten));
         match outcome {
@@ -392,13 +400,17 @@ impl GpuDevice {
     /// realization refused, but `gpu.readback_in_use`.
     pub fn release_readback_ring(&self, ring: &ReadbackRing) -> Result<(), GpuError> {
         ring.check_device(self)?;
+        // SeqCst: a reader that let its case go looks at the flag after a fence (`try_take`).
         if ring
             .released
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
             return Err(RING_GIVEN_BACK);
         }
+        // Raised before the realization reads the cases: a list that ends a case after that
+        // reading sees the ring waiting (`serve_after_list`).
+        self.rings_waiting.fetch_add(1, Ordering::SeqCst);
         match self.backend_ref().release_readback_ring(ring.id) {
             Err(GpuError::ReadbackInUse) => {
                 // One place per ring of the table, and a ring enters once, by its flag: never
@@ -409,7 +421,27 @@ impl GpuDevice {
                 self.arm_or_ask_service();
                 Ok(())
             }
-            given => given,
+            given => {
+                self.rings_waiting.fetch_sub(1, Ordering::SeqCst);
+                given
+            }
+        }
+    }
+
+    /// What a list of batches calls once it left the layer, submitted at `sent` on its queue or
+    /// thrown away (`None`): a ring given back while one of its cases was written by that list
+    /// found nothing in flight to wait for, so the list arms the service on its own value, or
+    /// asks it at once when thrown. Nothing while no ring waits: a fence and one atomic load.
+    pub(crate) fn serve_after_list(&self, sent: Option<(NativeQueue, u64)>) {
+        // The fence orders the cases the realization ended before the look at the count, which
+        // `release_readback_ring` raised before the realization read those cases.
+        fence(Ordering::SeqCst);
+        if self.rings_waiting.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        match sent {
+            Some((queue, value)) => self.arm_service_at(queue, value),
+            None => self.arm_or_ask_service(),
         }
     }
 
@@ -445,6 +477,8 @@ impl GpuDevice {
                 // The place it left: never full.
                 let _ = self.releasing.push((ring, slots));
                 waits = true;
+            } else {
+                self.rings_waiting.fetch_sub(1, Ordering::SeqCst);
             }
         }
         if waits {
@@ -457,6 +491,7 @@ impl GpuDevice {
 mod tests {
     use super::*;
     use crate::backend::DeviceOptions;
+    use crate::backend::submit::{BatchKind, BatchList, HeadCuts, NativeBatch};
     use crate::commands::memory::memory_status_of;
     use crate::encode::tests::copy_tape;
     use crate::memory::kinds::BufferUsage;
@@ -650,5 +685,146 @@ mod tests {
         device.serve_releasing_rings();
         assert_eq!(releasing(&device), 0);
         assert!(device.create_readback_ring(1, 64).is_ok());
+    }
+
+    /// A ring given back while its case is written by a list not submitted yet: the service
+    /// point finds nothing in flight and arms nothing, so the submission of that list arms the
+    /// service on its own value. Fault seen failing: the ring waited for a service point that
+    /// came from elsewhere.
+    #[test]
+    fn a_ring_given_back_before_its_list_is_sent_is_served_once_sent() {
+        let device = device(&DeviceOptions::default());
+        let main = device.queues().native(QueueRole::Main);
+        let from = buffer_with(&device, 64, BufferUsage::COPY_SOURCE);
+        let ring = device
+            .create_readback_ring(1, 64)
+            .unwrap_or_else(|error| panic!("a ring: {error}"));
+        let tape = copy_tape(&device, &HEADER, |pass| {
+            let _ticket = pass
+                .read_back(&ring, source(from))
+                .unwrap_or_else(|error| panic!("a read back: {error}"));
+        });
+        // Encoded, not sent: its case is being written.
+        let mut batch = NativeBatch::empty(BatchKind::Image, main);
+        let report =
+            device
+                .backend_ref()
+                .encode(&[&tape], &device.handles(), 0, HeadCuts::NONE, &mut batch);
+        assert!(report.refused.is_none(), "the tape encoded");
+        assert_eq!(device.release_readback_ring(&ring), Ok(()));
+        device.serve_releasing_rings();
+        assert_eq!(releasing(&device), 1, "its case is still written");
+        assert_eq!(device.service_armed(main), 0, "nothing in flight to arm");
+        // Sent on a queue held: the value it gets is armed for the service.
+        reference(&device).hold_queue(main, true);
+        let mut list = BatchList::with_capacity(1);
+        assert!(list.push(batch).is_ok());
+        let value = device
+            .submit_list(main, &mut list, &[])
+            .unwrap_or_else(|error| panic!("the list sent: {error}"));
+        assert_eq!(device.service_armed(main), value);
+        reference(&device).hold_queue(main, false);
+        reference(&device).simulate_progress(main, value);
+        device.serve_releasing_rings();
+        assert_eq!(releasing(&device), 0, "given back once its copy ended");
+        // No ring waits any more: a list sent arms nothing for the rings.
+        let next = copy_tape(&device, &HEADER, |_| {});
+        let mut batch = NativeBatch::empty(BatchKind::Image, main);
+        let _ =
+            device
+                .backend_ref()
+                .encode(&[&next], &device.handles(), 0, HeadCuts::NONE, &mut batch);
+        reference(&device).hold_queue(main, true);
+        assert!(list.push(batch).is_ok());
+        let later = device
+            .submit_list(main, &mut list, &[])
+            .unwrap_or_else(|error| panic!("the list sent: {error}"));
+        assert!(later > value);
+        assert_ne!(device.service_armed(main), later, "nothing armed for it");
+        reference(&device).hold_queue(main, false);
+        reference(&device).simulate_progress(main, later);
+    }
+
+    mod through_the_module {
+        //! The service of the module, asked by a reader that held its case while its ring was
+        //! given back.
+
+        use t3dd_module::{ChangeCause, PresentModule, ServiceContext};
+
+        use super::*;
+        use crate::backend::{BackendOptions, GpuBackend};
+        use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict};
+        use crate::module::GpuModule;
+        use crate::module::tests::{
+            Start, commands, device_of, host_of, new_world, present, realization, scheduler,
+            serve_point,
+        };
+        use crate::reference::ReferenceBackend;
+        use crate::submit::BackgroundSubmit;
+
+        type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+        /// One card of the reference, at the floor.
+        fn card(_: &BackendOptions) -> Result<Box<dyn GpuBackend>, GpuError> {
+            Ok(Box::new(ReferenceBackend::new(vec![
+                crate::test_support::adapter(
+                    1,
+                    AdapterKind::Discrete,
+                    FloorVerdict::Meets,
+                    ApiFamily::Vulkan,
+                ),
+            ])))
+        }
+
+        static ON_CARD: GpuModule = GpuModule::new(&[realization(card)], None);
+        static P_CARD: PresentModule = present(&ON_CARD);
+
+        /// A ring given back while a reader holds its case: the service point that comes then
+        /// finds the case borrowed and nothing in flight, and arms nothing; the reader, once it
+        /// lets the case go, asks the next one. Fault seen failing: the ring waited for a service
+        /// point asked by something else.
+        #[test]
+        fn a_reader_that_held_its_case_asks_the_service_of_its_ring_given_back() -> Outcome {
+            let scheduler = scheduler()?;
+            let commands = commands()?;
+            let mut host = host_of(&P_CARD, &Start::on(Vec::new()), &scheduler, &commands)?;
+            let mut world = new_world(&host)?;
+            let mut ctx = ServiceContext::main(&mut world);
+            if serve_point(&mut host, &mut ctx).failed > 0 {
+                return Err("the installation of the module failed".into());
+            }
+            let device = device_of(ctx.world)?;
+            let from = buffer_with(&device, 64, BufferUsage::COPY_SOURCE);
+            let ring = device.create_readback_ring(1, 64)?;
+            let (pass, ticket) = reading(&device, &ring, from);
+            let tape = pass.finish()?;
+            assert!(matches!(
+                device.submit_background(QueueRole::Main, &[&tape], &[], None),
+                Ok(BackgroundSubmit::Submitted(_))
+            ));
+            serve_point(&mut host, &mut ctx);
+            assert!(!host.board().pending());
+            let mut asked_while_held = None;
+            let outcome = ring.try_take(&device, ticket, &mut |_| {
+                assert_eq!(device.release_readback_ring(&ring), Ok(()));
+                // The service point the giving back asked: the case borrowed, it waits.
+                serve_point(&mut host, &mut ctx);
+                asked_while_held = Some(host.board().pending());
+            });
+            assert_eq!(outcome, Ok(ReadOutcome::Ready));
+            assert_eq!(asked_while_held, Some(false), "nothing armed while held");
+            assert_eq!(releasing(&device), 1);
+            assert!(host.board().pending(), "the reader asks the service");
+            serve_point(&mut host, &mut ctx);
+            assert_eq!(
+                releasing(&device),
+                0,
+                "given back at the service point asked"
+            );
+            drop(device);
+            host.stop_all(&mut ctx, ChangeCause::HostStop);
+            scheduler.stop();
+            Ok(())
+        }
     }
 }

@@ -674,7 +674,8 @@ impl GpuDevice {
     /// Sends `list` on `queue` after `waits`, the one path every list takes to its native queue:
     /// judged first by the strict verifier when it tracks (`docs/design/gpu.md` amendment 77
     /// line 6 (a)), then sent, then written into its state with the value received, or its
-    /// state given back as it was.
+    /// state given back as it was. A list that left, sent or discarded, arms the service for the
+    /// rings of reading back given back while it wrote into them (`serve_after_list`).
     ///
     /// # Errors
     ///
@@ -697,6 +698,7 @@ impl GpuDevice {
                 // deposit drained included, finds it empty, its cases and its kept forms given
                 // back. A batch of another device or generation is never in a list of the layer.
                 let _ = self.backend_ref().discard(list);
+                self.serve_after_list(None);
                 // Refused after holding the state, given back: a list another queue deposited
                 // meanwhile is read again now, as after a send.
                 if self.verify.take_contended() {
@@ -708,6 +710,13 @@ impl GpuDevice {
         let sent = self.backend_ref().submit(queue, list, waits);
         if let (Some(judged), Ok(value)) = (judged, &sent) {
             judged.sent(*value);
+        }
+        match sent {
+            Ok(value) => self.serve_after_list(Some((queue, value))),
+            // The list left as it was, to go again.
+            Err(GpuError::QueueBusy) => {}
+            // Discarded by the realization.
+            Err(_) => self.serve_after_list(None),
         }
         // A list refused while the state was held waits behind its token: reread now.
         if self.verify.take_contended() {
@@ -1603,6 +1612,7 @@ impl GpuDevice {
                 && list.push(deposit.batch).is_ok()
             {
                 let _ = self.backend_ref().discard(&mut list);
+                self.serve_after_list(None);
             }
             if let Some(lease) = lease {
                 ring.take_lease_back(lease);

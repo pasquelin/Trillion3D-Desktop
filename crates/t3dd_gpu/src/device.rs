@@ -3,7 +3,7 @@
 
 use core::any::Any;
 use core::num::NonZeroUsize;
-use core::sync::atomic::AtomicU64;
+use core::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_base::{DisplayKey, MonotonicClock};
@@ -82,6 +82,11 @@ pub struct GpuDevice {
     /// their cases: `gpu.readback.max_rings` places reserved at the opening, a ring entering
     /// once. The service point gives each back once no copy runs into it.
     pub(crate) releasing: BoundedQueue<(ReadRingId, u32)>,
+    /// The rings given back and not yet freed by the realization: raised before the realization
+    /// is asked, lowered once it gave the ring back. Unlike `releasing`, never empty for a
+    /// moment while the service point tries a ring again, so that a list that leaves the layer
+    /// always sees a ring that waits for its cases.
+    pub(crate) rings_waiting: AtomicUsize,
     /// The read backs refused since the opening because every case of their ring was taken
     /// (`gpu.readback_full`), every ring of the device together.
     pub(crate) readback_full: AtomicU64,
@@ -180,6 +185,7 @@ impl GpuDevice {
                 NonZeroUsize::new(widen(options.watch.max_rings()?.get()))
                     .unwrap_or(NonZeroUsize::MIN),
             ),
+            rings_waiting: AtomicUsize::new(0),
             readback_full: AtomicU64::new(0),
             clock,
             surfaces: Arc::new(SurfaceTable::new(&options.surfaces, in_flight)?),
