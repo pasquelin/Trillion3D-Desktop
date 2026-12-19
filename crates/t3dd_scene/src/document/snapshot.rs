@@ -26,7 +26,7 @@ use crate::document::compact::{WithTexts, copied_entries, moved};
 use crate::document::error::DocumentError;
 use crate::document::store::{
     AS_READ, Document, DocumentKey, Link, NONE, ObjectAux, ObjectRecord, ObjectSlot, TextRange,
-    flag, fresh_generation, id_text, slice,
+    flag, fresh_generation, id_text, range_after, slice,
 };
 use crate::document::syntax_copy::{Replacement, copy_object, copy_table, copy_table_replacing};
 use crate::format::syntax::tree::Span32;
@@ -1412,8 +1412,9 @@ fn copied_record(
             source_key,
         });
     }
-    // The copy shares no text between objects: it can hold more than the document it is of.
-    to.texts_fit(0)?;
+    // The copy shares no text between objects: it can hold more than the document it is of. Its
+    // texts are not compacted here: the record copied, not in it yet, holds ranges of them.
+    range_after(to.texts.len(), 0).ok_or(DocumentError::TextsFull)?;
     Ok(Some(copy))
 }
 
