@@ -148,7 +148,7 @@ impl fmt::Display for SceneError {
                 "the file is of version {read} of its format, the engine reads up to version {engine}"
             )?,
             Self::FormatUnknown(_) => {
-                f.write_str("the `format` key names no format of the engine")?
+                f.write_str("the header has no `format` key that names a format of the engine")?
             }
             Self::ParseFailed(_, problem) => f.write_str(problem.reason())?,
             Self::TypeVersionTooNew(_) => f.write_str("the block is more recent than the code")?,

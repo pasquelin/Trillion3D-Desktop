@@ -1049,6 +1049,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_file_without_a_format_key_says_so() {
+        let refused = opened("[[objects]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n");
+        let message = refused
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(message.contains("no `format` key"), "{message}");
+    }
+
+    #[test]
     fn a_block_kept_after_the_second_twin_is_written_after_it() -> Outcome {
         let id = "1f2c4a1b7e3d5f60-0000000000000001";
         let text = format!(
