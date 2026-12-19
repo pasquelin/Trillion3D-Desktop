@@ -694,8 +694,8 @@ fn select(take_a: bool, a: [f32; QUAT_PARTS], b: [f32; QUAT_PARTS]) -> [f32; QUA
 }
 
 /// The unit quaternion of the rotation whose columns are `x`, `y` and `z`, of unit length and of
-/// determinant +1, orthogonal but for the shear a caller tolerates. It is the row of `4·q·qᵀ` (sums and
-/// differences of the terms) whose diagonal is the largest, brought to unit length (Markley,
+/// determinant +1, orthogonal but for the shear a caller tolerates. It is the row of `4·q·qᵀ`
+/// (sums and differences of the terms) whose diagonal is the largest, brought to unit length (Markley,
 /// « Unit Quaternion from Rotation Matrix », 2008): the four diagonals add up to 4, so the row is
 /// at least 1 long, and the quaternion is a unit one whatever the shear. One square root, one
 /// division, never a part found from a small one. The row is chosen by masks, without a branch.

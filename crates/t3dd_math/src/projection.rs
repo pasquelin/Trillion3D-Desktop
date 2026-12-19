@@ -21,9 +21,9 @@ const CLIP_W_PER_VIEW_Z: f32 = -1.0;
 /// turn. A point at distance `d` in front of the camera gets the depth `near / d`.
 ///
 /// Out of that domain (a value zero, negative, not finite or not a number, a field of a half
-/// turn or more), the matrix is all zeros: every point projects to a fourth coordinate of
-/// zero, which the clipping drops, so the camera shows nothing rather than spreading NaN or
-/// infinities through what reads the matrix.
+/// turn or more), the matrix is all zeros: every point projects to zero, its fourth coordinate
+/// included, and no triangle has an area, so the camera shows nothing rather than spreading
+/// NaN or infinities through what reads the matrix.
 #[inline]
 #[must_use]
 pub fn perspective_infinite_reverse(fov_y: f32, aspect: f32, near: f32) -> Mat4 {
@@ -32,7 +32,10 @@ pub fn perspective_infinite_reverse(fov_y: f32, aspect: f32, near: f32) -> Mat4 
     let across = focal / aspect;
     // Each test is false for NaN.
     let usable = |value: f32| value > 0.0 && value.is_finite();
-    if !(usable(focal) && usable(across) && usable(aspect) && usable(near)) {
+    // The field itself is tested: past a whole turn, its sine and its cosine are both negative
+    // and their quotient looks like one of the domain.
+    let field = usable(fov_y) && fov_y < core::f32::consts::PI;
+    if !(field && usable(focal) && usable(across) && usable(aspect) && usable(near)) {
         return Mat4::from_cols(Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, Vec4::ZERO);
     }
     Mat4::from_cols(
@@ -60,6 +63,9 @@ mod tests {
             (f32::NAN, 1.5, 0.05),
             (turn_half, 1.5, 0.05),
             (turn_half * 1.5, 1.5, 0.05),
+            (turn_half * 2.5, 1.5, 0.05),
+            (turn_half * -1.5, 1.5, 0.05),
+            (1.0e-40, 1.5, 0.05),
             (1.2, 1.5, 0.0),
             (1.2, 1.5, -0.05),
             (1.2, 1.5, f32::NAN),
