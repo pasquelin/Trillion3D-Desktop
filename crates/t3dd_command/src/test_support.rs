@@ -443,10 +443,9 @@ pub fn read_back<T: t3dd_reflect::Reflected>(value: &T) -> Result<T, String> {
 /// its kept boxes, empty, and the room of any key of request. What a guard of allocations adds
 /// to the cost of the first call a gate admits after a call held.
 pub fn spare_envelope_bytes() -> usize {
-    let key_room = usize::try_from(crate::REQUEST_KEY_MAX_BYTES).unwrap_or(usize::MAX);
     size_of::<Envelope>()
         .saturating_add(size_of::<crate::envelope::KeptBoxes>())
-        .saturating_add(key_room)
+        .saturating_add(crate::envelope::key_room_bytes())
 }
 
 /// The invocation of a call that waits: an answer at once fails the test, with its envelope.
