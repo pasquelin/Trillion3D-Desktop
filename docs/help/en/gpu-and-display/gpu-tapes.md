@@ -73,3 +73,17 @@ native queues, while the logical queues have none (for example `compute` folded 
 `copy` apart, `compute` waiting for `copy` and `copy` for `main`). The image is refused the same
 way, counted apart by `encode.folded_wait_cycles`, and said once in the journal. Waiting on the
 other queue instead (`copy` waiting for `compute`) passes on every machine.
+
+## Settings of the kept tapes
+
+A tape kept from one image to the next gets a native form, made at a service point of the module,
+off the image, and submitted again as it is. Until its form is made, the tape is encoded at each
+image.
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| `gpu.kept.max_tapes` | 512 | the tapes kept from one image to the next (from 0 to 65,536); past it, a tape is encoded again at each image |
+| `gpu.kept.residence_retry_max_points` | 64 | the most service points a form refused because its resources are not resident yet waits before it is tried again (from 1 to 65,536); the wait doubles at each refusal in a row, up to this |
+| `gpu.kept.service_budget_us` | half the budget of a lot of service: about 1,041 µs at 120 steps per second | the time one service point takes, at most, to make the forms asked (from 1 to 1,000,000 µs); the others wait for the next one, and one form at least is made each time |
+
+Each of the three takes effect when the module is reloaded.

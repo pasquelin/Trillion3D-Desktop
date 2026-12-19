@@ -89,6 +89,13 @@ the bound of the last acquisition (or that the layer of the API bounds it), the
 output presented last, and the counts of the surface. Each entry reads whole; its counts may
 come from two turns side by side.
 
+Two of these counts follow the display link, under Metal; they stay at zero elsewhere:
+
+- `link_deposits`: the updates the link deposited, those that replaced an update not taken
+  included.
+- `link_replaced`: the updates replaced by a newer one before their image was used, their image
+  let go without being presented.
+
 ## `gpu.surface.export`
 
 Writes the last image a surface presented into a PNG file: the capture of an image. It reads
