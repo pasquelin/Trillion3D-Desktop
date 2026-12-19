@@ -527,7 +527,8 @@ pub struct ServiceOnlySettings {
 pub struct StopSettings {
     /// How long the stop waits for the files of the player being written; past it, each file
     /// not written is counted and named in the journal, its former file whole, and the stop
-    /// goes on. Read at the stop.
+    /// goes on. Read at the stop. The same limit bounds the wait for a thread stuck inside the
+    /// hook of panics, before the last stacks of panics are written.
     #[reflect(range(STOP_USER_FILES_BUDGET_MS_LOWEST..=STOP_USER_FILES_BUDGET_MS_HIGHEST),
               unit = "ms")]
     #[setting(default = DEFAULT_STOP_USER_FILES_BUDGET_MS, machine = none,

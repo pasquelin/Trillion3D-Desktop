@@ -2,7 +2,7 @@
 //! §3.7, amendment 28 point 4): the files of the player that wait written while what runs the
 //! lots — the loop without a track, or the conductor — serves them until their end or until
 //! `engine.stop.user_files_budget_ms`; then the common end: the settings service let go,
-//! `Scheduler::stop_here`, the registry of commands let go on the thread of the facade, and the
+//! `Scheduler::stop_here`, the last stacks of panics written, the registry of commands let go on the thread of the facade, and the
 //! file of the journal the host opened closed after its last records. A host without a track
 //! first asks the threads of its server to stop; a host with a conductor closes its conductor
 //! and stops its modules between the two parts. The common end looks a last time at the panics
@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, Nanos};
 use t3dd_command::Registry;
+use t3dd_settings::SettingsRegistry;
 use t3dd_settings::commands::{SettingsService, UserSave};
 use t3dd_tasks::{DedicatedThread, Scheduler};
 
@@ -76,11 +77,11 @@ impl LotsAtTheStop for ServiceOnlyLoop {
     }
 }
 
-/// The budget of the writes of the files of the player at the stop, as `registry` resolves
+/// The limit of each wait of the stop — the writes of the files of the player, a thread stuck in
+/// the hook of panics before the last stacks (`write_last_stacks`) —, as `registry` resolves
 /// `engine.stop.user_files_budget_ms`.
-pub(crate) fn user_files_budget(service: &SettingsService) -> NanoDuration {
-    let budget =
-        resolved::<StopSettings>(service.registry(), StopSettings::DECL).user_files_budget_ms;
+pub(crate) fn user_files_budget(registry: &SettingsRegistry) -> NanoDuration {
+    let budget = resolved::<StopSettings>(registry, StopSettings::DECL).user_files_budget_ms;
     NanoDuration::from_millis(u64::from(budget))
 }
 
@@ -129,8 +130,9 @@ pub(crate) fn write_pending_user_files(
 
 /// The end common to both stops, what holds the settings service let go before it (it holds the
 /// registry of settings, nothing of the scheduler); in this order: `Scheduler::stop_here`, from
-/// this thread whatever other handles of it live; the last look at the panics of the workers
-/// (`panics`, the watch of the host) and the stop on a panic taken; what that look told sorted,
+/// this thread whatever other handles of it live; the stacks of panics no service point wrote
+/// (`write_last_stacks`, `stacks_limit` the limit of its wait); the last look at the panics of
+/// the workers (`panics`, the watch of the host) and the stop on a panic taken; what that look told sorted,
 /// when the host holds its sorter (`sorter`: the last emitter of the host, after its last lot,
 /// `docs/design/core.md` amendment 65); the registry of commands, or
 /// this hold of it, let go here, on the thread of the facade; then, when the host opened the file
@@ -141,12 +143,14 @@ pub(crate) fn finish(
     commands: Arc<Registry>,
     panics: &WorkerPanicWatch,
     sorter: Option<&mut HostSorter>,
+    stacks_limit: NanoDuration,
     journal_file: bool,
     report: &mut StopReport,
 ) -> bool {
     // Stopped from this thread, whatever other handles of it live: the stop waits here, where
     // this thread may wait, then this handle is let go.
     report.workers_left = scheduler.stop_here().workers_left;
+    write_last_stacks(&scheduler, stacks_limit);
     // A panic of a worker since the last look of the host — during the stop of the threads of
     // the server, of the modules, of the conductor, or while the scheduler waited for its
     // workers —, under `task.panic.on_system = stop`, asks the stop on it now, the workers gone.
@@ -161,6 +165,24 @@ pub(crate) fn finish(
         close_journal_file();
     }
     stopped_on_panic
+}
+
+/// Writes the stacks of panics that still wait, before the file of the journal is closed: no
+/// service point comes after. A thread stuck inside the hook of panics holds them `limit` at
+/// most; the stacks then left are counted in the journal.
+fn write_last_stacks(scheduler: &Scheduler, limit: NanoDuration) {
+    let left = scheduler.write_last_stacks(limit);
+    if left > 0 {
+        t3dd_journal::journal!(
+            warn,
+            crate::CHANNEL,
+            t3dd_base::joined_text!(
+                "{} stacks of panics were not written at the stop: what held them had not ended within ",
+                StopSettings::USER_FILES_BUDGET_MS_NAME
+            ),
+            left
+        );
+    }
 }
 
 /// Closes the file of the journal the host opened: the last records go into the file while it is
@@ -201,7 +223,7 @@ pub fn stop(
     for thread in &threads {
         thread.request_stop();
     }
-    let budget = user_files_budget(&service_loop.lent.service);
+    let budget = user_files_budget(service_loop.lent.service.registry());
     write_pending_user_files(&mut service_loop, budget, &mut report);
     let ServiceOnlyLoop {
         commands,
@@ -222,6 +244,7 @@ pub fn stop(
         commands,
         &panics,
         Some(&mut sorter),
+        budget,
         socle.holds_journal_file(),
         &mut report,
     )
@@ -355,6 +378,64 @@ mod tests {
             1,
             "engine.stopped_on_panic told once"
         );
+    }
+
+    /// The stacks of the workers of `scheduler` in the journal, of the place `place`.
+    fn stacks_told(after: u64) -> usize {
+        t3dd_journal::test_support::settle();
+        t3dd_journal::test_support::messages_after(after, Some(t3dd_tasks::CHANNEL))
+            .0
+            .iter()
+            .filter(|told| told.starts_with("the stack of the panic caught by the worker"))
+            .count()
+    }
+
+    /// The records of the journal so far.
+    fn told_so_far() -> u64 {
+        t3dd_journal::test_support::settle();
+        t3dd_journal::test_support::messages_after(0, None).1.last
+    }
+
+    /// A panic of a worker after the last lot of the loop: no service point comes any more, and
+    /// its stack is in the journal once the host stopped. Fault posed: no last writing at the
+    /// stop → no stack told.
+    #[test]
+    fn the_stop_writes_the_stacks_that_wait() {
+        let mut test = host(&["--set=task.panic.on_system=stop"]);
+        test.host.service_loop().lot();
+        let before = told_so_far();
+        a_worker_panics(&test.host.service_loop().scheduler, TEST_WAIT_LIMIT);
+        let crate::boot::RunningHost {
+            service_loop,
+            threads,
+            _journal_wake,
+            ..
+        } = test.host;
+        let _stopped = super::stop(service_loop, &threads);
+        assert!(stacks_told(before) > 0, "the stack of the panic is lost");
+    }
+
+    /// An image in flight holds the stack of a panic at a lot of the loop: nothing wakes the loop
+    /// while the image runs, its end does, and the next lot writes the stack. Fault posed: the
+    /// end of the image tells nobody → the loop is never woken.
+    #[test]
+    fn the_end_of_an_image_wakes_the_loop_for_the_stacks() {
+        let mut test = host(&["--set=task.panic.on_system=stop"]);
+        let service_loop = test.host.service_loop();
+        service_loop.lot();
+        let before = told_so_far();
+        service_loop.scheduler.open_frame_run();
+        a_worker_panics(&service_loop.scheduler, TEST_WAIT_LIMIT);
+        service_loop.lot();
+        let _taken = service_loop.waker().take();
+        service_loop.lot();
+        assert!(!service_loop.waker().take(), "woken while the image runs");
+        assert_eq!(stacks_told(before), 0, "written while the image runs");
+        service_loop.scheduler.close_frame_run();
+        let waker = Arc::clone(service_loop.waker());
+        wait_until(|| waker.take(), "the loop is woken", TEST_WAIT_LIMIT);
+        service_loop.lot();
+        assert!(stacks_told(before) > 0, "the stack waits still");
     }
 
     /// A panic of a worker that comes while the scheduler of a host without a track waits for

@@ -253,9 +253,11 @@ When the input ends, the server answers the calls on their way and its threads a
 stop; then the player's files that wait are written. The stop waits for them no longer than
 `engine.stop.user_files_budget_ms`: past it — a frozen network folder, a disk that no longer
 answers — each file not written is named in the journal, its former file stays whole, and the
-stop goes on. The scheduler stops, the registry of the commands ends (its folder of
-checkpoints, locked while the program runs, is let go: nothing is left behind), and the file
-of the journal the host opened is closed.
+stop goes on. The scheduler stops. The stacks of panics that still wait are then written to
+the journal: a thread stuck in the middle of a panic holds them no longer than the same
+`engine.stop.user_files_budget_ms`, and the journal says how many were not written. The
+registry of the commands ends (its folder of checkpoints, locked while the program runs, is
+let go: nothing is left behind), and the file of the journal the host opened is closed.
 
 `engine.stop` gets through even when a caller that never reads its answers has filled the
 queues of the commands: it has a place of its own on its way, and one for its answer. The calls

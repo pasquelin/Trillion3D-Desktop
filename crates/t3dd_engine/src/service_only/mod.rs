@@ -145,7 +145,7 @@ impl LoopWaker {
     }
 
     /// Whether a wake came since the last look, and forgets it.
-    fn take(&self) -> bool {
+    pub(crate) fn take(&self) -> bool {
         self.woken.swap(false, Ordering::AcqRel)
     }
 }
