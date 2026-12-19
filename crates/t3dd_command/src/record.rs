@@ -1397,11 +1397,6 @@ pub struct ScriptRun {
     script: Script,
     next: usize,
     start: Option<u64>,
-    /// The step each track other than the main one played next at the start, read once at the
-    /// first `submit_due` at its recorded steps: a line of that track is dated from it, its
-    /// steps counting apart from those of the main track. Moved with `start` by a pause.
-    /// Empty, and never allocated, for a replay on the main track only.
-    track_starts: Vec<(TrackId, u64)>,
     /// The calls given and not answered; the line that waits for a person among them.
     waiting: Vec<Awaited>,
     /// The tracks it gave a game action to, each once: those its end marks (§3.16). Empty,
@@ -1449,7 +1444,6 @@ impl ScriptRun {
             script,
             next: 0,
             start: None,
-            track_starts: Vec::new(),
             waiting: Vec::new(),
             played_on: Vec::new(),
             person: None,
@@ -1529,16 +1523,11 @@ impl ScriptRun {
             // Its first step, at its recorded steps: the lines of end it will read. As soon as
             // possible, it reads none.
             self.ended = ended_named(&self.script);
-            self.track_starts = tracks_started(registry, &self.script);
         }
         let mut start = *self.start.get_or_insert(tick.0);
         if let Some(since) = self.pause_ended.take() {
-            let lasted = tick.0.saturating_sub(since);
-            start = start.saturating_add(lasted);
+            start = start.saturating_add(tick.0.saturating_sub(since));
             self.start = Some(start);
-            for (_, track_start) in &mut self.track_starts {
-                *track_start = track_start.saturating_add(lasted);
-            }
         }
         let elapsed = tick.0.saturating_sub(start);
         while let Some(line) = self.script.lines.get(self.next) {
@@ -1613,20 +1602,17 @@ impl ScriptRun {
                         continue;
                     }
                     let mut request = CallRequest::json(&call.name, &call.args).on(track);
-                    // At its recorded steps, a line is dated at its step on its own track
+                    // At its recorded steps, a line of the main track is dated at its step
                     // (docs/design/commandes.md §3.8.3, §3.16): a game action aims there
                     // whatever the step the track plays when it is given. The main track paces
-                    // the script; another track counts its steps from its own start. As soon
-                    // as possible, a line has no step.
+                    // the script, and an exported script counts its steps from one first step
+                    // for every track: a line of another track carries no date, and takes the
+                    // next step of its own track. As soon as possible, a line has no step.
                     if !self.asap
+                        && track == TrackId::MAIN
                         && let Some(at) = call.tick
                     {
-                        let from = self
-                            .track_starts
-                            .iter()
-                            .find(|(on, _)| *on == track)
-                            .map_or(start, |&(_, from)| from);
-                        request = request.at(DateTarget::Tick(TickIndex(from.saturating_add(at))));
+                        request = request.at(DateTarget::Tick(TickIndex(start.saturating_add(at))));
                     }
                     request.recorded = call.stamp.map(|stamp| RecordedStamp {
                         source: SourceId::replay(self.source.id().run, stamp.source),
@@ -1768,7 +1754,8 @@ impl ScriptRun {
         if registry.service_confirmations(&mut self.source, &mut answered) {
             self.end_pause();
         }
-        for envelope in answered {
+        for mut envelope in answered {
+            let_go_own_wait(&mut self.source, &mut envelope);
             self.collect(registry, &envelope);
         }
     }
@@ -2012,28 +1999,6 @@ fn let_go_own_wait(source: &mut CallSource, envelope: &mut Envelope) {
         source.drop_wait(envelope.invocation);
         envelope.answer_follows = false;
     }
-}
-
-/// The step each track of the lines of `script` other than the main one plays next, each
-/// once: the start its lines are dated from. A track not open yet starts at its first step.
-fn tracks_started(registry: &Registry, script: &Script) -> Vec<(TrackId, u64)> {
-    let mut starts: Vec<(TrackId, u64)> = Vec::new();
-    for line in &script.lines {
-        let ScriptLine::Call(call) = line else {
-            continue;
-        };
-        let track = TrackId::from_raw(call.track);
-        if track == TrackId::MAIN || starts.iter().any(|(on, _)| *on == track) {
-            continue;
-        }
-        let next = registry.track(track).map_or(0, |inbound| {
-            inbound
-                .next_tick
-                .load(core::sync::atomic::Ordering::Acquire)
-        });
-        starts.push((track, next));
-    }
-    starts
 }
 
 /// The token of the request of `envelope`, when it answers that its call waits for a person:

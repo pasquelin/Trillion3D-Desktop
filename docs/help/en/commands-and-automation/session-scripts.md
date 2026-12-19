@@ -57,8 +57,8 @@ A script without a job is written exactly as before: older scripts read and writ
 - At its recorded steps (the default timing), each line is dated at its step. A game action
   (a command of play, such as a move of a player) waits on its track until that step, and
   applies there.
-- The main track paces a script. A line of another track is dated on the steps of its own
-  track, counted from the step that track played next when `script.run` started.
+- The main track paces a script. A line of another track carries no date: its game action
+  applies at the next step of its own track.
 - The replay wakes one step before a line, so that the line reaches its track before its step
   begins. A game action that still comes late follows `command.play.late_policy`: by default
   it applies at the first step it can, and its answer says by how many steps (`late_by` in its

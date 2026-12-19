@@ -146,3 +146,29 @@ fn a_host_driven_replay_takes_its_approved_call() -> Outcome {
     assert_eq!(registry.confirmations_time_left(), None, "no call waits");
     Ok(())
 }
+
+/// A line that waits for an event that never comes: `observe`, under confirmation for the
+/// replay of `an_approved_line_that_waits_for_an_event_ends_its_replay`.
+const EVENT_WAIT_LINE: &str = r#"{"call":"event.read","args":{"topics":["job.finished"],"after":0,"wait_ms":1000},"track":0,"tick":0}"#;
+
+#[test]
+fn an_approved_line_that_waits_for_an_event_ends_its_replay() -> Outcome {
+    let (registry, mut person) = person_and_registry()?;
+    let text = format!("{SCRIPT_HEADER}\n{EVENT_WAIT_LINE}\n");
+    let grants = Grants::NONE.under_confirmation(Effect::Observe);
+    let mut run = ScriptRun::new(Script::parse(&text)?, 1, grants, true);
+    let _ = run.submit_due(&registry, TickIndex(0));
+    let (token, _) = run.waits_for_person().ok_or("the replay waits")?;
+    approve(&registry, &mut person, token)?;
+    // Taken again, the call leaves a wait on the source of the replay, which never serves it:
+    // the wait is let go, its `pending` is the result of the line, and the replay ends.
+    run.take_approved(&registry);
+    assert!(run.is_done());
+    let results = run.results();
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(results[0].status, Status::Pending, "{results:?}");
+    let envelope: Value = serde_json::from_str(&results[0].envelope)?;
+    assert!(envelope.get("answer_follows").is_none(), "{envelope}");
+    run.end(&registry);
+    Ok(())
+}
