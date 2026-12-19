@@ -40,7 +40,7 @@ pub(crate) enum Placed {
 
 /// Whether the participant of `place` serves the bands of a frame.
 #[inline]
-fn serves_frame(shared: &Shared, place: usize) -> bool {
+pub(crate) fn serves_frame(shared: &Shared, place: usize) -> bool {
     match shared
         .slots
         .get(place)

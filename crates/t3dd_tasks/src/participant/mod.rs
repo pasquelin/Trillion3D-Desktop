@@ -54,8 +54,8 @@ pub(crate) use attached::{attach_main, attach_timekeeper};
 pub(crate) use caller::refuse_wait;
 pub(crate) use perf_hint::{PerfHintMessage, PerfHintSession};
 pub(crate) use post::{
-    Inboxed, Poster, Route, notify_shelf, post_fixed_outside, post_ref, post_to_inbox,
-    push_to_inbox, waited_posted, waited_shelf,
+    Inboxed, Poster, Route, notify_shelf, post_fixed_outside, post_ref, push_to_inbox,
+    serves_frame, waited_posted, waited_shelf,
 };
 pub(crate) use scheduler::{CALIBRATION_WORKERS_LEAST, close_frame_run, timekeeper_ended};
 pub(crate) use take::Seeker;
@@ -430,15 +430,15 @@ pub(crate) fn ask_priming_in<A: Atomics>(word: &A::U32) {
     let _held = change_word::<A>(word, Ordering::SeqCst, |now| Some(now | PRIMING_ASKED));
 }
 
-/// Asks the worker of `state` to look at the stacks of panics that wait (`STACKS_ASKED`).
+/// Asks the participant of `state` to look at the stacks of panics that wait (`STACKS_ASKED`).
 pub(crate) fn ask_stacks(state: &SlotState) {
     let _held = change_word::<Hardware>(&state.departure, Ordering::SeqCst, |now| {
         Some(now | STACKS_ASKED)
     });
 }
 
-/// The worker of `state` looks at the stacks of panics that wait, when it was asked; the request
-/// taken off first, so that one posed after stays. Off every image, or after a panic only.
+/// The participant of `state` looks at the stacks of panics that wait, when it was asked; the
+/// request taken off first, so that one posed after stays. One load when it was not.
 pub(crate) fn look_at_stacks_if_asked(shared: &Shared, state: &SlotState) {
     let asked = change_word::<Hardware>(&state.departure, Ordering::SeqCst, |now| {
         (now & STACKS_ASKED != 0).then_some(now & !STACKS_ASKED)

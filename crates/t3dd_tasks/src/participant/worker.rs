@@ -399,6 +399,7 @@ pub(crate) fn run_found(
                 crate::lane::run_drain(shared, place, found.band, &scratch, case, generation);
             }
             Token::Retire => crate::graph::run_retirement(shared),
+            Token::StacksLook => crate::stack_wait::look(shared, Some(place)),
         }
     }
     drop(running);

@@ -52,6 +52,9 @@ const TOKEN_JOB: u64 = 1;
 const TOKEN_LANE: u64 = 2;
 /// Fixed (structure): a token of the retirement of the bodies replaced: no field.
 const TOKEN_RETIRE: u64 = 3;
+/// Fixed (structure): the place that tells the look at the stacks from the retirement, which has
+/// none: the two share a kind, the width of a kind full.
+const STACKS_LOOK_PLACE: u32 = 1;
 /// Fixed (structure): the bits of the place of a token.
 const TOKEN_PLACE_SHIFT: u32 = 40;
 /// Fixed (structure): the width of the place of a token, in bits: more than the most places of
@@ -82,6 +85,8 @@ pub(crate) enum Token {
     },
     /// The retirement of the bodies replaced (`task.graph.retire`): at most one waits.
     Retire,
+    /// The look at the stacks of panics that wait (`stack_wait`): at most one waits.
+    StacksLook,
 }
 
 /// A task, as the queues carry it: an index, never a pointer.
@@ -123,6 +128,7 @@ impl TaskRef {
             Token::Job { place, generation } => (TOKEN_JOB, place, generation),
             Token::Lane { case, generation } => (TOKEN_LANE, case, generation),
             Token::Retire => (TOKEN_RETIRE, 0, 0),
+            Token::StacksLook => (TOKEN_RETIRE, STACKS_LOOK_PLACE, 0),
         };
         Self(
             (FORM_POOLED << FORM_SHIFT)
@@ -147,6 +153,7 @@ impl TaskRef {
                 case: place,
                 generation,
             }),
+            TOKEN_RETIRE if place == STACKS_LOOK_PLACE => Some(Token::StacksLook),
             TOKEN_RETIRE => Some(Token::Retire),
             _ => None,
         }
@@ -251,6 +258,7 @@ mod tests {
                 generation: 7,
             },
             Token::Retire,
+            Token::StacksLook,
         ];
         for token in tokens {
             let word = TaskRef::token(token);

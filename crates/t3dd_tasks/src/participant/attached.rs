@@ -605,16 +605,19 @@ impl AttachedThread {
     }
 
     /// Plays the priming tasks asked of it (§3.11): at the entry of its waits and pumps, one
-    /// read of its own word, never per task.
+    /// read of its own word, never per task. Asked in the same word to look at the stacks of
+    /// panics that wait, it does.
     fn refresh_priming(&self) {
-        if let Some(place) = self.place
-            && super::priming_asked(
-                self.shared.slots[place]
-                    .state
-                    .departure
-                    .load(Ordering::Acquire),
-            )
-        {
+        let Some(place) = self.place else {
+            return;
+        };
+        let state = &self.shared.slots[place].state;
+        let word = state.departure.load(Ordering::Acquire);
+        if word == 0 {
+            return;
+        }
+        super::look_at_stacks_if_asked(&self.shared, state);
+        if super::priming_asked(word) {
             super::caller::unmarked_task(|| crate::priming::play_asked(&self.shared, place));
         }
     }
@@ -709,6 +712,12 @@ impl AttachedThread {
                 // `find` found its own queues empty and took their bits out (amendment 25
                 // point 20).
                 self.bits_left = false;
+                if ran > 0 {
+                    // The mark of its last task down, a barrier, then its word: who asked it
+                    // during that task to look at the stacks that wait is seen.
+                    core::sync::atomic::fence(Ordering::SeqCst);
+                    super::look_at_stacks_if_asked(shared, &shared.slots[place].state);
+                }
                 return Ok(PumpReport { ran, idle: true });
             };
             run_found(shared, place, arena, &mut self.stage, found);
@@ -1049,6 +1058,8 @@ impl AttachedThread {
                 shared.sleep.sleepers[family.rank()].insert(place, Ordering::SeqCst);
             }
             core::sync::atomic::fence(Ordering::SeqCst);
+            // Asked during a task it ran to look at the stacks that wait, before its last look.
+            super::look_at_stacks_if_asked(shared, &shared.slots[place].state);
             let mut kept_time = false;
             let mut parked = false;
             if !awaited.finished(shared)
@@ -1176,6 +1187,8 @@ impl Drop for AttachedThread {
             slot.state
                 .occupant
                 .store(Occupant::Free.byte(), Ordering::Release);
+            // Asked to look at the stacks that wait, it does before it goes: nobody else was.
+            super::look_at_stacks_if_asked(shared, &slot.state);
         } else if self.owns_listing {
             shared.threads.release(self.thread_place);
         }
