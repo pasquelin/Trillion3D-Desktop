@@ -532,3 +532,62 @@ fn a_family_read_by_one_of_its_members_is_no_cycle() {
     let registry = freeze(builder(HostProfile::Development));
     assert_eq!(value(&registry, "kit.level.max"), SettingValue::Unsigned(2));
 }
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct BoundSettings {
+    pub low: i32,
+    pub odd: f64,
+}
+
+/// Bounds written by hand that hold no value: the least above the greatest, and a bound that
+/// is not a number. The derivation never writes them; a declaration by hand can.
+const BOUND_FIELDS: &[FieldDesc] = &[
+    FieldDesc::of::<i32>("low")
+        .with_range(NumericRange::Signed { min: 5, max: 1 })
+        .with_unit(Unit::None),
+    FieldDesc::of::<f64>("odd")
+        .with_range(NumericRange::Float {
+            min: f64::NAN,
+            max: 1.0,
+        })
+        .with_unit(Unit::Ratio),
+];
+
+static BOUND_LOW_SET: SettingSetDecl = SettingSetDecl {
+    domain: "bound",
+    type_name: "bound.settings",
+    group: GroupName::None,
+    settings: &[base("bound.low", &[0])],
+    new_default: |_| Box::new(BoundSettings::default()),
+    check: None,
+    outweighs: None,
+};
+
+static BOUND_ODD_SET: SettingSetDecl = SettingSetDecl {
+    domain: "bound",
+    type_name: "bound.settings",
+    group: GroupName::None,
+    settings: &[base("bound.odd", &[1])],
+    new_default: |_| Box::new(BoundSettings::default()),
+    check: None,
+    outweighs: None,
+};
+
+crate::sets::settings_set!(BoundSettings, BOUND_LOW_SET, "bound.settings", BOUND_FIELDS, [
+    0 => low,
+    1 => odd,
+]);
+
+#[test]
+fn bounds_that_hold_no_value_are_refused_at_the_freeze() {
+    for (set, name) in [(&BOUND_LOW_SET, "bound.low"), (&BOUND_ODD_SET, "bound.odd")] {
+        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        assert!(builder.add_set(ModuleName("bound"), set).is_ok());
+        // Without the check, the clamp of the first resolution panics.
+        let Err(error) = builder.freeze() else {
+            panic!("`{name}` has bounds that hold no value");
+        };
+        assert_eq!(error, SettingsError::BadRange(name), "{error}");
+        assert!(error.to_string().contains(name));
+    }
+}

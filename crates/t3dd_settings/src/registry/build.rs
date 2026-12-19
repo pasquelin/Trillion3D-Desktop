@@ -55,6 +55,9 @@ pub enum SettingsError {
     TypeNotAdmitted(&'static str),
     /// A setting whose path does not lead to a field of its set.
     BadPath(&'static str),
+    /// A setting whose declared bounds hold no value: a least value above the greatest, or a
+    /// bound that is not a number. Written by hand only: the derivation never gives one.
+    BadRange(&'static str),
     /// A fixed default without `machine = none` (DEC-105).
     MachineUnstated(&'static str),
     /// A setting with no source but its default: a constant, not a setting.
@@ -230,6 +233,10 @@ impl fmt::Display for SettingsError {
             Self::OutsideDomain(name) => write!(f, "`{name}` is outside the domain of its set"),
             Self::TypeNotAdmitted(name) => write!(f, "`{name}` is of a type a setting cannot have"),
             Self::BadPath(name) => write!(f, "the path of `{name}` leads to no field of its set"),
+            Self::BadRange(name) => write!(
+                f,
+                "the bounds of `{name}` hold no value: the least is above the greatest, or one is not a number"
+            ),
             Self::MachineUnstated(name) => write!(
                 f,
                 "`{name}` has a fixed default without `machine = none`: say it does not depend on the machine, or derive it (DEC-105)"
@@ -745,6 +752,18 @@ fn check_declaration(
 }
 
 /// The field at `path` from the type `desc`, and its path.
+/// Whether the declared bounds hold at least one value, so that a clamp to them never panics.
+fn range_holds(range: Option<t3dd_reflect::NumericRange>) -> bool {
+    use t3dd_reflect::NumericRange;
+    match range {
+        None => true,
+        Some(NumericRange::Signed { min, max }) => min <= max,
+        Some(NumericRange::Unsigned { min, max }) => min <= max,
+        // `<=` is false when either bound is not a number.
+        Some(NumericRange::Float { min, max }) => min <= max,
+    }
+}
+
 fn leaf_of(desc: &'static TypeDesc, path: &[u32]) -> Option<(&'static FieldDesc, FieldPath)> {
     let mut fields = desc.fields;
     let mut leaf = None;
@@ -848,6 +867,9 @@ impl SettingsRegistry {
                 leaf_of(type_desc, setting.path).ok_or(SettingsError::BadPath(setting.name))?;
             let kind =
                 kind_of(setting, leaf).ok_or(SettingsError::TypeNotAdmitted(setting.name))?;
+            if !range_holds(leaf.range) {
+                return Err(SettingsError::BadRange(setting.name));
+            }
             // A setting per key: its list takes its size once, at its first key, so that the
             // check of a default of a key and the values of the freeze write in place.
             if key_slot == Some(0)
@@ -1225,6 +1247,26 @@ impl SettingsRegistry {
                 .cmp(&(layer_rank(b.origin.layer), &b.origin.path))
         });
         for file in files {
+            // One file per layer that holds one: the first in the order of the paths holds, a
+            // second is set aside with a note, as a second file of one platform is.
+            let taken = match file.origin.layer {
+                FileLayer::AllProjects => self.all_projects.origin.is_some(),
+                FileLayer::Project => self.project.origin.is_some(),
+                FileLayer::User => self.user_origin.is_some(),
+                _ => false,
+            };
+            if taken {
+                report.notes.push(Note {
+                    code: codes::FILE_INVALID,
+                    key: None,
+                    message: format!(
+                        "`{}` is a second file of its layer: set aside, the first one holds",
+                        file.origin.path
+                    )
+                    .into_boxed_str(),
+                });
+                continue;
+            }
             let mut prepared = prepare_source(&SourceSnapshot::default(), file);
             let read_errors = prepared.errors.len();
             self.validate_snapshot(prepared.layer, &mut prepared.snapshot, &mut prepared.errors);

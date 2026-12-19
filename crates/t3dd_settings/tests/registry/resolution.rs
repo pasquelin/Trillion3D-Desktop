@@ -1423,3 +1423,36 @@ fn an_argument_for_an_output_beyond_the_device_fails_the_freeze() {
         "{refusal:?}"
     );
 }
+
+#[test]
+fn a_second_file_of_the_project_is_set_aside_with_a_note() {
+    let probe = names();
+    let first = file(
+        &probe,
+        FileLayer::Project,
+        "settings/a.toml",
+        &[("shadow.softness", SettingValue::Float(0.25))],
+    );
+    let second = file(
+        &probe,
+        FileLayer::Project,
+        "settings/b.toml",
+        &[("shadow.softness", SettingValue::Float(0.75))],
+    );
+    let mut builder = builder(HostProfile::Development);
+    // Added in the reverse order: the order of the paths decides, not the order of the calls.
+    builder.add_source_file(second);
+    builder.add_source_file(first);
+    let (registry, report) = frozen(builder);
+    assert_eq!(
+        value(&registry, "shadow.softness"),
+        SettingValue::Float(0.25)
+    );
+    let set_aside: Vec<&Note> = report
+        .notes
+        .iter()
+        .filter(|note| note.code == codes::FILE_INVALID)
+        .collect();
+    assert_eq!(set_aside.len(), 1, "{:?}", report.notes);
+    assert!(set_aside[0].message.contains("settings/b.toml"));
+}
