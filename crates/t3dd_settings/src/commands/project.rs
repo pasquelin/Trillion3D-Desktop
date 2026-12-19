@@ -435,7 +435,10 @@ fn limit_value(
         name,
         text,
     )? {
-        EntryValue::Value(value) if value.as_float().is_some() => Ok(Some(value)),
+        // Any number, an integer past 2⁵³ too: the limits compare exactly.
+        EntryValue::Value(
+            value @ (SettingValue::Float(_) | SettingValue::Signed(_) | SettingValue::Unsigned(_)),
+        ) => Ok(Some(value)),
         _ => Err(failure(
             codes::WRONG_TYPE,
             format!("{name}: a limit is a number, never `auto`"),
@@ -474,10 +477,8 @@ pub(crate) fn platform_set(
         let key = writable_key(registry, &args.name, Source::Platform)?;
         let min = limit_value(registry, &args.name, limit.min.as_deref())?;
         let max = limit_value(registry, &args.name, limit.max.as_deref())?;
-        if let (Some(least), Some(greatest)) = (
-            min.as_ref().and_then(SettingValue::as_float),
-            max.as_ref().and_then(SettingValue::as_float),
-        ) && least > greatest
+        if let (Some(least), Some(greatest)) = (&min, &max)
+            && least.compare_number(greatest) == Some(core::cmp::Ordering::Greater)
         {
             return Err(crossed_bounds(&args.name, "a limit"));
         }
