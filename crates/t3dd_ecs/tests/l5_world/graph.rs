@@ -519,28 +519,59 @@ struct AfterNodes {
     nodes: u64,
 }
 
-/// Plays the nodes of the step `trim` of an emptied world of `rules` in a lot, then the trim of
-/// node S5 after them (`World::trim_after_store_nodes`), the request of the world raised when
-/// `raised`, as the conductor raises it for a lot that trims; checks that nothing is left after.
-fn trim_after_nodes(rules: &t3dd_ecs::EcsRules, raised: bool) -> Outcome<AfterNodes> {
+/// The lot played before the trim of node S5.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LotBefore {
+    /// The nodes of the step `trim`, to their end.
+    Nodes,
+    /// A lot without them: one exclusive node that does nothing.
+    Without,
+    /// The nodes of the step `trim` after an exclusive node that fails: the run ends before
+    /// any of them plans.
+    Failed,
+}
+
+/// Plays `lot` on an emptied world of `rules`, then the trim of node S5 after it
+/// (`World::trim_after_store_nodes`), the request of the world raised when `raised`, as the
+/// conductor raises it for a lot that trims; checks that nothing is left after.
+fn trim_after_lot(rules: &t3dd_ecs::EcsRules, raised: bool, lot: LotBefore) -> Outcome<AfterNodes> {
     let mut runner = Runner::start(2)?;
     let mut world = emptied_world_of(rules, true)?;
     world.set_trim_requested(raised);
     let before = trim_store_walks(&world);
     let types = world.types().clone();
-    let nodes = trim_nodes(world.id(), &types).take_nodes();
-    let count = u64::try_from(nodes.len())?;
+    let trim = trim_nodes(world.id(), &types).take_nodes();
+    let count = u64::try_from(trim.len())?;
+    let nodes = match lot {
+        LotBefore::Nodes => trim,
+        LotBefore::Without => vec![exclusive_node("test.nothing", |_, _| {
+            Ok(ExclusiveOutcome::Continue)
+        })],
+        LotBefore::Failed => {
+            let mut nodes = vec![exclusive_node("test.fail", |_, _| {
+                Err(fault(EcsError::Busy))
+            })];
+            nodes.extend(trim);
+            nodes
+        }
+    };
     let slot = install_spec(&runner, GraphSpec::new("test.trim_then_s5", nodes), &world)?;
     let back = runner.lot(slot, 10, Box::new(world))?;
-    assert!(matches!(back.outcome, RunOutcome::Done));
+    if lot == LotBefore::Failed {
+        assert!(matches!(back.outcome, RunOutcome::Failed { .. }));
+    } else {
+        assert!(matches!(back.outcome, RunOutcome::Done));
+    }
     let mut input = back.input;
     let world = world_back(&mut *input)?;
     let by_nodes = trim_store_walks(world) - before;
-    assert_eq!(
-        by_nodes,
-        u64::from(back.report.nodes_run),
-        "a node walks its store once"
-    );
+    if lot == LotBefore::Nodes {
+        assert_eq!(
+            by_nodes,
+            u64::from(back.report.nodes_run),
+            "a node walks its store once"
+        );
+    }
     let mut report = TrimReport::new();
     world.trim_after_store_nodes(TrimScope::All, &mut report)?;
     let by_world = trim_store_walks(world) - before - by_nodes;
@@ -556,6 +587,12 @@ fn trim_after_nodes(rules: &t3dd_ecs::EcsRules, raised: bool) -> Outcome<AfterNo
         given: report.total_bytes(),
         nodes: count,
     })
+}
+
+/// The nodes of the step `trim` of an emptied world of `rules` in a lot, then the trim of node
+/// S5 after them, the request raised when `raised`.
+fn trim_after_nodes(rules: &t3dd_ecs::EcsRules, raised: bool) -> Outcome<AfterNodes> {
+    trim_after_lot(rules, raised, LotBefore::Nodes)
 }
 
 /// After the nodes of the step `trim` of the same lot, the trim of node S5 walks no store of
@@ -580,6 +617,74 @@ fn the_trim_after_the_nodes_walks_the_columns_without_the_request() -> Outcome {
     assert!(after.by_world > 0, "the world walked the columns");
     assert!(after.by_world <= after.nodes, "each store once");
     assert!(after.given > 0);
+    Ok(())
+}
+
+/// The request raised, but a lot without the nodes of the step `trim`: no store was given back
+/// by a node, so the trim of node S5 walks the stores of columns itself, each once, and keeps no
+/// chunk of a slot it marks empty.
+#[test]
+fn the_trim_after_a_lot_without_the_nodes_walks_the_columns() -> Outcome {
+    let after = trim_after_lot(
+        &crate::support::rules(CHUNK_SIZES[0]),
+        true,
+        LotBefore::Without,
+    )?;
+    assert_eq!(after.by_nodes, 0);
+    assert!(after.by_world > 0, "the world walked the columns");
+    assert!(after.by_world <= after.nodes, "each store once");
+    assert!(after.given > 0);
+    Ok(())
+}
+
+/// The request raised, but a lot that failed before its nodes of the step `trim` planned: the
+/// trim of node S5 walks the stores of columns itself, and keeps no chunk.
+#[test]
+fn the_trim_after_a_failed_lot_walks_the_columns() -> Outcome {
+    let after = trim_after_lot(
+        &crate::support::rules(CHUNK_SIZES[0]),
+        true,
+        LotBefore::Failed,
+    )?;
+    assert_eq!(after.by_nodes, 0, "no node ran");
+    assert!(after.by_world > 0, "the world walked the columns");
+    assert!(after.by_world <= after.nodes, "each store once");
+    assert!(after.given > 0);
+    Ok(())
+}
+
+/// The count of the stores the nodes ended serves one trim: a second trim of node S5 after the
+/// same lot, chunks emptied again in between, walks the columns and keeps none of them.
+#[test]
+fn the_count_of_the_nodes_serves_one_trim() -> Outcome {
+    let mut runner = Runner::start(2)?;
+    let mut world = emptied_world_of(&crate::support::rules(CHUNK_SIZES[0]), true)?;
+    world.set_trim_requested(true);
+    let types = world.types().clone();
+    let nodes = trim_nodes(world.id(), &types).take_nodes();
+    let slot = install_spec(&runner, GraphSpec::new("test.trim_once", nodes), &world)?;
+    let back = runner.lot(slot, 10, Box::new(world))?;
+    assert!(matches!(back.outcome, RunOutcome::Done));
+    let mut input = back.input;
+    let world = world_back(&mut *input)?;
+    world.trim_after_store_nodes(TrimScope::All, &mut TrimReport::new())?;
+    // Rows made then destroyed again: new chunks emptied past the reserve.
+    emptied::empty_after_rows(world, &mut |world, at| {
+        world.create_now(&mut crate::support::Bundle {
+            velocity: Some(crate::support::Velocity { x: 1.0 }),
+            ..crate::support::Bundle::at(f32::from(at))
+        })
+    })?;
+    let before = trim_store_walks(world);
+    world.trim_after_store_nodes(TrimScope::All, &mut TrimReport::new())?;
+    assert!(
+        trim_store_walks(world) > before,
+        "the world walked the columns"
+    );
+    world.set_trim_requested(false);
+    let mut again = TrimReport::new();
+    world.trim(TrimScope::Pools, &mut again)?;
+    assert_eq!(again.total_bytes(), 0, "no chunk kept");
     Ok(())
 }
 
