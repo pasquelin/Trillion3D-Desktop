@@ -2023,6 +2023,17 @@ fn command_types_pose_the_reflection_only() -> Result<(), String> {
             Role::Args,
             TokenStream::new(),
             quote! {
+                #[reflect(crate = "::elsewhere", name = "demo.step_args", default)]
+                #[derive(Default)]
+                pub struct Elsewhere { pub a: u32 }
+            },
+            "`#[command_args]` names the reflection through `t3dd_command` itself, so that the \
+             crate of `Elsewhere` depends on it alone: remove `crate = …`",
+        ),
+        (
+            Role::Args,
+            TokenStream::new(),
+            quote! {
                 #[derive(Default, t3dd_command::Reflect)]
                 pub struct Twice { pub a: u32 }
             },

@@ -11,6 +11,10 @@ use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, LitStr};
 
 use crate::attrs::{REFUSED_KEYS, SKIP_KEY, reflect_keys};
+
+/// Fixed (format): the key of the reflection that names the crate the derivation writes its
+/// paths through; a type of a command has it written for it.
+const CRATE_KEY: &str = "crate";
 use crate::set::{MACRO_SUPPORT, reflect_crate};
 use t3dd_macro_support::{Refusals, attributes_named, check_at};
 
@@ -117,6 +121,15 @@ pub(crate) fn command_type(
         ));
     }
     let mut refusals = Refusals::default();
+    for (_, at) in reflect_keys(&input.attrs, &[CRATE_KEY])? {
+        refusals.at(
+            at,
+            format!(
+                "`#[{attribute}]` names the reflection through `t3dd_command` itself, so that \
+                 the crate of `{ident}` depends on it alone: remove `crate = …`"
+            ),
+        );
+    }
     for field in all_fields(&input.data) {
         for (key, at) in reflect_keys(&field.attrs, REFUSED_KEYS)? {
             if key == SKIP_KEY {
