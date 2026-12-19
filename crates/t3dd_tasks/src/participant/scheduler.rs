@@ -1623,7 +1623,7 @@ impl Scheduler {
             throttle: Throttle::new(config.throttle, places),
             perf_hint: {
                 let session = BoundedQueue::new(NonZeroUsize::MIN);
-                let _ = session.push(PerfHintSession::empty());
+                let _ = session.push(PerfHintSession::empty(workers));
                 session
             },
             perf_hint_inbox: BoundedQueue::new(perf_hint_slots),
