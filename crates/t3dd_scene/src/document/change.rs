@@ -25,8 +25,8 @@ use crate::document::scratch::copy_over;
 use crate::document::snapshot::RemovedRows;
 use crate::document::store::{
     AS_READ, CommentEntry, DocumentKey, KeptEntry, Link, NO, NONE, ObjectAux, ObjectRecord,
-    ObjectSlot, References, TextRange, UNKNOWN, UnknownEntry, Work, YES, append, flag, id_text,
-    slice, slot_of, text_in,
+    ObjectSlot, References, TextRange, UNKNOWN, UnknownEntry, Waste, Work, YES, append, flag,
+    id_text, slice, slot_of, text_in,
 };
 use crate::document::syntax_copy::copy_object;
 use crate::document::walk::{each_handle_at, renumber_held};
@@ -234,8 +234,9 @@ impl Document {
         let at = self.writable(slot)?;
         let range = self.store_text(name.unwrap_or_default());
         if let Some(record) = self.records.get_mut(at as usize) {
-            if record.has(flag::NAMED) && !record.has(flag::SHARED_NAME) {
-                self.waste.texts += record.name.len as usize;
+            if record.has(flag::NAMED) {
+                self.waste
+                    .let_go(record.has(flag::SHARED_NAME), record.name);
             }
             record.name = range;
             // A name of its own from now on.
@@ -853,9 +854,8 @@ impl Document {
     fn put_order(&mut self, at: u32, order: &str) {
         let range = self.store_text(order);
         if let Some(record) = self.records.get_mut(at as usize) {
-            if !record.has(flag::SHARED_ORDER) {
-                self.waste.texts += record.order.len as usize;
-            }
+            self.waste
+                .let_go(record.has(flag::SHARED_ORDER), record.order);
             record.order = range;
             // A key of its own from now on.
             record.flags &= !flag::SHARED_ORDER;
@@ -1262,7 +1262,11 @@ impl Document {
         self.drop_entries(
             at,
             |texts, entry: &KeptEntry| text_in(texts, entry.type_name) == name,
-            |doc| (&mut doc.kept, doc.texts.as_str(), &mut doc.waste.kept),
+            |doc| {
+                (&mut doc.kept, doc.texts.as_str(), &mut doc.waste, |waste| {
+                    &mut waste.kept
+                })
+            },
             (&mut replaced.kept, &mut replaced.texts),
             |aux| &mut aux.kept,
         );
@@ -1282,7 +1286,14 @@ impl Document {
             |_, entry: &UnknownEntry| {
                 entry.key == key && (within == Within::Block || !entry.path.is_empty())
             },
-            |doc| (&mut doc.unknown, doc.texts.as_str(), &mut doc.waste.unknown),
+            |doc| {
+                (
+                    &mut doc.unknown,
+                    doc.texts.as_str(),
+                    &mut doc.waste,
+                    |waste| &mut waste.unknown,
+                )
+            },
             (&mut replaced.unknown, &mut replaced.texts),
             |aux| &mut aux.unknown,
         );
@@ -1297,7 +1308,8 @@ impl Document {
                 (
                     &mut doc.comments,
                     doc.texts.as_str(),
-                    &mut doc.waste.comments,
+                    &mut doc.waste,
+                    |waste| &mut waste.comments,
                 )
             },
             (&mut replaced.comments, &mut replaced.texts),
@@ -1306,13 +1318,13 @@ impl Document {
     }
 
     /// Takes off a list of the record `at` the entries `take` chooses (given the texts of the
-    /// document), into `out`: the list, the texts and its waste `list` gives, its range in the
-    /// record `range` gives.
+    /// document), into `out`: the list, the texts, the waste and its count of the list `list`
+    /// gives, its range in the record `range` gives.
     fn drop_entries<T: WithTexts>(
         &mut self,
         at: u32,
         take: impl Fn(&str, &T) -> bool,
-        list: impl FnOnce(&mut Self) -> (&mut Vec<T>, &str, &mut usize),
+        list: impl FnOnce(&mut Self) -> (&mut Vec<T>, &str, &mut Waste, fn(&mut Waste) -> &mut usize),
         out: (&mut Vec<T>, &mut String),
         range: fn(&mut ObjectAux) -> &mut (u32, u32),
     ) {
@@ -1321,20 +1333,17 @@ impl Document {
         let Some(held) = self.aux.get_mut(aux_at as usize).map(|aux| *range(aux)) else {
             return;
         };
-        let (entries, texts, waste) = list(self);
-        let (end, taken) = take_entries((entries, held), texts, |entry| take(texts, entry), out);
-        *waste += (held.1 - end) as usize;
-        self.dead_texts(shared, taken);
+        let (entries, texts, waste, dead) = list(self);
+        let end = take_entries(
+            (entries, held),
+            texts,
+            |entry| take(texts, entry),
+            out,
+            |range| waste.let_go(shared, range),
+        );
+        *dead(waste) += (held.1 - end) as usize;
         if let Some(aux) = self.aux.get_mut(aux_at as usize) {
             range(aux).1 = end;
-        }
-    }
-
-    /// Counts `length` bytes of texts taken away dead, unless they are shared with a copy, or
-    /// with the source of one: then they still live.
-    fn dead_texts(&mut self, shared: bool, length: usize) {
-        if !shared {
-            self.waste.texts += length;
         }
     }
 
@@ -1376,39 +1385,43 @@ impl Document {
         let Some(record) = self.records.get(at as usize).copied() else {
             return;
         };
-        // A name or an order key still shared with a copy, or with its source, still lives.
-        if !record.has(flag::SHARED_NAME) {
-            self.waste.texts += record.name.len as usize;
-        }
-        if !record.has(flag::SHARED_ORDER) {
-            self.waste.texts += record.order.len as usize;
-        }
+        // A name or an order key shared with a copy, or with its source, dies with the last of
+        // its holders.
+        self.waste
+            .let_go(record.has(flag::SHARED_NAME), record.name);
+        self.waste
+            .let_go(record.has(flag::SHARED_ORDER), record.order);
         if let Some(aux) = self.aux.get(record.aux as usize).copied() {
             self.waste.aux += 1;
             self.waste.syntax += usize::from(aux.syntax != NONE);
             self.waste.texts += aux.source_key.map_or(0, |key| key.len as usize);
             // Its kept blocks, unknown fields and comments die with it, and their texts.
-            let range = |(start, end): (u32, u32)| start as usize..end as usize;
-            let kept = self.kept.get(range(aux.kept)).unwrap_or_default();
-            let unknown = self.unknown.get(range(aux.unknown)).unwrap_or_default();
-            let comments = self.comments.get(range(aux.comments)).unwrap_or_default();
-            self.waste.kept += kept.len();
-            self.waste.unknown += unknown.len();
-            self.waste.comments += comments.len();
             let shared = record.has(flag::SHARED_TEXTS);
-            let texts = kept
-                .iter()
-                .map(|entry| entry.type_name.len + entry.text.len)
-                .chain(unknown.iter().map(|entry| entry.name.len + entry.text.len))
-                .chain(
-                    comments
-                        .iter()
-                        .map(|entry| entry.field.map_or(0, |field| field.len) + entry.text.len),
-                )
-                .map(|len| len as usize)
-                .sum::<usize>();
-            if !shared {
-                self.waste.texts += texts;
+            let Self {
+                kept: kept_list,
+                unknown: unknown_list,
+                comments: comments_list,
+                waste,
+                ..
+            } = self;
+            let kept = slice(kept_list, aux.kept);
+            let unknown = slice(unknown_list, aux.unknown);
+            let comments = slice(comments_list, aux.comments);
+            waste.kept += kept.len();
+            waste.unknown += unknown.len();
+            waste.comments += comments.len();
+            let mut let_go = |range| {
+                waste.let_go(shared, range);
+                range
+            };
+            for entry in kept {
+                entry.with_texts(&mut let_go);
+            }
+            for entry in unknown {
+                entry.with_texts(&mut let_go);
+            }
+            for entry in comments {
+                entry.with_texts(&mut let_go);
             }
             // The entry is emptied: a compaction walks the entries, and skips a dead one.
             if let Some(entry) = self.aux.get_mut(record.aux as usize) {
@@ -1587,12 +1600,53 @@ impl Document {
                         record.flags |= marks;
                     }
                 }
+                self.hold_shared(copy_at, marks);
             }
             if is_top {
                 out.push(copy);
             }
         }
         Ok(())
+    }
+
+    /// Notes one more holder of each text the copy at `copy_at` shares, by its `marks`: its
+    /// name, its order key, the texts of its kept blocks, unknown fields and comments.
+    fn hold_shared(&mut self, copy_at: u32, marks: u32) {
+        let Some(record) = self.records.get(copy_at as usize).copied() else {
+            return;
+        };
+        if marks & flag::SHARED_NAME != 0 {
+            self.waste.hold(record.name);
+        }
+        if marks & flag::SHARED_ORDER != 0 {
+            self.waste.hold(record.order);
+        }
+        if marks & flag::SHARED_TEXTS == 0 {
+            return;
+        }
+        let Some(aux) = self.aux.get(record.aux as usize).copied() else {
+            return;
+        };
+        let Self {
+            kept,
+            unknown,
+            comments,
+            waste,
+            ..
+        } = self;
+        let mut hold = |range| {
+            Waste::hold(waste, range);
+            range
+        };
+        for entry in slice(kept, aux.kept) {
+            entry.with_texts(&mut hold);
+        }
+        for entry in slice(unknown, aux.unknown) {
+            entry.with_texts(&mut hold);
+        }
+        for entry in slice(comments, aux.comments) {
+            entry.with_texts(&mut hold);
+        }
     }
 
     /// Refused when the values of the type of `link` do not copy: tried once per type.
@@ -1838,16 +1892,16 @@ fn take_entries<T: WithTexts>(
     texts: &str,
     take: impl Fn(&T) -> bool,
     (out, out_texts): (&mut Vec<T>, &mut String),
-) -> (u32, usize) {
+    mut taken: impl FnMut(TextRange),
+) -> u32 {
     let mut left = start;
-    let mut taken = 0;
     for index in start..end {
         let Some(entry) = entries.get(index as usize).copied() else {
             continue;
         };
         if take(&entry) {
             out.push(entry.with_texts(|range| {
-                taken += range.len as usize;
+                taken(range);
                 moved(texts, range, out_texts)
             }));
         } else {
@@ -1857,7 +1911,7 @@ fn take_entries<T: WithTexts>(
             left += 1;
         }
     }
-    (left, taken)
+    left
 }
 
 /// Appends a copy of the entries `range` of `list` to it; the range of the copy.
@@ -2002,6 +2056,31 @@ pub(crate) mod tests {
         document.set_component(copy, &types, &Thing { level: 1 }, &mut replaced)?;
         assert_eq!(replaced.blocks().count(), 1, "the kept block taken away");
         assert_eq!(document.waste.kept, 1, "no compaction");
+        Ok(())
+    }
+
+    #[test]
+    fn a_source_and_its_copy_removed_let_their_shared_name_die() -> Outcome {
+        let types = things()?;
+        let (mut document, mut ids, roots) = named_roots(1, 57, Some("Kept"))?;
+        let kept = roots.first().copied();
+        let long = "n".repeat(1024);
+        let mut copies = Vec::new();
+        for _ in 0..64 {
+            let source = document.insert_object(ids.next(), None, kept, Some(&long), "")?;
+            copies.clear();
+            document.copy_subtrees(&[source], None, Some(source), &types, &mut ids, &mut copies)?;
+            let copy = *copies.first().ok_or("a copy")?;
+            let mut removed = crate::document::Removed::default();
+            document.remove_subtree(copy, &types, &mut removed)?;
+            document.remove_subtree(source, &types, &mut removed)?;
+            // Their name, shared, dies with the last of them: never one name per cycle.
+            assert!(
+                document.texts.len() < 4 * long.len(),
+                "{}",
+                document.texts.len()
+            );
+        }
         Ok(())
     }
 

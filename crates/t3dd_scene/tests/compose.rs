@@ -2667,6 +2667,53 @@ fn a_warm_resolution_allocates_nothing() -> Outcome {
     Ok(())
 }
 
+/// A value whose text breaks the reading of the others leaves only its own override
+/// unreadable: the others apply, and nothing is read again at the next resolution.
+#[test]
+fn a_value_that_cannot_be_read_spoils_no_other_override() -> Outcome {
+    let mut open = three_levels()?;
+    let board_seen = derived_id(&[room_shelf(), shelf_board()], board());
+    let target = "bbbb000000000000-0000000000000020/aaaa000000000000-0000000000000010";
+    {
+        let room = open.document_mut(ROOM_KEY).ok_or("the room")?;
+        let shelf = room.find(room_shelf()).ok_or("the shelf")?;
+        room.set_override(
+            shelf,
+            target,
+            Some("test.crate@2"),
+            Some("label"),
+            OverrideEdit::Value("\"hall\""),
+            &mut KeysReplaced::default(),
+        )?;
+        // Not a value: written as given, it would break the text of all the values.
+        room.set_override(
+            shelf,
+            target,
+            Some("test.crate@2"),
+            Some("count"),
+            OverrideEdit::Value("1, ] } ]"),
+            &mut KeysReplaced::default(),
+        )?;
+    }
+    let mut resolver = Resolver::new();
+    let mut out = Resolution::new();
+    open.resolve_with(ROOM_KEY, max_depth(), &[], &mut resolver, &mut out)?;
+    let label = open
+        .crate_of(&out, board_seen, &mut Handles::default())?
+        .ok_or("a crate")?
+        .label;
+    assert_eq!(label, "hall", "the other override applies");
+    assert!(
+        out.overrides()
+            .any(|view| view.state == OverrideState::Unreadable),
+        "the value at fault unreadable"
+    );
+    let reads = out.decoded_reads();
+    open.resolve_with(ROOM_KEY, max_depth(), &[], &mut resolver, &mut out)?;
+    assert_eq!(out.decoded_reads(), reads, "kept, not read again");
+    Ok(())
+}
+
 /// The decoded values kept from one resolution to the next follow the texts: an override
 /// whose value changed is read again; the others are kept (amendment 15 point 10).
 #[test]

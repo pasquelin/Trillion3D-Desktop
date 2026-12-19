@@ -416,6 +416,7 @@ impl Document {
         self.work.spare_texts = core::mem::replace(&mut self.texts, texts);
         self.waste.texts = 0;
         self.waste.shared = false;
+        self.waste.holders.clear();
         self.steps_of(turns);
     }
 

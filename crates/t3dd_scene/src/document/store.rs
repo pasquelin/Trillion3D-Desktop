@@ -179,7 +179,7 @@ pub(crate) struct LooseBlock {
 
 /// The room of the buffers no live object uses any more, by buffer: what the compaction
 /// gives back once it passes the room in use.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Waste {
     pub(crate) texts: usize,
     pub(crate) links: usize,
@@ -194,6 +194,46 @@ pub(crate) struct Waste {
     /// Whether a copy shares texts with its source: the texts are then compacted at a save
     /// even without a dead room counted.
     pub(crate) shared: bool,
+    /// The holders of each text a copy shares with its source, by its range (start, length):
+    /// the text dies with the last of them. Emptied with the texts by their compaction.
+    pub(crate) holders: FastMap<(u32, u32), u32>,
+}
+
+impl Waste {
+    /// No room counted dead, no text shared: the capacity of its map kept.
+    pub(crate) fn forget(&mut self) {
+        let mut holders = core::mem::take(&mut self.holders);
+        holders.clear();
+        *self = Self {
+            holders,
+            ..Self::default()
+        };
+    }
+
+    /// Notes one more holder of the text `range`, now shared: its source and its copy at the
+    /// first copy.
+    pub(crate) fn hold(&mut self, range: TextRange) {
+        if range.len > 0 {
+            let holders = self.holders.entry((range.start, range.len)).or_insert(1);
+            *holders = holders.saturating_add(1);
+        }
+    }
+
+    /// Counts the text `range` one holder lets go: dead when it held it alone — the text is
+    /// not `shared`, or that holder is the last of its holders.
+    pub(crate) fn let_go(&mut self, shared: bool, range: TextRange) {
+        if shared
+            && range.len > 0
+            && let Some(holders) = self.holders.get_mut(&(range.start, range.len))
+        {
+            *holders = holders.saturating_sub(1);
+            if *holders > 0 {
+                return;
+            }
+            self.holders.remove(&(range.start, range.len));
+        }
+        self.texts += range.len as usize;
+    }
 }
 
 /// The buffers of the changes and the lookups of a document, their capacity kept from one to
@@ -506,7 +546,7 @@ impl Document {
         self.referrers.clear();
         self.revision = FIRST_REVISION;
         self.origins.clear();
-        self.waste = Waste::default();
+        self.waste.forget();
         self.work.renewed.clear();
         self.work.renewed_text.clear();
         self.watch = ChangeWatch::default();

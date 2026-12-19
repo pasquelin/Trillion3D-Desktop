@@ -1316,7 +1316,7 @@ pub(crate) struct DecodedTexts {
     pub(crate) entries: Vec<Decoded>,
     /// The key of the override being looked for.
     pub(crate) key: String,
-    /// The count of decodings, to tell the entries used by the last one.
+    /// The count of decodings, to tell the entries used by the last one; 0 is never a decoding.
     pub(crate) epoch: u32,
     /// What the values were decoded with: the stamps of the types and of the migration steps
     /// (amendment 16 point 1).
@@ -1382,6 +1382,20 @@ impl DecodedTexts {
             rank += 1;
             kept
         });
+    }
+
+    /// Opens a new decoding: the next epoch. Past the last one, every entry is marked as used
+    /// by none and the count starts again, so that an entry unused for 2³² decodings is never
+    /// taken for one used by this decoding.
+    pub(crate) fn next_epoch(&mut self) {
+        if let Some(next) = self.epoch.checked_add(1) {
+            self.epoch = next;
+            return;
+        }
+        for entry in &mut self.entries {
+            entry.epoch = 0;
+        }
+        self.epoch = 1;
     }
 
     /// The entry of the key written last.
@@ -1524,5 +1538,30 @@ mod tests {
             Err(ComposeError::DocumentNotFound(source_key))
         );
         Ok(())
+    }
+
+    /// A text left unused while the count of decodings goes round is not taken for one used.
+    #[test]
+    fn a_text_unused_for_a_whole_round_of_decodings_stays_unused() {
+        let mut decoded = DecodedTexts::default();
+        decoded.next_epoch();
+        decoded.insert(Decoded {
+            key: None,
+            row: NONE,
+            path: t3dd_base::FieldPath::EMPTY,
+            state: OverrideState::Unreadable,
+            epoch: decoded.epoch,
+        });
+        // A whole round of decodings later, none of them using it: the count back where it was.
+        decoded.epoch = u32::MAX;
+        decoded.next_epoch();
+        decoded.next_epoch();
+        assert!(
+            decoded
+                .entries
+                .iter()
+                .all(|entry| entry.epoch != decoded.epoch),
+            "no decoding used it since"
+        );
     }
 }
