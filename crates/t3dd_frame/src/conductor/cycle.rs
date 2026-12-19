@@ -999,9 +999,15 @@ pub struct FrameConductor {
     /// Whether a stage was ever kept: until then, a track in lockstep refuses the start.
     stage_added: bool,
     /// The mode `frame.clock_mode` asked just before its last switch to lockstep; `None` before
-    /// any switch (a start in lockstep). A track born while lockstep is asked and no stage is
-    /// held takes it.
+    /// any switch (a start in lockstep). A track born while that switch is refused takes it.
     mode_before_lockstep: Option<ClockMode>,
+    /// Whether lockstep is in force: asked, and taken. True at a start in lockstep, and when
+    /// lockstep is asked with a stage held, at the switch or at a stage added while the switch is
+    /// refused; false when lockstep is asked with no stage held (the switch refused), or left.
+    /// A stage that leaves never changes it: the tracks in lockstep then wait as paused
+    /// (A42.8). Written only by the switch of mode and the stage added, never by the return of a
+    /// track.
+    lockstep_in_force: bool,
     /// The lists `order_stages` exchanges with the order in force, kept with room for every
     /// place: the order, the ranks by place, the ranks moved.
     order_spare: Vec<u16>,
@@ -1585,6 +1591,7 @@ impl FrameConductor {
             free_places: FreePlaces::default(),
             stage_added: false,
             mode_before_lockstep: None,
+            lockstep_in_force: settings.clock_mode == ClockMode::Lockstep,
             order_spare: Vec::new(),
             rank_spare: Vec::new(),
             moved_spare: Vec::new(),
@@ -1906,9 +1913,10 @@ impl FrameConductor {
             return;
         }
         if mode == ClockMode::Lockstep {
-            // What a track born while no stage is held takes (`insert_track`).
+            // What a track born while the switch is refused takes (`insert_track`).
             self.mode_before_lockstep = Some(self.settings.clock_mode);
         }
+        self.lockstep_in_force = mode == ClockMode::Lockstep && self.held_stages != 0;
         self.settings.clock_mode = mode;
         for entry in self.entries.iter_mut().flatten() {
             entry.mode_moved = true;
@@ -2723,10 +2731,11 @@ impl FrameConductor {
     }
 
     /// Adds a track at `place`, reserved for it, or at the first free place: its clock reads
-    /// the settings of the clock of its boundary. Born after a switch to lockstep while no stage
-    /// is held, it takes the mode asked before lockstep, refused, and takes lockstep with the
-    /// others at the next stage. A start in lockstep is no refusal: it fails the cycle while no
-    /// stage was ever kept.
+    /// the settings of the clock of its boundary. Born while a switch to lockstep is refused
+    /// (lockstep asked, not in force), it takes the mode asked before lockstep, refused, and
+    /// takes lockstep with the others at the next stage. Born while lockstep is in force, it is
+    /// born in lockstep, and waits as paused while no stage is held. A start in lockstep is no
+    /// refusal: it fails the cycle while no stage was ever kept.
     fn insert_track(
         &mut self,
         scheduler: &Scheduler,
@@ -2738,11 +2747,10 @@ impl FrameConductor {
     ) -> Result<TrackId, FrameError> {
         let master = self.master_rate();
         let clock = boundary.clock_settings();
-        // The state of now decides, never a refusal noted when the switch was read: lockstep
-        // asked, no stage held, after a switch.
+        // Lockstep asked and not in force: the switch refused, the mode before it taken.
         let refused_mode = self
             .mode_before_lockstep
-            .filter(|_| self.settings.clock_mode == ClockMode::Lockstep && self.held_stages == 0);
+            .filter(|_| self.settings.clock_mode == ClockMode::Lockstep && !self.lockstep_in_force);
         let mode = refused_mode.unwrap_or(self.settings.clock_mode);
         let settings = clock.clock_settings(mode, spec.rate, master);
         let raise = clock.lockstep_raise(mode, spec.rate, master);
@@ -3248,6 +3256,9 @@ impl FrameConductor {
         self.open_runs_for_a_stage(at);
         self.status.events.stages_added += 1;
         self.stage_added = true;
+        if self.settings.clock_mode == ClockMode::Lockstep {
+            self.lockstep_in_force = true;
+        }
         // The tracks that asked lockstep without a stage take it now, at their next cycle.
         for entry in self.entries.iter_mut().flatten() {
             if entry.lockstep_refused {
@@ -6129,7 +6140,7 @@ impl FrameConductor {
         let how = (self.master_rate(), self.ring_order);
         let mode = self.settings.clock_mode;
         let source_lost = self.source.as_ref().map(|feed| feed.state().standing.lost);
-        let stages_held = self.held_stages != 0;
+        let in_force = self.lockstep_in_force;
         let mut fresh = 0_u32;
         let (mut switched, mut entered) = (false, false);
         let mut place = 0;
@@ -6155,7 +6166,7 @@ impl FrameConductor {
                 && take_clock_mode(
                     (sim, entry, &mut self.rest),
                     mode,
-                    (source_lost, stages_held),
+                    (source_lost, in_force),
                     now,
                 )
             {
@@ -8842,14 +8853,14 @@ fn follow_master(
 /// `frame.clock_mode` at `mode`, taken by `sim` at its next cycle at home, before its next lot
 /// of steps: woken first, in the mode it slept in; under an external source lost
 /// (`source_lost`), in real time until the source comes back, as a track added then. A track
-/// that enters or leaves lockstep starts no turn half played. Lockstep asks an output stage: with
-/// none held (`stages_held`), the track keeps its mode, the journal says the refusal with its
-/// code, and the mode is asked again when a stage is added. Whether its mode changed; no
-/// allocation.
+/// that enters or leaves lockstep starts no turn half played. Lockstep asks an output stage: not
+/// in force (`in_force`, the switch read with no stage held), the track keeps its mode, the
+/// journal says the refusal with its code, and the mode is asked again when a stage is added.
+/// Whether its mode changed; no allocation.
 fn take_clock_mode(
     (sim, entry, rest): (&mut SimTrack, &mut TrackEntry, &mut Rest),
     mode: ClockMode,
-    (source_lost, stages_held): (Option<bool>, bool),
+    (source_lost, in_force): (Option<bool>, bool),
     now: Nanos,
 ) -> bool {
     entry.fell_back = mode == ClockMode::External && source_lost == Some(true);
@@ -8858,7 +8869,7 @@ fn take_clock_mode(
     } else {
         mode
     };
-    let refused = mode == ClockMode::Lockstep && !stages_held;
+    let refused = mode == ClockMode::Lockstep && !in_force;
     if refused && !entry.lockstep_refused {
         t3dd_journal::journal!(
             warn,

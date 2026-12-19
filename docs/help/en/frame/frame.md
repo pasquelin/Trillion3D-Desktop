@@ -108,13 +108,14 @@ simulation that passes to `lockstep` takes its steps per image from the phase ma
 and its first whole image comes one image later. A switch to `lockstep` while no output stage
 is held is refused: the simulation keeps its mode, the journal says why
 (`frame.lockstep_needs_output`), and the run goes on. The simulation takes `lockstep` when an
-output stage is added. A simulation added later looks at the state of that moment: while
-`lockstep` is asked and no output stage is held, it takes the mode asked before `lockstep`,
-and passes to `lockstep` with the others at the next stage. A start in `lockstep` with no stage
-still fails. When the last stage leaves during `lockstep`, the simulation waits as if paused
-until the next one. Under a lost external source, a switch
-to `external` goes on in real time until the source beats again. `frame.status` says
-the mode each simulation runs (`clock_mode`).
+output stage is added. `lockstep` is then in force: a stage leaving does not change that. A
+simulation added while `lockstep` is asked follows this state. With `lockstep` in force, it
+starts in `lockstep`, and waits like the others while no stage is held. While the switch is
+refused, it starts in the mode asked before `lockstep`, and passes to `lockstep` with the
+others at the next stage. A start in `lockstep` with no stage still fails. When the last stage
+leaves during `lockstep`, the simulation waits as if paused until the next one. Under a lost
+external source, a switch to `external` goes on in real time until the source beats again.
+`frame.status` says the mode each simulation runs (`clock_mode`).
 
 ## Sleep
 

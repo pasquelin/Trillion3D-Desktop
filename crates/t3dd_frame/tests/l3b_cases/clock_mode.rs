@@ -314,11 +314,39 @@ fn cycle_ok_for(
     from + cycles
 }
 
+/// Adds the track `l3b.late` to `rig`, served, playing: its identity.
+fn add_late(rig: &mut Rig) -> TrackId {
+    let service = service_graph(rig, ServiceTemplate::track());
+    let (late, _) = add_served_track(
+        rig,
+        "l3b.late",
+        &[StepSystem::core(&SECOND)],
+        false,
+        service,
+    );
+    late
+}
+
+/// Writes `mode` once every lot is back home, at the step `step` from `start`: the step
+/// reached. The settings service written is then the one the next lot of service takes.
+fn set_mode_at(rig: &mut Rig, mode: ClockMode, (start, step): (Nanos, u64)) -> u64 {
+    rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
+    set_mode(rig, mode);
+    step
+}
+
+/// Whether every track of `tracks` runs in lockstep.
+fn in_lockstep(rig: &Rig, tracks: &[TrackId]) -> bool {
+    tracks
+        .iter()
+        .all(|&track| rig.track_clock(track).mode() == ClockMode::Lockstep)
+}
+
 /// Two tracks pass to lockstep under a stage deposited on the board; `refused_first`, the
-/// switch read while no stage is held, refused, then taken at the stage. The stage leaves, and
-/// a track is born: in the mode asked before lockstep, refused, every cycle `Ok`; it takes
-/// lockstep with the others at the next stage. The birth looks at the state of now (the mode
-/// asked, the stages held), never at a refusal noted when the switch was read.
+/// switch read while no stage is held, refused, then taken at the stage. Lockstep is then in
+/// force. The stage leaves, and a track is born: in lockstep, waiting as its sisters, every
+/// cycle `Ok`; the three play lockstep at the next stage. A stage that leaves never ends
+/// lockstep in force (A42.8).
 fn a_track_born_once_the_stage_left_lockstep(refused_first: bool) {
     within(move || {
         let (mut rig, main, other) =
@@ -344,15 +372,8 @@ fn a_track_born_once_the_stage_left_lockstep(refused_first: bool) {
             step = cycle_ok_until(&mut rig, &pair, (start, step), "the stage added", |rig| {
                 rig.conductor.stage_count() == 1
             });
-            // Every lot taken back: the settings service is home to be written.
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-            set_mode(&mut rig, ClockMode::Lockstep);
+            step = set_mode_at(&mut rig, ClockMode::Lockstep, (start, step));
             stage
-        };
-        let in_lockstep = |rig: &Rig, tracks: &[TrackId]| {
-            tracks
-                .iter()
-                .all(|&track| rig.track_clock(track).mode() == ClockMode::Lockstep)
         };
         step = cycle_ok_until(&mut rig, &pair, (start, step), "lockstep taken", |rig| {
             in_lockstep(rig, &pair)
@@ -361,35 +382,109 @@ fn a_track_born_once_the_stage_left_lockstep(refused_first: bool) {
         step = cycle_ok_until(&mut rig, &pair, (start, step), "the stage left", |rig| {
             rig.conductor.stage_count() == 0
         });
-        let service = service_graph(&rig, ServiceTemplate::track());
-        let (late, _) = add_served_track(
-            &mut rig,
-            "l3b.late",
-            &[StepSystem::core(&SECOND)],
-            false,
-            service,
-        );
+        let late = add_late(&mut rig);
         let tracks = [main, other, late];
+        let played = rig.sim(late).clock.next_tick();
         step = cycle_ok_for(&mut rig, &tracks, (start, step), SWITCH_CYCLES);
         assert_eq!(
             rig.track_clock(late).mode(),
-            ClockMode::Realtime,
-            "born in the mode asked before lockstep"
+            ClockMode::Lockstep,
+            "born in lockstep in force"
+        );
+        assert_eq!(
+            rig.sim(late).clock.next_tick(),
+            played,
+            "it waits without a stage, as its sisters"
         );
         let now = start.saturating_add(NanoDuration(step * STEP_120));
         let _again = rig.deposit_image_stage(MAIN_OUTPUT, STAGE_HZ, now);
-        let _step = cycle_ok_until(&mut rig, &tracks, (start, step), "lockstep again", |rig| {
-            in_lockstep(rig, &tracks)
-        });
+        let _step = cycle_ok_until(
+            &mut rig,
+            &tracks,
+            (start, step),
+            "the three play again",
+            |rig| in_lockstep(rig, &tracks) && rig.sim(late).clock.next_tick() > played,
+        );
     });
 }
 
 #[test]
-fn a_track_born_after_the_last_stage_left_a_lockstep_takes_the_mode_asked_before() {
+fn a_track_born_after_the_last_stage_left_a_lockstep_is_born_in_lockstep_and_waits() {
     a_track_born_once_the_stage_left_lockstep(false);
 }
 
 #[test]
-fn a_track_born_after_a_refused_then_taken_lockstep_lost_its_stage_takes_the_mode_asked_before() {
+fn a_track_born_after_a_refused_then_taken_lockstep_lost_its_stage_is_born_in_lockstep() {
     a_track_born_once_the_stage_left_lockstep(true);
+}
+
+/// Two switches to lockstep refused, the second from `external` (no source: its tracks rest,
+/// where `as_fast_as_possible` would never let the settings service home in a test): a track
+/// born then takes the mode asked before the last switch, never the first.
+#[test]
+fn a_track_born_after_two_refused_switches_takes_the_mode_before_the_last() {
+    within(|| {
+        let (mut rig, main, other) =
+            two_tracks_of(&[("frame", FrameTimeSettings::DECL)], |_| {}, None);
+        let pair = [main, other];
+        let start = rig.conductor.time();
+        served(&mut rig, &pair, start, 0..STEPS);
+        let mut step = STEPS;
+        for mode in [
+            ClockMode::Lockstep,
+            ClockMode::External,
+            ClockMode::Lockstep,
+        ] {
+            step = set_mode_at(&mut rig, mode, (start, step));
+            step = cycle_ok_for(&mut rig, &pair, (start, step), SWITCH_CYCLES);
+        }
+        for track in pair {
+            assert_eq!(
+                rig.track_clock(track).mode(),
+                ClockMode::External,
+                "{track} keeps the mode before the switch refused"
+            );
+        }
+        let late = add_late(&mut rig);
+        let _step = cycle_ok_for(&mut rig, &[main, other, late], (start, step), SWITCH_CYCLES);
+        assert_eq!(
+            rig.track_clock(late).mode(),
+            ClockMode::External,
+            "born in the mode asked before the last switch"
+        );
+    });
+}
+
+/// A switch to lockstep refused, then real time asked: a track born then is born in real time,
+/// not refused: a stage added after leaves it in real time.
+#[test]
+fn a_track_born_once_a_refused_lockstep_was_left_takes_the_mode_asked() {
+    within(|| {
+        let (mut rig, main, other) =
+            two_tracks_of(&[("frame", FrameTimeSettings::DECL)], |_| {}, None);
+        let pair = [main, other];
+        let start = rig.conductor.time();
+        served(&mut rig, &pair, start, 0..STEPS);
+        let mut step = STEPS;
+        for mode in [ClockMode::Lockstep, ClockMode::Realtime] {
+            step = set_mode_at(&mut rig, mode, (start, step));
+            step = cycle_ok_for(&mut rig, &pair, (start, step), SWITCH_CYCLES);
+        }
+        let late = add_late(&mut rig);
+        let tracks = [main, other, late];
+        step = cycle_ok_for(&mut rig, &tracks, (start, step), SWITCH_CYCLES);
+        let now = start.saturating_add(NanoDuration(step * STEP_120));
+        let _stage = rig.deposit_image_stage(MAIN_OUTPUT, STAGE_HZ, now);
+        step = cycle_ok_until(&mut rig, &tracks, (start, step), "the stage added", |rig| {
+            rig.conductor.stage_count() == 1
+        });
+        let _step = cycle_ok_for(&mut rig, &tracks, (start, step), SWITCH_CYCLES);
+        for track in tracks {
+            assert_eq!(
+                rig.track_clock(track).mode(),
+                ClockMode::Realtime,
+                "{track} in real time, never refused"
+            );
+        }
+    });
 }
