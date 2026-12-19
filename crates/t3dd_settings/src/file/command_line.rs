@@ -361,7 +361,11 @@ pub(crate) fn fact_text(value: &FactValue) -> String {
     match value {
         FactValue::Absent => json_value(&Plain::Null, &mut out),
         FactValue::Bool(value) => json_value(&Plain::Bool(*value), &mut out),
-        FactValue::Unsigned(value) => json_value(&Plain::Unsigned(*value), &mut out),
+        // Always a number, as `read_fact` reads a count: never the text a file of the player
+        // gives an integer past 2⁵³, which would read back as a text.
+        FactValue::Unsigned(value) => {
+            let _ = write!(out, "{value}");
+        }
         FactValue::Float(value) if value.is_finite() => {
             json_value(&Plain::Float(*value, FLOAT_64_BITS), &mut out);
         }
@@ -400,7 +404,7 @@ pub(crate) fn fact_text(value: &FactValue) -> String {
                     out.push_str(", ");
                     json_string(key, &mut out);
                     out.push_str(": ");
-                    json_value(&Plain::Unsigned(number), &mut out);
+                    let _ = write!(out, "{number}");
                 }
                 out.push('}');
             }
