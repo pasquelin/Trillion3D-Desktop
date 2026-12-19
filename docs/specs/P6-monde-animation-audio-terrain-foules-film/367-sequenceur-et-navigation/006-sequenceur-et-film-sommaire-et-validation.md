@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P6 |
-| **Statut** | RELUE |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-18 |
 | **Specs d'entrée** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/367-sequenceur-et-navigation/004-etude-reference.md` (en entier, §14 à §16 compris) ; étude `005-etudes-etude-sequenceur-et-film.md` (2026-12-18) ; étude de Trillion3D `001-…` à `003-…` ; brief `docs/specs/P6-monde-animation-audio-terrain-foules-film/000-presentation-du-chantier/005-chantier-sequenceur-et-film.md` |
 | **Crates concernées** | neuves : `t3dd_sequence` (module `sequence`), `t3dd_film` (module `film`), `t3dd_sequence_exchange` (outil), crates-frontière `t3dd_film_video_apple`, `t3dd_film_video_windows`, `t3dd_film_video_vulkan`, `t3dd_film_video_android` ; lignes partagées listées au §14.3 |

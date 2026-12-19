@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P10 |
-| **Statut** | BROUILLON |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-19 |
 | **Specs d'entrée** | `docs/specs/P10-rendu-avance/031-textures-virtuelles/001-etude-reference.md` (en entier, §1 à §16) ; étude `002-etude-recherche-textures-virtuelles.md` (2026-12-19) ; brief `docs/specs/P10-rendu-avance/000-presentation-du-chantier/001-chantier-rendu-avance.md` ; étude du chargement `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/003-etudes-etude-assets-streaming-comment-lire-ce-document.md` §2.9 ; demande `R-TV-17` de 030 (`021-exigences-reponses-existant-et-frontieres.md`) |
 | **Crates concernées** | `t3dd_virtual_texture` (existe, vide ; module `virtual_texture`, couche 3) ; lignes partagées listées au §14.3 de la partie 008 |

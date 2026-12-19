@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P3 |
-| **Statut** | BROUILLON |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-19 |
 | **Specs d'entrée** | `docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/001-etude-reference.md` (en entier, §11 à §16 compris) ; études `002-etudes-etude-niveaux-de-rendu.md` (2026-12-18) et `003-etude-recherche-niveaux-de-rendu-complements.md` (2026-12-19) ; brief `docs/specs/P3-rendu-3d-editeur-et-personnages/000-presentation-du-chantier/001-chantier-renderer.md` |
 | **Crates concernées** | `t3dd_render_levels` (existe, vide ; module `render_levels`, socle du rendu) ; lignes partagées listées au §14.3 de la partie 009 |

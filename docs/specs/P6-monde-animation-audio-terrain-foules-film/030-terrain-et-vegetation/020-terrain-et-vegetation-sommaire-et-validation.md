@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P6 |
-| **Statut** | RELUE |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-18 (DEC-298, DEC-299, DEC-302, DEC-313, DEC-323 à DEC-351 appliquées ; DEC-351 : les six réponses du mainteneur à ce design ; DEC-350 : origine des grands mondes par région ; DEC-348 : cinq niveaux de rendu ; DEC-349 : `024` possède le soleil et la météo, `026` lit le champ météo, `014` rend à une taille de rendu et une taille de sortie) |
 | **Specs d'entrée** | `001-etude-reference.md` de ce dossier (l'app de référence 5.8 lue dans son source, §1 à §16, relue en entier le 2026-12-18) ; études `002-` à `012-` (arbres, herbe, 2026-12-15) ; études de Trillion3D `013-` à `016-` (lues en entier) ; mises à jour du 2026-12-18 `017-` (terrain), `018-` (végétation), `019-` (réponses, brevets ; section 1 = choix prouvés pris par DEC-342) ; brief `../000-presentation-du-chantier/003-chantier-terrain-vegetation.md` |
 | **Crates concernées** | neuves, couche 4 : `t3dd_terrain`, `t3dd_terrain_render`, `t3dd_vegetation`, `t3dd_vegetation_render`, `t3dd_grass` ; touchées par des lignes nommées (coutures, §14) : `t3dd_editor`, `tools/crates.tsv`, `docs/regles/16-decoupage-en-crates.md` |

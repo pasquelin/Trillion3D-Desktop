@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P10 |
-| **Statut** | BROUILLON |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-19 |
 | **Specs d'entrée** | `docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/001-etude-reference.md` (en entier, §4.3 et §11 à §16 compris) ; étude `009-etude-recherche-geometrie-a-detail-infini.md` (2026-12-19) ; études de Trillion3D `002` à `008` de ce dossier ; brief `docs/specs/P10-rendu-avance/000-presentation-du-chantier/001-chantier-rendu-avance.md` ; demande `R-MO-13` de 372 (`008-tests-bancs-stack-ecarts-questions-et-lots.md` §13) |
 | **Crates concernées** | `t3dd_virtual_geometry` (existe, vide ; module `virtual_geometry`, couche 3) ; `t3dd_geometry` (construction, hors de l'image) ; lignes de couture listées au §14.3 de la partie 015 |

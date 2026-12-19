@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P3 |
-| **Statut** | RELUE |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-18 (DEC-149, DEC-293, DEC-303, DEC-313, DEC-323, DEC-325, DEC-331, DEC-332, DEC-334, DEC-346, DEC-349, DEC-350 appliquées) |
 | **Specs d'entrée** | `001-etude-reference.md` de ce dossier (Unreal 5.8 lu dans son source, §1 à §18) ; brief `../000-presentation-du-chantier/001-chantier-renderer.md` ; à connaître : `../000-presentation-du-chantier/003-chantier-image-complete.md`, `../000-presentation-du-chantier/004-chantier-personnages.md` |
 | **Études d'entrée** | `002-` à `004-` (brevets, 2026-11-18), `005-` à `008-` (matières et éclairage, 2026-11-18), `009-` à `012-` (Trillion3D, lumière et reflets, lues en entier), `013-` et `014-` (mise à jour du 2026-12-18), `015-` (brevets, mise à jour du 2026-12-18) |

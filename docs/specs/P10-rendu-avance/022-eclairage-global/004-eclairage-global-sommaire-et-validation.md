@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P10 |
-| **Statut** | BROUILLON |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-19 (décisions DEC-138, DEC-141, DEC-142, DEC-146, DEC-148, DEC-149, DEC-303, DEC-313, DEC-322, DEC-323, DEC-325, DEC-346, DEC-349, DEC-364) |
 | **Specs d'entrée** | `001-etude-reference.md` de ce dossier (lecture de l'app de référence, version 5.8) ; `002-etudes-etude-brevets-lumiere.md` (brevets, 2026-11-18) ; `003-etude-recherche-eclairage-global.md` (état de l'art, licences et brevets, 2026-12-19) ; brief `../000-presentation-du-chantier/` |
 | **Crates concernées** | neuve : `t3dd_gi` (moteur) ; neuve : `t3dd_denoise` (cadre de débruitage partagé, propriétaire `022`, lu par `025` et `375`) ; neuve : `t3dd_test_scenes_gi` (mires de la famille « éclairage global ») ; touchées par une ligne de déclaration : `t3dd_indirect` (`370`), `t3dd_editor` (panneau) |

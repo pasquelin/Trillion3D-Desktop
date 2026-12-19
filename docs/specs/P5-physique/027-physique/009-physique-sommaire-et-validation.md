@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P5 |
-| **Statut** | RELUE |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-18 |
 | **Décisions du mainteneur appliquées** | DEC-116, DEC-136, DEC-154, DEC-173 à DEC-176, DEC-296, DEC-298, DEC-313, DEC-323 à DEC-337, **DEC-345** (ragdolls par sous-pas par îlot sans correction après le calcul ; lecture « au pas k » du monde avancée en P5, un seul historique ; véhicules appelés à chaque sous-pas ; contact entre corps rejoué et non rejoué compté et surveillé), **DEC-346** (seul un moteur qui tourne déjà sur PC, consoles, mobiles et web entre au choix ; DEC-296 reste : le module Jolt partagé avec le web, rupture, déformation et mélange dans ce dépôt partagé ; le banc donne les chiffres ; Box3D hors du choix ; retrait de la projection accordé, DEC-264), **DEC-350** (origine des grands mondes par région, écart à la lettre de DEC-330 accordé), **DEC-355** (quatre modes réseau des corps, un par îlot), **DEC-360** (`CombatBones` défini dans `t3dd_physics`) , **DEC-362** (alignement sur la bibliothèque Trillion3D-Physics : son index en une seule couche, au web aussi ; son personnage complété ; ses réflexes de poupée) |
 | **Specs d'entrée** | `docs/specs/P5-physique/027-physique/001-etude-reference.md` (spec, relue le 2026-12-18) ; études `002-…` à `008-…` du même dossier (dont `007-…` et `008-…` du 2026-12-18) ; brief `docs/specs/P5-physique/000-presentation-du-chantier/001-chantier-physique.md` |

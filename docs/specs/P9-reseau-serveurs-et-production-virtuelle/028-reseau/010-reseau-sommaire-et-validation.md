@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P9 |
-| **Statut** | RELUE |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-18 |
 | **Décisions du mainteneur appliquées** | DEC-101, DEC-116, DEC-136, DEC-137, DEC-147, DEC-168, DEC-169, DEC-198, DEC-215, DEC-296, DEC-298, **DEC-302** (le serveur confirme chaque zone ; un seul découpage ; appel refusé compté sans expulsion hors quota ; identité retrouvée après coupure), **DEC-304** (zones fixes de cellules et jeton de transfert signé ; canal saturé refuse d'abord les arrivées ; cacher ce que le joueur ne doit pas voir en option ; reprise par photo périodique), DEC-313, DEC-323, DEC-330, DEC-332, DEC-345, **DEC-355** (dix réponses du réseau), **DEC-358** (cinq réponses du réseau), **DEC-360** (`ring` admis dans le seul module réseau ; plan de contrôle en gRPC, paquets de jeu à notre format ; orchestration par une interface de cycle de vie, réalisation locale et réalisation Kubernetes) |
 | **Specs d'entrée** | `001-etude-reference.md` (spec de l'app de référence, relue le 2026-12-18, EX-1 à EX-46, Q-1 à Q-25) ; études `002-…` à `009-…` du même dossier (dont `009-…` du 2026-12-18, Q-26 à Q-30) ; briefs `000-presentation-du-chantier/001-chantier-reseau.md` et `002-chantier-serveurs.md` |

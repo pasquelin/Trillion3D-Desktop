@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P4 |
-| **Statut** | RELUE |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-18 (réponses du mainteneur DEC-336, DEC-338 et la précision DEC-342 reportées le même jour) |
 | **Specs d'entrée** | `docs/specs/P4-assets-et-chargement/017-chargement-des-assets-en-continu/001-etude-reference.md` (en entier, §14 à §16 compris) ; études `002-…` à `006-…` du même dossier (état de l'art du 2026-11-18, mis à jour le 2026-12-18) ; brief `docs/specs/P4-assets-et-chargement/000-presentation-du-chantier/001-chantier-assets.md` ; étude voisine `docs/specs/P4-assets-et-chargement/018-registre-et-preparation-des-assets/001-etude-reference.md` (frontière du format, §3.3 de la partie 008) |
 | **Crates concernées** | `t3dd_io` (couche 2), `t3dd_streaming` (couche 3) ; lots de raccord dans `t3dd_metal_bridge`, `t3dd_renderer`, `t3dd_editor` ; trois crates-frontière neuves demandées (`t3dd_uring_bridge`, `t3dd_directstorage_bridge`, `t3dd_zstd_c_bridge`, §10) |

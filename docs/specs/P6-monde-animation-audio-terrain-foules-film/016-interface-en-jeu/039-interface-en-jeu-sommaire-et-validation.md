@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P6 (dossier 016) ; les lots de socle partent dès la validation, avant les lots propres aux jeux (§14) |
-| **Statut** | RELUE |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-18 |
 | **Specs d'entrée** | `024-etude-reference.md` (toute : § 1 à § 19, EX-1 à EX-44, Q-1 à Q-26, GUI-F1 à GUI-F62) |
 | **Études d'entrée** | `025-etudes-etude-interface-jeu.md` à `027-…` (2026-11-18) ; `028-etudes-trillion3d-interface.md` à `037-…` (Trillion3D) ; **`038-etudes-etude-interface-jeu-mise-a-jour-du-2026-12-18.md`** (état de l'art, brevets, une recommandation prouvée par EX-26 à EX-44 et Q-17 à Q-26) |

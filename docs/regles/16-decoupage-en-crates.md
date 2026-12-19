@@ -120,7 +120,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 
 | Crate | Chantier | Design | Rôle |
 |-------|:---:|--------|------|
-| `t3dd_ui` | P3 | `001-interface-de-jeu-sommaire-et-validation.md` | Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes. |
+| `t3dd_ui` | P3 | `039-interface-en-jeu-sommaire-et-validation.md` | Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes. |
 | `t3dd_controls` | P3 | `009-editeur-sommaire-et-validation.md` | The controls of the interface, each written once: fields, lists, trees, menus, tabs, their drawing on the processor, their text and icons. |
 | `t3dd_physics` | P5 | `physique.md` | Jolt physics driven by the engine task scheduler. |
 | `t3dd_world` | P6 | `003-monde-ouvert-sommaire-et-validation.md` | Spatial cells, cell streaming and 64-bit world positions. |

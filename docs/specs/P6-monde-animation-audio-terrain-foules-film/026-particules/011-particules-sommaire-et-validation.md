@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P6 |
-| **Statut** | RELUE |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-18 (DEC-162, DEC-173, DEC-174, DEC-199 à DEC-202, DEC-297, DEC-313, DEC-323 à DEC-352, DEC-354, DEC-358, DEC-360 appliquées ; reprise après relecture le même jour : DEC-346, DEC-349, DEC-350, DEC-351, têtes voisines à jour ; puis après le validateur global : DEC-354, DEC-360, classes d'état du film de `367`) |
 | **Specs d'entrée** | `001-etude-reference.md` de ce dossier (Unreal 5.8 lu dans son source, §1 à §16) ; études `002-` à `004-` (2026-11-18) et `008-` à `010-` (mise à jour du 2026-12-18) ; études de Trillion3D `005-` à `007-` (lues en entier) ; brief `../000-presentation-du-chantier/002-chantier-animation-audio-interface.md` (ligne `particules.md`) et `001-chantier-monde.md` |
 | **Crates concernées** | neuves, toutes demandées ici : `t3dd_effects_lang` (couche 3), `t3dd_effects` (couche 4, module `effects`), `t3dd_effects_render` (couche 4, module `effects_render`), `t3dd_effects_grid` (couche 4, sous-module `effects_grid`), `t3dd_effects_fluid` (couche 4, sous-module `effects_fluid`), `t3dd_effects_cache` (couche 3), `t3dd_effects_tools` (couche 5, module `effects_tools`) ; touchées par des lots nommés, fichiers neufs seulement : `t3dd_transparency` (méthode `extinction_grid`), `t3dd_editor` (panneau « Effets »), `t3dd_export_web` (correspondance d'export) |

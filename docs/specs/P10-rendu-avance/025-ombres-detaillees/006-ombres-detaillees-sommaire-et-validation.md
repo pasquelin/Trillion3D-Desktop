@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P10 |
-| **Statut** | BROUILLON |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-19 (décisions DEC-142, DEC-146, DEC-148, DEC-149, DEC-160, DEC-161, DEC-162, DEC-303, DEC-323, DEC-348, DEC-349, DEC-363) |
 | **Specs d'entrée** | `001-etude-reference.md` (lecture de l'app de référence, version 5.8) ; études `002` à `004` (état de l'art du 2026-11-18) ; `005-etude-recherche-ombres-detaillees-mise-a-jour.md` (état de l'art et brevets du 2026-12-19) ; brief `../000-presentation-du-chantier/001-chantier-rendu-avance.md` |
 | **Crates concernées** | existante et vide : `t3dd_virtual_shadows` ; touchées par ligne de déclaration ou fichier neuf accordé : `t3dd_shadows` (valeur `Rays` de l'échelle, lecture des pages et du masque de rayons, demandes R-OM-1 à R-OM-6), `t3dd_editor` (panneau) |

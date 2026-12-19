@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P6 |
-| **Statut** | BROUILLON |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-19 |
 | **Specs d'entrée** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/001-etude-unreal-monde-ouvert.md` (en entier, §11 à §16 compris) ; étude `002-etude-recherche-monde-ouvert.md` (2026-12-19) ; brief `docs/specs/P6-monde-animation-audio-terrain-foules-film/000-presentation-du-chantier/001-chantier-monde.md` ; étude de Trillion3D sur le HLOD `docs/specs/P10-rendu-avance/021-geometrie-a-detail-infini/005-etudes-trillion3d-geometrie-et-lod-hlod.md` ; demande `R-TV-20` de 030 (`029-tests-bancs-risques-questions-et-lots.md` §13.3 bis) |
 | **Crates concernées** | `t3dd_world` (existe, vide ; module `world`, couche 4) ; neuve : `t3dd_world_build` (outil, jamais dans le jeu livré) ; lignes partagées listées au §14.3 de la partie 008 |

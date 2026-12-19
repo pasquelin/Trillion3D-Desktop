@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P10 |
-| **Statut** | BROUILLON |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-19 |
 | **Specs d'entrée** | `001-etude-unreal-trace-de-chemins.md` (en entier) ; étude `002-etude-recherche-trace-de-chemins.md` (2026-12-19) ; brief `docs/specs/P10-rendu-avance/000-presentation-du-chantier/001-chantier-rendu-avance.md` |
 | **Crates concernées** | `t3dd_path_tracer` (neuve, module `path_tracer` : traceur, réseau en U, filtre du film) ; `t3dd_oidn` (neuve, crate-frontière, option, lot `trace-de-chemins-oidn`) ; lues sans y écrire : `t3dd_denoise` (propriétaire `022`), scène tracée et `gi_trace.slang` de `022` |

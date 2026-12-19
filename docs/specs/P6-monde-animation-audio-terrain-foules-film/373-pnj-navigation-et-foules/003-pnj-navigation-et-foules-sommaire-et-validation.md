@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P6 |
-| **Statut** | BROUILLON |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-19 (décisions DEC-101, DEC-136, DEC-142, DEC-148, DEC-170, DEC-171, DEC-172, DEC-173, DEC-190, DEC-334, DEC-335, DEC-357, DEC-360, DEC-362) |
 | **Specs d'entrée** | `001-etude-unreal-pnj-navigation-et-foules.md` de ce dossier (lecture de l'app de référence, 5.8) ; `../367-sequenceur-et-navigation/004-etude-reference.md` (partie C, navigation) et `002-…`, `003-…` (Trillion3D, partie B) ; `002-etude-recherche-pnj-navigation-et-foules.md` (2026-12-19) ; étude de base `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/008-…` à `011-etudes-etude-pnj-navigation-*.md` ; brief `../000-presentation-du-chantier/004-chantier-pnj-navigation-foules.md` |
 | **Crates concernées** | neuves : `t3dd_nav` (module `nav` et sous-modules), `t3dd_crowd` (modules `crowd`, `crowd_lanes`, `crowd_flow`, `crowd_gpu`), `t3dd_ai` (modules `npc`, `npc_perception`, `npc_smart_objects`, `npc_plan`, `npc_basics`), `t3dd_npc_language` (interface seule, module `npc_language`), `t3dd_test_scenes_npc` (mires) ; touchée : `t3dd_editor` (panneau « IA ») |

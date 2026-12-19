@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P3 |
-| **Statut** | BROUILLON |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-19 (décisions DEC-138, DEC-149, DEC-294 (7), DEC-323, DEC-326, DEC-331, DEC-348, DEC-349, DEC-364) |
 | **Specs d'entrée** | `001-etude-reference.md` de ce dossier (lecture de l'app de référence, version 5.8) ; `002-etudes-etude-recherche-lumiere-indirecte.md` (état de l'art et brevets, 2026-12-19) ; brief `../000-presentation-du-chantier/` |
 | **Crates concernées** | neuve : `t3dd_indirect` (moteur) ; neuve : `t3dd_test_scenes_indirect` (mires de la famille « lumière indirecte ») ; touchée : `t3dd_editor` (panneau) |

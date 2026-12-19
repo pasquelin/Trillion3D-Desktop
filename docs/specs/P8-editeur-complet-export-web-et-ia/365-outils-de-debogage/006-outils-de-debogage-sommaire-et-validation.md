@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P8 |
-| **Statut** | BROUILLON |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-19 |
 | **Specs d'entrée** | `004-etude-reference.md` (en entier, §14 à §16 compris) ; étude du 2026-11-18 (`001-…` à `003-…`) ; étude de recherche `005-etudes-recherche-outils-de-debogage.md` (2026-12-19) ; brief `docs/specs/P8-editeur-complet-export-web-et-ia/000-presentation-du-chantier/001-chantier-editeur.md` |
 | **Crates concernées** | neuves : `t3dd_debug_draw` (couche 1, nom réservé par `core.md` §3.15), `t3dd_debug` (module `debug`), `t3dd_debug_render` (passe de dessin), `t3dd_debug_overlay` (module `debug_overlay`, surimpression en jeu) ; touchées : `t3dd_profiling` (compteurs à domaine, déjà prévus), `t3dd_editor` (panneaux) |

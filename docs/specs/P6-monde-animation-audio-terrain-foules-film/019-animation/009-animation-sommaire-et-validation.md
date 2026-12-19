@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P6 |
-| **Statut** | RELUE |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-18 |
 | **Specs d'entrée** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/019-animation/001-etude-reference.md` (en entier, §14 à §18 compris) ; études `002-…` à `008-…` du même dossier (2026-11-18, mises à jour le 2026-12-18) ; brief `docs/specs/P6-monde-animation-audio-terrain-foules-film/000-presentation-du-chantier/002-chantier-animation-audio-interface.md` |
 | **Crates concernées** | `t3dd_animation` (existe, vide) ; neuves : `t3dd_animation_solve`, `t3dd_animation_face`, `t3dd_animation_match`, `t3dd_animation_learned`, `t3dd_animation_cook` ; lignes de couture dans `t3dd_math`, `t3dd_scene`, `t3dd_renderer`, `t3dd_editor` (§14) |

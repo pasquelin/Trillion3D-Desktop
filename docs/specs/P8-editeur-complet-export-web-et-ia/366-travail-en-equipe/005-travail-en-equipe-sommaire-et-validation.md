@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P8 (avant P10, DEC-355) |
-| **Statut** | BROUILLON |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-19 |
 | **Specs d'entrée** | étude du 2026-11-18 (`001-…` à `003-…`, décisions du mainteneur) ; étude de recherche `004-etudes-recherche-travail-en-equipe.md` (2026-12-19, fonctions d'Unreal comprises) ; brief `docs/specs/P8-editeur-complet-export-web-et-ia/000-presentation-du-chantier/001-chantier-editeur.md` |
 | **Crates concernées** | touchée : `t3dd_project` (trait `VersionProvider` et `GitProgram` de P1, étendus, aucun second trait) ; neuves : `t3dd_team` (module `team` : état, versions, verrous, historique, revue), `t3dd_team_session` (module `team_session` : hôte, membres, présence, journal) ; touchées : `t3dd_editor_tools` (panneaux, `src/team/`), `t3dd_cli` (sous-commandes) |

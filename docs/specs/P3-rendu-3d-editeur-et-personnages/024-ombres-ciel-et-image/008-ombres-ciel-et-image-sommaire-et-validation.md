@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P3 |
-| **Statut** | RELUE |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-18 (décisions DEC-160, DEC-161, DEC-163, DEC-199, DEC-294, DEC-313, DEC-323 à DEC-349 ; recherches web du même jour ; reprise après relecture : DEC-341, DEC-348, DEC-349) |
 | **Specs d'entrée** | `docs/specs/P3-rendu-3d-editeur-et-personnages/024-ombres-ciel-et-image/001-etude-reference.md` (lecture de l'app de référence, version 5.8) ; études `002` à `007` du même dossier (état de l'art du 2026-12-18) ; brief `../000-presentation-du-chantier/003-chantier-image-complete.md` |
 | **Crates concernées** | existantes et vides : `t3dd_shadows`, `t3dd_sky`, `t3dd_final_image` ; neuves (couche 3) : `t3dd_weather`, `t3dd_fog_volume`, `t3dd_clouds_volume`, `t3dd_transparency`, `t3dd_camera_effects` ; touchées par ligne de déclaration ou fichier neuf accordé : `t3dd_renderer` (interface de visibilité, deux lignes de la lumière simple), `t3dd_editor` (panneaux), `t3dd_present` (une valeur de `present.final.tone_curve`) ; `t3dd_transparency` reçoit aussi les fichiers de la méthode `extinction_grid`, écrits par `026` (DEC-341) |

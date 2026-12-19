@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P6 (sujet neuf ; DEC-159 le rangeait au chantier des personnages, il est pris ici avec les autres specs restantes, DEC-323) |
-| **Statut** | BROUILLON |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-19 |
 | **Specs d'entrée** | `001-etude-unreal-cheveux-et-poils.md` (ce dossier, en entier) ; `002-etude-recherche-cheveux-et-poils.md` (ce dossier) ; brief `docs/specs/P3-rendu-3d-editeur-et-personnages/000-presentation-du-chantier/004-chantier-personnages.md` ; études d'entrée du brief : `015/007` §2.7, `015/003` §5.5, `025/003` §2.8 |
 | **Crates concernées** | `t3dd_hair` (neuve : asset, attache, niveaux, rendu) ; `t3dd_hair_sim` (neuve : simulation) ; `t3dd_hair_cook` (neuve : cuiseur, dans le programme de cuisson de `018`, DEC-332) ; lignes partagées au §14.3 de la partie 009 |

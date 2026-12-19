@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P6 |
-| **Statut** | RELUE |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-18 |
 | **Specs d'entrée** | `docs/specs/P6-monde-animation-audio-terrain-foules-film/020-audio/001-etude-reference.md` (en entier, §14 à §16 compris) ; études `002-…` à `009-…` du même dossier (état de l'art du 2026-11-18, mis à jour le 2026-12-18) ; brief `docs/specs/P6-monde-animation-audio-terrain-foules-film/000-presentation-du-chantier/002-chantier-animation-audio-interface.md` |
 | **Crates concernées** | `t3dd_audio` (couche 4, existe, vide) ; neuves : `t3dd_audio_dsp` (couche 4), `t3dd_audio_codecs` (couche 3), `t3dd_audio_cook` (couche 5, outil), `t3dd_audio_bridge` (couche 2, crate-frontière demandée), `t3dd_opus_encode_bridge` (couche 5, crate-frontière demandée seulement si le banc la prend) ; raccords dans `t3dd_editor` |

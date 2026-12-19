@@ -64,7 +64,7 @@ t3dd_physics	P5	4	docs/design/physique.md	lib	Jolt physics driven by the engine 
 t3dd_world	P6	4	docs/specs/P6-monde-animation-audio-terrain-foules-film/372-monde-ouvert/003-monde-ouvert-sommaire-et-validation.md	lib	Spatial cells, cell streaming and 64-bit world positions.
 t3dd_animation	P6	4	docs/design/animation.md	lib	Skeletal animation, GPU skinning, blending, state machines, IK, retargeting and ragdoll.
 t3dd_audio	P6	4	docs/design/audio.md	lib	Audio playback, bus mixing, 3D spatialization and streaming on a dedicated low-latency thread.
-t3dd_ui	P3	4	docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/001-interface-de-jeu-sommaire-et-validation.md	lib	Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes.
+t3dd_ui	P3	4	docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/039-interface-en-jeu-sommaire-et-validation.md	lib	Retained user interface for games and for the editor, stored in the ECS and redrawn only when it changes.
 t3dd_controls	P3	4	docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md	lib	The controls of the interface, each written once: fields, lists, trees, menus, tabs, their drawing on the processor, their text and icons.
 t3dd_game	P7	4	docs/design/code-de-jeu.md	lib	Game-facing API: what a game written in Rust links against.
 t3dd_hot_reload	P7	4	docs/design/code-de-jeu.md	lib	Hot reload of Rust game code during development.

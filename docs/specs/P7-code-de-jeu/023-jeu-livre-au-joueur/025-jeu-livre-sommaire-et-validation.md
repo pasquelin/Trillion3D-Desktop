@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P7 |
-| **Statut** | RELUE |
+| **Statut** | VALIDÉ (bloc « Validation ») |
 | **Date** | 2026-12-18 (réponses du mainteneur DEC-300, DEC-343, DEC-344, DEC-350 et DEC-353 appliquées à la lettre) |
 | **Specs d'entrée** | `docs/specs/P7-code-de-jeu/023-jeu-livre-au-joueur/001-etude-reference.md` (en entier, §14 à §16 compris) ; études du 2026-12-18 du même dossier : `022-…` (démarrage, archives, compression, correctifs), `023-…` (signature, plantage, brevets, questions), `024-…` (comparaison des correctifs) ; brief `docs/specs/P7-code-de-jeu/000-presentation-du-chantier/001-chantier-code-de-jeu.md` (le design `application-native.md` qu'il demande, c'est celui-ci) |
 | **Crates concernées** | `t3dd_bundle` (existe, vide : la commande de production, côté outil) ; neuves : `t3dd_crash` (module `crash`, côté jeu), `t3dd_update` (module `update`, côté jeu), `t3dd_crash_bridge` (crate-frontière, toutes plateformes) ; module `addon` (contenu additionnel) dans `t3dd_update` ; crates-frontière neuves `t3dd_steam_bridge` (droits de Steam), `t3dd_android_assets_bridge` (Play Asset Delivery), `t3dd_apple_assets_bridge` (Background Assets) ; lignes de raccord dans `t3dd_editor` (fiche d'identité, panneau) |
