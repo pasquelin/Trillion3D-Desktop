@@ -191,7 +191,7 @@ impl<W: FnMut()> Drop for WakeAtEnd<W> {
 
 /// What came of a thread that answers once on `answered`: its answer; `Err` when it ended without
 /// one (a panic), the way gone; none while it works.
-fn answer_of<T>(answered: &Receiver<T>) -> Option<Result<T, ()>> {
+pub(crate) fn answer_of<T>(answered: &Receiver<T>) -> Option<Result<T, ()>> {
     match answered.try_recv() {
         Ok(answer) => Some(Ok(answer)),
         Err(TryRecvError::Disconnected) => Some(Err(())),
@@ -4111,7 +4111,7 @@ impl Running {
         self.scene_files = None;
         let given = self.save_given;
         let scene = &mut self.session.editor.scene;
-        scene.saving = 0;
+        let unwritten = std::mem::take(&mut scene.saving) > 0;
         lost_saving(&mut scene.last_save, given);
         lost_saving(&mut self.after_save, given);
         if self.making.is_none() {
@@ -4119,6 +4119,10 @@ impl Running {
         }
         self.moved_outside = true;
         eprintln!("t3dd-editor: the thread of the files of the scenes stopped");
+        // A saving it held is never written: the log says it, as of a saving refused.
+        if unwritten {
+            self.log_scene_refused(Label::Save, "");
+        }
     }
 
     /// The saving `id` will not be written: what waited for it closes nothing, and the scene's
@@ -4137,6 +4141,12 @@ impl Running {
             .as_ref()
             .and_then(crate::scene_file::SceneFiles::take)
         {
+            // The thread ended on a panic, every answer it gave read: what it held is forgotten,
+            // and the next job starts a new one.
+            let Ok(answer) = answer else {
+                self.scene_files_gone();
+                break;
+            };
             match answer {
                 crate::scene_file::Answer::Opened {
                     path,

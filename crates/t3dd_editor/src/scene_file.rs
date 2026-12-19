@@ -710,6 +710,10 @@ impl SceneFiles {
         let thread = std::thread::Builder::new()
             .name(SCENE_FILES_THREAD.to_owned())
             .spawn(move || {
+                // The loop woken by a panic, after the way of the answers is let go (dropped in
+                // the reverse order): it reads the end of the thread ([`SceneFiles::take`]).
+                let _woken = WakeOnPanic(&wake);
+                let answer = answer;
                 let mut keeper = SceneKeeper::new();
                 while let Ok(job) = taken.recv() {
                     let saving = job.saving().is_some();
@@ -758,9 +762,22 @@ impl SceneFiles {
         })
     }
 
-    /// An answer of the thread, if one came.
-    pub(crate) fn take(&self) -> Option<Answer> {
-        self.answers.try_recv().ok()
+    /// An answer of the thread, if one came; `Err` once the thread ended on a panic and every
+    /// answer it gave is read (it ends otherwise only when this is let go).
+    pub(crate) fn take(&self) -> Option<Result<Answer, ()>> {
+        crate::app::answer_of(&self.answers)
+    }
+}
+
+/// Wakes the loop with its `wake` as the thread of the files ends on a panic, never at its end
+/// otherwise: the loop reads that end at once, never at its next wake.
+struct WakeOnPanic<'w, W: Fn()>(&'w W);
+
+impl<W: Fn()> Drop for WakeOnPanic<'_, W> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            (self.0)();
+        }
     }
 }
 

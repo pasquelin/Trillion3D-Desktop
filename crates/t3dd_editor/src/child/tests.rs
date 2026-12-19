@@ -557,3 +557,29 @@ fn the_first_launch_sweeps_the_folders_dead_editors_left() {
     assert!(!own_lock.exists(), "its lock outlives the editor");
     drop(alive_held);
 }
+
+/// The fault: the first launch could not take the lock of the folder of its images (the sweep of
+/// another editor held it a moment), and the editor kept that failure for its whole life: its
+/// folder stood without a lock, for the next editor to sweep while it worked. The next launch
+/// takes the lock again, then sweeps.
+#[test]
+fn a_lock_not_taken_by_the_first_launch_is_taken_by_the_next() {
+    let folder = TestFolder::new("calibrator-lock-again");
+    let own_lock = lock_beside(&folder.path().join("images"));
+    let Some(sweeping) = take_lock(&own_lock) else {
+        panic!("the sweep of another editor holds the lock");
+    };
+    let dead = folder.path().join(format!("{FOLDER_PREFIX}101"));
+    if let Err(error) = std::fs::create_dir_all(&dead) {
+        panic!("a folder of the test: {error}");
+    }
+    let program = script(folder.path(), "image", "exit 1");
+    let (mut children, _) = launched_once(program, folder.path());
+    let _came = delivered(&mut children);
+    assert!(dead.exists(), "swept without its lock");
+    drop(sweeping);
+    launch_at(&mut children, (1, 2), BackendChoice::Reference);
+    let _came = delivered(&mut children);
+    assert!(!dead.exists(), "the next launch took the lock and swept");
+    assert!(own_lock.exists(), "the lock of its own folder is held");
+}

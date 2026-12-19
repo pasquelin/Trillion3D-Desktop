@@ -638,10 +638,14 @@ impl<I: Send + 'static> Turns<I> {
         let mut seen = queue.word();
         // A submission that failed may have taken and given back the token (a submission accepted,
         // then a fault): the word is raised, so that no thread waits on it until its bound. A
-        // fault before any submission gave no token back: no thread is woken to be refused again.
+        // fault before any submission gave no token back: the word stays, and no thread is woken
+        // to be refused again; a wake this thread was given, before a sending again that failed so,
+        // goes on to the next that waits (a thread woken without it parks again).
         let given_back = |failure: Failure| {
             if failure.submitted {
                 queue.give_back();
+            } else {
+                queue.pass_on();
             }
             failure.message
         };
@@ -829,6 +833,8 @@ mod tests {
         fails: bool,
         /// Whether it fails before any submission, its device gone.
         fails_before: bool,
+        /// Whether its sendings again fail before any submission, its device gone meanwhile.
+        fails_again: bool,
         display_in: Duration,
         /// The image of the newest update, not taken; one taken and given back, held; one in
         /// commands the queue refused, kept.
@@ -865,6 +871,7 @@ mod tests {
                 panics: false,
                 fails: false,
                 fails_before: false,
+                fails_again: false,
                 display_in: TEST_WAIT_LIMIT,
                 link: None,
                 held: None,
@@ -983,6 +990,11 @@ mod tests {
         }
 
         fn send_again(&mut self, image: &mut u8) -> Result<Shown, Failure> {
+            if self.fails_again {
+                return Err(Failure::before_sending(
+                    "the device of the test is gone".to_owned(),
+                ));
+            }
             let taken = self
                 .kept
                 .take()
@@ -1853,6 +1865,34 @@ mod tests {
         assert_eq!(wait.word(), seen, "a token given back that nobody took");
         wait.give_back();
         assert!(matches!(aside.join(), Ok((Waited::GivenBack, _))));
+    }
+
+    /// The fault: a thread woken for the token whose sending again failed before any submission
+    /// (its device gone meanwhile) kept the wake: the next thread that waits slept to its bound.
+    /// The wake goes on to it.
+    #[test]
+    fn a_thread_woken_whose_sending_again_fails_passes_the_wake_on() {
+        let wait = Arc::new(TokenWait::new(TEST_WAIT_LIMIT));
+        let mut bench = Bench::made(SMALL, Arc::clone(&wait), |screen| {
+            screen.busy = 1;
+            screen.fails_again = true;
+        });
+        assert_eq!(bench.handoff.post(1, SMALL), Ok(()));
+        bench.update();
+        assert!(until(|| wait.raised() == [true]), "the first waits");
+        let aside = waiting_aside(&wait);
+        assert!(until(|| wait.raised() == [true, true]), "the second waits");
+        // The first in the list is woken, and fails; the second reads the token given back.
+        wait.give_back();
+        let Ok((waited, took)) = aside.join() else {
+            panic!("the thread that waits stopped");
+        };
+        assert_eq!(waited, Waited::GivenBack);
+        assert!(took < WOKEN_WITHIN, "it waited {took:?}");
+        assert!(
+            until(|| bench.handoff.follow(|_| Ok(())).is_err()),
+            "the thread failed"
+        );
     }
 
     /// A thread told to end while it waits for the token is woken, and ends at once.
