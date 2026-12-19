@@ -267,18 +267,38 @@ impl std::error::Error for FieldPathOverflow {}
 /// for the index of an item of a list of any count, and the last index of an array. A
 /// recursive type is entered once per path: a path through the recursion is refused where
 /// it would be built (`ReflectError::PathTooLong`), never here. A composite met again at a
-/// path no longer than before is not walked again: the walk is linear in the size of the
-/// types, however often a type comes back.
+/// path no longer than before is not walked again, even when its walk was cut by a
+/// recursion, as long as the composites it was cut on are still on the way: the walk is
+/// linear in the size of the types, however often a type comes back.
 pub fn check_field_paths_fit(root: &'static TypeDesc) -> Result<(), FieldPathOverflow> {
     let mut walk = PathWalk {
         root,
         path: FieldPath::EMPTY,
         bytes: 0,
-        cuts: 0,
+        cut_floor: None,
         open: Vec::new(),
+        entries: 0,
         walked: Vec::new(),
     };
     walk.paths(root)
+}
+
+/// A composite on the way: its descriptor and the serial of its entry.
+#[derive(Clone, Copy)]
+struct Open {
+    desc: &'static TypeDesc,
+    serial: usize,
+}
+
+/// A composite walked whole.
+#[derive(Clone, Copy)]
+struct Walked {
+    desc: &'static TypeDesc,
+    /// The longest path, in bytes, it was walked from.
+    from: usize,
+    /// The lowest composite on the way its walk was cut on, by rank on the way and serial of
+    /// entry: the walk holds while that entry is still open. `None`: never cut below itself.
+    cut_on: Option<(usize, usize)>,
 }
 
 /// The walk of every path of a type.
@@ -287,12 +307,14 @@ struct PathWalk {
     path: FieldPath,
     /// The bytes the path holds.
     bytes: usize,
-    /// How many times a recursion was cut.
-    cuts: usize,
+    /// The lowest rank on the way a recursion was cut on, in the walk under way.
+    cut_floor: Option<usize>,
     /// The composites on the way.
-    open: Vec<&'static TypeDesc>,
-    /// The composites walked, and the longest path, in bytes, they were walked from.
-    walked: Vec<(&'static TypeDesc, usize)>,
+    open: Vec<Open>,
+    /// How many composites were entered: the serial of the next entry.
+    entries: usize,
+    /// The composites walked, one entry per type.
+    walked: Vec<Walked>,
 }
 
 /// A rank of a field as a step.
@@ -330,6 +352,11 @@ impl PathWalk {
         walked
     }
 
+    /// Notes a cut on the composite at `rank` on the way.
+    fn cut_on(&mut self, rank: usize) {
+        self.cut_floor = Some(self.cut_floor.map_or(rank, |floor| floor.min(rank)));
+    }
+
     /// Walks every path from `desc`.
     fn paths(&mut self, desc: &'static TypeDesc) -> Result<(), FieldPathOverflow> {
         match (desc.kind, desc.value_kind) {
@@ -349,42 +376,69 @@ impl PathWalk {
                 }
             }
             (TypeKind::Opaque, _) => Ok(()),
-            (TypeKind::Struct | TypeKind::Tuple | TypeKind::Enum, _) => {
-                if self.open.iter().any(|entered| entered.same_type(desc)) {
-                    self.cuts += 1;
-                    return Ok(());
-                }
-                // Walked whole from a path as long or longer: every path from here fits.
-                let length = self.bytes;
-                if self
-                    .walked
-                    .iter()
-                    .any(|(walked, from)| walked.same_type(desc) && *from >= length)
-                {
-                    return Ok(());
-                }
-                let cuts = self.cuts;
-                self.open.push(desc);
-                let walked = self.composite(desc);
-                self.open.pop();
-                // A walk cut short by a recursion depends on the types on the way: not kept.
-                if walked.is_ok() && self.cuts == cuts {
-                    match self
-                        .walked
-                        .iter_mut()
-                        .find(|(walked, _)| walked.same_type(desc))
-                    {
-                        Some((_, from)) => *from = length,
-                        None => self.walked.push((desc, length)),
-                    }
-                }
-                walked
-            }
+            (TypeKind::Struct | TypeKind::Tuple | TypeKind::Enum, _) => self.composite(desc),
         }
     }
 
-    /// Walks the fields of a composite, and of each variant.
+    /// Walks a composite once per path, unless it was walked whole from a path as long.
     fn composite(&mut self, desc: &'static TypeDesc) -> Result<(), FieldPathOverflow> {
+        if let Some(rank) = self.open.iter().position(|open| open.desc.same_type(desc)) {
+            self.cut_on(rank);
+            return Ok(());
+        }
+        let length = self.bytes;
+        let kept = self
+            .walked
+            .iter()
+            .position(|walked| walked.desc.same_type(desc));
+        if let Some(walked) = kept.and_then(|at| self.walked.get(at).copied())
+            && walked.from >= length
+        {
+            match walked.cut_on {
+                None => return Ok(()),
+                // Cut on a composite still on the way: the same cuts hold here.
+                Some((rank, serial))
+                    if self.open.get(rank).map(|open| open.serial) == Some(serial) =>
+                {
+                    self.cut_on(rank);
+                    return Ok(());
+                }
+                Some(_) => {}
+            }
+        }
+        let rank = self.open.len();
+        let serial = self.entries;
+        self.entries += 1;
+        let floor = self.cut_floor.take();
+        self.open.push(Open { desc, serial });
+        let walked = self.composite_fields(desc);
+        self.open.pop();
+        let cut_floor = self.cut_floor;
+        // A cut on this composite itself comes back the same at each entry; a cut below it
+        // holds while that composite is open.
+        let cut_on = cut_floor
+            .filter(|&floor| floor < rank)
+            .and_then(|floor| self.open.get(floor).map(|open| (floor, open.serial)));
+        self.cut_floor = match (floor, cut_on) {
+            (Some(outer), Some((inner, _))) => Some(outer.min(inner)),
+            (outer, inner) => outer.or(inner.map(|(at, _)| at)),
+        };
+        if walked.is_ok() {
+            let entry = Walked {
+                desc,
+                from: length,
+                cut_on,
+            };
+            match kept.and_then(|at| self.walked.get_mut(at)) {
+                Some(kept) => *kept = entry,
+                None => self.walked.push(entry),
+            }
+        }
+        walked
+    }
+
+    /// Walks the fields of a composite, and of each variant.
+    fn composite_fields(&mut self, desc: &'static TypeDesc) -> Result<(), FieldPathOverflow> {
         if matches!(desc.kind, TypeKind::Enum) {
             for (rank, variant) in desc.variants.iter().enumerate() {
                 self.push_step(rank_step(rank))?;

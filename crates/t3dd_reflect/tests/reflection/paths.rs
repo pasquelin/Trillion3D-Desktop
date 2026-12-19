@@ -107,9 +107,20 @@ fn counted<T: Reflected>() -> &'static TypeDesc {
     T::TYPE_DESC
 }
 
-/// A structure of two fields of the type `$inner`: each level doubles the paths below it.
+/// The descriptors of the levels below asked for in the walk of a type that comes back to its
+/// root: a counter of its own, for the tests run side by side.
+static BACK_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+/// The descriptor of `T`, counted in `BACK_LOOKUPS`.
+fn counted_back<T: Reflected>() -> &'static TypeDesc {
+    BACK_LOOKUPS.fetch_add(1, Ordering::Relaxed);
+    T::TYPE_DESC
+}
+
+/// A structure of two fields of the type `$inner`, each descriptor asked for through
+/// `$counted`: each level doubles the paths below it.
 macro_rules! doubling {
-    ($($name:ident($inner:ty, $stable:literal);)*) => {$(
+    ($counted:ident; $($name:ident($inner:ty, $stable:literal);)*) => {$(
         #[derive(Clone, Debug, Default, PartialEq)]
         struct $name {
             left: $inner,
@@ -124,11 +135,11 @@ macro_rules! doubling {
                 1,
                 &[
                     FieldDesc {
-                        kind: counted::<$inner>,
+                        kind: $counted::<$inner>,
                         ..FieldDesc::of::<$inner>("left")
                     },
                     FieldDesc {
-                        kind: counted::<$inner>,
+                        kind: $counted::<$inner>,
                         ..FieldDesc::of::<$inner>("right")
                     },
                 ],
@@ -169,6 +180,7 @@ macro_rules! doubling {
 }
 
 doubling! {
+    counted;
     Level1(u8, "test.level_1");
     Level2(Level1, "test.level_2");
     Level3(Level2, "test.level_3");
@@ -203,5 +215,40 @@ fn a_type_that_comes_back_is_walked_once() -> Outcome {
     check_field_paths_fit(Level24::TYPE_DESC)?;
     let lookups = LEVEL_LOOKUPS.load(Ordering::Relaxed);
     assert!(lookups <= 2 * 24, "{lookups} descriptors asked for");
+    Ok(())
+}
+
+doubling! {
+    counted_back;
+    Back1(Vec<Back20>, "test.back_1");
+    Back2(Back1, "test.back_2");
+    Back3(Back2, "test.back_3");
+    Back4(Back3, "test.back_4");
+    Back5(Back4, "test.back_5");
+    Back6(Back5, "test.back_6");
+    Back7(Back6, "test.back_7");
+    Back8(Back7, "test.back_8");
+    Back9(Back8, "test.back_9");
+    Back10(Back9, "test.back_10");
+    Back11(Back10, "test.back_11");
+    Back12(Back11, "test.back_12");
+    Back13(Back12, "test.back_13");
+    Back14(Back13, "test.back_14");
+    Back15(Back14, "test.back_15");
+    Back16(Back15, "test.back_16");
+    Back17(Back16, "test.back_17");
+    Back18(Back17, "test.back_18");
+    Back19(Back18, "test.back_19");
+    Back20(Back19, "test.back_20");
+}
+
+#[test]
+fn a_type_that_comes_back_to_its_root_is_walked_once() -> Outcome {
+    // 2²⁰ paths, each cut by the recursion back to the root: the walk of each type is kept
+    // while the root is open, so each type is entered twice, once by each field.
+    BACK_LOOKUPS.store(0, Ordering::Relaxed);
+    check_field_paths_fit(Back20::TYPE_DESC)?;
+    let lookups = BACK_LOOKUPS.load(Ordering::Relaxed);
+    assert!(lookups <= 2 * 20, "{lookups} descriptors asked for");
     Ok(())
 }
