@@ -36,7 +36,8 @@ budget du lot de service** (`module.install_budget_fraction`), lui-même au plus
 avec ces deux défauts (0,25 du lot, un lot d'un quart du pas), c'est 1/16 du pas, soit environ 0,52 ms à 120 pas par seconde au lieu de 1,04 ms à 60 (passe de
 cohérence du 2026-11-19 : « un quart du pas », 2,1 ms, était le lot entier) — `bench/demarrage` dit
 si les modules de `p1-simulation` y tiennent ; un module qui atteint la part s'arrête entre deux
-modules et le reste reprend au service suivant ; et les
+modules et le reste reprend au service suivant, sauf au premier passage, qui installe tous les
+modules du lancement avant le premier pas (`frame.md` §3.8) ; et les
 points de service, où le journal se vide et où le conducteur lit la pression publiée, sont
 deux fois plus fréquents : les anneaux du journal se vident plus souvent, rien ne grossit.
 La lecture de la pression garde son propre intervalle, en millisecondes, indépendant de la

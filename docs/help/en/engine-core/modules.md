@@ -556,7 +556,9 @@ fact you declared with `reads_fact` changes — or changed while you were being 
 `facts_changed` gives the names you declared, a family by its pattern. When you asked your
 service (`request_service`), `serve` is called. The service point takes a share of its lot
 (`module.install_budget_fraction`): one stop, installation or service at least per lot, the
-rest at the next one. A step of yours that lasts past that share is said
+rest at the next one. The first service point is the exception: it installs every module prepared
+at the start, whatever its share, so that the first step of the world runs with the systems of all
+of them. A step of yours that lasts past that share is said
 (`module.service_overran`): keep long work on your threads.
 
 **Settings that wait for one of your resources.** A setting you declare with

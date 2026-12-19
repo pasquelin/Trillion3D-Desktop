@@ -117,6 +117,16 @@ Un nœud qui atteint sa part s'arrête entre deux unités (un module, un groupe,
 au service suivant. `core.md` définit `module.install_budget_fraction` ainsi, comme une part du
 budget du lot de service.
 
+**Le premier passage de S3 installe tout le lancement.** La part de S3 n'y coupe ni les `stop`, ni la
+recette, ni les `install`. Ce passage vient avant le premier pas de la piste principale. Les pas dus
+passent avant le lot de service suivant (A9.33) : une coupure entre deux `install` ferait jouer un lot
+de pas sans les systèmes des modules qui restent. Le monde dépendrait alors de la durée des `install`,
+contre le rejeu exact. Aucun pas n'est encore publié à ce moment. Un `install` trop long y est signalé et
+compté comme ailleurs. Les services demandés par les modules gardent leur part, à ce passage aussi.
+Un module qui attend encore (bloqué, ou dont la préparation est demandée plus tard) s'installe à un
+passage suivant, sous la part. Essais : `the_first_pass_installs_the_whole_launch_past_its_share` et
+`a_module_slow_to_install_takes_no_step_from_the_others`.
+
 **Ce qui ne passe jamais au point de service** : ce qui lit un fichier ou compile. C'est la coupe de
 `start` en `prepare` (travail de fond, bande `Deferred`, sans le monde) et `install` (nœud S3, sous
 le budget), retenue par le tour d'accord (point 3) : `module.enable` rend `pending` jusqu'à
