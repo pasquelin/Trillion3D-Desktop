@@ -971,12 +971,14 @@ pub(crate) fn script_run(
         state.published = wait;
     }
     if !state.run.is_done() {
-        // The step of the next line: the boundary of the main track wakes it then, never a
-        // turn for nothing, whether answers are awaited too (the end of a job runs on beside
-        // the lines that follow it) or not.
+        // The step of the next line, counted as the step the main track plays next: the
+        // boundary of the step before it wakes it, the one that makes it the next, so that the
+        // line reaches its track before that step begins. Never a turn for nothing, whether
+        // answers are awaited too (the end of a job runs on beside the lines that follow it)
+        // or not.
         let due = state.run.next_due();
         if let Some(due) = due {
-            registry.sleep_until(job, TrackId::MAIN, TickIndex(due));
+            registry.sleep_until(job, TrackId::MAIN, TickIndex(due.saturating_sub(1)));
         }
         if due.is_some() || state.run.answers_awaited() {
             // Its answers wake it too, and so does the approval of the line that waits for a

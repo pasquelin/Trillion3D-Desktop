@@ -3912,7 +3912,8 @@ impl Registry {
         taken
     }
 
-    /// Puts `job` asleep until the step `tick` of `track`: woken at the boundary of that step;
+    /// Puts `job` asleep until the step `tick` of `track`: woken at the boundary of the lot that
+    /// opens that step, or of any lot after it, never at a lot without a step before it;
     /// a sleep whose lowering of the step of the track (`TrackInbound::sleepers_due`) comes
     /// after the read of that step by the boundary of `tick` is woken at the next. Never
     /// refused, never a wake at once: a place of job has one arrival at most in the queue of

@@ -1803,7 +1803,17 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             .retry_after_ms
             .store(budget.retry_after_ms(), Ordering::Relaxed);
     }
-    registry.wake_due_sleepers(inbound, track, tick, &mut commands.sleepers);
+    // A job sleeps until a step opens: a lot without a step reaches only the step before
+    // `tick`, so that it never wakes a sleeper of `tick` for a turn with nothing due. Before
+    // the first step, it reaches none: the arrivals wait for the lot that opens it.
+    let reached = if opens_step {
+        Some(tick)
+    } else {
+        tick.0.checked_sub(1).map(TickIndex)
+    };
+    if let Some(reached) = reached {
+        registry.wake_due_sleepers(inbound, track, reached, &mut commands.sleepers);
+    }
     if !commands.gestures.open.is_empty() {
         let gesture_max_ns =
             u64::from(LiveSettings::get(&registry.live.gesture_max_duration_ms)) * NS_PER_MS;
