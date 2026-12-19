@@ -763,8 +763,6 @@ mod tests {
                 fact_names::CPU_ALLOWED_UNITS,
                 FactValue::Unsigned(9_007_199_254_740_992),
             ),
-            // Past the exact floats: still a number, never the text of a file of the player.
-            (fact_names::CPU_ALLOWED_UNITS, FactValue::Unsigned(u64::MAX)),
             (fact_names::CPU_QUOTA, FactValue::Float(1.0)),
             (fact_names::CPU_QUOTA, FactValue::Float(0.1)),
             (fact_names::OS, FactValue::Text(Box::from("8"))),
@@ -781,5 +779,19 @@ mod tests {
                 "{given}"
             );
         }
+    }
+
+    /// A count past ±2⁵³, which no fact read holds, is written as the number it is, and refused
+    /// by name when it is given back. Fault seen failing: written quoted, as in a file of the
+    /// player, it read back as a text, without a word.
+    #[test]
+    fn a_count_past_the_exact_floats_is_refused_when_given_back() {
+        let written = fact_text(&FactValue::Unsigned(u64::MAX));
+        assert_eq!(written, u64::MAX.to_string());
+        let given = format!("{}={written}", fact_names::CPU_ALLOWED_UNITS);
+        assert!(
+            matches!(read_fact(&given, 0), Err(refused) if refused.code == codes::OUT_OF_RANGE),
+            "{given}"
+        );
     }
 }

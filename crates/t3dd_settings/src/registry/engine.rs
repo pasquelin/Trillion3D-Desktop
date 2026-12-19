@@ -5804,7 +5804,10 @@ mod tests {
     use super::*;
     use crate::source::{ParsedSettingsFile, prepare_source};
     use crate::test_support::{freeze, frozen_sets};
-    use crate::{SettingList, Settings, SettingsBatch, SettingsBuilder, SettingsEntry, VersionOut};
+    use crate::{
+        FactView, SettingList, SettingSetValue, Settings, SettingsBatch, SettingsBuilder,
+        SettingsEntry, VersionOut,
+    };
 
     /// A pace per world, imposed by an authority, that every source of a world may give.
     #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -5864,6 +5867,83 @@ mod tests {
         #[setting(default = 1, machine = none, origin = "reasoning: a test",
                   sources = "project, session", writer = author)]
         deep: u32,
+    }
+
+    /// Two values that must differ, the high one read when the host starts: for the check of a
+    /// value a stronger source masks while its resolved value waits for a reload.
+    #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+    #[reflect(name = "ap.settings", version = 1, default)]
+    #[settings(domain = "ap", group = none, check = apart_valid)]
+    struct ApartSettings {
+        /// The low value.
+        #[reflect(range(0..=64), unit = "none")]
+        #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = player)]
+        low: u32,
+        /// The high value, read when the host starts.
+        #[reflect(range(0..=64), unit = "none")]
+        #[setting(default = 2, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = player,
+                  takes_effect = reload(host, reason = "read when the host starts"))]
+        high: u32,
+    }
+
+    /// The check of the pair: its two values differ.
+    fn apart_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+        match (
+            set.read(ApartSettings::LOW.field).as_unsigned(),
+            set.read(ApartSettings::HIGH.field).as_unsigned(),
+        ) {
+            (Some(low), Some(high)) if low == high => Err(CombinationError {
+                settings: &["ap.low", "ap.high"],
+                reason: "the two values differ",
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// A value and the least value that acts in its place, the least one a rule on the value:
+    /// for what a write says of the pair once the rule is resolved again.
+    #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+    #[reflect(name = "fl.settings", version = 1, default)]
+    #[settings(domain = "fl", group = none, outweighs = floor_outweighs)]
+    struct FloorRuleSettings {
+        /// The value asked.
+        #[reflect(range(0..=64), unit = "none")]
+        #[setting(default = 8, machine = none, origin = "reasoning: a test",
+                  sources = "project, session", writer = player)]
+        wanted: u32,
+        /// The least value that acts: 5 under a value asked of 5, none (0) from 5 up.
+        #[reflect(range(0..=64), unit = "none")]
+        #[setting(default = derived(floor_of_wanted, reads = ["fl.wanted"]),
+                  origin = "reasoning: a test", sources = "project, session", writer = player)]
+        least: u32,
+    }
+
+    /// The least value of `fl.wanted`.
+    const FLOOR_OF_WANTED: u64 = 5;
+
+    /// `fl.least` acts in place of a `fl.wanted` under it.
+    fn floor_outweighs(set: &dyn SettingSetValue, field: FieldIndex) -> Option<FieldIndex> {
+        let (wanted, least) = (
+            FloorRuleSettings::WANTED.field,
+            FloorRuleSettings::LEAST.field,
+        );
+        let whole = |field| set.read(field).as_unsigned();
+        (field == wanted && whole(wanted)? < whole(least)?).then_some(least)
+    }
+
+    /// 5 under a value asked of 5, 0 from 5 up.
+    fn floor_of_wanted(view: &FactView<'_>) -> SettingValue {
+        let wanted = view
+            .setting("fl.wanted")
+            .and_then(SettingValue::as_unsigned)
+            .unwrap_or_default();
+        SettingValue::Unsigned(if wanted < FLOOR_OF_WANTED {
+            FLOOR_OF_WANTED
+        } else {
+            0
+        })
     }
 
     #[test]
@@ -6034,10 +6114,7 @@ mod tests {
     /// place. Fault posed: the least value read at its running 0, nothing said.
     #[test]
     fn a_pair_is_read_with_the_derived_default_the_value_moves() {
-        let registry = frozen_sets(
-            HostKind::Game,
-            &[("fl", crate::test_support::FloorRuleSettings::DECL)],
-        );
+        let registry = frozen_sets(HostKind::Game, &[("fl", FloorRuleSettings::DECL)]);
         let named = |name: &str| match registry.decl_index().lookup(name) {
             Lookup::Found { key, .. } => key,
             _ => panic!("{name} is declared"),
@@ -6083,10 +6160,7 @@ mod tests {
     #[cfg(feature = "author-files")]
     #[test]
     fn a_masked_value_tried_is_checked_at_its_resolved_value() {
-        let mut registry = frozen_sets(
-            HostKind::Game,
-            &[("ap", crate::test_support::ApartSettings::DECL)],
-        );
+        let mut registry = frozen_sets(HostKind::Game, &[("ap", ApartSettings::DECL)]);
         let named = |name: &str| match registry.decl_index().lookup(name) {
             Lookup::Found { key, .. } => key,
             _ => panic!("{name} is declared"),
