@@ -9312,6 +9312,103 @@ mod tests {
         Ok(())
     }
 
+    /// The interval of the fingerprints and the records of their ring once the host, which
+    /// gives a track born its copies only after its birth, installs `copies` in its world and
+    /// opens its boundary; then whether the history, reading those copies again as a version
+    /// applied does, would ask a lot of service. The registry of `copies` comes with them.
+    fn prints_after_the_opening(
+        copies: impl FnOnce(TrackId) -> (PublishedCopies, t3dd_settings::DeclIndex),
+    ) -> Outcome<(Option<(u32, NonZeroUsize)>, bool)> {
+        use crate::step::tests::{facts, tally};
+        let (scheduler, attached, _, _) = crate::step::tests::scheduler()?;
+        let waiter = Box::new(ParkWaiter::new(
+            scheduler.clock(),
+            NanoDuration(0),
+            NonZeroUsize::MIN,
+        ));
+        let settings = FrameSettings::default();
+        let mut conductor = FrameConductor::new(
+            &settings,
+            waiter,
+            attached,
+            &scheduler,
+            ConductorDrive::Owned,
+        )?;
+        // A world without copies, as the host's is at the birth of its track; its graph of
+        // steps plays the commands of the tally.
+        let types = tally::tally_registry().freeze()?;
+        let mut world = World::new(&types, &facts::test_rules())?;
+        world.insert_resource(crate::step::BoundaryCommands {
+            registry: Arc::new(tally::tally_commands()),
+            reader: tally::TALLY_READER,
+        })?;
+        let spec = TrackSpec {
+            name: t3dd_collections::intern("frame_test.prints")?,
+            rate: Rate::whole(120),
+            step_mode: StepMode::Fixed,
+            paused: false,
+            role: TrackRole::Authority,
+        };
+        let track = conductor.add_track(&scheduler, spec, world, idle_graphs(&scheduler))?;
+        let (copies, index) = copies(track);
+        let lot = conductor.lot_home(track).ok_or("the lot of the track")?;
+        lot.world.install_settings(copies, &index)?;
+        conductor.open_boundary(track)?;
+        let lot = conductor.lot_home(track).ok_or("the lot of the track")?;
+        assert!(
+            !lot.wants_service,
+            "opening the boundary asked a lot of service"
+        );
+        let history = lot.history.as_mut().ok_or("the history of the track")?;
+        let shape = history.print_shape();
+        let asks = history.follow(&lot.world);
+        let mut services = NoServices;
+        conductor.close(&scheduler, &mut services)?;
+        Ok((shape, asks))
+    }
+
+    /// Copies installed after the birth of the main track, whose interval of the fingerprints
+    /// asks a longer ring than the one its birth reserved: the opening of its boundary reserves
+    /// it, off the frame, and the first version applied asks no lot of service for it.
+    #[test]
+    fn opening_a_boundary_reserves_the_ring_its_copies_ask() -> Outcome {
+        let (shape, asks) = prints_after_the_opening(|track| {
+            let mut registry = crate::step::tests::settings::TrialSettings::of(&[(
+                "frame",
+                crate::settings::FrameFingerprintSettings::DECL,
+            )]);
+            let _ = registry.written("frame.fingerprint.every_ticks", 1);
+            let copies = registry.track_born(track, "prints");
+            (copies, registry.decl_index().clone())
+        })?;
+        let (every, room) = shape.ok_or("the ring of the fingerprints")?;
+        assert_eq!(every, 1, "the interval of the copies");
+        assert!(
+            room > NonZeroUsize::MIN,
+            "a ring of one record, as at birth"
+        );
+        assert!(!asks, "the first version applied asks a lot of service");
+        Ok(())
+    }
+
+    /// Copies without the interval of the fingerprints: the ring keeps the interval 0, the value
+    /// of a game shipped, and its one record; no lot of service is asked.
+    #[test]
+    fn opening_a_boundary_without_the_interval_keeps_zero() -> Outcome {
+        let (shape, asks) = prints_after_the_opening(|track| {
+            let mut registry = crate::step::tests::settings::TrialSettings::new();
+            let copies = registry.track_born(track, "prints");
+            (copies, registry.decl_index().clone())
+        })?;
+        assert_eq!(
+            shape,
+            Some((0, NonZeroUsize::MIN)),
+            "the interval 0, one record"
+        );
+        assert!(!asks, "copies without the interval ask a lot of service");
+        Ok(())
+    }
+
     /// A wait that asks the loop to stop in its first sleep, as another thread does while the
     /// conductor sleeps, and is woken by it; then waits as the wait it wraps.
     struct StopsInItsSleep {

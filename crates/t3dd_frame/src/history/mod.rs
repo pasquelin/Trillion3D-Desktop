@@ -599,8 +599,9 @@ impl StepHistory {
     }
 
     /// The settings `frame.history.*` as the copies of `world` say them now, after a version
-    /// was applied: whether the hours are noted, and the limits of a read. A value the copies
-    /// do not hold stays as it was. Off the steps but at a version applied. Whether the ring of
+    /// was applied or when a boundary opens: whether the hours are noted, and the limits of a
+    /// read. A value the copies do not hold stays as it was. Off the steps: at a version applied
+    /// or at the opening of a boundary, never inside a frame. Whether the ring of
     /// the fingerprints asks a reserve anew, which the opening of a boundary or the next lot of
     /// service makes (`reserve_short`).
     pub(crate) fn follow(&mut self, world: &World) -> bool {
@@ -636,11 +637,19 @@ impl StepHistory {
     }
 
     /// The ring of the fingerprints reserved anew when its interval asks more records than it
-    /// holds: node S6, in a lot of service, off the steps. Whether it reserved.
+    /// holds: node S6, in a lot of service, or the opening of a boundary; off the steps either
+    /// way. Whether it reserved.
     pub(crate) fn reserve_short(&mut self) -> bool {
         self.prints
             .as_mut()
             .is_some_and(PrintHistory::reserve_short)
+    }
+
+    /// The interval of the fingerprints in force and the records their ring holds, when the
+    /// track keeps them.
+    #[cfg(test)]
+    pub(crate) fn print_shape(&self) -> Option<(u32, NonZeroUsize)> {
+        self.prints.as_ref().map(PrintHistory::shape)
     }
 
     /// Whether the hours of the steps are noted.

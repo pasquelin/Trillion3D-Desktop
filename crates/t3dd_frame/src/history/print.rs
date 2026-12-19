@@ -80,8 +80,8 @@ pub(crate) struct PrintHistory {
     steps: NonZeroUsize,
     /// The records the ring holds.
     room: NonZeroUsize,
-    /// The interval in force asks more records than the ring holds: the next lot of service
-    /// reserves it anew (`reserve_short`).
+    /// The interval in force asks more records than the ring holds: the next lot of service, or
+    /// the next opening of a boundary, reserves it anew (`reserve_short`).
     short: bool,
 }
 
@@ -112,13 +112,20 @@ impl PrintHistory {
     }
 
     /// Its ring reserved anew for its window when the interval in force asks more records than
-    /// it holds: node S6, in a lot of service, off the steps. Whether it reserved.
+    /// it holds: node S6, in a lot of service, or the opening of a boundary; off the steps
+    /// either way. Whether it reserved.
     pub(crate) fn reserve_short(&mut self) -> bool {
         if !self.short {
             return false;
         }
         self.reserve_anew(self.steps);
         true
+    }
+
+    /// The interval in force and the records its ring holds.
+    #[cfg(test)]
+    pub(crate) const fn shape(&self) -> (u32, NonZeroUsize) {
+        (self.every, self.room)
     }
 
     /// The box of this track leaves this ring: the next one numbers after it.
@@ -128,7 +135,8 @@ impl PrintHistory {
 
     /// The interval the copies say now. An interval that asks more records than the ring holds
     /// (a shorter one, or one that leaves 0) reaches back less far until the next lot of service
-    /// reserves the ring anew: whether one must. No allocation.
+    /// or the next opening of a boundary reserves the ring anew: whether one must. No
+    /// allocation.
     pub(crate) fn follow(&mut self, every: u32) -> bool {
         self.every = every;
         self.short = prints_for(self.steps, every) > self.room;
