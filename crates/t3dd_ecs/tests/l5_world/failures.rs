@@ -2,8 +2,13 @@
 //! ecs.md amendment 23 point 1): a reserve refused at the bound of the entities, a store busy
 //! at its replay, a value that does not copy.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use t3dd_base::test_support::Outcome;
-use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsError, World};
+use t3dd_ecs::{
+    AppliedFrom, Component, ComponentDecl, ComponentSet, EcsError, StructureObserver,
+    StructureRecord, World,
+};
 use t3dd_reflect::Reflect;
 
 use crate::apply::{deferred_world, one_round};
@@ -93,6 +98,52 @@ fn a_store_busy_at_its_replay_is_replayed_by_the_next_call() -> Outcome {
         1
     );
     whole(&world, &census)?;
+    Ok(())
+}
+
+/// An observer that panics at the call of rank `at` (from 0), and at no other.
+struct PanicsAt {
+    at: u32,
+    calls: u32,
+}
+
+impl StructureObserver for PanicsAt {
+    fn applied(&mut self, _: &mut World, _: &[StructureRecord], _: &AppliedFrom) {
+        let call = self.calls;
+        self.calls += 1;
+        assert!(call != self.at, "an observer of the test panics");
+    }
+}
+
+/// A call that ends an application left, then applies what waits, its observer panicking at the
+/// first or at the second: the report read after it says what each application closed did.
+#[test]
+fn an_observer_that_panics_takes_nothing_from_the_report() -> Outcome {
+    for (at, created) in [(0, 1), (1, 3)] {
+        let (mut world, _, writers) = deferred_world(4096, 2, 1)?;
+        let known = world.create_now(&mut Bundle::at(1.0))?;
+        world.add_structure_observer(Box::new(PanicsAt { at, calls: 0 }));
+        let share = world.storage_binding()?.share();
+        let position = type_key::<Position>(&world)?;
+        world.begin_writes(writers[0], 1)?;
+        world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+            deferred.destroy(known);
+            deferred.create(&mut Bundle::at(2.0));
+        })?;
+        {
+            let _reading = share.read_store(position)?;
+            assert_eq!(world.write_queued_now().err(), Some(EcsError::Busy));
+        }
+        world.begin_writes(writers[1], 1)?;
+        world.write_deferred(writers[1], 0, 0, &mut |deferred| {
+            deferred.create(&mut Bundle::at(3.0));
+            deferred.create(&mut Bundle::at(4.0));
+        })?;
+        let caught = catch_unwind(AssertUnwindSafe(|| world.write_queued_now()));
+        assert!(caught.is_err(), "the panic reaches the caller");
+        let report = world.last_apply_report();
+        assert_eq!((report.created, report.destroyed), (created, 1));
+    }
     Ok(())
 }
 

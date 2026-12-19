@@ -229,7 +229,6 @@ impl TypeRegistry {
     pub fn freeze(&self) -> Result<FrozenTypes, EcsError> {
         let mut entries: Vec<TypeEntry> = Vec::new();
         let mut modules: Vec<&'static str> = Vec::new();
-        let mut owners: FastMap<&'static str, &'static str> = FastMap::default();
         for set in &self.sets {
             check_module_name(set.module)?;
             if !modules.contains(&set.module) {
@@ -245,15 +244,6 @@ impl TypeRegistry {
                 if let Some(photo_type) = decl.ops().photo_type {
                     check_identity(decl.desc, photo_type(), set.module)?;
                 }
-                let name = decl.desc.stable_name;
-                if let Some(&owner) = owners.get(name) {
-                    return Err(EcsError::DuplicateType {
-                        name,
-                        first: owner,
-                        second: set.module,
-                    });
-                }
-                owners.insert(name, set.module);
                 entries.push(TypeEntry {
                     decl,
                     module: set.module,
@@ -275,7 +265,7 @@ impl TypeRegistry {
                 .get(key.index())
                 .map_or("", |entry| entry.decl.desc.stable_name)
         });
-        let names = names_and_aliases(&entries)?;
+        let names = ranks_by_name(entries.iter().map(|entry| (entry.decl.desc, entry.module)))?;
         // One declaration per type, found with its key by one search (amendment 27 point
         // 22 (f)): two declarations under one stable name are refused above; a second under
         // another name is refused here.
@@ -315,43 +305,41 @@ impl TypeRegistry {
     }
 }
 
-/// The table of every stable name and every former name (alias) to its key. Refuses a name
-/// or an alias given to two types, and an alias equal to the name of another type: a name
-/// read in a document names one type only.
-fn names_and_aliases(
-    entries: &[TypeEntry],
-) -> Result<FastMap<&'static str, ComponentKey>, EcsError> {
-    let mut names: FastMap<&'static str, ComponentKey> = FastMap::default();
-    let keyed = || {
-        entries
-            .iter()
-            .enumerate()
-            .filter_map(|(rank, entry)| Some((ComponentKey(u16::try_from(rank).ok()?), entry)))
-    };
+/// The table of every stable name and every former name (alias) to the rank of its declaration
+/// among `declared` (description, module), the declarations of one kind in their order. Refuses
+/// a name or an alias given to two types, and an alias equal to the name of another type
+/// (`DuplicateType`): a name read in a document names one type only.
+pub(crate) fn ranks_by_name(
+    declared: impl Iterator<Item = (&'static TypeDesc, &'static str)> + Clone,
+) -> Result<FastMap<&'static str, u16>, EcsError> {
+    let mut names: FastMap<&'static str, u16> = FastMap::default();
+    names.reserve(declared.size_hint().0);
     // The stable names first, so that an alias equal to any of them is refused whatever the
     // order of the declarations.
-    let named = keyed().map(|(key, entry)| (key, entry, entry.decl.desc.stable_name));
-    let aliased = keyed().flat_map(|(key, entry)| {
-        entry
-            .decl
-            .desc
-            .aliases
-            .iter()
-            .map(move |alias| (key, entry, *alias))
-    });
-    for (key, entry, name) in named.chain(aliased) {
-        match names.get(name) {
-            Some(&existing) if existing == key => {}
-            Some(&first) => {
+    let named = declared
+        .clone()
+        .enumerate()
+        .map(|(rank, (desc, module))| (rank, module, desc.stable_name));
+    let aliased = declared
+        .clone()
+        .enumerate()
+        .flat_map(|(rank, (desc, module))| {
+            desc.aliases.iter().map(move |alias| (rank, module, *alias))
+        });
+    for (rank, module, name) in named.chain(aliased) {
+        let rank = u16::try_from(rank).map_err(|_| EcsError::Full)?;
+        match names.insert(name, rank) {
+            Some(first) if first != rank => {
                 return Err(EcsError::DuplicateType {
                     name,
-                    first: entries.get(first.index()).map_or("", |owner| owner.module),
-                    second: entry.module,
+                    first: declared
+                        .clone()
+                        .nth(usize::from(first))
+                        .map_or("", |(_, module)| module),
+                    second: module,
                 });
             }
-            None => {
-                names.insert(name, key);
-            }
+            _ => {}
         }
     }
     Ok(names)
@@ -450,8 +438,8 @@ struct TypeEntry {
 pub struct FrozenTypes {
     entries: Vec<TypeEntry>,
     by_name: Vec<ComponentKey>,
-    /// Every stable name and former name to its key: one read for `type_by_name`.
-    names: FastMap<&'static str, ComponentKey>,
+    /// Every stable name and former name to the rank of its type: one read for `type_by_name`.
+    names: FastMap<&'static str, u16>,
     /// Every type to its key and the registry's declaration of it: both in one search.
     by_type: FastMap<TypeId, (ComponentKey, &'static ComponentDecl)>,
     modules: Vec<&'static str>,
@@ -568,8 +556,8 @@ impl FrozenTypes {
     /// read of the table made at the freeze; a name whose module (its prefix) declared nothing
     /// here is `ModuleAbsent`.
     pub fn type_by_name(&self, stable_name: &str) -> Result<ComponentKey, EcsError> {
-        if let Some(&key) = self.names.get(stable_name) {
-            return Ok(key);
+        if let Some(&rank) = self.names.get(stable_name) {
+            return Ok(ComponentKey(rank));
         }
         let module = stable_name
             .split_once('.')
@@ -665,8 +653,17 @@ impl FrozenTypes {
             at,
             (self.entries.len(), |at| name(&self.entries, at)),
             |at| name(&new.entries, at),
-            |name| new.names.get(name).map(|key| key.index()),
+            |name| new.names.get(name).map(|&rank| usize::from(rank)),
+            |old_at, new_at| self.same_type(old_at, new, new_at),
         )
+    }
+
+    /// Whether the type of rank `at` and that of rank `new_at` in `new` are one type of value.
+    fn same_type(&self, at: usize, new: &FrozenTypes, new_at: usize) -> bool {
+        self.entries
+            .get(at)
+            .zip(new.entries.get(new_at))
+            .is_some_and(|(old, new)| (old.decl.ops().type_id)() == (new.decl.ops().type_id)())
     }
 
     /// How the keys of `self` become those of `new` (`World::rekey`): each type of component,
@@ -690,7 +687,8 @@ impl FrozenTypes {
         let components = match_by_name(
             &old_names,
             &new_names,
-            |name| new.names.get(name).map(|key| key.index()),
+            |name| new.names.get(name).map(|&rank| usize::from(rank)),
+            |old_at, new_at| self.same_type(old_at, new, new_at),
             |old_at, new_at| {
                 let (Some(old), Some(new)) = (self.entries.get(old_at), new.entries.get(new_at))
                 else {
@@ -760,20 +758,35 @@ fn same_component(old: &TypeEntry, new: &TypeEntry) -> Result<(), EcsError> {
     Ok(())
 }
 
+/// A pass of `match_by_name` over the old types not found yet, in their order.
+#[derive(Clone, Copy)]
+enum Pass {
+    /// Those found, by either name, as the same type of value.
+    SameType,
+    /// Those found by their own stable name.
+    OwnName,
+    /// Those found by a former name.
+    FormerName,
+}
+
 /// The rank in the new types of each type of the old ones, by its rank, and the old rank of
 /// each new one: `old_names` and `new_names` the stable names by rank, `find` the rank of a new
-/// type by its stable name or a former name. Found first by its own stable name, then, for the
-/// types left, by a former name of a new type not found already, in the order of the ranks:
-/// the same on every machine. `check` judges each pair found before it is kept.
+/// type by its stable name or a former name, `same_type` whether an old type and a new one, by
+/// their ranks, are one type of value. A type found by either name that is still the same type
+/// of value is taken first: a type removed whose name another takes is forgotten, and the other
+/// is the one renamed. Then each by its own stable name, then, for the types left, by a former
+/// name of a new type not found already, in the order of the ranks: the same on every machine.
+/// `check` judges each pair found before it is kept.
 pub(crate) fn match_by_name(
     old_names: &[&'static str],
     new_names: &[&'static str],
     find: impl Fn(&str) -> Option<usize>,
+    same_type: impl Fn(usize, usize) -> bool,
     mut check: impl FnMut(usize, usize) -> Result<(), EcsError>,
 ) -> Result<KeyTable<usize>, EcsError> {
     let mut to: Box<[Option<usize>]> = vec![None; old_names.len()].into_boxed_slice();
     let mut from: Box<[Option<usize>]> = vec![None; new_names.len()].into_boxed_slice();
-    for by_own_name in [true, false] {
+    for pass in [Pass::SameType, Pass::OwnName, Pass::FormerName] {
         for (old_at, &name) in old_names.iter().enumerate() {
             if to.get(old_at).copied().flatten().is_some() {
                 continue;
@@ -781,9 +794,13 @@ pub(crate) fn match_by_name(
             let Some(new_at) = find(name) else {
                 continue;
             };
-            let own = new_names.get(new_at) == Some(&name);
+            let taken = match pass {
+                Pass::SameType => same_type(old_at, new_at),
+                Pass::OwnName => new_names.get(new_at) == Some(&name),
+                Pass::FormerName => true,
+            };
             let free = from.get(new_at).is_some_and(Option::is_none);
-            if own != by_own_name || !free {
+            if !taken || !free {
                 continue;
             }
             check(old_at, new_at)?;
@@ -801,19 +818,30 @@ pub(crate) fn match_by_name(
 /// The rank of the new type `match_by_name` gives the old type of rank `old_at`, read without
 /// the tables it makes, so that a dry run judges as the reload: `old` the count of the old types
 /// and the stable name of each by rank, `new_name` the stable name of a new type by rank, `find`
-/// the rank of a new type by its stable name or a former name. Found by its own stable name;
-/// else by a former name of a new type, unless that type is taken, by the old type of its own
-/// stable name (the first pass) or by an old type of a lower rank found by a former name too
-/// (the second pass, in the order of the ranks). Linear in the old types for a type found by a
-/// former name, one search otherwise; nothing allocated.
+/// the rank of a new type by its stable name or a former name, `same_type` whether an old type
+/// and a new one are one type of value. Found by either name as the same type of value; else,
+/// unless the new type is another old one of the same type of value (the first pass), by its own
+/// stable name; else by a former name, unless the old type of its own stable name (the second
+/// pass) or an old type of a lower rank found by a former name too (the third pass, in the order
+/// of the ranks) takes it. One search for a type kept as it is, linear in the old types
+/// otherwise; nothing allocated.
 pub(crate) fn matched_by_name<'n>(
     old_at: usize,
     (old_len, old_name): (usize, impl Fn(usize) -> Option<&'n str>),
     new_name: impl Fn(usize) -> Option<&'n str>,
     find: impl Fn(&str) -> Option<usize>,
+    same_type: impl Fn(usize, usize) -> bool,
 ) -> Option<usize> {
     let name = old_name(old_at)?;
     let new_at = find(name)?;
+    if same_type(old_at, new_at) {
+        return Some(new_at);
+    }
+    let renamed = (0..old_len)
+        .any(|at| same_type(at, new_at) && old_name(at).and_then(&find) == Some(new_at));
+    if renamed {
+        return None;
+    }
     let own = new_name(new_at)?;
     if own == name {
         return Some(new_at);

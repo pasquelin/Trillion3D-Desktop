@@ -416,8 +416,9 @@ impl Lane {
 /// range of its records there.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct BlockSpan {
-    /// The round of the writer that wrote the case: a case of an older round is stale.
-    pub(crate) round: u32,
+    /// The round of the writer that wrote the case: a case of an older round is stale, and one
+    /// never written holds the round 0, which no writer plays.
+    pub(crate) round: u64,
     pub(crate) participant: u32,
     pub(crate) start: u32,
     pub(crate) end: u32,
@@ -461,8 +462,9 @@ pub(crate) struct Writer {
     pub(crate) generation: u32,
     pub(crate) lanes: Vec<Lane>,
     pub(crate) cases: AtomicRefCell<BlockOutput<BlockSpan>>,
-    /// The number of the round, one more at each `begin_writes`.
-    pub(crate) round: AtomicU32,
+    /// The number of the round, one more at each `begin_writes`: wide enough never to come
+    /// back to a number played.
+    pub(crate) round: AtomicU64,
     /// `round::IDLE`, `OPEN`, `WRITTEN` or `APPLIED`.
     pub(crate) state: AtomicU32,
     /// The count of the points of application passed (`DeferredCells::points_passed`) when
@@ -700,6 +702,10 @@ pub(crate) struct DeferredCells {
     /// (`Writer::in_round`), without a walk of them. Written by the plan alone, in its
     /// exclusive node.
     pub(crate) points_passed: AtomicU64,
+    /// Whether a step was abandoned while the table of the writers was lent to the drain of the
+    /// commands sent: the drain then stops, and drops what waits as it gives the table back
+    /// (`World::drop_deferred`).
+    pub(crate) drop_owed: AtomicBool,
 }
 
 /// Whether a value of any type of `types` may hold a reference to an entity, read of the
@@ -722,6 +728,30 @@ impl DeferredCells {
             refs_skipped: core::sync::atomic::AtomicU64::new(0),
             waiting: AtomicBool::new(false),
             points_passed: AtomicU64::new(0),
+            drop_owed: AtomicBool::new(false),
+        }
+    }
+
+    /// Drops every record and every command that waits in the lanes of the writers of `table`,
+    /// the table of these cells, every writer put at rest. With every lane emptied nothing waits
+    /// for a point of application any more, no record, no refusal to count, no round written: the
+    /// next point is quiet.
+    pub(crate) fn drop_rounds(&self, table: &WriterTable) {
+        let mut emptied = true;
+        for writer in &table.writers {
+            for lane in &writer.lanes {
+                if let Ok(mut log) = lane.log.try_borrow_mut() {
+                    log.clear();
+                    lane.clear_filled(&mut log);
+                } else {
+                    emptied = false;
+                }
+            }
+            writer.state.store(round::IDLE, Ordering::Release);
+            writer.sent.store(false, Ordering::Release);
+        }
+        if emptied {
+            self.waiting.store(false, Ordering::Release);
         }
     }
 
@@ -1036,7 +1066,7 @@ impl World {
             generation: 0,
             lanes: (0..lanes).map(|_| Lane::new(types, events)).collect(),
             cases: AtomicRefCell::new(BlockOutput::with_capacity(0, BlockSpan::default)),
-            round: AtomicU32::new(0),
+            round: AtomicU64::new(0),
             state: AtomicU32::new(round::IDLE),
             opened: AtomicU64::new(0),
             sent: AtomicBool::new(false),
@@ -1153,7 +1183,9 @@ impl World {
     /// Drops every deferred change that waits, and every command sent: a step left after a
     /// fault (`abandon_step`). The lanes keep their capacity. A plan already made has moved
     /// the rows of the layouts and of the table of the entities: its stores are replayed and
-    /// its records written first, so that the world stays whole.
+    /// its records written first, so that the world stays whole. Called by a command the drain
+    /// of the commands sent runs, which holds the table of the writers, it leaves the drain to
+    /// drop them as it ends (`DeferredCells::drop_owed`).
     pub(crate) fn drop_deferred(&mut self) {
         if self.end_application(true).is_err() {
             t3dd_journal::journal!(
@@ -1162,27 +1194,10 @@ impl World {
                 "world.apply_unfinished: the application a failed step had planned could not end"
             );
         }
-        // Whether every lane was emptied: then nothing waits for a point of application, no
-        // record, no refusal to count, no round written.
-        let mut emptied = false;
-        if let Ok(table) = self.cells.deferred.writers.try_borrow() {
-            emptied = true;
-            for writer in &table.writers {
-                for lane in &writer.lanes {
-                    if let Ok(mut log) = lane.log.try_borrow_mut() {
-                        log.clear();
-                        lane.clear_filled(&mut log);
-                    } else {
-                        emptied = false;
-                    }
-                }
-                writer.state.store(round::IDLE, Ordering::Release);
-                writer.sent.store(false, Ordering::Release);
-            }
-        }
-        if emptied {
-            // The next point is quiet: it plans nothing for the lanes emptied here.
-            self.cells.deferred.waiting.store(false, Ordering::Release);
+        let deferred = &self.cells.deferred;
+        match deferred.writers.try_borrow() {
+            Ok(table) => deferred.drop_rounds(&table),
+            Err(_) => deferred.drop_owed.store(true, Ordering::Release),
         }
         for ops in self.cells.deferred.store_ops.iter() {
             if let Ok(mut ops) = ops.try_borrow_mut() {

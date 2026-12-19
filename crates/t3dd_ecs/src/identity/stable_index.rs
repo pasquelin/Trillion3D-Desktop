@@ -53,7 +53,10 @@ impl StableIndex {
         self.entities.iter().map(|(id, entity)| (*id, *entity))
     }
 
-    /// Gives back the spare room of the table; returns the bytes given back.
+    /// Gives back the spare room of the table; returns the bytes given back. The table is made
+    /// again only in a block at most half as large as its own, so the new one, held beside the
+    /// old for the time of the move, never takes more than what the trim gives back; nothing
+    /// moves when no smaller block holds the identities.
     pub(crate) fn trim(&mut self) -> u64 {
         let before = self.bytes();
         self.entities.shrink_to_fit();

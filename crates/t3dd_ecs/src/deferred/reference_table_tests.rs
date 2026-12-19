@@ -39,6 +39,116 @@ struct Pointed {
     target: EntityHandle,
 }
 
+/// A handle of the game whose reflection, written by hand, gives it the kind of a reference: the
+/// walks read it, and could not write it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Odd(EntityHandle);
+
+/// A number whose reflection, written by hand, carries the identity of `Common`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Borrower(u32);
+
+/// A reflection written by hand, whole, whose description is `$desc`.
+macro_rules! described_by_hand {
+    ($ty:ty, $kind:expr, $desc:expr) => {
+        impl Reflected for $ty {
+            const VALUE_KIND: t3dd_reflect::ValueKind = $kind;
+            const TYPE_DESC: &'static t3dd_reflect::TypeDesc = &$desc;
+
+            fn starting() -> Option<Self> {
+                None
+            }
+
+            fn from_reflected(value: &dyn t3dd_reflect::Reflect) -> Option<Self> {
+                t3dd_reflect::value_as::<Self>(value).copied()
+            }
+        }
+
+        impl t3dd_reflect::Reflect for $ty {
+            fn type_desc(&self) -> &'static t3dd_reflect::TypeDesc {
+                Self::TYPE_DESC
+            }
+
+            fn field(&self, _: usize) -> Option<&dyn t3dd_reflect::Reflect> {
+                None
+            }
+
+            fn field_mut(&mut self, _: usize) -> Option<&mut dyn t3dd_reflect::Reflect> {
+                None
+            }
+
+            fn set_from(&mut self, _: &dyn t3dd_reflect::Reflect) -> Result<(), ReflectError> {
+                Err(ReflectError::TypeMismatch)
+            }
+
+            fn visit(&self, _: &mut dyn t3dd_reflect::ValueVisitor) {}
+        }
+    };
+}
+
+described_by_hand!(
+    Odd,
+    t3dd_reflect::ValueKind::EntityHandle,
+    t3dd_reflect::TypeDesc::opaque(
+        core::any::TypeId::of::<Self>(),
+        "table.odd",
+        t3dd_reflect::ValueKind::EntityHandle,
+        None,
+    )
+);
+described_by_hand!(
+    Borrower,
+    t3dd_reflect::ValueKind::Composite,
+    t3dd_reflect::TypeDesc::opaque(
+        core::any::TypeId::of::<Common>(),
+        "table.borrower",
+        t3dd_reflect::ValueKind::Composite,
+        None,
+    )
+);
+
+/// A type holding the handle of the game.
+#[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect, Component)]
+#[reflect(name = "table.holds_odd")]
+#[component(no_same_bits)]
+struct HoldsOdd {
+    odd: Odd,
+}
+
+/// A type holding the common part and the number that borrows its identity.
+#[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect, Component)]
+#[reflect(name = "table.holds_both")]
+#[component(no_same_bits)]
+struct HoldsBoth {
+    common: Common,
+    borrower: Borrower,
+}
+
+/// A part described wrong by a reflection written by hand is refused at the freeze, named,
+/// wherever it is nested: its references would be read and never written, or judged by those of
+/// another type.
+#[test]
+fn a_part_described_wrong_is_refused_at_the_freeze() {
+    static ODD: ComponentSet = ComponentSet {
+        module: "table",
+        components: &[HoldsOdd::DECL],
+    };
+    static BOTH: ComponentSet = ComponentSet {
+        module: "table",
+        components: &[HoldsBoth::DECL],
+    };
+    let refused = |set| match types_of(&[set]).err() {
+        Some(EcsError::DeclarationRefused { ty, .. }) => Some(ty),
+        _ => None,
+    };
+    assert_eq!(refused(&ODD), Some("table.odd"));
+    // Either of the two descriptions may be the one met second.
+    assert!(matches!(
+        refused(&BOTH),
+        Some("table.borrower" | "table.common")
+    ));
+}
+
 /// Where a reference may be held: in a variant.
 #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
 #[reflect(name = "table.aim")]

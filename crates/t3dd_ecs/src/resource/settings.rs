@@ -16,7 +16,7 @@ use t3dd_settings::{
 use t3dd_base::HasErrorCode;
 
 use crate::entity::world::World;
-use crate::registry::error::EcsError;
+use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::rules::{EcsRules, RulesApplied};
 use crate::settings::{EcsRelationSettings, EcsSettings, EcsSpatialSettings};
 
@@ -86,15 +86,15 @@ impl SettingsPublisher for World {
     /// Step 1c: each changed field written into its copy, without allocation; the version of
     /// the copies raised to the version of the node. When a set of the world's own changed
     /// (`ecs.*`), the world takes its rules from the copies (`World::apply_settings_delta`);
-    /// a refusal, never expected of copies the registry judged, is said in the journal in one
-    /// line, its code and its text (the setting, the value, the range), formed on the refusal
-    /// only; the rules left as they were.
+    /// a refusal, never expected of copies the registry judged and that no task reads, is said in
+    /// the journal in one line, its code and its text (the setting, the value, the range), formed
+    /// on the refusal only; the rules left as they were.
     fn apply_delta(&mut self, delta: &mut TrackDelta) {
         if let Err(refused) = self.apply_settings_delta(delta) {
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
-                "{}: the rules of the world drawn from its settings were refused: {}",
+                "{}: the settings changed were not all taken by the world: {}",
                 refused.code().as_str(),
                 refused.to_string()
             );
@@ -107,7 +107,8 @@ impl World {
     /// when a set of the world's own changed, its rules taken from the copies of its sets
     /// (`World::apply_rules`, judged first, nothing applied by half); a set whose copy the
     /// world does not hold keeps what its rules say. `Ok(None)` when no set of its own
-    /// changed. Nothing allocated, but the room of a window of the log that grows, made at the
+    /// changed; `Busy`, the delta left unapplied, while the copies are read elsewhere (a delta is
+    /// applied in the node of the boundary, where no task reads them). Nothing allocated, but the room of a window of the log that grows, made at the
     /// boundary by `World::apply_rules`.
     pub fn apply_settings_delta(
         &mut self,
@@ -134,13 +135,7 @@ impl World {
         delta: &mut TrackDelta,
         socle_changed: &mut [bool],
     ) -> Result<Option<EcsRules>, EcsError> {
-        let Ok(mut copies) = self.cells.settings.try_borrow_mut() else {
-            // Read elsewhere, by a task through a share. The delta is then left unapplied, and
-            // nothing applies it later: the caller gives it back and counts it as applied, so
-            // its version would be lost. It does not happen: a delta is applied in the node of
-            // the boundary, an exclusive node, while no task holds the copies.
-            return Ok(None);
-        };
+        let mut copies = self.cells.settings.exclusive()?;
         copies.copies.clear_changed();
         let mut applied = false;
         let mut own_changed = false;

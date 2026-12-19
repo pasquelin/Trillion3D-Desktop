@@ -10,6 +10,8 @@ mod holders;
 mod kinds;
 #[path = "common/rounds.rs"]
 mod rounds;
+#[path = "common/track.rs"]
+mod track;
 
 use holders::holders_of;
 use kinds::{Count, Follows, Mark, Note, Spot, Tally};
@@ -301,6 +303,58 @@ fn a_refused_batch_leaves_the_covered_rows_empty() -> Outcome {
             .done()
     );
     assert_eq!(world.status()?.entities, 4);
+    Ok(())
+}
+
+/// A batch dropped between two steps gives the handles of its rows not applied back to its world,
+/// at the next batch or the next step; the row applied stays.
+#[test]
+fn a_batch_dropped_before_its_end_leaves_no_handle_reserved() -> Outcome {
+    let mut rules = test_rules();
+    // Fixed (test): one row per step, so that a batch of two rows is cut after its first.
+    rules.world_batch_rows_per_step = 1;
+    let mut types = TypeRegistry::new();
+    types.declare(&REUSED);
+    let mut world = World::new(&types.freeze()?, &rules)?;
+    let keys = Keys::of(&world)?;
+    let cut = |world: &mut World| -> Outcome {
+        let mut batch = CreationBatch::new(world.types());
+        fill(&mut batch, &keys, 2)?;
+        let progress = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+        assert!(progress.groups_left > 0);
+        assert!(world.status()?.reserved > 0);
+        Ok(())
+    };
+    cut(&mut world)?;
+    let left = world.status()?.reserved;
+    // The next batch gives them back before it reserves its own: never two lots held.
+    cut(&mut world)?;
+    assert_eq!(world.status()?.reserved, left);
+    // So does the next step.
+    let time = track::next(&world);
+    track::track_step(&mut world, time)?;
+    assert_eq!(world.status()?.reserved, 0);
+    Ok(())
+}
+
+/// A row held by two groups counts once in the bounds of a step, in the first: a batch whose
+/// rows hold within the bound is applied in one call.
+#[test]
+fn a_row_of_two_groups_counts_once_in_the_bounds() -> Outcome {
+    let mut rules = test_rules();
+    rules.world_batch_rows_per_step = 4;
+    let mut types = TypeRegistry::new();
+    types.declare(&REUSED);
+    let mut world = World::new(&types.freeze()?, &rules)?;
+    let keys = Keys::of(&world)?;
+    let mut batch = CreationBatch::new(world.types());
+    let counts = batch.section(&[keys.count])?;
+    push_counts(&mut batch, counts, &keys, 4)?;
+    batch.group(&[(counts, 0, 3), (counts, 1, 2)])?;
+    batch.group(&[(counts, 0, 4)])?;
+    let progress = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+    assert!(progress.done());
+    assert_eq!((progress.rows_applied, progress.oversized_groups), (4, 0));
     Ok(())
 }
 

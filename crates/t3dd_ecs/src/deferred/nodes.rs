@@ -334,25 +334,19 @@ impl TrimNode {
     /// given back would be made again by a later step, and the trim of the world after these
     /// nodes (`World::trim_after_store_nodes`) walks the columns itself and gives back what
     /// passes the budget of the memory. Asked, a store with nothing past the reserve is ended
-    /// by this plan, and counted so (`Stores::note_node_trim`).
+    /// by this plan (`Stores::spare_or_ended`).
     fn has_work(&self) -> bool {
         self.share.as_ref().is_some_and(|share| {
             // The request, raised by the conductor before it launches the lot, then the two
             // values of the rules a share reads, written by the world at the boundary: the
             // launch of the lot orders these writes before the reads.
             let cells = &share.cells;
-            if !cells.store_nodes_trim() {
-                return false;
-            }
-            let spare = cells
-                .stores
-                .has_spare(self.key, cells.spare_per_column.load(Ordering::Relaxed))
-                // A store that cannot be read now is planned: its run says why.
-                .unwrap_or(true);
-            if !spare {
-                cells.stores.note_node_trim();
-            }
-            spare
+            cells.store_nodes_trim()
+                && cells
+                    .stores
+                    .spare_or_ended(self.key, cells.spare_per_column.load(Ordering::Relaxed))
+                    // A store that cannot be read now is planned: its run says why.
+                    .unwrap_or(true)
         })
     }
 }
@@ -379,8 +373,6 @@ impl FrameTask for TrimNode {
             .cells
             .trimmed_by_nodes
             .fetch_add(given, Ordering::Relaxed);
-        // The store given back to the end: the trim of node S5 needs not walk it again.
-        share.cells.stores.note_node_trim();
         Ok(())
     }
 
@@ -420,14 +412,10 @@ impl World {
     /// A37.1 and A37.3). Without it, their plan walks nothing; with it, the trim of node S5 leaves
     /// the stores of columns to them once each node ended its store
     /// (`World::trim_after_store_nodes`).
-    ///
-    /// Raised or let down, it forgets the stores the nodes ended before: only the nodes run
-    /// under this request tell the trim of node S5 that the columns are given back.
     pub fn set_trim_requested(&mut self, requested: bool) {
         self.cells
             .trim_requested
             .store(requested, Ordering::Relaxed);
-        self.cells.stores.forget_node_trims();
     }
 
     /// The three nodes of a point of application, one after the other, on this thread: what a
@@ -438,18 +426,16 @@ impl World {
     /// all the same is read by `last_apply_report`.
     pub fn write_queued_now(&mut self) -> Result<ApplyReport, EcsError> {
         self.apply.last = ApplyReport::default();
-        let left = self.end_application(false)?;
+        self.end_application(false)?;
         let planned = self.plan_application();
         let ended = self.end_application(false);
-        let done = left.merged(ended.as_ref().copied().unwrap_or_default());
-        self.apply.last = done;
         planned?;
-        ended.map(|_| done)
+        ended.map(|_| self.apply.last)
     }
 
     /// What the last call of `write_queued_now` applied, the applications it ended included:
-    /// also after a call that ended in an error (a plan stopped on its way), whose report is
-    /// otherwise lost.
+    /// also after a call that ended in an error (a plan stopped on its way) or in the panic of
+    /// an observer, whose report is otherwise lost.
     pub fn last_apply_report(&self) -> &ApplyReport {
         &self.apply.last
     }
