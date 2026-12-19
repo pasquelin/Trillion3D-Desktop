@@ -585,7 +585,7 @@ pub(crate) struct GroupRoots<'a> {
 /// still holds. Nothing when no mount exists.
 ///
 /// One exception: the group's own folder missing, a mount whose own folder lists the process
-/// among its processes (`cgroup.procs`) is the process's group, seen as the root of the mount
+/// among its own (`holds_this_process`) is the process's group, seen as the root of the mount
 /// from a container that reads the names of the host: that folder alone is visited, never a
 /// group of the container that bears the name of a group of the host.
 fn each_upwards(
@@ -619,14 +619,23 @@ fn each_upwards(
 /// number a line.
 const GROUP_PROCESSES: &str = "cgroup.procs";
 
-/// Whether the group of the folder `group` lists this process among its own.
+/// Fixed (format): the file of a group of the unified hierarchy that lists its threads, one
+/// number a line.
+const GROUP_THREADS: &str = "cgroup.threads";
+
+/// Whether the group of the folder `group` lists this process among its own. A threaded group
+/// refuses the reading of its processes (`EOPNOTSUPP`: they belong to the group its threads
+/// come from) and lists its threads: the main thread, whose number is the process's, is the
+/// one `/proc/self/cgroup` names the group of.
 fn holds_this_process(group: &Path) -> bool {
     let this = std::process::id();
-    read_file(&group.join(GROUP_PROCESSES)).is_some_and(|listed| {
-        listed
-            .lines()
-            .any(|line| line.trim().parse::<u32>() == Ok(this))
-    })
+    read_file(&group.join(GROUP_PROCESSES))
+        .or_else(|| read_file(&group.join(GROUP_THREADS)))
+        .is_some_and(|listed| {
+            listed
+                .lines()
+                .any(|line| line.trim().parse::<u32>() == Ok(this))
+        })
 }
 
 /// The quota of the process's control groups `groups`: the tightest of its group and of
@@ -1552,50 +1561,51 @@ mod tests {
         assert_eq!(cpuset_under(groups, &[], roots), Some(UnitSet::range(2, 2)));
     }
 
-    /// A container that reads the names of the host's groups, its mounts unknown: its own
-    /// group is the root of the mount, which lists the process. A group of the container named
-    /// as a group of the host above the process's, with a tighter limit, is not read.
-    #[test]
-    fn a_group_of_the_container_named_as_one_of_the_host_is_not_read() {
-        let tree = crate::fixture::Tree::new("host_names");
-        tree.write(
-            "unified/cpu.max",
-            "400000 100000
-",
-        );
-        tree.write(
-            "unified/cpuset.cpus.effective",
-            "0-7
-",
-        );
-        tree.write(
-            "unified/cgroup.procs",
-            &format!("1\n{}\n", std::process::id()),
-        );
+    /// Checks a container that reads the names of the host's groups, its mounts unknown, its
+    /// own group the root of the mount, whose files `list` writes to list the process: a group
+    /// of the container named as a group of the host above the process's, with a tighter
+    /// limit, is not read.
+    #[track_caller]
+    fn the_root_alone_is_read(name: &str, list: impl FnOnce(&crate::fixture::Tree)) {
+        let tree = crate::fixture::Tree::new(name);
+        tree.write("unified/cpu.max", "400000 100000\n");
+        tree.write("unified/cpuset.cpus.effective", "0-7\n");
+        list(&tree);
         // A group of the container that bears the name of the host's group above it.
-        tree.write(
-            "unified/docker/cpu.max",
-            "100000 100000
-",
-        );
-        tree.write(
-            "unified/docker/cpuset.cpus.effective",
-            "0
-",
-        );
+        tree.write("unified/docker/cpu.max", "100000 100000\n");
+        tree.write("unified/docker/cpuset.cpus.effective", "0\n");
         let unified = tree.root().join("unified");
         let roots = GroupRoots {
             unified: text_of(&unified),
             processor: &[],
             cpuset: text_of(tree.root()),
         };
-        let groups = process_groups(
-            "0::/docker/abc
-",
-        );
+        let groups = process_groups("0::/docker/abc\n");
         let quota = quota_under(groups, &[], roots);
         assert_eq!(quota.map(CpuQuota::whole_processors), Some(4));
         assert_eq!(cpuset_under(groups, &[], roots), Some(UnitSet::range(0, 8)));
+    }
+
+    /// The numbers a group lists: another, then this process's.
+    fn listed() -> String {
+        format!("1\n{}\n", std::process::id())
+    }
+
+    #[test]
+    fn a_group_of_the_container_named_as_one_of_the_host_is_not_read() {
+        the_root_alone_is_read("host_names", |tree| {
+            tree.write("unified/cgroup.procs", &listed());
+        });
+    }
+
+    /// The root of the container is a threaded group: the reading of its processes fails (here
+    /// a folder stands in the place of the file), its threads are listed.
+    #[test]
+    fn a_container_whose_root_is_a_threaded_group_reads_its_own_limits() {
+        the_root_alone_is_read("host_names_threaded", |tree| {
+            tree.write("unified/cgroup.procs/unreadable", "");
+            tree.write("unified/cgroup.threads", &listed());
+        });
     }
 
     /// A container of the first hierarchy whose own group is the root of its mounts: its quota
