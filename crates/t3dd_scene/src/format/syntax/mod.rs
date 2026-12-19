@@ -20,7 +20,6 @@ mod write;
 pub use cell::{CellBase, CellFingerprint};
 pub use class::{DocumentClass, DocumentFormat};
 #[cfg(feature = "engine")]
-#[cfg(feature = "engine")]
 pub(crate) use cut::OBJECT_LINE_TEXT;
 pub use cut::{Blocks, SceneText, cut_blocks, cut_scene_text};
 #[cfg(feature = "engine")]

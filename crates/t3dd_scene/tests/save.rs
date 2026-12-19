@@ -5315,3 +5315,62 @@ fn an_unreadable_object_of_a_block_of_several_keeps_its_comments() -> Outcome {
     assert_eq!(conflicts(&again)?, 1);
     Ok(())
 }
+
+/// What a person writes with the forms of TOML 1.1, the line breaks of Windows or no last line
+/// break: every comment is written once, and a second writing changes nothing.
+#[test]
+fn every_comment_is_kept_whatever_the_form_of_the_file() -> Outcome {
+    let types = types()?;
+    let object = "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\n";
+    let tables = [
+        "",
+        "\n[object.\"test.crate@2\"]\n",
+        "\n[object.\"far.module@1\"]\n",
+        "\n[object.\"far.module@1\"]\nk = 1\n\n[object.\"far.module@1\".sub]\n",
+    ];
+    let values = [
+        "deep = [1, # C1\n# C2\n\n  # C3\n] # C4\n",
+        "deep = { a = 1, # C1\n# C2\n b = [\n# C3\n2],\n} # C4\n",
+        "deep = [[1], # C1\n# C2\n[\n# C3\n[\"object\"]]\n] # C4\n",
+        "deep = \"\"\"\n[[object]]\n# no\n\"\"\" # C1\n# C2\nlast = '''\n[[ 'object' ]]''' # C3\n# C4\n",
+        "# C1\n# C2\ndeep = [\n[[\"object\"]]\n# C3\n]\n\n# C4",
+    ];
+    let afters = [
+        "",
+        "\n  [[ \"object\" ]] # next\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\n",
+        // The block is read through the tree.
+        "\n[object.\"test.crate@2\".sub]\nz = 1\n",
+    ];
+    let mut faults = String::new();
+    for table in tables {
+        for value in values {
+            for after in afters {
+                let text = format!("{HEADER}{object}{table}{value}{after}");
+                let cut = text.trim_end().to_owned();
+                for text in [text.clone(), cut, text.replace('\n', "\r\n")] {
+                    let (document, report) =
+                        open_document(&text, &types, &MigrationRegistry::new())?;
+                    let saved = written(&document)?;
+                    let twice = written(&open(&saved, &types)?)?;
+                    let objects = 1 + usize::from(after.contains("[["));
+                    let mut lost = String::new();
+                    for mark in ["# C1", "# C2", "# C3", "# C4"] {
+                        if saved.matches(mark).count() != 1 {
+                            lost.push_str(mark);
+                        }
+                    }
+                    if document.len() != objects || !lost.is_empty() || twice != saved {
+                        faults.push_str(&format!(
+                            "== {} objects, lost {lost}, stable {}, kept {}\n{text:?}\n-> {saved:?}\n",
+                            document.len(),
+                            twice == saved,
+                            report.kept
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{faults}");
+    Ok(())
+}

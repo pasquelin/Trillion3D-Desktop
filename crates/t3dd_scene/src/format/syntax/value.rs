@@ -128,8 +128,9 @@ pub(crate) struct ValueTree {
     pub(crate) text: String,
     /// The ranges of the comments, in the buffer.
     pub(crate) comments: Vec<(u32, u32)>,
-    /// Whether each comment came inside a value: it lies before the end of that value.
-    comment_inner: Vec<bool>,
+    /// Where each comment that came inside a value starts in the file: it lies before the end of
+    /// that value. `NONE` for any other.
+    inner_starts: Vec<u32>,
     /// Whether a step made, or renamed, a field to the name of a field set aside: refused,
     /// the step fails.
     #[cfg(feature = "engine")]
@@ -205,7 +206,7 @@ impl ValueTree {
         self.nodes.clear();
         self.text.clear();
         self.comments.clear();
-        self.comment_inner.clear();
+        self.inner_starts.clear();
         #[cfg(feature = "engine")]
         {
             self.aside_name_taken = false;
@@ -284,13 +285,14 @@ impl ValueTree {
         &self.build.pending
     }
 
-    /// Whether the comment at `index` came inside a value.
+    /// Where the comment at `index` starts in the file when it came inside a value; `NONE`
+    /// otherwise.
     #[cfg(feature = "engine")]
-    pub(crate) fn comment_is_inner(&self, index: u32) -> bool {
-        self.comment_inner
+    pub(crate) fn inner_start(&self, index: u32) -> u32 {
+        self.inner_starts
             .get(index as usize)
             .copied()
-            .unwrap_or(false)
+            .unwrap_or(NONE)
     }
 
     /// The text of the comment at `index` of the list.
@@ -354,7 +356,7 @@ impl ValueTree {
         }
         self.saved.noting = false;
         self.comments.truncate(self.saved.comments);
-        self.comment_inner.truncate(self.saved.comments);
+        self.inner_starts.truncate(self.saved.comments);
         self.aside_name_taken = false;
     }
 
@@ -703,9 +705,9 @@ impl ValueTree {
     /// Adds the comment `index` again at the end of the list.
     fn copy_comment(&mut self, index: u32) {
         let range = self.comments.get(index as usize).copied();
-        let inner = self.comment_inner.get(index as usize).copied();
+        let inner = self.inner_starts.get(index as usize).copied();
         self.comments.push(range.unwrap_or_default());
-        self.comment_inner.push(inner.unwrap_or_default());
+        self.inner_starts.push(inner.unwrap_or(NONE));
     }
 
     fn header(&mut self, path: KeyPath<'_>, array: bool, start: usize, end: usize) {
@@ -923,7 +925,8 @@ impl ValueTree {
         let index = to_u32(self.comments.len());
         self.comments.push(range);
         let in_value = !self.build.stack.is_empty();
-        self.comment_inner.push(in_value);
+        self.inner_starts
+            .push(if in_value { to_u32(start) } else { NONE });
         let owner = if in_value {
             self.build.entry
         } else {

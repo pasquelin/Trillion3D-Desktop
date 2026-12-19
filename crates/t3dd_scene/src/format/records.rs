@@ -647,6 +647,8 @@ struct CommentRecord {
     field: Option<Place>,
     trailing: bool,
     text: Place,
+    /// Where it starts in the file; `NONE` for one the tree gives from outside any value.
+    start: u32,
 }
 
 /// Something to say about the object, once its identity is known.
@@ -849,10 +851,34 @@ fn give_waiting(
                 field,
                 trailing: false,
                 text: Place::of(*text),
+                start: store.start(index as usize),
             });
         }
     }
     waiting.clear();
+}
+
+/// Takes out of `comments`, those of a component from the rank `from`, the ones the text of one of
+/// its `unknown` fields holds: that text is written as the file had it, its comments with it.
+fn leave_to_unknown(comments: &mut Vec<CommentRecord>, from: usize, unknown: &[UnknownRecord]) {
+    let in_file = |comment: &CommentRecord| comment.start != NONE;
+    if unknown.is_empty() || !comments.iter().skip(from).any(in_file) {
+        return;
+    }
+    let spans = unknown.iter().filter_map(|field| match field.text {
+        Place::File(start, end) => Some((start, end)),
+        _ => None,
+    });
+    let mut spans: Vec<(u32, u32)> = spans.collect();
+    spans.sort_unstable();
+    let mut rank = 0;
+    comments.retain(|comment| {
+        rank += 1;
+        // The last text that starts up to the comment: none lies in another.
+        let after = spans.partition_point(|&(start, _)| start <= comment.start);
+        let held = after.checked_sub(1).and_then(|at| spans.get(at));
+        rank <= from || !in_file(comment) || held.is_none_or(|&(_, end)| comment.start >= end)
+    });
 }
 
 /// The comments of the block `node` of a tree, in the order the direct reading gives them:
@@ -924,6 +950,7 @@ fn node_comments(
             field: place,
             trailing,
             text: Place::Own(text_start, text_end),
+            start: values.inner_start(index),
         });
     };
     for index in start..end {
@@ -1042,13 +1069,13 @@ fn write_table_again(
     // A comment that came inside a value is written with it, in its place: never again before
     // the node after it.
     let comments = |texts: &mut String, leading: (u32, u32)| {
-        for index in (leading.0..leading.1).filter(|&index| !values.comment_is_inner(index)) {
+        for index in (leading.0..leading.1).filter(|&index| values.inner_start(index) == NONE) {
             texts.push_str(values.comment(index));
             texts.push('\n');
         }
     };
     let trailing = |texts: &mut String, at: u32| {
-        if at != NONE && !values.comment_is_inner(at) {
+        if at != NONE && values.inner_start(at) == NONE {
             texts.push(' ');
             texts.push_str(values.comment(at));
         }
@@ -1186,7 +1213,7 @@ pub struct RecordReader {
     /// Whether a migrated block read from its file gives the text its file had
     /// (`RecordSink::migrated_from`, `scene.save.migrate = touched`).
     keep_origins: bool,
-    /// The header of a table written again by `origin_text`, its room kept from one block to
+    /// The header of a table written again by `table_text`, its room kept from one block to
     /// the next.
     origin_path: String,
     /// The start of the next block, and the end of the comments there that are those of the
@@ -1780,6 +1807,7 @@ impl RecordReader {
                                     field: last_field,
                                     trailing: true,
                                     text: Place::of(comment),
+                                    start: store.start(index),
                                 });
                             } else {
                                 waiting.push(to_u32(index));
@@ -1861,8 +1889,11 @@ impl RecordReader {
                 field: last_field,
                 trailing: false,
                 text: Place::of(*text),
+                start: store.start(index as usize),
             })
         }));
+        let of_component = unknown.get(unknown_start as usize..).unwrap_or_default();
+        leave_to_unknown(comments, comments_start as usize, of_component);
         let table_end = match waiting.first() {
             Some(&first) => store.start(first as usize),
             None if index < store.pieces.len() => store.start(index),
@@ -2014,6 +2045,8 @@ impl RecordReader {
         if valid {
             push_filled(desc, seen, filled);
             tree_comments(values, node, comments, texts, nodes);
+            let of_component = unknown.get(unknown_start as usize..).unwrap_or_default();
+            leave_to_unknown(comments, comments_start as usize, of_component);
         } else {
             // A value a step made lies nowhere in the file: said at its block.
             let offset_of = |error: &ReadError| {
