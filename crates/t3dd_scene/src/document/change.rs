@@ -2089,6 +2089,65 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// One type each: the first key names another type in each.
+    static THING_ALONE: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Thing::DECL],
+    };
+    static POINTER_ALONE: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Pointer::DECL],
+    };
+
+    #[test]
+    fn a_removal_kept_from_types_of_before_takes_the_types_of_now() -> Outcome {
+        let mut removed = crate::document::Removed::default();
+        for (types, pointer) in [
+            (types_of(&[&THING_ALONE])?, false),
+            (types_of(&[&POINTER_ALONE])?, true),
+        ] {
+            let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
+            let slot = document.insert_object(StableId::from_parts(1, 2), None, None, None, "")?;
+            let mut replaced = Replaced::default();
+            if pointer {
+                document.set_component(slot, &types, &Pointer { target: None }, &mut replaced)?;
+            } else {
+                document.set_component(slot, &types, &Thing { level: 1 }, &mut replaced)?;
+            }
+            document.remove_subtree(slot, &types, &mut removed)?;
+            let names: Vec<&str> = removed
+                .values()
+                .map(|value| value.type_desc().stable_name)
+                .collect();
+            let expected = if pointer {
+                "test.pointer"
+            } else {
+                "test.thing"
+            };
+            assert_eq!(names, [expected]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn what_a_change_took_given_back_twice_is_held_once() -> Outcome {
+        let (mut document, types, copy) = copied()?;
+        let mut replaced = Replaced::default();
+        document.set_component(copy, &types, &Thing { level: 1 }, &mut replaced)?;
+        assert_eq!(replaced.blocks().count(), 1, "the kept block taken away");
+        document.restore_component(copy, &replaced)?;
+        document.restore_component(copy, &replaced)?;
+        let at = document.at(copy).ok_or("the copy")?;
+        let aux = document
+            .records
+            .get(at as usize)
+            .and_then(|record| document.aux_of(record))
+            .copied()
+            .ok_or("its room")?;
+        assert_eq!(aux.kept.1 - aux.kept.0, 1, "the block once");
+        Ok(())
+    }
+
     #[test]
     fn a_thousand_renames_keep_the_texts_bounded() -> Result<(), DocumentError> {
         let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));

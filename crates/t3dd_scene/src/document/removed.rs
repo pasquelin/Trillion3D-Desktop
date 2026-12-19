@@ -192,16 +192,28 @@ impl Removed {
         }
     }
 
-    /// The place in `values` of the column of `key`, made at its first value.
+    /// The place in `values` of the column of `key`, made at its first value. A column kept
+    /// from types of before — modules loaded again, the same key for another type — is made
+    /// again for the type `types` names: it is empty, `clear` emptied it.
     fn column_of(
         &mut self,
         types: &FrozenTypes,
         key: ComponentKey,
     ) -> Result<usize, DocumentError> {
+        let decl = types.decl(key)?;
         if let Some(index) = self.values.iter().position(|(known, _)| *known == key) {
+            let other = |column: &dyn DetachedColumn| {
+                let held = column.desc();
+                held.stable_name != decl.desc.stable_name || held.version != decl.desc.version
+            };
+            if let Some((_, column)) = self.values.get_mut(index)
+                && other(&**column)
+            {
+                *column = decl.detached();
+            }
             return Ok(index);
         }
-        self.values.push((key, types.decl(key)?.detached()));
+        self.values.push((key, decl.detached()));
         Ok(self.values.len() - 1)
     }
 }
@@ -295,7 +307,8 @@ impl Document {
     }
 
     /// Gives back to `slot` what a change of a component took away into `replaced`: kept
-    /// blocks, unknown fields, comments.
+    /// blocks, unknown fields, comments. An entry `slot` holds already — the same given back
+    /// twice — is not given again: a change took every entry of its kind away.
     pub fn restore_component(
         &mut self,
         slot: ObjectSlot,
@@ -303,6 +316,44 @@ impl Document {
     ) -> Result<(), DocumentError> {
         let at = self.writable(slot)?;
         let from = replaced.texts();
+        let aux = self
+            .records
+            .get(at as usize)
+            .and_then(|record| self.aux_of(record))
+            .copied()
+            .unwrap_or(ObjectAux::EMPTY);
+        let text = |range| text_in(&self.texts, range);
+        let given = |range| text_in(from, range);
+        let held_kept = |entry: &KeptEntry| {
+            slice(&self.kept, aux.kept).iter().any(|held| {
+                held.reason == entry.reason
+                    && held.version == entry.version
+                    && text(held.type_name) == given(entry.type_name)
+                    && text(held.text) == given(entry.text)
+            })
+        };
+        let held_unknown = |entry: &UnknownEntry| {
+            slice(&self.unknown, aux.unknown).iter().any(|held| {
+                held.key == entry.key
+                    && held.path == entry.path
+                    && text(held.name) == given(entry.name)
+                    && text(held.text) == given(entry.text)
+            })
+        };
+        let held_comment = |entry: &CommentEntry| {
+            slice(&self.comments, aux.comments).iter().any(|held| {
+                held.key == entry.key
+                    && held.trailing == entry.trailing
+                    && held.field.map(text) == entry.field.map(given)
+                    && text(held.text) == given(entry.text)
+            })
+        };
+        let again = replaced.kept().iter().any(held_kept)
+            || replaced.unknown().iter().any(held_unknown)
+            || replaced.comments().iter().any(held_comment);
+        if again {
+            return Ok(());
+        }
         for &entry in replaced.kept() {
             let entry = entry.with_texts(|range| self.store_text(text_in(from, range)));
             self.append_kept(at, entry);
