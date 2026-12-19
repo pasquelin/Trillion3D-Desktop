@@ -40,6 +40,42 @@ pub const LINE_COMMENT: &str = "//";
 /// section before it.
 pub const SECTION_HEADING: &str = "## ";
 
+/// The title of the section of a design that only the maintainer fills, as its heading ends.
+const VALIDATION_TITLE: &str = "Validation";
+
+/// The line of that section once the design is validated.
+const VALIDATED_LINE: &str = "- Statut : VALIDÉ";
+
+/// The lines of the document `text` outside its blocks of code, fences left out: where a line
+/// that starts as a heading is one.
+pub fn lines_outside_code(text: &str) -> impl Iterator<Item = &str> {
+    let mut in_code = false;
+    text.lines().filter(move |line| {
+        let fence = crate::text::is_fence(line);
+        in_code ^= fence;
+        !fence && !in_code
+    })
+}
+
+/// Whether the design `text` is validated: the line of the maintainer stands in its section
+/// « Validation », whatever the number of that section. The same line anywhere else, in another
+/// section or in a block of code that shows it, validates nothing.
+pub fn design_is_validated(text: &str) -> bool {
+    let mut in_validation = false;
+    lines_outside_code(text).any(|line| {
+        if let Some(title) = line.strip_prefix(SECTION_HEADING) {
+            let title = title.trim();
+            let name = match title.split_once(". ") {
+                Some((number, name)) if number.bytes().all(|byte| byte.is_ascii_digit()) => name,
+                _ => title,
+            };
+            in_validation = name.trim() == VALIDATION_TITLE;
+            return false;
+        }
+        in_validation && line.starts_with(VALIDATED_LINE)
+    })
+}
+
 /// The folder of the specs: one folder per family, in it one folder per spec
 /// (`docs/specs/<family>/<NNN-spec>/`), and the folder of the general studies.
 pub const SPECS_FOLDER: &str = "docs/specs";
@@ -134,4 +170,29 @@ fn is_system_spec(folder: &str) -> bool {
         .split_once('-')
         .and_then(|(number, _)| number.parse::<u32>().ok())
         .is_some_and(|number| (1..=LAST_SYSTEM_SPEC).contains(&number))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_design_is_validated_by_its_validation_section_only() {
+        let line = VALIDATED_LINE;
+        for validated in [
+            format!("# D\n\n## 16. Validation\n\n{line} (2026-01-01)\n"),
+            format!("# D\n\n## Validation\n\n- Par : x\n{line}\n\n## Suite\n"),
+        ] {
+            assert!(design_is_validated(&validated), "{validated}");
+        }
+        for not in [
+            format!("# D\n\n{line}\n\n## 16. Validation\n\n- Statut : SOUMIS\n"),
+            format!("# D\n\n## 16. Validation\n\n## 17. Suite\n\n{line}\n"),
+            format!("# D\n\n## 3. Validation des entrées\n\n{line}\n"),
+            format!("# D\n\n## 16. Validation\n\n```\n{line}\n```\n"),
+            format!("# D\n\n```\n## 16. Validation\n```\n\n{line}\n"),
+        ] {
+            assert!(!design_is_validated(&not), "{not}");
+        }
+    }
 }
