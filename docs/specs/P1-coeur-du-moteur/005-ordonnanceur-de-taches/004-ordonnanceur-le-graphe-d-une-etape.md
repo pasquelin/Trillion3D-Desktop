@@ -200,7 +200,7 @@ tient la possession privée du stockage, sans l'exposer), n'est pas `Clone`, et 
 temps de la liaison : S6 ou S2 la crée, lie, puis la rend. Un nœud qui ne trouve pas la
 valeur attendue (une autre valeur, un monde dans un pas) rend `BindError`, et le graphe
 entier est refusé : `BindRefused` rend le `CompiledGraph`, pour un nouvel essai au service
-suivant, et le journal nomme le nœud (`task.bind_failed`). Coût : un appel par nœud et une
+suivant, et le journal nomme le nœud (`task.bind_failed`). Un graphe refusé est relié en entier au service suivant. Chaque nœud reprend sa part dans la nouvelle liaison et ne refuse jamais parce qu'il a déjà pris. Coût : un appel par nœud et une
 part par nœud qui atteint le stockage, seulement quand un graphe change ; jamais dans un
 pas.
 

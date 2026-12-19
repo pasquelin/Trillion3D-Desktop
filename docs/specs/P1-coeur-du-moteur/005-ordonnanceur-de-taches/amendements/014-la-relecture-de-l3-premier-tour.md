@@ -6,7 +6,7 @@ Spec : [`001-ordonnanceur-sommaire-et-validation.md`](../001-ordonnanceur-sommai
 
 | # | Ce qui change | Où |
 |:--:|---------------|----|
-| 1 | « son poseur la prend » (§3.20) ne vaut que pour un poseur worker : une tâche de graphe posée par un thread attaché prévient toujours, car il peut quitter `pump` ou `wait` en laissant sa file | §3.20 |
+| 1 | « son poseur la prend » (§3.20) ne vaut que pour un poseur worker : une tâche de graphe posée par un thread attaché prévient toujours, car il peut quitter `pump` ou `wait` en laissant sa file. Un nœud ou une tâche lié à un fil attaché vise cet attachement. Si un autre fil a pris la place depuis, il échoue en `task.bound_thread_gone`. | §3.20 |
 | 2 | la panique est attrapée aussi autour d'une tâche enfant (à toute profondeur) et autour du `plan()` d'un nœud de système, et traitée comme celle d'un lot : l'unité du nœud est comptée, l'entrée revient toujours | §3.24 |
 | 3 | une tâche enfant porte le nœud de son parent, à toute profondeur : un petit-enfant est compté dans le nœud, qui ne finit qu'après lui | §3.7 |
 | 4 | chaque participant, attachés compris, dit son cache propre (« au repos ») aussi au départ d'une exécution qu'il lance, pas seulement dans `pump`, `wait` et à son départ | §3.7 |
