@@ -1497,7 +1497,10 @@ impl Drop for KeepsItsSpawner {
 fn a_job_that_keeps_its_spawner_falls_at_the_stop() {
     within(|| {
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
-        let (ran, fell) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+        let (ran, fell) = (
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        );
         let job = Box::new(KeepsItsSpawner {
             _spawner: scheduler.job_spawner(),
             ran: Arc::clone(&ran),
