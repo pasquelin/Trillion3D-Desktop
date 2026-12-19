@@ -660,6 +660,17 @@ impl Job {
         }
     }
 
+    /// The file this job opens (none: the scene of example), and whether the opening forgets the
+    /// changes of the scene; none for a saving.
+    pub(crate) fn opening(&self) -> Option<(Option<PathBuf>, bool)> {
+        match self {
+            Self::Open {
+                path, forgetting, ..
+            } => Some((path.clone(), *forgetting)),
+            Self::Save { .. } => None,
+        }
+    }
+
     /// The file the keeper of a new thread reads before this saving (`opened_from`); an opening
     /// reads its own.
     pub(crate) fn reads_first(&mut self, file: Option<(PathBuf, u64)>) {
@@ -774,6 +785,12 @@ impl SceneFiles {
     /// answer it gave is read (it ends otherwise only when this is let go).
     pub(crate) fn take(&self) -> Option<Result<Answer, ()>> {
         crate::answering::answer_of(&self.answers)
+    }
+
+    /// Whether the thread ended, the way of its jobs gone.
+    #[cfg(test)]
+    pub(crate) fn ended(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
     }
 }
 

@@ -1,6 +1,6 @@
 //! The thread of the files of the scenes as the window follows it: started at the first job, let go
 //! once it is found gone (a panic), with the answers it gave before its end kept until they are
-//! read, and the savings it held known.
+//! read, and what it held known: its savings, and its opening, answered as one refused.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,9 @@ pub(crate) struct SceneThread {
     /// The number of the last saving given: the savings a thread gone held are those up to it,
     /// never one given after.
     given: Option<u64>,
+    /// The opening given and not answered: its file, and whether it forgets the changes of the
+    /// scene. One at a time: the window asks none while one is read.
+    opening: Option<(Option<PathBuf>, bool)>,
 }
 
 impl SceneThread {
@@ -38,12 +41,15 @@ impl SceneThread {
             Some(files) => files,
             None => start().map_err(|error| NotGiven::NoThread(error.to_string()))?,
         };
-        let saving = job.saving();
+        let (saving, opening) = (job.saving(), job.opening());
         let given = files.give(job);
         self.files = Some(files);
         match given {
             Ok(()) => {
                 self.given = saving.or(self.given);
+                if opening.is_some() {
+                    self.opening = opening;
+                }
                 Ok(())
             }
             Err(job) => {
@@ -54,24 +60,39 @@ impl SceneThread {
     }
 
     /// The next answer, those of a thread gone first; `Err` once the thread ended on a panic and
-    /// every answer it gave is read: it is then forgotten.
+    /// every answer it gave is read: it is then forgotten, and the opening it held comes next, as
+    /// one refused.
     pub(crate) fn take(&mut self) -> Option<Result<Answer, ()>> {
         if let Some(answer) = self.unread.pop_front() {
             return Some(Ok(answer));
         }
         let answer = self.files.as_ref()?.take()?;
-        if answer.is_err() {
-            self.files = None;
+        match &answer {
+            Ok(Answer::Opened { .. }) => self.opening = None,
+            Ok(Answer::Saved { .. }) => {}
+            Err(()) => self.let_go(),
         }
         Some(answer)
     }
 
-    /// Forgets the thread found gone, the answers it gave kept.
+    /// Forgets the thread found gone, the answers it gave kept; the opening it held and never
+    /// answered is answered as one refused, so that it is said, and that changes asked to be
+    /// forgotten are.
     fn let_go(&mut self) {
         if let Some(files) = self.files.take() {
             while let Some(Ok(answer)) = files.take() {
+                if matches!(answer, Answer::Opened { .. }) {
+                    self.opening = None;
+                }
                 self.unread.push_back(answer);
             }
+        }
+        if let Some((path, forgetting)) = self.opening.take() {
+            self.unread.push_back(Answer::Opened {
+                path,
+                forgetting,
+                opened: Err(String::new()),
+            });
         }
     }
 

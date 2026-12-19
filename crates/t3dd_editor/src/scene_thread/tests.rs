@@ -8,15 +8,15 @@ use crate::test_kit::{HostTestFolder, until};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-/// An opening of the scene of example.
-fn opening() -> Job {
+/// An opening of the scene of `path` (none: the example), `forgetting` the changes or not.
+fn opening(path: Option<&Path>, forgetting: bool) -> Job {
     Job::Open {
-        path: None,
+        path: path.map(Path::to_path_buf),
         key: test_id(5),
         most_bytes: u64::MAX,
         boxes: 0,
         rate_hz: 60,
-        forgetting: false,
+        forgetting,
         project: None,
     }
 }
@@ -62,16 +62,18 @@ fn given(jobs: Vec<Job>) -> (SceneThread, Sender<()>) {
     (thread, release)
 }
 
-/// Releases the thread, and gives it openings until one comes back from it gone.
+/// Releases the thread, and gives it an opening once it ended: it comes back.
 fn found_gone(thread: &mut SceneThread, release: &Sender<()>) {
     assert!(release.send(()).is_ok());
-    assert!(
-        until(|| {
-            let start = || -> std::io::Result<SceneFiles> { panic!("no thread is started") };
-            matches!(thread.give(opening(), start), Err(NotGiven::Gone(_)))
-        }),
-        "the thread is found gone"
-    );
+    assert!(until(|| thread
+        .files
+        .as_ref()
+        .is_some_and(SceneFiles::ended)));
+    let start = || -> std::io::Result<SceneFiles> { panic!("no thread is started") };
+    assert!(matches!(
+        thread.give(opening(None, false), start),
+        Err(NotGiven::Gone(_))
+    ));
 }
 
 /// The answers until `count` came.
@@ -93,7 +95,7 @@ fn answers(thread: &mut SceneThread, count: usize) -> Vec<Answer> {
 fn a_scene_read_before_the_thread_is_gone_is_still_opened() {
     let folder = HostTestFolder::new(None);
     let path = folder.project().join("Hall.scene.toml");
-    let (mut thread, release) = given(vec![opening()]);
+    let (mut thread, release) = given(vec![opening(None, false)]);
     found_gone(&mut thread, &release);
     assert!(
         thread
@@ -144,11 +146,54 @@ fn the_next_thread_reads_the_file_last_written() {
 fn a_thread_gone_forgets_only_the_savings_it_held() {
     let folder = HostTestFolder::new(None);
     let path = folder.project().join("Hall.scene.toml");
-    let (mut thread, release) = given(vec![opening(), saving(1, &path), saving(2, &path)]);
+    let (mut thread, release) = given(vec![
+        opening(None, false),
+        saving(1, &path),
+        saving(2, &path),
+    ]);
     found_gone(&mut thread, &release);
     let (mut count, mut last, mut after) = (2, Some((3, ())), Some((2, ())));
     assert!(thread.forget_lost(&mut count, &mut last, &mut after));
     assert_eq!(count, 0);
     assert!(last.is_some(), "a saving asked after those it held");
     assert!(after.is_none(), "a saving it held");
+}
+
+/// An opening held by a thread gone, never answered: the window is told it is refused, with what it
+/// was asked, however the end of the thread is found. The fault: nothing was said, and the changes
+/// asked to be forgotten stayed in the scene.
+#[test]
+fn an_opening_lost_with_its_thread_is_answered_refused() {
+    let folder = HostTestFolder::new(None);
+    let saved = folder.project().join("Hall.scene.toml");
+    let asked = folder.project().join("Attic.scene.toml");
+    for by_a_job in [true, false] {
+        let (mut thread, release) = given(vec![saving(1, &saved), opening(Some(&asked), true)]);
+        if by_a_job {
+            found_gone(&mut thread, &release);
+        } else {
+            assert!(release.send(()).is_ok());
+            assert!(until(|| thread
+                .files
+                .as_ref()
+                .is_some_and(SceneFiles::ended)));
+        }
+        assert!(matches!(
+            thread.take(),
+            Some(Ok(Answer::Saved { id: 1, .. }))
+        ));
+        if !by_a_job {
+            assert!(matches!(thread.take(), Some(Err(()))));
+        }
+        let Some(Ok(Answer::Opened {
+            path,
+            forgetting: true,
+            opened: Err(_),
+        })) = thread.take()
+        else {
+            panic!("the opening lost is refused");
+        };
+        assert_eq!(path.as_ref(), Some(&asked));
+        assert!(thread.take().is_none(), "said once");
+    }
 }

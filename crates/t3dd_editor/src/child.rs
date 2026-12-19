@@ -28,6 +28,7 @@
 //! yet or already removed, goes the same way once it is older than the editor that sweeps.
 
 use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -120,12 +121,14 @@ pub(crate) fn take_lock(path: &Path) -> Option<std::fs::File> {
     }
 }
 
-/// Whether `path` still names the file `held`: not removed, nor made again since, by when it was
-/// made and written.
+/// Whether `path` still names the file `held`: not removed, nor made again since, by its device and
+/// its number, which the system gives to no other file while `held` is open. Never by its dates: two
+/// files made within one tick of the clock of the system bear the same. (Windows, where the standard
+/// library gives no number, will open its locks without sharing their removal instead.)
 fn still_named(held: &std::fs::File, path: &Path) -> bool {
-    let times = |about: std::fs::Metadata| (about.created().ok(), about.modified().ok());
+    let number = |about: std::fs::Metadata| (about.dev(), about.ino());
     match (held.metadata(), std::fs::metadata(path)) {
-        (Ok(held), Ok(named)) => times(held) == times(named),
+        (Ok(held), Ok(named)) => number(held) == number(named),
         _ => false,
     }
 }

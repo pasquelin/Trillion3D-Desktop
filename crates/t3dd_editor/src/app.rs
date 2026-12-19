@@ -4033,8 +4033,9 @@ impl Running {
     }
 
     /// The thread of the files of the scenes is gone, with what it held: nothing it held is
-    /// waited for any more ([`crate::scene_thread::SceneThread::forget_lost`]); an opening it held no longer greys the edits,
-    /// unless a world is being made on its own thread, which keeps them greyed until it is made.
+    /// waited for any more ([`crate::scene_thread::SceneThread::forget_lost`]); an opening it held
+    /// no longer greys the edits, unless a world is being made on its own thread, which keeps them
+    /// greyed until it is made.
     fn scene_files_gone(&mut self) {
         let scene = &mut self.session.editor.scene;
         let unwritten = self.scenes.forget_lost(
@@ -4066,10 +4067,10 @@ impl Running {
     fn take_scene_answers(&mut self) -> Result<(), String> {
         while let Some(answer) = self.scenes.take() {
             // The thread ended on a panic, every answer it gave read: what it held is forgotten,
-            // and the next job starts a new one.
+            // and the next job starts a new one. The opening it held, if any, is read next.
             let Ok(answer) = answer else {
                 self.scene_files_gone();
-                break;
+                continue;
             };
             match answer {
                 crate::scene_file::Answer::Opened {
@@ -10327,8 +10328,9 @@ impl App {
             }
             ElementState::Released => {
                 running.button_down = false;
-                // Let go over the window, or out of it ([`crate::pointer::Pointer::released`]): a drag keeps what it
-                // gave, a click is given up. Read once, for every control that took the press.
+                // Let go over the window, or out of it ([`crate::pointer::Pointer::released`]): a
+                // drag keeps what it gave, a click is given up. Read once, for every control that
+                // took the press.
                 let up = running
                     .pointer
                     .released()
@@ -11436,6 +11438,10 @@ impl App {
                  close: answered by its closing"
             ));
         }
+        // A saving asked by one of those calls is given to the thread of the files, which writes it
+        // before the window goes; an opening is read by nobody.
+        running.session.editor.scene.open_asked = None;
+        running.follow_scene();
         // The layout and the shortcuts kept for the next session, where the person's preferences
         // lie.
         if let Some(path) = self.preferences_file(crate::layout::FILE_NAME) {

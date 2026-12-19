@@ -555,9 +555,12 @@ fn the_first_launch_sweeps_the_folders_dead_editors_left() {
     let (mut children, _) = children(program, folder.path());
     // An editor at its first launch: its lock made, not taken yet, its folder not made.
     let starting_lock = lock_beside(&named("104"));
-    if let Err(error) = std::fs::write(&starting_lock, b"") {
-        panic!("a lock of the test: {error}");
-    }
+    // Dated past the opening by hand: the clock of the files of a system may lag behind the one
+    // the editor reads.
+    let in_an_hour = std::time::SystemTime::now() + Duration::from_secs(3600);
+    let started =
+        std::fs::File::create(&starting_lock).and_then(|lock| lock.set_modified(in_an_hour));
+    assert!(started.is_ok(), "a lock of the test: {started:?}");
     launch_at(&mut children, (1, 1), BackendChoice::Reference);
     let _came = delivered(&mut children);
     assert!(!alone.exists(), "a lock left alone by a dead editor stays");
@@ -584,6 +587,30 @@ fn the_first_launch_sweeps_the_folders_dead_editors_left() {
     drop(children);
     assert!(!own_lock.exists(), "its lock outlives the editor");
     drop((alive_held, alone_alive));
+}
+
+/// The fault: a lock removed by a sweep then made again by another editor within one tick of the
+/// clock bore the same dates, and was taken for the one held: two editors each believed they held
+/// it.
+#[test]
+fn a_lock_made_again_with_the_same_dates_is_another() {
+    let folder = TestFolder::new("calibrator-lock-dates");
+    let path = folder.path().join("held");
+    let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+    // The date of the making follows, on macOS, a date of writing set before it.
+    let made = || match std::fs::File::create(&path)
+        .and_then(|lock| lock.set_modified(an_hour_ago).map(|()| lock))
+    {
+        Ok(lock) => lock,
+        Err(error) => panic!("a lock of the test: {error}"),
+    };
+    let held = made();
+    assert!(still_named(&held, &path));
+    assert!(std::fs::remove_file(&path).is_ok());
+    assert!(!still_named(&held, &path), "removed");
+    let again = made();
+    assert!(!still_named(&held, &path), "made again by another editor");
+    assert!(still_named(&again, &path));
 }
 
 /// The fault: the first launch could not make the lock of the folder of its images, and the editor
