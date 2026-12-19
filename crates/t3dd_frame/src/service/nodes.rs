@@ -508,8 +508,8 @@ impl ExclusiveTask for ServiceTrim {
 /// The trim of `world`, asked by the demand of the lot: everything the world keeps beyond its
 /// need — the pools and the buffers, `TrimScope::All` — since the lot of service is the moment
 /// it is out of a step; the nudge of the allocator is not the world's. The stores of columns
-/// the nodes of the trim of the stores just walked in this lot are not walked again
-/// (`World::trim_after_store_nodes`); where they did not run (memory that never returns to the
+/// are not walked again when the nodes of the trim of the stores ended each of them in this lot
+/// (`World::trim_after_store_nodes`); where they did not (memory that never returns to the
 /// system, a graph of service without them), the world walks the columns itself. Off the steady
 /// state: the report allocates. The bytes given back; none on a failure, said in the journal.
 fn trim_world(world: &mut World) -> u64 {

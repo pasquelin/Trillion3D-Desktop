@@ -225,6 +225,13 @@ pub(crate) struct Stores {
     /// read of the layouts still holds while the count has not moved, read in one load by each
     /// walk of the query.
     layout_changes: AtomicU64,
+    /// The nodes of the step `trim` that ended their store since the request was last raised or
+    /// let down (`World::set_trim_requested`), or since the last trim of the world: one added
+    /// by each node whose plan found nothing past the reserve under the request, or whose run
+    /// gave its store back to the end. Equal to the number of the stores of columns, it tells
+    /// the trim of node S5 that every store was ended by its node in this lot
+    /// (`World::trim_after_store_nodes`); read and set back to zero there, at a boundary.
+    node_trims: AtomicU64,
     /// The version the structure events said last, and whether something was written at or
     /// before it since (`World::tell_structure`), alone on its cache line, read by every
     /// change and every raise of a version, written only by the telling and by a write at a
@@ -286,6 +293,7 @@ impl Stores {
             tails: CacheAligned(TailSums::default()),
             chunks_made: AtomicU64::new(0),
             layout_changes: AtomicU64::new(0),
+            node_trims: AtomicU64::new(0),
             told: CacheAligned(ToldMark::default()),
             #[cfg(test)]
             type_version_writes: AtomicU64::new(0),
@@ -321,6 +329,33 @@ impl Stores {
     /// numbers.
     pub(crate) fn take_rekeyed(&mut self, rekeyed: RekeyedStores, map: &KeyMap) {
         map.take_components(&mut self.stores, rekeyed.0);
+        // Other stores: what the nodes ended was of the old ones.
+        self.forget_node_trims();
+    }
+
+    /// A node of the step `trim` ended its store in this lot: its plan found nothing past the
+    /// reserve under the request, or its run gave the store back to the end (`trim_store`).
+    pub(crate) fn note_node_trim(&self) {
+        self.node_trims.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Forgets the stores the nodes of the step `trim` ended: a new request, its end, a trim of
+    /// the world or a change of the types.
+    pub(crate) fn forget_node_trims(&self) {
+        self.node_trims.store(0, Ordering::Relaxed);
+    }
+
+    /// Whether the nodes of the step `trim` ended every store of columns since the stores were
+    /// last forgotten (`forget_node_trims`), which this read does too. Read at a boundary, after
+    /// the run of the nodes: the end of their lot orders their additions before it.
+    pub(crate) fn take_all_node_trims(&self) -> bool {
+        let ended = self.node_trims.swap(0, Ordering::Relaxed);
+        let columns = self
+            .stores
+            .iter()
+            .filter(|slot| slot.0.cell.is_some())
+            .count();
+        u64::try_from(columns).is_ok_and(|columns| ended == columns)
     }
 
     /// The memory account of the chunks of the stores.

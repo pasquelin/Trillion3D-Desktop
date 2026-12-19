@@ -224,8 +224,9 @@ pub(crate) struct WorldCells {
     /// a lot of service that trims where memory returns to the system, with the nodes of the
     /// step `trim` made present, out of any step; let down by it when that lot comes back or is
     /// refused (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md, A37.1 and A37.3). The plan of each of these
-    /// nodes reads it first, and without it walks nothing; the trim of node S5 reads it to leave
-    /// the stores of columns to them (`World::trim_after_store_nodes`).
+    /// nodes reads it first, and without it walks nothing; the trim of node S5 reads it, with
+    /// the stores the nodes ended (`Stores::take_all_node_trims`), to leave the stores of
+    /// columns to them (`World::trim_after_store_nodes`).
     pub(crate) trim_requested: AtomicBool,
     /// What `world.status` counts and says, written where it changes, read on the world and on
     /// a share alike (docs/design/ecs.md amendment 52 point 2).
@@ -681,8 +682,9 @@ impl WorldCells {
     }
 
     /// Whether the nodes of the step `trim` give back the chunks of their stores: a trim is asked
-    /// and memory given back returns to the system. The first two reads of their plan, and what
-    /// tells `World::trim_after_store_nodes` to leave the stores of columns to them.
+    /// and memory given back returns to the system. The first two reads of their plan; with the
+    /// stores the nodes ended, what tells `World::trim_after_store_nodes` to leave the stores of
+    /// columns to them.
     pub(crate) fn store_nodes_trim(&self) -> bool {
         self.trim_requested.load(Ordering::Relaxed)
             && self.returns_to_system.load(Ordering::Relaxed)
@@ -2473,30 +2475,35 @@ impl World {
     /// Where memory never returns to the system (`memory.returns_to_system` false), the
     /// reserve is kept and only what passes the memory budget is given back, never the room
     /// kept between two calls: giving more would return nothing. Each trim that succeeds moves
-    /// the count of the trims (`trims`); one that fails does not.
+    /// the count of the trims (`trims`); one that fails does not. It forgets the stores the
+    /// nodes of the step `trim` ended before it: a later `trim_after_store_nodes` walks them.
     pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport) -> Result<(), EcsError> {
+        self.cells.stores.forget_node_trims();
         self.trim_columns(scope, ColumnTrim::Walk, report)
     }
 
     /// The trim of node S5, after the nodes of the step `trim` of the same lot of service: as
-    /// `trim`, but when those nodes were asked (the request of the world raised, memory given
-    /// back returning to the system: the two reads of their plan), the stores of columns are
-    /// theirs, and this trim neither takes nor walks any of them again; it gives back the lists
-    /// the layouts hold for the slots the nodes emptied, the pages of the keyed stores and of
-    /// the links, the index and the rest. Otherwise (no request, or memory that never returns
-    /// to the system, where the nodes give nothing) it walks the columns as `trim` does.
+    /// `trim`, but when those nodes ended every store of columns under the request of the world
+    /// (each node counts its store, by its plan that found nothing past the reserve or by its
+    /// run that gave the store back to the end), the stores of columns are theirs, and this
+    /// trim neither takes nor walks any of them again; it gives back the lists the layouts hold
+    /// for the slots the nodes emptied, the pages of the keyed stores and of the links, the
+    /// index and the rest. Otherwise it walks the columns as `trim` does: no request, memory
+    /// that never returns to the system (the nodes give nothing), a lot without these nodes or
+    /// with them absent, a lot that failed before every node ended its store.
     ///
-    /// Call it only after a batch that holds every node of the step `trim` of this world and
-    /// that ran to its end, with the request still up. It reads the request, not the run: after
-    /// a batch without these nodes, or one that failed, it marks the slots past the reserve
-    /// empty while a store still holds their chunks, kept until a row takes the slot again. In
-    /// doubt, call `trim`.
+    /// It reads what the nodes did, not the request alone: the count of the stores they ended,
+    /// forgotten when the request is raised or let down (`set_trim_requested`), by `trim`, by a
+    /// change of the types, and by this call itself. Safe after any lot; it walks the columns
+    /// again only where the nodes left a store.
     pub fn trim_after_store_nodes(
         &mut self,
         scope: TrimScope,
         report: &mut TrimReport,
     ) -> Result<(), EcsError> {
-        let columns = if self.cells.store_nodes_trim() {
+        // Both reads, always: the count is forgotten whatever the request says.
+        let ended = self.cells.stores.take_all_node_trims();
+        let columns = if ended && self.cells.store_nodes_trim() {
             ColumnTrim::LeftToNodes
         } else {
             ColumnTrim::Walk
