@@ -160,7 +160,8 @@ the engine.
 
 A **platform file** applies when its `[match]` conditions hold on the machine: an operating
 system, an amount of memory, a number of cores. It may set values and narrow the device's
-limits (`[limits]`). The project lists its platform files in `[platforms] order`; the later
+limits (`[limits]`); a second limit of the same setting in one file (its former name beside its
+current one) is reported as an error, and the first one holds. The project lists its platform files in `[platforms] order`; the later
 file wins.
 
 ## Defaults that follow the machine
@@ -189,7 +190,9 @@ kind or out of its bounds, is reported with its line and column; with `setting.s
 
 The player's file is JSON, so that a shipped game does not carry a TOML reader. It is written
 back whole, one key per line. An entry the engine did not apply (an unknown name, a refused
-value) is copied back as it was, never lost. A file written by a newer engine is neither read
+value) is copied back as it was, never lost. A whole number past 9007199254740992 (2^53) is
+written between quotes, so that no reader of JSON rounds it; the engine reads both forms. A
+number too small to be told from zero (`1e-400`) is refused, as one too great is. A file written by a newer engine is neither read
 nor written.
 
 Each time a file is written, the previous version is kept: a removed line can always be
@@ -353,13 +356,20 @@ batch of the main track, in the order the calls arrived, among the other command
 the whole program: a command that turns a module on, followed by a write of one of its
 settings, keeps that order. The search, the schema and the coverage report answer at once.
 
+**The schema follows the limits in force.** `setting.max_text_bytes` and
+`setting.max_list_items` bound every text and every list of the schema. After a change of one of
+them, the next `setting.get_schema` answers the new bounds under another fingerprint; while they
+stay, the schema and its fingerprint stay too. The file `setting.schema.generate` wrote does not
+change by itself: run the command again.
+
 **The player's file is written shortly after.** `setting.user.set` changes the value at once
 (the volume changes while you drag the slider); the file is written
 `setting.user_save_delay_ms` after the last change of the profile, once, its former version
 kept; a file that already holds what would be written is left as it is. A script replayed
 never writes the player's file, and a `setting.user.remove` it replays removes nothing. A
 player's file that cannot be read (too big, not text) is set aside under the suffix
-`setting.unreadable_user_file_suffix` and the date, then written anew. `setting.user.remove`
+`setting.unreadable_user_file_suffix` and the date, then written anew; if another program takes
+that name meanwhile, nothing is written over and the answer is `command.conflict`. `setting.user.remove`
 removes the file of the profile first, its last version kept, then the profile: if the file
 cannot be removed, the profile stays and the answer says why. `setting.file.reload` gives the
 player's values back as the file says them: a change not written yet is dropped, as it is by

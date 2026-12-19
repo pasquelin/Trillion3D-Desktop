@@ -504,17 +504,20 @@ pub mod commands {
         let catalog = SettingsCatalog::freeze(declared.registry());
         let file = schema_file(&catalog, path).map_err(|error| settings_file_error(&error))?;
         result.path = file.path.to_text();
-        result.fingerprint = file.fingerprint.to_string();
+        result.fingerprint = file.schema.fingerprint.to_string();
         // Read no more than the schema and one byte: enough to know the file holds it.
-        let held = match ctx.files()?.read_at_most(&file.path, file.bytes.len()) {
-            Ok(bytes) => bytes == file.bytes,
+        let held = match ctx
+            .files()?
+            .read_at_most(&file.path, file.schema.full.len())
+        {
+            Ok(bytes) => bytes[..] == file.schema.full[..],
             Err(error) if error.not_found => false,
             Err(error) => return Err(error.into_command()),
         };
         if held {
             return Ok(Applied::Unchanged);
         }
-        ctx.replace_file(&file.path, file.bytes)?;
+        ctx.replace_file(&file.path, &file.schema.full)?;
         Ok(Applied::Done)
     }
 

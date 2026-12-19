@@ -1757,13 +1757,12 @@ pub(crate) fn schema_generate(
         .map(|place| core::mem::take(&mut place.0))
         .ok_or_else(internal)?;
     let file = schema_file(catalog, &place).map_err(|error| settings_file_error(&error))?;
-    let (path, bytes, fingerprint) = (file.path.clone(), file.bytes.to_vec(), file.fingerprint);
     let written = ctx.replace_files(&[FileWrite {
-        path: &path,
-        bytes: &bytes,
+        path: &file.path,
+        bytes: &file.schema.full,
     }])?;
-    result.path = path.to_text();
-    result.fingerprint = fingerprint.to_string();
+    result.path = file.path.to_text();
+    result.fingerprint = file.schema.fingerprint.to_string();
     if written.dry_run {
         result.path.clear();
     }

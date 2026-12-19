@@ -57,7 +57,8 @@ design prend, par la décision du mainteneur du 2026-11-18 (§13, questions 7 et
    (JSON de la RFC 8259, rien de plus : ni commentaire, ni virgule finale), qui produit
    directement les **événements de valeur** de `ReflectReader` (`ecs.md` §4 : table, clé,
    liste, scalaire avec son genre et son **empan**). Un nombre sans point ni exposant est un
-   entier, sinon un flottant (lu par la bibliothèque standard, `str::parse`, exacte) ; une
+   entier, sinon un flottant (lu par la bibliothèque standard, `str::parse`, exacte ; un nombre non nul
+   qui s'arrondirait à zéro est refusé, comme un nombre trop grand) ; une
    **clé écrite deux fois** dans un même objet est une erreur, avec sa position (`serde_json`
    lu dans une table la garde en silence : F7) ; une erreur de syntaxe rend sa ligne et sa
    colonne ; une erreur de sens ne l'arrête pas : toutes les entrées sont lues, une erreur par
@@ -69,7 +70,8 @@ design prend, par la décision du mainteneur du 2026-11-18 (§13, questions 7 et
    profondeur, quel que soit le texte. Aucune bibliothèque de plus ;
 2. **le sens** : `ReflectReader`, le même que pour TOML, les mêmes contrôles ;
 3. **l'écriture** : notre écrivain, une clé par ligne dans l'ordre du registre, flottants par
-   `zmij` (déjà lié par `serde_json`, retenu par `scene.md`). Le moteur réécrit le fichier
+   `zmij` (déjà lié par `serde_json`, retenu par `scene.md`), un entier au-delà de ±2⁵³ en
+   texte (un lecteur JSON en flottants l'arrondirait ; notre lecteur prend les deux formes). Le moteur réécrit le fichier
    entier (il n'y a ni commentaire ni mise en forme du joueur à garder : JSON n'a pas de
    commentaires), mais **rien de ce qu'il n'a pas appliqué ne se perd** : toute entrée du
    dernier fichier lu qui n'a pas été appliquée telle quelle est **recopiée à l'identique**
@@ -207,7 +209,8 @@ Support/<studio>/<jeu>/settings.json` sous macOS ; `%APPDATA%` sous Windows ;
 `$XDG_CONFIG_HOME` sous Linux), chemin réglable (`setting.user_file`). Un fichier
 utilisateur illisible ne fait jamais tomber le jeu : il est signalé, mis de côté sous son
 nom suivi de `setting.unreadable_user_file_suffix` et de la date (rien n'est effacé), et le
-jeu démarre sur les autres sources.
+jeu démarre sur les autres sources. Si le nom choisi pour mettre le fichier de côté est pris
+entre-temps, l'opération rend un conflit et n'écrase rien.
 
 **Noms inconnus, modules absents, versions** (EX-18, EX-23). À la lecture d'un fichier :
 
@@ -218,6 +221,8 @@ jeu démarre sur les autres sources.
 | ancien nom (`renamed_from`) | appliquée au nouveau nom ; `setting.file.migrate` réécrit le fichier ; le rapport dit ce qui est renommé |
 | réglage retiré du moteur | non appliquée ; le rapport de migration la liste comme abandonnée, avec sa valeur, et la ligne reste dans le fichier tant qu'on ne migre pas |
 | valeur hors type ou hors bornes | erreur avec ligne et colonne, la ligne n'est pas appliquée |
+| seconde limite de la même clé dans un fichier (un ancien nom à côté du nom courant) | erreur avec ligne et colonne ; la première tient |
+| second fichier de la même couche (Global, projet ou utilisateur) | le fichier n'est pas appliqué et une note le dit ; il n'est ni renommé ni effacé ; le premier dans l'ordre des chemins tient |
 | valeur au-delà d'une limite de l'appareil (fichier de plateforme ou fait, §3.6) | gardée dans la source et ramenée à la limite à la résolution, avec `setting.clamped` ; ce n'est pas une ligne refusée : `setting.strict_files` n'arrête pas le démarrage, la CI ne tournant pas sur la machine du joueur ; `setting.machine.check` montre ces valeurs machine par machine |
 | `format` plus récent que le moteur | `setting.file_version_too_new` : le fichier n'est pas lu, et n'est jamais réécrit par un moteur plus ancien |
 
@@ -338,7 +343,9 @@ chaud, tombe avec DEC-130.
 
 `setting.get_schema` rend un document **JSON Schema 2020-12** de tous les réglages présents,
 **construit une fois** au gel du registre, mis en cache avec son empreinte (comme le
-catalogue des commandes) :
+catalogue des commandes). Il suit les plafonds en vigueur : un changement de
+`setting.max_text_bytes` ou de `setting.max_list_items` le reconstruit à la demande
+suivante, et son empreinte change ; sans changement, rien n'est reconstruit. Il contient :
 
 - par réglage : le schéma de son type, écrit par le rédacteur de schémas unique de
   `commandes.md` (§3.3.1) à partir des descripteurs de la réflexion et des attributs
@@ -373,7 +380,7 @@ et chaque position de fichier citée sont marquées `untrusted` par le rédacteu
 `export_marks_file_texts_untrusted` (L4).
 
 Une borne qui est un fait (`fact_limit`, §3.3) n'entre pas dans `minimum` et `maximum`,
-qui restent la plage déclarée : le schéma est figé et vaut pour toutes les machines ;
+qui restent la plage déclarée : le schéma ne dépend pas de la machine ;
 l'annotation `x-t3dd-fact-limit` nomme le fait, et `setting.describe` dit la limite de
 cette machine (amendement 20 point 13).
 

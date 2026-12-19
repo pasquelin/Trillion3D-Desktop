@@ -5,10 +5,12 @@
 //! the commands write what they give through `PersistCtx::replace_files`, the one way a
 //! command writes a file.
 
+use std::sync::Arc;
+
 use t3dd_collections::ContentHash;
 use t3dd_command::{StorageCalls, StoragePath};
 
-use crate::commands::catalog::SettingsCatalog;
+use crate::commands::catalog::{SchemaBytes, SettingsCatalog};
 use crate::file::{
     FileLimits, MigrationReport, SettingsFileError, SettingsFileFormat, migrate_player_file,
     read_settings_text, settings_file_format,
@@ -17,29 +19,22 @@ use crate::file::{
 use crate::file::{MergeConflict, merge3, migrate_settings_file};
 use crate::index::DeclIndex;
 
-/// The schema to write: where, its bytes, its fingerprint.
+/// The schema to write: where, and the schema as the catalogue drew it, whose full form is
+/// written.
 #[derive(Clone, Debug)]
-pub struct SchemaFile<'c> {
+pub struct SchemaFile {
     /// The path in the project.
     pub path: StoragePath,
-    /// The full form of the schema of the catalogue.
-    pub bytes: &'c [u8],
-    /// Its fingerprint.
-    pub fingerprint: ContentHash,
+    /// The schema: its bytes, its fingerprint.
+    pub schema: Arc<SchemaBytes>,
 }
 
 /// The schema of `catalog` to write at `path` in the project: the path a call names, or
 /// `setting.schema_path`.
-pub fn schema_file<'c>(
-    catalog: &'c SettingsCatalog,
-    path: &str,
-) -> Result<SchemaFile<'c>, SettingsFileError> {
-    let path = SettingsFileError::project_path(path)?;
-    let schema = catalog.schema();
+pub fn schema_file(catalog: &SettingsCatalog, path: &str) -> Result<SchemaFile, SettingsFileError> {
     Ok(SchemaFile {
-        path,
-        bytes: &schema.full,
-        fingerprint: schema.fingerprint,
+        path: SettingsFileError::project_path(path)?,
+        schema: catalog.schema(),
     })
 }
 

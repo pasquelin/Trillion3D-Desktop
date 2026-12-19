@@ -1,6 +1,7 @@
-//! The catalogue of the settings, frozen once (`docs/design/reglages.md` §3.14; amendment 16,
-//! points 1 and 11): a copy of the index of the names and the schema of every setting present,
-//! JSON Schema 2020-12, in two forms. It holds no live value: what changes after the freeze
+//! The catalogue of the settings, made at the freeze (`docs/design/reglages.md` §3.14;
+//! amendment 16, points 1 and 11): a copy of the index of the names and the schema of every
+//! setting present, JSON Schema 2020-12, in two forms. Of what changes after the freeze it holds
+//! the caps of the texts and of the lists alone, which the schema follows ([`Caps`]); the rest
 //! (the effective values, the profiles read from the files) is read at S2.
 //!
 //! The schema of each setting is the one the single writer of schemas of the commands writes
@@ -16,6 +17,9 @@
 //! bytes of a text (`maxLength` counts characters), and the period of a rate under a
 //! nanosecond.
 
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
 use serde_json::{Map, Value, json};
 use t3dd_collections::ContentHash;
 use t3dd_command::{SCHEMA_DIALECT, SchemaStyle, VALUE_KIND_MARK, schema_of};
@@ -30,6 +34,7 @@ use crate::decl::{
 };
 use crate::file::{AUTO, FORMAT, KeptEntries, SELECT, VALUES, write_player_file};
 use crate::index::{DeclIndex, SettingKey};
+use crate::own::RegistrySettings;
 use crate::registry::SettingsRegistry;
 use crate::registry::kind::{ScalarKind, Shape};
 use crate::source::{EntryValue, SourceEntry, SourceSnapshot, ValueOrigin};
@@ -38,7 +43,7 @@ use crate::value::SettingValue;
 /// The texts a schema keeps from the form it replaces: its description and its unit.
 const KEPT_TEXTS: &[&str] = &["description", schema_words::UNIT];
 
-/// The schema of the settings, in its two forms, made once.
+/// The schema of the settings, in its two forms, under the caps in force when it was drawn.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SchemaBytes {
     /// Names, types, bounds and one line of description: what an editor or an agent loads
@@ -50,15 +55,92 @@ pub struct SchemaBytes {
     pub fingerprint: ContentHash,
 }
 
-/// The catalogue frozen at the freeze of the registry.
-#[derive(Clone, Debug)]
+/// The caps the schema says: those every text and every list of the registry obeys.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Caps {
+    /// `setting.max_text_bytes`.
+    text_bytes: u32,
+    /// `setting.max_list_items`.
+    list_items: u32,
+}
+
+impl Caps {
+    /// The caps of `own`, the settings of a registry in force.
+    pub(crate) fn of(own: &RegistrySettings) -> Self {
+        Self {
+            text_bytes: own.max_text_bytes,
+            list_items: own.max_list_items,
+        }
+    }
+
+    /// Both in one word, so that a reader never sees one without the other.
+    fn to_word(self) -> u64 {
+        u64::from(self.text_bytes) << u32::BITS | u64::from(self.list_items)
+    }
+
+    /// The caps [`Self::to_word`] wrote.
+    fn of_word(word: u64) -> Self {
+        let [a, b, c, d, e, f, g, h] = word.to_be_bytes();
+        Self {
+            text_bytes: u32::from_be_bytes([a, b, c, d]),
+            list_items: u32::from_be_bytes([e, f, g, h]),
+        }
+    }
+}
+
+/// Which cap a number of the schema follows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CapKind {
+    /// The bytes of a text.
+    Text,
+    /// The items of a list.
+    Items,
+}
+
+/// A number of the bytes of a schema that a cap gives: where it lies, and the bound the setting
+/// declares itself, which holds when it is the tighter.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct CapSlot {
+    at: core::ops::Range<usize>,
+    kind: CapKind,
+    declared: Option<u64>,
+}
+
+impl CapSlot {
+    /// The number under `caps`.
+    fn under(&self, caps: Caps) -> u64 {
+        let cap = u64::from(match self.kind {
+            CapKind::Text => caps.text_bytes,
+            CapKind::Items => caps.list_items,
+        });
+        self.declared.map_or(cap, |declared| declared.min(cap))
+    }
+}
+
+/// The catalogue made at the freeze of the registry.
+///
+/// Its schema follows the caps in force ([`Caps`]): the service gives them at the end of the
+/// pass that changes them, one atomic write, and the next reading of the schema draws it again
+/// under them, on the thread of the reader. Drawing copies the bytes of the freeze, the numbers
+/// of the caps alone replaced: neither the registry nor a declaration is read again.
+#[derive(Debug)]
 pub struct SettingsCatalog {
     index: DeclIndex,
-    schema: SchemaBytes,
-    /// Where the schema of each setting lies in the full schema, by key: `setting.describe`
-    /// reads it there, never from a second copy.
+    /// The schema drawn at the freeze, under `drawn_under`.
+    schema: Arc<SchemaBytes>,
+    drawn_under: Caps,
+    /// The numbers a cap gives, in the order of the bytes: of the full form, then of the index.
+    full_caps: Vec<CapSlot>,
+    index_caps: Vec<CapSlot>,
+    /// Where the schema of each setting lies in the full schema of the freeze, by key:
+    /// `setting.describe` reads it there, never from a second copy.
     ranges: Vec<core::ops::Range<usize>>,
-    builds: u32,
+    /// The caps in force, as [`Caps::to_word`] writes them.
+    caps: AtomicU64,
+    /// The last schema drawn again, and its caps. Taken by the readers of the whole schema when
+    /// the caps are not those of the freeze: calls off the frame.
+    redrawn: Mutex<Option<(Caps, Arc<SchemaBytes>)>>,
+    builds: AtomicU32,
     /// The settings marked `admin`, made once here: what a prefix or `all` is compared with
     /// at the gate, without a search of every setting.
     marked: Box<[SettingKey]>,
@@ -70,8 +152,8 @@ pub struct SettingsCatalog {
 impl SettingsCatalog {
     /// The catalogue of `registry`, frozen: once, on the thread of the facade.
     pub fn freeze(registry: &SettingsRegistry) -> Self {
-        let mut builds = 0;
-        let (schema, ranges) = build_schema(registry, &mut builds);
+        let drawn_under = Caps::of(registry.registry_settings());
+        let built = build_schema(registry, drawn_under);
         let index = registry.decl_index().clone();
         let marked: Box<[SettingKey]> = (0..index.len())
             .filter_map(crate::registry::key_at)
@@ -90,9 +172,14 @@ impl SettingsCatalog {
         marked_reads.dedup();
         Self {
             index,
-            schema,
-            ranges,
-            builds,
+            schema: Arc::new(built.schema),
+            drawn_under,
+            full_caps: built.full_caps,
+            index_caps: built.index_caps,
+            ranges: built.ranges,
+            caps: AtomicU64::new(drawn_under.to_word()),
+            redrawn: Mutex::new(None),
+            builds: AtomicU32::new(1),
             marked,
             marked_reads: marked_reads.into_boxed_slice(),
         }
@@ -148,15 +235,18 @@ impl SettingsCatalog {
         })
     }
 
-    /// The schema of `key` (JSON Schema 2020-12), as it lies in the full schema; `{}` for a
-    /// key the catalogue does not know.
-    pub(crate) fn schema_of(&self, key: SettingKey) -> &str {
+    /// The schema of `key` (JSON Schema 2020-12) under the caps in force, as it lies in the full
+    /// schema; `{}` for a key the catalogue does not know. The whole is never drawn for it.
+    pub(crate) fn schema_of(&self, key: SettingKey) -> String {
         self.ranges
             .get(key.index())
             .filter(|range| !range.is_empty())
-            .and_then(|range| self.schema.full.get(range.clone()))
-            .and_then(|bytes| core::str::from_utf8(bytes).ok())
-            .unwrap_or("{}")
+            .and_then(|range| {
+                let caps = self.caps();
+                let (bytes, _) = drawn(&self.schema.full, &self.full_caps, range.clone(), caps);
+                String::from_utf8(bytes).ok()
+            })
+            .unwrap_or_else(|| String::from("{}"))
     }
 
     /// The names of the settings present, as the registry froze them.
@@ -164,14 +254,55 @@ impl SettingsCatalog {
         &self.index
     }
 
-    /// The schema.
-    pub fn schema(&self) -> &SchemaBytes {
-        &self.schema
+    /// The schema under the caps in force: that of the freeze, or of the last drawing, as long as
+    /// the caps stay; else drawn again, once, whoever reads it first.
+    pub fn schema(&self) -> Arc<SchemaBytes> {
+        let caps = self.caps();
+        if caps == self.drawn_under {
+            return Arc::clone(&self.schema);
+        }
+        // What the lock guards is replaced whole: a thread that stopped in it left no half.
+        let mut redrawn = self.redrawn.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((held, schema)) = &*redrawn
+            && *held == caps
+        {
+            return Arc::clone(schema);
+        }
+        let form = |bytes: &[u8], slots: &[CapSlot]| drawn(bytes, slots, 0..bytes.len(), caps).0;
+        let schema = Arc::new(SchemaBytes::of(
+            form(&self.schema.full, &self.full_caps),
+            form(&self.schema.index, &self.index_caps),
+        ));
+        self.builds.fetch_add(1, Ordering::Relaxed);
+        *redrawn = Some((caps, Arc::clone(&schema)));
+        schema
     }
 
-    /// How many times this catalogue built its schema: once, at its freeze.
+    /// The caps in force.
+    fn caps(&self) -> Caps {
+        Caps::of_word(self.caps.load(Ordering::Acquire))
+    }
+
+    /// Takes the caps in force: the next reading of the schema says them. One atomic write.
+    pub(crate) fn follow(&self, caps: Caps) {
+        self.caps.store(caps.to_word(), Ordering::Release);
+    }
+
+    /// How many times this catalogue made its schema: once at its freeze, and once for each
+    /// change of the caps a reading followed.
     pub fn schema_builds(&self) -> u32 {
-        self.builds
+        self.builds.load(Ordering::Relaxed)
+    }
+}
+
+impl SchemaBytes {
+    /// The two forms, and the fingerprint of the full one.
+    fn of(full: Vec<u8>, index: Vec<u8>) -> Self {
+        Self {
+            fingerprint: ContentHash::of(&full),
+            index: index.into_boxed_slice(),
+            full: full.into_boxed_slice(),
+        }
     }
 }
 
@@ -202,26 +333,127 @@ fn reads(read: &str, fact: &str) -> bool {
     }
 }
 
-/// The schema of `registry` in its two forms, counted in `builds`: the one place it is made;
-/// and where the schema of each setting lies in the full form, by key.
-fn build_schema(
-    registry: &SettingsRegistry,
-    builds: &mut u32,
-) -> (SchemaBytes, Vec<core::ops::Range<usize>>) {
-    *builds += 1;
+/// The schema of a freeze, with what draws it again under other caps.
+struct Built {
+    schema: SchemaBytes,
+    full_caps: Vec<CapSlot>,
+    index_caps: Vec<CapSlot>,
+    ranges: Vec<core::ops::Range<usize>>,
+}
+
+/// The schema of `registry` in its two forms under `caps`: the one place it is made from the
+/// declarations; and where the schema of each setting lies in the full form, by key.
+fn build_schema(registry: &SettingsRegistry, caps: Caps) -> Built {
     let defaults = default_values(registry);
     let document = schema_document(registry, &defaults, true);
-    let full = to_bytes(&document);
-    let ranges = def_ranges(registry, &document, &full);
-    let index = to_bytes(&schema_document(registry, &defaults, false));
-    (
-        SchemaBytes {
-            fingerprint: ContentHash::of(&full),
-            index,
-            full,
-        },
+    let marked = to_bytes(&document);
+    let marks = cap_marks(&marked);
+    let (full, full_caps) = drawn(&marked, &marks, 0..marked.len(), caps);
+    // A place moves by what the numbers before it took or gave.
+    let moved = |place: usize| {
+        let before = marks.partition_point(|mark| mark.at.end <= place);
+        match before
+            .checked_sub(1)
+            .map(|last| (&marks[last], &full_caps[last]))
+        {
+            Some((mark, slot)) => slot.at.end + (place - mark.at.end),
+            None => place,
+        }
+    };
+    let ranges = def_ranges(registry, &document, &marked)
+        .into_iter()
+        .map(|range| moved(range.start)..moved(range.end))
+        .collect();
+    let marked = to_bytes(&schema_document(registry, &defaults, false));
+    let (index, index_caps) = drawn(&marked, &cap_marks(&marked), 0..marked.len(), caps);
+    Built {
+        schema: SchemaBytes::of(full, index),
+        full_caps,
+        index_caps,
         ranges,
-    )
+    }
+}
+
+/// What a mark of a cap begins with in the bytes of a document: the quote of its text, then the
+/// character no text of a declaration holds, as `serde_json` writes it.
+const MARK_HEAD: &[u8] = b"\"\\u0000";
+/// That character.
+const MARK: char = '\0';
+/// The letter of a mark of the cap of texts.
+const MARK_TEXT: char = 't';
+/// The letter of a mark of the cap of lists.
+const MARK_ITEMS: char = 'i';
+
+/// The mark [`cap`] writes in a document in the place of a number a cap gives, read back by
+/// [`cap_marks`]: its kind, then the bound `declared`, if any.
+fn cap_mark(kind: CapKind, declared: Option<u64>) -> String {
+    let letter = match kind {
+        CapKind::Text => MARK_TEXT,
+        CapKind::Items => MARK_ITEMS,
+    };
+    let declared = declared.map_or_else(String::new, |bound| bound.to_string());
+    format!("{MARK}{letter}{declared}")
+}
+
+/// The marks of the caps in `bytes`, a document written, in their order: one pass.
+fn cap_marks(bytes: &[u8]) -> Vec<CapSlot> {
+    let mut marks = Vec::new();
+    let mut from = 0;
+    while let Some(quote) = bytes
+        .get(from..)
+        .and_then(|rest| rest.iter().position(|&byte| byte == b'"'))
+    {
+        let start = from + quote;
+        from = start + 1;
+        let Some(text) = bytes[start..].strip_prefix(MARK_HEAD) else {
+            continue;
+        };
+        let Some(len) = text.iter().position(|&byte| byte == b'"') else {
+            break;
+        };
+        let end = start + MARK_HEAD.len() + len + 1;
+        let word = core::str::from_utf8(&text[..len]).unwrap_or_default();
+        let mark = [(MARK_TEXT, CapKind::Text), (MARK_ITEMS, CapKind::Items)]
+            .into_iter()
+            .find_map(|(letter, kind)| Some((kind, word.strip_prefix(letter)?)));
+        if let Some((kind, declared)) = mark {
+            marks.push(CapSlot {
+                at: start..end,
+                kind,
+                declared: declared.parse().ok(),
+            });
+        }
+        from = end;
+    }
+    marks
+}
+
+/// The bytes `range` of `bytes` with each number of `slots` (in their order) under `caps`, and
+/// where these numbers lie in them.
+fn drawn(
+    bytes: &[u8],
+    slots: &[CapSlot],
+    range: core::ops::Range<usize>,
+    caps: Caps,
+) -> (Vec<u8>, Vec<CapSlot>) {
+    let first = slots.partition_point(|slot| slot.at.start < range.start);
+    let last = slots.partition_point(|slot| slot.at.end <= range.end);
+    let slots = slots.get(first..last).unwrap_or_default();
+    let mut out = Vec::with_capacity(range.len());
+    let mut placed = Vec::with_capacity(slots.len());
+    let mut from = range.start;
+    for slot in slots {
+        out.extend_from_slice(&bytes[from..slot.at.start]);
+        let start = out.len();
+        out.extend_from_slice(slot.under(caps).to_string().as_bytes());
+        placed.push(CapSlot {
+            at: start..out.len(),
+            ..slot.clone()
+        });
+        from = slot.at.end;
+    }
+    out.extend_from_slice(&bytes[from..range.end]);
+    (out, placed)
 }
 
 /// The key of the definitions in the bytes of the schema, as `serde_json` writes it.
@@ -339,15 +571,14 @@ fn default_values(registry: &SettingsRegistry) -> Map<String, Value> {
 }
 
 /// The schema of every setting, of the files that hold them, and the tree of the domains;
-/// `full` with the full descriptions, else their first sentence.
+/// `full` with the full descriptions, else their first sentence. The numbers the caps give are
+/// marks ([`cap`]).
 fn schema_document(
     registry: &SettingsRegistry,
     defaults: &Map<String, Value>,
     full: bool,
 ) -> Value {
     let index = registry.decl_index();
-    let own = registry.registry_settings();
-    let caps = (own.max_text_bytes, own.max_list_items);
     // The schema of each set, written once by the writer of the commands.
     let set_schemas: Vec<Value> = registry
         .sets
@@ -377,7 +608,7 @@ fn schema_document(
             schema = item;
         }
         refine(&mut schema, info.kind.scalar);
-        cap(&mut schema, caps, info.kind.shape == Shape::List);
+        cap(&mut schema, info.kind.shape == Shape::List);
         // A derived default admits `"auto"`; the description and the annotations go on the
         // whole.
         if decl.default.is_derived() {
@@ -498,38 +729,35 @@ fn keep_texts(from: &Value, into: &mut Value) {
     }
 }
 
-/// The caps every text and list of the registry obeys (`setting.max_text_bytes`,
-/// `setting.max_list_items`, as frozen), on every text of `schema`, and on the array of a
-/// setting that is a list (`list`), that does not say a tighter bound. Only a list is capped,
-/// as the registry caps it: a vector is an array of the schema too, its length fixed by its
-/// type, never by the cap. What stays unsaid: the cap of a text counts bytes, `maxLength`
-/// counts characters, so a text of characters of several bytes may pass the schema and be
-/// refused.
-fn cap(schema: &mut Value, (text, items): (u32, u32), list: bool) {
+/// Marks, in `schema`, the numbers that the caps of the registry give (`setting.max_text_bytes`,
+/// `setting.max_list_items`): the bound of every text, and of the array of a setting that is a
+/// list (`list`), each with the bound the setting declares, which holds when it is tighter. Only
+/// a list is capped, as the registry caps it: a vector is an array of the schema too, its length
+/// fixed by its type, never by the cap. What stays unsaid: the cap of a text counts bytes,
+/// `maxLength` counts characters, so a text of characters of several bytes may pass the schema
+/// and be refused.
+fn cap(schema: &mut Value, list: bool) {
     match schema {
         Value::Object(map) => {
             let bound = match map.get("type").and_then(Value::as_str) {
-                Some("string") => Some(("maxLength", text)),
-                Some("array") if list => Some(("maxItems", items)),
+                Some("string") => Some(("maxLength", CapKind::Text)),
+                Some("array") if list => Some(("maxItems", CapKind::Items)),
                 _ => None,
             };
-            if let Some((key, most)) = bound {
-                let tighter = map
-                    .get(key)
-                    .and_then(Value::as_u64)
-                    .map_or(u64::from(most), |own| own.min(u64::from(most)));
-                map.insert(key.to_owned(), Value::from(tighter));
+            if let Some((key, kind)) = bound {
+                let declared = map.get(key).and_then(Value::as_u64);
+                map.insert(key.to_owned(), Value::from(cap_mark(kind, declared)));
             }
             // The list itself is capped, never what it holds; a choice of forms (`anyOf`)
             // keeps the list at its level.
             for (key, value) in map.iter_mut() {
                 let level = list && matches!(key.as_str(), "anyOf" | "oneOf");
-                cap(value, (text, items), level);
+                cap(value, level);
             }
         }
         Value::Array(values) => {
             for value in values {
-                cap(value, (text, items), list);
+                cap(value, list);
             }
         }
         _ => {}
@@ -1292,9 +1520,12 @@ fn effect_text(value: Option<&Value>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{cap, effect_text, first_sentence, names_work, takes_effect};
+    use super::{
+        Caps, cap, cap_marks, drawn, effect_text, first_sentence, names_work, takes_effect,
+        to_bytes,
+    };
     use crate::decl::{ReloadTarget, TakesEffect};
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     #[test]
     fn a_document_of_work_is_a_path_not_an_address_nor_a_ratio() {
@@ -1337,19 +1568,38 @@ mod tests {
     /// capped, as the registry caps only a list.
     #[test]
     fn the_cap_of_lists_leaves_a_vector_whole() {
+        let caps = Caps {
+            text_bytes: 16,
+            list_items: 2,
+        };
+        // The document marked, written, then drawn under the caps, as the catalogue does it.
+        let capped = |mut schema: Value, list: bool| -> Value {
+            cap(&mut schema, list);
+            let bytes = to_bytes(&schema);
+            let (out, _) = drawn(&bytes, &cap_marks(&bytes), 0..bytes.len(), caps);
+            serde_json::from_slice(&out).unwrap_or_default()
+        };
         let vector =
             json!({"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3});
-        let mut capped = vector.clone();
-        cap(&mut capped, (16, 2), false);
-        assert_eq!(capped, vector);
-        let mut list =
-            json!({"type": "array", "items": {"type": "array", "minItems": 3, "maxItems": 3}});
-        cap(&mut list, (16, 2), true);
+        assert_eq!(capped(vector.clone(), false), vector);
+        let list = capped(
+            json!({"type": "array", "items": {"type": "array", "minItems": 3, "maxItems": 3}}),
+            true,
+        );
         assert_eq!(list["maxItems"], json!(2));
         assert_eq!(list["items"]["maxItems"], json!(3));
-        let mut texts = json!({"type": "array", "items": {"type": "string"}});
-        cap(&mut texts, (16, 2), true);
-        assert_eq!(texts["items"]["maxLength"], json!(16));
+        let texts = capped(
+            json!({"type": "array", "items": {"type": "string", "maxLength": 8}, "title": "a \\u0000"}),
+            true,
+        );
+        assert_eq!(
+            texts["items"]["maxLength"],
+            json!(8),
+            "the tighter bound holds"
+        );
+        assert_eq!(texts["title"], json!("a \\u0000"));
+        let text = capped(json!({"type": "string", "maxLength": 64}), false);
+        assert_eq!(text["maxLength"], json!(16));
     }
 
     /// The manual, built from the schema, and the answers, built from the declaration, say the

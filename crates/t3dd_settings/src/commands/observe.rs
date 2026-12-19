@@ -676,8 +676,8 @@ pub(crate) fn describe(
         .info(key)
         .ok_or_else(|| refusal_error(registry, &args.name, &registry.unknown(&args.name)))?;
     let decl = info.decl;
-    let schema: serde_json::Value =
-        serde_json::from_str(catalog.schema_of(key)).unwrap_or_default();
+    let schema_text = catalog.schema_of(key);
+    let schema: serde_json::Value = serde_json::from_str(&schema_text).unwrap_or_default();
     let text = |field: &str| {
         schema
             .get(field)
@@ -693,7 +693,7 @@ pub(crate) fn describe(
     Ok(Description {
         name: String::from(registry.name(key)),
         kind: kind_text(info.kind),
-        schema: String::from(catalog.schema_of(key)),
+        schema: schema_text,
         default: schema
             .get(schema_words::DEFAULT)
             .map(ToString::to_string)

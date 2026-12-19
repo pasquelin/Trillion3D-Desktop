@@ -16,7 +16,7 @@ après la pose par la tâche de réglages. Toutes rendent l'enveloppe
 | `setting.list` | `prefix?`, `module?`, `group?`, `changed_only?` (différent du défaut), `pending_only?`, `cursor?`, `limit?` | page : nom, type, valeur effective, source gagnante, unité, état du module | `observe` | non | — |
 | `setting.search` | `query`, `limit?` | noms classés et leur ligne de description | `observe` | non | — |
 | `setting.describe` | `name` | déclaration complète : schéma, défaut et origine, bornes et limites de l'appareil, unité, description, sources admises, `writer`, moment et raison, groupe, `rebuilds`, module et son état, `since`, `renamed_from` | `observe` | non | — |
-| `setting.get_schema` | `format: index\|full`, `fingerprint_only?` | schéma JSON 2020-12 de tous les réglages présents, sélecteurs, profils et leurs écritures (§3.14) | `observe` | non | — |
+| `setting.get_schema` | `format: index\|full`, `fingerprint_only?` | schéma JSON 2020-12 de tous les réglages présents, sélecteurs, profils et leurs écritures ; il suit les plafonds en vigueur : son empreinte change avec `setting.max_text_bytes` ou `setting.max_list_items` (§3.14) | `observe` | non | — |
 | `setting.get` | `names` (un ou plusieurs, `nom@piste` admis) ou `prefix`, `facts?` (aperçu d'un autre appareil, sans effet) | valeur effective, valeur qui tourne, attente et cible, source et position gagnantes, limites appliquées, règle dérivée et faits lus ; pour un réglage `track` sans piste : une ligne par piste | `observe` | non | — |
 | `setting.source.list` | `name` | provenance complète (§3.7) | `observe` | non | — |
 | `setting.pending.list` | — | réglages en attente de rechargement, leur cible, la valeur qui tourne et celle qui attend | `observe` | non | — |

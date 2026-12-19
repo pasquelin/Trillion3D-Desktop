@@ -19,7 +19,8 @@ amendement.
 **Une copie publiée par monde.** Le registre tient la résolution de référence ; chaque
 monde (chaque piste) tient, pour chaque ensemble de réglages qu'un de ses systèmes lit, sa
 **copie publiée** : une ressource du monde (`ecs.md` §3.10), avec les valeurs globales et
-les valeurs `scope = track` résolues **pour ce monde**. Deux mondes qui avancent en même
+les valeurs `scope = track` résolues **pour ce monde**. Dans une passe ouverte, `current` ne
+rend jamais une copie de monde en retard : elle ne rend rien. Deux mondes qui avancent en même
 temps sur deux workers lisent chacun la leur : rien n'est partagé entre eux, donc rien à
 protéger.
 

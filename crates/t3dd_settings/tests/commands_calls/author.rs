@@ -1404,3 +1404,75 @@ fn a_platform_write_is_placed_as_its_platform_stands_when_it_ends() -> Outcome {
     );
     Ok(())
 }
+
+/// The answer of `setting.get_schema`, its full form.
+fn schema_read(host: &mut Host) -> Outcome<(String, serde_json::Value)> {
+    let answer = host.run("setting.get_schema", r#"{"format":"full"}"#);
+    let read = answer
+        .result_as::<t3dd_settings::commands::forms::SchemaResult>()
+        .ok_or("the schema")?;
+    Ok((
+        read.fingerprint.clone(),
+        serde_json::from_str(&read.schema)?,
+    ))
+}
+
+/// The schema follows the caps in force: a cap changed is said by the next reading of the
+/// schema, under another fingerprint, and by the description of each setting; it is drawn again
+/// once, and not at all while the caps stay. Back at its first caps, it is the first schema.
+/// Fault seen failing: the caps not given to the catalogue, the schema kept those of the freeze.
+#[test]
+fn the_schema_follows_the_caps_in_force() -> Outcome {
+    use t3dd_settings::RegistrySettings;
+    use t3dd_settings::commands::SettingsCatalog;
+
+    let mut host = Host::new(Start::default());
+    let builds = |host: &Host| {
+        t3dd_command::published::<SettingsCatalog>(&host.commands)
+            .map(SettingsCatalog::schema_builds)
+    };
+    let (first, before) = schema_read(&mut host)?;
+    // Another setting changed moves nothing.
+    project_set(&mut host, "calls.count", "5");
+    assert_eq!(schema_read(&mut host)?, (first.clone(), before.clone()));
+    assert_eq!(builds(&host), Some(1));
+    let title = |schema: &serde_json::Value| schema["$defs"]["calls.title"].to_string();
+    assert!(
+        !title(&before).contains(r#""maxLength":17"#),
+        "{}",
+        title(&before)
+    );
+    let longest = RegistrySettings::MAX_TEXT_BYTES_NAME;
+    project_set(&mut host, longest, "17");
+    assert_eq!(builds(&host), Some(1), "nothing is drawn before a reading");
+    let (second, after) = schema_read(&mut host)?;
+    assert_ne!(first, second);
+    assert!(
+        title(&after).contains(r#""maxLength":17"#),
+        "{}",
+        title(&after)
+    );
+    // The description of a setting says its schema as the whole does.
+    for name in ["calls.title", "calls.quality", longest] {
+        let described = host.run("setting.describe", &format!(r#"{{"name":"{name}"}}"#));
+        let described = described
+            .result_as::<t3dd_settings::commands::forms::Description>()
+            .ok_or("the description")?;
+        let described: serde_json::Value = serde_json::from_str(&described.schema)?;
+        assert_eq!(described, after["$defs"][name], "{name}");
+    }
+    assert_eq!(schema_read(&mut host)?.0, second);
+    assert_eq!(builds(&host), Some(2), "one drawing for one change");
+    // The drawing holds what a freeze under these caps makes.
+    let fresh = SettingsCatalog::freeze(host.lent.0.registry()).schema();
+    let full = serde_json::from_slice::<serde_json::Value>(&fresh.full)?;
+    assert_eq!((fresh.fingerprint.to_string(), full), (second, after));
+    let cleared = host.run(
+        ProjectClearCommand::NAME,
+        &format!(r#"{{"names":["{longest}"]}}"#),
+    );
+    assert_eq!(cleared.status, Status::Done, "{cleared:?}");
+    assert_eq!(schema_read(&mut host)?, (first, before));
+    assert_eq!(builds(&host), Some(2));
+    Ok(())
+}

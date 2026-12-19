@@ -640,7 +640,7 @@ fn shortened(value: &Value) -> String {
 }
 
 #[test]
-fn schema_builds_once() {
+fn schema_is_made_once_while_the_caps_stay() {
     let registry = registry(HostProfile::Development, true);
     let catalog = SettingsCatalog::freeze(&registry);
     let first = catalog.schema().full.as_ptr();
@@ -1070,8 +1070,7 @@ fn schema_file_writes_the_catalogue() {
     };
     assert_eq!(&*file.path.relative, default_path);
     assert_eq!(file.path.root, t3dd_command::StorageRoot::Project);
-    assert_eq!(file.bytes, &*catalog.schema().full);
-    assert_eq!(file.fingerprint, catalog.schema().fingerprint);
+    assert_eq!(file.schema, catalog.schema());
     let Ok(elsewhere) = schema_file(&catalog, "tools/settings.schema.json") else {
         panic!("a path of the project is taken");
     };
@@ -1449,7 +1448,8 @@ fn manual_names_no_document_of_work() {
         "a path in the manual:\n{page}"
     );
     // Nor does the schema, written into the project of the author.
-    let full = String::from_utf8_lossy(&catalog.schema().full);
+    let drawn = catalog.schema();
+    let full = String::from_utf8_lossy(&drawn.full);
     assert!(
         !full.contains("docs/") && !full.contains("bench/"),
         "a path in the schema"
