@@ -565,6 +565,7 @@ setting editor.engine_host.events_per_read
 setting editor.engine_host.restart_wait_factor
 setting editor.engine_host.start_wait_ms
 setting editor.engine_host.stop_margin_ms
+setting editor.engine_host.switch_poll_ms
 setting editor.font.path
 setting editor.growth
 setting editor.history.depth

@@ -444,6 +444,25 @@ impl Line {
     }
 }
 
+/// A module the window turns on, or off then on with those that require it, until each is on again
+/// or is said not to be.
+#[derive(Debug)]
+struct Switching {
+    number: u64,
+    /// The line it was asked from, and the module of that line.
+    line: Box<str>,
+    module: Box<str>,
+    /// Whether the call under way turns the modules off; else it turns `now` on.
+    off: bool,
+    now: Box<str>,
+    /// The modules left to turn on, the last first: in the order they were turned off.
+    on: Vec<String>,
+    /// The invocation of the call under way, and when its outcome is read next; none while a call
+    /// is in flight.
+    invocation: u64,
+    outcome_due: Option<std::time::Instant>,
+}
+
 /// What a call of the window in flight is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Asked {
@@ -470,9 +489,10 @@ enum Asked {
     Settled(SettingKey),
     /// `setting.pending.list`: the values that wait for a reload.
     Pending,
-    /// A switch of the module of the line: `module.disable` of a reload, which turns it on again
-    /// once answered, or `module.enable`.
-    Module(SettingKey, StateAct),
+    /// A call of the switch of this number ([`Switching`]): `module.disable`, `module.enable`, or
+    /// `module.get_switch_outcome`, which says what came of one not answered at once. By number,
+    /// never by line: a module turned off may take its lines with it.
+    Module(u64),
     /// `module.describe` of the module of the line: whether it may be reloaded.
     Describe(SettingKey),
     /// A reading a test waits on, its answer dropped ([`EngineSettings::fence`]).
@@ -699,6 +719,9 @@ pub(crate) struct EngineSettings {
     /// The modules a value waits for, each whether it may be reloaded once its description is
     /// read (none while it is asked).
     reloadable: Vec<(Box<str>, Option<bool>)>,
+    /// The modules the window turns on or off, and how many it has: the number of the last.
+    switching: Vec<Switching>,
+    switches: u64,
 }
 
 /// The lines of the window made from the schema of the host, sorted by their names: made on the
@@ -807,6 +830,8 @@ impl EngineSettings {
             target_key: None,
             pending_reads: 0,
             reloadable: Vec::new(),
+            switching: Vec::new(),
+            switches: 0,
         }
     }
 
@@ -972,9 +997,6 @@ impl EngineSettings {
             }
             Asked::Origin(key, masked) => {
                 to(key).map_or(Asked::Dropped, |key| Asked::Origin(key, masked))
-            }
-            Asked::Module(key, act) => {
-                to(key).map_or(Asked::Dropped, |key| Asked::Module(key, act))
             }
             Asked::Describe(key) => to(key).map_or(Asked::Dropped, Asked::Describe),
             other => other,
@@ -1377,30 +1399,86 @@ impl EngineSettings {
         self.line(key)?.live.note.as_ref()
     }
 
-    /// Switches the module that declares `name` as `act` says: reloads it (`module.disable`, then
-    /// `module.enable` once the first answered), for a value that waits for it, or turns it on
-    /// (`module.enable`).
+    /// Switches the module that declares `name` as `act` says: reloads it, for a value that waits
+    /// for it, or turns it on (`module.enable`). A reload turns it off with the modules that
+    /// require it (`module.disable`, `cascade`), then turns each on again, in the reverse order.
     pub(crate) fn switch_module(&mut self, name: &str, act: StateAct) -> Result<(), Refusal> {
         if self.absent.is_some() {
             return Err(Refusal::NoHost);
         }
         let key = self.key(name).ok_or(Refusal::Unknown)?;
-        self.send_switch(key, act);
+        let line = self.line(key).ok_or(Refusal::Unknown)?;
+        let module = line.declared.module.clone();
+        // Switched already: its end is followed, asked once.
+        if self.switching.iter().any(|known| known.module == module) {
+            return Ok(());
+        }
+        self.switches += 1;
+        let number = self.switches;
+        let off = act == StateAct::ReloadModule;
+        self.switching.push(Switching {
+            number,
+            line: name.into(),
+            module: module.clone(),
+            off,
+            now: module.clone(),
+            on: if off {
+                Vec::new()
+            } else {
+                vec![module.to_string()]
+            },
+            invocation: 0,
+            outcome_due: None,
+        });
+        if off {
+            let args = serde_json::json!({ "name": &*module, "cascade": true }).to_string();
+            self.call("module.disable", args, Asked::Module(number));
+        } else {
+            self.turn_on_next(number);
+        }
         Ok(())
     }
 
-    /// Sends the switch `act` of the module of the line `key`: `module.disable` of a reload, else
-    /// `module.enable`.
-    fn send_switch(&mut self, key: SettingKey, act: StateAct) {
-        let Some(line) = self.line(key) else {
+    /// Turns on the next module of the switch `number`; none left, the switch is over.
+    fn turn_on_next(&mut self, number: u64) {
+        let Some(at) = self
+            .switching
+            .iter()
+            .position(|known| known.number == number)
+        else {
             return;
         };
-        let args = serde_json::json!({ "name": &*line.declared.module }).to_string();
-        let command = match act {
-            StateAct::ReloadModule => "module.disable",
-            StateAct::TurnOn => "module.enable",
+        let switching = &mut self.switching[at];
+        let Some(next) = switching.on.pop() else {
+            self.switching.remove(at);
+            return;
         };
-        self.call(command, args, Asked::Module(key, act));
+        switching.off = false;
+        switching.now = next.as_str().into();
+        let args = serde_json::json!({ "name": next }).to_string();
+        self.call("module.enable", args, Asked::Module(number));
+    }
+
+    /// Asks what came of the switches whose outcome is due (`module.get_switch_outcome`).
+    fn ask_outcomes(&mut self) {
+        let now = std::time::Instant::now();
+        let mut due = Vec::new();
+        for switching in &mut self.switching {
+            if switching.outcome_due.take_if(|at| *at <= now).is_some() {
+                due.push((switching.number, switching.invocation));
+            }
+        }
+        for (number, invocation) in due {
+            let args = serde_json::json!({ "invocation": invocation.to_string() }).to_string();
+            self.call("module.get_switch_outcome", args, Asked::Module(number));
+        }
+    }
+
+    /// When the loop of the window wakes for what it asks the host again: a page refused, the
+    /// outcome of a switch; none when nothing waits.
+    pub(crate) fn wake_due(&self) -> Option<std::time::Instant> {
+        let outcomes = self.switching.iter().filter_map(|known| known.outcome_due);
+        outcomes.chain(self.page_due()).min()
     }
 
     /// The line of `name` the window writes, with its value of the words `words`.
@@ -1974,7 +2052,7 @@ impl EngineSettings {
             };
             match ticket {
                 // A job started: its end comes later, as another answer of the same call.
-                CallTicket::Ready(envelope) if envelope.status == Status::Pending => {
+                CallTicket::Ready(envelope) if answers_later(&envelope) => {
                     self.asked.push((envelope.invocation, asked));
                     link.give_back(envelope);
                 }
@@ -2032,6 +2110,7 @@ impl EngineSettings {
         if again {
             self.ask_page(None);
         }
+        self.ask_outcomes();
         self.flush(link);
         self.take_answers(link);
         self.take_follows();
@@ -2064,7 +2143,7 @@ impl EngineSettings {
             let at = self.asked_at(envelope.invocation);
             // A job started: the call waits for the answer of its end.
             if let Some(at) = at
-                && envelope.status != Status::Pending
+                && !answers_later(&envelope)
             {
                 if self
                     .asked
@@ -2327,7 +2406,7 @@ impl EngineSettings {
                     self.take_pending(pending);
                 }
             }
-            Asked::Module(key, act) => self.switched(key, act, envelope),
+            Asked::Module(number) => self.switched(number, envelope),
             Asked::Describe(key) => {
                 let reloadable = envelope
                     .result_as::<t3dd_module::commands::ModuleDescription>()
@@ -2655,20 +2734,70 @@ impl EngineSettings {
         }
     }
 
-    /// The switch of the module of the line `key` answered: a refusal said on the line and in the
-    /// log; a module turned off to be reloaded is turned on again. The lines read again come with
-    /// the events of the module (`module.started`, `module.stopped`, [`Self::read_events`]).
-    fn switched(&mut self, key: SettingKey, act: StateAct, envelope: &Envelope) {
-        if let Some(error) = &envelope.error {
-            let why: Box<str> = error.to_string().into();
-            self.refused
-                .push((self.line_name(key.0).into(), why.clone()));
-            self.say(key, Some(LineNote::Refused(why)));
+    /// A call of the switch `number` answered, or its outcome read: not known yet, it is read again
+    /// after `editor.engine_host.switch_poll_ms`; a refusal or a failure is said on the line and in
+    /// the log, with the name of the module that stays off; then the next module is turned on. The
+    /// lines read again come with the events of the module (`module.started`, `module.stopped`,
+    /// [`Self::read_events`]).
+    fn switched(&mut self, number: u64, envelope: &Envelope) {
+        use t3dd_module::commands::{SwitchOutcomeEntry, Switched};
+        let poll = self.followed.engine_host.now().switch_poll_ms;
+        let Some(switching) = self
+            .switching
+            .iter_mut()
+            .find(|known| known.number == number)
+        else {
             return;
+        };
+        let now = std::time::Instant::now();
+        let (mut failed, mut modules) = (None, Vec::new());
+        if let Some(error) = &envelope.error {
+            failed = Some(error.to_string());
+        } else if let Some(outcome) = envelope.result_as::<SwitchOutcomeEntry>() {
+            match outcome.status.as_str() {
+                "not_applied" | "waiting" => {
+                    let again = now + std::time::Duration::from_millis(poll.into());
+                    switching.outcome_due = Some(again);
+                    return;
+                }
+                "done" | "unchanged" => {}
+                status => {
+                    failed = Some(if outcome.message.is_empty() {
+                        status.to_owned()
+                    } else {
+                        outcome.message.clone()
+                    });
+                }
+            }
+            modules.clone_from(&outcome.modules);
+        } else if let Some(switched) = envelope.result_as::<Switched>() {
+            if envelope.status == Status::Pending {
+                switching.invocation = switched.invocation;
+                switching.outcome_due = Some(now);
+                return;
+            }
+            modules.clone_from(&switched.modules);
         }
-        if act == StateAct::ReloadModule {
-            self.send_switch(key, StateAct::TurnOn);
+        if switching.off {
+            // Off already, or its outcome lost: the module asked is turned on all the same.
+            if !modules.iter().any(|name| **name == *switching.module) {
+                modules.push(switching.module.to_string());
+            }
+            // A refusal turned nothing off.
+            if envelope.error.is_none() {
+                switching.on = modules;
+            }
         }
+        if let Some(why) = failed {
+            let why: Box<str> = format!("{}: {why}", switching.now).into();
+            let line = switching.line.clone();
+            let key = self.key(&line);
+            self.refused.push((line, why.clone()));
+            if let Some(key) = key {
+                self.say(key, Some(LineNote::Refused(why)));
+            }
+        }
+        self.turn_on_next(number);
     }
 
     /// Whether the window has a call in flight or waiting to be sent: what a test waits on.
@@ -2697,6 +2826,12 @@ impl EngineSettings {
             done(self)
         })
     }
+}
+
+/// Whether the answer to the call of `envelope` comes later, as another answer of the same call (a
+/// job started). One that names the command that reads its outcome is answered by no other.
+fn answers_later(envelope: &Envelope) -> bool {
+    envelope.status == Status::Pending && envelope.after_pending.is_none()
 }
 
 /// What a call of the window carries until it is sent: its arguments in JSON, written when it is
@@ -3892,7 +4027,7 @@ mod tests {
             .filter(|name| **name != StopSettings::USER_FILES_BUDGET_MS_NAME && **name != SettingsWindowSettings::SAVE_TARGET_NAME)
             // The switches of the module of a line, which docs/design/editeur-reglages.md §9 lists
             // with the commands of the window (« Turn on », « Reload the module », lot L3).
-            .filter(|name| !["module.enable", "module.disable", "module.describe"].contains(*name))
+            .filter(|name| !["module.enable", "module.disable", "module.get_switch_outcome", "module.describe"].contains(*name))
             .collect();
         assert!(
             foreign.is_empty(),
@@ -5325,52 +5460,111 @@ mod tests {
         assert_eq!(asked(&settings), None);
     }
 
-    /// « Turn on » plays `module.enable` of the module of the line; « Reload the module » plays
-    /// `module.disable`, then `module.enable` once the first answered; a switch refused is said on
-    /// the line and in the log. Faults caught: a reload that turns the module off and leaves it so;
-    /// a refusal said nowhere.
+    /// The last call the window asked and has not sent yet: its command, its arguments.
+    fn last_call(settings: &EngineSettings) -> Option<(&'static str, serde_json::Value)> {
+        let (name, carried, ..) = settings.outbox.back()?;
+        match carried {
+            Carried::Json(args) => Some((*name, serde_json::from_str(args).unwrap_or_default())),
+            Carried::Step(..) => None,
+        }
+    }
+
+    /// An answer of a switch, as the host gives it, that holds `result`.
+    fn switch_answer(
+        link: &mut EngineHostLink,
+        status: Status,
+        result: impl t3dd_reflect::Reflect,
+    ) -> Box<Envelope> {
+        let mut envelope = answered(link, "setting.list", r#"{"limit":1}"#);
+        envelope.status = status;
+        envelope.result = Some(Box::new(result));
+        envelope
+    }
+
+    /// « Reload the module » of a module others require: it is turned off with them
+    /// (`cascade`), its outcome read once the host takes it, then each is turned on again in the
+    /// reverse order, whatever the others do; one that stays off is said on the line and in the
+    /// log, by its name; asked twice, played once. The fault: refused (`module.required`), and
+    /// past the first answer, modules left off without a word.
     #[test]
-    fn the_switches_of_a_module_turn_it_on_reload_it_and_say_a_refusal() {
+    fn a_module_others_require_is_reloaded_with_them() {
+        use t3dd_module::commands::{SwitchOutcomeEntry, Switched};
         let (_turn, mut settings, mut link, key) = versioned_line();
-        let last = |settings: &EngineSettings| {
-            settings
-                .outbox
-                .back()
-                .and_then(|(name, carried, ..)| match carried {
-                    Carried::Json(args) => Some((*name, args.clone())),
-                    Carried::Step(..) => None,
-                })
-        };
+        let name = EngineHistorySettings::MAX_STEPS_NAME;
         let module = settings
             .line(key)
             .map(|line| line.declared.module.to_string())
             .unwrap_or_default();
-        let named = serde_json::json!({ "name": module }).to_string();
-        assert_eq!(
-            settings.switch_module(EngineHistorySettings::MAX_STEPS_NAME, StateAct::TurnOn),
-            Ok(())
-        );
-        assert_eq!(last(&settings), Some(("module.enable", named.clone())));
-        assert_eq!(
-            settings.switch_module(
-                EngineHistorySettings::MAX_STEPS_NAME,
-                StateAct::ReloadModule
-            ),
-            Ok(())
-        );
-        assert_eq!(last(&settings), Some(("module.disable", named.clone())));
-        let done = answered(&mut link, "setting.list", r#"{"limit":1}"#);
-        settings.switched(key, StateAct::ReloadModule, &done);
-        assert_eq!(last(&settings), Some(("module.enable", named)));
-        let refused = answered(&mut link, "setting.get", r#"{"names":["no.such.setting"]}"#);
-        assert!(refused.error.is_some(), "a call refused");
-        settings.switched(key, StateAct::TurnOn, &refused);
+        for _ in 0..2 {
+            assert_eq!(settings.switch_module(name, StateAct::ReloadModule), Ok(()));
+        }
+        assert_eq!(settings.outbox.len(), 1, "asked twice, played once");
+        let args = serde_json::json!({ "name": module, "cascade": true });
+        assert_eq!(last_call(&settings), Some(("module.disable", args)));
+        let Some(number) = settings.switching.first().map(|known| known.number) else {
+            panic!("a switch is followed");
+        };
+        // Not applied yet: the loop wakes to read its outcome, until it is known.
+        let pending = Switched {
+            invocation: 77,
+            ..Switched::default()
+        };
+        settings.switched(number, &switch_answer(&mut link, Status::Pending, pending));
+        let asks = serde_json::json!({ "invocation": "77" });
+        for status in ["waiting", "done"] {
+            let due = settings.wake_due();
+            assert!(crate::test_kit::until(|| {
+                due.is_some_and(|due| due <= std::time::Instant::now())
+            }));
+            settings.ask_outcomes();
+            let asked = Some(("module.get_switch_outcome", asks.clone()));
+            assert_eq!(last_call(&settings), asked);
+            let outcome = SwitchOutcomeEntry {
+                status: status.to_owned(),
+                modules: vec!["top".to_owned(), "middle".to_owned(), module.clone()],
+                ..SwitchOutcomeEntry::default()
+            };
+            settings.switched(number, &switch_answer(&mut link, Status::Done, outcome));
+        }
+        assert_eq!(settings.wake_due(), None, "its outcome is known");
+        for (on, status) in [
+            (&*module, "done"),
+            ("middle", "failed"),
+            ("top", "unchanged"),
+        ] {
+            let args = serde_json::json!({ "name": on });
+            assert_eq!(last_call(&settings), Some(("module.enable", args)));
+            let outcome = SwitchOutcomeEntry {
+                status: status.to_owned(),
+                message: "no device".to_owned(),
+                ..SwitchOutcomeEntry::default()
+            };
+            settings.switched(number, &switch_answer(&mut link, Status::Done, outcome));
+        }
+        assert!(settings.switching.is_empty(), "every module is followed");
+        let said = "middle: no device";
+        assert_eq!(settings.note(key), Some(&LineNote::Refused(said.into())));
+        let refused: Vec<_> = settings.take_refused().collect();
+        assert_eq!(refused, [(name.into(), said.into())], "said once");
+    }
+
+    /// The answers of a switch read as the window reads them: one that names the command that reads
+    /// its outcome is read at once, no other comes; one the host refuses ends the switch and is
+    /// said. The fault: the first answer, which says only that the host has not decided yet, was
+    /// waited past for ever, the module never turned on again.
+    #[test]
+    fn the_first_answer_of_a_switch_is_never_waited_past() {
+        let (_turn, mut settings, mut link, key) = versioned_line();
+        let mut answer = switch_answer(&mut link, Status::Pending, GetResult::default());
+        assert!(answers_later(&answer), "the end of a job");
+        answer.after_pending = Some("module.get_switch_outcome");
+        assert!(!answers_later(&answer), "a switch");
+        // The host of the tests has no module to switch.
+        let name = EngineHistorySettings::MAX_STEPS_NAME;
+        assert_eq!(settings.switch_module(name, StateAct::TurnOn), Ok(()));
+        assert!(settings.serve_until(&mut link, |settings| settings.switching.is_empty()));
         assert!(matches!(settings.note(key), Some(LineNote::Refused(_))));
-        assert!(
-            settings
-                .take_refused()
-                .any(|(name, _)| *name == *EngineHistorySettings::MAX_STEPS_NAME)
-        );
+        assert_eq!(settings.take_refused().count(), 1);
     }
 
     /// The note of a value that waits for its module offers « Reload the module » only once the
@@ -5458,7 +5652,9 @@ mod tests {
         assert_eq!(action(&settings), Some("Reload the module"));
         // A switch refused: said on the line, the value still waits with its button.
         let refused = answered(&mut link, "setting.get", r#"{"names":["no.such.setting"]}"#);
-        settings.switched(key, StateAct::TurnOn, &refused);
+        let name = EngineHistorySettings::MAX_STEPS_NAME;
+        assert_eq!(settings.switch_module(name, StateAct::TurnOn), Ok(()));
+        settings.switched(settings.switches, &refused);
         assert!(matches!(settings.note(key), Some(LineNote::Refused(_))));
         assert_eq!(action(&settings), Some("Reload the module"));
     }

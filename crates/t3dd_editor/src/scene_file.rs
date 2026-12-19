@@ -247,8 +247,13 @@ impl SceneKeeper {
 
     /// A new document of identity `key`, no object in it, no file: the scene of example.
     pub(crate) fn begin(&mut self, key: StableId) {
+        self.forget();
         self.document = Some(Document::create(DocumentKey(key)));
-        self.file = None;
+    }
+
+    /// Forgets the document held, and what was read of it, as before the first opening.
+    fn forget(&mut self) {
+        (self.document, self.file) = (None, None);
         self.shown.clear();
         self.unnamed.clear();
     }
@@ -649,25 +654,28 @@ pub(crate) enum Job {
         /// The folder of the project the file must lie in, its links followed; none: any path.
         project: Option<PathBuf>,
     },
+    /// Forget the document held, that of a scene read and never shown: the next saving reads its
+    /// file first (`opened_from`). Nothing is answered.
+    Forget,
 }
 
 impl Job {
-    /// The number of the saving this job writes; none for an opening.
-    pub(crate) fn saving(&self) -> Option<u64> {
+    /// The number of the saving this job writes and its file; none for another job.
+    pub(crate) fn saving(&self) -> Option<(u64, &Path)> {
         match self {
-            Self::Save { id, .. } => Some(*id),
-            Self::Open { .. } => None,
+            Self::Save { id, path, .. } => Some((*id, path)),
+            Self::Open { .. } | Self::Forget => None,
         }
     }
 
     /// The file this job opens (none: the scene of example), and whether the opening forgets the
-    /// changes of the scene; none for a saving.
+    /// changes of the scene; none for another job.
     pub(crate) fn opening(&self) -> Option<(Option<PathBuf>, bool)> {
         match self {
             Self::Open {
                 path, forgetting, ..
             } => Some((path.clone(), *forgetting)),
-            Self::Save { .. } => None,
+            Self::Save { .. } | Self::Forget => None,
         }
     }
 
@@ -744,6 +752,9 @@ impl SceneFiles {
                     let answered = match keeper.as_mut() {
                         Ok(keeper) => run(keeper, job),
                         Err(why) => refused(job, why.clone()),
+                    };
+                    let Some(answered) = answered else {
+                        continue;
                     };
                     // A window gone reads no answer: the savings after it are written all the same.
                     let read = answer.send(answered).is_ok();
@@ -839,9 +850,14 @@ impl Drop for SceneFiles {
 }
 
 /// Plays `job` with `keeper`. A scene opened becomes the keeper's only once its world is made:
-/// an opening that fails leaves the document of the scene shown as it was.
-fn run(keeper: &mut SceneKeeper, job: Job) -> Answer {
-    match job {
+/// an opening that fails leaves the document of the scene shown as it was. None for a job that is
+/// not answered.
+fn run(keeper: &mut SceneKeeper, job: Job) -> Option<Answer> {
+    Some(match job {
+        Job::Forget => {
+            keeper.forget();
+            return None;
+        }
         Job::Open {
             path,
             key,
@@ -909,12 +925,14 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Answer {
                 written,
             }
         }
-    }
+    })
 }
 
-/// The answer to `job` when the thread could not make its keeper: `why`.
-fn refused(job: Job, why: String) -> Answer {
-    match job {
+/// The answer to `job` when the thread could not make its keeper: `why`. None for a job that is
+/// not answered.
+fn refused(job: Job, why: String) -> Option<Answer> {
+    Some(match job {
+        Job::Forget => return None,
         Job::Open {
             path, forgetting, ..
         } => Answer::Opened {
@@ -930,7 +948,7 @@ fn refused(job: Job, why: String) -> Answer {
             point,
             written: Err(why),
         },
-    }
+    })
 }
 
 #[cfg(test)]

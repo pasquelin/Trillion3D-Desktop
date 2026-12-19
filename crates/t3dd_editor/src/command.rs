@@ -1415,9 +1415,10 @@ pub mod commands {
     ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
         kept_or_forgotten(editor, args.discard)?;
-        editor.closing = true;
-        editor.close_forgets = args.discard.then(|| editor.history.point());
-        editor.close_unwaited = args.unwaited;
+        editor.close = Some(crate::closing::CloseCall {
+            forgets: args.discard.then(|| editor.history.point()),
+            unwaited: args.unwaited,
+        });
         Ok(NoResult::default())
     }
     #[plan]
@@ -1437,8 +1438,7 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let editor = &mut session(ctx)?.editor;
-        editor.closing = false;
-        editor.close_unwaited = false;
+        editor.close = None;
         editor.close_given_up = true;
         Ok(NoResult::default())
     }
@@ -4896,6 +4896,27 @@ impl Action {
             Self::Slide(right, up) => Self::Slide(cut(right), cut(up)),
             other => other,
         }
+    }
+
+    /// The step a gesture plays for `moves` moves of the pointer folded into it, and how many times:
+    /// once, unless a distance is past `most` metres ([`Self::within_travel`]); then in as many
+    /// equal steps as it takes, one for each move at most, as the moves played one by one would go:
+    /// a slow image goes as far as a fast one.
+    pub(crate) fn in_steps(self, most: f64, moves: u32) -> (Self, u32) {
+        let farthest = match self {
+            Self::Look(.., forward) => forward.abs(),
+            Self::Slide(right, up) => right.abs().max(up.abs()),
+            _ => 0.0,
+        };
+        let needed = (f64::from(farthest) / most).ceil();
+        let steps = needed.clamp(1.0, f64::from(moves.max(1)));
+        let part = |whole: f32| (f64::from(whole) / steps) as f32;
+        let step = match self {
+            Self::Look(across, up, forward) => Self::Look(part(across), part(up), part(forward)),
+            Self::Slide(right, up) => Self::Slide(part(right), part(up)),
+            other => other,
+        };
+        (step.within_travel(most), steps as u32)
     }
 
     /// The action as a key plays it: a step of the camera turned by `editor.key_turn` and
@@ -8937,7 +8958,7 @@ mod tests {
                 );
             }
             session.editor.making = Some(1);
-            session.editor.closing = false;
+            session.editor.close = None;
         }
     }
 
@@ -10100,6 +10121,21 @@ mod capture_tests {
             PhysicalKey::Code(KeyCode::KeyQ),
         );
         assert_eq!(shortcuts.action_of(&marked_a.0, marked_a.1, command), None);
+    }
+
+    /// The moves of the pointer folded into one image go as far as played one by one, the farthest
+    /// the camera goes at once set low: none lost, none refused, never more calls than moves. The
+    /// fault: the moves of a slow image were cut to one step.
+    #[test]
+    fn the_moves_of_an_image_go_as_far_as_one_by_one() {
+        let slide = Action::Slide(-9.0, 3.0);
+        assert_eq!(slide.in_steps(10.0, 5), (slide, 1), "within it: one call");
+        assert_eq!(slide.in_steps(3.0, 5), (Action::Slide(-3.0, 1.0), 3));
+        assert_eq!(slide.in_steps(1.0, 5), (Action::Slide(-1.0, 0.6), 5));
+        let walk = Action::Look(0.4, 0.2, 4.0);
+        assert_eq!(walk.in_steps(2.0, 9), (Action::Look(0.2, 0.1, 2.0), 2));
+        let turn = Action::Camera(1.0, 2.0, 3.0);
+        assert_eq!(turn.in_steps(0.1, 5), (turn, 1), "no distance: whole");
     }
 
     /// A step of a gesture longer than the farthest the camera goes at once is cut there, so that

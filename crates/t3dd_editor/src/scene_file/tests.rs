@@ -629,7 +629,7 @@ fn a_keeper_started_again_reads_the_scene_before_saving_it() {
             project: None,
         },
     );
-    let Answer::Saved { written, .. } = answer else {
+    let Some(Answer::Saved { written, .. }) = answer else {
         panic!("a saving answers a saving");
     };
     assert_eq!(written, Ok(()));
@@ -723,7 +723,7 @@ fn a_file_out_of_the_project_through_a_link_is_refused() {
             project: Some(project.clone()),
         },
     );
-    let Answer::Saved { written, .. } = answer else {
+    let Some(Answer::Saved { written, .. }) = answer else {
         panic!("a saving answers a saving");
     };
     assert!(written.is_err());

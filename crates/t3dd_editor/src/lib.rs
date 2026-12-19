@@ -26,6 +26,9 @@ mod bundle;
 // The icon of a panel held on its rail: a click, carried, landed, or sent back.
 #[cfg(target_os = "macos")]
 mod carry;
+// What a close held back by the scene does: the questions asked first, the savings waited for.
+#[cfg(target_os = "macos")]
+mod closing;
 // The clipboard of the system, given to every field of text.
 #[cfg(target_os = "macos")]
 mod clipboard;

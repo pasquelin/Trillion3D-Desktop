@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use crate::closing::of_saving;
 use crate::scene_file::{Answer, Job, SceneFiles};
 use crate::session::{SaveAsk, Session};
 
@@ -24,9 +25,9 @@ pub(crate) struct SceneThread {
     files: Option<SceneFiles>,
     /// The answers of a thread gone, not read yet: read first, in their order, as if it lived.
     unread: VecDeque<Answer>,
-    /// The number of the last saving given: the savings a thread gone held are those up to it,
-    /// never one given after.
-    given: Option<u64>,
+    /// The savings given whose answer is not read, by their number, each with its file: those a
+    /// thread gone held and never answered are lost, and each is named.
+    given: Vec<(u64, PathBuf)>,
     /// The opening given and not answered: its file, and whether it forgets the changes of the
     /// scene. One at a time: the window asks none while one is read.
     opening: Option<(Option<PathBuf>, bool)>,
@@ -43,12 +44,13 @@ impl SceneThread {
             Some(files) => files,
             None => start().map_err(|error| NotGiven::NoThread(error.to_string()))?,
         };
-        let (saving, opening) = (job.saving(), job.opening());
+        let saving = job.saving().map(|(id, path)| (id, path.to_path_buf()));
+        let opening = job.opening();
         let given = files.give(job);
         self.files = Some(files);
         match given {
             Ok(()) => {
-                self.given = saving.or(self.given);
+                self.given.extend(saving);
                 if opening.is_some() {
                     self.opening = opening;
                 }
@@ -95,7 +97,7 @@ impl SceneThread {
         session.editor.scene.open_asked = None;
         let mut refused = Vec::new();
         for ask in std::mem::take(&mut session.editor.scene.save_asked) {
-            let (id, path) = (ask.id, Some(ask.path.clone()));
+            let (id, path) = (ask.id, ask.path.clone());
             let job = self.save_job(session, ask);
             let given = match self.give(job, &start) {
                 Err(NotGiven::Gone(mut job)) => {
@@ -112,16 +114,19 @@ impl SceneThread {
                 Err(NotGiven::NoThread(why)) => why,
                 Err(NotGiven::Gone(_)) => String::new(),
             };
-            let id = Some(id);
             refused.push(SaveRefused { id, path, why });
         }
         refused
     }
 
     /// Forgets the document the thread holds: that of a scene read and never shown. The next saving
-    /// reads the file of the scene shown first, so that it never writes the other's.
-    pub(crate) fn forget_document(&mut self) {
-        self.files = None;
+    /// reads the file of the scene shown first, so that it never writes the other's. The thread
+    /// lives on, with its savings and their answers: nothing is waited for.
+    pub(crate) fn forget_document(&self) {
+        if let Some(files) = &self.files {
+            // Gone, its document went with it; its end is read with its answers ([`Self::take`]).
+            let _ = files.give(Job::Forget);
+        }
     }
 
     /// Lets go of the thread once its savings are written or refused, or at once when the close
@@ -131,7 +136,9 @@ impl SceneThread {
             self.unread.extend(files.end(waits));
         }
         self.opening = None;
-        std::mem::take(&mut self.unread)
+        let answers = std::mem::take(&mut self.unread);
+        answers.iter().for_each(|answer| self.read(answer));
+        answers
     }
 
     /// The next answer, those of a thread gone first; `Err` once the thread ended on a panic and
@@ -139,15 +146,23 @@ impl SceneThread {
     /// one refused.
     pub(crate) fn take(&mut self) -> Option<Result<Answer, ()>> {
         if let Some(answer) = self.unread.pop_front() {
+            self.read(&answer);
             return Some(Ok(answer));
         }
         let answer = self.files.as_ref()?.take()?;
         match &answer {
             Ok(Answer::Opened { .. }) => self.opening = None,
-            Ok(Answer::Saved { .. }) => {}
+            Ok(answer) => self.read(answer),
             Err(()) => self.let_go(),
         }
         Some(answer)
+    }
+
+    /// `answer` is read: a saving it answers is waited for no more.
+    fn read(&mut self, answer: &Answer) {
+        if let Answer::Saved { id, .. } = answer {
+            self.given.retain(|(given, _)| given != id);
+        }
     }
 
     /// Forgets the thread found gone, the answers it gave kept; the opening it held and never
@@ -199,27 +214,23 @@ impl SceneThread {
     /// a saving by its number, are emptied of one lost. A saving asked since, given to the next
     /// thread, keeps what waits for it. Whether a saving was lost.
     pub(crate) fn forget_lost<A, B>(
-        &self,
+        &mut self,
         saving: &mut u32,
         last_save: &mut Option<(u64, A)>,
         after_save: &mut Option<(u64, B)>,
     ) -> bool {
-        let answered = t3dd_base::saturated_u32(self.unread_savings().count());
-        let lost = *saving > answered;
-        *saving = answered.min(*saving);
-        self.forget(last_save);
-        self.forget(after_save);
-        lost
-    }
-
-    /// Empties `slot` when it waits for a saving given to the thread gone and never answered.
-    fn forget<T>(&self, slot: &mut Option<(u64, T)>) {
-        if let (Some((id, _)), Some(given)) = (slot.as_ref(), self.given)
-            && *id <= given
-            && !self.unread_savings().any(|known| known == *id)
-        {
-            *slot = None;
+        let mut lost = std::mem::take(&mut self.given);
+        self.given = lost
+            .extract_if(.., |(id, _)| {
+                self.unread_savings().any(|known| known == *id)
+            })
+            .collect();
+        *saving = saving.saturating_sub(t3dd_base::saturated_u32(lost.len()));
+        for (id, _) in &lost {
+            of_saving(last_save, *id);
+            of_saving(after_save, *id);
         }
+        !lost.is_empty()
     }
 
     /// The savings answered by a thread gone and not read yet.
@@ -234,12 +245,12 @@ impl SceneThread {
 /// Why a saving is not written by a close that waits for none.
 const UNWAITED: &str = "closed without waiting for it";
 
-/// A saving the editor could not write as it closes: its number and its file (none: lost with its
-/// thread before the last asked, the only one known), and why, when it is known.
+/// A saving the editor could not write as it closes: its number and its file, and why, when it is
+/// known.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SaveRefused {
-    pub(crate) id: Option<u64>,
-    pub(crate) path: Option<PathBuf>,
+    pub(crate) id: u64,
+    pub(crate) path: PathBuf,
     pub(crate) why: String,
 }
 
@@ -274,7 +285,7 @@ impl ClosingFiles {
             files,
             start: Box::new(start),
             refused: Vec::new(),
-            waits: !session.editor.close_unwaited,
+            waits: !session.editor.close.is_some_and(|call| call.unwaited),
         }));
     }
 
@@ -292,7 +303,7 @@ impl ClosingFiles {
         let why = closing
             .refused
             .iter()
-            .find(|refused| refused.id == Some(id))
+            .find(|refused| refused.id == id)
             .map(|refused| refused.why.clone());
         session.editor.scene.at_close = Some(Mutex::new(closing));
         why
@@ -318,8 +329,8 @@ impl ClosingFiles {
             let asked = std::mem::take(&mut session.editor.scene.save_asked);
             self.refused
                 .extend(asked.into_iter().map(|ask| SaveRefused {
-                    id: Some(ask.id),
-                    path: Some(ask.path),
+                    id: ask.id,
+                    path: ask.path,
                     why: UNWAITED.to_owned(),
                 }));
         }
@@ -336,7 +347,6 @@ impl ClosingFiles {
             let scene = &mut session.editor.scene;
             scene.saving = scene.saving.saturating_sub(1);
             if let Err(why) = written {
-                let (id, path) = (Some(id), Some(path));
                 self.refused.push(SaveRefused { id, path, why });
             } else {
                 session.editor.saved(id, &path, point);
@@ -345,13 +355,9 @@ impl ClosingFiles {
         // Every saving is answered: the last asked still held is not written, and the next saving
         // no longer aims at its file.
         let scene = &mut session.editor.scene;
-        let mut last = scene
-            .last_save
-            .take()
-            .filter(|(id, _)| self.refused.iter().all(|known| known.id != Some(*id)));
+        (scene.last_save, scene.saving) = (None, 0);
         // Given and never answered: lost with a thread that panicked, or not waited for.
-        for _ in 0..std::mem::take(&mut scene.saving) {
-            let (id, path) = last.take().unzip();
+        for (id, path) in self.files.given.drain(..) {
             let why = if self.waits { "" } else { UNWAITED }.to_owned();
             self.refused.push(SaveRefused { id, path, why });
         }

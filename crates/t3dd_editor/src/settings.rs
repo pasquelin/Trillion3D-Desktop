@@ -538,6 +538,14 @@ pub(crate) struct EngineHostSettings {
               scope = global, sources = "user, session", writer = author)]
     pub(crate) close_boundaries: u32,
 
+    /// How often the window reads what came of a module it turns on or off, until the host
+    /// answers: a module that takes long to start is followed to its end, never waited for.
+    #[reflect(range(10..=10_000), unit = "ms", editor(title = "Follow a module turned on or off every", category = "general"))]
+    #[setting(default = 100, machine = none,
+              origin = "reasoning: a tenth of a second, the delay a person takes for at once; ten reads a second of one answer cost nothing",
+              scope = global, sources = "user, session", writer = author)]
+    pub(crate) switch_poll_ms: u32,
+
     /// The events of the topics the window of settings follows read at most at once: a burst
     /// longer is read in several reads of the same wake.
     #[reflect(range(1..=4_096), unit = "count(events)", editor(title = "Events read at once", category = "general"))]

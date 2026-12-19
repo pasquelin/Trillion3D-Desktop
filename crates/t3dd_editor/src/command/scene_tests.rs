@@ -3,8 +3,9 @@
 //! and the refusals of what would lose changes not saved.
 
 use super::codes;
+use crate::closing::CloseStep;
 use crate::scene_file::{SceneKeeper, SceneObject};
-use crate::session::{CloseStep, Host, Session};
+use crate::session::{Host, Session};
 
 /// The code `name` answers `json` with, sent as a terminal sends them, once applied (a reading,
 /// at once); none when it is done.
@@ -225,7 +226,7 @@ fn what_would_lose_changes_not_saved_is_refused_unless_asked_to_forget_them() {
         code(&mut session, "editor.app.close", "{}"),
         Some(codes::UNSAVED)
     );
-    assert!(!session.editor.closing, "the editor stays");
+    assert!(session.editor.close.is_none(), "the editor stays");
     // Asked to forget them: done.
     assert_eq!(
         code(
@@ -265,14 +266,14 @@ fn what_would_lose_changes_not_saved_is_refused_unless_asked_to_forget_them() {
         code(&mut session, "editor.app.close", r#"{"discard": true}"#),
         None
     );
-    assert!(session.editor.closing);
+    assert!(session.editor.close.is_some());
     // The other scene is read.
     session.editor.scene.open_asked = None;
     // A saving under way holds it: the close is given up, or asked again without waiting.
     session.editor.scene.saving = 1;
     assert_eq!(session.editor.close_step(), CloseStep::Stay);
     assert_eq!(code(&mut session, "editor.app.cancel_close", "{}"), None);
-    assert!(!session.editor.closing && session.editor.close_given_up);
+    assert!(session.editor.close.is_none() && session.editor.close_given_up);
     assert_eq!(code(&mut session, "editor.entity.create", "{}"), None);
     let unwaited = |discard: bool| format!(r#"{{"unwaited": true, "discard": {discard}}}"#);
     assert_eq!(

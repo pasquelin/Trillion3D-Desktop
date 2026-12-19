@@ -29,6 +29,7 @@ use t3dd_math::Vec3;
 
 use crate::args::{self, Options, Parsed};
 use crate::asks::{self, Pending, Question};
+use crate::closing::{CloseNext, CloseStep, Leaves, Leaving, of_saving};
 use crate::command::{self, Action, Log, LogLevel, LogTopic, Source, control_key, mods_of};
 use crate::config::{Config, ConfigIntent};
 use crate::densities::Densities;
@@ -48,9 +49,7 @@ use crate::readout::{self, Readout};
 use crate::scene_thread::{ClosingFiles, NotGiven};
 #[cfg(feature = "self-test")]
 use crate::selftest::SelfTest;
-use crate::session::{
-    CloseStep, CloseWait, Host, PanelId, PanelZone, SCROLL_PLACES, Session, WindowKind,
-};
+use crate::session::{Host, PanelId, PanelZone, SCROLL_PLACES, Session, WindowKind};
 use crate::shell::{self, FrameState};
 use crate::space::{self, Shot, Space};
 use crate::surfaces::{Owner, SurfaceHost};
@@ -197,46 +196,6 @@ fn newly_failed(failing: &mut Option<String>, came: Result<(), String>) -> Optio
     }
     failing.clone_from(&why);
     why
-}
-
-/// What `slot` holds for the saving `id`, taken out of it; nothing, and `slot` left as it is,
-/// when it holds another saving's.
-fn of_saving<T>(slot: &mut Option<(u64, T)>, id: u64) -> Option<T> {
-    if slot.as_ref().is_some_and(|(known, _)| *known == id) {
-        return slot.take().map(|(_, held)| held);
-    }
-    None
-}
-
-/// What closing the scene does first: close it at once (nothing to lose), ask the person, or save
-/// it then close it (`editor.scene_file.ask_on_close` off, as macOS does with « Ask to keep changes
-/// when closing documents » off).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Closing {
-    Close,
-    Ask,
-    SaveThenClose,
-}
-
-/// What closing a scene does first, `unsaved` whether it has changes not saved, `ask`
-/// `editor.scene_file.ask_on_close`: the one rule of it.
-fn closing_of(unsaved: bool, ask: bool) -> Closing {
-    match (unsaved, ask) {
-        (false, _) => Closing::Close,
-        (true, true) => Closing::Ask,
-        (true, false) => Closing::SaveThenClose,
-    }
-}
-
-/// What closes a scene with changes not saved, held while the person is asked (and, once she
-/// asked to save, until the saving is written): the editor quits, a tab closes, another scene
-/// opens (docs/design/editeur.md, amendment 27 point 7).
-enum Leaving {
-    Quit,
-    CloseScene,
-    Open(String),
-    /// The editor quits without waiting for the saving under way.
-    QuitUnwaited,
 }
 
 /// Where the thread that reads the folder of a project asked answers, and whether it is the project
@@ -1133,6 +1092,8 @@ impl BarsLit {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct GestureMoves {
     to: Option<(f64, f64)>,
+    /// How many moves came since the last point played.
+    moves: u32,
 }
 
 impl GestureMoves {
@@ -1141,17 +1102,20 @@ impl GestureMoves {
     /// move waiting undone).
     fn moved(&mut self, at: (f64, f64), played: Option<(f64, f64)>) -> bool {
         self.to = Some(at);
+        self.moves = self.moves.saturating_add(1);
         played != Some(at)
     }
 
-    /// The point to play now, if the pointer moved since the last one played.
-    fn take(&mut self) -> Option<(f64, f64)> {
-        self.to.take()
+    /// The point to play now, if the pointer moved since the last one played, and how many moves
+    /// it folds.
+    fn take(&mut self) -> Option<((f64, f64), u32)> {
+        let moves = std::mem::take(&mut self.moves);
+        Some((self.to.take()?, moves))
     }
 
     /// A gesture of its own begins: no move of one before is played for it.
     fn start(&mut self) {
-        self.to = None;
+        *self = Self::default();
     }
 }
 
@@ -1209,19 +1173,17 @@ struct Running {
     /// The thread that reads and writes the files of the scenes, started at the first file asked
     /// (docs/design/editeur.md, amendment 27), and what is followed of one gone.
     scenes: crate::scene_thread::SceneThread,
-    /// What closes the scene once the saving of this number is written: the person asked to save
-    /// before.
-    after_save: Option<(u64, Leaving)>,
     /// What closes the scene once the saving the window asked by its call of this invocation is
     /// written: tied to the number of that saving when the call answers it, kept while the call
     /// waits (put off by its boundary), dropped if the call is refused.
     save_call: Option<(t3dd_command::InvocationId, Leaving)>,
-    /// The question to ask before a scene with changes not saved closes, and what closes it,
-    /// until it is shown; then the question shown.
-    scene_asked: Option<(asks::SaveQuestion, Leaving)>,
-    scene_ask: Option<(Pending<asks::Keep>, Leaving)>,
-    /// How long the close asked waits for a saving.
-    close_wait: CloseWait,
+    /// What closes the scene by the call of this invocation, until it is answered: refused for
+    /// changes made since, the person is asked again.
+    leave_call: Option<(t3dd_command::InvocationId, Leaving)>,
+    /// What is held for a close: the saving it waits for, the questions asked first.
+    leaves: Leaves,
+    /// The question of a close shown.
+    scene_ask: Option<Pending<asks::Keep>>,
     /// The box of the system that names the file a scene is saved to asked, until it is shown
     /// (with what closes the scene once written, if anything); then the box shown.
     save_box_due: Option<Option<Leaving>>,
@@ -1819,7 +1781,7 @@ impl Running {
     /// Calls the command of `action`, played by `source`, a step of a gesture or not (`step`).
     fn play(&mut self, action: Action, source: Source, step: bool) {
         let action = action.now(&self.session.editor);
-        if self.asks_before_leaving(action) {
+        if self.leaves_scene(action, source) {
             return;
         }
         if action.asks_world(&self.session) {
@@ -1929,7 +1891,7 @@ impl Running {
                 self.call_step(Action::ScrollPanel(number, lines), Source::Mouse);
             }
         }
-        let Some(at) = self.gesture_to.take() else {
+        let Some((at, moves)) = self.gesture_to.take() else {
             return;
         };
         match self.drag {
@@ -1939,9 +1901,11 @@ impl Running {
                 }
                 self.drag = Some(Drag::Camera(button, gesture, at));
                 let sizes = (self.scale(), self.zones.view.h as f64);
-                let action = camera_step(gesture, (from, at), sizes, &self.session);
+                let (step, times) = camera_step(gesture, (from, at, moves), sizes, &self.session);
                 self.camera_moved = true;
-                self.call_step(action, Source::Mouse);
+                for _ in 0..times {
+                    self.call_step(step, Source::Mouse);
+                }
             }
             Some(Drag::Axis {
                 entity,
@@ -2679,7 +2643,7 @@ impl Running {
         let mut answered = 0_u32;
         while let Some(envelope) = self.host.answer() {
             answered = answered.saturating_add(1);
-            self.follow_save_call(&envelope);
+            self.follow_window_call(&envelope);
             let name = read_answer(
                 (&mut self.host, &mut self.log, &mut self.events),
                 envelope,
@@ -3703,14 +3667,11 @@ impl Running {
         }
     }
 
-    /// Whether `action` closes the scene with changes not saved (the editor quits, the tab of
-    /// the scene closes) and was taken here, to ask first ([`Self::ask_before_closing`]).
-    fn asks_before_leaving(&mut self, action: Action) -> bool {
+    /// Whether `action`, played by `source`, closes the scene (the editor quits, the tab of the
+    /// scene closes) and was taken here: the person asked first when it has changes not saved
+    /// ([`Self::ask_before_closing`]), else closed.
+    fn leaves_scene(&mut self, action: Action, source: Source) -> bool {
         let leaving = match action {
-            Action::Quit if self.close_waits() => {
-                self.ask_while_closing();
-                return true;
-            }
             Action::Quit => Leaving::Quit,
             Action::DocumentClose(tab)
                 if command::commands::closes_scene(&self.session.editor, tab) =>
@@ -3719,7 +3680,28 @@ impl Running {
             }
             _ => return false,
         };
-        self.ask_before_closing(leaving).is_none()
+        if let Some(leaving) = self.ask_before_closing(leaving) {
+            self.leave_now(leaving, false, source);
+        }
+        true
+    }
+
+    /// What the window knows of the scene now, for a close.
+    fn close_now(&self) -> crate::closing::Now {
+        let editor = &self.session.editor;
+        crate::closing::Now {
+            unsaved: editor.history.unsaved(),
+            ask: self
+                .session
+                .settings
+                .followed()
+                .scene_file
+                .now()
+                .ask_on_close,
+            writing: editor.scene.writing(),
+            closing: editor.close.is_some(),
+            last_save: editor.scene.last_save.as_ref().map(|(id, _)| *id),
+        }
     }
 
     /// The scene is to close for `leaving`: when it has changes not saved, the person is asked
@@ -3728,40 +3710,49 @@ impl Running {
     /// scene without a file asks the system's box for one first). `leaving` given back when it was
     /// not taken here (the scene has no change not saved: the caller closes it).
     fn ask_before_closing(&mut self, leaving: Leaving) -> Option<Leaving> {
-        let ask = self
-            .session
-            .settings
-            .followed()
-            .scene_file
-            .now()
-            .ask_on_close;
-        match closing_of(self.session.editor.history.unsaved(), ask) {
-            Closing::Close => return Some(leaving),
-            Closing::SaveThenClose => {
-                self.save_scene(Some(leaving));
-                return None;
+        match self.leaves.leave(leaving, &self.close_now()) {
+            CloseNext::Leave(leaving, _) => Some(leaving),
+            next => {
+                self.do_next(next);
+                None
             }
-            Closing::Ask => {}
         }
-        self.ask_of_scene(
+    }
+
+    /// Does what was decided of a close ([`crate::closing`]); the loop turns for it.
+    fn do_next(&mut self, next: CloseNext) {
+        self.woken = true;
+        match next {
+            CloseNext::Nothing => {}
+            CloseNext::Leave(leaving, discard) => self.leave_now(leaving, discard, Source::Window),
+            CloseNext::Save(after) => self.save_scene(after),
+            CloseNext::GiveUp => self.send(
+                command::commands::AppCancelCloseCommand::REF.name,
+                &t3dd_command::NoArgs::default(),
+                Source::Window,
+            ),
+            CloseNext::Show(waits) => self.show_scene_ask(waits),
+        }
+    }
+
+    /// Shows the question of a close that waits for the disk (`waits`: to wait on, to close
+    /// without waiting, or to stay open), or the one of the changes not saved. Never waited for.
+    fn show_scene_ask(&mut self, waits: bool) {
+        let words = if waits {
+            [
+                Label::SceneWaitTitle,
+                Label::SceneWaitMessage,
+                Label::SceneWait,
+                Label::SceneCloseUnwaited,
+            ]
+        } else {
             [
                 Label::SceneAskTitle,
                 Label::SceneAskMessage,
                 Label::Save,
                 Label::SceneDontSave,
-            ],
-            leaving,
-        );
-        None
-    }
-
-    /// Asks the question of `words` (its title, its message, its button that loses nothing and the
-    /// one that may) about the scene, before `leaving`. One question at a time: another asked
-    /// meanwhile is not asked twice.
-    fn ask_of_scene(&mut self, words: [Label; 4], leaving: Leaving) {
-        if self.scene_ask.is_some() || self.scene_asked.is_some() {
-            return;
-        }
+            ]
+        };
         let [named, message, save, discard] = words.map(|label| label.text(self.language));
         let mut title = String::new();
         labels::fill(&mut title, named, &[&self.session.editor.scene.name]);
@@ -3772,30 +3763,7 @@ impl Running {
             discard,
             stay: Label::SetCancel.text(self.language),
         };
-        self.scene_asked = Some((question, leaving));
-        self.woken = true;
-    }
-
-    /// Whether the editor is to close once a saving under way is written: asked to close, or to
-    /// save then close.
-    fn close_waits(&self) -> bool {
-        let editor = &self.session.editor;
-        editor.scene.writing()
-            && (editor.closing || matches!(self.after_save, Some((_, Leaving::Quit))))
-    }
-
-    /// Says that the close waits for the disk, and asks to wait on, to close without waiting, or
-    /// to stay open.
-    fn ask_while_closing(&mut self) {
-        self.ask_of_scene(
-            [
-                Label::SceneWaitTitle,
-                Label::SceneWaitMessage,
-                Label::SceneWait,
-                Label::SceneCloseUnwaited,
-            ],
-            Leaving::QuitUnwaited,
-        );
+        self.scene_ask = Some(asks::save_alert(&question, &self.window));
     }
 
     /// Tells the person once, `editor.scene_file.close_notice_ms` after it began, that the close
@@ -3803,92 +3771,93 @@ impl Running {
     fn follow_close_wait(&mut self, now: Instant) -> Option<Instant> {
         let files = self.session.settings.followed().scene_file.now();
         let notice = Duration::from_millis(files.close_notice_ms.into());
-        let due = self.close_wait.due(self.close_waits(), now, notice)?;
-        if due > now {
-            return Some(due);
-        }
-        self.ask_while_closing();
-        None
+        self.leaves.follow_wait(&self.close_now(), now, notice)
     }
 
-    /// Shows the question asked before the scene closes, once no other box or question of the
-    /// system is open: never waited for.
+    /// Shows the next question asked before the scene closes, once no other box or question of
+    /// the system is open ([`Leaves::show`]).
     fn follow_scene_ask(&mut self) {
         if self.system_box_open() {
             return;
         }
-        if let Some((question, leaving)) = self.scene_asked.take() {
-            self.scene_ask = Some((asks::save_alert(&question, &self.window), leaving));
+        let next = self.leaves.show(&self.close_now());
+        if next != CloseNext::Nothing {
+            self.do_next(next);
         }
     }
 
     /// Closes the scene for `leaving` by its command, its changes forgotten when `discard`: the
-    /// tab of the scene, wherever it stands now (closed already, nothing).
+    /// tab of the scene, wherever it stands now (closed already, nothing). Refused for a change
+    /// made before it is played, the person is asked ([`Self::follow_window_call`]).
     fn leave_now(&mut self, leaving: Leaving, discard: bool, source: Source) {
-        match leaving {
-            Leaving::Quit => self.send(
-                command::commands::AppCloseCommand::REF.name,
+        use command::commands as calls;
+        let sent = match &leaving {
+            Leaving::Quit | Leaving::QuitUnwaited => self.send_leave(
+                calls::AppCloseCommand::REF.name,
                 &command::CloseArgs {
                     discard,
-                    unwaited: false,
-                },
-                source,
-            ),
-            Leaving::QuitUnwaited => self.send(
-                command::commands::AppCloseCommand::REF.name,
-                &command::CloseArgs {
-                    discard,
-                    unwaited: true,
+                    unwaited: leaving == Leaving::QuitUnwaited,
                 },
                 source,
             ),
             Leaving::CloseScene => {
                 let documents = &self.session.editor.kept().documents;
-                let tab = (0..documents.count())
-                    .find(|tab| documents.document(*tab) == Some(crate::documents::SCENE));
-                if let Some(tab) = tab {
-                    let tab = t3dd_base::saturated_u32(tab);
-                    self.send(
-                        command::commands::DocumentCloseCommand::REF.name,
-                        &command::TabCloseArgs { tab, discard },
-                        source,
-                    );
-                }
+                let Some(tab) = (0..documents.count())
+                    .find(|tab| documents.document(*tab) == Some(crate::documents::SCENE))
+                else {
+                    return;
+                };
+                let tab = t3dd_base::saturated_u32(tab);
+                self.send_leave(
+                    calls::DocumentCloseCommand::REF.name,
+                    &command::TabCloseArgs { tab, discard },
+                    source,
+                )
             }
-            Leaving::Open(path) => self.send(
-                command::commands::SceneOpenCommand::REF.name,
-                &command::SceneOpenArgs { path, discard },
-                source,
-            ),
-        }
+            Leaving::Open(path) => {
+                let path = path.clone();
+                self.send_leave(
+                    calls::SceneOpenCommand::REF.name,
+                    &command::SceneOpenArgs { path, discard },
+                    source,
+                )
+            }
+        };
+        self.leave_call = sent.map(|invocation| (invocation, leaving));
+    }
+
+    /// Sends the command `name` with `args`, which closes the scene, called by `source`: its
+    /// invocation, none when it is refused at once.
+    fn send_leave(
+        &mut self,
+        name: &str,
+        args: &dyn t3dd_reflect::Reflect,
+        source: Source,
+    ) -> Option<t3dd_command::InvocationId> {
+        let (sent, refused) = match self.host.lend_queued(name, args) {
+            Ok(invocation) => (Some(invocation), None),
+            Err(envelope) => (None, Some(envelope)),
+        };
+        note_queued(&mut self.events, (name, source), refused.as_deref());
+        note_sent(
+            (&mut self.host, &mut self.log),
+            (name, source, false),
+            refused,
+            self.language,
+        );
+        self.woken = true;
+        sent
     }
 
     /// Reads the answer to the question asked before the scene closes, if the system gave it:
-    /// saved first, closed forgetting its changes, or left open.
+    /// saved first, closed forgetting its changes, or left open ([`Leaves::answered`]).
     fn read_scene_ask(&mut self) {
-        let Some((answer, leaving)) = answered(&mut self.scene_ask) else {
+        let Some(answer) = self.scene_ask.as_mut().and_then(Pending::answer) else {
             return;
         };
-        self.woken = true;
-        if matches!(leaving, Leaving::QuitUnwaited) {
-            match answer {
-                asks::Keep::Stay => self.send(
-                    command::commands::AppCancelCloseCommand::REF.name,
-                    &t3dd_command::NoArgs::default(),
-                    Source::Window,
-                ),
-                // Answered by the disk meanwhile, and still open: what is not saved is asked about.
-                _ if !self.close_waits() => self.call(Action::Quit, Source::Window),
-                asks::Keep::Discard => self.leave_now(leaving, true, Source::Window),
-                asks::Keep::Save => {}
-            }
-            return;
-        }
-        match answer {
-            asks::Keep::Save => self.save_scene(Some(leaving)),
-            asks::Keep::Discard => self.leave_now(leaving, true, Source::Window),
-            asks::Keep::Stay => {}
-        }
+        self.scene_ask = None;
+        let next = self.leaves.answered(answer, &self.close_now());
+        self.do_next(next);
     }
 
     /// Saves the scene into its file by its command, then closes it for `after` once that saving
@@ -3964,7 +3933,7 @@ impl Running {
 
     /// Calls the command of a saving `name` with `args`, and keeps `after`, what closes the scene
     /// once that saving is written, by the invocation of the call: tied to its saving when the
-    /// call answers ([`Self::follow_save_call`]).
+    /// call answers ([`Self::follow_window_call`]).
     fn send_save(&mut self, name: &str, args: &dyn t3dd_reflect::Reflect, after: Option<Leaving>) {
         let refused = match self.host.lend_queued(name, args) {
             Ok(invocation) => {
@@ -3987,8 +3956,23 @@ impl Running {
 
     /// The answer `envelope` of a call applied: when it answers the call of a saving the window
     /// made to close the scene once written, what closes is tied to the number of that saving;
-    /// the call refused, nothing closes.
-    fn follow_save_call(&mut self, envelope: &t3dd_command::Envelope) {
+    /// the call refused, nothing closes. When it answers a call that closes the scene, refused for
+    /// changes made since it was sent, the person is asked; a close of the editor given up at the
+    /// same boundary stays given up.
+    fn follow_window_call(&mut self, envelope: &t3dd_command::Envelope) {
+        if let Some((_, leaving)) = self
+            .leave_call
+            .take_if(|(invocation, _)| *invocation == envelope.invocation)
+        {
+            if leaving.quits() && self.session.editor.close_given_up {
+                self.session.editor.close = None;
+            } else if envelope.error_code() == Some(command::codes::UNSAVED)
+                && let Some(leaving) = self.ask_before_closing(leaving)
+            {
+                self.leave_now(leaving, false, Source::Window);
+            }
+            return;
+        }
         let Some((_, leaving)) = self
             .save_call
             .take_if(|(invocation, _)| *invocation == envelope.invocation)
@@ -4002,14 +3986,14 @@ impl Running {
         if envelope.error.is_none()
             && let Some(saving) = saving
         {
-            self.after_save = Some((saving.save, leaving));
+            self.leaves.after(saving.save, leaving);
         }
     }
 
     /// Gives the thread of the files of the scenes what the commands asked: the savings first,
     /// in their order, then the opening (none: the scene of example again). While a scene opens,
     /// its edits are refused, as while a world is made. What closes the scene once saved is tied
-    /// to its saving by the answer of its call ([`Self::follow_save_call`]).
+    /// to its saving by the answer of its call ([`Self::follow_window_call`]).
     fn follow_scene(&mut self) {
         let scene = &self.session.editor.scene;
         if scene.open_asked.is_none() && scene.save_asked.is_empty() {
@@ -4108,7 +4092,7 @@ impl Running {
         let unwritten = self.scenes.forget_lost(
             &mut scene.saving,
             &mut scene.last_save,
-            &mut self.after_save,
+            &mut self.leaves.after_save,
         );
         if self.making.is_none() {
             self.session.editor.making = None;
@@ -4125,7 +4109,7 @@ impl Running {
     /// The saving `id` will not be written: what waited for it closes nothing, and the scene's
     /// next saving no longer aims at its file.
     fn save_ended(&mut self, id: u64) {
-        of_saving(&mut self.after_save, id);
+        of_saving(&mut self.leaves.after_save, id);
         of_saving(&mut self.session.editor.scene.last_save, id);
     }
 
@@ -4218,7 +4202,8 @@ impl Running {
     /// The saving `id` written at `path`, as the scene stood at `point`. The last saving asked
     /// alone makes the scene saved and `path` its file (a saving under another name too), and
     /// lists it in the file browser when it lies in the project; then what waited for that
-    /// saving closes the scene. Not written: the log says why, the scene keeps its changes, and
+    /// saving closes the scene, the person asked again when it changed meanwhile. Not written: the
+    /// log says why, the scene keeps its changes, and
     /// what waited for it closes nothing.
     fn scene_saved(
         &mut self,
@@ -4252,9 +4237,8 @@ impl Running {
             [Label::SceneSavedLog.text(language), &file, ""],
             (LogLevel::Info, LogTopic::Document),
         );
-        if let Some(leaving) = of_saving(&mut self.after_save, id) {
-            self.leave_now(leaving, false, Source::Window);
-        }
+        let next = self.leaves.saved(id, &self.close_now());
+        self.do_next(next);
     }
 
     /// The window asked to close ([`crate::session::Editor::close_step`]): it closes once the
@@ -4263,8 +4247,15 @@ impl Running {
     /// nothing.
     fn follow_close(&mut self, event_loop: &ActiveEventLoop) {
         if std::mem::take(&mut self.session.editor.close_given_up) {
-            self.after_save
-                .take_if(|(_, leaving)| matches!(leaving, Leaving::Quit));
+            self.leaves.given_up();
+            self.save_call.take_if(|(_, leaving)| leaving.quits());
+            let boxes = [
+                self.save_box_due.as_mut(),
+                self.save_box.as_mut().map(|(_, after)| after),
+            ];
+            for after in boxes.into_iter().flatten() {
+                after.take_if(|leaving| leaving.quits());
+            }
         }
         match self.session.editor.close_step() {
             CloseStep::Stay => {}
@@ -4273,6 +4264,14 @@ impl Running {
             }
             CloseStep::Exit => event_loop.exit(),
         }
+    }
+
+    /// Whether the commands applied without an image left something of a close to do: a question
+    /// to show, a wait of the disk to follow, a call to play.
+    fn close_turns_again(&self) -> bool {
+        self.leaves
+            .turns_again(&self.close_now(), !self.system_box_open())
+            || (self.leave_call.is_some() || self.save_call.is_some()) && self.woken
     }
 
     /// The scene is named otherwise: the windows that say its name say the new one.
@@ -6866,13 +6865,14 @@ impl Running {
         }
     }
 
-    /// A page of the settings refused `busy` asked again once its delay has passed at `now`, and
-    /// what came read then (no event of the host wakes the loop for it): nothing before.
+    /// A page of the settings refused `busy` asked again once its delay has passed at `now`, the
+    /// outcome of a module turned on or off too, and what came read then (no event of the host
+    /// wakes the loop for it): nothing before.
     fn ask_settings_when_due(&mut self, now: Instant) {
         if self
             .session
             .settings
-            .page_due()
+            .wake_due()
             .is_some_and(|due| due <= now)
         {
             self.read_host();
@@ -8828,19 +8828,20 @@ fn travel_most(session: &Session) -> f64 {
 }
 
 /// The step of the camera a drag `gesture` plays as the pointer goes `from` a point `at` another,
-/// the scale of the screen and the height of the view `sizes`, for `session` as it stands: its
-/// distances cut to [`travel_most`] ([`Action::within_travel`]).
+/// the scale of the screen and the height of the view `sizes`, for `session` as it stands, and how
+/// many times it is played: more than once when its distances are past [`travel_most`], for the
+/// `moves` it folds ([`Action::in_steps`]).
 fn camera_step(
     gesture: CameraGesture,
-    (from, at): ((f64, f64), (f64, f64)),
+    (from, at, moves): ((f64, f64), (f64, f64), u32),
     sizes: (f64, f64),
     session: &Session,
-) -> Action {
+) -> (Action, u32) {
     let moved = (at.0 - from.0, at.1 - from.1);
     let rules = session.settings.followed().navigation.now();
     gesture
         .action(moved, sizes, &session.editor.camera, rules)
-        .within_travel(travel_most(session))
+        .in_steps(travel_most(session), moves)
 }
 
 /// Sends the command of `action` through `host` (`paused`, as [`Action::with_args`] reads it), called by
@@ -8855,15 +8856,25 @@ fn send_action(
     language: Language,
 ) -> (&'static str, bool) {
     let (name, refused) = host.play(action, paused);
-    match &refused {
+    note_queued(events, (name, source), refused.as_deref());
+    let waits = note_sent((host, log), (name, source, step), refused, language);
+    (name, waits)
+}
+
+/// The journal of the events told that the call of `name` by `source` is queued, or `refused` at
+/// once.
+fn note_queued(
+    events: &mut EventsLog,
+    (name, source): (&str, Source),
+    refused: Option<&t3dd_command::Envelope>,
+) {
+    match refused {
         Some(envelope) => events.fact(format_args!(
             "command {name} from {source:?}: refused at once, {:?}",
             envelope.status
         )),
         None => events.fact(format_args!("command {name} from {source:?}: queued")),
     }
-    let waits = note_sent((host, log), (name, source, step), refused, language);
-    (name, waits)
 }
 
 /// The log of the commands told that the call of `name` by `source`, a step of a gesture or not
@@ -9477,11 +9488,10 @@ impl App {
             project_seen: 0,
             project_reading: None,
             scenes: crate::scene_thread::SceneThread::default(),
-            after_save: None,
             save_call: None,
-            scene_asked: None,
+            leave_call: None,
+            leaves: Leaves::default(),
             scene_ask: None,
-            close_wait: CloseWait::default(),
             save_box_due: None,
             save_box: None,
             launch_project: Some(project.display().to_string()),
@@ -11541,8 +11551,7 @@ impl App {
         // Every saving asked is written or refused before the window goes, those given before the
         // close too; an opening is read by nobody. A refusal is said, whatever closed the editor.
         for refused in ClosingFiles::finish(&mut running.session) {
-            let path = refused.path.unwrap_or_default();
-            let (path, why) = (path.display(), &refused.why);
+            let (path, why) = (refused.path.display(), &refused.why);
             eprintln!("t3dd-editor: the scene is not written as the editor closes: {path} {why}");
             running
                 .events
@@ -12615,11 +12624,11 @@ impl ApplicationHandler<Wake> for App {
         let wake = self.self_test_turn(event_loop, now);
         #[cfg(not(feature = "self-test"))]
         let wake = None;
-        // A page of the settings refused `busy` is asked again once its delay has passed; the loop
-        // wakes for it.
+        // A page of the settings refused `busy` is asked again once its delay has passed, and the
+        // outcome of a module turned on or off; the loop wakes for them.
         let settings_due = self.running.as_mut().and_then(|running| {
             running.ask_settings_when_due(now);
-            running.session.settings.page_due()
+            running.session.settings.wake_due()
         });
         // The bars shown by a scroll hide when due; the loop wakes for it.
         let bars = self.running.as_mut().and_then(|running| {
@@ -12694,7 +12703,10 @@ impl ApplicationHandler<Wake> for App {
         }
         // The question asked is shown by the system; its answer is read when it comes. While the
         // self-test runs, none is shown: the test answers it.
+        let mut closing = None;
         if let Some(running) = self.running.as_mut() {
+            // Before the questions are shown: the one it asks is shown at this turn.
+            closing = running.follow_close_wait(now);
             #[cfg(feature = "self-test")]
             if testing {
                 running.asks_to_the_test();
@@ -12710,10 +12722,6 @@ impl ApplicationHandler<Wake> for App {
             running.follow_save_box();
             running.read_save_box();
         }
-        let closing = self
-            .running
-            .as_mut()
-            .and_then(|running| running.follow_close_wait(now));
         // What the controls open over the content follows them, in windows of its own; the
         // picker of a colour too, in a window of the editor.
         if let Some(running) = self.running.as_mut()
@@ -12815,6 +12823,11 @@ impl ApplicationHandler<Wake> for App {
                 running.take_made_world();
                 running.take_scene_answers();
                 running.follow_close(event_loop);
+                // What it left to do is done at a turn of its own: the loop does not sleep on it.
+                if running.close_turns_again() {
+                    event_loop.set_control_flow(ControlFlow::Poll);
+                    return;
+                }
             }
             // An image owed to the presenter waits for its thread, which wakes the loop once it
             // can take one: a time already past (the readout due, a look of the self-test) would
@@ -13802,18 +13815,6 @@ mod tests {
             newly_failed(&mut failing, failed()).as_deref(),
             Some("a step")
         );
-    }
-
-    /// Closing a scene with changes not saved asks first; with `editor.scene_file.ask_on_close`
-    /// off, it saves then closes, as macOS does, and never forgets the changes; with nothing to
-    /// lose, it closes at once.
-    /// Fault caught: off, the changes were forgotten without a word.
-    #[test]
-    fn closing_a_changed_scene_without_asking_saves_it() {
-        assert_eq!(closing_of(true, true), Closing::Ask);
-        assert_eq!(closing_of(true, false), Closing::SaveThenClose);
-        assert_eq!(closing_of(false, true), Closing::Close);
-        assert_eq!(closing_of(false, false), Closing::Close);
     }
 
     /// A press on the button that closes a tab, let go after the pointer left the window, closes
@@ -15228,13 +15229,13 @@ mod tests {
         }
         assert_eq!(
             moves.take(),
-            Some((5.0, 1.0)),
-            "one call, to the last point"
+            Some(((5.0, 1.0), 5)),
+            "one call, to the last point, its moves counted"
         );
         assert_eq!(moves.take(), None, "nothing more until the pointer moves");
         // Back where it was played: no image asked, the point kept to undo the one waiting.
         assert!(!moves.moved(played, Some(played)));
-        assert_eq!(moves.take(), Some(played));
+        assert_eq!(moves.take(), Some((played, 1)));
         // A gesture of its own: the point of the one before is not played for it.
         moves.moved((9.0, 9.0), None);
         moves.start();

@@ -299,7 +299,7 @@ measure and are never saved.
   module, a comment, an object without a place) is written back as it was read.
 - **Before closing**: closing the tab of a scene with changes not saved, opening another scene, or
   quitting asks Save, Don't Save or Cancel (`editor.scene_file.ask_on_close`; off, it is saved without asking, then closes, as macOS does). Don't Save forgets the changes: the file is read again.
-- **While closing**: the editor waits for the savings not finished, and can still be used. After
+- **While closing**: the editor waits for the savings not finished, unless you close without waiting, and can still be used. After
   `editor.scene_file.close_notice_ms` (2 seconds by default), or when you quit again, it says that
   it waits for the disk, and asks Wait, Close Without Waiting or Cancel. A change made while it
   waits is never forgotten: the editor asks again before it closes.
@@ -431,7 +431,11 @@ position that has a value, from the strongest, where each was posed (a line of a
 the masked ones said, the value that would come back, the limit of this device, what the rule of
 a default that follows the machine reads. A value that waits for a reload says both values and
 what it waits for (« 4 now · 8 at the next launch of the editor »); for a module, its button
-« Reload the module » plays `module.disable` then `module.enable`, shown only for a module its
+« Reload the module » turns the module off with the modules that require it (`module.disable` with
+`cascade`), then turns each on again, in the reverse order (`module.enable`); a module that does not
+come back on is said on the line and in the log. The editor reads what came of each switch
+(`module.get_switch_outcome`) every `editor.engine_host.switch_poll_ms` (100 ms by default) until
+it ends. The button is shown only for a module its
 description (`module.describe`) says may be reloaded. A line of a module that is off
 says so, with its button « Turn on » (`module.enable`). A value a limit of the device brought
 within it says the value asked, the value taken and the limit. A setting the build fixes is greyed;

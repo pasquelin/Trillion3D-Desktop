@@ -530,8 +530,8 @@ pub(crate) enum SettingsAsk {
     /// The technical name of a line put on the clipboard of the system, for a terminal (§3.5):
     /// the editor's own, asked of no host.
     CopyName(String),
-    /// The module of a line switched: reloaded, for a value that waits for it (`module.disable`,
-    /// then `module.enable`), or turned on (`module.enable`).
+    /// The module of a line switched: reloaded with those that require it, for a value that waits
+    /// for it (`module.disable`, then `module.enable` of each), or turned on (`module.enable`).
     Module(String, StateAct),
     /// What a dry run foresaw of a value that waited for Apply, forgotten with it: of a line, or
     /// of every line (Cancel).

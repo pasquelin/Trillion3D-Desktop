@@ -275,7 +275,7 @@ fn a_saving_asked_as_the_editor_closes_is_answered_by_what_came_of_it() {
     assert_eq!(session.editor.scene.file, Some(written), "the last written");
     let told = ClosingFiles::finish(&mut session);
     assert_eq!(told.len(), 1);
-    assert_eq!(told[0].path, Some(refused));
+    assert_eq!(told[0].path, refused);
     assert!(!told[0].why.is_empty(), "why");
 }
 
@@ -296,7 +296,7 @@ fn a_saving_given_before_the_close_and_refused_is_told() {
     ClosingFiles::begin(&mut session, thread, || SceneFiles::start(|| {}));
     let told = ClosingFiles::finish(&mut session);
     assert_eq!(told.len(), 1);
-    assert_eq!((told[0].id, told[0].path.as_ref()), (Some(1), Some(&path)));
+    assert_eq!((told[0].id, &told[0].path), (1, &path));
     assert!(!told[0].why.is_empty(), "why");
     let (gone, release) = given(vec![opening(None, false), saving(1, &path)]);
     ended(&gone, &release);
@@ -312,17 +312,18 @@ fn a_saving_given_before_the_close_and_refused_is_told() {
 /// the changes. The fault: the editor closed at once, and the refusal was lost with the changes.
 #[test]
 fn a_close_waits_for_the_savings_and_a_refusal_keeps_the_editor_open() {
-    use crate::session::CloseStep;
+    use crate::closing::{CloseCall, CloseStep};
+    let asked = Some(CloseCall::default());
     let (mut host, mut session) = crate::test_kit::opened(0);
     let editor = &mut session.editor;
     assert_eq!(editor.close_step(), CloseStep::Stay, "not asked");
-    editor.closing = true;
+    editor.close = asked;
     editor.scene.saving = 1;
     assert_eq!(editor.close_step(), CloseStep::Stay, "a saving waits");
     editor.scene.saving = 0;
     editor.save_refused();
     assert_eq!(editor.close_step(), CloseStep::Stay, "a saving refused");
-    editor.closing = true;
+    editor.close = asked;
     assert_eq!(editor.close_step(), CloseStep::Exit, "every saving written");
     let _answer = host.call_json("editor.entity.create", "{}");
     assert!(until(|| {
@@ -332,7 +333,11 @@ fn a_close_waits_for_the_savings_and_a_refusal_keeps_the_editor_open() {
     let editor = &mut session.editor;
     assert_eq!(editor.close_step(), CloseStep::Ask, "changed meanwhile");
     assert_eq!(editor.close_step(), CloseStep::Stay, "asked once");
-    (editor.closing, editor.close_forgets) = (true, Some(editor.history.point()));
+    editor.close = Some(CloseCall {
+        forgets: Some(editor.history.point()),
+        unwaited: true,
+    });
+    editor.scene.saving = 1;
     assert_eq!(
         editor.close_step(),
         CloseStep::Exit,
@@ -348,25 +353,8 @@ fn a_close_waits_for_the_savings_and_a_refusal_keeps_the_editor_open() {
     assert_eq!(
         session.editor.close_step(),
         CloseStep::Ask,
-        "a change made since the call is not one it forgets"
+        "a change made since the call is not one it forgets, a saving waited for or not"
     );
-}
-
-/// A close that waits for the disk is told to the person once, after its notice; another wait is
-/// told again. The fault: the editor asked to close did nothing, and said nothing.
-#[test]
-fn a_close_that_waits_is_told_once() {
-    let mut wait = crate::session::CloseWait::default();
-    let began = std::time::Instant::now();
-    let notice = std::time::Duration::from_secs(2);
-    let due = Some(began + notice);
-    assert_eq!(wait.due(false, began, notice), None);
-    for _ in 0..2 {
-        assert_eq!(wait.due(true, began, notice), due, "the loop wakes then");
-        assert_eq!(wait.due(true, began + notice, notice), due, "told");
-        assert_eq!(wait.due(true, began + notice, notice), None, "once");
-        assert_eq!(wait.due(false, began + notice, notice), None);
-    }
 }
 
 /// The person closes without waiting for a disk that answers no more: the editor closes, and every
@@ -376,9 +364,14 @@ fn a_close_that_waits_for_none_ends_and_tells_what_is_not_written() {
     let folder = HostTestFolder::new(None);
     let path = folder.project().join("Hall.scene.toml");
     // Held in the opening, the saving behind it, as by a disk.
-    let (held, release) = given(vec![opening(None, false), saving(0, &path)]);
+    let other = folder.project().join("Attic.scene.toml");
+    let (held, release) = given(vec![
+        opening(None, false),
+        saving(0, &other),
+        saving(2, &path),
+    ]);
     let (_host, mut session) = crate::test_kit::opened(0);
-    session.editor.scene.saving = 1;
+    session.editor.scene.saving = 2;
     session.editor.scene.save_asked.push(SaveAsk {
         id: 1,
         path: path.clone(),
@@ -386,7 +379,10 @@ fn a_close_that_waits_for_none_ends_and_tells_what_is_not_written() {
         given: Vec::new(),
         point: Point::Empty(0),
     });
-    session.editor.close_unwaited = true;
+    session.editor.close = Some(crate::closing::CloseCall {
+        forgets: None,
+        unwaited: true,
+    });
     // Released in the end, so that a close that waits fails the test and never hangs it.
     let (closed, wait) = channel::<()>();
     let releaser = std::thread::spawn(move || {
@@ -401,7 +397,9 @@ fn a_close_that_waits_for_none_ends_and_tells_what_is_not_written() {
         matches!(releaser.join(), Ok(Err(RecvTimeoutError::Disconnected))),
         "the close waited for the thread"
     );
-    assert_eq!(told.len(), 2);
+    let named = told.iter().map(|refused| (refused.id, &refused.path));
+    let each = [(1, &path), (0, &other), (2, &path)];
+    assert!(named.eq(each), "each by its number and its file: {told:?}");
     assert!(
         told.iter().all(|refused| refused.why == UNWAITED),
         "{told:?}"
@@ -424,7 +422,7 @@ fn a_saving_lost_with_its_thread_at_the_close_is_told_to_its_caller() {
     assert!(ClosingFiles::write_now(&mut session, 7).is_some());
     let told = ClosingFiles::finish(&mut session);
     assert_eq!(told.len(), 1, "said once");
-    assert_eq!(told[0].path, Some(path));
+    assert_eq!(told[0].path, path);
 }
 
 /// A scene read and never shown, its world refused: the next saving of the scene shown keeps what
@@ -482,4 +480,41 @@ fn a_scene_never_shown_is_not_written_over_the_one_shown() {
     let text = crate::test_kit::text_of(&hall);
     assert!(text.contains("# Of the Hall"), "{text}");
     assert!(!text.contains("# Of the Attic"), "{text}");
+}
+
+/// A scene read and never shown while a saving given is not answered: the window waits for nothing,
+/// and reads the answer of that saving still. The fault: the thread was let go, waited for on the
+/// thread of the window, and its answers lost, the editor waiting for them for ever.
+#[test]
+fn a_document_forgotten_keeps_the_savings_and_their_answers() {
+    let folder = HostTestFolder::new(None);
+    let path = folder.project().join("Hall.scene.toml");
+    // Held after the opening, the saving behind it, as by a disk.
+    let (release, released) = channel::<()>();
+    let held = AtomicU32::new(0);
+    let start = move || {
+        SceneFiles::start(move || {
+            if held.fetch_add(1, Ordering::SeqCst) == 0 {
+                let _ = released.recv_timeout(std::time::Duration::from_secs(2));
+            }
+        })
+    };
+    let mut thread = SceneThread::default();
+    assert!(thread.give(opening(None, false), start).is_ok());
+    let never = || -> std::io::Result<SceneFiles> { panic!("no thread is started") };
+    assert!(thread.give(saving(1, &path), never).is_ok());
+    thread.forget_document();
+    assert!(release.send(()).is_ok(), "the window waited for the thread");
+    assert!(matches!(
+        answers(&mut thread, 2).as_slice(),
+        [
+            Answer::Opened { .. },
+            Answer::Saved {
+                id: 1,
+                written: Ok(()),
+                ..
+            }
+        ]
+    ));
+    assert!(thread.given.is_empty());
 }

@@ -70,7 +70,7 @@ impl Edit {
 /// the pile empty in an epoch. What an empty pile stands for changes each time edits are forgotten
 /// (the oldest past the room, the pile cleared, a world made again, a new document): each such
 /// forgetting starts another epoch, so that an empty pile of before is never taken for one of now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Point {
     Edit(u64),
     Empty(u64),
