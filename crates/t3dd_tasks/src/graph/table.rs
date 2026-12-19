@@ -1769,11 +1769,12 @@ mod tests {
                 .ok()
         };
         // W leaves its place, whose announcement says so, then takes it again.
-        let left = attach("test.w").map(|attached| attached.id());
+        let place = |attached: &AttachedThread| attached.id().map(|id| id.participant());
+        let left = attach("test.w").map(|attached| place(&attached));
         let Some(mut w) = attach("test.w") else {
             panic!("W not attached");
         };
-        assert_eq!(Some(w.id()), left);
+        assert_eq!(Some(place(&w)), left);
         let (slot, empty) = (reserved_slot(&scheduler), reserved_slot(&scheduler));
         assert!(
             install_blocks(&scheduler, slot),
