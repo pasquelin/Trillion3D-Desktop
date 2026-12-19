@@ -633,9 +633,8 @@ impl FrameConductor {
         // Its history, reserved at its birth before the host gave its world its copies, reads
         // them now; a ring of fingerprints too short for their interval is reserved anew here,
         // off the frame, never by a lot of service its first version would ask.
-        if let Some(history) = history.as_mut()
-            && history.follow(world)
-        {
+        if let Some(history) = history.as_mut() {
+            history.follow(world);
             history.reserve_short();
         }
         // The table before, closed, answered the calls it held: no end of theirs is given back.

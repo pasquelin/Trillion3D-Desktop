@@ -601,8 +601,8 @@ impl StepHistory {
     /// The settings `frame.history.*` as the copies of `world` say them now, after a version
     /// was applied: whether the hours are noted, and the limits of a read. A value the copies
     /// do not hold stays as it was. Off the steps but at a version applied. Whether the ring of
-    /// the fingerprints asks a reserve anew, which the next lot of service makes
-    /// (`reserve_short`).
+    /// the fingerprints asks a reserve anew, which the opening of a boundary or the next lot of
+    /// service makes (`reserve_short`).
     pub(crate) fn follow(&mut self, world: &World) -> bool {
         let read = read_copy(world, FrameHistorySettings::DECL, |copy| {
             let limit_of = |setting: SettingRef| {
