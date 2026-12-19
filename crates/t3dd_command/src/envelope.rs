@@ -320,6 +320,20 @@ fn key_room_bytes() -> usize {
     usize::try_from(crate::gate::REQUEST_KEY_MAX_BYTES).unwrap_or(usize::MAX)
 }
 
+/// `key` copied into the room of a key of `boxes` (`KeptBoxes::key`), which it takes: no
+/// allocation when that room holds the key; else the room grows to the bytes of any key.
+fn key_in_room(boxes: Option<&mut KeptBoxes>, key: &str) -> String {
+    let mut room = boxes
+        .map(|boxes| core::mem::take(&mut boxes.key))
+        .unwrap_or_default();
+    room.clear();
+    if room.capacity() < key.len() {
+        room.reserve_exact(key_room_bytes().max(key.len()));
+    }
+    room.push_str(key);
+    room
+}
+
 /// What a prepared command carries from its preparation to its job, then to the end applied
 /// at the boundary (docs/design/commandes.md, §3.15).
 pub(crate) struct PreparedCall {
@@ -788,33 +802,14 @@ impl Envelope {
     /// (`Envelope::ready_key_room`). The give back of the envelope brings the room back
     /// (`EnvelopeReserve::keep`). Nothing taken for a call without a key.
     pub(crate) fn write_request_key(&mut self, key: Option<&str>) {
-        let Some(key) = key else {
-            self.request_key = None;
-            return;
-        };
-        let mut room = self
-            .kept
-            .as_deref_mut()
-            .map(|boxes| core::mem::take(&mut boxes.key))
-            .unwrap_or_default();
-        room.clear();
-        if room.capacity() < key.len() {
-            room.reserve_exact(key_room_bytes().max(key.len()));
-        }
-        room.push_str(key);
-        self.request_key = Some(room);
+        self.request_key = key.map(|key| key_in_room(self.kept.as_deref_mut(), key));
     }
 
     /// The copy of the key of request of this call, written into the room of a key of `boxes`
     /// (`KeptBoxes::key`), which it takes: no allocation when that room holds the key, as a
     /// spare's does (`Envelope::ready_key_room`). Nothing taken for a call without a key.
     fn key_into(&self, boxes: Option<&mut KeptBoxes>) -> Option<String> {
-        let key = self.request_key.as_ref()?;
-        let mut room = boxes
-            .map(|boxes| core::mem::take(&mut boxes.key))
-            .unwrap_or_default();
-        room.clone_from(key);
-        Some(room)
+        Some(key_in_room(boxes, self.request_key.as_deref()?))
     }
 
     /// The pending envelope of the same call that carries it on, with `request_key`, the copy of

@@ -649,9 +649,9 @@ impl SpareEnvelopes {
         }
     }
 
-    /// Fills the queue to `wanted` spares, within the most counted (the places of the queue but
-    /// those kept for the takes), each from `spare`, made only once its place is counted: a spare made always
-    /// enters the queue.
+    /// Fills the queue to `wanted` spares, within its places but those kept for the takes
+    /// (`SPARE_TAKES_AT_ONCE`), each from `spare`, made only once its place is counted: a spare
+    /// made always enters the queue.
     pub(crate) fn fill(&self, wanted: usize, mut spare: impl FnMut() -> Box<Envelope>) {
         let most = wanted.min(self.queue.capacity() - SPARE_TAKES_AT_ONCE);
         while self.count_one(most) {
