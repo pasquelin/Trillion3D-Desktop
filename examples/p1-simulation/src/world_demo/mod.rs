@@ -596,15 +596,23 @@ impl RunningModule for Running {
     }
 
     /// A setting of `demo.*` changed (`demo.output_records_most` among them): the stage of trial
-    /// follows it at once, as at a service, without waiting for one.
+    /// follows it at once, as at a service, without waiting for one. The new values come in
+    /// `values`: the world still holds the old ones until node 1 of the next step writes them.
     fn settings_changed(
         &mut self,
         _set: &'static t3dd_settings::SettingSetDecl,
         _changed: &t3dd_settings::FieldBits,
-        _values: &dyn t3dd_settings::SettingSetValue,
+        values: &dyn t3dd_settings::SettingSetValue,
         ctx: &mut ServiceContext<'_>,
     ) {
-        self.serve(ctx);
+        let Some(board) = ctx.output else {
+            return;
+        };
+        let sizes = match t3dd_reflect::value_as::<DemoSettings>(values) {
+            Some(demo) => TrialSizes::of_world_with(ctx.world, demo),
+            None => TrialSizes::of_world(ctx.world),
+        };
+        self.output.serve(board, &sizes);
     }
 
     /// Ends the movers, so that a module switched off leaves no swarm frozen in the world, then
@@ -980,6 +988,40 @@ mod tests {
         assert_eq!(
             world.resource::<RulesLook>()?.rules_taken_at,
             rules.taken_at
+        );
+        Ok(())
+    }
+
+    /// At node S3 the world still holds the old copy of `demo.*`: the sizes of the stage take the
+    /// new values the change brings, not those of the world.
+    #[test]
+    fn the_sizes_of_the_stage_take_the_values_of_the_change() -> Outcome {
+        let mut registry = registry_of_sets(
+            HostKind::Game,
+            &[(MODULE_NAME.0, DemoSettings::DECL)],
+            FactSet::new(),
+            None,
+        )?;
+        let mut world = swarm(0, 1, 0.0)?;
+        world.install_settings(
+            registry.track_born(TrackId::MAIN, None, None),
+            registry.decl_index(),
+        )?;
+        let held = TrialSizes::of_world(&world).records_most;
+        let changed = DemoSettings {
+            output_records_most: DemoSettings::default().output_records_most * 4,
+            ..DemoSettings::default()
+        };
+        assert_ne!(u64::from(changed.output_records_most), held as u64);
+        let sizes = TrialSizes::of_world_with(&world, &changed);
+        assert_eq!(
+            sizes.records_most as u64,
+            u64::from(changed.output_records_most)
+        );
+        assert_eq!(
+            TrialSizes::of_world(&world).records_most,
+            held,
+            "the world kept the old copy"
         );
         Ok(())
     }

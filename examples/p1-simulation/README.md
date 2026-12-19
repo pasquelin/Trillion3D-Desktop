@@ -56,7 +56,8 @@ The module of the game, `demo`, deposits a stage of trial on the board of the ou
 fingerprint of the transforms it showed. Its reserve follows the swarm it shows: when the movers
 near it, the service of the module makes a larger one, off the image, which takes on the steps
 queued of the old one, so that no image is lost. `demo.output_records_most` (262 144 by default)
-bounds the records of the steps queued it reserves, and takes effect at once:
+bounds the records of the steps queued it reserves. A change takes effect at the same step: the
+module reads the new value in the change itself, before the world holds it:
 
 ```sh
 t3dd call setting.set --args '{"name": "demo.output_records_most", "value": 1048576}'

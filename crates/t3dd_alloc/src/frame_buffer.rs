@@ -50,6 +50,22 @@ impl<T> FrameBuffer<T> {
         Ok(())
     }
 
+    /// Appends the values of `values` in one block; grows only when they pass the room held,
+    /// once, to what they need.
+    #[inline]
+    pub fn extend_from_slice(&mut self, values: &[T])
+    where
+        T: Copy,
+    {
+        let before = self.values.capacity();
+        self.values.extend_from_slice(values);
+        let after = self.values.capacity();
+        if after != before {
+            self.account
+                .block_resized(bytes_of::<T>(before), bytes_of::<T>(after));
+        }
+    }
+
     /// The cold path of `push`: one more value than ever before.
     #[cold]
     #[inline(never)]
@@ -182,6 +198,24 @@ mod tests {
         assert_eq!(buffer.push_within_capacity(room), Err(room));
         assert_eq!(buffer.capacity(), room);
         assert_eq!(buffer.len(), room);
+        Ok(())
+    }
+
+    #[test]
+    fn a_block_copy_grows_once_and_counts_it() -> Result<(), AccountsFull> {
+        let account = declare_account("test.frame_buffer.block")?;
+        let mut buffer = FrameBuffer::new(account, 2);
+        let room = buffer.capacity();
+        buffer.extend_from_slice(&[1_u64, 2]);
+        assert_eq!(buffer.capacity(), room, "within the room held, no growth");
+        let values: Vec<u64> = (0..1000).collect();
+        buffer.extend_from_slice(&values);
+        assert_eq!(buffer.len(), 1002);
+        assert_eq!(&buffer[2..], &values[..]);
+        assert_eq!(
+            account.stats().reserved_bytes,
+            (buffer.capacity() * core::mem::size_of::<u64>()) as u64
+        );
         Ok(())
     }
 

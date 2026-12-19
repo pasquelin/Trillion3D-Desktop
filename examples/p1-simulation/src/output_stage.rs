@@ -175,7 +175,8 @@ struct TrialShared {
     next_box: BoundedQueue<Box<ImageState>>,
     /// The box the root left for a larger one, which the service drops off the image.
     retired_box: BoundedQueue<Box<ImageState>>,
-    /// The movers the root followed at its last image.
+    /// The places the interpolation of the root held at its last image: the movers it follows
+    /// and the places they left free, what a larger box must hold.
     members_seen: AtomicUsize,
     /// The reserve of movers for which the root asked a larger box last; 0 before any.
     room_asked: AtomicUsize,
@@ -285,14 +286,25 @@ impl TrialShared {
     }
 
     /// At the start of an image: the larger box the service made, if one waits, takes the place
-    /// of `state`, which goes back to the service. No allocation.
+    /// of `state`, which goes back to the service. A box that would not hold what `state` holds
+    /// now (the swarm grew since the service) goes back unused, and the root asks again: never an
+    /// allocation in the image.
     fn take_larger(&self, mut state: Box<ImageState>) -> Box<ImageState> {
         let Some(mut larger) = self.next_box.pop() else {
             return state;
         };
-        larger.carry_on_from(&mut state);
         // The service empties this place before it makes a box: it has room, but for a fault,
-        // where the old box falls here.
+        // where the box falls here.
+        if !larger.reserve.holds(state.interpolation.held_slots()) {
+            let _full = self.retired_box.push(larger);
+            self.reserved_movers
+                .store(state.reserve.movers, Ordering::Release);
+            self.reserved_records
+                .store(state.reserve.records, Ordering::Release);
+            self.room_asked.store(0, Ordering::Release);
+            return state;
+        }
+        larger.carry_on_from(&mut state);
         let _full = self.retired_box.push(state);
         larger
     }
@@ -347,7 +359,7 @@ impl ImageState {
         self.copies_read = before.copies_read;
         self.chosen_for = before.chosen_for;
         self.newest = before.newest;
-        self.interpolation.carry_on_from(&before.interpolation);
+        self.interpolation.carry_on_from(&mut before.interpolation);
         self.starved_before = before.starved_before;
         self.snap_distance_m = before.snap_distance_m;
     }
@@ -359,6 +371,14 @@ impl ImageState {
 struct Reserve {
     movers: usize,
     records: usize,
+}
+
+impl Reserve {
+    /// Whether a box of this reserve takes on, without an allocation, an interpolation whose
+    /// columns hold `held_slots` places (the entities followed and the places left free).
+    fn holds(self, held_slots: usize) -> bool {
+        self.movers >= held_slots
+    }
 }
 
 /// What the stage is made for, read by the module of the game in the copies of the main track at
@@ -387,9 +407,18 @@ pub struct TrialSizes {
 impl TrialSizes {
     /// The sizes the copies of `world` give, the declared defaults for a set it has no copy of.
     pub fn of_world(world: &World) -> Self {
+        Self::of_world_with(
+            world,
+            &world_copy::<DemoSettings>(world, DemoSettings::DECL),
+        )
+    }
+
+    /// The same, with the settings `demo` of the module of the game in place of those of the
+    /// world: the values a change of `demo.*` brings at node S3, before node 1 of the next step
+    /// writes them in the world.
+    pub fn of_world_with(world: &World, demo: &DemoSettings) -> Self {
         let sim = world_copy::<FrameSimSettings>(world, FrameSimSettings::DECL);
         let history = world_copy::<FrameHistorySettings>(world, FrameHistorySettings::DECL);
-        let demo = world_copy::<DemoSettings>(world, DemoSettings::DECL);
         // Rounded up, as the history of the images counts them.
         let images = (u64::from(history.span_ms) * u64::from(history.image_rate_ceiling_hz))
             .div_ceil(MS_PER_SECOND);
@@ -679,7 +708,7 @@ impl RootNode {
     fn follow_swarm(&self, state: &ImageState) {
         if self
             .shared
-            .wants_room(state.interpolation.members(), state.reserve.movers)
+            .wants_room(state.interpolation.held_slots(), state.reserve.movers)
         {
             self.service.request();
         }
@@ -1098,6 +1127,25 @@ mod tests {
         assert!(shared.retired_box.is_empty());
         assert!(shared.next_box.is_empty());
         assert_eq!(shared.readout.boxes_missing(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_box_is_taken_only_when_it_holds_what_the_root_holds() -> Result<(), String> {
+        let sizes = sizes();
+        let reserve = sizes.reserve(0);
+        let shared = TrialShared::new(&sizes, reserve);
+        shared.give_box(Box::new(image_box(&sizes, reserve)?));
+        assert!(!reserve.holds(reserve.movers + 1));
+        assert!(reserve.holds(reserve.movers));
+        // A box that holds what the root holds is taken; the old one goes to the service.
+        shared.members_seen.store(reserve.movers, Ordering::Release);
+        shared.follow_reserve(&sizes, |reserve| {
+            image_box(&sizes, reserve).map_err(|_| NO_BOX)
+        });
+        let state = shared.take_box().ok_or("the box")?;
+        let state = shared.take_larger(state);
+        assert!(state.reserve.movers > reserve.movers);
         Ok(())
     }
 
