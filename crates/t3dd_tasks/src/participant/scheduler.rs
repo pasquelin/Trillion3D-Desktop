@@ -2328,8 +2328,9 @@ impl Scheduler {
     /// the stop — again, if another thread wrote it — then, when this thread may wait, wakes the
     /// workers and waits as `stop` does, even when another thread that did not wait wrote the
     /// stop before; then drops what the stop drops. One thread waits at a time: a second call
-    /// during a wait returns its report at once. The drop of the scheduler after it has nothing
-    /// left to do.
+    /// during a wait returns its report at once. The drop of the scheduler after a stop that
+    /// waited has nothing left to do; after one that could not wait — from a task or a worker —,
+    /// it stops again, and waits when its thread may block.
     pub fn stop_here(&self) -> StopReport {
         let shared = &self.shared;
         // The stop never waits for itself: inside a task or on a worker, it waits for nobody,
