@@ -384,6 +384,8 @@ mod tests {
             assert!(posted.is_ok(), "posted");
             assert!(until(|| signals.stacks_kept() > kept), "its stack is kept");
             assert_eq!(pumped.pass(), 1, "written while the image runs");
+            // Read here, not by the wake alone: another test inside the hook would delay it.
+            assert!(!signals.stacks_wait(), "the stacks are watched");
             scheduler.close_frame_run();
             assert!(until(|| !scheduler.shared.frame_in_flight()), "it ends");
             assert_eq!(pumped.wakes.load(Ordering::SeqCst), 0, "the host is woken");

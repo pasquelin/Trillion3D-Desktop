@@ -593,8 +593,8 @@ impl Scheduler {
     /// (`task.panic.on_system = stop`), on that worker, and by whatever ends last of what held
     /// the stacks of panics a service point left under that same rule, on its thread, it asks the
     /// host a service point, which takes the request, reads the panic or writes the stacks. Once
-    /// per scheduler: whether it was taken. Without it, they wait for the next service point. Called after the change
-    /// only: nothing runs at rest while nothing comes.
+    /// per scheduler: whether it was taken. Without it, they wait for the next service point.
+    /// Called after the change only: nothing runs at rest while nothing comes.
     pub fn set_host_waker(&self, waker: Box<dyn Fn(HostWake) + Send + Sync>) -> bool {
         self.shared.signals.host_waker.set(waker).is_ok()
     }
