@@ -12,7 +12,7 @@
 
 mod opening;
 
-use opening::{Series, child_opening, fresh_series, spread_of};
+use opening::{Series, child_opening, child_series, fresh_series, spread_of};
 use t3dd_gpu::conformance::NO_ADAPTER_AT_THE_FLOOR;
 
 t3dd_alloc::install_engine_allocator!(system);
@@ -41,5 +41,20 @@ fn opening_cost_under_the_system_allocator() {
         "an opening and a closing of the layer's device under the system's allocator, defaults, \
          fresh process: median {median:?} (interquartile range {range:?}), less the boundary's \
          table {less_median:?} ({less_range:?})"
+    );
+}
+
+/// A series left exported in a terminal never makes a run a child: only the number of the
+/// process that launched it does. Fault seen failing: the test took itself for a child, opened
+/// once and passed without checking anything.
+#[test]
+fn a_series_left_exported_never_makes_a_child() {
+    let series = || Some("defaults".to_owned());
+    assert_eq!(child_series(series(), None, 7), None);
+    assert_eq!(child_series(series(), Some("6".to_owned()), 7), None);
+    assert_eq!(child_series(series(), Some("seven".to_owned()), 7), None);
+    assert_eq!(
+        child_series(series(), Some("7".to_owned()), 7),
+        Some("defaults".to_owned())
     );
 }

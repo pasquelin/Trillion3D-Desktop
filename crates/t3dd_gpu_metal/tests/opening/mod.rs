@@ -2,9 +2,10 @@
 //! the criterion in four series): the opening and the closing of the layer's device under Metal
 //! (the layer, the realization and the boundary together), timed, each in a fresh process when the
 //! series asks it. The test relaunches its own binary, on its own name, with the series in the
-//! variable `T3DD_OPENING_SERIES`: the child opens and closes once and says on its output its
-//! time, and the time the places of the boundary's table of the native objects took inside it to
-//! be written and closed (`t3dd_metal_bridge::take_table_time`, under the option `table-measure`
+//! variable `T3DD_OPENING_SERIES` and its own process number in `T3DD_OPENING_PARENT` (a series
+//! left exported in a terminal makes no child): the child opens and closes once and says on its
+//! output its time, and the time the places of the boundary's table of the native objects took
+//! inside it to be written and closed (`t3dd_metal_bridge::take_table_time`, under the option `table-measure`
 //! of the dev-dependency): the allowance of `docs/design/gpu.md` amendment 33 line 6 (DEC-306),
 //! measured in the opening it is counted against, and bounded to the one part of the table that
 //! follows the capacity and is written; the rest of the table is not excused.
@@ -22,6 +23,9 @@ use t3dd_gpu::{
 pub const OPENINGS: usize = 20;
 /// The variable that makes a run of the test a child: the series it opens once.
 const CHILD: &str = "T3DD_OPENING_SERIES";
+/// The variable that names the process that launched a child: a series left exported in a
+/// terminal, without it or under another number, never makes a run a child.
+const PARENT: &str = "T3DD_OPENING_PARENT";
 /// What the child writes before its time, in nanoseconds.
 const SAID: &str = "opening-and-closing-ns ";
 /// What the child writes before the time of the boundary's table inside it, in nanoseconds.
@@ -117,10 +121,28 @@ pub fn timed_opening(
     began.elapsed()
 }
 
+/// The series a run opens as a child: the one `series` names, only when `parent` names the
+/// process `launched_by` that launched it.
+pub fn child_series(
+    series: Option<String>,
+    parent: Option<String>,
+    launched_by: u32,
+) -> Option<String> {
+    let parent = parent?.parse::<u32>().ok()?;
+    if parent != launched_by {
+        return None;
+    }
+    series
+}
+
 /// When this run is a child: opens and closes once, says the time and the time of the places of
 /// the boundary's table inside it, and gives true.
 pub fn child_opening() -> bool {
-    let Ok(name) = std::env::var(CHILD) else {
+    let Some(name) = child_series(
+        std::env::var(CHILD).ok(),
+        std::env::var(PARENT).ok(),
+        std::os::unix::process::parent_id(),
+    ) else {
         return false;
     };
     let series = Series::named(&name).unwrap_or_else(|| panic!("no series named {name:?}"));
@@ -168,6 +190,7 @@ fn fresh_opening(binary: &std::path::Path, test: &str, series: Series) -> Option
             "--test-threads=1",
         ])
         .env(CHILD, series.name())
+        .env(PARENT, std::process::id().to_string())
         .output()
         .unwrap_or_else(|error| panic!("the child runs: {error}"));
     let said = String::from_utf8_lossy(&output.stdout);
