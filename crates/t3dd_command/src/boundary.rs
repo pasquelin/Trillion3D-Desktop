@@ -577,22 +577,37 @@ impl TrackInbound {
 /// The spare envelopes of a track (`TrackInbound::spare_envelopes`, commandes.md §3.7.1): a
 /// queue without a lock, and the count of the spares it holds or a gate makes for it. A gate
 /// counts a place before it makes a spare, and makes none when the count is at the number
-/// wanted: two gates that top up at once never make more than that, and no spare made finds
-/// the queue full, so none is ever let go.
+/// wanted: two gates that top up at once never make more than that. The boundary uncounts a
+/// spare before it takes it out of the queue, so that a gate that tops up meanwhile already
+/// finds the place free; the queue has one place more than the most counted, for the spare
+/// a gate pushes while the boundary is between both. No spare made finds the queue full, so
+/// none is ever let go.
 pub(crate) struct SpareEnvelopes {
-    /// The spares, of the places of the queue of the track.
+    /// The spares, of the places of the queue of the track and `SPARE_TAKES_AT_ONCE` more.
     queue: BoundedQueue<Box<Envelope>>,
-    /// The spares in `queue`, and those a gate counted and makes: never fewer than `queue`
-    /// holds (counted before a push, uncounted after a pop), never more than its capacity.
+    /// The spares in `queue`, and those a gate counted and makes, less the one a take uncounted
+    /// and has not taken yet: counted before a push, uncounted before a pop, counted again when
+    /// that pop finds nothing. Never more than the capacity of `queue`.
     counted: AtomicUsize,
+    /// For the tests: called by a take between its uncount and its pop.
+    #[cfg(test)]
+    pub(crate) in_take: std::sync::OnceLock<fn(&SpareEnvelopes)>,
 }
 
+/// The takes of spares that run at once (`SpareEnvelopes::take`): the boundary of the track, or
+/// its opening, never both. Each may stand between its uncount and its pop while a gate pushes
+/// the spare of the place it freed: the queue keeps a place for each.
+const SPARE_TAKES_AT_ONCE: usize = 1;
+
 impl SpareEnvelopes {
-    /// Spares of `places` places at most, none made yet.
+    /// Spares of `places` places at most, none made yet: the queue takes a place more for each
+    /// take that runs at once.
     pub(crate) fn new(places: core::num::NonZeroUsize) -> Self {
         Self {
-            queue: BoundedQueue::new(places),
+            queue: BoundedQueue::new(places.saturating_add(SPARE_TAKES_AT_ONCE)),
             counted: AtomicUsize::new(0),
+            #[cfg(test)]
+            in_take: std::sync::OnceLock::new(),
         }
     }
 
@@ -602,12 +617,26 @@ impl SpareEnvelopes {
         self.queue.len()
     }
 
-    /// A spare, if any, uncounted once out of the queue. Lock-free, without allocation.
+    /// A spare, if any, uncounted before it leaves the queue. One take at a time: the boundary
+    /// of the track, or its opening. Lock-free, without allocation.
     pub(crate) fn take(&self) -> Option<Box<Envelope>> {
-        let spare = self.queue.pop()?;
-        // After the pop: a gate that reads this count finds the place free.
-        self.counted.fetch_sub(1, Ordering::Release);
-        Some(spare)
+        // Uncounted first: a gate that tops up from now finds the place free, and its spare
+        // finds the place of the queue this take leaves.
+        self.counted
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |counted| {
+                counted.checked_sub(1)
+            })
+            .ok()?;
+        #[cfg(test)]
+        if let Some(hook) = self.in_take.get() {
+            hook(self);
+        }
+        let spare = self.queue.pop();
+        if spare.is_none() {
+            // The spare counted is still being made by a gate: its place stays counted.
+            self.counted.fetch_add(1, Ordering::AcqRel);
+        }
+        spare
     }
 
     /// Lets go the spares past `most`, the most recent kept. Off every frame: at an opening.
@@ -620,10 +649,11 @@ impl SpareEnvelopes {
         }
     }
 
-    /// Fills the queue to `wanted` spares, within its places, each from `spare`, made only once
-    /// its place is counted: a spare made always enters the queue.
+    /// Fills the queue to `wanted` spares, within the most counted (the places of the queue but
+    /// those kept for the takes), each from `spare`, made only once its place is counted: a spare made always
+    /// enters the queue.
     pub(crate) fn fill(&self, wanted: usize, mut spare: impl FnMut() -> Box<Envelope>) {
-        let most = wanted.min(self.queue.capacity());
+        let most = wanted.min(self.queue.capacity() - SPARE_TAKES_AT_ONCE);
         while self.count_one(most) {
             // A place counted is free in the queue: the push holds.
             let pushed = self.queue.push(spare());
