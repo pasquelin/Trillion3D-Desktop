@@ -55,9 +55,10 @@ pub enum SettingsError {
     TypeNotAdmitted(&'static str),
     /// A setting whose path does not lead to a field of its set.
     BadPath(&'static str),
-    /// A setting whose declared bounds hold no value: a least value above the greatest, or a
-    /// bound that is not a number. Written by hand only: the derivation never gives one.
-    BadRange(&'static str),
+    /// A setting whose declared bounds hold no value (a least value or length above the
+    /// greatest, or a bound that is not a number), or a setting per key that bounds a length: each key holds
+    /// one value, whose length the bound of the whole list would judge.
+    BadBounds(&'static str),
     /// A fixed default without `machine = none` (DEC-105).
     MachineUnstated(&'static str),
     /// A setting with no source but its default: a constant, not a setting.
@@ -233,9 +234,9 @@ impl fmt::Display for SettingsError {
             Self::OutsideDomain(name) => write!(f, "`{name}` is outside the domain of its set"),
             Self::TypeNotAdmitted(name) => write!(f, "`{name}` is of a type a setting cannot have"),
             Self::BadPath(name) => write!(f, "the path of `{name}` leads to no field of its set"),
-            Self::BadRange(name) => write!(
+            Self::BadBounds(name) => write!(
                 f,
-                "the bounds of `{name}` hold no value: the least is above the greatest, or one is not a number"
+                "the bounds of `{name}` are refused: the least is above the greatest, one is not a number, or a setting per key bounds a length"
             ),
             Self::MachineUnstated(name) => write!(
                 f,
@@ -867,8 +868,12 @@ impl SettingsRegistry {
                 leaf_of(type_desc, setting.path).ok_or(SettingsError::BadPath(setting.name))?;
             let kind =
                 kind_of(setting, leaf).ok_or(SettingsError::TypeNotAdmitted(setting.name))?;
-            if !range_holds(leaf.range) {
-                return Err(SettingsError::BadRange(setting.name));
+            let length_holds = match leaf.length {
+                Some(length) => setting.keys.is_none() && length.min <= length.max,
+                None => true,
+            };
+            if !range_holds(leaf.range) || !length_holds {
+                return Err(SettingsError::BadBounds(setting.name));
             }
             // A setting per key: its list takes its size once, at its first key, so that the
             // check of a default of a key and the values of the freeze write in place.

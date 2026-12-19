@@ -587,7 +587,130 @@ fn bounds_that_hold_no_value_are_refused_at_the_freeze() {
         let Err(error) = builder.freeze() else {
             panic!("`{name}` has bounds that hold no value");
         };
-        assert_eq!(error, SettingsError::BadRange(name), "{error}");
+        assert_eq!(error, SettingsError::BadBounds(name), "{error}");
         assert!(error.to_string().contains(name));
     }
+}
+
+#[test]
+fn the_value_of_a_key_takes_the_form_of_its_field() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    // A signed number for an unsigned key: kept as the field gives it back.
+    assert!(write(&mut registry, "kit.level.audio", SettingValue::Signed(3)).is_ok());
+    assert_eq!(
+        value(&registry, "kit.level.audio"),
+        SettingValue::Unsigned(3)
+    );
+    // The same number written unsigned changes nothing: no version.
+    let (_, version, _) = run(
+        &mut registry,
+        vec![set("kit.level.audio", SettingValue::Unsigned(3))],
+        0,
+    );
+    assert!(version.is_none(), "the same value makes no version");
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct FormSettings {
+    pub steps: SettingList<u32>,
+    pub ratio: f32,
+}
+
+/// Items of an unsigned list given signed.
+fn signed_steps(_: &FactView<'_>) -> SettingValue {
+    SettingValue::List(Box::new([SettingValue::Signed(1), SettingValue::Signed(2)]))
+}
+
+/// A whole number for a float, above its bound.
+fn whole_ratio(_: &FactView<'_>) -> SettingValue {
+    SettingValue::Unsigned(3)
+}
+
+const FORM_FIELDS: &[FieldDesc] = &[
+    FieldDesc::of::<SettingList<u32>>("steps").with_unit(Unit::None),
+    FieldDesc::of::<f32>("ratio")
+        .with_range(NumericRange::Float { min: 0.0, max: 2.0 })
+        .with_unit(Unit::Ratio),
+];
+
+static FORM_SET: SettingSetDecl = SettingSetDecl {
+    domain: "form",
+    type_name: "form.settings",
+    group: GroupName::None,
+    settings: &[
+        t3dd_settings::SettingDecl {
+            default: DefaultRule::Derived {
+                rule: signed_steps,
+                reads: &[],
+            },
+            machine: MachineRule::Unstated,
+            ..base("form.steps", &[0])
+        },
+        t3dd_settings::SettingDecl {
+            default: DefaultRule::Derived {
+                rule: whole_ratio,
+                reads: &[],
+            },
+            machine: MachineRule::Unstated,
+            ..base("form.ratio", &[1])
+        },
+    ],
+    new_default: |_| Box::new(FormSettings::default()),
+    check: None,
+    outweighs: None,
+};
+
+crate::sets::settings_set!(FormSettings, FORM_SET, "form.settings", FORM_FIELDS, [
+    0 => steps,
+    1 => ratio,
+]);
+
+#[test]
+fn a_derived_default_takes_the_form_of_its_field() {
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    assert!(builder.add_set(ModuleName("form"), &FORM_SET).is_ok());
+    let registry = freeze(builder);
+    assert_eq!(
+        value(&registry, "form.steps"),
+        SettingValue::List(Box::new([
+            SettingValue::Unsigned(1),
+            SettingValue::Unsigned(2)
+        ]))
+    );
+    // A float, so that its bound holds it.
+    assert_eq!(value(&registry, "form.ratio"), SettingValue::Float(2.0));
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct LengthSettings {
+    pub steps: SettingList<u32>,
+}
+
+/// A length whose least is above its greatest.
+const LENGTH_FIELDS: &[FieldDesc] = &[FieldDesc::of::<SettingList<u32>>("steps")
+    .with_length(4, 1)
+    .with_unit(Unit::None)];
+
+static LENGTH_SET: SettingSetDecl = SettingSetDecl {
+    domain: "length",
+    type_name: "length.settings",
+    group: GroupName::None,
+    settings: &[base("length.steps", &[0])],
+    new_default: |_| Box::new(LengthSettings::default()),
+    check: None,
+    outweighs: None,
+};
+
+crate::sets::settings_set!(LengthSettings, LENGTH_SET, "length.settings", LENGTH_FIELDS, [
+    0 => steps,
+]);
+
+#[test]
+fn a_length_that_holds_no_value_is_refused() {
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    assert!(builder.add_set(ModuleName("length"), &LENGTH_SET).is_ok());
+    let Err(error) = builder.freeze() else {
+        panic!("a length that holds no value is refused");
+    };
+    assert_eq!(error, SettingsError::BadBounds("length.steps"), "{error}");
 }

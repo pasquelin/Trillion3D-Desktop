@@ -985,11 +985,14 @@ impl SettingsRegistry {
         let DefaultRule::Derived { rule, reads } = info.decl.default else {
             return (info.declared.clone(), false);
         };
-        let value = rule(&FactView::with_settings(&self.facts, reads, lookup));
+        let mut value = rule(&FactView::with_settings(&self.facts, reads, lookup));
         if info.kind.check(&value).is_err() {
             release_into(value, released);
             return (info.declared.clone(), true);
         }
+        // The form the field gives back, so that the value compares and clamps as a written one
+        // does: a rule may give an integer for a float, or items of a list in another form.
+        info.kind.canonicalize(&mut value);
         match info.leaf.range {
             Some(range) => clamp_to_range(value, range),
             None => (value, false),

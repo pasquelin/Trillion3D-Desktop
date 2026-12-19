@@ -1701,3 +1701,21 @@ fn setting_of_the_build_with_a_source_is_refused() -> Result<(), String> {
          source",
     )
 }
+
+#[test]
+fn a_length_on_a_setting_per_key_is_refused() -> Result<(), String> {
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none)]
+        struct KitSettings {
+            /// A setting per key that bounds a length.
+            #[reflect(length(1..=4), unit = "none")]
+            #[setting(default = 6, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author, keys = "kit_channels")]
+            level: KeyedSetting<u32>,
+        }
+    };
+    holds(
+        &refused(&input)?,
+        "the setting per key `kit.level.*` bounds a length",
+    )
+}

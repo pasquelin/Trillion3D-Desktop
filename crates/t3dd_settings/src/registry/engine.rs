@@ -4973,12 +4973,14 @@ fn check_on_reference(
         return (combined, None);
     }
     // A key of a setting per key holds a scalar: the former value is read, the value written,
-    // checked, and the former written back; the value is left as it came.
+    // checked, read back in the canonical form of its field (`Signed(5)` of an unsigned key is
+    // `Unsigned(5)`), and the former written back.
     let former = read_at(&*reference, plan.field, plan.key_slot);
     if write_at(&mut *reference, plan.field, plan.key_slot, value).is_err() {
         return (Err(wrong), Some(former));
     }
     let combined = checked(&*reference);
+    *value = read_at(&*reference, plan.field, plan.key_slot);
     if write_at(&mut *reference, plan.field, plan.key_slot, &former).is_err() {
         return (Err(wrong), Some(former));
     }

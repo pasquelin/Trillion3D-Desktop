@@ -715,6 +715,15 @@ fn check_field(
         ),
         _ => {}
     }
+    if let (Holder::Keyed, Some(length)) = (field.holder, &field.length) {
+        refusals.at(
+            length.least.span(),
+            format!(
+                "the setting per key `{name}` bounds a length: each key holds one value, and the \
+                 number of keys comes from its set of keys; bound each value with `range(…)`"
+            ),
+        );
+    }
 }
 
 /// Checks the type of a setting: the closed list of `reglages.md` §3.3, as far as the tokens
