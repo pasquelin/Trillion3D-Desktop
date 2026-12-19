@@ -655,11 +655,8 @@ fn read_refusal(message: &Value, outcome: &mut TargetOutcome) -> bool {
 /// Refuses the first of `targets` whose standard library is not installed for the
 /// compiler of the workspace at `root`: the command says so before it compiles anything.
 fn require_targets(root: &Path, targets: &[&str]) -> Result<()> {
-    let sysroot = tool_process::capture(
-        tool_process::compiler()
-            .args(["--print", "sysroot"])
-            .current_dir(root),
-    )?;
+    let sysroot =
+        tool_process::capture(tool_process::compiler(root, &[])?.args(["--print", "sysroot"]))?;
     let sysroot = Path::new(sysroot.trim());
     match targets
         .iter()

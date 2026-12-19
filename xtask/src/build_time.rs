@@ -45,6 +45,7 @@
 //!   build directory. A trial that did other work stops the measure, naming the units.
 
 pub(crate) mod builder;
+mod conditions;
 #[cfg(test)]
 mod fixture;
 mod fresh;
@@ -69,12 +70,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use self::builder::{Builder, Unit, Watch};
-pub(crate) use self::builder::{COLOR_OPTION, silences_cargo};
+pub(crate) use self::builder::{COLOR_OPTION, TARGET_DIRECTORY_OPTION, silences_cargo};
+use self::conditions::Conditions;
 pub use self::fresh::Seed;
 use self::layout::Layout;
 pub(crate) use self::layout::{IGNORE_FILE, IGNORE_TEXT};
 use self::probe::{Modification, Probe};
 use self::result::{Compiled, Outcome, ResultDocument, Trial, Trials};
+use crate::cargo_configuration::cargo_home;
 use crate::document;
 use crate::error::{Error, Result};
 use crate::process;
@@ -406,10 +409,18 @@ impl Write for Progress<'_> {
 /// Relative paths of the options are relative to `start`. One line per step of the protocol,
 /// and an event per trial, go to `progress`.
 ///
-/// Everything that can refuse the measure is checked before anything is built, and
-/// before the provenance is gathered.
-pub fn run(options: &Options, start: &Path, progress: &mut Progress<'_>) -> Result<Value> {
-    run_with(options, start, &process::cargo_program(), progress)
+/// Everything that can refuse the measure from its options is checked before anything is built,
+/// and before the provenance is gathered; then the lock of the machine of `around` is held to the
+/// end: one measure at a time on a machine, from whatever working tree.
+pub fn run_alone(
+    options: &Options,
+    start: &Path,
+    around: &process::Surroundings,
+    progress: &mut Progress<'_>,
+) -> Result<Value> {
+    let planned = check(options, start)?;
+    let _machine = layout::hold_machine(&around.machine_lock)?;
+    run_planned(planned, options, &around.cargo, progress)
 }
 
 /// What a measure will do, read from its options before anything is written: everything that
@@ -418,6 +429,8 @@ pub struct Planned {
     workspace: Workspace,
     protocol: Protocol,
     layout: Layout,
+    /// What is said of the conditions of the build before it starts.
+    warnings: Vec<String>,
 }
 
 impl Planned {
@@ -434,37 +447,33 @@ impl Planned {
         let workspace = Workspace::load(start)?;
         let protocol = Protocol::plan(&workspace, options)?;
         let layout = Layout::plan(&workspace, start, options)?;
+        let conditions = Conditions::read(
+            &workspace.root,
+            cargo_home().as_deref(),
+            &options.cargo_arguments,
+            &|name| env::var(name).ok(),
+        )?;
         if let Protocol::FreshTree = protocol {
             let (measure, deleted) = layout.resolved_measure_directories();
-            options.seed.check(
-                &options.cargo_arguments,
-                &|name| env::var_os(name).is_some(),
-                &[measure, deleted],
-            )?;
+            options
+                .seed
+                .check(conditions.is_wrapped(), &[measure, deleted])?;
         }
+        let warnings = conditions.check(options)?;
         Ok(Self {
             workspace,
             protocol,
             layout,
+            warnings,
         })
     }
 }
 
 /// Refuses, before anything is written or held, a measure its options do not allow: the
-/// checks [`run`] makes first, for a caller that runs it later (a series, before it holds the
+/// checks [`run_alone`] makes first, for a caller that runs it later (a series, before it holds the
 /// machine). Gives the measure planned, which [`run_planned`] runs: it is read once.
 pub fn check(options: &Options, start: &Path) -> Result<Planned> {
     Planned::read(options, start)
-}
-
-/// [`run`], the measured builds run by the Cargo `cargo`.
-pub fn run_with(
-    options: &Options,
-    start: &Path,
-    cargo: &OsStr,
-    progress: &mut Progress<'_>,
-) -> Result<Value> {
-    run_planned(Planned::read(options, start)?, options, cargo, progress)
 }
 
 /// Runs the measure `planned`, which [`check`] read from `options`: the measured builds run by
@@ -479,13 +488,16 @@ pub fn run_planned(
         workspace,
         protocol,
         layout,
+        warnings,
     } = planned;
+    // Read before the measure writes anything: the result describes the tree as found, and a
+    // measure whose provenance cannot be read leaves nothing behind.
+    let given: Vec<&str> = linker::configurations(&options.cargo_arguments).collect();
+    let provenance = Provenance::collect(layout.root(), &given)?;
     layout.prepare()?;
     // Held to the end of the run: another run on the same build directory is refused.
     let _lock = layout.lock()?;
-    // Read before the measure writes anything: the result describes the tree as found.
-    let provenance = Provenance::collect(layout.root())?;
-    for warning in provenance.condition_warnings() {
+    for warning in warnings.into_iter().chain(provenance.condition_warnings()) {
         announce(progress, format_args!("warning: {warning}"))?;
     }
     layout.claim()?;
@@ -677,22 +689,39 @@ fn run_trials<'w>(
     let count = builder.options.trials;
     Trials::run(count, |index| {
         prepare(index, &mut *watch)?;
-        let duration = builder.timed_build(index, &builder.layout.main_tree())?;
-        let rebuilt = watch.rebuilt_since_last_look();
+        let built = builder.timed_build(index, &builder.layout.main_tree())?;
+        let duration = built.duration;
+        let rebuilt = watch.rebuilt_since_last_look(&built.compiled);
         let compiled = check(&trial_name(index), &*watch, &rebuilt)?;
-        announce_trial(progress, index, count, duration)?;
-        Ok(Trial { duration, compiled })
+        announce_trial(progress, index, count, duration, built.waited.as_deref())?;
+        Ok(Trial {
+            duration,
+            compiled,
+            waited_for_cargo: built.waited.is_some(),
+        })
     })
 }
 
 /// Says the figure of the trial `index` of `count`, once it passed its check: its event, then
-/// its line.
+/// its line. A build that waited for another Cargo, as its line `waited` says, is told first:
+/// the wait is in the figure.
 fn announce_trial(
     progress: &mut Progress<'_>,
     index: usize,
     count: NonZeroUsize,
     duration: Duration,
+    waited: Option<&str>,
 ) -> Result<()> {
+    if let Some(wait) = waited {
+        announce(
+            progress,
+            format_args!(
+                "warning: {} waited for another Cargo, which its time holds ({wait}): run the \
+                 measure again when no other Cargo runs",
+                trial_name(index)
+            ),
+        )?;
+    }
     (progress.events)(ProgressEvent::TrialDone {
         trial: index,
         trials: count,
@@ -724,7 +753,7 @@ fn cold(
             builder.empty_target()?;
             // A look at the files once the target is emptied, outside the clock: a file
             // that survives it unchanged is not taken for one the trial compiled.
-            watch.rebuilt_since_last_look();
+            watch.look_again();
             Ok(())
         },
         |build, watch, rebuilt| check_cold(build, units, rebuilt, |missing| watch.labels(missing)),
@@ -855,8 +884,8 @@ fn incremental(
         format_args!("build that adds the probe function (not timed)"),
     )?;
     probe.set(0)?;
-    builder.build(PROBE_STEP)?;
-    let rebuilt = watch.rebuilt_since_last_look();
+    let compiled = builder.build(PROBE_STEP)?;
+    let rebuilt = watch.rebuilt_since_last_look(&compiled);
     check("build that adds the probe function", watch, &rebuilt)?;
 
     run_trials(
@@ -902,14 +931,18 @@ mod tests {
         let mut lines = Vec::new();
         let mut said = Vec::new();
         let mut events = |event| said.push(event);
-        let result = run(
-            options,
-            directory.path(),
-            &mut Progress {
-                lines: &mut lines,
-                events: &mut events,
-            },
-        );
+        // Not alone on the machine: the tests run side by side, each in its workspace.
+        let result = check(options, directory.path()).and_then(|planned| {
+            run_planned(
+                planned,
+                options,
+                &process::cargo_program(),
+                &mut Progress {
+                    lines: &mut lines,
+                    events: &mut events,
+                },
+            )
+        });
         // A result never shows the home directory of whoever ran it: hiding it again
         // changes nothing.
         if let Ok(result) = &result {
@@ -1328,6 +1361,7 @@ mod tests {
                 Ok(Trial {
                     duration: std::time::Duration::ZERO,
                     compiled: Compiled::Every,
+                    waited_for_cargo: false,
                 })
             })?,
             units: 1,
@@ -1345,7 +1379,7 @@ mod tests {
         let result = ResultDocument {
             builder: &builder,
             workspace: &workspace,
-            provenance: &Provenance::collect(layout.root())?,
+            provenance: &Provenance::collect(layout.root(), &[])?,
             modification: None,
             outcome: &outcome,
             linker: &linker,
@@ -1449,13 +1483,14 @@ mod tests {
         // The target is emptied: one file goes, the other survives, unchanged.
         let target = directory.path().join(DEFAULT_BUILD_FOLDER);
         layout::remove_if_present(&target)?;
-        watch.rebuilt_since_last_look();
+        watch.look_again();
         // The build writes the first file again, and leaves the survivor alone.
         directory.write(
             &format!("{DEFAULT_BUILD_FOLDER}/compiled.rlib"),
             "one, again",
         );
-        let rebuilt = watch.rebuilt_since_last_look();
+        let compiled = [builder::PACKAGE_OF_A_FILE.to_owned()].into();
+        let rebuilt = watch.rebuilt_since_last_look(&compiled);
         assert_eq!(rebuilt, [0].into());
         assert!(matches!(
             check_cold("trial 1", units.len(), &rebuilt, |missing| watch

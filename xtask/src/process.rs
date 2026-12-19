@@ -12,6 +12,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::cargo_configuration::{CargoConfiguration, cargo_home};
 use crate::error::{Error, FailureOutput, Result};
 use crate::words::{PROGRESS_STREAM, action};
 
@@ -24,6 +25,9 @@ pub const CARGO_PROGRAM: &str = "cargo";
 /// Environment variable that names the compiler Cargo runs, when it is not the one on the
 /// path.
 const COMPILER_VARIABLE: &str = "RUSTC";
+
+/// The key of the configuration of Cargo that names it.
+const COMPILER_KEY: &[&str] = &["build", "rustc"];
 
 /// Name under which the compiler is looked up otherwise.
 const COMPILER_PROGRAM: &str = "rustc";
@@ -678,9 +682,25 @@ pub fn cargo() -> Command {
     Command::new(cargo_program())
 }
 
-/// A command that runs the compiler Cargo would run.
-pub fn compiler() -> Command {
-    Command::new(program_of(COMPILER_VARIABLE, COMPILER_PROGRAM))
+/// A command that runs, from `root`, the compiler Cargo would run there: the one `RUSTC` names,
+/// else the one the configuration of Cargo gives (`build.rustc`), given by the values `given` of
+/// `--config` first, else the one found on the path.
+pub fn compiler(root: &Path, given: &[&str]) -> Result<Command> {
+    let configuration = CargoConfiguration::read(root, cargo_home().as_deref(), given)?;
+    let program = compiler_program(&configuration, &|name| env::var(name).ok());
+    let mut command = Command::new(program);
+    command.current_dir(root);
+    Ok(command)
+}
+
+/// The compiler [`compiler`] runs, `variable` giving the variables of the environment.
+fn compiler_program(
+    configuration: &CargoConfiguration,
+    variable: &dyn Fn(&str) -> Option<String>,
+) -> OsString {
+    configuration
+        .program(COMPILER_VARIABLE, COMPILER_KEY, variable)
+        .unwrap_or_else(|| OsString::from(COMPILER_PROGRAM))
 }
 
 /// A git command that acts on the repository of `root`, and on no other, with no optional
@@ -774,6 +794,10 @@ pub fn command_line<'a>(program: &OsStr, arguments: impl IntoIterator<Item = &'a
 /// `bench_runner::shell_word` writes it, quoted when it needs it and the system's temporary
 /// folder through its variable, so that hiding the personal paths of the line, as a series
 /// does, leaves no mask a shell would read as a redirection.
+///
+/// The line is for a POSIX shell on every system, Windows among them: the tools of the
+/// repository already run there in the Bash that comes with Git, and a result reads the same
+/// wherever it was measured. `cmd.exe` and PowerShell do not read it.
 pub fn replay_line(words: &[String]) -> String {
     let mut line = String::from(CARGO_PROGRAM);
     for word in words {
@@ -838,6 +862,30 @@ mod tests {
             })
         });
         assert!(matches!(refused, Err(Error::Failed { message }) if message == "unread"));
+        Ok(())
+    }
+
+    /// The compiler is the one Cargo takes: `RUSTC`, else `CARGO_BUILD_RUSTC`, else `build.rustc`
+    /// of a configuration file, else the one of the path.
+    #[test]
+    fn the_compiler_is_the_one_cargo_takes() -> Result<()> {
+        let directory = crate::test_support::TemporaryDirectory::create("compiler");
+        let program = |set: &[(&str, &str)]| -> Result<OsString> {
+            let configuration = CargoConfiguration::read(directory.path(), None, &[])?;
+            Ok(compiler_program(&configuration, &|name| {
+                set.iter()
+                    .find(|(variable, _)| *variable == name)
+                    .map(|(_, value)| (*value).to_owned())
+            }))
+        };
+        let of_cargo = ("CARGO_BUILD_RUSTC", "of-cargo");
+        assert_eq!(program(&[("RUSTC", "own"), of_cargo])?, "own");
+        assert_eq!(program(&[of_cargo])?, "of-cargo");
+        directory.write(".cargo/config.toml", "build.rustc = \"of-a-file\"\n");
+        assert_eq!(program(&[of_cargo])?, "of-cargo");
+        assert_eq!(program(&[])?, "of-a-file");
+        directory.write(".cargo/config.toml", "");
+        assert_eq!(program(&[])?, COMPILER_PROGRAM);
         Ok(())
     }
 
