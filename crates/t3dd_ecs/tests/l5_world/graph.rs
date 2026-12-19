@@ -589,18 +589,16 @@ fn trim_after_lot(rules: &t3dd_ecs::EcsRules, raised: bool, lot: LotBefore) -> O
     })
 }
 
-/// The nodes of the step `trim` of an emptied world of `rules` in a lot, then the trim of node
-/// S5 after them, the request raised when `raised`.
-fn trim_after_nodes(rules: &t3dd_ecs::EcsRules, raised: bool) -> Outcome<AfterNodes> {
-    trim_after_lot(rules, raised, LotBefore::Nodes)
-}
-
 /// After the nodes of the step `trim` of the same lot, the trim of node S5 walks no store of
 /// columns again: each store is walked once, by its node; the world gives back the lists of
 /// the slots the nodes emptied, and nothing is left.
 #[test]
 fn the_trim_after_the_nodes_walks_no_store_again() -> Outcome {
-    let after = trim_after_nodes(&crate::support::rules(CHUNK_SIZES[0]), true)?;
+    let after = trim_after_lot(
+        &crate::support::rules(CHUNK_SIZES[0]),
+        true,
+        LotBefore::Nodes,
+    )?;
     assert!(after.by_nodes > 0, "the nodes walked their stores");
     assert!(after.by_nodes <= after.nodes);
     assert_eq!(after.by_world, 0, "no store walked twice");
@@ -612,7 +610,11 @@ fn the_trim_after_the_nodes_walks_no_store_again() -> Outcome {
 /// each once, and gives their chunks back.
 #[test]
 fn the_trim_after_the_nodes_walks_the_columns_without_the_request() -> Outcome {
-    let after = trim_after_nodes(&crate::support::rules(CHUNK_SIZES[0]), false)?;
+    let after = trim_after_lot(
+        &crate::support::rules(CHUNK_SIZES[0]),
+        false,
+        LotBefore::Nodes,
+    )?;
     assert_eq!(after.by_nodes, 0);
     assert!(after.by_world > 0, "the world walked the columns");
     assert!(after.by_world <= after.nodes, "each store once");
@@ -620,36 +622,18 @@ fn the_trim_after_the_nodes_walks_the_columns_without_the_request() -> Outcome {
     Ok(())
 }
 
-/// The request raised, but a lot without the nodes of the step `trim`: no store was given back
-/// by a node, so the trim of node S5 walks the stores of columns itself, each once, and keeps no
-/// chunk of a slot it marks empty.
+/// The request raised, but a lot without the nodes of the step `trim`, or one that failed before
+/// they planned: no store was given back by a node, so the trim of node S5 walks the stores of
+/// columns itself, each once, and keeps no chunk of a slot it marks empty.
 #[test]
 fn the_trim_after_a_lot_without_the_nodes_walks_the_columns() -> Outcome {
-    let after = trim_after_lot(
-        &crate::support::rules(CHUNK_SIZES[0]),
-        true,
-        LotBefore::Without,
-    )?;
-    assert_eq!(after.by_nodes, 0);
-    assert!(after.by_world > 0, "the world walked the columns");
-    assert!(after.by_world <= after.nodes, "each store once");
-    assert!(after.given > 0);
-    Ok(())
-}
-
-/// The request raised, but a lot that failed before its nodes of the step `trim` planned: the
-/// trim of node S5 walks the stores of columns itself, and keeps no chunk.
-#[test]
-fn the_trim_after_a_failed_lot_walks_the_columns() -> Outcome {
-    let after = trim_after_lot(
-        &crate::support::rules(CHUNK_SIZES[0]),
-        true,
-        LotBefore::Failed,
-    )?;
-    assert_eq!(after.by_nodes, 0, "no node ran");
-    assert!(after.by_world > 0, "the world walked the columns");
-    assert!(after.by_world <= after.nodes, "each store once");
-    assert!(after.given > 0);
+    for lot in [LotBefore::Without, LotBefore::Failed] {
+        let after = trim_after_lot(&crate::support::rules(CHUNK_SIZES[0]), true, lot)?;
+        assert_eq!(after.by_nodes, 0, "no node ran");
+        assert!(after.by_world > 0, "the world walked the columns");
+        assert!(after.by_world <= after.nodes, "each store once");
+        assert!(after.given > 0);
+    }
     Ok(())
 }
 
@@ -696,7 +680,7 @@ fn the_trim_after_the_nodes_walks_the_columns_where_memory_never_returns() -> Ou
     let mut rules = crate::support::rules(CHUNK_SIZES[0]);
     rules.facts.returns_to_system = false;
     rules.facts.memory_budget_bytes = 0;
-    let after = trim_after_nodes(&rules, true)?;
+    let after = trim_after_lot(&rules, true, LotBefore::Nodes)?;
     assert_eq!(after.by_nodes, 0, "the nodes kept everything");
     assert!(after.by_world > 0, "the world walked the columns");
     assert!(after.by_world <= after.nodes, "each store once");

@@ -2494,8 +2494,9 @@ impl World {
     ///
     /// It reads what the nodes did, not the request alone: the count of the stores they ended,
     /// forgotten when the request is raised or let down (`set_trim_requested`), by `trim`, by a
-    /// change of the types, and by this call itself. Safe after any lot; it walks the columns
-    /// again only where the nodes left a store.
+    /// change of the types, and by this call itself. Call it right after the lot of these
+    /// nodes, under the same request, with no row nor rule changed in between: the count says
+    /// what the nodes ended then, not what a later change emptied.
     pub fn trim_after_store_nodes(
         &mut self,
         scope: TrimScope,
