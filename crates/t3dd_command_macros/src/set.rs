@@ -160,7 +160,7 @@ fn with_payload(item: Item, refusals: &mut Refusals) -> Item {
         });
     }
     let posed = attrs.iter().any(|attr| {
-        Mark::of(attr).is_none() && matches!(posed(&attr.meta), Some(Posed::Mark | Posed::Helper))
+        Mark::of(attr).is_none() && posed(&attr.meta, &Derivations::NONE) == Some(Posed::Mark)
     });
     if topic.is_none() && !posed {
         return item;
@@ -168,8 +168,8 @@ fn with_payload(item: Item, refusals: &mut Refusals) -> Item {
     if let Some(span) = topic {
         refusals.at(span, TOPIC_MARKS_AN_ALIAS);
     }
-    let marked = !take_marks(&mut attrs, false).is_empty();
-    check_conditions(&attrs, marked, false, refusals);
+    let marked = !take_marks(&mut attrs, &Derivations::NONE).is_empty();
+    check_conditions(&attrs, marked, &Derivations::NONE, refusals);
     Item::Verbatim(quote! {
         #(#attrs)*
         #vis type #ident #rest
@@ -199,23 +199,46 @@ fn attrs_of(item: &mut Item) -> Option<&mut Vec<Attribute>> {
     }
 }
 
-/// Whether `item` is a type a derivation reads (a structure, an enumeration, a union, with a
-/// `#[derive(…)]`): its attributes `#[command(…)]` and `#[plan(…)]` written without a path
-/// may be the helpers of that derivation (a parser of command lines), and stay its own.
-fn derives_helpers(item: &Item) -> bool {
-    let attrs = match item {
-        Item::Struct(it) => &it.attrs,
-        Item::Enum(it) => &it.attrs,
-        Item::Union(it) => &it.attrs,
-        _ => return false,
-    };
-    attrs.iter().any(|attr| attr.path().is_ident("derive"))
+/// The derivations of a type (a structure, an enumeration, a union): for each `derive(…)`, the
+/// predicates of the `cfg_attr` around it, the outer first, none for a `#[derive(…)]`. An
+/// attribute `command(…)` or `plan(…)` written without a path, under those predicates at
+/// least, may be the helper of that derivation (a parser of command lines), and stays its own.
+struct Derivations(Vec<Vec<String>>);
+
+impl Derivations {
+    /// Those of an item that is no type.
+    const NONE: Self = Self(Vec::new());
+
+    /// Those of `item`.
+    fn of(item: &Item) -> Self {
+        let attrs = match item {
+            Item::Struct(it) => &it.attrs,
+            Item::Enum(it) => &it.attrs,
+            Item::Union(it) => &it.attrs,
+            _ => return Self::NONE,
+        };
+        let mut found = Self::NONE;
+        for attr in attrs {
+            walk_posed(&attr.meta, &mut Vec::new(), &mut |meta, predicates| {
+                if meta.path().is_ident("derive") {
+                    found.0.push(predicates.to_vec());
+                }
+            });
+        }
+        found
+    }
+
+    /// Whether one of them stands wherever an attribute under `predicates` does.
+    fn cover(&self, predicates: &[String]) -> bool {
+        self.0.iter().any(|around| predicates.starts_with(around))
+    }
 }
 
 /// Takes the marks out of `attrs`, the other attributes left in place: an item without a mark
-/// keeps its list as it is. With `helpers`, a `#[command]` or a `#[plan]` written without a
-/// path stays, the helper of a derivation; one written `#[t3dd_command::…]` is still a mark.
-fn take_marks(attrs: &mut Vec<Attribute>, helpers: bool) -> Vec<(Mark, Attribute)> {
+/// keeps its list as it is. A `#[command]` or a `#[plan]` written without a path stays when
+/// one of `derivations` covers it, its helper; one written `#[t3dd_command::…]` is still a mark.
+fn take_marks(attrs: &mut Vec<Attribute>, derivations: &Derivations) -> Vec<(Mark, Attribute)> {
+    let helpers = derivations.cover(&[]);
     let mut marks = Vec::new();
     let mut rank = 0;
     while let Some(attr) = attrs.get(rank) {
@@ -539,11 +562,11 @@ pub(crate) fn command_set(arguments: TokenStream, item: TokenStream) -> syn::Res
     for item in items {
         let mut item = with_payload(item, &mut refusals);
         let rank = kept.len();
-        let helpers = derives_helpers(&item);
+        let derivations = Derivations::of(&item);
         let marks = match attrs_of(&mut item) {
             Some(attrs) => {
-                let marks = take_marks(attrs, helpers);
-                check_conditions(attrs, !marks.is_empty(), helpers, &mut refusals);
+                let marks = take_marks(attrs, &derivations);
+                check_conditions(attrs, !marks.is_empty(), &derivations, &mut refusals);
                 marks
             }
             None => Vec::new(),
@@ -1105,62 +1128,77 @@ fn check_game_action(command: &Command, refusals: &mut Refusals) {
 enum Posed {
     /// A condition, `cfg(…)`.
     Condition,
-    /// A `command(…)` or a `plan(…)` written without a path: a mark of the set, or on a type
-    /// a derivation reads, the helper of that derivation (`derives_helpers`).
-    Helper,
     /// A mark of the set, `command(…)`, `plan` or `event_topic(…)`.
     Mark,
 }
 
 /// What `meta`, an attribute of an item, poses that a set refuses: a condition, or a mark of
-/// the set, itself or by a `cfg_attr(predicate, …)`, whose attributes are read whole, a nested
-/// `cfg_attr` too; of several, the mark. The predicate is read as tokens up to its comma,
-/// whatever it is (a path, `all(…)`, `true`, `false`); attributes posed that do not read are
-/// left to the compiler.
-fn posed(meta: &syn::Meta) -> Option<Posed> {
-    let path = meta.path();
-    if path.is_ident("cfg") {
-        return Some(Posed::Condition);
-    }
-    match Mark::named(path) {
-        Some(Mark::Command | Mark::Plan) if path.get_ident().is_some() => {
-            return Some(Posed::Helper);
-        }
-        Some(_) => return Some(Posed::Mark),
-        None => {}
-    }
+/// the set, itself or by a `cfg_attr(predicate, …)`; of several, the mark. The helper of one of
+/// `derivations` is no mark.
+fn posed(meta: &syn::Meta, derivations: &Derivations) -> Option<Posed> {
+    let mut most = None;
+    walk_posed(meta, &mut Vec::new(), &mut |meta, predicates| {
+        let path = meta.path();
+        let found = match Mark::named(path) {
+            Some(Mark::Command | Mark::Plan)
+                if path.get_ident().is_some() && derivations.cover(predicates) =>
+            {
+                None
+            }
+            Some(_) => Some(Posed::Mark),
+            None => path.is_ident("cfg").then_some(Posed::Condition),
+        };
+        most = most.max(found);
+    });
+    most
+}
+
+/// Gives `each` the attribute `meta`, or those it poses when it is a `cfg_attr(predicate, …)`,
+/// read whole, a nested `cfg_attr` too: each with the predicates around it, the outer first.
+/// A predicate is read as tokens up to its comma, whatever it is (a path, `all(…)`, `true`,
+/// `false`); attributes posed that do not read are left to the compiler.
+fn walk_posed(
+    meta: &syn::Meta,
+    predicates: &mut Vec<String>,
+    each: &mut dyn FnMut(&syn::Meta, &[String]),
+) {
     let syn::Meta::List(list) = meta else {
-        return None;
+        return each(meta, predicates);
     };
-    if !path.is_ident("cfg_attr") {
-        return None;
+    if !list.path.is_ident("cfg_attr") {
+        return each(meta, predicates);
     }
     // A comma inside the predicate lies in a group: the first one at this level ends it.
     let mut tokens = list.tokens.clone().into_iter();
-    tokens.find(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ','))?;
-    Punctuated::<syn::Meta, Token![,]>::parse_terminated
-        .parse2(tokens.collect())
-        .ok()?
-        .iter()
-        .filter_map(posed)
-        .max()
+    let predicate: TokenStream = tokens
+        .by_ref()
+        .take_while(|token| !matches!(token, TokenTree::Punct(punct) if punct.as_char() == ','))
+        .collect();
+    let Ok(attributes) =
+        Punctuated::<syn::Meta, Token![,]>::parse_terminated.parse2(tokens.collect())
+    else {
+        return;
+    };
+    predicates.push(predicate.to_string());
+    for posed in &attributes {
+        walk_posed(posed, predicates, each);
+    }
+    predicates.pop();
 }
 
 /// Refuses the conditions of compilation of `item` that a set cannot follow (commandes.md §3.3): a `#[cfg(…)]` on a command, a plan or a topic (`marked`), whose declaration would
 /// stay in the set when the item goes, or a `#[cfg_attr(…)]` that poses one; a
 /// `#[cfg_attr(…)]` that poses a mark of the set, on any item whose marks the set reads, but
-/// the helpers of a derivation on a type it reads (`helpers`). Any other `#[cfg_attr(…)]`
-/// passes.
-fn check_conditions(attrs: &[Attribute], marked: bool, helpers: bool, refusals: &mut Refusals) {
-    // The marks are already taken out of `attrs`: a mark found is one a `cfg_attr` poses, or
-    // the helper of a derivation left in place.
+/// the helper of one of `derivations`. Any other `#[cfg_attr(…)]` passes.
+fn check_conditions(
+    attrs: &[Attribute],
+    marked: bool,
+    derivations: &Derivations,
+    refusals: &mut Refusals,
+) {
+    // The marks are already taken out of `attrs`: a mark found is one a `cfg_attr` poses.
     for attr in attrs {
-        let posed = match posed(&attr.meta) {
-            Some(Posed::Helper) if helpers => None,
-            Some(Posed::Helper) => Some(Posed::Mark),
-            other => other,
-        };
-        match posed {
+        match posed(&attr.meta, derivations) {
             Some(Posed::Condition) if marked => refusals.at(
                 attr.span(),
                 "a command, a plan or a topic is not conditioned by `cfg`: its declaration \

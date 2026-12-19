@@ -1632,6 +1632,70 @@ fn a_helper_of_a_derivation_is_no_mark() -> Result<(), String> {
 }
 
 #[test]
+fn a_helper_posed_with_its_derivation_is_no_mark() -> Result<(), String> {
+    // The derivation and its helper under one condition, in one attribute, in two, or nested.
+    for attributes in [
+        quote!(#[cfg_attr(feature = "cli", derive(Parser), command(version))]),
+        quote! {
+            #[cfg_attr(feature = "cli", derive(Parser))]
+            #[cfg_attr(feature = "cli", command(version))]
+        },
+        quote! {
+            #[cfg_attr(feature = "cli", derive(Parser), cfg_attr(unix, command(version)))]
+        },
+    ] {
+        written(
+            quote!(module = "demo"),
+            quote!(mod commands { #attributes pub struct Cli; }),
+        )?;
+    }
+    // Without the derivation wherever the helper stands, it is a mark, and refused.
+    for (item, rule) in [
+        (
+            quote!(
+                #[cfg_attr(feature = "cli", command(version))]
+                pub struct Cli;
+            ),
+            "is not posed by `#[cfg_attr(…)]`",
+        ),
+        (
+            quote! {
+                #[cfg_attr(feature = "cli", derive(Parser))]
+                #[cfg_attr(unix, command(version))]
+                pub struct Cli;
+            },
+            "is not posed by `#[cfg_attr(…)]`",
+        ),
+        (
+            quote! {
+                #[cfg_attr(feature = "cli", derive(Parser))]
+                #[command(version)]
+                pub struct Cli;
+            },
+            "`#[command]` marks a function of the set",
+        ),
+        (
+            quote! {
+                #[cfg_attr(feature = "cli", derive(Parser), t3dd_command::command(name = "demo.a.b"))]
+                pub struct Cli;
+            },
+            "is not posed by `#[cfg_attr(…)]`",
+        ),
+        (
+            quote! {
+                #[cfg_attr(feature = "cli", derive(Parser), command(version))]
+                pub trait Cli {}
+            },
+            "is not posed by `#[cfg_attr(…)]`",
+        ),
+    ] {
+        let text = refused(quote!(module = "demo"), quote!(mod commands { #item }))?;
+        holds(&text, rule)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn a_condition_that_poses_a_mark_after_a_condition_is_refused() -> Result<(), String> {
     let text = refused(
         quote!(module = "demo"),
@@ -1654,6 +1718,10 @@ fn a_mark_on_any_item_of_a_set_names_the_rule_of_the_set() -> Result<(), String>
         quote! {
             #[command(name = "demo.sim.step")]
             pub trait Step {}
+        },
+        quote! {
+            #[command(name = "demo.sim.step")]
+            pub trait Both = Step;
         },
         quote! {
             #[command(name = "demo.sim.step")]
