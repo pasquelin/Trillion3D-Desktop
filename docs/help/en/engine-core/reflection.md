@@ -84,8 +84,12 @@ nor return an infinity.
 
 A value of a document that is refused leaves its field as it was. An array (`[T; N]`) with one
 refused item is refused whole and keeps the values it had; a list leaves out the refused item
-and keeps the others. A refused field of a structure does not refuse the structure. A document
-that stops before its end is refused, and a list item or an array it leaves open is refused too.
+and keeps the others. A tuple given too few values is refused whole too, as is the tuple of an
+enumeration variant: it never mixes new values with old ones. A refused field of a structure, or
+of a tuple given all its values, does not refuse the structure or the tuple. A document that
+stops before its end is refused, and a list item, an array or a tuple it leaves open is refused
+too. A tuple or an enumeration whose own type has no default value cannot be copied, so it cannot
+be put back: give it a default value.
 
 The `editor(…)` attributes, like the documentation, belong to the level "texts": a build
 without the `descriptions` option of `t3dd_reflect` keeps none of them, and its exported

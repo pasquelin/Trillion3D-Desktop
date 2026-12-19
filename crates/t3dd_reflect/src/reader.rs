@@ -30,7 +30,9 @@
 //! value, an item of a list, a coordinate, a time code are written only once accepted (the
 //! caller may keep the right entries of a document that holds wrong ones). A time code
 //! whose format is a neighbor field is checked when its table ends, and written then; the
-//! time codes the document does not give are checked against the format it gives.
+//! time codes the document does not give are checked against the format it gives. A tuple too
+//! short, an array or a list refused whole is put back from a copy made before it is read; a
+//! type without a starting value cannot be copied, and its value keeps what was read.
 //!
 //! A list starts empty and grows by its items: an item read whole is made from the value
 //! read (`Reflected::from_reflected`), any other from its starting value. An enumeration
@@ -458,14 +460,14 @@ enum Undo {
         path: FieldPath,
         peel: u32,
     },
-    /// A variant changed for the frame.
+    /// A variant changed for the frame, or whose tuple the frame reads.
     Variant {
         owner: FieldPath,
         peel: u32,
         undo: VariantUndo,
     },
-    /// A copy of the value before the frame, put back whole: a list or an array refused
-    /// whole (too short, a length out of its bounds, an item of an array refused).
+    /// A copy of the value before the frame, put back whole: a list, an array or a tuple
+    /// refused whole (too short, a length out of its bounds, an item of an array refused).
     Restore {
         path: FieldPath,
         peel: u32,
@@ -853,8 +855,9 @@ impl ReaderStacks {
     }
 
     /// Where the held time codes of the composite at `top` and deeper begin. What is held is in
-    /// the order of its frames, since a frame that ends takes its own with it: a composite that
-    /// ends looks at nothing held around it, however much that is.
+    /// the order of its frames: it is added for the innermost composite open, a frame that ends
+    /// takes its own with it, and nothing leaves but from the end. A composite that ends looks
+    /// at nothing held around it, however much that is.
     fn timecodes_from(&self, top: usize) -> usize {
         self.held_timecodes.partition_point(|held| held.frame < top)
     }
@@ -1711,12 +1714,15 @@ impl<'a> ReflectReader<'a> {
                 TypeKind::Struct if event == ValueEvent::TableStart => {
                     Ok(Some(self.table(desc.fields, slot.peel)))
                 }
-                TypeKind::Tuple if event == ValueEvent::ListStart => Ok(Some(Shape::Ranked {
-                    fields: desc.fields,
-                    next: 0,
-                    overflowed: false,
-                    peel: slot.peel,
-                })),
+                TypeKind::Tuple if event == ValueEvent::ListStart => {
+                    self.keep_whole(&slot, undo);
+                    Ok(Some(Shape::Ranked {
+                        fields: desc.fields,
+                        next: 0,
+                        overflowed: false,
+                        peel: slot.peel,
+                    }))
+                }
                 TypeKind::Enum => match event {
                     ValueEvent::Text(name) => match desc.variant_rank(name) {
                         Some(rank) if desc.variants[rank].fields.is_empty() => {
@@ -1739,6 +1745,24 @@ impl<'a> ReflectReader<'a> {
         }
     }
 
+    /// Keeps in `undo` what puts back the value of `slot`, which may be refused whole: a copy
+    /// of it; a list that grows and holds nothing yet is emptied again, without a copy. None
+    /// for a value `undo` already covers, nor for an item, which leaves its list when refused,
+    /// or is put back with its array.
+    fn keep_whole(&mut self, slot: &Slot, undo: &mut Undo) {
+        if !matches!(undo, Undo::Nothing) || self.holder_of(self.stacks.frames.len()).is_some() {
+            return;
+        }
+        let (path, peel) = (self.path, slot.peel);
+        let holds_nothing = slot.desc.value_kind == ValueKind::List { fixed: None }
+            && self.target(peel).is_ok_and(|list| list.item_count() == 0);
+        if holds_nothing {
+            *undo = Undo::Empty { path, peel };
+        } else if let Some(copy) = self.copy_at_path(slot.desc, peel) {
+            *undo = Undo::Restore { path, peel, copy };
+        }
+    }
+
     /// Begins a value read whole, a list or a world position.
     fn begin_opaque(
         &mut self,
@@ -1754,30 +1778,9 @@ impl<'a> ReflectReader<'a> {
                 let item = item.ok_or(mismatch)?;
                 let fixed = fixed.map(|count| usize::try_from(count).unwrap_or(usize::MAX));
                 // An array, or a list whose length is bounded (by its field, or by the cap of
-                // the reader), may be refused whole: a copy of it puts it back; a list that
-                // grows and holds nothing yet is emptied again, without a copy. Any other list
-                // costs no copy; nor does an item, which leaves its list when refused, or is
-                // put back with its array.
-                if (fixed.is_some() || slot.length().is_some() || self.list_cap.is_some())
-                    && matches!(undo, Undo::Nothing)
-                    && self.holder_of(self.stacks.frames.len()).is_none()
-                {
-                    let holds_nothing = fixed.is_none()
-                        && self
-                            .target(slot.peel)
-                            .is_ok_and(|list| list.item_count() == 0);
-                    if holds_nothing {
-                        *undo = Undo::Empty {
-                            path: self.path,
-                            peel: slot.peel,
-                        };
-                    } else if let Some(copy) = self.copy_at_path(slot.desc, slot.peel) {
-                        *undo = Undo::Restore {
-                            path: self.path,
-                            peel: slot.peel,
-                            copy,
-                        };
-                    }
+                // the reader), may be refused whole; any other list costs no copy.
+                if fixed.is_some() || slot.length().is_some() || self.list_cap.is_some() {
+                    self.keep_whole(&slot, undo);
                 }
                 if fixed.is_none() {
                     self.write(slot.peel, |target| target.resize_items(0))
@@ -2324,8 +2327,14 @@ impl<'a> ReflectReader<'a> {
                 (TypeKind::Struct, ValueEvent::TableStart) => self.table(variant.fields, 0),
                 _ => return self.fail(event, span, 0, mismatch),
             };
-            // The variant changes now; a tuple refused at its end puts it back.
+            // The variant changes now; a tuple refused at its end puts it back. Already there,
+            // its tuple is put back too, unless what holds the enumeration covers it.
+            let uncovered = matches!(self.stacks.frames[top].undo, Undo::Nothing)
+                && self.holder_of(top).is_none();
             let undo = match self.select_with_undo(&owner, peel, desc, current, rank) {
+                Ok(_) if !switching && uncovered && variant.kind == TypeKind::Tuple => self
+                    .variant_snapshot(&owner, peel, desc, current)
+                    .of_frame(owner, peel),
                 Ok(undo) => undo.of_frame(owner, peel),
                 Err(error) => {
                     if let Shape::Table { seen_at, .. } = opened {
@@ -2424,7 +2433,8 @@ impl<'a> ReflectReader<'a> {
         .map_err(refusal)
     }
 
-    /// What puts the enumeration at `owner` back as it is, before its variant changes.
+    /// What puts the enumeration at `owner` back as it is, before its variant or its tuple
+    /// changes.
     fn variant_snapshot(
         &mut self,
         owner: &FieldPath,

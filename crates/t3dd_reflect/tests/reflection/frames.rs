@@ -719,3 +719,37 @@ fn a_tuple_too_short_gives_the_error_of_its_time_code_too() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn a_tuple_too_short_stays_as_it_was() {
+    let short = [E::ListStart, E::Float(9.0), E::ListEnd];
+    // The fields of the variant already there, alone, in an optional value and in an array.
+    let before = Shape::Segment(1.0, 2.0);
+    let given = one_field("segment", &short);
+    let mut shape = before.clone();
+    let errors = read_into(&mut shape, &given);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].error, ReflectError::TooShort);
+    assert_eq!(shape, before);
+    let mut optional = Some(before.clone());
+    assert_eq!(read_into(&mut optional, &given).len(), 1);
+    assert_eq!(optional.as_ref(), Some(&before));
+    let mut array = [before.clone(), before.clone()];
+    let events = [&[E::ListStart], &given[..], &given, &[E::ListEnd]].concat();
+    assert_eq!(read_into(&mut array, &events).len(), 2);
+    assert_eq!(array, [before.clone(), before.clone()]);
+    // A list makes its items anew: the refused one leaves it.
+    let mut list = vec![before.clone()];
+    assert_eq!(read_into(&mut list, &events).len(), 2);
+    assert_eq!(list, []);
+    // Left open by a document that stops, or closed by an event out of its place.
+    for end in [&given[..3], &[&given[..4], &[E::TableEnd; 2]].concat()] {
+        let mut shape = before.clone();
+        assert!(!read_into(&mut shape, end).is_empty());
+        assert_eq!(shape, before);
+    }
+    // Whole, it is taken.
+    let whole = [E::ListStart, E::Float(9.0), E::Float(8.0), E::ListEnd];
+    assert!(read_into(&mut shape, &one_field("segment", &whole)).is_empty());
+    assert_eq!(shape, Shape::Segment(9.0, 8.0));
+}
