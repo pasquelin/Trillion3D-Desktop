@@ -406,8 +406,8 @@ impl World {
     /// Asks the nodes of the step `trim` to give back what their stores hold past the reserve
     /// (`true`), or lets the request down (`false`): the conductor raises it when it launches a
     /// lot of service that trims, with the nodes made present, and lets it down when that lot
-    /// comes back or is refused, out of any step (docs/design/frame.md amendment 37 points 1
-    /// and 3). Without it, their plan walks nothing; with it, the trim of node S5 leaves the
+    /// comes back or is refused, out of any step (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md,
+    /// A37.1 and A37.3). Without it, their plan walks nothing; with it, the trim of node S5 leaves the
     /// stores of columns to them (`World::trim_after_store_nodes`).
     pub fn set_trim_requested(&mut self, requested: bool) {
         self.cells

@@ -223,7 +223,7 @@ pub(crate) struct WorldCells {
     /// "A trim is asked" (`World::set_trim_requested`): raised by the conductor when it launches
     /// a lot of service that trims where memory returns to the system, with the nodes of the
     /// step `trim` made present, out of any step; let down by it when that lot comes back or is
-    /// refused (docs/design/frame.md amendment 37 points 1 and 3). The plan of each of these
+    /// refused (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md, A37.1 and A37.3). The plan of each of these
     /// nodes reads it first, and without it walks nothing; the trim of node S5 reads it to leave
     /// the stores of columns to them (`World::trim_after_store_nodes`).
     pub(crate) trim_requested: AtomicBool,
