@@ -327,12 +327,16 @@ fn priming_words(
 /// Writes to the journal the stacks of panics the nodes keep, and lets them go: each line of
 /// a stack a record, after the line of its panic. The symbols are resolved here, at the
 /// service point, off the frame; only when a stack was kept since the last call.
-/// Whether every body was read: a body an installation held is read at the next call.
+/// Whether every stack kept was read: a body an installation held, or the stacks of the workers
+/// another pump writes now, are read at the next call.
 fn write_panic_stacks(scheduler: &Scheduler) -> bool {
     // The stacks of the panics the frontier of a worker caught; their list given back empty,
-    // its room kept.
+    // its room kept. Out with another pump, it may hold a stack kept since that pump took it:
+    // this call has not read them all.
     let signals = &scheduler.shared.signals;
-    if let Some(taken) = signals.take_worker_stacks() {
+    let taken = signals.take_worker_stacks();
+    let workers_read = taken.is_some();
+    if let Some(taken) = taken {
         for kept in &taken {
             for line in kept.stack.to_string().lines() {
                 t3dd_journal::journal!(
@@ -352,13 +356,14 @@ fn write_panic_stacks(scheduler: &Scheduler) -> bool {
     for kept in graphs.take_kept_stacks() {
         write_stack(kept.node, &kept.stack);
     }
-    graphs.each_body(|_, _, body| {
+    let bodies_read = graphs.each_body(|_, _, body| {
         for (spec, state) in body.nodes.iter().zip(body.state.iter()) {
             if let Some(stack) = put_cell(&state.stack, None) {
                 write_stack(spec.name, &stack);
             }
         }
-    })
+    });
+    workers_read && bodies_read
 }
 
 /// Writes `stack`, of the panic of `node`, one line per record, its symbols resolved here.
@@ -824,6 +829,23 @@ mod tests {
             None,
             "read once; the panic under suspend never read as one that stops the engine"
         );
+        Ok(())
+    }
+
+    /// The stacks of the workers out with another pump that writes them: this pump has not read
+    /// them all, and says so — a stack kept since the other took the list is never counted
+    /// written before it is.
+    #[test]
+    fn stacks_out_with_another_pump_are_not_all_read() -> Result<(), TaskError> {
+        let topology = CpuTopology::given_one_level(TEST_CORES)?;
+        let scheduler = start_without_workers(&topology, Box::new(NativeThreads))?;
+        let signals = &scheduler.shared.signals;
+        let Some(out) = signals.take_worker_stacks() else {
+            panic!("the list of the stacks of the workers is in its place");
+        };
+        assert!(!super::write_panic_stacks(&scheduler));
+        signals.give_back_worker_stacks(out);
+        assert!(super::write_panic_stacks(&scheduler));
         Ok(())
     }
 }
