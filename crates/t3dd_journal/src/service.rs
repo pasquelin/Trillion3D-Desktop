@@ -4,7 +4,9 @@
 //!
 //! The drain is a task of fixed load of the service band, posted by the loop when a ring
 //! holds records (`any_ring_pending`), never part of a frame. One drain runs at a time: a
-//! second finds the first at work and returns at once, without waiting. It is the sole
+//! second finds the first at work and returns at once, without waiting. The rings a thread
+//! being registered gives back (`give_back_ended_rings`) are no drain: a drain waits for the
+//! end of that short work, since nothing else would move the records it came for. It is the sole
 //! writer of the history and of the table of sites, so a site gets its rank there, at the
 //! first record of it that the drain stores: nothing on the writer's path.
 
@@ -17,7 +19,7 @@ use std::collections::BinaryHeap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EncodedArgs, Nanos};
@@ -99,7 +101,8 @@ fn open_to_append(_path: &Path) -> io::Result<FileOut> {
     Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
-/// What only the drain touches.
+/// What the drain touches, and a thread being registered that gives back the rings of ended
+/// threads.
 struct ServiceState {
     history: Option<SequencedRing<HistoryRecord>>,
     rings: Vec<Option<Drained>>,
@@ -108,6 +111,9 @@ struct ServiceState {
     file: Option<JournalFile>,
     file_version: u64,
 }
+
+/// The turn of the drains: held by the one at work, from before it takes `SERVICE` to its end.
+static DRAIN_TURN: Mutex<()> = Mutex::new(());
 
 static SERVICE: Mutex<ServiceState> = Mutex::new(ServiceState {
     history: None,
@@ -209,16 +215,29 @@ pub(crate) fn file_request_waits() -> bool {
 
 /// Moves the records of every ring into the history, merged by instant, and stores a gap for
 /// each ring that lost records. A task of the service band, never in a frame; returns at once
-/// when another drain is at work. Allocates nothing in steady state: the history is made at
+/// when another drain is at work, and waits only for the rings a thread being registered gives
+/// back. Allocates nothing in steady state: the history is made at
 /// the first drain, a site enters its table at its first record, a ring at its first drain.
 pub fn drain() -> DrainReport {
-    let Some(mut state) = SERVICE.try_locked() else {
+    let Some((mut state, _turn)) = take_drain_turn(&DRAIN_TURN, &SERVICE) else {
         return DrainReport {
             busy: true,
             ..DrainReport::default()
         };
     };
     state.drain()
+}
+
+/// Takes the turn of the drains, then the state they work on; `None` while another drain has
+/// the turn. The turn taken, only a thread that gives back rings may hold the state, for a
+/// short work that waits for nothing: waited for, never taken for a drain that would look at
+/// the marks of the rings again at its end.
+fn take_drain_turn<'a, S>(
+    turn: &'a Mutex<()>,
+    state: &'a Mutex<S>,
+) -> Option<(MutexGuard<'a, S>, MutexGuard<'a, ()>)> {
+    let turn = turn.try_locked()?;
+    Some((state.locked(), turn))
 }
 
 /// Gives back the rings of ended threads that are empty, their losses said: a thread being
@@ -532,5 +551,40 @@ impl fmt::Write for IoLine<'_> {
             self.error = Some(error);
             fmt::Error
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::time::Duration;
+
+    use t3dd_base::sync::MutexThroughPoison as _;
+    use t3dd_base::test_support::TEST_WAIT_LIMIT;
+
+    use super::take_drain_turn;
+
+    /// Fixed (test): the time a drain that does not wait has to show it.
+    const SHOWN_WITHIN: Duration = Duration::from_millis(50);
+
+    /// A drain that finds the state held by a thread that gives back rings waits for it and
+    /// works; said busy, the loop would rest without looking at the marks, and the records
+    /// written before would wait for another wake. Before another drain, it returns at once.
+    #[test]
+    fn a_drain_waits_for_rings_given_back_and_is_busy_before_a_drain_only() {
+        let (turn, state) = (Mutex::new(()), Mutex::new(0_u32));
+        let (said, heard) = channel();
+        std::thread::scope(|scope| {
+            let giving_back = state.locked();
+            scope.spawn(|| said.send(take_drain_turn(&turn, &state).is_some()));
+            let early = heard.recv_timeout(SHOWN_WITHIN);
+            drop(giving_back);
+            assert_eq!(early, Err(RecvTimeoutError::Timeout));
+            assert_eq!(heard.recv_timeout(TEST_WAIT_LIMIT), Ok(true));
+        });
+        let at_work = take_drain_turn(&turn, &state);
+        assert!(at_work.is_some());
+        assert!(take_drain_turn(&turn, &state).is_none());
     }
 }
