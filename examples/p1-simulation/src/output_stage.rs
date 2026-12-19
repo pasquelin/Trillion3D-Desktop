@@ -4,12 +4,11 @@
 //! deposits the stage once on the board of the outputs and keeps its lease.
 //!
 //! The stage is `main`, the phase master by default. It draws at its cadence, the setting
-//! `frame.output.rate_hz` of its scope, read in the copies of its scope by the root of its image;
-//! empty, it has no cadence of its own and draws at the rate of the steps of the main track, as
-//! the module of the game last read it: as phase master, a stage that drew no image would hold
-//! that track once its steps pending reach `frame.pipeline.max_pending_ticks`, and with it the
-//! boundaries that serve the commands. The system asks its images too. The graph of its image has
-//! two exclusive nodes:
+//! `frame.output.rate_hz` of its scope, read in the copies of its scope by the root of its image.
+//! Empty, there is no output: the module does not add the stage while the copy of the world holds
+//! no cadence, and removes it when its image reads none; the module is asked again when the
+//! version of that copy moves (`demo.take_rules`), and adds it back once a cadence returns. The
+//! graph of its image has two exclusive nodes:
 //!
 //! 1. the root: the settings of the stage applied (`ImageInput::apply_settings`), the delays of the
 //!    steps taken measured (`OutputCadence::take_slot`), the case chosen again when the cadence of
@@ -34,7 +33,7 @@
 //! that service again when the newest step it takes does not last a period of the rate it holds.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use t3dd_alloc::{FrameBuffer, MemoryAccount};
@@ -182,6 +181,8 @@ struct TrialShared {
     reserved_movers: AtomicUsize,
     /// The records of that reserve.
     reserved_records: AtomicUsize,
+    /// Whether the last image read no cadence: no output, the module removes the stage.
+    read_empty: AtomicBool,
 }
 
 impl TrialShared {
@@ -206,6 +207,7 @@ impl TrialShared {
             room_asked: AtomicUsize::new(0),
             reserved_movers: AtomicUsize::new(reserve.movers),
             reserved_records: AtomicUsize::new(reserve.records),
+            read_empty: AtomicBool::new(false),
         }
     }
 
@@ -389,6 +391,8 @@ impl Reserve {
 pub struct TrialSizes {
     /// The rate of the steps of the main track.
     pub steps: Rate,
+    /// `frame.output.rate_hz` in the copy of the world, its common value: none, no output.
+    pub output_rate: Option<Rate>,
     /// The movers the swarm holds at its rules: the interpolation is reserved for them.
     pub movers: usize,
     /// The steps published and not yet taken at most (`frame.pipeline.max_pending_ticks`, or its
@@ -442,8 +446,10 @@ impl TrialSizes {
         let pending = clock.catchup_limits(sim.rate_hz).max_pending_ticks;
         let interpolation =
             world_copy::<FrameInterpolationSettings>(world, FrameInterpolationSettings::DECL);
+        let output = world_copy::<FrameOutputRateSettings>(world, FrameOutputRateSettings::DECL);
         Self {
             steps: sim.rate_hz,
+            output_rate: output.rate_hz,
             movers: usize::try_from(movers).unwrap_or(usize::MAX),
             pending_steps: usize::try_from(pending).unwrap_or(usize::MAX),
             prints: NonZeroUsize::new(usize::try_from(images).unwrap_or(usize::MAX))
@@ -498,8 +504,8 @@ fn fits(length_ns: u64, rate: Rate) -> bool {
     length.abs_diff(period) < u128::from(rate.num())
 }
 
-/// When the images of the stage are due: at each period of its cadence, or of the rate of the
-/// steps without one, the first, and those the system asks.
+/// When the images of the stage are due: at each period of its cadence, the first, and those
+/// the system asks.
 #[derive(Debug, Default)]
 struct ImageClock {
     /// Its cadence, as its last image read it, taken when the image came back: the conductor
@@ -514,15 +520,10 @@ struct ImageClock {
 }
 
 impl ImageClock {
-    /// The pace of its images: its cadence, or else `steps`, the rate of the steps it shows.
-    fn pace(&self, steps: Option<Rate>) -> Option<Rate> {
-        self.cadence.or(steps)
-    }
-
-    /// The image due at `now`, if one is, the steps it shows at `steps`.
-    fn image_due(&mut self, now: Nanos, steps: Option<Rate>) -> Option<ImageRequest> {
+    /// The image due at `now`, if one is.
+    fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
         let asked = core::mem::take(&mut self.asked);
-        if let Some(rate) = self.pace(steps) {
+        if let Some(rate) = self.cadence {
             let next = *self.next.get_or_insert(now.0);
             if now.0 < next {
                 if !asked {
@@ -540,7 +541,7 @@ impl ImageClock {
                 });
             }
         } else if !asked && self.first_done {
-            // No pace at all: its first image, and those the system asks.
+            // No cadence of its own: its first image, and those the system asks.
             return None;
         }
         self.first_done = true;
@@ -550,17 +551,17 @@ impl ImageClock {
         })
     }
 
-    /// When its next image is due, the steps it shows at `steps`.
-    fn next_due(&self, steps: Option<Rate>) -> Option<Nanos> {
+    /// When its next image is due.
+    fn next_due(&self) -> Option<Nanos> {
         if !self.first_done {
             return Some(Nanos(0));
         }
-        self.pace(steps)?;
+        self.cadence?;
         self.next.map(Nanos)
     }
 }
 
-/// The output stage of trial: due at each period of its cadence, or of the rate of the steps.
+/// The output stage of trial: due at each period of its cadence.
 struct TrialStage {
     shared: Arc<TrialShared>,
     /// When its images are due.
@@ -569,11 +570,11 @@ struct TrialStage {
 
 impl OutputStage for TrialStage {
     fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
-        self.clock.image_due(now, self.shared.steps.load())
+        self.clock.image_due(now)
     }
 
     fn next_due(&self) -> Option<Nanos> {
-        self.clock.next_due(self.shared.steps.load())
+        self.clock.next_due()
     }
 
     fn rate(&self) -> Option<Rate> {
@@ -728,20 +729,29 @@ impl RootNode {
         }
     }
 
+    /// Stores the cadence `rate` the image read; none is no output: the service of the module is
+    /// asked, which removes the stage.
+    fn store_cadence(&self, rate: Option<Rate>) {
+        store_rate(&self.shared.readout.cadence, rate);
+        self.shared
+            .read_empty
+            .store(rate.is_none(), Ordering::Release);
+        if rate.is_none() {
+            self.service.request();
+        }
+    }
+
     /// Reads the copies of the stage: whole at the first image, what changed at the others. A
     /// rule out of its range keeps the rules before.
     fn read_copies(&self, state: &mut ImageState, copies: &PublishedCopies) {
         let rules = if state.copies_read {
             if let Some(rate) = FrameOutputRateSettings::rate_changed(copies) {
-                store_rate(&self.shared.readout.cadence, rate);
+                self.store_cadence(rate);
             }
             state.rules.read_changed(copies)
         } else {
             state.copies_read = true;
-            store_rate(
-                &self.shared.readout.cadence,
-                FrameOutputRateSettings::rate_in(copies),
-            );
+            self.store_cadence(FrameOutputRateSettings::rate_in(copies));
             let interpolation =
                 stage_copy::<FrameInterpolationSettings>(copies, FrameInterpolationSettings::DECL);
             let cadence = stage_copy::<FrameCadenceSettings>(copies, FrameCadenceSettings::DECL);
@@ -883,7 +893,9 @@ impl TrialOutput {
     /// Deposits the stage once on `board`, made for `sizes`, then follows the rate of the steps,
     /// the distance that cuts the interpolation and the swarm it shows: at a service of the module
     /// of the game, off the image. Asks the service of the module again while the board is full,
-    /// its compiler not lent yet, or its answer not come.
+    /// its compiler not lent yet, or its answer not come. Without a cadence there is no output: the
+    /// stage is not added while the copy of the world holds none, and is removed once its image
+    /// read none; added again at a later service whose copy holds one.
     pub fn serve(&mut self, board: &OutputBoard, sizes: &TrialSizes) {
         if self.deposit(board, sizes) {
             self.service.request();
@@ -892,11 +904,25 @@ impl TrialOutput {
 
     /// `serve` without the request: whether the module asks to be served again.
     fn deposit(&mut self, board: &OutputBoard, sizes: &TrialSizes) -> bool {
-        if let Some(shared) = &self.shared {
-            shared.follow(sizes);
-        }
         if self.failed.is_some() {
             return false;
+        }
+        if self
+            .shared
+            .as_ref()
+            .is_some_and(|shared| shared.read_empty.load(Ordering::Acquire))
+        {
+            // Its image read no cadence: the lease dropped removes the stage.
+            self.withdraw();
+            return false;
+        }
+        if self.lease.is_none() && sizes.output_rate.is_none() {
+            // No cadence, no output: nothing added, a request not deposited yet forgotten.
+            self.withdraw();
+            return false;
+        }
+        if let Some(shared) = &self.shared {
+            shared.follow(sizes);
         }
         if let Some(lease) = self.lease.as_mut() {
             return match lease.state() {
@@ -941,6 +967,19 @@ impl TrialOutput {
                 true
             }
         }
+    }
+
+    /// What asks the service of the module, for the look of the world at the cadence of the
+    /// output.
+    pub fn service(&self) -> ServiceRequester {
+        self.service.clone()
+    }
+
+    /// Removes the stage, or forgets the request not deposited yet: what it shares goes with it.
+    fn withdraw(&mut self) {
+        self.lease = None;
+        self.waiting = None;
+        self.shared = None;
     }
 
     /// The request of the stage made for `sizes`, what it shares kept; none while the board lends
@@ -1060,6 +1099,7 @@ mod tests {
         let demo = DemoSettings::default();
         TrialSizes {
             steps: Rate::whole(120),
+            output_rate: Some(Rate::whole(120)),
             movers: 15_360,
             pending_steps: 64,
             prints: NonZeroUsize::MIN,
@@ -1206,40 +1246,18 @@ mod tests {
             cadence: Some(Rate::whole(100)),
             ..ImageClock::default()
         };
-        assert!(clock.image_due(Nanos(0), None).is_some(), "the first image");
-        assert_eq!(clock.next_due(None), Some(Nanos(10 * MS)));
+        assert!(clock.image_due(Nanos(0)).is_some(), "the first image");
+        assert_eq!(clock.next_due(), Some(Nanos(10 * MS)));
         // The system asks an image before the next period: it leaves, the period stays.
         clock.asked = true;
-        let asked = clock.image_due(Nanos(3 * MS), None);
+        let asked = clock.image_due(Nanos(3 * MS));
         assert!(asked.is_some_and(|request| request.redraw));
-        assert_eq!(clock.next_due(None), Some(Nanos(10 * MS)));
-        assert!(clock.image_due(Nanos(5 * MS), None).is_none());
+        assert_eq!(clock.next_due(), Some(Nanos(10 * MS)));
+        assert!(clock.image_due(Nanos(5 * MS)).is_none());
         assert!(
-            clock.image_due(Nanos(10 * MS), None).is_some(),
+            clock.image_due(Nanos(10 * MS)).is_some(),
             "the regular image"
         );
-        assert_eq!(clock.next_due(None), Some(Nanos(20 * MS)));
-    }
-
-    #[test]
-    fn without_a_cadence_the_images_follow_the_steps() {
-        let steps = Some(Rate::whole(100));
-        let mut clock = ImageClock::default();
-        assert!(
-            clock.image_due(Nanos(0), steps).is_some(),
-            "the first image"
-        );
-        assert_eq!(clock.next_due(steps), Some(Nanos(10 * MS)));
-        assert!(clock.image_due(Nanos(5 * MS), steps).is_none());
-        assert!(
-            clock.image_due(Nanos(10 * MS), steps).is_some(),
-            "one image per step: the main track is never held"
-        );
-        assert_eq!(clock.next_due(steps), Some(Nanos(20 * MS)));
-        // A cadence of its own beats the rate of the steps.
-        clock.cadence = Some(Rate::whole(50));
-        clock.next = None;
-        assert!(clock.image_due(Nanos(30 * MS), steps).is_some());
-        assert_eq!(clock.next_due(steps), Some(Nanos(50 * MS)));
+        assert_eq!(clock.next_due(), Some(Nanos(20 * MS)));
     }
 }
