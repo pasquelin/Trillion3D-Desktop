@@ -875,10 +875,10 @@ fn write_unit(
 }
 
 /// The band of an axis of `color` on the start edge of the field at `rect`, following its rounded
-/// corners; both faded when the field cannot be played.
+/// corners; both faded when the field cannot be played. Never past the field, however narrow.
 fn draw_axis_band(canvas: &mut Canvas, look: &Look, rect: Rect, (color, disabled): (Pixel, bool)) {
     let radius = look.radius_small;
-    let corner = Rect::new(rect.x, rect.y, TWICE * radius + look.axis_band, rect.h);
+    let corner = rect.span_x(rect.x, TWICE * radius + look.axis_band);
     paint::rounded(
         canvas,
         corner,
@@ -912,6 +912,25 @@ mod tests {
     use super::super::test_kit::{canvas, changed_box, look, text};
     use super::super::{NumberField, NumberSpec, Rect};
     use crate::canvas::Canvas;
+
+    /// A field of an axis narrower than its two rounded corners and its band: the band stays
+    /// within the field. Fault caught: the coloured corner kept its width and painted past the
+    /// end of the field.
+    #[test]
+    fn the_band_of_an_axis_stays_within_a_narrow_field() {
+        let (look, text) = (look(2.0), text(2.0));
+        let narrow = look.radius_small + look.axis_band;
+        let rect = Rect::new(10, 10, narrow, look.control);
+        let spec = NumberSpec::new(0.1, 2).axis([200, 40, 40, 255]);
+        let mut field = NumberField::new(1.0);
+        let blank = canvas(80, 80);
+        let mut sheet = canvas(80, 80);
+        field.draw(&mut sheet, &text, &look, &spec, rect);
+        let Some(changed) = changed_box(&blank, &sheet) else {
+            panic!("the field draws nothing");
+        };
+        assert!(changed.within(&rect), "{changed:?} out of {rect:?}");
+    }
 
     #[test]
     fn a_number_shows_its_unit_and_draws_again_without_allocating() {
