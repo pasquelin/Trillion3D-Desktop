@@ -2664,3 +2664,38 @@ fn a_description_of_several_lines_in_one_attribute_has_its_paragraphs() -> Resul
     }
     Ok(())
 }
+
+#[test]
+fn a_plan_of_other_arguments_is_refused_in_words() -> Result<(), String> {
+    let code = written(
+        module(),
+        quote! {
+            mod commands {
+                /// Advance.
+                #[command(name = "demo.sim.step", effect = control, example(args = "{}"))]
+                fn step(args: &StepArgs, ctx: &mut ControlCtx<'_>) -> Result<StepDone, CommandError> {
+                    Ok(StepDone::default())
+                }
+
+                /// What it would change.
+                #[plan]
+                fn step_plan(args: &OtherArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+                    Ok(Plan::default())
+                }
+            }
+        },
+    )?;
+    // The compiler checks the rule: the plan's type against the command's, in words.
+    holds(
+        &code,
+        "the plan `step_plan` takes the arguments `{Self}`, its command `demo.sim.step` takes \
+         `{A}`: a plan reads the arguments of its command",
+    )?;
+    holds(
+        &code,
+        "__t3dd_same_arguments :: < OtherArgs , StepArgs > ()",
+    )?;
+    // The plan's arguments are downcast to its own type: no bare mismatch beside the rule.
+    holds(&code, "value_as :: < OtherArgs > (args) else")?;
+    Ok(())
+}

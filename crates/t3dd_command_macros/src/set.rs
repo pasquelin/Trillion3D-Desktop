@@ -1374,6 +1374,33 @@ fn copy_rule(text: &str, label: &str) -> TokenStream {
     }
 }
 
+/// The rule that the plan `plan` takes the arguments of its command, `plan_args` the type it
+/// takes: a refusal in words, at that type, rather than a bare mismatch of types.
+fn same_args_rule(plan: &Ident, command: &Command, plan_args: &Type) -> TokenStream {
+    let text = format!(
+        "the plan `{plan}` takes the arguments `{{Self}}`, its command `{}` takes `{{A}}`: a plan \
+         reads the arguments of its command",
+        command.text
+    );
+    let args = &command.params.args;
+    let check = Ident::new(
+        "__t3dd_same_arguments",
+        Span::call_site().located_at(plan_args.span()),
+    );
+    quote! {
+        #[diagnostic::on_unimplemented(message = #text, label = "take the arguments of the command here")]
+        trait __T3ddSameArguments<A: ?::core::marker::Sized> {}
+        impl<A: ?::core::marker::Sized> __T3ddSameArguments<A> for A {}
+        fn __t3dd_same_arguments<P, A>()
+        where
+            P: ?::core::marker::Sized + __T3ddSameArguments<A>,
+            A: ?::core::marker::Sized,
+        {
+        }
+        #check::<#plan_args, #args>();
+    }
+}
+
 /// The name of `__t3dd_copied`, placed where `ty` is written: a refusal of the rule points
 /// there.
 fn copied_at(ty: &Type) -> Ident {
@@ -1503,13 +1530,20 @@ fn write_shims(command: &Command) -> Shims {
     if let Some((plan, plan_params)) = &command.plan {
         let shim = format_ident!("__t3dd_plan_{}", fn_text);
         let (copy, pass) = pass_args(&args, plan_params, command, Some(plan));
+        let plan_args_ty = &plan_params.args;
+        let same = same_args_rule(plan, command, plan_args_ty);
         code.extend(quote! {
             fn #shim(
                 #args: &dyn #r::Reflect,
                 #ctx: &mut #c::ObserveCtx<'_>,
             ) -> ::core::result::Result<#c::Plan, #c::CommandError> {
+                #same
                 #copy
-                #downcast_args
+                // Downcast to the type the plan takes: the rule above says, alone, when it is not
+                // the command's.
+                let ::core::option::Option::Some(#args) = #r::value_as::<#plan_args_ty>(#args) else {
+                    return ::core::result::Result::Err(#mismatch());
+                };
                 #plan(#pass, #ctx)
             }
         });
