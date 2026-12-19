@@ -1469,6 +1469,51 @@ fn a_job_let_go_by_the_stop_reads_finished() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// A job in steps that keeps the spawner of its scheduler, goes on for ever, and says when it
+/// falls.
+struct KeepsItsSpawner {
+    _spawner: JobSpawner,
+    ran: Arc<AtomicU64>,
+    fell: Arc<AtomicBool>,
+}
+
+impl SteppedJob for KeepsItsSpawner {
+    fn step(&mut self, _: &TaskContext<'_>) -> JobStep {
+        self.ran.fetch_add(1, Ordering::AcqRel);
+        JobStep::Continue
+    }
+}
+
+impl Drop for KeepsItsSpawner {
+    fn drop(&mut self) {
+        self.fell.store(true, Ordering::Release);
+    }
+}
+
+/// A job that keeps the spawner of its scheduler — the shared state of the scheduler, which
+/// holds the job — falls at the stop: the stop lets go every job left, and the two never keep
+/// each other alive.
+#[test]
+fn a_job_that_keeps_its_spawner_falls_at_the_stop() {
+    within(|| {
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
+        let (ran, fell) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+        let job = Box::new(KeepsItsSpawner {
+            _spawner: scheduler.job_spawner(),
+            ran: Arc::clone(&ran),
+            fell: Arc::clone(&fell),
+        });
+        let _handle = scheduler
+            .job_spawner()
+            .spawn_job(job, traits(JobPriority::Normal))?;
+        assert!(until(|| ran.load(Ordering::Acquire) > 0));
+        drop(scheduler);
+        assert!(fell.load(Ordering::Acquire), "the job outlived the stop");
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
 /// A job in steps whose one step holds until `gate` opens, then notes whether it reads its cancel
 /// and answers `Done` if `done`, `Continue` otherwise.
 struct StepThroughTheStop {
