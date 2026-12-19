@@ -130,7 +130,7 @@ l'avoir ouvert. Une **erreur** fait échouer la commande.
 | `scene.conflicts_present` (seconde passe) | avertissement et événement | ouverture : le document garde des conflits de fusion (§3.19) | document, nombre par sorte |
 | `scene.asset_path_refused` (seconde passe) | avertissement et événement | ouverture : un chemin à la place d'une identité d'asset (§3.10) | fichier, ligne, champ |
 | `scene.reserved_key_kept`, `scene.curve_kind_unknown` (seconde passe) | avertissement | ouverture : une clé réservée, une sorte de courbe inconnue, gardées telles quelles (§3.20) | fichier, ligne, clé |
-| `scene.path_too_long`, `scene.document_path_case_clash` (seconde passe) | erreur ; avertissement | enregistrement d'un chemin trop long ; deux fichiers qui ne diffèrent que par la casse (§3.21) | chemin, système |
+| `scene.path_too_long`, `scene.document_path_case_clash` (seconde passe) | erreur ; avertissement | enregistrement d'un chemin trop long ; deux fichiers qui ne diffèrent que par la casse ou par la forme des accents (§3.21) | chemin, système |
 | `scene.cell_delta_base_changed` (troisième passe) | avertissement et événement | ouverture d'un écart de cellule dont la base n'est plus l'empreinte courante : gardé, jamais appliqué (§3.22.1) | cellule, base lue, empreinte courante |
 | `scene.literal_text_refused` (troisième passe) | avertissement et événement | ouverture d'un écran : une chaîne littérale dans un champ `text_key` (§3.22.2) | fichier, ligne, champ |
 | `scene.save_game_photo_over_budget` (troisième passe) | avertissement | la photo d'une sauvegarde a dépassé `scene.save_game.photo_budget_fraction` (§3.22.6) | durée, budget, nombre d'entités |

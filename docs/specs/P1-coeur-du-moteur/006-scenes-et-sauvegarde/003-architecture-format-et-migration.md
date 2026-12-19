@@ -271,6 +271,14 @@ ce que cela coûte (10,0 fois la taille du fichier, contre 1,04 fois bloc par bl
 avec son option `simd` (règle 7), est le seul lecteur : il tient le seuil de la règle 1 (163 Mo/s
 dans la forme du moteur, seuil 150), aucun lecteur à nous n'est écrit.
 
+**Le découpage suit les textes.** Une ligne `[[object]]` ouvre un bloc, sauf à l'intérieur d'un
+texte sur plusieurs lignes (`"""` ou `'''`). Le découpage suit ces textes en une seule marche vers
+l'avant. Les lignes d'un tel texte ne sont jamais des commentaires du bloc suivant. Un texte qu'aucun
+délimiteur ne ferme ne cache rien : le fichier se découpe comme s'il n'était pas là, et seul son bloc
+est illisible. Quand un texte plus bas porte le même délimiteur, le texte oublié se ferme là, comme
+le veut TOML : les objets entre les deux font partie de son bloc. Ce bloc illisible est signalé avec
+sa ligne et gardé octet pour octet ; l'enregistrement le réécrit tel quel.
+
 **Une erreur se lit** : fichier, ligne, colonne (calculées depuis l'empan, seulement quand il y a
 une erreur), identifiant de l'objet s'il est connu, type et champ, code stable et raison ; un
 marqueur de conflit de fusion laissé dans le fichier (`<<<<<<<`) a son propre message. Une erreur
@@ -311,6 +319,8 @@ fond sur un instantané (§3.13).
 **Précision A11.2.** un champ inconnu imbriqué est remis dans sa valeur par l'arbre de valeurs de L1 (`ValueTree`), sans second lecteur de texte
 
 **Précision A11.7.** un bloc libre (objet aux clés illisibles) est réécrit à sa place, après l'objet qui le précédait : ouvrir puis enregistrer sans changement rend les mêmes octets
+
+**Un nom qui n'est pas un texte** (`name = 5`) se réécrit tel quel ; il ne nomme pas l'objet.
 
 **Précision A26.2.** **`Document::set_component` refuse une valeur trop profonde**, avant tout changement (`reflect.path_too_long`, `DocumentError::Ecs`) : elle lit une fois les références de la valeur reçue (`read_named`), puis verse dans l'index des référents les identités que cette lecture a rencontrées (`put_component`), sans second parcours. Toute valeur d'un document y est ainsi entrée par une marche qui l'a prise : lue d'un texte par chemins, ou contrôlée ici ; et le gel refuse un type dont une référence est hors d'atteinte d'un chemin par la seule forme de ses types (`ecs.md` amendement 42 (g)). Essai : `set_component_refuses_a_value_deeper_than_a_path`
 
