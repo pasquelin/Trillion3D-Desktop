@@ -244,6 +244,10 @@ impl std::error::Error for KindMismatch {}
 /// when its implementations, written by hand, hide it: a read of a setting is a plain load of a
 /// field.
 ///
+/// The limit of that refusal: the compiler tells a cell held in the value itself, not one behind a
+/// pointer (`Box`, `Arc`…), as its own `Freeze` trait does, "not through an indirection". An
+/// implementation written by hand must hold none there.
+///
 /// ```compile_fail,E0492
 /// use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 /// use t3dd_reflect::{Reflect, ReflectError, Reflected, TypeDesc, ValueKind, ValueVisitor};

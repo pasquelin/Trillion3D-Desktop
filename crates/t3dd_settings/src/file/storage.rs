@@ -148,8 +148,18 @@ pub fn unread_file(
 }
 
 /// Checks that the file `path` still holds what was read (`read`, `None` for a file that did
-/// not exist): a write over a file changed since would lose that change, and is refused with
-/// `command.conflict`.
+/// not exist); otherwise answers `command.conflict`, so that the caller does not write over a
+/// change it has not seen.
+///
+/// What it guarantees: at the moment of its own reading, the content was the one read before.
+/// What it does not: nothing holds the file after that. A change another program makes between
+/// this check and the write of the caller is not seen, and that write replaces it. Call it
+/// right before the write, and write with `t3dd_command::replace_files` with its copies kept:
+/// it keeps the version it replaces, so a change lost that way is found in that copy.
+///
+/// No system gives a replacement on the condition of a content: a rename, an exchange of two
+/// names (`renameat2` on Linux) or `ReplaceFileW` (Windows) compares nothing, and a lock
+/// (`flock`) is advisory: a text editor does not take it.
 pub fn check_unchanged(
     storage: &mut StorageCalls<'_>,
     path: &StoragePath,
