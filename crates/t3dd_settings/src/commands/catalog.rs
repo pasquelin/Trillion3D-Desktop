@@ -17,8 +17,9 @@
 //! bytes of a text (`maxLength` counts characters), and the period of a rate under a
 //! nanosecond.
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use serde_json::{Map, Value, json};
 use t3dd_collections::ContentHash;
@@ -127,7 +128,7 @@ impl CapSlot {
 pub struct SettingsCatalog {
     index: DeclIndex,
     /// The schema drawn at the freeze, under `drawn_under`.
-    schema: Arc<SchemaBytes>,
+    schema: SchemaBytes,
     drawn_under: Caps,
     /// The numbers a cap gives, in the order of the bytes: of the full form, then of the index.
     full_caps: Vec<CapSlot>,
@@ -139,7 +140,7 @@ pub struct SettingsCatalog {
     caps: AtomicU64,
     /// The last schema drawn again, and its caps. Taken by the readers of the whole schema when
     /// the caps are not those of the freeze: calls off the frame.
-    redrawn: Mutex<Option<(Caps, Arc<SchemaBytes>)>>,
+    redrawn: Mutex<Option<(Caps, SchemaBytes)>>,
     builds: AtomicU32,
     /// The settings marked `admin`, made once here: what a prefix or `all` is compared with
     /// at the gate, without a search of every setting.
@@ -172,7 +173,7 @@ impl SettingsCatalog {
         marked_reads.dedup();
         Self {
             index,
-            schema: Arc::new(built.schema),
+            schema: built.schema,
             drawn_under,
             full_caps: built.full_caps,
             index_caps: built.index_caps,
@@ -254,28 +255,39 @@ impl SettingsCatalog {
         &self.index
     }
 
-    /// The schema under the caps in force: that of the freeze, or of the last drawing, as long as
-    /// the caps stay; else drawn again, once, whoever reads it first.
-    pub fn schema(&self) -> Arc<SchemaBytes> {
+    /// The schema under the caps in force: that of the freeze, lent, as long as the caps are its
+    /// own; else a copy of the last one drawn again ([`Self::read_schema`]).
+    pub fn schema(&self) -> Cow<'_, SchemaBytes> {
+        if self.caps() == self.drawn_under {
+            return Cow::Borrowed(&self.schema);
+        }
+        Cow::Owned(self.read_schema(SchemaBytes::clone))
+    }
+
+    /// Reads the schema under the caps in force where it lies, without a copy: that of the
+    /// freeze, or of the last drawing as long as the caps stay; else drawn again, once, by
+    /// whoever reads it first.
+    fn read_schema<R>(&self, read: impl FnOnce(&SchemaBytes) -> R) -> R {
         let caps = self.caps();
         if caps == self.drawn_under {
-            return Arc::clone(&self.schema);
+            return read(&self.schema);
         }
         // What the lock guards is replaced whole: a thread that stopped in it left no half.
         let mut redrawn = self.redrawn.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((held, schema)) = &*redrawn
-            && *held == caps
-        {
-            return Arc::clone(schema);
-        }
-        let form = |bytes: &[u8], slots: &[CapSlot]| drawn(bytes, slots, 0..bytes.len(), caps).0;
-        let schema = Arc::new(SchemaBytes::of(
-            form(&self.schema.full, &self.full_caps),
-            form(&self.schema.index, &self.index_caps),
-        ));
-        self.builds.fetch_add(1, Ordering::Relaxed);
-        *redrawn = Some((caps, Arc::clone(&schema)));
-        schema
+        let drawing = redrawn
+            .take()
+            .filter(|(held, _)| *held == caps)
+            .unwrap_or_else(|| {
+                let form =
+                    |bytes: &[u8], slots: &[CapSlot]| drawn(bytes, slots, 0..bytes.len(), caps).0;
+                self.builds.fetch_add(1, Ordering::Relaxed);
+                let schema = SchemaBytes::of(
+                    form(&self.schema.full, &self.full_caps),
+                    form(&self.schema.index, &self.index_caps),
+                );
+                (caps, schema)
+            });
+        read(&redrawn.insert(drawing).1)
     }
 
     /// The caps in force.
@@ -310,19 +322,18 @@ impl SchemaBytes {
 /// form `args.format` asks, none with `fingerprint_only`; the one writing of this answer, which a
 /// tool calls on the catalogue of its own registry (`docs/design/reglages.md`, amendment 54).
 pub fn schema_answer(catalog: &SettingsCatalog, args: &SchemaArgs) -> SchemaResult {
-    let schema = catalog.schema();
-    let bytes = match args.format {
-        SchemaFormat::Index => &schema.index,
-        SchemaFormat::Full => &schema.full,
-    };
-    SchemaResult {
+    catalog.read_schema(|schema| SchemaResult {
         fingerprint: schema.fingerprint.to_string(),
         schema: if args.fingerprint_only {
             String::new()
         } else {
+            let bytes = match args.format {
+                SchemaFormat::Index => &schema.index,
+                SchemaFormat::Full => &schema.full,
+            };
             String::from_utf8_lossy(bytes).into_owned()
         },
-    }
+    })
 }
 
 /// Whether the read `read` of a derived default (a name, or a family `a.*`) reads `fact`.
@@ -1190,13 +1201,16 @@ fn pointer_escaped(name: &str) -> String {
     name.replace('~', "~0").replace('/', "~1")
 }
 
-/// Fixed (text): the abbreviations of English a full stop ends without ending a sentence;
-/// a word with a stop inside (`e.g.`, `i.e.`) is one too.
-const ABBREVIATIONS: [&str; 5] = ["etc", "vs", "cf", "approx", "resp"];
+/// Fixed (text): the abbreviations of English that a word always follows, so that their full
+/// stop never ends a sentence; one of single letters (`e.g.`, `i.e.`) is told by its form.
+const ABBREVIATIONS: [&str; 4] = ["vs", "cf", "approx", "resp"];
+/// Fixed (text): the abbreviation that may end a sentence: a capital after it begins the next.
+const AND_OTHERS: &str = "etc";
 
 /// The first sentence of a documentation: up to its first full stop followed by the end, or
 /// by a space and anything (a capital, a digit, code, a lowercase word) that does not follow an
-/// abbreviation (`e.g.`, `etc.`); or the whole text without one, its spaces folded.
+/// abbreviation (`e.g.`; `etc.` before anything but a capital); or the whole text without one,
+/// its spaces folded.
 pub(crate) fn first_sentence(doc: &str) -> String {
     let doc = doc.trim();
     let mut end = doc.len();
@@ -1209,10 +1223,18 @@ pub(crate) fn first_sentence(doc: &str) -> String {
             .next()
             .unwrap_or_default()
             .trim_start_matches(|c: char| !c.is_alphanumeric());
-        let abbreviation = word.contains('.')
+        // Letters each with its stop, `e.g`: a version (`1.5`) or a file name is a word.
+        let lettered = word.contains('.')
+            && word.split('.').all(|part| {
+                let mut letters = part.chars();
+                letters.next().is_some_and(char::is_alphabetic) && letters.next().is_none()
+            });
+        let abbreviation = lettered
             || ABBREVIATIONS
                 .iter()
-                .any(|known| word.eq_ignore_ascii_case(known));
+                .any(|known| word.eq_ignore_ascii_case(known))
+            || (word.eq_ignore_ascii_case(AND_OTHERS)
+                && !rest.trim_start().starts_with(char::is_uppercase));
         if rest.is_empty() || (spaced && !abbreviation) {
             end = at + 1;
             break;
@@ -1558,6 +1580,9 @@ mod tests {
                 "Cats, dogs, etc. and more.",
             ),
             ("A ratio of 1.5 here. Next.", "A ratio of 1.5 here."),
+            ("A ratio of 1.5. Next.", "A ratio of 1.5."),
+            ("Reads settings.toml. Next.", "Reads settings.toml."),
+            ("Cats, dogs, etc. The end.", "Cats, dogs, etc."),
             ("No stop at all", "No stop at all"),
         ] {
             assert_eq!(first_sentence(doc), first, "{doc}");

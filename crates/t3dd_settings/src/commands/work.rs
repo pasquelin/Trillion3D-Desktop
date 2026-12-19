@@ -5,7 +5,7 @@
 //! the commands write what they give through `PersistCtx::replace_files`, the one way a
 //! command writes a file.
 
-use std::sync::Arc;
+use std::borrow::Cow;
 
 use t3dd_collections::ContentHash;
 use t3dd_command::{StorageCalls, StoragePath};
@@ -22,16 +22,19 @@ use crate::index::DeclIndex;
 /// The schema to write: where, and the schema as the catalogue drew it, whose full form is
 /// written.
 #[derive(Clone, Debug)]
-pub struct SchemaFile {
+pub struct SchemaFile<'c> {
     /// The path in the project.
     pub path: StoragePath,
     /// The schema: its bytes, its fingerprint.
-    pub schema: Arc<SchemaBytes>,
+    pub schema: Cow<'c, SchemaBytes>,
 }
 
 /// The schema of `catalog` to write at `path` in the project: the path a call names, or
 /// `setting.schema_path`.
-pub fn schema_file(catalog: &SettingsCatalog, path: &str) -> Result<SchemaFile, SettingsFileError> {
+pub fn schema_file<'c>(
+    catalog: &'c SettingsCatalog,
+    path: &str,
+) -> Result<SchemaFile<'c>, SettingsFileError> {
     Ok(SchemaFile {
         path: SettingsFileError::project_path(path)?,
         schema: catalog.schema(),

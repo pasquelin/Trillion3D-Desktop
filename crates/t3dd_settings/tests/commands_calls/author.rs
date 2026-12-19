@@ -1464,7 +1464,8 @@ fn the_schema_follows_the_caps_in_force() -> Outcome {
     assert_eq!(schema_read(&mut host)?.0, second);
     assert_eq!(builds(&host), Some(2), "one drawing for one change");
     // The drawing holds what a freeze under these caps makes.
-    let fresh = SettingsCatalog::freeze(host.lent.0.registry()).schema();
+    let frozen = SettingsCatalog::freeze(host.lent.0.registry());
+    let fresh = frozen.schema();
     let full = serde_json::from_slice::<serde_json::Value>(&fresh.full)?;
     assert_eq!((fresh.fingerprint.to_string(), full), (second, after));
     let cleared = host.run(
