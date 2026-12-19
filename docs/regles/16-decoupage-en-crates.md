@@ -128,6 +128,9 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_crowd` | P6 | `003-pnj-navigation-et-foules-sommaire-et-validation.md` | Crowd: path following, avoidance, lanes, flow fields, seeded population, AI levels and budget market. |
 | `t3dd_ai` | P6 | `003-pnj-navigation-et-foules-sommaire-et-validation.md` | Decision: behaviour program with utility, schedules, planner, perception and smart objects. |
 | `t3dd_npc_language` | P6 | `003-pnj-navigation-et-foules-sommaire-et-validation.md` | Language model for characters: it proposes, it never decides. |
+| `t3dd_cloth` | P6 | `003-tissu-et-vetements-sommaire-et-validation.md` | Worn cloth: solver on the graphics card, layers, contact, levels, cache and render binding. |
+| `t3dd_cloth_cook` | P6 | `003-tissu-et-vetements-sommaire-et-validation.md` | Cloth cooking: masks, patterns, drape, bone decomposition for crowds. |
+| `t3dd_material_fuzz` | P6 | `003-tissu-et-vetements-sommaire-et-validation.md` | Fuzz and sheen layer of materials (velvet, wool). |
 | `t3dd_team` | P8 | `005-travail-en-equipe-sommaire-et-validation.md` | Team work in the editor: version provider extensions, file state, locks, history, review. |
 | `t3dd_team_session` | P8 | `005-travail-en-equipe-sommaire-et-validation.md` | Live multi-user editing session: host ordering, presence, end and recovery. |
 | `t3dd_animation` | P6 | `animation.md` | Skeletal animation, GPU skinning, blending, state machines, IK, retargeting and ragdoll. |
