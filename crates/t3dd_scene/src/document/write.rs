@@ -254,6 +254,30 @@ impl Document {
         }
     }
 
+    /// What the files of the `count` shards hold outside any object: the shard file each text is
+    /// written in, whatever the one it was read from, the object a block follows there, and the
+    /// text.
+    pub(crate) fn texts_of_shards(
+        &self,
+        count: u32,
+    ) -> impl Iterator<Item = (u32, Option<StableId>, &str)> + '_ {
+        let blocks = self.loose.iter().map(move |loose| {
+            let text = self.text(loose.block.text);
+            let followed = self.followed(loose);
+            let shard = if loose.shard < count {
+                loose.shard
+            } else {
+                // Read in no shard: it lies after its object, or in the file of the document.
+                followed
+                    .filter(|_| !leaves_text_open(text))
+                    .map_or(NONE, |after| shard_of(after, count))
+            };
+            (shard, followed, text)
+        });
+        let comments = self.tail.iter();
+        blocks.chain(comments.map(|comment| (comment.shard, None, self.text(comment.text))))
+    }
+
     /// Adds to the text of each shard file the save `shards` writes (`dirty`, by its rank) what
     /// the tree of the objects does not hold: before its objects (`start`), the kept blocks that
     /// come first in it; after them, its last comments, then the kept blocks that end it.

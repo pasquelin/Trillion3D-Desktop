@@ -20,6 +20,9 @@ use memchr::memmem;
 pub(crate) const OBJECT_LINE: &[u8] = OBJECT_LINE_TEXT.as_bytes();
 pub(crate) const OBJECT_LINE_TEXT: &str = "[[object]]";
 
+/// The name of the tables of the objects.
+const OBJECT_NAME: &[u8] = b"object";
+
 /// What the search looks for: the line of an object after a line break.
 const OBJECT_SEARCH: &[u8] = b"\n[[object]]";
 
@@ -113,6 +116,11 @@ fn cut_files(text: &str, shards: &[usize], out: &mut Blocks) {
     let first = out.objects.first().map_or(bytes.len(), |block| block.start);
     let file_end = shards.first().map_or(first, |&start| start.min(first));
     out.header = header_start..file_end.max(header_start);
+    // The objects only a person opens so end the header as the others do.
+    if let Some(start) = opened_by_hand(bytes, out.header.clone()) {
+        out.header.end = start;
+        out.objects.insert(0, start..start);
+    }
     // No block goes past the end of its file.
     let mut files = shards;
     let mut end = bytes.len();
@@ -145,6 +153,10 @@ fn starts_outside_objects<'f>(
             .is_some_and(|text| text.iter().any(|byte| !byte.is_ascii_whitespace()))
         {
             out.push(file..file);
+            // What is before an object only a person opens so is kept apart from it.
+            if let Some(start) = opened_by_hand(bytes, file..end).filter(|&start| start > file) {
+                out.push(start..start);
+            }
         }
         files = after;
     }
@@ -175,14 +187,22 @@ pub(crate) fn opens_object(text: &str) -> bool {
     })
 }
 
-/// Whether the first line of `text` but blanks and comments opens an object as TOML reads it:
-/// indented, with blanks between the brackets or its name quoted. The cut sees none of these,
-/// which only a person writes (`opens_object`): they open one first in a shard file alone.
+/// Whether the first line of `text` but blanks and comments opens an object as TOML reads it
+/// (`line_opens_object`).
 #[cfg(feature = "engine")]
 pub(crate) fn opens_object_by_hand(text: &str) -> bool {
+    first_content(text)
+        .and_then(|at| text.get(at..)?.lines().next())
+        .is_some_and(line_opens_object)
+}
+
+/// Whether `line` opens an object as TOML reads it: indented, with blanks between the brackets or
+/// its name quoted. The search of the cut sees none of these, which only a person writes
+/// (`OBJECT_SEARCH`): they end a header, and the reader of records parts the blocks that hold
+/// several.
+fn line_opens_object(line: &str) -> bool {
     const BLANKS: [char; 2] = [' ', '\t'];
     let after_brackets = || {
-        let line = text.get(first_content(text)?..)?.lines().next()?;
         let name = line.trim_start_matches(BLANKS).strip_prefix("[[")?;
         let name = name.trim_start_matches(BLANKS);
         let after = ["object", "\"object\"", "'object'"]
@@ -191,8 +211,22 @@ pub(crate) fn opens_object_by_hand(text: &str) -> bool {
         after.trim_start_matches(BLANKS).strip_prefix("]]")
     };
     after_brackets().is_some_and(|after| {
-        let after = after.trim_start_matches(BLANKS);
+        let after = after.trim_start_matches(BLANKS).trim_end_matches('\r');
         after.is_empty() || after.starts_with('#')
+    })
+}
+
+/// The start of the first object of `part` of `bytes`, which holds no line a save writes
+/// (`line_opens_object`), outside its texts of several lines: its comments included.
+fn opened_by_hand(bytes: &[u8], part: Range<usize>) -> Option<usize> {
+    let mut texts = Texts::new(bytes.get(..part.end)?, part.start);
+    memmem::find_iter(bytes.get(part.clone())?, OBJECT_NAME).find_map(|found| {
+        let found = part.start + found;
+        let line = memchr::memrchr(b'\n', bytes.get(part.start..found)?)
+            .map_or(part.start, |at| part.start + at + 1);
+        let text = bytes.get(line..texts.line_end(found))?;
+        (core::str::from_utf8(text).is_ok_and(line_opens_object) && !texts.hold(line))
+            .then(|| comments_above(bytes, line, texts.line_after_last()))
     })
 }
 
@@ -206,7 +240,7 @@ pub(crate) fn cut_header(bytes: &[u8]) -> usize {
         end = start;
         false
     });
-    end
+    opened_by_hand(bytes, header_start..end).unwrap_or(end)
 }
 
 /// The start of the last block of `text` — the last object, or the header when it has none —

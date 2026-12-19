@@ -187,11 +187,46 @@ impl TreeWriter {
         tree: &SourceTree,
         outs: &mut [String],
     ) -> Result<(), SceneError> {
+        self.order_objects(tree);
+        self.write_ordered_shards(tree, outs)
+    }
+
+    /// `write_shards` for a `tree` that holds a part of the objects of its document, in the order
+    /// of the whole: the text of a shard never depends on the others written with it. The
+    /// objects and all that is above them: the `parents` of each, by its rank among them, their
+    /// order as siblings, and the rank in `tree` of those it holds.
+    #[cfg(feature = "engine")]
+    pub(crate) fn write_shards_of_part(
+        &mut self,
+        tree: &SourceTree,
+        (parents, siblings, rank_in_tree): (
+            impl Iterator<Item = u32>,
+            impl Fn(u32, u32) -> core::cmp::Ordering,
+            impl Fn(u32) -> Option<u32>,
+        ),
+        outs: &mut [String],
+    ) -> Result<(), SceneError> {
+        self.parents.clear();
+        self.parents.extend(parents);
+        self.order_by(siblings);
+        self.order.retain_mut(|rank| {
+            let held = rank_in_tree(*rank);
+            *rank = held.unwrap_or(NONE);
+            held.is_some()
+        });
+        self.write_ordered_shards(tree, outs)
+    }
+
+    /// Writes each object of `self.order` into the text of its shard.
+    fn write_ordered_shards(
+        &mut self,
+        tree: &SourceTree,
+        outs: &mut [String],
+    ) -> Result<(), SceneError> {
         let count = u32::try_from(outs.len())
             .ok()
             .filter(|&count| is_shard_count(count))
             .ok_or(SceneError::ValueUnwritable(Unwritable::ShardCount))?;
-        self.order_objects(tree);
         for index in 0..self.order.len() {
             let Some(object) = self
                 .order
@@ -310,7 +345,6 @@ impl TreeWriter {
     /// Puts the objects of `tree` in the order of the hierarchy, into `self.order`.
     fn order_objects(&mut self, tree: &SourceTree) {
         let objects = tree.objects();
-        let count = to_u32(objects.len());
         self.parents.clear();
         self.parents
             .extend(objects.iter().enumerate().map(|(rank, object)| {
@@ -320,17 +354,21 @@ impl TreeWriter {
                     .filter(|&parent| parent as usize != rank)
                     .unwrap_or(NONE)
             }));
+        self.order_by(|a, b| sibling_order(tree, objects, a, b));
+    }
+
+    /// Puts the objects whose parents are in `self.parents` in the order of the hierarchy, those
+    /// of one parent as `siblings` compares them, into `self.order`.
+    fn order_by(&mut self, siblings: impl Fn(u32, u32) -> core::cmp::Ordering) {
         self.sorted.clear();
-        self.sorted.extend(0..count);
+        self.sorted.extend(0..to_u32(self.parents.len()));
         let parents = &self.parents;
         self.sorted.sort_unstable_by(|&a, &b| {
             let parent = |rank: u32| parents.get(rank as usize).copied().unwrap_or(NONE);
-            parent(a)
-                .cmp(&parent(b))
-                .then_with(|| sibling_order(tree, objects, a, b))
+            parent(a).cmp(&parent(b)).then_with(|| siblings(a, b))
         });
         self.visited.clear();
-        self.visited.resize(objects.len(), false);
+        self.visited.resize(self.parents.len(), false);
         self.order.clear();
         let roots = self.children_of(NONE);
         self.walk_from(roots);

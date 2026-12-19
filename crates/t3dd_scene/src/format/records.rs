@@ -682,6 +682,8 @@ struct ObjectState {
     /// Whether a step of an object ran on the tree, read through the tree: it may change any
     /// block of the object.
     stepped: bool,
+    /// Whether a table of the header follows it, met by the reading in one pass.
+    head_tables: bool,
     /// The blocks read under a former name of their type.
     renamed: u32,
     /// The blocks brought up to the version of the code by a step of an object.
@@ -699,6 +701,7 @@ impl ObjectState {
         self.texts.clear();
         self.waiting.clear();
         self.stepped = false;
+        self.head_tables = false;
         self.errors.clear();
         self.seen.clear();
         self.renamed = 0;
@@ -983,11 +986,10 @@ fn trimmed(text: &str, start: usize, end: usize) -> &str {
         .trim_end_matches([' ', '\t', '\r', '\n'])
 }
 
-/// Whether a block read into a tree holds more than one object.
-fn several_objects(values: &ValueTree) -> bool {
-    values
-        .find(ROOT, "object")
-        .is_some_and(|list| values.children(list).nth(1).is_some())
+/// Whether a table whose path begins with `first` is one of the header: neither of an object, nor
+/// one that ends a file.
+fn is_head_table(first: &str) -> bool {
+    !["object", FILE_END_TABLE].contains(&first)
 }
 
 /// The object of a block read into a tree: the first table of its list `object`.
@@ -1465,14 +1467,56 @@ impl RecordReader {
         match self.one_pass(text, &block, format, context)? {
             Pass::Done(item) => {
                 let at = (block.start, block.end, true);
-                if self.give(text, item, at, sink, report)? {
-                    self.keep_head_tables(text, &block, &[], sink, report);
+                if self.give(text, item, at, sink, report)? && self.object.head_tables {
+                    self.keep_head_tables(text, &block, sink, report);
                 }
                 Ok(())
             }
-            Pass::Again => self.through_tree(text, &block, format, context, sink, report),
+            Pass::Again => {
+                let starts = self.object_starts(text, &block);
+                if starts.is_empty() {
+                    return self.through_tree(text, &block, format, context, sink, report);
+                }
+                // Objects only a person opens so, which the cut left in one block: each is read
+                // alone, as the others are.
+                let ends = starts.iter().copied().chain([block.end]);
+                for (start, end) in core::iter::once(block.start).chain(ends.clone()).zip(ends) {
+                    self.read_block(text, start..end, format, context, sink, report)?;
+                }
+                Ok(())
+            }
             Pass::Unreadable(error) => self.keep_unreadable(text, &block, error, sink, report),
         }
+    }
+
+    /// Where the objects of `block`, in pieces, start after the first one: as the cut would put
+    /// them, the comments and the blank lines above each included.
+    fn object_starts(&self, text: &str, block: &Range<usize>) -> Vec<usize> {
+        let mut starts = Vec::new();
+        let mut comment: Option<usize> = None;
+        for (index, &piece) in self.store.pieces.iter().enumerate() {
+            match piece {
+                Kept::Comment { own_line: true, .. } => {
+                    comment.get_or_insert(self.store.start(index) as usize);
+                }
+                Kept::Header {
+                    path, array, start, ..
+                } => {
+                    let from = comment.take().unwrap_or(start as usize);
+                    let keys = self.store.path(path);
+                    if array && keys.len() == 1 && keys.get(0) == "object" {
+                        let above = trimmed(text, block.start, from).len() + block.start;
+                        let blanks = text.get(above..from).unwrap_or_default();
+                        starts.push(blanks.find('\n').map_or(block.start, |at| above + at + 1));
+                    }
+                }
+                _ => comment = None,
+            }
+        }
+        if !starts.is_empty() {
+            starts.remove(0);
+        }
+        starts
     }
 
     /// Reads the block in one pass; `Again` when it needs the tree.
@@ -1622,7 +1666,10 @@ impl RecordReader {
                     self.feed_after(text, index);
                 }
                 None if self.waiting_is_tangled(outer) => return Ok(Pass::Again),
-                None => self.feed_after(text, index),
+                None => {
+                    self.object.head_tables |= is_head_table(first);
+                    self.feed_after(text, index);
+                }
             }
             // The comments before a kept block are in its text.
             self.object.waiting.clear();
@@ -1647,10 +1694,6 @@ impl RecordReader {
                 ParseProblem::Grammar(OBJECT_BLOCK_EXPECTED),
             )));
         };
-        if several_objects(&self.syntax.values) {
-            // Objects written inline, `object = [{ … }, { … }]`: each read through the tree.
-            return Ok(Pass::Again);
-        }
         for rank in 0..self.object.components.len() {
             self.read_node(text, rank, true, context);
         }
@@ -2104,8 +2147,8 @@ impl RecordReader {
         }
     }
 
-    /// Reads a block again, every piece through the tree: every object it holds, every
-    /// migration step of an object, every shape of TOML.
+    /// Reads a block again, every piece through the tree: every migration step of an object,
+    /// every shape of TOML.
     fn through_tree(
         &mut self,
         text: &str,
@@ -2124,46 +2167,28 @@ impl RecordReader {
                 SceneError::ParseFailed(self.syntax.lines.spot(text, at as usize, None), problem);
             return self.keep_unreadable(text, block, error, sink, report);
         }
-        let Some(list) = self.syntax.values.find(ROOT, "object") else {
+        let Some(item) = object_item(&self.syntax.values) else {
             let error = SceneError::ParseFailed(
                 self.syntax.lines.spot(text, block.start, None),
                 ParseProblem::Grammar(OBJECT_BLOCK_EXPECTED),
             );
             return self.keep_unreadable(text, block, error, sink, report);
         };
-        // Only a block of an unusual shape takes this path: it may allocate.
-        let items: Vec<u32> = self.syntax.values.children(list).collect();
-        let mut kept: Vec<Range<usize>> = Vec::new();
-        let mut from = block.start;
-        for (rank, &item) in items.iter().enumerate() {
-            // An object ends where the next one starts, its comments included, or with the block.
-            let values = &self.syntax.values;
-            let end = items
-                .get(rank + 1)
-                .and_then(|&next| values.node(next))
-                .map_or(block.end, |next| next.start as usize);
-            self.object.clear();
-            self.tree_object(text, item, format, context)?;
-            let last = rank + 1 == items.len();
-            if !self.give(text, item, (from, end, last), sink, report)? {
-                kept.push(from..end);
-            }
-            from = end;
-        }
-        if kept.last().is_none_or(|last| last.end < block.end) {
-            self.keep_head_tables(text, block, &kept, sink, report);
+        self.object.clear();
+        self.tree_object(text, item, format, context)?;
+        let at = (block.start, block.end, true);
+        if self.give(text, item, at, sink, report)? {
+            self.keep_head_tables(text, block, sink, report);
         }
         Ok(())
     }
 
     /// Keeps the tables of the header (`[settings.<name>]`, `[[variant]]`) written after an object
-    /// in `block`, just read, where no reader looks for them, and says each run of them; `kept`
-    /// are the parts of the block kept already.
+    /// in `block`, just read, where no reader looks for them, and says each run of them.
     fn keep_head_tables(
         &mut self,
         text: &str,
         block: &Range<usize>,
-        kept: &[Range<usize>],
         sink: &mut dyn RecordSink,
         report: &mut ReadReport,
     ) {
@@ -2172,9 +2197,6 @@ impl RecordReader {
         let mut comment: Option<usize> = None;
         let lines = &mut self.syntax.lines;
         let mut keep = |(start, line): (usize, usize), end: usize| {
-            if kept.iter().any(|kept| kept.contains(&line)) {
-                return;
-            }
             let error = SceneError::ParseFailed(
                 lines.spot(text, line, None),
                 ParseProblem::Grammar(HEAD_TABLES_FIRST),
@@ -2188,9 +2210,7 @@ impl RecordReader {
                 }
                 Kept::Header { path, start, .. } => {
                     let from = comment.take().unwrap_or(start as usize);
-                    let of_head =
-                        !["object", FILE_END_TABLE].contains(&self.store.path(path).get(0));
-                    if !of_head {
+                    if !is_head_table(self.store.path(path).get(0)) {
                         if let Some(open) = run.take() {
                             keep(open, from);
                         }
@@ -2232,7 +2252,7 @@ impl RecordReader {
         }
         if let Some(start) = file_end {
             sink.file_end(&self.object_tree)?;
-            self.keep_head_tables(text, &(start..block.end), &[], sink, report);
+            self.keep_head_tables(text, &(start..block.end), sink, report);
         }
         Ok(())
     }
@@ -2616,14 +2636,7 @@ impl RecordReader {
                             .add(codes::PARSE_FAILED, spot, INLINE_COMMENTS_LOST);
                     }
                 } else {
-                    let block = from.min(end)..end;
-                    if last {
-                        self.keep_unreadable(text, &block, error, sink, report)?;
-                    } else {
-                        // The objects after it are still to read, from the same tree.
-                        let kept = trimmed(text, block.start, block.end);
-                        keep_text(kept.trim_start_matches(['\n', '\r']), error, sink, report);
-                    }
+                    self.keep_unreadable(text, &(from.min(end)..end), error, sink, report)?;
                 }
                 return Ok(false);
             }

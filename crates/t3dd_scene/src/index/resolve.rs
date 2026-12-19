@@ -827,6 +827,56 @@ mod tests {
     }
 
     #[test]
+    fn the_links_of_one_pass_are_resolved_as_each_alone() {
+        const PATHS: [&str; 5] = [
+            "a.scene.toml",
+            "b.scene.toml",
+            "c.scene.toml",
+            "d.scene.toml",
+            "e.scene.toml",
+        ];
+        for case in 0..500 {
+            let mut draws = t3dd_base::test_support::Draws::new(0x11 + case * 2);
+            let mut drawn = || {
+                let texts = PATHS.iter().filter_map(|&path| match draws.below(4) {
+                    0 => Some((path, HALF_WRITTEN.to_owned())),
+                    1 => None,
+                    _ => Some((path, scene(draws.within(1, 4)))),
+                });
+                texts.collect::<Vec<_>>()
+            };
+            // The files of the build, then those of the links: some moved, some written whole.
+            let (built, now) = (drawn(), drawn());
+            let links: Vec<_> = (0..8)
+                .map(|_| {
+                    let hint = PATHS.get(draws.below(PATHS.len() + 2)).copied();
+                    (key(draws.within(1, 6)), hint)
+                })
+                .collect();
+            let index_of = || {
+                let mut files = Files {
+                    files: built.clone(),
+                    reads: 0,
+                };
+                let mut index = DocumentIndex::new();
+                index.build(&[""], &mut files);
+                files.files.clone_from(&now);
+                (index, files)
+            };
+            let owned = |found: Result<&str, DocumentNotFound>| found.map(str::to_owned);
+            let (mut index, mut files) = index_of();
+            let alone: Vec<_> = links
+                .iter()
+                .map(|&(key, hint)| owned(index.resolve(key, hint, &mut files)))
+                .collect();
+            let (mut index, mut files) = index_of();
+            let mut together = Vec::new();
+            index.resolve_each(&links, &mut files, &mut |found| together.push(owned(found)));
+            assert_eq!(together, alone, "case {case}: {built:?} {now:?} {links:?}");
+        }
+    }
+
+    #[test]
     fn a_file_read_at_last_by_its_hint_is_no_longer_said_unreadable() {
         let one = "a.scene.toml";
         let mut files = Files {

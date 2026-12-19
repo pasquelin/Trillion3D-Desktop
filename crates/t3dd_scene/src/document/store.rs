@@ -921,22 +921,6 @@ impl Document {
             .map(|unknown| (self.text(unknown.name), self.text(unknown.text)))
     }
 
-    /// What the shard files hold outside any object — the kept blocks, then the comments that
-    /// end them —, each with the rank of its shard (`NONE` for the file of the document).
-    pub(crate) fn texts_of_shards(&self) -> impl Iterator<Item = (u32, &str)> + '_ {
-        let blocks = self
-            .loose
-            .iter()
-            .map(|loose| (loose.shard, loose.block.text));
-        let comments = self
-            .tail
-            .iter()
-            .map(|comment| (comment.shard, comment.text));
-        blocks
-            .chain(comments)
-            .map(|(shard, text)| (shard, self.text(text)))
-    }
-
     /// The blocks kept outside any object, in the order they came: objects whose keys cannot
     /// be read.
     pub fn loose_blocks(&self) -> impl Iterator<Item = (KeptReason, &str)> + '_ {

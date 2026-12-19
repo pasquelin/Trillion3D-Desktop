@@ -164,8 +164,11 @@ impl ShardLayout {
             .collect();
         // What a shard file holds outside any object is a part of it too: a change of it alone
         // makes its shard dirty. Nothing is added for a shard that holds none.
-        for (shard, text) in document.texts_of_shards() {
+        for (shard, followed, text) in document.texts_of_shards(count) {
             if let Some(hasher) = hashers.get_mut(shard as usize) {
+                if let Some(followed) = followed {
+                    hasher.update(&followed.to_bits().to_le_bytes());
+                }
                 hasher.update(&saturated_u32(text.len()).to_le_bytes());
                 hasher.update(text.as_bytes());
             }
