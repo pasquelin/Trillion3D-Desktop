@@ -11,10 +11,10 @@ Un module a **six étapes**, les mêmes dans tous les scénarios ; `start` est c
 |-------|-----------------|----------------------------------|----------------|--------|
 | `declare` | dit, par données, ses commandes, ses réglages, ses étiquettes mémoire, ses canaux de journal, ses codes d'erreur, ses types de composants (réflexion) | **seulement sa propre valeur de déclarations**, rendue à la façade : ni le monde, ni l'ordonnanceur, ni fichier, ni état global. Pure : deux appels donnent la même chose | le thread de la façade, au démarrage | aucun (pure et brève) |
 | `prepare` | tout ce qui est long et ne demande **pas** le monde : lire ses fichiers, décoder, allouer ses réserves, construire ses tables, lancer ses propres tâches de fond | lecture des registres **gelés** ; l'ordonnanceur pour ses propres tâches (`spawn_fixed`, `open_lane`, `arm_timer`) ; ses fichiers et ses I/O ; sa propre valeur préparée. **Jamais le monde**, jamais un registre en écriture | **tâche en boîte de la bande `Deferred`** de l'ordonnanceur (`spawn_boxed`, `ordonnanceur.md`), hors de tout lot de pas ; les modules d'un même rang en parallèle ; les pistes continuent pendant ce temps | pas de budget de pas ; le seuil d'avertissement `engine.module_prepare_warn_ms` signale une préparation lente au journal |
-| `install` | met en place ce que `prepare` a préparé : ressources dans le monde, systèmes et nœuds à inscrire, ensembles de réglages publiés | sa valeur préparée (consommée) ; **sa propre** `StartOutput` ; le monde des pistes rentrées, par le `ServiceContext` | **nœud exclusif S3 (modules) du lot de service** (ci-dessous), après les `stop` | **une part du budget du lot de service** (`module.install_budget_fraction`, lu comme une fraction du lot et non du pas : `frame.md` §3.6, « Les budgets des nœuds sont des parts du budget du lot ») ; un dépassement est un défaut du module, journalisé avec sa durée |
+| `install` | met en place ce que `prepare` a préparé : ressources dans le monde, systèmes et nœuds à inscrire, ensembles de réglages publiés | sa valeur préparée (consommée) ; **sa propre** `StartOutput` ; le monde des pistes rentrées, par le `ServiceContext` | **nœud exclusif S3 (modules) du lot de service** (ci-dessous), après les `stop` | **une part du budget du lot de service** (`module.install_budget_fraction`, lu comme une fraction du lot et non du pas : `frame.md` §3.8, « Les budgets des nœuds sont des parts du budget du lot ») ; le premier passage installe tout le lancement, même au-delà de cette part (`frame.md` §3.8) ; un dépassement est un défaut du module, journalisé avec sa durée |
 | `trim` | rend ce qu'il garde en réserve, selon la portée demandée (§6.4) | **seulement ce qu'il possède** (`&mut self`) ; pas le monde : ce qu'un module garde dans le monde est vidé côté monde : ses magasins par les nœuds parallèles de S5 (`trim_nodes(world)` d'`ecs.md`, un par magasin), le reste du monde (ressources, voies, files) par `World::trim`, au début du nœud exclusif de S5 | **nœud exclusif de S5 (vidage des caches)**, qui a l'entrée du lot en `&mut` et appelle le `trim` des modules servis, module après module ; à côté, un nœud parallèle par magasin du monde | ce qui reste du budget du lot ; un `trim` inachevé le dit dans son `TrimReport` et reprend au service suivant |
 | `settings_changed` | prend en compte un ensemble de réglages changé (`reglages.md` §3.10) | ce qu'il possède ; le monde par le `ServiceContext` | nœud exclusif S3, après les `install` | la même part du budget du lot |
-| `stop` | rend tout ce que `prepare` et `install` ont pris | ce qu'il possède, le monde par le `ServiceContext` ; après `stop`, ses étiquettes mémoire valent zéro et il n'a aucun système ordonnancé (test, §12) | nœud exclusif S3, avant les `install` | la même part du budget du lot |
+| `stop` | rend tout ce que `prepare` et `install` ont pris | ce qu'il possède, le monde par le `ServiceContext` ; après `stop`, ses étiquettes mémoire valent zéro et il n'a aucun système ordonnancé (test, §12) | nœud exclusif S3, avant les `install` | la même part du budget du lot, sauf au premier passage, qui n'en coupe aucun (`frame.md` §3.8) |
 
 Ce qui est déclaré existe et se lit même quand le module est éteint (`commandes.md` §3.2).
 
@@ -106,7 +106,8 @@ aussi un travail du lot de service.
    le donne à l'hôte (`ModuleHost::give_activity_releaser`, sa poignée `ActivityReleaser`) et au
    `ServiceContext` du premier lot de service (`output`) ; puis `prepare` des modules, rang par
    rang, en parallèle dans un rang (`spawn_boxed` et attente coopérative de la façade) ; puis
-   `install` dans l'ordre du tri, dans ce premier lot de service. Un hôte sans conducteur ne
+   `install` dans l'ordre du tri, dans ce premier lot de service, tous avant le premier pas et
+   même au-delà de leur part (`frame.md` §3.8). Un hôte sans conducteur ne
    crée pas de tableau (`output` vaut `None`). amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 268.
 8. La façade crée le conducteur de `frame.md`, lui donne le tableau des sorties et l'attente de
    l'hôte, et implémente ses `ServiceHooks` ; la première frame part.
@@ -154,7 +155,7 @@ touche, et le module visé).
 | `settings_changed` | un réglage d'un ensemble du module a changé à une frontière | idem |
 | `stop` à l'arrêt | `engine.stop` | quand tous les mondes sont rentrés, dans l'ordre inverse du tri, rang par rang ; **après** la copie des changements non enregistrés (ci-dessous) |
 
-**Arrêter sans perdre le travail** (amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 270 ; `006-scenes-et-sauvegarde` A22.3 A22.9 ; `commandes.md` [`012-commandes-surface-de-commande.md` §9.1](../007-commandes-et-pilotage/012-commandes-surface-de-commande.md) ; DEC-270, DEC-274). Avant d'arrêter quoi que
+**Arrêter sans perdre le travail** (amendement [`024-la-facade-coupee-en-deux-lots-l7a-et-l7b`](amendements/024-la-facade-coupee-en-deux-lots-l7a-et-l7b.md) point 270 ; `006-scenes-et-sauvegarde` A22.3 et A22.9 ; `commandes.md` [`012-commandes-surface-de-commande.md` §9.1](../007-commandes-et-pilotage/012-commandes-surface-de-commande.md) ; DEC-270, DEC-274). Avant d'arrêter quoi que
 ce soit, la façade demande à chaque module en marche son gardien de travail non enregistré
 (`RunningModule::keep_unsaved(&self) -> Option<Box<dyn UnsavedKeeper>>`, `None` par défaut et
 quand rien n'est modifié : aucun coût), par l'hôte, au nœud S3 d'un lot de service. Le gardien
@@ -247,7 +248,7 @@ avalée.
 
 Pendant un lot de service, la piste dont le monde est dans l'entrée ne lance pas de lot de
 pas ; les autres pistes continuent ; le budget d'un nœud est une part du budget du lot, lui-même
-une fraction du pas (`frame.md` §3.6), donc une piste n'attend jamais plus qu'une fraction de pas
+une fraction du pas (`frame.md` §3.8), donc, après le premier lot, qui installe tout le lancement, une piste n'attend jamais plus qu'une fraction de pas
 par étape de module. `module.enable` et
 `module.disable` rendent leur enveloppe quand `install` ou `stop` est fini ; si cela dure plus
 que l'attente que l'appelant a demandée (ce qui arrive surtout pendant `prepare`), la réponse

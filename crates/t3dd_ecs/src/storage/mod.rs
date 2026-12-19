@@ -225,6 +225,13 @@ pub(crate) struct Stores {
     /// read of the layouts still holds while the count has not moved, read in one load by each
     /// walk of the query.
     layout_changes: AtomicU64,
+    /// The nodes of the step `trim` that ended their store since the request was last raised or
+    /// let down (`World::set_trim_requested`), or since the last trim of the world: one added
+    /// by each node whose plan found nothing past the reserve under the request, or whose run
+    /// gave its store back to the end. Equal to the number of the stores of columns, it tells
+    /// the trim of node S5 that every store was ended by its node in this lot
+    /// (`World::trim_after_store_nodes`); read and set back to zero there, at a boundary.
+    node_trims: AtomicU64,
     /// The version the structure events said last, and whether something was written at or
     /// before it since (`World::tell_structure`), alone on its cache line, read by every
     /// change and every raise of a version, written only by the telling and by a write at a
@@ -239,6 +246,23 @@ pub(crate) struct Stores {
     /// counted for the tests only (docs/design/ecs.md amendment 27 point 22 (e)).
     #[cfg(test)]
     pub(crate) column_holds: AtomicU64,
+    /// The stores of columns the trims walked, counted for the tests only: one per store a node
+    /// of the step `trim` walks (`trim_store`), one per store the trim of the world takes
+    /// (`Change::trim`); what proves that no store is walked twice by one trim.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub(crate) trim_walks: AtomicU64,
+}
+
+/// What the trim of the world does with the stores of columns (`Change::trim`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ColumnTrim {
+    /// It takes every store of columns and gives back the chunks of each spare slot in each.
+    Walk,
+    /// The nodes of the step `trim` already gave back the chunks of every store of columns in
+    /// the same lot, by the same rule (`ArchetypeLayout::spare_past`): it takes no store, and
+    /// gives back only what the layouts hold (the lists of entities of the spare slots, the
+    /// lists kept for the groups that emptied).
+    LeftToNodes,
 }
 
 /// A `u32` — a slot, an offset of a row, a node number, a position — as an index: the one
@@ -269,11 +293,14 @@ impl Stores {
             tails: CacheAligned(TailSums::default()),
             chunks_made: AtomicU64::new(0),
             layout_changes: AtomicU64::new(0),
+            node_trims: AtomicU64::new(0),
             told: CacheAligned(ToldMark::default()),
             #[cfg(test)]
             type_version_writes: AtomicU64::new(0),
             #[cfg(test)]
             column_holds: AtomicU64::new(0),
+            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+            trim_walks: AtomicU64::new(0),
         })
     }
 
@@ -302,6 +329,33 @@ impl Stores {
     /// numbers.
     pub(crate) fn take_rekeyed(&mut self, rekeyed: RekeyedStores, map: &KeyMap) {
         map.take_components(&mut self.stores, rekeyed.0);
+        // Other stores: what the nodes ended was of the old ones.
+        self.forget_node_trims();
+    }
+
+    /// A node of the step `trim` ended its store in this lot: its plan found nothing past the
+    /// reserve under the request, or its run gave the store back to the end (`trim_store`).
+    pub(crate) fn note_node_trim(&self) {
+        self.node_trims.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Forgets the stores the nodes of the step `trim` ended: a new request, its end, a trim of
+    /// the world or a change of the types.
+    pub(crate) fn forget_node_trims(&self) {
+        self.node_trims.store(0, Ordering::Relaxed);
+    }
+
+    /// Whether the nodes of the step `trim` ended every store of columns since the stores were
+    /// last forgotten (`forget_node_trims`), which this read does too. Read at a boundary, after
+    /// the run of the nodes: the end of their lot orders their additions before it.
+    pub(crate) fn take_all_node_trims(&self) -> bool {
+        let ended = self.node_trims.swap(0, Ordering::Relaxed);
+        let columns = self
+            .stores
+            .iter()
+            .filter(|slot| slot.0.cell.is_some())
+            .count();
+        u64::try_from(columns).is_ok_and(|columns| ended == columns)
     }
 
     /// The memory account of the chunks of the stores.
@@ -548,6 +602,8 @@ impl Stores {
     pub(crate) fn trim_store(&self, key: ComponentKey, keep: u32) -> Result<u64, EcsError> {
         let layouts = self.layouts()?;
         let mut store = self.store_mut(key)?;
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        self.trim_walks.fetch_add(1, Ordering::Relaxed);
         let mut given_back = 0_u64;
         for (at, layout) in layouts.iter().enumerate() {
             let archetype = ArchetypeId(u32::try_from(at).map_err(|_| EcsError::Full)?);
@@ -1226,15 +1282,26 @@ impl Change<'_> {
     /// reserve (those the next rows take), each in every column with the list of its entities,
     /// and the lists kept for the groups that emptied, until `limit` bytes are given back
     /// (`u64::MAX`: all of them; lowered by what is given); returns the bytes given back. The
-    /// columns of every archetype are held before anything goes back.
+    /// columns of every archetype are held before anything goes back. With
+    /// `ColumnTrim::LeftToNodes`, no store of columns is taken nor walked: only the lists of the
+    /// layouts go back, by the same rule.
     pub(crate) fn trim(
         &mut self,
         archetypes: &ArchetypeGraph,
         keep_per_column: u32,
+        columns: ColumnTrim,
         limit: &mut u64,
     ) -> Result<u64, EcsError> {
-        for (_, archetype) in archetypes.iter() {
-            self.hold(archetype.columns())?;
+        let walk_columns = columns == ColumnTrim::Walk;
+        if walk_columns {
+            for (_, archetype) in archetypes.iter() {
+                self.hold(archetype.columns())?;
+            }
+            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+            self.stores.trim_walks.fetch_add(
+                u64::try_from(self.held.len()).unwrap_or(u64::MAX),
+                Ordering::Relaxed,
+            );
         }
         let Self {
             stores,
@@ -1255,7 +1322,12 @@ impl Change<'_> {
             {
                 continue;
             }
-            let columns = described.columns();
+            // Left to the nodes: no column is named, none is taken.
+            let columns = if walk_columns {
+                described.columns()
+            } else {
+                &[]
+            };
             let Some(layout) = layouts.get_mut(archetype.index()) else {
                 continue;
             };
@@ -2016,7 +2088,9 @@ mod tests {
         // The chunks the cleared layout kept, given back; a second trim has nothing to give.
         let trim = |change: &mut Change<'_>| {
             let mut limit = u64::MAX;
-            change.trim(&graph, 0, &mut limit).map(drop)
+            change
+                .trim(&graph, 0, ColumnTrim::Walk, &mut limit)
+                .map(drop)
         };
         assert_eq!(counted(&stores, trim)?, 1, "trim");
         assert_eq!(counted(&stores, trim)?, 0, "trim with nothing to give");

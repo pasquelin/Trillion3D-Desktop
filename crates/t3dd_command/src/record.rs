@@ -19,6 +19,7 @@ use crate::envelope::{CallKind, Envelope, Status};
 use crate::error::{CommandError, built};
 use crate::gate::{CallRequest, CallTicket, RecordedStamp};
 use crate::ids::{CallOrigin, InvocationId, JobId, SourceId};
+use crate::play::DateTarget;
 use crate::registry::{Registry, TrackInbound};
 
 /// The identifier of the format of a script.
@@ -1504,10 +1505,11 @@ impl ScriptRun {
             .map_err(|error| built(codes::INVALID_ARGUMENTS, error.to_string()))
     }
 
-    /// Gives the calls due at `tick` to the queues of their tracks; stops at a checkpoint
-    /// due, which the host checks with `check`. Nothing while a line waits for a person, or a
-    /// line of end for the end of its job; the steps that pause lasted do not count, the lines
-    /// after it keep their recorded spacing.
+    /// Gives the calls due at `tick`, the step the main track plays next, to the queues of
+    /// their tracks: a game action of the main track is dated at its step, so a step already
+    /// played gives it late. Stops at a checkpoint due, which the host checks with `check`.
+    /// Nothing while a line waits for a person, or a line of end for the end of its job; the
+    /// steps that pause lasted do not count, the lines after it keep their recorded spacing.
     pub fn submit_due(
         &mut self,
         registry: &Registry,
@@ -1600,6 +1602,22 @@ impl ScriptRun {
                         continue;
                     }
                     let mut request = CallRequest::json(&call.name, &call.args).on(track);
+                    // At its recorded steps, a line of the main track is dated at its step
+                    // (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/
+                    // 005-commandes-la-porte-unique-et-l-enveloppe.md, and
+                    // 008-commandes-les-commandes-de-jeu-une-estamp.md of the same folder): a
+                    // game action aims there whatever the step the track plays when it is
+                    // given. The main track paces the script: a line of another track carries
+                    // no date, given at its step of the main track, and takes the next step of
+                    // its own track. When its track runs at another pace than the main track,
+                    // the steps that separated its lines are not kept. As soon as possible, a
+                    // line has no step.
+                    if !self.asap
+                        && track == TrackId::MAIN
+                        && let Some(at) = call.tick
+                    {
+                        request = request.at(DateTarget::Tick(TickIndex(start.saturating_add(at))));
+                    }
                     request.recorded = call.stamp.map(|stamp| RecordedStamp {
                         source: SourceId::replay(self.source.id().run, stamp.source),
                         ..stamp
@@ -1607,14 +1625,18 @@ impl ScriptRun {
                     // A game action, the gate says as it stamps it: never a call joined to
                     // another of the same key, which it does not stamp.
                     self.source.stamped_play = false;
-                    let ticket = registry.call(&mut self.source, request);
+                    let mut ticket = registry.call(&mut self.source, request);
+                    if let CallTicket::Ready(envelope) = &mut ticket {
+                        let_go_own_wait(&mut self.source, envelope);
+                    }
                     let plays = core::mem::take(&mut self.source.stamped_play).then_some(track);
                     match ticket {
                         CallTicket::Queued(invocation) => {
                             self.await_call(invocation, rank, plays, None);
                         }
-                        CallTicket::Ready(envelope) if started_job(&envelope).is_some() => {
-                            // A job started: its end is the result of the line.
+                        CallTicket::Ready(envelope) if answer_to_come(&envelope) => {
+                            // A job started, or a call its handler holds: its final answer is
+                            // the result of the line.
                             self.await_call(envelope.invocation, rank, plays, envelope.job);
                         }
                         CallTicket::Ready(envelope) => {
@@ -1680,9 +1702,10 @@ impl ScriptRun {
         Err(error)
     }
 
-    /// Takes an envelope of the outbound queue, when it is one of this script's calls. The
-    /// first answer of a job, `pending`, is not the result of its line: the line waits for the
-    /// end of that job, its final answer. An answer is dated by the step of the last
+    /// Takes an envelope of the outbound queue, when it is one of this script's calls. A
+    /// `pending` that announces a final answer is not the result of its line: the first answer
+    /// of a job, whose line waits for the end of that job, and that of a call its handler holds
+    /// (`answer_follows`), whose line waits for its end. An answer is dated by the step of the last
     /// `submit_due`: a host that collects before its `submit_due` of a step calls `at_step`
     /// first.
     pub fn collect(&mut self, registry: &Registry, envelope: &Envelope) -> bool {
@@ -1702,8 +1725,10 @@ impl ScriptRun {
         {
             self.end_pause();
         }
-        if let Some(job) = started_job(envelope) {
-            self.waiting[at].job = Some(job);
+        if answer_to_come(envelope) {
+            if let Some(job) = envelope.job {
+                self.waiting[at].job = Some(job);
+            }
             return true;
         }
         let awaited = self.waiting.swap_remove(at);
@@ -1733,7 +1758,8 @@ impl ScriptRun {
         if registry.service_confirmations(&mut self.source, &mut answered) {
             self.end_pause();
         }
-        for envelope in answered {
+        for mut envelope in answered {
+            let_go_own_wait(&mut self.source, &mut envelope);
             self.collect(registry, &envelope);
         }
     }
@@ -1956,6 +1982,27 @@ fn lost_in_range(from: Option<u64>, oldest: Option<u64>, missed: u64) -> u64 {
 /// `pending`: its end comes later.
 pub(crate) fn started_job(envelope: &Envelope) -> Option<JobId> {
     envelope.job.filter(|_| envelope.status == Status::Pending)
+}
+
+/// Whether `envelope` is a `pending` whose call answers again, finally: the first answer of a
+/// job, or that of a call its handler holds until its end (`answer_follows`). Neither is the
+/// result of a line of a replay.
+fn answer_to_come(envelope: &Envelope) -> bool {
+    envelope.status == Status::Pending && (envelope.job.is_some() || envelope.answer_follows)
+}
+
+/// A wait the gate left on `source`, the source of a replay (`CallSource::answers_later`),
+/// answers only through `Registry::service_waits`, which the replay never runs: the wait is let
+/// go, and its `pending`, which announces no other answer, is the result of its line.
+fn let_go_own_wait(source: &mut CallSource, envelope: &mut Envelope) {
+    if envelope.status == Status::Pending
+        && envelope.answer_follows
+        && envelope.job.is_none()
+        && source.answers_later(envelope.invocation)
+    {
+        source.drop_wait(envelope.invocation);
+        envelope.answer_follows = false;
+    }
 }
 
 /// The token of the request of `envelope`, when it answers that its call waits for a person:

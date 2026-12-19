@@ -8,7 +8,7 @@
 
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
-- **Id** : `frame-suite-publication` (`002-boucle-d-image`-11-29)
+- **Id** : `frame-suite-publication` (`002-boucle-d-image` A21.4, 2026-11-29)
 - **Contenu** : la reprise d'une suite rompue par le conducteur (étage ajouté, emplacement sauté ou repris, graphe de pas neuf du même monde), portée par le lot, posée par le nœud 1 ; `after` et `through` dans l'emplacement ; une piste endormie réveillée pour un étage neuf ; aucun nombre en dur
 - **Fichiers possédés** : `crates/t3dd_frame/src/conductor/cycle.rs`, `src/conductor/lot.rs`, `src/step/boundary.rs`, `src/publish/node.rs`, `src/publish/lanes.rs`, `src/ring/mod.rs`, `tests/suite_*.rs`
 - **Dépend de** : `frame-L3b` et `frame-L4` fusionnés

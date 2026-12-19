@@ -361,7 +361,25 @@ pub(crate) struct TrackInbound {
     /// (`crate::events::thread_number`): what it does on its own thread wakes nothing, it plays
     /// its boundary at its own turn. 0 while no own wake is set.
     pub(crate) holder: AtomicU64,
+    /// The spare envelopes of the answers the boundary of the track holds
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md,
+    /// §3.7.1): a call held there moves into one (`Envelope::hand_over_into`), so that its
+    /// boundary never allocates. Made at the first opening that asks places for answers held,
+    /// of the places of `inbound`, the most an opening may ask; filled at each opening to its
+    /// places, and topped up by the gate for each call it admits, both off every frame.
+    /// Lock-free on both sides: the gates push, the boundary pops.
+    pub(crate) spare_envelopes: OnceLock<crate::boundary::SpareEnvelopes>,
+    /// How many spare envelopes the gate keeps ready: the places for answers held of the table
+    /// opened last; 0 for a track that holds none, whose calls read this word only.
+    pub(crate) spares_wanted: AtomicUsize,
+    /// The rank of the command of the call its boundary held last (`CommandId`), or
+    /// [`NO_HELD_COMMAND`]: the gate takes a spare of that command first from what a source
+    /// gave back (`EnvelopeReserve::spare`), its boxes whole.
+    pub(crate) held_command: AtomicU32,
 }
+
+/// Fixed (format): `TrackInbound::held_command` before any call held.
+pub(crate) const NO_HELD_COMMAND: u32 = u32::MAX;
 
 /// Fixed (format): the bit of `TrackInbound::state` that says the table open.
 pub(crate) const TABLE_OPEN: u64 = 1;
@@ -2584,6 +2602,9 @@ impl Registry {
                 sleepers_listed: AtomicBitSet::with_capacity(self.jobs.places().get()),
                 own_waker: OnceLock::new(),
                 holder: AtomicU64::new(0),
+                spare_envelopes: OnceLock::new(),
+                spares_wanted: AtomicUsize::new(0),
+                held_command: AtomicU32::new(NO_HELD_COMMAND),
             });
         drop(births);
         let inbound = inbound?;

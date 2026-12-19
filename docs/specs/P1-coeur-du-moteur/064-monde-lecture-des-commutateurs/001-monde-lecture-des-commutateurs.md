@@ -8,7 +8,7 @@
 
 Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-des-lots.md`
 
-- **Id** : `ecs-commutateurs` (`004-monde-entites-et-composants`-11-28)
+- **Id** : `ecs-commutateurs` (`004-monde-entites-et-composants` 31.21, 2026-11-28)
 - **Contenu** : **deux accès de requête lisent le commutateur d'un type avec la ligne** : `Switch<T>` (lecture) et `SwitchMut<T>` (lecture et bascule) et leurs vues (`SwitchRun`, `SwitchRunMut`, `SwitchRow`, `SwitchRowMut`), facultatifs comme `Option<&T>` ; un bloc sans ligne allumée ni marquée ne coûte aucun test par ligne ; le filtre sur le même type lit le bloc que l'accès a emprunté ; aucun nombre en dur ; aucune allocation ; **point 23** (2026-11-28, conformité courte) : la déclaration par l'aide des accès, aucune copie ; une ligne hors de la suite se lit éteinte
 - **Fichiers possédés** : `crates/t3dd_ecs/src/query/switch.rs` (neuf), deux lignes de `src/query/mod.rs`, `tests/switch_*.rs` (point 25 (c)), une section de `docs/help/en/world/queries.md` ; **point 23** : dans `src/query/access.rs`, `declare_one` et `first` ouverts au module, la doc de `RowAccess` et la note de son message d'erreur ; **point 25** : les lignes de `src/query/walk.rs` et de la règle de bascule qui deviennent une seule source ; **point 27 (b)** : la tête du module de `src/query/mod.rs` et d'`access.rs`, `ONE_TYPE` ouverte au module
 - **Dépend de** : rien en vol : part de `develop` ; avant le nœud 9 de `frame-L4`

@@ -229,6 +229,9 @@ struct Share {
     unit: Option<NanoDuration>,
     /// Whether a unit was done: at least one is, at each pass.
     done_one: bool,
+    /// Whether the pass switches the modules of the launch: no unit waits for another lot, which
+    /// would leave after a lot of steps played without the systems of the modules left.
+    launch: bool,
     /// The last instant read: the entry of the pass, then the end of each unit.
     last: Nanos,
     /// Whether work the units do not measure ran since `last`.
@@ -244,6 +247,7 @@ impl Share {
                 deadline: None,
                 unit: None,
                 done_one: false,
+                launch: false,
                 last: now,
                 stale: false,
             };
@@ -254,6 +258,7 @@ impl Share {
             deadline: Some(own.min(budget.end())),
             unit: Some(NanoDuration(part)),
             done_one: false,
+            launch: false,
             last: now,
             stale: false,
         }
@@ -261,7 +266,7 @@ impl Share {
 
     /// Whether one more unit may start at `now`.
     fn may_go(&self, now: Nanos) -> bool {
-        !self.done_one || self.deadline.is_none_or(|deadline| now <= deadline)
+        self.launch || !self.done_one || self.deadline.is_none_or(|deadline| now <= deadline)
     }
 
     /// The instant the next unit begins at: the end of the unit before, or the entry of the
@@ -670,10 +675,12 @@ impl ModuleHost {
     /// module of the facts it reads that changed, and each module whose service was asked is
     /// served, its due read after its `serve`. One unit — a stop, a recipe, an installation, a
     /// service — is done at each pass; past the share of the lot, the rest waits for the next
-    /// lot. At the end of a pass that worked, the nearest due is made again when one changed.
+    /// lot. The first pass, before any step, puts off no stop, recipe nor installation: every
+    /// step runs with the systems of every module of the launch prepared by then and installed. At
+    /// the end of a pass that worked, the nearest due is made again when one changed.
     pub fn serve(&mut self, ctx: &mut ServiceContext<'_>, lent: ServeLent<'_>) -> ServeReport {
         let mut report = ServeReport::default();
-        self.lent_once = true;
+        let launch = !core::mem::replace(&mut self.lent_once, true);
         self.main_track = Some(ctx.track);
         let ServeLent {
             mut settings,
@@ -760,6 +767,7 @@ impl ModuleHost {
         // judge by it. Each unit then reads the clock once, as it ends.
         let now = entered.unwrap_or_else(|| self.clock.now());
         let mut share = Share::begin(now, budget, self.values.install_budget_fraction);
+        share.launch = launch;
         self.keep_room();
         if due_passed {
             self.raise_passed_dues(now);
@@ -795,6 +803,8 @@ impl ModuleHost {
                 report.unfinished = true;
                 self.board.wake();
             }
+            // The switches of the launch are done: the services keep to the share.
+            share.launch = false;
             // The graphs of steps of the other worlds held, by the same circuit, after the
             // recipe of the main world: copies into the room of the recipes, never a unit of
             // the share.
