@@ -1613,8 +1613,9 @@ impl ScriptRun {
                         CallTicket::Queued(invocation) => {
                             self.await_call(invocation, rank, plays, None);
                         }
-                        CallTicket::Ready(envelope) if started_job(&envelope).is_some() => {
-                            // A job started: its end is the result of the line.
+                        CallTicket::Ready(envelope) if answer_to_come(&envelope) => {
+                            // A job started, or a call its handler holds: its final answer is
+                            // the result of the line.
                             self.await_call(envelope.invocation, rank, plays, envelope.job);
                         }
                         CallTicket::Ready(envelope) => {
@@ -1680,9 +1681,10 @@ impl ScriptRun {
         Err(error)
     }
 
-    /// Takes an envelope of the outbound queue, when it is one of this script's calls. The
-    /// first answer of a job, `pending`, is not the result of its line: the line waits for the
-    /// end of that job, its final answer. An answer is dated by the step of the last
+    /// Takes an envelope of the outbound queue, when it is one of this script's calls. A
+    /// `pending` that announces a final answer is not the result of its line: the first answer
+    /// of a job, whose line waits for the end of that job, and that of a call its handler holds
+    /// (`answer_follows`), whose line waits for its end. An answer is dated by the step of the last
     /// `submit_due`: a host that collects before its `submit_due` of a step calls `at_step`
     /// first.
     pub fn collect(&mut self, registry: &Registry, envelope: &Envelope) -> bool {
@@ -1702,8 +1704,10 @@ impl ScriptRun {
         {
             self.end_pause();
         }
-        if let Some(job) = started_job(envelope) {
-            self.waiting[at].job = Some(job);
+        if answer_to_come(envelope) {
+            if let Some(job) = envelope.job {
+                self.waiting[at].job = Some(job);
+            }
             return true;
         }
         let awaited = self.waiting.swap_remove(at);
@@ -1956,6 +1960,13 @@ fn lost_in_range(from: Option<u64>, oldest: Option<u64>, missed: u64) -> u64 {
 /// `pending`: its end comes later.
 pub(crate) fn started_job(envelope: &Envelope) -> Option<JobId> {
     envelope.job.filter(|_| envelope.status == Status::Pending)
+}
+
+/// Whether `envelope` is a `pending` whose call answers again, finally: the first answer of a
+/// job, or that of a call its handler holds until its end (`answer_follows`). Neither is the
+/// result of a line of a replay.
+fn answer_to_come(envelope: &Envelope) -> bool {
+    envelope.status == Status::Pending && (envelope.job.is_some() || envelope.answer_follows)
 }
 
 /// The token of the request of `envelope`, when it answers that its call waits for a person:

@@ -1079,3 +1079,50 @@ fn room_come_for_an_end_raises_the_mark_on_the_thread_of_its_track() -> Outcome 
     assert_eq!(own.load(core::sync::atomic::Ordering::SeqCst), 0);
     Ok(())
 }
+
+/// Fixed (test): the number of the replay of a host, never 0.
+const REPLAY_RUN: u32 = 1;
+
+#[test]
+fn a_replay_takes_the_final_answer_of_a_call_held() -> Outcome {
+    let registry = holder_registry()?;
+    let mut held = Held::open(&registry, LOOP_PLACES)?;
+    let script = crate::Script::parse(
+        "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n\
+         {\"call\":\"holder.answer.wait\",\"args\":{},\"track\":0,\"tick\":0}",
+    )?;
+    let grants = crate::Grants::interface().grant_all();
+    let mut run = crate::ScriptRun::new(script, REPLAY_RUN, grants, true);
+    let _ = run.submit_due(&registry, TickIndex(held.track.tick));
+    // The boundary holds the call: its `pending`, whose answer follows, is not the result of the
+    // line, which still waits.
+    held.step(&registry);
+    for envelope in drain(&registry) {
+        assert!(run.collect(&registry, &envelope), "{envelope:?}");
+    }
+    assert!(run.results().is_empty(), "{:?}", run.results());
+    assert!(run.answers_awaited());
+    assert!(!run.is_done());
+    // Its holder gives its end: the final answer is the result of the line.
+    let receipt = *held
+        .cell
+        .receipts()
+        .first()
+        .ok_or("the receipt of the call")?;
+    held.give(&registry, receipt, HeldOutcome::Done)?;
+    for envelope in drain(&registry) {
+        assert!(run.collect(&registry, &envelope), "{envelope:?}");
+    }
+    assert!(run.is_done());
+    let results = run.results();
+    assert_eq!(results.len(), 1, "{results:?}");
+    let line = &results[0];
+    assert_eq!(line.status, Status::Done, "{line:?}");
+    let envelope: serde_json::Value = serde_json::from_str(&line.envelope)?;
+    assert_eq!(
+        envelope["result"]["value"], WRITTEN_AT_THE_END,
+        "{envelope}"
+    );
+    run.end(&registry);
+    Ok(())
+}
